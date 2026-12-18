@@ -938,12 +938,14 @@ void ShaderInterpreter::ExecuteVertexFetchInstruction(xenos::ucode::VertexFetchI
 
   xenos::VertexFetch fetch_constant =
       register_file_.GetVertexFetch(state_.vfetch_full_last.GetFetchConstantIndex());
+  // Masked like the host shaders, mirrors above 512 MB are physical memory too.
+  const u32 buffer_base_dwords = ToPhysicalAddressDwords(fetch_constant.address);
 
   if (!instr.IsMiniFetch()) {
     u32 vertex_index = static_cast<u32>(std::floor(
         GetTempRegister(instr.GetSrcReg(), instr.IsSrcRelative())[instr.GetSrcSwizzle()] +
         (instr.IsIndexRounded() ? 0.5f : 0.0f)));
-    state_.vfetch_address_dwords = instr.GetStride() * vertex_index + fetch_constant.address;
+    state_.vfetch_address_dwords = instr.GetStride() * vertex_index + buffer_base_dwords;
   }
 
   f32 result[4] = {};
@@ -963,7 +965,7 @@ void ShaderInterpreter::ExecuteVertexFetchInstruction(xenos::ucode::VertexFetchI
     if (!memory_dwords) {
       return;
     }
-    u32 buffer_end_dwords = fetch_constant.address + fetch_constant.size;
+    u32 buffer_end_dwords = buffer_base_dwords + fetch_constant.size;
     u32 dword_0_address_dwords =
         static_cast<u32>(static_cast<i32>(state_.vfetch_address_dwords) + instr.GetOffset());
     for (u32 i = 0; i < 4; ++i) {
@@ -972,9 +974,10 @@ void ShaderInterpreter::ExecuteVertexFetchInstruction(xenos::ucode::VertexFetchI
       }
       u32 dword_value = 0;
       u32 dword_address_dwords = dword_0_address_dwords + i;
-      if (dword_address_dwords >= fetch_constant.address &&
-          dword_address_dwords < buffer_end_dwords) {
-        dword_value = xenos::GPUSwap(memory_dwords[dword_address_dwords], fetch_constant.endian);
+      if (dword_address_dwords >= buffer_base_dwords && dword_address_dwords < buffer_end_dwords) {
+        // A buffer may run past the end of physical memory.
+        dword_value = xenos::GPUSwap(memory_dwords[ToPhysicalAddressDwords(dword_address_dwords)],
+                                     fetch_constant.endian);
       }
       data[i] = dword_value;
     }

@@ -26,6 +26,7 @@
 
 #include <rex/string/text.h>
 #include <rex/types.h>
+#include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/ucode.h>
 
@@ -1571,4 +1572,145 @@ REX_TEST_CASE("A failed translation is not published by the translator", "[gpu]"
   CHECK_FALSE(translator.TranslateAnalyzedShader(*translation));
   CHECK_FALSE(translation->IsValid());
   CHECK_FALSE(translation->IsTranslated());
+}
+
+REX_TEST_CASE("The SPIR-V memexport checks all 12 bits of the Z marker of eA", "[gpu]") {
+  constexpr u32 kOpTypeInt = 21;
+  constexpr u32 kOpTypeVector = 23;
+  constexpr u32 kOpConstant = 43;
+  constexpr u32 kOpConstantComposite = 44;
+
+  rex::test::SPIRVTranslateOptions options;
+  options.type = rex::xenos::ShaderType::kVertex;
+  const std::vector<u32> words = rex::test::TranslateSPIRV(
+      rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kConstant), options);
+
+  std::set<u32> uint_types;
+  std::set<u32> uint4_types;
+  std::unordered_map<u32, u32> uint_constants;
+  std::set<std::array<u32, 4>> uint4_constants;
+  for (size_t i = 5; i < words.size();) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (!count) {
+      break;
+    }
+    if (opcode == kOpTypeInt && words[i + 2] == 32 && words[i + 3] == 0) {
+      uint_types.insert(words[i + 1]);
+    } else if (opcode == kOpTypeVector && uint_types.contains(words[i + 2]) && words[i + 3] == 4) {
+      uint4_types.insert(words[i + 1]);
+    } else if (opcode == kOpConstant && count == 4 && uint_types.contains(words[i + 1])) {
+      uint_constants[words[i + 2]] = words[i + 3];
+    } else if (opcode == kOpConstantComposite && count == 7 && uint4_types.contains(words[i + 1])) {
+      std::array<u32, 4> values{};
+      bool all_known = true;
+      for (u32 c = 0; c < 4; ++c) {
+        const auto constant = uint_constants.find(words[i + 3 + c]);
+        all_known = all_known && constant != uint_constants.end();
+        if (constant != uint_constants.end()) {
+          values[c] = constant->second;
+        }
+      }
+      if (all_known) {
+        uint4_constants.insert(values);
+      }
+    }
+    i += count;
+  }
+  CHECK(uint4_constants.contains(std::to_array(rex::xenos::kMemExportAddressCheckShifts)));
+  CHECK(uint4_constants.contains(std::to_array(rex::xenos::kMemExportAddressCheckValues)));
+  CHECK(uint4_constants.contains({30, 23, 20, 23}));
+  CHECK(uint4_constants.contains({0x1, 0x96, 0x4B0, 0x96}));
+  // The exponent only check of Z.
+  CHECK_FALSE(uint4_constants.contains({30, 23, 23, 23}));
+  CHECK_FALSE(uint4_constants.contains({0x1, 0x96, 0x96, 0x96}));
+}
+
+namespace {
+
+/** The uint constants that are an operand of an OpBitwiseAnd in the module. */
+std::set<u32> SPIRVAndMasks(const std::vector<u32>& words) {
+  constexpr u32 kOpTypeInt = 21;
+  constexpr u32 kOpConstant = 43;
+  constexpr u32 kOpBitwiseAnd = 199;
+  std::set<u32> uint_types;
+  std::unordered_map<u32, u32> uint_constants;
+  std::set<u32> masks;
+  for (size_t i = 5; i < words.size();) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (!count) {
+      break;
+    }
+    if (opcode == kOpTypeInt && words[i + 2] == 32 && words[i + 3] == 0) {
+      uint_types.insert(words[i + 1]);
+    } else if (opcode == kOpConstant && count == 4 && uint_types.contains(words[i + 1])) {
+      uint_constants[words[i + 2]] = words[i + 3];
+    } else if (opcode == kOpBitwiseAnd && count == 5) {
+      for (u32 operand = 3; operand < 5; ++operand) {
+        const auto constant = uint_constants.find(words[i + operand]);
+        if (constant != uint_constants.end()) {
+          masks.insert(constant->second);
+        }
+      }
+    }
+    i += count;
+  }
+  return masks;
+}
+
+}  // namespace
+
+REX_TEST_CASE("The SPIR-V vertex fetch masks the buffer base to physical memory", "[gpu]") {
+  rex::test::SPIRVTranslateOptions options;
+  options.type = rex::xenos::ShaderType::kVertex;
+  const std::set<u32> masks =
+      SPIRVAndMasks(rex::test::TranslateSPIRV(rex::test::BuildVertexUcode(1, 0), options));
+  CHECK(masks.contains(0x1FFFFFFFu >> 2));
+}
+
+REX_TEST_CASE("The SPIR-V memexport masks the stream base to physical memory", "[gpu]") {
+  rex::test::SPIRVTranslateOptions options;
+  options.type = rex::xenos::ShaderType::kVertex;
+  const std::set<u32> masks = SPIRVAndMasks(rex::test::TranslateSPIRV(
+      rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kConstant), options));
+  CHECK(masks.contains(0x1FFFFFFFu));
+}
+
+REX_TEST_CASE("The SPIR-V memexport saturates integer channels to their range", "[gpu]") {
+  constexpr u32 kOpExtInst = 12;
+  constexpr u32 kOpTypeFloat = 22;
+  constexpr u32 kOpConstant = 43;
+  constexpr u32 kGLSLstd450FClamp = 43;
+  rex::test::SPIRVTranslateOptions options;
+  options.type = rex::xenos::ShaderType::kVertex;
+  const std::vector<u32> words = rex::test::TranslateSPIRV(
+      rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kConstant), options);
+  std::set<u32> float_types;
+  std::unordered_map<u32, float> float_constants;
+  std::set<std::pair<float, float>> scalar_clamps;
+  for (size_t i = 5; i < words.size();) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (!count) {
+      break;
+    }
+    if (opcode == kOpTypeFloat && words[i + 2] == 32) {
+      float_types.insert(words[i + 1]);
+    } else if (opcode == kOpConstant && count == 4 && float_types.contains(words[i + 1])) {
+      float_constants[words[i + 2]] = std::bit_cast<float>(words[i + 3]);
+    } else if (opcode == kOpExtInst && count == 8 && words[i + 4] == kGLSLstd450FClamp) {
+      const auto min = float_constants.find(words[i + 6]);
+      const auto max = float_constants.find(words[i + 7]);
+      if (min != float_constants.end() && max != float_constants.end()) {
+        scalar_clamps.emplace(min->second, max->second);
+      }
+    }
+    i += count;
+  }
+  // k_8 and k_16, signed and unsigned.
+  CHECK(scalar_clamps.contains({-128.0f, 127.0f}));
+  CHECK(scalar_clamps.contains({0.0f, 255.0f}));
+  CHECK(scalar_clamps.contains({-32768.0f, 32767.0f}));
+  CHECK(scalar_clamps.contains({0.0f, 65535.0f}));
 }

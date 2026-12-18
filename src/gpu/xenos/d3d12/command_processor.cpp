@@ -2340,6 +2340,7 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   }
 
   const Shader::ConstantRegisterMap& constant_map_vertex = vertex_shader->GetConstantRegisterMap();
+  RevalidateVertexBufferResidency(shared_memory_->GetInvalidationGeneration());
   draw_request_ranges_.clear();
   u64 vfetch_gathered[2] = {};
   const VertexFetchGatherResult vfetch_gather = GatherVertexFetchRanges(
@@ -2375,7 +2376,18 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   }
   vertex_buffers_in_sync_[0] |= vfetch_gathered[0];
   vertex_buffers_in_sync_[1] |= vfetch_gathered[1];
-  if (memexport_used && memexport_ranges_.empty()) {
+  const bool memexport_whole_memory =
+      memexport_used &&
+      draw_state::IsMemExportWholeMemory(draw_state::ClassifyMemExportDestinations(
+          (memexport_used_vertex && vertex_shader->HasUnknownMemExportStream()) ||
+              (memexport_used_pixel && pixel_shader->HasUnknownMemExportStream()),
+          memexport_ranges_.size(),
+          (!memexport_used_vertex ||
+           draw_state::AreMemExportRangesComplete(regs, *vertex_shader)) &&
+              (!memexport_used_pixel ||
+               draw_state::AreMemExportRangesComplete(regs, *pixel_shader))));
+  if (memexport_whole_memory) {
+    REX_PERF_INC("memexport_whole_memory_draws");
     if (!shared_memory_->RequestRange(0, SharedMemory::kBufferSize)) {
       REXGPU_FAIL(false,
                   "Failed to request full shared memory residency for unresolved "
@@ -2521,14 +2533,14 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
 
   if (memexport_used) {
     shared_memory_->MarkUAVWritesCommitNeeded();
-    if (!memexport_ranges_.empty()) {
+    if (memexport_whole_memory) {
+      // An export may write outside the known streams, so invalidation covers all of memory.
+      shared_memory_->RangeWrittenByGPU(0, SharedMemory::kBufferSize);
+    } else {
       for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
         shared_memory_->RangeWrittenByGPU(memexport_range.base_address_dwords << 2,
                                           memexport_range.size_bytes);
       }
-    } else {
-      // Stream constants can be invalid or dynamic, so destinations may be unknown.
-      shared_memory_->RangeWrittenByGPU(0, SharedMemory::kBufferSize);
     }
     if (IsReadbackMemexportEnabled() && !memexport_ranges_.empty()) {
       u32 memexport_total_size = 0;
@@ -2583,9 +2595,9 @@ bool D3D12CommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size) {
 
   const u8* readback_bytes = reinterpret_cast<const u8*>(readback_mapping);
   for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-    if (u8* memexport_destination =
-            GetPhysicalForWrite(physical_memory_, memexport_range.base_address_dwords << 2,
-                                memexport_range.size_bytes)) {
+    if (u8* memexport_destination = GetPhysicalForWriteback(
+            physical_memory_, primitive_processor_.get(), memexport_range.base_address_dwords << 2,
+            memexport_range.size_bytes)) {
       std::memcpy(memexport_destination, readback_bytes, memexport_range.size_bytes);
     }
     readback_bytes += memexport_range.size_bytes;
@@ -2629,17 +2641,8 @@ bool D3D12CommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) {
       return false;
     }
 
-    if (readback.buffers[index]) {
-      if (!AwaitAllQueueOperationsCompletion()) {
-        buffer->Unmap(0, nullptr);
-        buffer->Release();
-        return false;
-      }
-      if (readback.mapped_data[index]) {
-        readback.buffers[index]->Unmap(0, nullptr);
-      }
-      readback.buffers[index]->Release();
-    }
+    // The old buffer may still be the target of an earlier copy.
+    RetireReadbackSlot(readback, index);
 
     readback.buffers[index] = buffer;
     readback.mapped_data[index] = mapped_data;
@@ -2670,11 +2673,13 @@ bool D3D12CommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) {
   readback.written_size[write_index] = total_size;
 
   CheckSubmissionFence(0);
-  bool previous_slot_ready = readback.buffers[read_index] && readback.mapped_data[read_index] &&
-                             total_size <= readback.sizes[read_index] &&
-                             total_size <= readback.written_size[read_index] &&
-                             readback.submission_written[read_index] &&
-                             readback.submission_written[read_index] <= submission_completed_;
+  readback::SlotView previous_slot;
+  previous_slot.mapped = readback.buffers[read_index] && readback.mapped_data[read_index];
+  previous_slot.size = readback.sizes[read_index];
+  previous_slot.written_size = readback.written_size[read_index];
+  previous_slot.submission_written = readback.submission_written[read_index];
+  const bool previous_slot_ready =
+      readback::IsSlotReadable(previous_slot, total_size, submission_completed_);
   if (!previous_slot_ready) {
     IssueDrawMemexportReadbackFullPath(total_size);
     readback.current_index = read_index;
@@ -2683,9 +2688,9 @@ bool D3D12CommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) {
 
   const u8* readback_bytes = static_cast<const u8*>(readback.mapped_data[read_index]);
   for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-    if (u8* memexport_destination =
-            GetPhysicalForWrite(physical_memory_, memexport_range.base_address_dwords << 2,
-                                memexport_range.size_bytes)) {
+    if (u8* memexport_destination = GetPhysicalForWriteback(
+            physical_memory_, primitive_processor_.get(), memexport_range.base_address_dwords << 2,
+            memexport_range.size_bytes)) {
       std::memcpy(memexport_destination, readback_bytes, memexport_range.size_bytes);
     }
     readback_bytes += memexport_range.size_bytes;
@@ -2743,13 +2748,8 @@ bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
             &buffer_desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&buffer)))) {
       REXGPU_FAIL(true, "Failed to create a {} MB readback buffer", size >> 20);
     }
-    if (rb.buffers[write_index]) {
-      if (rb.mapped_data[write_index]) {
-        rb.buffers[write_index]->Unmap(0, nullptr);
-        rb.mapped_data[write_index] = nullptr;
-      }
-      rb.buffers[write_index]->Release();
-    }
+    // The old buffer may still be the target of an earlier copy.
+    RetireReadbackSlot(rb, write_index);
     rb.buffers[write_index] = buffer;
     rb.sizes[write_index] = size;
     D3D12_RANGE read_range = {0, size};
@@ -2893,38 +2893,51 @@ bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
     deferred_command_list_.D3DCopyBufferRegion(rb.buffers[write_index], 0, shared_memory_buffer,
                                                written_address, written_length);
   }
+  rb.submission_written[write_index] = submission_current_;
+  rb.written_size[write_index] = written_length;
 
   ReadbackResolveMode readback_mode =
       GetReadbackResolveMode(GetD3D12Settings().readback_resolve.Get());
-  bool use_delayed_sync =
-      readback_mode == ReadbackResolveMode::kFast || readback_mode == ReadbackResolveMode::kSome;
+  const u32 previous_index = 1 - write_index;
+  readback::SlotView previous_slot;
+  previous_slot.mapped = rb.buffers[previous_index] && rb.mapped_data[previous_index];
+  previous_slot.size = rb.sizes[previous_index];
+  previous_slot.written_size = rb.written_size[previous_index];
+  previous_slot.submission_written = rb.submission_written[previous_index];
+  CheckSubmissionFence(0);
+  const readback::ResolveReadPlan read_plan = readback::PlanResolveRead(
+      readback_mode, previous_slot, written_length, submission_completed_, submission_current_);
+  rb.current_index = previous_index;
+
   u32 read_index = write_index;
-  if (use_delayed_sync) {
-    read_index = 1 - write_index;
-  } else if (!AwaitAllQueueOperationsCompletion()) {
-    return true;
-  }
-
-  bool is_cache_miss = false;
-  if (use_delayed_sync && (!rb.buffers[read_index] || written_length > rb.sizes[read_index] ||
-                           !rb.mapped_data[read_index])) {
-    is_cache_miss = true;
-    read_index = write_index;
-    if (!AwaitAllQueueOperationsCompletion()) {
+  switch (read_plan.source) {
+    case readback::ResolveReadSource::kNone:
       return true;
-    }
+    case readback::ResolveReadSource::kWrittenSlot:
+      if (!AwaitAllQueueOperationsCompletion()) {
+        return true;
+      }
+      break;
+    case readback::ResolveReadSource::kPreviousSlot:
+      // Never read a slot whose copy is still in flight.
+      if (read_plan.await_submission) {
+        CheckSubmissionFence(read_plan.await_submission);
+        if (submission_completed_ < read_plan.await_submission) {
+          return true;
+        }
+      }
+      read_index = previous_index;
+      break;
   }
 
-  bool should_copy = (readback_mode == ReadbackResolveMode::kSome) ? is_cache_miss : true;
-  if (should_copy && rb.buffers[read_index] && written_length <= rb.sizes[read_index] &&
+  if (rb.buffers[read_index] && written_length <= rb.sizes[read_index] &&
       rb.mapped_data[read_index]) {
-    u8* destination = GetPhysicalForWrite(physical_memory_, written_address, written_length);
+    u8* destination = GetPhysicalForWriteback(physical_memory_, primitive_processor_.get(),
+                                              written_address, written_length);
     if (destination) {
       std::memcpy(destination, static_cast<u8*>(rb.mapped_data[read_index]), written_length);
     }
   }
-
-  rb.current_index = 1 - rb.current_index;
   return true;
 }
 
@@ -4511,36 +4524,44 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
   return true;
 }
 
+void D3D12CommandProcessor::RetireReadbackSlot(ReadbackBuffer& readback, u32 index) {
+  if (readback.buffers[index]) {
+    if (readback.mapped_data[index]) {
+      readback.buffers[index]->Unmap(0, nullptr);
+    }
+    // A copy into the slot may still be in flight.
+    const u64 retire_submission = readback::GetSlotRetireSubmission(
+        readback.submission_written[index], submission_completed_);
+    if (retire_submission) {
+      resources_for_deletion_.emplace_back(retire_submission, readback.buffers[index]);
+    } else {
+      readback.buffers[index]->Release();
+    }
+  }
+  readback.buffers[index] = nullptr;
+  readback.mapped_data[index] = nullptr;
+  readback.sizes[index] = 0;
+  readback.submission_written[index] = 0;
+  readback.written_size[index] = 0;
+}
+
 void D3D12CommandProcessor::EvictOldReadbackBuffers(
-    std::unordered_map<u64, ReadbackBuffer>& buffer_map) const {
+    std::unordered_map<u64, ReadbackBuffer>& buffer_map) {
   if (buffer_map.empty()) {
     return;
   }
-  const u64 eviction_frame_floor = (frame_current_ > kReadbackBufferEvictionAgeFrames)
-                                       ? (frame_current_ - kReadbackBufferEvictionAgeFrames)
-                                       : 0;
-  for (auto it = buffer_map.begin(); it != buffer_map.end();) {
-    ReadbackBuffer& readback = it->second;
-    bool evict =
-        buffer_map.size() > kMaxReadbackBuffers || readback.last_used_frame < eviction_frame_floor;
-    if (!evict) {
-      ++it;
-      continue;
-    }
+  std::vector<readback::EvictionCandidate> candidates;
+  candidates.reserve(buffer_map.size());
+  for (const auto& [key, readback] : buffer_map) {
+    candidates.push_back({key, readback.last_used_frame});
+  }
+  for (u64 key : readback::SelectEvictions(candidates, frame_current_, kMaxReadbackBuffers,
+                                           kReadbackBufferEvictionAgeFrames)) {
+    auto it = buffer_map.find(key);
     for (u32 i = 0; i < 2; ++i) {
-      if (readback.buffers[i]) {
-        if (readback.mapped_data[i]) {
-          readback.buffers[i]->Unmap(0, nullptr);
-        }
-        readback.buffers[i]->Release();
-      }
-      readback.buffers[i] = nullptr;
-      readback.mapped_data[i] = nullptr;
-      readback.sizes[i] = 0;
-      readback.submission_written[i] = 0;
-      readback.written_size[i] = 0;
+      RetireReadbackSlot(it->second, i);
     }
-    it = buffer_map.erase(it);
+    buffer_map.erase(it);
   }
 }
 

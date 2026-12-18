@@ -73,6 +73,8 @@ inline constexpr auto kXenosCounters = std::to_array<XenosCounter>({
     {"zpd_host_results"},
     {"viz_query_events"},
     {"extent_events"},
+    {"memexport_whole_memory_draws"},
+    {"memexport_index_snapshots"},
 });
 
 /**

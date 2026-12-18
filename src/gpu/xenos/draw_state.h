@@ -15,6 +15,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -395,17 +396,145 @@ struct REX_GPU_XENOS_API MemExportRange {
 };
 
 /**
+ * The first float constant the host shaders of the stage read: both drivers upload vertex
+ * constants from c0 and pixel constants from c256 whatever SQ_VS_CONST and SQ_PS_CONST say.
+ */
+constexpr u32 GetHostFloatConstantBase(xenos::ShaderType type) {
+  return type == xenos::ShaderType::kVertex ? 0 : 256;
+}
+
+/**
+ * Whether the host shaders write through a memory export stream constant. They check the marker
+ * bits of X, Z and W (Y holds the run time index), and write nothing for a zero index count or a
+ * format that is not resolvable.
+ */
+REX_GPU_XENOS_API bool IsMemExportStreamWritten(const xenos::MemExportStream& stream);
+
+/**
  * Gathers the memory ranges involved in memexports of the shader using the float constants from
- * the registers.
+ * the registers, in the bank the host shaders read (GetHostFloatConstantBase).
  *
  * Stream constants that are not set up are skipped, as the export may not be on the control flow
  * path taken by the shader.
  *
  * @param shader Shader with analyzed ucode.
- * @param ranges_out Receives the ranges, extended in place when the base address repeats.
+ * @param ranges_out Receives the ranges, extended in place when the base address repeats, with the
+ *                   bases masked to physical memory.
  */
 REX_GPU_XENOS_API void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,
                                           std::vector<MemExportRange>& ranges_out);
+
+/**
+ * Whether AddMemExportRanges sees every stream the host shader may write through. The host checks
+ * the final eA, which is r# * multiplier + c#, while the CPU checks only c#. That is the same when
+ * every c# stream constant passes the checks, or when every multiplier is zero in the components
+ * that reach eA X, Z and W, as the expected const0100 is.
+ *
+ * @param shader Shader with analyzed ucode.
+ */
+REX_GPU_XENOS_API bool AreMemExportRangesComplete(const xenos::RegisterFile& regs,
+                                                  const Shader& shader);
+
+/** Where the memory exports of a draw may write. */
+enum class MemExportDestinations : u8 {
+  kNone,  /**< No stream the host shaders write through. */
+  kKnown, /**< Only the ranges from AddMemExportRanges. */
+  /**
+   * Anywhere, through an eA that is not a stream constant plus an offset, or a stream the CPU
+   * skipped that the host may still write through.
+   */
+  kUnknown,
+};
+
+/**
+ * Classifies the destinations of a memexporting draw.
+ *
+ * @param unknown_stream_written Whether a memexporting shader of the draw has an eA write without
+ * a c# addend and the translator stores such writes.
+ * @param range_count Number of ranges from AddMemExportRanges.
+ * @param ranges_complete Whether AreMemExportRangesComplete holds for each memexporting shader.
+ */
+inline MemExportDestinations ClassifyMemExportDestinations(bool unknown_stream_written,
+                                                           size_t range_count,
+                                                           bool ranges_complete) {
+  if (unknown_stream_written || !ranges_complete) {
+    return MemExportDestinations::kUnknown;
+  }
+  return range_count ? MemExportDestinations::kKnown : MemExportDestinations::kNone;
+}
+
+/**
+ * Whether a memexporting draw requests and invalidates all of shared memory. With no stream that
+ * the host shaders write through they write nothing, so only unknown destinations need it.
+ */
+inline bool IsMemExportWholeMemory(MemExportDestinations destinations) {
+  return destinations == MemExportDestinations::kUnknown;
+}
+
+/**
+ * Whether a pipeline may be created on a background thread, its draws skipped until then. A
+ * skipped memexport draw loses guest memory writes that are not redone, so the pipeline of a
+ * memexporting shader is created at the draw. Needs analyzed ucode.
+ *
+ * @param vertex_shader The vertex shader of the pipeline.
+ * @param pixel_shader The pixel shader of the pipeline, or null.
+ * @return True when no shader of the pipeline writes eM.
+ */
+inline bool IsAsyncPipelineCreationAllowed(const Shader& vertex_shader,
+                                           const Shader* pixel_shader) {
+  return !vertex_shader.GetMemExportEMWritten() &&
+         !(pixel_shader && pixel_shader->GetMemExportEMWritten());
+}
+
+/**
+ * Whether two byte ranges of a buffer may overlap, with addresses wrapping at the buffer size.
+ *
+ * @param buffer_size Power of two size the addresses wrap at.
+ */
+constexpr bool DoWrappedByteRangesOverlap(u32 a_base, u32 a_size, u32 b_base, u32 b_size,
+                                          u32 buffer_size) {
+  if (!a_size || !b_size) {
+    return false;
+  }
+  if (a_size >= buffer_size || b_size >= buffer_size) {
+    return true;
+  }
+  const u32 mask = buffer_size - 1;
+  const u64 a_start = a_base & mask, a_end = a_start + a_size;
+  const u64 b_start = b_base & mask, b_end = b_start + b_size;
+  // A range may wrap once, so the other is also checked shifted up by the buffer size.
+  const auto intersect = [](u64 start_0, u64 end_0, u64 start_1, u64 end_1) {
+    return start_0 < end_1 && start_1 < end_0;
+  };
+  return intersect(a_start, a_end, b_start, b_end) ||
+         intersect(a_start + buffer_size, a_end + buffer_size, b_start, b_end) ||
+         intersect(a_start, a_end, b_start + buffer_size, b_end + buffer_size);
+}
+
+/**
+ * Whether a memexporting draw that reads its guest DMA indices from shared memory must read a
+ * copy of them instead, because an export of the draw may write the indices while they are read.
+ *
+ * @param whole_memory Whether the exports may write anywhere (IsMemExportWholeMemory).
+ * @param ranges The ranges from AddMemExportRanges of the memexporting shaders.
+ * @param buffer_size Shared memory size, which the export and index addresses wrap at.
+ */
+inline bool IsMemExportIndexSnapshotNeeded(u32 index_base_bytes, u32 index_size_bytes,
+                                           bool whole_memory,
+                                           std::span<const MemExportRange> ranges,
+                                           u32 buffer_size) {
+  if (!index_size_bytes) {
+    return false;
+  }
+  if (whole_memory) {
+    return true;
+  }
+  return std::ranges::any_of(ranges, [&](const MemExportRange& range) {
+    return DoWrappedByteRangesOverlap(index_base_bytes, index_size_bytes,
+                                      range.base_address_dwords << 2, range.size_bytes,
+                                      buffer_size);
+  });
+}
 
 /**
  * Clamps a copy sample selection to values the shader understands, even though Direct3D 9 should

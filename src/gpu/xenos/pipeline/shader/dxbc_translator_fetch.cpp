@@ -17,6 +17,7 @@
 #include <format>
 
 #include <rex/assert.h>
+#include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include <rex/bit.h>
@@ -57,6 +58,8 @@ void DXBCShaderTranslator::ProcessVertexFetchInstruction(
       (instr.operands[1].storage_index & 1) ? 0b10101110 : 0b00000100));
 
   // A vfetch_mini reuses the address part of its vfetch_full, the index GPR may be overwritten.
+  // The base in bytes is masked to physical memory, which the mirrors above 512 MB map to.
+  constexpr u32 kFetchBaseMask = kPhysicalAddressMask & ~static_cast<u32>(3);
 
   dxbc::Src address_src(dxbc::Src::R(system_temp_grad_v_vfetch_address_, dxbc::Src::kWWWW));
   if (!instr.is_mini_fetch) {
@@ -79,12 +82,12 @@ void DXBCShaderTranslator::ProcessVertexFetchInstruction(
       }
       a_.OpFToI(address_dest, address_src);
       a_.OpAnd(dxbc::Dest::R(system_temp_result_, 0b1000), fetch_constant_src.SelectFromSwizzled(0),
-               dxbc::Src::LU(~static_cast<u32>(3)));
+               dxbc::Src::LU(kFetchBaseMask));
       a_.OpIMAd(address_dest, address_src, dxbc::Src::LU(instr.attributes.stride * sizeof(u32)),
                 dxbc::Src::R(system_temp_result_, dxbc::Src::kWWWW));
     } else {
       a_.OpAnd(address_dest, fetch_constant_src.SelectFromSwizzled(0),
-               dxbc::Src::LU(~static_cast<u32>(3)));
+               dxbc::Src::LU(kFetchBaseMask));
     }
   }
 
@@ -164,7 +167,7 @@ void DXBCShaderTranslator::ProcessVertexFetchInstruction(
   {
     u32 buffer_temp = PushSystemTemp();
     a_.OpAnd(dxbc::Dest::R(buffer_temp, 0b0011), fetch_constant_src,
-             dxbc::Src::LU(~UINT32_C(3), ((UINT32_C(1) << 24) - 1) << 2, 0, 0));
+             dxbc::Src::LU(kFetchBaseMask, ((UINT32_C(1) << 24) - 1) << 2, 0, 0));
     u32 bounds_temp = PushSystemTemp();
     dxbc::Dest bounds_dest(dxbc::Dest::R(bounds_temp, needed_words));
     dxbc::Src bounds_src(dxbc::Src::R(bounds_temp));

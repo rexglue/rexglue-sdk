@@ -14,6 +14,8 @@
 #include <functional>
 
 #include <rex/assert.h>
+#include <rex/xenos/fetch.h>
+#include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include <rex/bit.h>
 
@@ -30,11 +32,16 @@ void DXBCShaderTranslator::ExportToMemory(u8 export_em) {
   a_.OpIf(true, dxbc::Src::R(system_temp_memexport_enabled_and_em_written_, dxbc::Src::kXXXX));
 
   {
+    // Z takes all 12 bits of 0x4B0, as draw_state::AddMemExportRanges does.
+    using xenos::kMemExportAddressCheckShifts;
+    using xenos::kMemExportAddressCheckValues;
     u32 address_check_temp = PushSystemTemp();
     a_.OpUShR(dxbc::Dest::R(address_check_temp), dxbc::Src::R(system_temp_memexport_address_),
-              dxbc::Src::LU(30, 23, 23, 23));
+              dxbc::Src::LU(kMemExportAddressCheckShifts[0], kMemExportAddressCheckShifts[1],
+                            kMemExportAddressCheckShifts[2], kMemExportAddressCheckShifts[3]));
     a_.OpIEq(dxbc::Dest::R(address_check_temp), dxbc::Src::R(address_check_temp),
-             dxbc::Src::LU(0x1, 0x96, 0x96, 0x96));
+             dxbc::Src::LU(kMemExportAddressCheckValues[0], kMemExportAddressCheckValues[1],
+                           kMemExportAddressCheckValues[2], kMemExportAddressCheckValues[3]));
     a_.OpAnd(dxbc::Dest::R(address_check_temp, 0b0011), dxbc::Src::R(address_check_temp),
              dxbc::Src::R(address_check_temp, 0b1110));
     a_.OpAnd(dxbc::Dest::R(address_check_temp, 0b0001),
@@ -137,7 +144,8 @@ void DXBCShaderTranslator::ExportToMemory(u8 export_em) {
           u32 scale_components = 0;
           f32 scale[4] = {};
           for (u32 i = 0; i < 4; ++i) {
-            if (widths[i] > 2) {
+            // Width 2 scales by 1, width 1 by 0 as in SPIR-V.
+            if (widths[i] && widths[i] != 2) {
               scale_components |= static_cast<u32>(1) << i;
               scale[i] = static_cast<f32>((static_cast<u32>(1) << (widths[i] - 1)) - 1);
             }
@@ -161,7 +169,7 @@ void DXBCShaderTranslator::ExportToMemory(u8 export_em) {
         while (rex::bit_scan_forward(em_remaining, &em_index)) {
           em_remaining &= ~(static_cast<u8>(1) << em_index);
           u32 em = system_temps_memexport_data_[em_index];
-          a_.OpBFI(dxbc::Dest::R(em, components), dxbc::Src::LU(31), dxbc::Src::LU(0),
+          a_.OpBFI(dxbc::Dest::R(round_bias_temp, components), dxbc::Src::LU(31), dxbc::Src::LU(0),
                    dxbc::Src::LF(0.5f), dxbc::Src::R(em));
           a_.OpAdd(dxbc::Dest::R(em, components), dxbc::Src::R(em), dxbc::Src::R(round_bias_temp));
           a_.OpFToI(dxbc::Dest::R(em, components), dxbc::Src::R(em));
@@ -362,8 +370,8 @@ void DXBCShaderTranslator::ExportToMemory(u8 export_em) {
         while (rex::bit_scan_forward(em_remaining, &em_index)) {
           em_remaining &= ~(static_cast<u8>(1) << em_index);
           u32 em = system_temps_memexport_data_[em_index];
-          a_.OpBFI(dxbc::Dest::R(em), dxbc::Src::LU(31), dxbc::Src::LU(0), dxbc::Src::LF(0.5f),
-                   dxbc::Src::R(em));
+          a_.OpBFI(dxbc::Dest::R(round_bias_temp), dxbc::Src::LU(31), dxbc::Src::LU(0),
+                   dxbc::Src::LF(0.5f), dxbc::Src::R(em));
           a_.OpAdd(dxbc::Dest::R(em), dxbc::Src::R(em), dxbc::Src::R(round_bias_temp));
           a_.OpFToI(dxbc::Dest::R(em), dxbc::Src::R(em));
         }
@@ -549,6 +557,8 @@ void DXBCShaderTranslator::ExportToMemory(u8 export_em) {
   a_.OpIShL(dxbc::Dest::R(temp, 0b1000),
             dxbc::Src::R(system_temp_memexport_address_, dxbc::Src::kXXXX), dxbc::Src::LU(2));
   dxbc::Src base_address_src(dxbc::Src::R(temp, dxbc::Src::kWWWW));
+  // The base is masked to physical memory, which the mirrors above 512 MB map to.
+  a_.OpAnd(dxbc::Dest::R(temp, 0b1000), base_address_src, dxbc::Src::LU(kPhysicalAddressMask));
 
   u8 export_em14 = export_em >> 1;
   REX_ASSERT((export_em14 >> 4) == 0);

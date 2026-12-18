@@ -69,4 +69,32 @@ inline SharedMemoryUsageMasks GetSharedMemoryUsageMasks(SharedMemoryUsage usage,
   return masks;
 }
 
+/** Which range a shared memory usage change has to put a barrier on. */
+enum class SharedMemoryUsageBarrier : u8 {
+  kNone,
+  /** A usage change covers all earlier accesses. */
+  kWholeBuffer,
+  /** The writes of the last usage, which is the same as the new one. */
+  kLastWrittenRange,
+  /** Only an execution dependency is needed, ordering earlier reads before the new writes. */
+  kWrittenRange,
+};
+
+inline SharedMemoryUsageBarrier GetSharedMemoryUsageBarrier(SharedMemoryUsage last_usage,
+                                                            u32 last_written_size,
+                                                            SharedMemoryUsage usage,
+                                                            u32 written_size) {
+  if (last_usage != usage) {
+    return SharedMemoryUsageBarrier::kWholeBuffer;
+  }
+  if (last_written_size) {
+    return SharedMemoryUsageBarrier::kLastWrittenRange;
+  }
+  // Guest draws also read indices and vertices that a later draw may export over.
+  if (usage == SharedMemoryUsage::kGuestDrawReadWrite && written_size) {
+    return SharedMemoryUsageBarrier::kWrittenRange;
+  }
+  return SharedMemoryUsageBarrier::kNone;
+}
+
 }  // namespace rex::gpu::vulkan

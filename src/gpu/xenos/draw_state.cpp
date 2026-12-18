@@ -516,18 +516,38 @@ MinMaxSourceAlphaPremultiply GetMinMaxSourceAlphaPremultiply(const xenos::Regist
   return premultiply;
 }
 
+namespace {
+
+/**
+ * The address validation of the SPIR-V and DXBC memory export, and a nonzero index count. Y is not
+ * checked, as it holds the index the shader adds at run time.
+ */
+bool IsMemExportStreamAddressValid(const xenos::MemExportStream& stream) {
+  using xenos::kMemExportAddressCheckShifts;
+  using xenos::kMemExportAddressCheckValues;
+  return (stream.dword_0 >> kMemExportAddressCheckShifts[0]) == kMemExportAddressCheckValues[0] &&
+         (stream.dword_2 >> kMemExportAddressCheckShifts[2]) == kMemExportAddressCheckValues[2] &&
+         (stream.dword_3 >> kMemExportAddressCheckShifts[3]) == kMemExportAddressCheckValues[3] &&
+         stream.index_count;
+}
+
+}  // namespace
+
+bool IsMemExportStreamWritten(const xenos::MemExportStream& stream) {
+  return IsMemExportStreamAddressValid(stream) &&
+         xenos::FormatInfo::Get(static_cast<xenos::TextureFormat>(stream.format))->type ==
+             xenos::FormatType::kResolvable;
+}
+
 void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,
                         std::vector<MemExportRange>& ranges_out) {
   if (!shader.GetMemExportEMWritten()) {
     return;
   }
-  u32 float_constants_base = shader.GetType() == xenos::ShaderType::kVertex
-                                 ? regs.Get<xenos::reg::SQ_VS_CONST>().base
-                                 : regs.Get<xenos::reg::SQ_PS_CONST>().base;
+  const u32 float_constants_base = GetHostFloatConstantBase(shader.GetType());
   for (u32 constant_index : shader.GetMemExportStreamConstants()) {
     xenos::MemExportStream stream = regs.GetMemExportStream(float_constants_base + constant_index);
-    if (stream.const_0x1 != 0x1 || stream.const_0x4b0 != 0x4B0 || stream.const_0x96 != 0x96 ||
-        !stream.index_count) {
+    if (!IsMemExportStreamAddressValid(stream)) {
       continue;
     }
     const xenos::FormatInfo& format_info =
@@ -549,18 +569,52 @@ void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,
         break;
     }
     u32 stream_size_bytes = stream.index_count * (format_info.bits_per_pixel >> 3);
+    // The shaders mask the base too.
+    const u32 stream_base_address_dwords = ToPhysicalAddressDwords(stream.base_address);
     bool range_reused = false;
     for (MemExportRange& range : ranges_out) {
-      if (range.base_address_dwords == stream.base_address) {
+      if (range.base_address_dwords == stream_base_address_dwords) {
         range.size_bytes = std::max(range.size_bytes, stream_size_bytes);
         range_reused = true;
         break;
       }
     }
     if (!range_reused) {
-      ranges_out.emplace_back(static_cast<u32>(stream.base_address), stream_size_bytes);
+      ranges_out.emplace_back(stream_base_address_dwords, stream_size_bytes);
     }
   }
+}
+
+bool AreMemExportRangesComplete(const xenos::RegisterFile& regs, const Shader& shader) {
+  if (!shader.GetMemExportEMWritten()) {
+    return true;
+  }
+  const u32 float_constants_base = GetHostFloatConstantBase(shader.GetType());
+  bool all_streams_written = true;
+  for (u32 constant_index : shader.GetMemExportStreamConstants()) {
+    if (!IsMemExportStreamWritten(regs.GetMemExportStream(float_constants_base + constant_index))) {
+      all_streams_written = false;
+      break;
+    }
+  }
+  if (all_streams_written) {
+    return true;
+  }
+  if (shader.HasUnknownMemExportMultiplier()) {
+    return false;
+  }
+  const u32 float_constants_first =
+      std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) + 4 * float_constants_base;
+  for (const auto& [constant_index, marker_components] : shader.GetMemExportMultiplierConstants()) {
+    for (u32 i = 0; i < 4; ++i) {
+      // +-0 times anything is +0 with the Shader Model 3 multiplication the shaders emulate.
+      if ((marker_components & (u32{1} << i)) &&
+          (regs[float_constants_first + 4 * constant_index + i] & 0x7FFFFFFF)) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 xenos::CopySampleSelect SanitizeCopySampleSelect(xenos::CopySampleSelect copy_sample_select,

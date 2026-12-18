@@ -319,9 +319,10 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
       }
       cacheable.host_shader_index_endian = guest_index_endian;
       u32 index_size_log2 = guest_index_format == xenos::IndexFormat::kInt16 ? 1 : 2;
-      // The base is aligned, masked here for safety.
-      guest_index_base = regs[std::to_underlying(xenos::Register::VGT_DMA_BASE)] &
-                         ~static_cast<u32>((1 << index_size_log2) - 1);
+      // The base is aligned, masked here for safety. Mirrors above 512 MB are physical memory too.
+      guest_index_base =
+          ToPhysicalAddress(regs[std::to_underlying(xenos::Register::VGT_DMA_BASE)]) &
+          ~static_cast<u32>((1 << index_size_log2) - 1);
       guest_index_buffer_needed_bytes = guest_draw_vertex_count << index_size_log2;
       if (guest_index_base > SharedMemory::kBufferSize ||
           SharedMemory::kBufferSize - guest_index_base < guest_index_buffer_needed_bytes) {
@@ -482,8 +483,8 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
     }
 
     u32 index_size_log2 = guest_index_format == xenos::IndexFormat::kInt16 ? 1 : 2;
-    // The base is aligned, masked here for safety.
-    guest_index_base = regs[std::to_underlying(xenos::Register::VGT_DMA_BASE)] &
+    // The base is aligned, masked here for safety. Mirrors above 512 MB are physical memory too.
+    guest_index_base = ToPhysicalAddress(regs[std::to_underlying(xenos::Register::VGT_DMA_BASE)]) &
                        ~static_cast<u32>((1 << index_size_log2) - 1);
     guest_index_buffer_needed_bytes = guest_draw_vertex_count << index_size_log2;
     if (guest_index_base > SharedMemory::kBufferSize ||

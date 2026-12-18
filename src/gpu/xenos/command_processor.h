@@ -39,6 +39,7 @@
 #include <rex/platform/sync.h>
 #include "gpu/xenos/screen_extent.h"
 #include "gpu/xenos/host/presenter.h"
+#include "gpu/xenos/readback_policy.h"
 #include "gpu/xenos/xenos_export.h"
 
 namespace rex::gpu {
@@ -46,13 +47,6 @@ namespace rex::gpu {
 class XenosGraphicsDriverBase;
 class XenosSettings;
 class Shader;
-
-enum class ReadbackResolveMode : u8 {
-  kDisabled,
-  kFast,
-  kSome,
-  kFull,
-};
 
 struct SwapState {
   // Lock must be held when changing data in this structure.
@@ -201,8 +195,17 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
    */
   void InvalidateVertexBufferResidencyRange(u32 first_vfetch, u32 last_vfetch);
 
+  /**
+   * Marks every vertex fetch constant as needing a new upload when guest memory was invalidated
+   * since the last draw. Call before gathering the ranges.
+   *
+   * @param memory_generation The invalidation generation of the shared memory.
+   */
+  void RevalidateVertexBufferResidency(u64 memory_generation);
+
   u32 occlusion_query_cursor_ = 0;
   u64 vertex_buffers_in_sync_[2] = {};
+  u64 vertex_buffers_sync_generation_ = 0;
 
   struct IndexBuffer {
     xenos::IndexFormat format = xenos::IndexFormat::kInt16;

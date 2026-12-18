@@ -84,13 +84,14 @@ VulkanPipelineCache::~VulkanPipelineCache() {
 }
 
 std::unique_ptr<SPIRVShaderTranslator> VulkanPipelineCache::CreateShaderTranslator() const {
-  return std::make_unique<SPIRVShaderTranslator>(
+  auto translator = std::make_unique<SPIRVShaderTranslator>(
       SPIRVShaderTranslator::Features(command_processor_.GetVulkanDevice()),
       render_target_cache_.IsMSAA2xAttachmentsSupported(),
       render_target_cache_.IsMSAA2xNoAttachmentsSupported(),
       render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock,
       render_target_cache_.GetDrawResolutionScaleX(),
       render_target_cache_.GetDrawResolutionScaleY());
+  return translator;
 }
 
 bool VulkanPipelineCache::Initialize() {
@@ -852,6 +853,9 @@ bool VulkanPipelineCache::ConfigurePipeline(
                 static_cast<u32>(primitive_processing_result.host_primitive_reset_enabled),
                 render_pass_key.key);
   }
+  const XenosSettings& xenos_settings = command_processor_.GetXenosSettings();
+  bool async_allowed = draw_state::IsAsyncPipelineCreationAllowed(
+      vertex_shader->GetShader(), pixel_shader ? &pixel_shader->GetShader() : nullptr);
   if (last_pipeline_ && last_pipeline_->first == description) {
     bool last_pending = last_pipeline_->second.is_placeholder.load(std::memory_order_acquire);
     VkPipeline last_pipeline = last_pipeline_->second.pipeline.load(std::memory_order_acquire);
@@ -867,8 +871,9 @@ bool VulkanPipelineCache::ConfigurePipeline(
     }
   }
 
-  bool use_async = command_processor_.GetXenosSettings().async_shader_compilation.Get() &&
-                   !creation_threads_.empty() && pixel_shader;
+  // A draw that cannot be skipped creates its pipeline now.
+  bool use_async = xenos_settings.async_shader_compilation.Get() && !creation_threads_.empty() &&
+                   pixel_shader && async_allowed;
   u8 async_priority = pipeline_priority::kPriorityLowest;
   if (use_async) {
     u32 bound_rts = pipeline_priority::GetBoundRTMaskFromNormalizedColorMask(normalized_color_mask);

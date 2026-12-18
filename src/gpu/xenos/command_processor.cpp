@@ -26,6 +26,7 @@
 #include <rex/logging/log_category.h>
 #include <rex/chrono.h>
 #include "gpu/xenos/command_processor.h"
+#include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/xenos_graphics_driver_base.h"
 #include "gpu/xenos/guest_endian.h"
 #include "gpu/xenos/physical_memory.h"
@@ -48,19 +49,6 @@ namespace rex::gpu {
 using namespace rex::xenos;
 
 namespace {
-
-ReadbackResolveMode ParseReadbackResolveMode(std::string_view value) {
-  if (value == "fast") {
-    return ReadbackResolveMode::kFast;
-  }
-  if (value == "some") {
-    return ReadbackResolveMode::kSome;
-  }
-  if (value == "full") {
-    return ReadbackResolveMode::kFull;
-  }
-  return ReadbackResolveMode::kDisabled;
-}
 
 log::OncePerKey<1> store_failed_once;
 
@@ -234,6 +222,11 @@ void CommandProcessor::InvalidateVertexBufferResidencyRange(u32 first_vfetch, u3
   }
 }
 
+void CommandProcessor::RevalidateVertexBufferResidency(u64 memory_generation) {
+  RevalidateVertexFetchSync(vertex_buffers_in_sync_, vertex_buffers_sync_generation_,
+                            memory_generation);
+}
+
 bool CommandProcessor::IsWorkerThread() {
   return worker_thread_id_.load() == std::this_thread::get_id();
 }
@@ -298,15 +291,10 @@ void CommandProcessor::InvalidateGPUMemory() {}
 ReadbackResolveMode CommandProcessor::GetReadbackResolveMode(
     bool legacy_readback_resolve_enabled) const {
   const XenosSettings& xenos_settings = GetXenosSettings();
-  ReadbackResolveMode shared_mode = ParseReadbackResolveMode(xenos_settings.readback_resolve.Get());
-  bool shared_mode_overrides_legacy =
-      shared_mode != ReadbackResolveMode::kDisabled ||
-      xenos_settings.readback_resolve.GetLayer() != SettingLayer::kDefault;
-  if (shared_mode_overrides_legacy) {
-    return shared_mode;
-  }
-  return legacy_readback_resolve_enabled ? ReadbackResolveMode::kFast
-                                         : ReadbackResolveMode::kDisabled;
+  return readback::SelectResolveMode(
+      readback::ParseResolveMode(xenos_settings.readback_resolve.Get()),
+      xenos_settings.readback_resolve.GetLayer() != SettingLayer::kDefault,
+      legacy_readback_resolve_enabled);
 }
 
 bool CommandProcessor::IsReadbackMemexportEnabled() const {

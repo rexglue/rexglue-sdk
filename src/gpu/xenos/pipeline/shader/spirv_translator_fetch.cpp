@@ -19,6 +19,7 @@
 #include <format>
 
 #include <rex/assert.h>
+#include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include <rex/bit.h>
 
@@ -52,11 +53,14 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
                              spv::NoPrecision);
   }
   // The buffer's base address in dwords is in bits 2:31 of word 0, its size in dwords in bits 2:25
-  // of word 1.
+  // of word 1. The base is masked to physical memory, which the mirrors above 512 MB map to.
   spv::Id buffer_base = builder_->createUnaryOp(
       spv::OpBitcast, type_int,
-      builder_->createBinOp(spv::OpShiftRightLogical, type_uint, fetch_constant_words[0],
-                            builder_->makeUintConstant(2)));
+      builder_->createBinOp(
+          spv::OpBitwiseAnd, type_uint,
+          builder_->createBinOp(spv::OpShiftRightLogical, type_uint, fetch_constant_words[0],
+                                builder_->makeUintConstant(2)),
+          builder_->makeUintConstant(kPhysicalAddressDwordsMask)));
 
   spv::Id address;
   if (instr.is_mini_fetch) {

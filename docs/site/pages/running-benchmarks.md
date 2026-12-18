@@ -186,6 +186,8 @@ A counter counts what happened in one frame, unless the table marks it as a gaug
 | `zpd_host_results` | GPU, both drivers | Occlusion query results the host GPU counted and wrote to the guest, instead of the fake sample count |
 | `viz_query_events` | GPU, both drivers | Visibility query begin and end packets (`PM4_VIZ_QUERY`) |
 | `extent_events` | GPU, both drivers | Screen extent events (`PM4_EVENT_WRITE_EXT`) |
+| `memexport_whole_memory_draws` | GPU, both drivers | Memory exporting draws that marked all of guest memory as written, because an export may write through an address that is not a stream constant, or a stream constant failed the address checks while the eA multiplier is not const0100, so the shader may still write through it |
+| `memexport_index_snapshots` | GPU, Vulkan | Memory exporting draws with guest indices that copied the indices first, because an export of the draw may write them. Direct3D 12 copies the indices of every such draw |
 | `xma_frames_decoded` | kernel | XMA audio decode passes that did work |
 | `functions_dispatched` | kernel | Guest functions the host called |
 | `interrupt_dispatches` | kernel | Guest interrupt callbacks run |
