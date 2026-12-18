@@ -689,8 +689,6 @@ u32 CommandProcessor::ExecutePrimaryBuffer(u32 read_index, u32 write_index) {
   memory::RingBuffer reader(primary_buffer, primary_buffer_size_);
   reader.SetReadOffset(read_index * sizeof(u32));
   reader.SetWriteOffset(write_index * sizeof(u32));
-  const u32 previous_reader_guest_base = reader_guest_base_;
-  reader_guest_base_ = primary_buffer_ptr_;
   const u32 ring_mask = static_cast<u32>(primary_buffer_size_ / sizeof(u32)) - 1;
   primary_reader_ = &reader;
   do {
@@ -709,7 +707,6 @@ u32 CommandProcessor::ExecutePrimaryBuffer(u32 read_index, u32 write_index) {
     }
   } while (reader.GetReadCount() && worker_running_);
   primary_reader_ = nullptr;
-  reader_guest_base_ = previous_reader_guest_base;
 
   OnPrimaryBufferEnd();
 
@@ -726,8 +723,6 @@ void CommandProcessor::ExecuteIndirectBuffer(u32 ptr, u32 count) {
   }
   memory::RingBuffer reader(indirect_buffer, count * sizeof(u32));
   reader.SetWriteOffset(count * sizeof(u32));
-  const u32 previous_reader_guest_base = reader_guest_base_;
-  reader_guest_base_ = ptr;
   do {
     if (!ExecutePacket(&reader)) {
       REXGPU_ERROR("indirect buffer failed to execute a packet");
@@ -735,7 +730,6 @@ void CommandProcessor::ExecuteIndirectBuffer(u32 ptr, u32 count) {
       break;
     }
   } while (reader.GetReadCount() && worker_running_);
-  reader_guest_base_ = previous_reader_guest_base;
 }
 
 void CommandProcessor::ExecutePacket(u32 ptr, u32 count) {
@@ -746,8 +740,6 @@ void CommandProcessor::ExecutePacket(u32 ptr, u32 count) {
   }
   memory::RingBuffer reader(packet_buffer, count * sizeof(u32));
   reader.SetWriteOffset(count * sizeof(u32));
-  const u32 previous_reader_guest_base = reader_guest_base_;
-  reader_guest_base_ = ptr;
   do {
     if (!ExecutePacket(&reader)) {
       REXGPU_ERROR("ExecutePacket failed to execute a packet");
@@ -755,7 +747,6 @@ void CommandProcessor::ExecutePacket(u32 ptr, u32 count) {
       break;
     }
   } while (reader.GetReadCount() && worker_running_);
-  reader_guest_base_ = previous_reader_guest_base;
 }
 
 bool CommandProcessor::ExecutePacket(memory::RingBuffer* reader) {
@@ -1395,25 +1386,12 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,
       index_buffer_info.count = vgt_draw_initiator.num_indices;
     } break;
     case xenos::SourceSelect::kImmediate: {
-      // The indices follow in the packet, big endian like a guest index buffer, and are read from
-      // the buffer the packet is in.
-      const size_t read_offset = reader->GetReadOffset();
-      const size_t packet_bytes = static_cast<size_t>(count_remaining) * sizeof(u32);
-      if (read_offset + packet_bytes > reader->GetCapacity()) {
-        REXGPU_WARN("{}: immediate vertex indices wrap around the ring buffer, dropping the draw",
-                    opcode_name);
-        draw_succeeded = false;
-        break;
-      }
-      is_indexed = true;
-      const bool index_16 = vgt_draw_initiator.index_size == xenos::IndexFormat::kInt16;
-      index_buffer_info.guest_base = reader_guest_base_ + static_cast<u32>(read_offset);
-      index_buffer_info.endianness = index_16 ? xenos::Endian::k8in16 : xenos::Endian::k8in32;
-      index_buffer_info.format = vgt_draw_initiator.index_size;
-      index_buffer_info.length =
-          std::min(packet_bytes, static_cast<size_t>(vgt_draw_initiator.num_indices) *
-                                     (index_16 ? sizeof(u16) : sizeof(u32)));
-      index_buffer_info.count = vgt_draw_initiator.num_indices;
+      REXGPU_ERROR(
+          "{}: Using immediate vertex indices, which are not supported yet. "
+          "Report the title to ReXGlue developers!",
+          opcode_name, static_cast<u32>(vgt_draw_initiator.source_select));
+      draw_succeeded = false;
+      REX_ASSERT_ALWAYS();
     } break;
     case xenos::SourceSelect::kAutoIndex: {
       index_buffer_info.guest_base = 0;

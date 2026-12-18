@@ -2447,17 +2447,20 @@ u32 CountGLSL(const std::vector<u32>& words, u32 glsl_opcode) {
 
 /** tfetch2D r1, r0, tf0 exported to oC0, with the instruction's mag filter. */
 std::vector<u32> BuildFixedConversionUcode(
-    rex::xenos::TextureFilter mag_filter = rex::xenos::TextureFilter::kUseFetchConst) {
+    rex::xenos::TextureFilter mag_filter = rex::xenos::TextureFilter::kUseFetchConst,
+    rex::xenos::TextureFilter min_filter = rex::xenos::TextureFilter::kUseFetchConst) {
   namespace detail = rex::test::ucode_corpus_detail;
   detail::Instruction fetch = detail::TextureFetch2D(1, 0, 0);
-  fetch.words[1] = (fetch.words[1] & ~(u32{0b11} << 12)) | (std::to_underlying(mag_filter) << 12);
+  fetch.words[1] = (fetch.words[1] & ~(u32{0b1111} << 12)) |
+                   (std::to_underlying(mag_filter) << 12) | (std::to_underlying(min_filter) << 14);
   return detail::AssembleExecs(
       {fetch, detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 1)});
 }
 
 std::vector<u32> TranslateFixedConversion(
-    rex::xenos::TextureFilter mag_filter = rex::xenos::TextureFilter::kUseFetchConst) {
-  return rex::test::TranslateSPIRV(BuildFixedConversionUcode(mag_filter));
+    rex::xenos::TextureFilter mag_filter = rex::xenos::TextureFilter::kUseFetchConst,
+    rex::xenos::TextureFilter min_filter = rex::xenos::TextureFilter::kUseFetchConst) {
+  return rex::test::TranslateSPIRV(BuildFixedConversionUcode(mag_filter, min_filter));
 }
 
 }  // namespace
@@ -2481,12 +2484,17 @@ REX_TEST_CASE("Fetches convert fixed-point textures with the bits of the fetch c
 
 REX_TEST_CASE("Only fetches that may point sample snap narrow components and round integers",
               "[gpu]") {
-  // The texel of a snapped component, the fraction and the integer, and the stored value of each
-  // of the four unsigned-biased components.
-  CHECK(CountGLSL(TranslateFixedConversion(), GLSLstd450RoundEven) == 3 + 4);
+  // The texel of a snapped component, the fraction and the integer.
+  CHECK(CountGLSL(TranslateFixedConversion(), GLSLstd450RoundEven) == 3);
   const std::vector<u32> linear = TranslateFixedConversion(rex::xenos::TextureFilter::kLinear);
-  CHECK(CountGLSL(linear, GLSLstd450RoundEven) == 1 + 4);
+  CHECK(CountGLSL(linear, GLSLstd450RoundEven) == 1);
   CHECK(AndsWith(SPIRVValueGraph(linear), u32{1} << 26).empty());
+  // Point mag and min filters in the instruction also round the stored value of each of the four
+  // unsigned-biased components.
+  CHECK(CountGLSL(TranslateFixedConversion(rex::xenos::TextureFilter::kPoint,
+                                           rex::xenos::TextureFilter::kPoint),
+                  GLSLstd450RoundEven) ==
+        CountGLSL(TranslateFixedConversion(), GLSLstd450RoundEven) + 4);
 }
 
 REX_TEST_CASE("Unsigned-biased fetches round 8 bit components to multiples of 2^-14", "[gpu]") {

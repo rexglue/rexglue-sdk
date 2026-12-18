@@ -31,7 +31,6 @@
 #include "gpu/xenos/d3d12/render_target_cache.h"
 #include "gpu/xenos/d3d12/shader.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
-#include "gpu/xenos/pipeline_creation_queue.h"
 #include "gpu/xenos/primitive_processor.h"
 #include <rex/xenos/register.h>
 #include <rex/xenos/format.h>
@@ -435,7 +434,8 @@ class PipelineCache {
   std::mutex creation_request_lock_;
   std::condition_variable creation_request_cond_;
   /** Protected with creation_request_lock_, notify_one creation_request_cond_ when set. */
-  PipelineCreationQueue<Pipeline*, PipelineCreationPriorityComparator> creation_queue_;
+  std::priority_queue<Pipeline*, std::vector<Pipeline*>, PipelineCreationPriorityComparator>
+      creation_queue_;
   /**
    * Number of threads creating a pipeline, incremented on dequeue as the completion event must
    * not trigger before this is 0. Protected with creation_request_lock_.

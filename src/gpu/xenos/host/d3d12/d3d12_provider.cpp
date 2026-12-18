@@ -402,7 +402,6 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
   rasterizer_ordered_views_supported_ = false;
   resource_binding_tier_ = D3D12_RESOURCE_BINDING_TIER_1;
   tiled_resources_tier_ = D3D12_TILED_RESOURCES_TIER_NOT_SUPPORTED;
-  unaligned_block_textures_supported_ = false;
   D3D12_FEATURE_DATA_D3D12_OPTIONS options;
   if (SUCCEEDED(
           device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options)))) {
@@ -417,12 +416,6 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
   if (SUCCEEDED(
           device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS2, &options2, sizeof(options2)))) {
     programmable_sample_positions_tier_ = options2.ProgrammableSamplePositionsTier;
-  }
-  D3D12_FEATURE_DATA_D3D12_OPTIONS8 options8;
-  if (SUCCEEDED(
-          device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS8, &options8, sizeof(options8)))) {
-    unaligned_block_textures_supported_ =
-        static_cast<bool>(options8.UnalignedBlockTexturesSupported);
   }
   alpha_blend_factor_supported_ = false;
   D3D12_FEATURE_DATA_D3D12_OPTIONS13 options13;
@@ -464,8 +457,7 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
       "* Programmable sample positions: tier {}\n"
       "* Rasterizer ordered views: {}\n"
       "* Resource binding: tier {}\n"
-      "* Tiled resources: tier {}\n"
-      "* Unaligned block-compressed textures: {}",
+      "* Tiled resources: tier {}",
       alpha_blend_factor_supported_ ? "yes" : "no", dynamic_depth_bias_supported_ ? "yes" : "no",
       independent_front_and_back_stencil_ref_mask_supported_ ? "yes" : "no",
       virtual_address_bits_per_resource_,
@@ -473,7 +465,7 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
       ps_specified_stencil_reference_supported_ ? "yes" : "no",
       static_cast<u32>(programmable_sample_positions_tier_),
       rasterizer_ordered_views_supported_ ? "yes" : "no", static_cast<u32>(resource_binding_tier_),
-      static_cast<u32>(tiled_resources_tier_), unaligned_block_textures_supported_ ? "yes" : "no");
+      static_cast<u32>(tiled_resources_tier_));
 
   pfn_dxgi_get_debug_interface1_(0, IID_PPV_ARGS(&graphics_analysis_));
 

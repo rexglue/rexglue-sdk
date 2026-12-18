@@ -985,19 +985,13 @@ D3D12TextureCache::D3D12Texture::~D3D12Texture() {
 
 const D3D12TextureCache::HostFormat& D3D12TextureCache::GetHostFormat(TextureKey key) const {
   const HostFormat& host_format = kHostFormats[static_cast<u32>(key.format)];
-  const xenos::FormatInfo* format_info = xenos::FormatInfo::Get(key.format);
-  if (format_info->block_width == 1) {
-    return host_format;
-  }
   const HostFormat* decompressed = texture_host_formats::GetDecompressedHostFormat(key.format);
-  if (!decompressed) {
+  if (!decompressed || !host_format.is_block_compressed) {
     return host_format;
   }
-  if (format_info->block_width == 4 && format_info->block_height == 4) {
-    return *decompressed;
-  }
-  if (!host_format.is_block_compressed || (!(key.GetWidth() & (format_info->block_width - 1)) &&
-                                           !(key.GetHeight() & (format_info->block_height - 1)))) {
+  const xenos::FormatInfo* format_info = xenos::FormatInfo::Get(key.format);
+  if (!(key.GetWidth() & (format_info->block_width - 1)) &&
+      !(key.GetHeight() & (format_info->block_height - 1))) {
     return host_format;
   }
   return *decompressed;

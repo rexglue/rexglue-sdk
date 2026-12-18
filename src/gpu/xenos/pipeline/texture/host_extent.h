@@ -38,14 +38,6 @@ constexpr u32 GetScaledMipSize(u32 base_size, u32 scale, u32 level) {
   return std::max((base_size * scale) >> level, UINT32_C(1));
 }
 
-/**
- * One axis of the load footprint of a mip that is not packed: the guest mip scaled. Reduced
- * before scaling, it differs from the host mip size in both directions.
- */
-constexpr u32 GetScaledMipFootprint(u32 base_size, u32 scale, u32 level) {
-  return std::max(base_size >> level, UINT32_C(1)) * scale;
-}
-
 /** One axis of an upload copy: the host mip clamped to what the footprint holds. */
 constexpr u32 ClampScaledMipCopyExtent(u32 base_size, u32 scale, u32 level, u32 footprint) {
   return std::min(GetScaledMipSize(base_size, scale, level), footprint);

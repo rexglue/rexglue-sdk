@@ -2159,7 +2159,9 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
             }
             builder_->setBuildPoint(&block_sign_unsigned_biased);
             spv::Id sample_result_component_unsigned_biased = DecodeTextureUnsignedBiased(
-                sample_result_component_unsigned, conversion_bits, result_component_index);
+                sample_result_component_unsigned, conversion_bits, result_component_index,
+                instr.attributes.mag_filter == xenos::TextureFilter::kPoint &&
+                    instr.attributes.min_filter == xenos::TextureFilter::kPoint);
             builder_->createBranch(&block_sign_merge);
             builder_->setBuildPoint(&block_sign_gamma_start);
             spv::Id sample_result_component_gamma =
@@ -2527,7 +2529,7 @@ spv::Id SPIRVShaderTranslator::GetIsotropicLOD(spv::Id type_gradient, spv::Id gr
 }
 
 spv::Id SPIRVShaderTranslator::DecodeTextureUnsignedBiased(spv::Id value, spv::Id conversion_bits,
-                                                           u32 component) {
+                                                           u32 component, bool point_sampled) {
   spv::Id const_float_1 = builder_->makeFloatConstant(1.0f);
   spv::Id const_float_minus_1 = builder_->makeFloatConstant(-1.0f);
   spv::Id const_float_2 = builder_->makeFloatConstant(2.0f);
@@ -2539,14 +2541,18 @@ spv::Id SPIRVShaderTranslator::DecodeTextureUnsignedBiased(spv::Id value, spv::I
       builder_->createUnaryOp(spv::OpConvertUToF, type_float,
                               builder_->createBinOp(spv::OpShiftLeftLogical, type_uint,
                                                     builder_->makeUintConstant(1), width_minus_1));
-  spv::Id stored = builder_->CreateUnaryBuiltinCall(
-      type_float, ext_inst_glsl_std_450_, GLSLstd450RoundEven,
+  spv::Id stored = builder_->CreateNoContractionBinOp(
+      spv::OpFMul, type_float, value,
       builder_->CreateNoContractionBinOp(
-          spv::OpFMul, type_float, value,
-          builder_->CreateNoContractionBinOp(
-              spv::OpFSub, type_float,
-              builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, half, const_float_2),
-              const_float_1)));
+          spv::OpFSub, type_float,
+          builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, half, const_float_2),
+          const_float_1));
+  // A point sampled fetch reads one texel, rounded to the stored value. A filtered sample keeps
+  // the value between texels.
+  if (point_sampled) {
+    stored = builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
+                                              GLSLstd450RoundEven, stored);
+  }
   spv::Id biased = builder_->CreateNoContractionBinOp(
       spv::OpFDiv, type_float,
       builder_->CreateNoContractionBinOp(spv::OpFSub, type_float, stored, half),

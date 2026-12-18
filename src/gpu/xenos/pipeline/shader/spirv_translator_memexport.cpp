@@ -20,7 +20,6 @@
 
 #include <rex/assert.h>
 #include <rex/xenos/ucode.h>
-#include "gpu/xenos/memexport_format.h"
 #include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include <rex/bit.h>
@@ -172,11 +171,12 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
                               bool is_signed) -> spv::Id {
     return builder_->CreateTriBuiltinCall(
         type_float_vectors[count - 1], ext_inst_glsl_std_450_, GLSLstd450FClamp, value,
-        make_width_constant(
-            widths, count,
-            [is_signed](u32 width) { return memexport::IntegerMin(width, is_signed); }),
+        make_width_constant(widths, count,
+                            [is_signed](u32 width) {
+                              return is_signed ? -static_cast<f32>(u32{1} << (width - 1)) : 0.0f;
+                            }),
         make_width_constant(widths, count, [is_signed](u32 width) {
-          return memexport::IntegerMax(width, is_signed);
+          return static_cast<f32>((u32{1} << (width - u32{is_signed})) - 1);
         }));
   };
 

@@ -117,11 +117,11 @@ REX_TEST_CASE("The tail of a packed level 0 has the pitch and layer stride of th
     CHECK(layout.mips[0].z_layer_stride_block_rows == layout.base.z_layer_stride_block_rows);
     CHECK(layout.mips[0].array_layer_stride_bytes == layout.base.array_layer_stride_bytes);
   }
-  // Without a base the tail stays at the mip address with the mip strides.
+  // A fetch from level 1 up reads the tail at the base address with the same strides.
   const rex::xenos::GuestTextureLayout no_base = rex::xenos::GetGuestTextureLayout(
       DataDimension::k2DOrStacked, 2, 16, 72, 2, true, TextureFormat::k_8_8_8_8, true, false, 4);
-  CHECK(no_base.mips[0].row_pitch_bytes == 32 * 4);
-  CHECK(no_base.mips[0].z_layer_stride_block_rows == 128);
+  CHECK(no_base.mips[0].row_pitch_bytes == 64 * 4);
+  CHECK(no_base.mips[0].z_layer_stride_block_rows == 96);
 }
 
 REX_TEST_CASE("Mips of a texture without a packed level 0 stay at the mip address", "[gpu]") {
