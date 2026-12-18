@@ -59,6 +59,11 @@
 
 namespace rex::gpu::d3d12 {
 
+namespace shaders {
+#include "../shaders/bytecode/d3d12_5_1/float24_round_ps.h"
+#include "../shaders/bytecode/d3d12_5_1/float24_truncate_ps.h"
+}  // namespace shaders
+
 namespace {
 
 /** Blend reading the pixel shader's o1 in place of one reading the source color or alpha. */
@@ -2683,7 +2688,7 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
     }
     state_desc.PS.pShaderBytecode = runtime_description.pixel_shader->GetTranslatedBinary().data();
     state_desc.PS.BytecodeLength = runtime_description.pixel_shader->GetTranslatedBinary().size();
-  } else if (edram_rov_used || description.depth_float24_convert) {
+  } else if (edram_rov_used) {
     state_desc.PS.pShaderBytecode = depth_only_pixel_shader_.data();
     state_desc.PS.BytecodeLength = depth_only_pixel_shader_.size();
   } else {

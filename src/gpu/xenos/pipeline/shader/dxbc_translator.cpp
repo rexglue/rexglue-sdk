@@ -59,14 +59,11 @@ DXBCShaderTranslator::DXBCShaderTranslator(const XenosSettings& settings,
 }
 DXBCShaderTranslator::~DXBCShaderTranslator() = default;
 
-std::vector<u8> DXBCShaderTranslator::CreateDepthOnlyPixelShader(
-    Modification::DepthStencilMode depth_stencil_mode) {
+std::vector<u8> DXBCShaderTranslator::CreateDepthOnlyPixelShader() {
   is_depth_only_pixel_shader_ = true;
   Shader shader(xenos::ShaderType::kPixel, 0, nullptr, 0);
   shader.AnalyzeUcode(instruction_disassembly_buffer_, settings_.dump_shaders.Get());
-  Modification modification;
-  modification.pixel.depth_stencil_mode = depth_stencil_mode;
-  Shader::Translation& translation = *shader.GetOrCreateTranslation(modification.value);
+  Shader::Translation& translation = *shader.GetOrCreateTranslation(0);
   TranslateAnalyzedShader(translation);
   is_depth_only_pixel_shader_ = false;
   return translation.GetTranslatedBinary();
