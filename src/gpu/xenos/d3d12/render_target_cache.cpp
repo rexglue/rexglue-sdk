@@ -52,7 +52,6 @@ namespace shaders {
 #include "../shaders/bytecode/d3d12_5_1/resolve_clear_32bpp_scaled_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/resolve_clear_64bpp_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/resolve_clear_64bpp_scaled_cs.h"
-#include "../shaders/bytecode/d3d12_5_1/resolve_compare_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/resolve_fast_32bpp_1x2xmsaa_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/resolve_fast_32bpp_1x2xmsaa_scaled_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/resolve_fast_32bpp_4xmsaa_cs.h"
@@ -98,8 +97,6 @@ const D3D12RenderTargetCache::ResolveCopyShaderCode
          shaders::kResolveFull64BPPScaledCS, sizeof(shaders::kResolveFull64BPPScaledCS)},
         {shaders::kResolveFull128BPPCS, sizeof(shaders::kResolveFull128BPPCS),
          shaders::kResolveFull128BPPScaledCS, sizeof(shaders::kResolveFull128BPPScaledCS)},
-        {shaders::kResolveCompareCS, sizeof(shaders::kResolveCompareCS), shaders::kResolveCompareCS,
-         sizeof(shaders::kResolveCompareCS)},
 };
 
 const u32 D3D12RenderTargetCache::kTransferUsedRootParameters[static_cast<size_t>(
@@ -296,20 +293,6 @@ bool D3D12RenderTargetCache::Initialize() {
     return false;
   }
 
-  if (draw_resolution_scaled) {
-    resolve_copy_root_parameters[0].Constants.Num32BitValues =
-        sizeof(draw_state::ResolveCopyShaderConstants) / sizeof(u32);
-    resolve_copy_native_root_signature_ =
-        gpu::d3d12::objects::CreateRootSignature(provider, resolve_copy_root_signature_desc);
-    if (resolve_copy_native_root_signature_ == nullptr) {
-      REXGPU_ERROR(
-          "D3D12RenderTargetCache: Failed to create the 1x resolve copy root "
-          "signature");
-      Shutdown();
-      return false;
-    }
-  }
-
   for (size_t i = 0; i < static_cast<size_t>(draw_state::ResolveCopyShaderIndex::kCount); ++i) {
     const draw_state::ResolveCopyShaderTraits& resolve_copy_shader_info =
         draw_state::kResolveCopyShaderInfo[i];
@@ -322,10 +305,7 @@ bool D3D12RenderTargetCache::Initialize() {
                                : resolve_copy_shader_code.unscaled,
         draw_resolution_scaled ? resolve_copy_shader_code.scaled_size
                                : resolve_copy_shader_code.unscaled_size,
-        draw_resolution_scaled && draw_state::IsResolveCopyDestUnscaled(
-                                      static_cast<draw_state::ResolveCopyShaderIndex>(i))
-            ? resolve_copy_native_root_signature_
-            : resolve_copy_root_signature_);
+        resolve_copy_root_signature_);
     if (resolve_copy_pipeline == nullptr) {
       REXGPU_ERROR("D3D12RenderTargetCache: Failed to create {} resolve copy pipeline",
                    resolve_copy_shader_info.debug_name);
@@ -1138,8 +1118,6 @@ bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory&
         resolve_info.GetCopyShader(GetDrawResolutionScaleX(), GetDrawResolutionScaleY(),
                                    copy_shader_constants, copy_group_count_x, copy_group_count_y);
     REX_ASSERT(copy_group_count_x && copy_group_count_y);
-    const bool copy_dest_scaled = draw_resolution_scaled && !copy_native &&
-                                  !draw_state::IsResolveCopyDestUnscaled(copy_shader);
     if (copy_shader != draw_state::ResolveCopyShaderIndex::kUnknown) {
       const draw_state::ResolveCopyShaderTraits& copy_shader_info =
           draw_state::kResolveCopyShaderInfo[static_cast<size_t>(copy_shader)];

@@ -931,8 +931,8 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
              static_cast<bool>(rb_copy_dest_info.copy_dest_array), bpp_log2)) -
         1;
     u32 dest_addr_base = rb_copy_dest_base;
-    u32 dest_addr_x0 = static_cast<u32>(x0) >> dest_block_size_log2;
-    u32 dest_addr_y0 = static_cast<u32>(y0) >> dest_block_size_log2;
+    u32 dest_addr_x0 = static_cast<u32>(x0);
+    u32 dest_addr_y0 = static_cast<u32>(y0);
     if (!rb_copy_dest_info.copy_dest_array) {
       u32 dest_macro_tile_bytes_log2 = 2 * xenos::kTextureTileWidthHeightLog2 + bpp_log2;
       u32 dest_macro_phase = (rb_copy_dest_base & (xenos::kTextureSubresourceAlignmentBytes - 1)) >>
@@ -940,15 +940,13 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
       dest_addr_base -= dest_macro_phase << dest_macro_tile_bytes_log2;
       dest_addr_x0 += dest_macro_phase << xenos::kTextureTileWidthHeightLog2;
     }
-    u32 dest_addr_x1 = dest_addr_x0 + (static_cast<u32>(x1 - x0) >> dest_block_size_log2);
-    u32 dest_addr_y1 = dest_addr_y0 + (static_cast<u32>(y1 - y0) >> dest_block_size_log2);
+    u32 dest_addr_x1 = dest_addr_x0 + static_cast<u32>(x1 - x0);
+    u32 dest_addr_y1 = dest_addr_y0 + static_cast<u32>(y1 - y0);
     copy_dest_base_adjusted = dest_addr_base;
     info_out.copy_dest_coordinate_info.offset_x_div_8 =
-        ((dest_addr_x0 & dest_base_relative_x_mask) << dest_block_size_log2) >>
-        xenos::kResolveAlignmentPixelsLog2;
+        (dest_addr_x0 & dest_base_relative_x_mask) >> xenos::kResolveAlignmentPixelsLog2;
     info_out.copy_dest_coordinate_info.offset_y_div_8 =
-        ((dest_addr_y0 & dest_base_relative_y_mask) << dest_block_size_log2) >>
-        xenos::kResolveAlignmentPixelsLog2;
+        (dest_addr_y0 & dest_base_relative_y_mask) >> xenos::kResolveAlignmentPixelsLog2;
     u32 dest_base_x = dest_addr_x0 & ~dest_base_relative_x_mask;
     u32 dest_base_y = dest_addr_y0 & ~dest_base_relative_y_mask;
     if (rb_copy_dest_info.copy_dest_array) {
@@ -977,13 +975,8 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
                                                   rb_copy_dest_pitch.copy_dest_pitch, bpp_log2);
     }
   } else {
-    if (copy_compare) {
-      REXGPU_ERROR("Unsupported resolve comparing with a reference to format {}",
-                   dest_format_info.name);
-    } else {
-      REXGPU_ERROR("Tried to resolve to format {}, which is not a ColorFormat",
-                   dest_format_info.name);
-    }
+    REXGPU_ERROR("Tried to resolve to format {}, which is not a ColorFormat",
+                 dest_format_info.name);
     copy_dest_extent_start = copy_dest_base_adjusted;
     copy_dest_extent_end = copy_dest_base_adjusted;
   }
@@ -1063,10 +1056,6 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
     info_out.copy_dest_info.copy_dest_swap = false;
   }
 
-  info_out.rb_copy_func = regs[std::to_underlying(xenos::Register::RB_COPY_FUNC)];
-  info_out.rb_copy_ref = regs[std::to_underlying(xenos::Register::RB_COPY_REF)];
-  info_out.rb_copy_mask = regs[std::to_underlying(xenos::Register::RB_COPY_MASK)];
-
   info_out.rb_depth_clear = regs[std::to_underlying(xenos::Register::RB_DEPTH_CLEAR)];
   info_out.rb_color_clear = regs[std::to_underlying(xenos::Register::RB_COLOR_CLEAR)];
   info_out.rb_color_clear_lo = regs[std::to_underlying(xenos::Register::RB_COLOR_CLEAR_LO)];
@@ -1132,25 +1121,14 @@ ResolveCopyShaderIndex ResolveRequest::GetCopyShader(u32 draw_resolution_scale_x
 
   constants_out.dest_relative.edram_info = edram_info;
   constants_out.dest_relative.coordinate_info = coordinate_info;
-  constants_out.dest_relative.coordinate_info.average_integers =
-      integer_average && !is_depth &&
-      CanAverageResolveAsIntegers(
-          static_cast<xenos::ColorRenderTargetFormat>(color_edram_info.format),
-          color_edram_info.msaa_samples, copy_dest_coordinate_info.copy_sample_select,
-          copy_dest_info);
   constants_out.dest_relative.dest_info = copy_dest_info;
   constants_out.dest_relative.dest_coordinate_info = copy_dest_coordinate_info;
   constants_out.dest_base = copy_dest_base;
-  constants_out.compare_functions = rb_copy_func;
-  constants_out.compare_references = rb_copy_ref;
-  constants_out.compare_mask = rb_copy_mask;
 
   if (shader != ResolveCopyShaderIndex::kUnknown) {
-    const bool scaled = !IsResolveCopyDestUnscaled(shader);
     u32 width = (coordinate_info.width_div_8 << xenos::kResolveAlignmentPixelsLog2) *
-                (scaled ? draw_resolution_scale_x : 1);
-    u32 height = (height_div_8 << xenos::kResolveAlignmentPixelsLog2) *
-                 (scaled ? draw_resolution_scale_y : 1);
+                draw_resolution_scale_x;
+    u32 height = (height_div_8 << xenos::kResolveAlignmentPixelsLog2) * draw_resolution_scale_y;
     const ResolveCopyShaderTraits& shader_info =
         kResolveCopyShaderInfo[static_cast<size_t>(shader)];
     group_count_x_out =

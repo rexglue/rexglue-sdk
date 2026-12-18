@@ -30,7 +30,6 @@
 #include <rex/xenos/format.h>
 #include <rex/xenos/register.h>
 #include <rex/xenos/state.h>
-#include <rex/xenos/texture.h>
 
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/xenos_settings.h"

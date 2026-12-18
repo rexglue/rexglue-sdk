@@ -340,7 +340,6 @@ enum class FrontBufferColorSpace : u32 {
 enum class CopyCommand : u32 {
   kRaw = 0,
   kConvert = 1,
-  /** Writes a bit for each component, the result of comparing it with RB_COPY_REF. */
   kConstantOne = 2,
   kNull = 3,
 };

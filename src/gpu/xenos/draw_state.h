@@ -775,8 +775,6 @@ union ResolveCoordinates {
     /** Range 1 to 7. */
     u32 draw_resolution_scale_x : 3;
     u32 draw_resolution_scale_y : 3;
-    /** Full resolve copies average 8_8_8_8 and 2_10_10_10 as integers (resolve_integer_average). */
-    u32 average_integers : 1;
   };
   ResolveCoordinates() : packed(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(packed)); }
 };
@@ -826,12 +824,6 @@ enum class ResolveCopyShaderIndex : u8 {
   kFull64bpp,
   kFull128bpp,
 
-  /**
-   * xenos::CopyCommand::kConstantOne to k_DXT3A_AS_1_1_1_1. Writes unscaled memory from EDRAM of
-   * any scale, the pixels are too small for the scaled layout.
-   */
-  kCompare,
-
   kCount,
   kUnknown = kCount,
 };
@@ -855,11 +847,6 @@ struct REX_GPU_XENOS_API ResolveCopyShaderTraits {
   u32 group_size_x_log2, group_size_y_log2;
 };
 
-/** Whether the shader writes unscaled memory even with resolution scaling. */
-constexpr bool IsResolveCopyDestUnscaled(ResolveCopyShaderIndex shader) {
-  return shader == ResolveCopyShaderIndex::kCompare;
-}
-
 REX_GPU_XENOS_API extern const ResolveCopyShaderTraits
     kResolveCopyShaderInfo[static_cast<size_t>(ResolveCopyShaderIndex::kCount)];
 
@@ -873,10 +860,6 @@ struct REX_GPU_XENOS_API ResolveCopyShaderConstants {
   };
   DestRelative dest_relative;
   u32 dest_base;
-  /** Only for ResolveCopyShaderIndex::kCompare. */
-  u32 compare_functions;
-  u32 compare_references;
-  u32 compare_mask;
 };
 
 struct REX_GPU_XENOS_API ResolveClearShaderConstants {
@@ -925,11 +908,6 @@ struct REX_GPU_XENOS_API ResolveRequest {
   u32 copy_dest_extent_start;
   u32 copy_dest_extent_length;
 
-  /** Of xenos::CopyCommand::kConstantOne, with a CompareFunction in each 4 bits of the first. */
-  u32 rb_copy_func;
-  u32 rb_copy_ref;
-  u32 rb_copy_mask;
-
   /** The clear shaders always write to a uint4 view of EDRAM. */
   u32 rb_depth_clear;
   u32 rb_color_clear;
@@ -938,9 +916,6 @@ struct REX_GPU_XENOS_API ResolveRequest {
   bool IsCopyingDepth() const {
     return rb_copy_control.copy_src_select >= xenos::kMaxColorRenderTargets;
   }
-
-  /** Whether the bits of the source are copied, to a format of the same size. */
-  bool IsCopyingBits() const;
 
   /**
    * Returns the EDRAM tile span of the copy source, see GetResolveEDRAMTileSpan.
