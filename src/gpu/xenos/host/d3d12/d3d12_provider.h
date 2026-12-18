@@ -99,7 +99,6 @@ class D3D12Provider : public GraphicsProvider {
   bool IsDynamicDepthBiasSupported() const { return dynamic_depth_bias_supported_; }
   D3D12_RESOURCE_BINDING_TIER GetResourceBindingTier() const { return resource_binding_tier_; }
   D3D12_TILED_RESOURCES_TIER GetTiledResourcesTier() const { return tiled_resources_tier_; }
-  bool IsUnalignedBlockTextureSupported() const { return unaligned_block_textures_supported_; }
   u32 GetVirtualAddressBitsPerResource() const { return virtual_address_bits_per_resource_; }
 
   HRESULT SerializeRootSignature(const D3D12_ROOT_SIGNATURE_DESC* desc,
