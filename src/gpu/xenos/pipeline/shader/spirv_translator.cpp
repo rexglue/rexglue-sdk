@@ -174,8 +174,6 @@ void SPIRVShaderTranslator::StartTranslation() {
   builder_ = std::make_unique<SPIRVBuilder>(features_.spirv_version, (kSPIRVMagicToolID << 16) | 1,
                                             nullptr);
   alu_precision_ = GetAluPrecision();
-  float16_extended_range_ = IsFloat16ExtendedRange();
-  float16_extended_range_render_targets_ = IsFloat16ExtendedRangeRenderTargets();
 
   builder_->addCapability(IsSPIRVTessEvalShader() ? spv::CapabilityTessellation
                                                   : spv::CapabilityShader);

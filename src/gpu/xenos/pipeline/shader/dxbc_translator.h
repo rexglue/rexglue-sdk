@@ -866,16 +866,6 @@ class DXBCShaderTranslator : public ShaderTranslator {
   void ROVUnpackColor(u32 rt_index, u32 packed_temp, u32 packed_temp_components, u32 color_temp,
                       u32 temp1, u32 temp1_component, u32 temp2, u32 temp2_component);
   /**
-   * Converts float32 components to Xenos float16 with the extended range in their low 16 bits, as
-   * f32tof16 but with exponent 31 holding finite values up to 131008. NaN becomes 0 and larger
-   * magnitudes saturate. See float16_extended_range.h. Pushes and pops two temporaries.
-   *
-   * @param dest_temp Temporary register receiving the float16 values, may be src_temp.
-   * @param src_temp Temporary register holding the float32 values.
-   * @param components Mask of the components to convert.
-   */
-  void Float32ToF16ExtendedRange(u32 dest_temp, u32 src_temp, u32 components);
-  /**
    * Converts Xenos float16 with the extended range in the low 16 bits of components, with zeros
    * above, to float32, as f16tof32 but with exponent 31 read as finite values. Pushes and pops two
    * temporaries.
@@ -1245,10 +1235,6 @@ class DXBCShaderTranslator : public ShaderTranslator {
 
   /** Taken from GetAluPrecision when the translation starts. */
   alu::Precision alu_precision_;
-  /** Taken from IsFloat16ExtendedRange when the translation starts. */
-  bool float16_extended_range_ = false;
-  /** Taken from IsFloat16ExtendedRangeRenderTargets when the translation starts. */
-  bool float16_extended_range_render_targets_ = false;
   /** Whether the result of the ALU operation being translated may reach a sensitive use. */
   bool alu_result_rounding_sensitive_;
   /** Whether the immediate constant buffer of the estimate coefficients is declared. */

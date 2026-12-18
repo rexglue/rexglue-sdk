@@ -636,8 +636,6 @@ void DXBCShaderTranslator::StartPixelShader() {
 
 void DXBCShaderTranslator::StartTranslation() {
   alu_precision_ = GetAluPrecision();
-  float16_extended_range_ = IsFloat16ExtendedRange();
-  float16_extended_range_render_targets_ = IsFloat16ExtendedRangeRenderTargets();
   Modification shader_modification = GetDXBCShaderModification();
   u32 interpolator_register_mask = GetModificationInterpolatorMask();
   u32 interpolator_register_count = rex::BitCount(interpolator_register_mask);
