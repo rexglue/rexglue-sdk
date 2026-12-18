@@ -33,7 +33,6 @@
 #include <rex/math.h>
 #include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/draw_state.h"
-#include "gpu/xenos/host_render_target_unorm.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include <rex/title.h>
@@ -6154,12 +6153,6 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
         std::bit_cast<f32>(UINT32_C(0x3F800000) + (color_exp_bias << 23));
     dirty |= system_constants_.color_exp_bias[i] != color_exp_bias_scale;
     system_constants_.color_exp_bias[i] = color_exp_bias_scale;
-    const u32 color_unorm_max =
-        !edram_fragment_shader_interlock && GetXenosSettings().host_render_target_exact_unorm.Get()
-            ? host_render_target_unorm::GetColorUnormMax(color_info.color_format)
-            : 0;
-    dirty |= system_constants_.color_unorm_max[i] != color_unorm_max;
-    system_constants_.color_unorm_max[i] = color_unorm_max;
     if (edram_fragment_shader_interlock) {
       dirty |= system_constants_.edram_rt_keep_mask[i][0] != rt_keep_masks[i][0];
       system_constants_.edram_rt_keep_mask[i][0] = rt_keep_masks[i][0];

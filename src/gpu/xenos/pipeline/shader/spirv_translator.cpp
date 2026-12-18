@@ -320,7 +320,6 @@ void SPIRVShaderTranslator::StartTranslation() {
       {"edram_blend_constant", offsetof(SystemConstants, edram_blend_constant), type_float4},
       {"texture_integer_scale_bits", offsetof(SystemConstants, texture_integer_scale_bits),
        type_uint4_array_8},
-      {"color_unorm_max", offsetof(SystemConstants, color_unorm_max), type_uint4},
   };
   id_vector_temp_.clear();
   id_vector_temp_.reserve(rex::CountOf(system_constants));

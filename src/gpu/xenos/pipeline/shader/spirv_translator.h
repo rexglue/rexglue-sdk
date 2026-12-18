@@ -400,9 +400,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * The SPIR-V translator reads the conversion of GetTextureFixedConversionBits instead.
      */
     alignas(16) u32 texture_integer_scale_bits[32];
-
-    /** With SetHostRenderTargetExactUnorm, host_render_target_unorm::GetColorUnormMax per RT. */
-    alignas(16) u32 color_unorm_max[4];
   };
 
   enum ConstantBuffer : u8 {
@@ -493,12 +490,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   u64 GetDefaultPixelShaderModification(u32 dynamic_addressable_register_count) const override;
 
   /**
-   * On the host render target path, converts the color of a render target with a nonzero
-   * color_unorm_max system constant to the unorm value of the format, as
-   * host_render_target_unorm::ConvertComponent, before the host converts it.
-   */
-  void SetHostRenderTargetExactUnorm(bool enabled) { host_render_target_exact_unorm_ = enabled; }
-  bool IsHostRenderTargetExactUnorm() const { return host_render_target_exact_unorm_; }
    * With draw resolution scaling, fetches of resolution scaled textures take their offsets in host
    * texels and getWeights its weights between host texels, as GetTextureResolutionScaleAxes. On by
    * default.
@@ -1271,12 +1262,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       spv::Id dest_alpha, spv::Id constant_color_clamped, spv::Id constant_alpha_clamped,
       spv::Id equation, spv::Id source_factor, spv::Id dest_factor);
 
-  /**
-   * With SetHostRenderTargetExactUnorm, converts a float4 color to the unorm value of the
-   * render target's color_unorm_max when it is nonzero.
-   */
-  spv::Id ConvertHostRenderTargetUnorm(spv::Id color, u32 color_target_index);
-
   Features features_;
   bool native_2x_msaa_with_attachments_;
   bool native_2x_msaa_no_attachments_;
@@ -1403,7 +1388,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantEDRAMRTClamp,
     kSystemConstantEDRAMBlendConstant,
     kSystemConstantTextureIntegerScaleBits,
-    kSystemConstantColorUnormMax,
   };
   spv::Id uniform_system_constants_;
   spv::Id uniform_float_constants_;
@@ -1495,8 +1479,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id var_main_tfetch_gradients_h_;
   spv::Id var_main_tfetch_gradients_v_;
   spv::Id var_main_registers_;
-  /** Set by SetHostRenderTargetExactUnorm. */
-  bool host_render_target_exact_unorm_ = false;
   /** Set by SetScaledTextureOffsets. */
   bool scaled_texture_offsets_ = true;
   spv::Id var_main_memexport_address_;

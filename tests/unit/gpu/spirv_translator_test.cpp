@@ -2458,55 +2458,6 @@ REX_TEST_CASE("A 2D fetch scales each register gradient by the exponent bias of 
 
 namespace {
 
-REX_TEST_CASE("host_render_target_exact_unorm is off by default", "[gpu]") {
-  XenosOwner settings;
-  CHECK_FALSE(settings.host_render_target_exact_unorm.Get());
-  rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
-                                             true, false);
-  CHECK_FALSE(translator.IsHostRenderTargetExactUnorm());
-}
-
-REX_TEST_CASE("Host render target colors convert to their unorm value with the exact unorm setting",
-              "[gpu]") {
-  for (rex::xenos::ucode::ExportRegister export_register :
-       {rex::xenos::ucode::ExportRegister::kPSColor0,
-        rex::xenos::ucode::ExportRegister::kPSColor3}) {
-    INFO("export register " << std::to_underlying(export_register));
-    const std::array<u32, 6> ucode = ExportMaxUcode(export_register);
-    rex::test::SPIRVTranslateOptions options;
-    const std::vector<u32> off = rex::test::TranslateSPIRV(ucode, options);
-    options.host_render_target_exact_unorm = true;
-    const std::vector<u32> on = rex::test::TranslateSPIRV(ucode, options);
-    CHECK_FALSE(HasFloatConstant(off, 8388608.0f));
-    CHECK(HasFloatConstant(on, 8388608.0f));
-    for (float reciprocal : {1.0f / 255.0f, 1.0f / 1023.0f, 1.0f / 3.0f}) {
-      CHECK(HasFloatConstant(on, reciprocal));
-    }
-    // One branch on the maximum of the render target.
-    CHECK(CountOpcode(on, spv::OpSelectionMerge) == CountOpcode(off, spv::OpSelectionMerge) + 1);
-    const PhiCheck phis = CheckPhis(on);
-    CHECK(phis.undominated_incoming == 0);
-    CHECK(phis.unused == 0);
-  }
-}
-
-REX_TEST_CASE("Interlock shaders translate the same with the exact unorm setting", "[gpu]") {
-  const std::array<u32, 6> ucode = ExportMaxUcode(rex::xenos::ucode::ExportRegister::kPSColor0);
-  rex::test::SPIRVTranslateOptions options;
-  options.fsi = true;
-  const std::vector<u32> off = rex::test::TranslateSPIRV(ucode, options);
-  options.host_render_target_exact_unorm = true;
-  CHECK(rex::test::TranslateSPIRV(ucode, options) == off);
-}
-
-namespace {
-
-  modification.value = 0;
-  modification.pixel.premultiply_source_alpha_fixed16_scaled = 0b1111;
-  CHECK(modification.value == rex::u64{0b1111} << 57);
-  modification.value = 0;
-  modification.pixel.interpolators_flat = 1;
-  CHECK(modification.value == rex::u64{1} << 62);
 /** The OpAccessChain results into the system constants at the member, with any element indices. */
 std::set<u32> SystemConstantElementAccesses(const std::vector<u32>& words,
                                             const std::string& name) {
