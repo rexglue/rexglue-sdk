@@ -11,6 +11,7 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <utility>
 #include <vector>
 
@@ -69,6 +70,20 @@ bool Contains(const std::vector<u32>& values, u32 value) {
     }
   }
   return false;
+}
+
+/** Count of an opcode in the module. */
+u32 CountOpcode(const std::vector<unsigned int>& words, spv::Op opcode) {
+  u32 count = 0;
+  for (size_t i = 5; i < words.size();) {
+    const u32 word_count = words[i] >> 16;
+    if (!word_count) {
+      break;
+    }
+    count += (words[i] & 0xFFFFu) == u32(opcode);
+    i += word_count;
+  }
+  return count;
 }
 
 /** Storage classes of the variables in the interface of the only entry point. */
@@ -138,6 +153,30 @@ REX_TEST_CASE("Vulkan built-in geometry shaders take the input primitive of thei
     CHECK(Contains(modes, c.input));
     CHECK(Contains(modes, spv::ExecutionModeOutputTriangleStrip));
     CHECK(Contains(modes, spv::ExecutionModeOutputVertices));
+  }
+}
+
+REX_TEST_CASE("Vulkan built-in geometry shaders pass the flat interpolator copies", "[gpu]") {
+  for (const PipelineGeometryShader type :
+       {PipelineGeometryShader::kRectangleList, PipelineGeometryShader::kQuadList}) {
+    CAPTURE(static_cast<u32>(type));
+    GeometryShaderKey key = MakeKey(type, 2, 1);
+    const auto count_interface = [](const std::vector<unsigned int>& words, u32 storage_class) {
+      return std::ranges::count(GetInterfaceStorageClasses(words), storage_class);
+    };
+    const SPIRVShaderTranslator::Features features(true);
+    const std::vector<unsigned int> smooth = BuildGeometryShader(key, features);
+    key.flat_interpolator_copies = 1;
+    const std::vector<unsigned int> flat = BuildGeometryShader(key, features);
+    CHECK(count_interface(flat, spv::StorageClassInput) ==
+          count_interface(smooth, spv::StorageClassInput) + 2);
+    CHECK(count_interface(flat, spv::StorageClassOutput) ==
+          count_interface(smooth, spv::StorageClassOutput) + 2);
+    // Both copies are written again for every vertex.
+    CHECK(CountOpcode(flat, spv::OpStore) == CountOpcode(smooth, spv::OpStore) + 2 * 4);
+    CHECK(CountOpcode(flat, spv::OpEmitVertex) == CountOpcode(smooth, spv::OpEmitVertex));
+    key.provoking_vertex_last = 1;
+    CHECK(BuildGeometryShader(key, features) != flat);
   }
 }
 

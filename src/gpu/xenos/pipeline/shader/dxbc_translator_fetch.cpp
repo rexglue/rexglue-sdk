@@ -127,10 +127,12 @@ void DXBCShaderTranslator::ProcessVertexFetchInstruction(
   if (uav_index_shared_memory_ == kBindingIndexUnallocated) {
     uav_index_shared_memory_ = uav_count_++;
   }
+  const dxbc::Src first_word_address_src = address_src;
   for (u32 i = 0; i < 2; ++i) {
     if (i) {
       a_.OpElse();
     }
+    address_src = first_word_address_src;
     dxbc::Src shared_memory_src(
         i ? dxbc::Src::U(uav_index_shared_memory_, std::to_underlying(UAVRegister::kSharedMemory))
           : dxbc::Src::T(srv_index_shared_memory_,

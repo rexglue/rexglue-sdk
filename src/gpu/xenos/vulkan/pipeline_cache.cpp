@@ -660,37 +660,10 @@ VulkanShader* VulkanPipelineCache::LoadShader(xenos::ShaderType shader_type,
   return raw;
 }
 
-bool VulkanPipelineCache::IsGeometryShaderUsed(
-    const PrimitiveProcessor::ProcessingResult& primitive_processing_result) {
-  if (primitive_processing_result.IsTessellated() ||
-      primitive_processing_result.host_vertex_shader_type !=
-          Shader::HostVertexShaderType::kVertex) {
-    return false;
-  }
-  switch (primitive_processing_result.host_primitive_type) {
-    case xenos::PrimitiveType::kPointList:
-    case xenos::PrimitiveType::kRectangleList:
-    case xenos::PrimitiveType::kQuadList:
-      return true;
-    default:
-      return false;
-  }
-}
-
-u32 VulkanPipelineCache::GetCurrentFlatInterpolators(
-    const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
-    u32 interpolator_mask) const {
-  const auto& device_properties = command_processor_.GetVulkanDevice()->GetProperties();
-  draw_state::FlatInterpolationHost host;
-  host.copies_supported =
-      render_target_cache_.GetPath() == RenderTargetCache::Path::kHostRenderTargets;
-  host.geometry_shader = IsGeometryShaderUsed(primitive_processing_result);
-  host.max_output_locations = (primitive_processing_result.IsTessellated()
-                                   ? device_properties.maxTessellationEvaluationOutputComponents
-                                   : device_properties.maxVertexOutputComponents) /
-                              4;
-  host.max_input_locations = device_properties.maxFragmentInputComponents / 4;
-  return draw_state::GetFlatInterpolatorCopies(register_file_, interpolator_mask, host);
+u32 VulkanPipelineCache::GetCurrentFlatInterpolators(u32 interpolator_mask) const {
+  return draw_state::GetFlatInterpolators(
+      register_file_,
+      shader_translator_->GetFeatures().GetFlatInterpolatorCopyMask(interpolator_mask));
 }
 
 SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentVertexShaderModification(
@@ -812,6 +785,7 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
             !render_target_cache_.IsFixedRGBA16TruncatedToMinus1To1()));
     modification.pixel.interpolators_flat = static_cast<u32>(interpolators_flat);
   } else {
+    modification.pixel_interlock.interpolators_flat = static_cast<u32>(interpolators_flat);
     SPIRVShaderTranslator::SetInterlockPixelModification(
         modification,
         draw_state::GetInterlockPixelShaderSpecialization(
@@ -1262,6 +1236,7 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
           SPIRVShaderTranslator::AreInterpolatorsFlat(
               SPIRVShaderTranslator::Modification(description_out.pixel_shader_modification),
               render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock),
+      IsGeometryShaderUsed(description_out),
       device_properties.SupportsProvokingVertexLastPerPipeline()));
 
   description_out.depth_clamp_enable =
@@ -1402,7 +1377,7 @@ bool VulkanPipelineCache::IsPipelineSupported(const PipelineDescription& descrip
     return false;
   }
 
-  if (description.provoking_vertex_last &&
+  if (description.provoking_vertex_last && !IsGeometryShaderUsed(description) &&
       !device_properties.SupportsProvokingVertexLastPerPipeline()) {
     return false;
   }
@@ -1427,26 +1402,6 @@ bool VulkanPipelineCache::IsPipelineSupported(const PipelineDescription& descrip
       SPIRVShaderTranslator::Modification(description.pixel_shader_modification)
           .pixel.rt0_dual_source_blend) {
     return false;
-  }
-
-  // Stored flat interpolator copies must fit this device and come from the vertex shader.
-  if (description.pixel_shader_hash) {
-    const SPIRVShaderTranslator::Modification pixel_shader_modification(
-        description.pixel_shader_modification);
-    if (SPIRVShaderTranslator::AreInterpolatorsFlat(
-            pixel_shader_modification,
-            render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock)) {
-      const u32 locations = 2 * rex::BitCount(pixel_shader_modification.pixel.interpolator_mask);
-      const u32 max_output_components =
-          vertex_shader_stage == VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT
-              ? device_properties.maxTessellationEvaluationOutputComponents
-              : device_properties.maxVertexOutputComponents;
-      if (description.geometry_shader != PipelineGeometryShader::kNone ||
-          locations > max_output_components / 4 ||
-          locations > device_properties.maxFragmentInputComponents / 4) {
-        return false;
-      }
-    }
   }
 
   if (!device_properties.constantAlphaColorBlendFactors) {
@@ -1549,7 +1504,7 @@ VkShaderModule VulkanPipelineCache::GetTessellationControlShader(
 }
 
 bool VulkanPipelineCache::GetGeometryShaderKey(
-    PipelineGeometryShader geometry_shader_type,
+    PipelineGeometryShader geometry_shader_type, bool provoking_vertex_last,
     SPIRVShaderTranslator::Modification vertex_shader_modification,
     SPIRVShaderTranslator::Modification pixel_shader_modification, GeometryShaderKey& key_out) {
   if (geometry_shader_type == PipelineGeometryShader::kNone) {
@@ -1573,6 +1528,8 @@ bool VulkanPipelineCache::GetGeometryShaderKey(
   key.has_point_coordinates = pixel_shader_modification.pixel.param_gen_point;
   key.point_ps_ucp_mode = vertex_shader_modification.vertex.point_ps_ucp_mode;
   key.cull_distances_as_clip = vertex_shader_modification.vertex.cull_distances_as_clip;
+  key.flat_interpolator_copies = vertex_shader_modification.vertex.flat_interpolator_copies;
+  key.provoking_vertex_last = static_cast<u32>(provoking_vertex_last);
   key_out = key;
   return true;
 }
@@ -1680,8 +1637,9 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
 
   VkShaderModule geometry_shader = VK_NULL_HANDLE;
   GeometryShaderKey geometry_shader_key;
-  if (GetGeometryShaderKey(description.geometry_shader, vertex_shader_modification,
-                           pixel_shader_modification, geometry_shader_key)) {
+  if (GetGeometryShaderKey(description.geometry_shader, description.provoking_vertex_last != 0,
+                           vertex_shader_modification, pixel_shader_modification,
+                           geometry_shader_key)) {
     geometry_shader = GetGeometryShader(geometry_shader_key);
     if (geometry_shader == VK_NULL_HANDLE) {
       return fail("geometry_shader_unavailable");
@@ -1969,7 +1927,7 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
   rasterization_state.lineWidth = 1.0f;
   VkPipelineRasterizationProvokingVertexStateCreateInfoEXT rasterization_provoking_vertex_state =
       {};
-  if (description.provoking_vertex_last) {
+  if (description.provoking_vertex_last && !IsGeometryShaderUsed(description)) {
     rasterization_provoking_vertex_state.sType =
         VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_PROVOKING_VERTEX_STATE_CREATE_INFO_EXT;
     rasterization_provoking_vertex_state.provokingVertexMode =

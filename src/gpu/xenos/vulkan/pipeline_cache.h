@@ -92,9 +92,7 @@ class VulkanPipelineCache {
    * for none. Draws with any pass true to the shader
    * modifications.
    */
-  u32 GetCurrentFlatInterpolators(
-      const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
-      u32 interpolator_mask) const;
+  u32 GetCurrentFlatInterpolators(u32 interpolator_mask) const;
 
   // The shader must have microcode analyzed.
   SPIRVShaderTranslator::Modification GetCurrentVertexShaderModification(
@@ -194,7 +192,10 @@ class VulkanPipelineCache {
     xenos::StencilOp stencil_back_depth_fail_op : 3;
     xenos::CompareFunction stencil_back_compare_op : 3;
     u32 sample_rate_shading : 1;
-    /** Flat interpolators take the last vertex of each primitive, from VK_EXT_provoking_vertex. */
+    /**
+     * Flat interpolators take the last vertex of each primitive, from the geometry shader or
+     * VK_EXT_provoking_vertex.
+     */
     u32 provoking_vertex_last : 1;
     u32 padding : 18;
 
@@ -315,11 +316,11 @@ class VulkanPipelineCache {
       PipelineDescription& description_out) const;
 
   bool IsPipelineSupported(const PipelineDescription& description) const;
-
-  /** Whether a built-in geometry shader expands the primitives, as GetCurrentStateDescription. */
-  static bool IsGeometryShaderUsed(
-      const PrimitiveProcessor::ProcessingResult& primitive_processing_result);
+  static bool IsGeometryShaderUsed(const PipelineDescription& description) {
+    return description.geometry_shader != PipelineGeometryShader::kNone;
+  }
   static bool GetGeometryShaderKey(PipelineGeometryShader geometry_shader_type,
+                                   bool provoking_vertex_last,
                                    SPIRVShaderTranslator::Modification vertex_shader_modification,
                                    SPIRVShaderTranslator::Modification pixel_shader_modification,
                                    GeometryShaderKey& key_out);

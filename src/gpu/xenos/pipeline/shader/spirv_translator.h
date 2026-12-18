@@ -12,6 +12,7 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -153,6 +154,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       u32 rt0_format : xenos::kColorRenderTargetFormatBits;
       u32 rt1_format : xenos::kColorRenderTargetFormatBits;
       u32 rt2_format : xenos::kColorRenderTargetFormatBits;
+      /** As in pixel. */
+      u32 interpolators_flat : 1;
     } pixel_interlock;
     u64 value = 0;
 
@@ -443,6 +446,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
 
     u32 max_storage_buffer_range;
 
+    /** Between all stages, besides the position and 8 clip and cull distances. */
+    u32 max_interpolator_locations;
+
     bool full_draw_index_uint32;
 
     bool vertex_pipeline_stores_and_atomics;
@@ -467,6 +473,17 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * fine derivatives. Configuration, off in both constructors.
      */
     bool interlock_quad_swaps;
+
+    /** Returns the lowest interpolators of the mask that have a location for a Flat copy. */
+    u32 GetFlatInterpolatorCopyMask(u32 interpolator_mask) const {
+      const u32 count = static_cast<u32>(std::popcount(interpolator_mask));
+      u32 copied = 0;
+      for (u32 i = count; i < max_interpolator_locations && interpolator_mask; ++i) {
+        copied |= interpolator_mask & (~interpolator_mask + 1);
+        interpolator_mask &= interpolator_mask - 1;
+      }
+      return copied;
+    }
   };
 
   SPIRVShaderTranslator(const Features& features, bool native_2x_msaa_with_attachments,
@@ -478,6 +495,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
         edram_fragment_shader_interlock_(edram_fragment_shader_interlock),
         draw_resolution_scale_x_(draw_resolution_scale_x ? draw_resolution_scale_x : 1),
         draw_resolution_scale_y_(draw_resolution_scale_y ? draw_resolution_scale_y : 1) {}
+
+  const Features& GetFeatures() const { return features_; }
 
   u64 GetDefaultVertexShaderModification(u32 dynamic_addressable_register_count,
                                          Shader::HostVertexShaderType host_vertex_shader_type =
@@ -522,13 +541,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
            depth_stencil_mode == Modification::DepthStencilMode::kFloat24Rounding;
   }
 
-  /**
-   * Whether a pixel shader with the modification takes flat interpolators from their Flat copies.
-   * The interlock pixel modification has no bit for it.
-   */
+  /** Whether a pixel shader with the modification takes flat interpolators from Flat copies. */
   static bool AreInterpolatorsFlat(Modification modification,
                                    bool edram_fragment_shader_interlock) {
-    return !edram_fragment_shader_interlock && modification.pixel.interpolators_flat;
+    return edram_fragment_shader_interlock ? modification.pixel_interlock.interpolators_flat
+                                           : modification.pixel.interpolators_flat;
   }
 
   /** Returns 0 for a sample count left to run time, otherwise the sample count plus 1. */
@@ -762,14 +779,14 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     Modification modification = GetSPIRVShaderModification();
     if (IsVertexShader()) {
       return (modification.vertex.flat_interpolator_copies && !IsSPIRVComputeShader())
-                 ? modification.vertex.interpolator_mask
+                 ? features_.GetFlatInterpolatorCopyMask(modification.vertex.interpolator_mask)
                  : 0;
     }
     if (is_depth_only_fragment_shader_ ||
         !AreInterpolatorsFlat(modification, edram_fragment_shader_interlock_)) {
       return 0;
     }
-    return modification.pixel.interpolator_mask;
+    return features_.GetFlatInterpolatorCopyMask(modification.pixel.interpolator_mask);
   }
 
   /**
@@ -932,6 +949,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id ALUMultiply(spv::Id a, spv::Id b);
   /** Only in vertex shaders. */
   spv::Id ALUMultiplyAdd(spv::Id a, spv::Id b, spv::Id c);
+  /**
+   * Compares floats or float vectors with a float comparison op. In vertex shaders denormal
+   * operands compare as zeros of their sign, as on the console, also on hosts that keep denormals.
+   */
+  spv::Id ALUCompare(spv::Op op, spv::Id a, spv::Id b);
   /**
    * Conditionally discards the current fragment and changes the build point. Outstanding memory
    * exports are performed first.
@@ -1506,6 +1528,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   /** int count of the calls in progress, up to 4, created with the return addresses. */
   spv::Id var_main_call_depth_;
   spv::Id var_main_address_register_;
+  /** The a0 from before the current instruction if its scalar operation needs it, or NoResult. */
+  spv::Id previous_address_register_ = spv::NoResult;
   spv::Id var_main_previous_scalar_;
   /** int, `base + index * stride` in dwords from the last vfetch_full, needed by vfetch_mini. */
   spv::Id var_main_vfetch_address_;

@@ -2018,6 +2018,12 @@ void VulkanCommandProcessor::WriteRegister(u32 index, u32 value) {
               ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFloatPixel);
         }
       } else {
+        // What reads out of the range of the pixel shader's constants give.
+        if (!float_constant_index && Shader::ConstantRegisterMap::HasOutOfRangeFloatConstant(
+                                         current_float_constant_map_pixel_)) {
+          current_constant_buffers_up_to_date_ &=
+              ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFloatPixel);
+        }
         if (current_float_constant_map_vertex_[float_constant_index >> 6] &
             (1ull << (float_constant_index & 63))) {
           current_constant_buffers_up_to_date_ &=
@@ -2082,6 +2088,11 @@ void VulkanCommandProcessor::WriteRegistersFromMem(u32 start_index, u32* base, u
           (start_index - std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X)) >> 2;
       u32 last_float_constant =
           (end_index - std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X)) >> 2;
+      if (!first_float_constant && Shader::ConstantRegisterMap::HasOutOfRangeFloatConstant(
+                                       current_float_constant_map_pixel_)) {
+        current_constant_buffers_up_to_date_ &=
+            ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFloatPixel);
+      }
       if (first_float_constant < 256) {
         u32 last_vertex_constant = std::min(last_float_constant, 255u);
         if (range_has_any_constant_usage(current_float_constant_map_vertex_, first_float_constant,
@@ -3577,8 +3588,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                   static_cast<u32>(host_vertex_shader_type));
     }
 
-    interpolators_flat = pipeline_cache_->GetCurrentFlatInterpolators(primitive_processing_result,
-                                                                      interpolator_mask);
+    interpolators_flat = pipeline_cache_->GetCurrentFlatInterpolators(interpolator_mask);
     vertex_shader_modification = pipeline_cache_->GetCurrentVertexShaderModification(
         *vertex_shader, primitive_processing_result.host_vertex_shader_type, interpolator_mask,
         ps_param_gen_pos != UINT32_MAX, interpolators_flat != 0);
@@ -3826,6 +3836,9 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   }
   REX_PERF_ADD("vertex_fetch_range_requests", static_cast<i64>(draw_request_ranges_.size()));
 
+  if (memexport_whole_memory || !memexport_ranges_.empty()) {
+    shared_memory_->ApplyCommandProcessorWrites();
+  }
   u32 memexport_extent_start = UINT32_MAX, memexport_extent_end = 0;
   for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
     u32 memexport_range_base_bytes = memexport_range.base_address_dwords << 2;
@@ -4194,8 +4207,21 @@ void VulkanCommandProcessor::InsertDebugMarker(std::string_view label) {
   }
 }
 
+void VulkanCommandProcessor::OnPacketMemoryWrite(u32 address, u32 length) {
+  if (shared_memory_) {
+    shared_memory_->RangeWrittenByCommandProcessor(address, length);
+  }
+}
+
+void VulkanCommandProcessor::OnFetchCacheInvalidate() {
+  if (shared_memory_) {
+    shared_memory_->ApplyCommandProcessorWrites();
+  }
+}
+
 bool VulkanCommandProcessor::IssueCopy() {
   REX_PROFILE_SCOPE("gpu");
+  shared_memory_->ApplyCommandProcessorWrites();
 
   if (!BeginSubmission(true)) {
     return false;
@@ -5863,12 +5889,15 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
   if (shader_32bit_index_dma) {
     flags |= SPIRVShaderTranslator::kSysFlagVertexIndexLoad;
   }
-  if (primitive_processing_result.index_buffer_type ==
-          PrimitiveProcessor::ProcessedIndexBufferType::kHostBuiltinForDMA ||
-      primitive_processing_result.index_buffer_type ==
-          PrimitiveProcessor::ProcessedIndexBufferType::kGuestDMA ||
-      primitive_processing_result.index_buffer_type ==
-          PrimitiveProcessor::ProcessedIndexBufferType::kHostConverted) {
+  // Indices generated for a draw without an index buffer are host endian, and VGT_DMA_BASE and
+  // VGT_DMA_SIZE still have the previous indexed draw's values.
+  if (vgt_draw_initiator.source_select == xenos::SourceSelect::kDMA &&
+      (primitive_processing_result.index_buffer_type ==
+           PrimitiveProcessor::ProcessedIndexBufferType::kHostBuiltinForDMA ||
+       primitive_processing_result.index_buffer_type ==
+           PrimitiveProcessor::ProcessedIndexBufferType::kGuestDMA ||
+       primitive_processing_result.index_buffer_type ==
+           PrimitiveProcessor::ProcessedIndexBufferType::kHostConverted)) {
     flags |= SPIRVShaderTranslator::kSysFlagComputeOrPrimitiveVertexIndexLoad;
     if (vgt_draw_initiator.index_size == xenos::IndexFormat::kInt32) {
       flags |= SPIRVShaderTranslator ::kSysFlagComputeOrPrimitiveVertexIndexLoad32Bit;
@@ -6358,18 +6387,8 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
       }
       set_constant_buffer(SPIRVShaderTranslator::kConstantBufferFloatVertex, buffer,
                           static_cast<VkDeviceSize>(float_constants_size), offset);
-      for (u32 i = 0; i < 4; ++i) {
-        u64 float_constant_map_entry = current_float_constant_map_vertex_[i];
-        u32 float_constant_index;
-        while (rex::bit_scan_forward(float_constant_map_entry, &float_constant_index)) {
-          float_constant_map_entry &= ~(1ull << float_constant_index);
-          std::memcpy(mapping,
-                      &regs[std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) + (i << 8) +
-                            (float_constant_index << 2)],
-                      sizeof(f32) * 4);
-          mapping += sizeof(f32) * 4;
-        }
-      }
+      draw_state::CopyFloatConstants(regs, xenos::ShaderType::kVertex,
+                                     current_float_constant_map_vertex_, mapping);
       current_constant_buffers_up_to_date_ |= UINT32_C(1)
                                               << SPIRVShaderTranslator::kConstantBufferFloatVertex;
     }
@@ -6386,18 +6405,8 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
       }
       set_constant_buffer(SPIRVShaderTranslator::kConstantBufferFloatPixel, buffer,
                           static_cast<VkDeviceSize>(float_constants_size), offset);
-      for (u32 i = 0; i < 4; ++i) {
-        u64 float_constant_map_entry = current_float_constant_map_pixel_[i];
-        u32 float_constant_index;
-        while (rex::bit_scan_forward(float_constant_map_entry, &float_constant_index)) {
-          float_constant_map_entry &= ~(1ull << float_constant_index);
-          std::memcpy(mapping,
-                      &regs[std::to_underlying(xenos::Register::SHADER_CONSTANT_256_X) + (i << 8) +
-                            (float_constant_index << 2)],
-                      sizeof(f32) * 4);
-          mapping += sizeof(f32) * 4;
-        }
-      }
+      draw_state::CopyFloatConstants(regs, xenos::ShaderType::kPixel,
+                                     current_float_constant_map_pixel_, mapping);
       current_constant_buffers_up_to_date_ |= UINT32_C(1)
                                               << SPIRVShaderTranslator::kConstantBufferFloatPixel;
     }

@@ -13,6 +13,7 @@
 #include <cstdarg>
 #include <cstring>
 #include <set>
+#include <span>
 #include <string>
 #include <utility>
 
@@ -205,15 +206,14 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer, const std::
   }
 
   if (constant_register_map_.float_dynamic_addressing) {
-    constant_register_map_.float_count = 256;
     memset(constant_register_map_.float_bitmap, UINT8_MAX,
            sizeof(constant_register_map_.float_bitmap));
-  } else {
-    constant_register_map_.float_count = 0;
-    for (int i = 0; i < 4; ++i) {
-      // Each bit is 1 vec4 of 4 floats.
-      constant_register_map_.float_count += rex::BitCount(constant_register_map_.float_bitmap[i]);
-    }
+  }
+  constant_register_map_.float_count =
+      ConstantRegisterMap::HasOutOfRangeFloatConstant(constant_register_map_.float_bitmap);
+  for (int i = 0; i < 4; ++i) {
+    // Each bit is 1 vec4 of 4 floats.
+    constant_register_map_.float_count += rex::BitCount(constant_register_map_.float_bitmap[i]);
   }
 
   if (!cf_memexport_info_.empty()) {
@@ -1451,6 +1451,15 @@ bool ParsedALUInstruction::IsNop() const {
   return scalar_opcode == xenos::ucode::AluScalarOpcode::kRetainPrev &&
          !scalar_result.GetUsedWriteMask() && !vector_and_constant_result.GetUsedWriteMask() &&
          !xenos::ucode::GetAluVectorOpcodeTraits(vector_opcode).changed_state;
+}
+
+bool ParsedALUInstruction::ScalarNeedsPreviousAddressRegister() const {
+  return vector_opcode == xenos::ucode::AluVectorOpcode::kMaxA &&
+         std::ranges::any_of(std::span(scalar_operands).first(scalar_operand_count),
+                             [](const InstructionOperand& operand) {
+                               return operand.storage_addressing_mode ==
+                                      InstructionStorageAddressingMode::kAddressRegisterRelative;
+                             });
 }
 
 u32 ParsedALUInstruction::GetMemExportStreamConstant() const {

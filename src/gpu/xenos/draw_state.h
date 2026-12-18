@@ -13,7 +13,6 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -93,57 +92,55 @@ inline bool IsPrimitivePolygonal(const xenos::RegisterFile& regs) {
                               regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type);
 }
 
-/** Host side of GetFlatInterpolatorCopies. */
-struct FlatInterpolationHost {
-  /** The pixel shader modification has a bit for the copies, which the interlock lacks. */
-  bool copies_supported = false;
-  /** A built-in geometry shader, which does not pass the copies, expands the primitives. */
-  bool geometry_shader = false;
-  /** Interpolator locations of the stage before the rasterizer and of the pixel shader. */
-  u32 max_output_locations = 0;
-  u32 max_input_locations = 0;
-};
-
 /**
- * Returns the interpolators of interpolator_mask with a clear SQ_INTERPOLATOR_CNTL::param_shade
- * bit, which the pixel shader takes from Flat copies after the other interpolators, or 0 when the
- * draw keeps them interpolated: for points, whose host vertices share the interpolators, and when
- * the copies do not fit in the host locations.
+ * Returns the vertices of a quad list's quad in the order of a triangle strip that splits it like
+ * the GPU, with the vertex that gives the flat color in both triangles: (v0, v1, v2) and
+ * (v0, v2, v3), or (v0, v1, v3) and (v1, v2, v3) with PA_SU_SC_MODE_CNTL::provoking_vtx_last.
  */
-inline u32 GetFlatInterpolatorCopies(const xenos::RegisterFile& regs, u32 interpolator_mask,
-                                     const FlatInterpolationHost& host) {
-  const u32 flat = interpolator_mask &
-                   ~static_cast<u32>(regs.Get<xenos::reg::SQ_INTERPOLATOR_CNTL>().param_shade);
-  if (!flat || !host.copies_supported || host.geometry_shader ||
-      regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type == xenos::PrimitiveType::kPointList) {
-    return 0;
-  }
-  const u32 locations = 2 * static_cast<u32>(std::popcount(interpolator_mask));
-  if (locations > host.max_output_locations || locations > host.max_input_locations) {
-    return 0;
-  }
-  return flat;
+constexpr std::array<u32, 4> GetQuadStripOrder(bool provoking_vertex_last) {
+  return provoking_vertex_last ? std::array<u32, 4>{0, 1, 3, 2} : std::array<u32, 4>{1, 2, 0, 3};
 }
 
 /**
- * Whether the host takes the Flat interpolator copies from the last vertex of each primitive, for
- * PA_SU_SC_MODE_CNTL::provoking_vtx_last, rather than from the first. Triangle fans, polygons,
- * quad lists and quad strips, which become triangle lists, and rectangle lists keep the first
- * vertex.
+ * Returns the interpolators of interpolator_mask with a clear SQ_INTERPOLATOR_CNTL::param_shade
+ * bit, or 0 for points, whose host vertices share the interpolators.
+ */
+inline u32 GetFlatInterpolators(const xenos::RegisterFile& regs, u32 interpolator_mask) {
+  if (regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type == xenos::PrimitiveType::kPointList) {
+    return 0;
+  }
+  return interpolator_mask &
+         ~static_cast<u32>(regs.Get<xenos::reg::SQ_INTERPOLATOR_CNTL>().param_shade);
+}
+
+/**
+ * Whether flat interpolators are taken from the last vertex of each host primitive, for
+ * PA_SU_SC_MODE_CNTL::provoking_vtx_last, rather than from the first. Triangle fans, polygons and
+ * quad strips are converted with that vertex first.
+ *
+ * @param geometry_shader A built-in geometry shader takes them.
+ * @param host_provoking_vertex_last Whether the host can take them without one.
  */
 inline bool IsHostProvokingVertexLast(const xenos::RegisterFile& regs, bool interpolators_flat,
-                                      bool host_provoking_vertex_last) {
-  if (!interpolators_flat || !host_provoking_vertex_last ||
-      !regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().provoking_vtx_last) {
+                                      bool geometry_shader, bool host_provoking_vertex_last) {
+  if (!regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().provoking_vtx_last) {
     return false;
   }
-  switch (regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type) {
+  const xenos::PrimitiveType type = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type;
+  if (type == xenos::PrimitiveType::kQuadList) {
+    // Also for the split of the quads.
+    return geometry_shader;
+  }
+  if (!interpolators_flat || !(geometry_shader || host_provoking_vertex_last)) {
+    return false;
+  }
+  switch (type) {
     case xenos::PrimitiveType::kTriangleFan:
     case xenos::PrimitiveType::kPolygon:
-    case xenos::PrimitiveType::kQuadList:
     case xenos::PrimitiveType::kQuadStrip:
-    case xenos::PrimitiveType::kRectangleList:
       return false;
+    case xenos::PrimitiveType::kRectangleList:
+      return geometry_shader;
     default:
       return true;
   }
@@ -1022,5 +1019,15 @@ REX_GPU_XENOS_API bool GetResolveInfo(const XenosSettings& settings,
                                       bool fixed_rg16_truncated_to_minus_1_to_1,
                                       bool fixed_rgba16_truncated_to_minus_1_to_1,
                                       ResolveRequest& info_out);
+
+/**
+ * Copies the float constants of a shader in the bitmap to its constant buffer, tightly packed, with
+ * what reads out of the range of the file give after a whole file.
+ *
+ * @param destination Space for Shader::ConstantRegisterMap::float_count constants.
+ */
+REX_GPU_XENOS_API void CopyFloatConstants(const xenos::RegisterFile& regs,
+                                          xenos::ShaderType shader_type,
+                                          const u64 (&float_bitmap)[4], void* destination);
 
 }  // namespace rex::gpu::draw_state

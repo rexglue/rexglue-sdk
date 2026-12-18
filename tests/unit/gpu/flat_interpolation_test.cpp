@@ -11,6 +11,7 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <map>
@@ -167,7 +168,11 @@ std::vector<u32> TranslatePixel(bool interpolators_flat, bool fsi = false,
       modification.pixel.param_gen_interpolator = 3;
       modification.pixel.param_gen_point = 1;
     }
-    modification.pixel.interpolators_flat = interpolators_flat;
+    if (fsi) {
+      modification.pixel_interlock.interpolators_flat = interpolators_flat;
+    } else {
+      modification.pixel.interpolators_flat = interpolators_flat;
+    }
   };
   return rex::test::TranslateSPIRV(rex::test::BuildPixelUcode(1, 8), options);
 }
@@ -213,6 +218,10 @@ REX_TEST_CASE("Flat interpolator modification bits take free bits", "[gpu]") {
   CHECK(pixel.value == u64{1} << 62);
   CHECK(pixel.pixel.premultiply_source_alpha_fixed16_scaled == 0);
 
+  Modification pixel_interlock;
+  pixel_interlock.pixel_interlock.interpolators_flat = 1;
+  CHECK(pixel_interlock.value == u64{1} << 63);
+
   Modification vertex;
   vertex.vertex.flat_interpolator_copies = 1;
   CHECK(vertex.value == u64{1} << 39);
@@ -244,16 +253,19 @@ REX_TEST_CASE("Flat interpolator copies follow the point coordinates", "[gpu]") 
   CHECK(interface.flat == kFlatInputs);
 }
 
-REX_TEST_CASE("Pixel shaders have no Flat copies without the bit or with the interlock", "[gpu]") {
+REX_TEST_CASE("Pixel shaders have Flat copies only with the bit of their render target path",
+              "[gpu]") {
   const Interface plain = Scan(TranslatePixel(false));
   CHECK(plain.input_locations == kInputs);
   CHECK(plain.flat.empty());
   CHECK_FALSE(plain.system_constant_chains.contains(
       plain.system_constant_indices.at("interpolators_flat")));
-  // On the interlock the bit belongs to rt2_format.
   const Interface interlock = Scan(TranslatePixel(true, true));
-  CHECK(interlock.input_locations == kInputs);
-  CHECK(interlock.flat.empty());
+  CHECK(interlock.input_locations == kInputsWithFlat);
+  CHECK(std::ranges::includes(interlock.flat, kFlatInputs));
+  const Interface interlock_plain = Scan(TranslatePixel(false, true));
+  CHECK(interlock_plain.input_locations == kInputs);
+  CHECK_FALSE(interlock_plain.flat.contains("xe_in_interpolator_flat_0"));
 }
 
 REX_TEST_CASE("Vertex shaders write a copy of every interpolator after the others", "[gpu]") {
@@ -307,8 +319,7 @@ using rex::xenos::RegisterFile;
 namespace reg = rex::xenos::reg;
 
 /** Flat interpolators of a draw of the type with the param_shade bits. */
-u32 FlatCopies(u32 interpolator_mask, u32 param_shade, PrimitiveType type,
-               const rex::gpu::draw_state::FlatInterpolationHost& host) {
+u32 FlatInterpolators(u32 interpolator_mask, u32 param_shade, PrimitiveType type) {
   auto regs = std::make_unique<RegisterFile>();
   reg::VGT_DRAW_INITIATOR initiator{};
   initiator.prim_type = type;
@@ -318,16 +329,8 @@ u32 FlatCopies(u32 interpolator_mask, u32 param_shade, PrimitiveType type,
   // The sampling pattern does not decide flat shading.
   interpolator_cntl.sampling_pattern = 0xFFFF;
   (*regs)[reg::SQ_INTERPOLATOR_CNTL::kRegisterIndex] = interpolator_cntl.value;
-  return rex::gpu::draw_state::GetFlatInterpolatorCopies(*regs, interpolator_mask, host);
+  return rex::gpu::draw_state::GetFlatInterpolators(*regs, interpolator_mask);
 }
-
-/** MoltenVK on Apple GPUs: 124 vertex output and fragment input components. */
-constexpr rex::gpu::draw_state::FlatInterpolationHost kHost = {
-    .copies_supported = true,
-    .geometry_shader = false,
-    .max_output_locations = 31,
-    .max_input_locations = 31,
-};
 
 }  // namespace
 
@@ -337,51 +340,65 @@ REX_TEST_CASE("Flat interpolators are those read with a clear param_shade bit", 
         PrimitiveType::kLineList, PrimitiveType::kLineStrip, PrimitiveType::kLineLoop,
         PrimitiveType::kQuadList, PrimitiveType::kRectangleList}) {
     CAPTURE(static_cast<u32>(type));
-    CHECK(FlatCopies(0b1011, 0xFFFF, type, kHost) == 0);
-    CHECK(FlatCopies(0b1011, 0xFFFE, type, kHost) == 0b0001);
-    CHECK(FlatCopies(0b1011, 0xFFF0, type, kHost) == 0b1011);
+    CHECK(FlatInterpolators(0b1011, 0xFFFF, type) == 0);
+    CHECK(FlatInterpolators(0b1011, 0xFFFE, type) == 0b0001);
+    CHECK(FlatInterpolators(0b1011, 0xFFF0, type) == 0b1011);
     // Interpolators the pixel shader does not read stay out.
-    CHECK(FlatCopies(0b1011, 0x0000, type, kHost) == 0b1011);
-    CHECK(FlatCopies(0b0000, 0x0000, type, kHost) == 0);
+    CHECK(FlatInterpolators(0b1011, 0x0000, type) == 0b1011);
+    CHECK(FlatInterpolators(0b0000, 0x0000, type) == 0);
   }
 }
 
-REX_TEST_CASE("Points, geometry shaders and the interlock keep flat interpolators interpolated",
-              "[gpu]") {
+REX_TEST_CASE("Points keep flat interpolators interpolated", "[gpu]") {
   // Every corner of a point sprite has the same interpolators.
-  CHECK(FlatCopies(0b1, 0, PrimitiveType::kPointList, kHost) == 0);
-  rex::gpu::draw_state::FlatInterpolationHost geometry_shader = kHost;
-  geometry_shader.geometry_shader = true;
-  CHECK(FlatCopies(0b1, 0, PrimitiveType::kRectangleList, geometry_shader) == 0);
-  CHECK(FlatCopies(0b1, 0, PrimitiveType::kQuadList, geometry_shader) == 0);
-  rex::gpu::draw_state::FlatInterpolationHost interlock = kHost;
-  interlock.copies_supported = false;
-  CHECK(FlatCopies(0b1, 0, PrimitiveType::kTriangleList, interlock) == 0);
+  CHECK(FlatInterpolators(0b1, 0, PrimitiveType::kPointList) == 0);
 }
 
-REX_TEST_CASE("Flat interpolator copies must fit in the host interpolator locations", "[gpu]") {
-  // 15 interpolators and their copies fit in 30 locations, 16 do not fit in 31.
-  CHECK(FlatCopies(0x7FFF, 0xFFFE, PrimitiveType::kTriangleList, kHost) == 0b1);
-  CHECK(FlatCopies(0xFFFF, 0xFFFE, PrimitiveType::kTriangleList, kHost) == 0);
-  // The Vulkan minimum of 64 components holds 8 interpolators with their copies.
-  rex::gpu::draw_state::FlatInterpolationHost minimum = kHost;
-  minimum.max_output_locations = 16;
-  minimum.max_input_locations = 16;
-  CHECK(FlatCopies(0x00FF, 0, PrimitiveType::kTriangleList, minimum) == 0x00FF);
-  CHECK(FlatCopies(0x01FF, 0, PrimitiveType::kTriangleList, minimum) == 0);
-  // Either stage limits.
-  rex::gpu::draw_state::FlatInterpolationHost output = kHost;
-  output.max_output_locations = 15;
-  CHECK(FlatCopies(0xFF, 0, PrimitiveType::kTriangleList, output) == 0);
-  rex::gpu::draw_state::FlatInterpolationHost input = kHost;
-  input.max_input_locations = 15;
-  CHECK(FlatCopies(0xFF, 0, PrimitiveType::kTriangleList, input) == 0);
+REX_TEST_CASE("The lowest interpolators get the Flat copies that the host has locations for",
+              "[gpu]") {
+  // 128 components without those of the position and 8 distances.
+  SPIRVShaderTranslator::Features features(true);
+  REQUIRE(features.max_interpolator_locations == 29);
+  CHECK(features.GetFlatInterpolatorCopyMask(0) == 0);
+  CHECK(features.GetFlatInterpolatorCopyMask(0b1011) == 0b1011);
+  CHECK(features.GetFlatInterpolatorCopyMask(0x3FFF) == 0x3FFF);
+  CHECK(features.GetFlatInterpolatorCopyMask(0x7FFF) == 0x3FFF);
+  CHECK(features.GetFlatInterpolatorCopyMask(0xFFFF) == 0x1FFF);
+  // The Vulkan minimum of 64 components.
+  features = SPIRVShaderTranslator::Features(false);
+  REQUIRE(features.max_interpolator_locations == 13);
+  CHECK(features.GetFlatInterpolatorCopyMask(0xFC0) == 0xFC0);
+  CHECK(features.GetFlatInterpolatorCopyMask(0xFF0) == 0x1F0);
+  CHECK(features.GetFlatInterpolatorCopyMask(0xFFFF) == 0);
+}
+
+REX_TEST_CASE("Shaders with 16 interpolators stay within the host locations", "[gpu]") {
+  rex::test::SPIRVTranslateOptions options;
+  options.type = rex::xenos::ShaderType::kVertex;
+  options.edit_modification = [](Modification& modification) {
+    modification.vertex.interpolator_mask = 0xFFFF;
+    modification.vertex.flat_interpolator_copies = 1;
+  };
+  const Interface vertex =
+      Scan(rex::test::TranslateSPIRV(rex::test::BuildVertexUcode(4, 16), options));
+  CHECK(vertex.output_locations.size() == 29);
+  CHECK(vertex.output_locations.at("xe_out_interpolator_flat_12") == 28);
+  options.type = rex::xenos::ShaderType::kPixel;
+  options.edit_modification = [](Modification& modification) {
+    modification.pixel.interpolator_mask = 0xFFFF;
+    modification.pixel.interpolators_flat = 1;
+  };
+  const Interface pixel =
+      Scan(rex::test::TranslateSPIRV(rex::test::BuildPixelUcode(1, 16), options));
+  CHECK(pixel.input_locations.size() == 29);
+  CHECK(pixel.input_locations.at("xe_in_interpolator_flat_12") == 28);
 }
 
 namespace {
 
 bool ProvokingVertexLast(bool provoking_vtx_last, bool interpolators_flat, bool host_last,
-                         PrimitiveType type = PrimitiveType::kTriangleList) {
+                         PrimitiveType type = PrimitiveType::kTriangleList,
+                         bool geometry_shader = false) {
   auto regs = std::make_unique<RegisterFile>();
   reg::VGT_DRAW_INITIATOR initiator{};
   initiator.prim_type = type;
@@ -389,7 +406,8 @@ bool ProvokingVertexLast(bool provoking_vtx_last, bool interpolators_flat, bool 
   reg::PA_SU_SC_MODE_CNTL mode{};
   mode.provoking_vtx_last = provoking_vtx_last;
   (*regs)[reg::PA_SU_SC_MODE_CNTL::kRegisterIndex] = mode.value;
-  return rex::gpu::draw_state::IsHostProvokingVertexLast(*regs, interpolators_flat, host_last);
+  return rex::gpu::draw_state::IsHostProvokingVertexLast(*regs, interpolators_flat, geometry_shader,
+                                                         host_last);
 }
 
 }  // namespace
@@ -408,12 +426,21 @@ REX_TEST_CASE("The host takes the last vertex for flat interpolators with provok
   CHECK_FALSE(ProvokingVertexLast(true, false, true));
   // Hosts without VK_EXT_provoking_vertex per pipeline keep the first vertex.
   CHECK_FALSE(ProvokingVertexLast(true, true, false));
-  // Triangle lists from fans, polygons and quads have the last guest vertex elsewhere, and
-  // expanded rectangles copy their first guest vertex to every corner.
+  // Triangle lists from fans, polygons and quads already have it first, and rectangles expanded in
+  // the vertex shader copy their first guest vertex to every corner.
   for (const PrimitiveType type :
        {PrimitiveType::kTriangleFan, PrimitiveType::kPolygon, PrimitiveType::kQuadList,
         PrimitiveType::kQuadStrip, PrimitiveType::kRectangleList}) {
     CAPTURE(static_cast<u32>(type));
     CHECK_FALSE(ProvokingVertexLast(true, true, true, type));
+  }
+  // Geometry shaders take it without VK_EXT_provoking_vertex, and split quads by it.
+  for (const PrimitiveType type : {PrimitiveType::kTriangleList, PrimitiveType::kLineStrip,
+                                   PrimitiveType::kQuadList, PrimitiveType::kRectangleList}) {
+    CAPTURE(static_cast<u32>(type));
+    CHECK(ProvokingVertexLast(true, true, false, type, true));
+    CHECK(ProvokingVertexLast(true, false, false, type, true) ==
+          (type == PrimitiveType::kQuadList));
+    CHECK_FALSE(ProvokingVertexLast(false, true, false, type, true));
   }
 }

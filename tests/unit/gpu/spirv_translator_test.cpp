@@ -708,12 +708,16 @@ u32 CountUnboundedRelativeAccesses(const std::vector<u32>& words) {
   constexpr u32 kOpAccessChain = 65;
   constexpr u32 kOpSelect = 169;
   constexpr u32 kOpULessThan = 176;
+  constexpr u32 kOpExtInst = 12;
 
   u32 registers = 0;
   u32 float_constants = 0;
   std::set<u32> constants;
   std::set<u32> unsigned_less;
   std::set<u32> bounded;
+  // Float constants are bounded by a minimum with the entry after the 256 constants.
+  std::set<u32> bounded_constants;
+  std::map<u32, u32> constant_values;
   u32 unbounded = 0;
   for (size_t i = 5; i < words.size();) {
     const u32 opcode = words[i] & 0xFFFF;
@@ -730,19 +734,27 @@ u32 CountUnboundedRelativeAccesses(const std::vector<u32>& words) {
       }
     } else if (opcode == kOpConstant) {
       constants.insert(words[i + 2]);
+      constant_values[words[i + 2]] = words[i + 3];
+    } else if (opcode == kOpExtInst && words[i + 4] == GLSLstd450UMin && count == 7) {
+      const auto limit = constant_values.find(words[i + 6]);
+      if (limit != constant_values.end() && limit->second == 256) {
+        bounded_constants.insert(words[i + 2]);
+      }
     } else if (opcode == kOpULessThan) {
       unsigned_less.insert(words[i + 2]);
     } else if (opcode == kOpSelect && unsigned_less.contains(words[i + 3])) {
       bounded.insert(words[i + 2]);
     } else if (opcode == kOpAccessChain && count >= 5) {
       size_t index_word = 0;
+      const std::set<u32>* bounded_indices = &bounded;
       if (registers && words[i + 3] == registers) {
         index_word = i + 4;
       } else if (float_constants && words[i + 3] == float_constants && count >= 6) {
         index_word = i + 5;
+        bounded_indices = &bounded_constants;
       }
       if (index_word && !constants.contains(words[index_word]) &&
-          !bounded.contains(words[index_word])) {
+          !bounded_indices->contains(words[index_word])) {
         ++unbounded;
       }
     }

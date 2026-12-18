@@ -70,7 +70,7 @@ bool PrimitiveProcessor::InitializeCommon(bool full_32bit_vertex_indices_support
   }
   if (convert_triangle_fans_to_lists_) {
     builtin_ib_offset_triangle_fans_to_lists_ = builtin_index_buffer_size;
-    builtin_index_buffer_size += sizeof(u16) * GetTriangleFanListIndexCount(UINT16_MAX);
+    builtin_index_buffer_size += sizeof(u16) * (1 + GetTriangleFanListIndexCount(UINT16_MAX));
   } else {
     builtin_ib_offset_triangle_fans_to_lists_ = SIZE_MAX;
   }
@@ -100,23 +100,20 @@ bool PrimitiveProcessor::InitializeCommon(bool full_32bit_vertex_indices_support
               if (builtin_ib_offset_triangle_fans_to_lists_ != SIZE_MAX) {
                 u16* triangle_list_ptr = reinterpret_cast<u16*>(
                     static_cast<u8*>(mapping) + builtin_ib_offset_triangle_fans_to_lists_);
+                *(triangle_list_ptr++) = 0;
                 for (u32 i = 2; i < UINT16_MAX; ++i) {
-                  *(triangle_list_ptr++) = static_cast<u16>(i - 1);
-                  *(triangle_list_ptr++) = static_cast<u16>(i);
-                  *(triangle_list_ptr++) = 0;
+                  triangle_list_ptr =
+                      WriteFanTriangle<u16>(triangle_list_ptr, 0, static_cast<u16>(i - 1),
+                                            static_cast<u16>(i), FanFirstVertex::kPrevious);
                 }
               }
               if (builtin_ib_offset_quad_lists_to_triangle_lists_ != SIZE_MAX) {
                 u16* triangle_list_ptr = reinterpret_cast<u16*>(
                     static_cast<u8*>(mapping) + builtin_ib_offset_quad_lists_to_triangle_lists_);
                 for (u32 i = 0; i < UINT16_MAX / 4; ++i) {
-                  u16 quad_first_index = static_cast<u16>(i * 4);
-                  *(triangle_list_ptr++) = quad_first_index;
-                  *(triangle_list_ptr++) = quad_first_index + 1;
-                  *(triangle_list_ptr++) = quad_first_index + 2;
-                  *(triangle_list_ptr++) = quad_first_index;
-                  *(triangle_list_ptr++) = quad_first_index + 2;
-                  *(triangle_list_ptr++) = quad_first_index + 3;
+                  triangle_list_ptr = WriteQuadListTriangles<u16>(
+                      triangle_list_ptr, static_cast<u16>(i * 4), static_cast<u16>(i * 4 + 1),
+                      static_cast<u16>(i * 4 + 2), static_cast<u16>(i * 4 + 3), false);
                 }
               }
             })) {
@@ -186,6 +183,13 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
         break;
     }
   }
+  // The order of converted triangles gives the flat color, from the first vertex on the host.
+  const xenos::PrimitiveType conversion_primitive_type =
+      vgt_draw_initiator.prim_type == xenos::PrimitiveType::kPolygon
+          ? xenos::PrimitiveType::kPolygon
+          : guest_primitive_type;
+  const bool provoking_vertex_last =
+      regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().provoking_vtx_last != 0;
   xenos::PrimitiveType host_primitive_type = guest_primitive_type;
   xenos::TessellationMode tessellation_mode = regs.Get<xenos::reg::VGT_HOS_CNTL>().tess_mode;
   const bool adaptive_tessellation =
@@ -403,13 +407,18 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
     cacheable.index_buffer_type = ProcessedIndexBufferType::kNone;
     if (host_primitive_type != guest_primitive_type) {
       switch (guest_primitive_type) {
-        case xenos::PrimitiveType::kTriangleFan:
+        case xenos::PrimitiveType::kTriangleFan: {
           REX_ASSERT(host_primitive_type == xenos::PrimitiveType::kTriangleList);
+          const FanFirstVertex fan_first_vertex =
+              GetFanFirstVertex(conversion_primitive_type, provoking_vertex_last);
           cacheable.host_draw_vertex_count =
               GetTriangleFanListIndexCount(cacheable.host_draw_vertex_count);
-          if (builtin_ib_offset_triangle_fans_to_lists_ != SIZE_MAX) {
+          if (builtin_ib_offset_triangle_fans_to_lists_ != SIZE_MAX &&
+              fan_first_vertex != FanFirstVertex::kCurrent) {
             cacheable.index_buffer_type = ProcessedIndexBufferType::kHostBuiltinForAuto;
-            cacheable.host_index_buffer_handle = builtin_ib_offset_triangle_fans_to_lists_;
+            cacheable.host_index_buffer_handle =
+                builtin_ib_offset_triangle_fans_to_lists_ +
+                (fan_first_vertex == FanFirstVertex::kPrevious ? sizeof(u16) : 0);
           } else if (cacheable.host_draw_vertex_count) {
             cacheable.index_buffer_type = ProcessedIndexBufferType::kHostConverted;
             auto host_indices =
@@ -420,12 +429,12 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
               return false;
             }
             for (u32 i = 2; i < guest_draw_vertex_count; ++i) {
-              *(host_indices++) = static_cast<u16>(i - 1);
-              *(host_indices++) = static_cast<u16>(i);
-              *(host_indices++) = 0;
+              host_indices = WriteFanTriangle<u16>(host_indices, 0, static_cast<u16>(i - 1),
+                                                   static_cast<u16>(i), fan_first_vertex);
             }
           }
           break;
+        }
         case xenos::PrimitiveType::kTriangleStrip:
           REX_ASSERT(host_primitive_type == xenos::PrimitiveType::kTriangleList);
           cacheable.host_draw_vertex_count =
@@ -483,9 +492,25 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
           REX_ASSERT(host_primitive_type == xenos::PrimitiveType::kTriangleList);
           cacheable.host_draw_vertex_count =
               GetQuadListTriangleListIndexCount(cacheable.host_draw_vertex_count);
-          cacheable.index_buffer_type = ProcessedIndexBufferType::kHostBuiltinForAuto;
-          REX_ASSERT(builtin_ib_offset_quad_lists_to_triangle_lists_ != SIZE_MAX);
-          cacheable.host_index_buffer_handle = builtin_ib_offset_quad_lists_to_triangle_lists_;
+          if (!provoking_vertex_last) {
+            cacheable.index_buffer_type = ProcessedIndexBufferType::kHostBuiltinForAuto;
+            REX_ASSERT(builtin_ib_offset_quad_lists_to_triangle_lists_ != SIZE_MAX);
+            cacheable.host_index_buffer_handle = builtin_ib_offset_quad_lists_to_triangle_lists_;
+          } else if (cacheable.host_draw_vertex_count) {
+            cacheable.index_buffer_type = ProcessedIndexBufferType::kHostConverted;
+            auto host_indices =
+                reinterpret_cast<u16*>(RequestHostConvertedIndexBufferForCurrentFrame(
+                    xenos::IndexFormat::kInt16, cacheable.host_draw_vertex_count, false, 0,
+                    cacheable.host_index_buffer_handle));
+            if (!host_indices) {
+              return false;
+            }
+            for (u32 i = 3; i < guest_draw_vertex_count; i += 4) {
+              host_indices = WriteQuadListTriangles<u16>(
+                  host_indices, static_cast<u16>(i - 3), static_cast<u16>(i - 2),
+                  static_cast<u16>(i - 1), static_cast<u16>(i), true);
+            }
+          }
           break;
         case xenos::PrimitiveType::kQuadStrip: {
           const bool to_quad_list = host_primitive_type == xenos::PrimitiveType::kQuadList;
@@ -503,14 +528,16 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
               return false;
             }
             for (u32 i = 3; i < guest_draw_vertex_count; i += 2) {
-              *(host_indices++) = static_cast<u16>(i - 3);
-              *(host_indices++) = static_cast<u16>(i - 2);
-              *(host_indices++) = static_cast<u16>(i);
-              if (!to_quad_list) {
+              if (to_quad_list) {
                 *(host_indices++) = static_cast<u16>(i - 3);
+                *(host_indices++) = static_cast<u16>(i - 2);
                 *(host_indices++) = static_cast<u16>(i);
+                *(host_indices++) = static_cast<u16>(i - 1);
+              } else {
+                host_indices = WriteQuadStripTriangles<u16>(
+                    host_indices, static_cast<u16>(i - 3), static_cast<u16>(i - 2),
+                    static_cast<u16>(i - 1), static_cast<u16>(i), provoking_vertex_last);
               }
-              *(host_indices++) = static_cast<u16>(i - 1);
             }
           }
           break;
@@ -606,9 +633,11 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
     if (host_primitive_type != guest_primitive_type) {
       // Reset and swap happen in conversion, as indirection only reads shared memory.
       CacheTransaction cache_transaction(
-          *this, CacheKey(guest_index_base, guest_draw_vertex_count, guest_index_format,
-                          guest_index_endian, guest_primitive_reset_enabled, guest_primitive_type,
-                          false, false, host_primitive_type == xenos::PrimitiveType::kQuadList));
+          *this,
+          CacheKey(guest_index_base, guest_draw_vertex_count, guest_index_format,
+                   guest_index_endian, guest_primitive_reset_enabled, conversion_primitive_type,
+                   false, false, host_primitive_type == xenos::PrimitiveType::kQuadList,
+                   provoking_vertex_last));
       if (cache_transaction.GetFoundResult()) {
         cacheable = *cache_transaction.GetFoundResult();
       } else {
@@ -665,10 +694,10 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
           if (!host_indices) {
             return false;
           }
-          ConvertSinglePrimitiveRanges(host_indices, guest_indices, guest_primitive_type,
-                                       host_primitive_type, PassthroughIndexTransform(),
-                                       single_primitive_ranges_.cbegin(),
-                                       single_primitive_ranges_.cend());
+          ConvertSinglePrimitiveRanges(
+              host_indices, guest_indices, conversion_primitive_type, host_primitive_type,
+              provoking_vertex_last, PassthroughIndexTransform(), single_primitive_ranges_.cbegin(),
+              single_primitive_ranges_.cend());
         } else {
           auto guest_indices = reinterpret_cast<const u32*>(guest_indices_ptr);
           if (guest_primitive_reset_enabled &&
@@ -693,35 +722,35 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
           auto single_primitive_ranges_beginning = single_primitive_ranges_.cbegin();
           auto single_primitive_ranges_end = single_primitive_ranges_.cend();
           if (full_32bit_vertex_indices_used_) {
-            ConvertSinglePrimitiveRanges(host_indices, guest_indices, guest_primitive_type,
-                                         host_primitive_type, PassthroughIndexTransform(),
-                                         single_primitive_ranges_beginning,
-                                         single_primitive_ranges_end);
+            ConvertSinglePrimitiveRanges(
+                host_indices, guest_indices, conversion_primitive_type, host_primitive_type,
+                provoking_vertex_last, PassthroughIndexTransform(),
+                single_primitive_ranges_beginning, single_primitive_ranges_end);
           } else {
             switch (guest_index_endian) {
               case xenos::Endian::kNone:
-                ConvertSinglePrimitiveRanges(host_indices, guest_indices, guest_primitive_type,
-                                             host_primitive_type, To24NonSwappingIndexTransform(),
-                                             single_primitive_ranges_beginning,
-                                             single_primitive_ranges_end);
+                ConvertSinglePrimitiveRanges(
+                    host_indices, guest_indices, conversion_primitive_type, host_primitive_type,
+                    provoking_vertex_last, To24NonSwappingIndexTransform(),
+                    single_primitive_ranges_beginning, single_primitive_ranges_end);
                 break;
               case xenos::Endian::k8in16:
-                ConvertSinglePrimitiveRanges(host_indices, guest_indices, guest_primitive_type,
-                                             host_primitive_type, To24Swapping8In16IndexTransform(),
-                                             single_primitive_ranges_beginning,
-                                             single_primitive_ranges_end);
+                ConvertSinglePrimitiveRanges(
+                    host_indices, guest_indices, conversion_primitive_type, host_primitive_type,
+                    provoking_vertex_last, To24Swapping8In16IndexTransform(),
+                    single_primitive_ranges_beginning, single_primitive_ranges_end);
                 break;
               case xenos::Endian::k8in32:
-                ConvertSinglePrimitiveRanges(host_indices, guest_indices, guest_primitive_type,
-                                             host_primitive_type, To24Swapping8In32IndexTransform(),
-                                             single_primitive_ranges_beginning,
-                                             single_primitive_ranges_end);
+                ConvertSinglePrimitiveRanges(
+                    host_indices, guest_indices, conversion_primitive_type, host_primitive_type,
+                    provoking_vertex_last, To24Swapping8In32IndexTransform(),
+                    single_primitive_ranges_beginning, single_primitive_ranges_end);
                 break;
               case xenos::Endian::k16in32:
                 ConvertSinglePrimitiveRanges(
-                    host_indices, guest_indices, guest_primitive_type, host_primitive_type,
-                    To24Swapping16In32IndexTransform(), single_primitive_ranges_beginning,
-                    single_primitive_ranges_end);
+                    host_indices, guest_indices, conversion_primitive_type, host_primitive_type,
+                    provoking_vertex_last, To24Swapping16In32IndexTransform(),
+                    single_primitive_ranges_beginning, single_primitive_ranges_end);
                 break;
               default:
                 REX_UNHANDLED_CASE(guest_index_endian);
@@ -907,42 +936,44 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
   return true;
 }
 
-#define REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION_NO_PASSTHROUGH(ConverterName) \
-  template void PrimitiveProcessor::ConverterName(                                      \
-      u32* dest, const u32* source, u32 source_index_count,                             \
-      const To24NonSwappingIndexTransform& index_transform);                            \
-  template void PrimitiveProcessor::ConverterName(                                      \
-      u32* dest, const u32* source, u32 source_index_count,                             \
-      const To24Swapping8In16IndexTransform& index_transform);                          \
-  template void PrimitiveProcessor::ConverterName(                                      \
-      u32* dest, const u32* source, u32 source_index_count,                             \
-      const To24Swapping8In32IndexTransform& index_transform);                          \
-  template void PrimitiveProcessor::ConverterName(                                      \
-      u32* dest, const u32* source, u32 source_index_count,                             \
-      const To24Swapping16In32IndexTransform& index_transform);
+#define REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION_NO_PASSTHROUGH(ConverterName, ...) \
+  template void PrimitiveProcessor::ConverterName(                                           \
+      u32* dest, const u32* source, u32 source_index_count,                                  \
+      const To24NonSwappingIndexTransform& index_transform __VA_OPT__(, ) __VA_ARGS__);      \
+  template void PrimitiveProcessor::ConverterName(                                           \
+      u32* dest, const u32* source, u32 source_index_count,                                  \
+      const To24Swapping8In16IndexTransform& index_transform __VA_OPT__(, ) __VA_ARGS__);    \
+  template void PrimitiveProcessor::ConverterName(                                           \
+      u32* dest, const u32* source, u32 source_index_count,                                  \
+      const To24Swapping8In32IndexTransform& index_transform __VA_OPT__(, ) __VA_ARGS__);    \
+  template void PrimitiveProcessor::ConverterName(                                           \
+      u32* dest, const u32* source, u32 source_index_count,                                  \
+      const To24Swapping16In32IndexTransform& index_transform __VA_OPT__(, ) __VA_ARGS__);
 /**
  * Instantiates an index converter for 16 bit and 32 bit sources with every index transform.
  *
  * @param ConverterName Name of the PrimitiveProcessor converter member template to instantiate.
+ * @param ... The types of its parameters after the transform.
  *
  * @code
  * REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(TriangleFanToList)
  * @endcode
  */
-#define REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(ConverterName) \
-  template void PrimitiveProcessor::ConverterName(                       \
-      u16* dest, const u16* source, u32 source_index_count,              \
-      const PassthroughIndexTransform& index_transform);                 \
-  template void PrimitiveProcessor::ConverterName(                       \
-      u32* dest, const u32* source, u32 source_index_count,              \
-      const PassthroughIndexTransform& index_transform);                 \
-  REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION_NO_PASSTHROUGH(ConverterName)
-REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(TriangleFanToList)
+#define REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(ConverterName, ...)                   \
+  template void PrimitiveProcessor::ConverterName(                                              \
+      u16* dest, const u16* source, u32 source_index_count,                                     \
+      const PassthroughIndexTransform& index_transform __VA_OPT__(, ) __VA_ARGS__);             \
+  template void PrimitiveProcessor::ConverterName(                                              \
+      u32* dest, const u32* source, u32 source_index_count,                                     \
+      const PassthroughIndexTransform& index_transform __VA_OPT__(, ) __VA_ARGS__);             \
+  REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION_NO_PASSTHROUGH(ConverterName __VA_OPT__(, ) \
+                                                                       __VA_ARGS__)
+REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(TriangleFanToList, FanFirstVertex)
 REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(TriangleStripToList)
 REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION_NO_PASSTHROUGH(LineLoopToStrip)
 REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(LineStripToList)
-REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(QuadListToTriangleList)
-REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(QuadStripToTriangleList)
+REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(QuadListToTriangleList, bool)
+REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(QuadStripToTriangleList, bool)
 REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(QuadStripToQuadList)
 #undef REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION_NO_PASSTHROUGH
 #undef REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION

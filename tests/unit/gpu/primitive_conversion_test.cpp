@@ -12,6 +12,7 @@
 
 #include "rex_test.h"
 
+#include <array>
 #include <cstring>
 #include <memory>
 #include <vector>
@@ -65,7 +66,10 @@ struct Draw {
   u32 count = 0;
   bool reset = false;
   u32 reset_index = kReset16;
+  /** PA_SU_SC_MODE_CNTL::provoking_vtx_last. */
+  bool last = false;
   bool fans_supported = false;
+  bool convert_quad_lists = false;
   bool full_32bit_indices = true;
   bool tessellated = false;
   TessellationMode mode = TessellationMode::kDiscrete;
@@ -125,6 +129,8 @@ std::vector<u32> ReadHostIndices(const RecordingPrimitiveProcessor& processor,
 /** Processes each draw in order with one processor, so later draws may reuse cached indices. */
 std::vector<Outcome> ProcessDraws(const std::vector<Draw>& draws, size_t* conversions = nullptr) {
   XenosOwner settings;
+  REQUIRE(
+      settings.force_convert_quad_lists_to_triangle_lists.Set(draws.front().convert_quad_lists));
   auto& memory = rex::test::GetTestMemory();
   rex::test::FakeTitleContext title(memory);
   TestSharedMemory shared(title);
@@ -163,6 +169,7 @@ std::vector<Outcome> ProcessDraws(const std::vector<Draw>& draws, size_t* conver
     (*registers)[rex::xenos::Register::VGT_DMA_BASE] = kIndexBase;
     rex::xenos::reg::PA_SU_SC_MODE_CNTL mode{};
     mode.multi_prim_ib_ena = draw.reset;
+    mode.provoking_vtx_last = draw.last;
     (*registers)[rex::xenos::Register::PA_SU_SC_MODE_CNTL] = mode.value;
     rex::xenos::reg::VGT_MULTI_PRIM_IB_RESET_INDX reset{};
     reset.reset_indx = draw.reset_index;
@@ -280,7 +287,8 @@ REX_TEST_CASE_METHOD(MemoryFixture, "A polygon is drawn as a triangle fan", "[gp
   CHECK(auto_indexed.result.guest_primitive_type == PrimitiveType::kPolygon);
   CHECK(auto_indexed.result.host_primitive_type == PrimitiveType::kTriangleList);
   CHECK(auto_indexed.result.index_buffer_type == PrimitiveProcessor::kHostBuiltinForAuto);
-  CHECK(auto_indexed.indices == std::vector<u32>{1, 2, 0, 2, 3, 0, 3, 4, 0});
+  // The flat color is from the first vertex of the polygon.
+  CHECK(auto_indexed.indices == std::vector<u32>{0, 1, 2, 0, 2, 3, 0, 3, 4});
 
   const Outcome reset = ProcessDraw({.type = PrimitiveType::kPolygon,
                                      .indices = {10, 11, 12, 13, kReset16, 20, 21, 22},
@@ -289,7 +297,7 @@ REX_TEST_CASE_METHOD(MemoryFixture, "A polygon is drawn as a triangle fan", "[gp
   CHECK(reset.result.host_primitive_type == PrimitiveType::kTriangleList);
   CHECK(reset.result.index_buffer_type == PrimitiveProcessor::kHostConverted);
   CHECK_FALSE(reset.result.host_primitive_reset_enabled);
-  CHECK(reset.indices == std::vector<u32>{11, 12, 10, 12, 13, 10, 21, 22, 20});
+  CHECK(reset.indices == std::vector<u32>{10, 11, 12, 10, 12, 13, 20, 21, 22});
 
   // A host that draws fans draws the polygon as one.
   const Outcome host_fan = ProcessDraw({.type = PrimitiveType::kPolygon,
@@ -624,3 +632,36 @@ REX_TEST_CASE_METHOD(MemoryFixture, "Tessellated lines are dropped without host 
   }
 }
 #endif
+
+REX_TEST_CASE_METHOD(MemoryFixture, "Converted triangles have the vertex of the flat color first",
+                     "[gpu]") {
+  struct Case {
+    PrimitiveType type;
+    std::vector<u32> first;
+    std::vector<u32> last;
+  };
+  const Case cases[] = {
+      {PrimitiveType::kTriangleFan, {1, 2, 0, 2, 3, 0}, {2, 0, 1, 3, 0, 2}},
+      {PrimitiveType::kPolygon, {0, 1, 2, 0, 2, 3}, {0, 1, 2, 0, 2, 3}},
+      // Split where both triangles have it.
+      {PrimitiveType::kQuadList, {0, 1, 2, 0, 2, 3}, {3, 0, 1, 3, 1, 2}},
+      {PrimitiveType::kQuadStrip, {0, 1, 3, 0, 3, 2}, {3, 0, 1, 3, 2, 0}},
+  };
+  for (const Case& c : cases) {
+    for (const bool last : {false, true}) {
+      CAPTURE(static_cast<u32>(c.type), last);
+      const Outcome auto_indexed = ProcessDraw({.type = c.type,
+                                                .source = SourceSelect::kAutoIndex,
+                                                .count = 4,
+                                                .last = last,
+                                                .convert_quad_lists = true});
+      REQUIRE(auto_indexed.processed);
+      CHECK(auto_indexed.result.host_primitive_type == PrimitiveType::kTriangleList);
+      CHECK(auto_indexed.indices == (last ? c.last : c.first));
+      const Outcome indexed = ProcessDraw(
+          {.type = c.type, .indices = {0, 1, 2, 3}, .last = last, .convert_quad_lists = true});
+      REQUIRE(indexed.processed);
+      CHECK(indexed.indices == (last ? c.last : c.first));
+    }
+  }
+}

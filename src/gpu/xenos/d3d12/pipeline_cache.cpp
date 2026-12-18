@@ -934,12 +934,8 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
     modification.pixel.param_gen_point = 0;
   }
   // The inputs are declared constant, without copies.
-  draw_state::FlatInterpolationHost flat_host;
-  flat_host.copies_supported = true;
-  flat_host.max_output_locations = UINT32_MAX;
-  flat_host.max_input_locations = UINT32_MAX;
   modification.SetFlatInterpolators(
-      draw_state::GetFlatInterpolatorCopies(regs, modification.pixel.interpolator_mask, flat_host));
+      draw_state::GetFlatInterpolators(regs, modification.pixel.interpolator_mask));
 
   if (render_target_cache_.GetPath() == RenderTargetCache::Path::kHostRenderTargets) {
     using DepthStencilMode = DXBCShaderTranslator::Modification::DepthStencilMode;
