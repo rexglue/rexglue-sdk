@@ -59,10 +59,6 @@ class VulkanSettings : public SettingOwner {
   REX_SETTING(bool, depth_bias_control, false,
               "Apply the depth bias in constant units with VK_EXT_depth_bias_control when the "
               "device supports it, so the bias keeps its size at every depth on float depth");
-  REX_SETTING(bool, device_fault, false,
-              "Enable VK_EXT_device_fault when the device supports it and log the driver's fault "
-              "description, addresses and vendor codes when the device is lost",
-              kInitOnly);
   REX_SETTING(bool, cube_map_edge_filtering_off, false,
               "Sample cube maps without edge filtering across faces");
   REX_SETTING(bool, require_geometry_shader, !REX_PLATFORM_MAC,

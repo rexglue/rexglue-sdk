@@ -241,7 +241,7 @@ class VulkanDevice : public rex::NonCopyable {
     bool ext_1_3_KHR_dynamic_rendering = false;
     // Optional features need their own flags.
     bool ext_EXT_depth_bias_control = false;
-    // Requested only with gpu.vulkan.device_fault, usable when Properties::deviceFault is set.
+    // Usable when Properties::deviceFault is set.
     bool ext_EXT_device_fault = false;
   };
 

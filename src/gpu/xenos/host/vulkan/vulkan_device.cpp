@@ -162,8 +162,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
       ResolveDeviceRequest({.api_version = properties.apiVersion,
                             .instance_properties2 = get_physical_device_properties2_supported,
                             .with_gpu_emulation = with_gpu_emulation,
-                            .with_swapchain = with_swapchain,
-                            .device_fault = settings.device_fault.Get()},
+                            .with_swapchain = with_swapchain},
                            supported_extensions);
   device->extensions_ = request.extensions;
   const DeviceCreationExtensions& creation = request.creation;
