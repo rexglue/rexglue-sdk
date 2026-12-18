@@ -773,6 +773,8 @@ These names have no setting. The registry ignores a value set under one of them,
 | `log.show_thread` | `log.pattern` |
 | `filesystem.game_mount_flags` | `title.game_writable` |
 | `xenos.present_from_non_ui_thread` | Nothing. Presentation no longer depends on a setting. |
+| `gpu.vulkan.cube_map_edge_filtering_off` | Nothing. Cube maps always filter across the edges of faces. |
+| `xenos.vulkan_cube_map_edge_filtering_off` | Nothing. Cube maps always filter across the edges of faces. |
 
 These names were removed with no replacement:
 
