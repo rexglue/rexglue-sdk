@@ -258,8 +258,7 @@ TextureFetch MakeFetch(u32 width, u32 height) {
 
 }  // namespace
 
-REX_TEST_CASE("DXBC cube doubles the major axis like the interpreter",
-              "[gpu]") {
+REX_TEST_CASE("DXBC cube doubles the major axis like the interpreter", "[gpu]") {
   REQUIRE_WARP(device);
   // cube r1, r0.zzxy, r0.yxzz, which the D3D compiler always writes.
   corpus::Instruction cube =
@@ -367,8 +366,7 @@ REX_TEST_CASE("DXBC calls nest up to 4 deep", "[gpu]") {
   CHECK(Draw(device, words, draws)[0][0] == Float4{16.0f, 32.0f, 48.0f, 64.0f});
 }
 
-REX_TEST_CASE("DXBC scales the gradients of each axis by its exponent bias",
-              "[gpu]") {
+REX_TEST_CASE("DXBC scales the gradients of each axis by its exponent bias", "[gpu]") {
   REQUIRE_WARP(device);
   WARPTexture texture;
   texture.width = 64;
@@ -424,8 +422,7 @@ REX_TEST_CASE("DXBC scales the gradients of each axis by its exponent bias",
   }
 }
 
-REX_TEST_CASE("DXBC unnormalized coordinates address the texels of a locked mip",
-              "[gpu]") {
+REX_TEST_CASE("DXBC unnormalized coordinates address the texels of a locked mip", "[gpu]") {
   REQUIRE_WARP(device);
   WARPTexture texture;
   texture.width = 32;
@@ -507,8 +504,7 @@ constexpr u32 kVSInterpolator0 = std::to_underlying(ucode::ExportRegister::kVSIn
 
 }  // namespace
 
-REX_TEST_CASE("DXBC writes the vertex index before the base offset to r2.x",
-              "[gpu]") {
+REX_TEST_CASE("DXBC writes the vertex index before the base offset to r2.x", "[gpu]") {
   REQUIRE_WARP(device);
   // r3 = r<n>.xxxx, r4 its square, the position from r2.x, the interpolator from r0.x or r2.x.
   const auto build = [](u32 interpolator_temp) {
@@ -1101,8 +1097,7 @@ REX_TEST_CASE("DXBC adds the exponent bias of 32-bit float textures to the expon
   }
 }
 
-REX_TEST_CASE("DXBC interpolates in screen space without perspective correction",
-              "[gpu]") {
+REX_TEST_CASE("DXBC interpolates in screen space without perspective correction", "[gpu]") {
   REQUIRE_WARP(device);
   constexpr u32 kSize = 16;
   corpus::Instruction splat =
@@ -1177,8 +1172,7 @@ REX_TEST_CASE("DXBC interpolates in screen space without perspective correction"
   }
 }
 
-REX_TEST_CASE("DXBC flat interpolators have the value of the first vertex",
-              "[gpu]") {
+REX_TEST_CASE("DXBC flat interpolators have the value of the first vertex", "[gpu]") {
   REQUIRE_WARP(device);
   // Interpolators 0, 1, 4 of the guest, packed.
   Options options;
@@ -1286,8 +1280,7 @@ REX_TEST_CASE("DXBC alpha to mask covers the host samples in the order of the gu
   }
 }
 
-REX_TEST_CASE("DXBC ROV output wraps around the end of the EDRAM",
-              "[gpu]") {
+REX_TEST_CASE("DXBC ROV output wraps around the end of the EDRAM", "[gpu]") {
   REQUIRE_WARP(device);
   // The rows of a tile with the window offset in its base can go past the last EDRAM tile.
   constexpr u32 kEDRAMDwords = rex::xenos::kEDRAMSizeBytes / sizeof(u32);

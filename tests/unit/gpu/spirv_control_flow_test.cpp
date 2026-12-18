@@ -99,8 +99,7 @@ REX_TEST_CASE("Every OpPhi parent of a shader with a jump after exec_end is a bl
   }
 }
 
-REX_TEST_CASE("A return outside a call goes on with the instruction after it",
-              "[gpu]") {
+REX_TEST_CASE("A return outside a call goes on with the instruction after it", "[gpu]") {
   namespace detail = rex::test::ucode_corpus_detail;
   // exec, ret, then at L2 exec_end.
   constexpr u32 kAddress = 2;
