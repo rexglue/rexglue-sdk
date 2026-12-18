@@ -444,8 +444,6 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
 
   u64 bin_select_ = 0xFFFFFFFFull;
   u64 bin_mask_ = 0xFFFFFFFFull;
-  /** Guest physical address of the buffer the packet being executed is read from. */
-  u32 reader_guest_base_ = 0;
 
   Shader* active_vertex_shader_ = nullptr;
   Shader* active_pixel_shader_ = nullptr;
