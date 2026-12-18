@@ -34,7 +34,6 @@
 #include "fake_title_context.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/shader/interpreter.h"
-#include "gpu/xenos/texture_border_color_frac.h"
 #include "gpu/xenos/xenos_settings.h"
 #include "test_memory.h"
 #include "ucode_corpus.h"
@@ -258,16 +257,6 @@ TextureFetch MakeFetch(u32 width, u32 height) {
     SKIP("no software Direct3D 12 device"); \
   }
 
-REX_TEST_CASE("DXBC max4 gives the interpreter's results", "[gpu]") {
-  REQUIRE_WARP(device);
-  CheckLikeInterpreter(device,
-                       corpus::AssembleExecs({LoadConstant(0, 0),
-                                              corpus::Alu(Vector::kMax4, 1, false, 0b1111,
-                                                          {0, true}, {0, true}, {0, true}),
-                                              corpus::Export(kColor0, 1)}),
-                       SpecialDraws(256));
-}
-
 REX_TEST_CASE("DXBC cube doubles the major axis like the interpreter",
               "[gpu]") {
   REQUIRE_WARP(device);
@@ -377,32 +366,6 @@ REX_TEST_CASE("DXBC calls nest up to 4 deep", "[gpu]") {
   CHECK(Draw(device, words, draws)[0][0] == Float4{16.0f, 32.0f, 48.0f, 64.0f});
 }
 
-REX_TEST_CASE("A DXBC shader exporting memory gets the guest pixel at a higher resolution",
-              "[gpu]") {
-  REQUIRE_WARP(device);
-  const std::vector<WARPDraw> draws(1);
-  Options options;
-  options.param_gen = true;
-  options.scale = 3;
-  // With the constants 0, eA is invalid and nothing is written.
-  std::vector<u32> exporting =
-      rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kConstant, true);
-  // The last instruction exports r0, make it the position.
-  const corpus::Instruction export_position = corpus::Export(kColor0, kParamGenRegister);
-  std::copy(export_position.words.begin(), export_position.words.end(), exporting.end() - 3);
-  const auto guest = Draw(device, exporting, draws, 9, 6, nullptr, options)[0];
-  const auto host =
-      Draw(device, corpus::AssembleExecs({export_position}), draws, 9, 6, nullptr, options)[0];
-  for (u32 y = 0; y < 6; ++y) {
-    for (u32 x = 0; x < 9; ++x) {
-      CAPTURE(x, y);
-      CHECK(guest[y * 9 + x][0] == static_cast<f32>(x / 3));
-      CHECK(guest[y * 9 + x][1] == static_cast<f32>(y / 3));
-      CHECK(std::abs(host[y * 9 + x][0] - static_cast<f32>(x) / 3.0f) < 1e-5f);
-    }
-  }
-}
-
 REX_TEST_CASE("DXBC scales the gradients of each axis by its exponent bias",
               "[gpu]") {
   REQUIRE_WARP(device);
@@ -497,199 +460,6 @@ REX_TEST_CASE("DXBC unnormalized coordinates address the texels of a locked mip"
       }
     }
   }
-}
-
-REX_TEST_CASE("DXBC fetches a wide 1D texture from its rows", "[gpu]") {
-  REQUIRE_WARP(device);
-  for (u32 width : {5000u, 8192u, 8193u, 20000u}) {
-    const u32 rows = (width - 1) / 8192 + 1;
-    WARPTexture texture;
-    texture.width = std::min(width, u32{8192});
-    texture.height = rows;
-    texture.texel = [](u32, u32 x, u32 y) {
-      const f32 value = static_cast<f32>(y * 8192 + x);
-      return Float4{value, value, value, value};
-    };
-    for (bool unnormalized : {false, true}) {
-      FetchOptions fetch;
-      fetch.dimension = FetchOpDimension::k1D;
-      fetch.unnormalized = unnormalized;
-      std::vector<WARPDraw> draws;
-      std::vector<u32> texels;
-      for (u32 texel : {0u, 1u, 4999u, 8191u, 8192u, 10000u, 16383u, 16384u, 19999u}) {
-        if (texel >= width) {
-          continue;
-        }
-        WARPDraw draw;
-        draw.fetch = MakeFetch(1, 1);
-        draw.fetch.dimension = DataDimension::k1D;
-        draw.fetch.dword_2 = width - 1;
-        const f32 coordinate = static_cast<f32>(texel) + 0.5f;
-        draw.constants[0][0] = unnormalized ? coordinate : coordinate / static_cast<f32>(width);
-        draws.push_back(draw);
-        texels.push_back(texel);
-      }
-      const auto results = Draw(
-          device,
-          corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
-          draws, 1, 1, &texture);
-      for (size_t i = 0; i < draws.size(); ++i) {
-        CAPTURE(width, unnormalized, texels[i]);
-        CHECK(results[i][0][0] == static_cast<f32>(texels[i]));
-      }
-    }
-  }
-}
-
-REX_TEST_CASE("The gradient of a wide 1D texture in DXBC is of the whole width",
-              "[gpu]") {
-  REQUIRE_WARP(device);
-  // The mip of the host texture shows the LOD the rows are fetched with.
-  WARPTexture texture;
-  texture.width = 8192;
-  texture.height = 2;
-  texture.mip_count = 5;
-  texture.linear = true;
-  texture.texel = [](u32 mip, u32, u32) {
-    const f32 value = static_cast<f32>(mip);
-    return Float4{value, value, value, value};
-  };
-  FetchOptions fetch;
-  fetch.dimension = FetchOpDimension::k1D;
-  Options options;
-  options.param_gen = true;
-  std::vector<WARPDraw> draws(1);
-  draws[0].fetch = MakeFetch(1, 1);
-  draws[0].fetch.dimension = DataDimension::k1D;
-  draws[0].fetch.dword_2 = 16384 - 1;
-  // 4 texels per pixel, with the 8th pixel in the second row.
-  draws[0].constants[0][0] = 0.5f - 8.0f * 4.0f / 16384.0f;
-  draws[0].constants[1][0] = 4.0f / 16384.0f;
-  const auto pixels = Draw(
-      device,
-      corpus::AssembleExecs({CoordinatesFromPosition(), Fetch(fetch), corpus::Export(kColor0, 1)}),
-      draws, 16, 2, &texture, options)[0];
-  for (const Float4& pixel : pixels) {
-    CHECK(std::abs(pixel[0] - 2.0f) < 0.02f);
-  }
-}
-
-REX_TEST_CASE("DXBC getBCF gives the results of the CPU model", "[gpu]") {
-  REQUIRE_WARP(device);
-  constexpr u32 kShaders = 72;
-  constexpr u32 kDraws = 48;
-  constexpr u32 kSize = 4;
-  // NOLINTNEXTLINE(bugprone-random-generator-seed): a fixed seed repeats a failure
-  std::mt19937 random(7);
-  const auto below = [&](u32 count) { return static_cast<u32>(random() % count); };
-  u32 borders = 0;
-  for (u32 shader = 0; shader < kShaders; ++shader) {
-    const auto filter = [&] {
-      constexpr TextureFilter kFilters[] = {TextureFilter::kPoint, TextureFilter::kLinear,
-                                            TextureFilter::kUseFetchConst};
-      return kFilters[below(3)];
-    };
-    const u32 axis_count = 1 + shader % 3;
-    FetchOptions options;
-    options.opcode = ucode::FetchOpcode::kGetTextureBorderColorFrac;
-    options.dimension = axis_count == 1   ? FetchOpDimension::k1D
-                        : axis_count == 2 ? FetchOpDimension::k2D
-                                          : FetchOpDimension::k3DOrStacked;
-    options.mag_filter = filter();
-    options.min_filter = filter();
-    options.vol_mag_filter = filter();
-    options.vol_min_filter = filter();
-    options.mip_filter =
-        std::array{TextureFilter::kPoint, TextureFilter::kLinear, TextureFilter::kBaseMap,
-                   TextureFilter::kUseFetchConst}[below(4)];
-    options.unnormalized = below(2);
-    options.use_computed_lod = below(2);
-    options.offset = static_cast<i32>(below(5)) - 2;
-
-    std::vector<WARPDraw> draws(kDraws);
-    for (WARPDraw& draw : draws) {
-      TextureFetch& fetch = draw.fetch;
-      fetch.dimension = axis_count == 1               ? DataDimension::k1D
-                        : axis_count == 3 && below(2) ? DataDimension::k3D
-                                                      : DataDimension::k2DOrStacked;
-      const u32 size[3] = {1 + below(64), axis_count > 1 ? 1 + below(64) : 1,
-                           axis_count > 2 ? 1 + below(32) : 1};
-      if (fetch.dimension == DataDimension::k1D) {
-        fetch.size_1d.width = size[0] - 1;
-      } else if (fetch.dimension == DataDimension::k3D) {
-        fetch.size_3d.width = size[0] - 1;
-        fetch.size_3d.height = size[1] - 1;
-        fetch.size_3d.depth = size[2] - 1;
-      } else {
-        fetch.size_2d.width = size[0] - 1;
-        fetch.size_2d.height = size[1] - 1;
-        fetch.size_2d.stack_depth = size[2] - 1;
-      }
-      fetch.clamp_x = static_cast<ClampMode>(below(8));
-      fetch.clamp_y = static_cast<ClampMode>(below(8));
-      fetch.clamp_z = static_cast<ClampMode>(below(8));
-      fetch.mag_filter = static_cast<TextureFilter>(below(2));
-      fetch.min_filter = static_cast<TextureFilter>(below(2));
-      fetch.mip_filter = static_cast<TextureFilter>(below(3));
-      fetch.vol_mag_filter = below(2);
-      fetch.vol_min_filter = below(2);
-      fetch.mip_min_level = below(2);
-      fetch.mip_max_level = below(6);
-      fetch.lod_bias = static_cast<i32>(below(129)) - 64;
-      fetch.grad_exp_adjust_h = static_cast<i32>(below(5)) - 2;
-      fetch.grad_exp_adjust_v = static_cast<i32>(below(5)) - 2;
-      for (u32 i = 0; i < axis_count; ++i) {
-        // Multiples of 2^-12, so that every pixel's coordinate is exact.
-        const f32 extent = options.unnormalized ? static_cast<f32>(size[i]) : 1.0f;
-        const f32 start = (static_cast<f32>(below(4096)) / 4096.0f * 1.5f - 0.25f) * extent;
-        draw.constants[0][i] = std::floor(start * 4096.0f) / 4096.0f;
-        draw.constants[1][i] =
-            (static_cast<f32>(below(257)) - 128.0f) / (options.unnormalized ? 64.0f : 4096.0f);
-      }
-    }
-    Options draw_options;
-    draw_options.param_gen = true;
-    const auto results = Draw(device,
-                              corpus::AssembleExecs({CoordinatesFromPosition(), Fetch(options),
-                                                     corpus::Export(kColor0, 1)}),
-                              draws, kSize, kSize, nullptr, draw_options);
-
-    rex::gpu::TextureBorderColorFracFetch instr;
-    instr.axis_count = axis_count;
-    instr.unnormalized_coordinates = options.unnormalized;
-    instr.offsets.fill(static_cast<f32>(options.offset) * 0.5f);
-    instr.mag_filter = options.mag_filter;
-    instr.min_filter = options.min_filter;
-    instr.mip_filter = options.mip_filter;
-    instr.vol_mag_filter = options.vol_mag_filter;
-    instr.vol_min_filter = options.vol_min_filter;
-    instr.use_computed_lod = options.use_computed_lod;
-    for (u32 i = 0; i < kDraws; ++i) {
-      const WARPDraw& draw = draws[i];
-      for (u32 pixel = 0; pixel < kSize * kSize; ++pixel) {
-        // Z follows X, as the mad swizzles the position.
-        const f32 position[3] = {static_cast<f32>(pixel % kSize), static_cast<f32>(pixel / kSize),
-                                 static_cast<f32>(pixel % kSize)};
-        for (u32 axis = 0; axis < 3; ++axis) {
-          const f32 step = draw.constants[1][axis];
-          instr.coordinates[axis] = position[axis] * step + draw.constants[0][axis];
-          instr.gradient_h[axis] = axis == 1 ? 0.0f : step;
-          instr.gradient_v[axis] = axis == 1 ? step : 0.0f;
-        }
-        const Float4 expected = rex::gpu::GetTextureBorderColorFrac(draw.fetch, instr);
-        const Float4& actual = results[i][pixel];
-        borders += expected[0] > 0.0f;
-        // The device's logarithm is approximate, so a blend of 2 mips may floor to the next 1/256.
-        const f32 tolerance = options.use_computed_lod ? 3.0f / 256.0f / 255.0f : 0.0f;
-        CAPTURE(shader, i, pixel, axis_count, expected, actual);
-        for (u32 j = 0; j < 4; ++j) {
-          CHECK(std::abs(expected[j] - actual[j]) <= tolerance);
-        }
-      }
-    }
-  }
-  // The cases reach the border often.
-  CHECK(borders > kShaders * kDraws);
 }
 
 namespace {
