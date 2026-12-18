@@ -44,6 +44,13 @@ union GeometryShaderKey {
     u32 point_ps_ucp_mode : 2;
     /** The culling distances are input after the clip distances in gl_ClipDistance. */
     u32 cull_distances_as_clip : 1;
+    /**
+     * Every vertex gets the Flat copies of the interpolators, which follow the other inputs, from
+     * the first input vertex, or from the last with provoking_vertex_last.
+     */
+    u32 flat_interpolator_copies : 1;
+    /** PA_SU_SC_MODE_CNTL::provoking_vtx_last, which quads are split by too. */
+    u32 provoking_vertex_last : 1;
   };
 
   GeometryShaderKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }

@@ -1459,13 +1459,6 @@ bool PipelineCache::GetCurrentStateDescription(
         break;
     }
   }
-  description_out.provoking_vertex_last = static_cast<u32>(draw_state::IsHostProvokingVertexLast(
-      regs,
-      pixel_shader && DXBCShaderTranslator::Modification(pixel_shader->GetModification())
-                              .GetFlatInterpolators() != 0,
-      description_out.geometry_shader != PipelineGeometryShader::kNone ||
-          description_out.guest_pixel_snap,
-      false));
   GeometryShaderKey geometry_shader_key;
   runtime_description_out.geometry_shader =
       GetGeometryShaderKey(
@@ -1703,7 +1696,6 @@ bool PipelineCache::GetGeometryShaderKey(
     interpolators_remaining &= ~(UINT32_C(1) << interpolator_index);
     key.interpolators_flat |= ((interpolators_flat >> interpolator_index) & 1) << i;
   }
-  key.provoking_vertex_last = static_cast<u32>(provoking_vertex_last);
   key_out = key;
   return true;
 }

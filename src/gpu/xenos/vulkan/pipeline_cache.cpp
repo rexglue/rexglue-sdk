@@ -661,23 +661,6 @@ VulkanShader* VulkanPipelineCache::LoadShader(xenos::ShaderType shader_type,
   return raw;
 }
 
-bool VulkanPipelineCache::IsGeometryShaderUsed(
-    const PrimitiveProcessor::ProcessingResult& primitive_processing_result) {
-  if (primitive_processing_result.IsTessellated() ||
-      primitive_processing_result.host_vertex_shader_type !=
-          Shader::HostVertexShaderType::kVertex) {
-    return false;
-  }
-  switch (primitive_processing_result.host_primitive_type) {
-    case xenos::PrimitiveType::kPointList:
-    case xenos::PrimitiveType::kRectangleList:
-    case xenos::PrimitiveType::kQuadList:
-      return true;
-    default:
-      return false;
-  }
-}
-
 u32 VulkanPipelineCache::GetCurrentFlatInterpolators(
     const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
     u32 interpolator_mask) const {
@@ -685,7 +668,6 @@ u32 VulkanPipelineCache::GetCurrentFlatInterpolators(
   draw_state::FlatInterpolationHost host;
   host.copies_supported =
       render_target_cache_.GetPath() == RenderTargetCache::Path::kHostRenderTargets;
-  host.geometry_shader = IsGeometryShaderUsed(primitive_processing_result);
   host.max_output_locations = (primitive_processing_result.IsTessellated()
                                    ? device_properties.maxTessellationEvaluationOutputComponents
                                    : device_properties.maxVertexOutputComponents) /
@@ -1558,7 +1540,7 @@ VkShaderModule VulkanPipelineCache::GetTessellationControlShader(
 }
 
 bool VulkanPipelineCache::GetGeometryShaderKey(
-    PipelineGeometryShader geometry_shader_type,
+    PipelineGeometryShader geometry_shader_type, bool provoking_vertex_last,
     SPIRVShaderTranslator::Modification vertex_shader_modification,
     SPIRVShaderTranslator::Modification pixel_shader_modification, GeometryShaderKey& key_out) {
   if (geometry_shader_type == PipelineGeometryShader::kNone) {
@@ -1582,6 +1564,8 @@ bool VulkanPipelineCache::GetGeometryShaderKey(
   key.has_point_coordinates = pixel_shader_modification.pixel.param_gen_point;
   key.point_ps_ucp_mode = vertex_shader_modification.vertex.point_ps_ucp_mode;
   key.cull_distances_as_clip = vertex_shader_modification.vertex.cull_distances_as_clip;
+  key.flat_interpolator_copies = vertex_shader_modification.vertex.flat_interpolator_copies;
+  key.provoking_vertex_last = static_cast<u32>(provoking_vertex_last);
   key_out = key;
   return true;
 }
@@ -1689,8 +1673,9 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
 
   VkShaderModule geometry_shader = VK_NULL_HANDLE;
   GeometryShaderKey geometry_shader_key;
-  if (GetGeometryShaderKey(description.geometry_shader, vertex_shader_modification,
-                           pixel_shader_modification, geometry_shader_key)) {
+  if (GetGeometryShaderKey(description.geometry_shader, description.provoking_vertex_last != 0,
+                           vertex_shader_modification, pixel_shader_modification,
+                           geometry_shader_key)) {
     geometry_shader = GetGeometryShader(geometry_shader_key);
     if (geometry_shader == VK_NULL_HANDLE) {
       return fail("geometry_shader_unavailable");

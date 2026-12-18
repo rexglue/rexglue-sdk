@@ -93,12 +93,19 @@ inline bool IsPrimitivePolygonal(const xenos::RegisterFile& regs) {
                               regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type);
 }
 
+/**
+ * Returns the vertices of a quad list's quad in the order of a triangle strip that splits it like
+ * the GPU, with the vertex that gives the flat color in both triangles: (v0, v1, v2) and
+ * (v0, v2, v3), or (v0, v1, v3) and (v1, v2, v3) with PA_SU_SC_MODE_CNTL::provoking_vtx_last.
+ */
+constexpr std::array<u32, 4> GetQuadStripOrder(bool provoking_vertex_last) {
+  return provoking_vertex_last ? std::array<u32, 4>{0, 1, 3, 2} : std::array<u32, 4>{1, 2, 0, 3};
+}
+
 /** Host side of GetFlatInterpolatorCopies. */
 struct FlatInterpolationHost {
   /** The pixel shader modification has a bit for the copies, which the interlock lacks. */
   bool copies_supported = false;
-  /** A built-in geometry shader, which does not pass the copies, expands the primitives. */
-  bool geometry_shader = false;
   /** Interpolator locations of the stage before the rasterizer and of the pixel shader. */
   u32 max_output_locations = 0;
   u32 max_input_locations = 0;

@@ -12,6 +12,7 @@
 
 #include "rex_test.h"
 
+#include <array>
 #include <cstring>
 #include <memory>
 #include <vector>
@@ -65,6 +66,8 @@ struct Draw {
   u32 count = 0;
   bool reset = false;
   u32 reset_index = kReset16;
+  /** PA_SU_SC_MODE_CNTL::provoking_vtx_last. */
+  bool last = false;
   bool fans_supported = false;
   bool convert_quad_lists = false;
   bool full_32bit_indices = true;
@@ -200,7 +203,7 @@ Outcome ProcessDraw(const Draw& draw) {
 REX_TEST_CASE_METHOD(MemoryFixture,
                      "An auto indexed quad strip is drawn as a triangle list of its quads",
                      "[gpu]") {
-  // Quad i is (2i, 2i + 1, 2i + 3, 2i + 2), and the seventh vertex starts no quad.
+  // Quad i is (2i, 2i + 1, 2i + 3, 2i + 2), and the seventh vertex starts one with the eighth.
   const Outcome outcome = ProcessDraw(
       {.type = PrimitiveType::kQuadStrip, .source = SourceSelect::kAutoIndex, .count = 7});
   REQUIRE(outcome.processed);

@@ -640,7 +640,7 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
       CacheTransaction cache_transaction(
           *this,
           CacheKey(guest_index_base, guest_draw_vertex_count, guest_index_format,
-                   vgt_dma_size.swap_mode, guest_primitive_reset_enabled, conversion_primitive_type,
+                   guest_index_endian, guest_primitive_reset_enabled, conversion_primitive_type,
                    false, false, host_primitive_type == xenos::PrimitiveType::kQuadList,
                    provoking_vertex_last));
       if (cache_transaction.GetFoundResult()) {

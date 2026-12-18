@@ -281,11 +281,7 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
     ++output_location;
   }
 
-  const u32 flat_interpolator_count =
-      key.flat_interpolator_copies
-          ? static_cast<u32>(std::popcount(
-                features.GetFlatInterpolatorCopyMask((UINT32_C(1) << key.interpolator_count) - 1)))
-          : 0;
+  const u32 flat_interpolator_count = key.flat_interpolator_copies ? key.interpolator_count : 0;
   std::array<spv::Id, xenos::kMaxInterpolators> out_flat_interpolators;
   for (u32 i = 0; i < flat_interpolator_count; ++i) {
     out_flat_interpolators[i] =
@@ -479,6 +475,22 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
       builder.setBuildPoint(&discard_merge_block);
     }
   }
+
+  // After every OpEmitVertex all output variables are undefined, so the copies are written again.
+  auto emit_vertex = [&]() {
+    const spv::Id flat_vertex_index = builder.makeIntConstant(
+        key.provoking_vertex_last ? static_cast<i32>(input_primitive_vertex_count - 1) : 0);
+    for (u32 i = 0; i < flat_interpolator_count; ++i) {
+      id_vector_temp.clear();
+      id_vector_temp.push_back(flat_vertex_index);
+      builder.createStore(
+          builder.createLoad(builder.createAccessChain(spv::StorageClassInput,
+                                                       in_flat_interpolators[i], id_vector_temp),
+                             spv::NoPrecision),
+          out_flat_interpolators[i]);
+    }
+    builder.createNoResultOp(spv::OpEmitVertex);
+  };
 
   switch (key.type) {
     case PipelineGeometryShader::kPointList: {
@@ -975,6 +987,8 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
     } break;
 
     case PipelineGeometryShader::kQuadList: {
+      const std::array<u32, 4> quad_strip_order =
+          draw_state::GetQuadStripOrder(key.provoking_vertex_last);
       spv::Id const_point_coordinates_zero = spv::NoResult;
       if (key.has_point_coordinates) {
         spv::Id const_float_0 = builder.makeFloatConstant(0.0f);
