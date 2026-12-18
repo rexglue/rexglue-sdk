@@ -126,62 +126,6 @@ inline bool IsRasterizedAsFilledTriangles(const xenos::RegisterFile& regs, bool 
           pa_su_sc_mode_cntl.polymode_back_ptype >= xenos::PolygonType::kTriangles);
 }
 
-/** Host clip and cull distances are limited to 8 in total. */
-inline constexpr u32 kMaxHostClipAndCullDistances = 8;
-
-/** Host features GetDrawClipping may use. */
-struct DrawClippingHost {
-  /** Clamping the depth instead of clipping at the near and far planes. */
-  bool depth_clamp = false;
-  /** Clip distances, which clip the raw position together with depth_clamp. */
-  bool clip_distances = false;
-  bool cull_distances = false;
-};
-
-/**
- * How a draw is clipped. Without the guard band setting, X and Y are clipped at the viewport, and
- * clip_disable alone turns clipping off.
- */
-struct DrawClipping {
-  /** The guest clips and culls: clip_disable is clear, and with the guard band, no rectangle list.
-   */
-  bool primitives_clipped = false;
-  /** The host clamps the depth to 0...1 after the viewport transform instead of clipping. */
-  bool depth_clamped = false;
-  /** The host viewport doesn't clip X and Y. */
-  bool xy_unclipped = false;
-  /** The host viewport clips X and Y at the guard band instead of at the viewport. */
-  bool guard_band_viewport = false;
-  /** The near and far planes are clipped with 2 clip distances from the raw position. */
-  bool z_clip_distances = false;
-  /** With z_clip_distances, the near plane is at Z = -W rather than at Z = 0. */
-  bool z_clip_near_at_minus_w = false;
-  /** X and Y are clipped at the guard band with 4 clip distances from the raw position. */
-  bool guard_band_clip_distances = false;
-  /** Primitives wholly past the discard band are culled with 4 raw position cull distances. */
-  bool discard_band_cull_distances = false;
-
-  bool operator==(const DrawClipping&) const = default;
-};
-
-/**
- * Returns how the draw is clipped.
- *
- * With the guard band, X and Y are clipped at PA_CL_GB_HORZ/VERT_CLIP_ADJ times W rather than at
- * the viewport, primitives wholly past PA_CL_GB_HORZ/VERT_DISC_ADJ times W are culled, Z is clipped
- * before PA_CL_VTE_CNTL converts the position, and rectangle lists are not clipped, with their
- * depth clamped. The raw position needs clip distances, which come after the user clip planes and
- * one vertex kill cull distance in the 8 host clip and cull distances. Point lists that compute the
- * user clip planes per sprite corner skip the raw distances of an axis whose viewport scale is 0,
- * since the corners divide by the host NDC scale.
- *
- * @param guard_band The value of the guard_band setting.
- * @param discard_band False to skip the discard band, which only shaders need.
- */
-REX_GPU_XENOS_API DrawClipping GetDrawClipping(const xenos::RegisterFile& regs, bool guard_band,
-                                               const DrawClippingHost& host,
-                                               bool discard_band = true);
-
 /** Reports whether any samples to rasterize can be generated with the current state. */
 REX_GPU_XENOS_API bool IsRasterizationPotentiallyDone(const xenos::RegisterFile& regs,
                                                       bool primitive_polygonal);
@@ -414,7 +358,6 @@ struct REX_GPU_XENOS_API HostViewport {
  * @param pixel_shader_writes_depth True when the pixel shader writes depth.
  * @param viewport_info_out Receives the host viewport.
  * @param sample_positions_msaa Sample count the host rasterizes at Xenos positions, 1x for none.
- * @param host Host features for GetDrawClipping with the guard_band setting.
  */
 REX_GPU_XENOS_API void GetHostViewport(
     const XenosSettings& settings, const xenos::RegisterFile& regs, u32 draw_resolution_scale_x,
@@ -422,8 +365,7 @@ REX_GPU_XENOS_API void GetHostViewport(
     bool allow_reverse_z, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
     bool convert_z_to_float24, bool full_float24_in_0_to_1, bool pixel_shader_writes_depth,
     HostViewport& viewport_info_out,
-    xenos::MSAASamples sample_positions_msaa = xenos::MSAASamples::k1X,
-    const DrawClippingHost& host = {});
+    xenos::MSAASamples sample_positions_msaa = xenos::MSAASamples::k1X);
 
 /** Every input GetHostViewport reads. A missing field makes a cached host viewport stale. */
 struct REX_GPU_XENOS_API HostViewportKey {
@@ -436,11 +378,6 @@ struct REX_GPU_XENOS_API HostViewportKey {
   static constexpr u32 kZEnable = 1u << 6;
   static constexpr u32 kXenosSamplePositions2x = 1u << 7;
   static constexpr u32 kXenosSamplePositions4x = 1u << 8;
-  /** The guard_band setting, then DrawClipping fields only with it. */
-  static constexpr u32 kGuardBand = 1u << 9;
-  static constexpr u32 kDepthClamped = 1u << 10;
-  static constexpr u32 kXYUnclipped = 1u << 11;
-  static constexpr u32 kGuardBandViewport = 1u << 12;
 
   u32 pa_cl_clip_cntl;
   u32 pa_cl_vte_cntl;
@@ -455,8 +392,6 @@ struct REX_GPU_XENOS_API HostViewportKey {
   u32 draw_resolution_scale_y;
   u32 x_max;
   u32 y_max;
-  /** PA_CL_GB_HORZ_CLIP_ADJ and PA_CL_GB_VERT_CLIP_ADJ with kGuardBandViewport, else 0. */
-  u32 guard_band_clip_adj[2];
   u32 flags;
 
   bool operator==(const HostViewportKey&) const = default;
@@ -466,15 +401,13 @@ struct REX_GPU_XENOS_API HostViewportKey {
  * Returns the key of the host viewport that GetHostViewport computes from the same arguments.
  *
  * @param half_pixel_offset The value of the half_pixel_offset setting.
- * @param guard_band The value of the guard_band setting.
  */
 REX_GPU_XENOS_API HostViewportKey MakeHostViewportKey(
     bool half_pixel_offset, const xenos::RegisterFile& regs, u32 draw_resolution_scale_x,
     u32 draw_resolution_scale_y, bool origin_bottom_left, u32 x_max, u32 y_max,
     bool allow_reverse_z, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
     bool convert_z_to_float24, bool full_float24_in_0_to_1, bool pixel_shader_writes_depth,
-    xenos::MSAASamples sample_positions_msaa = xenos::MSAASamples::k1X, bool guard_band = false,
-    const DrawClippingHost& host = {});
+    xenos::MSAASamples sample_positions_msaa = xenos::MSAASamples::k1X);
 
 /** Reuses the host viewport of the previous Get while its key is unchanged. */
 class REX_GPU_XENOS_API HostViewportCache {
@@ -489,8 +422,7 @@ class REX_GPU_XENOS_API HostViewportCache {
            u32 x_max, u32 y_max, bool allow_reverse_z,
            xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool convert_z_to_float24,
            bool full_float24_in_0_to_1, bool pixel_shader_writes_depth, HostViewport& viewport_out,
-           xenos::MSAASamples sample_positions_msaa = xenos::MSAASamples::k1X,
-           const DrawClippingHost& host = {});
+           xenos::MSAASamples sample_positions_msaa = xenos::MSAASamples::k1X);
 
   /** Makes the next Get compute the viewport. */
   void Invalidate() { valid_ = false; }

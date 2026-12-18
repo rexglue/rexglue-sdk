@@ -756,54 +756,6 @@ void DXBCShaderTranslator::CompleteVertexOrDomainShader() {
   dxbc::Dest temp_x_dest(dxbc::Dest::R(temp, 0b0001));
   dxbc::Src temp_x_src(dxbc::Src::R(temp, dxbc::Src::kXXXX));
 
-  Modification shader_modification = GetDXBCShaderModification();
-
-  // Clip and cull the raw position before PA_CL_VTE_CNTL converts it (draw_state::DrawClipping).
-  {
-    dxbc::Src position_src(dxbc::Src::R(system_temp_position_));
-    auto distance_dest = [&](u32 component) {
-      return dxbc::Dest::O(out_reg_vs_clip_cull_distances_ + (component >> 2),
-                           UINT32_C(1) << (component & 3));
-    };
-    u32 raw_clip_distance_next_component = shader_modification.GetVertexUserClipDistanceCount();
-    if (shader_modification.vertex.z_clip_distances) {
-      // 0 or -W <= Z <= W.
-      if (shader_modification.vertex.z_clip_near_at_minus_w) {
-        a_.OpAdd(distance_dest(raw_clip_distance_next_component++), position_src.Select(2),
-                 position_src.Select(3));
-      } else {
-        a_.OpMov(distance_dest(raw_clip_distance_next_component++), position_src.Select(2));
-      }
-      a_.OpAdd(distance_dest(raw_clip_distance_next_component++), position_src.Select(3),
-               -position_src.Select(2));
-    }
-    if (shader_modification.vertex.guard_band_clip_distances ||
-        shader_modification.vertex.discard_band_cull_distances) {
-      // Band half sizes times W: guard band X and Y, then discard band X and Y.
-      a_.OpMul(dxbc::Dest::R(temp), position_src.Select(3),
-               LoadSystemConstant(SystemConstants::Index::kGuardBandAdj,
-                                  offsetof(SystemConstants, guard_band_adj), dxbc::Src::kXYZW));
-      // Pairs of adj * W + position and adj * W - position, positive inside the band.
-      auto write_band_distances = [&](u32 adj_first, u32& next_component) {
-        for (u32 i = 0; i < 2; ++i) {
-          a_.OpAdd(distance_dest(next_component++), dxbc::Src::R(temp).Select(adj_first + i),
-                   position_src.Select(i));
-          a_.OpAdd(distance_dest(next_component++), dxbc::Src::R(temp).Select(adj_first + i),
-                   -position_src.Select(i));
-        }
-      };
-      if (shader_modification.vertex.guard_band_clip_distances) {
-        write_band_distances(0, raw_clip_distance_next_component);
-      }
-      if (shader_modification.vertex.discard_band_cull_distances) {
-        // Primitives wholly past -adj * W or adj * W in X or Y are culled. They come last.
-        u32 discard_band_component = shader_modification.GetVertexClipDistanceCount() +
-                                     shader_modification.GetVertexCullDistanceCount() - 4;
-        write_band_distances(2, discard_band_component);
-      }
-    }
-  }
-
   dxbc::Src flags_src(LoadFlagsSystemConstant());
 
   a_.OpAnd(temp_x_dest, flags_src, dxbc::Src::LU(kSysFlagWNotReciprocal));
@@ -825,6 +777,7 @@ void DXBCShaderTranslator::CompleteVertexOrDomainShader() {
            dxbc::Src::R(system_temp_position_, dxbc::Src::kWWWW));
   a_.OpEndIf();
 
+  Modification shader_modification = GetDXBCShaderModification();
   u32 clip_distance_next_component = 0;
   u32 cull_distance_next_component = shader_modification.GetVertexClipDistanceCount();
 
@@ -1752,8 +1705,6 @@ const DXBCShaderTranslator::SystemConstantRDEF
         {"xe_edram_blend_constant", ShaderRDEFTypeIndex::kFloat4, sizeof(f32) * 4},
 
         {"xe_texture_integer_scale_bits", ShaderRDEFTypeIndex::kUint4Array8, sizeof(u32) * 32},
-
-        {"xe_guard_band_adj", ShaderRDEFTypeIndex::kFloat4, sizeof(f32) * 4},
 };
 
 void DXBCShaderTranslator::WriteResourceDefinition() {

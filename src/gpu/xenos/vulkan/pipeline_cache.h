@@ -35,7 +35,6 @@
 #include <vector>
 
 #include "gpu/xenos/async_pipeline_creation.h"
-#include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "gpu/xenos/pipeline_creation_queue.h"
 #include <rex/hash.h>
@@ -88,9 +87,6 @@ class VulkanPipelineCache {
   VulkanShader* LoadShader(xenos::ShaderType shader_type, const u32* host_address, u32 dword_count);
   // Analyze shader microcode on the translator thread.
   void AnalyzeShaderUCode(Shader& shader);
-
-  /** Host features the guard band clipping of draws may use, for the viewport and the shaders. */
-  draw_state::DrawClippingHost GetDrawClippingHost() const;
 
   // The shader must have microcode analyzed.
   SPIRVShaderTranslator::Modification GetCurrentVertexShaderModification(
@@ -310,10 +306,6 @@ class VulkanPipelineCache {
       u32 point_ps_ucp_mode : 2;
       /** The culling distances are input after the clip distances in gl_ClipDistance. */
       u32 cull_distances_as_clip : 1;
-      /** Raw position clip and cull distances, see SPIRVShaderTranslator::Modification. */
-      u32 z_clip_distances : 1;
-      u32 guard_band_clip_distances : 1;
-      u32 discard_band_cull_distances : 1;
     };
 
     GeometryShaderKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }

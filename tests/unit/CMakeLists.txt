@@ -45,7 +45,6 @@ add_executable(
   gpu/texture_cache_benchmark_test.cpp
   gpu/headless_test.cpp
   gpu/draw_state_test.cpp
-  gpu/guard_band_test.cpp
   gpu/point_sprite_test.cpp
   gpu/vulkan_blend_factor_test.cpp
   gpu/dual_source_blend_test.cpp

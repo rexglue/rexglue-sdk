@@ -3753,7 +3753,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
           true, normalized_depth_control,
           host_render_targets_used && render_target_cache_->IsDepthFloat24ConvertedInPixelShader(),
           host_render_targets_used, pixel_shader && pixel_shader->IsDepthWritten(), viewport_info,
-          sample_positions_msaa, pipeline_cache_->GetDrawClippingHost())) {
+          sample_positions_msaa)) {
     REX_PERF_INC("host_viewport_recomputed");
   }
 
@@ -5974,18 +5974,6 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
       }
       user_clip_plane_write_ptr += 4;
     }
-  }
-
-  // Guard band and discard band half sizes for the raw position clip and cull distances.
-  const f32 guard_band_adj[4] = {
-      regs.Get<f32>(xenos::Register::PA_CL_GB_HORZ_CLIP_ADJ),
-      regs.Get<f32>(xenos::Register::PA_CL_GB_VERT_CLIP_ADJ),
-      regs.Get<f32>(xenos::Register::PA_CL_GB_HORZ_DISC_ADJ),
-      regs.Get<f32>(xenos::Register::PA_CL_GB_VERT_DISC_ADJ),
-  };
-  if (!AreBitsEqual(std::span<const f32>(system_constants_.guard_band_adj), guard_band_adj)) {
-    dirty = true;
-    std::ranges::copy(guard_band_adj, system_constants_.guard_band_adj);
   }
 
   draw_state::HostTessellationFactorRange tessellation_factor_range =

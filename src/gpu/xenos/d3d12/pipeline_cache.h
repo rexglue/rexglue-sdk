@@ -30,7 +30,6 @@
 #include "gpu/xenos/async_pipeline_creation.h"
 #include "gpu/xenos/d3d12/render_target_cache.h"
 #include "gpu/xenos/d3d12/shader.h"
-#include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include "gpu/xenos/pipeline_creation_queue.h"
 #include "gpu/xenos/primitive_processor.h"
@@ -72,11 +71,6 @@ class PipelineCache {
   D3D12Shader* LoadShader(xenos::ShaderType shader_type, const u32* host_address, u32 dword_count);
   /** Analyzes shader microcode on the translator thread. */
   void AnalyzeShaderUCode(Shader& shader);
-
-  /** Host features the guard band clipping of draws may use, for the viewport and the shaders. */
-  static draw_state::DrawClippingHost GetDrawClippingHost() {
-    return draw_state::DrawClippingHost{true, true, true};
-  }
 
   /**
    * Returns the shader modification for the current state. The shader must have microcode
@@ -293,10 +287,6 @@ class PipelineCache {
       u32 has_point_coordinates : 1;
       /** PA_CL_CLIP_CNTL::ps_ucp_mode for point primitives. */
       u32 point_ps_ucp_mode : 2;
-      /** Raw position clip and cull distances, see DXBCShaderTranslator::Modification. */
-      u32 z_clip_distances : 1;
-      u32 guard_band_clip_distances : 1;
-      u32 discard_band_cull_distances : 1;
     };
 
     GeometryShaderKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }

@@ -813,15 +813,6 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentVertexShaderModifica
       (shader.GetWritesPointSizeEdgeFlagKillVertex() & 0b001) &&
       regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type == xenos::PrimitiveType::kPointList);
 
-  const draw_state::DrawClipping clipping = draw_state::GetDrawClipping(
-      regs, command_processor_.GetXenosSettings().guard_band.Get(), GetDrawClippingHost());
-  modification.vertex.z_clip_distances = static_cast<u32>(clipping.z_clip_distances);
-  modification.vertex.z_clip_near_at_minus_w = static_cast<u32>(clipping.z_clip_near_at_minus_w);
-  modification.vertex.guard_band_clip_distances =
-      static_cast<u32>(clipping.guard_band_clip_distances);
-  modification.vertex.discard_band_cull_distances =
-      static_cast<u32>(clipping.discard_band_cull_distances);
-
   return modification;
 }
 
@@ -1433,10 +1424,7 @@ bool PipelineCache::GetCurrentStateDescription(
   if (tessellated && command_processor_.GetD3D12Settings().tessellation_wireframe.Get()) {
     description_out.fill_mode_wireframe = 1;
   }
-  description_out.depth_clip =
-      !draw_state::GetDrawClipping(regs, command_processor_.GetXenosSettings().guard_band.Get(),
-                                   GetDrawClippingHost(), false)
-           .depth_clamped;
+  description_out.depth_clip = !regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().clip_disable;
   bool depth_stencil_bound_and_used = false;
   if (!edram_rov_used) {
     // No stencil, an always passing depth test and no depth writes mean depth is disabled.
@@ -1592,16 +1580,12 @@ bool PipelineCache::GetGeometryShaderKey(
   key.has_point_size = vertex_shader_modification.vertex.output_point_size;
   key.has_point_coordinates = pixel_shader_modification.pixel.param_gen_point;
   key.point_ps_ucp_mode = vertex_shader_modification.vertex.point_ps_ucp_mode;
-  key.z_clip_distances = vertex_shader_modification.vertex.z_clip_distances;
-  key.guard_band_clip_distances = vertex_shader_modification.vertex.guard_band_clip_distances;
-  key.discard_band_cull_distances = vertex_shader_modification.vertex.discard_band_cull_distances;
   key_out = key;
   return true;
 }
 
 void PipelineCache::CreateDXBCGeometryShader(GeometryShaderKey key, std::vector<u32>& shader_out) {
   shader_out.clear();
-  // User clip planes in clip mode, the first clip distances.
   u32 point_clip_distance_count = key.user_clip_plane_cull ? 0 : key.user_clip_plane_count;
   u32 point_user_cull_distance_count =
       key.type == PipelineGeometryShader::kPointList && key.user_clip_plane_cull
@@ -1781,13 +1765,9 @@ void PipelineCache::CreateDXBCGeometryShader(GeometryShaderKey key, std::vector<
                              shader_out[blob_offset_position_dwords++];
   }
 
-  // User clip planes in clip mode, then the raw position Z and guard band distances.
-  u32 input_clip_distance_count = point_clip_distance_count + (key.z_clip_distances ? 2 : 0) +
-                                  (key.guard_band_clip_distances ? 4 : 0);
-  // User clip planes in cull mode, vertex kill, then the discard band distances.
-  u32 input_cull_distance_count = (key.user_clip_plane_cull ? key.user_clip_plane_count : 0) +
-                                  key.has_vertex_kill_and +
-                                  (key.discard_band_cull_distances ? 4 : 0);
+  u32 input_clip_distance_count = key.user_clip_plane_cull ? 0 : key.user_clip_plane_count;
+  u32 input_cull_distance_count =
+      (key.user_clip_plane_cull ? key.user_clip_plane_count : 0) + key.has_vertex_kill_and;
   u32 input_clip_and_cull_distance_count = input_clip_distance_count + input_cull_distance_count;
 
   u32 isgn_parameter_count =
@@ -2308,13 +2288,7 @@ void PipelineCache::CreateDXBCGeometryShader(GeometryShaderKey key, std::vector<
           a.OpMAd(dxbc::Dest::R(1, 0b0100), -ndc_offset_z, dxbc::Src::R(1, dxbc::Src::kWWWW),
                   dxbc::Src::R(1, dxbc::Src::kZZZZ));
           a.OpDiv(dxbc::Dest::R(1, 0b0100), dxbc::Src::R(1, dxbc::Src::kZZZZ), ndc_scale_z);
-          // The raw position distances of the point center follow the user clip plane ones.
-          for (u32 j = point_clip_distance_count; j < input_clip_distance_count; ++j) {
-            a.OpMov(
-                dxbc::Dest::O(output_register_clip_distances + (j >> 2), UINT32_C(1) << (j & 3)),
-                dxbc::Src::V2D(0, input_register_clip_and_cull_distances + (j >> 2)).Select(j & 3));
-          }
-          for (u32 j = 0; j < point_clip_distance_count; ++j) {
+          for (u32 j = 0; j < input_clip_distance_count; ++j) {
             a.OpDP4(
                 dxbc::Dest::O(output_register_clip_distances + (j >> 2), UINT32_C(1) << (j & 3)),
                 dxbc::Src::R(1),
