@@ -72,8 +72,6 @@ VulkanPipelineCache::VulkanPipelineCache(VulkanCommandProcessor& command_process
       register_file_(register_file),
       render_target_cache_(render_target_cache),
       guest_shader_vertex_stages_(guest_shader_vertex_stages),
-      register_gradient_aniso_(
-          command_processor.GetXenosSettings().texture_register_gradient_aniso.Get()),
       texture_fixed_guest_values_(
           command_processor.GetXenosSettings().texture_fixed_guest_values.Get()),
       scaled_texture_offsets_(
@@ -100,7 +98,6 @@ std::unique_ptr<SPIRVShaderTranslator> VulkanPipelineCache::CreateShaderTranslat
       render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock,
       render_target_cache_.GetDrawResolutionScaleX(),
       render_target_cache_.GetDrawResolutionScaleY());
-  translator->SetRegisterGradientAniso(register_gradient_aniso_);
   translator->SetTextureFixedGuestValues(texture_fixed_guest_values_);
   translator->SetScaledTextureOffsets(scaled_texture_offsets_);
   return translator;

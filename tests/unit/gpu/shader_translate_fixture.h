@@ -42,8 +42,6 @@ struct SPIRVTranslateOptions {
   std::optional<rex::gpu::SPIRVShaderTranslator::Features> features;
   /** Changes the chosen modification when set. */
   std::function<void(rex::gpu::SPIRVShaderTranslator::Modification&)> edit_modification;
-  /** Takes the console's anisotropic taps for 2D fetches with register gradients. */
-  bool register_gradient_aniso = false;
   /** Converts fixed-point fetches to the console's values. */
   bool texture_fixed_guest_values = false;
   /** Texture offsets and getWeights in host texels for resolution scaled textures. */
@@ -57,7 +55,6 @@ class PreparedSPIRV {
       : translator_(MakeFeatures(options), !options.fsi, !options.fsi, options.fsi),
         shader_(options.type, 1, ucode.data(), ucode.size(), std::endian::native) {
     translator_.SetMemExportConsoleConversion(options.memexport_console_conversion);
-    translator_.SetRegisterGradientAniso(options.register_gradient_aniso);
     rex::string::StringBuffer disassembly;
     shader_.AnalyzeUcode(disassembly, "");
     const rex::u32 register_count = shader_.GetDynamicAddressableRegisterCount(2);
@@ -90,7 +87,6 @@ class PreparedSPIRV {
     auto translator = std::make_unique<rex::gpu::SPIRVShaderTranslator>(
         MakeFeatures(options), !options.fsi, !options.fsi, options.fsi);
     translator->SetMemExportConsoleConversion(options.memexport_console_conversion);
-    translator->SetRegisterGradientAniso(options.register_gradient_aniso);
     return translator;
   }
 

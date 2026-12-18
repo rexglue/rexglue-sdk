@@ -125,10 +125,6 @@ class XenosSettings : public SettingOwner {
               "signed offset binary, and point sampled integer results rounded. Vulkan only",
               kRequiresRestart);
               kRequiresRestart);
-  REX_SETTING(bool, texture_register_gradient_aniso, false,
-              "Filter 2D texture fetches with register gradients with the console's anisotropic "
-              "LOD and taps along the major axis, each sampled with an explicit LOD, instead of "
-              "the host's anisotropic filtering. Vulkan only",
 
  protected:
   XenosSettings() : SettingOwner("gpu.xenos") {}

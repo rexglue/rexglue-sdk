@@ -458,14 +458,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   u64 GetDefaultPixelShaderModification(u32 dynamic_addressable_register_count) const override;
 
   /**
-   * Filters 2D texture fetches with register gradients and a computed LOD with the console's
-   * anisotropic taps, each sampled with an explicit LOD, as GetRegisterGradientAnisoTaps in
-   * gpu/xenos/texture_register_gradient_aniso.h. Off, the host filters them with the gradients.
-   */
-  void SetRegisterGradientAniso(bool enabled) { register_gradient_aniso_ = enabled; }
-  bool IsRegisterGradientAniso() const { return register_gradient_aniso_; }
-
-  /**
    * Converts fixed-point texture fetches to the console's values with the conversion
    * GetTextureFixedConversionBits packs in texture_integer_scale_bits, as ConvertTextureNormalized
    * and ConvertTextureInteger in gpu/xenos/texture_fixed_conversion.h, and unsigned-biased
@@ -1452,8 +1444,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id var_main_tfetch_gradients_h_;
   spv::Id var_main_tfetch_gradients_v_;
   spv::Id var_main_registers_;
-  /** Set by SetRegisterGradientAniso. */
-  bool register_gradient_aniso_ = false;
   /** Set by SetScaledTextureOffsets. */
   bool scaled_texture_offsets_ = true;
   /** Set by SetTextureFixedGuestValues. */
