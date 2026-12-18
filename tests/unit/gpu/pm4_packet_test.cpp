@@ -119,7 +119,7 @@ REX_TEST_CASE_METHOD(Fixture, "EVENT_WRITE_CFL is skipped without writing memory
   driver.Shutdown();
 }
 
-REX_TEST_CASE_METHOD(Fixture, "A stop during WAIT_REG_MEM runs no later packet", "[gpu][pm4]") {
+REX_TEST_CASE_METHOD(Fixture, "A stop during WAIT_REG_MEM runs no later packet", "[gpu]") {
   constexpr rex::u32 kStarted = 0x57A27ED0;
   constexpr rex::u32 kAfter = 0xAF7E20D0;
 

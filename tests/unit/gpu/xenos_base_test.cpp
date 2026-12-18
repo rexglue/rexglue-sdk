@@ -464,8 +464,7 @@ REX_TEST_CASE_METHOD(Fixture, "One invalid page uploads only that page",
   CHECK(shared.recorded[1] == std::pair<rex::u32, rex::u32>((kStart >> page_size_log2) + 5, 1));
 }
 
-REX_TEST_CASE_METHOD(Fixture, "Disjoint ranges sharing pages upload each page once",
-                     "[gpu][xenos][shared_memory]") {
+REX_TEST_CASE_METHOD(Fixture, "Disjoint ranges sharing pages upload each page once", "[gpu]") {
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
   TestSharedMemory shared(title);

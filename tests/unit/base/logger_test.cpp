@@ -396,7 +396,7 @@ REX_TEST_CASE("a custom pattern changes the file line", "[base][logger]") {
   CHECK(ReadFile(files[0]).find("\nI|core|custom pattern line\n") != std::string::npos);
 }
 
-REX_TEST_CASE("the %w flag writes the frame number the guest swaps advance", "[base][logger]") {
+REX_TEST_CASE("the %w flag writes the frame number the guest swaps advance", "[base]") {
   ResetLogger();
   REQUIRE(REX_LOGGER().pattern.Set("%w|%v"));
   HarnessApp app;
