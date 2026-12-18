@@ -32,6 +32,33 @@ constexpr f32 kGuestSize = 4.0f;
 /** A row of a 4 texel texture resolved at 2x. */
 constexpr std::array<f32, 8> kHostTexels = {0.0f, 8.0f, 16.0f, 64.0f, 32.0f, 24.0f, 40.0f, 48.0f};
 
+/**
+ * The host texel a point sampled fetch at a normalized coordinate picks on an axis of a texture
+ * scaled by the axis scale, with the offset in guest texels divided by the scale when in host
+ * texels, as the translators add it.
+ *
+ * @param offset_scale The axis scale when offsets are in host texels, 1 otherwise.
+ */
+i32 GetTexturePointSampledHostTexel(f32 coordinate, f32 guest_size, f32 offset, u32 axis_scale,
+                                    u32 offset_scale) {
+  const f32 offset_guest = offset * (1.0f / static_cast<f32>(offset_scale));
+  const f32 coordinate_offset = coordinate + offset_guest / guest_size;
+  const f32 host_texel = coordinate_offset * (guest_size * static_cast<f32>(axis_scale));
+  return static_cast<i32>(std::floor(host_texel));
+}
+
+/**
+ * getWeights at a normalized coordinate on an axis of a texture scaled by the axis scale,
+ * frac(coordinate * size + offset) with the size in host texels when weights are between them.
+ *
+ * @param weight_scale The axis scale when weights are between host texels, 1 otherwise.
+ */
+f32 GetTextureWeight(f32 coordinate, f32 guest_size, f32 offset, u32 weight_scale) {
+  const f32 texel = coordinate * (guest_size * static_cast<f32>(weight_scale));
+  const f32 texel_offset = texel + offset;
+  return texel_offset - std::floor(texel_offset);
+}
+
 f32 HostTexel(i32 index) {
   return kHostTexels[static_cast<size_t>(std::clamp(index, 0, 7))];
 }
@@ -41,12 +68,11 @@ f32 HostTexel(i32 index) {
  * 0.5 blended by getWeights, with the translators' rounding offset in both.
  */
 f32 ManualBilinear(f32 coordinate, u32 offset_scale, u32 weight_scale) {
-  const f32 left = HostTexel(rex::gpu::GetTexturePointSampledHostTexel(
+  const f32 left = HostTexel(GetTexturePointSampledHostTexel(
       coordinate, kGuestSize, -0.5f + kEpsilon, kScale, offset_scale));
-  const f32 right = HostTexel(rex::gpu::GetTexturePointSampledHostTexel(
+  const f32 right = HostTexel(GetTexturePointSampledHostTexel(
       coordinate, kGuestSize, 0.5f + kEpsilon, kScale, offset_scale));
-  const f32 weight =
-      rex::gpu::GetTextureWeight(coordinate, kGuestSize, -0.5f + kEpsilon, weight_scale);
+  const f32 weight = GetTextureWeight(coordinate, kGuestSize, -0.5f + kEpsilon, weight_scale);
   return left + (right - left) * weight;
 }
 

@@ -131,22 +131,22 @@ REX_TEST_CASE("The packed conversion of integer and non-fixed-point textures", "
 REX_TEST_CASE("Unsigned-biased components are signed offset binary", "[gpu]") {
   using rex::gpu::DecodeTextureUnsignedBiased;
   // 128 of 8 bits is 0, where 2u - 1 is 1/255.
-  CHECK(DecodeTextureUnsignedBiased(Unorm(128, 8), 7, true) == 0.0f);
+  CHECK(DecodeTextureUnsignedBiased(Unorm(128, 8), 7, true, true) == 0.0f);
   CHECK(Unorm(128, 8) * 2.0f - 1.0f == 0.003921628f);
-  CHECK(DecodeTextureUnsignedBiased(Unorm(255, 8), 7, true) == 1.0f);
+  CHECK(DecodeTextureUnsignedBiased(Unorm(255, 8), 7, true, true) == 1.0f);
   // A normalized num_format clamps 0 and 1 of 8 bits to -1 and rounds the others half up to a
   // multiple of 2^-14.
-  CHECK(DecodeTextureUnsignedBiased(Unorm(0, 8), 7, true) == -1.0f);
-  CHECK(DecodeTextureUnsignedBiased(Unorm(1, 8), 7, true) == -1.0f);
-  CHECK(DecodeTextureUnsignedBiased(Unorm(64, 8), 7, true) == -8257.0f / 16384.0f);
-  CHECK(DecodeTextureUnsignedBiased(Unorm(126, 8), 7, true) == -258.0f / 16384.0f);
-  CHECK(DecodeTextureUnsignedBiased(Unorm(127, 8), 7, true) == -129.0f / 16384.0f);
+  CHECK(DecodeTextureUnsignedBiased(Unorm(0, 8), 7, true, true) == -1.0f);
+  CHECK(DecodeTextureUnsignedBiased(Unorm(1, 8), 7, true, true) == -1.0f);
+  CHECK(DecodeTextureUnsignedBiased(Unorm(64, 8), 7, true, true) == -8257.0f / 16384.0f);
+  CHECK(DecodeTextureUnsignedBiased(Unorm(126, 8), 7, true, true) == -258.0f / 16384.0f);
+  CHECK(DecodeTextureUnsignedBiased(Unorm(127, 8), 7, true, true) == -129.0f / 16384.0f);
   for (u32 n = 0; n < 256; ++n) {
     CAPTURE(n);
     const double exact = (static_cast<double>(n) - 128.0) / 127.0;
-    CHECK(DecodeTextureUnsignedBiased(Unorm(n, 8), 7, true) ==
+    CHECK(DecodeTextureUnsignedBiased(Unorm(n, 8), 7, true, true) ==
           static_cast<f32>(std::floor(std::max(exact, -1.0) * 16384.0 + 0.5) / 16384.0));
-    CHECK(DecodeTextureUnsignedBiased(Unorm(n, 8), 7, false) == static_cast<f32>(exact));
+    CHECK(DecodeTextureUnsignedBiased(Unorm(n, 8), 7, false, true) == static_cast<f32>(exact));
   }
   for (u32 width = 2; width <= 10; ++width) {
     if (width == 8) {
@@ -156,15 +156,20 @@ REX_TEST_CASE("Unsigned-biased components are signed offset binary", "[gpu]") {
     for (u32 n = 0; n < (UINT32_C(1) << width); ++n) {
       CAPTURE(width, n);
       const double exact = (static_cast<double>(n) - half) / (half - 1.0);
-      CHECK(DecodeTextureUnsignedBiased(Unorm(n, width), width - 1, true) ==
+      CHECK(DecodeTextureUnsignedBiased(Unorm(n, width), width - 1, true, true) ==
             static_cast<f32>(std::max(exact, -1.0)));
-      CHECK(DecodeTextureUnsignedBiased(Unorm(n, width), width - 1, false) ==
+      CHECK(DecodeTextureUnsignedBiased(Unorm(n, width), width - 1, false, true) ==
             static_cast<f32>(exact));
     }
   }
   // 1 bit, or no width, keeps 2u - 1.
-  CHECK(DecodeTextureUnsignedBiased(0.0f, 0, true) == -1.0f);
-  CHECK(DecodeTextureUnsignedBiased(1.0f, 0, true) == 1.0f);
+  CHECK(DecodeTextureUnsignedBiased(0.0f, 0, true, true) == -1.0f);
+  CHECK(DecodeTextureUnsignedBiased(1.0f, 0, true, true) == 1.0f);
+  // A filtered sample halfway between 64 and 65 of 8 bits decodes between their values.
+  const f32 between =
+      DecodeTextureUnsignedBiased((Unorm(64, 8) + Unorm(65, 8)) * 0.5f, 7, false, false);
+  CHECK(between > DecodeTextureUnsignedBiased(Unorm(64, 8), 7, false, true));
+  CHECK(between < DecodeTextureUnsignedBiased(Unorm(65, 8), 7, false, true));
 }
 
 REX_TEST_CASE("Point sampled 4 to 6 bit unsigned components repeat their bits twice", "[gpu]") {
@@ -211,7 +216,7 @@ REX_TEST_CASE("Integer results scale to the guest range and round when point sam
   // Unsigned-biased 8 bit, n - 128.
   for (u32 n : {0u, 1u, 127u, 128u, 255u}) {
     CAPTURE(n);
-    CHECK(ConvertTextureInteger(rex::gpu::DecodeTextureUnsignedBiased(Unorm(n, 8), 7, false),
+    CHECK(ConvertTextureInteger(rex::gpu::DecodeTextureUnsignedBiased(Unorm(n, 8), 7, false, true),
                                 32 | 7, true) == static_cast<f32>(static_cast<int>(n) - 128));
   }
   // Unsigned-biased 1 bit, from 2u - 1, is -1 or 0.
