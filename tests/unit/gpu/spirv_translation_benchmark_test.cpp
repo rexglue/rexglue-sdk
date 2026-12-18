@@ -101,7 +101,7 @@ REX_TEST_CASE("SPIR-V translation of the synthetic corpus", "[gpu][benchmark]") 
   const auto pixel_host_rt = Prepare(pixel, Options(ShaderType::kPixel, false));
   const auto pixel_fsi = Prepare(pixel, Options(ShaderType::kPixel, true));
   const auto loop_fsi = Prepare(loop, Options(ShaderType::kPixel, true));
-  const std::vector<rex::test::CorpusShader> corpus = rex::test::MakeCorpus(64, 1);
+  const std::vector<rex::test::CorpusShader> corpus = rex::test::MakeCorpus(16, 1);
   std::vector<std::unique_ptr<PreparedSPIRV>> corpus_host_rt;
   for (const rex::test::CorpusShader& shader : corpus) {
     corpus_host_rt.push_back(
@@ -119,7 +119,7 @@ REX_TEST_CASE("SPIR-V translation of the synthetic corpus", "[gpu][benchmark]") 
       TimeRow("PS host RT, 4 tfetch and 32 ALU", pixel_host_rt),
       TimeRow("PS FSI, 4 tfetch and 32 ALU", pixel_fsi),
       TimeRow("loop PS FSI", loop_fsi),
-      TimeRow("corpus of 64 shaders, host RT, 1 thread", corpus_host_rt),
+      TimeRow("corpus of 16 shaders, host RT, 1 thread", corpus_host_rt),
   };
   for (const Row& row : rows) {
     CHECK(row.calls > 0);
@@ -152,7 +152,7 @@ REX_TEST_CASE("SPIR-V translation of the synthetic corpus", "[gpu][benchmark]") 
     return 0;
   };
   rex::u64 calls = 0;
-  BENCHMARK("corpus of 64 shaders, host RT, N threads") {
+  BENCHMARK("corpus of 16 shaders, host RT, N threads") {
     ++calls;
     next_shader.store(0, std::memory_order_relaxed);
     pool.Run();

@@ -1313,6 +1313,12 @@ REX_TEST_CASE("DXBC ROV output wraps around the end of the EDRAM",
                                    [](rex::gpu::DXBCShaderTranslator::Modification& modification) {
                                      modification.pixel.interpolator_mask = 0;
                                      modification.pixel.rov_depth_stencil_disabled = 1;
+                                     // The smallest ROV shader that writes a color. One format,
+                                     // one sample and no blending.
+                                     modification.SetROVMSAASamples(rex::xenos::MSAASamples::k1X);
+                                     modification.SetROVColorFormat(
+                                         0, ColorRenderTargetFormat::k_8_8_8_8);
+                                     modification.pixel.rov_no_blend = 1;
                                    });
   REQUIRE(prepared.Translate());
   REQUIRE(prepared.IsValid());
