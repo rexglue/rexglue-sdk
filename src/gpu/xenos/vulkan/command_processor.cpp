@@ -3693,12 +3693,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   VkPipeline pipeline;
   void* pipeline_handle = nullptr;
   bool pipeline_rasterizer_discard = false;
-  if (!pipeline_cache_->ConfigurePipeline(vertex_shader_translation, pixel_shader_translation,
-                                          primitive_processing_result, normalized_depth_control,
-                                          normalized_color_mask,
-                                          render_target_cache_->GetLastUpdateRenderPassKey(),
-                                          pipeline, pipeline_layout_provider, &pipeline_handle,
-                                          &pipeline_rasterizer_discard)) {
+  if (!pipeline_cache_->ConfigurePipeline(
+          vertex_shader_translation, pixel_shader_translation, primitive_processing_result,
+          normalized_depth_control, normalized_color_mask,
+          render_target_cache_->GetLastUpdateRenderPassKey(), pipeline, pipeline_layout_provider,
+          &pipeline_handle, &pipeline_rasterizer_discard)) {
     return draw_fail("configure_pipeline");
   }
   bool pipeline_is_placeholder = false;
