@@ -40,7 +40,7 @@ using rex::u64;
 namespace alu = rex::gpu::alu;
 using Scalar = rex::xenos::ucode::AluScalarOpcode;
 
-enum class Op { kAdd, kAdds, kSubs, kSubsPrev, kAddsPrev, kMul, kMuls, kMulsPrev, kMad };
+enum class Op : rex::u8 { kAdd, kAdds, kSubs, kSubsPrev, kAddsPrev, kMul, kMuls, kMulsPrev, kMad };
 
 /** A console result. For the scalar operations a is src0.x, b is src0.y and c is ps. */
 struct Record {
