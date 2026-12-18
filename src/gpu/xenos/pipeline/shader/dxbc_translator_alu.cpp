@@ -281,7 +281,7 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
                     -cube_x_src, cube_x_src);
         }
         if (used_result_components & 0b0100) {
-          a_.OpMul(ma_dest, dxbc::Src::LF(2.0f), cube_z_src);
+          a_.OpMov(ma_dest, cube_z_src);
         }
         if (used_result_components & 0b1000) {
           a_.OpMovC(id_dest, dxbc::Src::R(system_temp_result_).Select(ma_neg_component),
@@ -306,7 +306,7 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
             a_.OpMov(sc_dest, cube_x_src);
           }
           if (used_result_components & 0b0100) {
-            a_.OpMul(ma_dest, dxbc::Src::LF(2.0f), cube_y_src);
+            a_.OpMov(ma_dest, cube_y_src);
           }
           if (used_result_components & 0b1000) {
             a_.OpMovC(id_dest, dxbc::Src::R(system_temp_result_).Select(ma_neg_component),
@@ -328,7 +328,7 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
                       cube_z_src, -cube_z_src);
           }
           if (used_result_components & 0b0100) {
-            a_.OpMul(ma_dest, dxbc::Src::LF(2.0f), cube_x_src);
+            a_.OpMov(ma_dest, cube_x_src);
           }
           if (used_result_components & 0b1000) {
             a_.OpAnd(id_dest, dxbc::Src::R(system_temp_result_).Select(ma_neg_component),
@@ -338,6 +338,23 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
         a_.OpEndIf();
       }
       a_.OpEndIf();
+      if (used_result_components & 0b0100) {
+        // Like mul: a zero gives +0, an overflow the largest finite value of its sign. Infinity and
+        // NaN keep their bits.
+        dxbc::Src ma_src(dxbc::Src::R(system_temp_result_, dxbc::Src::kZZZZ));
+        u32 ma_temp = PushSystemTemp();
+        a_.OpMul(dxbc::Dest::R(ma_temp, 0b0001), dxbc::Src::LF(2.0f), ma_src);
+        a_.OpMin(dxbc::Dest::R(ma_temp, 0b0001), dxbc::Src::R(ma_temp, dxbc::Src::kXXXX),
+                 dxbc::Src::LF(FLT_MAX));
+        a_.OpMax(dxbc::Dest::R(ma_temp, 0b0001), dxbc::Src::R(ma_temp, dxbc::Src::kXXXX),
+                 dxbc::Src::LF(-FLT_MAX));
+        a_.OpGE(dxbc::Dest::R(ma_temp, 0b0010), dxbc::Src::LF(FLT_MAX), ma_src.Abs());
+        a_.OpEq(dxbc::Dest::R(ma_temp, 0b0100), ma_src, dxbc::Src::LF(0.0f));
+        a_.OpMovC(ma_dest, dxbc::Src::R(ma_temp, dxbc::Src::kYYYY),
+                  dxbc::Src::R(ma_temp, dxbc::Src::kXXXX), ma_src);
+        a_.OpMovC(ma_dest, dxbc::Src::R(ma_temp, dxbc::Src::kZZZZ), dxbc::Src::LF(0.0f), ma_src);
+        PopSystemTemp();
+      }
     } break;
 
     case AluVectorOpcode::kMax4: {
@@ -664,13 +681,8 @@ void DXBCShaderTranslator::ProcessScalarAluOperation(const ParsedALUInstruction&
     case AluScalarOpcode::kMulsPrev2: {
       u32 test_temp = PushSystemTemp();
       if (instr.scalar_opcode == AluScalarOpcode::kMulsPrev2) {
-        a_.OpNE(dxbc::Dest::R(test_temp, 0b0001), ps_src, dxbc::Src::LF(-FLT_MAX));
-        a_.OpGE(dxbc::Dest::R(test_temp, 0b0010), -ps_src.Abs(), dxbc::Src::LF(-FLT_MAX));
-        a_.OpAnd(dxbc::Dest::R(test_temp, 0b0001), dxbc::Src::R(test_temp, dxbc::Src::kXXXX),
-                 dxbc::Src::R(test_temp, dxbc::Src::kYYYY));
-        a_.OpGE(dxbc::Dest::R(test_temp, 0b0010), -operand_0_b.Abs(), dxbc::Src::LF(-FLT_MAX));
-        a_.OpAnd(dxbc::Dest::R(test_temp, 0b0001), dxbc::Src::R(test_temp, dxbc::Src::kXXXX),
-                 dxbc::Src::R(test_temp, dxbc::Src::kYYYY));
+        // ps > -FLT_MAX and src0.b > 0: a NaN or -Inf ps or a NaN src0.b fails, a +Inf one passes.
+        a_.OpLT(dxbc::Dest::R(test_temp, 0b0001), dxbc::Src::LF(-FLT_MAX), ps_src);
         a_.OpLT(dxbc::Dest::R(test_temp, 0b0010), dxbc::Src::LF(0.0f), operand_0_b);
         a_.OpAnd(dxbc::Dest::R(test_temp, 0b0001), dxbc::Src::R(test_temp, dxbc::Src::kXXXX),
                  dxbc::Src::R(test_temp, dxbc::Src::kYYYY));
