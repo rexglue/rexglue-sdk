@@ -83,8 +83,6 @@ class XenosSettings : public SettingOwner {
               "Fewer texture reloads, more write faults",
               kRequiresRestart);
   REX_SETTING(bool, occlusion_query_enable, true, "Enable host occlusion query handling");
-  REX_SETTING(bool, cp_counter_vblank_only, false,
-              "Advance the command processor counter only on vblank, not also on each swap");
   REX_SETTING(bool, readback_resolve_half_pixel_offset, false,
               "When draw resolution scaling is active, sample from the center of each scaled block "
               "during resolve readback downscale");
