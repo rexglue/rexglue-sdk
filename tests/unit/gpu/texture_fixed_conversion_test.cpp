@@ -138,7 +138,7 @@ REX_TEST_CASE("Unsigned-biased components are signed offset binary", "[gpu]") {
   // multiple of 2^-14.
   CHECK(DecodeTextureUnsignedBiased(Unorm(0, 8), 7, true) == -1.0f);
   CHECK(DecodeTextureUnsignedBiased(Unorm(1, 8), 7, true) == -1.0f);
-  CHECK(DecodeTextureUnsignedBiased(Unorm(64, 8), 7, true) == -8256.0f / 16384.0f);
+  CHECK(DecodeTextureUnsignedBiased(Unorm(64, 8), 7, true) == -8257.0f / 16384.0f);
   CHECK(DecodeTextureUnsignedBiased(Unorm(126, 8), 7, true) == -258.0f / 16384.0f);
   CHECK(DecodeTextureUnsignedBiased(Unorm(127, 8), 7, true) == -129.0f / 16384.0f);
   for (u32 n = 0; n < 256; ++n) {

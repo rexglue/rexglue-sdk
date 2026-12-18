@@ -213,29 +213,14 @@ class DXBCShaderTranslator : public ShaderTranslator {
       u32 param_gen_point : 1;
       u32 dynamic_addressable_register_count : 8;
       DepthStencilMode depth_stencil_mode : 2;
-      /**
-       * Pixel modification without ROV. The fields up to rt0_premultiply_alpha_by_source_alpha are
-       * those of pixel, and the fields after them reuse ROV-only bits of pixel.
-       */
-      struct PixelShaderRTVModification {
-        u32 interpolator_mask : xenos::kMaxInterpolators;
-        u32 interpolators_centroid : xenos::kMaxInterpolators;
-        u32 param_gen_enable : 1;
-        u32 param_gen_interpolator : 4;
-        u32 param_gen_point : 1;
-        u32 dynamic_addressable_register_count : 8;
-        DepthStencilMode depth_stencil_mode : 2;
-        u32 rt0_premultiply_color_by_source_alpha : 1;
-        u32 rt0_premultiply_alpha_by_source_alpha : 1;
-        /**
-         * From draw_state::IsRT0DualSourceBlendNeeded. RT0 also outputs its source without the
-         * 16-bit fixed divide by 32 to o1 for SRC1 blend factors.
-         */
-        u32 rt0_dual_source_blend : 1;
-      } pixel_rtv;
       /** A bit per render target, from draw_state::GetMinMaxSourceAlphaPremultiplyMasks. */
       u32 premultiply_color_by_source_alpha : xenos::kMaxColorRenderTargets;
       u32 premultiply_alpha_by_source_alpha : xenos::kMaxColorRenderTargets;
+      /**
+       * From draw_state::IsRT0DualSourceBlendNeeded. RT0 also outputs its source without the
+       * 16-bit fixed divide by 32 to o1 for SRC1 blend factors.
+       */
+      u32 rt0_dual_source_blend : 1;
       /**
        * A bit per render target, from draw_state::GetMinMaxSourceAlphaPremultiplyMasks. The
        * pre-multiply takes the source alpha * 32, undoing the 16-bit fixed divide by 32.
