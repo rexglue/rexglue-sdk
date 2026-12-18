@@ -2328,13 +2328,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
 
   memexport_ranges_.clear();
   if (memexport_used_vertex) {
-    VertexIndexRange memexport_vertex_indices;
-    draw_state::AddMemExportRanges(
-        regs, *vertex_shader, memexport_ranges_,
-        GetMemExportVertexIndexRange(regs, GetXenosSettings().memexport_index_ranges.Get(),
-                                     memexport_vertex_indices)
-            ? &memexport_vertex_indices
-            : nullptr);
+    draw_state::AddMemExportRanges(regs, *vertex_shader, memexport_ranges_);
   }
   if (memexport_used_pixel) {
     draw_state::AddMemExportRanges(regs, *pixel_shader, memexport_ranges_);
