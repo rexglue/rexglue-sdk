@@ -20,11 +20,9 @@
 #include <thread>
 #include <vector>
 
-#include <rex/settings_registry.h>
 #include <rex/types.h>
 
 #include "gpu/xenos/pipeline_creation_queue.h"
-#include "gpu/xenos/xenos_settings.h"
 
 using rex::u32;
 using rex::u8;
@@ -175,15 +173,4 @@ TEST_CASE("A draw does not wait for a pipeline no thread is creating", "[gpu][as
             queue, lock, created_cond, busy, match, []() { return false; }, &claimed) ==
         PipelineExpedite::kNotPending);
   CHECK(queue.size() == 1);
-}
-
-struct XenosOwner : rex::gpu::XenosSettings {
-  XenosOwner() { REQUIRE(REX_SETTINGS().Register(*this)); }
-  ~XenosOwner() { REX_SETTINGS().Unregister(*this); }
-};
-
-TEST_CASE("Async expedite is off by default", "[gpu][async][settings]") {
-  XenosOwner settings;
-  CHECK_FALSE(settings.async_expedite.Get());
-  CHECK_FALSE(settings.async_memexport_sync.Get());
 }

@@ -473,17 +473,15 @@ inline bool IsMemExportWholeMemory(MemExportDestinations destinations) {
 
 /**
  * Whether a pipeline may be created on a background thread, its draws skipped until then. A
- * skipped memexport draw loses guest memory writes that are not redone, so with memexport_sync
- * the pipeline of a memexporting shader is created at the draw. Needs analyzed ucode.
+ * skipped memexport draw loses guest memory writes that are not redone, so the pipeline of a
+ * memexporting shader is created at the draw. Needs analyzed ucode.
  *
+ * @param vertex_shader The vertex shader of the pipeline.
  * @param pixel_shader The pixel shader of the pipeline, or null.
- * @param memexport_sync The async_memexport_sync setting.
+ * @return True when no shader of the pipeline writes eM.
  */
-inline bool IsAsyncPipelineCreationAllowed(const Shader& vertex_shader, const Shader* pixel_shader,
-                                           bool memexport_sync) {
-  if (!memexport_sync) {
-    return true;
-  }
+inline bool IsAsyncPipelineCreationAllowed(const Shader& vertex_shader,
+                                           const Shader* pixel_shader) {
   return !vertex_shader.GetMemExportEMWritten() &&
          !(pixel_shader && pixel_shader->GetMemExportEMWritten());
 }

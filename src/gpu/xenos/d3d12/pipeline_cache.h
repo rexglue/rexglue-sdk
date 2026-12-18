@@ -405,8 +405,6 @@ class PipelineCache {
    * @return The number of pipelines created.
    */
   size_t CreateQueuedPipelinesOnProcessorThread();
-  /** Waits until the creation threads have created every queued pipeline. */
-  void AwaitPipelineCreation();
   std::mutex creation_request_lock_;
   std::condition_variable creation_request_cond_;
   /** Protected with creation_request_lock_, notify_one creation_request_cond_ when set. */

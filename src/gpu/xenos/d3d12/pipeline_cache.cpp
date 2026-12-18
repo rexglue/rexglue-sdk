@@ -733,23 +733,6 @@ void PipelineCache::EndSubmission() {
   }
 }
 
-void PipelineCache::AwaitPipelineCreation() {
-  if (creation_threads_.empty()) {
-    return;
-  }
-  {
-    std::lock_guard<std::mutex> lock(creation_request_lock_);
-    if (creation_queue_.empty() && creation_threads_busy_ == 0) {
-      return;
-    }
-    // The last creation thread to go idle sets the event.
-    creation_completion_event_->Reset();
-    creation_completion_set_event_ = true;
-  }
-  creation_request_cond_.notify_all();
-  rex::platform::Wait(creation_completion_event_.get(), false);
-}
-
 bool PipelineCache::IsCreatingPipelines() {
   if (creation_threads_.empty()) {
     return false;
@@ -899,8 +882,7 @@ bool PipelineCache::ConfigurePipeline(
   const XenosSettings& xenos_settings = command_processor_.GetXenosSettings();
   // The command processor analyzed the ucode of both shaders for their memexport use.
   bool async_allowed = draw_state::IsAsyncPipelineCreationAllowed(
-      vertex_shader->GetShader(), pixel_shader ? &pixel_shader->GetShader() : nullptr,
-      xenos_settings.async_memexport_sync.Get());
+      vertex_shader->GetShader(), pixel_shader ? &pixel_shader->GetShader() : nullptr);
   // A draw that cannot be skipped translates its shaders and creates its pipeline now.
   bool use_async = xenos_settings.async_shader_compilation.Get() && !creation_threads_.empty() &&
                    pixel_shader != nullptr && async_allowed;
@@ -978,10 +960,8 @@ bool PipelineCache::ConfigurePipeline(
 
   // A pipeline queued before must not skip a draw that needs it now.
   auto await_if_queued = [&](Pipeline& queued) {
-    if (!async_allowed && xenos_settings.async_expedite.Get()) {
+    if (!async_allowed) {
       AwaitPendingPipeline(&queued);
-    } else if (!async_allowed && queued.creation.IsPending()) {
-      AwaitPipelineCreation();
     }
   };
   if (current_pipeline_ != nullptr && current_pipeline_->description.description == description) {

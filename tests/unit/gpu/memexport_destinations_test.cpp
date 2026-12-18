@@ -376,8 +376,7 @@ REX_TEST_CASE("Memexporting draws copy guest indices only when an export may wri
   CHECK_FALSE(draw_state::IsMemExportIndexSnapshotNeeded(0x5000, 0x20, false, mirrored, kSize));
 }
 
-REX_TEST_CASE("A memexporting shader selects synchronous pipeline creation with the setting",
-              "[gpu][memexport]") {
+REX_TEST_CASE("A memexporting shader selects synchronous pipeline creation", "[gpu][memexport]") {
   using rex::test::SecondMemExportStream;
   const auto analyzed = [](rex::xenos::ShaderType type, const std::vector<u32>& ucode) {
     auto shader = std::make_unique<rex::gpu::Shader>(type, 2, ucode.data(), ucode.size(),
@@ -397,13 +396,10 @@ REX_TEST_CASE("A memexporting shader selects synchronous pipeline creation with 
   REQUIRE(export_vertex->GetMemExportEMWritten());
   REQUIRE(export_pixel->GetMemExportEMWritten());
 
-  // Off keeps every pipeline async.
-  CHECK(draw_state::IsAsyncPipelineCreationAllowed(*export_vertex, export_pixel.get(), false));
-  CHECK(draw_state::IsAsyncPipelineCreationAllowed(*plain_vertex, export_pixel.get(), false));
-  // On, either stage exporting creates the pipeline at the draw.
-  CHECK(draw_state::IsAsyncPipelineCreationAllowed(*plain_vertex, plain_pixel.get(), true));
-  CHECK(draw_state::IsAsyncPipelineCreationAllowed(*plain_vertex, nullptr, true));
-  CHECK_FALSE(draw_state::IsAsyncPipelineCreationAllowed(*export_vertex, plain_pixel.get(), true));
-  CHECK_FALSE(draw_state::IsAsyncPipelineCreationAllowed(*export_vertex, nullptr, true));
-  CHECK_FALSE(draw_state::IsAsyncPipelineCreationAllowed(*plain_vertex, export_pixel.get(), true));
+  // Either stage exporting creates the pipeline at the draw.
+  CHECK(draw_state::IsAsyncPipelineCreationAllowed(*plain_vertex, plain_pixel.get()));
+  CHECK(draw_state::IsAsyncPipelineCreationAllowed(*plain_vertex, nullptr));
+  CHECK_FALSE(draw_state::IsAsyncPipelineCreationAllowed(*export_vertex, plain_pixel.get()));
+  CHECK_FALSE(draw_state::IsAsyncPipelineCreationAllowed(*export_vertex, nullptr));
+  CHECK_FALSE(draw_state::IsAsyncPipelineCreationAllowed(*plain_vertex, export_pixel.get()));
 }
