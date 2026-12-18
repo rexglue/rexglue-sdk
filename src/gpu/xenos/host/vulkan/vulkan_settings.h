@@ -56,7 +56,6 @@ class VulkanSettings : public SettingOwner {
               "Render target implementation path. When empty, the driver uses host framebuffers",
               Allowed("", "fbo", "fsi"), kInitOnly);
   REX_SETTING(bool, sparse_shared_memory, true, "Use sparse shared memory", kRequiresRestart);
-              kRequiresRestart);
   REX_SETTING(bool, cube_map_edge_filtering_off, false,
               "Sample cube maps without edge filtering across faces");
   REX_SETTING(bool, require_geometry_shader, !REX_PLATFORM_MAC,

@@ -93,8 +93,6 @@ inline bool IsPrimitivePolygonal(const xenos::RegisterFile& regs) {
                               regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type);
 }
 
-}
-
 /** Host side of GetFlatInterpolatorCopies. */
 struct FlatInterpolationHost {
   /** The pixel shader modification has a bit for the copies, which the interlock lacks. */
