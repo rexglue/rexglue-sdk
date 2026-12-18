@@ -203,7 +203,7 @@ Outcome ProcessDraw(const Draw& draw) {
 REX_TEST_CASE_METHOD(MemoryFixture,
                      "An auto indexed quad strip is drawn as a triangle list of its quads",
                      "[gpu]") {
-  // Quad i is (2i, 2i + 1, 2i + 3, 2i + 2), and the seventh vertex starts one with the eighth.
+  // Quad i is (2i, 2i + 1, 2i + 3, 2i + 2), and the seventh vertex starts no quad.
   const Outcome outcome = ProcessDraw(
       {.type = PrimitiveType::kQuadStrip, .source = SourceSelect::kAutoIndex, .count = 7});
   REQUIRE(outcome.processed);
@@ -212,15 +212,15 @@ REX_TEST_CASE_METHOD(MemoryFixture,
   CHECK(outcome.result.host_vertex_shader_type == rex::gpu::Shader::HostVertexShaderType::kVertex);
   CHECK(outcome.result.index_buffer_type == PrimitiveProcessor::kHostConverted);
   CHECK_FALSE(outcome.result.host_primitive_reset_enabled);
-  CHECK(outcome.indices == std::vector<u32>{0, 1, 3, 0, 3, 2, 2, 3, 5, 2, 5, 4, 4, 5, 7, 4, 7, 6});
+  CHECK(outcome.indices == std::vector<u32>{0, 1, 3, 0, 3, 2, 2, 3, 5, 2, 5, 4});
 
-  // Any vertex makes a quad.
+  // Fewer than four vertices make no quad.
   for (const u32 count : {0u, 1u, 2u, 3u}) {
     CAPTURE(count);
-    const Outcome small = ProcessDraw(
+    const Outcome empty = ProcessDraw(
         {.type = PrimitiveType::kQuadStrip, .source = SourceSelect::kAutoIndex, .count = count});
-    REQUIRE(small.processed);
-    CHECK(small.result.host_draw_vertex_count == (count ? 6 : 0));
+    REQUIRE(empty.processed);
+    CHECK(empty.result.host_draw_vertex_count == 0);
   }
 }
 
