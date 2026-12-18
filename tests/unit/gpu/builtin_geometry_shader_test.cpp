@@ -116,8 +116,7 @@ GeometryShaderKey MakeKey(PipelineGeometryShader type, u32 interpolator_count,
 
 }  // namespace
 
-REX_TEST_CASE("Vulkan built-in geometry shaders take the input primitive of their type",
-              "[gpu][vulkan]") {
+REX_TEST_CASE("Vulkan built-in geometry shaders take the input primitive of their type", "[gpu]") {
   struct Case {
     PipelineGeometryShader type;
     spv::ExecutionMode input;
@@ -142,7 +141,7 @@ REX_TEST_CASE("Vulkan built-in geometry shaders take the input primitive of thei
 }
 
 REX_TEST_CASE("Vulkan built-in geometry shaders follow the SPIR-V version and float controls",
-              "[gpu][vulkan]") {
+              "[gpu]") {
   const GeometryShaderKey key = MakeKey(PipelineGeometryShader::kRectangleList, 1, 0);
   SPIRVShaderTranslator::Features features(false);
   const std::vector<unsigned int> words_1_0 = BuildGeometryShader(key, features);
@@ -160,7 +159,7 @@ REX_TEST_CASE("Vulkan built-in geometry shaders follow the SPIR-V version and fl
 
 REX_TEST_CASE(
     "Vulkan built-in geometry shaders list their uniforms in the interface from SPIR-V 1.4",
-    "[gpu][vulkan]") {
+    "[gpu]") {
   // Point list expansion reads the system constants.
   const GeometryShaderKey key = MakeKey(PipelineGeometryShader::kPointList, 1, 0);
   for (u32 spirv_version : {0x00010000u, 0x00010300u, 0x00010400u, 0x00010500u}) {
