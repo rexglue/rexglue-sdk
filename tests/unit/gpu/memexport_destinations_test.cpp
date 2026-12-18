@@ -73,7 +73,7 @@ std::unique_ptr<rex::gpu::Shader> AnalyzedMemExportShader(rex::test::SecondMemEx
 
 }  // namespace
 
-REX_TEST_CASE("Earlier eM writes reach every branch of a shader", "[gpu][memexport]") {
+REX_TEST_CASE("Earlier eM writes reach every branch of a shader", "[gpu]") {
   namespace detail = rex::test::ucode_corpus_detail;
   using Opcode = rex::xenos::ucode::ControlFlowOpcode;
   using Export = rex::xenos::ucode::ExportRegister;

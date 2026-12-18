@@ -258,7 +258,7 @@ TextureFetch MakeFetch(u32 width, u32 height) {
     SKIP("no software Direct3D 12 device"); \
   }
 
-REX_TEST_CASE("DXBC max4 gives the interpreter's results", "[gpu][shader][dxbc][warp]") {
+REX_TEST_CASE("DXBC max4 gives the interpreter's results", "[gpu]") {
   REQUIRE_WARP(device);
   CheckLikeInterpreter(device,
                        corpus::AssembleExecs({LoadConstant(0, 0),
@@ -269,7 +269,7 @@ REX_TEST_CASE("DXBC max4 gives the interpreter's results", "[gpu][shader][dxbc][
 }
 
 REX_TEST_CASE("DXBC cube doubles the major axis like the interpreter",
-              "[gpu][shader][dxbc][warp]") {
+              "[gpu]") {
   REQUIRE_WARP(device);
   // cube r1, r0.zzxy, r0.yxzz, which the D3D compiler always writes.
   corpus::Instruction cube =
@@ -300,7 +300,7 @@ REX_TEST_CASE("DXBC cube doubles the major axis like the interpreter",
   }
 }
 
-REX_TEST_CASE("DXBC muls_prev2 multiplies when the interpreter does", "[gpu][shader][dxbc][warp]") {
+REX_TEST_CASE("DXBC muls_prev2 multiplies when the interpreter does", "[gpu]") {
   REQUIRE_WARP(device);
   // maxs ps, r1.w, r1.x, then muls_prev2 of r0.
   CheckLikeInterpreter(
@@ -314,7 +314,7 @@ REX_TEST_CASE("DXBC muls_prev2 multiplies when the interpreter does", "[gpu][sha
       SpecialDraws(512));
 }
 
-REX_TEST_CASE("DXBC calls run the subroutine and return", "[gpu][shader][dxbc][warp]") {
+REX_TEST_CASE("DXBC calls run the subroutine and return", "[gpu]") {
   REQUIRE_WARP(device);
   constexpr u32 kCall = std::to_underlying(ucode::ControlFlowOpcode::kCondCall) << 12;
   constexpr u32 kReturn = std::to_underlying(ucode::ControlFlowOpcode::kReturn) << 12;
@@ -351,7 +351,7 @@ REX_TEST_CASE("DXBC calls run the subroutine and return", "[gpu][shader][dxbc][w
   CHECK(result == Interpret(words, draws[0]));
 }
 
-REX_TEST_CASE("DXBC calls nest up to 4 deep", "[gpu][shader][dxbc][warp]") {
+REX_TEST_CASE("DXBC calls nest up to 4 deep", "[gpu]") {
   REQUIRE_WARP(device);
   constexpr u32 kCall = std::to_underlying(ucode::ControlFlowOpcode::kCondCall) << 12;
   constexpr u32 kReturn = std::to_underlying(ucode::ControlFlowOpcode::kReturn) << 12;
@@ -378,7 +378,7 @@ REX_TEST_CASE("DXBC calls nest up to 4 deep", "[gpu][shader][dxbc][warp]") {
 }
 
 REX_TEST_CASE("A DXBC shader exporting memory gets the guest pixel at a higher resolution",
-              "[gpu][shader][dxbc][warp]") {
+              "[gpu]") {
   REQUIRE_WARP(device);
   const std::vector<WARPDraw> draws(1);
   Options options;
@@ -404,7 +404,7 @@ REX_TEST_CASE("A DXBC shader exporting memory gets the guest pixel at a higher r
 }
 
 REX_TEST_CASE("DXBC scales the gradients of each axis by its exponent bias",
-              "[gpu][shader][dxbc][warp]") {
+              "[gpu]") {
   REQUIRE_WARP(device);
   WARPTexture texture;
   texture.width = 64;
@@ -461,7 +461,7 @@ REX_TEST_CASE("DXBC scales the gradients of each axis by its exponent bias",
 }
 
 REX_TEST_CASE("DXBC unnormalized coordinates address the texels of a locked mip",
-              "[gpu][shader][dxbc][warp]") {
+              "[gpu]") {
   REQUIRE_WARP(device);
   WARPTexture texture;
   texture.width = 32;
@@ -499,7 +499,7 @@ REX_TEST_CASE("DXBC unnormalized coordinates address the texels of a locked mip"
   }
 }
 
-REX_TEST_CASE("DXBC fetches a wide 1D texture from its rows", "[gpu][shader][dxbc][warp]") {
+REX_TEST_CASE("DXBC fetches a wide 1D texture from its rows", "[gpu]") {
   REQUIRE_WARP(device);
   for (u32 width : {5000u, 8192u, 8193u, 20000u}) {
     const u32 rows = (width - 1) / 8192 + 1;
@@ -542,7 +542,7 @@ REX_TEST_CASE("DXBC fetches a wide 1D texture from its rows", "[gpu][shader][dxb
 }
 
 REX_TEST_CASE("The gradient of a wide 1D texture in DXBC is of the whole width",
-              "[gpu][shader][dxbc][warp]") {
+              "[gpu]") {
   REQUIRE_WARP(device);
   // The mip of the host texture shows the LOD the rows are fetched with.
   WARPTexture texture;
@@ -574,7 +574,7 @@ REX_TEST_CASE("The gradient of a wide 1D texture in DXBC is of the whole width",
   }
 }
 
-REX_TEST_CASE("DXBC getBCF gives the results of the CPU model", "[gpu][shader][dxbc][warp]") {
+REX_TEST_CASE("DXBC getBCF gives the results of the CPU model", "[gpu]") {
   REQUIRE_WARP(device);
   constexpr u32 kShaders = 72;
   constexpr u32 kDraws = 48;
@@ -737,7 +737,7 @@ constexpr u32 kVSInterpolator0 = std::to_underlying(ucode::ExportRegister::kVSIn
 }  // namespace
 
 REX_TEST_CASE("DXBC writes the vertex index before the base offset to r2.x",
-              "[gpu][shader][dxbc][warp]") {
+              "[gpu]") {
   REQUIRE_WARP(device);
   // r3 = r<n>.xxxx, r4 its square, the position from r2.x, the interpolator from r0.x or r2.x.
   const auto build = [](u32 interpolator_temp) {
@@ -776,7 +776,7 @@ REX_TEST_CASE("DXBC writes the vertex index before the base offset to r2.x",
 }
 
 REX_TEST_CASE("DXBC interpolates in screen space without perspective correction",
-              "[gpu][shader][dxbc][warp]") {
+              "[gpu]") {
   REQUIRE_WARP(device);
   constexpr u32 kSize = 16;
   corpus::Instruction splat =
@@ -852,7 +852,7 @@ REX_TEST_CASE("DXBC interpolates in screen space without perspective correction"
 }
 
 REX_TEST_CASE("DXBC flat interpolators have the value of the first vertex",
-              "[gpu][shader][dxbc][flat_interpolation][warp]") {
+              "[gpu]") {
   REQUIRE_WARP(device);
   // Interpolators 0, 1, 4 of the guest, packed.
   Options options;
@@ -894,7 +894,7 @@ REX_TEST_CASE("DXBC flat interpolators have the value of the first vertex",
 }
 
 REX_TEST_CASE("The DXBC pixel modification keeps flat interpolators apart from centroid ones",
-              "[gpu][shader][dxbc][flat_interpolation]") {
+              "[gpu]") {
   using Modification = rex::gpu::DXBCShaderTranslator::Modification;
   const auto make = [](u32 mask, u32 centroid, u32 flat) {
     Modification modification;
@@ -927,7 +927,7 @@ REX_TEST_CASE("The DXBC pixel modification keeps flat interpolators apart from c
 }
 
 REX_TEST_CASE("DXBC alpha to mask covers the host samples in the order of the guest ones",
-              "[gpu][shader][alpha_to_mask][dxbc][warp]") {
+              "[gpu]") {
   REQUIRE_WARP(device);
   XenosOwner settings;
   rex::test::PreparedDXBC prepared(
@@ -961,7 +961,7 @@ REX_TEST_CASE("DXBC alpha to mask covers the host samples in the order of the gu
 }
 
 REX_TEST_CASE("DXBC ROV output wraps around the end of the EDRAM",
-              "[gpu][window_offset][dxbc][warp][rov]") {
+              "[gpu]") {
   REQUIRE_WARP(device);
   // The rows of a tile with the window offset in its base can go past the last EDRAM tile.
   constexpr u32 kEDRAMDwords = rex::xenos::kEDRAMSizeBytes / sizeof(u32);

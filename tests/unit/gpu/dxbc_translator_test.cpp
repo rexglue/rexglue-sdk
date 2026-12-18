@@ -398,7 +398,7 @@ REX_TEST_CASE("The DXBC RTV view of the pixel modification shares the common fie
   CHECK(modification.pixel_rtv.premultiply_alpha_by_source_alpha == 0b1111);
 }
 
-REX_TEST_CASE("Only pixel shaders discard in DXBC for a kill", "[gpu][shader][dxbc]") {
+REX_TEST_CASE("Only pixel shaders discard in DXBC for a kill", "[gpu]") {
   namespace detail = rex::test::ucode_corpus_detail;
   using Scalar = rex::xenos::ucode::AluScalarOpcode;
   using Vector = rex::xenos::ucode::AluVectorOpcode;

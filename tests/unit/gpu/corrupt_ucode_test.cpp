@@ -104,7 +104,7 @@ std::vector<u32> RandomProgram(std::mt19937& random) {
 
 }  // namespace
 
-TEST_CASE("shaders with random words don't read outside them", "[ucode]") {
+TEST_CASE("shaders with random words don't read outside them", "[gpu]") {
   // NOLINTNEXTLINE(bugprone-random-generator-seed): a fixed seed repeats a failure
   std::mt19937 random(1);
   for (u32 i = 0; i < 100; ++i) {
@@ -119,7 +119,7 @@ TEST_CASE("shaders with random words don't read outside them", "[ucode]") {
   }
 }
 
-TEST_CASE("shaders with random instructions translate or fail", "[ucode]") {
+TEST_CASE("shaders with random instructions translate or fail", "[gpu]") {
   // NOLINTNEXTLINE(bugprone-random-generator-seed): a fixed seed repeats a failure
   std::mt19937 random(2);
   for (u32 i = 0; i < 200; ++i) {
@@ -131,7 +131,7 @@ TEST_CASE("shaders with random instructions translate or fail", "[ucode]") {
   }
 }
 
-TEST_CASE("a shader with an exec past its end doesn't translate", "[ucode]") {
+TEST_CASE("a shader with an exec past its end doesn't translate", "[gpu]") {
   // exec of one instruction at 1, which is missing.
   const std::vector<u32> ucode = {0x00001001, 0x00002000, 0x00000000};
   rex::test::PreparedSPIRV spirv(ucode);
