@@ -19,7 +19,7 @@ using rex::gpu::vulkan::ColorRenderTargetFormatOptions;
 using rex::gpu::vulkan::GetColorRenderTargetVulkanFormat;
 using rex::xenos::ColorRenderTargetFormat;
 
-REX_TEST_CASE("Vulkan color render targets keep the guest channel widths", "[gpu][vulkan]") {
+REX_TEST_CASE("Vulkan color render targets keep the guest channel widths", "[gpu]") {
   const ColorRenderTargetFormatOptions options;
   CHECK(GetColorRenderTargetVulkanFormat(ColorRenderTargetFormat::k_8_8_8_8, options) ==
         VK_FORMAT_R8G8B8A8_UNORM);
@@ -47,7 +47,7 @@ REX_TEST_CASE("Vulkan color render targets keep the guest channel widths", "[gpu
         VK_FORMAT_R32G32_SFLOAT);
 }
 
-REX_TEST_CASE("Vulkan color render target formats follow the device fallbacks", "[gpu][vulkan]") {
+REX_TEST_CASE("Vulkan color render target formats follow the device fallbacks", "[gpu]") {
   ColorRenderTargetFormatOptions options;
   options.gamma_as_unorm16 = true;
   options.rg16_fallback_to_float = true;
@@ -62,7 +62,7 @@ REX_TEST_CASE("Vulkan color render target formats follow the device fallbacks", 
         VK_FORMAT_R16G16B16A16_SFLOAT);
 }
 
-REX_TEST_CASE("An unknown Vulkan color render target format has no host format", "[gpu][vulkan]") {
+REX_TEST_CASE("An unknown Vulkan color render target format has no host format", "[gpu]") {
   CHECK(GetColorRenderTargetVulkanFormat(static_cast<ColorRenderTargetFormat>(9), {}) ==
         VK_FORMAT_UNDEFINED);
 }

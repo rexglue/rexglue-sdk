@@ -195,7 +195,7 @@ Outcome ProcessDraw(const Draw& draw) {
 
 REX_TEST_CASE_METHOD(MemoryFixture,
                      "An auto indexed quad strip is drawn as a triangle list of its quads",
-                     "[gpu][primitive_processor]") {
+                     "[gpu]") {
   // Quad i is (2i, 2i + 1, 2i + 3, 2i + 2), and the seventh vertex starts no quad.
   const Outcome outcome = ProcessDraw(
       {.type = PrimitiveType::kQuadStrip, .source = SourceSelect::kAutoIndex, .count = 7});
@@ -219,7 +219,7 @@ REX_TEST_CASE_METHOD(MemoryFixture,
 
 REX_TEST_CASE_METHOD(MemoryFixture,
                      "A 16 bit quad strip is converted per primitive between reset indices",
-                     "[gpu][primitive_processor]") {
+                     "[gpu]") {
   const Outcome plain =
       ProcessDraw({.type = PrimitiveType::kQuadStrip, .indices = {10, 11, 12, 13, 14, 15}});
   REQUIRE(plain.processed);
@@ -247,7 +247,7 @@ REX_TEST_CASE_METHOD(MemoryFixture,
 
 REX_TEST_CASE_METHOD(MemoryFixture,
                      "A 32 bit quad strip is converted with the reset index in the low 24 bits",
-                     "[gpu][primitive_processor]") {
+                     "[gpu]") {
   const std::vector<u32> indices = {
       0x10000, 0x10001, 0x10002, 0x10003, 0x10004, 0x10005, 0xFF000000 | kReset32,
       0x20000, 0x20001, 0x20002, 0x20003};
@@ -273,8 +273,7 @@ REX_TEST_CASE_METHOD(MemoryFixture,
   }
 }
 
-REX_TEST_CASE_METHOD(MemoryFixture, "A polygon is drawn as a triangle fan",
-                     "[gpu][primitive_processor]") {
+REX_TEST_CASE_METHOD(MemoryFixture, "A polygon is drawn as a triangle fan", "[gpu]") {
   const Outcome auto_indexed = ProcessDraw(
       {.type = PrimitiveType::kPolygon, .source = SourceSelect::kAutoIndex, .count = 5});
   REQUIRE(auto_indexed.processed);
@@ -304,7 +303,7 @@ REX_TEST_CASE_METHOD(MemoryFixture, "A polygon is drawn as a triangle fan",
 }
 
 REX_TEST_CASE_METHOD(MemoryFixture, "A tessellated quad strip is drawn as a quad list of its quads",
-                     "[gpu][primitive_processor][tessellation]") {
+                     "[gpu]") {
   using HostVertexShaderType = rex::gpu::Shader::HostVertexShaderType;
   for (const TessellationMode mode : {TessellationMode::kDiscrete, TessellationMode::kContinuous}) {
     CAPTURE(static_cast<u32>(mode));
@@ -356,7 +355,7 @@ REX_TEST_CASE_METHOD(MemoryFixture, "A tessellated quad strip is drawn as a quad
 
 REX_TEST_CASE_METHOD(MemoryFixture,
                      "A quad strip drawn with and without tessellation is converted for each",
-                     "[gpu][primitive_processor][tessellation]") {
+                     "[gpu]") {
   const std::vector<u32> indices = {10, 11, 12, 13, 14, 15};
   size_t conversions = 0;
   const std::vector<Outcome> outcomes =
@@ -373,8 +372,7 @@ REX_TEST_CASE_METHOD(MemoryFixture,
   CHECK(conversions == 2);
 }
 
-REX_TEST_CASE_METHOD(MemoryFixture, "2D line and triangle strips are drawn as 3D strips",
-                     "[gpu][primitive_processor]") {
+REX_TEST_CASE_METHOD(MemoryFixture, "2D line and triangle strips are drawn as 3D strips", "[gpu]") {
   const Outcome lines = ProcessDraw(
       {.type = PrimitiveType::k2DLineStrip, .source = SourceSelect::kAutoIndex, .count = 4});
   REQUIRE(lines.processed);
@@ -407,7 +405,7 @@ REX_TEST_CASE_METHOD(MemoryFixture, "2D line and triangle strips are drawn as 3D
 }
 
 REX_TEST_CASE_METHOD(MemoryFixture, "A tessellated line list is drawn as two control point patches",
-                     "[gpu][primitive_processor][tessellation]") {
+                     "[gpu]") {
   using HostVertexShaderType = rex::gpu::Shader::HostVertexShaderType;
   for (const TessellationMode mode : {TessellationMode::kDiscrete, TessellationMode::kContinuous}) {
     CAPTURE(static_cast<u32>(mode));
@@ -439,8 +437,7 @@ REX_TEST_CASE_METHOD(MemoryFixture, "A tessellated line list is drawn as two con
 }
 
 REX_TEST_CASE_METHOD(MemoryFixture,
-                     "A tessellated line strip is drawn as the line list of its lines",
-                     "[gpu][primitive_processor][tessellation]") {
+                     "A tessellated line strip is drawn as the line list of its lines", "[gpu]") {
   using HostVertexShaderType = rex::gpu::Shader::HostVertexShaderType;
   for (const TessellationMode mode : {TessellationMode::kDiscrete, TessellationMode::kContinuous}) {
     CAPTURE(static_cast<u32>(mode));
@@ -509,7 +506,7 @@ REX_TEST_CASE_METHOD(MemoryFixture,
 
 REX_TEST_CASE_METHOD(MemoryFixture,
                      "A line strip drawn with and without tessellation is converted only for it",
-                     "[gpu][primitive_processor][tessellation]") {
+                     "[gpu]") {
   const std::vector<u32> indices = {10, 11, 12};
   size_t conversions = 0;
   const std::vector<Outcome> outcomes =
@@ -532,7 +529,7 @@ REX_TEST_CASE_METHOD(MemoryFixture,
 }
 
 REX_TEST_CASE_METHOD(MemoryFixture, "A tessellated line patch is drawn from its index or factor",
-                     "[gpu][primitive_processor][tessellation]") {
+                     "[gpu]") {
   using HostVertexShaderType = rex::gpu::Shader::HostVertexShaderType;
   for (const TessellationMode mode : {TessellationMode::kDiscrete, TessellationMode::kContinuous}) {
     CAPTURE(static_cast<u32>(mode));
@@ -576,8 +573,7 @@ REX_TEST_CASE_METHOD(MemoryFixture, "A tessellated line patch is drawn from its 
 
 #ifdef NDEBUG
 // Debug asserts on unsupported primitive types.
-REX_TEST_CASE_METHOD(MemoryFixture, "2D rectangle lists are dropped",
-                     "[gpu][primitive_processor]") {
+REX_TEST_CASE_METHOD(MemoryFixture, "2D rectangle lists are dropped", "[gpu]") {
   for (const PrimitiveType type :
        {PrimitiveType::k2DCopyRectListV0, PrimitiveType::k2DCopyRectListV3,
         PrimitiveType::k2DFillRectList}) {
@@ -588,7 +584,7 @@ REX_TEST_CASE_METHOD(MemoryFixture, "2D rectangle lists are dropped",
 }
 
 REX_TEST_CASE_METHOD(MemoryFixture, "Adaptive tessellation of quad strips and polygons is dropped",
-                     "[gpu][primitive_processor][tessellation]") {
+                     "[gpu]") {
   // Per edge factors come only with patches.
   CHECK_FALSE(ProcessDraw({.type = PrimitiveType::kQuadStrip,
                            .format = IndexFormat::kInt32,
@@ -604,7 +600,7 @@ REX_TEST_CASE_METHOD(MemoryFixture, "Adaptive tessellation of quad strips and po
 }
 
 REX_TEST_CASE_METHOD(MemoryFixture, "Tessellated lines are dropped without host line tessellation",
-                     "[gpu][primitive_processor][tessellation]") {
+                     "[gpu]") {
   for (const PrimitiveType type :
        {PrimitiveType::kLineList, PrimitiveType::kLineStrip, PrimitiveType::kLinePatch}) {
     CAPTURE(static_cast<u32>(type));

@@ -190,8 +190,7 @@ bool PerspectiveCorrectionDisabled(bool register_bit, u32 interpolator_mask) {
 
 }  // namespace
 
-REX_TEST_CASE("persp_corr_dis takes the vertex modification bit after gen_index_vtx",
-              "[gpu][vulkan][persp_corr_dis]") {
+REX_TEST_CASE("persp_corr_dis takes the vertex modification bit after gen_index_vtx", "[gpu]") {
   Modification modification;
   modification.vertex.persp_corr_dis = 1;
   CHECK(modification.value == u64{1} << 41);
@@ -201,7 +200,7 @@ REX_TEST_CASE("persp_corr_dis takes the vertex modification bit after gen_index_
   CHECK(mode_cntl.value == UINT32_C(1) << 20);
 }
 
-REX_TEST_CASE("persp_corr_dis changes draws with interpolators", "[gpu][vulkan][persp_corr_dis]") {
+REX_TEST_CASE("persp_corr_dis changes draws with interpolators", "[gpu]") {
   CHECK(PerspectiveCorrectionDisabled(true, 0b1));
   CHECK(PerspectiveCorrectionDisabled(true, 0x8000));
   CHECK_FALSE(PerspectiveCorrectionDisabled(false, 0b1));
@@ -209,8 +208,7 @@ REX_TEST_CASE("persp_corr_dis changes draws with interpolators", "[gpu][vulkan][
   CHECK_FALSE(PerspectiveCorrectionDisabled(true, 0));
 }
 
-REX_TEST_CASE("persp_corr_dis divides the position and the clip distances by |W|",
-              "[gpu][vulkan][persp_corr_dis]") {
+REX_TEST_CASE("persp_corr_dis divides the position and the clip distances by |W|", "[gpu]") {
   VertexOptions options;
   options.user_clip_plane_count = 4;
   options.persp_corr_dis = true;
@@ -253,7 +251,7 @@ REX_TEST_CASE("persp_corr_dis divides the position and the clip distances by |W|
   }
 }
 
-REX_TEST_CASE("persp_corr_dis leaves the cull distances", "[gpu][vulkan][persp_corr_dis]") {
+REX_TEST_CASE("persp_corr_dis leaves the cull distances", "[gpu]") {
   VertexOptions options;
   options.user_clip_plane_count = 2;
   options.user_clip_plane_cull = true;
@@ -269,8 +267,7 @@ REX_TEST_CASE("persp_corr_dis leaves the cull distances", "[gpu][vulkan][persp_c
   }
 }
 
-REX_TEST_CASE("persp_corr_dis divides the position of expanded and domain vertices",
-              "[gpu][vulkan][persp_corr_dis]") {
+REX_TEST_CASE("persp_corr_dis divides the position of expanded and domain vertices", "[gpu]") {
   for (const HostType host_type :
        {HostType::kPointListAsTriangleStrip, HostType::kRectangleListAsTriangleStrip,
         HostType::kTriangleDomainCPIndexed, HostType::kQuadDomainPatchIndexed}) {

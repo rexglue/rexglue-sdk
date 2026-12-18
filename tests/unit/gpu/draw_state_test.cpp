@@ -231,8 +231,7 @@ REX_TEST_CASE("A tile at a negative window offset keeps the viewport's size and 
   CHECK(tile_1.ndc_offset[0] == tile_0.ndc_offset[0]);
 }
 
-REX_TEST_CASE("With clipping off a viewport as wide as the host maps to the identity",
-              "[gpu][draw_state]") {
+REX_TEST_CASE("With clipping off a viewport as wide as the host maps to the identity", "[gpu]") {
   XenosOwner settings;
   // 41 is one of the widths where dividing once and multiplying rounds the scale away from 1.
   for (const rex::u32 width : {41u, 1280u}) {

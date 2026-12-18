@@ -173,7 +173,7 @@ bool GenIndexWritten(bool register_bit, HostType host_type) {
 }  // namespace
 
 REX_TEST_CASE("gen_index_vtx takes the vertex modification bit after flat_interpolator_copies",
-              "[gpu][vulkan][gen_index_vtx]") {
+              "[gpu]") {
   Modification modification;
   modification.vertex.gen_index_vtx = 1;
   CHECK(modification.value == u64{1} << 40);
@@ -183,8 +183,7 @@ REX_TEST_CASE("gen_index_vtx takes the vertex modification bit after flat_interp
   CHECK(program_cntl.value == UINT32_C(0x80000000));
 }
 
-REX_TEST_CASE("gen_index_vtx is written for vertex host shader types",
-              "[gpu][vulkan][gen_index_vtx]") {
+REX_TEST_CASE("gen_index_vtx is written for vertex host shader types", "[gpu]") {
   for (const HostType host_type : {HostType::kVertex, HostType::kPointListAsTriangleStrip,
                                    HostType::kRectangleListAsTriangleStrip}) {
     CAPTURE(static_cast<u32>(host_type));
@@ -201,8 +200,7 @@ REX_TEST_CASE("gen_index_vtx is written for vertex host shader types",
   }
 }
 
-REX_TEST_CASE("Vertex shaders write the 24-bit vertex index to r2.x with gen_index_vtx",
-              "[gpu][vulkan][gen_index_vtx]") {
+REX_TEST_CASE("Vertex shaders write the 24-bit vertex index to r2.x with gen_index_vtx", "[gpu]") {
   const std::vector<u32> ucode = BuildReadR2Ucode();
   // The rectangle loop writes it again for the second and third guest vertices.
   const std::pair<HostType, size_t> cases[] = {{HostType::kVertex, 1},
@@ -231,7 +229,7 @@ REX_TEST_CASE("Vertex shaders write the 24-bit vertex index to r2.x with gen_ind
 }
 
 REX_TEST_CASE("Memory exporting vertex shaders write the vertex index to r2.x with gen_index_vtx",
-              "[gpu][vulkan][gen_index_vtx]") {
+              "[gpu]") {
   // mad eA, r0, c0, r2 addresses the second export with r2.
   const std::vector<u32> ucode =
       rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kTemp);
@@ -242,8 +240,7 @@ REX_TEST_CASE("Memory exporting vertex shaders write the vertex index to r2.x wi
   CHECK(Translate(ucode, HostType::kVertex, false).RegisterComponentStores(2, 0).empty());
 }
 
-REX_TEST_CASE("gen_index_vtx writes nothing to shaders without r2 or in domain shaders",
-              "[gpu][vulkan][gen_index_vtx]") {
+REX_TEST_CASE("gen_index_vtx writes nothing to shaders without r2 or in domain shaders", "[gpu]") {
   const Module two_registers = Translate(BuildTwoRegisterUcode(), HostType::kVertex, true);
   CHECK(two_registers.RegisterComponentStores(2, 0).empty());
   CHECK(two_registers.RegisterComponentStores(0, 0).size() == 1);

@@ -84,16 +84,14 @@ BitFieldExtracts CheckBitFieldExtracts(const std::vector<u32>& words, spv::Op op
 
 }  // namespace
 
-REX_TEST_CASE("A Vulkan snorm16 transfer component is sign extended from a signed word",
-              "[gpu][vulkan]") {
+REX_TEST_CASE("A Vulkan snorm16 transfer component is sign extended from a signed word", "[gpu]") {
   const BitFieldExtracts extracts =
       CheckBitFieldExtracts(BuildUnpack(false, false), spv::OpBitFieldSExtract);
   CHECK(extracts.count == 2);
   CHECK(extracts.base_type_mismatches == 0);
 }
 
-REX_TEST_CASE("A Vulkan uint16 transfer component is zero extended from the uint word",
-              "[gpu][vulkan]") {
+REX_TEST_CASE("A Vulkan uint16 transfer component is zero extended from the uint word", "[gpu]") {
   const std::vector<u32> words = BuildUnpack(true, false);
   const BitFieldExtracts extracts = CheckBitFieldExtracts(words, spv::OpBitFieldUExtract);
   CHECK(extracts.count == 2);
@@ -101,8 +99,7 @@ REX_TEST_CASE("A Vulkan uint16 transfer component is zero extended from the uint
   CHECK(CheckBitFieldExtracts(words, spv::OpBitFieldSExtract).count == 0);
 }
 
-REX_TEST_CASE("A Vulkan float16 transfer component unpacks with no bit field extract",
-              "[gpu][vulkan]") {
+REX_TEST_CASE("A Vulkan float16 transfer component unpacks with no bit field extract", "[gpu]") {
   const std::vector<u32> words = BuildUnpack(false, true);
   CHECK(CheckBitFieldExtracts(words, spv::OpBitFieldSExtract).count == 0);
   CHECK(CheckBitFieldExtracts(words, spv::OpBitFieldUExtract).count == 0);

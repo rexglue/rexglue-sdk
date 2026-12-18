@@ -210,8 +210,7 @@ REX_TEST_CASE("the discrete and continuous control shaders use the factor range 
   }
 }
 
-REX_TEST_CASE("tessellation patches take the control points the guest indices hold",
-              "[gpu][tessellation]") {
+REX_TEST_CASE("tessellation patches take the control points the guest indices hold", "[gpu]") {
   using HostType = Shader::HostVertexShaderType;
   using rex::xenos::TessellationMode;
   for (TessellationMode mode : {TessellationMode::kDiscrete, TessellationMode::kContinuous}) {
