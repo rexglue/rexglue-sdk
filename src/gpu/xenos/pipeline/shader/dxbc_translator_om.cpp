@@ -1119,13 +1119,14 @@ void DXBCShaderTranslator::CompletePixelShaderAlphaToMask() {
   }
   if (!sample_count || sample_count == 4) {
     // Check sample 0 first, CompletePixelShaderAlphaToMaskSample initializes the result with it.
-    // The thresholds rise in sample order.
+    // The thresholds rise in guest sample order. Without ROV, host samples 1 and 2 are swapped.
+    const u32 sample_1 = edram_rov_used_ ? 1 : 2;
     CompletePixelShaderAlphaToMaskSample(true, 0, 0.25f, temp_x_src, 1.0f / 16.0f, coverage_temp,
                                          coverage_temp_component, temp, 1);
-    CompletePixelShaderAlphaToMaskSample(false, 1, 0.5f, temp_x_src, 1.0f / 16.0f, coverage_temp,
-                                         coverage_temp_component, temp, 1);
-    CompletePixelShaderAlphaToMaskSample(false, 2, 0.75f, temp_x_src, 1.0f / 16.0f, coverage_temp,
-                                         coverage_temp_component, temp, 1);
+    CompletePixelShaderAlphaToMaskSample(false, sample_1, 0.5f, temp_x_src, 1.0f / 16.0f,
+                                         coverage_temp, coverage_temp_component, temp, 1);
+    CompletePixelShaderAlphaToMaskSample(false, 3 - sample_1, 0.75f, temp_x_src, 1.0f / 16.0f,
+                                         coverage_temp, coverage_temp_component, temp, 1);
     CompletePixelShaderAlphaToMaskSample(false, 3, 1.0f, temp_x_src, 1.0f / 16.0f, coverage_temp,
                                          coverage_temp_component, temp, 1);
   }
