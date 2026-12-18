@@ -132,17 +132,6 @@ constexpr ResolveReadPlan PlanResolveRead(ReadbackResolveMode mode, const SlotVi
   return {ResolveReadSource::kWrittenSlot, 0};
 }
 
-/**
- * Chooses where a fast memexport readback reads from, as fast resolve readback does: the previous
- * output of the same ranges, after awaiting only its submission when that one was submitted, or
- * the slot just written after awaiting the open submission.
- */
-constexpr ResolveReadPlan PlanMemexportFastRead(const SlotView& previous, u32 length,
-                                                u64 submission_completed, u64 current_submission) {
-  return PlanResolveRead(ReadbackResolveMode::kFast, previous, length, submission_completed,
-                         current_submission);
-}
-
 /** True when a copy into a slot must wait for the slot's previous GPU write. */
 constexpr bool SlotWriteNeedsOrdering(u64 submission_written) {
   return submission_written != 0;

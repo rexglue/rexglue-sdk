@@ -151,48 +151,6 @@ REX_TEST_CASE("Memexport readback reads only a completed and large enough slot",
   REQUIRE_FALSE(IsSlotReadable(unmapped, 256, 4));
 }
 
-REX_TEST_CASE("Fast memexport readback awaits only the submission of the slot it reads",
-              "[gpu][readback][memexport]") {
-  constexpr u32 kLength = 256;
-  constexpr u64 kCurrent = 10;
-
-  // Completed previous output is read without a wait.
-  ResolveReadPlan plan = PlanMemexportFastRead(WrittenSlot(kLength, 7), kLength, 8, kCurrent);
-  REQUIRE(plan.source == ResolveReadSource::kPreviousSlot);
-  REQUIRE(plan.await_submission == 0);
-
-  // Submitted but pending: that submission only, so the open one keeps recording.
-  plan = PlanMemexportFastRead(WrittenSlot(kLength, 9), kLength, 8, kCurrent);
-  REQUIRE(plan.source == ResolveReadSource::kPreviousSlot);
-  REQUIRE(plan.await_submission == 9);
-
-  // Written in the open submission, or nothing usable: the slot just written, after the open one.
-  SlotView small = WrittenSlot(kLength, 3);
-  small.written_size = kLength / 2;
-  for (const SlotView& slot :
-       {WrittenSlot(kLength, kCurrent), SlotView(), small, WrittenSlot(kLength, 0)}) {
-    REQUIRE(PlanMemexportFastRead(slot, kLength, 8, kCurrent).source ==
-            ResolveReadSource::kWrittenSlot);
-  }
-
-  // A read never awaits the open submission for an older slot, and never reads a pending one.
-  for (u64 written = 1; written <= kCurrent; ++written) {
-    for (u64 completed = 0; completed < kCurrent; ++completed) {
-      plan = PlanMemexportFastRead(WrittenSlot(kLength, written), kLength, completed, kCurrent);
-      if (plan.source != ResolveReadSource::kPreviousSlot) {
-        REQUIRE(written == kCurrent);
-        continue;
-      }
-      REQUIRE(plan.await_submission < kCurrent);
-      if (written > completed) {
-        REQUIRE(plan.await_submission == written);
-      } else {
-        REQUIRE(plan.await_submission == 0);
-      }
-    }
-  }
-}
-
 REX_TEST_CASE("Changed bytes readback awaits only as far as the pending copies it writes",
               "[gpu][readback][memexport]") {
   const SlotView done = WrittenSlot(64, 3);
