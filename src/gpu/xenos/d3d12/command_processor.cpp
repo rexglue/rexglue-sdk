@@ -290,10 +290,6 @@ class D3D12CommandProcessor::ZpdHost {
 
 bool D3D12CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader,
                                                                u32 packet, u32 count) {
-  // A survey cannot overlap the occlusion query this event may begin.
-  if (GetXenosSettings().occlusion_query_enable.Get() && occlusion_query_resources_available_) {
-    InterruptVizSurvey();
-  }
   if (GetXenosSettings().zpd_query_lifecycle.Get()) {
     return ExecuteZpdLifecycleEvent(reader, count);
   }
@@ -1681,7 +1677,6 @@ bool D3D12CommandProcessor::SetupContext() {
   }
 
   occlusion_query_resources_available_ = InitializeOcclusionQueryResources();
-  InitializeVizQueryResources();
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   InitializeGPUTiming();
 #endif
@@ -1695,7 +1690,6 @@ void D3D12CommandProcessor::ShutdownContext() {
   window_title_state_.store(0, std::memory_order_release);
   AwaitAllQueueOperationsCompletion();
   InvalidateAllVertexBufferResidency();
-  ShutdownVizQueryResources();
   ShutdownOcclusionQueryResources();
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   ShutdownGPUTiming();
@@ -2615,23 +2609,6 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   SetPrimitiveTopology(primitive_topology);
   // Must not call anything that may change the primitive topology from now on.
 
-  // Draws with side effects in memory stay unconditional, so a false negative cannot lose them.
-  const bool viz_predicated = viz_draw_predicate_ != kNoVizPredicate && !memexport_used;
-  auto begin_viz_predicate = [&]() {
-    viz_draw_recorded_ = true;
-    if (viz_predicated) {
-      deferred_command_list_.D3DSetPredication(viz_predicate_buffer_.Get(),
-                                               sizeof(u64) * viz_draw_predicate_,
-                                               D3D12_PREDICATION_OP_EQUAL_ZERO);
-    }
-  };
-  auto end_viz_predicate = [&]() {
-    if (viz_predicated) {
-      deferred_command_list_.D3DSetPredication(nullptr, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
-      REX_PERF_INC("viz_predicated_draws");
-    }
-  };
-
   if (primitive_processing_result.index_buffer_type ==
       PrimitiveProcessor::ProcessedIndexBufferType::kNone) {
     if (memexport_used) {
@@ -2642,10 +2619,8 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
     SubmitBarriers();
     REX_PERF_INC("draw_calls");
     REX_PERF_ADD("vertices_processed", primitive_processing_result.host_draw_vertex_count);
-    begin_viz_predicate();
     deferred_command_list_.D3DDrawInstanced(primitive_processing_result.host_draw_vertex_count, 1,
                                             0, 0);
-    end_viz_predicate();
   } else {
     D3D12_INDEX_BUFFER_VIEW index_buffer_view;
     index_buffer_view.SizeInBytes = primitive_processing_result.host_draw_vertex_count;
@@ -2701,10 +2676,8 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
     SubmitBarriers();
     REX_PERF_INC("draw_calls");
     REX_PERF_ADD("vertices_processed", primitive_processing_result.host_draw_vertex_count);
-    begin_viz_predicate();
     deferred_command_list_.D3DDrawIndexedInstanced(
         primitive_processing_result.host_draw_vertex_count, 1, 0, 0, 0);
-    end_viz_predicate();
     if (scratch_index_buffer != nullptr) {
       ReleaseScratchGPUBuffer(scratch_index_buffer, D3D12_RESOURCE_STATE_INDEX_BUFFER);
     }
@@ -3414,9 +3387,6 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
 
   if (submission_open_) {
     REX_ASSERT(!scratch_buffer_used_);
-
-    // A survey's query cannot span command lists, so the survey stays visible.
-    InterruptVizSurvey();
 
     // A query spanning command lists closes its segment here and resumes in the next one.
     ZpdHost zpd_host(*this);
@@ -4773,72 +4743,6 @@ ID3D12Resource* D3D12CommandProcessor::RequestReadbackBuffer(u32 size) {
     readback_buffer_size_ = size;
   }
   return readback_buffer_;
-}
-
-void D3D12CommandProcessor::InitializeVizQueryResources() {
-  ShutdownVizQueryResources();
-  ID3D12Device* device = GetD3D12Provider().GetDevice();
-  if (!device) {
-    return;
-  }
-  D3D12_QUERY_HEAP_DESC heap_desc;
-  heap_desc.Type = D3D12_QUERY_HEAP_TYPE_OCCLUSION;
-  heap_desc.Count = kVizQueryCount;
-  heap_desc.NodeMask = 0;
-  if (FAILED(device->CreateQueryHeap(&heap_desc, IID_PPV_ARGS(&viz_query_heap_)))) {
-    REXGPU_WARN("D3D12CommandProcessor: Failed to create the visibility query heap");
-    viz_query_heap_.Reset();
-    return;
-  }
-  D3D12_RESOURCE_DESC buffer_desc;
-  gpu::d3d12::objects::FillBufferResourceDesc(buffer_desc, sizeof(u64) * kVizQueryCount,
-                                              D3D12_RESOURCE_FLAG_NONE);
-  viz_predicate_buffer_state_ = D3D12_RESOURCE_STATE_COPY_DEST;
-  if (FAILED(device->CreateCommittedResource(&gpu::d3d12::objects::kHeapPropertiesDefault,
-                                             GetD3D12Provider().GetHeapFlagCreateNotZeroed(),
-                                             &buffer_desc, viz_predicate_buffer_state_, nullptr,
-                                             IID_PPV_ARGS(&viz_predicate_buffer_)))) {
-    REXGPU_WARN("D3D12CommandProcessor: Failed to create the visibility predicate buffer");
-    ShutdownVizQueryResources();
-  }
-}
-
-void D3D12CommandProcessor::ShutdownVizQueryResources() {
-  InterruptVizSurvey();
-  viz_tracker_.Reset();
-  viz_predicate_buffer_.Reset();
-  viz_query_heap_.Reset();
-}
-
-bool D3D12CommandProcessor::OpenVizSurvey(u32 id) {
-  if (!viz_query_heap_ || !BeginSubmission(true)) {
-    return false;
-  }
-  // Only zero or not matters.
-  deferred_command_list_.D3DBeginQuery(viz_query_heap_.Get(), D3D12_QUERY_TYPE_BINARY_OCCLUSION,
-                                       id);
-  return true;
-}
-
-bool D3D12CommandProcessor::CloseVizSurvey(u32 id, bool keep) {
-  if (!viz_query_heap_ || !submission_open_) {
-    return false;
-  }
-  deferred_command_list_.D3DEndQuery(viz_query_heap_.Get(), D3D12_QUERY_TYPE_BINARY_OCCLUSION, id);
-  if (!keep || !viz_predicate_buffer_) {
-    return false;
-  }
-  PushTransitionBarrier(viz_predicate_buffer_.Get(), viz_predicate_buffer_state_,
-                        D3D12_RESOURCE_STATE_COPY_DEST);
-  viz_predicate_buffer_state_ = D3D12_RESOURCE_STATE_COPY_DEST;
-  SubmitBarriers();
-  deferred_command_list_.D3DResolveQueryData(viz_query_heap_.Get(),
-                                             D3D12_QUERY_TYPE_BINARY_OCCLUSION, id, 1,
-                                             viz_predicate_buffer_.Get(), sizeof(u64) * id);
-  PushTransitionBarrier(viz_predicate_buffer_.Get(), viz_predicate_buffer_state_,
-                        D3D12_RESOURCE_STATE_PREDICATION);
-  viz_predicate_buffer_state_ = D3D12_RESOURCE_STATE_PREDICATION;
-  return true;
 }
 
 bool D3D12CommandProcessor::InitializeOcclusionQueryResources() {

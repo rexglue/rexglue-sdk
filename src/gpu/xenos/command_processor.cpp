@@ -1384,47 +1384,12 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* re
   return true;
 }
 
-class CommandProcessor::VizHost {
- public:
-  explicit VizHost(CommandProcessor& command_processor) : cp_(command_processor) {}
-  bool OpenSurvey(u32 id) { return cp_.OpenVizSurvey(id); }
-  bool CloseSurvey(u32 id, bool keep) { return cp_.CloseVizSurvey(id, keep); }
-
- private:
-  CommandProcessor& cp_;
-};
-
-void CommandProcessor::InterruptVizSurvey() {
-  if (viz_tracker_.IsMeasuring()) {
-    VizHost host(*this);
-    viz_tracker_.Interrupt(host);
-  }
-}
-
-bool CommandProcessor::UpdateVizPredication() {
-  const bool enabled = GetXenosSettings().viz_predication.Get() && IsVizPredicationAvailable();
-  if (enabled != viz_predication_) {
-    // Applied on the command processor thread; every ID starts visible.
-    InterruptVizSurvey();
-    viz_tracker_.Reset();
-    viz_predication_ = enabled;
-  }
-  return enabled;
-}
-
-void CommandProcessor::DropVizDraw() {
-  if (UpdateVizPredication()) {
-    auto viz_query = register_file_->Get<xenos::reg::PA_SC_VIZ_QUERY>();
-    viz_tracker_.OnDroppedDraw(viz_query.viz_query_ena, viz_query.viz_query_id);
-  }
-}
-
 bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,
                                               [[maybe_unused]] u32 packet, const char* opcode_name,
-                                              u32 viz_query_condition, u32 count_remaining) {
+                                              [[maybe_unused]] u32 viz_query_condition,
+                                              u32 count_remaining) {
   REX_ASSERT(count_remaining != 0);
   if (!count_remaining) {
-    DropVizDraw();
     REXGPU_FAIL(false, "{} packet is too small to read VGT_DRAW_INITIATOR", opcode_name);
   }
   xenos::reg::VGT_DRAW_INITIATOR vgt_draw_initiator;
@@ -1442,7 +1407,6 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,
       // Check bounds separately so a single missing value skips 1 word, not 2.
       REX_ASSERT(count_remaining != 0);
       if (!count_remaining) {
-        DropVizDraw();
         REXGPU_FAIL(false, "{} packet is too small to read VGT_DMA_BASE", opcode_name);
       }
       u32 vgt_dma_base = reader->ReadAndSwap<u32>();
@@ -1451,7 +1415,6 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,
       xenos::reg::VGT_DMA_SIZE vgt_dma_size;
       REX_ASSERT(count_remaining != 0);
       if (!count_remaining) {
-        DropVizDraw();
         REXGPU_FAIL(false, "{} packet is too small to read VGT_DMA_SIZE", opcode_name);
       }
       vgt_dma_size.value = reader->ReadAndSwap<u32>();
@@ -1488,49 +1451,11 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,
 
   if (draw_succeeded) {
     auto viz_query = register_file_->Get<xenos::reg::PA_SC_VIZ_QUERY>();
-    VizQueryTracker::DrawRole viz_role = VizQueryTracker::DrawRole::kNone;
-    bool issue;
-    if (UpdateVizPredication()) {
-      viz_role = viz_tracker_.ClassifyDraw(viz_query.viz_query_ena, viz_query.viz_query_id,
-                                           viz_query.kill_pix_post_hi_z);
-      issue = viz_role != VizQueryTracker::DrawRole::kSkip;
-    } else {
-      issue = !(viz_query.viz_query_ena && viz_query.kill_pix_post_hi_z);
-    }
-    if (issue) {
+    if (!(viz_query.viz_query_ena && viz_query.kill_pix_post_hi_z)) {
       bool major_mode_explicit =
           xenos::IsMajorModeExplicit(vgt_draw_initiator.major_mode, vgt_draw_initiator.prim_type);
-      const bool viz_survey_draw = viz_role == VizQueryTracker::DrawRole::kSurveyed ||
-                                   viz_role == VizQueryTracker::DrawRole::kSurveyOnly;
-      if (viz_predication_) {
-        viz_draw_predicate_ = viz_tracker_.PredicateFor(
-            viz_query_condition, GetVizTokenLayout(vgt_draw_initiator.source_select));
-        viz_draw_recorded_ = false;
-      }
-      u32* const modecontrol =
-          &register_file_->values[std::to_underlying(xenos::Register::RB_MODECONTROL)];
-      u32* const depthcontrol =
-          &register_file_->values[std::to_underlying(xenos::Register::RB_DEPTHCONTROL)];
-      const u32 saved_modecontrol = *modecontrol;
-      const u32 saved_depthcontrol = *depthcontrol;
-      if (viz_role == VizQueryTracker::DrawRole::kSurveyOnly) {
-        // Only the survey sees it, as pixels are killed after hierarchical Z.
-        const VizSurveyOnlyRegisters survey_only =
-            MakeVizSurveyOnlyRegisters(register_file_->Get<xenos::reg::RB_MODECONTROL>(),
-                                       register_file_->Get<xenos::reg::RB_DEPTHCONTROL>());
-        *modecontrol = survey_only.rb_modecontrol;
-        *depthcontrol = survey_only.rb_depthcontrol;
-      }
       draw_succeeded = IssueDraw(vgt_draw_initiator.prim_type, vgt_draw_initiator.num_indices,
                                  is_indexed ? &index_buffer_info : nullptr, major_mode_explicit);
-      if (viz_role == VizQueryTracker::DrawRole::kSurveyOnly) {
-        *modecontrol = saved_modecontrol;
-        *depthcontrol = saved_depthcontrol;
-      }
-      if (viz_survey_draw) {
-        viz_tracker_.OnSurveyDraw(draw_succeeded && viz_draw_recorded_);
-      }
-      viz_draw_predicate_ = kNoVizPredicate;
       if (!draw_succeeded) {
         auto vgt_output_path_cntl = register_file_->Get<xenos::reg::VGT_OUTPUT_PATH_CNTL>();
         auto vgt_hos_cntl = register_file_->Get<xenos::reg::VGT_HOS_CNTL>();
@@ -1546,8 +1471,6 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,
             static_cast<u32>(vgt_hos_cntl.tess_mode), static_cast<u32>(rb_modecontrol.edram_mode));
       }
     }
-  } else {
-    DropVizDraw();
   }
 
   // Keep processing after a skipped draw, as ending the buffer early breaks the title more often.
@@ -1559,7 +1482,6 @@ bool CommandProcessor::ExecutePacketType3_DRAW_INDX(memory::RingBuffer* reader, 
   u32 count_remaining = count;
   REX_ASSERT(count_remaining != 0);
   if (!count_remaining) {
-    DropVizDraw();
     REXGPU_FAIL(false, "PM4_DRAW_INDX packet is too small to read the viz query token");
   }
   u32 viz_query_condition = reader->ReadAndSwap<u32>();
@@ -1741,21 +1663,16 @@ bool CommandProcessor::ExecutePacketType3_VIZ_QUERY(memory::RingBuffer* reader,
   if (!end) {
     WriteRegister(std::to_underlying(xenos::Register::VGT_EVENT_INITIATOR), VIZQUERY_START);
     REXGPU_TRACE("Begin viz query ID {:02X}", id);
-    if (UpdateVizPredication()) {
-      VizHost host(*this);
-      viz_tracker_.OnBegin(host, id, !IsZpdHostQueryOpen());
-    }
   } else {
     WriteRegister(std::to_underlying(xenos::Register::VGT_EVENT_INITIATOR), VIZQUERY_END);
     REXGPU_TRACE("End viz query ID {:02X}", id);
-    if (UpdateVizPredication()) {
-      VizHost host(*this);
-      viz_tracker_.OnEnd(host, id);
+    if (id < 32) {
+      register_file_->values[std::to_underlying(xenos::Register::PA_SC_VIZ_QUERY_STATUS_0)] |=
+          static_cast<u32>(1) << id;
+    } else {
+      register_file_->values[std::to_underlying(xenos::Register::PA_SC_VIZ_QUERY_STATUS_1)] |=
+          static_cast<u32>(1) << (id - 32);
     }
-    // The register keeps reading visible; the host result stays on the GPU.
-    SetVizQueryStatusBit(
-        register_file_->values[std::to_underlying(xenos::Register::PA_SC_VIZ_QUERY_STATUS_0)],
-        register_file_->values[std::to_underlying(xenos::Register::PA_SC_VIZ_QUERY_STATUS_1)], id);
   }
 
   return true;
