@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <array>
 #include <vector>
 
 #include <SPIRV/GLSL.std.450.h>
@@ -36,11 +37,17 @@ class SPIRVShaderTranslator::ALUCodeEmitter {
         type_uint_(translator.type_uint_vectors[component_count - 1]),
         type_float_(translator.type_float_vectors[component_count - 1]) {}
 
-  Value Constant(u32 value) {
+  Value Constant(u32 value) { return Constants({value, value, value, value}); }
+  /** One for each component. */
+  Value Constants(const std::array<u32, 4>& values) {
     if (component_count_ == 1) {
-      return builder_.makeUintConstant(value);
+      return builder_.makeUintConstant(values[0]);
     }
-    std::vector<spv::Id> components(component_count_, builder_.makeUintConstant(value));
+    std::vector<spv::Id> components;
+    components.reserve(component_count_);
+    for (u32 i = 0; i < component_count_; ++i) {
+      components.push_back(builder_.makeUintConstant(values[i]));
+    }
     return builder_.makeCompositeConstant(type_uint_, components);
   }
   Value Int(alu::IntOp op, Value a, Value b) {
