@@ -319,11 +319,6 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
   }
 
   u32 guest_draw_vertex_count = vgt_draw_initiator.num_indices;
-  if (vgt_draw_initiator.source_select == xenos::SourceSelect::kAutoIndex &&
-      !tessellation_enabled) {
-    guest_draw_vertex_count =
-        GetCompletedVertexCount(vgt_draw_initiator.prim_type, guest_draw_vertex_count);
-  }
   auto vgt_dma_size = regs.Get<xenos::reg::VGT_DMA_SIZE>();
   if (vgt_draw_initiator.source_select == xenos::SourceSelect::kDMA &&
       guest_draw_vertex_count > vgt_dma_size.num_words) {

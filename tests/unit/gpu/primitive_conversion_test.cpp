@@ -665,37 +665,3 @@ REX_TEST_CASE_METHOD(MemoryFixture, "Converted triangles have the vertex of the 
     }
   }
 }
-
-REX_TEST_CASE_METHOD(MemoryFixture, "Auto indexed draws complete their last primitive",
-                     "[gpu]") {
-  struct Case {
-    PrimitiveType type;
-    std::array<u32, 7> completed;
-  };
-  const Case cases[] = {
-      {PrimitiveType::kPointList, {0, 1, 2, 3, 4, 5, 6}},
-      {PrimitiveType::kLineList, {0, 2, 2, 4, 4, 6, 6}},
-      {PrimitiveType::kLineStrip, {0, 2, 2, 3, 4, 5, 6}},
-      {PrimitiveType::kTriangleList, {0, 3, 3, 3, 6, 6, 6}},
-      {PrimitiveType::kTriangleFan, {0, 3, 3, 3, 4, 5, 6}},
-      {PrimitiveType::kTriangleStrip, {0, 3, 3, 3, 4, 5, 6}},
-      {PrimitiveType::kRectangleList, {0, 3, 3, 3, 6, 6, 6}},
-      {PrimitiveType::kQuadList, {0, 4, 4, 4, 4, 8, 8}},
-      {PrimitiveType::kQuadStrip, {0, 4, 4, 4, 4, 6, 6}},
-      {PrimitiveType::kPolygon, {0, 3, 3, 3, 4, 5, 6}},
-  };
-  for (const Case& c : cases) {
-    for (u32 count = 0; count < c.completed.size(); ++count) {
-      CAPTURE(static_cast<u32>(c.type), count);
-      const Outcome outcome =
-          ProcessDraw({.type = c.type, .source = SourceSelect::kAutoIndex, .count = count});
-      REQUIRE(outcome.processed);
-      CHECK(outcome.result.guest_draw_vertex_count == c.completed[count]);
-    }
-  }
-  // Vertex counts stay 16 bit.
-  const Outcome most = ProcessDraw(
-      {.type = PrimitiveType::kQuadList, .source = SourceSelect::kAutoIndex, .count = 0xFFFF});
-  REQUIRE(most.processed);
-  CHECK(most.result.guest_draw_vertex_count == 0xFFFF);
-}

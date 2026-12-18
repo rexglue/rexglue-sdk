@@ -296,44 +296,6 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
     return 4 * strip_count + (std::max(strip_count, UINT32_C(1)) - 1);
   }
 
-  /**
-   * Returns the vertex count of an auto indexed draw with its last primitive completed, which the
-   * GPU draws with the vertices after the end. Strips, fans and polygons have at least one
-   * primitive.
-   */
-  static constexpr u32 GetCompletedVertexCount(xenos::PrimitiveType type, u32 count) {
-    u32 completed = count;
-    if (count) {
-      switch (type) {
-        case xenos::PrimitiveType::kLineList:
-          completed = rex::RoundUpPow2(count, u32{2});
-          break;
-        case xenos::PrimitiveType::kLineStrip:
-          completed = std::max(count, u32{2});
-          break;
-        case xenos::PrimitiveType::kTriangleList:
-        case xenos::PrimitiveType::kRectangleList:
-          completed = rex::RoundUp(count, u32{3});
-          break;
-        case xenos::PrimitiveType::kTriangleFan:
-        case xenos::PrimitiveType::kTriangleStrip:
-        case xenos::PrimitiveType::kPolygon:
-          completed = std::max(count, u32{3});
-          break;
-        case xenos::PrimitiveType::kQuadList:
-          completed = rex::RoundUpPow2(count, u32{4});
-          break;
-        case xenos::PrimitiveType::kQuadStrip:
-          completed = std::max(rex::RoundUpPow2(count, u32{2}), u32{4});
-          break;
-        default:
-          break;
-      }
-    }
-    // Vertex counts are 16 bit.
-    return completed <= UINT16_MAX ? completed : count;
-  }
-
   /** The vertex of each triangle of a fan that comes first, which gives the flat color. */
   enum class FanFirstVertex : u8 {
     /** (v1, v2, v0), (v2, v3, v0), the first vertex of the triangle as in Direct3D. */
