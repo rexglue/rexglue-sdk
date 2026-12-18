@@ -10,32 +10,10 @@
  */
 #pragma once
 
-#include <string_view>
-
 #include <rex/types.h>
 #include "gpu/xenos/pipeline/shader/spirv_builder.h"
 
 namespace rex::gpu::vulkan {
-
-// NOLINTNEXTLINE(performance-enum-size): setting value
-enum class CullDistanceEmulation {
-  kOff,
-  /** On hosts with clip distances but without cull distances. */
-  kAuto,
-  /** On every host with clip distances, for testing. */
-  kAlways,
-};
-
-/** gpu.vulkan.cull_distance_emulation, off for unknown values. */
-constexpr CullDistanceEmulation ParseCullDistanceEmulation(std::string_view value) {
-  if (value == "auto") {
-    return CullDistanceEmulation::kAuto;
-  }
-  if (value == "always") {
-    return CullDistanceEmulation::kAlways;
-  }
-  return CullDistanceEmulation::kOff;
-}
 
 /** Clip and cull distance fields of a vertex shader modification. */
 struct VertexDistanceModes {
@@ -49,18 +27,15 @@ struct VertexDistanceModes {
 /**
  * user_clip_planes is PA_CL_CLIP_CNTL::ucp_ena, or 0 with clip_disable. Vertex kill with AND
  * (vtx_kill_or clear) and cull-only user clip planes need cull distances, which hosts without them
- * can get from clip distances with emulation. Without either, vertex kill falls back to a NaN
- * position, which kills the primitive if any vertex is killed.
+ * get from clip distances. Without either, vertex kill falls back to a NaN position, which kills
+ * the primitive if any vertex is killed.
  */
 constexpr VertexDistanceModes GetVertexDistanceModes(u32 user_clip_planes, bool ucp_cull_only,
                                                      bool vertex_kill_written, bool vtx_kill_or,
                                                      bool host_clip_distance,
-                                                     bool host_cull_distance,
-                                                     CullDistanceEmulation emulation) {
+                                                     bool host_cull_distance) {
   VertexDistanceModes modes = {};
-  bool emulate =
-      host_clip_distance && (emulation == CullDistanceEmulation::kAlways ||
-                             (emulation == CullDistanceEmulation::kAuto && !host_cull_distance));
+  bool emulate = host_clip_distance && !host_cull_distance;
   bool cull_distance = host_cull_distance || emulate;
   if (user_clip_planes) {
     if (cull_distance && (ucp_cull_only || !host_clip_distance)) {
@@ -80,8 +55,6 @@ constexpr VertexDistanceModes GetVertexDistanceModes(u32 user_clip_planes, bool 
 struct GeometryShaderDistanceCounts {
   /** Distances that clip, the only ones the geometry shader outputs. */
   u32 clip_distance_count;
-  /** User clip planes in clip mode, the first clip distances, then the raw position ones. */
-  u32 user_clip_distance_count;
   /** User clip plane cull distances, which come first among the culling distances. */
   u32 user_cull_distance_count;
   /** Distances that cull, tested by the geometry shader. */
@@ -97,20 +70,13 @@ struct GeometryShaderDistanceCounts {
   bool point_recalculate_cull_distances;
 };
 
-/**
- * raw_clip_distance_count is the raw position Z and guard band clip distances after the user ones,
- * and discard_band_cull_distances adds 4 culling distances after the vertex kill one.
- */
 constexpr GeometryShaderDistanceCounts GetGeometryShaderDistanceCounts(
     bool point_list, u32 user_clip_plane_count, bool user_clip_plane_cull, bool vertex_kill_and,
-    u32 point_ps_ucp_mode, bool cull_distances_as_clip, u32 raw_clip_distance_count = 0,
-    bool discard_band_cull_distances = false) {
+    u32 point_ps_ucp_mode, bool cull_distances_as_clip) {
   GeometryShaderDistanceCounts counts = {};
-  counts.user_clip_distance_count = user_clip_plane_cull ? 0 : user_clip_plane_count;
-  counts.clip_distance_count = counts.user_clip_distance_count + raw_clip_distance_count;
+  counts.clip_distance_count = user_clip_plane_cull ? 0 : user_clip_plane_count;
   counts.user_cull_distance_count = user_clip_plane_cull ? user_clip_plane_count : 0;
-  counts.cull_distance_count = counts.user_cull_distance_count + u32(vertex_kill_and) +
-                               (discard_band_cull_distances ? 4 : 0);
+  counts.cull_distance_count = counts.user_cull_distance_count + u32(vertex_kill_and);
   if (cull_distances_as_clip) {
     counts.input_clip_distance_count = counts.clip_distance_count + counts.cull_distance_count;
     counts.input_cull_distance_count = 0;
@@ -121,7 +87,7 @@ constexpr GeometryShaderDistanceCounts GetGeometryShaderDistanceCounts(
     counts.input_cull_distance_first = 0;
   }
   counts.point_recalculate_clip_distances =
-      point_list && counts.user_clip_distance_count && point_ps_ucp_mode >= 2;
+      point_list && counts.clip_distance_count && point_ps_ucp_mode >= 2;
   counts.point_recalculate_cull_distances =
       point_list && counts.user_cull_distance_count && point_ps_ucp_mode >= 3;
   return counts;

@@ -19,7 +19,6 @@
 #include <utility>
 #include <vector>
 
-#include "gpu/xenos/pipeline/shader/alu_precision.h"
 #include "gpu/xenos/pipeline/shader/spirv_builder.h"
 #include "gpu/xenos/pipeline/shader/translator.h"
 #include <rex/xenos/fetch.h>
@@ -81,11 +80,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
        * and kCullAsClipDistanceInside otherwise, for hosts without cull distances.
        */
       u32 cull_distances_as_clip : 1;
-      /** draw_state::DrawClipping fields, clip and cull distances from the raw position. */
-      u32 z_clip_distances : 1;
-      u32 z_clip_near_at_minus_w : 1;
-      u32 guard_band_clip_distances : 1;
-      u32 discard_band_cull_distances : 1;
     } vertex;
     struct PixelShaderModification {
       u32 interpolator_mask : xenos::kMaxInterpolators;
@@ -108,13 +102,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
        * source without the 16-bit fixed divide by 32 at index 1 for SRC1 blend factors.
        */
       u32 rt0_dual_source_blend : 1;
-      u32 : 5;
-      /**
-       * Bit 63 on both render target paths. Interpolates the non-centroid interpolators from their
-       * per-vertex values with the barycentric coordinates, needs
-       * Features::fragment_shader_barycentric. Filled triangles only.
-       */
-      u32 precise_interpolation : 1;
     } pixel;
     /**
      * Pixel modification on the fragment shader interlock. The fields after param_gen_point reuse
@@ -139,8 +126,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       u32 rt0_format : xenos::kColorRenderTargetFormatBits;
       u32 rt1_format : xenos::kColorRenderTargetFormatBits;
       u32 rt2_format : xenos::kColorRenderTargetFormatBits;
-      /** As in pixel. */
-      u32 precise_interpolation : 1;
     } pixel_interlock;
     u64 value = 0;
 
@@ -148,25 +133,14 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       REX_STATIC_ASSERT_SIZE(*this, sizeof(value));
     }
 
-    /** User clip planes in clip mode, the first clipping distances. */
-    u32 GetVertexUserClipDistanceCount() const {
+    /** Distances that clip: the user clip planes in clip mode. */
+    u32 GetVertexClippingDistanceCount() const {
       return vertex.user_clip_plane_cull ? 0 : vertex.user_clip_plane_count;
     }
-    /** Raw position Z, then guard band, clip distances after the user clip plane ones. */
-    u32 GetVertexRawClipDistanceCount() const {
-      return (vertex.z_clip_distances ? 2 : 0) + (vertex.guard_band_clip_distances ? 4 : 0);
-    }
-    /** Distances that clip: the user clip planes in clip mode, then the raw position ones. */
-    u32 GetVertexClippingDistanceCount() const {
-      return GetVertexUserClipDistanceCount() + GetVertexRawClipDistanceCount();
-    }
-    /**
-     * Distances that cull: the user clip planes in cull mode, the vertex kill one, then the
-     * discard band ones.
-     */
+    /** Distances that cull: the user clip planes in cull mode, then the vertex kill one. */
     u32 GetVertexCullingDistanceCount() const {
       return (vertex.user_clip_plane_cull ? vertex.user_clip_plane_count : 0) +
-             vertex.vertex_kill_and + (vertex.discard_band_cull_distances ? 4 : 0);
+             vertex.vertex_kill_and;
     }
     /** Host gl_ClipDistance size, the culling distances follow with cull_distances_as_clip. */
     u32 GetVertexClipDistanceCount() const {
@@ -393,9 +367,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * 5 bits per component: bits 0:3 = component bits - 1, bit 4 = signed. Zero means no scale.
      */
     alignas(16) u32 texture_integer_scale_bits[32];
-
-    /** PA_CL_GB_HORZ_CLIP_ADJ, PA_CL_GB_VERT_CLIP_ADJ, PA_CL_GB_HORZ_DISC_ADJ, VERT_DISC_ADJ. */
-    alignas(16) f32 guard_band_adj[4];
   };
 
   enum ConstantBuffer : u8 {
@@ -462,8 +433,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
 
     bool demote_to_helper_invocation;
     bool sample_rate_shading;
-
-    bool fragment_shader_barycentric;
   };
 
   SPIRVShaderTranslator(const Features& features, bool native_2x_msaa_with_attachments,
@@ -572,17 +541,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   static spv::Id Float7e3To32(SPIRVBuilder& builder, spv::Id f10_uint_scalar, u32 f10_shift,
                               bool result_as_uint, spv::Id ext_inst_glsl_std_450);
   /**
-   * Packs two floats as Xenos float16, as PackHalf2x16 but with the extended range, where exponent
-   * 31 holds finite values up to 131008. NaN becomes 0 and larger magnitudes saturate. See
-   * float16_extended_range.h.
-   *
-   * @param float2 32 bit float2 to pack, x in the low half.
-   * @param ext_inst_glsl_std_450 ID of the imported GLSL.std.450 instruction set.
-   * @return ID of the packed uint.
-   */
-  static spv::Id Float32x2ToFloat16x2ExtendedRange(SPIRVBuilder& builder, spv::Id float2,
-                                                   spv::Id ext_inst_glsl_std_450);
-  /**
    * Unpacks two Xenos float16 values with the extended range, as UnpackHalf2x16 but with exponent
    * 31 read as finite values.
    *
@@ -656,9 +614,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   /**
    * Vfetch_full computes `base + index * stride` in dwords for the following vfetch_mini. The base
    * is bits 2:31 of fetch constant word 0 and the endianness is bits 0:1 of word 1. The index is
-   * converted as floor(index + 0.5). Words outside the buffer are not bound checked. Float16 is
-   * converted as GLSL float16, or with the Xenos extended range with float16_extended_range. Signed
-   * normalized values map both -(2^(n-1)) and -(2^(n-1)-1) to -1.
+   * converted as floor(index + 0.5). Words outside the buffer are not bound checked. The extended
+   * range Xenos float16 is converted as GLSL float16. Signed normalized values map both -(2^(n-1))
+   * and -(2^(n-1)-1) to -1.
    */
   void ProcessVertexFetchInstruction(const ParsedVertexFetchInstruction& instr) override;
   void ProcessTextureFetchInstruction(const ParsedTextureFetchInstruction& instr) override;
@@ -740,22 +698,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     Modification modification = GetSPIRVShaderModification();
     return IsVertexShader() ? modification.vertex.interpolator_mask
                             : modification.pixel.interpolator_mask;
-  }
-
-  /**
-   * Returns the PS interpolators read as float4[3] PerVertexKHR arrays and interpolated with the
-   * barycentric coordinates. Centroid interpolators keep the fixed-function interpolation.
-   */
-  u32 GetPerVertexInterpolatorMask() const {
-    if (!IsPixelShader() || is_depth_only_fragment_shader_ ||
-        !features_.fragment_shader_barycentric) {
-      return 0;
-    }
-    Modification modification = GetSPIRVShaderModification();
-    if (!modification.pixel.precise_interpolation) {
-      return 0;
-    }
-    return modification.pixel.interpolator_mask & ~modification.pixel.interpolators_centroid;
   }
 
   /**
@@ -888,8 +830,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * -Infinity...-0 mapping to the minimum and +NaN to the maximum.
    *
    * @param value Float vector or scalar for the used components, or spv::NoResult for no store.
-   * @param can_store_memexport_address Whether an eA write is stored, see CanStoreMemExportAddress
-   * and CanStoreScalarMemExportAddress.
+   * @param can_store_memexport_address Whether an eA write is stored.
    */
   void StoreResult(const InstructionResult& result, spv::Id value,
                    bool can_store_memexport_address = false);
@@ -904,6 +845,19 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * @return ID of the product, or +0 when an operand is 0.
    */
   spv::Id ZeroIfAnyOperandIsZero(spv::Id value, spv::Id operand_0_abs, spv::Id operand_1_abs);
+
+  /** Emits the shared ALU code steps, see alu_precision_code.h. */
+  class ALUCodeEmitter;
+  /**
+   * Guest ALU sums and products of floats or float vectors. In vertex shaders they are cut toward
+   * zero as the console does, with the steps of alu_precision_code.h, and in pixel shaders they are
+   * the host's.
+   */
+  spv::Id ALUAdd(spv::Id a, spv::Id b);
+  spv::Id ALUSubtract(spv::Id a, spv::Id b);
+  spv::Id ALUMultiply(spv::Id a, spv::Id b);
+  /** Only in vertex shaders. */
+  spv::Id ALUMultiplyAdd(spv::Id a, spv::Id b, spv::Id c);
   /**
    * Conditionally discards the current fragment and changes the build point. Outstanding memory
    * exports are performed first.
@@ -942,29 +896,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * @return The rounded result. Infinity, NaN and signed zero are unchanged.
    */
   spv::Id ReduceFloatPrecision(spv::Id value, u32 mantissa_bits);
-
-  /** Emits the shared ALU precision code steps, see alu_precision_code.h. */
-  class ALUCodeEmitter;
-  /** Whether alu_round_toward_zero applies, to vertex shaders only. */
-  bool RoundsTowardZero() const { return alu_precision_.round_toward_zero && IsVertexShader(); }
-  /**
-   * Whether sums and products of the current ALU operation are stepped toward zero. Not the
-   * toward zero rounding mode, which would also round the host's own math such as fetch
-   * normalization and the viewport transform.
-   */
-  bool StepsTowardZero() const {
-    return RoundsTowardZero() &&
-           (alu_precision_.all_vertex_results || alu_result_rounding_sensitive_);
-  }
-  /** Guest ALU sums and products of floats or float vectors, see RoundsTowardZero. */
-  spv::Id ALUAdd(spv::Id a, spv::Id b);
-  spv::Id ALUSubtract(spv::Id a, spv::Id b);
-  spv::Id ALUMultiply(spv::Id a, spv::Id b);
-  /**
-   * RCP, RSQ, SQRT, EXP or LOG of a float: the console's estimate with alu_exact_scalar_estimates
-   * for vertex shader results it applies to, otherwise the host result rounded to 21 mantissa bits.
-   */
-  spv::Id ScalarEstimate(alu::ScalarEstimateOp op, spv::Id value);
   /**
    * Returns the float to write to the previous scalar register and the destination, or
    * spv::NoResult when it is ps itself in the retain_prev case. The result is a SPIR-V ID.
@@ -1169,7 +1100,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   void FSILoadLateDepthAndSlope();
   /**
    * Returns the first and second 32 bits as two uints. NaN is flushed to 0 rather than the minimum
-   * value. Float16 uses the Xenos extended range only with float16_extended_range_render_targets.
+   * value, and the extended range Xenos float16 is unsupported.
    *
    * @param format_with_flags Uint ID of the color format with flags.
    * @param format The known format, to emit only its code, or empty to switch on the flags.
@@ -1366,7 +1297,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantEDRAMRTClamp,
     kSystemConstantEDRAMBlendConstant,
     kSystemConstantTextureIntegerScaleBits,
-    kSystemConstantGuardBandAdj,
   };
   spv::Id uniform_system_constants_;
   spv::Id uniform_float_constants_;
@@ -1401,12 +1331,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id input_sample_id_;
   /** int[1], PS only when needed. */
   spv::Id input_sample_mask_;
-  /** float3 gl_BaryCoordKHR, PS only with per-vertex interpolators. */
-  spv::Id input_barycentric_coordinates_;
 
   /**
-   * float4 indexed by the guest interpolator index, spv::NoResult for unneeded ones, or float4[3]
-   * for the PS interpolators in GetPerVertexInterpolatorMask. Adreno
+   * float4 indexed by the guest interpolator index, spv::NoResult for unneeded ones. Adreno
    * requires separate variables in both stages, including the geometry shader, because it does not
    * link consecutive locations as array elements.
    */
@@ -1455,16 +1382,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id var_main_tfetch_gradients_h_;
   spv::Id var_main_tfetch_gradients_v_;
   spv::Id var_main_registers_;
-  /** uint4[32] coefficients of the console's estimates, created on first use. */
-  std::array<spv::Id, alu::kScalarEstimateOpCount> var_main_estimate_coefficients_;
-  /** Taken from GetAluPrecision when the translation starts. */
-  alu::Precision alu_precision_;
-  /** Taken from IsFloat16ExtendedRange when the translation starts. */
-  bool float16_extended_range_ = false;
-  /** Taken from IsFloat16ExtendedRangeRenderTargets when the translation starts. */
-  bool float16_extended_range_render_targets_ = false;
-  /** Whether the result of the ALU operation being translated may reach a sensitive use. */
-  bool alu_result_rounding_sensitive_ = false;
   spv::Id var_main_memexport_address_;
   spv::Id var_main_memexport_data_[xenos::ucode::kMaxMemExportElementCount];
   /** uint bit field of the eM# elements written by the invocation since the last memory write. */

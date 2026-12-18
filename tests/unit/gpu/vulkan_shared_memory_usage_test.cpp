@@ -28,7 +28,7 @@ constexpr VkAccessFlags kWriteAccess = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TR
 
 }  // namespace
 
-REX_TEST_CASE("A Vulkan resolve into shared memory is a compute shader write", "[gpu][vulkan]") {
+REX_TEST_CASE("A Vulkan resolve into shared memory is a compute shader write", "[gpu]") {
   for (VkPipelineStageFlags guest_stages : {kVertexFragmentStages, kAllGuestStages}) {
     SharedMemoryUsageMasks masks =
         GetSharedMemoryUsageMasks(SharedMemoryUsage::kComputeWrite, guest_stages);
@@ -37,7 +37,7 @@ REX_TEST_CASE("A Vulkan resolve into shared memory is a compute shader write", "
   }
 }
 
-REX_TEST_CASE("Every writing shared memory usage carries a write access", "[gpu][vulkan]") {
+REX_TEST_CASE("Every writing shared memory usage carries a write access", "[gpu]") {
   // A barrier only makes the writes of its source access scope available.
   for (SharedMemoryUsage usage :
        {SharedMemoryUsage::kGuestDrawReadWrite, SharedMemoryUsage::kComputeWrite,
@@ -50,7 +50,7 @@ REX_TEST_CASE("Every writing shared memory usage carries a write access", "[gpu]
          kWriteAccess) == 0);
 }
 
-REX_TEST_CASE("The other shared memory usages keep their masks", "[gpu][vulkan]") {
+REX_TEST_CASE("The other shared memory usages keep their masks", "[gpu]") {
   SharedMemoryUsageMasks read =
       GetSharedMemoryUsageMasks(SharedMemoryUsage::kRead, kAllGuestStages);
   CHECK(read.stage_mask == (VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | kAllGuestStages |
@@ -70,8 +70,7 @@ REX_TEST_CASE("The other shared memory usages keep their masks", "[gpu][vulkan]"
   CHECK(upload.access_mask == VK_ACCESS_TRANSFER_WRITE_BIT);
 }
 
-REX_TEST_CASE("A memexporting draw orders earlier guest draw reads before its writes",
-              "[gpu][vulkan][memexport]") {
+REX_TEST_CASE("A memexporting draw orders earlier guest draw reads before its writes", "[gpu]") {
   using rex::gpu::vulkan::GetSharedMemoryUsageBarrier;
   using rex::gpu::vulkan::SharedMemoryUsageBarrier;
   constexpr SharedMemoryUsage kDraw = SharedMemoryUsage::kGuestDrawReadWrite;

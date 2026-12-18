@@ -45,8 +45,7 @@ double GuestFloat24Bias(const double guest_offset, const double guest_depth,
 
 }  // namespace
 
-REX_TEST_CASE("Depth bias factors keep the old values without constant units",
-              "[gpu][depth_bias]") {
+REX_TEST_CASE("Depth bias factors keep the old values without constant units", "[gpu]") {
   for (const bool full_float24_in_0_to_1 : {false, true}) {
     CAPTURE(full_float24_in_0_to_1);
     CHECK(draw_state::GetD3D10PolygonOffsetFactor(DepthRenderTargetFormat::kD24S8, false,
@@ -65,8 +64,7 @@ REX_TEST_CASE("Depth bias factors keep the old values without constant units",
         draw_state::kD3D10PolygonOffsetFactorFloat24 * 0.5f);
 }
 
-REX_TEST_CASE("Constant depth bias units give the guest float24 offset at every depth",
-              "[gpu][depth_bias]") {
+REX_TEST_CASE("Constant depth bias units give the guest float24 offset at every depth", "[gpu]") {
   const double guest_offset = std::ldexp(1.0, -18);
   for (int exponent = -1; exponent >= -20; --exponent) {
     // Just below each power of two, the worst case of its binade.
@@ -77,7 +75,7 @@ REX_TEST_CASE("Constant depth bias units give the guest float24 offset at every 
 }
 
 REX_TEST_CASE("Relative depth bias units shrink the guest float24 offset at lower depths",
-              "[gpu][depth_bias]") {
+              "[gpu]") {
   const double guest_offset = std::ldexp(1.0, -18);
   // Guest [0.5, 1), host [0.25, 0.5): the factor is exact there.
   CHECK(GuestFloat24Bias(guest_offset, 0.75, false) == guest_offset);
@@ -89,7 +87,7 @@ REX_TEST_CASE("Relative depth bias units shrink the guest float24 offset at lowe
   }
 }
 
-REX_TEST_CASE("Constant depth bias units match the unorm24 unit", "[gpu][depth_bias]") {
+REX_TEST_CASE("Constant depth bias units match the unorm24 unit", "[gpu]") {
   // Unorm24 emulated as float32 gets about one guest step at any depth.
   const double guest_offset = 1.0 / 16777215.0;
   const double bias =

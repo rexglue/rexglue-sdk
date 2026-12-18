@@ -124,42 +124,16 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
                             builder_->makeUintConstant(static_cast<u32>(1) << 17)),
       const_uint_0_);
 
-  const bool console_conversion = IsMemExportConsoleConversion();
-
-  auto make_uint_constant = [&](u32 value, unsigned int count) -> spv::Id {
-    spv::Id scalar = builder_->makeUintConstant(value);
-    if (count == 1) {
-      return scalar;
-    }
-    id_vector_temp_.clear();
-    id_vector_temp_.resize(count, scalar);
-    return builder_->makeCompositeConstant(type_uint_vectors[count - 1], id_vector_temp_);
-  };
-
-  // NaN becomes 0, or in the console model an infinity of its sign.
   auto flush_nan = [&](const EMIdArray& em) -> EMIdArray {
     EMIdArray em_flushed;
     for_each_em([&](u32 em_index) {
       spv::Id element_unflushed = em[em_index];
       unsigned int component_count = builder_->getNumComponents(element_unflushed);
-      spv::Id replacement = const_float_vectors_0[component_count - 1];
-      if (console_conversion) {
-        spv::Id uint_type = type_uint_vectors[component_count - 1];
-        replacement = builder_->createUnaryOp(
-            spv::OpBitcast, type_float_vectors[component_count - 1],
-            builder_->createBinOp(
-                spv::OpBitwiseOr, uint_type,
-                builder_->createBinOp(
-                    spv::OpBitwiseAnd, uint_type,
-                    builder_->createUnaryOp(spv::OpBitcast, uint_type, element_unflushed),
-                    make_uint_constant(0x80000000u, component_count)),
-                make_uint_constant(memexport::kNaNSaturateBits, component_count)));
-      }
       em_flushed[em_index] = builder_->createTriOp(
           spv::OpSelect, type_float_vectors[component_count - 1],
           builder_->createUnaryOp(spv::OpIsNan, type_bool_vectors[component_count - 1],
                                   element_unflushed),
-          replacement, element_unflushed);
+          const_float_vectors_0[component_count - 1], element_unflushed);
     });
     return em_flushed;
   };
@@ -193,102 +167,10 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
                : id_vector_temp_.front();
   };
 
-  auto make_width_int_constant = [&](const std::array<u32, 4>& widths, unsigned int count,
-                                     auto value_of_width) -> spv::Id {
-    id_vector_temp_.clear();
-    for (unsigned int i = 0; i < count; ++i) {
-      id_vector_temp_.push_back(
-          builder_->makeIntConstant(static_cast<int>(value_of_width(widths[i]))));
-    }
-    return count > 1 ? builder_->makeCompositeConstant(type_int_vectors[count - 1], id_vector_temp_)
-                     : id_vector_temp_.front();
-  };
-
-  // Console model: round(trunc(v * 2^23) * (2^m - 1) / 2^23), ties up, in 32 bit integers.
-  auto normalize_fixed = [&](spv::Id clamped, const std::array<u32, 4>& widths, unsigned int count,
-                             bool is_signed) -> spv::Id {
-    spv::Id float_type = type_float_vectors[count - 1];
-    spv::Id int_type = type_int_vectors[count - 1];
-    auto int_constant = [&](auto value_of_width) {
-      return make_width_int_constant(widths, count, value_of_width);
-    };
-    spv::Id q = builder_->createUnaryOp(
-        spv::OpConvertFToS, int_type,
-        builder_->CreateNoContractionBinOp(
-            spv::OpFMul, float_type, clamped,
-            make_width_constant(widths, count, [](u32) { return 0x1p23f; })));
-    spv::Id quotient = builder_->createBinOp(
-        spv::OpShiftRightArithmetic, int_type, q, int_constant([is_signed](u32 width) {
-          return memexport::NormQuotientShift(width, is_signed);
-        }));
-    spv::Id remainder =
-        builder_->createBinOp(spv::OpBitwiseAnd, int_type, q, int_constant([is_signed](u32 width) {
-                                return memexport::NormRemainderMask(width, is_signed);
-                              }));
-    spv::Id correction = builder_->createBinOp(
-        spv::OpISub, int_type,
-        builder_->createBinOp(spv::OpShiftLeftLogical, int_type, remainder,
-                              int_constant([is_signed](u32 width) {
-                                return memexport::NormMagnitudeBits(width, is_signed);
-                              })),
-        q);
-    correction = builder_->createBinOp(spv::OpIAdd, int_type, correction, int_constant([](u32) {
-                                         return u32{1} << (memexport::kNormFractionBits - 1);
-                                       }));
-    correction =
-        builder_->createBinOp(spv::OpShiftRightArithmetic, int_type, correction,
-                              int_constant([](u32) { return memexport::kNormFractionBits; }));
-    return builder_->createUnaryOp(
-        spv::OpConvertSToF, float_type,
-        builder_->createBinOp(spv::OpIAdd, int_type, quotient, correction));
-  };
-
-  // Console model: half up, a negative value stepping away from zero from a wider fraction.
-  auto round_integer = [&](spv::Id value, const std::array<u32, 4>& widths, unsigned int count,
-                           bool is_signed) -> spv::Id {
-    spv::Id float_type = type_float_vectors[count - 1];
-    spv::Id bool_type = type_bool_vectors[count - 1];
-    spv::Id integral = builder_->CreateUnaryBuiltinCall(float_type, ext_inst_glsl_std_450_,
-                                                        GLSLstd450Trunc, value);
-    spv::Id fraction = builder_->CreateUnaryBuiltinCall(
-        float_type, ext_inst_glsl_std_450_, GLSLstd450FAbs,
-        builder_->CreateNoContractionBinOp(spv::OpFSub, float_type, value, integral));
-    spv::Id threshold = const_float_vectors_0_5[count - 1];
-    spv::Id direction = const_float_vectors_1[count - 1];
-    if (is_signed) {
-      spv::Id negative = builder_->createBinOp(spv::OpFOrdLessThan, bool_type, value,
-                                               const_float_vectors_0[count - 1]);
-      threshold = builder_->createTriOp(
-          spv::OpSelect, float_type, negative,
-          make_width_constant(widths, count, memexport::NegativeRoundThreshold), threshold);
-      direction = builder_->createTriOp(spv::OpSelect, float_type, negative,
-                                        const_float_vectors_minus_1[count - 1], direction);
-    }
-    spv::Id increment = builder_->createTriOp(
-        spv::OpSelect, float_type,
-        builder_->createBinOp(spv::OpFOrdGreaterThanEqual, bool_type, fraction, threshold),
-        direction, const_float_vectors_0[count - 1]);
-    return builder_->CreateNoContractionBinOp(spv::OpFAdd, float_type, integral, increment);
-  };
-
-  // A normalized channel scaled to its integer range.
-  auto scale_norm = [&](spv::Id clamped, const std::array<u32, 4>& widths, unsigned int count,
-                        bool is_signed) -> spv::Id {
-    if (console_conversion) {
-      return normalize_fixed(clamped, widths, count, is_signed);
-    }
-    return builder_->CreateNoContractionBinOp(
-        spv::OpFMul, type_float_vectors[count - 1], clamped,
-        make_width_constant(widths, count, [is_signed](u32 width) {
-          return memexport::IntegerMax(width, is_signed);
-        }));
-  };
-
-  // Integer channels saturate to the destination range rather than wrap, as in DXBC. The console
-  // model also rounds them half up, which keeps the integral normalized values.
+  // Integer channels saturate to the destination range rather than wrap, as in DXBC.
   auto saturate_integer = [&](spv::Id value, const std::array<u32, 4>& widths, unsigned int count,
                               bool is_signed) -> spv::Id {
-    spv::Id saturated = builder_->CreateTriBuiltinCall(
+    return builder_->CreateTriBuiltinCall(
         type_float_vectors[count - 1], ext_inst_glsl_std_450_, GLSLstd450FClamp, value,
         make_width_constant(
             widths, count,
@@ -296,7 +178,6 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
         make_width_constant(widths, count, [is_signed](u32 width) {
           return memexport::IntegerMax(width, is_signed);
         }));
-    return console_conversion ? round_integer(saturated, widths, count, is_signed) : saturated;
   };
 
   auto pack_8_16_32 = [&](std::array<u32, 4> widths) -> EMIdArray {
@@ -342,13 +223,24 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
       SPIRVBuilder::IfBuilder if_norm(is_norm, spv::SelectionControlDontFlattenMask, *builder_);
       EMIdArray em_norm;
       {
+        id_vector_temp_.clear();
+        for (unsigned int component_index = 0; component_index < component_count;
+             ++component_index) {
+          id_vector_temp_.push_back(builder_->makeFloatConstant(
+              static_cast<f32>((static_cast<u32>(1) << (widths[component_index] - 1)) - 1)));
+        }
+        spv::Id const_max_value =
+            component_count > 1 ? builder_->makeCompositeConstant(
+                                      type_float_vectors[component_count - 1], id_vector_temp_)
+                                : id_vector_temp_.front();
         for_each_em([&](u32 em_index) {
-          em_norm[em_index] = scale_norm(
+          em_norm[em_index] = builder_->CreateNoContractionBinOp(
+              spv::OpFMul, type_float_vectors[component_count - 1],
               builder_->CreateTriBuiltinCall(
                   type_float_vectors[component_count - 1], ext_inst_glsl_std_450_, GLSLstd450FClamp,
                   em_flushed[em_index], const_float_vectors_minus_1[component_count - 1],
                   const_float_vectors_1[component_count - 1]),
-              widths, component_count, true);
+              const_max_value);
         });
       }
       if_norm.MakeEndIf();
@@ -379,13 +271,24 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
       SPIRVBuilder::IfBuilder if_norm(is_norm, spv::SelectionControlDontFlattenMask, *builder_);
       EMIdArray em_norm;
       {
+        id_vector_temp_.clear();
+        for (unsigned int component_index = 0; component_index < component_count;
+             ++component_index) {
+          id_vector_temp_.push_back(builder_->makeFloatConstant(
+              static_cast<f32>((static_cast<u32>(1) << widths[component_index]) - 1)));
+        }
+        spv::Id const_max_value =
+            component_count > 1 ? builder_->makeCompositeConstant(
+                                      type_float_vectors[component_count - 1], id_vector_temp_)
+                                : id_vector_temp_.front();
         for_each_em([&](u32 em_index) {
-          em_norm[em_index] = scale_norm(
+          em_norm[em_index] = builder_->CreateNoContractionBinOp(
+              spv::OpFMul, type_float_vectors[component_count - 1],
               builder_->CreateTriBuiltinCall(
                   type_float_vectors[component_count - 1], ext_inst_glsl_std_450_, GLSLstd450FClamp,
                   em_flushed[em_index], const_float_vectors_0[component_count - 1],
                   const_float_vectors_1[component_count - 1]),
-              widths, component_count, false);
+              const_max_value);
         });
       }
       if_norm.MakeEndIf();
@@ -506,12 +409,18 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
       SPIRVBuilder::IfBuilder if_norm(is_norm, spv::SelectionControlDontFlattenMask, *builder_);
       EMIdArray fixed16_norm;
       {
+        id_vector_temp_.clear();
+        id_vector_temp_.resize(4, builder_->makeFloatConstant(
+                                      static_cast<f32>((static_cast<u32>(1) << (16 - 1)) - 1)));
+        spv::Id const_snorm16_max_value =
+            builder_->makeCompositeConstant(type_float4, id_vector_temp_);
         for_each_em([&](u32 em_index) {
-          fixed16_norm[em_index] = scale_norm(
+          fixed16_norm[em_index] = builder_->CreateNoContractionBinOp(
+              spv::OpFMul, type_float4,
               builder_->CreateTriBuiltinCall(type_float4, ext_inst_glsl_std_450_, GLSLstd450FClamp,
                                              fixed16_flushed[em_index],
                                              const_float_vectors_minus_1[3], const_float4_1),
-              kFixed16Widths, 4, true);
+              const_snorm16_max_value);
         });
       }
       if_norm.MakeEndIf();
@@ -540,12 +449,18 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
       SPIRVBuilder::IfBuilder if_norm(is_norm, spv::SelectionControlDontFlattenMask, *builder_);
       EMIdArray fixed16_norm;
       {
+        id_vector_temp_.clear();
+        id_vector_temp_.resize(
+            4, builder_->makeFloatConstant(static_cast<f32>((static_cast<u32>(1) << 16) - 1)));
+        spv::Id const_unorm16_max_value =
+            builder_->makeCompositeConstant(type_float4, id_vector_temp_);
         for_each_em([&](u32 em_index) {
-          fixed16_norm[em_index] =
-              scale_norm(builder_->CreateTriBuiltinCall(type_float4, ext_inst_glsl_std_450_,
-                                                        GLSLstd450FClamp, fixed16_flushed[em_index],
-                                                        const_float4_0, const_float4_1),
-                         kFixed16Widths, 4, false);
+          fixed16_norm[em_index] = builder_->CreateNoContractionBinOp(
+              spv::OpFMul, type_float4,
+              builder_->CreateTriBuiltinCall(type_float4, ext_inst_glsl_std_450_, GLSLstd450FClamp,
+                                             fixed16_flushed[em_index], const_float4_0,
+                                             const_float4_1),
+              const_unorm16_max_value);
         });
       }
       if_norm.MakeEndIf();
@@ -591,14 +506,6 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
     add_format_case(fixed16_packed, 3);
   }
 
-  // Xenos float16 has the extended range only with float16_extended_range.
-  auto pack_half_2x16 = [&](spv::Id float2) {
-    return float16_extended_range_
-               ? Float32x2ToFloat16x2ExtendedRange(*builder_, float2, ext_inst_glsl_std_450_)
-               : builder_->CreateUnaryBuiltinCall(type_uint, ext_inst_glsl_std_450_,
-                                                  GLSLstd450PackHalf2x16, float2);
-  };
-
   format_switch.MakeBeginCase(static_cast<unsigned int>(xenos::ColorFormat::k_16_FLOAT));
   {
     EMIdArray format_packed_16_float;
@@ -607,8 +514,9 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
       id_vector_temp_.push_back(
           builder_->createCompositeExtract(em_swapped[em_index], type_float, 0));
       id_vector_temp_.push_back(const_float_0);
-      spv::Id format_packed_16_float_x =
-          pack_half_2x16(builder_->createCompositeConstruct(type_float2, id_vector_temp_));
+      spv::Id format_packed_16_float_x = builder_->CreateUnaryBuiltinCall(
+          type_uint, ext_inst_glsl_std_450_, GLSLstd450PackHalf2x16,
+          builder_->createCompositeConstruct(type_float2, id_vector_temp_));
       id_vector_temp_.clear();
       id_vector_temp_.resize(4, const_uint_0_);
       id_vector_temp_.front() = format_packed_16_float_x;
@@ -625,8 +533,10 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
       uint_vector_temp_.clear();
       uint_vector_temp_.push_back(0);
       uint_vector_temp_.push_back(1);
-      spv::Id format_packed_16_16_float_xy = pack_half_2x16(builder_->createRvalueSwizzle(
-          spv::NoPrecision, type_float2, em_swapped[em_index], uint_vector_temp_));
+      spv::Id format_packed_16_16_float_xy = builder_->CreateUnaryBuiltinCall(
+          type_uint, ext_inst_glsl_std_450_, GLSLstd450PackHalf2x16,
+          builder_->createRvalueSwizzle(spv::NoPrecision, type_float2, em_swapped[em_index],
+                                        uint_vector_temp_));
       id_vector_temp_.clear();
       id_vector_temp_.resize(4, const_uint_0_);
       id_vector_temp_.front() = format_packed_16_16_float_xy;
@@ -645,9 +555,10 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
         uint_vector_temp_.clear();
         uint_vector_temp_.push_back(2 * component_index);
         uint_vector_temp_.push_back(2 * component_index + 1);
-        format_packed_16_16_16_16_float_xy_zw[component_index] =
-            pack_half_2x16(builder_->createRvalueSwizzle(spv::NoPrecision, type_float2,
-                                                         em_swapped[em_index], uint_vector_temp_));
+        format_packed_16_16_16_16_float_xy_zw[component_index] = builder_->CreateUnaryBuiltinCall(
+            type_uint, ext_inst_glsl_std_450_, GLSLstd450PackHalf2x16,
+            builder_->createRvalueSwizzle(spv::NoPrecision, type_float2, em_swapped[em_index],
+                                          uint_vector_temp_));
       }
       id_vector_temp_.clear();
       id_vector_temp_.push_back(format_packed_16_16_16_16_float_xy_zw[0]);
@@ -664,17 +575,8 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
   {
     EMIdArray format_packed_32_float;
     for_each_em([&](u32 em_index) {
-      spv::Id value = em_swapped[em_index];
-      if (console_conversion) {
-        // swap_rb exports alpha.
-        value = builder_->createCompositeInsert(
-            builder_->createTriOp(
-                spv::OpSelect, type_float, swap_red_blue,
-                builder_->createCompositeExtract(em_original[em_index], type_float, 3),
-                builder_->createCompositeExtract(em_original[em_index], type_float, 0)),
-            em_original[em_index], type_float4, 0);
-      }
-      format_packed_32_float[em_index] = builder_->createUnaryOp(spv::OpBitcast, type_uint4, value);
+      format_packed_32_float[em_index] =
+          builder_->createUnaryOp(spv::OpBitcast, type_uint4, em_swapped[em_index]);
     });
     add_format_case(format_packed_32_float, 2);
   }
@@ -683,18 +585,8 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
   {
     EMIdArray format_packed_32_32_float;
     for_each_em([&](u32 em_index) {
-      spv::Id value = em_swapped[em_index];
-      if (console_conversion) {
-        // swap_rb exports red and alpha.
-        value = builder_->createCompositeInsert(
-            builder_->createTriOp(
-                spv::OpSelect, type_float, swap_red_blue,
-                builder_->createCompositeExtract(em_original[em_index], type_float, 3),
-                builder_->createCompositeExtract(em_original[em_index], type_float, 1)),
-            em_original[em_index], type_float4, 1);
-      }
       format_packed_32_32_float[em_index] =
-          builder_->createUnaryOp(spv::OpBitcast, type_uint4, value);
+          builder_->createUnaryOp(spv::OpBitcast, type_uint4, em_swapped[em_index]);
     });
     add_format_case(format_packed_32_32_float, 3);
   }

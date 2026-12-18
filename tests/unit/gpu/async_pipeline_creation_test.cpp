@@ -17,20 +17,15 @@
 #include <deque>
 #include <memory>
 #include <mutex>
-#include <span>
 #include <thread>
-#include <utility>
 #include <vector>
 
 #include "gpu/xenos/async_pipeline_creation.h"
-#include "gpu/xenos/zpd_query_lifecycle.h"
 
 namespace {
 
 using rex::u32;
-using rex::u64;
 using rex::gpu::AsyncPipelineCreation;
-using rex::gpu::ZpdQueryLifecycle;
 using State = AsyncPipelineCreation::State;
 
 /** Creation threads over a queue, as both pipeline caches run them. */
@@ -108,7 +103,7 @@ struct FakeCreationQueue {
 
 }  // namespace
 
-REX_TEST_CASE("A queued pipeline goes to whichever side takes it first", "[gpu][async]") {
+REX_TEST_CASE("A queued pipeline goes to whichever side takes it first", "[gpu]") {
   AsyncPipelineCreation creation;
   CHECK(creation.GetState() == State::kDone);
   CHECK_FALSE(creation.IsPending());
@@ -142,7 +137,7 @@ REX_TEST_CASE("A queued pipeline goes to whichever side takes it first", "[gpu][
   CHECK(assigned.GetState() == State::kQueued);
 }
 
-REX_TEST_CASE("A draw creates a pipeline no creation thread has taken", "[gpu][async]") {
+REX_TEST_CASE("A draw creates a pipeline no creation thread has taken", "[gpu]") {
   FakeCreationQueue creation_queue;
   FakeCreationQueue::Pipeline pipeline;
   creation_queue.Push(pipeline);
@@ -161,7 +156,7 @@ REX_TEST_CASE("A draw creates a pipeline no creation thread has taken", "[gpu][a
   CHECK(pipeline.created.load() == 1);
 }
 
-REX_TEST_CASE("A draw waits for the creation thread that has its pipeline", "[gpu][async]") {
+REX_TEST_CASE("A draw waits for the creation thread that has its pipeline", "[gpu]") {
   FakeCreationQueue creation_queue;
   FakeCreationQueue::Pipeline pipeline;
   pipeline.creation.MarkQueued();
@@ -180,7 +175,7 @@ REX_TEST_CASE("A draw waits for the creation thread that has its pipeline", "[gp
   worker.join();
 }
 
-REX_TEST_CASE("Each pipeline is created once when draws race creation threads", "[gpu][async]") {
+REX_TEST_CASE("Each pipeline is created once when draws race creation threads", "[gpu]") {
   constexpr u32 kPipelineCount = 2000;
   FakeCreationQueue creation_queue;
   std::vector<std::unique_ptr<FakeCreationQueue::Pipeline>> pipelines;
@@ -207,111 +202,4 @@ REX_TEST_CASE("Each pipeline is created once when draws race creation threads", 
     CHECK_FALSE(pipeline->creation.IsPending());
   }
   CHECK(created_once == kPipelineCount);
-}
-
-namespace {
-
-/** One segment per query and no submissions, enough to see what draws add. */
-struct CountingHost {
-  ZpdQueryLifecycle& lifecycle;
-  bool open = false;
-  u64 running = 0;
-  u64 copied = 0;
-  u64 result = 0;
-  bool wrote_result = false;
-
-  bool BeginSubmission() {
-    lifecycle.OnSubmissionBegin(*this);
-    return true;
-  }
-  bool OpenSegment(u32& host_index) {
-    host_index = 0;
-    open = true;
-    running = 0;
-    return true;
-  }
-  void EndSegment(u32, bool keep) {
-    if (keep) {
-      copied = running;
-    }
-    open = false;
-  }
-  bool RetireLater(std::span<const u32>) { return false; }
-  bool Resolve(std::span<const u32>, u64& host_samples) const {
-    host_samples = copied;
-    return true;
-  }
-  void WriteZero() {}
-  void WriteFake() {}
-  void WriteResult(u64 host_samples) {
-    result = host_samples;
-    wrote_result = true;
-  }
-  void OnDisabled(ZpdQueryLifecycle::DisableReason) {}
-
-  /** A draw whose pipeline is still queued, handled as IssueDraw does. */
-  void DrawWithPendingPipeline(u64 samples, bool lifecycle_enabled, bool await_enabled) {
-    if (rex::gpu::MaySkipDrawForPendingPipeline(lifecycle, lifecycle_enabled, await_enabled)) {
-      return;
-    }
-    lifecycle.CountPipelineAwait();
-    if (open) {
-      running += samples;
-    }
-  }
-  void EndSubmission() { lifecycle.OnSubmissionEnd(*this); }
-};
-
-}  // namespace
-
-REX_TEST_CASE("Only draws an occlusion query measures wait for their pipelines",
-              "[gpu][async][occlusion]") {
-  ZpdQueryLifecycle lifecycle;
-  CountingHost host{lifecycle};
-  // No query: skipping costs nothing.
-  CHECK_FALSE(lifecycle.IsMeasuring());
-  CHECK(rex::gpu::MaySkipDrawForPendingPipeline(lifecycle, true, true));
-
-  lifecycle.OnEvent(host, false, 0x1000, true);
-  REQUIRE(lifecycle.IsMeasuring());
-  CHECK_FALSE(rex::gpu::MaySkipDrawForPendingPipeline(lifecycle, true, true));
-  // Off unless both settings are on.
-  CHECK(rex::gpu::MaySkipDrawForPendingPipeline(lifecycle, false, true));
-  CHECK(rex::gpu::MaySkipDrawForPendingPipeline(lifecycle, true, false));
-
-  lifecycle.OnEvent(host, true, 0x1020, true);
-  CHECK_FALSE(lifecycle.IsMeasuring());
-  CHECK(rex::gpu::MaySkipDrawForPendingPipeline(lifecycle, true, true));
-}
-
-REX_TEST_CASE("A lossy occlusion query lets draws be skipped", "[gpu][async][occlusion]") {
-  ZpdQueryLifecycle lifecycle;
-  CountingHost host{lifecycle};
-  lifecycle.OnEvent(host, false, 0x1000, true);
-  // Past the segment limit the END falls back, so waiting would only cost time.
-  for (u32 i = 0; i <= ZpdQueryLifecycle::kMaxSegments; ++i) {
-    host.EndSubmission();
-    host.BeginSubmission();
-  }
-  REQUIRE(lifecycle.IsLossy());
-  CHECK(lifecycle.IsActive());
-  CHECK_FALSE(lifecycle.IsMeasuring());
-  CHECK(rex::gpu::MaySkipDrawForPendingPipeline(lifecycle, true, true));
-}
-
-REX_TEST_CASE("A draw with a pending pipeline counts toward its occlusion query",
-              "[gpu][async][occlusion]") {
-  auto run = [](bool await_enabled) {
-    ZpdQueryLifecycle lifecycle;
-    CountingHost host{lifecycle};
-    lifecycle.OnEvent(host, false, 0x1000, true);
-    host.DrawWithPendingPipeline(40, true, await_enabled);
-    host.DrawWithPendingPipeline(2, true, await_enabled);
-    lifecycle.OnEvent(host, true, 0x1020, true);
-    CHECK(host.wrote_result);
-    return std::pair{host.result, lifecycle.GetStats().pipeline_awaits};
-  };
-  // Skipped, the guest sees the geometry as hidden.
-  CHECK((run(false) == std::pair<u64, u64>{0, 0}));
-  CHECK((run(true) == std::pair<u64, u64>{42, 2}));
 }

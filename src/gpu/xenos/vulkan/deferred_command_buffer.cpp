@@ -74,24 +74,6 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
         } else {
           render_pass_begin_info.pClearValues = nullptr;
         }
-        VkAttachmentSampleLocationsEXT initial_sample_locations;
-        VkSubpassSampleLocationsEXT subpass_sample_locations;
-        VkRenderPassSampleLocationsBeginInfoEXT sample_locations_begin_info;
-        if (args.sample_locations) {
-          initial_sample_locations.attachmentIndex = 0;
-          initial_sample_locations.sampleLocationsInfo = *args.sample_locations;
-          subpass_sample_locations.subpassIndex = 0;
-          subpass_sample_locations.sampleLocationsInfo = *args.sample_locations;
-          sample_locations_begin_info.sType =
-              VK_STRUCTURE_TYPE_RENDER_PASS_SAMPLE_LOCATIONS_BEGIN_INFO_EXT;
-          sample_locations_begin_info.pNext = nullptr;
-          sample_locations_begin_info.attachmentInitialSampleLocationsCount =
-              args.has_depth_attachment ? 1 : 0;
-          sample_locations_begin_info.pAttachmentInitialSampleLocations = &initial_sample_locations;
-          sample_locations_begin_info.postSubpassSampleLocationsCount = 1;
-          sample_locations_begin_info.pPostSubpassSampleLocations = &subpass_sample_locations;
-          render_pass_begin_info.pNext = &sample_locations_begin_info;
-        }
         dfn.vkCmdBeginRenderPass(command_buffer, &render_pass_begin_info, args.contents);
       } break;
 
@@ -187,25 +169,6 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
                                 rex::RoundUpPow2(sizeof(ArgsVkCopyBuffer), alignof(VkBufferCopy))));
       } break;
 
-      case Command::kVkBlitImage: {
-        auto& args = *reinterpret_cast<const ArgsVkBlitImage*>(stream);
-        dfn.vkCmdBlitImage(command_buffer, args.src_image, args.src_image_layout, args.dst_image,
-                           args.dst_image_layout, args.region_count,
-                           reinterpret_cast<const VkImageBlit*>(
-                               reinterpret_cast<const u8*>(stream) +
-                               rex::RoundUpPow2(sizeof(ArgsVkBlitImage), alignof(VkImageBlit))),
-                           args.filter);
-      } break;
-
-      case Command::kVkCopyImage: {
-        auto& args = *reinterpret_cast<const ArgsVkCopyImage*>(stream);
-        dfn.vkCmdCopyImage(command_buffer, args.src_image, args.src_image_layout, args.dst_image,
-                           args.dst_image_layout, args.region_count,
-                           reinterpret_cast<const VkImageCopy*>(
-                               reinterpret_cast<const u8*>(stream) +
-                               rex::RoundUpPow2(sizeof(ArgsVkCopyImage), alignof(VkImageCopy))));
-      } break;
-
       case Command::kVkCopyBufferToImage: {
         auto& args = *reinterpret_cast<const ArgsVkCopyBufferToImage*>(stream);
         dfn.vkCmdCopyBufferToImage(
@@ -246,20 +209,6 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
         dfn.vkCmdDrawIndexed(command_buffer, args.index_count, args.instance_count,
                              args.first_index, args.vertex_offset, args.first_instance);
       } break;
-
-      case Command::kVkBeginConditionalRendering: {
-        auto& args = *reinterpret_cast<const ArgsVkBeginConditionalRendering*>(stream);
-        VkConditionalRenderingBeginInfoEXT begin_info = {};
-        begin_info.sType = VK_STRUCTURE_TYPE_CONDITIONAL_RENDERING_BEGIN_INFO_EXT;
-        begin_info.buffer = args.buffer;
-        begin_info.offset = args.offset;
-        begin_info.flags = args.flags;
-        dfn.vkCmdBeginConditionalRenderingEXT(command_buffer, &begin_info);
-      } break;
-
-      case Command::kVkEndConditionalRendering:
-        dfn.vkCmdEndConditionalRenderingEXT(command_buffer);
-        break;
 
       case Command::kVkEndQuery: {
         auto& args = *reinterpret_cast<const ArgsVkEndQuery*>(stream);

@@ -97,95 +97,6 @@ inline bool IsPrimitivePolygonal(const xenos::RegisterFile& regs) {
                               regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type);
 }
 
-/**
- * Reports whether the host rasterizes the draw as filled triangles, as per-vertex barycentric
- * interpolation needs: no lines or points, and no line or point polygon mode on an unculled face,
- * which the host applies only with fillModeNonSolid. Rectangle lists are host triangles.
- */
-inline bool IsRasterizedAsFilledTriangles(const xenos::RegisterFile& regs, bool fill_mode_non_solid,
-                                          bool tessellation_wireframe) {
-  const bool tessellation = regs.Get<xenos::reg::VGT_OUTPUT_PATH_CNTL>().path_select ==
-                            xenos::VGTOutputPath::kTessellationEnable;
-  const xenos::PrimitiveType type = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type;
-  if (IsPrimitiveLine(tessellation, type) || type == xenos::PrimitiveType::kPointList) {
-    return false;
-  }
-  // Tessellated draws are polygonal, as in the pipeline description.
-  if (!tessellation && !IsPrimitivePolygonal(false, type)) {
-    return true;
-  }
-  if (!fill_mode_non_solid) {
-    return true;
-  }
-  if (tessellation && tessellation_wireframe) {
-    return false;
-  }
-  const auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
-  if (pa_su_sc_mode_cntl.poly_mode != xenos::PolygonModeEnable::kDualMode) {
-    return true;
-  }
-  return (pa_su_sc_mode_cntl.cull_front ||
-          pa_su_sc_mode_cntl.polymode_front_ptype >= xenos::PolygonType::kTriangles) &&
-         (pa_su_sc_mode_cntl.cull_back ||
-          pa_su_sc_mode_cntl.polymode_back_ptype >= xenos::PolygonType::kTriangles);
-}
-
-/** Host clip and cull distances are limited to 8 in total. */
-inline constexpr u32 kMaxHostClipAndCullDistances = 8;
-
-/** Host features GetDrawClipping may use. */
-struct DrawClippingHost {
-  /** Clamping the depth instead of clipping at the near and far planes. */
-  bool depth_clamp = false;
-  /** Clip distances, which clip the raw position together with depth_clamp. */
-  bool clip_distances = false;
-  bool cull_distances = false;
-};
-
-/**
- * How a draw is clipped. Without the guard band setting, X and Y are clipped at the viewport, and
- * clip_disable alone turns clipping off.
- */
-struct DrawClipping {
-  /** The guest clips and culls: clip_disable is clear, and with the guard band, no rectangle list.
-   */
-  bool primitives_clipped = false;
-  /** The host clamps the depth to 0...1 after the viewport transform instead of clipping. */
-  bool depth_clamped = false;
-  /** The host viewport doesn't clip X and Y. */
-  bool xy_unclipped = false;
-  /** The host viewport clips X and Y at the guard band instead of at the viewport. */
-  bool guard_band_viewport = false;
-  /** The near and far planes are clipped with 2 clip distances from the raw position. */
-  bool z_clip_distances = false;
-  /** With z_clip_distances, the near plane is at Z = -W rather than at Z = 0. */
-  bool z_clip_near_at_minus_w = false;
-  /** X and Y are clipped at the guard band with 4 clip distances from the raw position. */
-  bool guard_band_clip_distances = false;
-  /** Primitives wholly past the discard band are culled with 4 raw position cull distances. */
-  bool discard_band_cull_distances = false;
-
-  bool operator==(const DrawClipping&) const = default;
-};
-
-/**
- * Returns how the draw is clipped.
- *
- * With the guard band, X and Y are clipped at PA_CL_GB_HORZ/VERT_CLIP_ADJ times W rather than at
- * the viewport, primitives wholly past PA_CL_GB_HORZ/VERT_DISC_ADJ times W are culled, Z is clipped
- * before PA_CL_VTE_CNTL converts the position, and rectangle lists are not clipped, with their
- * depth clamped. The raw position needs clip distances, which come after the user clip planes and
- * one vertex kill cull distance in the 8 host clip and cull distances. Point lists that compute the
- * user clip planes per sprite corner skip the raw distances of an axis whose viewport scale is 0,
- * since the corners divide by the host NDC scale.
- *
- * @param guard_band The value of the guard_band setting.
- * @param discard_band False to skip the discard band, which only shaders need.
- */
-REX_GPU_XENOS_API DrawClipping GetDrawClipping(const xenos::RegisterFile& regs, bool guard_band,
-                                               const DrawClippingHost& host,
-                                               bool discard_band = true);
-
 /** Reports whether any samples to rasterize can be generated with the current state. */
 REX_GPU_XENOS_API bool IsRasterizationPotentiallyDone(const xenos::RegisterFile& regs,
                                                       bool primitive_polygonal);
@@ -206,93 +117,6 @@ REX_GPU_XENOS_API bool IsRasterizationDone(const xenos::RegisterFile& regs,
 REX_GPU_XENOS_API extern const i8 kD3D10StandardSamplePositions2x[2][2];
 /** Direct3D 10.1 standard 4x sample positions in 1/16th of a pixel, also used by Vulkan. */
 REX_GPU_XENOS_API extern const i8 kD3D10StandardSamplePositions4x[4][2];
-
-/**
- * Xenos 2x and 4x sample positions in 1/16th of a pixel from the center, by guest sample. The 4x
- * index has the horizontal EDRAM sample in bit 0 and the vertical one in bit 1, like host render
- * target sample indices.
- *
- * Inferred rather than documented: the R6xx/R7xx PA_SC_MODE_CNTL reference lists these positions,
- * and titles using predicated tiling add (-0.25, 0.25) at 2x or (-0.125, -0.125) at 4x to the
- * viewport offset so sample 0 sees what the pixel center does without MSAA.
- */
-inline constexpr i8 kXenosSamplePositions2x[2][2] = {{-4, 4}, {4, -4}};
-inline constexpr i8 kXenosSamplePositions4x[4][2] = {{-2, -2}, {2, 2}, {-6, 6}, {6, -6}};
-
-/**
- * Writes the Xenos position of each host render target sample in 1/16th of a pixel.
- *
- * Follows the host sample mapping of render target loads and stores: 4x keeps the guest order,
- * native 2x swaps the two samples, and 2x as 4x uses host samples 0 and 3, with the unused 1 and 2
- * repeating guest samples 1 and 0.
- *
- * @return The host sample count, 0 without MSAA.
- */
-constexpr u32 GetHostRenderTargetXenosSamplePositions(xenos::MSAASamples msaa_samples,
-                                                      bool native_2x_msaa,
-                                                      i8 (&positions_out)[4][2]) {
-  switch (msaa_samples) {
-    case xenos::MSAASamples::k4X:
-      for (u32 i = 0; i < 4; ++i) {
-        positions_out[i][0] = kXenosSamplePositions4x[i][0];
-        positions_out[i][1] = kXenosSamplePositions4x[i][1];
-      }
-      return 4;
-    case xenos::MSAASamples::k2X: {
-      const u32 host_sample_count = native_2x_msaa ? 2 : 4;
-      for (u32 i = 0; i < host_sample_count; ++i) {
-        const u32 guest_sample = native_2x_msaa ? (i ^ 1) : (i & 1);
-        positions_out[i][0] = kXenosSamplePositions2x[guest_sample][0];
-        positions_out[i][1] = kXenosSamplePositions2x[guest_sample][1];
-      }
-      return host_sample_count;
-    }
-    default:
-      return 0;
-  }
-}
-
-/**
- * Returns the change to a viewport offset, in guest pixels, that keeps a sub-pixel shift onto a
- * Xenos sample in host pixels with resolution scaling, as host sample positions do not scale.
- *
- * Only an offset whose fraction from the pixel center is exactly a sample position is changed, and
- * only along the axes being scaled.
- *
- * @param msaa_samples Sample count whose positions the host rasterizes at, 1x for none.
- * @param offset_xy Guest viewport offset in pixels, with the window and half pixel offsets.
- * @param correction_out Receives the value to add to the offset.
- */
-inline void GetXenosSampleViewportOffsetCorrection(xenos::MSAASamples msaa_samples,
-                                                   u32 draw_resolution_scale_x,
-                                                   u32 draw_resolution_scale_y,
-                                                   const f32 (&offset_xy)[2],
-                                                   f32 (&correction_out)[2]) {
-  correction_out[0] = 0.0f;
-  correction_out[1] = 0.0f;
-  if (msaa_samples == xenos::MSAASamples::k1X ||
-      (draw_resolution_scale_x <= 1 && draw_resolution_scale_y <= 1)) {
-    return;
-  }
-  f32 fraction_xy[2];
-  for (u32 i = 0; i < 2; ++i) {
-    fraction_xy[i] = offset_xy[i] - std::floor(offset_xy[i]) - 0.5f;
-  }
-  const bool is_4x = msaa_samples >= xenos::MSAASamples::k4X;
-  const u32 sample_count = is_4x ? 4 : 2;
-  for (u32 i = 0; i < sample_count; ++i) {
-    const i8* position = is_4x ? kXenosSamplePositions4x[i] : kXenosSamplePositions2x[i];
-    if (fraction_xy[0] != static_cast<f32>(position[0]) * (1.0f / 16.0f) ||
-        fraction_xy[1] != static_cast<f32>(position[1]) * (1.0f / 16.0f)) {
-      continue;
-    }
-    for (u32 j = 0; j < 2; ++j) {
-      const u32 scale = j ? draw_resolution_scale_y : draw_resolution_scale_x;
-      correction_out[j] = -fraction_xy[j] * static_cast<f32>(scale - 1) / static_cast<f32>(scale);
-    }
-    return;
-  }
-}
 
 REX_GPU_XENOS_API xenos::reg::RB_DEPTHCONTROL GetNormalizedDepthControl(
     const xenos::RegisterFile& regs);
@@ -417,17 +241,15 @@ struct REX_GPU_XENOS_API HostViewport {
  * @param full_float24_in_0_to_1 True to remap float24 [0...2) to [0...1) for tile ownership.
  * @param pixel_shader_writes_depth True when the pixel shader writes depth.
  * @param viewport_info_out Receives the host viewport.
- * @param sample_positions_msaa Sample count the host rasterizes at Xenos positions, 1x for none.
- * @param host Host features for GetDrawClipping with the guard_band setting.
  */
-REX_GPU_XENOS_API void GetHostViewport(
-    const XenosSettings& settings, const xenos::RegisterFile& regs, u32 draw_resolution_scale_x,
-    u32 draw_resolution_scale_y, bool origin_bottom_left, u32 x_max, u32 y_max,
-    bool allow_reverse_z, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-    bool convert_z_to_float24, bool full_float24_in_0_to_1, bool pixel_shader_writes_depth,
-    HostViewport& viewport_info_out,
-    xenos::MSAASamples sample_positions_msaa = xenos::MSAASamples::k1X,
-    const DrawClippingHost& host = {});
+REX_GPU_XENOS_API void GetHostViewport(const XenosSettings& settings,
+                                       const xenos::RegisterFile& regs, u32 draw_resolution_scale_x,
+                                       u32 draw_resolution_scale_y, bool origin_bottom_left,
+                                       u32 x_max, u32 y_max, bool allow_reverse_z,
+                                       xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                                       bool convert_z_to_float24, bool full_float24_in_0_to_1,
+                                       bool pixel_shader_writes_depth,
+                                       HostViewport& viewport_info_out);
 
 /** Every input GetHostViewport reads. A missing field makes a cached host viewport stale. */
 struct REX_GPU_XENOS_API HostViewportKey {
@@ -438,13 +260,6 @@ struct REX_GPU_XENOS_API HostViewportKey {
   static constexpr u32 kFullFloat24In0To1 = 1u << 4;
   static constexpr u32 kPixelShaderWritesDepth = 1u << 5;
   static constexpr u32 kZEnable = 1u << 6;
-  static constexpr u32 kXenosSamplePositions2x = 1u << 7;
-  static constexpr u32 kXenosSamplePositions4x = 1u << 8;
-  /** The guard_band setting, then DrawClipping fields only with it. */
-  static constexpr u32 kGuardBand = 1u << 9;
-  static constexpr u32 kDepthClamped = 1u << 10;
-  static constexpr u32 kXYUnclipped = 1u << 11;
-  static constexpr u32 kGuardBandViewport = 1u << 12;
 
   u32 pa_cl_clip_cntl;
   u32 pa_cl_vte_cntl;
@@ -459,8 +274,6 @@ struct REX_GPU_XENOS_API HostViewportKey {
   u32 draw_resolution_scale_y;
   u32 x_max;
   u32 y_max;
-  /** PA_CL_GB_HORZ_CLIP_ADJ and PA_CL_GB_VERT_CLIP_ADJ with kGuardBandViewport, else 0. */
-  u32 guard_band_clip_adj[2];
   u32 flags;
 
   bool operator==(const HostViewportKey&) const = default;
@@ -470,15 +283,12 @@ struct REX_GPU_XENOS_API HostViewportKey {
  * Returns the key of the host viewport that GetHostViewport computes from the same arguments.
  *
  * @param half_pixel_offset The value of the half_pixel_offset setting.
- * @param guard_band The value of the guard_band setting.
  */
 REX_GPU_XENOS_API HostViewportKey MakeHostViewportKey(
     bool half_pixel_offset, const xenos::RegisterFile& regs, u32 draw_resolution_scale_x,
     u32 draw_resolution_scale_y, bool origin_bottom_left, u32 x_max, u32 y_max,
     bool allow_reverse_z, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-    bool convert_z_to_float24, bool full_float24_in_0_to_1, bool pixel_shader_writes_depth,
-    xenos::MSAASamples sample_positions_msaa = xenos::MSAASamples::k1X, bool guard_band = false,
-    const DrawClippingHost& host = {});
+    bool convert_z_to_float24, bool full_float24_in_0_to_1, bool pixel_shader_writes_depth);
 
 /** Reuses the host viewport of the previous Get while its key is unchanged. */
 class REX_GPU_XENOS_API HostViewportCache {
@@ -492,9 +302,7 @@ class REX_GPU_XENOS_API HostViewportCache {
            u32 draw_resolution_scale_x, u32 draw_resolution_scale_y, bool origin_bottom_left,
            u32 x_max, u32 y_max, bool allow_reverse_z,
            xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool convert_z_to_float24,
-           bool full_float24_in_0_to_1, bool pixel_shader_writes_depth, HostViewport& viewport_out,
-           xenos::MSAASamples sample_positions_msaa = xenos::MSAASamples::k1X,
-           const DrawClippingHost& host = {});
+           bool full_float24_in_0_to_1, bool pixel_shader_writes_depth, HostViewport& viewport_out);
 
   /** Makes the next Get compute the viewport. */
   void Invalidate() { valid_ = false; }
@@ -615,75 +423,15 @@ REX_GPU_XENOS_API void GetHostBlendConstant(const xenos::RegisterFile& regs,
                                             u32 bound_depth_and_color_render_target_bits,
                                             bool constant_alpha_color_factors, f32 constant_out[4]);
 
-/**
- * Host tessellation factor of a discrete mode guest level: the level is truncated to a whole number
- * of inner points, so the edge has that many plus one equal segments. Below 0 and NaN give 1.
- */
-inline f32 GetDiscreteTessellationFactor(f32 level) {
-  if (!(level >= 0.0f)) {
-    return 1.0f;
-  }
-  return std::trunc(level) + 1.0f;
-}
-
 /** Host tessellation factor range (segments per edge) for the guest levels. */
 struct HostTessellationFactorRange {
   f32 min;
   f32 max;
 };
 
-/**
- * Returns the host factor range from VGT_HOS_MIN/MAX_TESS_LEVEL, offset by 1.0. In discrete mode
- * the maximum, the factor of the draw, is truncated as GetDiscreteTessellationFactor does.
- */
+/** Returns the host factor range from VGT_HOS_MIN/MAX_TESS_LEVEL, offset by 1.0. */
 REX_GPU_XENOS_API HostTessellationFactorRange
 GetHostTessellationFactorRange(const xenos::RegisterFile& regs);
-
-/** Whether oPts.x is the sprite size in a SQ_PROGRAM_CNTL vertex shader export mode. */
-constexpr bool IsPointSizeExported(xenos::VertexShaderExportMode mode) {
-  return mode == xenos::VertexShaderExportMode::kPosition2VectorsSprite ||
-         mode == xenos::VertexShaderExportMode::kPosition2VectorsSpriteKill;
-}
-
-/** Point sprite size system constants, diameters in guest pixels. */
-struct PointSizeConstants {
-  /** Clamp of the vertex shader size (PA_SU_POINT_MINMAX), on the float bits as signed ints. */
-  f32 vertex_diameter_min;
-  f32 vertex_diameter_max;
-  /** PA_SU_POINT_SIZE, used when the clamped vertex shader size is negative or not written. */
-  f32 constant_diameter[2];
-};
-
-/**
- * PA_SU_POINT_MINMAX and PA_SU_POINT_SIZE (12.4 fixed point radii) as diameters. With
- * point_size_by_export_mode outside the sprite export modes the vertex size clamp is -1 to -1, so
- * every clamped vertex size is negative and the shaders take the constant size.
- */
-REX_GPU_XENOS_API PointSizeConstants GetPointSizeConstants(const xenos::RegisterFile& regs,
-                                                           bool point_size_by_export_mode);
-
-/** The shaders' clamp of an oPts.x write: -0, negatives and -NaN give min, +NaN gives max. */
-inline f32 ClampVertexPointDiameter(f32 vertex_diameter, const PointSizeConstants& constants) {
-  i32 bits = std::bit_cast<i32>(vertex_diameter);
-  bits = std::max(std::bit_cast<i32>(constants.vertex_diameter_min), bits);
-  bits = std::min(std::bit_cast<i32>(constants.vertex_diameter_max), bits);
-  return std::bit_cast<f32>(bits);
-}
-
-/**
- * The point diameter the shaders draw: the clamped vertex shader size when the shader writes oPts.x
- * and it's not negative, otherwise the constant size.
- */
-inline std::array<f32, 2> GetDrawnPointDiameter(const PointSizeConstants& constants,
-                                                std::optional<f32> vertex_diameter) {
-  if (vertex_diameter.has_value()) {
-    f32 clamped = ClampVertexPointDiameter(*vertex_diameter, constants);
-    if (clamped >= 0.0f) {
-      return {clamped, clamped};
-    }
-  }
-  return {constants.constant_diameter[0], constants.constant_diameter[1]};
-}
 
 /** The RB_BLENDCONTROL bits of the blend factors and operations. */
 constexpr u32 kBlendControlFactorsOpsMask = 0x1FFF1FFF;
@@ -838,17 +586,15 @@ inline bool IsMemExportWholeMemory(MemExportDestinations destinations) {
 
 /**
  * Whether a pipeline may be created on a background thread, its draws skipped until then. A
- * skipped memexport draw loses guest memory writes that are not redone, so with memexport_sync
- * the pipeline of a memexporting shader is created at the draw. Needs analyzed ucode.
+ * skipped memexport draw loses guest memory writes that are not redone, so the pipeline of a
+ * memexporting shader is created at the draw. Needs analyzed ucode.
  *
+ * @param vertex_shader The vertex shader of the pipeline.
  * @param pixel_shader The pixel shader of the pipeline, or null.
- * @param memexport_sync The async_memexport_sync setting.
+ * @return True when no shader of the pipeline writes eM.
  */
-inline bool IsAsyncPipelineCreationAllowed(const Shader& vertex_shader, const Shader* pixel_shader,
-                                           bool memexport_sync) {
-  if (!memexport_sync) {
-    return true;
-  }
+inline bool IsAsyncPipelineCreationAllowed(const Shader& vertex_shader,
+                                           const Shader* pixel_shader) {
   return !vertex_shader.GetMemExportEMWritten() &&
          !(pixel_shader && pixel_shader->GetMemExportEMWritten());
 }
@@ -951,44 +697,9 @@ union ResolveEDRAMLayout {
      * first covered column and row when resolution scaling is active.
      */
     u32 fill_half_pixel_offset : 1;
-    /**
-     * Full resolve copies of 8_8_8_8_GAMMA decode the RGB samples to linear before averaging, and
-     * encode back to gamma only for 8_8_8_8 destinations (resolve_pwl_gamma_decode).
-     */
-    u32 decode_pwl_gamma : 1;
   };
   ResolveEDRAMLayout() : packed(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(packed)); }
 };
-
-/**
- * Whether a full resolve copy with decode_pwl_gamma writes piecewise linear gamma back to the
- * destination: unsigned 8_8_8_8 destinations do, the others get linear values.
- */
-constexpr bool IsResolvePWLGammaDestination(xenos::ColorFormat format,
-                                            xenos::SurfaceNumberFormat number_format) {
-  return number_format == xenos::SurfaceNumberFormat::kUnsignedRepeatingFraction &&
-         (format == xenos::ColorFormat::k_8_8_8_8 || format == xenos::ColorFormat::k_8_8_8_8_A ||
-          format == xenos::ColorFormat::k_8_8_8_8_AS_16_16_16_16);
-}
-
-/**
- * The full resolve copy's output for a color component of an 8_8_8_8_GAMMA source with
- * decode_pwl_gamma, as the shaders compute it.
- *
- * @param linear_code_sum Sum of the 10 bit linear codes of the averaged samples.
- * @param exp_bias_factor The destination exponent bias factor times 1 / the sample count.
- * @param pwl_gamma_destination From IsResolvePWLGammaDestination.
- */
-inline f32 GetResolvePWLGammaOutput(f32 linear_code_sum, f32 exp_bias_factor,
-                                    bool pwl_gamma_destination) {
-  f32 linear_code = linear_code_sum * exp_bias_factor;
-  if (pwl_gamma_destination) {
-    // Truncate like the encoder: floor(code) / step == floor(code / step).
-    u32 code = static_cast<u32>(std::min(std::max(linear_code, 0.0f), 1023.0f));
-    return static_cast<f32>(xenos::LinearCodeToPWLGammaByte(code)) * (1.0f / 255.0f);
-  }
-  return linear_code * (1.0f / 1023.0f);
-}
 
 /** Packed, small enough to be passed to the shaders in root and push constants. */
 union ResolveCoordinates {
@@ -1143,12 +854,6 @@ struct REX_GPU_XENOS_API ResolveRequest {
   u32 rb_color_clear;
   u32 rb_color_clear_lo;
 
-  /**
-   * The color source is 8_8_8_8_GAMMA and resolve_pwl_gamma_decode is on, so copies decode it to
-   * linear (ResolveEDRAMLayout::decode_pwl_gamma).
-   */
-  bool decode_pwl_gamma = false;
-
   bool IsCopyingDepth() const {
     return rb_copy_control.copy_src_select >= xenos::kMaxColorRenderTargets;
   }
@@ -1243,25 +948,6 @@ struct REX_GPU_XENOS_API ResolveRequest {
     return std::make_pair((width_samples_div_8 + static_cast<u32>(7)) >> 3, height_samples_div_8);
   }
 };
-
-/**
- * Returns the destination height that spaces the slices of a volume resolve.
- *
- * D3D writes the row pitch times the level height to RB_COPY_SURFACE_SLICE for volume resolves,
- * while copy_dest_height also depends on the source and destination rectangles. Other resolves and
- * an unset slice size keep copy_dest_height.
- *
- * @param rb_copy_surface_slice RB_COPY_SURFACE_SLICE, the slice size in blocks.
- */
-inline u32 GetResolveCopyDestSliceHeight(xenos::reg::RB_COPY_DEST_INFO rb_copy_dest_info,
-                                         xenos::reg::RB_COPY_DEST_PITCH rb_copy_dest_pitch,
-                                         u32 rb_copy_surface_slice) {
-  if (!rb_copy_dest_info.copy_dest_array || !rb_copy_surface_slice ||
-      !rb_copy_dest_pitch.copy_dest_pitch) {
-    return rb_copy_dest_pitch.copy_dest_height;
-  }
-  return std::min(rb_copy_surface_slice / rb_copy_dest_pitch.copy_dest_pitch, u32(0x3FFF));
-}
 
 /**
  * Returns the resolve info from the registers. An invalid resolve leaves info_out empty. It returns

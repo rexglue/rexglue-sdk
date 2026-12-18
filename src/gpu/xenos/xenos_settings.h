@@ -82,64 +82,13 @@ class XenosSettings : public SettingOwner {
               "Invalidate only the pages a CPU write touches instead of up to 64 pages around it. "
               "Fewer texture reloads, more write faults",
               kRequiresRestart);
-  REX_SETTING(bool, vertex_buffer_cpu_write_sync, false,
-              "Request the vertex buffers of a draw again after a CPU write to guest memory, even "
-              "when their fetch constants are unchanged. Off requests each vertex fetch constant "
-              "once per frame until it is rewritten, so a CPU write between draws can be missed");
-  REX_SETTING(bool, index_range_requests, false,
-              "Request only the vertex buffer elements a draw can fetch, from its lowest to its "
-              "highest vertex index, when every fetch from the buffer uses the vertex index. Fewer "
-              "uploads and write faults for buffers filled draw by draw, one range request per "
-              "such buffer per draw");
   REX_SETTING(bool, occlusion_query_enable, true, "Enable host occlusion query handling");
-  REX_SETTING(bool, zpd_query_lifecycle, false,
-              "Measure each occlusion query from its begin to its end report with host queries, "
-              "across submissions. Off keeps one host query per report address");
-  REX_SETTING(bool, zpd_async_retire, false,
-              "With zpd_query_lifecycle, write an occlusion query result once the GPU finishes it "
-              "instead of waiting for the GPU at the end report");
-  REX_SETTING(bool, zpd_await_pending_pipelines, true,
-              "With zpd_query_lifecycle, a draw inside an occlusion query waits for its pipeline "
-              "instead of being skipped while async_shader_compilation creates it");
-  REX_SETTING(bool, zpd_running_counter, false,
-              "With zpd_query_lifecycle, write every occlusion report with a running sample count "
-              "measured between reports, so overlapping queries each get their own count");
-  REX_SETTING(bool, viz_predication, false,
-              "Measure visibility query surveys with host occlusion queries and skip the draws "
-              "conditional on an ID they found not visible, on the GPU. Off draws them all");
-  REX_SETTING(bool, screen_extent_init_empty, false,
-              "Screen extent queries report the empty box when nothing was drawn since they began, "
-              "and the full screen and Z range otherwise. Off reports the full screen with Z 0 to "
-              "1 every time");
-  REX_SETTING(bool, cp_counter_vblank_only, false,
-              "Advance the command processor counter only on vblank, not also on each swap");
-  REX_SETTING(bool, v_counter_scanout, false,
-              "Advance the D1MODE_V_COUNTER display line through each frame from the vblank "
-              "timing, instead of always reading the first blank line");
-  REX_SETTING(bool, register_reset_defaults, false,
-              "Start the context registers that reset to non-zero values on the console at those "
-              "values when a title attaches, instead of at 0",
-              kRequiresRestart);
-  REX_SETTING(bool, readback_resolve_mirror, false,
-              "With draw resolution scaling and resolve readback, also write the scaled down "
-              "resolve to GPU shared memory, so a CPU write into part of it reloads all of it");
   REX_SETTING(bool, readback_resolve_half_pixel_offset, false,
               "When draw resolution scaling is active, sample from the center of each scaled block "
               "during resolve readback downscale");
   REX_SETTING(bool, readback_memexport_fast, true,
               "Use fast double buffered memexport readback when possible, with automatic fallback "
               "to full synchronous readback");
-  REX_SETTING(bool, readback_memexport_changed_bytes, false,
-              "Memexport readback writes only the bytes a draw changed, so CPU writes to the rest "
-              "of an export range since the draw are kept. Adds a copy of each range before the "
-              "draw");
-  REX_SETTING(bool, readback_memexport_await_at_sync, false,
-              "Memexport readback copies at the draw but writes guest memory at the next guest "
-              "sync point (fence, interrupt, coherency request or frame end), after one GPU wait, "
-              "instead of at the draw. Replaces the fast and full readback while on");
-  REX_SETTING(bool, readback_memexport_sync_vertex_exports, true,
-              "With readback_memexport_await_at_sync, vertex shader exports are also written at "
-              "fences, interrupts and coherency requests. Off leaves them for the frame end");
   REX_SETTING(bool, zero_copy_shared_memory, false,
               "Import guest memory as the GPU shared memory buffer when the device can, so "
               "nothing is uploaded and resolve and memexport output lands in guest memory by "
@@ -155,16 +104,6 @@ class XenosSettings : public SettingOwner {
               "With zero_copy_shared_memory, resolve and memexport output with readback none or "
               "fast is not awaited at the next guest sync point, so it may land in guest memory "
               "after the guest reused it");
-  REX_SETTING(bool, memexport_unknown_streams, false,
-              "Do memory exports whose eA is not a MAD with a stream constant addend. Each draw "
-              "that may do one marks all of guest memory as GPU written. Off drops those exports",
-              kRequiresRestart);
-  REX_SETTING(bool, memexport_console_conversion, false,
-              "Convert memory export data with the console model: NaN saturates by sign, "
-              "normalized channels round from 23 bit fixed point, integer channels round half up, "
-              "and swap_rb makes 32_FLOAT export alpha and 32_32_FLOAT red and alpha. Off uses the "
-              "Direct3D conversion rules",
-              kRequiresRestart);
   REX_SETTING(bool, memexport_index_ranges, false,
               "Bound the memory export ranges of a vertex shader to the elements the draw can "
               "write, when the shader computes the export index from the vertex index outside "
@@ -174,19 +113,6 @@ class XenosSettings : public SettingOwner {
       bool, async_shader_compilation, true,
       "Compile shaders and create pipelines asynchronously in background threads. This reduces "
       "stutter but may cause brief visual artifacts while pipelines are being prepared");
-  REX_SETTING(bool, async_memexport_sync, false,
-              "With async_shader_compilation, create the pipeline of a memexport draw at the draw "
-              "instead of skipping the draw until a background thread creates it, as a skipped "
-              "draw loses its guest memory writes. The first such draw of each pipeline may hitch");
-  REX_SETTING(bool, async_expedite, false,
-              "When a draw that must not be skipped needs a pipeline still queued for a background "
-              "thread, create that pipeline at the draw, or wait only for the thread building it, "
-              "instead of waiting for every queued pipeline. Applies to async_memexport_sync");
-  REX_SETTING(bool, pipeline_storage_background_warmup, false,
-              "Create the pipelines loaded from the shader storage on background threads while the "
-              "title starts, instead of before the first draw. Draws wait for a stored pipeline "
-              "still being created, and no draw is skipped while the warm-up runs",
-              kRequiresRestart);
   REX_SETTING(bool, native_2x_msaa, true, "Enable native 2x MSAA");
   REX_SETTING(bool, depth_float24_round, false, "Round float24 depth values");
   REX_SETTING(bool, depth_float24_convert_in_pixel_shader, false,
@@ -195,58 +121,11 @@ class XenosSettings : public SettingOwner {
               "Use the not equal test for depth transfer");
   REX_SETTING(bool, gamma_render_target_as_unorm16, true,
               "Use R16G16B16A16_UNORM for gamma render targets (more accurate than sRGB)");
-  REX_SETTING(bool, resolve_pwl_gamma_decode, false,
-              "Full resolves of 8_8_8_8_GAMMA render targets decode the samples to linear before "
-              "averaging, and encode back to gamma only for 8_8_8_8 destinations");
   REX_SETTING(bool, snorm16_render_target_full_range, true,
               "Use full range for SNORM16 render targets");
-  REX_SETTING(bool, direct_host_resolve, false,
+  REX_SETTING(bool, direct_host_resolve, true,
               "Resolve from host render targets to shared memory when possible");
-  REX_SETTING(bool, direct_host_resolve_scaled, false,
-              "With direct_host_resolve and draw resolution scaling, also resolve from host "
-              "render targets straight into the resolution-scaled resolve memory");
   REX_SETTING(bool, texture_3d_to_2d, true, "Sample 3D textures as 2D textures");
-  REX_SETTING(bool, resolution_scale_mips, false,
-              "With draw resolution scaling, generate the mips of a scaled texture from its base "
-              "where the title did not resolve them, instead of loading unresolved memory");
-  REX_SETTING(bool, texture_packed_mip_2x1_along_x, false,
-              "Place the packed mip tail levels of 2x1 textures along X like square textures, "
-              "instead of along Y as XGraphics does",
-              kRequiresRestart);
-  REX_SETTING(bool, scalar_b_from_z_with_3src_vector, false,
-              "Read the second component of a two component scalar operation from the Z swizzle "
-              "instead of X when the co-issued vector operation reads three sources",
-              kRequiresRestart);
-  REX_SETTING(bool, alu_exact_scalar_estimates, false,
-              "Compute RCP, RSQ, SQRT, EXP and LOG in vertex shaders as the console's estimate "
-              "instead of the host result rounded to 21 mantissa bits",
-              kRequiresRestart);
-  REX_SETTING(bool, alu_round_toward_zero, false,
-              "Round vertex shader sums and products toward zero, unfused and with overflow "
-              "saturating, instead of to nearest even",
-              kRequiresRestart);
-  REX_SETTING(bool, alu_precision_all_vertex_results, false,
-              "Apply alu_exact_scalar_estimates and alu_round_toward_zero to every vertex shader "
-              "result, not only those that may reach an index, an address, a memory export, a "
-              "floor or the position's Z or W",
-              kRequiresRestart);
-  REX_SETTING(bool, float16_extended_range, false,
-              "Convert 16 bit floats of memory exports and vertex fetches with the console's "
-              "extended range, where the largest exponent holds finite values up to 131008 "
-              "instead of infinity and NaN",
-              kRequiresRestart);
-  REX_SETTING(bool, float16_extended_range_render_targets, false,
-              "With float16_extended_range, also use the extended range for float16 render "
-              "targets on the interlock path. Resolves that convert, average or bias the data "
-              "still read the largest exponent as infinity or NaN",
-              kRequiresRestart);
-  REX_SETTING(bool, guard_band, false,
-              "Clip X and Y at the guest guard band rather than at the viewport, cull past the "
-              "discard band, clip Z before the vertex position format conversion, and draw "
-              "rectangle lists unclipped with clamped depth");
-  REX_SETTING(bool, point_size_by_export_mode, false,
-              "Size points from the vertex shader only in the sprite export modes of "
-              "SQ_PROGRAM_CNTL, and from PA_SU_POINT_SIZE otherwise");
 
  protected:
   XenosSettings() : SettingOwner("gpu.xenos") {}

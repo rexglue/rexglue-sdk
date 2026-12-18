@@ -149,7 +149,7 @@ REX_TEST_CASE("The vertex fetch gatherer shifts the address and size from dwords
   CHECK(ranges == Ranges{{(0x1FFFFFFFu >> 2) << 2, 0xFFFFFFu << 2}});
 }
 
-REX_TEST_CASE("Guest GPU addresses mirror physical memory every 512 MB", "[gpu][xenos]") {
+REX_TEST_CASE("Guest GPU addresses mirror physical memory every 512 MB", "[gpu]") {
   using rex::gpu::ToPhysicalAddress;
   using rex::gpu::ToPhysicalAddressDwords;
   CHECK(ToPhysicalAddress(0x00001000) == 0x00001000);
@@ -169,7 +169,7 @@ REX_TEST_CASE("Guest GPU addresses mirror physical memory every 512 MB", "[gpu][
   }
 }
 
-REX_TEST_CASE("The vertex fetch gatherer masks the address to physical memory", "[gpu][xenos]") {
+REX_TEST_CASE("The vertex fetch gatherer masks the address to physical memory", "[gpu]") {
   Constants constants;
   // 0xC0101000, in the XPS range, and 0xA0002000.
   constants.fetches[0].address = 0xC0101000u >> 2;

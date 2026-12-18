@@ -19,7 +19,6 @@
 
 #include <rex/assert.h>
 #include "gpu/xenos/format/dxbc.h"
-#include "gpu/xenos/pipeline/shader/alu_precision.h"
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
 #include <rex/xenos/ucode.h>
@@ -110,11 +109,6 @@ class DXBCShaderTranslator : public ShaderTranslator {
       /** Value of PA_CL_CLIP_CNTL::ps_ucp_mode for point primitives. */
       u32 point_ps_ucp_mode : 2;
       Shader::HostVertexShaderType host_vertex_shader_type : Shader::kHostVertexShaderTypeBitCount;
-      /** draw_state::DrawClipping fields, clip and cull distances from the raw position. */
-      u32 z_clip_distances : 1;
-      u32 z_clip_near_at_minus_w : 1;
-      u32 guard_band_clip_distances : 1;
-      u32 discard_band_cull_distances : 1;
     } vertex;
     struct PixelShaderModification {
       u32 interpolator_mask : xenos::kMaxInterpolators;
@@ -153,14 +147,29 @@ class DXBCShaderTranslator : public ShaderTranslator {
       u32 param_gen_point : 1;
       u32 dynamic_addressable_register_count : 8;
       DepthStencilMode depth_stencil_mode : 2;
+      /**
+       * Pixel modification without ROV. The fields up to rt0_premultiply_alpha_by_source_alpha are
+       * those of pixel, and the fields after them reuse ROV-only bits of pixel.
+       */
+      struct PixelShaderRTVModification {
+        u32 interpolator_mask : xenos::kMaxInterpolators;
+        u32 interpolators_centroid : xenos::kMaxInterpolators;
+        u32 param_gen_enable : 1;
+        u32 param_gen_interpolator : 4;
+        u32 param_gen_point : 1;
+        u32 dynamic_addressable_register_count : 8;
+        DepthStencilMode depth_stencil_mode : 2;
+        u32 rt0_premultiply_color_by_source_alpha : 1;
+        u32 rt0_premultiply_alpha_by_source_alpha : 1;
+        /**
+         * From draw_state::IsRT0DualSourceBlendNeeded. RT0 also outputs its source without the
+         * 16-bit fixed divide by 32 to o1 for SRC1 blend factors.
+         */
+        u32 rt0_dual_source_blend : 1;
+      } pixel_rtv;
       /** A bit per render target, from draw_state::GetMinMaxSourceAlphaPremultiplyMasks. */
       u32 premultiply_color_by_source_alpha : xenos::kMaxColorRenderTargets;
       u32 premultiply_alpha_by_source_alpha : xenos::kMaxColorRenderTargets;
-      /**
-       * From draw_state::IsRT0DualSourceBlendNeeded. RT0 also outputs its source without the
-       * 16-bit fixed divide by 32 to o1 for SRC1 blend factors.
-       */
-      u32 rt0_dual_source_blend : 1;
     } pixel_rtv;
 
     /** Render targets 0 to this count - 1 can have a ROV format fixed at translation. */
@@ -226,21 +235,12 @@ class DXBCShaderTranslator : public ShaderTranslator {
       }
     }
 
-    /** User clip planes in clip mode, the first clip distances. */
-    u32 GetVertexUserClipDistanceCount() const {
+    u32 GetVertexClipDistanceCount() const {
       return vertex.user_clip_plane_cull ? 0 : vertex.user_clip_plane_count;
     }
-    /** Raw position Z, then guard band, clip distances after the user clip plane ones. */
-    u32 GetVertexRawClipDistanceCount() const {
-      return (vertex.z_clip_distances ? 2 : 0) + (vertex.guard_band_clip_distances ? 4 : 0);
-    }
-    u32 GetVertexClipDistanceCount() const {
-      return GetVertexUserClipDistanceCount() + GetVertexRawClipDistanceCount();
-    }
-    /** User clip planes in cull mode, the vertex kill one, then the discard band ones. */
     u32 GetVertexCullDistanceCount() const {
       return (vertex.user_clip_plane_cull ? vertex.user_clip_plane_count : 0) +
-             vertex.vertex_kill_and + (vertex.discard_band_cull_distances ? 4 : 0);
+             vertex.vertex_kill_and;
     }
   };
 
@@ -449,9 +449,6 @@ class DXBCShaderTranslator : public ShaderTranslator {
      */
     alignas(16) u32 texture_integer_scale_bits[32];
 
-    /** PA_CL_GB_HORZ_CLIP_ADJ, PA_CL_GB_VERT_CLIP_ADJ, PA_CL_GB_HORZ_DISC_ADJ, VERT_DISC_ADJ. */
-    f32 guard_band_adj[4];
-
    private:
     friend class DXBCShaderTranslator;
 
@@ -505,8 +502,6 @@ class DXBCShaderTranslator : public ShaderTranslator {
       kEDRAMBlendConstant,
 
       kTextureIntegerScaleBits,
-
-      kGuardBandAdj,
 
       kCount,
     };
@@ -901,16 +896,6 @@ class DXBCShaderTranslator : public ShaderTranslator {
   void ROVUnpackColor(u32 rt_index, u32 packed_temp, u32 packed_temp_components, u32 color_temp,
                       u32 temp1, u32 temp1_component, u32 temp2, u32 temp2_component);
   /**
-   * Converts float32 components to Xenos float16 with the extended range in their low 16 bits, as
-   * f32tof16 but with exponent 31 holding finite values up to 131008. NaN becomes 0 and larger
-   * magnitudes saturate. See float16_extended_range.h. Pushes and pops two temporaries.
-   *
-   * @param dest_temp Temporary register receiving the float16 values, may be src_temp.
-   * @param src_temp Temporary register holding the float32 values.
-   * @param components Mask of the components to convert.
-   */
-  void Float32ToF16ExtendedRange(u32 dest_temp, u32 src_temp, u32 components);
-  /**
    * Converts Xenos float16 with the extended range in the low 16 bits of components, with zeros
    * above, to float32, as f16tof32 but with exponent 31 read as finite values. Pushes and pops two
    * temporaries.
@@ -1058,8 +1043,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
    *
    * @param result Instruction result target.
    * @param src Value to write.
-   * @param can_store_memexport_address Whether an eA write is stored, see CanStoreMemExportAddress
-   * and CanStoreScalarMemExportAddress.
+   * @param can_store_memexport_address Whether an eA write is stored.
    */
   void StoreResult(const InstructionResult& result, const dxbc::Src& src,
                    bool can_store_memexport_address = false);
@@ -1138,24 +1122,14 @@ class DXBCShaderTranslator : public ShaderTranslator {
    */
   void ReduceFloatPrecision(const dxbc::Dest& dest, const dxbc::Src& value, u32 mantissa_bits);
 
-  /** Emits the shared ALU precision code steps into new system temps, see alu_precision_code.h. */
+  /** Emits the shared ALU code steps into new system temps, see alu_precision_code.h. */
   class ALUCodeEmitter;
-  /** Whether sums and products of the current ALU operation round toward zero. */
-  bool RoundsTowardZero() const {
-    return alu_precision_.round_toward_zero && IsVertexShader() &&
-           (alu_precision_.all_vertex_results || alu_result_rounding_sensitive_);
-  }
-  /** Writes a guest ALU sum or product to dest, see RoundsTowardZero. */
+  /**
+   * Writes a guest ALU sum or product to dest. In vertex shaders it is cut toward zero as the
+   * console does, with the steps of alu_precision_code.h, and in pixel shaders it is the host's.
+   */
   void EmitALUAdd(const dxbc::Dest& dest, const dxbc::Src& a, const dxbc::Src& b);
   void EmitALUMultiply(const dxbc::Dest& dest, const dxbc::Src& a, const dxbc::Src& b);
-  /** Writes a - floor(a) to dest, see RoundsTowardZero. */
-  void EmitALUFraction(const dxbc::Dest& dest, const dxbc::Src& a);
-  /**
-   * Writes RCP, RSQ, SQRT, EXP or LOG of a float to ps: the console's estimate with
-   * alu_exact_scalar_estimates for vertex shader results it applies to, otherwise the host result
-   * rounded to 21 mantissa bits.
-   */
-  void EmitScalarEstimate(alu::ScalarEstimateOp op, const dxbc::Src& value);
   void ProcessScalarAluOperation(const ParsedALUInstruction& instr,
                                  u8 memexport_em_potentially_written_before,
                                  bool& predicate_written);
@@ -1278,17 +1252,6 @@ class DXBCShaderTranslator : public ShaderTranslator {
 
   u32 system_temp_count_current_;
   u32 system_temp_count_max_;
-
-  /** Taken from GetAluPrecision when the translation starts. */
-  alu::Precision alu_precision_;
-  /** Taken from IsFloat16ExtendedRange when the translation starts. */
-  bool float16_extended_range_ = false;
-  /** Taken from IsFloat16ExtendedRangeRenderTargets when the translation starts. */
-  bool float16_extended_range_render_targets_ = false;
-  /** Whether the result of the ALU operation being translated may reach a sensitive use. */
-  bool alu_result_rounding_sensitive_;
-  /** Whether the immediate constant buffer of the estimate coefficients is declared. */
-  bool estimate_coefficients_used_;
 
   u32 system_temp_position_;
   u32 system_temp_point_size_edge_flag_kill_vertex_;

@@ -51,8 +51,6 @@ struct DeviceRequestInput {
   bool instance_properties2 = false;
   bool with_gpu_emulation = false;
   bool with_swapchain = false;
-  /** gpu.vulkan.device_fault: request VK_EXT_device_fault for fault reports on device loss. */
-  bool device_fault = false;
   /** gpu.xenos.zero_copy_shared_memory: request VK_EXT_external_memory_host to import guest memory.
    */
   bool external_memory_host = false;
@@ -132,10 +130,8 @@ inline DeviceRequest ResolveDeviceRequest(const DeviceRequestInput& input,
   REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_bind_memory2, 1, 1)
   if (get_physical_device_properties2_supported) {
     REX_VK_STRUCT_EXTENSION(EXT_memory_budget)
-    if (input.device_fault) {
-      // Driver fault description after VK_ERROR_DEVICE_LOST.
-      REX_VK_STRUCT_EXTENSION(EXT_device_fault)
-    }
+    // Driver fault description after VK_ERROR_DEVICE_LOST.
+    REX_VK_STRUCT_EXTENSION(EXT_device_fault)
   }
   if (api_version >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
     REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_maintenance4, 1, 3)
@@ -168,16 +164,8 @@ inline DeviceRequest ResolveDeviceRequest(const DeviceRequestInput& input,
       REX_VK_STRUCT_EXTENSION(EXT_border_color_swizzle)
       // Required for true null descriptors in bindless texture bindings.
       REX_VK_STRUCT_EXTENSION(EXT_robustness2)
-      // Resets occlusion queries on the host once their results are read.
-      REX_VK_STRUCT_PROMOTED_EXTENSION(EXT_host_query_reset, 1, 2)
-      // Predicates draws on visibility query results.
-      REX_VK_STRUCT_EXTENSION(EXT_conditional_rendering)
       // Exact depth bias in constant units on floating point depth buffers.
       REX_VK_STRUCT_EXTENSION(EXT_depth_bias_control)
-      // Programmable sample locations for the Xenos MSAA pattern.
-      REX_VK_STRUCT_EXTENSION(EXT_sample_locations)
-      // Barycentric coordinates for exact interpolation of equal vertex values.
-      REX_VK_STRUCT_EXTENSION(KHR_fragment_shader_barycentric)
     }
     if (api_version >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
       REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_spirv_1_4, 1, 2)
@@ -245,14 +233,6 @@ inline u32 SelectReadbackTransferQueueFamily(std::span<const VkQueueFamilyProper
     return transfer_only;
   }
   return compute != UINT32_MAX ? compute : other;
-}
-
-/**
- * Whether fragmentShaderBarycentric may be enabled on the driver. MoltenVK advertises it, but
- * SPIRV-Cross does not lower the PerVertexKHR inputs used for interpolation to MSL.
- */
-inline bool IsFragmentShaderBarycentricUsable(const VkDriverId driver_id) {
-  return driver_id != VK_DRIVER_ID_MOLTENVK;
 }
 
 }  // namespace vulkan

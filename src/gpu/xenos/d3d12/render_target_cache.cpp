@@ -1134,9 +1134,9 @@ bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory&
           ++direct_resolve_attempt_count_;
           if (GetDirectResolveEligibility(resolve_info, copy_shader, dump_rectangles_) ==
               DirectResolveEligibility::kEligible) {
-            direct_resolved = DirectResolveRenderTargets(resolve_info, copy_shader_constants,
-                                                         dump_base, dump_row_length_used,
-                                                         dump_pitch, shared_memory, texture_cache);
+            direct_resolved =
+                DirectResolveRenderTargets(resolve_info, copy_shader_constants, dump_base,
+                                           dump_row_length_used, dump_pitch, shared_memory);
           }
           if (direct_resolved) {
             ++direct_resolve_success_count_;
@@ -1152,7 +1152,7 @@ bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory&
       }
 
       if (direct_resolved) {
-        // Scaled when the draws are, like the copy.
+        // The direct shaders only write the unscaled layout.
         texture_cache.MarkRangeAsResolved(resolve_info.copy_dest_extent_start,
                                           resolve_info.copy_dest_extent_length);
         written_address_out = resolve_info.copy_dest_extent_start;
@@ -1608,15 +1608,6 @@ std::unique_ptr<RenderTargetCache::RenderTarget> D3D12RenderTargetCache::CreateR
   }
   device->CreateShaderResourceView(resource.Get(), &srv_desc, descriptor_srv.GetHandle());
 
-  if (key.is_depth && key.msaa_samples != xenos::MSAASamples::k1X &&
-      command_processor_.AreXenosSamplePositionsUsed()) {
-    // Depth takes the sample positions it is cleared with, and a new one starts on the default.
-    command_processor_.UpdateSamplePositions(key.msaa_samples);
-    command_processor_.GetDeferredCommandList().D3DClearDepthStencilView(
-        descriptor_draw_handle, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 0.0f, 0, 0,
-        nullptr);
-  }
-
   auto render_target = std::make_unique<D3D12RenderTarget>(
       key, resource.Get(), std::move(descriptor_draw), std::move(descriptor_load_separate),
       std::move(descriptor_srv), std::move(descriptor_srv_stencil), resource_state);
@@ -1642,15 +1633,17 @@ void D3D12RenderTargetCache::RenderTargetReused(RenderTarget& render_target,
   // Zeroed like a new render target.
   DeferredCommandList& command_list = command_processor_.GetDeferredCommandList();
   if (key.is_depth) {
-    TransitionRenderTarget(d3d12_rt, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-    // Depth takes the sample positions it is cleared with.
-    command_processor_.UpdateSamplePositions(key.msaa_samples);
+    command_processor_.PushTransitionBarrier(
+        d3d12_rt.GetResource(), d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_DEPTH_WRITE),
+        D3D12_RESOURCE_STATE_DEPTH_WRITE);
     command_processor_.SubmitBarriers();
     command_list.D3DClearDepthStencilView(d3d12_rt.GetDescriptorDraw().GetHandle(),
                                           D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 0.0f,
                                           0, 0, nullptr);
   } else {
-    TransitionRenderTarget(d3d12_rt, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    command_processor_.PushTransitionBarrier(
+        d3d12_rt.GetResource(), d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_RENDER_TARGET),
+        D3D12_RESOURCE_STATE_RENDER_TARGET);
     command_processor_.SubmitBarriers();
     static constexpr FLOAT kZero[4] = {};
     command_list.D3DClearRenderTargetView(d3d12_rt.GetDescriptorDraw().GetHandle(), kZero, 0,
@@ -1680,30 +1673,6 @@ void D3D12RenderTargetCache::TransitionEDRAMBuffer(D3D12_RESOURCE_STATES new_sta
     edram_buffer_modification_status_ = EDRAMBufferModificationStatus::kUnmodified;
   }
   edram_buffer_state_ = new_state;
-}
-
-void D3D12RenderTargetCache::TransitionRenderTarget(D3D12RenderTarget& render_target,
-                                                    D3D12_RESOURCE_STATES new_state) {
-  D3D12_RESOURCE_STATES old_state = render_target.SetResourceState(new_state);
-  if (old_state == new_state) {
-    return;
-  }
-  const RenderTargetKey key = render_target.GetKey();
-  if (key.is_depth) {
-    command_processor_.UpdateSamplePositions(key.msaa_samples);
-    if (old_state == D3D12_RESOURCE_STATE_DEPTH_WRITE &&
-        key.msaa_samples != xenos::MSAASamples::k1X &&
-        command_processor_.AreXenosSamplePositionsUsed()) {
-      command_processor_.PushTransitionBarrier(render_target.GetResource(), old_state,
-                                               D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
-      command_processor_.SubmitBarriers();
-      command_processor_.GetDeferredCommandList().D3DResolveSubresourceRegion(
-          render_target.GetResource(), 0, 0, 0, render_target.GetResource(), 0,
-          GetDepthDSVDXGIFormat(key.GetDepthFormat()), D3D12_RESOLVE_MODE_DECOMPRESS);
-      old_state = D3D12_RESOURCE_STATE_RESOLVE_SOURCE;
-    }
-  }
-  command_processor_.PushTransitionBarrier(render_target.GetResource(), old_state, new_state);
 }
 
 void D3D12RenderTargetCache::MarkEDRAMBufferModified(
@@ -3493,7 +3462,10 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
             offsetof(HostDepthStoreConstants, render_target) / sizeof(u32));
         // Not combined with transfer barriers, as the transition to DEPTH_WRITE follows anyway.
         TransitionEDRAMBuffer(D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        TransitionRenderTarget(dest_d3d12_rt, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        command_processor_.PushTransitionBarrier(
+            dest_d3d12_rt.GetResource(),
+            dest_d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         command_processor_.SetExternalPipeline(
             host_depth_store_pipelines_[static_cast<size_t>(dest_rt_key.msaa_samples)]);
         host_depth_store_set_up = true;
@@ -3550,15 +3522,20 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
       }
       if (!source_previously_used_as_dest) {
         auto& source_d3d12_rt = *static_cast<D3D12RenderTarget*>(transfer.source);
-        TransitionRenderTarget(source_d3d12_rt, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        command_processor_.PushTransitionBarrier(
+            source_d3d12_rt.GetResource(),
+            source_d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
       }
       // host_depth_source == dest_rt reads the EDRAM buffer instead, so no transition.
       if (transfer.host_depth_source && transfer.host_depth_source != dest_rt &&
           !host_depth_source_previously_used_as_dest) {
         auto& host_depth_source_d3d12_rt =
             *static_cast<D3D12RenderTarget*>(transfer.host_depth_source);
-        TransitionRenderTarget(host_depth_source_d3d12_rt,
-                               D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        command_processor_.PushTransitionBarrier(
+            host_depth_source_d3d12_rt.GetResource(),
+            host_depth_source_d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
       }
     }
     // The destination transitions only if not used as a source earlier.
@@ -3575,7 +3552,8 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
       D3D12_RESOURCE_STATES dest_state = dest_d3d12_rt.GetKey().is_depth
                                              ? D3D12_RESOURCE_STATE_DEPTH_WRITE
                                              : D3D12_RESOURCE_STATE_RENDER_TARGET;
-      TransitionRenderTarget(dest_d3d12_rt, dest_state);
+      command_processor_.PushTransitionBarrier(
+          dest_d3d12_rt.GetResource(), dest_d3d12_rt.SetResourceState(dest_state), dest_state);
     }
   }
   if (host_depth_store_set_up) {
@@ -3688,7 +3666,8 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
     // Late barrier for cross copying that prevented merging barriers.
     D3D12_RESOURCE_STATES dest_state = dest_rt_key.is_depth ? D3D12_RESOURCE_STATE_DEPTH_WRITE
                                                             : D3D12_RESOURCE_STATE_RENDER_TARGET;
-    TransitionRenderTarget(dest_d3d12_rt, dest_state);
+    command_processor_.PushTransitionBarrier(
+        dest_d3d12_rt.GetResource(), dest_d3d12_rt.SetResourceState(dest_state), dest_state);
 
     if (!current_transfers.empty()) {
       are_current_command_list_render_targets_valid_ = false;
@@ -3871,17 +3850,21 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
             (transfer_root_parameters_used & kTransferUsedRootParameterStencilMaskConstantBit) != 0;
 
         // Late barriers for cross copying that prevented merging barriers.
-        TransitionRenderTarget(source_d3d12_rt, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        command_processor_.PushTransitionBarrier(
+            source_d3d12_rt.GetResource(),
+            source_d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         if (host_depth_source_d3d12_rt) {
           if (transfer_shader_key.host_depth_source_is_copy) {
             TransitionEDRAMBuffer(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
           } else {
-            TransitionRenderTarget(*host_depth_source_d3d12_rt,
-                                   D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            command_processor_.PushTransitionBarrier(
+                host_depth_source_d3d12_rt->GetResource(),
+                host_depth_source_d3d12_rt->SetResourceState(
+                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
           }
         }
-        // Source depth transitions may have switched to their own sample positions.
-        command_processor_.UpdateSamplePositions(dest_rt_key.msaa_samples);
 
         u32 transfer_vertex_count = 6 * transfer_rectangle_count;
         D3D12_VERTEX_BUFFER_VIEW transfer_rectangle_buffer_view;
@@ -4110,8 +4093,10 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
             depth_host_clear_value = xenos::Float20e4To32(depth_guest_clear_value) * 0.5f;
             break;
         }
-        TransitionRenderTarget(dest_d3d12_rt, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-        command_processor_.UpdateSamplePositions(dest_rt_key.msaa_samples);
+        command_processor_.PushTransitionBarrier(
+            dest_d3d12_rt.GetResource(),
+            dest_d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_DEPTH_WRITE),
+            D3D12_RESOURCE_STATE_DEPTH_WRITE);
         command_processor_.SubmitBarriers();
         command_list.D3DClearDepthStencilView(
             dest_d3d12_rt.GetDescriptorDraw().GetHandle(),
@@ -4186,9 +4171,11 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
             }
           } break;
         }
-        TransitionRenderTarget(dest_d3d12_rt, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        command_processor_.PushTransitionBarrier(
+            dest_d3d12_rt.GetResource(),
+            dest_d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_RENDER_TARGET),
+            D3D12_RESOURCE_STATE_RENDER_TARGET);
         if (clear_via_drawing) {
-          command_processor_.UpdateSamplePositions(dest_rt_key.msaa_samples);
           D3D12_CPU_DESCRIPTOR_HANDLE clear_rtv_handle =
               dest_d3d12_rt.GetDescriptorLoadSeparate().IsValid()
                   ? dest_d3d12_rt.GetDescriptorLoadSeparate().GetHandle()
@@ -4233,7 +4220,9 @@ void D3D12RenderTargetCache::SetCommandListRenderTargets(
 
   if (depth_and_color_render_targets[0]) {
     auto& d3d12_rt = *static_cast<D3D12RenderTarget*>(depth_and_color_render_targets[0]);
-    TransitionRenderTarget(d3d12_rt, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    command_processor_.PushTransitionBarrier(
+        d3d12_rt.GetResource(), d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_DEPTH_WRITE),
+        D3D12_RESOURCE_STATE_DEPTH_WRITE);
   }
   for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
     RenderTarget* render_target = depth_and_color_render_targets[1 + i];
@@ -4241,7 +4230,9 @@ void D3D12RenderTargetCache::SetCommandListRenderTargets(
       continue;
     }
     auto& d3d12_rt = *static_cast<D3D12RenderTarget*>(render_target);
-    TransitionRenderTarget(d3d12_rt, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    command_processor_.PushTransitionBarrier(
+        d3d12_rt.GetResource(), d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_RENDER_TARGET),
+        D3D12_RESOURCE_STATE_RENDER_TARGET);
   }
 
   if (are_current_command_list_render_targets_valid_ &&
@@ -4284,8 +4275,10 @@ ID3D12PipelineState* D3D12RenderTargetCache::GetOrCreateDumpPipeline(EDRAMDumpSh
   if (pipeline_it != dump_pipelines_.end()) {
     return pipeline_it->second;
   }
+  // The direct resolve shaders only write the unscaled destination layout.
   if (key.direct_resolve &&
-      (!direct_resolve_root_signature_color_ || !direct_resolve_root_signature_depth_)) {
+      (GetDrawResolutionScaleX() != 1 || GetDrawResolutionScaleY() != 1 ||
+       !direct_resolve_root_signature_color_ || !direct_resolve_root_signature_depth_)) {
     dump_pipelines_.emplace(key, nullptr);
     return nullptr;
   }
@@ -4332,15 +4325,13 @@ ID3D12PipelineState* D3D12RenderTargetCache::GetOrCreateDumpPipeline(EDRAMDumpSh
 bool D3D12RenderTargetCache::DirectResolveRenderTargets(
     const draw_state::ResolveRequest& resolve_info,
     const draw_state::ResolveCopyShaderConstants& copy_shader_constants, u32 dump_base,
-    u32 dump_row_length_used, u32 dump_pitch, D3D12SharedMemory& shared_memory,
-    D3D12TextureCache& texture_cache) {
+    u32 dump_row_length_used, u32 dump_pitch, D3D12SharedMemory& shared_memory) {
   REX_PROFILE_SCOPE("gpu");
   REX_ASSERT(GetPath() == Path::kHostRenderTargets);
   if (dump_rectangles_.empty() || !direct_resolve_root_signature_color_ ||
       !direct_resolve_root_signature_depth_) {
     return false;
   }
-  bool draw_resolution_scaled = IsDrawResolutionScaled();
 
   // Every pipeline must exist before anything is recorded, as falling back after the first
   // dispatch would resolve part of the range twice.
@@ -4359,18 +4350,8 @@ bool D3D12RenderTargetCache::DirectResolveRenderTargets(
     dump_invocations_.emplace_back(rectangle, pipeline_key);
   }
 
-  // As in the copy, commits from the extent start, while the scaled range bound begins at the base.
-  bool dest_committed =
-      draw_resolution_scaled
-          ? texture_cache.CommitScaledResolveMemory(resolve_info.copy_dest_extent_start,
-                                                    resolve_info.copy_dest_extent_length) &&
-                texture_cache.UpdateScaledResolveRange(resolve_info.copy_dest_base,
-                                                       resolve_info.copy_dest_extent_start -
-                                                           resolve_info.copy_dest_base +
-                                                           resolve_info.copy_dest_extent_length)
-          : shared_memory.RequestRange(resolve_info.copy_dest_extent_start,
-                                       resolve_info.copy_dest_extent_length);
-  if (!dest_committed) {
+  if (!shared_memory.RequestRange(resolve_info.copy_dest_extent_start,
+                                  resolve_info.copy_dest_extent_length)) {
     REXGPU_ERROR(
         "D3D12RenderTargetCache: Failed to obtain the direct resolve destination memory region");
     return false;
@@ -4401,10 +4382,9 @@ bool D3D12RenderTargetCache::DirectResolveRenderTargets(
       current_temporary_descriptors_cpu_.push_back(d3d12_rt.GetDescriptorSRVStencil().GetHandle());
     }
   }
-  // The destination view goes after the source views, unless it is the bindless shared memory one.
-  bool dest_descriptor_temporary = !bindless_resources_used_ || draw_resolution_scaled;
+  // Without bindless, the shared memory view goes after the source views.
   u32 source_descriptor_count = static_cast<u32>(current_temporary_descriptors_cpu_.size());
-  u32 descriptor_count = source_descriptor_count + static_cast<u32>(dest_descriptor_temporary);
+  u32 descriptor_count = source_descriptor_count + static_cast<u32>(!bindless_resources_used_);
   current_temporary_descriptors_gpu_.resize(descriptor_count);
   if (!command_processor_.RequestOneUseSingleViewDescriptors(
           descriptor_count, current_temporary_descriptors_gpu_.data())) {
@@ -4417,17 +4397,12 @@ bool D3D12RenderTargetCache::DirectResolveRenderTargets(
                                   D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
   }
   D3D12_GPU_DESCRIPTOR_HANDLE descriptor_handle_dest;
-  if (!dest_descriptor_temporary) {
+  if (bindless_resources_used_) {
     descriptor_handle_dest =
         command_processor_.GetSharedMemoryUintPow2BindlessUAVHandlePair(4).second;
   } else {
-    if (draw_resolution_scaled) {
-      texture_cache.CreateCurrentScaledResolveRangeUintPow2UAV(
-          current_temporary_descriptors_gpu_[source_descriptor_count].first, 4);
-    } else {
-      shared_memory.WriteUintPow2UAVDescriptor(
-          current_temporary_descriptors_gpu_[source_descriptor_count].first, 4);
-    }
+    shared_memory.WriteUintPow2UAVDescriptor(
+        current_temporary_descriptors_gpu_[source_descriptor_count].first, 4);
     descriptor_handle_dest = current_temporary_descriptors_gpu_[source_descriptor_count].second;
   }
 
@@ -4438,11 +4413,7 @@ bool D3D12RenderTargetCache::DirectResolveRenderTargets(
         d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
   }
-  if (draw_resolution_scaled) {
-    texture_cache.TransitionCurrentScaledResolveRange(D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-  } else {
-    shared_memory.UseForWriting();
-  }
+  shared_memory.UseForWriting();
 
   std::sort(dump_invocations_.begin(), dump_invocations_.end());
 
@@ -4462,10 +4433,8 @@ bool D3D12RenderTargetCache::DirectResolveRenderTargets(
   resolve_constants[kEDRAMDumpShaderPushConstantResolveDestCoordinateInfo -
                     kEDRAMDumpShaderPushConstantResolveEDRAMInfo] =
       copy_shader_constants.dest_relative.dest_coordinate_info.packed;
-  // The scaled range is bound from the destination base.
   resolve_constants[kEDRAMDumpShaderPushConstantResolveDestBase -
-                    kEDRAMDumpShaderPushConstantResolveEDRAMInfo] =
-      draw_resolution_scaled ? 0 : copy_shader_constants.dest_base;
+                    kEDRAMDumpShaderPushConstantResolveEDRAMInfo] = copy_shader_constants.dest_base;
   resolve_constants[kEDRAMDumpShaderPushConstantResolveHeightDiv8 -
                     kEDRAMDumpShaderPushConstantResolveEDRAMInfo] = resolve_info.height_div_8;
   constexpr u32 kDispatchTileOffset = kEDRAMDumpShaderPushConstantResolveDispatchTile -
@@ -4571,16 +4540,11 @@ bool D3D12RenderTargetCache::DirectResolveRenderTargets(
                                                    kDispatchTileOffset);
       command_processor_.SubmitBarriers();
       auto [group_count_x, group_count_y] = GetDirectResolveGroupCount(
-          dispatch.width_tiles, dispatch.height_tiles, rt_key.Is64bpp(), rt_key.msaa_samples,
-          GetDrawResolutionScaleX(), GetDrawResolutionScaleY());
+          dispatch.width_tiles, dispatch.height_tiles, rt_key.Is64bpp(), rt_key.msaa_samples);
       command_list.D3DDispatch(group_count_x, group_count_y, 1);
     }
   }
-  if (draw_resolution_scaled) {
-    texture_cache.MarkCurrentScaledResolveRangeUAVWritesCommitNeeded();
-  } else {
-    shared_memory.MarkUAVWritesCommitNeeded();
-  }
+  shared_memory.MarkUAVWritesCommitNeeded();
   return true;
 }
 
@@ -4609,7 +4573,10 @@ bool D3D12RenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_lengt
   u32 rt_sort_index = 0;
   for (const ResolveCopyDumpRectangle& rectangle : dump_rectangles_) {
     auto& d3d12_rt = *static_cast<D3D12RenderTarget*>(rectangle.render_target);
-    TransitionRenderTarget(d3d12_rt, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    command_processor_.PushTransitionBarrier(
+        d3d12_rt.GetResource(),
+        d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     if (d3d12_rt.GetTemporarySortIndex() == UINT32_MAX) {
       d3d12_rt.SetTemporarySortIndex(rt_sort_index++);
     }
