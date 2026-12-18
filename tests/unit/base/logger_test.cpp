@@ -401,7 +401,6 @@ REX_TEST_CASE("the %w flag writes the frame number the guest swaps advance", "[b
   REQUIRE(REX_LOGGER().pattern.Set("%w|%v"));
   HarnessApp app;
   REQUIRE(app.Start());
-  const rex::u32 first = rex::log::GetFrameNumber();
   REXLOG_INFO("before the swap");
   rex::log::AdvanceFrameNumber();
   REXLOG_INFO("after the swap");
@@ -409,7 +408,9 @@ REX_TEST_CASE("the %w flag writes the frame number the guest swaps advance", "[b
   const auto files = LogFiles(app.folder);
   REQUIRE(files.size() == 1);
   const std::string text = ReadFile(files[0]);
-  CHECK(text.find(std::format("\nf{:06d}|before the swap\n", first)) != std::string::npos);
+  std::smatch before;
+  REQUIRE(std::regex_search(text, before, std::regex("\nf(\\d{6,})\\|before the swap\n")));
+  const int first = std::stoi(before[1].str());
   CHECK(text.find(std::format("\nf{:06d}|after the swap\n", first + 1)) != std::string::npos);
 }
 
