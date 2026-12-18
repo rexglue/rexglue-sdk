@@ -15,7 +15,6 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <utility>
 #include <vector>
 
@@ -24,7 +23,6 @@
 #include <rex/guest.h>
 #include <rex/types.h>
 #include <rex/utility.h>
-#include "gpu/xenos/submission_page_tracker.h"
 #include "gpu/xenos/xenos_export.h"
 
 namespace rex::gpu {
@@ -142,53 +140,7 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
    */
   bool IsRangeValid(const ScopeGuard& lock, u32 start, u32 length) const;
 
-  /**
-   * Returns true when any page of the range holds data the GPU wrote rather than a copy of guest
-   * memory.
-   *
-   * @param lock The lock from AcquireLock, held by the caller.
-   * @param start The first byte of the range.
-   * @param length The range length in bytes.
-   */
-  bool IsRangeGPUWritten(const ScopeGuard& lock, u32 start, u32 length) const;
-
-  /**
-   * Returns the number of GPU writes so far, for WasRangeWrittenByGPUSince.
-   *
-   * @param lock The lock from AcquireLock, held by the caller.
-   */
-  u64 GetGPUWriteCount([[maybe_unused]] const ScopeGuard& lock) const { return gpu_write_count_; }
-
-  /**
-   * Returns true when the GPU wrote any page of the range since GetGPUWriteCount returned
-   * write_count, or when that was too many writes ago to tell.
-   *
-   * @param lock The lock from AcquireLock, held by the caller.
-   * @param write_count A value GetGPUWriteCount returned.
-   * @param start The first byte of the range.
-   * @param length The range length in bytes.
-   */
-  bool WasRangeWrittenByGPUSince(const ScopeGuard& lock, u64 write_count, u32 start,
-                                 u32 length) const;
-
-  IPhysicalMemory& GetMemory() const { return physical_memory_; }
-
  protected:
-  /**
-   * Starts recording the pages each submission requests or writes, for IsUploadBeforeUse. Every
-   * read and write of the GPU must then request its range in the submission that makes it. Runs on
-   * the GPU thread, as the functions below.
-   */
-  void TrackSubmissionPages();
-  bool IsTrackingSubmissionPages() const { return submission_pages_.has_value(); }
-  /** Forgets the pages of the last submission. */
-  void ClearSubmissionPages();
-  /**
-   * For UploadRanges, whether no command recorded in the submission uses any page to upload, so
-   * the copies give the same result before the whole submission.
-   */
-  bool IsUploadBeforeUse() const { return upload_before_use_; }
-
   SharedMemory(IPhysicalMemory& memory, IPhysicalWriteWatch& watch);
   /** Implementations call it from their initialization. */
   void InitializeCommon();
@@ -199,6 +151,8 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
   /** Sparse allocations are 4 MB. */
   static constexpr u32 kHostGPUMemoryOptimalSparseAllocationLog2 = 22;
   static_assert(kHostGPUMemoryOptimalSparseAllocationLog2 <= kBufferSizeLog2);
+
+  IPhysicalMemory& GetMemory() const { return physical_memory_; }
 
   u32 GetPageSizeLog2() const { return page_size_log2_; }
 
@@ -259,11 +213,6 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
    */
   bool UploadMergedRanges(const std::pair<u32, u32>* merged, size_t merged_count,
                           size_t request_count);
-  /** Marks the pages of a range the GPU uses, when they are tracked. */
-  void NoteSubmissionUse(u32 start, u32 length);
-  std::optional<SubmissionPageTracker> submission_pages_;
-  bool upload_before_use_ = false;
-
   u32 host_gpu_memory_sparse_granularity_log2_ = UINT32_MAX;
   std::vector<u64> host_gpu_memory_sparse_allocated_;
   u32 host_gpu_memory_sparse_allocations_ = 0;
@@ -290,16 +239,6 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
   std::vector<u64> system_page_flags_valid_;
   std::vector<u64> system_page_flags_valid_and_gpu_written_;
   u32 num_system_page_flags_ = 0;
-
-  /** First and last pages of the latest GPU writes, at the write count modulo the size. */
-  static constexpr u32 kGPUWriteHistorySize = 4096;
-  std::vector<std::pair<u32, u32>> gpu_write_history_ =
-      std::vector<std::pair<u32, u32>>(kGPUWriteHistorySize);
-  u64 gpu_write_count_ = 0;
-  /** Requires the lock from AcquireLock. */
-  void RecordGPUWrite(u32 page_first, u32 page_last) {
-    gpu_write_history_[gpu_write_count_++ % kGPUWriteHistorySize] = {page_first, page_last};
-  }
 
   struct GlobalWatch {
     GlobalWatchCallback callback;

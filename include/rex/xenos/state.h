@@ -260,14 +260,6 @@ inline u32 GetInterpolatorSamplingPattern(MSAASamples msaa_samples, SampleContro
   return interpolator_control_sampling_pattern;
 }
 
-/** What screen extent reports are made of (RB_BC_CONTROL::screen_ext_method). */
-// NOLINTNEXTLINE(performance-enum-size): Xenos bit field, MSVC packs per type
-enum class ScreenExtentMethod : u32 {
-  kTiles = 0,         /**< Tiles in the surface clip that pass hierarchical Z. */
-  kUnculledTiles = 1, /**< Tiles in the surface clip. */
-  kPrimitives = 2,    /**< Primitives before the surface clip, the Direct3D default. */
-};
-
 /** VGT output path (VGT_OUTPUT_PATH_CNTL::path_select). */
 // NOLINTNEXTLINE(performance-enum-size): Xenos bit field, MSVC packs per type
 enum class VGTOutputPath : u32 {

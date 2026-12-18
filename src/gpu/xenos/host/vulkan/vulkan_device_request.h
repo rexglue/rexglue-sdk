@@ -51,13 +51,6 @@ struct DeviceRequestInput {
   bool instance_properties2 = false;
   bool with_gpu_emulation = false;
   bool with_swapchain = false;
-  /** gpu.vulkan.device_fault: request VK_EXT_device_fault for fault reports on device loss. */
-  bool device_fault = false;
-  /** gpu.xenos.zero_copy_shared_memory: request VK_EXT_external_memory_host to import guest memory.
-   */
-  bool external_memory_host = false;
-  /** gpu.vulkan.compute_subgroup_size_64: request VK_EXT_subgroup_size_control. */
-  bool subgroup_size_control = false;
 };
 
 /** Extensions only needed while creating the device, true when enabled or core. */
@@ -133,10 +126,8 @@ inline DeviceRequest ResolveDeviceRequest(const DeviceRequestInput& input,
   REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_bind_memory2, 1, 1)
   if (get_physical_device_properties2_supported) {
     REX_VK_STRUCT_EXTENSION(EXT_memory_budget)
-    if (input.device_fault) {
-      // Driver fault description after VK_ERROR_DEVICE_LOST.
-      REX_VK_STRUCT_EXTENSION(EXT_device_fault)
-    }
+    // Driver fault description after VK_ERROR_DEVICE_LOST.
+    REX_VK_STRUCT_EXTENSION(EXT_device_fault)
   }
   if (api_version >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
     REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_maintenance4, 1, 3)
@@ -168,28 +159,13 @@ inline DeviceRequest ResolveDeviceRequest(const DeviceRequestInput& input,
       REX_VK_STRUCT_EXTENSION(EXT_border_color_swizzle)
       // Required for true null descriptors in bindless texture bindings.
       REX_VK_STRUCT_EXTENSION(EXT_robustness2)
-      // Resets occlusion queries on the host once their results are read.
-      REX_VK_STRUCT_PROMOTED_EXTENSION(EXT_host_query_reset, 1, 2)
-      // Predicates draws on visibility query results.
-      REX_VK_STRUCT_EXTENSION(EXT_conditional_rendering)
       // Exact depth bias in constant units on floating point depth buffers.
       REX_VK_STRUCT_EXTENSION(EXT_depth_bias_control)
-      // Programmable sample locations for the Xenos MSAA pattern.
-      REX_VK_STRUCT_EXTENSION(EXT_sample_locations)
-      // Barycentric coordinates for exact interpolation of equal vertex values.
-      REX_VK_STRUCT_EXTENSION(KHR_fragment_shader_barycentric)
       // Flat shading from the last vertex of a primitive.
       REX_VK_STRUCT_EXTENSION(EXT_provoking_vertex)
     }
     if (api_version >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
       REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_spirv_1_4, 1, 2)
-      if (get_physical_device_properties2_supported && input.external_memory_host) {
-        // Imports guest memory as the shared memory buffer. Needs the 1.1 external memory.
-        REX_VK_STRUCT_EXTENSION(EXT_external_memory_host)
-      }
-      if (get_physical_device_properties2_supported && input.subgroup_size_control) {
-        REX_VK_STRUCT_PROMOTED_EXTENSION(EXT_subgroup_size_control, 1, 3)
-      }
     }
   }
 
@@ -223,66 +199,11 @@ inline DeviceRequest ResolveDeviceRequest(const DeviceRequestInput& input,
 }
 
 /**
- * Picks a queue family for copies to host memory apart from the graphics and compute family: the
- * first family with transfer but neither graphics nor compute, else the first with compute but not
- * graphics, else the first other family. Graphics and compute families can transfer whether or not
- * they report it. Returns UINT32_MAX when there is none.
- */
-inline u32 SelectReadbackTransferQueueFamily(std::span<const VkQueueFamilyProperties> families,
-                                             const u32 graphics_compute_family) {
-  constexpr VkQueueFlags kGraphicsCompute = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
-  constexpr VkQueueFlags kAnyTransfer = kGraphicsCompute | VK_QUEUE_TRANSFER_BIT;
-  u32 transfer_only = UINT32_MAX, compute = UINT32_MAX, other = UINT32_MAX;
-  for (u32 i = 0; i < static_cast<u32>(families.size()); ++i) {
-    const VkQueueFlags flags = families[i].queueFlags;
-    if (i == graphics_compute_family || !families[i].queueCount || !(flags & kAnyTransfer)) {
-      continue;
-    }
-    if (!(flags & kGraphicsCompute)) {
-      transfer_only = std::min(transfer_only, i);
-    } else if (!(flags & VK_QUEUE_GRAPHICS_BIT)) {
-      compute = std::min(compute, i);
-    } else {
-      other = std::min(other, i);
-    }
-  }
-  if (transfer_only != UINT32_MAX) {
-    return transfer_only;
-  }
-  return compute != UINT32_MAX ? compute : other;
-}
-
-/**
- * Whether fragmentShaderBarycentric may be enabled on the driver. MoltenVK advertises it, but
- * SPIRV-Cross does not lower the PerVertexKHR inputs used for interpolation to MSL.
- */
-inline bool IsFragmentShaderBarycentricUsable(const VkDriverId driver_id) {
-  return driver_id != VK_DRIVER_ID_MOLTENVK;
-}
-
-/**
- * Whether dynamic rendering without attachments rasterizes at the sample count of the pipeline.
- * MoltenVK rasterizes it at 1 sample, and a render pass without attachments at the sample count of
- * the pipeline last created for it.
- */
-inline bool IsAttachmentlessDynamicRenderingMultisampled(const VkDriverId driver_id) {
-  return driver_id != VK_DRIVER_ID_MOLTENVK;
-}
-
-/**
  * Whether fine derivatives tell apart the pixels of a quad, as the early interlock depth test needs
  * to keep whole quads executing. SPIRV-Cross lowers them to Metal's dfdx and dfdy, with which
  * pixels of a quad stop executing on MoltenVK.
  */
 inline bool AreFineDerivativesPerPixel(const VkDriverId driver_id) {
-  return driver_id != VK_DRIVER_ID_MOLTENVK;
-}
-
-/**
- * Whether image views of the 4:2:2 formats may have a component swizzle. MoltenVK fails to create
- * them.
- */
-inline bool AreSwizzled422ImageViewsSupported(const VkDriverId driver_id) {
   return driver_id != VK_DRIVER_ID_MOLTENVK;
 }
 

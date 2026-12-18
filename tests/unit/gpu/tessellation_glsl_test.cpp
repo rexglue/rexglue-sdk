@@ -49,7 +49,7 @@ REX_TEST_CASE("every tessellation helper shader declares the system constants bl
             .find(block) != std::string::npos);
 }
 
-REX_TEST_CASE("the tessellation endian swap matches the guest swap modes", "[gpu][tessellation]") {
+REX_TEST_CASE("the tessellation endian swap matches the guest swap modes", "[gpu]") {
   const u32 values[] = {0x00000000u, 0x11223344u, 0x40800000u,
                         0x3F800000u, 0xFFFFFFFFu, 0x00FF00FFu};
   const rex::xenos::Endian modes[] = {rex::xenos::Endian::kNone, rex::xenos::Endian::k8in16,
@@ -62,8 +62,7 @@ REX_TEST_CASE("the tessellation endian swap matches the guest swap modes", "[gpu
   }
 }
 
-REX_TEST_CASE("the tessellation endian swap mode 3 swaps the 16 bit halves only",
-              "[gpu][tessellation]") {
+REX_TEST_CASE("the tessellation endian swap mode 3 swaps the 16 bit halves only", "[gpu]") {
   CHECK(TessellationEndianSwap32(0x11223344u, 3) == 0x33441122u);
   CHECK(TessellationEndianSwap32(0x11223344u, 2) == 0x44332211u);
   CHECK(TessellationEndianSwap32(0x11223344u, 1) == 0x22114433u);
@@ -71,7 +70,7 @@ REX_TEST_CASE("the tessellation endian swap mode 3 swaps the 16 bit halves only"
 }
 
 REX_TEST_CASE("a guest float edge factor survives the tessellation endian swap as float bits",
-              "[gpu][tessellation]") {
+              "[gpu]") {
   const float factor = 7.5f;
   const u32 bits = std::bit_cast<u32>(factor);
   // 8-in-32 stores the factor big endian, 16-in-32 swaps its halves.
@@ -83,8 +82,7 @@ REX_TEST_CASE("a guest float edge factor survives the tessellation endian swap a
   CHECK(static_cast<float>(bits) != factor);
 }
 
-REX_TEST_CASE("the tessellation endian swap glsl applies 8-in-16 only for modes 1 and 2",
-              "[gpu][tessellation]") {
+REX_TEST_CASE("the tessellation endian swap glsl applies 8-in-16 only for modes 1 and 2", "[gpu]") {
   const std::string swap = GetTessellationEndianSwapGLSL();
   CHECK(swap.starts_with("uint xe_endian_swap_32(uint value, uint endian) {"));
   CHECK(swap.find("if (endian == 1u || endian == 2u) { value = ((value << 8u) & 0xFF00FF00u)") !=
@@ -97,7 +95,7 @@ REX_TEST_CASE("the tessellation endian swap glsl applies 8-in-16 only for modes 
 }
 
 REX_TEST_CASE("both tessellation vertex shaders swap the index through the shared helper",
-              "[gpu][tessellation]") {
+              "[gpu]") {
   const std::string swap = GetTessellationEndianSwapGLSL();
   for (const std::string& source :
        {GetTessellationIndexedVertexShaderGLSL(), GetTessellationAdaptiveVertexShaderGLSL()}) {
@@ -108,7 +106,7 @@ REX_TEST_CASE("both tessellation vertex shaders swap the index through the share
 }
 
 REX_TEST_CASE("the adaptive tessellation vertex shader reads the edge factor as float bits",
-              "[gpu][tessellation]") {
+              "[gpu]") {
   const std::string adaptive = GetTessellationAdaptiveVertexShaderGLSL();
   CHECK(adaptive.find("uintBitsToFloat(value) + 1.0") != std::string::npos);
   CHECK(adaptive.find("float(value)") == std::string::npos);
@@ -124,7 +122,7 @@ REX_TEST_CASE("the adaptive tessellation vertex shader reads the edge factor as 
 }
 
 REX_TEST_CASE("the adaptive tessellation vertex shader decodes 24 bit factors behind a system flag",
-              "[gpu][tessellation]") {
+              "[gpu]") {
   CHECK(GetTessellationSystemConstantsBlockGLSL().find("layout(offset = 0) uint xe_flags;") !=
         std::string::npos);
   const std::string adaptive = GetTessellationAdaptiveVertexShaderGLSL();
@@ -171,8 +169,7 @@ std::vector<u32> TranslateDomainShaderSpacing(Shader::HostVertexShaderType host_
 
 }  // namespace
 
-REX_TEST_CASE("the vulkan domain shader spacing follows the guest tessellation mode",
-              "[gpu][tessellation]") {
+REX_TEST_CASE("the vulkan domain shader spacing follows the guest tessellation mode", "[gpu]") {
   using HostType = Shader::HostVertexShaderType;
   using rex::xenos::TessellationMode;
   constexpr u32 kSpacingEqual = 1;
@@ -193,8 +190,7 @@ REX_TEST_CASE("the vulkan domain shader spacing follows the guest tessellation m
   }
 }
 
-REX_TEST_CASE("the discrete and continuous control shaders use the factor range maximum",
-              "[gpu][tessellation]") {
+REX_TEST_CASE("the discrete and continuous control shaders use the factor range maximum", "[gpu]") {
   using rex::xenos::TessellationMode;
   for (TessellationMode mode : {TessellationMode::kDiscrete, TessellationMode::kContinuous}) {
     CAPTURE(static_cast<int>(mode));
@@ -214,8 +210,7 @@ REX_TEST_CASE("the discrete and continuous control shaders use the factor range 
   }
 }
 
-REX_TEST_CASE("tessellation patches take the control points the guest indices hold",
-              "[gpu][tessellation]") {
+REX_TEST_CASE("tessellation patches take the control points the guest indices hold", "[gpu]") {
   using HostType = Shader::HostVertexShaderType;
   using rex::xenos::TessellationMode;
   for (TessellationMode mode : {TessellationMode::kDiscrete, TessellationMode::kContinuous}) {

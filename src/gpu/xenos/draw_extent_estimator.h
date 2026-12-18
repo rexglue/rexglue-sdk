@@ -38,21 +38,16 @@ class DrawExtentEstimator {
    * exclusive, 0 without indices and 8192 when not estimable.
    *
    * @param vertex_shader Vertex shader with analyzed ucode.
-   * @param window_offset_in_edram_base True to ignore the window offset, which the render target
-   *        EDRAM bases carry.
    */
-  u32 EstimateVertexMaxY(const Shader& vertex_shader, bool window_offset_in_edram_base = false);
+  u32 EstimateVertexMaxY(const Shader& vertex_shader);
 
   /**
    * Returns the maximum Y in pixels of the EDRAM extent involved in the draw.
    *
    * @param try_to_estimate_vertex_max_y True to allow processing vertices on the CPU.
    * @param vertex_shader Vertex shader with analyzed ucode.
-   * @param window_offset_in_edram_base True for vertices and the scissor at window offset 0, with
-   *        the window offset in the render target EDRAM bases.
    */
-  u32 EstimateMaxY(bool try_to_estimate_vertex_max_y, const Shader& vertex_shader,
-                   bool window_offset_in_edram_base = false);
+  u32 EstimateMaxY(bool try_to_estimate_vertex_max_y, const Shader& vertex_shader);
 
  private:
   class PositionYExportSink : public ShaderInterpreter::ExportSink {

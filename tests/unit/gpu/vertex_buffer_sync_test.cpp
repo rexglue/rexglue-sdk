@@ -86,8 +86,7 @@ struct Draws {
 
 }  // namespace
 
-REX_TEST_CASE("The vertex fetch sync keeps its bits while the generation is unchanged",
-              "[gpu][xenos]") {
+REX_TEST_CASE("The vertex fetch sync keeps its bits while the generation is unchanged", "[gpu]") {
   u64 in_sync[2] = {0b101, u64{1} << 31};
   u64 synced_generation = 7;
   CHECK_FALSE(RevalidateVertexFetchSync(in_sync, synced_generation, 7));
@@ -96,8 +95,7 @@ REX_TEST_CASE("The vertex fetch sync keeps its bits while the generation is unch
   CHECK(synced_generation == 7);
 }
 
-REX_TEST_CASE("The vertex fetch sync clears its bits once when the generation changes",
-              "[gpu][xenos]") {
+REX_TEST_CASE("The vertex fetch sync clears its bits once when the generation changes", "[gpu]") {
   u64 in_sync[2] = {0b101, u64{1} << 31};
   u64 synced_generation = 7;
   CHECK(RevalidateVertexFetchSync(in_sync, synced_generation, 8));
@@ -112,7 +110,7 @@ REX_TEST_CASE("The vertex fetch sync clears its bits once when the generation ch
 
 REX_TEST_CASE_METHOD(Fixture,
                      "CPU invalidations advance the shared memory generation and GPU writes do not",
-                     "[gpu][xenos]") {
+                     "[gpu]") {
   FakeTitleContext title(rex::test::GetTestMemory());
   TestSharedMemory shared(title);
 
@@ -137,7 +135,7 @@ REX_TEST_CASE_METHOD(Fixture,
 REX_TEST_CASE_METHOD(Fixture,
                      "Without revalidation a CPU write under an in sync vertex buffer is not "
                      "uploaded until the frame ends",
-                     "[gpu][xenos]") {
+                     "[gpu]") {
   FakeTitleContext title(rex::test::GetTestMemory());
   TestSharedMemory shared(title);
   Draws draws(shared);
@@ -156,7 +154,7 @@ REX_TEST_CASE_METHOD(Fixture,
 REX_TEST_CASE_METHOD(Fixture,
                      "With revalidation a CPU write under an in sync vertex buffer is uploaded at "
                      "the next draw",
-                     "[gpu][xenos]") {
+                     "[gpu]") {
   FakeTitleContext title(rex::test::GetTestMemory());
   TestSharedMemory shared(title);
   Draws draws(shared);

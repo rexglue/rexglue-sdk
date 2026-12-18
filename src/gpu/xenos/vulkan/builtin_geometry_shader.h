@@ -28,22 +28,12 @@ enum class PipelineGeometryShader : u32 {
   kPointList,
   kRectangleList,
   kQuadList,
-  /**
-   * Only in geometry shader keys, for triangles of a single quad with
-   * PipelineDescription::guest_pixel_snap.
-   */
-  kSnappedTriangles,
-  /**
-   * Only in geometry shader keys, for lines with PipelineDescription::wide_lines, one guest pixel
-   * wide as ExpandScaledLine in scaled_line_expansion.h.
-   */
-  kLineList,
 };
 
 union GeometryShaderKey {
   u32 key;
   struct {
-    PipelineGeometryShader type : 3;
+    PipelineGeometryShader type : 2;
     u32 interpolator_count : 5;
     u32 user_clip_plane_count : 3;
     u32 user_clip_plane_cull : 1;
@@ -54,12 +44,6 @@ union GeometryShaderKey {
     u32 point_ps_ucp_mode : 2;
     /** The culling distances are input after the clip distances in gl_ClipDistance. */
     u32 cull_distances_as_clip : 1;
-    /** Raw position clip and cull distances, see SPIRVShaderTranslator::Modification. */
-    u32 z_clip_distances : 1;
-    u32 guard_band_clip_distances : 1;
-    u32 discard_band_cull_distances : 1;
-    /** Moves the edges of screen-aligned rectangles and triangles to guest pixel boundaries. */
-    u32 guest_pixel_snap : 1;
   };
 
   GeometryShaderKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }

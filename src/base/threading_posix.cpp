@@ -48,7 +48,6 @@ static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only")
 #include <cstdio>
 
 #include <mach/mach.h>
-#include <mach/mach_time.h>
 #else
 #include <sys/eventfd.h>
 #endif
@@ -276,33 +275,6 @@ void SleepFor(std::chrono::microseconds duration) {
     ret = nanosleep(p_rqtp, p_rmtp);
     std::swap(p_rqtp, p_rmtp);
   } while (ret == -1 && errno == EINTR);
-}
-
-void SleepUntilPrecise(std::chrono::steady_clock::time_point deadline) {
-  constexpr std::chrono::microseconds kSpinTail{250};
-  const auto now = std::chrono::steady_clock::now();
-  if (deadline - now > kSpinTail) {
-    const auto sleep =
-        std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - kSpinTail - now);
-#if REX_PLATFORM_MAC
-    static const mach_timebase_info_data_t kTimebase = [] {
-      mach_timebase_info_data_t info;
-      mach_timebase_info(&info);
-      return info;
-    }();
-    const u64 sleep_ticks = static_cast<u64>(static_cast<__uint128_t>(sleep.count()) *
-                                             kTimebase.denom / kTimebase.numer);
-    mach_wait_until(mach_absolute_time() + sleep_ticks);
-#else
-    timespec wake = {};
-    clock_gettime(CLOCK_MONOTONIC, &wake);
-    const i64 wake_ns = static_cast<i64>(wake.tv_nsec) + sleep.count();
-    wake.tv_sec += static_cast<time_t>(wake_ns / 1000000000);
-    wake.tv_nsec = static_cast<long>(wake_ns % 1000000000);
-    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &wake, nullptr) == EINTR) {}
-#endif
-  }
-  while (std::chrono::steady_clock::now() < deadline) {}
 }
 
 std::chrono::milliseconds GetCurrentThreadCPUTime() {

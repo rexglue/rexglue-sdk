@@ -15,12 +15,10 @@
 #include <cstddef>
 #include <cstring>
 #include <memory>
-#include <span>
 #include <utility>
 
 #include <rex/assert.h>
 #include <rex/platform/perf.h>
-#include "gpu/xenos/pipeline/texture/resolve_downscale.h"
 #include "gpu/xenos/texture_lacking_components.h"
 #include "gpu/xenos/d3d12/command_processor.h"
 #include "gpu/xenos/d3d12/shared_memory.h"
@@ -58,8 +56,6 @@ namespace shaders {
 #include "../shaders/bytecode/d3d12_5_1/texture_load_depth_float_scaled_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/texture_load_gbgr8_grgb8_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/texture_load_gbgr8_rgb8_cs.h"
-#include "../shaders/bytecode/d3d12_5_1/mip_generate_3d_cs.h"
-#include "../shaders/bytecode/d3d12_5_1/mip_generate_cs.h"
 }  // namespace shaders
 
 D3D12TextureCache::D3D12TextureCache(Key, const xenos::RegisterFile& register_file,
@@ -71,10 +67,7 @@ D3D12TextureCache::D3D12TextureCache(Key, const xenos::RegisterFile& register_fi
     : TextureCache(register_file, settings, shared_memory, draw_resolution_scale_x,
                    draw_resolution_scale_y),
       command_processor_(command_processor),
-      bindless_resources_used_(bindless_resources_used) {
-  SetBlockGammaBeforeFilter(settings.texture_gamma_before_filter.Get());
-  SetExactBlocks(settings.texture_exact_blocks.Get());
-}
+      bindless_resources_used_(bindless_resources_used) {}
 
 D3D12TextureCache::~D3D12TextureCache() {
   // Textures must be destroyed while the descriptor cache exists, as ~D3D12Texture uses it.
@@ -243,20 +236,6 @@ bool D3D12TextureCache::Initialize() {
     }
   }
 
-  if (IsDrawResolutionScaled()) {
-    // Optional: without them, scaled mips load as before.
-    *(mip_generate_pipeline_.ReleaseAndGetAddressOf()) = gpu::d3d12::objects::CreateComputePipeline(
-        device, shaders::kMipGenerateCS, sizeof(shaders::kMipGenerateCS),
-        load_root_signature_.Get());
-    *(mip_generate_3d_pipeline_.ReleaseAndGetAddressOf()) =
-        gpu::d3d12::objects::CreateComputePipeline(device, shaders::kMipGenerate3DCS,
-                                                   sizeof(shaders::kMipGenerate3DCS),
-                                                   load_root_signature_.Get());
-    if (!mip_generate_pipeline_ || !mip_generate_3d_pipeline_) {
-      REXGPU_WARN("D3D12TextureCache: Failed to create the mip generation pipelines");
-    }
-  }
-
   srv_descriptor_cache_allocated_ = 0;
 
   // Copying a null descriptor is faster than creating an SRV.
@@ -351,15 +330,14 @@ void D3D12TextureCache::EndFrame() {
   }
 }
 
-void D3D12TextureCache::RequestTextures(u32 used_texture_mask, u32 textures_3d_as_2d_mask) {
+void D3D12TextureCache::RequestTextures(u32 used_texture_mask) {
   REX_PROFILE_SCOPE("gpu");
 
-  textures_3d_as_2d_mask_ = textures_3d_as_2d_mask & used_texture_mask;
   TextureCache::RequestTextures(used_texture_mask);
 
   // Loading 3D as 2D textures may bind compute pipelines, so they are created here.
   if (command_processor_.GetXenosSettings().texture_3d_to_2d.Get()) {
-    u32 textures_3d = textures_3d_as_2d_mask_;
+    u32 textures_3d = used_texture_mask;
     u32 index_3d;
     while (rex::bit_scan_forward(textures_3d, &index_3d)) {
       textures_3d &= ~(static_cast<u32>(1) << index_3d);
@@ -440,7 +418,7 @@ void D3D12TextureCache::WriteActiveTextureBindfulSRV(
   Texture* texture = nullptr;
   u32 fetch_constant_index = host_shader_binding.fetch_constant;
   const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
-  if (binding && IsHostBindingUsed(host_shader_binding, binding->key.dimension)) {
+  if (binding && AreDimensionsCompatible(host_shader_binding.dimension, binding->key.dimension)) {
     bool force_special_view = binding->key.dimension == xenos::DataDimension::k3D &&
                               (host_shader_binding.dimension == xenos::FetchOpDimension::k1D ||
                                host_shader_binding.dimension == xenos::FetchOpDimension::k2D);
@@ -507,7 +485,7 @@ u32 D3D12TextureCache::GetActiveTextureBindlessSRVIndex(
   u32 descriptor_index = UINT32_MAX;
   u32 fetch_constant_index = host_shader_binding.fetch_constant;
   const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
-  if (binding && IsHostBindingUsed(host_shader_binding, binding->key.dimension)) {
+  if (binding && AreDimensionsCompatible(host_shader_binding.dimension, binding->key.dimension)) {
     bool force_special_view = binding->key.dimension == xenos::DataDimension::k3D &&
                               (host_shader_binding.dimension == xenos::FetchOpDimension::k1D ||
                                host_shader_binding.dimension == xenos::FetchOpDimension::k2D);
@@ -944,17 +922,6 @@ void D3D12TextureCache::CreateCurrentScaledResolveRangeRawSRV(D3D12_CPU_DESCRIPT
       scaled_resolve_current_range_start_scaled_ - (static_cast<u64>(buffer_index) << 30));
 }
 
-void D3D12TextureCache::CreateCurrentScaledResolveRangeRawUAV(D3D12_CPU_DESCRIPTOR_HANDLE handle) {
-  REX_ASSERT(IsDrawResolutionScaled());
-  size_t buffer_index = GetCurrentScaledResolveBufferIndex();
-  const ScaledResolveVirtualBuffer* buffer = scaled_resolve_2gb_buffers_[buffer_index].get();
-  REX_ASSERT(buffer != nullptr);
-  gpu::d3d12::objects::CreateBufferRawUAV(
-      command_processor_.GetD3D12Provider().GetDevice(), handle, buffer->GetResource(),
-      static_cast<u32>(scaled_resolve_current_range_length_scaled_),
-      scaled_resolve_current_range_start_scaled_ - (static_cast<u64>(buffer_index) << 30));
-}
-
 ID3D12Resource* D3D12TextureCache::RequestSwapTexture(D3D12_SHADER_RESOURCE_VIEW_DESC& srv_desc_out,
                                                       xenos::TextureFormat& format_out,
                                                       u32* width_unscaled_out,
@@ -1022,23 +989,18 @@ const D3D12TextureCache::HostFormat& D3D12TextureCache::GetHostFormat(TextureKey
   if (format_info->block_width == 1) {
     return host_format;
   }
-  const HostFormat* decompressed =
-      texture_host_formats::GetDecompressedHostFormat(key.format, AreBlocksExact());
+  const HostFormat* decompressed = texture_host_formats::GetDecompressedHostFormat(key.format);
   if (!decompressed) {
     return host_format;
   }
-  const bool has_4x4_blocks = format_info->block_width == 4 && format_info->block_height == 4;
-  if (has_4x4_blocks && AreBlocksDecompressed(key)) {
+  if (format_info->block_width == 4 && format_info->block_height == 4) {
     return *decompressed;
   }
   if (!host_format.is_block_compressed || (!(key.GetWidth() & (format_info->block_width - 1)) &&
                                            !(key.GetHeight() & (format_info->block_height - 1)))) {
     return host_format;
   }
-  // UnalignedBlockTexturesSupported covers 4x4 block compressed textures, not 2x1 subsampled ones.
-  return has_4x4_blocks && command_processor_.GetD3D12Provider().IsUnalignedBlockTextureSupported()
-             ? host_format
-             : *decompressed;
+  return *decompressed;
 }
 
 DXGI_FORMAT D3D12TextureCache::GetDXGIResourceFormat(TextureKey key) const {
@@ -1071,10 +1033,6 @@ bool D3D12TextureCache::IsSignedVersionSeparateForFormat(TextureKey key) const {
   const HostFormat& host_format = GetHostFormat(key);
   return host_format.load_shader_signed != kLoadShaderIndexUnknown &&
          host_format.load_shader_signed != host_format.load_shader;
-}
-
-bool D3D12TextureCache::CanLoadScaledResolvesAt1x() const {
-  return command_processor_.CanDispatchResolveDownscale();
 }
 
 bool D3D12TextureCache::IsScaledResolveSupportedForFormat(TextureKey key) const {
@@ -1150,18 +1108,6 @@ std::unique_ptr<TextureCache::Texture> D3D12TextureCache::CreateTexture(TextureK
   desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
   // Untiling goes through a buffer rather than unordered access, as copying is infrequent.
   desc.Flags = D3D12_RESOURCE_FLAG_NONE;
-  // Mips no resolve wrote are made from the base with unordered access.
-  DXGI_FORMAT scaled_mip_format = DXGI_FORMAT_UNKNOWN;
-  if (key.scaled_resolve && key.mip_max_level && GetXenosSettings().resolution_scale_mips.Get() &&
-      (key.dimension == xenos::DataDimension::k3D ? mip_generate_3d_pipeline_
-                                                  : mip_generate_pipeline_)) {
-    DXGI_FORMAT view_format =
-        key.signed_separate ? GetDXGISignedFormat(key) : GetDXGIUnormFormat(key);
-    if (IsScaledMipGenerationSupported(view_format)) {
-      scaled_mip_format = view_format;
-      desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-    }
-  }
   const gpu::d3d12::D3D12Provider& provider = command_processor_.GetD3D12Provider();
   ID3D12Device* device = provider.GetDevice();
   D3D12_RESOURCE_STATES resource_state = D3D12_RESOURCE_STATE_COPY_DEST;
@@ -1171,106 +1117,13 @@ std::unique_ptr<TextureCache::Texture> D3D12TextureCache::CreateTexture(TextureK
                                              resource_state, nullptr, IID_PPV_ARGS(&resource)))) {
     return nullptr;
   }
-  auto texture = std::make_unique<D3D12Texture>(*this, key, resource.Get(), resource_state);
-  texture->SetScaledMipFormat(scaled_mip_format);
-  // Mips are made in the unsigned view, which a signed fetch of the resource reads differently.
-  DXGI_FORMAT signed_format = GetDXGISignedFormat(key);
-  if (!IsSignedVersionSeparateForFormat(key) && signed_format != DXGI_FORMAT_UNKNOWN &&
-      signed_format != GetDXGIUnormFormat(key)) {
-    texture->SetHasSharedSignedView();
-  }
-  return texture;
-}
-
-bool D3D12TextureCache::IsScaledMipGenerationSupported(DXGI_FORMAT view_format) {
-  if (view_format == DXGI_FORMAT_UNKNOWN ||
-      static_cast<size_t>(view_format) >= scaled_mip_format_support_.size()) {
-    return false;
-  }
-  u8& support = scaled_mip_format_support_[view_format];
-  if (!support) {
-    D3D12_FEATURE_DATA_FORMAT_SUPPORT format_support = {};
-    format_support.Format = view_format;
-    bool supported = false;
-    if (SUCCEEDED(command_processor_.GetD3D12Provider().GetDevice()->CheckFeatureSupport(
-            D3D12_FEATURE_FORMAT_SUPPORT, &format_support, sizeof(format_support)))) {
-      supported = (format_support.Support1 & D3D12_FORMAT_SUPPORT1_SHADER_LOAD) &&
-                  (format_support.Support1 & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW) &&
-                  (format_support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE);
-    }
-    support = supported ? 2 : 1;
-  }
-  return support == 2;
+  return std::make_unique<D3D12Texture>(*this, key, resource.Get(), resource_state);
 }
 
 bool D3D12TextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture, bool load_base,
                                                               bool load_mips) {
-  D3D12Texture& d3d12_texture = static_cast<D3D12Texture&>(texture);
-  u32 mip_max_level = d3d12_texture.GetKey().mip_max_level;
-  u32 generate_mask = d3d12_texture.GetScaledMipFormat() != DXGI_FORMAT_UNKNOWN
-                          ? GetScaledResolveMipGenerationMask(texture)
-                          : 0;
-  // Resolved levels load first, as generated levels below them are made from them. Generated
-  // levels are made again whenever the base or the mips change.
-  u32 load_mask =
-      GetLevelRangeMask(load_base ? 0 : 1, load_mips ? mip_max_level : 0) & ~generate_mask;
-  u32 run_first, run_last;
-  while (GetFirstLevelRun(load_mask, run_first, run_last)) {
-    if (!LoadHostTextureLevelsFromResidentMemory(d3d12_texture, run_first, run_last)) {
-      return false;
-    }
-    load_mask &= ~GetLevelRangeMask(run_first, run_last);
-  }
-  d3d12_texture.SetScaledMipsGenerated(generate_mask != 0);
-  if (generate_mask) {
-    return GenerateScaledMips(d3d12_texture, generate_mask);
-  }
-  return true;
-}
-
-bool D3D12TextureCache::DownscaleNativeSources(std::span<const NativeSource> sources,
-                                               ID3D12Resource* buffer) {
-  auto& shared_memory = static_cast<D3D12SharedMemory&>(GetSharedMemory());
-  DeferredCommandList& command_list = command_processor_.GetDeferredCommandList();
-  command_processor_.PushTransitionBarrier(buffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                                           D3D12_RESOURCE_STATE_COPY_DEST);
-  shared_memory.UseAsCopySource();
-  command_processor_.SubmitBarriers();
-  for (const NativeSource& source : sources) {
-    if (source.guest_size) {
-      command_list.D3DCopyBufferRegion(buffer, source.buffer_offset, shared_memory.GetBuffer(),
-                                       source.guest_address,
-                                       rex::RoundUpPow2(source.guest_size, UINT32_C(16)));
-    }
-  }
-  command_processor_.PushTransitionBarrier(buffer, D3D12_RESOURCE_STATE_COPY_DEST,
-                                           D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-  const u32 scale_area = GetDrawResolutionScaleX() * GetDrawResolutionScaleY();
-  for (const NativeSource& source : sources) {
-    for (const ScaledResolveRun& run : source.runs) {
-      if (!CommitScaledResolveMemory(run.start_unscaled, run.length_unscaled) ||
-          !UpdateScaledResolveRange(run.start_unscaled, run.length_unscaled)) {
-        return false;
-      }
-      TransitionCurrentScaledResolveRange(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-      const u64 buffer_start = static_cast<u64>(GetCurrentScaledResolveBufferIndex()) << 30;
-      if (!command_processor_.DispatchResolveDownscale(
-              GetResolveDownscaleSetup(run.pixel_size_log2, GetDrawResolutionScaleX(),
-                                       GetDrawResolutionScaleY(), true),
-              GetCurrentScaledResolveBufferResource(),
-              GetCurrentScaledResolveRangeStart() - buffer_start, run.length_unscaled * scale_area,
-              source.buffer_offset + (run.start_unscaled - source.guest_address),
-              run.length_unscaled)) {
-        return false;
-      }
-    }
-  }
-  return true;
-}
-
-bool D3D12TextureCache::LoadHostTextureLevelsFromResidentMemory(D3D12Texture& d3d12_texture,
-                                                                u32 level_first, u32 level_last) {
   REX_PROFILE_SCOPE("gpu");
+  D3D12Texture& d3d12_texture = static_cast<D3D12Texture&>(texture);
   TextureKey texture_key = d3d12_texture.GetKey();
 
   DeferredCommandList& command_list = command_processor_.GetDeferredCommandList();
@@ -1303,6 +1156,8 @@ bool D3D12TextureCache::LoadHostTextureLevelsFromResidentMemory(D3D12Texture& d3
   u32 block_width = guest_format_info->block_width;
   u32 block_height = guest_format_info->block_height;
   u32 bytes_per_block = guest_format_info->GetBytesPerBlock();
+  u32 level_first = load_base ? 0 : 1;
+  u32 level_last = load_mips ? texture_key.mip_max_level : 0;
   REX_ASSERT(level_first <= level_last);
   u32 level_packed = guest_layout.packed_level;
   u32 level_stored_first = std::min(level_first, level_packed);
@@ -1374,66 +1229,15 @@ bool D3D12TextureCache::LoadHostTextureLevelsFromResidentMemory(D3D12Texture& d3
     (is_base ? host_layer_size_base : host_layer_sizes_mips[level]) = level_host_layer_size;
     copy_buffer_size += level_host_layer_size * array_size;
   }
-
-  // A texture over scaled resolve data loading at 1x reads a copy of its memory, with the center
-  // sample of each resolved pixel written over the scaled pages.
-  std::array<NativeSource, 2> native_sources;
-  ID3D12Resource* native_source_buffer = nullptr;
-  if (!texture_resolution_scaled && IsLoadingUnfitScaledResolvesAt1x()) {
-    bool native_from_scaled = false;
-    u32 native_source_buffer_size = 0;
-    for (u32 i = 0; i < 2; ++i) {
-      const bool is_base = i == 0;
-      if (is_base ? level_first != 0 : level_last == 0) {
-        continue;
-      }
-      NativeSource& native_source = native_sources[i];
-      native_source.guest_address = (is_base ? texture_key.base_page : texture_key.mip_page) << 12;
-      native_source.guest_size =
-          is_base ? d3d12_texture.GetGuestBaseSize() : d3d12_texture.GetGuestMipsSize();
-      if (native_source.guest_size > SharedMemory::kBufferSize - native_source.guest_address) {
-        return false;
-      }
-      // Whole pages, as the downscale writes them.
-      native_source.buffer_offset = native_source_buffer_size;
-      native_source_buffer_size += rex::RoundUpPow2(native_source.guest_size, UINT32_C(4096));
-      GetScaledResolveRuns(native_source.guest_address, native_source.guest_size,
-                           native_source.runs);
-      native_from_scaled |= !native_source.runs.empty();
-    }
-    if (native_from_scaled) {
-      native_source_buffer =
-          command_processor_.RequestResolveDownscaleBuffer(native_source_buffer_size);
-      if (!native_source_buffer) {
-        return false;
-      }
-      if (!DownscaleNativeSources(native_sources, native_source_buffer)) {
-        return false;
-      }
-      command_processor_.PushTransitionBarrier(native_source_buffer,
-                                               D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    }
-  }
-  const auto release_native_source_buffer = [&]() {
-    if (native_source_buffer) {
-      command_processor_.PushTransitionBarrier(native_source_buffer,
-                                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                                               D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    }
-  };
-  const bool source_at_start = texture_resolution_scaled || native_source_buffer;
-
   D3D12_RESOURCE_STATES copy_buffer_state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
   ID3D12Resource* copy_buffer = command_processor_.RequestScratchGPUBuffer(
       static_cast<u32>(copy_buffer_size), copy_buffer_state);
   if (copy_buffer == nullptr) {
-    release_native_source_buffer();
     return false;
   }
 
   u32 descriptor_count = 1;
-  if (source_at_start) {
+  if (texture_resolution_scaled) {
     descriptor_count += (level_first == 0 && level_last != 0) ? 2 : 1;
   } else {
     if (!bindless_resources_used_) {
@@ -1443,7 +1247,6 @@ bool D3D12TextureCache::LoadHostTextureLevelsFromResidentMemory(D3D12Texture& d3
   gpu::d3d12::objects::DescriptorCPUGPUHandlePair descriptors_allocated[3];
   if (!command_processor_.RequestOneUseSingleViewDescriptors(descriptor_count,
                                                              descriptors_allocated)) {
-    release_native_source_buffer();
     command_processor_.ReleaseScratchGPUBuffer(copy_buffer, copy_buffer_state);
     return false;
   }
@@ -1463,9 +1266,8 @@ bool D3D12TextureCache::LoadHostTextureLevelsFromResidentMemory(D3D12Texture& d3
         static_cast<u32>(copy_buffer_size) >> load_shader_info.dest_bpe_log2);
   }
   command_list.D3DSetComputeRootDescriptorTable(2, descriptor_dest.second);
-  // Scaled sources depend on the current buffer, so their descriptors are set later in the loop, as
-  // are those of copies at 1x.
-  if (!source_at_start) {
+  // Scaled sources depend on the current buffer, so their descriptors are set later in the loop.
+  if (!texture_resolution_scaled) {
     D3D12SharedMemory& d3d12_shared_memory = static_cast<D3D12SharedMemory&>(GetSharedMemory());
     d3d12_shared_memory.UseForReading();
     gpu::d3d12::objects::DescriptorCPUGPUHandlePair descriptor_unscaled_source;
@@ -1501,7 +1303,7 @@ bool D3D12TextureCache::LoadHostTextureLevelsFromResidentMemory(D3D12Texture& d3
       load_shader_info.conversion | (texture_key.linear_components << kLoadLinearComponentsShift);
 
   // Base and mips can need different scaled resolve ranges, and descriptors need the buffer start.
-  bool mips_source_set_up = false;
+  bool scaled_mips_source_set_up = false;
   u32 guest_x_blocks_per_group_log2 = load_shader_info.GetGuestXBlocksPerGroupLog2();
   for (u32 loop_level = loop_level_first; loop_level <= loop_level_last; ++loop_level) {
     bool is_base = loop_level == 0;
@@ -1509,29 +1311,7 @@ bool D3D12TextureCache::LoadHostTextureLevelsFromResidentMemory(D3D12Texture& d3
 
     u32 guest_address = (is_base ? texture_key.base_page : texture_key.mip_page) << 12;
 
-    if (native_source_buffer && (is_base || !mips_source_set_up)) {
-      const NativeSource& native_source = native_sources[is_base ? 0 : 1];
-      REX_ASSERT(descriptor_write_index < descriptor_count);
-      gpu::d3d12::objects::DescriptorCPUGPUHandlePair descriptor_native_source =
-          descriptors_allocated[descriptor_write_index++];
-      u32 native_source_size = rex::RoundUpPow2(native_source.guest_size, UINT32_C(4096));
-      if (load_shader_info.raw_buffers) {
-        gpu::d3d12::objects::CreateBufferRawSRV(device, descriptor_native_source.first,
-                                                native_source_buffer, native_source_size,
-                                                native_source.buffer_offset);
-      } else {
-        gpu::d3d12::objects::CreateBufferTypedSRV(
-            device, descriptor_native_source.first, native_source_buffer,
-            gpu::d3d12::objects::GetUintPow2DXGIFormat(load_shader_info.source_bpe_log2),
-            native_source_size >> load_shader_info.source_bpe_log2,
-            native_source.buffer_offset >> load_shader_info.source_bpe_log2);
-      }
-      command_list.D3DSetComputeRootDescriptorTable(1, descriptor_native_source.second);
-      if (!is_base) {
-        mips_source_set_up = true;
-      }
-    }
-    if (texture_resolution_scaled && (is_base || !mips_source_set_up)) {
+    if (texture_resolution_scaled && (is_base || !scaled_mips_source_set_up)) {
       u32 guest_size_unscaled =
           is_base ? d3d12_texture.GetGuestBaseSize() : d3d12_texture.GetGuestMipsSize();
       if (!UpdateScaledResolveRange(guest_address, guest_size_unscaled,
@@ -1551,11 +1331,11 @@ bool D3D12TextureCache::LoadHostTextureLevelsFromResidentMemory(D3D12Texture& d3
       }
       command_list.D3DSetComputeRootDescriptorTable(1, descriptor_scaled_source.second);
       if (!is_base) {
-        mips_source_set_up = true;
+        scaled_mips_source_set_up = true;
       }
     }
 
-    if (source_at_start) {
+    if (texture_resolution_scaled) {
       // The offset is applied in the buffer, as some hardware cannot address over 512 MB as R32.
       load_constants.guest_offset = 0;
     } else {
@@ -1632,8 +1412,6 @@ bool D3D12TextureCache::LoadHostTextureLevelsFromResidentMemory(D3D12Texture& d3
     }
   }
 
-  release_native_source_buffer();
-
   d3d12_texture.MarkAsUsed();
 
   ID3D12Resource* texture_resource = d3d12_texture.GetResource();
@@ -1706,91 +1484,6 @@ bool D3D12TextureCache::LoadHostTextureLevelsFromResidentMemory(D3D12Texture& d3
 
   command_processor_.ReleaseScratchGPUBuffer(copy_buffer, copy_buffer_state);
 
-  return true;
-}
-
-bool D3D12TextureCache::GenerateScaledMips(D3D12Texture& texture, u32 level_mask) {
-  const TextureKey& key = texture.GetKey();
-  REX_ASSERT(level_mask && !(level_mask & 1) && !(level_mask >> (key.mip_max_level + 1)));
-  bool is_3d = key.dimension == xenos::DataDimension::k3D;
-  ID3D12PipelineState* pipeline =
-      is_3d ? mip_generate_3d_pipeline_.Get() : mip_generate_pipeline_.Get();
-  DXGI_FORMAT view_format = texture.GetScaledMipFormat();
-  if (!pipeline || view_format == DXGI_FORMAT_UNKNOWN) {
-    return false;
-  }
-  u32 depth_or_array_size = key.GetDepthOrArraySize();
-  u32 depth = is_3d ? depth_or_array_size : 1;
-  u32 array_size = is_3d ? 1 : depth_or_array_size;
-  u32 level_count = key.mip_max_level + 1;
-  ID3D12Resource* resource = texture.GetResource();
-  ID3D12Device* device = command_processor_.GetD3D12Provider().GetDevice();
-  DeferredCommandList& command_list = command_processor_.GetDeferredCommandList();
-
-  texture.MarkAsUsed();
-  // Every level is read as a shader resource, and the level being made is unordered access.
-  constexpr D3D12_RESOURCE_STATES kReadState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-  command_processor_.PushTransitionBarrier(resource, texture.SetResourceState(kReadState),
-                                           kReadState);
-  u32 levels_remaining = level_mask;
-  u32 level;
-  while (rex::bit_scan_forward(levels_remaining, &level)) {
-    levels_remaining &= ~(UINT32_C(1) << level);
-    gpu::d3d12::objects::DescriptorCPUGPUHandlePair descriptors[2];
-    if (!command_processor_.RequestOneUseSingleViewDescriptors(2, descriptors)) {
-      return false;
-    }
-    D3D12_SHADER_RESOURCE_VIEW_DESC srv_desc = {};
-    srv_desc.Format = view_format;
-    srv_desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    D3D12_UNORDERED_ACCESS_VIEW_DESC uav_desc = {};
-    uav_desc.Format = view_format;
-    ScaledMipGeneration mip =
-        GetScaledMipGeneration(key.GetWidth(), key.GetHeight(), depth, GetDrawResolutionScaleX(),
-                               GetDrawResolutionScaleY(), level);
-    if (is_3d) {
-      srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
-      srv_desc.Texture3D.MostDetailedMip = level - 1;
-      srv_desc.Texture3D.MipLevels = 1;
-      uav_desc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
-      uav_desc.Texture3D.MipSlice = level;
-      uav_desc.Texture3D.FirstWSlice = 0;
-      uav_desc.Texture3D.WSize = mip.dst_depth;
-    } else {
-      srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
-      srv_desc.Texture2DArray.MostDetailedMip = level - 1;
-      srv_desc.Texture2DArray.MipLevels = 1;
-      srv_desc.Texture2DArray.ArraySize = array_size;
-      uav_desc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
-      uav_desc.Texture2DArray.MipSlice = level;
-      uav_desc.Texture2DArray.ArraySize = array_size;
-    }
-    device->CreateShaderResourceView(resource, &srv_desc, descriptors[0].first);
-    device->CreateUnorderedAccessView(resource, nullptr, &uav_desc, descriptors[1].first);
-
-    for (u32 layer = 0; layer < array_size; ++layer) {
-      command_processor_.PushTransitionBarrier(
-          resource, kReadState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, level + layer * level_count);
-    }
-    command_processor_.SetExternalPipeline(pipeline);
-    command_list.D3DSetComputeRootSignature(load_root_signature_.Get());
-    u32 constants[6] = {mip.src_width,  mip.src_height, mip.dst_width,
-                        mip.dst_height, mip.src_depth,  mip.dst_depth};
-    command_list.D3DSetComputeRoot32BitConstants(0, is_3d ? 6 : 4, constants, 0);
-    command_list.D3DSetComputeRootDescriptorTable(1, descriptors[0].second);
-    command_list.D3DSetComputeRootDescriptorTable(2, descriptors[1].second);
-    command_processor_.SubmitBarriers();
-    if (is_3d) {
-      command_list.D3DDispatch((mip.dst_width + 3) >> 2, (mip.dst_height + 3) >> 2,
-                               (mip.dst_depth + 3) >> 2);
-    } else {
-      command_list.D3DDispatch((mip.dst_width + 7) >> 3, (mip.dst_height + 7) >> 3, array_size);
-    }
-    for (u32 layer = 0; layer < array_size; ++layer) {
-      command_processor_.PushTransitionBarrier(resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                                               kReadState, level + layer * level_count);
-    }
-  }
   return true;
 }
 

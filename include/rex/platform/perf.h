@@ -37,7 +37,7 @@ enum class CounterType : u8 {
 };
 
 /** The number of counter slots, registered counters included. */
-inline constexpr size_t kMaxCounters = 128;
+inline constexpr size_t kMaxCounters = 64;
 
 /**
  * Registers a counter, or finds the one registered under the name. CSV columns follow

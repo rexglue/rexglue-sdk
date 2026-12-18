@@ -144,7 +144,6 @@ struct VertexOptions {
   bool persp_corr_dis = false;
   u32 user_clip_plane_count = 0;
   bool user_clip_plane_cull = false;
-  bool z_clip_distances = false;
 };
 
 Module Translate(const VertexOptions& vertex) {
@@ -155,7 +154,6 @@ Module Translate(const VertexOptions& vertex) {
     modification.vertex.interpolator_mask = 0b11;
     modification.vertex.user_clip_plane_count = vertex.user_clip_plane_count;
     modification.vertex.user_clip_plane_cull = vertex.user_clip_plane_cull;
-    modification.vertex.z_clip_distances = vertex.z_clip_distances;
     modification.vertex.persp_corr_dis = vertex.persp_corr_dis;
   };
   return Parse(rex::test::TranslateSPIRV(rex::test::BuildVertexUcode(4, 2), options));
@@ -182,42 +180,37 @@ u32 PositionDivisor(const Module& module, u32 position) {
   return divisor && divisor->op == spv::OpSelect ? smear->operands[2] : 0;
 }
 
-bool PerspectiveCorrectionDisabled(bool register_bit, bool enabled, u32 interpolator_mask) {
+bool PerspectiveCorrectionDisabled(bool register_bit, u32 interpolator_mask) {
   auto regs = std::make_unique<rex::xenos::RegisterFile>();
   rex::xenos::reg::PA_SU_SC_MODE_CNTL mode_cntl{};
   mode_cntl.persp_corr_dis = register_bit;
   (*regs)[rex::xenos::reg::PA_SU_SC_MODE_CNTL::kRegisterIndex] = mode_cntl.value;
-  return rex::gpu::draw_state::IsPerspectiveCorrectionDisabled(*regs, enabled, interpolator_mask);
+  return rex::gpu::draw_state::IsPerspectiveCorrectionDisabled(*regs, interpolator_mask);
 }
 
 }  // namespace
 
-REX_TEST_CASE("persp_corr_dis takes the vertex modification bit after gen_index_vtx",
-              "[gpu][vulkan][persp_corr_dis]") {
+REX_TEST_CASE("persp_corr_dis takes the vertex modification bit after gen_index_vtx", "[gpu]") {
   Modification modification;
   modification.vertex.persp_corr_dis = 1;
-  CHECK(modification.value == u64{1} << 47);
+  CHECK(modification.value == u64{1} << 41);
   CHECK(modification.vertex.gen_index_vtx == 0);
   rex::xenos::reg::PA_SU_SC_MODE_CNTL mode_cntl{};
   mode_cntl.persp_corr_dis = 1;
   CHECK(mode_cntl.value == UINT32_C(1) << 20);
 }
 
-REX_TEST_CASE("persp_corr_dis changes draws with interpolators with the setting",
-              "[gpu][vulkan][persp_corr_dis]") {
-  CHECK(PerspectiveCorrectionDisabled(true, true, 0b1));
-  CHECK(PerspectiveCorrectionDisabled(true, true, 0x8000));
-  CHECK_FALSE(PerspectiveCorrectionDisabled(true, false, 0b1));
-  CHECK_FALSE(PerspectiveCorrectionDisabled(false, true, 0b1));
+REX_TEST_CASE("persp_corr_dis changes draws with interpolators", "[gpu]") {
+  CHECK(PerspectiveCorrectionDisabled(true, 0b1));
+  CHECK(PerspectiveCorrectionDisabled(true, 0x8000));
+  CHECK_FALSE(PerspectiveCorrectionDisabled(false, 0b1));
   // Without interpolators only the rounding of the position would change.
-  CHECK_FALSE(PerspectiveCorrectionDisabled(true, true, 0));
+  CHECK_FALSE(PerspectiveCorrectionDisabled(true, 0));
 }
 
-REX_TEST_CASE("persp_corr_dis divides the position and the clip distances by |W|",
-              "[gpu][vulkan][persp_corr_dis]") {
+REX_TEST_CASE("persp_corr_dis divides the position and the clip distances by |W|", "[gpu]") {
   VertexOptions options;
-  options.user_clip_plane_count = 2;
-  options.z_clip_distances = true;
+  options.user_clip_plane_count = 4;
   options.persp_corr_dis = true;
   const Module module = Translate(options);
   REQUIRE(module.per_vertex != 0);
@@ -233,7 +226,7 @@ REX_TEST_CASE("persp_corr_dis divides the position and the clip distances by |W|
   REQUIRE(w_scaled != nullptr);
   CHECK(w_scaled->op == spv::OpLogicalAnd);
 
-  // 2 user clip planes and 2 Z distances, each written, then divided by the same divisor.
+  // 4 user clip planes, each written, then divided by the same divisor.
   for (u32 i = 0; i < 4; ++i) {
     CAPTURE(i);
     const std::vector<u32> distances = module.Stores({1, i});
@@ -258,7 +251,7 @@ REX_TEST_CASE("persp_corr_dis divides the position and the clip distances by |W|
   }
 }
 
-REX_TEST_CASE("persp_corr_dis leaves the cull distances", "[gpu][vulkan][persp_corr_dis]") {
+REX_TEST_CASE("persp_corr_dis leaves the cull distances", "[gpu]") {
   VertexOptions options;
   options.user_clip_plane_count = 2;
   options.user_clip_plane_cull = true;
@@ -274,8 +267,7 @@ REX_TEST_CASE("persp_corr_dis leaves the cull distances", "[gpu][vulkan][persp_c
   }
 }
 
-REX_TEST_CASE("persp_corr_dis divides the position of expanded and domain vertices",
-              "[gpu][vulkan][persp_corr_dis]") {
+REX_TEST_CASE("persp_corr_dis divides the position of expanded and domain vertices", "[gpu]") {
   for (const HostType host_type :
        {HostType::kPointListAsTriangleStrip, HostType::kRectangleListAsTriangleStrip,
         HostType::kTriangleDomainCPIndexed, HostType::kQuadDomainPatchIndexed}) {

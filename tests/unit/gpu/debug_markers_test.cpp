@@ -1,6 +1,6 @@
 /**
  * @file        tests/unit/gpu/debug_markers_test.cpp
- * @brief       The labels of GPU debug markers and the settings that turn them on.
+ * @brief       The labels of GPU debug markers.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
  *              All rights reserved.

@@ -35,10 +35,6 @@
 #include <rex/memory.h>
 #include <rex/guest.h>
 
-namespace rex::gpu {
-struct VertexIndexRange;
-}  // namespace rex::gpu
-
 namespace rex::gpu::draw_state {
 
 /**
@@ -95,39 +91,6 @@ inline bool IsPrimitivePolygonal(const xenos::RegisterFile& regs) {
   return IsPrimitivePolygonal(regs.Get<xenos::reg::VGT_OUTPUT_PATH_CNTL>().path_select ==
                                   xenos::VGTOutputPath::kTessellationEnable,
                               regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type);
-}
-
-/**
- * Reports whether the host rasterizes the draw as filled triangles, as per-vertex barycentric
- * interpolation needs: no lines or points, and no line or point polygon mode on an unculled face,
- * which the host applies only with fillModeNonSolid. Rectangle lists are host triangles.
- */
-inline bool IsRasterizedAsFilledTriangles(const xenos::RegisterFile& regs, bool fill_mode_non_solid,
-                                          bool tessellation_wireframe) {
-  const bool tessellation = regs.Get<xenos::reg::VGT_OUTPUT_PATH_CNTL>().path_select ==
-                            xenos::VGTOutputPath::kTessellationEnable;
-  const xenos::PrimitiveType type = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type;
-  if (IsPrimitiveLine(tessellation, type) || type == xenos::PrimitiveType::kPointList) {
-    return false;
-  }
-  // Tessellated draws are polygonal, as in the pipeline description.
-  if (!tessellation && !IsPrimitivePolygonal(false, type)) {
-    return true;
-  }
-  if (!fill_mode_non_solid) {
-    return true;
-  }
-  if (tessellation && tessellation_wireframe) {
-    return false;
-  }
-  const auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
-  if (pa_su_sc_mode_cntl.poly_mode != xenos::PolygonModeEnable::kDualMode) {
-    return true;
-  }
-  return (pa_su_sc_mode_cntl.cull_front ||
-          pa_su_sc_mode_cntl.polymode_front_ptype >= xenos::PolygonType::kTriangles) &&
-         (pa_su_sc_mode_cntl.cull_back ||
-          pa_su_sc_mode_cntl.polymode_back_ptype >= xenos::PolygonType::kTriangles);
 }
 
 /** Host side of GetFlatInterpolatorCopies. */
@@ -190,9 +153,9 @@ inline bool IsHostProvokingVertexLast(const xenos::RegisterFile& regs, bool inte
  * Whether the vertex shader writes the serial number of SQ_PROGRAM_CNTL::gen_index_vtx to r2.x.
  * Domain shaders have no vertex index and keep r2.x at 0.
  */
-inline bool IsVertexGenIndexWritten(const xenos::RegisterFile& regs, bool enabled,
+inline bool IsVertexGenIndexWritten(const xenos::RegisterFile& regs,
                                     Shader::HostVertexShaderType host_vertex_shader_type) {
-  return enabled && regs.Get<xenos::reg::SQ_PROGRAM_CNTL>().gen_index_vtx &&
+  return regs.Get<xenos::reg::SQ_PROGRAM_CNTL>().gen_index_vtx &&
          !Shader::IsHostVertexShaderTypeDomain(host_vertex_shader_type);
 }
 
@@ -200,76 +163,10 @@ inline bool IsVertexGenIndexWritten(const xenos::RegisterFile& regs, bool enable
  * Whether the vertex shader divides its position by |W| for PA_SU_SC_MODE_CNTL::persp_corr_dis,
  * which only changes draws with interpolators.
  */
-inline bool IsPerspectiveCorrectionDisabled(const xenos::RegisterFile& regs, bool enabled,
+inline bool IsPerspectiveCorrectionDisabled(const xenos::RegisterFile& regs,
                                             u32 interpolator_mask) {
-  return enabled && interpolator_mask && regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().persp_corr_dis;
+  return interpolator_mask && regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().persp_corr_dis;
 }
-
-/**
- * Whether a draw into a multisampled render target clears PA_SU_SC_MODE_CNTL::msaa_enable, which
- * takes every sample at the pixel center.
- */
-inline bool AreSamplesAtPixelCenter(const xenos::RegisterFile& regs,
-                                    xenos::MSAASamples msaa_samples) {
-  return msaa_samples != xenos::MSAASamples::k1X &&
-         !regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().msaa_enable;
-}
-
-/** Host clip and cull distances are limited to 8 in total. */
-inline constexpr u32 kMaxHostClipAndCullDistances = 8;
-
-/** Host features GetDrawClipping may use. */
-struct DrawClippingHost {
-  /** Clamping the depth instead of clipping at the near and far planes. */
-  bool depth_clamp = false;
-  /** Clip distances, which clip the raw position together with depth_clamp. */
-  bool clip_distances = false;
-  bool cull_distances = false;
-};
-
-/**
- * How a draw is clipped. Without the guard band setting, X and Y are clipped at the viewport, and
- * clip_disable alone turns clipping off.
- */
-struct DrawClipping {
-  /** The guest clips and culls: clip_disable is clear, and with the guard band, no rectangle list.
-   */
-  bool primitives_clipped = false;
-  /** The host clamps the depth to 0...1 after the viewport transform instead of clipping. */
-  bool depth_clamped = false;
-  /** The host viewport doesn't clip X and Y. */
-  bool xy_unclipped = false;
-  /** The host viewport clips X and Y at the guard band instead of at the viewport. */
-  bool guard_band_viewport = false;
-  /** The near and far planes are clipped with 2 clip distances from the raw position. */
-  bool z_clip_distances = false;
-  /** With z_clip_distances, the near plane is at Z = -W rather than at Z = 0. */
-  bool z_clip_near_at_minus_w = false;
-  /** X and Y are clipped at the guard band with 4 clip distances from the raw position. */
-  bool guard_band_clip_distances = false;
-  /** Primitives wholly past the discard band are culled with 4 raw position cull distances. */
-  bool discard_band_cull_distances = false;
-
-  bool operator==(const DrawClipping&) const = default;
-};
-
-/**
- * Returns how the draw is clipped.
- *
- * With the guard band, X and Y are clipped at PA_CL_GB_HORZ/VERT_CLIP_ADJ times W rather than at
- * the viewport, primitives wholly past PA_CL_GB_HORZ/VERT_DISC_ADJ times W are culled, Z is clipped
- * before PA_CL_VTE_CNTL converts the position, and rectangle lists are not clipped, with their
- * depth clamped. The raw position needs clip distances, which come after the user clip planes and
- * one vertex kill cull distance in the 8 host clip and cull distances. Point lists that compute the
- * user clip planes per sprite corner skip the raw distances of an axis whose viewport scale is 0,
- * since the corners divide by the host NDC scale.
- *
- * @param guard_band The value of the guard_band setting.
- * @param discard_band False to skip the discard band, which only shaders need.
- */
-REX_GPU_XENOS_API DrawClipping GetDrawClipping(const xenos::RegisterFile& regs, bool guard_band,
-                                               const DrawClippingHost& host,
-                                               bool discard_band = true);
 
 /** Reports whether any samples to rasterize can be generated with the current state. */
 REX_GPU_XENOS_API bool IsRasterizationPotentiallyDone(const xenos::RegisterFile& regs,
@@ -291,111 +188,6 @@ REX_GPU_XENOS_API bool IsRasterizationDone(const xenos::RegisterFile& regs,
 REX_GPU_XENOS_API extern const i8 kD3D10StandardSamplePositions2x[2][2];
 /** Direct3D 10.1 standard 4x sample positions in 1/16th of a pixel, also used by Vulkan. */
 REX_GPU_XENOS_API extern const i8 kD3D10StandardSamplePositions4x[4][2];
-
-/**
- * Xenos 2x and 4x sample positions in 1/16th of a pixel from the center, by guest sample, which at
- * 4x has the vertical EDRAM sample in bit 0 and the horizontal one in bit 1. Coverage of triangles
- * on the console matches these exactly.
- *
- * Titles using predicated tiling add (-0.25, 0.25) at 2x or (-0.125, -0.125) at 4x to the viewport
- * offset so sample 0 sees what the pixel center does without MSAA.
- */
-inline constexpr i8 kXenosSamplePositions2x[2][2] = {{-4, 4}, {4, -4}};
-inline constexpr i8 kXenosSamplePositions4x[4][2] = {{-2, -2}, {2, 2}, {-6, 6}, {6, -6}};
-
-/**
- * Writes the Xenos position of each host render target sample in 1/16th of a pixel.
- *
- * Follows the host sample mapping of render target loads and stores: 4x swaps samples 1 and 2,
- * native 2x swaps the two samples, and 2x as 4x uses host samples 0 and 3, with the unused 1 and 2
- * repeating guest samples 1 and 0.
- *
- * @return The host sample count, 0 without MSAA.
- */
-constexpr u32 GetHostRenderTargetXenosSamplePositions(xenos::MSAASamples msaa_samples,
-                                                      bool native_2x_msaa,
-                                                      i8 (&positions_out)[4][2]) {
-  switch (msaa_samples) {
-    case xenos::MSAASamples::k4X:
-      for (u32 i = 0; i < 4; ++i) {
-        const u32 guest_sample = ((i & 1) << 1) | (i >> 1);
-        positions_out[i][0] = kXenosSamplePositions4x[guest_sample][0];
-        positions_out[i][1] = kXenosSamplePositions4x[guest_sample][1];
-      }
-      return 4;
-    case xenos::MSAASamples::k2X: {
-      const u32 host_sample_count = native_2x_msaa ? 2 : 4;
-      for (u32 i = 0; i < host_sample_count; ++i) {
-        const u32 guest_sample = native_2x_msaa ? (i ^ 1) : (i & 1);
-        positions_out[i][0] = kXenosSamplePositions2x[guest_sample][0];
-        positions_out[i][1] = kXenosSamplePositions2x[guest_sample][1];
-      }
-      return host_sample_count;
-    }
-    default:
-      return 0;
-  }
-}
-
-/**
- * Returns the position of a guest sample with 2x or 4x MSAA on the interlock path, in 1/16th of a
- * pixel from the center.
- *
- * @param native_2x_msaa False when 2x uses the host samples 0 and 3 of 4x.
- */
-inline const i8 (&GetInterlockSamplePosition(bool xenos_positions, bool is_4x, bool native_2x_msaa,
-                                             u32 guest_sample))[2] {
-  if (xenos_positions) {
-    return is_4x ? kXenosSamplePositions4x[guest_sample] : kXenosSamplePositions2x[guest_sample];
-  }
-  if (is_4x) {
-    return kD3D10StandardSamplePositions4x[((guest_sample & 1) << 1) | (guest_sample >> 1)];
-  }
-  return native_2x_msaa ? kD3D10StandardSamplePositions2x[guest_sample ^ 1]
-                        : kD3D10StandardSamplePositions4x[size_t{guest_sample} * 3];
-}
-
-/**
- * Returns the change to a viewport offset, in guest pixels, that keeps a sub-pixel shift onto a
- * Xenos sample in host pixels with resolution scaling, as host sample positions do not scale.
- *
- * Only an offset whose fraction from the pixel center is exactly a sample position is changed, and
- * only along the axes being scaled.
- *
- * @param msaa_samples Sample count whose positions the host rasterizes at, 1x for none.
- * @param offset_xy Guest viewport offset in pixels, with the window and half pixel offsets.
- * @param correction_out Receives the value to add to the offset.
- */
-inline void GetXenosSampleViewportOffsetCorrection(xenos::MSAASamples msaa_samples,
-                                                   u32 draw_resolution_scale_x,
-                                                   u32 draw_resolution_scale_y,
-                                                   const f32 (&offset_xy)[2],
-                                                   f32 (&correction_out)[2]) {
-  correction_out[0] = 0.0f;
-  correction_out[1] = 0.0f;
-  if (msaa_samples == xenos::MSAASamples::k1X ||
-      (draw_resolution_scale_x <= 1 && draw_resolution_scale_y <= 1)) {
-    return;
-  }
-  f32 fraction_xy[2];
-  for (u32 i = 0; i < 2; ++i) {
-    fraction_xy[i] = offset_xy[i] - std::floor(offset_xy[i]) - 0.5f;
-  }
-  const bool is_4x = msaa_samples >= xenos::MSAASamples::k4X;
-  const u32 sample_count = is_4x ? 4 : 2;
-  for (u32 i = 0; i < sample_count; ++i) {
-    const i8* position = is_4x ? kXenosSamplePositions4x[i] : kXenosSamplePositions2x[i];
-    if (fraction_xy[0] != static_cast<f32>(position[0]) * (1.0f / 16.0f) ||
-        fraction_xy[1] != static_cast<f32>(position[1]) * (1.0f / 16.0f)) {
-      continue;
-    }
-    for (u32 j = 0; j < 2; ++j) {
-      const u32 scale = j ? draw_resolution_scale_y : draw_resolution_scale_x;
-      correction_out[j] = -fraction_xy[j] * static_cast<f32>(scale - 1) / static_cast<f32>(scale);
-    }
-    return;
-  }
-}
 
 REX_GPU_XENOS_API xenos::reg::RB_DEPTHCONTROL GetNormalizedDepthControl(
     const xenos::RegisterFile& regs);
@@ -460,20 +252,10 @@ inline i32 GetD3D10IntegerPolygonOffset(xenos::DepthRenderTargetFormat depth_for
  *
  * @param scale_out Receives the polygon offset scale.
  * @param offset_out Receives the polygon offset.
- * @param decal_offset_clamp Passed to ClampDecalPolygonOffset, 0 to leave the offset as is.
  */
 REX_GPU_XENOS_API void GetPreferredFacePolygonOffset(const xenos::RegisterFile& regs,
                                                      bool primitive_polygonal, f32& scale_out,
-                                                     f32& offset_out,
-                                                     f32 decal_offset_clamp = 0.0f);
-
-/**
- * Raises a positive polygon offset below min_offset to min_offset, and then a negative scale to 0,
- * so near-coplanar projected decals don't fight with the surface under them.
- *
- * @param min_offset The smallest positive offset, gpu.xenos.depth_bias_decal_clamp. 0 does nothing.
- */
-REX_GPU_XENOS_API void ClampDecalPolygonOffset(f32 min_offset, f32& scale, f32& offset);
+                                                     f32& offset_out);
 
 /** Depth bias of a draw on a host with the Direct3D 10 depth bias. */
 struct D3D10DepthBias {
@@ -485,8 +267,7 @@ struct D3D10DepthBias {
 
 /** Returns the depth bias of a draw from its preferred face polygon offset. */
 REX_GPU_XENOS_API D3D10DepthBias GetD3D10DepthBias(const xenos::RegisterFile& regs,
-                                                   bool primitive_polygonal,
-                                                   f32 decal_offset_clamp = 0.0f);
+                                                   bool primitive_polygonal);
 
 inline bool IsCoverageAlphaDependent(xenos::reg::RB_COLORCONTROL rb_colorcontrol) {
   return (rb_colorcontrol.alpha_test_enable &&
@@ -531,19 +312,15 @@ struct REX_GPU_XENOS_API HostViewport {
  * @param full_float24_in_0_to_1 True to remap float24 [0...2) to [0...1) for tile ownership.
  * @param pixel_shader_writes_depth True when the pixel shader writes depth.
  * @param viewport_info_out Receives the host viewport.
- * @param sample_positions_msaa Sample count the host rasterizes at Xenos positions, 1x for none.
- * @param host Host features for GetDrawClipping with the guard_band setting.
- * @param window_offset_in_edram_base True to ignore the window offset, which the render target
- *        EDRAM bases carry (GetWindowOffsetTiles).
  */
-REX_GPU_XENOS_API void GetHostViewport(
-    const XenosSettings& settings, const xenos::RegisterFile& regs, u32 draw_resolution_scale_x,
-    u32 draw_resolution_scale_y, bool origin_bottom_left, u32 x_max, u32 y_max,
-    bool allow_reverse_z, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-    bool convert_z_to_float24, bool full_float24_in_0_to_1, bool pixel_shader_writes_depth,
-    HostViewport& viewport_info_out,
-    xenos::MSAASamples sample_positions_msaa = xenos::MSAASamples::k1X,
-    const DrawClippingHost& host = {}, bool window_offset_in_edram_base = false);
+REX_GPU_XENOS_API void GetHostViewport(const XenosSettings& settings,
+                                       const xenos::RegisterFile& regs, u32 draw_resolution_scale_x,
+                                       u32 draw_resolution_scale_y, bool origin_bottom_left,
+                                       u32 x_max, u32 y_max, bool allow_reverse_z,
+                                       xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                                       bool convert_z_to_float24, bool full_float24_in_0_to_1,
+                                       bool pixel_shader_writes_depth,
+                                       HostViewport& viewport_info_out);
 
 /** Every input GetHostViewport reads. A missing field makes a cached host viewport stale. */
 struct REX_GPU_XENOS_API HostViewportKey {
@@ -554,19 +331,11 @@ struct REX_GPU_XENOS_API HostViewportKey {
   static constexpr u32 kFullFloat24In0To1 = 1u << 4;
   static constexpr u32 kPixelShaderWritesDepth = 1u << 5;
   static constexpr u32 kZEnable = 1u << 6;
-  static constexpr u32 kXenosSamplePositions2x = 1u << 7;
-  static constexpr u32 kXenosSamplePositions4x = 1u << 8;
-  /** The guard_band setting, then DrawClipping fields only with it. */
-  static constexpr u32 kGuardBand = 1u << 9;
-  static constexpr u32 kDepthClamped = 1u << 10;
-  static constexpr u32 kXYUnclipped = 1u << 11;
-  static constexpr u32 kGuardBandViewport = 1u << 12;
 
   u32 pa_cl_clip_cntl;
   u32 pa_cl_vte_cntl;
   u32 pa_su_sc_mode_cntl;
   u32 pa_su_vtx_cntl;
-  /** 0 with the window offset in the EDRAM bases. */
   u32 pa_sc_window_offset;
   /** PA_CL_VPORT_XSCALE, XOFFSET, YSCALE, YOFFSET, ZSCALE and ZOFFSET. */
   u32 vport[6];
@@ -576,8 +345,6 @@ struct REX_GPU_XENOS_API HostViewportKey {
   u32 draw_resolution_scale_y;
   u32 x_max;
   u32 y_max;
-  /** PA_CL_GB_HORZ_CLIP_ADJ and PA_CL_GB_VERT_CLIP_ADJ with kGuardBandViewport, else 0. */
-  u32 guard_band_clip_adj[2];
   u32 flags;
 
   bool operator==(const HostViewportKey&) const = default;
@@ -587,15 +354,12 @@ struct REX_GPU_XENOS_API HostViewportKey {
  * Returns the key of the host viewport that GetHostViewport computes from the same arguments.
  *
  * @param half_pixel_offset The value of the half_pixel_offset setting.
- * @param guard_band The value of the guard_band setting.
  */
 REX_GPU_XENOS_API HostViewportKey MakeHostViewportKey(
     bool half_pixel_offset, const xenos::RegisterFile& regs, u32 draw_resolution_scale_x,
     u32 draw_resolution_scale_y, bool origin_bottom_left, u32 x_max, u32 y_max,
     bool allow_reverse_z, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-    bool convert_z_to_float24, bool full_float24_in_0_to_1, bool pixel_shader_writes_depth,
-    xenos::MSAASamples sample_positions_msaa = xenos::MSAASamples::k1X, bool guard_band = false,
-    const DrawClippingHost& host = {}, bool window_offset_in_edram_base = false);
+    bool convert_z_to_float24, bool full_float24_in_0_to_1, bool pixel_shader_writes_depth);
 
 /** Reuses the host viewport of the previous Get while its key is unchanged. */
 class REX_GPU_XENOS_API HostViewportCache {
@@ -609,9 +373,7 @@ class REX_GPU_XENOS_API HostViewportCache {
            u32 draw_resolution_scale_x, u32 draw_resolution_scale_y, bool origin_bottom_left,
            u32 x_max, u32 y_max, bool allow_reverse_z,
            xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool convert_z_to_float24,
-           bool full_float24_in_0_to_1, bool pixel_shader_writes_depth, HostViewport& viewport_out,
-           xenos::MSAASamples sample_positions_msaa = xenos::MSAASamples::k1X,
-           const DrawClippingHost& host = {}, bool window_offset_in_edram_base = false);
+           bool full_float24_in_0_to_1, bool pixel_shader_writes_depth, HostViewport& viewport_out);
 
   /** Makes the next Get compute the viewport. */
   void Invalidate() { valid_ = false; }
@@ -635,39 +397,9 @@ struct REX_GPU_XENOS_API Scissor {
  *
  * @param scissor_out Receives the scissor.
  * @param clamp_to_surface_pitch True to clamp the horizontal scissor to the surface pitch.
- * @param window_offset_in_edram_base True to move the scissor back by the window offset after
- *        clamping, for vertices at window offset 0 with the offset in the EDRAM bases.
  */
 REX_GPU_XENOS_API void GetScissor(const xenos::RegisterFile& regs, Scissor& scissor_out,
-                                  bool clamp_to_surface_pitch = true,
-                                  bool window_offset_in_edram_base = false);
-
-/**
- * Returns the window offset in 32bpp tiles, doubled for 64bpp color by AddWindowOffsetToEDRAMBase,
- * when it can go into the render target EDRAM bases, or 0 when it stays in the viewport. With the
- * offset in the bases, the vertices and the scissor are at window offset 0, and PsParamGen adds the
- * offset back in the shader.
- *
- * Only whole tile offsets with no positive part move. On host render targets, an x offset stays in
- * the viewport, as do rows that would end past one EDRAM addressing period from the moved base, and
- * 64bpp color rows that would cross into the next period.
- *
- * @param normalized_depth_control Normalized RB_DEPTHCONTROL.
- * @param normalized_color_mask The draw's color mask from GetNormalizedColorMask.
- * @param host_render_targets_used True on the host render target path.
- * @param kept_in_viewport_out Set when the draw uses a window offset that has to stay in the
- *        viewport.
- */
-REX_GPU_XENOS_API i32 GetWindowOffsetTiles(const xenos::RegisterFile& regs,
-                                           xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-                                           u32 normalized_color_mask, bool host_render_targets_used,
-                                           bool& kept_in_viewport_out);
-
-/** Returns the EDRAM base with GetWindowOffsetTiles tiles added, twice for 64bpp, wrapped. */
-constexpr u32 AddWindowOffsetToEDRAMBase(u32 base_tiles, i32 window_offset_tiles, bool is_64bpp) {
-  return static_cast<u32>(static_cast<i32>(base_tiles) + window_offset_tiles * (is_64bpp ? 2 : 1)) &
-         (xenos::kEDRAMTileCount - 1);
-}
+                                  bool clamp_to_surface_pitch = true);
 
 /**
  * Returns the color component write mask for the draw command.
@@ -679,25 +411,6 @@ constexpr u32 AddWindowOffsetToEDRAMBase(u32 base_tiles, i32 window_offset_tiles
  */
 REX_GPU_XENOS_API u32 GetNormalizedColorMask(const xenos::RegisterFile& regs,
                                              u32 pixel_shader_writes_color_targets);
-
-/** Whether a 16-bit fixed host render target takes the color and the alpha remapped into -1 to 1.
- */
-struct Fixed16RemappedOutputs {
-  bool color = true;
-  bool alpha = true;
-};
-
-/**
- * Returns which pixel shader outputs a 16-bit fixed host render target stored remapped into -1 to 1
- * takes remapped. A source factor reading the stored destination needs the source without the
- * remap for their product to be in the stored units, and an alpha the target doesn't store or the
- * draw doesn't write is only a blend factor. MIN and MAX ignore the factors on the host.
- *
- * @param has_alpha Whether the format stores the alpha (k_16_16_16_16).
- * @param alpha_written Whether the draw writes the alpha.
- */
-REX_GPU_XENOS_API Fixed16RemappedOutputs GetFixed16RemappedOutputs(
-    xenos::reg::RB_BLENDCONTROL blend_control, bool has_alpha, bool alpha_written);
 
 /** A render target's color and alpha that a host render target pixel shader multiplies by alpha. */
 struct MinMaxSourceAlphaPremultiply {
@@ -719,8 +432,8 @@ struct MinMaxSourceAlphaPremultiplyMasks {
   u32 color = 0;
   u32 alpha = 0;
   /**
-   * Render targets of color or alpha whose source alpha reaches the pre-multiply remapped, as a
-   * 16-bit fixed host render target stores it, so the remap is undone in the pre-multiply.
+   * Render targets of color or alpha whose source alpha reaches the pre-multiply divided by 32,
+   * as a 16-bit fixed host render target stores it, so it is multiplied by alpha * 32.
    */
   u32 fixed16_scaled = 0;
 };
@@ -730,13 +443,12 @@ struct MinMaxSourceAlphaPremultiplyMasks {
  * where the color or the alpha is written.
  *
  * @param normalized_color_mask The draw's color mask from GetNormalizedColorMask.
- * @param rg16_remapped Whether k_16_16 host render targets take the remap.
- * @param rgba16_remapped Whether k_16_16_16_16 host render targets take the remap.
- * @param remap_per_channel Whether the alpha takes the remap as GetFixed16RemappedOutputs says.
+ * @param rg16_remapped Whether k_16_16 host render targets take the divide by 32.
+ * @param rgba16_remapped Whether k_16_16_16_16 host render targets take the divide by 32.
  */
-REX_GPU_XENOS_API MinMaxSourceAlphaPremultiplyMasks GetMinMaxSourceAlphaPremultiplyMasks(
-    const xenos::RegisterFile& regs, u32 normalized_color_mask, bool rg16_remapped = false,
-    bool rgba16_remapped = false, bool remap_per_channel = false);
+REX_GPU_XENOS_API MinMaxSourceAlphaPremultiplyMasks
+GetMinMaxSourceAlphaPremultiplyMasks(const xenos::RegisterFile& regs, u32 normalized_color_mask,
+                                     bool rg16_remapped = false, bool rgba16_remapped = false);
 
 /** Whether a blend factor reads the source color or alpha, which has a dual-source variant. */
 constexpr bool IsSourceBlendFactor(xenos::BlendFactor factor) {
@@ -756,16 +468,12 @@ constexpr bool IsBlendMinMax(xenos::BlendOp op) {
  * 32 range in a -1 to 1 one), which also divides the source the blend factors read. Only RT0 may
  * be written, as dual-source blending allows one render target.
  *
- * @param rg16_remapped Whether k_16_16 host render targets take the remap.
- * @param rgba16_remapped Whether k_16_16_16_16 host render targets take the remap.
- * @param remap_per_channel Whether the color and the alpha take the remap as
- *                          GetFixed16RemappedOutputs says, so the second output is needed only
- *                          with a remapped color and factors reading a remapped channel.
+ * @param rg16_remapped Whether k_16_16 host render targets take the divide by 32.
+ * @param rgba16_remapped Whether k_16_16_16_16 host render targets take the divide by 32.
  */
 REX_GPU_XENOS_API bool IsRT0DualSourceBlendNeeded(const xenos::RegisterFile& regs,
                                                   u32 pixel_shader_writes_color_targets,
-                                                  bool rg16_remapped, bool rgba16_remapped,
-                                                  bool remap_per_channel = false);
+                                                  bool rg16_remapped, bool rgba16_remapped);
 
 /**
  * Whether RT0's blend may take dual-source factors with these color render targets bound on the
@@ -799,75 +507,15 @@ REX_GPU_XENOS_API void GetHostBlendConstant(const xenos::RegisterFile& regs,
                                             u32 bound_depth_and_color_render_target_bits,
                                             bool constant_alpha_color_factors, f32 constant_out[4]);
 
-/**
- * Host tessellation factor of a discrete mode guest level: the level is truncated to a whole number
- * of inner points, so the edge has that many plus one equal segments. Below 0 and NaN give 1.
- */
-inline f32 GetDiscreteTessellationFactor(f32 level) {
-  if (!(level >= 0.0f)) {
-    return 1.0f;
-  }
-  return std::trunc(level) + 1.0f;
-}
-
 /** Host tessellation factor range (segments per edge) for the guest levels. */
 struct HostTessellationFactorRange {
   f32 min;
   f32 max;
 };
 
-/**
- * Returns the host factor range from VGT_HOS_MIN/MAX_TESS_LEVEL, offset by 1.0. In discrete mode
- * the maximum, the factor of the draw, is truncated as GetDiscreteTessellationFactor does.
- */
+/** Returns the host factor range from VGT_HOS_MIN/MAX_TESS_LEVEL, offset by 1.0. */
 REX_GPU_XENOS_API HostTessellationFactorRange
 GetHostTessellationFactorRange(const xenos::RegisterFile& regs);
-
-/** Whether oPts.x is the sprite size in a SQ_PROGRAM_CNTL vertex shader export mode. */
-constexpr bool IsPointSizeExported(xenos::VertexShaderExportMode mode) {
-  return mode == xenos::VertexShaderExportMode::kPosition2VectorsSprite ||
-         mode == xenos::VertexShaderExportMode::kPosition2VectorsSpriteKill;
-}
-
-/** Point sprite size system constants, diameters in guest pixels. */
-struct PointSizeConstants {
-  /** Clamp of the vertex shader size (PA_SU_POINT_MINMAX), on the float bits as signed ints. */
-  f32 vertex_diameter_min;
-  f32 vertex_diameter_max;
-  /** PA_SU_POINT_SIZE, used when the clamped vertex shader size is negative or not written. */
-  f32 constant_diameter[2];
-};
-
-/**
- * PA_SU_POINT_MINMAX and PA_SU_POINT_SIZE (12.4 fixed point radii) as diameters. With
- * point_size_by_export_mode outside the sprite export modes the vertex size clamp is -1 to -1, so
- * every clamped vertex size is negative and the shaders take the constant size.
- */
-REX_GPU_XENOS_API PointSizeConstants GetPointSizeConstants(const xenos::RegisterFile& regs,
-                                                           bool point_size_by_export_mode);
-
-/** The shaders' clamp of an oPts.x write: -0, negatives and -NaN give min, +NaN gives max. */
-inline f32 ClampVertexPointDiameter(f32 vertex_diameter, const PointSizeConstants& constants) {
-  i32 bits = std::bit_cast<i32>(vertex_diameter);
-  bits = std::max(std::bit_cast<i32>(constants.vertex_diameter_min), bits);
-  bits = std::min(std::bit_cast<i32>(constants.vertex_diameter_max), bits);
-  return std::bit_cast<f32>(bits);
-}
-
-/**
- * The point diameter the shaders draw: the clamped vertex shader size when the shader writes oPts.x
- * and it's not negative, otherwise the constant size.
- */
-inline std::array<f32, 2> GetDrawnPointDiameter(const PointSizeConstants& constants,
-                                                std::optional<f32> vertex_diameter) {
-  if (vertex_diameter.has_value()) {
-    f32 clamped = ClampVertexPointDiameter(*vertex_diameter, constants);
-    if (clamped >= 0.0f) {
-      return {clamped, clamped};
-    }
-  }
-  return {constants.constant_diameter[0], constants.constant_diameter[1]};
-}
 
 /** The RB_BLENDCONTROL bits of the blend factors and operations. */
 constexpr u32 kBlendControlFactorsOpsMask = 0x1FFF1FFF;
@@ -957,21 +605,12 @@ REX_GPU_XENOS_API bool IsMemExportStreamWritten(const xenos::MemExportStream& st
  * Stream constants that are not set up are skipped, as the export may not be on the control flow
  * path taken by the shader.
  *
- * With vertex_indices, a vertex shader with memexport address steps has each stream bounded to the
- * elements its exports can write: eA Y is followed through the steps from the vertex index range
- * in r0.x and the float constants, rounded outward as the host may round. aL relative register
- * writes follow the SPIR-V shaders.
- *
  * @param shader Shader with analyzed ucode.
- * @param ranges_out Receives the ranges with the bases masked to physical memory. A bounded range
- *                   is merged with the ranges it overlaps or touches, others are extended in place
- *                   when the base address repeats.
- * @param vertex_indices The vertex indices the host vertex shader starts with in r0.x, or null to
- *                       add whole streams.
+ * @param ranges_out Receives the ranges, extended in place when the base address repeats, with the
+ *                   bases masked to physical memory.
  */
 REX_GPU_XENOS_API void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,
-                                          std::vector<MemExportRange>& ranges_out,
-                                          const VertexIndexRange* vertex_indices = nullptr);
+                                          std::vector<MemExportRange>& ranges_out);
 
 /**
  * Whether AddMemExportRanges sees every stream the host shader may write through. The host checks
@@ -1022,35 +661,17 @@ inline bool IsMemExportWholeMemory(MemExportDestinations destinations) {
 
 /**
  * Whether a pipeline may be created on a background thread, its draws skipped until then. A
- * skipped memexport draw loses guest memory writes that are not redone, so with memexport_sync
- * the pipeline of a memexporting shader is created at the draw. Needs analyzed ucode.
+ * skipped memexport draw loses guest memory writes that are not redone, so the pipeline of a
+ * memexporting shader is created at the draw. Needs analyzed ucode.
  *
+ * @param vertex_shader The vertex shader of the pipeline.
  * @param pixel_shader The pixel shader of the pipeline, or null.
- * @param memexport_sync The async_memexport_sync setting.
+ * @return True when no shader of the pipeline writes eM.
  */
-inline bool IsAsyncPipelineCreationAllowed(const Shader& vertex_shader, const Shader* pixel_shader,
-                                           bool memexport_sync) {
-  if (!memexport_sync) {
-    return true;
-  }
+inline bool IsAsyncPipelineCreationAllowed(const Shader& vertex_shader,
+                                           const Shader* pixel_shader) {
   return !vertex_shader.GetMemExportEMWritten() &&
          !(pixel_shader && pixel_shader->GetMemExportEMWritten());
-}
-
-/**
- * Whether the shaders of a pipeline let it be created on a background thread, its draws skipped
- * until then. Without a pixel shader only with vertex_only, and never for a vertex shader that
- * exports to memory, as a skipped draw loses its guest memory writes. Needs analyzed ucode.
- *
- * @param pixel_shader The pixel shader of the pipeline, or null.
- * @param vertex_only The async_vertex_only_pipelines setting.
- */
-inline bool AreAsyncPipelineShadersAllowed(const Shader& vertex_shader, const Shader* pixel_shader,
-                                           bool vertex_only) {
-  if (pixel_shader) {
-    return true;
-  }
-  return vertex_only && !vertex_shader.GetMemExportEMWritten();
 }
 
 /**
@@ -1135,69 +756,9 @@ union ResolveEDRAMLayout {
      * first covered column and row when resolution scaling is active.
      */
     u32 fill_half_pixel_offset : 1;
-    /**
-     * Full resolve copies of 8_8_8_8_GAMMA decode the RGB samples to linear before averaging, and
-     * encode back to gamma only for 8_8_8_8 destinations (resolve_pwl_gamma_decode).
-     */
-    u32 decode_pwl_gamma : 1;
-    /** Full resolve copies of 16-bit fixed components have 10 fraction bits. */
-    u32 fixed16_s5_10 : 1;
   };
   ResolveEDRAMLayout() : packed(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(packed)); }
 };
-
-/**
- * Whether a full resolve copy with decode_pwl_gamma writes piecewise linear gamma back to the
- * destination: unsigned 8_8_8_8 destinations do, the others get linear values.
- */
-constexpr bool IsResolvePWLGammaDestination(xenos::ColorFormat format,
-                                            xenos::SurfaceNumberFormat number_format) {
-  return number_format == xenos::SurfaceNumberFormat::kUnsignedRepeatingFraction &&
-         (format == xenos::ColorFormat::k_8_8_8_8 || format == xenos::ColorFormat::k_8_8_8_8_A ||
-          format == xenos::ColorFormat::k_8_8_8_8_AS_16_16_16_16);
-}
-
-/**
- * Whether a resolve averages every sample of 8_8_8_8 or 2_10_10_10 to the same unsigned format with
- * no exponent bias, which resolve_integer_average does with 10 bits per component.
- */
-constexpr bool CanAverageResolveAsIntegers(xenos::ColorRenderTargetFormat source_format,
-                                           xenos::MSAASamples msaa_samples,
-                                           xenos::CopySampleSelect sample_select,
-                                           xenos::reg::RB_COPY_DEST_INFO dest_info) {
-  if (dest_info.copy_dest_exp_bias ||
-      dest_info.copy_dest_number != xenos::SurfaceNumberFormat::kUnsignedRepeatingFraction) {
-    return false;
-  }
-  if (!(msaa_samples == xenos::MSAASamples::k2X && sample_select == xenos::CopySampleSelect::k01) &&
-      !(msaa_samples == xenos::MSAASamples::k4X &&
-        sample_select == xenos::CopySampleSelect::k0123)) {
-    return false;
-  }
-  return (source_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 ||
-          source_format == xenos::ColorRenderTargetFormat::k_2_10_10_10 ||
-          source_format == xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10) &&
-         xenos::IsColorResolveFormatBitwiseEquivalent(source_format, dest_info.copy_dest_format);
-}
-
-/**
- * The full resolve copy's output for a color component of an 8_8_8_8_GAMMA source with
- * decode_pwl_gamma, as the shaders compute it.
- *
- * @param linear_code_sum Sum of the 10 bit linear codes of the averaged samples.
- * @param exp_bias_factor The destination exponent bias factor times 1 / the sample count.
- * @param pwl_gamma_destination From IsResolvePWLGammaDestination.
- */
-inline f32 GetResolvePWLGammaOutput(f32 linear_code_sum, f32 exp_bias_factor,
-                                    bool pwl_gamma_destination) {
-  f32 linear_code = linear_code_sum * exp_bias_factor;
-  if (pwl_gamma_destination) {
-    // Truncate like the encoder: floor(code) / step == floor(code / step).
-    u32 code = static_cast<u32>(std::min(std::max(linear_code, 0.0f), 1023.0f));
-    return static_cast<f32>(xenos::LinearCodeToPWLGammaByte(code)) * (1.0f / 255.0f);
-  }
-  return linear_code * (1.0f / 1023.0f);
-}
 
 /** Packed, small enough to be passed to the shaders in root and push constants. */
 union ResolveCoordinates {
@@ -1277,7 +838,18 @@ enum class ResolveCopyShaderIndex : u8 {
 
 struct REX_GPU_XENOS_API ResolveCopyShaderTraits {
   const char* debug_name;
-  /** Log2 of the bytes that the shader writes to the destination at once. */
+  /**
+   * True when the EDRAM source is bound as a raw buffer (ByteAddressBuffer in Direct3D). Hosts
+   * without raw buffers use a typed buffer with source_bpe_log2 byte elements instead.
+   */
+  bool source_is_raw;
+  /** Log2 of bytes per element of the EDRAM buffer type bound to the shader, at least 2. */
+  u32 source_bpe_log2;
+  /**
+   * Log2 of bytes per element of the destination buffer type bound to the shader. At least 2
+   * because the 128 megatexel minimum on Direct3D 10+ prevents binding the entire shared memory
+   * buffer with smaller elements (D3D12_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP).
+   */
   u32 dest_bpe_log2;
   /** Log2 of the pixel count in a thread group along X and Y, 64 threads per group preferred. */
   u32 group_size_x_log2, group_size_y_log2;
@@ -1363,20 +935,6 @@ struct REX_GPU_XENOS_API ResolveRequest {
   u32 rb_color_clear;
   u32 rb_color_clear_lo;
 
-  /**
-   * The color source is 8_8_8_8_GAMMA and resolve_pwl_gamma_decode is on, so copies decode it to
-   * linear (ResolveEDRAMLayout::decode_pwl_gamma).
-   */
-  bool decode_pwl_gamma = false;
-  /** Whether full resolves read 16-bit fixed components with 10 fraction bits. */
-  bool fixed16_s5_10 = false;
-  /** Whether copies that CanAverageResolveAsIntegers set ResolveCoordinates::average_integers. */
-  bool integer_average = false;
-
-  bool IsComparing() const {
-    return rb_copy_control.copy_command == xenos::CopyCommand::kConstantOne;
-  }
-
   bool IsCopyingDepth() const {
     return rb_copy_control.copy_src_select >= xenos::kMaxColorRenderTargets;
   }
@@ -1403,9 +961,6 @@ struct REX_GPU_XENOS_API ResolveRequest {
   ResolveCopyShaderIndex GetCopyShader(u32 draw_resolution_scale_x, u32 draw_resolution_scale_y,
                                        ResolveCopyShaderConstants& constants_out,
                                        u32& group_count_x_out, u32& group_count_y_out) const;
-
-  /** Log2 of the bytes per pixel, or per block if compressed, of the copy destination format. */
-  u32 GetCopyDestPixelSizeLog2() const;
 
   bool IsClearingDepth() const { return rb_copy_control.depth_clear_enable != 0; }
 
@@ -1477,25 +1032,6 @@ struct REX_GPU_XENOS_API ResolveRequest {
     return std::make_pair((width_samples_div_8 + static_cast<u32>(7)) >> 3, height_samples_div_8);
   }
 };
-
-/**
- * Returns the destination height that spaces the slices of a volume resolve.
- *
- * D3D writes the row pitch times the level height to RB_COPY_SURFACE_SLICE for volume resolves,
- * while copy_dest_height also depends on the source and destination rectangles. Other resolves and
- * an unset slice size keep copy_dest_height.
- *
- * @param rb_copy_surface_slice RB_COPY_SURFACE_SLICE, the slice size in blocks.
- */
-inline u32 GetResolveCopyDestSliceHeight(xenos::reg::RB_COPY_DEST_INFO rb_copy_dest_info,
-                                         xenos::reg::RB_COPY_DEST_PITCH rb_copy_dest_pitch,
-                                         u32 rb_copy_surface_slice) {
-  if (!rb_copy_dest_info.copy_dest_array || !rb_copy_surface_slice ||
-      !rb_copy_dest_pitch.copy_dest_pitch) {
-    return rb_copy_dest_pitch.copy_dest_height;
-  }
-  return std::min(rb_copy_surface_slice / rb_copy_dest_pitch.copy_dest_pitch, u32(0x3FFF));
-}
 
 /**
  * Returns the resolve info from the registers. An invalid resolve leaves info_out empty. It returns

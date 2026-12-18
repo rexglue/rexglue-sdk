@@ -70,7 +70,7 @@ u32 CountOpcode(const std::vector<u32>& words, u32 counted) {
 }  // namespace
 
 REX_TEST_CASE("Every OpPhi parent of a shader with a jump after exec_end is a block of the module",
-              "[gpu][shader][spirv]") {
+              "[gpu]") {
   for (auto type : {rex::xenos::ShaderType::kVertex, rex::xenos::ShaderType::kPixel}) {
     rex::test::SPIRVTranslateOptions options;
     options.type = type;
@@ -100,7 +100,7 @@ REX_TEST_CASE("Every OpPhi parent of a shader with a jump after exec_end is a bl
 }
 
 REX_TEST_CASE("A return outside a call goes on with the instruction after it",
-              "[gpu][shader][spirv]") {
+              "[gpu]") {
   namespace detail = rex::test::ucode_corpus_detail;
   // exec, ret, then at L2 exec_end.
   constexpr u32 kAddress = 2;
@@ -129,7 +129,7 @@ REX_TEST_CASE("A return outside a call goes on with the instruction after it",
 }
 
 REX_TEST_CASE("An instruction predicated on the result of setp_clr reads the predicate again",
-              "[gpu][shader][spirv]") {
+              "[gpu]") {
   namespace detail = rex::test::ucode_corpus_detail;
   using Scalar = rex::xenos::ucode::AluScalarOpcode;
   using Vector = rex::xenos::ucode::AluVectorOpcode;
@@ -163,7 +163,7 @@ REX_TEST_CASE("An instruction predicated on the result of setp_clr reads the pre
   CHECK(predicate_loads(Scalar::kSetpClr) == 2);
 }
 
-REX_TEST_CASE("Only pixel shaders demote in SPIR-V for a kill", "[gpu][shader][spirv]") {
+REX_TEST_CASE("Only pixel shaders demote in SPIR-V for a kill", "[gpu]") {
   namespace detail = rex::test::ucode_corpus_detail;
   using Scalar = rex::xenos::ucode::AluScalarOpcode;
   using Vector = rex::xenos::ucode::AluVectorOpcode;

@@ -105,7 +105,7 @@ std::vector<DrawRecordingCommandProcessor::Draw> Run(const std::vector<u32>& pac
 }  // namespace
 
 REX_TEST_CASE_METHOD(Fixture, "A draw with 16-bit indices in its packet reads them from there",
-                     "[gpu][pm4]") {
+                     "[gpu]") {
   u32 address = 0;
   const auto draws =
       Run(ImmediateDraw(rex::xenos::IndexFormat::kInt16, 3, {0x00010002, 0x00030000}), address);
@@ -125,7 +125,7 @@ REX_TEST_CASE_METHOD(Fixture, "A draw with 16-bit indices in its packet reads th
 }
 
 REX_TEST_CASE_METHOD(Fixture, "A draw with 32-bit indices in its packet reads them from there",
-                     "[gpu][pm4]") {
+                     "[gpu]") {
   u32 address = 0;
   const auto draws = Run(ImmediateDraw(rex::xenos::IndexFormat::kInt32, 3, {1, 2, 3}), address);
   REQUIRE(draws.size() == 1);

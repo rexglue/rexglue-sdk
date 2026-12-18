@@ -195,23 +195,6 @@ f32 LinearToPWLGamma(f32 linear);
 f32 PWLGammaByteToRoundTripLinear(u32 gamma);
 
 /**
- * Converts an 8 bit piecewise linear gamma value to its 10 bit linear code, the integer form of
- * PWLGammaToLinear.
- *
- * @param gamma Gamma value in bits 0:7.
- * @return Linear code from 0 to 1023.
- */
-u32 PWLGammaByteToLinearCode(u32 gamma);
-
-/**
- * Converts a 10 bit linear code to 8 bit piecewise linear gamma, truncating like LinearToPWLGamma.
- *
- * @param linear Linear code, clamped to 1023.
- * @return Gamma value from 0 to 255.
- */
-u32 LinearCodeToPWLGammaByte(u32 linear);
-
-/**
  * Converts a Xenos 7e3 color value to an IEEE 754 32 bit number without clamping.
  *
  * @param f10 Value in bits 0:9.
@@ -466,20 +449,21 @@ constexpr VertexFormat GetVertexFormatReadAs(VertexFormat format) {
     case 43:
       return VertexFormat::k_32_32_32_32;
     case 46:
+    case 51:
+    case 54:
+    case 59:
+    case 62:
+      return VertexFormat::k_32_32_32_32_FLOAT;
     case 48:
     case 49:
     case 50:
-    case 51:
     case 52:
     case 53:
-    case 54:
     case 55:
     case 56:
     case 58:
-    case 59:
     case 60:
     case 61:
-    case 62:
     case 63:
       return VertexFormat::k_32_32_32_FLOAT;
     default:

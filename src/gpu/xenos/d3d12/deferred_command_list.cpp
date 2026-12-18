@@ -117,10 +117,6 @@ void DeferredCommandList::Execute(ID3D12GraphicsCommandList* command_list,
                                        args.num_queries, args.destination_buffer,
                                        args.aligned_destination_buffer_offset);
       } break;
-      case Command::kD3DSetPredication: {
-        auto& args = *reinterpret_cast<const D3DSetPredicationArguments*>(stream);
-        command_list->SetPredication(args.buffer, args.aligned_buffer_offset, args.operation);
-      } break;
       case Command::kD3DIASetIndexBuffer: {
         auto view = reinterpret_cast<const D3D12_INDEX_BUFFER_VIEW*>(stream);
         command_list->IASetIndexBuffer(view->Format != DXGI_FORMAT_UNKNOWN ? view : nullptr);
@@ -150,14 +146,6 @@ void DeferredCommandList::Execute(ID3D12GraphicsCommandList* command_list,
       } break;
       case Command::kD3DOMSetStencilRef: {
         command_list->OMSetStencilRef(*reinterpret_cast<const UINT*>(stream));
-      } break;
-      case Command::kD3DResolveSubresourceRegion: {
-        if (command_list_1 != nullptr) {
-          auto& args = *reinterpret_cast<const D3DResolveSubresourceRegionArguments*>(stream);
-          command_list_1->ResolveSubresourceRegion(
-              args.dst_resource, args.dst_subresource, args.dst_x, args.dst_y, args.src_resource,
-              args.src_subresource, nullptr, args.format, args.resolve_mode);
-        }
       } break;
       case Command::kD3DOMSetFrontAndBackStencilRef: {
         auto args = reinterpret_cast<const UINT*>(stream);

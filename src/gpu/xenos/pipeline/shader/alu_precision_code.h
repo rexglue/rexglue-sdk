@@ -8,13 +8,12 @@
  *
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  *
- * @modified    Rien Gupta, 2026 - Moved the shader code steps of the console scalar estimates
- *              and toward zero sums and products out of the shader translators
+ * @modified    Rien Gupta, 2026 - The shader code steps of the toward zero sums and products
  */
 
 #pragma once
 
-#include <array>
+#include <span>
 
 #include <rex/types.h>
 
@@ -30,9 +29,11 @@ enum class IntOp : u8 {
   kShiftRight,
   kAdd,
   kSubtract,
-  kMultiply,
+  /** The high 32 bits of the unsigned product. */
+  kMultiplyHigh,
   kMin,
   kMax,
+  kSignedShiftRight,
   kSignedMax,
 };
 
@@ -41,385 +42,217 @@ enum class IntCompare : u8 {
   kEqual,
   kNotEqual,
   kLess,
-  kGreaterEqual,
   kGreater,
   kSignedGreaterEqual,
-};
-
-enum class FloatOp : u8 {
-  kAdd,
-  kSubtract,
-  kMultiply,
-};
-
-/** Ordered. */
-enum class FloatCompare : u8 {
-  kEqual,
-  kNotEqual,
-  kLess,
 };
 
 enum class BoolOp : u8 {
   kAnd,
   kOr,
-  kNotEqual,
 };
 
 /**
- * Emits the steps of alu::Rcp, Rsq, Sqrt, Exp or Log for the bits of a float, giving the bits of
- * the result. Every shift is below 32. The emitter provides, for 32-bit unsigned values and bools:
+ * Emits the steps of alu::AddBits, MultiplyBits, MultiplyAddBits and DotBits in integers, so the
+ * rounding, denormals and NaNs don't depend on the host. Every shift is below 32. The emitter
+ * provides, for 32-bit unsigned values and bools:
  * - Value Constant(u32);
- * - Value Int(IntOp, Value, Value), the low 32 bits for a multiply;
+ * - Value Int(IntOp, Value, Value);
  * - Value Compare(IntCompare, Value, Value), a bool;
  * - Value Select(Value condition, Value if_true, Value if_false);
  * - Value HighestBit(Value), the index of the highest set bit, 31 or more for 0;
- * - std::array<Value, 4> Coefficients(ScalarEstimateOp, Value segment), the segment's row.
+ * - Value Logical(BoolOp, Value, Value) for bools.
  */
 template <typename Emitter>
-Emitter::Value EmitScalarEstimate(Emitter& e, ScalarEstimateOp op, typename Emitter::Value bits) {
+class SumCodeEmitter {
+ public:
   using Value = Emitter::Value;
-  const ScalarEstimate& estimate = GetScalarEstimate(op);
-  auto constant = [&](u32 value) { return e.Constant(value); };
-  auto int_op = [&](IntOp int_op_code, Value a, Value b) { return e.Int(int_op_code, a, b); };
-  auto int_op_constant = [&](IntOp int_op_code, Value a, u32 b) {
-    return e.Int(int_op_code, a, e.Constant(b));
-  };
-  auto compare = [&](IntCompare compare_op, Value a, Value b) {
-    return e.Compare(compare_op, a, b);
-  };
-  auto select = [&](Value condition, Value a, Value b) { return e.Select(condition, a, b); };
-  auto round_to_odd_1 = [&](Value a) {
-    return int_op(IntOp::kOr, int_op_constant(IntOp::kShiftRight, a, 1),
-                  int_op_constant(IntOp::kAnd, a, 1));
-  };
-  auto shift_right_sticky = [&](Value a, u32 shift) {
-    return int_op(
-        IntOp::kOr,
-        int_op_constant(IntOp::kShiftLeft, int_op_constant(IntOp::kShiftRight, a, shift), 1),
-        int_op_constant(IntOp::kMin, int_op_constant(IntOp::kAnd, a, (u32{1} << shift) - 1), 1));
-  };
-  // floor(C1 * offset / 2^(low_bits + shift)) from 32-bit pieces.
-  auto split_linear = [&](Value c1, Value offset, u32 low_bits, u32 shift) {
-    const Value high =
-        int_op(IntOp::kMultiply, c1, int_op_constant(IntOp::kShiftRight, offset, low_bits));
-    const Value low =
-        int_op_constant(IntOp::kShiftRight,
-                        int_op(IntOp::kMultiply, c1,
-                               int_op_constant(IntOp::kAnd, offset, (u32{1} << low_bits) - 1)),
-                        low_bits);
-    return int_op_constant(IntOp::kShiftRight, int_op(IntOp::kAdd, high, low), shift);
-  };
 
-  const Value const_0 = constant(0);
-  const Value sign = int_op_constant(IntOp::kAnd, bits, UINT32_C(0x80000000));
-  const Value is_negative = compare(IntCompare::kNotEqual, sign, const_0);
-  const Value exponent =
-      int_op_constant(IntOp::kAnd, int_op_constant(IntOp::kShiftRight, bits, 23), 0xFF);
-  const Value is_exponent_0 = compare(IntCompare::kEqual, exponent, const_0);
-  const Value is_exponent_255 = compare(IntCompare::kEqual, exponent, constant(0xFF));
+  explicit SumCodeEmitter(Emitter& emitter) : e_(emitter) {}
 
-  // The segment and the offset within it, of the mantissa or for EXP of the fixed point fraction.
-  Value segment = const_0, offset = const_0, exp_integer = const_0, exp_fraction = const_0;
-  switch (op) {
-    case ScalarEstimateOp::kRcp:
-    case ScalarEstimateOp::kLog:
-      segment = int_op_constant(IntOp::kAnd, int_op_constant(IntOp::kShiftRight, bits, 18), 0x1F);
-      offset = int_op_constant(IntOp::kAnd, bits, 0x3FFFF);
-      break;
-    case ScalarEstimateOp::kRsq:
-    case ScalarEstimateOp::kSqrt:
-      // Segments 16 to 31 are for an odd unbiased exponent, an even biased one.
-      segment = int_op_constant(
-          IntOp::kXor,
-          int_op_constant(IntOp::kAnd, int_op_constant(IntOp::kShiftRight, bits, 19), 0x1F), 0x10);
-      offset = int_op_constant(IntOp::kAnd, bits, 0x7FFFF);
-      break;
-    case ScalarEstimateOp::kExp: {
-      // |x| truncated to fixed point with 23 fraction bits, the shifts clamped where the result is
-      // replaced anyway.
-      const Value significand =
-          int_op_constant(IntOp::kOr, int_op_constant(IntOp::kAnd, bits, 0x7FFFFF), 0x800000);
-      const Value shift_right = int_op_constant(
-          IntOp::kMin,
-          int_op(IntOp::kSubtract, constant(127), int_op_constant(IntOp::kMin, exponent, 127)), 24);
-      const Value shift_left = int_op_constant(
-          IntOp::kMin,
-          int_op_constant(IntOp::kSubtract, int_op_constant(IntOp::kMax, exponent, 127), 127), 7);
-      // A shift by 24 leaves 0 of the 24-bit significand.
-      const Value fixed = int_op(IntOp::kShiftLeft,
-                                 int_op(IntOp::kShiftRight, significand, shift_right), shift_left);
-      exp_integer = int_op_constant(IntOp::kShiftRight, fixed, 23);
-      exp_fraction = int_op_constant(IntOp::kAnd, fixed, 0x7FFFFF);
-      // 2^-(i + f) = 2^-(i + 1) * 2^(1 - f), with 1 - f in ones' complement.
-      const Value mantissa_input =
-          select(is_negative, int_op_constant(IntOp::kXor, exp_fraction, 0x7FFFFF), exp_fraction);
-      segment = int_op_constant(IntOp::kShiftRight, mantissa_input, 18);
-      offset = int_op_constant(IntOp::kAnd, mantissa_input, 0x3FFFF);
-    } break;
+  Value Add(Value a, Value b) {
+    const Operand a_operand = GetOperand(a), b_operand = GetOperand(b);
+    return e_.Select(
+        e_.Logical(BoolOp::kOr, a_operand.special.condition, b_operand.special.condition),
+        AddSpecials(a_operand.special, b_operand.special),
+        AddTerms(a_operand.term, b_operand.term));
   }
 
-  const std::array<Value, 4> coefficients = e.Coefficients(op, segment);
-  const Value square_input = shift_right_sticky(offset, estimate.square_input_shift);
-  const Value square = round_to_odd_1(
-      int_op_constant(IntOp::kShiftRight, int_op(IntOp::kMultiply, square_input, square_input),
-                      estimate.square_shift));
-  const Value square_coarse = int_op_constant(
-      IntOp::kShiftLeft,
-      round_to_odd_1(int_op_constant(IntOp::kShiftRight, square, estimate.square_coarse_shift)),
-      estimate.square_coarse_shift + 1);
-  Value cubic =
-      int_op(IntOp::kMultiply, coefficients[3], shift_right_sticky(offset, estimate.block_shift));
-  if (estimate.cubic_rounds_up) {
-    cubic = int_op_constant(IntOp::kAdd, cubic, (u32{1} << estimate.cubic_shift) - 1);
+  Value Multiply(Value a, Value b) {
+    const Operand product = GetProduct(a, b);
+    return e_.Select(product.special.condition, product.special.bits,
+                     Assemble(product.term.sign, product.term.exponent, product.term.mantissa));
   }
-  cubic = round_to_odd_1(int_op_constant(IntOp::kShiftRight, cubic, estimate.cubic_shift));
-  const Value quadratic = int_op(IntOp::kMultiply, coefficients[2], square);
-  const Value cubic_term = int_op(IntOp::kMultiply, cubic, square_coarse);
 
-  Value result = const_0;
-  switch (op) {
-    case ScalarEstimateOp::kRcp:
-    case ScalarEstimateOp::kRsq: {
-      const u32 offset_bits = op == ScalarEstimateOp::kRcp ? 18 : 19;
-      const Value higher_order =
-          int_op(IntOp::kAdd, coefficients[0],
-                 int_op_constant(IntOp::kShiftRight,
-                                 int_op(IntOp::kSubtract, quadratic, cubic_term), offset_bits - 3));
-      // The linear term is subtracted in ones' complement.
-      const Value mantissa = int_op_constant(
-          IntOp::kShiftRight,
-          int_op(IntOp::kSubtract, higher_order,
-                 int_op_constant(IntOp::kAdd,
-                                 split_linear(coefficients[1], offset, 12, offset_bits - 12), 1)),
-          1);
-      if (op == ScalarEstimateOp::kRsq) {
-        result = int_op(
-            IntOp::kAdd,
-            int_op_constant(IntOp::kShiftLeft,
-                            int_op(IntOp::kSubtract, constant(189),
-                                   int_op_constant(IntOp::kShiftRight,
-                                                   int_op_constant(IntOp::kAdd, exponent, 1), 1)),
-                            23),
-            mantissa);
-        result = select(is_exponent_255, const_0, result);
-        result = select(is_negative, constant(UINT32_C(0xFFC00000)), result);
-      } else {
-        const Value magnitude =
-            int_op(IntOp::kAdd,
-                   int_op_constant(IntOp::kShiftLeft,
-                                   int_op(IntOp::kSubtract, constant(252), exponent), 23),
-                   mantissa);
-        // Results below the normal range are +0 whatever the sign.
-        result = select(compare(IntCompare::kSignedGreaterEqual, magnitude, constant(1 << 23)),
-                        int_op(IntOp::kOr, sign, magnitude), const_0);
-        result = select(is_exponent_255, sign, result);
-      }
-      // Denormals are zero.
-      result =
-          select(is_exponent_0, int_op_constant(IntOp::kOr, sign, UINT32_C(0x7F800000)), result);
-    } break;
-    case ScalarEstimateOp::kSqrt: {
-      const Value higher_order = int_op(
-          IntOp::kSubtract, coefficients[0],
-          int_op_constant(
-              IntOp::kShiftRight,
-              int_op_constant(IntOp::kAdd, int_op(IntOp::kSubtract, quadratic, cubic_term), 0x7FFF),
-              15));
-      // The mantissa of a result in [1, 2).
-      const Value mantissa = int_op_constant(
-          IntOp::kAnd,
-          int_op_constant(
-              IntOp::kShiftRight,
-              int_op(IntOp::kAdd, split_linear(coefficients[1], offset, 12, 6), higher_order), 2),
-          0x7FFFFF);
-      result = int_op(
-          IntOp::kOr,
-          int_op_constant(
-              IntOp::kShiftLeft,
-              int_op_constant(IntOp::kShiftRight, int_op_constant(IntOp::kAdd, exponent, 127), 1),
-              23),
-          mantissa);
-      result = select(is_exponent_255, bits, result);
-      result = select(is_negative, constant(UINT32_C(0xFFC00000)), result);
-      // Denormals are zero.
-      result = select(is_exponent_0, sign, result);
-    } break;
-    case ScalarEstimateOp::kExp: {
-      const Value higher_order = int_op(
-          IntOp::kAdd, coefficients[0],
-          int_op_constant(IntOp::kShiftRight, int_op(IntOp::kAdd, quadratic, cubic_term), 14));
-      // floor((C1 * offset + higher_order * 2^17) / 2^19) in 32 bits.
-      const Value linear_low = int_op(
-          IntOp::kAdd,
-          int_op(IntOp::kMultiply, coefficients[1], int_op_constant(IntOp::kAnd, offset, 0x1FF)),
-          int_op_constant(IntOp::kShiftLeft, int_op_constant(IntOp::kAnd, higher_order, 3), 17));
-      const Value linear_high = int_op(
-          IntOp::kAdd,
-          int_op(IntOp::kMultiply, coefficients[1], int_op_constant(IntOp::kShiftRight, offset, 9)),
-          int_op_constant(IntOp::kShiftRight, linear_low, 9));
-      const Value mantissa =
-          int_op_constant(IntOp::kAnd,
-                          int_op(IntOp::kAdd, int_op_constant(IntOp::kShiftRight, higher_order, 2),
-                                 int_op_constant(IntOp::kShiftRight, linear_high, 10)),
-                          0x7FFFFF);
-      const Value positive = int_op(
-          IntOp::kOr,
-          int_op_constant(IntOp::kShiftLeft, int_op_constant(IntOp::kAdd, exp_integer, 127), 23),
-          mantissa);
-      // Results below the normal range are +0.
-      const Value negative =
-          select(compare(IntCompare::kGreaterEqual, exp_integer, constant(126)), const_0,
-                 int_op(IntOp::kOr,
-                        int_op_constant(IntOp::kShiftLeft,
-                                        int_op(IntOp::kSubtract, constant(126), exp_integer), 23),
-                        mantissa));
-      const Value negative_exact =
-          select(compare(IntCompare::kLess, exp_integer, constant(127)),
-                 int_op_constant(IntOp::kShiftLeft,
-                                 int_op(IntOp::kSubtract, constant(127), exp_integer), 23),
-                 const_0);
-      result = select(
-          is_negative,
-          select(compare(IntCompare::kEqual, exp_fraction, const_0), negative_exact, negative),
-          positive);
-      result = select(compare(IntCompare::kGreaterEqual, exponent, constant(127 + 7)),
-                      select(is_negative, const_0, constant(UINT32_C(0x7F800000))), result);
-      // Denormals are zero.
-      result = select(is_exponent_0, constant(UINT32_C(0x3F800000)), result);
-    } break;
-    case ScalarEstimateOp::kLog: {
-      // log2 of the mantissa with 25 fraction bits.
-      const Value mantissa_log = int_op(
-          IntOp::kSubtract,
-          int_op(IntOp::kAdd, coefficients[0], split_linear(coefficients[1], offset, 9, 8)),
-          int_op_constant(
-              IntOp::kShiftRight,
-              int_op_constant(IntOp::kAdd, int_op(IntOp::kSubtract, quadratic, cubic_term), 0x7FFF),
-              15));
-      // The exponent added, negative sums negated in ones' complement.
-      const Value is_below_1 = compare(IntCompare::kLess, exponent, constant(127));
-      const Value magnitude =
-          select(is_below_1,
-                 int_op(IntOp::kOr,
-                        int_op_constant(IntOp::kShiftLeft,
-                                        int_op(IntOp::kSubtract, constant(126), exponent), 25),
-                        int_op_constant(IntOp::kXor, mantissa_log, 0x1FFFFFF)),
-                 int_op(IntOp::kOr,
-                        int_op_constant(IntOp::kShiftLeft,
-                                        int_op_constant(IntOp::kSubtract, exponent, 127), 25),
-                        mantissa_log));
-      // Normalized with the low bits truncated, one of the shifts is 0. A zero magnitude, with no
-      // highest bit, is replaced below.
-      const Value msb = int_op_constant(IntOp::kMin, e.HighestBit(magnitude), 31);
-      const Value significand = int_op(
-          IntOp::kShiftLeft,
-          int_op(IntOp::kShiftRight, magnitude,
-                 int_op_constant(IntOp::kSubtract, int_op_constant(IntOp::kMax, msb, 23), 23)),
-          int_op(IntOp::kSubtract, constant(23), int_op_constant(IntOp::kMin, msb, 23)));
-      result = int_op(
-          IntOp::kOr, select(is_below_1, constant(UINT32_C(0x80000000)), const_0),
-          int_op(IntOp::kOr,
-                 int_op_constant(IntOp::kShiftLeft, int_op_constant(IntOp::kAdd, msb, 102), 23),
-                 int_op_constant(IntOp::kAnd, significand, 0x7FFFFF)));
-      result = select(compare(IntCompare::kEqual, magnitude, const_0), const_0, result);
-      result = select(is_exponent_255, bits, result);
-      result = select(is_negative, constant(UINT32_C(0xFFC00000)), result);
-      // Denormals are zero, and the sign of a zero doesn't matter.
-      result = select(is_exponent_0, constant(UINT32_C(0xFF800000)), result);
-    } break;
+  Value MultiplyAdd(Value a, Value b, Value c) {
+    const Operand product = GetProduct(a, b);
+    const Operand c_operand = GetOperand(c);
+    return e_.Select(
+        e_.Logical(BoolOp::kOr, product.special.condition, c_operand.special.condition),
+        AddSpecials(product.special, c_operand.special), AddTerms(product.term, c_operand.term));
   }
-  // NaNs pass through.
-  return select(compare(IntCompare::kGreater, int_op_constant(IntOp::kAnd, bits, 0x7FFFFFFF),
-                        constant(UINT32_C(0x7F800000))),
-                bits, result);
-}
 
-/**
- * Emits a sum or product of floats or float vectors rounded toward zero, with the result rounded
- * to nearest and the exact error of that rounding: steps the result toward zero by a unit if the
- * error shows it rounded away, and saturates overflow from finite operands. The emitter provides,
- * for floats and bools of the operands' width:
- * - Value FloatConstant(f32);
- * - Value Float(FloatOp, Value, Value), not fused or reassociated;
- * - Value Absolute(Value);
- * - Value Compare(FloatCompare, Value, Value);
- * - Value Logical(BoolOp, Value, Value);
- * - Value Select(Value condition, Value if_true, Value if_false);
- * - Value StepDown(Value), the bits minus 1.
- */
-template <typename Emitter>
-Emitter::Value EmitRoundTowardZero(Emitter& e, typename Emitter::Value rounded,
-                                   typename Emitter::Value error, typename Emitter::Value a,
-                                   typename Emitter::Value b) {
-  using Value = Emitter::Value;
-  const Value zero = e.FloatConstant(0.0f);
-  const Value infinity = e.FloatConstant(INFINITY);
-  // Opposite signs mean the rounding went away from zero.
-  Value step = e.Logical(BoolOp::kAnd, e.Compare(FloatCompare::kNotEqual, error, zero),
-                         e.Logical(BoolOp::kNotEqual, e.Compare(FloatCompare::kLess, error, zero),
-                                   e.Compare(FloatCompare::kLess, rounded, zero)));
-  step = e.Logical(BoolOp::kAnd, step, e.Compare(FloatCompare::kNotEqual, rounded, zero));
-  // Overflow from finite operands saturates.
-  const Value overflowed =
-      e.Logical(BoolOp::kAnd, e.Compare(FloatCompare::kEqual, e.Absolute(rounded), infinity),
-                e.Logical(BoolOp::kAnd, e.Compare(FloatCompare::kNotEqual, e.Absolute(a), infinity),
-                          e.Compare(FloatCompare::kNotEqual, e.Absolute(b), infinity)));
-  step = e.Logical(BoolOp::kOr, step, overflowed);
-  return e.Select(step, e.StepDown(rounded), rounded);
-}
-
-/** a + b rounded toward zero, see EmitRoundTowardZero. */
-template <typename Emitter>
-Emitter::Value EmitAddTowardZero(Emitter& e, typename Emitter::Value a, typename Emitter::Value b) {
-  using Value = Emitter::Value;
-  const Value sum = e.Float(FloatOp::kAdd, a, b);
-  // Two-sum error of the rounded sum, exact unless it overflowed.
-  const Value b_rounded = e.Float(FloatOp::kSubtract, sum, a);
-  const Value error = e.Float(
-      FloatOp::kAdd, e.Float(FloatOp::kSubtract, a, e.Float(FloatOp::kSubtract, sum, b_rounded)),
-      e.Float(FloatOp::kSubtract, b, b_rounded));
-  return EmitRoundTowardZero(e, sum, error, a, b);
-}
-
-/**
- * a * b rounded toward zero, see EmitRoundTowardZero. A fused multiply-add is not guaranteed to be
- * fused on every host, so the error comes from a Veltkamp split and a Dekker sum. The operands are
- * first scaled by powers of two, normal ones into [2^-32, 2^32), so no step overflows or loses bits
- * below the normal range, and the error is exact whenever the product is normal or overflows.
- */
-template <typename Emitter>
-Emitter::Value EmitMultiplyTowardZero(Emitter& e, typename Emitter::Value a,
-                                      typename Emitter::Value b) {
-  using Value = Emitter::Value;
-  const Value product = e.Float(FloatOp::kMultiply, a, b);
-  const Value one = e.FloatConstant(1.0f);
-  auto scale = [&](Value value) {
-    // Exact: [1, 2^128) by 2^-64 and [2^-149, 1) by 2^64, then halfway again by 2^32.
-    for (f32 factor : {0x1p64f, 0x1p32f}) {
-      value = e.Float(FloatOp::kMultiply, value,
-                      e.Select(e.Compare(FloatCompare::kLess, e.Absolute(value), one),
-                               e.FloatConstant(factor), e.FloatConstant(1.0f / factor)));
+  /** a and b have the same size, and addend is null without one. */
+  Value Dot(std::span<const Value> a, std::span<const Value> b, const Value* addend) {
+    Operand first = addend ? GetOperand(*addend) : GetProduct(a.back(), b.back());
+    Special special{first.special.condition, WithGeneratedNaN(first.special.bits)};
+    // In halves of the last mantissa bit at the exponent.
+    Value sum = GetSigned(first.term.sign, Shift(IntOp::kShiftLeft, first.term.mantissa, 1));
+    Value exponent = first.term.exponent;
+    for (size_t i = a.size() - (addend ? 0 : 1); i-- > 0;) {
+      const Operand product = GetProduct(a[i], b[i]);
+      const Value carry = Shift(IntOp::kShiftRight, GetMagnitude(sum), 25);
+      sum = e_.Int(IntOp::kSignedShiftRight, sum, carry);
+      exponent = e_.Int(IntOp::kAdd, exponent, carry);
+      const Value value =
+          GetSigned(product.term.sign, Shift(IntOp::kShiftLeft, product.term.mantissa, 1));
+      const Value larger_exponent = e_.Int(IntOp::kSignedMax, exponent, product.term.exponent);
+      auto align = [&](Value term, Value term_exponent) {
+        return e_.Int(
+            IntOp::kSignedShiftRight, term,
+            With(IntOp::kMin, e_.Int(IntOp::kSubtract, larger_exponent, term_exponent), 31));
+      };
+      sum = e_.Int(IntOp::kAdd, align(sum, exponent), align(value, product.term.exponent));
+      exponent = larger_exponent;
+      const Value product_special = WithGeneratedNaN(product.special.bits);
+      const Value both_special =
+          e_.Select(e_.Compare(IntCompare::kEqual, special.bits, product_special), special.bits,
+                    e_.Constant(kGeneratedNaN));
+      special.bits =
+          e_.Select(product.special.condition,
+                    e_.Select(special.condition, both_special, product_special), special.bits);
+      special.condition = e_.Logical(BoolOp::kOr, special.condition, product.special.condition);
     }
-    return value;
+    return e_.Select(special.condition, special.bits,
+                     Pack(With(IntOp::kAnd, sum, kSignBit), GetMagnitude(sum),
+                          With(IntOp::kSubtract, exponent, 1)));
+  }
+
+ private:
+  static constexpr u32 kSignBit = UINT32_C(0x80000000);
+  static constexpr u32 kInfinity = UINT32_C(0x7F800000);
+  /** Below the exponent of every product, even after adding two of them. */
+  static constexpr u32 kZeroExponent = static_cast<u32>(-1024);
+
+  /** mantissa * 2^(exponent - 150), the mantissa 0 or 24 bits, the sign in bit 31. */
+  struct Term {
+    Value sign;
+    Value mantissa;
+    Value exponent;
   };
-  const Value a_scaled = scale(a), b_scaled = scale(b);
-  const Value product_scaled = e.Float(FloatOp::kMultiply, a_scaled, b_scaled);
-  const Value split_factor = e.FloatConstant(4097.0f);
-  auto split = [&](Value value, Value& high, Value& low) {
-    const Value scaled = e.Float(FloatOp::kMultiply, value, split_factor);
-    high = e.Float(FloatOp::kSubtract, scaled, e.Float(FloatOp::kSubtract, scaled, value));
-    low = e.Float(FloatOp::kSubtract, value, high);
+  /** The bits of an infinity or a NaN, if the condition is true. */
+  struct Special {
+    Value condition;
+    Value bits;
   };
-  Value a_high = a_scaled, a_low = a_scaled, b_high = b_scaled, b_low = b_scaled;
-  split(a_scaled, a_high, a_low);
-  split(b_scaled, b_high, b_low);
-  // The scaled product rounded the same way as the product.
-  Value error =
-      e.Float(FloatOp::kSubtract, e.Float(FloatOp::kMultiply, a_high, b_high), product_scaled);
-  error = e.Float(FloatOp::kAdd, error, e.Float(FloatOp::kMultiply, a_high, b_low));
-  error = e.Float(FloatOp::kAdd, error, e.Float(FloatOp::kMultiply, a_low, b_high));
-  error = e.Float(FloatOp::kAdd, error, e.Float(FloatOp::kMultiply, a_low, b_low));
-  return EmitRoundTowardZero(e, product, error, a, b);
-}
+  struct Operand {
+    Term term;
+    Special special;
+  };
+
+  Value With(IntOp op, Value a, u32 b) { return e_.Int(op, a, e_.Constant(b)); }
+  Value Shift(IntOp op, Value a, u32 shift) { return With(op, a, shift); }
+
+  Value IsNaN(Value bits) {
+    return e_.Compare(IntCompare::kGreater, With(IntOp::kAnd, bits, 0x7FFFFFFF),
+                      e_.Constant(kInfinity));
+  }
+  Value WithGeneratedNaN(Value bits) {
+    return e_.Select(IsNaN(bits), e_.Constant(kGeneratedNaN), bits);
+  }
+  /** The value negated if bit 31 of the sign is set. */
+  Value GetSigned(Value sign, Value value) {
+    const Value mask = Shift(IntOp::kSignedShiftRight, sign, 31);
+    return e_.Int(IntOp::kSubtract, e_.Int(IntOp::kXor, value, mask), mask);
+  }
+  Value GetMagnitude(Value value) { return GetSigned(value, value); }
+
+  Operand GetOperand(Value bits) {
+    const Value zero = e_.Constant(0);
+    const Value exponent = With(IntOp::kAnd, Shift(IntOp::kShiftRight, bits, 23), 0xFF);
+    const Value is_zero = e_.Compare(IntCompare::kEqual, exponent, zero);
+    const Value mantissa = With(IntOp::kOr, With(IntOp::kAnd, bits, 0x7FFFFF), UINT32_C(0x800000));
+    return {{With(IntOp::kAnd, bits, kSignBit), e_.Select(is_zero, zero, mantissa),
+             e_.Select(is_zero, e_.Constant(kZeroExponent), exponent)},
+            {e_.Compare(IntCompare::kEqual, exponent, e_.Constant(0xFF)), bits}};
+  }
+
+  Operand GetProduct(Value a, Value b) {
+    const Operand a_operand = GetOperand(a), b_operand = GetOperand(b);
+    // The 47 or 48 bit product without its low 23 bits.
+    const Value product =
+        e_.Int(IntOp::kMultiplyHigh, Shift(IntOp::kShiftLeft, a_operand.term.mantissa, 8),
+               Shift(IntOp::kShiftLeft, b_operand.term.mantissa, 1));
+    const Value carry = Shift(IntOp::kShiftRight, product, 24);
+    const Value is_nonzero = e_.Compare(IntCompare::kNotEqual, product, e_.Constant(0));
+    const Value sign = e_.Int(IntOp::kXor, a_operand.term.sign, b_operand.term.sign);
+    const Value exponent =
+        e_.Int(IntOp::kAdd, e_.Int(IntOp::kAdd, a_operand.term.exponent, b_operand.term.exponent),
+               With(IntOp::kSubtract, carry, 127));
+    return {{e_.Select(is_nonzero, sign, e_.Constant(0)),
+             e_.Int(IntOp::kShiftRight, product, carry), exponent},
+            {e_.Logical(
+                 BoolOp::kAnd, is_nonzero,
+                 e_.Logical(BoolOp::kOr, a_operand.special.condition, b_operand.special.condition)),
+             e_.Select(IsNaN(a), a, e_.Select(IsNaN(b), b, With(IntOp::kOr, sign, kInfinity)))}};
+  }
+
+  /** Either is an infinity or a NaN. */
+  Value AddSpecials(const Special& a, const Special& b) {
+    const Value both = e_.Logical(BoolOp::kAnd, a.condition, b.condition);
+    const Value opposite =
+        e_.Logical(BoolOp::kAnd, both, e_.Compare(IntCompare::kNotEqual, a.bits, b.bits));
+    const Value infinities =
+        e_.Select(opposite, e_.Constant(kGeneratedNaN), e_.Select(a.condition, a.bits, b.bits));
+    return e_.Select(
+        e_.Logical(BoolOp::kAnd, a.condition, IsNaN(a.bits)), a.bits,
+        e_.Select(e_.Logical(BoolOp::kAnd, b.condition, IsNaN(b.bits)), b.bits, infinities));
+  }
+
+  Value AddTerms(const Term& a, const Term& b) {
+    const Value a_larger = e_.Compare(IntCompare::kSignedGreaterEqual, a.exponent, b.exponent);
+    const Value sign = e_.Select(a_larger, a.sign, b.sign);
+    const Value larger = Shift(IntOp::kShiftLeft, e_.Select(a_larger, a.mantissa, b.mantissa), 1);
+    const Value smaller = Shift(IntOp::kShiftLeft, e_.Select(a_larger, b.mantissa, a.mantissa), 1);
+    const Value exponent = e_.Int(IntOp::kSignedMax, a.exponent, b.exponent);
+    const Value shift =
+        With(IntOp::kMin, GetMagnitude(e_.Int(IntOp::kSubtract, a.exponent, b.exponent)), 31);
+    // Rounding the smaller term down takes the sum toward zero, the larger one's sign is positive.
+    const Value sum =
+        e_.Int(IntOp::kAdd, larger,
+               e_.Int(IntOp::kSignedShiftRight,
+                      GetSigned(e_.Int(IntOp::kXor, a.sign, b.sign), smaller), shift));
+    // Terms that cancel have opposite signs, so they give +0, and only -0 + -0 gives -0.
+    const Value zero_sign = e_.Int(IntOp::kAnd, a.sign, b.sign);
+    return e_.Select(e_.Compare(IntCompare::kEqual, sum, e_.Constant(0)), zero_sign,
+                     Pack(e_.Int(IntOp::kXor, sign, With(IntOp::kAnd, sum, kSignBit)),
+                          GetMagnitude(sum), With(IntOp::kSubtract, exponent, 1)));
+  }
+
+  /** magnitude * 2^(exponent - 150) cut to 24 bits, or +0 for a magnitude of 0. */
+  Value Pack(Value sign, Value magnitude, Value exponent) {
+    const Value highest_bit = e_.HighestBit(With(IntOp::kOr, magnitude, 1));
+    const Value mantissa =
+        Shift(IntOp::kShiftRight,
+              e_.Int(IntOp::kShiftLeft, magnitude, With(IntOp::kXor, highest_bit, 31)), 8);
+    return e_.Select(
+        e_.Compare(IntCompare::kEqual, magnitude, e_.Constant(0)), e_.Constant(0),
+        Assemble(sign, e_.Int(IntOp::kAdd, exponent, With(IntOp::kSubtract, highest_bit, 23)),
+                 mantissa));
+  }
+
+  /** Overflow saturates and denormals are flushed. */
+  Value Assemble(Value sign, Value exponent, Value mantissa) {
+    const Value normal = e_.Int(IntOp::kOr, Shift(IntOp::kShiftLeft, exponent, 23),
+                                With(IntOp::kAnd, mantissa, 0x7FFFFF));
+    const Value saturated =
+        e_.Select(e_.Compare(IntCompare::kSignedGreaterEqual, exponent, e_.Constant(255)),
+                  e_.Constant(0x7F7FFFFF), normal);
+    return e_.Int(IntOp::kOr, sign,
+                  e_.Select(e_.Compare(IntCompare::kSignedGreaterEqual, e_.Constant(0), exponent),
+                            e_.Constant(0), saturated));
+  }
+
+  Emitter& e_;
+};
 
 }  // namespace rex::gpu::alu

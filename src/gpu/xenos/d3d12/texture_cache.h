@@ -14,7 +14,6 @@
 #include <array>
 #include <functional>
 #include <memory>
-#include <span>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -101,15 +100,7 @@ class D3D12TextureCache final : public TextureCache {
    *
    * @param used_texture_mask Mask of the used texture fetch constants.
    */
-  void RequestTextures(u32 used_texture_mask) override {
-    RequestTextures(used_texture_mask, used_texture_mask);
-  }
-  /**
-   * @param textures_3d_as_2d_mask Fetch constants whose 3D textures shaders may sample through 1D
-   *     and 2D bindings, which take the slice 0 copy of texture_3d_to_2d. 1D and 2D bindings of the
-   *     3D textures of other fetch constants are null.
-   */
-  void RequestTextures(u32 used_texture_mask, u32 textures_3d_as_2d_mask);
+  void RequestTextures(u32 used_texture_mask) override;
 
   /**
    * Reports whether stored texture SRV keys match the current bindings and host shader binding
@@ -187,8 +178,6 @@ class D3D12TextureCache final : public TextureCache {
                                                   u32 element_size_bytes_pow2);
   /** Like CreateCurrentScaledResolveRangeUintPow2SRV, but for a ByteAddressBuffer. */
   void CreateCurrentScaledResolveRangeRawSRV(D3D12_CPU_DESCRIPTOR_HANDLE handle);
-  /** Like CreateCurrentScaledResolveRangeUintPow2UAV, but for a RWByteAddressBuffer. */
-  void CreateCurrentScaledResolveRangeRawUAV(D3D12_CPU_DESCRIPTOR_HANDLE handle);
   void TransitionCurrentScaledResolveRange(D3D12_RESOURCE_STATES new_state);
   u64 GetCurrentScaledResolveRangeStart() const {
     return scaled_resolve_current_range_start_scaled_;
@@ -229,9 +218,6 @@ class D3D12TextureCache final : public TextureCache {
  protected:
   bool IsSignedVersionSeparateForFormat(TextureKey key) const override;
   bool IsScaledResolveSupportedForFormat(TextureKey key) const override;
-  bool CanLoadScaledResolvesAt1x() const override;
-  /** The DXBC translator fetches wide 1D textures from their rows. */
-  bool IsWide1DTextureSupported() const override { return true; }
   u32 GetHostFormatSwizzle(TextureKey key) const override;
 
   u32 GetMaxHostTextureWidthHeight(xenos::DataDimension dimension) const override;
@@ -246,31 +232,6 @@ class D3D12TextureCache final : public TextureCache {
   void UpdateHostTextureBindings(u32 fetch_constant_mask) override;
 
  private:
-  class D3D12Texture;
-  /** The base or the mips of a texture over scaled resolve data loading at 1x. */
-  struct NativeSource {
-    u32 guest_address = 0;
-    /** 0 without levels to load from it. */
-    u32 guest_size = 0;
-    u32 buffer_offset = 0;
-    std::vector<ScaledResolveRun> runs;
-  };
-  /**
-   * Records the copy of the sources from shared memory to the buffer, in unordered access, and the
-   * downscales of their scaled pages over it.
-   */
-  bool DownscaleNativeSources(std::span<const NativeSource> sources, ID3D12Resource* buffer);
-  /** Loads levels level_first to level_last, 0 being the base. */
-  bool LoadHostTextureLevelsFromResidentMemory(D3D12Texture& texture, u32 level_first,
-                                               u32 level_last);
-  /**
-   * Makes the mips in level_mask from the levels above them with unordered access, leaving the
-   * texture a non-pixel shader resource.
-   */
-  bool GenerateScaledMips(D3D12Texture& texture, u32 level_mask);
-  /** Whether views of the format can make mips: typed unordered access stores and loads. */
-  bool IsScaledMipGenerationSupported(DXGI_FORMAT view_format);
-
   using HostFormat = D3D12TextureHostFormat;
 
   class D3D12Texture final : public Texture {
@@ -319,14 +280,9 @@ class D3D12TextureCache final : public TextureCache {
       srv_descriptors_.emplace(descriptor_key, descriptor_index);
     }
 
-    /** The typed format mips are generated through, or unknown when they load. */
-    DXGI_FORMAT GetScaledMipFormat() const { return scaled_mip_format_; }
-    void SetScaledMipFormat(DXGI_FORMAT format) { scaled_mip_format_ = format; }
-
    private:
     Microsoft::WRL::ComPtr<ID3D12Resource> resource_;
     D3D12_RESOURCE_STATES resource_state_;
-    DXGI_FORMAT scaled_mip_format_ = DXGI_FORMAT_UNKNOWN;
     std::unique_ptr<D3D12Texture> texture_3d_as_2d_;
 
     /** Bindful uses the non shader visible cache, bindless the global shader visible heap. */
@@ -433,18 +389,6 @@ class D3D12TextureCache final : public TextureCache {
   }
 
   /**
-   * Whether the texture has a descriptor in the host binding: not where the dimensions differ, nor
-   * for a 3D texture in a 1D or 2D binding outside textures_3d_as_2d_mask_.
-   */
-  bool IsHostBindingUsed(const D3D12Shader::TextureBinding& host_shader_binding,
-                         xenos::DataDimension dimension) const {
-    return AreDimensionsCompatible(host_shader_binding.dimension, dimension) &&
-           (dimension != xenos::DataDimension::k3D ||
-            host_shader_binding.dimension == xenos::FetchOpDimension::k3DOrStacked ||
-            (textures_3d_as_2d_mask_ & (UINT32_C(1) << host_shader_binding.fetch_constant)));
-  }
-
-  /**
    * Returns the index of an existing or new descriptor, cached for bindful or global for bindless,
    * or UINT32_MAX if creation failed.
    *
@@ -492,17 +436,10 @@ class D3D12TextureCache final : public TextureCache {
 
   D3D12CommandProcessor& command_processor_;
   bool bindless_resources_used_;
-  /** From the latest RequestTextures. */
-  u32 textures_3d_as_2d_mask_ = 0;
 
   Microsoft::WRL::ComPtr<ID3D12RootSignature> load_root_signature_;
   std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, kLoadShaderCount> load_pipelines_;
   std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, kLoadShaderCount> load_pipelines_scaled_;
-  /** With the load root signature, only with resolution scaling. */
-  Microsoft::WRL::ComPtr<ID3D12PipelineState> mip_generate_pipeline_;
-  Microsoft::WRL::ComPtr<ID3D12PipelineState> mip_generate_3d_pipeline_;
-  /** Per DXGI format: 0 not checked, 1 unsupported, 2 supported. */
-  std::array<u8, 256> scaled_mip_format_support_ = {};
 
   std::vector<SRVDescriptorCachePage> srv_descriptor_cache_;
   u32 srv_descriptor_cache_allocated_;
