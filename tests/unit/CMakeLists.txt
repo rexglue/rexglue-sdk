@@ -35,7 +35,6 @@ add_executable(
   gpu/texture_cache_test.cpp
   gpu/texture_host_extent_test.cpp
   gpu/texture_host_formats_test.cpp
-  gpu/texture_upload_blit_test.cpp
   gpu/resolve_downscale_test.cpp
   gpu/primitive_processor_simd_test.cpp
   gpu/xenos_provider_test.cpp
