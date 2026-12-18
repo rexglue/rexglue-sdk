@@ -739,3 +739,10 @@ class WARPDevice {
 };
 
 }  // namespace rex::test
+
+/** Declares a WARPDevice, skipping the test on hosts without one. */
+#define REQUIRE_WARP(device)                \
+  rex::test::WARPDevice device;             \
+  if (!device.IsAvailable()) {              \
+    SKIP("no software Direct3D 12 device"); \
+  }
