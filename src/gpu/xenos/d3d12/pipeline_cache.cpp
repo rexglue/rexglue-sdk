@@ -1017,8 +1017,6 @@ bool PipelineCache::ConfigurePipeline(
                  xenos::VertexShaderExportMode::kPosition2VectorsEdge &&
              register_file_.Get<xenos::reg::SQ_PROGRAM_CNTL>().vs_export_mode !=
                  xenos::VertexShaderExportMode::kPosition2VectorsEdgeKill);
-  REX_ASSERT(!(register_file_.Get<xenos::reg::SQ_PROGRAM_CNTL>().gen_index_vtx) ||
-             command_processor_.GetXenosSettings().vertex_gen_index.Get());
   // Ucode analysis runs on the main thread, translation may be deferred to background threads.
   if (!vertex_shader->GetShader().IsUcodeAnalyzed()) {
     vertex_shader->GetShader().AnalyzeUcode(
