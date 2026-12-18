@@ -355,7 +355,7 @@ REX_TEST_CASE("Points keep flat interpolators interpolated", "[gpu]") {
 }
 
 REX_TEST_CASE("The lowest interpolators get the Flat copies that the host has locations for",
-              "[gpu][vulkan][flat_interpolation]") {
+              "[gpu]") {
   // 128 components without those of the position and 8 distances.
   SPIRVShaderTranslator::Features features(true);
   REQUIRE(features.max_interpolator_locations == 29);

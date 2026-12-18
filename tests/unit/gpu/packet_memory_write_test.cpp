@@ -46,8 +46,7 @@ struct Watch {
 
 }  // namespace
 
-REX_TEST_CASE("Packet stores reach fetches at the next fetch cache invalidate",
-              "[gpu][packet_memory_write]") {
+REX_TEST_CASE("Packet stores reach fetches at the next fetch cache invalidate", "[gpu]") {
   Scene scene;
   REQUIRE(scene.memory.RequestRange(scene.Address(10), scene.Address(3)));
   Watch watch;
@@ -75,8 +74,7 @@ REX_TEST_CASE("Packet stores reach fetches at the next fetch cache invalidate",
   CHECK(scene.IsValid(11));
 }
 
-REX_TEST_CASE("Packet stores to pages not uploaded need no invalidation",
-              "[gpu][packet_memory_write]") {
+REX_TEST_CASE("Packet stores to pages not uploaded need no invalidation", "[gpu]") {
   Scene scene;
   scene.memory.RangeWrittenByCommandProcessor(scene.Address(20), 4);
   scene.memory.RangeWrittenByCommandProcessor(scene.Address(20), 0);
@@ -86,8 +84,7 @@ REX_TEST_CASE("Packet stores to pages not uploaded need no invalidation",
   CHECK(scene.IsValid(20));
 }
 
-REX_TEST_CASE("Packet stores keep the pages that hold data of the GPU",
-              "[gpu][packet_memory_write]") {
+REX_TEST_CASE("Packet stores keep the pages that hold data of the GPU", "[gpu]") {
   Scene scene;
   REQUIRE(scene.memory.RequestRange(scene.Address(30), scene.Address(3)));
   scene.memory.RangeWrittenByGPU(scene.Address(31), 64);
@@ -99,7 +96,7 @@ REX_TEST_CASE("Packet stores keep the pages that hold data of the GPU",
   CHECK_FALSE(scene.IsValid(32));
 }
 
-REX_TEST_CASE("Any number of packet stores is applied", "[gpu][packet_memory_write]") {
+REX_TEST_CASE("Any number of packet stores is applied", "[gpu]") {
   Scene scene;
   constexpr u32 kPages = 300;
   REQUIRE(scene.memory.RequestRange(0, scene.Address(kPages)));

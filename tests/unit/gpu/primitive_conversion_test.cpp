@@ -634,7 +634,7 @@ REX_TEST_CASE_METHOD(MemoryFixture, "Tessellated lines are dropped without host 
 #endif
 
 REX_TEST_CASE_METHOD(MemoryFixture, "Converted triangles have the vertex of the flat color first",
-                     "[gpu][primitive_processor][flat_interpolation]") {
+                     "[gpu]") {
   struct Case {
     PrimitiveType type;
     std::vector<u32> first;

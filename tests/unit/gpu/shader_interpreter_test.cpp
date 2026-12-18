@@ -262,8 +262,7 @@ REX_TEST_CASE(
   CHECK(RunMulConstTemp(false) == -6.0f);
 }
 
-REX_TEST_CASE("A scalar operation beside maxa reads its constant with the previous a0",
-              "[gpu][shader][interpreter]") {
+REX_TEST_CASE("A scalar operation beside maxa reads its constant with the previous a0", "[gpu]") {
   std::array<u32, 9> ucode{};
   ucode[0] = 1 | (2 << 12);
   ucode[1] = kExecEnd << 12;
@@ -293,8 +292,7 @@ REX_TEST_CASE("A scalar operation beside maxa reads its constant with the previo
   CHECK(interpreter.GetTempRegisters()[8] == 13.0f);
 }
 
-REX_TEST_CASE("Relative constants out of the range read constant 0 of the vertex shader",
-              "[gpu][shader][interpreter]") {
+REX_TEST_CASE("Relative constants out of the range read constant 0 of the vertex shader", "[gpu]") {
   for (const auto shader_type : {rex::xenos::ShaderType::kVertex, rex::xenos::ShaderType::kPixel}) {
     const u32 base = shader_type == rex::xenos::ShaderType::kVertex ? 0 : 256;
     CHECK(RunRelativeConstant(shader_type, 0.0f, 0) == static_cast<f32>(base));

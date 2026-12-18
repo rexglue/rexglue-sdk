@@ -156,8 +156,7 @@ REX_TEST_CASE("Vulkan built-in geometry shaders take the input primitive of thei
   }
 }
 
-REX_TEST_CASE("Vulkan built-in geometry shaders pass the flat interpolator copies",
-              "[gpu][vulkan][flat_interpolation]") {
+REX_TEST_CASE("Vulkan built-in geometry shaders pass the flat interpolator copies", "[gpu]") {
   for (const PipelineGeometryShader type :
        {PipelineGeometryShader::kRectangleList, PipelineGeometryShader::kQuadList}) {
     CAPTURE(static_cast<u32>(type));
