@@ -2345,19 +2345,13 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
 
   const Shader::ConstantRegisterMap& constant_map_vertex = vertex_shader->GetConstantRegisterMap();
   RevalidateVertexBufferResidency(shared_memory_->GetInvalidationGeneration());
-  VertexFetchRangeNarrower vfetch_narrower;
-  VertexIndexRange vfetch_indices;
-  if (IsVertexIndexInR0X(primitive_processing_result.host_vertex_shader_type) &&
-      GetIndexRangeRequestIndices(vfetch_indices)) {
-    vfetch_narrower = VertexFetchRangeNarrower(*vertex_shader, pixel_shader, vfetch_indices);
-  }
   draw_request_ranges_.clear();
   u64 vfetch_gathered[2] = {};
   const VertexFetchGatherResult vfetch_gather = GatherVertexFetchRanges(
       constant_map_vertex.vertex_fetch_bitmap, vertex_buffers_in_sync_,
       GetXenosSettings().allow_invalid_fetch_constants.Get(),
-      [&regs](u32 index) { return regs.GetVertexFetch(index); }, vfetch_narrower,
-      draw_request_ranges_, vfetch_gathered);
+      [&regs](u32 index) { return regs.GetVertexFetch(index); }, draw_request_ranges_,
+      vfetch_gathered);
   switch (vfetch_gather.error) {
     case VertexFetchGatherError::kNone:
       break;

@@ -47,7 +47,6 @@ namespace rex::gpu {
 class XenosGraphicsDriverBase;
 class XenosSettings;
 class Shader;
-struct VertexIndexRange;
 
 struct SwapState {
   // Lock must be held when changing data in this structure.
@@ -203,15 +202,6 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
    * @param memory_generation The invalidation generation of the shared memory.
    */
   void RevalidateVertexBufferResidency(u64 memory_generation);
-
-  /**
-   * With index_range_requests, gets the vertex indices of the current draw for narrowing its vertex
-   * fetch ranges.
-   *
-   * @param indices_out The range, written only when the function returns true.
-   * @return False when the setting is off or the registers give no usable range.
-   */
-  bool GetIndexRangeRequestIndices(VertexIndexRange& indices_out) const;
 
   u32 occlusion_query_cursor_ = 0;
   u64 vertex_buffers_in_sync_[2] = {};

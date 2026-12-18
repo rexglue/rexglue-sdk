@@ -230,25 +230,6 @@ void CommandProcessor::RevalidateVertexBufferResidency(u64 memory_generation) {
                             memory_generation);
 }
 
-bool CommandProcessor::GetIndexRangeRequestIndices(VertexIndexRange& indices_out) const {
-  if (!GetXenosSettings().index_range_requests.Get()) {
-    return false;
-  }
-  const xenos::RegisterFile& regs = *register_file_;
-  const u32 min_index = regs.Get<u32>(xenos::Register::VGT_MIN_VTX_INDX);
-  const u32 max_index = regs.Get<u32>(xenos::Register::VGT_MAX_VTX_INDX);
-  // Vulkan passes the whole registers and D3D12 the 24 bit fields; they agree only without the
-  // upper bits.
-  if ((min_index | max_index) > xenos::kVertexIndexMask) {
-    return false;
-  }
-  const auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
-  return GetDrawVertexIndexRange(
-      min_index, max_index, regs.Get<xenos::reg::VGT_INDX_OFFSET>().indx_offset,
-      vgt_draw_initiator.source_select == xenos::SourceSelect::kAutoIndex,
-      vgt_draw_initiator.num_indices, indices_out);
-}
-
 bool CommandProcessor::IsWorkerThread() {
   return worker_thread_id_.load() == std::this_thread::get_id();
 }
