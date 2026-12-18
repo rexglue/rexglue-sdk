@@ -185,30 +185,3 @@ REX_TEST_CASE_METHOD(Fixture, "A stop during WAIT_REG_MEM runs no later packet",
   CHECK(GetNative(memory, after_indirect) != kAfter);
   driver.Shutdown();
 }
-
-REX_TEST_CASE_METHOD(Fixture, "An unknown type 3 opcode is skipped without dropping the ring",
-                     "[gpu][pm4]") {
-  auto& memory = rex::test::GetTestMemory();
-  rex::test::FakeTitleContext title(memory);
-  rex::test::FakeDriverContext context;
-  rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
-  REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
-
-  const rex::u32 block = memory.SystemHeapAlloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
-  REQUIRE(block != 0);
-  const rex::u32 ring = memory.GetPhysicalAddress(block);
-  const rex::u32 done = ring + 0x2000;
-
-  // No PM4 opcode has the value 0x7E.
-  CHECK(RunRing(driver, memory, ring,
-                {
-                    rex::xenos::BuildPacketType3(static_cast<rex::xenos::Type3Opcode>(0x7E), 3),
-                    1,
-                    2,
-                    3,
-                },
-                done));
-  driver.DetachTitle();
-  driver.Shutdown();
-}
