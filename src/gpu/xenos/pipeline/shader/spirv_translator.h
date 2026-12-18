@@ -40,7 +40,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * Added to PipelineDescription::kVersion for the pipeline storage version. Only ever increase
      * it, on incompatible layout changes.
      */
-    static constexpr u32 kVersion = 16;
+    static constexpr u32 kVersion = 15;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
     enum class DepthStencilMode : u32 {
@@ -80,12 +80,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
        * and kCullAsClipDistanceInside otherwise, for hosts without cull distances.
        */
       u32 cull_distances_as_clip : 1;
-      u32 : 2;
-      /**
-       * With SetFetch2DAs3D, a 2D fetch of the shader reads a 3D or stacked texture, so the 2D
-       * fetches are 3D ones with Z from the third source component.
-       */
-      u32 fetch_2d_as_3d : 1;
     } vertex;
     struct PixelShaderModification {
       u32 interpolator_mask : xenos::kMaxInterpolators;
@@ -96,7 +90,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       u32 param_gen_interpolator : 4;
       /** Set for point primitives and clear for others when param_gen_enable is set. */
       u32 param_gen_point : 1;
-      DepthStencilMode depth_stencil_mode : 2;
+      DepthStencilMode depth_stencil_mode : 3;
       /**
        * Host render targets, a bit per render target, from
        * draw_state::GetMinMaxSourceAlphaPremultiplyMasks.
@@ -535,13 +529,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   }
 
   /**
-   * Binds 3D textures for the 2D fetches and getCompTexLOD2D of every shader, and in the
-   * modifications with fetch_2d_as_3d, fetches them as 3D with Z from the third source component.
-   * Not for pixel shaders on the fragment shader interlock, which have no modification bit for it.
-   */
-  void SetFetch2DAs3D(bool enabled) { fetch_2d_as_3d_ = enabled; }
-  bool IsFetch2DAs3D() const { return fetch_2d_as_3d_; }
-  /**
    * Converts fixed-point texture fetches to the console's values with the conversion
    * GetTextureFixedConversionBits packs in texture_integer_scale_bits, as ConvertTextureNormalized
    * and ConvertTextureInteger in gpu/xenos/texture_fixed_conversion.h, and unsigned-biased
@@ -556,11 +543,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    */
   void SetScaledTextureOffsets(bool enabled) { scaled_texture_offsets_ = enabled; }
   bool IsScaledTextureOffsets() const { return scaled_texture_offsets_; }
-  /** Whether SetFetch2DAs3D applies to shaders of the type on this render target path. */
-  bool IsFetch2DAs3DPossible(bool is_pixel_shader) const {
-    return fetch_2d_as_3d_ && (!is_pixel_shader || !edram_fragment_shader_interlock_);
-  }
-
   static constexpr u32 GetSharedMemoryStorageBufferCountLog2(u32 max_storage_buffer_range) {
     if (max_storage_buffer_range >= 512 * 1024 * 1024) {
       return 0;
@@ -802,15 +784,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
         GetSPIRVShaderModification().pixel.depth_stencil_mode;
     return depth_stencil_mode == Modification::DepthStencilMode::kFloat24Truncating ||
            depth_stencil_mode == Modification::DepthStencilMode::kFloat24Rounding;
-  }
-  /** Whether the 2D fetches of the translation are 3D ones. */
-  bool AreFetches2DAs3D() const {
-    if (!IsFetch2DAs3DPossible(IsPixelShader())) {
-      return false;
-    }
-    Modification modification = GetSPIRVShaderModification();
-    return IsPixelShader() ? modification.pixel.fetch_2d_as_3d != 0
-                           : modification.vertex.fetch_2d_as_3d != 0;
   }
   bool IsSampleRate() const {
     REX_ASSERT(IsPixelShader());
@@ -1596,8 +1569,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool resolution_scale_vertex_fetch_guest_center_ = false;
   /** Set by SetSubgroupVoteControlFlow. */
   bool subgroup_vote_control_flow_ = false;
-  /** Set by SetFetch2DAs3D. */
-  bool fetch_2d_as_3d_ = false;
   /** Set by SetScaledTextureOffsets. */
   bool scaled_texture_offsets_ = true;
   /** Set by SetTextureFixedGuestValues. */

@@ -1069,9 +1069,8 @@ bool ParseTextureFetchInstruction(const TextureFetchInstruction& op,
   src_op.component_count = opcode_info.override_component_count
                                ? opcode_info.override_component_count
                                : xenos::GetFetchOpDimensionComponentCount(op.GetDimension());
-  // All three, also past the dimension's, which a 2D fetch of a 3D texture may take as Z.
   u32 swizzle = op.GetSrcSwizzle();
-  for (u32 j = 0; j < 3; ++j, swizzle >>= 2) {
+  for (u32 j = 0; j < src_op.component_count; ++j, swizzle >>= 2) {
     src_op.components[j] = GetSwizzleFromComponentIndex(swizzle & 0x3);
   }
 

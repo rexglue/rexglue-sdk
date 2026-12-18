@@ -118,10 +118,6 @@ class XenosSettings : public SettingOwner {
               "With draw resolution scaling, take the texture fetch offsets and getWeights of "
               "resolution scaled textures in host texels instead of guest texels",
               kRequiresRestart);
-  REX_SETTING(bool, texture_fetch_2d_as_3d, false,
-              "Fetch 3D and stacked textures of 2D texture fetches as 3D fetches with Z from the "
-              "third source component, instead of from a copy of slice 0. Vulkan only",
-              kRequiresRestart);
   REX_SETTING(bool, texture_fixed_guest_values, false,
               "Convert fixed-point texture fetches to the console's values: point sampled 4 to 6 "
               "bit unsigned components expanded by repeating their bits, unsigned normalized "

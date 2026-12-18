@@ -48,7 +48,6 @@ add_executable(
   gpu/spirv_subgroup_vote_test.cpp
   gpu/debug_markers_test.cpp
   gpu/texture_lacking_components_test.cpp
-  gpu/texture_fetch_2d_as_3d_test.cpp
   gpu/texture_fixed_conversion_test.cpp
   gpu/texture_resolution_scale_test.cpp
   gpu/shared_memory_benchmark_test.cpp

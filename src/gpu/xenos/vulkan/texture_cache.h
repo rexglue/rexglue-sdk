@@ -91,15 +91,7 @@ class VulkanTextureCache final : public TextureCache {
    *
    * @param used_texture_mask Mask of used fetch constants.
    */
-  void RequestTextures(u32 used_texture_mask) override {
-    RequestTextures(used_texture_mask, used_texture_mask);
-  }
-  /**
-   * @param textures_3d_as_2d_mask Fetch constants whose 3D textures shaders may sample through 1D
-   *     and 2D bindings, which take the slice 0 copy of texture_3d_to_2d. 1D and 2D bindings of the
-   *     3D textures of other fetch constants are null.
-   */
-  void RequestTextures(u32 used_texture_mask, u32 textures_3d_as_2d_mask);
+  void RequestTextures(u32 used_texture_mask) override;
 
   VkImageView GetActiveBindingOrNullImageView(u32 fetch_constant_index,
                                               xenos::FetchOpDimension dimension, bool is_signed);
@@ -372,8 +364,6 @@ class VulkanTextureCache final : public TextureCache {
   bool null_images_cleared_ = false;
 
   std::array<VulkanTextureBinding, xenos::kTextureFetchConstantCount> vulkan_texture_bindings_;
-  /** From the latest RequestTextures. */
-  u32 textures_3d_as_2d_mask_ = 0;
 
   enum : u8 {
     kUnsupportedResourceBit = 1,

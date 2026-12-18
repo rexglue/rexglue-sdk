@@ -54,8 +54,6 @@ struct SPIRVTranslateOptions {
   bool resolution_scale_vertex_fetch_guest_center = false;
   /** Decides predicated control flow for the whole subgroup where the features allow. */
   bool subgroup_vote_control_flow = false;
-  /** Binds 3D textures for 2D fetches, fetched as 3D in modifications with fetch_2d_as_3d. */
-  bool fetch_2d_as_3d = false;
   /** Converts fixed-point fetches to the console's values. */
   bool texture_fixed_guest_values = false;
   /** Texture offsets and getWeights in host texels for resolution scaled textures. */
@@ -118,8 +116,6 @@ class PreparedSPIRV {
 
   const rex::gpu::Shader::Translation& GetTranslation() const { return *translation_; }
 
-  const rex::gpu::SPIRVShader& GetShader() const { return shader_; }
-
  private:
   static void Configure(rex::gpu::SPIRVShaderTranslator& translator,
                         const SPIRVTranslateOptions& options) {
@@ -130,7 +126,6 @@ class PreparedSPIRV {
     translator.SetResolutionScaleVertexFetchGuestCenter(
         options.resolution_scale_vertex_fetch_guest_center);
     translator.SetSubgroupVoteControlFlow(options.subgroup_vote_control_flow);
-    translator.SetFetch2DAs3D(options.fetch_2d_as_3d);
     translator.SetTextureFixedGuestValues(options.texture_fixed_guest_values);
     translator.SetScaledTextureOffsets(options.scaled_texture_offsets);
   }

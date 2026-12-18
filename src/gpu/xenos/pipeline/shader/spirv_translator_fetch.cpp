@@ -22,7 +22,6 @@
 #include <rex/assert.h>
 #include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
-#include "gpu/xenos/texture_fetch_2d_as_3d.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
 #include "gpu/xenos/texture_register_gradient_aniso.h"
 #include "gpu/xenos/texture_resolution_scale.h"
@@ -447,17 +446,7 @@ u32 SPIRVShaderTranslator::GetParamGenTextureFetchAxes(
 }
 
 void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
-    const ParsedTextureFetchInstruction& guest_instr) {
-  // With SetFetch2DAs3D, 2D fetches bind 3D textures too, and the modifications for 3D and stacked
-  // textures fetch them as 3D with Z from the third source component.
-  bool fetch_2d_binds_3d =
-      IsTextureFetch2DAs3DCandidate(guest_instr) && IsFetch2DAs3DPossible(IsPixelShader());
-  ParsedTextureFetchInstruction instr = guest_instr;
-  if (fetch_2d_binds_3d && AreFetches2DAs3D()) {
-    instr.dimension = xenos::FetchOpDimension::k3DOrStacked;
-    instr.operands[0].component_count = 3;
-  }
-
+    const ParsedTextureFetchInstruction& instr) {
   const bool run_for_subgroup = IsTextureFetchRunForSubgroup(instr);
   UpdateInstructionPredication(instr.is_predicated, instr.predicate_condition,
                                run_for_subgroup ? PredicateVote::kAny : PredicateVote::kPerLane);
@@ -613,8 +602,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
       }
       size_t image_3d_unsigned_index = SIZE_MAX;
       size_t image_3d_signed_index = SIZE_MAX;
-      // The bindings are the same in all modifications.
-      if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked || fetch_2d_binds_3d) {
+      if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
         image_3d_unsigned_index = FindOrAddTextureBinding(
             fetch_constant_index, xenos::FetchOpDimension::k3DOrStacked, false);
         image_3d_signed_index = FindOrAddTextureBinding(
@@ -637,11 +625,13 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
           texture_bindings_[image_2d_array_or_cube_signed_index];
       image_2d_array_or_cube_signed =
           builder_->createLoad(image_2d_array_or_cube_signed_binding.variable, spv::NoPrecision);
-      if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
+      if (image_3d_unsigned_index != SIZE_MAX) {
         const TextureBinding& image_3d_unsigned_binding =
             texture_bindings_[image_3d_unsigned_index];
         image_3d_unsigned =
             builder_->createLoad(image_3d_unsigned_binding.variable, spv::NoPrecision);
+      }
+      if (image_3d_signed_index != SIZE_MAX) {
         const TextureBinding& image_3d_signed_binding = texture_bindings_[image_3d_signed_index];
         image_3d_signed = builder_->createLoad(image_3d_signed_binding.variable, spv::NoPrecision);
       }
