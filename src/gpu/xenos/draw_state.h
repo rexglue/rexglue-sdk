@@ -825,7 +825,18 @@ enum class ResolveCopyShaderIndex : u8 {
 
 struct REX_GPU_XENOS_API ResolveCopyShaderTraits {
   const char* debug_name;
-  /** Log2 of the bytes that the shader writes to the destination at once. */
+  /**
+   * True when the EDRAM source is bound as a raw buffer (ByteAddressBuffer in Direct3D). Hosts
+   * without raw buffers use a typed buffer with source_bpe_log2 byte elements instead.
+   */
+  bool source_is_raw;
+  /** Log2 of bytes per element of the EDRAM buffer type bound to the shader, at least 2. */
+  u32 source_bpe_log2;
+  /**
+   * Log2 of bytes per element of the destination buffer type bound to the shader. At least 2
+   * because the 128 megatexel minimum on Direct3D 10+ prevents binding the entire shared memory
+   * buffer with smaller elements (D3D12_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP).
+   */
   u32 dest_bpe_log2;
   /** Log2 of the pixel count in a thread group along X and Y, 64 threads per group preferred. */
   u32 group_size_x_log2, group_size_y_log2;

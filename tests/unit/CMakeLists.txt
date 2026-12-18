@@ -83,7 +83,6 @@ add_executable(
   gpu/vulkan_sampler_memo_test.cpp
   gpu/depth_bias_factor_test.cpp
   gpu/vulkan_device_request_test.cpp
-  gpu/vulkan_compute_subgroup_test.cpp
   gpu/vulkan_device_fault_test.cpp
   gpu/vulkan_rendering_attachments_test.cpp
   gpu/vulkan_interlock_render_passes_test.cpp
@@ -100,8 +99,6 @@ add_executable(
   gpu/query_events_test.cpp
   gpu/async_pipeline_creation_test.cpp
   gpu/screen_extent_test.cpp
-  gpu/submission_page_tracker_test.cpp
-  gpu/screen_extent_estimator_test.cpp
   gpu/guest_endian_test.cpp
   gpu/readback_policy_test.cpp
   gpu/memexport_destinations_test.cpp
@@ -402,15 +399,9 @@ if (REXGLUE_GPU_D3D12)
             ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_memexport.cpp
             ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_om.cpp
             ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/render_target/edram_dump_shader_dxbc.cpp
-            ${PROJECT_SOURCE_DIR}/src/gpu/xenos/d3d12/buffer_range_readback.cpp
-            ${PROJECT_SOURCE_DIR}/src/gpu/xenos/d3d12/builtin_geometry_shader.cpp
-            ${PROJECT_SOURCE_DIR}/src/gpu/xenos/d3d12/tessellation.cpp
             ${_dxbc_checksum}
-            gpu/buffer_range_readback_test.cpp
-            gpu/builtin_geometry_shader_dxbc_test.cpp
             gpu/alu_precision_dxbc_test.cpp
             gpu/float16_extended_range_dxbc_test.cpp
-            gpu/corrupt_ucode_test.cpp
             gpu/dxbc_translator_test.cpp
             gpu/edram_dump_shader_dxbc_test.cpp
             gpu/dxbc_pwl_gamma_test.cpp
@@ -419,15 +410,9 @@ if (REXGLUE_GPU_D3D12)
             gpu/dxbc_rov_specialization_test.cpp
             gpu/dxbc_shader_bindings_test.cpp
             gpu/dxbc_clip_distances_test.cpp
-            gpu/dxbc_execution_test.cpp
-            gpu/resolve_copy_test.cpp
-            gpu/dxbc_tessellation_test.cpp
-            gpu/window_offset_dxbc_test.cpp
             gpu/dxbc_dual_source_blend_test.cpp
-            gpu/dxbc_zpd_counter_test.cpp
   )
   target_include_directories(unit_tests PRIVATE ${PROJECT_SOURCE_DIR})
-  target_link_libraries(unit_tests PRIVATE dxc-headers)
   set_source_files_properties(
     ${_dxbc_checksum} PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_OPTIONS -w
   )

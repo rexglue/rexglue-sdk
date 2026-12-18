@@ -14,7 +14,6 @@
 #include <array>
 #include <functional>
 #include <memory>
-#include <span>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -101,15 +100,7 @@ class D3D12TextureCache final : public TextureCache {
    *
    * @param used_texture_mask Mask of the used texture fetch constants.
    */
-  void RequestTextures(u32 used_texture_mask) override {
-    RequestTextures(used_texture_mask, used_texture_mask);
-  }
-  /**
-   * @param textures_3d_as_2d_mask Fetch constants whose 3D textures shaders may sample through 1D
-   *     and 2D bindings, which take the slice 0 copy of texture_3d_to_2d. 1D and 2D bindings of the
-   *     3D textures of other fetch constants are null.
-   */
-  void RequestTextures(u32 used_texture_mask, u32 textures_3d_as_2d_mask);
+  void RequestTextures(u32 used_texture_mask) override;
 
   /**
    * Reports whether stored texture SRV keys match the current bindings and host shader binding
@@ -185,8 +176,6 @@ class D3D12TextureCache final : public TextureCache {
    */
   void CreateCurrentScaledResolveRangeUintPow2UAV(D3D12_CPU_DESCRIPTOR_HANDLE handle,
                                                   u32 element_size_bytes_pow2);
-  /** Like CreateCurrentScaledResolveRangeUintPow2UAV, but for a RWByteAddressBuffer. */
-  void CreateCurrentScaledResolveRangeRawUAV(D3D12_CPU_DESCRIPTOR_HANDLE handle);
   void TransitionCurrentScaledResolveRange(D3D12_RESOURCE_STATES new_state);
   u64 GetCurrentScaledResolveRangeStart() const {
     return scaled_resolve_current_range_start_scaled_;
@@ -227,9 +216,6 @@ class D3D12TextureCache final : public TextureCache {
  protected:
   bool IsSignedVersionSeparateForFormat(TextureKey key) const override;
   bool IsScaledResolveSupportedForFormat(TextureKey key) const override;
-  bool CanLoadScaledResolvesAt1x() const override;
-  /** The DXBC translator fetches wide 1D textures from their rows. */
-  bool IsWide1DTextureSupported() const override { return true; }
   u32 GetHostFormatSwizzle(TextureKey key) const override;
 
   u32 GetMaxHostTextureWidthHeight(xenos::DataDimension dimension) const override;
@@ -398,18 +384,6 @@ class D3D12TextureCache final : public TextureCache {
   }
 
   /**
-   * Whether the texture has a descriptor in the host binding: not where the dimensions differ, nor
-   * for a 3D texture in a 1D or 2D binding outside textures_3d_as_2d_mask_.
-   */
-  bool IsHostBindingUsed(const D3D12Shader::TextureBinding& host_shader_binding,
-                         xenos::DataDimension dimension) const {
-    return AreDimensionsCompatible(host_shader_binding.dimension, dimension) &&
-           (dimension != xenos::DataDimension::k3D ||
-            host_shader_binding.dimension == xenos::FetchOpDimension::k3DOrStacked ||
-            (textures_3d_as_2d_mask_ & (UINT32_C(1) << host_shader_binding.fetch_constant)));
-  }
-
-  /**
    * Returns the index of an existing or new descriptor, cached for bindful or global for bindless,
    * or UINT32_MAX if creation failed.
    *
@@ -457,8 +431,6 @@ class D3D12TextureCache final : public TextureCache {
 
   D3D12CommandProcessor& command_processor_;
   bool bindless_resources_used_;
-  /** From the latest RequestTextures. */
-  u32 textures_3d_as_2d_mask_ = 0;
 
   Microsoft::WRL::ComPtr<ID3D12RootSignature> load_root_signature_;
   std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, kLoadShaderCount> load_pipelines_;
