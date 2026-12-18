@@ -531,8 +531,7 @@ REX_TEST_CASE_METHOD(Fixture, "Bindings tell point sampled fetch constants apart
   CHECK(cache.GetActiveTextureConversionBits(1) == kFields);
 }
 
-REX_TEST_CASE_METHOD(Fixture, "Gamma components load as linear before they are filtered",
-                     "[gpu][texture]") {
+REX_TEST_CASE_METHOD(Fixture, "Gamma components load as linear before they are filtered", "[gpu]") {
   using rex::xenos::TextureFilter;
   using rex::xenos::TextureFormat;
   using rex::xenos::TextureSign;
@@ -571,7 +570,7 @@ REX_TEST_CASE_METHOD(Fixture, "Gamma components load as linear before they are f
 }
 
 REX_TEST_CASE_METHOD(Fixture, "A stored component read with several signs is not loaded as linear",
-                     "[gpu][texture]") {
+                     "[gpu]") {
   using rex::xenos::TextureFormat;
   using rex::xenos::TextureSign;
   XenosOwner settings;
@@ -613,7 +612,7 @@ REX_TEST_CASE_METHOD(Fixture, "A stored component read with several signs is not
 }
 
 REX_TEST_CASE_METHOD(Fixture, "The formats filtered with 16 bits differ only in gamma components",
-                     "[gpu][texture]") {
+                     "[gpu]") {
   using rex::xenos::TextureFormat;
   XenosOwner settings;
   auto& memory = rex::test::GetTestMemory();
@@ -635,7 +634,7 @@ REX_TEST_CASE_METHOD(Fixture, "The formats filtered with 16 bits differ only in 
 }
 
 REX_TEST_CASE_METHOD(Fixture, "Signed components next to linear ones have their own texture",
-                     "[gpu][texture]") {
+                     "[gpu]") {
   using rex::xenos::TextureSign;
   XenosOwner settings;
   auto& memory = rex::test::GetTestMemory();

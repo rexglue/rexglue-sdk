@@ -94,7 +94,7 @@ u32 ToLinear8(u32 gamma) {
 }  // namespace
 
 REX_TEST_CASE("Textures of 24 and 32-bit integers are loaded as the floats of the console",
-              "[gpu][texture][dxbc][warp]") {
+              "[gpu]") {
   WARPDevice device;
   if (!device.IsAvailable()) {
     SKIP("no software Direct3D 12 device");
@@ -116,8 +116,7 @@ REX_TEST_CASE("Textures of 24 and 32-bit integers are loaded as the floats of th
   }
 }
 
-REX_TEST_CASE("The gamma of 24 and 32-bit integers is converted in the highest 3 bytes",
-              "[gpu][texture][dxbc][warp]") {
+REX_TEST_CASE("The gamma of 24 and 32-bit integers is converted in the highest 3 bytes", "[gpu]") {
   WARPDevice device;
   if (!device.IsAvailable()) {
     SKIP("no software Direct3D 12 device");

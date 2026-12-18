@@ -2539,7 +2539,7 @@ std::set<u32> ConstantMultiples(const SPIRVValueGraph& graph, f32 constant) {
 
 }  // namespace
 
-REX_TEST_CASE("Texture fetches truncate the coordinates to 1/64 of a texel", "[gpu][texture]") {
+REX_TEST_CASE("Texture fetches truncate the coordinates to 1/64 of a texel", "[gpu]") {
   using rex::xenos::FetchOpDimension;
   // The third coordinate of a cube map is the face.
   for (const auto& [dimension, axis_count] :
@@ -2552,8 +2552,7 @@ REX_TEST_CASE("Texture fetches truncate the coordinates to 1/64 of a texel", "[g
   }
 }
 
-REX_TEST_CASE("The coordinate truncation takes the texels of resolution scaled textures",
-              "[gpu][texture][resolution_scale]") {
+REX_TEST_CASE("The coordinate truncation takes the texels of resolution scaled textures", "[gpu]") {
   const std::vector<u32> words = TranslateDimensionFetch(rex::xenos::FetchOpDimension::k2D, 3);
   const SPIRVValueGraph graph(words);
   // The size of each axis by the scale for a resolution scaled texture.
@@ -2566,7 +2565,7 @@ REX_TEST_CASE("The coordinate truncation takes the texels of resolution scaled t
   }
 }
 
-REX_TEST_CASE("Cube maps are fetched from 2D arrays of their faces", "[gpu][texture]") {
+REX_TEST_CASE("Cube maps are fetched from 2D arrays of their faces", "[gpu]") {
   const std::vector<u32> words = TranslateDimensionFetch(rex::xenos::FetchOpDimension::kCube);
   const SPIRVValueGraph graph(words);
   // No image has the cube dimension.

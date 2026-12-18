@@ -116,8 +116,7 @@ REX_TEST_CASE("Every Vulkan host format has a load shader", "[gpu]") {
   }
 }
 
-REX_TEST_CASE("Vulkan has unsigned and signed host formats for every texture format",
-              "[gpu][texture_format][vulkan]") {
+REX_TEST_CASE("Vulkan has unsigned and signed host formats for every texture format", "[gpu]") {
   using rex::gpu::vulkan::texture_host_formats::kBestHostFormats;
   for (rex::u32 i = 0; i < 64; ++i) {
     CAPTURE(i);
@@ -127,8 +126,7 @@ REX_TEST_CASE("Vulkan has unsigned and signed host formats for every texture for
   }
 }
 
-REX_TEST_CASE("Load shaders write texels of the size of the Vulkan host format",
-              "[gpu][texture_format][vulkan]") {
+REX_TEST_CASE("Load shaders write texels of the size of the Vulkan host format", "[gpu]") {
   using rex::gpu::vulkan::texture_host_formats::kBestHostFormats;
   for (rex::u32 i = 0; i < 64; ++i) {
     CAPTURE(i);
@@ -147,7 +145,7 @@ REX_TEST_CASE("Load shaders write texels of the size of the Vulkan host format",
         4);
 }
 
-REX_TEST_CASE("The blocks of every texture format are whole bytes", "[gpu][texture_format]") {
+REX_TEST_CASE("The blocks of every texture format are whole bytes", "[gpu]") {
   for (rex::u32 i = 0; i < 64; ++i) {
     CAPTURE(i);
     const rex::xenos::FormatInfo* info = rex::xenos::FormatInfo::Get(i);
@@ -160,7 +158,7 @@ REX_TEST_CASE("The blocks of every texture format are whole bytes", "[gpu][textu
   }
 }
 
-REX_TEST_CASE("Every format with gamma has a load shader converting it", "[gpu][texture_format]") {
+REX_TEST_CASE("Every format with gamma has a load shader converting it", "[gpu]") {
   using rex::gpu::TextureCache;
   for (rex::u32 i = 0; i < 64; ++i) {
     CAPTURE(i);
@@ -214,8 +212,7 @@ REX_TEST_CASE("Every Direct3D 12 host format has a load shader", "[gpu]") {
   }
 }
 
-REX_TEST_CASE("Both drivers have host formats for the same texture formats and signs",
-              "[gpu][texture_format][vulkan][d3d12]") {
+REX_TEST_CASE("Both drivers have host formats for the same texture formats and signs", "[gpu]") {
   using rex::gpu::d3d12::texture_host_formats::kHostFormats;
   using rex::gpu::vulkan::texture_host_formats::kBestHostFormats;
   for (rex::u32 i = 0; i < 64; ++i) {

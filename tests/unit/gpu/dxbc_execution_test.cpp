@@ -552,8 +552,7 @@ REX_TEST_CASE("DXBC writes the vertex index before the base offset to r2.x",
   }
 }
 
-REX_TEST_CASE("DXBC truncates texture coordinates to 1/64 of a host texel",
-              "[gpu][shader][dxbc][warp]") {
+REX_TEST_CASE("DXBC truncates texture coordinates to 1/64 of a host texel", "[gpu]") {
   REQUIRE_WARP(device);
   constexpr u32 kSize = 16;
   const std::vector<u32> words = corpus::AssembleExecs(
@@ -600,8 +599,7 @@ REX_TEST_CASE("DXBC truncates texture coordinates to 1/64 of a host texel",
   }
 }
 
-REX_TEST_CASE("DXBC cube map fetches don't blend across the edges of their faces",
-              "[gpu][shader][dxbc][warp]") {
+REX_TEST_CASE("DXBC cube map fetches don't blend across the edges of their faces", "[gpu]") {
   REQUIRE_WARP(device);
   constexpr u32 kSize = 8;
   WARPTexture texture;
@@ -643,7 +641,7 @@ REX_TEST_CASE("DXBC cube map fetches don't blend across the edges of their faces
 }
 
 REX_TEST_CASE("DXBC fetches take the edge, the border or the other side as the clamp mode says",
-              "[gpu][shader][dxbc][warp]") {
+              "[gpu]") {
   REQUIRE_WARP(device);
   constexpr i32 kSize = 8;
   // The modes with a border of the console are clamped and mirrored by the shader.
@@ -755,7 +753,7 @@ REX_TEST_CASE("DXBC fetches take the edge, the border or the other side as the c
 }
 
 REX_TEST_CASE("The DXBC LOD of a cube map is the one of its coordinates within the faces",
-              "[gpu][shader][dxbc][warp]") {
+              "[gpu]") {
   REQUIRE_WARP(device);
   constexpr u32 kSize = 64;
   WARPTexture texture;
@@ -815,7 +813,7 @@ REX_TEST_CASE("The DXBC LOD of a cube map is the one of its coordinates within t
 }
 
 REX_TEST_CASE("DXBC unnormalized coordinates are in texels with the clamp modes of the console",
-              "[gpu][shader][dxbc][warp]") {
+              "[gpu]") {
   REQUIRE_WARP(device);
   constexpr u32 kSize = 16;
   WARPTexture texture;
@@ -848,7 +846,7 @@ REX_TEST_CASE("DXBC unnormalized coordinates are in texels with the clamp modes 
 }
 
 REX_TEST_CASE("DXBC layers of stacked textures take the clamp mode and filters of the depth",
-              "[gpu][shader][dxbc][warp]") {
+              "[gpu]") {
   REQUIRE_WARP(device);
   constexpr i32 kLayers = 4;
   WARPTexture texture;
@@ -926,8 +924,7 @@ REX_TEST_CASE("DXBC layers of stacked textures take the clamp mode and filters o
   }
 }
 
-REX_TEST_CASE("DXBC 3D fetches filter the depth apart from the slices",
-              "[gpu][shader][dxbc][warp]") {
+REX_TEST_CASE("DXBC 3D fetches filter the depth apart from the slices", "[gpu]") {
   REQUIRE_WARP(device);
   constexpr u32 kSize = 4;
   WARPTexture texture;
@@ -969,7 +966,7 @@ REX_TEST_CASE("DXBC 3D fetches filter the depth apart from the slices",
   }
 }
 
-REX_TEST_CASE("DXBC converts fixed point fetches like the CPU model", "[gpu][shader][dxbc][warp]") {
+REX_TEST_CASE("DXBC converts fixed point fetches like the CPU model", "[gpu]") {
   REQUIRE_WARP(device);
   using Format = rex::xenos::TextureFormat;
   using Sign = rex::xenos::TextureSign;
@@ -1064,7 +1061,7 @@ REX_TEST_CASE("DXBC converts fixed point fetches like the CPU model", "[gpu][sha
 }
 
 REX_TEST_CASE("DXBC adds the exponent bias of 32-bit float textures to the exponent field",
-              "[gpu][shader][dxbc][warp]") {
+              "[gpu]") {
   REQUIRE_WARP(device);
   // Component values by texel, with mantissas to keep when the exponent doesn't fit.
   constexpr u32 kTexels[][4] = {{0x3FC00000, 0xBFC00000, 0x00812345, 0x80812345},
@@ -1376,7 +1373,7 @@ std::vector<u32> VertexFetchUcode(u32 format, u32 swizzle, u32 stride, u32 field
 
 }  // namespace
 
-REX_TEST_CASE("DXBC converts vertex fetches like the interpreter", "[gpu][shader][dxbc][warp]") {
+REX_TEST_CASE("DXBC converts vertex fetches like the interpreter", "[gpu]") {
   using rex::xenos::VertexFormat;
   REQUIRE_WARP(device);
   std::vector<WARPDraw> draws;
@@ -1414,8 +1411,7 @@ REX_TEST_CASE("DXBC converts vertex fetches like the interpreter", "[gpu][shader
   check(40, kSwizzleXYZW, 0);
 }
 
-REX_TEST_CASE("DXBC limits vertex fetches to the buffer like the interpreter",
-              "[gpu][shader][dxbc][warp]") {
+REX_TEST_CASE("DXBC limits vertex fetches to the buffer like the interpreter", "[gpu]") {
   REQUIRE_WARP(device);
   FillFetchMemory(device, true);
   std::vector<WARPDraw> draws;

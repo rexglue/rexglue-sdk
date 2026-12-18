@@ -109,7 +109,7 @@ REX_TEST_CASE("Point sampled fetch constants have point filters, no mip blending
   CHECK_FALSE(rex::gpu::IsTextureFetchPointSampled(fetch));
 }
 
-REX_TEST_CASE("The packed conversion of fractions", "[gpu][texture]") {
+REX_TEST_CASE("The packed conversion of fractions", "[gpu]") {
   using rex::gpu::GetTextureConversionBits;
   CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_8_8_8_8, false), kUnsigned) ==
         (Fields(8, 8, 8, 8) | kFraction | MinField(7)));
@@ -157,7 +157,7 @@ REX_TEST_CASE("The packed conversion of fractions", "[gpu][texture]") {
             AllSigns(TextureSign::kSigned)) == (Fields(7, 20, 20, 7) | kFraction | MinField(7)));
 }
 
-REX_TEST_CASE("The exponent bias of 32-bit float textures is added", "[gpu][texture]") {
+REX_TEST_CASE("The exponent bias of 32-bit float textures is added", "[gpu]") {
   for (const auto& [format, is_added] : std::initializer_list<std::pair<TextureFormat, bool>>{
            {TextureFormat::k_32_FLOAT, true},
            {TextureFormat::k_32_32_FLOAT, true},
@@ -180,7 +180,7 @@ REX_TEST_CASE("The exponent bias of 32-bit float textures is added", "[gpu][text
   }
 }
 
-REX_TEST_CASE("The packed conversion of integers and floats", "[gpu][texture]") {
+REX_TEST_CASE("The packed conversion of integers and floats", "[gpu]") {
   using rex::gpu::GetTextureConversionBits;
   CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_8_8_8_8, true, 1),
                                  Signs(TextureSign::kUnsigned, TextureSign::kSigned,
@@ -213,7 +213,7 @@ REX_TEST_CASE("The packed conversion of integers and floats", "[gpu][texture]") 
         0);
 }
 
-REX_TEST_CASE("Floats have no signs", "[gpu][texture]") {
+REX_TEST_CASE("Floats have no signs", "[gpu]") {
   rex::xenos::TextureFetch fetch = MakeFetch(TextureFormat::k_16_16_FLOAT, true);
   fetch.sign_x = TextureSign::kSigned;
   fetch.sign_y = TextureSign::kUnsignedBiased;
@@ -263,7 +263,7 @@ REX_TEST_CASE("Unsigned-biased components are signed offset binary", "[gpu]") {
   CHECK(DecodeTextureUnsignedBiased(1.0f, 0, true) == 1.0f);
 }
 
-REX_TEST_CASE("Fractions of up to 8 bits are rounded to twice their bits", "[gpu][texture]") {
+REX_TEST_CASE("Fractions of up to 8 bits are rounded to twice their bits", "[gpu]") {
   for (u32 n = 0; n < 256; ++n) {
     CAPTURE(n);
     CHECK(Convert(TextureFormat::k_8, TextureSign::kUnsigned, Unorm(n, 8), true) ==
@@ -296,7 +296,7 @@ REX_TEST_CASE("Fractions of up to 8 bits are rounded to twice their bits", "[gpu
         1.0f / 32767.0f);
 }
 
-REX_TEST_CASE("Integers scale to the stored range and round when point sampled", "[gpu][texture]") {
+REX_TEST_CASE("Integers scale to the stored range and round when point sampled", "[gpu]") {
   CHECK(Convert(TextureFormat::k_8, TextureSign::kUnsigned, Unorm(200, 8), true, 1) == 200.0f);
   // Signed 8 bits by 127, the host's -128 being -1.
   CHECK(Convert(TextureFormat::k_8, TextureSign::kSigned, -1.0f, true, 1) == -127.0f);
@@ -315,7 +315,7 @@ REX_TEST_CASE("Integers scale to the stored range and round when point sampled",
         0.972549081f);
 }
 
-REX_TEST_CASE("Gamma textures convert to 255ths", "[gpu][texture]") {
+REX_TEST_CASE("Gamma textures convert to 255ths", "[gpu]") {
   using rex::gpu::ConvertTextureGamma;
   for (u32 n = 0; n < 256; ++n) {
     CAPTURE(n);
@@ -332,7 +332,7 @@ REX_TEST_CASE("Gamma textures convert to 255ths", "[gpu][texture]") {
 }
 
 REX_TEST_CASE("The integers of blocks with fractions and of wide gamma components aren't rounded",
-              "[gpu][texture]") {
+              "[gpu]") {
   const auto is_point_sampled = [](TextureFormat format, TextureSign sign) {
     rex::xenos::TextureFetch fetch = MakeFetch(format, true, 1);
     fetch.sign_x = sign;
