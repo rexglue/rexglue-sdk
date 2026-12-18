@@ -95,8 +95,7 @@ std::vector<rex::u8> TranslateDXBCPixel(const XenosOwner& settings, bool rt1,
 
 }  // namespace
 
-REX_TEST_CASE("DXBC RT0 writes SV_Target1 only with dual-source blending",
-              "[gpu][shader][dxbc][dual_source_blend]") {
+REX_TEST_CASE("DXBC RT0 writes SV_Target1 only with dual-source blending", "[gpu]") {
   using rex::gpu::dxbc::Opcode;
   XenosOwner settings;
   const std::vector<rex::u8> plain = TranslateDXBCPixel(settings, false, false);
@@ -120,8 +119,7 @@ REX_TEST_CASE("DXBC RT0 writes SV_Target1 only with dual-source blending",
                                Opcode::kDclOutput));
 }
 
-REX_TEST_CASE("The DXBC render target view modification shares the common pixel fields",
-              "[gpu][shader][dxbc][dual_source_blend]") {
+REX_TEST_CASE("The DXBC render target view modification shares the common pixel fields", "[gpu]") {
   using Modification = rex::gpu::DXBCShaderTranslator::Modification;
   Modification modification;
   modification.pixel.interpolator_mask = 0x8421;

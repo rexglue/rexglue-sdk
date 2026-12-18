@@ -411,8 +411,7 @@ REX_TEST_CASE("Direct resolve eligibility follows the render targets owning the 
         DirectResolveEligibility::kSourceLayoutMismatch);
 }
 
-REX_TEST_CASE("Render targets of an earlier draw stay bound until unbound after RT0",
-              "[gpu][render_target][dual_source_blend]") {
+REX_TEST_CASE("Render targets of an earlier draw stay bound until unbound after RT0", "[gpu]") {
   CacheFixture fixture;
   TestRenderTargetCache& cache = fixture.cache;
   SetColor(*fixture.regs, 0, 0, ColorRenderTargetFormat::k_8_8_8_8);

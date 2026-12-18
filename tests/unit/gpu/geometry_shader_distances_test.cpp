@@ -164,7 +164,7 @@ REX_TEST_CASE("Vulkan geometry shader cull distances match the vertex shader lay
 }
 
 REX_TEST_CASE("Vulkan geometry shaders read cull distances written as clip distances after them",
-              "[gpu][vulkan]") {
+              "[gpu]") {
   // Rectangle list, 2 user planes in cull mode and the vertex kill distance, as clip distances.
   auto counts = GetGeometryShaderDistanceCounts(false, 2, true, true, 0, true);
   CHECK(counts.clip_distance_count == 0);
@@ -190,7 +190,7 @@ REX_TEST_CASE("Vulkan geometry shaders read cull distances written as clip dista
 
 REX_TEST_CASE(
     "Vulkan vertex kill and cull-only user clip planes use clip distances without cull distances",
-    "[gpu][vulkan]") {
+    "[gpu]") {
   constexpr u32 kPlanes = 0b101;
   // Arguments: planes, cull only, kill written, vtx_kill_or, host clip, host cull.
 
@@ -244,7 +244,7 @@ REX_TEST_CASE(
 REX_TEST_CASE(
     "Cull distances written as clip distances clip a primitive whole only when every "
     "vertex is outside",
-    "[gpu][vulkan]") {
+    "[gpu]") {
   constexpr f32 kOutside = SPIRVShaderTranslator::kCullAsClipDistanceOutside;
   constexpr f32 kInside = SPIRVShaderTranslator::kCullAsClipDistanceInside;
   CHECK(kOutside < 0.0f);
@@ -319,7 +319,7 @@ bool HasFunctionVariableWithArrayStride(const std::vector<u32>& words) {
 }  // namespace
 
 REX_TEST_CASE("Vulkan rectangle vertex shader local arrays have no ArrayStride decorated type",
-              "[gpu][vulkan]") {
+              "[gpu]") {
   // 3 distances make gl_ClipDistance float[3], the size of the per-vertex local distance arrays,
   // and float4[3] is also an ArrayStride decorated constant type.
   for (bool cull : {false, true}) {
@@ -400,7 +400,7 @@ std::vector<u32> BuildVertexKillUcode() {
 }  // namespace
 
 REX_TEST_CASE("Vulkan vertex shaders write cull distances as clip distances without cull distances",
-              "[gpu][vulkan]") {
+              "[gpu]") {
   using HostType = Shader::HostVertexShaderType;
   const std::vector<u32> ucode = BuildVertexKillUcode();
   SPIRVShaderTranslator::Features features(true);

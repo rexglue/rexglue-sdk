@@ -253,7 +253,7 @@ REX_TEST_CASE("Missing optional Vulkan device extensions are listed", "[gpu]") {
 }
 
 REX_TEST_CASE("Vulkan depth bias control is requested only for GPU emulation with properties2",
-              "[gpu][vulkan]") {
+              "[gpu]") {
   constexpr const char* kDepthBiasControl = "VK_EXT_depth_bias_control";
   for (const u32 api : {kApi11, kApi12, kApi13}) {
     CAPTURE(VK_API_VERSION_MINOR(api));
@@ -280,7 +280,7 @@ REX_TEST_CASE("Vulkan depth bias control is requested only for GPU emulation wit
   }
 }
 
-REX_TEST_CASE("Exact force UNORM Vulkan depth bias needs all three features", "[gpu][vulkan]") {
+REX_TEST_CASE("Exact force UNORM Vulkan depth bias needs all three features", "[gpu]") {
   using Properties = rex::gpu::vulkan::VulkanDevice::Properties;
   for (u32 bits = 0; bits < 8; ++bits) {
     CAPTURE(bits);
@@ -293,7 +293,7 @@ REX_TEST_CASE("Exact force UNORM Vulkan depth bias needs all three features", "[
   CHECK_FALSE(Properties().SupportsExactForceUnormDepthBias());
 }
 
-REX_TEST_CASE("Vulkan dual-source blending needs the feature and one attachment", "[gpu][vulkan]") {
+REX_TEST_CASE("Vulkan dual-source blending needs the feature and one attachment", "[gpu]") {
   using Properties = rex::gpu::vulkan::VulkanDevice::Properties;
   CHECK_FALSE(Properties().SupportsDualSourceBlend());
   for (const bool feature : {false, true}) {
@@ -307,8 +307,7 @@ REX_TEST_CASE("Vulkan dual-source blending needs the feature and one attachment"
   }
 }
 
-REX_TEST_CASE("Vulkan device fault is requested whenever properties2 is available",
-              "[gpu][vulkan]") {
+REX_TEST_CASE("Vulkan device fault is requested whenever properties2 is available", "[gpu]") {
   constexpr const char* kDeviceFault = "VK_EXT_device_fault";
   for (const u32 api : {kApi11, kApi12, kApi13}) {
     CAPTURE(VK_API_VERSION_MINOR(api));

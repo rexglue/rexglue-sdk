@@ -507,8 +507,7 @@ std::vector<u32> FloatBits(const std::vector<float>& values) {
 
 }  // namespace
 
-REX_TEST_CASE("a 24 bit tessellation factor keeps the sign, the exponent and NaN",
-              "[gpu][primitive_processor][tessellation]") {
+REX_TEST_CASE("a 24 bit tessellation factor keeps the sign, the exponent and NaN", "[gpu]") {
   auto round_trip = [](float factor) {
     const u32 encoded = PrimitiveProcessor::TessellationFactorTo24Bit(std::bit_cast<u32>(factor));
     CHECK(encoded <= rex::xenos::kVertexIndexMask);
@@ -527,7 +526,7 @@ REX_TEST_CASE("a 24 bit tessellation factor keeps the sign, the exponent and NaN
 
 REX_TEST_CASE_METHOD(MemoryFixture,
                      "Adaptive edge factors survive the 24 bit index conversion as float bits",
-                     "[gpu][primitive_processor][tessellation]") {
+                     "[gpu]") {
   const std::vector<float> factors = {7.5f, 4.0f, 0.0f, 15.0f, 1.0f, 2.5f, 3.0f, 0.5f};
   for (const rex::xenos::Endian endian :
        {rex::xenos::Endian::kNone, rex::xenos::Endian::k8in32, rex::xenos::Endian::k16in32}) {
@@ -609,7 +608,7 @@ REX_TEST_CASE_METHOD(MemoryFixture, "A guest index buffer in a mirror has its ph
 
 REX_TEST_CASE_METHOD(MemoryFixture,
                      "One buffer converts apart for adaptive factors and 24 bit patch indices",
-                     "[gpu][primitive_processor][tessellation]") {
+                     "[gpu]") {
   const std::vector<u32> words = {0x40F00000u, 0x00000005u, 0x01000006u, 0x00000007u};
   size_t conversions = 0;
   const auto draws = DrawQuadPatches(

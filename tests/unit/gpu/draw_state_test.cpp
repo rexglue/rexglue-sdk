@@ -1177,8 +1177,7 @@ std::unique_ptr<RegisterFile> MakeTessellationRegisters(rex::xenos::Tessellation
 
 }  // namespace
 
-REX_TEST_CASE("the host tessellation factor range is the guest level range plus one",
-              "[gpu][draw_state][tessellation]") {
+REX_TEST_CASE("the host tessellation factor range is the guest level range plus one", "[gpu]") {
   for (rex::xenos::TessellationMode mode :
        {rex::xenos::TessellationMode::kContinuous, rex::xenos::TessellationMode::kAdaptive}) {
     CAPTURE(static_cast<int>(mode));
@@ -1198,8 +1197,7 @@ float FractionalEvenSegments(float factor) {
 
 }  // namespace
 
-REX_TEST_CASE("continuous tessellation adds segments only after odd levels",
-              "[gpu][draw_state][tessellation]") {
+REX_TEST_CASE("continuous tessellation adds segments only after odd levels", "[gpu]") {
   auto segments = [](float level) {
     auto regs = MakeTessellationRegisters(rex::xenos::TessellationMode::kContinuous, 1.0f, level);
     return FractionalEvenSegments(rex::gpu::draw_state::GetHostTessellationFactorRange(*regs).max);

@@ -90,8 +90,7 @@ std::vector<DistanceParameter> TranslateDistances(const XenosOwner& settings,
 
 }  // namespace
 
-REX_TEST_CASE("DXBC cull distances take the components after the clip distances",
-              "[gpu][shader][dxbc][clip_distances]") {
+REX_TEST_CASE("DXBC cull distances take the components after the clip distances", "[gpu]") {
   XenosOwner settings;
   SECTION("2 clip planes and vertex kill share a register") {
     const auto distances =
