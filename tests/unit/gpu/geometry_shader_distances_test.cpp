@@ -29,10 +29,8 @@ using rex::gpu::Shader;
 using rex::gpu::SPIRVBuilder;
 using rex::gpu::SPIRVShaderTranslator;
 using rex::gpu::vulkan::BuildPrimitiveCullCondition;
-using rex::gpu::vulkan::CullDistanceEmulation;
 using rex::gpu::vulkan::GetGeometryShaderDistanceCounts;
 using rex::gpu::vulkan::GetVertexDistanceModes;
-using rex::gpu::vulkan::ParseCullDistanceEmulation;
 
 namespace {
 
@@ -190,85 +188,57 @@ REX_TEST_CASE("Vulkan geometry shaders read cull distances written as clip dista
   CHECK(counts.input_cull_distance_first + counts.user_cull_distance_count == 3);
 }
 
-REX_TEST_CASE("Vulkan cull distance emulation setting values", "[gpu][vulkan]") {
-  CHECK(ParseCullDistanceEmulation("off") == CullDistanceEmulation::kOff);
-  CHECK(ParseCullDistanceEmulation("auto") == CullDistanceEmulation::kAuto);
-  CHECK(ParseCullDistanceEmulation("always") == CullDistanceEmulation::kAlways);
-  CHECK(ParseCullDistanceEmulation("") == CullDistanceEmulation::kOff);
-  CHECK(ParseCullDistanceEmulation("Auto") == CullDistanceEmulation::kOff);
-}
-
 REX_TEST_CASE(
-    "Vulkan vertex kill and cull-only user clip planes use clip distances without cull "
-    "distances only with emulation",
+    "Vulkan vertex kill and cull-only user clip planes use clip distances without cull distances",
     "[gpu][vulkan]") {
-  using E = CullDistanceEmulation;
   constexpr u32 kPlanes = 0b101;
-  // Arguments: planes, cull only, kill written, vtx_kill_or, host clip, host cull, emulation.
+  // Arguments: planes, cull only, kill written, vtx_kill_or, host clip, host cull.
 
-  // Host with both: unchanged by auto, always moves the culling distances to clip distances.
-  for (E emulation : {E::kOff, E::kAuto}) {
-    auto modes = GetVertexDistanceModes(kPlanes, true, true, false, true, true, emulation);
-    CHECK(modes.user_clip_planes == kPlanes);
-    CHECK(modes.user_clip_plane_cull);
-    CHECK(modes.vertex_kill_and);
-    CHECK_FALSE(modes.cull_distances_as_clip);
-  }
-  auto modes = GetVertexDistanceModes(kPlanes, true, true, false, true, true, E::kAlways);
+  // Host with both: the culling distances stay cull distances.
+  auto modes = GetVertexDistanceModes(kPlanes, true, true, false, true, true);
+  CHECK(modes.user_clip_planes == kPlanes);
+  CHECK(modes.user_clip_plane_cull);
+  CHECK(modes.vertex_kill_and);
+  CHECK_FALSE(modes.cull_distances_as_clip);
+
+  // Clip distances only (MoltenVK): the culling distances are written as clip distances.
+  modes = GetVertexDistanceModes(kPlanes, true, true, false, true, false);
+  CHECK(modes.user_clip_planes == kPlanes);
   CHECK(modes.user_clip_plane_cull);
   CHECK(modes.vertex_kill_and);
   CHECK(modes.cull_distances_as_clip);
-
-  // Clip distances only (MoltenVK). Off: cull-only planes clip and vertex kill has no AND.
-  modes = GetVertexDistanceModes(kPlanes, true, true, false, true, false, E::kOff);
-  CHECK(modes.user_clip_planes == kPlanes);
+  // Only the vertex kill distance culls.
+  modes = GetVertexDistanceModes(kPlanes, false, true, false, true, false);
+  CHECK_FALSE(modes.user_clip_plane_cull);
+  CHECK(modes.vertex_kill_and);
+  CHECK(modes.cull_distances_as_clip);
+  // Only clip mode planes: nothing culls, so no distance is written as a clip distance.
+  modes = GetVertexDistanceModes(kPlanes, false, false, false, true, false);
   CHECK_FALSE(modes.user_clip_plane_cull);
   CHECK_FALSE(modes.vertex_kill_and);
   CHECK_FALSE(modes.cull_distances_as_clip);
-  for (E emulation : {E::kAuto, E::kAlways}) {
-    CAPTURE(emulation);
-    modes = GetVertexDistanceModes(kPlanes, true, true, false, true, false, emulation);
-    CHECK(modes.user_clip_planes == kPlanes);
-    CHECK(modes.user_clip_plane_cull);
-    CHECK(modes.vertex_kill_and);
-    CHECK(modes.cull_distances_as_clip);
-    // Only the vertex kill distance culls.
-    modes = GetVertexDistanceModes(kPlanes, false, true, false, true, false, emulation);
-    CHECK_FALSE(modes.user_clip_plane_cull);
-    CHECK(modes.vertex_kill_and);
-    CHECK(modes.cull_distances_as_clip);
-    // Only clip mode planes: nothing culls, so the modification stays as without emulation.
-    modes = GetVertexDistanceModes(kPlanes, false, false, false, true, false, emulation);
-    CHECK_FALSE(modes.user_clip_plane_cull);
-    CHECK_FALSE(modes.vertex_kill_and);
-    CHECK_FALSE(modes.cull_distances_as_clip);
-    // Vertex kill with OR keeps the NaN position.
-    modes = GetVertexDistanceModes(0, false, true, true, true, false, emulation);
-    CHECK_FALSE(modes.vertex_kill_and);
-    CHECK_FALSE(modes.cull_distances_as_clip);
-    // No user clip planes, clip_disable included.
-    modes = GetVertexDistanceModes(0, true, false, false, true, false, emulation);
-    CHECK(modes.user_clip_planes == 0);
-    CHECK_FALSE(modes.cull_distances_as_clip);
-  }
+  // Vertex kill with OR keeps the NaN position.
+  modes = GetVertexDistanceModes(0, false, true, true, true, false);
+  CHECK_FALSE(modes.vertex_kill_and);
+  CHECK_FALSE(modes.cull_distances_as_clip);
+  // No user clip planes, clip_disable included.
+  modes = GetVertexDistanceModes(0, true, false, false, true, false);
+  CHECK(modes.user_clip_planes == 0);
+  CHECK_FALSE(modes.cull_distances_as_clip);
 
-  // Cull distances only: user planes always cull, nothing is emulated.
-  for (E emulation : {E::kOff, E::kAuto, E::kAlways}) {
-    modes = GetVertexDistanceModes(kPlanes, false, true, false, false, true, emulation);
-    CHECK(modes.user_clip_planes == kPlanes);
-    CHECK(modes.user_clip_plane_cull);
-    CHECK(modes.vertex_kill_and);
-    CHECK_FALSE(modes.cull_distances_as_clip);
-  }
+  // Cull distances only: user planes always cull, nothing is written as a clip distance.
+  modes = GetVertexDistanceModes(kPlanes, false, true, false, false, true);
+  CHECK(modes.user_clip_planes == kPlanes);
+  CHECK(modes.user_clip_plane_cull);
+  CHECK(modes.vertex_kill_and);
+  CHECK_FALSE(modes.cull_distances_as_clip);
 
   // Neither: user planes are dropped and vertex kill keeps the NaN position.
-  for (E emulation : {E::kOff, E::kAuto, E::kAlways}) {
-    modes = GetVertexDistanceModes(kPlanes, true, true, false, false, false, emulation);
-    CHECK(modes.user_clip_planes == 0);
-    CHECK_FALSE(modes.user_clip_plane_cull);
-    CHECK_FALSE(modes.vertex_kill_and);
-    CHECK_FALSE(modes.cull_distances_as_clip);
-  }
+  modes = GetVertexDistanceModes(kPlanes, true, true, false, false, false);
+  CHECK(modes.user_clip_planes == 0);
+  CHECK_FALSE(modes.user_clip_plane_cull);
+  CHECK_FALSE(modes.vertex_kill_and);
+  CHECK_FALSE(modes.cull_distances_as_clip);
 }
 
 REX_TEST_CASE(

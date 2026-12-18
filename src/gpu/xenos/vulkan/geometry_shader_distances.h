@@ -10,32 +10,10 @@
  */
 #pragma once
 
-#include <string_view>
-
 #include <rex/types.h>
 #include "gpu/xenos/pipeline/shader/spirv_builder.h"
 
 namespace rex::gpu::vulkan {
-
-// NOLINTNEXTLINE(performance-enum-size): setting value
-enum class CullDistanceEmulation {
-  kOff,
-  /** On hosts with clip distances but without cull distances. */
-  kAuto,
-  /** On every host with clip distances, for testing. */
-  kAlways,
-};
-
-/** gpu.vulkan.cull_distance_emulation, off for unknown values. */
-constexpr CullDistanceEmulation ParseCullDistanceEmulation(std::string_view value) {
-  if (value == "auto") {
-    return CullDistanceEmulation::kAuto;
-  }
-  if (value == "always") {
-    return CullDistanceEmulation::kAlways;
-  }
-  return CullDistanceEmulation::kOff;
-}
 
 /** Clip and cull distance fields of a vertex shader modification. */
 struct VertexDistanceModes {
@@ -49,18 +27,15 @@ struct VertexDistanceModes {
 /**
  * user_clip_planes is PA_CL_CLIP_CNTL::ucp_ena, or 0 with clip_disable. Vertex kill with AND
  * (vtx_kill_or clear) and cull-only user clip planes need cull distances, which hosts without them
- * can get from clip distances with emulation. Without either, vertex kill falls back to a NaN
- * position, which kills the primitive if any vertex is killed.
+ * get from clip distances. Without either, vertex kill falls back to a NaN position, which kills
+ * the primitive if any vertex is killed.
  */
 constexpr VertexDistanceModes GetVertexDistanceModes(u32 user_clip_planes, bool ucp_cull_only,
                                                      bool vertex_kill_written, bool vtx_kill_or,
                                                      bool host_clip_distance,
-                                                     bool host_cull_distance,
-                                                     CullDistanceEmulation emulation) {
+                                                     bool host_cull_distance) {
   VertexDistanceModes modes = {};
-  bool emulate =
-      host_clip_distance && (emulation == CullDistanceEmulation::kAlways ||
-                             (emulation == CullDistanceEmulation::kAuto && !host_cull_distance));
+  bool emulate = host_clip_distance && !host_cull_distance;
   bool cull_distance = host_cull_distance || emulate;
   if (user_clip_planes) {
     if (cull_distance && (ucp_cull_only || !host_clip_distance)) {
