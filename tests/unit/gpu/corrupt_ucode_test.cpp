@@ -67,9 +67,13 @@ std::vector<u32> RandomProgram(std::mt19937& random) {
   std::vector<bool> is_fetch(instructions);
   for (u32 i = 0; i < instructions; ++i) {
     is_fetch[i] = !(random() % 3);
+    u32& word = ucode[(pairs + i) * 3];
     if (is_fetch[i]) {
-      u32& word = ucode[(pairs + i) * 3];
       word = (word & ~UINT32_C(0x1F)) | kFetchOpcodes[random() % std::size(kFetchOpcodes)];
+    } else {
+      // No exports: an export to a register the shader type lacks stops Debug builds at an
+      // assertion in the ALU parser.
+      word &= ~(UINT32_C(1) << 15);
     }
   }
   std::vector<u64> control_flow(pairs * 2);
