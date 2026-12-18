@@ -5578,7 +5578,6 @@ void VulkanCommandProcessor::UpdateDynamicState(
   if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets) {
     // Constant 2^-24 bias units keep the guest absolute offset at every float depth.
     const bool depth_bias_force_unorm =
-        GetVulkanSettings().depth_bias_control.Get() &&
         GetVulkanDevice()->GetProperties().SupportsExactForceUnormDepthBias();
     f32 depth_bias_constant_factor, depth_bias_slope_factor;
     draw_state::GetPreferredFacePolygonOffset(regs, primitive_polygonal, depth_bias_slope_factor,
