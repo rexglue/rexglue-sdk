@@ -114,16 +114,13 @@ void SPIRVShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& in
                                                     predicate_written_scalar);
   if (scalar_result != spv::NoResult) {
     StartNewBlockIfTerminated();
-    scalar_result = builder_->createLoad(var_main_previous_scalar_, spv::NoPrecision);
-  }
-  if (is_scalar_stored) {
-    StartNewBlockIfTerminated();
-    if (instr.scalar_result.is_clamped) {
-      scalar_result = ALUSaturate(scalar_result);
-    }
     builder_->createStore(scalar_result, var_main_previous_scalar_);
+  } else {
+    if (instr.scalar_result.GetUsedWriteMask()) {
+      StartNewBlockIfTerminated();
+      scalar_result = builder_->createLoad(var_main_previous_scalar_, spv::NoPrecision);
+    }
   }
-  alu_result_rounding_sensitive_ = false;
   previous_address_register_ = spv::NoResult;
 
   StoreResult(instr.vector_and_constant_result, vector_result, true);

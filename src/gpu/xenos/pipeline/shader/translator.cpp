@@ -1427,11 +1427,6 @@ void ParseAluInstruction(const AluInstruction& op, xenos::ShaderType shader_type
       temp_op.storage_addressing_mode = InstructionStorageAddressingMode::kAbsolute;
       temp_op.component_count = 1;
       temp_op.components[0] = GetSwizzledALUSourceComponent(src3_swizzle, 0);
-
-      // The console reads the register for both operands when they have the same component.
-      if (const_op.components[0] == temp_op.components[0]) {
-        const_op = temp_op;
-      }
     }
   }
 }
@@ -1453,8 +1448,7 @@ bool ParsedALUInstruction::IsScalarOpDefaultNop() const {
 
 bool ParsedALUInstruction::IsNop() const {
   return scalar_opcode == xenos::ucode::AluScalarOpcode::kRetainPrev &&
-         !scalar_result.GetUsedWriteMask() && !scalar_result.is_clamped &&
-         !vector_and_constant_result.GetUsedWriteMask() &&
+         !scalar_result.GetUsedWriteMask() && !vector_and_constant_result.GetUsedWriteMask() &&
          !xenos::ucode::GetAluVectorOpcodeTraits(vector_opcode).changed_state;
 }
 

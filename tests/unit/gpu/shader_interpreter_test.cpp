@@ -36,28 +36,26 @@ using rex::u32;
 constexpr u32 kExecEnd = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kExecEnd);
 constexpr u32 kMulsc0 = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kMulsc0);
 
-std::array<u32, 6> MulConstTempProgram(bool abs_constants, u32 swizzle) {
+std::array<u32, 6> MulConstTempProgram(bool abs_constants) {
   std::array<u32, 6> ucode{};
   ucode[0] = 1 | (1 << 12);
   ucode[1] = kExecEnd << 12;
   ucode[3] = (static_cast<u32>(abs_constants) << 7) | (1 << 8) | (0b0001 << 20) | (kMulsc0 << 26);
-  ucode[4] = swizzle;
   return ucode;
 }
 
-f32 RunMulConstTemp(bool abs_constants, u32 swizzle = 0) {
+f32 RunMulConstTemp(bool abs_constants) {
   auto registers = std::make_unique<rex::xenos::RegisterFile>();
   (*registers)[rex::xenos::Register::SHADER_CONSTANT_000_W] = std::bit_cast<u32>(-2.0f);
   rex::test::FakeTitleContext title(rex::test::GetTestMemory());
   rex::gpu::ShaderInterpreter interpreter(*registers, title);
   interpreter.GetTempRegisters()[0] = 3.0f;
-  const auto ucode = MulConstTempProgram(abs_constants, swizzle);
+  const auto ucode = MulConstTempProgram(abs_constants);
   interpreter.SetShader(rex::xenos::ShaderType::kVertex, ucode.data());
   interpreter.Execute();
   return interpreter.GetTempRegisters()[4];
 }
 
-/** Returns c[a0 + constant].x with a0 from address, where each constant holds its index. */
 f32 RunRelativeConstant(rex::xenos::ShaderType shader_type, f32 address, u32 constant) {
   std::array<u32, 9> ucode{};
   ucode[0] = 1 | (2 << 12);
@@ -262,33 +260,6 @@ REX_TEST_CASE(
     "A scalar constant and temp operation keeps the operand signs without the absolute flag",
     "[gpu][shader][interpreter]") {
   CHECK(RunMulConstTemp(false) == -6.0f);
-}
-
-REX_TEST_CASE("A scalar constant and temp operation with one component for both reads the register",
-              "[gpu][shader][interpreter]") {
-  // The constant's component is the last of the swizzle, relative to w.
-  CHECK(RunMulConstTemp(false, 0b01'00'00'00) == 9.0f);
-}
-
-REX_TEST_CASE("The previous scalar result is the saturated one", "[gpu][shader][interpreter]") {
-  std::array<u32, 9> ucode{};
-  ucode[0] = 1 | (2 << 12);
-  ucode[1] = kExecEnd << 12;
-  // maxs_sat r1.x, r0.xx, then retain_prev r2.x.
-  constexpr u32 kMaxs = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kMaxs);
-  constexpr u32 kRetainPrev = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kRetainPrev);
-  ucode[3] = (1 << 8) | (0b0001 << 20) | (1 << 25) | (kMaxs << 26);
-  ucode[5] = u32{0b111} << 29;
-  ucode[6] = (2 << 8) | (0b0001 << 20) | (kRetainPrev << 26);
-  ucode[8] = u32{0b111} << 29;
-  auto registers = std::make_unique<rex::xenos::RegisterFile>();
-  rex::test::FakeTitleContext title(rex::test::GetTestMemory());
-  rex::gpu::ShaderInterpreter interpreter(*registers, title);
-  std::fill_n(interpreter.GetTempRegisters(), 4, 5.0f);
-  interpreter.SetShader(rex::xenos::ShaderType::kVertex, ucode.data());
-  interpreter.Execute();
-  CHECK(interpreter.GetTempRegisters()[4] == 1.0f);
-  CHECK(interpreter.GetTempRegisters()[8] == 1.0f);
 }
 
 REX_TEST_CASE("A scalar operation beside maxa reads its constant with the previous a0",

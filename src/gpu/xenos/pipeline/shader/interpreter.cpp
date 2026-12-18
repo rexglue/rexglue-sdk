@@ -704,11 +704,6 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
       scalar_operands[1] = GetTempRegister(
           instr.GetScalarConstRegOpSrcTempReg(),
           false)[xenos::ucode::AluInstruction::GetSwizzledComponentIndex(scalar_src_swizzle, 0)];
-      // The register is read for both when they have the same component.
-      if (xenos::ucode::AluInstruction::GetSwizzledComponentIndex(scalar_src_swizzle, 3) ==
-          xenos::ucode::AluInstruction::GetSwizzledComponentIndex(scalar_src_swizzle, 0)) {
-        scalar_operands[0] = scalar_operands[1];
-      }
     } break;
     default:
       break;
@@ -932,10 +927,8 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
       vector_result[i] = AluSaturate(vector_result[i]);
     }
   }
-  if (instr.IsScalarClamped()) {
-    state_.previous_scalar = AluSaturate(state_.previous_scalar);
-  }
-  const f32 scalar_result = state_.previous_scalar;
+  f32 scalar_result =
+      instr.IsScalarClamped() ? rex::saturate(state_.previous_scalar) : state_.previous_scalar;
 
   u32 scalar_result_write_mask = instr.GetScalarOpResultWriteMask();
   if (instr.IsExport()) {
