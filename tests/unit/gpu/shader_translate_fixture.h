@@ -42,6 +42,8 @@ struct SPIRVTranslateOptions {
   std::optional<rex::gpu::SPIRVShaderTranslator::Features> features;
   /** Changes the chosen modification when set. */
   std::function<void(rex::gpu::SPIRVShaderTranslator::Modification&)> edit_modification;
+  /** Draw resolution scale on both axes. */
+  rex::u32 draw_resolution_scale = 1;
   /** Texture offsets and getWeights in host texels for resolution scaled textures. */
   bool scaled_texture_offsets = true;
 };
@@ -50,9 +52,10 @@ struct SPIRVTranslateOptions {
 class PreparedSPIRV {
  public:
   explicit PreparedSPIRV(std::span<const rex::u32> ucode, const SPIRVTranslateOptions& options = {})
-      : translator_(MakeFeatures(options), !options.fsi, !options.fsi, options.fsi),
+      : translator_(MakeFeatures(options), !options.fsi, !options.fsi, options.fsi,
+                    options.draw_resolution_scale, options.draw_resolution_scale),
         shader_(options.type, 1, ucode.data(), ucode.size(), std::endian::native) {
-    translator_.SetMemExportConsoleConversion(options.memexport_console_conversion);
+    translator_.SetScaledTextureOffsets(options.scaled_texture_offsets);
     rex::string::StringBuffer disassembly;
     shader_.AnalyzeUcode(disassembly, "");
     const rex::u32 register_count = shader_.GetDynamicAddressableRegisterCount(2);
@@ -83,8 +86,9 @@ class PreparedSPIRV {
   static std::unique_ptr<rex::gpu::SPIRVShaderTranslator> MakeTranslator(
       const SPIRVTranslateOptions& options) {
     auto translator = std::make_unique<rex::gpu::SPIRVShaderTranslator>(
-        MakeFeatures(options), !options.fsi, !options.fsi, options.fsi);
-    translator->SetMemExportConsoleConversion(options.memexport_console_conversion);
+        MakeFeatures(options), !options.fsi, !options.fsi, options.fsi,
+        options.draw_resolution_scale, options.draw_resolution_scale);
+    translator->SetScaledTextureOffsets(options.scaled_texture_offsets);
     return translator;
   }
 
@@ -101,7 +105,6 @@ class PreparedSPIRV {
   const rex::gpu::Shader::Translation& GetTranslation() const { return *translation_; }
 
  private:
-  translator.SetScaledTextureOffsets(options.scaled_texture_offsets);
   static rex::gpu::SPIRVShaderTranslator::Features MakeFeatures(
       const SPIRVTranslateOptions& options) {
     if (options.features) {
