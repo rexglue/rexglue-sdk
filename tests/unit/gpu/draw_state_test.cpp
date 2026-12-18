@@ -231,6 +231,32 @@ REX_TEST_CASE("A tile at a negative window offset keeps the viewport's size and 
   CHECK(tile_1.ndc_offset[0] == tile_0.ndc_offset[0]);
 }
 
+REX_TEST_CASE("With clipping off a viewport as wide as the host maps to the identity",
+              "[gpu][draw_state]") {
+  XenosOwner settings;
+  // 41 is one of the widths where dividing once and multiplying rounds the scale away from 1.
+  for (const rex::u32 width : {41u, 1280u}) {
+    auto regs = std::make_unique<RegisterFile>();
+    reg::PA_CL_VTE_CNTL vte{};
+    vte.vport_x_scale_ena = 1;
+    vte.vport_x_offset_ena = 1;
+    Write(*regs, vte);
+    reg::PA_CL_CLIP_CNTL clip_cntl{};
+    clip_cntl.clip_disable = 1;
+    Write(*regs, clip_cntl);
+    (*regs)[rex::xenos::Register::PA_CL_VPORT_XSCALE] =
+        std::bit_cast<rex::u32>(static_cast<rex::f32>(width) * 0.5f);
+    (*regs)[rex::xenos::Register::PA_CL_VPORT_XOFFSET] =
+        std::bit_cast<rex::u32>(static_cast<rex::f32>(width) * 0.5f);
+    rex::gpu::draw_state::HostViewport viewport{};
+    rex::gpu::draw_state::GetHostViewport(settings, *regs, 1, 1, false, width, 8192, true,
+                                          reg::RB_DEPTHCONTROL{}, false, false, false, viewport);
+    CAPTURE(width);
+    CHECK(viewport.xy_extent[0] == width);
+    CHECK(viewport.ndc_scale[0] == 1.0f);
+  }
+}
+
 REX_TEST_CASE("A 64bpp color clear value has RB_COLOR_CLEAR_LO as its low half",
               "[gpu][draw_state]") {
   rex::gpu::draw_state::ResolveRequest request{};
