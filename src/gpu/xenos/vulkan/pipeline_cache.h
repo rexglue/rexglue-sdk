@@ -34,6 +34,7 @@
 #include <utility>
 #include <vector>
 
+#include "gpu/xenos/async_pipeline_creation.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "gpu/xenos/pipeline_creation_queue.h"
 #include <rex/hash.h>
@@ -228,13 +229,15 @@ class VulkanPipelineCache {
     /** Owned by VulkanCommandProcessor, which must keep it alive while the cache is active. */
     std::atomic<const IPipelineLayoutProvider*> pipeline_layout{nullptr};
     std::atomic<bool> is_placeholder{false};
+    AsyncPipelineCreation creation;
     Pipeline() = default;
     Pipeline(const IPipelineLayoutProvider* pipeline_layout_provider)
         : pipeline_layout(pipeline_layout_provider) {}
     Pipeline(const Pipeline& other)
         : pipeline(other.pipeline.load(std::memory_order_acquire)),
           pipeline_layout(other.pipeline_layout.load(std::memory_order_acquire)),
-          is_placeholder(other.is_placeholder.load(std::memory_order_acquire)) {}
+          is_placeholder(other.is_placeholder.load(std::memory_order_acquire)),
+          creation(other.creation) {}
     Pipeline& operator=(const Pipeline& other) {
       if (this == &other) {
         return *this;
@@ -244,6 +247,7 @@ class VulkanPipelineCache {
                             std::memory_order_release);
       is_placeholder.store(other.is_placeholder.load(std::memory_order_acquire),
                            std::memory_order_release);
+      creation = other.creation;
       return *this;
     }
   };
@@ -350,6 +354,8 @@ class VulkanPipelineCache {
    * @return True on success.
    */
   bool CreatePipeline(const PipelineCreationArguments& creation_arguments);
+  /** Creates a pipeline still queued on this thread, or waits for the creation thread. */
+  void AwaitPendingPipeline(std::pair<const PipelineDescription, Pipeline>& pipeline);
   void CreationThread(size_t thread_index);
 
   VulkanCommandProcessor& command_processor_;
@@ -401,6 +407,8 @@ class VulkanPipelineCache {
   PipelineCreationQueue<PipelineCreationArguments, PipelineCreationArgumentsPriorityComparator>
       creation_queue_;
   size_t creation_threads_busy_ = 0;
+  /** Notified with creation_request_lock_ when a pipeline's creation is done. */
+  std::condition_variable creation_done_cond_;
   std::unique_ptr<rex::platform::Event> creation_completion_event_;
   bool creation_completion_set_event_ = false;
   size_t creation_threads_shutdown_from_ = SIZE_MAX;

@@ -39,6 +39,7 @@
 #include <rex/platform/thread.h>
 #include <rex/platform/sync.h>
 #include <rex/memory.h>
+#include "gpu/xenos/async_pipeline_creation.h"
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline_priority.h"
 #include "gpu/xenos/pipeline_storage.h"
@@ -934,6 +935,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
     pipeline.second.pipeline_layout.store(creation_arguments_real.pipeline_layout,
                                           std::memory_order_release);
     pipeline.second.is_placeholder.store(true, std::memory_order_release);
+    pipeline.second.creation.MarkQueued();
     {
       std::lock_guard<std::mutex> lock(creation_request_lock_);
       creation_queue_.push(creation_arguments_real);
@@ -983,6 +985,23 @@ void VulkanPipelineCache::AwaitPipelineCreation() {
   }
   creation_request_cond_.notify_all();
   rex::platform::Wait(creation_completion_event_.get(), false);
+}
+
+void VulkanPipelineCache::AwaitPendingPipeline(
+    std::pair<const PipelineDescription, Pipeline>& pipeline) {
+  AwaitAsyncPipelineForDraw(
+      pipeline.second.creation, creation_request_lock_, creation_done_cond_, [&]() {
+        PipelineCreationArguments creation_arguments;
+        if (TryGetPipelineCreationArgumentsForDescription(pipeline.first, &pipeline,
+                                                          creation_arguments) &&
+            CreatePipeline(creation_arguments)) {
+          REX_PERF_INC("pipelines_created_on_gpu_thread");
+        } else {
+          // The next draw retries on the command processor thread.
+          pipeline.second.pipeline.store(VK_NULL_HANDLE, std::memory_order_release);
+        }
+        pipeline.second.is_placeholder.store(false, std::memory_order_release);
+      });
 }
 
 void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
@@ -3116,6 +3135,10 @@ void VulkanPipelineCache::CreationThread(size_t thread_index) {
       }
       creation_arguments = creation_queue_.top();
       creation_queue_.pop();
+      // A draw that could not wait already created it.
+      if (!creation_arguments.pipeline->second.creation.TakeForWorker()) {
+        continue;
+      }
       ++creation_threads_busy_;
     }
 
@@ -3127,8 +3150,10 @@ void VulkanPipelineCache::CreationThread(size_t thread_index) {
 
     {
       std::lock_guard<std::mutex> lock(creation_request_lock_);
+      creation_arguments.pipeline->second.creation.MarkDone();
       --creation_threads_busy_;
     }
+    creation_done_cond_.notify_all();
   }
 }
 
