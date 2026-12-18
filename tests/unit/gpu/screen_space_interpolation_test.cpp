@@ -144,7 +144,6 @@ struct VertexOptions {
   bool persp_corr_dis = false;
   u32 user_clip_plane_count = 0;
   bool user_clip_plane_cull = false;
-  bool z_clip_distances = false;
 };
 
 Module Translate(const VertexOptions& vertex) {
@@ -155,7 +154,6 @@ Module Translate(const VertexOptions& vertex) {
     modification.vertex.interpolator_mask = 0b11;
     modification.vertex.user_clip_plane_count = vertex.user_clip_plane_count;
     modification.vertex.user_clip_plane_cull = vertex.user_clip_plane_cull;
-    modification.vertex.z_clip_distances = vertex.z_clip_distances;
     modification.vertex.persp_corr_dis = vertex.persp_corr_dis;
   };
   return Parse(rex::test::TranslateSPIRV(rex::test::BuildVertexUcode(4, 2), options));
@@ -196,7 +194,7 @@ REX_TEST_CASE("persp_corr_dis takes the vertex modification bit after gen_index_
               "[gpu][vulkan][persp_corr_dis]") {
   Modification modification;
   modification.vertex.persp_corr_dis = 1;
-  CHECK(modification.value == u64{1} << 47);
+  CHECK(modification.value == u64{1} << 41);
   CHECK(modification.vertex.gen_index_vtx == 0);
   rex::xenos::reg::PA_SU_SC_MODE_CNTL mode_cntl{};
   mode_cntl.persp_corr_dis = 1;
@@ -214,8 +212,7 @@ REX_TEST_CASE("persp_corr_dis changes draws with interpolators", "[gpu][vulkan][
 REX_TEST_CASE("persp_corr_dis divides the position and the clip distances by |W|",
               "[gpu][vulkan][persp_corr_dis]") {
   VertexOptions options;
-  options.user_clip_plane_count = 2;
-  options.z_clip_distances = true;
+  options.user_clip_plane_count = 4;
   options.persp_corr_dis = true;
   const Module module = Translate(options);
   REQUIRE(module.per_vertex != 0);
@@ -231,7 +228,7 @@ REX_TEST_CASE("persp_corr_dis divides the position and the clip distances by |W|
   REQUIRE(w_scaled != nullptr);
   CHECK(w_scaled->op == spv::OpLogicalAnd);
 
-  // 2 user clip planes and 2 Z distances, each written, then divided by the same divisor.
+  // 4 user clip planes, each written, then divided by the same divisor.
   for (u32 i = 0; i < 4; ++i) {
     CAPTURE(i);
     const std::vector<u32> distances = module.Stores({1, i});

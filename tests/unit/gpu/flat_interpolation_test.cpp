@@ -156,13 +156,12 @@ Interface Scan(const std::vector<u32>& words) {
 
 /** A pixel shader with interpolators 0 to 2, 1 centroid, for host render targets or the FSI. */
 std::vector<u32> TranslatePixel(bool interpolators_flat, bool fsi = false,
-                                bool param_gen_point = false, bool precise = false) {
+                                bool param_gen_point = false) {
   rex::test::SPIRVTranslateOptions options;
   options.fsi = fsi;
   options.edit_modification = [&](Modification& modification) {
     modification.pixel.interpolator_mask = 0b111;
     modification.pixel.interpolators_centroid = 0b010;
-    modification.pixel.precise_interpolation = precise;
     if (param_gen_point) {
       modification.pixel.param_gen_enable = 1;
       modification.pixel.param_gen_interpolator = 3;
@@ -210,14 +209,14 @@ REX_TEST_CASE("Flat interpolator modification bits take free bits",
               "[gpu][vulkan][flat_interpolation]") {
   Modification pixel;
   pixel.pixel.interpolators_flat = 1;
-  // The bit before precise_interpolation, which no other host render target field uses.
+  // The bit after premultiply_source_alpha_fixed16_scaled, which no other host render target field
+  // uses.
   CHECK(pixel.value == u64{1} << 62);
-  CHECK(pixel.pixel.precise_interpolation == 0);
   CHECK(pixel.pixel.premultiply_source_alpha_fixed16_scaled == 0);
 
   Modification vertex;
   vertex.vertex.flat_interpolator_copies = 1;
-  CHECK(vertex.value == u64{1} << 44);
+  CHECK(vertex.value == u64{1} << 39);
 }
 
 REX_TEST_CASE("Pixel shaders read a Flat copy of every interpolator after the others",
@@ -245,13 +244,6 @@ REX_TEST_CASE("Flat interpolator copies follow the point coordinates",
   CHECK(interface.input_locations.at("xe_in_interpolator_flat_0") == 4);
   CHECK(interface.input_locations.at("xe_in_interpolator_flat_1") == 5);
   CHECK(interface.input_locations.at("xe_in_interpolator_flat_2") == 6);
-  CHECK(interface.flat == kFlatInputs);
-}
-
-REX_TEST_CASE("Flat interpolator copies coexist with barycentric interpolation",
-              "[gpu][vulkan][flat_interpolation]") {
-  const Interface interface = Scan(TranslatePixel(true, false, false, true));
-  CHECK(interface.input_locations == kInputsWithFlat);
   CHECK(interface.flat == kFlatInputs);
 }
 

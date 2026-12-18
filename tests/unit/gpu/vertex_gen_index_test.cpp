@@ -172,12 +172,12 @@ bool GenIndexWritten(bool register_bit, HostType host_type) {
 
 }  // namespace
 
-REX_TEST_CASE("gen_index_vtx takes the vertex modification bit after 2D fetches as 3D",
+REX_TEST_CASE("gen_index_vtx takes the vertex modification bit after flat_interpolator_copies",
               "[gpu][vulkan][gen_index_vtx]") {
   Modification modification;
   modification.vertex.gen_index_vtx = 1;
-  CHECK(modification.value == u64{1} << 46);
-  CHECK(modification.vertex.fetch_2d_as_3d == 0);
+  CHECK(modification.value == u64{1} << 40);
+  CHECK(modification.vertex.flat_interpolator_copies == 0);
   rex::xenos::reg::SQ_PROGRAM_CNTL program_cntl{};
   program_cntl.gen_index_vtx = 1;
   CHECK(program_cntl.value == UINT32_C(0x80000000));
