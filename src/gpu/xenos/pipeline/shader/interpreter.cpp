@@ -350,6 +350,9 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
   u32 vector_result_write_mask = instr.GetVectorOpResultWriteMask();
   if (vector_result_write_mask || vector_opcode_info.changed_state) {
     f32 vector_operands[3][4];
+    // Operands for selections. Vertex shaders return the bits of the source, as the console does,
+    // and compare the flushed operands.
+    f32 vector_select_operands[3][4];
     for (u32 i = 0; i < 3; ++i) {
       if (!vector_opcode_info.operand_components_used[i]) {
         continue;
@@ -374,13 +377,16 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
       u32 vector_src_negate_bit = static_cast<u32>(instr.IsSrcNegated(1 + i)) << 31;
       u32 vector_src_swizzle = instr.GetSrcSwizzle(1 + i);
       for (u32 j = 0; j < 4; ++j) {
-        f32 vector_src_component =
-            FlushDenormal(vector_src_ptr[xenos::ucode::AluInstruction::GetSwizzledComponentIndex(
-                vector_src_swizzle, j)]);
-        vector_src_component = std::bit_cast<f32>(
-            (std::bit_cast<u32>(vector_src_component) & vector_src_absolute_mask) ^
+        const f32 vector_src_component = std::bit_cast<f32>(
+            (std::bit_cast<u32>(
+                 vector_src_ptr[xenos::ucode::AluInstruction::GetSwizzledComponentIndex(
+                     vector_src_swizzle, j)]) &
+             vector_src_absolute_mask) ^
             vector_src_negate_bit);
-        vector_operands[i][j] = vector_src_component;
+        vector_operands[i][j] = FlushDenormal(vector_src_component);
+        vector_select_operands[i][j] = shader_type_ == xenos::ShaderType::kVertex
+                                           ? vector_src_component
+                                           : vector_operands[i][j];
       }
     }
 
@@ -399,15 +405,15 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
       case xenos::ucode::AluVectorOpcode::kMax: {
         for (u32 i = 0; i < 4; ++i) {
           vector_result[i] = std::isgreaterequal(vector_operands[0][i], vector_operands[1][i])
-                                 ? vector_operands[0][i]
-                                 : vector_operands[1][i];
+                                 ? vector_select_operands[0][i]
+                                 : vector_select_operands[1][i];
         }
       } break;
       case xenos::ucode::AluVectorOpcode::kMin: {
         for (u32 i = 0; i < 4; ++i) {
           vector_result[i] = std::isless(vector_operands[0][i], vector_operands[1][i])
-                                 ? vector_operands[0][i]
-                                 : vector_operands[1][i];
+                                 ? vector_select_operands[0][i]
+                                 : vector_select_operands[1][i];
         }
       } break;
       case xenos::ucode::AluVectorOpcode::kSeq: {
@@ -455,21 +461,22 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
       } break;
       case xenos::ucode::AluVectorOpcode::kCndEq: {
         for (u32 i = 0; i < 4; ++i) {
-          vector_result[i] =
-              vector_operands[0][i] == 0.0f ? vector_operands[1][i] : vector_operands[2][i];
+          vector_result[i] = vector_operands[0][i] == 0.0f ? vector_select_operands[1][i]
+                                                           : vector_select_operands[2][i];
         }
       } break;
       case xenos::ucode::AluVectorOpcode::kCndGe: {
         for (u32 i = 0; i < 4; ++i) {
           vector_result[i] = std::isgreaterequal(vector_operands[0][i], 0.0f)
-                                 ? vector_operands[1][i]
-                                 : vector_operands[2][i];
+                                 ? vector_select_operands[1][i]
+                                 : vector_select_operands[2][i];
         }
       } break;
       case xenos::ucode::AluVectorOpcode::kCndGt: {
         for (u32 i = 0; i < 4; ++i) {
-          vector_result[i] = std::isgreater(vector_operands[0][i], 0.0f) ? vector_operands[1][i]
-                                                                         : vector_operands[2][i];
+          vector_result[i] = std::isgreater(vector_operands[0][i], 0.0f)
+                                 ? vector_select_operands[1][i]
+                                 : vector_select_operands[2][i];
         }
       } break;
       case xenos::ucode::AluVectorOpcode::kDp4: {
@@ -641,8 +648,8 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
             std::floor(rex::clamp_float(vector_operands[0][3], -256.0f, 256.0f) + 0.5f));
         for (u32 i = 0; i < 4; ++i) {
           vector_result[i] = std::isgreaterequal(vector_operands[0][i], vector_operands[1][i])
-                                 ? vector_operands[0][i]
-                                 : vector_operands[1][i];
+                                 ? vector_select_operands[0][i]
+                                 : vector_select_operands[1][i];
         }
       } break;
       default: {
@@ -660,6 +667,8 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
   const xenos::ucode::AluScalarOpcodeTraits& scalar_opcode_info =
       xenos::ucode::GetAluScalarOpcodeTraits(scalar_opcode);
   f32 scalar_operands[2];
+  // As vector_select_operands.
+  f32 scalar_select_operands[2];
   u32 scalar_operand_component_count = 0;
   bool scalar_src_absolute = false;
   switch (scalar_opcode_info.operand_count) {
@@ -709,10 +718,12 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
     u32 scalar_src_absolute_mask = ~(static_cast<u32>(scalar_src_absolute) << 31);
     u32 scalar_src_negate_bit = static_cast<u32>(instr.IsSrcNegated(3)) << 31;
     for (u32 i = 0; i < scalar_operand_component_count; ++i) {
-      f32 scalar_operand = FlushDenormal(scalar_operands[i]);
-      scalar_operand = std::bit_cast<f32>(
-          (std::bit_cast<u32>(scalar_operand) & scalar_src_absolute_mask) ^ scalar_src_negate_bit);
-      scalar_operands[i] = scalar_operand;
+      const f32 scalar_operand =
+          std::bit_cast<f32>((std::bit_cast<u32>(scalar_operands[i]) & scalar_src_absolute_mask) ^
+                             scalar_src_negate_bit);
+      scalar_operands[i] = FlushDenormal(scalar_operand);
+      scalar_select_operands[i] =
+          shader_type_ == xenos::ShaderType::kVertex ? scalar_operand : scalar_operands[i];
     }
   }
   switch (scalar_opcode) {
@@ -741,13 +752,13 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
     } break;
     case xenos::ucode::AluScalarOpcode::kMaxs: {
       state_.previous_scalar = std::isgreaterequal(scalar_operands[0], scalar_operands[1])
-                                   ? scalar_operands[0]
-                                   : scalar_operands[1];
+                                   ? scalar_select_operands[0]
+                                   : scalar_select_operands[1];
     } break;
     case xenos::ucode::AluScalarOpcode::kMins: {
       state_.previous_scalar = std::isless(scalar_operands[0], scalar_operands[1])
-                                   ? scalar_operands[0]
-                                   : scalar_operands[1];
+                                   ? scalar_select_operands[0]
+                                   : scalar_select_operands[1];
     } break;
     case xenos::ucode::AluScalarOpcode::kSeqs: {
       state_.previous_scalar = static_cast<f32>(scalar_operands[0] == 0.0f);
@@ -833,15 +844,15 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
       state_.address_register = static_cast<i32>(
           std::floor(rex::clamp_float(scalar_operands[0], -256.0f, 256.0f) + 0.5f));
       state_.previous_scalar = std::isgreaterequal(scalar_operands[0], scalar_operands[1])
-                                   ? scalar_operands[0]
-                                   : scalar_operands[1];
+                                   ? scalar_select_operands[0]
+                                   : scalar_select_operands[1];
     } break;
     case xenos::ucode::AluScalarOpcode::kMaxAsf: {
       state_.address_register =
           static_cast<i32>(std::floor(rex::clamp_float(scalar_operands[0], -256.0f, 256.0f)));
       state_.previous_scalar = std::isgreaterequal(scalar_operands[0], scalar_operands[1])
-                                   ? scalar_operands[0]
-                                   : scalar_operands[1];
+                                   ? scalar_select_operands[0]
+                                   : scalar_select_operands[1];
     } break;
     case xenos::ucode::AluScalarOpcode::kSubs:
     case xenos::ucode::AluScalarOpcode::kSubsc0:

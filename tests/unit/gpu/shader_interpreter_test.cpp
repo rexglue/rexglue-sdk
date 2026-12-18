@@ -103,6 +103,33 @@ u32 ScalarBits(rex::xenos::ucode::AluScalarOpcode opcode, f32 operand) {
   return std::bit_cast<u32>(RunScalarOnTemp(opcode, operand));
 }
 
+/** Runs one vector operation of a vertex shader on r0, r1 and r2, its result written to r3. */
+std::array<u32, 4> VectorBits(rex::xenos::ucode::AluVectorOpcode opcode,
+                              const std::array<std::array<u32, 4>, 3>& sources) {
+  constexpr u32 kRetainPrev = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kRetainPrev);
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = 3 | (0b1111 << 16) | (kRetainPrev << 26);
+  // Sources r0, r1 and r2, all temporary registers.
+  ucode[5] = 2 | (1 << 8) | (std::to_underlying(opcode) << 24) | (u32{0b111} << 29);
+  auto registers = std::make_unique<rex::xenos::RegisterFile>();
+  rex::test::FakeTitleContext title(rex::test::GetTestMemory());
+  rex::gpu::ShaderInterpreter interpreter(*registers, title);
+  for (size_t i = 0; i < sources.size(); ++i) {
+    for (size_t j = 0; j < 4; ++j) {
+      interpreter.GetTempRegisters()[i * 4 + j] = std::bit_cast<f32>(sources[i][j]);
+    }
+  }
+  interpreter.SetShader(rex::xenos::ShaderType::kVertex, ucode.data());
+  interpreter.Execute();
+  std::array<u32, 4> result;
+  for (size_t j = 0; j < 4; ++j) {
+    result[j] = std::bit_cast<u32>(interpreter.GetTempRegisters()[12 + j]);
+  }
+  return result;
+}
+
 struct VertexFetchFormat {
   rex::xenos::VertexFormat format;
   bool is_signed = false;
@@ -331,6 +358,34 @@ REX_TEST_CASE("Transcendental results are rounded to 21 mantissa bits, halfway a
   CHECK(RunScalarOnTemp(AluScalarOpcode::kRsq, 4.0f) == 0.5f);
   // Infinity stays infinity.
   CHECK(ScalarBits(AluScalarOpcode::kRcp, 0.0f) == 0x7F800000u);
+}
+
+REX_TEST_CASE("Vertex shader selections compare denormals as zeros and return the operand bits",
+              "[gpu]") {
+  using rex::xenos::ucode::AluScalarOpcode;
+  using rex::xenos::ucode::AluVectorOpcode;
+  using Bits = std::array<u32, 4>;
+  constexpr u32 kDenormal = 0x00000001;
+  constexpr u32 kNegativeDenormal = 0x80000001;
+  constexpr u32 kNegativeZero = 0x80000000;
+  constexpr u32 kOne = 0x3F800000;
+  // A tie of zeros keeps the first operand of max and the second of min.
+  CHECK(VectorBits(AluVectorOpcode::kMax, {{{kDenormal, kNegativeDenormal, kOne, kDenormal},
+                                            {kNegativeZero, 0, 0x00000002, 0x00000002},
+                                            {}}}) ==
+        Bits{kDenormal, kNegativeDenormal, kOne, kDenormal});
+  CHECK(VectorBits(AluVectorOpcode::kMin, {{{kNegativeZero, kOne, kDenormal, kNegativeDenormal},
+                                            {kDenormal, kNegativeDenormal, kNegativeZero, kOne},
+                                            {}}}) ==
+        Bits{kDenormal, kNegativeDenormal, kNegativeZero, kNegativeDenormal});
+  // A denormal condition is 0.
+  CHECK(VectorBits(AluVectorOpcode::kCndEq, {{{kDenormal, kOne, kNegativeDenormal, 0},
+                                              {kNegativeDenormal, kOne, kDenormal, kDenormal},
+                                              {kOne, kDenormal, kOne, kOne}}}) ==
+        Bits{kNegativeDenormal, kDenormal, kDenormal, kDenormal});
+  // maxs of an operand with itself moves it.
+  CHECK(ScalarBits(AluScalarOpcode::kMaxs, std::bit_cast<f32>(kNegativeDenormal)) ==
+        kNegativeDenormal);
 }
 
 REX_TEST_CASE("Unsigned packed vertex fetches read each component from its own bits", "[gpu]") {
