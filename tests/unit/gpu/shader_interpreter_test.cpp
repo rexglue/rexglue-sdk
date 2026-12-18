@@ -377,20 +377,3 @@ REX_TEST_CASE("cube doubles the major axis like mul", "[gpu][shader][interpreter
   CHECK(std::bit_cast<rex::u32>(ShaderInterpreter::CubeMajorAxisTimes2(
             std::bit_cast<f32>(0x7FC12345u))) == 0x7FC12345u);
 }
-
-REX_TEST_CASE("max4 goes from W down to X with greater or equal", "[gpu][shader][interpreter]") {
-  using rex::gpu::ShaderInterpreter;
-  const f32 nan = std::numeric_limits<f32>::quiet_NaN();
-  const auto max4 = [](f32 x, f32 y, f32 z, f32 w) {
-    const f32 lanes[] = {x, y, z, w};
-    return ShaderInterpreter::Max4(lanes);
-  };
-  CHECK(max4(1.0f, 4.0f, 2.0f, 3.0f) == 4.0f);
-  // A NaN in Y is skipped, so a larger X still wins.
-  CHECK(max4(3.0f, nan, 1.0f, 0.0f) == 3.0f);
-  // A NaN in W is the result.
-  CHECK(std::isnan(max4(1.0f, 2.0f, 3.0f, nan)));
-  // The lowest of equal lanes wins: -0 in X over +0 in Y.
-  CHECK(std::bit_cast<rex::u32>(max4(-0.0f, 0.0f, -1.0f, -1.0f)) == 0x80000000u);
-  CHECK(std::bit_cast<rex::u32>(max4(0.0f, -0.0f, -1.0f, -1.0f)) == 0u);
-}

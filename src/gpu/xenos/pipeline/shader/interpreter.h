@@ -62,11 +62,6 @@ class ShaderInterpreter {
    * NaN or -Inf fails and a +Inf passes.
    */
   static bool MulsPrev2Multiplies(f32 previous_scalar, f32 b);
-  /**
-   * The max4 result: W, then Z, Y and X in turn replacing it when greater than or equal. A NaN in W
-   * is the result, NaNs in the other lanes are skipped, and the lowest of equal lanes wins.
-   */
-  static f32 Max4(const f32* lanes);
 
   const f32* GetTempRegisters() const { return &temp_registers_[0][0]; }
   f32* GetTempRegisters() { return &temp_registers_[0][0]; }

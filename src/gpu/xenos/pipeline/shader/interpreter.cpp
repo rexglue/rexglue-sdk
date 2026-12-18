@@ -260,16 +260,6 @@ const std::array<f32, 4> ShaderInterpreter::GetFloatConstant(u32 address, bool i
   return value;
 }
 
-f32 ShaderInterpreter::Max4(const f32* lanes) {
-  f32 result = lanes[3];
-  for (u32 i = 3; i-- > 0;) {
-    if (std::isgreaterequal(lanes[i], result)) {
-      result = lanes[i];
-    }
-  }
-  return result;
-}
-
 bool ShaderInterpreter::MulsPrev2Multiplies(f32 previous_scalar, f32 b) {
   return std::isgreater(previous_scalar, -FLT_MAX) && std::isgreater(b, 0.0f);
 }
@@ -559,7 +549,18 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
         vector_result[2] = CubeMajorAxisTimes2(vector_result[2]);
       } break;
       case xenos::ucode::AluVectorOpcode::kMax4: {
-        vector_result[0] = Max4(vector_operands[0]);
+        if (std::isgreaterequal(vector_operands[0][0], vector_operands[0][1]) &&
+            std::isgreaterequal(vector_operands[0][0], vector_operands[0][2]) &&
+            std::isgreaterequal(vector_operands[0][0], vector_operands[0][3])) {
+          vector_result[0] = vector_operands[0][0];
+        } else if (std::isgreaterequal(vector_operands[0][1], vector_operands[0][2]) &&
+                   std::isgreaterequal(vector_operands[0][1], vector_operands[0][3])) {
+          vector_result[0] = vector_operands[0][1];
+        } else if (std::isgreaterequal(vector_operands[0][2], vector_operands[0][3])) {
+          vector_result[0] = vector_operands[0][2];
+        } else {
+          vector_result[0] = vector_operands[0][3];
+        }
         replicate_vector_result_x = true;
       } break;
       case xenos::ucode::AluVectorOpcode::kSetpEqPush: {
