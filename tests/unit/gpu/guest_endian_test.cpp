@@ -118,7 +118,7 @@ u32 AllocatePhysical(rex::kernel::GuestAddressSpace& memory) {
 
 }  // namespace
 
-REX_TEST_CASE("Guest endian operands split into a dword address and a swap", "[gpu][endian]") {
+REX_TEST_CASE("Guest endian operands split into a dword address and a swap", "[gpu]") {
   for (Endian endian : kEndians) {
     const auto split = rex::gpu::SplitGuestEndianAddress(0x1234567C | std::to_underlying(endian));
     CHECK(split.address == 0x1234567C);
@@ -126,8 +126,7 @@ REX_TEST_CASE("Guest endian operands split into a dword address and a swap", "[g
   }
 }
 
-REX_TEST_CASE_METHOD(Fixture, "Guest endian stores and loads follow each swap mode",
-                     "[gpu][endian]") {
+REX_TEST_CASE_METHOD(Fixture, "Guest endian stores and loads follow each swap mode", "[gpu]") {
   auto& memory = rex::test::GetTestMemory();
   rex::test::FakeTitleContext title(memory);
   const u32 base = AllocatePhysical(memory);
@@ -147,8 +146,7 @@ REX_TEST_CASE_METHOD(Fixture, "Guest endian stores and loads follow each swap mo
   CHECK(GetBig(memory, base + 0x00) == 0x44332211);
 }
 
-REX_TEST_CASE_METHOD(Fixture, "Guest endian word stores pack two words per dword",
-                     "[gpu][endian]") {
+REX_TEST_CASE_METHOD(Fixture, "Guest endian word stores pack two words per dword", "[gpu]") {
   auto& memory = rex::test::GetTestMemory();
   rex::test::FakeTitleContext title(memory);
   const u32 base = AllocatePhysical(memory);
@@ -170,8 +168,7 @@ REX_TEST_CASE_METHOD(Fixture, "Guest endian word stores pack two words per dword
   }
 }
 
-REX_TEST_CASE("Guest endian word stores write nothing past the end of physical memory",
-              "[gpu][endian]") {
+REX_TEST_CASE("Guest endian word stores write nothing past the end of physical memory", "[gpu]") {
   const std::array<u16, 6> words = {1, 2, 3, 4, 5, 6};
   RecordingPhysicalMemory memory;
   // 12 bytes from 0x1FFFFFF8 would wrap the last dword to physical 0.
@@ -188,7 +185,7 @@ REX_TEST_CASE("Guest endian word stores write nothing past the end of physical m
 }
 
 REX_TEST_CASE_METHOD(Fixture, "EVENT_WRITE_EXT writes the screen extent in its endian mode",
-                     "[gpu][endian][extent]") {
+                     "[gpu]") {
   auto& memory = rex::test::GetTestMemory();
   rex::test::FakeTitleContext title(memory);
   rex::test::FakeDriverContext context;

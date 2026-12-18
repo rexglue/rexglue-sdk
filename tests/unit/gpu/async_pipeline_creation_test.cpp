@@ -103,7 +103,7 @@ struct FakeCreationQueue {
 
 }  // namespace
 
-REX_TEST_CASE("A queued pipeline goes to whichever side takes it first", "[gpu][async]") {
+REX_TEST_CASE("A queued pipeline goes to whichever side takes it first", "[gpu]") {
   AsyncPipelineCreation creation;
   CHECK(creation.GetState() == State::kDone);
   CHECK_FALSE(creation.IsPending());
@@ -137,7 +137,7 @@ REX_TEST_CASE("A queued pipeline goes to whichever side takes it first", "[gpu][
   CHECK(assigned.GetState() == State::kQueued);
 }
 
-REX_TEST_CASE("A draw creates a pipeline no creation thread has taken", "[gpu][async]") {
+REX_TEST_CASE("A draw creates a pipeline no creation thread has taken", "[gpu]") {
   FakeCreationQueue creation_queue;
   FakeCreationQueue::Pipeline pipeline;
   creation_queue.Push(pipeline);
@@ -156,7 +156,7 @@ REX_TEST_CASE("A draw creates a pipeline no creation thread has taken", "[gpu][a
   CHECK(pipeline.created.load() == 1);
 }
 
-REX_TEST_CASE("A draw waits for the creation thread that has its pipeline", "[gpu][async]") {
+REX_TEST_CASE("A draw waits for the creation thread that has its pipeline", "[gpu]") {
   FakeCreationQueue creation_queue;
   FakeCreationQueue::Pipeline pipeline;
   pipeline.creation.MarkQueued();
@@ -175,7 +175,7 @@ REX_TEST_CASE("A draw waits for the creation thread that has its pipeline", "[gp
   worker.join();
 }
 
-REX_TEST_CASE("Each pipeline is created once when draws race creation threads", "[gpu][async]") {
+REX_TEST_CASE("Each pipeline is created once when draws race creation threads", "[gpu]") {
   constexpr u32 kPipelineCount = 2000;
   FakeCreationQueue creation_queue;
   std::vector<std::unique_ptr<FakeCreationQueue::Pipeline>> pipelines;
