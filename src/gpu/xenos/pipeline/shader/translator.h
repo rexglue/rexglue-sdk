@@ -65,8 +65,6 @@ class REX_GPU_XENOS_API ShaderTranslator : public rex::NonCopyable {
   /** Register count from SQ_PROGRAM_CNTL, stored by the implementation in its modification bits. */
   virtual u32 GetModificationRegisterCount() const { return xenos::kMaxShaderTempRegisters; }
 
-  /** Address of the fetch or ALU instruction being translated. */
-  u32 GetCurrentInstructionAddress() const { return instruction_address_; }
 
   bool IsVertexShader() const { return GetCurrentShader().GetType() == xenos::ShaderType::kVertex; }
   bool IsPixelShader() const { return GetCurrentShader().GetType() == xenos::ShaderType::kPixel; }
@@ -132,8 +130,6 @@ class REX_GPU_XENOS_API ShaderTranslator : public rex::NonCopyable {
   u32 register_count_ = 0;
 
   u32 cf_index_ = 0;
-
-  u32 instruction_address_ = 0;
 
   xenos::ucode::VertexFetchInstruction previous_vfetch_full_;
 };

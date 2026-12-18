@@ -50,8 +50,6 @@ add_executable(
   gpu/dxbc_operand_test.cpp
   gpu/present_policy_test.cpp
   gpu/vblank_pacing_test.cpp
-  gpu/alu_precision_test.cpp
-  gpu/alu_precision_translation_test.cpp
   gpu/float16_extended_range_test.cpp
   gpu/shader_interpreter_test.cpp
   gpu/shader_translation_test.cpp
@@ -379,7 +377,6 @@ if (REXGLUE_GPU_D3D12)
             ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_om.cpp
             ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/render_target/edram_dump_shader_dxbc.cpp
             ${_dxbc_checksum}
-            gpu/alu_precision_dxbc_test.cpp
             gpu/float16_extended_range_dxbc_test.cpp
             gpu/dxbc_translator_test.cpp
             gpu/edram_dump_shader_dxbc_test.cpp

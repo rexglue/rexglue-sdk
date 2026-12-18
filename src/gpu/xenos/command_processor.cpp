@@ -151,11 +151,6 @@ CommandProcessor::~CommandProcessor() = default;
 
 bool CommandProcessor::Initialize() {
   SetScalarBFromZWith3SrcVector(GetXenosSettings().scalar_b_from_z_with_3src_vector.Get());
-  alu::Precision alu_precision;
-  alu_precision.exact_scalar_estimates = GetXenosSettings().alu_exact_scalar_estimates.Get();
-  alu_precision.round_toward_zero = GetXenosSettings().alu_round_toward_zero.Get();
-  alu_precision.all_vertex_results = GetXenosSettings().alu_precision_all_vertex_results.Get();
-  SetAluPrecision(alu_precision);
   for (u32 i = 0; i < 256; ++i) {
     u32 value = i * 0x3FF / 0xFF;
     xenos::reg::DC_LUT_30_COLOR& gamma_ramp_entry = gamma_ramp_256_entry_table_[i];

@@ -137,8 +137,6 @@ void SPIRVShaderTranslator::Reset() {
 
   main_interface_.clear();
   var_main_registers_ = spv::NoResult;
-  var_main_estimate_coefficients_.fill(spv::NoResult);
-  alu_result_rounding_sensitive_ = false;
   var_main_memexport_address_ = spv::NoResult;
   std::ranges::fill(var_main_memexport_data_, spv::NoResult);
   var_main_memexport_data_written_ = spv::NoResult;
@@ -173,7 +171,6 @@ u32 SPIRVShaderTranslator::GetModificationRegisterCount() const {
 void SPIRVShaderTranslator::StartTranslation() {
   builder_ = std::make_unique<SPIRVBuilder>(features_.spirv_version, (kSPIRVMagicToolID << 16) | 1,
                                             nullptr);
-  alu_precision_ = GetAluPrecision();
 
   builder_->addCapability(IsSPIRVTessEvalShader() ? spv::CapabilityTessellation
                                                   : spv::CapabilityShader);

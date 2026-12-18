@@ -94,9 +94,6 @@ void DXBCShaderTranslator::Reset() {
 
   shader_code_.clear();
 
-  alu_result_rounding_sensitive_ = false;
-  estimate_coefficients_used_ = false;
-
   cbuffer_count_ = 0;
   cbuffer_index_system_constants_ = cbuffer_count_++;
   cbuffer_index_float_constants_ = kBindingIndexUnallocated;
@@ -635,7 +632,6 @@ void DXBCShaderTranslator::StartPixelShader() {
 }
 
 void DXBCShaderTranslator::StartTranslation() {
-  alu_precision_ = GetAluPrecision();
   Modification shader_modification = GetDXBCShaderModification();
   u32 interpolator_register_mask = GetModificationInterpolatorMask();
   u32 interpolator_register_count = rex::BitCount(interpolator_register_mask);
@@ -2750,21 +2746,6 @@ void DXBCShaderTranslator::WriteShaderCode() {
   bool global_flag_force_early_depth_stencil = IsForceEarlyDepthStencilGlobalFlagEnabled();
   ao_.OpDclGlobalFlags(
       global_flag_force_early_depth_stencil ? dxbc::kGlobalFlagForceEarlyDepthStencil : 0);
-
-  if (estimate_coefficients_used_) {
-    // 32 rows per estimate in alu::ScalarEstimateOp order.
-    constexpr u32 kRowBytes = sizeof(alu::ScalarEstimate::coefficients[0]);
-    u8* rows = static_cast<u8*>(ao_.OpCustomData(
-        dxbc::CustomDataClass::kDclImmediateConstantBuffer,
-        alu::kScalarEstimateOpCount * static_cast<u32>(std::size(alu::kRcpEstimate.coefficients)) *
-            kRowBytes));
-    for (u32 i = 0; i < alu::kScalarEstimateOpCount; ++i) {
-      const alu::ScalarEstimate& estimate =
-          alu::GetScalarEstimate(static_cast<alu::ScalarEstimateOp>(i));
-      std::memcpy(rows, estimate.coefficients, sizeof(estimate.coefficients));
-      rows += sizeof(estimate.coefficients);
-    }
-  }
 
   if (cbuffer_index_float_constants_ != kBindingIndexUnallocated) {
     const Shader::ConstantRegisterMap& constant_register_map =
