@@ -714,7 +714,7 @@ bool VulkanCommandProcessor::SetupContext() {
   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
   debug_markers_enabled_ =
       vulkan_device->GetVulkanInstance()->GetExtensions().ext_EXT_debug_utils &&
-      (GetVulkanSettings().debug_markers.Get() || RenderDocAPI::CreateIfConnected());
+      RenderDocAPI::CreateIfConnected();
   if (debug_markers_enabled_) {
     REXGPU_INFO("Vulkan command buffers are labeled for frame capture tools");
   }

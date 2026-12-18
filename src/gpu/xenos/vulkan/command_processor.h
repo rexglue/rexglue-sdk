@@ -559,8 +559,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   u64 frame_current_ = 1;
 
   /**
-   * Command buffer labels for frame capture tools, with gpu.vulkan.debug_markers or under
-   * RenderDoc, when the instance has VK_EXT_debug_utils.
+   * Command buffer labels for frame capture tools, under RenderDoc when the instance has
+   * VK_EXT_debug_utils.
    */
   bool debug_markers_enabled_ = false;
   void PushDebugMarker(std::string_view label);
