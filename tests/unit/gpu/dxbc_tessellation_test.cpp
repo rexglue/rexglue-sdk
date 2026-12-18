@@ -215,6 +215,7 @@ REX_TEST_CASE("DXBC draws tessellated lines as the segments of one isoline",
   // Big endian indices, with the offset and the limits of the draw.
   const std::vector<u32> guest_indices = {10, 11, 12, 0xFF00000D, 200, 1};
   std::vector<u32> indices;
+  indices.reserve(guest_indices.size());
   for (const u32 index : guest_indices) {
     indices.push_back(std::byteswap(index));
   }
