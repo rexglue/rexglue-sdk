@@ -38,7 +38,6 @@ add_executable(
   gpu/texture_host_formats_test.cpp
   gpu/resolve_downscale_test.cpp
   gpu/texture_border_color_test.cpp
-  gpu/texture_border_color_frac_test.cpp
   gpu/primitive_processor_simd_test.cpp
   gpu/xenos_provider_test.cpp
   gpu/imgui_overlay_test.cpp
