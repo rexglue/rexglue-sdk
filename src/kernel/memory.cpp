@@ -520,30 +520,6 @@ void GuestAddressSpace::UnmapViews() {
   }
 }
 
-GuestAddressSpace::PhysicalHostView GuestAddressSpace::MapPhysicalHostView() const {
-  if (mapping_ == rex::memory::kFileMappingHandleInvalid) {
-    return {};
-  }
-  // Guest physical memory starts at the raw view's offset in the mapping.
-  constexpr size_t kPhysicalFileOffset = static_cast<size_t>(0x100000000ull);
-  void* const data =
-      rex::memory::MapFileView(mapping_, nullptr, kPhysicalHostViewSize,
-                               rex::memory::PageAccess::kReadWrite, kPhysicalFileOffset);
-  if (!data) {
-    REXSYS_ERROR("Unable to map a host view of guest physical memory");
-    return {};
-  }
-  return {static_cast<u8*>(data), kPhysicalHostViewSize};
-}
-
-void GuestAddressSpace::UnmapPhysicalHostView(PhysicalHostView& view) const {
-  // The raw view is the guest's own physical view; only clear it.
-  if (view.data && view.data != physical_membase_) {
-    rex::memory::UnmapFileView(mapping_, view.data, view.size);
-  }
-  view = {};
-}
-
 const BaseHeap* GuestAddressSpace::LookupHeap(u32 address) const {
   if (address < 0x40000000) {
     return &heaps_.v00000000;
@@ -1279,9 +1255,7 @@ bool BaseHeap::AllocFixedLocked(u32 base_address, u32 size, u32 alignment, u32 a
     }
   }
 
-  // The raw physical view is committed read and write at initialization. A host commit there
-  // would only repeat that, and on POSIX its mprotect can invalidate GPU imports of the view.
-  if (allocation_type == kernel::kMemoryAllocationReserve || IsRawPhysicalView(*this)) {
+  if (allocation_type == kernel::kMemoryAllocationReserve) {
   } else if (page_size_ >= memory_->system_page_size_) {
     auto alloc_type = (allocation_type & kernel::kMemoryAllocationCommit)
                           ? rex::memory::AllocationType::kCommit
@@ -1481,9 +1455,7 @@ bool BaseHeap::AllocRangeLocked(u32 low_address, u32 high_address, u32 size, u32
     return false;
   }
 
-  // The raw physical view is committed read and write at initialization. A host commit there
-  // would only repeat that, and on POSIX its mprotect can invalidate GPU imports of the view.
-  if (allocation_type == kernel::kMemoryAllocationReserve || IsRawPhysicalView(*this)) {
+  if (allocation_type == kernel::kMemoryAllocationReserve) {
   } else if (page_size_ >= memory_->system_page_size_) {
     auto alloc_type = (allocation_type & kernel::kMemoryAllocationCommit)
                           ? rex::memory::AllocationType::kCommit

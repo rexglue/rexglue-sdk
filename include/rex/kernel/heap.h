@@ -759,50 +759,6 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
     return reinterpret_cast<T>(physical_membase_ + (guest_address & 0x1FFFFFFF));
   }
 
-  /** The size of guest physical memory, and of every host view of it. */
-  static constexpr size_t kPhysicalHostViewSize = 0x20000000;
-
-  /** A host range holding all of guest physical memory, for a GPU import. Big endian contents. */
-  struct PhysicalHostView {
-    u8* data = nullptr;
-    size_t size = 0;
-
-    /** Returns whether data and size are multiples of alignment, as a host import needs. */
-    [[nodiscard]] bool IsImportable(u64 alignment) const {
-      if (!data || !size) {
-        return false;
-      }
-      if (alignment <= 1) {
-        return true;
-      }
-      return reinterpret_cast<uintptr_t>(data) % alignment == 0 && size % alignment == 0;
-    }
-  };
-
-  /**
-   * Returns the raw physical view at GetPhysicalMembase. It is committed read and write at
-   * initialization, and no later commit, protection, decommit or release changes its host
-   * mapping, so an import of it stays valid.
-   */
-  PhysicalHostView GetPhysicalHostView() const {
-    return {physical_membase_, physical_membase_ ? kPhysicalHostViewSize : 0};
-  }
-
-  /**
-   * Maps another view of guest physical memory at an address the system chooses. It shares the
-   * pages of every guest view, no heap operation or write watch changes its host access, and it
-   * starts its own host allocation. Each call maps a new view.
-   *
-   * @return The view, with null data on failure.
-   */
-  PhysicalHostView MapPhysicalHostView() const;
-
-  /**
-   * Unmaps a view MapPhysicalHostView returned and clears it. The view GetPhysicalHostView returns
-   * is only cleared, since the guest's own physical view backs it.
-   */
-  void UnmapPhysicalHostView(PhysicalHostView& view) const;
-
   /**
    * Translates a host address to a guest virtual address.
    */
