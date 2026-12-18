@@ -11,6 +11,7 @@
 
 #include "rex_test.h"
 
+#include <utility>
 #include <vector>
 
 #include <SPIRV/spirv.hpp>
