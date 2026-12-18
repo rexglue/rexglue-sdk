@@ -1533,7 +1533,7 @@ REX_TEST_CASE("Interlock draws ask only for pixel modifications with a sample co
 }
 
 REX_TEST_CASE("A SPIR-V translation is published only when the backend marks it translated",
-              "[gpu][shader]") {
+              "[gpu]") {
   // An empty pixel shader, exec_end 1, 0.
   std::array<u32, 6> ucode{};
   ucode[0] = 1;
@@ -1554,7 +1554,7 @@ REX_TEST_CASE("A SPIR-V translation is published only when the backend marks it 
   CHECK(translation->IsTranslated());
 }
 
-REX_TEST_CASE("A failed translation is not published by the translator", "[gpu][shader]") {
+REX_TEST_CASE("A failed translation is not published by the translator", "[gpu]") {
   // exec_end of one fetch at address 1 with the undefined fetch opcode 2.
   std::array<u32, 6> ucode{};
   ucode[0] = 1 | (1 << 12) | (0b01 << 16);

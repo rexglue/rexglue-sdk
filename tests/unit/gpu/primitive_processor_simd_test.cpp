@@ -366,7 +366,7 @@ FanDraws DrawFanTwice(u16 first_index, u16 second_index, u32 write_address, u32 
 
 REX_TEST_CASE_METHOD(MemoryFixture,
                      "A converted index buffer written during its conversion is converted again",
-                     "[gpu][primitive_processor]") {
+                     "[gpu]") {
   // The fault fires before the store lands, so the first draw still sees the old indices. A fault
   // elsewhere in the 256 KB bucket also unwatches the indices.
   for (const u32 write_address : {kFanBase, 0x10000u}) {
@@ -380,7 +380,7 @@ REX_TEST_CASE_METHOD(MemoryFixture,
 
 REX_TEST_CASE_METHOD(MemoryFixture,
                      "A converted index buffer is reused when no write overlaps its conversion",
-                     "[gpu][primitive_processor]") {
+                     "[gpu]") {
   for (const u32 write_address : {UINT32_MAX, 0x80000u}) {
     INFO("write at " << write_address);
     const FanDraws draws = DrawFanTwice(100, 100, write_address);
@@ -392,7 +392,7 @@ REX_TEST_CASE_METHOD(MemoryFixture,
 
 REX_TEST_CASE_METHOD(MemoryFixture,
                      "A write in another bucket does not unwatch a pending index conversion",
-                     "[gpu][primitive_processor]") {
+                     "[gpu]") {
   // The kernel unwatches at most what each listener returns. Shared memory returns its 64 page
   // block, which is 1 MB on 16 KiB pages, so the processor has to stop at the written bucket.
   const FanDraws draws = DrawFanTwice(100, 100, 0x1000, 0x41000);

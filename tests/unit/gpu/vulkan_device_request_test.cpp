@@ -145,7 +145,7 @@ void CheckOtherFlags(const DeviceRequest& request, const u32 api, const bool all
 
 }  // namespace
 
-REX_TEST_CASE("Vulkan dynamic rendering is not requested below API 1.2", "[gpu][vulkan]") {
+REX_TEST_CASE("Vulkan dynamic rendering is not requested below API 1.2", "[gpu]") {
   SECTION("API 1.1") {
     CheckNoDynamicRendering(Resolve(MakeInput(kApi11), AllAvailable()));
   }
@@ -161,15 +161,14 @@ REX_TEST_CASE("Vulkan dynamic rendering is not requested below API 1.2", "[gpu][
   }
 }
 
-REX_TEST_CASE("Vulkan 1.2 requests dynamic rendering once and chains its features",
-              "[gpu][vulkan]") {
+REX_TEST_CASE("Vulkan 1.2 requests dynamic rendering once and chains its features", "[gpu]") {
   const DeviceRequest request = Resolve(MakeInput(kApi12), AllAvailable());
   CHECK(CountEnabled(request, kDynamicRendering) == 1);
   CHECK(request.extensions.ext_1_3_KHR_dynamic_rendering);
   CHECK(request.ChainsDynamicRenderingFeatures());
 }
 
-REX_TEST_CASE("Vulkan 1.3 uses core dynamic rendering only", "[gpu][vulkan]") {
+REX_TEST_CASE("Vulkan 1.3 uses core dynamic rendering only", "[gpu]") {
   for (const u32 api : {kApi13, VK_MAKE_API_VERSION(0, 1, 3, 329), kApi14}) {
     CAPTURE(VK_API_VERSION_MINOR(api), VK_API_VERSION_PATCH(api));
     const DeviceRequest request = Resolve(MakeInput(api), AllAvailable());
@@ -179,7 +178,7 @@ REX_TEST_CASE("Vulkan 1.3 uses core dynamic rendering only", "[gpu][vulkan]") {
   }
 }
 
-REX_TEST_CASE("The other Vulkan device extension requests are unchanged", "[gpu][vulkan]") {
+REX_TEST_CASE("The other Vulkan device extension requests are unchanged", "[gpu]") {
   const std::set<std::string> enabled_13 = {
       "VK_KHR_portability_subset",
       "VK_EXT_memory_budget",
@@ -272,9 +271,7 @@ REX_TEST_CASE("Vulkan conditional rendering is requested only for GPU emulation 
   CHECK(CountEnabled(presenter, kConditionalRendering) == 0);
   CHECK_FALSE(presenter.extensions.ext_EXT_conditional_rendering);
 }
-
-REX_TEST_CASE("The Vulkan device API version is clamped to the highest used version",
-              "[gpu][vulkan]") {
+REX_TEST_CASE("The Vulkan device API version is clamped to the highest used version", "[gpu]") {
   CHECK(ResolveDeviceApiVersion(kApi14, VK_MAKE_API_VERSION(0, 1, 4, 329)) ==
         VK_MAKE_API_VERSION(0, 1, 3, 329));
   CHECK(ResolveDeviceApiVersion(kApi13, VK_MAKE_API_VERSION(0, 1, 5, 0)) == kApi13);
@@ -287,7 +284,7 @@ REX_TEST_CASE("The Vulkan device API version is clamped to the highest used vers
         4);
 }
 
-REX_TEST_CASE("Missing optional Vulkan device extensions are listed", "[gpu][vulkan]") {
+REX_TEST_CASE("Missing optional Vulkan device extensions are listed", "[gpu]") {
   const auto listed = [](const DeviceRequest& request, const char* name) {
     return std::count(request.missing_extensions.begin(), request.missing_extensions.end(), name);
   };
