@@ -465,6 +465,7 @@ void TextureCache::Texture::LogAction(const char* action) const {
 TextureCache::Texture::Texture(TextureCache& texture_cache, const TextureKey& key, bool track_usage)
     : texture_cache_(texture_cache),
       key_(key),
+      uid_(++texture_cache.texture_uid_last_),
       guest_layout_(key.GetGuestLayout()),
       last_usage_submission_index_(texture_cache.current_submission_index_),
       last_usage_time_(texture_cache.current_submission_time_),
@@ -644,13 +645,10 @@ TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
 
   auto get_host_extent = [this, &key](u32& host_width_out, u32& host_height_out,
                                       u32& host_depth_or_array_size_out) {
-    host_width_out = key.GetWidth();
-    host_height_out = key.GetHeight();
-    if (key.scaled_resolve) {
-      host_width_out *= GetDrawResolutionScaleX();
-      host_height_out *= GetDrawResolutionScaleY();
-    }
-    host_depth_or_array_size_out = key.GetDepthOrArraySize();
+    TextureHostExtent host_extent = GetHostExtent(key);
+    host_width_out = host_extent.width;
+    host_height_out = host_extent.height;
+    host_depth_or_array_size_out = host_extent.depth_or_array_size;
   };
   auto try_drop_top_level = [&key]() {
     if (!key.mip_page || !key.mip_max_level) {
@@ -867,6 +865,37 @@ void TextureCache::ResetTextureBindings(bool from_destructor) {
   if (!from_destructor && bindings_reset) {
     UpdateHostTextureBindings(bindings_reset);
   }
+}
+
+void TextureCache::GetActiveTextureBindingKey(u32 fetch_constant_index,
+                                              ActiveTextureBindingKey& key_out) const {
+  const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
+  if (!binding) {
+    key_out.key.Invalidate();
+    key_out.host_swizzle = xenos::REXGPU_SWIZZLE_0000;
+    key_out.swizzled_signs = kSwizzledSignsUnsigned;
+    key_out.texture_uid = 0;
+    key_out.texture_signed_uid = 0;
+    return;
+  }
+  key_out.key = binding->key;
+  key_out.host_swizzle = binding->host_swizzle;
+  key_out.swizzled_signs = binding->swizzled_signs;
+  key_out.texture_uid = binding->texture ? binding->texture->GetUid() : 0;
+  key_out.texture_signed_uid = binding->texture_signed ? binding->texture_signed->GetUid() : 0;
+}
+
+bool TextureCache::IsActiveTextureBindingKeyUpToDate(u32 fetch_constant_index,
+                                                     const ActiveTextureBindingKey& key) const {
+  const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
+  if (!binding) {
+    return !key.key.is_valid;
+  }
+  return key.key == binding->key && key.host_swizzle == binding->host_swizzle &&
+         key.swizzled_signs == binding->swizzled_signs &&
+         key.texture_uid == (binding->texture ? binding->texture->GetUid() : 0) &&
+         key.texture_signed_uid ==
+             (binding->texture_signed ? binding->texture_signed->GetUid() : 0);
 }
 
 bool TextureCache::IsTextureBindingOutdated(const TextureBinding& binding) const {

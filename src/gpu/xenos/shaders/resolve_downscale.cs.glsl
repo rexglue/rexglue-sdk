@@ -5,7 +5,14 @@
  * Copyright 2025 Ben Vanik. All rights reserved.                             *
  * Released under the BSD license - see LICENSE in the root for more details. *
  ******************************************************************************
+ *
+ * @modified    Rien Gupta, 2026 - Read the resolution-scaled layout of the scaled resolves
  */
+
+// vulkan_spirv/resolve_downscale_cs.h is built with
+// glslangValidator <this file> -DXESL_LANGUAGE_GLSL=1 -S comp -o a.spv -V
+// spirv-opt -O a.spv -o b.spv
+// spirv-remap --do-everything -i b.spv -o <dir>
 
 #version 460
 
@@ -17,6 +24,29 @@
 // When xe_downscale_half_pixel_offset is set, samples from (scale/2, scale/2)
 // within each block to compensate for the half-pixel offset becoming a
 // full-pixel offset at higher resolutions.
+//
+// The scaled data is not a flat scale_x * scale_y expansion of each texel. Each
+// guest run of pixels along X (8 bytes for 8bpp, 16 otherwise) becomes
+// scale_x * scale_y host runs, column-major, as the scaled resolve copies write
+// it. GetResolveDownscaleSourceOffset in pipeline/texture/resolve_downscale.h is
+// the same calculation.
+
+// Offset in the scaled data of a tile of the kept sample of the 1x block at
+// tile-relative byte tile_rel_bytes.
+uint XeDownscaleSourceOffset(uint tile_rel_bytes, uint pixel_size_log2,
+                             uint scale_x, uint scale_y, uint sample_x,
+                             uint sample_y) {
+  uint run_pixels_log2 = min(3u, 4u - pixel_size_log2);
+  uint run_bytes_log2 = run_pixels_log2 + pixel_size_log2;
+  uint run_offset = tile_rel_bytes & ~((1u << run_bytes_log2) - 1u);
+  uint host_x =
+      ((tile_rel_bytes - run_offset) >> pixel_size_log2) * scale_x + sample_x;
+  uint host_run = (host_x >> run_pixels_log2) * scale_y + sample_y;
+  return run_offset * scale_x * scale_y +
+         (((host_run << run_pixels_log2) |
+           (host_x & ((1u << run_pixels_log2) - 1u)))
+          << pixel_size_log2);
+}
 
 layout(local_size_x = 32, local_size_y = 32, local_size_z = 1) in;
 
@@ -64,25 +94,24 @@ void main() {
   uint scale_xy = xe_downscale_scale_x * xe_downscale_scale_y;
   uint tile_size_scaled = tile_size_1x * scale_xy;
 
-  // Compute offset within each scaled block to sample from.
-  // Without half-pixel correction: sample from (0, 0) = linear offset 0.
-  // With half-pixel correction: sample from (scale/2, scale/2) to compensate
-  // for the D3D9-style half-pixel offset shifting content by (N/2, N/2) pixels
-  // at Nx resolution.
-  uint block_sample_offset = 0u;
+  // Sample to keep in each scaled block: (0, 0), or (scale/2, scale/2) to
+  // compensate for the D3D9-style half-pixel offset shifting content by
+  // (N/2, N/2) pixels at Nx resolution.
+  uint sample_x = 0u;
+  uint sample_y = 0u;
   if (xe_downscale_half_pixel_offset != 0u && scale_xy > 1u) {
-    uint offset_x = xe_downscale_scale_x >> 1u;
-    uint offset_y = xe_downscale_scale_y >> 1u;
-    block_sample_offset = offset_x + offset_y * xe_downscale_scale_x;
+    sample_x = xe_downscale_scale_x >> 1u;
+    sample_y = xe_downscale_scale_y >> 1u;
   }
 
-  // Source offset: base of the scaled block plus offset within block
-  // Add source_offset_bytes to handle buffer-relative addressing
-  // This must be done before division to preserve sub-dword byte position
-  uint src_byte_offset = xe_downscale_source_offset_bytes +
-                         tile_index * tile_size_scaled +
-                         pixel_index * pixel_size * scale_xy +
-                         block_sample_offset * pixel_size;
+  // Add source_offset_bytes to handle buffer-relative addressing. This must be
+  // done before division to preserve sub-dword byte position.
+  uint src_byte_offset =
+      xe_downscale_source_offset_bytes + tile_index * tile_size_scaled +
+      XeDownscaleSourceOffset(pixel_index * pixel_size,
+                              xe_downscale_pixel_size_log2,
+                              xe_downscale_scale_x, xe_downscale_scale_y,
+                              sample_x, sample_y);
   uint src_offset = src_byte_offset >> 2u;
 
   // Destination offset in 1x buffer

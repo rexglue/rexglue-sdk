@@ -9,6 +9,7 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 
@@ -69,6 +70,33 @@ f32 LinearToPWLGamma(f32 linear) {
   }
   // Truncation maps 1.0 to exactly 1.0.
   return std::trunc(linear * scale) * (1.0f / 255.0f) + offset;
+}
+
+f32 PWLGammaByteToRoundTripLinear(u32 gamma) {
+  gamma &= 0xFF;
+  f32 scale, offset;
+  if (gamma >= 96) {
+    if (gamma >= 192) {
+      scale = 8.0f;
+      offset = -1024.0f;
+    } else {
+      scale = 4.0f;
+      offset = -256.0f;
+    }
+  } else {
+    if (gamma >= 64) {
+      scale = 2.0f;
+      offset = -64.0f;
+    } else {
+      scale = 1.0f;
+      offset = 0.0f;
+    }
+  }
+  // PWLGammaToLinear in 10 bit units, exact here since every step is a small integer.
+  f32 linear = static_cast<f32>(gamma) * scale + offset;
+  linear += std::trunc(linear * scale * (1.0f / 1024.0f));
+  // A value exactly on the lower edge of its range could round below it.
+  return std::min((linear + 0.125f) * (1.0f / 1023.0f), 1.0f);
 }
 
 f32 Float7e3To32(u32 f10) {

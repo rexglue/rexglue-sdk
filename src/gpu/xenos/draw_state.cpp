@@ -556,18 +556,6 @@ void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,
       REXGPU_ERROR("Unsupported memexport format {}", format_info.name);
       continue;
     }
-    switch (stream.format) {
-      case xenos::ColorFormat::k_8_A:
-      case xenos::ColorFormat::k_8_B:
-      case xenos::ColorFormat::k_8_8_8_8_A:
-        REXGPU_WARN(
-            "Memexport done to an unresearched format {}, report the title to "
-            "ReXGlue developers!",
-            format_info.name);
-        break;
-      default:
-        break;
-    }
     u32 stream_size_bytes = stream.index_count * (format_info.bits_per_pixel >> 3);
     // The shaders mask the base too.
     const u32 stream_base_address_dwords = ToPhysicalAddressDwords(stream.base_address);
@@ -825,26 +813,8 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
   if (is_depth) {
     dest_format = DepthRenderTargetToTextureFormat(rb_depth_info.depth_format);
   } else {
-    dest_format = static_cast<xenos::TextureFormat>(rb_copy_dest_info.copy_dest_format);
-    xenos::TextureFormat dest_closest_format;
-    switch (dest_format) {
-      case xenos::TextureFormat::k_8_A:
-      case xenos::TextureFormat::k_8_B:
-        dest_closest_format = xenos::TextureFormat::k_8;
-        break;
-      case xenos::TextureFormat::k_8_8_8_8_A:
-        dest_closest_format = xenos::TextureFormat::k_8_8_8_8;
-        break;
-      default:
-        dest_closest_format = dest_format;
-    }
-    if (dest_format != dest_closest_format) {
-      REXGPU_WARN(
-          "Resolving to format {}, which is untested, treating like {}. "
-          "Report the title to ReXGlue developers!",
-          xenos::FormatInfo::Get(dest_format)->name,
-          xenos::FormatInfo::Get(dest_closest_format)->name);
-    }
+    dest_format = xenos::GetAliasBaseFormat(
+        static_cast<xenos::TextureFormat>(rb_copy_dest_info.copy_dest_format));
   }
 
   u32 rb_copy_dest_base = regs[std::to_underlying(xenos::Register::RB_COPY_DEST_BASE)];

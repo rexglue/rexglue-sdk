@@ -24,6 +24,7 @@
 #include <rex/utility.h>
 #include <rex/xenos/texture.h>
 #include <rex/xenos/register.h>
+#include "gpu/xenos/pipeline/texture/host_extent.h"
 #include "gpu/xenos/shared_memory.h"
 #include "gpu/xenos/xenos_settings.h"
 #include <rex/xenos/fetch.h>
@@ -188,6 +189,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     TextureCache& GetTextureCache() const { return texture_cache_; }
 
     const TextureKey& GetKey() const { return key_; }
+    /** Unique within the cache for its lifetime, never 0. */
+    u64 GetUid() const { return uid_; }
 
     const xenos::GuestTextureLayout& GetGuestLayout() const { return guest_layout_; }
     u32 GetGuestBaseSize() const { return GetGuestLayout().base.level_data_extent_bytes; }
@@ -231,6 +234,7 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     TextureCache& texture_cache_;
 
     TextureKey key_;
+    u64 uid_;
 
     xenos::GuestTextureLayout guest_layout_;
 
@@ -290,6 +294,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   static constexpr u32 kLoadGuestXThreadsPerGroupLog2 = 2;
   static constexpr u32 kLoadGuestYBlocksPerGroupLog2 = 5;
 
+ public:
+  /** Public so the host format tables can live in headers. */
   enum LoadShaderIndex : u8 {
     kLoadShaderIndex8bpb,
     kLoadShaderIndex16bpb,
@@ -333,6 +339,7 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     kLoadShaderIndexUnknown = kLoadShaderCount,
   };
 
+ protected:
   struct LoadShaderInfo {
     u32 source_bpe_log2; /**< Log2 of the element size in bytes of the source (guest) binding. */
     u32 dest_bpe_log2; /**< Log2 of the element size in bytes of the destination (host) binding. */
@@ -371,6 +378,24 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     }
   };
 
+ public:
+  /**
+   * What a host view of an active binding depends on. The texture uids are included because a
+   * scaled resolve, or destroying and recreating a texture, can switch the texture without changing
+   * the guest key. Uids are never reused, unlike texture addresses. 0 means no texture.
+   */
+  struct ActiveTextureBindingKey {
+    TextureKey key;
+    u32 host_swizzle;
+    u8 swizzled_signs;
+    u64 texture_uid;
+    u64 texture_signed_uid;
+  };
+  void GetActiveTextureBindingKey(u32 fetch_constant_index, ActiveTextureBindingKey& key_out) const;
+  bool IsActiveTextureBindingKeyUpToDate(u32 fetch_constant_index,
+                                         const ActiveTextureBindingKey& key) const;
+
+ protected:
   explicit TextureCache(const xenos::RegisterFile& register_file, const XenosSettings& settings,
                         SharedMemory& shared_memory, u32 draw_resolution_scale_x,
                         u32 draw_resolution_scale_y);
@@ -419,6 +444,12 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    * @return Texture, or null if the key is unsupported or creation failed.
    */
   Texture* FindOrCreateTexture(TextureKey key);
+  /** The host size of a texture, larger by the draw resolution scale for a scaled resolve. */
+  TextureHostExtent GetHostExtent(const TextureKey& key) const {
+    return GetTextureHostExtent(key.GetWidth(), key.GetHeight(), key.GetDepthOrArraySize(),
+                                key.scaled_resolve != 0, draw_resolution_scale_x_,
+                                draw_resolution_scale_y_);
+  }
 
   static const LoadShaderInfo& GetLoadShaderInfo(LoadShaderIndex load_shader_index) {
     REX_ASSERT(load_shader_index < kLoadShaderCount);
@@ -527,6 +558,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
   u64 current_submission_index_ = 0;
   u64 current_submission_time_ = 0;
+
+  u64 texture_uid_last_ = 0;
 
   std::unordered_map<TextureKey, std::unique_ptr<Texture>, TextureKey::Hasher> textures_;
 

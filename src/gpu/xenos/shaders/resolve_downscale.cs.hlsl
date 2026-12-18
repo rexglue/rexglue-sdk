@@ -5,7 +5,12 @@
  * Copyright 2025 Ben Vanik. All rights reserved.                             *
  * Released under the BSD license - see LICENSE in the root for more details. *
  ******************************************************************************
+ *
+ * @modified    Rien Gupta, 2026 - Read the resolution-scaled layout of the scaled resolves
  */
+
+// bytecode/d3d12_5_1/resolve_downscale_cs.h is built with
+// fxc /T cs_5_1 /E main /all_resources_bound /Qstrip_reflect /Qstrip_debug /Qstrip_priv
 
 // Compute shader to downscale scaled resolve buffer data back to 1x resolution.
 // Operates on 32x32 tiled data format used by Xbox 360.
@@ -15,6 +20,12 @@
 // When xe_downscale_half_pixel_offset is set, samples from (scale/2, scale/2)
 // within each block to compensate for the half-pixel offset becoming a
 // full-pixel offset at higher resolutions.
+//
+// The scaled data is not a flat scale_x * scale_y expansion of each texel. Each
+// guest run of pixels along X (8 bytes for 8bpp, 16 otherwise) becomes
+// scale_x * scale_y host runs, column-major, as the scaled resolve copies write
+// it. GetResolveDownscaleSourceOffset in pipeline/texture/resolve_downscale.h is
+// the same calculation.
 
 cbuffer XeResolveDownscaleConstants : register(b0) {
   uint xe_downscale_scale_x;         // 1 to kMaxDrawResolutionScaleAlongAxis
@@ -37,6 +48,23 @@ RWByteAddressBuffer xe_resolve_dest : register(u0);
 // We only need this for 8-bit and 16-bit where we coalesce to 32-bit stores
 groupshared uint gs_tile_data[32 * 32];
 
+// Offset in the scaled data of a tile of the kept sample of the 1x block at
+// tile-relative byte tile_rel_bytes.
+uint XeDownscaleSourceOffset(uint tile_rel_bytes, uint pixel_size_log2,
+                             uint scale_x, uint scale_y, uint sample_x,
+                             uint sample_y) {
+  uint run_pixels_log2 = min(3u, 4u - pixel_size_log2);
+  uint run_bytes_log2 = run_pixels_log2 + pixel_size_log2;
+  uint run_offset = tile_rel_bytes & ~((1u << run_bytes_log2) - 1u);
+  uint host_x =
+      ((tile_rel_bytes - run_offset) >> pixel_size_log2) * scale_x + sample_x;
+  uint host_run = (host_x >> run_pixels_log2) * scale_y + sample_y;
+  return run_offset * scale_x * scale_y +
+         (((host_run << run_pixels_log2) |
+           (host_x & ((1u << run_pixels_log2) - 1u)))
+          << pixel_size_log2);
+}
+
 // Thread group processes one 32x32 tile worth of output
 [numthreads(32, 32, 1)]
 void main(uint3 xe_group_id : SV_GroupID,
@@ -58,22 +86,23 @@ void main(uint3 xe_group_id : SV_GroupID,
   uint scale_xy = xe_downscale_scale_x * xe_downscale_scale_y;
   uint tile_size_scaled = tile_size_1x * scale_xy;
 
-  // Compute offset within each scaled block to sample from.
-  // Without half-pixel correction: sample from (0, 0) = linear offset 0.
-  // With half-pixel correction: sample from (scale/2, scale/2) to compensate
-  // for the D3D9-style half-pixel offset shifting content by (N/2, N/2) pixels
-  // at Nx resolution.
-  uint block_sample_offset = 0u;
+  // Sample to keep in each scaled block: (0, 0), or (scale/2, scale/2) to
+  // compensate for the D3D9-style half-pixel offset shifting content by
+  // (N/2, N/2) pixels at Nx resolution.
+  uint sample_x = 0u;
+  uint sample_y = 0u;
   [branch] if (xe_downscale_half_pixel_offset != 0u && scale_xy > 1u) {
-    uint offset_x = xe_downscale_scale_x >> 1u;
-    uint offset_y = xe_downscale_scale_y >> 1u;
-    block_sample_offset = offset_x + offset_y * xe_downscale_scale_x;
+    sample_x = xe_downscale_scale_x >> 1u;
+    sample_y = xe_downscale_scale_y >> 1u;
   }
 
-  // Source offset: base of the scaled block plus offset within block
-  uint src_offset = tile_index * tile_size_scaled +
-                    pixel_index * pixel_size * scale_xy +
-                    block_sample_offset * pixel_size;
+  // The source view starts at the scaled address of the first tile.
+  uint src_offset =
+      tile_index * tile_size_scaled +
+      XeDownscaleSourceOffset(pixel_index * pixel_size,
+                              xe_downscale_pixel_size_log2,
+                              xe_downscale_scale_x, xe_downscale_scale_y,
+                              sample_x, sample_y);
 
   // Destination offset in 1x buffer
   uint dst_offset = tile_index * tile_size_1x +

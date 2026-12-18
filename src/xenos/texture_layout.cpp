@@ -71,6 +71,12 @@ void GetSubresourcesFromFetchConstant(const xenos::TextureFetch& fetch, u32* wid
   u32 base_page = fetch.base_address & 0x1FFFF;
   u32 mip_page = fetch.mip_address & 0x1FFFF;
 
+  // A packed level 0 holds the whole tail at the base address, whatever mip_address says.
+  if (base_page != 0 && fetch.packed_mips && fetch.dimension != xenos::DataDimension::k1D &&
+      GetPackedMipLevel(width_minus_1 + 1, height_minus_1 + 1) == 0) {
+    mip_page = base_page;
+  }
+
   u32 mip_min_level, mip_max_level;
   // Shader fetches may override mip_filter, so kBaseMap does not limit mip_max_level.
   if (mip_page == 0) {
@@ -112,6 +118,8 @@ bool GetPackedMipOffset(u32 width, u32 height, u32 depth, xenos::TextureFormat f
 
   u32 log2_width = rex::log2_ceil(width);
   u32 log2_height = rex::log2_ceil(height);
+  // The GPU reads the tail of a 2x1 texture along X, unlike other wide ones.
+  bool is_wide = log2_width > std::max(log2_height, u32(1));
   u32 log2_size = std::min(log2_width, log2_height);
   if (log2_size > 4 + mip) {
     x_blocks = 0;
@@ -123,7 +131,7 @@ bool GetPackedMipOffset(u32 width, u32 height, u32 depth, xenos::TextureFormat f
   u32 packed_mip = mip - packed_mip_base;
 
   if (packed_mip < 3) {
-    if (log2_width > log2_height) {
+    if (is_wide) {
       x_blocks = 0;
       y_blocks = 16 >> packed_mip;
     } else {
@@ -133,7 +141,7 @@ bool GetPackedMipOffset(u32 width, u32 height, u32 depth, xenos::TextureFormat f
     z_blocks = 0;
   } else {
     u32 offset;
-    if (log2_width > log2_height) {
+    if (is_wide) {
       offset = (1 << (log2_width - packed_mip_base)) >> (packed_mip - 2);
       x_blocks = offset;
       y_blocks = 0;
@@ -236,9 +244,12 @@ GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
     GuestTextureLayout::Level& level_layout = is_base ? layout.base : layout.mips[level];
 
     // Mip strides use power of 2 sizes aligned to 32x32x4 blocks, linear rows align to 256 bytes.
+    // The tail of a texture packed from level 0 is at the base address with the base strides, also
+    // when the fetch skips level 0.
+    bool base_strides = is_base || layout.packed_level == 0;
     u32 row_pitch_texels_unaligned;
     u32 z_layer_stride_texel_rows_unaligned;
-    if (is_base) {
+    if (base_strides) {
       row_pitch_texels_unaligned = base_pitch_texels_div_32 << 5;
       z_layer_stride_texel_rows_unaligned = height_texels;
     } else {
@@ -252,7 +263,7 @@ GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
                              format_info->block_width,
                          xenos::kTextureTileWidthHeight);
     level_layout.row_pitch_bytes = row_pitch_blocks_tile_aligned * bytes_per_block;
-    if (!is_tiled && !is_base) {
+    if (!is_tiled && !base_strides) {
       level_layout.row_pitch_bytes =
           rex::RoundUpPow2(level_layout.row_pitch_bytes, xenos::kTextureLinearRowAlignmentBytes);
     }

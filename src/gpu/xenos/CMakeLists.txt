@@ -29,6 +29,7 @@ set(REXGPU_XENOS_SPIRV_SOURCES
     pipeline/shader/spirv_translator_fetch.cpp
     pipeline/shader/spirv_translator_memexport.cpp
     pipeline/shader/spirv_translator_rb.cpp
+    pipeline/render_target/edram_dump_shader.cpp
 )
 
 # Vulkan driver
@@ -51,9 +52,13 @@ if (REXGLUE_GPU_D3D12)
   set(REXGPU_XENOS_DXBC_THIRDPARTY_SOURCES ${REXGLUE_ROOT}/thirdparty/dxbc/DXBCChecksum.cpp)
 
   set(REXGPU_XENOS_DXBC_SOURCES
-      pipeline/shader/dxbc.cpp pipeline/shader/dxbc_translator.cpp
-      pipeline/shader/dxbc_translator_alu.cpp pipeline/shader/dxbc_translator_fetch.cpp
-      pipeline/shader/dxbc_translator_memexport.cpp pipeline/shader/dxbc_translator_om.cpp
+      pipeline/shader/dxbc.cpp
+      pipeline/shader/dxbc_translator.cpp
+      pipeline/shader/dxbc_translator_alu.cpp
+      pipeline/shader/dxbc_translator_fetch.cpp
+      pipeline/shader/dxbc_translator_memexport.cpp
+      pipeline/shader/dxbc_translator_om.cpp
+      pipeline/render_target/edram_dump_shader_dxbc.cpp
   )
 
   set(REXGPU_XENOS_D3D12_SOURCES

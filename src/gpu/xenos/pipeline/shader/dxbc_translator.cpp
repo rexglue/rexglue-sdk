@@ -225,6 +225,48 @@ void DXBCShaderTranslator::PWLGammaToLinear(dxbc::Assembler& a, u32 target_temp,
   a.OpMul(target_dest, target_src, dxbc::Src::LF(1.0f / 1023.0f));
 }
 
+void DXBCShaderTranslator::PWLGammaByteToRoundTripLinear(dxbc::Assembler& a, u32 target_temp,
+                                                         u32 target_temp_component, u32 source_temp,
+                                                         u32 source_temp_component, u32 temp1,
+                                                         u32 temp1_component, u32 temp2,
+                                                         u32 temp2_component) {
+  // The source may be the same as the destination.
+  REX_ASSERT(temp1 != target_temp || temp1_component != target_temp_component);
+  REX_ASSERT(temp1 != source_temp || temp1_component != source_temp_component);
+  REX_ASSERT(temp2 != target_temp || temp2_component != target_temp_component);
+  REX_ASSERT(temp2 != source_temp || temp2_component != source_temp_component);
+  REX_ASSERT(temp1 != temp2 || temp1_component != temp2_component);
+  dxbc::Dest target_dest(dxbc::Dest::R(target_temp, UINT32_C(1) << target_temp_component));
+  dxbc::Src target_src(dxbc::Src::R(target_temp).Select(target_temp_component));
+  dxbc::Src source_src(dxbc::Src::R(source_temp).Select(source_temp_component));
+  dxbc::Dest temp1_dest(dxbc::Dest::R(temp1, UINT32_C(1) << temp1_component));
+  dxbc::Src temp1_src(dxbc::Src::R(temp1).Select(temp1_component));
+  dxbc::Dest temp2_dest(dxbc::Dest::R(temp2, UINT32_C(1) << temp2_component));
+  dxbc::Src temp2_src(dxbc::Src::R(temp2).Select(temp2_component));
+
+  a.OpUGE(temp2_dest, source_src, dxbc::Src::LU(96));
+  a.OpIf(true, temp2_src);
+  a.OpUGE(temp2_dest, source_src, dxbc::Src::LU(192));
+  a.OpMovC(temp1_dest, temp2_src, dxbc::Src::LF(8.0f), dxbc::Src::LF(4.0f));
+  a.OpMovC(temp2_dest, temp2_src, dxbc::Src::LF(-1024.0f), dxbc::Src::LF(-256.0f));
+  a.OpElse();
+  a.OpUGE(temp2_dest, source_src, dxbc::Src::LU(64));
+  a.OpMovC(temp1_dest, temp2_src, dxbc::Src::LF(2.0f), dxbc::Src::LF(1.0f));
+  a.OpMovC(temp2_dest, temp2_src, dxbc::Src::LF(-64.0f), dxbc::Src::LF(0.0f));
+  a.OpEndIf();
+
+  // PWLGammaToLinear in 10 bit units, exact until the final multiplication.
+  a.OpUToF(target_dest, source_src);
+  a.OpMAd(target_dest, target_src, temp1_src, temp2_src);
+  a.OpMul(temp1_dest, target_src, temp1_src);
+  a.OpMul(temp1_dest, temp1_src, dxbc::Src::LF(1.0f / 1024.0f));
+  a.OpRoundZ(temp1_dest, temp1_src);
+  a.OpAdd(target_dest, target_src, temp1_src);
+  // Raise by 1/8 step so a value on the lower edge of its range does not round below it.
+  a.OpAdd(target_dest, target_src, dxbc::Src::LF(0.125f));
+  a.OpMul(target_dest, target_src, dxbc::Src::LF(1.0f / 1023.0f), true);
+}
+
 void DXBCShaderTranslator::PreSaturatedLinearToPWLGamma(
     dxbc::Assembler& a, u32 target_temp, u32 target_temp_component, u32 source_temp,
     u32 source_temp_component, u32 temp_or_target, u32 temp_or_target_component,

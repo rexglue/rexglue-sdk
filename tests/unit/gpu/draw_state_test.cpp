@@ -93,7 +93,8 @@ rex::gpu::draw_state::HostViewport ViewportWithWindowOffset(rex::i32 window_x_of
 constexpr rex::u32 kResolveVerticesAddress = 0x1000;
 constexpr rex::u32 kCopyDestBase = 0x200000;
 
-auto ResolveDest(rex::xenos::TextureFormat format, rex::u32 x0, rex::u32 dest_base) {
+rex::gpu::draw_state::ResolveRequest Resolve(rex::xenos::TextureFormat format, rex::u32 x0,
+                                             rex::u32 dest_base) {
   XenosOwner settings;
   rex::test::FakeTitleContext memory(rex::test::GetTestMemory());
   const std::array<float, 6> vertices{float(x0), 0.0f, float(x0 + 32), 0.0f, float(x0 + 32), 32.0f};
@@ -132,6 +133,11 @@ auto ResolveDest(rex::xenos::TextureFormat format, rex::u32 x0, rex::u32 dest_ba
 
   rex::gpu::draw_state::ResolveRequest info;
   REQUIRE(rex::gpu::draw_state::GetResolveInfo(settings, *regs, memory, 1, 1, false, false, info));
+  return info;
+}
+
+auto ResolveDest(rex::xenos::TextureFormat format, rex::u32 x0, rex::u32 dest_base) {
+  const rex::gpu::draw_state::ResolveRequest info = Resolve(format, x0, dest_base);
   return std::array<rex::u32, 5>{info.copy_dest_base, info.copy_dest_coordinate_info.offset_x_div_8,
                                  info.copy_dest_coordinate_info.offset_y_div_8,
                                  info.copy_dest_extent_start, info.copy_dest_extent_length};
@@ -951,4 +957,19 @@ REX_TEST_CASE("Invalidating the host viewport cache computes the viewport again"
   CHECK(get(third));
   CHECK(SameViewport(first, second));
   CHECK(SameViewport(first, third));
+}
+
+REX_TEST_CASE("A resolve to an 8-bit alias format resolves to the format it aliases", "[gpu]") {
+  using rex::xenos::TextureFormat;
+  for (auto [alias, base] : {std::pair(TextureFormat::k_8_A, TextureFormat::k_8),
+                             std::pair(TextureFormat::k_8_B, TextureFormat::k_8),
+                             std::pair(TextureFormat::k_8_8_8_8_A, TextureFormat::k_8_8_8_8)}) {
+    CAPTURE(alias);
+    const auto from_alias = Resolve(alias, 96, kCopyDestBase);
+    const auto from_base = Resolve(base, 96, kCopyDestBase);
+    CHECK(TextureFormat(from_alias.copy_dest_info.copy_dest_format) == base);
+    CHECK(from_alias.copy_dest_info.value == from_base.copy_dest_info.value);
+    CHECK(from_alias.copy_dest_extent_start == from_base.copy_dest_extent_start);
+    CHECK(from_alias.copy_dest_extent_length == from_base.copy_dest_extent_length);
+  }
 }

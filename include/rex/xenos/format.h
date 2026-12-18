@@ -185,6 +185,16 @@ f32 PWLGammaToLinear(f32 gamma);
 f32 LinearToPWLGamma(f32 linear);
 
 /**
+ * Converts an 8 bit piecewise linear gamma value to linear like PWLGammaToLinear, raised by 1/8 of
+ * a 10 bit linear step so LinearToPWLGamma still encodes it back to the same value after storage
+ * with less precision than float32, such as UNORM16.
+ *
+ * @param gamma Gamma value in bits 0:7.
+ * @return Value from 0 to 1 on the linear scale.
+ */
+f32 PWLGammaByteToRoundTripLinear(u32 gamma);
+
+/**
  * Converts a Xenos 7e3 color value to an IEEE 754 32 bit number without clamping.
  *
  * @param f10 Value in bits 0:9.
@@ -230,13 +240,13 @@ enum class TextureFormat : u32 {
   k_6_5_5 = 5,
   k_8_8_8_8 = 6,
   k_2_10_10_10 = 7,
-  k_8_A = 8, /**< Sampled as k_8, may hold alpha in resolves. */
-  k_8_B = 9, /**< Sampled as k_8, may hold blue in resolves. */
+  k_8_A = 8, /**< Alias of k_8. */
+  k_8_B = 9, /**< Alias of k_8. */
   k_8_8 = 10,
   k_Cr_Y1_Cb_Y0_REP = 11, /**< Packed unorm YCbCr, Cr Y1 Cb Y0 order. */
   k_Y1_Cr_Y0_Cb_REP = 12, /**< Packed unorm YCbCr, Y1 Cr Y0 Cb order. */
   k_16_16_EDRAM = 13,
-  k_8_8_8_8_A = 14, /**< Resolved and memexported as k_8_8_8_8. */
+  k_8_8_8_8_A = 14, /**< Alias of k_8_8_8_8. */
   k_4_4_4_4 = 15,
   k_10_11_11 = 16,
   k_11_11_10 = 17,

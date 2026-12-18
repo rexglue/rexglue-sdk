@@ -292,10 +292,6 @@ bool D3D12RenderTargetCache::Initialize() {
     Shutdown();
     return false;
   }
-  direct_resolve_root_signature_color_ = resolve_copy_root_signature_;
-  direct_resolve_root_signature_depth_ = resolve_copy_root_signature_;
-  direct_resolve_root_signature_color_->AddRef();
-  direct_resolve_root_signature_depth_->AddRef();
 
   for (size_t i = 0; i < static_cast<size_t>(draw_state::ResolveCopyShaderIndex::kCount); ++i) {
     const draw_state::ResolveCopyShaderTraits& resolve_copy_shader_info =
@@ -658,7 +654,7 @@ bool D3D12RenderTargetCache::Initialize() {
       dump_root_offsets.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
       dump_root_offsets.Constants.ShaderRegister = kDumpCbufferOffsets;
       dump_root_offsets.Constants.RegisterSpace = 0;
-      dump_root_offsets.Constants.Num32BitValues = sizeof(DumpOffsets) / sizeof(u32);
+      dump_root_offsets.Constants.Num32BitValues = sizeof(EDRAMDumpOffsets) / sizeof(u32);
       dump_root_offsets.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
       D3D12_ROOT_PARAMETER& dump_root_source =
           i ? dump_root_depth_parameters[kDumpRootParameterSource]
@@ -681,7 +677,7 @@ bool D3D12RenderTargetCache::Initialize() {
       dump_root_pitches.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
       dump_root_pitches.Constants.ShaderRegister = kDumpCbufferPitches;
       dump_root_pitches.Constants.RegisterSpace = 0;
-      dump_root_pitches.Constants.Num32BitValues = sizeof(DumpPitches) / sizeof(u32);
+      dump_root_pitches.Constants.Num32BitValues = sizeof(EDRAMDumpPitches) / sizeof(u32);
       dump_root_pitches.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
       D3D12_ROOT_PARAMETER& dump_root_edram =
           i ? dump_root_depth_parameters[kDumpRootParameterDepthEDRAM]
@@ -714,6 +710,39 @@ bool D3D12RenderTargetCache::Initialize() {
           "dumping root signature");
       Shutdown();
       return false;
+    }
+
+    // The direct resolve signatures add the resolve constants after the dump parameters.
+    D3D12_ROOT_PARAMETER direct_root_resolve;
+    direct_root_resolve.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    direct_root_resolve.Constants.ShaderRegister = kDumpCbufferDirectResolve;
+    direct_root_resolve.Constants.RegisterSpace = 0;
+    direct_root_resolve.Constants.Num32BitValues =
+        kEDRAMDumpShaderPushConstantCount - kEDRAMDumpShaderPushConstantResolveEDRAMInfo;
+    direct_root_resolve.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    D3D12_ROOT_PARAMETER direct_root_color_parameters[kDumpRootParameterColorDirectCount];
+    std::copy(std::begin(dump_root_color_parameters), std::end(dump_root_color_parameters),
+              direct_root_color_parameters);
+    direct_root_color_parameters[kDumpRootParameterColorDirectResolve] = direct_root_resolve;
+    D3D12_ROOT_PARAMETER direct_root_depth_parameters[kDumpRootParameterDepthDirectCount];
+    std::copy(std::begin(dump_root_depth_parameters), std::end(dump_root_depth_parameters),
+              direct_root_depth_parameters);
+    direct_root_depth_parameters[kDumpRootParameterDepthDirectResolve] = direct_root_resolve;
+    dump_root_desc.NumParameters = static_cast<UINT>(rex::CountOf(direct_root_color_parameters));
+    dump_root_desc.pParameters = direct_root_color_parameters;
+    direct_resolve_root_signature_color_ =
+        gpu::d3d12::objects::CreateRootSignature(provider, dump_root_desc);
+    dump_root_desc.NumParameters = static_cast<UINT>(rex::CountOf(direct_root_depth_parameters));
+    dump_root_desc.pParameters = direct_root_depth_parameters;
+    direct_resolve_root_signature_depth_ =
+        gpu::d3d12::objects::CreateRootSignature(provider, dump_root_desc);
+    if (!direct_resolve_root_signature_color_ || !direct_resolve_root_signature_depth_) {
+      // Optional, as resolves can always go through the EDRAM buffer.
+      REXGPU_WARN(
+          "D3D12RenderTargetCache: Failed to create the direct resolve root signatures, resolving "
+          "through the EDRAM buffer");
+      gpu::d3d12::objects::ReleaseAndNull(direct_resolve_root_signature_color_);
+      gpu::d3d12::objects::ReleaseAndNull(direct_resolve_root_signature_depth_);
     }
 
     D3D12_ROOT_PARAMETER uint32_rtv_clear_root_constants;
@@ -894,19 +923,6 @@ void D3D12RenderTargetCache::Shutdown(bool from_destructor) {
     }
   }
   dump_pipelines_.clear();
-  for (const auto& direct_resolve_pipeline_pair : direct_resolve_pipelines_) {
-    bool aliased_resolve_copy_pipeline = false;
-    for (ID3D12PipelineState* resolve_copy_pipeline : resolve_copy_pipelines_) {
-      if (direct_resolve_pipeline_pair.second == resolve_copy_pipeline) {
-        aliased_resolve_copy_pipeline = true;
-        break;
-      }
-    }
-    if (direct_resolve_pipeline_pair.second && !aliased_resolve_copy_pipeline) {
-      direct_resolve_pipeline_pair.second->Release();
-    }
-  }
-  direct_resolve_pipelines_.clear();
   gpu::d3d12::objects::ReleaseAndNull(direct_resolve_root_signature_depth_);
   gpu::d3d12::objects::ReleaseAndNull(direct_resolve_root_signature_color_);
   gpu::d3d12::objects::ReleaseAndNull(dump_root_signature_depth_);
@@ -1107,119 +1123,128 @@ bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory&
           draw_state::kResolveCopyShaderInfo[static_cast<size_t>(copy_shader)];
       bool direct_resolved = false;
       if (GetPath() == Path::kHostRenderTargets) {
+        u32 dump_base;
+        u32 dump_row_length_used;
+        u32 dump_rows;
+        u32 dump_pitch;
+        resolve_info.GetCopyEDRAMTileSpan(dump_base, dump_row_length_used, dump_rows, dump_pitch);
+        // Read the render targets straight into shared memory where the copy would not convert
+        // anything, otherwise dump the ones owning the source to edram_buffer_ for the copy.
         if (command_processor_.GetXenosSettings().direct_host_resolve.Get()) {
-          direct_resolved =
-              TryResolveCopyDirectly(resolve_info, copy_shader, draw_resolution_scaled);
-          if (direct_resolved) {
-            ++direct_resolve_success_count_;
-          } else {
-            ++direct_resolve_fallback_count_;
+          if (GetDirectResolveEligibility(resolve_info, copy_shader, dump_rectangles_) ==
+              DirectResolveEligibility::kEligible) {
+            direct_resolved =
+                DirectResolveRenderTargets(resolve_info, copy_shader_constants, dump_base,
+                                           dump_row_length_used, dump_pitch, shared_memory);
           }
         }
-        if (!direct_resolved) {
-          u32 dump_base;
-          u32 dump_row_length_used;
-          u32 dump_rows;
-          u32 dump_pitch;
-          resolve_info.GetCopyEDRAMTileSpan(dump_base, dump_row_length_used, dump_rows, dump_pitch);
-          if (!DumpRenderTargets(dump_base, dump_row_length_used, dump_rows, dump_pitch)) {
-            REXGPU_FAIL(false,
-                        "D3D12RenderTargetCache: Failed to dump host render targets for resolve");
-          }
+        if (!direct_resolved &&
+            !DumpRenderTargets(dump_base, dump_row_length_used, dump_rows, dump_pitch)) {
+          REXGPU_FAIL(false,
+                      "D3D12RenderTargetCache: Failed to dump host render targets for resolve");
         }
       }
 
-      bool copy_dest_committed;
-      if (draw_resolution_scaled) {
-        // Commits from the extent start, while the bound buffer begins at the base.
-        copy_dest_committed =
-            texture_cache.CommitScaledResolveMemory(resolve_info.copy_dest_extent_start,
-                                                    resolve_info.copy_dest_extent_length) &&
-            texture_cache.UpdateScaledResolveRange(resolve_info.copy_dest_base,
-                                                   resolve_info.copy_dest_extent_start -
-                                                       resolve_info.copy_dest_base +
-                                                       resolve_info.copy_dest_extent_length);
+      if (direct_resolved) {
+        // The direct shaders only write the unscaled layout.
+        texture_cache.MarkRangeAsResolved(resolve_info.copy_dest_extent_start,
+                                          resolve_info.copy_dest_extent_length);
+        written_address_out = resolve_info.copy_dest_extent_start;
+        written_length_out = resolve_info.copy_dest_extent_length;
+        copied = true;
       } else {
-        copy_dest_committed = shared_memory.RequestRange(resolve_info.copy_dest_extent_start,
+        bool copy_dest_committed;
+        if (draw_resolution_scaled) {
+          // Commits from the extent start, while the bound buffer begins at the base.
+          copy_dest_committed =
+              texture_cache.CommitScaledResolveMemory(resolve_info.copy_dest_extent_start,
+                                                      resolve_info.copy_dest_extent_length) &&
+              texture_cache.UpdateScaledResolveRange(resolve_info.copy_dest_base,
+                                                     resolve_info.copy_dest_extent_start -
+                                                         resolve_info.copy_dest_base +
                                                          resolve_info.copy_dest_extent_length);
-      }
-      if (copy_dest_committed) {
-        gpu::d3d12::objects::DescriptorCPUGPUHandlePair descriptor_dest;
-        gpu::d3d12::objects::DescriptorCPUGPUHandlePair descriptor_source;
-        gpu::d3d12::objects::DescriptorCPUGPUHandlePair descriptors[2];
-        if (command_processor_.RequestOneUseSingleViewDescriptors(
-                bindless_resources_used_ ? static_cast<u32>(draw_resolution_scaled) : 2,
-                descriptors)) {
-          if (bindless_resources_used_) {
-            if (draw_resolution_scaled) {
-              descriptor_dest = descriptors[0];
-            } else {
-              descriptor_dest = command_processor_.GetSharedMemoryUintPow2BindlessUAVHandlePair(
-                  copy_shader_info.dest_bpe_log2);
-            }
-            if (copy_shader_info.source_is_raw) {
-              descriptor_source = command_processor_.GetSystemBindlessViewHandlePair(
-                  D3D12CommandProcessor::SystemBindlessView::kEDRAMRawSRV);
-            } else {
-              descriptor_source = command_processor_.GetEDRAMUintPow2BindlessSRVHandlePair(
-                  copy_shader_info.source_bpe_log2);
-            }
-          } else {
-            descriptor_dest = descriptors[0];
-            if (!draw_resolution_scaled) {
-              shared_memory.WriteUintPow2UAVDescriptor(descriptor_dest.first,
-                                                       copy_shader_info.dest_bpe_log2);
-            }
-            descriptor_source = descriptors[1];
-            if (copy_shader_info.source_is_raw) {
-              WriteEDRAMRawSRVDescriptor(descriptor_source.first);
-            } else {
-              WriteEDRAMUintPow2SRVDescriptor(descriptor_source.first,
-                                              copy_shader_info.source_bpe_log2);
-            }
-          }
-          if (draw_resolution_scaled) {
-            texture_cache.CreateCurrentScaledResolveRangeUintPow2UAV(
-                descriptor_dest.first, copy_shader_info.dest_bpe_log2);
-            texture_cache.TransitionCurrentScaledResolveRange(
-                D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-          } else {
-            shared_memory.UseForWriting();
-          }
-          TransitionEDRAMBuffer(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-
-          command_list.D3DSetComputeRootSignature(resolve_copy_root_signature_);
-          command_list.D3DSetComputeRootDescriptorTable(2, descriptor_source.second);
-          command_list.D3DSetComputeRootDescriptorTable(1, descriptor_dest.second);
-          if (draw_resolution_scaled) {
-            command_list.D3DSetComputeRoot32BitConstants(
-                0, sizeof(copy_shader_constants.dest_relative) / sizeof(u32),
-                &copy_shader_constants.dest_relative, 0);
-          } else {
-            command_list.D3DSetComputeRoot32BitConstants(
-                0, sizeof(copy_shader_constants) / sizeof(u32), &copy_shader_constants, 0);
-          }
-          command_processor_.SetExternalPipeline(
-              resolve_copy_pipelines_[static_cast<size_t>(copy_shader)]);
-          command_processor_.SubmitBarriers();
-          command_list.D3DDispatch(copy_group_count_x, copy_group_count_y, 1);
-
-          if (draw_resolution_scaled) {
-            texture_cache.MarkCurrentScaledResolveRangeUAVWritesCommitNeeded();
-          } else {
-            shared_memory.MarkUAVWritesCommitNeeded();
-          }
-
-          texture_cache.MarkRangeAsResolved(resolve_info.copy_dest_extent_start,
-                                            resolve_info.copy_dest_extent_length);
-          written_address_out = resolve_info.copy_dest_extent_start;
-          written_length_out = resolve_info.copy_dest_extent_length;
-          copied = true;
+        } else {
+          copy_dest_committed = shared_memory.RequestRange(resolve_info.copy_dest_extent_start,
+                                                           resolve_info.copy_dest_extent_length);
         }
-      } else {
-        REXGPU_ERROR(
-            "D3D12RenderTargetCache: Failed to obtain the resolve destination "
-            "memory region");
+        if (copy_dest_committed) {
+          gpu::d3d12::objects::DescriptorCPUGPUHandlePair descriptor_dest;
+          gpu::d3d12::objects::DescriptorCPUGPUHandlePair descriptor_source;
+          gpu::d3d12::objects::DescriptorCPUGPUHandlePair descriptors[2];
+          if (command_processor_.RequestOneUseSingleViewDescriptors(
+                  bindless_resources_used_ ? static_cast<u32>(draw_resolution_scaled) : 2,
+                  descriptors)) {
+            if (bindless_resources_used_) {
+              if (draw_resolution_scaled) {
+                descriptor_dest = descriptors[0];
+              } else {
+                descriptor_dest = command_processor_.GetSharedMemoryUintPow2BindlessUAVHandlePair(
+                    copy_shader_info.dest_bpe_log2);
+              }
+              if (copy_shader_info.source_is_raw) {
+                descriptor_source = command_processor_.GetSystemBindlessViewHandlePair(
+                    D3D12CommandProcessor::SystemBindlessView::kEDRAMRawSRV);
+              } else {
+                descriptor_source = command_processor_.GetEDRAMUintPow2BindlessSRVHandlePair(
+                    copy_shader_info.source_bpe_log2);
+              }
+            } else {
+              descriptor_dest = descriptors[0];
+              if (!draw_resolution_scaled) {
+                shared_memory.WriteUintPow2UAVDescriptor(descriptor_dest.first,
+                                                         copy_shader_info.dest_bpe_log2);
+              }
+              descriptor_source = descriptors[1];
+              if (copy_shader_info.source_is_raw) {
+                WriteEDRAMRawSRVDescriptor(descriptor_source.first);
+              } else {
+                WriteEDRAMUintPow2SRVDescriptor(descriptor_source.first,
+                                                copy_shader_info.source_bpe_log2);
+              }
+            }
+            if (draw_resolution_scaled) {
+              texture_cache.CreateCurrentScaledResolveRangeUintPow2UAV(
+                  descriptor_dest.first, copy_shader_info.dest_bpe_log2);
+              texture_cache.TransitionCurrentScaledResolveRange(
+                  D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            } else {
+              shared_memory.UseForWriting();
+            }
+            TransitionEDRAMBuffer(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+            command_list.D3DSetComputeRootSignature(resolve_copy_root_signature_);
+            command_list.D3DSetComputeRootDescriptorTable(2, descriptor_source.second);
+            command_list.D3DSetComputeRootDescriptorTable(1, descriptor_dest.second);
+            if (draw_resolution_scaled) {
+              command_list.D3DSetComputeRoot32BitConstants(
+                  0, sizeof(copy_shader_constants.dest_relative) / sizeof(u32),
+                  &copy_shader_constants.dest_relative, 0);
+            } else {
+              command_list.D3DSetComputeRoot32BitConstants(
+                  0, sizeof(copy_shader_constants) / sizeof(u32), &copy_shader_constants, 0);
+            }
+            command_processor_.SetExternalPipeline(
+                resolve_copy_pipelines_[static_cast<size_t>(copy_shader)]);
+            command_processor_.SubmitBarriers();
+            command_list.D3DDispatch(copy_group_count_x, copy_group_count_y, 1);
+
+            if (draw_resolution_scaled) {
+              texture_cache.MarkCurrentScaledResolveRangeUAVWritesCommitNeeded();
+            } else {
+              shared_memory.MarkUAVWritesCommitNeeded();
+            }
+
+            texture_cache.MarkRangeAsResolved(resolve_info.copy_dest_extent_start,
+                                              resolve_info.copy_dest_extent_length);
+            written_address_out = resolve_info.copy_dest_extent_start;
+            written_length_out = resolve_info.copy_dest_extent_length;
+            copied = true;
+          }
+        } else {
+          REXGPU_ERROR(
+              "D3D12RenderTargetCache: Failed to obtain the resolve destination "
+              "memory region");
+        }
       }
     }
   } else {
@@ -2732,8 +2757,11 @@ ID3D12PipelineState* const* D3D12RenderTargetCache::GetOrCreateTransferPipelines
                   DXBCShaderTranslator::PreSaturatedLinearToPWLGamma(a, 1, i, 1, i, 2, 0, 2, 1);
                 }
               } else {
+                a.OpMAd(dxbc::Dest::R(1, 0b0111), dxbc::Src::R(1), dxbc::Src::LF(255.0f),
+                        dxbc::Src::LF(0.5f));
+                a.OpFToU(dxbc::Dest::R(1, 0b0111), dxbc::Src::R(1));
                 for (u32 i = 0; i < 3; ++i) {
-                  DXBCShaderTranslator::PWLGammaToLinear(a, 1, i, 1, i, true, 2, 0, 2, 1);
+                  DXBCShaderTranslator::PWLGammaByteToRoundTripLinear(a, 1, i, 1, i, 2, 0, 2, 1);
                 }
               }
             }
@@ -2885,11 +2913,10 @@ ID3D12PipelineState* const* D3D12RenderTargetCache::GetOrCreateTransferPipelines
               // 8_8_8_8_GAMMA is stored as linear in R16G16B16A16_UNORM.
               a.OpUBFE(dxbc::Dest::R(1), dxbc::Src::LU(8), dxbc::Src::LU(0, 8, 16, 24),
                        dxbc::Src::R(1, dxbc::Src::kXXXX));
-              a.OpUToF(dxbc::Dest::R(1), dxbc::Src::R(1));
-              a.OpMul(dxbc::Dest::R(1, 0b0111), dxbc::Src::R(1), dxbc::Src::LF(1.0f / 255.0f));
+              a.OpUToF(dxbc::Dest::R(1, 0b1000), dxbc::Src::R(1));
               a.OpMul(dxbc::Dest::O(0, 0b1000), dxbc::Src::R(1), dxbc::Src::LF(1.0f / 255.0f));
               for (u32 i = 0; i < 3; ++i) {
-                DXBCShaderTranslator::PWLGammaToLinear(a, 1, i, 1, i, true, 0, 0, 0, 1);
+                DXBCShaderTranslator::PWLGammaByteToRoundTripLinear(a, 1, i, 1, i, 0, 0, 0, 1);
               }
               a.OpMov(dxbc::Dest::O(0, 0b0111), dxbc::Src::R(1));
             } break;
@@ -4086,7 +4113,8 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
                   static_cast<f32>((clear_value >> (j * 8)) & 0xFF) * (1.0f / 0xFF);
             }
             for (u32 j = 0; j < 3; ++j) {
-              color_clear_value[j] = xenos::PWLGammaToLinear(color_clear_value[j]);
+              color_clear_value[j] =
+                  xenos::PWLGammaByteToRoundTripLinear(static_cast<u32>(clear_value >> (j * 8)));
             }
           } break;
           case xenos::ColorRenderTargetFormat::k_2_10_10_10:
@@ -4236,517 +4264,51 @@ void D3D12RenderTargetCache::SetCommandListRenderTargets(
   }
 }
 
-ID3D12PipelineState* D3D12RenderTargetCache::GetOrCreateDumpPipeline(DumpPipelineKey key) {
+ID3D12PipelineState* D3D12RenderTargetCache::GetOrCreateDumpPipeline(EDRAMDumpShaderKey key) {
   auto pipeline_it = dump_pipelines_.find(key);
   if (pipeline_it != dump_pipelines_.end()) {
     return pipeline_it->second;
   }
-
-  // built_shader_.resize() invalidates pointers and zeroes the new memory.
-
-  built_shader_.clear();
-
-  built_shader_.resize(sizeof(dxbc::ContainerHeader) / sizeof(u32) + dxbc::kBlobCount);
-  u32 blob_offset_position_dwords = sizeof(dxbc::ContainerHeader) / sizeof(u32);
-  u32 blob_position_dwords = static_cast<u32>(built_shader_.size());
-
-  u32 name_ptr;
-
-  built_shader_[blob_offset_position_dwords] = static_cast<u32>(blob_position_dwords * sizeof(u32));
-  u32 rdef_position_dwords = blob_position_dwords + dxbc::kBlobHeaderSizeDwords;
-
-  built_shader_.resize(rdef_position_dwords + sizeof(dxbc::RDEFHeader) / sizeof(u32));
-  dxbc::AppendAlignedString(built_shader_, "ReXGlue");
-
-  // Constant types are uint only, named "dword" when scalar.
-  name_ptr = static_cast<u32>((built_shader_.size() - rdef_position_dwords) * sizeof(u32));
-  u32 rdef_dword_name_ptr = name_ptr;
-  name_ptr += dxbc::AppendAlignedString(built_shader_, "dword");
-  u32 rdef_type_uint_position_dwords = static_cast<u32>(built_shader_.size());
-  u32 rdef_type_uint_ptr =
-      static_cast<u32>((rdef_type_uint_position_dwords - rdef_position_dwords) * sizeof(u32));
-  built_shader_.resize(rdef_type_uint_position_dwords + sizeof(dxbc::RDEFType) / sizeof(u32));
-  {
-    auto& rdef_type_uint =
-        *reinterpret_cast<dxbc::RDEFType*>(built_shader_.data() + rdef_type_uint_position_dwords);
-    rdef_type_uint.variable_class = dxbc::RDEFVariableClass::kScalar;
-    rdef_type_uint.variable_type = dxbc::RDEFVariableType::kUInt;
-    rdef_type_uint.row_count = 1;
-    rdef_type_uint.column_count = 1;
-    rdef_type_uint.name_ptr = rdef_dword_name_ptr;
+  // The direct resolve shaders only write the unscaled destination layout.
+  if (key.direct_resolve &&
+      (GetDrawResolutionScaleX() != 1 || GetDrawResolutionScaleY() != 1 ||
+       !direct_resolve_root_signature_color_ || !direct_resolve_root_signature_depth_)) {
+    dump_pipelines_.emplace(key, nullptr);
+    return nullptr;
   }
 
-  enum Constant : u8 {
-    kConstantOffsets,
-    kConstantPitches,
-    kConstantCount,
-  };
-  name_ptr = static_cast<u32>((built_shader_.size() - rdef_position_dwords) * sizeof(u32));
-  u32 rdef_xe_edram_dump_offsets_name_ptr = name_ptr;
-  name_ptr += dxbc::AppendAlignedString(built_shader_, "xe_edram_dump_offsets");
-  u32 rdef_xe_edram_dump_pitches_name_ptr = name_ptr;
-  name_ptr += dxbc::AppendAlignedString(built_shader_, "xe_edram_dump_pitches");
-  u32 rdef_constants_position_dwords = static_cast<u32>(built_shader_.size());
-  u32 rdef_constants_ptr =
-      static_cast<u32>((rdef_constants_position_dwords - rdef_position_dwords) * sizeof(u32));
-  built_shader_.resize(rdef_constants_position_dwords +
-                       sizeof(dxbc::RDEFVariable) / sizeof(u32) * kConstantCount);
-  {
-    auto rdef_constants = reinterpret_cast<dxbc::RDEFVariable*>(built_shader_.data() +
-                                                                rdef_constants_position_dwords);
-    dxbc::RDEFVariable& rdef_constant_offsets = rdef_constants[kConstantOffsets];
-    rdef_constant_offsets.name_ptr = rdef_xe_edram_dump_offsets_name_ptr;
-    rdef_constant_offsets.size_bytes = sizeof(u32);
-    rdef_constant_offsets.flags = dxbc::kRdefVariableFlagUsed;
-    rdef_constant_offsets.type_ptr = rdef_type_uint_ptr;
-    rdef_constant_offsets.start_texture = UINT32_MAX;
-    rdef_constant_offsets.start_sampler = UINT32_MAX;
-    dxbc::RDEFVariable& rdef_constant_pitches = rdef_constants[kConstantPitches];
-    rdef_constant_pitches.name_ptr = rdef_xe_edram_dump_pitches_name_ptr;
-    rdef_constant_pitches.size_bytes = sizeof(u32);
-    rdef_constant_pitches.flags = dxbc::kRdefVariableFlagUsed;
-    rdef_constant_pitches.type_ptr = rdef_type_uint_ptr;
-    rdef_constant_pitches.start_texture = UINT32_MAX;
-    rdef_constant_pitches.start_sampler = UINT32_MAX;
+  EDRAMDumpShaderDXBCOptions shader_options;
+  shader_options.resolution_scale_x = GetDrawResolutionScaleX();
+  shader_options.resolution_scale_y = GetDrawResolutionScaleY();
+  shader_options.msaa_2x_supported = msaa_2x_supported_;
+  shader_options.depth_float24_round =
+      !IsDepthFloat24ConvertedInPixelShader() && IsDepthFloat24Rounded();
+  if (!key.is_depth) {
+    GetColorOwnershipTransferDXGIFormat(key.GetColorFormat(), &shader_options.source_is_uint);
   }
-
-  // Constant buffers reuse the constant names.
-  u32 rdef_cbuffer_position_dwords = static_cast<u32>(built_shader_.size());
-  built_shader_.resize(rdef_cbuffer_position_dwords +
-                       sizeof(dxbc::RDEFCbuffer) / sizeof(u32) * kDumpCbufferCount);
-  {
-    auto rdef_cbuffers =
-        reinterpret_cast<dxbc::RDEFCbuffer*>(built_shader_.data() + rdef_cbuffer_position_dwords);
-    dxbc::RDEFCbuffer& rdef_cbuffer_offsets = rdef_cbuffers[kDumpCbufferOffsets];
-    rdef_cbuffer_offsets.name_ptr = rdef_xe_edram_dump_offsets_name_ptr;
-    rdef_cbuffer_offsets.variable_count = 1;
-    rdef_cbuffer_offsets.variables_ptr =
-        static_cast<u32>(rdef_constants_ptr + sizeof(dxbc::RDEFVariable) * kConstantOffsets);
-    rdef_cbuffer_offsets.size_vector_aligned_bytes = sizeof(u32) * 4;
-    dxbc::RDEFCbuffer& rdef_cbuffer_pitches = rdef_cbuffers[kDumpCbufferPitches];
-    rdef_cbuffer_pitches.name_ptr = rdef_xe_edram_dump_pitches_name_ptr;
-    rdef_cbuffer_pitches.variable_count = 1;
-    rdef_cbuffer_pitches.variables_ptr =
-        static_cast<u32>(rdef_constants_ptr + sizeof(dxbc::RDEFVariable) * kConstantPitches);
-    rdef_cbuffer_pitches.size_vector_aligned_bytes = sizeof(u32) * 4;
-  }
-
-  u32 rdef_binding_count = 1 + key.is_depth + 1 + kDumpCbufferCount;
-  name_ptr = static_cast<u32>((built_shader_.size() - rdef_position_dwords) * sizeof(u32));
-  u32 rdef_xe_edram_dump_source_name_ptr = name_ptr;
-  name_ptr += dxbc::AppendAlignedString(built_shader_, "xe_edram_dump_source");
-  u32 rdef_xe_edram_dump_stencil_name_ptr = name_ptr;
-  if (key.is_depth) {
-    name_ptr += dxbc::AppendAlignedString(built_shader_, "xe_edram_dump_stencil");
-  }
-  u32 rdef_xe_edram_name_ptr = name_ptr;
-  name_ptr += dxbc::AppendAlignedString(built_shader_, "xe_edram");
-  u32 rdef_binding_position_dwords = static_cast<u32>(built_shader_.size());
-  built_shader_.resize(rdef_binding_position_dwords +
-                       sizeof(dxbc::RDEFInputBind) / sizeof(u32) * rdef_binding_count);
-  bool source_is_uint;
-  if (key.is_depth) {
-    source_is_uint = false;
-  } else {
-    GetColorOwnershipTransferDXGIFormat(key.GetColorFormat(), &source_is_uint);
-  }
-  dxbc::ResourceReturnType source_return_type =
-      source_is_uint ? dxbc::ResourceReturnType::kUInt : dxbc::ResourceReturnType::kFloat;
-  u32 source_component_count =
-      key.is_depth ? 1 : xenos::GetColorRenderTargetFormatComponentCount(key.GetColorFormat());
-  bool format_is_64bpp =
-      !key.is_depth && xenos::IsColorRenderTargetFormat64bpp(key.GetColorFormat());
-  {
-    auto rdef_bindings =
-        reinterpret_cast<dxbc::RDEFInputBind*>(built_shader_.data() + rdef_binding_position_dwords);
-    u32 rdef_binding_index = 0;
-    dxbc::RDEFInputBind& rdef_binding_source = rdef_bindings[rdef_binding_index++];
-    rdef_binding_source.name_ptr = rdef_xe_edram_dump_source_name_ptr;
-    rdef_binding_source.type = dxbc::RDEFInputType::kTexture;
-    rdef_binding_source.return_type = source_return_type;
-    if (key.msaa_samples != xenos::MSAASamples::k1X) {
-      rdef_binding_source.dimension = dxbc::RDEFDimension::kSRVTexture2DMS;
-      // Sample count is dynamic on Shader Model 5.
-    } else {
-      rdef_binding_source.dimension = dxbc::RDEFDimension::kSRVTexture2D;
-      rdef_binding_source.sample_count = UINT32_MAX;
-    }
-    rdef_binding_source.bind_count = 1;
-    rdef_binding_source.flags = (source_component_count - 1) << dxbc::kRDEFInputFlagComponentsShift;
-    if (key.is_depth) {
-      dxbc::RDEFInputBind& rdef_binding_stencil = rdef_bindings[rdef_binding_index++];
-      rdef_binding_stencil.name_ptr = rdef_xe_edram_dump_stencil_name_ptr;
-      rdef_binding_stencil.type = dxbc::RDEFInputType::kTexture;
-      rdef_binding_stencil.return_type = dxbc::ResourceReturnType::kUInt;
-      rdef_binding_stencil.dimension = rdef_binding_source.dimension;
-      rdef_binding_stencil.sample_count = rdef_binding_source.sample_count;
-      rdef_binding_stencil.bind_point = 1;
-      rdef_binding_stencil.bind_count = 1;
-      rdef_binding_stencil.flags = dxbc::kRdefInputFlags2Component;
-      rdef_binding_stencil.id = 1;
-    }
-    dxbc::RDEFInputBind& rdef_binding_edram = rdef_bindings[rdef_binding_index++];
-    rdef_binding_edram.name_ptr = rdef_xe_edram_name_ptr;
-    rdef_binding_edram.type = dxbc::RDEFInputType::kUAVRWTyped;
-    rdef_binding_edram.return_type = dxbc::ResourceReturnType::kUInt;
-    rdef_binding_edram.dimension = dxbc::RDEFDimension::kUAVBuffer;
-    rdef_binding_edram.sample_count = UINT32_MAX;
-    rdef_binding_edram.bind_count = 1;
-    rdef_binding_edram.flags = format_is_64bpp ? dxbc::kRdefInputFlags2Component : 0;
-    dxbc::RDEFInputBind& rdef_binding_offsets = rdef_bindings[rdef_binding_index++];
-    rdef_binding_offsets.name_ptr = rdef_xe_edram_dump_offsets_name_ptr;
-    rdef_binding_offsets.type = dxbc::RDEFInputType::kCbuffer;
-    rdef_binding_offsets.bind_point = kDumpCbufferOffsets;
-    rdef_binding_offsets.bind_count = 1;
-    rdef_binding_offsets.flags = dxbc::kRDEFInputFlagUserPacked;
-    rdef_binding_offsets.id = kDumpCbufferOffsets;
-    dxbc::RDEFInputBind& rdef_binding_pitches = rdef_bindings[rdef_binding_index++];
-    rdef_binding_pitches.name_ptr = rdef_xe_edram_dump_pitches_name_ptr;
-    rdef_binding_pitches.type = dxbc::RDEFInputType::kCbuffer;
-    rdef_binding_pitches.bind_point = kDumpCbufferPitches;
-    rdef_binding_pitches.bind_count = 1;
-    rdef_binding_pitches.flags = dxbc::kRDEFInputFlagUserPacked;
-    rdef_binding_pitches.id = kDumpCbufferPitches;
-  }
-
-  {
-    auto& rdef_header =
-        *reinterpret_cast<dxbc::RDEFHeader*>(built_shader_.data() + rdef_position_dwords);
-    rdef_header.cbuffer_count = kDumpCbufferCount;
-    rdef_header.cbuffers_ptr =
-        static_cast<u32>((rdef_cbuffer_position_dwords - rdef_position_dwords) * sizeof(u32));
-    rdef_header.input_bind_count = rdef_binding_count;
-    rdef_header.input_binds_ptr =
-        static_cast<u32>((rdef_binding_position_dwords - rdef_position_dwords) * sizeof(u32));
-    rdef_header.shader_model = dxbc::RDEFShaderModel::kComputeShader51;
-    rdef_header.compile_flags =
-        dxbc::kCompileFlagNoPreshader | dxbc::kCompileFlagPreferFlowControl |
-        dxbc::kCompileFlagIEEEStrictness | dxbc::kCompileFlagAllResourcesBound;
-    rdef_header.generator_name_ptr = sizeof(dxbc::RDEFHeader);
-    rdef_header.fourcc = dxbc::RDEFHeader::FourCC::k51;
-    rdef_header.InitializeSizes();
-  }
-
-  {
-    auto& blob_header =
-        *reinterpret_cast<dxbc::BlobHeader*>(built_shader_.data() + blob_position_dwords);
-    blob_header.fourcc = dxbc::BlobHeader::FourCC::kResourceDefinition;
-    blob_position_dwords = static_cast<u32>(built_shader_.size());
-    blob_header.size_bytes = (blob_position_dwords - dxbc::kBlobHeaderSizeDwords) * sizeof(u32) -
-                             built_shader_[blob_offset_position_dwords++];
-  }
-
-  for (u32 i = 0; i < 2; ++i) {
-    built_shader_[blob_offset_position_dwords] =
-        static_cast<u32>(blob_position_dwords * sizeof(u32));
-    u32 signature_position_dwords = blob_position_dwords + dxbc::kBlobHeaderSizeDwords;
-    built_shader_.resize(signature_position_dwords + sizeof(dxbc::Signature) / sizeof(u32));
-    {
-      auto& signature =
-          *reinterpret_cast<dxbc::Signature*>(built_shader_.data() + signature_position_dwords);
-      // The signature is empty, so the parameter pointer is at the end.
-      signature.parameter_info_ptr = sizeof(dxbc::Signature);
-    }
-    {
-      auto& blob_header =
-          *reinterpret_cast<dxbc::BlobHeader*>(built_shader_.data() + blob_position_dwords);
-      blob_header.fourcc = i ? dxbc::BlobHeader::FourCC::kOutputSignature
-                             : dxbc::BlobHeader::FourCC::kInputSignature;
-      blob_position_dwords = static_cast<u32>(built_shader_.size());
-      blob_header.size_bytes = (blob_position_dwords - dxbc::kBlobHeaderSizeDwords) * sizeof(u32) -
-                               built_shader_[blob_offset_position_dwords++];
-    }
-  }
-
-  built_shader_[blob_offset_position_dwords] = static_cast<u32>(blob_position_dwords * sizeof(u32));
-  u32 shex_position_dwords = blob_position_dwords + dxbc::kBlobHeaderSizeDwords;
-  built_shader_.resize(shex_position_dwords);
-
-  built_shader_.push_back(dxbc::VersionToken(dxbc::ProgramType::kComputeShader, 5, 1));
-  built_shader_.push_back(0);
-
-  dxbc::Statistics stat{};
-  dxbc::Assembler a(built_shader_, stat);
-
-  a.OpDclGlobalFlags(dxbc::kGlobalFlagAllResourcesBound);
-  a.OpDclConstantBuffer(
-      dxbc::Src::CB(dxbc::Src::kDcl, kDumpCbufferOffsets, kDumpCbufferOffsets, kDumpCbufferOffsets),
-      1);
-  a.OpDclConstantBuffer(
-      dxbc::Src::CB(dxbc::Src::kDcl, kDumpCbufferPitches, kDumpCbufferPitches, kDumpCbufferPitches),
-      1);
-  dxbc::ResourceDimension source_dimension = key.msaa_samples != xenos::MSAASamples::k1X
-                                                 ? dxbc::ResourceDimension::kTexture2DMS
-                                                 : dxbc::ResourceDimension::kTexture2D;
-  a.OpDclResource(
-      source_dimension,
-      dxbc::ResourceReturnTypeX4Token(source_is_uint ? dxbc::ResourceReturnType::kUInt
-                                                     : dxbc::ResourceReturnType::kFloat),
-      dxbc::Src::T(dxbc::Src::kDcl, 0, 0, 0));
-  if (key.is_depth) {
-    a.OpDclResource(source_dimension,
-                    dxbc::ResourceReturnTypeX4Token(dxbc::ResourceReturnType::kUInt),
-                    dxbc::Src::T(dxbc::Src::kDcl, 1, 1, 1));
-  }
-  a.OpDclUnorderedAccessViewTyped(dxbc::ResourceDimension::kBuffer, 0,
-                                  dxbc::ResourceReturnTypeX4Token(dxbc::ResourceReturnType::kUInt),
-                                  dxbc::Src::U(dxbc::Src::kDcl, 0, 0, 0));
-  a.OpDclInput(dxbc::Dest::VThreadID(0b0011));
-  // r0 = addressing then conversion scratch, r1 = addressing scratch then data.
-  stat.temp_register_count = 2;
-  a.OpDclTemps(stat.temp_register_count);
-  a.OpDclThreadGroup(40, 16, 1);
-
-  u32 draw_resolution_scale_x = this->GetDrawResolutionScaleX();
-  u32 draw_resolution_scale_y = this->GetDrawResolutionScaleY();
-
-  u32 tile_width = (xenos::kEDRAMTileWidthSamples * draw_resolution_scale_x) >>
-                   static_cast<u32>(format_is_64bpp);
-  u32 tile_height = xenos::kEDRAMTileHeightSamples * draw_resolution_scale_y;
-
-  // r0.xy = sample XY within the tile, r0.zw = tile XY.
-  a.OpUDiv(dxbc::Dest::R(0, 0b1100), dxbc::Dest::R(0, 0b0011), dxbc::Src::VThreadID(0b01000100),
-           dxbc::Src::LU(tile_width, tile_height, tile_width, tile_height));
-
-  a.OpUBFE(dxbc::Dest::R(1, 0b0001), dxbc::Src::LU(xenos::kEDRAMPitchTilesBits), dxbc::Src::LU(0),
-           dxbc::Src::CB(kDumpCbufferPitches, kDumpCbufferPitches, 0, dxbc::Src::kXXXX));
-  a.OpUMAd(dxbc::Dest::R(0, 0b1000), dxbc::Src::R(0, dxbc::Src::kWWWW),
-           dxbc::Src::R(1, dxbc::Src::kXXXX), dxbc::Src::R(0, dxbc::Src::kZZZZ));
-
-  // r0.z = first EDRAM tile index of the dispatch, r0.w = tile index relative to the dump base.
-  a.OpUBFE(dxbc::Dest::R(0, 0b0100), dxbc::Src::LU(xenos::kEDRAMBaseTilesBits + 1),
-           dxbc::Src::LU(0),
-           dxbc::Src::CB(kDumpCbufferOffsets, kDumpCbufferOffsets, 0, dxbc::Src::kXXXX));
-  // r0.w is unwrapped, so after subtracting the base the texture address stays nonnegative.
-  a.OpIAdd(dxbc::Dest::R(0, 0b1000), dxbc::Src::R(0, dxbc::Src::kWWWW),
-           dxbc::Src::R(0, dxbc::Src::kZZZZ));
-  // r0.z = wrapped tile index in the EDRAM.
-  a.OpAnd(dxbc::Dest::R(0, 0b0100), dxbc::Src::R(0, dxbc::Src::kWWWW),
-          dxbc::Src::LU(xenos::kEDRAMTileCount - 1));
-  a.OpUMAd(dxbc::Dest::R(0, 0b0100), dxbc::Src::R(0, dxbc::Src::kZZZZ),
-           dxbc::Src::LU(draw_resolution_scale_x * draw_resolution_scale_y *
-                         (xenos::kEDRAMTileWidthSamples >> static_cast<u32>(format_is_64bpp)) *
-                         xenos::kEDRAMTileHeightSamples),
-           dxbc::Src::R(0, dxbc::Src::kXXXX));
-  // r0.z = sample offset in the EDRAM without the depth column swapping.
-  a.OpUMAd(dxbc::Dest::R(0, 0b0100), dxbc::Src::R(0, dxbc::Src::kYYYY), dxbc::Src::LU(tile_width),
-           dxbc::Src::R(0, dxbc::Src::kZZZZ));
-  if (key.is_depth) {
-    u32 tile_width_half = tile_width >> 1;
-    // r1.x = all ones in the right 40-sample half, 0 otherwise.
-    a.OpUGE(dxbc::Dest::R(1, 0b0001), dxbc::Src::R(0, dxbc::Src::kXXXX),
-            dxbc::Src::LU(tile_width_half));
-    // r1.x = offset swapping the 40-sample halves for depth.
-    a.OpMovC(dxbc::Dest::R(1, 0b0001), dxbc::Src::R(1, dxbc::Src::kXXXX),
-             dxbc::Src::LI(-static_cast<i32>(tile_width_half)),
-             dxbc::Src::LI(static_cast<i32>(tile_width_half)));
-    // r0.z = final EDRAM sample offset with the 40-sample columns swapped.
-    a.OpIAdd(dxbc::Dest::R(0, 0b0100), dxbc::Src::R(0, dxbc::Src::kZZZZ),
-             dxbc::Src::R(1, dxbc::Src::kXXXX));
-  }
-
-  // r1.x = source texture base tile index.
-  a.OpUBFE(dxbc::Dest::R(1, 0b0001), dxbc::Src::LU(xenos::kEDRAMBaseTilesBits),
-           dxbc::Src::LU(xenos::kEDRAMBaseTilesBits + 1),
-           dxbc::Src::CB(kDumpCbufferOffsets, kDumpCbufferOffsets, 0, dxbc::Src::kXXXX));
-  // r0.w = linear tile index in the source texture.
-  a.OpIAdd(dxbc::Dest::R(0, 0b1000), dxbc::Src::R(0, dxbc::Src::kWWWW),
-           -dxbc::Src::R(1, dxbc::Src::kXXXX));
-  // r1.x = source texture pitch in tiles.
-  a.OpUBFE(dxbc::Dest::R(1, 0b0001), dxbc::Src::LU(xenos::kEDRAMPitchTilesBits),
-           dxbc::Src::LU(xenos::kEDRAMPitchTilesBits),
-           dxbc::Src::CB(kDumpCbufferPitches, kDumpCbufferPitches, 0, dxbc::Src::kXXXX));
-  // r0.w = tile X in the source texture, r1.x = tile row.
-  a.OpUDiv(dxbc::Dest::R(1, 0b0001), dxbc::Dest::R(0, 0b1000), dxbc::Src::R(0, dxbc::Src::kWWWW),
-           dxbc::Src::R(1, dxbc::Src::kXXXX));
-  // r0.xy = sample XY within the source texture.
-  a.OpUMAd(dxbc::Dest::R(0, 0b0001), dxbc::Src::R(0, dxbc::Src::kWWWW), dxbc::Src::LU(tile_width),
-           dxbc::Src::R(0, dxbc::Src::kXXXX));
-  a.OpUMAd(dxbc::Dest::R(0, 0b0010), dxbc::Src::R(1, dxbc::Src::kXXXX),
-           dxbc::Src::LU(xenos::kEDRAMTileHeightSamples * draw_resolution_scale_y),
-           dxbc::Src::R(0, dxbc::Src::kYYYY));
-  // The source coordinates are r0.xy, and r0.w is the LOD for a single sampled source.
-  dxbc::Src source_address_src(dxbc::Src::R(0, 0b11000100));
-  if (key.msaa_samples >= xenos::MSAASamples::k2X) {
-    if (key.msaa_samples >= xenos::MSAASamples::k4X) {
-      // 4x sample index in r0.w, bit 0 horizontal and bit 1 vertical.
-      a.OpAnd(dxbc::Dest::R(0, 0b1000), dxbc::Src::R(0, dxbc::Src::kXXXX), dxbc::Src::LU(1));
-      a.OpBFI(dxbc::Dest::R(0, 0b1000), dxbc::Src::LU(1), dxbc::Src::LU(1),
-              dxbc::Src::R(0, dxbc::Src::kYYYY), dxbc::Src::R(0, dxbc::Src::kWWWW));
-      // r0.xy = pixel XY in the source texture.
-      a.OpUShR(dxbc::Dest::R(0, 0b0011), dxbc::Src::R(0), dxbc::Src::LU(1));
-    } else {
-      // 2x sample index in r0.w is the vertical sample, converted from the guest to Direct3D 10.1+.
-      a.OpAnd(dxbc::Dest::R(0, 0b1000), dxbc::Src::R(0, dxbc::Src::kYYYY), dxbc::Src::LU(1));
-      a.OpMovC(dxbc::Dest::R(0, 0b1000), dxbc::Src::R(0, dxbc::Src::kWWWW),
-               dxbc::Src::LU(draw_state::GetD3D10SampleIndexForGuest2xMSAA(1, msaa_2x_supported_)),
-               dxbc::Src::LU(draw_state::GetD3D10SampleIndexForGuest2xMSAA(0, msaa_2x_supported_)));
-      a.OpUShR(dxbc::Dest::R(0, 0b0010), dxbc::Src::R(0, dxbc::Src::kYYYY), dxbc::Src::LU(1));
-    }
-    a.OpLdMS(dxbc::Dest::R(1, (1 << source_component_count) - 1), source_address_src, 0b0011,
-             dxbc::Src::T(0, 0), dxbc::Src::R(0, dxbc::Src::kWWWW));
-    if (key.is_depth) {
-      a.OpLdMS(dxbc::Dest::R(1, 0b0010), source_address_src, 0b0011, dxbc::Src::T(1, 1),
-               dxbc::Src::R(0, dxbc::Src::kWWWW));
-    }
-  } else {
-    // r0.w = LOD 0 for the single sampled load.
-    a.OpMov(dxbc::Dest::R(0, 0b1000), dxbc::Src::LF(0.0f));
-    a.OpLd(dxbc::Dest::R(1, (1 << source_component_count) - 1), source_address_src, 0b1011,
-           dxbc::Src::T(0, 0));
-    if (key.is_depth) {
-      a.OpLd(dxbc::Dest::R(1, 0b0010), source_address_src, 0b1011, dxbc::Src::T(1, 1));
-    }
-  }
-
-  // The packed result goes to r1.x for 32bpp or r1.xy for 64bpp, with r0.xyw as scratch.
-  if (key.is_depth) {
-    switch (key.GetDepthFormat()) {
-      case xenos::DepthRenderTargetFormat::kD24S8:
-        // Round to nearest even, as adding +0.5 and truncating turns black into red.
-        a.OpMul(dxbc::Dest::R(1, 0b0001), dxbc::Src::R(1, dxbc::Src::kXXXX),
-                dxbc::Src::LF(static_cast<f32>(0xFFFFFF)));
-        a.OpRoundNE(dxbc::Dest::R(1, 0b0001), dxbc::Src::R(1, dxbc::Src::kXXXX));
-        a.OpFToU(dxbc::Dest::R(1, 0b0001), dxbc::Src::R(1, dxbc::Src::kXXXX));
-        break;
-      case xenos::DepthRenderTargetFormat::kD24FS8:
-        // Uses r0.x as a temp. Conversion in pixel shaders is exact, so it truncates.
-        DXBCShaderTranslator::PreClampedDepthTo20e4(
-            a, 1, 0, 1, 0, 0, 0, !IsDepthFloat24ConvertedInPixelShader() && IsDepthFloat24Rounded(),
-            true);
-        break;
-    }
-    a.OpBFI(dxbc::Dest::R(1, 0b0001), dxbc::Src::LU(24), dxbc::Src::LU(8),
-            dxbc::Src::R(1, dxbc::Src::kXXXX), dxbc::Src::R(1, dxbc::Src::kYYYY));
-  } else {
-    switch (key.GetColorFormat()) {
-      case xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA:
-        // 8_8_8_8_GAMMA is stored as linear in R16G16B16A16_UNORM.
-        REX_ASSERT(!source_is_uint);
-        for (u32 i = 0; i < 3; ++i) {
-          DXBCShaderTranslator::PreSaturatedLinearToPWLGamma(a, 1, i, 1, i, 0, 0, 0, 1);
-        }
-        a.OpMAd(dxbc::Dest::R(1), dxbc::Src::R(1), dxbc::Src::LF(255.0f), dxbc::Src::LF(0.5f));
-        a.OpFToU(dxbc::Dest::R(1), dxbc::Src::R(1));
-        for (u32 i = 1; i < 4; ++i) {
-          a.OpBFI(dxbc::Dest::R(1, 0b0001), dxbc::Src::LU(8), dxbc::Src::LU(i * 8),
-                  dxbc::Src::R(1).Select(i), dxbc::Src::R(1, dxbc::Src::kXXXX));
-        }
-        break;
-      case xenos::ColorRenderTargetFormat::k_8_8_8_8:
-        if (!source_is_uint) {
-          a.OpMAd(dxbc::Dest::R(1), dxbc::Src::R(1), dxbc::Src::LF(255.0f), dxbc::Src::LF(0.5f));
-          a.OpFToU(dxbc::Dest::R(1), dxbc::Src::R(1));
-        }
-        for (u32 i = 1; i < 4; ++i) {
-          a.OpBFI(dxbc::Dest::R(1, 0b0001), dxbc::Src::LU(8), dxbc::Src::LU(i * 8),
-                  dxbc::Src::R(1).Select(i), dxbc::Src::R(1, dxbc::Src::kXXXX));
-        }
-        break;
-      case xenos::ColorRenderTargetFormat::k_2_10_10_10:
-      case xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10:
-        if (!source_is_uint) {
-          a.OpMAd(dxbc::Dest::R(1), dxbc::Src::R(1), dxbc::Src::LF(1023.0f, 1023.0f, 1023.0f, 3.0f),
-                  dxbc::Src::LF(0.5f));
-          a.OpFToU(dxbc::Dest::R(1), dxbc::Src::R(1));
-        }
-        for (u32 i = 1; i < 4; ++i) {
-          a.OpBFI(dxbc::Dest::R(1, 0b0001), dxbc::Src::LU(i == 3 ? 2 : 10), dxbc::Src::LU(i * 10),
-                  dxbc::Src::R(1).Select(i), dxbc::Src::R(1, dxbc::Src::kXXXX));
-        }
-        break;
-      case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
-      case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16:
-        // Float16 has a wider range for color and alpha, and NaNs, so color is clamped.
-        DXBCShaderTranslator::UnclampedFloat32To7e3(a, 1, 0, 1, 0, 0, 0);
-        for (u32 i = 1; i < 3; ++i) {
-          DXBCShaderTranslator::UnclampedFloat32To7e3(a, 0, 0, 1, i, 0, 1);
-          a.OpBFI(dxbc::Dest::R(1, 0b0001), dxbc::Src::LU(10), dxbc::Src::LU(i * 10),
-                  dxbc::Src::R(0, dxbc::Src::kXXXX), dxbc::Src::R(1, dxbc::Src::kXXXX));
-        }
-        a.OpMov(dxbc::Dest::R(1, 0b1000), dxbc::Src::R(1, dxbc::Src::kWWWW), true);
-        a.OpMAd(dxbc::Dest::R(1, 0b1000), dxbc::Src::R(1, dxbc::Src::kWWWW), dxbc::Src::LF(3.0f),
-                dxbc::Src::LF(0.5f));
-        a.OpFToU(dxbc::Dest::R(1, 0b1000), dxbc::Src::R(1, dxbc::Src::kWWWW));
-        a.OpBFI(dxbc::Dest::R(1, 0b0001), dxbc::Src::LU(2), dxbc::Src::LU(30),
-                dxbc::Src::R(1, dxbc::Src::kWWWW), dxbc::Src::R(1, dxbc::Src::kXXXX));
-        break;
-      case xenos::ColorRenderTargetFormat::k_16_16:
-      case xenos::ColorRenderTargetFormat::k_16_16_FLOAT:
-        REX_ASSERT(source_is_uint);
-        a.OpBFI(dxbc::Dest::R(1, 0b0001), dxbc::Src::LU(16), dxbc::Src::LU(16),
-                dxbc::Src::R(1, dxbc::Src::kYYYY), dxbc::Src::R(1, dxbc::Src::kXXXX));
-        break;
-      case xenos::ColorRenderTargetFormat::k_16_16_16_16:
-      case xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT:
-        REX_ASSERT(source_is_uint);
-        a.OpBFI(dxbc::Dest::R(1, 0b0011), dxbc::Src::LU(16), dxbc::Src::LU(16),
-                dxbc::Src::R(1, 0b1101), dxbc::Src::R(1, 0b1000));
-        break;
-      case xenos::ColorRenderTargetFormat::k_32_FLOAT:
-      case xenos::ColorRenderTargetFormat::k_32_32_FLOAT:
-        REX_ASSERT(source_is_uint);
-        break;
-    }
-  }
-
-  a.OpStoreUAVTyped(dxbc::Dest::U(0, 0), dxbc::Src::R(0, dxbc::Src::kZZZZ), 1,
-                    dxbc::Src::R(1, format_is_64bpp ? 0b0100 : dxbc::Src::kXXXX));
-
-  a.OpRet();
-
-  built_shader_[shex_position_dwords + 1] =
-      static_cast<u32>(built_shader_.size()) - shex_position_dwords;
-
-  {
-    auto& blob_header =
-        *reinterpret_cast<dxbc::BlobHeader*>(built_shader_.data() + blob_position_dwords);
-    blob_header.fourcc = dxbc::BlobHeader::FourCC::kShaderEx;
-    blob_position_dwords = static_cast<u32>(built_shader_.size());
-    blob_header.size_bytes = (blob_position_dwords - dxbc::kBlobHeaderSizeDwords) * sizeof(u32) -
-                             built_shader_[blob_offset_position_dwords++];
-  }
-
-  built_shader_[blob_offset_position_dwords] = static_cast<u32>(blob_position_dwords * sizeof(u32));
-  u32 stat_position_dwords = blob_position_dwords + dxbc::kBlobHeaderSizeDwords;
-  built_shader_.resize(stat_position_dwords + sizeof(dxbc::Statistics) / sizeof(u32));
-  std::memcpy(built_shader_.data() + stat_position_dwords, &stat, sizeof(dxbc::Statistics));
-  {
-    auto& blob_header =
-        *reinterpret_cast<dxbc::BlobHeader*>(built_shader_.data() + blob_position_dwords);
-    blob_header.fourcc = dxbc::BlobHeader::FourCC::kStatistics;
-    blob_position_dwords = static_cast<u32>(built_shader_.size());
-    blob_header.size_bytes = (blob_position_dwords - dxbc::kBlobHeaderSizeDwords) * sizeof(u32) -
-                             built_shader_[blob_offset_position_dwords++];
-  }
-
+  BuildEDRAMDumpShaderDXBC(key, shader_options, built_shader_);
   u32 built_shader_size_bytes = static_cast<u32>(built_shader_.size() * sizeof(u32));
-  {
-    auto& container_header = *reinterpret_cast<dxbc::ContainerHeader*>(built_shader_.data());
-    container_header.InitializeIdentification();
-    container_header.size_bytes = built_shader_size_bytes;
-    container_header.blob_count = dxbc::kBlobCount;
-    CalculateDXBCChecksum(reinterpret_cast<unsigned char*>(built_shader_.data()),
-                          static_cast<unsigned int>(built_shader_size_bytes),
-                          container_header.hash);
-  }
 
   ID3D12PipelineState* pipeline = gpu::d3d12::objects::CreateComputePipeline(
       command_processor_.GetD3D12Provider().GetDevice(), built_shader_.data(),
       built_shader_size_bytes,
-      key.is_depth ? dump_root_signature_depth_ : dump_root_signature_color_);
+      key.direct_resolve
+          ? (key.is_depth ? direct_resolve_root_signature_depth_
+                          : direct_resolve_root_signature_color_)
+          : (key.is_depth ? dump_root_signature_depth_ : dump_root_signature_color_));
   const char* format_name = key.is_depth
                                 ? xenos::GetDepthRenderTargetFormatName(key.GetDepthFormat())
                                 : xenos::GetColorRenderTargetFormatName(key.GetColorFormat());
   if (pipeline) {
     std::u16string pipeline_name = rex::string::ToUTF16(
-        std::format("RT Dump {} {}xMSAA", format_name,
+        std::format("RT {} {} {}xMSAA", key.direct_resolve ? "Direct Resolve" : "Dump", format_name,
                     static_cast<u32>(1) << static_cast<u32>(key.msaa_samples)));
     pipeline->SetName(reinterpret_cast<LPCWSTR>(pipeline_name.c_str()));
   } else {
     REXGPU_ERROR(
-        "D3D12RenderTargetCache: Failed to create a render target dumping "
+        "D3D12RenderTargetCache: Failed to create a render target {} "
         "pipeline for {}-sample render targets with format {}",
+        key.direct_resolve ? "direct resolve" : "dumping",
         static_cast<u32>(1) << static_cast<u32>(key.msaa_samples), format_name);
   }
   // A failed creation stores null to avoid retrying.
@@ -4754,64 +4316,230 @@ ID3D12PipelineState* D3D12RenderTargetCache::GetOrCreateDumpPipeline(DumpPipelin
   return pipeline;
 }
 
-ID3D12PipelineState* D3D12RenderTargetCache::GetOrCreateDirectResolvePipeline(
-    DirectResolvePipelineKey key) {
-  auto pipeline_it = direct_resolve_pipelines_.find(key);
-  if (pipeline_it != direct_resolve_pipelines_.end()) {
-    return pipeline_it->second;
-  }
-  ID3D12PipelineState* pipeline = nullptr;
-  size_t copy_shader_index = static_cast<size_t>(key.copy_shader);
-  if (copy_shader_index < static_cast<size_t>(draw_state::ResolveCopyShaderIndex::kCount)) {
-    pipeline = resolve_copy_pipelines_[copy_shader_index];
-  }
-  direct_resolve_pipelines_.emplace(key, pipeline);
-  return pipeline;
-}
-
-bool D3D12RenderTargetCache::TryResolveCopyDirectly(const draw_state::ResolveRequest& resolve_info,
-                                                    draw_state::ResolveCopyShaderIndex copy_shader,
-                                                    bool draw_resolution_scaled) {
-  ++direct_resolve_attempt_count_;
-  (void)copy_shader;
-  (void)draw_resolution_scaled;
-  if (!direct_resolve_root_signature_color_ || !direct_resolve_root_signature_depth_) {
+bool D3D12RenderTargetCache::DirectResolveRenderTargets(
+    const draw_state::ResolveRequest& resolve_info,
+    const draw_state::ResolveCopyShaderConstants& copy_shader_constants, u32 dump_base,
+    u32 dump_row_length_used, u32 dump_pitch, D3D12SharedMemory& shared_memory) {
+  REX_PROFILE_SCOPE("gpu");
+  REX_ASSERT(GetPath() == Path::kHostRenderTargets);
+  if (dump_rectangles_.empty() || !direct_resolve_root_signature_color_ ||
+      !direct_resolve_root_signature_depth_) {
     return false;
   }
 
-  u32 dump_base;
-  u32 dump_row_length_used;
-  u32 dump_rows;
-  u32 dump_pitch;
-  resolve_info.GetCopyEDRAMTileSpan(dump_base, dump_row_length_used, dump_rows, dump_pitch);
-  GetResolveCopyDispatchesToDump(dump_base, dump_row_length_used, dump_rows, dump_pitch,
-                                 dump_rectangles_, direct_resolve_dispatches_);
-  if (direct_resolve_dispatches_.empty()) {
+  // Every pipeline must exist before anything is recorded, as falling back after the first
+  // dispatch would resolve part of the range twice.
+  dump_invocations_.clear();
+  dump_invocations_.reserve(dump_rectangles_.size());
+  for (const ResolveCopyDumpRectangle& rectangle : dump_rectangles_) {
+    RenderTargetKey rt_key = static_cast<D3D12RenderTarget*>(rectangle.render_target)->GetKey();
+    EDRAMDumpShaderKey pipeline_key;
+    pipeline_key.msaa_samples = rt_key.msaa_samples;
+    pipeline_key.resource_format = rt_key.resource_format;
+    pipeline_key.is_depth = rt_key.is_depth;
+    pipeline_key.direct_resolve = 1;
+    if (!GetOrCreateDumpPipeline(pipeline_key)) {
+      return false;
+    }
+    dump_invocations_.emplace_back(rectangle, pipeline_key);
+  }
+
+  if (!shared_memory.RequestRange(resolve_info.copy_dest_extent_start,
+                                  resolve_info.copy_dest_extent_length)) {
+    REXGPU_ERROR(
+        "D3D12RenderTargetCache: Failed to obtain the direct resolve destination memory region");
     return false;
   }
 
   for (const ResolveCopyDumpRectangle& rectangle : dump_rectangles_) {
-    const auto* render_target = static_cast<const D3D12RenderTarget*>(rectangle.render_target);
-    if (render_target == nullptr) {
-      return false;
+    auto& d3d12_rt = *static_cast<D3D12RenderTarget*>(rectangle.render_target);
+    d3d12_rt.SetTemporarySortIndex(UINT32_MAX);
+    d3d12_rt.SetTemporarySRVDescriptorIndex(UINT32_MAX);
+    d3d12_rt.SetTemporarySRVDescriptorIndexStencil(UINT32_MAX);
+  }
+  current_temporary_descriptors_cpu_.clear();
+  u32 rt_sort_index = 0;
+  for (const ResolveCopyDumpRectangle& rectangle : dump_rectangles_) {
+    auto& d3d12_rt = *static_cast<D3D12RenderTarget*>(rectangle.render_target);
+    if (d3d12_rt.GetTemporarySortIndex() == UINT32_MAX) {
+      d3d12_rt.SetTemporarySortIndex(rt_sort_index++);
     }
-    DumpPipelineKey dump_pipeline_key;
-    dump_pipeline_key.msaa_samples = render_target->GetKey().msaa_samples;
-    dump_pipeline_key.resource_format = render_target->GetKey().resource_format;
-    dump_pipeline_key.is_depth = render_target->GetKey().is_depth;
-    if (!GetOrCreateDumpPipeline(dump_pipeline_key)) {
-      return false;
+    if (d3d12_rt.GetTemporarySRVDescriptorIndex() == UINT32_MAX) {
+      d3d12_rt.SetTemporarySRVDescriptorIndex(
+          static_cast<u32>(current_temporary_descriptors_cpu_.size()));
+      current_temporary_descriptors_cpu_.push_back(d3d12_rt.GetDescriptorSRV().GetHandle());
     }
-    DirectResolvePipelineKey direct_pipeline_key;
-    direct_pipeline_key.dump_pipeline_key = dump_pipeline_key;
-    direct_pipeline_key.copy_shader = copy_shader;
-    direct_pipeline_key.draw_resolution_scaled = draw_resolution_scaled;
-    if (!GetOrCreateDirectResolvePipeline(direct_pipeline_key)) {
-      return false;
+    if (d3d12_rt.GetKey().is_depth &&
+        d3d12_rt.GetTemporarySRVDescriptorIndexStencil() == UINT32_MAX) {
+      d3d12_rt.SetTemporarySRVDescriptorIndexStencil(
+          static_cast<u32>(current_temporary_descriptors_cpu_.size()));
+      current_temporary_descriptors_cpu_.push_back(d3d12_rt.GetDescriptorSRVStencil().GetHandle());
     }
   }
+  // Without bindless, the shared memory view goes after the source views.
+  u32 source_descriptor_count = static_cast<u32>(current_temporary_descriptors_cpu_.size());
+  u32 descriptor_count = source_descriptor_count + static_cast<u32>(!bindless_resources_used_);
+  current_temporary_descriptors_gpu_.resize(descriptor_count);
+  if (!command_processor_.RequestOneUseSingleViewDescriptors(
+          descriptor_count, current_temporary_descriptors_gpu_.data())) {
+    return false;
+  }
+  ID3D12Device* device = command_processor_.GetD3D12Provider().GetDevice();
+  for (u32 i = 0; i < source_descriptor_count; ++i) {
+    device->CopyDescriptorsSimple(1, current_temporary_descriptors_gpu_[i].first,
+                                  current_temporary_descriptors_cpu_[i],
+                                  D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+  }
+  D3D12_GPU_DESCRIPTOR_HANDLE descriptor_handle_dest;
+  if (bindless_resources_used_) {
+    descriptor_handle_dest =
+        command_processor_.GetSharedMemoryUintPow2BindlessUAVHandlePair(4).second;
+  } else {
+    shared_memory.WriteUintPow2UAVDescriptor(
+        current_temporary_descriptors_gpu_[source_descriptor_count].first, 4);
+    descriptor_handle_dest = current_temporary_descriptors_gpu_[source_descriptor_count].second;
+  }
 
-  return DumpRenderTargets(dump_base, dump_row_length_used, dump_rows, dump_pitch);
+  for (const ResolveCopyDumpRectangle& rectangle : dump_rectangles_) {
+    auto& d3d12_rt = *static_cast<D3D12RenderTarget*>(rectangle.render_target);
+    command_processor_.PushTransitionBarrier(
+        d3d12_rt.GetResource(),
+        d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+  }
+  shared_memory.UseForWriting();
+
+  std::sort(dump_invocations_.begin(), dump_invocations_.end());
+
+  // One destination and one rectangle for every invocation of the resolve. The dispatch tile is
+  // the last of the resolve constants.
+  u32 resolve_constants[kEDRAMDumpShaderPushConstantCount -
+                        kEDRAMDumpShaderPushConstantResolveEDRAMInfo] = {};
+  resolve_constants[kEDRAMDumpShaderPushConstantResolveEDRAMInfo -
+                    kEDRAMDumpShaderPushConstantResolveEDRAMInfo] =
+      copy_shader_constants.dest_relative.edram_info.packed;
+  resolve_constants[kEDRAMDumpShaderPushConstantResolveCoordinateInfo -
+                    kEDRAMDumpShaderPushConstantResolveEDRAMInfo] =
+      copy_shader_constants.dest_relative.coordinate_info.packed;
+  resolve_constants[kEDRAMDumpShaderPushConstantResolveDestInfo -
+                    kEDRAMDumpShaderPushConstantResolveEDRAMInfo] =
+      copy_shader_constants.dest_relative.dest_info.value;
+  resolve_constants[kEDRAMDumpShaderPushConstantResolveDestCoordinateInfo -
+                    kEDRAMDumpShaderPushConstantResolveEDRAMInfo] =
+      copy_shader_constants.dest_relative.dest_coordinate_info.packed;
+  resolve_constants[kEDRAMDumpShaderPushConstantResolveDestBase -
+                    kEDRAMDumpShaderPushConstantResolveEDRAMInfo] = copy_shader_constants.dest_base;
+  resolve_constants[kEDRAMDumpShaderPushConstantResolveHeightDiv8 -
+                    kEDRAMDumpShaderPushConstantResolveEDRAMInfo] = resolve_info.height_div_8;
+  constexpr u32 kDispatchTileOffset = kEDRAMDumpShaderPushConstantResolveDispatchTile -
+                                      kEDRAMDumpShaderPushConstantResolveEDRAMInfo;
+
+  DeferredCommandList& command_list = command_processor_.GetDeferredCommandList();
+  ID3D12RootSignature* last_root_signature = nullptr;
+  u32 root_parameters_set = 0;
+  u32 last_descriptor_index_source = UINT32_MAX;
+  u32 last_descriptor_index_stencil = UINT32_MAX;
+  EDRAMDumpOffsets last_offsets;
+  EDRAMDumpPitches last_pitches;
+  for (const DumpInvocation& invocation : dump_invocations_) {
+    const ResolveCopyDumpRectangle& rectangle = invocation.rectangle;
+    auto& d3d12_rt = *static_cast<D3D12RenderTarget*>(rectangle.render_target);
+    RenderTargetKey rt_key = d3d12_rt.GetKey();
+    command_processor_.SetExternalPipeline(GetOrCreateDumpPipeline(invocation.pipeline_key));
+
+    ID3D12RootSignature* root_signature = rt_key.is_depth ? direct_resolve_root_signature_depth_
+                                                          : direct_resolve_root_signature_color_;
+    DumpRootParameter root_parameter_resolve = rt_key.is_depth
+                                                   ? kDumpRootParameterDepthDirectResolve
+                                                   : kDumpRootParameterColorDirectResolve;
+    if (last_root_signature != root_signature) {
+      last_root_signature = root_signature;
+      command_list.D3DSetComputeRootSignature(root_signature);
+      root_parameters_set = 0;
+      command_list.D3DSetComputeRootDescriptorTable(
+          rt_key.is_depth ? kDumpRootParameterDepthEDRAM : kDumpRootParameterColorEDRAM,
+          descriptor_handle_dest);
+      command_list.D3DSetComputeRoot32BitConstants(root_parameter_resolve, kDispatchTileOffset,
+                                                   resolve_constants, 0);
+    }
+
+    DumpRootParameter root_parameter_pitches =
+        rt_key.is_depth ? kDumpRootParameterDepthPitches : kDumpRootParameterColorPitches;
+    u32 root_parameter_pitches_bit = static_cast<u32>(1) << root_parameter_pitches;
+    EDRAMDumpPitches pitches;
+    pitches.dest_pitch = dump_pitch;
+    pitches.source_pitch = rt_key.GetPitchTiles();
+    if (last_pitches != pitches) {
+      last_pitches = pitches;
+      root_parameters_set &= ~root_parameter_pitches_bit;
+    }
+    if (!(root_parameters_set & root_parameter_pitches_bit)) {
+      command_list.D3DSetComputeRoot32BitConstants(
+          root_parameter_pitches, sizeof(last_pitches) / sizeof(u32), &last_pitches, 0);
+      root_parameters_set |= root_parameter_pitches_bit;
+    }
+
+    if (rt_key.is_depth) {
+      constexpr u32 kDumpRootParameterDepthStencilBit = static_cast<u32>(1)
+                                                        << kDumpRootParameterDepthStencil;
+      u32 descriptor_index_stencil = d3d12_rt.GetTemporarySRVDescriptorIndexStencil();
+      REX_ASSERT(descriptor_index_stencil != UINT32_MAX);
+      if (last_descriptor_index_stencil != descriptor_index_stencil) {
+        last_descriptor_index_stencil = descriptor_index_stencil;
+        root_parameters_set &= ~kDumpRootParameterDepthStencilBit;
+      }
+      if (!(root_parameters_set & kDumpRootParameterDepthStencilBit)) {
+        command_list.D3DSetComputeRootDescriptorTable(
+            kDumpRootParameterDepthStencil,
+            current_temporary_descriptors_gpu_[last_descriptor_index_stencil].second);
+        root_parameters_set |= kDumpRootParameterDepthStencilBit;
+      }
+    }
+
+    constexpr u32 kDumpRootParameterSourceBit = static_cast<u32>(1) << kDumpRootParameterSource;
+    u32 descriptor_index_source = d3d12_rt.GetTemporarySRVDescriptorIndex();
+    REX_ASSERT(descriptor_index_source != UINT32_MAX);
+    if (last_descriptor_index_source != descriptor_index_source) {
+      last_descriptor_index_source = descriptor_index_source;
+      root_parameters_set &= ~kDumpRootParameterSourceBit;
+    }
+    if (!(root_parameters_set & kDumpRootParameterSourceBit)) {
+      command_list.D3DSetComputeRootDescriptorTable(
+          kDumpRootParameterSource,
+          current_temporary_descriptors_gpu_[last_descriptor_index_source].second);
+      root_parameters_set |= kDumpRootParameterSourceBit;
+    }
+
+    constexpr u32 kDumpRootParameterOffsetsBit = static_cast<u32>(1) << kDumpRootParameterOffsets;
+    EDRAMDumpOffsets offsets;
+    offsets.source_base_tiles = rt_key.base_tiles;
+    ResolveCopyDumpRectangle::Dispatch dispatches[ResolveCopyDumpRectangle::kMaxDispatches];
+    u32 dispatch_count = rectangle.GetDispatches(dump_pitch, dump_row_length_used, dispatches);
+    for (u32 i = 0; i < dispatch_count; ++i) {
+      const ResolveCopyDumpRectangle::Dispatch& dispatch = dispatches[i];
+      offsets.dispatch_first_tile = dump_base + dispatch.offset;
+      if (last_offsets != offsets) {
+        last_offsets = offsets;
+        root_parameters_set &= ~kDumpRootParameterOffsetsBit;
+      }
+      if (!(root_parameters_set & kDumpRootParameterOffsetsBit)) {
+        command_list.D3DSetComputeRoot32BitConstants(
+            kDumpRootParameterOffsets, sizeof(last_offsets) / sizeof(u32), &last_offsets, 0);
+        root_parameters_set |= kDumpRootParameterOffsetsBit;
+      }
+      EDRAMDumpShaderResolveDispatchTile dispatch_tile = GetDirectResolveDispatchTile(
+          offsets.dispatch_first_tile, dispatch.width_tiles,
+          copy_shader_constants.dest_relative.edram_info.base_tiles, dump_pitch);
+      command_list.D3DSetComputeRoot32BitConstants(root_parameter_resolve, 1, &dispatch_tile,
+                                                   kDispatchTileOffset);
+      command_processor_.SubmitBarriers();
+      auto [group_count_x, group_count_y] = GetDirectResolveGroupCount(
+          dispatch.width_tiles, dispatch.height_tiles, rt_key.Is64bpp(), rt_key.msaa_samples);
+      command_list.D3DDispatch(group_count_x, group_count_y, 1);
+    }
+  }
+  shared_memory.MarkUAVWritesCommitNeeded();
+  return true;
 }
 
 bool D3D12RenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_length_used,
@@ -4858,7 +4586,7 @@ bool D3D12RenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_lengt
       current_temporary_descriptors_cpu_.push_back(d3d12_rt.GetDescriptorSRVStencil().GetHandle());
     }
     any_sources_32bpp_64bpp[static_cast<size_t>(rt_key.Is64bpp())] = true;
-    DumpPipelineKey pipeline_key;
+    EDRAMDumpShaderKey pipeline_key;
     pipeline_key.msaa_samples = rt_key.msaa_samples;
     pipeline_key.resource_format = rt_key.resource_format;
     pipeline_key.is_depth = rt_key.is_depth;
@@ -4902,14 +4630,14 @@ bool D3D12RenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_lengt
   u32 last_descriptor_index_source = UINT32_MAX;
   u32 last_descriptor_index_stencil = UINT32_MAX;
   bool last_edram_uav_is_64bpp = false;
-  DumpOffsets last_offsets;
-  DumpPitches last_pitches;
+  EDRAMDumpOffsets last_offsets;
+  EDRAMDumpPitches last_pitches;
   bool all_pipelines_available = true;
   for (const DumpInvocation& invocation : dump_invocations_) {
     const ResolveCopyDumpRectangle& rectangle = invocation.rectangle;
     auto& d3d12_rt = *static_cast<D3D12RenderTarget*>(rectangle.render_target);
     RenderTargetKey rt_key = d3d12_rt.GetKey();
-    DumpPipelineKey pipeline_key = invocation.pipeline_key;
+    EDRAMDumpShaderKey pipeline_key = invocation.pipeline_key;
     ID3D12PipelineState* pipeline = GetOrCreateDumpPipeline(pipeline_key);
     if (!pipeline) {
       all_pipelines_available = false;
@@ -4954,7 +4682,7 @@ bool D3D12RenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_lengt
     DumpRootParameter root_parameter_pitches =
         pipeline_key.is_depth ? kDumpRootParameterDepthPitches : kDumpRootParameterColorPitches;
     u32 root_parameter_pitches_bit = static_cast<u32>(1) << root_parameter_pitches;
-    DumpPitches pitches;
+    EDRAMDumpPitches pitches;
     pitches.dest_pitch = dump_pitch;
     pitches.source_pitch = rt_key.GetPitchTiles();
     if (last_pitches != pitches) {
@@ -4999,7 +4727,7 @@ bool D3D12RenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_lengt
     }
 
     constexpr u32 kDumpRootParameterOffsetsBit = static_cast<u32>(1) << kDumpRootParameterOffsets;
-    DumpOffsets offsets;
+    EDRAMDumpOffsets offsets;
     offsets.source_base_tiles = rt_key.base_tiles;
     ResolveCopyDumpRectangle::Dispatch dispatches[ResolveCopyDumpRectangle::kMaxDispatches];
     u32 dispatch_count = rectangle.GetDispatches(dump_pitch, dump_row_length_used, dispatches);

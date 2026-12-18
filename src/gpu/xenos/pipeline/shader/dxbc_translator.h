@@ -628,6 +628,21 @@ class DXBCShaderTranslator : public ShaderTranslator {
                                bool source_pre_saturated, u32 temp1, u32 temp1_component, u32 temp2,
                                u32 temp2_component);
   /**
+   * Converts an 8 bit piecewise linear gamma value held as a uint to linear, like
+   * xenos::PWLGammaByteToRoundTripLinear, so storage in UNORM16 encodes back to the same byte.
+   *
+   * The target may be the same as the source, the temporaries must differ from both.
+   *
+   * @param target_temp Temporary register receiving the linear value.
+   * @param source_temp Temporary register holding the gamma byte.
+   * @param temp1 First scratch temporary register.
+   * @param temp2 Second scratch temporary register.
+   */
+  static void PWLGammaByteToRoundTripLinear(dxbc::Assembler& a, u32 target_temp,
+                                            u32 target_temp_component, u32 source_temp,
+                                            u32 source_temp_component, u32 temp1,
+                                            u32 temp1_component, u32 temp2, u32 temp2_component);
+  /**
    * Converts a pre saturated scalar from linear to piecewise linear gamma.
    *
    * The target may be the same as the source or as temp_or_target but not both, and temp_or_target

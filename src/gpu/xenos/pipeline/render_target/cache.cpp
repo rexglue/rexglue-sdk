@@ -753,22 +753,36 @@ void RenderTargetCache::GetResolveCopyRectanglesToDump(
   }
 }
 
-void RenderTargetCache::GetResolveCopyDispatchesToDump(
-    u32 base, u32 row_length, u32 rows, u32 pitch,
-    std::vector<ResolveCopyDumpRectangle>& rectangles_out,
-    std::vector<ResolveCopyDispatch>& dispatches_out) const {
-  GetResolveCopyRectanglesToDump(base, row_length, rows, pitch, rectangles_out);
-  dispatches_out.clear();
-  for (u32 rectangle_index = 0; rectangle_index < static_cast<u32>(rectangles_out.size());
-       ++rectangle_index) {
-    const ResolveCopyDumpRectangle& rectangle = rectangles_out[rectangle_index];
-    ResolveCopyDumpRectangle::Dispatch
-        rectangle_dispatches[ResolveCopyDumpRectangle::kMaxDispatches];
-    u32 dispatch_count = rectangle.GetDispatches(pitch, row_length, rectangle_dispatches);
-    for (u32 i = 0; i < dispatch_count; ++i) {
-      dispatches_out.emplace_back(rectangle_index, rectangle_dispatches[i]);
-    }
+DirectResolveEligibility RenderTargetCache::GetDirectResolveEligibility(
+    const draw_state::ResolveRequest& resolve_info, draw_state::ResolveCopyShaderIndex copy_shader,
+    std::vector<ResolveCopyDumpRectangle>& rectangles_out) const {
+  rectangles_out.clear();
+  bool host_render_targets = GetPath() == Path::kHostRenderTargets;
+  bool resolution_scaled = IsDrawResolutionScaled();
+  bool is_depth = resolve_info.IsCopyingDepth();
+  draw_state::ResolveEDRAMLayout edram_info =
+      is_depth ? resolve_info.depth_edram_info : resolve_info.color_edram_info;
+  DirectResolveEligibility eligibility = ClassifyDirectResolve(
+      host_render_targets, copy_shader, resolution_scaled, is_depth, edram_info, 0, {});
+  if (eligibility != DirectResolveEligibility::kNoOwnership) {
+    return eligibility;
   }
+  u32 base, row_length_used, rows, pitch;
+  resolve_info.GetCopyEDRAMTileSpan(base, row_length_used, rows, pitch);
+  GetResolveCopyRectanglesToDump(base, row_length_used, rows, pitch, rectangles_out);
+  std::vector<DirectResolveSource> sources;
+  sources.reserve(rectangles_out.size());
+  for (const ResolveCopyDumpRectangle& rectangle : rectangles_out) {
+    REX_ASSERT(rectangle.render_target != nullptr);
+    RenderTargetKey rt_key = rectangle.render_target->GetKey();
+    DirectResolveSource& source = sources.emplace_back();
+    source.is_depth = rt_key.is_depth != 0;
+    source.msaa_samples = rt_key.msaa_samples;
+    source.is_64bpp = rt_key.Is64bpp();
+    source.tile_count = rectangle.GetTileCount(row_length_used);
+  }
+  return ClassifyDirectResolve(host_render_targets, copy_shader, resolution_scaled, is_depth,
+                               edram_info, static_cast<u64>(row_length_used) * rows, sources);
 }
 
 bool RenderTargetCache::PrepareHostRenderTargetsResolveClear(
