@@ -2691,8 +2691,21 @@ bool D3D12CommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) {
   return true;
 }
 
+void D3D12CommandProcessor::OnPacketMemoryWrite(u32 address, u32 length) {
+  if (shared_memory_) {
+    shared_memory_->RangeWrittenByCommandProcessor(address, length);
+  }
+}
+
+void D3D12CommandProcessor::OnFetchCacheInvalidate() {
+  if (shared_memory_) {
+    shared_memory_->ApplyCommandProcessorWrites();
+  }
+}
+
 bool D3D12CommandProcessor::IssueCopy() {
   REX_PROFILE_SCOPE("gpu");
+  shared_memory_->ApplyCommandProcessorWrites();
   if (!BeginSubmission(true)) {
     return false;
   }

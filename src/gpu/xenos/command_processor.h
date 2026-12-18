@@ -232,6 +232,8 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   void CallInThreadNoWait(rex::MoveOnlyFunction<void()> fn);
   bool HasPendingFns();
   void RunPendingFns();
+  /** Stores a dword of a packet to guest memory, with the swap in the address's low 2 bits. */
+  void StorePacketDword(u32 address, u32 value);
   virtual bool SetupContext() = 0;
   virtual void ShutdownContext() = 0;
 
@@ -273,6 +275,10 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
    * from the WAIT_REG_MEM loop.
    */
   virtual void SyncCoherency();
+  /** Called after a packet stored to guest memory, with the physical address of the store. */
+  virtual void OnPacketMemoryWrite([[maybe_unused]] u32 address, [[maybe_unused]] u32 length) {}
+  /** Called where fetches have to see the stores of the packets before. */
+  virtual void OnFetchCacheInvalidate() {}
   /**
    * Called whenever the command processor is about to wait for work to arrive, and for every
    * WAIT_REG_MEM poll that did not match, before the back-off.

@@ -675,6 +675,9 @@ void CommandProcessor::SyncCoherency() {
   REXGPU_TRACE("Make {:08X} -> {:08X} ({}b) coherent, action = {}", base_host,
                base_host + size_host, size_host, action);
 
+  if (status_host.vc_action_ena || status_host.tc_action_ena) {
+    OnFetchCacheInvalidate();
+  }
   regs_volatile[std::to_underlying(xenos::Register::COHER_STATUS_HOST)] = 0;
 }
 
@@ -1197,7 +1200,7 @@ bool CommandProcessor::ExecutePacketType3_REG_TO_MEM(memory::RingBuffer* reader,
 
   u32 reg_val = ReadRegisterValue(reg_addr);
 
-  StoreReleaseSwapped(physical_memory_, mem_addr, reg_val);
+  StorePacketDword(mem_addr, reg_val);
 
   return true;
 }
@@ -1262,7 +1265,7 @@ bool CommandProcessor::ExecutePacketType3_COND_WRITE(memory::RingBuffer* reader,
   }
   if (matched) {
     if (wait_info & 0x100) {
-      StoreReleaseSwapped(physical_memory_, write_reg_addr, write_data);
+      StorePacketDword(write_reg_addr, write_data);
     } else {
       WriteRegister(write_reg_addr, write_data);
     }
@@ -1296,7 +1299,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_SHD(memory::RingBuffer* re
   } else {
     data_value = value;
   }
-  StoreReleaseSwapped(physical_memory_, address, data_value);
+  StorePacketDword(address, data_value);
   return true;
 }
 

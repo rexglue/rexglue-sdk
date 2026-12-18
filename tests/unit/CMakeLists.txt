@@ -100,6 +100,7 @@ add_executable(
   gpu/query_events_test.cpp
   gpu/async_pipeline_creation_test.cpp
   gpu/screen_extent_test.cpp
+  gpu/packet_memory_write_test.cpp
   gpu/guest_endian_test.cpp
   gpu/readback_policy_test.cpp
   gpu/memexport_destinations_test.cpp
