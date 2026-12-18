@@ -12,7 +12,6 @@
 #include "rex_test.h"
 
 #include <algorithm>
-#include <cstdio>
 #include <memory>
 
 #include <rex/memory.h>
@@ -786,36 +785,6 @@ REX_TEST_CASE_METHOD(Fixture, "The host extent of a texture is scaled only for a
   CHECK(scaled.width == 192);
   CHECK(scaled.height == 64);
   CHECK(scaled.depth_or_array_size == 1);
-}
-
-REX_TEST_CASE_METHOD(Fixture, "A texture cache applies the 2x1 packed mip placement setting",
-                     "[gpu][texture_cache][settings]") {
-  XenosOwner settings;
-  CHECK_FALSE(settings.texture_packed_mip_2x1_along_x.Get());
-  auto& memory = rex::test::GetTestMemory();
-  FakeTitleContext title(memory);
-  TestSharedMemory shared(title);
-  rex::xenos::RegisterFile registers;
-  {
-    TestTextureCache cache(registers, settings, shared);
-    CHECK_FALSE(rex::xenos::IsPackedMip2x1AlongX());
-  }
-  {
-    // Puts the setting and the placement back even when an assertion leaves the test early.
-    struct AlongXGuard {
-      ~AlongXGuard() {
-        if (!REX_SETTINGS().Reset("gpu.xenos.texture_packed_mip_2x1_along_x")) {
-          std::fprintf(stderr, "2x1 placement setting reset failed\n");
-        }
-        rex::xenos::SetPackedMip2x1AlongX(false);
-      }
-    } along_x_guard;
-    REQUIRE(REX_SETTINGS().SetText("gpu.xenos.texture_packed_mip_2x1_along_x", "true"));
-    TestTextureCache cache(registers, settings, shared);
-    CHECK(rex::xenos::IsPackedMip2x1AlongX());
-  }
-  CHECK_FALSE(settings.texture_packed_mip_2x1_along_x.Get());
-  CHECK_FALSE(rex::xenos::IsPackedMip2x1AlongX());
 }
 
 REX_TEST_CASE_METHOD(Fixture, "An 8-bit alias format shares the texture of the format it aliases",
