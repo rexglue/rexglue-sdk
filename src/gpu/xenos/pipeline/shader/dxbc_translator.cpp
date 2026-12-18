@@ -1841,20 +1841,6 @@ const DXBCShaderTranslator::SystemConstantRDEF
         {"xe_edram_blend_constant", ShaderRDEFTypeIndex::kFloat4, sizeof(f32) * 4},
 
         {"xe_texture_conversion_bits", ShaderRDEFTypeIndex::kUint4Array8, sizeof(u32) * 32},
-
-        {"xe_guard_band_adj", ShaderRDEFTypeIndex::kFloat4, sizeof(f32) * 4},
-
-        {"xe_textures_scissor_sized", ShaderRDEFTypeIndex::kUint, sizeof(u32)},
-        {"xe_color_float16_bits", ShaderRDEFTypeIndex::kUint, sizeof(u32)},
-        {"xe_draw_resolution_scale_native", ShaderRDEFTypeIndex::kUint, sizeof(u32), sizeof(u32)},
-
-        {"xe_color_unorm_max", ShaderRDEFTypeIndex::kUint4, sizeof(u32) * 4},
-
-        {"xe_color_alpha_exp_bias", ShaderRDEFTypeIndex::kFloat4, sizeof(f32) * 4},
-
-        {"xe_param_gen_window_offset", ShaderRDEFTypeIndex::kFloat2, sizeof(f32) * 2},
-
-        {"xe_zpd_counter_index", ShaderRDEFTypeIndex::kUint, sizeof(u32), sizeof(u32)},
 };
 
 void DXBCShaderTranslator::WriteResourceDefinition() {
