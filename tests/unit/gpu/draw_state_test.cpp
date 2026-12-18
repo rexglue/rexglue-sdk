@@ -10,6 +10,8 @@
 
 #include "rex_test.h"
 
+#include <catch2/catch_approx.hpp>
+
 #include <algorithm>
 #include <array>
 #include <bit>
