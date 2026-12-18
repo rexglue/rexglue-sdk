@@ -19,7 +19,7 @@
 using rex::gpu::FillLackingComponents;
 using rex::xenos::TextureFormat;
 
-REX_TEST_CASE("Two-component textures read their two components twice", "[gpu][texture]") {
+REX_TEST_CASE("Two-component textures read their two components twice", "[gpu]") {
   constexpr rex::u32 kRGRG = REXGPU_SWIZZLE(R, G, R, G);
   for (const TextureFormat format :
        {TextureFormat::k_8_8, TextureFormat::k_16_16, TextureFormat::k_16_16_EXPAND,
@@ -32,8 +32,7 @@ REX_TEST_CASE("Two-component textures read their two components twice", "[gpu][t
   }
 }
 
-REX_TEST_CASE("Three-component textures read their first component as the fourth",
-              "[gpu][texture]") {
+REX_TEST_CASE("Three-component textures read their first component as the fourth", "[gpu]") {
   constexpr rex::u32 kRGBR = REXGPU_SWIZZLE(R, G, B, R);
   for (const TextureFormat format :
        {TextureFormat::k_5_6_5, TextureFormat::k_10_11_11, TextureFormat::k_11_11_10,
@@ -47,7 +46,7 @@ REX_TEST_CASE("Three-component textures read their first component as the fourth
         REXGPU_SWIZZLE(R, B, G, R));
 }
 
-REX_TEST_CASE("Other textures keep the host swizzle", "[gpu][texture]") {
+REX_TEST_CASE("Other textures keep the host swizzle", "[gpu]") {
   for (const TextureFormat format : {TextureFormat::k_8_8_8_8, TextureFormat::k_16_16_EDRAM,
                                      TextureFormat::k_32_32_32_FLOAT, TextureFormat::k_8}) {
     CHECK(FillLackingComponents(format, rex::xenos::REXGPU_SWIZZLE_RGGG) ==

@@ -342,8 +342,7 @@ REX_TEST_CASE("A vertex fetch past the end of physical memory wraps to its start
                                       static_cast<f32>(wrapped >> 16)});
 }
 
-REX_TEST_CASE("muls_prev2 multiplies when ps > -FLT_MAX and src0.b > 0",
-              "[gpu][shader][interpreter]") {
+REX_TEST_CASE("muls_prev2 multiplies when ps > -FLT_MAX and src0.b > 0", "[gpu]") {
   using rex::gpu::ShaderInterpreter;
   const f32 inf = std::numeric_limits<f32>::infinity();
   const f32 nan = std::numeric_limits<f32>::quiet_NaN();
@@ -361,7 +360,7 @@ REX_TEST_CASE("muls_prev2 multiplies when ps > -FLT_MAX and src0.b > 0",
   CHECK_FALSE(ShaderInterpreter::MulsPrev2Multiplies(1.0f, nan));
 }
 
-REX_TEST_CASE("cube doubles the major axis like mul", "[gpu][shader][interpreter]") {
+REX_TEST_CASE("cube doubles the major axis like mul", "[gpu]") {
   using rex::gpu::ShaderInterpreter;
   const f32 inf = std::numeric_limits<f32>::infinity();
   CHECK(ShaderInterpreter::CubeMajorAxisTimes2(1.5f) == 3.0f);

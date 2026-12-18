@@ -2017,7 +2017,7 @@ REX_TEST_CASE("The SPIR-V memexport saturates integer channels to their range", 
 }
 
 REX_TEST_CASE("The SPIR-V memexport of two elements places the phis first in their blocks",
-              "[gpu][shader][memexport]") {
+              "[gpu]") {
   rex::test::SPIRVTranslateOptions options;
   options.type = rex::xenos::ShaderType::kVertex;
   const PhiCheck phis = CheckPhis(
@@ -2442,8 +2442,7 @@ std::vector<u32> TranslateFixedConversion(
 
 }  // namespace
 
-REX_TEST_CASE("Fixed-point fetches read 6 bit fields with the sign of each component",
-              "[gpu][texture]") {
+REX_TEST_CASE("Fixed-point fetches read 6 bit fields with the sign of each component", "[gpu]") {
   const std::vector<u32> words = TranslateFixedConversion();
   const SPIRVValueGraph graph(words);
   CHECK(SystemConstantElementAccesses(words, "texture_integer_scale_bits").size() == 1);
@@ -2472,7 +2471,7 @@ REX_TEST_CASE("Fixed-point fetches read 6 bit fields with the sign of each compo
 }
 
 REX_TEST_CASE("Only fetches that may point sample expand narrow components and round integers",
-              "[gpu][texture]") {
+              "[gpu]") {
   // The texel of an expanded component, the 16 fractional bits and the integer, and the stored
   // value of each of the four unsigned-biased components.
   CHECK(CountGLSL(TranslateFixedConversion(), GLSLstd450RoundEven) == 3 + 4);
@@ -2480,8 +2479,7 @@ REX_TEST_CASE("Only fetches that may point sample expand narrow components and r
                   GLSLstd450RoundEven) == 1 + 4);
 }
 
-REX_TEST_CASE("Unsigned-biased fetches round 8 bit components to multiples of 2^-14",
-              "[gpu][texture]") {
+REX_TEST_CASE("Unsigned-biased fetches round 8 bit components to multiples of 2^-14", "[gpu]") {
   const SPIRVValueGraph graph(TranslateFixedConversion());
   const auto multiplies_by = [&](f32 factor) {
     return graph.Results(spv::OpFMul, [&](const u32* op) {
@@ -2528,7 +2526,7 @@ std::set<u32> ConstantProducts(const SPIRVValueGraph& graph, f32 a, f32 b) {
 
 }  // namespace
 
-REX_TEST_CASE("draw_resolution_scaled_texture_offsets is on by default", "[gpu][texture]") {
+REX_TEST_CASE("draw_resolution_scaled_texture_offsets is on by default", "[gpu]") {
   XenosOwner settings;
   CHECK(settings.draw_resolution_scaled_texture_offsets.Get());
   rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
@@ -2537,7 +2535,7 @@ REX_TEST_CASE("draw_resolution_scaled_texture_offsets is on by default", "[gpu][
 }
 
 REX_TEST_CASE("Fetch offsets of resolution scaled textures step host texels with the setting",
-              "[gpu][texture][resolution_scale]") {
+              "[gpu]") {
   using rex::xenos::ucode::FetchOpcode;
   constexpr f32 kOffset = 0.5f + 1.5f / 1024.0f;
   const std::vector<u32> scaled = TranslateResolutionScaled(FetchOpcode::kTextureFetch, 2, true);
@@ -2549,7 +2547,7 @@ REX_TEST_CASE("Fetch offsets of resolution scaled textures step host texels with
 }
 
 REX_TEST_CASE("getWeights of resolution scaled textures is between host texels with the setting",
-              "[gpu][texture][resolution_scale]") {
+              "[gpu]") {
   using rex::xenos::ucode::FetchOpcode;
   const std::vector<u32> scaled =
       TranslateResolutionScaled(FetchOpcode::kGetTextureWeights, 2, true);
@@ -2574,8 +2572,7 @@ REX_TEST_CASE("getWeights of resolution scaled textures is between host texels w
             .empty());
 }
 
-REX_TEST_CASE("A SPIR-V memexport shader translates without store support",
-              "[gpu][shader][memexport]") {
+REX_TEST_CASE("A SPIR-V memexport shader translates without store support", "[gpu]") {
   for (bool pixel : {false, true}) {
     for (bool all_other_features : {false, true}) {
       CAPTURE(pixel, all_other_features);
@@ -2595,8 +2592,7 @@ REX_TEST_CASE("A SPIR-V memexport shader translates without store support",
   }
 }
 
-REX_TEST_CASE("A SPIR-V memexport vertex shader as compute skips its position export",
-              "[gpu][shader][memexport]") {
+REX_TEST_CASE("A SPIR-V memexport vertex shader as compute skips its position export", "[gpu]") {
   rex::test::SPIRVTranslateOptions options;
   options.type = rex::xenos::ShaderType::kVertex;
   options.edit_modification = [](rex::gpu::SPIRVShaderTranslator::Modification& modification) {

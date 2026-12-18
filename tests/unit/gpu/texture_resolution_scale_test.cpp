@@ -62,8 +62,7 @@ f32 HostBilinear(f32 coordinate) {
 
 }  // namespace
 
-REX_TEST_CASE("Texture offsets follow the resolution scale only with the setting",
-              "[gpu][texture][resolution_scale]") {
+REX_TEST_CASE("Texture offsets follow the resolution scale only with the setting", "[gpu]") {
   using rex::gpu::GetTextureResolutionScaleAxes;
   CHECK(GetTextureResolutionScaleAxes(true, 1, 1) == 0b00);
   CHECK(GetTextureResolutionScaleAxes(true, 2, 1) == 0b01);
@@ -72,8 +71,7 @@ REX_TEST_CASE("Texture offsets follow the resolution scale only with the setting
   CHECK(GetTextureResolutionScaleAxes(false, 3, 2) == 0b00);
 }
 
-REX_TEST_CASE("Host texel offsets need getWeights between host texels at 2x",
-              "[gpu][texture][resolution_scale]") {
+REX_TEST_CASE("Host texel offsets need getWeights between host texels at 2x", "[gpu]") {
   // Coordinates at a quarter and three quarters of each host texel.
   for (u32 i = 0; i < 16; ++i) {
     const f32 coordinate = (static_cast<f32>(i) * 0.5f + 0.25f) / (kGuestSize * kScale);

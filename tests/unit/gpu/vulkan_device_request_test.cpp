@@ -307,8 +307,7 @@ REX_TEST_CASE("Vulkan dual-source blending needs the feature and one attachment"
   }
 }
 
-REX_TEST_CASE("Vulkan fine derivatives are taken as per pixel except on MoltenVK",
-              "[gpu][vulkan]") {
+REX_TEST_CASE("Vulkan fine derivatives are taken as per pixel except on MoltenVK", "[gpu]") {
   using rex::gpu::vulkan::AreFineDerivativesPerPixel;
   CHECK_FALSE(AreFineDerivativesPerPixel(VK_DRIVER_ID_MOLTENVK));
   for (const VkDriverId driver :
@@ -320,8 +319,7 @@ REX_TEST_CASE("Vulkan fine derivatives are taken as per pixel except on MoltenVK
   }
 }
 
-REX_TEST_CASE("Vulkan fragment quad swaps need quad operations in fragment shaders",
-              "[gpu][vulkan]") {
+REX_TEST_CASE("Vulkan fragment quad swaps need quad operations in fragment shaders", "[gpu]") {
   using rex::gpu::vulkan::AreFragmentQuadSwapsSupported;
   CHECK(
       AreFragmentQuadSwapsSupported(VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,

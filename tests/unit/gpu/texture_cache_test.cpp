@@ -508,7 +508,7 @@ REX_TEST_CASE_METHOD(Fixture, "Integer fetch scales of one-component formats cov
 }
 
 REX_TEST_CASE_METHOD(Fixture, "Bindings pack the fixed-point conversion with fixed guest values",
-                     "[gpu][texture]") {
+                     "[gpu]") {
   XenosOwner settings;
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
