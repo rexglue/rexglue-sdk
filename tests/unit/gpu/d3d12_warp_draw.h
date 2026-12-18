@@ -42,9 +42,14 @@
 #include <rex/xenos/fetch.h>
 
 #include "gpu/xenos/pipeline/shader/dxbc.h"
+#include "gpu/xenos/host/d3d12/d3d12_objects.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 
 namespace rex::test {
+
+namespace shaders {
+#include "gpu/xenos/shaders/bytecode/d3d12_5_1/fullscreen_cw_vs.h"
+}  // namespace shaders
 
 using Float4 = std::array<rex::f32, 4>;
 
@@ -109,12 +114,12 @@ class WARPDevice {
     if (!d3d12 || !dxgi) {
       return;
     }
-    const auto create_factory = reinterpret_cast<decltype(&CreateDXGIFactory1)>(
-        reinterpret_cast<void*>(GetProcAddress(dxgi, "CreateDXGIFactory1")));
-    const auto create_device = reinterpret_cast<PFN_D3D12_CREATE_DEVICE>(
-        reinterpret_cast<void*>(GetProcAddress(d3d12, "D3D12CreateDevice")));
+    const auto create_factory =
+        reinterpret_cast<decltype(&CreateDXGIFactory1)>(GetProcAddress(dxgi, "CreateDXGIFactory1"));
+    const auto create_device =
+        reinterpret_cast<PFN_D3D12_CREATE_DEVICE>(GetProcAddress(d3d12, "D3D12CreateDevice"));
     serialize_ = reinterpret_cast<PFN_D3D12_SERIALIZE_ROOT_SIGNATURE>(
-        reinterpret_cast<void*>(GetProcAddress(d3d12, "D3D12SerializeRootSignature")));
+        GetProcAddress(d3d12, "D3D12SerializeRootSignature"));
     ComPtr<IDXGIFactory4> factory;
     ComPtr<IDXGIAdapter> adapter;
     if (!create_factory || !create_device || !serialize_ ||
@@ -137,8 +142,8 @@ class WARPDevice {
     if (!compiler) {
       return {};
     }
-    const auto compile = reinterpret_cast<decltype(&D3DCompile)>(
-        reinterpret_cast<void*>(GetProcAddress(compiler, "D3DCompile")));
+    const auto compile =
+        reinterpret_cast<decltype(&D3DCompile)>(GetProcAddress(compiler, "D3DCompile"));
     ComPtr<ID3DBlob> blob;
     ComPtr<ID3DBlob> errors;
     REQUIRE(compile);
@@ -285,7 +290,7 @@ class WARPDevice {
                                     AlignUp(u32{D3D12_TEXTURE_DATA_PITCH_ALIGNMENT} * height,
                                             D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT));
     ComPtr<ID3D12Resource> readback =
-        CreateBuffer(slice_size * static_cast<u32>(draws.size()), D3D12_HEAP_TYPE_READBACK,
+        CreateBuffer(rex::u64{slice_size} * draws.size(), D3D12_HEAP_TYPE_READBACK,
                      D3D12_RESOURCE_STATE_COPY_DEST);
 
     ID3D12DescriptorHeap* const heaps[] = {views.Get(), samplers.Get()};
@@ -508,8 +513,8 @@ class WARPDevice {
 
   ComPtr<ID3D12Resource> CreateResource(const D3D12_RESOURCE_DESC& desc, D3D12_HEAP_TYPE heap_type,
                                         D3D12_RESOURCE_STATES state) {
-    D3D12_HEAP_PROPERTIES heap = {};
-    heap.Type = heap_type;
+    const D3D12_HEAP_PROPERTIES heap = {heap_type, D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+                                        D3D12_MEMORY_POOL_UNKNOWN, 0, 0};
     ComPtr<ID3D12Resource> resource;
     REQUIRE(SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state,
                                                        nullptr, IID_PPV_ARGS(&resource))));
@@ -581,10 +586,10 @@ class WARPDevice {
   ComPtr<ID3D12PipelineState> CreatePipeline(std::span<const rex::u8> pixel_shader,
                                              std::span<const rex::u8> vertex_shader, bool rov,
                                              const WARPMultisample* multisample) {
-#include "gpu/xenos/shaders/bytecode/d3d12_5_1/fullscreen_cw_vs.h"
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = {};
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc =
+        rex::gpu::d3d12::objects::BuildGraphicsPipelineStateDesc();
     desc.pRootSignature = root_signature_.Get();
-    desc.VS = {kFullscreenCWVS, sizeof(kFullscreenCWVS)};
+    desc.VS = {shaders::kFullscreenCWVS, sizeof(shaders::kFullscreenCWVS)};
     if (!vertex_shader.empty()) {
       desc.VS = {vertex_shader.data(), vertex_shader.size()};
     }
@@ -617,7 +622,8 @@ class WARPDevice {
       entries.push_back({0, "TEXCOORD", i, 0, 4, 0});
     }
     const UINT stride = static_cast<UINT>(sizeof(Float4) * entries.size());
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = {};
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc =
+        rex::gpu::d3d12::objects::BuildGraphicsPipelineStateDesc();
     desc.pRootSignature = root_signature_.Get();
     desc.VS = draw.vertex_shader;
     desc.HS = draw.hull_shader;
@@ -717,16 +723,17 @@ class WARPDevice {
                                                            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     device_->CreateShaderResourceView(resource.Get(), &view,
                                       {views->GetCPUDescriptorHandleForHeapStart().ptr + offset});
-    D3D12_SAMPLER_DESC sampler = {};
-    sampler.Filter =
-        texture.linear ? D3D12_FILTER_MIN_MAG_MIP_LINEAR : D3D12_FILTER_MIN_MAG_MIP_POINT;
-    sampler.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    sampler.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    sampler.MaxAnisotropy = 1;
-    sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
-    sampler.MinLOD = texture.min_lod;
-    sampler.MaxLOD = texture.max_lod;
+    const D3D12_SAMPLER_DESC sampler = {
+        .Filter = texture.linear ? D3D12_FILTER_MIN_MAG_MIP_LINEAR : D3D12_FILTER_MIN_MAG_MIP_POINT,
+        .AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+        .AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+        .AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+        .MipLODBias = 0.0f,
+        .MaxAnisotropy = 1,
+        .ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER,
+        .BorderColor = {},
+        .MinLOD = texture.min_lod,
+        .MaxLOD = texture.max_lod};
     device_->CreateSampler(&sampler, samplers->GetCPUDescriptorHandleForHeapStart());
   }
 
@@ -742,7 +749,7 @@ class WARPDevice {
 
 /** Declares a WARPDevice, skipping the test on hosts without one. */
 #define REQUIRE_WARP(device)                \
-  rex::test::WARPDevice device;             \
-  if (!device.IsAvailable()) {              \
+  rex::test::WARPDevice(device);            \
+  if (!(device).IsAvailable()) {            \
     SKIP("no software Direct3D 12 device"); \
   }
