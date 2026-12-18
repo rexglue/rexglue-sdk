@@ -173,12 +173,3 @@ TEST_CASE("A draw does not wait for a pipeline no thread is creating", "[gpu]") 
         PipelineExpedite::kNotPending);
   CHECK(queue.size() == 1);
 }
-
-TEST_CASE("Draws into kept render targets are skipped by default", "[gpu][async][settings]") {
-  VulkanOwner settings;
-  CHECK_FALSE(settings.async_await_kept_targets.Get());
-  REQUIRE(REX_SETTINGS().SetText("gpu.vulkan.async_await_kept_targets", "true"));
-  CHECK(settings.async_await_kept_targets.Get());
-  CHECK(REX_SETTINGS().Reset("gpu.vulkan.async_await_kept_targets"));
-  CHECK_FALSE(settings.async_await_kept_targets.Get());
-}

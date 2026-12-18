@@ -29,7 +29,6 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/draw_extent_estimator.h"
-#include "gpu/xenos/draw_target_frames.h"
 #include "gpu/xenos/pipeline/render_target/direct_resolve.h"
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
@@ -162,15 +161,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    * conversion.
    */
   bool IsDrawDepthFloat24Converted() const { return last_update_depth_float24_converted_; }
-
-  /**
-   * Records the render target the last update draws into (the first color one, else depth) as
-   * drawn in a frame, and returns why a draw into it waits for a pipeline still being created
-   * instead of being skipped. Call once per draw, after Update.
-   *
-   * @param frame The current frame, from 1.
-   */
-  PendingPipelineWait TrackLastUpdateDrawTarget(u64 frame);
 
   /** Whether updates may put window offsets in the EDRAM bases. */
   bool IsWindowOffsetInEDRAMBase() const { return window_offset_in_edram_base_; }
@@ -818,9 +808,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   std::vector<Transfer> last_update_transfers_[1 + xenos::kMaxColorRenderTargets];
   /** See IsDrawDepthFloat24Converted. */
   bool last_update_depth_float24_converted_ = false;
-  /** See TrackLastUpdateDrawTarget. */
-  RenderTargetKey last_update_draw_target_;
-  DrawTargetFrames<RenderTargetKey, RenderTargetKey::Hasher> draw_target_frames_;
 
   bool window_offset_in_edram_base_ = false;
   bool aliased_depth_read_only_ = false;

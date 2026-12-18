@@ -3744,21 +3744,6 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     }
   }
 
-  // A skipped draw is drawn again only in a pass drawn every frame.
-  bool draw_skip_allowed = skip_allowed;
-  if (GetVulkanSettings().async_await_kept_targets.Get() &&
-      render_target_cache_->TrackLastUpdateDrawTarget(frame_current_) !=
-          PendingPipelineWait::kNone) {
-    draw_skip_allowed = false;
-    if (shader_translation_deferred) {
-      // Issued again with the shaders translated here, as a deferred draw is skipped.
-      draw_translation_deferral_blocked_ = true;
-      bool reissued = IssueDraw(prim_type, index_count, index_buffer_info, major_mode_explicit);
-      draw_translation_deferral_blocked_ = false;
-      return reissued;
-    }
-  }
-
   // The pipeline needs the render target cache render pass and translates the shaders.
   VkPipeline pipeline;
   void* pipeline_handle = nullptr;
