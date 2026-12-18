@@ -110,7 +110,6 @@ class XenosSettings : public SettingOwner {
               "With draw resolution scaling, take the texture fetch offsets and getWeights of "
               "resolution scaled textures in host texels instead of guest texels",
               kRequiresRestart);
-              kRequiresRestart);
 
  protected:
   XenosSettings() : SettingOwner("gpu.xenos") {}
