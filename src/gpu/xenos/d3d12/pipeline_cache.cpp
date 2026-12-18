@@ -970,9 +970,11 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
     // Direct3D 12 has no MIN and MAX with a second source.
     const auto rt0_blend_control =
         regs.Get<xenos::reg::RB_BLENDCONTROL>(xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[0]);
-    modification.pixel_rtv.rt0_dual_source_blend =
-        static_cast<u32>(draw_state::IsRT0DualSourceBlendNeeded(
-            regs, shader.GetWritesColorTargets(), fixed16_remapped, fixed16_remapped));
+    modification.pixel_rtv.rt0_dual_source_blend = static_cast<u32>(
+        !draw_state::IsBlendMinMax(rt0_blend_control.color_comb_fcn) &&
+        !draw_state::IsBlendMinMax(rt0_blend_control.alpha_comb_fcn) &&
+        draw_state::IsRT0DualSourceBlendNeeded(regs, shader.GetWritesColorTargets(),
+                                               fixed16_remapped, fixed16_remapped));
   } else if (render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock) {
     // The command processor computes the same mask after the modification.
     const draw_state::InterlockPixelShaderSpecialization specialization =
