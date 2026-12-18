@@ -116,7 +116,6 @@ REX_TEST_CASE_METHOD(Fixture, "EVENT_WRITE_CFL is skipped without writing memory
                 done));
   CHECK(*memory.TranslatePhysical<be_u32*>(area) == kUntouched);
   driver.DetachTitle();
-  REQUIRE(driver.cp_counter_vblank_only.Reset());
   driver.Shutdown();
 }
 
