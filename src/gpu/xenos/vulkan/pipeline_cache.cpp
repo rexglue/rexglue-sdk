@@ -682,9 +682,6 @@ bool VulkanPipelineCache::IsGeometryShaderUsed(
 u32 VulkanPipelineCache::GetCurrentFlatInterpolators(
     const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
     u32 interpolator_mask) const {
-  if (!command_processor_.GetVulkanSettings().flat_interpolation.Get()) {
-    return 0;
-  }
   const auto& device_properties = command_processor_.GetVulkanDevice()->GetProperties();
   draw_state::FlatInterpolationHost host;
   host.copies_supported =
@@ -744,12 +741,10 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentVertexShaderM
 
   modification.vertex.flat_interpolator_copies = static_cast<u32>(flat_interpolator_copies);
 
-  modification.vertex.gen_index_vtx = static_cast<u32>(draw_state::IsVertexGenIndexWritten(
-      regs, command_processor_.GetVulkanSettings().vertex_gen_index.Get(),
-      host_vertex_shader_type));
-  modification.vertex.persp_corr_dis = static_cast<u32>(draw_state::IsPerspectiveCorrectionDisabled(
-      regs, command_processor_.GetVulkanSettings().screen_space_interpolation.Get(),
-      interpolator_mask));
+  modification.vertex.gen_index_vtx =
+      static_cast<u32>(draw_state::IsVertexGenIndexWritten(regs, host_vertex_shader_type));
+  modification.vertex.persp_corr_dis =
+      static_cast<u32>(draw_state::IsPerspectiveCorrectionDisabled(regs, interpolator_mask));
 
   return modification;
 }
@@ -836,8 +831,6 @@ bool VulkanPipelineCache::TranslateShaders(VulkanShader::VulkanTranslation* vert
                  xenos::VertexShaderExportMode::kPosition2VectorsEdge &&
              register_file_.Get<xenos::reg::SQ_PROGRAM_CNTL>().vs_export_mode !=
                  xenos::VertexShaderExportMode::kPosition2VectorsEdgeKill);
-  REX_ASSERT(!(register_file_.Get<xenos::reg::SQ_PROGRAM_CNTL>().gen_index_vtx) ||
-             command_processor_.GetVulkanSettings().vertex_gen_index.Get());
   if (!vertex_shader->IsTranslated()) {
     vertex_shader->GetShader().AnalyzeUcode(
         ucode_disasm_buffer_, command_processor_.GetXenosSettings().dump_shaders.Get());

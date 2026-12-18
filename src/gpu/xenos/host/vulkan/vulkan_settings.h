@@ -57,19 +57,6 @@ class VulkanSettings : public SettingOwner {
               Allowed("", "fbo", "fsi"), kInitOnly);
   REX_SETTING(bool, sparse_shared_memory, true, "Use sparse shared memory", kRequiresRestart);
               kRequiresRestart);
-  REX_SETTING(bool, flat_interpolation, false,
-              "Flat shade the pixel shader inputs with a clear SQ_INTERPOLATOR_CNTL param_shade "
-              "bit from the first vertex of each primitive, or the last with PA_SU_SC_MODE_CNTL "
-              "provoking_vtx_last and VK_EXT_provoking_vertex, through Flat copies of the "
-              "interpolators. Not on the fragment shader interlock");
-  REX_SETTING(bool, vertex_gen_index, false,
-              "Write a vertex serial number to r2.x of vertex shaders for draws that set "
-              "SQ_PROGRAM_CNTL gen_index_vtx: the vertex index before the base offset, masked to "
-              "24 bits. Not in tessellation domain shaders");
-  REX_SETTING(bool, screen_space_interpolation, false,
-              "Interpolate the pixel shader inputs linearly in screen space for draws that set "
-              "PA_SU_SC_MODE_CNTL persp_corr_dis, by dividing each vertex position and its clip "
-              "distances by |W|");
   REX_SETTING(bool, cube_map_edge_filtering_off, false,
               "Sample cube maps without edge filtering across faces");
   REX_SETTING(bool, require_geometry_shader, !REX_PLATFORM_MAC,

@@ -182,12 +182,12 @@ u32 PositionDivisor(const Module& module, u32 position) {
   return divisor && divisor->op == spv::OpSelect ? smear->operands[2] : 0;
 }
 
-bool PerspectiveCorrectionDisabled(bool register_bit, bool enabled, u32 interpolator_mask) {
+bool PerspectiveCorrectionDisabled(bool register_bit, u32 interpolator_mask) {
   auto regs = std::make_unique<rex::xenos::RegisterFile>();
   rex::xenos::reg::PA_SU_SC_MODE_CNTL mode_cntl{};
   mode_cntl.persp_corr_dis = register_bit;
   (*regs)[rex::xenos::reg::PA_SU_SC_MODE_CNTL::kRegisterIndex] = mode_cntl.value;
-  return rex::gpu::draw_state::IsPerspectiveCorrectionDisabled(*regs, enabled, interpolator_mask);
+  return rex::gpu::draw_state::IsPerspectiveCorrectionDisabled(*regs, interpolator_mask);
 }
 
 }  // namespace
@@ -203,14 +203,12 @@ REX_TEST_CASE("persp_corr_dis takes the vertex modification bit after gen_index_
   CHECK(mode_cntl.value == UINT32_C(1) << 20);
 }
 
-REX_TEST_CASE("persp_corr_dis changes draws with interpolators with the setting",
-              "[gpu][vulkan][persp_corr_dis]") {
-  CHECK(PerspectiveCorrectionDisabled(true, true, 0b1));
-  CHECK(PerspectiveCorrectionDisabled(true, true, 0x8000));
-  CHECK_FALSE(PerspectiveCorrectionDisabled(true, false, 0b1));
-  CHECK_FALSE(PerspectiveCorrectionDisabled(false, true, 0b1));
+REX_TEST_CASE("persp_corr_dis changes draws with interpolators", "[gpu][vulkan][persp_corr_dis]") {
+  CHECK(PerspectiveCorrectionDisabled(true, 0b1));
+  CHECK(PerspectiveCorrectionDisabled(true, 0x8000));
+  CHECK_FALSE(PerspectiveCorrectionDisabled(false, 0b1));
   // Without interpolators only the rounding of the position would change.
-  CHECK_FALSE(PerspectiveCorrectionDisabled(true, true, 0));
+  CHECK_FALSE(PerspectiveCorrectionDisabled(true, 0));
 }
 
 REX_TEST_CASE("persp_corr_dis divides the position and the clip distances by |W|",

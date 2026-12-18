@@ -155,9 +155,9 @@ inline bool IsHostProvokingVertexLast(const xenos::RegisterFile& regs, bool inte
  * Whether the vertex shader writes the serial number of SQ_PROGRAM_CNTL::gen_index_vtx to r2.x.
  * Domain shaders have no vertex index and keep r2.x at 0.
  */
-inline bool IsVertexGenIndexWritten(const xenos::RegisterFile& regs, bool enabled,
+inline bool IsVertexGenIndexWritten(const xenos::RegisterFile& regs,
                                     Shader::HostVertexShaderType host_vertex_shader_type) {
-  return enabled && regs.Get<xenos::reg::SQ_PROGRAM_CNTL>().gen_index_vtx &&
+  return regs.Get<xenos::reg::SQ_PROGRAM_CNTL>().gen_index_vtx &&
          !Shader::IsHostVertexShaderTypeDomain(host_vertex_shader_type);
 }
 
@@ -165,9 +165,9 @@ inline bool IsVertexGenIndexWritten(const xenos::RegisterFile& regs, bool enable
  * Whether the vertex shader divides its position by |W| for PA_SU_SC_MODE_CNTL::persp_corr_dis,
  * which only changes draws with interpolators.
  */
-inline bool IsPerspectiveCorrectionDisabled(const xenos::RegisterFile& regs, bool enabled,
+inline bool IsPerspectiveCorrectionDisabled(const xenos::RegisterFile& regs,
                                             u32 interpolator_mask) {
-  return enabled && interpolator_mask && regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().persp_corr_dis;
+  return interpolator_mask && regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().persp_corr_dis;
 }
 
 /** Reports whether any samples to rasterize can be generated with the current state. */
