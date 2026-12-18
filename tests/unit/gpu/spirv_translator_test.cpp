@@ -2224,14 +2224,14 @@ REX_TEST_CASE("An unnormalized 2D fetch reads the mip levels its fetch constant 
   const std::multiset<u32> normalized =
       UnsignedFourBitFieldOffsets(rex::test::TranslateSPIRV(ucode));
   CHECK(!normalized.contains(2));
-  CHECK(!normalized.contains(6));
   // The tfetch is the first instruction, after one control flow pair. Bit 25 is
   // UnnormalizedTextureCoords.
   ucode[3] |= u32{1} << 25;
   const std::multiset<u32> unnormalized =
       UnsignedFourBitFieldOffsets(rex::test::TranslateSPIRV(ucode));
   CHECK(unnormalized.count(2) == 1);
-  CHECK(unnormalized.count(6) == 1);
+  // The unsigned-biased bit count of component 1 is a 4 bit field at 6 in both.
+  CHECK(unnormalized.count(6) == normalized.count(6) + 1);
 }
 
 namespace {
@@ -2571,7 +2571,8 @@ REX_TEST_CASE("Only fetches that may point sample expand narrow components and r
 }
 
 REX_TEST_CASE("Unsigned-biased fetches round 8 bit components to multiples of 2^-14", "[gpu]") {
-  const SPIRVValueGraph graph(TranslateFixedConversion());
+  const std::vector<u32> words = TranslateFixedConversion();
+  const SPIRVValueGraph graph(words);
   const auto multiplies_by = [&](f32 factor) {
     return graph.Results(spv::OpFMul, [&](const u32* op) {
       return graph.ConstantBits(op[4]) == std::bit_cast<u32>(factor);
