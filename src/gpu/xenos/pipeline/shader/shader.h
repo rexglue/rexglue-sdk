@@ -918,15 +918,6 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
   void GatherOperandInformation(const InstructionOperand& operand);
   void GatherFetchResultInformation(const InstructionResult& result);
   void GatherAluResultInformation(const InstructionResult& result, u32 exec_cf_index);
-  void GatherRegisterWriteInformation(const InstructionResult& result);
-
-  // Analysis state for the vertex fetches indexed by the initial r0.x.
-  /** Whether an instruction executed before the current one may have written r0.x. */
-  bool r0_x_may_be_written_ = false;
-  /** The last vfetch_full, whose address a vfetch_mini reuses. */
-  bool vfetch_full_fetched_with_vertex_index_ = false;
-  u32 vfetch_full_exec_cf_index_ = 0;
-  bool vfetch_full_exec_is_unconditional_ = false;
 };
 
 }  // namespace rex::gpu
