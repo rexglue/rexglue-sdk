@@ -49,10 +49,7 @@ spv::Id SPIRVBuilder::CreateNoContractionUnaryOp(spv::Op op_code, spv::Id type_i
 spv::Id SPIRVBuilder::CreateNoContractionBinOp(spv::Op op_code, spv::Id type_id, spv::Id operand1,
                                                spv::Id operand2) {
   spv::Id result = createBinOp(op_code, type_id, operand1, operand2);
-  if (!contracts_only_direct_products_ || ((op_code == spv::OpFAdd || op_code == spv::OpFSub) &&
-                                           (IsProduct(operand1) || IsProduct(operand2)))) {
-    addDecoration(result, spv::DecorationNoContraction);
-  }
+  addDecoration(result, spv::DecorationNoContraction);
   return result;
 }
 
