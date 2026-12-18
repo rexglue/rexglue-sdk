@@ -19,6 +19,7 @@
 #include <rex/platform.h>
 #include <rex/string/text.h>
 #include "gpu/xenos/host/vulkan/vulkan_device.h"
+#include "gpu/xenos/host/vulkan/vulkan_device_fault.h"
 #include "gpu/xenos/host/vulkan/vulkan_device_request.h"
 #include "gpu/xenos/host/vulkan/vulkan_objects.h"
 #include "gpu/xenos/host/vulkan/vulkan_to_string.h"
@@ -233,6 +234,12 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   VulkanFeatures<VkPhysicalDeviceRobustness2FeaturesEXT,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT>
       features_ext_robustness2;
+  VulkanFeatures<VkPhysicalDeviceDepthBiasControlFeaturesEXT,
+                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_BIAS_CONTROL_FEATURES_EXT>
+      features_ext_depth_bias_control;
+  VulkanFeatures<VkPhysicalDeviceFaultFeaturesEXT,
+                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT>
+      features_ext_device_fault;
 
   if (get_physical_device_properties2_supported) {
     if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
@@ -276,6 +283,12 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     }
     if (device->extensions_.ext_EXT_robustness2) {
       features_ext_robustness2.Link(supported_features_2, device_create_info);
+    }
+    if (device->extensions_.ext_EXT_depth_bias_control) {
+      features_ext_depth_bias_control.Link(supported_features_2, device_create_info);
+    }
+    if (device->extensions_.ext_EXT_device_fault) {
+      features_ext_device_fault.Link(supported_features_2, device_create_info);
     }
     ifn.vkGetPhysicalDeviceProperties2(physical_device, &properties_2);
     ifn.vkGetPhysicalDeviceFeatures2(physical_device, &supported_features_2);
@@ -497,6 +510,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   REX_VK_LIMIT(maxGeometryOutputComponents)
   REX_VK_LIMIT(maxFragmentInputComponents)
   REX_VK_LIMIT(maxFragmentCombinedOutputResources)
+  REX_VK_LIMIT(maxFragmentDualSrcAttachments)
   REX_VK_LIMIT(maxSamplerAnisotropy)
   REX_VK_LIMIT(maxViewportDimensions[0])
   REX_VK_LIMIT(maxViewportDimensions[1])
@@ -523,6 +537,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     REX_VK_FEATURE(fullDrawIndexUint32)
     REX_VK_FEATURE(independentBlend)
     REX_VK_FEATURE(geometryShader)
+    REX_VK_FEATURE(dualSrcBlend)
     REX_VK_FEATURE(tessellationShader)
     REX_VK_FEATURE(sampleRateShading)
     REX_VK_FEATURE(depthClamp)
@@ -629,6 +644,20 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     }
   }
 
+  if (device->extensions_.ext_EXT_depth_bias_control) {
+    if (with_gpu_emulation) {
+      REX_VK_FEATURE_2(features_ext_depth_bias_control, depthBiasControl)
+      REX_VK_FEATURE_2(features_ext_depth_bias_control,
+                       leastRepresentableValueForceUnormRepresentation)
+      REX_VK_FEATURE_2(features_ext_depth_bias_control, depthBiasExact)
+    }
+  }
+
+  if (device->extensions_.ext_EXT_device_fault) {
+    // The driver records fault information only with deviceFault enabled at creation.
+    REX_VK_FEATURE_2(features_ext_device_fault, deviceFault)
+  }
+
 #undef REX_VK_LIMIT
 #undef REX_VK_ENUM_LIMIT
 #undef REX_VK_FEATURE
@@ -693,6 +722,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   if (device->extensions_.ext_KHR_swapchain) {
 #include "gpu/xenos/host/vulkan/functions/device_khr_swapchain.inc"
   }
+  if (device->extensions_.ext_EXT_depth_bias_control) {
+#include "gpu/xenos/host/vulkan/functions/device_ext_depth_bias_control.inc"
+  }
 #undef REX_VK_FUNCTION_PROMOTED
 
 #undef REX_VK_FUNCTION
@@ -700,6 +732,16 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   if (!functions_loaded) {
     REXUI_FAIL(nullptr, "Failed to get all Vulkan device function pointers for '{}'",
                std::string_view{properties.deviceName});
+  }
+
+  // Diagnostics only, so a missing function does not fail device creation.
+  if (device->properties_.deviceFault) {
+    dfn.vkGetDeviceFaultInfoEXT = reinterpret_cast<PFN_vkGetDeviceFaultInfoEXT>(
+        ifn.vkGetDeviceProcAddr(device->device_, "vkGetDeviceFaultInfoEXT"));
+    if (!dfn.vkGetDeviceFaultInfoEXT) {
+      REXUI_WARN("Failed to get vkGetDeviceFaultInfoEXT, device faults will not be reported");
+      device->properties_.deviceFault = false;
+    }
   }
 
   for (size_t queue_family_index = 0; queue_family_index < device->queue_families_.size();
@@ -744,6 +786,20 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
 VulkanDevice::~VulkanDevice() {
   if (device_) {
     vulkan_instance_->GetFunctions().vkDestroyDevice(device_, nullptr);
+  }
+}
+
+void VulkanDevice::LogFaultInfo() const {
+  if (!properties_.deviceFault || !functions_.vkGetDeviceFaultInfoEXT) {
+    return;
+  }
+  // Several device loss observers may call this.
+  if (fault_info_logged_.exchange(true, std::memory_order_acq_rel)) {
+    return;
+  }
+  for (const std::string& line :
+       QueryDeviceFaultReport(device_, functions_.vkGetDeviceFaultInfoEXT)) {
+    REXUI_ERROR("{}", line);
   }
 }
 

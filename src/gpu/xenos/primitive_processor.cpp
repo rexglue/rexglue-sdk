@@ -169,6 +169,8 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
       regs.Get<xenos::reg::VGT_OUTPUT_PATH_CNTL>().path_select ==
           xenos::VGTOutputPath::kTessellationEnable;
   xenos::TessellationMode tessellation_mode = regs.Get<xenos::reg::VGT_HOS_CNTL>().tess_mode;
+  const bool adaptive_tessellation =
+      tessellation_enabled && tessellation_mode == xenos::TessellationMode::kAdaptive;
   Shader::HostVertexShaderType host_vertex_shader_type;
   if (tessellation_enabled) {
     host_vertex_shader_type = static_cast<Shader::HostVertexShaderType>(-1);
@@ -730,7 +732,7 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
         CacheTransaction cache_transaction(
             *this, CacheKey(guest_index_base, guest_draw_vertex_count, guest_index_format,
                             guest_index_endian, guest_primitive_reset_enabled,
-                            xenos::PrimitiveType::kNone, true));
+                            xenos::PrimitiveType::kNone, true, adaptive_tessellation));
         if (cache_transaction.GetFoundResult()) {
           cacheable = *cache_transaction.GetFoundResult();
         } else {
@@ -745,9 +747,17 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
           if (!host_indices) {
             return false;
           }
-          for (u32 i = 0; i < guest_draw_vertex_count; ++i) {
-            host_indices[i] =
-                xenos::GPUSwap(guest_indices[i], guest_index_endian) & xenos::kVertexIndexMask;
+          if (adaptive_tessellation) {
+            // Masking would drop the sign and the exponent of the float factors.
+            for (u32 i = 0; i < guest_draw_vertex_count; ++i) {
+              host_indices[i] =
+                  TessellationFactorTo24Bit(xenos::GPUSwap(guest_indices[i], guest_index_endian));
+            }
+          } else {
+            for (u32 i = 0; i < guest_draw_vertex_count; ++i) {
+              host_indices[i] =
+                  xenos::GPUSwap(guest_indices[i], guest_index_endian) & xenos::kVertexIndexMask;
+            }
           }
           cacheable.index_buffer_type = ProcessedIndexBufferType::kHostConverted;
           cacheable.host_shader_index_endian = xenos::Endian::kNone;
@@ -779,6 +789,9 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
   result_out.guest_index_base = guest_index_base;
   result_out.host_index_format = cacheable.host_index_format;
   result_out.host_shader_index_endian = cacheable.host_shader_index_endian;
+  result_out.host_tessellation_factors_24bit =
+      adaptive_tessellation && !full_32bit_vertex_indices_used_ &&
+      cacheable.index_buffer_type == ProcessedIndexBufferType::kHostConverted;
   result_out.host_primitive_reset_enabled = cacheable.host_primitive_reset_enabled;
   result_out.host_index_buffer_handle = cacheable.host_index_buffer_handle;
   return true;

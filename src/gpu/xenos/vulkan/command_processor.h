@@ -501,7 +501,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   void DestroySwapFXAASourceImage();
 
   void UpdateDynamicState(const draw_state::HostViewport& viewport_info, bool primitive_polygonal,
-                          xenos::reg::RB_DEPTHCONTROL normalized_depth_control);
+                          xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                          u32 normalized_color_mask);
   /**
    * Updates the system constants. W0 division follows PA_CL_VTE_CNTL. Bit 8 VTX_XY_FMT true
    * means incoming XY are already multiplied by 1/W0, false means multiply. Bit 9 VTX_Z_FMT is
@@ -754,6 +755,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   VkRect2D dynamic_scissor_;
   f32 dynamic_depth_bias_constant_factor_;
   f32 dynamic_depth_bias_slope_factor_;
+  /** Whether the last depth bias used vkCmdSetDepthBias2EXT with force UNORM. */
+  bool dynamic_depth_bias_force_unorm_ = false;
   f32 dynamic_blend_constants_[4];
   /**
    * Front and back stencil values start equal, for portability subset hosts.

@@ -45,6 +45,7 @@ constexpr const char* kOtherRequested[] = {
     "VK_KHR_get_memory_requirements2",
     "VK_KHR_bind_memory2",
     "VK_EXT_memory_budget",
+    "VK_EXT_device_fault",
     "VK_KHR_maintenance4",
     "VK_KHR_swapchain",
     "VK_KHR_sampler_mirror_clamp_to_edge",
@@ -59,6 +60,7 @@ constexpr const char* kOtherRequested[] = {
     "VK_EXT_custom_border_color",
     "VK_EXT_border_color_swizzle",
     "VK_EXT_robustness2",
+    "VK_EXT_depth_bias_control",
     "VK_KHR_spirv_1_4",
 };
 
@@ -124,6 +126,7 @@ void CheckOtherFlags(const DeviceRequest& request, const u32 api, const bool all
   CHECK(e.ext_1_1_KHR_get_memory_requirements2 == (all || api >= kApi11));
   CHECK(e.ext_1_1_KHR_bind_memory2 == (all || api >= kApi11));
   CHECK(e.ext_EXT_memory_budget == all);
+  CHECK(e.ext_EXT_device_fault == all);
   CHECK(e.ext_1_3_KHR_maintenance4 == (all || api >= kApi13));
   CHECK(e.ext_KHR_swapchain == all);
   CHECK(c.ext_1_2_KHR_sampler_mirror_clamp_to_edge == (all || api >= kApi12));
@@ -138,6 +141,7 @@ void CheckOtherFlags(const DeviceRequest& request, const u32 api, const bool all
   CHECK(e.ext_EXT_custom_border_color == all);
   CHECK(e.ext_EXT_border_color_swizzle == all);
   CHECK(e.ext_EXT_robustness2 == all);
+  CHECK(e.ext_EXT_depth_bias_control == all);
   CHECK(e.ext_1_2_KHR_spirv_1_4 == (all || api >= kApi12));
 }
 
@@ -178,15 +182,12 @@ REX_TEST_CASE("Vulkan 1.3 uses core dynamic rendering only", "[gpu]") {
 
 REX_TEST_CASE("The other Vulkan device extension requests are unchanged", "[gpu]") {
   const std::set<std::string> enabled_13 = {
-      "VK_KHR_portability_subset",
-      "VK_EXT_memory_budget",
-      "VK_KHR_swapchain",
-      "VK_EXT_shader_stencil_export",
-      "VK_EXT_fragment_shader_interlock",
-      "VK_EXT_non_seamless_cube_map",
-      "VK_EXT_custom_border_color",
-      "VK_EXT_border_color_swizzle",
-      "VK_EXT_robustness2",
+      "VK_KHR_portability_subset",    "VK_EXT_memory_budget",
+      "VK_EXT_device_fault",          "VK_KHR_swapchain",
+      "VK_EXT_shader_stencil_export", "VK_EXT_fragment_shader_interlock",
+      "VK_EXT_non_seamless_cube_map", "VK_EXT_custom_border_color",
+      "VK_EXT_border_color_swizzle",  "VK_EXT_robustness2",
+      "VK_EXT_depth_bias_control",
   };
   std::set<std::string> enabled_12 = enabled_13;
   enabled_12.insert({"VK_KHR_maintenance4", "VK_EXT_shader_demote_to_helper_invocation"});
@@ -249,4 +250,82 @@ REX_TEST_CASE("Missing optional Vulkan device extensions are listed", "[gpu]") {
   CHECK(listed(none_13, kDynamicRendering) == 0);
 
   CHECK(Resolve(MakeInput(kApi12), AllAvailable()).missing_extensions.empty());
+}
+
+REX_TEST_CASE("Vulkan depth bias control is requested only for GPU emulation with properties2",
+              "[gpu]") {
+  constexpr const char* kDepthBiasControl = "VK_EXT_depth_bias_control";
+  for (const u32 api : {kApi11, kApi12, kApi13}) {
+    CAPTURE(VK_API_VERSION_MINOR(api));
+    const DeviceRequest request = Resolve(MakeInput(api), AllAvailable());
+    CHECK(CountEnabled(request, kDepthBiasControl) == 1);
+    CHECK(request.extensions.ext_EXT_depth_bias_control);
+
+    DeviceRequestInput no_emulation = MakeInput(api);
+    no_emulation.with_gpu_emulation = false;
+    const DeviceRequest presentation_only = Resolve(no_emulation, AllAvailable());
+    CHECK(CountEnabled(presentation_only, kDepthBiasControl) == 0);
+    CHECK_FALSE(presentation_only.extensions.ext_EXT_depth_bias_control);
+
+    DeviceRequestInput no_properties2 = MakeInput(api);
+    no_properties2.instance_properties2 = false;
+    const DeviceRequest no_features_query = Resolve(no_properties2, AllAvailable());
+    CHECK(CountEnabled(no_features_query, kDepthBiasControl) == 0);
+    CHECK_FALSE(no_features_query.extensions.ext_EXT_depth_bias_control);
+
+    const DeviceRequest absent = Resolve(MakeInput(api), {});
+    CHECK_FALSE(absent.extensions.ext_EXT_depth_bias_control);
+    CHECK(std::count(absent.missing_extensions.begin(), absent.missing_extensions.end(),
+                     kDepthBiasControl) == 1);
+  }
+}
+
+REX_TEST_CASE("Exact force UNORM Vulkan depth bias needs all three features", "[gpu]") {
+  using Properties = rex::gpu::vulkan::VulkanDevice::Properties;
+  for (u32 bits = 0; bits < 8; ++bits) {
+    CAPTURE(bits);
+    Properties properties;
+    properties.depthBiasControl = (bits & 1) != 0;
+    properties.leastRepresentableValueForceUnormRepresentation = (bits & 2) != 0;
+    properties.depthBiasExact = (bits & 4) != 0;
+    CHECK(properties.SupportsExactForceUnormDepthBias() == (bits == 7));
+  }
+  CHECK_FALSE(Properties().SupportsExactForceUnormDepthBias());
+}
+
+REX_TEST_CASE("Vulkan dual-source blending needs the feature and one attachment", "[gpu]") {
+  using Properties = rex::gpu::vulkan::VulkanDevice::Properties;
+  CHECK_FALSE(Properties().SupportsDualSourceBlend());
+  for (const bool feature : {false, true}) {
+    for (const u32 attachments : {0u, 1u, 8u}) {
+      CAPTURE(feature, attachments);
+      Properties properties;
+      properties.dualSrcBlend = feature;
+      properties.maxFragmentDualSrcAttachments = attachments;
+      CHECK(properties.SupportsDualSourceBlend() == (feature && attachments != 0));
+    }
+  }
+}
+
+REX_TEST_CASE("Vulkan device fault is requested whenever properties2 is available", "[gpu]") {
+  constexpr const char* kDeviceFault = "VK_EXT_device_fault";
+  for (const u32 api : {kApi11, kApi12, kApi13}) {
+    CAPTURE(VK_API_VERSION_MINOR(api));
+    for (const bool with_gpu_emulation : {true, false}) {
+      CAPTURE(with_gpu_emulation);
+      DeviceRequestInput input = MakeInput(api);
+      input.with_gpu_emulation = with_gpu_emulation;
+      const DeviceRequest on = Resolve(input, AllAvailable());
+      CHECK(CountEnabled(on, kDeviceFault) == 1);
+      CHECK(on.extensions.ext_EXT_device_fault);
+
+      // Its feature is only queried through properties2.
+      DeviceRequestInput no_properties2 = input;
+      no_properties2.instance_properties2 = false;
+      const DeviceRequest no_features_query = Resolve(no_properties2, AllAvailable());
+      CHECK(CountEnabled(no_features_query, kDeviceFault) == 0);
+      CHECK_FALSE(no_features_query.extensions.ext_EXT_device_fault);
+    }
+  }
+  CHECK_FALSE(rex::gpu::vulkan::VulkanDevice::Properties().deviceFault);
 }

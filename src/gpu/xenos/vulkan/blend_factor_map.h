@@ -16,6 +16,15 @@
 #include <rex/types.h>
 #include <rex/xenos/state.h>
 
+// The same core header configuration as gpu/xenos/host/vulkan/api.h, without the platform headers.
+#ifndef VK_NO_PROTOTYPES
+#define VK_NO_PROTOTYPES
+#endif
+#ifndef VK_ENABLE_BETA_EXTENSIONS
+#define VK_ENABLE_BETA_EXTENSIONS
+#endif
+#include <vulkan/vulkan_core.h>
+
 namespace rex::gpu::vulkan {
 
 /** Host blend factor in a pipeline key. The order indexes the VkBlendFactor table. */
@@ -64,6 +73,25 @@ inline PipelineBlendFactor GetColorBlendFactor(xenos::BlendFactor factor) {
 }
 
 /**
+ * Host factor of a guest color slot factor. Without constant alpha color factors (portability
+ * subset), constant alpha reads the constant color, which draw_state::GetHostBlendConstant fills
+ * with the alpha where no target needs the color.
+ */
+inline PipelineBlendFactor GetColorBlendFactor(xenos::BlendFactor factor,
+                                               bool constant_alpha_color_factors) {
+  PipelineBlendFactor host_factor = GetColorBlendFactor(factor);
+  if (!constant_alpha_color_factors) {
+    if (host_factor == PipelineBlendFactor::kConstantAlpha) {
+      return PipelineBlendFactor::kConstantColor;
+    }
+    if (host_factor == PipelineBlendFactor::kOneMinusConstantAlpha) {
+      return PipelineBlendFactor::kOneMinusConstantColor;
+    }
+  }
+  return host_factor;
+}
+
+/**
  * Host factor of a guest alpha slot factor. Factors that read the same alpha map to one host
  * factor, so they share a pipeline. Unknown values map to zero.
  */
@@ -89,6 +117,25 @@ inline PipelineBlendFactor GetAlphaBlendFactor(xenos::BlendFactor factor) {
       /* 16 */ PipelineBlendFactor::kOne,
   };
   return kMap[static_cast<u32>(factor) & 0x1F];
+}
+
+/**
+ * Host factor reading the second fragment shader output (dual-source blending) in place of a
+ * factor reading the source color or alpha. Other factors are unchanged.
+ */
+constexpr VkBlendFactor GetDualSourceBlendFactor(VkBlendFactor factor) {
+  switch (factor) {
+    case VK_BLEND_FACTOR_SRC_COLOR:
+      return VK_BLEND_FACTOR_SRC1_COLOR;
+    case VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR:
+      return VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR;
+    case VK_BLEND_FACTOR_SRC_ALPHA:
+      return VK_BLEND_FACTOR_SRC1_ALPHA;
+    case VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA:
+      return VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA;
+    default:
+      return factor;
+  }
 }
 
 }  // namespace rex::gpu::vulkan

@@ -4,14 +4,27 @@
 #include <format>
 
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
+#include "gpu/xenos/primitive_processor.h"
 
 namespace rex::gpu::vulkan {
+
+#define REXGPU_TESSELLATION_STRINGIZE_IMPL(...) #__VA_ARGS__
+#define REXGPU_TESSELLATION_STRINGIZE(...) REXGPU_TESSELLATION_STRINGIZE_IMPL(__VA_ARGS__)
+
+std::string GetTessellationEndianSwapGLSL() {
+  std::string source = "uint xe_endian_swap_32(uint value, uint endian) {\n  ";
+  source += REXGPU_TESSELLATION_STRINGIZE(REXGPU_TESSELLATION_ENDIAN_SWAP_32_BODY);
+  source += "\n}\n";
+  return source;
+}
 
 std::string GetTessellationSystemConstantsBlockGLSL() {
   std::string source;
   source += std::format("layout(set = {}, binding = {}, std140) uniform XeSystemConstants {{\n",
                         static_cast<i32>(SPIRVShaderTranslator::kDescriptorSetConstants),
                         static_cast<i32>(SPIRVShaderTranslator::kConstantBufferSystem));
+  source += std::format("  layout(offset = {}) uint xe_flags;\n",
+                        offsetof(SPIRVShaderTranslator::SystemConstants, flags));
   source += std::format("  layout(offset = {}) uint xe_vertex_index_endian;\n",
                         offsetof(SPIRVShaderTranslator::SystemConstants, vertex_index_endian));
   source += std::format("  layout(offset = {}) int xe_vertex_base_index;\n",
@@ -34,26 +47,13 @@ std::string GetTessellationIndexedVertexShaderGLSL() {
   std::string source;
   source += "#version 450\n";
   source += GetTessellationSystemConstantsBlockGLSL();
+  source += GetTessellationEndianSwapGLSL();
   source += R"(
 layout(location = 0) out float xe_out_value;
 
-uint xe_swap_8_in_16(uint value) {
-  return ((value << 8u) & 0xFF00FF00u) | ((value >> 8u) & 0x00FF00FFu);
-}
-
-uint xe_swap_16_in_32(uint value) {
-  return ((value & 0x0000FFFFu) << 16u) | (value >> 16u);
-}
-
 void main() {
-  uint value = uint(gl_VertexIndex);
-  uint endian = xe_system_cbuffer.xe_vertex_index_endian;
-  if (endian == 1u || endian == 2u || endian == 3u) {
-    value = xe_swap_8_in_16(value);
-  }
-  if (endian == 2u || endian == 3u) {
-    value = xe_swap_16_in_32(value);
-  }
+  uint value = xe_endian_swap_32(uint(gl_VertexIndex),
+                                 xe_system_cbuffer.xe_vertex_index_endian);
   value = uint(int(value) + xe_system_cbuffer.xe_vertex_base_index);
   value &= 0x00FFFFFFu;
   value = max(value, xe_system_cbuffer.xe_vertex_index_min);
@@ -68,27 +68,28 @@ std::string GetTessellationAdaptiveVertexShaderGLSL() {
   std::string source;
   source += "#version 450\n";
   source += GetTessellationSystemConstantsBlockGLSL();
-  source += R"(
+  source += GetTessellationEndianSwapGLSL();
+  source += std::format(R"(
 layout(location = 0) out float xe_out_value;
 
-uint xe_swap_8_in_16(uint value) {
-  return ((value << 8u) & 0xFF00FF00u) | ((value >> 8u) & 0x00FF00FFu);
-}
-
-uint xe_swap_16_in_32(uint value) {
-  return ((value & 0x0000FFFFu) << 16u) | (value >> 16u);
-}
-
-void main() {
-  uint value = uint(gl_VertexIndex);
-  uint endian = xe_system_cbuffer.xe_vertex_index_endian;
-  if (endian == 1u || endian == 2u || endian == 3u) {
-    value = xe_swap_8_in_16(value);
+void main() {{
+  uint value;
+  if ((xe_system_cbuffer.xe_flags & {}u) != 0u) {{
+    // Swapped on the CPU and shifted right to fit a 24 bit index.
+    value = uint(gl_VertexIndex) << {}u;
+  }} else {{
+    value = xe_endian_swap_32(uint(gl_VertexIndex),
+                              xe_system_cbuffer.xe_vertex_index_endian);
+  }}
+)",
+                        static_cast<u32>(SPIRVShaderTranslator::kSysFlagTessellationFactors24Bit),
+                        PrimitiveProcessor::kTessellationFactor24BitShift);
+  source += R"(  // The guest stores float32 edge factors in a 32 bit index buffer.
+  float tessellation_factor = uintBitsToFloat(value) + 1.0;
+  // SPIR-V FMax leaves NaN undefined, Direct3D max returns the minimum here.
+  if (isnan(tessellation_factor)) {
+    tessellation_factor = xe_system_cbuffer.xe_tessellation_factor_range_min;
   }
-  if (endian == 2u || endian == 3u) {
-    value = xe_swap_16_in_32(value);
-  }
-  float tessellation_factor = float(value) + 1.0;
   tessellation_factor = max(
       tessellation_factor, xe_system_cbuffer.xe_tessellation_factor_range_min);
   tessellation_factor = min(

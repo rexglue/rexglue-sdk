@@ -127,6 +127,8 @@ inline DeviceRequest ResolveDeviceRequest(const DeviceRequestInput& input,
   REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_bind_memory2, 1, 1)
   if (get_physical_device_properties2_supported) {
     REX_VK_STRUCT_EXTENSION(EXT_memory_budget)
+    // Driver fault description after VK_ERROR_DEVICE_LOST.
+    REX_VK_STRUCT_EXTENSION(EXT_device_fault)
   }
   if (api_version >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
     REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_maintenance4, 1, 3)
@@ -159,6 +161,8 @@ inline DeviceRequest ResolveDeviceRequest(const DeviceRequestInput& input,
       REX_VK_STRUCT_EXTENSION(EXT_border_color_swizzle)
       // Required for true null descriptors in bindless texture bindings.
       REX_VK_STRUCT_EXTENSION(EXT_robustness2)
+      // Exact depth bias in constant units on floating point depth buffers.
+      REX_VK_STRUCT_EXTENSION(EXT_depth_bias_control)
     }
     if (api_version >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
       REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_spirv_1_4, 1, 2)

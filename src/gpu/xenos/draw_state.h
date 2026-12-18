@@ -130,6 +130,25 @@ constexpr f32 kD3D10PolygonOffsetFactorUnorm24 = static_cast<f32>((UINT32_C(1) <
 constexpr f32 kD3D10PolygonOffsetFactorFloat24 = static_cast<f32>(UINT32_C(1) << (21 + 3));
 
 /**
+ * Returns the factor converting the guest absolute polygon offset to the host constant factor.
+ *
+ * The float24 factor assumes the float32 bias unit of [0.5, 1), which shrinks at lower depths, and
+ * there the [0, 0.5] host range for guest [0, 1] lowers the exponent by itself. With a constant
+ * 2^-24 unit (VK_EXT_depth_bias_control force UNORM, exact), that halving must be applied here.
+ *
+ * @param constant_unit True when the host bias unit is 2^-24 at every depth.
+ * @param full_float24_in_0_to_1 True when host depth stores guest float24 [0, 1] as [0, 0.5].
+ */
+constexpr f32 GetD3D10PolygonOffsetFactor(xenos::DepthRenderTargetFormat depth_format,
+                                          bool constant_unit, bool full_float24_in_0_to_1) {
+  if (depth_format != xenos::DepthRenderTargetFormat::kD24FS8) {
+    return kD3D10PolygonOffsetFactorUnorm24;
+  }
+  return constant_unit && full_float24_in_0_to_1 ? kD3D10PolygonOffsetFactorFloat24 * 0.5f
+                                                 : kD3D10PolygonOffsetFactorFloat24;
+}
+
+/**
  * Converts the guest absolute polygon offset to the host integer polygon offset.
  *
  * The result rounds up, since any used offset must separate primitives in the depth buffer. For
@@ -348,6 +367,35 @@ struct MinMaxSourceAlphaPremultiplyMasks {
 REX_GPU_XENOS_API MinMaxSourceAlphaPremultiplyMasks
 GetMinMaxSourceAlphaPremultiplyMasks(const xenos::RegisterFile& regs, u32 normalized_color_mask);
 
+/** Whether a blend factor reads the source color or alpha, which has a dual-source variant. */
+constexpr bool IsSourceBlendFactor(xenos::BlendFactor factor) {
+  return factor == xenos::BlendFactor::kSrcColor ||
+         factor == xenos::BlendFactor::kOneMinusSrcColor ||
+         factor == xenos::BlendFactor::kSrcAlpha || factor == xenos::BlendFactor::kOneMinusSrcAlpha;
+}
+
+/**
+ * Returns whether RT0's blend should take its source factors from a second pixel shader output
+ * (dual-source blending). Host render targets store 16-bit fixed colors divided by 32 (the -32 to
+ * 32 range in a -1 to 1 one), which also divides the source the blend factors read. Only RT0 may
+ * be written, as dual-source blending allows one render target.
+ *
+ * @param rg16_remapped Whether k_16_16 host render targets take the divide by 32.
+ * @param rgba16_remapped Whether k_16_16_16_16 host render targets take the divide by 32.
+ */
+REX_GPU_XENOS_API bool IsRT0DualSourceBlendNeeded(const xenos::RegisterFile& regs,
+                                                  u32 pixel_shader_writes_color_targets,
+                                                  bool rg16_remapped, bool rgba16_remapped);
+
+/**
+ * Whether RT0's blend may take dual-source factors with these color render targets bound on the
+ * host (bit i for RT i). Dual-source blending allows RT0 alone, while the host keeps targets of
+ * earlier draws bound that the current one does not write.
+ */
+constexpr bool IsRT0DualSourceBlendBindable(u32 bound_color_rts) {
+  return !(bound_color_rts & ~UINT32_C(0b1));
+}
+
 /**
  * Returns whether the host constant blend color should be the guest's constant alpha in all four
  * channels, for hosts whose only constant factor is the four-component blend constant.
@@ -358,6 +406,28 @@ GetMinMaxSourceAlphaPremultiplyMasks(const xenos::RegisterFile& regs, u32 normal
 REX_GPU_XENOS_API bool IsBlendConstantAlphaReplicated(const xenos::RegisterFile& regs,
                                                       u32 normalized_color_mask,
                                                       u32 bound_depth_and_color_render_target_bits);
+
+/**
+ * Writes the host constant blend color: RB_BLEND_RED..ALPHA, or the alpha in all four channels
+ * where the host maps constant alpha color factors to constant color and
+ * IsBlendConstantAlphaReplicated holds.
+ *
+ * @param constant_alpha_color_factors Whether the host has constant alpha color factors.
+ */
+REX_GPU_XENOS_API void GetHostBlendConstant(const xenos::RegisterFile& regs,
+                                            u32 normalized_color_mask,
+                                            u32 bound_depth_and_color_render_target_bits,
+                                            bool constant_alpha_color_factors, f32 constant_out[4]);
+
+/** Host tessellation factor range (segments per edge) for the guest levels. */
+struct HostTessellationFactorRange {
+  f32 min;
+  f32 max;
+};
+
+/** Returns the host factor range from VGT_HOS_MIN/MAX_TESS_LEVEL, offset by 1.0. */
+REX_GPU_XENOS_API HostTessellationFactorRange
+GetHostTessellationFactorRange(const xenos::RegisterFile& regs);
 
 /** The RB_BLENDCONTROL bits of the blend factors and operations. */
 constexpr u32 kBlendControlFactorsOpsMask = 0x1FFF1FFF;

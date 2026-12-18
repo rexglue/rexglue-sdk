@@ -10,8 +10,10 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -291,6 +293,40 @@ REX_TEST_CASE("Constant alpha blending alone replicates the constant alpha", "[g
   // The host ignores the factors of MIN and MAX.
   SetColorBlend(*regs, 0, BlendFactor::kConstantAlpha, BlendFactor::kOne, BlendOp::kMax);
   CHECK_FALSE(IsBlendConstantAlphaReplicated(*regs, 0x0F, kRT0Bound));
+}
+
+REX_TEST_CASE("The host blend constant replicates the alpha only without constant alpha factors",
+              "[gpu]") {
+  using rex::f32;
+  using rex::gpu::draw_state::GetHostBlendConstant;
+  using rex::xenos::BlendFactor;
+  constexpr rex::u32 kRT0Bound = 0b10;
+  constexpr rex::u32 kRT01Bound = 0b110;
+  auto regs = std::make_unique<RegisterFile>();
+  (*regs)[rex::xenos::Register::RB_BLEND_RED] = std::bit_cast<rex::u32>(0.25f);
+  (*regs)[rex::xenos::Register::RB_BLEND_GREEN] = std::bit_cast<rex::u32>(0.5f);
+  (*regs)[rex::xenos::Register::RB_BLEND_BLUE] = std::bit_cast<rex::u32>(0.75f);
+  (*regs)[rex::xenos::Register::RB_BLEND_ALPHA] = std::bit_cast<rex::u32>(0.125f);
+  SetColorBlend(*regs, 0, BlendFactor::kOneMinusConstantAlpha, BlendFactor::kConstantAlpha);
+  const std::array<f32, 4> guest = {0.25f, 0.5f, 0.75f, 0.125f};
+  const std::array<f32, 4> replicated = {0.125f, 0.125f, 0.125f, 0.125f};
+  std::array<f32, 4> constant{};
+  // A host with constant alpha color factors always gets the guest's constant.
+  GetHostBlendConstant(*regs, 0xF, kRT0Bound, true, constant.data());
+  CHECK(constant == guest);
+  GetHostBlendConstant(*regs, 0xF, kRT0Bound, false, constant.data());
+  CHECK(constant == replicated);
+  // Unbound or color-masked targets keep the guest's constant.
+  GetHostBlendConstant(*regs, 0xF, 0, false, constant.data());
+  CHECK(constant == guest);
+  GetHostBlendConstant(*regs, 0b1000, kRT0Bound, false, constant.data());
+  CHECK(constant == guest);
+  // Constant color on another written target keeps the color.
+  SetColorBlend(*regs, 1, BlendFactor::kZero, BlendFactor::kOneMinusConstantColor);
+  GetHostBlendConstant(*regs, 0xFF, kRT01Bound, false, constant.data());
+  CHECK(constant == guest);
+  GetHostBlendConstant(*regs, 0x0F, kRT01Bound, false, constant.data());
+  CHECK(constant == replicated);
 }
 
 namespace {
@@ -1124,4 +1160,57 @@ REX_TEST_CASE("Interlock blending treats the invalid blend operations as ADD", "
   // An invalid operation with ONE and ZERO becomes no blending.
   CHECK(GetInterlockBlendFactorsOps(0x00010001 | (6 << 5) | (7 << 21)) ==
         rex::gpu::draw_state::kBlendControlNoBlend);
+}
+
+namespace {
+
+std::unique_ptr<RegisterFile> MakeTessellationRegisters(rex::xenos::TessellationMode mode,
+                                                        float min_level, float max_level) {
+  auto regs = std::make_unique<RegisterFile>();
+  reg::VGT_HOS_CNTL hos_cntl = {};
+  hos_cntl.tess_mode = mode;
+  Write(*regs, hos_cntl);
+  (*regs)[rex::xenos::Register::VGT_HOS_MIN_TESS_LEVEL] = std::bit_cast<rex::u32>(min_level);
+  (*regs)[rex::xenos::Register::VGT_HOS_MAX_TESS_LEVEL] = std::bit_cast<rex::u32>(max_level);
+  return regs;
+}
+
+}  // namespace
+
+REX_TEST_CASE("the host tessellation factor range is the guest level range plus one", "[gpu]") {
+  for (rex::xenos::TessellationMode mode :
+       {rex::xenos::TessellationMode::kContinuous, rex::xenos::TessellationMode::kAdaptive}) {
+    CAPTURE(static_cast<int>(mode));
+    auto regs = MakeTessellationRegisters(mode, 2.25f, 7.5f);
+    const auto range = rex::gpu::draw_state::GetHostTessellationFactorRange(*regs);
+    CHECK(range.min == 3.25f);
+    CHECK(range.max == 8.5f);
+  }
+}
+
+namespace {
+
+// Host segment counts: fractional even partitioning rounds up to even.
+float FractionalEvenSegments(float factor) {
+  return 2.0f * std::ceil(std::max(factor, 2.0f) / 2.0f);
+}
+
+}  // namespace
+
+REX_TEST_CASE("continuous tessellation adds segments only after odd levels", "[gpu]") {
+  auto segments = [](float level) {
+    auto regs = MakeTessellationRegisters(rex::xenos::TessellationMode::kContinuous, 1.0f, level);
+    return FractionalEvenSegments(rex::gpu::draw_state::GetHostTessellationFactorRange(*regs).max);
+  };
+  // 3 points give 4 segments, (3, 5] gives 6, 5 is 6 equal segments.
+  CHECK(segments(1.0f) == 2.0f);
+  CHECK(segments(3.0f) == 4.0f);
+  CHECK(segments(3.1f) == 6.0f);
+  CHECK(segments(4.5f) == 6.0f);
+  CHECK(segments(5.0f) == 6.0f);
+  CHECK(segments(5.25f) == 8.0f);
+  CHECK(segments(15.0f) == 16.0f);
+  // The fractional level is kept for the fractional partitioning.
+  auto regs = MakeTessellationRegisters(rex::xenos::TessellationMode::kContinuous, 1.0f, 3.5f);
+  CHECK(rex::gpu::draw_state::GetHostTessellationFactorRange(*regs).max == 4.5f);
 }

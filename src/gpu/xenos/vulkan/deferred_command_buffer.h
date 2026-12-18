@@ -312,6 +312,20 @@ class DeferredCommandBuffer {
     args.depth_bias_slope_factor = depth_bias_slope_factor;
   }
 
+  /** VK_EXT_depth_bias_control, needs vkCmdSetDepthBias2EXT. */
+  void CmdVkSetDepthBias2EXT(f32 depth_bias_constant_factor, f32 depth_bias_clamp,
+                             f32 depth_bias_slope_factor,
+                             VkDepthBiasRepresentationEXT depth_bias_representation,
+                             bool depth_bias_exact) {
+    auto& args = *reinterpret_cast<ArgsVkSetDepthBias2EXT*>(
+        WriteCommand(Command::kVkSetDepthBias2EXT, sizeof(ArgsVkSetDepthBias2EXT)));
+    args.depth_bias_constant_factor = depth_bias_constant_factor;
+    args.depth_bias_clamp = depth_bias_clamp;
+    args.depth_bias_slope_factor = depth_bias_slope_factor;
+    args.depth_bias_representation = depth_bias_representation;
+    args.depth_bias_exact = depth_bias_exact ? VK_TRUE : VK_FALSE;
+  }
+
   void CmdVkSetScissor(u32 first_scissor, u32 scissor_count, const VkRect2D* scissors) {
     const size_t header_size = rex::RoundUpPow2(sizeof(ArgsVkSetScissor), alignof(VkRect2D));
     u8* args_ptr = reinterpret_cast<u8*>(
@@ -378,6 +392,7 @@ class DeferredCommandBuffer {
     kVkResetQueryPool,
     kVkSetBlendConstants,
     kVkSetDepthBias,
+    kVkSetDepthBias2EXT,
     kVkSetScissor,
     kVkSetStencilCompareMask,
     kVkSetStencilReference,
@@ -551,6 +566,14 @@ class DeferredCommandBuffer {
     f32 depth_bias_constant_factor;
     f32 depth_bias_clamp;
     f32 depth_bias_slope_factor;
+  };
+
+  struct ArgsVkSetDepthBias2EXT {
+    f32 depth_bias_constant_factor;
+    f32 depth_bias_clamp;
+    f32 depth_bias_slope_factor;
+    VkDepthBiasRepresentationEXT depth_bias_representation;
+    VkBool32 depth_bias_exact;
   };
 
   struct ArgsVkSetScissor {

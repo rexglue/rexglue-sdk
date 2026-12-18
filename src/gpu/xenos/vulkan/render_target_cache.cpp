@@ -34,6 +34,7 @@
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/render_target_cache.h"
+#include "gpu/xenos/vulkan/rendering_attachments.h"
 #include "gpu/xenos/vulkan/shared_memory_descriptor.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
@@ -1439,47 +1440,20 @@ void VulkanRenderTargetCache::GetLastUpdateRenderingAttachments(
     VkRenderingAttachmentInfo* color_attachments, u32* color_attachment_count_out,
     VkRenderingAttachmentInfo* depth_attachment,
     VkRenderingAttachmentInfo* stencil_attachment) const {
-  RenderPassKey key = last_update_render_pass_key_;
   RenderTarget* const* rts = GetLastUpdateAccumulatedRenderTargets();
-
-  *depth_attachment = {};
-  *stencil_attachment = {};
-
-  if ((key.depth_and_color_used & 0b1) && rts[0]) {
-    const auto* vulkan_rt = static_cast<const VulkanRenderTarget*>(rts[0]);
-    depth_attachment->sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-    depth_attachment->pNext = nullptr;
-    depth_attachment->imageView = vulkan_rt->GetViewDepthStencil();
-    depth_attachment->imageLayout = VulkanRenderTarget::kDepthDrawLayout;
-    depth_attachment->resolveMode = VK_RESOLVE_MODE_NONE;
-    depth_attachment->resolveImageView = VK_NULL_HANDLE;
-    depth_attachment->resolveImageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    depth_attachment->loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-    depth_attachment->storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    depth_attachment->clearValue = {};
-    *stencil_attachment = *depth_attachment;
+  RenderingAttachmentViews views;
+  if (rts[0]) {
+    views.depth_stencil = static_cast<const VulkanRenderTarget*>(rts[0])->GetViewDepthStencil();
   }
-
-  u32 color_attachment_count = 0;
   for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-    VkRenderingAttachmentInfo& color_attachment = color_attachments[i];
-    color_attachment = {};
-    if ((key.depth_and_color_used & (1 << (1 + i))) && rts[1 + i]) {
-      const auto* vulkan_rt = static_cast<const VulkanRenderTarget*>(rts[1 + i]);
-      color_attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-      color_attachment.pNext = nullptr;
-      color_attachment.imageView = vulkan_rt->GetViewDepthColor();
-      color_attachment.imageLayout = VulkanRenderTarget::kColorDrawLayout;
-      color_attachment.resolveMode = VK_RESOLVE_MODE_NONE;
-      color_attachment.resolveImageView = VK_NULL_HANDLE;
-      color_attachment.resolveImageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-      color_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-      color_attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-      color_attachment.clearValue = {};
-      color_attachment_count = i + 1;
+    if (rts[1 + i]) {
+      views.color[i] = static_cast<const VulkanRenderTarget*>(rts[1 + i])->GetViewDepthColor();
     }
   }
-  *color_attachment_count_out = color_attachment_count;
+  *color_attachment_count_out = BuildRenderingAttachments(
+      last_update_render_pass_key_.depth_and_color_used, views,
+      VulkanRenderTarget::kDepthDrawLayout, VulkanRenderTarget::kColorDrawLayout, color_attachments,
+      depth_attachment, stencil_attachment);
 }
 
 VkRenderPass VulkanRenderTargetCache::GetHostRenderTargetsRenderPass(RenderPassKey key) {

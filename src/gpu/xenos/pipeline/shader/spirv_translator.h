@@ -75,6 +75,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       Shader::HostVertexShaderType host_vertex_shader_type : Shader::kHostVertexShaderTypeBitCount;
       /** Domain host vertex shader types only. */
       u32 tessellation_mode : 2;
+      /**
+       * Writes the cull distances as clip distances after the user clip plane ones, -1 for outside
+       * and kCullAsClipDistanceInside otherwise, for hosts without cull distances.
+       */
+      u32 cull_distances_as_clip : 1;
     } vertex;
     struct PixelShaderModification {
       u32 interpolator_mask : xenos::kMaxInterpolators;
@@ -92,6 +97,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
        */
       u32 premultiply_color_by_source_alpha : xenos::kMaxColorRenderTargets;
       u32 premultiply_alpha_by_source_alpha : xenos::kMaxColorRenderTargets;
+      /**
+       * Host render targets, from draw_state::IsRT0DualSourceBlendNeeded. RT0 also outputs its
+       * source without the 16-bit fixed divide by 32 at index 1 for SRC1 blend factors.
+       */
+      u32 rt0_dual_source_blend : 1;
     } pixel;
     /**
      * Pixel modification on the fragment shader interlock. The fields after param_gen_point reuse
@@ -123,14 +133,33 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       REX_STATIC_ASSERT_SIZE(*this, sizeof(value));
     }
 
-    u32 GetVertexClipDistanceCount() const {
+    /** Distances that clip: the user clip planes in clip mode. */
+    u32 GetVertexClippingDistanceCount() const {
       return vertex.user_clip_plane_cull ? 0 : vertex.user_clip_plane_count;
     }
-    u32 GetVertexCullDistanceCount() const {
+    /** Distances that cull: the user clip planes in cull mode, then the vertex kill one. */
+    u32 GetVertexCullingDistanceCount() const {
       return (vertex.user_clip_plane_cull ? vertex.user_clip_plane_count : 0) +
              vertex.vertex_kill_and;
     }
+    /** Host gl_ClipDistance size, the culling distances follow with cull_distances_as_clip. */
+    u32 GetVertexClipDistanceCount() const {
+      return GetVertexClippingDistanceCount() +
+             (vertex.cull_distances_as_clip ? GetVertexCullingDistanceCount() : 0);
+    }
+    /** Host gl_CullDistance size. */
+    u32 GetVertexCullDistanceCount() const {
+      return vertex.cull_distances_as_clip ? 0 : GetVertexCullingDistanceCount();
+    }
   };
+
+  /**
+   * Clip distances of a culling distance with Modification::cull_distances_as_clip. A primitive
+   * outside at every vertex is clipped whole, any other keeps all but a 2^-24 sliver at the
+   * outside vertices, though points exactly on an edge between two outside vertices are clipped.
+   */
+  static constexpr f32 kCullAsClipDistanceOutside = -1.0f;
+  static constexpr f32 kCullAsClipDistanceInside = 16777216.0f;
 
   enum : u32 {
     kSysFlagVertexIndexLoadShift,
@@ -173,6 +202,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * output.
      */
     kSysFlagFSIDepthStencilEarlyWriteShift,
+    /**
+     * Adaptive tessellation vertex shader only: the host index holds an edge factor encoded by
+     * PrimitiveProcessor::TessellationFactorTo24Bit, already endian swapped.
+     */
+    kSysFlagTessellationFactors24BitShift,
 
     kSysFlagCount,
 
@@ -219,6 +253,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSysFlagFSIDepthWrite = 1u << kSysFlagFSIDepthWriteShift,
     kSysFlagFSIStencilTest = 1u << kSysFlagFSIStencilTestShift,
     kSysFlagFSIDepthStencilEarlyWrite = 1u << kSysFlagFSIDepthStencilEarlyWriteShift,
+    kSysFlagTessellationFactors24Bit = 1u << kSysFlagTessellationFactors24BitShift,
   };
   static_assert(kSysFlagCount <= 32, "Too many flags in the system constants");
 
@@ -696,6 +731,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * left, bottom left, top right, bottom right.
    */
   void CompleteVertexOrTessEvalShaderInMain();
+  /** Clip distance of a culling distance with Modification::cull_distances_as_clip. */
+  spv::Id MakeCullingDistanceAsClip(spv::Id is_outside);
+  /** gl_PerVertex member and first component of the culling distances, or UINT32_MAX. */
+  u32 GetOutputPerVertexMemberCullingDistance() const;
+  u32 GetOutputCullingDistanceFirst() const;
 
   void StartFragmentShaderBeforeMain();
   /**
@@ -1321,6 +1361,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * otherwise.
    */
   std::array<spv::Id, xenos::kMaxColorRenderTargets> output_or_var_fragment_data_;
+  /** Host render targets only: RT0's index 1 output for dual-source blending. */
+  spv::Id output_fragment_data_rt0_blend_source_;
   /** float, host render targets only when needed. */
   spv::Id output_fragment_depth_;
   /** int[1], host render targets only when needed. */

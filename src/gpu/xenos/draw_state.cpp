@@ -463,6 +463,29 @@ bool IsBlendConstantAlphaReplicated(const xenos::RegisterFile& regs, u32 normali
   return uses_constant_alpha && !uses_constant_color;
 }
 
+void GetHostBlendConstant(const xenos::RegisterFile& regs, u32 normalized_color_mask,
+                          u32 bound_depth_and_color_render_target_bits,
+                          bool constant_alpha_color_factors, f32 constant_out[4]) {
+  constant_out[0] = regs.Get<f32>(xenos::Register::RB_BLEND_RED);
+  constant_out[1] = regs.Get<f32>(xenos::Register::RB_BLEND_GREEN);
+  constant_out[2] = regs.Get<f32>(xenos::Register::RB_BLEND_BLUE);
+  constant_out[3] = regs.Get<f32>(xenos::Register::RB_BLEND_ALPHA);
+  if (!constant_alpha_color_factors &&
+      IsBlendConstantAlphaReplicated(regs, normalized_color_mask,
+                                     bound_depth_and_color_render_target_bits)) {
+    constant_out[0] = constant_out[3];
+    constant_out[1] = constant_out[3];
+    constant_out[2] = constant_out[3];
+  }
+}
+
+HostTessellationFactorRange GetHostTessellationFactorRange(const xenos::RegisterFile& regs) {
+  HostTessellationFactorRange range;
+  range.min = regs.Get<f32>(xenos::Register::VGT_HOS_MIN_TESS_LEVEL) + 1.0f;
+  range.max = regs.Get<f32>(xenos::Register::VGT_HOS_MAX_TESS_LEVEL) + 1.0f;
+  return range;
+}
+
 InterlockPixelShaderSpecialization GetInterlockPixelShaderSpecialization(
     const xenos::RegisterFile& regs, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
     u32 normalized_color_mask) {
@@ -557,6 +580,42 @@ MinMaxSourceAlphaPremultiplyMasks GetMinMaxSourceAlphaPremultiplyMasks(
     masks.alpha |= u32{premultiply.alpha && (rt_write_mask & 0b1000) != 0} << i;
   }
   return masks;
+}
+
+bool IsRT0DualSourceBlendNeeded(const xenos::RegisterFile& regs,
+                                u32 pixel_shader_writes_color_targets, bool rg16_remapped,
+                                bool rgba16_remapped) {
+  if (pixel_shader_writes_color_targets != 0b1 ||
+      !(GetNormalizedColorMask(regs, pixel_shader_writes_color_targets) & 0b1111)) {
+    return false;
+  }
+  switch (regs.Get<xenos::reg::RB_COLOR_INFO>(xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[0])
+              .color_format) {
+    case xenos::ColorRenderTargetFormat::k_16_16:
+      if (!rg16_remapped) {
+        return false;
+      }
+      break;
+    case xenos::ColorRenderTargetFormat::k_16_16_16_16:
+      if (!rgba16_remapped) {
+        return false;
+      }
+      break;
+    default:
+      return false;
+  }
+  auto blend_control =
+      regs.Get<xenos::reg::RB_BLENDCONTROL>(xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[0]);
+  // MIN and MAX ignore the factors on the host.
+  auto is_min_max = [](xenos::BlendOp op) {
+    return op == xenos::BlendOp::kMin || op == xenos::BlendOp::kMax;
+  };
+  return (!is_min_max(blend_control.color_comb_fcn) &&
+          (IsSourceBlendFactor(blend_control.color_srcblend) ||
+           IsSourceBlendFactor(blend_control.color_destblend))) ||
+         (!is_min_max(blend_control.alpha_comb_fcn) &&
+          (IsSourceBlendFactor(blend_control.alpha_srcblend) ||
+           IsSourceBlendFactor(blend_control.alpha_destblend)));
 }
 
 void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,

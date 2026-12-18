@@ -2243,6 +2243,11 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   u32 normalized_color_mask =
       pixel_shader ? draw_state::GetNormalizedColorMask(regs, pixel_shader->GetWritesColorTargets())
                    : 0;
+  if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
+      pixel_shader_modification.pixel_rtv.rt0_dual_source_blend) {
+    // Dual-source blending allows RT0 alone, not the targets kept bound from earlier draws.
+    render_target_cache_->UnbindRenderTargetsAfterRT0();
+  }
   if (!render_target_cache_->Update(is_rasterization_done, normalized_depth_control,
                                     normalized_color_mask, *vertex_shader)) {
     return false;
@@ -3388,19 +3393,10 @@ void D3D12CommandProcessor::UpdateFixedFunctionState(
   if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets) {
     const xenos::RegisterFile& regs = *register_file_;
 
-    f32 blend_factor[] = {
-        regs.Get<f32>(xenos::Register::RB_BLEND_RED),
-        regs.Get<f32>(xenos::Register::RB_BLEND_GREEN),
-        regs.Get<f32>(xenos::Register::RB_BLEND_BLUE),
-        regs.Get<f32>(xenos::Register::RB_BLEND_ALPHA),
-    };
-    if (!GetD3D12Provider().IsAlphaBlendFactorSupported() &&
-        draw_state::IsBlendConstantAlphaReplicated(regs, normalized_color_mask,
-                                                   bound_depth_and_color_render_target_bits)) {
-      blend_factor[0] = blend_factor[3];
-      blend_factor[1] = blend_factor[3];
-      blend_factor[2] = blend_factor[3];
-    }
+    f32 blend_factor[4];
+    draw_state::GetHostBlendConstant(
+        regs, normalized_color_mask, bound_depth_and_color_render_target_bits,
+        GetD3D12Provider().IsAlphaBlendFactorSupported(), blend_factor);
     // Bit pattern comparison instead of != so NaN does not invalidate it on every draw.
     ff_blend_factor_update_needed_ |= !AreBitsEqual(ff_blend_factor_, blend_factor);
     if (ff_blend_factor_update_needed_) {
@@ -3586,12 +3582,12 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
   system_constants_.flags = flags;
 
   // The tessellation factor range is offset by 1.0.
-  f32 tessellation_factor_min = regs.Get<f32>(xenos::Register::VGT_HOS_MIN_TESS_LEVEL) + 1.0f;
-  f32 tessellation_factor_max = regs.Get<f32>(xenos::Register::VGT_HOS_MAX_TESS_LEVEL) + 1.0f;
-  dirty |= system_constants_.tessellation_factor_range_min != tessellation_factor_min;
-  system_constants_.tessellation_factor_range_min = tessellation_factor_min;
-  dirty |= system_constants_.tessellation_factor_range_max != tessellation_factor_max;
-  system_constants_.tessellation_factor_range_max = tessellation_factor_max;
+  draw_state::HostTessellationFactorRange tessellation_factor_range =
+      draw_state::GetHostTessellationFactorRange(regs);
+  dirty |= system_constants_.tessellation_factor_range_min != tessellation_factor_range.min;
+  system_constants_.tessellation_factor_range_min = tessellation_factor_range.min;
+  dirty |= system_constants_.tessellation_factor_range_max != tessellation_factor_range.max;
+  system_constants_.tessellation_factor_range_max = tessellation_factor_range.max;
 
   // The line loop closing index is 0 when drawing other primitives or using an index buffer.
   dirty |= system_constants_.line_loop_closing_index != line_loop_closing_index;

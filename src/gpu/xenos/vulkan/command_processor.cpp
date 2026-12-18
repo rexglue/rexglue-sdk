@@ -3653,6 +3653,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   texture_cache_->RequestTextures(used_texture_mask);
 
   const VulkanPipelineCache::IPipelineLayoutProvider* pipeline_layout_provider;
+  if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
+      pixel_shader_modification.pixel.rt0_dual_source_blend) {
+    // Dual-source blending allows RT0 alone, not the targets kept bound from earlier draws.
+    render_target_cache_->UnbindRenderTargetsAfterRT0();
+  }
   if (!render_target_cache_->Update(is_rasterization_done, normalized_depth_control,
                                     normalized_color_mask, *vertex_shader)) {
     return draw_fail("render_target_update");
@@ -3730,7 +3735,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     REX_PERF_INC("host_viewport_recomputed");
   }
 
-  UpdateDynamicState(viewport_info, primitive_polygonal, normalized_depth_control);
+  UpdateDynamicState(viewport_info, primitive_polygonal, normalized_depth_control,
+                     normalized_color_mask);
 
   auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
 
@@ -4864,6 +4870,7 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
     ++fences_awaited;
   }
   if (device_lost_) {
+    vulkan_device->LogFaultInfo();
     if (graphics_system_) {
       graphics_system_->OnHostGPULossFromAnyThread(true);
     }
@@ -5294,6 +5301,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
       REXGPU_ERROR("Failed to submit a Vulkan command buffer");
       if (submit_result == VK_ERROR_DEVICE_LOST && !device_lost_) {
         device_lost_ = true;
+        vulkan_device->LogFaultInfo();
         if (graphics_system_) {
           graphics_system_->OnHostGPULossFromAnyThread(true);
         }
@@ -5528,7 +5536,7 @@ void VulkanCommandProcessor::DestroySwapFXAASourceImage() {
 
 void VulkanCommandProcessor::UpdateDynamicState(
     const draw_state::HostViewport& viewport_info, bool primitive_polygonal,
-    xenos::reg::RB_DEPTHCONTROL normalized_depth_control) {
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask) {
   REX_PROFILE_SCOPE("gpu");
 
   const xenos::RegisterFile& regs = *register_file_;
@@ -5568,13 +5576,15 @@ void VulkanCommandProcessor::UpdateDynamicState(
   SetScissor(scissor_rect);
 
   if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets) {
+    // Constant 2^-24 bias units keep the guest absolute offset at every float depth.
+    const bool depth_bias_force_unorm =
+        GetVulkanDevice()->GetProperties().SupportsExactForceUnormDepthBias();
     f32 depth_bias_constant_factor, depth_bias_slope_factor;
     draw_state::GetPreferredFacePolygonOffset(regs, primitive_polygonal, depth_bias_slope_factor,
                                               depth_bias_constant_factor);
-    depth_bias_constant_factor *=
-        regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format == xenos::DepthRenderTargetFormat::kD24S8
-            ? draw_state::kD3D10PolygonOffsetFactorUnorm24
-            : draw_state::kD3D10PolygonOffsetFactorFloat24;
+    // Host render targets always store guest float24 [0, 1] as [0, 0.5].
+    depth_bias_constant_factor *= draw_state::GetD3D10PolygonOffsetFactor(
+        regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format, depth_bias_force_unorm, true);
     // Non square resolution scaling takes the max scale, as extra bias beats Z fighting.
     depth_bias_slope_factor *=
         xenos::kPolygonOffsetScaleSubpixelUnit *
@@ -5584,20 +5594,28 @@ void VulkanCommandProcessor::UpdateDynamicState(
                                          std::bit_cast<u32>(depth_bias_constant_factor);
     dynamic_depth_bias_update_needed_ |= std::bit_cast<u32>(dynamic_depth_bias_slope_factor_) !=
                                          std::bit_cast<u32>(depth_bias_slope_factor);
+    dynamic_depth_bias_update_needed_ |= dynamic_depth_bias_force_unorm_ != depth_bias_force_unorm;
     if (dynamic_depth_bias_update_needed_) {
       dynamic_depth_bias_constant_factor_ = depth_bias_constant_factor;
       dynamic_depth_bias_slope_factor_ = depth_bias_slope_factor;
-      deferred_command_buffer_.CmdVkSetDepthBias(dynamic_depth_bias_constant_factor_, 0.0f,
-                                                 dynamic_depth_bias_slope_factor_);
+      dynamic_depth_bias_force_unorm_ = depth_bias_force_unorm;
+      if (depth_bias_force_unorm) {
+        deferred_command_buffer_.CmdVkSetDepthBias2EXT(
+            dynamic_depth_bias_constant_factor_, 0.0f, dynamic_depth_bias_slope_factor_,
+            VK_DEPTH_BIAS_REPRESENTATION_LEAST_REPRESENTABLE_VALUE_FORCE_UNORM_EXT, true);
+      } else {
+        deferred_command_buffer_.CmdVkSetDepthBias(dynamic_depth_bias_constant_factor_, 0.0f,
+                                                   dynamic_depth_bias_slope_factor_);
+      }
       dynamic_depth_bias_update_needed_ = false;
     }
 
-    f32 blend_constants[] = {
-        regs.Get<f32>(xenos::Register::RB_BLEND_RED),
-        regs.Get<f32>(xenos::Register::RB_BLEND_GREEN),
-        regs.Get<f32>(xenos::Register::RB_BLEND_BLUE),
-        regs.Get<f32>(xenos::Register::RB_BLEND_ALPHA),
-    };
+    // Pipelines map constant alpha color factors to constant color without the feature.
+    f32 blend_constants[4];
+    draw_state::GetHostBlendConstant(
+        regs, normalized_color_mask,
+        render_target_cache_->GetLastUpdateRenderPassKey().depth_and_color_used,
+        GetVulkanDevice()->GetProperties().constantAlphaColorBlendFactors, blend_constants);
     dynamic_blend_constants_update_needed_ |=
         !AreBitsEqual(dynamic_blend_constants_, blend_constants);
     if (dynamic_blend_constants_update_needed_) {
@@ -5809,6 +5827,9 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
            Shader::HostVertexShaderType::kQuadDomainPatchIndexed)) {
     flags |= SPIRVShaderTranslator::kSysFlagComputeMemExportPatchIndexFromInvocation;
   }
+  if (primitive_processing_result.host_tessellation_factors_24bit) {
+    flags |= SPIRVShaderTranslator::kSysFlagTessellationFactors24Bit;
+  }
   if (pa_cl_vte_cntl.vtx_xy_fmt) {
     flags |= SPIRVShaderTranslator::kSysFlagXYDividedByW;
   }
@@ -5932,12 +5953,12 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
     }
   }
 
-  f32 tessellation_factor_min = regs.Get<f32>(xenos::Register::VGT_HOS_MIN_TESS_LEVEL) + 1.0f;
-  f32 tessellation_factor_max = regs.Get<f32>(xenos::Register::VGT_HOS_MAX_TESS_LEVEL) + 1.0f;
-  dirty |= system_constants_.tessellation_factor_range_min != tessellation_factor_min;
-  dirty |= system_constants_.tessellation_factor_range_max != tessellation_factor_max;
-  system_constants_.tessellation_factor_range_min = tessellation_factor_min;
-  system_constants_.tessellation_factor_range_max = tessellation_factor_max;
+  draw_state::HostTessellationFactorRange tessellation_factor_range =
+      draw_state::GetHostTessellationFactorRange(regs);
+  dirty |= system_constants_.tessellation_factor_range_min != tessellation_factor_range.min;
+  dirty |= system_constants_.tessellation_factor_range_max != tessellation_factor_range.max;
+  system_constants_.tessellation_factor_range_min = tessellation_factor_range.min;
+  system_constants_.tessellation_factor_range_max = tessellation_factor_range.max;
 
   for (u32 i = 0; i < 3; ++i) {
     dirty |= system_constants_.ndc_scale[i] != viewport_info.ndc_scale[i];
