@@ -2888,17 +2888,6 @@ bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
     SubmitBarriers();
     deferred_command_list_.D3DCopyBufferRegion(rb.buffers[write_index], 0,
                                                resolve_downscale_buffer_.Get(), 0, written_length);
-    // Shared memory gets the 1x output too, where an unscaled resolve would have written it.
-    u32 mirrored_length = tile_count * tile_size_1x;
-    if (GetXenosSettings().readback_resolve_mirror.Get() &&
-        shared_memory_->RequestRange(written_address, mirrored_length)) {
-      shared_memory_->UseAsCopyDestination();
-      SubmitBarriers();
-      deferred_command_list_.D3DCopyBufferRegion(shared_memory_->GetBuffer(), written_address,
-                                                 resolve_downscale_buffer_.Get(), 0,
-                                                 mirrored_length);
-      texture_cache_->MarkScaledResolveMirrored(written_address, mirrored_length);
-    }
     PushTransitionBarrier(resolve_downscale_buffer_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
                           D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     texture_cache_->TransitionCurrentScaledResolveRange(D3D12_RESOURCE_STATE_UNORDERED_ACCESS);

@@ -4370,21 +4370,6 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
     readback_region.size = written_length;
     deferred_command_buffer_.CmdVkCopyBuffer(resolve_downscale_buffer_,
                                              readback.buffers[write_index], 1, &readback_region);
-    // Shared memory gets the 1x output too, where an unscaled resolve would have written it.
-    u32 mirrored_length = tile_count * tile_size_1x;
-    if (GetXenosSettings().readback_resolve_mirror.Get() &&
-        shared_memory_->RequestRange(written_address, mirrored_length)) {
-      shared_memory_->Use(VulkanSharedMemory::Usage::kTransferDestination,
-                          std::pair<u32, u32>(written_address, mirrored_length));
-      SubmitBarriers(true);
-      VkBufferCopy mirror_region = {};
-      mirror_region.srcOffset = 0;
-      mirror_region.dstOffset = written_address;
-      mirror_region.size = mirrored_length;
-      deferred_command_buffer_.CmdVkCopyBuffer(resolve_downscale_buffer_,
-                                               shared_memory_->GetBuffer(), 1, &mirror_region);
-      texture_cache_->MarkScaledResolveMirrored(written_address, mirrored_length);
-    }
   } else {
     shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
     OrderReadbackSlotWrite(readback, write_index);

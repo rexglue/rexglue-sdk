@@ -83,9 +83,6 @@ class XenosSettings : public SettingOwner {
               "Fewer texture reloads, more write faults",
               kRequiresRestart);
   REX_SETTING(bool, occlusion_query_enable, true, "Enable host occlusion query handling");
-  REX_SETTING(bool, readback_resolve_mirror, false,
-              "With draw resolution scaling and resolve readback, also write the scaled down "
-              "resolve to GPU shared memory, so a CPU write into part of it reloads all of it");
   REX_SETTING(bool, readback_resolve_half_pixel_offset, false,
               "When draw resolution scaling is active, sample from the center of each scaled block "
               "during resolve readback downscale");
