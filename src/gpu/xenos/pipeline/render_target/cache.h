@@ -101,14 +101,11 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    * @param clamp_alpha_high Receives the upper clamp for alpha.
    * @param keep_mask_low Receives the keep mask of the low 32 bits.
    * @param keep_mask_high Receives the keep mask of the high 32 bits.
-   * @param fixed16_s5_10 Whether 16-bit fixed components have 10 fraction bits, as in
-   *                      gpu/xenos/pipeline/render_target/fixed16_edram.h.
    */
   static void GetPSIColorClampsAndKeepMasks(xenos::ColorRenderTargetFormat format, u32 write_mask,
                                             f32& clamp_rgb_low, f32& clamp_alpha_low,
                                             f32& clamp_rgb_high, f32& clamp_alpha_high,
-                                            u32& keep_mask_low, u32& keep_mask_high,
-                                            bool fixed16_s5_10 = false);
+                                            u32& keep_mask_low, u32& keep_mask_high);
 
   virtual ~RenderTargetCache();
 

@@ -44,10 +44,6 @@ struct SPIRVTranslateOptions {
   std::function<void(rex::gpu::SPIRVShaderTranslator::Modification&)> edit_modification;
   /** Draw resolution scale on both axes. */
   rex::u32 draw_resolution_scale = 1;
-  /** 16-bit fixed render target components with 10 fraction bits. */
-  bool fixed16_s5_10 = false;
-  /** Host render targets: the alpha takes its own exponent bias scale. */
-  bool fixed16_remap_per_channel = false;
   /** Adds the window offset in the EDRAM bases to the PsParamGen position. */
   bool window_offset_in_edram_base = false;
   /** Blends the fixed point formats in 10-bit integers on the interlock path. */
@@ -117,8 +113,6 @@ class PreparedSPIRV {
   const rex::gpu::Shader::Translation& GetTranslation() const { return *translation_; }
 
  private:
-  translator.SetFixed16S5Point10(options.fixed16_s5_10);
-  translator.SetFixed16RemapPerChannel(options.fixed16_remap_per_channel);
   translator.SetWindowOffsetInEDRAMBase(options.window_offset_in_edram_base);
   translator.SetInterlockFixedPointBlend(options.interlock_fixed_point_blend);
   translator.SetInterlockZpdCounter(options.interlock_zpd_counter);

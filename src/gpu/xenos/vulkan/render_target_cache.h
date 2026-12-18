@@ -133,15 +133,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   bool IsFixedRGBA16TruncatedToMinus1To1() const;
   bool IsGammaRenderTargetAsUnorm16() const { return gamma_render_target_as_unorm16_; }
   /**
-   * Whether 16-bit fixed render target components have 10 fraction bits in the EDRAM, as in
-   * gpu/xenos/pipeline/render_target/fixed16_edram.h.
-   */
-  bool IsFixed16S5Point10() const { return fixed16_s5_10_; }
-  /**
-   * Whether 16-bit fixed host render targets remap the color and the alpha separately, as
-   * draw_state::GetFixed16RemappedOutputs says.
-   */
-  bool IsFixed16RemapPerChannel() const { return fixed16_remap_per_channel_; }
 
   bool IsDepthUnorm24VulkanFormatSupported() const {
     return depth_unorm24_vulkan_format_supported_;
@@ -752,8 +743,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   bool DumpRenderTargets(u32 dump_base, u32 dump_row_length_used, u32 dump_rows, u32 dump_pitch);
 
   bool gamma_render_target_as_unorm16_ = false;
-  bool fixed16_s5_10_ = false;
-  bool fixed16_remap_per_channel_ = false;
 
   bool depth_unorm24_vulkan_format_supported_ = false;
   bool depth_float24_round_ = false;

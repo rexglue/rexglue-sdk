@@ -403,24 +403,16 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     alignas(16) u32 texture_integer_scale_bits[32];
 
     /**
-     * Host render targets with SetFixed16RemapPerChannel, color_exp_bias of the alpha, which a
-     * 16-bit fixed render target may take without the remap.
-     */
-    alignas(16) f32 color_alpha_exp_bias[4];
-
-    /**
      * With SetInterlockZpdCounter, the zpd_interlock_counter slot the draw adds its samples to,
      * zpd_interlock_counter::kNoSlot for none.
      */
     u32 zpd_counter_index;
     /** With SetHostRenderTargetExactUnorm, host_render_target_unorm::GetColorUnormMax per RT. */
     alignas(16) u32 color_unorm_max[4];
-
-    /**
-     * PA_SC_WINDOW_OFFSET added to the PsParamGen position, with the window offset in the EDRAM
-     * bases, 0 with it in the viewport. Declared only with SetWindowOffsetInEDRAMBase.
-     */
-    f32 param_gen_window_offset[2];
+    *PA_SC_WINDOW_OFFSET added to the PsParamGen position,
+        with the window offset in the EDRAM *bases,
+        0 with it in the viewport.Declared only with
+            SetWindowOffsetInEDRAMBase.f32 param_gen_window_offset[2];
   };
 
   enum ConstantBuffer : u8 {
@@ -511,19 +503,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   u64 GetDefaultPixelShaderModification(u32 dynamic_addressable_register_count) const override;
 
   /**
-  /**
-   * 16-bit fixed render target components have 10 fraction bits, as in
-   * gpu/xenos/pipeline/render_target/fixed16_edram.h: the fragment shader interlock packs and
-   * unpacks them so, and host render targets undo the s5.10 remap for the blend inputs.
-   */
-  void SetFixed16S5Point10(bool enabled) { fixed16_s5_10_ = enabled; }
-  bool IsFixed16S5Point10() const { return fixed16_s5_10_; }
-  /**
-   * Host render targets: the alpha takes SystemConstants::color_alpha_exp_bias, so 16-bit fixed
-   * targets can remap the color and the alpha separately.
-   */
-  void SetFixed16RemapPerChannel(bool enabled) { fixed16_remap_per_channel_ = enabled; }
-  bool IsFixed16RemapPerChannel() const { return fixed16_remap_per_channel_; }
 
   /**
    * Adds the param_gen_window_offset system constant to the PsParamGen position, for draws with
@@ -1506,7 +1485,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantEDRAMRTClamp,
     kSystemConstantEDRAMBlendConstant,
     kSystemConstantTextureIntegerScaleBits,
-    kSystemConstantColorAlphaExpBias,
     kSystemConstantZpdCounterIndex,
     kSystemConstantColorUnormMax,
     kSystemConstantParamGenWindowOffset,
@@ -1603,10 +1581,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id var_main_tfetch_gradients_h_;
   spv::Id var_main_tfetch_gradients_v_;
   spv::Id var_main_registers_;
-  /** Set by SetFixed16S5Point10. */
-  bool fixed16_s5_10_ = false;
-  /** Set by SetFixed16RemapPerChannel. */
-  bool fixed16_remap_per_channel_ = false;
   /** Set by SetWindowOffsetInEDRAMBase. */
   bool window_offset_in_edram_base_ = false;
   /** Set by SetInterlockFixedPointBlend. */

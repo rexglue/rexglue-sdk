@@ -60,16 +60,6 @@ class VulkanSettings : public SettingOwner {
               "Render target implementation path. When empty, the driver uses host framebuffers",
               Allowed("", "fbo", "fsi"), kInitOnly);
   REX_SETTING(bool, sparse_shared_memory, true, "Use sparse shared memory", kRequiresRestart);
-  REX_SETTING(bool, fixed16_render_target_s5_10, false,
-              "Store 16-bit fixed render target components in the EDRAM with 10 fraction bits, "
-              "rounded half up, from -32 to 32767/1024, instead of -32 to 32 scaled to -32767 to "
-              "32767, in fsi, framebuffer objects and resolves",
-              kRequiresRestart);
-  REX_SETTING(bool, fixed16_remap_per_channel, false,
-              "Remap the color and the alpha of 16-bit fixed framebuffer objects into -1 to 1 "
-              "separately: an alpha the target doesn't store or the draw doesn't write, and a "
-              "color or alpha whose source blend factor reads the destination, keep the guest "
-              "scale",
               kRequiresRestart);
   REX_SETTING(bool, flat_interpolation, false,
               "Flat shade the pixel shader inputs with a clear SQ_INTERPOLATOR_CNTL param_shade "

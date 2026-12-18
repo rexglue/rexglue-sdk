@@ -682,32 +682,9 @@ bool IsMemExportStreamWritten(const xenos::MemExportStream& stream) {
              xenos::FormatType::kResolvable;
 }
 
-Fixed16RemappedOutputs GetFixed16RemappedOutputs(xenos::reg::RB_BLENDCONTROL blend_control,
-                                                 bool has_alpha, bool alpha_written) {
-  const bool blending = (blend_control.value & 0x1FFF1FFF) != 0x00010001;
-  auto takes_destination = [&](xenos::BlendOp op, xenos::BlendFactor factor, bool alpha_slot) {
-    if (!blending || op == xenos::BlendOp::kMin || op == xenos::BlendOp::kMax) {
-      return false;
-    }
-    // In the alpha slot, DST_COLOR is the destination alpha.
-    if (factor == xenos::BlendFactor::kDstAlpha ||
-        (alpha_slot && factor == xenos::BlendFactor::kDstColor)) {
-      return has_alpha;
-    }
-    return factor == xenos::BlendFactor::kDstColor;
-  };
-  Fixed16RemappedOutputs remapped;
-  remapped.color =
-      !takes_destination(blend_control.color_comb_fcn, blend_control.color_srcblend, false);
-  remapped.alpha =
-      has_alpha && alpha_written &&
-      !takes_destination(blend_control.alpha_comb_fcn, blend_control.alpha_srcblend, true);
-  return remapped;
-}
-
 MinMaxSourceAlphaPremultiplyMasks GetMinMaxSourceAlphaPremultiplyMasks(
     const xenos::RegisterFile& regs, u32 normalized_color_mask, bool rg16_remapped,
-    bool rgba16_remapped, bool remap_per_channel) {
+    bool rgba16_remapped) {
   MinMaxSourceAlphaPremultiplyMasks masks;
   for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
     const u32 rt_write_mask = (normalized_color_mask >> (4 * i)) & 0b1111;
@@ -724,17 +701,9 @@ MinMaxSourceAlphaPremultiplyMasks GetMinMaxSourceAlphaPremultiplyMasks(
       const xenos::ColorRenderTargetFormat format =
           regs.Get<xenos::reg::RB_COLOR_INFO>(xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[i])
               .color_format;
-      bool fixed16_scaled =
+      const bool fixed16_scaled =
           (format == xenos::ColorRenderTargetFormat::k_16_16 && rg16_remapped) ||
           (format == xenos::ColorRenderTargetFormat::k_16_16_16_16 && rgba16_remapped);
-      if (fixed16_scaled && remap_per_channel) {
-        fixed16_scaled =
-            GetFixed16RemappedOutputs(regs.Get<xenos::reg::RB_BLENDCONTROL>(
-                                          xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[i]),
-                                      format == xenos::ColorRenderTargetFormat::k_16_16_16_16,
-                                      (rt_write_mask >> 3) & 1)
-                .alpha;
-      }
       masks.fixed16_scaled |= u32{fixed16_scaled} << i;
     }
   }
@@ -743,16 +712,13 @@ MinMaxSourceAlphaPremultiplyMasks GetMinMaxSourceAlphaPremultiplyMasks(
 
 bool IsRT0DualSourceBlendNeeded(const xenos::RegisterFile& regs,
                                 u32 pixel_shader_writes_color_targets, bool rg16_remapped,
-                                bool rgba16_remapped, bool remap_per_channel) {
-  const u32 rt0_write_mask =
-      GetNormalizedColorMask(regs, pixel_shader_writes_color_targets) & 0b1111;
-  if (pixel_shader_writes_color_targets != 0b1 || !rt0_write_mask) {
+                                bool rgba16_remapped) {
+  if (pixel_shader_writes_color_targets != 0b1 ||
+      !(GetNormalizedColorMask(regs, pixel_shader_writes_color_targets) & 0b1111)) {
     return false;
   }
-  const xenos::ColorRenderTargetFormat format =
-      regs.Get<xenos::reg::RB_COLOR_INFO>(xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[0])
-          .color_format;
-  switch (format) {
+  switch (regs.Get<xenos::reg::RB_COLOR_INFO>(xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[0])
+              .color_format) {
     case xenos::ColorRenderTargetFormat::k_16_16:
       if (!rg16_remapped) {
         return false;
@@ -772,30 +738,6 @@ bool IsRT0DualSourceBlendNeeded(const xenos::RegisterFile& regs,
   auto is_min_max = [](xenos::BlendOp op) {
     return op == xenos::BlendOp::kMin || op == xenos::BlendOp::kMax;
   };
-  if (remap_per_channel) {
-    const Fixed16RemappedOutputs remapped = GetFixed16RemappedOutputs(
-        blend_control, format == xenos::ColorRenderTargetFormat::k_16_16_16_16,
-        (rt0_write_mask >> 3) & 1);
-    auto is_source_color = [](xenos::BlendFactor factor) {
-      return factor == xenos::BlendFactor::kSrcColor ||
-             factor == xenos::BlendFactor::kOneMinusSrcColor;
-    };
-    auto is_source_alpha = [](xenos::BlendFactor factor) {
-      return factor == xenos::BlendFactor::kSrcAlpha ||
-             factor == xenos::BlendFactor::kOneMinusSrcAlpha;
-    };
-    const bool color_min_max = is_min_max(blend_control.color_comb_fcn);
-    const bool alpha_min_max = is_min_max(blend_control.alpha_comb_fcn);
-    const bool reads_color = !color_min_max && (is_source_color(blend_control.color_srcblend) ||
-                                                is_source_color(blend_control.color_destblend));
-    // In the alpha slot, the color factors read the alpha.
-    const bool reads_alpha =
-        (!color_min_max && (is_source_alpha(blend_control.color_srcblend) ||
-                            is_source_alpha(blend_control.color_destblend))) ||
-        (!alpha_min_max && (IsSourceBlendFactor(blend_control.alpha_srcblend) ||
-                            IsSourceBlendFactor(blend_control.alpha_destblend)));
-    return remapped.color && (reads_color || (reads_alpha && remapped.alpha));
-  }
   return (!is_min_max(blend_control.color_comb_fcn) &&
           (IsSourceBlendFactor(blend_control.color_srcblend) ||
            IsSourceBlendFactor(blend_control.color_destblend))) ||
