@@ -23,7 +23,7 @@
 // Mirrors what the DXBC and SPIR-V ExportToMemory emit.
 namespace rex::gpu::memexport {
 
-/** The format fields of eA.z, GPU_MEMEXPORT_STREAM_CONSTANT in d3d9gpu.h. */
+/** The format fields of eA.z, GPU_MEMEXPORT_STREAM_CONSTANT. */
 struct StreamFormat {
   xenos::Endian128 endian = xenos::Endian128::kNone;
   /** GPUCOLORFORMAT. */

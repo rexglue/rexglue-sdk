@@ -27,7 +27,7 @@ using rex::xenos::Endian128;
 
 namespace {
 
-// GPUSURFACENUMBER in d3d9gpu.h.
+// GPUSURFACENUMBER.
 constexpr u32 kUnorm = 0;
 constexpr u32 kSnorm = 1;
 constexpr u32 kUint = 2;
@@ -61,7 +61,7 @@ u32 Bits(f32 value) {
 
 }  // namespace
 
-REX_TEST_CASE("Memexport stream format fields follow the XDK stream constant", "[gpu][memexport]") {
+REX_TEST_CASE("Memexport stream format fields follow the stream constant", "[gpu][memexport]") {
   // EndianSwap 0:2, Format 8:13, NumericType 16:18, ComponentSwap 19, 0x4B0 20:31.
   const StreamFormat decoded =
       DecodeStreamFormat(0x4B0u << 20 | 1u << 19 | 3u << 16 | 26u << 8 | 5u);
@@ -82,13 +82,13 @@ REX_TEST_CASE("Memexport stream format fields follow the XDK stream constant", "
 }
 
 REX_TEST_CASE("Every memexport color format has a packing layout", "[gpu][memexport]") {
-  // GPUCOLORFORMAT in d3d9gpu.h, except 2_10_10_10_FLOAT which is for EDRAM only.
-  constexpr std::array<std::pair<u32, u32>, 21> kXdkFormats = {{
+  // GPUCOLORFORMAT, except 2_10_10_10_FLOAT which is for EDRAM only.
+  constexpr std::array<std::pair<u32, u32>, 21> kExportFormats = {{
       {2, 0},  {3, 1},  {4, 1},  {5, 1},  {6, 2},  {7, 2},  {8, 0},
       {9, 0},  {10, 1}, {14, 2}, {15, 1}, {16, 2}, {17, 2}, {24, 1},
       {25, 2}, {26, 3}, {30, 1}, {31, 2}, {32, 3}, {36, 2}, {37, 3},
   }};
-  for (const auto& [format, bytes_log2] : kXdkFormats) {
+  for (const auto& [format, bytes_log2] : kExportFormats) {
     INFO("format " << format);
     const std::optional<FormatLayout> layout = GetFormatLayout(format);
     if (!layout) {
