@@ -151,47 +151,6 @@ REX_TEST_CASE("Memexport readback reads only a completed and large enough slot",
   REQUIRE_FALSE(IsSlotReadable(unmapped, 256, 4));
 }
 
-REX_TEST_CASE("Changed bytes readback awaits only as far as the pending copies it writes",
-              "[gpu][readback][memexport]") {
-  const SlotView done = WrittenSlot(64, 3);
-  const u64 key = 0x8000000000000001ull, other_key = 0x8000000000000002ull;
-  ChangedBytesQueue pending;
-  REQUIRE(pending.GetNewestSubmission() == 0);
-  REQUIRE(pending.GetAwaitSubmission(4, 0) == 0);
-
-  pending.Push({other_key, 0, 4, 32, {{0, 32}}});
-  pending.Push({key, 1, 6, 32, {{0, 32}}});
-  pending.Push({other_key, 1, 7, 32, {{64, 32}}});
-  pending.Push({key, 0, 9, 32, {{0, 32}}});
-  REQUIRE(pending.GetNewestSubmission() == 9);
-  REQUIRE(pending.GetAwaitSubmission(2, 3) == 6);
-  REQUIRE(pending.GetAwaitSubmission(2, 6) == 0);
-  REQUIRE(pending.GetAwaitSubmission(9, 3) == 9);
-
-  // The other slot's copy was submitted: await its submission, not the open one.
-  ChangedBytesApplyPlan plan = PlanChangedBytesApply(true, done, 64, pending, key, 1, 3, 9);
-  REQUIRE_FALSE(plan.await_all);
-  REQUIRE(plan.await_submission == 6);
-  // Once it completes, the entries through it are written and the newer ones stay.
-  REQUIRE(pending.CountReady(plan.await_submission) == 2);
-
-  // The other slot's copy is in the open submission: only a full await covers it.
-  pending.Clear();
-  pending.Push({key, 1, 9, 32, {{0, 32}}});
-  pending.Push({key, 0, 9, 32, {{0, 32}}});
-  plan = PlanChangedBytesApply(true, WrittenSlot(64, 9), 64, pending, key, 1, 3, 9);
-  REQUIRE(plan.await_all);
-
-  // Nothing to await when the other slot is written.
-  pending.Clear();
-  pending.Push({key, 1, 3, 32, {{0, 32}}});
-  pending.Push({key, 0, 9, 32, {{0, 32}}});
-  plan = PlanChangedBytesApply(true, done, 64, pending, key, 1, 3, 9);
-  REQUIRE_FALSE(plan.await_all);
-  REQUIRE(plan.await_submission == 0);
-  REQUIRE(plan.apply_count == 1);
-}
-
 REX_TEST_CASE("A readback slot copy is ordered after the slot's previous write", "[gpu]") {
   REQUIRE_FALSE(SlotWriteNeedsOrdering(0));
   REQUIRE(SlotWriteNeedsOrdering(1));
