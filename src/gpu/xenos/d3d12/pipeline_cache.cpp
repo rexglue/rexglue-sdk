@@ -82,9 +82,9 @@ D3D12_BLEND GetDualSourceBlend(D3D12_BLEND blend) {
   }
 }
 
-template <D3D12_PIPELINE_STATE_SUBOBJECT_TYPE kType, typename T>
+template <D3D12_PIPELINE_STATE_SUBOBJECT_TYPE Type, typename T>
 struct alignas(void*) PipelineStreamSubobject {
-  D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type = kType;
+  D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type = Type;
   T value;
 };
 
@@ -105,14 +105,15 @@ HRESULT CreatePipelineWithBackStencilMasks(ID3D12Device* device,
                                        ops.StencilPassOp, ops.StencilFunc,
                                        read_mask,         write_mask};
   };
-  D3D12_DEPTH_STENCIL_DESC2 depth_stencil_2 = {};
-  depth_stencil_2.DepthEnable = depth_stencil.DepthEnable;
-  depth_stencil_2.DepthWriteMask = depth_stencil.DepthWriteMask;
-  depth_stencil_2.DepthFunc = depth_stencil.DepthFunc;
-  depth_stencil_2.StencilEnable = depth_stencil.StencilEnable;
-  depth_stencil_2.FrontFace =
-      face(depth_stencil.FrontFace, depth_stencil.StencilReadMask, depth_stencil.StencilWriteMask);
-  depth_stencil_2.BackFace = face(depth_stencil.BackFace, back_read_mask, back_write_mask);
+  const D3D12_DEPTH_STENCIL_DESC2 depth_stencil_2 = {
+      .DepthEnable = depth_stencil.DepthEnable,
+      .DepthWriteMask = depth_stencil.DepthWriteMask,
+      .DepthFunc = depth_stencil.DepthFunc,
+      .StencilEnable = depth_stencil.StencilEnable,
+      .FrontFace = face(depth_stencil.FrontFace, depth_stencil.StencilReadMask,
+                        depth_stencil.StencilWriteMask),
+      .BackFace = face(depth_stencil.BackFace, back_read_mask, back_write_mask),
+      .DepthBoundsTestEnable = FALSE};
 
   D3D12_RT_FORMAT_ARRAY rt_formats = {};
   std::copy(std::begin(desc.RTVFormats), std::end(desc.RTVFormats), rt_formats.RTFormats);

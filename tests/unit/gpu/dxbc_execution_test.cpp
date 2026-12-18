@@ -629,7 +629,8 @@ REX_TEST_CASE("DXBC cube map fetches don't blend across the edges of their faces
     for (size_t i = 0; i < draws.size(); ++i) {
       CAPTURE(use_computed_lod, i);
       constexpr f32 kX[] = {0.0f, 3.5f, 7.0f};
-      CHECK(results[i][0] == Float4{kX[i % 3], 2.0f, static_cast<f32>(kFaces[i / 3].second), 1.0f});
+      const size_t face = i / 3;
+      CHECK(results[i][0] == Float4{kX[i % 3], 2.0f, static_cast<f32>(kFaces[face].second), 1.0f});
     }
   }
 }
@@ -989,8 +990,10 @@ REX_TEST_CASE("DXBC converts fixed point fetches like the CPU model", "[gpu]") {
               draw.texture_swizzled_signs = static_cast<u8>(std::to_underlying(sign) * 0b01010101);
               draw.texture_conversion_bits =
                   rex::gpu::GetTextureConversionBits(guest, draw.texture_swizzled_signs);
-              draw.constants[0] = {(static_cast<f32>(texel % kSize) + 0.5f) / kSize,
-                                   (static_cast<f32>(texel / kSize) + 0.5f) / kSize, 0.0f, 0.0f};
+              const u32 column = texel % kSize;
+              const u32 row = texel / kSize;
+              draw.constants[0] = {(static_cast<f32>(column) + 0.5f) / kSize,
+                                   (static_cast<f32>(row) + 0.5f) / kSize, 0.0f, 0.0f};
               Float4 value;
               for (u32 i = 0; i < 4; ++i) {
                 const u32 field = (draw.texture_conversion_bits >> (i * 6)) & 0x3F;
@@ -1418,6 +1421,7 @@ REX_TEST_CASE("DXBC converts vertex fetches like the interpreter", "[gpu]") {
   using rex::xenos::VertexFormat;
   REQUIRE_WARP(device);
   std::vector<WARPDraw> draws;
+  draws.reserve(16);
   for (u32 i = 0; i < 16; ++i) {
     draws.push_back(VertexFetchDraw(static_cast<f32>(i) + 0.75f, kFetchMemoryDwords));
   }

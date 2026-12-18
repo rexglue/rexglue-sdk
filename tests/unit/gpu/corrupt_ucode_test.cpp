@@ -51,7 +51,7 @@ TEST_CASE("shaders with random words don't read outside them", "[gpu]") {
   // NOLINTNEXTLINE(bugprone-random-generator-seed): a fixed seed repeats a failure
   std::mt19937 random(1);
   for (u32 i = 0; i < 100; ++i) {
-    std::vector<u32> ucode((1 + random() % 12) * 3);
+    std::vector<u32> ucode(size_t{1 + random() % 12} * 3);
     for (u32& word : ucode) {
       word = random();
     }
