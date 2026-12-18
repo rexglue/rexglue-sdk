@@ -62,11 +62,6 @@ class VulkanSettings : public SettingOwner {
               "and keep whole quads executing after the early depth test with quad swaps rather "
               "than fine derivatives",
               kInitOnly);
-  REX_SETTING(bool, subgroup_vote_control_flow, false,
-              "Decide predicated execs, calls, jumps and loop breaks for the whole subgroup with "
-              "subgroup votes, as the console decides them for each vector of 64 pixels or "
-              "vertices, in the shader stages where the device supports subgroup votes",
-              kRequiresRestart);
   REX_SETTING(bool, cube_map_edge_filtering_off, false,
               "Sample cube maps without edge filtering across faces");
   REX_SETTING(bool, require_geometry_shader, !REX_PLATFORM_MAC,

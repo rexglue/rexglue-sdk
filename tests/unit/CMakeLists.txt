@@ -45,7 +45,6 @@ add_executable(
   gpu/imgui_overlay_test.cpp
   gpu/xenos_base_test.cpp
   gpu/spirv_control_flow_test.cpp
-  gpu/spirv_subgroup_vote_test.cpp
   gpu/debug_markers_test.cpp
   gpu/texture_lacking_components_test.cpp
   gpu/texture_fixed_conversion_test.cpp

@@ -45,8 +45,7 @@ SPIRVShaderTranslator::Features::Features(bool all)
       fragment_shader_sample_interlock(all),
       demote_to_helper_invocation(all),
       sample_rate_shading(all),
-      interlock_quad_swaps(false),
-      subgroup_vote_stages(all ? VK_SHADER_STAGE_ALL : 0) {}
+      interlock_quad_swaps(false) {}
 
 SPIRVShaderTranslator::Features::Features(const gpu::vulkan::VulkanDevice* const vulkan_device)
     : max_storage_buffer_range(vulkan_device->GetProperties().maxStorageBufferRange),
@@ -76,9 +75,6 @@ SPIRVShaderTranslator::Features::Features(const gpu::vulkan::VulkanDevice* const
   } else {
     spirv_version = spv::Spv_1_0;
   }
-  subgroup_vote_stages = GetSubgroupVoteStages(
-      spirv_version, vulkan_device->GetProperties().subgroupSupportedOperations,
-      vulkan_device->GetProperties().subgroupSupportedStages);
 }
 
 u64 SPIRVShaderTranslator::GetDefaultVertexShaderModification(
@@ -1407,12 +1403,9 @@ void SPIRVShaderTranslator::ProcessLoopEndInstruction(const ParsedLoopEndInstruc
   spv::Id condition = builder_->createBinOp(break_is_true ? spv::OpIEqual : spv::OpINotEqual,
                                             type_bool, loop_count, const_uint_0_);
   if (instr.is_predicated_break) {
-    // With subgroup votes, the break needs all lanes to match, so breaking on !p0 continues if p0
-    // is set in any lane.
     condition = builder_->createBinOp(
         instr.predicate_condition ? spv::OpLogicalOr : spv::OpLogicalAnd, type_bool, condition,
-        UsesSubgroupVotes() ? SubgroupVotePredicate(true, instr.predicate_condition)
-                            : builder_->createLoad(var_main_predicate_, spv::NoPrecision));
+        builder_->createLoad(var_main_predicate_, spv::NoPrecision));
   }
 
   spv::Block& body_block = *builder_->getBuildPoint();
@@ -1586,7 +1579,7 @@ void SPIRVShaderTranslator::ProcessJumpInstruction(const ParsedJumpInstruction& 
   } else {
     type = ParsedExecInstruction::Type::kUnconditional;
   }
-  UpdateExecConditionals(type, instr.bool_constant_index, instr.condition, true);
+  UpdateExecConditionals(type, instr.bool_constant_index, instr.condition);
 
   CloseInstructionPredication();
 
@@ -3330,40 +3323,8 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
   }
 }
 
-bool SPIRVShaderTranslator::UsesSubgroupVotes() const {
-  if (!subgroup_vote_control_flow_ || features_.spirv_version < spv::Spv_1_3) {
-    return false;
-  }
-  VkShaderStageFlagBits stage = VK_SHADER_STAGE_VERTEX_BIT;
-  if (IsPixelShader()) {
-    stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-  } else if (IsSPIRVTessEvalShader()) {
-    stage = VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT;
-  } else if (IsSPIRVComputeShader()) {
-    stage = VK_SHADER_STAGE_COMPUTE_BIT;
-  }
-  return (features_.subgroup_vote_stages & stage) != 0;
-}
-
-spv::Id SPIRVShaderTranslator::SubgroupVotePredicate(bool condition, bool all) {
-  builder_->addCapability(spv::CapabilityGroupNonUniformVote);
-  spv::Id predicate = builder_->createLoad(var_main_predicate_, spv::NoPrecision);
-  if (!condition) {
-    predicate = builder_->createUnaryOp(spv::OpLogicalNot, type_bool, predicate);
-  }
-  return builder_->createBinOp(all ? spv::OpGroupNonUniformAll : spv::OpGroupNonUniformAny,
-                               type_bool, builder_->makeUintConstant(spv::ScopeSubgroup),
-                               predicate);
-}
-
 void SPIRVShaderTranslator::UpdateExecConditionals(ParsedExecInstruction::Type type,
-                                                   u32 bool_constant_index, bool condition,
-                                                   bool is_jump) {
-  PredicateVote predicate_vote = PredicateVote::kPerLane;
-  if (type == ParsedExecInstruction::Type::kPredicated && UsesSubgroupVotes()) {
-    predicate_vote = is_jump ? PredicateVote::kAll : PredicateVote::kAny;
-  }
-
+                                                   u32 bool_constant_index, bool condition) {
   if (type == ParsedExecInstruction::Type::kConditional) {
     if (cf_exec_conditional_merge_ && cf_exec_bool_constant_or_predicate_ == bool_constant_index &&
         cf_exec_condition_ == condition) {
@@ -3372,7 +3333,7 @@ void SPIRVShaderTranslator::UpdateExecConditionals(ParsedExecInstruction::Type t
   } else if (type == ParsedExecInstruction::Type::kPredicated) {
     if (!cf_exec_predicate_written_ && cf_exec_conditional_merge_ &&
         cf_exec_bool_constant_or_predicate_ == kCFExecBoolConstantPredicate &&
-        cf_exec_condition_ == condition && cf_exec_predicate_vote_ == predicate_vote) {
+        cf_exec_condition_ == condition) {
       return;
     }
   } else {
@@ -3390,7 +3351,6 @@ void SPIRVShaderTranslator::UpdateExecConditionals(ParsedExecInstruction::Type t
 
   StartNewBlockIfTerminated();
   spv::Id condition_id;
-  bool branch_condition = condition;
   if (type == ParsedExecInstruction::Type::kConditional) {
     id_vector_temp_.clear();
     id_vector_temp_.push_back(const_int_0_);
@@ -3410,14 +3370,8 @@ void SPIRVShaderTranslator::UpdateExecConditionals(ParsedExecInstruction::Type t
         const_uint_0_);
     cf_exec_bool_constant_or_predicate_ = bool_constant_index;
   } else if (type == ParsedExecInstruction::Type::kPredicated) {
-    if (predicate_vote == PredicateVote::kPerLane) {
-      condition_id = builder_->createLoad(var_main_predicate_, spv::NoPrecision);
-    } else {
-      condition_id = SubgroupVotePredicate(condition, predicate_vote == PredicateVote::kAll);
-      branch_condition = true;
-    }
+    condition_id = builder_->createLoad(var_main_predicate_, spv::NoPrecision);
     cf_exec_bool_constant_or_predicate_ = kCFExecBoolConstantPredicate;
-    cf_exec_predicate_vote_ = predicate_vote;
   } else {
     REX_UNHANDLED_CASE(type);
     return;
@@ -3428,68 +3382,41 @@ void SPIRVShaderTranslator::UpdateExecConditionals(ParsedExecInstruction::Type t
   builder_->createSelectionMerge(cf_exec_conditional_merge_, spv::SelectionControlDontFlattenMask);
   spv::Block& inner_block = builder_->makeNewBlock();
   builder_->createConditionalBranch(condition_id,
-                                    branch_condition ? &inner_block : cf_exec_conditional_merge_,
-                                    branch_condition ? cf_exec_conditional_merge_ : &inner_block);
+                                    condition ? &inner_block : cf_exec_conditional_merge_,
+                                    condition ? cf_exec_conditional_merge_ : &inner_block);
   builder_->setBuildPoint(&inner_block);
 }
 
-void SPIRVShaderTranslator::UpdateInstructionPredication(bool predicated, bool condition,
-                                                         PredicateVote vote) {
+void SPIRVShaderTranslator::UpdateInstructionPredication(bool predicated, bool condition) {
   if (!predicated) {
     CloseInstructionPredication();
     return;
   }
 
   if (cf_instruction_predicate_merge_) {
-    if (cf_instruction_predicate_condition_ == condition &&
-        cf_instruction_predicate_vote_ == vote) {
+    if (cf_instruction_predicate_condition_ == condition) {
       return;
     }
     CloseInstructionPredication();
   }
 
-  // An exec run for the whole subgroup if any lane passes still needs the check per lane.
   if (!cf_exec_predicate_written_ && cf_exec_conditional_merge_ &&
       cf_exec_bool_constant_or_predicate_ == kCFExecBoolConstantPredicate &&
-      cf_exec_condition_ == condition &&
-      (cf_exec_predicate_vote_ != PredicateVote::kAny || vote == PredicateVote::kAny)) {
+      cf_exec_condition_ == condition) {
     return;
   }
 
   cf_instruction_predicate_condition_ = condition;
-  cf_instruction_predicate_vote_ = vote;
   StartNewBlockIfTerminated();
-  spv::Id predicate_id;
-  bool branch_condition = condition;
-  if (vote == PredicateVote::kPerLane) {
-    predicate_id = builder_->createLoad(var_main_predicate_, spv::NoPrecision);
-  } else {
-    predicate_id = SubgroupVotePredicate(condition, vote == PredicateVote::kAll);
-    branch_condition = true;
-  }
+  spv::Id predicate_id = builder_->createLoad(var_main_predicate_, spv::NoPrecision);
   spv::Block& predicated_block = builder_->makeNewBlock();
   cf_instruction_predicate_merge_ =
       new spv::Block(builder_->getUniqueId(), builder_->getBuildPoint()->getParent());
   builder_->createSelectionMerge(cf_instruction_predicate_merge_, spv::SelectionControlMaskNone);
   builder_->createConditionalBranch(
-      predicate_id, branch_condition ? &predicated_block : cf_instruction_predicate_merge_,
-      branch_condition ? cf_instruction_predicate_merge_ : &predicated_block);
+      predicate_id, condition ? &predicated_block : cf_instruction_predicate_merge_,
+      condition ? cf_instruction_predicate_merge_ : &predicated_block);
   builder_->setBuildPoint(&predicated_block);
-}
-
-void SPIRVShaderTranslator::StoreTextureFetchResult(const ParsedTextureFetchInstruction& instr,
-                                                    spv::Id value, bool run_for_subgroup) {
-  if (!run_for_subgroup) {
-    StoreResult(instr.result, value);
-    return;
-  }
-  spv::Id predicate = builder_->createLoad(var_main_predicate_, spv::NoPrecision);
-  if (!instr.predicate_condition) {
-    predicate = builder_->createUnaryOp(spv::OpLogicalNot, type_bool, predicate);
-  }
-  SPIRVBuilder::IfBuilder predicate_if(predicate, spv::SelectionControlMaskNone, *builder_);
-  StoreResult(instr.result, value);
-  predicate_if.MakeEndIf();
 }
 
 void SPIRVShaderTranslator::CloseInstructionPredication() {

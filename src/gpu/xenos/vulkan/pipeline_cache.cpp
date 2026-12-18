@@ -80,8 +80,6 @@ VulkanPipelineCache::VulkanPipelineCache(VulkanCommandProcessor& command_process
           command_processor.GetXenosSettings().resolution_scale_param_gen_texel_fraction.Get()),
       resolution_scale_vertex_fetch_guest_center_(
           command_processor.GetXenosSettings().resolution_scale_vertex_fetch_guest_center.Get()),
-      subgroup_vote_control_flow_(
-          command_processor.GetVulkanSettings().subgroup_vote_control_flow.Get()),
       texture_fixed_guest_values_(
           command_processor.GetXenosSettings().texture_fixed_guest_values.Get()),
       scaled_texture_offsets_(
@@ -112,7 +110,6 @@ std::unique_ptr<SPIRVShaderTranslator> VulkanPipelineCache::CreateShaderTranslat
   translator->SetResolutionScaleParamGenGuestPixel(resolution_scale_param_gen_guest_pixel_);
   translator->SetResolutionScaleParamGenTexelFraction(resolution_scale_param_gen_texel_fraction_);
   translator->SetResolutionScaleVertexFetchGuestCenter(resolution_scale_vertex_fetch_guest_center_);
-  translator->SetSubgroupVoteControlFlow(subgroup_vote_control_flow_);
   translator->SetTextureFixedGuestValues(texture_fixed_guest_values_);
   translator->SetScaledTextureOffsets(scaled_texture_offsets_);
   return translator;

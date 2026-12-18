@@ -52,8 +52,6 @@ struct SPIRVTranslateOptions {
   bool resolution_scale_param_gen_texel_fraction = false;
   /** Takes interpolants reaching a vertex fetch address at the guest pixel center. */
   bool resolution_scale_vertex_fetch_guest_center = false;
-  /** Decides predicated control flow for the whole subgroup where the features allow. */
-  bool subgroup_vote_control_flow = false;
   /** Converts fixed-point fetches to the console's values. */
   bool texture_fixed_guest_values = false;
   /** Texture offsets and getWeights in host texels for resolution scaled textures. */
@@ -125,7 +123,6 @@ class PreparedSPIRV {
         options.resolution_scale_param_gen_texel_fraction);
     translator.SetResolutionScaleVertexFetchGuestCenter(
         options.resolution_scale_vertex_fetch_guest_center);
-    translator.SetSubgroupVoteControlFlow(options.subgroup_vote_control_flow);
     translator.SetTextureFixedGuestValues(options.texture_fixed_guest_values);
     translator.SetScaledTextureOffsets(options.scaled_texture_offsets);
   }
