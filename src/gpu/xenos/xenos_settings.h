@@ -82,10 +82,6 @@ class XenosSettings : public SettingOwner {
               "Invalidate only the pages a CPU write touches instead of up to 64 pages around it. "
               "Fewer texture reloads, more write faults",
               kRequiresRestart);
-  REX_SETTING(bool, vertex_buffer_cpu_write_sync, false,
-              "Request the vertex buffers of a draw again after a CPU write to guest memory, even "
-              "when their fetch constants are unchanged. Off requests each vertex fetch constant "
-              "once per frame until it is rewritten, so a CPU write between draws can be missed");
   REX_SETTING(bool, occlusion_query_enable, true, "Enable host occlusion query handling");
   REX_SETTING(bool, readback_resolve_half_pixel_offset, false,
               "When draw resolution scaling is active, sample from the center of each scaled block "

@@ -196,8 +196,8 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   void InvalidateVertexBufferResidencyRange(u32 first_vfetch, u32 last_vfetch);
 
   /**
-   * With vertex_buffer_cpu_write_sync, marks every vertex fetch constant as needing a new upload
-   * when guest memory was invalidated since the last draw. Call before gathering the ranges.
+   * Marks every vertex fetch constant as needing a new upload when guest memory was invalidated
+   * since the last draw. Call before gathering the ranges.
    *
    * @param memory_generation The invalidation generation of the shared memory.
    */

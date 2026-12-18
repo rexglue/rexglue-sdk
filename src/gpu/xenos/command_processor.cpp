@@ -223,9 +223,6 @@ void CommandProcessor::InvalidateVertexBufferResidencyRange(u32 first_vfetch, u3
 }
 
 void CommandProcessor::RevalidateVertexBufferResidency(u64 memory_generation) {
-  if (!GetXenosSettings().vertex_buffer_cpu_write_sync.Get()) {
-    return;
-  }
   RevalidateVertexFetchSync(vertex_buffers_in_sync_, vertex_buffers_sync_generation_,
                             memory_generation);
 }
