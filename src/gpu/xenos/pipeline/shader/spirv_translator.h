@@ -1174,6 +1174,13 @@ class SPIRVShaderTranslator : public ShaderTranslator {
            !GetCurrentShader().GetMemExportEMWritten() && !FSIIsDepthStencilOff();
   }
   /**
+   * Returns whether the alpha passes the xenos::CompareFunction, not kAlways, against the
+   * reference. As on the console, denormals are not flushed, and of two different negative numbers,
+   * the alpha is always the lesser one.
+   */
+  spv::Id AlphaTest(spv::Id function, spv::Id alpha, spv::Id reference);
+
+  /**
    * On the Xenos 2x MSAA doubles the storage height and 4x MSAA doubles the storage width. Vulkan
    * 2x samples are bottom, top and 4x samples are TL, TR, BL, BR, remapped to T, B for 2x and to
    * TL, BL, TR, BR for 4x. 2x corresponds to Vulkan samples 1, 0 with native 2x MSAA and 0, 3 with

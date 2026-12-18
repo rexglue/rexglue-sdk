@@ -618,14 +618,10 @@ bool IsRT0DualSourceBlendNeeded(const xenos::RegisterFile& regs,
   }
   auto blend_control =
       regs.Get<xenos::reg::RB_BLENDCONTROL>(xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[0]);
-  // MIN and MAX ignore the factors on the host.
-  auto is_min_max = [](xenos::BlendOp op) {
-    return op == xenos::BlendOp::kMin || op == xenos::BlendOp::kMax;
-  };
-  return (!is_min_max(blend_control.color_comb_fcn) &&
+  return (!IsBlendMinMax(blend_control.color_comb_fcn) &&
           (IsSourceBlendFactor(blend_control.color_srcblend) ||
            IsSourceBlendFactor(blend_control.color_destblend))) ||
-         (!is_min_max(blend_control.alpha_comb_fcn) &&
+         (!IsBlendMinMax(blend_control.alpha_comb_fcn) &&
           (IsSourceBlendFactor(blend_control.alpha_srcblend) ||
            IsSourceBlendFactor(blend_control.alpha_destblend)));
 }

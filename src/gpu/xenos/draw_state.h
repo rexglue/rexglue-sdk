@@ -457,6 +457,11 @@ constexpr bool IsSourceBlendFactor(xenos::BlendFactor factor) {
          factor == xenos::BlendFactor::kSrcAlpha || factor == xenos::BlendFactor::kOneMinusSrcAlpha;
 }
 
+/** Whether a blend operation ignores its factors on the host. */
+constexpr bool IsBlendMinMax(xenos::BlendOp op) {
+  return op == xenos::BlendOp::kMin || op == xenos::BlendOp::kMax;
+}
+
 /**
  * Returns whether RT0's blend should take its source factors from a second pixel shader output
  * (dual-source blending). Host render targets store 16-bit fixed colors divided by 32 (the -32 to

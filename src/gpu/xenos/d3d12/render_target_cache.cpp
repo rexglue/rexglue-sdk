@@ -1001,7 +1001,14 @@ bool D3D12RenderTargetCache::Update(bool is_rasterization_done,
       RenderTarget* const* depth_and_color_render_targets = GetLastUpdateAccumulatedRenderTargets();
       PerformTransfersAndResolveClears(1 + xenos::kMaxColorRenderTargets,
                                        depth_and_color_render_targets, GetLastUpdateTransfers());
-      SetCommandListRenderTargets(depth_and_color_render_targets);
+      std::array<RenderTarget*, 1 + xenos::kMaxColorRenderTargets> bound_render_targets;
+      std::copy_n(depth_and_color_render_targets, bound_render_targets.size(),
+                  bound_render_targets.begin());
+      if (!normalized_depth_control.z_enable && !normalized_depth_control.stencil_enable) {
+        // The pipeline has no depth format.
+        bound_render_targets[0] = nullptr;
+      }
+      SetCommandListRenderTargets(bound_render_targets.data());
     } break;
     case Path::kPixelShaderInterlock: {
       TransitionEDRAMBuffer(D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -4169,6 +4176,7 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
             dest_d3d12_rt.GetResource(),
             dest_d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_RENDER_TARGET),
             D3D12_RESOURCE_STATE_RENDER_TARGET);
+        command_processor_.SubmitBarriers();
         if (clear_via_drawing) {
           D3D12_CPU_DESCRIPTOR_HANDLE clear_rtv_handle =
               dest_d3d12_rt.GetDescriptorLoadSeparate().IsValid()
@@ -4196,7 +4204,6 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
           command_processor_.SetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
           command_list.D3DDrawInstanced(3, 1, 0, 0);
         } else {
-          command_processor_.SubmitBarriers();
           command_list.D3DClearRenderTargetView(
               dest_d3d12_rt.GetDescriptorLoadSeparate().IsValid()
                   ? dest_d3d12_rt.GetDescriptorLoadSeparate().GetHandle()
