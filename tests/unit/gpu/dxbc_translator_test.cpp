@@ -187,8 +187,7 @@ REX_TEST_CASE("The DXBC translator stores a scalar eA write with the vector eA",
         translate(SecondMemExportStream::kVectorXYZ).size());
 }
 
-REX_TEST_CASE("The DXBC memexport checks all 12 bits of the Z marker of eA",
-              "[gpu][shader][dxbc][memexport]") {
+REX_TEST_CASE("The DXBC memexport checks all 12 bits of the Z marker of eA", "[gpu]") {
   XenosOwner settings;
   const std::vector<u32> ucode =
       rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kConstant);
@@ -211,8 +210,7 @@ REX_TEST_CASE("The DXBC memexport checks all 12 bits of the Z marker of eA",
   CHECK_FALSE(has_immediate({0x1, 0x96, 0x96, 0x96}));
 }
 
-REX_TEST_CASE("The DXBC vertex fetch masks the buffer base to physical memory",
-              "[gpu][shader][dxbc]") {
+REX_TEST_CASE("The DXBC vertex fetch masks the buffer base to physical memory", "[gpu]") {
   XenosOwner settings;
   const rex::test::DXBCShaderStats stats = rex::test::WalkDXBCShader(rex::test::TranslateDXBC(
       rex::test::BuildVertexUcode(1, 0), rex::xenos::ShaderType::kVertex, false, settings));
@@ -223,8 +221,7 @@ REX_TEST_CASE("The DXBC vertex fetch masks the buffer base to physical memory",
   CHECK_FALSE(std::ranges::search(stats.code, bounds_masks).empty());
 }
 
-REX_TEST_CASE("The DXBC memexport masks the stream base to physical memory",
-              "[gpu][shader][dxbc][memexport]") {
+REX_TEST_CASE("The DXBC memexport masks the stream base to physical memory", "[gpu]") {
   XenosOwner settings;
   const rex::test::DXBCShaderStats stats = rex::test::WalkDXBCShader(rex::test::TranslateDXBC(
       rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kConstant),
@@ -291,8 +288,7 @@ rex::test::DXBCShaderStats TranslateMemExport(const XenosOwner& settings) {
 
 }  // namespace
 
-REX_TEST_CASE("The DXBC memexport adds the signed round bias to the value",
-              "[gpu][shader][dxbc][memexport]") {
+REX_TEST_CASE("The DXBC memexport adds the signed round bias to the value", "[gpu]") {
   XenosOwner settings;
   const rex::test::DXBCShaderStats stats = TranslateMemExport(settings);
   constexpr u32 kBFI = std::to_underlying(rex::gpu::dxbc::Opcode::kBFI);
@@ -321,8 +317,7 @@ REX_TEST_CASE("The DXBC memexport adds the signed round bias to the value",
   CHECK(round_biases >= 2);
 }
 
-REX_TEST_CASE("The DXBC memexport scales a 1 bit signed normalized channel by 0",
-              "[gpu][shader][dxbc][memexport]") {
+REX_TEST_CASE("The DXBC memexport scales a 1 bit signed normalized channel by 0", "[gpu]") {
   XenosOwner settings;
   const rex::test::DXBCShaderStats stats = TranslateMemExport(settings);
   constexpr u32 kMul = std::to_underlying(rex::gpu::dxbc::Opcode::kMul);

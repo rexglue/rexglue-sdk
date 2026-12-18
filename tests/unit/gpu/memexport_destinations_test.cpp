@@ -71,8 +71,7 @@ std::unique_ptr<rex::gpu::Shader> AnalyzedMemExportShader(rex::test::SecondMemEx
 
 }  // namespace
 
-REX_TEST_CASE("A memexport stream is written when the host shader address checks pass",
-              "[gpu][memexport]") {
+REX_TEST_CASE("A memexport stream is written when the host shader address checks pass", "[gpu]") {
   CHECK(draw_state::IsMemExportStreamWritten(MakeStream(ColorFormat::k_8_8_8_8)));
   CHECK(draw_state::IsMemExportStreamWritten(MakeStream(ColorFormat::k_32_32_32_32_FLOAT)));
   // The unused format bits below the Z marker are not checked.
@@ -85,8 +84,7 @@ REX_TEST_CASE("A memexport stream is written when the host shader address checks
   CHECK(draw_state::IsMemExportStreamWritten(any_y));
 }
 
-REX_TEST_CASE("The host shader eA checks accept a stream constant plus an index",
-              "[gpu][memexport]") {
+REX_TEST_CASE("The host shader eA checks accept a stream constant plus an index", "[gpu]") {
   using rex::xenos::kMemExportAddressCheckShifts;
   using rex::xenos::kMemExportAddressCheckValues;
   const MemExportStream stream = MakeStream(ColorFormat::k_32_32_32_32_FLOAT, 0x3FFFFFFF, 0x7FFFFF);
@@ -107,7 +105,7 @@ REX_TEST_CASE("The host shader eA checks accept a stream constant plus an index"
   CHECK(32 - kMemExportAddressCheckShifts[2] == 12);
 }
 
-REX_TEST_CASE("A memexport stream the host shader drops is not written", "[gpu][memexport]") {
+REX_TEST_CASE("A memexport stream the host shader drops is not written", "[gpu]") {
   MemExportStream bad_x = MakeStream(ColorFormat::k_8_8_8_8);
   bad_x.dword_0 &= ~(u32{3} << 30);
   CHECK_FALSE(draw_state::IsMemExportStreamWritten(bad_x));
@@ -129,7 +127,7 @@ REX_TEST_CASE("A memexport stream the host shader drops is not written", "[gpu][
   CHECK_FALSE(draw_state::IsMemExportStreamWritten(MemExportStream{}));
 }
 
-REX_TEST_CASE("Memexport ranges follow the streams the host shader writes", "[gpu][memexport]") {
+REX_TEST_CASE("Memexport ranges follow the streams the host shader writes", "[gpu]") {
   const auto shader = AnalyzedMemExportShader(rex::test::SecondMemExportStream::kConstant);
   REQUIRE(shader->GetMemExportStreamConstants().size() == 2);
   auto regs = std::make_unique<RegisterFile>();
@@ -161,7 +159,7 @@ REX_TEST_CASE("Memexport ranges follow the streams the host shader writes", "[gp
   }
 }
 
-REX_TEST_CASE("Memexport ranges mask the stream base to physical memory", "[gpu][memexport]") {
+REX_TEST_CASE("Memexport ranges mask the stream base to physical memory", "[gpu]") {
   const auto shader = AnalyzedMemExportShader(rex::test::SecondMemExportStream::kConstant);
   REQUIRE(shader->GetMemExportStreamConstants().size() == 2);
   auto regs = std::make_unique<RegisterFile>();
@@ -188,8 +186,7 @@ REX_TEST_CASE("Memexport ranges mask the stream base to physical memory", "[gpu]
   }
 }
 
-REX_TEST_CASE("Memexport ranges read the float constant bank the host shaders use",
-              "[gpu][memexport]") {
+REX_TEST_CASE("Memexport ranges read the float constant bank the host shaders use", "[gpu]") {
   auto regs = std::make_unique<RegisterFile>();
   // SQ_PS_CONST of 0, which the drivers accept, still uploads pixel constants from c256.
   (*regs)[std::to_underlying(rex::xenos::Register::SQ_VS_CONST)] = 0;
@@ -216,7 +213,7 @@ REX_TEST_CASE("Memexport ranges read the float constant bank the host shaders us
   }
 }
 
-REX_TEST_CASE("Memexport destinations are known, none or unknown", "[gpu][memexport]") {
+REX_TEST_CASE("Memexport destinations are known, none or unknown", "[gpu]") {
   using draw_state::MemExportDestinations;
   CHECK(draw_state::ClassifyMemExportDestinations(false, 0, true) == MemExportDestinations::kNone);
   CHECK(draw_state::ClassifyMemExportDestinations(false, 2, true) == MemExportDestinations::kKnown);
@@ -233,8 +230,7 @@ REX_TEST_CASE("Memexport destinations are known, none or unknown", "[gpu][memexp
   CHECK(draw_state::IsMemExportWholeMemory(MemExportDestinations::kUnknown));
 }
 
-REX_TEST_CASE("Mixed known and unknown memexport streams take the whole memory",
-              "[gpu][memexport]") {
+REX_TEST_CASE("Mixed known and unknown memexport streams take the whole memory", "[gpu]") {
   const auto shader = AnalyzedMemExportShader(rex::test::SecondMemExportStream::kAddressRelative);
   REQUIRE(shader->HasUnknownMemExportStream());
   auto regs = std::make_unique<RegisterFile>();
@@ -251,7 +247,7 @@ REX_TEST_CASE("Mixed known and unknown memexport streams take the whole memory",
 }
 
 REX_TEST_CASE("Memexport ranges are complete only when the eA markers come from the streams",
-              "[gpu][memexport]") {
+              "[gpu]") {
   auto regs = std::make_unique<RegisterFile>();
   const auto set_float = [&regs](u32 constant, u32 component, float value) {
     (*regs)[std::to_underlying(rex::xenos::Register::SHADER_CONSTANT_000_X) + 4 * constant +
@@ -326,8 +322,7 @@ REX_TEST_CASE("A scalar eA write is an unknown stream the SPIR-V translator stor
         count_stores(SecondMemExportStream::kVectorXYZ));
 }
 
-REX_TEST_CASE("Byte ranges overlap with addresses wrapping at the buffer size",
-              "[gpu][memexport]") {
+REX_TEST_CASE("Byte ranges overlap with addresses wrapping at the buffer size", "[gpu]") {
   constexpr u32 kSize = 0x1000;
   CHECK(draw_state::DoWrappedByteRangesOverlap(0x100, 0x10, 0x108, 0x10, kSize));
   CHECK(draw_state::DoWrappedByteRangesOverlap(0x108, 0x10, 0x100, 0x10, kSize));
@@ -350,8 +345,7 @@ REX_TEST_CASE("Byte ranges overlap with addresses wrapping at the buffer size",
   CHECK(draw_state::DoWrappedByteRangesOverlap(0x800, 0x4, 0x10, kSize, kSize));
 }
 
-REX_TEST_CASE("Memexporting draws copy guest indices only when an export may write them",
-              "[gpu][memexport]") {
+REX_TEST_CASE("Memexporting draws copy guest indices only when an export may write them", "[gpu]") {
   constexpr u32 kSize = u32{1} << 29;
   const std::vector<draw_state::MemExportRange> ranges = {
       draw_state::MemExportRange(0x1000, 0x400), draw_state::MemExportRange(0x2000, 0x100)};
@@ -376,7 +370,7 @@ REX_TEST_CASE("Memexporting draws copy guest indices only when an export may wri
   CHECK_FALSE(draw_state::IsMemExportIndexSnapshotNeeded(0x5000, 0x20, false, mirrored, kSize));
 }
 
-REX_TEST_CASE("A memexporting shader selects synchronous pipeline creation", "[gpu][memexport]") {
+REX_TEST_CASE("A memexporting shader selects synchronous pipeline creation", "[gpu]") {
   using rex::test::SecondMemExportStream;
   const auto analyzed = [](rex::xenos::ShaderType type, const std::vector<u32>& ucode) {
     auto shader = std::make_unique<rex::gpu::Shader>(type, 2, ucode.data(), ucode.size(),

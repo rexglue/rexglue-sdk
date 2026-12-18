@@ -61,7 +61,7 @@ u32 Bits(f32 value) {
 
 }  // namespace
 
-REX_TEST_CASE("Memexport stream format fields follow the stream constant", "[gpu][memexport]") {
+REX_TEST_CASE("Memexport stream format fields follow the stream constant", "[gpu]") {
   // EndianSwap 0:2, Format 8:13, NumericType 16:18, ComponentSwap 19, 0x4B0 20:31.
   const StreamFormat decoded =
       DecodeStreamFormat(0x4B0u << 20 | 1u << 19 | 3u << 16 | 26u << 8 | 5u);
@@ -81,7 +81,7 @@ REX_TEST_CASE("Memexport stream format fields follow the stream constant", "[gpu
   CHECK(uint.IsInteger());
 }
 
-REX_TEST_CASE("Every memexport color format has a packing layout", "[gpu][memexport]") {
+REX_TEST_CASE("Every memexport color format has a packing layout", "[gpu]") {
   // GPUCOLORFORMAT, except 2_10_10_10_FLOAT which is for EDRAM only.
   constexpr std::array<std::pair<u32, u32>, 21> kExportFormats = {{
       {2, 0},  {3, 1},  {4, 1},  {5, 1},  {6, 2},  {7, 2},  {8, 0},
@@ -113,7 +113,7 @@ REX_TEST_CASE("Every memexport color format has a packing layout", "[gpu][memexp
   }
 }
 
-REX_TEST_CASE("Memexport signed channels round away from zero by half a step", "[gpu][memexport]") {
+REX_TEST_CASE("Memexport signed channels round away from zero by half a step", "[gpu]") {
   // Losing the bias makes all of these 0.
   CHECK(Channel(-1.0f, 8, kSnorm) == 0x81);
   CHECK(Channel(-0.5f, 8, kSnorm) == 0xC0);
@@ -133,7 +133,7 @@ REX_TEST_CASE("Memexport signed channels round away from zero by half a step", "
   CHECK(Channel(1.0f, 2, kSnorm) == 0b01);
 }
 
-REX_TEST_CASE("Memexport unsigned channels round half up and saturate", "[gpu][memexport]") {
+REX_TEST_CASE("Memexport unsigned channels round half up and saturate", "[gpu]") {
   CHECK(Channel(1.0f, 8, kUnorm) == 0xFF);
   CHECK(Channel(0.5f, 8, kUnorm) == 0x80);
   CHECK(Channel(-1.0f, 8, kUnorm) == 0);
@@ -152,7 +152,7 @@ REX_TEST_CASE("Memexport unsigned channels round half up and saturate", "[gpu][m
   }
 }
 
-REX_TEST_CASE("Memexport packs fixed channels from X up", "[gpu][memexport]") {
+REX_TEST_CASE("Memexport packs fixed channels from X up", "[gpu]") {
   CHECK(Pack(ColorFormat::k_8_8_8_8, kUnorm, {1.0f, 0.0f, 0.5f, 1.0f})[0] == 0xFF8000FFu);
   CHECK(Pack(ColorFormat::k_8_8_8_8, kUnorm, {1.0f, 0.0f, 0.5f, 1.0f}, true)[0] == 0xFFFF0080u);
   CHECK(Pack(ColorFormat::k_5_6_5, kUnorm, {1.0f, 1.0f, 0.0f, 0.0f})[0] == 0x7FFu);
@@ -173,7 +173,7 @@ REX_TEST_CASE("Memexport packs fixed channels from X up", "[gpu][memexport]") {
   CHECK(fixed16[3] == 0);
 }
 
-REX_TEST_CASE("Memexport packs float channels", "[gpu][memexport]") {
+REX_TEST_CASE("Memexport packs float channels", "[gpu]") {
   CHECK(Pack(ColorFormat::k_16_FLOAT, kUnorm, {1.0f, 2.0f, 3.0f, 4.0f})[0] == 0x3C00u);
   CHECK(Pack(ColorFormat::k_16_16_FLOAT, kUnorm, {1.0f, -2.0f, 3.0f, 4.0f})[0] == 0xC0003C00u);
   const std::array<u32, 4> half4 =
@@ -190,13 +190,13 @@ REX_TEST_CASE("Memexport packs float channels", "[gpu][memexport]") {
   CHECK(float4 == std::array<u32, 4>{Bits(1.0f), Bits(2.0f), Bits(3.0f), Bits(4.0f)});
 }
 
-REX_TEST_CASE("Memexport swap_rb on float formats swaps red and blue", "[gpu][memexport]") {
+REX_TEST_CASE("Memexport swap_rb on float formats swaps red and blue", "[gpu]") {
   const std::array<f32, 4> rgba = {1.0f, 2.0f, 3.0f, 4.0f};
   CHECK(Pack(ColorFormat::k_32_FLOAT, 0, rgba, true)[0] == Bits(3.0f));
   CHECK(Pack(ColorFormat::k_32_32_FLOAT, 0, rgba, true)[1] == Bits(2.0f));
 }
 
-REX_TEST_CASE("Memexport endian swaps work on dwords of the element", "[gpu][memexport]") {
+REX_TEST_CASE("Memexport endian swaps work on dwords of the element", "[gpu]") {
   const std::array<u32, 4> value = {0x11223344u, 0x55667788u, 0x99AABBCCu, 0xDDEEFF00u};
   CHECK(SwapEndian128(value, Endian128::kNone) == value);
   CHECK(SwapEndian128(value, Endian128::k8in16)[0] == 0x22114433u);

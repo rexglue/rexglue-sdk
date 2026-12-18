@@ -70,8 +70,7 @@ REX_TEST_CASE("The other shared memory usages keep their masks", "[gpu]") {
   CHECK(upload.access_mask == VK_ACCESS_TRANSFER_WRITE_BIT);
 }
 
-REX_TEST_CASE("A memexporting draw orders earlier guest draw reads before its writes",
-              "[gpu][vulkan][memexport]") {
+REX_TEST_CASE("A memexporting draw orders earlier guest draw reads before its writes", "[gpu]") {
   using rex::gpu::vulkan::GetSharedMemoryUsageBarrier;
   using rex::gpu::vulkan::SharedMemoryUsageBarrier;
   constexpr SharedMemoryUsage kDraw = SharedMemoryUsage::kGuestDrawReadWrite;

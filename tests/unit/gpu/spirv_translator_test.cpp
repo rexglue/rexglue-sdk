@@ -1574,8 +1574,7 @@ REX_TEST_CASE("A failed translation is not published by the translator", "[gpu]"
   CHECK_FALSE(translation->IsTranslated());
 }
 
-REX_TEST_CASE("The SPIR-V memexport checks all 12 bits of the Z marker of eA",
-              "[gpu][shader][memexport]") {
+REX_TEST_CASE("The SPIR-V memexport checks all 12 bits of the Z marker of eA", "[gpu]") {
   constexpr u32 kOpTypeInt = 21;
   constexpr u32 kOpTypeVector = 23;
   constexpr u32 kOpConstant = 43;
@@ -1662,7 +1661,7 @@ std::set<u32> SPIRVAndMasks(const std::vector<u32>& words) {
 
 }  // namespace
 
-REX_TEST_CASE("The SPIR-V vertex fetch masks the buffer base to physical memory", "[gpu][shader]") {
+REX_TEST_CASE("The SPIR-V vertex fetch masks the buffer base to physical memory", "[gpu]") {
   rex::test::SPIRVTranslateOptions options;
   options.type = rex::xenos::ShaderType::kVertex;
   const std::set<u32> masks =
@@ -1670,8 +1669,7 @@ REX_TEST_CASE("The SPIR-V vertex fetch masks the buffer base to physical memory"
   CHECK(masks.contains(0x1FFFFFFFu >> 2));
 }
 
-REX_TEST_CASE("The SPIR-V memexport masks the stream base to physical memory",
-              "[gpu][shader][memexport]") {
+REX_TEST_CASE("The SPIR-V memexport masks the stream base to physical memory", "[gpu]") {
   rex::test::SPIRVTranslateOptions options;
   options.type = rex::xenos::ShaderType::kVertex;
   const std::set<u32> masks = SPIRVAndMasks(rex::test::TranslateSPIRV(
@@ -1679,8 +1677,7 @@ REX_TEST_CASE("The SPIR-V memexport masks the stream base to physical memory",
   CHECK(masks.contains(0x1FFFFFFFu));
 }
 
-REX_TEST_CASE("The SPIR-V memexport saturates integer channels to their range",
-              "[gpu][shader][memexport]") {
+REX_TEST_CASE("The SPIR-V memexport saturates integer channels to their range", "[gpu]") {
   constexpr u32 kOpExtInst = 12;
   constexpr u32 kOpTypeFloat = 22;
   constexpr u32 kOpConstant = 43;

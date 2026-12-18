@@ -36,7 +36,7 @@ bool Contains(const std::vector<u64>& keys, u64 key) {
 
 }  // namespace
 
-REX_TEST_CASE("The legacy readback resolve bool selects fast mode", "[gpu][readback]") {
+REX_TEST_CASE("The legacy readback resolve bool selects fast mode", "[gpu]") {
   REQUIRE(SelectResolveMode(ReadbackResolveMode::kDisabled, false, true) ==
           ReadbackResolveMode::kFast);
   REQUIRE(SelectResolveMode(ReadbackResolveMode::kDisabled, false, false) ==
@@ -53,7 +53,7 @@ REX_TEST_CASE("The legacy readback resolve bool selects fast mode", "[gpu][readb
 }
 
 REX_TEST_CASE("An evicted readback slot is not destroyed before its submission completes",
-              "[gpu][readback]") {
+              "[gpu]") {
   // Written in submission 7, only 5 has completed: destroy after 7.
   REQUIRE(GetSlotRetireSubmission(7, 5) == 7);
   REQUIRE_FALSE(IsSlotWriteComplete(7, 5));
@@ -63,8 +63,7 @@ REX_TEST_CASE("An evicted readback slot is not destroyed before its submission c
   REQUIRE(GetSlotRetireSubmission(0, 0) == 0);
 }
 
-REX_TEST_CASE("Readback eviction removes aged entries, then the least recently used",
-              "[gpu][readback]") {
+REX_TEST_CASE("Readback eviction removes aged entries, then the least recently used", "[gpu]") {
   std::vector<EvictionCandidate> candidates = {
       {1, 100}, {2, 30}, {3, 99}, {4, 98}, {5, 100}, {6, 97},
   };
@@ -86,8 +85,7 @@ REX_TEST_CASE("Readback eviction removes aged entries, then the least recently u
   REQUIRE(SelectEvictions(candidates, 10, 8, 60).empty());
 }
 
-REX_TEST_CASE("Fast resolve readback never reads a slot whose submission is pending",
-              "[gpu][readback]") {
+REX_TEST_CASE("Fast resolve readback never reads a slot whose submission is pending", "[gpu]") {
   constexpr u32 kLength = 4096;
   constexpr u64 kCurrent = 10;
 
@@ -120,8 +118,7 @@ REX_TEST_CASE("Fast resolve readback never reads a slot whose submission is pend
   }
 }
 
-REX_TEST_CASE("Resolve readback misses on an empty, small or unwritten previous slot",
-              "[gpu][readback]") {
+REX_TEST_CASE("Resolve readback misses on an empty, small or unwritten previous slot", "[gpu]") {
   constexpr u32 kLength = 4096;
   SlotView empty;
   SlotView small = WrittenSlot(kLength / 2, 3);
@@ -144,8 +141,7 @@ REX_TEST_CASE("Resolve readback misses on an empty, small or unwritten previous 
               .source == ResolveReadSource::kNone);
 }
 
-REX_TEST_CASE("Memexport readback reads only a completed and large enough slot",
-              "[gpu][readback]") {
+REX_TEST_CASE("Memexport readback reads only a completed and large enough slot", "[gpu]") {
   REQUIRE(IsSlotReadable(WrittenSlot(256, 4), 256, 4));
   REQUIRE_FALSE(IsSlotReadable(WrittenSlot(256, 5), 256, 4));
   REQUIRE_FALSE(IsSlotReadable(WrittenSlot(128, 4), 256, 4));
@@ -155,8 +151,7 @@ REX_TEST_CASE("Memexport readback reads only a completed and large enough slot",
   REQUIRE_FALSE(IsSlotReadable(unmapped, 256, 4));
 }
 
-REX_TEST_CASE("A readback slot copy is ordered after the slot's previous write",
-              "[gpu][readback]") {
+REX_TEST_CASE("A readback slot copy is ordered after the slot's previous write", "[gpu]") {
   REQUIRE_FALSE(SlotWriteNeedsOrdering(0));
   REQUIRE(SlotWriteNeedsOrdering(1));
   REQUIRE(SlotWriteNeedsOrdering(42));
