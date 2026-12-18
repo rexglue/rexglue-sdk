@@ -64,9 +64,6 @@ class DXBCShaderTranslator::ALUCodeEmitter {
       case alu::IntOp::kMultiplyHigh:
         a_.OpUMul(dest, dxbc::Dest::Null(), a, b);
         break;
-      case alu::IntOp::kMultiplyHigh:
-        a_.OpUMul(dest, dxbc::Dest::Null(), a, b);
-        break;
       case alu::IntOp::kMin:
         a_.OpUMin(dest, a, b);
         break;

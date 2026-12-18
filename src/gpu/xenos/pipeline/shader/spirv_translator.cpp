@@ -3653,11 +3653,12 @@ spv::Id SPIRVShaderTranslator::ApplyOperandModifiers(spv::Id operand_value,
   }
   if (original_operand.is_absolute_value || force_absolute) {
     StartNewBlockIfTerminated();
-    operand_value = ALUAbsolute(operand_value);
+    operand_value = builder_->CreateUnaryBuiltinCall(type, ext_inst_glsl_std_450_, GLSLstd450FAbs,
+                                                     operand_value);
   }
   if (original_operand.is_negated != invert_negate) {
     StartNewBlockIfTerminated();
-    operand_value = ALUNegate(operand_value);
+    operand_value = builder_->CreateNoContractionUnaryOp(spv::OpFNegate, type, operand_value);
   }
   return operand_value;
 }
@@ -3840,13 +3841,10 @@ void SPIRVShaderTranslator::StoreResult(const InstructionResult& result, spv::Id
       value != spv::NoResult ? static_cast<unsigned int>(builder_->getNumComponents(value)) : 0;
 
   if (is_clamped && non_constant_components) {
-    // A depth is clamped in any case, without a NaN.
-    value = result.storage_target == InstructionStorageTarget::kDepth
-                ? builder_->CreateTriBuiltinCall(type_float_vectors[value_num_components - 1],
-                                                 ext_inst_glsl_std_450_, GLSLstd450NClamp, value,
-                                                 const_float_vectors_0[value_num_components - 1],
-                                                 const_float_vectors_1[value_num_components - 1])
-                : ALUSaturate(value);
+    value = builder_->CreateTriBuiltinCall(type_float_vectors[value_num_components - 1],
+                                           ext_inst_glsl_std_450_, GLSLstd450NClamp, value,
+                                           const_float_vectors_0[value_num_components - 1],
+                                           const_float_vectors_1[value_num_components - 1]);
   }
 
   u32 used_result_components = result.GetUsedResultComponents();

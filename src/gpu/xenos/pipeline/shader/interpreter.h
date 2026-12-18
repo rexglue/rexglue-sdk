@@ -124,13 +124,9 @@ class ShaderInterpreter {
   };
 
   static f32 FlushDenormal(f32 value) {
-    return std::bit_cast<f32>(alu::FlushDenormalBits(std::bit_cast<u32>(value)));
-  }
-  /** Comparisons see denormals as zeros. All are false with a NaN. */
-  static bool IsEqual(f32 a, f32 b) { return FlushDenormal(a) == FlushDenormal(b); }
-  static bool IsGreater(f32 a, f32 b) { return std::isgreater(FlushDenormal(a), FlushDenormal(b)); }
-  static bool IsGreaterEqual(f32 a, f32 b) {
-    return std::isgreaterequal(FlushDenormal(a), FlushDenormal(b));
+    u32 bits = std::bit_cast<u32>(value);
+    bits &= (bits & UINT32_C(0x7F800000)) ? ~UINT32_C(0) : (UINT32_C(1) << 31);
+    return std::bit_cast<f32>(bits);
   }
 
   u32 GetTempRegisterIndex(u32 address, bool is_relative) const {

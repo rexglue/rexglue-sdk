@@ -19,7 +19,6 @@
 
 #include <rex/assert.h>
 #include "gpu/xenos/pipeline/shader/dxbc.h"
-#include "gpu/xenos/pipeline/shader/dxbc_alu_code_emitter.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
@@ -1254,26 +1253,6 @@ dxbc::Src DXBCShaderTranslator::LoadOperand(const InstructionOperand& operand,
       return dxbc::Src::LF(0.0f);
   }
 
-  // The console's sign changes keep the other bits of NaNs and denormals.
-  const bool modifies_bits =
-      RoundsTowardZero() && (operand.is_absolute_value || operand.is_negated);
-  if (modifies_bits) {
-    u32 temp = src.index_1d.index;
-    if (!temp_pushed_out) {
-      temp = PushSystemTemp();
-      temp_pushed_out = true;
-    }
-    if (operand.is_absolute_value) {
-      a_.OpAnd(dxbc::Dest::R(temp, used_swizzle_components), src, dxbc::Src::LU(0x7FFFFFFF));
-      src = dxbc::Src::R(temp);
-    }
-    if (operand.is_negated) {
-      a_.OpXOr(dxbc::Dest::R(temp, used_swizzle_components), src,
-               dxbc::Src::LU(UINT32_C(0x80000000)));
-      src = dxbc::Src::R(temp);
-    }
-  }
-
   u32 swizzle = 0;
   for (u32 i = 0; i < 4; ++i) {
     SwizzleSource component =
@@ -1283,7 +1262,7 @@ dxbc::Src DXBCShaderTranslator::LoadOperand(const InstructionOperand& operand,
   }
   src = src.Swizzle(swizzle);
 
-  return modifies_bits ? src : src.WithModifiers(operand.is_absolute_value, operand.is_negated);
+  return src.WithModifiers(operand.is_absolute_value, operand.is_negated);
 }
 
 void DXBCShaderTranslator::LoadRelativeIndex(InstructionStorageAddressingMode addressing_mode,
@@ -1309,15 +1288,6 @@ void DXBCShaderTranslator::BoundRelativeRegisterIndex(
            dxbc::Src::LU(GetRegisterCount()));
   a_.OpMovC(index_dest, dxbc::Src::R(system_temp_relative_index_, dxbc::Src::kYYYY), index_src,
             dxbc::Src::LU(out_of_range_index));
-}
-
-void DXBCShaderTranslator::EmitALUSaturate(const dxbc::Dest& dest, const dxbc::Src& src) {
-  if (RoundsTowardZero()) {
-    ALUCodeEmitter emitter(*this, dest.write_mask);
-    a_.OpMov(dest, alu::EmitSaturate(emitter, emitter.Bits(src)));
-  } else {
-    a_.OpMov(dest, src, true);
-  }
 }
 
 void DXBCShaderTranslator::StoreResult(const InstructionResult& result, const dxbc::Src& src,
@@ -1425,14 +1395,8 @@ void DXBCShaderTranslator::StoreResult(const InstructionResult& result, const dx
     }
   }
   if (used_write_mask != constant_mask) {
-    const u32 value_mask = used_write_mask & ~constant_mask;
-    const dxbc::Src value(src.SwizzleSwizzled(src_additional_swizzle));
-    // A depth is clamped in any case, without a NaN.
-    if (is_clamped && result.storage_target != InstructionStorageTarget::kDepth) {
-      EmitALUSaturate(dest.Mask(value_mask), value);
-    } else {
-      a_.OpMov(dest.Mask(value_mask), value, is_clamped);
-    }
+    a_.OpMov(dest.Mask(used_write_mask & ~constant_mask),
+             src.SwizzleSwizzled(src_additional_swizzle), is_clamped);
   }
   if (constant_mask) {
     a_.OpMov(dest.Mask(constant_mask), dxbc::Src::LF(static_cast<f32>(constant_1_mask & 1),

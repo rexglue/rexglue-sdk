@@ -1146,8 +1146,6 @@ class DXBCShaderTranslator : public ShaderTranslator {
    */
   void BoundRelativeRegisterIndex(InstructionStorageAddressingMode addressing_mode, u32 offset,
                                   u32 out_of_range_index);
-  /** Saturates with the console's handling of NaNs and denormals if RoundsTowardZero. */
-  void EmitALUSaturate(const dxbc::Dest& dest, const dxbc::Src& src);
   /**
    * Writes src, which must be usable as a vector `mov` source including to x#, to an instruction
    * result target.

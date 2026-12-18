@@ -30,7 +30,6 @@
 #include <rex/xenos/state.h>
 #include <rex/xenos/ucode.h>
 
-#include "alu_precision_scope.h"
 #include "d3d12_warp_draw.h"
 #include "dxbc_translate_fixture.h"
 #include "fake_title_context.h"
