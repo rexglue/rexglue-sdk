@@ -157,7 +157,6 @@ A counter counts what happened in one frame, unless the table marks it as a gaug
 | `transient_descriptor_sets` | GPU, Vulkan | Single transient descriptor sets allocated |
 | `shared_memory_upload_bytes` | GPU, both drivers | Bytes of guest memory uploaded to the GPU copy of guest memory |
 | `shared_memory_upload_ranges` | GPU, both drivers | Ranges of those uploads |
-| `shared_memory_early_uploads` | GPU, Vulkan | Upload requests recorded ahead of the submission with `gpu.vulkan.early_shared_memory_uploads` |
 | `shared_memory_write_invalidations` | GPU, both drivers | CPU writes that invalidated pages of the GPU copy of guest memory |
 | `shared_memory_write_faults` | GPU, both drivers | CPU write faults on watched pages that invalidated the GPU copy of guest memory |
 | `vertex_fetch_range_requests` | GPU, both drivers | Requests of vertex buffer ranges for draws |
@@ -185,13 +184,9 @@ A counter counts what happened in one frame, unless the table marks it as a gaug
 | `host_viewport_recomputed` | GPU, both drivers | Draws that computed the host viewport instead of reusing the one of an earlier draw |
 | `zpd_events` | GPU, both drivers | Z pass done events (`PM4_EVENT_WRITE_ZPD`), which begin or end an occlusion query |
 | `zpd_host_results` | GPU, both drivers | Occlusion query results the host GPU counted and wrote to the guest, instead of the fake sample count |
-| `zpd_query_splits` | GPU, both drivers | With `gpu.xenos.zpd_query_lifecycle`, submission ends inside an occlusion query, where its host query closes a segment and resumes in the next submission |
 | `viz_query_events` | GPU, both drivers | Visibility query begin and end packets (`PM4_VIZ_QUERY`) |
-| `viz_predicated_draws` | GPU, both drivers | With `gpu.xenos.viz_predication`, conditional draws recorded under a host predicate from their ID's survey |
 | `extent_events` | GPU, both drivers | Screen extent events (`PM4_EVENT_WRITE_EXT`) |
-| `screen_extent_vertices` | GPU, both drivers | With `gpu.xenos.screen_extent_draw_bounds`, vertices processed on the CPU for the bounds of draws |
-| `memexport_whole_memory_draws` | GPU, both drivers | Memory exporting draws that marked all of guest memory as written, because an export may write through an address that is not a stream constant (`gpu.xenos.memexport_unknown_streams`), or a stream constant failed the address checks while the eA multiplier is not const0100, so the shader may still write through it |
-| `memexport_readback_changed_bytes` | GPU, both drivers | Bytes memexport readback wrote to guest memory because a draw changed them (`gpu.xenos.readback_memexport_changed_bytes`) |
+| `memexport_whole_memory_draws` | GPU, both drivers | Memory exporting draws that marked all of guest memory as written, because an export may write through an address that is not a stream constant, or a stream constant failed the address checks while the eA multiplier is not const0100, so the shader may still write through it |
 | `memexport_index_snapshots` | GPU, Vulkan | Memory exporting draws with guest indices that copied the indices first, because an export of the draw may write them. Direct3D 12 copies the indices of every such draw |
 | `xma_frames_decoded` | kernel | XMA audio decode passes that did work |
 | `functions_dispatched` | kernel | Guest functions the host called |
