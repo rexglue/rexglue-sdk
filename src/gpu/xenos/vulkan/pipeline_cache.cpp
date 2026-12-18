@@ -906,15 +906,6 @@ bool VulkanPipelineCache::TranslateShaders(VulkanShader::VulkanTranslation* vert
   return true;
 }
 
-bool VulkanPipelineCache::AreAsyncPipelineShadersAllowed(
-    const VulkanShader::VulkanTranslation* vertex_shader,
-    const VulkanShader::VulkanTranslation* pixel_shader) const {
-  REX_ASSERT(vertex_shader->GetShader().IsUcodeAnalyzed());
-  return draw_state::AreAsyncPipelineShadersAllowed(
-      vertex_shader->GetShader(), pixel_shader ? &pixel_shader->GetShader() : nullptr,
-      command_processor_.GetVulkanSettings().async_vertex_only_pipelines.Get());
-}
-
 bool VulkanPipelineCache::ConfigurePipeline(
     VulkanShader::VulkanTranslation* vertex_shader, VulkanShader::VulkanTranslation* pixel_shader,
     const PrimitiveProcessor::ProcessingResult& primitive_processing_result,

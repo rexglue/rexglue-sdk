@@ -397,34 +397,3 @@ REX_TEST_CASE("A memexporting shader selects synchronous pipeline creation", "[g
   CHECK_FALSE(draw_state::IsAsyncPipelineCreationAllowed(*export_vertex, nullptr));
   CHECK_FALSE(draw_state::IsAsyncPipelineCreationAllowed(*plain_vertex, export_pixel.get()));
 }
-
-REX_TEST_CASE("A pipeline without a pixel shader is created asynchronously only with the setting",
-              "[gpu][memexport]") {
-  using rex::test::SecondMemExportStream;
-  const std::vector<u32> plain_vertex_ucode = rex::test::BuildVertexUcode(2, 1);
-  const std::vector<u32> plain_pixel_ucode = rex::test::BuildTrivialPixelUcode();
-  rex::gpu::Shader plain_vertex(rex::xenos::ShaderType::kVertex, 2, plain_vertex_ucode.data(),
-                                plain_vertex_ucode.size(), std::endian::native);
-  rex::gpu::Shader plain_pixel(rex::xenos::ShaderType::kPixel, 3, plain_pixel_ucode.data(),
-                               plain_pixel_ucode.size(), std::endian::native);
-  rex::string::StringBuffer disasm;
-  plain_vertex.AnalyzeUcode(disasm, {});
-  plain_pixel.AnalyzeUcode(disasm, {});
-  const auto export_vertex = AnalyzedMemExportShader(SecondMemExportStream::kConstant);
-  const auto export_pixel = AnalyzedMemExportShader(SecondMemExportStream::kConstant, true);
-  REQUIRE(export_vertex->GetMemExportEMWritten());
-
-  // A pixel shader allows it whatever the setting, and memexport is left to the sync setting.
-  for (const bool vertex_only : {false, true}) {
-    CAPTURE(vertex_only);
-    CHECK(draw_state::AreAsyncPipelineShadersAllowed(plain_vertex, &plain_pixel, vertex_only));
-    CHECK(draw_state::AreAsyncPipelineShadersAllowed(*export_vertex, &plain_pixel, vertex_only));
-    CHECK(
-        draw_state::AreAsyncPipelineShadersAllowed(plain_vertex, export_pixel.get(), vertex_only));
-  }
-  // Without one only with the setting, and never with a memexporting vertex shader.
-  CHECK_FALSE(draw_state::AreAsyncPipelineShadersAllowed(plain_vertex, nullptr, false));
-  CHECK(draw_state::AreAsyncPipelineShadersAllowed(plain_vertex, nullptr, true));
-  CHECK_FALSE(draw_state::AreAsyncPipelineShadersAllowed(*export_vertex, nullptr, false));
-  CHECK_FALSE(draw_state::AreAsyncPipelineShadersAllowed(*export_vertex, nullptr, true));
-}

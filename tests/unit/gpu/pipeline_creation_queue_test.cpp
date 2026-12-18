@@ -22,7 +22,6 @@
 
 #include <rex/types.h>
 
-#include "gpu/xenos/host/vulkan/vulkan_settings.h"
 #include "gpu/xenos/pipeline_creation_queue.h"
 
 using rex::u32;
@@ -188,14 +187,4 @@ TEST_CASE("A draw does not wait for a pipeline no thread is creating", "[gpu]") 
             queue, lock, created_cond, busy, match, []() { return false; }, &claimed) ==
         PipelineExpedite::kNotPending);
   CHECK(queue.size() == 1);
-}
-
-struct VulkanOwner : rex::gpu::vulkan::VulkanSettings {
-  VulkanOwner() { REQUIRE(REX_SETTINGS().Register(*this)); }
-  ~VulkanOwner() { REX_SETTINGS().Unregister(*this); }
-};
-
-TEST_CASE("Vertex-only async pipelines are off by default", "[gpu][async][settings]") {
-  VulkanOwner settings;
-  CHECK_FALSE(settings.async_vertex_only_pipelines.Get());
 }
