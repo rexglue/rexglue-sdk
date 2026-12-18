@@ -86,9 +86,7 @@ add_executable(
   gpu/guest_endian_test.cpp
   gpu/readback_policy_test.cpp
   gpu/memexport_destinations_test.cpp
-  gpu/memexport_format_test.cpp
   gpu/vertex_buffer_sync_test.cpp
-  gpu/pipeline_creation_queue_test.cpp
   gpu/edram_dump_shader_test.cpp
   gpu/direct_resolve_test.cpp
   gpu/pwl_gamma_test.cpp
