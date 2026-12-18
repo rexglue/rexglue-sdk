@@ -201,15 +201,6 @@ void CommandProcessor::InitializeShaderStorage(
     [[maybe_unused]] const std::filesystem::path& cache_root, [[maybe_unused]] u32 title_id,
     [[maybe_unused]] bool blocking) {}
 
-void CommandProcessor::RunOnGpuCompletion(GpuCompletionQueue::Work work) {
-  const u64 submission = GetGpuSubmissionOfRecordedWork();
-  if (submission <= GetGpuCompletedSubmission() && gpu_completion_queue_.empty()) {
-    work(true);
-    return;
-  }
-  gpu_completion_queue_.Enqueue(submission, std::move(work));
-}
-
 bool CommandProcessor::AcquireOcclusionQueryIndex(u32& host_index_out) {
   if (occlusion_query_cursor_ >= kMaxOcclusionQueries) {
     occlusion_query_cursor_ = 0;
@@ -354,12 +345,7 @@ void CommandProcessor::WorkerThreadMain() {
 #endif
       PrepareForWait();
       do {
-        // Completion work waiting for the GPU is polled more often.
-        const bool gpu_completions = HasPendingGpuCompletions();
-        if (gpu_completions) {
-          PollGpuCompletions();
-        }
-        const int wait_time_ms = gpu_completions ? 1 : 5;
+        const int wait_time_ms = 5;
         rex::platform::Wait(write_ptr_index_event_.get(), true,
                             std::chrono::milliseconds(wait_time_ms));
         write_ptr_index = write_ptr_index_.load();
@@ -393,10 +379,7 @@ bool CommandProcessor::SetupContext() {
   return true;
 }
 
-void CommandProcessor::ShutdownContext() {
-  // Backends retire what completed before this; what is left never runs.
-  gpu_completion_queue_.Clear();
-}
+void CommandProcessor::ShutdownContext() {}
 
 void CommandProcessor::InitializeRingBuffer(u32 ptr, u32 size_log2) {
   CallInThreadNoWait([this, ptr, size_log2]() {
@@ -462,7 +445,6 @@ void CommandProcessor::WriteRegister(u32 index, u32 value) {
     if ((1 << scratch_reg) & regs.values[std::to_underlying(xenos::Register::SCRATCH_UMSK)]) {
       u32 scratch_addr = regs.values[std::to_underlying(xenos::Register::SCRATCH_ADDR)];
       u32 mem_addr = scratch_addr + (scratch_reg * 4);
-      AwaitGpuCompletionsBeforeGuestWrite();
       StoreReleaseHost(physical_memory_, mem_addr, value);
     }
   } else {
@@ -1023,7 +1005,6 @@ bool CommandProcessor::ExecutePacketType3_INTERRUPT(memory::RingBuffer* reader,
   REX_PROFILE_SCOPE("gpu");
 
   u32 cpu_mask = reader->ReadAndSwap<u32>();
-  AwaitGpuCompletionsBeforeGuestWrite();
   for (int n = 0; n < 6; n++) {
     if (cpu_mask & (1 << n)) {
       if (graphics_system_) {
@@ -1157,9 +1138,6 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
                                ? static_cast<u32>(reader->GetReadOffset() / sizeof(u32))
                                : primary_packet_start_);
       }
-      if (HasPendingGpuCompletions()) {
-        PollGpuCompletions();
-      }
       PrepareForWait(is_memory, poll_reg_addr, attempts);
       back_off();
       if (wait >= 0x100) {
@@ -1204,7 +1182,6 @@ bool CommandProcessor::ExecutePacketType3_REG_TO_MEM(memory::RingBuffer* reader,
 
   u32 reg_val = ReadRegisterValue(reg_addr);
 
-  AwaitGpuCompletionsBeforeGuestWrite();
   StoreReleaseSwapped(physical_memory_, mem_addr, reg_val);
 
   return true;
@@ -1213,7 +1190,6 @@ bool CommandProcessor::ExecutePacketType3_REG_TO_MEM(memory::RingBuffer* reader,
 bool CommandProcessor::ExecutePacketType3_MEM_WRITE(memory::RingBuffer* reader,
                                                     [[maybe_unused]] u32 packet, u32 count) {
   u32 write_addr = reader->ReadAndSwap<u32>();
-  AwaitGpuCompletionsBeforeGuestWrite();
   for (u32 i = 0; i < count - 1; i++) {
     u32 write_data = reader->ReadAndSwap<u32>();
     StoreReleaseSwapped(physical_memory_, write_addr, write_data);
@@ -1271,7 +1247,6 @@ bool CommandProcessor::ExecutePacketType3_COND_WRITE(memory::RingBuffer* reader,
   }
   if (matched) {
     if (wait_info & 0x100) {
-      AwaitGpuCompletionsBeforeGuestWrite();
       StoreReleaseSwapped(physical_memory_, write_reg_addr, write_data);
     } else {
       WriteRegister(write_reg_addr, write_data);
@@ -1306,7 +1281,6 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_SHD(memory::RingBuffer* re
   } else {
     data_value = value;
   }
-  AwaitGpuCompletionsBeforeGuestWrite();
   StoreReleaseSwapped(physical_memory_, address, data_value);
   return true;
 }
@@ -1319,7 +1293,6 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_EXT(memory::RingBuffer* re
   WriteRegister(std::to_underlying(xenos::Register::VGT_EVENT_INITIATOR), initiator & 0x3F);
 
   const ScreenExtentReport& extents = kScreenExtentLegacyReport;
-  AwaitGpuCompletionsBeforeGuestWrite();
   // GPU_SCREENEXTENT words, swapped by the packet's GPUENDIAN (D3D uses k8in16).
   WarnIfStoreFailed(StoreReleaseWordsWithEndian(physical_memory_, address, extents),
                     address & ~u32(3));
@@ -1335,24 +1308,6 @@ void CommandProcessor::WriteSampleCounts(xenos::DepthSampleCounts& counts, u32 s
   counts.ZFail_A.Store(0, std::memory_order_release);
   counts.ZPass_B.Store(0, std::memory_order_release);
   counts.ZPass_A.Store(samples, std::memory_order_release);
-}
-
-void CommandProcessor::WriteFakeSampleCounts(xenos::DepthSampleCounts& counts, bool is_end) const {
-  auto fake_sample_count = GetXenosSettings().query_occlusion_fake_sample_count.Get();
-  if (fake_sample_count < 0) {
-    return;
-  }
-  WriteSampleCounts(counts, is_end ? static_cast<u32>(fake_sample_count) : 0);
-}
-
-xenos::DepthSampleCounts* CommandProcessor::ReadZpdEvent(memory::RingBuffer* reader, u32 count,
-                                                         u32& address_out) {
-  REX_ASSERT(count == 1);
-  u32 initiator = reader->ReadAndSwap<u32>();
-  WriteRegister(std::to_underlying(xenos::Register::VGT_EVENT_INITIATOR), initiator & 0x3F);
-  address_out = register_file_->values[std::to_underlying(xenos::Register::RB_SAMPLE_COUNT_ADDR)];
-  return GetPhysicalForWrite<xenos::DepthSampleCounts>(physical_memory_, address_out,
-                                                       sizeof(xenos::DepthSampleCounts));
 }
 
 bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader,

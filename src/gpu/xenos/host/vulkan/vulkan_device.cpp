@@ -230,9 +230,6 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   VulkanFeatures<VkPhysicalDeviceRobustness2FeaturesEXT,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT>
       features_ext_robustness2;
-  VulkanFeatures<VkPhysicalDeviceHostQueryResetFeaturesEXT,
-                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES_EXT>
-      features_1_2_ext_host_query_reset;
 
   if (get_physical_device_properties2_supported) {
     if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
@@ -273,10 +270,6 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     }
     if (device->extensions_.ext_EXT_robustness2) {
       features_ext_robustness2.Link(supported_features_2, device_create_info);
-    }
-    if (properties.apiVersion < VK_MAKE_API_VERSION(0, 1, 2, 0) &&
-        device->extensions_.ext_1_2_EXT_host_query_reset) {
-      features_1_2_ext_host_query_reset.Link(supported_features_2, device_create_info);
     }
     ifn.vkGetPhysicalDeviceProperties2(physical_device, &properties_2);
     ifn.vkGetPhysicalDeviceFeatures2(physical_device, &supported_features_2);
@@ -543,16 +536,10 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
       REX_VK_FEATURE_2(features_1_2, samplerMirrorClampToEdge);
       REX_VK_FEATURE_2(features_1_2, uniformBufferStandardLayout);
       REX_VK_FEATURE_2(features_1_2, scalarBlockLayout);
-      REX_VK_FEATURE_2(features_1_2, hostQueryReset);
     }
   } else {
     if (creation.ext_1_2_KHR_sampler_mirror_clamp_to_edge) {
       REX_VK_FEATURE_IMPLIED(samplerMirrorClampToEdge)
-    }
-    if (device->extensions_.ext_1_2_EXT_host_query_reset) {
-      if (with_gpu_emulation) {
-        REX_VK_FEATURE_2(features_1_2_ext_host_query_reset, hostQueryReset)
-      }
     }
   }
 
@@ -662,9 +649,6 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
 #include "gpu/xenos/host/vulkan/functions/device_1_1_khr_bind_memory2.inc"
 #include "gpu/xenos/host/vulkan/functions/device_1_1_khr_get_memory_requirements2.inc"
   }
-  if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
-#include "gpu/xenos/host/vulkan/functions/device_1_2_ext_host_query_reset.inc"
-  }
   if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 3, 0)) {
 #include "gpu/xenos/host/vulkan/functions/device_1_3_khr_dynamic_rendering.inc"
 #include "gpu/xenos/host/vulkan/functions/device_1_3_khr_maintenance4.inc"
@@ -681,11 +665,6 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     }
     if (device->extensions_.ext_1_1_KHR_bind_memory2) {
 #include "gpu/xenos/host/vulkan/functions/device_1_1_khr_bind_memory2.inc"
-    }
-  }
-  if (properties.apiVersion < VK_MAKE_API_VERSION(0, 1, 2, 0)) {
-    if (device->extensions_.ext_1_2_EXT_host_query_reset) {
-#include "gpu/xenos/host/vulkan/functions/device_1_2_ext_host_query_reset.inc"
     }
   }
   if (properties.apiVersion < VK_MAKE_API_VERSION(0, 1, 3, 0)) {
