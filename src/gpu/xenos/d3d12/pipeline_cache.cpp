@@ -990,11 +990,11 @@ bool PipelineCache::ConfigurePipeline(
       if (found_pipeline->description.description == description) {
         REX_PERF_INC("pipeline_cache_hits");
         current_pipeline_ = found_pipeline;
+        await_if_queued(*found_pipeline);
         if (TakeFailedPipelineRebuild(*found_pipeline)) {
           rebuild_pipeline = found_pipeline;
           break;
         }
-        await_if_queued(*found_pipeline);
         *pipeline_handle_out = found_pipeline;
         *root_signature_out = found_pipeline->root_signature.load(std::memory_order_acquire);
         return true;
