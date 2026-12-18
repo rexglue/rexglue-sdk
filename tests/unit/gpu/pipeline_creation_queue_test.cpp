@@ -54,8 +54,7 @@ std::vector<u8> DrainPriorities(Queue& queue) {
 
 }  // namespace
 
-TEST_CASE("A claimed pipeline creation request leaves the queue in priority order",
-          "[gpu][async]") {
+TEST_CASE("A claimed pipeline creation request leaves the queue in priority order", "[gpu]") {
   Queue queue;
   for (u32 i = 0; i < 8; ++i) {
     queue.push({static_cast<u8>(i % 4), i});
@@ -70,7 +69,7 @@ TEST_CASE("A claimed pipeline creation request leaves the queue in priority orde
   CHECK(DrainPriorities(queue) == std::vector<u8>{3, 3, 2, 2, 1, 0, 0});
 }
 
-TEST_CASE("Claiming random pipeline creation requests keeps the queue order", "[gpu][async]") {
+TEST_CASE("Claiming random pipeline creation requests keeps the queue order", "[gpu]") {
   // NOLINTNEXTLINE(bugprone-random-generator-seed): a fixed seed repeats a failure
   std::mt19937 rng(7);
   for (int round = 0; round < 50; ++round) {
@@ -109,7 +108,7 @@ TEST_CASE("Claiming random pipeline creation requests keeps the queue order", "[
   }
 }
 
-TEST_CASE("A draw claims a queued pipeline instead of waiting for the queue", "[gpu][async]") {
+TEST_CASE("A draw claims a queued pipeline instead of waiting for the queue", "[gpu]") {
   Queue queue;
   queue.push({3, 1});
   queue.push({0, 2});
@@ -128,7 +127,7 @@ TEST_CASE("A draw claims a queued pipeline instead of waiting for the queue", "[
   CHECK(DrainPriorities(queue) == std::vector<u8>{3, 2});
 }
 
-TEST_CASE("A draw waits only for the creation thread building its pipeline", "[gpu][async]") {
+TEST_CASE("A draw waits only for the creation thread building its pipeline", "[gpu]") {
   Queue queue;
   queue.push({1, 7});
   std::mutex mutex;
@@ -157,7 +156,7 @@ TEST_CASE("A draw waits only for the creation thread building its pipeline", "[g
   CHECK(queue.size() == 1);
 }
 
-TEST_CASE("A draw does not wait for a pipeline no thread is creating", "[gpu][async]") {
+TEST_CASE("A draw does not wait for a pipeline no thread is creating", "[gpu]") {
   Queue queue;
   std::mutex mutex;
   std::condition_variable created_cond;
