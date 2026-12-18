@@ -105,9 +105,6 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
 
   void DispatchInterruptCallback(u32 source, u32 cpu);
 
-  /** Returns D1MODE_V_COUNTER from the vblank timing, or the blank line before the first one. */
-  u32 ReadVCounter() const;
-
   /**
    * Reads gpu.vsync.
    *
@@ -174,9 +171,6 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
   static inline GraphicsSettings* provided_settings = nullptr;
   std::atomic<bool> vsync_worker_running_;
   ScopeGuard vsync_worker_thread_;
-  // Guest ticks of the last vblank and between vblanks, 0 until known.
-  std::atomic<u64> last_vblank_tick_{0};
-  std::atomic<u64> vblank_interval_ticks_{0};
 
   xenos::RegisterFile register_file_;
   rex::log::OncePerKey<xenos::RegisterFile::kRegisterCount> unknown_read_once_;
