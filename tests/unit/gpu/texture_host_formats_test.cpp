@@ -90,8 +90,7 @@ rex::u32 HostBlockBytes(VkFormat format) {
 
 }  // namespace
 
-REX_TEST_CASE("Vulkan samples the 8-bit alias formats like the formats they alias",
-              "[gpu][texture_format][vulkan]") {
+REX_TEST_CASE("Vulkan samples the 8-bit alias formats like the formats they alias", "[gpu]") {
   using rex::gpu::vulkan::texture_host_formats::kBestHostFormats;
   static_assert(kBestHostFormats[Index(TextureFormat::k_8_B)] ==
                 kBestHostFormats[Index(TextureFormat::k_8)]);
@@ -104,7 +103,7 @@ REX_TEST_CASE("Vulkan samples the 8-bit alias formats like the formats they alia
   }
 }
 
-REX_TEST_CASE("Every Vulkan host format has a load shader", "[gpu][texture_format][vulkan]") {
+REX_TEST_CASE("Every Vulkan host format has a load shader", "[gpu]") {
   using rex::gpu::TextureCache;
   using rex::gpu::vulkan::texture_host_formats::kBestHostFormats;
   for (rex::u32 i = 0; i < 64; ++i) {
@@ -188,8 +187,7 @@ REX_TEST_CASE("Every format with gamma has a load shader converting it", "[gpu][
 }
 
 #if REX_PLATFORM_WIN32
-REX_TEST_CASE("Direct3D 12 samples the 8-bit alias formats like the formats they alias",
-              "[gpu][texture_format][d3d12]") {
+REX_TEST_CASE("Direct3D 12 samples the 8-bit alias formats like the formats they alias", "[gpu]") {
   using rex::gpu::d3d12::texture_host_formats::kHostFormats;
   static_assert(kHostFormats[Index(TextureFormat::k_8_8_8_8_A)] ==
                 kHostFormats[Index(TextureFormat::k_8_8_8_8)]);
@@ -202,7 +200,7 @@ REX_TEST_CASE("Direct3D 12 samples the 8-bit alias formats like the formats they
   }
 }
 
-REX_TEST_CASE("Every Direct3D 12 host format has a load shader", "[gpu][texture_format][d3d12]") {
+REX_TEST_CASE("Every Direct3D 12 host format has a load shader", "[gpu]") {
   using rex::gpu::TextureCache;
   using rex::gpu::d3d12::texture_host_formats::kHostFormats;
   for (rex::u32 i = 0; i < 64; ++i) {

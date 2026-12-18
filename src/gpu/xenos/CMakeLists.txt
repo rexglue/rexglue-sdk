@@ -6,7 +6,6 @@ set(REXGPU_XENOS_BASE_SOURCES
     xenos_graphics_driver_base.cpp
     command_processor.cpp
     draw_extent_estimator.cpp
-    screen_extent_estimator.cpp
     draw_state.cpp
     index_conversion.cpp
     primitive_processor.cpp
@@ -24,7 +23,6 @@ set(REXGPU_XENOS_BASE_SOURCES
 # SPIR-V shader translation
 set(REXGPU_XENOS_SPIRV_SOURCES
     pipeline/shader/spirv_builder.cpp
-    pipeline/shader/spirv_guest_pixel_snap.cpp
     pipeline/shader/spirv.cpp
     pipeline/shader/spirv_translator.cpp
     pipeline/shader/spirv_translator_alu.cpp
@@ -68,12 +66,10 @@ if (REXGLUE_GPU_D3D12)
       d3d12/d3d12_xenos_graphics_driver.cpp
       d3d12/d3d12_xenos_provider.cpp
       d3d12/command_processor.cpp
-      d3d12/buffer_range_readback.cpp
       d3d12/primitive_processor.cpp
       d3d12/render_target_cache.cpp
       d3d12/shader.cpp
       d3d12/shared_memory.cpp
-      d3d12/builtin_geometry_shader.cpp
       d3d12/tessellation.cpp
       d3d12/texture_cache.cpp
       d3d12/deferred_command_list.cpp

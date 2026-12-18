@@ -178,16 +178,13 @@ inline VkImageSubresourceRange BuildSubresourceRange(
  * @param memory_out Receives the memory.
  * @param memory_type_out Receives the memory type index, if not null.
  * @param memory_size_out Receives the allocation size, if not null.
- * @param concurrent_queue_families Queue families sharing the buffer concurrently, exclusive to
- *                                  one family when fewer than two.
  * @return True on success.
  */
 bool CreateDedicatedAllocationBuffer(const VulkanDevice* vulkan_device, VkDeviceSize size,
                                      VkBufferUsageFlags usage, MemoryPurpose memory_purpose,
                                      VkBuffer& buffer_out, VkDeviceMemory& memory_out,
                                      u32* memory_type_out = nullptr,
-                                     VkDeviceSize* memory_size_out = nullptr,
-                                     std::span<const u32> concurrent_queue_families = {});
+                                     VkDeviceSize* memory_size_out = nullptr);
 
 bool CreateDedicatedAllocationImage(const VulkanDevice* vulkan_device,
                                     const VkImageCreateInfo& create_info,
@@ -216,12 +213,10 @@ inline VkShaderModule CreateShaderModule(const VulkanDevice* const vulkan_device
              : VK_NULL_HANDLE;
 }
 
-/** With required_subgroup_size, 0 leaves the subgroup size to the driver. */
 VkPipeline CreateComputePipeline(const VulkanDevice* vulkan_device, VkPipelineLayout layout,
                                  VkShaderModule shader,
                                  const VkSpecializationInfo* specialization_info = nullptr,
-                                 const char* entry_point = "main", u32 required_subgroup_size = 0);
-/** Requires the subgroup size of GetRequiredComputeSubgroupSize. */
+                                 const char* entry_point = "main");
 VkPipeline CreateComputePipeline(const VulkanDevice* vulkan_device, VkPipelineLayout layout,
                                  const u32* shader_code, size_t shader_code_size_bytes,
                                  const VkSpecializationInfo* specialization_info = nullptr,

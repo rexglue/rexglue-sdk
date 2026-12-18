@@ -12,26 +12,17 @@
 #include "rex_test.h"
 
 #include <atomic>
-#include <cstddef>
-#include <memory>
-#include <mutex>
-#include <thread>
-#include <vector>
 
 #include "gpu/xenos/pipeline_creation_failure.h"
-#include "gpu/xenos/pipeline_storage_warmup.h"
 
 namespace {
 
 using rex::gpu::FailedPipelineAction;
 using rex::gpu::PipelineCreationFailure;
-using rex::gpu::pipeline_storage::AwaitQueuedCreation;
-using rex::gpu::pipeline_storage::CreateQueuedOnce;
 
 /** A cached pipeline with the flags the caches keep. */
 struct FakePipeline {
   std::atomic<bool> pending{false};
-  std::atomic<bool> taken{false};
   std::atomic<int> state{0};
   std::atomic<int> attempts{0};
   PipelineCreationFailure failure;
@@ -68,7 +59,7 @@ bool Draw(FakePipeline& pipeline, Succeeds&& succeeds) {
 
 }  // namespace
 
-REX_TEST_CASE("A pipeline that did not fail needs no failure action", "[gpu][pipeline][failure]") {
+REX_TEST_CASE("A pipeline that did not fail needs no failure action", "[gpu]") {
   PipelineCreationFailure failure;
   CHECK_FALSE(failure.IsFailed());
   CHECK(failure.Resolve(false, false) == FailedPipelineAction::kNone);
@@ -80,7 +71,7 @@ REX_TEST_CASE("A pipeline that did not fail needs no failure action", "[gpu][pip
   CHECK(failure.IsFromStorage());
 }
 
-REX_TEST_CASE("A failed pipeline a draw asked for stays failed", "[gpu][pipeline][failure]") {
+REX_TEST_CASE("A failed pipeline a draw asked for stays failed", "[gpu]") {
   PipelineCreationFailure failure;
   failure.MarkFailed();
   CHECK(failure.IsFailed());
@@ -93,8 +84,7 @@ REX_TEST_CASE("A failed pipeline a draw asked for stays failed", "[gpu][pipeline
   CHECK(failure.IsFailed());
 }
 
-REX_TEST_CASE("A failed stored pipeline is rebuilt once and then fails for good",
-              "[gpu][pipeline][failure]") {
+REX_TEST_CASE("A failed stored pipeline is rebuilt once and then fails for good", "[gpu]") {
   PipelineCreationFailure failure;
   failure.MarkFromStorage();
   failure.MarkFailed();
@@ -108,7 +98,7 @@ REX_TEST_CASE("A failed stored pipeline is rebuilt once and then fails for good"
   CHECK(failure.Resolve(false, false) == FailedPipelineAction::kFail);
 }
 
-REX_TEST_CASE("A pipeline failure copies with the pipeline", "[gpu][pipeline][failure]") {
+REX_TEST_CASE("A pipeline failure copies with the pipeline", "[gpu]") {
   PipelineCreationFailure stored_failed;
   stored_failed.MarkFromStorage();
   stored_failed.MarkFailed();
@@ -122,8 +112,7 @@ REX_TEST_CASE("A pipeline failure copies with the pipeline", "[gpu][pipeline][fa
   CHECK(stored_failed.Resolve(false, false) == FailedPipelineAction::kRebuild);
 }
 
-REX_TEST_CASE("Draws of a failing pipeline create it once, or twice when it is stored",
-              "[gpu][pipeline][failure]") {
+REX_TEST_CASE("Draws of a failing pipeline create it once, or twice when it is stored", "[gpu]") {
   auto never = [](int) { return false; };
   SECTION("a pipeline a draw asked for") {
     FakePipeline pipeline;
@@ -151,50 +140,5 @@ REX_TEST_CASE("Draws of a failing pipeline create it once, or twice when it is s
     }
     CHECK(pipeline.attempts.load() == 2);
     CHECK_FALSE(pipeline.failure.IsFailed());
-  }
-}
-
-REX_TEST_CASE("A draw that sees a failed pipeline no longer pending sees its failure",
-              "[gpu][pipeline][failure]") {
-  constexpr size_t kPipelineCount = 2000;
-  std::vector<std::unique_ptr<FakePipeline>> pipelines;
-  for (size_t i = 0; i < kPipelineCount; ++i) {
-    pipelines.push_back(std::make_unique<FakePipeline>());
-    if (i & 1) {
-      pipelines.back()->failure.MarkFromStorage();
-    }
-    pipelines.back()->pending.store(true, std::memory_order_relaxed);
-  }
-  auto never = [](int) { return false; };
-  std::atomic<size_t> next{0};
-  std::vector<std::thread> threads;
-  threads.reserve(3);
-  for (int t = 0; t < 3; ++t) {
-    threads.emplace_back([&] {
-      for (size_t i; (i = next.fetch_add(1, std::memory_order_relaxed)) < kPipelineCount;) {
-        FakePipeline& pipeline = *pipelines[i];
-        CreateQueuedOnce(pipeline.pending, pipeline.taken, [&] { Create(pipeline, never); });
-      }
-    });
-  }
-  // The draw thread takes the pipelines from the back, so it races the creation threads.
-  size_t wrong = 0;
-  for (size_t i = kPipelineCount; i-- > 0;) {
-    FakePipeline& pipeline = *pipelines[i];
-    AwaitQueuedCreation(pipeline.pending, pipeline.taken, [&] { Create(pipeline, never); });
-    bool pending = pipeline.pending.load(std::memory_order_acquire);
-    bool created = pipeline.state.load(std::memory_order_acquire) != 0;
-    FailedPipelineAction expected =
-        (i & 1) ? FailedPipelineAction::kRebuild : FailedPipelineAction::kFail;
-    if (pipeline.failure.Resolve(pending, created) != expected) {
-      ++wrong;
-    }
-  }
-  for (std::thread& thread : threads) {
-    thread.join();
-  }
-  CHECK(wrong == 0);
-  for (const auto& pipeline : pipelines) {
-    CHECK(pipeline->attempts.load() == 1);
   }
 }

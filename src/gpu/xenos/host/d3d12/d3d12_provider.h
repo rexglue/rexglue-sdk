@@ -83,14 +83,6 @@ class D3D12Provider : public GraphicsProvider {
   }
 
   GPUVendorID GetAdapterVendorID() const { return adapter_vendor_id_; }
-  /**
-   * Whether the adapter is an Intel one older than Arc, where the always stencil comparison of the
-   * render target view path fails. Arc and the integrated adapters of its generations have
-   * raytracing.
-   */
-  bool IsAdapterIntelBeforeArc() const {
-    return adapter_vendor_id_ == GPUVendorID::kIntel && !raytracing_supported_;
-  }
 
   D3D12_HEAP_FLAGS GetHeapFlagCreateNotZeroed() const { return heap_flag_create_not_zeroed_; }
   D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER
@@ -181,7 +173,6 @@ class D3D12Provider : public GraphicsProvider {
   u32 virtual_address_bits_per_resource_;
   bool independent_front_and_back_stencil_ref_mask_supported_;
   bool ps_specified_stencil_reference_supported_;
-  bool raytracing_supported_;
   bool rasterizer_ordered_views_supported_;
   bool alpha_blend_factor_supported_;
   bool dynamic_depth_bias_supported_;

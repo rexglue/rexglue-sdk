@@ -113,7 +113,7 @@ VkDeviceFaultVendorInfoEXT MakeVendor(const char* description, u64 code, u64 dat
 
 }  // namespace
 
-REX_TEST_CASE("Vulkan device fault address types have names", "[gpu][vulkan]") {
+REX_TEST_CASE("Vulkan device fault address types have names", "[gpu]") {
   CHECK(std::string(GetDeviceFaultAddressTypeName(VK_DEVICE_FAULT_ADDRESS_TYPE_NONE_EXT)) ==
         "none");
   CHECK(std::string(GetDeviceFaultAddressTypeName(VK_DEVICE_FAULT_ADDRESS_TYPE_READ_INVALID_EXT)) ==
@@ -134,8 +134,7 @@ REX_TEST_CASE("Vulkan device fault address types have names", "[gpu][vulkan]") {
   CHECK(std::string(GetDeviceFaultAddressTypeName(VkDeviceFaultAddressTypeEXT(99))) == "unknown");
 }
 
-REX_TEST_CASE("A Vulkan device fault report lists its addresses and vendor faults",
-              "[gpu][vulkan]") {
+REX_TEST_CASE("A Vulkan device fault report lists its addresses and vendor faults", "[gpu]") {
   FakeFault fault;
   fault.description = "page fault";
   fault.addresses = {
@@ -158,7 +157,7 @@ REX_TEST_CASE("A Vulkan device fault report lists its addresses and vendor fault
   CHECK(lines[3] == "  vendor fault code 0x2A data 0x00000000DEADBEEF \"mmu\"");
 }
 
-REX_TEST_CASE("A Vulkan device fault without entries logs its description only", "[gpu][vulkan]") {
+REX_TEST_CASE("A Vulkan device fault without entries logs its description only", "[gpu]") {
   FakeFault fault;
   fault.description = "hang";
   const std::vector<std::string> lines = Query(fault);
@@ -166,8 +165,7 @@ REX_TEST_CASE("A Vulkan device fault without entries logs its description only",
   CHECK(lines[0] == "VK_EXT_device_fault: \"hang\", 0 address(es), 0 vendor fault(s)");
 }
 
-REX_TEST_CASE("A Vulkan device fault keeps the entries counted first when more appear",
-              "[gpu][vulkan]") {
+REX_TEST_CASE("A Vulkan device fault keeps the entries counted first when more appear", "[gpu]") {
   FakeFault fault;
   fault.description = "late";
   fault.addresses = {{VK_DEVICE_FAULT_ADDRESS_TYPE_WRITE_INVALID_EXT, 0x1000ull, 0x0ull}};
@@ -178,7 +176,7 @@ REX_TEST_CASE("A Vulkan device fault keeps the entries counted first when more a
   CHECK(lines[1] == "  fault address 0x0000000000001000 (precision 0x0) write-invalid");
 }
 
-REX_TEST_CASE("A failed Vulkan device fault query logs why", "[gpu][vulkan]") {
+REX_TEST_CASE("A failed Vulkan device fault query logs why", "[gpu]") {
   SECTION("counts") {
     FakeFault fault;
     fault.counts_result = VK_ERROR_OUT_OF_HOST_MEMORY;
@@ -198,7 +196,7 @@ REX_TEST_CASE("A failed Vulkan device fault query logs why", "[gpu][vulkan]") {
 }
 
 REX_TEST_CASE("A Vulkan device fault description without a terminator stays in its array",
-              "[gpu][vulkan]") {
+              "[gpu]") {
   VkDeviceFaultCountsEXT counts = {};
   VkDeviceFaultVendorInfoEXT vendor = {};
   std::memset(vendor.description, 'v', sizeof(vendor.description));

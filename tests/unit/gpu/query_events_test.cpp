@@ -59,7 +59,7 @@ std::optional<rex::i64> ReadCounter(const char* name) {
 }  // namespace
 
 REX_TEST_CASE_METHOD(Fixture, "Query and extent packets write the guest and count their events",
-                     "[gpu][occlusion]") {
+                     "[gpu]") {
   auto& memory = rex::test::GetTestMemory();
   rex::test::FakeTitleContext title(memory);
   rex::test::FakeDriverContext context;

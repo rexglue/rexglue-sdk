@@ -195,23 +195,6 @@ f32 LinearToPWLGamma(f32 linear);
 f32 PWLGammaByteToRoundTripLinear(u32 gamma);
 
 /**
- * Converts an 8 bit piecewise linear gamma value to its 10 bit linear code, the integer form of
- * PWLGammaToLinear.
- *
- * @param gamma Gamma value in bits 0:7.
- * @return Linear code from 0 to 1023.
- */
-u32 PWLGammaByteToLinearCode(u32 gamma);
-
-/**
- * Converts a 10 bit linear code to 8 bit piecewise linear gamma, truncating like LinearToPWLGamma.
- *
- * @param linear Linear code, clamped to 1023.
- * @return Gamma value from 0 to 255.
- */
-u32 LinearCodeToPWLGammaByte(u32 linear);
-
-/**
  * Converts a Xenos 7e3 color value to an IEEE 754 32 bit number without clamping.
  *
  * @param f10 Value in bits 0:9.

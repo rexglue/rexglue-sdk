@@ -900,7 +900,7 @@ REX_TEST_CASE("A release invalidates an unwatched physical range", "[kernel][phy
   CHECK(range.Seen().length == kViewRangeSize);
 }
 
-REX_TEST_CASE("A physical view commit invalidates its unwatched range", "[kernel][physical]") {
+REX_TEST_CASE("A physical view commit invalidates its unwatched range", "[kernel]") {
   auto& memory = GetTestMemory();
   auto& view = *static_cast<rex::kernel::PhysicalHeap*>(memory.LookupHeap(0xA0000000));
   Invalidations invalidations;
@@ -918,8 +918,7 @@ REX_TEST_CASE("A physical view commit invalidates its unwatched range", "[kernel
   CHECK(invalidations.length == kViewRangeSize);
 }
 
-REX_TEST_CASE("A physical view range commit invalidates its unwatched range",
-              "[kernel][physical]") {
+REX_TEST_CASE("A physical view range commit invalidates its unwatched range", "[kernel]") {
   auto& memory = GetTestMemory();
   auto& view = *static_cast<rex::kernel::PhysicalHeap*>(memory.LookupHeap(0xA0000000));
   Invalidations invalidations;
@@ -937,8 +936,7 @@ REX_TEST_CASE("A physical view range commit invalidates its unwatched range",
   CHECK(invalidations.length == kViewRangeSize);
 }
 
-REX_TEST_CASE("A physical view reserve leaves its range valid until a commit",
-              "[kernel][physical]") {
+REX_TEST_CASE("A physical view reserve leaves its range valid until a commit", "[kernel]") {
   auto& memory = GetTestMemory();
   auto& view = *static_cast<rex::kernel::PhysicalHeap*>(memory.LookupHeap(0xA0000000));
   Invalidations invalidations;
@@ -964,15 +962,14 @@ REX_TEST_CASE("A physical view reserve leaves its range valid until a commit",
   CHECK(invalidations.length == kViewRangeSize);
 }
 
-REX_TEST_CASE("A physical view commit over committed pages keeps them valid",
-              "[kernel][physical]") {
+REX_TEST_CASE("A physical view commit over committed pages keeps them valid", "[kernel]") {
   CachedViewRange range;
   REQUIRE(range.View().AllocFixed(range.Address(), kViewRangeSize, kViewRangeSize,
                                   rex::kernel::kMemoryAllocationCommit, kViewReadWrite));
   CHECK(range.Seen().count == 0);
 }
 
-REX_TEST_CASE("A physical view commit over watched pages keeps their watch", "[kernel][physical]") {
+REX_TEST_CASE("A physical view commit over watched pages keeps their watch", "[kernel]") {
   CachedViewRange range;
   range.View().EnableAccessCallbacks(range.Physical(), kViewRangeSize, true, false);
   REQUIRE(range.View().AllocFixed(range.Address(), kViewRangeSize, kViewRangeSize,
@@ -990,8 +987,7 @@ REX_TEST_CASE("A physical view commit over watched pages keeps their watch", "[k
   CHECK(range.Seen().start == range.Physical());
 }
 
-REX_TEST_CASE("A writable physical view commit arms a range watched while read only",
-              "[kernel][physical]") {
+REX_TEST_CASE("A writable physical view commit arms a range watched while read only", "[kernel]") {
   CachedViewRange range;
   REQUIRE(range.View().Protect(range.Address(), kViewRangeSize, rex::kernel::kMemoryProtectRead));
   range.View().EnableAccessCallbacks(range.Physical(), kViewRangeSize, true, false);
@@ -1011,7 +1007,7 @@ REX_TEST_CASE("A writable physical view commit arms a range watched while read o
 }
 
 REX_TEST_CASE("A physical view commit over a partly committed range invalidates the new pages",
-              "[kernel][physical]") {
+              "[kernel]") {
   auto& memory = GetTestMemory();
   auto& view = *static_cast<rex::kernel::PhysicalHeap*>(memory.LookupHeap(0xA0000000));
   u32 address = 0;
@@ -1036,8 +1032,7 @@ REX_TEST_CASE("A physical view commit over a partly committed range invalidates 
   CHECK(invalidations.length == kViewRangeSize);
 }
 
-REX_TEST_CASE("A physical view commit in the 0xE0000000 view invalidates its pages",
-              "[kernel][physical]") {
+REX_TEST_CASE("A physical view commit in the 0xE0000000 view invalidates its pages", "[kernel]") {
   auto& memory = GetTestMemory();
   rex::kernel::PhysicalHeap& view = WriteCombinedView();
   Invalidations invalidations;
@@ -1080,7 +1075,7 @@ Invalidations CountAllocInvalidations(u32* out_address, u32* out_physical) {
 
 }  // namespace
 
-REX_TEST_CASE("A physical allocation invalidates the pages it commits", "[kernel][physical]") {
+REX_TEST_CASE("A physical allocation invalidates the pages it commits", "[kernel]") {
   u32 address = 0;
   u32 physical = 0;
   const Invalidations seen = CountAllocInvalidations(&address, &physical);
@@ -1089,8 +1084,7 @@ REX_TEST_CASE("A physical allocation invalidates the pages it commits", "[kernel
   CHECK(seen.length == kViewRangeSize);
 }
 
-REX_TEST_CASE("A fixed commit over a decommitted page invalidates only that page",
-              "[kernel][physical]") {
+REX_TEST_CASE("A fixed commit over a decommitted page invalidates only that page", "[kernel]") {
   auto& memory = GetTestMemory();
   auto* view = static_cast<rex::kernel::PhysicalHeap*>(memory.LookupHeap(0xA0000000));
   REQUIRE(view != nullptr);

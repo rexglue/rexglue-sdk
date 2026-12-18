@@ -1,7 +1,6 @@
 /**
  * @file        tests/unit/gpu/alu_precision_test.cpp
- * @brief       The console's ALU scalar estimates, toward zero sums and products, and the vertex
- *              shader results they apply to.
+ * @brief       The console's toward zero sums, products and dot products of vertex shaders.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
  *              All rights reserved.
@@ -15,203 +14,172 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cfloat>
 #include <cmath>
-#include <cstdint>
+#include <iterator>
 #include <memory>
 #include <random>
+#include <span>
 #include <utility>
-#include <vector>
 
-#include <rex/string/text.h>
 #include <rex/types.h>
 #include <rex/xenos/register.h>
 #include <rex/xenos/ucode.h>
 
-#include "alu_precision_scope.h"
 #include "fake_title_context.h"
 #include "gpu/xenos/pipeline/shader/alu_precision.h"
 #include "gpu/xenos/pipeline/shader/alu_precision_code.h"
 #include "gpu/xenos/pipeline/shader/interpreter.h"
-#include "gpu/xenos/pipeline/shader/shader.h"
 #include "test_memory.h"
-#include "ucode_corpus.h"
 
 namespace {
 
 using rex::f32;
-using rex::f64;
+using rex::i32;
 using rex::u32;
 using rex::u64;
 namespace alu = rex::gpu::alu;
-namespace corpus = rex::test::ucode_corpus_detail;
-using Vector = rex::xenos::ucode::AluVectorOpcode;
 using Scalar = rex::xenos::ucode::AluScalarOpcode;
+
+enum class Op { kAdd, kAdds, kSubs, kSubsPrev, kAddsPrev, kMul, kMuls, kMulsPrev, kMad };
+
+/** A console result. For the scalar operations a is src0.x, b is src0.y and c is ps. */
+struct Record {
+  Op op;
+  u32 a, b, c;
+  u32 result;
+};
+
+/**
+ * Console results of the xg01-alu capture. The rounding ones differ from rounding to nearest, and
+ * the others cover infinities, NaNs, zeros and denormals.
+ */
+constexpr Record kRecords[] = {
+    {Op::kAdd, 0xA02F5AB0u, 0x9A188B12u, 0x00000000u, 0xA02F6438u},
+    {Op::kAdd, 0x20213283u, 0x276E35F8u, 0x00000000u, 0x276E387Cu},
+    {Op::kAdd, 0xE1DB6898u, 0x578497EEu, 0x00000000u, 0xE1DB688Fu},
+    {Op::kAdds, 0xC18DA9C7u, 0x3C7FC9ECu, 0x00000000u, 0xC18D89CDu},
+    {Op::kAdds, 0xA3573ACBu, 0xAD9071E8u, 0x00000000u, 0xAD9071EEu},
+    {Op::kAdds, 0xEC8B2B28u, 0xE7DB76CFu, 0x00000000u, 0xEC8B6205u},
+    {Op::kSubs, 0x9E0DC786u, 0x9F2FFA39u, 0x00000000u, 0x1F0C8857u},
+    {Op::kSubs, 0xFF6BB187u, 0x77FB4938u, 0x00000000u, 0xFF6BB37Du},
+    {Op::kSubs, 0xB73269D4u, 0xB5024722u, 0x00000000u, 0xB72A4561u},
+    {Op::kMul, 0xE1E96AC2u, 0xEE49D82Du, 0x00000000u, 0x7F7FFFFFu},
+    {Op::kMul, 0xFECAC8C3u, 0xF6D96C3Eu, 0x00000000u, 0x7F7FFFFFu},
+    {Op::kMul, 0xA013FE54u, 0x9F303962u, 0x00000000u, 0x00000000u},
+    {Op::kMuls, 0xA02F5AB0u, 0x9A188B12u, 0x00000000u, 0x00000000u},
+    {Op::kMuls, 0xE1A68FF0u, 0xE2328E29u, 0x00000000u, 0x7F7FFFFFu},
+    {Op::kMuls, 0xFEC45D7Du, 0x7F55EC4Au, 0x00000000u, 0xFF7FFFFFu},
+    {Op::kMulsPrev, 0xFED17FF7u, 0xF2339908u, 0xFED17FF6u, 0x7F7FFFFFu},
+    {Op::kMulsPrev, 0x9E7F4DF6u, 0x1D3127B7u, 0x9E95CBF1u, 0x00000000u},
+    {Op::kMulsPrev, 0xD099F136u, 0x54AB1C66u, 0xD4ABB657u, 0x65CE8389u},
+    {Op::kMad, 0xA02F5AB0u, 0x9A188B12u, 0x0051431Du, 0x00000000u},
+    {Op::kMad, 0xE1A68FF0u, 0xE2328E29u, 0x7F1BC63Au, 0x7F7FFFFFu},
+    {Op::kMad, 0xFEC45D7Du, 0x7F55EC4Au, 0x7F53E7CAu, 0xFF7FFFFFu},
+    {Op::kMad, 0x7ED74B30u, 0xFBFB7917u, 0xFF222FD6u, 0xFF7FFFFFu},
+    {Op::kAdd, 0x7F800000u, 0x00000000u, 0xFF7FFFFFu, 0x7F800000u},
+    {Op::kAdd, 0x7F800000u, 0x80000000u, 0x7F800000u, 0x7F800000u},
+    {Op::kSubs, 0x00000000u, 0x7F800000u, 0x7F800000u, 0xFF800000u},
+    {Op::kSubs, 0x00000000u, 0xFF800000u, 0xFF800000u, 0x7F800000u},
+    {Op::kSubsPrev, 0x00000000u, 0x7F800000u, 0x7F800000u, 0xFF800000u},
+    {Op::kSubsPrev, 0x00000000u, 0xFF800000u, 0xFF800000u, 0x7F800000u},
+    {Op::kMul, 0x7F800000u, 0x00000000u, 0xFF7FFFFFu, 0x00000000u},
+    {Op::kMul, 0x7F800000u, 0x80000000u, 0x7F800000u, 0x00000000u},
+    {Op::kMad, 0x7F800000u, 0x00000000u, 0xFF7FFFFFu, 0xFF7FFFFFu},
+    {Op::kMad, 0x7F800000u, 0x80000000u, 0x7F800000u, 0x7F800000u},
+    {Op::kMul, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u},
+    {Op::kMul, 0x3F800000u, 0x00000000u, 0x807FFFFFu, 0x00000000u},
+    {Op::kMad, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u},
+    {Op::kMad, 0x3F800000u, 0x00000000u, 0x807FFFFFu, 0x00000000u},
+    {Op::kAdd, 0x00000001u, 0x7F800001u, 0x3EAAAAABu, 0x7F800001u},
+    {Op::kAdd, 0x80000001u, 0x7F800001u, 0x358637BDu, 0x7F800001u},
+    {Op::kAddsPrev, 0x00000000u, 0x00000001u, 0x00000001u, 0x00000000u},
+    {Op::kAddsPrev, 0x00000000u, 0x80000001u, 0x80000001u, 0x00000000u},
+    {Op::kMul, 0xA02F5AB0u, 0x9A188B12u, 0x00000000u, 0x00000000u},
+    {Op::kMul, 0xA025538Eu, 0x1772C5BEu, 0x00000000u, 0x80000000u},
+};
+
+/** Console dot products of the xg01-alu capture, of the first count terms. */
+struct DotRecord {
+  u32 count;
+  std::array<u32, 4> a, b;
+  u32 result;
+};
+
+constexpr DotRecord kDotRecords[] = {
+    {4,
+     {0x395C50D5u, 0x3C13D621u, 0x3902895Eu, 0x3CF57F8Du},
+     {0x389C6824u, 0xBCAE1C81u, 0x39E9D6EEu, 0x3A9B7179u},
+     0xB923C0A1u},
+    {4,
+     {0xC59518C3u, 0xC6667513u, 0x459518C3u, 0x465040BCu},
+     {0x481FDB18u, 0xC6D5FA50u, 0x481FDB16u, 0x45BC9E87u},
+     0x4DE6FCDAu},
+    {4,
+     {0x427455DCu, 0x446C8CB5u, 0xC618F9DCu, 0x454CA929u},
+     {0x4539C692u, 0x43A70DE5u, 0x420A60AEu, 0x45D02C42u},
+     0x4BA7A360u},
+    {4,
+     {0x3A88810Eu, 0x3B92916Au, 0xBA88810Eu, 0x3AD1484Eu},
+     {0xBBD13510u, 0x3BB7CC5Eu, 0xBBD13512u, 0xBAF3C098u},
+     0x37B98D45u},
+    {3,
+     {0x395C50D5u, 0x3C13D621u, 0x3902895Eu, 0x3CF57F8Du},
+     {0x389C6824u, 0xBCAE1C81u, 0x39E9D6EEu, 0x3A9B7179u},
+     0xB94904E4u},
+    {3,
+     {0xC59518C3u, 0xC6667513u, 0x459518C3u, 0x465040BCu},
+     {0x481FDB18u, 0xC6D5FA50u, 0x481FDB16u, 0x45BC9E87u},
+     0x4DC0A0BAu},
+    {3,
+     {0x427455DCu, 0x446C8CB5u, 0xC618F9DCu, 0x454CA929u},
+     {0x4539C692u, 0x43A70DE5u, 0x420A60AEu, 0x45D02C42u},
+     0x481B46F9u},
+    {3,
+     {0x3A88810Eu, 0x3B92916Au, 0xBA88810Eu, 0x3AD1484Eu},
+     {0xBBD13510u, 0x3BB7CC5Eu, 0xBBD13512u, 0xBAF3C098u},
+     0x37D275E8u},
+};
 
 u32 Bits(f32 value) {
   return std::bit_cast<u32>(value);
 }
 
-/** Error of an estimate in units in the last place of the exact value. */
-f64 UlpError(f32 estimate, f64 exact) {
-  int exponent;
-  std::frexp(exact, &exponent);
-  return std::abs(static_cast<f64>(estimate) - exact) / std::ldexp(1.0, exponent - 24);
-}
-
-/** A normal double truncated to a float by dropping mantissa bits, independent of rounding. */
-f32 TruncateToFloat(f64 value) {
-  const u64 bits = std::bit_cast<u64>(value);
-  const u32 sign = static_cast<u32>(bits >> 63);
-  const i32 exponent = static_cast<i32>((bits >> 52) & 0x7FF) - 1023 + 127;
-  REQUIRE(exponent > 0);
-  REQUIRE(exponent < 255);
-  return std::bit_cast<f32>((sign << 31) | (static_cast<u32>(exponent) << 23) |
-                            static_cast<u32>((bits & ((u64{1} << 52) - 1)) >> 29));
-}
-
-REX_TEST_CASE("The console's RCP, RSQ, SQRT, EXP and LOG keep exact results exact",
-              "[gpu][alu_precision]") {
-  CHECK(alu::Rcp(1.0f) == 1.0f);
-  CHECK(alu::Rcp(4.0f) == 0.25f);
-  CHECK(alu::Rcp(0.25f) == 4.0f);
-  CHECK(alu::Rcp(-8.0f) == -0.125f);
-  CHECK(alu::Rsq(1.0f) == 1.0f);
-  CHECK(alu::Rsq(4.0f) == 0.5f);
-  CHECK(alu::Rsq(0.25f) == 2.0f);
-  CHECK(alu::Sqrt(1.0f) == 1.0f);
-  CHECK(alu::Sqrt(4.0f) == 2.0f);
-  CHECK(alu::Sqrt(0.25f) == 0.5f);
-  CHECK(alu::Exp(0.0f) == 1.0f);
-  CHECK(alu::Exp(3.0f) == 8.0f);
-  CHECK(alu::Exp(-2.0f) == 0.25f);
-  CHECK(alu::Log(1.0f) == 0.0f);
-  CHECK(alu::Log(8.0f) == 3.0f);
-  CHECK(alu::Log(4.0f) == 2.0f);
-}
-
-REX_TEST_CASE("The console's RCP, RSQ, SQRT, EXP and LOG give their own inexact results",
-              "[gpu][alu_precision]") {
-  // Not the host results rounded to 21 mantissa bits.
-  CHECK(Bits(alu::Rcp(3.0f)) == 0x3EAAAAAAu);
-  CHECK(Bits(alu::Rcp(10.0f)) == 0x3DCCCCCCu);
-  CHECK(Bits(alu::Rsq(3.0f)) == 0x3F13CD3Au);
-  CHECK(Bits(alu::Sqrt(3.0f)) == 0x3FDDB3D7u);
-  CHECK(Bits(alu::Exp(0.25f)) == 0x3F9837F0u);
-  CHECK(Bits(alu::Exp(-0.5f)) == 0x3F3504F2u);
-  CHECK(Bits(alu::Log(3.0f)) == 0x3FCAE00Du);
-  // A negative logarithm is the ones' complement of the positive one, a unit below.
-  CHECK(Bits(alu::Log(0.5f)) == 0xBF7FFFFFu);
-  CHECK(Bits(alu::Log(0.25f)) == 0xBFFFFFFFu);
-}
-
-REX_TEST_CASE("The console's RCP, RSQ, SQRT, EXP and LOG handle zeros, denormals and infinities",
-              "[gpu][alu_precision]") {
-  const f32 denormal = std::bit_cast<f32>(u32{1});
-  const f32 nan = std::bit_cast<f32>(0x7FC12345u);
-  for (f32 (*op)(f32) : {alu::Rcp, alu::Rsq, alu::Sqrt, alu::Exp, alu::Log}) {
-    CHECK(Bits(op(nan)) == 0x7FC12345u);
+u32 Evaluate(const Record& record) {
+  constexpr u32 kSign = UINT32_C(0x80000000);
+  switch (record.op) {
+    case Op::kAdd:
+    case Op::kAdds:
+      return alu::AddBits(record.a, record.b);
+    case Op::kSubs:
+      return alu::AddBits(record.a, record.b ^ kSign);
+    case Op::kAddsPrev:
+      return alu::AddBits(record.a, record.c);
+    case Op::kSubsPrev:
+      return alu::AddBits(record.a, record.c ^ kSign);
+    case Op::kMul:
+    case Op::kMuls:
+      return alu::MultiplyBits(record.a, record.b);
+    case Op::kMulsPrev:
+      return alu::MultiplyBits(record.a, record.c);
+    case Op::kMad:
+      return alu::MultiplyAddBits(record.a, record.b, record.c);
   }
-  CHECK(Bits(alu::Rcp(denormal)) == 0x7F800000u);
-  CHECK(Bits(alu::Rcp(-0.0f)) == 0xFF800000u);
-  CHECK(Bits(alu::Rcp(-INFINITY)) == 0x80000000u);
-  CHECK(alu::Rcp(0x1p126f) == 0x1p-126f);
-  // Below the normal range is +0 whatever the sign.
-  CHECK(Bits(alu::Rcp(-0x1p127f)) == 0u);
-  CHECK(Bits(alu::Rsq(0.0f)) == 0x7F800000u);
-  CHECK(Bits(alu::Rsq(-1.0f)) == 0xFFC00000u);
-  CHECK(Bits(alu::Rsq(INFINITY)) == 0u);
-  CHECK(Bits(alu::Sqrt(-0.0f)) == 0x80000000u);
-  CHECK(Bits(alu::Sqrt(-1.0f)) == 0xFFC00000u);
-  CHECK(Bits(alu::Sqrt(INFINITY)) == 0x7F800000u);
-  CHECK(alu::Exp(denormal) == 1.0f);
-  CHECK(Bits(alu::Exp(200.0f)) == 0x7F800000u);
-  CHECK(Bits(alu::Exp(-200.0f)) == 0u);
-  CHECK(Bits(alu::Log(0.0f)) == 0xFF800000u);
-  CHECK(Bits(alu::Log(-0.0f)) == 0xFF800000u);
-  CHECK(Bits(alu::Log(-1.0f)) == 0xFFC00000u);
-  CHECK(Bits(alu::Log(INFINITY)) == 0x7F800000u);
+  return 0;
 }
 
-REX_TEST_CASE("The console's RCP, RSQ, SQRT, EXP and LOG are within 3 units of the exact result",
-              "[gpu][alu_precision]") {
-  f64 max_error[alu::kScalarEstimateOpCount] = {};
-  for (u32 mantissa = 0; mantissa < (u32{1} << 23); mantissa += 61) {
-    const f32 x = std::bit_cast<f32>(0x3F800000u | mantissa);
-    const f32 x2 = x * 2.0f;
-    max_error[0] = std::max(max_error[0], UlpError(alu::Rcp(x), 1.0 / x));
-    max_error[1] = std::max({max_error[1], UlpError(alu::Rsq(x), 1.0 / std::sqrt(f64{x})),
-                             UlpError(alu::Rsq(x2), 1.0 / std::sqrt(f64{x2}))});
-    max_error[2] = std::max({max_error[2], UlpError(alu::Sqrt(x), std::sqrt(f64{x})),
-                             UlpError(alu::Sqrt(x2), std::sqrt(f64{x2}))});
-    const f32 fraction = x - 1.0f;
-    max_error[3] = std::max(max_error[3], UlpError(alu::Exp(fraction), std::exp2(f64{fraction})));
-    // Absolute for LOG, whose result crosses 0, in units of 2^-23.
-    max_error[4] = std::max(max_error[4], std::abs(f64{alu::Log(x)} - std::log2(f64{x})) * 0x1p23);
-  }
-  for (f64 error : max_error) {
-    CHECK(error < 3.0);
+REX_TEST_CASE("Sums and products give the console's results", "[gpu]") {
+  for (const Record& record : kRecords) {
+    CAPTURE(std::to_underlying(record.op), record.a, record.b, record.c);
+    CHECK(Evaluate(record) == record.result);
   }
 }
 
-REX_TEST_CASE("The scalar estimate tables match the ops that use them", "[gpu][alu_precision]") {
-  CHECK(&alu::GetScalarEstimate(alu::ScalarEstimateOp::kRcp) == &alu::kRcpEstimate);
-  CHECK(&alu::GetScalarEstimate(alu::ScalarEstimateOp::kRsq) == &alu::kRsqEstimate);
-  CHECK(&alu::GetScalarEstimate(alu::ScalarEstimateOp::kSqrt) == &alu::kSqrtEstimate);
-  CHECK(&alu::GetScalarEstimate(alu::ScalarEstimateOp::kExp) == &alu::kExpEstimate);
-  CHECK(&alu::GetScalarEstimate(alu::ScalarEstimateOp::kLog) == &alu::kLogEstimate);
-  CHECK(alu::ScalarEstimateResult(alu::ScalarEstimateOp::kRsq, 3.0f) == alu::Rsq(3.0f));
-  CHECK(alu::ScalarEstimateResult(alu::ScalarEstimateOp::kLog, 3.0f) == alu::Log(3.0f));
-}
-
-REX_TEST_CASE("Sums and products toward zero drop the bits past the mantissa",
-              "[gpu][alu_precision]") {
-  // NOLINTNEXTLINE(bugprone-random-generator-seed): a fixed seed repeats a failure
-  std::mt19937 random(1);
-  std::uniform_int_distribution<u32> mantissa(0, (u32{1} << 23) - 1);
-  std::uniform_int_distribution<u32> exponent(127 - 10, 127 + 10);
-  std::uniform_int_distribution<u32> sign(0, 1);
-  auto random_float = [&] {
-    return std::bit_cast<f32>((sign(random) << 31) | (exponent(random) << 23) | mantissa(random));
-  };
-  u32 sums_rounded_away = 0, products_rounded_away = 0;
-  for (u32 i = 0; i < 20000; ++i) {
-    const f32 a = random_float(), b = random_float();
-    // Both are exact as doubles with these exponents.
-    const f64 sum = f64{a} + f64{b};
-    if (sum != 0.0 && std::abs(sum) >= 0x1p-126) {
-      CHECK(Bits(alu::AddTowardZero(a, b)) == Bits(TruncateToFloat(sum)));
-      CHECK(Bits(alu::SubtractTowardZero(a, -b)) == Bits(TruncateToFloat(sum)));
-      sums_rounded_away += static_cast<u32>(std::abs(f64{a + b}) > std::abs(sum));
-    }
-    const f64 product = f64{a} * f64{b};
-    CHECK(Bits(alu::MultiplyTowardZero(a, b)) == Bits(TruncateToFloat(product)));
-    products_rounded_away += static_cast<u32>(std::abs(f64{a * b}) > std::abs(product));
+REX_TEST_CASE("Dot products give the console's results", "[gpu]") {
+  for (const DotRecord& record : kDotRecords) {
+    CAPTURE(record.count, record.a, record.b);
+    CHECK(alu::DotBits(std::span(record.a).first(record.count),
+                       std::span(record.b).first(record.count)) == record.result);
   }
-  // Rounding to nearest went away from zero often enough for the check to mean something.
-  CHECK(sums_rounded_away > 1000);
-  CHECK(products_rounded_away > 1000);
-}
-
-REX_TEST_CASE("Sums and products toward zero saturate overflow and keep exact results",
-              "[gpu][alu_precision]") {
-  CHECK(alu::AddTowardZero(1.0f, 0x1.8p-24f) == 1.0f);
-  CHECK(1.0f + 0x1.8p-24f == 0x1.000002p0f);
-  CHECK(alu::AddTowardZero(-1.0f, -0x1.8p-24f) == -1.0f);
-  CHECK(alu::AddTowardZero(1.5f, 2.25f) == 3.75f);
-  CHECK(Bits(alu::AddTowardZero(1.0f, -1.0f)) == 0u);
-  CHECK(alu::AddTowardZero(FLT_MAX, FLT_MAX) == FLT_MAX);
-  CHECK(alu::SubtractTowardZero(-FLT_MAX, FLT_MAX) == -FLT_MAX);
-  CHECK(alu::AddTowardZero(INFINITY, 1.0f) == INFINITY);
-  CHECK(alu::AddTowardZero(-INFINITY, 1.0f) == -INFINITY);
-  CHECK(alu::AddTowardZero(1.0f, -INFINITY) == -INFINITY);
-  CHECK(alu::AddTowardZero(-INFINITY, -INFINITY) == -INFINITY);
-  CHECK(alu::SubtractTowardZero(-INFINITY, 1.0f) == -INFINITY);
-  CHECK(std::isnan(alu::AddTowardZero(INFINITY, -INFINITY)));
-  CHECK(alu::MultiplyTowardZero(-FLT_MAX, 2.0f) == -FLT_MAX);
-  CHECK(alu::MultiplyTowardZero(INFINITY, 2.0f) == INFINITY);
-  CHECK(alu::MultiplyTowardZero(3.0f, 0.5f) == 1.5f);
-  CHECK(std::isnan(alu::MultiplyTowardZero(NAN, 2.0f)));
 }
 
 /**
@@ -247,12 +215,13 @@ class CPUCodeEmitter {
         return a + b;
       case alu::IntOp::kSubtract:
         return a - b;
-      case alu::IntOp::kMultiply:
-        return a * b;
+      case alu::IntOp::kMultiplyHigh:
+        return static_cast<u32>((u64{a} * b) >> 32);
       case alu::IntOp::kMin:
         return std::min(a, b);
-      case alu::IntOp::kMax:
-        return std::max(a, b);
+      case alu::IntOp::kSignedShiftRight:
+        misused_ |= b >= 32;
+        return static_cast<u32>(static_cast<i32>(a) >> (b & 31));
       case alu::IntOp::kSignedMax:
         return static_cast<u32>(std::max(static_cast<i32>(a), static_cast<i32>(b)));
     }
@@ -264,10 +233,6 @@ class CPUCodeEmitter {
         return a == b;
       case alu::IntCompare::kNotEqual:
         return a != b;
-      case alu::IntCompare::kLess:
-        return a < b;
-      case alu::IntCompare::kGreaterEqual:
-        return a >= b;
       case alu::IntCompare::kGreater:
         return a > b;
       case alu::IntCompare::kSignedGreaterEqual:
@@ -285,202 +250,124 @@ class CPUCodeEmitter {
     }
     return 31 - static_cast<u32>(std::countl_zero(value));
   }
-  std::array<Value, 4> Coefficients(alu::ScalarEstimateOp op, u32 segment) {
-    misused_ |= segment >= 32;
-    segment &= 31;
-    const u32* row = alu::GetScalarEstimate(op).coefficients[segment];
-    return {row[0], row[1], row[2], row[3]};
-  }
-
-  Value FloatConstant(f32 value) { return Bits(value); }
-  Value Float(alu::FloatOp op, u32 a, u32 b) {
-    const f32 a_float = std::bit_cast<f32>(a), b_float = std::bit_cast<f32>(b);
-    switch (op) {
-      case alu::FloatOp::kAdd:
-        return Bits(a_float + b_float);
-      case alu::FloatOp::kSubtract:
-        return Bits(a_float - b_float);
-      case alu::FloatOp::kMultiply:
-        return Bits(a_float * b_float);
-    }
-    return 0;
-  }
-  Value Absolute(u32 a) { return a & 0x7FFFFFFF; }
-  Value Compare(alu::FloatCompare op, u32 a, u32 b) {
-    const f32 a_float = std::bit_cast<f32>(a), b_float = std::bit_cast<f32>(b);
-    switch (op) {
-      case alu::FloatCompare::kEqual:
-        return a_float == b_float;
-      case alu::FloatCompare::kNotEqual:
-        return std::islessgreater(a_float, b_float);
-      case alu::FloatCompare::kLess:
-        return std::isless(a_float, b_float);
-    }
-    return 0;
-  }
   Value Logical(alu::BoolOp op, u32 a, u32 b) {
     switch (op) {
       case alu::BoolOp::kAnd:
         return a & b;
       case alu::BoolOp::kOr:
         return a | b;
-      case alu::BoolOp::kNotEqual:
-        return a ^ b;
     }
     return 0;
   }
-  Value StepDown(u32 a) { return a - 1; }
 
  private:
   bool zero_highest_bit_32_;
   bool misused_ = false;
 };
 
-u32 EmittedScalarEstimate(alu::ScalarEstimateOp op, u32 bits, bool zero_highest_bit_32,
-                          bool& misused) {
-  CPUCodeEmitter emitter(zero_highest_bit_32);
-  const u32 result = alu::EmitScalarEstimate(emitter, op, bits);
-  misused |= emitter.IsMisused();
-  return result;
+REX_TEST_CASE("The shader code steps of sums and products give the console's results", "[gpu]") {
+  for (const bool zero_highest_bit_32 : {false, true}) {
+    CPUCodeEmitter emitter(zero_highest_bit_32);
+    alu::SumCodeEmitter sums(emitter);
+    for (const Record& record : kRecords) {
+      CAPTURE(std::to_underlying(record.op), record.a, record.b, record.c);
+      constexpr u32 kSign = UINT32_C(0x80000000);
+      u32 result = 0;
+      switch (record.op) {
+        case Op::kAdd:
+        case Op::kAdds:
+          result = sums.Add(record.a, record.b);
+          break;
+        case Op::kSubs:
+          result = sums.Add(record.a, record.b ^ kSign);
+          break;
+        case Op::kAddsPrev:
+          result = sums.Add(record.a, record.c);
+          break;
+        case Op::kSubsPrev:
+          result = sums.Add(record.a, record.c ^ kSign);
+          break;
+        case Op::kMul:
+        case Op::kMuls:
+          result = sums.Multiply(record.a, record.b);
+          break;
+        case Op::kMulsPrev:
+          result = sums.Multiply(record.a, record.c);
+          break;
+        case Op::kMad:
+          result = sums.MultiplyAdd(record.a, record.b, record.c);
+          break;
+      }
+      CHECK(result == record.result);
+    }
+    for (const DotRecord& record : kDotRecords) {
+      CAPTURE(record.count, record.a, record.b);
+      CHECK(sums.Dot(std::span<const u32>(record.a).first(record.count),
+                     std::span<const u32>(record.b).first(record.count), nullptr) == record.result);
+    }
+    CHECK_FALSE(emitter.IsMisused());
+  }
 }
 
-REX_TEST_CASE("The shader code steps of the console's estimates give the CPU results",
-              "[gpu][alu_precision]") {
-  constexpr alu::ScalarEstimateOp kOps[] = {
-      alu::ScalarEstimateOp::kRcp, alu::ScalarEstimateOp::kRsq, alu::ScalarEstimateOp::kSqrt,
-      alu::ScalarEstimateOp::kExp, alu::ScalarEstimateOp::kLog};
-  std::vector<u32> inputs = {0x00000000u, 0x80000000u, 0x00000001u, 0x807FFFFFu, 0x00800000u,
-                             0x3F800000u, 0xBF800000u, 0x7F7FFFFFu, 0xFF7FFFFFu, 0x7F800000u,
-                             0xFF800000u, 0x7FC00000u, 0xFFC12345u, 0x7F800001u, 0x43000000u,
-                             0xC3000000u, 0x42FC0000u, 0xC2FC0000u, 0x3F000000u, 0xBF000000u,
-                             0x4B000000u, 0xCB7FFFFFu, 0x34000000u, 0xB4000000u};
-  // Every exponent, segment and many offsets, and both signs.
-  for (u32 bits = 0; bits < UINT32_C(0x80000000); bits += 4093) {
-    inputs.push_back(bits);
-    inputs.push_back(bits | UINT32_C(0x80000000));
-  }
-  for (alu::ScalarEstimateOp op : kOps) {
-    u32 mismatches = 0;
-    bool misused = false;
-    for (u32 bits : inputs) {
-      const u32 expected = Bits(alu::ScalarEstimateResult(op, std::bit_cast<f32>(bits)));
-      if (EmittedScalarEstimate(op, bits, false, misused) != expected ||
-          EmittedScalarEstimate(op, bits, true, misused) != expected) {
-        if (++mismatches <= 4) {
-          UNSCOPED_INFO("op " << static_cast<u32>(op) << " input " << std::hex << bits);
+REX_TEST_CASE("The shader code steps of sums and products give the CPU results", "[gpu]") {
+  // NOLINTNEXTLINE(bugprone-random-generator-seed): a fixed seed repeats a failure
+  std::mt19937 random(2);
+  std::uniform_int_distribution<u32> any(0, UINT32_MAX);
+  std::uniform_int_distribution<u32> percent(0, 99);
+  std::uniform_int_distribution<i32> offset(-30, 30);
+  constexpr u32 kSpecial[] = {0x00000000u, 0x80000000u, 0x00000001u, 0x807FFFFFu, 0x00800000u,
+                              0x80800000u, 0x3F800000u, 0xBF800000u, 0x3F800001u, 0x7F7FFFFFu,
+                              0xFF7FFFFFu, 0x7F000001u, 0xFEFFFFFFu, 0x7F800000u, 0xFF800000u,
+                              0x7FC00000u, 0xFFC12345u, 0x7F800001u, 0x0D000001u, 0x8C7FFFFFu};
+  u32 mismatches[4] = {};
+  bool misused = false;
+  for (u32 i = 0; i < 20000; ++i) {
+    // Exponents near each other, or anywhere with special values in between.
+    const bool is_near = (i & 1) != 0;
+    auto random_float = [&] {
+      if (!is_near) {
+        return percent(random) < 20 ? kSpecial[any(random) % std::size(kSpecial)] : any(random);
+      }
+      return (any(random) & 0x807FFFFFu) | (static_cast<u32>(127 + offset(random) / 2) << 23);
+    };
+    std::array<u32, 4> a, b;
+    for (u32 j = 0; j < 4; ++j) {
+      a[j] = random_float();
+      b[j] = random_float();
+    }
+    // Often two products that nearly cancel.
+    if (percent(random) < 40) {
+      const u32 from = any(random) & 3, to = any(random) & 3;
+      a[to] = a[from] ^ 0x80000000u;
+      b[to] = b[from] + (any(random) & 3);
+    }
+    const u32 c = random_float();
+    CPUCodeEmitter emitter((i & 2) != 0);
+    alu::SumCodeEmitter sums(emitter);
+    mismatches[0] += static_cast<u32>(sums.Add(a[0], b[0]) != alu::AddBits(a[0], b[0]));
+    mismatches[1] += static_cast<u32>(sums.Multiply(a[0], b[0]) != alu::MultiplyBits(a[0], b[0]));
+    mismatches[2] +=
+        static_cast<u32>(sums.MultiplyAdd(a[0], b[0], c) != alu::MultiplyAddBits(a[0], b[0], c));
+    for (size_t count = 2; count <= 4; ++count) {
+      const auto a_terms = std::span<const u32>(a).first(count);
+      const auto b_terms = std::span<const u32>(b).first(count);
+      const u32* addend = count == 2 ? &c : nullptr;
+      if (sums.Dot(a_terms, b_terms, addend) !=
+          alu::DotBits(a_terms, b_terms, addend ? *addend : 0)) {
+        if (++mismatches[3] <= 4) {
+          UNSCOPED_INFO("dot " << count << std::hex << " " << a[0] << " " << a[1] << " " << a[2]
+                               << " " << a[3] << " . " << b[0] << " " << b[1] << " " << b[2] << " "
+                               << b[3] << " + " << c);
         }
       }
     }
-    CHECK(mismatches == 0);
-    CHECK_FALSE(misused);
+    misused |= emitter.IsMisused();
   }
-}
-
-REX_TEST_CASE("The shader code steps of toward zero sums and products give the CPU results",
-              "[gpu][alu_precision]") {
-  // NOLINTNEXTLINE(bugprone-random-generator-seed): a fixed seed repeats a failure
-  std::mt19937 random(2);
-  std::uniform_int_distribution<u32> mantissa(0, (u32{1} << 23) - 1);
-  std::uniform_int_distribution<u32> exponent(127 - 30, 127 + 30);
-  std::uniform_int_distribution<u32> sign(0, 1);
-  auto random_float = [&] {
-    return (sign(random) << 31) | (exponent(random) << 23) | mantissa(random);
-  };
-  u32 sum_mismatches = 0, product_mismatches = 0;
-  for (u32 i = 0; i < 50000; ++i) {
-    const u32 a = random_float(), b = random_float();
-    CPUCodeEmitter emitter;
-    if (alu::EmitAddTowardZero(emitter, a, b) !=
-        Bits(alu::AddTowardZero(std::bit_cast<f32>(a), std::bit_cast<f32>(b)))) {
-      ++sum_mismatches;
-    }
-    if (alu::EmitMultiplyTowardZero(emitter, a, b) !=
-        Bits(alu::MultiplyTowardZero(std::bit_cast<f32>(a), std::bit_cast<f32>(b)))) {
-      ++product_mismatches;
-    }
-  }
-  CHECK(sum_mismatches == 0);
-  CHECK(product_mismatches == 0);
-
-  // Every normal exponent, skipping products below the normal range.
-  std::uniform_int_distribution<u32> any_exponent(1, 254);
-  u32 wide_sum_mismatches = 0, wide_product_mismatches = 0, wide_products_rounded_away = 0;
-  for (u32 i = 0; i < 50000; ++i) {
-    const u32 a = (sign(random) << 31) | (any_exponent(random) << 23) | mantissa(random);
-    const u32 b = (sign(random) << 31) | (any_exponent(random) << 23) | mantissa(random);
-    const f32 a_float = std::bit_cast<f32>(a), b_float = std::bit_cast<f32>(b);
-    CPUCodeEmitter emitter;
-    if (alu::EmitAddTowardZero(emitter, a, b) != Bits(alu::AddTowardZero(a_float, b_float))) {
-      ++wide_sum_mismatches;
-    }
-    const f64 exact = f64{a_float} * f64{b_float};
-    if (std::abs(exact) < 0x1p-126) {
-      continue;
-    }
-    if (alu::EmitMultiplyTowardZero(emitter, a, b) !=
-        Bits(alu::MultiplyTowardZero(a_float, b_float))) {
-      if (++wide_product_mismatches <= 4) {
-        UNSCOPED_INFO("product " << std::hex << a << " " << b);
-      }
-    }
-    wide_products_rounded_away += static_cast<u32>(
-        std::abs(f64{a_float * b_float}) > std::abs(exact) && std::abs(exact) > 0x1p100);
-  }
-  CHECK(wide_sum_mismatches == 0);
-  CHECK(wide_product_mismatches == 0);
-  CHECK(wide_products_rounded_away > 100);
-
-  // Overflow saturates, infinity and NaN operands pass through.
-  CPUCodeEmitter emitter;
-  CHECK(alu::EmitMultiplyTowardZero(emitter, Bits(0x1p100f), Bits(-0x1p100f)) == Bits(-FLT_MAX));
-  CHECK(alu::EmitAddTowardZero(emitter, Bits(FLT_MAX), Bits(FLT_MAX)) == Bits(FLT_MAX));
-  CHECK(alu::EmitAddTowardZero(emitter, Bits(INFINITY), Bits(1.0f)) == Bits(INFINITY));
-  CHECK(alu::EmitMultiplyTowardZero(emitter, Bits(-INFINITY), Bits(2.0f)) == Bits(-INFINITY));
-  CHECK(std::isnan(std::bit_cast<f32>(alu::EmitAddTowardZero(emitter, Bits(NAN), Bits(1.0f)))));
-  CHECK(alu::EmitAddTowardZero(emitter, Bits(1.0f), Bits(-1.0f)) == 0u);
-  CHECK(alu::EmitAddTowardZero(emitter, Bits(1.0f), Bits(0x1.8p-24f)) == Bits(1.0f));
-
-  // Every pair of special and extreme operands.
-  const u32 special[] = {0x00000000u, 0x80000000u, 0x00000001u, 0x807FFFFFu, 0x00800000u,
-                         0x80800000u, 0x3F800000u, 0xBF800000u, 0x3F800001u, 0x7F7FFFFFu,
-                         0xFF7FFFFFu, 0x7F000001u, 0xFEFFFFFFu, 0x7F800000u, 0xFF800000u,
-                         0x7FC00000u, 0xFFC12345u, 0x0D000001u, 0x8C7FFFFFu};
-  u32 special_mismatches = 0;
-  for (u32 a : special) {
-    for (u32 b : special) {
-      const u32 sum = alu::EmitAddTowardZero(emitter, a, b);
-      const u32 expected = Bits(alu::AddTowardZero(std::bit_cast<f32>(a), std::bit_cast<f32>(b)));
-      if (sum != expected &&
-          !(std::isnan(std::bit_cast<f32>(sum)) && std::isnan(std::bit_cast<f32>(expected)))) {
-        ++special_mismatches;
-        UNSCOPED_INFO("sum " << std::hex << a << " " << b);
-      }
-      const f64 exact = f64{std::bit_cast<f32>(a)} * f64{std::bit_cast<f32>(b)};
-      if (exact != 0.0 && std::abs(exact) < 0x1p-126) {
-        continue;
-      }
-      const u32 product = alu::EmitMultiplyTowardZero(emitter, a, b);
-      const u32 expected_product =
-          Bits(alu::MultiplyTowardZero(std::bit_cast<f32>(a), std::bit_cast<f32>(b)));
-      if (product != expected_product && !(std::isnan(std::bit_cast<f32>(product)) &&
-                                           std::isnan(std::bit_cast<f32>(expected_product)))) {
-        ++special_mismatches;
-        UNSCOPED_INFO("product " << std::hex << a << " " << b);
-      }
-    }
-  }
-  CHECK(special_mismatches == 0);
-
-  // A large operand still steps a product that rounded away from zero.
-  const f32 large = 0x1.8p120f;
-  f32 multiplier = 1.0f;
-  while (std::abs(f64{large * multiplier}) <= std::abs(f64{large} * f64{multiplier})) {
-    multiplier = std::nextafter(multiplier, 2.0f);
-  }
-  CHECK(alu::EmitMultiplyTowardZero(emitter, Bits(large), Bits(multiplier)) ==
-        Bits(std::nextafter(large * multiplier, 0.0f)));
-  CHECK(alu::EmitMultiplyTowardZero(emitter, Bits(-large), Bits(multiplier)) ==
-        Bits(std::nextafter(-large * multiplier, 0.0f)));
+  CHECK(mismatches[0] == 0);
+  CHECK(mismatches[1] == 0);
+  CHECK(mismatches[2] == 0);
+  CHECK(mismatches[3] == 0);
+  CHECK_FALSE(misused);
 }
 
 /** Runs one scalar operation on r0.w, or r0.wx for two operands, its result written to r1.x. */
@@ -500,125 +387,16 @@ u32 InterpretScalar(rex::xenos::ShaderType type, Scalar opcode, f32 operand) {
   return Bits(interpreter.GetTempRegisters()[4]);
 }
 
-REX_TEST_CASE("The interpreter gives the console's estimates in vertex shaders with the setting",
-              "[gpu][shader][interpreter][alu_precision]") {
-  constexpr auto kVertex = rex::xenos::ShaderType::kVertex;
-  // Off, the host result rounded to 21 mantissa bits.
-  CHECK(InterpretScalar(kVertex, Scalar::kRcp, 3.0f) == 0x3EAAAAACu);
-  rex::test::ScopedAluPrecision scope(true, false);
-  CHECK(InterpretScalar(kVertex, Scalar::kRcp, 3.0f) == 0x3EAAAAAAu);
-  CHECK(InterpretScalar(kVertex, Scalar::kRcpc, 3.0f) == 0x3EAAAAAAu);
-  CHECK(InterpretScalar(kVertex, Scalar::kRsq, 3.0f) == 0x3F13CD3Au);
-  CHECK(InterpretScalar(kVertex, Scalar::kSqrt, 3.0f) == 0x3FDDB3D7u);
-  CHECK(InterpretScalar(kVertex, Scalar::kExp, 0.25f) == 0x3F9837F0u);
-  CHECK(InterpretScalar(kVertex, Scalar::kLog, 3.0f) == 0x3FCAE00Du);
-  CHECK(InterpretScalar(rex::xenos::ShaderType::kPixel, Scalar::kRcp, 3.0f) == 0x3EAAAAACu);
-}
-
-REX_TEST_CASE("The interpreter rounds vertex shader products toward zero with the setting",
-              "[gpu][shader][interpreter][alu_precision]") {
-  constexpr auto kVertex = rex::xenos::ShaderType::kVertex;
+REX_TEST_CASE("The interpreter cuts vertex shader products toward zero", "[gpu]") {
   // A square that rounds away from zero to nearest.
   f32 operand = 1.1f;
-  while (Bits(alu::MultiplyTowardZero(operand, operand)) == Bits(operand * operand)) {
+  while (alu::MultiplyBits(Bits(operand), Bits(operand)) == Bits(operand * operand)) {
     operand = std::nextafter(operand, 2.0f);
   }
-  CHECK(InterpretScalar(kVertex, Scalar::kMuls, operand) == Bits(operand * operand));
-  rex::test::ScopedAluPrecision scope(false, true);
-  CHECK(InterpretScalar(kVertex, Scalar::kMuls, operand) ==
-        Bits(alu::MultiplyTowardZero(operand, operand)));
+  CHECK(InterpretScalar(rex::xenos::ShaderType::kVertex, Scalar::kMuls, operand) ==
+        alu::MultiplyBits(Bits(operand), Bits(operand)));
   CHECK(InterpretScalar(rex::xenos::ShaderType::kPixel, Scalar::kMuls, operand) ==
         Bits(operand * operand));
-  // frc is x - floor(x), stepped toward zero.
-  CHECK(InterpretScalar(kVertex, Scalar::kFrcs, -0x1p-30f) == Bits(0x1.fffffep-1f));
-}
-
-/** A vertex shader analyzed with the given precision. */
-struct AnalyzedVertexShader {
-  rex::gpu::Shader shader;
-
-  AnalyzedVertexShader(const std::vector<u32>& ucode, const alu::Precision& precision)
-      : shader(rex::xenos::ShaderType::kVertex, 1, ucode.data(), ucode.size(),
-               std::endian::native) {
-    rex::test::ScopedAluPrecision scope(precision);
-    rex::string::StringBuffer disassembly;
-    shader.AnalyzeUcode(disassembly, "");
-  }
-};
-
-constexpr alu::Precision kExact{true, false, false};
-constexpr u32 kPosition = std::to_underlying(rex::xenos::ucode::ExportRegister::kVSPosition);
-constexpr u32 kInterpolator0 =
-    std::to_underlying(rex::xenos::ucode::ExportRegister::kVSInterpolator0);
-
-/** The ALU instructions of AssembleExecs start after one control flow pair per two execs. */
-constexpr u32 kFirstAddress = 1;
-
-REX_TEST_CASE("Only vertex shader results that reach a fetch index are rounding-sensitive",
-              "[gpu][alu_precision]") {
-  // r2.x = r0 + r1 indexes the fetch, r3 = r0 * r1 only reaches an interpolator.
-  const std::vector<u32> ucode = corpus::AssembleExecs({
-      corpus::Alu(Vector::kAdd, 2, false, 0b0001, {0, true}, {1, true}, {0, true}),
-      corpus::Alu(Vector::kMul, 3, false, 0b1111, {0, true}, {1, true}, {0, true}),
-      corpus::VertexFetchPosition(4, 2),
-      corpus::Export(kPosition, 4),
-      corpus::Export(kInterpolator0, 3),
-  });
-  const AnalyzedVertexShader analyzed(ucode, kExact);
-  CHECK(analyzed.shader.IsAluVectorResultRoundingSensitive(kFirstAddress));
-  CHECK_FALSE(analyzed.shader.IsAluVectorResultRoundingSensitive(kFirstAddress + 1));
-  CHECK_FALSE(analyzed.shader.IsAluScalarResultRoundingSensitive(kFirstAddress));
-
-  // With the settings off the analysis is skipped.
-  const AnalyzedVertexShader off(ucode, alu::Precision{});
-  CHECK_FALSE(off.shader.IsAluVectorResultRoundingSensitive(kFirstAddress));
-}
-
-REX_TEST_CASE("Results that reach the position's Z or W are rounding-sensitive, X and Y are not",
-              "[gpu][alu_precision]") {
-  for (const auto& [position_mask, sensitive] :
-       {std::pair{0b0011u, false}, std::pair{0b0100u, true}, std::pair{0b1000u, true}}) {
-    const std::vector<u32> ucode = corpus::AssembleExecs({
-        corpus::Alu(Vector::kAdd, 2, false, 0b1111, {0, true}, {1, true}, {0, true}),
-        corpus::Alu(Vector::kMax, kPosition, true, position_mask, {2, true}, {2, true}, {0, true}),
-    });
-    const AnalyzedVertexShader analyzed(ucode, kExact);
-    CAPTURE(position_mask);
-    CHECK(analyzed.shader.IsAluVectorResultRoundingSensitive(kFirstAddress) == sensitive);
-    CHECK(analyzed.shader.IsAluVectorResultRoundingSensitive(kFirstAddress + 1) == sensitive);
-  }
-}
-
-REX_TEST_CASE("Results that reach a floor or the address register through ps are sensitive",
-              "[gpu][alu_precision]") {
-  // rcp r0.w into ps only, then muls_prev into r5.x, floor r5 into r6, and r6 to an interpolator.
-  const std::vector<u32> ucode = corpus::AssembleExecs({
-      corpus::Alu(Vector::kMax, 0, false, 0, {0, true}, {0, true}, {0, true}, Scalar::kRcp, 0, 0),
-      corpus::Alu(Vector::kMax, 0, false, 0, {0, true}, {0, true}, {1, true}, Scalar::kMulsPrev, 5,
-                  0b0001),
-      corpus::Alu(Vector::kFloor, 6, false, 0b0001, {5, true}, {5, true}, {0, true}),
-      corpus::Export(kInterpolator0, 6),
-      // An unrelated rcp only reaching an interpolator.
-      corpus::Alu(Vector::kMax, 0, false, 0, {0, true}, {0, true}, {3, true}, Scalar::kRcp, 7,
-                  0b0001),
-      corpus::Export(kInterpolator0 + 1, 7),
-  });
-  const AnalyzedVertexShader analyzed(ucode, kExact);
-  CHECK(analyzed.shader.IsAluScalarResultRoundingSensitive(kFirstAddress));
-  CHECK(analyzed.shader.IsAluScalarResultRoundingSensitive(kFirstAddress + 1));
-  // The floor itself is exact.
-  CHECK_FALSE(analyzed.shader.IsAluVectorResultRoundingSensitive(kFirstAddress + 2));
-  CHECK_FALSE(analyzed.shader.IsAluScalarResultRoundingSensitive(kFirstAddress + 4));
-}
-
-REX_TEST_CASE("Results that reach a memory export are rounding-sensitive", "[gpu][alu_precision]") {
-  constexpr u32 kExportData0 = std::to_underlying(rex::xenos::ucode::ExportRegister::kExportData0);
-  const std::vector<u32> ucode = corpus::AssembleExecs({
-      corpus::Alu(Vector::kMul, 2, false, 0b1111, {0, true}, {1, true}, {0, true}),
-      corpus::Alu(Vector::kMax, kExportData0, true, 0b1111, {2, true}, {2, true}, {0, true}),
-  });
-  const AnalyzedVertexShader analyzed(ucode, kExact);
-  CHECK(analyzed.shader.IsAluVectorResultRoundingSensitive(kFirstAddress));
 }
 
 }  // namespace

@@ -22,8 +22,6 @@ constexpr u8 kPriorityLowest = 0; /**< Writes to unbound RTs only. */
 constexpr u8 kPriorityDepthOnly = 1;
 constexpr u8 kPriorityVisibleRT = 2;
 constexpr u8 kPriorityRT0 = 3;
-/** A submission waits for it before its commands are executed. */
-constexpr u8 kPriorityAwaited = 4;
 
 /**
  * Converts a normalized color mask to a 4 bit mask of bound RTs.

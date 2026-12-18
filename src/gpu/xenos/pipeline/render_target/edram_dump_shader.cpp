@@ -9,8 +9,7 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  *
  * @modified    Rien Gupta, 2026 - Moved the EDRAM dump shader key, constants and SPIR-V emitter
- *              out of the Vulkan render target cache, added the direct resolve variant and its
- *              resolution-scaled layout
+ *              out of the Vulkan render target cache, added the direct resolve variant
  */
 
 #include "gpu/xenos/pipeline/render_target/edram_dump_shader.h"
@@ -52,9 +51,11 @@ bool IsUintSourceFormat(xenos::ColorRenderTargetFormat format) {
 
 std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
                                            const EDRAMDumpShaderOptions& options) {
-  if (!key.IsFormatDumpable() ||
-      (key.direct_resolve && (key.source_scale_native || key.native_layout)) ||
-      (key.native_layout && !key.source_scale_native)) {
+  if (!key.IsFormatDumpable()) {
+    return {};
+  }
+  // A direct resolve writes the unscaled destination layout only.
+  if (key.direct_resolve && (options.resolution_scale_x != 1 || options.resolution_scale_y != 1)) {
     return {};
   }
 
@@ -420,18 +421,16 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
   };
 
   if (!key.direct_resolve) {
-    u32 layout_scale_x = key.native_layout ? 1 : options.resolution_scale_x;
-    u32 layout_scale_y = key.native_layout ? 1 : options.resolution_scale_y;
     spv::Id rectangle_sample_x = builder.createCompositeExtract(global_invocation_id, type_uint, 0);
-    u32 tile_width =
-        (xenos::kEDRAMTileWidthSamples >> static_cast<u32>(format_is_64bpp)) * layout_scale_x;
+    u32 tile_width = (xenos::kEDRAMTileWidthSamples >> static_cast<u32>(format_is_64bpp)) *
+                     options.resolution_scale_x;
     spv::Id const_tile_width = builder.makeUintConstant(tile_width);
     spv::Id rectangle_tile_index_x =
         builder.createBinOp(spv::OpUDiv, type_uint, rectangle_sample_x, const_tile_width);
     spv::Id tile_sample_x =
         builder.createBinOp(spv::OpUMod, type_uint, rectangle_sample_x, const_tile_width);
     spv::Id rectangle_sample_y = builder.createCompositeExtract(global_invocation_id, type_uint, 1);
-    u32 tile_height = xenos::kEDRAMTileHeightSamples * layout_scale_y;
+    u32 tile_height = xenos::kEDRAMTileHeightSamples * options.resolution_scale_y;
     spv::Id const_tile_height = builder.makeUintConstant(tile_height);
     spv::Id rectangle_tile_index_y =
         builder.createBinOp(spv::OpUDiv, type_uint, rectangle_sample_y, const_tile_height);
@@ -492,20 +491,11 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
                   builder.makeIntConstant(-static_cast<i32>(tile_width_half)))));
     }
 
-    // A source in the next period holds the tile a period of rows further.
     spv::Id source_tile_index = builder.createBinOp(
-        spv::OpIAdd, type_uint,
-        builder.createBinOp(
-            spv::OpISub, type_uint, edram_tile_index_non_wrapped,
-            builder.createTriOp(spv::OpBitFieldUExtract, type_uint, offsets_constant,
-                                const_edram_base_tiles_bits_plus_1,
-                                builder.makeUintConstant(xenos::kEDRAMBaseTilesBits))),
-        builder.createBinOp(
-            spv::OpShiftLeftLogical, type_uint,
-            builder.createTriOp(spv::OpBitFieldUExtract, type_uint, offsets_constant,
-                                builder.makeUintConstant(xenos::kEDRAMBaseTilesBits * 2 + 1),
-                                builder.makeUintConstant(1)),
-            builder.makeUintConstant(xenos::kEDRAMBaseTilesBits)));
+        spv::OpISub, type_uint, edram_tile_index_non_wrapped,
+        builder.createTriOp(spv::OpBitFieldUExtract, type_uint, offsets_constant,
+                            const_edram_base_tiles_bits_plus_1,
+                            builder.makeUintConstant(xenos::kEDRAMBaseTilesBits)));
     spv::Id source_pitch_tiles =
         builder.createTriOp(spv::OpBitFieldUExtract, type_uint, pitches_constant,
                             const_edram_pitch_tiles_bits, const_edram_pitch_tiles_bits);
@@ -547,17 +537,6 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
                 1, options.msaa_2x_attachments_supported)),
             builder.makeUintConstant(draw_state::GetD3D10SampleIndexForGuest2xMSAA(
                 0, options.msaa_2x_attachments_supported)));
-      }
-    }
-    // A native source fills every host pixel of its guest pixel in the scaled layout.
-    if (key.source_scale_native) {
-      if (layout_scale_x > 1) {
-        source_pixel_x = builder.createBinOp(spv::OpUDiv, type_uint, source_pixel_x,
-                                             builder.makeUintConstant(layout_scale_x));
-      }
-      if (layout_scale_y > 1) {
-        source_pixel_y = builder.createBinOp(spv::OpUDiv, type_uint, source_pixel_y,
-                                             builder.makeUintConstant(layout_scale_y));
       }
     }
 
@@ -621,12 +600,6 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
     auto select = [&](spv::Id condition, spv::Id a, spv::Id b) {
       return builder.createTriOp(spv::OpSelect, type_uint, condition, a, b);
     };
-    auto scale_up = [&](spv::Id value, u32 scale) {
-      return scale > 1 ? multiply(value, uconst(scale)) : value;
-    };
-    auto umax = [&](spv::Id a, spv::Id b) {
-      return builder.CreateBinBuiltinCall(type_uint, ext_inst_glsl_std_450, GLSLstd450UMax, a, b);
-    };
 
     // One thread writes a run of destination pixels that the guest layout stores contiguously, so
     // the loads are adjacent texels and the stores whole 16-byte blocks. Mirrors
@@ -636,13 +609,8 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
     u32 pixels_per_thread = GetEDRAMDumpShaderResolvePixelsPerThread(format_is_64bpp);
     u32 msaa_x_log2 = static_cast<u32>(key.msaa_samples >= xenos::MSAASamples::k4X);
     u32 msaa_y_log2 = static_cast<u32>(key.msaa_samples >= xenos::MSAASamples::k2X);
-    // With resolution scaling, everything is in host pixels, and the destination is the scaled
-    // layout. The scale is a constant, so none of it is emitted at 1x.
-    u32 scale_x = options.resolution_scale_x;
-    u32 scale_y = options.resolution_scale_y;
-    bool dest_scaled = scale_x > 1 || scale_y > 1;
     auto [tile_pixels_x, tile_pixels_y] =
-        GetDirectResolveTilePixels(format_is_64bpp, key.msaa_samples, scale_x, scale_y);
+        GetDirectResolveTilePixels(format_is_64bpp, key.msaa_samples);
     u32 tile_width = tile_pixels_x << msaa_x_log2;
     u32 tile_height = tile_pixels_y << msaa_y_log2;
 
@@ -659,37 +627,28 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
     spv::Id run_x = multiply(builder.createCompositeExtract(global_invocation_id, type_uint, 0),
                              uconst(pixels_per_thread));
     spv::Id run_y = builder.createCompositeExtract(global_invocation_id, type_uint, 1);
-    // A run never crosses a tile edge, as tiles are a whole number of runs wide. Tiles are not a
-    // power of two pixels wide, nor tall at an odd scale.
+    // A run never crosses a tile edge, as tiles are a whole number of runs wide. Tiles are a
+    // power of two pixels tall, but not wide.
     spv::Id tile_x = add(extract(dispatch_tile, 0, xenos::kEDRAMPitchTilesBits),
                          builder.createBinOp(spv::OpUDiv, type_uint, run_x, uconst(tile_pixels_x)));
-    bool tile_pixels_y_pow2 = (tile_pixels_y & (tile_pixels_y - 1)) == 0;
     spv::Id tile_y =
         add(extract(dispatch_tile, xenos::kEDRAMPitchTilesBits, xenos::kEDRAMPitchTilesBits),
-            tile_pixels_y_pow2
-                ? shift_right(run_y, rex::log2_floor(tile_pixels_y))
-                : builder.createBinOp(spv::OpUDiv, type_uint, run_y, uconst(tile_pixels_y)));
+            shift_right(run_y, rex::log2_floor(tile_pixels_y)));
     spv::Id pixel_in_tile_x =
         builder.createBinOp(spv::OpUMod, type_uint, run_x, uconst(tile_pixels_x));
-    spv::Id pixel_in_tile_y =
-        tile_pixels_y_pow2
-            ? bitwise_and(run_y, tile_pixels_y - 1)
-            : builder.createBinOp(spv::OpUMod, type_uint, run_y, uconst(tile_pixels_y));
+    spv::Id pixel_in_tile_y = bitwise_and(run_y, tile_pixels_y - 1);
 
     // The destination pixel relative to the resolve rectangle. Pixels of the first tile before
     // the rectangle wrap around and fail the width comparison.
-    spv::Id dest_x = subtract(add(multiply(tile_x, uconst(tile_pixels_x)), pixel_in_tile_x),
-                              scale_up(shift_left(extract(resolve_coordinate_info,
-                                                          kDirectResolveCoordinateInfoOffsetXShift,
-                                                          kDirectResolveCoordinateInfoOffsetXBits),
-                                                  xenos::kResolveAlignmentPixelsLog2),
-                                       scale_x));
+    spv::Id dest_x = subtract(
+        add(multiply(tile_x, uconst(tile_pixels_x)), pixel_in_tile_x),
+        shift_left(extract(resolve_coordinate_info, kDirectResolveCoordinateInfoOffsetXShift,
+                           kDirectResolveCoordinateInfoOffsetXBits),
+                   xenos::kResolveAlignmentPixelsLog2));
     spv::Id dest_y = subtract(
         add(multiply(tile_y, uconst(tile_pixels_y)), pixel_in_tile_y),
-        scale_up(shift_left(
-                     extract(resolve_coordinate_info, kDirectResolveCoordinateInfoOffsetYShift, 1),
-                     xenos::kResolveAlignmentPixelsLog2),
-                 scale_y));
+        shift_left(extract(resolve_coordinate_info, kDirectResolveCoordinateInfoOffsetYShift, 1),
+                   xenos::kResolveAlignmentPixelsLog2));
     // The groups round the dispatch up, and runs past its tiles belong to other dispatches.
     spv::Id in_dispatch = builder.createBinOp(
         spv::OpULessThan, type_bool, run_x,
@@ -700,18 +659,15 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
         spv::OpLogicalAnd, type_bool, in_dispatch,
         builder.createBinOp(
             spv::OpLogicalAnd, type_bool,
-            builder.createBinOp(spv::OpULessThan, type_bool, dest_x,
-                                scale_up(shift_left(extract(resolve_coordinate_info,
-                                                            kDirectResolveCoordinateInfoWidthShift,
-                                                            kDirectResolveCoordinateInfoWidthBits),
-                                                    xenos::kResolveAlignmentPixelsLog2),
-                                         scale_x)),
+            builder.createBinOp(
+                spv::OpULessThan, type_bool, dest_x,
+                shift_left(extract(resolve_coordinate_info, kDirectResolveCoordinateInfoWidthShift,
+                                   kDirectResolveCoordinateInfoWidthBits),
+                           xenos::kResolveAlignmentPixelsLog2)),
             builder.createBinOp(
                 spv::OpULessThan, type_bool, dest_y,
-                scale_up(
-                    shift_left(load_push_constant(kEDRAMDumpShaderPushConstantResolveHeightDiv8),
-                               xenos::kResolveAlignmentPixelsLog2),
-                    scale_y))));
+                shift_left(load_push_constant(kEDRAMDumpShaderPushConstantResolveHeightDiv8),
+                           xenos::kResolveAlignmentPixelsLog2))));
 
     // The selected sample, as in XeEdramOffsetBytes: bit 1 of the sample index on X, bit 0 on Y.
     // The fast copies select a single sample, so the field is the sample index.
@@ -743,28 +699,6 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
     // The sample index is the same across the run, which only advances the pixel.
     spv::Id source_pixel_x = shift_right(source_sample_x, msaa_x_log2);
     spv::Id source_pixel_y = shift_right(source_sample_y, msaa_y_log2);
-    // The half pixel offset fill of the scaled copies: host pixels in the band left and above the
-    // resolve area read the first one past it. umax(fill, dest) - dest is the distance to it, and
-    // only the first run of a row can be in the band, so its pixel i reads max(fill_x, i).
-    u32 fill_extent_x = GetDirectResolveFillExtent(scale_x, true);
-    u32 fill_extent_y = GetDirectResolveFillExtent(scale_y, true);
-    spv::Id fill_x = spv::NoResult;
-    if (fill_extent_x || fill_extent_y) {
-      spv::Id fill_enabled = builder.createBinOp(
-          spv::OpINotEqual, type_bool,
-          bitwise_and(resolve_edram_info, u32(1)
-                                              << kDirectResolveEDRAMInfoFillHalfPixelOffsetShift),
-          uconst(0));
-      if (fill_extent_x) {
-        fill_x =
-            subtract(umax(select(fill_enabled, uconst(fill_extent_x), uconst(0)), dest_x), dest_x);
-      }
-      if (fill_extent_y) {
-        source_pixel_y = add(
-            source_pixel_y,
-            subtract(umax(select(fill_enabled, uconst(fill_extent_y), uconst(0)), dest_y), dest_y));
-      }
-    }
     spv::Id source_sample_id = spv::NoResult;
     if (source_is_multisampled) {
       spv::Id const_uint_1 = uconst(1);
@@ -791,13 +725,8 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
     std::vector<spv::Id> run_packed(static_cast<size_t>(pixels_per_thread) * dwords_per_pixel);
     for (u32 i = 0; i < pixels_per_thread; ++i) {
       spv::Id pixel_packed[2] = {};
-      spv::Id pixel_x = source_pixel_x;
-      if (i < fill_extent_x) {
-        pixel_x = add(source_pixel_x, i ? umax(fill_x, uconst(i)) : fill_x);
-      } else if (i) {
-        pixel_x = add(source_pixel_x, uconst(i));
-      }
-      load_and_pack(pixel_x, source_pixel_y, source_sample_id, pixel_packed);
+      load_and_pack(i ? add(source_pixel_x, uconst(i)) : source_pixel_x, source_pixel_y,
+                    source_sample_id, pixel_packed);
       for (u32 j = 0; j < dwords_per_pixel; ++j) {
         run_packed[i * dwords_per_pixel + j] = pixel_packed[j];
       }
@@ -884,44 +813,16 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
                      value);
     }
 
-    // XeResolveDestPixelAddress for the start of the run, mirroring GetDirectResolveDestOffset,
-    // or GetDirectResolveScaledDestOffset with resolution scaling.
-    spv::Id tiled_x =
-        add(dest_x, scale_up(shift_left(extract(resolve_dest_coordinate_info,
-                                                kDirectResolveDestCoordinateInfoOffsetXShift,
-                                                kDirectResolveDestCoordinateInfoOffsetBits),
-                                        xenos::kResolveAlignmentPixelsLog2),
-                             scale_x));
-    spv::Id tiled_y =
-        add(dest_y, scale_up(shift_left(extract(resolve_dest_coordinate_info,
-                                                kDirectResolveDestCoordinateInfoOffsetYShift,
-                                                kDirectResolveDestCoordinateInfoOffsetBits),
-                                        xenos::kResolveAlignmentPixelsLog2),
-                             scale_y));
+    // XeResolveDestPixelAddress for the start of the run, mirroring GetDirectResolveDestOffset.
+    spv::Id tiled_x = add(dest_x, shift_left(extract(resolve_dest_coordinate_info,
+                                                     kDirectResolveDestCoordinateInfoOffsetXShift,
+                                                     kDirectResolveDestCoordinateInfoOffsetBits),
+                                             xenos::kResolveAlignmentPixelsLog2));
+    spv::Id tiled_y = add(dest_y, shift_left(extract(resolve_dest_coordinate_info,
+                                                     kDirectResolveDestCoordinateInfoOffsetYShift,
+                                                     kDirectResolveDestCoordinateInfoOffsetBits),
+                                             xenos::kResolveAlignmentPixelsLog2));
     u32 bytes_per_block_log2 = 2 + static_cast<u32>(format_is_64bpp);
-    // The scaled layout tiles the guest 16-byte block holding the host one, and places the host
-    // blocks of a guest block column-major after its scaled address. The run starts on a host
-    // block, so its pixels within the block are zero.
-    spv::Id host_block_in_guest_x = spv::NoResult;
-    spv::Id host_block_in_guest = spv::NoResult;
-    if (dest_scaled) {
-      u32 pixels_per_block_log2 = 4 - bytes_per_block_log2;
-      spv::Id host_block_x = shift_right(tiled_x, pixels_per_block_log2);
-      auto divide_down = [&](spv::Id value, u32 scale) {
-        return scale > 1 ? builder.createBinOp(spv::OpUDiv, type_uint, value, uconst(scale))
-                         : value;
-      };
-      spv::Id guest_block_x = divide_down(host_block_x, scale_x);
-      spv::Id guest_y = divide_down(tiled_y, scale_y);
-      host_block_in_guest_x =
-          scale_x > 1 ? subtract(host_block_x, scale_up(guest_block_x, scale_x)) : uconst(0);
-      host_block_in_guest = scale_y > 1 ? subtract(tiled_y, scale_up(guest_y, scale_y)) : uconst(0);
-      if (scale_x > 1) {
-        host_block_in_guest = add(scale_up(host_block_in_guest_x, scale_y), host_block_in_guest);
-      }
-      tiled_x = shift_left(guest_block_x, pixels_per_block_log2);
-      tiled_y = guest_y;
-    }
     spv::Id dest_pitch_macro_tiles =
         extract(resolve_dest_coordinate_info, 0, kDirectResolveDestCoordinateInfoPitchBits);
     // XenosTextureTiledAddressCombine.
@@ -970,33 +871,19 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
         bitwise_xor(bitwise_and(shift_right(tiled_x, 3), 0x3), shift_left(bank_3d, 1)),
         bitwise_and(tiled_y, 1));
     spv::Id dest_address =
-        select(builder.createBinOp(
-                   spv::OpINotEqual, type_bool,
-                   bitwise_and(resolve_dest_info, u32(1) << kDirectResolveDestInfoIsArrayShift),
-                   uconst(0)),
-               address_3d, address_2d);
-    spv::Id second_block_distance;
-    if (dest_scaled) {
-      // The scaled binding starts at the destination base.
-      dest_address = add(multiply(dest_address, uconst(scale_x * scale_y)),
-                         shift_left(host_block_in_guest, 4));
-      second_block_distance =
-          uconst(GetDirectResolveScaledSecondBlockDistance(scale_x - 1, scale_x, scale_y));
-      if (scale_x > 1) {
-        second_block_distance =
-            select(equals(host_block_in_guest_x, scale_x - 1), second_block_distance,
-                   uconst(GetDirectResolveScaledSecondBlockDistance(0, scale_x, scale_y)));
-      }
-    } else {
-      dest_address =
-          add(dest_address, load_push_constant(kEDRAMDumpShaderPushConstantResolveDestBase));
-      second_block_distance =
-          uconst(GetDirectResolveTiledAddressXInMacroXor(pixels_per_store, bytes_per_block_log2));
-    }
+        add(select(builder.createBinOp(
+                       spv::OpINotEqual, type_bool,
+                       bitwise_and(resolve_dest_info, u32(1) << kDirectResolveDestInfoIsArrayShift),
+                       uconst(0)),
+                   address_3d, address_2d),
+            load_push_constant(kEDRAMDumpShaderPushConstantResolveDestBase));
 
-    // Within a run, the second half is not adjacent to the first in either layout.
+    // Within a run, the second half is not adjacent to the first in the tiled layout.
     for (u32 block = 0; block < 2; ++block) {
-      spv::Id block_address = block ? add(dest_address, second_block_distance) : dest_address;
+      spv::Id block_address =
+          block ? add(dest_address, uconst(GetDirectResolveTiledAddressXInMacroXor(
+                                        pixels_per_store, bytes_per_block_log2)))
+                : dest_address;
       u32 first_dword = block * pixels_per_store * dwords_per_pixel;
       id_vector_temp.clear();
       for (u32 i = 0; i < 4; ++i) {

@@ -299,18 +299,29 @@ inline f32 RoundTextureConversionEven(f32 value) {
 }
 
 /**
- * An unsigned-biased component, (n - 2^(w-1)) / (2^(w-1) - 1) for the stored value n of w bits,
- * from the host's unsigned n / (2^w - 1). 2u - 1 for 1 bit.
+ * An unsigned-biased component as signed offset binary, (n - 2^(w-1)) / (2^(w-1) - 1) for the
+ * stored value n of w bits, from the host's unsigned n / (2^w - 1). With no bit count or 1 bit,
+ * 2u - 1.
+ *
+ * @param normalized A normalized num_format, which clamps the value to -1 and rounds an 8 bit
+ * component half up to a multiple of 2^-14.
  */
-inline f32 DecodeTextureUnsignedBiased(f32 unsigned_value, u32 width_minus_1) {
+inline f32 DecodeTextureUnsignedBiased(f32 unsigned_value, u32 width_minus_1, bool normalized) {
   if (!width_minus_1) {
     const f32 doubled = unsigned_value * 2.0f;
     return doubled + -1.0f;
   }
   const f32 half = static_cast<f32>(UINT32_C(1) << width_minus_1);
-  const f32 stored = unsigned_value * (half * 2.0f - 1.0f);
+  const f32 stored = RoundTextureConversionEven(unsigned_value * (half * 2.0f - 1.0f));
   const f32 offset_binary = stored - half;
-  return offset_binary / (half - 1.0f);
+  const f32 value = offset_binary / (half - 1.0f);
+  if (!normalized) {
+    return value;
+  }
+  if (width_minus_1 != 7) {
+    return std::max(value, -1.0f);
+  }
+  return std::floor(std::max(value, -1.0f) * 16384.0f + 0.5f) * (1.0f / 16384.0f);
 }
 
 /**
