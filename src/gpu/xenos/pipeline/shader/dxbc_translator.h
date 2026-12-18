@@ -1090,6 +1090,15 @@ class DXBCShaderTranslator : public ShaderTranslator {
    * @param mantissa_bits The mantissa bits to keep, 1 to 22.
    */
   void ReduceFloatPrecision(const dxbc::Dest& dest, const dxbc::Src& value, u32 mantissa_bits);
+
+  /** Emits the shared ALU code steps into new system temps, see alu_precision_code.h. */
+  class ALUCodeEmitter;
+  /**
+   * Writes a guest ALU sum or product to dest. In vertex shaders it is cut toward zero as the
+   * console does, with the steps of alu_precision_code.h, and in pixel shaders it is the host's.
+   */
+  void EmitALUAdd(const dxbc::Dest& dest, const dxbc::Src& a, const dxbc::Src& b);
+  void EmitALUMultiply(const dxbc::Dest& dest, const dxbc::Src& a, const dxbc::Src& b);
   void ProcessScalarAluOperation(const ParsedALUInstruction& instr,
                                  u8 memexport_em_potentially_written_before,
                                  bool& predicate_written);

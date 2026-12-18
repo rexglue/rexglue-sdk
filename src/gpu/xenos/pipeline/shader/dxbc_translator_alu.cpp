@@ -9,10 +9,15 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <array>
 #include <cfloat>
 #include <cmath>
+#include <span>
+#include <utility>
 
 #include <rex/assert.h>
+#include "gpu/xenos/pipeline/shader/alu_precision_code.h"
+#include "gpu/xenos/pipeline/shader/dxbc_alu_code_emitter.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include <rex/bit.h>
 
@@ -30,6 +35,26 @@ void DXBCShaderTranslator::KillPixel(bool condition, const dxbc::Src& condition_
     a_.OpMov(dxbc::Dest::R(system_temp_rov_params_, 0b0001), dxbc::Src::LU(0));
   }
   a_.OpEndIf();
+}
+
+void DXBCShaderTranslator::EmitALUAdd(const dxbc::Dest& dest, const dxbc::Src& a,
+                                      const dxbc::Src& b) {
+  if (!IsVertexShader()) {
+    a_.OpAdd(dest, a, b);
+    return;
+  }
+  ALUCodeEmitter emitter(*this, dest.write_mask);
+  a_.OpMov(dest, alu::SumCodeEmitter(emitter).Add(emitter.Bits(a), emitter.Bits(b)));
+}
+
+void DXBCShaderTranslator::EmitALUMultiply(const dxbc::Dest& dest, const dxbc::Src& a,
+                                           const dxbc::Src& b) {
+  if (!IsVertexShader()) {
+    a_.OpMul(dest, a, b);
+    return;
+  }
+  ALUCodeEmitter emitter(*this, dest.write_mask);
+  a_.OpMov(dest, alu::SumCodeEmitter(emitter).Multiply(emitter.Bits(a), emitter.Bits(b)));
 }
 
 void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction& instr,
@@ -71,12 +96,19 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
   dxbc::Dest per_component_dest(dxbc::Dest::R(system_temp_result_, used_result_components));
   switch (instr.vector_opcode) {
     case AluVectorOpcode::kAdd:
-      a_.OpAdd(per_component_dest, operands[0], operands[1]);
+      EmitALUAdd(per_component_dest, operands[0], operands[1]);
       break;
     case AluVectorOpcode::kMul:
     case AluVectorOpcode::kMad: {
+      if (IsVertexShader() && instr.vector_opcode == AluVectorOpcode::kMad) {
+        ALUCodeEmitter emitter(*this, used_result_components);
+        a_.OpMov(per_component_dest, alu::SumCodeEmitter(emitter).MultiplyAdd(
+                                         emitter.Bits(operands[0]), emitter.Bits(operands[1]),
+                                         emitter.Bits(operands[2])));
+        break;
+      }
       // DXBC mad is avoided to prevent fused multiply add.
-      a_.OpMul(per_component_dest, operands[0], operands[1]);
+      EmitALUMultiply(per_component_dest, operands[0], operands[1]);
       u32 multiplicands_different =
           used_result_components &
           ~instr.vector_operands[0].GetIdenticalComponents(instr.vector_operands[1]);
@@ -95,7 +127,7 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
         PopSystemTemp();
       }
       if (instr.vector_opcode == AluVectorOpcode::kMad) {
-        a_.OpAdd(per_component_dest, dxbc::Src::R(system_temp_result_), operands[2]);
+        EmitALUAdd(per_component_dest, dxbc::Src::R(system_temp_result_), operands[2]);
       }
     } break;
 
@@ -171,6 +203,24 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
         component_count = 4;
       }
       result_swizzle = dxbc::Src::kXXXX;
+      if (IsVertexShader()) {
+        ALUCodeEmitter emitter(*this, 0);
+        std::array<dxbc::Src, 4> operand_bits[2] = {
+            {dxbc::Src::LU(0), dxbc::Src::LU(0), dxbc::Src::LU(0), dxbc::Src::LU(0)},
+            {dxbc::Src::LU(0), dxbc::Src::LU(0), dxbc::Src::LU(0), dxbc::Src::LU(0)}};
+        for (u32 i = 0; i < 2; ++i) {
+          for (u32 j = 0; j < component_count; ++j) {
+            operand_bits[i][j] = emitter.Bits(operands[i].SelectFromSwizzled(j));
+          }
+        }
+        const dxbc::Src addend_bits = emitter.Bits(operands[2].SelectFromSwizzled(0));
+        a_.OpMov(dxbc::Dest::R(system_temp_result_, 0b0001),
+                 alu::SumCodeEmitter(emitter).Dot(
+                     std::span(std::as_const(operand_bits[0])).first(component_count),
+                     std::span(std::as_const(operand_bits[1])).first(component_count),
+                     component_count == 2 ? &addend_bits : nullptr));
+        break;
+      }
       u32 different = static_cast<u32>((1 << component_count) - 1) &
                       ~instr.vector_operands[0].GetIdenticalComponents(instr.vector_operands[1]);
       for (u32 i = 0; i < component_count; ++i) {
@@ -591,13 +641,13 @@ void DXBCShaderTranslator::ProcessScalarAluOperation(const ParsedALUInstruction&
   dxbc::Src ps_src(dxbc::Src::R(system_temp_ps_pc_p0_a0_, dxbc::Src::kXXXX));
   switch (instr.scalar_opcode) {
     case AluScalarOpcode::kAdds:
-      a_.OpAdd(ps_dest, operand_0_a, operand_0_b);
+      EmitALUAdd(ps_dest, operand_0_a, operand_0_b);
       break;
     case AluScalarOpcode::kAddsPrev:
-      a_.OpAdd(ps_dest, operand_0_a, ps_src);
+      EmitALUAdd(ps_dest, operand_0_a, ps_src);
       break;
     case AluScalarOpcode::kMuls:
-      a_.OpMul(ps_dest, operand_0_a, operand_0_b);
+      EmitALUMultiply(ps_dest, operand_0_a, operand_0_b);
       if (instr.scalar_operands[0].components[0] != instr.scalar_operands[0].components[1]) {
         // Shader Model 3 gives +-0 or denormal * anything = +0.
         u32 is_zero_temp = PushSystemTemp();
@@ -631,7 +681,7 @@ void DXBCShaderTranslator::ProcessScalarAluOperation(const ParsedALUInstruction&
       // min need not flush denormals, but eq does.
       a_.OpEq(dxbc::Dest::R(test_temp, 0b0001), dxbc::Src::R(test_temp, dxbc::Src::kXXXX),
               dxbc::Src::LF(0.0f));
-      a_.OpMul(ps_dest, operand_0_a, ps_src);
+      EmitALUMultiply(ps_dest, operand_0_a, ps_src);
       a_.OpMovC(ps_dest, dxbc::Src::R(test_temp, dxbc::Src::kXXXX), dxbc::Src::LF(0.0f), ps_src);
       if (instr.scalar_opcode == AluScalarOpcode::kMulsPrev2) {
         a_.OpElse();
@@ -767,10 +817,10 @@ void DXBCShaderTranslator::ProcessScalarAluOperation(const ParsedALUInstruction&
       break;
 
     case AluScalarOpcode::kSubs:
-      a_.OpAdd(ps_dest, operand_0_a, -operand_0_b);
+      EmitALUAdd(ps_dest, operand_0_a, -operand_0_b);
       break;
     case AluScalarOpcode::kSubsPrev:
-      a_.OpAdd(ps_dest, operand_0_a, -ps_src);
+      EmitALUAdd(ps_dest, operand_0_a, -ps_src);
       break;
 
     case AluScalarOpcode::kSetpEq:
@@ -857,7 +907,7 @@ void DXBCShaderTranslator::ProcessScalarAluOperation(const ParsedALUInstruction&
 
     case AluScalarOpcode::kMulsc0:
     case AluScalarOpcode::kMulsc1:
-      a_.OpMul(ps_dest, operand_0_a, operand_1);
+      EmitALUMultiply(ps_dest, operand_0_a, operand_1);
       if (!(instr.scalar_operands[0].GetIdenticalComponents(instr.scalar_operands[1]) & 0b0001)) {
         // Shader Model 3 gives +-0 or denormal * anything = +0.
         u32 is_zero_temp = PushSystemTemp();
@@ -872,11 +922,11 @@ void DXBCShaderTranslator::ProcessScalarAluOperation(const ParsedALUInstruction&
       break;
     case AluScalarOpcode::kAddsc0:
     case AluScalarOpcode::kAddsc1:
-      a_.OpAdd(ps_dest, operand_0_a, operand_1);
+      EmitALUAdd(ps_dest, operand_0_a, operand_1);
       break;
     case AluScalarOpcode::kSubsc0:
     case AluScalarOpcode::kSubsc1:
-      a_.OpAdd(ps_dest, operand_0_a, -operand_1);
+      EmitALUAdd(ps_dest, operand_0_a, -operand_1);
       break;
 
     case AluScalarOpcode::kSin:
