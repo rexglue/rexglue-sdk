@@ -4182,6 +4182,7 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
             dest_d3d12_rt.GetResource(),
             dest_d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_RENDER_TARGET),
             D3D12_RESOURCE_STATE_RENDER_TARGET);
+        command_processor_.SubmitBarriers();
         if (clear_via_drawing) {
           D3D12_CPU_DESCRIPTOR_HANDLE clear_rtv_handle =
               dest_d3d12_rt.GetDescriptorLoadSeparate().IsValid()
