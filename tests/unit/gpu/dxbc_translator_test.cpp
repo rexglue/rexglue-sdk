@@ -372,14 +372,16 @@ REX_TEST_CASE("The DXBC RTV view of the pixel modification shares the common fie
   Modification modification;
   modification.value = 0;
   modification.pixel.interpolator_mask = 0x8421;
-  modification.pixel.interpolators_centroid = 0x8020;
-  modification.SetParamGenInterpolator(8);
+  modification.pixel.interpolators_centroid = 0x0180;
+  modification.pixel.param_gen_enable = 1;
+  modification.pixel.param_gen_interpolator = 0b1010;
   modification.pixel.param_gen_point = 1;
   modification.pixel.dynamic_addressable_register_count = 0xA5;
   modification.pixel.depth_stencil_mode = Modification::DepthStencilMode::kFloat24Rounding;
   CHECK(modification.pixel_rtv.interpolator_mask == 0x8421);
-  CHECK(modification.pixel_rtv.interpolators_centroid == 0x8120);
-  CHECK(modification.GetParamGenInterpolator() == 8);
+  CHECK(modification.pixel_rtv.interpolators_centroid == 0x0180);
+  CHECK(modification.pixel_rtv.param_gen_enable == 1);
+  CHECK(modification.pixel_rtv.param_gen_interpolator == 0b1010);
   CHECK(modification.pixel_rtv.param_gen_point == 1);
   CHECK(modification.pixel_rtv.dynamic_addressable_register_count == 0xA5);
   CHECK(modification.pixel_rtv.depth_stencil_mode ==

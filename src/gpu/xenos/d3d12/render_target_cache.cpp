@@ -4181,7 +4181,7 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
                   ? dest_d3d12_rt.GetDescriptorLoadSeparate().GetHandle()
                   : dest_d3d12_rt.GetDescriptorDraw().GetHandle();
           command_list.D3DOMSetRenderTargets(1, &clear_rtv_handle, FALSE, nullptr);
-          are_current_command_list_render_targets_valid_ = true;
+          are_current_command_list_render_targets_valid_ = false;
           D3D12_VIEWPORT clear_viewport;
           clear_viewport.TopLeftX = static_cast<f32>(clear_rect.left);
           clear_viewport.TopLeftY = static_cast<f32>(clear_rect.top);

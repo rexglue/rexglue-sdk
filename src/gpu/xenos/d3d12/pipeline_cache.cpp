@@ -9,6 +9,8 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include "thirdparty/dxbc/DXBCChecksum.h"
+
 #ifndef XXH_INLINE_ALL
 #define XXH_INLINE_ALL
 #endif
@@ -35,10 +37,10 @@
 #include "gpu/xenos/d3d12/pipeline_cache.h"
 #include "gpu/xenos/d3d12/render_target_cache.h"
 #include "gpu/xenos/d3d12/tessellation.h"
+#include "gpu/xenos/format/dxbc.h"
 #include "gpu/xenos/pipeline_priority.h"
 #include "gpu/xenos/pipeline_storage.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
-#include "gpu/xenos/texture_fetch_2d_as_3d.h"
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
 #include <rex/xenos/format.h>
@@ -182,24 +184,6 @@ DXBCOptions PipelineCache::GetDXBCOptions() const {
   options.fuzzy_alpha_epsilon = settings.use_fuzzy_alpha_epsilon.Get();
   options.scaled_texture_offsets =
       command_processor_.GetXenosSettings().draw_resolution_scaled_texture_offsets.Get();
-  const XenosSettings& xenos_settings = command_processor_.GetXenosSettings();
-  options.param_gen_guest_pixel = xenos_settings.resolution_scale_param_gen_guest_pixel.Get();
-  options.param_gen_texel_fraction = xenos_settings.resolution_scale_param_gen_texel_fraction.Get();
-  options.vertex_fetch_guest_center =
-      xenos_settings.resolution_scale_vertex_fetch_guest_center.Get();
-  options.resolution_scale_native_draws = render_target_cache_.IsDrawScaleNativePossible();
-  options.register_gradient_aniso = xenos_settings.texture_register_gradient_aniso.Get();
-  options.fetch_2d_as_3d = xenos_settings.texture_fetch_2d_as_3d.Get();
-  options.texture_fixed_guest_values = xenos_settings.texture_fixed_guest_values.Get();
-  options.texture_point_snap = xenos_settings.texture_point_snap.Get();
-  options.texture_tri_clamp = xenos_settings.texture_tri_clamp.Get();
-  options.interlock_fixed_point_blend = xenos_settings.interlock_fixed_point_blend.Get();
-  options.host_render_target_exact_unorm = xenos_settings.host_render_target_exact_unorm.Get();
-  options.fixed16_s5_10 = render_target_cache_.IsFixed16S5Point10();
-  options.float16_render_target_bits = render_target_cache_.IsFloat16RenderTargetBitsUsed();
-  options.fixed16_remap_per_channel = render_target_cache_.IsFixed16RemapPerChannel();
-  options.interlock_zpd_counter = command_processor_.IsZpdInterlockCounterUsed();
-  options.window_offset_in_edram_base = render_target_cache_.IsWindowOffsetInEDRAMBase();
   return options;
 }
 
@@ -663,12 +647,6 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
         continue;
       }
 
-      if (!render_target_cache_.IsFloat16RenderTargetBitsUsed() &&
-          std::ranges::any_of(pipeline_description.render_targets,
-                              [](const PipelineRenderTarget& rt) { return rt.float16_bits; })) {
-        continue;
-      }
-
       PipelineRuntimeDescription pipeline_runtime_description;
       auto vertex_shader_it = shaders_.find(pipeline_description.vertex_shader_hash);
       if (vertex_shader_it == shaders_.end()) {
@@ -703,7 +681,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
       GeometryShaderKey pipeline_geometry_shader_key;
       pipeline_runtime_description.geometry_shader =
           GetGeometryShaderKey(
-              pipeline_description.geometry_shader, pipeline_description.guest_pixel_snap != 0,
+              pipeline_description.geometry_shader,
               DXBCShaderTranslator::Modification(pipeline_description.vertex_shader_modification),
               DXBCShaderTranslator::Modification(pipeline_description.pixel_shader_modification),
               pipeline_geometry_shader_key)
@@ -917,6 +895,11 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentVertexShaderModifica
       (shader.GetWritesPointSizeEdgeFlagKillVertex() & 0b001) &&
       regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type == xenos::PrimitiveType::kPointList);
 
+  modification.vertex.gen_index_vtx =
+      static_cast<u32>(draw_state::IsVertexGenIndexWritten(regs, host_vertex_shader_type));
+  modification.vertex.persp_corr_dis =
+      static_cast<u32>(draw_state::IsPerspectiveCorrectionDisabled(regs, interpolator_mask));
+
   return modification;
 }
 
@@ -940,26 +923,26 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
                               regs.Get<xenos::reg::SQ_INTERPOLATOR_CNTL>().sampling_pattern);
 
   if (param_gen_pos < xenos::kMaxInterpolators) {
-    modification.SetParamGenInterpolator(param_gen_pos);
+    modification.pixel.param_gen_enable = 1;
+    modification.pixel.param_gen_interpolator = param_gen_pos;
     modification.pixel.param_gen_point = static_cast<u32>(
         regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type == xenos::PrimitiveType::kPointList);
+  } else {
+    modification.pixel.param_gen_enable = 0;
+    modification.pixel.param_gen_interpolator = 0;
+    modification.pixel.param_gen_point = 0;
   }
-  if (command_processor_.GetXenosSettings().flat_interpolation.Get()) {
-    // The inputs are declared constant, without copies.
-    draw_state::FlatInterpolationHost host;
-    host.copies_supported = true;
-    host.max_output_locations = UINT32_MAX;
-    host.max_input_locations = UINT32_MAX;
-    modification.SetFlatInterpolators(
-        draw_state::GetFlatInterpolatorCopies(regs, modification.pixel.interpolator_mask, host));
-  }
-  modification.pixel.fetch_2d_as_3d = static_cast<u32>(
-      shader_translator_->GetOptions().fetch_2d_as_3d && IsShaderFetching2DFrom3D(shader, regs));
+  // The inputs are declared constant, without copies.
+  draw_state::FlatInterpolationHost flat_host;
+  flat_host.copies_supported = true;
+  flat_host.max_output_locations = UINT32_MAX;
+  flat_host.max_input_locations = UINT32_MAX;
+  modification.SetFlatInterpolators(
+      draw_state::GetFlatInterpolatorCopies(regs, modification.pixel.interpolator_mask, flat_host));
 
   if (render_target_cache_.GetPath() == RenderTargetCache::Path::kHostRenderTargets) {
     using DepthStencilMode = DXBCShaderTranslator::Modification::DepthStencilMode;
-    if ((render_target_cache_.IsDepthFloat24ConvertedInPixelShader() ||
-         render_target_cache_.IsDrawDepthFloat24Converted()) &&
+    if (render_target_cache_.IsDepthFloat24ConvertedInPixelShader() &&
         normalized_depth_control.z_enable &&
         regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format ==
             xenos::DepthRenderTargetFormat::kD24FS8) {
@@ -975,12 +958,12 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
         modification.pixel.depth_stencil_mode = DepthStencilMode::kNoModifiers;
       }
     }
-    // The command processor remaps 16-bit fixed colors under the same condition.
+    // The command processor divides 16-bit fixed colors by 32 under the same condition.
     const bool fixed16_remapped = !render_target_cache_.IsFixed16TruncatedToMinus1To1();
     const draw_state::MinMaxSourceAlphaPremultiplyMasks premultiply =
         draw_state::GetMinMaxSourceAlphaPremultiplyMasks(
             regs, draw_state::GetNormalizedColorMask(regs, shader.GetWritesColorTargets()),
-            fixed16_remapped, fixed16_remapped, render_target_cache_.IsFixed16RemapPerChannel());
+            fixed16_remapped, fixed16_remapped);
     modification.pixel_rtv.premultiply_color_by_source_alpha = premultiply.color;
     modification.pixel_rtv.premultiply_alpha_by_source_alpha = premultiply.alpha;
     modification.pixel_rtv.premultiply_source_alpha_fixed16_scaled = premultiply.fixed16_scaled;
@@ -998,7 +981,7 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
     if (specialization.msaa_samples) {
       modification.SetROVMSAASamples(*specialization.msaa_samples);
     }
-    for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+    for (u32 i = 0; i < DXBCShaderTranslator::Modification::kROVColorFormatRenderTargets; ++i) {
       if (specialization.color_formats[i]) {
         modification.SetROVColorFormat(i, *specialization.color_formats[i]);
       }
@@ -1464,26 +1447,9 @@ bool PipelineCache::GetCurrentStateDescription(
         break;
       case xenos::PrimitiveType::kRectangleList:
         description_out.geometry_shader = PipelineGeometryShader::kRectangleList;
-        description_out.guest_pixel_snap = static_cast<u32>(IsGuestPixelSnapEnabled());
         break;
       case xenos::PrimitiveType::kQuadList:
         description_out.geometry_shader = PipelineGeometryShader::kQuadList;
-        description_out.guest_pixel_snap = static_cast<u32>(IsGuestPixelSnapEnabled());
-        break;
-      case xenos::PrimitiveType::kTriangleList:
-      case xenos::PrimitiveType::kTriangleStrip:
-        description_out.geometry_shader = PipelineGeometryShader::kNone;
-        description_out.guest_pixel_snap = static_cast<u32>(
-            IsGuestPixelSnapEnabled() && primitive_processing_result.IsQuadSized());
-        break;
-      case xenos::PrimitiveType::kLineList:
-      case xenos::PrimitiveType::kLineStrip:
-        // Host lines are one host pixel wide, guest lines one guest pixel.
-        description_out.geometry_shader =
-            resolution_scale_wide_lines_ && (render_target_cache_.GetDrawScaleX() > 1 ||
-                                             render_target_cache_.GetDrawScaleY() > 1)
-                ? PipelineGeometryShader::kLineList
-                : PipelineGeometryShader::kNone;
         break;
       default:
         description_out.geometry_shader = PipelineGeometryShader::kNone;
@@ -1493,7 +1459,7 @@ bool PipelineCache::GetCurrentStateDescription(
   GeometryShaderKey geometry_shader_key;
   runtime_description_out.geometry_shader =
       GetGeometryShaderKey(
-          description_out.geometry_shader, description_out.guest_pixel_snap != 0,
+          description_out.geometry_shader,
           DXBCShaderTranslator::Modification(vertex_shader->GetModification()),
           DXBCShaderTranslator::Modification(pixel_shader ? pixel_shader->GetModification() : 0),
           geometry_shader_key)
@@ -1550,12 +1516,6 @@ bool PipelineCache::GetCurrentStateDescription(
         draw_state::GetD3D10DepthBias(regs, primitive_polygonal);
     description_out.depth_bias = depth_bias.constant;
     description_out.depth_bias_slope_scaled = depth_bias.slope_scaled;
-    // Undoes the scale that the pipeline takes for draws at 1x.
-    if (render_target_cache_.IsDrawScaleNative()) {
-      description_out.depth_bias_slope_scaled /=
-          static_cast<f32>(std::max(render_target_cache_.GetDrawResolutionScaleX(),
-                                    render_target_cache_.GetDrawResolutionScaleY()));
-    }
   }
   if (tessellated && command_processor_.GetD3D12Settings().tessellation_wireframe.Get()) {
     description_out.fill_mode_wireframe = 1;
@@ -1617,13 +1577,6 @@ bool PipelineCache::GetCurrentStateDescription(
             bound_depth_and_color_render_target_formats[0]);
         depth_stencil_bound_and_used = true;
       }
-      description_out.depth_float24_convert =
-          static_cast<u32>(!pixel_shader &&
-                           (render_target_cache_.IsDepthFloat24ConvertedInPixelShader() ||
-                            render_target_cache_.IsDrawDepthFloat24Converted()) &&
-                           (description_out.depth_func != xenos::CompareFunction::kAlways ||
-                            description_out.depth_write) &&
-                           description_out.depth_format == xenos::DepthRenderTargetFormat::kD24FS8);
     } else {
       description_out.depth_func = xenos::CompareFunction::kAlways;
     }
@@ -1677,7 +1630,6 @@ bool PipelineCache::GetCurrentStateDescription(
       rt.format = static_cast<xenos::ColorRenderTargetFormat>(
           bound_depth_and_color_render_target_formats[1 + i]);
       rt.write_mask = (normalized_color_mask >> (i * 4)) & 0xF;
-      rt.float16_bits = (render_target_cache_.GetLastUpdateColorFloat16Bits() >> i) & 1;
       if (rt.write_mask) {
         auto blendcontrol = regs.Get<xenos::reg::RB_BLENDCONTROL>(
             xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[i]);
@@ -1715,21 +1667,12 @@ bool PipelineCache::GetCurrentStateDescription(
   return true;
 }
 
-bool PipelineCache::IsGuestPixelSnapEnabled() const {
-  return command_processor_.GetXenosSettings().cover_whole_guest_pixels.Get() &&
-         (render_target_cache_.GetDrawResolutionScaleX() > 1 ||
-          render_target_cache_.GetDrawResolutionScaleY() > 1);
-}
-
 bool PipelineCache::GetGeometryShaderKey(
-    PipelineGeometryShader geometry_shader_type, bool guest_pixel_snap,
+    PipelineGeometryShader geometry_shader_type,
     DXBCShaderTranslator::Modification vertex_shader_modification,
     DXBCShaderTranslator::Modification pixel_shader_modification, GeometryShaderKey& key_out) {
   if (geometry_shader_type == PipelineGeometryShader::kNone) {
-    if (!guest_pixel_snap) {
-      return false;
-    }
-    geometry_shader_type = PipelineGeometryShader::kSnappedTriangles;
+    return false;
   }
   REX_ASSERT(vertex_shader_modification.vertex.interpolator_mask ==
              pixel_shader_modification.pixel.interpolator_mask);
@@ -1742,6 +1685,14 @@ bool PipelineCache::GetGeometryShaderKey(
   key.has_point_size = vertex_shader_modification.vertex.output_point_size;
   key.has_point_coordinates = pixel_shader_modification.pixel.param_gen_point;
   key.point_ps_ucp_mode = vertex_shader_modification.vertex.point_ps_ucp_mode;
+  // The inputs of the pixel shader are packed.
+  const u32 interpolators_flat = pixel_shader_modification.GetFlatInterpolators();
+  u32 interpolators_remaining = pixel_shader_modification.pixel.interpolator_mask;
+  u32 interpolator_index;
+  for (u32 i = 0; rex::bit_scan_forward(interpolators_remaining, &interpolator_index); ++i) {
+    interpolators_remaining &= ~(UINT32_C(1) << interpolator_index);
+    key.interpolators_flat |= ((interpolators_flat >> interpolator_index) & 1) << i;
+  }
   key_out = key;
   return true;
 }
@@ -2631,7 +2582,9 @@ const std::vector<u32>& PipelineCache::GetGeometryShader(GeometryShaderKey key) 
   if (it != geometry_shaders_.end()) {
     return it->second;
   }
-  return geometry_shaders_.emplace(key, BuildGeometryShader(key)).first->second;
+  std::vector<u32> shader;
+  CreateDXBCGeometryShader(key, shader);
+  return geometry_shaders_.emplace(key, std::move(shader)).first->second;
 }
 
 ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
@@ -2726,7 +2679,9 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
     state_desc.PS.pShaderBytecode = depth_only_pixel_shader_.data();
     state_desc.PS.BytecodeLength = depth_only_pixel_shader_.size();
   } else {
-    if (description.depth_float24_convert) {
+    if (render_target_cache_.IsDepthFloat24ConvertedInPixelShader() &&
+        (description.depth_func != xenos::CompareFunction::kAlways || description.depth_write) &&
+        description.depth_format == xenos::DepthRenderTargetFormat::kD24FS8) {
       if (render_target_cache_.IsDepthFloat24Rounded()) {
         state_desc.PS.pShaderBytecode = shaders::kFloat24RoundPS;
         state_desc.PS.BytecodeLength = sizeof(shaders::kFloat24RoundPS);
@@ -2886,9 +2841,7 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
         continue;
       }
       state_desc.NumRenderTargets = i + 1;
-      state_desc.RTVFormats[i] = rt.float16_bits
-                                     ? render_target_cache_.GetColorFloat16BitsDXGIFormat(rt.format)
-                                     : render_target_cache_.GetColorDrawDXGIFormat(rt.format);
+      state_desc.RTVFormats[i] = render_target_cache_.GetColorDrawDXGIFormat(rt.format);
       if (state_desc.RTVFormats[i] == DXGI_FORMAT_UNKNOWN) {
         REX_ASSERT_ALWAYS();
         return nullptr;

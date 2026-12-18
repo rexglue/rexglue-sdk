@@ -1459,15 +1459,13 @@ void SPIRVShaderTranslator::SetInterlockPixelModification(
   modification.pixel_interlock.no_rt_blending = static_cast<u32>(specialization.no_blend);
   const auto& formats = specialization.color_formats;
   modification.pixel_interlock.rt_formats_baked =
-      static_cast<u32>(formats[0] || formats[1] || formats[2] || formats[3]);
+      static_cast<u32>(formats[0] || formats[1] || formats[2]);
   modification.pixel_interlock.rt0_format =
       std::to_underlying(formats[0].value_or(xenos::ColorRenderTargetFormat::k_8_8_8_8));
   modification.pixel_interlock.rt1_format =
       std::to_underlying(formats[1].value_or(xenos::ColorRenderTargetFormat::k_8_8_8_8));
   modification.pixel_interlock.rt2_format =
       std::to_underlying(formats[2].value_or(xenos::ColorRenderTargetFormat::k_8_8_8_8));
-  modification.pixel_interlock.rt3_format =
-      std::to_underlying(formats[3].value_or(xenos::ColorRenderTargetFormat::k_8_8_8_8));
 }
 
 spv::Id SPIRVShaderTranslator::LoadMSAASamplesFromFlags() {

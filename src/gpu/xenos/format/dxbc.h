@@ -1263,7 +1263,6 @@ enum class Opcode : u8 {
   kRetC = 63,
   kRoundNE = 64,
   kRoundNI = 65,
-  kRoundPI = 66,
   kRoundZ = 67,
   kRSq = 68,
   kSampleL = 72,
@@ -1309,7 +1308,6 @@ enum class Opcode : u8 {
   kRcp = 129,
   kF32ToF16 = 130,
   kF16ToF32 = 131,
-  kCountBits = 134,
   kFirstBitHi = 135,
   kFirstBitLo = 136,
   kUBFE = 138,
@@ -1329,7 +1327,6 @@ enum class Opcode : u8 {
   kStoreRaw = 166,
   kAtomicAnd = 169,
   kAtomicOr = 170,
-  kAtomicIAdd = 173,
   kEvalSampleIndex = 204,
   kEvalCentroid = 205,
 };
@@ -1671,10 +1668,6 @@ class Assembler {
   }
   void OpRoundNI(const Dest& dest, const Src& src, bool saturate = false) {
     EmitAluOp(Opcode::kRoundNI, 0b0, dest, src, saturate);
-    ++stat_.float_instruction_count;
-  }
-  void OpRoundPI(const Dest& dest, const Src& src, bool saturate = false) {
-    EmitAluOp(Opcode::kRoundPI, 0b0, dest, src, saturate);
     ++stat_.float_instruction_count;
   }
   void OpRoundZ(const Dest& dest, const Src& src, bool saturate = false) {
@@ -2026,10 +2019,6 @@ class Assembler {
     EmitAluOp(Opcode::kF16ToF32, 0b1, dest, src);
     ++stat_.conversion_instruction_count;
   }
-  void OpCountBits(const Dest& dest, const Src& src) {
-    EmitAluOp(Opcode::kCountBits, 0b1, dest, src);
-    ++stat_.uint_instruction_count;
-  }
   void OpFirstBitHi(const Dest& dest, const Src& src) {
     EmitAluOp(Opcode::kFirstBitHi, 0b1, dest, src);
     ++stat_.uint_instruction_count;
@@ -2184,10 +2173,6 @@ class Assembler {
   }
   void OpAtomicOr(const Dest& dest, const Src& address, u32 address_components, const Src& value) {
     EmitAtomicOp(Opcode::kAtomicOr, dest, address, address_components, value);
-  }
-  void OpAtomicIAdd(const Dest& dest, const Src& address, u32 address_components,
-                    const Src& value) {
-    EmitAtomicOp(Opcode::kAtomicIAdd, dest, address, address_components, value);
   }
   void OpEvalSampleIndex(const Dest& dest, const Src& value, const Src& sample_index) {
     u32 dest_write_mask = dest.GetMask();

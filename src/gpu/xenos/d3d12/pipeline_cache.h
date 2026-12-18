@@ -159,6 +159,14 @@ class PipelineCache {
   };
 
   // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
+  enum class PipelineGeometryShader : u32 {
+    kNone,
+    kPointList,
+    kRectangleList,
+    kQuadList,
+  };
+
+  // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
   enum class PipelineCullMode : u32 {
     kNone,
     kFront,
@@ -197,8 +205,6 @@ class PipelineCache {
     PipelineBlendFactor dest_blend_alpha : 4;
     xenos::BlendOp blend_op_alpha : 3;
     u32 write_mask : 4;
-    /** Written as float16 bits through the 16-bit unorm view. */
-    u32 float16_bits : 1;
 
     bool operator==(const PipelineRenderTarget&) const = default;
   });
@@ -220,7 +226,7 @@ class PipelineCache {
      */
     u32 primitive_topology_type_or_tessellation_mode : 2;
     /** 0 for non kVertex host_vertex_shader_type. */
-    PipelineGeometryShader geometry_shader : 3;
+    PipelineGeometryShader geometry_shader : 2;
     u32 fill_mode_wireframe : 1;
     PipelineCullMode cull_mode : 2;
     u32 front_counter_clockwise : 1;
@@ -231,13 +237,6 @@ class PipelineCache {
     u32 depth_write : 1;
     u32 stencil_enable : 1;
     u32 stencil_read_mask : 8;
-    /** Converts the depth to float24 in the depth-only pixel shader without a pixel shader. */
-    u32 depth_float24_convert : 1;
-    /**
-     * The geometry shader moves the edges of screen-aligned primitives to guest pixels. Triangles
-     * without a geometry shader of their own get a kSnappedTriangles one.
-     */
-    u32 guest_pixel_snap : 1;
 
     u32 stencil_write_mask : 8;
     xenos::StencilOp stencil_front_fail_op : 3;
@@ -257,7 +256,7 @@ class PipelineCache {
 
     bool operator==(const PipelineDescription&) const = default;
 
-    static constexpr u32 kVersion = 0x20261218;
+    static constexpr u32 kVersion = 0x20261216;
   });
 
   REX_PACKED_STRUCT(PipelineStoredDescription, {
@@ -334,10 +333,15 @@ class PipelineCache {
       PipelineRuntimeDescription& runtime_description_out, bool for_placeholder = false);
 
   static bool GetGeometryShaderKey(PipelineGeometryShader geometry_shader_type,
-                                   bool guest_pixel_snap,
                                    DXBCShaderTranslator::Modification vertex_shader_modification,
                                    DXBCShaderTranslator::Modification pixel_shader_modification,
                                    GeometryShaderKey& key_out);
+  /**
+   * Builds a DXBC geometry shader container for the key.
+   *
+   * @param shader_out Receives the container dwords.
+   */
+  static void CreateDXBCGeometryShader(GeometryShaderKey key, std::vector<u32>& shader_out);
   const std::vector<u32>& GetGeometryShader(GeometryShaderKey key);
 
   /** Creates the pipeline state object, or returns null on failure. */

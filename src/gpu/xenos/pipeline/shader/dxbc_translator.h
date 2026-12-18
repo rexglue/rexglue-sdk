@@ -11,10 +11,8 @@
 
 #pragma once
 
-#include <bit>
 #include <cstddef>
 #include <cstring>
-#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -56,55 +54,6 @@ struct DXBCOptions {
   bool use_switch = true;
   bool fuzzy_alpha_epsilon = false;
   bool scaled_texture_offsets = true;
-  /** XenosSettings::resolution_scale_param_gen_guest_pixel. */
-  bool param_gen_guest_pixel = false;
-  /** XenosSettings::resolution_scale_param_gen_texel_fraction. */
-  bool param_gen_texel_fraction = false;
-  /** XenosSettings::resolution_scale_vertex_fetch_guest_center. */
-  bool vertex_fetch_guest_center = false;
-  /**
-   * RenderTargetCache::IsDrawScaleNativePossible: pixel shaders take the positions of draws at 1x,
-   * which SystemConstants::draw_resolution_scale_native flags, in guest pixels.
-   */
-  bool resolution_scale_native_draws = false;
-  /** XenosSettings::texture_register_gradient_aniso. */
-  bool register_gradient_aniso = false;
-  /**
-   * XenosSettings::texture_fetch_2d_as_3d: 2D fetches and getCompTexLOD2D of every shader bind 3D
-   * textures, and in the modifications with fetch_2d_as_3d, they are 3D fetches with Z from the
-   * third source component.
-   */
-  bool fetch_2d_as_3d = false;
-  /** XenosSettings::texture_fixed_guest_values. */
-  bool texture_fixed_guest_values = false;
-  /** XenosSettings::texture_point_snap. */
-  bool texture_point_snap = false;
-  /** XenosSettings::texture_tri_clamp. */
-  bool texture_tri_clamp = false;
-  /** XenosSettings::interlock_fixed_point_blend. */
-  bool interlock_fixed_point_blend = false;
-  /** XenosSettings::host_render_target_exact_unorm, without ROV. */
-  bool host_render_target_exact_unorm = false;
-  /**
-   * XenosSettings::fixed16_render_target_s5_10: ROV packs and unpacks 16-bit fixed components with
-   * 10 fraction bits, and host render targets undo that remap for the blend inputs.
-   */
-  bool fixed16_s5_10 = false;
-  /**
-   * XenosSettings::fixed16_remap_per_channel: the alpha of host render targets takes
-   * SystemConstants::color_alpha_exp_bias, so 16-bit fixed ones can remap it apart from the color.
-   */
-  bool fixed16_remap_per_channel = false;
-  /**
-   * XenosSettings::float16_render_target_bits: host render targets take the float16 bits of the
-   * color, multiplied by float16_bits::kUnorm16Scale, in the 16-bit float targets that
-   * SystemConstants::color_float16_bits selects, bound through 16-bit unorm views.
-   */
-  bool float16_render_target_bits = false;
-  /** XenosSettings::zpd_interlock_counter, with ROV. */
-  bool interlock_zpd_counter = false;
-  /** RenderTargetCache::IsWindowOffsetInEDRAMBase. */
-  bool window_offset_in_edram_base = false;
 };
 
 class DXBCShaderTranslator : public ShaderTranslator {
@@ -116,7 +65,6 @@ class DXBCShaderTranslator : public ShaderTranslator {
                        u32 draw_resolution_scale_y = 1, bool force_emit_source_map = false);
   ~DXBCShaderTranslator() override;
 
-  const DXBCOptions& GetOptions() const { return options_; }
   void SetOptions(const DXBCOptions& options);
 
   union Modification {
@@ -124,7 +72,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
      * Layout version in 0xYYYYMMDD form, added to PipelineDescription::kVersion for the pipeline
      * storage version. Only ever increase it, on incompatible layout changes.
      */
-    static constexpr u32 kVersion = 0x20261219;
+    static constexpr u32 kVersion = 0x20261209;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
     enum class DepthStencilMode : u32 {
@@ -161,20 +109,21 @@ class DXBCShaderTranslator : public ShaderTranslator {
       /** Value of PA_CL_CLIP_CNTL::ps_ucp_mode for point primitives. */
       u32 point_ps_ucp_mode : 2;
       Shader::HostVertexShaderType host_vertex_shader_type : Shader::kHostVertexShaderTypeBitCount;
+      /** Writes a vertex serial number to r2.x, draw_state::IsVertexGenIndexWritten. */
+      u32 gen_index_vtx : 1;
+      /**
+       * Divides the position and the clip and cull distances by |W|,
+       * draw_state::IsPerspectiveCorrectionDisabled.
+       */
+      u32 persp_corr_dis : 1;
     } vertex;
     struct PixelShaderModification {
       u32 interpolator_mask : xenos::kMaxInterpolators;
-      /**
-       * The interpolators of interpolator_mask sampled at the centroid, and the one bit outside
-       * interpolator_mask of the PsParamGen register, if any, as in GetParamGenInterpolator.
-       */
       u32 interpolators_centroid : xenos::kMaxInterpolators;
-      /** With ROV, the format of render target 3, as rov_rt0_format. */
-      u32 rov_rt3_format : 4;
-      /** As vertex.fetch_2d_as_3d. */
-      u32 fetch_2d_as_3d : 1;
+      u32 param_gen_enable : 1;
+      u32 param_gen_interpolator : 4;
       /**
-       * Must be set for point primitives and clear otherwise with a PsParamGen register. Enables
+       * Must be set for point primitives and clear otherwise when param_gen_enable is set. Enables
        * the point sprite coordinates input and changes the PsParamGen flag bits.
        */
       u32 param_gen_point : 1;
@@ -208,8 +157,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
     struct PixelShaderRTVModification {
       u32 interpolator_mask : xenos::kMaxInterpolators;
       u32 interpolators_centroid : xenos::kMaxInterpolators;
-      u32 : 4;
-      u32 fetch_2d_as_3d : 1;
+      u32 param_gen_enable : 1;
+      u32 param_gen_interpolator : 4;
       u32 param_gen_point : 1;
       u32 dynamic_addressable_register_count : 8;
       DepthStencilMode depth_stencil_mode : 2;
@@ -231,6 +180,9 @@ class DXBCShaderTranslator : public ShaderTranslator {
       u32 interpolators_smooth_centroid : 1;
     } pixel_rtv;
 
+    /** Render targets 0 to this count - 1 can have a ROV format fixed at translation. */
+    static constexpr u32 kROVColorFormatRenderTargets = 3;
+
     /** Format 8 is not an enumerator, so the codes of the valid formats are never 0. */
     static constexpr u32 EncodeROVColorFormat(xenos::ColorRenderTargetFormat format) {
       REX_ASSERT(xenos::IsColorRenderTargetFormatValid(format));
@@ -247,14 +199,6 @@ class DXBCShaderTranslator : public ShaderTranslator {
       REX_STATIC_ASSERT_SIZE(*this, sizeof(value));
     }
 
-    /**
-     * The interpolator register that PsParamGen is written to instead of an interpolant, UINT32_MAX
-     * for none.
-     */
-    u32 GetParamGenInterpolator() const {
-      const u32 param_gen = pixel.interpolators_centroid & ~u32{pixel.interpolator_mask};
-      return param_gen ? static_cast<u32>(std::countr_zero(param_gen)) : UINT32_MAX;
-    }
     /** The interpolators of interpolator_mask sampled at the centroid. */
     u32 GetCentroidInterpolators() const {
       if (pixel.interpolators_flat) {
@@ -284,15 +228,6 @@ class DXBCShaderTranslator : public ShaderTranslator {
           (pixel.interpolators_centroid & ~u32{pixel.interpolator_mask}) | interpolators;
       pixel.interpolators_flat = 1;
     }
-    /** Takes the register from interpolator_mask, so to be set after it. */
-    void SetParamGenInterpolator(u32 interpolator) {
-      REX_ASSERT(interpolator < xenos::kMaxInterpolators);
-      const u32 param_gen = UINT32_C(1) << interpolator;
-      pixel.interpolator_mask &= ~param_gen;
-      pixel.interpolators_centroid =
-          (pixel.interpolators_centroid & pixel.interpolator_mask) | param_gen;
-    }
-
     /** With ROV, the guest sample count the pixel shader is for, nullopt for the run-time one. */
     std::optional<xenos::MSAASamples> GetROVMSAASamples() const {
       const u32 mode = static_cast<u32>(pixel.depth_stencil_mode);
@@ -315,14 +250,12 @@ class DXBCShaderTranslator : public ShaderTranslator {
           return DecodeROVColorFormat(pixel.rov_rt1_format);
         case 2:
           return DecodeROVColorFormat(pixel.rov_rt2_format);
-        case 3:
-          return DecodeROVColorFormat(pixel.rov_rt3_format);
         default:
           return std::nullopt;
       }
     }
     void SetROVColorFormat(u32 rt_index, xenos::ColorRenderTargetFormat format) {
-      REX_ASSERT(rt_index < xenos::kMaxColorRenderTargets);
+      REX_ASSERT(rt_index < kROVColorFormatRenderTargets);
       const u32 code = EncodeROVColorFormat(format);
       switch (rt_index) {
         case 0:
@@ -333,9 +266,6 @@ class DXBCShaderTranslator : public ShaderTranslator {
           break;
         case 2:
           pixel.rov_rt2_format = code;
-          break;
-        case 3:
-          pixel.rov_rt3_format = code;
           break;
         default:
           break;
@@ -665,8 +595,6 @@ class DXBCShaderTranslator : public ShaderTranslator {
   enum class UAVRegister : u8 {
     kSharedMemory,
     kEDRAM,
-    /** The zpd_interlock_counter buffer, with ROV and DXBCOptions::interlock_zpd_counter. */
-    kZpdCounter,
   };
 
   u64 GetDefaultVertexShaderModification(u32 dynamic_addressable_register_count,
@@ -822,7 +750,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
   void ProcessAllocInstruction(const ParsedAllocInstruction& instr, u8 export_em) override;
 
   void ProcessVertexFetchInstruction(const ParsedVertexFetchInstruction& instr) override;
-  void ProcessTextureFetchInstruction(const ParsedTextureFetchInstruction& guest_instr) override;
+  void ProcessTextureFetchInstruction(const ParsedTextureFetchInstruction& instr) override;
   void ProcessALUInstruction(const ParsedALUInstruction& instr,
                              u8 memexport_em_potentially_written_before) override;
 
@@ -863,75 +791,10 @@ class DXBCShaderTranslator : public ShaderTranslator {
     return LoadSystemConstant(SystemConstants::Index::kFlags, offsetof(SystemConstants, flags),
                               dxbc::Src::kXXXX);
   }
-  /** Returns the number of system constants the shader declares, the first of SystemConstants. */
-  u32 GetDeclaredSystemConstantCount() const;
-  /** Returns the size of the declared system constants, aligned to vectors. */
-  u32 GetDeclaredSystemConstantsSize() const;
 
   Modification GetDXBCShaderModification() const {
     return Modification(GetCurrentTranslation().GetModification());
   }
-
-  /** Whether the 2D fetches of the translation are 3D ones. */
-  bool AreFetches2DAs3D() const {
-    const Modification modification = GetDXBCShaderModification();
-    return options_.fetch_2d_as_3d && (IsPixelShader() ? modification.pixel.fetch_2d_as_3d
-                                                       : modification.vertex.fetch_2d_as_3d) != 0;
-  }
-
-  /** Whether the shader may be of a draw at 1x, with resolution_scale_native_draws. */
-  bool IsResolutionScaleNativeDrawPossible() const {
-    return options_.resolution_scale_native_draws && IsPixelShader() && !edram_rov_used_ &&
-           !is_depth_only_pixel_shader_ &&
-           (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1);
-  }
-  dxbc::Src LoadDrawResolutionScaleNative() {
-    return LoadSystemConstant(SystemConstants::Index::kDrawResolutionScaleNative,
-                              offsetof(SystemConstants, draw_resolution_scale_native),
-                              dxbc::Src::kXXXX);
-  }
-  /**
-   * Returns native_value in draws at 1x with resolution_scale_native_draws, scaled_value otherwise.
-   *
-   * @param temp_pushed Set when a system temp holds the value, which the caller has to pop.
-   */
-  dxbc::Src SelectResolutionScaleNative(const dxbc::Src& native_value,
-                                        const dxbc::Src& scaled_value, bool& temp_pushed) {
-    temp_pushed = IsResolutionScaleNativeDrawPossible();
-    if (!temp_pushed) {
-      return scaled_value;
-    }
-    const u32 temp = PushSystemTemp();
-    a_.OpMovC(dxbc::Dest::R(temp), LoadDrawResolutionScaleNative(), native_value, scaled_value);
-    return dxbc::Src::R(temp);
-  }
-
-  /** Returns the register of the PsParamGen position, UINT32_MAX if not generated. */
-  u32 GetPSParamGenInterpolator() const;
-  /**
-   * Whether the PsParamGen position is the guest pixel's at resolution scale rather than the host
-   * pixel's.
-   */
-  bool IsPSParamGenPositionGuestPixel() const;
-  /** Whether interpolants are taken at the guest pixel center for vertex fetch addresses. */
-  bool IsGuestPixelCenterVertexFetchNeeded() const;
-  /**
-   * Returns the axes of a 2D texture fetch with coordinates only from the PsParamGen position and a
-   * resolution scale above 1.
-   */
-  u32 GetParamGenTextureFetchAxes(const ParsedTextureFetchInstruction& instr) const;
-  /**
-   * Moves the coordinates of the axes, from the guest pixel's PsParamGen position, to the host
-   * pixel's place within the guest texel in a scaled texture the size of the scissor.
-   */
-  void RestoreHostPixelInGuestTexel(const ParsedTextureFetchInstruction& instr, u32 axes,
-                                    u32 coord_temp, u32 size_temp, const f32* offsets);
-  /**
-   * Keeps a fraction of a guest texel added to the host pixel's PsParamGen position within the host
-   * texel on the axes, in fetches stepping by one host texel per host pixel.
-   */
-  void KeepTexelFractionInHostTexel(const ParsedTextureFetchInstruction& instr, u32 axes,
-                                    u32 coord_temp, u32 size_temp, const f32* offsets);
 
   bool IsDXBCVertexShader() const {
     return IsVertexShader() && !Shader::IsHostVertexShaderTypeDomain(
@@ -971,76 +834,6 @@ class DXBCShaderTranslator : public ShaderTranslator {
    */
   void TextureFetchLOD(const ParsedTextureFetchInstruction& instr, const dxbc::Dest& lod_dest,
                        const dxbc::Src& lod_src);
-  /** Returns the index of the unbounded SRV array for a dimension, adding it at the first use. */
-  u32 GetBindlessTextureSRVIndex(xenos::FetchOpDimension dimension);
-  /** Whether the trilinear threshold may change a fetch: a tfetch whose mip filter may be linear.
-   */
-  bool IsTextureTriClampPossible(const ParsedTextureFetchInstruction& instr) const {
-    return options_.texture_tri_clamp && instr.opcode == xenos::ucode::FetchOpcode::kTextureFetch &&
-           (instr.attributes.mip_filter == xenos::TextureFilter::kLinear ||
-            instr.attributes.mip_filter == xenos::TextureFilter::kUseFetchConst);
-  }
-  /** Writes GetTextureFetchTriClamp to X of a temporary register, using Y. */
-  void LoadTextureTriClamp(const ParsedTextureFetchInstruction& instr, u32 tri_clamp_temp);
-  /**
-   * Applies GetTriClampLOD to a component of a temporary register.
-   *
-   * @param tri_clamp_temp Has a nonzero tri_clamp in X, overwritten.
-   */
-  void TextureTriClampLOD(u32 tri_clamp_temp, u32 lod_temp, u32 lod_component);
-  /**
-   * Scales the gradients of a fetch by GetTriClampGradientScale of the LOD the host takes from
-   * them.
-   *
-   * @param grad_exponent_temp The exponents of 2 in the scales of implicit gradients in X and Y.
-   * @param srv_selection_temp With bindless resources, its W is overwritten.
-   */
-  void TextureTriClampGradients(const ParsedTextureFetchInstruction& instr,
-                                u32 coord_and_sampler_temp, u32 size_and_is_3d_temp,
-                                u32 grad_h_temp, u32 grad_v_temp, u32 grad_component_count,
-                                u32 grad_exponent_temp, const dxbc::Src& sampler,
-                                const dxbc::Src& is_all_signed, u32 srv_selection_temp);
-  /** The GetTextureFixedConversionBits of a fetch constant, or its GetIntegerScaleBits. */
-  dxbc::Src LoadTextureIntegerScaleBits(u32 tfetch_index);
-  /**
-   * Decodes an unsigned-biased component of the fetch result in place, as
-   * DecodeTextureUnsignedBiased.
-   */
-  void DecodeTextureUnsignedBiasedComponent(u32 tfetch_index, u32 component);
-  /**
-   * Converts the fetch result in place, after the signs, as ConvertTextureNormalized and
-   * ConvertTextureInteger.
-   */
-  void ConvertTextureFixedGuestValues(const ParsedTextureFetchInstruction& instr, u32 tfetch_index,
-                                      bool use_computed_lod, u32 result_components);
-  /**
-   * Moves 2D coordinates to the center of the host texel they fall in if the fetch constant is
-   * point sampled, and adds the rounding offset otherwise.
-   *
-   * @param scaled_offset_axes The axes whose instruction offsets are in host texels.
-   */
-  void SnapTextureCoordinates(u32 tfetch_index, u32 coord_temp, u32 size_temp,
-                              u32 scaled_offset_axes);
-  /**
-   * Computes GetRegisterGradientAnisoTaps of a fetch.
-   *
-   * @param grad_h_lod_temp The horizontal gradient, and in W the LOD biases, replaced with the LOD.
-   * @param grad_v_temp The vertical gradient, replaced with the major axis.
-   * @param taps_temp Receives the tap count, its reciprocal and the covered part of the major axis.
-   */
-  void LoadRegisterGradientAnisoTaps(const ParsedTextureFetchInstruction& instr,
-                                     u32 grad_h_lod_temp, u32 grad_v_temp, u32 size_temp,
-                                     u32 taps_temp);
-  /** Averages the taps of LoadRegisterGradientAnisoTaps. */
-  void SampleRegisterGradientAnisoTaps(u32 result_temp, u32 result_components, u32 coord_temp,
-                                       const dxbc::Src& srv, const dxbc::Src& sampler,
-                                       const dxbc::Src& lod, u32 major_axis_temp, u32 taps_temp);
-  /**
-   * Computes getBCF into system_temp_result_ from the coordinates, filters, clamp modes and size,
-   * like GetTextureBorderColorFrac in gpu/xenos/texture_border_color_frac.h.
-   */
-  void TextureBorderColorFrac(const ParsedTextureFetchInstruction& instr);
-
   /**
    * Allocates consecutive internal r# registers.
    *
@@ -1106,10 +899,6 @@ class DXBCShaderTranslator : public ShaderTranslator {
   u32 GetPixelShaderColorOutputs() const {
     return GetCurrentShader().GetWritesColorTargets() |
            (IsRT0DualSourceBlendOutput() ? UINT32_C(0b10) : 0);
-  }
-  /** Whether the shader is a ROV pixel shader that counts occlusion samples. */
-  bool IsROVZpdCounterUsed() const {
-    return options_.interlock_zpd_counter && edram_rov_used_ && IsPixelShader();
   }
   /** Reports whether the ROV shader writes colors without blending. */
   bool IsROVNoBlend() const {
@@ -1209,47 +998,6 @@ class DXBCShaderTranslator : public ShaderTranslator {
   void ROVHandleAlphaBlendFactorCases(u32 src_temp, u32 dst_temp, u32 factor_temp,
                                       u32 factor_component);
 
-  // The integer blending of gpu/xenos/interlock_fixed_blend.h, named after its functions. The
-  // colors are 4 uints of a temporary register, converted in place.
-
-  /** Whether a render target may have a format blended in 10-bit integers. */
-  bool IsROVFixed10BlendPossible(u32 rt_index) const;
-  /** Emits the code of each fixed10 format under a switch, or of the one known at translation. */
-  void ROVFixed10FormatCases(u32 rt_index,
-                             const std::function<void(xenos::ColorRenderTargetFormat)>& emit);
-  /** For the maximum of each component, 3, 255 or 1023. */
-  void FloatToUnorm(u32 temp, const dxbc::Src& max_value);
-  void ROVFloatToUnorm(u32 temp, u32 rgb_bits, u32 alpha_bits);
-  /** Converts a host render target color to its unorm value, host_render_target_unorm.h. */
-  void ConvertHostRenderTargetUnorm(u32 color_temp, u32 rt_index);
-  /**
-   * Replaces a color with its float16 bits times float16_bits::kUnorm16Scale if the draw writes the
-   * render target through its 16-bit unorm view, with NaN as 0.
-   */
-  void ConvertHostRenderTargetFloat16Bits(u32 color_temp, u32 rt_index);
-  void ROVWiden8To10(u32 temp, u32 components);
-  /** Converts RGB. */
-  void ROVLinear10ToGamma8(u32 temp);
-  /** Converts RGB. */
-  void ROVGamma8ToLinear10(u32 temp);
-  /** Packs fields, overwriting them. */
-  void ROVPackFixedFields(u32 temp, xenos::ColorRenderTargetFormat format, u32 packed_temp,
-                          u32 packed_component);
-  /** Packs a float color without blending, overwriting it. */
-  void ROVPackUnitColor(u32 color_temp, xenos::ColorRenderTargetFormat format, u32 packed_temp,
-                        u32 packed_component);
-  void ROVSourceToFixed10(u32 color_temp, xenos::ColorRenderTargetFormat format);
-  void ROVUnpackToFixed10(const dxbc::Src& packed, xenos::ColorRenderTargetFormat format, u32 temp);
-  /** Packs a blend result, overwriting it. */
-  void ROVPackFixed10(u32 temp, xenos::ColorRenderTargetFormat format, u32 packed_temp,
-                      u32 packed_component);
-  /** Writes a blend factor to RGB or A of factor_temp. */
-  void ROVBlendFactorFixed10(const dxbc::Src& factor, bool is_alpha, u32 source_temp, u32 dest_temp,
-                             u32 constant_temp, u32 factor_temp);
-  /** Blends the source into dest_temp with an edram_rt_blend_factors_ops value. */
-  void ROVBlendFixed10(const dxbc::Src& factors_ops, u32 source_temp, u32 constant_temp,
-                       u32 dest_temp);
-
   /**
    * Applies the index offset to vertex or tessellation patch indices, clamps them to the index
    * range and converts them to float.
@@ -1312,11 +1060,6 @@ class DXBCShaderTranslator : public ShaderTranslator {
   void CompletePixelShaderWriteToRTVs();
   void CompletePixelShaderDSVDepthTo24Bit();
   void CompletePixelShaderWriteToROV();
-  /**
-   * Adds the samples in bits 0:3 of system_temp_rov_params_.x to the occlusion counter of the
-   * draw, as gpu/xenos/zpd_interlock_counter.h lays it out. Emitted after the last EDRAM access.
-   */
-  void ROVAddZpdSamples();
   void CompletePixelShader();
 
   void CompleteShaderCode();
@@ -1655,7 +1398,6 @@ class DXBCShaderTranslator : public ShaderTranslator {
   u32 uav_count_;
   u32 uav_index_shared_memory_;
   u32 uav_index_edram_;
-  u32 uav_index_zpd_counter_;
 
   std::vector<SamplerBinding> sampler_bindings_;
 };

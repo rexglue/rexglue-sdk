@@ -62,6 +62,7 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer, const std::
           label_addresses_.insert(cf.cond_call.GetAddress());
           // The return comes back to the instruction after the call.
           label_addresses_.insert(i * 2 + j + 1);
+          uses_subroutines_ = true;
           break;
         case ControlFlowOpcode::kReturn:
           // A return outside a call goes on here.

@@ -31,7 +31,6 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/render_target/edram_dump_shader.h"
-#include "gpu/xenos/pipeline/render_target/float16_bits.h"
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/render_target_cache.h"

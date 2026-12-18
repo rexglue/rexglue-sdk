@@ -137,47 +137,11 @@ void DXBCShaderTranslator::Reset() {
   uav_count_ = 0;
   uav_index_shared_memory_ = kBindingIndexUnallocated;
   uav_index_edram_ = kBindingIndexUnallocated;
-  uav_index_zpd_counter_ = kBindingIndexUnallocated;
 
   sampler_bindings_.clear();
 
   shader_feature_info_ = {};
   statistics_ = {};
-}
-
-u32 DXBCShaderTranslator::GetPSParamGenInterpolator() const {
-  REX_ASSERT(IsPixelShader());
-  const u32 param_gen_interpolator = GetDXBCShaderModification().GetParamGenInterpolator();
-  return param_gen_interpolator < GetRegisterCount() ? param_gen_interpolator : UINT32_MAX;
-}
-
-bool DXBCShaderTranslator::IsPSParamGenPositionGuestPixel() const {
-  // One host pixel does the memory export of its guest pixel, and rounding the position relies on
-  // it being whole.
-  const u32 param_gen_interpolator = GetPSParamGenInterpolator();
-  return param_gen_interpolator != UINT32_MAX &&
-         (GetCurrentShader().GetMemExportEMWritten() ||
-          (options_.param_gen_guest_pixel &&
-           (GetCurrentShader().GetEntryRoundingSensitiveComponents(param_gen_interpolator) &
-            0b0011)));
-}
-
-bool DXBCShaderTranslator::IsGuestPixelCenterVertexFetchNeeded() const {
-  if (!options_.vertex_fetch_guest_center || !IsPixelShader() || is_depth_only_pixel_shader_ ||
-      (draw_resolution_scale_x_ <= 1 && draw_resolution_scale_y_ <= 1)) {
-    return false;
-  }
-  const u32 param_gen_interpolator = GetPSParamGenInterpolator();
-  u32 interpolators_remaining = GetModificationInterpolatorMask();
-  u32 interpolator_index;
-  while (rex::bit_scan_forward(interpolators_remaining, &interpolator_index)) {
-    interpolators_remaining &= ~(UINT32_C(1) << interpolator_index);
-    if (interpolator_index != param_gen_interpolator &&
-        GetCurrentShader().GetEntryVertexFetchAddressComponents(interpolator_index)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 void DXBCShaderTranslator::SetOptions(const DXBCOptions& options) {
@@ -599,34 +563,13 @@ void DXBCShaderTranslator::StartPixelShader() {
   bool uses_register_dynamic_addressing = GetCurrentShader().HasRegisterDynamicAddressing();
   Modification shader_modification = GetDXBCShaderModification();
 
-  u32 param_gen_interpolator = GetPSParamGenInterpolator();
+  u32 param_gen_interpolator =
+      (shader_modification.pixel.param_gen_enable &&
+       shader_modification.pixel.param_gen_interpolator < GetRegisterCount())
+          ? shader_modification.pixel.param_gen_interpolator
+          : UINT32_MAX;
 
   u32 interpolator_mask = GetModificationInterpolatorMask();
-  // Interpolants that may reach a vertex fetch address are moved along their derivatives to the
-  // guest pixel center, where the console samples the pixel, from the host pixel.
-  u32 guest_center_temp = UINT32_MAX;
-  if (IsGuestPixelCenterVertexFetchNeeded()) {
-    guest_center_temp = PushSystemTemp();
-    in_position_used_ |= 0b0011;
-    bool scale_temp_pushed;
-    dxbc::Src scale_src(SelectResolutionScaleNative(
-        dxbc::Src::LF(1.0f),
-        dxbc::Src::LF(static_cast<f32>(draw_resolution_scale_x_),
-                      static_cast<f32>(draw_resolution_scale_y_), 1.0f, 1.0f),
-        scale_temp_pushed));
-    // (floor(position / scale) + 0.5) * scale - position.
-    a_.OpDiv(dxbc::Dest::R(guest_center_temp, 0b0011), dxbc::Src::V1D(in_reg_ps_position_),
-             scale_src);
-    a_.OpRoundNI(dxbc::Dest::R(guest_center_temp, 0b0011), dxbc::Src::R(guest_center_temp));
-    a_.OpAdd(dxbc::Dest::R(guest_center_temp, 0b0011), dxbc::Src::R(guest_center_temp),
-             dxbc::Src::LF(0.5f));
-    a_.OpMul(dxbc::Dest::R(guest_center_temp, 0b0011), dxbc::Src::R(guest_center_temp), scale_src);
-    a_.OpAdd(dxbc::Dest::R(guest_center_temp, 0b0011), dxbc::Src::R(guest_center_temp),
-             -dxbc::Src::V1D(in_reg_ps_position_));
-    if (scale_temp_pushed) {
-      PopSystemTemp();
-    }
-  }
   for (u32 i = 0; i < GetRegisterCount(); ++i) {
     if (i == param_gen_interpolator) {
       continue;
@@ -636,75 +579,19 @@ void DXBCShaderTranslator::StartPixelShader() {
                  ? dxbc::Src::V1D(in_reg_ps_interpolators_ +
                                   rex::BitCount(interpolator_mask & ((UINT32_C(1) << i) - 1)))
                  : dxbc::Src::LF(0.0f));
-    if (guest_center_temp == UINT32_MAX || i >= xenos::kMaxInterpolators ||
-        !(interpolator_mask & (UINT32_C(1) << i))) {
-      continue;
-    }
-    const u32 guest_center_components = GetCurrentShader().GetEntryVertexFetchAddressComponents(i);
-    if (!guest_center_components) {
-      continue;
-    }
-    dxbc::Src interpolator_src(dxbc::Src::V1D(
-        in_reg_ps_interpolators_ + rex::BitCount(interpolator_mask & ((UINT32_C(1) << i) - 1))));
-    u32 moved_temp = PushSystemTemp();
-    u32 derivative_temp = PushSystemTemp();
-    a_.OpDerivRTXCoarse(dxbc::Dest::R(derivative_temp, guest_center_components), interpolator_src);
-    a_.OpMul(dxbc::Dest::R(moved_temp, guest_center_components), dxbc::Src::R(derivative_temp),
-             dxbc::Src::R(guest_center_temp, dxbc::Src::kXXXX));
-    a_.OpDerivRTYCoarse(dxbc::Dest::R(derivative_temp, guest_center_components), interpolator_src);
-    a_.OpMul(dxbc::Dest::R(derivative_temp, guest_center_components), dxbc::Src::R(derivative_temp),
-             dxbc::Src::R(guest_center_temp, dxbc::Src::kYYYY));
-    a_.OpAdd(dxbc::Dest::R(moved_temp, guest_center_components), dxbc::Src::R(moved_temp),
-             dxbc::Src::R(derivative_temp));
-    a_.OpAdd(dxbc::Dest::R(moved_temp, guest_center_components), interpolator_src,
-             dxbc::Src::R(moved_temp));
-    a_.OpMov(uses_register_dynamic_addressing ? dxbc::Dest::X(0, i, guest_center_components)
-                                              : dxbc::Dest::R(i, guest_center_components),
-             dxbc::Src::R(moved_temp));
-    PopSystemTemp(2);
-  }
-  if (guest_center_temp != UINT32_MAX) {
-    PopSystemTemp();
   }
 
   if (param_gen_interpolator != UINT32_MAX) {
     u32 param_gen_temp =
         uses_register_dynamic_addressing ? PushSystemTemp() : param_gen_interpolator;
     in_position_used_ |= 0b0011;
+    a_.OpRoundNI(dxbc::Dest::R(param_gen_temp, 0b0011), dxbc::Src::V1D(in_reg_ps_position_));
     u32 resolution_scaled_axes = static_cast<u32>(draw_resolution_scale_x_ > 1) |
                                  (static_cast<u32>(draw_resolution_scale_y_ > 1) << 1);
-    // The guest pixel's position is truncated after the resolution scale inversion, otherwise
-    // truncating before it keeps the host pixel's place within the guest pixel.
-    bool scale_temp_pushed = false;
-    if (resolution_scaled_axes && IsPSParamGenPositionGuestPixel()) {
-      dxbc::Src scale_src(SelectResolutionScaleNative(
-          dxbc::Src::LF(1.0f),
-          dxbc::Src::LF(static_cast<f32>(draw_resolution_scale_x_),
-                        static_cast<f32>(draw_resolution_scale_y_), 1.0f, 1.0f),
-          scale_temp_pushed));
-      a_.OpDiv(dxbc::Dest::R(param_gen_temp, 0b0011), dxbc::Src::V1D(in_reg_ps_position_),
-               scale_src);
-      a_.OpRoundNI(dxbc::Dest::R(param_gen_temp, 0b0011), dxbc::Src::R(param_gen_temp));
-      resolution_scaled_axes = 0;
-    } else {
-      a_.OpRoundNI(dxbc::Dest::R(param_gen_temp, 0b0011), dxbc::Src::V1D(in_reg_ps_position_));
-    }
     if (resolution_scaled_axes) {
-      dxbc::Src inverse_scale_src(SelectResolutionScaleNative(
-          dxbc::Src::LF(1.0f),
-          dxbc::Src::LF(1.0f / static_cast<f32>(draw_resolution_scale_x_),
-                        1.0f / static_cast<f32>(draw_resolution_scale_y_), 1.0f, 1.0f),
-          scale_temp_pushed));
       a_.OpMul(dxbc::Dest::R(param_gen_temp, resolution_scaled_axes), dxbc::Src::R(param_gen_temp),
-               inverse_scale_src);
-    }
-    if (scale_temp_pushed) {
-      PopSystemTemp();
-    }
-    if (options_.window_offset_in_edram_base) {
-      a_.OpAdd(dxbc::Dest::R(param_gen_temp, 0b0011), dxbc::Src::R(param_gen_temp),
-               LoadSystemConstant(SystemConstants::Index::kParamGenWindowOffset,
-                                  offsetof(SystemConstants, param_gen_window_offset), 0b0100));
+               dxbc::Src::LF(1.0f / static_cast<f32>(draw_resolution_scale_x_),
+                             1.0f / static_cast<f32>(draw_resolution_scale_y_), 1.0f, 1.0f));
     }
     if (shader_modification.pixel.param_gen_point) {
       a_.OpMov(dxbc::Dest::R(param_gen_temp, 0b0001),
@@ -758,12 +645,6 @@ void DXBCShaderTranslator::StartPixelShader() {
       a_.OpIEq(dxbc::Dest::R(memexport_condition_temp, resolution_scaled_axes),
                dxbc::Src::R(memexport_condition_temp),
                dxbc::Src::LU(draw_resolution_scale_x_ >> 1, draw_resolution_scale_y_ >> 1, 0, 0));
-      // Every pixel of a draw at 1x is a guest pixel.
-      if (IsResolutionScaleNativeDrawPossible()) {
-        a_.OpMovC(dxbc::Dest::R(memexport_condition_temp, resolution_scaled_axes),
-                  LoadDrawResolutionScaleNative(), dxbc::Src::LU(UINT32_MAX),
-                  dxbc::Src::R(memexport_condition_temp));
-      }
       for (u32 i = 0; i < 2; ++i) {
         if (!(resolution_scaled_axes & (1 << i))) {
           continue;
@@ -938,6 +819,21 @@ void DXBCShaderTranslator::CompleteVertexOrDomainShader() {
   a_.OpEndIf();
 
   Modification shader_modification = GetDXBCShaderModification();
+
+  // Distances divided with the position are kept in temporaries until its W is known.
+  const u32 clip_cull_distance_count = shader_modification.GetVertexClipDistanceCount() +
+                                       shader_modification.GetVertexCullDistanceCount();
+  const u32 divided_distance_temp_count =
+      shader_modification.vertex.persp_corr_dis ? (clip_cull_distance_count + 3) >> 2 : 0;
+  const u32 divided_distance_temp =
+      divided_distance_temp_count ? PushSystemTemp(0, divided_distance_temp_count) : UINT32_MAX;
+  const auto distance_dest = [&](u32 component) {
+    const u32 mask = UINT32_C(1) << (component & 3);
+    return divided_distance_temp_count
+               ? dxbc::Dest::R(divided_distance_temp + (component >> 2), mask)
+               : dxbc::Dest::O(out_reg_vs_clip_cull_distances_ + (component >> 2), mask);
+  };
+
   u32 clip_distance_next_component = 0;
   u32 cull_distance_next_component = shader_modification.GetVertexClipDistanceCount();
 
@@ -1948,26 +1844,6 @@ const DXBCShaderTranslator::SystemConstantRDEF
         {"xe_texture_integer_scale_bits", ShaderRDEFTypeIndex::kUint4Array8, sizeof(u32) * 32},
 };
 
-u32 DXBCShaderTranslator::GetDeclaredSystemConstantCount() const {
-  if (IsROVZpdCounterUsed()) {
-    return std::to_underlying(SystemConstants::Index::kCount);
-  }
-  return std::to_underlying(options_.window_offset_in_edram_base
-                                ? SystemConstants::Index::kZpdCounterIndex
-                                : SystemConstants::Index::kParamGenWindowOffset);
-}
-
-u32 DXBCShaderTranslator::GetDeclaredSystemConstantsSize() const {
-  constexpr u32 kVectorSize = sizeof(u32) * 4;
-  constexpr u32 kOptionalOffset = offsetof(SystemConstants, param_gen_window_offset);
-  static_assert(kOptionalOffset % kVectorSize == 0);
-  static_assert(offsetof(SystemConstants, snap_ndc_to_guest_scale) ==
-                kOptionalOffset + kVectorSize);
-  return IsROVZpdCounterUsed() || options_.window_offset_in_edram_base
-             ? kOptionalOffset + kVectorSize
-             : kOptionalOffset;
-}
-
 void DXBCShaderTranslator::WriteResourceDefinition() {
   // shader_object_.resize() invalidates pointers and zeroes the new memory.
 
@@ -2023,10 +1899,9 @@ void DXBCShaderTranslator::WriteResourceDefinition() {
   }
 
   name_ptr = (static_cast<u32>(shader_object_.size()) - blob_position_dwords) * sizeof(u32);
-  const u32 system_constant_count = GetDeclaredSystemConstantCount();
   u32 constant_name_ptrs_system[std::to_underlying(SystemConstants::Index::kCount)];
   if (cbuffer_index_system_constants_ != kBindingIndexUnallocated) {
-    for (u32 i = 0; i < system_constant_count; ++i) {
+    for (size_t i = 0; i < static_cast<size_t>(SystemConstants::Index::kCount); ++i) {
       constant_name_ptrs_system[i] = name_ptr;
       name_ptr += dxbc::AppendAlignedString(shader_object_, kSystemConstantRDEF[i].name);
     }
@@ -2054,11 +1929,12 @@ void DXBCShaderTranslator::WriteResourceDefinition() {
   u32 constant_position_dwords_system = static_cast<u32>(shader_object_.size());
   if (cbuffer_index_system_constants_ != kBindingIndexUnallocated) {
     shader_object_.resize(constant_position_dwords_system +
-                          sizeof(dxbc::RDEFVariable) / sizeof(u32) * system_constant_count);
+                          sizeof(dxbc::RDEFVariable) / sizeof(u32) *
+                              static_cast<size_t>(SystemConstants::Index::kCount));
     auto constants_system = reinterpret_cast<dxbc::RDEFVariable*>(shader_object_.data() +
                                                                   constant_position_dwords_system);
     u32 constant_offset_system = 0;
-    for (u32 i = 0; i < system_constant_count; ++i) {
+    for (size_t i = 0; i < static_cast<size_t>(SystemConstants::Index::kCount); ++i) {
       dxbc::RDEFVariable& constant_system = constants_system[i];
       const SystemConstantRDEF& translator_constant_system = kSystemConstantRDEF[i];
       constant_system.name_ptr = constant_name_ptrs_system[i];
@@ -2186,10 +2062,11 @@ void DXBCShaderTranslator::WriteResourceDefinition() {
       cbuffer.type = dxbc::RDEFCbufferType::kCbuffer;
       if (i == cbuffer_index_system_constants_) {
         cbuffer.name_ptr = cbuffer_name_ptr_system;
-        cbuffer.variable_count = system_constant_count;
+        cbuffer.variable_count = std::to_underlying(SystemConstants::Index::kCount);
         cbuffer.variables_ptr =
             (constant_position_dwords_system - blob_position_dwords) * sizeof(u32);
-        cbuffer.size_vector_aligned_bytes = GetDeclaredSystemConstantsSize();
+        cbuffer.size_vector_aligned_bytes =
+            static_cast<u32>(rex::RoundUpPow2(sizeof(SystemConstants), sizeof(u32) * 4));
       } else if (i == cbuffer_index_float_constants_) {
         REX_ASSERT(constant_register_map.float_count != 0);
         cbuffer.name_ptr = cbuffer_name_ptr_float;
@@ -2268,10 +2145,6 @@ void DXBCShaderTranslator::WriteResourceDefinition() {
   u32 edram_name_ptr = name_ptr;
   if (uav_index_edram_ != kBindingIndexUnallocated) {
     name_ptr += dxbc::AppendAlignedString(shader_object_, "xe_edram");
-  }
-  u32 zpd_counter_name_ptr = name_ptr;
-  if (uav_index_zpd_counter_ != kBindingIndexUnallocated) {
-    name_ptr += dxbc::AppendAlignedString(shader_object_, "xe_zpd_counter");
   }
 
   u32 bindings_position_dwords = static_cast<u32>(shader_object_.size());
@@ -2387,12 +2260,6 @@ void DXBCShaderTranslator::WriteResourceDefinition() {
         uav.dimension = dxbc::RDEFDimension::kUAVBuffer;
         uav.sample_count = UINT32_MAX;
         uav.bind_point = std::to_underlying(UAVRegister::kEDRAM);
-      } else if (i == uav_index_zpd_counter_) {
-        uav.name_ptr = zpd_counter_name_ptr;
-        uav.type = dxbc::RDEFInputType::kUAVRWByteAddress;
-        uav.return_type = dxbc::ResourceReturnType::kMixed;
-        uav.dimension = dxbc::RDEFDimension::kUAVBuffer;
-        uav.bind_point = std::to_underlying(UAVRegister::kZpdCounter);
       } else {
         REX_UNHANDLED_CASE(i);
       }
@@ -3054,7 +2921,7 @@ void DXBCShaderTranslator::WriteShaderCode() {
     ao_.OpDclConstantBuffer(dxbc::Src::CB(dxbc::Src::kDcl, cbuffer_index_system_constants_,
                                           std::to_underlying(CbufferRegister::kSystemConstants),
                                           std::to_underlying(CbufferRegister::kSystemConstants)),
-                            GetDeclaredSystemConstantsSize() >> 4);
+                            (sizeof(SystemConstants) + 15) >> 4);
   }
   if (cbuffer_index_fetch_constants_ != kBindingIndexUnallocated) {
     ao_.OpDclConstantBuffer(dxbc::Src::CB(dxbc::Src::kDcl, cbuffer_index_fetch_constants_,
@@ -3155,11 +3022,6 @@ void DXBCShaderTranslator::WriteShaderCode() {
           dxbc::ResourceReturnTypeX4Token(dxbc::ResourceReturnType::kUInt),
           dxbc::Src::U(dxbc::Src::kDcl, uav_index_edram_, std::to_underlying(UAVRegister::kEDRAM),
                        std::to_underlying(UAVRegister::kEDRAM)));
-    } else if (i == uav_index_zpd_counter_) {
-      ao_.OpDclUnorderedAccessViewRaw(0,
-                                      dxbc::Src::U(dxbc::Src::kDcl, uav_index_zpd_counter_,
-                                                   std::to_underlying(UAVRegister::kZpdCounter),
-                                                   std::to_underlying(UAVRegister::kZpdCounter)));
     } else {
       REX_UNHANDLED_CASE(i);
     }

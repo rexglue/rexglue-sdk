@@ -362,16 +362,31 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
 
     case AluVectorOpcode::kMax4: {
       result_swizzle = dxbc::Src::kXXXX;
-      // W, then Z, Y and X in turn replacing it when greater than or equal. A NaN in W is the
-      // result, NaNs in the other lanes are skipped, and the lowest of equal lanes wins.
-      a_.OpMov(dxbc::Dest::R(system_temp_result_, 0b0001), operands[0].SelectFromSwizzled(3));
-      for (u32 i = 3; i-- > 0;) {
-        a_.OpGE(dxbc::Dest::R(system_temp_result_, 0b0010), operands[0].SelectFromSwizzled(i),
-                dxbc::Src::R(system_temp_result_, dxbc::Src::kXXXX));
-        a_.OpMovC(dxbc::Dest::R(system_temp_result_, 0b0001),
-                  dxbc::Src::R(system_temp_result_, dxbc::Src::kYYYY),
-                  operands[0].SelectFromSwizzled(i),
-                  dxbc::Src::R(system_temp_result_, dxbc::Src::kXXXX));
+      // SM4 max is used, which replaces NaN with the non NaN component.
+      u32 remaining_components = 0;
+      for (u32 i = 0; i < 4; ++i) {
+        remaining_components |= 1 << ((operands[0].swizzle >> (i * 2)) & 3);
+      }
+      u32 unique_component_0;
+      rex::bit_scan_forward(remaining_components, &unique_component_0);
+      remaining_components &= ~static_cast<u32>(1 << unique_component_0);
+      if (remaining_components) {
+        u32 unique_component_1;
+        rex::bit_scan_forward(remaining_components, &unique_component_1);
+        remaining_components &= ~static_cast<u32>(1 << unique_component_1);
+        a_.OpMax(dxbc::Dest::R(system_temp_result_, 0b0001), operands[0].Select(unique_component_0),
+                 operands[0].Select(unique_component_1));
+        while (remaining_components) {
+          u32 unique_component;
+          rex::bit_scan_forward(remaining_components, &unique_component);
+          remaining_components &= ~static_cast<u32>(1 << unique_component);
+          a_.OpMax(dxbc::Dest::R(system_temp_result_, 0b0001),
+                   dxbc::Src::R(system_temp_result_, dxbc::Src::kXXXX),
+                   operands[0].Select(unique_component));
+        }
+      } else {
+        a_.OpMov(dxbc::Dest::R(system_temp_result_, 0b0001),
+                 operands[0].Select(unique_component_0));
       }
     } break;
 
