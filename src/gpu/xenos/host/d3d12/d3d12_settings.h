@@ -46,7 +46,7 @@ class D3D12Settings : public SettingOwner {
   REX_SETTING(bool, dxbc_switch, true, "Use switch statements in DXBC");
   REX_SETTING(bool, dxbc_source_map, false, "Generate source maps for DXBC");
   REX_SETTING(bool, native_stencil_value_output_intel, false,
-              "Native stencil value output for Intel adapters older than Arc");
+              "Native stencil value output for Intel");
   REX_SETTING(std::string, render_target_path, "",
               "Render target implementation path. When empty, the driver chooses by the adapter",
               Allowed("", "rtv", "rov"), kInitOnly);

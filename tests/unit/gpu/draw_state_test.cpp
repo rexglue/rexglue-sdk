@@ -100,7 +100,6 @@ constexpr rex::u32 kCopyDestBase = 0x200000;
 rex::gpu::draw_state::ResolveRequest Resolve(rex::xenos::TextureFormat format, rex::u32 x0,
                                              rex::u32 dest_base) {
   XenosOwner settings;
-  REQUIRE(settings.cover_whole_guest_pixels.Set(whole_guest_pixels_covered).has_value());
   rex::test::FakeTitleContext memory(rex::test::GetTestMemory());
   const std::array<float, 6> vertices{float(x0), 0.0f, float(x0 + 32), 0.0f, float(x0 + 32), 32.0f};
   REQUIRE(memory.CopyToPhysical(kResolveVerticesAddress, std::as_bytes(std::span(vertices)))

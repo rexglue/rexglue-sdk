@@ -249,13 +249,6 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT>
       features_ext_device_fault;
 
-  VulkanFeatures<VkPhysicalDeviceSubgroupSizeControlFeaturesEXT,
-                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES_EXT>
-      features_1_3_ext_subgroup_size_control;
-  auto properties_1_3_ext_subgroup_size_control =
-      objects::BuildStructure<VkPhysicalDeviceSubgroupSizeControlPropertiesEXT>(
-          VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES_EXT);
-
   const bool subgroup_properties_queried = get_physical_device_properties2_supported &&
                                            properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 1, 0);
   if (get_physical_device_properties2_supported) {

@@ -13,7 +13,6 @@
 
 #include <rex/xenos/format.h>
 
-#include "gpu/xenos/pipeline/render_target/float16_bits.h"
 #include "gpu/xenos/vulkan/render_target_formats.h"
 
 using rex::gpu::vulkan::ColorRenderTargetFormatOptions;

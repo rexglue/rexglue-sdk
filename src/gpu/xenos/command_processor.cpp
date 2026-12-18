@@ -297,47 +297,6 @@ ReadbackResolveMode CommandProcessor::GetReadbackResolveMode(
       legacy_readback_resolve_enabled);
 }
 
-void CommandProcessor::NoteResolveForAccess(u32 address, u32 length, u64 submission,
-                                            bool copyable) {
-  IPhysicalReadWatch* const read_watch = write_watch_.GetReadWatch();
-  if (!resolve_read_watch_) {
-    resolve_read_watch_ = std::make_unique<ResolveReadWatch>(
-        SharedMemory::kBufferSize,
-        [this](std::span<const PhysicalRange> ranges) { return CopyResolveOutputToGuest(ranges); });
-    resolve_read_listener_.watch = resolve_read_watch_.get();
-    resolve_read_listener_guard_ = read_watch->AddReadListener(resolve_read_listener_);
-  }
-  resolve_read_watch_->NoteResolve(address, length, submission, copyable);
-  // Armed only once the output is recorded, so an access on the previous watch takes the new one.
-  read_watch->WatchPhysicalReads({address, length});
-}
-
-void CommandProcessor::OnResolveOutputSubmitted(u64 submission) {
-  if (!resolve_read_watch_) {
-    return;
-  }
-  IPhysicalReadWatch* const read_watch = write_watch_.GetReadWatch();
-  for (const PhysicalRange& range : resolve_read_watch_->OnSubmitted(submission)) {
-    read_watch->WatchPhysicalReads(range);
-  }
-}
-
-void CommandProcessor::ShutdownResolveReadWatch() {
-  // Waits for read watch callbacks running without the lock, which may be copying.
-  resolve_read_listener_guard_.Reset();
-  resolve_read_watch_.reset();
-  resolve_read_listener_.watch = nullptr;
-}
-
-bool CommandProcessor::CopyResolveOutputToGuest(
-    [[maybe_unused]] std::span<const PhysicalRange> ranges) {
-  return false;
-}
-
-bool CommandProcessor::IsWrittenByGPU([[maybe_unused]] PhysicalRange range) const {
-  return false;
-}
-
 bool CommandProcessor::IsReadbackMemexportEnabled() const {
   if (driver_readback_memexport_ != nullptr &&
       driver_readback_memexport_->GetLayer() != SettingLayer::kDefault) {
@@ -1091,7 +1050,6 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
   reader->AdvanceRead((count - 4) * sizeof(u32));
 
   IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
-  screen_extent_.OnSwap();
   if (graphics_system_) {
     graphics_system_->NotifySwap();
   }
@@ -1491,10 +1449,6 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,
             static_cast<u32>(vgt_hos_cntl.tess_mode), static_cast<u32>(rb_modecontrol.edram_mode));
       }
     }
-  }
-  // After the draw, whose vertex shader the backend analyzed.
-  if (measure_screen_extent) {
-    NoteScreenExtentDraw();
   }
 
   // Keep processing after a skipped draw, as ending the buffer early breaks the title more often.

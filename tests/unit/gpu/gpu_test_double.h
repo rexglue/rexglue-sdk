@@ -77,16 +77,6 @@ class TestSharedMemory final : public rex::gpu::SharedMemory {
 
   rex::u32 PageSizeLog2() const { return GetPageSizeLog2(); }
 
-  /** Tracks the pages used until the next call, so uploads tell whether they are early. */
-  void BeginSubmission() {
-    if (!IsTrackingSubmissionPages()) {
-      TrackSubmissionPages();
-    }
-    ClearSubmissionPages();
-  }
-  /** Whether each upload came before any use of its pages in the submission. */
-  std::vector<bool> early;
-
   rex::u32 uploads = 0;
   rex::u64 pages = 0;
   bool record = false;
@@ -103,7 +93,6 @@ class TestSharedMemory final : public rex::gpu::SharedMemory {
   }
   bool UploadRanges(const std::vector<std::pair<rex::u32, rex::u32>>& ranges) override {
     ++uploads;
-    early.push_back(IsUploadBeforeUse());
     for (const auto& [start, count] : ranges) {
       pages += count;
       if (mark_valid) {

@@ -10,10 +10,7 @@
  */
 #pragma once
 
-#include <algorithm>
 #include <array>
-#include <cmath>
-#include <limits>
 
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>

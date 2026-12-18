@@ -18,7 +18,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <span>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -26,7 +25,6 @@
 
 #include <rex/assert.h>
 #include "gpu/xenos/command_processor.h"
-#include "gpu/xenos/d3d12/buffer_range_readback.h"
 #include "gpu/xenos/d3d12/deferred_command_list.h"
 #include "gpu/xenos/d3d12/d3d12_xenos_graphics_driver.h"
 #include "gpu/xenos/d3d12/pipeline_cache.h"
@@ -34,10 +32,8 @@
 #include "gpu/xenos/d3d12/render_target_cache.h"
 #include "gpu/xenos/d3d12/shared_memory.h"
 #include "gpu/xenos/d3d12/texture_cache.h"
-#include "gpu/xenos/d3d12/zpd_counter_buffer.h"
 #include "gpu/xenos/pipeline/shader/dxbc.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
-#include "gpu/xenos/pipeline/texture/resolve_downscale.h"
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
 #include <rex/xenos/format.h>
@@ -67,8 +63,6 @@ class D3D12CommandProcessor : public CommandProcessor {
                                bool blocking) override;
 
   const D3D12Settings& GetD3D12Settings() const;
-  /** Whether ROV draws count occlusion samples in the shader counter buffer. */
-  bool IsZpdInterlockCounterUsed() const { return zpd_counter_buffer_.IsCreated(); }
 
   gpu::d3d12::D3D12Provider& GetD3D12Provider() const {
     return *static_cast<gpu::d3d12::D3D12Provider*>(graphics_system_->GetProvider());
@@ -170,9 +164,6 @@ class D3D12CommandProcessor : public CommandProcessor {
     kGammaRampTableSRV,
     kGammaRampPWLSRV,
 
-    /** Null unless IsZpdInterlockCounterUsed. */
-    kZpdCounterRawUAV,
-
     /**
      * SRVs from here are accessible to shaders through an unbounded range. Descriptors of other
      * types must not follow here.
@@ -207,26 +198,6 @@ class D3D12CommandProcessor : public CommandProcessor {
    * @param buffer Buffer from RequestScratchGPUBuffer.
    */
   void ReleaseScratchGPUBuffer(ID3D12Resource* buffer, D3D12_RESOURCE_STATES new_state);
-
-  bool CanDispatchResolveDownscale() const {
-    return resolve_downscale_pipeline_ && resolve_downscale_root_signature_;
-  }
-  /**
-   * Returns the buffer for resolve data at 1x, of at least the size, or null if creating it failed.
-   * Its contents are for the caller until it records other work, which must leave the buffer in
-   * D3D12_RESOURCE_STATE_UNORDERED_ACCESS, the state it is returned in.
-   */
-  ID3D12Resource* RequestResolveDownscaleBuffer(u32 size);
-  /**
-   * Records a downscale into the buffer from RequestResolveDownscaleBuffer, in unordered access,
-   * from scaled resolve data at scaled_offset in scaled_buffer, in non-pixel shader resource state
-   * after the pending barriers.
-   *
-   * @param dest_length 1x bytes, scaled_length divided by the scale on both axes.
-   */
-  bool DispatchResolveDownscale(const ResolveDownscaleSetup& setup, ID3D12Resource* scaled_buffer,
-                                u64 scaled_offset, u32 scaled_length, u32 dest_offset,
-                                u32 dest_length);
 
   /**
    * Returns a pipeline by its handle, waiting for deferred creation, or null when creation failed.
@@ -411,17 +382,14 @@ class D3D12CommandProcessor : public CommandProcessor {
                                 xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                                 u32 normalized_color_mask,
                                 u32 bound_depth_and_color_render_target_bits);
-  /** window_offset_tiles is RenderTargetCache::GetLastUpdateWindowOffsetTiles. */
-  void UpdateSystemConstantValues(
-      bool shared_memory_is_uav, bool primitive_polygonal,
-      const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
-      const draw_state::HostViewport& host_viewport, u32 used_texture_mask,
-      xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
-      i32 window_offset_tiles);
+  void UpdateSystemConstantValues(bool shared_memory_is_uav, bool primitive_polygonal,
+                                  u32 line_loop_closing_index, xenos::Endian index_endian,
+                                  const draw_state::HostViewport& host_viewport,
+                                  u32 used_texture_mask,
+                                  xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                                  u32 normalized_color_mask);
   bool UpdateBindings(const D3D12Shader* vertex_shader, const D3D12Shader* pixel_shader,
                       ID3D12RootSignature* root_signature, bool shared_memory_is_uav);
-  /** Resolves within the open submission and reads the output back as the readback mode says. */
-  bool IssueResolve();
   bool IssueCopyReadbackResolvePath();
   bool IssueDrawMemexportReadbackFullPath(u32 total_size);
   bool IssueDrawMemexportReadbackFastPath(u32 total_size);
@@ -450,22 +418,6 @@ class D3D12CommandProcessor : public CommandProcessor {
   /** Reads the timestamps of the submissions after first_submission up to last_submission. */
   void CollectGPUTimestamps(u64 first_submission, u64 last_submission);
 #endif
-  /** Bytes of the occlusion query readback buffer. */
-  u32 GetOcclusionQueryReadbackSize() const {
-    return (IsZpdInterlockCounterUsed() ? zpd_interlock_counter::kReadbackSlotBytes
-                                        : static_cast<u32>(sizeof(u64))) *
-           kMaxOcclusionQueries;
-  }
-  /**
-   * Begins a host occlusion query: the query of the heap, or with the interlock counter, the
-   * cleared counter slot that the following draws add to.
-   */
-  void BeginZpdHostQuery(u32 host_index);
-  /** Ends a host occlusion query, with copy copying its result back. */
-  void EndZpdHostQuery(u32 host_index, bool copy);
-  /** The samples of a host occlusion query copied back, after its submission completed. */
-  u64 GetZpdHostQueryResult(u32 host_index) const;
-  void TransitionZpdCounterBuffer(D3D12_RESOURCE_STATES state);
   bool BeginGuestOcclusionQuery(u32 sample_count_address);
   bool EndGuestOcclusionQuery(xenos::DepthSampleCounts* sample_counts);
   void DisableHostOcclusionQueries();
@@ -665,13 +617,11 @@ class D3D12CommandProcessor : public CommandProcessor {
   ID3D12Resource* readback_buffer_ = nullptr;
   u32 readback_buffer_size_ = 0;
   std::unordered_map<u64, ReadbackBuffer> readback_buffers_;
-  /** Used by CopyResolveOutputToGuest only. */
-  BufferRangeReadback resolve_access_readback_;
   std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
 
   Microsoft::WRL::ComPtr<ID3D12QueryHeap> occlusion_query_heap_;
   Microsoft::WRL::ComPtr<ID3D12Resource> occlusion_query_readback_;
-  const void* occlusion_query_readback_mapping_ = nullptr;
+  u64* occlusion_query_readback_mapping_ = nullptr;
   bool occlusion_query_resources_available_ = false;
   struct ActiveOcclusionQuery {
     u32 sample_count_address = 0;

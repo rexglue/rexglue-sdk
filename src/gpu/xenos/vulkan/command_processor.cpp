@@ -5086,12 +5086,6 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
     kept_texture_descriptors_[0].Invalidate();
     kept_texture_descriptors_[1].Invalidate();
 
-    shared_memory_->BeginSubmission();
-    if (shared_memory_->HasEarlyUploads()) {
-      vertex_buffers_in_sync_[0] = 0;
-      vertex_buffers_in_sync_[1] = 0;
-    }
-
     primitive_processor_->BeginSubmission();
 
     texture_cache_->BeginSubmission(GetCurrentSubmission());
@@ -5322,7 +5316,6 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
                               gpu_timestamp_pool_, 2 * timestamp_slot);
     }
 #endif
-    shared_memory_->RecordEarlyUploads(command_buffer.buffer);
     deferred_command_buffer_.Execute(command_buffer.buffer);
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
     if (timestamp_slot != GPUTimestampRing::kNoSlot) {
@@ -5641,8 +5634,7 @@ void VulkanCommandProcessor::UpdateDynamicState(
   SetScissor(scissor_rect);
 
   if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets) {
-    // Constant 2^-24 bias units keep the guest absolute offset at every float depth. With unorm24,
-    // the default unit may be 2^-23.
+    // Constant 2^-24 bias units keep the guest absolute offset at every float depth.
     const bool depth_bias_force_unorm =
         GetVulkanDevice()->GetProperties().SupportsExactForceUnormDepthBias();
     f32 depth_bias_constant_factor, depth_bias_slope_factor;
@@ -5859,9 +5851,7 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
   if (edram_fragment_shader_interlock && depth_stencil_enabled) {
     for (u32 i = 0; i < 4; ++i) {
       if (rb_depth_info.depth_base == color_infos[i].color_base &&
-          render_target_cache_->IsPSIDepthStencilDisabledByColor(
-              normalized_depth_control, color_infos[i].color_format, rt_keep_masks[i][0],
-              rt_keep_masks[i][1])) {
+          (rt_keep_masks[i][0] != UINT32_MAX || rt_keep_masks[i][1] != UINT32_MAX)) {
         depth_stencil_enabled = false;
         break;
       }

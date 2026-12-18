@@ -34,17 +34,8 @@ class VulkanSharedMemory : public SharedMemory {
   bool Initialize();
   void Shutdown(bool from_destructor = false);
 
-  /**
-   * Whether uploads of pages a submission has not used yet are recorded ahead of it. Every draw
-   * must then request its vertex buffers in its own submission.
-   */
-  bool HasEarlyUploads() const { return IsTrackingSubmissionPages(); }
-
   void CompletedSubmissionUpdated();
-  void BeginSubmission();
   void EndSubmission();
-  /** Records the early uploads of the submission, before its other commands. */
-  void RecordEarlyUploads(VkCommandBuffer command_buffer);
 
   using Usage = SharedMemoryUsage;
   /**
@@ -75,13 +66,6 @@ class VulkanSharedMemory : public SharedMemory {
 
   std::unique_ptr<gpu::vulkan::VulkanUploadBufferPool> upload_buffer_pool_;
   std::vector<VkBufferCopy> upload_regions_;
-
-  struct EarlyUpload {
-    VkBuffer source;
-    VkBufferCopy region;
-  };
-  /** Copies to other pages each, so in any order. */
-  std::vector<EarlyUpload> early_uploads_;
 };
 
 }  // namespace rex::gpu::vulkan

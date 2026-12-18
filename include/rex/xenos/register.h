@@ -661,18 +661,6 @@ union alignas(u32) RB_DEPTH_INFO {
 };
 REX_STATIC_ASSERT_SIZE(RB_DEPTH_INFO, sizeof(u32));
 
-/** Back end settings, with the method of screen extent reports. */
-union alignas(u32) RB_BC_CONTROL {
-  u32 value;
-  struct {
-    u32 pad_0 : 12;
-    xenos::ScreenExtentMethod screen_ext_method : 2;
-    u32 pad_14 : 18;
-  };
-  static constexpr Register kRegisterIndex = xenos::Register::RB_BC_CONTROL;
-};
-REX_STATIC_ASSERT_SIZE(RB_BC_CONTROL, sizeof(u32));
-
 /** Source selection, sample selection, clear enables and command for an EDRAM copy. */
 union alignas(u32) RB_COPY_CONTROL {
   u32 value;

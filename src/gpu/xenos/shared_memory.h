@@ -15,7 +15,6 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <utility>
 #include <vector>
 
@@ -24,7 +23,6 @@
 #include <rex/guest.h>
 #include <rex/types.h>
 #include <rex/utility.h>
-#include "gpu/xenos/submission_page_tracker.h"
 #include "gpu/xenos/xenos_export.h"
 
 namespace rex::gpu {
@@ -143,21 +141,6 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
   bool IsRangeValid(const ScopeGuard& lock, u32 start, u32 length) const;
 
  protected:
-  /**
-   * Starts recording the pages each submission requests or writes, for IsUploadBeforeUse. Every
-   * read and write of the GPU must then request its range in the submission that makes it. Runs on
-   * the GPU thread, as the functions below.
-   */
-  void TrackSubmissionPages();
-  bool IsTrackingSubmissionPages() const { return submission_pages_.has_value(); }
-  /** Forgets the pages of the last submission. */
-  void ClearSubmissionPages();
-  /**
-   * For UploadRanges, whether no command recorded in the submission uses any page to upload, so
-   * the copies give the same result before the whole submission.
-   */
-  bool IsUploadBeforeUse() const { return upload_before_use_; }
-
   SharedMemory(IPhysicalMemory& memory, IPhysicalWriteWatch& watch);
   /** Implementations call it from their initialization. */
   void InitializeCommon();
@@ -230,11 +213,6 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
    */
   bool UploadMergedRanges(const std::pair<u32, u32>* merged, size_t merged_count,
                           size_t request_count);
-  /** Marks the pages of a range the GPU uses, when they are tracked. */
-  void NoteSubmissionUse(u32 start, u32 length);
-  std::optional<SubmissionPageTracker> submission_pages_;
-  bool upload_before_use_ = false;
-
   u32 host_gpu_memory_sparse_granularity_log2_ = UINT32_MAX;
   std::vector<u64> host_gpu_memory_sparse_allocated_;
   u32 host_gpu_memory_sparse_allocations_ = 0;

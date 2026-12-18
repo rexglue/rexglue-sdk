@@ -163,7 +163,8 @@ std::vector<u32> TranslatePixel(bool interpolators_flat, bool fsi = false,
     modification.pixel.interpolator_mask = 0b111;
     modification.pixel.interpolators_centroid = 0b010;
     if (param_gen_point) {
-      modification.SetParamGenInterpolator(3);
+      modification.pixel.param_gen_enable = 1;
+      modification.pixel.param_gen_interpolator = 3;
       modification.pixel.param_gen_point = 1;
     }
     modification.pixel.interpolators_flat = interpolators_flat;

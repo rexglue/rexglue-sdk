@@ -66,8 +66,8 @@ REX_TEST_CASE("Resolve downscale reads each kept sample where the scaled resolve
   for (u32 bpb_log2 = 0; bpb_log2 <= 3; ++bpb_log2) {
     for (Scale scale : kScales) {
       for (bool center : {false, true}) {
-        u32 sample_x = center ? GetResolveDownscaleCenterSample(scale.x) : 0;
-        u32 sample_y = center ? GetResolveDownscaleCenterSample(scale.y) : 0;
+        u32 sample_x = center ? scale.x / 2 : 0;
+        u32 sample_y = center ? scale.y / 2 : 0;
         u32 mismatches = 0;
         for (u32 y = 0; y < kHeight; ++y) {
           for (u32 x = 0; x < kPitch; ++x) {

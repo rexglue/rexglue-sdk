@@ -44,7 +44,6 @@ inline constexpr auto kXenosCounters = std::to_array<XenosCounter>({
     {"transient_descriptor_sets"},
     {"shared_memory_upload_bytes"},
     {"shared_memory_upload_ranges"},
-    {"shared_memory_early_uploads"},
     {"shared_memory_write_invalidations"},
     {"shared_memory_write_faults"},
     {"vertex_fetch_range_requests"},
@@ -74,7 +73,6 @@ inline constexpr auto kXenosCounters = std::to_array<XenosCounter>({
     {"zpd_host_results"},
     {"viz_query_events"},
     {"extent_events"},
-    {"screen_extent_vertices"},
     {"memexport_whole_memory_draws"},
     {"memexport_index_snapshots"},
 });

@@ -18,7 +18,6 @@
 #include <mutex>
 #include <queue>
 #include <thread>
-#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -41,7 +40,6 @@
 #include "gpu/xenos/screen_extent.h"
 #include "gpu/xenos/host/presenter.h"
 #include "gpu/xenos/readback_policy.h"
-#include "gpu/xenos/resolve_read_watch.h"
 #include "gpu/xenos/xenos_export.h"
 
 namespace rex::gpu {
@@ -408,27 +406,6 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
 
   ReadbackResolveMode GetReadbackResolveMode(bool legacy_readback_resolve_enabled) const;
   bool IsReadbackMemexportEnabled() const;
-
-  /**
-   * Records an on_access resolve and arms the read watch over its destination. Only with a read
-   * watch.
-   *
-   * @param submission The submission the resolve was recorded into.
-   * @param copyable False when the shared memory buffer does not hold the output.
-   */
-  void NoteResolveForAccess(u32 address, u32 length, u64 submission, bool copyable);
-  /** For backends after each submission: arms again the watches accesses used up before it. */
-  void OnResolveOutputSubmitted(u64 submission);
-  /** Stops watching resolve output, after the copies that accesses are making. */
-  void ShutdownResolveReadWatch();
-  /**
-   * Copies ranges of the shared memory buffer into guest memory from the accessing thread and
-   * waits for it, or only waits with zero copy. Called one copy at a time by resolve_read_watch_.
-   */
-  virtual bool CopyResolveOutputToGuest(std::span<const PhysicalRange> ranges);
-
-  /** Whether the GPU wrote data into a range that guest memory may not have. */
-  virtual bool IsWrittenByGPU(PhysicalRange range) const;
 
   TitleInfo title_info_;
   IPhysicalMemory& physical_memory_;
