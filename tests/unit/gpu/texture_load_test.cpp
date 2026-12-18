@@ -46,7 +46,7 @@ std::vector<u32> MakeTexels() {
                              0x952EFF,   0x3FFFFFFF, 0x40000000, 0x7FFFFEFF, 0x7FFFFF00,
                              0x7FFFFFFF, 0x80000000, 0x80000001, 0x800000FF, 0x800001FF,
                              0x9D2BA7FF, 0xFFFFFE00, 0xFFFFFF00, 0xFFFFFFFE, 0xFFFFFFFF};
-  for (u32 i = 0; texels.size() < kWidth * kHeight; ++i) {
+  for (u32 i = 0; texels.size() < size_t{kWidth} * kHeight; ++i) {
     texels.push_back((i * 2654435761u) >> (i % 24));
   }
   return texels;
@@ -76,7 +76,7 @@ f64 ExpectedMagnitude(u64 magnitude, u32 n, u32 bits) {
   const u64 scaled = std::min(magnitude, divisor) << bits;
   u64 rounded = scaled / divisor;
   rounded += (scaled % divisor) * 2 >= divisor;
-  const int excess = std::max(static_cast<int>(std::bit_width(rounded)) - 24, 0);
+  const int excess = std::max(std::bit_width(rounded) - 24, 0);
   rounded = rounded >> excess << excess;
   return std::ldexp(static_cast<f64>(rounded), -static_cast<int>(bits));
 }

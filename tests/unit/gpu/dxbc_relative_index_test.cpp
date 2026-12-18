@@ -41,7 +41,7 @@ struct XenosOwner : rex::gpu::XenosSettings {
 constexpr u32 kExecEnd = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kExecEnd);
 constexpr u32 kMax = std::to_underlying(rex::xenos::ucode::AluVectorOpcode::kMax);
 
-enum class Relative { kNone, kA0, kAL };
+enum class Relative : rex::u8 { kNone, kA0, kAL };
 
 /**
  * Returns max dest, c[5 + constant_relative], r[2 + aL if register_relative] in one exec_end,

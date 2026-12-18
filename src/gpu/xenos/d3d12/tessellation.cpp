@@ -34,9 +34,9 @@ namespace shaders {
 
 namespace {
 
-template <size_t size>
-D3D12_SHADER_BYTECODE Bytecode(const BYTE (&shader)[size]) {
-  return {shader, size};
+template <size_t Size>
+D3D12_SHADER_BYTECODE Bytecode(const BYTE (&shader)[Size]) {
+  return {shader, Size};
 }
 
 }  // namespace
