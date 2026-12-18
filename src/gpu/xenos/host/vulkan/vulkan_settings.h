@@ -29,11 +29,6 @@ class VulkanSettings : public SettingOwner {
   REX_SETTING(bool, readback_resolve, false, "Read render to texture results on the CPU");
   REX_SETTING(bool, readback_memexport, false,
               "Read data written by memory export in shaders on the CPU");
-  REX_SETTING(bool, readback_transfer_queue, false,
-              "Copy fast and some resolve readback into host memory on a queue apart from the "
-              "graphics queue: a transfer only queue family when the device has one, otherwise "
-              "another family",
-              kInitOnly);
   REX_SETTING(bool, async_skip_incomplete_frames, true,
               "Skip presenting frames that skipped draws whose pipelines were still being "
               "created");

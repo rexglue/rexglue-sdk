@@ -205,36 +205,6 @@ inline DeviceRequest ResolveDeviceRequest(const DeviceRequestInput& input,
   return request;
 }
 
-/**
- * Picks a queue family for copies to host memory apart from the graphics and compute family: the
- * first family with transfer but neither graphics nor compute, else the first with compute but not
- * graphics, else the first other family. Graphics and compute families can transfer whether or not
- * they report it. Returns UINT32_MAX when there is none.
- */
-inline u32 SelectReadbackTransferQueueFamily(std::span<const VkQueueFamilyProperties> families,
-                                             const u32 graphics_compute_family) {
-  constexpr VkQueueFlags kGraphicsCompute = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
-  constexpr VkQueueFlags kAnyTransfer = kGraphicsCompute | VK_QUEUE_TRANSFER_BIT;
-  u32 transfer_only = UINT32_MAX, compute = UINT32_MAX, other = UINT32_MAX;
-  for (u32 i = 0; i < static_cast<u32>(families.size()); ++i) {
-    const VkQueueFlags flags = families[i].queueFlags;
-    if (i == graphics_compute_family || !families[i].queueCount || !(flags & kAnyTransfer)) {
-      continue;
-    }
-    if (!(flags & kGraphicsCompute)) {
-      transfer_only = std::min(transfer_only, i);
-    } else if (!(flags & VK_QUEUE_GRAPHICS_BIT)) {
-      compute = std::min(compute, i);
-    } else {
-      other = std::min(other, i);
-    }
-  }
-  if (transfer_only != UINT32_MAX) {
-    return transfer_only;
-  }
-  return compute != UINT32_MAX ? compute : other;
-}
-
 }  // namespace vulkan
 }  // namespace gpu
 }  // namespace rex
