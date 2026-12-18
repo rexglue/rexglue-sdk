@@ -686,7 +686,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
       size_needed_components |= offsets_not_zero;
       switch (instr.dimension) {
         case xenos::FetchOpDimension::k1D:
-          if (instr.attributes.unnormalized_coordinates) {
+          if (instr.attributes.unnormalized_coordinates || coordinate_snap) {
             size_needed_components |= 0b0001;
           }
           break;
