@@ -59,6 +59,8 @@ struct WARPDraw {
   rex::u8 texture_swizzled_signs = 0;
   /** SystemConstants::alpha_to_mask. */
   rex::u32 alpha_to_mask = 0;
+  rex::xenos::CompareFunction alpha_function = rex::xenos::CompareFunction::kAlways;
+  rex::f32 alpha_reference = 0.0f;
   /** VGT_INDX_OFFSET for a translated vertex shader. */
   rex::u32 vertex_index_offset = 0;
   /** User clip plane 0 for one. */
@@ -248,6 +250,11 @@ class WARPDevice {
       std::ranges::fill(system.texture_swizzled_signs,
                         u32{draws[i].texture_swizzled_signs} * 0x01010101);
       system.alpha_to_mask = draws[i].alpha_to_mask;
+      system.flags &= ~(std::to_underlying(rex::xenos::CompareFunction::kAlways)
+                        << rex::gpu::DXBCShaderTranslator::kSysFlagAlphaPassIfLessShift);
+      system.flags |= std::to_underlying(draws[i].alpha_function)
+                      << rex::gpu::DXBCShaderTranslator::kSysFlagAlphaPassIfLessShift;
+      system.alpha_test_reference = draws[i].alpha_reference;
       if (multisample) {
         system.sample_count_log2[0] = multisample->samples >= 4;
         system.sample_count_log2[1] = multisample->samples >= 2;

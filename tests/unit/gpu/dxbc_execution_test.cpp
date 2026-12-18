@@ -1254,6 +1254,46 @@ REX_TEST_CASE("The DXBC pixel modification keeps flat interpolators apart from c
   CHECK(modification.GetCentroidInterpolators() == 0);
 }
 
+REX_TEST_CASE("The DXBC alpha test compares like the console", "[gpu]") {
+  REQUIRE_WARP(device);
+  using rex::xenos::CompareFunction;
+  constexpr f32 kDenormal = std::numeric_limits<f32>::denorm_min();
+  const f32 values[] = {0.0f,   -0.0f,  kDenormal, -kDenormal, 0.5f,  0.49999997f, 1.0f,
+                        -0.25f, -0.75f, -1.0f,     kInf,       -kInf, kNaN,        -kNaN};
+  std::vector<WARPDraw> draws;
+  for (const f32 reference : values) {
+    for (const f32 alpha : values) {
+      for (u32 function = 0; function < 8; ++function) {
+        WARPDraw draw;
+        draw.constants[0] = {1.0f, 1.0f, 1.0f, alpha};
+        draw.alpha_function = static_cast<CompareFunction>(function);
+        draw.alpha_reference = reference;
+        draws.push_back(draw);
+      }
+    }
+  }
+  const auto results = Draw(
+      device, corpus::AssembleExecs({LoadConstant(0, 0), corpus::Export(kColor0, 0)}), draws, 1, 1);
+  for (size_t i = 0; i < draws.size(); ++i) {
+    const f32 alpha = draws[i].constants[0][3];
+    const f32 reference = draws[i].alpha_reference;
+    const u32 function = std::to_underlying(draws[i].alpha_function);
+    CAPTURE(alpha, reference, function);
+    bool passes;
+    if (std::isunordered(alpha, reference)) {
+      passes = draws[i].alpha_function == CompareFunction::kNotEqual ||
+               draws[i].alpha_function == CompareFunction::kAlways;
+    } else if (alpha == reference) {
+      passes = (function & 0b010) != 0;
+    } else {
+      // Of two negative numbers, the alpha is always the lesser one.
+      const bool less = alpha < reference || (std::signbit(alpha) && std::signbit(reference));
+      passes = (function & (less ? 0b001 : 0b100)) != 0;
+    }
+    CHECK((results[i][0][0] != -12345.0f) == passes);
+  }
+}
+
 REX_TEST_CASE("DXBC alpha to mask covers the host samples in the order of the guest ones",
               "[gpu]") {
   REQUIRE_WARP(device);
