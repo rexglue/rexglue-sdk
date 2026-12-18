@@ -59,10 +59,6 @@ class VulkanSettings : public SettingOwner {
   REX_SETTING(bool, depth_bias_control, false,
               "Apply the depth bias in constant units with VK_EXT_depth_bias_control when the "
               "device supports it, so the bias keeps its size at every depth on float depth");
-  REX_SETTING(bool, sample_locations, false,
-              "Rasterize 2x and 4x MSAA host render targets at the Xenos sample positions with "
-              "VK_EXT_sample_locations when the device supports it",
-              kInitOnly);
   REX_SETTING(bool, dual_source_blend, false,
               "Blend a single 16-bit fixed RT0 with source factors from a second pixel shader "
               "output, undoing the divide by 32 of the -32 to 32 range, when the device supports "

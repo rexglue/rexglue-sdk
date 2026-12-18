@@ -204,14 +204,6 @@ class VulkanDevice : public rex::NonCopyable {
       return depthBiasControl && leastRepresentableValueForceUnormRepresentation && depthBiasExact;
     }
 
-    // VK_EXT_sample_locations (#144)
-
-    VkSampleCountFlags sampleLocationSampleCounts = 0;
-    VkExtent2D maxSampleLocationGridSize = {};
-    f32 sampleLocationCoordinateRange[2] = {};
-    u32 sampleLocationSubPixelBits = 0;
-    bool variableSampleLocations = false;
-
     // VK_KHR_fragment_shader_barycentric (#323)
 
     bool fragmentShaderBarycentric = false;
@@ -253,8 +245,6 @@ class VulkanDevice : public rex::NonCopyable {
     bool ext_1_3_KHR_dynamic_rendering = false;
     // Optional features need their own flags.
     bool ext_EXT_depth_bias_control = false;
-    // Usable sample counts are in Properties::sampleLocationSampleCounts.
-    bool ext_EXT_sample_locations = false;
     // Optional features need their own flags.
     bool ext_KHR_fragment_shader_barycentric = false;
     // Requested only with gpu.vulkan.device_fault, usable when Properties::deviceFault is set.

@@ -167,8 +167,6 @@ inline DeviceRequest ResolveDeviceRequest(const DeviceRequestInput& input,
       REX_VK_STRUCT_EXTENSION(EXT_robustness2)
       // Exact depth bias in constant units on floating point depth buffers.
       REX_VK_STRUCT_EXTENSION(EXT_depth_bias_control)
-      // Programmable sample locations for the Xenos MSAA pattern.
-      REX_VK_STRUCT_EXTENSION(EXT_sample_locations)
       // Barycentric coordinates for exact interpolation of equal vertex values.
       REX_VK_STRUCT_EXTENSION(KHR_fragment_shader_barycentric)
     }

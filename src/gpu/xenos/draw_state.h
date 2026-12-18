@@ -147,93 +147,6 @@ REX_GPU_XENOS_API extern const i8 kD3D10StandardSamplePositions2x[2][2];
 /** Direct3D 10.1 standard 4x sample positions in 1/16th of a pixel, also used by Vulkan. */
 REX_GPU_XENOS_API extern const i8 kD3D10StandardSamplePositions4x[4][2];
 
-/**
- * Xenos 2x and 4x sample positions in 1/16th of a pixel from the center, by guest sample. The 4x
- * index has the horizontal EDRAM sample in bit 0 and the vertical one in bit 1, like host render
- * target sample indices.
- *
- * Inferred rather than documented: the R6xx/R7xx PA_SC_MODE_CNTL reference lists these positions,
- * and titles using predicated tiling add (-0.25, 0.25) at 2x or (-0.125, -0.125) at 4x to the
- * viewport offset so sample 0 sees what the pixel center does without MSAA.
- */
-inline constexpr i8 kXenosSamplePositions2x[2][2] = {{-4, 4}, {4, -4}};
-inline constexpr i8 kXenosSamplePositions4x[4][2] = {{-2, -2}, {2, 2}, {-6, 6}, {6, -6}};
-
-/**
- * Writes the Xenos position of each host render target sample in 1/16th of a pixel.
- *
- * Follows the host sample mapping of render target loads and stores: 4x keeps the guest order,
- * native 2x swaps the two samples, and 2x as 4x uses host samples 0 and 3, with the unused 1 and 2
- * repeating guest samples 1 and 0.
- *
- * @return The host sample count, 0 without MSAA.
- */
-constexpr u32 GetHostRenderTargetXenosSamplePositions(xenos::MSAASamples msaa_samples,
-                                                      bool native_2x_msaa,
-                                                      i8 (&positions_out)[4][2]) {
-  switch (msaa_samples) {
-    case xenos::MSAASamples::k4X:
-      for (u32 i = 0; i < 4; ++i) {
-        positions_out[i][0] = kXenosSamplePositions4x[i][0];
-        positions_out[i][1] = kXenosSamplePositions4x[i][1];
-      }
-      return 4;
-    case xenos::MSAASamples::k2X: {
-      const u32 host_sample_count = native_2x_msaa ? 2 : 4;
-      for (u32 i = 0; i < host_sample_count; ++i) {
-        const u32 guest_sample = native_2x_msaa ? (i ^ 1) : (i & 1);
-        positions_out[i][0] = kXenosSamplePositions2x[guest_sample][0];
-        positions_out[i][1] = kXenosSamplePositions2x[guest_sample][1];
-      }
-      return host_sample_count;
-    }
-    default:
-      return 0;
-  }
-}
-
-/**
- * Returns the change to a viewport offset, in guest pixels, that keeps a sub-pixel shift onto a
- * Xenos sample in host pixels with resolution scaling, as host sample positions do not scale.
- *
- * Only an offset whose fraction from the pixel center is exactly a sample position is changed, and
- * only along the axes being scaled.
- *
- * @param msaa_samples Sample count whose positions the host rasterizes at, 1x for none.
- * @param offset_xy Guest viewport offset in pixels, with the window and half pixel offsets.
- * @param correction_out Receives the value to add to the offset.
- */
-inline void GetXenosSampleViewportOffsetCorrection(xenos::MSAASamples msaa_samples,
-                                                   u32 draw_resolution_scale_x,
-                                                   u32 draw_resolution_scale_y,
-                                                   const f32 (&offset_xy)[2],
-                                                   f32 (&correction_out)[2]) {
-  correction_out[0] = 0.0f;
-  correction_out[1] = 0.0f;
-  if (msaa_samples == xenos::MSAASamples::k1X ||
-      (draw_resolution_scale_x <= 1 && draw_resolution_scale_y <= 1)) {
-    return;
-  }
-  f32 fraction_xy[2];
-  for (u32 i = 0; i < 2; ++i) {
-    fraction_xy[i] = offset_xy[i] - std::floor(offset_xy[i]) - 0.5f;
-  }
-  const bool is_4x = msaa_samples >= xenos::MSAASamples::k4X;
-  const u32 sample_count = is_4x ? 4 : 2;
-  for (u32 i = 0; i < sample_count; ++i) {
-    const i8* position = is_4x ? kXenosSamplePositions4x[i] : kXenosSamplePositions2x[i];
-    if (fraction_xy[0] != static_cast<f32>(position[0]) * (1.0f / 16.0f) ||
-        fraction_xy[1] != static_cast<f32>(position[1]) * (1.0f / 16.0f)) {
-      continue;
-    }
-    for (u32 j = 0; j < 2; ++j) {
-      const u32 scale = j ? draw_resolution_scale_y : draw_resolution_scale_x;
-      correction_out[j] = -fraction_xy[j] * static_cast<f32>(scale - 1) / static_cast<f32>(scale);
-    }
-    return;
-  }
-}
-
 REX_GPU_XENOS_API xenos::reg::RB_DEPTHCONTROL GetNormalizedDepthControl(
     const xenos::RegisterFile& regs);
 
@@ -357,15 +270,15 @@ struct REX_GPU_XENOS_API HostViewport {
  * @param full_float24_in_0_to_1 True to remap float24 [0...2) to [0...1) for tile ownership.
  * @param pixel_shader_writes_depth True when the pixel shader writes depth.
  * @param viewport_info_out Receives the host viewport.
- * @param sample_positions_msaa Sample count the host rasterizes at Xenos positions, 1x for none.
  */
-REX_GPU_XENOS_API void GetHostViewport(
-    const XenosSettings& settings, const xenos::RegisterFile& regs, u32 draw_resolution_scale_x,
-    u32 draw_resolution_scale_y, bool origin_bottom_left, u32 x_max, u32 y_max,
-    bool allow_reverse_z, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-    bool convert_z_to_float24, bool full_float24_in_0_to_1, bool pixel_shader_writes_depth,
-    HostViewport& viewport_info_out,
-    xenos::MSAASamples sample_positions_msaa = xenos::MSAASamples::k1X);
+REX_GPU_XENOS_API void GetHostViewport(const XenosSettings& settings,
+                                       const xenos::RegisterFile& regs, u32 draw_resolution_scale_x,
+                                       u32 draw_resolution_scale_y, bool origin_bottom_left,
+                                       u32 x_max, u32 y_max, bool allow_reverse_z,
+                                       xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                                       bool convert_z_to_float24, bool full_float24_in_0_to_1,
+                                       bool pixel_shader_writes_depth,
+                                       HostViewport& viewport_info_out);
 
 /** Every input GetHostViewport reads. A missing field makes a cached host viewport stale. */
 struct REX_GPU_XENOS_API HostViewportKey {
@@ -376,8 +289,6 @@ struct REX_GPU_XENOS_API HostViewportKey {
   static constexpr u32 kFullFloat24In0To1 = 1u << 4;
   static constexpr u32 kPixelShaderWritesDepth = 1u << 5;
   static constexpr u32 kZEnable = 1u << 6;
-  static constexpr u32 kXenosSamplePositions2x = 1u << 7;
-  static constexpr u32 kXenosSamplePositions4x = 1u << 8;
 
   u32 pa_cl_clip_cntl;
   u32 pa_cl_vte_cntl;
@@ -406,8 +317,7 @@ REX_GPU_XENOS_API HostViewportKey MakeHostViewportKey(
     bool half_pixel_offset, const xenos::RegisterFile& regs, u32 draw_resolution_scale_x,
     u32 draw_resolution_scale_y, bool origin_bottom_left, u32 x_max, u32 y_max,
     bool allow_reverse_z, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-    bool convert_z_to_float24, bool full_float24_in_0_to_1, bool pixel_shader_writes_depth,
-    xenos::MSAASamples sample_positions_msaa = xenos::MSAASamples::k1X);
+    bool convert_z_to_float24, bool full_float24_in_0_to_1, bool pixel_shader_writes_depth);
 
 /** Reuses the host viewport of the previous Get while its key is unchanged. */
 class REX_GPU_XENOS_API HostViewportCache {
@@ -421,8 +331,7 @@ class REX_GPU_XENOS_API HostViewportCache {
            u32 draw_resolution_scale_x, u32 draw_resolution_scale_y, bool origin_bottom_left,
            u32 x_max, u32 y_max, bool allow_reverse_z,
            xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool convert_z_to_float24,
-           bool full_float24_in_0_to_1, bool pixel_shader_writes_depth, HostViewport& viewport_out,
-           xenos::MSAASamples sample_positions_msaa = xenos::MSAASamples::k1X);
+           bool full_float24_in_0_to_1, bool pixel_shader_writes_depth, HostViewport& viewport_out);
 
   /** Makes the next Get compute the viewport. */
   void Invalidate() { valid_ = false; }

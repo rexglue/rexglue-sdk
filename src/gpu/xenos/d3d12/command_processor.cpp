@@ -788,28 +788,6 @@ void D3D12CommandProcessor::SetPrimitiveTopology(D3D12_PRIMITIVE_TOPOLOGY primit
   }
 }
 
-void D3D12CommandProcessor::UpdateSamplePositions(xenos::MSAASamples msaa_samples) {
-  if (!xenos_sample_positions_used_ || current_sample_positions_ == msaa_samples) {
-    return;
-  }
-  // Barriers already pushed, such as depth decompression, use the old positions.
-  SubmitBarriers();
-  current_sample_positions_ = msaa_samples;
-  i8 positions[4][2] = {};
-  const u32 host_sample_count = draw_state::GetHostRenderTargetXenosSamplePositions(
-      msaa_samples, render_target_cache_->IsMSAA2xSupported(), positions);
-  D3D12_SAMPLE_POSITION sample_positions[4] = {};
-  if (!host_sample_count) {
-    deferred_command_list_.D3DSetSamplePositions(0, 0, sample_positions);
-    return;
-  }
-  for (u32 i = 0; i < host_sample_count; ++i) {
-    sample_positions[i].X = positions[i][0];
-    sample_positions[i].Y = positions[i][1];
-  }
-  deferred_command_list_.D3DSetSamplePositions(host_sample_count, 1, sample_positions);
-}
-
 std::string D3D12CommandProcessor::GetWindowTitleText() const {
   std::ostringstream title;
   title << "Direct3D 12";
@@ -906,17 +884,6 @@ bool D3D12CommandProcessor::SetupContext() {
       draw_resolution_scale_y, *this, bindless_resources_used_);
   if (!render_target_cache_->Initialize()) {
     REXGPU_FAIL(false, "Failed to initialize the render target cache");
-  }
-  // Rasterizer ordered views compute coverage and depth in the shader instead.
-  xenos_sample_positions_used_ = false;
-  if (GetD3D12Settings().sample_positions.Get() &&
-      render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets) {
-    if (command_list_1_ != nullptr && provider.GetProgrammableSamplePositionsTier() !=
-                                          D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_NOT_SUPPORTED) {
-      xenos_sample_positions_used_ = true;
-    } else {
-      REXGPU_WARN("Programmable sample positions are not supported, using the standard ones");
-    }
   }
   window_title_state_.store(kWindowTitleStateValid |
                                 static_cast<u32>(render_target_cache_->GetPath()) |
@@ -2340,20 +2307,11 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
       host_render_targets_used && render_target_cache_->IsDepthFloat24ConvertedInPixelShader();
   bool ps_writes_depth = pixel_shader && pixel_shader->IsDepthWritten();
 
-  // Pipelines with one sample, including those without render targets, use the standard ones.
-  const xenos::MSAASamples sample_positions_msaa =
-      xenos_sample_positions_used_ && pipeline_cache_->GetHostMSAASamplesByHandle(
-                                          pipeline_handle) != xenos::MSAASamples::k1X
-          ? regs.Get<xenos::reg::RB_SURFACE_INFO>().msaa_samples
-          : xenos::MSAASamples::k1X;
-  UpdateSamplePositions(sample_positions_msaa);
-
   draw_state::HostViewport viewport_info;
-  if (host_viewport_cache_.Get(GetXenosSettings(), regs, draw_resolution_scale_x,
-                               draw_resolution_scale_y, true, D3D12_VIEWPORT_BOUNDS_MAX,
-                               D3D12_VIEWPORT_BOUNDS_MAX, false, normalized_depth_control,
-                               convert_z_to_float24, host_render_targets_used, ps_writes_depth,
-                               viewport_info, sample_positions_msaa)) {
+  if (host_viewport_cache_.Get(
+          GetXenosSettings(), regs, draw_resolution_scale_x, draw_resolution_scale_y, true,
+          D3D12_VIEWPORT_BOUNDS_MAX, D3D12_VIEWPORT_BOUNDS_MAX, false, normalized_depth_control,
+          convert_z_to_float24, host_render_targets_used, ps_writes_depth, viewport_info)) {
     REX_PERF_INC("host_viewport_recomputed");
   }
 
@@ -3207,7 +3165,6 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
       sampler_bindful_heap_current_ = nullptr;
     }
     primitive_topology_ = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
-    current_sample_positions_ = xenos::MSAASamples::k1X;
 
     render_target_cache_->BeginSubmission();
 

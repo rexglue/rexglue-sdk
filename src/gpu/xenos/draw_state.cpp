@@ -156,8 +156,7 @@ void ComputeHostViewport(bool half_pixel_offset, const xenos::RegisterFile& regs
                          bool origin_bottom_left, u32 x_max, u32 y_max, bool allow_reverse_z,
                          xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                          bool convert_z_to_float24, bool full_float24_in_0_to_1,
-                         bool pixel_shader_writes_depth, HostViewport& viewport_info_out,
-                         xenos::MSAASamples sample_positions_msaa) {
+                         bool pixel_shader_writes_depth, HostViewport& viewport_info_out) {
   REX_ASSERT(draw_resolution_scale_x != 0);
   REX_ASSERT(draw_resolution_scale_y != 0);
 
@@ -190,15 +189,6 @@ void ComputeHostViewport(bool half_pixel_offset, const xenos::RegisterFile& regs
   if (half_pixel_offset && pa_su_vtx_cntl.pix_center == xenos::PixelCenter::kD3DZero) {
     offset_add_xy[0] += 0.5f;
     offset_add_xy[1] += 0.5f;
-  }
-  if (sample_positions_msaa != xenos::MSAASamples::k1X) {
-    const f32 offset_xy[2] = {offset_base_xy[0] + offset_add_xy[0],
-                              offset_base_xy[1] + offset_add_xy[1]};
-    f32 correction_xy[2];
-    GetXenosSampleViewportOffsetCorrection(sample_positions_msaa, draw_resolution_scale_x,
-                                           draw_resolution_scale_y, offset_xy, correction_xy);
-    offset_add_xy[0] += correction_xy[0];
-    offset_add_xy[1] += correction_xy[1];
   }
 
   u32 xy_max_unscaled[] = {x_max / draw_resolution_scale_x, y_max / draw_resolution_scale_y};
@@ -316,12 +306,11 @@ void GetHostViewport(const XenosSettings& settings, const xenos::RegisterFile& r
                      bool origin_bottom_left, u32 x_max, u32 y_max, bool allow_reverse_z,
                      xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                      bool convert_z_to_float24, bool full_float24_in_0_to_1,
-                     bool pixel_shader_writes_depth, HostViewport& viewport_info_out,
-                     xenos::MSAASamples sample_positions_msaa) {
+                     bool pixel_shader_writes_depth, HostViewport& viewport_info_out) {
   ComputeHostViewport(settings.half_pixel_offset.Get(), regs, draw_resolution_scale_x,
                       draw_resolution_scale_y, origin_bottom_left, x_max, y_max, allow_reverse_z,
                       normalized_depth_control, convert_z_to_float24, full_float24_in_0_to_1,
-                      pixel_shader_writes_depth, viewport_info_out, sample_positions_msaa);
+                      pixel_shader_writes_depth, viewport_info_out);
 }
 
 HostViewportKey MakeHostViewportKey(bool half_pixel_offset, const xenos::RegisterFile& regs,
@@ -330,8 +319,7 @@ HostViewportKey MakeHostViewportKey(bool half_pixel_offset, const xenos::Registe
                                     bool allow_reverse_z,
                                     xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                                     bool convert_z_to_float24, bool full_float24_in_0_to_1,
-                                    bool pixel_shader_writes_depth,
-                                    xenos::MSAASamples sample_positions_msaa) {
+                                    bool pixel_shader_writes_depth) {
   HostViewportKey key{};
   key.pa_cl_clip_cntl = regs[xenos::Register::PA_CL_CLIP_CNTL];
   key.pa_cl_vte_cntl = regs[xenos::Register::PA_CL_VTE_CNTL];
@@ -344,18 +332,13 @@ HostViewportKey MakeHostViewportKey(bool half_pixel_offset, const xenos::Registe
   key.draw_resolution_scale_y = draw_resolution_scale_y;
   key.x_max = x_max;
   key.y_max = y_max;
-  key.flags =
-      (half_pixel_offset ? HostViewportKey::kHalfPixelOffset : 0) |
-      (origin_bottom_left ? HostViewportKey::kOriginBottomLeft : 0) |
-      (allow_reverse_z ? HostViewportKey::kAllowReverseZ : 0) |
-      (convert_z_to_float24 ? HostViewportKey::kConvertZToFloat24 : 0) |
-      (full_float24_in_0_to_1 ? HostViewportKey::kFullFloat24In0To1 : 0) |
-      (pixel_shader_writes_depth ? HostViewportKey::kPixelShaderWritesDepth : 0) |
-      (normalized_depth_control.z_enable ? HostViewportKey::kZEnable : 0) |
-      (sample_positions_msaa == xenos::MSAASamples::k2X ? HostViewportKey::kXenosSamplePositions2x
-                                                        : 0) |
-      (sample_positions_msaa >= xenos::MSAASamples::k4X ? HostViewportKey::kXenosSamplePositions4x
-                                                        : 0);
+  key.flags = (half_pixel_offset ? HostViewportKey::kHalfPixelOffset : 0) |
+              (origin_bottom_left ? HostViewportKey::kOriginBottomLeft : 0) |
+              (allow_reverse_z ? HostViewportKey::kAllowReverseZ : 0) |
+              (convert_z_to_float24 ? HostViewportKey::kConvertZToFloat24 : 0) |
+              (full_float24_in_0_to_1 ? HostViewportKey::kFullFloat24In0To1 : 0) |
+              (pixel_shader_writes_depth ? HostViewportKey::kPixelShaderWritesDepth : 0) |
+              (normalized_depth_control.z_enable ? HostViewportKey::kZEnable : 0);
   return key;
 }
 
@@ -364,14 +347,13 @@ bool HostViewportCache::Get(const XenosSettings& settings, const xenos::Register
                             bool origin_bottom_left, u32 x_max, u32 y_max, bool allow_reverse_z,
                             xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                             bool convert_z_to_float24, bool full_float24_in_0_to_1,
-                            bool pixel_shader_writes_depth, HostViewport& viewport_out,
-                            xenos::MSAASamples sample_positions_msaa) {
+                            bool pixel_shader_writes_depth, HostViewport& viewport_out) {
   // One read, so a concurrent write of the setting can't pair a key with another viewport.
   const bool half_pixel_offset = settings.half_pixel_offset.Get();
   const HostViewportKey key = MakeHostViewportKey(
       half_pixel_offset, regs, draw_resolution_scale_x, draw_resolution_scale_y, origin_bottom_left,
       x_max, y_max, allow_reverse_z, normalized_depth_control, convert_z_to_float24,
-      full_float24_in_0_to_1, pixel_shader_writes_depth, sample_positions_msaa);
+      full_float24_in_0_to_1, pixel_shader_writes_depth);
   if (valid_ && key == key_) {
     viewport_out = viewport_;
     return false;
@@ -379,7 +361,7 @@ bool HostViewportCache::Get(const XenosSettings& settings, const xenos::Register
   ComputeHostViewport(half_pixel_offset, regs, draw_resolution_scale_x, draw_resolution_scale_y,
                       origin_bottom_left, x_max, y_max, allow_reverse_z, normalized_depth_control,
                       convert_z_to_float24, full_float24_in_0_to_1, pixel_shader_writes_depth,
-                      viewport_, sample_positions_msaa);
+                      viewport_);
   key_ = key;
   valid_ = true;
   viewport_out = viewport_;

@@ -147,14 +147,6 @@ void DeferredCommandList::Execute(ID3D12GraphicsCommandList* command_list,
       case Command::kD3DOMSetStencilRef: {
         command_list->OMSetStencilRef(*reinterpret_cast<const UINT*>(stream));
       } break;
-      case Command::kD3DResolveSubresourceRegion: {
-        if (command_list_1 != nullptr) {
-          auto& args = *reinterpret_cast<const D3DResolveSubresourceRegionArguments*>(stream);
-          command_list_1->ResolveSubresourceRegion(
-              args.dst_resource, args.dst_subresource, args.dst_x, args.dst_y, args.src_resource,
-              args.src_subresource, nullptr, args.format, args.resolve_mode);
-        }
-      } break;
       case Command::kD3DOMSetFrontAndBackStencilRef: {
         auto args = reinterpret_cast<const UINT*>(stream);
         if (!command_list_8_queried) {

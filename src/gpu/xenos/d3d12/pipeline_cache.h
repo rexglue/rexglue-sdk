@@ -120,11 +120,6 @@ class PipelineCache {
         std::memory_order_acquire);
   }
 
-  /** Returns the host sample count of a pipeline by its handle from ConfigurePipeline. */
-  xenos::MSAASamples GetHostMSAASamplesByHandle(void* handle) const {
-    return reinterpret_cast<const Pipeline*>(handle)->description.description.host_msaa_samples;
-  }
-
  private:
   REX_PACKED_STRUCT(ShaderStoredHeader, {
     u64 ucode_data_hash;

@@ -33,12 +33,9 @@ class DeferredCommandBuffer {
   void Reset();
   void Execute(VkCommandBuffer command_buffer);
 
-  // render_pass_begin->pNext must be null. sample_locations, for the subpass and the initial
-  // layout of the depth attachment 0 if has_depth_attachment, must outlive the execution.
+  // render_pass_begin->pNext must be null.
   void CmdVkBeginRenderPass(const VkRenderPassBeginInfo* render_pass_begin,
-                            VkSubpassContents contents,
-                            const VkSampleLocationsInfoEXT* sample_locations = nullptr,
-                            bool has_depth_attachment = false) {
+                            VkSubpassContents contents) {
     REX_ASSERT(render_pass_begin->pNext == nullptr);
     size_t arguments_size = sizeof(ArgsVkBeginRenderPass);
     u32 clear_value_count = render_pass_begin->clearValueCount;
@@ -55,8 +52,6 @@ class DeferredCommandBuffer {
     args.render_area = render_pass_begin->renderArea;
     args.clear_value_count = clear_value_count;
     args.contents = contents;
-    args.sample_locations = sample_locations;
-    args.has_depth_attachment = has_depth_attachment;
     if (clear_value_count) {
       std::memcpy(args_ptr + clear_values_offset, render_pass_begin->pClearValues,
                   sizeof(VkClearValue) * clear_value_count);
@@ -281,8 +276,7 @@ class DeferredCommandBuffer {
     args.query_count = query_count;
   }
 
-  // pNext of all barriers must be null, except a VkSampleLocationsInfoEXT of an image barrier,
-  // which must outlive the execution.
+  // pNext of all barriers must be null.
   void CmdVkPipelineBarrier(VkPipelineStageFlags src_stage_mask,
                             VkPipelineStageFlags dst_stage_mask, VkDependencyFlags dependency_flags,
                             u32 memory_barrier_count, const VkMemoryBarrier* memory_barriers,
@@ -416,8 +410,6 @@ class DeferredCommandBuffer {
     VkRect2D render_area;
     u32 clear_value_count;
     VkSubpassContents contents;
-    const VkSampleLocationsInfoEXT* sample_locations;
-    bool has_depth_attachment;
     // Followed by aligned optional VkClearValue[].
     static_assert(alignof(VkClearValue) <= alignof(uintmax_t));
   };

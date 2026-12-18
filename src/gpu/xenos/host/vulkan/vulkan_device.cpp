@@ -238,9 +238,6 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   VulkanFeatures<VkPhysicalDeviceDepthBiasControlFeaturesEXT,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_BIAS_CONTROL_FEATURES_EXT>
       features_ext_depth_bias_control;
-  auto properties_ext_sample_locations =
-      objects::BuildStructure<VkPhysicalDeviceSampleLocationsPropertiesEXT>(
-          VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLE_LOCATIONS_PROPERTIES_EXT);
   VulkanFeatures<VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR>
       features_khr_fragment_shader_barycentric;
@@ -293,10 +290,6 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     }
     if (device->extensions_.ext_EXT_depth_bias_control) {
       features_ext_depth_bias_control.Link(supported_features_2, device_create_info);
-    }
-    if (device->extensions_.ext_EXT_sample_locations) {
-      properties_ext_sample_locations.pNext = properties_2.pNext;
-      properties_2.pNext = &properties_ext_sample_locations;
     }
     if (device->extensions_.ext_KHR_fragment_shader_barycentric) {
       features_khr_fragment_shader_barycentric.Link(supported_features_2, device_create_info);
@@ -665,21 +658,6 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
                        leastRepresentableValueForceUnormRepresentation)
       REX_VK_FEATURE_2(features_ext_depth_bias_control, depthBiasExact)
     }
-  }
-
-  if (device->extensions_.ext_EXT_sample_locations) {
-    REX_VK_PROPERTY_2(properties_ext_sample_locations, sampleLocationSampleCounts)
-    device->properties_.maxSampleLocationGridSize =
-        properties_ext_sample_locations.maxSampleLocationGridSize;
-    for (u32 i = 0; i < 2; ++i) {
-      device->properties_.sampleLocationCoordinateRange[i] =
-          properties_ext_sample_locations.sampleLocationCoordinateRange[i];
-    }
-    REXUI_DEBUG("* sampleLocationCoordinateRange: {}...{}",
-                properties_ext_sample_locations.sampleLocationCoordinateRange[0],
-                properties_ext_sample_locations.sampleLocationCoordinateRange[1]);
-    REX_VK_PROPERTY_2(properties_ext_sample_locations, sampleLocationSubPixelBits)
-    REX_VK_PROPERTY_2(properties_ext_sample_locations, variableSampleLocations)
   }
 
   if (device->extensions_.ext_KHR_fragment_shader_barycentric) {
