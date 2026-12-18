@@ -48,6 +48,15 @@ kernel::X_HRESULT XLiveBaseApp::DispatchMessageSync(u32 message, u32 buffer_ptr,
       // XONLINE_E_LOGON_NO_NETWORK_CONNECTION
       return 0x80151802;
     }
+    case 0x0005800E: {
+      // XUserMuteListQuery(dwUserIndex, XuidRemoteTalker, pfOnMuteList):
+      //   buffer_ptr (arg1)    = { be_u32 user_index, u32 pad, be_u64 xuid, be_u32 out_result }
+      //   buffer_length (arg2) = guest pointer to be_u32 pfOnMuteList (BOOL*)
+      REXXAM_DEBUG("XUserMuteListQuery({:08X}, {:08X})", buffer_ptr, buffer_length);
+      memory::store<be_u32>(membase_.TranslateVirtual(buffer_length), 0);
+      memory::store<be_u32>(buffer + 16, 0);
+      return kernel::X_E_SUCCESS;
+    }
     case 0x00058020: {
       REX_XAM_STUB("CXLiveFriends::Enumerate({:08X}, {:08X})", buffer_ptr, buffer_length);
       return kernel::X_E_FAIL;
