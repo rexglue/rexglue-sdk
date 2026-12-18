@@ -538,10 +538,6 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
         return false;
     }
   }
-  /** Whether blocks can only be decompressed for keys of a format. */
-  bool AreBlocksDecompressed(TextureKey key) const {
-    return exact_blocks_ || key.linear_components;
-  }
   static constexpr bool IsConvertLoadShader(LoadShaderIndex load_shader_index) {
     return load_shader_index >= kLoadShaderIndex8bpb &&
            load_shader_index <= kLoadShaderIndexRGBA16SNormToFloat;
@@ -569,11 +565,6 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     REX_ASSERT(load_shader_index < kLoadShaderCount);
     return kLoadShaderInfo[load_shader_index];
   }
-  /** Decompresses filtered block textures with gamma components to convert them when loading. */
-  void SetBlockGammaBeforeFilter(bool enabled) { block_gamma_before_filter_ = enabled; }
-  /** Decompresses all block textures when loading, with 16 bits where the console has over 8. */
-  void SetExactBlocks(bool enabled) { exact_blocks_ = enabled; }
-  bool AreBlocksExact() const { return exact_blocks_; }
   bool LoadTextureData(Texture& texture);
   /**
    * Loads the base level, the mips or both from the shared memory or the scaled resolve memory.
@@ -653,9 +644,6 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   SharedMemory& shared_memory_;
   u32 draw_resolution_scale_x_;
   u32 draw_resolution_scale_y_;
-  /** Set by SetBlockGammaBeforeFilter. */
-  bool block_gamma_before_filter_ = false;
-  bool exact_blocks_ = false;
 
   static const LoadShaderInfo kLoadShaderInfo[kLoadShaderCount];
 

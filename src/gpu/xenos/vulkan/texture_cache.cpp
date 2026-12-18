@@ -1581,10 +1581,7 @@ VulkanTextureCache::VulkanTextureCache(Key, const xenos::RegisterFile& register_
     : TextureCache(register_file, settings, shared_memory, draw_resolution_scale_x,
                    draw_resolution_scale_y),
       command_processor_(command_processor),
-      guest_shader_pipeline_stages_(guest_shader_pipeline_stages) {
-  SetBlockGammaBeforeFilter(settings.texture_gamma_before_filter.Get());
-  SetExactBlocks(settings.texture_exact_blocks.Get());
-}
+      guest_shader_pipeline_stages_(guest_shader_pipeline_stages) {}
 
 bool VulkanTextureCache::InitializeScaledResolveBuffer() {
   REX_ASSERT(IsDrawResolutionScaled());
@@ -2657,29 +2654,21 @@ VulkanTextureCache::HostFormatPair VulkanTextureCache::GetDecompressedHostFormat
                           kLoadShaderIndexDXT5ToRGBA8, VK_FORMAT_R8G8B8A8_SNORM,
                           xenos::REXGPU_SWIZZLE_RGBA);
     case xenos::TextureFormat::k_DXT3A:
-      return AreBlocksExact()
-                 ? get_separate(kLoadShaderIndexDXT3AToR16, VK_FORMAT_R16_UNORM,
-                                kLoadShaderIndexDXT3AToR8, VK_FORMAT_R8_SNORM,
-                                xenos::REXGPU_SWIZZLE_RRRR)
-                 : HostFormatPair{{kLoadShaderIndexUnknown}, {kLoadShaderIndexUnknown}};
+      return get_separate(kLoadShaderIndexDXT3AToR16, VK_FORMAT_R16_UNORM,
+                          kLoadShaderIndexDXT3AToR8, VK_FORMAT_R8_SNORM,
+                          xenos::REXGPU_SWIZZLE_RRRR);
     case xenos::TextureFormat::k_DXT5A:
-      return AreBlocksExact() ? get_separate(kLoadShaderIndexDXT5AToR16, VK_FORMAT_R16_UNORM,
-                                             kLoadShaderIndexDXT5AToR16SNorm, VK_FORMAT_R16_SNORM,
-                                             xenos::REXGPU_SWIZZLE_RRRR)
-                              : get_shared(kLoadShaderIndexDXT5AToR8, VK_FORMAT_R8_UNORM,
-                                           VK_FORMAT_R8_SNORM, xenos::REXGPU_SWIZZLE_RRRR);
+      return get_separate(kLoadShaderIndexDXT5AToR16, VK_FORMAT_R16_UNORM,
+                          kLoadShaderIndexDXT5AToR16SNorm, VK_FORMAT_R16_SNORM,
+                          xenos::REXGPU_SWIZZLE_RRRR);
     case xenos::TextureFormat::k_DXN:
-      return AreBlocksExact() ? get_separate(kLoadShaderIndexDXNToRG16, VK_FORMAT_R16G16_UNORM,
-                                             kLoadShaderIndexDXNToRG16SNorm, VK_FORMAT_R16G16_SNORM,
-                                             xenos::REXGPU_SWIZZLE_RGGG)
-                              : get_shared(kLoadShaderIndexDXNToRG8, VK_FORMAT_R8G8_UNORM,
-                                           VK_FORMAT_R8G8_SNORM, xenos::REXGPU_SWIZZLE_RGGG);
+      return get_separate(kLoadShaderIndexDXNToRG16, VK_FORMAT_R16G16_UNORM,
+                          kLoadShaderIndexDXNToRG16SNorm, VK_FORMAT_R16G16_SNORM,
+                          xenos::REXGPU_SWIZZLE_RGGG);
     case xenos::TextureFormat::k_CTX1:
-      return AreBlocksExact()
-                 ? get_separate(kLoadShaderIndexCTX1ToRG16, VK_FORMAT_R16G16_UNORM,
-                                kLoadShaderIndexCTX1ToRG16SNorm, VK_FORMAT_R16G16_SNORM,
-                                xenos::REXGPU_SWIZZLE_RGGG)
-                 : HostFormatPair{{kLoadShaderIndexUnknown}, {kLoadShaderIndexUnknown}};
+      return get_separate(kLoadShaderIndexCTX1ToRG16, VK_FORMAT_R16G16_UNORM,
+                          kLoadShaderIndexCTX1ToRG16SNorm, VK_FORMAT_R16G16_SNORM,
+                          xenos::REXGPU_SWIZZLE_RGGG);
     default:
       return HostFormatPair{{kLoadShaderIndexUnknown}, {kLoadShaderIndexUnknown}};
   }
@@ -2697,8 +2686,7 @@ const VulkanTextureCache::HostFormatPair& VulkanTextureCache::GetHostFormatPair(
   if (decompressed.format_unsigned.load_shader == kLoadShaderIndexUnknown) {
     return host_format_pair;
   }
-  if (format_info->block_width == 4 && format_info->block_height == 4 &&
-      AreBlocksDecompressed(key)) {
+  if (format_info->block_width == 4 && format_info->block_height == 4) {
     return decompressed;
   }
   // Block compressed images only have aligned sizes.

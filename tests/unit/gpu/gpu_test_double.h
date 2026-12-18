@@ -194,8 +194,6 @@ class TestTextureCache final : public rex::gpu::TextureCache {
   using TextureCache::GetHostExtent;
   using TextureCache::GetTextureKeyFromFetchConstant;
   using TextureCache::LoadTextureData;
-  using TextureCache::SetBlockGammaBeforeFilter;
-  using TextureCache::SetExactBlocks;
   using TextureCache::Texture;
   using TextureCache::TextureKey;
 

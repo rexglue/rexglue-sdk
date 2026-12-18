@@ -537,8 +537,6 @@ REX_TEST_CASE_METHOD(Fixture, "Gamma components load as linear before they are f
   using rex::xenos::TextureFormat;
   using rex::xenos::TextureSign;
   XenosOwner settings;
-  CHECK_FALSE(settings.texture_gamma_before_filter.Get());
-  CHECK_FALSE(settings.texture_exact_blocks.Get());
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
   TestSharedMemory shared(title);
@@ -567,13 +565,8 @@ REX_TEST_CASE_METHOD(Fixture, "Gamma components load as linear before they are f
   // Front buffers have no signs.
   cache.GetTextureKeyFromFetchConstant(fetch, key, nullptr);
   CHECK(key.linear_components == 0);
-  // Blocks stay compressed, and the shader converts them, without the settings.
-  check(TextureFormat::k_DXT1, TextureFilter::kLinear, false);
-  cache.SetBlockGammaBeforeFilter(true);
+  // Blocks are decompressed and converted when loading, filtered or point sampled.
   check(TextureFormat::k_DXT1, TextureFilter::kLinear, true);
-  // Point sampled, the shader converts the same values.
-  check(TextureFormat::k_DXT1, TextureFilter::kPoint, false);
-  cache.SetExactBlocks(true);
   check(TextureFormat::k_DXT1, TextureFilter::kPoint, true);
 }
 

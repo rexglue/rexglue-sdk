@@ -110,18 +110,6 @@ class XenosSettings : public SettingOwner {
               "With draw resolution scaling, take the texture fetch offsets and getWeights of "
               "resolution scaled textures in host texels instead of guest texels",
               kRequiresRestart);
-  REX_SETTING(
-      bool, texture_gamma_before_filter, false,
-      "Convert the gamma components of filtered DXT, DXN and CTX1 textures to linear when "
-      "loading them, so they are filtered as linear values like on the console instead of "
-      "converted after filtering, as other formats are in any case. Decompresses these "
-      "textures, which takes 8 times the memory of DXT1 and up to 4 times that of the others",
-      kRequiresRestart);
-  REX_SETTING(bool, texture_exact_blocks, false,
-              "Decompress all DXT, DXN and CTX1 textures when loading them, with the interpolation "
-              "weights and the precision of the console instead of those of the host graphics "
-              "driver. Takes 8 times the memory of DXT1 and CTX1 and 4 times that of the others",
-              kRequiresRestart);
 
  protected:
   XenosSettings() : SettingOwner("gpu.xenos") {}

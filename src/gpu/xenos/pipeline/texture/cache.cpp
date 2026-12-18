@@ -1001,7 +1001,7 @@ bool TextureCache::IsGammaConvertedOnLoad(xenos::TextureFormat format, bool poin
     return false;
   }
   if (IsBlockLoadShader(GetLinearLoadShader(format))) {
-    return exact_blocks_ || (block_gamma_before_filter_ && !point_sampled);
+    return true;
   }
   // The shader converts a single texel of up to 8 bits per component like the console.
   switch (format) {

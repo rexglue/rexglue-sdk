@@ -67,10 +67,7 @@ D3D12TextureCache::D3D12TextureCache(Key, const xenos::RegisterFile& register_fi
     : TextureCache(register_file, settings, shared_memory, draw_resolution_scale_x,
                    draw_resolution_scale_y),
       command_processor_(command_processor),
-      bindless_resources_used_(bindless_resources_used) {
-  SetBlockGammaBeforeFilter(settings.texture_gamma_before_filter.Get());
-  SetExactBlocks(settings.texture_exact_blocks.Get());
-}
+      bindless_resources_used_(bindless_resources_used) {}
 
 D3D12TextureCache::~D3D12TextureCache() {
   // Textures must be destroyed while the descriptor cache exists, as ~D3D12Texture uses it.
@@ -992,13 +989,12 @@ const D3D12TextureCache::HostFormat& D3D12TextureCache::GetHostFormat(TextureKey
   if (format_info->block_width == 1) {
     return host_format;
   }
-  const HostFormat* decompressed =
-      texture_host_formats::GetDecompressedHostFormat(key.format, AreBlocksExact());
+  const HostFormat* decompressed = texture_host_formats::GetDecompressedHostFormat(key.format);
   if (!decompressed) {
     return host_format;
   }
   const bool has_4x4_blocks = format_info->block_width == 4 && format_info->block_height == 4;
-  if (has_4x4_blocks && AreBlocksDecompressed(key)) {
+  if (has_4x4_blocks) {
     return *decompressed;
   }
   if (!host_format.is_block_compressed || (!(key.GetWidth() & (format_info->block_width - 1)) &&
