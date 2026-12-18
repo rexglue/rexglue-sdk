@@ -204,9 +204,6 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
       path_ = Path::kHostRenderTargets;
     }
   }
-  SetWindowOffsetInEDRAMBase(
-      command_processor_.GetXenosSettings().window_offset_in_edram_base.Get());
-  SetAliasedDepthReadOnly(command_processor_.GetXenosSettings().aliased_depth_read_only.Get());
 
   constexpr VkFormatFeatureFlags kUsedDepthFormatFeatures =
       VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;
@@ -2130,19 +2127,15 @@ VulkanRenderTargetCache::GetHostRenderTargetsFramebuffer(
   }
   if (render_pass_key.depth_and_color_used & (1 << 1)) {
     key.color_0_base_tiles = depth_and_color_render_targets[1]->GetKey().base_tiles;
-    key.color_next_periods |= u32{depth_and_color_render_targets[1]->GetKey().next_period};
   }
   if (render_pass_key.depth_and_color_used & (1 << 2)) {
     key.color_1_base_tiles = depth_and_color_render_targets[2]->GetKey().base_tiles;
-    key.color_next_periods |= u32{depth_and_color_render_targets[2]->GetKey().next_period} << 1;
   }
   if (render_pass_key.depth_and_color_used & (1 << 3)) {
     key.color_2_base_tiles = depth_and_color_render_targets[3]->GetKey().base_tiles;
-    key.color_next_periods |= u32{depth_and_color_render_targets[3]->GetKey().next_period} << 2;
   }
   if (render_pass_key.depth_and_color_used & (1 << 4)) {
     key.color_3_base_tiles = depth_and_color_render_targets[4]->GetKey().base_tiles;
-    key.color_next_periods |= u32{depth_and_color_render_targets[4]->GetKey().next_period} << 3;
   }
   auto it = framebuffers_.find(key);
   if (it != framebuffers_.end()) {
@@ -2773,25 +2766,18 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
                 builder.makeIntConstant(-static_cast<i32>(source_32bpp_tile_half_pixels)))));
   }
 
-  // The destination tile index in the source, wrapped. A source in the next period holds the tile a
-  // period of rows further.
   spv::Id source_tile_index = builder.createBinOp(
-      spv::OpIAdd, type_uint,
-      builder.createBinOp(
-          spv::OpBitwiseAnd, type_uint,
+      spv::OpBitwiseAnd, type_uint,
+      builder.createUnaryOp(
+          spv::OpBitcast, type_uint,
           builder.createBinOp(
-              spv::OpIAdd, type_uint, dest_tile_index,
-              builder.createTriOp(spv::OpBitFieldUExtract, type_uint, address_constant,
+              spv::OpIAdd, type_int,
+              builder.createUnaryOp(spv::OpBitcast, type_int, dest_tile_index),
+              builder.createTriOp(spv::OpBitFieldSExtract, type_int,
+                                  builder.createUnaryOp(spv::OpBitcast, type_int, address_constant),
                                   builder.makeUintConstant(xenos::kEDRAMPitchTilesBits * 2),
-                                  builder.makeUintConstant(xenos::kEDRAMBaseTilesBits))),
-          builder.makeUintConstant(xenos::kEDRAMTileCount - 1)),
-      builder.createBinOp(
-          spv::OpShiftLeftLogical, type_uint,
-          builder.createTriOp(spv::OpBitFieldUExtract, type_uint, address_constant,
-                              builder.makeUintConstant(xenos::kEDRAMPitchTilesBits * 2 +
-                                                       xenos::kEDRAMBaseTilesBits),
-                              builder.makeUintConstant(1)),
-          builder.makeUintConstant(xenos::kEDRAMBaseTilesBits)));
+                                  builder.makeUintConstant(xenos::kEDRAMBaseTilesBits + 1)))),
+      builder.makeUintConstant(xenos::kEDRAMTileCount - 1));
   spv::Id source_pitch_tiles =
       builder.createTriOp(spv::OpBitFieldUExtract, type_uint, address_constant,
                           builder.makeUintConstant(xenos::kEDRAMPitchTilesBits),
@@ -3697,12 +3683,17 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
                                    spv::NoPrecision);
             spv::Id host_depth_source_tile_index = builder.createBinOp(
                 spv::OpBitwiseAnd, type_uint,
-                builder.createBinOp(
-                    spv::OpIAdd, type_uint, dest_tile_index,
-                    builder.createTriOp(spv::OpBitFieldUExtract, type_uint,
-                                        host_depth_address_constant,
-                                        builder.makeUintConstant(xenos::kEDRAMPitchTilesBits * 2),
-                                        builder.makeUintConstant(xenos::kEDRAMBaseTilesBits))),
+                builder.createUnaryOp(
+                    spv::OpBitcast, type_uint,
+                    builder.createBinOp(
+                        spv::OpIAdd, type_int,
+                        builder.createUnaryOp(spv::OpBitcast, type_int, dest_tile_index),
+                        builder.createTriOp(
+                            spv::OpBitFieldSExtract, type_int,
+                            builder.createUnaryOp(spv::OpBitcast, type_int,
+                                                  host_depth_address_constant),
+                            builder.makeUintConstant(xenos::kEDRAMPitchTilesBits * 2),
+                            builder.makeUintConstant(xenos::kEDRAMBaseTilesBits + 1)))),
                 builder.makeUintConstant(xenos::kEDRAMTileCount - 1));
             spv::Id host_depth_source_pitch_tiles =
                 builder.createTriOp(spv::OpBitFieldUExtract, type_uint, host_depth_address_constant,
@@ -4282,8 +4273,9 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
         host_depth_store_set_up = true;
       }
       Transfer::Rectangle transfer_rectangles[Transfer::kMaxRectanglesWithCutout];
-      u32 transfer_rectangle_count =
-          transfer.GetRectangles(dest_rt_key, transfer_rectangles, resolve_clear_rectangle);
+      u32 transfer_rectangle_count = transfer.GetRectangles(
+          dest_rt_key.base_tiles, dest_rt_key.pitch_tiles_at_32bpp, dest_rt_key.msaa_samples, false,
+          transfer_rectangles, resolve_clear_rectangle);
       REX_ASSERT(transfer_rectangle_count != 0);
       HostDepthStoreRectangleConstant host_depth_store_rectangle_constant;
       for (u32 j = 0; j < transfer_rectangle_count; ++j) {
@@ -4460,6 +4452,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
 
     if (!current_transfers.empty()) {
       u32 dest_pitch_tiles = dest_rt_key.GetPitchTiles();
+      bool dest_is_64bpp = dest_rt_key.Is64bpp();
 
       bool need_stencil_bit_draws =
           dest_rt_key.is_depth && !vulkan_device->GetExtensions().ext_EXT_shader_stencil_export;
@@ -4508,8 +4501,9 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
             new_transfer_shader_key.mode = source_rt_key.is_depth
                                                ? TransferMode::kDepthToStencilBit
                                                : TransferMode::kColorToStencilBit;
-            stencil_clear_rectangle_count +=
-                transfer.GetRectangles(dest_rt_key, nullptr, resolve_clear_rectangle);
+            stencil_clear_rectangle_count += transfer.GetRectangles(
+                dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
+                nullptr, resolve_clear_rectangle);
           } else {
             if (dest_rt_key.is_depth) {
               if (host_depth_source_vulkan_rt) {
@@ -4590,7 +4584,8 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
         for (const Transfer& transfer : current_transfers) {
           Transfer::Rectangle transfer_stencil_clear_rectangles[Transfer::kMaxRectanglesWithCutout];
           u32 transfer_stencil_clear_rectangle_count = transfer.GetRectangles(
-              dest_rt_key, transfer_stencil_clear_rectangles, resolve_clear_rectangle);
+              dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
+              transfer_stencil_clear_rectangles, resolve_clear_rectangle);
           for (u32 j = 0; j < transfer_stencil_clear_rectangle_count; ++j) {
             const Transfer::Rectangle& stencil_clear_rectangle =
                 transfer_stencil_clear_rectangles[j];
@@ -4637,14 +4632,16 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
         const TransferInvocation& transfer_invocation_first = *it;
         auto it_merged_first = it, it_merged_last = it;
         u32 transfer_rectangle_count = transfer_invocation_first.transfer.GetRectangles(
-            dest_rt_key, nullptr, resolve_clear_rectangle);
+            dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
+            nullptr, resolve_clear_rectangle);
         for (auto it_merge = std::next(it_merged_first);
              it_merge != current_transfer_invocations_.cend(); ++it_merge) {
           if (!transfer_invocation_first.CanBeMergedIntoOneDraw(*it_merge)) {
             break;
           }
-          transfer_rectangle_count +=
-              it_merge->transfer.GetRectangles(dest_rt_key, nullptr, resolve_clear_rectangle);
+          transfer_rectangle_count += it_merge->transfer.GetRectangles(
+              dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
+              nullptr, resolve_clear_rectangle);
           it_merged_last = it_merge;
         }
         REX_ASSERT(transfer_rectangle_count != 0);
@@ -4681,7 +4678,8 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
         for (auto it_merged = it_merged_first; it_merged <= it_merged_last; ++it_merged) {
           Transfer::Rectangle transfer_invocation_rectangles[Transfer::kMaxRectanglesWithCutout];
           u32 transfer_invocation_rectangle_count = it_merged->transfer.GetRectangles(
-              dest_rt_key, transfer_invocation_rectangles, resolve_clear_rectangle);
+              dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
+              transfer_invocation_rectangles, resolve_clear_rectangle);
           REX_ASSERT(transfer_invocation_rectangle_count != 0);
           for (u32 j = 0; j < transfer_invocation_rectangle_count; ++j) {
             const Transfer::Rectangle& transfer_rectangle = transfer_invocation_rectangles[j];
@@ -4763,8 +4761,8 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
           host_depth_address_constant.dest_pitch = dest_pitch_tiles;
           host_depth_address_constant.source_pitch = host_depth_source_rt_key.GetPitchTiles();
           host_depth_address_constant.source_to_dest =
-              (dest_rt_key.base_tiles - host_depth_source_rt_key.base_tiles) &
-              (xenos::kEDRAMTileCount - 1);
+              static_cast<i32>(dest_rt_key.base_tiles) -
+              static_cast<i32>(host_depth_source_rt_key.base_tiles);
           if (last_host_depth_address_constant != host_depth_address_constant) {
             last_host_depth_address_constant = host_depth_address_constant;
             transfer_push_constants_set &= ~kTransferUsedPushConstantDwordHostDepthAddressBit;
@@ -4777,8 +4775,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
           address_constant.dest_pitch = dest_pitch_tiles;
           address_constant.source_pitch = source_rt_key.GetPitchTiles();
           address_constant.source_to_dest =
-              (dest_rt_key.base_tiles - source_rt_key.base_tiles) & (xenos::kEDRAMTileCount - 1);
-          address_constant.source_next_period = source_rt_key.next_period;
+              static_cast<i32>(dest_rt_key.base_tiles) - static_cast<i32>(source_rt_key.base_tiles);
           if (last_address_constant != address_constant) {
             last_address_constant = address_constant;
             transfer_push_constants_set &= ~kTransferUsedPushConstantDwordAddressBit;
@@ -5059,13 +5056,6 @@ bool VulkanRenderTargetCache::DirectResolveRenderTargets(
   dump_invocations_.reserve(dump_rectangles_.size());
   for (const ResolveCopyDumpRectangle& rectangle : dump_rectangles_) {
     RenderTargetKey rt_key = static_cast<VulkanRenderTarget*>(rectangle.render_target)->GetKey();
-    // The direct shaders address the source from the resolve's tiles, without a period for a
-    // source in the next one or for tiles wrapped below its base.
-    if (rt_key.next_period ||
-        dump_base + rectangle.row_first * dump_pitch + rectangle.row_first_start <
-            rt_key.base_tiles) {
-      return false;
-    }
     EDRAMDumpShaderKey pipeline_key;
     pipeline_key.msaa_samples = rt_key.msaa_samples;
     pipeline_key.resource_format = rt_key.resource_format;
@@ -5335,12 +5325,11 @@ bool VulkanRenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_leng
 
     EDRAMDumpOffsets offsets;
     offsets.source_base_tiles = rt_key.base_tiles;
-    offsets.source_next_period = rt_key.next_period;
     ResolveCopyDumpRectangle::Dispatch dispatches[ResolveCopyDumpRectangle::kMaxDispatches];
     u32 dispatch_count = rectangle.GetDispatches(dump_pitch, dump_row_length_used, dispatches);
     for (u32 i = 0; i < dispatch_count; ++i) {
       const ResolveCopyDumpRectangle::Dispatch& dispatch = dispatches[i];
-      offsets.dispatch_first_tile = rt_key.GetUnwrappedTileIndex(dump_base + dispatch.offset);
+      offsets.dispatch_first_tile = dump_base + dispatch.offset;
       if (last_offsets != offsets) {
         last_offsets = offsets;
         offsets_bound = false;

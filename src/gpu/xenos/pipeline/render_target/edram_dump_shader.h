@@ -92,11 +92,6 @@ union EDRAMDumpOffsets {
     /** May be beyond the EDRAM tile count when EDRAM addressing wraps, hence 1 extra bit. */
     u32 dispatch_first_tile : xenos::kEDRAMBaseTilesBits + 1;
     u32 source_base_tiles : xenos::kEDRAMBaseTilesBits;
-    /**
-     * The source's rows are a period past its base, so its tiles are a period further. Read only
-     * by the SPIR-V dump shader, not by the direct resolve or DXBC shaders.
-     */
-    u32 source_next_period : 1;
   };
   EDRAMDumpOffsets() : offsets(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(offsets)); }
   bool operator==(const EDRAMDumpOffsets& other_offsets) const {

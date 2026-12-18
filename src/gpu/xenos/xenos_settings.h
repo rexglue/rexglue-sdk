@@ -103,17 +103,6 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, depth_float24_round, false, "Round float24 depth values");
   REX_SETTING(bool, depth_float24_convert_in_pixel_shader, false,
               "Convert float24 depth in pixel shader");
-  REX_SETTING(bool, window_offset_in_edram_base, false,
-              "Put whole tile negative window offsets, which predicated tiling sets for each "
-              "tile, in the render target EDRAM bases and draw at window offset 0, so every tile "
-              "rasterizes like a full surface pass. Vulkan only",
-              kRequiresRestart);
-  REX_SETTING(bool, aliased_depth_read_only, false,
-              "Keep the depth render target bound read-only, instead of dropping it, for draws "
-              "testing depth without writing it or testing stencil under color render targets at "
-              "its EDRAM base that write none of its depth bits, such as data in the stencil "
-              "byte. Vulkan host render targets only",
-              kRequiresRestart);
   REX_SETTING(bool, depth_transfer_not_equal_test, true,
               "Use the not equal test for depth transfer");
   REX_SETTING(bool, gamma_render_target_as_unorm16, true,

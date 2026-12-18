@@ -101,7 +101,6 @@ std::unique_ptr<SPIRVShaderTranslator> VulkanPipelineCache::CreateShaderTranslat
       render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock,
       render_target_cache_.GetDrawResolutionScaleX(),
       render_target_cache_.GetDrawResolutionScaleY());
-  translator->SetWindowOffsetInEDRAMBase(render_target_cache_.IsWindowOffsetInEDRAMBase());
   translator->SetInterlockFixedPointBlend(interlock_fixed_point_blend_);
   translator->SetHostRenderTargetExactUnorm(host_render_target_exact_unorm_ &&
                                             render_target_cache_.GetPath() ==

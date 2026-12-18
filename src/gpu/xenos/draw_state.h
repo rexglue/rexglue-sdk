@@ -314,8 +314,6 @@ struct REX_GPU_XENOS_API HostViewport {
  * @param full_float24_in_0_to_1 True to remap float24 [0...2) to [0...1) for tile ownership.
  * @param pixel_shader_writes_depth True when the pixel shader writes depth.
  * @param viewport_info_out Receives the host viewport.
- * @param window_offset_in_edram_base True to ignore the window offset, which the render target
- *        EDRAM bases carry (GetWindowOffsetTiles).
  */
 REX_GPU_XENOS_API void GetHostViewport(const XenosSettings& settings,
                                        const xenos::RegisterFile& regs, u32 draw_resolution_scale_x,
@@ -340,7 +338,6 @@ struct REX_GPU_XENOS_API HostViewportKey {
   u32 pa_cl_vte_cntl;
   u32 pa_su_sc_mode_cntl;
   u32 pa_su_vtx_cntl;
-  /** 0 with the window offset in the EDRAM bases. */
   u32 pa_sc_window_offset;
   /** PA_CL_VPORT_XSCALE, XOFFSET, YSCALE, YOFFSET, ZSCALE and ZOFFSET. */
   u32 vport[6];
@@ -402,39 +399,9 @@ struct REX_GPU_XENOS_API Scissor {
  *
  * @param scissor_out Receives the scissor.
  * @param clamp_to_surface_pitch True to clamp the horizontal scissor to the surface pitch.
- * @param window_offset_in_edram_base True to move the scissor back by the window offset after
- *        clamping, for vertices at window offset 0 with the offset in the EDRAM bases.
  */
 REX_GPU_XENOS_API void GetScissor(const xenos::RegisterFile& regs, Scissor& scissor_out,
-                                  bool clamp_to_surface_pitch = true,
-                                  bool window_offset_in_edram_base = false);
-
-/**
- * Returns the window offset in 32bpp tiles, doubled for 64bpp color by AddWindowOffsetToEDRAMBase,
- * when it can go into the render target EDRAM bases, or 0 when it stays in the viewport. With the
- * offset in the bases, the vertices and the scissor are at window offset 0, and PsParamGen adds the
- * offset back in the shader.
- *
- * Only whole tile offsets with no positive part move. On host render targets, an x offset stays in
- * the viewport, as do rows that would end past one EDRAM addressing period from the moved base, and
- * 64bpp color rows that would cross into the next period.
- *
- * @param normalized_depth_control Normalized RB_DEPTHCONTROL.
- * @param normalized_color_mask The draw's color mask from GetNormalizedColorMask.
- * @param host_render_targets_used True on the host render target path.
- * @param kept_in_viewport_out Set when the draw uses a window offset that has to stay in the
- *        viewport.
- */
-REX_GPU_XENOS_API i32 GetWindowOffsetTiles(const xenos::RegisterFile& regs,
-                                           xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-                                           u32 normalized_color_mask, bool host_render_targets_used,
-                                           bool& kept_in_viewport_out);
-
-/** Returns the EDRAM base with GetWindowOffsetTiles tiles added, twice for 64bpp, wrapped. */
-constexpr u32 AddWindowOffsetToEDRAMBase(u32 base_tiles, i32 window_offset_tiles, bool is_64bpp) {
-  return static_cast<u32>(static_cast<i32>(base_tiles) + window_offset_tiles * (is_64bpp ? 2 : 1)) &
-         (xenos::kEDRAMTileCount - 1);
-}
+                                  bool clamp_to_surface_pitch = true);
 
 /**
  * Returns the color component write mask for the draw command.

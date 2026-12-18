@@ -152,14 +152,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    */
   void UnbindRenderTargetsAfterRT0();
 
-  /** Whether updates may put window offsets in the EDRAM bases. */
-  bool IsWindowOffsetInEDRAMBase() const { return window_offset_in_edram_base_; }
-  /**
-   * Returns the window offset in tiles the last update put in the EDRAM bases, from
-   * draw_state::GetWindowOffsetTiles, or 0 when the draw keeps it in the viewport and the scissor.
-   */
-  i32 GetLastUpdateWindowOffsetTiles() const { return last_update_window_offset_tiles_; }
-
  protected:
   RenderTargetCache(const xenos::RegisterFile& register_file, const XenosSettings& settings,
                     IPhysicalMemory& memory, u32 draw_resolution_scale_x,
@@ -175,18 +167,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
 
   const xenos::RegisterFile& GetRegisterFile() const { return register_file_; }
   const XenosSettings& GetXenosSettings() const { return settings_; }
-
-  /**
-   * Lets updates put whole tile window offsets in the EDRAM bases, for a backend that draws with
-   * GetLastUpdateWindowOffsetTiles.
-   */
-  void SetWindowOffsetInEDRAMBase(bool enabled) { window_offset_in_edram_base_ = enabled; }
-  /**
-   * Lets updates on the host render target path keep the depth render target bound read-only
-   * under color render targets at its EDRAM base writing none of its depth bits. Set before the
-   * first update.
-   */
-  void SetAliasedDepthReadOnly(bool enabled) { aliased_depth_read_only_ = enabled; }
 
   virtual bool IsGammaFormatHostStorageSeparate() const = 0;
 
@@ -209,11 +189,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
       u32 is_depth : 1;
       u32 resource_format
           : xenos::kRenderTargetFormatBits; /**< Ignores blending precision and sRGB. */
-      /**
-       * The rows are one EDRAM addressing period past the base, for 64bpp color. The rows in the
-       * first period at the same base are another render target.
-       */
-      u32 next_period : 1;
     };
 
     RenderTargetKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
@@ -247,15 +222,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     }
 
     u32 GetPitchTiles() const { return pitch_tiles_at_32bpp << static_cast<u32>(Is64bpp()); }
-    /** Returns the tile index, past the tile count for a tail wrapped around the end of EDRAM. */
-    u32 GetUnwrappedTileIndex(u32 tile_index) const {
-      return tile_index + (tile_index < base_tiles ? xenos::kEDRAMTileCount : 0);
-    }
-    /** Returns the index of an EDRAM tile in the render target's rows, from its base. */
-    u32 GetRowsTileIndex(u32 tile_index) const {
-      return GetUnwrappedTileIndex(tile_index) - base_tiles +
-             (static_cast<u32>(next_period) << xenos::kEDRAMBaseTilesBits);
-    }
     static constexpr u32 GetWidth(u32 pitch_tiles_at_32bpp, xenos::MSAASamples msaa_samples) {
       return pitch_tiles_at_32bpp * (xenos::kEDRAMTileWidthSamples >>
                                      static_cast<u32>(msaa_samples >= xenos::MSAASamples::k4X));
@@ -263,9 +229,8 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     u32 GetWidth() const { return GetWidth(pitch_tiles_at_32bpp, msaa_samples); }
 
     std::string GetDebugName() const {
-      return std::format("RT @ {}t, <{}t>, {}xMSAA, {}{}", base_tiles, GetPitchTiles(),
-                         static_cast<u32>(1) << static_cast<u32>(msaa_samples), GetFormatName(),
-                         next_period ? ", next period" : "");
+      return std::format("RT @ {}t, <{}t>, {}xMSAA, {}", base_tiles, GetPitchTiles(),
+                         static_cast<u32>(1) << static_cast<u32>(msaa_samples), GetFormatName());
     }
   };
 
@@ -332,18 +297,11 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     static u32 GetRangeRectangles(u32 start_tiles, u32 end_tiles, u32 base_tiles, u32 pitch_tiles,
                                   xenos::MSAASamples msaa_samples, bool is_64bpp,
                                   Rectangle* rectangles_out, const Rectangle* cutout = nullptr);
-    /** GetRangeRectangles in a render target, whose rows may be in the next period. */
-    static u32 GetRangeRectangles(u32 start_tiles, u32 end_tiles, RenderTargetKey key,
-                                  Rectangle* rectangles_out, const Rectangle* cutout = nullptr);
     u32 GetRectangles(u32 base_tiles, u32 pitch_tiles, xenos::MSAASamples msaa_samples,
                       bool is_64bpp, Rectangle* rectangles_out,
                       const Rectangle* cutout = nullptr) const {
       return GetRangeRectangles(start_tiles, end_tiles, base_tiles, pitch_tiles, msaa_samples,
                                 is_64bpp, rectangles_out, cutout);
-    }
-    u32 GetRectangles(RenderTargetKey key, Rectangle* rectangles_out,
-                      const Rectangle* cutout = nullptr) const {
-      return GetRangeRectangles(start_tiles, end_tiles, key, rectangles_out, cutout);
     }
     bool AreSourcesSame(const Transfer& other_transfer) const {
       return source == other_transfer.source &&
@@ -351,10 +309,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     }
 
    private:
-    /** Rectangles of tiles [local_start, local_end) counted from the render target's origin. */
-    static u32 GetLocalRangeRectangles(u32 local_start, u32 local_end, u32 pitch_tiles,
-                                       xenos::MSAASamples msaa_samples, bool is_64bpp,
-                                       Rectangle* rectangles_out, const Rectangle* cutout);
     static u32 AddRectangle(const Rectangle& rectangle, Rectangle* rectangles_out,
                             const Rectangle* cutout = nullptr);
   };
@@ -593,12 +547,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     /** Last using render target, a key as pixel shader interlock has no host render targets. */
     RenderTargetKey render_target;
     /**
-     * Render target holding the latest depth bits (8:31) of the range, tracked only with
-     * SetAliasedDepthReadOnly on the host render target path. Color render targets writing none
-     * of them leave it unchanged.
-     */
-    RenderTargetKey depth_bits_target;
-    /**
      * Last host depth render target of the range, tracked only when the host encodes depth
      * differently. Empty when the range is unused (render_target.IsEmpty() == true).
      */
@@ -609,7 +557,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
                    RenderTargetKey host_depth_render_target_float24)
         : end_tiles(end_tiles),
           render_target(render_target),
-          depth_bits_target(render_target),
           host_depth_render_target_unorm24(host_depth_render_target_unorm24),
           host_depth_render_target_float24(host_depth_render_target_float24) {}
     const RenderTargetKey& GetHostDepthRenderTarget(
@@ -637,7 +584,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     }
     bool AreOwnersSame(const OwnershipRange& other_range) const {
       return render_target == other_range.render_target &&
-             depth_bits_target == other_range.depth_bits_target &&
              host_depth_render_target_unorm24 == other_range.host_depth_render_target_unorm24 &&
              host_depth_render_target_float24 == other_range.host_depth_render_target_float24;
     }
@@ -651,14 +597,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     }
     return xenos::GetStorageColorFormat(format);
   }
-
-  /**
-   * Returns draw_state::GetWindowOffsetTiles for the draw. After a draw keeps its offset in the
-   * viewport, later draws with the same offset, surface pitch and MSAA do too, until a frame passes
-   * without one.
-   */
-  i32 GetWindowOffsetTiles(xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-                           u32 normalized_color_mask);
 
   RenderTarget* GetOrCreateRenderTarget(RenderTargetKey key);
   /**
@@ -688,27 +626,14 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    * @param length_tiles Tile count of the range.
    * @param transfers_append_out Receives the transfers, may be null.
    * @param resolve_clear_cutout Area excluded from transfers, may be null.
-   * @param keep_depth_bits True for a color render target writing none of the depth bits, which
-   *        leaves the depth_bits_target of the ranges unchanged.
    */
   void ChangeOwnership(RenderTargetKey dest, u32 start_tiles_base_relative, u32 length_tiles,
                        std::vector<Transfer>* transfers_append_out,
-                       const Transfer::Rectangle* resolve_clear_cutout = nullptr,
-                       bool keep_depth_bits = false);
-  /**
-   * Reports whether a depth render target holds the latest depth bits of every range in the
-   * extent, with the host precision where float24 guest precision is tracked.
-   *
-   * @param depth_target Depth render target the extent is relative to.
-   * @param start_tiles_base_relative First tile, relative to the base.
-   * @param length_tiles Tile count of the extent.
-   */
-  bool AreDepthBitsCurrent(RenderTargetKey depth_target, u32 start_tiles_base_relative,
-                           u32 length_tiles) const;
+                       const Transfer::Rectangle* resolve_clear_cutout = nullptr);
 
   /**
-   * Calls function(RenderTargetKey) for each render target of each ownership range, depth bits
-   * and host depth ones included. A key owning several ranges is passed once for each of them.
+   * Calls function(RenderTargetKey) for each render target of each ownership range, host depth
+   * ones included. A key owning several ranges is passed once for each of them.
    */
   template <typename Function>
   void ForEachEDRAMOwner(Function function) const {
@@ -716,9 +641,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
       const OwnershipRange& ownership_range = ownership_range_pair.second;
       if (!ownership_range.render_target.IsEmpty()) {
         function(ownership_range.render_target);
-      }
-      if (!ownership_range.depth_bits_target.IsEmpty()) {
-        function(ownership_range.depth_bits_target);
       }
       if (!ownership_range.host_depth_render_target_unorm24.IsEmpty()) {
         function(ownership_range.host_depth_render_target_unorm24);
@@ -759,23 +681,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   bool are_accumulated_render_targets_valid_ = false;
   /** Transfer sources for each render target after an update, grouped by source. */
   std::vector<Transfer> last_update_transfers_[1 + xenos::kMaxColorRenderTargets];
-
-  bool window_offset_in_edram_base_ = false;
-  bool aliased_depth_read_only_ = false;
-  i32 last_update_window_offset_tiles_ = 0;
-  /**
-   * PA_SC_WINDOW_OFFSET of the last interlock draw with the offset in the EDRAM bases, 0 for one
-   * with it in the viewport, UINT32_MAX after a full barrier. Bits 15 and 31 are unused.
-   */
-  u32 interlock_last_window_offset_ = UINT32_MAX;
-  /** A tile with its window offset kept in the viewport, and the last frame drawing it. */
-  struct WindowOffsetKeptInViewport {
-    u32 window_offset;
-    u32 surface_pitch;
-    xenos::MSAASamples msaa_samples;
-    u64 frame;
-  };
-  std::vector<WindowOffsetKeptInViewport> window_offsets_kept_in_viewport_;
 };
 
 }  // namespace rex::gpu

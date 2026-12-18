@@ -491,20 +491,11 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
                   builder.makeIntConstant(-static_cast<i32>(tile_width_half)))));
     }
 
-    // A source in the next period holds the tile a period of rows further.
     spv::Id source_tile_index = builder.createBinOp(
-        spv::OpIAdd, type_uint,
-        builder.createBinOp(
-            spv::OpISub, type_uint, edram_tile_index_non_wrapped,
-            builder.createTriOp(spv::OpBitFieldUExtract, type_uint, offsets_constant,
-                                const_edram_base_tiles_bits_plus_1,
-                                builder.makeUintConstant(xenos::kEDRAMBaseTilesBits))),
-        builder.createBinOp(
-            spv::OpShiftLeftLogical, type_uint,
-            builder.createTriOp(spv::OpBitFieldUExtract, type_uint, offsets_constant,
-                                builder.makeUintConstant(xenos::kEDRAMBaseTilesBits * 2 + 1),
-                                builder.makeUintConstant(1)),
-            builder.makeUintConstant(xenos::kEDRAMBaseTilesBits)));
+        spv::OpISub, type_uint, edram_tile_index_non_wrapped,
+        builder.createTriOp(spv::OpBitFieldUExtract, type_uint, offsets_constant,
+                            const_edram_base_tiles_bits_plus_1,
+                            builder.makeUintConstant(xenos::kEDRAMBaseTilesBits)));
     spv::Id source_pitch_tiles =
         builder.createTriOp(spv::OpBitFieldUExtract, type_uint, pitches_constant,
                             const_edram_pitch_tiles_bits, const_edram_pitch_tiles_bits);

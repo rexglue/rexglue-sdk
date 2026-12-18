@@ -402,13 +402,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      */
     alignas(16) u32 texture_integer_scale_bits[32];
 
-    /**
     /** With SetHostRenderTargetExactUnorm, host_render_target_unorm::GetColorUnormMax per RT. */
     alignas(16) u32 color_unorm_max[4];
-    *PA_SC_WINDOW_OFFSET added to the PsParamGen position,
-        with the window offset in the EDRAM *bases,
-        0 with it in the viewport.Declared only with
-            SetWindowOffsetInEDRAMBase.f32 param_gen_window_offset[2];
   };
 
   enum ConstantBuffer : u8 {
@@ -499,13 +494,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   u64 GetDefaultPixelShaderModification(u32 dynamic_addressable_register_count) const override;
 
   /**
-
-  /**
-   * Adds the param_gen_window_offset system constant to the PsParamGen position, for draws with
-   * the window offset in the render target EDRAM bases. Off, the constant isn't declared.
-   */
-  void SetWindowOffsetInEDRAMBase(bool enabled) { window_offset_in_edram_base_ = enabled; }
-  bool IsWindowOffsetInEDRAMBase() const { return window_offset_in_edram_base_; }
 
   /**
    * On the interlock path, blends and writes 8_8_8_8, 8_8_8_8_GAMMA, 2_10_10_10 and
@@ -1466,7 +1454,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantEDRAMBlendConstant,
     kSystemConstantTextureIntegerScaleBits,
     kSystemConstantColorUnormMax,
-    kSystemConstantParamGenWindowOffset,
   };
   spv::Id uniform_system_constants_;
   spv::Id uniform_float_constants_;
@@ -1558,8 +1545,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id var_main_tfetch_gradients_h_;
   spv::Id var_main_tfetch_gradients_v_;
   spv::Id var_main_registers_;
-  /** Set by SetWindowOffsetInEDRAMBase. */
-  bool window_offset_in_edram_base_ = false;
   /** Set by SetInterlockFixedPointBlend. */
   bool interlock_fixed_point_blend_ = false;
   /** Set by SetHostRenderTargetExactUnorm. */

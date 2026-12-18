@@ -44,12 +44,6 @@ struct SPIRVTranslateOptions {
   std::function<void(rex::gpu::SPIRVShaderTranslator::Modification&)> edit_modification;
   /** Draw resolution scale on both axes. */
   rex::u32 draw_resolution_scale = 1;
-  /** Adds the window offset in the EDRAM bases to the PsParamGen position. */
-  bool window_offset_in_edram_base = false;
-  /** Blends the fixed point formats in 10-bit integers on the interlock path. */
-  bool interlock_fixed_point_blend = false;
-  /** Converts fixed point host render target colors to their unorm value. */
-  bool host_render_target_exact_unorm = false;
   /** Texture offsets and getWeights in host texels for resolution scaled textures. */
   bool scaled_texture_offsets = true;
 };
@@ -111,9 +105,6 @@ class PreparedSPIRV {
   const rex::gpu::Shader::Translation& GetTranslation() const { return *translation_; }
 
  private:
-  translator.SetWindowOffsetInEDRAMBase(options.window_offset_in_edram_base);
-  translator.SetInterlockFixedPointBlend(options.interlock_fixed_point_blend);
-  translator.SetHostRenderTargetExactUnorm(options.host_render_target_exact_unorm);
   static rex::gpu::SPIRVShaderTranslator::Features MakeFeatures(
       const SPIRVTranslateOptions& options) {
     if (options.features) {

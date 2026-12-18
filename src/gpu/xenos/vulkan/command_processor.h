@@ -500,15 +500,10 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool EnsureSwapFXAASourceImage(u32 width, u32 height);
   void DestroySwapFXAASourceImage();
 
-  /**
-   * @param window_offset_in_edram_base True when the render target cache put the window offset in
-   *        the EDRAM bases, for the scissor at window offset 0.
-   * @param rasterizer_discard True when the bound guest pipeline discards the primitives.
-   */
+  /** @param rasterizer_discard True when the bound guest pipeline discards the primitives. */
   void UpdateDynamicState(const draw_state::HostViewport& viewport_info, bool primitive_polygonal,
                           xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-                          u32 normalized_color_mask, bool window_offset_in_edram_base,
-                          bool rasterizer_discard);
+                          u32 normalized_color_mask, bool rasterizer_discard);
   /**
    * Updates the system constants. W0 division follows PA_CL_VTE_CNTL. Bit 8 VTX_XY_FMT true
    * means incoming XY are already multiplied by 1/W0, false means multiply. Bit 9 VTX_Z_FMT is
@@ -520,15 +515,13 @@ class VulkanCommandProcessor : public CommandProcessor {
    * @param used_texture_mask The mask of the used texture fetch constants.
    * @param normalized_depth_control The depth control with the guest quirks applied.
    * @param normalized_color_mask The color write mask with the guest quirks applied.
-   * @param window_offset_tiles RenderTargetCache::GetLastUpdateWindowOffsetTiles.
    */
   void UpdateSystemConstantValues(
       bool primitive_polygonal,
       const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
       bool shader_32bit_index_dma, u32 compute_memexport_vertex_count,
       const draw_state::HostViewport& viewport_info, u32 used_texture_mask,
-      xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
-      i32 window_offset_tiles);
+      xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask);
   bool UpdateBindings(const VulkanShader* vertex_shader, const VulkanShader* pixel_shader);
   /**
    * Allocates a descriptor set and fills one or two VkWriteDescriptorSet entries for images and

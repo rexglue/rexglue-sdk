@@ -185,7 +185,7 @@ void ComputeHostViewport(bool half_pixel_offset, const xenos::RegisterFile& regs
                      ? regs.Get<f32>(xenos::Register::PA_CL_VPORT_ZOFFSET)
                      : 0.0f;
   f32 offset_add_xy[2] = {};
-  if (pa_su_sc_mode_cntl.vtx_window_offset_enable && !window_offset_in_edram_base) {
+  if (pa_su_sc_mode_cntl.vtx_window_offset_enable) {
     auto pa_sc_window_offset = regs.Get<xenos::reg::PA_SC_WINDOW_OFFSET>();
     offset_add_xy[0] += static_cast<f32>(pa_sc_window_offset.window_x_offset);
     offset_add_xy[1] += static_cast<f32>(pa_sc_window_offset.window_y_offset);
@@ -329,8 +329,7 @@ HostViewportKey MakeHostViewportKey(bool half_pixel_offset, const xenos::Registe
   key.pa_cl_vte_cntl = regs[xenos::Register::PA_CL_VTE_CNTL];
   key.pa_su_sc_mode_cntl = regs[xenos::Register::PA_SU_SC_MODE_CNTL];
   key.pa_su_vtx_cntl = regs[xenos::Register::PA_SU_VTX_CNTL];
-  key.pa_sc_window_offset =
-      window_offset_in_edram_base ? 0 : regs[xenos::Register::PA_SC_WINDOW_OFFSET];
+  key.pa_sc_window_offset = regs[xenos::Register::PA_SC_WINDOW_OFFSET];
   std::memcpy(key.vport, &regs[xenos::Register::PA_CL_VPORT_XSCALE], sizeof(key.vport));
   key.depth_format = static_cast<u32>(regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format);
   key.draw_resolution_scale_x = draw_resolution_scale_x;
@@ -373,24 +372,20 @@ bool HostViewportCache::Get(const XenosSettings& settings, const xenos::Register
   return true;
 }
 
-void GetScissor(const xenos::RegisterFile& regs, Scissor& scissor_out, bool clamp_to_surface_pitch,
-                bool window_offset_in_edram_base) {
+void GetScissor(const xenos::RegisterFile& regs, Scissor& scissor_out,
+                bool clamp_to_surface_pitch) {
   auto pa_sc_window_scissor_tl = regs.Get<xenos::reg::PA_SC_WINDOW_SCISSOR_TL>();
   i32 tl_x = static_cast<i32>(pa_sc_window_scissor_tl.tl_x);
   i32 tl_y = static_cast<i32>(pa_sc_window_scissor_tl.tl_y);
   auto pa_sc_window_scissor_br = regs.Get<xenos::reg::PA_SC_WINDOW_SCISSOR_BR>();
   i32 br_x = static_cast<i32>(pa_sc_window_scissor_br.br_x);
   i32 br_y = static_cast<i32>(pa_sc_window_scissor_br.br_y);
-  i32 window_x_offset = 0;
-  i32 window_y_offset = 0;
   if (!pa_sc_window_scissor_tl.window_offset_disable) {
     auto pa_sc_window_offset = regs.Get<xenos::reg::PA_SC_WINDOW_OFFSET>();
-    window_x_offset = pa_sc_window_offset.window_x_offset;
-    window_y_offset = pa_sc_window_offset.window_y_offset;
-    tl_x += window_x_offset;
-    tl_y += window_y_offset;
-    br_x += window_x_offset;
-    br_y += window_y_offset;
+    tl_x += pa_sc_window_offset.window_x_offset;
+    tl_y += pa_sc_window_offset.window_y_offset;
+    br_x += pa_sc_window_offset.window_x_offset;
+    br_y += pa_sc_window_offset.window_y_offset;
   }
   auto pa_sc_screen_scissor_tl = regs.Get<xenos::reg::PA_SC_SCREEN_SCISSOR_TL>();
   tl_x = std::max(tl_x, static_cast<i32>(pa_sc_screen_scissor_tl.tl_x));
@@ -407,106 +402,10 @@ void GetScissor(const xenos::RegisterFile& regs, Scissor& scissor_out, bool clam
   tl_y = std::max(tl_y, static_cast<i32>(0));
   br_x = std::max(br_x, tl_x);
   br_y = std::max(br_y, tl_y);
-  if (window_offset_in_edram_base) {
-    // Back over the vertices at window offset 0.
-    tl_x -= window_x_offset;
-    tl_y -= window_y_offset;
-    br_x -= window_x_offset;
-    br_y -= window_y_offset;
-  }
   scissor_out.offset[0] = static_cast<u32>(tl_x);
   scissor_out.offset[1] = static_cast<u32>(tl_y);
   scissor_out.extent[0] = static_cast<u32>(br_x - tl_x);
   scissor_out.extent[1] = static_cast<u32>(br_y - tl_y);
-}
-
-i32 GetWindowOffsetTiles(const xenos::RegisterFile& regs,
-                         xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-                         u32 normalized_color_mask, bool host_render_targets_used,
-                         bool& kept_in_viewport_out) {
-  kept_in_viewport_out = false;
-
-  auto pa_sc_window_offset = regs.Get<xenos::reg::PA_SC_WINDOW_OFFSET>();
-  i32 window_x_offset = pa_sc_window_offset.window_x_offset;
-  i32 window_y_offset = pa_sc_window_offset.window_y_offset;
-  if (!regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().vtx_window_offset_enable || window_x_offset > 0 ||
-      window_y_offset > 0 || !(window_x_offset | window_y_offset)) {
-    return 0;
-  }
-  if (!normalized_depth_control.z_enable && !normalized_depth_control.stencil_enable &&
-      !normalized_color_mask) {
-    return 0;
-  }
-
-  // From here on, 0 keeps the offset in the viewport.
-  kept_in_viewport_out = true;
-
-  // A host render target is only the pitch wide.
-  if (window_x_offset && host_render_targets_used) {
-    return 0;
-  }
-  if (regs.Get<xenos::reg::PA_SC_WINDOW_SCISSOR_TL>().window_offset_disable) {
-    return 0;
-  }
-  auto rb_surface_info = regs.Get<xenos::reg::RB_SURFACE_INFO>();
-  u32 pitch_pixels = rb_surface_info.surface_pitch;
-  if (!pitch_pixels) {
-    return 0;
-  }
-  u32 msaa_samples_x_log2 =
-      static_cast<u32>(rb_surface_info.msaa_samples >= xenos::MSAASamples::k4X);
-  u32 msaa_samples_y_log2 =
-      static_cast<u32>(rb_surface_info.msaa_samples >= xenos::MSAASamples::k2X);
-  i32 tile_width_pixels = static_cast<i32>(xenos::kEDRAMTileWidthSamples >> msaa_samples_x_log2);
-  i32 tile_height_pixels = static_cast<i32>(xenos::kEDRAMTileHeightSamples >> msaa_samples_y_log2);
-  if (window_x_offset % tile_width_pixels || window_y_offset % tile_height_pixels) {
-    return 0;
-  }
-  u32 pitch_tiles_at_32bpp =
-      ((pitch_pixels << msaa_samples_x_log2) + (xenos::kEDRAMTileWidthSamples - 1)) /
-      xenos::kEDRAMTileWidthSamples;
-  i32 window_offset_tiles =
-      (window_y_offset / tile_height_pixels) * static_cast<i32>(pitch_tiles_at_32bpp) +
-      window_x_offset / tile_width_pixels;
-
-  if (host_render_targets_used) {
-    // A host render target holds one EDRAM addressing period of rows past its base.
-    i32 scissor_bottom = std::min(
-        static_cast<i32>(regs.Get<xenos::reg::PA_SC_WINDOW_SCISSOR_BR>().br_y),
-        static_cast<i32>(regs.Get<xenos::reg::PA_SC_SCREEN_SCISSOR_BR>().br_y) - window_y_offset);
-    u32 rows_end_tiles_at_32bpp =
-        static_cast<u32>((scissor_bottom + tile_height_pixels - 1) / tile_height_pixels) *
-        pitch_tiles_at_32bpp;
-    if (rows_end_tiles_at_32bpp > xenos::kEDRAMTileCount) {
-      return 0;
-    }
-    // 64bpp color rows must be in the period the scissor top is in.
-    u32 rows_end_tiles_at_64bpp = rows_end_tiles_at_32bpp * 2;
-    if (rows_end_tiles_at_64bpp > xenos::kEDRAMTileCount) {
-      i32 scissor_top = std::max(
-          static_cast<i32>(regs.Get<xenos::reg::PA_SC_WINDOW_SCISSOR_TL>().tl_y),
-          static_cast<i32>(regs.Get<xenos::reg::PA_SC_SCREEN_SCISSOR_TL>().tl_y) - window_y_offset);
-      u32 rows_start_tiles_at_64bpp =
-          static_cast<u32>(scissor_top / tile_height_pixels) * pitch_tiles_at_32bpp * 2;
-      if (rows_end_tiles_at_64bpp > xenos::kEDRAMTileCount * 2 ||
-          rows_start_tiles_at_64bpp < xenos::kEDRAMTileCount) {
-        for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-          if (!(normalized_color_mask & (static_cast<u32>(0b1111) << (4 * i)))) {
-            continue;
-          }
-          if (xenos::IsColorRenderTargetFormat64bpp(
-                  regs.Get<xenos::reg::RB_COLOR_INFO>(
-                          xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[i])
-                      .color_format)) {
-            return 0;
-          }
-        }
-      }
-    }
-  }
-
-  kept_in_viewport_out = false;
-  return window_offset_tiles;
 }
 
 u32 GetNormalizedColorMask(const xenos::RegisterFile& regs, u32 pixel_shader_writes_color_targets) {

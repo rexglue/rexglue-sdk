@@ -132,7 +132,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
    */
   bool IsFixedRGBA16TruncatedToMinus1To1() const;
   bool IsGammaRenderTargetAsUnorm16() const { return gamma_render_target_as_unorm16_; }
-  /**
 
   bool IsDepthUnorm24VulkanFormatSupported() const {
     return depth_unorm24_vulkan_format_supported_;
@@ -150,7 +149,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   }
 
   /**
-  }
    * Whether the interlock pixel shaders keep whole quads executing after the early depth test with
    * quad swaps, as the driver's fine derivatives don't tell the pixels of a quad apart.
    */
@@ -402,9 +400,7 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
     u32 padding_1 : 10;
 
     u32 color_3_base_tiles : xenos::kEDRAMBaseTilesBits;
-    /** RenderTargetKey::next_period of each color render target. */
-    u32 color_next_periods : xenos::kMaxColorRenderTargets;
-    u32 padding_2 : 21 - xenos::kMaxColorRenderTargets;
+    u32 padding_2 : 21;
 
     FramebufferKey() { Reset(); }
     bool operator==(const FramebufferKey& key) const {
@@ -586,12 +582,11 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
       u32 source_pitch : xenos::kEDRAMPitchTilesBits;
       /**
        * Destination base minus source base, not vice versa, because this transforms the
-       * coordinate system rather than addresses, wrapped like the sum in the shader. 0 for
-       * host_depth_source_is_copy, where it is ignored as destination equals source.
+       * coordinate system rather than addresses. Has one extra bit as a signed difference
+       * between two EDRAM bases. 0 for host_depth_source_is_copy, where it is ignored as
+       * destination equals source.
        */
-      u32 source_to_dest : xenos::kEDRAMBaseTilesBits;
-      /** The source's rows are a period past its base, for 64bpp color. */
-      u32 source_next_period : 1;
+      i32 source_to_dest : xenos::kEDRAMBaseTilesBits + 1;
     };
     TransferAddressConstant() : constant(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(constant)); }
     bool operator==(const TransferAddressConstant& other_constant) const {
