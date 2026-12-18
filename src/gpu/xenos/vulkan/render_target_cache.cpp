@@ -34,8 +34,10 @@
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/render_target_cache.h"
+#include "gpu/xenos/vulkan/render_target_formats.h"
 #include "gpu/xenos/vulkan/rendering_attachments.h"
 #include "gpu/xenos/vulkan/shared_memory_descriptor.h"
+#include "gpu/xenos/vulkan/transfer_component16.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
@@ -1642,36 +1644,13 @@ bool VulkanRenderTargetCache::IsColor16FormatFloatLike(
 
 VkFormat VulkanRenderTargetCache::GetColorVulkanFormat(
     xenos::ColorRenderTargetFormat format) const {
-  switch (format) {
-    case xenos::ColorRenderTargetFormat::k_8_8_8_8:
-      return VK_FORMAT_R8G8B8A8_UNORM;
-    case xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA:
-      return gamma_render_target_as_unorm16_ ? VK_FORMAT_R16G16B16A16_UNORM
-                                             : VK_FORMAT_R8G8B8A8_UNORM;
-    case xenos::ColorRenderTargetFormat::k_2_10_10_10:
-    case xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10:
-      return VK_FORMAT_A8B8G8R8_UNORM_PACK32;
-    case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
-    case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16:
-      return VK_FORMAT_R16G16B16A16_SFLOAT;
-    case xenos::ColorRenderTargetFormat::k_16_16:
-      return color_rg16_draw_format_fallback_to_float_ ? VK_FORMAT_R16G16_SFLOAT
-                                                       : VK_FORMAT_R16G16_SNORM;
-    case xenos::ColorRenderTargetFormat::k_16_16_16_16:
-      return color_rgba16_draw_format_fallback_to_float_ ? VK_FORMAT_R16G16B16A16_SFLOAT
-                                                         : VK_FORMAT_R16G16B16A16_SNORM;
-    case xenos::ColorRenderTargetFormat::k_16_16_FLOAT:
-      return VK_FORMAT_R16G16_SFLOAT;
-    case xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT:
-      return VK_FORMAT_R16G16B16A16_SFLOAT;
-    case xenos::ColorRenderTargetFormat::k_32_FLOAT:
-      return VK_FORMAT_R32_SFLOAT;
-    case xenos::ColorRenderTargetFormat::k_32_32_FLOAT:
-      return VK_FORMAT_R32G32_SFLOAT;
-    default:
-      REX_UNHANDLED_CASE(format);
-      return VK_FORMAT_UNDEFINED;
+  VkFormat vulkan_format = GetColorRenderTargetVulkanFormat(
+      format, {gamma_render_target_as_unorm16_, color_rg16_draw_format_fallback_to_float_,
+               color_rgba16_draw_format_fallback_to_float_});
+  if (vulkan_format == VK_FORMAT_UNDEFINED) {
+    REX_UNHANDLED_CASE(format);
   }
+  return vulkan_format;
 }
 
 VkFormat VulkanRenderTargetCache::GetColorOwnershipTransferVulkanFormat(
@@ -2928,7 +2907,6 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
   spv::Id const_float_1 = builder.makeFloatConstant(1.0f);
   spv::Id const_float_minus_1 = builder.makeFloatConstant(-1.0f);
   spv::Id const_float_32767 = builder.makeFloatConstant(32767.0f);
-  spv::Id const_float_inv_32767 = builder.makeFloatConstant(1.0f / 32767.0f);
   // Decodes a gamma byte to linear, raised by 1/8 of a 10 bit step so UNORM16 storage encodes back
   // to the same byte, as in xenos::PWLGammaByteToRoundTripLinear.
   auto gamma_byte_to_round_trip_linear = [&](spv::Id gamma_byte) -> spv::Id {
@@ -3045,24 +3023,9 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
   };
   auto unpack_dest16_component_from_uint32 = [&](spv::Id packed_word,
                                                  u32 component_index) -> spv::Id {
-    spv::Id component_offset = component_index & 1 ? const_uint_16 : const_uint_0;
-    if (dest_color_is_uint) {
-      return builder.createTriOp(spv::OpBitFieldUExtract, type_uint, packed_word, component_offset,
-                                 const_uint_16);
-    }
-    if (dest_color_16_is_float) {
-      spv::Id component_pair = builder.CreateUnaryBuiltinCall(
-          type_float2, ext_inst_glsl_std_450, GLSLstd450UnpackHalf2x16, packed_word);
-      return builder.createCompositeExtract(component_pair, type_float, component_index & 1);
-    }
-    spv::Id component_snorm = builder.createTriOp(spv::OpBitFieldSExtract, type_int, packed_word,
-                                                  component_offset, const_uint_16);
-    spv::Id component_float =
-        builder.createBinOp(spv::OpFMul, type_float,
-                            builder.createUnaryOp(spv::OpConvertSToF, type_float, component_snorm),
-                            const_float_inv_32767);
-    return builder.CreateTriBuiltinCall(type_float, ext_inst_glsl_std_450, GLSLstd450NClamp,
-                                        component_float, const_float_minus_1, const_float_1);
+    return UnpackTransferDest16Component(builder, ext_inst_glsl_std_450, packed_word,
+                                         component_index, dest_color_is_uint,
+                                         dest_color_16_is_float);
   };
 
   if (dest_is_64bpp) {
@@ -3740,23 +3703,23 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
                 spv::OpBitcast, type_int,
                 builder.createBinOp(
                     spv::OpIAdd, type_uint,
-                    builder.createBinOp(
-                        spv::OpIMul, type_uint,
-                        builder.makeUintConstant(
-                            tile_width_samples >>
-                            static_cast<u32>(key.source_msaa_samples >= xenos::MSAASamples::k4X)),
-                        host_depth_source_tile_index_x),
+                    builder.createBinOp(spv::OpIMul, type_uint,
+                                        builder.makeUintConstant(
+                                            tile_width_samples >>
+                                            static_cast<u32>(key.host_depth_source_msaa_samples >=
+                                                             xenos::MSAASamples::k4X)),
+                                        host_depth_source_tile_index_x),
                     host_depth_source_tile_pixel_x));
             spv::Id host_depth_source_pixel_y_int = builder.createUnaryOp(
                 spv::OpBitcast, type_int,
                 builder.createBinOp(
                     spv::OpIAdd, type_uint,
-                    builder.createBinOp(
-                        spv::OpIMul, type_uint,
-                        builder.makeUintConstant(
-                            tile_height_samples >>
-                            static_cast<u32>(key.source_msaa_samples >= xenos::MSAASamples::k2X)),
-                        host_depth_source_tile_index_y),
+                    builder.createBinOp(spv::OpIMul, type_uint,
+                                        builder.makeUintConstant(
+                                            tile_height_samples >>
+                                            static_cast<u32>(key.host_depth_source_msaa_samples >=
+                                                             xenos::MSAASamples::k2X)),
+                                        host_depth_source_tile_index_y),
                     host_depth_source_tile_pixel_y));
             spv::Builder::TextureParameters host_depth_source_texture_parameters = {};
             host_depth_source_texture_parameters.sampler =

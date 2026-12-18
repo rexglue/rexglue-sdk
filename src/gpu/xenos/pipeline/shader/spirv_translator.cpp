@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <unordered_set>
@@ -125,6 +126,8 @@ void SPIRVShaderTranslator::Reset() {
   input_sample_id_ = spv::NoResult;
   input_sample_mask_ = spv::NoResult;
   std::fill(input_output_interpolators_.begin(), input_output_interpolators_.end(), spv::NoResult);
+  std::fill(input_output_interpolators_flat_.begin(), input_output_interpolators_flat_.end(),
+            spv::NoResult);
   output_point_coordinates_ = spv::NoResult;
   output_point_size_ = spv::NoResult;
   output_per_vertex_member_count_ = 0;
@@ -286,6 +289,7 @@ void SPIRVShaderTranslator::StartTranslation() {
        offsetof(SystemConstants, point_screen_diameter_to_ndc_radius), type_float2},
       {"textures_resolution_scaled", offsetof(SystemConstants, textures_resolution_scaled),
        type_uint},
+      {"interpolators_flat", offsetof(SystemConstants, interpolators_flat), type_uint},
       {"texture_swizzled_signs", offsetof(SystemConstants, texture_swizzled_signs),
        type_uint4_array_2},
       {"texture_swizzles", offsetof(SystemConstants, texture_swizzles), type_uint4_array_4},
@@ -860,6 +864,7 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
           rectangle_load_vertex_index_if.MakeEndIf();
           rectangle_vertex_index = rectangle_load_vertex_index_if.CreateMergePhi(
               rectangle_loaded_vertex_index, rectangle_vertex_index);
+          StoreVertexGenIndex(rectangle_vertex_index);
 
           id_vector_temp_.clear();
           id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantVertexBaseIndex));
@@ -1029,6 +1034,21 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
                                         type_bool4),
                   interpolator_synthetic, interpolator_original),
               input_output_interpolators_[interpolator_index]);
+        }
+
+        // Every host vertex gets the first guest vertex for flat interpolators.
+        interpolators_remaining = GetFlatInterpolatorCopyMask();
+        while (rex::bit_scan_forward(interpolators_remaining, &interpolator_index)) {
+          interpolators_remaining &= ~(UINT32_C(1) << interpolator_index);
+          id_vector_temp_.clear();
+          id_vector_temp_.push_back(const_int_0);
+          builder_->createStore(
+              builder_->createLoad(
+                  builder_->createAccessChain(spv::StorageClassFunction,
+                                              var_main_rectangle_interpolators_[interpolator_index],
+                                              id_vector_temp_),
+                  spv::NoPrecision),
+              input_output_interpolators_flat_[interpolator_index]);
         }
 
         auto load_rectangle_vertex_value = [this](spv::Id variable, spv::Id vertex_index) {
@@ -1731,6 +1751,23 @@ void SPIRVShaderTranslator::StartVertexOrTessEvalShaderBeforeMain() {
     }
   }
 
+  {
+    u32 interpolators_remaining = GetFlatInterpolatorCopyMask();
+    u32 interpolator_index;
+    while (rex::bit_scan_forward(interpolators_remaining, &interpolator_index)) {
+      interpolators_remaining &= ~(UINT32_C(1) << interpolator_index);
+      spv::Id interpolator = builder_->createVariable(
+          spv::NoPrecision, spv::StorageClassOutput, type_float4,
+          std::format("xe_out_interpolator_flat_{}", interpolator_index).c_str());
+      input_output_interpolators_flat_[interpolator_index] = interpolator;
+      builder_->addDecoration(interpolator, spv::DecorationLocation,
+                              static_cast<int>(output_location));
+      builder_->addDecoration(interpolator, spv::DecorationInvariant);
+      main_interface_.push_back(interpolator);
+      ++output_location;
+    }
+  }
+
   u32 clip_distance_count = shader_modification.GetVertexClipDistanceCount();
   u32 cull_distance_count = shader_modification.GetVertexCullDistanceCount();
   std::vector<spv::Id> struct_per_vertex_members;
@@ -1872,6 +1909,17 @@ void SPIRVShaderTranslator::StartVertexOrTessEvalShaderInMain() {
             component);
       };
       switch (shader_modification.vertex.host_vertex_shader_type) {
+        case Shader::HostVertexShaderType::kLineDomainCPIndexed:
+          store_register_component(0, 0, load_tess_coord_component(0));
+          store_register_component(0, 1, load_patch_control_point_index(0));
+          store_register_component(0, 2, load_patch_control_point_index(1));
+          break;
+        case Shader::HostVertexShaderType::kLineDomainPatchIndexed:
+          // r0.y holds the patch vertex order, 0.0 is identity.
+          store_register_component(0, 0, load_tess_coord_component(0));
+          store_register_component(0, 1, const_float_0);
+          store_register_component(0, 2, load_patch_control_point_index(0));
+          break;
         case Shader::HostVertexShaderType::kTriangleDomainCPIndexed:
           store_register_component(0, 0, load_tess_coord_component(2));
           store_register_component(0, 1, load_tess_coord_component(1));
@@ -2228,6 +2276,7 @@ void SPIRVShaderTranslator::StartVertexOrTessEvalShaderInMain() {
         return builder_->createUnaryOp(spv::OpConvertUToF, type_float, index);
       };
       spv::Id vertex_index_float = remap_vertex_index_to_float(vertex_index);
+      StoreVertexGenIndex(vertex_index);
       if (IsSPIRVComputeShader()) {
         auto load_compute_vertex_index_float = [this, compute_load_vertex_index,
                                                 compute_vertex_index_is_32bit,
@@ -2390,6 +2439,21 @@ void SPIRVShaderTranslator::StartVertexOrTessEvalShaderInMain() {
   }
 }
 
+void SPIRVShaderTranslator::StoreVertexGenIndex(spv::Id vertex_index) {
+  if (!GetSPIRVShaderModification().vertex.gen_index_vtx || GetRegisterCount() <= 2) {
+    return;
+  }
+  id_vector_temp_.clear();
+  id_vector_temp_.push_back(builder_->makeIntConstant(2));
+  id_vector_temp_.push_back(const_int_0_);
+  builder_->createStore(
+      builder_->createUnaryOp(
+          spv::OpConvertUToF, type_float,
+          builder_->createBinOp(spv::OpBitwiseAnd, type_uint, vertex_index,
+                                builder_->makeUintConstant(xenos::kVertexIndexMask))),
+      builder_->createAccessChain(spv::StorageClassFunction, var_main_registers_, id_vector_temp_));
+}
+
 spv::Id SPIRVShaderTranslator::MakeCullingDistanceAsClip(spv::Id is_outside) {
   return builder_->createTriOp(spv::OpSelect, type_float, is_outside,
                                builder_->makeFloatConstant(kCullAsClipDistanceOutside),
@@ -2413,6 +2477,18 @@ void SPIRVShaderTranslator::CompleteVertexOrTessEvalShaderInMain() {
   Modification shader_modification = GetSPIRVShaderModification();
   const bool cull_distances_as_clip = shader_modification.vertex.cull_distances_as_clip != 0;
   const u32 output_per_vertex_member_culling_distance = GetOutputPerVertexMemberCullingDistance();
+
+  // The rectangle loop writes the copies of the first guest vertex after its last iteration.
+  if (!IsSPIRVRectangleListVertexLoopEnabled()) {
+    u32 interpolators_remaining = GetFlatInterpolatorCopyMask();
+    u32 interpolator_index;
+    while (rex::bit_scan_forward(interpolators_remaining, &interpolator_index)) {
+      interpolators_remaining &= ~(UINT32_C(1) << interpolator_index);
+      builder_->createStore(
+          builder_->createLoad(input_output_interpolators_[interpolator_index], spv::NoPrecision),
+          input_output_interpolators_flat_[interpolator_index]);
+    }
+  }
 
   id_vector_temp_.clear();
   id_vector_temp_.push_back(builder_->makeIntConstant(kOutputPerVertexMemberPosition));
@@ -2755,6 +2831,62 @@ void SPIRVShaderTranslator::CompleteVertexOrTessEvalShaderInMain() {
     }
     builder_->createStore(position, position_ptr);
   }
+
+  // PA_SU_SC_MODE_CNTL::persp_corr_dis: the position and the clip distances divided by |W|, for
+  // interpolation in screen space with the clipping unchanged.
+  if (shader_modification.vertex.persp_corr_dis) {
+    spv::Id output_position = builder_->createLoad(position_ptr, spv::NoPrecision);
+    spv::Id output_w = builder_->createCompositeExtract(output_position, type_float, 3);
+    spv::Id output_w_abs = builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
+                                                            GLSLstd450FAbs, output_w);
+    // Zero, denormal, infinite and NaN W, as for a killed vertex, are kept.
+    spv::Id output_w_scaled = builder_->createBinOp(
+        spv::OpLogicalAnd, type_bool,
+        builder_->createBinOp(spv::OpFOrdGreaterThanEqual, type_bool, output_w_abs,
+                              builder_->makeFloatConstant(std::numeric_limits<f32>::min())),
+        builder_->createBinOp(spv::OpFOrdLessThanEqual, type_bool, output_w_abs,
+                              builder_->makeFloatConstant(std::numeric_limits<f32>::max())));
+    spv::Id divisor = builder_->createTriOp(spv::OpSelect, type_float, output_w_scaled,
+                                            output_w_abs, const_float_1);
+    uint_vector_temp_.clear();
+    uint_vector_temp_.push_back(0);
+    uint_vector_temp_.push_back(1);
+    uint_vector_temp_.push_back(2);
+    spv::Id output_xyz_scaled = builder_->CreateNoContractionBinOp(
+        spv::OpFDiv, type_float3,
+        builder_->createRvalueSwizzle(spv::NoPrecision, type_float3, output_position,
+                                      uint_vector_temp_),
+        builder_->smearScalar(spv::NoPrecision, divisor, type_float3));
+    spv::Id output_w_sign =
+        builder_->createTriOp(spv::OpSelect, type_float, output_w_scaled,
+                              builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
+                                                               GLSLstd450FSign, output_w),
+                              output_w);
+    {
+      // Vectors can be concatenated by createCompositeConstruct despite its assertion.
+      std::unique_ptr<spv::Instruction> composite_construct_op = std::make_unique<spv::Instruction>(
+          builder_->getUniqueId(), type_float4, spv::OpCompositeConstruct);
+      composite_construct_op->addIdOperand(output_xyz_scaled);
+      composite_construct_op->addIdOperand(output_w_sign);
+      output_position = composite_construct_op->getResultId();
+      builder_->getBuildPoint()->addInstruction(std::move(composite_construct_op));
+    }
+    builder_->createStore(output_position, position_ptr);
+    // Culling distances written as clip distances scale too, which keeps their clipping.
+    const u32 clip_distance_count = shader_modification.GetVertexClipDistanceCount();
+    for (u32 i = 0; i < clip_distance_count; ++i) {
+      id_vector_temp_.clear();
+      id_vector_temp_.push_back(
+          builder_->makeIntConstant(static_cast<int>(output_per_vertex_member_clip_distance_)));
+      id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(i)));
+      spv::Id clip_distance_ptr =
+          builder_->createAccessChain(spv::StorageClassOutput, output_per_vertex_, id_vector_temp_);
+      builder_->createStore(builder_->CreateNoContractionBinOp(
+                                spv::OpFDiv, type_float,
+                                builder_->createLoad(clip_distance_ptr, spv::NoPrecision), divisor),
+                            clip_distance_ptr);
+    }
+  }
 }
 
 void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
@@ -2821,6 +2953,21 @@ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
                                 static_cast<int>(input_location));
         main_interface_.push_back(input_point_coordinates_);
       }
+      ++input_location;
+    }
+
+    u32 interpolators_remaining = GetFlatInterpolatorCopyMask();
+    u32 interpolator_index;
+    while (rex::bit_scan_forward(interpolators_remaining, &interpolator_index)) {
+      interpolators_remaining &= ~(UINT32_C(1) << interpolator_index);
+      spv::Id interpolator = builder_->createVariable(
+          spv::NoPrecision, spv::StorageClassInput, type_float4,
+          std::format("xe_in_interpolator_flat_{}", interpolator_index).c_str());
+      input_output_interpolators_flat_[interpolator_index] = interpolator;
+      builder_->addDecoration(interpolator, spv::DecorationLocation,
+                              static_cast<int>(input_location));
+      builder_->addDecoration(interpolator, spv::DecorationFlat);
+      main_interface_.push_back(interpolator);
       ++input_location;
     }
   }
@@ -3105,18 +3252,41 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
   u32 param_gen_interpolator = GetPSParamGenInterpolator();
 
   u32 interpolator_mask = GetModificationInterpolatorMask();
+  const u32 flat_interpolator_copies = GetFlatInterpolatorCopyMask();
+  spv::Id interpolators_flat = spv::NoResult;
+  if (flat_interpolator_copies) {
+    id_vector_temp_.clear();
+    id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantInterpolatorsFlat));
+    interpolators_flat = builder_->createLoad(
+        builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
+                                    id_vector_temp_),
+        spv::NoPrecision);
+  }
   for (u32 i = 0; i < GetRegisterCount(); ++i) {
     if (i == param_gen_interpolator) {
       continue;
     }
+    spv::Id interpolated = const_float4_0;
+    if (i < xenos::kMaxInterpolators && (interpolator_mask & (UINT32_C(1) << i))) {
+      interpolated = builder_->createLoad(input_output_interpolators_[i], spv::NoPrecision);
+      if ((flat_interpolator_copies >> i) & 1) {
+        spv::Id is_flat = builder_->createBinOp(
+            spv::OpINotEqual, type_bool,
+            builder_->createBinOp(spv::OpBitwiseAnd, type_uint, interpolators_flat,
+                                  builder_->makeUintConstant(UINT32_C(1) << i)),
+            const_uint_0_);
+        interpolated = builder_->createTriOp(
+            spv::OpSelect, type_float4,
+            builder_->smearScalar(spv::NoPrecision, is_flat, type_bool4),
+            builder_->createLoad(input_output_interpolators_flat_[i], spv::NoPrecision),
+            interpolated);
+      }
+    }
     id_vector_temp_.clear();
     id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(i)));
     builder_->createStore(
-        (i < xenos::kMaxInterpolators && (interpolator_mask & (UINT32_C(1) << i)))
-            ? builder_->createLoad(input_output_interpolators_[i], spv::NoPrecision)
-            : const_float4_0,
-        builder_->createAccessChain(spv::StorageClassFunction, var_main_registers_,
-                                    id_vector_temp_));
+        interpolated, builder_->createAccessChain(spv::StorageClassFunction, var_main_registers_,
+                                                  id_vector_temp_));
   }
 
   if (param_gen_interpolator != UINT32_MAX) {

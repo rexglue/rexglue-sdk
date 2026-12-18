@@ -80,6 +80,22 @@ class SPIRVShaderTranslator : public ShaderTranslator {
        * and kCullAsClipDistanceInside otherwise, for hosts without cull distances.
        */
       u32 cull_distances_as_clip : 1;
+      /**
+       * Writes a copy of every interpolator after the other outputs, for the Flat inputs of
+       * PixelShaderModification::interpolators_flat. Rectangle lists copy the first guest vertex to
+       * all four host vertices.
+       */
+      u32 flat_interpolator_copies : 1;
+      /**
+       * SQ_PROGRAM_CNTL::gen_index_vtx. Vertex shaders and memory export compute shaders write the
+       * vertex index before the base offset, masked to 24 bits, to r2.x.
+       */
+      u32 gen_index_vtx : 1;
+      /**
+       * PA_SU_SC_MODE_CNTL::persp_corr_dis. Divides the position and the clip distances by |W|, so
+       * the host interpolates in screen space and clips in the same place.
+       */
+      u32 persp_corr_dis : 1;
     } vertex;
     struct PixelShaderModification {
       u32 interpolator_mask : xenos::kMaxInterpolators;
@@ -102,6 +118,17 @@ class SPIRVShaderTranslator : public ShaderTranslator {
        * source without the 16-bit fixed divide by 32 at index 1 for SRC1 blend factors.
        */
       u32 rt0_dual_source_blend : 1;
+      /**
+       * Host render targets, a bit per render target, from
+       * draw_state::GetMinMaxSourceAlphaPremultiplyMasks. The pre-multiply takes 32 times the
+       * source alpha, undoing the 16-bit fixed divide by 32.
+       */
+      u32 premultiply_source_alpha_fixed16_scaled : xenos::kMaxColorRenderTargets;
+      /**
+       * Host render targets only. Reads a Flat copy of every interpolator after the other inputs,
+       * and takes it for the interpolators in SystemConstants::interpolators_flat.
+       */
+      u32 interpolators_flat : 1;
     } pixel;
     /**
      * Pixel modification on the fragment shader interlock. The fields after param_gen_point reuse
@@ -287,6 +314,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     f32 point_screen_diameter_to_ndc_radius[2];
     /** 1 bit per texture fetch constant that references a draw resolution scaled texture. */
     u32 textures_resolution_scaled;
+    /**
+     * Interpolators with their SQ_INTERPOLATOR_CNTL::param_shade bit clear, taken from their Flat
+     * copy by pixel shaders with Modification::pixel interpolators_flat.
+     */
+    u32 interpolators_flat;
 
     /**
      * Post swizzle TextureSign per byte for each needed component of the 32 used texture
@@ -493,6 +525,15 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     Modification::DepthStencilMode depth_stencil_mode = modification.pixel.depth_stencil_mode;
     return depth_stencil_mode == Modification::DepthStencilMode::kFloat24Truncating ||
            depth_stencil_mode == Modification::DepthStencilMode::kFloat24Rounding;
+  }
+
+  /**
+   * Whether a pixel shader with the modification takes flat interpolators from their Flat copies.
+   * The interlock pixel modification has no bit for it.
+   */
+  static bool AreInterpolatorsFlat(Modification modification,
+                                   bool edram_fragment_shader_interlock) {
+    return !edram_fragment_shader_interlock && modification.pixel.interpolators_flat;
   }
 
   /** Returns 0 for a sample count left to run time, otherwise the sample count plus 1. */
@@ -719,6 +760,24 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   }
 
   /**
+   * Returns the interpolators the VS writes a copy of, or the PS reads a Flat copy of, after its
+   * other interpolator locations.
+   */
+  u32 GetFlatInterpolatorCopyMask() const {
+    Modification modification = GetSPIRVShaderModification();
+    if (IsVertexShader()) {
+      return (modification.vertex.flat_interpolator_copies && !IsSPIRVComputeShader())
+                 ? modification.vertex.interpolator_mask
+                 : 0;
+    }
+    if (is_depth_only_fragment_shader_ ||
+        !AreInterpolatorsFlat(modification, edram_fragment_shader_interlock_)) {
+      return 0;
+    }
+    return modification.pixel.interpolator_mask;
+  }
+
+  /**
    * Returns the index of the interpolator that PsParamGen is written to, or UINT32_MAX when
    * PsParamGen need not be written.
    */
@@ -749,6 +808,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * left, bottom left, top right, bottom right.
    */
   void CompleteVertexOrTessEvalShaderInMain();
+  /** Writes r2.x with Modification::gen_index_vtx from the uint vertex index before the base. */
+  void StoreVertexGenIndex(spv::Id vertex_index);
   /** Clip distance of a culling distance with Modification::cull_distances_as_clip. */
   spv::Id MakeCullingDistanceAsClip(spv::Id is_outside);
   /** gl_PerVertex member and first component of the culling distances, or UINT32_MAX. */
@@ -1305,6 +1366,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantPointConstantDiameter,
     kSystemConstantPointScreenDiameterToNDCRadius,
     kSystemConstantTexturesResolutionScaled,
+    kSystemConstantInterpolatorsFlat,
     kSystemConstantTextureSwizzledSigns,
     kSystemConstantTextureSwizzles,
     kSystemConstantAlphaTestReference,
@@ -1367,6 +1429,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * link consecutive locations as array elements.
    */
   std::array<spv::Id, xenos::kMaxInterpolators> input_output_interpolators_;
+  /** float4 copies of the interpolators in GetFlatInterpolatorCopyMask, Flat in the PS. */
+  std::array<spv::Id, xenos::kMaxInterpolators> input_output_interpolators_flat_;
 
   /** float2, VS kPointListAsTriangleStrip only when the PS needs it. */
   spv::Id output_point_coordinates_;

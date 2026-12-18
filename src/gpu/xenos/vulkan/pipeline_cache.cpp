@@ -49,6 +49,7 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/geometry_shader_distances.h"
+#include "gpu/xenos/vulkan/guest_dynamic_state.h"
 #include "gpu/xenos/vulkan/pipeline_cache.h"
 #include "gpu/xenos/vulkan/rendering_attachments.h"
 #include "gpu/xenos/vulkan/shader.h"
@@ -660,9 +661,42 @@ VulkanShader* VulkanPipelineCache::LoadShader(xenos::ShaderType shader_type,
   return raw;
 }
 
+bool VulkanPipelineCache::IsGeometryShaderUsed(
+    const PrimitiveProcessor::ProcessingResult& primitive_processing_result) {
+  if (primitive_processing_result.IsTessellated() ||
+      primitive_processing_result.host_vertex_shader_type !=
+          Shader::HostVertexShaderType::kVertex) {
+    return false;
+  }
+  switch (primitive_processing_result.host_primitive_type) {
+    case xenos::PrimitiveType::kPointList:
+    case xenos::PrimitiveType::kRectangleList:
+    case xenos::PrimitiveType::kQuadList:
+      return true;
+    default:
+      return false;
+  }
+}
+
+u32 VulkanPipelineCache::GetCurrentFlatInterpolators(
+    const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
+    u32 interpolator_mask) const {
+  const auto& device_properties = command_processor_.GetVulkanDevice()->GetProperties();
+  draw_state::FlatInterpolationHost host;
+  host.copies_supported =
+      render_target_cache_.GetPath() == RenderTargetCache::Path::kHostRenderTargets;
+  host.geometry_shader = IsGeometryShaderUsed(primitive_processing_result);
+  host.max_output_locations = (primitive_processing_result.IsTessellated()
+                                   ? device_properties.maxTessellationEvaluationOutputComponents
+                                   : device_properties.maxVertexOutputComponents) /
+                              4;
+  host.max_input_locations = device_properties.maxFragmentInputComponents / 4;
+  return draw_state::GetFlatInterpolatorCopies(register_file_, interpolator_mask, host);
+}
+
 SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentVertexShaderModification(
     const Shader& shader, Shader::HostVertexShaderType host_vertex_shader_type,
-    u32 interpolator_mask, bool ps_param_gen_used) const {
+    u32 interpolator_mask, bool ps_param_gen_used, bool flat_interpolator_copies) const {
   REX_ASSERT(shader.GetType() == xenos::ShaderType::kVertex);
   REX_ASSERT(shader.IsUcodeAnalyzed());
   const auto& regs = register_file_;
@@ -704,12 +738,19 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentVertexShaderM
         regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type == xenos::PrimitiveType::kPointList);
   }
 
+  modification.vertex.flat_interpolator_copies = static_cast<u32>(flat_interpolator_copies);
+
+  modification.vertex.gen_index_vtx =
+      static_cast<u32>(draw_state::IsVertexGenIndexWritten(regs, host_vertex_shader_type));
+  modification.vertex.persp_corr_dis =
+      static_cast<u32>(draw_state::IsPerspectiveCorrectionDisabled(regs, interpolator_mask));
+
   return modification;
 }
 
 SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderModification(
     const Shader& shader, u32 interpolator_mask, u32 param_gen_pos,
-    xenos::reg::RB_DEPTHCONTROL normalized_depth_control) const {
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool interpolators_flat) const {
   REX_ASSERT(shader.GetType() == xenos::ShaderType::kPixel);
   REX_ASSERT(shader.IsUcodeAnalyzed());
   const auto& regs = register_file_;
@@ -755,17 +796,22 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
         modification.pixel.depth_stencil_mode = DepthStencilMode::kNoModifiers;
       }
     }
+    // The command processor divides 16-bit fixed colors by 32 under the same condition.
     const draw_state::MinMaxSourceAlphaPremultiplyMasks premultiply =
         draw_state::GetMinMaxSourceAlphaPremultiplyMasks(
-            regs, draw_state::GetNormalizedColorMask(regs, shader.GetWritesColorTargets()));
+            regs, draw_state::GetNormalizedColorMask(regs, shader.GetWritesColorTargets()),
+            !render_target_cache_.IsFixedRG16TruncatedToMinus1To1(),
+            !render_target_cache_.IsFixedRGBA16TruncatedToMinus1To1());
     modification.pixel.premultiply_color_by_source_alpha = premultiply.color;
     modification.pixel.premultiply_alpha_by_source_alpha = premultiply.alpha;
+    modification.pixel.premultiply_source_alpha_fixed16_scaled = premultiply.fixed16_scaled;
     modification.pixel.rt0_dual_source_blend = static_cast<u32>(
         command_processor_.GetVulkanDevice()->GetProperties().SupportsDualSourceBlend() &&
         draw_state::IsRT0DualSourceBlendNeeded(
             regs, shader.GetWritesColorTargets(),
             !render_target_cache_.IsFixedRG16TruncatedToMinus1To1(),
             !render_target_cache_.IsFixedRGBA16TruncatedToMinus1To1()));
+    modification.pixel.interpolators_flat = static_cast<u32>(interpolators_flat);
   } else {
     SPIRVShaderTranslator::SetInterlockPixelModification(
         modification,
@@ -784,7 +830,6 @@ bool VulkanPipelineCache::TranslateShaders(VulkanShader::VulkanTranslation* vert
                  xenos::VertexShaderExportMode::kPosition2VectorsEdge &&
              register_file_.Get<xenos::reg::SQ_PROGRAM_CNTL>().vs_export_mode !=
                  xenos::VertexShaderExportMode::kPosition2VectorsEdgeKill);
-  REX_ASSERT(!(register_file_.Get<xenos::reg::SQ_PROGRAM_CNTL>().gen_index_vtx));
   if (!vertex_shader->IsTranslated()) {
     vertex_shader->GetShader().AnalyzeUcode(
         ucode_disasm_buffer_, command_processor_.GetXenosSettings().dump_shaders.Get());
@@ -815,7 +860,8 @@ bool VulkanPipelineCache::ConfigurePipeline(
     const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
     xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
     VulkanRenderTargetCache::RenderPassKey render_pass_key, VkPipeline& pipeline_out,
-    const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out) {
+    const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out,
+    bool* rasterizer_discard_out) {
   REX_PROFILE_SCOPE("gpu");
 
   if (!TranslateShaders(vertex_shader, pixel_shader)) {
@@ -858,6 +904,9 @@ bool VulkanPipelineCache::ConfigurePipeline(
                 static_cast<u32>(primitive_processing_result.tessellation_mode),
                 static_cast<u32>(primitive_processing_result.host_primitive_reset_enabled),
                 render_pass_key.key);
+  }
+  if (rasterizer_discard_out) {
+    *rasterizer_discard_out = description.rasterizer_discard != 0;
   }
   const XenosSettings& xenos_settings = command_processor_.GetXenosSettings();
   bool async_allowed = draw_state::IsAsyncPipelineCreationAllowed(
@@ -1149,8 +1198,10 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
   PipelinePrimitiveTopology primitive_topology;
   if (tessellated) {
     switch (primitive_processing_result.host_primitive_type) {
+      case xenos::PrimitiveType::kLineList:
       case xenos::PrimitiveType::kTriangleList:
       case xenos::PrimitiveType::kQuadList:
+      case xenos::PrimitiveType::kLinePatch:
       case xenos::PrimitiveType::kTrianglePatch:
       case xenos::PrimitiveType::kQuadPatch:
         primitive_topology = PipelinePrimitiveTopology::kPatchList;
@@ -1206,12 +1257,22 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
   description_out.geometry_shader = geometry_shader;
   description_out.primitive_topology = primitive_topology;
   description_out.primitive_restart = primitive_processing_result.host_primitive_reset_enabled;
+  description_out.provoking_vertex_last = static_cast<u32>(draw_state::IsHostProvokingVertexLast(
+      regs,
+      pixel_shader &&
+          SPIRVShaderTranslator::AreInterpolatorsFlat(
+              SPIRVShaderTranslator::Modification(description_out.pixel_shader_modification),
+              render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock),
+      device_properties.SupportsProvokingVertexLastPerPipeline()));
 
   description_out.depth_clamp_enable =
       device_properties.depthClamp && regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().clip_disable;
 
-  // Tessellated patch draws are always polygonal, even when the major mode is not explicit.
-  bool primitive_polygonal = tessellated ? true : draw_state::IsPrimitivePolygonal(regs);
+  // Tessellated triangles and quads are polygonal even when the major mode is not explicit,
+  // isolines are lines.
+  bool primitive_polygonal = tessellated
+                                 ? !IsLineDomainHostVertexShaderType(host_vertex_shader_type)
+                                 : draw_state::IsPrimitivePolygonal(regs);
   bool rasterization_enabled = draw_state::IsRasterizationDone(
       regs, primitive_polygonal, pixel_shader && pixel_shader->GetShader().GetMemExportEMWritten());
   if (!rasterization_enabled) {
@@ -1337,6 +1398,16 @@ bool VulkanPipelineCache::IsPipelineSupported(const PipelineDescription& descrip
     return false;
   }
 
+  if (!device_properties.tessellationIsolines &&
+      IsLineDomainHostVertexShaderType(vertex_shader_modification.vertex.host_vertex_shader_type)) {
+    return false;
+  }
+
+  if (description.provoking_vertex_last &&
+      !device_properties.SupportsProvokingVertexLastPerPipeline()) {
+    return false;
+  }
+
   if (!device_properties.depthClamp && description.depth_clamp_enable) {
     return false;
   }
@@ -1359,6 +1430,26 @@ bool VulkanPipelineCache::IsPipelineSupported(const PipelineDescription& descrip
     return false;
   }
 
+  // Stored flat interpolator copies must fit this device and come from the vertex shader.
+  if (description.pixel_shader_hash) {
+    const SPIRVShaderTranslator::Modification pixel_shader_modification(
+        description.pixel_shader_modification);
+    if (SPIRVShaderTranslator::AreInterpolatorsFlat(
+            pixel_shader_modification,
+            render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock)) {
+      const u32 locations = 2 * rex::BitCount(pixel_shader_modification.pixel.interpolator_mask);
+      const u32 max_output_components =
+          vertex_shader_stage == VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT
+              ? device_properties.maxTessellationEvaluationOutputComponents
+              : device_properties.maxVertexOutputComponents;
+      if (description.geometry_shader != PipelineGeometryShader::kNone ||
+          locations > max_output_components / 4 ||
+          locations > device_properties.maxFragmentInputComponents / 4) {
+        return false;
+      }
+    }
+  }
+
   if (!device_properties.constantAlphaColorBlendFactors) {
     u32 color_rts_remaining = description.render_pass_key.depth_and_color_used >> 1;
     u32 color_rt_index;
@@ -1375,38 +1466,6 @@ bool VulkanPipelineCache::IsPipelineSupported(const PipelineDescription& descrip
   }
 
   return true;
-}
-
-u32 VulkanPipelineCache::GetTessellationPatchControlPointCount(
-    Shader::HostVertexShaderType host_vertex_shader_type,
-    xenos::TessellationMode tessellation_mode) {
-  switch (tessellation_mode) {
-    case xenos::TessellationMode::kDiscrete:
-    case xenos::TessellationMode::kContinuous:
-      switch (host_vertex_shader_type) {
-        case Shader::HostVertexShaderType::kTriangleDomainCPIndexed:
-          return 3;
-        case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
-          return 1;
-        case Shader::HostVertexShaderType::kQuadDomainCPIndexed:
-          return 4;
-        case Shader::HostVertexShaderType::kQuadDomainPatchIndexed:
-          return 1;
-        default:
-          return 0;
-      }
-    case xenos::TessellationMode::kAdaptive:
-      switch (host_vertex_shader_type) {
-        case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
-          return 3;
-        case Shader::HostVertexShaderType::kQuadDomainPatchIndexed:
-          return 4;
-        default:
-          return 0;
-      }
-    default:
-      return 0;
-  }
 }
 
 VkShaderModule VulkanPipelineCache::GetTessellationVertexShader(bool adaptive) {
@@ -1456,16 +1515,9 @@ VkShaderModule VulkanPipelineCache::GetTessellationControlShader(
   }
 
   u32 input_control_points =
-      GetTessellationPatchControlPointCount(host_vertex_shader_type, tessellation_mode);
-  u32 output_control_points = 0;
-  if (tessellation_mode == xenos::TessellationMode::kAdaptive ||
-      IsPatchIndexedHostVertexShaderType(host_vertex_shader_type)) {
-    output_control_points = 1;
-  } else if (IsTriangleDomainHostVertexShaderType(host_vertex_shader_type)) {
-    output_control_points = 3;
-  } else if (IsQuadDomainHostVertexShaderType(host_vertex_shader_type)) {
-    output_control_points = 4;
-  }
+      GetTessellationInputControlPointCount(host_vertex_shader_type, tessellation_mode);
+  u32 output_control_points =
+      GetTessellationOutputControlPointCount(host_vertex_shader_type, tessellation_mode);
   if (!input_control_points || !output_control_points) {
     tessellation_control_shaders_.emplace(key, VK_NULL_HANDLE);
     return VK_NULL_HANDLE;
@@ -2589,7 +2641,7 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
   if (tessellated) {
     xenos::TessellationMode tessellation_mode = description.tessellation_mode;
     tessellation_patch_control_points =
-        GetTessellationPatchControlPointCount(host_vertex_shader_type, tessellation_mode);
+        GetTessellationInputControlPointCount(host_vertex_shader_type, tessellation_mode);
     if (!tessellation_patch_control_points) {
       return fail("tessellation_patch_control_points_zero");
     }
@@ -2894,6 +2946,15 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
           ? VK_TRUE
           : VK_FALSE;
   rasterization_state.lineWidth = 1.0f;
+  VkPipelineRasterizationProvokingVertexStateCreateInfoEXT rasterization_provoking_vertex_state =
+      {};
+  if (description.provoking_vertex_last) {
+    rasterization_provoking_vertex_state.sType =
+        VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_PROVOKING_VERTEX_STATE_CREATE_INFO_EXT;
+    rasterization_provoking_vertex_state.provokingVertexMode =
+        VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT;
+    rasterization_state.pNext = &rasterization_provoking_vertex_state;
+  }
 
   bool subpass_has_attachments =
       !edram_fragment_shader_interlock && description.render_pass_key.depth_and_color_used != 0;
@@ -3047,23 +3108,14 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
     color_blend_state.pAttachments = color_blend_attachments;
   }
 
-  std::array<VkDynamicState, 7> dynamic_states;
+  const GuestDynamicStates dynamic_states =
+      GetGuestDynamicStates(edram_fragment_shader_interlock, description.rasterizer_discard != 0);
   VkPipelineDynamicStateCreateInfo dynamic_state;
   dynamic_state.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
   dynamic_state.pNext = nullptr;
   dynamic_state.flags = 0;
-  dynamic_state.dynamicStateCount = 0;
-  dynamic_state.pDynamicStates = dynamic_states.data();
-  // Viewport, scissor and, without FSI, depth bias, blend constants and stencil state are dynamic.
-  dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_VIEWPORT;
-  dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_SCISSOR;
-  if (!edram_fragment_shader_interlock) {
-    dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_DEPTH_BIAS;
-    dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_BLEND_CONSTANTS;
-    dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK;
-    dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_STENCIL_WRITE_MASK;
-    dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_STENCIL_REFERENCE;
-  }
+  dynamic_state.dynamicStateCount = dynamic_states.count;
+  dynamic_state.pDynamicStates = dynamic_states.states.data();
 
   VkPipelineTessellationStateCreateInfo tessellation_state = {};
   if (tessellated) {

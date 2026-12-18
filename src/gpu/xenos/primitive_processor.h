@@ -51,6 +51,10 @@ namespace rex::gpu {
  * - Quads are not reproducible with line lists with adjacency without geometry shaders on some
  *   Vulkan implementations and are hard to debug in PIX due to "catastrophic failures", so they
  *   convert to triangle lists.
+ * - 2D line and triangle strips are drawn as 3D strips.
+ * - Quad strips and polygons convert to triangle lists, polygons as triangle fans. Tessellated quad
+ *   strips convert to quad lists.
+ * - Tessellated line strips, drawn only when the host tessellates lines, convert to line lists.
  * - Vulkan requires a 0xFFFF primitive restart index for 16 bit indices and 0xFFFFFFFF for 32 bit.
  *   Direct3D 12 allows 0xFFFF for 32 bit, which is of no use as guest indices are usually big
  *   endian. The guest uses only the low 24 bits of the vertex index, so the upper 8 bits are masked
@@ -178,6 +182,10 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
    *   primitive, adding a vertex, so the absolute limit is UINT16_MAX + 1, or 0x10000.
    * - Quad lists to triangle lists process vertices in groups of four, each converted to six
    *   vertices, so the limit is 1.5 * 0xFFFC, or 0x17FFA.
+   * - Quad strips to triangle lists convert every two vertices from the third to six, so the limit
+   *   is 6 * ((UINT16_MAX - 2) / 2), or 0x2FFF4.
+   * - Line strips to line lists convert every vertex from the second to two, so the limit is
+   *   2 * (UINT16_MAX - 1), or 0x1FFFC.
    *
    * The maximum vertex count is therefore set by triangle fan to list conversion. It also includes
    * padding for coalignment of the source and the destination for SIMD.
@@ -204,12 +212,15 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
    * @param quad_lists_supported True when the host draws quad lists without list conversion.
    * @param point_sprites_supported_without_vs_expansion True when point sprites need no expansion.
    * @param rectangle_lists_supported_without_vs_expansion True when rectangle lists need none.
+   * @param line_tessellation_supported True when the host tessellates line lists, line strips and
+   *     line patches as isolines.
    * @return True when initialization succeeded.
    */
   bool InitializeCommon(bool full_32bit_vertex_indices_supported, bool triangle_fans_supported,
                         bool line_loops_supported, bool quad_lists_supported,
                         bool point_sprites_supported_without_vs_expansion,
-                        bool rectangle_lists_supported_without_vs_expansion);
+                        bool rectangle_lists_supported_without_vs_expansion,
+                        bool line_tessellation_supported = false);
   /**
    * Sets up the driver index buffer for primitive type remapping, when any conversion is needed
    * for auto indexed draws. Called from InitializeCommon, so once per lifetime. The driver
@@ -358,6 +369,26 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
   static void LineLoopToStrip(u32* dest, const u32* source, u32 source_index_count,
                               const PassthroughIndexTransform& index_transform);
 
+  /** Returns the index count of a line strip as a line list of (vi, vi+1). */
+  static constexpr u32 GetLineStripListIndexCount(u32 strip_index_count) {
+    return strip_index_count > 1 ? (strip_index_count - 1) * 2 : 0;
+  }
+  template <typename Index, typename IndexTransform>
+  static void LineStripToList(Index* dest, const Index* source, u32 source_index_count,
+                              const IndexTransform& index_transform) {
+    if (source_index_count <= 1) {
+      // To match GetLineStripListIndexCount.
+      return;
+    }
+    Index index_previous = index_transform(source[0]);
+    for (u32 i = 1; i < source_index_count; ++i) {
+      Index index_current = index_transform(source[i]);
+      *(dest++) = index_previous;
+      *(dest++) = index_current;
+      index_previous = index_current;
+    }
+  }
+
   static constexpr u32 GetQuadListTriangleListIndexCount(u32 quad_list_index_count) {
     return (quad_list_index_count / 4) * 6;
   }
@@ -374,6 +405,63 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
       *(dest++) = common_index_0;
       *(dest++) = common_index_2;
       *(dest++) = index_transform(*(source++));
+    }
+  }
+
+  /**
+   * Returns the index count of a quad strip as a triangle list. Quad i is (v2i, v2i+1, v2i+3,
+   * v2i+2), split as quad lists are, and a trailing odd vertex is ignored.
+   */
+  static constexpr u32 GetQuadStripTriangleListIndexCount(u32 quad_strip_index_count) {
+    return quad_strip_index_count >= 4 ? (quad_strip_index_count - 2) / 2 * 6 : 0;
+  }
+  template <typename Index, typename IndexTransform>
+  static void QuadStripToTriangleList(Index* dest, const Index* source, u32 source_index_count,
+                                      const IndexTransform& index_transform) {
+    if (source_index_count < 4) {
+      // To match GetQuadStripTriangleListIndexCount.
+      return;
+    }
+    u32 quad_count = (source_index_count - 2) / 2;
+    Index index_0 = index_transform(source[0]);
+    Index index_1 = index_transform(source[1]);
+    for (u32 i = 0; i < quad_count; ++i) {
+      Index index_2 = index_transform(source[2 * i + 2]);
+      Index index_3 = index_transform(source[2 * i + 3]);
+      *(dest++) = index_0;
+      *(dest++) = index_1;
+      *(dest++) = index_3;
+      *(dest++) = index_0;
+      *(dest++) = index_3;
+      *(dest++) = index_2;
+      index_0 = index_2;
+      index_1 = index_3;
+    }
+  }
+
+  /** Returns the index count of a quad strip as a quad list of (v2i, v2i+1, v2i+3, v2i+2). */
+  static constexpr u32 GetQuadStripQuadListIndexCount(u32 quad_strip_index_count) {
+    return quad_strip_index_count >= 4 ? (quad_strip_index_count - 2) / 2 * 4 : 0;
+  }
+  template <typename Index, typename IndexTransform>
+  static void QuadStripToQuadList(Index* dest, const Index* source, u32 source_index_count,
+                                  const IndexTransform& index_transform) {
+    if (source_index_count < 4) {
+      // To match GetQuadStripQuadListIndexCount.
+      return;
+    }
+    u32 quad_count = (source_index_count - 2) / 2;
+    Index index_0 = index_transform(source[0]);
+    Index index_1 = index_transform(source[1]);
+    for (u32 i = 0; i < quad_count; ++i) {
+      Index index_2 = index_transform(source[2 * i + 2]);
+      Index index_3 = index_transform(source[2 * i + 3]);
+      *(dest++) = index_0;
+      *(dest++) = index_1;
+      *(dest++) = index_3;
+      *(dest++) = index_2;
+      index_0 = index_2;
+      index_1 = index_3;
     }
   }
 
@@ -403,6 +491,7 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
   template <typename Index, typename IndexTransform, typename PrimitiveRangeIterator>
   static void ConvertSinglePrimitiveRanges(Index* dest, const Index* source,
                                            xenos::PrimitiveType source_primitive_type,
+                                           xenos::PrimitiveType host_primitive_type,
                                            const IndexTransform& index_transform,
                                            const PrimitiveRangeIterator& ranges_beginning,
                                            const PrimitiveRangeIterator& ranges_end) {
@@ -432,11 +521,32 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
           dest_write_ptr += range_it->host_index_count;
         }
         break;
+      case xenos::PrimitiveType::kLineStrip:
+        for (PrimitiveRangeIterator range_it = ranges_beginning; range_it != ranges_end;
+             ++range_it) {
+          LineStripToList(dest_write_ptr, source + range_it->guest_offset,
+                          range_it->guest_index_count, index_transform);
+          dest_write_ptr += range_it->host_index_count;
+        }
+        break;
       case xenos::PrimitiveType::kQuadList:
         for (PrimitiveRangeIterator range_it = ranges_beginning; range_it != ranges_end;
              ++range_it) {
           QuadListToTriangleList(dest_write_ptr, source + range_it->guest_offset,
                                  range_it->guest_index_count, index_transform);
+          dest_write_ptr += range_it->host_index_count;
+        }
+        break;
+      case xenos::PrimitiveType::kQuadStrip:
+        for (PrimitiveRangeIterator range_it = ranges_beginning; range_it != ranges_end;
+             ++range_it) {
+          if (host_primitive_type == xenos::PrimitiveType::kQuadList) {
+            QuadStripToQuadList(dest_write_ptr, source + range_it->guest_offset,
+                                range_it->guest_index_count, index_transform);
+          } else {
+            QuadStripToTriangleList(dest_write_ptr, source + range_it->guest_offset,
+                                    range_it->guest_index_count, index_transform);
+          }
           dest_write_ptr += range_it->host_index_count;
         }
         break;
@@ -457,6 +567,7 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
   bool convert_quad_lists_to_triangle_lists_ = false;
   bool expand_point_sprites_in_vs_ = false;
   bool expand_rectangle_lists_in_vs_ = false;
+  bool line_tessellation_used_ = false;
 
   /** Byte offsets, used as handles. */
   size_t builtin_ib_offset_two_triangle_strips_ = SIZE_MAX;
@@ -492,13 +603,16 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
       u32 non_vertex_32bit_dma_to_24bit : 1;
       /** With non_vertex_32bit_dma_to_24bit, the indices are adaptive tessellation factors. */
       u32 tessellation_factors_24bit : 1;
+      /** With conversion_guest_primitive_type, the conversion is to a quad list. */
+      u32 conversion_to_quad_list : 1;
     };
 
     CacheKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
     CacheKey(u32 base, u32 count, xenos::IndexFormat format, xenos::Endian endian,
              bool is_reset_enabled,
              xenos::PrimitiveType conversion_guest_primitive_type = xenos::PrimitiveType::kNone,
-             bool non_vertex_32bit_dma_to_24bit = false, bool tessellation_factors_24bit = false) {
+             bool non_vertex_32bit_dma_to_24bit = false, bool tessellation_factors_24bit = false,
+             bool conversion_to_quad_list = false) {
       // An initializer list would skip key = 0 and cannot init aliasing union members.
       key = 0;
       this->base = base;
@@ -509,6 +623,7 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
       this->conversion_guest_primitive_type = conversion_guest_primitive_type;
       this->non_vertex_32bit_dma_to_24bit = non_vertex_32bit_dma_to_24bit;
       this->tessellation_factors_24bit = tessellation_factors_24bit;
+      this->conversion_to_quad_list = conversion_to_quad_list;
     }
 
     using Hasher = rex::KeyHasher<CacheKey>;

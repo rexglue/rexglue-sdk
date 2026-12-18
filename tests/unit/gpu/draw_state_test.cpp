@@ -10,6 +10,8 @@
 
 #include "rex_test.h"
 
+#include <catch2/catch_approx.hpp>
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -229,6 +231,31 @@ REX_TEST_CASE("A tile at a negative window offset keeps the viewport's size and 
   CHECK(tile_1.xy_extent[0] == 1280);
   CHECK(tile_1.ndc_scale[0] == tile_0.ndc_scale[0]);
   CHECK(tile_1.ndc_offset[0] == tile_0.ndc_offset[0]);
+}
+
+REX_TEST_CASE("With clipping off a viewport as wide as the host maps to the identity", "[gpu]") {
+  XenosOwner settings;
+  // 41 is one of the widths where dividing once and multiplying rounds the scale away from 1.
+  for (const rex::u32 width : {41u, 1280u}) {
+    auto regs = std::make_unique<RegisterFile>();
+    reg::PA_CL_VTE_CNTL vte{};
+    vte.vport_x_scale_ena = 1;
+    vte.vport_x_offset_ena = 1;
+    Write(*regs, vte);
+    reg::PA_CL_CLIP_CNTL clip_cntl{};
+    clip_cntl.clip_disable = 1;
+    Write(*regs, clip_cntl);
+    (*regs)[rex::xenos::Register::PA_CL_VPORT_XSCALE] =
+        std::bit_cast<rex::u32>(static_cast<rex::f32>(width) * 0.5f);
+    (*regs)[rex::xenos::Register::PA_CL_VPORT_XOFFSET] =
+        std::bit_cast<rex::u32>(static_cast<rex::f32>(width) * 0.5f);
+    rex::gpu::draw_state::HostViewport viewport{};
+    rex::gpu::draw_state::GetHostViewport(settings, *regs, 1, 1, false, width, 8192, true,
+                                          reg::RB_DEPTHCONTROL{}, false, false, false, viewport);
+    CAPTURE(width);
+    CHECK(viewport.xy_extent[0] == width);
+    CHECK(viewport.ndc_scale[0] == 1.0f);
+  }
 }
 
 REX_TEST_CASE("A 64bpp color clear value has RB_COLOR_CLEAR_LO as its low half",
@@ -490,6 +517,52 @@ REX_TEST_CASE("MIN and MAX pre-multiply only render targets the color mask leave
       *regs, draw_state::GetNormalizedColorMask(*regs, 0b1111));
   CHECK(masks.color == 0);
   CHECK(masks.alpha == 0);
+}
+
+REX_TEST_CASE("MIN and MAX pre-multiply undoes the 16-bit fixed divide by 32 on its alpha",
+              "[gpu]") {
+  using rex::xenos::BlendFactor;
+  using rex::xenos::BlendOp;
+  using rex::xenos::ColorRenderTargetFormat;
+  namespace draw_state = rex::gpu::draw_state;
+  auto regs = std::make_unique<RegisterFile>();
+  const ColorRenderTargetFormat formats[] = {
+      ColorRenderTargetFormat::k_16_16_16_16, ColorRenderTargetFormat::k_16_16,
+      ColorRenderTargetFormat::k_8_8_8_8, ColorRenderTargetFormat::k_16_16_16_16};
+  for (u32 i = 0; i < 4; ++i) {
+    reg::RB_COLOR_INFO color_info{};
+    color_info.color_format = formats[i];
+    (*regs)[reg::RB_COLOR_INFO::kRTRegisterIndices[i]] = color_info.value;
+  }
+  // RT0 to RT2 pre-multiply, RT3 does not.
+  for (u32 i = 0; i < 3; ++i) {
+    (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[i]] =
+        MinMaxBlendControl(BlendOp::kMax, BlendFactor::kSrcAlpha, BlendFactor::kOne, BlendOp::kMax,
+                           BlendFactor::kSrcAlpha, BlendFactor::kOne);
+  }
+  (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[3]] =
+      MinMaxBlendControl(BlendOp::kMax, BlendFactor::kOne, BlendFactor::kOne, BlendOp::kMax,
+                         BlendFactor::kOne, BlendFactor::kOne);
+  CHECK(
+      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0xFFFF, true, true).fixed16_scaled ==
+      0b0011);
+  CHECK(
+      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0xFFFF, true, false).fixed16_scaled ==
+      0b0010);
+  CHECK(
+      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0xFFFF, false, true).fixed16_scaled ==
+      0b0001);
+  CHECK(draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0xFFFF).fixed16_scaled == 0);
+  // Unwritten render targets stay clear.
+  CHECK(
+      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0xFF00, true, true).fixed16_scaled ==
+      0);
+
+  // MAX(SRC_ALPHA * src, ONE * dst) with rgb 0.8, alpha 0.5, dst 0.1 is 0.4 on the guest. The host
+  // target holds everything divided by 32, so the shader must use alpha * 32 for the factor.
+  const float host_alpha = 0.5f / 32.0f;
+  const float host_source = 0.8f / 32.0f * (host_alpha * 32.0f);
+  CHECK(std::max(host_source, 0.1f / 32.0f) * 32.0f == Catch::Approx(0.4f));
 }
 
 REX_TEST_CASE("The D3D10 depth bias rounds the offset and converts the slope to pixels",

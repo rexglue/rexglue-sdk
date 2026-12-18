@@ -962,14 +962,22 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToRTVs() {
     }
     const Modification::PixelShaderRTVModification pixel_modification =
         GetDXBCShaderModification().pixel_rtv;
-    if ((pixel_modification.premultiply_color_by_source_alpha >> i) & 1) {
-      a_.OpMul(dxbc::Dest::R(system_temp_color, 0b0111), dxbc::Src::R(system_temp_color),
-               dxbc::Src::R(system_temp_color, dxbc::Src::kWWWW));
+    const bool premultiply_color = (pixel_modification.premultiply_color_by_source_alpha >> i) & 1;
+    const bool premultiply_alpha = (pixel_modification.premultiply_alpha_by_source_alpha >> i) & 1;
+    dxbc::Src source_alpha = dxbc::Src::R(system_temp_color, dxbc::Src::kWWWW);
+    if ((premultiply_color || premultiply_alpha) &&
+        ((pixel_modification.premultiply_source_alpha_fixed16_scaled >> i) & 1)) {
+      // The guest factor is the alpha before the 16-bit fixed divide by 32.
+      a_.OpMul(dxbc::Dest::R(gamma_temp, 0b0001), source_alpha, dxbc::Src::LF(32.0f));
+      source_alpha = dxbc::Src::R(gamma_temp, dxbc::Src::kXXXX);
     }
-    if ((pixel_modification.premultiply_alpha_by_source_alpha >> i) & 1) {
+    if (premultiply_color) {
+      a_.OpMul(dxbc::Dest::R(system_temp_color, 0b0111), dxbc::Src::R(system_temp_color),
+               source_alpha);
+    }
+    if (premultiply_alpha) {
       a_.OpMul(dxbc::Dest::R(system_temp_color, 0b1000),
-               dxbc::Src::R(system_temp_color, dxbc::Src::kWWWW),
-               dxbc::Src::R(system_temp_color, dxbc::Src::kWWWW));
+               dxbc::Src::R(system_temp_color, dxbc::Src::kWWWW), source_alpha);
     }
     a_.OpMov(dxbc::Dest::O(i), dxbc::Src::R(system_temp_color));
   }
@@ -1083,9 +1091,15 @@ void DXBCShaderTranslator::CompletePixelShaderAlphaToMask() {
 
   in_position_used_ |= 0b0011;
   a_.OpFToU(dxbc::Dest::R(temp, 0b0011), dxbc::Src::V1D(in_reg_ps_position_));
-  a_.OpAnd(dxbc::Dest::R(temp, 0b0010), dxbc::Src::R(temp, dxbc::Src::kYYYY), dxbc::Src::LU(1));
-  a_.OpBFI(temp_x_dest, dxbc::Src::LU(1), dxbc::Src::LU(1), temp_x_src,
-           dxbc::Src::R(temp, dxbc::Src::kYYYY));
+  // Every host pixel of a guest pixel takes that guest pixel's offset.
+  if (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1) {
+    a_.OpUDiv(dxbc::Dest::R(temp, 0b0011), dxbc::Dest::Null(), dxbc::Src::R(temp),
+              dxbc::Src::LU(draw_resolution_scale_x_, draw_resolution_scale_y_, 1, 1));
+  }
+  // The offset index in the quad is (x & 1) | ((y & 1) << 1).
+  a_.OpAnd(temp_x_dest, temp_x_src, dxbc::Src::LU(1));
+  a_.OpBFI(temp_x_dest, dxbc::Src::LU(1), dxbc::Src::LU(1), dxbc::Src::R(temp, dxbc::Src::kYYYY),
+           temp_x_src);
   a_.OpIShL(temp_x_dest, temp_x_src, dxbc::Src::LU(1));
   a_.OpUBFE(temp_x_dest, dxbc::Src::LU(2), temp_x_src, alpha_to_mask_constant_src);
   a_.OpUToF(temp_x_dest, temp_x_src);
@@ -1105,12 +1119,14 @@ void DXBCShaderTranslator::CompletePixelShaderAlphaToMask() {
   }
   if (!sample_count || sample_count == 4) {
     // Check sample 0 first, CompletePixelShaderAlphaToMaskSample initializes the result with it.
-    CompletePixelShaderAlphaToMaskSample(true, 0, 0.75f, temp_x_src, 1.0f / 16.0f, coverage_temp,
+    // The thresholds rise in guest sample order. Without ROV, host samples 1 and 2 are swapped.
+    const u32 sample_1 = edram_rov_used_ ? 1 : 2;
+    CompletePixelShaderAlphaToMaskSample(true, 0, 0.25f, temp_x_src, 1.0f / 16.0f, coverage_temp,
                                          coverage_temp_component, temp, 1);
-    CompletePixelShaderAlphaToMaskSample(false, 1, 0.25f, temp_x_src, 1.0f / 16.0f, coverage_temp,
-                                         coverage_temp_component, temp, 1);
-    CompletePixelShaderAlphaToMaskSample(false, 2, 0.5f, temp_x_src, 1.0f / 16.0f, coverage_temp,
-                                         coverage_temp_component, temp, 1);
+    CompletePixelShaderAlphaToMaskSample(false, sample_1, 0.5f, temp_x_src, 1.0f / 16.0f,
+                                         coverage_temp, coverage_temp_component, temp, 1);
+    CompletePixelShaderAlphaToMaskSample(false, 3 - sample_1, 0.75f, temp_x_src, 1.0f / 16.0f,
+                                         coverage_temp, coverage_temp_component, temp, 1);
     CompletePixelShaderAlphaToMaskSample(false, 3, 1.0f, temp_x_src, 1.0f / 16.0f, coverage_temp,
                                          coverage_temp_component, temp, 1);
   }

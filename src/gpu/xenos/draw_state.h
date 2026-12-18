@@ -93,6 +93,81 @@ inline bool IsPrimitivePolygonal(const xenos::RegisterFile& regs) {
                               regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type);
 }
 
+/** Host side of GetFlatInterpolatorCopies. */
+struct FlatInterpolationHost {
+  /** The pixel shader modification has a bit for the copies, which the interlock lacks. */
+  bool copies_supported = false;
+  /** A built-in geometry shader, which does not pass the copies, expands the primitives. */
+  bool geometry_shader = false;
+  /** Interpolator locations of the stage before the rasterizer and of the pixel shader. */
+  u32 max_output_locations = 0;
+  u32 max_input_locations = 0;
+};
+
+/**
+ * Returns the interpolators of interpolator_mask with a clear SQ_INTERPOLATOR_CNTL::param_shade
+ * bit, which the pixel shader takes from Flat copies after the other interpolators, or 0 when the
+ * draw keeps them interpolated: for points, whose host vertices share the interpolators, and when
+ * the copies do not fit in the host locations.
+ */
+inline u32 GetFlatInterpolatorCopies(const xenos::RegisterFile& regs, u32 interpolator_mask,
+                                     const FlatInterpolationHost& host) {
+  const u32 flat = interpolator_mask &
+                   ~static_cast<u32>(regs.Get<xenos::reg::SQ_INTERPOLATOR_CNTL>().param_shade);
+  if (!flat || !host.copies_supported || host.geometry_shader ||
+      regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type == xenos::PrimitiveType::kPointList) {
+    return 0;
+  }
+  const u32 locations = 2 * static_cast<u32>(std::popcount(interpolator_mask));
+  if (locations > host.max_output_locations || locations > host.max_input_locations) {
+    return 0;
+  }
+  return flat;
+}
+
+/**
+ * Whether the host takes the Flat interpolator copies from the last vertex of each primitive, for
+ * PA_SU_SC_MODE_CNTL::provoking_vtx_last, rather than from the first. Triangle fans, polygons,
+ * quad lists and quad strips, which become triangle lists, and rectangle lists keep the first
+ * vertex.
+ */
+inline bool IsHostProvokingVertexLast(const xenos::RegisterFile& regs, bool interpolators_flat,
+                                      bool host_provoking_vertex_last) {
+  if (!interpolators_flat || !host_provoking_vertex_last ||
+      !regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().provoking_vtx_last) {
+    return false;
+  }
+  switch (regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type) {
+    case xenos::PrimitiveType::kTriangleFan:
+    case xenos::PrimitiveType::kPolygon:
+    case xenos::PrimitiveType::kQuadList:
+    case xenos::PrimitiveType::kQuadStrip:
+    case xenos::PrimitiveType::kRectangleList:
+      return false;
+    default:
+      return true;
+  }
+}
+
+/**
+ * Whether the vertex shader writes the serial number of SQ_PROGRAM_CNTL::gen_index_vtx to r2.x.
+ * Domain shaders have no vertex index and keep r2.x at 0.
+ */
+inline bool IsVertexGenIndexWritten(const xenos::RegisterFile& regs,
+                                    Shader::HostVertexShaderType host_vertex_shader_type) {
+  return regs.Get<xenos::reg::SQ_PROGRAM_CNTL>().gen_index_vtx &&
+         !Shader::IsHostVertexShaderTypeDomain(host_vertex_shader_type);
+}
+
+/**
+ * Whether the vertex shader divides its position by |W| for PA_SU_SC_MODE_CNTL::persp_corr_dis,
+ * which only changes draws with interpolators.
+ */
+inline bool IsPerspectiveCorrectionDisabled(const xenos::RegisterFile& regs,
+                                            u32 interpolator_mask) {
+  return interpolator_mask && regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().persp_corr_dis;
+}
+
 /** Reports whether any samples to rasterize can be generated with the current state. */
 REX_GPU_XENOS_API bool IsRasterizationPotentiallyDone(const xenos::RegisterFile& regs,
                                                       bool primitive_polygonal);
@@ -356,6 +431,11 @@ GetMinMaxSourceAlphaPremultiply(const xenos::RegisterFile& regs, u32 rt_index);
 struct MinMaxSourceAlphaPremultiplyMasks {
   u32 color = 0;
   u32 alpha = 0;
+  /**
+   * Render targets of color or alpha whose source alpha reaches the pre-multiply divided by 32,
+   * as a 16-bit fixed host render target stores it, so it is multiplied by alpha * 32.
+   */
+  u32 fixed16_scaled = 0;
 };
 
 /**
@@ -363,9 +443,12 @@ struct MinMaxSourceAlphaPremultiplyMasks {
  * where the color or the alpha is written.
  *
  * @param normalized_color_mask The draw's color mask from GetNormalizedColorMask.
+ * @param rg16_remapped Whether k_16_16 host render targets take the divide by 32.
+ * @param rgba16_remapped Whether k_16_16_16_16 host render targets take the divide by 32.
  */
 REX_GPU_XENOS_API MinMaxSourceAlphaPremultiplyMasks
-GetMinMaxSourceAlphaPremultiplyMasks(const xenos::RegisterFile& regs, u32 normalized_color_mask);
+GetMinMaxSourceAlphaPremultiplyMasks(const xenos::RegisterFile& regs, u32 normalized_color_mask,
+                                     bool rg16_remapped = false, bool rgba16_remapped = false);
 
 /** Whether a blend factor reads the source color or alpha, which has a dual-source variant. */
 constexpr bool IsSourceBlendFactor(xenos::BlendFactor factor) {

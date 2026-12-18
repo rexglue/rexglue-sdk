@@ -239,6 +239,12 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   VulkanFeatures<VkPhysicalDeviceDepthBiasControlFeaturesEXT,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_BIAS_CONTROL_FEATURES_EXT>
       features_ext_depth_bias_control;
+  VulkanFeatures<VkPhysicalDeviceProvokingVertexFeaturesEXT,
+                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT>
+      features_ext_provoking_vertex;
+  auto properties_ext_provoking_vertex =
+      objects::BuildStructure<VkPhysicalDeviceProvokingVertexPropertiesEXT>(
+          VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_PROPERTIES_EXT);
   VulkanFeatures<VkPhysicalDeviceFaultFeaturesEXT,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT>
       features_ext_device_fault;
@@ -294,6 +300,11 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     }
     if (device->extensions_.ext_EXT_depth_bias_control) {
       features_ext_depth_bias_control.Link(supported_features_2, device_create_info);
+    }
+    if (device->extensions_.ext_EXT_provoking_vertex) {
+      features_ext_provoking_vertex.Link(supported_features_2, device_create_info);
+      properties_ext_provoking_vertex.pNext = properties_2.pNext;
+      properties_2.pNext = &properties_ext_provoking_vertex;
     }
     if (device->extensions_.ext_EXT_device_fault) {
       features_ext_device_fault.Link(supported_features_2, device_create_info);
@@ -611,6 +622,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
       REX_VK_FEATURE_2(features_khr_portability_subset, pointPolygons)
       REX_VK_FEATURE_2(features_khr_portability_subset, separateStencilMaskRef)
       REX_VK_FEATURE_2(features_khr_portability_subset, shaderSampleRateInterpolationFunctions)
+      REX_VK_FEATURE_2(features_khr_portability_subset, tessellationIsolines)
     }
   } else {
     REX_VK_FEATURE_IMPLIED(constantAlphaColorBlendFactors)
@@ -619,6 +631,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     REX_VK_FEATURE_IMPLIED(pointPolygons)
     REX_VK_FEATURE_IMPLIED(separateStencilMaskRef)
     REX_VK_FEATURE_IMPLIED(shaderSampleRateInterpolationFunctions)
+    REX_VK_FEATURE_IMPLIED(tessellationIsolines)
   }
 
   if (creation.ext_1_2_KHR_shader_float_controls) {
@@ -670,6 +683,13 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
       REX_VK_FEATURE_2(features_ext_depth_bias_control,
                        leastRepresentableValueForceUnormRepresentation)
       REX_VK_FEATURE_2(features_ext_depth_bias_control, depthBiasExact)
+    }
+  }
+
+  if (device->extensions_.ext_EXT_provoking_vertex) {
+    if (with_gpu_emulation) {
+      REX_VK_FEATURE_2(features_ext_provoking_vertex, provokingVertexLast)
+      REX_VK_PROPERTY_2(properties_ext_provoking_vertex, provokingVertexModePerPipeline)
     }
   }
 

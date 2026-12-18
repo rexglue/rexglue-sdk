@@ -154,6 +154,7 @@ class VulkanDevice : public rex::NonCopyable {
     bool pointPolygons = false;
     bool separateStencilMaskRef = false;
     bool shaderSampleRateInterpolationFunctions = false;
+    bool tessellationIsolines = false;
 
     // VK_KHR_driver_properties (#197, promoted to 1.2)
 
@@ -210,6 +211,16 @@ class VulkanDevice : public rex::NonCopyable {
       return depthBiasControl && leastRepresentableValueForceUnormRepresentation && depthBiasExact;
     }
 
+    // VK_EXT_provoking_vertex (#255)
+
+    bool provokingVertexLast = false;
+    bool provokingVertexModePerPipeline = false;
+
+    /** Whether pipelines in one render pass may mix the first and the last provoking vertex. */
+    bool SupportsProvokingVertexLastPerPipeline() const {
+      return provokingVertexLast && provokingVertexModePerPipeline;
+    }
+
     // VK_EXT_device_fault (#342)
 
     bool deviceFault = false;
@@ -247,6 +258,8 @@ class VulkanDevice : public rex::NonCopyable {
     bool ext_1_3_KHR_dynamic_rendering = false;
     // Optional features need their own flags.
     bool ext_EXT_depth_bias_control = false;
+    // Optional features need their own flags.
+    bool ext_EXT_provoking_vertex = false;
     // Usable when Properties::deviceFault is set.
     bool ext_EXT_device_fault = false;
   };

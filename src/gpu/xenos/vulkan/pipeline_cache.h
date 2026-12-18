@@ -86,22 +86,33 @@ class VulkanPipelineCache {
   // Analyze shader microcode on the translator thread.
   void AnalyzeShaderUCode(Shader& shader);
 
+  /**
+   * Returns the interpolators of interpolator_mask the draw flat shades from their Flat copies, 0
+   * for none. Draws with any pass true to the shader
+   * modifications.
+   */
+  u32 GetCurrentFlatInterpolators(
+      const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
+      u32 interpolator_mask) const;
+
   // The shader must have microcode analyzed.
   SPIRVShaderTranslator::Modification GetCurrentVertexShaderModification(
       const Shader& shader, Shader::HostVertexShaderType host_vertex_shader_type,
-      u32 interpolator_mask, bool ps_param_gen_used) const;
+      u32 interpolator_mask, bool ps_param_gen_used, bool flat_interpolator_copies) const;
   SPIRVShaderTranslator::Modification GetCurrentPixelShaderModification(
       const Shader& shader, u32 interpolator_mask, u32 param_gen_pos,
-      xenos::reg::RB_DEPTHCONTROL normalized_depth_control) const;
+      xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool interpolators_flat) const;
 
   bool TranslateShaders(VulkanShader::VulkanTranslation* vertex_shader,
                         VulkanShader::VulkanTranslation* pixel_shader);
+  /** rasterizer_discard_out: the pipeline discards the primitives before rasterization. */
   bool ConfigurePipeline(
       VulkanShader::VulkanTranslation* vertex_shader, VulkanShader::VulkanTranslation* pixel_shader,
       const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
       xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
       VulkanRenderTargetCache::RenderPassKey render_pass_key, VkPipeline& pipeline_out,
-      const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out = nullptr);
+      const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out = nullptr,
+      bool* rasterizer_discard_out = nullptr);
   /** Waits until the creation threads have created every queued pipeline. */
   void AwaitPipelineCreation();
   void GetPipelineAndLayoutByHandle(void* handle, VkPipeline& pipeline_out,
@@ -190,12 +201,14 @@ class VulkanPipelineCache {
     xenos::StencilOp stencil_back_depth_fail_op : 3;
     xenos::CompareFunction stencil_back_compare_op : 3;
     u32 sample_rate_shading : 1;
-    u32 padding : 19;
+    /** Flat interpolators take the last vertex of each primitive, from VK_EXT_provoking_vertex. */
+    u32 provoking_vertex_last : 1;
+    u32 padding : 18;
 
     /** Filled only for the attachments present in the render pass object. */
     PipelineRenderTarget render_targets[xenos::kMaxColorRenderTargets];
 
-    static constexpr u32 kVersion = 0x20261208;
+    static constexpr u32 kVersion = 0x20261214;
     PipelineDescription() {
       Reset();
     }
@@ -333,13 +346,13 @@ class VulkanPipelineCache {
 
   bool IsPipelineSupported(const PipelineDescription& description) const;
 
+  /** Whether a built-in geometry shader expands the primitives, as GetCurrentStateDescription. */
+  static bool IsGeometryShaderUsed(
+      const PrimitiveProcessor::ProcessingResult& primitive_processing_result);
   static bool GetGeometryShaderKey(PipelineGeometryShader geometry_shader_type,
                                    SPIRVShaderTranslator::Modification vertex_shader_modification,
                                    SPIRVShaderTranslator::Modification pixel_shader_modification,
                                    GeometryShaderKey& key_out);
-  static u32 GetTessellationPatchControlPointCount(
-      Shader::HostVertexShaderType host_vertex_shader_type,
-      xenos::TessellationMode tessellation_mode);
   VkShaderModule GetTessellationVertexShader(bool adaptive);
   VkShaderModule GetTessellationControlShader(Shader::HostVertexShaderType host_vertex_shader_type,
                                               xenos::TessellationMode tessellation_mode);

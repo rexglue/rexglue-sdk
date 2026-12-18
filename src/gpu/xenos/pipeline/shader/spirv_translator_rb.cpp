@@ -573,6 +573,17 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
                 builder_->createAccessChain(spv::StorageClassInput, input_fragment_coordinates_,
                                             id_vector_temp_),
                 spv::NoPrecision));
+        // Every host pixel of a guest pixel takes that guest pixel's offset.
+        if (draw_resolution_scale_x_ > 1) {
+          alpha_to_coverage_position_x =
+              builder_->createBinOp(spv::OpUDiv, type_uint, alpha_to_coverage_position_x,
+                                    builder_->makeUintConstant(draw_resolution_scale_x_));
+        }
+        if (draw_resolution_scale_y_ > 1) {
+          alpha_to_coverage_position_y =
+              builder_->createBinOp(spv::OpUDiv, type_uint, alpha_to_coverage_position_y,
+                                    builder_->makeUintConstant(draw_resolution_scale_y_));
+        }
         spv::Id alpha_to_coverage_offset = builder_->createTriOp(
             spv::OpBitFieldUExtract, type_uint, alpha_to_mask,
             builder_->createBinOp(
@@ -643,12 +654,13 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
             host_sample_2 = 1;
             host_sample_3 = 3;
           }
+          // The thresholds rise in sample order.
           sample_mask =
-              alpha_to_coverage_apply_sample(sample_mask, 0, host_sample_0, 0.75f, 1.0f / 16.0f);
+              alpha_to_coverage_apply_sample(sample_mask, 0, host_sample_0, 0.25f, 1.0f / 16.0f);
           sample_mask =
-              alpha_to_coverage_apply_sample(sample_mask, 1, host_sample_1, 0.25f, 1.0f / 16.0f);
+              alpha_to_coverage_apply_sample(sample_mask, 1, host_sample_1, 0.5f, 1.0f / 16.0f);
           sample_mask =
-              alpha_to_coverage_apply_sample(sample_mask, 2, host_sample_2, 0.5f, 1.0f / 16.0f);
+              alpha_to_coverage_apply_sample(sample_mask, 2, host_sample_2, 0.75f, 1.0f / 16.0f);
           return alpha_to_coverage_apply_sample(sample_mask, 3, host_sample_3, 1.0f, 1.0f / 16.0f);
         };
         spv::Id alpha_to_coverage_mask =
@@ -1331,6 +1343,12 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
             (pixel_modification.premultiply_alpha_by_source_alpha >> color_target_index) & 1;
         if (premultiply_color || premultiply_alpha) {
           spv::Id source_alpha = builder_->createCompositeExtract(color, type_float, 3);
+          if ((pixel_modification.premultiply_source_alpha_fixed16_scaled >> color_target_index) &
+              1) {
+            // The guest factor is the alpha before the 16-bit fixed divide by 32.
+            source_alpha = builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, source_alpha,
+                                                              builder_->makeFloatConstant(32.0f));
+          }
           if (premultiply_color) {
             color = builder_->createCompositeInsert(
                 builder_->CreateNoContractionBinOp(
@@ -1350,8 +1368,9 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
           }
           if (premultiply_alpha) {
             color = builder_->createCompositeInsert(
-                builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, source_alpha,
-                                                   source_alpha),
+                builder_->CreateNoContractionBinOp(
+                    spv::OpFMul, type_float, builder_->createCompositeExtract(color, type_float, 3),
+                    source_alpha),
                 color, type_float4, 3);
           }
         }
@@ -1393,6 +1412,20 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
       depth = SPIRVShaderTranslator::Depth20e4To32(*builder_, depth_float24, 0, true, false,
                                                    ext_inst_glsl_std_450_);
       builder_->createStore(depth, output_fragment_depth_);
+    } else if (GetCurrentShader().IsDepthWritten()) {
+      // Float24 oDepth is scaled 0...1 to host 0...0.5, viewport scaling skips oDepth.
+      spv::Id depth = builder_->createLoad(output_fragment_depth_, spv::NoPrecision);
+      spv::Id depth_is_float24 = builder_->createBinOp(
+          spv::OpINotEqual, type_bool,
+          builder_->createBinOp(spv::OpBitwiseAnd, type_uint, main_system_constant_flags_,
+                                builder_->makeUintConstant(kSysFlagDepthFloat24)),
+          const_uint_0_);
+      builder_->createStore(builder_->createTriOp(spv::OpSelect, type_float, depth_is_float24,
+                                                  builder_->CreateNoContractionBinOp(
+                                                      spv::OpFMul, type_float, depth,
+                                                      builder_->makeFloatConstant(0.5f)),
+                                                  depth),
+                            output_fragment_depth_);
     }
   }
 

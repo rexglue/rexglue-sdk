@@ -163,6 +163,8 @@ inline DeviceRequest ResolveDeviceRequest(const DeviceRequestInput& input,
       REX_VK_STRUCT_EXTENSION(EXT_robustness2)
       // Exact depth bias in constant units on floating point depth buffers.
       REX_VK_STRUCT_EXTENSION(EXT_depth_bias_control)
+      // Flat shading from the last vertex of a primitive.
+      REX_VK_STRUCT_EXTENSION(EXT_provoking_vertex)
     }
     if (api_version >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
       REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_spirv_1_4, 1, 2)

@@ -38,6 +38,7 @@ add_executable(
   gpu/resolve_downscale_test.cpp
   gpu/texture_border_color_test.cpp
   gpu/primitive_processor_simd_test.cpp
+  gpu/primitive_conversion_test.cpp
   gpu/xenos_provider_test.cpp
   gpu/imgui_overlay_test.cpp
   gpu/xenos_base_test.cpp
@@ -51,6 +52,7 @@ add_executable(
   gpu/headless_test.cpp
   gpu/draw_state_test.cpp
   gpu/vulkan_blend_factor_test.cpp
+  gpu/vulkan_render_target_formats_test.cpp
   gpu/dual_source_blend_test.cpp
   gpu/draw_range_gather_test.cpp
   gpu/dxbc_operand_test.cpp
@@ -68,18 +70,24 @@ add_executable(
   gpu/draw_path_benchmark_test.cpp
   gpu/draw_extent_estimator_test.cpp
   gpu/tessellation_glsl_test.cpp
+  gpu/line_tessellation_test.cpp
   gpu/xenos_counters_test.cpp
   gpu/gpu_timestamp_ring_test.cpp
   gpu/vulkan_texture_descriptor_reuse_test.cpp
   gpu/vulkan_constant_buffer_binding_test.cpp
   gpu/vulkan_shared_memory_descriptor_test.cpp
   gpu/vulkan_shared_memory_usage_test.cpp
+  gpu/vulkan_guest_dynamic_state_test.cpp
+  gpu/vulkan_transfer_component16_test.cpp
   gpu/vulkan_sampler_memo_test.cpp
   gpu/depth_bias_factor_test.cpp
   gpu/vulkan_device_request_test.cpp
   gpu/vulkan_device_fault_test.cpp
   gpu/vulkan_rendering_attachments_test.cpp
   gpu/vulkan_interlock_render_passes_test.cpp
+  gpu/flat_interpolation_test.cpp
+  gpu/vertex_gen_index_test.cpp
+  gpu/screen_space_interpolation_test.cpp
   gpu/vulkan_binding_benchmark_test.cpp
   gpu/geometry_shader_distances_test.cpp
   gpu/pipeline_storage_test.cpp

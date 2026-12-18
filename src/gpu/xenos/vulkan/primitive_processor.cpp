@@ -42,11 +42,13 @@ bool VulkanPrimitiveProcessor::Initialize() {
   bool rectangle_lists_supported_without_vs_expansion =
       geometry_shader_primitive_emulation_allowed &&
       !command_processor_.GetVulkanSettings().force_expand_rectangle_lists_in_vs.Get();
+  bool line_tessellation_supported =
+      device_properties.tessellationShader && device_properties.tessellationIsolines;
 
   if (!InitializeCommon(
           device_properties.fullDrawIndexUint32, kTriangleFansSupportedWithoutConversion, false,
           quad_lists_supported_without_conversion, point_sprites_supported_without_vs_expansion,
-          rectangle_lists_supported_without_vs_expansion)) {
+          rectangle_lists_supported_without_vs_expansion, line_tessellation_supported)) {
     Shutdown();
     return false;
   }

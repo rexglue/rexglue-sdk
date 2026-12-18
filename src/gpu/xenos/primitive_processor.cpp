@@ -38,7 +38,8 @@ bool PrimitiveProcessor::InitializeCommon(bool full_32bit_vertex_indices_support
                                           bool triangle_fans_supported, bool line_loops_supported,
                                           bool quad_lists_supported,
                                           bool point_sprites_supported_without_vs_expansion,
-                                          bool rectangle_lists_supported_without_vs_expansion) {
+                                          bool rectangle_lists_supported_without_vs_expansion,
+                                          bool line_tessellation_supported) {
   full_32bit_vertex_indices_used_ = full_32bit_vertex_indices_supported;
   convert_triangle_fans_to_lists_ =
       !triangle_fans_supported || settings_.force_convert_triangle_fans_to_lists.Get();
@@ -48,6 +49,7 @@ bool PrimitiveProcessor::InitializeCommon(bool full_32bit_vertex_indices_support
       !quad_lists_supported || settings_.force_convert_quad_lists_to_triangle_lists.Get();
   expand_point_sprites_in_vs_ = !point_sprites_supported_without_vs_expansion;
   expand_rectangle_lists_in_vs_ = !rectangle_lists_supported_without_vs_expansion;
+  line_tessellation_used_ = line_tessellation_supported;
 
   size_t builtin_index_buffer_size = 0;
   u32 builtin_ib_two_triangle_strip_count = 0;
@@ -162,12 +164,29 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
   auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
 
   // VGT_OUTPUT_PATH_CNTL only applies in the explicit major mode, titles leave it set otherwise.
-  xenos::PrimitiveType guest_primitive_type = vgt_draw_initiator.prim_type;
-  xenos::PrimitiveType host_primitive_type = guest_primitive_type;
   bool tessellation_enabled =
       xenos::IsMajorModeExplicit(vgt_draw_initiator.major_mode, vgt_draw_initiator.prim_type) &&
       regs.Get<xenos::reg::VGT_OUTPUT_PATH_CNTL>().path_select ==
           xenos::VGTOutputPath::kTessellationEnable;
+  // The type the guest indices are processed as.
+  xenos::PrimitiveType guest_primitive_type = vgt_draw_initiator.prim_type;
+  if (!tessellation_enabled) {
+    switch (guest_primitive_type) {
+      case xenos::PrimitiveType::kPolygon:
+        // A convex polygon, drawn as a fan.
+        guest_primitive_type = xenos::PrimitiveType::kTriangleFan;
+        break;
+      case xenos::PrimitiveType::k2DLineStrip:
+        guest_primitive_type = xenos::PrimitiveType::kLineStrip;
+        break;
+      case xenos::PrimitiveType::k2DTriStrip:
+        guest_primitive_type = xenos::PrimitiveType::kTriangleStrip;
+        break;
+      default:
+        break;
+    }
+  }
+  xenos::PrimitiveType host_primitive_type = guest_primitive_type;
   xenos::TessellationMode tessellation_mode = regs.Get<xenos::reg::VGT_HOS_CNTL>().tess_mode;
   const bool adaptive_tessellation =
       tessellation_enabled && tessellation_mode == xenos::TessellationMode::kAdaptive;
@@ -175,6 +194,21 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
   if (tessellation_enabled) {
     host_vertex_shader_type = static_cast<Shader::HostVertexShaderType>(-1);
     switch (guest_primitive_type) {
+      case xenos::PrimitiveType::kLineList:
+      case xenos::PrimitiveType::kLineStrip:
+        if (!line_tessellation_used_) {
+          break;
+        }
+        host_primitive_type = xenos::PrimitiveType::kLineList;
+        switch (tessellation_mode) {
+          case xenos::TessellationMode::kDiscrete:
+          case xenos::TessellationMode::kContinuous:
+            host_vertex_shader_type = Shader::HostVertexShaderType::kLineDomainCPIndexed;
+            break;
+          default:
+            break;
+        }
+        break;
       case xenos::PrimitiveType::kTriangleList:
       case xenos::PrimitiveType::kTriangleFan:
       case xenos::PrimitiveType::kTriangleStrip:
@@ -190,13 +224,28 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
         break;
       case xenos::PrimitiveType::kQuadList:
         switch (tessellation_mode) {
-          // Quad strips would need conversion to quad lists and are unsupported.
           case xenos::TessellationMode::kDiscrete:
           case xenos::TessellationMode::kContinuous:
             host_vertex_shader_type = Shader::HostVertexShaderType::kQuadDomainCPIndexed;
             break;
           default:
             break;
+        }
+        break;
+      case xenos::PrimitiveType::kQuadStrip:
+        host_primitive_type = xenos::PrimitiveType::kQuadList;
+        switch (tessellation_mode) {
+          case xenos::TessellationMode::kDiscrete:
+          case xenos::TessellationMode::kContinuous:
+            host_vertex_shader_type = Shader::HostVertexShaderType::kQuadDomainCPIndexed;
+            break;
+          default:
+            break;
+        }
+        break;
+      case xenos::PrimitiveType::kLinePatch:
+        if (line_tessellation_used_) {
+          host_vertex_shader_type = Shader::HostVertexShaderType::kLineDomainPatchIndexed;
         }
         break;
       case xenos::PrimitiveType::kTrianglePatch:
@@ -251,6 +300,9 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
         if (convert_quad_lists_to_triangle_lists_) {
           host_primitive_type = xenos::PrimitiveType::kTriangleList;
         }
+        break;
+      case xenos::PrimitiveType::kQuadStrip:
+        host_primitive_type = xenos::PrimitiveType::kTriangleList;
         break;
       default:
         REXGPU_ERROR(
@@ -399,6 +451,25 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
             }
           }
           break;
+        case xenos::PrimitiveType::kLineStrip:
+          REX_ASSERT(host_primitive_type == xenos::PrimitiveType::kLineList);
+          cacheable.host_draw_vertex_count =
+              GetLineStripListIndexCount(cacheable.host_draw_vertex_count);
+          if (cacheable.host_draw_vertex_count) {
+            cacheable.index_buffer_type = ProcessedIndexBufferType::kHostConverted;
+            auto host_indices =
+                reinterpret_cast<u16*>(RequestHostConvertedIndexBufferForCurrentFrame(
+                    xenos::IndexFormat::kInt16, cacheable.host_draw_vertex_count, false, 0,
+                    cacheable.host_index_buffer_handle));
+            if (!host_indices) {
+              return false;
+            }
+            for (u32 i = 1; i < guest_draw_vertex_count; ++i) {
+              *(host_indices++) = static_cast<u16>(i - 1);
+              *(host_indices++) = static_cast<u16>(i);
+            }
+          }
+          break;
         case xenos::PrimitiveType::kLineLoop:
           // The extra closing index counts as 0 in the vertex shaders.
           REX_ASSERT(host_primitive_type == xenos::PrimitiveType::kLineStrip);
@@ -416,6 +487,34 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
           REX_ASSERT(builtin_ib_offset_quad_lists_to_triangle_lists_ != SIZE_MAX);
           cacheable.host_index_buffer_handle = builtin_ib_offset_quad_lists_to_triangle_lists_;
           break;
+        case xenos::PrimitiveType::kQuadStrip: {
+          const bool to_quad_list = host_primitive_type == xenos::PrimitiveType::kQuadList;
+          REX_ASSERT(to_quad_list || host_primitive_type == xenos::PrimitiveType::kTriangleList);
+          cacheable.host_draw_vertex_count =
+              to_quad_list ? GetQuadStripQuadListIndexCount(cacheable.host_draw_vertex_count)
+                           : GetQuadStripTriangleListIndexCount(cacheable.host_draw_vertex_count);
+          if (cacheable.host_draw_vertex_count) {
+            cacheable.index_buffer_type = ProcessedIndexBufferType::kHostConverted;
+            auto host_indices =
+                reinterpret_cast<u16*>(RequestHostConvertedIndexBufferForCurrentFrame(
+                    xenos::IndexFormat::kInt16, cacheable.host_draw_vertex_count, false, 0,
+                    cacheable.host_index_buffer_handle));
+            if (!host_indices) {
+              return false;
+            }
+            for (u32 i = 3; i < guest_draw_vertex_count; i += 2) {
+              *(host_indices++) = static_cast<u16>(i - 3);
+              *(host_indices++) = static_cast<u16>(i - 2);
+              *(host_indices++) = static_cast<u16>(i);
+              if (!to_quad_list) {
+                *(host_indices++) = static_cast<u16>(i - 3);
+                *(host_indices++) = static_cast<u16>(i);
+              }
+              *(host_indices++) = static_cast<u16>(i - 1);
+            }
+          }
+          break;
+        }
         default:
           REX_ASSERT_ALWAYS();
           return false;
@@ -508,7 +607,8 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
       // Reset and swap happen in conversion, as indirection only reads shared memory.
       CacheTransaction cache_transaction(
           *this, CacheKey(guest_index_base, guest_draw_vertex_count, guest_index_format,
-                          guest_index_endian, guest_primitive_reset_enabled, guest_primitive_type));
+                          guest_index_endian, guest_primitive_reset_enabled, guest_primitive_type,
+                          false, false, host_primitive_type == xenos::PrimitiveType::kQuadList));
       if (cache_transaction.GetFoundResult()) {
         cacheable = *cache_transaction.GetFoundResult();
       } else {
@@ -530,8 +630,16 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
           case xenos::PrimitiveType::kLineLoop:
             host_index_count_getter = GetLineLoopStripIndexCount;
             break;
+          case xenos::PrimitiveType::kLineStrip:
+            host_index_count_getter = GetLineStripListIndexCount;
+            break;
           case xenos::PrimitiveType::kQuadList:
             host_index_count_getter = GetQuadListTriangleListIndexCount;
+            break;
+          case xenos::PrimitiveType::kQuadStrip:
+            host_index_count_getter = host_primitive_type == xenos::PrimitiveType::kQuadList
+                                          ? GetQuadStripQuadListIndexCount
+                                          : GetQuadStripTriangleListIndexCount;
             break;
           default:
             REX_UNHANDLED_CASE(guest_primitive_type);
@@ -557,9 +665,10 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
           if (!host_indices) {
             return false;
           }
-          ConvertSinglePrimitiveRanges(
-              host_indices, guest_indices, guest_primitive_type, PassthroughIndexTransform(),
-              single_primitive_ranges_.cbegin(), single_primitive_ranges_.cend());
+          ConvertSinglePrimitiveRanges(host_indices, guest_indices, guest_primitive_type,
+                                       host_primitive_type, PassthroughIndexTransform(),
+                                       single_primitive_ranges_.cbegin(),
+                                       single_primitive_ranges_.cend());
         } else {
           auto guest_indices = reinterpret_cast<const u32*>(guest_indices_ptr);
           if (guest_primitive_reset_enabled &&
@@ -584,34 +693,35 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
           auto single_primitive_ranges_beginning = single_primitive_ranges_.cbegin();
           auto single_primitive_ranges_end = single_primitive_ranges_.cend();
           if (full_32bit_vertex_indices_used_) {
-            ConvertSinglePrimitiveRanges(
-                host_indices, guest_indices, guest_primitive_type, PassthroughIndexTransform(),
-                single_primitive_ranges_beginning, single_primitive_ranges_end);
+            ConvertSinglePrimitiveRanges(host_indices, guest_indices, guest_primitive_type,
+                                         host_primitive_type, PassthroughIndexTransform(),
+                                         single_primitive_ranges_beginning,
+                                         single_primitive_ranges_end);
           } else {
             switch (guest_index_endian) {
               case xenos::Endian::kNone:
                 ConvertSinglePrimitiveRanges(host_indices, guest_indices, guest_primitive_type,
-                                             To24NonSwappingIndexTransform(),
+                                             host_primitive_type, To24NonSwappingIndexTransform(),
                                              single_primitive_ranges_beginning,
                                              single_primitive_ranges_end);
                 break;
               case xenos::Endian::k8in16:
                 ConvertSinglePrimitiveRanges(host_indices, guest_indices, guest_primitive_type,
-                                             To24Swapping8In16IndexTransform(),
+                                             host_primitive_type, To24Swapping8In16IndexTransform(),
                                              single_primitive_ranges_beginning,
                                              single_primitive_ranges_end);
                 break;
               case xenos::Endian::k8in32:
                 ConvertSinglePrimitiveRanges(host_indices, guest_indices, guest_primitive_type,
-                                             To24Swapping8In32IndexTransform(),
+                                             host_primitive_type, To24Swapping8In32IndexTransform(),
                                              single_primitive_ranges_beginning,
                                              single_primitive_ranges_end);
                 break;
               case xenos::Endian::k16in32:
-                ConvertSinglePrimitiveRanges(host_indices, guest_indices, guest_primitive_type,
-                                             To24Swapping16In32IndexTransform(),
-                                             single_primitive_ranges_beginning,
-                                             single_primitive_ranges_end);
+                ConvertSinglePrimitiveRanges(
+                    host_indices, guest_indices, guest_primitive_type, host_primitive_type,
+                    To24Swapping16In32IndexTransform(), single_primitive_ranges_beginning,
+                    single_primitive_ranges_end);
                 break;
               default:
                 REX_UNHANDLED_CASE(guest_index_endian);
@@ -778,7 +888,7 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
     }
   }
 
-  result_out.guest_primitive_type = guest_primitive_type;
+  result_out.guest_primitive_type = vgt_draw_initiator.prim_type;
   result_out.host_primitive_type = host_primitive_type;
   result_out.host_vertex_shader_type = host_vertex_shader_type;
   result_out.tessellation_mode = tessellation_mode;
@@ -830,7 +940,10 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
 REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(TriangleFanToList)
 REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(TriangleStripToList)
 REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION_NO_PASSTHROUGH(LineLoopToStrip)
+REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(LineStripToList)
 REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(QuadListToTriangleList)
+REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(QuadStripToTriangleList)
+REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(QuadStripToQuadList)
 #undef REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION_NO_PASSTHROUGH
 #undef REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION
 

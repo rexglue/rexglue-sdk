@@ -61,6 +61,7 @@ constexpr const char* kOtherRequested[] = {
     "VK_EXT_border_color_swizzle",
     "VK_EXT_robustness2",
     "VK_EXT_depth_bias_control",
+    "VK_EXT_provoking_vertex",
     "VK_KHR_spirv_1_4",
 };
 
@@ -142,6 +143,7 @@ void CheckOtherFlags(const DeviceRequest& request, const u32 api, const bool all
   CHECK(e.ext_EXT_border_color_swizzle == all);
   CHECK(e.ext_EXT_robustness2 == all);
   CHECK(e.ext_EXT_depth_bias_control == all);
+  CHECK(e.ext_EXT_provoking_vertex == all);
   CHECK(e.ext_1_2_KHR_spirv_1_4 == (all || api >= kApi12));
 }
 
@@ -188,6 +190,7 @@ REX_TEST_CASE("The other Vulkan device extension requests are unchanged", "[gpu]
       "VK_EXT_non_seamless_cube_map", "VK_EXT_custom_border_color",
       "VK_EXT_border_color_swizzle",  "VK_EXT_robustness2",
       "VK_EXT_depth_bias_control",
+      "VK_EXT_provoking_vertex",
   };
   std::set<std::string> enabled_12 = enabled_13;
   enabled_12.insert({"VK_KHR_maintenance4", "VK_EXT_shader_demote_to_helper_invocation"});

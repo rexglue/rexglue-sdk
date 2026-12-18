@@ -127,7 +127,13 @@ void main() {
   patch_index = min(patch_index, xe_system_cbuffer.xe_vertex_index_max);
   patch_control_point_indices.x = float(patch_index);
 )";
-    if (IsTriangleDomainHostVertexShaderType(host_vertex_shader_type)) {
+    // A line is one isoline, split by the factor of its only edge.
+    if (IsLineDomainHostVertexShaderType(host_vertex_shader_type)) {
+      source += R"(
+  gl_TessLevelOuter[0] = 1.0;
+  gl_TessLevelOuter[1] = xe_input_value[0];
+)";
+    } else if (IsTriangleDomainHostVertexShaderType(host_vertex_shader_type)) {
       source += R"(
   gl_TessLevelOuter[0] = xe_input_value[1];
   gl_TessLevelOuter[1] = xe_input_value[2];
@@ -163,7 +169,12 @@ void main() {
     source += R"(
   float tessellation_factor = xe_system_cbuffer.xe_tessellation_factor_range_max;
 )";
-    if (IsTriangleDomainHostVertexShaderType(host_vertex_shader_type)) {
+    if (IsLineDomainHostVertexShaderType(host_vertex_shader_type)) {
+      source += R"(
+  gl_TessLevelOuter[0] = 1.0;
+  gl_TessLevelOuter[1] = tessellation_factor;
+)";
+    } else if (IsTriangleDomainHostVertexShaderType(host_vertex_shader_type)) {
       source += R"(
   gl_TessLevelOuter[0] = tessellation_factor;
   gl_TessLevelOuter[1] = tessellation_factor;
