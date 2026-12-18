@@ -131,7 +131,7 @@ std::vector<u32> FirstOperands(const rex::test::DXBCShaderStats& stats, Opcode o
 
 }  // namespace
 
-TEST_CASE("DXBC EDRAM dump shader is a whole container for every key", "[gpu][edram_dump][dxbc]") {
+TEST_CASE("DXBC EDRAM dump shader is a whole container for every key", "[gpu]") {
   for (const auto& [key, options] : AllKeys(false)) {
     INFO("key " << key.key);
     std::vector<u32> shader;
@@ -146,8 +146,7 @@ TEST_CASE("DXBC EDRAM dump shader is a whole container for every key", "[gpu][ed
   }
 }
 
-TEST_CASE("DXBC direct resolve shader stores two blocks of a whole run for every key",
-          "[gpu][edram_dump][dxbc][direct_resolve]") {
+TEST_CASE("DXBC direct resolve shader stores two blocks of a whole run for every key", "[gpu]") {
   for (const auto& [key, options] : AllKeys(true)) {
     INFO("key " << key.key);
     std::vector<u32> shader;
@@ -175,8 +174,7 @@ TEST_CASE("DXBC direct resolve shader stores two blocks of a whole run for every
   }
 }
 
-TEST_CASE("DXBC direct resolve shader is not built with resolution scaling",
-          "[gpu][edram_dump][dxbc][direct_resolve]") {
+TEST_CASE("DXBC direct resolve shader is not built with resolution scaling", "[gpu]") {
   EDRAMDumpShaderKey key;
   key.resource_format = static_cast<u32>(xenos::ColorRenderTargetFormat::k_8_8_8_8);
   EDRAMDumpShaderDXBCOptions options;

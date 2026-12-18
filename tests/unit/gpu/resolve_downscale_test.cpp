@@ -62,7 +62,7 @@ u32 DownscaleAddress(u32 guest_offset, u32 bpb_log2, Scale scale, u32 sample_x, 
 }  // namespace
 
 REX_TEST_CASE("Resolve downscale reads each kept sample where the scaled resolve wrote it",
-              "[gpu][texture][resolve]") {
+              "[gpu]") {
   // Two tiles across and down, so the tile base and the tile order are covered too.
   constexpr u32 kPitch = 64;
   constexpr u32 kHeight = 64;
@@ -103,8 +103,7 @@ REX_TEST_CASE("Resolve downscale reads each kept sample where the scaled resolve
   }
 }
 
-REX_TEST_CASE("Every sample of a tile's scaled data belongs to exactly one 1x block",
-              "[gpu][texture][resolve]") {
+REX_TEST_CASE("Every sample of a tile's scaled data belongs to exactly one 1x block", "[gpu]") {
   for (u32 bpb_log2 = 0; bpb_log2 <= 3; ++bpb_log2) {
     for (Scale scale : kScales) {
       u32 tile_size_1x = (32u * 32u) << bpb_log2;
@@ -132,8 +131,7 @@ REX_TEST_CASE("Every sample of a tile's scaled data belongs to exactly one 1x bl
   }
 }
 
-REX_TEST_CASE("Resolve downscale reads the column-major host runs of each guest run",
-              "[gpu][texture][resolve]") {
+REX_TEST_CASE("Resolve downscale reads the column-major host runs of each guest run", "[gpu]") {
   // 32bpp at 2x2. X = 1 keeps host pixel 2, in the first host run, 8 bytes in.
   REQUIRE(GetResolveDownscaleSourceOffset(4, 2, 2, 2, 0, 0) == 8);
   // Y = 1 (guest byte 16) is the next guest run, 16 * 4 scaled bytes on.

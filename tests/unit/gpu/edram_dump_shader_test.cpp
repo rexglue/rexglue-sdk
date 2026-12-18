@@ -158,7 +158,7 @@ void CheckComputeModule(const std::vector<u32>& words, u32 group_x = 0, u32 grou
 
 }  // namespace
 
-TEST_CASE("EDRAM dump shader is a compute module for every dumpable key", "[gpu][edram_dump]") {
+TEST_CASE("EDRAM dump shader is a compute module for every dumpable key", "[gpu]") {
   EDRAMDumpShaderOptions options;
   for (xenos::MSAASamples msaa : kSampleCounts) {
     for (xenos::ColorRenderTargetFormat format : kColorFormats) {
@@ -176,7 +176,7 @@ TEST_CASE("EDRAM dump shader is a compute module for every dumpable key", "[gpu]
   }
 }
 
-TEST_CASE("EDRAM dump shader is empty for formats it cannot pack", "[gpu][edram_dump]") {
+TEST_CASE("EDRAM dump shader is empty for formats it cannot pack", "[gpu]") {
   EDRAMDumpShaderOptions options;
   for (u32 format : {8u, 9u, 11u, 13u}) {
     INFO("color format " << format);
@@ -192,7 +192,7 @@ TEST_CASE("EDRAM dump shader is empty for formats it cannot pack", "[gpu][edram_
   }
 }
 
-TEST_CASE("EDRAM dump shader binds the descriptor sets it is given", "[gpu][edram_dump]") {
+TEST_CASE("EDRAM dump shader binds the descriptor sets it is given", "[gpu]") {
   EDRAMDumpShaderOptions options;
   options.descriptor_set_dest = 3;
   options.descriptor_set_source = 5;
@@ -211,7 +211,7 @@ TEST_CASE("EDRAM dump shader binds the descriptor sets it is given", "[gpu][edra
   CHECK(ImageComponentTypes(depth) == std::vector<spv::Op>{spv::OpTypeFloat, spv::OpTypeInt});
 }
 
-TEST_CASE("EDRAM dump shader push constants are pitches then offsets", "[gpu][edram_dump]") {
+TEST_CASE("EDRAM dump shader push constants are pitches then offsets", "[gpu]") {
   std::vector<u32> words = BuildEDRAMDumpShaderSPIRV(
       ColorKey(xenos::ColorRenderTargetFormat::k_8_8_8_8), EDRAMDumpShaderOptions());
   std::map<u32, std::map<u32, u32>> member_offsets;
@@ -234,7 +234,7 @@ TEST_CASE("EDRAM dump shader push constants are pitches then offsets", "[gpu][ed
   CHECK(found);
 }
 
-TEST_CASE("EDRAM dump shader stores 64bpp formats as sample pairs", "[gpu][edram_dump]") {
+TEST_CASE("EDRAM dump shader stores 64bpp formats as sample pairs", "[gpu]") {
   EDRAMDumpShaderOptions options;
   auto stride = [&](EDRAMDumpShaderKey key) {
     std::multiset<u32> strides =
@@ -249,7 +249,7 @@ TEST_CASE("EDRAM dump shader stores 64bpp formats as sample pairs", "[gpu][edram
   CHECK(stride(DepthKey(xenos::DepthRenderTargetFormat::kD24FS8)) == 4);
 }
 
-TEST_CASE("EDRAM dump shader tiles follow the resolution scale", "[gpu][edram_dump]") {
+TEST_CASE("EDRAM dump shader tiles follow the resolution scale", "[gpu]") {
   EDRAMDumpShaderOptions native;
   EDRAMDumpShaderOptions scaled;
   scaled.resolution_scale_x = 3;
@@ -282,8 +282,7 @@ TEST_CASE("EDRAM dump shader tiles follow the resolution scale", "[gpu][edram_du
   CHECK(scaled_depth.count(static_cast<u32>(-120)));
 }
 
-TEST_CASE("EDRAM dump shader samples a uint source only for uint color views",
-          "[gpu][edram_dump]") {
+TEST_CASE("EDRAM dump shader samples a uint source only for uint color views", "[gpu]") {
   EDRAMDumpShaderOptions options;
   options.source_is_uint = true;
   CHECK(ImageComponentTypes(BuildEDRAMDumpShaderSPIRV(
@@ -302,7 +301,7 @@ TEST_CASE("EDRAM dump shader samples a uint source only for uint color views",
         std::vector<spv::Op>{spv::OpTypeFloat, spv::OpTypeInt});
 }
 
-TEST_CASE("EDRAM dump shader options affect only the keys they apply to", "[gpu][edram_dump]") {
+TEST_CASE("EDRAM dump shader options affect only the keys they apply to", "[gpu]") {
   EDRAMDumpShaderOptions base;
   auto changes = [&](EDRAMDumpShaderKey key, auto set_option) {
     EDRAMDumpShaderOptions changed = base;
@@ -335,7 +334,7 @@ TEST_CASE("EDRAM dump shader options affect only the keys they apply to", "[gpu]
                       msaa_2x));
 }
 
-TEST_CASE("EDRAM dump shader output is deterministic", "[gpu][edram_dump]") {
+TEST_CASE("EDRAM dump shader output is deterministic", "[gpu]") {
   EDRAMDumpShaderOptions options;
   options.resolution_scale_x = 2;
   options.resolution_scale_y = 2;
@@ -344,8 +343,7 @@ TEST_CASE("EDRAM dump shader output is deterministic", "[gpu][edram_dump]") {
   CHECK(BuildEDRAMDumpShaderSPIRV(key, options) == BuildEDRAMDumpShaderSPIRV(key, options));
 }
 
-TEST_CASE("EDRAM dump pitches and offsets pack where the shader extracts them",
-          "[gpu][edram_dump]") {
+TEST_CASE("EDRAM dump pitches and offsets pack where the shader extracts them", "[gpu]") {
   EDRAMDumpPitches pitches;
   pitches.dest_pitch = 0x2A5;
   pitches.source_pitch = 0x13C;
@@ -373,8 +371,7 @@ EDRAMDumpShaderKey Direct(EDRAMDumpShaderKey key) {
 
 }  // namespace
 
-TEST_CASE("EDRAM direct resolve shader is a compute module for every dumpable key",
-          "[gpu][edram_dump][direct_resolve]") {
+TEST_CASE("EDRAM direct resolve shader is a compute module for every dumpable key", "[gpu]") {
   EDRAMDumpShaderOptions options;
   for (xenos::MSAASamples msaa : kSampleCounts) {
     for (xenos::ColorRenderTargetFormat format : kColorFormats) {
@@ -395,8 +392,7 @@ TEST_CASE("EDRAM direct resolve shader is a compute module for every dumpable ke
   }
 }
 
-TEST_CASE("EDRAM direct resolve shader stores 16-byte blocks to the destination set",
-          "[gpu][edram_dump][direct_resolve]") {
+TEST_CASE("EDRAM direct resolve shader stores 16-byte blocks to the destination set", "[gpu]") {
   EDRAMDumpShaderOptions options;
   options.descriptor_set_dest = 2;
   options.descriptor_set_source = 4;
@@ -411,8 +407,7 @@ TEST_CASE("EDRAM direct resolve shader stores 16-byte blocks to the destination 
   }
 }
 
-TEST_CASE("EDRAM direct resolve shader is empty with resolution scaling",
-          "[gpu][edram_dump][direct_resolve]") {
+TEST_CASE("EDRAM direct resolve shader is empty with resolution scaling", "[gpu]") {
   EDRAMDumpShaderOptions scaled;
   scaled.resolution_scale_x = 2;
   EDRAMDumpShaderKey key = ColorKey(xenos::ColorRenderTargetFormat::k_8_8_8_8);
@@ -421,8 +416,7 @@ TEST_CASE("EDRAM direct resolve shader is empty with resolution scaling",
   CHECK_FALSE(BuildEDRAMDumpShaderSPIRV(key, scaled).empty());
 }
 
-TEST_CASE("EDRAM dump and direct resolve shaders share every push constant offset",
-          "[gpu][edram_dump][direct_resolve]") {
+TEST_CASE("EDRAM dump and direct resolve shaders share every push constant offset", "[gpu]") {
   for (bool direct : {false, true}) {
     EDRAMDumpShaderKey key = ColorKey(xenos::ColorRenderTargetFormat::k_16_16_16_16);
     key.direct_resolve = direct;

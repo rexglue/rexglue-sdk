@@ -28,8 +28,7 @@ using rex::gpu::GetTextureHostExtent;
 
 }  // namespace
 
-REX_TEST_CASE("A scaled resolve texture is larger on the host by the draw scale",
-              "[gpu][texture_cache][resolution_scale]") {
+REX_TEST_CASE("A scaled resolve texture is larger on the host by the draw scale", "[gpu]") {
   auto scaled = GetTextureHostExtent(64, 32, 8, true, 3, 2);
   CHECK(scaled.width == 192);
   CHECK(scaled.height == 64);
@@ -41,8 +40,7 @@ REX_TEST_CASE("A scaled resolve texture is larger on the host by the draw scale"
   CHECK(unscaled.depth_or_array_size == 8);
 }
 
-REX_TEST_CASE("A scaled mip copy is clamped to the footprint in both directions",
-              "[gpu][texture_cache][resolution_scale]") {
+REX_TEST_CASE("A scaled mip copy is clamped to the footprint in both directions", "[gpu]") {
   // The host mip is a column larger than the footprint: 5 * 3 >> 1 = 7, (5 >> 1) * 3 = 6.
   CHECK(GetScaledMipSize(5, 3, 1) == 7);
   CHECK(GetScaledMipFootprint(5, 3, 1) == 6);
@@ -54,7 +52,7 @@ REX_TEST_CASE("A scaled mip copy is clamped to the footprint in both directions"
 }
 
 REX_TEST_CASE("A scaled mip copy is never empty and never leaves the footprint or the mip",
-              "[gpu][texture_cache][resolution_scale]") {
+              "[gpu]") {
   // Up to TextureCache::kMaxDrawResolutionScaleAlongAxis.
   for (u32 scale = 1; scale <= 7; ++scale) {
     for (u32 base = 1; base <= 300; ++base) {
@@ -79,7 +77,7 @@ REX_TEST_CASE("A scaled mip copy is never empty and never leaves the footprint o
 }
 
 REX_TEST_CASE("A block-compressed scaled mip copy box stays in the footprint and the host mip",
-              "[gpu][texture_cache][resolution_scale]") {
+              "[gpu]") {
   // Guest width 4 at scale 5, level 3: the footprint is RoundUpNonZero(1 * 5, 4) = 8 wide, the
   // host mip 20 >> 3 = 2, padded to one block of 4.
   CHECK(ClampScaledMipCopyBoxExtent(4, 5, 3, 8, 4) == 4);

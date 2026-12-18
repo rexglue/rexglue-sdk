@@ -378,8 +378,7 @@ rex::gpu::draw_state::ResolveRequest ColorResolve(u32 base_tiles, u32 width_div_
 
 }  // namespace
 
-REX_TEST_CASE("Direct resolve eligibility follows the render targets owning the source",
-              "[gpu][render_target][direct_resolve]") {
+REX_TEST_CASE("Direct resolve eligibility follows the render targets owning the source", "[gpu]") {
   using rex::gpu::DirectResolveEligibility;
   using CopyShader = rex::gpu::draw_state::ResolveCopyShaderIndex;
   CacheFixture f;

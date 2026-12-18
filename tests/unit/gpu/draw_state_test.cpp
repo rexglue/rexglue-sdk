@@ -959,8 +959,7 @@ REX_TEST_CASE("Invalidating the host viewport cache computes the viewport again"
   CHECK(SameViewport(first, third));
 }
 
-REX_TEST_CASE("A resolve to an 8-bit alias format resolves to the format it aliases",
-              "[gpu][draw_state][texture_format]") {
+REX_TEST_CASE("A resolve to an 8-bit alias format resolves to the format it aliases", "[gpu]") {
   using rex::xenos::TextureFormat;
   for (auto [alias, base] : {std::pair(TextureFormat::k_8_A, TextureFormat::k_8),
                              std::pair(TextureFormat::k_8_B, TextureFormat::k_8),

@@ -222,7 +222,7 @@ REX_TEST_CASE_METHOD(
 
 REX_TEST_CASE_METHOD(Fixture,
                      "An active binding key goes stale when a scaled resolve switches the texture",
-                     "[gpu][texture_cache][resolution_scale]") {
+                     "[gpu]") {
   XenosOwner settings;
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
@@ -268,7 +268,7 @@ REX_TEST_CASE_METHOD(Fixture,
 
 REX_TEST_CASE_METHOD(Fixture,
                      "An active binding key goes stale when its texture is destroyed and recreated",
-                     "[gpu][texture_cache]") {
+                     "[gpu]") {
   XenosOwner settings;
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
@@ -371,7 +371,7 @@ REX_TEST_CASE_METHOD(Fixture, "A write to one of 8 bound textures updates no hos
 }
 
 REX_TEST_CASE_METHOD(Fixture, "A texture outside the cache reloads through its own watch",
-                     "[gpu][texture_cache]") {
+                     "[gpu]") {
   XenosOwner settings;
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
@@ -405,7 +405,7 @@ REX_TEST_CASE_METHOD(Fixture, "A texture outside the cache reloads through its o
 }
 
 REX_TEST_CASE_METHOD(Fixture, "The host extent of a texture is scaled only for a scaled resolve",
-                     "[gpu][texture_cache][resolution_scale]") {
+                     "[gpu]") {
   XenosOwner settings;
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
@@ -429,7 +429,7 @@ REX_TEST_CASE_METHOD(Fixture, "The host extent of a texture is scaled only for a
 }
 
 REX_TEST_CASE_METHOD(Fixture, "An 8-bit alias format shares the texture of the format it aliases",
-                     "[gpu][texture_cache][texture_format]") {
+                     "[gpu]") {
   XenosOwner settings;
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);

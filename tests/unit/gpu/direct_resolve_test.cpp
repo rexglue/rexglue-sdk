@@ -84,8 +84,7 @@ bool MakeRectangle(u32 start, u32 end, u32 row_length, u32 pitch, DumpRectangle&
 
 }  // namespace
 
-TEST_CASE("Direct resolve field positions match the packed resolve constants",
-          "[gpu][direct_resolve]") {
+TEST_CASE("Direct resolve field positions match the packed resolve constants", "[gpu]") {
   draw_state::ResolveEDRAMLayout edram_info =
       EDRAMInfo(0x2A5, xenos::MSAASamples::k4X, 0x5A3, 0xB, false);
   CHECK(DirectResolveExtract(edram_info.packed, 0, xenos::kEDRAMPitchTilesBits) == 0x2A5);
@@ -146,7 +145,7 @@ TEST_CASE("Direct resolve field positions match the packed resolve constants",
 }
 
 TEST_CASE("Direct resolve takes only bitwise copies wholly owned by matching render targets",
-          "[gpu][direct_resolve]") {
+          "[gpu]") {
   auto color = EDRAMInfo(16, xenos::MSAASamples::k1X, 0, 0, false);
   std::vector<DirectResolveSource> owned{Source(xenos::MSAASamples::k1X, false, 30),
                                          Source(xenos::MSAASamples::k1X, false, 18)};
@@ -202,7 +201,7 @@ TEST_CASE("Direct resolve takes only bitwise copies wholly owned by matching ren
         "partial ownership");
 }
 
-TEST_CASE("Dump rectangle tile counts add up to the span", "[gpu][direct_resolve]") {
+TEST_CASE("Dump rectangle tile counts add up to the span", "[gpu]") {
   // A 7 tile wide span of 5 rows on a 10 tile pitch, owned by up to three render targets.
   constexpr u32 kRowLength = 7, kRows = 5, kPitch = 10;
   u32 span_end = (kRows - 1) * kPitch + kRowLength;
@@ -226,8 +225,7 @@ TEST_CASE("Dump rectangle tile counts add up to the span", "[gpu][direct_resolve
   }
 }
 
-TEST_CASE("Direct resolve destination offsets follow the guest tiled layout",
-          "[gpu][direct_resolve]") {
+TEST_CASE("Direct resolve destination offsets follow the guest tiled layout", "[gpu]") {
   for (u32 bytes_per_block_log2 : {2u, 3u}) {
     for (bool is_array : {false, true}) {
       for (u32 slice : {0u, 1u, 3u, 4u, 6u}) {
@@ -262,8 +260,7 @@ TEST_CASE("Direct resolve destination offsets follow the guest tiled layout",
   }
 }
 
-TEST_CASE("A direct resolve run is two aligned 16-byte stores of consecutive pixels",
-          "[gpu][direct_resolve]") {
+TEST_CASE("A direct resolve run is two aligned 16-byte stores of consecutive pixels", "[gpu]") {
   for (bool is_64bpp : {false, true}) {
     u32 bytes_per_block_log2 = 2 + is_64bpp;
     u32 pixels_per_thread = GetEDRAMDumpShaderResolvePixelsPerThread(is_64bpp);
@@ -290,8 +287,7 @@ TEST_CASE("A direct resolve run is two aligned 16-byte stores of consecutive pix
   }
 }
 
-TEST_CASE("Direct resolve threads write every pixel once from the sample the copy reads",
-          "[gpu][direct_resolve]") {
+TEST_CASE("Direct resolve threads write every pixel once from the sample the copy reads", "[gpu]") {
   struct Config {
     bool is_64bpp;
     xenos::MSAASamples msaa;
@@ -406,7 +402,7 @@ TEST_CASE("Direct resolve threads write every pixel once from the sample the cop
   }
 }
 
-TEST_CASE("Direct resolve group counts cover a tile with whole runs", "[gpu][direct_resolve]") {
+TEST_CASE("Direct resolve group counts cover a tile with whole runs", "[gpu]") {
   // 80x16 pixels at 32bpp 1x: 10x16 threads.
   CHECK(GetDirectResolveGroupCount(1, 1, false, xenos::MSAASamples::k1X) == std::pair{2u, 2u});
   // 40x8 pixels at 32bpp 4x: 5x8 threads.
@@ -423,8 +419,7 @@ TEST_CASE("Direct resolve group counts cover a tile with whole runs", "[gpu][dir
   }
 }
 
-TEST_CASE("Direct resolve swaps red and blue and endianness like the fast copy",
-          "[gpu][direct_resolve]") {
+TEST_CASE("Direct resolve swaps red and blue and endianness like the fast copy", "[gpu]") {
   using Format = xenos::ColorRenderTargetFormat;
   constexpr u32 kPixel = 0x8899AABB;
   CHECK(SwapDirectResolveRedBlue32bpp(kPixel, static_cast<u32>(Format::k_8_8_8_8), true) ==

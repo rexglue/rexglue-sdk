@@ -86,7 +86,7 @@ FetchSubresources GetFetchSubresources(const rex::xenos::TextureFetch& fetch) {
 }  // namespace
 
 REX_TEST_CASE("A packed level 0 takes its mips from the base address without a mip address",
-              "[gpu][texture]") {
+              "[gpu]") {
   const FetchSubresources sub = GetFetchSubresources(MakePackedFetch(16, 16, 0x10, 0, true));
   CHECK(sub.base_page == 0x10);
   CHECK(sub.mip_page == 0x10);
@@ -94,8 +94,7 @@ REX_TEST_CASE("A packed level 0 takes its mips from the base address without a m
   CHECK(sub.mip_max_level == 4);
 }
 
-REX_TEST_CASE("A packed level 0 takes its mips from the base address over a mip address",
-              "[gpu][texture]") {
+REX_TEST_CASE("A packed level 0 takes its mips from the base address over a mip address", "[gpu]") {
   const FetchSubresources sub = GetFetchSubresources(MakePackedFetch(32, 8, 0x10, 0x20, true));
   CHECK(sub.base_page == 0x10);
   CHECK(sub.mip_page == 0x10);
@@ -125,8 +124,7 @@ REX_TEST_CASE("The tail of a packed level 0 has the pitch and layer stride of th
   CHECK(no_base.mips[0].z_layer_stride_block_rows == 128);
 }
 
-REX_TEST_CASE("Mips of a texture without a packed level 0 stay at the mip address",
-              "[gpu][texture]") {
+REX_TEST_CASE("Mips of a texture without a packed level 0 stay at the mip address", "[gpu]") {
   const FetchSubresources packed_later =
       GetFetchSubresources(MakePackedFetch(64, 64, 0x10, 0x20, true));
   CHECK(packed_later.mip_page == 0x20);
@@ -138,7 +136,7 @@ REX_TEST_CASE("Mips of a texture without a packed level 0 stay at the mip addres
   CHECK(no_base.mip_page == 0x20);
 }
 
-REX_TEST_CASE("The tail levels of a 2x1 texture go along X", "[gpu][texture]") {
+REX_TEST_CASE("The tail levels of a 2x1 texture go along X", "[gpu]") {
   using rex::xenos::TextureFormat;
   rex::u32 x = 0;
   rex::u32 y = 0;

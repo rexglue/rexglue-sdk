@@ -40,14 +40,14 @@ f32 ExactDecode(u32 byte) {
 
 }  // namespace
 
-TEST_CASE("Every gamma byte encodes back from its round trip linear value", "[gpu][gamma]") {
+TEST_CASE("Every gamma byte encodes back from its round trip linear value", "[gpu]") {
   for (u32 byte = 0; byte <= 0xFF; ++byte) {
     INFO("byte " << byte);
     CHECK(EncodeGammaByte(xenos::PWLGammaByteToRoundTripLinear(byte)) == byte);
   }
 }
 
-TEST_CASE("Every gamma byte survives a linear UNORM16 render target", "[gpu][gamma]") {
+TEST_CASE("Every gamma byte survives a linear UNORM16 render target", "[gpu]") {
   for (u32 byte = 0; byte <= 0xFF; ++byte) {
     f32 linear = xenos::PWLGammaByteToRoundTripLinear(byte);
     // A few codes off the nearest, for hosts that convert less exactly.
@@ -58,7 +58,7 @@ TEST_CASE("Every gamma byte survives a linear UNORM16 render target", "[gpu][gam
   }
 }
 
-TEST_CASE("The exact gamma decode does not survive UNORM16 for every byte", "[gpu][gamma]") {
+TEST_CASE("The exact gamma decode does not survive UNORM16 for every byte", "[gpu]") {
   // The decode the transfers and clears used before. Bytes whose decode is exactly on the lower
   // edge of their encode range and rounds down in UNORM16.
   u32 lost = 0;
@@ -68,8 +68,7 @@ TEST_CASE("The exact gamma decode does not survive UNORM16 for every byte", "[gp
   CHECK(lost == 64);
 }
 
-TEST_CASE("A gamma byte round trip value stays within 1/8 step of the exact decode",
-          "[gpu][gamma]") {
+TEST_CASE("A gamma byte round trip value stays within 1/8 step of the exact decode", "[gpu]") {
   for (u32 byte = 0; byte <= 0xFF; ++byte) {
     INFO("byte " << byte);
     f32 exact = ExactDecode(byte);
@@ -81,7 +80,7 @@ TEST_CASE("A gamma byte round trip value stays within 1/8 step of the exact deco
   CHECK(xenos::PWLGammaByteToRoundTripLinear(0xFF) == 1.0f);
 }
 
-TEST_CASE("A gamma byte round trip value reads only bits 0:7", "[gpu][gamma]") {
+TEST_CASE("A gamma byte round trip value reads only bits 0:7", "[gpu]") {
   CHECK(xenos::PWLGammaByteToRoundTripLinear(0x1FF) == xenos::PWLGammaByteToRoundTripLinear(0xFF));
   CHECK(xenos::PWLGammaByteToRoundTripLinear(0xAB40) == xenos::PWLGammaByteToRoundTripLinear(0x40));
 }
