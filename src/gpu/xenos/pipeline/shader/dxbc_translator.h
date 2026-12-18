@@ -836,8 +836,12 @@ class DXBCShaderTranslator : public ShaderTranslator {
   u32 GetBindlessTextureSRVIndex(xenos::FetchOpDimension dimension);
   /** The GetTextureConversionBits of a fetch constant. */
   dxbc::Src LoadTextureConversionBits(u32 tfetch_index);
-  /** Decodes a component of the fetch result in place, as DecodeTextureUnsignedBiased. */
-  void DecodeTextureUnsignedBiasedComponent(u32 tfetch_index, u32 component);
+  /**
+   * Decodes a component of the fetch result in place, as DecodeTextureUnsignedBiased.
+   *
+   * @param point_sampled Point mag and min filters in the instruction.
+   */
+  void DecodeTextureUnsignedBiasedComponent(u32 tfetch_index, u32 component, bool point_sampled);
   /** Converts a component of the fetch result in place, as ConvertTextureGamma. */
   void ConvertTextureGammaComponent(u32 tfetch_index, u32 component, bool point_sampling_possible);
   /**

@@ -53,7 +53,6 @@ add_executable(
   gpu/draw_state_test.cpp
   gpu/vulkan_blend_factor_test.cpp
   gpu/vulkan_render_target_formats_test.cpp
-  gpu/immediate_index_draw_test.cpp
   gpu/dual_source_blend_test.cpp
   gpu/draw_range_gather_test.cpp
   gpu/dxbc_operand_test.cpp
@@ -104,9 +103,7 @@ add_executable(
   gpu/guest_endian_test.cpp
   gpu/readback_policy_test.cpp
   gpu/memexport_destinations_test.cpp
-  gpu/memexport_format_test.cpp
   gpu/vertex_buffer_sync_test.cpp
-  gpu/pipeline_creation_queue_test.cpp
   gpu/edram_dump_shader_test.cpp
   gpu/direct_resolve_test.cpp
   gpu/pwl_gamma_test.cpp

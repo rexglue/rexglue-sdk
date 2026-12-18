@@ -1128,8 +1128,10 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * Decodes an unsigned-biased component of a fetch, as DecodeTextureUnsignedBiased.
    *
    * @param conversion_bits The fetch constant's GetTextureConversionBits.
+   * @param point_sampled Point mag and min filters in the instruction.
    */
-  spv::Id DecodeTextureUnsignedBiased(spv::Id value, spv::Id conversion_bits, u32 component);
+  spv::Id DecodeTextureUnsignedBiased(spv::Id value, spv::Id conversion_bits, u32 component,
+                                      bool point_sampled);
   /** Converts a component of a fetch, as gpu::ConvertTextureGamma. */
   spv::Id ConvertTextureGamma(spv::Id value, spv::Id is_point_sampled);
   /**
@@ -1442,17 +1444,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantEDRAMRTClamp,
     kSystemConstantEDRAMBlendConstant,
     kSystemConstantTextureConversionBits,
-    kSystemConstantGuardBandAdj,
-    kSystemConstantColorFloat16Bits,
-    kSystemConstantColorAlphaExpBias,
-    kSystemConstantSnapNDCToGuestScale,
-    kSystemConstantSnapNDCToGuestOffset,
-    kSystemConstantSnapQuantization,
-    kSystemConstantSnapCenterOffset,
-    kSystemConstantZpdCounterIndex,
-    kSystemConstantDrawResolutionScaleNative,
-    kSystemConstantColorUnormMax,
-    kSystemConstantParamGenWindowOffset,
   };
   spv::Id uniform_system_constants_;
   spv::Id uniform_float_constants_;

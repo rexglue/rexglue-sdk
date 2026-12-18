@@ -249,10 +249,6 @@ void AdvanceFrameNumber() {
   frame_number.fetch_add(1, std::memory_order_relaxed);
 }
 
-u32 GetFrameNumber() {
-  return frame_number.load(std::memory_order_relaxed);
-}
-
 bool IsInSinks() {
   return t_sinks_depth > 0;
 }

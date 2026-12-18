@@ -114,14 +114,14 @@ inline constexpr D3D12TextureHostFormat kHostFormats[64] = {
      kLoadShaderIndexR10G11B11ToRGBA16, DXGI_FORMAT_R16G16B16A16_SNORM,
      kLoadShaderIndexR10G11B11ToRGBA16SNorm, false, xenos::REXGPU_SWIZZLE_RGBB},
     // k_DXT1
-    {DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC1_UNORM, kLoadShaderIndex64bpb,
-     DXGI_FORMAT_R8G8B8A8_SNORM, kLoadShaderIndexDXT1ToRGBA8, true, xenos::REXGPU_SWIZZLE_RGBA},
+    {DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, kLoadShaderIndexDXT1ToRGBA8,
+     DXGI_FORMAT_R8G8B8A8_SNORM, kLoadShaderIndexUnknown, false, xenos::REXGPU_SWIZZLE_RGBA},
     // k_DXT2_3
-    {DXGI_FORMAT_BC2_UNORM, DXGI_FORMAT_BC2_UNORM, kLoadShaderIndex128bpb,
-     DXGI_FORMAT_R8G8B8A8_SNORM, kLoadShaderIndexDXT3ToRGBA8, true, xenos::REXGPU_SWIZZLE_RGBA},
+    {DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, kLoadShaderIndexDXT3ToRGBA8,
+     DXGI_FORMAT_R8G8B8A8_SNORM, kLoadShaderIndexUnknown, false, xenos::REXGPU_SWIZZLE_RGBA},
     // k_DXT4_5
-    {DXGI_FORMAT_BC3_UNORM, DXGI_FORMAT_BC3_UNORM, kLoadShaderIndex128bpb,
-     DXGI_FORMAT_R8G8B8A8_SNORM, kLoadShaderIndexDXT5ToRGBA8, true, xenos::REXGPU_SWIZZLE_RGBA},
+    {DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, kLoadShaderIndexDXT5ToRGBA8,
+     DXGI_FORMAT_R8G8B8A8_SNORM, kLoadShaderIndexUnknown, false, xenos::REXGPU_SWIZZLE_RGBA},
     // k_16_16_16_16_EDRAM, not usable as a texture with its -32...32 range.
     {DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, DXGI_FORMAT_UNKNOWN,
      kLoadShaderIndexUnknown, false, xenos::REXGPU_SWIZZLE_RGBA},
@@ -208,20 +208,20 @@ inline constexpr D3D12TextureHostFormat kHostFormats[64] = {
     {DXGI_FORMAT_R16G16_TYPELESS, DXGI_FORMAT_R16G16_UNORM, kLoadShaderIndexRG16Mpeg,
      DXGI_FORMAT_R16G16_SNORM, kLoadShaderIndexUnknown, false, xenos::REXGPU_SWIZZLE_RGGG},
     // k_DXN
-    {DXGI_FORMAT_BC5_UNORM, DXGI_FORMAT_BC5_UNORM, kLoadShaderIndex128bpb, DXGI_FORMAT_R16G16_SNORM,
-     kLoadShaderIndexDXNToRG16SNorm, true, xenos::REXGPU_SWIZZLE_RGGG},
+    {DXGI_FORMAT_R16G16_UNORM, DXGI_FORMAT_R16G16_UNORM, kLoadShaderIndexDXNToRG16,
+     DXGI_FORMAT_R16G16_SNORM, kLoadShaderIndexDXNToRG16SNorm, false, xenos::REXGPU_SWIZZLE_RGGG},
     // k_8_8_8_8_AS_16_16_16_16
     {DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, kLoadShaderIndex32bpb,
      DXGI_FORMAT_R8G8B8A8_SNORM, kLoadShaderIndexUnknown, false, xenos::REXGPU_SWIZZLE_RGBA},
     // k_DXT1_AS_16_16_16_16
-    {DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC1_UNORM, kLoadShaderIndex64bpb,
-     DXGI_FORMAT_R8G8B8A8_SNORM, kLoadShaderIndexDXT1ToRGBA8, true, xenos::REXGPU_SWIZZLE_RGBA},
+    {DXGI_FORMAT_R16G16B16A16_UNORM, DXGI_FORMAT_R16G16B16A16_UNORM, kLoadShaderIndexDXT1AsRGBA16,
+     DXGI_FORMAT_R8G8B8A8_SNORM, kLoadShaderIndexDXT1ToRGBA8, false, xenos::REXGPU_SWIZZLE_RGBA},
     // k_DXT2_3_AS_16_16_16_16
-    {DXGI_FORMAT_BC2_UNORM, DXGI_FORMAT_BC2_UNORM, kLoadShaderIndex128bpb,
-     DXGI_FORMAT_R8G8B8A8_SNORM, kLoadShaderIndexDXT3ToRGBA8, true, xenos::REXGPU_SWIZZLE_RGBA},
+    {DXGI_FORMAT_R16G16B16A16_UNORM, DXGI_FORMAT_R16G16B16A16_UNORM, kLoadShaderIndexDXT3AsRGBA16,
+     DXGI_FORMAT_R8G8B8A8_SNORM, kLoadShaderIndexDXT3ToRGBA8, false, xenos::REXGPU_SWIZZLE_RGBA},
     // k_DXT4_5_AS_16_16_16_16
-    {DXGI_FORMAT_BC3_UNORM, DXGI_FORMAT_BC3_UNORM, kLoadShaderIndex128bpb,
-     DXGI_FORMAT_R8G8B8A8_SNORM, kLoadShaderIndexDXT5ToRGBA8, true, xenos::REXGPU_SWIZZLE_RGBA},
+    {DXGI_FORMAT_R16G16B16A16_UNORM, DXGI_FORMAT_R16G16B16A16_UNORM, kLoadShaderIndexDXT5AsRGBA16,
+     DXGI_FORMAT_R8G8B8A8_SNORM, kLoadShaderIndexDXT5ToRGBA8, false, xenos::REXGPU_SWIZZLE_RGBA},
     // k_2_10_10_10_AS_16_16_16_16
     {DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM, kLoadShaderIndex32bpb,
      DXGI_FORMAT_R16G16B16A16_SNORM, kLoadShaderIndexRGB10A2ToRGBA16SNorm, false,
@@ -238,15 +238,15 @@ inline constexpr D3D12TextureHostFormat kHostFormats[64] = {
     {DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT,
      kLoadShaderIndexRGB32FloatToRGBA32Float, DXGI_FORMAT_R32G32B32A32_FLOAT,
      kLoadShaderIndexUnknown, false, xenos::REXGPU_SWIZZLE_RGBB},
-    // k_DXT3A, R8_UNORM matches the BC2 size without its 4x4 alignment requirement.
-    {DXGI_FORMAT_R8_TYPELESS, DXGI_FORMAT_R8_UNORM, kLoadShaderIndexDXT3AToR8, DXGI_FORMAT_R8_SNORM,
-     kLoadShaderIndexUnknown, false, xenos::REXGPU_SWIZZLE_RRRR},
+    // k_DXT3A
+    {DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16_UNORM, kLoadShaderIndexDXT3AToR16, DXGI_FORMAT_R8_SNORM,
+     kLoadShaderIndexDXT3AToR8, false, xenos::REXGPU_SWIZZLE_RRRR},
     // k_DXT5A
-    {DXGI_FORMAT_BC4_UNORM, DXGI_FORMAT_BC4_UNORM, kLoadShaderIndex64bpb, DXGI_FORMAT_R16_SNORM,
-     kLoadShaderIndexDXT5AToR16SNorm, true, xenos::REXGPU_SWIZZLE_RRRR},
+    {DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16_UNORM, kLoadShaderIndexDXT5AToR16,
+     DXGI_FORMAT_R16_SNORM, kLoadShaderIndexDXT5AToR16SNorm, false, xenos::REXGPU_SWIZZLE_RRRR},
     // k_CTX1
-    {DXGI_FORMAT_R8G8_TYPELESS, DXGI_FORMAT_R8G8_UNORM, kLoadShaderIndexCTX1ToRG8,
-     DXGI_FORMAT_R8G8_SNORM, kLoadShaderIndexUnknown, false, xenos::REXGPU_SWIZZLE_RGGG},
+    {DXGI_FORMAT_R16G16_UNORM, DXGI_FORMAT_R16G16_UNORM, kLoadShaderIndexCTX1ToRG16,
+     DXGI_FORMAT_R16G16_SNORM, kLoadShaderIndexCTX1ToRG16SNorm, false, xenos::REXGPU_SWIZZLE_RGGG},
     // k_DXT3A_AS_1_1_1_1, red is in bit 0.
     {DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, kLoadShaderIndexDXT3AAs1111ToRGBA8,
      DXGI_FORMAT_R8G8B8A8_SNORM, kLoadShaderIndexUnknown, false, xenos::REXGPU_SWIZZLE_RGBA},
@@ -258,7 +258,10 @@ inline constexpr D3D12TextureHostFormat kHostFormats[64] = {
      kLoadShaderIndexUnknown, false, xenos::REXGPU_SWIZZLE_RGBA},
 };
 
-/** Host formats of block compressed formats whose blocks the load shader decompresses. */
+/**
+ * Host formats of the 2x1 block formats for sizes that Direct3D cannot create them with, whose
+ * blocks the load shader decompresses.
+ */
 constexpr const D3D12TextureHostFormat* GetDecompressedHostFormat(xenos::TextureFormat format) {
   static constexpr D3D12TextureHostFormat kGBGR = {
       DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, kLoadShaderIndexGBGR8ToRGB8,
@@ -268,71 +271,11 @@ constexpr const D3D12TextureHostFormat* GetDecompressedHostFormat(xenos::Texture
       DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, kLoadShaderIndexBGRG8ToRGB8,
       DXGI_FORMAT_R8G8B8A8_SNORM,    kLoadShaderIndexUnknown,    false,
       xenos::REXGPU_SWIZZLE_RGBB};
-  static constexpr D3D12TextureHostFormat kDXT1 = {
-      DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, kLoadShaderIndexDXT1ToRGBA8,
-      DXGI_FORMAT_R8G8B8A8_SNORM,    kLoadShaderIndexUnknown,    false,
-      xenos::REXGPU_SWIZZLE_RGBA};
-  static constexpr D3D12TextureHostFormat kDXT23 = {
-      DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, kLoadShaderIndexDXT3ToRGBA8,
-      DXGI_FORMAT_R8G8B8A8_SNORM,    kLoadShaderIndexUnknown,    false,
-      xenos::REXGPU_SWIZZLE_RGBA};
-  static constexpr D3D12TextureHostFormat kDXT45 = {
-      DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, kLoadShaderIndexDXT5ToRGBA8,
-      DXGI_FORMAT_R8G8B8A8_SNORM,    kLoadShaderIndexUnknown,    false,
-      xenos::REXGPU_SWIZZLE_RGBA};
-  static constexpr D3D12TextureHostFormat kDXT3AExact = {
-      DXGI_FORMAT_R16_UNORM,     DXGI_FORMAT_R16_UNORM,     kLoadShaderIndexDXT3AToR16,
-      DXGI_FORMAT_R8_SNORM,      kLoadShaderIndexDXT3AToR8, false,
-      xenos::REXGPU_SWIZZLE_RRRR};
-  static constexpr D3D12TextureHostFormat kDXT5AExact = {
-      DXGI_FORMAT_R16_UNORM,     DXGI_FORMAT_R16_UNORM,           kLoadShaderIndexDXT5AToR16,
-      DXGI_FORMAT_R16_SNORM,     kLoadShaderIndexDXT5AToR16SNorm, false,
-      xenos::REXGPU_SWIZZLE_RRRR};
-  static constexpr D3D12TextureHostFormat kDXNExact = {
-      DXGI_FORMAT_R16G16_UNORM,  DXGI_FORMAT_R16G16_UNORM,       kLoadShaderIndexDXNToRG16,
-      DXGI_FORMAT_R16G16_SNORM,  kLoadShaderIndexDXNToRG16SNorm, false,
-      xenos::REXGPU_SWIZZLE_RGGG};
-  static constexpr D3D12TextureHostFormat kCTX1Exact = {
-      DXGI_FORMAT_R16G16_UNORM,  DXGI_FORMAT_R16G16_UNORM,        kLoadShaderIndexCTX1ToRG16,
-      DXGI_FORMAT_R16G16_SNORM,  kLoadShaderIndexCTX1ToRG16SNorm, false,
-      xenos::REXGPU_SWIZZLE_RGGG};
-  static constexpr D3D12TextureHostFormat kDXT1As16 = {
-      DXGI_FORMAT_R16G16B16A16_UNORM, DXGI_FORMAT_R16G16B16A16_UNORM, kLoadShaderIndexDXT1AsRGBA16,
-      DXGI_FORMAT_R8G8B8A8_SNORM,     kLoadShaderIndexDXT1ToRGBA8,    false,
-      xenos::REXGPU_SWIZZLE_RGBA};
-  static constexpr D3D12TextureHostFormat kDXT23As16 = {
-      DXGI_FORMAT_R16G16B16A16_UNORM, DXGI_FORMAT_R16G16B16A16_UNORM, kLoadShaderIndexDXT3AsRGBA16,
-      DXGI_FORMAT_R8G8B8A8_SNORM,     kLoadShaderIndexDXT3ToRGBA8,    false,
-      xenos::REXGPU_SWIZZLE_RGBA};
-  static constexpr D3D12TextureHostFormat kDXT45As16 = {
-      DXGI_FORMAT_R16G16B16A16_UNORM, DXGI_FORMAT_R16G16B16A16_UNORM, kLoadShaderIndexDXT5AsRGBA16,
-      DXGI_FORMAT_R8G8B8A8_SNORM,     kLoadShaderIndexDXT5ToRGBA8,    false,
-      xenos::REXGPU_SWIZZLE_RGBA};
   switch (format) {
     case xenos::TextureFormat::k_Cr_Y1_Cb_Y0_REP:
       return &kGBGR;
     case xenos::TextureFormat::k_Y1_Cr_Y0_Cb_REP:
       return &kBGRG;
-    case xenos::TextureFormat::k_DXT1:
-      return &kDXT1;
-    case xenos::TextureFormat::k_DXT1_AS_16_16_16_16:
-      return &kDXT1As16;
-    case xenos::TextureFormat::k_DXT2_3:
-      return &kDXT23;
-    case xenos::TextureFormat::k_DXT2_3_AS_16_16_16_16:
-      return &kDXT23As16;
-    case xenos::TextureFormat::k_DXT4_5:
-      return &kDXT45;
-    case xenos::TextureFormat::k_DXT4_5_AS_16_16_16_16:
-      return &kDXT45As16;
-    case xenos::TextureFormat::k_DXT3A:
-      return &kDXT3AExact;
-    case xenos::TextureFormat::k_DXT5A:
-      return &kDXT5AExact;
-    case xenos::TextureFormat::k_DXN:
-      return &kDXNExact;
-    case xenos::TextureFormat::k_CTX1:
-      return &kCTX1Exact;
     default:
       return nullptr;
   }

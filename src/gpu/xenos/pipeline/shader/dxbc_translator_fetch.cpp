@@ -1632,7 +1632,10 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
         }
         a_.OpSwitch(dxbc::Src::R(signs_temp).Select(i));
         a_.OpCase(dxbc::Src::LU(std::to_underlying(xenos::TextureSign::kUnsignedBiased)));
-        DecodeTextureUnsignedBiasedComponent(tfetch_index, i);
+        DecodeTextureUnsignedBiasedComponent(
+            tfetch_index, i,
+            instr.attributes.mag_filter == xenos::TextureFilter::kPoint &&
+                instr.attributes.min_filter == xenos::TextureFilter::kPoint);
         a_.OpBreak();
         a_.OpCase(dxbc::Src::LU(std::to_underlying(xenos::TextureSign::kGamma)));
         ConvertTextureGammaComponent(tfetch_index, i,
@@ -1705,7 +1708,8 @@ dxbc::Src DXBCShaderTranslator::LoadTextureConversionBits(u32 tfetch_index) {
       dxbc::Src::kXXXX);
 }
 
-void DXBCShaderTranslator::DecodeTextureUnsignedBiasedComponent(u32 tfetch_index, u32 component) {
+void DXBCShaderTranslator::DecodeTextureUnsignedBiasedComponent(u32 tfetch_index, u32 component,
+                                                                bool point_sampled) {
   dxbc::Dest value_dest(dxbc::Dest::R(system_temp_result_, 1 << component));
   dxbc::Src value_src(dxbc::Src::R(system_temp_result_).Select(component));
   const u32 biased_temp = PushSystemTemp();
@@ -1723,7 +1727,11 @@ void DXBCShaderTranslator::DecodeTextureUnsignedBiasedComponent(u32 tfetch_index
     a_.OpMAd(dxbc::Dest::R(biased_temp, 0b0100), half_src, dxbc::Src::LF(2.0f),
              dxbc::Src::LF(-1.0f));
     a_.OpMul(value_dest, value_src, scale_src);
-    a_.OpRoundNE(value_dest, value_src);
+    // A point sampled fetch reads one texel, rounded to the stored value. A filtered sample keeps
+    // the value between texels.
+    if (point_sampled) {
+      a_.OpRoundNE(value_dest, value_src);
+    }
     a_.OpAdd(value_dest, value_src, -half_src);
     a_.OpAdd(dxbc::Dest::R(biased_temp, 0b0100), half_src, dxbc::Src::LF(-1.0f));
     a_.OpDiv(value_dest, value_src, scale_src);
