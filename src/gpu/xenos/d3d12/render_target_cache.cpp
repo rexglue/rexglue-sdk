@@ -1134,9 +1134,9 @@ bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory&
           ++direct_resolve_attempt_count_;
           if (GetDirectResolveEligibility(resolve_info, copy_shader, dump_rectangles_) ==
               DirectResolveEligibility::kEligible) {
-            direct_resolved = DirectResolveRenderTargets(resolve_info, copy_shader_constants,
-                                                         dump_base, dump_row_length_used,
-                                                         dump_pitch, shared_memory, texture_cache);
+            direct_resolved =
+                DirectResolveRenderTargets(resolve_info, copy_shader_constants, dump_base,
+                                           dump_row_length_used, dump_pitch, shared_memory);
           }
           if (direct_resolved) {
             ++direct_resolve_success_count_;
@@ -1152,7 +1152,7 @@ bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory&
       }
 
       if (direct_resolved) {
-        // Scaled when the draws are, like the copy.
+        // The direct shaders only write the unscaled layout.
         texture_cache.MarkRangeAsResolved(resolve_info.copy_dest_extent_start,
                                           resolve_info.copy_dest_extent_length);
         written_address_out = resolve_info.copy_dest_extent_start;
@@ -4275,8 +4275,10 @@ ID3D12PipelineState* D3D12RenderTargetCache::GetOrCreateDumpPipeline(EDRAMDumpSh
   if (pipeline_it != dump_pipelines_.end()) {
     return pipeline_it->second;
   }
+  // The direct resolve shaders only write the unscaled destination layout.
   if (key.direct_resolve &&
-      (!direct_resolve_root_signature_color_ || !direct_resolve_root_signature_depth_)) {
+      (GetDrawResolutionScaleX() != 1 || GetDrawResolutionScaleY() != 1 ||
+       !direct_resolve_root_signature_color_ || !direct_resolve_root_signature_depth_)) {
     dump_pipelines_.emplace(key, nullptr);
     return nullptr;
   }
@@ -4323,15 +4325,13 @@ ID3D12PipelineState* D3D12RenderTargetCache::GetOrCreateDumpPipeline(EDRAMDumpSh
 bool D3D12RenderTargetCache::DirectResolveRenderTargets(
     const draw_state::ResolveRequest& resolve_info,
     const draw_state::ResolveCopyShaderConstants& copy_shader_constants, u32 dump_base,
-    u32 dump_row_length_used, u32 dump_pitch, D3D12SharedMemory& shared_memory,
-    D3D12TextureCache& texture_cache) {
+    u32 dump_row_length_used, u32 dump_pitch, D3D12SharedMemory& shared_memory) {
   REX_PROFILE_SCOPE("gpu");
   REX_ASSERT(GetPath() == Path::kHostRenderTargets);
   if (dump_rectangles_.empty() || !direct_resolve_root_signature_color_ ||
       !direct_resolve_root_signature_depth_) {
     return false;
   }
-  bool draw_resolution_scaled = IsDrawResolutionScaled();
 
   // Every pipeline must exist before anything is recorded, as falling back after the first
   // dispatch would resolve part of the range twice.
@@ -4350,18 +4350,8 @@ bool D3D12RenderTargetCache::DirectResolveRenderTargets(
     dump_invocations_.emplace_back(rectangle, pipeline_key);
   }
 
-  // As in the copy, commits from the extent start, while the scaled range bound begins at the base.
-  bool dest_committed =
-      draw_resolution_scaled
-          ? texture_cache.CommitScaledResolveMemory(resolve_info.copy_dest_extent_start,
-                                                    resolve_info.copy_dest_extent_length) &&
-                texture_cache.UpdateScaledResolveRange(resolve_info.copy_dest_base,
-                                                       resolve_info.copy_dest_extent_start -
-                                                           resolve_info.copy_dest_base +
-                                                           resolve_info.copy_dest_extent_length)
-          : shared_memory.RequestRange(resolve_info.copy_dest_extent_start,
-                                       resolve_info.copy_dest_extent_length);
-  if (!dest_committed) {
+  if (!shared_memory.RequestRange(resolve_info.copy_dest_extent_start,
+                                  resolve_info.copy_dest_extent_length)) {
     REXGPU_ERROR(
         "D3D12RenderTargetCache: Failed to obtain the direct resolve destination memory region");
     return false;
@@ -4392,10 +4382,9 @@ bool D3D12RenderTargetCache::DirectResolveRenderTargets(
       current_temporary_descriptors_cpu_.push_back(d3d12_rt.GetDescriptorSRVStencil().GetHandle());
     }
   }
-  // The destination view goes after the source views, unless it is the bindless shared memory one.
-  bool dest_descriptor_temporary = !bindless_resources_used_ || draw_resolution_scaled;
+  // Without bindless, the shared memory view goes after the source views.
   u32 source_descriptor_count = static_cast<u32>(current_temporary_descriptors_cpu_.size());
-  u32 descriptor_count = source_descriptor_count + static_cast<u32>(dest_descriptor_temporary);
+  u32 descriptor_count = source_descriptor_count + static_cast<u32>(!bindless_resources_used_);
   current_temporary_descriptors_gpu_.resize(descriptor_count);
   if (!command_processor_.RequestOneUseSingleViewDescriptors(
           descriptor_count, current_temporary_descriptors_gpu_.data())) {
@@ -4408,17 +4397,12 @@ bool D3D12RenderTargetCache::DirectResolveRenderTargets(
                                   D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
   }
   D3D12_GPU_DESCRIPTOR_HANDLE descriptor_handle_dest;
-  if (!dest_descriptor_temporary) {
+  if (bindless_resources_used_) {
     descriptor_handle_dest =
         command_processor_.GetSharedMemoryUintPow2BindlessUAVHandlePair(4).second;
   } else {
-    if (draw_resolution_scaled) {
-      texture_cache.CreateCurrentScaledResolveRangeUintPow2UAV(
-          current_temporary_descriptors_gpu_[source_descriptor_count].first, 4);
-    } else {
-      shared_memory.WriteUintPow2UAVDescriptor(
-          current_temporary_descriptors_gpu_[source_descriptor_count].first, 4);
-    }
+    shared_memory.WriteUintPow2UAVDescriptor(
+        current_temporary_descriptors_gpu_[source_descriptor_count].first, 4);
     descriptor_handle_dest = current_temporary_descriptors_gpu_[source_descriptor_count].second;
   }
 
@@ -4429,11 +4413,7 @@ bool D3D12RenderTargetCache::DirectResolveRenderTargets(
         d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
   }
-  if (draw_resolution_scaled) {
-    texture_cache.TransitionCurrentScaledResolveRange(D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-  } else {
-    shared_memory.UseForWriting();
-  }
+  shared_memory.UseForWriting();
 
   std::sort(dump_invocations_.begin(), dump_invocations_.end());
 
@@ -4453,10 +4433,8 @@ bool D3D12RenderTargetCache::DirectResolveRenderTargets(
   resolve_constants[kEDRAMDumpShaderPushConstantResolveDestCoordinateInfo -
                     kEDRAMDumpShaderPushConstantResolveEDRAMInfo] =
       copy_shader_constants.dest_relative.dest_coordinate_info.packed;
-  // The scaled range is bound from the destination base.
   resolve_constants[kEDRAMDumpShaderPushConstantResolveDestBase -
-                    kEDRAMDumpShaderPushConstantResolveEDRAMInfo] =
-      draw_resolution_scaled ? 0 : copy_shader_constants.dest_base;
+                    kEDRAMDumpShaderPushConstantResolveEDRAMInfo] = copy_shader_constants.dest_base;
   resolve_constants[kEDRAMDumpShaderPushConstantResolveHeightDiv8 -
                     kEDRAMDumpShaderPushConstantResolveEDRAMInfo] = resolve_info.height_div_8;
   constexpr u32 kDispatchTileOffset = kEDRAMDumpShaderPushConstantResolveDispatchTile -
@@ -4562,16 +4540,11 @@ bool D3D12RenderTargetCache::DirectResolveRenderTargets(
                                                    kDispatchTileOffset);
       command_processor_.SubmitBarriers();
       auto [group_count_x, group_count_y] = GetDirectResolveGroupCount(
-          dispatch.width_tiles, dispatch.height_tiles, rt_key.Is64bpp(), rt_key.msaa_samples,
-          GetDrawResolutionScaleX(), GetDrawResolutionScaleY());
+          dispatch.width_tiles, dispatch.height_tiles, rt_key.Is64bpp(), rt_key.msaa_samples);
       command_list.D3DDispatch(group_count_x, group_count_y, 1);
     }
   }
-  if (draw_resolution_scaled) {
-    texture_cache.MarkCurrentScaledResolveRangeUAVWritesCommitNeeded();
-  } else {
-    shared_memory.MarkUAVWritesCommitNeeded();
-  }
+  shared_memory.MarkUAVWritesCommitNeeded();
   return true;
 }
 

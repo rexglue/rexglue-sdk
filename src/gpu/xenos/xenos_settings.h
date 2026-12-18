@@ -108,9 +108,6 @@ class XenosSettings : public SettingOwner {
               "Use full range for SNORM16 render targets");
   REX_SETTING(bool, direct_host_resolve, false,
               "Resolve from host render targets to shared memory when possible");
-  REX_SETTING(bool, direct_host_resolve_scaled, false,
-              "With direct_host_resolve and draw resolution scaling, also resolve from host "
-              "render targets straight into the resolution-scaled resolve memory");
   REX_SETTING(bool, texture_3d_to_2d, true, "Sample 3D textures as 2D textures");
   REX_SETTING(bool, resolution_scale_mips, false,
               "With draw resolution scaling, generate the mips of a scaled texture from its base "

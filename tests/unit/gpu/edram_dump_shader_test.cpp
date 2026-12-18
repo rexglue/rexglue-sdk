@@ -411,51 +411,14 @@ TEST_CASE("EDRAM direct resolve shader stores 16-byte blocks to the destination 
   }
 }
 
-TEST_CASE("EDRAM direct resolve shader writes the scaled layout with resolution scaling",
-          "[gpu][edram_dump][direct_resolve][resolution_scale]") {
-  // GLSL.std.450 UMax, which only the half pixel offset fill uses.
-  constexpr u32 kGLSLstd450UMax = 41;
-  auto umax_count = [&](const std::vector<u32>& words) {
-    u32 count = 0;
-    for (const Instruction& instruction : Parse(words)) {
-      count += instruction.op == spv::OpExtInst && instruction.operands.size() >= 4 &&
-               instruction.operands[3] == kGLSLstd450UMax;
-    }
-    return count;
-  };
-  EDRAMDumpShaderOptions unscaled;
-  for (auto [scale_x, scale_y] : {std::pair{2u, 2u}, std::pair{3u, 2u}, std::pair{1u, 2u},
-                                  std::pair{2u, 1u}, std::pair{7u, 7u}}) {
-    EDRAMDumpShaderOptions scaled;
-    scaled.resolution_scale_x = scale_x;
-    scaled.resolution_scale_y = scale_y;
-    for (EDRAMDumpShaderKey key :
-         {ColorKey(xenos::ColorRenderTargetFormat::k_8_8_8_8),
-          ColorKey(xenos::ColorRenderTargetFormat::k_32_32_FLOAT, xenos::MSAASamples::k4X),
-          DepthKey(xenos::DepthRenderTargetFormat::kD24S8, xenos::MSAASamples::k2X)}) {
-      INFO("key " << key.key << " scale " << scale_x << "x" << scale_y);
-      std::vector<u32> words = BuildEDRAMDumpShaderSPIRV(Direct(key), scaled);
-      CheckComputeModule(words, rex::gpu::kEDRAMDumpShaderResolveThreadsPerGroupX,
-                         rex::gpu::kEDRAMDumpShaderResolveThreadsPerGroupY);
-      CHECK(words != BuildEDRAMDumpShaderSPIRV(Direct(key), unscaled));
-      std::set<u32> constants = Constants(words);
-      CHECK(constants.count(scale_x * scale_y));
-      // The run's second block when it leaves the guest block.
-      CHECK(constants.count(16 * (scale_x + 1) * scale_y));
-      // The fill reads max(fill, pixel) for the first pixels of a run and once for the row.
-      CHECK(umax_count(words) == (scale_x >> 1) + ((scale_y >> 1) != 0));
-    }
-  }
-  // 32bpp 1x at 3x2: tiles of 240x32 host pixels.
+TEST_CASE("EDRAM direct resolve shader is empty with resolution scaling",
+          "[gpu][edram_dump][direct_resolve]") {
   EDRAMDumpShaderOptions scaled;
-  scaled.resolution_scale_x = 3;
-  scaled.resolution_scale_y = 2;
-  std::set<u32> constants = Constants(BuildEDRAMDumpShaderSPIRV(
-      Direct(ColorKey(xenos::ColorRenderTargetFormat::k_8_8_8_8)), scaled));
-  CHECK(constants.count(240));
-  CHECK(constants.count(32));
-  CHECK(umax_count(BuildEDRAMDumpShaderSPIRV(
-            Direct(ColorKey(xenos::ColorRenderTargetFormat::k_8_8_8_8)), unscaled)) == 0);
+  scaled.resolution_scale_x = 2;
+  EDRAMDumpShaderKey key = ColorKey(xenos::ColorRenderTargetFormat::k_8_8_8_8);
+  CHECK(BuildEDRAMDumpShaderSPIRV(Direct(key), scaled).empty());
+  // The dump still supports it.
+  CHECK_FALSE(BuildEDRAMDumpShaderSPIRV(key, scaled).empty());
 }
 
 TEST_CASE("EDRAM dump and direct resolve shaders share every push constant offset",

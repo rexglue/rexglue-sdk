@@ -759,13 +759,11 @@ DirectResolveEligibility RenderTargetCache::GetDirectResolveEligibility(
   rectangles_out.clear();
   bool host_render_targets = GetPath() == Path::kHostRenderTargets;
   bool resolution_scaled = IsDrawResolutionScaled();
-  bool scaled_layout = GetXenosSettings().direct_host_resolve_scaled.Get();
   bool is_depth = resolve_info.IsCopyingDepth();
   draw_state::ResolveEDRAMLayout edram_info =
       is_depth ? resolve_info.depth_edram_info : resolve_info.color_edram_info;
-  DirectResolveEligibility eligibility =
-      ClassifyDirectResolve(host_render_targets, copy_shader, resolution_scaled, is_depth,
-                            edram_info, 0, {}, scaled_layout);
+  DirectResolveEligibility eligibility = ClassifyDirectResolve(
+      host_render_targets, copy_shader, resolution_scaled, is_depth, edram_info, 0, {});
   if (eligibility != DirectResolveEligibility::kNoOwnership) {
     return eligibility;
   }
@@ -784,8 +782,7 @@ DirectResolveEligibility RenderTargetCache::GetDirectResolveEligibility(
     source.tile_count = rectangle.GetTileCount(row_length_used);
   }
   return ClassifyDirectResolve(host_render_targets, copy_shader, resolution_scaled, is_depth,
-                               edram_info, static_cast<u64>(row_length_used) * rows, sources,
-                               scaled_layout);
+                               edram_info, static_cast<u64>(row_length_used) * rows, sources);
 }
 
 bool RenderTargetCache::PrepareHostRenderTargetsResolveClear(
