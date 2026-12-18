@@ -50,7 +50,6 @@
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
 #include "gpu/xenos/xenos_counters.h"
 #endif
-#include "gpu/xenos/submission_history.h"
 
 namespace rex::gpu::vulkan {
 
@@ -598,11 +597,6 @@ class VulkanCommandProcessor : public CommandProcessor {
   void PushDebugMarker(std::string_view label);
   void PopDebugMarker();
   void InsertDebugMarker(std::string_view label);
-
-  /** The last submissions, logged when the device is lost, kept with gpu.vulkan.device_fault. */
-  SubmissionHistory submission_history_;
-  bool submission_history_enabled_ = false;
-  void LogSubmissionHistory();
   u64 frame_completed_ = 0;
   u64 closed_frame_submissions_[kMaxFramesInFlight] = {};
 

@@ -42,7 +42,6 @@ add_executable(
   gpu/imgui_overlay_test.cpp
   gpu/xenos_base_test.cpp
   gpu/debug_markers_test.cpp
-  gpu/submission_history_test.cpp
   gpu/shared_memory_benchmark_test.cpp
   gpu/texture_cache_benchmark_test.cpp
   gpu/headless_test.cpp
