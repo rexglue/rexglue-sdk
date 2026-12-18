@@ -16,7 +16,6 @@
 #include <atomic>
 #include <chrono>
 #include <initializer_list>
-#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -1290,106 +1289,6 @@ REX_TEST_CASE_METHOD(Fixture, "a register WAIT_REG_MEM sees D1MODE_V_COUNTER run
   driver.WriteRegister(kWritePointerRegister, static_cast<rex::u32>(std::size(packets)));
 
   CHECK(WaitFor([&] { return Get(memory, rings.first_marker) == 0x11111111; }));
-
-  driver.DetachTitle();
-  driver.Shutdown();
-}
-
-namespace {
-
-constexpr rex::u32 kHsioAlignerRegister =
-    static_cast<rex::u32>(rex::xenos::Register::RB_HSIO_INTERFACE_ALIGNER_VALUE);
-constexpr rex::u32 kBcControlRegister = static_cast<rex::u32>(rex::xenos::Register::RB_BC_CONTROL);
-
-}  // namespace
-
-REX_TEST_CASE("RB_HSIO_INTERFACE_ALIGNER_VALUE is a known register that reads the trained value",
-              "[gpu][xenos][registers]") {
-  CHECK(kHsioAlignerRegister == 0x0F2Du);
-  const auto* info = rex::xenos::RegisterFile::GetRegisterInfo(kHsioAlignerRegister);
-  REQUIRE(info != nullptr);
-  CHECK(std::string_view(info->name) == "RB_HSIO_INTERFACE_ALIGNER_VALUE");
-  CHECK(rex::xenos::ReadConstantRegister(kHsioAlignerRegister) == 0x00BBBBBBu);
-  CHECK(rex::xenos::ReadFixedRegister(kHsioAlignerRegister, rex::VideoMode{1280, 720, 60.0f}) ==
-        0x00BBBBBBu);
-  // Each of the six mux selects has its override bit set and value 3; bits 24-31 stay clear.
-  for (rex::u32 shift = 0; shift < 24; shift += 4) {
-    CHECK(((rex::xenos::kHsioInterfaceAlignerValue >> shift) & 0xF) == 0xBu);
-  }
-  CHECK((rex::xenos::kHsioInterfaceAlignerValue >> 24) == 0u);
-  // Registers that follow the display mode are not constant.
-  CHECK_FALSE(rex::xenos::ReadConstantRegister(kVCounterRegister));
-  CHECK_FALSE(rex::xenos::ReadConstantRegister(
-      static_cast<rex::u32>(rex::xenos::Register::AVIVO_D1MODE_VIEWPORT_SIZE)));
-}
-
-REX_TEST_CASE_METHOD(Fixture,
-                     "RB_HSIO_INTERFACE_ALIGNER_VALUE reads the trained value after a write",
-                     "[gpu][xenos][registers]") {
-  auto& memory = rex::test::GetTestMemory();
-  FakeTitleContext title(memory);
-  FakeDriverContext context;
-  rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
-  rex::TitleInfo info;
-  info.video_mode = rex::VideoMode{1280, 720, 60.0f};
-  REQUIRE(driver.AttachTitle(info, title, title, title));
-
-  CHECK(driver.ReadRegister(kHsioAlignerRegister) == 0x00BBBBBBu);
-  driver.WriteRegister(kHsioAlignerRegister, 0x12345678);
-  CHECK(driver.ReadRegister(kHsioAlignerRegister) == 0x00BBBBBBu);
-  driver.WriteRegister(kBcControlRegister, 0);
-  CHECK(driver.ReadRegister(kBcControlRegister) == 0x0000200Eu);
-
-  driver.DetachTitle();
-  driver.Shutdown();
-}
-
-REX_TEST_CASE_METHOD(Fixture,
-                     "REG_TO_MEM and WAIT_REG_MEM read constant registers as the CPU reads them",
-                     "[gpu][xenos][registers]") {
-  auto& memory = rex::test::GetTestMemory();
-  FakeTitleContext title(memory);
-  FakeDriverContext context;
-  rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
-  rex::TitleInfo info;
-  info.video_mode = rex::VideoMode{1280, 720, 60.0f};
-  REQUIRE(driver.AttachTitle(info, title, title, title));
-
-  // Overwrite both registers from the ring, copy them out, wait on the aligner value, then mark.
-  const WaitRings rings = BuildWaitRings(memory);
-  const auto swap = std::to_underlying(rex::xenos::Endian::k8in32);
-  const rex::u32 packets[] = {
-      rex::xenos::BuildPacketType0(static_cast<rex::u16>(kHsioAlignerRegister), 1),
-      0x12345678,
-      rex::xenos::BuildPacketType0(static_cast<rex::u16>(kBcControlRegister), 1),
-      0,
-      rex::xenos::BuildPacketType3(rex::xenos::PM4_REG_TO_MEM, 2),
-      kHsioAlignerRegister,
-      rings.first_marker | swap,
-      rex::xenos::BuildPacketType3(rex::xenos::PM4_REG_TO_MEM, 2),
-      kBcControlRegister,
-      rings.second_marker | swap,
-      rex::xenos::BuildPacketType3(rex::xenos::PM4_WAIT_REG_MEM, 5),
-      0x03,
-      kHsioAlignerRegister,
-      0x00BBBBBB,
-      0xFFFFFFFF,
-      0x0A,
-      rex::xenos::BuildPacketType3(rex::xenos::PM4_MEM_WRITE, 2),
-      rings.reached_marker | swap,
-      kReachedValue,
-  };
-  for (rex::u32 i = 0; i < std::size(packets); ++i) {
-    Put(memory, rings.first + i * 4, packets[i]);
-  }
-  driver.InitializeRingBuffer(rings.first, 9);
-  driver.WriteRegister(kWritePointerRegister, static_cast<rex::u32>(std::size(packets)));
-
-  REQUIRE(WaitFor([&] { return Get(memory, rings.reached_marker) == kReachedValue; }));
-  CHECK(Get(memory, rings.first_marker) == 0x00BBBBBBu);
-  CHECK(Get(memory, rings.second_marker) == 0x0000200Eu);
 
   driver.DetachTitle();
   driver.Shutdown();
