@@ -796,9 +796,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   /** Temporary storage for DumpRenderTargets. */
   std::vector<ResolveCopyDumpRectangle> dump_rectangles_;
   std::vector<DumpInvocation> dump_invocations_;
-  u64 direct_resolve_attempt_count_ = 0;
-  u64 direct_resolve_success_count_ = 0;
-  u64 direct_resolve_fallback_count_ = 0;
 
   /** By gpu::vulkan::GetInterlockRenderPassIndex. */
   std::array<VkRenderPass, 2> fsi_render_passes_ = {};

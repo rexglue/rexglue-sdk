@@ -1899,15 +1899,20 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                 spv::OpConvertUToF, type_float,
                 builder_->createBinOp(spv::OpShiftLeftLogical, type_uint,
                                       builder_->makeUintConstant(1), biased_width_minus_1));
-            spv::Id biased_stored = builder_->CreateUnaryBuiltinCall(
-                type_float, ext_inst_glsl_std_450_, GLSLstd450RoundEven,
+            // A point sampled fetch reads one texel, rounded to the stored value. A filtered
+            // sample keeps the value between texels.
+            spv::Id biased_stored = builder_->CreateNoContractionBinOp(
+                spv::OpFMul, type_float, sample_result_component_unsigned,
                 builder_->CreateNoContractionBinOp(
-                    spv::OpFMul, type_float, sample_result_component_unsigned,
-                    builder_->CreateNoContractionBinOp(
-                        spv::OpFSub, type_float,
-                        builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, biased_half,
-                                                           const_float_2),
-                        const_float_1)));
+                    spv::OpFSub, type_float,
+                    builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, biased_half,
+                                                       const_float_2),
+                    const_float_1));
+            if (instr.attributes.mag_filter == xenos::TextureFilter::kPoint &&
+                instr.attributes.min_filter == xenos::TextureFilter::kPoint) {
+              biased_stored = builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
+                                                               GLSLstd450RoundEven, biased_stored);
+            }
             spv::Id biased_exact = builder_->CreateNoContractionBinOp(spv::OpFSub, type_float,
                                                                       biased_stored, biased_half);
             biased_exact = builder_->CreateNoContractionBinOp(

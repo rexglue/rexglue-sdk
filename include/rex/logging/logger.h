@@ -78,9 +78,6 @@ REX_API char LevelLetter(Level level);
 /** Advances the frame number that the %w pattern flag writes. Called once per guest swap. */
 REX_API void AdvanceFrameNumber();
 
-/** Returns the frame number that the %w pattern flag writes: the guest swaps so far. */
-REX_API u32 GetFrameNumber();
-
 }  // namespace rex::log
 
 namespace rex::log {
