@@ -102,6 +102,29 @@ REX_TEST_CASE("A packed level 0 takes its mips from the base address over a mip 
   CHECK(sub.mip_max_level == 5);
 }
 
+REX_TEST_CASE("The tail of a packed level 0 has the pitch and layer stride of the base", "[gpu]") {
+  using rex::xenos::DataDimension;
+  using rex::xenos::TextureFormat;
+  // A 64 texel pitch, wider than the 32 texel pitch of a 16 texel wide mip.
+  for (bool tiled : {true, false}) {
+    CAPTURE(tiled);
+    const rex::xenos::GuestTextureLayout layout = rex::xenos::GetGuestTextureLayout(
+        DataDimension::k2DOrStacked, 2, 16, 72, 2, tiled, TextureFormat::k_8_8_8_8, true, true, 4);
+    REQUIRE(layout.packed_level == 0);
+    CHECK(layout.base.row_pitch_bytes == 64 * 4);
+    CHECK(layout.mips[0].row_pitch_bytes == layout.base.row_pitch_bytes);
+    // 72 rows padded to 96, not to the power of two 128.
+    CHECK(layout.base.z_layer_stride_block_rows == 96);
+    CHECK(layout.mips[0].z_layer_stride_block_rows == layout.base.z_layer_stride_block_rows);
+    CHECK(layout.mips[0].array_layer_stride_bytes == layout.base.array_layer_stride_bytes);
+  }
+  // Without a base the tail stays at the mip address with the mip strides.
+  const rex::xenos::GuestTextureLayout no_base = rex::xenos::GetGuestTextureLayout(
+      DataDimension::k2DOrStacked, 2, 16, 72, 2, true, TextureFormat::k_8_8_8_8, true, false, 4);
+  CHECK(no_base.mips[0].row_pitch_bytes == 32 * 4);
+  CHECK(no_base.mips[0].z_layer_stride_block_rows == 128);
+}
+
 REX_TEST_CASE("Mips of a texture without a packed level 0 stay at the mip address",
               "[gpu][texture]") {
   const FetchSubresources packed_later =
