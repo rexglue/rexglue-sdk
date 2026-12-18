@@ -133,16 +133,18 @@ REX_TEST_CASE("Load shaders write texels of the size of the Vulkan host format",
     for (const auto& format :
          {kBestHostFormats[i].format_unsigned, kBestHostFormats[i].format_signed}) {
       if (format.format != VK_FORMAT_UNDEFINED) {
+        // The decompressed 4:2:2 formats write two texels per guest block.
+        const bool is_422 = format.load_shader == LoadInfo::kLoadShaderIndexGBGR8ToRGB8 ||
+                            format.load_shader == LoadInfo::kLoadShaderIndexBGRG8ToRGB8;
         CHECK(LoadInfo::GetLoadShaderInfo(format.load_shader).bytes_per_host_block ==
-              HostBlockBytes(format.format));
+              HostBlockBytes(format.format) * (is_422 ? 2 : 1));
       }
     }
   }
-  // The decompressed 4:2:2 formats have two texels of 4 bytes per guest block.
   CHECK(LoadInfo::GetLoadShaderInfo(LoadInfo::kLoadShaderIndexGBGR8ToRGB8).bytes_per_host_block ==
-        4);
+        8);
   CHECK(LoadInfo::GetLoadShaderInfo(LoadInfo::kLoadShaderIndexBGRG8ToRGB8).bytes_per_host_block ==
-        4);
+        8);
 }
 
 REX_TEST_CASE("The blocks of every texture format are whole bytes", "[gpu]") {
