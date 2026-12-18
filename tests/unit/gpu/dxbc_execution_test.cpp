@@ -1462,6 +1462,7 @@ REX_TEST_CASE("DXBC fetches every set of components with memory bound for memory
   REQUIRE_WARP(device);
   constexpr u32 k32x4Float = std::to_underlying(rex::xenos::VertexFormat::k_32_32_32_32_FLOAT);
   std::vector<WARPDraw> draws;
+  draws.reserve(4);
   for (u32 i = 0; i < 4; ++i) {
     draws.push_back(VertexFetchDraw(static_cast<f32>(i), kFetchMemoryDwords));
   }
