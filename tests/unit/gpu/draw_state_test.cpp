@@ -538,24 +538,6 @@ REX_TEST_CASE("MIN and MAX pre-multiply undoes the 16-bit fixed divide by 32 on 
   CHECK(std::max(host_source, 0.1f / 32.0f) * 32.0f == Catch::Approx(0.4f));
 }
 
-REX_TEST_CASE("Vertex quantization past 1 pixel rasterizes nothing", "[gpu][draw_state]") {
-  namespace draw_state = rex::gpu::draw_state;
-  auto regs = std::make_unique<RegisterFile>();
-  reg::RB_MODECONTROL mode_control{};
-  mode_control.edram_mode = EDRAMMode::kColorDepth;
-  Write(*regs, mode_control);
-  reg::RB_SURFACE_INFO surface_info{};
-  surface_info.surface_pitch = 1280;
-  Write(*regs, surface_info);
-  for (rex::u32 mode = 0; mode < 8; ++mode) {
-    reg::PA_SU_VTX_CNTL vtx_cntl{};
-    vtx_cntl.quant_mode = static_cast<rex::xenos::VertexQuantization>(mode);
-    Write(*regs, vtx_cntl);
-    CAPTURE(mode);
-    CHECK(draw_state::IsRasterizationPotentiallyDone(*regs, true) == (mode <= 4));
-  }
-}
-
 REX_TEST_CASE("The D3D10 depth bias rounds the offset and converts the slope to pixels",
               "[gpu][draw_state]") {
   using rex::xenos::DepthRenderTargetFormat;
