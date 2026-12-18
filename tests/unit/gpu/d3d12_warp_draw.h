@@ -42,7 +42,6 @@
 #include <rex/xenos/fetch.h>
 
 #include "gpu/xenos/pipeline/shader/dxbc.h"
-#include "gpu/xenos/host/d3d12/d3d12_objects.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
 
@@ -857,8 +856,7 @@ class WARPDevice {
   ComPtr<ID3D12PipelineState> CreatePipeline(std::span<const rex::u8> pixel_shader,
                                              std::span<const rex::u8> vertex_shader, bool rov,
                                              const WARPMultisample* multisample) {
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc =
-        rex::gpu::d3d12::objects::BuildGraphicsPipelineStateDesc();
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = GraphicsPipelineDesc();
     desc.pRootSignature = root_signature_.Get();
     desc.VS = {shaders::kFullscreenCWVS, sizeof(shaders::kFullscreenCWVS)};
     if (!vertex_shader.empty()) {
@@ -884,6 +882,66 @@ class WARPDevice {
     return pipeline;
   }
 
+  /** A graphics pipeline description with every enum field set, culling off and no blending. */
+  static D3D12_GRAPHICS_PIPELINE_STATE_DESC GraphicsPipelineDesc() {
+    constexpr D3D12_RENDER_TARGET_BLEND_DESC kBlend = {.BlendEnable = FALSE,
+                                                       .LogicOpEnable = FALSE,
+                                                       .SrcBlend = D3D12_BLEND_ONE,
+                                                       .DestBlend = D3D12_BLEND_ZERO,
+                                                       .BlendOp = D3D12_BLEND_OP_ADD,
+                                                       .SrcBlendAlpha = D3D12_BLEND_ONE,
+                                                       .DestBlendAlpha = D3D12_BLEND_ZERO,
+                                                       .BlendOpAlpha = D3D12_BLEND_OP_ADD,
+                                                       .LogicOp = D3D12_LOGIC_OP_CLEAR,
+                                                       .RenderTargetWriteMask = 0};
+    constexpr D3D12_DEPTH_STENCILOP_DESC kStencil = {.StencilFailOp = D3D12_STENCIL_OP_KEEP,
+                                                     .StencilDepthFailOp = D3D12_STENCIL_OP_KEEP,
+                                                     .StencilPassOp = D3D12_STENCIL_OP_KEEP,
+                                                     .StencilFunc = D3D12_COMPARISON_FUNC_NONE};
+    return D3D12_GRAPHICS_PIPELINE_STATE_DESC{
+        .pRootSignature = nullptr,
+        .VS = {},
+        .PS = {},
+        .DS = {},
+        .HS = {},
+        .GS = {},
+        .StreamOutput = {},
+        .BlendState = {.AlphaToCoverageEnable = FALSE,
+                       .IndependentBlendEnable = FALSE,
+                       .RenderTarget = {kBlend, kBlend, kBlend, kBlend, kBlend, kBlend, kBlend,
+                                        kBlend}},
+        .SampleMask = 0,
+        .RasterizerState = {.FillMode = D3D12_FILL_MODE_SOLID,
+                            .CullMode = D3D12_CULL_MODE_NONE,
+                            .FrontCounterClockwise = FALSE,
+                            .DepthBias = 0,
+                            .DepthBiasClamp = 0.0f,
+                            .SlopeScaledDepthBias = 0.0f,
+                            .DepthClipEnable = FALSE,
+                            .MultisampleEnable = FALSE,
+                            .AntialiasedLineEnable = FALSE,
+                            .ForcedSampleCount = 0,
+                            .ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF},
+        .DepthStencilState = {.DepthEnable = FALSE,
+                              .DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO,
+                              .DepthFunc = D3D12_COMPARISON_FUNC_NONE,
+                              .StencilEnable = FALSE,
+                              .StencilReadMask = 0,
+                              .StencilWriteMask = 0,
+                              .FrontFace = kStencil,
+                              .BackFace = kStencil},
+        .InputLayout = {},
+        .IBStripCutValue = D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED,
+        .PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_UNDEFINED,
+        .NumRenderTargets = 0,
+        .RTVFormats = {},
+        .DSVFormat = DXGI_FORMAT_UNKNOWN,
+        .SampleDesc = {.Count = 0, .Quality = 0},
+        .NodeMask = 0,
+        .CachedPSO = {},
+        .Flags = D3D12_PIPELINE_STATE_FLAG_NONE};
+  }
+
   /** A pipeline that writes the vertices of the domain shader to stream output 0. */
   ComPtr<ID3D12PipelineState> CreatePatchPipeline(std::span<const rex::u8> domain_shader,
                                                   rex::u32 interpolator_count,
@@ -893,8 +951,7 @@ class WARPDevice {
       entries.push_back({0, "TEXCOORD", i, 0, 4, 0});
     }
     const UINT stride = static_cast<UINT>(sizeof(Float4) * entries.size());
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc =
-        rex::gpu::d3d12::objects::BuildGraphicsPipelineStateDesc();
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = GraphicsPipelineDesc();
     desc.pRootSignature = root_signature_.Get();
     desc.VS = draw.vertex_shader;
     desc.HS = draw.hull_shader;
@@ -912,7 +969,7 @@ class WARPDevice {
   }
 
   /** The unordered access view is null, as is the other without SetSharedMemory. */
-  void WriteSharedMemoryViews(ID3D12DescriptorHeap* heap) {
+  void WriteSharedMemoryViews(ID3D12DescriptorHeap* heap) const {
     const D3D12_CPU_DESCRIPTOR_HANDLE start = heap->GetCPUDescriptorHandleForHeapStart();
     const rex::u32 increment =
         device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
