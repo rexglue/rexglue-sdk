@@ -322,6 +322,8 @@ class VulkanTextureCache final : public TextureCache {
   bool InitializeScaledResolveBuffer();
   void ShutdownScaledResolveBuffer();
 
+  /** The formats for decompressing blocks when loading, without a load shader if there are none. */
+  HostFormatPair GetDecompressedHostFormatPair(xenos::TextureFormat format) const;
   const HostFormatPair& GetHostFormatPair(TextureKey key) const;
 
   void GetTextureUsageMasks(VulkanTexture::Usage usage, VkPipelineStageFlags& stage_mask,
@@ -342,22 +344,20 @@ class VulkanTextureCache final : public TextureCache {
       texture_host_formats::kBestHostFormats;
   static const HostFormatPair kHostFormatGBGRUnaligned;
   static const HostFormatPair kHostFormatBGRGUnaligned;
-  static const HostFormatPair kHostFormatDXT1Unaligned;
-  static const HostFormatPair kHostFormatDXT23Unaligned;
-  static const HostFormatPair kHostFormatDXT45Unaligned;
-  static const HostFormatPair kHostFormatDXNUnaligned;
-  static const HostFormatPair kHostFormatDXT5AUnaligned;
   HostFormatPair host_formats_[64];
+  /** For block compressed formats whose blocks the load shader decompresses. */
+  HostFormatPair host_formats_decompressed_[64];
+  /** For keys with linear_components of formats without blocks. */
+  HostFormatPair host_formats_linear_[64];
 
   VkPipelineLayout load_pipeline_layout_ = VK_NULL_HANDLE;
   std::array<VkPipeline, kLoadShaderCount> load_pipelines_{};
   std::array<VkPipeline, kLoadShaderCount> load_pipelines_scaled_{};
 
   std::array<VkDeviceMemory, 2> null_images_memory_{};
-  VkImage null_image_2d_array_cube_ = VK_NULL_HANDLE;
+  VkImage null_image_2d_array_ = VK_NULL_HANDLE;
   VkImage null_image_3d_ = VK_NULL_HANDLE;
   VkImageView null_image_view_2d_array_ = VK_NULL_HANDLE;
-  VkImageView null_image_view_cube_ = VK_NULL_HANDLE;
   VkImageView null_image_view_3d_ = VK_NULL_HANDLE;
   bool null_images_cleared_ = false;
 

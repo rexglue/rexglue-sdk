@@ -9,6 +9,7 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cfloat>
@@ -19,6 +20,7 @@
 #include <rex/assert.h>
 #include "gpu/xenos/pipeline/shader/alu_precision.h"
 #include "gpu/xenos/pipeline/shader/interpreter.h"
+#include "gpu/xenos/pipeline/shader/vertex_fetch_code.h"
 #include "gpu/xenos/physical_memory.h"
 #include <rex/xenos/register.h>
 #include <rex/xenos/fetch.h>
@@ -1009,211 +1011,141 @@ void ShaderInterpreter::ExecuteVertexFetchInstruction(xenos::ucode::VertexFetchI
   const u32 buffer_base_dwords = ToPhysicalAddressDwords(fetch_constant.address);
 
   if (!instr.IsMiniFetch()) {
-    u32 vertex_index = static_cast<u32>(std::floor(
-        GetTempRegister(instr.GetSrcReg(), instr.IsSrcRelative())[instr.GetSrcSwizzle()] +
-        (instr.IsIndexRounded() ? 0.5f : 0.0f)));
-    state_.vfetch_address_dwords = instr.GetStride() * vertex_index + buffer_base_dwords;
+    // A negative index reads the first vertex.
+    const f32 vertex_index =
+        std::max(0.0f, std::floor(GetTempRegister(instr.GetSrcReg(),
+                                                  instr.IsSrcRelative())[instr.GetSrcSwizzle()] +
+                                  (instr.IsIndexRounded() ? 0.5f : 0.0f)));
+    state_.vfetch_address_dwords =
+        instr.GetStride() * static_cast<u32>(vertex_index) + buffer_base_dwords;
   }
 
-  f32 result[4] = {};
+  const xenos::VertexFormat format = xenos::GetVertexFormatReadAs(instr.GetDataFormat());
+  const bool repeats_x =
+      format == xenos::VertexFormat::k_10_11_11 || format == xenos::VertexFormat::k_11_11_10;
+  const u32 component_count =
+      repeats_x ? 4u : static_cast<u32>(xenos::GetVertexFormatComponentCount(format));
   u32 dest_swizzle = instr.GetDestSwizzle();
   u32 used_result_components = 0b0000;
   for (u32 i = 0; i < 4; ++i) {
-    u32 dest_component_swizzle = (dest_swizzle >> (3 * i)) & 0b111;
-    if (dest_component_swizzle <= 3) {
-      used_result_components |= UINT32_C(1) << dest_component_swizzle;
+    const u32 component = (dest_swizzle >> (3 * i)) & 0b111;
+    if (component >= 4) {
+      continue;
+    }
+    if (component >= component_count) {
+      // Components that the format lacks are not written.
+      dest_swizzle |= static_cast<u32>(xenos::ucode::FetchDestinationSwizzle::kKeep) << (3 * i);
+    } else {
+      used_result_components |= UINT32_C(1) << (repeats_x && component == 3 ? 0 : component);
     }
   }
-  u32 needed_dwords =
-      xenos::GetVertexFormatNeededWords(instr.GetDataFormat(), used_result_components);
+
+  u32 result_bits[4] = {};
+  const u32 needed_dwords = xenos::GetVertexFormatNeededWords(format, used_result_components);
   if (needed_dwords) {
-    u32 data[4] = {};
     const u32* memory_dwords = GetPhysicalToEndForRead<u32>(physical_memory_, 0);
     if (!memory_dwords) {
       return;
     }
-    u32 buffer_end_dwords = buffer_base_dwords + fetch_constant.size;
-    u32 dword_0_address_dwords =
-        static_cast<u32>(static_cast<i32>(state_.vfetch_address_dwords) + instr.GetOffset());
+    const u32 last_offset =
+        fetch_constant.is_size_ignored ? UINT32_MAX : std::max(fetch_constant.size, 1u) - 1;
+    const bool repeats_last = !fetch_constant.outside_reads_zero && fetch_constant.size;
+    u32 data[4] = {};
     for (u32 i = 0; i < 4; ++i) {
       if (!(needed_dwords & (UINT32_C(1) << i))) {
         continue;
       }
-      u32 dword_value = 0;
-      u32 dword_address_dwords = dword_0_address_dwords + i;
-      if (dword_address_dwords >= buffer_base_dwords && dword_address_dwords < buffer_end_dwords) {
+      const u32 offset = state_.vfetch_address_dwords - buffer_base_dwords +
+                         static_cast<u32>(instr.GetOffset()) + i;
+      if (offset <= last_offset || repeats_last) {
         // A buffer may run past the end of physical memory.
-        dword_value = xenos::GPUSwap(memory_dwords[ToPhysicalAddressDwords(dword_address_dwords)],
-                                     fetch_constant.endian);
+        data[i] = xenos::GPUSwap(memory_dwords[ToPhysicalAddressDwords(
+                                     buffer_base_dwords + std::min(offset, last_offset))],
+                                 fetch_constant.endian);
       }
-      data[i] = dword_value;
     }
 
-    u32 packed_components = 0b0000;
-    u32 packed_widths[4] = {}, packed_offsets[4] = {};
-    u32 packed_dwords[] = {data[0], data[0]};
-    switch (instr.GetDataFormat()) {
-      case xenos::VertexFormat::k_8_8_8_8: {
-        packed_components = 0b1111;
-        packed_widths[0] = packed_widths[1] = packed_widths[2] = packed_widths[3] = 8;
-        packed_offsets[1] = 8;
-        packed_offsets[2] = 16;
-        packed_offsets[3] = 24;
-      } break;
-      case xenos::VertexFormat::k_2_10_10_10: {
-        packed_components = 0b1111;
-        packed_widths[0] = packed_widths[1] = packed_widths[2] = 10;
-        packed_widths[3] = 2;
-        packed_offsets[1] = 10;
-        packed_offsets[2] = 20;
-        packed_offsets[3] = 30;
-      } break;
-      case xenos::VertexFormat::k_10_11_11: {
-        packed_components = 0b0111;
-        packed_widths[0] = packed_widths[1] = 11;
-        packed_widths[2] = 10;
-        packed_offsets[1] = 11;
-        packed_offsets[2] = 22;
-      } break;
-      case xenos::VertexFormat::k_11_11_10: {
-        packed_components = 0b0111;
-        packed_widths[0] = 10;
-        packed_widths[1] = packed_widths[2] = 11;
-        packed_offsets[1] = 10;
-        packed_offsets[2] = 21;
-      } break;
-      case xenos::VertexFormat::k_16_16: {
-        packed_components = 0b0011;
-        packed_widths[0] = packed_widths[1] = 16;
-        packed_offsets[1] = 16;
-      } break;
-      case xenos::VertexFormat::k_16_16_16_16: {
-        packed_components = 0b1111;
-        packed_widths[0] = packed_widths[1] = packed_widths[2] = packed_widths[3] = 16;
-        packed_offsets[1] = packed_offsets[3] = 16;
-        packed_dwords[1] = data[1];
-      } break;
-      case xenos::VertexFormat::k_16_16_16_16_FLOAT: {
-        if (used_result_components & 0b1000) {
-          result[3] = rex::xenos::HalfToFloat(static_cast<u16>(data[1] >> 16));
-        }
-        if (used_result_components & 0b0100) {
-          result[2] = rex::xenos::HalfToFloat(static_cast<u16>(data[1]));
-        }
-      }
-        [[fallthrough]];
-      case xenos::VertexFormat::k_16_16_FLOAT: {
-        if (used_result_components & 0b0010) {
-          result[1] = rex::xenos::HalfToFloat(static_cast<u16>(data[0] >> 16));
-        }
-        if (used_result_components & 0b0001) {
-          result[0] = rex::xenos::HalfToFloat(static_cast<u16>(data[0]));
-        }
-      } break;
-      case xenos::VertexFormat::k_32:
-      case xenos::VertexFormat::k_32_32:
-      case xenos::VertexFormat::k_32_32_32_32: {
-        if (instr.IsSigned()) {
-          for (u32 i = 0; i < 4; ++i) {
-            result[i] = static_cast<f32>(static_cast<i32>(data[i]));
-          }
-          if (instr.IsNormalized()) {
-            if (instr.GetSignedRFMode() == xenos::SignedRepeatingFractionMode::kNoZero) {
-              for (u32 i = 0; i < 4; ++i) {
-                result[i] = (result[i] + 0.5f) / 2147483647.5f;
-              }
-            } else {
-              for (u32 i = 0; i < 4; ++i) {
-                result[i] /= 2147483647.0f;
-                // No clamp to -1 for signed as the smallest value is -2^23 / 2^23 after rounding.
-              }
-            }
-          }
-        } else {
-          for (u32 i = 0; i < 4; ++i) {
-            result[i] = static_cast<f32>(data[i]);
-          }
-          if (instr.IsNormalized()) {
-            for (u32 i = 0; i < 4; ++i) {
-              result[i] /= 4294967295.0f;
-            }
-          }
-        }
-      } break;
-      case xenos::VertexFormat::k_32_FLOAT:
-      case xenos::VertexFormat::k_32_32_FLOAT:
-      case xenos::VertexFormat::k_32_32_32_32_FLOAT:
-      case xenos::VertexFormat::k_32_32_32_FLOAT: {
-        for (u32 i = 0; i < 4; ++i) {
-          result[i] = std::bit_cast<f32>(data[i]);
-        }
-      } break;
+    u32 widths[4] = {}, offsets[4] = {};
+    switch (format) {
+      case xenos::VertexFormat::k_8_8_8_8:
+        widths[0] = widths[1] = widths[2] = widths[3] = 8;
+        offsets[1] = 8;
+        offsets[2] = 16;
+        offsets[3] = 24;
+        data[1] = data[2] = data[3] = data[0];
+        break;
+      case xenos::VertexFormat::k_2_10_10_10:
+        widths[0] = widths[1] = widths[2] = 10;
+        widths[3] = 2;
+        offsets[1] = 10;
+        offsets[2] = 20;
+        offsets[3] = 30;
+        data[1] = data[2] = data[3] = data[0];
+        break;
+      case xenos::VertexFormat::k_10_11_11:
+        widths[0] = widths[1] = 11;
+        widths[2] = 10;
+        offsets[1] = 11;
+        offsets[2] = 22;
+        data[1] = data[2] = data[0];
+        break;
+      case xenos::VertexFormat::k_11_11_10:
+        widths[0] = 10;
+        widths[1] = widths[2] = 11;
+        offsets[1] = 10;
+        offsets[2] = 21;
+        data[1] = data[2] = data[0];
+        break;
+      case xenos::VertexFormat::k_16_16:
+      case xenos::VertexFormat::k_16_16_16_16:
+      case xenos::VertexFormat::k_16_16_FLOAT:
+      case xenos::VertexFormat::k_16_16_16_16_FLOAT:
+        widths[0] = widths[1] = widths[2] = widths[3] = 16;
+        offsets[1] = offsets[3] = 16;
+        data[2] = data[3] = data[1];
+        data[1] = data[0];
+        break;
       default:
-        REX_UNHANDLED_CASE(instr.data_format());
+        widths[0] = widths[1] = widths[2] = widths[3] = 32;
         break;
     }
-
-    packed_components &= used_result_components;
-    if (packed_components) {
-      if (instr.IsSigned()) {
-        for (u32 i = 0; i < 4; ++i) {
-          if (!(packed_components & (UINT32_C(1) << i))) {
-            continue;
-          }
-          u32 packed_width = packed_widths[i];
-          result[i] = static_cast<f32>(static_cast<i32>(packed_dwords[i >> 1])
-                                           << (32 - (packed_width + packed_offsets[i])) >>
-                                       (32 - packed_width));
-        }
-        if (instr.IsNormalized()) {
-          if (instr.GetSignedRFMode() == xenos::SignedRepeatingFractionMode::kNoZero) {
-            for (u32 i = 0; i < 4; ++i) {
-              if (!(packed_components & (UINT32_C(1) << i))) {
-                continue;
-              }
-              result[i] = (result[i] + 0.5f) * 2.0f /
-                          static_cast<f32>((UINT32_C(1) << packed_widths[i]) - 1);
-            }
-          } else {
-            for (u32 i = 0; i < 4; ++i) {
-              if (!(packed_components & (UINT32_C(1) << i))) {
-                continue;
-              }
-              result[i] = std::max(
-                  -1.0f, result[i] / static_cast<f32>((UINT32_C(1) << (packed_widths[i] - 1)) - 1));
-            }
-          }
-        }
-      } else {
-        for (u32 i = 0; i < 4; ++i) {
-          if (!(packed_components & (UINT32_C(1) << i))) {
-            continue;
-          }
-          u32 packed_width = packed_widths[i];
-          result[i] = static_cast<f32>((packed_dwords[i >> 1] >> packed_offsets[i]) &
-                                       ((UINT32_C(1) << packed_width) - 1));
-        }
-        if (instr.IsNormalized()) {
-          for (u32 i = 0; i < 4; ++i) {
-            if (!(packed_components & (UINT32_C(1) << i))) {
-              continue;
-            }
-            result[i] /= static_cast<f32>((UINT32_C(1) << packed_widths[i]) - 1);
-          }
-        }
-      }
-    }
-  }
-
-  i32 exp_adjust = instr.GetExpAdjust();
-  if (exp_adjust) {
-    f32 exp_adjust_factor = std::ldexp(1.0f, exp_adjust);
+    const bool is_float = format == xenos::VertexFormat::k_32_FLOAT ||
+                          format == xenos::VertexFormat::k_32_32_FLOAT ||
+                          format == xenos::VertexFormat::k_32_32_32_FLOAT ||
+                          format == xenos::VertexFormat::k_32_32_32_32_FLOAT;
+    const bool is_half = format == xenos::VertexFormat::k_16_16_FLOAT ||
+                         format == xenos::VertexFormat::k_16_16_16_16_FLOAT;
+    fetch::HostCodeEmitter emitter;
     for (u32 i = 0; i < 4; ++i) {
-      result[i] *= exp_adjust_factor;
+      if (!(used_result_components & (UINT32_C(1) << i))) {
+        continue;
+      }
+      u32 bits = data[i];
+      if (is_half) {
+        bits =
+            std::bit_cast<u32>(rex::xenos::HalfToFloat(static_cast<u16>(bits >> offsets[i]), true));
+      } else if (!is_float) {
+        const u32 shift_left = 32 - widths[i] - offsets[i];
+        const u32 shift_right = 32 - widths[i];
+        const u32 value =
+            instr.IsSigned() ? static_cast<u32>(static_cast<i32>(bits << shift_left) >> shift_right)
+                             : (bits << shift_left) >> shift_right;
+        bits = std::bit_cast<u32>(
+            fetch::FixedToFloat(value, widths[i], instr.IsSigned(), instr.IsNormalized()));
+      }
+      if (const i32 exp_adjust = instr.GetExpAdjust()) {
+        bits = fetch::EmitVertexExponentBias(emitter, bits, exp_adjust);
+      }
+      result_bits[i] = bits;
+    }
+    if (repeats_x) {
+      result_bits[3] = result_bits[0];
     }
   }
 
-  StoreFetchResult(instr.GetDest(), instr.IsDestRelative(), instr.GetDestSwizzle(), result);
+  f32 result[4];
+  std::memcpy(result, result_bits, sizeof(result));
+  StoreFetchResult(instr.GetDest(), instr.IsDestRelative(), dest_swizzle, result);
 }
 
 }  // namespace rex::gpu

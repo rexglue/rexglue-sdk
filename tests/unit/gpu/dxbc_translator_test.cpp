@@ -217,7 +217,7 @@ REX_TEST_CASE("The DXBC vertex fetch masks the buffer base to physical memory", 
   REQUIRE(stats.found);
   // The base of the strided address, then the base of the bounds check with the size mask.
   CHECK(rex::test::CountOpcodeWithImmediate(stats, rex::gpu::dxbc::Opcode::kAnd, 0x1FFFFFFC) >= 1);
-  const std::initializer_list<u32> bounds_masks = {0x1FFFFFFC, 0x03FFFFFC, 0, 0};
+  const std::initializer_list<u32> bounds_masks = {0x1FFFFFFC, 0x03FFFFFC, 0x40000000, 0};
   CHECK_FALSE(std::ranges::search(stats.code, bounds_masks).empty());
 }
 

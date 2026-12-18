@@ -194,7 +194,6 @@ class TestTextureCache final : public rex::gpu::TextureCache {
   using TextureCache::GetHostExtent;
   using TextureCache::GetTextureKeyFromFetchConstant;
   using TextureCache::LoadTextureData;
-  using TextureCache::SetFixedGuestValues;
   using TextureCache::Texture;
   using TextureCache::TextureKey;
 
@@ -219,6 +218,12 @@ class TestTextureCache final : public rex::gpu::TextureCache {
     return binding ? binding->texture : nullptr;
   }
 
+  /** The signed version bound to the fetch constant by the latest request, or null. */
+  const Texture* BoundSignedTexture(rex::u32 index) const {
+    const TextureBinding* binding = GetValidTextureBinding(index);
+    return binding ? binding->texture_signed : nullptr;
+  }
+
   bool CommitScaledResolveMemory(rex::u32, rex::u32, rex::u32) override { return true; }
 
  protected:
@@ -239,6 +244,9 @@ class TestTextureCache final : public rex::gpu::TextureCache {
  protected:
   bool IsScaledResolveSupportedForFormat(TextureKey) const override {
     return scaled_resolve_supported;
+  }
+  bool IsSignedVersionSeparateForFormat(TextureKey key) const override {
+    return key.linear_components != 0;
   }
   rex::u32 GetHostFormatSwizzle(TextureKey) const override { return host_format_swizzle; }
   /** The largest guest limits, so no guest texture is reduced. */

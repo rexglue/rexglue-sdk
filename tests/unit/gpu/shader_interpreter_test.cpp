@@ -81,6 +81,15 @@ struct VertexFetchFormat {
   rex::xenos::VertexFormat format;
   bool is_signed = false;
   bool normalized = false;
+  u32 swizzle = 0b011'010'001'000;
+};
+
+struct VertexFetchInput {
+  /** Of the register before the fetch. */
+  f32 temp = 0.0f;
+  f32 index = 0.0f;
+  u32 size = 2;
+  u32 fetch_flags = 0;
 };
 
 /**
@@ -88,14 +97,14 @@ struct VertexFetchFormat {
  * given, through a fetch constant at fetch_address.
  */
 constexpr u32 kVertexAddress = 0x1000;
-std::array<f32, 4> RunVertexFetch(VertexFetchFormat fetch, std::array<u32, 2> vertex_dwords,
-                                  u32 fetch_address = kVertexAddress,
+std::array<f32, 4> RunVertexFetch(VertexFetchFormat fetch, std::vector<u32> vertex_dwords,
+                                  VertexFetchInput input = {}, u32 fetch_address = kVertexAddress,
                                   u32 physical_address = kVertexAddress) {
   std::array<u32, 6> ucode{};
   ucode[0] = 1 | (1 << 12) | (0b01 << 16);
   ucode[1] = kExecEnd << 12;
   ucode[3] = (1 << 12) | (1 << 19);
-  ucode[4] = 0b011'010'001'000 | (static_cast<u32>(fetch.is_signed) << 12) |
+  ucode[4] = fetch.swizzle | (static_cast<u32>(fetch.is_signed) << 12) |
              (static_cast<u32>(!fetch.normalized) << 13) | (std::to_underlying(fetch.format) << 16);
   ucode[5] = 2;
 
@@ -108,13 +117,15 @@ std::array<f32, 4> RunVertexFetch(VertexFetchFormat fetch, std::array<u32, 2> ve
   fetch_constant.type = rex::xenos::FetchConstantType::kVertex;
   fetch_constant.address = fetch_address >> 2;
   fetch_constant.endian = rex::xenos::Endian::kNone;
-  fetch_constant.size = 2;
+  fetch_constant.size = input.size;
+  fetch_constant.dword_1 |= input.fetch_flags;
   (*registers)[rex::xenos::Register::SHADER_CONSTANT_FETCH_00_0] = fetch_constant.dword_0;
   (*registers)[rex::xenos::Register::SHADER_CONSTANT_FETCH_00_1] = fetch_constant.dword_1;
 
   rex::test::FakeTitleContext title(memory);
   rex::gpu::ShaderInterpreter interpreter(*registers, title);
-  std::fill_n(interpreter.GetTempRegisters(), 8, 0.0f);
+  std::fill_n(interpreter.GetTempRegisters(), 4, input.index);
+  std::fill_n(interpreter.GetTempRegisters() + 4, 4, input.temp);
   interpreter.SetShader(rex::xenos::ShaderType::kVertex, ucode.data());
   interpreter.Execute();
   std::array<f32, 4> result;
@@ -276,9 +287,70 @@ REX_TEST_CASE("Normalized unsigned packed vertex fetches divide each component b
               "[gpu]") {
   using rex::xenos::VertexFormat;
   CHECK(RunVertexFetch({VertexFormat::k_8_8_8_8, false, true}, {0xFF330000}) ==
-        std::array<f32, 4>{0.0f, 0.0f, 0x33 / 255.0f, 1.0f});
+        std::array<f32, 4>{0.0f, 0.0f, std::nextafter(0x33 / 255.0f, 0.0f), 1.0f});
   CHECK(RunVertexFetch({VertexFormat::k_2_10_10_10, false, true}, {(1u << 30) | (0x3FFu << 20)}) ==
-        std::array<f32, 4>{0.0f, 0.0f, 1.0f, 1 / 3.0f});
+        std::array<f32, 4>{0.0f, 0.0f, 1.0f, std::nextafter(1 / 3.0f, 0.0f)});
+}
+
+REX_TEST_CASE("Vertex fetches leave the components that a format lacks", "[gpu]") {
+  using rex::xenos::VertexFormat;
+  // The register has 0 before the fetch, and the swizzle's constants are written with any format.
+  CHECK(RunVertexFetch({VertexFormat::k_16_16}, {0x00020001}) == std::array<f32, 4>{1, 2, 0, 0});
+  CHECK(RunVertexFetch({VertexFormat::k_32}, {7}, {.temp = 5.0f}) ==
+        std::array<f32, 4>{7, 5, 5, 5});
+  CHECK(RunVertexFetch({VertexFormat::k_32, false, false, 0b011'101'100'000}, {7},
+                       {.temp = 5.0f}) == std::array<f32, 4>{7, 0, 1, 5});
+  // The packed formats with 3 components repeat X.
+  CHECK(RunVertexFetch({VertexFormat::k_10_11_11}, {0x00000123}, {.temp = 5.0f}) ==
+        std::array<f32, 4>{0x123, 0, 0, 0x123});
+  CHECK(RunVertexFetch({VertexFormat::k_11_11_10}, {0x00000123}, {.temp = 5.0f}) ==
+        std::array<f32, 4>{0x123, 0, 0, 0x123});
+}
+
+REX_TEST_CASE("Vertex format numbers without a name read as one that has a name", "[gpu]") {
+  using rex::xenos::VertexFormat;
+  for (u32 format : {0u, 2u, 4u, 8u, 15u}) {
+    CAPTURE(format);
+    CHECK(RunVertexFetch({static_cast<VertexFormat>(format)}, {0x44332211}) ==
+          std::array<f32, 4>{0x11, 0x22, 0x33, 0x44});
+  }
+  for (u32 format : {46u, 51u, 54u, 59u, 62u}) {
+    CAPTURE(format);
+    CHECK(RunVertexFetch({static_cast<VertexFormat>(format)},
+                         {0x3F800000, 0x40000000, 0x40400000, 0x40800000},
+                         {.size = 4}) == std::array<f32, 4>{1, 2, 3, 4});
+  }
+  for (u32 format = 0; format < 64; ++format) {
+    CAPTURE(format);
+    const VertexFormat read_as =
+        rex::xenos::GetVertexFormatReadAs(static_cast<VertexFormat>(format));
+    CHECK(rex::xenos::GetVertexFormatComponentCount(read_as) > 0);
+    CHECK(rex::xenos::GetVertexFormatReadAs(read_as) == read_as);
+  }
+}
+
+REX_TEST_CASE("Vertex fetches outside of the buffer read its last dword or zero", "[gpu]") {
+  using rex::xenos::VertexFormat;
+  constexpr VertexFetchFormat kTwoDwords = {VertexFormat::k_32_32};
+  constexpr u32 kZeroOutside = u32{1} << 26;
+  constexpr u32 kNoLimit = u32{1} << 30;
+  const auto run = [&](f32 index, u32 size, u32 flags) {
+    const auto result = RunVertexFetch(kTwoDwords, {100, 200},
+                                       {.index = index, .size = size, .fetch_flags = flags});
+    return std::pair(result[0], result[1]);
+  };
+  CHECK(run(0, 2, 0) == std::pair(100.0f, 200.0f));
+  CHECK(run(0, 1, 0) == std::pair(100.0f, 100.0f));
+  CHECK(run(0, 1, kZeroOutside) == std::pair(100.0f, 0.0f));
+  CHECK(run(0, 1, kNoLimit) == std::pair(100.0f, 200.0f));
+  CHECK(run(0, 1, kZeroOutside | kNoLimit) == std::pair(100.0f, 200.0f));
+  CHECK(run(1000, 2, 0) == std::pair(200.0f, 200.0f));
+  CHECK(run(1000, 2, kZeroOutside) == std::pair(0.0f, 0.0f));
+  // A negative index reads the first vertex.
+  CHECK(run(-5, 2, kZeroOutside) == std::pair(100.0f, 200.0f));
+  // A size of 0 keeps the first dword.
+  CHECK(run(0, 0, 0) == std::pair(100.0f, 0.0f));
+  CHECK(run(0, 0, kZeroOutside) == std::pair(100.0f, 0.0f));
 }
 
 REX_TEST_CASE("Signed packed vertex fetches read the first component from bit 0", "[gpu]") {
@@ -327,7 +399,7 @@ REX_TEST_CASE("A vertex fetch through a mirror above 512 MB reads physical memor
   using rex::xenos::VertexFormat;
   for (const u32 mirror : {0x20000000u, 0xA0000000u, 0xC0000000u}) {
     INFO("mirror " << mirror);
-    CHECK(RunVertexFetch({VertexFormat::k_8_8_8_8}, {0x44332211}, mirror | kVertexAddress) ==
+    CHECK(RunVertexFetch({VertexFormat::k_8_8_8_8}, {0x44332211}, {}, mirror | kVertexAddress) ==
           std::array<f32, 4>{0x11, 0x22, 0x33, 0x44});
   }
 }
@@ -336,8 +408,8 @@ REX_TEST_CASE("A vertex fetch past the end of physical memory wraps to its start
   using rex::xenos::VertexFormat;
   // The second dword of the vertex is at 0x20000000, which mirrors physical 0.
   const u32 wrapped = *rex::test::GetTestMemory().TranslatePhysical<const u32*>(0);
-  const auto fetched =
-      RunVertexFetch({VertexFormat::k_16_16_16_16}, {0x22221111, wrapped}, 0x1FFFFFFC, 0x1FFFFFFC);
+  const auto fetched = RunVertexFetch({VertexFormat::k_16_16_16_16}, {0x22221111, wrapped}, {},
+                                      0x1FFFFFFC, 0x1FFFFFFC);
   CHECK(fetched == std::array<f32, 4>{0x1111, 0x2222, static_cast<f32>(wrapped & 0xFFFF),
                                       static_cast<f32>(wrapped >> 16)});
 }

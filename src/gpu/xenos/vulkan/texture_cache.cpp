@@ -37,60 +37,22 @@ namespace rex::gpu::vulkan {
 namespace shaders {
 #include "../shaders/vulkan_spirv/texture_load_128bpb_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_128bpb_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_16bpb_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_16bpb_scaled_cs.h"
+#include "../shaders/vulkan_spirv/texture_load_1bpp_cs.h"
+#include "../shaders/vulkan_spirv/texture_load_32_float_cs.h"
+#include "../shaders/vulkan_spirv/texture_load_32_float_scaled_cs.h"
+#include "../shaders/vulkan_spirv/texture_load_packed_cs.h"
+#include "../shaders/vulkan_spirv/texture_load_packed_scaled_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_32bpb_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_32bpb_scaled_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_64bpb_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_64bpb_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_8bpb_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_8bpb_scaled_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_bgrg8_rgb8_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_ctx1_cs.h"
+#include "../shaders/vulkan_spirv/texture_load_blocks_cs.h"
+#include "../shaders/vulkan_spirv/texture_load_convert_cs.h"
+#include "../shaders/vulkan_spirv/texture_load_convert_scaled_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_depth_float_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_depth_float_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_depth_unorm_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_depth_unorm_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_dxn_rg8_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_dxt1_rgba8_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_dxt3_rgba8_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_dxt3a_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_dxt3aas1111_argb4_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_dxt5_rgba8_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_dxt5a_r8_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_gbgr8_rgb8_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r10g11b11_rgba16_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r10g11b11_rgba16_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r10g11b11_rgba16_snorm_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r10g11b11_rgba16_snorm_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r11g11b10_rgba16_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r11g11b10_rgba16_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r11g11b10_rgba16_snorm_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r11g11b10_rgba16_snorm_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r16_snorm_float_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r16_snorm_float_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r16_unorm_float_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r16_unorm_float_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r4g4b4a4_a4r4g4b4_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r4g4b4a4_a4r4g4b4_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r4g4b4a4_rgba8_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r4g4b4a4_rgba8_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r5g5b5a1_b5g5r5a1_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r5g5b5a1_b5g5r5a1_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r5g5b6_b5g6r5_swizzle_rbga_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r5g5b6_b5g6r5_swizzle_rbga_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r5g6b5_b5g6r5_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r5g6b5_b5g6r5_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r5g6b5_rgba8_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r5g6b5_rgba8_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_rg16_snorm_float_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_rg16_snorm_float_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_rg16_unorm_float_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_rg16_unorm_float_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_rgba16_snorm_float_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_rgba16_snorm_float_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_rgba16_unorm_float_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_rgba16_unorm_float_scaled_cs.h"
 }  // namespace shaders
 
 namespace {
@@ -105,45 +67,15 @@ const VkClearColorValue kInvalidTextureFetchFallbackColor = {{0.0f, 0.0f, 0.0f, 
 
 const VulkanTextureCache::HostFormatPair VulkanTextureCache::kHostFormatGBGRUnaligned = {
     {kLoadShaderIndexGBGR8ToRGB8, VK_FORMAT_R8G8B8A8_UNORM, false, true},
-    {kLoadShaderIndexUnknown},
+    {kLoadShaderIndexGBGR8ToRGB8, VK_FORMAT_R8G8B8A8_SNORM, false, true},
     xenos::REXGPU_SWIZZLE_RGBB,
-    false};
+    true};
 
 const VulkanTextureCache::HostFormatPair VulkanTextureCache::kHostFormatBGRGUnaligned = {
     {kLoadShaderIndexBGRG8ToRGB8, VK_FORMAT_R8G8B8A8_UNORM, false, true},
-    {kLoadShaderIndexUnknown},
+    {kLoadShaderIndexBGRG8ToRGB8, VK_FORMAT_R8G8B8A8_SNORM, false, true},
     xenos::REXGPU_SWIZZLE_RGBB,
-    false};
-
-const VulkanTextureCache::HostFormatPair VulkanTextureCache::kHostFormatDXT1Unaligned = {
-    {kLoadShaderIndexDXT1ToRGBA8, VK_FORMAT_R8G8B8A8_UNORM, false, true},
-    {kLoadShaderIndexUnknown},
-    xenos::REXGPU_SWIZZLE_RGBA,
-    false};
-
-const VulkanTextureCache::HostFormatPair VulkanTextureCache::kHostFormatDXT23Unaligned = {
-    {kLoadShaderIndexDXT3ToRGBA8, VK_FORMAT_R8G8B8A8_UNORM, false, true},
-    {kLoadShaderIndexUnknown},
-    xenos::REXGPU_SWIZZLE_RGBA,
-    false};
-
-const VulkanTextureCache::HostFormatPair VulkanTextureCache::kHostFormatDXT45Unaligned = {
-    {kLoadShaderIndexDXT5ToRGBA8, VK_FORMAT_R8G8B8A8_UNORM, false, true},
-    {kLoadShaderIndexUnknown},
-    xenos::REXGPU_SWIZZLE_RGBA,
-    false};
-
-const VulkanTextureCache::HostFormatPair VulkanTextureCache::kHostFormatDXNUnaligned = {
-    {kLoadShaderIndexDXNToRG8, VK_FORMAT_R8G8_UNORM, false, true},
-    {kLoadShaderIndexUnknown},
-    xenos::REXGPU_SWIZZLE_RGGG,
-    false};
-
-const VulkanTextureCache::HostFormatPair VulkanTextureCache::kHostFormatDXT5AUnaligned = {
-    {kLoadShaderIndexDXT5AToR8, VK_FORMAT_R8_UNORM, false, true},
-    {kLoadShaderIndexUnknown},
-    xenos::REXGPU_SWIZZLE_RRRR,
-    false};
+    true};
 
 VulkanTextureCache::~VulkanTextureCache() {
   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
@@ -169,17 +101,14 @@ VulkanTextureCache::~VulkanTextureCache() {
   if (null_image_view_3d_ != VK_NULL_HANDLE) {
     dfn.vkDestroyImageView(device, null_image_view_3d_, nullptr);
   }
-  if (null_image_view_cube_ != VK_NULL_HANDLE) {
-    dfn.vkDestroyImageView(device, null_image_view_cube_, nullptr);
-  }
   if (null_image_view_2d_array_ != VK_NULL_HANDLE) {
     dfn.vkDestroyImageView(device, null_image_view_2d_array_, nullptr);
   }
   if (null_image_3d_ != VK_NULL_HANDLE) {
     dfn.vkDestroyImage(device, null_image_3d_, nullptr);
   }
-  if (null_image_2d_array_cube_ != VK_NULL_HANDLE) {
-    dfn.vkDestroyImage(device, null_image_2d_array_cube_, nullptr);
+  if (null_image_2d_array_ != VK_NULL_HANDLE) {
+    dfn.vkDestroyImage(device, null_image_2d_array_, nullptr);
   }
   for (VkDeviceMemory null_images_memory : null_images_memory_) {
     if (null_images_memory != VK_NULL_HANDLE) {
@@ -211,9 +140,9 @@ VulkanTextureCache::~VulkanTextureCache() {
 void VulkanTextureCache::BeginSubmission(u64 new_submission_index) {
   TextureCache::BeginSubmission(new_submission_index);
 
-  if (!null_images_cleared_ && null_image_2d_array_cube_ != VK_NULL_HANDLE &&
+  if (!null_images_cleared_ && null_image_2d_array_ != VK_NULL_HANDLE &&
       null_image_3d_ != VK_NULL_HANDLE) {
-    VkImage null_images[] = {null_image_2d_array_cube_, null_image_3d_};
+    VkImage null_images[] = {null_image_2d_array_, null_image_3d_};
     VkImageSubresourceRange null_image_subresource_range(
         gpu::vulkan::objects::BuildSubresourceRange());
     for (VkImage image : null_images) {
@@ -289,7 +218,7 @@ void VulkanTextureCache::RequestTextures(u32 used_texture_mask) {
       VulkanTexture* texture_signed = static_cast<VulkanTexture*>(binding->texture_signed);
       if (texture_signed) {
         texture_signed->Reload3DAs2DIfOutdated();
-        texture_signed->GetOrCreate3DAs2DImageView(true, binding->host_swizzle);
+        texture_signed->GetOrCreate3DAs2DImageView(true, binding->host_swizzle_signed);
       }
     }
   }
@@ -361,7 +290,7 @@ VkImageView VulkanTextureCache::GetActiveBindingOrNullImageView(u32 fetch_consta
       }
       if (texture) {
         image_view = static_cast<VulkanTexture*>(texture)->GetOrCreate3DAs2DImageView(
-            use_signed, binding->host_swizzle);
+            use_signed, use_signed ? binding->host_swizzle_signed : binding->host_swizzle);
       }
     } else {
       const VulkanTextureBinding& vulkan_binding = vulkan_texture_bindings_[fetch_constant_index];
@@ -378,8 +307,6 @@ VkImageView VulkanTextureCache::GetActiveBindingOrNullImageView(u32 fetch_consta
   switch (dimension) {
     case xenos::FetchOpDimension::k3DOrStacked:
       return null_image_view_3d_;
-    case xenos::FetchOpDimension::kCube:
-      return null_image_view_cube_;
     default:
       return null_image_view_2d_array_;
   }
@@ -542,10 +469,6 @@ VkSampler VulkanTextureCache::UseSampler(SamplerParameters parameters, bool& has
   // Values are normalized and unsupported ones excluded in GetSamplerParameters.
   VkSamplerCreateInfo sampler_create_info = {};
   sampler_create_info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-  if (vulkan_device->GetProperties().nonSeamlessCubeMap &&
-      command_processor_.GetVulkanSettings().cube_map_edge_filtering_off.Get()) {
-    sampler_create_info.flags |= VK_SAMPLER_CREATE_NON_SEAMLESS_CUBE_MAP_BIT_EXT;
-  }
   sampler_create_info.magFilter = parameters.mag_linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
   sampler_create_info.minFilter = parameters.min_linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
   sampler_create_info.mipmapMode =
@@ -566,7 +489,7 @@ VkSampler VulkanTextureCache::UseSampler(SamplerParameters parameters, bool& has
       // kClampToBorder
       VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
       // kMirrorClampToBorder
-      VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE,
+      VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
   };
   sampler_create_info.addressModeU = kAddressModeMap[static_cast<u32>(parameters.clamp_x)];
   sampler_create_info.addressModeV = kAddressModeMap[static_cast<u32>(parameters.clamp_y)];
@@ -758,7 +681,7 @@ bool VulkanTextureCache::IsSignedVersionSeparateForFormat(TextureKey key) const 
       host_format_pair.format_signed.format == VK_FORMAT_UNDEFINED) {
     return false;
   }
-  return !host_format_pair.unsigned_signed_compatible;
+  return key.linear_components || !host_format_pair.unsigned_signed_compatible;
 }
 
 bool VulkanTextureCache::IsScaledResolveSupportedForFormat(TextureKey key) const {
@@ -789,12 +712,11 @@ u32 VulkanTextureCache::GetMaxHostTextureWidthHeight(xenos::DataDimension dimens
   switch (dimension) {
     case xenos::DataDimension::k1D:
     case xenos::DataDimension::k2DOrStacked:
-      // 1D and 2D are emulated as 2D arrays.
+    case xenos::DataDimension::kCube:
+      // All are 2D arrays.
       return device_properties.maxImageDimension2D;
     case xenos::DataDimension::k3D:
       return device_properties.maxImageDimension3D;
-    case xenos::DataDimension::kCube:
-      return device_properties.maxImageDimensionCube;
     default:
       REX_UNHANDLED_CASE(dimension);
       return 0;
@@ -812,7 +734,6 @@ u32 VulkanTextureCache::GetMaxHostTextureDepthOrArraySize(xenos::DataDimension d
     case xenos::DataDimension::k3D:
       return device_properties.maxImageDimension3D;
     case xenos::DataDimension::kCube:
-      // imageCubeArray is not requested and the Xenos has no cube map arrays.
       return 6;
     default:
       REX_UNHANDLED_CASE(dimension);
@@ -857,9 +778,6 @@ std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(Texture
   image_create_info.flags = 0;
   if (formats[1] != VK_FORMAT_UNDEFINED) {
     image_create_info.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
-  }
-  if (key.dimension == xenos::DataDimension::kCube) {
-    image_create_info.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
   }
   image_create_info.imageType = is_3d ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
   image_create_info.format = formats[0];
@@ -938,32 +856,6 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
     return false;
   }
   const LoadShaderInfo& load_shader_info = GetLoadShaderInfo(load_shader);
-  LoadShaderIndex load_shader_float_convert = kLoadShaderIndexUnknown;
-  if (host_format.format == VK_FORMAT_R16G16B16A16_SFLOAT) {
-    switch (load_shader) {
-      case kLoadShaderIndexR10G11B11ToRGBA16:
-      case kLoadShaderIndexR11G11B10ToRGBA16:
-        load_shader_float_convert = kLoadShaderIndexRGBA16UNormToFloat;
-        break;
-      case kLoadShaderIndexR10G11B11ToRGBA16SNorm:
-      case kLoadShaderIndexR11G11B10ToRGBA16SNorm:
-        load_shader_float_convert = kLoadShaderIndexRGBA16SNormToFloat;
-        break;
-      default:
-        break;
-    }
-  }
-  const LoadShaderInfo* load_shader_info_float_convert = nullptr;
-  VkPipeline pipeline_float_convert = VK_NULL_HANDLE;
-  if (load_shader_float_convert != kLoadShaderIndexUnknown) {
-    pipeline_float_convert = texture_key.scaled_resolve
-                                 ? load_pipelines_scaled_[load_shader_float_convert]
-                                 : load_pipelines_[load_shader_float_convert];
-    if (pipeline_float_convert == VK_NULL_HANDLE) {
-      return false;
-    }
-    load_shader_info_float_convert = &GetLoadShaderInfo(load_shader_float_convert);
-  }
 
   const xenos::GuestTextureLayout& guest_layout = vulkan_texture.GetGuestLayout();
   xenos::DataDimension dimension = texture_key.dimension;
@@ -1218,6 +1110,13 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
       static_cast<u32>(texture_key.tiled) | (static_cast<u32>(is_3d_tiling) << 1) |
       (static_cast<u32>(texture_key.endianness) << 2) | (texture_resolution_scale_x << 4) |
       (texture_resolution_scale_y << 7);
+  load_constants.conversion =
+      load_shader_info.conversion | (texture_key.linear_components << kLoadLinearComponentsShift);
+  if (CanLoadToFloat16(load_shader) && (host_format.format == VK_FORMAT_R16_SFLOAT ||
+                                        host_format.format == VK_FORMAT_R16G16_SFLOAT ||
+                                        host_format.format == VK_FORMAT_R16G16B16A16_SFLOAT)) {
+    load_constants.conversion |= kLoadPackedToFloat16;
+  }
 
   u32 guest_x_blocks_per_group_log2 = load_shader_info.GetGuestXBlocksPerGroupLog2();
   for (u32 loop_level = loop_level_first; loop_level <= loop_level_last; ++loop_level) {
@@ -1305,107 +1204,6 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
       command_buffer.CmdVkDispatch(group_count_x, group_count_y, load_constants.size_blocks[2]);
       load_constants.guest_offset += level_array_layer_stride_bytes_scaled;
       load_constants.host_offset += static_cast<u32>(level_host_layout.layer_size_bytes);
-    }
-  }
-
-  if (pipeline_float_convert != VK_NULL_HANDLE) {
-    REX_ASSERT(load_shader_info_float_convert != nullptr);
-    static std::array<u8, 64> float_fallback_log_mask = {};
-    u8 float_fallback_log_bit =
-        host_format_is_signed ? static_cast<u8>(1 << 1) : static_cast<u8>(1 << 0);
-    u8& float_fallback_log_state = float_fallback_log_mask[static_cast<u32>(texture_key.format)];
-    if ((float_fallback_log_state & float_fallback_log_bit) == 0) {
-      float_fallback_log_state |= float_fallback_log_bit;
-      REXGPU_INFO("VulkanTextureCache: Using 2 pass float fallback for format {} ({})",
-                  xenos::FormatInfo::Get(texture_key.format)->name,
-                  host_format_is_signed ? "signed" : "unsigned");
-    }
-    // The normalized data must be visible and stay writable for the in place float16 pass.
-    command_processor_.PushBufferMemoryBarrier(
-        scratch_buffer, 0, VK_WHOLE_SIZE,
-        scratch_buffer_acquisition.SetStageMask(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT),
-        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-        scratch_buffer_acquisition.SetAccessMask(VK_ACCESS_SHADER_READ_BIT |
-                                                 VK_ACCESS_SHADER_WRITE_BIT),
-        VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-
-    command_processor_.BindExternalComputePipeline(pipeline_float_convert);
-    command_buffer.CmdVkBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, load_pipeline_layout_,
-                                           kLoadDescriptorSetIndexDestination, 1,
-                                           &descriptor_set_dest, 0, nullptr);
-    command_buffer.CmdVkBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, load_pipeline_layout_,
-                                           kLoadDescriptorSetIndexSource, 1, &descriptor_set_dest,
-                                           0, nullptr);
-
-    LoadConstants load_constants_float_convert;
-    // Linear source and destination in the same scratch buffer, 1x1 scaling.
-    load_constants_float_convert.is_tiled_3d_endian_scale =
-        (static_cast<u32>(is_3d) << 1) | (UINT32_C(1) << 4) | (UINT32_C(1) << 7);
-    u32 guest_x_blocks_per_group_log2_float_convert =
-        load_shader_info_float_convert->GetGuestXBlocksPerGroupLog2();
-
-    for (u32 loop_level = loop_level_first; loop_level <= loop_level_last; ++loop_level) {
-      bool is_base = loop_level == 0;
-      u32 level = (level_packed == 0) ? 0 : loop_level;
-
-      const xenos::GuestTextureLayout::Level& level_guest_layout =
-          is_base ? guest_layout.base : guest_layout.mips[level];
-      u32 level_width, level_height, level_depth;
-      if (level == level_packed) {
-        level_width = level_guest_layout.x_extent_blocks * block_width;
-        level_height = level_guest_layout.y_extent_blocks * block_height;
-        level_depth = level_guest_layout.z_extent;
-      } else {
-        level_width = std::max(width >> level, UINT32_C(1));
-        level_height = std::max(height >> level, UINT32_C(1));
-        level_depth = std::max(depth >> level, UINT32_C(1));
-      }
-      load_constants_float_convert.size_blocks[0] =
-          (level_width + (block_width - 1)) / block_width * texture_resolution_scale_x;
-      load_constants_float_convert.size_blocks[1] =
-          (level_height + (block_height - 1)) / block_height * texture_resolution_scale_y;
-      load_constants_float_convert.size_blocks[2] = level_depth;
-      load_constants_float_convert.height_texels = level_height;
-
-      u32 group_count_x = (load_constants_float_convert.size_blocks[0] +
-                           ((UINT32_C(1) << guest_x_blocks_per_group_log2_float_convert) - 1)) >>
-                          guest_x_blocks_per_group_log2_float_convert;
-      u32 group_count_y = (load_constants_float_convert.size_blocks[1] +
-                           ((UINT32_C(1) << kLoadGuestYBlocksPerGroupLog2) - 1)) >>
-                          kLoadGuestYBlocksPerGroupLog2;
-
-      const HostLayout& level_host_layout = is_base ? host_layout_base : host_layout_mips[level];
-      load_constants_float_convert.guest_offset = static_cast<u32>(level_host_layout.offset_bytes);
-      load_constants_float_convert.guest_pitch_aligned =
-          load_shader_info_float_convert->bytes_per_host_block * level_host_layout.x_pitch_blocks;
-      load_constants_float_convert.guest_z_stride_block_rows_aligned =
-          level_host_layout.y_pitch_blocks;
-      load_constants_float_convert.host_offset = static_cast<u32>(level_host_layout.offset_bytes);
-      load_constants_float_convert.host_pitch =
-          load_shader_info_float_convert->bytes_per_host_block * level_host_layout.x_pitch_blocks;
-
-      command_buffer.CmdVkPushConstants(load_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0,
-                                        sizeof(load_constants_float_convert),
-                                        &load_constants_float_convert);
-
-      u32 level_array_layer_stride_bytes = static_cast<u32>(level_host_layout.layer_size_bytes);
-      for (u32 layer = 0; layer < array_size; ++layer) {
-        if (layer != 0) {
-          command_buffer.CmdVkPushConstants(load_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT,
-                                            offsetof(LoadConstants, guest_offset),
-                                            sizeof(load_constants_float_convert.guest_offset),
-                                            &load_constants_float_convert.guest_offset);
-          command_buffer.CmdVkPushConstants(load_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT,
-                                            offsetof(LoadConstants, host_offset),
-                                            sizeof(load_constants_float_convert.host_offset),
-                                            &load_constants_float_convert.host_offset);
-        }
-        command_processor_.SubmitBarriers(true);
-        command_buffer.CmdVkDispatch(group_count_x, group_count_y,
-                                     load_constants_float_convert.size_blocks[2]);
-        load_constants_float_convert.guest_offset += level_array_layer_stride_bytes;
-        load_constants_float_convert.host_offset += level_array_layer_stride_bytes;
-      }
     }
   }
 
@@ -1517,7 +1315,7 @@ void VulkanTextureCache::UpdateHostTextureBindings(u32 fetch_constant_mask) {
       if (binding->texture_signed && uses_signed &&
           host_format_pair.format_signed.format != VK_FORMAT_UNDEFINED) {
         vulkan_binding.image_view_signed = static_cast<VulkanTexture*>(binding->texture_signed)
-                                               ->GetView(true, binding->host_swizzle);
+                                               ->GetView(true, binding->host_swizzle_signed);
       }
     } else {
       VulkanTexture* texture = static_cast<VulkanTexture*>(binding->texture);
@@ -1526,7 +1324,7 @@ void VulkanTextureCache::UpdateHostTextureBindings(u32 fetch_constant_mask) {
           vulkan_binding.image_view_unsigned = texture->GetView(false, binding->host_swizzle);
         }
         if (uses_signed && host_format_pair.format_signed.format != VK_FORMAT_UNDEFINED) {
-          vulkan_binding.image_view_signed = texture->GetView(true, binding->host_swizzle);
+          vulkan_binding.image_view_signed = texture->GetView(true, binding->host_swizzle_signed);
         }
       }
     }
@@ -1564,7 +1362,7 @@ VulkanTextureCache::VulkanTexture::~VulkanTexture() {
 VkImageView VulkanTextureCache::VulkanTexture::GetView(bool is_signed, u32 host_swizzle,
                                                        bool is_array) {
   xenos::DataDimension dimension = GetKey().dimension;
-  if (dimension == xenos::DataDimension::k3D || dimension == xenos::DataDimension::kCube) {
+  if (dimension == xenos::DataDimension::k3D) {
     is_array = false;
   }
 
@@ -1614,9 +1412,6 @@ VkImageView VulkanTextureCache::VulkanTexture::GetView(bool is_signed, u32 host_
   switch (dimension) {
     case xenos::DataDimension::k3D:
       view_create_info.viewType = VK_IMAGE_VIEW_TYPE_3D;
-      break;
-    case xenos::DataDimension::kCube:
-      view_create_info.viewType = VK_IMAGE_VIEW_TYPE_CUBE;
       break;
     default:
       if (is_array) {
@@ -1786,9 +1581,7 @@ VulkanTextureCache::VulkanTextureCache(Key, const xenos::RegisterFile& register_
     : TextureCache(register_file, settings, shared_memory, draw_resolution_scale_x,
                    draw_resolution_scale_y),
       command_processor_(command_processor),
-      guest_shader_pipeline_stages_(guest_shader_pipeline_stages) {
-  SetFixedGuestValues(true);
-}
+      guest_shader_pipeline_stages_(guest_shader_pipeline_stages) {}
 
 bool VulkanTextureCache::InitializeScaledResolveBuffer() {
   REX_ASSERT(IsDrawResolutionScaled());
@@ -2089,7 +1882,6 @@ bool VulkanTextureCache::Initialize() {
   HostFormatPair& host_format_gbgr =
       host_formats_[std::to_underlying(xenos::TextureFormat::k_Cr_Y1_Cb_Y0_REP)];
   REX_ASSERT(host_format_gbgr.format_unsigned.format == VK_FORMAT_G8B8G8R8_422_UNORM_KHR);
-  REX_ASSERT(host_format_gbgr.format_signed.format == VK_FORMAT_UNDEFINED);
   ifn.vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_G8B8G8R8_422_UNORM_KHR,
                                           &format_properties);
   if ((format_properties.optimalTilingFeatures & kLinearFilterFeatures) != kLinearFilterFeatures) {
@@ -2101,7 +1893,6 @@ bool VulkanTextureCache::Initialize() {
   HostFormatPair& host_format_bgrg =
       host_formats_[std::to_underlying(xenos::TextureFormat::k_Y1_Cr_Y0_Cb_REP)];
   REX_ASSERT(host_format_bgrg.format_unsigned.format == VK_FORMAT_B8G8R8G8_422_UNORM_KHR);
-  REX_ASSERT(host_format_bgrg.format_signed.format == VK_FORMAT_UNDEFINED);
   ifn.vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_B8G8R8G8_422_UNORM_KHR,
                                           &format_properties);
   if ((format_properties.optimalTilingFeatures & kLinearFilterFeatures) != kLinearFilterFeatures) {
@@ -2133,7 +1924,7 @@ bool VulkanTextureCache::Initialize() {
     host_format_rgba4.format_unsigned.block_compressed = false;
     host_format_rgba4.unsigned_signed_compatible = false;
   }
-  // Without filterable RGBA16 UNORM, 10_11_11 decodes to it and converts to float16 in place.
+  // Without filterable RGBA16 UNORM and SNORM, the packed formats load as float16.
   bool rgba16_norm_filterable =
       (r16g16b16a16_unorm_properties.optimalTilingFeatures & kLinearFilterFeatures) ==
           kLinearFilterFeatures &&
@@ -2145,23 +1936,27 @@ bool VulkanTextureCache::Initialize() {
     if (!rgba16_float_filterable) {
       REXGPU_FAIL(false,
                   "VulkanTextureCache: Neither normalized nor float16 RGBA16 formats are linearly "
-                  "filterable for 10_11_11/11_11_10 texture fallback");
+                  "filterable for packed texture fallback");
     }
-    REXGPU_WARN("VulkanTextureCache: Using RGBA16 float fallback for 10_11_11 / 11_11_10 textures");
-    constexpr std::array<xenos::TextureFormat, 4> kR10G11B11Formats = {
-        xenos::TextureFormat::k_10_11_11,
-        xenos::TextureFormat::k_11_11_10,
-        xenos::TextureFormat::k_10_11_11_AS_16_16_16_16,
-        xenos::TextureFormat::k_11_11_10_AS_16_16_16_16,
-    };
-    for (xenos::TextureFormat format : kR10G11B11Formats) {
-      HostFormatPair& host_format = host_formats_[static_cast<u32>(format)];
-      REX_ASSERT(host_format.format_unsigned.format == VK_FORMAT_R16G16B16A16_UNORM);
-      REX_ASSERT(host_format.format_signed.format == VK_FORMAT_R16G16B16A16_SNORM);
-      host_format.format_unsigned.format = VK_FORMAT_R16G16B16A16_SFLOAT;
-      host_format.format_signed.format = VK_FORMAT_R16G16B16A16_SFLOAT;
-      // Different source signednesses need separate decoded data.
-      host_format.unsigned_signed_compatible = false;
+    REXGPU_WARN("VulkanTextureCache: Using RGBA16 float fallback for packed textures");
+  }
+  // VK_FORMAT_A2B10G10R10_SNORM_PACK32 is optional.
+  ifn.vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_A2B10G10R10_SNORM_PACK32,
+                                          &format_properties);
+  const bool rgb10a2_snorm_filterable =
+      (format_properties.optimalTilingFeatures & kLinearFilterFeatures) == kLinearFilterFeatures;
+  for (HostFormatPair& host_format : host_formats_) {
+    if (host_format.format_signed.format == VK_FORMAT_A2B10G10R10_SNORM_PACK32 &&
+        !rgb10a2_snorm_filterable) {
+      host_format.format_signed.load_shader = kLoadShaderIndexRGB10A2ToRGBA16SNorm;
+      host_format.format_signed.format = VK_FORMAT_R16G16B16A16_SNORM;
+    }
+    if (!rgba16_norm_filterable) {
+      for (HostFormat* packed_format : {&host_format.format_unsigned, &host_format.format_signed}) {
+        if (IsPackedLoadShader(packed_format->load_shader)) {
+          packed_format->format = VK_FORMAT_R16G16B16A16_SFLOAT;
+        }
+      }
     }
   }
   // textureCompressionBC is not checked because devices may expose some BC formats without it.
@@ -2209,6 +2004,7 @@ bool VulkanTextureCache::Initialize() {
     host_format_dxn.format_unsigned.load_shader = kLoadShaderIndexDXNToRG8;
     host_format_dxn.format_unsigned.format = VK_FORMAT_R8G8_UNORM;
     host_format_dxn.format_unsigned.block_compressed = false;
+    host_format_dxn.unsigned_signed_compatible = false;
   }
   HostFormatPair& host_format_dxt5a =
       host_formats_[std::to_underlying(xenos::TextureFormat::k_DXT5A)];
@@ -2219,35 +2015,7 @@ bool VulkanTextureCache::Initialize() {
     host_format_dxt5a.format_unsigned.load_shader = kLoadShaderIndexDXT5AToR8;
     host_format_dxt5a.format_unsigned.format = VK_FORMAT_R8_UNORM;
     host_format_dxt5a.format_unsigned.block_compressed = false;
-  }
-  // These formats have no signed sampling path.
-  constexpr std::array<xenos::TextureFormat, 19> kSignedUnsupportedFormats = {
-      xenos::TextureFormat::k_1_5_5_5,
-      xenos::TextureFormat::k_5_6_5,
-      xenos::TextureFormat::k_6_5_5,
-      xenos::TextureFormat::k_2_10_10_10,
-      xenos::TextureFormat::k_Cr_Y1_Cb_Y0_REP,
-      xenos::TextureFormat::k_Y1_Cr_Y0_Cb_REP,
-      xenos::TextureFormat::k_4_4_4_4,
-      xenos::TextureFormat::k_DXT1,
-      xenos::TextureFormat::k_DXT2_3,
-      xenos::TextureFormat::k_DXT4_5,
-      xenos::TextureFormat::k_DXN,
-      xenos::TextureFormat::k_DXT5A,
-      xenos::TextureFormat::k_CTX1,
-      xenos::TextureFormat::k_DXT1_AS_16_16_16_16,
-      xenos::TextureFormat::k_DXT2_3_AS_16_16_16_16,
-      xenos::TextureFormat::k_DXT4_5_AS_16_16_16_16,
-      xenos::TextureFormat::k_2_10_10_10_AS_16_16_16_16,
-      xenos::TextureFormat::k_DXT3A,
-      xenos::TextureFormat::k_DXT3A_AS_1_1_1_1,
-  };
-  for (xenos::TextureFormat format : kSignedUnsupportedFormats) {
-    HostFormatPair& host_format = host_formats_[static_cast<u32>(format)];
-    host_format.format_signed.load_shader = kLoadShaderIndexUnknown;
-    host_format.format_signed.format = VK_FORMAT_UNDEFINED;
-    host_format.format_signed.linear_filterable = false;
-    host_format.unsigned_signed_compatible = false;
+    host_format_dxt5a.unsigned_signed_compatible = false;
   }
   // 16 bit UNORM and SNORM are optional, the mandatory filterable SFLOAT is the fallback.
   VkFormatFeatureFlags norm16_required_features = kLinearFilterFeatures;
@@ -2307,6 +2075,22 @@ bool VulkanTextureCache::Initialize() {
        host_format_16_16_16_16.format_signed.format == VK_FORMAT_R16G16B16A16_SNORM) ||
       (host_format_16_16_16_16.format_unsigned.format == VK_FORMAT_R16G16B16A16_SFLOAT &&
        host_format_16_16_16_16.format_signed.format == VK_FORMAT_R16G16B16A16_SFLOAT);
+  // These are loaded like the plain 16 bit formats, without clamping the MPEG ones in fallbacks.
+  host_formats_[std::to_underlying(xenos::TextureFormat::k_16_INTERLACED)] = host_format_16;
+  if (host_format_16.format_unsigned.format != VK_FORMAT_R16_UNORM ||
+      host_format_16.format_signed.format != VK_FORMAT_R16_SNORM) {
+    for (xenos::TextureFormat format :
+         {xenos::TextureFormat::k_16_MPEG, xenos::TextureFormat::k_16_MPEG_INTERLACED}) {
+      host_formats_[std::to_underlying(format)] = host_format_16;
+    }
+  }
+  if (host_format_16_16.format_unsigned.format != VK_FORMAT_R16G16_UNORM ||
+      host_format_16_16.format_signed.format != VK_FORMAT_R16G16_SNORM) {
+    for (xenos::TextureFormat format :
+         {xenos::TextureFormat::k_16_16_MPEG, xenos::TextureFormat::k_16_16_MPEG_INTERLACED}) {
+      host_formats_[std::to_underlying(format)] = host_format_16_16;
+    }
+  }
 
   for (size_t i = 0; i < rex::CountOf(host_formats_); ++i) {
     HostFormatPair& host_format = host_formats_[i];
@@ -2505,150 +2289,118 @@ bool VulkanTextureCache::Initialize() {
       load_shaders_needed[host_format_pair.format_signed.load_shader] = true;
     }
   };
-  for (const auto& host_format : host_formats_) {
-    mark_host_format_pair_load_shaders_needed(host_format);
+  for (size_t i = 0; i < std::size(host_formats_); ++i) {
+    mark_host_format_pair_load_shaders_needed(host_formats_[i]);
+    const xenos::TextureFormat format = static_cast<xenos::TextureFormat>(i);
+    host_formats_decompressed_[i] = GetDecompressedHostFormatPair(format);
+    mark_host_format_pair_load_shaders_needed(host_formats_decompressed_[i]);
+    // Blocks with gamma components are decompressed.
+    HostFormatPair& host_format_linear = host_formats_linear_[i];
+    host_format_linear = host_formats_[i];
+    host_format_linear.unsigned_signed_compatible = false;
+    const LoadShaderIndex linear_load_shader = GetLinearLoadShader(format);
+    if (linear_load_shader == kLoadShaderIndexUnknown || IsBlockLoadShader(linear_load_shader)) {
+      continue;
+    }
+    if (IsLinearRGBA8Format(format)) {
+      host_format_linear.format_unsigned = {linear_load_shader, VK_FORMAT_R8G8B8A8_UNORM, false,
+                                            true};
+      host_format_linear.swizzle = xenos::REXGPU_SWIZZLE_RGBA;
+    } else if (xenos::IsExpandedTo16Format(format)) {
+      host_format_linear.format_unsigned = {
+          linear_load_shader,
+          rgba16_norm_filterable ? VK_FORMAT_R16G16B16A16_UNORM : VK_FORMAT_R16G16B16A16_SFLOAT,
+          false, true};
+    } else if (host_format_linear.format_unsigned.load_shader < kLoadShaderIndexR16UNormToFloat ||
+               host_format_linear.format_unsigned.load_shader >
+                   kLoadShaderIndexRGBA16SNormToFloat) {
+      // The fallbacks with float16 for 16 bits convert gamma too.
+      host_format_linear.format_unsigned.load_shader = linear_load_shader;
+    }
+    mark_host_format_pair_load_shaders_needed(host_format_linear);
   }
-  mark_host_format_pair_load_shaders_needed(kHostFormatGBGRUnaligned);
-  mark_host_format_pair_load_shaders_needed(kHostFormatBGRGUnaligned);
-  mark_host_format_pair_load_shaders_needed(kHostFormatDXT1Unaligned);
-  mark_host_format_pair_load_shaders_needed(kHostFormatDXT23Unaligned);
-  mark_host_format_pair_load_shaders_needed(kHostFormatDXT45Unaligned);
-  mark_host_format_pair_load_shaders_needed(kHostFormatDXNUnaligned);
-  mark_host_format_pair_load_shaders_needed(kHostFormatDXT5AUnaligned);
+  if (!rgba16_norm_filterable) {
+    for (HostFormatPair& host_format : host_formats_decompressed_) {
+      for (HostFormat* format : {&host_format.format_unsigned, &host_format.format_signed}) {
+        if (CanLoadToFloat16(format->load_shader)) {
+          switch (format->format) {
+            case VK_FORMAT_R16_UNORM:
+            case VK_FORMAT_R16_SNORM:
+              format->format = VK_FORMAT_R16_SFLOAT;
+              break;
+            case VK_FORMAT_R16G16_UNORM:
+            case VK_FORMAT_R16G16_SNORM:
+              format->format = VK_FORMAT_R16G16_SFLOAT;
+              break;
+            default:
+              format->format = VK_FORMAT_R16G16B16A16_SFLOAT;
+              break;
+          }
+        }
+      }
+    }
+  }
 
   std::pair<const u32*, size_t> load_shader_code[kLoadShaderCount] = {};
-  load_shader_code[kLoadShaderIndex8bpb] =
-      std::make_pair(shaders::kTextureLoad8BPBCS, sizeof(shaders::kTextureLoad8BPBCS));
-  load_shader_code[kLoadShaderIndex16bpb] =
-      std::make_pair(shaders::kTextureLoad16BPBCS, sizeof(shaders::kTextureLoad16BPBCS));
   load_shader_code[kLoadShaderIndex32bpb] =
       std::make_pair(shaders::kTextureLoad32BPBCS, sizeof(shaders::kTextureLoad32BPBCS));
   load_shader_code[kLoadShaderIndex64bpb] =
       std::make_pair(shaders::kTextureLoad64BPBCS, sizeof(shaders::kTextureLoad64BPBCS));
   load_shader_code[kLoadShaderIndex128bpb] =
       std::make_pair(shaders::kTextureLoad128BPBCS, sizeof(shaders::kTextureLoad128BPBCS));
-  load_shader_code[kLoadShaderIndexR5G5B5A1ToB5G5R5A1] = std::make_pair(
-      shaders::kTextureLoadR5G5B5A1B5G5R5A1CS, sizeof(shaders::kTextureLoadR5G5B5A1B5G5R5A1CS));
-  load_shader_code[kLoadShaderIndexR5G6B5ToB5G6R5] = std::make_pair(
-      shaders::kTextureLoadR5G6B5B5G6R5CS, sizeof(shaders::kTextureLoadR5G6B5B5G6R5CS));
-  load_shader_code[kLoadShaderIndexR5G6B5ToRGBA8] = std::make_pair(
-      shaders::kTextureLoadR5G6B5RGBA8CS, sizeof(shaders::kTextureLoadR5G6B5RGBA8CS));
-  load_shader_code[kLoadShaderIndexR5G5B6ToB5G6R5WithRBGASwizzle] =
-      std::make_pair(shaders::kTextureLoadR5G5B6B5G6R5SwizzleRBGACS,
-                     sizeof(shaders::kTextureLoadR5G5B6B5G6R5SwizzleRBGACS));
-  load_shader_code[kLoadShaderIndexRGBA4ToARGB4] = std::make_pair(
-      shaders::kTextureLoadR4G4B4A4A4R4G4B4CS, sizeof(shaders::kTextureLoadR4G4B4A4A4R4G4B4CS));
-  load_shader_code[kLoadShaderIndexRGBA4ToRGBA8] = std::make_pair(
-      shaders::kTextureLoadR4G4B4A4RGBA8CS, sizeof(shaders::kTextureLoadR4G4B4A4RGBA8CS));
   load_shader_code[kLoadShaderIndexGBGR8ToRGB8] =
       std::make_pair(shaders::kTextureLoadGBGR8RGB8CS, sizeof(shaders::kTextureLoadGBGR8RGB8CS));
   load_shader_code[kLoadShaderIndexBGRG8ToRGB8] =
       std::make_pair(shaders::kTextureLoadBGRG8RGB8CS, sizeof(shaders::kTextureLoadBGRG8RGB8CS));
-  load_shader_code[kLoadShaderIndexR10G11B11ToRGBA16] = std::make_pair(
-      shaders::kTextureLoadR10G11B11RGBA16CS, sizeof(shaders::kTextureLoadR10G11B11RGBA16CS));
-  load_shader_code[kLoadShaderIndexR10G11B11ToRGBA16SNorm] =
-      std::make_pair(shaders::kTextureLoadR10G11B11RGBA16SNormCS,
-                     sizeof(shaders::kTextureLoadR10G11B11RGBA16SNormCS));
-  load_shader_code[kLoadShaderIndexR11G11B10ToRGBA16] = std::make_pair(
-      shaders::kTextureLoadR11G11B10RGBA16CS, sizeof(shaders::kTextureLoadR11G11B10RGBA16CS));
-  load_shader_code[kLoadShaderIndexR11G11B10ToRGBA16SNorm] =
-      std::make_pair(shaders::kTextureLoadR11G11B10RGBA16SNormCS,
-                     sizeof(shaders::kTextureLoadR11G11B10RGBA16SNormCS));
-  load_shader_code[kLoadShaderIndexR16UNormToFloat] = std::make_pair(
-      shaders::kTextureLoadR16UNormFloatCS, sizeof(shaders::kTextureLoadR16UNormFloatCS));
-  load_shader_code[kLoadShaderIndexR16SNormToFloat] = std::make_pair(
-      shaders::kTextureLoadR16SNormFloatCS, sizeof(shaders::kTextureLoadR16SNormFloatCS));
-  load_shader_code[kLoadShaderIndexRG16UNormToFloat] = std::make_pair(
-      shaders::kTextureLoadRG16UNormFloatCS, sizeof(shaders::kTextureLoadRG16UNormFloatCS));
-  load_shader_code[kLoadShaderIndexRG16SNormToFloat] = std::make_pair(
-      shaders::kTextureLoadRG16SNormFloatCS, sizeof(shaders::kTextureLoadRG16SNormFloatCS));
-  load_shader_code[kLoadShaderIndexRGBA16UNormToFloat] = std::make_pair(
-      shaders::kTextureLoadRGBA16UNormFloatCS, sizeof(shaders::kTextureLoadRGBA16UNormFloatCS));
-  load_shader_code[kLoadShaderIndexRGBA16SNormToFloat] = std::make_pair(
-      shaders::kTextureLoadRGBA16SNormFloatCS, sizeof(shaders::kTextureLoadRGBA16SNormFloatCS));
-  load_shader_code[kLoadShaderIndexDXT1ToRGBA8] =
-      std::make_pair(shaders::kTextureLoadDXT1RGBA8CS, sizeof(shaders::kTextureLoadDXT1RGBA8CS));
-  load_shader_code[kLoadShaderIndexDXT3ToRGBA8] =
-      std::make_pair(shaders::kTextureLoadDXT3RGBA8CS, sizeof(shaders::kTextureLoadDXT3RGBA8CS));
-  load_shader_code[kLoadShaderIndexDXT5ToRGBA8] =
-      std::make_pair(shaders::kTextureLoadDXT5RGBA8CS, sizeof(shaders::kTextureLoadDXT5RGBA8CS));
-  load_shader_code[kLoadShaderIndexDXNToRG8] =
-      std::make_pair(shaders::kTextureLoadDXNRG8CS, sizeof(shaders::kTextureLoadDXNRG8CS));
-  load_shader_code[kLoadShaderIndexDXT3A] =
-      std::make_pair(shaders::kTextureLoadDXT3ACS, sizeof(shaders::kTextureLoadDXT3ACS));
-  load_shader_code[kLoadShaderIndexDXT3AAs1111ToARGB4] = std::make_pair(
-      shaders::kTextureLoadDXT3AAS1111ARGB4CS, sizeof(shaders::kTextureLoadDXT3AAS1111ARGB4CS));
-  load_shader_code[kLoadShaderIndexDXT5AToR8] =
-      std::make_pair(shaders::kTextureLoadDXT5AR8CS, sizeof(shaders::kTextureLoadDXT5AR8CS));
-  load_shader_code[kLoadShaderIndexCTX1] =
-      std::make_pair(shaders::kTextureLoadCTX1CS, sizeof(shaders::kTextureLoadCTX1CS));
-  load_shader_code[kLoadShaderIndexDepthUnorm] =
-      std::make_pair(shaders::kTextureLoadDepthUNormCS, sizeof(shaders::kTextureLoadDepthUNormCS));
   load_shader_code[kLoadShaderIndexDepthFloat] =
       std::make_pair(shaders::kTextureLoadDepthFloatCS, sizeof(shaders::kTextureLoadDepthFloatCS));
+  for (u32 i = kLoadShaderIndex32As8; i <= kLoadShaderIndex32As88; ++i) {
+    load_shader_code[i] =
+        std::make_pair(shaders::kTextureLoad32BPBCS, sizeof(shaders::kTextureLoad32BPBCS));
+  }
+  for (u32 i = kLoadShaderIndex1bppToR8; i <= kLoadShaderIndex1bppReversedToR8; ++i) {
+    load_shader_code[i] =
+        std::make_pair(shaders::kTextureLoad1BPPCS, sizeof(shaders::kTextureLoad1BPPCS));
+  }
+  for (u32 i = 0; i < kLoadShaderCount; ++i) {
+    const LoadShaderIndex load_shader_index = static_cast<LoadShaderIndex>(i);
+    if (IsConvertLoadShader(load_shader_index)) {
+      load_shader_code[i] =
+          std::make_pair(shaders::kTextureLoadConvertCS, sizeof(shaders::kTextureLoadConvertCS));
+    } else if (IsPackedLoadShader(load_shader_index)) {
+      load_shader_code[i] =
+          std::make_pair(shaders::kTextureLoadPackedCS, sizeof(shaders::kTextureLoadPackedCS));
+    } else if (Is32FloatLoadShader(load_shader_index)) {
+      load_shader_code[i] =
+          std::make_pair(shaders::kTextureLoad32FloatCS, sizeof(shaders::kTextureLoad32FloatCS));
+    } else if (IsBlockLoadShader(load_shader_index)) {
+      load_shader_code[i] =
+          std::make_pair(shaders::kTextureLoadBlocksCS, sizeof(shaders::kTextureLoadBlocksCS));
+    }
+  }
   std::pair<const u32*, size_t> load_shader_code_scaled[kLoadShaderCount] = {};
   if (IsDrawResolutionScaled()) {
-    load_shader_code_scaled[kLoadShaderIndex8bpb] = std::make_pair(
-        shaders::kTextureLoad8BPBScaledCS, sizeof(shaders::kTextureLoad8BPBScaledCS));
-    load_shader_code_scaled[kLoadShaderIndex16bpb] = std::make_pair(
-        shaders::kTextureLoad16BPBScaledCS, sizeof(shaders::kTextureLoad16BPBScaledCS));
     load_shader_code_scaled[kLoadShaderIndex32bpb] = std::make_pair(
         shaders::kTextureLoad32BPBScaledCS, sizeof(shaders::kTextureLoad32BPBScaledCS));
     load_shader_code_scaled[kLoadShaderIndex64bpb] = std::make_pair(
         shaders::kTextureLoad64BPBScaledCS, sizeof(shaders::kTextureLoad64BPBScaledCS));
     load_shader_code_scaled[kLoadShaderIndex128bpb] = std::make_pair(
         shaders::kTextureLoad128BPBScaledCS, sizeof(shaders::kTextureLoad128BPBScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexR5G5B5A1ToB5G5R5A1] =
-        std::make_pair(shaders::kTextureLoadR5G5B5A1B5G5R5A1ScaledCS,
-                       sizeof(shaders::kTextureLoadR5G5B5A1B5G5R5A1ScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexR5G6B5ToB5G6R5] =
-        std::make_pair(shaders::kTextureLoadR5G6B5B5G6R5ScaledCS,
-                       sizeof(shaders::kTextureLoadR5G6B5B5G6R5ScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexR5G6B5ToRGBA8] = std::make_pair(
-        shaders::kTextureLoadR5G6B5RGBA8ScaledCS, sizeof(shaders::kTextureLoadR5G6B5RGBA8ScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexR5G5B6ToB5G6R5WithRBGASwizzle] =
-        std::make_pair(shaders::kTextureLoadR5G5B6B5G6R5SwizzleRBGAScaledCS,
-                       sizeof(shaders::kTextureLoadR5G5B6B5G6R5SwizzleRBGAScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexRGBA4ToARGB4] =
-        std::make_pair(shaders::kTextureLoadR4G4B4A4A4R4G4B4ScaledCS,
-                       sizeof(shaders::kTextureLoadR4G4B4A4A4R4G4B4ScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexRGBA4ToRGBA8] =
-        std::make_pair(shaders::kTextureLoadR4G4B4A4RGBA8ScaledCS,
-                       sizeof(shaders::kTextureLoadR4G4B4A4RGBA8ScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexR10G11B11ToRGBA16] =
-        std::make_pair(shaders::kTextureLoadR10G11B11RGBA16ScaledCS,
-                       sizeof(shaders::kTextureLoadR10G11B11RGBA16ScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexR10G11B11ToRGBA16SNorm] =
-        std::make_pair(shaders::kTextureLoadR10G11B11RGBA16SNormScaledCS,
-                       sizeof(shaders::kTextureLoadR10G11B11RGBA16SNormScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexR11G11B10ToRGBA16] =
-        std::make_pair(shaders::kTextureLoadR11G11B10RGBA16ScaledCS,
-                       sizeof(shaders::kTextureLoadR11G11B10RGBA16ScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexR11G11B10ToRGBA16SNorm] =
-        std::make_pair(shaders::kTextureLoadR11G11B10RGBA16SNormScaledCS,
-                       sizeof(shaders::kTextureLoadR11G11B10RGBA16SNormScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexR16UNormToFloat] =
-        std::make_pair(shaders::kTextureLoadR16UNormFloatScaledCS,
-                       sizeof(shaders::kTextureLoadR16UNormFloatScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexR16SNormToFloat] =
-        std::make_pair(shaders::kTextureLoadR16SNormFloatScaledCS,
-                       sizeof(shaders::kTextureLoadR16SNormFloatScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexRG16UNormToFloat] =
-        std::make_pair(shaders::kTextureLoadRG16UNormFloatScaledCS,
-                       sizeof(shaders::kTextureLoadRG16UNormFloatScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexRG16SNormToFloat] =
-        std::make_pair(shaders::kTextureLoadRG16SNormFloatScaledCS,
-                       sizeof(shaders::kTextureLoadRG16SNormFloatScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexRGBA16UNormToFloat] =
-        std::make_pair(shaders::kTextureLoadRGBA16UNormFloatScaledCS,
-                       sizeof(shaders::kTextureLoadRGBA16UNormFloatScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexRGBA16SNormToFloat] =
-        std::make_pair(shaders::kTextureLoadRGBA16SNormFloatScaledCS,
-                       sizeof(shaders::kTextureLoadRGBA16SNormFloatScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexDepthUnorm] = std::make_pair(
-        shaders::kTextureLoadDepthUNormScaledCS, sizeof(shaders::kTextureLoadDepthUNormScaledCS));
     load_shader_code_scaled[kLoadShaderIndexDepthFloat] = std::make_pair(
         shaders::kTextureLoadDepthFloatScaledCS, sizeof(shaders::kTextureLoadDepthFloatScaledCS));
+    for (u32 i = 0; i < kLoadShaderCount; ++i) {
+      const LoadShaderIndex load_shader_index = static_cast<LoadShaderIndex>(i);
+      if (IsConvertLoadShader(load_shader_index)) {
+        load_shader_code_scaled[i] = std::make_pair(shaders::kTextureLoadConvertScaledCS,
+                                                    sizeof(shaders::kTextureLoadConvertScaledCS));
+      } else if (IsPackedLoadShader(load_shader_index)) {
+        load_shader_code_scaled[i] = std::make_pair(shaders::kTextureLoadPackedScaledCS,
+                                                    sizeof(shaders::kTextureLoadPackedScaledCS));
+      } else if (Is32FloatLoadShader(load_shader_index)) {
+        load_shader_code_scaled[i] = std::make_pair(shaders::kTextureLoad32FloatScaledCS,
+                                                    sizeof(shaders::kTextureLoad32FloatScaledCS));
+      }
+    }
   }
 
   for (size_t i = 0; i < kLoadShaderCount; ++i) {
@@ -2689,14 +2441,14 @@ bool VulkanTextureCache::Initialize() {
     VkImageCreateInfo null_image_create_info;
     null_image_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     null_image_create_info.pNext = nullptr;
-    null_image_create_info.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+    null_image_create_info.flags = 0;
     null_image_create_info.imageType = VK_IMAGE_TYPE_2D;
     null_image_create_info.format = kInvalidTextureFetchFallbackFormat;
     null_image_create_info.extent.width = 1;
     null_image_create_info.extent.height = 1;
     null_image_create_info.extent.depth = 1;
     null_image_create_info.mipLevels = 1;
-    null_image_create_info.arrayLayers = 6;
+    null_image_create_info.arrayLayers = 1;
     null_image_create_info.samples = VK_SAMPLE_COUNT_1_BIT;
     null_image_create_info.tiling = VK_IMAGE_TILING_OPTIMAL;
     null_image_create_info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -2704,11 +2456,9 @@ bool VulkanTextureCache::Initialize() {
     null_image_create_info.queueFamilyIndexCount = 0;
     null_image_create_info.pQueueFamilyIndices = nullptr;
     null_image_create_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (dfn.vkCreateImage(device, &null_image_create_info, nullptr, &null_image_2d_array_cube_) !=
+    if (dfn.vkCreateImage(device, &null_image_create_info, nullptr, &null_image_2d_array_) !=
         VK_SUCCESS) {
-      REXGPU_FAIL(false,
-                  "VulkanTextureCache: Failed to create the null 2D array and cube "
-                  "image");
+      REXGPU_FAIL(false, "VulkanTextureCache: Failed to create the null 2D array image");
     }
 
     null_image_create_info.flags &= ~VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
@@ -2719,20 +2469,20 @@ bool VulkanTextureCache::Initialize() {
       REXGPU_FAIL(false, "VulkanTextureCache: Failed to create the null 3D image");
     }
 
-    VkMemoryRequirements null_image_memory_requirements_2d_array_cube;
-    dfn.vkGetImageMemoryRequirements(device, null_image_2d_array_cube_,
-                                     &null_image_memory_requirements_2d_array_cube);
+    VkMemoryRequirements null_image_memory_requirements_2d_array;
+    dfn.vkGetImageMemoryRequirements(device, null_image_2d_array_,
+                                     &null_image_memory_requirements_2d_array);
     VkMemoryRequirements null_image_memory_requirements_3d;
     dfn.vkGetImageMemoryRequirements(device, null_image_3d_, &null_image_memory_requirements_3d);
     u32 null_image_memory_type_common = gpu::vulkan::objects::ChooseMemoryType(
         vulkan_device->GetMemoryTypes(),
-        null_image_memory_requirements_2d_array_cube.memoryTypeBits &
+        null_image_memory_requirements_2d_array.memoryTypeBits &
             null_image_memory_requirements_3d.memoryTypeBits,
         gpu::vulkan::objects::MemoryPurpose::kDeviceLocal);
     if (null_image_memory_type_common != UINT32_MAX) {
       // One allocation for both null images because the total allocation count is limited.
       VkDeviceSize null_image_memory_offset_3d = rex::RoundUpPow2(
-          null_image_memory_requirements_2d_array_cube.size,
+          null_image_memory_requirements_2d_array.size,
           std::max(null_image_memory_requirements_3d.alignment, static_cast<VkDeviceSize>(1)));
       VkMemoryAllocateInfo null_image_memory_allocate_info;
       null_image_memory_allocate_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
@@ -2746,25 +2496,24 @@ bool VulkanTextureCache::Initialize() {
                     "VulkanTextureCache: Failed to allocate the memory for the null "
                     "images");
       }
-      if (dfn.vkBindImageMemory(device, null_image_2d_array_cube_, null_images_memory_[0], 0) !=
+      if (dfn.vkBindImageMemory(device, null_image_2d_array_, null_images_memory_[0], 0) !=
           VK_SUCCESS) {
         REXGPU_FAIL(false,
                     "VulkanTextureCache: Failed to bind the memory to the null 2D array "
-                    "and cube image");
+                    "image");
       }
       if (dfn.vkBindImageMemory(device, null_image_3d_, null_images_memory_[0],
                                 null_image_memory_offset_3d) != VK_SUCCESS) {
         REXGPU_FAIL(false, "VulkanTextureCache: Failed to bind the memory to the null 3D image");
       }
     } else {
-      const u32 null_image_memory_type_2d_array_cube = gpu::vulkan::objects::ChooseMemoryType(
-          vulkan_device->GetMemoryTypes(),
-          null_image_memory_requirements_2d_array_cube.memoryTypeBits,
+      const u32 null_image_memory_type_2d_array = gpu::vulkan::objects::ChooseMemoryType(
+          vulkan_device->GetMemoryTypes(), null_image_memory_requirements_2d_array.memoryTypeBits,
           gpu::vulkan::objects::MemoryPurpose::kDeviceLocal);
       const u32 null_image_memory_type_3d = gpu::vulkan::objects::ChooseMemoryType(
           vulkan_device->GetMemoryTypes(), null_image_memory_requirements_3d.memoryTypeBits,
           gpu::vulkan::objects::MemoryPurpose::kDeviceLocal);
-      if (null_image_memory_type_2d_array_cube == UINT32_MAX ||
+      if (null_image_memory_type_2d_array == UINT32_MAX ||
           null_image_memory_type_3d == UINT32_MAX) {
         REXGPU_FAIL(false,
                     "VulkanTextureCache: Failed to get the memory types for the null "
@@ -2775,9 +2524,8 @@ bool VulkanTextureCache::Initialize() {
       VkMemoryAllocateInfo* null_image_memory_allocate_info_last = &null_image_memory_allocate_info;
       null_image_memory_allocate_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
       null_image_memory_allocate_info.pNext = nullptr;
-      null_image_memory_allocate_info.allocationSize =
-          null_image_memory_requirements_2d_array_cube.size;
-      null_image_memory_allocate_info.memoryTypeIndex = null_image_memory_type_2d_array_cube;
+      null_image_memory_allocate_info.allocationSize = null_image_memory_requirements_2d_array.size;
+      null_image_memory_allocate_info.memoryTypeIndex = null_image_memory_type_2d_array;
       VkMemoryDedicatedAllocateInfo null_image_memory_dedicated_allocate_info;
       if (vulkan_device->GetExtensions().ext_1_1_KHR_dedicated_allocation) {
         null_image_memory_allocate_info_last->pNext = &null_image_memory_dedicated_allocate_info;
@@ -2786,20 +2534,20 @@ bool VulkanTextureCache::Initialize() {
         null_image_memory_dedicated_allocate_info.sType =
             VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
         null_image_memory_dedicated_allocate_info.pNext = nullptr;
-        null_image_memory_dedicated_allocate_info.image = null_image_2d_array_cube_;
+        null_image_memory_dedicated_allocate_info.image = null_image_2d_array_;
         null_image_memory_dedicated_allocate_info.buffer = VK_NULL_HANDLE;
       }
       if (dfn.vkAllocateMemory(device, &null_image_memory_allocate_info, nullptr,
                                &null_images_memory_[0]) != VK_SUCCESS) {
         REXGPU_FAIL(false,
                     "VulkanTextureCache: Failed to allocate the memory for the null 2D "
-                    "array and cube image");
+                    "array image");
       }
-      if (dfn.vkBindImageMemory(device, null_image_2d_array_cube_, null_images_memory_[0], 0) !=
+      if (dfn.vkBindImageMemory(device, null_image_2d_array_, null_images_memory_[0], 0) !=
           VK_SUCCESS) {
         REXGPU_FAIL(false,
                     "VulkanTextureCache: Failed to bind the memory to the null 2D array "
-                    "and cube image");
+                    "image");
       }
 
       null_image_memory_allocate_info.allocationSize = null_image_memory_requirements_3d.size;
@@ -2820,7 +2568,7 @@ bool VulkanTextureCache::Initialize() {
     null_image_view_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     null_image_view_create_info.pNext = nullptr;
     null_image_view_create_info.flags = 0;
-    null_image_view_create_info.image = null_image_2d_array_cube_;
+    null_image_view_create_info.image = null_image_2d_array_;
     null_image_view_create_info.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
     null_image_view_create_info.format = null_image_create_info.format;
     VkComponentSwizzle null_image_view_swizzle = device_properties.imageViewFormatSwizzle
@@ -2836,15 +2584,8 @@ bool VulkanTextureCache::Initialize() {
                               &null_image_view_2d_array_) != VK_SUCCESS) {
       REXGPU_FAIL(false, "VulkanTextureCache: Failed to create the null 2D array image view");
     }
-    null_image_view_create_info.viewType = VK_IMAGE_VIEW_TYPE_CUBE;
-    null_image_view_create_info.subresourceRange.layerCount = 6;
-    if (dfn.vkCreateImageView(device, &null_image_view_create_info, nullptr,
-                              &null_image_view_cube_) != VK_SUCCESS) {
-      REXGPU_FAIL(false, "VulkanTextureCache: Failed to create the null cube image view");
-    }
     null_image_view_create_info.image = null_image_3d_;
     null_image_view_create_info.viewType = VK_IMAGE_VIEW_TYPE_3D;
-    null_image_view_create_info.subresourceRange.layerCount = 1;
     if (dfn.vkCreateImageView(device, &null_image_view_create_info, nullptr,
                               &null_image_view_3d_) != VK_SUCCESS) {
       REXGPU_FAIL(false, "VulkanTextureCache: Failed to create the null 3D image view");
@@ -2869,42 +2610,92 @@ bool VulkanTextureCache::Initialize() {
   return true;
 }
 
-const VulkanTextureCache::HostFormatPair& VulkanTextureCache::GetHostFormatPair(
-    TextureKey key) const {
-  const HostFormatPair& host_format_pair = host_formats_[static_cast<u32>(key.format)];
-  if (!host_format_pair.format_unsigned.block_compressed &&
-      !host_format_pair.format_signed.block_compressed) {
-    return host_format_pair;
-  }
-
-  // Unaligned fallback mappings apply only when the guest format block alignment is violated.
-  const xenos::FormatInfo* format_info = xenos::FormatInfo::Get(key.format);
-  if (!(key.GetWidth() & (format_info->block_width - 1)) &&
-      !(key.GetHeight() & (format_info->block_height - 1))) {
-    return host_format_pair;
-  }
-
-  switch (key.format) {
+VulkanTextureCache::HostFormatPair VulkanTextureCache::GetDecompressedHostFormatPair(
+    xenos::TextureFormat format) const {
+  const auto get_shared = [](LoadShaderIndex load_shader, VkFormat format_unsigned,
+                             VkFormat format_signed, u32 swizzle) {
+    return HostFormatPair{{load_shader, format_unsigned, false, true},
+                          {load_shader, format_signed, false, true},
+                          swizzle,
+                          true};
+  };
+  const auto get_separate = [](LoadShaderIndex load_shader_unsigned, VkFormat format_unsigned,
+                               LoadShaderIndex load_shader_signed, VkFormat format_signed,
+                               u32 swizzle) {
+    return HostFormatPair{{load_shader_unsigned, format_unsigned, false, true},
+                          {load_shader_signed, format_signed, false, true},
+                          swizzle,
+                          false};
+  };
+  switch (format) {
     case xenos::TextureFormat::k_Cr_Y1_Cb_Y0_REP:
       return kHostFormatGBGRUnaligned;
     case xenos::TextureFormat::k_Y1_Cr_Y0_Cb_REP:
       return kHostFormatBGRGUnaligned;
     case xenos::TextureFormat::k_DXT1:
+      return get_shared(kLoadShaderIndexDXT1ToRGBA8, VK_FORMAT_R8G8B8A8_UNORM,
+                        VK_FORMAT_R8G8B8A8_SNORM, xenos::REXGPU_SWIZZLE_RGBA);
     case xenos::TextureFormat::k_DXT1_AS_16_16_16_16:
-      return kHostFormatDXT1Unaligned;
+      return get_separate(kLoadShaderIndexDXT1AsRGBA16, VK_FORMAT_R16G16B16A16_UNORM,
+                          kLoadShaderIndexDXT1ToRGBA8, VK_FORMAT_R8G8B8A8_SNORM,
+                          xenos::REXGPU_SWIZZLE_RGBA);
     case xenos::TextureFormat::k_DXT2_3:
+      return get_shared(kLoadShaderIndexDXT3ToRGBA8, VK_FORMAT_R8G8B8A8_UNORM,
+                        VK_FORMAT_R8G8B8A8_SNORM, xenos::REXGPU_SWIZZLE_RGBA);
     case xenos::TextureFormat::k_DXT2_3_AS_16_16_16_16:
-      return kHostFormatDXT23Unaligned;
+      return get_separate(kLoadShaderIndexDXT3AsRGBA16, VK_FORMAT_R16G16B16A16_UNORM,
+                          kLoadShaderIndexDXT3ToRGBA8, VK_FORMAT_R8G8B8A8_SNORM,
+                          xenos::REXGPU_SWIZZLE_RGBA);
     case xenos::TextureFormat::k_DXT4_5:
+      return get_shared(kLoadShaderIndexDXT5ToRGBA8, VK_FORMAT_R8G8B8A8_UNORM,
+                        VK_FORMAT_R8G8B8A8_SNORM, xenos::REXGPU_SWIZZLE_RGBA);
     case xenos::TextureFormat::k_DXT4_5_AS_16_16_16_16:
-      return kHostFormatDXT45Unaligned;
-    case xenos::TextureFormat::k_DXN:
-      return kHostFormatDXNUnaligned;
+      return get_separate(kLoadShaderIndexDXT5AsRGBA16, VK_FORMAT_R16G16B16A16_UNORM,
+                          kLoadShaderIndexDXT5ToRGBA8, VK_FORMAT_R8G8B8A8_SNORM,
+                          xenos::REXGPU_SWIZZLE_RGBA);
+    case xenos::TextureFormat::k_DXT3A:
+      return get_separate(kLoadShaderIndexDXT3AToR16, VK_FORMAT_R16_UNORM,
+                          kLoadShaderIndexDXT3AToR8, VK_FORMAT_R8_SNORM,
+                          xenos::REXGPU_SWIZZLE_RRRR);
     case xenos::TextureFormat::k_DXT5A:
-      return kHostFormatDXT5AUnaligned;
+      return get_separate(kLoadShaderIndexDXT5AToR16, VK_FORMAT_R16_UNORM,
+                          kLoadShaderIndexDXT5AToR16SNorm, VK_FORMAT_R16_SNORM,
+                          xenos::REXGPU_SWIZZLE_RRRR);
+    case xenos::TextureFormat::k_DXN:
+      return get_separate(kLoadShaderIndexDXNToRG16, VK_FORMAT_R16G16_UNORM,
+                          kLoadShaderIndexDXNToRG16SNorm, VK_FORMAT_R16G16_SNORM,
+                          xenos::REXGPU_SWIZZLE_RGGG);
+    case xenos::TextureFormat::k_CTX1:
+      return get_separate(kLoadShaderIndexCTX1ToRG16, VK_FORMAT_R16G16_UNORM,
+                          kLoadShaderIndexCTX1ToRG16SNorm, VK_FORMAT_R16G16_SNORM,
+                          xenos::REXGPU_SWIZZLE_RGGG);
     default:
-      return host_format_pair;
+      return HostFormatPair{{kLoadShaderIndexUnknown}, {kLoadShaderIndexUnknown}};
   }
+}
+
+const VulkanTextureCache::HostFormatPair& VulkanTextureCache::GetHostFormatPair(
+    TextureKey key) const {
+  const HostFormatPair& host_format_pair = host_formats_[static_cast<u32>(key.format)];
+  const xenos::FormatInfo* format_info = xenos::FormatInfo::Get(key.format);
+  if (format_info->block_width == 1) {
+    return key.linear_components ? host_formats_linear_[static_cast<u32>(key.format)]
+                                 : host_format_pair;
+  }
+  const HostFormatPair& decompressed = host_formats_decompressed_[static_cast<u32>(key.format)];
+  if (decompressed.format_unsigned.load_shader == kLoadShaderIndexUnknown) {
+    return host_format_pair;
+  }
+  if (format_info->block_width == 4 && format_info->block_height == 4) {
+    return decompressed;
+  }
+  // Block compressed images only have aligned sizes.
+  return (host_format_pair.format_unsigned.block_compressed ||
+          host_format_pair.format_signed.block_compressed) &&
+                 ((key.GetWidth() & (format_info->block_width - 1)) ||
+                  (key.GetHeight() & (format_info->block_height - 1)))
+             ? decompressed
+             : host_format_pair;
 }
 
 void VulkanTextureCache::GetTextureUsageMasks(VulkanTexture::Usage usage,
@@ -2937,14 +2728,13 @@ void VulkanTextureCache::GetTextureUsageMasks(VulkanTexture::Usage usage,
 }
 
 xenos::ClampMode VulkanTextureCache::NormalizeClampMode(xenos::ClampMode clamp_mode) const {
-  if (clamp_mode == xenos::ClampMode::kClampToHalfway) {
-    // Vulkan has no GL_CLAMP equivalent (clamp to half edge, half border), so clamp to edge.
-    return xenos::ClampMode::kClampToEdge;
-  }
-  if (clamp_mode == xenos::ClampMode::kMirrorClampToEdge ||
+  if (clamp_mode == xenos::ClampMode::kClampToHalfway ||
       clamp_mode == xenos::ClampMode::kMirrorClampToHalfway ||
       clamp_mode == xenos::ClampMode::kMirrorClampToBorder) {
-    // No equivalents for anything other than kMirrorClampToEdge in Vulkan.
+    // Shaders clamp and mirror the coordinates.
+    return xenos::ClampMode::kClampToBorder;
+  }
+  if (clamp_mode == xenos::ClampMode::kMirrorClampToEdge) {
     return command_processor_.GetVulkanDevice()->GetProperties().samplerMirrorClampToEdge
                ? xenos::ClampMode::kMirrorClampToEdge
                : xenos::ClampMode::kMirroredRepeat;

@@ -171,7 +171,6 @@ class D3D12CommandProcessor : public CommandProcessor {
     kUnboundedSRVsStart,
     kNullTexture2DArray = kUnboundedSRVsStart,
     kNullTexture3D,
-    kNullTextureCube,
 
     kCount,
   };

@@ -117,9 +117,9 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
     return binding ? binding->swizzled_signs : kSwizzledSignsUnsigned;
   }
-  u32 GetActiveIntegerScaleBits(u32 fetch_constant_index) const {
+  u32 GetActiveTextureConversionBits(u32 fetch_constant_index) const {
     const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
-    return binding ? binding->integer_scale_bits : 0;
+    return binding ? binding->conversion_bits : 0;
   }
   bool IsActiveTextureResolutionScaled(u32 fetch_constant_index) const {
     const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
@@ -153,7 +153,9 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
     u32 scaled_resolve : 1;
     u32 is_valid : 1;
-    u32 padding : 30;
+    /** Components converted from gamma to linear when loading. */
+    u32 linear_components : 4;
+    u32 padding : 26;
 
     TextureKey() { Invalidate(); }
     void Invalidate() {
@@ -289,6 +291,7 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
     u32 host_pitch;
     u32 height_texels;
+    u32 conversion; /**< LoadShaderInfo::conversion, for the shaders that have one. */
   };
 
   static constexpr u32 kLoadGuestXThreadsPerGroupLog2 = 2;
@@ -297,43 +300,97 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
  public:
   /** Public so the host format tables can live in headers. */
   enum LoadShaderIndex : u8 {
-    kLoadShaderIndex8bpb,
-    kLoadShaderIndex16bpb,
     kLoadShaderIndex32bpb,
     kLoadShaderIndex64bpb,
     kLoadShaderIndex128bpb,
-    kLoadShaderIndexR5G5B5A1ToB5G5R5A1,
-    kLoadShaderIndexR5G6B5ToB5G6R5,
-    kLoadShaderIndexR5G6B5ToRGBA8,
-    kLoadShaderIndexR5G5B6ToB5G6R5WithRBGASwizzle,
-    kLoadShaderIndexRGBA4ToBGRA4,
-    kLoadShaderIndexRGBA4ToARGB4,
-    kLoadShaderIndexRGBA4ToRGBA8,
+    kLoadShaderIndex32As8,  /**< The 32bpb shader, for blocks of 4 host texels. */
+    kLoadShaderIndex32As88, /**< The 32bpb shader, for blocks of 2 host texels. */
     kLoadShaderIndexGBGR8ToGRGB8,
     kLoadShaderIndexGBGR8ToRGB8,
     kLoadShaderIndexBGRG8ToRGBG8,
     kLoadShaderIndexBGRG8ToRGB8,
-    kLoadShaderIndexR10G11B11ToRGBA16,
-    kLoadShaderIndexR10G11B11ToRGBA16SNorm,
-    kLoadShaderIndexR11G11B10ToRGBA16,
-    kLoadShaderIndexR11G11B10ToRGBA16SNorm,
+    kLoadShaderIndexDepthFloat,
+    kLoadShaderIndex1bppToR8,
+    kLoadShaderIndex1bppReversedToR8,
+    // texture_load_convert, which can also convert the gamma components of
+    // TextureKey::linear_components to linear.
+    kLoadShaderIndex8bpb,
+    kLoadShaderIndex16bpb,
+    kLoadShaderIndexR5G5B5A1ToB5G5R5A1,
+    kLoadShaderIndexR5G6B5ToB5G6R5,
+    kLoadShaderIndexR5G5B6ToB5G6R5WithRBGASwizzle,
+    kLoadShaderIndexRGBA4ToBGRA4,
+    kLoadShaderIndexRGBA4ToARGB4,
+    kLoadShaderIndexR5G5B5A1ToRGBA8,
+    kLoadShaderIndexR5G6B5ToRGBA8,
+    kLoadShaderIndexR5G5B6ToRGBA8,
+    kLoadShaderIndexRGBA4ToRGBA8,
+    kLoadShaderIndexRGBA8Gamma,
+    kLoadShaderIndexRGB10A2Gamma,
+    kLoadShaderIndexR16Gamma,
+    kLoadShaderIndexRG16Gamma,
+    kLoadShaderIndexRGBA16Gamma,
+    kLoadShaderIndexR16Mpeg,
+    kLoadShaderIndexRG16Mpeg,
+    kLoadShaderIndexR16Float,
+    kLoadShaderIndexRG16Float,
+    kLoadShaderIndexRGBA16Float,
+    kLoadShaderIndexR16Expand,
+    kLoadShaderIndexRG16Expand,
+    kLoadShaderIndexRGBA16Expand,
     kLoadShaderIndexR16UNormToFloat,
     kLoadShaderIndexR16SNormToFloat,
     kLoadShaderIndexRG16UNormToFloat,
     kLoadShaderIndexRG16SNormToFloat,
     kLoadShaderIndexRGBA16UNormToFloat,
     kLoadShaderIndexRGBA16SNormToFloat,
+    // texture_load_packed, the first ones with gamma conversion too.
+    kLoadShaderIndexR10G11B11ToRGBA16,
+    kLoadShaderIndexR11G11B10ToRGBA16,
+    kLoadShaderIndexRGBA8AsRGBA16,
+    kLoadShaderIndexRGB10A2AsRGBA16,
+    kLoadShaderIndexR10G11B11AsRGBA16,
+    kLoadShaderIndexR11G11B10AsRGBA16,
+    kLoadShaderIndexR10G11B11ToRGBA16SNorm,
+    kLoadShaderIndexR11G11B10ToRGBA16SNorm,
+    kLoadShaderIndexR5G5B5A1ToRGBA16SNorm,
+    kLoadShaderIndexR5G6B5ToRGBA16SNorm,
+    kLoadShaderIndexR5G5B6ToRGBA16SNormWithRBGASwizzle,
+    kLoadShaderIndexRGBA4ToRGBA16SNorm,
+    kLoadShaderIndexRGB10A2ToRGBA16SNorm,
+    // texture_load_32_float, with gamma conversion for those that are not signed.
+    kLoadShaderIndexDepthSNorm,
+    kLoadShaderIndexDepthUnorm,
+    kLoadShaderIndexR32UNormToFloat,
+    kLoadShaderIndexR32SNormToFloat,
+    kLoadShaderIndexRG32UNormToFloat,
+    kLoadShaderIndexRG32SNormToFloat,
+    kLoadShaderIndexRGBA32UNormToFloat,
+    kLoadShaderIndexRGBA32SNormToFloat,
+    kLoadShaderIndexRGB32FloatToRGBA32Float,
+    kLoadShaderIndexR32FloatGamma,
+    kLoadShaderIndexRG32FloatGamma,
+    kLoadShaderIndexRGBA32FloatGamma,
+    // texture_load_blocks, with gamma conversion for those that are not signed. 8 bits per
+    // component are the same for signed components.
     kLoadShaderIndexDXT1ToRGBA8,
     kLoadShaderIndexDXT3ToRGBA8,
     kLoadShaderIndexDXT5ToRGBA8,
-    kLoadShaderIndexDXNToRG8,
-    kLoadShaderIndexDXT3A,
-    kLoadShaderIndexDXT3AAs1111ToBGRA4,
-    kLoadShaderIndexDXT3AAs1111ToARGB4,
+    kLoadShaderIndexDXT3AAs1111ToRGBA8,
+    kLoadShaderIndexDXT3AToR8,
     kLoadShaderIndexDXT5AToR8,
-    kLoadShaderIndexCTX1,
-    kLoadShaderIndexDepthUnorm,
-    kLoadShaderIndexDepthFloat,
+    kLoadShaderIndexDXNToRG8,
+    kLoadShaderIndexCTX1ToRG8,
+    kLoadShaderIndexDXT1AsRGBA16,
+    kLoadShaderIndexDXT3AsRGBA16,
+    kLoadShaderIndexDXT5AsRGBA16,
+    kLoadShaderIndexDXT3AToR16,
+    kLoadShaderIndexDXT5AToR16,
+    kLoadShaderIndexDXT5AToR16SNorm,
+    kLoadShaderIndexDXNToRG16,
+    kLoadShaderIndexDXNToRG16SNorm,
+    kLoadShaderIndexCTX1ToRG16,
+    kLoadShaderIndexCTX1ToRG16SNorm,
 
     kLoadShaderCount,
     kLoadShaderIndexUnknown = kLoadShaderCount,
@@ -350,6 +407,10 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     u32 bytes_per_host_block;
     /** Log2 of the guest resolution scaled blocks along X loaded per thread. */
     u32 guest_x_blocks_per_thread_log2;
+    /** For LoadConstants::conversion, see the shader sources. */
+    u32 conversion = 0;
+    /** The shader takes the buffers as byte address buffers, not as typed ones, in Direct3D. */
+    bool raw_buffers = false;
 
     u32 GetGuestXBlocksPerGroupLog2() const {
       return kLoadGuestXThreadsPerGroupLog2 + guest_x_blocks_per_thread_log2;
@@ -361,12 +422,11 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
   struct TextureBinding {
     TextureKey key;
-    /**
-     * Packed integer num_format scale, 5 bits per component (see GetIntegerScaleBits), or
-     * GetTextureFixedConversionBits with SetFixedGuestValues.
-     */
-    u32 integer_scale_bits;
+    /** GetTextureConversionBits. */
+    u32 conversion_bits;
     u32 host_swizzle;
+    /** Differs from host_swizzle for keys with linear_components. */
+    u32 host_swizzle_signed;
     /** Packed TextureSign values, 2 bits per component, after the fetch constant swizzle. */
     u8 swizzled_signs;
     Texture* texture;        /**< Unsigned version, or signed if the data is identical. */
@@ -377,6 +437,7 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     void Reset() {
       std::memset(this, 0, sizeof(*this));
       host_swizzle = xenos::REXGPU_SWIZZLE_0000;
+      host_swizzle_signed = xenos::REXGPU_SWIZZLE_0000;
       swizzled_signs = kSwizzledSignsUnsigned;
     }
   };
@@ -454,21 +515,56 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
                                 draw_resolution_scale_y_);
   }
 
+  /** Set in LoadConstants::conversion to write float16 instead of normalized components. */
+  static constexpr u32 kLoadPackedToFloat16 = UINT32_C(1) << 18;
+  /** Position of TextureKey::linear_components in LoadConstants::conversion. */
+  static constexpr u32 kLoadLinearComponentsShift = 20;
+  /**
+   * Returns the load shader that converts the gamma components of a format to linear, or
+   * kLoadShaderIndexUnknown for formats whose gamma components are only converted when fetching.
+   */
+  static LoadShaderIndex GetLinearLoadShader(xenos::TextureFormat format);
+  /** Whether the gamma components of a format are requested as TextureKey::linear_components. */
+  bool IsGammaConvertedOnLoad(xenos::TextureFormat format, bool point_sampled) const;
+  /** Whether GetLinearLoadShader writes 8 bits per component for a format of 16 bits. */
+  static constexpr bool IsLinearRGBA8Format(xenos::TextureFormat format) {
+    switch (format) {
+      case xenos::TextureFormat::k_1_5_5_5:
+      case xenos::TextureFormat::k_5_6_5:
+      case xenos::TextureFormat::k_6_5_5:
+      case xenos::TextureFormat::k_4_4_4_4:
+        return true;
+      default:
+        return false;
+    }
+  }
+  static constexpr bool IsConvertLoadShader(LoadShaderIndex load_shader_index) {
+    return load_shader_index >= kLoadShaderIndex8bpb &&
+           load_shader_index <= kLoadShaderIndexRGBA16SNormToFloat;
+  }
+  static constexpr bool IsPackedLoadShader(LoadShaderIndex load_shader_index) {
+    return load_shader_index >= kLoadShaderIndexR10G11B11ToRGBA16 &&
+           load_shader_index <= kLoadShaderIndexRGB10A2ToRGBA16SNorm;
+  }
+  static constexpr bool Is32FloatLoadShader(LoadShaderIndex load_shader_index) {
+    return load_shader_index >= kLoadShaderIndexDepthSNorm &&
+           load_shader_index <= kLoadShaderIndexRGBA32FloatGamma;
+  }
+  static constexpr bool IsBlockLoadShader(LoadShaderIndex load_shader_index) {
+    return load_shader_index >= kLoadShaderIndexDXT1ToRGBA8 &&
+           load_shader_index <= kLoadShaderIndexCTX1ToRG16SNorm;
+  }
+  /** Whether a load shader writes float16 with kLoadPackedToFloat16. */
+  static constexpr bool CanLoadToFloat16(LoadShaderIndex load_shader_index) {
+    return IsPackedLoadShader(load_shader_index) ||
+           (load_shader_index >= kLoadShaderIndexDXT1AsRGBA16 &&
+            load_shader_index <= kLoadShaderIndexCTX1ToRG16SNorm);
+  }
+
   static const LoadShaderInfo& GetLoadShaderInfo(LoadShaderIndex load_shader_index) {
     REX_ASSERT(load_shader_index < kLoadShaderCount);
     return kLoadShaderInfo[load_shader_index];
   }
-  /**
-   * Packs the scale the fetch shader applies to turn normalized host samples of a
-   * fixed-point texture with an integer num_format back into guest integer units.
-   */
-  static u32 GetIntegerScaleBits(xenos::TextureFormat guest_format, u32 num_format,
-                                 u32 guest_swizzle, u8 swizzled_signs);
-  /**
-   * Packs GetTextureFixedConversionBits in the bindings instead of GetIntegerScaleBits, for
-   * shaders translated by SPIRVShaderTranslator.
-   */
-  void SetFixedGuestValues(bool enabled) { fixed_guest_values_ = enabled; }
   bool LoadTextureData(Texture& texture);
   /**
    * Loads the base level, the mips or both from the shared memory or the scaled resolve memory.
@@ -548,8 +644,6 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   SharedMemory& shared_memory_;
   u32 draw_resolution_scale_x_;
   u32 draw_resolution_scale_y_;
-  /** Set by SetFixedGuestValues. */
-  bool fixed_guest_values_ = false;
 
   static const LoadShaderInfo kLoadShaderInfo[kLoadShaderCount];
 

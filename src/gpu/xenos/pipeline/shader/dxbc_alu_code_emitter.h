@@ -67,6 +67,9 @@ class DXBCShaderTranslator::ALUCodeEmitter {
       case alu::IntOp::kMin:
         a_.OpUMin(dest, a, b);
         break;
+      case alu::IntOp::kMax:
+        a_.OpUMax(dest, a, b);
+        break;
       case alu::IntOp::kSignedShiftRight:
         a_.OpIShR(dest, a, b);
         break;
@@ -84,6 +87,9 @@ class DXBCShaderTranslator::ALUCodeEmitter {
         break;
       case alu::IntCompare::kNotEqual:
         a_.OpINE(dest, a, b);
+        break;
+      case alu::IntCompare::kLess:
+        a_.OpULT(dest, a, b);
         break;
       case alu::IntCompare::kGreater:
         a_.OpULT(dest, b, a);

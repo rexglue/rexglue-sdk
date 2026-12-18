@@ -219,6 +219,8 @@ class CPUCodeEmitter {
         return static_cast<u32>((u64{a} * b) >> 32);
       case alu::IntOp::kMin:
         return std::min(a, b);
+      case alu::IntOp::kMax:
+        return std::max(a, b);
       case alu::IntOp::kSignedShiftRight:
         misused_ |= b >= 32;
         return static_cast<u32>(static_cast<i32>(a) >> (b & 31));
@@ -233,6 +235,8 @@ class CPUCodeEmitter {
         return a == b;
       case alu::IntCompare::kNotEqual:
         return a != b;
+      case alu::IntCompare::kLess:
+        return a < b;
       case alu::IntCompare::kGreater:
         return a > b;
       case alu::IntCompare::kSignedGreaterEqual:

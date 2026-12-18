@@ -468,7 +468,8 @@ REX_TEST_CASE_METHOD(Fixture, "An 8-bit alias format shares the texture of the f
   CHECK(cache.BoundTexture(4) == cache.BoundTexture(2));
 }
 
-REX_TEST_CASE_METHOD(Fixture, "Integer fetch scales take each lane's width from the guest format",
+REX_TEST_CASE_METHOD(Fixture,
+                     "Integer fetches take the width of each component from the guest format",
                      "[gpu]") {
   XenosOwner settings;
   auto& memory = rex::test::GetTestMemory();
@@ -485,11 +486,12 @@ REX_TEST_CASE_METHOD(Fixture, "Integer fetch scales take each lane's width from 
   cache.host_format_swizzle = REXGPU_SWIZZLE(B, G, R, A);
 
   cache.RequestTextures(1);
-  // Bits 0:3 of each 5-bit lane are the width minus 1. W reads B, the last stored component.
-  CHECK(cache.GetActiveIntegerScaleBits(0) == (4u | (4u << 5) | (5u << 10) | (5u << 15)));
+  // W reads R. Point sampled, the filters of MakeTextureFetch2D being point.
+  CHECK(cache.GetActiveTextureConversionBits(0) ==
+        (5u | (5u << 6) | (6u << 12) | (5u << 18) | (1u << 26)));
 }
 
-REX_TEST_CASE_METHOD(Fixture, "Integer fetch scales of one-component formats cover every lane",
+REX_TEST_CASE_METHOD(Fixture, "Integer fetches of one-component formats convert every component",
                      "[gpu]") {
   XenosOwner settings;
   auto& memory = rex::test::GetTestMemory();
@@ -504,29 +506,162 @@ REX_TEST_CASE_METHOD(Fixture, "Integer fetch scales of one-component formats cov
   cache.host_format_swizzle = rex::xenos::REXGPU_SWIZZLE_RRRR;
 
   cache.RequestTextures(1);
-  CHECK(cache.GetActiveIntegerScaleBits(0) == (15u | (15u << 5) | (15u << 10) | (15u << 15)));
+  CHECK(cache.GetActiveTextureConversionBits(0) ==
+        (16u | (16u << 6) | (16u << 12) | (16u << 18) | (1u << 26)));
 }
 
-REX_TEST_CASE_METHOD(Fixture, "Bindings pack the fixed-point conversion with fixed guest values",
-                     "[gpu]") {
+REX_TEST_CASE_METHOD(Fixture, "Bindings tell point sampled fetch constants apart", "[gpu]") {
   XenosOwner settings;
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
   TestSharedMemory shared(title);
   rex::xenos::RegisterFile registers;
-  // Point sampled, the filters of MakeTextureFetch2D being point.
+  // The point filters of MakeTextureFetch2D, and a linear one.
   rex::xenos::TextureFetch fetch = MakeTextureFetch2D(0x00100000, 64, 64);
-  fetch.format = rex::xenos::TextureFormat::k_5_6_5;
+  fetch.format = rex::xenos::TextureFormat::k_6_5_5;
+  fetch.num_format = 1;
   SetTextureFetch(registers, 0, fetch);
-  {
-    TestTextureCache cache(registers, settings, shared);
-    cache.RequestTextures(1);
-    CHECK(cache.GetActiveIntegerScaleBits(0) == 0);
-  }
+  fetch.base_address = 0x00200000 >> 12;
+  fetch.mag_filter = rex::xenos::TextureFilter::kLinear;
+  SetTextureFetch(registers, 1, fetch);
   TestTextureCache cache(registers, settings, shared);
-  cache.SetFixedGuestValues(true);
+  cache.RequestTextures(0b11);
+  constexpr rex::u32 kFields = 5u | (5u << 6) | (6u << 12) | (5u << 18);
+  CHECK(cache.GetActiveTextureConversionBits(0) == (kFields | (1u << 26)));
+  CHECK(cache.GetActiveTextureConversionBits(1) == kFields);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "Gamma components load as linear before they are filtered", "[gpu]") {
+  using rex::xenos::TextureFilter;
+  using rex::xenos::TextureFormat;
+  using rex::xenos::TextureSign;
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  TestTextureCache cache(registers, settings, shared);
+  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(0x00100000, 64, 64);
+  fetch.sign_x = TextureSign::kGamma;
+  fetch.sign_y = TextureSign::kGamma;
+  fetch.sign_z = TextureSign::kUnsignedBiased;
+  // W, Z, Y, X.
+  fetch.swizzle = 3 | (2 << 3) | (1 << 6) | (0 << 9);
+  constexpr rex::u8 kSigns = (2 << 2) | (3 << 4) | (3 << 6);
+
+  TestTextureCache::TextureKey key;
+  rex::u8 signs;
+  const auto check = [&](TextureFormat format, TextureFilter filter, bool is_converted) {
+    CAPTURE(static_cast<int>(format), static_cast<int>(filter));
+    fetch.format = format;
+    fetch.mag_filter = filter;
+    cache.GetTextureKeyFromFetchConstant(fetch, key, &signs);
+    CHECK(key.linear_components == (is_converted ? 0b0011 : 0));
+    CHECK(signs == (is_converted ? rex::u8(2 << 2) : kSigns));
+  };
+  check(TextureFormat::k_8_8_8_8, TextureFilter::kLinear, true);
+  check(TextureFormat::k_4_4_4_4, TextureFilter::kLinear, true);
+  // Front buffers have no signs.
+  cache.GetTextureKeyFromFetchConstant(fetch, key, nullptr);
+  CHECK(key.linear_components == 0);
+  // Blocks are decompressed and converted when loading, filtered or point sampled.
+  check(TextureFormat::k_DXT1, TextureFilter::kLinear, true);
+  check(TextureFormat::k_DXT1, TextureFilter::kPoint, true);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "A stored component read with several signs is not loaded as linear",
+                     "[gpu]") {
+  using rex::xenos::TextureFormat;
+  using rex::xenos::TextureSign;
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  TestTextureCache cache(registers, settings, shared);
+  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(0x00100000, 64, 64);
+  fetch.mag_filter = rex::xenos::TextureFilter::kLinear;
+  fetch.sign_x = TextureSign::kGamma;
+  fetch.sign_w = TextureSign::kGamma;
+  TestTextureCache::TextureKey key;
+  rex::u8 signs;
+  const auto check = [&](TextureFormat format, rex::u32 swizzle, rex::u32 linear_components,
+                         rex::u8 expected_signs) {
+    CAPTURE(static_cast<int>(format), swizzle);
+    fetch.format = format;
+    fetch.swizzle = swizzle;
+    cache.GetTextureKeyFromFetchConstant(fetch, key, &signs);
+    CHECK(key.linear_components == linear_components);
+    CHECK(signs == expected_signs);
+  };
+  constexpr rex::u32 kXYZW = 0 | (1 << 3) | (2 << 6) | (3 << 9);
+  constexpr rex::u32 kXXXX = 0;
+  constexpr rex::u32 kWWWW = 3 | (3 << 3) | (3 << 6) | (3 << 9);
+  constexpr rex::u8 kGammaXW = 3 | (3 << 6);
+  check(TextureFormat::k_8, kXYZW, 0, kGammaXW);
+  check(TextureFormat::k_8, kXXXX, 0b0001, 0);
+  check(TextureFormat::k_8, kWWWW, 0b0001, 0);
+  check(TextureFormat::k_8_8, kXYZW, 0, kGammaXW);
+  check(TextureFormat::k_8_8, kWWWW, 0b0011, 0);
+  check(TextureFormat::k_5_6_5, kXYZW, 0b0001, 0);
+  check(TextureFormat::k_8_8_8_8, kXYZW, 0b1001, 0);
+  // Signed components are loaded apart.
+  fetch.sign_y = TextureSign::kSigned;
+  fetch.sign_z = TextureSign::kSigned;
+  check(TextureFormat::k_8, kXYZW, 0b0001, (1 << 2) | (1 << 4));
+}
+
+REX_TEST_CASE_METHOD(Fixture, "The formats filtered with 16 bits differ only in gamma components",
+                     "[gpu]") {
+  using rex::xenos::TextureFormat;
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  TestTextureCache cache(registers, settings, shared);
+  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(0x00100000, 64, 64);
+  fetch.format = TextureFormat::k_2_10_10_10_AS_16_16_16_16;
+  fetch.mag_filter = rex::xenos::TextureFilter::kLinear;
+  TestTextureCache::TextureKey key;
+  rex::u8 signs;
+  cache.GetTextureKeyFromFetchConstant(fetch, key, &signs);
+  CHECK(key.format == TextureFormat::k_2_10_10_10);
+  fetch.sign_x = rex::xenos::TextureSign::kGamma;
+  cache.GetTextureKeyFromFetchConstant(fetch, key, &signs);
+  CHECK(key.format == TextureFormat::k_2_10_10_10_AS_16_16_16_16);
+  CHECK(key.linear_components == 0b0001);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "Signed components next to linear ones have their own texture",
+                     "[gpu]") {
+  using rex::xenos::TextureSign;
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(0x00100000, 64, 64);
+  fetch.sign_x = TextureSign::kGamma;
+  fetch.sign_w = TextureSign::kSigned;
+  fetch.min_filter = rex::xenos::TextureFilter::kLinear;
+  SetTextureFetch(registers, 0, fetch);
+  TestTextureCache cache(registers, settings, shared);
   cache.RequestTextures(1);
-  // 5, 6 and 5 bits, W reading B, normalized and point sampled.
-  CHECK(cache.GetActiveIntegerScaleBits(0) ==
-        (4u | (5u << 6) | (4u << 12) | (4u << 18) | (1u << 24) | (1u << 26)));
+  CHECK(cache.loads == 2);
+  REQUIRE(cache.BoundTexture(0) != nullptr);
+  REQUIRE(cache.BoundSignedTexture(0) != nullptr);
+  CHECK(cache.BoundTexture(0)->GetKey().linear_components == 0b0001);
+  CHECK(cache.BoundSignedTexture(0)->GetKey().linear_components == 0);
+  // The signed version of the format is not separate in this cache.
+  CHECK(cache.BoundSignedTexture(0)->GetKey().signed_separate == 0);
+
+  // Without the signed component, only the linear texture stays bound.
+  fetch.sign_w = TextureSign::kUnsigned;
+  SetTextureFetch(registers, 0, fetch);
+  cache.TextureFetchConstantWritten(0);
+  cache.RequestTextures(1);
+  CHECK(cache.loads == 2);
+  CHECK(cache.BoundTexture(0) != nullptr);
+  CHECK(cache.BoundSignedTexture(0) == nullptr);
 }

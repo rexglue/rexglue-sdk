@@ -128,18 +128,6 @@ std::vector<u32> TranslatePixelLoop() {
   return Translate(ucode);
 }
 
-/** Translates a vertex shader of one exec_end with vfetch_full r1.xyzw, r0.x, vf0 of 4 floats. */
-std::vector<u32> TranslateVertexFetch() {
-  constexpr u32 k32x4Float = std::to_underlying(rex::xenos::VertexFormat::k_32_32_32_32_FLOAT);
-  std::array<u32, 6> ucode{};
-  ucode[0] = 1 | (1 << 12) | (0b01 << 16);
-  ucode[1] = kExecEnd << 12;
-  ucode[3] = (1 << 12) | (1 << 19);
-  ucode[4] = 0b011'010'001'000 | (k32x4Float << 16);
-  ucode[5] = 4;
-  return Translate(ucode, rex::xenos::ShaderType::kVertex);
-}
-
 /**
  * Translates a vertex shader of one exec_end with vfetch_full r1, r0.x, vf0 of the given format,
  * destination swizzle, sign, normalization and exponent adjustment.
@@ -157,58 +145,6 @@ std::vector<u32> TranslateVertexFetch(rex::xenos::VertexFormat format, u32 dest_
              ((static_cast<u32>(exp_adjust) & 0b111111) << 24);
   ucode[5] = 4;
   return Translate(ucode, rex::xenos::ShaderType::kVertex);
-}
-
-/** Counts the OpVectorTimesScalar instructions, and in `scalar` those with a non-vector result. */
-u32 CountVectorTimesScalar(const std::vector<u32>& words, u32& scalar) {
-  std::set<u32> vector_types;
-  u32 count = 0;
-  scalar = 0;
-  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    const auto opcode = static_cast<spv::Op>(words[i] & 0xFFFF);
-    if (opcode == spv::OpTypeVector) {
-      vector_types.insert(words[i + 1]);
-    } else if (opcode == spv::OpVectorTimesScalar) {
-      ++count;
-      if (!vector_types.contains(words[i + 1])) {
-        ++scalar;
-      }
-    }
-  }
-  return count;
-}
-
-/** Counts the uint selects that keep a value or give 0 on an unsigned less than comparison. */
-u32 CountWordsBoundedTo0(const std::vector<u32>& words) {
-  constexpr u32 kOpTypeInt = 21;
-  constexpr u32 kOpConstant = 43;
-  constexpr u32 kOpSelect = 169;
-  constexpr u32 kOpULessThan = 176;
-
-  std::set<u32> uint_types;
-  std::set<u32> uint_zeros;
-  std::set<u32> unsigned_less;
-  u32 bounded = 0;
-  for (size_t i = 5; i < words.size();) {
-    const u32 opcode = words[i] & 0xFFFF;
-    const u32 count = words[i] >> 16;
-    if (!count) {
-      break;
-    }
-    if (opcode == kOpTypeInt && words[i + 3] == 0) {
-      uint_types.insert(words[i + 1]);
-    } else if (opcode == kOpConstant && count == 4 && uint_types.contains(words[i + 1]) &&
-               words[i + 3] == 0) {
-      uint_zeros.insert(words[i + 2]);
-    } else if (opcode == kOpULessThan) {
-      unsigned_less.insert(words[i + 2]);
-    } else if (opcode == kOpSelect && uint_types.contains(words[i + 1]) &&
-               unsigned_less.contains(words[i + 3]) && uint_zeros.contains(words[i + 5])) {
-      ++bounded;
-    }
-    i += count;
-  }
-  return bounded;
 }
 
 /**
@@ -1096,80 +1032,73 @@ REX_TEST_CASE("A loop start skips a loop with a count of 0 before it pushes the 
   CHECK_FALSE(branch.pushes_before_branch);
 }
 
-REX_TEST_CASE("Vertex fetch words outside the fetch constant's buffer read 0", "[gpu]") {
-  CHECK(CountWordsBoundedTo0(TranslateVertexFetch()) == 4);
-}
-
-REX_TEST_CASE("Normalized 32-bit vertex fetches scale one component with a scalar multiply",
-              "[gpu]") {
-  using rex::xenos::SignedRepeatingFractionMode;
+REX_TEST_CASE("Vertex fetches outside of the buffer take one branch for all dwords", "[gpu]") {
   using rex::xenos::VertexFormat;
-  // x from the format, y to w masked; then xyzw.
-  constexpr u32 kSwizzleX = 0b111'111'111'000;
-  constexpr u32 kSwizzleXYZW = 0b011'010'001'000;
-  // Integer data is not scaled; the rest of the shader may have vector multiplies of its own.
-  u32 scalar;
-  const u32 base = CountVectorTimesScalar(
-      TranslateVertexFetch(VertexFormat::k_32_32_32_32, kSwizzleXYZW, false, true,
-                           SignedRepeatingFractionMode::kZeroClampMinusOne, 0),
-      scalar);
-  CHECK(scalar == 0);
-  for (const auto& [format, swizzle, vector] :
-       {std::tuple{VertexFormat::k_32, kSwizzleXYZW, false},
-        std::tuple{VertexFormat::k_32_32, kSwizzleX, false},
-        std::tuple{VertexFormat::k_32_32_32_32, kSwizzleX, false},
-        std::tuple{VertexFormat::k_32_32, kSwizzleXYZW, true},
-        std::tuple{VertexFormat::k_32_32_32_32, kSwizzleXYZW, true}}) {
-    for (const auto& [is_signed, rf_mode] :
-         {std::pair{false, SignedRepeatingFractionMode::kZeroClampMinusOne},
-          std::pair{true, SignedRepeatingFractionMode::kZeroClampMinusOne},
-          std::pair{true, SignedRepeatingFractionMode::kNoZero}}) {
-      CAPTURE(std::to_underlying(format), swizzle, is_signed, std::to_underlying(rf_mode));
-      const u32 count = CountVectorTimesScalar(
-          TranslateVertexFetch(format, swizzle, is_signed, false, rf_mode, 0), scalar);
-      CHECK(scalar == 0);
-      CHECK((count > base) == vector);
-    }
+  constexpr auto kZeroClamp = rex::xenos::SignedRepeatingFractionMode::kZeroClampMinusOne;
+  const std::vector<u32> none = TranslateVertexFetch(VertexFormat::k_32_FLOAT, 0b111'111'111'111,
+                                                     false, false, kZeroClamp, 0);
+  for (const auto& [format, swizzle, is_vector] :
+       {std::tuple{VertexFormat::k_32_32_32_32_FLOAT, 0b011'010'001'000u, true},
+        std::tuple{VertexFormat::k_32_32_32_32_FLOAT, 0b011'111'111'000u, true},
+        std::tuple{VertexFormat::k_32_FLOAT, 0b011'010'001'000u, false}}) {
+    CAPTURE(std::to_underlying(format), swizzle);
+    const std::vector<u32> words =
+        TranslateVertexFetch(format, swizzle, false, false, kZeroClamp, 0);
+    CHECK(CountOpcode(words, spv::OpAny) == CountOpcode(none, spv::OpAny) + is_vector);
+    // The other two are for the byte order.
+    CHECK(CountOpcode(words, spv::OpSelectionMerge) ==
+          CountOpcode(none, spv::OpSelectionMerge) + 3);
   }
 }
 
-REX_TEST_CASE("The exponent adjustment of a one-component vertex fetch is a scalar multiply",
+REX_TEST_CASE("Normalized vertex fetches multiply once more if 24 bits are not whole repeats",
               "[gpu]") {
-  using rex::xenos::SignedRepeatingFractionMode;
+  using rex::xenos::VertexFormat;
+  constexpr u32 kSwizzleXYZW = 0b011'010'001'000;
+  constexpr auto kZeroClamp = rex::xenos::SignedRepeatingFractionMode::kZeroClampMinusOne;
+  for (const auto& [format, is_signed, multiplications] :
+       {std::tuple{VertexFormat::k_8_8_8_8, false, 1u},
+        std::tuple{VertexFormat::k_8_8_8_8, true, 2u}, std::tuple{VertexFormat::k_16_16, false, 2u},
+        std::tuple{VertexFormat::k_16_16, true, 2u}, std::tuple{VertexFormat::k_32_32, false, 1u},
+        std::tuple{VertexFormat::k_32, true, 1u}}) {
+    CAPTURE(std::to_underlying(format), is_signed);
+    const std::vector<u32> integer =
+        TranslateVertexFetch(format, kSwizzleXYZW, is_signed, true, kZeroClamp, 0);
+    const std::vector<u32> normalized =
+        TranslateVertexFetch(format, kSwizzleXYZW, is_signed, false, kZeroClamp, 0);
+    CHECK(CountOpcode(normalized, spv::OpFMul) ==
+          CountOpcode(integer, spv::OpFMul) + multiplications);
+    // The console ignores the mode of signed values.
+    CHECK(TranslateVertexFetch(format, kSwizzleXYZW, is_signed, false,
+                               rex::xenos::SignedRepeatingFractionMode::kNoZero, 0) == normalized);
+  }
+}
+
+REX_TEST_CASE("The exponent bias of a vertex fetch multiplies only values that stay in range",
+              "[gpu]") {
   using rex::xenos::VertexFormat;
   constexpr u32 kSwizzleX = 0b111'111'111'000;
   constexpr u32 kSwizzleXYZW = 0b011'010'001'000;
-  for (const auto& [format, swizzle, is_integer] :
-       {std::tuple{VertexFormat::k_32_FLOAT, kSwizzleXYZW, false},
-        std::tuple{VertexFormat::k_32_32_32_32_FLOAT, kSwizzleX, false},
-        std::tuple{VertexFormat::k_16_16_FLOAT, kSwizzleX, false},
-        std::tuple{VertexFormat::k_8_8_8_8, kSwizzleX, false},
-        std::tuple{VertexFormat::k_32, kSwizzleXYZW, true}}) {
+  constexpr auto kZeroClamp = rex::xenos::SignedRepeatingFractionMode::kZeroClampMinusOne;
+  for (const auto& [format, swizzle, is_integer, is_multiplication] :
+       {std::tuple{VertexFormat::k_32_FLOAT, kSwizzleXYZW, false, false},
+        std::tuple{VertexFormat::k_32_32_32_32_FLOAT, kSwizzleX, false, false},
+        std::tuple{VertexFormat::k_32_32_32_32_FLOAT, kSwizzleXYZW, false, false},
+        std::tuple{VertexFormat::k_16_16_FLOAT, kSwizzleX, false, true},
+        std::tuple{VertexFormat::k_8_8_8_8, kSwizzleXYZW, false, true},
+        std::tuple{VertexFormat::k_32, kSwizzleXYZW, true, true}}) {
     for (const int exp_adjust : {-3, 5}) {
       CAPTURE(std::to_underlying(format), swizzle, exp_adjust);
       const std::vector<u32> adjusted =
-          TranslateVertexFetch(format, swizzle, false, is_integer,
-                               SignedRepeatingFractionMode::kZeroClampMinusOne, exp_adjust);
-      const std::vector<u32> plain = TranslateVertexFetch(
-          format, swizzle, false, is_integer, SignedRepeatingFractionMode::kZeroClampMinusOne, 0);
-      u32 scalar, plain_scalar;
-      CHECK(CountVectorTimesScalar(adjusted, scalar) ==
-            CountVectorTimesScalar(plain, plain_scalar));
-      CHECK(scalar == 0);
-      CHECK(CountOpcode(adjusted, spv::OpFMul) == CountOpcode(plain, spv::OpFMul) + 1);
+          TranslateVertexFetch(format, swizzle, false, is_integer, kZeroClamp, exp_adjust);
+      const std::vector<u32> plain =
+          TranslateVertexFetch(format, swizzle, false, is_integer, kZeroClamp, 0);
+      CHECK(CountOpcode(adjusted, spv::OpFMul) ==
+            CountOpcode(plain, spv::OpFMul) + is_multiplication);
+      CHECK((CountOpcode(adjusted, spv::OpSelect) > CountOpcode(plain, spv::OpSelect)) !=
+            is_multiplication);
     }
   }
-  // Four components keep the vector form.
-  u32 scalar;
-  const u32 plain = CountVectorTimesScalar(
-      TranslateVertexFetch(VertexFormat::k_32_32_32_32_FLOAT, kSwizzleXYZW, false, false,
-                           SignedRepeatingFractionMode::kZeroClampMinusOne, 0),
-      scalar);
-  CHECK(CountVectorTimesScalar(
-            TranslateVertexFetch(VertexFormat::k_32_32_32_32_FLOAT, kSwizzleXYZW, false, false,
-                                 SignedRepeatingFractionMode::kZeroClampMinusOne, 2),
-            scalar) == plain + 1);
-  CHECK(scalar == 0);
 }
 
 REX_TEST_CASE("2x MSAA emulated as 4x takes guest sample 1 from host sample 3", "[gpu]") {
@@ -2536,40 +2465,30 @@ std::vector<u32> TranslateFixedConversion(
 
 }  // namespace
 
-REX_TEST_CASE("Fixed-point fetches read 6 bit fields with the sign of each component", "[gpu]") {
+REX_TEST_CASE("Fetches convert fixed-point textures with the bits of the fetch constant", "[gpu]") {
   const std::vector<u32> words = TranslateFixedConversion();
   const SPIRVValueGraph graph(words);
-  CHECK(SystemConstantElementAccesses(words, "texture_integer_scale_bits").size() == 1);
+  CHECK(SystemConstantElementAccesses(words, "texture_conversion_bits").size() == 1);
   for (u32 i = 0; i < 4; ++i) {
     CAPTURE(i);
-    // The bit count of an unsigned-biased component, and no 5 bit integer scale fields.
-    CHECK(graph.BitFieldExtracts(spv::OpBitFieldUExtract, 6 * i, 4).size() == 1);
-    CHECK(graph.BitFieldExtracts(spv::OpBitFieldUExtract, 5 * i, 5).empty());
+    // The width of an unsigned-biased component.
+    CHECK(graph.BitFieldExtracts(spv::OpBitFieldUExtract, 6 * i, 6).size() == 1);
   }
-  // Fixed-point formats, normalized num_format (for the conversion and for unsigned-biased
-  // components), any bit count, point sampled.
-  CHECK(AndsWith(graph, (u32{1} << 26) - 1).size() == 1);
-  CHECK(AndsWith(graph, u32{1} << 24).size() == 2);
-  CHECK(AndsWith(graph, (u32{1} << 24) - 1).size() == 1);
+  // Point sampled, fixed-point formats, fractions (for the conversion and for each of the four
+  // unsigned-biased components), snapped fractions.
   CHECK(AndsWith(graph, u32{1} << 26).size() == 1);
-  // Rounded to 16 fractional bits.
-  const std::set<u32> q16 = graph.Results(spv::OpVectorTimesScalar, [&](const u32* op) {
-    return graph.ConstantBits(op[4]) == std::bit_cast<u32>(65536.0f);
-  });
-  const std::set<u32> q16_back = graph.Results(spv::OpVectorTimesScalar, [&](const u32* op) {
-    return graph.ConstantBits(op[4]) == std::bit_cast<u32>(1.0f / 65536.0f);
-  });
-  REQUIRE(q16.size() == 1);
-  REQUIRE(q16_back.size() == 1);
-  CHECK(graph.DependsOn(*q16_back.begin(), q16));
+  CHECK(AndsWith(graph, (u32{1} << 26) - 1).size() == 1);
+  CHECK(AndsWith(graph, u32{1} << 24).size() == 1 + 4);
+  CHECK(AndsWith(graph, u32{1} << 25).size() == 1);
 }
 
-REX_TEST_CASE("Only fetches that may point sample expand narrow components and round integers",
+REX_TEST_CASE("Only fetches that may point sample snap narrow components and round integers",
               "[gpu]") {
-  // The texel of an expanded component, the 16 fractional bits and the integer.
+  // The texel of a snapped component, the fraction and the integer.
   CHECK(CountGLSL(TranslateFixedConversion(), GLSLstd450RoundEven) == 3);
-  CHECK(CountGLSL(TranslateFixedConversion(rex::xenos::TextureFilter::kLinear),
-                  GLSLstd450RoundEven) == 1);
+  const std::vector<u32> linear = TranslateFixedConversion(rex::xenos::TextureFilter::kLinear);
+  CHECK(CountGLSL(linear, GLSLstd450RoundEven) == 1);
+  CHECK(AndsWith(SPIRVValueGraph(linear), u32{1} << 26).empty());
   // Point mag and min filters in the instruction also round the stored value of each of the four
   // unsigned-biased components.
   CHECK(CountGLSL(TranslateFixedConversion(rex::xenos::TextureFilter::kPoint,
@@ -2594,6 +2513,74 @@ REX_TEST_CASE("Unsigned-biased fetches round 8 bit components to multiples of 2^
   for (const u32 back : grid_back) {
     CHECK(graph.DependsOn(back, grid));
   }
+}
+
+namespace {
+
+/** tfetch r1, r0, tf0 exported to oC0, with the instruction's mag filter, dimension and
+ * coordinates. */
+std::vector<u32> BuildDimensionUcode(rex::xenos::TextureFilter mag_filter,
+                                     rex::xenos::FetchOpDimension dimension, bool unnormalized) {
+  namespace detail = rex::test::ucode_corpus_detail;
+  detail::Instruction fetch = detail::TextureFetch2D(1, 0, 0);
+  fetch.words[0] |= u32{unnormalized} << 25;
+  fetch.words[1] = (fetch.words[1] & ~(u32{0b11} << 12)) | (std::to_underlying(mag_filter) << 12);
+  fetch.words[2] = (fetch.words[2] & ~(u32{0b11} << 14)) | (std::to_underlying(dimension) << 14);
+  return detail::AssembleExecs(
+      {fetch, detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 1)});
+}
+
+std::vector<u32> TranslateDimensionFetch(
+    rex::xenos::FetchOpDimension dimension = rex::xenos::FetchOpDimension::k2D, u32 scale = 1) {
+  rex::test::SPIRVTranslateOptions options;
+  options.draw_resolution_scale = scale;
+  return rex::test::TranslateSPIRV(
+      BuildDimensionUcode(rex::xenos::TextureFilter::kUseFetchConst, dimension, false), options);
+}
+
+/** The OpFMul results with a constant second operand. */
+std::set<u32> ConstantMultiples(const SPIRVValueGraph& graph, f32 constant) {
+  return graph.Results(spv::OpFMul, [&](const u32* op) {
+    return graph.ConstantBits(op[4]) == std::bit_cast<u32>(constant);
+  });
+}
+
+}  // namespace
+
+REX_TEST_CASE("Texture fetches truncate the coordinates to 1/64 of a texel", "[gpu]") {
+  using rex::xenos::FetchOpDimension;
+  // The third coordinate of a cube map is the face.
+  for (const auto& [dimension, axis_count] :
+       {std::pair(FetchOpDimension::k1D, 1u), std::pair(FetchOpDimension::k2D, 2u),
+        std::pair(FetchOpDimension::k3DOrStacked, 3u), std::pair(FetchOpDimension::kCube, 2u)}) {
+    CAPTURE(static_cast<int>(dimension));
+    const std::vector<u32> words = TranslateDimensionFetch(dimension);
+    CHECK(CountGLSL(words, GLSLstd450Trunc) >= axis_count);
+    CHECK(ConstantMultiples(SPIRVValueGraph(words), 64.0f).size() == axis_count);
+  }
+}
+
+REX_TEST_CASE("The coordinate truncation takes the texels of resolution scaled textures", "[gpu]") {
+  const std::vector<u32> words = TranslateDimensionFetch(rex::xenos::FetchOpDimension::k2D, 3);
+  const SPIRVValueGraph graph(words);
+  // The size of each axis by the scale for a resolution scaled texture.
+  const std::set<u32> size_host = ConstantMultiples(graph, 3.0f);
+  CHECK(size_host.size() == 2);
+  const std::set<u32> fractions = ConstantMultiples(graph, 64.0f);
+  REQUIRE(fractions.size() == 2);
+  for (const u32 fraction : fractions) {
+    CHECK(graph.DependsOn(fraction, size_host));
+  }
+}
+
+REX_TEST_CASE("Cube maps are fetched from 2D arrays of their faces", "[gpu]") {
+  const std::vector<u32> words = TranslateDimensionFetch(rex::xenos::FetchOpDimension::kCube);
+  const SPIRVValueGraph graph(words);
+  // No image has the cube dimension.
+  CHECK(graph
+            .Results(spv::OpTypeImage,
+                     [](const u32* op) { return op[3] == static_cast<u32>(spv::DimCube); })
+            .empty());
 }
 
 namespace {
@@ -2637,12 +2624,13 @@ REX_TEST_CASE("draw_resolution_scaled_texture_offsets is on by default", "[gpu]"
 REX_TEST_CASE("Fetch offsets of resolution scaled textures step host texels with the setting",
               "[gpu]") {
   using rex::xenos::ucode::FetchOpcode;
-  constexpr f32 kOffset = 0.5f + 1.5f / 1024.0f;
+  // The coordinate snap adds no rounding offset, and reads textures_resolution_scaled for the
+  // snap size with either setting.
+  constexpr f32 kOffset = 0.5f;
   const std::vector<u32> scaled = TranslateResolutionScaled(FetchOpcode::kTextureFetch, 2, true);
   const std::vector<u32> unscaled = TranslateResolutionScaled(FetchOpcode::kTextureFetch, 2, false);
   CHECK(SystemConstantAccesses(scaled, "textures_resolution_scaled").size() == 1);
   CHECK(ConstantProducts(SPIRVValueGraph(scaled), kOffset, 0.5f).size() == 1);
-  CHECK(SystemConstantAccesses(unscaled, "textures_resolution_scaled").empty());
   CHECK(ConstantProducts(SPIRVValueGraph(unscaled), kOffset, 0.5f).empty());
 }
 

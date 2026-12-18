@@ -32,6 +32,7 @@ enum class IntOp : u8 {
   /** The high 32 bits of the unsigned product. */
   kMultiplyHigh,
   kMin,
+  kMax,
   kSignedShiftRight,
   kSignedMax,
 };
@@ -40,6 +41,7 @@ enum class IntOp : u8 {
 enum class IntCompare : u8 {
   kEqual,
   kNotEqual,
+  kLess,
   kGreater,
   kSignedGreaterEqual,
 };

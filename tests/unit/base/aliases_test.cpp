@@ -193,7 +193,6 @@ constexpr OldName kOldCvars[] = {
     {"xenos.texture_cache_memory_limit_soft_lifetime",
      "gpu.xenos.texture_cache_memory_limit_soft_lifetime"},
     {"xenos.vulkan_async_skip_incomplete_frames", "gpu.vulkan.async_skip_incomplete_frames"},
-    {"xenos.vulkan_cube_map_edge_filtering_off", "gpu.vulkan.cube_map_edge_filtering_off"},
     {"xenos.vulkan_dynamic_rendering", "gpu.vulkan.dynamic_rendering"},
     {"xenos.vulkan_force_convert_quad_lists_to_triangle_lists",
      "gpu.vulkan.force_convert_quad_lists_to_triangle_lists"},

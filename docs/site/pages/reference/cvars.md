@@ -298,7 +298,6 @@ Compatibility and debugging switches. Leave these at the default. Change one onl
 | `gpu.vulkan.force_convert_quad_lists_to_triangle_lists` | `bool` | `false` | init only | Convert quad lists to triangle lists in primitive processing even when geometry shaders are available. |
 | `gpu.vulkan.render_target_path` | `string` | `""` | init only | How render targets are emulated, not a folder. `fsi` uses fragment shader interlock, and `fbo` uses framebuffer objects. When empty, the driver uses framebuffer objects. Any other value is refused. |
 | `gpu.vulkan.sparse_shared_memory` | `bool` | `true` | requires restart | Use sparse shared memory. |
-| `gpu.vulkan.cube_map_edge_filtering_off` | `bool` | `false` |  | Sample cube maps without filtering across the edges of faces. |
 | `gpu.vulkan.log_debug_messages` | `bool` | `true` |  | Log Vulkan debug messages. |
 | `gpu.vulkan.render_pass_clear` | `bool` | `true` |  | Clear the render pass during presentation. |
 | `gpu.vulkan.validation` | `bool` | `false` | init only | Enable the Vulkan validation layers. |
@@ -574,7 +573,6 @@ Earlier SDK versions had these names for the settings. The old names work in the
 | `xenos.vulkan_force_convert_quad_lists_to_triangle_lists` | `gpu.vulkan.force_convert_quad_lists_to_triangle_lists` |
 | `xenos.vulkan_render_target_path` | `gpu.vulkan.render_target_path` |
 | `xenos.vulkan_sparse_shared_memory` | `gpu.vulkan.sparse_shared_memory` |
-| `xenos.vulkan_cube_map_edge_filtering_off` | `gpu.vulkan.cube_map_edge_filtering_off` |
 | `hid.mappings_file` | `hid.sdl.mappings_file` |
 | `hid.sdl.background_events` | `hid.background_input` |
 | `ui.video_driver` | `ui.sdl.video_driver` |
@@ -680,6 +678,8 @@ These names have no setting. The registry ignores a value set under one of them,
 | `log.show_thread` | `log.pattern` |
 | `filesystem.game_mount_flags` | `title.game_writable` |
 | `xenos.present_from_non_ui_thread` | Nothing. Presentation no longer depends on a setting. |
+| `gpu.vulkan.cube_map_edge_filtering_off` | Nothing. Cube maps always filter across the edges of faces. |
+| `xenos.vulkan_cube_map_edge_filtering_off` | Nothing. Cube maps always filter across the edges of faces. |
 
 These names were removed with no replacement:
 

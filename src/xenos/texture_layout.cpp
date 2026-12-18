@@ -267,6 +267,9 @@ GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
       level_layout.row_pitch_bytes =
           rex::RoundUpPow2(level_layout.row_pitch_bytes, xenos::kTextureLinearRowAlignmentBytes);
     }
+    if (!is_tiled && IsInterlacedFormat(format)) {
+      level_layout.row_pitch_bytes *= 2;
+    }
     level_layout.z_layer_stride_block_rows =
         dimension != xenos::DataDimension::k1D
             ? rex::RoundUpPow2(
@@ -437,7 +440,27 @@ u32 GetTiledAddressUpperBound3D(u32 right, u32 bottom, u32 back, u32 pitch, u32 
   return upper_bound;
 }
 
+/** The console reads the components of these formats as they are with any sign. */
+static bool AreSignsIgnored(TextureFormat format) {
+  switch (format) {
+    case TextureFormat::k_24_8_FLOAT:
+    case TextureFormat::k_16_FLOAT:
+    case TextureFormat::k_16_16_FLOAT:
+    case TextureFormat::k_16_16_16_16_FLOAT:
+    case TextureFormat::k_32_FLOAT:
+    case TextureFormat::k_32_32_FLOAT:
+    case TextureFormat::k_32_32_32_32_FLOAT:
+    case TextureFormat::k_32_32_32_FLOAT:
+      return true;
+    default:
+      return false;
+  }
+}
+
 u8 SwizzleSigns(const xenos::TextureFetch& fetch) {
+  if (AreSignsIgnored(fetch.format)) {
+    return std::to_underlying(xenos::TextureSign::kUnsigned) * 0b01010101;
+  }
   u8 signs = 0;
   bool any_not_signed = false, any_signed = false;
   u8 constant_mask = 0b00000000;
@@ -482,12 +505,12 @@ void GetClampModesForDimension(const xenos::TextureFetch& fetch, xenos::ClampMod
       clamp_z_out = fetch.clamp_z;
       [[fallthrough]];
     case xenos::DataDimension::k2DOrStacked:
+    case xenos::DataDimension::kCube:
+      // Cube maps are filtered within a face, and the clamp mode of the faces has no effect.
       clamp_y_out = fetch.clamp_y;
       [[fallthrough]];
     case xenos::DataDimension::k1D:
       clamp_x_out = fetch.clamp_x;
-      break;
-    default:
       break;
   }
 }

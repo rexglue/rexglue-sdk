@@ -43,6 +43,7 @@
 
 #include "gpu/xenos/pipeline/shader/dxbc.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
+#include "gpu/xenos/texture_fixed_conversion.h"
 
 namespace rex::test {
 
@@ -56,6 +57,10 @@ using Float4 = std::array<rex::f32, 4>;
 struct WARPDraw {
   std::array<Float4, 8> constants = {};
   rex::xenos::TextureFetch fetch = {};
+  /** GetTextureConversionBits of the texture of every fetch, added to the WARPTexture's. */
+  rex::u32 texture_conversion_bits = 0;
+  /** The signs of the texture of every fetch, 2 bits per component. */
+  rex::u8 texture_swizzled_signs = 0;
   /** SystemConstants::alpha_to_mask. */
   rex::u32 alpha_to_mask = 0;
   /** VGT_INDX_OFFSET for a translated vertex shader. */
@@ -64,7 +69,7 @@ struct WARPDraw {
   Float4 user_clip_plane = {};
 };
 
-/** A float4 texture bound to every texture fetch of the shader, as a 2D array of 1 layer. */
+/** A float4 texture bound to every texture fetch of the shader, as a 2D array, or as 3D. */
 struct WARPTexture {
   rex::u32 width = 1;
   rex::u32 height = 1;
@@ -73,7 +78,18 @@ struct WARPTexture {
   bool linear = false;
   rex::f32 min_lod = 0.0f;
   rex::f32 max_lod = D3D12_FLOAT32_MAX;
+  /** Whether the translated shader takes the texture as a scaled resolve. */
+  bool resolution_scaled = false;
+  /** Whether it takes the fetch constant as point sampled. */
+  bool point_sampled = false;
+  /** The border is transparent black. */
+  D3D12_TEXTURE_ADDRESS_MODE address_u = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+  D3D12_TEXTURE_ADDRESS_MODE address_v = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
   std::function<Float4(rex::u32 mip, rex::u32 x, rex::u32 y)> texel;
+  /** The layers of the array, or the depth of the 3D texture, which take slice_texel above 1. */
+  rex::u32 depth_or_array_size = 1;
+  bool is_3d = false;
+  std::function<Float4(rex::u32 mip, rex::u32 x, rex::u32 y, rex::u32 z)> slice_texel;
 };
 
 /** The EDRAM of ROV draws, a dword for the one pixel of each draw. */
@@ -89,6 +105,35 @@ struct WARPMultisample {
   rex::u32 samples = 4;
   /** The samples the pipeline draws. */
   rex::u32 mask = UINT32_MAX;
+};
+
+/** A compute dispatch with a buffer written and optionally a texture or a buffer read. */
+struct WARPDispatch {
+  std::array<rex::u32, 3> groups = {1, 1, 1};
+  /** The root constants b0 and b1. */
+  std::array<rex::u32, 2> constants = {};
+  /** All of b0 in place of its one constant if not empty. */
+  std::vector<rex::u32> b0_constants;
+  /** The buffer t0 if not empty. */
+  std::vector<rex::u32> source;
+  /** The format of t0 as a buffer, which is raw without one. */
+  DXGI_FORMAT source_format = DXGI_FORMAT_UNKNOWN;
+  rex::u32 source_format_dwords = 1;
+  /**
+   * The 2D texture with tightly packed rows of texels, none without a format. It is t0, or t1 next
+   * to a buffer.
+   */
+  DXGI_FORMAT texture_format = DXGI_FORMAT_UNKNOWN;
+  rex::u32 texture_width = 0;
+  rex::u32 texture_height = 0;
+  std::vector<rex::u8> texels;
+  /** The contents of u0 before the dispatch, and after it. */
+  std::vector<rex::u32> buffer;
+  /** The format of u0, a raw buffer without one. */
+  DXGI_FORMAT buffer_format = DXGI_FORMAT_UNKNOWN;
+  rex::u32 buffer_format_dwords = 1;
+  /** With a format, u0 is a 2D texture with the size of the other one and the buffer its texels. */
+  DXGI_FORMAT dest_texture_format = DXGI_FORMAT_UNKNOWN;
 };
 
 /** A tessellated draw of a translated domain shader. */
@@ -154,6 +199,17 @@ class WARPDevice {
 
   bool IsAvailable() const { return device_ != nullptr; }
 
+  /** Sets the shared memory of the draws from address 0. Reads outside of it are 0. */
+  void SetSharedMemory(std::span<const rex::u32> dwords) {
+    const auto size = static_cast<rex::u32>(dwords.size_bytes());
+    shared_memory_ = CreateBuffer(size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    void* mapped = nullptr;
+    REQUIRE(SUCCEEDED(shared_memory_->Map(0, nullptr, &mapped)));
+    std::memcpy(mapped, dwords.data(), size);
+    shared_memory_->Unmap(0, nullptr);
+    shared_memory_dwords_ = static_cast<rex::u32>(dwords.size());
+  }
+
   /**
    * Draws a full screen triangle for every draw, each to its own width by height target.
    *
@@ -201,6 +257,9 @@ class WARPDevice {
     REQUIRE(SUCCEEDED(constants->Map(0, nullptr, reinterpret_cast<void**>(&mapped))));
     std::memset(mapped, 0, kDrawsOffset + kDrawStride * draws.size());
     SystemConstants system = GetDefaultSystemConstants();
+    if (texture) {
+      system.textures_resolution_scaled = texture->resolution_scaled ? UINT32_MAX : 0;
+    }
     const auto set_descriptor_index = [&](u32 index, u32 value) {
       std::memcpy(mapped + kDescriptorIndicesOffset + sizeof(u32) * index, &value, sizeof(value));
     };
@@ -214,6 +273,13 @@ class WARPDevice {
       rex::u8* draw = mapped + kDrawsOffset + kDrawStride * i;
       std::memcpy(draw, &draws[i].constants, sizeof(draws[i].constants));
       std::memcpy(draw + kFetchOffset, &draws[i].fetch, sizeof(draws[i].fetch));
+      std::ranges::fill(
+          system.texture_conversion_bits,
+          draws[i].texture_conversion_bits |
+              (texture && texture->point_sampled ? rex::gpu::kTextureConversionPointSampledBit
+                                                 : 0));
+      std::ranges::fill(system.texture_swizzled_signs,
+                        u32{draws[i].texture_swizzled_signs} * 0x01010101);
       system.alpha_to_mask = draws[i].alpha_to_mask;
       if (multisample) {
         system.sample_count_log2[0] = multisample->samples >= 4;
@@ -470,6 +536,212 @@ class WARPDevice {
     return vertices;
   }
 
+  /** Runs a compute shader and reads back its buffer. */
+  void Dispatch(std::span<const rex::u8> compute_shader, WARPDispatch& dispatch) {
+    using rex::u32;
+    const bool has_texture = dispatch.texture_format != DXGI_FORMAT_UNKNOWN;
+    const bool has_source = !dispatch.source.empty();
+    const bool has_dest_texture = dispatch.dest_texture_format != DXGI_FORMAT_UNKNOWN;
+    const u32 source_count = u32{has_texture} + u32{has_source};
+    const D3D12_DESCRIPTOR_RANGE ranges[] = {
+        {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0},
+        {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, source_count, 0, 0, 1}};
+    D3D12_ROOT_PARAMETER parameters[3] = {};
+    for (u32 i = 0; i < 2; ++i) {
+      parameters[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+      parameters[i].Constants = {i, 0, 1};
+    }
+    if (!dispatch.b0_constants.empty()) {
+      parameters[0].Constants.Num32BitValues = static_cast<UINT>(dispatch.b0_constants.size());
+    }
+    parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    parameters[2].DescriptorTable = {source_count ? 2u : 1u, ranges};
+    D3D12_ROOT_SIGNATURE_DESC root_signature_desc = {};
+    root_signature_desc.NumParameters = static_cast<UINT>(std::size(parameters));
+    root_signature_desc.pParameters = parameters;
+    ComPtr<ID3DBlob> blob;
+    ComPtr<ID3DBlob> error;
+    ComPtr<ID3D12RootSignature> root_signature;
+    REQUIRE(
+        SUCCEEDED(serialize_(&root_signature_desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)));
+    REQUIRE(SUCCEEDED(device_->CreateRootSignature(
+        0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root_signature))));
+    D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc = {};
+    pipeline_desc.pRootSignature = root_signature.Get();
+    pipeline_desc.CS = {compute_shader.data(), compute_shader.size()};
+    ComPtr<ID3D12PipelineState> pipeline;
+    REQUIRE(
+        SUCCEEDED(device_->CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(&pipeline))));
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    REQUIRE(SUCCEEDED(
+        device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))));
+    REQUIRE(SUCCEEDED(device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(),
+                                                 pipeline.Get(), IID_PPV_ARGS(&list))));
+    ComPtr<ID3D12DescriptorHeap> views =
+        CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 3, true);
+    D3D12_CPU_DESCRIPTOR_HANDLE view = views->GetCPUDescriptorHandleForHeapStart();
+
+    const u32 buffer_size = static_cast<u32>(sizeof(u32) * dispatch.buffer.size());
+    ComPtr<ID3D12Resource> buffer_upload =
+        CreateBuffer(buffer_size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    ComPtr<ID3D12Resource> buffer =
+        CreateBuffer(buffer_size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST, true);
+    ComPtr<ID3D12Resource> buffer_readback =
+        CreateBuffer(buffer_size, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+    void* mapped = nullptr;
+    REQUIRE(SUCCEEDED(buffer_upload->Map(0, nullptr, &mapped)));
+    std::memcpy(mapped, dispatch.buffer.data(), buffer_size);
+    buffer_upload->Unmap(0, nullptr);
+    list->CopyBufferRegion(buffer.Get(), 0, buffer_upload.Get(), 0, buffer_size);
+    Transition(list.Get(), buffer.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
+               D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    D3D12_UNORDERED_ACCESS_VIEW_DESC buffer_view = {};
+    buffer_view.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+    if (dispatch.buffer_format == DXGI_FORMAT_UNKNOWN) {
+      buffer_view.Format = DXGI_FORMAT_R32_TYPELESS;
+      buffer_view.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+      buffer_view.Buffer.NumElements = static_cast<UINT>(dispatch.buffer.size());
+    } else {
+      buffer_view.Format = dispatch.buffer_format;
+      buffer_view.Buffer.NumElements =
+          static_cast<UINT>(dispatch.buffer.size() / dispatch.buffer_format_dwords);
+    }
+    ComPtr<ID3D12Resource> dest_texture;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT dest_footprint = {};
+    rex::u64 dest_row_size = 0;
+    ComPtr<ID3D12Resource> dest_texture_readback;
+    if (has_dest_texture) {
+      D3D12_RESOURCE_DESC desc = {};
+      desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+      desc.Width = dispatch.texture_width;
+      desc.Height = dispatch.texture_height;
+      desc.DepthOrArraySize = 1;
+      desc.MipLevels = 1;
+      desc.Format = dispatch.dest_texture_format;
+      desc.SampleDesc.Count = 1;
+      desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+      dest_texture =
+          CreateResource(desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      rex::u64 size = 0;
+      device_->GetCopyableFootprints(&desc, 0, 1, 0, &dest_footprint, nullptr, &dest_row_size,
+                                     &size);
+      REQUIRE(buffer_size == dest_row_size * dispatch.texture_height);
+      dest_texture_readback =
+          CreateBuffer(size, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+      device_->CreateUnorderedAccessView(dest_texture.Get(), nullptr, nullptr, view);
+    } else {
+      device_->CreateUnorderedAccessView(buffer.Get(), nullptr, &buffer_view, view);
+    }
+
+    ComPtr<ID3D12Resource> source;
+    if (has_source) {
+      const u32 source_size = static_cast<u32>(sizeof(u32) * dispatch.source.size());
+      source = CreateBuffer(source_size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+      REQUIRE(SUCCEEDED(source->Map(0, nullptr, &mapped)));
+      std::memcpy(mapped, dispatch.source.data(), source_size);
+      source->Unmap(0, nullptr);
+      D3D12_SHADER_RESOURCE_VIEW_DESC source_view = {};
+      source_view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+      source_view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+      if (dispatch.source_format == DXGI_FORMAT_UNKNOWN) {
+        source_view.Format = DXGI_FORMAT_R32_TYPELESS;
+        source_view.Buffer.NumElements = static_cast<UINT>(dispatch.source.size());
+        source_view.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+      } else {
+        source_view.Format = dispatch.source_format;
+        source_view.Buffer.NumElements =
+            static_cast<UINT>(dispatch.source.size() / dispatch.source_format_dwords);
+      }
+      view.ptr += device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+      device_->CreateShaderResourceView(source.Get(), &source_view, view);
+    }
+
+    ComPtr<ID3D12Resource> texture;
+    ComPtr<ID3D12Resource> texture_upload;
+    if (has_texture) {
+      D3D12_RESOURCE_DESC desc = {};
+      desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+      desc.Width = dispatch.texture_width;
+      desc.Height = dispatch.texture_height;
+      desc.DepthOrArraySize = 1;
+      desc.MipLevels = 1;
+      desc.Format = dispatch.texture_format;
+      desc.SampleDesc.Count = 1;
+      texture = CreateResource(desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
+      D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
+      rex::u64 row_size = 0;
+      rex::u64 size = 0;
+      device_->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, &row_size, &size);
+      REQUIRE(dispatch.texels.size() == row_size * dispatch.texture_height);
+      texture_upload =
+          CreateBuffer(size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+      REQUIRE(SUCCEEDED(texture_upload->Map(0, nullptr, &mapped)));
+      for (u32 y = 0; y < dispatch.texture_height; ++y) {
+        std::memcpy(static_cast<rex::u8*>(mapped) + size_t{footprint.Footprint.RowPitch} * y,
+                    dispatch.texels.data() + row_size * y, row_size);
+      }
+      texture_upload->Unmap(0, nullptr);
+      D3D12_TEXTURE_COPY_LOCATION from = {};
+      from.pResource = texture_upload.Get();
+      from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+      from.PlacedFootprint = footprint;
+      D3D12_TEXTURE_COPY_LOCATION to = {};
+      to.pResource = texture.Get();
+      to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+      list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+      Transition(list.Get(), texture.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
+                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      view.ptr += device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+      device_->CreateShaderResourceView(texture.Get(), nullptr, view);
+    }
+
+    ID3D12DescriptorHeap* const heap = views.Get();
+    list->SetDescriptorHeaps(1, &heap);
+    list->SetComputeRootSignature(root_signature.Get());
+    for (u32 i = 0; i < 2; ++i) {
+      list->SetComputeRoot32BitConstant(i, dispatch.constants[i], 0);
+    }
+    if (!dispatch.b0_constants.empty()) {
+      list->SetComputeRoot32BitConstants(0, static_cast<UINT>(dispatch.b0_constants.size()),
+                                         dispatch.b0_constants.data(), 0);
+    }
+    list->SetComputeRootDescriptorTable(2, views->GetGPUDescriptorHandleForHeapStart());
+    list->Dispatch(dispatch.groups[0], dispatch.groups[1], dispatch.groups[2]);
+    if (has_dest_texture) {
+      Transition(list.Get(), dest_texture.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                 D3D12_RESOURCE_STATE_COPY_SOURCE);
+      D3D12_TEXTURE_COPY_LOCATION from = {};
+      from.pResource = dest_texture.Get();
+      from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+      D3D12_TEXTURE_COPY_LOCATION to = {};
+      to.pResource = dest_texture_readback.Get();
+      to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+      to.PlacedFootprint = dest_footprint;
+      list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+      Execute(list.Get());
+      REQUIRE(SUCCEEDED(dest_texture_readback->Map(0, nullptr, &mapped)));
+      for (u32 y = 0; y < dispatch.texture_height; ++y) {
+        std::memcpy(
+            reinterpret_cast<rex::u8*>(dispatch.buffer.data()) + dest_row_size * y,
+            static_cast<const rex::u8*>(mapped) + size_t{dest_footprint.Footprint.RowPitch} * y,
+            dest_row_size);
+      }
+      const D3D12_RANGE unwritten = {};
+      dest_texture_readback->Unmap(0, &unwritten);
+      return;
+    }
+    Transition(list.Get(), buffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+               D3D12_RESOURCE_STATE_COPY_SOURCE);
+    list->CopyBufferRegion(buffer_readback.Get(), 0, buffer.Get(), 0, buffer_size);
+    Execute(list.Get());
+
+    REQUIRE(SUCCEEDED(buffer_readback->Map(0, nullptr, &mapped)));
+    std::memcpy(dispatch.buffer.data(), mapped, buffer_size);
+    const D3D12_RANGE written = {};
+    buffer_readback->Unmap(0, &written);
+  }
+
  private:
   static constexpr rex::u32 kEDRAMDescriptor = 2;
   static constexpr rex::u32 kTextureDescriptor = 3;
@@ -558,7 +830,6 @@ class WARPDevice {
         range(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 2, SRVSpace::kMain, 1),
         range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, SRVSpace::kBindlessTextures2DArray, 0),
         range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, SRVSpace::kBindlessTextures3D, 0),
-        range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, SRVSpace::kBindlessTexturesCube, 0),
     };
     const D3D12_DESCRIPTOR_RANGE sampler_range =
         range(D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, UINT_MAX, SRVSpace::kMain, 0);
@@ -697,7 +968,7 @@ class WARPDevice {
     return pipeline;
   }
 
-  /** Null views, read as 0. */
+  /** The unordered access view is null, as is the other without SetSharedMemory. */
   void WriteSharedMemoryViews(ID3D12DescriptorHeap* heap) const {
     const D3D12_CPU_DESCRIPTOR_HANDLE start = heap->GetCPUDescriptorHandleForHeapStart();
     const rex::u32 increment =
@@ -707,7 +978,8 @@ class WARPDevice {
     srv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
     srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     srv.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
-    device_->CreateShaderResourceView(nullptr, &srv, start);
+    srv.Buffer.NumElements = shared_memory_dwords_;
+    device_->CreateShaderResourceView(shared_memory_.Get(), &srv, start);
     D3D12_UNORDERED_ACCESS_VIEW_DESC uav = {};
     uav.Format = DXGI_FORMAT_R32_TYPELESS;
     uav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
@@ -731,29 +1003,40 @@ class WARPDevice {
                      ComPtr<ID3D12Resource>& resource, ComPtr<ID3D12Resource>& upload) {
     using rex::u32;
     D3D12_RESOURCE_DESC desc = {};
-    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Dimension =
+        texture.is_3d ? D3D12_RESOURCE_DIMENSION_TEXTURE3D : D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     desc.Width = texture.width;
     desc.Height = texture.height;
-    desc.DepthOrArraySize = 1;
+    desc.DepthOrArraySize = static_cast<UINT16>(texture.depth_or_array_size);
     desc.MipLevels = static_cast<UINT16>(texture.mip_count);
     desc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
     desc.SampleDesc.Count = 1;
     resource = CreateResource(desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
-    std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints(texture.mip_count);
+    const u32 layer_count = texture.is_3d ? 1 : texture.depth_or_array_size;
+    const u32 subresource_count = texture.mip_count * layer_count;
+    std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints(subresource_count);
     rex::u64 size = 0;
-    device_->GetCopyableFootprints(&desc, 0, texture.mip_count, 0, footprints.data(), nullptr,
+    device_->GetCopyableFootprints(&desc, 0, subresource_count, 0, footprints.data(), nullptr,
                                    nullptr, &size);
     upload = CreateBuffer(size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
     rex::u8* mapped = nullptr;
     REQUIRE(SUCCEEDED(upload->Map(0, nullptr, reinterpret_cast<void**>(&mapped))));
-    for (u32 mip = 0; mip < texture.mip_count; ++mip) {
-      const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& footprint = footprints[mip];
-      for (u32 y = 0; y < footprint.Footprint.Height; ++y) {
-        for (u32 x = 0; x < footprint.Footprint.Width; ++x) {
-          const Float4 texel = texture.texel(mip, x, y);
-          std::memcpy(mapped + footprint.Offset + size_t{footprint.Footprint.RowPitch} * y +
-                          sizeof(texel) * x,
-                      &texel, sizeof(texel));
+    for (u32 subresource = 0; subresource < subresource_count; ++subresource) {
+      const u32 mip = subresource % texture.mip_count;
+      const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& footprint = footprints[subresource];
+      for (u32 z = 0; z < footprint.Footprint.Depth; ++z) {
+        for (u32 y = 0; y < footprint.Footprint.Height; ++y) {
+          for (u32 x = 0; x < footprint.Footprint.Width; ++x) {
+            const Float4 texel =
+                texture.slice_texel
+                    ? texture.slice_texel(mip, x, y, z + subresource / texture.mip_count)
+                    : texture.texel(mip, x, y);
+            std::memcpy(mapped + footprint.Offset +
+                            size_t{footprint.Footprint.RowPitch} *
+                                (size_t{footprint.Footprint.Height} * z + y) +
+                            sizeof(texel) * x,
+                        &texel, sizeof(texel));
+          }
         }
       }
       D3D12_TEXTURE_COPY_LOCATION from = {};
@@ -763,7 +1046,7 @@ class WARPDevice {
       D3D12_TEXTURE_COPY_LOCATION to = {};
       to.pResource = resource.Get();
       to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-      to.SubresourceIndex = mip;
+      to.SubresourceIndex = subresource;
       list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
     }
     upload->Unmap(0, nullptr);
@@ -772,18 +1055,23 @@ class WARPDevice {
 
     D3D12_SHADER_RESOURCE_VIEW_DESC view = {};
     view.Format = desc.Format;
-    view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
     view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    view.Texture2DArray.MipLevels = texture.mip_count;
-    view.Texture2DArray.ArraySize = 1;
+    if (texture.is_3d) {
+      view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
+      view.Texture3D.MipLevels = texture.mip_count;
+    } else {
+      view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+      view.Texture2DArray.MipLevels = texture.mip_count;
+      view.Texture2DArray.ArraySize = layer_count;
+    }
     const SIZE_T offset = SIZE_T{kTextureDescriptor} * device_->GetDescriptorHandleIncrementSize(
                                                            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     device_->CreateShaderResourceView(resource.Get(), &view,
                                       {views->GetCPUDescriptorHandleForHeapStart().ptr + offset});
     const D3D12_SAMPLER_DESC sampler = {
         .Filter = texture.linear ? D3D12_FILTER_MIN_MAG_MIP_LINEAR : D3D12_FILTER_MIN_MAG_MIP_POINT,
-        .AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-        .AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+        .AddressU = texture.address_u,
+        .AddressV = texture.address_v,
         .AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
         .MipLODBias = 0.0f,
         .MaxAnisotropy = 1,
@@ -796,6 +1084,8 @@ class WARPDevice {
 
   PFN_D3D12_SERIALIZE_ROOT_SIGNATURE serialize_ = nullptr;
   ComPtr<ID3D12Device> device_;
+  ComPtr<ID3D12Resource> shared_memory_;
+  rex::u32 shared_memory_dwords_ = 0;
   ComPtr<ID3D12CommandQueue> queue_;
   ComPtr<ID3D12Fence> fence_;
   rex::u64 fence_value_ = 0;

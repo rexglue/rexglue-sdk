@@ -427,8 +427,9 @@ enum class FetchOpcode : u32 {
   /**
    * Fetches a texture sample.
    *
-   * - UnnormalizedTextureCoords applies only when all address modes are non wrapping and is
-   *   required for 1D textures wider than 8192 texels.
+   * - UnnormalizedTextureCoords applies to the axes with the clamp to edge, halfway and border
+   *   address modes, the others are normalized regardless. It's required for 1D textures wider than
+   *   8192 texels.
    * - LODBias is -4.0 to 3.9375 in 1/16 increments.
    * - OffsetX, OffsetY and OffsetZ are -8.0 to 7.5 in 1/2 increments, applied in texels of the
    *   base level.
@@ -436,8 +437,9 @@ enum class FetchOpcode : u32 {
    * - Cube coordinates are SC, TC (1 to 2 when normalized) and face ID (0.0 to 5.0) from the cube
    *   vector ALU instruction, and register gradients are in cube space.
    *
-   * Cube maps are sampled through host cube views, so filtering crosses faces unless the Vulkan
-   * vulkan_cube_map_edge_filtering_off option is set.
+   * Cube maps are sampled as arrays of faces, as filtering doesn't cross the edges of the faces on
+   * the console either. A face is the integer part of the magnitude of the face ID, or the first
+   * one for a face ID of 6 or more.
    */
   kTextureFetch = 1,
 

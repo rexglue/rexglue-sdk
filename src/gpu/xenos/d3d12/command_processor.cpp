@@ -1081,18 +1081,6 @@ bool D3D12CommandProcessor::SetupContext() {
         range.OffsetInDescriptorsFromTableStart =
             static_cast<UINT>(SystemBindlessView::kUnboundedSRVsStart);
       }
-      {
-        REX_ASSERT(parameter.DescriptorTable.NumDescriptorRanges <
-                   rex::CountOf(root_bindless_view_ranges));
-        auto& range = root_bindless_view_ranges[parameter.DescriptorTable.NumDescriptorRanges++];
-        range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-        range.NumDescriptors = UINT_MAX;
-        range.BaseShaderRegister = 0;
-        range.RegisterSpace =
-            static_cast<UINT>(DXBCShaderTranslator::SRVSpace::kBindlessTexturesCube);
-        range.OffsetInDescriptorsFromTableStart =
-            static_cast<UINT>(SystemBindlessView::kUnboundedSRVsStart);
-      }
     }
     root_signature_bindless_vs_ =
         gpu::d3d12::objects::CreateRootSignature(provider, root_signature_bindless_desc);
@@ -1438,14 +1426,6 @@ bool D3D12CommandProcessor::SetupContext() {
         nullptr, &null_srv_desc,
         provider.OffsetViewDescriptor(view_bindless_heap_cpu_start_,
                                       std::to_underlying(SystemBindlessView::kNullTexture3D)));
-    null_srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
-    null_srv_desc.TextureCube.MostDetailedMip = 0;
-    null_srv_desc.TextureCube.MipLevels = 1;
-    null_srv_desc.TextureCube.ResourceMinLODClamp = 0.0f;
-    device->CreateShaderResourceView(
-        nullptr, &null_srv_desc,
-        provider.OffsetViewDescriptor(view_bindless_heap_cpu_start_,
-                                      std::to_underlying(SystemBindlessView::kNullTextureCube)));
     shared_memory_->WriteRawSRVDescriptor(
         provider.OffsetViewDescriptor(view_bindless_heap_cpu_start_,
                                       std::to_underlying(SystemBindlessView::kSharedMemoryRawSRV)));
@@ -3682,10 +3662,9 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
     u32 texture_signs_mask = static_cast<u32>(0b11111111) << texture_signs_shift;
     dirty |= (texture_signs_uint & texture_signs_mask) != texture_signs_shifted;
     texture_signs_uint = (texture_signs_uint & ~texture_signs_mask) | texture_signs_shifted;
-    u32 texture_integer_scale_bits = texture_cache_->GetActiveIntegerScaleBits(texture_index);
-    dirty |=
-        system_constants_.texture_integer_scale_bits[texture_index] != texture_integer_scale_bits;
-    system_constants_.texture_integer_scale_bits[texture_index] = texture_integer_scale_bits;
+    u32 texture_conversion_bits = texture_cache_->GetActiveTextureConversionBits(texture_index);
+    dirty |= system_constants_.texture_conversion_bits[texture_index] != texture_conversion_bits;
+    system_constants_.texture_conversion_bits[texture_index] = texture_conversion_bits;
     textures_resolution_scaled |=
         static_cast<u32>(texture_cache_->IsActiveTextureResolutionScaled(texture_index))
         << texture_index;

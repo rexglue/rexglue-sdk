@@ -52,6 +52,15 @@ constexpr bool ClampModeUsesBorder(ClampMode clamp_mode) {
   return clamp_mode == ClampMode::kClampToBorder || clamp_mode == ClampMode::kMirrorClampToBorder;
 }
 
+/**
+ * Bits of the clamp modes that take unnormalized coordinates in texels. The repeating and mirroring
+ * modes take them as normalized.
+ */
+constexpr u32 kUnnormalizedCoordinateClampModes =
+    (UINT32_C(1) << static_cast<u32>(ClampMode::kClampToEdge)) |
+    (UINT32_C(1) << static_cast<u32>(ClampMode::kClampToHalfway)) |
+    (UINT32_C(1) << static_cast<u32>(ClampMode::kClampToBorder));
+
 /** Texture component signedness (TEX_FORMAT_COMP, GPUSIGN on Xenos). */
 // NOLINTNEXTLINE(performance-enum-size): Xenos bit field, MSVC packs per type
 enum class TextureSign : u32 {
@@ -183,7 +192,12 @@ union alignas(u32) VertexFetch {
 
     Endian endian : 2;
     u32 size : 24; /**< Size in words. */
-    u32 pad_26 : 6;
+    /** Outside of the buffer, 0 reads the last dword and 1 reads zero. */
+    u32 outside_reads_zero : 1;
+    u32 pad_27 : 3;
+    /** Reads outside of the buffer are not limited. */
+    u32 is_size_ignored : 1;
+    u32 pad_31 : 1;
   };
 };
 REX_STATIC_ASSERT_SIZE(VertexFetch, sizeof(u32) * 2);

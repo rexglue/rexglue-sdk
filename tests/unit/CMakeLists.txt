@@ -62,6 +62,7 @@ add_executable(
   gpu/alu_precision_translation_test.cpp
   gpu/float16_extended_range_test.cpp
   gpu/shader_interpreter_test.cpp
+  gpu/vertex_fetch_code_test.cpp
   gpu/shader_translation_test.cpp
   gpu/spirv_translator_test.cpp
   gpu/ucode_corpus_test.cpp
@@ -410,6 +411,7 @@ if (REXGLUE_GPU_D3D12)
             gpu/dxbc_shader_bindings_test.cpp
             gpu/dxbc_clip_distances_test.cpp
             gpu/dxbc_execution_test.cpp
+            gpu/texture_load_test.cpp
             gpu/dxbc_tessellation_test.cpp
             gpu/dxbc_dual_source_blend_test.cpp
   )

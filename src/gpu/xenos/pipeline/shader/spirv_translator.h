@@ -393,13 +393,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     f32 tessellation_factor_range_min;
     f32 tessellation_factor_range_max;
 
-    /**
-     * Integer num_format on fixed-point textures, accessed as uint4[8] (std140). Each dword
-     * packs the scale that turns normalized host samples back into guest integer values,
-     * 5 bits per component: bits 0:3 = component bits - 1, bit 4 = signed. Zero means no scale.
-     * The SPIR-V translator reads the conversion of GetTextureFixedConversionBits instead.
-     */
-    alignas(16) u32 texture_integer_scale_bits[32];
+    /** GetTextureConversionBits of every texture fetch constant, as uint4[8] (std140). */
+    alignas(16) u32 texture_conversion_bits[32];
   };
 
   enum ConstantBuffer : u8 {
@@ -1084,17 +1079,49 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id QueryTextureLOD(spv::Builder::TextureParameters& texture_parameters,
                           spv::Id image_unsigned, spv::Id image_signed, spv::Id sampler,
                           spv::Id is_all_signed);
+  /** A face of a cube map in the cube space, where the faces are 1 from the center. */
+  struct CubeFace {
+    spv::Id s_axis;
+    spv::Id t_axis;
+    spv::Id major_axis;
+    /** The coordinates along the axes from -1 to 1. */
+    spv::Id s;
+    spv::Id t;
+    spv::Id direction;
+  };
+  /** Returns the face from its coordinates from 0 to 1 and its index as floats. */
+  CubeFace GetCubeFace(const spv::Id (&coordinates)[3]);
   /**
-   * Converts the fixed-point result components after the signs to the console's values with the
-   * conversion GetTextureFixedConversionBits packs in texture_integer_scale_bits, as
-   * ConvertTextureNormalized and ConvertTextureInteger in gpu/xenos/texture_fixed_conversion.h.
+   * Returns the float2 ID of the gradient of the coordinates from 0 to 1 in the plane of a face
+   * from the float3 gradient of the direction, which may lead to another face.
+   */
+  spv::Id GetCubeFaceGradient(const CubeFace& face, spv::Id direction_gradient);
+  /**
+   * Returns the float ID of the LOD of gradients without anisotropy, with the size in texels in the
+   * components of the type of the gradients.
+   */
+  spv::Id GetIsotropicLOD(spv::Id type_gradient, spv::Id gradient_h, spv::Id gradient_v,
+                          spv::Id texel_scale);
+  /**
+   * Decodes an unsigned-biased component of a fetch, as DecodeTextureUnsignedBiased.
    *
-   * @param integer_scale_bits_packed The fetch constant's GetTextureFixedConversionBits.
+   * @param conversion_bits The fetch constant's GetTextureConversionBits.
+   * @param point_sampled Point mag and min filters in the instruction.
+   */
+  spv::Id DecodeTextureUnsignedBiased(spv::Id value, spv::Id conversion_bits, u32 component,
+                                      bool point_sampled);
+  /** Converts a component of a fetch, as gpu::ConvertTextureGamma. */
+  spv::Id ConvertTextureGamma(spv::Id value, spv::Id is_point_sampled);
+  /**
+   * Converts the result components of a fetch after the signs, as ConvertTextureFraction and
+   * ConvertTextureInteger.
+   *
+   * @param conversion_bits The fetch constant's GetTextureConversionBits.
    * @param result_components The components of result to replace.
    */
-  void ConvertTextureFixedGuestValues(const ParsedTextureFetchInstruction& instr,
-                                      bool use_computed_lod, spv::Id integer_scale_bits_packed,
-                                      u32 result_components, spv::Id (&result)[4]);
+  void ConvertTextureFixedPoint(spv::Id conversion_bits, spv::Id is_point_sampled,
+                                bool point_sampling_possible, u32 result_components,
+                                spv::Id (&result)[4]);
 
   spv::Id LoadMSAASamplesFromFlags();
   /** Reports whether the modification has no depth and stencil test. */
@@ -1387,7 +1414,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantEDRAMRTKeepMask,
     kSystemConstantEDRAMRTClamp,
     kSystemConstantEDRAMBlendConstant,
-    kSystemConstantTextureIntegerScaleBits,
+    kSystemConstantTextureConversionBits,
   };
   spv::Id uniform_system_constants_;
   spv::Id uniform_float_constants_;

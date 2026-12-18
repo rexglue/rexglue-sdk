@@ -52,6 +52,18 @@ inline u32 GetPackedMipLevel(u32 width, u32 height) {
   return log2_size > 4 ? log2_size - 4 : 0;
 }
 
+/** Whether the format is another one whose components the console filters with 16 bits. */
+constexpr bool IsExpandedTo16Format(xenos::TextureFormat format) {
+  return format >= xenos::TextureFormat::k_8_8_8_8_AS_16_16_16_16 &&
+         format <= xenos::TextureFormat::k_11_11_10_AS_16_16_16_16;
+}
+
+/** Whether linear textures of the format have every second row of memory only, as one field. */
+constexpr bool IsInterlacedFormat(xenos::TextureFormat format) {
+  return format >= xenos::TextureFormat::k_8_INTERLACED &&
+         format <= xenos::TextureFormat::k_16_16_MPEG_INTERLACED;
+}
+
 /**
  * Finds the offset of a mip level within the packed mip tail.
  *
@@ -255,12 +267,6 @@ inline xenos::TextureFormat GetBaseFormat(xenos::TextureFormat texture_format) {
     case xenos::TextureFormat::k_8_B:
     case xenos::TextureFormat::k_8_8_8_8_A:
       return GetAliasBaseFormat(texture_format);
-    case xenos::TextureFormat::k_16_EXPAND:
-      return xenos::TextureFormat::k_16_FLOAT;
-    case xenos::TextureFormat::k_16_16_EXPAND:
-      return xenos::TextureFormat::k_16_16_FLOAT;
-    case xenos::TextureFormat::k_16_16_16_16_EXPAND:
-      return xenos::TextureFormat::k_16_16_16_16_FLOAT;
     case xenos::TextureFormat::k_8_8_8_8_AS_16_16_16_16:
       return xenos::TextureFormat::k_8_8_8_8;
     case xenos::TextureFormat::k_DXT1_AS_16_16_16_16:
@@ -353,7 +359,7 @@ struct FormatInfo {
   u32 block_width;
   u32 block_height;
   u32 bits_per_pixel;
-  u8 component_bits[4]; /**< Width of each fixed-point component, 0 if not fixed-point. */
+  u8 component_bits[4]; /**< Width of each fixed-point component, 0 if not stored. */
   bool fixed;           /**< Whether the components are fixed-point. */
 
   u32 GetBytesPerBlock() const { return block_width * block_height * bits_per_pixel / 8; }
