@@ -224,6 +224,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   VulkanFeatures<VkPhysicalDeviceCustomBorderColorFeaturesEXT,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT>
       features_ext_custom_border_color;
+  VulkanFeatures<VkPhysicalDeviceBorderColorSwizzleFeaturesEXT,
+                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BORDER_COLOR_SWIZZLE_FEATURES_EXT>
+      features_ext_border_color_swizzle;
   auto properties_ext_custom_border_color =
       objects::BuildStructure<VkPhysicalDeviceCustomBorderColorPropertiesEXT>(
           VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT);
@@ -267,6 +270,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
       features_ext_custom_border_color.Link(supported_features_2, device_create_info);
       properties_ext_custom_border_color.pNext = properties_2.pNext;
       properties_2.pNext = &properties_ext_custom_border_color;
+    }
+    if (device->extensions_.ext_EXT_border_color_swizzle) {
+      features_ext_border_color_swizzle.Link(supported_features_2, device_create_info);
     }
     if (device->extensions_.ext_EXT_robustness2) {
       features_ext_robustness2.Link(supported_features_2, device_create_info);
@@ -606,6 +612,15 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
       REX_VK_FEATURE_2(features_ext_custom_border_color, customBorderColorWithoutFormat)
     }
     REX_VK_PROPERTY_2(properties_ext_custom_border_color, maxCustomBorderColorSamplers)
+  }
+
+  if (device->extensions_.ext_EXT_border_color_swizzle) {
+    // Samplers are shared by views with different swizzles, so only the image view swizzle works.
+    if (with_gpu_emulation && features_ext_border_color_swizzle.supported.borderColorSwizzle &&
+        features_ext_border_color_swizzle.supported.borderColorSwizzleFromImage) {
+      REX_VK_FEATURE_2(features_ext_border_color_swizzle, borderColorSwizzle)
+      REX_VK_FEATURE_2(features_ext_border_color_swizzle, borderColorSwizzleFromImage)
+    }
   }
 
   if (device->extensions_.ext_EXT_robustness2) {

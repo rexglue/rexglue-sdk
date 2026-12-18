@@ -155,6 +155,8 @@ inline DeviceRequest ResolveDeviceRequest(const DeviceRequestInput& input,
       REX_VK_LOCAL_EXTENSION(EXT_non_seamless_cube_map)
       // Required for nonblack YCbCr border color parity with D3D12.
       REX_VK_STRUCT_EXTENSION(EXT_custom_border_color)
+      // Defines opaque black and custom border colors with swizzled image views.
+      REX_VK_STRUCT_EXTENSION(EXT_border_color_swizzle)
       // Required for true null descriptors in bindless texture bindings.
       REX_VK_STRUCT_EXTENSION(EXT_robustness2)
     }

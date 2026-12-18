@@ -318,19 +318,35 @@ REX_GPU_XENOS_API void GetScissor(const xenos::RegisterFile& regs, Scissor& scis
 REX_GPU_XENOS_API u32 GetNormalizedColorMask(const xenos::RegisterFile& regs,
                                              u32 pixel_shader_writes_color_targets);
 
-/** RT0 color and alpha that a host render target pixel shader multiplies by the source alpha. */
+/** A render target's color and alpha that a host render target pixel shader multiplies by alpha. */
 struct MinMaxSourceAlphaPremultiply {
   bool color = false;
   bool alpha = false;
 };
 
 /**
- * Returns what RT0's pixel shader output must be multiplied by the source alpha for, so that a MIN
- * or MAX blend with a SRC_ALPHA source and a ONE destination factor applies its source factor on
- * hosts whose MIN and MAX ignore the factors.
+ * Returns what a render target's pixel shader output must be multiplied by the source alpha for, so
+ * that a MIN or MAX blend with a SRC_ALPHA source and a ONE destination factor applies its source
+ * factor on hosts whose MIN and MAX ignore the factors. In the alpha slot, SRC_COLOR counts as
+ * SRC_ALPHA.
  */
 REX_GPU_XENOS_API MinMaxSourceAlphaPremultiply
-GetMinMaxSourceAlphaPremultiply(const xenos::RegisterFile& regs);
+GetMinMaxSourceAlphaPremultiply(const xenos::RegisterFile& regs, u32 rt_index);
+
+/** GetMinMaxSourceAlphaPremultiply of every render target as a bit per render target. */
+struct MinMaxSourceAlphaPremultiplyMasks {
+  u32 color = 0;
+  u32 alpha = 0;
+};
+
+/**
+ * Returns GetMinMaxSourceAlphaPremultiply of the render targets the draw writes, with a bit only
+ * where the color or the alpha is written.
+ *
+ * @param normalized_color_mask The draw's color mask from GetNormalizedColorMask.
+ */
+REX_GPU_XENOS_API MinMaxSourceAlphaPremultiplyMasks
+GetMinMaxSourceAlphaPremultiplyMasks(const xenos::RegisterFile& regs, u32 normalized_color_mask);
 
 /**
  * Returns whether the host constant blend color should be the guest's constant alpha in all four
@@ -348,6 +364,20 @@ constexpr u32 kBlendControlFactorsOpsMask = 0x1FFF1FFF;
 /** The RB_BLENDCONTROL factors and operations of no blending: ONE, ZERO, ADD for color and alpha.
  */
 constexpr u32 kBlendControlNoBlend = 0x00010001;
+
+/**
+ * Returns the RB_BLENDCONTROL factors and operations for the interlock blending, with the invalid
+ * operations 5 to 7 replaced by ADD as host blending and the FSI switch treat them.
+ */
+constexpr u32 GetInterlockBlendFactorsOps(u32 rb_blendcontrol) {
+  u32 value = rb_blendcontrol & kBlendControlFactorsOpsMask;
+  for (u32 shift = 5; shift <= 21; shift += 16) {
+    if (((value >> shift) & 0b111) > u32{std::to_underlying(xenos::BlendOp::kRevSubtract)}) {
+      value &= ~(u32{0b111} << shift);
+    }
+  }
+  return value;
+}
 
 /** Fixed function state that an interlock (ROV or FSI) pixel shader can be specialized for. */
 struct InterlockPixelShaderSpecialization {

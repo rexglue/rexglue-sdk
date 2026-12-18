@@ -3753,8 +3753,8 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
         // Float comparisons would make NaNs always set the dirty flag.
         dirty |= !AreBitsEqual(system_constants_.edram_rt_clamp[i], rt_clamp[i]);
         std::memcpy(system_constants_.edram_rt_clamp[i], rt_clamp[i], 4 * sizeof(f32));
-        u32 blend_factors_ops = regs[xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[i]] &
-                                draw_state::kBlendControlFactorsOpsMask;
+        u32 blend_factors_ops = draw_state::GetInterlockBlendFactorsOps(
+            regs[xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[i]]);
         dirty |= system_constants_.edram_rt_blend_factors_ops[i] != blend_factors_ops;
         system_constants_.edram_rt_blend_factors_ops[i] = blend_factors_ops;
       }

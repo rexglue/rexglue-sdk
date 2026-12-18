@@ -20,6 +20,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -134,6 +135,44 @@ std::vector<u32> TranslateVertexFetch() {
   ucode[4] = 0b011'010'001'000 | (k32x4Float << 16);
   ucode[5] = 4;
   return Translate(ucode, rex::xenos::ShaderType::kVertex);
+}
+
+/**
+ * Translates a vertex shader of one exec_end with vfetch_full r1, r0.x, vf0 of the given format,
+ * destination swizzle, sign, normalization and exponent adjustment.
+ */
+std::vector<u32> TranslateVertexFetch(rex::xenos::VertexFormat format, u32 dest_swizzle,
+                                      bool is_signed, bool is_integer,
+                                      rex::xenos::SignedRepeatingFractionMode signed_rf_mode,
+                                      int exp_adjust) {
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12) | (0b01 << 16);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = (1 << 12) | (1 << 19);
+  ucode[4] = dest_swizzle | (u32{is_signed} << 12) | (u32{is_integer} << 13) |
+             (std::to_underlying(signed_rf_mode) << 14) | (std::to_underlying(format) << 16) |
+             ((static_cast<u32>(exp_adjust) & 0b111111) << 24);
+  ucode[5] = 4;
+  return Translate(ucode, rex::xenos::ShaderType::kVertex);
+}
+
+/** Counts the OpVectorTimesScalar instructions, and in `scalar` those with a non-vector result. */
+u32 CountVectorTimesScalar(const std::vector<u32>& words, u32& scalar) {
+  std::set<u32> vector_types;
+  u32 count = 0;
+  scalar = 0;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const auto opcode = static_cast<spv::Op>(words[i] & 0xFFFF);
+    if (opcode == spv::OpTypeVector) {
+      vector_types.insert(words[i + 1]);
+    } else if (opcode == spv::OpVectorTimesScalar) {
+      ++count;
+      if (!vector_types.contains(words[i + 1])) {
+        ++scalar;
+      }
+    }
+  }
+  return count;
 }
 
 /** Counts the uint selects that keep a value or give 0 on an unsigned less than comparison. */
@@ -330,6 +369,97 @@ bool InterlockBeginDominatesImageSample(const std::vector<u32>& words) {
   });
 }
 
+/**
+ * Reports whether every derivative instruction is in a block that every path from the start of its
+ * function to a return passes through, so outside any branch.
+ */
+bool DerivativesOutsideBranches(const std::vector<u32>& words) {
+  constexpr u32 kOpFunction = 54;
+  constexpr u32 kOpFunctionEnd = 56;
+  constexpr u32 kOpLabel = 248;
+  constexpr u32 kOpBranch = 249;
+  constexpr u32 kOpBranchConditional = 250;
+  constexpr u32 kOpSwitch = 251;
+  constexpr u32 kOpReturn = 253;
+  constexpr u32 kOpReturnValue = 254;
+
+  struct Function {
+    u32 entry = 0;
+    std::unordered_map<u32, std::vector<u32>> successors;
+    std::set<u32> returns;
+    std::set<u32> derivative_blocks;
+  };
+  std::vector<Function> functions;
+  u32 label = 0;
+  bool in_function = false;
+  for (size_t i = 5; i < words.size();) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (!count) {
+      break;
+    }
+    if (opcode == kOpFunction) {
+      functions.emplace_back();
+      in_function = true;
+    } else if (opcode == kOpFunctionEnd) {
+      in_function = false;
+    } else if (in_function) {
+      Function& function = functions.back();
+      if (opcode == kOpLabel) {
+        label = words[i + 1];
+        if (!function.entry) {
+          function.entry = label;
+        }
+      } else if (opcode == kOpBranch) {
+        function.successors[label].push_back(words[i + 1]);
+      } else if (opcode == kOpBranchConditional) {
+        function.successors[label].push_back(words[i + 2]);
+        function.successors[label].push_back(words[i + 3]);
+      } else if (opcode == kOpSwitch) {
+        function.successors[label].push_back(words[i + 2]);
+        for (u32 j = 4; j < count; j += 2) {
+          function.successors[label].push_back(words[i + j]);
+        }
+      } else if (opcode == kOpReturn || opcode == kOpReturnValue) {
+        function.returns.insert(label);
+      } else if (opcode >= spv::OpDPdx && opcode <= spv::OpFwidthCoarse) {
+        function.derivative_blocks.insert(label);
+      }
+    }
+    i += count;
+  }
+  bool any_derivative = false;
+  for (const Function& function : functions) {
+    for (u32 derivative_block : function.derivative_blocks) {
+      any_derivative = true;
+      if (derivative_block == function.entry) {
+        continue;
+      }
+      // Look for a return without going through the derivative's block.
+      std::set<u32> visited{function.entry};
+      std::vector<u32> pending{function.entry};
+      while (!pending.empty()) {
+        const u32 block = pending.back();
+        pending.pop_back();
+        if (function.returns.contains(block)) {
+          return false;
+        }
+        if (const auto it = function.successors.find(block); it != function.successors.end()) {
+          for (u32 successor : it->second) {
+            if (successor != derivative_block && visited.insert(successor).second) {
+              pending.push_back(successor);
+            }
+          }
+        }
+      }
+    }
+  }
+  if (!any_derivative) {
+    FAIL("no derivative instruction");
+  }
+  return true;
+}
+
 struct PhiCheck {
   /** Phi incoming values not defined in a block that dominates their incoming block. */
   u32 undominated_incoming = 0;
@@ -506,14 +636,14 @@ std::vector<u32> TranslateInterlockFetch(
 }
 
 /**
- * Translates the pixel shader writing color 0, max oC0, r0, r0, for host render targets with RT0
- * multiplied by the source alpha as the modification asks.
+ * Translates the pixel shader writing one color, max oC<color_target>, r0, r0, for host render
+ * targets with the premultiply masks of the modification.
  */
-std::vector<u32> TranslateColor0Premultiplied(bool color, bool alpha) {
+std::vector<u32> TranslateColorPremultiplied(u32 color_target, u32 color_mask, u32 alpha_mask) {
   std::array<u32, 6> ucode{};
   ucode[0] = 1 | (1 << 12);
   ucode[1] = kExecEnd << 12;
-  ucode[3] = (1 << 15) | (0b1111 << 16);
+  ucode[3] = color_target | (1 << 15) | (0b1111 << 16);
   ucode[5] = (kMax << 24) | (u32{0b111} << 29);
   rex::gpu::SPIRVShaderTranslator::Features features(true);
   rex::gpu::SPIRVShaderTranslator translator(features, true, true, false);
@@ -523,8 +653,8 @@ std::vector<u32> TranslateColor0Premultiplied(bool color, bool alpha) {
   shader.AnalyzeUcode(disassembly, "");
   rex::gpu::SPIRVShaderTranslator::Modification modification(
       translator.GetDefaultPixelShaderModification(shader.GetDynamicAddressableRegisterCount(2)));
-  modification.pixel.rt0_premultiply_color_by_source_alpha = color;
-  modification.pixel.rt0_premultiply_alpha_by_source_alpha = alpha;
+  modification.pixel.premultiply_color_by_source_alpha = color_mask;
+  modification.pixel.premultiply_alpha_by_source_alpha = alpha_mask;
   rex::gpu::Shader::Translation* translation = shader.GetOrCreateTranslation(modification.value);
   REQUIRE(translator.TranslateAnalyzedShader(*translation));
   const std::vector<rex::u8>& binary = translation->GetTranslatedBinary();
@@ -956,6 +1086,78 @@ REX_TEST_CASE("Vertex fetch words outside the fetch constant's buffer read 0", "
   CHECK(CountWordsBoundedTo0(TranslateVertexFetch()) == 4);
 }
 
+REX_TEST_CASE("Normalized 32-bit vertex fetches scale one component with a scalar multiply",
+              "[gpu]") {
+  using rex::xenos::SignedRepeatingFractionMode;
+  using rex::xenos::VertexFormat;
+  // x from the format, y to w masked; then xyzw.
+  constexpr u32 kSwizzleX = 0b111'111'111'000;
+  constexpr u32 kSwizzleXYZW = 0b011'010'001'000;
+  // Integer data is not scaled; the rest of the shader may have vector multiplies of its own.
+  u32 scalar;
+  const u32 base = CountVectorTimesScalar(
+      TranslateVertexFetch(VertexFormat::k_32_32_32_32, kSwizzleXYZW, false, true,
+                           SignedRepeatingFractionMode::kZeroClampMinusOne, 0),
+      scalar);
+  CHECK(scalar == 0);
+  for (const auto& [format, swizzle, vector] :
+       {std::tuple{VertexFormat::k_32, kSwizzleXYZW, false},
+        std::tuple{VertexFormat::k_32_32, kSwizzleX, false},
+        std::tuple{VertexFormat::k_32_32_32_32, kSwizzleX, false},
+        std::tuple{VertexFormat::k_32_32, kSwizzleXYZW, true},
+        std::tuple{VertexFormat::k_32_32_32_32, kSwizzleXYZW, true}}) {
+    for (const auto& [is_signed, rf_mode] :
+         {std::pair{false, SignedRepeatingFractionMode::kZeroClampMinusOne},
+          std::pair{true, SignedRepeatingFractionMode::kZeroClampMinusOne},
+          std::pair{true, SignedRepeatingFractionMode::kNoZero}}) {
+      CAPTURE(std::to_underlying(format), swizzle, is_signed, std::to_underlying(rf_mode));
+      const u32 count = CountVectorTimesScalar(
+          TranslateVertexFetch(format, swizzle, is_signed, false, rf_mode, 0), scalar);
+      CHECK(scalar == 0);
+      CHECK((count > base) == vector);
+    }
+  }
+}
+
+REX_TEST_CASE("The exponent adjustment of a one-component vertex fetch is a scalar multiply",
+              "[gpu]") {
+  using rex::xenos::SignedRepeatingFractionMode;
+  using rex::xenos::VertexFormat;
+  constexpr u32 kSwizzleX = 0b111'111'111'000;
+  constexpr u32 kSwizzleXYZW = 0b011'010'001'000;
+  for (const auto& [format, swizzle, is_integer] :
+       {std::tuple{VertexFormat::k_32_FLOAT, kSwizzleXYZW, false},
+        std::tuple{VertexFormat::k_32_32_32_32_FLOAT, kSwizzleX, false},
+        std::tuple{VertexFormat::k_16_16_FLOAT, kSwizzleX, false},
+        std::tuple{VertexFormat::k_8_8_8_8, kSwizzleX, false},
+        std::tuple{VertexFormat::k_32, kSwizzleXYZW, true}}) {
+    for (const int exp_adjust : {-3, 5}) {
+      CAPTURE(std::to_underlying(format), swizzle, exp_adjust);
+      const std::vector<u32> adjusted =
+          TranslateVertexFetch(format, swizzle, false, is_integer,
+                               SignedRepeatingFractionMode::kZeroClampMinusOne, exp_adjust);
+      const std::vector<u32> plain = TranslateVertexFetch(
+          format, swizzle, false, is_integer, SignedRepeatingFractionMode::kZeroClampMinusOne, 0);
+      u32 scalar, plain_scalar;
+      CHECK(CountVectorTimesScalar(adjusted, scalar) ==
+            CountVectorTimesScalar(plain, plain_scalar));
+      CHECK(scalar == 0);
+      CHECK(CountOpcode(adjusted, spv::OpFMul) == CountOpcode(plain, spv::OpFMul) + 1);
+    }
+  }
+  // Four components keep the vector form.
+  u32 scalar;
+  const u32 plain = CountVectorTimesScalar(
+      TranslateVertexFetch(VertexFormat::k_32_32_32_32_FLOAT, kSwizzleXYZW, false, false,
+                           SignedRepeatingFractionMode::kZeroClampMinusOne, 0),
+      scalar);
+  CHECK(CountVectorTimesScalar(
+            TranslateVertexFetch(VertexFormat::k_32_32_32_32_FLOAT, kSwizzleXYZW, false, false,
+                                 SignedRepeatingFractionMode::kZeroClampMinusOne, 2),
+            scalar) == plain + 1);
+  CHECK(scalar == 0);
+}
+
 REX_TEST_CASE("2x MSAA emulated as 4x takes guest sample 1 from host sample 3", "[gpu]") {
   // An empty pixel shader, exec_end 1, 0, translated for the fragment shader interlock.
   std::array<u32, 6> ucode{};
@@ -976,6 +1178,24 @@ REX_TEST_CASE("A pixel that may be killed begins the interlock before its depth 
   ucode[3] = kDepth | (1 << 15) | (0b0001 << 16) | (kKillsEq << 26);
   ucode[5] = (kMax << 24) | (u32{0b111} << 29);
   CHECK(InterlockBeginDominatesEnd(Translate(ucode, rex::xenos::ShaderType::kPixel, true)));
+}
+
+REX_TEST_CASE("The late interlock depth test takes the depth derivatives before any branch",
+              "[gpu]") {
+  // Exporting memory moves the depth test after the shader, and kills_eq can kill the pixel, so the
+  // test runs in the branch on a pixel not killed: max eM0, r0, r0 + kills_eq r0.w.
+  constexpr u32 kKillsEq = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kKillsEq);
+  constexpr u32 kExportData0 = std::to_underlying(rex::xenos::ucode::ExportRegister::kExportData0);
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = kExportData0 | (1 << 15) | (0b1111 << 16) | (kKillsEq << 26);
+  ucode[5] = (kMax << 24) | (u32{0b111} << 29);
+  for (bool demote_to_helper_invocation : {false, true}) {
+    CAPTURE(demote_to_helper_invocation);
+    CHECK(DerivativesOutsideBranches(
+        Translate(ucode, rex::xenos::ShaderType::kPixel, true, demote_to_helper_invocation)));
+  }
 }
 
 REX_TEST_CASE("The interlock sample mask after alpha to coverage is defined on every path",
@@ -1037,10 +1257,24 @@ REX_TEST_CASE("The system constants follow the standard uniform buffer layout", 
 
 REX_TEST_CASE("RT0 output is multiplied by the source alpha for a MIN or MAX source factor",
               "[gpu]") {
-  const u32 plain = CountOpcode(TranslateColor0Premultiplied(false, false), spv::OpFMul);
-  CHECK(CountOpcode(TranslateColor0Premultiplied(true, false), spv::OpFMul) == plain + 3);
-  CHECK(CountOpcode(TranslateColor0Premultiplied(false, true), spv::OpFMul) == plain + 1);
-  CHECK(CountOpcode(TranslateColor0Premultiplied(true, true), spv::OpFMul) == plain + 4);
+  const u32 plain = CountOpcode(TranslateColorPremultiplied(0, 0, 0), spv::OpFMul);
+  CHECK(CountOpcode(TranslateColorPremultiplied(0, 0b0001, 0), spv::OpFMul) == plain + 3);
+  CHECK(CountOpcode(TranslateColorPremultiplied(0, 0, 0b0001), spv::OpFMul) == plain + 1);
+  CHECK(CountOpcode(TranslateColorPremultiplied(0, 0b0001, 0b0001), spv::OpFMul) == plain + 4);
+}
+
+REX_TEST_CASE("RT1 to RT3 output is multiplied by the source alpha by its own mask bit", "[gpu]") {
+  for (u32 rt = 1; rt < rex::xenos::kMaxColorRenderTargets; ++rt) {
+    CAPTURE(rt);
+    const u32 bit = u32{1} << rt;
+    const u32 plain = CountOpcode(TranslateColorPremultiplied(rt, 0, 0), spv::OpFMul);
+    CHECK(CountOpcode(TranslateColorPremultiplied(rt, bit, 0), spv::OpFMul) == plain + 3);
+    CHECK(CountOpcode(TranslateColorPremultiplied(rt, 0, bit), spv::OpFMul) == plain + 1);
+    CHECK(CountOpcode(TranslateColorPremultiplied(rt, bit, bit), spv::OpFMul) == plain + 4);
+    // Bits of other render targets leave this one alone.
+    CHECK(CountOpcode(TranslateColorPremultiplied(rt, 0b1111 & ~bit, 0b1111 & ~bit), spv::OpFMul) ==
+          plain);
+  }
 }
 
 REX_TEST_CASE("Only host render target modifications ask for sample rate shading", "[gpu]") {

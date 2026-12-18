@@ -9,12 +9,15 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <array>
 #include <bit>
 #include <cfloat>
 #include <cmath>
 #include <cstring>
+#include <span>
 
 #include <rex/assert.h>
+#include "gpu/xenos/pipeline/shader/alu_precision.h"
 #include "gpu/xenos/pipeline/shader/interpreter.h"
 #include "gpu/xenos/physical_memory.h"
 #include <rex/xenos/register.h>
@@ -275,6 +278,50 @@ f32 ShaderInterpreter::ReduceFloatPrecision(f32 value, u32 mantissa_bits) {
                                                                        : truncated_bits);
 }
 
+f32 ShaderInterpreter::AluAdd(f32 a, f32 b) const {
+  if (shader_type_ != xenos::ShaderType::kVertex) {
+    return a + b;
+  }
+  return std::bit_cast<f32>(alu::AddBits(std::bit_cast<u32>(a), std::bit_cast<u32>(b)));
+}
+
+f32 ShaderInterpreter::AluSubtract(f32 a, f32 b) const {
+  if (shader_type_ != xenos::ShaderType::kVertex) {
+    return a - b;
+  }
+  // Flips the sign of a NaN too, as the console does.
+  return AluAdd(a, std::bit_cast<f32>(std::bit_cast<u32>(b) ^ UINT32_C(0x80000000)));
+}
+
+f32 ShaderInterpreter::AluMultiply(f32 a, f32 b) const {
+  if (shader_type_ != xenos::ShaderType::kVertex) {
+    // Direct3D 9 gives +0 for 0 or denormal * anything.
+    return a != 0.0f && b != 0.0f ? a * b : 0.0f;
+  }
+  return std::bit_cast<f32>(alu::MultiplyBits(std::bit_cast<u32>(a), std::bit_cast<u32>(b)));
+}
+
+f32 ShaderInterpreter::AluMultiplyAdd(f32 a, f32 b, f32 c) const {
+  if (shader_type_ != xenos::ShaderType::kVertex) {
+    // +0 + -0 is +0, so always add.
+    return AluMultiply(a, b) + c;
+  }
+  return std::bit_cast<f32>(
+      alu::MultiplyAddBits(std::bit_cast<u32>(a), std::bit_cast<u32>(b), std::bit_cast<u32>(c)));
+}
+
+f32 ShaderInterpreter::AluDot(std::span<const f32> a, std::span<const f32> b, f32 addend) const {
+  REX_ASSERT(shader_type_ == xenos::ShaderType::kVertex && a.size() == b.size() && a.size() <= 4);
+  std::array<u32, 4> a_bits{}, b_bits{};
+  for (size_t i = 0; i < a.size(); ++i) {
+    a_bits[i] = std::bit_cast<u32>(a[i]);
+    b_bits[i] = std::bit_cast<u32>(b[i]);
+  }
+  return std::bit_cast<f32>(alu::DotBits(std::span<const u32>(a_bits).first(a.size()),
+                                         std::span<const u32>(b_bits).first(a.size()),
+                                         std::bit_cast<u32>(addend)));
+}
+
 void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr) {
   f32 vector_result[4] = {};
   xenos::ucode::AluVectorOpcode vector_opcode = instr.GetVectorOpcode();
@@ -321,15 +368,12 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
     switch (vector_opcode) {
       case xenos::ucode::AluVectorOpcode::kAdd: {
         for (u32 i = 0; i < 4; ++i) {
-          vector_result[i] = vector_operands[0][i] + vector_operands[1][i];
+          vector_result[i] = AluAdd(vector_operands[0][i], vector_operands[1][i]);
         }
       } break;
       case xenos::ucode::AluVectorOpcode::kMul: {
         for (u32 i = 0; i < 4; ++i) {
-          // Direct3D 9 gives +0 for 0 or denormal * anything.
-          vector_result[i] = (vector_operands[0][i] != 0.0f && vector_operands[1][i] != 0.0f)
-                                 ? vector_operands[0][i] * vector_operands[1][i]
-                                 : 0.0f;
+          vector_result[i] = AluMultiply(vector_operands[0][i], vector_operands[1][i]);
         }
       } break;
       case xenos::ucode::AluVectorOpcode::kMax: {
@@ -385,11 +429,8 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
       } break;
       case xenos::ucode::AluVectorOpcode::kMad: {
         for (u32 i = 0; i < 4; ++i) {
-          // Direct3D 9 gives +0 for 0 or denormal * anything, and +0 + -0 is +0, so always add.
-          vector_result[i] = ((vector_operands[0][i] != 0.0f && vector_operands[1][i] != 0.0f)
-                                  ? vector_operands[0][i] * vector_operands[1][i]
-                                  : 0.0f) +
-                             vector_operands[2][i];
+          vector_result[i] =
+              AluMultiplyAdd(vector_operands[0][i], vector_operands[1][i], vector_operands[2][i]);
         }
       } break;
       case xenos::ucode::AluVectorOpcode::kCndEq: {
@@ -412,6 +453,11 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
         }
       } break;
       case xenos::ucode::AluVectorOpcode::kDp4: {
+        if (shader_type_ == xenos::ShaderType::kVertex) {
+          vector_result[0] = AluDot(vector_operands[0], vector_operands[1], 0.0f);
+          replicate_vector_result_x = true;
+          break;
+        }
         vector_result[0] = 0.0f;
         for (u32 i = 0; i < 4; ++i) {
           // Direct3D 9 gives +0 for 0 or denormal * anything, and +0 + -0 is +0, so always add.
@@ -422,6 +468,12 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
         replicate_vector_result_x = true;
       } break;
       case xenos::ucode::AluVectorOpcode::kDp3: {
+        if (shader_type_ == xenos::ShaderType::kVertex) {
+          vector_result[0] = AluDot(std::span<const f32>(vector_operands[0]).first(3),
+                                    std::span<const f32>(vector_operands[1]).first(3), 0.0f);
+          replicate_vector_result_x = true;
+          break;
+        }
         vector_result[0] = 0.0f;
         for (u32 i = 0; i < 3; ++i) {
           // Direct3D 9 gives +0 for 0 or denormal * anything, and +0 + -0 is +0, so always add.
@@ -432,6 +484,13 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
         replicate_vector_result_x = true;
       } break;
       case xenos::ucode::AluVectorOpcode::kDp2Add: {
+        if (shader_type_ == xenos::ShaderType::kVertex) {
+          vector_result[0] =
+              AluDot(std::span<const f32>(vector_operands[0]).first(2),
+                     std::span<const f32>(vector_operands[1]).first(2), vector_operands[2][0]);
+          replicate_vector_result_x = true;
+          break;
+        }
         // Add even for zero operands because +0 + -0 must be +0.
         vector_result[0] = 0.0f;
         for (u32 i = 0; i < 2; ++i) {
@@ -638,34 +697,25 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
     case xenos::ucode::AluScalarOpcode::kAdds:
     case xenos::ucode::AluScalarOpcode::kAddsc0:
     case xenos::ucode::AluScalarOpcode::kAddsc1: {
-      state_.previous_scalar = scalar_operands[0] + scalar_operands[1];
+      state_.previous_scalar = AluAdd(scalar_operands[0], scalar_operands[1]);
     } break;
     case xenos::ucode::AluScalarOpcode::kAddsPrev: {
-      state_.previous_scalar = scalar_operands[0] + state_.previous_scalar;
+      state_.previous_scalar = AluAdd(scalar_operands[0], state_.previous_scalar);
     } break;
     case xenos::ucode::AluScalarOpcode::kMuls:
     case xenos::ucode::AluScalarOpcode::kMulsc0:
     case xenos::ucode::AluScalarOpcode::kMulsc1: {
-      // Direct3D 9 gives +0 for 0 or denormal * anything.
-      state_.previous_scalar = (scalar_operands[0] != 0.0f && scalar_operands[1] != 0.0f)
-                                   ? scalar_operands[0] * scalar_operands[1]
-                                   : 0.0f;
+      state_.previous_scalar = AluMultiply(scalar_operands[0], scalar_operands[1]);
     } break;
     case xenos::ucode::AluScalarOpcode::kMulsPrev: {
-      // Direct3D 9 gives +0 for 0 or denormal * anything.
-      state_.previous_scalar = (scalar_operands[0] != 0.0f && state_.previous_scalar != 0.0f)
-                                   ? scalar_operands[0] * state_.previous_scalar
-                                   : 0.0f;
+      state_.previous_scalar = AluMultiply(scalar_operands[0], state_.previous_scalar);
     } break;
     case xenos::ucode::AluScalarOpcode::kMulsPrev2: {
       if (state_.previous_scalar == -FLT_MAX || !std::isfinite(state_.previous_scalar) ||
           !std::isfinite(scalar_operands[1]) || std::islessequal(scalar_operands[1], 0.0f)) {
         state_.previous_scalar = -FLT_MAX;
       } else {
-        // Direct3D 9 gives +0 for 0 or denormal * anything.
-        state_.previous_scalar = (scalar_operands[0] != 0.0f && state_.previous_scalar != 0.0f)
-                                     ? scalar_operands[0] * state_.previous_scalar
-                                     : 0.0f;
+        state_.previous_scalar = AluMultiply(scalar_operands[0], state_.previous_scalar);
       }
     } break;
     case xenos::ucode::AluScalarOpcode::kMaxs: {
@@ -775,10 +825,10 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
     case xenos::ucode::AluScalarOpcode::kSubs:
     case xenos::ucode::AluScalarOpcode::kSubsc0:
     case xenos::ucode::AluScalarOpcode::kSubsc1: {
-      state_.previous_scalar = scalar_operands[0] - scalar_operands[1];
+      state_.previous_scalar = AluSubtract(scalar_operands[0], scalar_operands[1]);
     } break;
     case xenos::ucode::AluScalarOpcode::kSubsPrev: {
-      state_.previous_scalar = scalar_operands[0] - state_.previous_scalar;
+      state_.previous_scalar = AluSubtract(scalar_operands[0], state_.previous_scalar);
     } break;
     case xenos::ucode::AluScalarOpcode::kSetpEq: {
       state_.predicate = scalar_operands[0] == 0.0f;

@@ -295,11 +295,9 @@ REX_TEST_CASE("Constant alpha blending alone replicates the constant alpha", "[g
 
 namespace {
 
-rex::gpu::draw_state::MinMaxSourceAlphaPremultiply PremultiplyFor(
-    rex::xenos::BlendOp color_op, rex::xenos::BlendFactor color_src,
-    rex::xenos::BlendFactor color_dest, rex::xenos::BlendOp alpha_op,
-    rex::xenos::BlendFactor alpha_src, rex::xenos::BlendFactor alpha_dest) {
-  auto regs = std::make_unique<RegisterFile>();
+rex::u32 MinMaxBlendControl(rex::xenos::BlendOp color_op, rex::xenos::BlendFactor color_src,
+                            rex::xenos::BlendFactor color_dest, rex::xenos::BlendOp alpha_op,
+                            rex::xenos::BlendFactor alpha_src, rex::xenos::BlendFactor alpha_dest) {
   reg::RB_BLENDCONTROL blend{};
   blend.color_comb_fcn = color_op;
   blend.color_srcblend = color_src;
@@ -307,8 +305,17 @@ rex::gpu::draw_state::MinMaxSourceAlphaPremultiply PremultiplyFor(
   blend.alpha_comb_fcn = alpha_op;
   blend.alpha_srcblend = alpha_src;
   blend.alpha_destblend = alpha_dest;
-  (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[0]] = blend.value;
-  return rex::gpu::draw_state::GetMinMaxSourceAlphaPremultiply(*regs);
+  return blend.value;
+}
+
+rex::gpu::draw_state::MinMaxSourceAlphaPremultiply PremultiplyFor(
+    rex::xenos::BlendOp color_op, rex::xenos::BlendFactor color_src,
+    rex::xenos::BlendFactor color_dest, rex::xenos::BlendOp alpha_op,
+    rex::xenos::BlendFactor alpha_src, rex::xenos::BlendFactor alpha_dest) {
+  auto regs = std::make_unique<RegisterFile>();
+  (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[0]] =
+      MinMaxBlendControl(color_op, color_src, color_dest, alpha_op, alpha_src, alpha_dest);
+  return rex::gpu::draw_state::GetMinMaxSourceAlphaPremultiply(*regs, 0);
 }
 
 }  // namespace
@@ -336,6 +343,117 @@ REX_TEST_CASE("MIN and MAX with a source alpha factor and a ONE destination pre-
                      BlendOp::kMax, BlendFactor::kSrcAlpha, BlendFactor::kOne);
   CHECK_FALSE(squared.color);
   CHECK_FALSE(squared.alpha);
+}
+
+REX_TEST_CASE("MIN and MAX pre-multiply RT0 alpha for a source color factor in the alpha slot",
+              "[gpu]") {
+  using rex::xenos::BlendFactor;
+  using rex::xenos::BlendOp;
+  // SRC_COLOR in the alpha slot reads the source alpha, as the FSI blend does.
+  for (BlendOp op : {BlendOp::kMin, BlendOp::kMax}) {
+    auto alpha = PremultiplyFor(op, BlendFactor::kSrcColor, BlendFactor::kOne, op,
+                                BlendFactor::kSrcColor, BlendFactor::kOne);
+    CHECK_FALSE(alpha.color);
+    CHECK(alpha.alpha);
+  }
+  // With an ADD color blend reading only the source color, the alpha output is free to change.
+  auto add_color = PremultiplyFor(BlendOp::kAdd, BlendFactor::kSrcColor, BlendFactor::kOne,
+                                  BlendOp::kMax, BlendFactor::kSrcColor, BlendFactor::kOne);
+  CHECK_FALSE(add_color.color);
+  CHECK(add_color.alpha);
+  // Still not for a color blend that reads the source alpha, or another destination factor.
+  auto reads_alpha =
+      PremultiplyFor(BlendOp::kAdd, BlendFactor::kSrcAlphaSaturate, BlendFactor::kOne,
+                     BlendOp::kMax, BlendFactor::kSrcColor, BlendFactor::kOne);
+  CHECK_FALSE(reads_alpha.alpha);
+  auto zero_dest = PremultiplyFor(BlendOp::kMax, BlendFactor::kSrcAlpha, BlendFactor::kOne,
+                                  BlendOp::kMax, BlendFactor::kSrcColor, BlendFactor::kZero);
+  CHECK(zero_dest.color);
+  CHECK_FALSE(zero_dest.alpha);
+  // The inverse and the destination color stay unemulated.
+  for (BlendFactor factor : {BlendFactor::kOneMinusSrcColor, BlendFactor::kDstColor}) {
+    CHECK_FALSE(PremultiplyFor(BlendOp::kMax, BlendFactor::kOne, BlendFactor::kOne, BlendOp::kMax,
+                               factor, BlendFactor::kOne)
+                    .alpha);
+  }
+}
+
+REX_TEST_CASE("MIN and MAX pre-multiply each written render target by its own blend control",
+              "[gpu]") {
+  using rex::xenos::BlendFactor;
+  using rex::xenos::BlendOp;
+  namespace draw_state = rex::gpu::draw_state;
+  auto regs = std::make_unique<RegisterFile>();
+  // RT0 does not pre-multiply, RT1 the color, RT2 both, RT3 the alpha only.
+  (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[0]] =
+      MinMaxBlendControl(BlendOp::kAdd, BlendFactor::kOne, BlendFactor::kZero, BlendOp::kAdd,
+                         BlendFactor::kOne, BlendFactor::kZero);
+  (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[1]] =
+      MinMaxBlendControl(BlendOp::kMax, BlendFactor::kSrcAlpha, BlendFactor::kOne, BlendOp::kMax,
+                         BlendFactor::kOne, BlendFactor::kOne);
+  (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[2]] =
+      MinMaxBlendControl(BlendOp::kMin, BlendFactor::kSrcAlpha, BlendFactor::kOne, BlendOp::kMin,
+                         BlendFactor::kSrcAlpha, BlendFactor::kOne);
+  (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[3]] =
+      MinMaxBlendControl(BlendOp::kMax, BlendFactor::kOne, BlendFactor::kOne, BlendOp::kMax,
+                         BlendFactor::kSrcColor, BlendFactor::kOne);
+  CHECK_FALSE(draw_state::GetMinMaxSourceAlphaPremultiply(*regs, 0).color);
+  CHECK(draw_state::GetMinMaxSourceAlphaPremultiply(*regs, 1).color);
+  CHECK_FALSE(draw_state::GetMinMaxSourceAlphaPremultiply(*regs, 1).alpha);
+  CHECK(draw_state::GetMinMaxSourceAlphaPremultiply(*regs, 2).color);
+  CHECK(draw_state::GetMinMaxSourceAlphaPremultiply(*regs, 2).alpha);
+  CHECK_FALSE(draw_state::GetMinMaxSourceAlphaPremultiply(*regs, 3).color);
+  CHECK(draw_state::GetMinMaxSourceAlphaPremultiply(*regs, 3).alpha);
+
+  draw_state::MinMaxSourceAlphaPremultiplyMasks all =
+      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0xFFFF);
+  CHECK(all.color == 0b0110);
+  CHECK(all.alpha == 0b1100);
+  // Render targets the draw does not write stay clear.
+  draw_state::MinMaxSourceAlphaPremultiplyMasks some =
+      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0xF00F);
+  CHECK(some.color == 0);
+  CHECK(some.alpha == 0b1000);
+  CHECK(draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0).color == 0);
+  CHECK(draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0).alpha == 0);
+  // Only the written components of a render target count.
+  draw_state::MinMaxSourceAlphaPremultiplyMasks partial =
+      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0x8710);
+  CHECK(partial.color == 0b0110);
+  CHECK(partial.alpha == 0b1000);
+}
+
+REX_TEST_CASE("MIN and MAX pre-multiply only render targets the color mask leaves written",
+              "[gpu]") {
+  using rex::xenos::BlendFactor;
+  using rex::xenos::BlendOp;
+  namespace draw_state = rex::gpu::draw_state;
+  auto regs = std::make_unique<RegisterFile>();
+  for (u32 i = 0; i < 4; ++i) {
+    (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[i]] =
+        MinMaxBlendControl(BlendOp::kMax, BlendFactor::kSrcAlpha, BlendFactor::kOne, BlendOp::kMax,
+                           BlendFactor::kSrcAlpha, BlendFactor::kOne);
+    reg::RB_COLOR_INFO color_info{};
+    color_info.color_format = rex::xenos::ColorRenderTargetFormat::k_8_8_8_8;
+    (*regs)[reg::RB_COLOR_INFO::kRTRegisterIndices[i]] = color_info.value;
+  }
+  reg::RB_MODECONTROL mode{};
+  mode.edram_mode = EDRAMMode::kColorDepth;
+  Write(*regs, mode);
+  // The shader writes all four, the color mask leaves RT0 only.
+  (*regs)[rex::xenos::Register::RB_COLOR_MASK] = 0x000F;
+  draw_state::MinMaxSourceAlphaPremultiplyMasks masks =
+      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(
+          *regs, draw_state::GetNormalizedColorMask(*regs, 0b1111));
+  CHECK(masks.color == 0b0001);
+  CHECK(masks.alpha == 0b0001);
+  // Without color writes, nothing is pre-multiplied.
+  mode.edram_mode = EDRAMMode::kDepthOnly;
+  Write(*regs, mode);
+  masks = draw_state::GetMinMaxSourceAlphaPremultiplyMasks(
+      *regs, draw_state::GetNormalizedColorMask(*regs, 0b1111));
+  CHECK(masks.color == 0);
+  CHECK(masks.alpha == 0);
 }
 
 REX_TEST_CASE("The D3D10 depth bias rounds the offset and converts the slope to pixels",
@@ -972,4 +1090,38 @@ REX_TEST_CASE("A resolve to an 8-bit alias format resolves to the format it alia
     CHECK(from_alias.copy_dest_extent_start == from_base.copy_dest_extent_start);
     CHECK(from_alias.copy_dest_extent_length == from_base.copy_dest_extent_length);
   }
+}
+
+REX_TEST_CASE("Interlock blending treats the invalid blend operations as ADD", "[gpu]") {
+  using rex::gpu::draw_state::GetInterlockBlendFactorsOps;
+  using rex::xenos::BlendFactor;
+  using rex::xenos::BlendOp;
+  for (rex::u32 color_op = 0; color_op < 8; ++color_op) {
+    for (rex::u32 alpha_op = 0; alpha_op < 8; ++alpha_op) {
+      CAPTURE(color_op, alpha_op);
+      reg::RB_BLENDCONTROL blend{};
+      blend.color_srcblend = BlendFactor::kSrcAlpha;
+      blend.color_comb_fcn = static_cast<BlendOp>(color_op);
+      blend.color_destblend = BlendFactor::kOneMinusSrcAlpha;
+      blend.alpha_srcblend = BlendFactor::kOne;
+      blend.alpha_comb_fcn = static_cast<BlendOp>(alpha_op);
+      blend.alpha_destblend = BlendFactor::kDstAlpha;
+      blend.pad_13 = 0b111;
+      blend.pad_29 = 0b111;
+      reg::RB_BLENDCONTROL result{};
+      result.value = GetInterlockBlendFactorsOps(blend.value);
+      CHECK(rex::u32(result.color_comb_fcn) == (color_op <= 4 ? color_op : 0));
+      CHECK(rex::u32(result.alpha_comb_fcn) == (alpha_op <= 4 ? alpha_op : 0));
+      // The factors are kept and the padding is dropped.
+      CHECK(result.color_srcblend == BlendFactor::kSrcAlpha);
+      CHECK(result.color_destblend == BlendFactor::kOneMinusSrcAlpha);
+      CHECK(result.alpha_srcblend == BlendFactor::kOne);
+      CHECK(result.alpha_destblend == BlendFactor::kDstAlpha);
+      CHECK(result.pad_13 == 0);
+      CHECK(result.pad_29 == 0);
+    }
+  }
+  // An invalid operation with ONE and ZERO becomes no blending.
+  CHECK(GetInterlockBlendFactorsOps(0x00010001 | (6 << 5) | (7 << 21)) ==
+        rex::gpu::draw_state::kBlendControlNoBlend);
 }

@@ -2789,6 +2789,12 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
     }
   }
 
+  main_fsi_late_depth_unbiased_ = spv::NoResult;
+  main_fsi_late_depth_dxy_ = {spv::NoResult, spv::NoResult};
+  if (edram_fragment_shader_interlock_) {
+    FSILoadLateDepthAndSlope();
+  }
+
   if (edram_fragment_shader_interlock_ && FSIIsDepthStencilEarly()) {
     spv::Id msaa_samples = FSIMSAASamples();
     FSILoadSampleMask(msaa_samples);

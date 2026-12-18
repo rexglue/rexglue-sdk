@@ -341,10 +341,9 @@ void DXBCShaderTranslator::ProcessVertexFetchInstruction(
     switch (instr.attributes.data_format) {
       case xenos::VertexFormat::k_16_16_FLOAT:
       case xenos::VertexFormat::k_16_16_16_16_FLOAT:
-        // Converts from Direct3D 10+ float16 with NaNs, not Xenos float16 with extended range.
         a_.OpUBFE(result_unpacked_dest, dxbc::Src::LU(16), dxbc::Src::LU(0, 16, 0, 16),
                   dxbc::Src::R(system_temp_result_, 0b01010000));
-        a_.OpF16ToF32(result_unpacked_dest, result_src);
+        F16ExtendedRangeToFloat32(system_temp_result_, system_temp_result_, used_format_components);
         break;
       case xenos::VertexFormat::k_32:
       case xenos::VertexFormat::k_32_32:
@@ -1486,6 +1485,13 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
           a_.OpMov(dxbc::Dest::R(layer_border_temp), dxbc::Src::LF(0.0f));
           a_.OpBreak();
           a_.OpEndSwitch();
+          // ForceBCWToMax makes W white.
+          a_.OpAnd(dxbc::Dest::R(layer_border_flags_temp, 0b0010),
+                   RequestTextureFetchConstantWord(tfetch_index, 5),
+                   dxbc::Src::LU(UINT32_C(1) << 2));
+          a_.OpMovC(dxbc::Dest::R(layer_border_temp, 0b1000),
+                    dxbc::Src::R(layer_border_flags_temp, dxbc::Src::kYYYY), dxbc::Src::LF(1.0f),
+                    dxbc::Src::R(layer_border_temp, dxbc::Src::kWWWW));
         }
         for (u32 layer = 0; layer < (layer_lerp_needed ? 2u : 1u); ++layer) {
           u32 layer_value_temp = system_temp_result_;

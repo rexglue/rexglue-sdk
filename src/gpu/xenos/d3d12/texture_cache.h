@@ -64,6 +64,8 @@ class D3D12TextureCache final : public TextureCache {
       /** mip_base_map limits fetching to mip_min_level, the maximum level is in the texture. */
       u32 mip_min_level : 4;
       u32 mip_base_map : 1;
+      /** Border W is 1, only set with a border clamp mode. */
+      u32 force_bc_w_to_max : 1;
     };
 
     SamplerParameters() : value(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(value)); }

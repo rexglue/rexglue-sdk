@@ -725,6 +725,12 @@ void DXBCShaderTranslator::StartTranslation() {
     system_temp_grad_h_lod_ = PushSystemTemp(0b1111);
     system_temp_grad_v_vfetch_address_ = PushSystemTemp(0b1111);
   }
+  system_temp_relative_index_ = UINT32_MAX;
+  if (!is_depth_only_pixel_shader_ &&
+      (GetCurrentShader().HasRegisterDynamicAddressing() ||
+       GetCurrentShader().GetConstantRegisterMap().float_dynamic_addressing)) {
+    system_temp_relative_index_ = PushSystemTemp();
+  }
 
   if (IsVertexShader()) {
     StartVertexOrDomainShader();
@@ -847,6 +853,9 @@ void DXBCShaderTranslator::CompleteShaderCode() {
     a_.OpBreak();
     a_.OpEndLoop();
 
+    if (system_temp_relative_index_ != UINT32_MAX) {
+      PopSystemTemp();
+    }
     PopSystemTemp(6);
   }
 
@@ -1082,37 +1091,46 @@ dxbc::Src DXBCShaderTranslator::LoadOperand(const InstructionOperand& operand,
     return dxbc::Src::LF(0.0f);
   }
 
-  dxbc::Index index(operand.storage_index);
-  switch (operand.storage_addressing_mode) {
-    case InstructionStorageAddressingMode::kAbsolute:
-      break;
-    case InstructionStorageAddressingMode::kAddressRegisterRelative:
-      index = dxbc::Index(system_temp_ps_pc_p0_a0_, 3, operand.storage_index);
-      break;
-    case InstructionStorageAddressingMode::kLoopRelative:
-      index = dxbc::Index(system_temp_al_, 0, operand.storage_index);
-      break;
+  u32 used_swizzle_components = 0;
+  for (u32 i = 0; i < static_cast<u32>(operand.component_count); ++i) {
+    if (!(needed_components & (1 << i))) {
+      continue;
+    }
+    SwizzleSource component = operand.GetComponent(i);
+    REX_ASSERT(component >= SwizzleSource::kX && component <= SwizzleSource::kW);
+    used_swizzle_components |=
+        1 << (static_cast<u32>(component) - std::to_underlying(SwizzleSource::kX));
   }
+
+  dxbc::Index index(operand.storage_index);
+  bool is_relative = operand.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute;
+  // Copies x0[index] or the float constant at index to a temp, 0 if the index is out of range.
+  auto load_relative = [&](const dxbc::Src& element) {
+    u32 temp = PushSystemTemp();
+    temp_pushed_out = true;
+    REX_ASSERT(used_swizzle_components != 0);
+    a_.OpMov(dxbc::Dest::R(temp, used_swizzle_components), element);
+    a_.OpMovC(dxbc::Dest::R(temp, used_swizzle_components),
+              dxbc::Src::R(system_temp_relative_index_, dxbc::Src::kYYYY), dxbc::Src::R(temp),
+              dxbc::Src::LF(0.0f));
+    return dxbc::Src::R(temp);
+  };
 
   dxbc::Src src(dxbc::Src::LF(0.0f));
   switch (operand.storage_source) {
     case InstructionStorageSource::kRegister: {
       if (GetCurrentShader().HasRegisterDynamicAddressing()) {
-        u32 temp = PushSystemTemp();
-        temp_pushed_out = true;
-        u32 used_swizzle_components = 0;
-        for (u32 i = 0; i < static_cast<u32>(operand.component_count); ++i) {
-          if (!(needed_components & (1 << i))) {
-            continue;
-          }
-          SwizzleSource component = operand.GetComponent(i);
-          REX_ASSERT(component >= SwizzleSource::kX && component <= SwizzleSource::kW);
-          used_swizzle_components |=
-              1 << (static_cast<u32>(component) - std::to_underlying(SwizzleSource::kX));
+        if (is_relative) {
+          BoundRelativeIndex(operand.storage_addressing_mode, operand.storage_index, true,
+                             GetRegisterCount(), 0);
+          src = load_relative(dxbc::Src::X(0, dxbc::Index(system_temp_relative_index_, 0)));
+        } else {
+          u32 temp = PushSystemTemp();
+          temp_pushed_out = true;
+          REX_ASSERT(used_swizzle_components != 0);
+          a_.OpMov(dxbc::Dest::R(temp, used_swizzle_components), dxbc::Src::X(0, index));
+          src = dxbc::Src::R(temp);
         }
-        REX_ASSERT(used_swizzle_components != 0);
-        a_.OpMov(dxbc::Dest::R(temp, used_swizzle_components), dxbc::Src::X(0, index));
-        src = dxbc::Src::R(temp);
       } else {
         REX_ASSERT(operand.storage_addressing_mode == InstructionStorageAddressingMode::kAbsolute);
         src = dxbc::Src::R(index.index);
@@ -1132,11 +1150,16 @@ dxbc::Src DXBCShaderTranslator::LoadOperand(const InstructionOperand& operand,
           return dxbc::Src::LF(0.0f);
         }
         index.index = float_constant_index;
+        src = dxbc::Src::CB(cbuffer_index_float_constants_,
+                            std::to_underlying(CbufferRegister::kFloatConstants), index);
       } else {
         REX_ASSERT(constant_register_map.float_dynamic_addressing);
+        BoundRelativeIndex(operand.storage_addressing_mode, operand.storage_index, false,
+                           constant_register_map.float_count, 0);
+        src = load_relative(dxbc::Src::CB(cbuffer_index_float_constants_,
+                                          std::to_underlying(CbufferRegister::kFloatConstants),
+                                          dxbc::Index(system_temp_relative_index_, 0)));
       }
-      src = dxbc::Src::CB(cbuffer_index_float_constants_,
-                          std::to_underlying(CbufferRegister::kFloatConstants), index);
     } break;
     default:
       REX_UNHANDLED_CASE(operand.storage_source);
@@ -1155,6 +1178,27 @@ dxbc::Src DXBCShaderTranslator::LoadOperand(const InstructionOperand& operand,
   return src.WithModifiers(operand.is_absolute_value, operand.is_negated);
 }
 
+void DXBCShaderTranslator::BoundRelativeIndex(InstructionStorageAddressingMode addressing_mode,
+                                              u32 offset, bool is_register, u32 index_count,
+                                              u32 out_of_range_index) {
+  REX_ASSERT(system_temp_relative_index_ != UINT32_MAX);
+  REX_ASSERT(addressing_mode != InstructionStorageAddressingMode::kAbsolute);
+  dxbc::Dest index_dest(dxbc::Dest::R(system_temp_relative_index_, 0b0001));
+  dxbc::Src index_src(dxbc::Src::R(system_temp_relative_index_, dxbc::Src::kXXXX));
+  a_.OpIAdd(index_dest,
+            addressing_mode == InstructionStorageAddressingMode::kAddressRegisterRelative
+                ? dxbc::Src::R(system_temp_ps_pc_p0_a0_, dxbc::Src::kWWWW)
+                : dxbc::Src::R(system_temp_al_, dxbc::Src::kXXXX),
+            dxbc::Src::LU(offset));
+  if (is_register) {
+    a_.OpAnd(index_dest, index_src, dxbc::Src::LU(xenos::kMaxShaderTempRegisters - 1));
+  }
+  a_.OpULT(dxbc::Dest::R(system_temp_relative_index_, 0b0010), index_src,
+           dxbc::Src::LU(index_count));
+  a_.OpMovC(index_dest, dxbc::Src::R(system_temp_relative_index_, dxbc::Src::kYYYY), index_src,
+            dxbc::Src::LU(out_of_range_index));
+}
+
 void DXBCShaderTranslator::StoreResult(const InstructionResult& result, const dxbc::Src& src,
                                        bool can_store_memexport_address) {
   u32 used_write_mask = result.GetUsedWriteMask();
@@ -1170,15 +1214,11 @@ void DXBCShaderTranslator::StoreResult(const InstructionResult& result, const dx
     case InstructionStorageTarget::kRegister:
       if (GetCurrentShader().HasRegisterDynamicAddressing()) {
         dxbc::Index register_index(result.storage_index);
-        switch (result.storage_addressing_mode) {
-          case InstructionStorageAddressingMode::kAbsolute:
-            break;
-          case InstructionStorageAddressingMode::kAddressRegisterRelative:
-            register_index = dxbc::Index(system_temp_ps_pc_p0_a0_, 3, result.storage_index);
-            break;
-          case InstructionStorageAddressingMode::kLoopRelative:
-            register_index = dxbc::Index(system_temp_al_, 0, result.storage_index);
-            break;
+        if (result.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute) {
+          // Out of range goes to the extra register after the shader's registers.
+          BoundRelativeIndex(result.storage_addressing_mode, result.storage_index, true,
+                             GetRegisterCount(), GetRegisterCount());
+          register_index = dxbc::Index(system_temp_relative_index_, 0);
         }
         dest = dxbc::Dest::X(0, register_index);
       } else {
@@ -2946,7 +2986,8 @@ void DXBCShaderTranslator::WriteShaderCode() {
   }
   if (!is_depth_only_pixel_shader_ && GetCurrentShader().HasRegisterDynamicAddressing()) {
     REX_ASSERT(GetRegisterCount() != 0);
-    ao_.OpDclIndexableTemp(0, GetRegisterCount(), 4);
+    // One extra register takes relative stores out of range.
+    ao_.OpDclIndexableTemp(0, GetRegisterCount() + 1, 4);
   }
 
   size_t code_size_dwords = shader_code_.size();

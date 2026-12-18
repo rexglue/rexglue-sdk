@@ -18,6 +18,7 @@
 
 #include <rex/assert.h>
 #include "gpu/xenos/pipeline/render_target/cache.h"
+#include "gpu/xenos/pipeline/shader/float16_extended_range.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "gpu/xenos/draw_state.h"
 #include <rex/bit.h>
@@ -185,6 +186,38 @@ spv::Id SPIRVShaderTranslator::Float7e3To32(SPIRVBuilder& builder, spv::Id f10_u
   }
 
   return f32;
+}
+
+spv::Id SPIRVShaderTranslator::Float16x2ExtendedRangeToFloat32x2(SPIRVBuilder& builder,
+                                                                 spv::Id packed_uint,
+                                                                 spv::Id ext_inst_glsl_std_450) {
+  spv::Id type_bool = builder.makeBoolType();
+  spv::Id type_uint = builder.makeUintType(32);
+  spv::Id type_float = builder.makeFloatType(32);
+  spv::Id type_float2 = builder.makeVectorType(type_float, 2);
+
+  // Exponent 31 is finite. Move it down one exponent to convert, then double.
+  spv::Id reduce[2];
+  spv::Id scale[2];
+  for (u32 i = 0; i < 2; ++i) {
+    spv::Id exponent_mask = builder.makeUintConstant(float16::kExponentMask << (16 * i));
+    spv::Id exponent_31 = builder.createBinOp(
+        spv::OpIEqual, type_bool,
+        builder.createBinOp(spv::OpBitwiseAnd, type_uint, packed_uint, exponent_mask),
+        exponent_mask);
+    reduce[i] = builder.createTriOp(spv::OpSelect, type_uint, exponent_31,
+                                    builder.makeUintConstant(float16::kExponentOne << (16 * i)),
+                                    builder.makeUintConstant(0));
+    scale[i] =
+        builder.createTriOp(spv::OpSelect, type_float, exponent_31, builder.makeFloatConstant(2.0f),
+                            builder.makeFloatConstant(1.0f));
+  }
+  spv::Id unpacked = builder.CreateUnaryBuiltinCall(
+      type_float2, ext_inst_glsl_std_450, GLSLstd450UnpackHalf2x16,
+      builder.createBinOp(spv::OpISub, type_uint, packed_uint,
+                          builder.createBinOp(spv::OpBitwiseOr, type_uint, reduce[0], reduce[1])));
+  return builder.createBinOp(spv::OpFMul, type_float2, unpacked,
+                             builder.createCompositeConstruct(type_float2, {scale[0], scale[1]}));
 }
 
 spv::Id SPIRVShaderTranslator::PreClampedDepthTo20e4(SPIRVBuilder& builder, spv::Id f32_scalar,
@@ -1282,11 +1315,15 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
           builder_->getBuildPoint()->addInstruction(std::move(color_rgba_shuffle_op));
         }
 
-        if (color_target_index == 0) {
-          const Modification::PixelShaderModification pixel_modification =
-              GetSPIRVShaderModification().pixel;
+        const Modification::PixelShaderModification pixel_modification =
+            GetSPIRVShaderModification().pixel;
+        const bool premultiply_color =
+            (pixel_modification.premultiply_color_by_source_alpha >> color_target_index) & 1;
+        const bool premultiply_alpha =
+            (pixel_modification.premultiply_alpha_by_source_alpha >> color_target_index) & 1;
+        if (premultiply_color || premultiply_alpha) {
           spv::Id source_alpha = builder_->createCompositeExtract(color, type_float, 3);
-          if (pixel_modification.rt0_premultiply_color_by_source_alpha) {
+          if (premultiply_color) {
             color = builder_->createCompositeInsert(
                 builder_->CreateNoContractionBinOp(
                     spv::OpFMul, type_float, builder_->createCompositeExtract(color, type_float, 0),
@@ -1303,7 +1340,7 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
                     source_alpha),
                 color, type_float4, 2);
           }
-          if (pixel_modification.rt0_premultiply_alpha_by_source_alpha) {
+          if (premultiply_alpha) {
             color = builder_->createCompositeInsert(
                 builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, source_alpha,
                                                    source_alpha),
@@ -1628,6 +1665,24 @@ spv::Id SPIRVShaderTranslator::FSIAddSampleOffset(spv::Id sample_0_address, u32 
   return builder_->createBinOp(spv::OpIAdd, type_int, sample_0_address, sample_offset);
 }
 
+void SPIRVShaderTranslator::FSILoadLateDepthAndSlope() {
+  if (FSIIsDepthStencilEarly() || FSIIsDepthStencilOff() || GetCurrentShader().IsDepthWritten()) {
+    return;
+  }
+  REX_ASSERT(input_fragment_coordinates_ != spv::NoResult);
+  id_vector_temp_.clear();
+  id_vector_temp_.push_back(builder_->makeIntConstant(2));
+  main_fsi_late_depth_unbiased_ = builder_->createLoad(
+      builder_->createAccessChain(spv::StorageClassInput, input_fragment_coordinates_,
+                                  id_vector_temp_),
+      spv::NoPrecision);
+  builder_->addCapability(spv::CapabilityDerivativeControl);
+  main_fsi_late_depth_dxy_[0] =
+      builder_->createUnaryOp(spv::OpDPdxCoarse, type_float, main_fsi_late_depth_unbiased_);
+  main_fsi_late_depth_dxy_[1] =
+      builder_->createUnaryOp(spv::OpDPdyCoarse, type_float, main_fsi_late_depth_unbiased_);
+}
+
 void SPIRVShaderTranslator::FSIDepthStencilTest(spv::Id msaa_samples,
                                                 bool sample_mask_potentially_narrowed_previously) {
   bool is_early = FSIIsDepthStencilEarly();
@@ -1649,6 +1704,11 @@ void SPIRVShaderTranslator::FSIDepthStencilTest(spv::Id msaa_samples,
   if (shader_writes_depth) {
     REX_ASSERT(var_main_fragment_depth_ != spv::NoResult);
     center_depth32_unbiased = builder_->createLoad(var_main_fragment_depth_, spv::NoPrecision);
+  } else if (!is_early) {
+    // The late test may be in the branch on a pixel not killed, so use the start's derivatives.
+    REX_ASSERT(main_fsi_late_depth_unbiased_ != spv::NoResult);
+    center_depth32_unbiased = main_fsi_late_depth_unbiased_;
+    depth_dxy = main_fsi_late_depth_dxy_;
   } else {
     REX_ASSERT(input_fragment_coordinates_ != spv::NoResult);
     id_vector_temp_.clear();

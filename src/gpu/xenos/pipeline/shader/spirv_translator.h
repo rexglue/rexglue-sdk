@@ -40,7 +40,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * Added to PipelineDescription::kVersion for the pipeline storage version. Only ever increase
      * it, on incompatible layout changes.
      */
-    static constexpr u32 kVersion = 14;
+    static constexpr u32 kVersion = 15;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
     enum class DepthStencilMode : u32 {
@@ -86,9 +86,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       /** Set for point primitives and clear for others when param_gen_enable is set. */
       u32 param_gen_point : 1;
       DepthStencilMode depth_stencil_mode : 3;
-      /** Host render targets, from draw_state::GetMinMaxSourceAlphaPremultiply. */
-      u32 rt0_premultiply_color_by_source_alpha : 1;
-      u32 rt0_premultiply_alpha_by_source_alpha : 1;
+      /**
+       * Host render targets, a bit per render target, from
+       * draw_state::GetMinMaxSourceAlphaPremultiplyMasks.
+       */
+      u32 premultiply_color_by_source_alpha : xenos::kMaxColorRenderTargets;
+      u32 premultiply_alpha_by_source_alpha : xenos::kMaxColorRenderTargets;
     } pixel;
     /**
      * Pixel modification on the fragment shader interlock. The fields after param_gen_point reuse
@@ -503,6 +506,16 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   static spv::Id Float7e3To32(SPIRVBuilder& builder, spv::Id f10_uint_scalar, u32 f10_shift,
                               bool result_as_uint, spv::Id ext_inst_glsl_std_450);
   /**
+   * Unpacks two Xenos float16 values with the extended range, as UnpackHalf2x16 but with exponent
+   * 31 read as finite values.
+   *
+   * @param packed_uint Uint holding x in the low half and y in the high half.
+   * @param ext_inst_glsl_std_450 ID of the imported GLSL.std.450 instruction set.
+   * @return ID of the float2.
+   */
+  static spv::Id Float16x2ExtendedRangeToFloat32x2(SPIRVBuilder& builder, spv::Id packed_uint,
+                                                   spv::Id ext_inst_glsl_std_450);
+  /**
    * Converts a depth value clamped to [0, 2) to 20e4 float with zeros in bits 24:31, rounding to
    * nearest even or towards zero.
    *
@@ -792,6 +805,19 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * @return ID of the product, or +0 when an operand is 0.
    */
   spv::Id ZeroIfAnyOperandIsZero(spv::Id value, spv::Id operand_0_abs, spv::Id operand_1_abs);
+
+  /** Emits the shared ALU code steps, see alu_precision_code.h. */
+  class ALUCodeEmitter;
+  /**
+   * Guest ALU sums and products of floats or float vectors. In vertex shaders they are cut toward
+   * zero as the console does, with the steps of alu_precision_code.h, and in pixel shaders they are
+   * the host's.
+   */
+  spv::Id ALUAdd(spv::Id a, spv::Id b);
+  spv::Id ALUSubtract(spv::Id a, spv::Id b);
+  spv::Id ALUMultiply(spv::Id a, spv::Id b);
+  /** Only in vertex shaders. */
+  spv::Id ALUMultiplyAdd(spv::Id a, spv::Id b, spv::Id c);
   /**
    * Conditionally discards the current fragment and changes the build point. Outstanding memory
    * exports are performed first.
@@ -1012,8 +1038,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id FSIAddSampleOffset(spv::Id sample_0_address, u32 sample_index,
                              spv::Id is_64bpp = spv::NoResult);
   /**
-   * Updates main_fsi_sample_mask_. Takes derivatives of the fragment depth, so it needs uniform
-   * control flow.
+   * Updates main_fsi_sample_mask_. The early test takes the derivatives of the fragment depth
+   * itself, so it needs uniform control flow. The late test may run in non-uniform control flow
+   * and uses the depth and derivatives taken by FSILoadLateDepthAndSlope.
    *
    * Per sample depths are computed manually since interpolateAtSample(gl_FragCoord) is invalid in
    * GLSL. The polygon offset is applied at the center without clamping so that derivatives scaled
@@ -1026,6 +1053,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * @param sample_mask_potentially_narrowed_previously True when the sample mask may be narrowed.
    */
   void FSIDepthStencilTest(spv::Id msaa_samples, bool sample_mask_potentially_narrowed_previously);
+  /**
+   * For a late depth and stencil test of the raster depth, takes the depth and its derivatives at
+   * the start of the shader, before the branches on kill and the sample mask.
+   */
+  void FSILoadLateDepthAndSlope();
   /**
    * Returns the first and second 32 bits as two uints. NaN is flushed to 0 rather than the minimum
    * value, and the extended range Xenos float16 is unsupported.
@@ -1365,6 +1397,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * the shader for samples in main_fsi_sample_mask_ not discarded after the early test.
    */
   std::array<spv::Id, 4> main_fsi_late_write_depth_stencil_;
+  /**
+   * Float raster depth and its coarse x and y derivatives for the late depth and stencil test,
+   * taken at the start of the shader in uniform control flow, or spv::NoResult when unused.
+   */
+  spv::Id main_fsi_late_depth_unbiased_;
+  std::array<spv::Id, 2> main_fsi_late_depth_dxy_;
   spv::Block* main_fsi_early_depth_stencil_execute_quad_merge_;
   spv::Block* main_loop_header_;
   spv::Block* main_loop_continue_;

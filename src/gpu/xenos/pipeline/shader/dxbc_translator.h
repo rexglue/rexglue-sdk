@@ -72,7 +72,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
      * Layout version in 0xYYYYMMDD form, added to PipelineDescription::kVersion for the pipeline
      * storage version. Only ever increase it, on incompatible layout changes.
      */
-    static constexpr u32 kVersion = 0x20261208;
+    static constexpr u32 kVersion = 0x20261209;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
     enum class DepthStencilMode : u32 {
@@ -126,9 +126,6 @@ class DXBCShaderTranslator : public ShaderTranslator {
        * xenos::MSAASamples, read through GetROVMSAASamples.
        */
       DepthStencilMode depth_stencil_mode : 2;
-      /** Without ROV, from draw_state::GetMinMaxSourceAlphaPremultiply. */
-      u32 rt0_premultiply_color_by_source_alpha : 1;
-      u32 rt0_premultiply_alpha_by_source_alpha : 1;
       /** With ROV, set when the draw has no depth or stencil test or write. */
       u32 rov_depth_stencil_disabled : 1;
       /** With ROV, 0 for the run-time format, else EncodeROVColorFormat of the format. */
@@ -138,6 +135,22 @@ class DXBCShaderTranslator : public ShaderTranslator {
       /** With ROV, set when every render target the draw writes has no blending. */
       u32 rov_no_blend : 1;
     } pixel;
+    /**
+     * Pixel modification without ROV. The fields after depth_stencil_mode reuse the ROV fields of
+     * pixel.
+     */
+    struct PixelShaderRTVModification {
+      u32 interpolator_mask : xenos::kMaxInterpolators;
+      u32 interpolators_centroid : xenos::kMaxInterpolators;
+      u32 param_gen_enable : 1;
+      u32 param_gen_interpolator : 4;
+      u32 param_gen_point : 1;
+      u32 dynamic_addressable_register_count : 8;
+      DepthStencilMode depth_stencil_mode : 2;
+      /** A bit per render target, from draw_state::GetMinMaxSourceAlphaPremultiplyMasks. */
+      u32 premultiply_color_by_source_alpha : xenos::kMaxColorRenderTargets;
+      u32 premultiply_alpha_by_source_alpha : xenos::kMaxColorRenderTargets;
+    } pixel_rtv;
 
     /** Render targets 0 to this count - 1 can have a ROV format fixed at translation. */
     static constexpr u32 kROVColorFormatRenderTargets = 3;
@@ -852,6 +865,16 @@ class DXBCShaderTranslator : public ShaderTranslator {
   void ROVUnpackColor(u32 rt_index, u32 packed_temp, u32 packed_temp_components, u32 color_temp,
                       u32 temp1, u32 temp1_component, u32 temp2, u32 temp2_component);
   /**
+   * Converts Xenos float16 with the extended range in the low 16 bits of components, with zeros
+   * above, to float32, as f16tof32 but with exponent 31 read as finite values. Pushes and pops two
+   * temporaries.
+   *
+   * @param dest_temp Temporary register receiving the float32 values, may be src_temp.
+   * @param src_temp Temporary register holding the float16 values.
+   * @param components Mask of the components to convert.
+   */
+  void F16ExtendedRangeToFloat32(u32 dest_temp, u32 src_temp, u32 components);
+  /**
    * Packs a float32x4 color from color_temp to a 32bpp or 64bpp value in
    * packed_temp.packed_temp_components using two temporary VGPRs.
    *
@@ -977,6 +1000,13 @@ class DXBCShaderTranslator : public ShaderTranslator {
   dxbc::Src LoadOperand(const InstructionOperand& operand, u32 needed_components,
                         bool& temp_pushed_out);
   /**
+   * Writes a0 or aL plus offset to system_temp_relative_index_.x, wrapped to 64 for registers,
+   * with .y set to whether it is below index_count. An index out of range becomes
+   * out_of_range_index.
+   */
+  void BoundRelativeIndex(InstructionStorageAddressingMode addressing_mode, u32 offset,
+                          bool is_register, u32 index_count, u32 out_of_range_index);
+  /**
    * Writes src, which must be usable as a vector `mov` source including to x#, to an instruction
    * result target.
    *
@@ -1060,6 +1090,15 @@ class DXBCShaderTranslator : public ShaderTranslator {
    * @param mantissa_bits The mantissa bits to keep, 1 to 22.
    */
   void ReduceFloatPrecision(const dxbc::Dest& dest, const dxbc::Src& value, u32 mantissa_bits);
+
+  /** Emits the shared ALU code steps into new system temps, see alu_precision_code.h. */
+  class ALUCodeEmitter;
+  /**
+   * Writes a guest ALU sum or product to dest. In vertex shaders it is cut toward zero as the
+   * console does, with the steps of alu_precision_code.h, and in pixel shaders it is the host's.
+   */
+  void EmitALUAdd(const dxbc::Dest& dest, const dxbc::Src& a, const dxbc::Src& b);
+  void EmitALUMultiply(const dxbc::Dest& dest, const dxbc::Src& a, const dxbc::Src& b);
   void ProcessScalarAluOperation(const ParsedALUInstruction& instr,
                                  u8 memexport_em_potentially_written_before,
                                  bool& predicate_written);
@@ -1237,6 +1276,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
    * vfetch_mini.
    */
   u32 system_temp_grad_v_vfetch_address_;
+  /** Allocated only with relative addressing: the bounded index in .x and if in range in .y. */
+  u32 system_temp_relative_index_;
 
   /**
    * Bool constant index of the processed exec condition, or kCfExecBoolConstantNone when

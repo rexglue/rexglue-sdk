@@ -9,14 +9,18 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <array>
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <span>
 
 #include <SPIRV/GLSL.std.450.h>
 
 #include <rex/assert.h>
+#include "gpu/xenos/pipeline/shader/alu_precision_code.h"
+#include "gpu/xenos/pipeline/shader/spirv_alu_code_emitter.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include <rex/bit.h>
 
@@ -36,6 +40,39 @@ spv::Id SPIRVShaderTranslator::ZeroIfAnyOperandIsZero(spv::Id value, spv::Id ope
                                                            operand_0_abs, operand_1_abs),
                             const_float_vectors_0[num_components - 1]),
       const_float_vectors_0[num_components - 1], value);
+}
+
+spv::Id SPIRVShaderTranslator::ALUAdd(spv::Id a, spv::Id b) {
+  if (!IsVertexShader()) {
+    return builder_->CreateNoContractionBinOp(spv::OpFAdd, builder_->getTypeId(a), a, b);
+  }
+  ALUCodeEmitter emitter(*this, static_cast<u32>(builder_->getNumComponents(a)));
+  return emitter.FromBits(alu::SumCodeEmitter(emitter).Add(emitter.Bits(a), emitter.Bits(b)));
+}
+
+spv::Id SPIRVShaderTranslator::ALUSubtract(spv::Id a, spv::Id b) {
+  if (!IsVertexShader()) {
+    return builder_->CreateNoContractionBinOp(spv::OpFSub, builder_->getTypeId(a), a, b);
+  }
+  // Flips the sign of a NaN too, as the console does.
+  ALUCodeEmitter emitter(*this, static_cast<u32>(builder_->getNumComponents(b)));
+  return ALUAdd(a, emitter.FromBits(emitter.Int(alu::IntOp::kXor, emitter.Bits(b),
+                                                emitter.Constant(UINT32_C(0x80000000)))));
+}
+
+spv::Id SPIRVShaderTranslator::ALUMultiply(spv::Id a, spv::Id b) {
+  if (!IsVertexShader()) {
+    return builder_->CreateNoContractionBinOp(spv::OpFMul, builder_->getTypeId(a), a, b);
+  }
+  ALUCodeEmitter emitter(*this, static_cast<u32>(builder_->getNumComponents(a)));
+  return emitter.FromBits(alu::SumCodeEmitter(emitter).Multiply(emitter.Bits(a), emitter.Bits(b)));
+}
+
+spv::Id SPIRVShaderTranslator::ALUMultiplyAdd(spv::Id a, spv::Id b, spv::Id c) {
+  REX_ASSERT(IsVertexShader());
+  ALUCodeEmitter emitter(*this, static_cast<u32>(builder_->getNumComponents(a)));
+  return emitter.FromBits(
+      alu::SumCodeEmitter(emitter).MultiplyAdd(emitter.Bits(a), emitter.Bits(b), emitter.Bits(c)));
 }
 
 void SPIRVShaderTranslator::KillPixel(spv::Id condition,
@@ -150,12 +187,10 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
 
   switch (instr.vector_opcode) {
     case xenos::ucode::AluVectorOpcode::kAdd: {
-      return builder_->CreateNoContractionBinOp(
-          spv::OpFAdd, result_type,
-          GetOperandComponents(operand_storage[0], instr.vector_operands[0],
-                               used_result_components),
-          GetOperandComponents(operand_storage[1], instr.vector_operands[1],
-                               used_result_components));
+      return ALUAdd(GetOperandComponents(operand_storage[0], instr.vector_operands[0],
+                                         used_result_components),
+                    GetOperandComponents(operand_storage[1], instr.vector_operands[1],
+                                         used_result_components));
     }
     case xenos::ucode::AluVectorOpcode::kMul:
     case xenos::ucode::AluVectorOpcode::kMad: {
@@ -164,8 +199,12 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
         multiplicands[i] = GetOperandComponents(operand_storage[i], instr.vector_operands[i],
                                                 used_result_components);
       }
-      spv::Id result = builder_->CreateNoContractionBinOp(spv::OpFMul, result_type,
-                                                          multiplicands[0], multiplicands[1]);
+      if (IsVertexShader() && instr.vector_opcode == xenos::ucode::AluVectorOpcode::kMad) {
+        return ALUMultiplyAdd(multiplicands[0], multiplicands[1],
+                              GetOperandComponents(operand_storage[2], instr.vector_operands[2],
+                                                   used_result_components));
+      }
+      spv::Id result = ALUMultiply(multiplicands[0], multiplicands[1]);
       u32 multiplicands_different =
           used_result_components &
           ~instr.vector_operands[0].GetIdenticalComponents(instr.vector_operands[1]);
@@ -241,10 +280,8 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
         }
       }
       if (instr.vector_opcode == xenos::ucode::AluVectorOpcode::kMad) {
-        result = builder_->CreateNoContractionBinOp(
-            spv::OpFAdd, result_type, result,
-            GetOperandComponents(operand_storage[2], instr.vector_operands[2],
-                                 used_result_components));
+        result = ALUAdd(result, GetOperandComponents(operand_storage[2], instr.vector_operands[2],
+                                                     used_result_components));
       }
       return result;
     }
@@ -398,6 +435,25 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
       for (u32 i = 0; i < 2; ++i) {
         operands[i] =
             GetOperandComponents(operand_storage[i], instr.vector_operands[i], component_mask);
+      }
+      if (IsVertexShader()) {
+        ALUCodeEmitter emitter(*this);
+        std::array<spv::Id, 4> operand_bits[2];
+        for (u32 i = 0; i < 2; ++i) {
+          for (u32 j = 0; j < component_count; ++j) {
+            operand_bits[i][j] =
+                emitter.Bits(builder_->createCompositeExtract(operands[i], type_float, j));
+          }
+        }
+        spv::Id addend_bits = spv::NoResult;
+        if (instr.vector_opcode == xenos::ucode::AluVectorOpcode::kDp2Add) {
+          addend_bits = emitter.Bits(
+              GetOperandComponents(operand_storage[2], instr.vector_operands[2], 0b0001));
+        }
+        return emitter.FromBits(alu::SumCodeEmitter(emitter).Dot(
+            std::span(operand_bits[0]).first(component_count),
+            std::span(operand_bits[1]).first(component_count),
+            addend_bits != spv::NoResult ? &addend_bits : nullptr));
       }
       u32 different = component_mask &
                       ~instr.vector_operands[0].GetIdenticalComponents(instr.vector_operands[1]);
@@ -806,20 +862,20 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
     case xenos::ucode::AluScalarOpcode::kSubs: {
       spv::Id a, b;
       GetOperandScalarXY(operand_storage[0], instr.scalar_operands[0], a, b);
-      return builder_->CreateNoContractionBinOp(
-          static_cast<spv::Op>(kOps[static_cast<size_t>(instr.scalar_opcode)]), type_float, a, b);
+      return instr.scalar_opcode == xenos::ucode::AluScalarOpcode::kAdds ? ALUAdd(a, b)
+                                                                         : ALUSubtract(a, b);
     }
     case xenos::ucode::AluScalarOpcode::kAddsPrev:
     case xenos::ucode::AluScalarOpcode::kSubsPrev: {
-      return builder_->CreateNoContractionBinOp(
-          static_cast<spv::Op>(kOps[static_cast<size_t>(instr.scalar_opcode)]), type_float,
-          GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001),
-          builder_->createLoad(var_main_previous_scalar_, spv::NoPrecision));
+      spv::Id a = GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001);
+      spv::Id ps = builder_->createLoad(var_main_previous_scalar_, spv::NoPrecision);
+      return instr.scalar_opcode == xenos::ucode::AluScalarOpcode::kAddsPrev ? ALUAdd(a, ps)
+                                                                             : ALUSubtract(a, ps);
     }
     case xenos::ucode::AluScalarOpcode::kMuls: {
       spv::Id a, b;
       GetOperandScalarXY(operand_storage[0], instr.scalar_operands[0], a, b);
-      spv::Id result = builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, a, b);
+      spv::Id result = ALUMultiply(a, b);
       if (a != b) {
         result = ZeroIfAnyOperandIsZero(result, GetAbsoluteOperand(a, instr.scalar_operands[0]),
                                         GetAbsoluteOperand(b, instr.scalar_operands[0]));
@@ -829,7 +885,7 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
     case xenos::ucode::AluScalarOpcode::kMulsPrev: {
       spv::Id a = GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001);
       spv::Id ps = builder_->createLoad(var_main_previous_scalar_, spv::NoPrecision);
-      spv::Id result = builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, a, ps);
+      spv::Id result = ALUMultiply(a, ps);
       return ZeroIfAnyOperandIsZero(
           result, GetAbsoluteOperand(a, instr.scalar_operands[0]),
           builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450FAbs, ps));
@@ -870,7 +926,7 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
             instr.scalar_operands[0].GetComponent(0) != instr.scalar_operands[0].GetComponent(1)
                 ? GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001)
                 : b;
-        product = builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, a, ps);
+        product = ALUMultiply(a, ps);
         product = ZeroIfAnyOperandIsZero(product, GetAbsoluteOperand(a, instr.scalar_operands[0]),
                                          ps_abs);
       }
@@ -1093,8 +1149,7 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
           GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001);
       spv::Id operand_1 =
           GetOperandComponents(operand_storage[1], instr.scalar_operands[1], 0b0001);
-      spv::Id result =
-          builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, operand_0, operand_1);
+      spv::Id result = ALUMultiply(operand_0, operand_1);
       if (!(instr.scalar_operands[0].GetIdenticalComponents(instr.scalar_operands[1]) & 0b0001)) {
         result =
             ZeroIfAnyOperandIsZero(result, GetAbsoluteOperand(operand_0, instr.scalar_operands[0]),
@@ -1106,10 +1161,12 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
     case xenos::ucode::AluScalarOpcode::kAddsc1:
     case xenos::ucode::AluScalarOpcode::kSubsc0:
     case xenos::ucode::AluScalarOpcode::kSubsc1: {
-      return builder_->CreateNoContractionBinOp(
-          static_cast<spv::Op>(kOps[static_cast<size_t>(instr.scalar_opcode)]), type_float,
-          GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001),
-          GetOperandComponents(operand_storage[1], instr.scalar_operands[1], 0b0001));
+      spv::Id a = GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001);
+      spv::Id b = GetOperandComponents(operand_storage[1], instr.scalar_operands[1], 0b0001);
+      return instr.scalar_opcode == xenos::ucode::AluScalarOpcode::kAddsc0 ||
+                     instr.scalar_opcode == xenos::ucode::AluScalarOpcode::kAddsc1
+                 ? ALUAdd(a, b)
+                 : ALUSubtract(a, b);
     }
 
     case xenos::ucode::AluScalarOpcode::kRetainPrev:

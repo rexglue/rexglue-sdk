@@ -757,12 +757,11 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
         modification.pixel.depth_stencil_mode = DepthStencilMode::kNoModifiers;
       }
     }
-    if (shader.IsColorTargetWritten(0)) {
-      const draw_state::MinMaxSourceAlphaPremultiply premultiply =
-          draw_state::GetMinMaxSourceAlphaPremultiply(regs);
-      modification.pixel.rt0_premultiply_color_by_source_alpha = premultiply.color;
-      modification.pixel.rt0_premultiply_alpha_by_source_alpha = premultiply.alpha;
-    }
+    const draw_state::MinMaxSourceAlphaPremultiplyMasks premultiply =
+        draw_state::GetMinMaxSourceAlphaPremultiplyMasks(
+            regs, draw_state::GetNormalizedColorMask(regs, shader.GetWritesColorTargets()));
+    modification.pixel.premultiply_color_by_source_alpha = premultiply.color;
+    modification.pixel.premultiply_alpha_by_source_alpha = premultiply.alpha;
   } else {
     SPIRVShaderTranslator::SetInterlockPixelModification(
         modification,

@@ -492,9 +492,11 @@ InterlockPixelShaderSpecialization GetInterlockPixelShaderSpecialization(
   return specialization;
 }
 
-MinMaxSourceAlphaPremultiply GetMinMaxSourceAlphaPremultiply(const xenos::RegisterFile& regs) {
-  auto blend_control =
-      regs.Get<xenos::reg::RB_BLENDCONTROL>(xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[0]);
+MinMaxSourceAlphaPremultiply GetMinMaxSourceAlphaPremultiply(const xenos::RegisterFile& regs,
+                                                             u32 rt_index) {
+  REX_ASSERT(rt_index < xenos::kMaxColorRenderTargets);
+  auto blend_control = regs.Get<xenos::reg::RB_BLENDCONTROL>(
+      xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[rt_index]);
   auto is_min_max = [](xenos::BlendOp op) {
     return op == xenos::BlendOp::kMin || op == xenos::BlendOp::kMax;
   };
@@ -507,8 +509,10 @@ MinMaxSourceAlphaPremultiply GetMinMaxSourceAlphaPremultiply(const xenos::Regist
   premultiply.color = is_min_max(blend_control.color_comb_fcn) &&
                       blend_control.color_srcblend == xenos::BlendFactor::kSrcAlpha &&
                       blend_control.color_destblend == xenos::BlendFactor::kOne;
+  // In the alpha slot, SRC_COLOR reads the source alpha, as SRC_ALPHA does.
   premultiply.alpha = is_min_max(blend_control.alpha_comb_fcn) &&
-                      blend_control.alpha_srcblend == xenos::BlendFactor::kSrcAlpha &&
+                      (blend_control.alpha_srcblend == xenos::BlendFactor::kSrcAlpha ||
+                       blend_control.alpha_srcblend == xenos::BlendFactor::kSrcColor) &&
                       blend_control.alpha_destblend == xenos::BlendFactor::kOne &&
                       (is_min_max(blend_control.color_comb_fcn) ||
                        !(reads_source_alpha(blend_control.color_srcblend) ||
@@ -537,6 +541,22 @@ bool IsMemExportStreamWritten(const xenos::MemExportStream& stream) {
   return IsMemExportStreamAddressValid(stream) &&
          xenos::FormatInfo::Get(static_cast<xenos::TextureFormat>(stream.format))->type ==
              xenos::FormatType::kResolvable;
+}
+
+MinMaxSourceAlphaPremultiplyMasks GetMinMaxSourceAlphaPremultiplyMasks(
+    const xenos::RegisterFile& regs, u32 normalized_color_mask) {
+  MinMaxSourceAlphaPremultiplyMasks masks;
+  for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+    const u32 rt_write_mask = (normalized_color_mask >> (4 * i)) & 0b1111;
+    if (!rt_write_mask) {
+      continue;
+    }
+    const MinMaxSourceAlphaPremultiply premultiply = GetMinMaxSourceAlphaPremultiply(regs, i);
+    // Only the written components need the factor.
+    masks.color |= u32{premultiply.color && (rt_write_mask & 0b0111) != 0} << i;
+    masks.alpha |= u32{premultiply.alpha && (rt_write_mask & 0b1000) != 0} << i;
+  }
+  return masks;
 }
 
 void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,

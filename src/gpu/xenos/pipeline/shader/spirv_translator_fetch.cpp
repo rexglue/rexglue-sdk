@@ -203,8 +203,7 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
         } else {
           word = words;
         }
-        word = builder_->CreateUnaryBuiltinCall(type_float2, ext_inst_glsl_std_450_,
-                                                GLSLstd450UnpackHalf2x16, word);
+        word = Float16x2ExtendedRangeToFloat32x2(*builder_, word, ext_inst_glsl_std_450_);
         if (word_needed_components != 0b11) {
           word = builder_->createCompositeExtract(word, type_float,
                                                   (word_needed_components & 0b01) ? 0 : 1);
@@ -239,17 +238,20 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
         result = builder_->createUnaryOp(spv::OpConvertUToF, result_type, words);
       }
       if (!instr.attributes.is_integer) {
+        // One used component gives a scalar, which OpVectorTimesScalar does not take.
+        spv::Op scale_mul_op =
+            used_format_component_count > 1 ? spv::OpVectorTimesScalar : spv::OpFMul;
         if (instr.attributes.is_signed) {
           switch (instr.attributes.signed_rf_mode) {
             case xenos::SignedRepeatingFractionMode::kZeroClampMinusOne:
               result = builder_->CreateNoContractionBinOp(
-                  spv::OpVectorTimesScalar, result_type, result,
+                  scale_mul_op, result_type, result,
                   builder_->makeFloatConstant(1.0f / 2147483647.0f));
               // 1/(2^31-1) rounds to 1/2^31 as float32, so no clamp to -1 when signed.
               break;
             case xenos::SignedRepeatingFractionMode::kNoZero: {
               result = builder_->CreateNoContractionBinOp(
-                  spv::OpVectorTimesScalar, result_type, result,
+                  scale_mul_op, result_type, result,
                   builder_->makeFloatConstant(1.0f / 2147483647.5f));
               spv::Id const_no_zero = builder_->makeFloatConstant(0.5f / 2147483647.5f);
               if (used_format_component_count > 1) {
@@ -265,9 +267,8 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
               REX_UNHANDLED_CASE(instr.attributes.signed_rf_mode);
           }
         } else {
-          result =
-              builder_->CreateNoContractionBinOp(spv::OpVectorTimesScalar, result_type, result,
-                                                 builder_->makeFloatConstant(1.0f / 4294967295.0f));
+          result = builder_->CreateNoContractionBinOp(
+              scale_mul_op, result_type, result, builder_->makeFloatConstant(1.0f / 4294967295.0f));
         }
       }
       break;
@@ -399,8 +400,10 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
 
   if (result != spv::NoResult) {
     if (instr.attributes.exp_adjust) {
+      spv::Id adjusted_type = builder_->getTypeId(result);
       result = builder_->CreateNoContractionBinOp(
-          spv::OpVectorTimesScalar, builder_->getTypeId(result), result,
+          builder_->isVectorType(adjusted_type) ? spv::OpVectorTimesScalar : spv::OpFMul,
+          adjusted_type, result,
           builder_->makeFloatConstant(std::ldexp(1.0f, instr.attributes.exp_adjust)));
     }
 
@@ -1528,9 +1531,16 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                                                             builder_->makeUintConstant(26),
                                                             builder_->makeUintConstant(6)),
                                       builder_->makeUintConstant(1)));
+            spv::Id layer_fetch_constant_word_5 = load_fetch_constant_word(5);
             spv::Id layer_border_color_index = builder_->createTriOp(
-                spv::OpBitFieldUExtract, type_uint, load_fetch_constant_word(5), const_uint_0_,
+                spv::OpBitFieldUExtract, type_uint, layer_fetch_constant_word_5, const_uint_0_,
                 builder_->makeUintConstant(2));
+            // ForceBCWToMax makes W white.
+            spv::Id layer_border_w_is_max = builder_->createBinOp(
+                spv::OpINotEqual, type_bool,
+                builder_->createBinOp(spv::OpBitwiseAnd, type_uint, layer_fetch_constant_word_5,
+                                      builder_->makeUintConstant(UINT32_C(1) << 2)),
+                const_uint_0_);
             spv::Id layer_border_is_white = builder_->createBinOp(
                 spv::OpIEqual, type_bool, layer_border_color_index, builder_->makeUintConstant(1));
             spv::Id layer_border_is_ycbcr_0 = builder_->createBinOp(
@@ -1556,9 +1566,11 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                     builder_->createBinOp(spv::OpLogicalOr, type_bool, layer_border_is_ycbcr_0,
                                           layer_border_is_ycbcr_1),
                     const_float_half, const_float_zero)));
-            id_vector_temp_.push_back(builder_->createTriOp(spv::OpSelect, type_float,
-                                                            layer_border_is_white, const_float_one,
-                                                            const_float_zero));
+            id_vector_temp_.push_back(builder_->createTriOp(
+                spv::OpSelect, type_float,
+                builder_->createBinOp(spv::OpLogicalOr, type_bool, layer_border_is_white,
+                                      layer_border_w_is_max),
+                const_float_one, const_float_zero));
             spv::Id layer_border_color =
                 builder_->createCompositeConstruct(type_float4, id_vector_temp_);
             auto apply_layer_border = [&](spv::Id layer_index, spv::Id sample_result) {
