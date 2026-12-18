@@ -29,7 +29,6 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/draw_state.h"
-#include "gpu/xenos/occlusion_samples.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
@@ -4787,20 +4786,32 @@ bool D3D12CommandProcessor::EndGuestOcclusionQuery(xenos::DepthSampleCounts* sam
     return false;
   }
 
-  u32 scale_x = texture_cache_ ? texture_cache_->GetDrawResolutionScaleX() : 1;
-  u32 scale_y = texture_cache_ ? texture_cache_->GetDrawResolutionScaleY() : 1;
-  u32 samples =
-      NormalizeOcclusionSamples(occlusion_query_readback_mapping_[host_index], scale_x, scale_y);
+  u64 samples = occlusion_query_readback_mapping_[host_index];
+  samples = NormalizeOcclusionSamples(samples);
   WriteGuestOcclusionResult(sample_counts, samples);
   return true;
 }
 
+u64 D3D12CommandProcessor::NormalizeOcclusionSamples(u64 samples) const {
+  if (samples == 0 || !texture_cache_) {
+    return samples;
+  }
+  u64 scale_x = texture_cache_->GetDrawResolutionScaleX();
+  u64 scale_y = texture_cache_->GetDrawResolutionScaleY();
+  u64 scale = scale_x * scale_y;
+  if (scale <= 1) {
+    return samples;
+  }
+  return (samples + (scale >> 1)) / scale;
+}
+
 void D3D12CommandProcessor::WriteGuestOcclusionResult(xenos::DepthSampleCounts* sample_counts,
-                                                      u32 samples) {
+                                                      u64 samples) {
   if (!sample_counts) {
     return;
   }
-  WriteSampleCounts(*sample_counts, samples);
+  u32 clamped = samples > static_cast<u64>(UINT32_MAX) ? UINT32_MAX : static_cast<u32>(samples);
+  WriteSampleCounts(*sample_counts, clamped);
   REX_PERF_INC("zpd_host_results");
 }
 
