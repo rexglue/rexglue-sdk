@@ -1006,8 +1006,8 @@ REX_TEST_CASE("DXBC converts fixed point fetches like the CPU model", "[gpu]") {
                 if (sign == Sign::kUnsignedBiased) {
                   value[i] = rex::gpu::DecodeTextureUnsignedBiased(
                       value[i], field,
-                      (draw.texture_conversion_bits & rex::gpu::kTextureConversionFractionBit) !=
-                          0);
+                      (draw.texture_conversion_bits & rex::gpu::kTextureConversionFractionBit) != 0,
+                      true);
                 } else if (sign == Sign::kGamma) {
                   value[i] = rex::gpu::ConvertTextureGamma(
                       value[i], point_sampling_possible && point_sampled);

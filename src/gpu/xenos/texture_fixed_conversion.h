@@ -217,14 +217,18 @@ inline f32 RoundTextureConversionEven(f32 value) {
  *
  * @param normalized A normalized num_format, which clamps the value to -1 and rounds an 8 bit
  * component half up to a multiple of 2^-14.
+ * @param point_sampled A fetch with point mag and min filters in its instruction. Its sample is
+ * one texel, rounded to the stored value. A filtered sample keeps the value between texels.
  */
-inline f32 DecodeTextureUnsignedBiased(f32 unsigned_value, u32 width_minus_1, bool normalized) {
+inline f32 DecodeTextureUnsignedBiased(f32 unsigned_value, u32 width_minus_1, bool normalized,
+                                       bool point_sampled) {
   if (!width_minus_1) {
     const f32 doubled = unsigned_value * 2.0f;
     return doubled + -1.0f;
   }
   const f32 half = static_cast<f32>(UINT32_C(1) << width_minus_1);
-  const f32 stored = RoundTextureConversionEven(unsigned_value * (half * 2.0f - 1.0f));
+  const f32 scaled = unsigned_value * (half * 2.0f - 1.0f);
+  const f32 stored = point_sampled ? RoundTextureConversionEven(scaled) : scaled;
   const f32 offset_binary = stored - half;
   const f32 value = offset_binary / (half - 1.0f);
   if (!normalized) {

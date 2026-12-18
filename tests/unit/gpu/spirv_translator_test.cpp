@@ -2447,17 +2447,20 @@ u32 CountGLSL(const std::vector<u32>& words, u32 glsl_opcode) {
 
 /** tfetch2D r1, r0, tf0 exported to oC0, with the instruction's mag filter. */
 std::vector<u32> BuildFixedConversionUcode(
-    rex::xenos::TextureFilter mag_filter = rex::xenos::TextureFilter::kUseFetchConst) {
+    rex::xenos::TextureFilter mag_filter = rex::xenos::TextureFilter::kUseFetchConst,
+    rex::xenos::TextureFilter min_filter = rex::xenos::TextureFilter::kUseFetchConst) {
   namespace detail = rex::test::ucode_corpus_detail;
   detail::Instruction fetch = detail::TextureFetch2D(1, 0, 0);
-  fetch.words[1] = (fetch.words[1] & ~(u32{0b11} << 12)) | (std::to_underlying(mag_filter) << 12);
+  fetch.words[1] = (fetch.words[1] & ~(u32{0b1111} << 12)) |
+                   (std::to_underlying(mag_filter) << 12) | (std::to_underlying(min_filter) << 14);
   return detail::AssembleExecs(
       {fetch, detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 1)});
 }
 
 std::vector<u32> TranslateFixedConversion(
-    rex::xenos::TextureFilter mag_filter = rex::xenos::TextureFilter::kUseFetchConst) {
-  return rex::test::TranslateSPIRV(BuildFixedConversionUcode(mag_filter));
+    rex::xenos::TextureFilter mag_filter = rex::xenos::TextureFilter::kUseFetchConst,
+    rex::xenos::TextureFilter min_filter = rex::xenos::TextureFilter::kUseFetchConst) {
+  return rex::test::TranslateSPIRV(BuildFixedConversionUcode(mag_filter, min_filter));
 }
 
 }  // namespace
