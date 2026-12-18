@@ -48,8 +48,6 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
   };
   const uintmax_t* stream = command_stream_.Data();
   size_t stream_remaining = command_stream_.Size();
-  // A late bound graphics pipeline whose creation failed.
-  bool graphics_pipeline_missing = false;
   while (stream_remaining) {
     const CommandHeader& header = *reinterpret_cast<const CommandHeader*>(stream);
     stream += kCommandHeaderSizeElements;
@@ -109,20 +107,6 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
       case Command::kVkBindPipeline: {
         auto& args = *reinterpret_cast<const ArgsVkBindPipeline*>(stream);
         dfn.vkCmdBindPipeline(command_buffer, args.pipeline_bind_point, args.pipeline);
-        if (args.pipeline_bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS) {
-          graphics_pipeline_missing = false;
-        }
-      } break;
-
-      case Command::kVkBindPipelineLate: {
-        auto& args = *reinterpret_cast<const ArgsVkBindPipelineLate*>(stream);
-        VkPipeline pipeline = args.pipeline->load(std::memory_order_acquire);
-        if (pipeline != VK_NULL_HANDLE) {
-          dfn.vkCmdBindPipeline(command_buffer, args.pipeline_bind_point, pipeline);
-        }
-        if (args.pipeline_bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS) {
-          graphics_pipeline_missing = pipeline == VK_NULL_HANDLE;
-        }
       } break;
 
       case Command::kVkBindVertexBuffers: {
@@ -193,18 +177,12 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
       } break;
 
       case Command::kVkDraw: {
-        if (graphics_pipeline_missing) {
-          break;
-        }
         auto& args = *reinterpret_cast<const ArgsVkDraw*>(stream);
         dfn.vkCmdDraw(command_buffer, args.vertex_count, args.instance_count, args.first_vertex,
                       args.first_instance);
       } break;
 
       case Command::kVkDrawIndexed: {
-        if (graphics_pipeline_missing) {
-          break;
-        }
         auto& args = *reinterpret_cast<const ArgsVkDrawIndexed*>(stream);
         dfn.vkCmdDrawIndexed(command_buffer, args.index_count, args.instance_count,
                              args.first_index, args.vertex_offset, args.first_instance);

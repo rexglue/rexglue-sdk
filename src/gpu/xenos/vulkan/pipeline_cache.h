@@ -35,7 +35,6 @@
 #include <vector>
 
 #include "gpu/xenos/async_pipeline_creation.h"
-#include "gpu/xenos/late_bound_pipeline.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "gpu/xenos/pipeline_creation_queue.h"
 #include <rex/hash.h>
@@ -107,15 +106,9 @@ class VulkanPipelineCache {
       const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out = nullptr);
   /** Waits until the creation threads have created every queued pipeline. */
   void AwaitPipelineCreation();
-  /** late_bound_out: the pipeline is still being created, and the draw binds it late. */
   void GetPipelineAndLayoutByHandle(void* handle, VkPipeline& pipeline_out,
                                     const IPipelineLayoutProvider*& pipeline_layout_out,
-                                    bool* is_placeholder_out = nullptr,
-                                    bool* late_bound_out = nullptr) const;
-  /** What a late bound pipeline holds once created, for DeferredCommandBuffer. */
-  static const std::atomic<VkPipeline>* GetLateBoundPipelineByHandle(void* handle) {
-    return &reinterpret_cast<const Pipeline*>(handle)->pipeline;
-  }
+                                    bool* is_placeholder_out = nullptr) const;
 
  private:
   REX_PACKED_STRUCT(ShaderStoredHeader, {
@@ -240,8 +233,6 @@ class VulkanPipelineCache {
     AsyncPipelineCreation creation;
     /** Set when creation failed, so draws stop retrying it. */
     PipelineCreationFailure failure;
-    /** The submission that binds it late, which waits for it. Draw thread only. */
-    u64 late_bound_submission = 0;
     Pipeline() = default;
     Pipeline(const IPipelineLayoutProvider* pipeline_layout_provider)
         : pipeline_layout(pipeline_layout_provider) {}
@@ -250,8 +241,7 @@ class VulkanPipelineCache {
           pipeline_layout(other.pipeline_layout.load(std::memory_order_acquire)),
           is_placeholder(other.is_placeholder.load(std::memory_order_acquire)),
           creation(other.creation),
-          failure(other.failure),
-          late_bound_submission(other.late_bound_submission) {}
+          failure(other.failure) {}
     Pipeline& operator=(const Pipeline& other) {
       if (this == &other) {
         return *this;
@@ -263,7 +253,6 @@ class VulkanPipelineCache {
                            std::memory_order_release);
       creation = other.creation;
       failure = other.failure;
-      late_bound_submission = other.late_bound_submission;
       return *this;
     }
   };
@@ -423,11 +412,6 @@ class VulkanPipelineCache {
   std::unordered_map<PipelineDescription, Pipeline, PipelineDescription::Hasher> pipelines_;
 
   const std::pair<const PipelineDescription, Pipeline>* last_pipeline_ = nullptr;
-  /** Bound late by the open submission, which EndSubmission waits for. */
-  std::vector<std::pair<const PipelineDescription, Pipeline>*> late_bound_pipelines_;
-  /** Has the open submission wait for a pending pipeline, created ahead of the other queued ones.
-   */
-  void BindPendingPipelineLate(std::pair<const PipelineDescription, Pipeline>& pipeline);
 
   void StorageWriteThread();
   gpu::ShaderStorage<Shader, PipelineStoredDescription> storage_;

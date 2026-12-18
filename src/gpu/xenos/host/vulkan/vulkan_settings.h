@@ -48,10 +48,6 @@ class VulkanSettings : public SettingOwner {
               "Keep the driver's Vulkan pipeline cache with the shader storage, so pipelines "
               "created in an earlier run are created faster",
               kRequiresRestart);
-  REX_SETTING(bool, late_bind_awaited_pipelines, false,
-              "Create the pipelines of draws that cannot be skipped on the pipeline creation "
-              "threads, binding them when the submission is executed, instead of creating each "
-              "one on the draw thread");
   REX_SETTING(bool, tessellation_wireframe, false, "Render tessellation as wireframe");
   REX_SETTING(bool, force_expand_point_sprites_in_vs, false,
               "Force point sprite expansion in the vertex shader, even when geometry shaders are "

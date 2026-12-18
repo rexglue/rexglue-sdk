@@ -634,13 +634,6 @@ void VulkanPipelineCache::SavePipelineCacheFile() {
 
 void VulkanPipelineCache::EndSubmission() {
   REX_PROFILE_SCOPE("gpu");
-  // The submission's commands bind these once executed. Still queued ones are created here.
-  if (!late_bound_pipelines_.empty()) {
-    for (auto* pipeline : late_bound_pipelines_) {
-      AwaitPendingPipeline(*pipeline, false);
-    }
-    late_bound_pipelines_.clear();
-  }
   if (storage_.shader_file_flush_needed || storage_.pipeline_file_flush_needed) {
     {
       std::lock_guard<std::mutex> lock(storage_.write_request_lock);
@@ -688,7 +681,6 @@ void VulkanPipelineCache::Shutdown() {
   const VkDevice device = vulkan_device->GetDevice();
 
   last_pipeline_ = nullptr;
-  late_bound_pipelines_.clear();
   for (const auto& pipeline_pair : pipelines_) {
     VkPipeline pipeline = pipeline_pair.second.pipeline.load(std::memory_order_acquire);
     if (pipeline != VK_NULL_HANDLE) {
@@ -1043,9 +1035,6 @@ bool VulkanPipelineCache::ConfigurePipeline(
     return false;
   }
 
-  late_bind.needs_pipeline = true;
-  late_bind.layout_known = creation_arguments_real.pipeline_layout != nullptr;
-  const bool late_bound = !use_async && IsPipelineLateBound(late_bind);
   if (use_async) {
     creation_arguments_real.priority = async_priority;
     // Draws are skipped until a creation thread creates the pipeline.
@@ -1123,10 +1112,7 @@ void VulkanPipelineCache::AwaitPendingPipeline(
 
 void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
     void* handle, VkPipeline& pipeline_out, const IPipelineLayoutProvider*& pipeline_layout_out,
-    bool* is_placeholder_out, bool* late_bound_out) const {
-  if (late_bound_out) {
-    *late_bound_out = false;
-  }
+    bool* is_placeholder_out) const {
   if (!handle) {
     pipeline_out = VK_NULL_HANDLE;
     pipeline_layout_out = nullptr;
@@ -1143,30 +1129,6 @@ void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
   if (is_placeholder_out) {
     *is_placeholder_out = is_placeholder;
   }
-  if (late_bound_out) {
-    *late_bound_out = is_placeholder && pipeline_layout_out &&
-                      pipeline->late_bound_submission == command_processor_.GetCurrentSubmission();
-  }
-}
-
-void VulkanPipelineCache::BindPendingPipelineLate(
-    std::pair<const PipelineDescription, Pipeline>& pipeline) {
-  const u64 submission = command_processor_.GetCurrentSubmission();
-  if (pipeline.second.late_bound_submission == submission) {
-    return;
-  }
-  pipeline.second.late_bound_submission = submission;
-  late_bound_pipelines_.push_back(&pipeline);
-  ++draw_pipeline_awaits_;
-  REX_PERF_INC("pipelines_bound_late");
-  std::lock_guard<std::mutex> lock(creation_request_lock_);
-  creation_queue_.UpdateQueued(
-      [&pipeline](const PipelineCreationArguments& request) {
-        return request.pipeline == &pipeline;
-      },
-      [](PipelineCreationArguments& request) {
-        request.priority = pipeline_priority::kPriorityAwaited;
-      });
 }
 
 bool VulkanPipelineCache::TranslateAnalyzedShader(SPIRVShaderTranslator& translator,

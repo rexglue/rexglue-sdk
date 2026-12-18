@@ -69,21 +69,6 @@ TEST_CASE("A claimed pipeline creation request leaves the queue in priority orde
   CHECK(DrainPriorities(queue) == std::vector<u8>{3, 3, 2, 2, 1, 0, 0});
 }
 
-TEST_CASE("A queued pipeline creation request raised to the awaited priority is created next",
-          "[gpu][async]") {
-  Queue queue;
-  for (u32 i = 0; i < 8; ++i) {
-    queue.push({static_cast<u8>(i % 4), i});
-  }
-  auto raise = [](Request& r) { r.priority = 4; };
-  REQUIRE(queue.UpdateQueued([](const Request& r) { return r.id == 4; }, raise));
-  CHECK(queue.size() == 8);
-  CHECK(queue.top().id == 4);
-  CHECK(queue.top().priority == 4);
-  CHECK_FALSE(queue.UpdateQueued([](const Request& r) { return r.id == 9; }, raise));
-  CHECK(DrainPriorities(queue) == std::vector<u8>{4, 3, 3, 2, 2, 1, 1, 0});
-}
-
 TEST_CASE("Claiming random pipeline creation requests keeps the queue order", "[gpu]") {
   // NOLINTNEXTLINE(bugprone-random-generator-seed): a fixed seed repeats a failure
   std::mt19937 rng(7);
