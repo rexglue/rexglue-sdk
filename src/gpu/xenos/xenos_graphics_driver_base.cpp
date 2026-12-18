@@ -23,7 +23,6 @@
 
 #include <rex/string/text.h>
 #include "gpu/xenos/command_processor.h"
-#include "gpu/xenos/register_reset_defaults.h"
 #include "gpu/xenos/vblank_pacing.h"
 #include <rex/assert.h>
 #include <rex/chrono.h>
@@ -145,10 +144,6 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
 
   if (!provider_) {
     CreateProvider(false);
-  }
-
-  if (register_reset_defaults.Get()) {
-    ApplyRegisterResetDefaults(register_file_);
   }
 
   command_processor_ = CreateCommandProcessor();
