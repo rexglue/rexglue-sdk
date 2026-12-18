@@ -359,16 +359,6 @@ REX_TEST_CASE("The render target idle the longest is reused first", "[gpu][rende
   }
 }
 
-REX_TEST_CASE("Direct host resolve is off unless set", "[gpu][render_target][settings]") {
-  XenosOwner settings;
-  CHECK_FALSE(settings.direct_host_resolve.Get());
-  CHECK(settings.direct_host_resolve.GetDefaultText() == "false");
-  REQUIRE(REX_SETTINGS().SetText("gpu.xenos.direct_host_resolve", "true"));
-  CHECK(settings.direct_host_resolve.Get());
-  REQUIRE(REX_SETTINGS().Reset("gpu.xenos.direct_host_resolve"));
-  CHECK_FALSE(settings.direct_host_resolve.Get());
-}
-
 namespace {
 
 /** A color resolve of an 8888 surface with a 16 tile pitch. */

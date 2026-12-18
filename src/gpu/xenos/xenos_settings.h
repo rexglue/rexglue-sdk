@@ -106,7 +106,7 @@ class XenosSettings : public SettingOwner {
               "Use R16G16B16A16_UNORM for gamma render targets (more accurate than sRGB)");
   REX_SETTING(bool, snorm16_render_target_full_range, true,
               "Use full range for SNORM16 render targets");
-  REX_SETTING(bool, direct_host_resolve, false,
+  REX_SETTING(bool, direct_host_resolve, true,
               "Resolve from host render targets to shared memory when possible");
   REX_SETTING(bool, texture_3d_to_2d, true, "Sample 3D textures as 2D textures");
   REX_SETTING(bool, resolution_scale_mips, false,
