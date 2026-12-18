@@ -36,7 +36,10 @@ struct InterlockPixelShaderSpecialization;
 class SPIRVShaderTranslator : public ShaderTranslator {
  public:
   union Modification {
-    /** Pipeline storage version, incremented when the layout changes incompatibly. */
+    /**
+     * Added to PipelineDescription::kVersion for the pipeline storage version. Only ever increase
+     * it, on incompatible layout changes.
+     */
     static constexpr u32 kVersion = 14;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type

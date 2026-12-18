@@ -12,7 +12,6 @@
 #include <algorithm>
 #include <cstring>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 #include <rex/assert.h>
@@ -20,6 +19,7 @@
 #include <rex/platform.h>
 #include <rex/string/text.h>
 #include "gpu/xenos/host/vulkan/vulkan_device.h"
+#include "gpu/xenos/host/vulkan/vulkan_device_request.h"
 #include "gpu/xenos/host/vulkan/vulkan_objects.h"
 #include "gpu/xenos/host/vulkan/vulkan_to_string.h"
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
@@ -34,15 +34,16 @@ namespace vulkan {
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
 namespace {
 
-void PublishDeviceRunInfo(const VulkanDevice::Properties& properties, bool driver_properties) {
+// api_version is the device's own version, so runs compare across changes of the used version.
+void PublishDeviceRunInfo(const VulkanDevice::Properties& properties, u32 api_version,
+                          bool driver_properties) {
   rex::platform::SetRunInfo("backend", "vulkan");
   rex::platform::SetRunInfo("gpu", properties.deviceName);
   rex::platform::SetRunInfo("vendor_id", std::format("0x{:04X}", properties.vendorID));
   rex::platform::SetRunInfo("device_id", std::format("0x{:04X}", properties.deviceID));
-  rex::platform::SetRunInfo("api_version",
-                            std::format("{}.{}.{}", VK_VERSION_MAJOR(properties.apiVersion),
-                                        VK_VERSION_MINOR(properties.apiVersion),
-                                        VK_VERSION_PATCH(properties.apiVersion)));
+  rex::platform::SetRunInfo(
+      "api_version", std::format("{}.{}.{}", VK_VERSION_MAJOR(api_version),
+                                 VK_VERSION_MINOR(api_version), VK_VERSION_PATCH(api_version)));
   rex::platform::SetRunInfo("driver_version", std::format("0x{:X}", properties.driverVersion));
   if (driver_properties) {
     rex::platform::SetRunInfo("driver_id",
@@ -81,10 +82,8 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   ifn.vkGetPhysicalDeviceProperties(physical_device, &properties);
 
   const u32 unclamped_api_version = properties.apiVersion;
-  if (vulkan_instance->GetAPIVersion() < VK_MAKE_API_VERSION(0, 1, 1, 0)) {
-    properties.apiVersion =
-        VK_MAKE_API_VERSION(0, 1, 0, VK_API_VERSION_PATCH(properties.apiVersion));
-  }
+  properties.apiVersion =
+      ResolveDeviceApiVersion(vulkan_instance->GetAPIVersion(), unclamped_api_version);
 
   VkPhysicalDeviceFeatures supported_features = {};
   ifn.vkGetPhysicalDeviceFeatures(physical_device, &supported_features);
@@ -134,90 +133,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   const bool get_physical_device_properties2_supported =
       vulkan_instance->GetExtensions().ext_1_1_KHR_get_physical_device_properties2;
 
-  // Name pointers from requested_extensions are used in the enabled extensions vector.
-  std::unordered_map<std::string, bool*> requested_extensions;
-
-  const auto request_promoted_extension = [&](const char* const name, u32 const major,
-                                              u32 const minor, bool* const supported_ptr) {
-    REX_ASSERT(supported_ptr != nullptr);
-    if (properties.apiVersion >= VK_MAKE_API_VERSION(0, major, minor, 0)) {
-      *supported_ptr = true;
-    } else {
-      requested_extensions.emplace(name, supported_ptr);
-    }
-  };
-
-#define REX_VK_STRUCT_EXTENSION(name) \
-  requested_extensions.emplace("VK_" #name, &device->extensions_.ext_##name);
-#define REX_VK_LOCAL_EXTENSION(name) requested_extensions.emplace("VK_" #name, &ext_##name);
-#define REX_VK_STRUCT_PROMOTED_EXTENSION(name, major, minor) \
-  request_promoted_extension("VK_" #name, major, minor,      \
-                             &device->extensions_.ext_##major##_##minor##_##name);
-#define REX_VK_LOCAL_PROMOTED_EXTENSION(name, major, minor) \
-  request_promoted_extension("VK_" #name, major, minor, &ext_##major##_##minor##_##name);
-
-  bool ext_KHR_portability_subset = false;
-  bool ext_1_2_KHR_driver_properties = false;
-  if (get_physical_device_properties2_supported) {
-    // Must be enabled when the physical device is a portability subset device.
-    REX_VK_LOCAL_EXTENSION(KHR_portability_subset)
-    REX_VK_LOCAL_PROMOTED_EXTENSION(KHR_driver_properties, 1, 2)
-  }
-
-  REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_dedicated_allocation, 1, 1)
-  // Required by VK_KHR_dedicated_allocation and VK_KHR_sampler_ycbcr_conversion.
-  REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_get_memory_requirements2, 1, 1)
-  // Required by VK_KHR_sampler_ycbcr_conversion.
-  REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_bind_memory2, 1, 1)
-  if (get_physical_device_properties2_supported) {
-    REX_VK_STRUCT_EXTENSION(EXT_memory_budget)
-  }
-  if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
-    REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_maintenance4, 1, 3)
-    REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_dynamic_rendering, 1, 3)
-  }
-
-  if (with_swapchain) {
-    REX_VK_STRUCT_EXTENSION(KHR_swapchain)
-  }
-
-  bool ext_1_2_KHR_sampler_mirror_clamp_to_edge = false;
-  bool ext_1_1_KHR_maintenance1 = false;
-  bool ext_1_2_KHR_shader_float_controls = false;
-  bool ext_EXT_fragment_shader_interlock = false;
-  bool ext_1_3_EXT_shader_demote_to_helper_invocation = false;
-  bool ext_1_3_KHR_dynamic_rendering = false;
-  bool ext_EXT_non_seamless_cube_map = false;
-  if (with_gpu_emulation) {
-    REX_VK_LOCAL_PROMOTED_EXTENSION(KHR_sampler_mirror_clamp_to_edge, 1, 2)
-    // Required by VK_KHR_sampler_ycbcr_conversion.
-    REX_VK_LOCAL_PROMOTED_EXTENSION(KHR_maintenance1, 1, 1)
-    REX_VK_STRUCT_EXTENSION(EXT_shader_stencil_export)
-    REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_image_format_list, 1, 2)
-    if (get_physical_device_properties2_supported) {
-      REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_sampler_ycbcr_conversion, 1, 1)
-      // Required by VK_KHR_spirv_1_4.
-      REX_VK_LOCAL_PROMOTED_EXTENSION(KHR_shader_float_controls, 1, 2)
-      REX_VK_LOCAL_EXTENSION(EXT_fragment_shader_interlock)
-      REX_VK_LOCAL_PROMOTED_EXTENSION(KHR_dynamic_rendering, 1, 3)
-      REX_VK_LOCAL_PROMOTED_EXTENSION(EXT_shader_demote_to_helper_invocation, 1, 3)
-      REX_VK_LOCAL_EXTENSION(EXT_non_seamless_cube_map)
-      // Required for nonblack YCbCr border color parity with D3D12.
-      REX_VK_STRUCT_EXTENSION(EXT_custom_border_color)
-      // Required for true null descriptors in bindless texture bindings.
-      REX_VK_STRUCT_EXTENSION(EXT_robustness2)
-    }
-    if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
-      REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_spirv_1_4, 1, 2)
-    }
-  }
-
-#undef REX_VK_STRUCT_EXTENSION
-#undef REX_VK_LOCAL_EXTENSION
-#undef REX_VK_STRUCT_PROMOTED_EXTENSION
-#undef REX_VK_LOCAL_PROMOTED_EXTENSION
-
-  std::vector<const char*> enabled_extensions;
+  std::vector<VkExtensionProperties> supported_extensions;
   {
     u32 supported_extension_count = 0;
     const VkResult get_supported_extension_count_result = ifn.vkEnumerateDeviceExtensionProperties(
@@ -229,7 +145,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
       return nullptr;
     }
     if (supported_extension_count) {
-      std::vector<VkExtensionProperties> supported_extensions(supported_extension_count);
+      supported_extensions.resize(supported_extension_count);
       if (ifn.vkEnumerateDeviceExtensionProperties(physical_device, nullptr,
                                                    &supported_extension_count,
                                                    supported_extensions.data()) != VK_SUCCESS) {
@@ -238,19 +154,22 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
         return nullptr;
       }
       REX_ASSERT(supported_extension_count == supported_extensions.size());
-      for (const VkExtensionProperties& supported_extension : supported_extensions) {
-        const auto requested_extension_it =
-            requested_extensions.find(supported_extension.extensionName);
-        if (requested_extension_it == requested_extensions.cend()) {
-          continue;
-        }
-        REX_ASSERT(requested_extension_it->second != nullptr);
-        if (!*requested_extension_it->second) {
-          enabled_extensions.emplace_back(requested_extension_it->first.c_str());
-          *requested_extension_it->second = true;
-        }
-      }
     }
+  }
+
+  const DeviceRequest request =
+      ResolveDeviceRequest({.api_version = properties.apiVersion,
+                            .instance_properties2 = get_physical_device_properties2_supported,
+                            .with_gpu_emulation = with_gpu_emulation,
+                            .with_swapchain = with_swapchain},
+                           supported_extensions);
+  device->extensions_ = request.extensions;
+  const DeviceCreationExtensions& creation = request.creation;
+
+  std::vector<const char*> enabled_extensions;
+  enabled_extensions.reserve(request.enabled_extensions.size());
+  for (const std::string& enabled_extension : request.enabled_extensions) {
+    enabled_extensions.push_back(enabled_extension.c_str());
   }
 
   if (with_swapchain && !device->extensions_.ext_KHR_swapchain) {
@@ -319,29 +238,29 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 3, 0)) {
       features_1_3.Link(supported_features_2, device_create_info);
     } else {
-      if (ext_1_3_KHR_dynamic_rendering) {
+      if (request.ChainsDynamicRenderingFeatures()) {
         features_1_3_khr_dynamic_rendering.Link(supported_features_2, device_create_info);
       }
-      if (ext_1_3_EXT_shader_demote_to_helper_invocation) {
+      if (creation.ext_1_3_EXT_shader_demote_to_helper_invocation) {
         features_1_3_ext_shader_demote_to_helper_invocation.Link(supported_features_2,
                                                                  device_create_info);
       }
     }
-    if (ext_KHR_portability_subset) {
+    if (creation.ext_KHR_portability_subset) {
       features_khr_portability_subset.Link(supported_features_2, device_create_info);
     }
-    if (ext_1_2_KHR_driver_properties) {
+    if (creation.ext_1_2_KHR_driver_properties) {
       properties_1_2_khr_driver_properties.pNext = properties_2.pNext;
       properties_2.pNext = &properties_1_2_khr_driver_properties;
     }
-    if (ext_1_2_KHR_shader_float_controls) {
+    if (creation.ext_1_2_KHR_shader_float_controls) {
       properties_1_2_khr_shader_float_controls.pNext = properties_2.pNext;
       properties_2.pNext = &properties_1_2_khr_shader_float_controls;
     }
-    if (ext_EXT_fragment_shader_interlock) {
+    if (creation.ext_EXT_fragment_shader_interlock) {
       features_ext_fragment_shader_interlock.Link(supported_features_2, device_create_info);
     }
-    if (ext_EXT_non_seamless_cube_map) {
+    if (creation.ext_EXT_non_seamless_cube_map) {
       features_ext_non_seamless_cube_map.Link(supported_features_2, device_create_info);
     }
     if (device->extensions_.ext_EXT_custom_border_color) {
@@ -486,17 +405,15 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
                               sizeof(device->properties_.deviceName));
 
   REXUI_INFO(
-      "Vulkan device '{}': API {}.{}.{}, vendor 0x{:04X}, device 0x{:04X}, "
+      "Vulkan device '{}': API {}.{}.{} ({}.{} used), vendor 0x{:04X}, device 0x{:04X}, "
       "driver version 0x{:X}",
-      std::string_view{properties.deviceName}, VK_VERSION_MAJOR(properties.apiVersion),
-      VK_VERSION_MINOR(properties.apiVersion), VK_VERSION_PATCH(properties.apiVersion),
+      std::string_view{properties.deviceName}, VK_VERSION_MAJOR(unclamped_api_version),
+      VK_VERSION_MINOR(unclamped_api_version), VK_VERSION_PATCH(unclamped_api_version),
+      VK_VERSION_MAJOR(properties.apiVersion), VK_VERSION_MINOR(properties.apiVersion),
       properties.vendorID, properties.deviceID, properties.driverVersion);
-  if (unclamped_api_version != properties.apiVersion) {
-    REXUI_INFO(
-        "Device supports Vulkan API {}.{}.{}, but the used version is limited "
-        "by the instance",
-        VK_VERSION_MAJOR(unclamped_api_version), VK_VERSION_MINOR(unclamped_api_version),
-        VK_VERSION_PATCH(unclamped_api_version));
+  for (const std::string& missing_extension : request.missing_extensions) {
+    REXUI_INFO("Vulkan device '{}' lacks extension {}", std::string_view{properties.deviceName},
+               missing_extension);
   }
 
   REXUI_DEBUG("Enabled Vulkan device extensions:");
@@ -539,7 +456,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   device->properties_.name = true;   \
   REXUI_DEBUG("* " #name);
 
-  if (ext_1_2_KHR_driver_properties) {
+  if (creation.ext_1_2_KHR_driver_properties) {
     REX_VK_ENUM_PROPERTY_2(properties_1_2_khr_driver_properties, driverID, DriverId);
     rex::string::CopyTruncating(device->properties_.driverName,
                                 properties_1_2_khr_driver_properties.driverName,
@@ -621,7 +538,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
       REX_VK_FEATURE_2(features_1_2, scalarBlockLayout);
     }
   } else {
-    if (ext_1_2_KHR_sampler_mirror_clamp_to_edge) {
+    if (creation.ext_1_2_KHR_sampler_mirror_clamp_to_edge) {
       REX_VK_FEATURE_IMPLIED(samplerMirrorClampToEdge)
     }
   }
@@ -632,12 +549,12 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
       REX_VK_FEATURE_2(features_1_3, dynamicRendering);
     }
   } else {
-    if (ext_1_3_KHR_dynamic_rendering) {
+    if (request.ChainsDynamicRenderingFeatures()) {
       if (with_gpu_emulation) {
         REX_VK_FEATURE_2(features_1_3_khr_dynamic_rendering, dynamicRendering);
       }
     }
-    if (ext_1_3_EXT_shader_demote_to_helper_invocation) {
+    if (creation.ext_1_3_EXT_shader_demote_to_helper_invocation) {
       if (with_gpu_emulation) {
         REX_VK_FEATURE_2(features_1_3_ext_shader_demote_to_helper_invocation,
                          shaderDemoteToHelperInvocation);
@@ -645,7 +562,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     }
   }
 
-  if (ext_KHR_portability_subset) {
+  if (creation.ext_KHR_portability_subset) {
     if (with_gpu_emulation) {
       REX_VK_FEATURE_2(features_khr_portability_subset, constantAlphaColorBlendFactors)
       REX_VK_FEATURE_2(features_khr_portability_subset, imageViewFormatReinterpretation)
@@ -663,21 +580,21 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     REX_VK_FEATURE_IMPLIED(shaderSampleRateInterpolationFunctions)
   }
 
-  if (ext_1_2_KHR_shader_float_controls) {
+  if (creation.ext_1_2_KHR_shader_float_controls) {
     REX_VK_PROPERTY_2(properties_1_2_khr_shader_float_controls,
                       shaderSignedZeroInfNanPreserveFloat32);
     REX_VK_PROPERTY_2(properties_1_2_khr_shader_float_controls, shaderDenormFlushToZeroFloat32);
     REX_VK_PROPERTY_2(properties_1_2_khr_shader_float_controls, shaderRoundingModeRTEFloat32);
   }
 
-  if (ext_EXT_fragment_shader_interlock) {
+  if (creation.ext_EXT_fragment_shader_interlock) {
     if (with_gpu_emulation) {
       REX_VK_FEATURE_2(features_ext_fragment_shader_interlock, fragmentShaderSampleInterlock)
       REX_VK_FEATURE_2(features_ext_fragment_shader_interlock, fragmentShaderPixelInterlock)
     }
   }
 
-  if (ext_EXT_non_seamless_cube_map) {
+  if (creation.ext_EXT_non_seamless_cube_map) {
     if (with_gpu_emulation) {
       REX_VK_FEATURE_2(features_ext_non_seamless_cube_map, nonSeamlessCubeMap)
     }
@@ -803,7 +720,8 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   }
 
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
-  PublishDeviceRunInfo(device->properties_, ext_1_2_KHR_driver_properties);
+  PublishDeviceRunInfo(device->properties_, unclamped_api_version,
+                       creation.ext_1_2_KHR_driver_properties);
 #endif
   return device;
 }

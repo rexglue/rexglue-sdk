@@ -1531,3 +1531,44 @@ REX_TEST_CASE("Interlock draws ask only for pixel modifications with a sample co
   SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
   CHECK_FALSE(SPIRVShaderTranslator::IsInterlockPixelModificationRequested(modification));
 }
+
+REX_TEST_CASE("A SPIR-V translation is published only when the backend marks it translated",
+              "[gpu]") {
+  // An empty pixel shader, exec_end 1, 0.
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1;
+  ucode[1] = kExecEnd << 12;
+  rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
+                                             true, false);
+  rex::gpu::SPIRVShader shader(rex::xenos::ShaderType::kPixel, 1, ucode.data(), ucode.size(),
+                               std::endian::native);
+  rex::string::StringBuffer disassembly;
+  shader.AnalyzeUcode(disassembly, "");
+  rex::gpu::Shader::Translation* translation = shader.GetOrCreateTranslation(
+      translator.GetDefaultPixelShaderModification(shader.GetDynamicAddressableRegisterCount(2)));
+  REQUIRE(translator.TranslateAnalyzedShader(*translation));
+  CHECK(translation->IsValid());
+  CHECK_FALSE(translation->GetTranslatedBinary().empty());
+  CHECK_FALSE(translation->IsTranslated());
+  translation->MarkTranslated();
+  CHECK(translation->IsTranslated());
+}
+
+REX_TEST_CASE("A failed translation is not published by the translator", "[gpu]") {
+  // exec_end of one fetch at address 1 with the undefined fetch opcode 2.
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12) | (0b01 << 16);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = 2;
+  rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
+                                             true, false);
+  rex::gpu::SPIRVShader shader(rex::xenos::ShaderType::kPixel, 2, ucode.data(), ucode.size(),
+                               std::endian::native);
+  rex::string::StringBuffer disassembly;
+  shader.AnalyzeUcode(disassembly, "");
+  rex::gpu::Shader::Translation* translation = shader.GetOrCreateTranslation(
+      translator.GetDefaultPixelShaderModification(shader.GetDynamicAddressableRegisterCount(2)));
+  CHECK_FALSE(translator.TranslateAnalyzedShader(*translation));
+  CHECK_FALSE(translation->IsValid());
+  CHECK_FALSE(translation->IsTranslated());
+}

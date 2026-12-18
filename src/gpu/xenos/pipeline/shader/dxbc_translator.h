@@ -69,8 +69,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
 
   union Modification {
     /**
-     * Layout version in 0xYYYYMMDD form, increased on incompatible changes to invalidate pipeline
-     * storage.
+     * Layout version in 0xYYYYMMDD form, added to PipelineDescription::kVersion for the pipeline
+     * storage version. Only ever increase it, on incompatible layout changes.
      */
     static constexpr u32 kVersion = 0x20261208;
 

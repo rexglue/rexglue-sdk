@@ -12,6 +12,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -631,7 +632,13 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
 
     bool IsValid() const { return is_valid_; }
 
-    bool IsTranslated() const { return is_translated_; }
+    bool IsTranslated() const { return is_translated_.load(std::memory_order_acquire); }
+
+    /**
+     * Publishes the translation to other threads. Call it once everything derived from the
+     * translation is stored, on every return path, failures included.
+     */
+    void MarkTranslated() { is_translated_.store(true, std::memory_order_release); }
 
     const std::vector<Error>& GetErrors() const { return errors_; }
 
@@ -661,8 +668,9 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
     Shader& shader_;
     u64 modification_;
 
+    // Written before MarkTranslated; read off-thread only after IsTranslated or under a lock.
     bool is_valid_ = false;
-    bool is_translated_ = false;
+    std::atomic<bool> is_translated_{false};
     std::vector<Error> errors_;
     std::vector<u8> translated_binary_;
     std::string host_disassembly_;

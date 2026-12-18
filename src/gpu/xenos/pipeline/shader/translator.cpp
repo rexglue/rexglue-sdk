@@ -619,7 +619,6 @@ bool ShaderTranslator::TranslateAnalyzedShader(Shader::Translation& translation)
 
   translation.errors_ = std::move(errors_);
   translation.translated_binary_ = CompleteTranslation();
-  translation.is_translated_ = true;
 
   bool is_valid = true;
   for (const auto& error : translation.errors_) {

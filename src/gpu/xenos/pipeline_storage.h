@@ -20,6 +20,14 @@
 namespace rex::gpu::pipeline_storage {
 
 /**
+ * Storage file version from the pipeline description and shader modification versions. Both only
+ * increase, so a bump of either changes the sum; two 0xYYYYMMDD dates cannot wrap.
+ */
+constexpr u32 CombineVersions(u32 description_version, u32 modification_version) {
+  return description_version + modification_version;
+}
+
+/**
  * Replaces the descriptions after the header of a storage file with the given ones, in order, and
  * leaves the file positioned at its end.
  */

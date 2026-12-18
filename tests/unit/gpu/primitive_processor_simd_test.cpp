@@ -282,3 +282,122 @@ REX_TEST_CASE_METHOD(MemoryFixture,
     CHECK(dma_draw.host_indices == want_dma);
   }
 }
+
+namespace {
+
+constexpr u32 kFanBase = 0x1000;
+constexpr u32 kFanCount = 5;
+
+/** The list a 5 index fan from first converts to. */
+std::vector<u16> FanList(u16 first) {
+  return {static_cast<u16>(first + 1), static_cast<u16>(first + 2), first,
+          static_cast<u16>(first + 2), static_cast<u16>(first + 3), first,
+          static_cast<u16>(first + 3), static_cast<u16>(first + 4), first};
+}
+
+struct FanDraws {
+  std::vector<u16> first;
+  std::vector<u16> second;
+  size_t conversions = 0;
+  /** What the processor returned for the fault as needing no watch. */
+  rex::PhysicalRange unwatch{0, UINT32_MAX};
+};
+
+/**
+ * Draws a 16 bit DMA fan at base twice, with its indices from first_index and then second_index. A
+ * write_address other than UINT32_MAX notifies the listeners of a fault there during the first
+ * conversion, before the indices are read.
+ */
+FanDraws DrawFanTwice(u16 first_index, u16 second_index, u32 write_address, u32 base = kFanBase) {
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  rex::test::FakeTitleContext title(memory);
+  UnusedSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  RecordingPrimitiveProcessor processor(registers, settings, title, shared);
+  REQUIRE(processor.Init(false));
+
+  auto write_indices = [&](u16 first) {
+    auto* guest = memory.TranslatePhysical<u16*>(base);
+    for (u32 i = 0; i < kFanCount; ++i) {
+      guest[i] = static_cast<u16>(first + i);
+    }
+  };
+  rex::xenos::reg::VGT_DRAW_INITIATOR initiator{};
+  initiator.prim_type = rex::xenos::PrimitiveType::kTriangleFan;
+  initiator.source_select = rex::xenos::SourceSelect::kDMA;
+  initiator.major_mode = rex::xenos::MajorMode::kExplicit;
+  initiator.index_size = rex::xenos::IndexFormat::kInt16;
+  initiator.num_indices = kFanCount;
+  registers[rex::xenos::Register::VGT_DRAW_INITIATOR] = initiator.value;
+  rex::xenos::reg::VGT_DMA_SIZE dma_size{};
+  dma_size.num_words = kFanCount;
+  dma_size.swap_mode = rex::xenos::Endian::kNone;
+  registers[rex::xenos::Register::VGT_DMA_SIZE] = dma_size.value;
+  registers[rex::xenos::Register::VGT_DMA_BASE] = base;
+
+  FanDraws draws;
+  bool written = write_address == UINT32_MAX;
+  processor.on_convert = [&] {
+    if (written) {
+      return;
+    }
+    written = true;
+    for (rex::IPhysicalWriteListener* listener : title.listeners) {
+      const rex::PhysicalRange unwatch = listener->OnPhysicalWrite({write_address, 0x1000}, false);
+      if (listener == static_cast<rex::IPhysicalWriteListener*>(&processor)) {
+        draws.unwatch = unwatch;
+      }
+    }
+  };
+
+  rex::gpu::PrimitiveProcessor::ProcessingResult result{};
+  write_indices(first_index);
+  REQUIRE(processor.Process(result));
+  draws.first = processor.ReadIndices(result);
+  write_indices(second_index);
+  REQUIRE(processor.Process(result));
+  draws.second = processor.ReadIndices(result);
+  draws.conversions = processor.Conversions();
+  return draws;
+}
+
+}  // namespace
+
+REX_TEST_CASE_METHOD(MemoryFixture,
+                     "A converted index buffer written during its conversion is converted again",
+                     "[gpu]") {
+  // The fault fires before the store lands, so the first draw still sees the old indices. A fault
+  // elsewhere in the 256 KB bucket also unwatches the indices.
+  for (const u32 write_address : {kFanBase, 0x10000u}) {
+    INFO("write at " << write_address);
+    const FanDraws draws = DrawFanTwice(100, 200, write_address);
+    CHECK(draws.first == FanList(100));
+    CHECK(draws.second == FanList(200));
+    CHECK(draws.conversions == 2);
+  }
+}
+
+REX_TEST_CASE_METHOD(MemoryFixture,
+                     "A converted index buffer is reused when no write overlaps its conversion",
+                     "[gpu]") {
+  for (const u32 write_address : {UINT32_MAX, 0x80000u}) {
+    INFO("write at " << write_address);
+    const FanDraws draws = DrawFanTwice(100, 100, write_address);
+    CHECK(draws.first == FanList(100));
+    CHECK(draws.second == FanList(100));
+    CHECK(draws.conversions == 1);
+  }
+}
+
+REX_TEST_CASE_METHOD(MemoryFixture,
+                     "A write in another bucket does not unwatch a pending index conversion",
+                     "[gpu]") {
+  // The kernel unwatches at most what each listener returns. Shared memory returns its 64 page
+  // block, which is 1 MB on 16 KiB pages, so the processor has to stop at the written bucket.
+  const FanDraws draws = DrawFanTwice(100, 100, 0x1000, 0x41000);
+  CHECK(draws.unwatch.address == 0);
+  CHECK(draws.unwatch.length == 0x40000);
+  CHECK(draws.second == FanList(100));
+  CHECK(draws.conversions == 1);
+}

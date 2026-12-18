@@ -38,6 +38,7 @@
 #include "gpu/xenos/d3d12/render_target_cache.h"
 #include "gpu/xenos/format/dxbc.h"
 #include "gpu/xenos/pipeline_priority.h"
+#include "gpu/xenos/pipeline_storage.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
@@ -260,8 +261,8 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
   const u32 pipeline_storage_magic = 0x53504558;
   // 'DXRO' or 'DXRT'.
   const u32 pipeline_storage_magic_api = edram_rov_used ? 0x4F525844 : 0x54525844;
-  const u32 pipeline_storage_version =
-      std::max(PipelineDescription::kVersion, DXBCShaderTranslator::Modification::kVersion);
+  const u32 pipeline_storage_version = pipeline_storage::CombineVersions(
+      PipelineDescription::kVersion, DXBCShaderTranslator::Modification::kVersion);
   struct {
     u32 magic;
     u32 magic_api;
@@ -1025,10 +1026,12 @@ bool PipelineCache::TranslateAnalyzedShader(DXBCShaderTranslator& translator,
                                             D3D12Shader::D3D12Translation& translation,
                                             IDxbcConverter* dxbc_converter, IDxcUtils* dxc_utils,
                                             IDxcCompiler* dxc_compiler) {
+  // Every return path must call MarkTranslated, or the shader is translated again on every draw.
   D3D12Shader& shader = static_cast<D3D12Shader&>(translation.GetShader());
 
   translator.SetOptions(GetDXBCOptions());
   if (!translator.TranslateAnalyzedShader(translation)) {
+    translation.MarkTranslated();
     REXGPU_FAIL(false, "Shader {:016X} translation failed and the shader is marked as ignored",
                 shader.GetUcodeDataHash());
   }
@@ -1189,6 +1192,7 @@ bool PipelineCache::TranslateAnalyzedShader(DXBCShaderTranslator& translator,
                                                : "d3d12");
   }
 
+  translation.MarkTranslated();
   return translation.IsValid();
 }
 
