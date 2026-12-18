@@ -365,6 +365,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * Integer num_format on fixed-point textures, accessed as uint4[8] (std140). Each dword
      * packs the scale that turns normalized host samples back into guest integer values,
      * 5 bits per component: bits 0:3 = component bits - 1, bit 4 = signed. Zero means no scale.
+     * The SPIR-V translator reads the conversion of GetTextureFixedConversionBits instead.
      */
     alignas(16) u32 texture_integer_scale_bits[32];
   };
@@ -433,6 +434,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
 
     bool demote_to_helper_invocation;
     bool sample_rate_shading;
+
+    /**
+     * Keeps whole quads executing after the early interlock depth test with quad swaps rather than
+     * fine derivatives. Configuration, off in both constructors.
+     */
+    bool interlock_quad_swaps;
   };
 
   SPIRVShaderTranslator(const Features& features, bool native_2x_msaa_with_attachments,
@@ -450,6 +457,13 @@ class SPIRVShaderTranslator : public ShaderTranslator {
                                              Shader::HostVertexShaderType::kVertex) const override;
   u64 GetDefaultPixelShaderModification(u32 dynamic_addressable_register_count) const override;
 
+  /**
+   * With draw resolution scaling, fetches of resolution scaled textures take their offsets in host
+   * texels and getWeights its weights between host texels, as GetTextureResolutionScaleAxes. On by
+   * default.
+   */
+  void SetScaledTextureOffsets(bool enabled) { scaled_texture_offsets_ = enabled; }
+  bool IsScaledTextureOffsets() const { return scaled_texture_offsets_; }
   static constexpr u32 GetSharedMemoryStorageBufferCountLog2(u32 max_storage_buffer_range) {
     if (max_storage_buffer_range >= 512 * 1024 * 1024) {
       return 0;
@@ -608,6 +622,10 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * break if (loop_count == 0 || [!]p0).
    */
   void ProcessLoopEndInstruction(const ParsedLoopEndInstruction& instr) override;
+  void ProcessCallInstruction(const ParsedCallInstruction& instr) override;
+  void ProcessReturnInstruction(const ParsedReturnInstruction& instr) override;
+  /** Creates the call stack variables of main on the first call or return. */
+  void CreateCallStackVariables();
   void ProcessJumpInstruction(const ParsedJumpInstruction& instr) override;
   void ProcessAllocInstruction(const ParsedAllocInstruction& instr, u8 export_em) override;
 
@@ -1005,6 +1023,17 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id QueryTextureLOD(spv::Builder::TextureParameters& texture_parameters,
                           spv::Id image_unsigned, spv::Id image_signed, spv::Id sampler,
                           spv::Id is_all_signed);
+  /**
+   * Converts the fixed-point result components after the signs to the console's values with the
+   * conversion GetTextureFixedConversionBits packs in texture_integer_scale_bits, as
+   * ConvertTextureNormalized and ConvertTextureInteger in gpu/xenos/texture_fixed_conversion.h.
+   *
+   * @param integer_scale_bits_packed The fetch constant's GetTextureFixedConversionBits.
+   * @param result_components The components of result to replace.
+   */
+  void ConvertTextureFixedGuestValues(const ParsedTextureFetchInstruction& instr,
+                                      bool use_computed_lod, spv::Id integer_scale_bits_packed,
+                                      u32 result_components, spv::Id (&result)[4]);
 
   spv::Id LoadMSAASamplesFromFlags();
   /** Reports whether the modification has no depth and stencil test. */
@@ -1374,6 +1403,10 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id var_main_predicate_;
   spv::Id var_main_loop_count_;
   spv::Id var_main_loop_address_;
+  /** int4 return addresses of the calls in progress, created by the first call or return. */
+  spv::Id var_main_call_return_addresses_;
+  /** int count of the calls in progress, up to 4, created with the return addresses. */
+  spv::Id var_main_call_depth_;
   spv::Id var_main_address_register_;
   spv::Id var_main_previous_scalar_;
   /** int, `base + index * stride` in dwords from the last vfetch_full, needed by vfetch_mini. */
@@ -1382,6 +1415,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id var_main_tfetch_gradients_h_;
   spv::Id var_main_tfetch_gradients_v_;
   spv::Id var_main_registers_;
+  /** Set by SetScaledTextureOffsets. */
+  bool scaled_texture_offsets_ = true;
   spv::Id var_main_memexport_address_;
   spv::Id var_main_memexport_data_[xenos::ucode::kMaxMemExportElementCount];
   /** uint bit field of the eM# elements written by the invocation since the last memory write. */

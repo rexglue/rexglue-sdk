@@ -21,6 +21,7 @@
 #include <rex/math.h>
 #include <rex/platform/perf.h>
 #include <rex/xenos/texture.h>
+#include "gpu/xenos/texture_lacking_components.h"
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/shared_memory_descriptor.h"
@@ -779,7 +780,7 @@ bool VulkanTextureCache::IsScaledResolveSupportedForFormat(TextureKey key) const
 }
 
 u32 VulkanTextureCache::GetHostFormatSwizzle(TextureKey key) const {
-  return GetHostFormatPair(key).swizzle;
+  return FillLackingComponents(key.format, GetHostFormatPair(key).swizzle);
 }
 
 u32 VulkanTextureCache::GetMaxHostTextureWidthHeight(xenos::DataDimension dimension) const {
@@ -1785,7 +1786,9 @@ VulkanTextureCache::VulkanTextureCache(Key, const xenos::RegisterFile& register_
     : TextureCache(register_file, settings, shared_memory, draw_resolution_scale_x,
                    draw_resolution_scale_y),
       command_processor_(command_processor),
-      guest_shader_pipeline_stages_(guest_shader_pipeline_stages) {}
+      guest_shader_pipeline_stages_(guest_shader_pipeline_stages) {
+  SetFixedGuestValues(true);
+}
 
 bool VulkanTextureCache::InitializeScaledResolveBuffer() {
   REX_ASSERT(IsDrawResolutionScaled());

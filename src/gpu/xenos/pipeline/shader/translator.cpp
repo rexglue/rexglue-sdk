@@ -60,6 +60,8 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer, const std::
       switch (cf.GetOpcode()) {
         case ControlFlowOpcode::kCondCall:
           label_addresses_.insert(cf.cond_call.GetAddress());
+          // The return comes back to the instruction after the call.
+          label_addresses_.insert(i * 2 + j + 1);
           break;
         case ControlFlowOpcode::kCondJmp:
           label_addresses_.insert(cf.cond_jmp.GetAddress());

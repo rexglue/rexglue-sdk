@@ -70,7 +70,9 @@ VulkanPipelineCache::VulkanPipelineCache(VulkanCommandProcessor& command_process
     : command_processor_(command_processor),
       register_file_(register_file),
       render_target_cache_(render_target_cache),
-      guest_shader_vertex_stages_(guest_shader_vertex_stages) {}
+      guest_shader_vertex_stages_(guest_shader_vertex_stages),
+      scaled_texture_offsets_(
+          command_processor.GetXenosSettings().draw_resolution_scaled_texture_offsets.Get()) {}
 
 void VulkanPipelineCache::AnalyzeShaderUCode(Shader& shader) {
   if (shader.IsUcodeAnalyzed()) {
@@ -85,13 +87,15 @@ VulkanPipelineCache::~VulkanPipelineCache() {
 }
 
 std::unique_ptr<SPIRVShaderTranslator> VulkanPipelineCache::CreateShaderTranslator() const {
+  SPIRVShaderTranslator::Features features(command_processor_.GetVulkanDevice());
+  features.interlock_quad_swaps = render_target_cache_.IsPixelShaderInterlockQuadSwapUsed();
   auto translator = std::make_unique<SPIRVShaderTranslator>(
-      SPIRVShaderTranslator::Features(command_processor_.GetVulkanDevice()),
-      render_target_cache_.IsMSAA2xAttachmentsSupported(),
+      features, render_target_cache_.IsMSAA2xAttachmentsSupported(),
       render_target_cache_.IsMSAA2xNoAttachmentsSupported(),
       render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock,
       render_target_cache_.GetDrawResolutionScaleX(),
       render_target_cache_.GetDrawResolutionScaleY());
+  translator->SetScaledTextureOffsets(scaled_texture_offsets_);
   return translator;
 }
 
@@ -2618,7 +2622,8 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
   if (!use_dynamic_rendering) {
     render_pass =
         render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock
-            ? render_target_cache_.GetPixelShaderInterlockRenderPass()
+            ? render_target_cache_.GetPixelShaderInterlockRenderPass(
+                  description.render_pass_key.msaa_samples)
             : render_target_cache_.GetHostRenderTargetsRenderPass(description.render_pass_key);
     if (render_pass == VK_NULL_HANDLE) {
       return fail("render_pass_unavailable");

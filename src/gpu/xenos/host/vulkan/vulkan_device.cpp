@@ -200,6 +200,8 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   VulkanFeatures<VkPhysicalDevicePortabilitySubsetFeaturesKHR,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PORTABILITY_SUBSET_FEATURES_KHR>
       features_khr_portability_subset;
+  auto properties_1_1_subgroup = objects::BuildStructure<VkPhysicalDeviceSubgroupProperties>(
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES);
   VkPhysicalDeviceDriverPropertiesKHR properties_1_2_khr_driver_properties = {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
       .pNext = nullptr,
@@ -241,7 +243,13 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT>
       features_ext_device_fault;
 
+  const bool subgroup_properties_queried = get_physical_device_properties2_supported &&
+                                           properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 1, 0);
   if (get_physical_device_properties2_supported) {
+    if (subgroup_properties_queried) {
+      properties_1_1_subgroup.pNext = properties_2.pNext;
+      properties_2.pNext = &properties_1_1_subgroup;
+    }
     if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
       features_1_2.Link(supported_features_2, device_create_info);
     }
@@ -494,6 +502,17 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
                 properties_1_2_khr_driver_properties.conformanceVersion.patch);
   }
 
+  if (subgroup_properties_queried) {
+    device->properties_.subgroupSupportedStages = properties_1_1_subgroup.supportedStages;
+    device->properties_.subgroupSupportedOperations = properties_1_1_subgroup.supportedOperations;
+    REXUI_DEBUG(
+        "* subgroupSupportedStages: {}",
+        vk::to_string(static_cast<vk::ShaderStageFlags>(properties_1_1_subgroup.supportedStages)));
+    REXUI_DEBUG("* subgroupSupportedOperations: {}",
+                vk::to_string(static_cast<vk::SubgroupFeatureFlags>(
+                    properties_1_1_subgroup.supportedOperations)));
+  }
+
   REX_VK_LIMIT(maxImageDimension2D)
   REX_VK_LIMIT(maxImageDimension3D)
   REX_VK_LIMIT(maxImageDimensionCube)
@@ -550,6 +569,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     REX_VK_FEATURE(shaderCullDistance)
     REX_VK_FEATURE(sparseBinding)
     REX_VK_FEATURE(sparseResidencyBuffer)
+    REX_VK_FEATURE(variableMultisampleRate)
   }
 
   if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {

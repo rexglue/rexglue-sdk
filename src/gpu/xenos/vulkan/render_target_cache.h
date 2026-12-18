@@ -28,6 +28,7 @@
 
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/render_target/edram_dump_shader.h"
+#include "gpu/xenos/vulkan/interlock_render_passes.h"
 #include "gpu/xenos/vulkan/shared_memory.h"
 #include "gpu/xenos/vulkan/texture_cache.h"
 #include <rex/xenos/format.h>
@@ -148,6 +149,12 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   }
 
   /**
+   * Whether the interlock pixel shaders keep whole quads executing after the early depth test with
+   * quad swaps, as the driver's fine derivatives don't tell the pixels of a quad apart.
+   */
+  bool IsPixelShaderInterlockQuadSwapUsed() const { return fsi_quad_swaps_; }
+
+  /**
    * A render pass managed by the render target cache may be ended and resumed at any time, to allow
    * copying and texture loading.
    *
@@ -155,9 +162,11 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
    * @return The render pass, or VK_NULL_HANDLE if failed to create.
    */
   VkRenderPass GetHostRenderTargetsRenderPass(RenderPassKey key);
-  VkRenderPass GetPixelShaderInterlockRenderPass() const {
+  /** The interlock render pass for draws with the guest sample count. */
+  VkRenderPass GetPixelShaderInterlockRenderPass(xenos::MSAASamples msaa_samples) const {
     REX_ASSERT(GetPath() == Path::kPixelShaderInterlock);
-    return fsi_render_pass_;
+    return fsi_render_passes_[gpu::vulkan::GetInterlockRenderPassIndex(
+        fsi_variable_multisample_rate_, msaa_samples)];
   }
 
   VkFormat GetDepthVulkanFormat(xenos::DepthRenderTargetFormat format) const;
@@ -788,8 +797,11 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   std::vector<ResolveCopyDumpRectangle> dump_rectangles_;
   std::vector<DumpInvocation> dump_invocations_;
 
-  VkRenderPass fsi_render_pass_ = VK_NULL_HANDLE;
-  Framebuffer fsi_framebuffer_;
+  /** By gpu::vulkan::GetInterlockRenderPassIndex. */
+  std::array<VkRenderPass, 2> fsi_render_passes_ = {};
+  std::array<Framebuffer, 2> fsi_framebuffers_;
+  bool fsi_variable_multisample_rate_ = true;
+  bool fsi_quad_swaps_ = false;
 
   VkPipelineLayout resolve_fsi_clear_pipeline_layout_ = VK_NULL_HANDLE;
   VkPipeline resolve_fsi_clear_32bpp_pipeline_ = VK_NULL_HANDLE;

@@ -122,11 +122,17 @@ class VulkanDevice : public rex::NonCopyable {
     bool shaderCullDistance = false;
     bool sparseBinding = false;
     bool sparseResidencyBuffer = false;
+    bool variableMultisampleRate = false;
 
     /** Whether RT0 can blend with the SRC1 factors of a second fragment shader output. */
     bool SupportsDualSourceBlend() const {
       return dualSrcBlend && maxFragmentDualSrcAttachments >= 1;
     }
+
+    // Vulkan 1.1 subgroup properties
+
+    VkShaderStageFlags subgroupSupportedStages = 0;
+    VkSubgroupFeatureFlags subgroupSupportedOperations = 0;
 
     // VK_KHR_sampler_mirror_clamp_to_edge (#15, promoted to 1.2)
 

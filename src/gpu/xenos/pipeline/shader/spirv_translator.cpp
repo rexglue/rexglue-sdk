@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -43,7 +44,8 @@ SPIRVShaderTranslator::Features::Features(bool all)
       rounding_mode_rte_float32(all),
       fragment_shader_sample_interlock(all),
       demote_to_helper_invocation(all),
-      sample_rate_shading(all) {}
+      sample_rate_shading(all),
+      interlock_quad_swaps(false) {}
 
 SPIRVShaderTranslator::Features::Features(const gpu::vulkan::VulkanDevice* const vulkan_device)
     : max_storage_buffer_range(vulkan_device->GetProperties().maxStorageBufferRange),
@@ -61,7 +63,8 @@ SPIRVShaderTranslator::Features::Features(const gpu::vulkan::VulkanDevice* const
       fragment_shader_sample_interlock(
           vulkan_device->GetProperties().fragmentShaderSampleInterlock),
       demote_to_helper_invocation(vulkan_device->GetProperties().shaderDemoteToHelperInvocation),
-      sample_rate_shading(vulkan_device->GetProperties().sampleRateShading) {
+      sample_rate_shading(vulkan_device->GetProperties().sampleRateShading),
+      interlock_quad_swaps(false) {
   const u32 vulkan_api_version = vulkan_device->GetProperties().apiVersion;
   if (vulkan_api_version >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
     spirv_version = spv::Spv_1_5;
@@ -153,6 +156,8 @@ void SPIRVShaderTranslator::Reset() {
   var_main_kill_pixel_ = spv::NoResult;
   var_main_fragment_depth_ = spv::NoResult;
   var_main_fsi_color_written_ = spv::NoResult;
+  var_main_call_return_addresses_ = spv::NoResult;
+  var_main_call_depth_ = spv::NoResult;
 
   main_switch_op_.reset();
   main_switch_next_pc_phi_operands_.clear();
@@ -634,6 +639,26 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
     function_main_->addBlock(main_loop_continue_);
     builder_->setBuildPoint(main_loop_continue_);
     if (has_main_switch) {
+      // The builder drops blocks no flow reaches, such as guest code after an exece, when it writes
+      // the module, so an OpPhi naming them would make the module invalid.
+      std::unordered_set<spv::Id> reachable_blocks;
+      spv::inReadableOrder(
+          function_main_->getEntryBlock(),
+          [&reachable_blocks](spv::Block* block, spv::ReachReason reason, spv::Block*) {
+            if (reason == spv::ReachViaControlFlow) {
+              reachable_blocks.insert(block->getId());
+            }
+          });
+      size_t reachable_operand_count = 0;
+      for (size_t i = 0; i + 1 < main_switch_next_pc_phi_operands_.size(); i += 2) {
+        if (reachable_blocks.contains(main_switch_next_pc_phi_operands_[i + 1])) {
+          main_switch_next_pc_phi_operands_[reachable_operand_count++] =
+              main_switch_next_pc_phi_operands_[i];
+          main_switch_next_pc_phi_operands_[reachable_operand_count++] =
+              main_switch_next_pc_phi_operands_[i + 1];
+        }
+      }
+      main_switch_next_pc_phi_operands_.resize(reachable_operand_count);
       // OpPhi must be first in the block, and program counter -1 selects no switch case.
       if (main_switch_next_pc_phi_operands_.empty()) {
         main_switch_next_pc_phi_operands_.push_back(builder_->makeIntConstant(-1));
@@ -1455,6 +1480,95 @@ void SPIRVShaderTranslator::ProcessLoopEndInstruction(const ParsedLoopEndInstruc
                         var_main_loop_address_);
 }
 
+void SPIRVShaderTranslator::ProcessCallInstruction(const ParsedCallInstruction& instr) {
+  ParsedExecInstruction::Type type;
+  if (instr.type == ParsedCallInstruction::Type::kConditional) {
+    type = ParsedExecInstruction::Type::kConditional;
+  } else if (instr.type == ParsedCallInstruction::Type::kPredicated) {
+    type = ParsedExecInstruction::Type::kPredicated;
+  } else {
+    type = ParsedExecInstruction::Type::kUnconditional;
+  }
+  UpdateExecConditionals(type, instr.bool_constant_index, instr.condition);
+
+  CloseInstructionPredication();
+
+  if (builder_->getBuildPoint()->isTerminated()) {
+    return;
+  }
+  CreateCallStackVariables();
+  spv::Id type_int = builder_->makeIntType(32);
+  spv::Id type_bool = builder_->makeBoolType();
+  // The stack has 4 entries, and a call with none free is skipped.
+  spv::Id depth = builder_->createLoad(var_main_call_depth_, spv::NoPrecision);
+  spv::Id can_call =
+      builder_->createBinOp(spv::OpSLessThan, type_bool, depth, builder_->makeIntConstant(4));
+  id_vector_temp_.clear();
+  id_vector_temp_.push_back(builder_->CreateBinBuiltinCall(
+      type_int, ext_inst_glsl_std_450_, GLSLstd450SMin, depth, builder_->makeIntConstant(3)));
+  spv::Id slot = builder_->createAccessChain(spv::StorageClassFunction,
+                                             var_main_call_return_addresses_, id_vector_temp_);
+  spv::Id return_address = builder_->makeIntConstant(static_cast<int>(instr.dword_index + 1));
+  builder_->createStore(builder_->createTriOp(spv::OpSelect, type_int, can_call, return_address,
+                                              builder_->createLoad(slot, spv::NoPrecision)),
+                        slot);
+  builder_->createStore(
+      builder_->createTriOp(
+          spv::OpSelect, type_int, can_call,
+          builder_->createBinOp(spv::OpIAdd, type_int, depth, builder_->makeIntConstant(1)), depth),
+      var_main_call_depth_);
+  main_switch_next_pc_phi_operands_.push_back(builder_->createTriOp(
+      spv::OpSelect, type_int, can_call,
+      builder_->makeIntConstant(static_cast<int>(instr.target_address)), return_address));
+  main_switch_next_pc_phi_operands_.push_back(builder_->getBuildPoint()->getId());
+  builder_->createBranch(main_loop_continue_);
+}
+
+void SPIRVShaderTranslator::ProcessReturnInstruction(const ParsedReturnInstruction& instr) {
+  UpdateExecConditionals(ParsedExecInstruction::Type::kUnconditional, 0, false);
+
+  CloseInstructionPredication();
+
+  if (builder_->getBuildPoint()->isTerminated()) {
+    return;
+  }
+  CreateCallStackVariables();
+  spv::Id type_int = builder_->makeIntType(32);
+  spv::Id type_bool = builder_->makeBoolType();
+  // A return outside a call is skipped.
+  spv::Id depth = builder_->createLoad(var_main_call_depth_, spv::NoPrecision);
+  spv::Id in_call = builder_->createBinOp(spv::OpSGreaterThan, type_bool, depth, const_int_0_);
+  spv::Id depth_after = builder_->CreateBinBuiltinCall(
+      type_int, ext_inst_glsl_std_450_, GLSLstd450SMax,
+      builder_->createBinOp(spv::OpISub, type_int, depth, builder_->makeIntConstant(1)),
+      const_int_0_);
+  id_vector_temp_.clear();
+  id_vector_temp_.push_back(depth_after);
+  spv::Id return_address = builder_->createLoad(
+      builder_->createAccessChain(spv::StorageClassFunction, var_main_call_return_addresses_,
+                                  id_vector_temp_),
+      spv::NoPrecision);
+  builder_->createStore(depth_after, var_main_call_depth_);
+  main_switch_next_pc_phi_operands_.push_back(
+      builder_->createTriOp(spv::OpSelect, type_int, in_call, return_address,
+                            builder_->makeIntConstant(static_cast<int>(instr.dword_index + 1))));
+  main_switch_next_pc_phi_operands_.push_back(builder_->getBuildPoint()->getId());
+  builder_->createBranch(main_loop_continue_);
+}
+
+void SPIRVShaderTranslator::CreateCallStackVariables() {
+  if (var_main_call_depth_ != spv::NoResult) {
+    return;
+  }
+  var_main_call_return_addresses_ =
+      builder_->createVariable(spv::NoPrecision, spv::StorageClassFunction,
+                               builder_->makeVectorType(builder_->makeIntType(32), 4),
+                               "xe_var_call_return_addresses", const_int4_0_);
+  var_main_call_depth_ =
+      builder_->createVariable(spv::NoPrecision, spv::StorageClassFunction,
+                               builder_->makeIntType(32), "xe_var_call_depth", const_int_0_);
+}
+
 void SPIRVShaderTranslator::ProcessJumpInstruction(const ParsedJumpInstruction& instr) {
   ParsedExecInstruction::Type type;
   if (instr.type == ParsedJumpInstruction::Type::kConditional) {
@@ -1483,6 +1597,10 @@ void SPIRVShaderTranslator::ProcessAllocInstruction(const ParsedAllocInstruction
       instr.type == xenos::ucode::AllocType::kMemory && GetCurrentShader().GetMemExportEMWritten();
   if (export_em || start_memexport) {
     CloseExecConditionals();
+  }
+  // The export variables exist only with memory export support.
+  if (!IsMemoryExportUsed()) {
+    return;
   }
 
   if (export_em) {
@@ -2869,25 +2987,42 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
     if (!is_depth_only_fragment_shader_) {
       spv::Id quad_needs_execution =
           builder_->createBinOp(spv::OpINotEqual, type_bool, main_fsi_sample_mask_, const_uint_0_);
-      builder_->addCapability(spv::CapabilityDerivativeControl);
-      quad_needs_execution = builder_->createBinOp(
-          spv::OpLogicalOr, type_bool, quad_needs_execution,
-          builder_->createBinOp(
-              spv::OpFOrdNotEqual, type_bool,
-              builder_->createUnaryOp(
-                  spv::OpDPdxFine, type_float,
-                  builder_->createTriOp(spv::OpSelect, type_float, quad_needs_execution,
-                                        const_float_1, const_float_0)),
-              const_float_0));
-      quad_needs_execution = builder_->createBinOp(
-          spv::OpLogicalOr, type_bool, quad_needs_execution,
-          builder_->createBinOp(
-              spv::OpFOrdNotEqual, type_bool,
-              builder_->createUnaryOp(
-                  spv::OpDPdyCoarse, type_float,
-                  builder_->createTriOp(spv::OpSelect, type_float, quad_needs_execution,
-                                        const_float_1, const_float_0)),
-              const_float_0));
+      if (features_.interlock_quad_swaps) {
+        // Any pixel of the quad, through the horizontal then the vertical neighbor.
+        builder_->addCapability(spv::CapabilityGroupNonUniformQuad);
+        spv::Id quad_pixels_executed =
+            builder_->createTriOp(spv::OpSelect, type_uint, quad_needs_execution,
+                                  builder_->makeUintConstant(1), const_uint_0_);
+        spv::Id scope_subgroup = builder_->makeUintConstant(spv::ScopeSubgroup);
+        for (u32 direction = 0; direction < 2; ++direction) {
+          quad_pixels_executed = builder_->createBinOp(
+              spv::OpBitwiseOr, type_uint, quad_pixels_executed,
+              builder_->createTriOp(spv::OpGroupNonUniformQuadSwap, type_uint, scope_subgroup,
+                                    quad_pixels_executed, builder_->makeUintConstant(direction)));
+        }
+        quad_needs_execution =
+            builder_->createBinOp(spv::OpINotEqual, type_bool, quad_pixels_executed, const_uint_0_);
+      } else {
+        builder_->addCapability(spv::CapabilityDerivativeControl);
+        quad_needs_execution = builder_->createBinOp(
+            spv::OpLogicalOr, type_bool, quad_needs_execution,
+            builder_->createBinOp(
+                spv::OpFOrdNotEqual, type_bool,
+                builder_->createUnaryOp(
+                    spv::OpDPdxFine, type_float,
+                    builder_->createTriOp(spv::OpSelect, type_float, quad_needs_execution,
+                                          const_float_1, const_float_0)),
+                const_float_0));
+        quad_needs_execution = builder_->createBinOp(
+            spv::OpLogicalOr, type_bool, quad_needs_execution,
+            builder_->createBinOp(
+                spv::OpFOrdNotEqual, type_bool,
+                builder_->createUnaryOp(
+                    spv::OpDPdyCoarse, type_float,
+                    builder_->createTriOp(spv::OpSelect, type_float, quad_needs_execution,
+                                          const_float_1, const_float_0)),
+                const_float_0));
+      }
       spv::Block& main_fsi_early_depth_stencil_execute_quad = builder_->makeNewBlock();
       main_fsi_early_depth_stencil_execute_quad_merge_ = &builder_->makeNewBlock();
       builder_->createSelectionMerge(main_fsi_early_depth_stencil_execute_quad_merge_,
@@ -2989,21 +3124,32 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
     // OpFNegate flips the sign bit of 0.0 only since SPIR-V 1.5 revision 2, so use OpBitwiseXor.
     spv::Id const_sign_bit = builder_->makeUintConstant(UINT32_C(1) << 31);
     REX_ASSERT(input_fragment_coordinates_ != spv::NoResult);
-    id_vector_temp_.clear();
-    id_vector_temp_.push_back(const_int_0_);
-    spv::Id param_gen_x = builder_->CreateUnaryBuiltinCall(
-        type_float, ext_inst_glsl_std_450_, GLSLstd450Floor,
-        builder_->createLoad(
-            builder_->createAccessChain(spv::StorageClassInput, input_fragment_coordinates_,
-                                        id_vector_temp_),
-            spv::NoPrecision));
-    if (draw_resolution_scale_x_ > 1) {
-      param_gen_x = builder_->CreateNoContractionBinOp(
-          spv::OpFMul, type_float, param_gen_x,
-          builder_->makeFloatConstant(1.0f / static_cast<f32>(draw_resolution_scale_x_)));
-    }
-    param_gen_x = builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
-                                                   GLSLstd450FAbs, param_gen_x);
+    // A memory exporting shader gets the guest pixel's position, as each of its host pixels
+    // exports for it. Others keep the host pixel's place within the guest pixel.
+    const bool param_gen_guest_pixel = IsMemoryExportUsed();
+    auto param_gen_position = [&](int component, u32 scale) {
+      id_vector_temp_.clear();
+      id_vector_temp_.push_back(builder_->makeIntConstant(component));
+      spv::Id position = builder_->createLoad(
+          builder_->createAccessChain(spv::StorageClassInput, input_fragment_coordinates_,
+                                      id_vector_temp_),
+          spv::NoPrecision);
+      if (scale > 1 && param_gen_guest_pixel) {
+        position = builder_->CreateNoContractionBinOp(
+            spv::OpFDiv, type_float, position,
+            builder_->makeFloatConstant(static_cast<f32>(scale)));
+      }
+      position = builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
+                                                  GLSLstd450Floor, position);
+      if (scale > 1 && !param_gen_guest_pixel) {
+        position = builder_->CreateNoContractionBinOp(
+            spv::OpFMul, type_float, position,
+            builder_->makeFloatConstant(1.0f / static_cast<f32>(scale)));
+      }
+      return builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450FAbs,
+                                              position);
+    };
+    spv::Id param_gen_x = param_gen_position(0, draw_resolution_scale_x_);
     if (!modification.pixel.param_gen_point) {
       REX_ASSERT(input_front_facing_ != spv::NoResult);
       param_gen_x = builder_->createTriOp(
@@ -3023,21 +3169,7 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
                                     builder_->createUnaryOp(spv::OpBitcast, type_uint, param_gen_x),
                                     const_sign_bit)));
     }
-    id_vector_temp_.clear();
-    id_vector_temp_.push_back(builder_->makeIntConstant(1));
-    spv::Id param_gen_y = builder_->CreateUnaryBuiltinCall(
-        type_float, ext_inst_glsl_std_450_, GLSLstd450Floor,
-        builder_->createLoad(
-            builder_->createAccessChain(spv::StorageClassInput, input_fragment_coordinates_,
-                                        id_vector_temp_),
-            spv::NoPrecision));
-    if (draw_resolution_scale_y_ > 1) {
-      param_gen_y = builder_->CreateNoContractionBinOp(
-          spv::OpFMul, type_float, param_gen_y,
-          builder_->makeFloatConstant(1.0f / static_cast<f32>(draw_resolution_scale_y_)));
-    }
-    param_gen_y = builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
-                                                   GLSLstd450FAbs, param_gen_y);
+    spv::Id param_gen_y = param_gen_position(1, draw_resolution_scale_y_);
     if (modification.pixel.param_gen_point) {
       param_gen_y = builder_->createUnaryOp(
           spv::OpBitcast, type_float,
@@ -3425,6 +3557,10 @@ void SPIRVShaderTranslator::StoreResult(const InstructionResult& result, spv::Id
     } break;
     case InstructionStorageTarget::kPosition: {
       REX_ASSERT(IsVertexShader());
+      // A vertex shader as compute has no position output.
+      if (IsSPIRVComputeShader()) {
+        break;
+      }
       id_vector_inner_temp_.clear();
       id_vector_inner_temp_.push_back(builder_->makeIntConstant(kOutputPerVertexMemberPosition));
       target_pointer = builder_->createAccessChain(spv::StorageClassOutput, output_per_vertex_,

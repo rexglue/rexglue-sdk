@@ -19,6 +19,7 @@
 
 #include <rex/assert.h>
 #include <rex/platform/perf.h>
+#include "gpu/xenos/texture_lacking_components.h"
 #include "gpu/xenos/d3d12/command_processor.h"
 #include "gpu/xenos/d3d12/shared_memory.h"
 #include "gpu/xenos/d3d12/texture_cache.h"
@@ -1090,7 +1091,7 @@ u32 D3D12TextureCache::GetHostFormatSwizzle(TextureKey key) const {
     }
     return arr;
   }();
-  return kSwizzleCache[static_cast<u32>(key.format)];
+  return FillLackingComponents(key.format, kSwizzleCache[static_cast<u32>(key.format)]);
 }
 
 u32 D3D12TextureCache::GetMaxHostTextureWidthHeight(xenos::DataDimension dimension) const {

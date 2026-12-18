@@ -42,14 +42,20 @@ struct SPIRVTranslateOptions {
   std::optional<rex::gpu::SPIRVShaderTranslator::Features> features;
   /** Changes the chosen modification when set. */
   std::function<void(rex::gpu::SPIRVShaderTranslator::Modification&)> edit_modification;
+  /** Draw resolution scale on both axes. */
+  rex::u32 draw_resolution_scale = 1;
+  /** Texture offsets and getWeights in host texels for resolution scaled textures. */
+  bool scaled_texture_offsets = true;
 };
 
 /** A translator, an analyzed shader and its translation, built once and translated many times. */
 class PreparedSPIRV {
  public:
   explicit PreparedSPIRV(std::span<const rex::u32> ucode, const SPIRVTranslateOptions& options = {})
-      : translator_(MakeFeatures(options), !options.fsi, !options.fsi, options.fsi),
+      : translator_(MakeFeatures(options), !options.fsi, !options.fsi, options.fsi,
+                    options.draw_resolution_scale, options.draw_resolution_scale),
         shader_(options.type, 1, ucode.data(), ucode.size(), std::endian::native) {
+    translator_.SetScaledTextureOffsets(options.scaled_texture_offsets);
     rex::string::StringBuffer disassembly;
     shader_.AnalyzeUcode(disassembly, "");
     const rex::u32 register_count = shader_.GetDynamicAddressableRegisterCount(2);
@@ -79,8 +85,11 @@ class PreparedSPIRV {
   /** Builds a translator with the options of a PreparedSPIRV. */
   static std::unique_ptr<rex::gpu::SPIRVShaderTranslator> MakeTranslator(
       const SPIRVTranslateOptions& options) {
-    return std::make_unique<rex::gpu::SPIRVShaderTranslator>(MakeFeatures(options), !options.fsi,
-                                                             !options.fsi, options.fsi);
+    auto translator = std::make_unique<rex::gpu::SPIRVShaderTranslator>(
+        MakeFeatures(options), !options.fsi, !options.fsi, options.fsi,
+        options.draw_resolution_scale, options.draw_resolution_scale);
+    translator->SetScaledTextureOffsets(options.scaled_texture_offsets);
+    return translator;
   }
 
   /** Returns the words of the last translation. */

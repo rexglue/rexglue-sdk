@@ -13,6 +13,8 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cfloat>
+#include <limits>
 #include <memory>
 #include <span>
 #include <utility>
@@ -338,4 +340,39 @@ REX_TEST_CASE("A vertex fetch past the end of physical memory wraps to its start
       RunVertexFetch({VertexFormat::k_16_16_16_16}, {0x22221111, wrapped}, 0x1FFFFFFC, 0x1FFFFFFC);
   CHECK(fetched == std::array<f32, 4>{0x1111, 0x2222, static_cast<f32>(wrapped & 0xFFFF),
                                       static_cast<f32>(wrapped >> 16)});
+}
+
+REX_TEST_CASE("muls_prev2 multiplies when ps > -FLT_MAX and src0.b > 0", "[gpu]") {
+  using rex::gpu::ShaderInterpreter;
+  const f32 inf = std::numeric_limits<f32>::infinity();
+  const f32 nan = std::numeric_limits<f32>::quiet_NaN();
+  CHECK(ShaderInterpreter::MulsPrev2Multiplies(1.0f, 1.0f));
+  // A +Inf ps or src0.b passes.
+  CHECK(ShaderInterpreter::MulsPrev2Multiplies(inf, 1.0f));
+  CHECK(ShaderInterpreter::MulsPrev2Multiplies(1.0f, inf));
+  CHECK(ShaderInterpreter::MulsPrev2Multiplies(-FLT_MAX / 2.0f, FLT_MIN));
+  CHECK_FALSE(ShaderInterpreter::MulsPrev2Multiplies(-FLT_MAX, 1.0f));
+  CHECK_FALSE(ShaderInterpreter::MulsPrev2Multiplies(-inf, 1.0f));
+  CHECK_FALSE(ShaderInterpreter::MulsPrev2Multiplies(nan, 1.0f));
+  CHECK_FALSE(ShaderInterpreter::MulsPrev2Multiplies(1.0f, 0.0f));
+  CHECK_FALSE(ShaderInterpreter::MulsPrev2Multiplies(1.0f, -0.0f));
+  CHECK_FALSE(ShaderInterpreter::MulsPrev2Multiplies(1.0f, -1.0f));
+  CHECK_FALSE(ShaderInterpreter::MulsPrev2Multiplies(1.0f, nan));
+}
+
+REX_TEST_CASE("cube doubles the major axis like mul", "[gpu]") {
+  using rex::gpu::ShaderInterpreter;
+  const f32 inf = std::numeric_limits<f32>::infinity();
+  CHECK(ShaderInterpreter::CubeMajorAxisTimes2(1.5f) == 3.0f);
+  CHECK(ShaderInterpreter::CubeMajorAxisTimes2(-1.5f) == -3.0f);
+  // A zero of either sign gives +0.
+  CHECK(std::bit_cast<rex::u32>(ShaderInterpreter::CubeMajorAxisTimes2(-0.0f)) == 0u);
+  // An overflow gives the largest finite value of its sign, an infinity stays.
+  CHECK(ShaderInterpreter::CubeMajorAxisTimes2(FLT_MAX) == FLT_MAX);
+  CHECK(ShaderInterpreter::CubeMajorAxisTimes2(-FLT_MAX) == -FLT_MAX);
+  CHECK(ShaderInterpreter::CubeMajorAxisTimes2(inf) == inf);
+  CHECK(ShaderInterpreter::CubeMajorAxisTimes2(-inf) == -inf);
+  // A NaN keeps its bits.
+  CHECK(std::bit_cast<rex::u32>(ShaderInterpreter::CubeMajorAxisTimes2(
+            std::bit_cast<f32>(0x7FC12345u))) == 0x7FC12345u);
 }

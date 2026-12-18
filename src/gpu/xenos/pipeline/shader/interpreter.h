@@ -52,6 +52,16 @@ class ShaderInterpreter {
    * @return The rounded result. Infinity, NaN and signed zero are unchanged.
    */
   static f32 ReduceFloatPrecision(f32 value, u32 mantissa_bits);
+  /**
+   * The cube instruction's 2 * major axis, like mul: a zero gives +0, an overflow the largest
+   * finite value of its sign, and a NaN keeps its bits.
+   */
+  static f32 CubeMajorAxisTimes2(f32 major_axis);
+  /**
+   * Whether muls_prev2 multiplies rather than giving -FLT_MAX: ps > -FLT_MAX and src0.b > 0, so a
+   * NaN or -Inf fails and a +Inf passes.
+   */
+  static bool MulsPrev2Multiplies(f32 previous_scalar, f32 b);
 
   const f32* GetTempRegisters() const { return &temp_registers_[0][0]; }
   f32* GetTempRegisters() { return &temp_registers_[0][0]; }

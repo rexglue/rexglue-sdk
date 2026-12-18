@@ -106,6 +106,10 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, direct_host_resolve, true,
               "Resolve from host render targets to shared memory when possible");
   REX_SETTING(bool, texture_3d_to_2d, true, "Sample 3D textures as 2D textures");
+  REX_SETTING(bool, draw_resolution_scaled_texture_offsets, true,
+              "With draw resolution scaling, take the texture fetch offsets and getWeights of "
+              "resolution scaled textures in host texels instead of guest texels",
+              kRequiresRestart);
 
  protected:
   XenosSettings() : SettingOwner("gpu.xenos") {}

@@ -419,6 +419,15 @@ struct REX_GPU_XENOS_API ParsedTextureFetchInstruction {
   /** Returns which components of the result may be non zero, given the operation and filters. */
   u32 GetNonZeroResultComponents() const;
 
+  /** Whether the filters of the instruction may sample a single texel, by the fetch constant's. */
+  bool IsPointSamplingPossible(bool use_computed_lod) const {
+    return attributes.mag_filter != xenos::TextureFilter::kLinear &&
+           attributes.min_filter != xenos::TextureFilter::kLinear &&
+           attributes.mip_filter != xenos::TextureFilter::kLinear &&
+           (!use_computed_lod || attributes.aniso_filter == xenos::AnisoFilter::kDisabled ||
+            attributes.aniso_filter == xenos::AnisoFilter::kUseFetchConst);
+  }
+
   void Disassemble(string::StringBuffer* out) const;
 };
 

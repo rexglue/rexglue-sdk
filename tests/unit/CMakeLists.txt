@@ -41,7 +41,11 @@ add_executable(
   gpu/xenos_provider_test.cpp
   gpu/imgui_overlay_test.cpp
   gpu/xenos_base_test.cpp
+  gpu/spirv_control_flow_test.cpp
   gpu/debug_markers_test.cpp
+  gpu/texture_lacking_components_test.cpp
+  gpu/texture_fixed_conversion_test.cpp
+  gpu/texture_resolution_scale_test.cpp
   gpu/shared_memory_benchmark_test.cpp
   gpu/texture_cache_benchmark_test.cpp
   gpu/headless_test.cpp
@@ -75,6 +79,7 @@ add_executable(
   gpu/vulkan_device_request_test.cpp
   gpu/vulkan_device_fault_test.cpp
   gpu/vulkan_rendering_attachments_test.cpp
+  gpu/vulkan_interlock_render_passes_test.cpp
   gpu/vulkan_binding_benchmark_test.cpp
   gpu/geometry_shader_distances_test.cpp
   gpu/pipeline_storage_test.cpp

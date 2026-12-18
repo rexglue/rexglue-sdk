@@ -260,6 +260,24 @@ const std::array<f32, 4> ShaderInterpreter::GetFloatConstant(u32 address, bool i
   return value;
 }
 
+bool ShaderInterpreter::MulsPrev2Multiplies(f32 previous_scalar, f32 b) {
+  return std::isgreater(previous_scalar, -FLT_MAX) && std::isgreater(b, 0.0f);
+}
+
+f32 ShaderInterpreter::CubeMajorAxisTimes2(f32 major_axis) {
+  if (std::isnan(major_axis)) {
+    return major_axis;
+  }
+  if (major_axis == 0.0f) {
+    return 0.0f;
+  }
+  const f32 doubled = major_axis * 2.0f;
+  if (std::isinf(doubled) && !std::isinf(major_axis)) {
+    return major_axis < 0.0f ? -FLT_MAX : FLT_MAX;
+  }
+  return doubled;
+}
+
 f32 ShaderInterpreter::ReduceFloatPrecision(f32 value, u32 mantissa_bits) {
   REX_ASSERT(mantissa_bits > 0 && mantissa_bits < 23);
   const u32 value_bits = std::bit_cast<u32>(value);
@@ -528,7 +546,7 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
           vector_result[2] = x;
           vector_result[3] = x_negative ? 1.0f : 0.0f;
         }
-        vector_result[2] *= 2.0f;
+        vector_result[2] = CubeMajorAxisTimes2(vector_result[2]);
       } break;
       case xenos::ucode::AluVectorOpcode::kMax4: {
         if (std::isgreaterequal(vector_operands[0][0], vector_operands[0][1]) &&
@@ -711,8 +729,7 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
       state_.previous_scalar = AluMultiply(scalar_operands[0], state_.previous_scalar);
     } break;
     case xenos::ucode::AluScalarOpcode::kMulsPrev2: {
-      if (state_.previous_scalar == -FLT_MAX || !std::isfinite(state_.previous_scalar) ||
-          !std::isfinite(scalar_operands[1]) || std::islessequal(scalar_operands[1], 0.0f)) {
+      if (!MulsPrev2Multiplies(state_.previous_scalar, scalar_operands[1])) {
         state_.previous_scalar = -FLT_MAX;
       } else {
         state_.previous_scalar = AluMultiply(scalar_operands[0], state_.previous_scalar);

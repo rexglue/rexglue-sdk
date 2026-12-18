@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <optional>
 #include <set>
 #include <span>
@@ -25,6 +26,7 @@
 #include <utility>
 #include <vector>
 
+#include <rex/settings_registry.h>
 #include <rex/string/text.h>
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
@@ -37,6 +39,7 @@
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
+#include "gpu/xenos/xenos_settings.h"
 #include "shader_translate_fixture.h"
 #include "ucode_corpus.h"
 
@@ -465,10 +468,14 @@ struct PhiCheck {
   u32 undominated_incoming = 0;
   /** Phi results nothing uses. */
   u32 unused = 0;
+  /** Phis after another instruction of their block, other than OpLine and OpNoLine. */
+  u32 misplaced = 0;
 };
 
 /** Checks the phis of the module's functions, as spirv-val would for dominance. */
 PhiCheck CheckPhis(const std::vector<u32>& words) {
+  constexpr u32 kOpLine = 8;
+  constexpr u32 kOpNoLine = 317;
   constexpr u32 kOpFunction = 54;
   constexpr u32 kOpFunctionEnd = 56;
   constexpr u32 kOpPhi = 245;
@@ -497,6 +504,7 @@ PhiCheck CheckPhis(const std::vector<u32>& words) {
     std::unordered_map<u32, u32> definition_block;
     std::vector<Phi> phis;
     bool in_function = false;
+    bool block_past_phis = false;
     for (; i < words.size();) {
       const u32 opcode = words[i] & 0xFFFF;
       const u32 count = words[i] >> 16;
@@ -515,10 +523,16 @@ PhiCheck CheckPhis(const std::vector<u32>& words) {
       } else if (in_function && opcode == kOpLabel) {
         label = words[i + 1];
         blocks.push_back(label);
+        block_past_phis = false;
         if (!entry) {
           entry = label;
         }
       } else if (in_function && label) {
+        if (opcode == kOpPhi) {
+          check.misplaced += block_past_phis;
+        } else if (opcode != kOpLine && opcode != kOpNoLine) {
+          block_past_phis = true;
+        }
         if (opcode == kOpBranch) {
           successors[label].push_back(words[i + 1]);
         } else if (opcode == kOpBranchConditional) {
@@ -1207,6 +1221,61 @@ REX_TEST_CASE("The interlock sample mask after alpha to coverage is defined on e
 REX_TEST_CASE("Alpha to coverage changes the interlock sample mask with demote to helper",
               "[gpu]") {
   CHECK(CheckPhis(TranslateInterlockColor0(true)).unused == 0);
+}
+
+namespace {
+
+/** Whether the module declares the capability. */
+bool HasCapability(const std::vector<u32>& words, spv::Capability capability) {
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpCapability &&
+        words[i + 1] == static_cast<u32>(capability)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Execution scope and direction constants of each OpGroupNonUniformQuadSwap, in order. */
+std::vector<std::pair<u32, u32>> QuadSwapScopesAndDirections(const std::vector<u32>& words) {
+  std::map<u32, u32> constants;
+  std::vector<std::pair<u32, u32>> swaps;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const auto op = static_cast<spv::Op>(words[i] & 0xFFFF);
+    if (op == spv::OpConstant) {
+      constants[words[i + 2]] = words[i + 3];
+    } else if (op == spv::OpGroupNonUniformQuadSwap) {
+      swaps.emplace_back(constants.at(words[i + 3]), constants.at(words[i + 5]));
+    }
+  }
+  return swaps;
+}
+
+}  // namespace
+
+REX_TEST_CASE("The early interlock depth test keeps quads executing with quad swaps when set",
+              "[gpu]") {
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = (1 << 15) | (0b1111 << 16);
+  ucode[5] = (kMax << 24) | (u32{0b111} << 29);
+  rex::gpu::SPIRVShaderTranslator::Features features(true);
+  CHECK_FALSE(features.interlock_quad_swaps);
+  const std::vector<u32> derivatives =
+      Translate(features, ucode, rex::xenos::ShaderType::kPixel, true);
+  CHECK(CountOpcode(derivatives, spv::OpDPdxFine) == 1);
+  CHECK(QuadSwapScopesAndDirections(derivatives).empty());
+  CHECK_FALSE(HasCapability(derivatives, spv::CapabilityGroupNonUniformQuad));
+
+  features.interlock_quad_swaps = true;
+  const std::vector<u32> quad_swaps =
+      Translate(features, ucode, rex::xenos::ShaderType::kPixel, true);
+  CHECK(CountOpcode(quad_swaps, spv::OpDPdxFine) == 0);
+  const std::vector<std::pair<u32, u32>> expected = {{spv::ScopeSubgroup, 0},
+                                                     {spv::ScopeSubgroup, 1}};
+  CHECK(QuadSwapScopesAndDirections(quad_swaps) == expected);
+  CHECK(HasCapability(quad_swaps, spv::CapabilityGroupNonUniformQuad));
 }
 
 REX_TEST_CASE("Relative register and constant indices are bounded before they index", "[gpu]") {
@@ -1947,4 +2016,664 @@ REX_TEST_CASE("The SPIR-V memexport saturates integer channels to their range", 
   CHECK(scalar_clamps.contains({0.0f, 255.0f}));
   CHECK(scalar_clamps.contains({-32768.0f, 32767.0f}));
   CHECK(scalar_clamps.contains({0.0f, 65535.0f}));
+}
+
+REX_TEST_CASE("The SPIR-V memexport of two elements places the phis first in their blocks",
+              "[gpu]") {
+  rex::test::SPIRVTranslateOptions options;
+  options.type = rex::xenos::ShaderType::kVertex;
+  const PhiCheck phis = CheckPhis(
+      rex::test::TranslateSPIRV(rex::test::BuildMemExportTwoElementVertexUcode(), options));
+  CHECK(phis.misplaced == 0);
+  CHECK(phis.undominated_incoming == 0);
+}
+
+namespace {
+
+/** The bit offsets of the OpBitFieldSExtract instructions with a constant offset and count of 5. */
+std::multiset<u32> SignedFiveBitFieldOffsets(const std::vector<u32>& words) {
+  constexpr u32 kOpConstant = 43;
+  constexpr u32 kOpBitFieldSExtract = 202;
+  std::unordered_map<u32, u32> constant_bits;
+  std::multiset<u32> offsets;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (opcode == kOpConstant && count == 4) {
+      constant_bits[words[i + 2]] = words[i + 3];
+    } else if (opcode == kOpBitFieldSExtract && count == 6) {
+      const auto offset = constant_bits.find(words[i + 4]);
+      const auto bits = constant_bits.find(words[i + 5]);
+      if (offset != constant_bits.end() && bits != constant_bits.end() && bits->second == 5) {
+        offsets.insert(offset->second);
+      }
+    }
+  }
+  return offsets;
+}
+
+}  // namespace
+
+REX_TEST_CASE("A computed LOD fetch scales its gradients by the per-axis exponent biases",
+              "[gpu]") {
+  const std::multiset<u32> offsets =
+      SignedFiveBitFieldOffsets(rex::test::TranslateSPIRV(rex::test::BuildPixelUcode(1, 1)));
+  CHECK(offsets.count(22) == 1);
+  CHECK(offsets.count(27) == 1);
+}
+
+namespace {
+
+/** The case literals of every OpSwitch. */
+std::set<u32> SwitchCaseLiterals(const std::vector<u32>& words) {
+  constexpr u32 kOpSwitch = 251;
+  std::set<u32> literals;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    if ((words[i] & 0xFFFF) == kOpSwitch) {
+      const u32 count = words[i] >> 16;
+      // Selector and default, then literal and label pairs.
+      for (u32 j = 3; j + 1 < count; j += 2) {
+        literals.insert(words[i + j]);
+      }
+    }
+  }
+  return literals;
+}
+
+/**
+ * The constant pairs of the OpSelect instructions that an OpPhi takes, as (value if true, value if
+ * false), with -1 for an operand that is not a constant.
+ */
+std::set<std::pair<int, int>> PhiSelectConstants(const std::vector<u32>& words) {
+  constexpr u32 kOpConstant = 43;
+  constexpr u32 kOpSelect = 169;
+  constexpr u32 kOpPhi = 245;
+  std::unordered_map<u32, u32> constant_bits;
+  std::unordered_map<u32, std::pair<u32, u32>> selects;
+  std::set<u32> phi_values;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (opcode == kOpConstant && count == 4) {
+      constant_bits[words[i + 2]] = words[i + 3];
+    } else if (opcode == kOpSelect) {
+      selects[words[i + 2]] = {words[i + 4], words[i + 5]};
+    } else if (opcode == kOpPhi) {
+      for (u32 j = 3; j < count; j += 2) {
+        phi_values.insert(words[i + j]);
+      }
+    }
+  }
+  auto constant = [&](u32 id) {
+    const auto it = constant_bits.find(id);
+    return it != constant_bits.end() ? static_cast<int>(it->second) : -1;
+  };
+  std::set<std::pair<int, int>> pairs;
+  for (u32 value : phi_values) {
+    const auto select = selects.find(value);
+    if (select != selects.end()) {
+      pairs.insert({constant(select->second.first), constant(select->second.second)});
+    }
+  }
+  return pairs;
+}
+
+}  // namespace
+
+REX_TEST_CASE("A call enters the main loop at its target and returns after itself", "[gpu]") {
+  const std::vector<u32> words = rex::test::TranslateSPIRV(rex::test::BuildCallPixelUcode());
+  const std::set<u32> literals = SwitchCaseLiterals(words);
+  CHECK(literals.contains(2));
+  CHECK(literals.contains(3));
+  const std::set<std::pair<int, int>> selects = PhiSelectConstants(words);
+  // The call goes to 3, or to 2 after itself when the stack is full.
+  CHECK(selects.contains({3, 2}));
+  // The return goes to the stacked address, or to 5 after itself outside a call.
+  CHECK(selects.contains({-1, 5}));
+}
+
+namespace {
+
+/** The bit offsets of the OpBitFieldUExtract instructions with a constant offset and count of 4. */
+std::multiset<u32> UnsignedFourBitFieldOffsets(const std::vector<u32>& words) {
+  constexpr u32 kOpConstant = 43;
+  constexpr u32 kOpBitFieldUExtract = 203;
+  std::unordered_map<u32, u32> constant_bits;
+  std::multiset<u32> offsets;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (opcode == kOpConstant && count == 4) {
+      constant_bits[words[i + 2]] = words[i + 3];
+    } else if (opcode == kOpBitFieldUExtract && count == 6) {
+      const auto offset = constant_bits.find(words[i + 4]);
+      const auto bits = constant_bits.find(words[i + 5]);
+      if (offset != constant_bits.end() && bits != constant_bits.end() && bits->second == 4) {
+        offsets.insert(offset->second);
+      }
+    }
+  }
+  return offsets;
+}
+
+}  // namespace
+
+REX_TEST_CASE("An unnormalized 2D fetch reads the mip levels its fetch constant locks", "[gpu]") {
+  std::vector<u32> ucode = rex::test::BuildPixelUcode(1, 1);
+  const std::multiset<u32> normalized =
+      UnsignedFourBitFieldOffsets(rex::test::TranslateSPIRV(ucode));
+  CHECK(!normalized.contains(2));
+  // The tfetch is the first instruction, after one control flow pair. Bit 25 is
+  // UnnormalizedTextureCoords.
+  ucode[3] |= u32{1} << 25;
+  const std::multiset<u32> unnormalized =
+      UnsignedFourBitFieldOffsets(rex::test::TranslateSPIRV(ucode));
+  CHECK(unnormalized.count(2) == 1);
+  // The unsigned-biased bit count of component 1 is a 4 bit field at 6 in both.
+  CHECK(unnormalized.count(6) == normalized.count(6) + 1);
+}
+
+namespace {
+
+/**
+ * Translates a pixel shader at 2x resolution scale with PsParamGen in r1 and counts the Floor
+ * instructions taking a position already divided by 2.
+ */
+u32 CountParamGenPositionsDividedBy2(std::span<const u32> ucode) {
+  constexpr u32 kOpExtInst = 12;
+  constexpr u32 kOpConstant = 43;
+  constexpr u32 kOpFDiv = 136;
+  rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
+                                             true, false, 2, 2);
+  rex::gpu::SPIRVShader shader(rex::xenos::ShaderType::kPixel, 1, ucode.data(), ucode.size(),
+                               std::endian::native);
+  rex::string::StringBuffer disassembly;
+  shader.AnalyzeUcode(disassembly, "");
+  rex::gpu::SPIRVShaderTranslator::Modification modification(
+      translator.GetDefaultPixelShaderModification(shader.GetDynamicAddressableRegisterCount(4)));
+  modification.pixel.interpolator_mask = 0b11;
+  modification.pixel.param_gen_enable = 1;
+  modification.pixel.param_gen_interpolator = 1;
+  rex::gpu::Shader::Translation* translation = shader.GetOrCreateTranslation(modification.value);
+  REQUIRE(translator.TranslateAnalyzedShader(*translation));
+  const std::vector<rex::u8>& binary = translation->GetTranslatedBinary();
+  std::vector<u32> words(binary.size() / sizeof(u32));
+  std::memcpy(words.data(), binary.data(), words.size() * sizeof(u32));
+
+  std::unordered_map<u32, u32> constant_bits;
+  std::set<u32> divided_by_2;
+  u32 count = 0;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 word_count = words[i] >> 16;
+    if (opcode == kOpConstant && word_count == 4) {
+      constant_bits[words[i + 2]] = words[i + 3];
+    } else if (opcode == kOpFDiv) {
+      const auto divisor = constant_bits.find(words[i + 4]);
+      if (divisor != constant_bits.end() && divisor->second == std::bit_cast<u32>(2.0f)) {
+        divided_by_2.insert(words[i + 2]);
+      }
+    } else if (opcode == kOpExtInst && word_count == 6 && words[i + 4] == GLSLstd450Floor &&
+               divided_by_2.contains(words[i + 5])) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+}  // namespace
+
+REX_TEST_CASE("A memory exporting pixel shader gets the guest pixel position at scale", "[gpu]") {
+  CHECK(CountParamGenPositionsDividedBy2(rex::test::BuildMemExportVertexUcode(
+            rex::test::SecondMemExportStream::kConstant, true)) == 2);
+  CHECK(CountParamGenPositionsDividedBy2(rex::test::BuildPixelUcode(1, 1)) == 0);
+}
+
+namespace {
+
+/** The value instructions of a SPIR-V module by result ID, to follow their operands. */
+class SPIRVValueGraph {
+ public:
+  explicit SPIRVValueGraph(const std::vector<u32>& words) : words_(words) {
+    constexpr u32 kOpName = 5;
+    constexpr u32 kOpConstant = 43;
+    for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+      const auto op = static_cast<spv::Op>(words[i] & 0xFFFF);
+      const u32 count = words[i] >> 16;
+      if (static_cast<u32>(op) == kOpName) {
+        names_[NameString(words, i + 2, i + count)] = words[i + 1];
+      } else if (static_cast<u32>(op) == kOpConstant && count == 4) {
+        constant_bits_[words[i + 2]] = words[i + 3];
+      }
+      if (FirstOperand(op) && count >= 3) {
+        definitions_.emplace(words[i + 2], i);
+      }
+    }
+  }
+
+  u32 Named(const std::string& name) const {
+    const auto it = names_.find(name);
+    return it != names_.end() ? it->second : 0;
+  }
+
+  std::optional<u32> ConstantBits(u32 id) const {
+    const auto it = constant_bits_.find(id);
+    return it != constant_bits_.end() ? std::optional<u32>(it->second) : std::nullopt;
+  }
+
+  /** The results of the instructions of an opcode whose operand words pass the filter. */
+  std::set<u32> Results(spv::Op op, const std::function<bool(const u32* words)>& filter) const {
+    std::set<u32> results;
+    for (const auto& [id, index] : definitions_) {
+      if (static_cast<spv::Op>(words_[index] & 0xFFFF) == op && filter(&words_[index])) {
+        results.insert(id);
+      }
+    }
+    return results;
+  }
+
+  /** The OpBitFieldSExtract or OpBitFieldUExtract results with a constant offset and count. */
+  std::set<u32> BitFieldExtracts(spv::Op op, u32 offset, u32 count) const {
+    return Results(op, [&](const u32* words) {
+      return ConstantBits(words[4]) == offset && ConstantBits(words[5]) == count;
+    });
+  }
+
+  /** Whether the value is one of the targets or computed from one. */
+  bool DependsOn(u32 id, const std::set<u32>& targets) const {
+    std::set<u32> visited;
+    std::vector<u32> pending = {id};
+    while (!pending.empty()) {
+      const u32 current = pending.back();
+      pending.pop_back();
+      if (targets.contains(current)) {
+        return true;
+      }
+      if (!visited.insert(current).second) {
+        continue;
+      }
+      const auto it = definitions_.find(current);
+      if (it == definitions_.end()) {
+        continue;
+      }
+      const size_t index = it->second;
+      const auto op = static_cast<spv::Op>(words_[index] & 0xFFFF);
+      const size_t end = index + (words_[index] >> 16);
+      const size_t first = index + FirstOperand(op);
+      // Literals follow the IDs of these.
+      size_t last = end;
+      if (op == spv::OpLoad || op == spv::OpCompositeExtract) {
+        last = first + 1;
+      } else if (op == spv::OpVectorShuffle) {
+        last = first + 2;
+      }
+      for (size_t i = first; i < last; ++i) {
+        pending.push_back(words_[i]);
+      }
+    }
+    return false;
+  }
+
+ private:
+  /** The word of the first ID operand of a value instruction, 0 for an unfollowed opcode. */
+  static u32 FirstOperand(spv::Op op) {
+    switch (op) {
+      case spv::OpExtInst:
+        return 5;
+      case spv::OpLoad:
+      case spv::OpAccessChain:
+      case spv::OpCompositeConstruct:
+      case spv::OpCompositeExtract:
+      case spv::OpVectorShuffle:
+      case spv::OpConvertUToF:
+      case spv::OpConvertSToF:
+      case spv::OpBitcast:
+      case spv::OpFNegate:
+      case spv::OpIAdd:
+      case spv::OpISub:
+      case spv::OpFAdd:
+      case spv::OpFSub:
+      case spv::OpFMul:
+      case spv::OpFDiv:
+      case spv::OpVectorTimesScalar:
+      case spv::OpSelect:
+      case spv::OpShiftLeftLogical:
+      case spv::OpShiftRightLogical:
+      case spv::OpBitwiseAnd:
+      case spv::OpBitFieldSExtract:
+      case spv::OpBitFieldUExtract:
+      case spv::OpPhi:
+        return 3;
+      default:
+        return 0;
+    }
+  }
+
+  const std::vector<u32>& words_;
+  std::unordered_map<u32, size_t> definitions_;
+  std::unordered_map<std::string, u32> names_;
+  std::unordered_map<u32, u32> constant_bits_;
+};
+
+/** The gradient operands of every OpImageSampleExplicitLod with only the Grad operands. */
+std::vector<std::pair<u32, u32>> SampleGradients(const std::vector<u32>& words) {
+  std::vector<std::pair<u32, u32>> gradients;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpImageSampleExplicitLod &&
+        (words[i] >> 16) == 8 && words[i + 5] == static_cast<u32>(spv::ImageOperandsGradMask)) {
+      gradients.emplace_back(words[i + 6], words[i + 7]);
+    }
+  }
+  return gradients;
+}
+
+}  // namespace
+
+REX_TEST_CASE("A 2D fetch scales each register gradient by the exponent bias of its axis",
+              "[gpu]") {
+  std::vector<u32> ucode = rex::test::BuildPixelUcode(1, 1);
+  // The tfetch is the first instruction, after one control flow pair. Bit 0 of its third word is
+  // UseRegisterGradients.
+  ucode[5] |= 1;
+  const std::vector<u32> words = rex::test::TranslateSPIRV(ucode);
+  const SPIRVValueGraph graph(words);
+  const std::set<u32> gradient_h = {graph.Named("xe_var_tfetch_gradients_h")};
+  const std::set<u32> gradient_v = {graph.Named("xe_var_tfetch_gradients_v")};
+  const std::set<u32> exp_adjust_h = graph.BitFieldExtracts(spv::OpBitFieldSExtract, 22, 5);
+  const std::set<u32> exp_adjust_v = graph.BitFieldExtracts(spv::OpBitFieldSExtract, 27, 5);
+  REQUIRE(exp_adjust_h.size() == 1);
+  REQUIRE(exp_adjust_v.size() == 1);
+  const std::vector<std::pair<u32, u32>> gradients = SampleGradients(words);
+  REQUIRE(!gradients.empty());
+  for (const auto& [x, y] : gradients) {
+    CHECK(graph.DependsOn(x, gradient_h));
+    CHECK(graph.DependsOn(x, exp_adjust_h));
+    CHECK_FALSE(graph.DependsOn(x, gradient_v));
+    CHECK_FALSE(graph.DependsOn(x, exp_adjust_v));
+    CHECK(graph.DependsOn(y, gradient_v));
+    CHECK(graph.DependsOn(y, exp_adjust_v));
+    CHECK_FALSE(graph.DependsOn(y, gradient_h));
+    CHECK_FALSE(graph.DependsOn(y, exp_adjust_h));
+  }
+}
+
+namespace {
+
+struct XenosOwner : rex::gpu::XenosSettings {
+  XenosOwner() { REQUIRE(REX_SETTINGS().Register(*this)); }
+  ~XenosOwner() { REX_SETTINGS().Unregister(*this); }
+};
+
+/** Index of the named member of the system constants block, UINT32_MAX if absent. */
+u32 SystemConstantMember(const std::vector<u32>& words, const std::string& name) {
+  constexpr u32 kOpMemberName = 6;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const u32 count = words[i] >> 16;
+    if ((words[i] & 0xFFFF) == kOpMemberName && NameString(words, i + 3, i + count) == name) {
+      return words[i + 2];
+    }
+  }
+  return UINT32_MAX;
+}
+
+/** The OpAccessChain results into the system constants at the member. */
+std::set<u32> SystemConstantAccesses(const std::vector<u32>& words, const std::string& name) {
+  const SPIRVValueGraph graph(words);
+  const u32 block = graph.Named("xe_uniform_system_constants");
+  const u32 member = SystemConstantMember(words, name);
+  return graph.Results(spv::OpAccessChain, [&](const u32* instruction) {
+    return (instruction[0] >> 16) == 5 && instruction[3] == block &&
+           graph.ConstantBits(instruction[4]) == member;
+  });
+}
+
+/** The OpAccessChain results into the system constants at the member, with any element indices. */
+std::set<u32> SystemConstantElementAccesses(const std::vector<u32>& words,
+                                            const std::string& name) {
+  const SPIRVValueGraph graph(words);
+  const u32 block = graph.Named("xe_uniform_system_constants");
+  const u32 member = SystemConstantMember(words, name);
+  return graph.Results(spv::OpAccessChain, [&](const u32* access) {
+    return access[3] == block && graph.ConstantBits(access[4]) == member;
+  });
+}
+
+/** The OpBitwiseAnd results with a constant operand of the bits. */
+std::set<u32> AndsWith(const SPIRVValueGraph& graph, u32 bits) {
+  return graph.Results(spv::OpBitwiseAnd, [&](const u32* op) {
+    return graph.ConstantBits(op[3]) == bits || graph.ConstantBits(op[4]) == bits;
+  });
+}
+
+/** The count of GLSL.std.450 instructions of the opcode. */
+u32 CountGLSL(const std::vector<u32>& words, u32 glsl_opcode) {
+  u32 count = 0;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    count +=
+        static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpExtInst && words[i + 4] == glsl_opcode;
+  }
+  return count;
+}
+
+/** tfetch2D r1, r0, tf0 exported to oC0, with the instruction's mag filter. */
+std::vector<u32> BuildFixedConversionUcode(
+    rex::xenos::TextureFilter mag_filter = rex::xenos::TextureFilter::kUseFetchConst,
+    rex::xenos::TextureFilter min_filter = rex::xenos::TextureFilter::kUseFetchConst) {
+  namespace detail = rex::test::ucode_corpus_detail;
+  detail::Instruction fetch = detail::TextureFetch2D(1, 0, 0);
+  fetch.words[1] = (fetch.words[1] & ~(u32{0b1111} << 12)) |
+                   (std::to_underlying(mag_filter) << 12) | (std::to_underlying(min_filter) << 14);
+  return detail::AssembleExecs(
+      {fetch, detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 1)});
+}
+
+std::vector<u32> TranslateFixedConversion(
+    rex::xenos::TextureFilter mag_filter = rex::xenos::TextureFilter::kUseFetchConst,
+    rex::xenos::TextureFilter min_filter = rex::xenos::TextureFilter::kUseFetchConst) {
+  return rex::test::TranslateSPIRV(BuildFixedConversionUcode(mag_filter, min_filter));
+}
+
+}  // namespace
+
+REX_TEST_CASE("Fixed-point fetches read 6 bit fields with the sign of each component", "[gpu]") {
+  const std::vector<u32> words = TranslateFixedConversion();
+  const SPIRVValueGraph graph(words);
+  CHECK(SystemConstantElementAccesses(words, "texture_integer_scale_bits").size() == 1);
+  for (u32 i = 0; i < 4; ++i) {
+    CAPTURE(i);
+    // The bit count of an unsigned-biased component, and no 5 bit integer scale fields.
+    CHECK(graph.BitFieldExtracts(spv::OpBitFieldUExtract, 6 * i, 4).size() == 1);
+    CHECK(graph.BitFieldExtracts(spv::OpBitFieldUExtract, 5 * i, 5).empty());
+  }
+  // Fixed-point formats, normalized num_format (for the conversion and for unsigned-biased
+  // components), any bit count, point sampled.
+  CHECK(AndsWith(graph, (u32{1} << 26) - 1).size() == 1);
+  CHECK(AndsWith(graph, u32{1} << 24).size() == 2);
+  CHECK(AndsWith(graph, (u32{1} << 24) - 1).size() == 1);
+  CHECK(AndsWith(graph, u32{1} << 26).size() == 1);
+  // Rounded to 16 fractional bits.
+  const std::set<u32> q16 = graph.Results(spv::OpVectorTimesScalar, [&](const u32* op) {
+    return graph.ConstantBits(op[4]) == std::bit_cast<u32>(65536.0f);
+  });
+  const std::set<u32> q16_back = graph.Results(spv::OpVectorTimesScalar, [&](const u32* op) {
+    return graph.ConstantBits(op[4]) == std::bit_cast<u32>(1.0f / 65536.0f);
+  });
+  REQUIRE(q16.size() == 1);
+  REQUIRE(q16_back.size() == 1);
+  CHECK(graph.DependsOn(*q16_back.begin(), q16));
+}
+
+REX_TEST_CASE("Only fetches that may point sample expand narrow components and round integers",
+              "[gpu]") {
+  // The texel of an expanded component, the 16 fractional bits and the integer.
+  CHECK(CountGLSL(TranslateFixedConversion(), GLSLstd450RoundEven) == 3);
+  CHECK(CountGLSL(TranslateFixedConversion(rex::xenos::TextureFilter::kLinear),
+                  GLSLstd450RoundEven) == 1);
+  // Point mag and min filters in the instruction also round the stored value of each of the four
+  // unsigned-biased components.
+  CHECK(CountGLSL(TranslateFixedConversion(rex::xenos::TextureFilter::kPoint,
+                                           rex::xenos::TextureFilter::kPoint),
+                  GLSLstd450RoundEven) ==
+        CountGLSL(TranslateFixedConversion(), GLSLstd450RoundEven) + 4);
+}
+
+REX_TEST_CASE("Unsigned-biased fetches round 8 bit components to multiples of 2^-14", "[gpu]") {
+  const std::vector<u32> words = TranslateFixedConversion();
+  const SPIRVValueGraph graph(words);
+  const auto multiplies_by = [&](f32 factor) {
+    return graph.Results(spv::OpFMul, [&](const u32* op) {
+      return graph.ConstantBits(op[4]) == std::bit_cast<u32>(factor);
+    });
+  };
+  const std::set<u32> grid = multiplies_by(16384.0f);
+  const std::set<u32> grid_back = multiplies_by(1.0f / 16384.0f);
+  // One for each of the four unsigned-biased components.
+  REQUIRE(grid.size() == 4);
+  REQUIRE(grid_back.size() == 4);
+  for (const u32 back : grid_back) {
+    CHECK(graph.DependsOn(back, grid));
+  }
+}
+
+namespace {
+
+/** A fetch of the opcode into r1 from r0.xy and tf0 with OffsetX 0.5, exported to oC0. */
+std::vector<u32> BuildOffsetUcode(rex::xenos::ucode::FetchOpcode opcode) {
+  namespace detail = rex::test::ucode_corpus_detail;
+  detail::Instruction fetch = detail::TextureFetch2D(1, 0, 0);
+  fetch.words[0] = (fetch.words[0] & ~u32{0b11111}) | std::to_underlying(opcode);
+  fetch.words[2] |= u32{1} << 16;
+  return detail::AssembleExecs(
+      {fetch, detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 1)});
+}
+
+std::vector<u32> TranslateResolutionScaled(rex::xenos::ucode::FetchOpcode opcode, u32 scale,
+                                           bool scaled_texture_offsets) {
+  rex::test::SPIRVTranslateOptions options;
+  options.draw_resolution_scale = scale;
+  options.scaled_texture_offsets = scaled_texture_offsets;
+  return rex::test::TranslateSPIRV(BuildOffsetUcode(opcode), options);
+}
+
+/** The OpFMul results of two constants. */
+std::set<u32> ConstantProducts(const SPIRVValueGraph& graph, f32 a, f32 b) {
+  return graph.Results(spv::OpFMul, [&](const u32* op) {
+    return graph.ConstantBits(op[3]) == std::bit_cast<u32>(a) &&
+           graph.ConstantBits(op[4]) == std::bit_cast<u32>(b);
+  });
+}
+
+}  // namespace
+
+REX_TEST_CASE("draw_resolution_scaled_texture_offsets is on by default", "[gpu]") {
+  XenosOwner settings;
+  CHECK(settings.draw_resolution_scaled_texture_offsets.Get());
+  rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
+                                             true, false, 2, 2);
+  CHECK(translator.IsScaledTextureOffsets());
+}
+
+REX_TEST_CASE("Fetch offsets of resolution scaled textures step host texels with the setting",
+              "[gpu]") {
+  using rex::xenos::ucode::FetchOpcode;
+  constexpr f32 kOffset = 0.5f + 1.5f / 1024.0f;
+  const std::vector<u32> scaled = TranslateResolutionScaled(FetchOpcode::kTextureFetch, 2, true);
+  const std::vector<u32> unscaled = TranslateResolutionScaled(FetchOpcode::kTextureFetch, 2, false);
+  CHECK(SystemConstantAccesses(scaled, "textures_resolution_scaled").size() == 1);
+  CHECK(ConstantProducts(SPIRVValueGraph(scaled), kOffset, 0.5f).size() == 1);
+  CHECK(SystemConstantAccesses(unscaled, "textures_resolution_scaled").empty());
+  CHECK(ConstantProducts(SPIRVValueGraph(unscaled), kOffset, 0.5f).empty());
+}
+
+REX_TEST_CASE("getWeights of resolution scaled textures is between host texels with the setting",
+              "[gpu]") {
+  using rex::xenos::ucode::FetchOpcode;
+  const std::vector<u32> scaled =
+      TranslateResolutionScaled(FetchOpcode::kGetTextureWeights, 2, true);
+  const std::vector<u32> unscaled =
+      TranslateResolutionScaled(FetchOpcode::kGetTextureWeights, 2, false);
+  const SPIRVValueGraph graph(scaled);
+  CHECK(SystemConstantAccesses(scaled, "textures_resolution_scaled").size() == 1);
+  // The size of both axes by the scale.
+  CHECK(graph
+            .Results(spv::OpFMul,
+                     [&](const u32* op) {
+                       return graph.ConstantBits(op[4]) == std::bit_cast<u32>(2.0f);
+                     })
+            .size() == 2);
+  CHECK(SystemConstantAccesses(unscaled, "textures_resolution_scaled").empty());
+  const SPIRVValueGraph unscaled_graph(unscaled);
+  CHECK(unscaled_graph
+            .Results(spv::OpFMul,
+                     [&](const u32* op) {
+                       return unscaled_graph.ConstantBits(op[4]) == std::bit_cast<u32>(2.0f);
+                     })
+            .empty());
+}
+
+namespace {
+
+/** Counts the module's member decorations of the given kind. */
+u32 CountMemberDecorations(const std::vector<u32>& words, spv::Decoration decoration) {
+  u32 count = 0;
+  for (size_t i = 5; i < words.size();) {
+    const u32 word_count = words[i] >> 16;
+    if (!word_count) {
+      break;
+    }
+    count += (words[i] & 0xFFFFu) == spv::OpMemberDecorate && words[i + 3] == decoration;
+    i += word_count;
+  }
+  return count;
+}
+
+}  // namespace
+
+REX_TEST_CASE("A SPIR-V memexport shader translates without store support", "[gpu]") {
+  for (bool pixel : {false, true}) {
+    for (bool all_other_features : {false, true}) {
+      CAPTURE(pixel, all_other_features);
+      rex::gpu::SPIRVShaderTranslator::Features features(all_other_features);
+      features.vertex_pipeline_stores_and_atomics = false;
+      features.fragment_stores_and_atomics = false;
+      rex::test::SPIRVTranslateOptions options;
+      options.type = pixel ? rex::xenos::ShaderType::kPixel : rex::xenos::ShaderType::kVertex;
+      options.features = features;
+      const std::vector<u32> words = rex::test::TranslateSPIRV(
+          rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kConstant, pixel),
+          options);
+      // The shared memory stays read only.
+      CHECK(CountMemberDecorations(words, spv::DecorationNonWritable) == 1);
+      CHECK(CheckPhis(words).undominated_incoming == 0);
+    }
+  }
+}
+
+REX_TEST_CASE("A SPIR-V memexport vertex shader as compute skips its position export", "[gpu]") {
+  rex::test::SPIRVTranslateOptions options;
+  options.type = rex::xenos::ShaderType::kVertex;
+  options.edit_modification = [](rex::gpu::SPIRVShaderTranslator::Modification& modification) {
+    modification.vertex.host_vertex_shader_type =
+        rex::gpu::Shader::HostVertexShaderType::kMemExportCompute;
+  };
+  const std::vector<u32> words = rex::test::TranslateSPIRV(
+      rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kConstant), options);
+  u32 execution_model = UINT32_MAX;
+  u32 output_variables = 0;
+  for (size_t i = 5; i < words.size();) {
+    const u32 word_count = words[i] >> 16;
+    if (!word_count) {
+      break;
+    }
+    const auto opcode = static_cast<spv::Op>(words[i] & 0xFFFFu);
+    if (opcode == spv::OpEntryPoint) {
+      execution_model = words[i + 1];
+    } else if (opcode == spv::OpVariable && words[i + 3] == spv::StorageClassOutput) {
+      ++output_variables;
+    }
+    i += word_count;
+  }
+  CHECK(execution_model == spv::ExecutionModelGLCompute);
+  CHECK(output_variables == 0);
+  CHECK(CheckPhis(words).undominated_incoming == 0);
 }
