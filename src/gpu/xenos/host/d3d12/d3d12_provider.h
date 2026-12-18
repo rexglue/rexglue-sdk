@@ -175,7 +175,6 @@ class D3D12Provider : public GraphicsProvider {
   bool rasterizer_ordered_views_supported_;
   bool alpha_blend_factor_supported_;
   bool dynamic_depth_bias_supported_;
-  bool unaligned_block_textures_supported_;
 };
 
 }  // namespace rex::gpu::d3d12
