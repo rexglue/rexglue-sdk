@@ -866,30 +866,14 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
     fsi_framebuffer_create_info.layers = 1;
 
     fsi_variable_multisample_rate_ = device_properties.variableMultisampleRate;
-    fsi_render_pass_only_ = false;
     fsi_quad_swaps_ = false;
-    const bool fsi_dynamic_rendering_multisampled =
-        gpu::vulkan::IsAttachmentlessDynamicRenderingMultisampled(device_properties.driverID);
-    const bool fsi_fine_derivatives_per_pixel =
-        gpu::vulkan::AreFineDerivativesPerPixel(device_properties.driverID);
-    if (!fsi_dynamic_rendering_multisampled || !fsi_fine_derivatives_per_pixel) {
-      if (command_processor_.GetVulkanSettings().moltenvk_interlock_workarounds.Get()) {
-        fsi_render_pass_only_ = !fsi_dynamic_rendering_multisampled;
-        if (!fsi_fine_derivatives_per_pixel) {
-          fsi_quad_swaps_ = gpu::vulkan::AreFragmentQuadSwapsSupported(
-              device_properties.subgroupSupportedStages,
-              device_properties.subgroupSupportedOperations);
-          if (!fsi_quad_swaps_) {
-            REXGPU_WARN(
-                "VulkanRenderTargetCache: Fragment shader quad swaps are unsupported, textures "
-                "at triangle edges may be sampled at the wrong mip on the fragment shader "
-                "interlock path");
-          }
-        }
-      } else {
+    if (!gpu::vulkan::AreFineDerivativesPerPixel(device_properties.driverID)) {
+      fsi_quad_swaps_ = gpu::vulkan::AreFragmentQuadSwapsSupported(
+          device_properties.subgroupSupportedStages, device_properties.subgroupSupportedOperations);
+      if (!fsi_quad_swaps_) {
         REXGPU_WARN(
-            "VulkanRenderTargetCache: The fragment shader interlock path needs "
-            "gpu.vulkan.moltenvk_interlock_workarounds to draw right on MoltenVK");
+            "VulkanRenderTargetCache: Fragment shader quad swaps are unsupported, textures at "
+            "triangle edges may be sampled at the wrong mip on the fragment shader interlock path");
       }
     }
     const u32 fsi_pass_count =

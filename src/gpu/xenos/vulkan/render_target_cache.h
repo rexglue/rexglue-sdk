@@ -149,16 +149,12 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   }
 
   /**
-  /**
-   * Whether the interlock path needs render passes, as dynamic rendering without attachments
-   * doesn't rasterize at the sample count of the pipeline on the driver.
-   */
-  bool IsPixelShaderInterlockRenderPassOnly() const { return fsi_render_pass_only_; }
-  /**
    * Whether the interlock pixel shaders keep whole quads executing after the early depth test with
    * quad swaps, as the driver's fine derivatives don't tell the pixels of a quad apart.
    */
   bool IsPixelShaderInterlockQuadSwapUsed() const { return fsi_quad_swaps_; }
+
+  /**
    * A render pass managed by the render target cache may be ended and resumed at any time, to allow
    * copying and texture loading.
    *
@@ -808,7 +804,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   std::array<VkRenderPass, 2> fsi_render_passes_ = {};
   std::array<Framebuffer, 2> fsi_framebuffers_;
   bool fsi_variable_multisample_rate_ = true;
-  bool fsi_render_pass_only_ = false;
   bool fsi_quad_swaps_ = false;
 
   VkPipelineLayout resolve_fsi_clear_pipeline_layout_ = VK_NULL_HANDLE;

@@ -199,15 +199,6 @@ inline DeviceRequest ResolveDeviceRequest(const DeviceRequestInput& input,
 }
 
 /**
- * Whether dynamic rendering without attachments rasterizes at the sample count of the pipeline.
- * MoltenVK rasterizes it at 1 sample, and a render pass without attachments at the sample count of
- * the pipeline last created for it.
- */
-inline bool IsAttachmentlessDynamicRenderingMultisampled(const VkDriverId driver_id) {
-  return driver_id != VK_DRIVER_ID_MOLTENVK;
-}
-
-/**
  * Whether fine derivatives tell apart the pixels of a quad, as the early interlock depth test needs
  * to keep whole quads executing. SPIRV-Cross lowers them to Metal's dfdx and dfdy, with which
  * pixels of a quad stop executing on MoltenVK.
