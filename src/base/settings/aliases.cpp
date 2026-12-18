@@ -241,6 +241,8 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"cache_root", ""},
     {"metadata_root", ""},
     {"video_driver", ""},
+    {"gpu.vulkan.cube_map_edge_filtering_off", ""},
+    {"xenos.vulkan_cube_map_edge_filtering_off", ""},
 };
 
 }  // namespace
