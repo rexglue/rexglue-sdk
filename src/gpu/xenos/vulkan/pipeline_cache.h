@@ -385,7 +385,6 @@ class VulkanPipelineCache {
   bool fetch_2d_as_3d_;
   bool texture_fixed_guest_values_;
   bool texture_point_snap_;
-  bool texture_tri_clamp_;
   bool scaled_texture_offsets_;
 
   string::StringBuffer ucode_disasm_buffer_;
