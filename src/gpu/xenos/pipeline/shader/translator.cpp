@@ -13,6 +13,7 @@
 #include <cstdarg>
 #include <cstring>
 #include <set>
+#include <span>
 #include <string>
 #include <utility>
 

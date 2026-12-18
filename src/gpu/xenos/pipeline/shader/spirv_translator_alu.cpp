@@ -101,6 +101,11 @@ void SPIRVShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& in
 
   UpdateInstructionPredication(instr.is_predicated, instr.predicate_condition);
 
+  if (instr.ScalarNeedsPreviousAddressRegister()) {
+    StartNewBlockIfTerminated();
+    previous_address_register_ = builder_->createLoad(var_main_address_register_, spv::NoPrecision);
+  }
+
   bool predicate_written_vector = false;
   spv::Id vector_result = ProcessVectorALUOperation(instr, memexport_em_potentially_written_before,
                                                     predicate_written_vector);

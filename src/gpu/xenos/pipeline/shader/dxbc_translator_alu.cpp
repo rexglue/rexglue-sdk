@@ -972,6 +972,12 @@ void DXBCShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& ins
   }
   UpdateInstructionPredicationAndEmitDisassembly(instr.is_predicated, instr.predicate_condition);
 
+  if (instr.ScalarNeedsPreviousAddressRegister()) {
+    system_temp_previous_a0_ = PushSystemTemp();
+    a_.OpMov(dxbc::Dest::R(*system_temp_previous_a0_, 0b0001),
+             dxbc::Src::R(system_temp_ps_pc_p0_a0_, dxbc::Src::kWWWW));
+  }
+
   bool predicate_written_vector = false;
   u32 vector_result_swizzle = dxbc::Src::kXYZW;
   ProcessVectorAluOperation(instr, memexport_em_potentially_written_before, vector_result_swizzle,
@@ -979,6 +985,10 @@ void DXBCShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& ins
   bool predicate_written_scalar = false;
   ProcessScalarAluOperation(instr, memexport_em_potentially_written_before,
                             predicate_written_scalar);
+  if (system_temp_previous_a0_) {
+    system_temp_previous_a0_.reset();
+    PopSystemTemp();
+  }
 
   StoreResult(instr.vector_and_constant_result,
               dxbc::Src::R(system_temp_result_, vector_result_swizzle), true);
