@@ -266,7 +266,7 @@ RelativeAccesses Translate(const std::array<u32, 6>& ucode, rex::xenos::ShaderTy
 }  // namespace
 
 REX_TEST_CASE("Relative register and constant indices are bounded before they index in DXBC",
-              "[gpu][shader][dxbc]") {
+              "[gpu]") {
   XenosOwner settings;
   for (rex::xenos::ShaderType type :
        {rex::xenos::ShaderType::kVertex, rex::xenos::ShaderType::kPixel}) {

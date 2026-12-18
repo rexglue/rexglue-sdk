@@ -28,7 +28,7 @@ std::vector<VkDynamicState> List(const GuestDynamicStates& dynamic_states) {
 
 REX_TEST_CASE(
     "A rasterizing Vulkan guest pipeline with host render targets has every dynamic state",
-    "[gpu][vulkan]") {
+    "[gpu]") {
   const GuestDynamicStates dynamic_states = GetGuestDynamicStates(false, false);
   CHECK(List(dynamic_states) ==
         std::vector<VkDynamicState>{
@@ -39,7 +39,7 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE("A Vulkan guest pipeline with rasterizer discard has no fragment dynamic state",
-              "[gpu][vulkan]") {
+              "[gpu]") {
   // Blend constants and stencil masks and references belong to the fragment output and fragment
   // shader states, which a pipeline with rasterizer discard does not have.
   const GuestDynamicStates dynamic_states = GetGuestDynamicStates(false, true);
@@ -53,7 +53,7 @@ REX_TEST_CASE("A Vulkan guest pipeline with rasterizer discard has no fragment d
 }
 
 REX_TEST_CASE("A Vulkan guest pipeline on the interlock has only the viewport and the scissor",
-              "[gpu][vulkan]") {
+              "[gpu]") {
   for (bool rasterizer_discard : {false, true}) {
     CAPTURE(rasterizer_discard);
     CHECK(List(GetGuestDynamicStates(true, rasterizer_discard)) ==

@@ -60,9 +60,7 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
       xenos::ColorRenderTargetFormat color_2_view_format : xenos::kColorRenderTargetFormatBits;
       xenos::ColorRenderTargetFormat color_3_view_format : xenos::kColorRenderTargetFormatBits;
       u32 color_rts_use_transfer_formats : 1;
-      /** 16-bit float color render targets attached through their 16-bit unorm view. */
-      u32 color_float16_bits : xenos::kMaxColorRenderTargets;
-      u32 padding : 3;
+      u32 padding : 7;
     };
     u32 key = 0;
     using Hasher = rex::KeyHasher<RenderPassKey>;
@@ -77,13 +75,9 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   struct Framebuffer {
     VkFramebuffer framebuffer = VK_NULL_HANDLE;
     VkExtent2D host_extent{};
-    RenderPassKey render_pass_key;
     Framebuffer() = default;
     Framebuffer(VkFramebuffer framebuffer, const VkExtent2D& host_extent)
         : framebuffer(framebuffer), host_extent(host_extent) {}
-    Framebuffer(VkFramebuffer framebuffer, const VkExtent2D& host_extent,
-                RenderPassKey render_pass_key)
-        : framebuffer(framebuffer), host_extent(host_extent), render_pass_key(render_pass_key) {}
   };
 
   VulkanRenderTargetCache(const xenos::RegisterFile& register_file, const XenosSettings& settings,
@@ -140,21 +134,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
    */
   bool IsFixedRGBA16TruncatedToMinus1To1() const;
   bool IsGammaRenderTargetAsUnorm16() const { return gamma_render_target_as_unorm16_; }
-  /**
-   * Whether draws that don't blend a 16-bit float color render target write its float16 bits
-   * through a 16-bit unorm view.
-   */
-  bool IsFloat16RenderTargetBitsUsed() const { return float16_render_target_bits_; }
-  /**
-   * Whether 16-bit fixed render target components have 10 fraction bits in the EDRAM, as in
-   * gpu/xenos/pipeline/render_target/fixed16_edram.h.
-   */
-  bool IsFixed16S5Point10() const { return fixed16_s5_10_; }
-  /**
-   * Whether 16-bit fixed host render targets remap the color and the alpha separately, as
-   * draw_state::GetFixed16RemappedOutputs says.
-   */
-  bool IsFixed16RemapPerChannel() const { return fixed16_remap_per_channel_; }
 
   bool IsDepthUnorm24VulkanFormatSupported() const {
     return depth_unorm24_vulkan_format_supported_;
@@ -171,71 +150,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
                                    : msaa_2x_no_attachments_supported_;
   }
 
-  /**
-   * Returns the Xenos sample locations for host render target pipelines, render passes and depth
-   * barriers at the guest sample count, or nullptr for the standard locations.
-   */
-  const VkSampleLocationsInfoEXT* GetSampleLocationsInfo(xenos::MSAASamples msaa_samples,
-                                                         bool subpass_has_attachments) const {
-    if (!subpass_has_attachments ||
-        (msaa_samples != xenos::MSAASamples::k2X && msaa_samples != xenos::MSAASamples::k4X)) {
-      return nullptr;
-    }
-    const VkSampleLocationsInfoEXT& info =
-        sample_locations_info_[msaa_samples == xenos::MSAASamples::k4X];
-    return info.sampleLocationsCount ? &info : nullptr;
-  }
-  /**
-   * Returns the pixel center sample locations of pipelines rasterizing at the host sample count,
-   * or nullptr when draws that clear msaa_enable keep the other locations.
-   */
-  const VkSampleLocationsInfoEXT* GetCenterSampleLocationsInfo(
-      VkSampleCountFlagBits host_samples) const {
-    if (host_samples != VK_SAMPLE_COUNT_2_BIT && host_samples != VK_SAMPLE_COUNT_4_BIT) {
-      return nullptr;
-    }
-    const VkSampleLocationsInfoEXT& info =
-        center_sample_locations_info_[host_samples == VK_SAMPLE_COUNT_4_BIT];
-    return info.sampleLocationsCount ? &info : nullptr;
-  }
-  /** Whether draws at the guest sample count that clear msaa_enable use the center locations. */
-  bool AreCenterSampleLocationsUsed(xenos::MSAASamples msaa_samples,
-                                    bool subpass_has_attachments) const {
-    if (!subpass_has_attachments) {
-      return false;
-    }
-    switch (msaa_samples) {
-      case xenos::MSAASamples::k2X:
-        return GetCenterSampleLocationsInfo(IsMSAA2xSupported(true)
-                                                ? VK_SAMPLE_COUNT_2_BIT
-                                                : VK_SAMPLE_COUNT_4_BIT) != nullptr;
-      case xenos::MSAASamples::k4X:
-        return GetCenterSampleLocationsInfo(VK_SAMPLE_COUNT_4_BIT) != nullptr;
-      default:
-        return false;
-    }
-  }
-  /** Whether the draw rasterizes every sample at the pixel center in the render pass. */
-  bool IsDrawAtPixelCenter(const xenos::RegisterFile& regs, RenderPassKey render_pass_key) const {
-    return draw_state::AreSamplesAtPixelCenter(regs, render_pass_key.msaa_samples) &&
-           AreCenterSampleLocationsUsed(render_pass_key.msaa_samples,
-                                        render_pass_key.depth_and_color_used != 0);
-  }
-  /** Whether Xenos sample locations are used for any sample count. */
-  bool AreSampleLocationsUsed() const {
-    return sample_locations_info_[0].sampleLocationsCount ||
-           sample_locations_info_[1].sampleLocationsCount;
-  }
-  /**
-   * Whether the sample locations need VkRenderPassSampleLocationsBeginInfoEXT, so dynamic rendering
-   * can't be used, as the device lacks variableSampleLocations.
-   */
-  bool AreSampleLocationsRenderPassOnly() const { return sample_locations_render_pass_only_; }
-  /**
-   * Whether the interlock path needs render passes, as dynamic rendering without attachments
-   * doesn't rasterize at the sample count of the pipeline on the driver.
-   */
-  bool IsPixelShaderInterlockRenderPassOnly() const { return fsi_render_pass_only_; }
   /**
    * Whether the interlock pixel shaders keep whole quads executing after the early depth test with
    * quad swaps, as the driver's fine derivatives don't tell the pixels of a quad apart.
@@ -272,8 +186,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
       xenos::ColorRenderTargetFormat format,
       xenos::MSAASamples msaa_samples = xenos::MSAASamples::k1X,
       bool* is_integer_out = nullptr) const;
-  /** Format of a color attachment of a render pass, which must use the attachment. */
-  VkFormat GetRenderPassColorVulkanFormat(RenderPassKey key, u32 color_rt_index) const;
 
  protected:
   u32 GetMaxRenderTargetWidth() const override;
@@ -284,10 +196,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   void RenderTargetReused(RenderTarget& render_target, RenderTargetKey old_key) override;
 
   bool IsHostDepthEncodingDifferent(xenos::DepthRenderTargetFormat format) const override;
-  bool IsDepthFloat24ConversionSupported() const override {
-    return depth_float24_conversion_supported_;
-  }
-  bool IsDepthFloat24ConversionRounded() const override { return depth_float24_round_; }
 
   bool IsGammaFormatHostStorageSeparate() const override;
 
@@ -405,7 +313,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
                        VkImage image, VkDeviceMemory memory, VkImageView view_depth_color,
                        VkImageView view_depth_stencil, VkImageView view_stencil,
                        VkImageView view_srgb, VkImageView view_color_transfer_separate,
-                       VkImageView view_color_float16_bits,
                        size_t descriptor_set_index_transfer_source)
         : RenderTarget(key),
           render_target_cache_(render_target_cache),
@@ -416,7 +323,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
           view_stencil_(view_stencil),
           view_srgb_(view_srgb),
           view_color_transfer_separate_(view_color_transfer_separate),
-          view_color_float16_bits_(view_color_float16_bits),
           descriptor_set_index_transfer_source_(descriptor_set_index_transfer_source) {}
     ~VulkanRenderTarget();
 
@@ -429,8 +335,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
       return view_color_transfer_separate_ != VK_NULL_HANDLE ? view_color_transfer_separate_
                                                              : view_depth_color_;
     }
-    /** The 16-bit unorm view of a 16-bit float target, VK_NULL_HANDLE if not created. */
-    VkImageView GetViewColorFloat16Bits() const { return view_color_float16_bits_; }
     VkDescriptorSet GetDescriptorSetTransferSource() const {
       gpu::vulkan::SingleLayoutDescriptorSetPool& descriptor_set_pool =
           GetKey().is_depth ? *render_target_cache_.descriptor_set_pool_sampled_image_x2_
@@ -479,7 +383,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
     VkImageView view_stencil_;
     VkImageView view_srgb_;
     VkImageView view_color_transfer_separate_;
-    VkImageView view_color_float16_bits_;
 
     /** Two sampled images for depth and stencil, one for color. */
     size_t descriptor_set_index_transfer_source_;
@@ -490,11 +393,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
 
     u32 temporary_sort_index_ = 0;
   };
-
-  /** Pushes the barrier to the new usage, with the depth sample locations, and records it. */
-  void TransitionRenderTarget(VulkanRenderTarget& render_target,
-                              VkPipelineStageFlags dst_stage_mask, VkAccessFlags dst_access_mask,
-                              VkImageLayout new_layout);
 
   struct FramebufferKey {
     RenderPassKey render_pass_key;
@@ -513,9 +411,7 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
     u32 padding_1 : 10;
 
     u32 color_3_base_tiles : xenos::kEDRAMBaseTilesBits;
-    /** RenderTargetKey::next_period of each color render target. */
-    u32 color_next_periods : xenos::kMaxColorRenderTargets;
-    u32 padding_2 : 21 - xenos::kMaxColorRenderTargets;
+    u32 padding_2 : 21;
 
     FramebufferKey() { Reset(); }
     bool operator==(const FramebufferKey& key) const {
@@ -700,12 +596,11 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
       u32 source_pitch : xenos::kEDRAMPitchTilesBits;
       /**
        * Destination base minus source base, not vice versa, because this transforms the
-       * coordinate system rather than addresses, wrapped like the sum in the shader. 0 for
-       * host_depth_source_is_copy, where it is ignored as destination equals source.
+       * coordinate system rather than addresses. Has one extra bit as a signed difference
+       * between two EDRAM bases. 0 for host_depth_source_is_copy, where it is ignored as
+       * destination equals source.
        */
-      u32 source_to_dest : xenos::kEDRAMBaseTilesBits;
-      /** The source's rows are a period past its base, for 64bpp color. */
-      u32 source_next_period : 1;
+      i32 source_to_dest : xenos::kEDRAMBaseTilesBits + 1;
     };
     TransferAddressConstant() : constant(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(constant)); }
     bool operator==(const TransferAddressConstant& other_constant) const {
@@ -830,19 +725,17 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
 
   /**
    * Writes the host render targets of dump_rectangles_ straight into shared memory in the
-   * destination's guest texture layout, or with resolution scaling into the scaled resolve buffer
-   * in its layout, skipping edram_buffer_ and the copy back out of it. Records nothing and returns
-   * false if it cannot, leaving the caller to dump and copy.
+   * destination's guest texture layout, skipping edram_buffer_ and the copy back out of it.
+   * Records nothing and returns false if it cannot, leaving the caller to dump and copy.
    *
    * @param copy_shader_constants Constants of the fast copy the resolve would have used.
    * @param dump_base Span of the source, from ResolveRequest::GetCopyEDRAMTileSpan.
-   * @param dest_bpe_log2 Destination element size of the fast copy, for the scaled range.
    */
   bool DirectResolveRenderTargets(
       const draw_state::ResolveRequest& resolve_info,
       const draw_state::ResolveCopyShaderConstants& copy_shader_constants, u32 dump_base,
-      u32 dump_row_length_used, u32 dump_pitch, u32 dest_bpe_log2,
-      VulkanSharedMemory& shared_memory, VulkanTextureCache& texture_cache);
+      u32 dump_row_length_used, u32 dump_pitch, VulkanSharedMemory& shared_memory,
+      VulkanTextureCache& texture_cache);
 
   /**
    * Writes the host render target contents inside the dump rectangles to edram_buffer_.
@@ -858,27 +751,13 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
                          bool native_layout);
 
   bool gamma_render_target_as_unorm16_ = false;
-  bool float16_render_target_bits_ = false;
-  bool fixed16_s5_10_ = false;
-  bool fixed16_remap_per_channel_ = false;
 
   bool depth_unorm24_vulkan_format_supported_ = false;
   bool depth_float24_round_ = false;
   bool depth_float24_convert_in_pixel_shader_ = false;
-  /** The float24 conversion shades per sample, which needs sampleRateShading. */
-  bool depth_float24_conversion_supported_ = false;
 
   bool msaa_2x_attachments_supported_ = false;
   bool msaa_2x_no_attachments_supported_ = false;
-  /** By whether MSAA is 4x. sampleLocationsCount is 0 for the standard locations. */
-  // NOLINTNEXTLINE(bugprone-invalid-enum-default-initialization): set before use
-  VkSampleLocationsInfoEXT sample_locations_info_[2] = {};
-  VkSampleLocationEXT sample_locations_[2][4] = {};
-  bool sample_locations_render_pass_only_ = false;
-  /** By whether the host sample count is 4. sampleLocationsCount is 0 when not used. */
-  // NOLINTNEXTLINE(bugprone-invalid-enum-default-initialization): set before use
-  VkSampleLocationsInfoEXT center_sample_locations_info_[2] = {};
-  VkSampleLocationEXT center_sample_locations_[2][4] = {};
   bool color_16bit_transfer_uint_formats_supported_ = true;
   bool color_32bit_transfer_uint_formats_supported_ = true;
   bool color_rg16_draw_format_fallback_to_float_ = false;
@@ -942,7 +821,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   std::array<VkRenderPass, 2> fsi_render_passes_ = {};
   std::array<Framebuffer, 2> fsi_framebuffers_;
   bool fsi_variable_multisample_rate_ = true;
-  bool fsi_render_pass_only_ = false;
   bool fsi_quad_swaps_ = false;
 
   VkPipelineLayout resolve_fsi_clear_pipeline_layout_ = VK_NULL_HANDLE;

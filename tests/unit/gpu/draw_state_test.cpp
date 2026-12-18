@@ -10,15 +10,12 @@
 
 #include "rex_test.h"
 
-#include <catch2/catch_approx.hpp>
-
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
 #include <cstddef>
 #include <functional>
-#include <limits>
 #include <memory>
 #include <random>
 #include <span>
@@ -99,10 +96,7 @@ constexpr rex::u32 kResolveVerticesAddress = 0x1000;
 constexpr rex::u32 kCopyDestBase = 0x200000;
 
 rex::gpu::draw_state::ResolveRequest Resolve(rex::xenos::TextureFormat format, rex::u32 x0,
-                                             rex::u32 dest_base,
-                                             reg::RB_COPY_CONTROL copy_control = {},
-                                             rex::u32 scale = 1,
-                                             bool whole_guest_pixels_covered = false) {
+                                             rex::u32 dest_base) {
   XenosOwner settings;
   rex::test::FakeTitleContext memory(rex::test::GetTestMemory());
   const std::array<float, 6> vertices{float(x0), 0.0f, float(x0 + 32), 0.0f, float(x0 + 32), 32.0f};
@@ -138,7 +132,6 @@ rex::gpu::draw_state::ResolveRequest Resolve(rex::xenos::TextureFormat format, r
   dest_pitch.copy_dest_height = 64;
   Write(*regs, dest_pitch);
   (*regs)[std::to_underlying(rex::xenos::Register::RB_COPY_DEST_BASE)] = dest_base;
-  Write(*regs, copy_control);
 
   rex::gpu::draw_state::ResolveRequest info;
   REQUIRE(rex::gpu::draw_state::GetResolveInfo(settings, *regs, memory, scale, scale, false, false,
@@ -151,53 +144,6 @@ auto ResolveDest(rex::xenos::TextureFormat format, rex::u32 x0, rex::u32 dest_ba
   return std::array<rex::u32, 5>{info.copy_dest_base, info.copy_dest_coordinate_info.offset_x_div_8,
                                  info.copy_dest_coordinate_info.offset_y_div_8,
                                  info.copy_dest_extent_start, info.copy_dest_extent_length};
-}
-
-// A 32x32 volume resolve to layer 5, returns the slice height in tiles and the extent start.
-std::pair<rex::u32, rex::u32> ResolveVolumeDest(rex::u32 copy_dest_height,
-                                                rex::u32 rb_copy_surface_slice) {
-  XenosOwner settings;
-  rex::test::FakeTitleContext memory(rex::test::GetTestMemory());
-  const std::array<float, 6> vertices{0.0f, 0.0f, 32.0f, 0.0f, 32.0f, 32.0f};
-  REQUIRE(memory.CopyToPhysical(kResolveVerticesAddress, std::as_bytes(std::span(vertices)))
-              .has_value());
-  auto regs = std::make_unique<RegisterFile>();
-  rex::xenos::VertexFetch fetch{};
-  fetch.type = rex::xenos::FetchConstantType::kVertex;
-  fetch.address = kResolveVerticesAddress >> 2;
-  fetch.size = 6;
-  (*regs)[std::to_underlying(rex::xenos::Register::SHADER_CONSTANT_FETCH_00_0)] = fetch.dword_0;
-  (*regs)[std::to_underlying(rex::xenos::Register::SHADER_CONSTANT_FETCH_00_0) + 1] = fetch.dword_1;
-  reg::RB_SURFACE_INFO surface{};
-  surface.surface_pitch = 1280;
-  Write(*regs, surface);
-  reg::PA_SC_WINDOW_SCISSOR_TL window_tl{};
-  window_tl.window_offset_disable = 1;
-  Write(*regs, window_tl);
-  reg::PA_SC_WINDOW_SCISSOR_BR window_br{};
-  window_br.br_x = 1280;
-  window_br.br_y = 720;
-  Write(*regs, window_br);
-  reg::PA_SC_SCREEN_SCISSOR_BR screen_br{};
-  screen_br.br_x = 1280;
-  screen_br.br_y = 720;
-  Write(*regs, screen_br);
-  reg::RB_COPY_DEST_INFO dest_info{};
-  dest_info.copy_dest_format =
-      static_cast<rex::xenos::ColorFormat>(rex::xenos::TextureFormat::k_8_8_8_8);
-  dest_info.copy_dest_array = 1;
-  dest_info.copy_dest_layer = 5;
-  Write(*regs, dest_info);
-  reg::RB_COPY_DEST_PITCH dest_pitch{};
-  dest_pitch.copy_dest_pitch = 64;
-  dest_pitch.copy_dest_height = copy_dest_height;
-  Write(*regs, dest_pitch);
-  (*regs)[std::to_underlying(rex::xenos::Register::RB_COPY_DEST_BASE)] = kCopyDestBase;
-  (*regs)[std::to_underlying(rex::xenos::Register::RB_COPY_SURFACE_SLICE)] = rb_copy_surface_slice;
-  rex::gpu::draw_state::ResolveRequest info;
-  REQUIRE(rex::gpu::draw_state::GetResolveInfo(settings, *regs, memory, 1, 1, false, false, info));
-  return {rex::u32(info.copy_dest_coordinate_info.height_aligned_div_32),
-          info.copy_dest_extent_start};
 }
 
 }  // namespace
@@ -284,6 +230,31 @@ REX_TEST_CASE("A tile at a negative window offset keeps the viewport's size and 
   CHECK(tile_1.xy_extent[0] == 1280);
   CHECK(tile_1.ndc_scale[0] == tile_0.ndc_scale[0]);
   CHECK(tile_1.ndc_offset[0] == tile_0.ndc_offset[0]);
+}
+
+REX_TEST_CASE("With clipping off a viewport as wide as the host maps to the identity", "[gpu]") {
+  XenosOwner settings;
+  // 41 is one of the widths where dividing once and multiplying rounds the scale away from 1.
+  for (const rex::u32 width : {41u, 1280u}) {
+    auto regs = std::make_unique<RegisterFile>();
+    reg::PA_CL_VTE_CNTL vte{};
+    vte.vport_x_scale_ena = 1;
+    vte.vport_x_offset_ena = 1;
+    Write(*regs, vte);
+    reg::PA_CL_CLIP_CNTL clip_cntl{};
+    clip_cntl.clip_disable = 1;
+    Write(*regs, clip_cntl);
+    (*regs)[rex::xenos::Register::PA_CL_VPORT_XSCALE] =
+        std::bit_cast<rex::u32>(static_cast<rex::f32>(width) * 0.5f);
+    (*regs)[rex::xenos::Register::PA_CL_VPORT_XOFFSET] =
+        std::bit_cast<rex::u32>(static_cast<rex::f32>(width) * 0.5f);
+    rex::gpu::draw_state::HostViewport viewport{};
+    rex::gpu::draw_state::GetHostViewport(settings, *regs, 1, 1, false, width, 8192, true,
+                                          reg::RB_DEPTHCONTROL{}, false, false, false, viewport);
+    CAPTURE(width);
+    CHECK(viewport.xy_extent[0] == width);
+    CHECK(viewport.ndc_scale[0] == 1.0f);
+  }
 }
 
 REX_TEST_CASE("A 64bpp color clear value has RB_COLOR_CLEAR_LO as its low half",
@@ -593,61 +564,6 @@ REX_TEST_CASE("MIN and MAX pre-multiply undoes the 16-bit fixed divide by 32 on 
   CHECK(std::max(host_source, 0.1f / 32.0f) * 32.0f == Catch::Approx(0.4f));
 }
 
-REX_TEST_CASE("Vertex quantization past 1 pixel rasterizes nothing", "[gpu][draw_state]") {
-  namespace draw_state = rex::gpu::draw_state;
-  auto regs = std::make_unique<RegisterFile>();
-  reg::RB_MODECONTROL mode_control{};
-  mode_control.edram_mode = EDRAMMode::kColorDepth;
-  Write(*regs, mode_control);
-  reg::RB_SURFACE_INFO surface_info{};
-  surface_info.surface_pitch = 1280;
-  Write(*regs, surface_info);
-  for (rex::u32 mode = 0; mode < 8; ++mode) {
-    reg::PA_SU_VTX_CNTL vtx_cntl{};
-    vtx_cntl.quant_mode = static_cast<rex::xenos::VertexQuantization>(mode);
-    Write(*regs, vtx_cntl);
-    CAPTURE(mode);
-    CHECK(draw_state::IsRasterizationPotentiallyDone(*regs, true) == (mode <= 4));
-  }
-}
-
-REX_TEST_CASE("The decal clamp raises only small positive polygon offsets", "[gpu][draw_state]") {
-  namespace draw_state = rex::gpu::draw_state;
-  const auto clamp = [](float min_offset, float scale, float offset) {
-    draw_state::ClampDecalPolygonOffset(min_offset, scale, offset);
-    return std::pair{scale, offset};
-  };
-  // A small positive offset is raised, and a negative scale with it goes to 0.
-  CHECK(clamp(0.01f, -4.0f, 0.00005f) == std::pair{0.0f, 0.01f});
-  CHECK(clamp(0.01f, 4.0f, 0.00005f) == std::pair{4.0f, 0.01f});
-  // Offsets at or above the clamp, zero and negative ones stay.
-  CHECK(clamp(0.01f, -4.0f, 0.02f) == std::pair{-4.0f, 0.02f});
-  CHECK(clamp(0.01f, -4.0f, 0.01f) == std::pair{-4.0f, 0.01f});
-  CHECK(clamp(0.01f, -4.0f, 0.0f) == std::pair{-4.0f, 0.0f});
-  CHECK(clamp(0.01f, -4.0f, -0.00005f) == std::pair{-4.0f, -0.00005f});
-  // A clamp of 0 changes nothing.
-  CHECK(clamp(0.0f, -4.0f, 0.00005f) == std::pair{-4.0f, 0.00005f});
-}
-
-REX_TEST_CASE("The decal clamp reaches the D3D10 depth bias and is off by default",
-              "[gpu][draw_state]") {
-  using rex::xenos::Register;
-  namespace draw_state = rex::gpu::draw_state;
-  XenosOwner settings;
-  CHECK(settings.depth_bias_decal_clamp.Get() == 0.0);
-  auto regs = std::make_unique<RegisterFile>();
-  reg::PA_SU_SC_MODE_CNTL mode{};
-  mode.poly_offset_front_enable = 1;
-  Write(*regs, mode);
-  (*regs)[std::to_underlying(Register::PA_SU_POLY_OFFSET_FRONT_OFFSET)] =
-      std::bit_cast<rex::u32>(1e-6f);
-  const auto unclamped = draw_state::GetD3D10DepthBias(*regs, true);
-  const auto clamped = draw_state::GetD3D10DepthBias(*regs, true, 1e-4f);
-  CHECK(clamped.constant > unclamped.constant);
-  CHECK(clamped.constant == draw_state::GetD3D10IntegerPolygonOffset(
-                                regs->Get<reg::RB_DEPTH_INFO>().depth_format, 1e-4f));
-}
-
 REX_TEST_CASE("The D3D10 depth bias rounds the offset and converts the slope to pixels",
               "[gpu][draw_state]") {
   using rex::xenos::DepthRenderTargetFormat;
@@ -726,7 +642,6 @@ struct ViewportArgs {
   bool convert_z_to_float24 = false;
   bool full_float24_in_0_to_1 = false;
   bool pixel_shader_writes_depth = false;
-  rex::xenos::MSAASamples sample_positions = rex::xenos::MSAASamples::k1X;
 };
 
 struct ViewportBase {
@@ -777,7 +692,7 @@ std::unique_ptr<RegisterFile> MakeViewportRegisters(DepthRenderTargetFormat dept
 
 /**
  * A: D24S8. B: D24FS8 with depth bounds that float24 rounds. C: a reversed depth range that the
- * host does not allow. D: 2x scaled 4x MSAA at Xenos positions, shifted onto sample 0.
+ * host does not allow.
  */
 std::vector<ViewportBase> MakeViewportBases() {
   std::vector<ViewportBase> bases;
@@ -793,14 +708,6 @@ std::vector<ViewportBase> MakeViewportBases() {
   reversed_args.allow_reverse_z = false;
   bases.push_back(
       {"C", MakeViewportRegisters(DepthRenderTargetFormat::kD24S8, -1.0f, 1.0f), reversed_args});
-  ViewportArgs xenos_samples_args = args;
-  xenos_samples_args.scale_x = 2;
-  xenos_samples_args.scale_y = 2;
-  xenos_samples_args.sample_positions = rex::xenos::MSAASamples::k4X;
-  auto xenos_samples_regs = MakeViewportRegisters(DepthRenderTargetFormat::kD24S8, 0.5f, 0.5f);
-  SetFloat(*xenos_samples_regs, Register::PA_CL_VPORT_XOFFSET, 640.0f - 0.125f);
-  SetFloat(*xenos_samples_regs, Register::PA_CL_VPORT_YOFFSET, 360.0f - 0.125f);
-  bases.push_back({"D", std::move(xenos_samples_regs), xenos_samples_args});
   return bases;
 }
 
@@ -813,7 +720,7 @@ draw_state::HostViewport ComputeViewport(rex::gpu::XenosSettings& settings,
   draw_state::GetHostViewport(settings, regs, args.scale_x, args.scale_y, args.origin_bottom_left,
                               args.x_max, args.y_max, args.allow_reverse_z, args.depth_control,
                               args.convert_z_to_float24, args.full_float24_in_0_to_1,
-                              args.pixel_shader_writes_depth, viewport, args.sample_positions);
+                              args.pixel_shader_writes_depth, viewport);
   if (!args.half_pixel_offset) {
     REQUIRE(settings.half_pixel_offset.Reset());
   }
@@ -824,7 +731,7 @@ draw_state::HostViewportKey KeyOf(const RegisterFile& regs, const ViewportArgs& 
   return draw_state::MakeHostViewportKey(
       args.half_pixel_offset, regs, args.scale_x, args.scale_y, args.origin_bottom_left, args.x_max,
       args.y_max, args.allow_reverse_z, args.depth_control, args.convert_z_to_float24,
-      args.full_float24_in_0_to_1, args.pixel_shader_writes_depth, args.sample_positions);
+      args.full_float24_in_0_to_1, args.pixel_shader_writes_depth);
 }
 
 bool SameViewport(const draw_state::HostViewport& a, const draw_state::HostViewport& b) {
@@ -832,13 +739,10 @@ bool SameViewport(const draw_state::HostViewport& a, const draw_state::HostViewp
   return std::bit_cast<Bytes>(a) == std::bit_cast<Bytes>(b);
 }
 
-constexpr size_t kKeyWords = 19;
+constexpr size_t kKeyWords = 17;
 static_assert(sizeof(draw_state::HostViewportKey) == kKeyWords * sizeof(rex::u32));
-constexpr rex::u32 kKeyFlagCount = 9;
-/** The guard band words before the flags, which matter only with the guard band. */
-constexpr rex::u32 kGuardBandKeyWords = rex::u32{0b11} << (kKeyWords - 3);
-constexpr rex::u32 kAllKeyParts =
-    ((rex::u32{1} << (kKeyWords - 1 + kKeyFlagCount)) - 1) & ~kGuardBandKeyWords;
+constexpr rex::u32 kKeyFlagCount = 7;
+constexpr rex::u32 kAllKeyParts = (rex::u32{1} << (kKeyWords - 1 + kKeyFlagCount)) - 1;
 
 /** One bit for each key word before flags, then one for each flag bit. */
 rex::u32 ChangedKeyParts(const draw_state::HostViewportKey& a,
@@ -902,12 +806,6 @@ std::vector<Perturbation> ViewportPerturbations() {
        [](ViewportArgs& a) { a.full_float24_in_0_to_1 = !a.full_float24_in_0_to_1; }},
       {"pixel_shader_writes_depth",
        [](ViewportArgs& a) { a.pixel_shader_writes_depth = !a.pixel_shader_writes_depth; }},
-      {"sample positions off",
-       [](ViewportArgs& a) { a.sample_positions = rex::xenos::MSAASamples::k1X; }},
-      {"sample positions 2x",
-       [](ViewportArgs& a) { a.sample_positions = rex::xenos::MSAASamples::k2X; }},
-      {"sample positions 4x",
-       [](ViewportArgs& a) { a.sample_positions = rex::xenos::MSAASamples::k4X; }},
   };
   for (const auto& [name, change] : arguments) {
     perturbations.push_back({name, [change](RegisterFile&, ViewportArgs& args) { change(args); }});
@@ -1237,9 +1135,6 @@ REX_TEST_CASE("A host viewport cache hit is bit-identical to a recomputation",
       case 11:
         args.pixel_shader_writes_depth = pick(2) != 0;
         break;
-      case 12:
-        args.sample_positions = static_cast<rex::xenos::MSAASamples>(pick(3));
-        break;
       default:
         break;
     }
@@ -1247,16 +1142,15 @@ REX_TEST_CASE("A host viewport cache hit is bit-identical to a recomputation",
     draw_state::HostViewport cached{};
     if (cache.Get(settings, *regs, args.scale_x, args.scale_y, args.origin_bottom_left, args.x_max,
                   args.y_max, args.allow_reverse_z, args.depth_control, args.convert_z_to_float24,
-                  args.full_float24_in_0_to_1, args.pixel_shader_writes_depth, cached,
-                  args.sample_positions)) {
+                  args.full_float24_in_0_to_1, args.pixel_shader_writes_depth, cached)) {
       ++recomputes;
     }
     // The setting holds args.half_pixel_offset already.
     draw_state::HostViewport fresh{};
-    draw_state::GetHostViewport(
-        settings, *regs, args.scale_x, args.scale_y, args.origin_bottom_left, args.x_max,
-        args.y_max, args.allow_reverse_z, args.depth_control, args.convert_z_to_float24,
-        args.full_float24_in_0_to_1, args.pixel_shader_writes_depth, fresh, args.sample_positions);
+    draw_state::GetHostViewport(settings, *regs, args.scale_x, args.scale_y,
+                                args.origin_bottom_left, args.x_max, args.y_max,
+                                args.allow_reverse_z, args.depth_control, args.convert_z_to_float24,
+                                args.full_float24_in_0_to_1, args.pixel_shader_writes_depth, fresh);
     CHECK(SameViewport(cached, fresh));
     const auto key = KeyOf(*regs, args);
     if (i != 0 && !(key == previous_key)) {
@@ -1291,36 +1185,7 @@ REX_TEST_CASE("Invalidating the host viewport cache computes the viewport again"
   CHECK(SameViewport(first, third));
 }
 
-REX_TEST_CASE("Volume resolve slices are spaced by the surface slice size", "[gpu][draw_state]") {
-  using rex::gpu::draw_state::GetResolveCopyDestSliceHeight;
-  reg::RB_COPY_DEST_INFO volume{};
-  volume.copy_dest_array = 1;
-  reg::RB_COPY_DEST_PITCH pitch{};
-  pitch.copy_dest_pitch = 64;
-  pitch.copy_dest_height = 40;
-  CHECK(GetResolveCopyDestSliceHeight(volume, pitch, 64 * 64) == 64);
-  CHECK(GetResolveCopyDestSliceHeight(volume, pitch, 0) == 40);
-  reg::RB_COPY_DEST_INFO flat{};
-  CHECK(GetResolveCopyDestSliceHeight(flat, pitch, 64 * 64) == 40);
-  reg::RB_COPY_DEST_PITCH no_pitch{};
-  no_pitch.copy_dest_height = 40;
-  CHECK(GetResolveCopyDestSliceHeight(volume, no_pitch, 64 * 64) == 40);
-}
-
-REX_TEST_CASE("A volume resolve takes its slice height from the surface slice size",
-              "[gpu][draw_state]") {
-  // A destination rectangle 48 rows down a 64 row level leaves copy_dest_height at 16.
-  const auto from_slice = ResolveVolumeDest(16, 64 * 64);
-  const auto from_level = ResolveVolumeDest(64, 0);
-  CHECK(from_slice.first == 2);
-  CHECK(from_slice == from_level);
-  const auto from_height = ResolveVolumeDest(16, 0);
-  CHECK(from_height.first == 1);
-  CHECK(from_height.second != from_level.second);
-}
-
-REX_TEST_CASE("A resolve to an 8-bit alias format resolves to the format it aliases",
-              "[gpu][draw_state][texture_format]") {
+REX_TEST_CASE("A resolve to an 8-bit alias format resolves to the format it aliases", "[gpu]") {
   using rex::xenos::TextureFormat;
   for (auto [alias, base] : {std::pair(TextureFormat::k_8_A, TextureFormat::k_8),
                              std::pair(TextureFormat::k_8_B, TextureFormat::k_8),
@@ -1335,8 +1200,7 @@ REX_TEST_CASE("A resolve to an 8-bit alias format resolves to the format it alia
   }
 }
 
-REX_TEST_CASE("Interlock blending treats the invalid blend operations as ADD",
-              "[gpu][draw_state][blend]") {
+REX_TEST_CASE("Interlock blending treats the invalid blend operations as ADD", "[gpu]") {
   using rex::gpu::draw_state::GetInterlockBlendFactorsOps;
   using rex::xenos::BlendFactor;
   using rex::xenos::BlendOp;
@@ -1370,50 +1234,6 @@ REX_TEST_CASE("Interlock blending treats the invalid blend operations as ADD",
         rex::gpu::draw_state::kBlendControlNoBlend);
 }
 
-REX_TEST_CASE("Xenos sample positions change only a scaled viewport shifted onto a sample",
-              "[gpu][draw_state][sample_positions]") {
-  XenosOwner settings;
-  const auto bases = MakeViewportBases();
-  const ViewportBase& shifted = bases[3];
-  REQUIRE(shifted.name == "D");
-  ViewportArgs standard_args = shifted.args;
-  standard_args.sample_positions = rex::xenos::MSAASamples::k1X;
-  const auto standard = ComputeViewport(settings, *shifted.regs, standard_args);
-  const auto xenos = ComputeViewport(settings, *shifted.regs, shifted.args);
-  // The rectangle is the same, only the sub-pixel offset differs.
-  for (rex::u32 i = 0; i < 2; ++i) {
-    CAPTURE(i);
-    CHECK(xenos.xy_offset[i] == standard.xy_offset[i]);
-    CHECK(xenos.xy_extent[i] == standard.xy_extent[i]);
-    CHECK(xenos.ndc_scale[i] == standard.ndc_scale[i]);
-    // 1/16 of a guest pixel back, half of the -1/8 shift at 2x scale, in NDC of the unscaled
-    // extent.
-    const float unscaled_extent = static_cast<float>(xenos.xy_extent[i]) / 2.0f;
-    CHECK(xenos.ndc_offset[i] - standard.ndc_offset[i] ==
-          Catch::Approx(0.0625f * 2.0f / unscaled_extent).margin(1e-6));
-  }
-  CHECK_FALSE(KeyOf(*shifted.regs, shifted.args) == KeyOf(*shifted.regs, standard_args));
-
-  // Unscaled, or without the shift, the Xenos positions leave the viewport as is.
-  for (const auto& base : bases) {
-    if (base.name == "D") {
-      continue;
-    }
-    CAPTURE(base.name);
-    ViewportArgs args = base.args;
-    args.sample_positions = rex::xenos::MSAASamples::k4X;
-    CHECK(SameViewport(ComputeViewport(settings, *base.regs, base.args),
-                       ComputeViewport(settings, *base.regs, args)));
-    args.scale_x = 2;
-    args.scale_y = 2;
-    ViewportArgs scaled_standard = base.args;
-    scaled_standard.scale_x = 2;
-    scaled_standard.scale_y = 2;
-    CHECK(SameViewport(ComputeViewport(settings, *base.regs, scaled_standard),
-                       ComputeViewport(settings, *base.regs, args)));
-  }
-}
-
 namespace {
 
 std::unique_ptr<RegisterFile> MakeTessellationRegisters(rex::xenos::TessellationMode mode,
@@ -1429,8 +1249,7 @@ std::unique_ptr<RegisterFile> MakeTessellationRegisters(rex::xenos::Tessellation
 
 }  // namespace
 
-REX_TEST_CASE("the host tessellation factor range is the guest level range plus one",
-              "[gpu][draw_state][tessellation]") {
+REX_TEST_CASE("the host tessellation factor range is the guest level range plus one", "[gpu]") {
   for (rex::xenos::TessellationMode mode :
        {rex::xenos::TessellationMode::kContinuous, rex::xenos::TessellationMode::kAdaptive}) {
     CAPTURE(static_cast<int>(mode));
@@ -1443,47 +1262,14 @@ REX_TEST_CASE("the host tessellation factor range is the guest level range plus 
 
 namespace {
 
-// Host segment counts: integer partitioning rounds up, fractional even rounds up to even.
-float IntegerSegments(float factor) {
-  return std::ceil(std::max(factor, 1.0f));
-}
+// Host segment counts: fractional even partitioning rounds up to even.
 float FractionalEvenSegments(float factor) {
   return 2.0f * std::ceil(std::max(factor, 2.0f) / 2.0f);
 }
 
 }  // namespace
 
-REX_TEST_CASE("the discrete tessellation factor truncates the guest level",
-              "[gpu][draw_state][tessellation]") {
-  using rex::gpu::draw_state::GetDiscreteTessellationFactor;
-  // Level 3 subdivides each edge with 3 points into 4 segments.
-  CHECK(GetDiscreteTessellationFactor(3.0f) == 4.0f);
-  CHECK(GetDiscreteTessellationFactor(3.5f) == 4.0f);
-  CHECK(GetDiscreteTessellationFactor(3.99f) == 4.0f);
-  CHECK(GetDiscreteTessellationFactor(1.0f) == 2.0f);
-  CHECK(GetDiscreteTessellationFactor(14.0f) == 15.0f);
-  CHECK(GetDiscreteTessellationFactor(0.5f) == 1.0f);
-  CHECK(GetDiscreteTessellationFactor(0.0f) == 1.0f);
-  CHECK(GetDiscreteTessellationFactor(-2.5f) == 1.0f);
-  CHECK(GetDiscreteTessellationFactor(std::numeric_limits<float>::quiet_NaN()) == 1.0f);
-}
-
-REX_TEST_CASE("discrete tessellation gives one more segment than the truncated level",
-              "[gpu][draw_state][tessellation]") {
-  // NOLINTNEXTLINE(bugprone-float-loop-counter): any levels do
-  for (float level = 1.0f; level <= 14.0f; level += 0.1f) {
-    CAPTURE(level);
-    auto regs = MakeTessellationRegisters(rex::xenos::TessellationMode::kDiscrete, 1.0f, level);
-    const auto range = rex::gpu::draw_state::GetHostTessellationFactorRange(*regs);
-    CHECK(range.max == std::trunc(range.max));
-    CHECK(IntegerSegments(range.max) == std::trunc(level) + 1.0f);
-    // The minimum only clamps per-edge factors and stays as is.
-    CHECK(range.min == 2.0f);
-  }
-}
-
-REX_TEST_CASE("continuous tessellation adds segments only after odd levels",
-              "[gpu][draw_state][tessellation]") {
+REX_TEST_CASE("continuous tessellation adds segments only after odd levels", "[gpu]") {
   auto segments = [](float level) {
     auto regs = MakeTessellationRegisters(rex::xenos::TessellationMode::kContinuous, 1.0f, level);
     return FractionalEvenSegments(rex::gpu::draw_state::GetHostTessellationFactorRange(*regs).max);
@@ -1499,37 +1285,4 @@ REX_TEST_CASE("continuous tessellation adds segments only after odd levels",
   // The fractional level is kept for the fractional partitioning.
   auto regs = MakeTessellationRegisters(rex::xenos::TessellationMode::kContinuous, 1.0f, 3.5f);
   CHECK(rex::gpu::draw_state::GetHostTessellationFactorRange(*regs).max == 4.5f);
-}
-
-REX_TEST_CASE("A null copy command resolves only its clear", "[gpu][draw_state]") {
-  reg::RB_COPY_CONTROL copy_control{};
-  copy_control.copy_command = rex::xenos::CopyCommand::kNull;
-  copy_control.color_clear_enable = 1;
-  const rex::gpu::draw_state::ResolveRequest info =
-      Resolve(rex::xenos::TextureFormat::k_8_8_8_8, 0, kCopyDestBase, copy_control);
-  CHECK(info.rb_copy_control.color_clear_enable == 1);
-  CHECK(info.copy_dest_extent_length == 0);
-}
-
-REX_TEST_CASE("A null copy command ignores a destination format it does not write",
-              "[gpu][draw_state]") {
-  reg::RB_COPY_CONTROL copy_control{};
-  copy_control.copy_command = rex::xenos::CopyCommand::kNull;
-  copy_control.depth_clear_enable = 1;
-  const rex::gpu::draw_state::ResolveRequest info =
-      Resolve(rex::xenos::TextureFormat::k_DXT1, 0, kCopyDestBase, copy_control);
-  CHECK(info.rb_copy_control.depth_clear_enable == 1);
-  CHECK(info.copy_dest_extent_length == 0);
-}
-
-REX_TEST_CASE("Resolves skip the half pixel offset fill when draws cover whole guest pixels",
-              "[gpu]") {
-  using rex::xenos::TextureFormat;
-  for (rex::u32 scale = 1; scale <= 3; ++scale) {
-    CAPTURE(scale);
-    const auto filled = Resolve(TextureFormat::k_8_8_8_8, 0, kCopyDestBase, {}, scale, false);
-    CHECK(filled.color_edram_info.fill_half_pixel_offset == (scale > 1 ? 1u : 0u));
-    const auto covered = Resolve(TextureFormat::k_8_8_8_8, 0, kCopyDestBase, {}, scale, true);
-    CHECK(covered.color_edram_info.fill_half_pixel_offset == 0u);
-  }
 }

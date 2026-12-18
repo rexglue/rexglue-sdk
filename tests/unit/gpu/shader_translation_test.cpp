@@ -295,8 +295,7 @@ REX_TEST_CASE("AnalyzeUcode disassembles only for a dump path or the GPU dev log
   }
 }
 
-REX_TEST_CASE("An eA write without a c# addend marks the memexport stream unknown",
-              "[gpu][shader][memexport]") {
+REX_TEST_CASE("An eA write without a c# addend marks the memexport stream unknown", "[gpu]") {
   using rex::test::SecondMemExportStream;
   struct Case {
     SecondMemExportStream second;

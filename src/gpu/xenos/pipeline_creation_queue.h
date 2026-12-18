@@ -62,22 +62,6 @@ class PipelineCreationQueue {
     return true;
   }
 
-  /**
-   * Applies |update| to the first request |match| picks, then restores the priority order.
-   *
-   * @return False if no queued request matches.
-   */
-  template <typename Match, typename Update>
-  bool UpdateQueued(Match&& match, Update&& update) {
-    auto it = std::find_if(heap_.begin(), heap_.end(), match);
-    if (it == heap_.end()) {
-      return false;
-    }
-    update(*it);
-    std::make_heap(heap_.begin(), heap_.end(), compare_);
-    return true;
-  }
-
  private:
   std::vector<T> heap_;
   Compare compare_;

@@ -16,6 +16,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 #include <rex/assert.h>
 #include <rex/xenos/ucode.h>
@@ -61,11 +62,6 @@ class ShaderInterpreter {
    * NaN or -Inf fails and a +Inf passes.
    */
   static bool MulsPrev2Multiplies(f32 previous_scalar, f32 b);
-  /**
-   * The max4 result: W, then Z, Y and X in turn replacing it when greater than or equal. A NaN in W
-   * is the result, NaNs in the other lanes are skipped, and the lowest of equal lanes wins.
-   */
-  static f32 Max4(const f32* lanes);
 
   const f32* GetTempRegisters() const { return &temp_registers_[0][0]; }
   f32* GetTempRegisters() { return &temp_registers_[0][0]; }
@@ -146,18 +142,17 @@ class ShaderInterpreter {
   const std::array<f32, 4> GetFloatConstant(u32 address, bool is_relative,
                                             bool relative_address_is_a0) const;
 
-  bool RoundsTowardZero() const {
-    return shader_type_ == xenos::ShaderType::kVertex && alu_precision_.round_toward_zero;
-  }
-  /** Guest ALU sums and products, rounded toward zero with alu_round_toward_zero. */
+  /**
+   * Guest ALU sums and products. In vertex shaders they are cut toward zero as the console does
+   * (see alu_precision.h), and in pixel shaders they are the host's with +0 for 0 or a denormal
+   * times anything.
+   */
   f32 AluAdd(f32 a, f32 b) const;
   f32 AluSubtract(f32 a, f32 b) const;
   f32 AluMultiply(f32 a, f32 b) const;
-  /**
-   * RCP, RSQ, SQRT, EXP or LOG: the console's estimate with alu_exact_scalar_estimates in vertex
-   * shaders, otherwise the host result rounded to 21 mantissa bits.
-   */
-  f32 AluScalarEstimate(alu::ScalarEstimateOp op, f32 value) const;
+  f32 AluMultiplyAdd(f32 a, f32 b, f32 c) const;
+  /** Only in vertex shaders, see alu::DotBits. */
+  f32 AluDot(std::span<const f32> a, std::span<const f32> b, f32 addend) const;
 
   void ExecuteALUInstruction(xenos::ucode::AluInstruction instr);
   void StoreFetchResult(u32 dest, bool is_dest_relative, u32 swizzle, const f32* value);
@@ -170,8 +165,6 @@ class ShaderInterpreter {
 
   xenos::ShaderType shader_type_ = xenos::ShaderType::kVertex;
   const u32* ucode_ = nullptr;
-  /** Taken from GetAluPrecision when execution starts. */
-  alu::Precision alu_precision_;
 
   f32 temp_registers_[xenos::kMaxShaderTempRegisters][4];
 

@@ -36,11 +36,6 @@ class D3D12SharedMemory : public SharedMemory {
   void ClearCache() override;
 
   ID3D12Resource* GetBuffer() const { return buffer_; }
-  /**
-   * True when the buffer is placed on a heap opened from a host view of guest memory: uploads only
-   * mark pages valid, and GPU writes land in guest memory once their submission completes.
-   */
-  bool IsZeroCopy() const { return zero_copy_; }
   D3D12_GPU_VIRTUAL_ADDRESS GetGPUAddress() const { return buffer_gpu_address_; }
 
   void CompletedSubmissionUpdated();
@@ -61,10 +56,6 @@ class D3D12SharedMemory : public SharedMemory {
   }
   /** Makes the buffer usable as a source for copy commands. */
   void UseAsCopySource() { CommitUAVWritesAndTransitionBuffer(D3D12_RESOURCE_STATE_COPY_SOURCE); }
-  /** Makes the buffer usable as a destination for copy commands. */
-  void UseAsCopyDestination() {
-    CommitUAVWritesAndTransitionBuffer(D3D12_RESOURCE_STATE_COPY_DEST);
-  }
   /**
    * Marks UAV writes to the buffer by draws or dispatches, so the next UseForWriting issues a
    * UAV barrier ordering overlapping UAV writes and reads.
@@ -94,13 +85,6 @@ class D3D12SharedMemory : public SharedMemory {
 
  private:
   D3D12CommandProcessor& command_processor_;
-
-  /** Places the buffer on a heap opened from a host view of guest memory. */
-  bool TryInitializeZeroCopy();
-  /** The guest memory view the imported heap is opened from, unmapped after the heap is gone. */
-  IPhysicalMemory::HostMapping host_view_;
-  ID3D12Heap* host_view_heap_ = nullptr;
-  bool zero_copy_ = false;
 
   /** The 512 MB tiled buffer. */
   ID3D12Resource* buffer_ = nullptr;

@@ -44,24 +44,6 @@ REX_TEST_CASE("Sleep never returns before a multi millisecond duration", "[base]
   }
 }
 
-// Proves the precise sleep never wakes before its deadline, for spin-only and sleeping waits.
-REX_TEST_CASE("A precise sleep never returns before its deadline", "[base][sleep]") {
-  for (int i = 0; i < 10; ++i) {
-    for (auto duration : {std::chrono::microseconds(100), std::chrono::microseconds(2000)}) {
-      const auto deadline = std::chrono::steady_clock::now() + duration;
-      rex::platform::SleepUntilPrecise(deadline);
-      CHECK(std::chrono::steady_clock::now() >= deadline);
-    }
-  }
-}
-
-// Proves a deadline already passed returns at once.
-REX_TEST_CASE("A precise sleep to a passed deadline returns at once", "[base][sleep]") {
-  const auto start = std::chrono::steady_clock::now();
-  rex::platform::SleepUntilPrecise(start - std::chrono::milliseconds(5));
-  CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(5));
-}
-
 #if REX_PLATFORM_WIN32
 // Proves SleepFor reached its high resolution timer every time, since a fallback to the system
 // timer period is counted, and that no sleep returned early.

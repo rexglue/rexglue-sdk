@@ -10,19 +10,14 @@
  */
 
 #include <algorithm>
-#include <bit>
-#include <cfloat>
 #include <cmath>
 #include <cstring>
-#include <iterator>
-#include <limits>
 
 #include <rex/assert.h>
 #include "gpu/xenos/pipeline/texture/cache.h"
 #include <rex/xenos/texture.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
-#include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/physical_memory.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
@@ -43,10 +38,6 @@ bool IsRasterizationPotentiallyDone(const xenos::RegisterFile& regs, bool primit
   if (regs.Get<xenos::reg::SQ_PROGRAM_CNTL>().vs_export_mode ==
           xenos::VertexShaderExportMode::kMultipass ||
       !regs.Get<xenos::reg::RB_SURFACE_INFO>().surface_pitch) {
-    return false;
-  }
-  // Quantization past 1 pixel, modes 5 to 7, rasterizes nothing at every rounding mode.
-  if (regs.Get<xenos::reg::PA_SU_VTX_CNTL>().quant_mode > xenos::VertexQuantization::k_1) {
     return false;
   }
   if (primitive_polygonal) {
@@ -92,17 +83,8 @@ xenos::reg::RB_DEPTHCONTROL GetNormalizedDepthControl(const xenos::RegisterFile&
 const i8 kD3D10StandardSamplePositions2x[2][2] = {{4, 4}, {-4, -4}};
 const i8 kD3D10StandardSamplePositions4x[4][2] = {{-2, -6}, {6, -2}, {-6, 2}, {2, 6}};
 
-void ClampDecalPolygonOffset(f32 min_offset, f32& scale, f32& offset) {
-  if (min_offset > 0.0f && offset > 0.0f && offset < min_offset) {
-    offset = min_offset;
-    if (scale < 0.0f) {
-      scale = 0.0f;
-    }
-  }
-}
-
 void GetPreferredFacePolygonOffset(const xenos::RegisterFile& regs, bool primitive_polygonal,
-                                   f32& scale_out, f32& offset_out, f32 decal_offset_clamp) {
+                                   f32& scale_out, f32& offset_out) {
   f32 scale = 0.0f, offset = 0.0f;
   auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
   if (primitive_polygonal) {
@@ -121,15 +103,13 @@ void GetPreferredFacePolygonOffset(const xenos::RegisterFile& regs, bool primiti
       offset = regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_FRONT_OFFSET);
     }
   }
-  ClampDecalPolygonOffset(decal_offset_clamp, scale, offset);
   scale_out = scale;
   offset_out = offset;
 }
 
-D3D10DepthBias GetD3D10DepthBias(const xenos::RegisterFile& regs, bool primitive_polygonal,
-                                 f32 decal_offset_clamp) {
+D3D10DepthBias GetD3D10DepthBias(const xenos::RegisterFile& regs, bool primitive_polygonal) {
   f32 scale, offset;
-  GetPreferredFacePolygonOffset(regs, primitive_polygonal, scale, offset, decal_offset_clamp);
+  GetPreferredFacePolygonOffset(regs, primitive_polygonal, scale, offset);
   D3D10DepthBias bias;
   bias.constant =
       GetD3D10IntegerPolygonOffset(regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format, offset);
@@ -176,9 +156,7 @@ void ComputeHostViewport(bool half_pixel_offset, const xenos::RegisterFile& regs
                          bool origin_bottom_left, u32 x_max, u32 y_max, bool allow_reverse_z,
                          xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                          bool convert_z_to_float24, bool full_float24_in_0_to_1,
-                         bool pixel_shader_writes_depth, HostViewport& viewport_info_out,
-                         xenos::MSAASamples sample_positions_msaa, const DrawClipping& clipping,
-                         bool window_offset_in_edram_base) {
+                         bool pixel_shader_writes_depth, HostViewport& viewport_info_out) {
   REX_ASSERT(draw_resolution_scale_x != 0);
   REX_ASSERT(draw_resolution_scale_y != 0);
 
@@ -203,7 +181,7 @@ void ComputeHostViewport(bool half_pixel_offset, const xenos::RegisterFile& regs
                      ? regs.Get<f32>(xenos::Register::PA_CL_VPORT_ZOFFSET)
                      : 0.0f;
   f32 offset_add_xy[2] = {};
-  if (pa_su_sc_mode_cntl.vtx_window_offset_enable && !window_offset_in_edram_base) {
+  if (pa_su_sc_mode_cntl.vtx_window_offset_enable) {
     auto pa_sc_window_offset = regs.Get<xenos::reg::PA_SC_WINDOW_OFFSET>();
     offset_add_xy[0] += static_cast<f32>(pa_sc_window_offset.window_x_offset);
     offset_add_xy[1] += static_cast<f32>(pa_sc_window_offset.window_y_offset);
@@ -211,17 +189,6 @@ void ComputeHostViewport(bool half_pixel_offset, const xenos::RegisterFile& regs
   if (half_pixel_offset && pa_su_vtx_cntl.pix_center == xenos::PixelCenter::kD3DZero) {
     offset_add_xy[0] += 0.5f;
     offset_add_xy[1] += 0.5f;
-  }
-  // The guard band is around the offset in guest pixels, without the sample correction.
-  const f32 clip_offset_add_xy[] = {offset_add_xy[0], offset_add_xy[1]};
-  if (sample_positions_msaa != xenos::MSAASamples::k1X) {
-    const f32 offset_xy[2] = {offset_base_xy[0] + offset_add_xy[0],
-                              offset_base_xy[1] + offset_add_xy[1]};
-    f32 correction_xy[2];
-    GetXenosSampleViewportOffsetCorrection(sample_positions_msaa, draw_resolution_scale_x,
-                                           draw_resolution_scale_y, offset_xy, correction_xy);
-    offset_add_xy[0] += correction_xy[0];
-    offset_add_xy[1] += correction_xy[1];
   }
 
   u32 xy_max_unscaled[] = {x_max / draw_resolution_scale_x, y_max / draw_resolution_scale_y};
@@ -257,30 +224,11 @@ void ComputeHostViewport(bool half_pixel_offset, const xenos::RegisterFile& regs
       f32 scale_axis = scale_xy[i];
       f32 scale_axis_abs = std::abs(scale_xy[i]);
       f32 axis_max_unscaled_float = static_cast<f32>(xy_max_unscaled[i]);
-      i32 axis_1_int;
-      i32 axis_0_int;
-      if (clipping.xy_unclipped || clipping.guard_band_viewport) {
-        // Keep the guest pixels whose centers are inside the guard band, or 8192 pixels each way.
-        f32 clip_offset_axis = offset_base_xy[i] + clip_offset_add_xy[i];
-        f32 clip_axis_abs = static_cast<f32>(xenos::kTexture2DCubeMaxWidthHeight);
-        if (!clipping.xy_unclipped) {
-          f32 guard_band_axis = regs.Get<f32>(i ? xenos::Register::PA_CL_GB_VERT_CLIP_ADJ
-                                                : xenos::Register::PA_CL_GB_HORZ_CLIP_ADJ);
-          clip_axis_abs = rex::clamp_float(scale_axis_abs * guard_band_axis, 0.0f,
-                                           static_cast<f32>(xenos::kTexture2DCubeMaxWidthHeight));
-        }
-        axis_1_int = static_cast<i32>(std::ceil(rex::clamp_float(
-            clip_offset_axis + clip_axis_abs - 0.5f, 0.0f, axis_max_unscaled_float)));
-        axis_0_int = static_cast<i32>(std::ceil(rex::clamp_float(
-            clip_offset_axis - clip_axis_abs - 0.5f,
-            static_cast<f32>(axis_1_int) - axis_max_unscaled_float, axis_max_unscaled_float)));
-      } else {
-        axis_1_int = static_cast<i32>(std::floor(
-            rex::clamp_float(offset_axis + scale_axis_abs, 0.0f, axis_max_unscaled_float)));
-        axis_0_int = static_cast<i32>(std::floor(rex::clamp_float(
-            offset_axis - scale_axis_abs, static_cast<f32>(axis_1_int) - axis_max_unscaled_float,
-            axis_max_unscaled_float)));
-      }
+      i32 axis_1_int = static_cast<i32>(std::floor(
+          rex::clamp_float(offset_axis + scale_axis_abs, 0.0f, axis_max_unscaled_float)));
+      i32 axis_0_int = static_cast<i32>(std::floor(rex::clamp_float(
+          offset_axis - scale_axis_abs, static_cast<f32>(axis_1_int) - axis_max_unscaled_float,
+          axis_max_unscaled_float)));
       u32 axis_extent_int = axis_1_int > 0 ? static_cast<u32>(axis_1_int - axis_0_int) : 0;
       viewport_info_out.xy_offset[i] = axis_0_int * static_cast<i32>(axis_resolution_scale);
       viewport_info_out.xy_extent[i] = axis_extent_int * axis_resolution_scale;
@@ -300,37 +248,29 @@ void ComputeHostViewport(bool half_pixel_offset, const xenos::RegisterFile& regs
       ndc_offset[i] = ndc_offset_axis;
     }
 
-    if (clipping.depth_clamped) {
-      // The depth is clamped to 0...1 after the viewport transform, not to the viewport's Z range.
+    f32 host_clip_offset_z;
+    f32 host_clip_scale_z;
+    if (pa_cl_clip_cntl.dx_clip_space_def) {
+      host_clip_offset_z = offset_z;
+      host_clip_scale_z = scale_z;
+      ndc_scale[2] = 1.0f;
+      ndc_offset[2] = 0.0f;
+    } else {
+      host_clip_offset_z = offset_z - scale_z;
+      host_clip_scale_z = scale_z * 2.0f;
+      ndc_scale[2] = 0.5f;
+      ndc_offset[2] = 0.5f;
+    }
+    if (pixel_shader_writes_depth) {
       z_min = 0.0f;
       z_max = 1.0f;
-      ndc_scale[2] = scale_z;
-      ndc_offset[2] = offset_z;
     } else {
-      f32 host_clip_offset_z;
-      f32 host_clip_scale_z;
-      if (pa_cl_clip_cntl.dx_clip_space_def) {
-        host_clip_offset_z = offset_z;
-        host_clip_scale_z = scale_z;
-        ndc_scale[2] = 1.0f;
-        ndc_offset[2] = 0.0f;
-      } else {
-        host_clip_offset_z = offset_z - scale_z;
-        host_clip_scale_z = scale_z * 2.0f;
-        ndc_scale[2] = 0.5f;
-        ndc_offset[2] = 0.5f;
-      }
-      if (pixel_shader_writes_depth) {
-        z_min = 0.0f;
-        z_max = 1.0f;
-      } else {
-        z_min = rex::saturate(host_clip_offset_z);
-        z_max = rex::saturate(host_clip_offset_z + host_clip_scale_z);
-        if (!allow_reverse_z && z_min > z_max) {
-          std::swap(z_min, z_max);
-          ndc_scale[2] = -ndc_scale[2];
-          ndc_offset[2] = 1.0f - ndc_offset[2];
-        }
+      z_min = rex::saturate(host_clip_offset_z);
+      z_max = rex::saturate(host_clip_offset_z + host_clip_scale_z);
+      if (!allow_reverse_z && z_min > z_max) {
+        std::swap(z_min, z_max);
+        ndc_scale[2] = -ndc_scale[2];
+        ndc_offset[2] = 1.0f - ndc_offset[2];
       }
     }
   }
@@ -366,79 +306,40 @@ void GetHostViewport(const XenosSettings& settings, const xenos::RegisterFile& r
                      bool origin_bottom_left, u32 x_max, u32 y_max, bool allow_reverse_z,
                      xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                      bool convert_z_to_float24, bool full_float24_in_0_to_1,
-                     bool pixel_shader_writes_depth, HostViewport& viewport_info_out,
-                     xenos::MSAASamples sample_positions_msaa, const DrawClippingHost& host,
-                     bool window_offset_in_edram_base) {
+                     bool pixel_shader_writes_depth, HostViewport& viewport_info_out) {
   ComputeHostViewport(settings.half_pixel_offset.Get(), regs, draw_resolution_scale_x,
                       draw_resolution_scale_y, origin_bottom_left, x_max, y_max, allow_reverse_z,
                       normalized_depth_control, convert_z_to_float24, full_float24_in_0_to_1,
-                      pixel_shader_writes_depth, viewport_info_out, sample_positions_msaa,
-                      GetDrawClipping(regs, settings.guard_band.Get(), host, false),
-                      window_offset_in_edram_base);
+                      pixel_shader_writes_depth, viewport_info_out);
 }
 
-namespace {
-
-HostViewportKey MakeHostViewportKeyWithClipping(
-    bool half_pixel_offset, const xenos::RegisterFile& regs, u32 draw_resolution_scale_x,
-    u32 draw_resolution_scale_y, bool origin_bottom_left, u32 x_max, u32 y_max,
-    bool allow_reverse_z, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-    bool convert_z_to_float24, bool full_float24_in_0_to_1, bool pixel_shader_writes_depth,
-    xenos::MSAASamples sample_positions_msaa, bool guard_band, const DrawClipping& clipping,
-    bool window_offset_in_edram_base) {
+HostViewportKey MakeHostViewportKey(bool half_pixel_offset, const xenos::RegisterFile& regs,
+                                    u32 draw_resolution_scale_x, u32 draw_resolution_scale_y,
+                                    bool origin_bottom_left, u32 x_max, u32 y_max,
+                                    bool allow_reverse_z,
+                                    xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                                    bool convert_z_to_float24, bool full_float24_in_0_to_1,
+                                    bool pixel_shader_writes_depth) {
   HostViewportKey key{};
   key.pa_cl_clip_cntl = regs[xenos::Register::PA_CL_CLIP_CNTL];
   key.pa_cl_vte_cntl = regs[xenos::Register::PA_CL_VTE_CNTL];
   key.pa_su_sc_mode_cntl = regs[xenos::Register::PA_SU_SC_MODE_CNTL];
   key.pa_su_vtx_cntl = regs[xenos::Register::PA_SU_VTX_CNTL];
-  key.pa_sc_window_offset =
-      window_offset_in_edram_base ? 0 : regs[xenos::Register::PA_SC_WINDOW_OFFSET];
+  key.pa_sc_window_offset = regs[xenos::Register::PA_SC_WINDOW_OFFSET];
   std::memcpy(key.vport, &regs[xenos::Register::PA_CL_VPORT_XSCALE], sizeof(key.vport));
   key.depth_format = static_cast<u32>(regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format);
   key.draw_resolution_scale_x = draw_resolution_scale_x;
   key.draw_resolution_scale_y = draw_resolution_scale_y;
   key.x_max = x_max;
   key.y_max = y_max;
-  key.flags =
-      (half_pixel_offset ? HostViewportKey::kHalfPixelOffset : 0) |
-      (origin_bottom_left ? HostViewportKey::kOriginBottomLeft : 0) |
-      (allow_reverse_z ? HostViewportKey::kAllowReverseZ : 0) |
-      (convert_z_to_float24 ? HostViewportKey::kConvertZToFloat24 : 0) |
-      (full_float24_in_0_to_1 ? HostViewportKey::kFullFloat24In0To1 : 0) |
-      (pixel_shader_writes_depth ? HostViewportKey::kPixelShaderWritesDepth : 0) |
-      (normalized_depth_control.z_enable ? HostViewportKey::kZEnable : 0) |
-      (sample_positions_msaa == xenos::MSAASamples::k2X ? HostViewportKey::kXenosSamplePositions2x
-                                                        : 0) |
-      (sample_positions_msaa >= xenos::MSAASamples::k4X ? HostViewportKey::kXenosSamplePositions4x
-                                                        : 0) |
-      (guard_band ? HostViewportKey::kGuardBand : 0);
-  // Without the guard band PA_CL_CLIP_CNTL alone gives the clipping.
-  if (guard_band) {
-    key.flags |= (clipping.depth_clamped ? HostViewportKey::kDepthClamped : 0) |
-                 (clipping.xy_unclipped ? HostViewportKey::kXYUnclipped : 0) |
-                 (clipping.guard_band_viewport ? HostViewportKey::kGuardBandViewport : 0);
-  }
-  if (clipping.guard_band_viewport) {
-    key.guard_band_clip_adj[0] = regs[xenos::Register::PA_CL_GB_HORZ_CLIP_ADJ];
-    key.guard_band_clip_adj[1] = regs[xenos::Register::PA_CL_GB_VERT_CLIP_ADJ];
-  }
+  key.flags = (half_pixel_offset ? HostViewportKey::kHalfPixelOffset : 0) |
+              (origin_bottom_left ? HostViewportKey::kOriginBottomLeft : 0) |
+              (allow_reverse_z ? HostViewportKey::kAllowReverseZ : 0) |
+              (convert_z_to_float24 ? HostViewportKey::kConvertZToFloat24 : 0) |
+              (full_float24_in_0_to_1 ? HostViewportKey::kFullFloat24In0To1 : 0) |
+              (pixel_shader_writes_depth ? HostViewportKey::kPixelShaderWritesDepth : 0) |
+              (normalized_depth_control.z_enable ? HostViewportKey::kZEnable : 0);
   return key;
-}
-
-}  // namespace
-
-HostViewportKey MakeHostViewportKey(
-    bool half_pixel_offset, const xenos::RegisterFile& regs, u32 draw_resolution_scale_x,
-    u32 draw_resolution_scale_y, bool origin_bottom_left, u32 x_max, u32 y_max,
-    bool allow_reverse_z, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-    bool convert_z_to_float24, bool full_float24_in_0_to_1, bool pixel_shader_writes_depth,
-    xenos::MSAASamples sample_positions_msaa, bool guard_band, const DrawClippingHost& host,
-    bool window_offset_in_edram_base) {
-  return MakeHostViewportKeyWithClipping(
-      half_pixel_offset, regs, draw_resolution_scale_x, draw_resolution_scale_y, origin_bottom_left,
-      x_max, y_max, allow_reverse_z, normalized_depth_control, convert_z_to_float24,
-      full_float24_in_0_to_1, pixel_shader_writes_depth, sample_positions_msaa, guard_band,
-      GetDrawClipping(regs, guard_band, host, false), window_offset_in_edram_base);
 }
 
 bool HostViewportCache::Get(const XenosSettings& settings, const xenos::RegisterFile& regs,
@@ -446,18 +347,13 @@ bool HostViewportCache::Get(const XenosSettings& settings, const xenos::Register
                             bool origin_bottom_left, u32 x_max, u32 y_max, bool allow_reverse_z,
                             xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                             bool convert_z_to_float24, bool full_float24_in_0_to_1,
-                            bool pixel_shader_writes_depth, HostViewport& viewport_out,
-                            xenos::MSAASamples sample_positions_msaa, const DrawClippingHost& host,
-                            bool window_offset_in_edram_base) {
-  // One read, so a concurrent write of a setting can't pair a key with another viewport.
+                            bool pixel_shader_writes_depth, HostViewport& viewport_out) {
+  // One read, so a concurrent write of the setting can't pair a key with another viewport.
   const bool half_pixel_offset = settings.half_pixel_offset.Get();
-  const bool guard_band = settings.guard_band.Get();
-  const DrawClipping clipping = GetDrawClipping(regs, guard_band, host, false);
-  const HostViewportKey key = MakeHostViewportKeyWithClipping(
+  const HostViewportKey key = MakeHostViewportKey(
       half_pixel_offset, regs, draw_resolution_scale_x, draw_resolution_scale_y, origin_bottom_left,
       x_max, y_max, allow_reverse_z, normalized_depth_control, convert_z_to_float24,
-      full_float24_in_0_to_1, pixel_shader_writes_depth, sample_positions_msaa, guard_band,
-      clipping, window_offset_in_edram_base);
+      full_float24_in_0_to_1, pixel_shader_writes_depth);
   if (valid_ && key == key_) {
     viewport_out = viewport_;
     return false;
@@ -465,31 +361,27 @@ bool HostViewportCache::Get(const XenosSettings& settings, const xenos::Register
   ComputeHostViewport(half_pixel_offset, regs, draw_resolution_scale_x, draw_resolution_scale_y,
                       origin_bottom_left, x_max, y_max, allow_reverse_z, normalized_depth_control,
                       convert_z_to_float24, full_float24_in_0_to_1, pixel_shader_writes_depth,
-                      viewport_, sample_positions_msaa, clipping, window_offset_in_edram_base);
+                      viewport_);
   key_ = key;
   valid_ = true;
   viewport_out = viewport_;
   return true;
 }
 
-void GetScissor(const xenos::RegisterFile& regs, Scissor& scissor_out, bool clamp_to_surface_pitch,
-                bool window_offset_in_edram_base) {
+void GetScissor(const xenos::RegisterFile& regs, Scissor& scissor_out,
+                bool clamp_to_surface_pitch) {
   auto pa_sc_window_scissor_tl = regs.Get<xenos::reg::PA_SC_WINDOW_SCISSOR_TL>();
   i32 tl_x = static_cast<i32>(pa_sc_window_scissor_tl.tl_x);
   i32 tl_y = static_cast<i32>(pa_sc_window_scissor_tl.tl_y);
   auto pa_sc_window_scissor_br = regs.Get<xenos::reg::PA_SC_WINDOW_SCISSOR_BR>();
   i32 br_x = static_cast<i32>(pa_sc_window_scissor_br.br_x);
   i32 br_y = static_cast<i32>(pa_sc_window_scissor_br.br_y);
-  i32 window_x_offset = 0;
-  i32 window_y_offset = 0;
   if (!pa_sc_window_scissor_tl.window_offset_disable) {
     auto pa_sc_window_offset = regs.Get<xenos::reg::PA_SC_WINDOW_OFFSET>();
-    window_x_offset = pa_sc_window_offset.window_x_offset;
-    window_y_offset = pa_sc_window_offset.window_y_offset;
-    tl_x += window_x_offset;
-    tl_y += window_y_offset;
-    br_x += window_x_offset;
-    br_y += window_y_offset;
+    tl_x += pa_sc_window_offset.window_x_offset;
+    tl_y += pa_sc_window_offset.window_y_offset;
+    br_x += pa_sc_window_offset.window_x_offset;
+    br_y += pa_sc_window_offset.window_y_offset;
   }
   auto pa_sc_screen_scissor_tl = regs.Get<xenos::reg::PA_SC_SCREEN_SCISSOR_TL>();
   tl_x = std::max(tl_x, static_cast<i32>(pa_sc_screen_scissor_tl.tl_x));
@@ -506,221 +398,10 @@ void GetScissor(const xenos::RegisterFile& regs, Scissor& scissor_out, bool clam
   tl_y = std::max(tl_y, static_cast<i32>(0));
   br_x = std::max(br_x, tl_x);
   br_y = std::max(br_y, tl_y);
-  if (window_offset_in_edram_base) {
-    // Back over the vertices at window offset 0.
-    tl_x -= window_x_offset;
-    tl_y -= window_y_offset;
-    br_x -= window_x_offset;
-    br_y -= window_y_offset;
-  }
   scissor_out.offset[0] = static_cast<u32>(tl_x);
   scissor_out.offset[1] = static_cast<u32>(tl_y);
   scissor_out.extent[0] = static_cast<u32>(br_x - tl_x);
   scissor_out.extent[1] = static_cast<u32>(br_y - tl_y);
-}
-
-i32 GetWindowOffsetTiles(const xenos::RegisterFile& regs,
-                         xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-                         u32 normalized_color_mask, bool host_render_targets_used,
-                         bool& kept_in_viewport_out) {
-  kept_in_viewport_out = false;
-
-  auto pa_sc_window_offset = regs.Get<xenos::reg::PA_SC_WINDOW_OFFSET>();
-  i32 window_x_offset = pa_sc_window_offset.window_x_offset;
-  i32 window_y_offset = pa_sc_window_offset.window_y_offset;
-  if (!regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().vtx_window_offset_enable || window_x_offset > 0 ||
-      window_y_offset > 0 || !(window_x_offset | window_y_offset)) {
-    return 0;
-  }
-  if (!normalized_depth_control.z_enable && !normalized_depth_control.stencil_enable &&
-      !normalized_color_mask) {
-    return 0;
-  }
-
-  // From here on, 0 keeps the offset in the viewport.
-  kept_in_viewport_out = true;
-
-  // A host render target is only the pitch wide.
-  if (window_x_offset && host_render_targets_used) {
-    return 0;
-  }
-  if (regs.Get<xenos::reg::PA_SC_WINDOW_SCISSOR_TL>().window_offset_disable) {
-    return 0;
-  }
-  auto rb_surface_info = regs.Get<xenos::reg::RB_SURFACE_INFO>();
-  u32 pitch_pixels = rb_surface_info.surface_pitch;
-  if (!pitch_pixels) {
-    return 0;
-  }
-  u32 msaa_samples_x_log2 =
-      static_cast<u32>(rb_surface_info.msaa_samples >= xenos::MSAASamples::k4X);
-  u32 msaa_samples_y_log2 =
-      static_cast<u32>(rb_surface_info.msaa_samples >= xenos::MSAASamples::k2X);
-  i32 tile_width_pixels = static_cast<i32>(xenos::kEDRAMTileWidthSamples >> msaa_samples_x_log2);
-  i32 tile_height_pixels = static_cast<i32>(xenos::kEDRAMTileHeightSamples >> msaa_samples_y_log2);
-  if (window_x_offset % tile_width_pixels || window_y_offset % tile_height_pixels) {
-    return 0;
-  }
-  u32 pitch_tiles_at_32bpp =
-      ((pitch_pixels << msaa_samples_x_log2) + (xenos::kEDRAMTileWidthSamples - 1)) /
-      xenos::kEDRAMTileWidthSamples;
-  i32 window_offset_tiles =
-      (window_y_offset / tile_height_pixels) * static_cast<i32>(pitch_tiles_at_32bpp) +
-      window_x_offset / tile_width_pixels;
-
-  if (host_render_targets_used) {
-    // A host render target holds one EDRAM addressing period of rows past its base.
-    i32 scissor_bottom = std::min(
-        static_cast<i32>(regs.Get<xenos::reg::PA_SC_WINDOW_SCISSOR_BR>().br_y),
-        static_cast<i32>(regs.Get<xenos::reg::PA_SC_SCREEN_SCISSOR_BR>().br_y) - window_y_offset);
-    u32 rows_end_tiles_at_32bpp =
-        static_cast<u32>((scissor_bottom + tile_height_pixels - 1) / tile_height_pixels) *
-        pitch_tiles_at_32bpp;
-    if (rows_end_tiles_at_32bpp > xenos::kEDRAMTileCount) {
-      return 0;
-    }
-    // 64bpp color rows must be in the period the scissor top is in.
-    u32 rows_end_tiles_at_64bpp = rows_end_tiles_at_32bpp * 2;
-    if (rows_end_tiles_at_64bpp > xenos::kEDRAMTileCount) {
-      i32 scissor_top = std::max(
-          static_cast<i32>(regs.Get<xenos::reg::PA_SC_WINDOW_SCISSOR_TL>().tl_y),
-          static_cast<i32>(regs.Get<xenos::reg::PA_SC_SCREEN_SCISSOR_TL>().tl_y) - window_y_offset);
-      u32 rows_start_tiles_at_64bpp =
-          static_cast<u32>(scissor_top / tile_height_pixels) * pitch_tiles_at_32bpp * 2;
-      if (rows_end_tiles_at_64bpp > xenos::kEDRAMTileCount * 2 ||
-          rows_start_tiles_at_64bpp < xenos::kEDRAMTileCount) {
-        for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-          if (!(normalized_color_mask & (static_cast<u32>(0b1111) << (4 * i)))) {
-            continue;
-          }
-          if (xenos::IsColorRenderTargetFormat64bpp(
-                  regs.Get<xenos::reg::RB_COLOR_INFO>(
-                          xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[i])
-                      .color_format)) {
-            return 0;
-          }
-        }
-      }
-    }
-  }
-
-  kept_in_viewport_out = false;
-  return window_offset_tiles;
-}
-
-namespace {
-
-/** Whether a primitive with every vertex past the discard band can cover a scissor pixel. */
-bool IsDiscardBandNeeded(const xenos::RegisterFile& regs) {
-  auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
-  if (!IsPrimitivePolygonal(regs) ||
-      (pa_su_sc_mode_cntl.poly_mode == xenos::PolygonModeEnable::kDualMode &&
-       (pa_su_sc_mode_cntl.polymode_front_ptype != xenos::PolygonType::kTriangles ||
-        pa_su_sc_mode_cntl.polymode_back_ptype != xenos::PolygonType::kTriangles))) {
-    // Points and lines, also polygons drawn as them, reach past their vertices.
-    return true;
-  }
-  // A triangle with every vertex past one side of the band covers no pixel inside the band.
-  Scissor scissor;
-  GetScissor(regs, scissor, false);
-  if (!scissor.extent[0] || !scissor.extent[1]) {
-    return false;
-  }
-  auto pa_cl_vte_cntl = regs.Get<xenos::reg::PA_CL_VTE_CNTL>();
-  auto pa_sc_window_offset = regs.Get<xenos::reg::PA_SC_WINDOW_OFFSET>();
-  bool window_offset = pa_su_sc_mode_cntl.vtx_window_offset_enable;
-  const f32 scale[] = {
-      pa_cl_vte_cntl.vport_x_scale_ena ? regs.Get<f32>(xenos::Register::PA_CL_VPORT_XSCALE) : 1.0f,
-      pa_cl_vte_cntl.vport_y_scale_ena ? regs.Get<f32>(xenos::Register::PA_CL_VPORT_YSCALE) : 1.0f,
-  };
-  const f32 offset[] = {
-      (pa_cl_vte_cntl.vport_x_offset_ena ? regs.Get<f32>(xenos::Register::PA_CL_VPORT_XOFFSET)
-                                         : 0.0f) +
-          (window_offset ? static_cast<f32>(pa_sc_window_offset.window_x_offset) : 0.0f),
-      (pa_cl_vte_cntl.vport_y_offset_ena ? regs.Get<f32>(xenos::Register::PA_CL_VPORT_YOFFSET)
-                                         : 0.0f) +
-          (window_offset ? static_cast<f32>(pa_sc_window_offset.window_y_offset) : 0.0f),
-  };
-  const f32 discard_adj[] = {
-      regs.Get<f32>(xenos::Register::PA_CL_GB_HORZ_DISC_ADJ),
-      regs.Get<f32>(xenos::Register::PA_CL_GB_VERT_DISC_ADJ),
-  };
-  for (u32 i = 0; i < 2; ++i) {
-    f32 extent = std::abs(scale[i]) * discard_adj[i];
-    // True for NaN.
-    if (!(static_cast<f32>(scissor.offset[i]) >= offset[i] - extent &&
-          static_cast<f32>(scissor.offset[i] + scissor.extent[i]) <= offset[i] + extent)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/** Point sprite corners divide by the host NDC scale to get their user clip plane distances. */
-bool ArePointUserPlanesFromNdc(const xenos::RegisterFile& regs,
-                               xenos::reg::PA_CL_CLIP_CNTL pa_cl_clip_cntl) {
-  return pa_cl_clip_cntl.ucp_ena && pa_cl_clip_cntl.ps_ucp_mode >= 2 &&
-         regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type == xenos::PrimitiveType::kPointList;
-}
-
-bool IsViewportScaleZero(const xenos::RegisterFile& regs, bool enabled, xenos::Register scale) {
-  return enabled && regs.Get<f32>(scale) == 0.0f;
-}
-
-}  // namespace
-
-DrawClipping GetDrawClipping(const xenos::RegisterFile& regs, bool guard_band,
-                             const DrawClippingHost& host, bool discard_band) {
-  DrawClipping clipping;
-  auto pa_cl_clip_cntl = regs.Get<xenos::reg::PA_CL_CLIP_CNTL>();
-  if (!guard_band) {
-    clipping.primitives_clipped = !pa_cl_clip_cntl.clip_disable;
-    clipping.depth_clamped = pa_cl_clip_cntl.clip_disable;
-    clipping.xy_unclipped = pa_cl_clip_cntl.clip_disable;
-    return clipping;
-  }
-  clipping.primitives_clipped =
-      !pa_cl_clip_cntl.clip_disable &&
-      regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type != xenos::PrimitiveType::kRectangleList;
-  if (!clipping.primitives_clipped) {
-    clipping.xy_unclipped = true;
-    // Hosts without depth clamping clip rectangle lists at the Z planes.
-    clipping.depth_clamped = pa_cl_clip_cntl.clip_disable || host.depth_clamp;
-    return clipping;
-  }
-  auto pa_cl_vte_cntl = regs.Get<xenos::reg::PA_CL_VTE_CNTL>();
-  // The user clip planes and the vertex kill cull distance come first.
-  u32 distances_used = rex::BitCount(static_cast<u32>(pa_cl_clip_cntl.ucp_ena)) + 1;
-  bool raw_clipping = host.clip_distances && host.depth_clamp;
-  // Raw distances move the viewport scale into the NDC scale; keep a zero one out for the points.
-  bool point_planes_from_ndc = ArePointUserPlanesFromNdc(regs, pa_cl_clip_cntl);
-  bool z_scale_zero =
-      point_planes_from_ndc && IsViewportScaleZero(regs, pa_cl_vte_cntl.vport_z_scale_ena,
-                                                   xenos::Register::PA_CL_VPORT_ZSCALE);
-  bool xy_scale_zero =
-      point_planes_from_ndc && (IsViewportScaleZero(regs, pa_cl_vte_cntl.vport_x_scale_ena,
-                                                    xenos::Register::PA_CL_VPORT_XSCALE) ||
-                                IsViewportScaleZero(regs, pa_cl_vte_cntl.vport_y_scale_ena,
-                                                    xenos::Register::PA_CL_VPORT_YSCALE));
-  if (raw_clipping && !z_scale_zero && (pa_cl_vte_cntl.vtx_z_fmt || !pa_cl_vte_cntl.vtx_w0_fmt) &&
-      distances_used + 2 <= kMaxHostClipAndCullDistances) {
-    clipping.z_clip_distances = true;
-    clipping.z_clip_near_at_minus_w = !pa_cl_clip_cntl.dx_clip_space_def;
-    distances_used += 2;
-  }
-  bool xy_raw = pa_cl_vte_cntl.vtx_xy_fmt || !pa_cl_vte_cntl.vtx_w0_fmt;
-  if (raw_clipping && !xy_scale_zero && xy_raw &&
-      distances_used + 4 <= kMaxHostClipAndCullDistances) {
-    clipping.guard_band_clip_distances = true;
-    distances_used += 4;
-  }
-  clipping.depth_clamped = clipping.z_clip_distances;
-  clipping.xy_unclipped = clipping.guard_band_clip_distances;
-  clipping.guard_band_viewport = !clipping.xy_unclipped;
-  clipping.discard_band_cull_distances = discard_band && host.cull_distances && !xy_raw &&
-                                         distances_used + 4 <= kMaxHostClipAndCullDistances &&
-                                         IsDiscardBandNeeded(regs);
-  return clipping;
 }
 
 u32 GetNormalizedColorMask(const xenos::RegisterFile& regs, u32 pixel_shader_writes_color_targets) {
@@ -801,31 +482,8 @@ void GetHostBlendConstant(const xenos::RegisterFile& regs, u32 normalized_color_
 HostTessellationFactorRange GetHostTessellationFactorRange(const xenos::RegisterFile& regs) {
   HostTessellationFactorRange range;
   range.min = regs.Get<f32>(xenos::Register::VGT_HOS_MIN_TESS_LEVEL) + 1.0f;
-  f32 max_level = regs.Get<f32>(xenos::Register::VGT_HOS_MAX_TESS_LEVEL);
-  if (regs.Get<xenos::reg::VGT_HOS_CNTL>().tess_mode == xenos::TessellationMode::kDiscrete) {
-    range.max = GetDiscreteTessellationFactor(max_level);
-  } else {
-    range.max = max_level + 1.0f;
-  }
+  range.max = regs.Get<f32>(xenos::Register::VGT_HOS_MAX_TESS_LEVEL) + 1.0f;
   return range;
-}
-
-PointSizeConstants GetPointSizeConstants(const xenos::RegisterFile& regs,
-                                         bool point_size_by_export_mode) {
-  PointSizeConstants constants;
-  if (point_size_by_export_mode &&
-      !IsPointSizeExported(regs.Get<xenos::reg::SQ_PROGRAM_CNTL>().vs_export_mode)) {
-    constants.vertex_diameter_min = -1.0f;
-    constants.vertex_diameter_max = -1.0f;
-  } else {
-    auto pa_su_point_minmax = regs.Get<xenos::reg::PA_SU_POINT_MINMAX>();
-    constants.vertex_diameter_min = static_cast<f32>(pa_su_point_minmax.min_size) * (2.0f / 16.0f);
-    constants.vertex_diameter_max = static_cast<f32>(pa_su_point_minmax.max_size) * (2.0f / 16.0f);
-  }
-  auto pa_su_point_size = regs.Get<xenos::reg::PA_SU_POINT_SIZE>();
-  constants.constant_diameter[0] = static_cast<f32>(pa_su_point_size.width) * (2.0f / 16.0f);
-  constants.constant_diameter[1] = static_cast<f32>(pa_su_point_size.height) * (2.0f / 16.0f);
-  return constants;
 }
 
 InterlockPixelShaderSpecialization GetInterlockPixelShaderSpecialization(
@@ -908,32 +566,9 @@ bool IsMemExportStreamWritten(const xenos::MemExportStream& stream) {
              xenos::FormatType::kResolvable;
 }
 
-Fixed16RemappedOutputs GetFixed16RemappedOutputs(xenos::reg::RB_BLENDCONTROL blend_control,
-                                                 bool has_alpha, bool alpha_written) {
-  const bool blending = (blend_control.value & 0x1FFF1FFF) != 0x00010001;
-  auto takes_destination = [&](xenos::BlendOp op, xenos::BlendFactor factor, bool alpha_slot) {
-    if (!blending || op == xenos::BlendOp::kMin || op == xenos::BlendOp::kMax) {
-      return false;
-    }
-    // In the alpha slot, DST_COLOR is the destination alpha.
-    if (factor == xenos::BlendFactor::kDstAlpha ||
-        (alpha_slot && factor == xenos::BlendFactor::kDstColor)) {
-      return has_alpha;
-    }
-    return factor == xenos::BlendFactor::kDstColor;
-  };
-  Fixed16RemappedOutputs remapped;
-  remapped.color =
-      !takes_destination(blend_control.color_comb_fcn, blend_control.color_srcblend, false);
-  remapped.alpha =
-      has_alpha && alpha_written &&
-      !takes_destination(blend_control.alpha_comb_fcn, blend_control.alpha_srcblend, true);
-  return remapped;
-}
-
 MinMaxSourceAlphaPremultiplyMasks GetMinMaxSourceAlphaPremultiplyMasks(
     const xenos::RegisterFile& regs, u32 normalized_color_mask, bool rg16_remapped,
-    bool rgba16_remapped, bool remap_per_channel) {
+    bool rgba16_remapped) {
   MinMaxSourceAlphaPremultiplyMasks masks;
   for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
     const u32 rt_write_mask = (normalized_color_mask >> (4 * i)) & 0b1111;
@@ -950,17 +585,9 @@ MinMaxSourceAlphaPremultiplyMasks GetMinMaxSourceAlphaPremultiplyMasks(
       const xenos::ColorRenderTargetFormat format =
           regs.Get<xenos::reg::RB_COLOR_INFO>(xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[i])
               .color_format;
-      bool fixed16_scaled =
+      const bool fixed16_scaled =
           (format == xenos::ColorRenderTargetFormat::k_16_16 && rg16_remapped) ||
           (format == xenos::ColorRenderTargetFormat::k_16_16_16_16 && rgba16_remapped);
-      if (fixed16_scaled && remap_per_channel) {
-        fixed16_scaled =
-            GetFixed16RemappedOutputs(regs.Get<xenos::reg::RB_BLENDCONTROL>(
-                                          xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[i]),
-                                      format == xenos::ColorRenderTargetFormat::k_16_16_16_16,
-                                      (rt_write_mask >> 3) & 1)
-                .alpha;
-      }
       masks.fixed16_scaled |= u32{fixed16_scaled} << i;
     }
   }
@@ -969,16 +596,13 @@ MinMaxSourceAlphaPremultiplyMasks GetMinMaxSourceAlphaPremultiplyMasks(
 
 bool IsRT0DualSourceBlendNeeded(const xenos::RegisterFile& regs,
                                 u32 pixel_shader_writes_color_targets, bool rg16_remapped,
-                                bool rgba16_remapped, bool remap_per_channel) {
-  const u32 rt0_write_mask =
-      GetNormalizedColorMask(regs, pixel_shader_writes_color_targets) & 0b1111;
-  if (pixel_shader_writes_color_targets != 0b1 || !rt0_write_mask) {
+                                bool rgba16_remapped) {
+  if (pixel_shader_writes_color_targets != 0b1 ||
+      !(GetNormalizedColorMask(regs, pixel_shader_writes_color_targets) & 0b1111)) {
     return false;
   }
-  const xenos::ColorRenderTargetFormat format =
-      regs.Get<xenos::reg::RB_COLOR_INFO>(xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[0])
-          .color_format;
-  switch (format) {
+  switch (regs.Get<xenos::reg::RB_COLOR_INFO>(xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[0])
+              .color_format) {
     case xenos::ColorRenderTargetFormat::k_16_16:
       if (!rg16_remapped) {
         return false;
@@ -998,30 +622,6 @@ bool IsRT0DualSourceBlendNeeded(const xenos::RegisterFile& regs,
   auto is_min_max = [](xenos::BlendOp op) {
     return op == xenos::BlendOp::kMin || op == xenos::BlendOp::kMax;
   };
-  if (remap_per_channel) {
-    const Fixed16RemappedOutputs remapped = GetFixed16RemappedOutputs(
-        blend_control, format == xenos::ColorRenderTargetFormat::k_16_16_16_16,
-        (rt0_write_mask >> 3) & 1);
-    auto is_source_color = [](xenos::BlendFactor factor) {
-      return factor == xenos::BlendFactor::kSrcColor ||
-             factor == xenos::BlendFactor::kOneMinusSrcColor;
-    };
-    auto is_source_alpha = [](xenos::BlendFactor factor) {
-      return factor == xenos::BlendFactor::kSrcAlpha ||
-             factor == xenos::BlendFactor::kOneMinusSrcAlpha;
-    };
-    const bool color_min_max = is_min_max(blend_control.color_comb_fcn);
-    const bool alpha_min_max = is_min_max(blend_control.alpha_comb_fcn);
-    const bool reads_color = !color_min_max && (is_source_color(blend_control.color_srcblend) ||
-                                                is_source_color(blend_control.color_destblend));
-    // In the alpha slot, the color factors read the alpha.
-    const bool reads_alpha =
-        (!color_min_max && (is_source_alpha(blend_control.color_srcblend) ||
-                            is_source_alpha(blend_control.color_destblend))) ||
-        (!alpha_min_max && (IsSourceBlendFactor(blend_control.alpha_srcblend) ||
-                            IsSourceBlendFactor(blend_control.alpha_destblend)));
-    return remapped.color && (reads_color || (reads_alpha && remapped.alpha));
-  }
   return (!is_min_max(blend_control.color_comb_fcn) &&
           (IsSourceBlendFactor(blend_control.color_srcblend) ||
            IsSourceBlendFactor(blend_control.color_destblend))) ||
@@ -1030,391 +630,9 @@ bool IsRT0DualSourceBlendNeeded(const xenos::RegisterFile& regs,
            IsSourceBlendFactor(blend_control.alpha_destblend)));
 }
 
-namespace {
-
-/** Both ends of the values a register component may hold, infinite if unknown. */
-struct ShaderValueRange {
-  float low = -std::numeric_limits<float>::infinity();
-  float high = std::numeric_limits<float>::infinity();
-  bool IsKnown() const { return std::isfinite(low) && std::isfinite(high); }
-};
-
-/** Whether the sum of two floats is exact as a double. */
-bool IsDoubleSumExact(float a, float b) {
-  const double a_abs = std::abs(double{a});
-  const double b_abs = std::abs(double{b});
-  return a_abs == 0.0 || b_abs == 0.0 || std::max(a_abs, b_abs) < std::min(a_abs, b_abs) * 0x1p28;
-}
-
-/**
- * The values the host may store for a result between two bounds, rounding to nearest or toward
- * zero and flushing denormals.
- */
-ShaderValueRange RoundShaderValueRange(double low, bool is_low_exact, double high,
-                                       bool is_high_exact) {
-  if (!(low <= high) || !(low >= -FLT_MAX) || !(high <= FLT_MAX)) {
-    return {};
-  }
-  ShaderValueRange range;
-  range.low = static_cast<float>(low);
-  if (!is_low_exact || double{range.low} != low) {
-    range.low = std::nextafter(range.low, -std::numeric_limits<float>::infinity());
-  }
-  if (range.low > 0.0f && range.low < FLT_MIN) {
-    range.low = 0.0f;
-  }
-  range.high = static_cast<float>(high);
-  if (!is_high_exact || double{range.high} != high) {
-    range.high = std::nextafter(range.high, std::numeric_limits<float>::infinity());
-  }
-  if (range.high < 0.0f && range.high > -FLT_MIN) {
-    range.high = 0.0f;
-  }
-  return range;
-}
-
-ShaderValueRange NegateShaderValueRange(const ShaderValueRange& a) {
-  ShaderValueRange range;
-  range.low = -a.high;
-  range.high = -a.low;
-  return range;
-}
-
-ShaderValueRange AddShaderValueRanges(const ShaderValueRange& a, const ShaderValueRange& b) {
-  if (!a.IsKnown() || !b.IsKnown()) {
-    return {};
-  }
-  return RoundShaderValueRange(double{a.low} + double{b.low}, IsDoubleSumExact(a.low, b.low),
-                               double{a.high} + double{b.high}, IsDoubleSumExact(a.high, b.high));
-}
-
-ShaderValueRange MultiplyShaderValueRanges(const ShaderValueRange& a, const ShaderValueRange& b) {
-  if (!a.IsKnown() || !b.IsKnown()) {
-    return {};
-  }
-  // Products of two floats are exact as doubles.
-  const double products[] = {double{a.low} * double{b.low}, double{a.low} * double{b.high},
-                             double{a.high} * double{b.low}, double{a.high} * double{b.high}};
-  const auto [low, high] = std::minmax_element(std::begin(products), std::end(products));
-  return RoundShaderValueRange(*low, true, *high, true);
-}
-
-/** For an operation that keeps the order of the values and does not round. */
-template <typename Operation>
-ShaderValueRange MapShaderValueRange(const ShaderValueRange& a, Operation operation) {
-  ShaderValueRange range;
-  if (a.IsKnown()) {
-    range.low = operation(a.low);
-    range.high = operation(a.high);
-  }
-  return range;
-}
-
-/** For choosing one of two values in a way that keeps their order. */
-template <typename Operation>
-ShaderValueRange MapShaderValueRanges(const ShaderValueRange& a, const ShaderValueRange& b,
-                                      Operation operation) {
-  ShaderValueRange range;
-  if (a.IsKnown() && b.IsKnown()) {
-    range.low = operation(a.low, b.low);
-    range.high = operation(a.high, b.high);
-  }
-  return range;
-}
-
-ShaderValueRange FractionShaderValueRange(const ShaderValueRange& a) {
-  ShaderValueRange range;
-  if (a.IsKnown()) {
-    range.low = 0.0f;
-    range.high = 1.0f;
-  }
-  return range;
-}
-
-ShaderValueRange SaturateShaderValueRange(const ShaderValueRange& a) {
-  ShaderValueRange range;
-  range.low = a.IsKnown() ? std::clamp(a.low, 0.0f, 1.0f) : 0.0f;
-  range.high = a.IsKnown() ? std::clamp(a.high, 0.0f, 1.0f) : 1.0f;
-  return range;
-}
-
-struct MemExportAddressState {
-  ShaderValueRange registers[xenos::kMaxShaderTempRegisters][4];
-  ShaderValueRange previous_scalar;
-};
-
-ShaderValueRange GetOperandValueRange(const xenos::RegisterFile& regs, u32 float_constants_base,
-                                      const MemExportAddressState& state,
-                                      const InstructionOperand& operand, u32 component_index) {
-  const SwizzleSource component = operand.GetComponent(component_index);
-  if (operand.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute ||
-      component > SwizzleSource::kW) {
-    return {};
-  }
-  const u32 component_offset =
-      std::to_underlying(component) - std::to_underlying(SwizzleSource::kX);
-  ShaderValueRange range;
-  if (operand.storage_source == InstructionStorageSource::kRegister) {
-    range = state.registers[operand.storage_index][component_offset];
-  } else if (operand.storage_source == InstructionStorageSource::kConstantFloat) {
-    const u32 constant_index = float_constants_base + operand.storage_index;
-    if (constant_index >= 512) {
-      return {};
-    }
-    const float value =
-        std::bit_cast<float>(regs[std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) +
-                                  4 * constant_index + component_offset]);
-    // The host may flush a denormal.
-    const bool is_denormal = std::abs(value) < FLT_MIN;
-    range.low = is_denormal ? std::min(value, 0.0f) : value;
-    range.high = is_denormal ? std::max(value, 0.0f) : value;
-  }
-  if (!range.IsKnown()) {
-    return {};
-  }
-  if (operand.is_absolute_value) {
-    if (range.high <= 0.0f) {
-      range = NegateShaderValueRange(range);
-    } else if (range.low < 0.0f) {
-      range.high = std::max(-range.low, range.high);
-      range.low = 0.0f;
-    }
-  }
-  if (operand.is_negated) {
-    range = NegateShaderValueRange(range);
-  }
-  return range;
-}
-
-ShaderValueRange GetAluVectorResultRange(const xenos::RegisterFile& regs, u32 float_constants_base,
-                                         const MemExportAddressState& state,
-                                         const ParsedALUInstruction& alu, u32 component_index) {
-  const auto operand = [&](u32 operand_index) {
-    return GetOperandValueRange(regs, float_constants_base, state,
-                                alu.vector_operands[operand_index], component_index);
-  };
-  switch (alu.vector_opcode) {
-    case xenos::ucode::AluVectorOpcode::kAdd:
-      return AddShaderValueRanges(operand(0), operand(1));
-    case xenos::ucode::AluVectorOpcode::kMul:
-      return MultiplyShaderValueRanges(operand(0), operand(1));
-    case xenos::ucode::AluVectorOpcode::kMad:
-      // Covers both a rounded and an exact product.
-      return AddShaderValueRanges(MultiplyShaderValueRanges(operand(0), operand(1)), operand(2));
-    case xenos::ucode::AluVectorOpcode::kMax:
-      return MapShaderValueRanges(operand(0), operand(1),
-                                  [](float a, float b) { return std::max(a, b); });
-    case xenos::ucode::AluVectorOpcode::kMin:
-      return MapShaderValueRanges(operand(0), operand(1),
-                                  [](float a, float b) { return std::min(a, b); });
-    case xenos::ucode::AluVectorOpcode::kFrc:
-      return FractionShaderValueRange(operand(0));
-    case xenos::ucode::AluVectorOpcode::kTrunc:
-      return MapShaderValueRange(operand(0), [](float a) { return std::trunc(a); });
-    case xenos::ucode::AluVectorOpcode::kFloor:
-      return MapShaderValueRange(operand(0), [](float a) { return std::floor(a); });
-    default:
-      return {};
-  }
-}
-
-ShaderValueRange GetAluScalarResultRange(const xenos::RegisterFile& regs, u32 float_constants_base,
-                                         const MemExportAddressState& state,
-                                         const ParsedALUInstruction& alu) {
-  const auto operand = [&](u32 operand_index, u32 component_index) {
-    return GetOperandValueRange(regs, float_constants_base, state,
-                                alu.scalar_operands[operand_index], component_index);
-  };
-  switch (alu.scalar_opcode) {
-    case xenos::ucode::AluScalarOpcode::kAdds:
-      return AddShaderValueRanges(operand(0, 0), operand(0, 1));
-    case xenos::ucode::AluScalarOpcode::kSubs:
-      return AddShaderValueRanges(operand(0, 0), NegateShaderValueRange(operand(0, 1)));
-    case xenos::ucode::AluScalarOpcode::kMuls:
-      return MultiplyShaderValueRanges(operand(0, 0), operand(0, 1));
-    case xenos::ucode::AluScalarOpcode::kMaxs:
-      return MapShaderValueRanges(operand(0, 0), operand(0, 1),
-                                  [](float a, float b) { return std::max(a, b); });
-    case xenos::ucode::AluScalarOpcode::kMins:
-      return MapShaderValueRanges(operand(0, 0), operand(0, 1),
-                                  [](float a, float b) { return std::min(a, b); });
-    case xenos::ucode::AluScalarOpcode::kFrcs:
-      return FractionShaderValueRange(operand(0, 0));
-    case xenos::ucode::AluScalarOpcode::kTruncs:
-      return MapShaderValueRange(operand(0, 0), [](float a) { return std::trunc(a); });
-    case xenos::ucode::AluScalarOpcode::kFloors:
-      return MapShaderValueRange(operand(0, 0), [](float a) { return std::floor(a); });
-    case xenos::ucode::AluScalarOpcode::kMulsc0:
-    case xenos::ucode::AluScalarOpcode::kMulsc1:
-      return MultiplyShaderValueRanges(operand(0, 0), operand(1, 0));
-    case xenos::ucode::AluScalarOpcode::kAddsc0:
-    case xenos::ucode::AluScalarOpcode::kAddsc1:
-      return AddShaderValueRanges(operand(0, 0), operand(1, 0));
-    case xenos::ucode::AluScalarOpcode::kSubsc0:
-    case xenos::ucode::AluScalarOpcode::kSubsc1:
-      return AddShaderValueRanges(operand(0, 0), NegateShaderValueRange(operand(1, 0)));
-    case xenos::ucode::AluScalarOpcode::kRetainPrev:
-      return state.previous_scalar;
-    default:
-      return {};
-  }
-}
-
-/**
- * Adds the elements first_element to last_element of the stream in a float constant, as far as
- * the stream has them, merged with the ranges it overlaps or touches.
- */
-void AddMemExportElementRange(const xenos::RegisterFile& regs, u32 float_constant_index,
-                              u32 first_element, u32 last_element,
-                              std::vector<MemExportRange>& ranges_out) {
-  const xenos::MemExportStream stream = regs.GetMemExportStream(float_constant_index);
-  if (!IsMemExportStreamAddressValid(stream)) {
-    return;
-  }
-  const xenos::FormatInfo& format_info =
-      *xenos::FormatInfo::Get(static_cast<xenos::TextureFormat>(stream.format));
-  if (format_info.type != xenos::FormatType::kResolvable) {
-    REXGPU_ERROR("Unsupported memexport format {}", format_info.name);
-    return;
-  }
-  last_element = std::min(last_element, static_cast<u32>(stream.index_count) - 1);
-  if (first_element > last_element) {
-    return;
-  }
-  const u32 element_size_bytes = format_info.bits_per_pixel >> 3;
-  // The shaders mask the base too.
-  const u32 stream_base_bytes = ToPhysicalAddressDwords(stream.base_address) << 2;
-  u32 range_start = (stream_base_bytes + first_element * element_size_bytes) & ~u32{3};
-  u32 range_end = stream_base_bytes + (last_element + 1) * element_size_bytes;
-  for (auto it = ranges_out.begin(); it != ranges_out.end();) {
-    const u32 other_start = it->base_address_dwords << 2;
-    const u32 other_end = other_start + it->size_bytes;
-    if (range_start > other_end || other_start > range_end) {
-      ++it;
-      continue;
-    }
-    range_start = std::min(range_start, other_start);
-    range_end = std::max(range_end, other_end);
-    // The grown range may now reach the ones checked before.
-    ranges_out.erase(it);
-    it = ranges_out.begin();
-  }
-  ranges_out.emplace_back(range_start >> 2, range_end - range_start);
-}
-
-/** Follows eA Y through the memexport address steps of a vertex shader from its vertex indices. */
-void AddVertexIndexMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,
-                                   const VertexIndexRange& vertex_indices,
-                                   std::vector<MemExportRange>& ranges_out) {
-  const u32 float_constants_base = GetHostFloatConstantBase(shader.GetType());
-  MemExportAddressState state;
-  state.registers[0][0].low = static_cast<float>(vertex_indices.first);
-  state.registers[0][0].high = static_cast<float>(vertex_indices.last);
-  // eM# is written to the element # after the one at the index.
-  const u32 em_written = shader.GetMemExportEMWritten();
-  const u32 em_first = static_cast<u32>(std::countr_zero(em_written));
-  const u32 em_last = static_cast<u32>(std::bit_width(em_written)) - 1;
-  for (const Shader::MemExportAddressStep& step : shader.GetMemExportAddressSteps()) {
-    if (!step.is_alu) {
-      const auto set_unknown = [&](u32 register_index) {
-        for (u32 i = 0; i < 4; ++i) {
-          if (step.unknown_components & (u32{1} << i)) {
-            state.registers[register_index][i] = {};
-          }
-        }
-      };
-      if (step.unknown_loop_constant == UINT32_MAX) {
-        set_unknown(step.unknown_register);
-        continue;
-      }
-      xenos::LoopConstant loop_constant;
-      loop_constant.value = regs[std::to_underlying(xenos::Register::SHADER_CONSTANT_LOOP_00) +
-                                 step.unknown_loop_constant];
-      // The SPIR-V shaders wrap the index to the register file and drop writes past the registers
-      // they have, which absolute reads do not reach.
-      i32 loop_address = static_cast<i32>(loop_constant.start);
-      for (u32 i = 0; i < loop_constant.count; ++i, loop_address += loop_constant.step) {
-        set_unknown(static_cast<u32>(static_cast<i32>(step.unknown_register) + loop_address) &
-                    (xenos::kMaxShaderTempRegisters - 1));
-      }
-      continue;
-    }
-    // Both operations read their operands before either result is stored.
-    const ParsedALUInstruction& alu = step.alu;
-    const InstructionResult& vector_result = alu.vector_and_constant_result;
-    ShaderValueRange vector_values[4];
-    for (u32 i = 0; i < 4; ++i) {
-      if (!(step.alu_vector_components & (u32{1} << i))) {
-        continue;
-      }
-      ShaderValueRange& value = vector_values[i];
-      if (vector_result.components[i] > SwizzleSource::kW) {
-        value.low = value.high = vector_result.components[i] == SwizzleSource::k1 ? 1.0f : 0.0f;
-        continue;
-      }
-      value = GetAluVectorResultRange(regs, float_constants_base, state, alu, i);
-      if (vector_result.is_clamped) {
-        value = SaturateShaderValueRange(value);
-      }
-    }
-    ShaderValueRange scalar_value;
-    if (step.alu_scalar) {
-      scalar_value = GetAluScalarResultRange(regs, float_constants_base, state, alu);
-    }
-
-    if (step.stream_constant != UINT32_MAX) {
-      // The host exports for a Y of 2^23 plus a 23 bit index.
-      const ShaderValueRange& index_value = vector_values[1];
-      float first_value = 0x1p23f;
-      float last_value = 0x1p24f - 1.0f;
-      if (index_value.IsKnown()) {
-        first_value = std::max(std::ceil(index_value.low), first_value);
-        last_value = std::min(std::floor(index_value.high), last_value);
-      }
-      if (first_value <= last_value) {
-        AddMemExportElementRange(regs, float_constants_base + step.stream_constant,
-                                 static_cast<u32>(first_value) - (u32{1} << 23) + em_first,
-                                 static_cast<u32>(last_value) - (u32{1} << 23) + em_last,
-                                 ranges_out);
-      }
-    } else if (vector_result.storage_target == InstructionStorageTarget::kRegister) {
-      for (u32 i = 0; i < 4; ++i) {
-        if (step.alu_vector_components & (u32{1} << i)) {
-          state.registers[vector_result.storage_index][i] = vector_values[i];
-        }
-      }
-    }
-    if (step.alu_scalar) {
-      // The previous scalar is the result before saturation.
-      if (alu.scalar_opcode != xenos::ucode::AluScalarOpcode::kRetainPrev) {
-        state.previous_scalar = scalar_value;
-      }
-      const InstructionResult& scalar_result = alu.scalar_result;
-      if (scalar_result.storage_target == InstructionStorageTarget::kRegister) {
-        if (scalar_result.is_clamped) {
-          scalar_value = SaturateShaderValueRange(scalar_value);
-        }
-        const u32 scalar_write_mask = scalar_result.GetUsedWriteMask();
-        for (u32 i = 0; i < 4; ++i) {
-          if (scalar_write_mask & (u32{1} << i)) {
-            state.registers[scalar_result.storage_index][i] = scalar_value;
-          }
-        }
-      }
-    }
-  }
-}
-
-}  // namespace
-
 void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,
-                        std::vector<MemExportRange>& ranges_out,
-                        const VertexIndexRange* vertex_indices) {
+                        std::vector<MemExportRange>& ranges_out) {
   if (!shader.GetMemExportEMWritten()) {
-    return;
-  }
-  if (vertex_indices && !shader.GetMemExportAddressSteps().empty()) {
-    AddVertexIndexMemExportRanges(regs, shader, *vertex_indices, ranges_out);
     return;
   }
   const u32 float_constants_base = GetHostFloatConstantBase(shader.GetType());
@@ -1562,10 +780,8 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
   auto rb_copy_control = regs.Get<xenos::reg::RB_COPY_CONTROL>();
   info_out.rb_copy_control = rb_copy_control;
 
-  // The null command only clears, with no write to memory.
-  const bool copy_null = rb_copy_control.copy_command == xenos::CopyCommand::kNull;
   if (rb_copy_control.copy_command != xenos::CopyCommand::kRaw &&
-      rb_copy_control.copy_command != xenos::CopyCommand::kConvert && !copy_null) {
+      rb_copy_control.copy_command != xenos::CopyCommand::kConvert) {
     REXGPU_ERROR(
         "Unsupported resolve copy command {}. Report the title to ReXGlue "
         "developers",
@@ -1701,17 +917,11 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
       (rb_copy_dest_pitch.copy_dest_pitch + (xenos::kTextureTileWidthHeight - 1)) >>
       xenos::kTextureTileWidthHeightLog2;
   info_out.copy_dest_coordinate_info.pitch_aligned_div_32 = copy_dest_pitch_aligned_div_32;
-  u32 copy_dest_height = GetResolveCopyDestSliceHeight(
-      rb_copy_dest_info, rb_copy_dest_pitch,
-      regs[std::to_underlying(xenos::Register::RB_COPY_SURFACE_SLICE)]);
   info_out.copy_dest_coordinate_info.height_aligned_div_32 =
-      (copy_dest_height + (xenos::kTextureTileWidthHeight - 1)) >>
+      (rb_copy_dest_pitch.copy_dest_height + (xenos::kTextureTileWidthHeight - 1)) >>
       xenos::kTextureTileWidthHeightLog2;
   const xenos::FormatInfo& dest_format_info = *xenos::FormatInfo::Get(dest_format);
-  if (copy_null) {
-    copy_dest_extent_start = copy_dest_base_adjusted;
-    copy_dest_extent_end = copy_dest_base_adjusted;
-  } else if (is_depth || dest_format_info.type == xenos::FormatType::kResolvable) {
+  if (is_depth || dest_format_info.type == xenos::FormatType::kResolvable) {
     u32 bpp_log2 = rex::log2_floor(dest_format_info.bits_per_pixel >> 3);
     u32 dest_base_relative_x_mask =
         (UINT32_C(1) << xenos::GetTextureTiledXBaseGranularityLog2(
@@ -1741,17 +951,19 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
     u32 dest_base_x = dest_addr_x0 & ~dest_base_relative_x_mask;
     u32 dest_base_y = dest_addr_y0 & ~dest_base_relative_y_mask;
     if (rb_copy_dest_info.copy_dest_array) {
-      copy_dest_base_adjusted +=
-          xenos::GetTiledOffset3D(static_cast<i32>(dest_base_x), static_cast<i32>(dest_base_y), 0,
-                                  rb_copy_dest_pitch.copy_dest_pitch, copy_dest_height, bpp_log2);
+      copy_dest_base_adjusted += xenos::GetTiledOffset3D(
+          static_cast<i32>(dest_base_x), static_cast<i32>(dest_base_y), 0,
+          rb_copy_dest_pitch.copy_dest_pitch, rb_copy_dest_pitch.copy_dest_height, bpp_log2);
       copy_dest_extent_start =
           dest_addr_base + xenos::GetTiledAddressLowerBound3D(
                                dest_addr_x0, dest_addr_y0, rb_copy_dest_info.copy_dest_layer,
-                               rb_copy_dest_pitch.copy_dest_pitch, copy_dest_height, bpp_log2);
+                               rb_copy_dest_pitch.copy_dest_pitch,
+                               rb_copy_dest_pitch.copy_dest_height, bpp_log2);
       copy_dest_extent_end =
           dest_addr_base + xenos::GetTiledAddressUpperBound3D(
                                dest_addr_x1, dest_addr_y1, rb_copy_dest_info.copy_dest_layer + 1,
-                               rb_copy_dest_pitch.copy_dest_pitch, copy_dest_height, bpp_log2);
+                               rb_copy_dest_pitch.copy_dest_pitch,
+                               rb_copy_dest_pitch.copy_dest_height, bpp_log2);
     } else {
       copy_dest_base_adjusted +=
           xenos::GetTiledOffset2D(static_cast<i32>(dest_base_x), static_cast<i32>(dest_base_y),
@@ -1837,10 +1049,6 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
     info_out.color_original_base = 0;
   }
   info_out.color_edram_info = color_edram_info;
-  info_out.decode_pwl_gamma =
-      !is_depth && settings.resolve_pwl_gamma_decode.Get() &&
-      static_cast<xenos::ColorRenderTargetFormat>(color_edram_info.format) ==
-          xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA;
 
   info_out.copy_dest_info = rb_copy_dest_info;
   info_out.copy_dest_info.copy_dest_format = static_cast<xenos::ColorFormat>(dest_format);
@@ -1882,16 +1090,12 @@ ResolveCopyShaderIndex ResolveRequest::GetCopyShader(u32 draw_resolution_scale_x
   bool is_depth = IsCopyingDepth();
   ResolveEDRAMLayout edram_info = is_depth ? depth_edram_info : color_edram_info;
   bool source_is_64bpp = !is_depth && color_edram_info.format_is_64bpp != 0;
-  // Decoding and encoding back a single gamma sample is a copy, but a linear destination is not.
-  bool pwl_gamma_source = !is_depth && decode_pwl_gamma;
   if (is_depth ||
       (!copy_dest_info.copy_dest_exp_bias &&
        xenos::IsSingleCopySampleSelected(copy_dest_coordinate_info.copy_sample_select) &&
        xenos::IsColorResolveFormatBitwiseEquivalent(
            static_cast<xenos::ColorRenderTargetFormat>(color_edram_info.format),
-           static_cast<xenos::ColorFormat>(copy_dest_info.copy_dest_format)) &&
-       (!pwl_gamma_source || IsResolvePWLGammaDestination(copy_dest_info.copy_dest_format,
-                                                          copy_dest_info.copy_dest_number)))) {
+           static_cast<xenos::ColorFormat>(copy_dest_info.copy_dest_format)))) {
     if (edram_info.msaa_samples >= xenos::MSAASamples::k4X) {
       shader = source_is_64bpp ? ResolveCopyShaderIndex::kFast64bpp4xMSAA
                                : ResolveCopyShaderIndex::kFast32bpp4xMSAA;
@@ -1921,7 +1125,6 @@ ResolveCopyShaderIndex ResolveRequest::GetCopyShader(u32 draw_resolution_scale_x
       default:
         REX_UNHANDLED_CASE(dest_format_info.bits_per_pixel);
     }
-    edram_info.decode_pwl_gamma = static_cast<u32>(pwl_gamma_source);
   }
 
   constants_out.dest_relative.edram_info = edram_info;
