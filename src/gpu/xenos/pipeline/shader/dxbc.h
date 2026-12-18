@@ -61,6 +61,19 @@ class DXBCShader : public Shader {
     return sampler_bindings_;
   }
 
+  /**
+   * Whether a translation has finished writing the bindings. Every valid translation waits for
+   * this before returning, so it is true once any valid translation is translated.
+   */
+  bool AreBindingsPublished() const { return bindings_published_.load(std::memory_order_acquire); }
+  /** Binding counts, 0 until published, safe to call while another thread translates. */
+  u32 GetPublishedTextureBindingCount() const {
+    return AreBindingsPublished() ? static_cast<u32>(translated_texture_bindings_.size()) : 0;
+  }
+  u32 GetPublishedSamplerBindingCount() const {
+    return AreBindingsPublished() ? static_cast<u32>(sampler_bindings_.size()) : 0;
+  }
+
  protected:
   std::unique_ptr<Translation> CreateTranslationInstance(u64 modification) override;
 
@@ -68,6 +81,7 @@ class DXBCShader : public Shader {
   friend class DXBCShaderTranslator;
 
   std::atomic_flag bindings_setup_entered_;
+  std::atomic<bool> bindings_published_{false};
   std::vector<TextureBinding> translated_texture_bindings_;
   std::vector<SamplerBinding> sampler_bindings_;
   u32 used_texture_mask_ = 0;

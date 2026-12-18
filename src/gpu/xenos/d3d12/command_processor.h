@@ -16,6 +16,7 @@
 #include <atomic>
 #include <deque>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -98,7 +99,8 @@ class D3D12CommandProcessor : public CommandProcessor {
   void SubmitBarriers();
 
   /**
-   * Finds or creates the root signature for a pipeline.
+   * Finds or creates the root signature for a pipeline. Thread safe. A shader whose bindings are
+   * not published yet counts as having none.
    *
    * @param pixel_shader Pixel shader of the pipeline, may be null.
    */
@@ -516,6 +518,7 @@ class D3D12CommandProcessor : public CommandProcessor {
   /** Maps D3D12TextureCache::SamplerParameters::value to indices in the current bindless heap. */
   std::unordered_map<u32, u32> texture_cache_bindless_sampler_map_;
 
+  std::mutex root_signatures_bindful_mutex_;
   std::unordered_map<u32, ID3D12RootSignature*> root_signatures_bindful_;
   ID3D12RootSignature* root_signature_bindless_vs_ = nullptr;
   ID3D12RootSignature* root_signature_bindless_ds_ = nullptr;

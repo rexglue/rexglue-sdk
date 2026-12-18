@@ -1001,6 +1001,11 @@ void DXBCShaderTranslator::PostTranslation() {
       shader_binding.mip_filter = translator_binding.mip_filter;
       shader_binding.aniso_filter = translator_binding.aniso_filter;
     }
+    dxbc_shader->bindings_published_.store(true, std::memory_order_release);
+    dxbc_shader->bindings_published_.notify_all();
+  } else if (dxbc_shader) {
+    // Another translation is writing the bindings; they must be readable once this one is done.
+    dxbc_shader->bindings_published_.wait(false, std::memory_order_acquire);
   }
 }
 

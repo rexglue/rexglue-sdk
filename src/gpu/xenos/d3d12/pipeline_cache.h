@@ -43,6 +43,7 @@
 #include <rex/platform/sync.h>
 #include "gpu/xenos/host/d3d12/d3d12_api.h"
 #include "gpu/xenos/host/shader_storage.h"
+#include "gpu/xenos/pipeline_creation_failure.h"
 
 namespace rex::gpu::d3d12 {
 
@@ -108,6 +109,14 @@ class PipelineCache {
    */
   ID3D12PipelineState* GetD3D12PipelineByHandle(void* handle) const {
     return reinterpret_cast<const Pipeline*>(handle)->state.load(std::memory_order_acquire);
+  }
+  /**
+   * The root signature of the pipeline. Async creation replaces it before publishing the state, so
+   * read it again after GetD3D12PipelineByHandle returns non-null.
+   */
+  ID3D12RootSignature* GetRootSignatureByHandle(void* handle) const {
+    return reinterpret_cast<const Pipeline*>(handle)->root_signature.load(
+        std::memory_order_acquire);
   }
 
  private:
@@ -386,6 +395,8 @@ class PipelineCache {
     PipelineRuntimeDescription description;
     D3D12Shader::D3D12Translation* pending_vertex_shader = nullptr;
     D3D12Shader::D3D12Translation* pending_pixel_shader = nullptr;
+    /** Set when creation failed, so draws stop retrying it. */
+    PipelineCreationFailure failure;
     u8 priority = 0;
     AsyncPipelineCreation creation;
   };
@@ -402,6 +413,9 @@ class PipelineCache {
 
   void StorageWriteThread();
   gpu::ShaderStorage<Shader, PipelineStoredDescription> storage_;
+
+  /** Whether a draw should create a failed stored pipeline again. Clears its failure if so. */
+  static bool TakeFailedPipelineRebuild(Pipeline& pipeline);
 
   void CreationThread(size_t thread_index);
   /**

@@ -618,6 +618,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
               : pipeline_runtime_description.description.depth_write != 0;
       new_pipeline->priority = pipeline_priority::CalculatePipelinePriority(
           bound_rts, shader_writes_color_targets, shader_writes_depth);
+      new_pipeline->failure.MarkFromStorage();
       pipelines_.emplace(description_hash, std::move(new_pipeline_owner));
       REX_PROFILE_PLOT("gpu/pipeline_cache/pipelines", pipelines_.size());
       if (!creation_threads_.empty()) {
@@ -628,8 +629,11 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
         }
         creation_request_cond_.notify_one();
       } else {
-        new_pipeline->state.store(CreateD3D12Pipeline(pipeline_runtime_description),
-                                  std::memory_order_release);
+        ID3D12PipelineState* state = CreateD3D12Pipeline(pipeline_runtime_description);
+        if (!state) {
+          new_pipeline->failure.MarkFailed();
+        }
+        new_pipeline->state.store(state, std::memory_order_release);
       }
       ++pipelines_created;
     }
@@ -959,6 +963,9 @@ bool PipelineCache::ConfigurePipeline(
   }
   PipelineDescription& description = runtime_description.description;
 
+  // A failed pipeline keeps its null state and its draws are skipped, except that a stored one is
+  // created once more from the current state.
+  Pipeline* rebuild_pipeline = nullptr;
   // A pipeline queued before must not skip a draw that needs it now.
   auto await_if_queued = [&](Pipeline& queued) {
     if (!async_allowed) {
@@ -967,32 +974,48 @@ bool PipelineCache::ConfigurePipeline(
   };
   if (current_pipeline_ != nullptr && current_pipeline_->description.description == description) {
     await_if_queued(*current_pipeline_);
-    *pipeline_handle_out = current_pipeline_;
-    *root_signature_out = current_pipeline_->root_signature.load(std::memory_order_acquire);
-    return true;
+    if (!TakeFailedPipelineRebuild(*current_pipeline_)) {
+      *pipeline_handle_out = current_pipeline_;
+      *root_signature_out = current_pipeline_->root_signature.load(std::memory_order_acquire);
+      return true;
+    }
+    rebuild_pipeline = current_pipeline_;
   }
 
   u64 hash = XXH3_64bits(&description, sizeof(description));
-  auto found_range = pipelines_.equal_range(hash);
-  for (auto it = found_range.first; it != found_range.second; ++it) {
-    Pipeline* found_pipeline = it->second.get();
-    if (found_pipeline->description.description == description) {
-      REX_PERF_INC("pipeline_cache_hits");
-      await_if_queued(*found_pipeline);
-      current_pipeline_ = found_pipeline;
-      *pipeline_handle_out = found_pipeline;
-      *root_signature_out = found_pipeline->root_signature.load(std::memory_order_acquire);
-      return true;
+  if (!rebuild_pipeline) {
+    auto found_range = pipelines_.equal_range(hash);
+    for (auto it = found_range.first; it != found_range.second; ++it) {
+      Pipeline* found_pipeline = it->second.get();
+      if (found_pipeline->description.description == description) {
+        REX_PERF_INC("pipeline_cache_hits");
+        current_pipeline_ = found_pipeline;
+        await_if_queued(*found_pipeline);
+        if (TakeFailedPipelineRebuild(*found_pipeline)) {
+          rebuild_pipeline = found_pipeline;
+          break;
+        }
+        *pipeline_handle_out = found_pipeline;
+        *root_signature_out = found_pipeline->root_signature.load(std::memory_order_acquire);
+        return true;
+      }
     }
   }
-  REX_PERF_INC("pipeline_cache_misses");
 
-  auto new_pipeline_owner = std::make_unique<Pipeline>();
-  Pipeline* new_pipeline = new_pipeline_owner.get();
+  Pipeline* new_pipeline = rebuild_pipeline;
+  if (new_pipeline) {
+    REXGPU_WARN("Rebuilding a stored pipeline that failed to create (VS {:016X}, PS {:016X})",
+                description.vertex_shader_hash, description.pixel_shader_hash);
+  } else {
+    REX_PERF_INC("pipeline_cache_misses");
+    auto new_pipeline_owner = std::make_unique<Pipeline>();
+    new_pipeline = new_pipeline_owner.get();
+    pipelines_.emplace(hash, std::move(new_pipeline_owner));
+    REX_PROFILE_PLOT("gpu/pipeline_cache/pipelines", pipelines_.size());
+  }
+  // Not pending and not queued, so no other thread reads the description while it is replaced.
   std::memcpy(&new_pipeline->description, &runtime_description, sizeof(runtime_description));
   new_pipeline->root_signature.store(runtime_description.root_signature, std::memory_order_release);
-  pipelines_.emplace(hash, std::move(new_pipeline_owner));
-  REX_PROFILE_PLOT("gpu/pipeline_cache/pipelines", pipelines_.size());
 
   if (use_async) {
     u32 bound_rts = pipeline_priority::GetBoundRTMaskFromNormalizedColorMask(normalized_color_mask);
@@ -1014,11 +1037,14 @@ bool PipelineCache::ConfigurePipeline(
     ID3D12PipelineState* state = CreateD3D12Pipeline(runtime_description);
     if (state) {
       REX_PERF_INC("pipelines_created_on_gpu_thread");
+    } else {
+      new_pipeline->failure.MarkFailed();
     }
     new_pipeline->state.store(state, std::memory_order_release);
   }
 
-  if (storage_.pipeline_file.is_open()) {
+  // A rebuilt pipeline is in the storage already.
+  if (storage_.pipeline_file.is_open() && !rebuild_pipeline) {
     REX_ASSERT(storage_.write_thread != nullptr);
     storage_.pipeline_file_flush_needed = true;
     {
@@ -2977,8 +3003,19 @@ ID3D12PipelineState* PipelineCache::CreateQueuedPipeline(Pipeline* pipeline) {
   if (PrepareRuntimeDescriptionForQueuedCreation(pipeline, runtime_description)) {
     state = CreateD3D12Pipeline(runtime_description);
   }
+  if (!state) {
+    // Before the creation is marked done, so a draw seeing it done sees the failure.
+    pipeline->failure.MarkFailed();
+  }
   pipeline->state.store(state, std::memory_order_release);
   return state;
+}
+
+bool PipelineCache::TakeFailedPipelineRebuild(Pipeline& pipeline) {
+  // Pending first: the failure is marked before the creation is marked done.
+  bool pending = pipeline.creation.IsPending();
+  bool created = pipeline.state.load(std::memory_order_acquire) != nullptr;
+  return pipeline.failure.Resolve(pending, created) == FailedPipelineAction::kRebuild;
 }
 
 void PipelineCache::AwaitPendingPipeline(Pipeline* pipeline) {

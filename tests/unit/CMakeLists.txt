@@ -27,6 +27,7 @@ add_executable(
   base/bit_cast_copy_test.cpp
   gpu/null_command_processor_test.cpp
   gpu/fence_endianness_test.cpp
+  gpu/pm4_packet_test.cpp
   gpu/graphics_system_test.cpp
   gpu/packet_header_test.cpp
   gpu/texture_info_test.cpp
@@ -65,6 +66,7 @@ add_executable(
   gpu/vulkan_binding_benchmark_test.cpp
   gpu/geometry_shader_distances_test.cpp
   gpu/pipeline_storage_test.cpp
+  gpu/pipeline_creation_failure_test.cpp
   gpu/render_target_cache_test.cpp
   gpu/register_run_test.cpp
   gpu/query_events_test.cpp
@@ -366,6 +368,7 @@ if (REXGLUE_GPU_D3D12)
             gpu/dxbc_translator_test.cpp
             gpu/dxbc_translation_benchmark_test.cpp
             gpu/dxbc_rov_specialization_test.cpp
+            gpu/dxbc_shader_bindings_test.cpp
   )
   target_include_directories(unit_tests PRIVATE ${PROJECT_SOURCE_DIR})
   set_source_files_properties(

@@ -869,6 +869,10 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, u32 packet
     case PM4_EVENT_WRITE_SHD:
       result = ExecutePacketType3_EVENT_WRITE_SHD(reader, packet, count);
       break;
+    case PM4_EVENT_WRITE_CFL:
+      reader->AdvanceRead(count * sizeof(u32));
+      result = true;
+      break;
     case PM4_EVENT_WRITE_EXT:
       REX_PERF_INC("extent_events");
       result = ExecutePacketType3_EVENT_WRITE_EXT(reader, packet, count);
@@ -955,6 +959,12 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, u32 packet
       REX_ASSERT(count == 1);
       u32 value = reader->ReadAndSwap<u32>();
       REXGPU_TRACE("GPU wait for idle = {:08X}", value);
+      result = true;
+      break;
+    }
+    case PM4_WAIT_IB_PFD_COMPLETE: {
+      // Indirect buffers run synchronously, so earlier IB_PFD writes are done.
+      reader->AdvanceRead(count * sizeof(u32));
       result = true;
       break;
     }

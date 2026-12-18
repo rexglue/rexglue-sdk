@@ -426,6 +426,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
       continue;
     }
     auto& pipeline = *pipelines_.emplace(pipeline_description, Pipeline()).first;
+    pipeline.second.failure.MarkFromStorage();
     PipelineCreationArguments creation_arguments;
     if (!TryGetPipelineCreationArgumentsForDescription(pipeline_description, &pipeline,
                                                        creation_arguments)) {
@@ -482,6 +483,8 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
         }
         if (CreatePipeline(pipeline_creations[creation_index])) {
           created_pipeline_count.fetch_add(1);
+        } else {
+          pipeline_creations[creation_index].pipeline->second.failure.MarkFailed();
         }
       }
     };
@@ -892,9 +895,21 @@ bool VulkanPipelineCache::ConfigurePipeline(
     bool pending = it->second.is_placeholder.load(std::memory_order_acquire);
     VkPipeline found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
     if (!pending && found_pipeline == VK_NULL_HANDLE) {
+      // A failed pipeline is not created again, except once for a stored one.
+      switch (it->second.failure.Resolve(pending, false)) {
+        case FailedPipelineAction::kFail:
+          return false;
+        case FailedPipelineAction::kRebuild:
+          REXGPU_WARN("Rebuilding a stored pipeline that failed to create (VS {:016X}, PS {:016X})",
+                      description.vertex_shader_hash, description.pixel_shader_hash);
+          break;
+        case FailedPipelineAction::kNone:
+          break;
+      }
       PipelineCreationArguments creation_arguments;
       if (!TryGetPipelineCreationArgumentsForDescription(description, &*it, creation_arguments) ||
           !CreatePipeline(creation_arguments)) {
+        it->second.failure.MarkFailed();
         return false;
       }
       REX_PERF_INC("pipelines_created_on_gpu_thread");
@@ -914,9 +929,10 @@ bool VulkanPipelineCache::ConfigurePipeline(
   REX_PERF_INC("pipeline_cache_misses");
   auto& pipeline = *pipelines_.emplace(description, Pipeline()).first;
   PipelineCreationArguments creation_arguments_real;
+  // A failed pipeline stays in the map, failed, so later draws do not create it again.
   if (!TryGetPipelineCreationArgumentsForDescription(description, &pipeline,
                                                      creation_arguments_real)) {
-    pipelines_.erase(description);
+    pipeline.second.failure.MarkFailed();
     return false;
   }
 
@@ -933,7 +949,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
     creation_request_cond_.notify_one();
   } else {
     if (!CreatePipeline(creation_arguments_real)) {
-      pipelines_.erase(description);
+      pipeline.second.failure.MarkFailed();
       return false;
     }
     REX_PERF_INC("pipelines_created_on_gpu_thread");
@@ -3112,8 +3128,9 @@ void VulkanPipelineCache::CreationThread(size_t thread_index) {
     }
 
     if (!CreatePipeline(creation_arguments)) {
-      // The next draw retries on the command processor thread.
+      // Before the pending flag is cleared, so the next draw sees the failure.
       creation_arguments.pipeline->second.pipeline.store(VK_NULL_HANDLE, std::memory_order_release);
+      creation_arguments.pipeline->second.failure.MarkFailed();
       creation_arguments.pipeline->second.is_placeholder.store(false, std::memory_order_release);
     }
 

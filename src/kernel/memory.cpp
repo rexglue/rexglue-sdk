@@ -1260,12 +1260,52 @@ bool BaseHeap::AllocFixedLocked(u32 base_address, u32 size, u32 alignment, u32 a
     auto alloc_type = (allocation_type & kernel::kMemoryAllocationCommit)
                           ? rex::memory::AllocationType::kCommit
                           : rex::memory::AllocationType::kReserve;
-    void* result = rex::memory::AllocFixed(TranslateRelative(start_page_number << page_size_shift_),
-                                           page_count << page_size_shift_, alloc_type,
-                                           HostAccessFor(*this, protect));
-    if (!result) {
+    const u32 host_page_size = memory_->system_page_size_;
+    const rex::memory::PageAccess access = HostAccessFor(*this, protect);
+    const u64 guest_byte_start = static_cast<u64>(start_page_number) << page_size_shift_;
+    const u64 guest_byte_end = (static_cast<u64>(end_page_number) + 1) << page_size_shift_;
+    const u32 host_page_first =
+        static_cast<u32>((guest_byte_start + host_address_offset_) / host_page_size);
+    const u32 host_page_end =
+        static_cast<u32>((guest_byte_end + host_address_offset_) / host_page_size);
+    // A host commit sets the access of committed pages too, so their watched host pages stay read
+    // only, as in ProtectLocked. The caller holds the watch lock when it commits over them.
+    const auto host_access = [&](u32 host_page) {
+      const u64 guest_byte = std::max(static_cast<u64>(host_page) * host_page_size,
+                                      guest_byte_start + host_address_offset_) -
+                             host_address_offset_;
+      const PageEntry& page_entry = page_table_[static_cast<u32>(guest_byte >> page_size_shift_)];
+      return access == rex::memory::PageAccess::kReadWrite &&
+                     (page_entry.state & kernel::kMemoryAllocationCommit) &&
+                     IsHostPageWriteWatched(host_page)
+                 ? rex::memory::PageAccess::kReadOnly
+                 : access;
+    };
+    u8* const heap_host_base = membase_ + heap_base_;
+    u32 run_first = host_page_first;
+    rex::memory::PageAccess run_access = host_access(run_first);
+    const auto flush_run = [&](u32 run_end) {
+      if (rex::memory::AllocFixed(heap_host_base + static_cast<size_t>(run_first) * host_page_size,
+                                  static_cast<size_t>(run_end - run_first) * host_page_size,
+                                  alloc_type, run_access)) {
+        return true;
+      }
       memory_->ReleaseBudgetPages(title_pages);
       DeferLog(rex::log::Level::kError, "BaseHeap::AllocFixed failed to alloc range from host");
+      return false;
+    };
+    for (u32 host_page = host_page_first + 1; host_page < host_page_end; ++host_page) {
+      const rex::memory::PageAccess page_access = host_access(host_page);
+      if (page_access == run_access) {
+        continue;
+      }
+      if (!flush_run(host_page)) {
+        return false;
+      }
+      run_first = host_page;
+      run_access = page_access;
+    }
+    if (!flush_run(host_page_end)) {
       return false;
     }
   }
@@ -1917,12 +1957,21 @@ void PhysicalHeap::Initialize(kernel::GuestAddressSpace* memory, u8* membase, He
   system_page_flags_.resize((system_page_count_ + 63) / 64);
 }
 
-bool PhysicalHeap::Alloc(u32 size, u32 alignment, u32 allocation_type, u32 protect, bool top_down,
-                         u32* out_address) {
+bool PhysicalHeap::Alloc(u32 size, u32 alignment, u32 allocation_type, u32 protect,
+                         [[maybe_unused]] bool top_down, u32* out_address) {
+  if (!AllocPages(size, alignment, allocation_type, protect, out_address)) {
+    return false;
+  }
+  InvalidateCommittedPages(*out_address, size, allocation_type);
+  return true;
+}
+
+bool PhysicalHeap::AllocPages(u32 size, u32 alignment, u32 allocation_type, u32 protect,
+                              u32* out_address) {
   *out_address = 0;
 
   // Always top down. The parent heap is bottom up, so this avoids collisions.
-  top_down = true;
+  const bool top_down = true;
 
   size = rex::RoundUpNonZero(size, page_size_);
   alignment = rex::RoundUpNonZero(alignment, page_size_);
@@ -1960,12 +2009,33 @@ bool PhysicalHeap::Alloc(u32 size, u32 alignment, u32 allocation_type, u32 prote
 
 bool PhysicalHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 allocation_type,
                               u32 protect) {
+  std::vector<std::pair<u32, u32>> new_runs;
+  if (!AllocFixedPages(base_address, size, alignment, allocation_type, protect, &new_runs)) {
+    return false;
+  }
+  if ((allocation_type & kernel::kMemoryAllocationCommit) && !new_runs.empty()) {
+    const DeferredLogScope deferred_logs;
+    std::lock_guard lock(memory_->watch_mutex_);
+    for (const auto& [run_address, run_length] : new_runs) {
+      TriggerCallbacksLocked(run_address, run_length, true, true, true, true);
+    }
+  }
+  return true;
+}
+
+bool PhysicalHeap::AllocFixedPages(u32 base_address, u32 size, u32 alignment, u32 allocation_type,
+                                   u32 protect, std::vector<std::pair<u32, u32>>* out_new_runs) {
+  out_new_runs->clear();
   size = rex::RoundUpNonZero(size, page_size_);
   alignment = rex::RoundUpNonZero(alignment, page_size_);
 
   PendingScribble scribble(allocation_type, protect);
   const DeferredLogScope deferred_logs;
   auto reconcile_lock = AcquireHostPageReconcileLock();
+  // A commit over committed pages reads and arms their watches.
+  if ((allocation_type & kernel::kMemoryAllocationCommit) && !reconcile_lock.owns_lock()) {
+    reconcile_lock = std::unique_lock(memory_->watch_mutex_);
+  }
   std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
 
   // The parent heap allocation gives a physical address in the first 512MB.
@@ -1984,6 +2054,31 @@ bool PhysicalHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 all
       parent_in_range && std::ranges::all_of(parent_pages, [](const PageEntry& page_entry) {
         return page_entry.state == 0;
       });
+  // Runs of parent pages not yet committed, in view addresses. Only these can hold data the GPU
+  // took as valid while no title owned them.
+  const u32 address = heap_base_ + parent_base_address - GetPhysicalAddress(heap_base_);
+  std::vector<std::pair<u32, u32>> new_runs;
+  if (!parent_in_range) {
+    new_runs.emplace_back(address, size);
+  } else {
+    const u32 parent_page_size = parent_heap_->page_size_;
+    const u32 page_count = std::min(parent_count, size >> parent_heap_->page_size_shift_);
+    const auto is_committed = [&](u32 i) {
+      return (parent_pages[i].state & kernel::kMemoryAllocationCommit) != 0;
+    };
+    for (u32 i = 0; i < page_count;) {
+      if (is_committed(i)) {
+        ++i;
+        continue;
+      }
+      u32 run_end = i + 1;
+      while (run_end < page_count && !is_committed(run_end)) {
+        ++run_end;
+      }
+      new_runs.emplace_back(address + i * parent_page_size, (run_end - i) * parent_page_size);
+      i = run_end;
+    }
+  }
   if (parent_in_range && !parent_was_free &&
       std::ranges::any_of(parent_pages,
                           [](const PageEntry& page_entry) { return page_entry.state == 0; })) {
@@ -1998,7 +2093,13 @@ bool PhysicalHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 all
     return false;
   }
 
-  u32 address = heap_base_ + parent_base_address - GetPhysicalAddress(heap_base_);
+  // A writable commit arms the pending watches of committed pages, as Protect does, so the host
+  // commit keeps them read only. Pages new here are unwatched by the write listener call.
+  if ((allocation_type & kernel::kMemoryAllocationCommit) &&
+      ToPageAccess(protect) == rex::memory::PageAccess::kReadWrite) {
+    const u32 start_page_number = (address - heap_base_) >> page_size_shift_;
+    ArmPendingWatchesLocked(start_page_number, start_page_number + (size >> page_size_shift_) - 1);
+  }
   if (!BaseHeap::AllocFixedLocked(
           address, size, page_size_,
           allocation_type & ~static_cast<u32>(kernel::kMemoryAllocationTitle), protect)) {
@@ -2011,12 +2112,24 @@ bool PhysicalHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 all
   }
   scribble.Add(*parent_heap_, parent_base_address, size);
   scribble.Add(*this, address, size);
+  *out_new_runs = std::move(new_runs);
 
   return true;
 }
 
 bool PhysicalHeap::AllocRange(u32 low_address, u32 high_address, u32 size, u32 alignment,
                               u32 allocation_type, u32 protect, bool top_down, u32* out_address) {
+  if (!AllocRangePages(low_address, high_address, size, alignment, allocation_type, protect,
+                       top_down, out_address)) {
+    return false;
+  }
+  InvalidateCommittedPages(*out_address, size, allocation_type);
+  return true;
+}
+
+bool PhysicalHeap::AllocRangePages(u32 low_address, u32 high_address, u32 size, u32 alignment,
+                                   u32 allocation_type, u32 protect, bool top_down,
+                                   u32* out_address) {
   *out_address = 0;
 
   size = rex::RoundUpNonZero(size, page_size_);
@@ -2053,6 +2166,17 @@ bool PhysicalHeap::AllocRange(u32 low_address, u32 high_address, u32 size, u32 a
   scribble.Add(*this, address, size);
   *out_address = address;
   return true;
+}
+
+void PhysicalHeap::InvalidateCommittedPages(u32 address, u32 size, u32 allocation_type) {
+  if (!(allocation_type & kernel::kMemoryAllocationCommit)) {
+    return;
+  }
+  const DeferredLogScope deferred_logs;
+  std::lock_guard lock(memory_->watch_mutex_);
+  const u32 start = address & ~(page_size_ - 1);
+  TriggerCallbacksLocked(start, rex::RoundUpNonZero(address - start + size, page_size_), true, true,
+                         true, true);
 }
 
 bool PhysicalHeap::AllocSystemHeap(u32 size, u32 alignment, u32 allocation_type, u32 protect,
