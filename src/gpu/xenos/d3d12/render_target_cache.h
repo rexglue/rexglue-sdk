@@ -634,9 +634,6 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
       dump_pipelines_;
   ID3D12RootSignature* direct_resolve_root_signature_color_ = nullptr;
   ID3D12RootSignature* direct_resolve_root_signature_depth_ = nullptr;
-  u64 direct_resolve_attempt_count_ = 0;
-  u64 direct_resolve_success_count_ = 0;
-  u64 direct_resolve_fallback_count_ = 0;
 
   /** Parameter 0 is 2 root constants (red, green). */
   ID3D12RootSignature* uint32_rtv_clear_root_signature_ = nullptr;

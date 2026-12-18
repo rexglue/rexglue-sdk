@@ -1131,17 +1131,11 @@ bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory&
         // Read the render targets straight into shared memory where the copy would not convert
         // anything, otherwise dump the ones owning the source to edram_buffer_ for the copy.
         if (command_processor_.GetXenosSettings().direct_host_resolve.Get()) {
-          ++direct_resolve_attempt_count_;
           if (GetDirectResolveEligibility(resolve_info, copy_shader, dump_rectangles_) ==
               DirectResolveEligibility::kEligible) {
             direct_resolved =
                 DirectResolveRenderTargets(resolve_info, copy_shader_constants, dump_base,
                                            dump_row_length_used, dump_pitch, shared_memory);
-          }
-          if (direct_resolved) {
-            ++direct_resolve_success_count_;
-          } else {
-            ++direct_resolve_fallback_count_;
           }
         }
         if (!direct_resolved &&
