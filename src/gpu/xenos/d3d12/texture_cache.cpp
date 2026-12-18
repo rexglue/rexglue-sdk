@@ -56,22 +56,6 @@ namespace shaders {
 #include "../shaders/bytecode/d3d12_5_1/texture_load_depth_float_scaled_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/texture_load_gbgr8_grgb8_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/texture_load_gbgr8_rgb8_cs.h"
-#include "../shaders/bytecode/d3d12_5_1/texture_load_r10g11b11_rgba16_cs.h"
-#include "../shaders/bytecode/d3d12_5_1/texture_load_r10g11b11_rgba16_scaled_cs.h"
-#include "../shaders/bytecode/d3d12_5_1/texture_load_r10g11b11_rgba16_snorm_cs.h"
-#include "../shaders/bytecode/d3d12_5_1/texture_load_r10g11b11_rgba16_snorm_scaled_cs.h"
-#include "../shaders/bytecode/d3d12_5_1/texture_load_r11g11b10_rgba16_cs.h"
-#include "../shaders/bytecode/d3d12_5_1/texture_load_r11g11b10_rgba16_scaled_cs.h"
-#include "../shaders/bytecode/d3d12_5_1/texture_load_r11g11b10_rgba16_snorm_cs.h"
-#include "../shaders/bytecode/d3d12_5_1/texture_load_r11g11b10_rgba16_snorm_scaled_cs.h"
-#include "../shaders/bytecode/d3d12_5_1/texture_load_r4g4b4a4_b4g4r4a4_cs.h"
-#include "../shaders/bytecode/d3d12_5_1/texture_load_r4g4b4a4_b4g4r4a4_scaled_cs.h"
-#include "../shaders/bytecode/d3d12_5_1/texture_load_r5g5b5a1_b5g5r5a1_cs.h"
-#include "../shaders/bytecode/d3d12_5_1/texture_load_r5g5b5a1_b5g5r5a1_scaled_cs.h"
-#include "../shaders/bytecode/d3d12_5_1/texture_load_r5g5b6_b5g6r5_swizzle_rbga_cs.h"
-#include "../shaders/bytecode/d3d12_5_1/texture_load_r5g5b6_b5g6r5_swizzle_rbga_scaled_cs.h"
-#include "../shaders/bytecode/d3d12_5_1/texture_load_r5g6b5_b5g6r5_cs.h"
-#include "../shaders/bytecode/d3d12_5_1/texture_load_r5g6b5_b5g6r5_scaled_cs.h"
 }  // namespace shaders
 
 D3D12TextureCache::D3D12TextureCache(Key, const xenos::RegisterFile& register_file,
@@ -83,7 +67,10 @@ D3D12TextureCache::D3D12TextureCache(Key, const xenos::RegisterFile& register_fi
     : TextureCache(register_file, settings, shared_memory, draw_resolution_scale_x,
                    draw_resolution_scale_y),
       command_processor_(command_processor),
-      bindless_resources_used_(bindless_resources_used) {}
+      bindless_resources_used_(bindless_resources_used) {
+  SetBlockGammaBeforeFilter(settings.texture_gamma_before_filter.Get());
+  SetExactBlocks(settings.texture_exact_blocks.Get());
+}
 
 D3D12TextureCache::~D3D12TextureCache() {
   // Textures must be destroyed while the descriptor cache exists, as ~D3D12Texture uses it.
@@ -927,6 +914,17 @@ void D3D12TextureCache::CreateCurrentScaledResolveRangeUintPow2UAV(
           element_size_bytes_pow2);
 }
 
+void D3D12TextureCache::CreateCurrentScaledResolveRangeRawSRV(D3D12_CPU_DESCRIPTOR_HANDLE handle) {
+  REX_ASSERT(IsDrawResolutionScaled());
+  size_t buffer_index = GetCurrentScaledResolveBufferIndex();
+  const ScaledResolveVirtualBuffer* buffer = scaled_resolve_2gb_buffers_[buffer_index].get();
+  REX_ASSERT(buffer != nullptr);
+  gpu::d3d12::objects::CreateBufferRawSRV(
+      command_processor_.GetD3D12Provider().GetDevice(), handle, buffer->GetResource(),
+      static_cast<u32>(scaled_resolve_current_range_length_scaled_),
+      scaled_resolve_current_range_start_scaled_ - (static_cast<u64>(buffer_index) << 30));
+}
+
 ID3D12Resource* D3D12TextureCache::RequestSwapTexture(D3D12_SHADER_RESOURCE_VIEW_DESC& srv_desc_out,
                                                       xenos::TextureFormat& format_out,
                                                       u32* width_unscaled_out,
@@ -1051,15 +1049,11 @@ bool D3D12TextureCache::IsScaledResolveSupportedForFormat(TextureKey key) const 
 }
 
 u32 D3D12TextureCache::GetHostFormatSwizzle(TextureKey key) const {
-  // Dense array to avoid touching the full HostFormat on every fetch.
-  alignas(64) static const auto kSwizzleCache = []() {
-    std::array<u16, 64> arr{};
-    for (int i = 0; i < 64; ++i) {
-      arr[i] = static_cast<u16>(kHostFormats[i].swizzle);
-    }
-    return arr;
-  }();
-  return FillLackingComponents(key.format, kSwizzleCache[static_cast<u32>(key.format)]);
+  // The colors of 16 bits have 8 bits per component in the order of the console then.
+  const u32 swizzle = key.linear_components && IsLinearRGBA8Format(key.format)
+                          ? static_cast<u32>(xenos::REXGPU_SWIZZLE_RGBA)
+                          : GetHostFormat(key).swizzle;
+  return FillLackingComponents(key.format, swizzle);
 }
 
 u32 D3D12TextureCache::GetMaxHostTextureWidthHeight(xenos::DataDimension dimension) const {

@@ -52,6 +52,18 @@ inline u32 GetPackedMipLevel(u32 width, u32 height) {
   return log2_size > 4 ? log2_size - 4 : 0;
 }
 
+/** Whether the format is another one whose components the console filters with 16 bits. */
+constexpr bool IsExpandedTo16Format(xenos::TextureFormat format) {
+  return format >= xenos::TextureFormat::k_8_8_8_8_AS_16_16_16_16 &&
+         format <= xenos::TextureFormat::k_11_11_10_AS_16_16_16_16;
+}
+
+/** Whether linear textures of the format have every second row of memory only, as one field. */
+constexpr bool IsInterlacedFormat(xenos::TextureFormat format) {
+  return format >= xenos::TextureFormat::k_8_INTERLACED &&
+         format <= xenos::TextureFormat::k_16_16_MPEG_INTERLACED;
+}
+
 /**
  * Finds the offset of a mip level within the packed mip tail.
  *

@@ -175,12 +175,15 @@ class HostCodeEmitter {
         return a + b;
       case alu::IntOp::kSubtract:
         return a - b;
-      case alu::IntOp::kMultiply:
-        return a * b;
+      case alu::IntOp::kMultiplyHigh:
+        return static_cast<u32>((static_cast<u64>(a) * b) >> 32);
       case alu::IntOp::kMin:
         return a < b ? a : b;
       case alu::IntOp::kMax:
         return a > b ? a : b;
+      case alu::IntOp::kSignedShiftRight:
+        REX_ASSERT(b < 32);
+        return static_cast<u32>(static_cast<i32>(a) >> (b & 31));
       case alu::IntOp::kSignedMax:
         return static_cast<i32>(a) > static_cast<i32>(b) ? a : b;
     }
@@ -194,8 +197,6 @@ class HostCodeEmitter {
         return a != b;
       case alu::IntCompare::kLess:
         return a < b;
-      case alu::IntCompare::kGreaterEqual:
-        return a >= b;
       case alu::IntCompare::kGreater:
         return a > b;
       case alu::IntCompare::kSignedGreaterEqual:

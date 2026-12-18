@@ -23,7 +23,6 @@
 #include <rex/xenos/state.h>
 #include <rex/xenos/ucode.h>
 #include "gpu/xenos/pipeline/shader/translator.h"
-#include "gpu/xenos/texture_fixed_conversion.h"
 #include <rex/math.h>
 #include <rex/string/text.h>
 #include "gpu/xenos/host/graphics_provider.h"
@@ -830,6 +829,66 @@ class DXBCShaderTranslator : public ShaderTranslator {
    */
   void TextureFetchLOD(const ParsedTextureFetchInstruction& instr, const dxbc::Dest& lod_dest,
                        const dxbc::Src& lod_src);
+  /**
+   * Returns the index of the unbounded SRV array for a dimension, adding it at the first use. Cube
+   * maps are 2D arrays of their faces.
+   */
+  u32 GetBindlessTextureSRVIndex(xenos::FetchOpDimension dimension);
+  /** The GetTextureConversionBits of a fetch constant. */
+  dxbc::Src LoadTextureConversionBits(u32 tfetch_index);
+  /** Decodes a component of the fetch result in place, as DecodeTextureUnsignedBiased. */
+  void DecodeTextureUnsignedBiasedComponent(u32 tfetch_index, u32 component);
+  /** Converts a component of the fetch result in place, as ConvertTextureGamma. */
+  void ConvertTextureGammaComponent(u32 tfetch_index, u32 component, bool point_sampling_possible);
+  /**
+   * Converts the fetch result in place, after the signs, as ConvertTextureFraction and
+   * ConvertTextureInteger.
+   */
+  void ConvertTextureFixedPoint(u32 tfetch_index, bool point_sampling_possible,
+                                u32 result_components);
+  /**
+   * Loads what unnormalized coordinates are multiplied by to be in texels: 1 for the axes whose
+   * clamp modes are in xenos::kUnnormalizedCoordinateClampModes, and the size for the others.
+   */
+  void LoadUnnormalizedCoordinateScale(u32 tfetch_index, u32 axes, u32 size_temp, u32 scale_temp);
+  /** The swizzles between the axes of a cube map and S, T and the major axis of its X, Y and Z. */
+  static constexpr u32 kCubeFaceAxisSwizzles[] = {0b000110, 0b011000, 0b100100};
+  /**
+   * Loads the face of cube map coordinates within the faces.
+   *
+   * @param face_temp Receives S and T from -1 to 1, 1, and the index of the major axis.
+   * @param face_axes_temp Receives the signs of S, T and the major axis along their axes.
+   * @param direction_temp Receives the direction in XYZ.
+   */
+  void LoadCubeFace(u32 coord_temp, u32 face_temp, u32 face_axes_temp, u32 direction_temp);
+  /** Replaces gradients of the direction with those of the coordinates within the face. */
+  void ProjectCubeGradients(u32 face_temp, u32 face_axes_temp, u32 grad_h_temp, u32 grad_v_temp);
+  /**
+   * Loads whether the depth filter of a 3D or stacked fetch is linear to X, unless the instruction
+   * always point samples, and the LOD choosing it to Y, overwriting the rest.
+   *
+   * @param grad_v_temp UINT32_MAX without gradients, for the LOD in lod.
+   */
+  void LoadVolumeFilter(const ParsedTextureFetchInstruction& instr, u32 size_and_is_3d_temp,
+                        u32 grad_h_temp, u32 grad_v_temp, const dxbc::Src& lod, u32 volume_temp);
+  /** Moves Z to the center of its slice in a 3D texture unless the depth filter is linear. */
+  void SnapVolumeSlice(const ParsedTextureFetchInstruction& instr, u32 coord_temp,
+                       u32 size_and_is_3d_temp, u32 volume_temp);
+  /** Applies the clamp mode of Z but for clamping to the layer in W of volume_temp. */
+  void AddressTextureLayer(u32 tfetch_index, u32 volume_temp, u32 size_and_is_3d_temp,
+                           u32 coord_temp);
+  /**
+   * Truncates coordinates to kTextureCoordinateFractions of a host texel and adds the rounding
+   * offset.
+   */
+  void SnapTextureCoordinates(const ParsedTextureFetchInstruction& instr, u32 coord_temp,
+                              u32 size_and_is_3d_temp);
+  /**
+   * Clamps and mirrors the coordinates of the axes with halfway clamp modes and
+   * kMirrorClampToBorder, whose samplers clamp to the border, and all of a cube map to its face.
+   */
+  void ClampTextureCoordinatesToBorder(const ParsedTextureFetchInstruction& instr, u32 coord_temp,
+                                       u32 size_and_is_3d_temp);
   /**
    * Allocates consecutive internal r# registers.
    *

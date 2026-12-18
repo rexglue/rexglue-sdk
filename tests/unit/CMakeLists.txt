@@ -414,6 +414,7 @@ if (REXGLUE_GPU_D3D12)
             gpu/dxbc_shader_bindings_test.cpp
             gpu/dxbc_clip_distances_test.cpp
             gpu/dxbc_execution_test.cpp
+            gpu/texture_load_test.cpp
             gpu/dxbc_tessellation_test.cpp
             gpu/dxbc_dual_source_blend_test.cpp
   )

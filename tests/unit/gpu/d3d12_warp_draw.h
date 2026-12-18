@@ -43,6 +43,7 @@
 
 #include "gpu/xenos/pipeline/shader/dxbc.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
+#include "gpu/xenos/texture_fixed_conversion.h"
 
 namespace rex::test {
 
@@ -52,6 +53,10 @@ using Float4 = std::array<rex::f32, 4>;
 struct WARPDraw {
   std::array<Float4, 8> constants = {};
   rex::xenos::TextureFetch fetch = {};
+  /** GetTextureConversionBits of the texture of every fetch, added to the WARPTexture's. */
+  rex::u32 texture_conversion_bits = 0;
+  /** The signs of the texture of every fetch, 2 bits per component. */
+  rex::u8 texture_swizzled_signs = 0;
   /** SystemConstants::alpha_to_mask. */
   rex::u32 alpha_to_mask = 0;
   /** VGT_INDX_OFFSET for a translated vertex shader. */
@@ -60,7 +65,7 @@ struct WARPDraw {
   Float4 user_clip_plane = {};
 };
 
-/** A float4 texture bound to every texture fetch of the shader, as a 2D array of 1 layer. */
+/** A float4 texture bound to every texture fetch of the shader, as a 2D array, or as 3D. */
 struct WARPTexture {
   rex::u32 width = 1;
   rex::u32 height = 1;
@@ -69,10 +74,18 @@ struct WARPTexture {
   bool linear = false;
   rex::f32 min_lod = 0.0f;
   rex::f32 max_lod = D3D12_FLOAT32_MAX;
+  /** Whether the translated shader takes the texture as a scaled resolve. */
+  bool resolution_scaled = false;
+  /** Whether it takes the fetch constant as point sampled. */
+  bool point_sampled = false;
   /** The border is transparent black. */
   D3D12_TEXTURE_ADDRESS_MODE address_u = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
   D3D12_TEXTURE_ADDRESS_MODE address_v = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
   std::function<Float4(rex::u32 mip, rex::u32 x, rex::u32 y)> texel;
+  /** The layers of the array, or the depth of the 3D texture, which take slice_texel above 1. */
+  rex::u32 depth_or_array_size = 1;
+  bool is_3d = false;
+  std::function<Float4(rex::u32 mip, rex::u32 x, rex::u32 y, rex::u32 z)> slice_texel;
 };
 
 /** The EDRAM of ROV draws, a dword for the one pixel of each draw. */
@@ -211,6 +224,9 @@ class WARPDevice {
     REQUIRE(SUCCEEDED(constants->Map(0, nullptr, reinterpret_cast<void**>(&mapped))));
     std::memset(mapped, 0, kDrawsOffset + kDrawStride * draws.size());
     SystemConstants system = GetDefaultSystemConstants();
+    if (texture) {
+      system.textures_resolution_scaled = texture->resolution_scaled ? UINT32_MAX : 0;
+    }
     const auto set_descriptor_index = [&](u32 index, u32 value) {
       std::memcpy(mapped + kDescriptorIndicesOffset + sizeof(u32) * index, &value, sizeof(value));
     };
@@ -224,6 +240,13 @@ class WARPDevice {
       rex::u8* draw = mapped + kDrawsOffset + kDrawStride * i;
       std::memcpy(draw, &draws[i].constants, sizeof(draws[i].constants));
       std::memcpy(draw + kFetchOffset, &draws[i].fetch, sizeof(draws[i].fetch));
+      std::ranges::fill(
+          system.texture_conversion_bits,
+          draws[i].texture_conversion_bits |
+              (texture && texture->point_sampled ? rex::gpu::kTextureConversionPointSampledBit
+                                                 : 0));
+      std::ranges::fill(system.texture_swizzled_signs,
+                        u32{draws[i].texture_swizzled_signs} * 0x01010101);
       system.alpha_to_mask = draws[i].alpha_to_mask;
       if (multisample) {
         system.sample_count_log2[0] = multisample->samples >= 4;
@@ -682,29 +705,40 @@ class WARPDevice {
                      ComPtr<ID3D12Resource>& resource, ComPtr<ID3D12Resource>& upload) {
     using rex::u32;
     D3D12_RESOURCE_DESC desc = {};
-    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Dimension =
+        texture.is_3d ? D3D12_RESOURCE_DIMENSION_TEXTURE3D : D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     desc.Width = texture.width;
     desc.Height = texture.height;
-    desc.DepthOrArraySize = 1;
+    desc.DepthOrArraySize = static_cast<UINT16>(texture.depth_or_array_size);
     desc.MipLevels = static_cast<UINT16>(texture.mip_count);
     desc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
     desc.SampleDesc.Count = 1;
     resource = CreateResource(desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
-    std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints(texture.mip_count);
+    const u32 layer_count = texture.is_3d ? 1 : texture.depth_or_array_size;
+    const u32 subresource_count = texture.mip_count * layer_count;
+    std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints(subresource_count);
     rex::u64 size = 0;
-    device_->GetCopyableFootprints(&desc, 0, texture.mip_count, 0, footprints.data(), nullptr,
+    device_->GetCopyableFootprints(&desc, 0, subresource_count, 0, footprints.data(), nullptr,
                                    nullptr, &size);
     upload = CreateBuffer(size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
     rex::u8* mapped = nullptr;
     REQUIRE(SUCCEEDED(upload->Map(0, nullptr, reinterpret_cast<void**>(&mapped))));
-    for (u32 mip = 0; mip < texture.mip_count; ++mip) {
-      const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& footprint = footprints[mip];
-      for (u32 y = 0; y < footprint.Footprint.Height; ++y) {
-        for (u32 x = 0; x < footprint.Footprint.Width; ++x) {
-          const Float4 texel = texture.texel(mip, x, y);
-          std::memcpy(mapped + footprint.Offset + size_t{footprint.Footprint.RowPitch} * y +
-                          sizeof(texel) * x,
-                      &texel, sizeof(texel));
+    for (u32 subresource = 0; subresource < subresource_count; ++subresource) {
+      const u32 mip = subresource % texture.mip_count;
+      const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& footprint = footprints[subresource];
+      for (u32 z = 0; z < footprint.Footprint.Depth; ++z) {
+        for (u32 y = 0; y < footprint.Footprint.Height; ++y) {
+          for (u32 x = 0; x < footprint.Footprint.Width; ++x) {
+            const Float4 texel =
+                texture.slice_texel
+                    ? texture.slice_texel(mip, x, y, z + subresource / texture.mip_count)
+                    : texture.texel(mip, x, y);
+            std::memcpy(mapped + footprint.Offset +
+                            size_t{footprint.Footprint.RowPitch} *
+                                (size_t{footprint.Footprint.Height} * z + y) +
+                            sizeof(texel) * x,
+                        &texel, sizeof(texel));
+          }
         }
       }
       D3D12_TEXTURE_COPY_LOCATION from = {};
@@ -714,7 +748,7 @@ class WARPDevice {
       D3D12_TEXTURE_COPY_LOCATION to = {};
       to.pResource = resource.Get();
       to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-      to.SubresourceIndex = mip;
+      to.SubresourceIndex = subresource;
       list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
     }
     upload->Unmap(0, nullptr);
@@ -723,10 +757,15 @@ class WARPDevice {
 
     D3D12_SHADER_RESOURCE_VIEW_DESC view = {};
     view.Format = desc.Format;
-    view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
     view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    view.Texture2DArray.MipLevels = texture.mip_count;
-    view.Texture2DArray.ArraySize = 1;
+    if (texture.is_3d) {
+      view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
+      view.Texture3D.MipLevels = texture.mip_count;
+    } else {
+      view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+      view.Texture2DArray.MipLevels = texture.mip_count;
+      view.Texture2DArray.ArraySize = layer_count;
+    }
     const SIZE_T offset = SIZE_T{kTextureDescriptor} * device_->GetDescriptorHandleIncrementSize(
                                                            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     device_->CreateShaderResourceView(resource.Get(), &view,

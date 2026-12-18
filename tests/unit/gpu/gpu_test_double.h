@@ -194,7 +194,8 @@ class TestTextureCache final : public rex::gpu::TextureCache {
   using TextureCache::GetHostExtent;
   using TextureCache::GetTextureKeyFromFetchConstant;
   using TextureCache::LoadTextureData;
-  using TextureCache::SetFixedGuestValues;
+  using TextureCache::SetBlockGammaBeforeFilter;
+  using TextureCache::SetExactBlocks;
   using TextureCache::Texture;
   using TextureCache::TextureKey;
 
@@ -245,6 +246,9 @@ class TestTextureCache final : public rex::gpu::TextureCache {
  protected:
   bool IsScaledResolveSupportedForFormat(TextureKey) const override {
     return scaled_resolve_supported;
+  }
+  bool IsSignedVersionSeparateForFormat(TextureKey key) const override {
+    return key.linear_components != 0;
   }
   rex::u32 GetHostFormatSwizzle(TextureKey) const override { return host_format_swizzle; }
   /** The largest guest limits, so no guest texture is reduced. */

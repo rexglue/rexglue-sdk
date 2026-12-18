@@ -68,9 +68,6 @@ constexpr u32 kTextureConversionMinFieldShift = 27;
 constexpr u32 kTextureConversionFilteredMinField = 7;
 /** The least field that rounds no fraction of 10 to 16 bits. */
 constexpr u32 kTextureConversionExactMinField = 20;
-/** The fields of fractions with kTexturePlainSteps and kTexturePlainSignedSteps. */
-constexpr u32 kTextureConversionPlainField = 8;
-constexpr u32 kTextureConversionPlainSignedField = 7;
 /** The least field of integers loaded as fractions of 2^n, not of 2^n - 1. */
 constexpr u32 kTextureConversionWideField = 23;
 
@@ -120,21 +117,10 @@ constexpr bool HasTextureFractionalIntegers(const xenos::TextureFetch& fetch) {
   }
 }
 
-/** Whether all components are unsigned or gamma, with the signs from xenos::SwizzleSigns. */
-constexpr bool AreTextureComponentsUnsignedOrGamma(u8 swizzled_signs) {
-  return !((swizzled_signs ^ (swizzled_signs >> 1)) & 0b01010101);
-}
-
-/** The field that a fraction of the packed conversion is rounded with. */
-constexpr u32 GetTextureFractionField(u32 bits, u32 component) {
-  return std::max((bits >> (component * kTextureConversionFieldBits)) & kTextureConversionFieldMask,
-                  bits >> kTextureConversionMinFieldShift);
-}
-
 /**
  * Packs how the shader converts the host samples of a fixed-point texture to the console's values,
- * after the signs and before the exponent bias, 0 in bits 0:25 for other formats and for unsigned
- * and gamma fractions that aren't rounded. Bits 0:23 hold a field per result component:
+ * after the signs and before the exponent bias, 0 in bits 0:25 for other formats. Bits 0:23 hold a
+ * field per result component:
  * - For a fraction, half the fractional bits that the result is rounded to, at least the field in
  *   the highest bits.
  * - For an integer, the n of the 2^n - 1 that the normalized value is multiplied by.
@@ -203,7 +189,6 @@ inline u32 GetTextureConversionBits(const xenos::TextureFetch& fetch, u8 swizzle
     bits |= field << (i * kTextureConversionFieldBits);
   }
   if (fraction) {
-    const u32 unconverted = bits & kTextureConversionPointSampledBit;
     bits |= kTextureConversionFractionBit;
     if (point_sampled && (has_4_bits || has_5_or_6_bits ||
                           (has_10_or_11_bits && !(is_expanded && HasTextureGamma(fetch))))) {
@@ -213,84 +198,8 @@ inline u32 GetTextureConversionBits(const xenos::TextureFetch& fetch, u8 swizzle
                           : has_5_or_6_bits && point_sampled ? 0
                                                              : kTextureConversionFilteredMinField;
     bits |= min_field << kTextureConversionMinFieldShift;
-    bool is_exact =
-        AreTextureComponentsUnsignedOrGamma(swizzled_signs) && !(bits & kTextureConversionSnapBit);
-    for (u32 i = 0; i < 4 && is_exact; ++i) {
-      is_exact = ((fetch.swizzle >> (i * 3)) & 0b111) >= xenos::REXGPU_SWIZZLE_0 ||
-                 GetTextureFractionField(bits, i) >= kTextureConversionExactMinField;
-    }
-    if (is_exact) {
-      return unconverted;
-    }
   }
   return bits;
-}
-
-/**
- * Which textures the tfetch instructions of a translation can fetch: any, or with
- * kTextureFetchPlainBit only those that need little conversion. They have no exponent bias, no
- * clamp mode applied in the shader, and no unsigned-biased components, and signed and gamma ones
- * only with the bits for these. Fixed-point ones are fractions, not rounded if
- * kTextureConversionFractionBit is clear, and otherwise to 1 / kTexturePlainSteps, or 1 /
- * kTexturePlainSignedSteps if signed.
- */
-constexpr u32 kTextureFetchPlainBit = UINT32_C(1) << 0;
-constexpr u32 kTextureFetchPlainSignedBit = UINT32_C(1) << 1;
-constexpr u32 kTextureFetchPlainGammaBit = UINT32_C(1) << 2;
-constexpr u32 kTextureFetchVariantBits = 3;
-constexpr f32 kTexturePlainSteps = 65536.0f;
-constexpr f32 kTexturePlainSignedSteps = 16384.0f;
-
-/** The variant that can fetch the textures of both. */
-constexpr u32 CombineTextureFetchVariants(u32 a, u32 b) {
-  return a && b ? a | b : 0;
-}
-
-/**
- * The variant for a texture.
- *
- * @param swizzled_signs From xenos::SwizzleSigns, possibly with gamma components made unsigned.
- * @param conversion_bits From GetTextureConversionBits.
- */
-inline u32 GetTextureFetchVariant(const xenos::TextureFetch& fetch, u8 swizzled_signs,
-                                  u32 conversion_bits) {
-  const auto is_clamped_in_shader = [](xenos::ClampMode clamp_mode) {
-    return clamp_mode == xenos::ClampMode::kClampToHalfway ||
-           clamp_mode == xenos::ClampMode::kMirrorClampToHalfway ||
-           clamp_mode == xenos::ClampMode::kMirrorClampToBorder;
-  };
-  if (fetch.exp_adjust || is_clamped_in_shader(fetch.clamp_x) ||
-      is_clamped_in_shader(fetch.clamp_y) ||
-      (fetch.dimension == xenos::DataDimension::k3D && is_clamped_in_shader(fetch.clamp_z))) {
-    return 0;
-  }
-  const bool is_converted = (conversion_bits & (kTextureConversionPointSampledBit - 1)) != 0;
-  if (is_converted && (!(conversion_bits & kTextureConversionFractionBit) ||
-                       (conversion_bits & kTextureConversionSnapBit))) {
-    return 0;
-  }
-  u32 variant = kTextureFetchPlainBit;
-  for (u32 i = 0; i < 4; ++i) {
-    u32 field = kTextureConversionPlainField;
-    switch (static_cast<xenos::TextureSign>((swizzled_signs >> (i * 2)) & 0b11)) {
-      case xenos::TextureSign::kUnsignedBiased:
-        return 0;
-      case xenos::TextureSign::kSigned:
-        variant |= kTextureFetchPlainSignedBit;
-        field = kTextureConversionPlainSignedField;
-        break;
-      case xenos::TextureSign::kGamma:
-        variant |= kTextureFetchPlainGammaBit;
-        break;
-      default:
-        break;
-    }
-    if (is_converted && ((fetch.swizzle >> (i * 3)) & 0b111) < xenos::REXGPU_SWIZZLE_0 &&
-        GetTextureFractionField(conversion_bits, i) != field) {
-      return 0;
-    }
-  }
-  return variant;
 }
 
 /** Round to nearest even, as GLSL roundEven. */

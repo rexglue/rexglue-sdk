@@ -67,6 +67,9 @@ class SPIRVShaderTranslator::ALUCodeEmitter {
       case alu::IntOp::kMin:
         return builder_.CreateBinBuiltinCall(type_uint_, translator_.ext_inst_glsl_std_450_,
                                              GLSLstd450UMin, a, b);
+      case alu::IntOp::kMax:
+        return builder_.CreateBinBuiltinCall(type_uint_, translator_.ext_inst_glsl_std_450_,
+                                             GLSLstd450UMax, a, b);
       case alu::IntOp::kSignedShiftRight:
         return builder_.createBinOp(spv::OpShiftRightArithmetic, type_uint_, a, b);
       case alu::IntOp::kSignedMax:
@@ -81,6 +84,8 @@ class SPIRVShaderTranslator::ALUCodeEmitter {
         return builder_.createBinOp(spv::OpIEqual, type_bool_, a, b);
       case alu::IntCompare::kNotEqual:
         return builder_.createBinOp(spv::OpINotEqual, type_bool_, a, b);
+      case alu::IntCompare::kLess:
+        return builder_.createBinOp(spv::OpULessThan, type_bool_, a, b);
       case alu::IntCompare::kGreater:
         return builder_.createBinOp(spv::OpUGreaterThan, type_bool_, a, b);
       case alu::IntCompare::kSignedGreaterEqual:

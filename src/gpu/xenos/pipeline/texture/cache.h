@@ -26,7 +26,6 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/pipeline/texture/host_extent.h"
 #include "gpu/xenos/shared_memory.h"
-#include "gpu/xenos/texture_fixed_conversion.h"
 #include "gpu/xenos/xenos_settings.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
@@ -36,8 +35,6 @@
 #include "gpu/xenos/xenos_export.h"
 
 namespace rex::gpu {
-
-class Shader;
 
 /**
  * Manages host copies of guest textures, untiling and converting format and endianness from the
@@ -106,16 +103,9 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     u32 bit_count = last_index - first_index + 1;
     u32 mask = bit_count == 32 ? UINT32_MAX : ((UINT32_C(1) << bit_count) - 1) << first_index;
     texture_bindings_in_sync_ &= ~mask;
-    texture_fetch_variants_in_sync_ &= ~mask;
   }
 
   virtual void RequestTextures(u32 used_texture_mask);
-
-  /**
-   * GetTextureFetchVariant for all textures that tfetch instructions of the shader use, from the
-   * fetch constants in the registers, before requesting the textures.
-   */
-  u32 GetCurrentTextureFetchVariant(const Shader& shader);
 
   // Active textures are those of the latest RequestTextures call.
 
@@ -432,11 +422,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
   struct TextureBinding {
     TextureKey key;
-    /**
-     * Packed integer num_format scale, 5 bits per component (see GetIntegerScaleBits), or
-     * GetTextureFixedConversionBits with SetFixedGuestValues.
-     */
-    u32 integer_scale_bits;
+    /** GetTextureConversionBits. */
+    u32 conversion_bits;
     u32 host_swizzle;
     /** Differs from host_swizzle for keys with linear_components. */
     u32 host_swizzle_signed;
@@ -582,17 +569,11 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     REX_ASSERT(load_shader_index < kLoadShaderCount);
     return kLoadShaderInfo[load_shader_index];
   }
-  /**
-   * Packs the scale the fetch shader applies to turn normalized host samples of a
-   * fixed-point texture with an integer num_format back into guest integer units.
-   */
-  static u32 GetIntegerScaleBits(xenos::TextureFormat guest_format, u32 num_format,
-                                 u32 guest_swizzle, u8 swizzled_signs);
-  /**
-   * Packs GetTextureFixedConversionBits in the bindings instead of GetIntegerScaleBits, for
-   * shaders translated by SPIRVShaderTranslator.
-   */
-  void SetFixedGuestValues(bool enabled) { fixed_guest_values_ = enabled; }
+  /** Decompresses filtered block textures with gamma components to convert them when loading. */
+  void SetBlockGammaBeforeFilter(bool enabled) { block_gamma_before_filter_ = enabled; }
+  /** Decompresses all block textures when loading, with 16 bits where the console has over 8. */
+  void SetExactBlocks(bool enabled) { exact_blocks_ = enabled; }
+  bool AreBlocksExact() const { return exact_blocks_; }
   bool LoadTextureData(Texture& texture);
   /**
    * Loads the base level, the mips or both from the shared memory or the scaled resolve memory.
@@ -672,8 +653,9 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   SharedMemory& shared_memory_;
   u32 draw_resolution_scale_x_;
   u32 draw_resolution_scale_y_;
-  /** Set by SetFixedGuestValues. */
-  bool fixed_guest_values_ = false;
+  /** Set by SetBlockGammaBeforeFilter. */
+  bool block_gamma_before_filter_ = false;
+  bool exact_blocks_ = false;
 
   static const LoadShaderInfo kLoadShaderInfo[kLoadShaderCount];
 
@@ -707,9 +689,6 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
   std::array<TextureBinding, xenos::kTextureFetchConstantCount> texture_bindings_;
   u32 texture_bindings_in_sync_ = 0;
-  /** Fetch constants whose texture_fetch_variants_ are up to date. */
-  u32 texture_fetch_variants_in_sync_ = 0;
-  std::array<u32, xenos::kTextureFetchConstantCount> texture_fetch_variants_ = {};
   /** Bindings to check for outdated textures at their next use. */
   u32 texture_bindings_outdated_check_ = 0;
 };

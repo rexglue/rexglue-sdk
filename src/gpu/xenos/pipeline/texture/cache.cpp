@@ -12,7 +12,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <iterator>
-#include <optional>
 #include <utility>
 
 #include <rex/assert.h>
@@ -117,9 +116,9 @@ const TextureCache::LoadShaderInfo TextureCache::kLoadShaderInfo[kLoadShaderCoun
     {4, 4, 1, 3},
     {4, 4, 2, 3},
     {4, 4, 4, 3},
+    {4, 4, 8, 3},
     {4, 4, 4, 3},
-    {4, 4, 4, 3},
-    {4, 4, 4, 3},
+    {4, 4, 8, 3},
     {4, 4, 4, 3},
     {4, 4, 1, 0, GetLoadBitConversion(false), true},
     {4, 4, 1, 0, GetLoadBitConversion(true), true},
@@ -435,35 +434,6 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
   return true;
 }
 
-u32 TextureCache::GetCurrentTextureFetchVariant(const Shader& shader) {
-  std::optional<u32> shader_variant;
-  for (const Shader::TextureBinding& binding : shader.GetTextureBindings()) {
-    if (binding.fetch_instr.opcode != xenos::ucode::FetchOpcode::kTextureFetch) {
-      continue;
-    }
-    const u32 index = static_cast<u32>(binding.fetch_constant);
-    u32& variant = texture_fetch_variants_[index];
-    if (!(texture_fetch_variants_in_sync_ & (UINT32_C(1) << index))) {
-      texture_fetch_variants_in_sync_ |= UINT32_C(1) << index;
-      const xenos::TextureFetch fetch = GetRegisterFile().GetTextureFetch(index);
-      u8 swizzled_signs = xenos::SwizzleSigns(fetch);
-      const u32 conversion_bits = GetTextureConversionBits(fetch, swizzled_signs);
-      variant = GetTextureFetchVariant(fetch, swizzled_signs, conversion_bits);
-      if (variant & kTextureFetchPlainGammaBit) {
-        // Gamma components converted when loading are unsigned in the shader.
-        TextureKey key;
-        GetTextureKeyFromFetchConstant(fetch, key, &swizzled_signs);
-        if (key.is_valid) {
-          variant = GetTextureFetchVariant(fetch, swizzled_signs, conversion_bits);
-        }
-      }
-    }
-    shader_variant =
-        shader_variant ? CombineTextureFetchVariants(*shader_variant, variant) : variant;
-  }
-  return shader_variant.value_or(0);
-}
-
 void TextureCache::RequestTextures(u32 used_texture_mask) {
   const auto& regs = GetRegisterFile();
 
@@ -533,10 +503,11 @@ void TextureCache::RequestTextures(u32 used_texture_mask) {
       }
       u32 old_host_swizzle = binding.host_swizzle;
       binding.host_swizzle = GuestToHostSwizzle(fetch.swizzle, GetHostFormatSwizzle(binding.key));
-      binding.integer_scale_bits =
-          fixed_guest_values_ ? GetTextureFixedConversionBits(fetch, binding.swizzled_signs)
-                              : GetIntegerScaleBits(fetch.format, fetch.num_format, fetch.swizzle,
-                                                    binding.swizzled_signs);
+      TextureKey signed_swizzle_key = binding.key;
+      signed_swizzle_key.linear_components = 0;
+      binding.host_swizzle_signed =
+          GuestToHostSwizzle(fetch.swizzle, GetHostFormatSwizzle(signed_swizzle_key));
+      binding.conversion_bits = GetTextureConversionBits(fetch, xenos::SwizzleSigns(fetch));
 
       bool key_changed = binding.key != old_key;
       bool any_sign_was_not_signed = xenos::HasNonSignedComponent(old_swizzled_signs);
@@ -804,46 +775,6 @@ void TextureCache::DestroyAllTextures(bool from_destructor) {
   ResetTextureBindings(from_destructor);
   textures_.clear();
   REX_PROFILE_PLOT("gpu/texture_cache/textures", 0);
-}
-
-// Packs the integer scale the fetch shader reads from the system constants to undo the
-// host sampler's normalization: the guest wants e.g. [0, 255], not [0, 1]. 5 bits per
-// output component: bits 0:3 = width - 1, bit 4 = signed. The scale is applied after
-// swizzling, so each output lane follows the guest swizzle back to its source component, whose
-// width the guest format gives; constant (0/1) lanes, gamma, and non-fixed formats stay 0.
-// Ported from Xenia Canary d119505289 ("Texture integer scaling fetches").
-u32 TextureCache::GetIntegerScaleBits(xenos::TextureFormat guest_format, u32 num_format,
-                                      u32 guest_swizzle, u8 swizzled_signs) {
-  const xenos::FormatInfo& format_info = *xenos::FormatInfo::Get(guest_format);
-  if (!num_format || !format_info.fixed) {
-    return 0;
-  }
-  // A component past the stored ones reads the last stored one, as the host formats expand them.
-  u32 last_stored_component = 0;
-  for (u32 i = 1; i < 4; ++i) {
-    if (format_info.component_bits[i]) {
-      last_stored_component = i;
-    }
-  }
-  u32 scale_bits = 0;
-  for (u32 i = 0; i < 4; ++i) {
-    u32 source_component = (guest_swizzle >> (i * 3)) & 0b111;
-    if (source_component >= xenos::REXGPU_SWIZZLE_0) {
-      continue;
-    }
-    source_component = std::min(source_component, last_stored_component);
-    auto sign = xenos::TextureSign((swizzled_signs >> (i * 2)) & 0b11);
-    u8 width = format_info.component_bits[source_component];
-    if (!width || width > 16 || sign == xenos::TextureSign::kGamma) {
-      continue;
-    }
-    u32 component_scale = u32(width - 1);
-    if (sign == xenos::TextureSign::kSigned) {
-      component_scale |= UINT32_C(1) << 4;
-    }
-    scale_bits |= component_scale << (i * 5);
-  }
-  return scale_bits;
 }
 
 TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {

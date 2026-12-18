@@ -28,7 +28,6 @@
 #include "gpu/xenos/vulkan/texture_cache.h"
 #include "gpu/xenos/texture_border_color.h"
 #include <rex/math.h>
-#include "gpu/xenos/host/vulkan/vulkan_device_request.h"
 #include "gpu/xenos/host/vulkan/vulkan_mem_alloc.h"
 #include "gpu/xenos/host/vulkan/ui_sampler.h"
 #include "gpu/xenos/host/vulkan/vulkan_objects.h"
@@ -54,38 +53,6 @@ namespace shaders {
 #include "../shaders/vulkan_spirv/texture_load_depth_float_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_depth_float_scaled_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_gbgr8_rgb8_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r10g11b11_rgba16_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r10g11b11_rgba16_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r10g11b11_rgba16_snorm_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r10g11b11_rgba16_snorm_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r11g11b10_rgba16_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r11g11b10_rgba16_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r11g11b10_rgba16_snorm_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r11g11b10_rgba16_snorm_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r16_snorm_float_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r16_snorm_float_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r16_unorm_float_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r16_unorm_float_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r4g4b4a4_a4r4g4b4_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r4g4b4a4_a4r4g4b4_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r4g4b4a4_rgba8_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r4g4b4a4_rgba8_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r5g5b5a1_b5g5r5a1_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r5g5b5a1_b5g5r5a1_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r5g5b6_b5g6r5_swizzle_rbga_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r5g5b6_b5g6r5_swizzle_rbga_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r5g6b5_b5g6r5_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r5g6b5_b5g6r5_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r5g6b5_rgba8_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r5g6b5_rgba8_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_rg16_snorm_float_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_rg16_snorm_float_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_rg16_unorm_float_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_rg16_unorm_float_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_rgba16_snorm_float_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_rgba16_snorm_float_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_rgba16_unorm_float_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_rgba16_unorm_float_scaled_cs.h"
 }  // namespace shaders
 
 namespace {
@@ -536,13 +503,8 @@ VkSampler VulkanTextureCache::UseSampler(SamplerParameters parameters, bool& has
   }
   sampler_create_info.minLod = static_cast<f32>(parameters.mip_min_level);
   if (parameters.mip_base_map) {
-    // 0.25 tells minification from magnification. Anisotropic filtering is linear for both, and
-    // between mips.
-    sampler_create_info.maxLod = sampler_create_info.minLod;
-    if (parameters.aniso_filter == xenos::AnisoFilter::kDisabled) {
-      REX_ASSERT(!parameters.mip_linear);
-      sampler_create_info.maxLod += 0.25f;
-    }
+    REX_ASSERT(!parameters.mip_linear);
+    sampler_create_info.maxLod = sampler_create_info.minLod + 0.25f;
   } else {
     sampler_create_info.maxLod = VK_LOD_CLAMP_NONE;
   }
@@ -1245,107 +1207,6 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
     }
   }
 
-  if (pipeline_float_convert != VK_NULL_HANDLE) {
-    REX_ASSERT(load_shader_info_float_convert != nullptr);
-    static std::array<u8, 64> float_fallback_log_mask = {};
-    u8 float_fallback_log_bit =
-        host_format_is_signed ? static_cast<u8>(1 << 1) : static_cast<u8>(1 << 0);
-    u8& float_fallback_log_state = float_fallback_log_mask[static_cast<u32>(texture_key.format)];
-    if ((float_fallback_log_state & float_fallback_log_bit) == 0) {
-      float_fallback_log_state |= float_fallback_log_bit;
-      REXGPU_INFO("VulkanTextureCache: Using 2 pass float fallback for format {} ({})",
-                  xenos::FormatInfo::Get(texture_key.format)->name,
-                  host_format_is_signed ? "signed" : "unsigned");
-    }
-    // The normalized data must be visible and stay writable for the in place float16 pass.
-    command_processor_.PushBufferMemoryBarrier(
-        scratch_buffer, 0, VK_WHOLE_SIZE,
-        scratch_buffer_acquisition.SetStageMask(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT),
-        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-        scratch_buffer_acquisition.SetAccessMask(VK_ACCESS_SHADER_READ_BIT |
-                                                 VK_ACCESS_SHADER_WRITE_BIT),
-        VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-
-    command_processor_.BindExternalComputePipeline(pipeline_float_convert);
-    command_buffer.CmdVkBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, load_pipeline_layout_,
-                                           kLoadDescriptorSetIndexDestination, 1,
-                                           &descriptor_set_dest, 0, nullptr);
-    command_buffer.CmdVkBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, load_pipeline_layout_,
-                                           kLoadDescriptorSetIndexSource, 1, &descriptor_set_dest,
-                                           0, nullptr);
-
-    LoadConstants load_constants_float_convert;
-    // Linear source and destination in the same scratch buffer, 1x1 scaling.
-    load_constants_float_convert.is_tiled_3d_endian_scale =
-        (static_cast<u32>(is_3d) << 1) | (UINT32_C(1) << 4) | (UINT32_C(1) << 7);
-    u32 guest_x_blocks_per_group_log2_float_convert =
-        load_shader_info_float_convert->GetGuestXBlocksPerGroupLog2();
-
-    for (u32 loop_level = loop_level_first; loop_level <= loop_level_last; ++loop_level) {
-      bool is_base = loop_level == 0;
-      u32 level = (level_packed == 0) ? 0 : loop_level;
-
-      const xenos::GuestTextureLayout::Level& level_guest_layout =
-          is_base ? guest_layout.base : guest_layout.mips[level];
-      u32 level_width, level_height, level_depth;
-      if (level == level_packed) {
-        level_width = level_guest_layout.x_extent_blocks * block_width;
-        level_height = level_guest_layout.y_extent_blocks * block_height;
-        level_depth = level_guest_layout.z_extent;
-      } else {
-        level_width = std::max(width >> level, UINT32_C(1));
-        level_height = std::max(height >> level, UINT32_C(1));
-        level_depth = std::max(depth >> level, UINT32_C(1));
-      }
-      load_constants_float_convert.size_blocks[0] =
-          (level_width + (block_width - 1)) / block_width * texture_resolution_scale_x;
-      load_constants_float_convert.size_blocks[1] =
-          (level_height + (block_height - 1)) / block_height * texture_resolution_scale_y;
-      load_constants_float_convert.size_blocks[2] = level_depth;
-      load_constants_float_convert.height_texels = level_height;
-
-      u32 group_count_x = (load_constants_float_convert.size_blocks[0] +
-                           ((UINT32_C(1) << guest_x_blocks_per_group_log2_float_convert) - 1)) >>
-                          guest_x_blocks_per_group_log2_float_convert;
-      u32 group_count_y = (load_constants_float_convert.size_blocks[1] +
-                           ((UINT32_C(1) << kLoadGuestYBlocksPerGroupLog2) - 1)) >>
-                          kLoadGuestYBlocksPerGroupLog2;
-
-      const HostLayout& level_host_layout = is_base ? host_layout_base : host_layout_mips[level];
-      load_constants_float_convert.guest_offset = static_cast<u32>(level_host_layout.offset_bytes);
-      load_constants_float_convert.guest_pitch_aligned =
-          load_shader_info_float_convert->bytes_per_host_block * level_host_layout.x_pitch_blocks;
-      load_constants_float_convert.guest_z_stride_block_rows_aligned =
-          level_host_layout.y_pitch_blocks;
-      load_constants_float_convert.host_offset = static_cast<u32>(level_host_layout.offset_bytes);
-      load_constants_float_convert.host_pitch =
-          load_shader_info_float_convert->bytes_per_host_block * level_host_layout.x_pitch_blocks;
-
-      command_buffer.CmdVkPushConstants(load_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0,
-                                        sizeof(load_constants_float_convert),
-                                        &load_constants_float_convert);
-
-      u32 level_array_layer_stride_bytes = static_cast<u32>(level_host_layout.layer_size_bytes);
-      for (u32 layer = 0; layer < array_size; ++layer) {
-        if (layer != 0) {
-          command_buffer.CmdVkPushConstants(load_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT,
-                                            offsetof(LoadConstants, guest_offset),
-                                            sizeof(load_constants_float_convert.guest_offset),
-                                            &load_constants_float_convert.guest_offset);
-          command_buffer.CmdVkPushConstants(load_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT,
-                                            offsetof(LoadConstants, host_offset),
-                                            sizeof(load_constants_float_convert.host_offset),
-                                            &load_constants_float_convert.host_offset);
-        }
-        command_processor_.SubmitBarriers(true);
-        command_buffer.CmdVkDispatch(group_count_x, group_count_y,
-                                     load_constants_float_convert.size_blocks[2]);
-        load_constants_float_convert.guest_offset += level_array_layer_stride_bytes;
-        load_constants_float_convert.host_offset += level_array_layer_stride_bytes;
-      }
-    }
-  }
-
   command_processor_.PushBufferMemoryBarrier(
       scratch_buffer, 0, VK_WHOLE_SIZE,
       scratch_buffer_acquisition.SetStageMask(VK_PIPELINE_STAGE_TRANSFER_BIT),
@@ -1721,7 +1582,8 @@ VulkanTextureCache::VulkanTextureCache(Key, const xenos::RegisterFile& register_
                    draw_resolution_scale_y),
       command_processor_(command_processor),
       guest_shader_pipeline_stages_(guest_shader_pipeline_stages) {
-  SetFixedGuestValues(true);
+  SetBlockGammaBeforeFilter(settings.texture_gamma_before_filter.Get());
+  SetExactBlocks(settings.texture_exact_blocks.Get());
 }
 
 bool VulkanTextureCache::InitializeScaledResolveBuffer() {
@@ -2020,15 +1882,12 @@ bool VulkanTextureCache::Initialize() {
   ifn.vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_R16G16B16A16_SFLOAT,
                                           &r16g16b16a16_sfloat_properties);
   VkFormatProperties format_properties;
-  const bool are_swizzled_422_views_supported =
-      gpu::vulkan::AreSwizzled422ImageViewsSupported(device_properties.driverID);
   HostFormatPair& host_format_gbgr =
       host_formats_[std::to_underlying(xenos::TextureFormat::k_Cr_Y1_Cb_Y0_REP)];
   REX_ASSERT(host_format_gbgr.format_unsigned.format == VK_FORMAT_G8B8G8R8_422_UNORM_KHR);
   ifn.vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_G8B8G8R8_422_UNORM_KHR,
                                           &format_properties);
-  if (!are_swizzled_422_views_supported ||
-      (format_properties.optimalTilingFeatures & kLinearFilterFeatures) != kLinearFilterFeatures) {
+  if ((format_properties.optimalTilingFeatures & kLinearFilterFeatures) != kLinearFilterFeatures) {
     host_format_gbgr.format_unsigned.load_shader = kLoadShaderIndexGBGR8ToRGB8;
     host_format_gbgr.format_unsigned.format = VK_FORMAT_R8G8B8A8_UNORM;
     host_format_gbgr.format_unsigned.block_compressed = false;
@@ -2039,8 +1898,7 @@ bool VulkanTextureCache::Initialize() {
   REX_ASSERT(host_format_bgrg.format_unsigned.format == VK_FORMAT_B8G8R8G8_422_UNORM_KHR);
   ifn.vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_B8G8R8G8_422_UNORM_KHR,
                                           &format_properties);
-  if (!are_swizzled_422_views_supported ||
-      (format_properties.optimalTilingFeatures & kLinearFilterFeatures) != kLinearFilterFeatures) {
+  if ((format_properties.optimalTilingFeatures & kLinearFilterFeatures) != kLinearFilterFeatures) {
     host_format_bgrg.format_unsigned.load_shader = kLoadShaderIndexBGRG8ToRGB8;
     host_format_bgrg.format_unsigned.format = VK_FORMAT_R8G8B8A8_UNORM;
     host_format_bgrg.format_unsigned.block_compressed = false;

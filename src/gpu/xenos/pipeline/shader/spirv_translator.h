@@ -21,7 +21,6 @@
 
 #include "gpu/xenos/pipeline/shader/spirv_builder.h"
 #include "gpu/xenos/pipeline/shader/translator.h"
-#include "gpu/xenos/texture_fixed_conversion.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
@@ -394,13 +393,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     f32 tessellation_factor_range_min;
     f32 tessellation_factor_range_max;
 
-    /**
-     * Integer num_format on fixed-point textures, accessed as uint4[8] (std140). Each dword
-     * packs the scale that turns normalized host samples back into guest integer values,
-     * 5 bits per component: bits 0:3 = component bits - 1, bit 4 = signed. Zero means no scale.
-     * The SPIR-V translator reads the conversion of GetTextureFixedConversionBits instead.
-     */
-    alignas(16) u32 texture_integer_scale_bits[32];
+    /** GetTextureConversionBits of every texture fetch constant, as uint4[8] (std140). */
+    alignas(16) u32 texture_conversion_bits[32];
   };
 
   enum ConstantBuffer : u8 {
@@ -1063,8 +1057,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * @param image_signed Signed texture ID.
    * @param sampler Sampler ID.
    * @param is_any_unsigned Bool ID that is true when any component is unsigned.
-   * @param is_any_signed Bool ID that is true when any component is signed, NoResult to sample only
-   *     the unsigned texture.
+   * @param is_any_signed Bool ID that is true when any component is signed.
    * @param result_unsigned_out Receives the unsigned sample.
    * @param result_signed_out Receives the signed sample.
    */
@@ -1110,9 +1103,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id GetIsotropicLOD(spv::Id type_gradient, spv::Id gradient_h, spv::Id gradient_v,
                           spv::Id texel_scale);
   /**
-   * Converts the fixed-point result components after the signs to the console's values with the
-   * conversion GetTextureFixedConversionBits packs in texture_integer_scale_bits, as
-   * ConvertTextureNormalized and ConvertTextureInteger in gpu/xenos/texture_fixed_conversion.h.
+   * Decodes an unsigned-biased component of a fetch, as DecodeTextureUnsignedBiased.
    *
    * @param conversion_bits The fetch constant's GetTextureConversionBits.
    */
@@ -1126,9 +1117,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * @param conversion_bits The fetch constant's GetTextureConversionBits.
    * @param result_components The components of result to replace.
    */
-  void ConvertTextureFixedGuestValues(const ParsedTextureFetchInstruction& instr,
-                                      bool use_computed_lod, spv::Id integer_scale_bits_packed,
-                                      u32 result_components, spv::Id (&result)[4]);
+  void ConvertTextureFixedPoint(spv::Id conversion_bits, spv::Id is_point_sampled,
+                                bool point_sampling_possible, u32 result_components,
+                                spv::Id (&result)[4]);
 
   spv::Id LoadMSAASamplesFromFlags();
   /** Reports whether the modification has no depth and stencil test. */
@@ -1421,7 +1412,18 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantEDRAMRTKeepMask,
     kSystemConstantEDRAMRTClamp,
     kSystemConstantEDRAMBlendConstant,
-    kSystemConstantTextureIntegerScaleBits,
+    kSystemConstantTextureConversionBits,
+    kSystemConstantGuardBandAdj,
+    kSystemConstantColorFloat16Bits,
+    kSystemConstantColorAlphaExpBias,
+    kSystemConstantSnapNDCToGuestScale,
+    kSystemConstantSnapNDCToGuestOffset,
+    kSystemConstantSnapQuantization,
+    kSystemConstantSnapCenterOffset,
+    kSystemConstantZpdCounterIndex,
+    kSystemConstantDrawResolutionScaleNative,
+    kSystemConstantColorUnormMax,
+    kSystemConstantParamGenWindowOffset,
   };
   spv::Id uniform_system_constants_;
   spv::Id uniform_float_constants_;

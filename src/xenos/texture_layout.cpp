@@ -266,6 +266,9 @@ GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
       level_layout.row_pitch_bytes =
           rex::RoundUpPow2(level_layout.row_pitch_bytes, xenos::kTextureLinearRowAlignmentBytes);
     }
+    if (!is_tiled && IsInterlacedFormat(format)) {
+      level_layout.row_pitch_bytes *= 2;
+    }
     level_layout.z_layer_stride_block_rows =
         dimension != xenos::DataDimension::k1D
             ? rex::RoundUpPow2(
