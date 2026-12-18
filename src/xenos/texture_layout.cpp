@@ -244,8 +244,9 @@ GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
     GuestTextureLayout::Level& level_layout = is_base ? layout.base : layout.mips[level];
 
     // Mip strides use power of 2 sizes aligned to 32x32x4 blocks, linear rows align to 256 bytes.
-    // The tail of a texture packed from level 0 is read from the base with the base strides.
-    bool base_strides = is_base || (layout.packed_level == 0 && has_base);
+    // The tail of a texture packed from level 0 is at the base address with the base strides, also
+    // when the fetch skips level 0.
+    bool base_strides = is_base || layout.packed_level == 0;
     u32 row_pitch_texels_unaligned;
     u32 z_layer_stride_texel_rows_unaligned;
     if (base_strides) {
