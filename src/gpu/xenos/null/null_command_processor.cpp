@@ -16,7 +16,7 @@ NullCommandProcessor::NullCommandProcessor(XenosGraphicsDriverBase* graphics_sys
 
 NullCommandProcessor::~NullCommandProcessor() = default;
 
-void NullCommandProcessor::IssueSwap(const SwapRequest&) {}
+void NullCommandProcessor::IssueSwap(u32, u32, u32) {}
 
 bool NullCommandProcessor::SetupContext() {
   return true;

@@ -14,9 +14,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
-#include <optional>
 #include <string>
-#include <type_traits>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -27,7 +25,6 @@
 #include <rex/assert.h>
 #include "gpu/xenos/host/vulkan/vulkan_device_request.h"
 #include "gpu/xenos/pipeline/shader/spirv.h"
-#include "gpu/xenos/pipeline/shader/spirv_guest_pixel_snap.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include <rex/math.h>
 #include <rex/bit.h>
@@ -75,9 +72,7 @@ SPIRVShaderTranslator::Features::Features(bool all)
       fragment_shader_sample_interlock(all),
       demote_to_helper_invocation(all),
       sample_rate_shading(all),
-      fragment_shader_barycentric(all),
-      interlock_quad_swaps(false),
-      subgroup_vote_stages(all ? VK_SHADER_STAGE_ALL : 0) {}
+      interlock_quad_swaps(false) {}
 
 SPIRVShaderTranslator::Features::Features(const gpu::vulkan::VulkanDevice* const vulkan_device)
     : max_storage_buffer_range(vulkan_device->GetProperties().maxStorageBufferRange),
@@ -100,7 +95,6 @@ SPIRVShaderTranslator::Features::Features(const gpu::vulkan::VulkanDevice* const
           vulkan_device->GetProperties().fragmentShaderSampleInterlock),
       demote_to_helper_invocation(vulkan_device->GetProperties().shaderDemoteToHelperInvocation),
       sample_rate_shading(vulkan_device->GetProperties().sampleRateShading),
-      fragment_shader_barycentric(vulkan_device->GetProperties().fragmentShaderBarycentric),
       interlock_quad_swaps(false) {
   const u32 vulkan_api_version = vulkan_device->GetProperties().apiVersion;
   if (vulkan_api_version >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
@@ -112,9 +106,6 @@ SPIRVShaderTranslator::Features::Features(const gpu::vulkan::VulkanDevice* const
   } else {
     spirv_version = spv::Spv_1_0;
   }
-  subgroup_vote_stages = GetSubgroupVoteStages(
-      spirv_version, vulkan_device->GetProperties().subgroupSupportedOperations,
-      vulkan_device->GetProperties().subgroupSupportedStages);
 }
 
 u64 SPIRVShaderTranslator::GetDefaultVertexShaderModification(
@@ -164,7 +155,6 @@ void SPIRVShaderTranslator::Reset() {
   input_front_facing_ = spv::NoResult;
   input_sample_id_ = spv::NoResult;
   input_sample_mask_ = spv::NoResult;
-  input_barycentric_coordinates_ = spv::NoResult;
   std::fill(input_output_interpolators_.begin(), input_output_interpolators_.end(), spv::NoResult);
   std::fill(input_output_interpolators_flat_.begin(), input_output_interpolators_flat_.end(),
             spv::NoResult);
@@ -183,8 +173,6 @@ void SPIRVShaderTranslator::Reset() {
 
   main_interface_.clear();
   var_main_registers_ = spv::NoResult;
-  var_main_estimate_coefficients_.fill(spv::NoResult);
-  alu_result_rounding_sensitive_ = false;
   var_main_memexport_address_ = spv::NoResult;
   std::ranges::fill(var_main_memexport_data_, spv::NoResult);
   var_main_memexport_data_written_ = spv::NoResult;
@@ -201,7 +189,6 @@ void SPIRVShaderTranslator::Reset() {
   var_main_kill_pixel_ = spv::NoResult;
   var_main_fragment_depth_ = spv::NoResult;
   var_main_fsi_color_written_ = spv::NoResult;
-  var_main_fsi_zpd_samples_ = spv::NoResult;
   var_main_call_return_addresses_ = spv::NoResult;
   var_main_call_depth_ = spv::NoResult;
 
@@ -222,10 +209,6 @@ u32 SPIRVShaderTranslator::GetModificationRegisterCount() const {
 void SPIRVShaderTranslator::StartTranslation() {
   builder_ = std::make_unique<SPIRVBuilder>(features_.spirv_version, (kSPIRVMagicToolID << 16) | 1,
                                             nullptr);
-  builder_->SetContractsOnlyDirectProducts(features_.contracts_only_direct_products);
-  alu_precision_ = GetAluPrecision();
-  float16_extended_range_ = IsFloat16ExtendedRange();
-  float16_extended_range_render_targets_ = IsFloat16ExtendedRangeRenderTargets();
 
   builder_->addCapability(IsSPIRVTessEvalShader() ? spv::CapabilityTessellation
                                                   : spv::CapabilityShader);
@@ -340,7 +323,6 @@ void SPIRVShaderTranslator::StartTranslation() {
        offsetof(SystemConstants, point_screen_diameter_to_ndc_radius), type_float2},
       {"textures_resolution_scaled", offsetof(SystemConstants, textures_resolution_scaled),
        type_uint},
-      {"textures_scissor_sized", offsetof(SystemConstants, textures_scissor_sized), type_uint},
       {"interpolators_flat", offsetof(SystemConstants, interpolators_flat), type_uint},
       {"texture_swizzled_signs", offsetof(SystemConstants, texture_swizzled_signs),
        type_uint4_array_2},
@@ -372,32 +354,14 @@ void SPIRVShaderTranslator::StartTranslation() {
       {"edram_blend_constant", offsetof(SystemConstants, edram_blend_constant), type_float4},
       {"texture_conversion_bits", offsetof(SystemConstants, texture_conversion_bits),
        type_uint4_array_8},
-      {"guard_band_adj", offsetof(SystemConstants, guard_band_adj), type_float4},
-      {"color_float16_bits", offsetof(SystemConstants, color_float16_bits), type_uint},
-      {"color_alpha_exp_bias", offsetof(SystemConstants, color_alpha_exp_bias), type_float4},
-      {"snap_ndc_to_guest_scale", offsetof(SystemConstants, snap_ndc_to_guest_scale), type_float2},
-      {"snap_ndc_to_guest_offset", offsetof(SystemConstants, snap_ndc_to_guest_offset),
-       type_float2},
-      {"snap_quantization", offsetof(SystemConstants, snap_quantization), type_float},
-      {"snap_center_offset", offsetof(SystemConstants, snap_center_offset), type_float},
-      {"zpd_counter_index", offsetof(SystemConstants, zpd_counter_index), type_uint},
-      {"draw_resolution_scale_native", offsetof(SystemConstants, draw_resolution_scale_native),
-       type_uint},
-      {"color_conversion", offsetof(SystemConstants, color_conversion), type_uint4},
-      {"param_gen_window_offset", offsetof(SystemConstants, param_gen_window_offset), type_float2},
   };
-  static_assert(
-      std::extent_v<decltype(system_constants)> == kSystemConstantParamGenWindowOffset + 1,
-      "The window offset must be the last system constant to be left out");
-  size_t system_constant_count =
-      rex::CountOf(system_constants) - static_cast<size_t>(!window_offset_in_edram_base_);
   id_vector_temp_.clear();
-  id_vector_temp_.reserve(system_constant_count);
-  for (size_t i = 0; i < system_constant_count; ++i) {
-    id_vector_temp_.push_back(system_constants[i].type);
+  id_vector_temp_.reserve(rex::CountOf(system_constants));
+  for (const auto& constant : system_constants) {
+    id_vector_temp_.push_back(constant.type);
   }
   spv::Id type_system_constants = builder_->makeStructType(id_vector_temp_, "XeSystemConstants");
-  for (size_t i = 0; i < system_constant_count; ++i) {
+  for (size_t i = 0; i < rex::CountOf(system_constants); ++i) {
     const SystemConstant& system_constant = system_constants[i];
     builder_->addMemberName(type_system_constants, static_cast<int>(i), system_constant.name);
     builder_->addMemberDecoration(type_system_constants, static_cast<unsigned int>(i),
@@ -540,18 +504,6 @@ void SPIRVShaderTranslator::StartTranslation() {
       builder_->createLoad(builder_->createAccessChain(spv::StorageClassUniform,
                                                        uniform_system_constants_, id_vector_temp_),
                            spv::NoPrecision);
-  main_draw_resolution_scale_native_ = spv::NoResult;
-  if (IsResolutionScaleNativeDrawPossible()) {
-    id_vector_temp_.clear();
-    id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantDrawResolutionScaleNative));
-    main_draw_resolution_scale_native_ = builder_->createBinOp(
-        spv::OpINotEqual, type_bool,
-        builder_->createLoad(
-            builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
-                                        id_vector_temp_),
-            spv::NoPrecision),
-        const_uint_0_);
-  }
 
   if (!is_depth_only_fragment_shader_) {
     var_main_predicate_ =
@@ -1074,66 +1026,6 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
                   builder_->createTriOp(spv::OpSelect, type, is_1, value_1, value_2));
             };
 
-        // With the guest pixel snap, values move by the NDC change of the host vertex.
-        std::optional<SPIRVGuestPixelSnap> snap;
-        spv::Id snap_ndc_delta = spv::NoResult;
-        auto select_rectangle_host_vertex =
-            [this, &select_rectangle_vertex_component, rectangle_host_vertex_is_synthetic](
-                const std::array<spv::Id, 4>& values, spv::Id type) {
-              spv::Id is_synthetic = rectangle_host_vertex_is_synthetic;
-              int component_count = builder_->getNumTypeComponents(type);
-              if (component_count > 1) {
-                is_synthetic = builder_->smearScalar(spv::NoPrecision, is_synthetic,
-                                                     type_bool_vectors[component_count - 1]);
-              }
-              return builder_->createTriOp(
-                  spv::OpSelect, type, is_synthetic, values[3],
-                  select_rectangle_vertex_component(values[0], values[1], values[2], type));
-            };
-        if (shader_modification.vertex.guest_pixel_snap) {
-          std::array<spv::Id, 4> strip_positions;
-          for (u32 i = 0; i < 3; ++i) {
-            id_vector_temp_.clear();
-            id_vector_temp_.push_back(rectangle_vertex_indices[i]);
-            strip_positions[i] = builder_->createLoad(
-                builder_->createAccessChain(spv::StorageClassFunction,
-                                            var_main_rectangle_per_vertex_, id_vector_temp_),
-                spv::NoPrecision);
-          }
-          strip_positions[3] = builder_->CreateNoContractionBinOp(
-              spv::OpFAdd, type_float4,
-              builder_->CreateNoContractionBinOp(spv::OpFSub, type_float4, strip_positions[1],
-                                                 strip_positions[0]),
-              strip_positions[2]);
-          auto load_snap_constant = [this](SystemConstantIndex index) {
-            id_vector_temp_.clear();
-            id_vector_temp_.push_back(builder_->makeIntConstant(index));
-            return builder_->createLoad(
-                builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
-                                            id_vector_temp_),
-                spv::NoPrecision);
-          };
-          GuestPixelSnapSPIRVConstants snap_constants;
-          snap_constants.ndc_to_guest_scale =
-              load_snap_constant(kSystemConstantSnapNDCToGuestScale);
-          snap_constants.ndc_to_guest_offset =
-              load_snap_constant(kSystemConstantSnapNDCToGuestOffset);
-          snap_constants.quantization = load_snap_constant(kSystemConstantSnapQuantization);
-          snap_constants.center_offset = load_snap_constant(kSystemConstantSnapCenterOffset);
-          snap.emplace(*builder_, ext_inst_glsl_std_450_, snap_constants, 4, strip_positions);
-          snap_ndc_delta =
-              select_rectangle_host_vertex({snap->GetNDCDelta(0), snap->GetNDCDelta(1),
-                                            snap->GetNDCDelta(2), snap->GetNDCDelta(3)},
-                                           type_float2);
-        }
-        auto snap_rectangle_value = [&snap, snap_ndc_delta](spv::Id type, spv::Id value_0,
-                                                            spv::Id value_1, spv::Id value_2,
-                                                            spv::Id value) {
-          return snap ? snap->SnapValue(type, snap->GetGradients(type, {value_0, value_1, value_2}),
-                                        value, snap_ndc_delta)
-                      : value;
-        };
-
         interpolators_remaining = GetModificationInterpolatorMask();
         while (rex::bit_scan_forward(interpolators_remaining, &interpolator_index)) {
           interpolators_remaining &= ~(UINT32_C(1) << interpolator_index);
@@ -1164,13 +1056,11 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
                                                  interpolator_0),
               interpolator_2);
           builder_->createStore(
-              snap_rectangle_value(
-                  type_float4, interpolator_0, interpolator_1, interpolator_2,
-                  builder_->createTriOp(
-                      spv::OpSelect, type_float4,
-                      builder_->smearScalar(spv::NoPrecision, rectangle_host_vertex_is_synthetic,
-                                            type_bool4),
-                      interpolator_synthetic, interpolator_original)),
+              builder_->createTriOp(
+                  spv::OpSelect, type_float4,
+                  builder_->smearScalar(spv::NoPrecision, rectangle_host_vertex_is_synthetic,
+                                        type_bool4),
+                  interpolator_synthetic, interpolator_original),
               input_output_interpolators_[interpolator_index]);
         }
 
@@ -1214,23 +1104,19 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
             builder_->CreateNoContractionBinOp(spv::OpFSub, type_float4, position_1, position_0),
             position_2);
         builder_->createStore(
-            snap ? select_rectangle_host_vertex({snap->GetPosition(0), snap->GetPosition(1),
-                                                 snap->GetPosition(2), snap->GetPosition(3)},
-                                                type_float4)
-                 : builder_->createTriOp(
-                       spv::OpSelect, type_float4,
-                       builder_->smearScalar(spv::NoPrecision, rectangle_host_vertex_is_synthetic,
-                                             type_bool4),
-                       position_synthetic, position_original),
+            builder_->createTriOp(
+                spv::OpSelect, type_float4,
+                builder_->smearScalar(spv::NoPrecision, rectangle_host_vertex_is_synthetic,
+                                      type_bool4),
+                position_synthetic, position_original),
             rectangle_position_ptr);
 
         // From culling_first, the synthetic vertex is outside only if all 3 others are, as in the
         // geometry shader, since cull distances written as clip distances do not extrapolate.
-        // Only distances that clip move with the snap, culling stays on the original vertices.
         auto write_rectangle_distance_member =
             [this, &select_rectangle_vertex_component, rectangle_host_vertex_is_synthetic,
-             &load_rectangle_vertex_value, rectangle_vertex_indices, &snap_rectangle_value](
-                u32 member_index, u32 component_count, u32 culling_first, bool clipping,
+             &load_rectangle_vertex_value, rectangle_vertex_indices](
+                u32 member_index, u32 component_count, u32 culling_first,
                 const std::array<spv::Id, kMaxRectanglePerVertexDistances>& variables) {
               for (u32 i = 0; i < component_count; ++i) {
                 spv::Id value_0 =
@@ -1262,15 +1148,12 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
                 id_vector_temp_.push_back(
                     builder_->makeIntConstant(static_cast<int>(member_index)));
                 id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(i)));
-                spv::Id value = builder_->createTriOp(spv::OpSelect, type_float,
-                                                      rectangle_host_vertex_is_synthetic,
-                                                      value_synthetic, value_original);
-                if (clipping && i < culling_first) {
-                  value = snap_rectangle_value(type_float, value_0, value_1, value_2, value);
-                }
                 builder_->createStore(
-                    value, builder_->createAccessChain(spv::StorageClassOutput, output_per_vertex_,
-                                                       id_vector_temp_));
+                    builder_->createTriOp(spv::OpSelect, type_float,
+                                          rectangle_host_vertex_is_synthetic, value_synthetic,
+                                          value_original),
+                    builder_->createAccessChain(spv::StorageClassOutput, output_per_vertex_,
+                                                id_vector_temp_));
               }
             };
 
@@ -1279,11 +1162,11 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
               output_per_vertex_member_clip_distance_, clip_distance_count,
               shader_modification.vertex.cull_distances_as_clip ? GetOutputCullingDistanceFirst()
                                                                 : clip_distance_count,
-              true, var_main_rectangle_clip_distances_);
+              var_main_rectangle_clip_distances_);
         }
         if (cull_distance_count && output_per_vertex_member_cull_distance_ != UINT32_MAX) {
           write_rectangle_distance_member(output_per_vertex_member_cull_distance_,
-                                          cull_distance_count, cull_distance_count, false,
+                                          cull_distance_count, cull_distance_count,
                                           var_main_rectangle_cull_distances_);
         }
       }
@@ -1413,11 +1296,10 @@ void SPIRVShaderTranslator::PostTranslation() {
     return;
   }
   SPIRVShader* spirv_shader = dynamic_cast<SPIRVShader*>(&translation.GetShader());
-  // A translation that loses the write waits for it, as it counts as done once this returns.
-  if (spirv_shader && spirv_shader->bindings_publication_.EnterOrWait()) {
+  if (spirv_shader &&
+      !spirv_shader->bindings_setup_entered_.test_and_set(std::memory_order_relaxed)) {
     spirv_shader->translated_texture_bindings_.clear();
     spirv_shader->translated_texture_bindings_.reserve(texture_bindings_.size());
-    spirv_shader->used_texture_mask_ = 0;
     for (const TextureBinding& translator_binding : texture_bindings_) {
       SPIRVShader::TranslatedTextureBinding& shader_binding =
           spirv_shader->translated_texture_bindings_.emplace_back();
@@ -1437,7 +1319,6 @@ void SPIRVShaderTranslator::PostTranslation() {
       shader_binding.mip_filter = translator_binding.mip_filter;
       shader_binding.aniso_filter = translator_binding.aniso_filter;
     }
-    spirv_shader->bindings_publication_.Publish();
   }
 }
 
@@ -1571,12 +1452,9 @@ void SPIRVShaderTranslator::ProcessLoopEndInstruction(const ParsedLoopEndInstruc
   spv::Id condition = builder_->createBinOp(break_is_true ? spv::OpIEqual : spv::OpINotEqual,
                                             type_bool, loop_count, const_uint_0_);
   if (instr.is_predicated_break) {
-    // With subgroup votes, the break needs all lanes to match, so breaking on !p0 continues if p0
-    // is set in any lane.
     condition = builder_->createBinOp(
         instr.predicate_condition ? spv::OpLogicalOr : spv::OpLogicalAnd, type_bool, condition,
-        UsesSubgroupVotes() ? SubgroupVotePredicate(true, instr.predicate_condition)
-                            : builder_->createLoad(var_main_predicate_, spv::NoPrecision));
+        builder_->createLoad(var_main_predicate_, spv::NoPrecision));
   }
 
   spv::Block& body_block = *builder_->getBuildPoint();
@@ -1750,7 +1628,7 @@ void SPIRVShaderTranslator::ProcessJumpInstruction(const ParsedJumpInstruction& 
   } else {
     type = ParsedExecInstruction::Type::kUnconditional;
   }
-  UpdateExecConditionals(type, instr.bool_constant_index, instr.condition, true);
+  UpdateExecConditionals(type, instr.bool_constant_index, instr.condition);
 
   CloseInstructionPredication();
 
@@ -1814,38 +1692,11 @@ spv::Id SPIRVShaderTranslator::SPIRVSmearScalarResultOrConstant(spv::Id scalar,
 
 u32 SPIRVShaderTranslator::GetPSParamGenInterpolator() const {
   REX_ASSERT(IsPixelShader());
-  const u32 param_gen_interpolator = GetSPIRVShaderModification().GetParamGenInterpolator();
-  return param_gen_interpolator < GetRegisterCount() ? param_gen_interpolator : UINT32_MAX;
-}
-
-bool SPIRVShaderTranslator::IsPSParamGenPositionGuestPixel() const {
-  // One host pixel does the memory export of its guest pixel, and rounding the position relies on
-  // it being whole.
-  const u32 param_gen_interpolator = GetPSParamGenInterpolator();
-  return param_gen_interpolator != UINT32_MAX &&
-         (IsMemoryExportUsed() ||
-          (resolution_scale_param_gen_guest_pixel_ &&
-           (GetCurrentShader().GetEntryRoundingSensitiveComponents(param_gen_interpolator) &
-            0b0011)));
-}
-
-bool SPIRVShaderTranslator::IsGuestPixelCenterVertexFetchNeeded() const {
-  if (!resolution_scale_vertex_fetch_guest_center_ || !IsPixelShader() ||
-      is_depth_only_fragment_shader_ ||
-      (draw_resolution_scale_x_ <= 1 && draw_resolution_scale_y_ <= 1)) {
-    return false;
-  }
-  const u32 param_gen_interpolator = GetPSParamGenInterpolator();
-  u32 interpolators_remaining = GetModificationInterpolatorMask();
-  u32 interpolator_index;
-  while (rex::bit_scan_forward(interpolators_remaining, &interpolator_index)) {
-    interpolators_remaining &= ~(UINT32_C(1) << interpolator_index);
-    if (interpolator_index != param_gen_interpolator &&
-        GetCurrentShader().GetEntryVertexFetchAddressComponents(interpolator_index)) {
-      return true;
-    }
-  }
-  return false;
+  Modification modification = GetSPIRVShaderModification();
+  return (modification.pixel.param_gen_enable &&
+          modification.pixel.param_gen_interpolator < GetRegisterCount())
+             ? modification.pixel.param_gen_interpolator
+             : UINT32_MAX;
 }
 
 void SPIRVShaderTranslator::StartNewBlockIfTerminated() {
@@ -2763,64 +2614,6 @@ void SPIRVShaderTranslator::CompleteVertexOrTessEvalShaderInMain() {
     }
   }
 
-  // Clip and cull the raw position before PA_CL_VTE_CNTL converts it (draw_state::DrawClipping).
-  spv::Id guest_position_raw_w = builder_->createCompositeExtract(guest_position, type_float, 3);
-  auto store_distance = [&](u32 member, u32 component, spv::Id distance) {
-    REX_ASSERT(member != UINT32_MAX);
-    id_vector_temp_.clear();
-    id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(member)));
-    id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(component)));
-    builder_->createStore(
-        distance,
-        builder_->createAccessChain(spv::StorageClassOutput, output_per_vertex_, id_vector_temp_));
-  };
-  // Band half sizes times W: guard band X and Y, then discard band X and Y.
-  spv::Id guard_band_adj_w = spv::NoResult;
-  if (shader_modification.vertex.guard_band_clip_distances ||
-      shader_modification.vertex.discard_band_cull_distances) {
-    id_vector_temp_.clear();
-    id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantGuardBandAdj));
-    guard_band_adj_w = builder_->CreateNoContractionBinOp(
-        spv::OpVectorTimesScalar, type_float4,
-        builder_->createLoad(
-            builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
-                                        id_vector_temp_),
-            spv::NoPrecision),
-        guest_position_raw_w);
-  }
-  // Pairs of adj * W + position and adj * W - position, positive inside the band.
-  auto make_band_distances = [&](u32 adj_first, u32 axis, std::array<spv::Id, 2>& distances) {
-    spv::Id adj_w =
-        builder_->createCompositeExtract(guard_band_adj_w, type_float, adj_first + axis);
-    spv::Id position_axis = builder_->createCompositeExtract(guest_position, type_float, axis);
-    distances[0] =
-        builder_->CreateNoContractionBinOp(spv::OpFAdd, type_float, adj_w, position_axis);
-    distances[1] =
-        builder_->CreateNoContractionBinOp(spv::OpFSub, type_float, adj_w, position_axis);
-  };
-  if (shader_modification.vertex.z_clip_distances) {
-    // 0 or -W <= Z <= W.
-    spv::Id guest_position_raw_z = builder_->createCompositeExtract(guest_position, type_float, 2);
-    store_distance(output_per_vertex_member_clip_distance_, clip_distance_next_component++,
-                   shader_modification.vertex.z_clip_near_at_minus_w
-                       ? builder_->CreateNoContractionBinOp(
-                             spv::OpFAdd, type_float, guest_position_raw_z, guest_position_raw_w)
-                       : guest_position_raw_z);
-    store_distance(output_per_vertex_member_clip_distance_, clip_distance_next_component++,
-                   builder_->CreateNoContractionBinOp(spv::OpFSub, type_float, guest_position_raw_w,
-                                                      guest_position_raw_z));
-  }
-  if (shader_modification.vertex.guard_band_clip_distances) {
-    for (u32 i = 0; i < 2; ++i) {
-      std::array<spv::Id, 2> distances;
-      make_band_distances(0, i, distances);
-      for (spv::Id distance : distances) {
-        store_distance(output_per_vertex_member_clip_distance_, clip_distance_next_component++,
-                       distance);
-      }
-    }
-  }
-
   id_vector_temp_.clear();
   id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantNDCScale));
   spv::Id ndc_scale =
@@ -2877,24 +2670,6 @@ void SPIRVShaderTranslator::CompleteVertexOrTessEvalShaderInMain() {
         builder_->createUnaryOp(spv::OpBitcast, type_float,
                                 builder_->makeUintConstant(UINT32_C(0x7FC00000))),
         position_w);
-  }
-
-  if (shader_modification.vertex.discard_band_cull_distances) {
-    // Primitives wholly past -adj * W or adj * W in X or Y are culled. They come last.
-    u32 discard_band_component =
-        GetOutputCullingDistanceFirst() + shader_modification.GetVertexCullingDistanceCount() - 4;
-    for (u32 i = 0; i < 2; ++i) {
-      std::array<spv::Id, 2> distances;
-      make_band_distances(2, i, distances);
-      for (spv::Id distance : distances) {
-        if (cull_distances_as_clip) {
-          distance = MakeCullingDistanceAsClip(
-              builder_->createBinOp(spv::OpFOrdLessThan, type_bool, distance, const_float_0));
-        }
-        store_distance(output_per_vertex_member_culling_distance, discard_band_component++,
-                       distance);
-      }
-    }
   }
 
   if (output_point_size_ != spv::NoResult) {
@@ -3006,9 +2781,8 @@ void SPIRVShaderTranslator::CompleteVertexOrTessEvalShaderInMain() {
       u32 output_per_vertex_member_user_clip_distance =
           point_recalculate_cull_distances ? output_per_vertex_member_culling_distance
                                            : output_per_vertex_member_clip_distance_;
-      // Culling distances written as clip distances follow the clipping ones.
-      u32 point_user_clip_distance_first =
-          point_recalculate_cull_distances ? GetOutputCullingDistanceFirst() : 0;
+      // User clip planes in cull mode have no clip mode ones before them.
+      REX_ASSERT(!point_recalculate_cull_distances || !GetOutputCullingDistanceFirst());
       REX_ASSERT(output_per_vertex_member_user_clip_distance != UINT32_MAX);
 
       spv::Id point_position_xyz;
@@ -3055,8 +2829,7 @@ void SPIRVShaderTranslator::CompleteVertexOrTessEvalShaderInMain() {
         id_vector_temp_.clear();
         id_vector_temp_.push_back(builder_->makeIntConstant(
             static_cast<int>(output_per_vertex_member_user_clip_distance)));
-        id_vector_temp_.push_back(
-            builder_->makeIntConstant(static_cast<int>(point_user_clip_distance_first + i)));
+        id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(i)));
         builder_->createStore(user_clip_distance,
                               builder_->createAccessChain(spv::StorageClassOutput,
                                                           output_per_vertex_, id_vector_temp_));
@@ -3161,31 +2934,6 @@ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
     if (features_.spirv_version >= spv::Spv_1_4) {
       main_interface_.push_back(buffer_edram_);
     }
-
-    buffer_zpd_counter_ = spv::NoResult;
-    if (interlock_zpd_counter_) {
-      id_vector_temp_.clear();
-      id_vector_temp_.push_back(builder_->makeRuntimeArray(type_uint));
-      builder_->addDecoration(id_vector_temp_.back(), spv::DecorationArrayStride, sizeof(u32));
-      spv::Id type_zpd_counter = builder_->makeStructType(id_vector_temp_, "XeZpdCounter");
-      builder_->addMemberName(type_zpd_counter, 0, "counter");
-      builder_->addMemberDecoration(type_zpd_counter, 0, spv::DecorationRestrict);
-      builder_->addMemberDecoration(type_zpd_counter, 0, spv::DecorationOffset, 0);
-      builder_->addDecoration(type_zpd_counter, features_.spirv_version >= spv::Spv_1_3
-                                                    ? spv::DecorationBlock
-                                                    : spv::DecorationBufferBlock);
-      buffer_zpd_counter_ = builder_->createVariable(spv::NoPrecision,
-                                                     features_.spirv_version >= spv::Spv_1_3
-                                                         ? spv::StorageClassStorageBuffer
-                                                         : spv::StorageClassUniform,
-                                                     type_zpd_counter, "xe_zpd_counter");
-      builder_->addDecoration(buffer_zpd_counter_, spv::DecorationDescriptorSet,
-                              static_cast<int>(kDescriptorSetSharedMemoryAndEDRAM));
-      builder_->addDecoration(buffer_zpd_counter_, spv::DecorationBinding, 2);
-      if (features_.spirv_version >= spv::Spv_1_4) {
-        main_interface_.push_back(buffer_zpd_counter_);
-      }
-    }
   }
 
   bool param_gen_needed =
@@ -3195,36 +2943,18 @@ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
     u32 input_location = 0;
 
     {
-      const u32 per_vertex_interpolators = GetPerVertexInterpolatorMask();
-      spv::Id type_float4_per_vertex = spv::NoResult;
-      if (per_vertex_interpolators) {
-        // The KHR enumerants share the values of the NV ones in the bundled header.
-        builder_->addExtension("SPV_KHR_fragment_shader_barycentric");
-        builder_->addCapability(spv::CapabilityFragmentBarycentricNV);
-        input_barycentric_coordinates_ = builder_->createVariable(
-            spv::NoPrecision, spv::StorageClassInput, type_float3, "gl_BaryCoordKHR");
-        builder_->addDecoration(input_barycentric_coordinates_, spv::DecorationBuiltIn,
-                                spv::BuiltInBaryCoordNV);
-        main_interface_.push_back(input_barycentric_coordinates_);
-        type_float4_per_vertex =
-            builder_->makeArrayType(type_float4, builder_->makeUintConstant(3), 0);
-      }
       u32 interpolators_remaining = GetModificationInterpolatorMask();
       u32 interpolator_index;
       while (rex::bit_scan_forward(interpolators_remaining, &interpolator_index)) {
         interpolators_remaining &= ~(UINT32_C(1) << interpolator_index);
-        const bool per_vertex = (per_vertex_interpolators >> interpolator_index) & 1;
         spv::Id interpolator = builder_->createVariable(
-            spv::NoPrecision, spv::StorageClassInput,
-            per_vertex ? type_float4_per_vertex : type_float4,
+            spv::NoPrecision, spv::StorageClassInput, type_float4,
             std::format("xe_in_interpolator_{}", interpolator_index).c_str());
         input_output_interpolators_[interpolator_index] = interpolator;
         builder_->addDecoration(interpolator, spv::DecorationLocation,
                                 static_cast<int>(input_location));
-        if (per_vertex) {
-          builder_->addDecoration(interpolator, spv::DecorationPerVertexNV);
-        } else if (shader_modification.pixel.interpolators_centroid &
-                   (UINT32_C(1) << interpolator_index)) {
+        if (shader_modification.pixel.interpolators_centroid &
+            (UINT32_C(1) << interpolator_index)) {
           builder_->addDecoration(interpolator, spv::DecorationCentroid);
         }
         main_interface_.push_back(interpolator);
@@ -3269,8 +2999,7 @@ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
   bool memexport_resolution_scaled = GetCurrentShader().GetMemExportEMWritten() &&
                                      (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1);
   if (edram_fragment_shader_interlock_ || param_gen_needed || memexport_resolution_scaled ||
-      float24_depth_from_fragment_coordinates || alpha_to_coverage_possible ||
-      IsGuestPixelCenterVertexFetchNeeded()) {
+      float24_depth_from_fragment_coordinates || alpha_to_coverage_possible) {
     input_fragment_coordinates_ = builder_->createVariable(spv::NoPrecision, spv::StorageClassInput,
                                                            type_float4, "gl_FragCoord");
     builder_->addDecoration(input_fragment_coordinates_, spv::DecorationBuiltIn,
@@ -3380,12 +3109,6 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
               spv::NoResult);
     var_main_fragment_depth_ = spv::NoResult;
     var_main_fsi_color_written_ = spv::NoResult;
-    var_main_fsi_zpd_samples_ = spv::NoResult;
-    if (interlock_zpd_counter_) {
-      var_main_fsi_zpd_samples_ =
-          builder_->createVariable(spv::NoPrecision, spv::StorageClassFunction, type_uint,
-                                   "xe_var_fsi_zpd_samples", const_uint_0_);
-    }
     if (GetCurrentShader().IsDepthWritten()) {
       var_main_fragment_depth_ =
           builder_->createVariable(spv::NoPrecision, spv::StorageClassFunction, type_float,
@@ -3509,11 +3232,6 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
                                 : position_is_center;
       }
       REX_ASSERT(memexport_allowed != spv::NoResult);
-      // Every pixel of a draw at 1x is a guest pixel.
-      if (main_draw_resolution_scale_native_ != spv::NoResult) {
-        memexport_allowed = builder_->createBinOp(spv::OpLogicalOr, type_bool, memexport_allowed,
-                                                  main_draw_resolution_scale_native_);
-      }
       main_memexport_allowed_ =
           main_memexport_allowed_ != spv::NoResult
               ? builder_->createBinOp(spv::OpLogicalAnd, type_bool, main_memexport_allowed_,
@@ -3551,52 +3269,6 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
   u32 param_gen_interpolator = GetPSParamGenInterpolator();
 
   u32 interpolator_mask = GetModificationInterpolatorMask();
-  const u32 per_vertex_interpolators = GetPerVertexInterpolatorMask();
-  spv::Id barycentric_1 = spv::NoResult;
-  spv::Id barycentric_2 = spv::NoResult;
-  if (per_vertex_interpolators) {
-    REX_ASSERT(input_barycentric_coordinates_ != spv::NoResult);
-    spv::Id barycentric_coordinates =
-        builder_->createLoad(input_barycentric_coordinates_, spv::NoPrecision);
-    barycentric_1 = builder_->createCompositeExtract(barycentric_coordinates, type_float, 1);
-    barycentric_2 = builder_->createCompositeExtract(barycentric_coordinates, type_float, 2);
-  }
-  // Interpolants that may reach a vertex fetch address are moved along their derivatives to the
-  // guest pixel center, where the console samples the pixel, from the host pixel.
-  spv::Id guest_pixel_center_offsets[2] = {};
-  const bool guest_pixel_center_vertex_fetch = IsGuestPixelCenterVertexFetchNeeded();
-  if (guest_pixel_center_vertex_fetch) {
-    REX_ASSERT(input_fragment_coordinates_ != spv::NoResult);
-    const u32 pixel_scales[] = {draw_resolution_scale_x_, draw_resolution_scale_y_};
-    for (u32 i = 0; i < 2; ++i) {
-      if (pixel_scales[i] <= 1) {
-        guest_pixel_center_offsets[i] = const_float_0;
-        continue;
-      }
-      id_vector_temp_.clear();
-      id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(i)));
-      spv::Id host_position = builder_->createLoad(
-          builder_->createAccessChain(spv::StorageClassInput, input_fragment_coordinates_,
-                                      id_vector_temp_),
-          spv::NoPrecision);
-      spv::Id pixel_scale = builder_->makeFloatConstant(static_cast<f32>(pixel_scales[i]));
-      // (floor(position / scale) + 0.5) * scale - position.
-      spv::Id guest_center = builder_->CreateNoContractionBinOp(
-          spv::OpFMul, type_float,
-          builder_->CreateNoContractionBinOp(
-              spv::OpFAdd, type_float,
-              builder_->CreateUnaryBuiltinCall(
-                  type_float, ext_inst_glsl_std_450_, GLSLstd450Floor,
-                  builder_->CreateNoContractionBinOp(spv::OpFDiv, type_float, host_position,
-                                                     pixel_scale)),
-              builder_->makeFloatConstant(0.5f)),
-          pixel_scale);
-      guest_pixel_center_offsets[i] = SelectResolutionScaleNative(
-          type_float, const_float_0,
-          builder_->CreateNoContractionBinOp(spv::OpFSub, type_float, guest_center, host_position));
-    }
-  }
-
   const u32 flat_interpolator_copies = GetFlatInterpolatorCopyMask();
   spv::Id interpolators_flat = spv::NoResult;
   if (flat_interpolator_copies) {
@@ -3613,60 +3285,7 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
     }
     spv::Id interpolated = const_float4_0;
     if (i < xenos::kMaxInterpolators && (interpolator_mask & (UINT32_C(1) << i))) {
-      if ((per_vertex_interpolators >> i) & 1) {
-        // v0 + (v1 - v0) * b1 + (v2 - v0) * b2, exactly v0 when the vertices are equal.
-        spv::Id vertex_values[3];
-        for (u32 j = 0; j < 3; ++j) {
-          id_vector_temp_.clear();
-          id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(j)));
-          vertex_values[j] = builder_->createLoad(
-              builder_->createAccessChain(spv::StorageClassInput, input_output_interpolators_[i],
-                                          id_vector_temp_),
-              spv::NoPrecision);
-        }
-        interpolated = builder_->createBinOp(
-            spv::OpFAdd, type_float4, vertex_values[0],
-            builder_->createBinOp(
-                spv::OpVectorTimesScalar, type_float4,
-                builder_->createBinOp(spv::OpFSub, type_float4, vertex_values[1], vertex_values[0]),
-                barycentric_1));
-        interpolated = builder_->createBinOp(
-            spv::OpFAdd, type_float4, interpolated,
-            builder_->createBinOp(
-                spv::OpVectorTimesScalar, type_float4,
-                builder_->createBinOp(spv::OpFSub, type_float4, vertex_values[2], vertex_values[0]),
-                barycentric_2));
-      } else {
-        interpolated = builder_->createLoad(input_output_interpolators_[i], spv::NoPrecision);
-      }
-      const u32 guest_center_components =
-          guest_pixel_center_vertex_fetch
-              ? GetCurrentShader().GetEntryVertexFetchAddressComponents(i)
-              : 0;
-      if (guest_center_components) {
-        spv::Id guest_center = builder_->CreateNoContractionBinOp(
-            spv::OpFAdd, type_float4, interpolated,
-            builder_->CreateNoContractionBinOp(
-                spv::OpFAdd, type_float4,
-                builder_->CreateNoContractionBinOp(
-                    spv::OpVectorTimesScalar, type_float4,
-                    builder_->createUnaryOp(spv::OpDPdx, type_float4, interpolated),
-                    guest_pixel_center_offsets[0]),
-                builder_->CreateNoContractionBinOp(
-                    spv::OpVectorTimesScalar, type_float4,
-                    builder_->createUnaryOp(spv::OpDPdy, type_float4, interpolated),
-                    guest_pixel_center_offsets[1])));
-        // The components at the guest pixel center from the second vector.
-        std::unique_ptr<spv::Instruction> shuffle_op = std::make_unique<spv::Instruction>(
-            builder_->getUniqueId(), type_float4, spv::OpVectorShuffle);
-        shuffle_op->addIdOperand(interpolated);
-        shuffle_op->addIdOperand(guest_center);
-        for (u32 j = 0; j < 4; ++j) {
-          shuffle_op->addImmediateOperand(((guest_center_components >> j) & 1) ? 4 + j : j);
-        }
-        interpolated = shuffle_op->getResultId();
-        builder_->getBuildPoint()->addInstruction(std::move(shuffle_op));
-      }
+      interpolated = builder_->createLoad(input_output_interpolators_[i], spv::NoPrecision);
       if ((flat_interpolator_copies >> i) & 1) {
         spv::Id is_flat = builder_->createBinOp(
             spv::OpINotEqual, type_bool,
@@ -3692,17 +3311,16 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
     // OpFNegate flips the sign bit of 0.0 only since SPIR-V 1.5 revision 2, so use OpBitwiseXor.
     spv::Id const_sign_bit = builder_->makeUintConstant(UINT32_C(1) << 31);
     REX_ASSERT(input_fragment_coordinates_ != spv::NoResult);
-    // The guest pixel's position is truncated after the resolution scale inversion, otherwise
-    // truncating before it keeps the host pixel's place within the guest pixel.
-    const bool param_gen_guest_pixel = IsPSParamGenPositionGuestPixel();
+    // A memory exporting shader gets the guest pixel's position, as each of its host pixels
+    // exports for it. Others keep the host pixel's place within the guest pixel.
+    const bool param_gen_guest_pixel = IsMemoryExportUsed();
     auto param_gen_position = [&](int component, u32 scale) {
       id_vector_temp_.clear();
       id_vector_temp_.push_back(builder_->makeIntConstant(component));
-      spv::Id host_position = builder_->createLoad(
+      spv::Id position = builder_->createLoad(
           builder_->createAccessChain(spv::StorageClassInput, input_fragment_coordinates_,
                                       id_vector_temp_),
           spv::NoPrecision);
-      spv::Id position = host_position;
       if (scale > 1 && param_gen_guest_pixel) {
         position = builder_->CreateNoContractionBinOp(
             spv::OpFDiv, type_float, position,
@@ -3715,37 +3333,10 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
             spv::OpFMul, type_float, position,
             builder_->makeFloatConstant(1.0f / static_cast<f32>(scale)));
       }
-      // A draw at 1x is at guest pixels.
-      if (scale > 1) {
-        position = SelectResolutionScaleNative(
-            type_float,
-            builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450Floor,
-                                             host_position),
-            position);
-      }
       return builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450FAbs,
                                               position);
     };
-    // The window offset the EDRAM bases carry, which the position includes on the Xenos.
-    spv::Id param_gen_window_offset = spv::NoResult;
-    if (window_offset_in_edram_base_) {
-      id_vector_temp_.clear();
-      id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantParamGenWindowOffset));
-      param_gen_window_offset = builder_->createLoad(
-          builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
-                                      id_vector_temp_),
-          spv::NoPrecision);
-    }
-    auto add_param_gen_window_offset = [&](spv::Id position, unsigned int component) {
-      if (param_gen_window_offset == spv::NoResult) {
-        return position;
-      }
-      return builder_->createBinOp(
-          spv::OpFAdd, type_float, position,
-          builder_->createCompositeExtract(param_gen_window_offset, type_float, component));
-    };
-    spv::Id param_gen_x =
-        add_param_gen_window_offset(param_gen_position(0, draw_resolution_scale_x_), 0);
+    spv::Id param_gen_x = param_gen_position(0, draw_resolution_scale_x_);
     if (!modification.pixel.param_gen_point) {
       REX_ASSERT(input_front_facing_ != spv::NoResult);
       param_gen_x = builder_->createTriOp(
@@ -3765,8 +3356,7 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
                                     builder_->createUnaryOp(spv::OpBitcast, type_uint, param_gen_x),
                                     const_sign_bit)));
     }
-    spv::Id param_gen_y =
-        add_param_gen_window_offset(param_gen_position(1, draw_resolution_scale_y_), 1);
+    spv::Id param_gen_y = param_gen_position(1, draw_resolution_scale_y_);
     if (modification.pixel.param_gen_point) {
       param_gen_y = builder_->createUnaryOp(
           spv::OpBitcast, type_float,
@@ -3825,40 +3415,8 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
   }
 }
 
-bool SPIRVShaderTranslator::UsesSubgroupVotes() const {
-  if (!subgroup_vote_control_flow_ || features_.spirv_version < spv::Spv_1_3) {
-    return false;
-  }
-  VkShaderStageFlagBits stage = VK_SHADER_STAGE_VERTEX_BIT;
-  if (IsPixelShader()) {
-    stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-  } else if (IsSPIRVTessEvalShader()) {
-    stage = VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT;
-  } else if (IsSPIRVComputeShader()) {
-    stage = VK_SHADER_STAGE_COMPUTE_BIT;
-  }
-  return (features_.subgroup_vote_stages & stage) != 0;
-}
-
-spv::Id SPIRVShaderTranslator::SubgroupVotePredicate(bool condition, bool all) {
-  builder_->addCapability(spv::CapabilityGroupNonUniformVote);
-  spv::Id predicate = builder_->createLoad(var_main_predicate_, spv::NoPrecision);
-  if (!condition) {
-    predicate = builder_->createUnaryOp(spv::OpLogicalNot, type_bool, predicate);
-  }
-  return builder_->createBinOp(all ? spv::OpGroupNonUniformAll : spv::OpGroupNonUniformAny,
-                               type_bool, builder_->makeUintConstant(spv::ScopeSubgroup),
-                               predicate);
-}
-
 void SPIRVShaderTranslator::UpdateExecConditionals(ParsedExecInstruction::Type type,
-                                                   u32 bool_constant_index, bool condition,
-                                                   bool is_jump) {
-  PredicateVote predicate_vote = PredicateVote::kPerLane;
-  if (type == ParsedExecInstruction::Type::kPredicated && UsesSubgroupVotes()) {
-    predicate_vote = is_jump ? PredicateVote::kAll : PredicateVote::kAny;
-  }
-
+                                                   u32 bool_constant_index, bool condition) {
   if (type == ParsedExecInstruction::Type::kConditional) {
     if (cf_exec_conditional_merge_ && cf_exec_bool_constant_or_predicate_ == bool_constant_index &&
         cf_exec_condition_ == condition) {
@@ -3867,7 +3425,7 @@ void SPIRVShaderTranslator::UpdateExecConditionals(ParsedExecInstruction::Type t
   } else if (type == ParsedExecInstruction::Type::kPredicated) {
     if (!cf_exec_predicate_written_ && cf_exec_conditional_merge_ &&
         cf_exec_bool_constant_or_predicate_ == kCFExecBoolConstantPredicate &&
-        cf_exec_condition_ == condition && cf_exec_predicate_vote_ == predicate_vote) {
+        cf_exec_condition_ == condition) {
       return;
     }
   } else {
@@ -3885,7 +3443,6 @@ void SPIRVShaderTranslator::UpdateExecConditionals(ParsedExecInstruction::Type t
 
   StartNewBlockIfTerminated();
   spv::Id condition_id;
-  bool branch_condition = condition;
   if (type == ParsedExecInstruction::Type::kConditional) {
     id_vector_temp_.clear();
     id_vector_temp_.push_back(const_int_0_);
@@ -3905,14 +3462,8 @@ void SPIRVShaderTranslator::UpdateExecConditionals(ParsedExecInstruction::Type t
         const_uint_0_);
     cf_exec_bool_constant_or_predicate_ = bool_constant_index;
   } else if (type == ParsedExecInstruction::Type::kPredicated) {
-    if (predicate_vote == PredicateVote::kPerLane) {
-      condition_id = builder_->createLoad(var_main_predicate_, spv::NoPrecision);
-    } else {
-      condition_id = SubgroupVotePredicate(condition, predicate_vote == PredicateVote::kAll);
-      branch_condition = true;
-    }
+    condition_id = builder_->createLoad(var_main_predicate_, spv::NoPrecision);
     cf_exec_bool_constant_or_predicate_ = kCFExecBoolConstantPredicate;
-    cf_exec_predicate_vote_ = predicate_vote;
   } else {
     REX_UNHANDLED_CASE(type);
     return;
@@ -3923,68 +3474,41 @@ void SPIRVShaderTranslator::UpdateExecConditionals(ParsedExecInstruction::Type t
   builder_->createSelectionMerge(cf_exec_conditional_merge_, spv::SelectionControlDontFlattenMask);
   spv::Block& inner_block = builder_->makeNewBlock();
   builder_->createConditionalBranch(condition_id,
-                                    branch_condition ? &inner_block : cf_exec_conditional_merge_,
-                                    branch_condition ? cf_exec_conditional_merge_ : &inner_block);
+                                    condition ? &inner_block : cf_exec_conditional_merge_,
+                                    condition ? cf_exec_conditional_merge_ : &inner_block);
   builder_->setBuildPoint(&inner_block);
 }
 
-void SPIRVShaderTranslator::UpdateInstructionPredication(bool predicated, bool condition,
-                                                         PredicateVote vote) {
+void SPIRVShaderTranslator::UpdateInstructionPredication(bool predicated, bool condition) {
   if (!predicated) {
     CloseInstructionPredication();
     return;
   }
 
   if (cf_instruction_predicate_merge_) {
-    if (cf_instruction_predicate_condition_ == condition &&
-        cf_instruction_predicate_vote_ == vote) {
+    if (cf_instruction_predicate_condition_ == condition) {
       return;
     }
     CloseInstructionPredication();
   }
 
-  // An exec run for the whole subgroup if any lane passes still needs the check per lane.
   if (!cf_exec_predicate_written_ && cf_exec_conditional_merge_ &&
       cf_exec_bool_constant_or_predicate_ == kCFExecBoolConstantPredicate &&
-      cf_exec_condition_ == condition &&
-      (cf_exec_predicate_vote_ != PredicateVote::kAny || vote == PredicateVote::kAny)) {
+      cf_exec_condition_ == condition) {
     return;
   }
 
   cf_instruction_predicate_condition_ = condition;
-  cf_instruction_predicate_vote_ = vote;
   StartNewBlockIfTerminated();
-  spv::Id predicate_id;
-  bool branch_condition = condition;
-  if (vote == PredicateVote::kPerLane) {
-    predicate_id = builder_->createLoad(var_main_predicate_, spv::NoPrecision);
-  } else {
-    predicate_id = SubgroupVotePredicate(condition, vote == PredicateVote::kAll);
-    branch_condition = true;
-  }
+  spv::Id predicate_id = builder_->createLoad(var_main_predicate_, spv::NoPrecision);
   spv::Block& predicated_block = builder_->makeNewBlock();
   cf_instruction_predicate_merge_ =
       new spv::Block(builder_->getUniqueId(), builder_->getBuildPoint()->getParent());
   builder_->createSelectionMerge(cf_instruction_predicate_merge_, spv::SelectionControlMaskNone);
   builder_->createConditionalBranch(
-      predicate_id, branch_condition ? &predicated_block : cf_instruction_predicate_merge_,
-      branch_condition ? cf_instruction_predicate_merge_ : &predicated_block);
+      predicate_id, condition ? &predicated_block : cf_instruction_predicate_merge_,
+      condition ? cf_instruction_predicate_merge_ : &predicated_block);
   builder_->setBuildPoint(&predicated_block);
-}
-
-void SPIRVShaderTranslator::StoreTextureFetchResult(const ParsedTextureFetchInstruction& instr,
-                                                    spv::Id value, bool run_for_subgroup) {
-  if (!run_for_subgroup) {
-    StoreResult(instr.result, value);
-    return;
-  }
-  spv::Id predicate = builder_->createLoad(var_main_predicate_, spv::NoPrecision);
-  if (!instr.predicate_condition) {
-    predicate = builder_->createUnaryOp(spv::OpLogicalNot, type_bool, predicate);
-  }
-  SPIRVBuilder::IfBuilder predicate_if(predicate, spv::SelectionControlMaskNone, *builder_);
-  StoreResult(instr.result, value);
-  predicate_if.MakeEndIf();
 }
 
 void SPIRVShaderTranslator::CloseInstructionPredication() {

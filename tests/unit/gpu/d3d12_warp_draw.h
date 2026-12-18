@@ -33,7 +33,6 @@
 #include <cstring>
 #include <functional>
 #include <limits>
-#include <optional>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -42,11 +41,9 @@
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
 
-#include "gpu/xenos/d3d12/zpd_counter_buffer.h"
 #include "gpu/xenos/pipeline/shader/dxbc.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
-#include "gpu/xenos/zpd_interlock_counter.h"
 
 namespace rex::test {
 
@@ -54,33 +51,20 @@ using Float4 = std::array<rex::f32, 4>;
 
 /** The guest state of one draw. */
 struct WARPDraw {
-  /** The float constants the shader uses, which must be from 0 without gaps. */
   std::array<Float4, 8> constants = {};
   rex::xenos::TextureFetch fetch = {};
   /** GetTextureConversionBits of the texture of every fetch, added to the WARPTexture's. */
   rex::u32 texture_conversion_bits = 0;
   /** The signs of the texture of every fetch, 2 bits per component. */
   rex::u8 texture_swizzled_signs = 0;
-  /** SystemConstants::color_conversion of the target. */
-  rex::u32 color_conversion = 0;
-  /** SystemConstants::color_exp_bias and color_alpha_exp_bias of the target. */
-  rex::f32 color_exp_bias = 1.0f;
-  rex::f32 color_alpha_exp_bias = 1.0f;
-  /** SystemConstants::color_float16_bits. */
-  rex::u32 color_float16_bits = 0;
   /** SystemConstants::alpha_to_mask. */
   rex::u32 alpha_to_mask = 0;
   rex::xenos::CompareFunction alpha_function = rex::xenos::CompareFunction::kAlways;
   rex::f32 alpha_reference = 0.0f;
-  /** SystemConstants::draw_resolution_scale_native. */
-  rex::u32 draw_resolution_scale_native = 0;
   /** VGT_INDX_OFFSET for a translated vertex shader. */
   rex::u32 vertex_index_offset = 0;
   /** User clip plane 0 for one. */
   Float4 user_clip_plane = {};
-  /** The pixels drawn, all of them by default. */
-  std::optional<D3D12_RECT> scissor;
-  std::array<rex::f32, 2> param_gen_window_offset = {};
 };
 
 /** A float4 texture bound to every texture fetch of the shader, as a 2D array, or as 3D. */
@@ -90,14 +74,12 @@ struct WARPTexture {
   rex::u32 mip_count = 1;
   /** Whether the filters are linear, between mips too. */
   bool linear = false;
-  /** Whether the translated shader takes the texture as a scaled resolve. */
-  bool resolution_scaled = false;
-  /** Whether it takes it as a scaled resolve the size of the scissor. */
-  bool scissor_sized = false;
-  /** Whether it takes the fetch constant as point sampled. */
-  bool point_sampled = false;
   rex::f32 min_lod = 0.0f;
   rex::f32 max_lod = D3D12_FLOAT32_MAX;
+  /** Whether the translated shader takes the texture as a scaled resolve. */
+  bool resolution_scaled = false;
+  /** Whether it takes the fetch constant as point sampled. */
+  bool point_sampled = false;
   /** The border is transparent black. */
   D3D12_TEXTURE_ADDRESS_MODE address_u = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
   D3D12_TEXTURE_ADDRESS_MODE address_v = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
@@ -108,34 +90,12 @@ struct WARPTexture {
   std::function<Float4(rex::u32 mip, rex::u32 x, rex::u32 y, rex::u32 z)> slice_texel;
 };
 
-/** The occlusion query of a ROV draw. */
-struct WARPOcclusionQuery {
-  /** The slot the draw adds its samples to, or zpd_interlock_counter::kNoSlot. */
-  rex::u32 slot = rex::gpu::zpd_interlock_counter::kNoSlot;
-  /** Whether the slot is cleared before the draw, and read back after it. */
-  bool begin = true;
-  bool end = true;
-};
-
-/** The EDRAM of ROV draws, a dword for the one pixel of each draw unless it is shared. */
+/** The EDRAM of ROV draws, a dword for the one pixel of each draw. */
 struct WARPEDRAM {
   /** The contents before the draws, and after them. */
   std::vector<rex::u32> dwords;
   /** Sets the render target constants of a draw. */
   std::function<void(rex::gpu::DXBCShaderTranslator::SystemConstants& system, size_t draw)> set;
-  /** Whether every draw uses all of the contents, at the bases and with the pitch from set. */
-  bool shared = false;
-  /** The coverage samples of a pixel, 4 for 2x and 4x MSAA like the pipelines of the driver. */
-  rex::u32 host_samples = 1;
-  /** The query of every draw, with an occlusion counter buffer bound. No buffer if empty. */
-  std::vector<WARPOcclusionQuery> queries;
-  /** The counters of every slot read back, zpd_interlock_counter::kCopies for each. */
-  std::vector<rex::u32> query_readback;
-
-  /** The samples of a query slot after the draws. */
-  rex::u64 GetSamples(rex::u32 slot) const {
-    return rex::gpu::d3d12::ZpdCounterBuffer::GetResult(query_readback.data(), slot);
-  }
 };
 
 /** The multisampled target of draws without ROV, resolved to the average of the samples. */
@@ -145,41 +105,10 @@ struct WARPMultisample {
   rex::u32 mask = UINT32_MAX;
 };
 
-/** A compute dispatch with a buffer written and optionally a texture or a buffer read. */
-struct WARPDispatch {
-  std::array<rex::u32, 3> groups = {1, 1, 1};
-  /** The root constants b0 and b1. */
-  std::array<rex::u32, 2> constants = {};
-  /** All of b0 in place of its one constant if not empty. */
-  std::vector<rex::u32> b0_constants;
-  /** The buffer t0 if not empty. */
-  std::vector<rex::u32> source;
-  /** The format of t0 as a buffer, which is raw without one. */
-  DXGI_FORMAT source_format = DXGI_FORMAT_UNKNOWN;
-  rex::u32 source_format_dwords = 1;
-  /**
-   * The 2D texture with tightly packed rows of texels, none without a format. It is t0, or t1 next
-   * to a buffer.
-   */
-  DXGI_FORMAT texture_format = DXGI_FORMAT_UNKNOWN;
-  rex::u32 texture_width = 0;
-  rex::u32 texture_height = 0;
-  std::vector<rex::u8> texels;
-  /** The contents of u0 before the dispatch, and after it. */
-  std::vector<rex::u32> buffer;
-  /** The format of u0, a raw buffer without one. */
-  DXGI_FORMAT buffer_format = DXGI_FORMAT_UNKNOWN;
-  rex::u32 buffer_format_dwords = 1;
-  /** With a format, u0 is a 2D texture with the size of the other one and the buffer its texels. */
-  DXGI_FORMAT dest_texture_format = DXGI_FORMAT_UNKNOWN;
-};
-
-/** A tessellated draw of a translated domain shader, or one with a geometry shader. */
+/** A tessellated draw of a translated domain shader. */
 struct WARPPatchDraw {
   D3D12_SHADER_BYTECODE vertex_shader = {};
   D3D12_SHADER_BYTECODE hull_shader = {};
-  D3D12_SHADER_BYTECODE geometry_shader = {};
-  D3D12_PRIMITIVE_TOPOLOGY_TYPE topology_type = D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH;
   D3D_PRIMITIVE_TOPOLOGY topology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
   std::vector<rex::u32> indices;
   std::array<Float4, 8> constants = {};
@@ -238,28 +167,6 @@ class WARPDevice {
   }
 
   bool IsAvailable() const { return device_ != nullptr; }
-  ID3D12Device* GetDevice() const { return device_.Get(); }
-  ID3D12CommandQueue* GetQueue() const { return queue_.Get(); }
-
-  /** Whether a pixel shader without colors links to a vertex shader that has only a position. */
-  bool CanDrawDepthOnly(std::span<const rex::u8> pixel_shader) const {
-#include "gpu/xenos/shaders/bytecode/d3d12_5_1/fullscreen_cw_vs.h"
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = {};
-    desc.pRootSignature = root_signature_.Get();
-    desc.VS = {kFullscreenCWVS, sizeof(kFullscreenCWVS)};
-    desc.PS = {pixel_shader.data(), pixel_shader.size()};
-    desc.SampleMask = UINT_MAX;
-    desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-    desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-    desc.DepthStencilState.DepthEnable = TRUE;
-    desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-    desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
-    desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-    desc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
-    desc.SampleDesc.Count = 1;
-    ComPtr<ID3D12PipelineState> pipeline;
-    return SUCCEEDED(device_->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipeline)));
-  }
 
   /**
    * Sets the shared memory of the draws from address 0. Reads outside of it are 0.
@@ -298,8 +205,7 @@ class WARPDevice {
    * @param pixel_shader A translation without memory export writes.
    * @param width At most 16.
    * @param vertex_shader Of a triangle covering the target, if the pixel shader has interpolators.
-   * @param edram For a translation with ROV, drawing 1 by 1 pixels unless it is shared.
-   * @param blend Of a translation without ROV, with the target cleared to -12345.
+   * @param edram For a translation with ROV, drawing 1 by 1 pixels without depth and MSAA.
    * @param multisample Of a translation without ROV.
    * @return oC0 of the pixels of every draw, by draw, then Y, then X.
    */
@@ -309,18 +215,15 @@ class WARPDevice {
                                        rex::u32 height, const WARPTexture* texture = nullptr,
                                        std::span<const rex::u8> vertex_shader = {},
                                        WARPEDRAM* edram = nullptr,
-                                       const D3D12_RENDER_TARGET_BLEND_DESC* blend = nullptr,
                                        const WARPMultisample* multisample = nullptr) {
     using SystemConstants = rex::gpu::DXBCShaderTranslator::SystemConstants;
     using rex::u32;
     REQUIRE(width <= 16);
-    REQUIRE((!edram || edram->shared ||
-             (width == 1 && height == 1 && edram->dwords.size() == draws.size())));
-    REQUIRE((!edram || edram->queries.empty() || edram->queries.size() == draws.size()));
+    REQUIRE((!edram || (width == 1 && height == 1 && edram->dwords.size() == draws.size())));
     REQUIRE((!edram || !multisample));
 
-    ComPtr<ID3D12PipelineState> pipeline = CreatePipeline(
-        pixel_shader, vertex_shader, edram ? edram->host_samples : 0, blend, multisample);
+    ComPtr<ID3D12PipelineState> pipeline =
+        CreatePipeline(pixel_shader, vertex_shader, edram != nullptr, multisample);
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> list;
     REQUIRE(SUCCEEDED(
@@ -345,7 +248,6 @@ class WARPDevice {
     SystemConstants system = GetDefaultSystemConstants();
     if (texture) {
       system.textures_resolution_scaled = texture->resolution_scaled ? UINT32_MAX : 0;
-      system.textures_scissor_sized = texture->scissor_sized ? UINT32_MAX : 0;
     }
     const auto set_descriptor_index = [&](u32 index, u32 value) {
       std::memcpy(mapped + kDescriptorIndicesOffset + sizeof(u32) * index, &value, sizeof(value));
@@ -367,8 +269,6 @@ class WARPDevice {
                                                  : 0));
       std::ranges::fill(system.texture_swizzled_signs,
                         u32{draws[i].texture_swizzled_signs} * 0x01010101);
-      system.color_conversion[0] = draws[i].color_conversion;
-      system.color_float16_bits = draws[i].color_float16_bits;
       system.alpha_to_mask = draws[i].alpha_to_mask;
       system.flags &= ~(std::to_underlying(rex::xenos::CompareFunction::kAlways)
                         << rex::gpu::DXBCShaderTranslator::kSysFlagAlphaPassIfLessShift);
@@ -378,21 +278,14 @@ class WARPDevice {
         system.flags |= rex::gpu::DXBCShaderTranslator::kSysFlagSharedMemoryIsUAV;
       }
       system.alpha_test_reference = draws[i].alpha_reference;
-      system.draw_resolution_scale_native = draws[i].draw_resolution_scale_native;
       if (multisample) {
         system.sample_count_log2[0] = multisample->samples >= 4;
         system.sample_count_log2[1] = multisample->samples >= 2;
       }
-      system.color_exp_bias[0] = draws[i].color_exp_bias;
-      system.color_alpha_exp_bias[0] = draws[i].color_alpha_exp_bias;
       system.vertex_index_offset = draws[i].vertex_index_offset;
-      std::ranges::copy(draws[i].param_gen_window_offset, system.param_gen_window_offset);
       std::ranges::copy(draws[i].user_clip_plane, system.user_clip_planes[0]);
       if (edram) {
-        system.edram_rt_base_dwords_scaled[0] = edram->shared ? 0 : static_cast<u32>(i);
-        if (!edram->queries.empty()) {
-          system.zpd_counter_index = edram->queries[i].slot;
-        }
+        system.edram_rt_base_dwords_scaled[0] = static_cast<u32>(i);
         edram->set(system, i);
       }
       std::memcpy(draw + kSystemOffset, &system, sizeof(system));
@@ -430,30 +323,6 @@ class WARPDevice {
                  D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     }
     WriteEDRAMView(views.Get(), edram_buffer.Get(), edram_size);
-
-    rex::gpu::d3d12::ZpdCounterBuffer query_counters;
-    ComPtr<ID3D12Resource> query_readback;
-    u32 query_readback_size = 0;
-    if (edram && !edram->queries.empty()) {
-      u32 slot_count = 1;
-      for (const WARPOcclusionQuery& query : edram->queries) {
-        if (query.slot != rex::gpu::zpd_interlock_counter::kNoSlot) {
-          slot_count = std::max(slot_count, query.slot + 1);
-        }
-      }
-      REQUIRE(query_counters.Create(device_.Get(), D3D12_HEAP_FLAG_NONE, slot_count));
-      query_readback_size = rex::gpu::zpd_interlock_counter::kReadbackSlotBytes * slot_count;
-      query_readback = CreateBuffer(query_readback_size, D3D12_HEAP_TYPE_READBACK,
-                                    D3D12_RESOURCE_STATE_COPY_DEST);
-    }
-    WriteZpdCounterView(views.Get(), query_counters);
-    const auto transition_query_counters = [&](D3D12_RESOURCE_STATES state) {
-      const D3D12_RESOURCE_STATES old_state = query_counters.SetState(state);
-      if (old_state != state) {
-        Transition(list.Get(), query_counters.Get(), old_state, state);
-      }
-    };
-    const auto copy_buffer = [&](auto... args) { list->CopyBufferRegion(args...); };
 
     D3D12_RESOURCE_DESC target_desc = {};
     target_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
@@ -499,6 +368,7 @@ class WARPDevice {
         0.0f, 0.0f, static_cast<rex::f32>(width), static_cast<rex::f32>(height), 0.0f, 1.0f};
     const D3D12_RECT scissor = {0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
     list->RSSetViewports(1, &viewport);
+    list->RSSetScissorRects(1, &scissor);
     if (!edram) {
       list->OMSetRenderTargets(1, &target_view, TRUE, nullptr);
     }
@@ -510,22 +380,7 @@ class WARPDevice {
       // The sentinel of a pixel the shader discards.
       constexpr rex::f32 kClear[] = {-12345.0f, -12345.0f, -12345.0f, -12345.0f};
       list->ClearRenderTargetView(target_view, kClear, 0, nullptr);
-      const WARPOcclusionQuery* const query =
-          query_counters.IsCreated() ? &edram->queries[i] : nullptr;
-      const bool query_counted = query && query->slot != rex::gpu::zpd_interlock_counter::kNoSlot;
-      if (query_counted && query->begin) {
-        transition_query_counters(D3D12_RESOURCE_STATE_COPY_DEST);
-        query_counters.Clear(query->slot, copy_buffer);
-      }
-      if (query) {
-        transition_query_counters(D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-      }
-      list->RSSetScissorRects(1, draws[i].scissor ? &*draws[i].scissor : &scissor);
       list->DrawInstanced(3, 1, 0, 0);
-      if (query_counted && query->end) {
-        transition_query_counters(D3D12_RESOURCE_STATE_COPY_SOURCE);
-        query_counters.CopyToReadback(query->slot, query_readback.Get(), copy_buffer);
-      }
       D3D12_RESOURCE_STATES target_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
       if (multisample) {
         Transition(list.Get(), multisample_target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
@@ -577,22 +432,13 @@ class WARPDevice {
       std::memcpy(edram->dwords.data(), edram_mapped, edram_size);
       edram_readback->Unmap(0, &written);
     }
-    if (query_readback) {
-      void* query_mapped = nullptr;
-      REQUIRE(SUCCEEDED(query_readback->Map(0, nullptr, &query_mapped)));
-      edram->query_readback.resize(query_readback_size / sizeof(u32));
-      std::memcpy(edram->query_readback.data(), query_mapped, query_readback_size);
-      query_readback->Unmap(0, &written);
-    }
     return results;
   }
 
   /**
-   * Draws patches with a translated domain shader, capturing what the tessellator makes of them, or
-   * with a geometry shader, capturing what it emits.
+   * Draws patches with a translated domain shader, capturing what the tessellator makes of them.
    *
-   * @param domain_shader Empty for a geometry shader draw.
-   * @param interpolator_count Of the last shader.
+   * @param interpolator_count Of the domain shader.
    * @return The position and the interpolators of every vertex, by primitive.
    */
   std::vector<std::vector<Float4>> RunPatches(std::span<const rex::u8> domain_shader,
@@ -687,216 +533,9 @@ class WARPDevice {
     return vertices;
   }
 
-  /** Runs a compute shader and reads back its buffer. */
-  void Dispatch(std::span<const rex::u8> compute_shader, WARPDispatch& dispatch) {
-    using rex::u32;
-    const bool has_texture = dispatch.texture_format != DXGI_FORMAT_UNKNOWN;
-    const bool has_source = !dispatch.source.empty();
-    const bool has_dest_texture = dispatch.dest_texture_format != DXGI_FORMAT_UNKNOWN;
-    const u32 source_count = u32{has_texture} + u32{has_source};
-    const D3D12_DESCRIPTOR_RANGE ranges[] = {
-        {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0},
-        {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, source_count, 0, 0, 1}};
-    D3D12_ROOT_PARAMETER parameters[3] = {};
-    for (u32 i = 0; i < 2; ++i) {
-      parameters[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-      parameters[i].Constants = {i, 0, 1};
-    }
-    if (!dispatch.b0_constants.empty()) {
-      parameters[0].Constants.Num32BitValues = static_cast<UINT>(dispatch.b0_constants.size());
-    }
-    parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    parameters[2].DescriptorTable = {source_count ? 2u : 1u, ranges};
-    D3D12_ROOT_SIGNATURE_DESC root_signature_desc = {};
-    root_signature_desc.NumParameters = static_cast<UINT>(std::size(parameters));
-    root_signature_desc.pParameters = parameters;
-    ComPtr<ID3DBlob> blob;
-    ComPtr<ID3DBlob> error;
-    ComPtr<ID3D12RootSignature> root_signature;
-    REQUIRE(
-        SUCCEEDED(serialize_(&root_signature_desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)));
-    REQUIRE(SUCCEEDED(device_->CreateRootSignature(
-        0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root_signature))));
-    D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc = {};
-    pipeline_desc.pRootSignature = root_signature.Get();
-    pipeline_desc.CS = {compute_shader.data(), compute_shader.size()};
-    ComPtr<ID3D12PipelineState> pipeline;
-    REQUIRE(
-        SUCCEEDED(device_->CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(&pipeline))));
-    ComPtr<ID3D12CommandAllocator> allocator;
-    ComPtr<ID3D12GraphicsCommandList> list;
-    REQUIRE(SUCCEEDED(
-        device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))));
-    REQUIRE(SUCCEEDED(device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(),
-                                                 pipeline.Get(), IID_PPV_ARGS(&list))));
-    ComPtr<ID3D12DescriptorHeap> views =
-        CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 3, true);
-    D3D12_CPU_DESCRIPTOR_HANDLE view = views->GetCPUDescriptorHandleForHeapStart();
-
-    const u32 buffer_size = static_cast<u32>(sizeof(u32) * dispatch.buffer.size());
-    ComPtr<ID3D12Resource> buffer_upload =
-        CreateBuffer(buffer_size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
-    ComPtr<ID3D12Resource> buffer =
-        CreateBuffer(buffer_size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST, true);
-    ComPtr<ID3D12Resource> buffer_readback =
-        CreateBuffer(buffer_size, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
-    void* mapped = nullptr;
-    REQUIRE(SUCCEEDED(buffer_upload->Map(0, nullptr, &mapped)));
-    std::memcpy(mapped, dispatch.buffer.data(), buffer_size);
-    buffer_upload->Unmap(0, nullptr);
-    list->CopyBufferRegion(buffer.Get(), 0, buffer_upload.Get(), 0, buffer_size);
-    Transition(list.Get(), buffer.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
-               D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    D3D12_UNORDERED_ACCESS_VIEW_DESC buffer_view = {};
-    buffer_view.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-    if (dispatch.buffer_format == DXGI_FORMAT_UNKNOWN) {
-      buffer_view.Format = DXGI_FORMAT_R32_TYPELESS;
-      buffer_view.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-      buffer_view.Buffer.NumElements = static_cast<UINT>(dispatch.buffer.size());
-    } else {
-      buffer_view.Format = dispatch.buffer_format;
-      buffer_view.Buffer.NumElements =
-          static_cast<UINT>(dispatch.buffer.size() / dispatch.buffer_format_dwords);
-    }
-    ComPtr<ID3D12Resource> dest_texture;
-    D3D12_PLACED_SUBRESOURCE_FOOTPRINT dest_footprint = {};
-    rex::u64 dest_row_size = 0;
-    ComPtr<ID3D12Resource> dest_texture_readback;
-    if (has_dest_texture) {
-      D3D12_RESOURCE_DESC desc = {};
-      desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-      desc.Width = dispatch.texture_width;
-      desc.Height = dispatch.texture_height;
-      desc.DepthOrArraySize = 1;
-      desc.MipLevels = 1;
-      desc.Format = dispatch.dest_texture_format;
-      desc.SampleDesc.Count = 1;
-      desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-      dest_texture =
-          CreateResource(desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-      rex::u64 size = 0;
-      device_->GetCopyableFootprints(&desc, 0, 1, 0, &dest_footprint, nullptr, &dest_row_size,
-                                     &size);
-      REQUIRE(buffer_size == dest_row_size * dispatch.texture_height);
-      dest_texture_readback =
-          CreateBuffer(size, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
-      device_->CreateUnorderedAccessView(dest_texture.Get(), nullptr, nullptr, view);
-    } else {
-      device_->CreateUnorderedAccessView(buffer.Get(), nullptr, &buffer_view, view);
-    }
-
-    ComPtr<ID3D12Resource> source;
-    if (has_source) {
-      const u32 source_size = static_cast<u32>(sizeof(u32) * dispatch.source.size());
-      source = CreateBuffer(source_size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
-      REQUIRE(SUCCEEDED(source->Map(0, nullptr, &mapped)));
-      std::memcpy(mapped, dispatch.source.data(), source_size);
-      source->Unmap(0, nullptr);
-      D3D12_SHADER_RESOURCE_VIEW_DESC source_view = {};
-      source_view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-      source_view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-      if (dispatch.source_format == DXGI_FORMAT_UNKNOWN) {
-        source_view.Format = DXGI_FORMAT_R32_TYPELESS;
-        source_view.Buffer.NumElements = static_cast<UINT>(dispatch.source.size());
-        source_view.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
-      } else {
-        source_view.Format = dispatch.source_format;
-        source_view.Buffer.NumElements =
-            static_cast<UINT>(dispatch.source.size() / dispatch.source_format_dwords);
-      }
-      view.ptr += device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-      device_->CreateShaderResourceView(source.Get(), &source_view, view);
-    }
-
-    ComPtr<ID3D12Resource> texture;
-    ComPtr<ID3D12Resource> texture_upload;
-    if (has_texture) {
-      D3D12_RESOURCE_DESC desc = {};
-      desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-      desc.Width = dispatch.texture_width;
-      desc.Height = dispatch.texture_height;
-      desc.DepthOrArraySize = 1;
-      desc.MipLevels = 1;
-      desc.Format = dispatch.texture_format;
-      desc.SampleDesc.Count = 1;
-      texture = CreateResource(desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
-      D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
-      rex::u64 row_size = 0;
-      rex::u64 size = 0;
-      device_->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, &row_size, &size);
-      REQUIRE(dispatch.texels.size() == row_size * dispatch.texture_height);
-      texture_upload =
-          CreateBuffer(size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
-      REQUIRE(SUCCEEDED(texture_upload->Map(0, nullptr, &mapped)));
-      for (u32 y = 0; y < dispatch.texture_height; ++y) {
-        std::memcpy(static_cast<rex::u8*>(mapped) + size_t{footprint.Footprint.RowPitch} * y,
-                    dispatch.texels.data() + row_size * y, row_size);
-      }
-      texture_upload->Unmap(0, nullptr);
-      D3D12_TEXTURE_COPY_LOCATION from = {};
-      from.pResource = texture_upload.Get();
-      from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-      from.PlacedFootprint = footprint;
-      D3D12_TEXTURE_COPY_LOCATION to = {};
-      to.pResource = texture.Get();
-      to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-      list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
-      Transition(list.Get(), texture.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
-                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-      view.ptr += device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-      device_->CreateShaderResourceView(texture.Get(), nullptr, view);
-    }
-
-    ID3D12DescriptorHeap* const heap = views.Get();
-    list->SetDescriptorHeaps(1, &heap);
-    list->SetComputeRootSignature(root_signature.Get());
-    for (u32 i = 0; i < 2; ++i) {
-      list->SetComputeRoot32BitConstant(i, dispatch.constants[i], 0);
-    }
-    if (!dispatch.b0_constants.empty()) {
-      list->SetComputeRoot32BitConstants(0, static_cast<UINT>(dispatch.b0_constants.size()),
-                                         dispatch.b0_constants.data(), 0);
-    }
-    list->SetComputeRootDescriptorTable(2, views->GetGPUDescriptorHandleForHeapStart());
-    list->Dispatch(dispatch.groups[0], dispatch.groups[1], dispatch.groups[2]);
-    if (has_dest_texture) {
-      Transition(list.Get(), dest_texture.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                 D3D12_RESOURCE_STATE_COPY_SOURCE);
-      D3D12_TEXTURE_COPY_LOCATION from = {};
-      from.pResource = dest_texture.Get();
-      from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-      D3D12_TEXTURE_COPY_LOCATION to = {};
-      to.pResource = dest_texture_readback.Get();
-      to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-      to.PlacedFootprint = dest_footprint;
-      list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
-      Execute(list.Get());
-      REQUIRE(SUCCEEDED(dest_texture_readback->Map(0, nullptr, &mapped)));
-      for (u32 y = 0; y < dispatch.texture_height; ++y) {
-        std::memcpy(
-            reinterpret_cast<rex::u8*>(dispatch.buffer.data()) + dest_row_size * y,
-            static_cast<const rex::u8*>(mapped) + size_t{dest_footprint.Footprint.RowPitch} * y,
-            dest_row_size);
-      }
-      const D3D12_RANGE unwritten = {};
-      dest_texture_readback->Unmap(0, &unwritten);
-      return;
-    }
-    Transition(list.Get(), buffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-               D3D12_RESOURCE_STATE_COPY_SOURCE);
-    list->CopyBufferRegion(buffer_readback.Get(), 0, buffer.Get(), 0, buffer_size);
-    Execute(list.Get());
-
-    REQUIRE(SUCCEEDED(buffer_readback->Map(0, nullptr, &mapped)));
-    std::memcpy(dispatch.buffer.data(), mapped, buffer_size);
-    const D3D12_RANGE written = {};
-    buffer_readback->Unmap(0, &written);
-  }
-
  private:
   static constexpr rex::u32 kEDRAMDescriptor = 2;
-  static constexpr rex::u32 kZpdCounterDescriptor = 3;
-  static constexpr rex::u32 kTextureDescriptor = 4;
+  static constexpr rex::u32 kTextureDescriptor = 3;
 
   static rex::u32 AlignUp(rex::u32 value, rex::u32 alignment) {
     return (value + alignment - 1) / alignment * alignment;
@@ -909,7 +548,6 @@ class WARPDevice {
     system.flags = Translator::kSysFlagAlphaPassIfLess | Translator::kSysFlagAlphaPassIfEqual |
                    Translator::kSysFlagAlphaPassIfGreater | Translator::kSysFlagWNotReciprocal;
     system.line_loop_closing_index = UINT32_MAX;
-    system.zpd_counter_index = rex::gpu::zpd_interlock_counter::kNoSlot;
     system.vertex_index_max = UINT32_MAX;
     std::fill_n(system.ndc_scale, 3, 1.0f);
     std::fill_n(system.color_exp_bias, 4, 1.0f);
@@ -980,7 +618,7 @@ class WARPDevice {
     };
     const D3D12_DESCRIPTOR_RANGE view_ranges[] = {
         range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, SRVSpace::kMain, 0),
-        range(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 3, SRVSpace::kMain, 1),
+        range(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 2, SRVSpace::kMain, 1),
         range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, SRVSpace::kBindlessTextures2DArray, 0),
         range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, SRVSpace::kBindlessTextures3D, 0),
     };
@@ -1006,11 +644,8 @@ class WARPDevice {
         0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root_signature_))));
   }
 
-  /** With rov_samples, for ROV with that many coverage samples. */
   ComPtr<ID3D12PipelineState> CreatePipeline(std::span<const rex::u8> pixel_shader,
-                                             std::span<const rex::u8> vertex_shader,
-                                             rex::u32 rov_samples,
-                                             const D3D12_RENDER_TARGET_BLEND_DESC* blend,
+                                             std::span<const rex::u8> vertex_shader, bool rov,
                                              const WARPMultisample* multisample) {
 #include "gpu/xenos/shaders/bytecode/d3d12_5_1/fullscreen_cw_vs.h"
     D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = {};
@@ -1020,17 +655,12 @@ class WARPDevice {
       desc.VS = {vertex_shader.data(), vertex_shader.size()};
     }
     desc.PS = {pixel_shader.data(), pixel_shader.size()};
-    if (blend) {
-      desc.BlendState.RenderTarget[0] = *blend;
-    }
     desc.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
     desc.SampleMask = UINT_MAX;
     desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
     desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
     desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-    if (rov_samples) {
-      desc.RasterizerState.ForcedSampleCount = rov_samples;
-    } else {
+    if (!rov) {
       desc.NumRenderTargets = 1;
       desc.RTVFormats[0] = DXGI_FORMAT_R32G32B32A32_FLOAT;
     }
@@ -1044,7 +674,7 @@ class WARPDevice {
     return pipeline;
   }
 
-  /** A pipeline that writes the vertices of the last shader to stream output 0. */
+  /** A pipeline that writes the vertices of the domain shader to stream output 0. */
   ComPtr<ID3D12PipelineState> CreatePatchPipeline(std::span<const rex::u8> domain_shader,
                                                   rex::u32 interpolator_count,
                                                   const WARPPatchDraw& draw) {
@@ -1058,13 +688,12 @@ class WARPDevice {
     desc.VS = draw.vertex_shader;
     desc.HS = draw.hull_shader;
     desc.DS = {domain_shader.data(), domain_shader.size()};
-    desc.GS = draw.geometry_shader;
     desc.StreamOutput = {entries.data(), static_cast<UINT>(entries.size()), &stride, 1,
                          D3D12_SO_NO_RASTERIZED_STREAM};
     desc.SampleMask = UINT_MAX;
     desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
     desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-    desc.PrimitiveTopologyType = draw.topology_type;
+    desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH;
     desc.SampleDesc.Count = 1;
     ComPtr<ID3D12PipelineState> pipeline;
     REQUIRE(SUCCEEDED(device_->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipeline))));
@@ -1101,20 +730,6 @@ class WARPDevice {
     const SIZE_T offset = SIZE_T{kEDRAMDescriptor} * device_->GetDescriptorHandleIncrementSize(
                                                          D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     device_->CreateUnorderedAccessView(edram, nullptr, &uav,
-                                       {heap->GetCPUDescriptorHandleForHeapStart().ptr + offset});
-  }
-
-  void WriteZpdCounterView(ID3D12DescriptorHeap* heap,
-                           const rex::gpu::d3d12::ZpdCounterBuffer& counters) {
-    D3D12_UNORDERED_ACCESS_VIEW_DESC uav = {};
-    uav.Format = DXGI_FORMAT_R32_TYPELESS;
-    uav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-    uav.Buffer.NumElements = static_cast<UINT>(counters.GetSize() / sizeof(rex::u32));
-    uav.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-    const SIZE_T offset =
-        SIZE_T{kZpdCounterDescriptor} *
-        device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    device_->CreateUnorderedAccessView(counters.Get(), nullptr, &uav,
                                        {heap->GetCPUDescriptorHandleForHeapStart().ptr + offset});
   }
 
@@ -1213,10 +828,3 @@ class WARPDevice {
 };
 
 }  // namespace rex::test
-
-/** Declares a WARPDevice, skipping the test on hosts without one. */
-#define REQUIRE_WARP(device)                \
-  rex::test::WARPDevice device;             \
-  if (!device.IsAvailable()) {              \
-    SKIP("no software Direct3D 12 device"); \
-  }

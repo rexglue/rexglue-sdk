@@ -181,19 +181,7 @@ class ExtentDraw {
 
   void SetAutoIndices(u32 count) { SetInitiator(xenos::SourceSelect::kAutoIndex, count); }
 
-  u32 Estimate(bool window_offset_in_edram_base = false) {
-    return estimator_.EstimateVertexMaxY(shader_, window_offset_in_edram_base);
-  }
-
-  /** Makes the vertices take a window Y offset. */
-  void SetWindowYOffset(rex::i32 y_offset) {
-    xenos::reg::PA_SU_SC_MODE_CNTL mode{};
-    mode.vtx_window_offset_enable = 1;
-    Set(mode);
-    xenos::reg::PA_SC_WINDOW_OFFSET window_offset{};
-    window_offset.window_y_offset = y_offset;
-    Set(window_offset);
-  }
+  u32 Estimate() { return estimator_.EstimateVertexMaxY(shader_); }
 
   /** Returns the vertex shader runs of a DMA draw: one vfetch each, after one index buffer read. */
   rex::u64 CountExecutions(const std::vector<u32>& indices) {
@@ -395,14 +383,4 @@ REX_TEST_CASE("CPU vertex shader extent estimate", "[gpu][benchmark]") {
   };
 
   WARN("grid estimate: " << estimate);
-}
-
-REX_TEST_CASE("The vertex extent leaves out a window offset in the EDRAM bases",
-              "[gpu][window_offset]") {
-  ExtentDraw draw(PositionUcode());
-  draw.SetVertexYs({100.0f, 400.0f});
-  CHECK(draw.Draw({0, 1}) == 400);
-  draw.SetWindowYOffset(-240);
-  CHECK(draw.Estimate() == 160);
-  CHECK(draw.Estimate(true) == 400);
 }

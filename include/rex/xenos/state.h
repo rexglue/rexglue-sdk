@@ -260,14 +260,6 @@ inline u32 GetInterpolatorSamplingPattern(MSAASamples msaa_samples, SampleContro
   return interpolator_control_sampling_pattern;
 }
 
-/** What screen extent reports are made of (RB_BC_CONTROL::screen_ext_method). */
-// NOLINTNEXTLINE(performance-enum-size): Xenos bit field, MSVC packs per type
-enum class ScreenExtentMethod : u32 {
-  kTiles = 0,         /**< Tiles in the surface clip that pass hierarchical Z. */
-  kUnculledTiles = 1, /**< Tiles in the surface clip. */
-  kPrimitives = 2,    /**< Primitives before the surface clip, the Direct3D default. */
-};
-
 /** VGT output path (VGT_OUTPUT_PATH_CNTL::path_select). */
 // NOLINTNEXTLINE(performance-enum-size): Xenos bit field, MSVC packs per type
 enum class VGTOutputPath : u32 {
@@ -336,19 +328,10 @@ constexpr u32 kResolveAlignmentPixels = 1 << kResolveAlignmentPixelsLog2;
 constexpr u32 kResolveSizeBits = 14;
 constexpr u32 kMaxResolveSize = (1 << kResolveSizeBits) - kResolveAlignmentPixels;
 
-/** D3DCOLORSPACE, with Cr in red, Y in green and Cb in blue if not RGB. */
-// NOLINTNEXTLINE(performance-enum-size): a 32-bit value of the guest
-enum class FrontBufferColorSpace : u32 {
-  kRGB = 0,
-  kYCbCr601 = 1,
-  kYCbCr709 = 2,
-};
-
 // NOLINTNEXTLINE(performance-enum-size): Xenos bit field, MSVC packs per type
 enum class CopyCommand : u32 {
   kRaw = 0,
   kConvert = 1,
-  /** Writes a bit for each component, the result of comparing it with RB_COPY_REF. */
   kConstantOne = 2,
   kNull = 3,
 };

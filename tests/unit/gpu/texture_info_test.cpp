@@ -73,7 +73,7 @@ REX_TEST_CASE("texture descriptions differing in 1 field hash differently", "[gp
   CHECK(first.info->Hash() != second.info->Hash());
 }
 
-REX_TEST_CASE("The 8-bit alias formats map to the formats they alias", "[gpu][texture_format]") {
+REX_TEST_CASE("The 8-bit alias formats map to the formats they alias", "[gpu]") {
   using rex::xenos::TextureFormat;
   static_assert(rex::xenos::GetAliasBaseFormat(TextureFormat::k_8_A) == TextureFormat::k_8);
   CHECK(rex::xenos::GetAliasBaseFormat(TextureFormat::k_8_B) == TextureFormat::k_8);

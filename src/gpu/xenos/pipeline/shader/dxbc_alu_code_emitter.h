@@ -8,14 +8,13 @@
  *
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  *
- * @modified    Rien Gupta, 2026 - Moved the code emitter of the DXBC shader translator here
+ * @modified    Rien Gupta, 2026 - The code emitter of the DXBC shader translator
  */
 
 #pragma once
 
-#include <array>
+#include <cstdint>
 
-#include <rex/assert.h>
 #include <rex/types.h>
 
 #include "gpu/xenos/pipeline/shader/alu_precision_code.h"
@@ -38,8 +37,6 @@ class DXBCShaderTranslator::ALUCodeEmitter {
   ALUCodeEmitter& operator=(const ALUCodeEmitter&) = delete;
 
   Value Constant(u32 value) { return dxbc::Src::LU(value); }
-  /** One for each component of the mask, at its position. */
-  Value Constants(const std::array<u32, 4>& values) { return dxbc::Src::LP(values.data()); }
   Value Int(alu::IntOp op, const Value& a, const Value& b) {
     const auto [dest, result] = NewValue();
     switch (op) {
@@ -64,8 +61,8 @@ class DXBCShaderTranslator::ALUCodeEmitter {
       case alu::IntOp::kSubtract:
         a_.OpIAdd(dest, a, -b);
         break;
-      case alu::IntOp::kMultiply:
-        a_.OpUMul(dxbc::Dest::Null(), dest, a, b);
+      case alu::IntOp::kMultiplyHigh:
+        a_.OpUMul(dest, dxbc::Dest::Null(), a, b);
         break;
       case alu::IntOp::kMultiplyHigh:
         a_.OpUMul(dest, dxbc::Dest::Null(), a, b);
@@ -97,9 +94,6 @@ class DXBCShaderTranslator::ALUCodeEmitter {
       case alu::IntCompare::kLess:
         a_.OpULT(dest, a, b);
         break;
-      case alu::IntCompare::kGreaterEqual:
-        a_.OpUGE(dest, a, b);
-        break;
       case alu::IntCompare::kGreater:
         a_.OpULT(dest, b, a);
         break;
@@ -119,16 +113,6 @@ class DXBCShaderTranslator::ALUCodeEmitter {
     const auto [dest, first_bit_high] = NewValue();
     a_.OpFirstBitHi(dest, value);
     return Int(alu::IntOp::kXor, first_bit_high, Constant(31));
-  }
-  std::array<Value, 4> Coefficients(alu::ScalarEstimateOp op, const Value& segment) {
-    REX_ASSERT(segment.type == dxbc::OperandType::kTemp && !segment.absolute && !segment.negate);
-    translator_.estimate_coefficients_used_ = true;
-    const u32 row_temp = PushTemp();
-    a_.OpMov(dxbc::Dest::R(row_temp),
-             dxbc::Src::ICB(dxbc::Index(segment.index_1d.index, segment.swizzle & 3,
-                                        static_cast<u32>(op) * 32)));
-    return {dxbc::Src::R(row_temp, dxbc::Src::kXXXX), dxbc::Src::R(row_temp, dxbc::Src::kYYYY),
-            dxbc::Src::R(row_temp, dxbc::Src::kZZZZ), dxbc::Src::R(row_temp, dxbc::Src::kWWWW)};
   }
   /** Applies float modifiers before the value is used as bits. */
   Value Bits(const Value& value) {

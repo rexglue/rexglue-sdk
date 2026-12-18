@@ -52,18 +52,6 @@ inline u32 GetPackedMipLevel(u32 width, u32 height) {
   return log2_size > 4 ? log2_size - 4 : 0;
 }
 
-/**
- * Returns the row pitch alignment of linear textures in blocks, so rows of 96 bpp blocks stay whole
- * blocks.
- *
- * @param block_width For level 0 of compressed textures, which is aligned to 256 bytes and 32
- *     texels. Mips are aligned to 256 bytes and 32 blocks.
- */
-constexpr u32 GetTextureLinearRowAlignmentBlocks(u32 bytes_per_block, u32 block_width = 1) {
-  return std::max(xenos::kTextureLinearRowAlignmentBytes / std::max(bytes_per_block, u32(1)),
-                  xenos::kTextureTileWidthHeight / std::max(block_width, u32(1)));
-}
-
 /** Whether the format is another one whose components the console filters with 16 bits. */
 constexpr bool IsExpandedTo16Format(xenos::TextureFormat format) {
   return format >= xenos::TextureFormat::k_8_8_8_8_AS_16_16_16_16 &&
@@ -165,8 +153,8 @@ inline u32 GetTiledAddressLowerBound2D(u32 left, u32 top, u32 pitch, u32 bytes_p
 }
 
 /**
- * Returns the lowest address a 3D region can touch, the first stored row of its first 32x32x4
- * tile. The offset is in bytes.
+ * Returns the lowest address a 3D region can touch, the origin of its first 32x32x4 tile. The
+ * offset is in bytes.
  *
  * @param left Left edge in blocks.
  * @param top Top edge in blocks.
@@ -176,15 +164,11 @@ inline u32 GetTiledAddressLowerBound2D(u32 left, u32 top, u32 pitch, u32 bytes_p
  */
 inline u32 GetTiledAddressLowerBound3D(u32 left, u32 top, u32 front, u32 pitch, u32 height,
                                        u32 bytes_per_block_log2) {
-  u32 front_aligned = front & ~(xenos::kTextureTileDepth - 1);
-  u32 top_aligned = top & ~(xenos::kTextureTileWidthHeight - 1);
-  // The bank swap of odd 4 layer groups stores row 8 of the tile first.
-  if (front_aligned & xenos::kTextureTileDepth) {
-    top_aligned += 8;
-  }
-  return static_cast<u32>(GetTiledOffset3D(
-      static_cast<i32>(left & ~(xenos::kTextureTileWidthHeight - 1)), static_cast<i32>(top_aligned),
-      static_cast<i32>(front_aligned), pitch, height, bytes_per_block_log2));
+  return static_cast<u32>(
+      GetTiledOffset3D(static_cast<i32>(left & ~(xenos::kTextureTileWidthHeight - 1)),
+                       static_cast<i32>(top & ~(xenos::kTextureTileWidthHeight - 1)),
+                       static_cast<i32>(front & ~(xenos::kTextureTileDepth - 1)), pitch, height,
+                       bytes_per_block_log2));
 }
 
 /**

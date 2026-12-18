@@ -95,8 +95,7 @@ std::vector<rex::u8> TranslateDXBCPixel(const XenosOwner& settings, bool rt1,
 
 }  // namespace
 
-REX_TEST_CASE("DXBC RT0 writes SV_Target1 only with dual-source blending",
-              "[gpu][shader][dxbc][dual_source_blend]") {
+REX_TEST_CASE("DXBC RT0 writes SV_Target1 only with dual-source blending", "[gpu]") {
   using rex::gpu::dxbc::Opcode;
   XenosOwner settings;
   const std::vector<rex::u8> plain = TranslateDXBCPixel(settings, false, false);
@@ -120,21 +119,22 @@ REX_TEST_CASE("DXBC RT0 writes SV_Target1 only with dual-source blending",
                                Opcode::kDclOutput));
 }
 
-REX_TEST_CASE("The DXBC render target view modification shares the common pixel fields",
-              "[gpu][shader][dxbc][dual_source_blend]") {
+REX_TEST_CASE("The DXBC render target view modification shares the common pixel fields", "[gpu]") {
   using Modification = rex::gpu::DXBCShaderTranslator::Modification;
   Modification modification;
   modification.pixel.interpolator_mask = 0x8421;
-  modification.pixel.interpolators_centroid = 0x8020;
-  modification.SetParamGenInterpolator(8);
+  modification.pixel.interpolators_centroid = 0x0180;
+  modification.pixel.param_gen_enable = 1;
+  modification.pixel.param_gen_interpolator = 0b1010;
   modification.pixel.param_gen_point = 1;
   modification.pixel.dynamic_addressable_register_count = 0xA5;
   modification.pixel.depth_stencil_mode = Modification::DepthStencilMode::kFloat24Rounding;
   modification.pixel_rtv.premultiply_color_by_source_alpha = 0b0001;
   modification.pixel_rtv.premultiply_alpha_by_source_alpha = 0b1000;
   CHECK(modification.pixel_rtv.interpolator_mask == 0x8421);
-  CHECK(modification.pixel_rtv.interpolators_centroid == 0x8120);
-  CHECK(modification.GetParamGenInterpolator() == 8);
+  CHECK(modification.pixel_rtv.interpolators_centroid == 0x0180);
+  CHECK(modification.pixel_rtv.param_gen_enable == 1);
+  CHECK(modification.pixel_rtv.param_gen_interpolator == 0b1010);
   CHECK(modification.pixel_rtv.param_gen_point == 1);
   CHECK(modification.pixel_rtv.dynamic_addressable_register_count == 0xA5);
   CHECK(modification.pixel_rtv.depth_stencil_mode ==

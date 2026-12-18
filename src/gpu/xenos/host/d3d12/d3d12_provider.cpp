@@ -418,12 +418,6 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
           device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS2, &options2, sizeof(options2)))) {
     programmable_sample_positions_tier_ = options2.ProgrammableSamplePositionsTier;
   }
-  raytracing_supported_ = false;
-  D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5;
-  if (SUCCEEDED(
-          device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5)))) {
-    raytracing_supported_ = options5.RaytracingTier != D3D12_RAYTRACING_TIER_NOT_SUPPORTED;
-  }
   D3D12_FEATURE_DATA_D3D12_OPTIONS8 options8;
   if (SUCCEEDED(
           device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS8, &options8, sizeof(options8)))) {

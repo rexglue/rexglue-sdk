@@ -69,8 +69,7 @@ u32 BiasExponent(u32 bits, i32 bias) {
 
 }  // namespace
 
-REX_TEST_CASE("Normalized vertex fetch components are quotients rounded toward zero",
-              "[gpu][vertex_fetch]") {
+REX_TEST_CASE("Normalized vertex fetch components are quotients rounded toward zero", "[gpu]") {
   for (u32 width : {2u, 8u, 10u, 11u, 16u}) {
     u32 wrong = 0;
     for (i64 value = 0; value < i64{1} << width; ++value) {
@@ -98,7 +97,7 @@ REX_TEST_CASE("Normalized vertex fetch components are quotients rounded toward z
   CHECK(fetch::FixedToFloat(0x80000000u, 32, true, true) == -1.0f);
 }
 
-REX_TEST_CASE("Integer vertex fetch components are rounded toward zero", "[gpu][vertex_fetch]") {
+REX_TEST_CASE("Integer vertex fetch components are rounded toward zero", "[gpu]") {
   CHECK(fetch::FixedToFloat(0xFFFFFFFFu, 32, false, false) == 4294967040.0f);
   CHECK(fetch::FixedToFloat(0x7FFFFFFFu, 32, true, false) == 2147483520.0f);
   CHECK(fetch::FixedToFloat(0x80000001u, 32, true, false) == -2147483520.0f);
@@ -110,8 +109,7 @@ REX_TEST_CASE("Integer vertex fetch components are rounded toward zero", "[gpu][
   CHECK(std::bit_cast<u32>(fetch::FixedToFloat(0, 32, true, true)) == 0);
 }
 
-REX_TEST_CASE("The exponent bias of a fetch is added to the exponent field",
-              "[gpu][vertex_fetch]") {
+REX_TEST_CASE("The exponent bias of a fetch is added to the exponent field", "[gpu]") {
   CHECK(BiasExponent(std::bit_cast<u32>(1.5f), 3) == std::bit_cast<u32>(12.0f));
   CHECK(BiasExponent(std::bit_cast<u32>(-1.5f), -2) == std::bit_cast<u32>(-0.375f));
   for (i32 bias : {-32, -1, 1, 31}) {

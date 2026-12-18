@@ -167,26 +167,19 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
       xenos::IsMajorModeExplicit(vgt_draw_initiator.major_mode, vgt_draw_initiator.prim_type) &&
       regs.Get<xenos::reg::VGT_OUTPUT_PATH_CNTL>().path_select ==
           xenos::VGTOutputPath::kTessellationEnable;
-  const bool convert_quad_strips_and_polygons = settings_.convert_quad_strips_and_polygons.Get();
   // The type the guest indices are processed as.
   xenos::PrimitiveType guest_primitive_type = vgt_draw_initiator.prim_type;
   if (!tessellation_enabled) {
     switch (guest_primitive_type) {
       case xenos::PrimitiveType::kPolygon:
         // A convex polygon, drawn as a fan.
-        if (convert_quad_strips_and_polygons) {
-          guest_primitive_type = xenos::PrimitiveType::kTriangleFan;
-        }
+        guest_primitive_type = xenos::PrimitiveType::kTriangleFan;
         break;
       case xenos::PrimitiveType::k2DLineStrip:
-        if (settings_.convert_2d_strips.Get()) {
-          guest_primitive_type = xenos::PrimitiveType::kLineStrip;
-        }
+        guest_primitive_type = xenos::PrimitiveType::kLineStrip;
         break;
       case xenos::PrimitiveType::k2DTriStrip:
-        if (settings_.convert_2d_strips.Get()) {
-          guest_primitive_type = xenos::PrimitiveType::kTriangleStrip;
-        }
+        guest_primitive_type = xenos::PrimitiveType::kTriangleStrip;
         break;
       default:
         break;
@@ -246,9 +239,6 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
         }
         break;
       case xenos::PrimitiveType::kQuadStrip:
-        if (!convert_quad_strips_and_polygons) {
-          break;
-        }
         host_primitive_type = xenos::PrimitiveType::kQuadList;
         switch (tessellation_mode) {
           case xenos::TessellationMode::kDiscrete:
@@ -319,11 +309,8 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
         }
         break;
       case xenos::PrimitiveType::kQuadStrip:
-        if (convert_quad_strips_and_polygons) {
-          host_primitive_type = xenos::PrimitiveType::kTriangleList;
-          break;
-        }
-        [[fallthrough]];
+        host_primitive_type = xenos::PrimitiveType::kTriangleList;
+        break;
       default:
         REXGPU_ERROR(
             "Primitive processor: Unsupported primitive type {}. Report the "

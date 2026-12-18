@@ -11,7 +11,6 @@
 
 #pragma once
 
-#include <array>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -30,7 +29,6 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/draw_extent_estimator.h"
-#include "gpu/xenos/draw_target_frames.h"
 #include "gpu/xenos/pipeline/render_target/direct_resolve.h"
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
@@ -38,8 +36,6 @@
 #include "gpu/xenos/xenos_export.h"
 
 namespace rex::gpu {
-
-class TextureCache;
 
 class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
  public:
@@ -105,22 +101,11 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    * @param clamp_alpha_high Receives the upper clamp for alpha.
    * @param keep_mask_low Receives the keep mask of the low 32 bits.
    * @param keep_mask_high Receives the keep mask of the high 32 bits.
-   * @param fixed16_s5_10 Whether 16-bit fixed components have 10 fraction bits, as in
-   *                      gpu/xenos/pipeline/render_target/fixed16_edram.h.
    */
   static void GetPSIColorClampsAndKeepMasks(xenos::ColorRenderTargetFormat format, u32 write_mask,
                                             f32& clamp_rgb_low, f32& clamp_alpha_low,
                                             f32& clamp_rgb_high, f32& clamp_alpha_high,
-                                            u32& keep_mask_low, u32& keep_mask_high,
-                                            bool fixed16_s5_10 = false);
-  /**
-   * Whether the interlock shaders turn the depth and stencil off for a draw with a color render
-   * target at their EDRAM base, which keeps the bits of the masks. With SetAliasedDepthReadOnly,
-   * depth tested without writes stays under color writing none of its bits.
-   */
-  bool IsPSIDepthStencilDisabledByColor(xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-                                        xenos::ColorRenderTargetFormat format, u32 keep_mask_low,
-                                        u32 keep_mask_high) const;
+                                            u32& keep_mask_low, u32& keep_mask_high);
 
   virtual ~RenderTargetCache();
 
@@ -132,54 +117,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   bool IsDrawResolutionScaled() const {
     return GetDrawResolutionScaleX() > 1 || GetDrawResolutionScaleY() > 1;
   }
-
-  /** Why render targets of a pitch and sample count are learned to stay at 1x. */
-  enum class NativePitchClassReason : u8 {
-    /** A scaled resolve from them filled two or more slices of a 3D or stacked texture. */
-    kVolumeSlices,
-    /** A draw into them downsampled a scaled color texture. */
-    kDownsample,
-  };
-
-  /**
-   * Reports whether render targets of this pitch and sample count stay at 1x with
-   * draw_resolution_scale_threshold or as a class LearnNativePitchClass learned. Depends only on
-   * render target key fields and the learned classes.
-   *
-   * @param pitch_tiles_at_32bpp Pitch in 32bpp tiles, as in RenderTargetKey.
-   */
-  bool IsScaleNativeForPitch(u32 pitch_tiles_at_32bpp, xenos::MSAASamples msaa_samples) const;
-  /** IsScaleNativeForPitch for the surface in RB_SURFACE_INFO. */
-  bool IsDrawScaleNative() const;
-  /** Whether draws may be kept at 1x by draw_resolution_scale_threshold or a learned class. */
-  bool IsDrawScaleNativePossible() const {
-    return (draw_resolution_scale_threshold_ || native_pitch_class_learning_) &&
-           IsDrawResolutionScaled() && GetPath() == Path::kHostRenderTargets;
-  }
-  /** Whether classes are learned for the reason, as set with SetNativePitchClassLearning. */
-  bool IsLearningNativePitchClasses(NativePitchClassReason reason) const {
-    return ((native_pitch_class_learning_ >> static_cast<u32>(reason)) & 1) &&
-           IsDrawResolutionScaled() && GetPath() == Path::kHostRenderTargets;
-  }
-  /**
-   * Keeps render targets of this pitch and sample count at 1x from now on when classes are learned
-   * for the reason.
-   *
-   * @param pitch_tiles_at_32bpp Pitch in 32bpp tiles, as in RenderTargetKey.
-   */
-  void LearnNativePitchClass(u32 pitch_tiles_at_32bpp, xenos::MSAASamples msaa_samples,
-                             NativePitchClassReason reason);
-  /**
-   * After the update of a draw, learns its pitch class at the next update if it downsamples a
-   * scaled color texture, from TextureCache::IsActiveScaledColorTextureLargerThan with its scissor.
-   * Only for surfaces narrower than half of the widest drawn with color.
-   *
-   * @param pixel_texture_mask Textures the pixel shader fetches, requested before the update.
-   */
-  void LearnDownsamplingDraw(const TextureCache& texture_cache, u32 pixel_texture_mask);
-  /** Resolution scale of the current draw, 1 when IsDrawScaleNative. */
-  u32 GetDrawScaleX() const { return IsDrawScaleNative() ? 1 : GetDrawResolutionScaleX(); }
-  u32 GetDrawScaleY() const { return IsDrawScaleNative() ? 1 : GetDrawResolutionScaleY(); }
 
   /** Destroys the render targets that no EDRAM ownership range references. */
   virtual void ClearCache();
@@ -215,30 +152,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    */
   void UnbindRenderTargetsAfterRT0();
 
-  /**
-   * Reports whether the last updated draw must convert its depth to float24 in the pixel shader, as
-   * the float24 depth it tests holds only the guest's precision and its depth test depends on the
-   * conversion.
-   */
-  bool IsDrawDepthFloat24Converted() const { return last_update_depth_float24_converted_; }
-
-  /**
-   * Records the render target the last update draws into (the first color one, else depth) as
-   * drawn in a frame, and returns why a draw into it waits for a pipeline still being created
-   * instead of being skipped. Call once per draw, after Update.
-   *
-   * @param frame The current frame, from 1.
-   */
-  PendingPipelineWait TrackLastUpdateDrawTarget(u64 frame);
-
-  /** Whether updates may put window offsets in the EDRAM bases. */
-  bool IsWindowOffsetInEDRAMBase() const { return window_offset_in_edram_base_; }
-  /**
-   * Returns the window offset in tiles the last update put in the EDRAM bases, from
-   * draw_state::GetWindowOffsetTiles, or 0 when the draw keeps it in the viewport and the scissor.
-   */
-  i32 GetLastUpdateWindowOffsetTiles() const { return last_update_window_offset_tiles_; }
-
  protected:
   RenderTargetCache(const xenos::RegisterFile& register_file, const XenosSettings& settings,
                     IPhysicalMemory& memory, u32 draw_resolution_scale_x,
@@ -254,38 +167,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
 
   const xenos::RegisterFile& GetRegisterFile() const { return register_file_; }
   const XenosSettings& GetXenosSettings() const { return settings_; }
-
-  /**
-   * Lets updates put whole tile window offsets in the EDRAM bases, for a backend that draws with
-   * GetLastUpdateWindowOffsetTiles.
-   */
-  void SetWindowOffsetInEDRAMBase(bool enabled) { window_offset_in_edram_base_ = enabled; }
-  /**
-   * Lets updates on the host render target path keep the depth render target bound read-only
-   * under color render targets at its EDRAM base writing none of its depth bits, and draws on the
-   * interlock path test it. Set before the first update.
-   */
-  void SetAliasedDepthReadOnly(bool enabled) { aliased_depth_read_only_ = enabled; }
-
-  /**
-   * Keeps host render targets at most this many pixels wide, with the pitch aligned to EDRAM tiles,
-   * at 1x, for a backend that creates, draws, transfers and resolves them at their own scale. 0
-   * scales every render target.
-   */
-  void SetDrawResolutionScaleThreshold(u32 threshold_pixels) {
-    draw_resolution_scale_threshold_ = threshold_pixels;
-  }
-  u32 GetDrawResolutionScaleThreshold() const { return draw_resolution_scale_threshold_; }
-  /**
-   * Learns pitch classes to keep at 1x for each reason, for a backend that creates, draws,
-   * transfers and resolves render targets at their own scale. Set before the first update.
-   */
-  void SetNativePitchClassLearning(bool volume_slices, bool downsamples) {
-    native_pitch_class_learning_ =
-        (static_cast<u32>(volume_slices)
-         << static_cast<u32>(NativePitchClassReason::kVolumeSlices)) |
-        (static_cast<u32>(downsamples) << static_cast<u32>(NativePitchClassReason::kDownsample));
-  }
 
   virtual bool IsGammaFormatHostStorageSeparate() const = 0;
 
@@ -308,16 +189,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
       u32 is_depth : 1;
       u32 resource_format
           : xenos::kRenderTargetFormatBits; /**< Ignores blending precision and sRGB. */
-      /**
-       * The rows are one EDRAM addressing period past the base, for 64bpp color. The rows in the
-       * first period at the same base are another render target.
-       */
-      u32 next_period : 1;
-      /**
-       * Kept at 1x by draw_resolution_scale_threshold or a learned class. A native and a scaled
-       * render target at the same base are separate render targets.
-       */
-      u32 scale_native : 1;
     };
 
     RenderTargetKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
@@ -351,15 +222,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     }
 
     u32 GetPitchTiles() const { return pitch_tiles_at_32bpp << static_cast<u32>(Is64bpp()); }
-    /** Returns the tile index, past the tile count for a tail wrapped around the end of EDRAM. */
-    u32 GetUnwrappedTileIndex(u32 tile_index) const {
-      return tile_index + (tile_index < base_tiles ? xenos::kEDRAMTileCount : 0);
-    }
-    /** Returns the index of an EDRAM tile in the render target's rows, from its base. */
-    u32 GetRowsTileIndex(u32 tile_index) const {
-      return GetUnwrappedTileIndex(tile_index) - base_tiles +
-             (static_cast<u32>(next_period) << xenos::kEDRAMBaseTilesBits);
-    }
     static constexpr u32 GetWidth(u32 pitch_tiles_at_32bpp, xenos::MSAASamples msaa_samples) {
       return pitch_tiles_at_32bpp * (xenos::kEDRAMTileWidthSamples >>
                                      static_cast<u32>(msaa_samples >= xenos::MSAASamples::k4X));
@@ -367,19 +229,10 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     u32 GetWidth() const { return GetWidth(pitch_tiles_at_32bpp, msaa_samples); }
 
     std::string GetDebugName() const {
-      return std::format("RT @ {}t, <{}t>, {}xMSAA, {}{}{}", base_tiles, GetPitchTiles(),
-                         static_cast<u32>(1) << static_cast<u32>(msaa_samples), GetFormatName(),
-                         next_period ? ", next period" : "", scale_native ? ", native" : "");
+      return std::format("RT @ {}t, <{}t>, {}xMSAA, {}", base_tiles, GetPitchTiles(),
+                         static_cast<u32>(1) << static_cast<u32>(msaa_samples), GetFormatName());
     }
   };
-
-  /** Resolution scale the render target is created and drawn at. */
-  u32 GetKeyScaleX(RenderTargetKey key) const {
-    return key.scale_native ? 1 : GetDrawResolutionScaleX();
-  }
-  u32 GetKeyScaleY(RenderTargetKey key) const {
-    return key.scale_native ? 1 : GetDrawResolutionScaleY();
-  }
 
   class RenderTarget : public rex::NonCopyable {
    public:
@@ -444,18 +297,11 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     static u32 GetRangeRectangles(u32 start_tiles, u32 end_tiles, u32 base_tiles, u32 pitch_tiles,
                                   xenos::MSAASamples msaa_samples, bool is_64bpp,
                                   Rectangle* rectangles_out, const Rectangle* cutout = nullptr);
-    /** GetRangeRectangles in a render target, whose rows may be in the next period. */
-    static u32 GetRangeRectangles(u32 start_tiles, u32 end_tiles, RenderTargetKey key,
-                                  Rectangle* rectangles_out, const Rectangle* cutout = nullptr);
     u32 GetRectangles(u32 base_tiles, u32 pitch_tiles, xenos::MSAASamples msaa_samples,
                       bool is_64bpp, Rectangle* rectangles_out,
                       const Rectangle* cutout = nullptr) const {
       return GetRangeRectangles(start_tiles, end_tiles, base_tiles, pitch_tiles, msaa_samples,
                                 is_64bpp, rectangles_out, cutout);
-    }
-    u32 GetRectangles(RenderTargetKey key, Rectangle* rectangles_out,
-                      const Rectangle* cutout = nullptr) const {
-      return GetRangeRectangles(start_tiles, end_tiles, key, rectangles_out, cutout);
     }
     bool AreSourcesSame(const Transfer& other_transfer) const {
       return source == other_transfer.source &&
@@ -463,10 +309,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     }
 
    private:
-    /** Rectangles of tiles [local_start, local_end) counted from the render target's origin. */
-    static u32 GetLocalRangeRectangles(u32 local_start, u32 local_end, u32 pitch_tiles,
-                                       xenos::MSAASamples msaa_samples, bool is_64bpp,
-                                       Rectangle* rectangles_out, const Rectangle* cutout);
     static u32 AddRectangle(const Rectangle& rectangle, Rectangle* rectangles_out,
                             const Rectangle* cutout = nullptr);
   };
@@ -614,10 +456,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    * host depth converted to the guest format.
    */
   virtual bool IsHostDepthEncodingDifferent(xenos::DepthRenderTargetFormat format) const = 0;
-  /** Reports whether draws can convert their depth to float24 for IsDrawDepthFloat24Converted. */
-  virtual bool IsDepthFloat24ConversionSupported() const { return false; }
-  /** Reports whether depth converted to float24 is rounded to the nearest even, not truncated. */
-  virtual bool IsDepthFloat24ConversionRounded() const { return false; }
 
   void ResetAccumulatedRenderTargets() { are_accumulated_render_targets_valid_ = false; }
   RenderTarget* const* GetLastUpdateAccumulatedRenderTargets() const {
@@ -660,24 +498,8 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
                                       std::vector<ResolveCopyDumpRectangle>& rectangles_out) const;
 
   /**
-   * Reports whether every render target owning the tiles of a resolve span is kept at 1x, so the
-   * resolve can copy at 1x into shared memory. False when nothing owns the span. Arguments as in
-   * GetResolveCopyRectanglesToDump.
-   */
-  bool IsResolveSourceNativeOnly(u32 base, u32 row_length, u32 rows, u32 pitch) const;
-
-  /**
-   * After a resolve copied into the scaled resolve memory, learns the pitch class of its source if
-   * the resolve filled two or more slices of a 3D or stacked texture, from
-   * TextureCache::IsResolveFillingVolumeSlices.
-   */
-  void LearnResolveFillingVolumeSlices(const draw_state::ResolveRequest& resolve_info,
-                                       const TextureCache& texture_cache);
-
-  /**
    * Decides whether a resolve can go from the host render targets owning its source straight into
-   * shared memory, or with resolution scaling and direct_host_resolve_scaled into the scaled
-   * resolve memory, skipping the EDRAM buffer round trip. See ClassifyDirectResolve.
+   * shared memory, skipping the EDRAM buffer round trip. See ClassifyDirectResolve.
    *
    * @param copy_shader The shader ResolveRequest::GetCopyShader picked.
    * @param rectangles_out Receives the GetResolveCopyRectanglesToDump rectangles of the source
@@ -725,28 +547,16 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     /** Last using render target, a key as pixel shader interlock has no host render targets. */
     RenderTargetKey render_target;
     /**
-     * Render target holding the latest depth bits (8:31) of the range, tracked only with
-     * SetAliasedDepthReadOnly on the host render target path. Color render targets writing none
-     * of them leave it unchanged.
-     */
-    RenderTargetKey depth_bits_target;
-    /**
      * Last host depth render target of the range, tracked only when the host encodes depth
      * differently. Empty when the range is unused (render_target.IsEmpty() == true).
      */
     RenderTargetKey host_depth_render_target_unorm24;
     RenderTargetKey host_depth_render_target_float24;
-    /**
-     * Whether host_depth_render_target_float24 holds only the guest's precision here, loaded
-     * without host depth or written by draws converting their depth to float24.
-     */
-    bool float24_guest_precision = false;
     OwnershipRange(u32 end_tiles, RenderTargetKey render_target,
                    RenderTargetKey host_depth_render_target_unorm24,
                    RenderTargetKey host_depth_render_target_float24)
         : end_tiles(end_tiles),
           render_target(render_target),
-          depth_bits_target(render_target),
           host_depth_render_target_unorm24(host_depth_render_target_unorm24),
           host_depth_render_target_float24(host_depth_render_target_float24) {}
     const RenderTargetKey& GetHostDepthRenderTarget(
@@ -774,10 +584,8 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     }
     bool AreOwnersSame(const OwnershipRange& other_range) const {
       return render_target == other_range.render_target &&
-             depth_bits_target == other_range.depth_bits_target &&
              host_depth_render_target_unorm24 == other_range.host_depth_render_target_unorm24 &&
-             host_depth_render_target_float24 == other_range.host_depth_render_target_float24 &&
-             float24_guest_precision == other_range.float24_guest_precision;
+             host_depth_render_target_float24 == other_range.host_depth_render_target_float24;
     }
   };
 
@@ -789,14 +597,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     }
     return xenos::GetStorageColorFormat(format);
   }
-
-  /**
-   * Returns draw_state::GetWindowOffsetTiles for the draw. After a draw keeps its offset in the
-   * viewport, later draws with the same offset, surface pitch and MSAA do too, until a frame passes
-   * without one.
-   */
-  i32 GetWindowOffsetTiles(xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-                           u32 normalized_color_mask);
 
   RenderTarget* GetOrCreateRenderTarget(RenderTargetKey key);
   /**
@@ -826,54 +626,14 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    * @param length_tiles Tile count of the range.
    * @param transfers_append_out Receives the transfers, may be null.
    * @param resolve_clear_cutout Area excluded from transfers, may be null.
-   * @param keep_depth_bits True for a color render target writing none of the depth bits, which
-   *        leaves the depth_bits_target of the ranges unchanged.
    */
   void ChangeOwnership(RenderTargetKey dest, u32 start_tiles_base_relative, u32 length_tiles,
                        std::vector<Transfer>* transfers_append_out,
-                       const Transfer::Rectangle* resolve_clear_cutout = nullptr,
-                       bool keep_depth_bits = false);
-  /**
-   * Reports whether a depth render target holds the latest depth bits of every range in the
-   * extent, with the host precision where float24 guest precision is tracked.
-   *
-   * @param depth_target Depth render target the extent is relative to.
-   * @param start_tiles_base_relative First tile, relative to the base.
-   * @param length_tiles Tile count of the extent.
-   */
-  bool AreDepthBitsCurrent(RenderTargetKey depth_target, u32 start_tiles_base_relative,
-                           u32 length_tiles) const;
+                       const Transfer::Rectangle* resolve_clear_cutout = nullptr);
 
   /**
-   * Reports whether ranges of a depth render target track float24_guest_precision, with
-   * depth_float24_guest_precision on, for float24 depth the host encodes differently.
-   */
-  bool IsFloat24GuestPrecisionTracked(RenderTargetKey depth_target) const;
-  /**
-   * Reports whether every range in the extent has float24_guest_precision.
-   *
-   * @param depth_target Depth render target the extent is relative to.
-   * @param start_tiles_base_relative First tile, relative to the base.
-   * @param length_tiles Tile count of the extent.
-   */
-  bool IsFloat24GuestPrecision(RenderTargetKey depth_target, u32 start_tiles_base_relative,
-                               u32 length_tiles) const;
-  /**
-   * Sets float24_guest_precision in the extent.
-   *
-   * @param depth_target Depth render target the extent is relative to.
-   * @param start_tiles_base_relative First tile, relative to the base.
-   * @param length_tiles Tile count of the extent.
-   * @param value The value to set.
-   * @param cutout When not null, only the parts of ranges it covers entirely are set.
-   */
-  void SetFloat24GuestPrecision(RenderTargetKey depth_target, u32 start_tiles_base_relative,
-                                u32 length_tiles, bool value,
-                                const Transfer::Rectangle* cutout = nullptr);
-
-  /**
-   * Calls function(RenderTargetKey) for each render target of each ownership range, depth bits
-   * and host depth ones included. A key owning several ranges is passed once for each of them.
+   * Calls function(RenderTargetKey) for each render target of each ownership range, host depth
+   * ones included. A key owning several ranges is passed once for each of them.
    */
   template <typename Function>
   void ForEachEDRAMOwner(Function function) const {
@@ -881,9 +641,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
       const OwnershipRange& ownership_range = ownership_range_pair.second;
       if (!ownership_range.render_target.IsEmpty()) {
         function(ownership_range.render_target);
-      }
-      if (!ownership_range.depth_bits_target.IsEmpty()) {
-        function(ownership_range.depth_bits_target);
       }
       if (!ownership_range.host_depth_render_target_unorm24.IsEmpty()) {
         function(ownership_range.host_depth_render_target_unorm24);
@@ -924,38 +681,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   bool are_accumulated_render_targets_valid_ = false;
   /** Transfer sources for each render target after an update, grouped by source. */
   std::vector<Transfer> last_update_transfers_[1 + xenos::kMaxColorRenderTargets];
-  /** See IsDrawDepthFloat24Converted. */
-  bool last_update_depth_float24_converted_ = false;
-  /** See TrackLastUpdateDrawTarget. */
-  RenderTargetKey last_update_draw_target_;
-  DrawTargetFrames<RenderTargetKey, RenderTargetKey::Hasher> draw_target_frames_;
-
-  bool window_offset_in_edram_base_ = false;
-  bool aliased_depth_read_only_ = false;
-  i32 last_update_window_offset_tiles_ = 0;
-  /** See SetDrawResolutionScaleThreshold. */
-  u32 draw_resolution_scale_threshold_ = 0;
-  /** A bit for each NativePitchClassReason classes are learned for. */
-  u32 native_pitch_class_learning_ = 0;
-  /** Bit pitch_tiles_at_32bpp * 3 + MSAA samples log2 for each learned class. */
-  std::array<u64, (256 * 3 + 63) / 64> native_pitch_classes_learned_{};
-  /** Class index from LearnDownsamplingDraw to learn at the next update, or UINT32_MAX. */
-  u32 native_pitch_class_to_learn_ = UINT32_MAX;
-  /** The widest surface pitch in pixels drawn with color, when learning from downsamples. */
-  u32 widest_color_surface_pitch_ = 0;
-  /**
-   * PA_SC_WINDOW_OFFSET of the last interlock draw with the offset in the EDRAM bases, 0 for one
-   * with it in the viewport, UINT32_MAX after a full barrier. Bits 15 and 31 are unused.
-   */
-  u32 interlock_last_window_offset_ = UINT32_MAX;
-  /** A tile with its window offset kept in the viewport, and the last frame drawing it. */
-  struct WindowOffsetKeptInViewport {
-    u32 window_offset;
-    u32 surface_pitch;
-    xenos::MSAASamples msaa_samples;
-    u64 frame;
-  };
-  std::vector<WindowOffsetKeptInViewport> window_offsets_kept_in_viewport_;
 };
 
 }  // namespace rex::gpu

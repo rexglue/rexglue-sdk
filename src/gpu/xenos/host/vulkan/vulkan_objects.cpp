@@ -16,7 +16,6 @@
 #include <rex/platform/file.h>
 #include <rex/assert.h>
 #include <rex/math.h>
-#include "gpu/xenos/host/vulkan/vulkan_compute_subgroup.h"
 #include "gpu/xenos/host/vulkan/vulkan_device.h"
 #include "gpu/xenos/host/vulkan/vulkan_objects.h"
 
@@ -54,8 +53,7 @@ bool CreateDedicatedAllocationBuffer(const VulkanDevice* const vulkan_device,
                                      const VkDeviceSize size, const VkBufferUsageFlags usage,
                                      const MemoryPurpose memory_purpose, VkBuffer& buffer_out,
                                      VkDeviceMemory& memory_out, u32* const memory_type_out,
-                                     VkDeviceSize* const memory_size_out,
-                                     const std::span<const u32> concurrent_queue_families) {
+                                     VkDeviceSize* const memory_size_out) {
   const VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
 
@@ -65,15 +63,9 @@ bool CreateDedicatedAllocationBuffer(const VulkanDevice* const vulkan_device,
   buffer_create_info.flags = 0;
   buffer_create_info.size = size;
   buffer_create_info.usage = usage;
-  if (concurrent_queue_families.size() >= 2) {
-    buffer_create_info.sharingMode = VK_SHARING_MODE_CONCURRENT;
-    buffer_create_info.queueFamilyIndexCount = static_cast<u32>(concurrent_queue_families.size());
-    buffer_create_info.pQueueFamilyIndices = concurrent_queue_families.data();
-  } else {
-    buffer_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    buffer_create_info.queueFamilyIndexCount = 0;
-    buffer_create_info.pQueueFamilyIndices = nullptr;
-  }
+  buffer_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  buffer_create_info.queueFamilyIndexCount = 0;
+  buffer_create_info.pQueueFamilyIndices = nullptr;
   VkBuffer buffer;
   if (dfn.vkCreateBuffer(device, &buffer_create_info, nullptr, &buffer) != VK_SUCCESS) {
     return false;
@@ -187,17 +179,13 @@ bool CreateDedicatedAllocationImage(const VulkanDevice* const vulkan_device,
 VkPipeline CreateComputePipeline(const VulkanDevice* const vulkan_device,
                                  const VkPipelineLayout layout, const VkShaderModule shader,
                                  const VkSpecializationInfo* const specialization_info,
-                                 const char* const entry_point, const u32 required_subgroup_size) {
-  auto subgroup_size_create_info =
-      BuildStructure<VkPipelineShaderStageRequiredSubgroupSizeCreateInfoEXT>(
-          VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO_EXT);
-  subgroup_size_create_info.requiredSubgroupSize = required_subgroup_size;
+                                 const char* const entry_point) {
   VkComputePipelineCreateInfo pipeline_create_info;
   pipeline_create_info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
   pipeline_create_info.pNext = nullptr;
   pipeline_create_info.flags = 0;
   pipeline_create_info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-  pipeline_create_info.stage.pNext = required_subgroup_size ? &subgroup_size_create_info : nullptr;
+  pipeline_create_info.stage.pNext = nullptr;
   pipeline_create_info.stage.flags = 0;
   pipeline_create_info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
   pipeline_create_info.stage.module = shader;
@@ -224,15 +212,8 @@ VkPipeline CreateComputePipeline(const VulkanDevice* const vulkan_device, VkPipe
   if (shader == VK_NULL_HANDLE) {
     return VK_NULL_HANDLE;
   }
-  const VulkanDevice::Properties& properties = vulkan_device->GetProperties();
-  const u32 required_subgroup_size = GetRequiredComputeSubgroupSize(
-      {.enabled = properties.subgroupSizeControl,
-       .min_size = properties.minSubgroupSize,
-       .max_size = properties.maxSubgroupSize,
-       .required_size_stages = properties.requiredSubgroupSizeStages},
-      {shader_code, shader_code_size_bytes / sizeof(u32)});
-  const VkPipeline pipeline = CreateComputePipeline(
-      vulkan_device, layout, shader, specialization_info, entry_point, required_subgroup_size);
+  const VkPipeline pipeline =
+      CreateComputePipeline(vulkan_device, layout, shader, specialization_info, entry_point);
   vulkan_device->GetFunctions().vkDestroyShaderModule(vulkan_device->GetDevice(), shader, nullptr);
   return pipeline;
 }

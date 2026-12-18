@@ -56,32 +56,6 @@ spv::Id SPIRVBuilder::CreateNoContractionBinOp(spv::Op op_code, spv::Id type_id,
   return result;
 }
 
-bool SPIRVBuilder::IsProduct(spv::Id operand) const {
-  while (getOpCode(operand) == spv::OpFNegate) {
-    operand = module.getInstruction(operand)->getIdOperand(0);
-  }
-  const spv::Op op_code = getOpCode(operand);
-  return op_code == spv::OpFMul || op_code == spv::OpVectorTimesScalar;
-}
-
-spv::Id SPIRVBuilder::SmearUintConstant(u32 value, spv::Id value_type) {
-  spv::Id scalar = makeUintConstant(value);
-  if (!isVectorType(value_type)) {
-    return scalar;
-  }
-  std::vector<spv::Id> components(static_cast<size_t>(getNumTypeComponents(value_type)), scalar);
-  return makeCompositeConstant(value_type, components);
-}
-
-spv::Id SPIRVBuilder::SmearIntConstant(i32 value, spv::Id value_type) {
-  spv::Id scalar = makeIntConstant(value);
-  if (!isVectorType(value_type)) {
-    return scalar;
-  }
-  std::vector<spv::Id> components(static_cast<size_t>(getNumTypeComponents(value_type)), scalar);
-  return makeCompositeConstant(value_type, components);
-}
-
 spv::Id SPIRVBuilder::CreateUnaryBuiltinCall(spv::Id result_type, spv::Id builtins, int entry_point,
                                              spv::Id operand) {
   std::unique_ptr<spv::Instruction> instruction =

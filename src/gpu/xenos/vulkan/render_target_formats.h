@@ -13,7 +13,6 @@
 
 #pragma once
 
-#include <rex/types.h>
 #include <rex/xenos/format.h>
 
 // The same core header configuration as gpu/xenos/host/vulkan/api.h, without the platform headers.
@@ -61,22 +60,6 @@ constexpr VkFormat GetColorRenderTargetVulkanFormat(xenos::ColorRenderTargetForm
       return VK_FORMAT_R32_SFLOAT;
     case xenos::ColorRenderTargetFormat::k_32_32_FLOAT:
       return VK_FORMAT_R32G32_SFLOAT;
-    default:
-      return VK_FORMAT_UNDEFINED;
-  }
-}
-
-/**
- * 16-bit unorm view of a 16-bit float color render target, through which a draw writes the float16
- * bits, or VK_FORMAT_UNDEFINED for other formats.
- */
-constexpr VkFormat GetColorRenderTargetFloat16BitsVulkanFormat(
-    xenos::ColorRenderTargetFormat format) {
-  switch (format) {
-    case xenos::ColorRenderTargetFormat::k_16_16_FLOAT:
-      return VK_FORMAT_R16G16_UNORM;
-    case xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT:
-      return VK_FORMAT_R16G16B16A16_UNORM;
     default:
       return VK_FORMAT_UNDEFINED;
   }

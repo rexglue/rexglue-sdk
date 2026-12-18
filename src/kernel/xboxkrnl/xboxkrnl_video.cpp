@@ -280,14 +280,13 @@ void VdGetSystemCommandBuffer_entry(MappedVoid p0_ptr, MappedVoid p1_ptr) {
 void VdSetSystemCommandBufferGpuIdentifierAddress_entry([[maybe_unused]] MappedVoid unk) {}
 
 /**
- * Fills dest_ptr with a packet for the rectangles, then with NOP packets. The title submits them
- * after the swap.
+ * Fills dest_ptr with NOP packets (0x80000000). The position and size arguments are unused.
  *
- * @param scaler_source_xy The source position, packed as (x << 16) | y.
- * @param scaler_source_wh The source size, packed as (w << 16) | h.
- * @param scaled_output_xy The output position, packed as (x << 16) | y.
- * @param scaled_output_wh The output size, packed as (w << 16) | h.
- * @param front_buffer_wh The front buffer size, packed as (w << 16) | h.
+ * @param scaler_source_xy The source position, packed as (y << 16) | x.
+ * @param scaler_source_wh The source size, packed as (h << 16) | w.
+ * @param scaled_output_xy The output position, packed as (y << 16) | x.
+ * @param scaled_output_wh The output size, packed as (h << 16) | w.
+ * @param front_buffer_wh The front buffer size, packed as (h << 16) | w.
  * @param vertical_filter_params The vertical filter parameters.
  * @param horizontal_filter_params The horizontal filter parameters.
  * @param unk9 Unused.
@@ -296,24 +295,16 @@ void VdSetSystemCommandBufferGpuIdentifierAddress_entry([[maybe_unused]] MappedV
  * @return The number of words written.
  */
 u32 VdInitializeScalerCommandBuffer_entry(
-    u32 scaler_source_xy, u32 scaler_source_wh, [[maybe_unused]] u32 scaled_output_xy,
-    u32 scaled_output_wh, [[maybe_unused]] u32 front_buffer_wh,
-    [[maybe_unused]] u32 vertical_filter_type,
+    [[maybe_unused]] u32 scaler_source_xy, [[maybe_unused]] u32 scaler_source_wh,
+    [[maybe_unused]] u32 scaled_output_xy, [[maybe_unused]] u32 scaled_output_wh,
+    [[maybe_unused]] u32 front_buffer_wh, [[maybe_unused]] u32 vertical_filter_type,
     [[maybe_unused]] GuestPtrT<X_D3DFILTER_PARAMETERS> vertical_filter_params,
     [[maybe_unused]] u32 horizontal_filter_type,
     [[maybe_unused]] GuestPtrT<X_D3DFILTER_PARAMETERS> horizontal_filter_params,
     [[maybe_unused]] MappedVoid unk9, MappedVoid dest_ptr, u32 dest_count) {
   auto dest = dest_ptr.AsArray<u32>();
-  u32 offset = 0;
-  if (dest_count >= 5) {
-    dest[offset++] = xenos::BuildPacketType3(xenos::PM4_XE_SET_SCALER, 4);
-    dest[offset++] = rex::xenos::kScalerSignature;
-    dest[offset++] = scaler_source_xy;
-    dest[offset++] = scaler_source_wh;
-    dest[offset++] = scaled_output_wh;
-  }
-  for (u32 i = offset; i < dest_count; ++i) {
-    dest[i] = xenos::BuildPacketType2();
+  for (size_t i = 0; i < dest_count; ++i) {
+    dest[i] = 0x80000000;
   }
   return dest_count;
 }
@@ -379,7 +370,7 @@ u32 VdRetrainEDRAM_entry([[maybe_unused]] u32 unk0, [[maybe_unused]] u32 unk1,
  * @param unk4 The value from VdGetSystemCommandBuffer (0xBEEF0001).
  * @param frontbuffer_ptr The pointer to the front buffer address.
  * @param texture_format_ptr The texture format, k_8_8_8_8 or k_2_10_10_10_AS_16_16_16_16.
- * @param color_space_ptr The xenos::FrontBufferColorSpace.
+ * @param color_space_ptr The color space, 0 for RGB.
  * @param width The front buffer width.
  * @param height The front buffer height.
  */
@@ -410,11 +401,10 @@ void VdSwap_entry(MappedVoid buffer_ptr, MappedVoid fetch_ptr, [[maybe_unused]] 
   gpu_fetch.base_address = frontbuffer_physical_address >> 12;
 
   auto texture_format = static_cast<rex::xenos::TextureFormat>(texture_format_ptr.GetValue());
-  const auto color_space =
-      static_cast<rex::xenos::FrontBufferColorSpace>(color_space_ptr.GetValue());
+  auto color_space = *color_space_ptr;
   REX_ASSERT(texture_format == rex::xenos::TextureFormat::k_8_8_8_8 ||
              texture_format == rex::xenos::TextureFormat::k_2_10_10_10_AS_16_16_16_16);
-  REX_ASSERT(color_space <= rex::xenos::FrontBufferColorSpace::kYCbCr709);
+  REX_ASSERT(color_space == 0);
   REX_ASSERT(*width == 1 + gpu_fetch.size_2d.width);
   REX_ASSERT(*height == 1 + gpu_fetch.size_2d.height);
 
@@ -432,13 +422,12 @@ void VdSwap_entry(MappedVoid buffer_ptr, MappedVoid fetch_ptr, [[maybe_unused]] 
   dwords[offset++] = gpu_fetch.dword_4;
   dwords[offset++] = gpu_fetch.dword_5;
 
-  dwords[offset++] = xenos::BuildPacketType3(xenos::PM4_XE_SWAP, 5);
+  dwords[offset++] = xenos::BuildPacketType3(xenos::PM4_XE_SWAP, 4);
   dwords[offset++] = rex::xenos::kSwapSignature;
   dwords[offset++] = frontbuffer_physical_address;
 
   dwords[offset++] = *width;
   dwords[offset++] = *height;
-  dwords[offset++] = std::to_underlying(color_space);
 
   for (u32 i = offset; i < 64; i++) {
     dwords[i] = xenos::BuildPacketType2();

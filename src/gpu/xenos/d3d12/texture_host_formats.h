@@ -259,8 +259,7 @@ inline constexpr D3D12TextureHostFormat kHostFormats[64] = {
 };
 
 /** Host formats of block compressed formats whose blocks the load shader decompresses. */
-constexpr const D3D12TextureHostFormat* GetDecompressedHostFormat(xenos::TextureFormat format,
-                                                                  bool exact) {
+constexpr const D3D12TextureHostFormat* GetDecompressedHostFormat(xenos::TextureFormat format) {
   static constexpr D3D12TextureHostFormat kGBGR = {
       DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, kLoadShaderIndexGBGR8ToRGB8,
       DXGI_FORMAT_R8G8B8A8_SNORM,    kLoadShaderIndexUnknown,    false,
@@ -285,18 +284,10 @@ constexpr const D3D12TextureHostFormat* GetDecompressedHostFormat(xenos::Texture
       DXGI_FORMAT_R16_UNORM,     DXGI_FORMAT_R16_UNORM,     kLoadShaderIndexDXT3AToR16,
       DXGI_FORMAT_R8_SNORM,      kLoadShaderIndexDXT3AToR8, false,
       xenos::REXGPU_SWIZZLE_RRRR};
-  static constexpr D3D12TextureHostFormat kDXT5A = {DXGI_FORMAT_R8_TYPELESS,   DXGI_FORMAT_R8_UNORM,
-                                                    kLoadShaderIndexDXT5AToR8, DXGI_FORMAT_R8_SNORM,
-                                                    kLoadShaderIndexUnknown,   false,
-                                                    xenos::REXGPU_SWIZZLE_RRRR};
   static constexpr D3D12TextureHostFormat kDXT5AExact = {
       DXGI_FORMAT_R16_UNORM,     DXGI_FORMAT_R16_UNORM,           kLoadShaderIndexDXT5AToR16,
       DXGI_FORMAT_R16_SNORM,     kLoadShaderIndexDXT5AToR16SNorm, false,
       xenos::REXGPU_SWIZZLE_RRRR};
-  static constexpr D3D12TextureHostFormat kDXN = {DXGI_FORMAT_R8G8_TYPELESS, DXGI_FORMAT_R8G8_UNORM,
-                                                  kLoadShaderIndexDXNToRG8,  DXGI_FORMAT_R8G8_SNORM,
-                                                  kLoadShaderIndexUnknown,   false,
-                                                  xenos::REXGPU_SWIZZLE_RGGG};
   static constexpr D3D12TextureHostFormat kDXNExact = {
       DXGI_FORMAT_R16G16_UNORM,  DXGI_FORMAT_R16G16_UNORM,       kLoadShaderIndexDXNToRG16,
       DXGI_FORMAT_R16G16_SNORM,  kLoadShaderIndexDXNToRG16SNorm, false,
@@ -335,13 +326,13 @@ constexpr const D3D12TextureHostFormat* GetDecompressedHostFormat(xenos::Texture
     case xenos::TextureFormat::k_DXT4_5_AS_16_16_16_16:
       return &kDXT45As16;
     case xenos::TextureFormat::k_DXT3A:
-      return exact ? &kDXT3AExact : nullptr;
+      return &kDXT3AExact;
     case xenos::TextureFormat::k_DXT5A:
-      return exact ? &kDXT5AExact : &kDXT5A;
+      return &kDXT5AExact;
     case xenos::TextureFormat::k_DXN:
-      return exact ? &kDXNExact : &kDXN;
+      return &kDXNExact;
     case xenos::TextureFormat::k_CTX1:
-      return exact ? &kCTX1Exact : nullptr;
+      return &kCTX1Exact;
     default:
       return nullptr;
   }

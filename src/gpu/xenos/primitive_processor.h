@@ -51,9 +51,9 @@ namespace rex::gpu {
  * - Quads are not reproducible with line lists with adjacency without geometry shaders on some
  *   Vulkan implementations and are hard to debug in PIX due to "catastrophic failures", so they
  *   convert to triangle lists.
- * - 2D line and triangle strips, drawn only with convert_2d_strips, are drawn as 3D strips.
- * - Quad strips and polygons, drawn only with convert_quad_strips_and_polygons, convert to
- *   triangle lists, polygons as triangle fans. Tessellated quad strips convert to quad lists.
+ * - 2D line and triangle strips are drawn as 3D strips.
+ * - Quad strips and polygons convert to triangle lists, polygons as triangle fans. Tessellated quad
+ *   strips convert to quad lists.
  * - Tessellated line strips, drawn only when the host tessellates lines, convert to line lists.
  * - Vulkan requires a 0xFFFF primitive restart index for 16 bit indices and 0xFFFFFFFF for 32 bit.
  *   Direct3D 12 allows 0xFFFF for 32 bit, which is of no use as guest indices are usually big
@@ -133,25 +133,6 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
     bool host_tessellation_factors_24bit;
     bool IsTessellated() const {
       return Shader::IsHostVertexShaderTypeDomain(host_vertex_shader_type);
-    }
-    /**
-     * Whether the guest draw has the vertices of one quad, as full-screen passes do: 4 of a
-     * triangle strip, a triangle fan or a quad list, or 6 of a triangle list.
-     */
-    bool IsQuadSized() const {
-      if (IsTessellated()) {
-        return false;
-      }
-      switch (guest_primitive_type) {
-        case xenos::PrimitiveType::kTriangleStrip:
-        case xenos::PrimitiveType::kTriangleFan:
-        case xenos::PrimitiveType::kQuadList:
-          return guest_draw_vertex_count == 4;
-        case xenos::PrimitiveType::kTriangleList:
-          return guest_draw_vertex_count == 6;
-        default:
-          return false;
-      }
     }
   };
 

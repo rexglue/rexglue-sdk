@@ -27,12 +27,10 @@
 #include <vector>
 
 #include <rex/assert.h>
-#include "gpu/xenos/d3d12/builtin_geometry_shader.h"
+#include "gpu/xenos/async_pipeline_creation.h"
 #include "gpu/xenos/d3d12/render_target_cache.h"
 #include "gpu/xenos/d3d12/shader.h"
-#include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
-#include "gpu/xenos/pipeline/shader/translation_claims.h"
 #include "gpu/xenos/pipeline_creation_queue.h"
 #include "gpu/xenos/primitive_processor.h"
 #include <rex/xenos/register.h>
@@ -47,7 +45,6 @@
 #include "gpu/xenos/host/d3d12/d3d12_api.h"
 #include "gpu/xenos/host/shader_storage.h"
 #include "gpu/xenos/pipeline_creation_failure.h"
-#include "gpu/xenos/pipeline_storage_warmup.h"
 
 namespace rex::gpu::d3d12 {
 
@@ -69,27 +66,11 @@ class PipelineCache {
   void ShutdownShaderStorage();
 
   void EndSubmission();
-  /** Whether the background storage warm-up still has stored pipelines to create. */
-  bool IsStorageWarmUpRunning() const { return storage_warmup_.IsRunning(); }
-  /** Whether a draw may skip a pipeline still being created instead of awaiting it. */
-  bool MayDrawSkipPendingPipeline() const;
+  bool IsCreatingPipelines();
 
   D3D12Shader* LoadShader(xenos::ShaderType shader_type, const u32* host_address, u32 dword_count);
   /** Analyzes shader microcode on the translator thread. */
   void AnalyzeShaderUCode(Shader& shader);
-  /** Whether translated shaders store eA writes without a stream constant addend. */
-  bool AreUnknownMemExportStreamsWritten() const { return unknown_memexport_streams_written_; }
-
-  /**
-   * Whether screen-aligned primitives are moved to guest pixel boundaries, with
-   * gpu.xenos.cover_whole_guest_pixels and draw resolution scaling.
-   */
-  bool IsGuestPixelSnapEnabled() const;
-
-  /** Host features the guard band clipping of draws may use, for the viewport and the shaders. */
-  static draw_state::DrawClippingHost GetDrawClippingHost() {
-    return draw_state::DrawClippingHost{true, true, true};
-  }
 
   /**
    * Returns the shader modification for the current state. The shader must have microcode
@@ -102,7 +83,7 @@ class PipelineCache {
       u32 interpolator_mask) const;
   DXBCShaderTranslator::Modification GetCurrentPixelShaderModification(
       const Shader& shader, u32 interpolator_mask, u32 param_gen_pos,
-      xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 texture_fetch_variant) const;
+      xenos::reg::RB_DEPTHCONTROL normalized_depth_control) const;
 
   /**
    * Configures the pipeline for the current state. When draw_state::IsRasterizationDone is false,
@@ -120,11 +101,7 @@ class PipelineCache {
                          xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                          u32 normalized_color_mask, u32 bound_depth_and_color_render_target_bits,
                          const u32* bound_depth_and_color_render_target_formats,
-                         void** pipeline_handle_out, ID3D12RootSignature** root_signature_out,
-                         bool skip_allowed = true);
-
-  /** Pending pipelines a draw that could not be skipped created or waited for. */
-  u64 GetDrawPipelineAwaitCount() const { return draw_pipeline_awaits_; }
+                         void** pipeline_handle_out, ID3D12RootSignature** root_signature_out);
 
   /**
    * Returns a pipeline by its handle, waiting for deferred creation, or null when creation failed.
@@ -141,19 +118,6 @@ class PipelineCache {
   ID3D12RootSignature* GetRootSignatureByHandle(void* handle) const {
     return reinterpret_cast<const Pipeline*>(handle)->root_signature.load(
         std::memory_order_acquire);
-  }
-  /** Whether translated shaders fetch 3D textures of 2D fetches as 3D. */
-  bool IsFetch2DAs3DUsed() const { return shader_translator_->GetOptions().fetch_2d_as_3d; }
-
-  /**
-   * Returns the pipeline once created, creating it here if no creation thread has taken it yet,
-   * else waiting for that thread. Null when creation failed. Processor thread only.
-   */
-  ID3D12PipelineState* AwaitD3D12PipelineByHandle(void* handle);
-
-  /** Returns the host sample count of a pipeline by its handle from ConfigurePipeline. */
-  xenos::MSAASamples GetHostMSAASamplesByHandle(void* handle) const {
-    return reinterpret_cast<const Pipeline*>(handle)->description.description.host_msaa_samples;
   }
 
  private:
@@ -195,6 +159,14 @@ class PipelineCache {
   };
 
   // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
+  enum class PipelineGeometryShader : u32 {
+    kNone,
+    kPointList,
+    kRectangleList,
+    kQuadList,
+  };
+
+  // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
   enum class PipelineCullMode : u32 {
     kNone,
     kFront,
@@ -233,8 +205,6 @@ class PipelineCache {
     PipelineBlendFactor dest_blend_alpha : 4;
     xenos::BlendOp blend_op_alpha : 3;
     u32 write_mask : 4;
-    /** Written as float16 bits through the 16-bit unorm view. */
-    u32 float16_bits : 1;
 
     bool operator==(const PipelineRenderTarget&) const = default;
   });
@@ -256,7 +226,7 @@ class PipelineCache {
      */
     u32 primitive_topology_type_or_tessellation_mode : 2;
     /** 0 for non kVertex host_vertex_shader_type. */
-    PipelineGeometryShader geometry_shader : 3;
+    PipelineGeometryShader geometry_shader : 2;
     u32 fill_mode_wireframe : 1;
     PipelineCullMode cull_mode : 2;
     u32 front_counter_clockwise : 1;
@@ -267,15 +237,6 @@ class PipelineCache {
     u32 depth_write : 1;
     u32 stencil_enable : 1;
     u32 stencil_read_mask : 8;
-    /** Converts the depth to float24 in the depth-only pixel shader without a pixel shader. */
-    u32 depth_float24_convert : 1;
-    /**
-     * The geometry shader moves the edges of screen-aligned primitives to guest pixels. Triangles
-     * without a geometry shader of their own get a kSnappedTriangles one.
-     */
-    u32 guest_pixel_snap : 1;
-    /** The geometry shader takes flat interpolators from the last vertex of each primitive. */
-    u32 provoking_vertex_last : 1;
 
     u32 stencil_write_mask : 8;
     xenos::StencilOp stencil_front_fail_op : 3;
@@ -295,7 +256,7 @@ class PipelineCache {
 
     bool operator==(const PipelineDescription&) const = default;
 
-    static constexpr u32 kVersion = 0x20261218;
+    static constexpr u32 kVersion = 0x20261216;
   });
 
   REX_PACKED_STRUCT(PipelineStoredDescription, {
@@ -313,24 +274,31 @@ class PipelineCache {
 
   struct Pipeline;
 
-  DXBCOptions GetDXBCOptions() const;
-  /** Creates a translator for this device and render target path. */
-  std::unique_ptr<DXBCShaderTranslator> CreateShaderTranslator() const;
+  union GeometryShaderKey {
+    u32 key;
+    struct {
+      PipelineGeometryShader type : 2;
+      u32 interpolator_count : 5;
+      u32 user_clip_plane_count : 3;
+      u32 user_clip_plane_cull : 1;
+      u32 has_vertex_kill_and : 1;
+      u32 has_point_size : 1;
+      u32 has_point_coordinates : 1;
+      /** PA_CL_CLIP_CNTL::ps_ucp_mode for point primitives. */
+      u32 point_ps_ucp_mode : 2;
+      /** Vectors of the interpolators that every vertex takes from the first one, for flat shading.
+       */
+      u32 interpolators_flat : 16;
+    };
 
-  /** DXIL conversion interfaces of one thread, all null unless DXIL disassembly is on. */
-  struct DXILInterfaces {
-    IDxbcConverter* dxbc_converter = nullptr;
-    IDxcUtils* dxc_utils = nullptr;
-    IDxcCompiler* dxc_compiler = nullptr;
+    GeometryShaderKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
 
-    DXILInterfaces() = default;
-    DXILInterfaces(const DXILInterfaces&) = delete;
-    DXILInterfaces& operator=(const DXILInterfaces&) = delete;
-    ~DXILInterfaces() { Release(); }
-    void Release();
+    using Hasher = rex::KeyHasher<GeometryShaderKey>;
+    bool operator==(const GeometryShaderKey& other_key) const { return key == other_key.key; }
+    bool operator!=(const GeometryShaderKey& other_key) const { return !(*this == other_key); }
   };
-  /** Creates the interfaces of a thread when the processor thread has them. */
-  void CreateThreadDXILInterfaces(DXILInterfaces& interfaces) const;
+
+  DXBCOptions GetDXBCOptions() const;
 
   D3D12Shader* LoadShader(xenos::ShaderType shader_type, const u32* host_address, u32 dword_count,
                           u64 data_hash);
@@ -368,49 +336,40 @@ class PipelineCache {
       PipelineRuntimeDescription& runtime_description_out, bool for_placeholder = false);
 
   static bool GetGeometryShaderKey(PipelineGeometryShader geometry_shader_type,
-                                   bool guest_pixel_snap, bool provoking_vertex_last,
                                    DXBCShaderTranslator::Modification vertex_shader_modification,
                                    DXBCShaderTranslator::Modification pixel_shader_modification,
                                    GeometryShaderKey& key_out);
+  /**
+   * Builds a DXBC geometry shader container for the key.
+   *
+   * @param shader_out Receives the container dwords.
+   */
+  static void CreateDXBCGeometryShader(GeometryShaderKey key, std::vector<u32>& shader_out);
   const std::vector<u32>& GetGeometryShader(GeometryShaderKey key);
 
   /** Creates the pipeline state object, or returns null on failure. */
   ID3D12PipelineState* CreateD3D12Pipeline(const PipelineRuntimeDescription& runtime_description);
-  /**
-   * Translates under the claim on its shader, waiting while another thread translates that shader.
-   *
-   * @param translated_here Set to whether this call ran the translation, so a failure is logged
-   *     only once.
-   * @return True if the translation is translated and valid.
-   */
-  bool TranslateClaimed(DXBCShaderTranslator& translator,
-                        D3D12Shader::D3D12Translation& translation,
-                        const DXILInterfaces& dxil_interfaces, bool* translated_here = nullptr);
-  /** Queues the shader ucode for the storage file. Processor thread only. */
-  void QueueShaderForStorage(Shader& shader);
-  /** Translates the pending shaders with translator, which is created when null. */
   bool PrepareRuntimeDescriptionForQueuedCreation(Pipeline* pipeline,
-                                                  PipelineRuntimeDescription& runtime_description,
-                                                  std::unique_ptr<DXBCShaderTranslator>& translator,
-                                                  DXILInterfaces& dxil_interfaces);
+                                                  PipelineRuntimeDescription& runtime_description);
+  /** Translates and creates a queued pipeline and stores its state or null. */
+  ID3D12PipelineState* CreateQueuedPipeline(Pipeline* pipeline);
+  /** Creates a pipeline still queued on this thread, or waits for the creation thread. */
+  void AwaitPendingPipeline(Pipeline* pipeline);
 
   D3D12CommandProcessor& command_processor_;
   const xenos::RegisterFile& register_file_;
   const D3D12RenderTargetCache& render_target_cache_;
   bool bindless_resources_used_;
-  // Read once so every translator and draw agree.
-  bool unknown_memexport_streams_written_;
-  bool memexport_console_conversion_;
-  bool resolution_scale_wide_lines_;
 
   string::StringBuffer ucode_disasm_buffer_;
-  /** Processor thread only; each creation thread has its own. */
+  /** Used on the processor thread and, under translation_request_lock_, the creation threads. */
   std::unique_ptr<DXBCShaderTranslator> shader_translator_;
-  /** Lets one thread at a time translate the modifications of a shader. */
-  ShaderTranslationClaims translation_claims_;
+  std::mutex translation_request_lock_;
 
-  /** Command processor thread DXIL conversion interfaces. */
-  DXILInterfaces dxil_interfaces_;
+  /** Command processor thread DXIL conversion interfaces, null unless DXIL disassembly is on. */
+  IDxbcConverter* dxbc_converter_ = nullptr;
+  IDxcUtils* dxc_utils_ = nullptr;
+  IDxcCompiler* dxc_compiler_ = nullptr;
 
   /** Keyed by ucode hash. */
   std::unordered_map<u64, std::unique_ptr<D3D12Shader>, rex::IdentityHasher<u64>> shaders_;
@@ -444,18 +403,10 @@ class PipelineCache {
     PipelineRuntimeDescription description;
     D3D12Shader::D3D12Translation* pending_vertex_shader = nullptr;
     D3D12Shader::D3D12Translation* pending_pixel_shader = nullptr;
-    /** True from queuing until the state is stored. */
-    std::atomic<bool> creation_pending{false};
-    /** Set by the one thread that creates a queued pipeline. */
-    std::atomic_flag creation_taken;
     /** Set when creation failed, so draws stop retrying it. */
     PipelineCreationFailure failure;
     u8 priority = 0;
-    /**
-     * A stored pipeline the warm-up counts until the thread that pops it is done. Guarded by
-     * creation_request_lock_.
-     */
-    bool counted_by_storage_warmup = false;
+    AsyncPipelineCreation creation;
   };
   struct PipelineCreationPriorityComparator {
     bool operator()(const Pipeline* a, const Pipeline* b) const {
@@ -476,25 +427,11 @@ class PipelineCache {
 
   void CreationThread(size_t thread_index);
   /**
-   * Creates a queued pipeline unless another thread took it, and stores its state.
-   *
-   * @return True if this call took the pipeline.
-   */
-  bool CreateQueuedPipeline(Pipeline* pipeline, std::unique_ptr<DXBCShaderTranslator>& translator,
-                            DXILInterfaces& dxil_interfaces);
-  /** Pops one queued pipeline and creates it. Returns false when the queue is empty. */
-  bool CreateNextQueuedPipeline(std::unique_ptr<DXBCShaderTranslator>& translator,
-                                DXILInterfaces& dxil_interfaces);
-  /**
    * Creates the queued pipelines on the processor thread.
    *
    * @return The number of pipelines created.
    */
   size_t CreateQueuedPipelinesOnProcessorThread();
-  /** Waits until the creation threads have created every queued pipeline. */
-  void AwaitPipelineCreation();
-  /** Creates a pipeline still queued on this thread, or waits for the thread creating it. */
-  void AwaitPendingPipeline(Pipeline* pipeline);
   std::mutex creation_request_lock_;
   std::condition_variable creation_request_cond_;
   /** Protected with creation_request_lock_, notify_one creation_request_cond_ when set. */
@@ -504,7 +441,8 @@ class PipelineCache {
    * not trigger before this is 0. Protected with creation_request_lock_.
    */
   size_t creation_threads_busy_ = 0;
-  u64 draw_pipeline_awaits_ = 0;
+  /** Notified with creation_request_lock_ when a pipeline's creation is done. */
+  std::condition_variable creation_done_cond_;
   /** Manual reset event set by the thread creating the last queued pipeline. */
   std::unique_ptr<rex::platform::Event> creation_completion_event_;
   /**
@@ -518,10 +456,6 @@ class PipelineCache {
    */
   size_t creation_threads_shutdown_from_ = SIZE_MAX;
   std::vector<std::unique_ptr<rex::platform::Thread>> creation_threads_;
-
-  /** Last, so its threads are joined before the queue and the pipelines go away. */
-  pipeline_storage::StorageWarmUp storage_warmup_;
-  u64 storage_warmup_start_ = 0;
 };
 
 }  // namespace rex::gpu::d3d12

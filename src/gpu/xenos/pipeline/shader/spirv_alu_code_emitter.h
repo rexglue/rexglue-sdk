@@ -8,16 +8,15 @@
  *
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  *
- * @modified    Rien Gupta, 2026 - Moved the code emitter of the SPIR-V shader translator here
+ * @modified    Rien Gupta, 2026 - The code emitter of the SPIR-V shader translator
  */
 
 #pragma once
 
-#include <array>
-#include <iterator>
 #include <vector>
 
-#include <rex/assert.h>
+#include <SPIRV/GLSL.std.450.h>
+
 #include <rex/types.h>
 
 #include "gpu/xenos/pipeline/shader/alu_precision_code.h"
@@ -37,17 +36,11 @@ class SPIRVShaderTranslator::ALUCodeEmitter {
         type_uint_(translator.type_uint_vectors[component_count - 1]),
         type_float_(translator.type_float_vectors[component_count - 1]) {}
 
-  Value Constant(u32 value) { return Constants({value, value, value, value}); }
-  /** One for each component. */
-  Value Constants(const std::array<u32, 4>& values) {
+  Value Constant(u32 value) {
     if (component_count_ == 1) {
-      return builder_.makeUintConstant(values[0]);
+      return builder_.makeUintConstant(value);
     }
-    std::vector<spv::Id> components;
-    components.reserve(component_count_);
-    for (u32 i = 0; i < component_count_; ++i) {
-      components.push_back(builder_.makeUintConstant(values[i]));
-    }
+    std::vector<spv::Id> components(component_count_, builder_.makeUintConstant(value));
     return builder_.makeCompositeConstant(type_uint_, components);
   }
   Value Int(alu::IntOp op, Value a, Value b) {
@@ -66,8 +59,6 @@ class SPIRVShaderTranslator::ALUCodeEmitter {
         return builder_.createBinOp(spv::OpIAdd, type_uint_, a, b);
       case alu::IntOp::kSubtract:
         return builder_.createBinOp(spv::OpISub, type_uint_, a, b);
-      case alu::IntOp::kMultiply:
-        return builder_.createBinOp(spv::OpIMul, type_uint_, a, b);
       case alu::IntOp::kMultiplyHigh: {
         const spv::Id product = builder_.createBinOp(
             spv::OpUMulExtended, builder_.makeStructResultType(type_uint_, type_uint_), a, b);
@@ -95,8 +86,6 @@ class SPIRVShaderTranslator::ALUCodeEmitter {
         return builder_.createBinOp(spv::OpINotEqual, type_bool_, a, b);
       case alu::IntCompare::kLess:
         return builder_.createBinOp(spv::OpULessThan, type_bool_, a, b);
-      case alu::IntCompare::kGreaterEqual:
-        return builder_.createBinOp(spv::OpUGreaterThanEqual, type_bool_, a, b);
       case alu::IntCompare::kGreater:
         return builder_.createBinOp(spv::OpUGreaterThan, type_bool_, a, b);
       case alu::IntCompare::kSignedGreaterEqual:
@@ -115,42 +104,6 @@ class SPIRVShaderTranslator::ALUCodeEmitter {
                                         translator_.ext_inst_glsl_std_450_, GLSLstd450FindUMsb,
                                         value));
   }
-  std::array<Value, 4> Coefficients(alu::ScalarEstimateOp op, Value segment) {
-    static constexpr const char* kNames[] = {"xe_var_rcp_coefficients",  "xe_var_rsq_coefficients",
-                                             "xe_var_sqrt_coefficients", "xe_var_exp_coefficients",
-                                             "xe_var_log_coefficients",  "xe_var_sin_coefficients",
-                                             "xe_var_cos_coefficients"};
-    const alu::ScalarEstimate& estimate = alu::GetScalarEstimate(op);
-    spv::Id& var_coefficients =
-        translator_.var_main_estimate_coefficients_[static_cast<size_t>(op)];
-    if (var_coefficients == spv::NoResult) {
-      std::vector<spv::Id> rows;
-      rows.reserve(std::size(estimate.coefficients));
-      std::vector<spv::Id> row;
-      for (const auto& row_coefficients : estimate.coefficients) {
-        row.clear();
-        for (u32 coefficient : row_coefficients) {
-          row.push_back(builder_.makeUintConstant(coefficient));
-        }
-        rows.push_back(builder_.makeCompositeConstant(translator_.type_uint4, row));
-      }
-      spv::Id type_coefficients = builder_.makeArrayType(
-          translator_.type_uint4, builder_.makeUintConstant(static_cast<u32>(rows.size())), 0);
-      var_coefficients = builder_.createVariable(
-          spv::NoPrecision, spv::StorageClassFunction, type_coefficients,
-          kNames[static_cast<size_t>(op)], builder_.makeCompositeConstant(type_coefficients, rows));
-    }
-    std::vector<spv::Id> indexes{segment};
-    spv::Id row = builder_.createLoad(
-        builder_.createAccessChain(spv::StorageClassFunction, var_coefficients, indexes),
-        spv::NoPrecision);
-    std::array<Value, 4> coefficients;
-    for (u32 i = 0; i < 4; ++i) {
-      coefficients[i] = builder_.createCompositeExtract(row, translator_.type_uint, i);
-    }
-    return coefficients;
-  }
-
   /** The bits of a float or a float vector. */
   Value Bits(spv::Id value) { return builder_.createUnaryOp(spv::OpBitcast, type_uint_, value); }
   spv::Id FromBits(Value bits) { return builder_.createUnaryOp(spv::OpBitcast, type_float_, bits); }

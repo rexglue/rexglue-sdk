@@ -18,7 +18,6 @@
 #include <mutex>
 #include <queue>
 #include <thread>
-#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -38,14 +37,9 @@
 #include <rex/platform/thread.h>
 #include <rex/utility.h>
 #include <rex/platform/sync.h>
-#include "gpu/xenos/gpu_completion_queue.h"
 #include "gpu/xenos/screen_extent.h"
-#include "gpu/xenos/screen_extent_estimator.h"
-#include "gpu/xenos/swap_request.h"
-#include "gpu/xenos/viz_query.h"
 #include "gpu/xenos/host/presenter.h"
 #include "gpu/xenos/readback_policy.h"
-#include "gpu/xenos/resolve_read_watch.h"
 #include "gpu/xenos/xenos_export.h"
 
 namespace rex::gpu {
@@ -53,7 +47,6 @@ namespace rex::gpu {
 class XenosGraphicsDriverBase;
 class XenosSettings;
 class Shader;
-struct VertexIndexRange;
 
 struct SwapState {
   // Lock must be held when changing data in this structure.
@@ -123,7 +116,7 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   /**
    * Issues a swap. The front buffer may be a texture written by the CPU, not a resolve destination.
    */
-  virtual void IssueSwap(const SwapRequest& request) = 0;
+  virtual void IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width, u32 frontbuffer_height) = 0;
 
   /**
    * Initializes the shader storage. May run on another thread while the command processor is
@@ -203,21 +196,12 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   void InvalidateVertexBufferResidencyRange(u32 first_vfetch, u32 last_vfetch);
 
   /**
-   * With vertex_buffer_cpu_write_sync, marks every vertex fetch constant as needing a new upload
-   * when guest memory was invalidated since the last draw. Call before gathering the ranges.
+   * Marks every vertex fetch constant as needing a new upload when guest memory was invalidated
+   * since the last draw. Call before gathering the ranges.
    *
    * @param memory_generation The invalidation generation of the shared memory.
    */
   void RevalidateVertexBufferResidency(u64 memory_generation);
-
-  /**
-   * With index_range_requests, gets the vertex indices of the current draw for narrowing its vertex
-   * fetch ranges.
-   *
-   * @param indices_out The range, written only when the function returns true.
-   * @return False when the setting is off or the registers give no usable range.
-   */
-  bool GetIndexRangeRequestIndices(VertexIndexRange& indices_out) const;
 
   u32 occlusion_query_cursor_ = 0;
   u64 vertex_buffers_in_sync_[2] = {};
@@ -239,15 +223,6 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
    * @param samples The passed sample count for Total_A and ZPass_A. Every other field is 0.
    */
   static void WriteSampleCounts(xenos::DepthSampleCounts& counts, u32 samples);
-  /** Writes the result of a ZPD report no host query measured: the fake count at END, else 0. */
-  void WriteFakeSampleCounts(xenos::DepthSampleCounts& counts, bool is_end) const;
-  /**
-   * Reads an EVENT_WRITE_ZPD packet and sets VGT_EVENT_INITIATOR.
-   *
-   * @param address_out Receives RB_SAMPLE_COUNT_ADDR.
-   * @return The report in guest memory, or null when the address is invalid.
-   */
-  xenos::DepthSampleCounts* ReadZpdEvent(memory::RingBuffer* reader, u32 count, u32& address_out);
   bool IsWorkerThread();
   /**
    * Runs a function on the worker without waiting for it, so a caller never blocks on a worker that
@@ -257,74 +232,6 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   void CallInThreadNoWait(rex::MoveOnlyFunction<void()> fn);
   bool HasPendingFns();
   void RunPendingFns();
-
-  /**
-   * The submission commands recorded now go to: the open one, otherwise the last one submitted.
-   * 0 when the backend has no GPU timeline.
-   */
-  virtual u64 GetGpuSubmissionOfRecordedWork() const { return 0; }
-  /** The last submission known to be complete on the GPU, without updating it. */
-  virtual u64 GetGpuCompletedSubmission() const { return 0; }
-  /**
-   * Updates the completed submission without waiting. When completion work waits for the open
-   * submission, ends it first, so the work can complete. Only called with work queued.
-   */
-  virtual void PollGpuCompletions() {}
-  /**
-   * Waits for the GPU until no completion work is queued, ending the open submission when work
-   * waits for it. Work that cannot complete runs with false.
-   */
-  virtual void AwaitGpuCompletions() { gpu_completion_queue_.Cancel(); }
-  /**
-   * Called before the command stream writes guest memory or raises an interrupt, where the guest
-   * may learn the GPU got past earlier work. The default does nothing.
-   */
-  virtual void SubmitBeforeGuestWrite() {}
-  /**
-   * Before the command stream writes guest memory or raises an interrupt: completion work writes
-   * guest memory first, as the GPU orders those writes.
-   */
-  /** Stores a dword of a packet to guest memory, with the swap in the address's low 2 bits. */
-  void StorePacketDword(u32 address, u32 value);
-  void AwaitGpuCompletionsBeforeGuestWrite() {
-    SubmitBeforeGuestWrite();
-    if (HasPendingGpuCompletions()) {
-      AwaitGpuCompletions();
-    }
-  }
-
-  /**
-   * Runs work on this thread once the commands recorded so far complete on the GPU, with false when
-   * they never will. Runs it now without a GPU timeline or when they already completed.
-   */
-  void RunOnGpuCompletion(GpuCompletionQueue::Work work);
-  bool HasPendingGpuCompletions() const { return !gpu_completion_queue_.empty(); }
-  /** For backends, whenever their completed submission advances. */
-  void RetireGpuCompletions(u64 completed_submission) {
-    gpu_completion_queue_.Retire(completed_submission);
-  }
-
-  /** Whether the backend can survey visibility queries and predicate draws on them. */
-  virtual bool IsVizPredicationAvailable() const { return false; }
-  /** Begins the host query of a visibility survey. The submission may be opened. */
-  virtual bool OpenVizSurvey([[maybe_unused]] u32 id) { return false; }
-  /**
-   * Ends the host query of a visibility survey.
-   *
-   * @param keep Whether to copy the result to the ID's predicate slot.
-   * @return Whether the result was copied.
-   */
-  virtual bool CloseVizSurvey([[maybe_unused]] u32 id, [[maybe_unused]] bool keep) { return false; }
-  /** Whether a host occlusion query of the ZPD reports may be open, which a survey cannot overlap.
-   */
-  virtual bool IsZpdHostQueryOpen() const { return false; }
-  /** Ends the host query of the active visibility survey, which then stays visible. */
-  void InterruptVizSurvey();
-  /** Applies gpu.xenos.viz_predication. Returns whether surveys and predicates are used. */
-  bool UpdateVizPredication();
-  /** Tells the visibility tracker that the current draw packet was not issued. */
-  void DropVizDraw();
-
   virtual bool SetupContext() = 0;
   virtual void ShutdownContext() = 0;
 
@@ -366,16 +273,6 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
    * from the WAIT_REG_MEM loop.
    */
   virtual void SyncCoherency();
-  /**
-   * Called where the guest may next read memory the GPU wrote: before a fence value is stored,
-   * before an interrupt is dispatched and at a coherency request. Fences are stored when parsed,
-   * so output the guest reads after one must reach guest memory here. The default does nothing.
-   */
-  virtual void OnGuestSync([[maybe_unused]] readback::GuestSync sync) {}
-  /** Called after a packet stored to guest memory, with the physical address of the store. */
-  virtual void OnPacketMemoryWrite([[maybe_unused]] u32 address, [[maybe_unused]] u32 length) {}
-  /** Called where fetches have to see the stores of the packets before. */
-  virtual void OnFetchCacheInvalidate() {}
   /**
    * Called whenever the command processor is about to wait for work to arrive, and for every
    * WAIT_REG_MEM poll that did not match, before the back-off.
@@ -427,11 +324,6 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
    * @return True when the packet executed.
    */
   bool ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, u32 packet, u32 count);
-  /**
-   * Sets the display scaler. Direct3D submits a change after the swap that it is for, so that swap
-   * is shown again if nothing was drawn since.
-   */
-  bool ExecutePacketType3_XE_SET_SCALER(memory::RingBuffer* reader, u32 packet, u32 count);
   bool ExecutePacketType3_INDIRECT_BUFFER(memory::RingBuffer* reader, u32 packet, u32 count);
   bool ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reader, u32 packet, u32 count);
   /**
@@ -446,23 +338,9 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   bool ExecutePacketType3_COND_WRITE(memory::RingBuffer* reader, u32 packet, u32 count);
   bool ExecutePacketType3_EVENT_WRITE(memory::RingBuffer* reader, u32 packet, u32 count);
   bool ExecutePacketType3_EVENT_WRITE_SHD(memory::RingBuffer* reader, u32 packet, u32 count);
-  /** Updates the state an event resets, such as the screen extent on SCREEN_EXT_INIT. */
-  void OnEventInitiator(u32 event) {
-    if (event == xenos::SCREEN_EXT_INIT) {
-      screen_extent_.OnInit();
-    }
-  }
   /**
-   * Adds the draw the registers describe to the screen extent box. Any draw counts, even one
-   * skipped or dropped, so the extent is never too small.
-   */
-  void NoteScreenExtentDraw();
-  /** Whether the GPU wrote the indices or the vertices of the draw the registers describe. */
-  bool IsDrawInputWrittenByGPU(const Shader& vertex_shader) const;
-  /**
-   * Executes the screen extent event. It reports the box drawn since SCREEN_EXT_INIT, faked as the
-   * whole screen, or the empty box with gpu.xenos.screen_extent_init_empty when nothing was drawn.
-   * With gpu.xenos.screen_extent_draw_bounds it reports the bounds of the draws.
+   * Executes the screen extent event. It reports the xy coordinates affected by the previous draw,
+   * faked as the maximum extent.
    *
    * @return True when the packet executed.
    */
@@ -476,9 +354,9 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   virtual bool ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader, u32 packet,
                                                   u32 count);
   /**
-   * Executes a draw. viz_query_condition is the visibility token: bits 0 to 5 hold the ID issued
-   * in PM4_VIZ_QUERY, and UseVizQuery (bit 8 with DMA indices, bit 6 with auto indices) makes the
-   * draw conditional on its result. A draw the host cannot execute is skipped.
+   * Executes a draw. When viz_query_condition is not 0 the draw is conditional on a viz query.
+   * Bits 0 to 5 hold the ID issued in PM4_VIZ_QUERY and bit 8 renders conditionally on the query
+   * result. A draw the host cannot execute is skipped.
    *
    * @param opcode_name The opcode name for logging.
    * @return True when processing continues.
@@ -511,8 +389,7 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   /**
    * Executes the begin and end initiator for viz query extent processing. Beginning a query clears
    * the scan converter state, which the register does not reflect. At the end the result written
-   * back to the register is faked as visible. With gpu.xenos.viz_predication, begin and end also
-   * bound a host survey of the ID.
+   * back to the register is faked as visible.
    *
    * @return True when the packet executed.
    */
@@ -529,27 +406,6 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
 
   ReadbackResolveMode GetReadbackResolveMode(bool legacy_readback_resolve_enabled) const;
   bool IsReadbackMemexportEnabled() const;
-
-  /**
-   * Records an on_access resolve and arms the read watch over its destination. Only with a read
-   * watch.
-   *
-   * @param submission The submission the resolve was recorded into.
-   * @param copyable False when the shared memory buffer does not hold the output.
-   */
-  void NoteResolveForAccess(u32 address, u32 length, u64 submission, bool copyable);
-  /** For backends after each submission: arms again the watches accesses used up before it. */
-  void OnResolveOutputSubmitted(u64 submission);
-  /** Stops watching resolve output, after the copies that accesses are making. */
-  void ShutdownResolveReadWatch();
-  /**
-   * Copies ranges of the shared memory buffer into guest memory from the accessing thread and
-   * waits for it, or only waits with zero copy. Called one copy at a time by resolve_read_watch_.
-   */
-  virtual bool CopyResolveOutputToGuest(std::span<const PhysicalRange> ranges);
-
-  /** Whether the GPU wrote data into a range that guest memory may not have. */
-  virtual bool IsWrittenByGPU(PhysicalRange range) const;
 
   TitleInfo title_info_;
   IPhysicalMemory& physical_memory_;
@@ -569,11 +425,6 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   std::vector<u32> me_bin_;
 
   u32 counter_ = 0;
-
-  DisplayScaler display_scaler_;
-  /** The last swap and the fetch constant of its front buffer, until the next draw. */
-  std::optional<SwapRequest> last_swap_;
-  xenos::TextureFetch last_swap_fetch_;
 
   u32 primary_buffer_ptr_ = 0;
   u32 primary_buffer_size_ = 0;
@@ -595,11 +446,6 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   u64 bin_mask_ = 0xFFFFFFFFull;
   /** Guest physical address of the buffer the packet being executed is read from. */
   u32 reader_guest_base_ = 0;
-  /** Unhandled type 3 opcodes already logged, one bit per opcode. */
-  u64 unknown_opcodes_logged_[2] = {};
-  ScreenExtentTracker screen_extent_;
-  /** Created by the first draw measured. */
-  std::unique_ptr<ScreenExtentEstimator> screen_extent_estimator_;
 
   Shader* active_vertex_shader_ = nullptr;
   Shader* active_pixel_shader_ = nullptr;
@@ -609,33 +455,7 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
 
   const Setting<bool>* driver_readback_memexport_ = nullptr;
 
-  GpuCompletionQueue gpu_completion_queue_;
-
-  /** Output of on_access resolves, created by the first one. */
-  std::unique_ptr<ResolveReadWatch> resolve_read_watch_;
-
-  VizQueryTracker viz_tracker_;
-  bool viz_predication_ = false;
-  /** The predicate slot for the draw being issued, or kNoVizPredicate. */
-  u32 viz_draw_predicate_ = kNoVizPredicate;
-  /** Set by the backend when it records the draw being issued. */
-  bool viz_draw_recorded_ = false;
-
  private:
-  /** Adapts the backend's survey hooks to VizQueryTracker. */
-  class VizHost;
-
-  /** Forwards read watch accesses to resolve_read_watch_. */
-  class ResolveReadListener final : public IPhysicalReadListener {
-   public:
-    void OnPhysicalRead(PhysicalRange range, PhysicalReadAccess access) override {
-      watch->OnAccess(range, access);
-    }
-    ResolveReadWatch* watch = nullptr;
-  };
-  ResolveReadListener resolve_read_listener_;
-  ScopeGuard resolve_read_listener_guard_;
-
   /** Stores the ring read pointer to the write-back address, when write-back is enabled. */
   void PublishReadPointer(u32 index);
 

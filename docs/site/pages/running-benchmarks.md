@@ -227,4 +227,3 @@ The benchmarks above time parts of the SDK on the CPU. To measure a change to th
 - Compare runs taken on one machine, with the same graphics driver and render path. The `.info` file of each run holds its setup.
 - `--perf.gpu_timing=true` adds the GPU busy time. Give it the same value in every run.
 - Leave the Tracy profiler off. A running Tracy changes the frame times.
-2. A and B must have the same pipeline storage version, the sum of `PipelineDescription::kVersion` in `vulkan/pipeline_cache.h` and `SPIRVShaderTranslator::Modification::kVersion`. A build with another version discards the stored pipelines, translates nothing and prints no line.
