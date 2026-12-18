@@ -257,36 +257,71 @@ void DXBCShaderTranslator::ROVDepthStencilTest() {
       a_.OpMov(sample_depth_stencil_dest,
                dxbc::Src::R(system_temp_depth_stencil_, dxbc::Src::kXXXX));
     } else {
-      const auto add_sample_offset = [&](bool is_4x) {
-        // ForcedSampleCount is 4 at 2x.
-        const i8(&position)[2] = draw_state::GetInterlockSamplePosition(
-            options_.interlock_xenos_sample_positions, is_4x, false, i);
-        a_.OpMAd(sample_depth_stencil_dest, z_ddx_src,
-                 dxbc::Src::LF(static_cast<f32>(position[0]) * (1.0f / 16.0f)), temp_z_src);
-        a_.OpMAd(sample_depth_stencil_dest, z_ddy_src,
-                 dxbc::Src::LF(static_cast<f32>(position[1]) * (1.0f / 16.0f)),
-                 sample_depth_stencil_src, true);
-      };
-      if (sample_count == 1) {
-        // A single sample is at the center.
-        a_.OpMov(sample_depth_stencil_dest, temp_z_src, true);
-      } else if (sample_count || i >= 2) {
-        add_sample_offset(sample_count != 2);
-      } else {
-        a_.OpIf(true,
+      switch (i) {
+        case 0:
+          if (sample_count == 1) {
+            // A single sample is at the center.
+            a_.OpMov(sample_depth_stencil_dest, temp_z_src, true);
+            break;
+          }
+          a_.OpMAd(
+              sample_depth_stencil_dest, z_ddx_src,
+              dxbc::Src::LF(static_cast<f32>(draw_state::kD3D10StandardSamplePositions4x[0][0]) *
+                            (1.0f / 16.0f)),
+              temp_z_src);
+          a_.OpMAd(
+              sample_depth_stencil_dest, z_ddy_src,
+              dxbc::Src::LF(static_cast<f32>(draw_state::kD3D10StandardSamplePositions4x[0][1]) *
+                            (1.0f / 16.0f)),
+              sample_depth_stencil_src, sample_count != 0);
+          if (!sample_count) {
+            a_.OpMovC(
+                sample_depth_stencil_dest,
                 LoadSystemConstant(SystemConstants::Index::kSampleCountLog2,
-                                   offsetof(SystemConstants, sample_count_log2), dxbc::Src::kXXXX));
-        add_sample_offset(true);
-        a_.OpElse();
-        add_sample_offset(false);
-        if (!i) {
-          a_.OpMovC(
-              sample_depth_stencil_dest,
-              LoadSystemConstant(SystemConstants::Index::kSampleCountLog2,
-                                 offsetof(SystemConstants, sample_count_log2), dxbc::Src::kYYYY),
-              sample_depth_stencil_src, temp_z_src, true);
-        }
-        a_.OpEndIf();
+                                   offsetof(SystemConstants, sample_count_log2), dxbc::Src::kYYYY),
+                sample_depth_stencil_src, temp_z_src, true);
+          }
+          break;
+        case 1:
+          // With ForcedSampleCount 4 the 2x MSAA bottom sample is 3 and the 4x bottom left is 2.
+          if (!sample_count) {
+            a_.OpIf(true, LoadSystemConstant(SystemConstants::Index::kSampleCountLog2,
+                                             offsetof(SystemConstants, sample_count_log2),
+                                             dxbc::Src::kXXXX));
+          }
+          for (u32 position : {2u, 3u}) {
+            if (sample_count && sample_count != (position == 2 ? 4 : 2)) {
+              continue;
+            }
+            if (position == 3 && !sample_count) {
+              a_.OpElse();
+            }
+            a_.OpMAd(sample_depth_stencil_dest, z_ddx_src,
+                     dxbc::Src::LF(static_cast<f32>(
+                                       draw_state::kD3D10StandardSamplePositions4x[position][0]) *
+                                   (1.0f / 16.0f)),
+                     temp_z_src);
+            a_.OpMAd(sample_depth_stencil_dest, z_ddy_src,
+                     dxbc::Src::LF(static_cast<f32>(
+                                       draw_state::kD3D10StandardSamplePositions4x[position][1]) *
+                                   (1.0f / 16.0f)),
+                     sample_depth_stencil_src, true);
+          }
+          if (!sample_count) {
+            a_.OpEndIf();
+          }
+          break;
+        default: {
+          // Samples 2 and 3 (top right and bottom right) map to Direct3D 11 samples 1 and 3.
+          const i8* sample_position =
+              draw_state::kD3D10StandardSamplePositions4x[i ^ (((i & 1) ^ (i >> 1)) * 0b11)];
+          a_.OpMAd(sample_depth_stencil_dest, z_ddx_src,
+                   dxbc::Src::LF(static_cast<f32>(sample_position[0]) * (1.0f / 16.0f)),
+                   temp_z_src);
+          a_.OpMAd(sample_depth_stencil_dest, z_ddy_src,
+                   dxbc::Src::LF(static_cast<f32>(sample_position[1]) * (1.0f / 16.0f)),
+                   sample_depth_stencil_src, true);
+        } break;
       }
       ROVDepthTo24Bit(sample_depth_stencil_src.index_1d.index, sample_depth_stencil_src.swizzle & 3,
                       sample_depth_stencil_src.index_1d.index, sample_depth_stencil_src.swizzle & 3,
