@@ -2636,12 +2636,13 @@ REX_TEST_CASE("draw_resolution_scaled_texture_offsets is on by default", "[gpu]"
 REX_TEST_CASE("Fetch offsets of resolution scaled textures step host texels with the setting",
               "[gpu]") {
   using rex::xenos::ucode::FetchOpcode;
-  constexpr f32 kOffset = 0.5f + 1.5f / 1024.0f;
+  // The coordinate snap adds no rounding offset, and reads textures_resolution_scaled for the
+  // snap size with either setting.
+  constexpr f32 kOffset = 0.5f;
   const std::vector<u32> scaled = TranslateResolutionScaled(FetchOpcode::kTextureFetch, 2, true);
   const std::vector<u32> unscaled = TranslateResolutionScaled(FetchOpcode::kTextureFetch, 2, false);
   CHECK(SystemConstantAccesses(scaled, "textures_resolution_scaled").size() == 1);
   CHECK(ConstantProducts(SPIRVValueGraph(scaled), kOffset, 0.5f).size() == 1);
-  CHECK(SystemConstantAccesses(unscaled, "textures_resolution_scaled").empty());
   CHECK(ConstantProducts(SPIRVValueGraph(unscaled), kOffset, 0.5f).empty());
 }
 
