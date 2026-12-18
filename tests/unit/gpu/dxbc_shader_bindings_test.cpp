@@ -70,8 +70,7 @@ u64 PixelModification(const DXBCShaderTranslator& translator, const DXBCShader& 
 
 }  // namespace
 
-REX_TEST_CASE("DXBC shader bindings are published by the first valid translation",
-              "[gpu][shader][dxbc]") {
+REX_TEST_CASE("DXBC shader bindings are published by the first valid translation", "[gpu]") {
   XenosOwner settings;
   const std::vector<u32> ucode = rex::test::BuildPixelUcode(kTextureFetchCount, 8);
   std::unique_ptr<DXBCShader> shader = MakeAnalyzedPixelShader(ucode);
@@ -105,7 +104,7 @@ REX_TEST_CASE("DXBC shader bindings are published by the first valid translation
 }
 
 REX_TEST_CASE("Concurrent DXBC translations of a shader all return with its bindings published",
-              "[gpu][shader][dxbc]") {
+              "[gpu]") {
   XenosOwner settings;
   const std::vector<u32> ucode = rex::test::BuildPixelUcode(kTextureFetchCount, 8);
   constexpr u32 kThreads = 4;

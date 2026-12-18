@@ -347,13 +347,7 @@ void DXBCShaderTranslator::ProcessVertexFetchInstruction(
       case xenos::VertexFormat::k_16_16_16_16_FLOAT:
         a_.OpUBFE(result_unpacked_dest, dxbc::Src::LU(16), dxbc::Src::LU(0, 16, 0, 16),
                   dxbc::Src::R(system_temp_result_, 0b01010000));
-        if (float16_extended_range_) {
-          F16ExtendedRangeToFloat32(system_temp_result_, system_temp_result_,
-                                    used_format_components);
-        } else {
-          // Direct3D 10+ float16 with NaNs, not Xenos float16 with the extended range.
-          a_.OpF16ToF32(result_unpacked_dest, result_src);
-        }
+        F16ExtendedRangeToFloat32(system_temp_result_, system_temp_result_, used_format_components);
         break;
       case xenos::VertexFormat::k_32:
       case xenos::VertexFormat::k_32_32:

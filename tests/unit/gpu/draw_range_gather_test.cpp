@@ -121,7 +121,7 @@ REX_TEST_CASE("The vertex fetch gatherer fails on a texture fetch constant", "[g
 }
 
 REX_TEST_CASE("The vertex fetch gatherer reads a texture constant as a vertex one when allowed",
-              "[gpu][xenos]") {
+              "[gpu]") {
   Constants constants;
   constants.fetches[40].type = FetchConstantType::kTexture;
   const u32 bitmap[3] = {0, 1u << (40 - 32), 0};
@@ -149,7 +149,7 @@ REX_TEST_CASE("The vertex fetch gatherer shifts the address and size from dwords
   CHECK(ranges == Ranges{{(0x1FFFFFFFu >> 2) << 2, 0xFFFFFFu << 2}});
 }
 
-REX_TEST_CASE("Guest GPU addresses mirror physical memory every 512 MB", "[gpu][xenos]") {
+REX_TEST_CASE("Guest GPU addresses mirror physical memory every 512 MB", "[gpu]") {
   using rex::gpu::ToPhysicalAddress;
   using rex::gpu::ToPhysicalAddressDwords;
   CHECK(ToPhysicalAddress(0x00001000) == 0x00001000);
@@ -169,7 +169,7 @@ REX_TEST_CASE("Guest GPU addresses mirror physical memory every 512 MB", "[gpu][
   }
 }
 
-REX_TEST_CASE("The vertex fetch gatherer masks the address to physical memory", "[gpu][xenos]") {
+REX_TEST_CASE("The vertex fetch gatherer masks the address to physical memory", "[gpu]") {
   Constants constants;
   // 0xC0101000, in the XPS range, and 0xA0002000.
   constants.fetches[0].address = 0xC0101000u >> 2;
@@ -214,7 +214,7 @@ REX_TEST_CASE("The vertex fetch gatherer appends to the ranges and marks indices
 }
 
 REX_TEST_CASE("The vertex fetch gatherer also gathers the constants the pixel shader fetches",
-              "[gpu][xenos]") {
+              "[gpu]") {
   const Constants constants;
   const u32 vertex_bitmap[3] = {1u << 3, 0, 0};
   const u32 pixel_bitmap[3] = {(1u << 3) | (1u << 9), 0, 1u << (70 - 64)};
@@ -231,7 +231,7 @@ REX_TEST_CASE("The vertex fetch gatherer also gathers the constants the pixel sh
 }
 
 REX_TEST_CASE("The vertex fetch gatherer skips a pixel shader constant that is not a vertex one",
-              "[gpu][xenos]") {
+              "[gpu]") {
   Constants constants;
   constants.fetches[9].type = FetchConstantType::kTexture;
   constants.fetches[12].type = FetchConstantType::kInvalidVertex;
@@ -247,8 +247,7 @@ REX_TEST_CASE("The vertex fetch gatherer skips a pixel shader constant that is n
   CHECK(gathered[0] == (1u << 3));
 }
 
-REX_TEST_CASE("The vertex fetch gatherer fails on a texture constant both shaders fetch",
-              "[gpu][xenos]") {
+REX_TEST_CASE("The vertex fetch gatherer fails on a texture constant both shaders fetch", "[gpu]") {
   Constants constants;
   constants.fetches[9].type = FetchConstantType::kTexture;
   const u32 bitmap[3] = {1u << 9, 0, 0};

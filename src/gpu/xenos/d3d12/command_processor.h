@@ -40,7 +40,6 @@
 #include "gpu/xenos/pipeline/texture/resolve_downscale.h"
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
-#include "gpu/xenos/zero_copy_policy.h"
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
 #include "gpu/xenos/host/d3d12/d3d12_descriptor_heap_pool.h"
@@ -51,8 +50,6 @@
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
 #include "gpu/xenos/xenos_counters.h"
 #endif
-#include "gpu/xenos/zpd_interlock_counter.h"
-#include "gpu/xenos/zpd_query_lifecycle.h"
 
 namespace rex::gpu::d3d12 {
 
@@ -249,15 +246,6 @@ class D3D12CommandProcessor : public CommandProcessor {
   void SetStencilReference(u32 stencil_ref);
   void SetPrimitiveTopology(D3D12_PRIMITIVE_TOPOLOGY primitive_topology);
 
-  /**
-   * Programs the Xenos sample positions for render targets with the sample count, or the standard
-   * ones for 1x or when they are not used, or the pixel center. Pending barriers are submitted
-   * under the old positions first.
-   */
-  void UpdateSamplePositions(xenos::MSAASamples msaa_samples, bool at_pixel_center = false);
-  /** Whether render target views are rasterized at the Xenos sample positions. */
-  bool AreXenosSamplePositionsUsed() const { return xenos_sample_positions_used_; }
-
   /** Returns the GPU driver name text for the window title. */
   std::string GetWindowTitleText() const;
 
@@ -265,24 +253,10 @@ class D3D12CommandProcessor : public CommandProcessor {
   bool SetupContext() override;
   void ShutdownContext() override;
 
-  u64 GetGpuSubmissionOfRecordedWork() const override {
-    return submission_open_ ? submission_current_ : submission_current_ - 1;
-  }
-  u64 GetGpuCompletedSubmission() const override { return submission_completed_; }
-  void PollGpuCompletions() override;
-  void AwaitGpuCompletions() override;
-
   void WriteRegister(u32 index, u32 value) override;
   void WriteRegistersFromMem(u32 start_index, u32* base, u32 num_registers) override;
   bool ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader, u32 packet,
                                           u32 count) override;
-
-  bool IsVizPredicationAvailable() const override { return viz_query_heap_ != nullptr; }
-  bool OpenVizSurvey(u32 id) override;
-  bool CloseVizSurvey(u32 id, bool keep) override;
-  bool IsZpdHostQueryOpen() const override {
-    return active_occlusion_query_.valid || zpd_lifecycle_.IsActive();
-  }
 
   void OnGammaRamp256EntryTableValueWritten() override;
   void OnGammaRampPWLValueWritten() override;
@@ -290,9 +264,6 @@ class D3D12CommandProcessor : public CommandProcessor {
   void IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width, u32 frontbuffer_height) override;
 
   void OnPrimaryBufferEnd() override;
-  void OnGuestSync(readback::GuestSync sync) override;
-  void SubmitBeforeGuestWrite() override;
-  void PrepareForWait(bool is_memory, u32 address, u32 attempt) override;
 
   Shader* LoadShader(xenos::ShaderType shader_type, u32 guest_address, const u32* host_address,
                      u32 dword_count) override;
@@ -398,12 +369,15 @@ class D3D12CommandProcessor : public CommandProcessor {
    * @param is_swap True to close the frame whether or not the submission closes.
    */
   bool EndSubmission(bool is_swap);
+  /**
+   * Reports whether ending the submission now costs no more delay than it saves, as unfinished
+   * pipeline creation requests must complete before submitting.
+   */
+  bool CanEndSubmissionImmediately() const;
   bool AwaitAllQueueOperationsCompletion() {
     CheckSubmissionFence(submission_current_);
     return submission_completed_ + 1 >= submission_current_;
   }
-  // Marks the device removed once, logging why and reporting the loss to the host.
-  void OnDeviceRemoved(ID3D12Device* device);
   void LogDeviceRemovalDiagnostics(ID3D12Device* device, HRESULT reason);
 
   void UpdateDebugMarkersEnabled();
@@ -449,66 +423,8 @@ class D3D12CommandProcessor : public CommandProcessor {
   /** Resolves within the open submission and reads the output back as the readback mode says. */
   bool IssueResolve();
   bool IssueCopyReadbackResolvePath();
-  /**
-   * Resolves into the shared memory buffer and leaves the output there until the CPU accesses its
-   * destination, a scaled resolve after its downscale.
-   */
-  bool IssueCopyOnAccessPath();
-  /** Submits recorded resolve output, so an access can copy it. */
-  void SubmitResolveOutput();
-  bool CopyResolveOutputToGuest(std::span<const PhysicalRange> ranges) override;
-  bool IsWrittenByGPU(PhysicalRange range) const override;
-  /** Resolves into guest memory placed as the buffer and awaits it as the readback mode says. */
-  bool IssueCopyZeroCopyPath(ReadbackResolveMode readback_mode);
-  /**
-   * Makes GPU output that lands in guest memory reach it as the await says, and before the next
-   * sync point unless gpu.xenos.zero_copy_unordered_output is on.
-   */
-  void AwaitZeroCopyOutput(zero_copy::OutputAwait await);
-  /**
-   * Tells the primitive processor that recorded commands write a range of guest memory placed as
-   * the buffer, now and again once they complete, as no write watch sees those writes.
-   */
-  void NoteZeroCopyGuestWrite(u32 address, u32 length);
-  /**
-   * Records the downscale of the scaled resolve just done into resolve_downscale_buffer_, left a
-   * copy source until EndResolveDownscale.
-   *
-   * @param downscaled_length_out The bytes of the whole 1x tiles written.
-   */
-  bool RecordResolveDownscale(u32 written_address, u32 written_length, u32& downscaled_length_out);
-  /**
-   * Copies a recorded downscale into shared memory, where an unscaled resolve writes.
-   *
-   * @return Whether the copy was recorded.
-   */
-  bool MirrorResolveDownscale(u32 written_address, u32 length);
-  /** Returns the downscale buffer and the scaled resolve range to unordered access. */
-  void EndResolveDownscale();
   bool IssueDrawMemexportReadbackFullPath(u32 total_size);
   bool IssueDrawMemexportReadbackFastPath(u32 total_size);
-  /**
-   * Before a draw, copies its export ranges into a changed bytes slot, or the slot staged for a
-   * guest sync point when deferred. False when it did not.
-   */
-  bool SnapshotMemexportForReadback(u32 total_size, bool deferred);
-  /** After a draw snapshotted for readback, writes back only the bytes exports changed. */
-  void IssueDrawMemexportReadbackChangedBytes(u32 total_size, bool fast);
-  /** Writes the oldest count pending changed bytes slots to guest memory. */
-  void WritePendingChangedBytes(size_t count);
-  /** Writes every pending changed bytes slot, awaiting the queue when a copy is in flight. */
-  void FlushPendingChangedBytes();
-  /** The draw's export ranges as staged readback ranges. */
-  std::vector<readback::DeferredRange> GetMemexportDeferredRanges() const;
-  /** After a draw, copies its export output into a slot written at the next guest sync point. */
-  void StageMemexportReadback(u32 total_size, bool changed_bytes, bool awaited);
-  /** Awaits the newest staged copy and writes every staged slot to guest memory. */
-  void FlushDeferredMemexportReadback();
-  /**
-   * Before a draw or copy, writes the staged output if the draw's indices overlap it or a CPU write
-   * invalidated a staged range, which a request would upload from guest memory.
-   */
-  void FlushDeferredMemexportBeforeGuestRead(const IndexBuffer* index_buffer_info);
 
   /** Returns a COPY_DEST buffer for reading GPU data back, synchronized right after use. */
   ID3D12Resource* RequestReadbackBuffer(u32 size);
@@ -523,15 +439,10 @@ class D3D12CommandProcessor : public CommandProcessor {
   };
   /** Unmaps a slot and releases its buffer now or after its last write completes. */
   void RetireReadbackSlot(ReadbackBuffer& readback, u32 index);
-  /** Makes a memexport readback slot mapped and at least size bytes large. */
-  bool AcquireMemexportReadbackSlot(ReadbackBuffer& readback, u32 index, u32 size);
   void EvictOldReadbackBuffers(std::unordered_map<u64, ReadbackBuffer>& buffer_map);
 
   bool InitializeOcclusionQueryResources();
   void ShutdownOcclusionQueryResources();
-  /** Creates the visibility survey query heap and predicate buffer. */
-  void InitializeVizQueryResources();
-  void ShutdownVizQueryResources();
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   /** Creates the timestamp query heap and readback buffer when perf.gpu_timing is set. */
   void InitializeGPUTiming();
@@ -558,35 +469,8 @@ class D3D12CommandProcessor : public CommandProcessor {
   bool BeginGuestOcclusionQuery(u32 sample_count_address);
   bool EndGuestOcclusionQuery(xenos::DepthSampleCounts* sample_counts);
   void DisableHostOcclusionQueries();
-  void WriteGuestOcclusionResult(xenos::DepthSampleCounts* sample_counts, u32 samples);
-  /** Adapts host queries to ZpdQueryLifecycle. */
-  class ZpdHost;
-  /** Runs one EVENT_WRITE_ZPD through zpd_lifecycle_. */
-  bool ExecuteZpdLifecycleEvent(memory::RingBuffer* reader, u32 count);
-  /** Ends the per-address query without a result, when the ZPD model switches. */
-  void AbandonGuestOcclusionQuery();
-  /**
-   * Ends the lifecycle query without a result. With drop, for a switch to the per-address model,
-   * also writes its queued reports and forgets its open queries.
-   */
-  void AbandonZpdLifecycleQuery(bool drop = false);
-  /**
-   * Takes a host occlusion query slot, waiting for a deferred retire that still reads it.
-   *
-   * @return False when the slot cannot be freed without ending the open submission.
-   */
-  bool AcquireHostOcclusionQuery(u32& host_index);
-  /** A lifecycle END result written once its submission completes. */
-  struct ZpdRetire {
-    std::vector<u32> host_indices;
-    u32 address = 0;
-    u32 scale_x = 1;
-    u32 scale_y = 1;
-    u64 sequence = 0;
-    // Nonzero for a running counter interval, which goes back to zpd_lifecycle_.
-    u64 running_ticket = 0;
-  };
-  void RetireZpdResult(const ZpdRetire& retire, bool completed);
+  u64 NormalizeOcclusionSamples(u64 samples) const;
+  void WriteGuestOcclusionResult(xenos::DepthSampleCounts* sample_counts, u64 samples);
 
   void WriteGammaRampSRV(bool is_pwl, D3D12_CPU_DESCRIPTOR_HANDLE handle) const;
 
@@ -632,11 +516,6 @@ class D3D12CommandProcessor : public CommandProcessor {
 
   /** Bindless is much faster than bindful, where CopyDescriptorsSimple dominates UpdateBindings. */
   bool bindless_resources_used_ = false;
-
-  /** Needs programmable sample positions tier 1, without which they remove the device. */
-  bool xenos_sample_positions_used_ = false;
-  /** Whether draws that clear PA_SU_SC_MODE_CNTL::msaa_enable take the pixel center. */
-  bool center_sample_positions_used_ = false;
 
   std::unique_ptr<D3D12SharedMemory> shared_memory_;
 
@@ -693,8 +572,6 @@ class D3D12CommandProcessor : public CommandProcessor {
   ID3D12RootSignature* root_signature_bindless_ds_ = nullptr;
 
   std::unique_ptr<D3D12PrimitiveProcessor> primitive_processor_;
-  // GPU writes to guest memory placed as the buffer, told to the primitive processor on completion.
-  zero_copy::PendingGuestWrites zero_copy_pending_writes_;
 
   std::unique_ptr<PipelineCache> pipeline_cache_;
 
@@ -791,15 +668,6 @@ class D3D12CommandProcessor : public CommandProcessor {
   /** Used by CopyResolveOutputToGuest only. */
   BufferRangeReadback resolve_access_readback_;
   std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
-  /** Memexport readback slots copied at draws and written at the next guest sync point. */
-  readback::DeferredReadbackQueue memexport_deferred_;
-  /** Changed bytes slots of draws not yet written to guest memory, in draw order. */
-  readback::ChangedBytesQueue memexport_changed_bytes_pending_;
-
-  // A binary occlusion query per visibility ID, and a 64-bit predicate per ID.
-  Microsoft::WRL::ComPtr<ID3D12QueryHeap> viz_query_heap_;
-  Microsoft::WRL::ComPtr<ID3D12Resource> viz_predicate_buffer_;
-  D3D12_RESOURCE_STATES viz_predicate_buffer_state_ = D3D12_RESOURCE_STATE_COPY_DEST;
 
   Microsoft::WRL::ComPtr<ID3D12QueryHeap> occlusion_query_heap_;
   Microsoft::WRL::ComPtr<ID3D12Resource> occlusion_query_readback_;
@@ -810,13 +678,6 @@ class D3D12CommandProcessor : public CommandProcessor {
     u32 host_index = UINT32_MAX;
     bool valid = false;
   } active_occlusion_query_;
-  // With gpu.xenos.zpd_interlock_counter on the ROV path, the zpd_interlock_counter slots.
-  ZpdCounterBuffer zpd_counter_buffer_;
-  // The slot the draws add to now, zpd_interlock_counter::kNoSlot for none.
-  u32 zpd_counter_slot_ = zpd_interlock_counter::kNoSlot;
-  ZpdQueryLifecycle zpd_lifecycle_;
-  ZpdQuerySlots zpd_query_slots_;
-  ZpdReportRetires zpd_report_retires_;
 
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   /** perf.gpu_timing state, a begin and an end timestamp per ring slot. */
@@ -916,9 +777,6 @@ class D3D12CommandProcessor : public CommandProcessor {
   D3D12_GPU_DESCRIPTOR_HANDLE gpu_handle_samplers_pixel_;
 
   D3D_PRIMITIVE_TOPOLOGY primitive_topology_;
-  /** Sample count the command list's sample positions are programmed for, 1x for the standard. */
-  xenos::MSAASamples current_sample_positions_ = xenos::MSAASamples::k1X;
-  bool current_sample_positions_at_pixel_center_ = false;
 
   std::vector<draw_state::MemExportRange> memexport_ranges_;
   /** The vertex fetch and memexport ranges of a draw, requested in one call. */

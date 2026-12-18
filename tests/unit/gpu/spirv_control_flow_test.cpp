@@ -70,7 +70,7 @@ u32 CountOpcode(const std::vector<u32>& words, u32 counted) {
 }  // namespace
 
 REX_TEST_CASE("Every OpPhi parent of a shader with a jump after exec_end is a block of the module",
-              "[gpu][shader][spirv]") {
+              "[gpu]") {
   for (auto type : {rex::xenos::ShaderType::kVertex, rex::xenos::ShaderType::kPixel}) {
     rex::test::SPIRVTranslateOptions options;
     options.type = type;

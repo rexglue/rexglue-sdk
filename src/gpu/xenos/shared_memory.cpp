@@ -144,11 +144,7 @@ void SharedMemory::SetExactWriteInvalidation(bool exact) {
 
 void SharedMemory::ClearCache() {
   // GPU written data is kept, so the watches fire as GPU invalidations.
-  {
-    auto lock = AcquireLock();
-    RecordGPUWrite(0, (kBufferSize - 1) >> page_size_log2_);
-    FireWatchesLocked(0, (kBufferSize - 1) >> page_size_log2_, true);
-  }
+  FireWatches(0, (kBufferSize - 1) >> page_size_log2_, true);
   // No watches remain, so guest threads cannot reach the pools without the lock.
   watch_node_first_free_ = nullptr;
   watch_node_current_pool_allocated_ = 0;
@@ -296,11 +292,7 @@ void SharedMemory::RangeWrittenByGPU(u32 start, u32 length) {
   u32 page_first = start >> page_size_log2_;
   u32 page_last = end >> page_size_log2_;
 
-  {
-    auto lock = AcquireLock();
-    RecordGPUWrite(page_first, page_last);
-    FireWatchesLocked(page_first, page_last, true);
-  }
+  FireWatches(page_first, page_last, true);
 
   NoteSubmissionUse(start, length);
   MarkRangeValid(start, length, true);
@@ -328,50 +320,6 @@ bool SharedMemory::IsRangeValid(const ScopeGuard&, u32 start, u32 length) const 
     }
   }
   return true;
-}
-
-bool SharedMemory::IsRangeGPUWritten(const ScopeGuard&, u32 start, u32 length) const {
-  if (length == 0 || start >= kBufferSize) {
-    return false;
-  }
-  length = std::min(length, kBufferSize - start);
-  u32 page_first = start >> page_size_log2_;
-  u32 page_last = (start + length - 1) >> page_size_log2_;
-  u32 block_first = page_first >> 6;
-  u32 block_last = page_last >> 6;
-  for (u32 i = block_first; i <= block_last; ++i) {
-    u64 range_bits = UINT64_MAX;
-    if (i == block_first) {
-      range_bits &= ~((static_cast<u64>(1) << (page_first & 63)) - 1);
-    }
-    if (i == block_last && (page_last & 63) != 63) {
-      range_bits &= (static_cast<u64>(1) << ((page_last & 63) + 1)) - 1;
-    }
-    if (system_page_flags_valid_and_gpu_written_[i] & range_bits) {
-      return true;
-    }
-  }
-  return false;
-}
-
-bool SharedMemory::WasRangeWrittenByGPUSince(const ScopeGuard&, u64 write_count, u32 start,
-                                             u32 length) const {
-  if (length == 0 || start >= kBufferSize) {
-    return false;
-  }
-  if (gpu_write_count_ - write_count > kGPUWriteHistorySize) {
-    return true;
-  }
-  length = std::min(length, kBufferSize - start);
-  u32 page_first = start >> page_size_log2_;
-  u32 page_last = (start + length - 1) >> page_size_log2_;
-  for (u64 i = write_count; i < gpu_write_count_; ++i) {
-    const std::pair<u32, u32>& pages = gpu_write_history_[i % kGPUWriteHistorySize];
-    if (page_first <= pages.second && page_last >= pages.first) {
-      return true;
-    }
-  }
-  return false;
 }
 
 bool SharedMemory::AreAllPagesValidUnlocked(u32 start, u32 length) {

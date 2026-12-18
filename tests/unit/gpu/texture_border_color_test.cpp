@@ -133,14 +133,14 @@ size_t CountMistypedVectorConstructs(const std::vector<u32>& words) {
 
 }  // namespace
 
-REX_TEST_CASE("Border colors without ForceBCWToMax keep their own W", "[gpu][texture]") {
+REX_TEST_CASE("Border colors without ForceBCWToMax keep their own W", "[gpu]") {
   CHECK(GetTextureBorderColor(BorderColor::k_ABGR_Black, false) == Color{0.0f, 0.0f, 0.0f, 0.0f});
   CHECK(GetTextureBorderColor(BorderColor::k_ABGR_White, false) == Color{1.0f, 1.0f, 1.0f, 1.0f});
   CHECK(GetTextureBorderColor(BorderColor::k_ACBYCR_Black, false) == Color{0.5f, 0.0f, 0.5f, 0.0f});
   CHECK(GetTextureBorderColor(BorderColor::k_ACBCRY_Black, false) == Color{0.0f, 0.5f, 0.5f, 0.0f});
 }
 
-REX_TEST_CASE("ForceBCWToMax makes only the W of the border color white", "[gpu][texture]") {
+REX_TEST_CASE("ForceBCWToMax makes only the W of the border color white", "[gpu]") {
   for (BorderColor border_color : kBorderColors) {
     CAPTURE(std::to_underlying(border_color));
     const Color plain = GetTextureBorderColor(border_color, false);
@@ -152,7 +152,7 @@ REX_TEST_CASE("ForceBCWToMax makes only the W of the border color white", "[gpu]
   }
 }
 
-REX_TEST_CASE("ABGR border colors map to the built-in host border colors", "[gpu][texture]") {
+REX_TEST_CASE("ABGR border colors map to the built-in host border colors", "[gpu]") {
   CHECK(GetBuiltinTextureBorderColor(BorderColor::k_ABGR_Black, false) ==
         BuiltinTextureBorderColor::kTransparentBlack);
   CHECK(GetBuiltinTextureBorderColor(BorderColor::k_ABGR_Black, true) ==
@@ -163,8 +163,7 @@ REX_TEST_CASE("ABGR border colors map to the built-in host border colors", "[gpu
         BuiltinTextureBorderColor::kOpaqueWhite);
 }
 
-REX_TEST_CASE("YCbCr border colors need a custom border color and fall back to black",
-              "[gpu][texture]") {
+REX_TEST_CASE("YCbCr border colors need a custom border color and fall back to black", "[gpu]") {
   for (bool force_w_to_max : {false, true}) {
     CAPTURE(force_w_to_max);
     CHECK(GetBuiltinTextureBorderColor(BorderColor::k_ACBYCR_Black, force_w_to_max) ==
@@ -176,13 +175,13 @@ REX_TEST_CASE("YCbCr border colors need a custom border color and fall back to b
   CHECK(GetFallbackTextureBorderColor(true) == BuiltinTextureBorderColor::kOpaqueBlack);
 }
 
-REX_TEST_CASE("The stacked texture layer border in SPIR-V honors ForceBCWToMax", "[gpu][texture]") {
+REX_TEST_CASE("The stacked texture layer border in SPIR-V honors ForceBCWToMax", "[gpu]") {
   CHECK(HasForceBCWToMaxTest(TranslateTextureFetch3D()));
   // 2D fetches have no layer border emulation.
   CHECK_FALSE(HasForceBCWToMaxTest(rex::test::TranslateSPIRV(rex::test::BuildPixelUcode(1, 0))));
 }
 
-REX_TEST_CASE("The stacked texture layer border is built from float components", "[gpu][texture]") {
+REX_TEST_CASE("The stacked texture layer border is built from float components", "[gpu]") {
   CHECK(CountMistypedVectorConstructs(TranslateTextureFetch3D()) == 0);
   CHECK(CountMistypedVectorConstructs(
             rex::test::TranslateSPIRV(rex::test::BuildPixelUcode(1, 0))) == 0);

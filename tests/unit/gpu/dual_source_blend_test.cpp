@@ -139,8 +139,7 @@ std::vector<SPIRVOutput> TranslateSPIRVOutputs(bool rt1, bool dual_source_blend)
 }
 }  // namespace
 
-REX_TEST_CASE("A blend factor reading the source divided by 32 is off by that factor",
-              "[gpu][dual_source_blend]") {
+REX_TEST_CASE("A blend factor reading the source divided by 32 is off by that factor", "[gpu]") {
   // Guest k_16_16_16_16 blends in the -32 to 32 range, host render targets store it divided by 32.
   const float src = 8.0f, dst = 4.0f, alpha = 0.5f;
   const float guest = src * alpha + dst * (1.0f - alpha);
@@ -154,7 +153,7 @@ REX_TEST_CASE("A blend factor reading the source divided by 32 is off by that fa
 }
 
 REX_TEST_CASE("RT0 dual-source blending is needed for source factors of a divided 16-bit RT0",
-              "[gpu][dual_source_blend]") {
+              "[gpu]") {
   CHECK(Needed({}));
   Rt0Draw rg16;
   rg16.format = ColorRenderTargetFormat::k_16_16;
@@ -176,7 +175,7 @@ REX_TEST_CASE("RT0 dual-source blending is needed for source factors of a divide
   }
 }
 
-REX_TEST_CASE("RT0 dual-source blending needs RT0 written alone", "[gpu][dual_source_blend]") {
+REX_TEST_CASE("RT0 dual-source blending needs RT0 written alone", "[gpu]") {
   CHECK_FALSE(Needed({}, 0b0));
   CHECK_FALSE(Needed({}, 0b11));
   CHECK_FALSE(Needed({}, 0b1001));
@@ -194,8 +193,7 @@ REX_TEST_CASE("RT0 dual-source blending needs RT0 written alone", "[gpu][dual_so
   CHECK_FALSE(rex::gpu::draw_state::IsRT0DualSourceBlendNeeded(*regs, 0b1, true, true));
 }
 
-REX_TEST_CASE("RT0 dual-source blending follows the factors the host blend reads",
-              "[gpu][dual_source_blend]") {
+REX_TEST_CASE("RT0 dual-source blending follows the factors the host blend reads", "[gpu]") {
   Rt0Draw draw;
   draw.color_src = BlendFactor::kOne;
   draw.color_dest = BlendFactor::kZero;
@@ -243,8 +241,7 @@ REX_TEST_CASE("RT0 dual-source blending follows the factors the host blend reads
   }
 }
 
-REX_TEST_CASE("RT0 dual-source blending takes only RT0 bound on the host",
-              "[gpu][dual_source_blend]") {
+REX_TEST_CASE("RT0 dual-source blending takes only RT0 bound on the host", "[gpu]") {
   using rex::gpu::draw_state::IsRT0DualSourceBlendBindable;
   CHECK(IsRT0DualSourceBlendBindable(0b0000));
   CHECK(IsRT0DualSourceBlendBindable(0b0001));
@@ -256,8 +253,7 @@ REX_TEST_CASE("RT0 dual-source blending takes only RT0 bound on the host",
   static_assert(!IsRT0DualSourceBlendBindable(0b11));
 }
 
-REX_TEST_CASE("Vulkan dual-source factors replace only the source factors",
-              "[gpu][vulkan][dual_source_blend]") {
+REX_TEST_CASE("Vulkan dual-source factors replace only the source factors", "[gpu]") {
   using rex::gpu::vulkan::GetDualSourceBlendFactor;
   CHECK(GetDualSourceBlendFactor(VK_BLEND_FACTOR_SRC_COLOR) == VK_BLEND_FACTOR_SRC1_COLOR);
   CHECK(GetDualSourceBlendFactor(VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR) ==
@@ -277,7 +273,7 @@ REX_TEST_CASE("Vulkan dual-source factors replace only the source factors",
 }
 
 REX_TEST_CASE("SPIR-V RT0 has a location 0 index 1 output only with dual-source blending",
-              "[gpu][shader][dual_source_blend]") {
+              "[gpu]") {
   const std::vector<SPIRVOutput> plain = TranslateSPIRVOutputs(false, false);
   REQUIRE(plain.size() == 1);
   CHECK(plain[0].location == 0);

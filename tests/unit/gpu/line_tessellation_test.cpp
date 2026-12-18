@@ -153,8 +153,7 @@ std::vector<u32> TranslateLineDomainShader(HostType type, TessellationMode mode)
 
 }  // namespace
 
-REX_TEST_CASE("a tessellated line takes its two vertices and a line patch its index",
-              "[gpu][tessellation]") {
+REX_TEST_CASE("a tessellated line takes its two vertices and a line patch its index", "[gpu]") {
   for (const TessellationMode mode : {TessellationMode::kDiscrete, TessellationMode::kContinuous}) {
     CAPTURE(static_cast<u32>(mode));
     CHECK(GetTessellationInputControlPointCount(HostType::kLineDomainCPIndexed, mode) == 2);
@@ -173,8 +172,7 @@ REX_TEST_CASE("a tessellated line takes its two vertices and a line patch its in
                                                TessellationMode::kAdaptive) == 0);
 }
 
-REX_TEST_CASE("the line control shaders draw one isoline of the tessellation factor",
-              "[gpu][tessellation]") {
+REX_TEST_CASE("the line control shaders draw one isoline of the tessellation factor", "[gpu]") {
   constexpr const char* kOneIsolineOfTheFactor =
       "  gl_TessLevelOuter[0] = 1.0;\n"
       "  gl_TessLevelOuter[1] = tessellation_factor;\n"
@@ -220,8 +218,7 @@ REX_TEST_CASE("the line control shaders draw one isoline of the tessellation fac
   CHECK_FALSE(Contains(adaptive, "gl_TessLevelInner"));
 }
 
-REX_TEST_CASE("the line domain shaders are isolines spaced by the tessellation mode",
-              "[gpu][tessellation]") {
+REX_TEST_CASE("the line domain shaders are isolines spaced by the tessellation mode", "[gpu]") {
   constexpr u32 kSpacingEqual = 1;
   constexpr u32 kSpacingFractionalEven = 2;
   constexpr u32 kSpacingFractionalOdd = 3;
@@ -254,8 +251,7 @@ REX_TEST_CASE("the line domain shaders are isolines spaced by the tessellation m
   }
 }
 
-REX_TEST_CASE("the line domain shaders start with u and the line or patch indices in r0",
-              "[gpu][tessellation]") {
+REX_TEST_CASE("the line domain shaders start with u and the line or patch indices in r0", "[gpu]") {
   const RegisterSource u{"gl_TessCoord", 0};
   const auto index = [](u32 component) {
     return RegisterSource{"xe_in_patch_control_point_indices", component};

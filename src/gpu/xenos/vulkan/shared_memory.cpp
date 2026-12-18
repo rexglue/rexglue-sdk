@@ -19,7 +19,6 @@
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/shared_memory.h"
 #include "gpu/xenos/physical_memory.h"
-#include "gpu/xenos/zero_copy_policy.h"
 #include <rex/logging/log_category.h>
 #include <rex/platform/perf.h>
 #include <rex/math.h>
@@ -60,14 +59,7 @@ bool VulkanSharedMemory::Initialize() {
   buffer_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   buffer_create_info.queueFamilyIndexCount = 0;
   buffer_create_info.pQueueFamilyIndices = nullptr;
-  // An imported buffer is whole, so neither the sparse nor the device-local buffer is created.
-  if (command_processor_.GetXenosSettings().zero_copy_shared_memory.Get()) {
-    TryInitializeZeroCopy();
-  }
-  if (!zero_copy_ && command_processor_.GetVulkanSettings().early_shared_memory_uploads.Get()) {
-    TrackSubmissionPages();
-  }
-  if (!zero_copy_ && command_processor_.GetVulkanSettings().sparse_shared_memory.Get() &&
+  if (command_processor_.GetVulkanSettings().sparse_shared_memory.Get() &&
       vulkan_device->GetProperties().sparseResidencyBuffer) {
     if (dfn.vkCreateBuffer(device, &buffer_create_info, nullptr, &buffer_) == VK_SUCCESS) {
       VkMemoryRequirements buffer_memory_requirements;
@@ -170,172 +162,6 @@ bool VulkanSharedMemory::Initialize() {
   return true;
 }
 
-bool VulkanSharedMemory::TryInitializeZeroCopy() {
-  const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
-  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
-  const VkDevice device = vulkan_device->GetDevice();
-
-  if (!vulkan_device->GetExtensions().ext_EXT_external_memory_host) {
-    REXGPU_INFO(
-        "Shared memory: VK_EXT_external_memory_host is unavailable, guest memory is copied");
-    return false;
-  }
-  auto mapping = GetMemory().MapPhysicalHostView();
-  if (!mapping) {
-    REXGPU_INFO("Shared memory: no host view of guest memory to import: {}",
-                mapping.error().message);
-    return false;
-  }
-  void* const host_pointer = mapping->data.data();
-  const VkDeviceSize alignment = vulkan_device->GetProperties().minImportedHostPointerAlignment;
-  if (!zero_copy::CanImportHostRange(reinterpret_cast<uintptr_t>(host_pointer),
-                                     mapping->data.size(), alignment, kBufferSize)) {
-    REXGPU_INFO("Shared memory: guest memory at {} is not aligned to the {} byte import alignment",
-                host_pointer, alignment);
-    return false;
-  }
-
-  VkMemoryHostPointerPropertiesEXT host_pointer_properties = {};
-  host_pointer_properties.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT;
-  if (dfn.vkGetMemoryHostPointerPropertiesEXT(
-          device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, host_pointer,
-          &host_pointer_properties) != VK_SUCCESS) {
-    REXGPU_INFO("Shared memory: the device cannot import the guest memory pointer");
-    return false;
-  }
-
-  const VkBufferUsageFlags buffer_usage =
-      VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
-  // The handle type must be importable for this usage (VUID-VkBufferCreateInfo-pNext-00920).
-  const gpu::vulkan::VulkanInstance::Functions& ifn =
-      vulkan_device->GetVulkanInstance()->GetFunctions();
-  if (!ifn.vkGetPhysicalDeviceExternalBufferProperties) {
-    REXGPU_INFO(
-        "Shared memory: external buffer properties are unavailable, guest memory is copied");
-    return false;
-  }
-  // NOLINTNEXTLINE(bugprone-invalid-enum-default-initialization): set before use
-  VkPhysicalDeviceExternalBufferInfo external_buffer_info = {};
-  external_buffer_info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO;
-  external_buffer_info.usage = buffer_usage;
-  external_buffer_info.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
-  VkExternalBufferProperties external_buffer_properties = {};
-  external_buffer_properties.sType = VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES;
-  ifn.vkGetPhysicalDeviceExternalBufferProperties(
-      vulkan_device->GetPhysicalDevice(), &external_buffer_info, &external_buffer_properties);
-  const VkExternalMemoryProperties& external_memory_properties =
-      external_buffer_properties.externalMemoryProperties;
-  const bool importable = (external_memory_properties.externalMemoryFeatures &
-                           VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) != 0;
-  const bool handle_type_compatible = (external_memory_properties.compatibleHandleTypes &
-                                       VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT) != 0;
-  const bool dedicated_only = (external_memory_properties.externalMemoryFeatures &
-                               VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT) != 0;
-  const gpu::vulkan::VulkanDevice::Extensions& device_extensions = vulkan_device->GetExtensions();
-  const bool dedicated_available = device_extensions.ext_1_1_KHR_dedicated_allocation;
-  if (zero_copy::GetHostImportBinding(importable, handle_type_compatible, dedicated_only,
-                                      dedicated_available) ==
-      zero_copy::HostImportBinding::kUnavailable) {
-    REXGPU_INFO("Shared memory: the buffer cannot import host memory (features {:#x})",
-                u32(external_memory_properties.externalMemoryFeatures));
-    return false;
-  }
-
-  // Binding imported memory needs the handle type on the buffer
-  // (VUID-vkBindBufferMemory-memory-02985).
-  VkExternalMemoryBufferCreateInfo external_memory_buffer_create_info = {};
-  external_memory_buffer_create_info.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO;
-  external_memory_buffer_create_info.handleTypes =
-      VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
-  VkBufferCreateInfo buffer_create_info = {};
-  buffer_create_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-  buffer_create_info.pNext = &external_memory_buffer_create_info;
-  buffer_create_info.size = kBufferSize;
-  buffer_create_info.usage = buffer_usage;
-  buffer_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-  VkBuffer buffer;
-  if (dfn.vkCreateBuffer(device, &buffer_create_info, nullptr, &buffer) != VK_SUCCESS) {
-    REXGPU_ERROR("Shared memory: Failed to create the {} MB Vulkan buffer for guest memory",
-                 kBufferSize >> 20);
-    return false;
-  }
-  VkMemoryRequirements buffer_memory_requirements;
-  bool dedicated_required = dedicated_only;
-  if (device_extensions.ext_1_1_KHR_get_memory_requirements2 && dedicated_available) {
-    // The buffer may require dedicated memory too (VUID-vkBindBufferMemory-buffer-01444).
-    VkMemoryDedicatedRequirements dedicated_requirements = {};
-    dedicated_requirements.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS;
-    VkMemoryRequirements2 buffer_memory_requirements2 = {};
-    buffer_memory_requirements2.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2;
-    buffer_memory_requirements2.pNext = &dedicated_requirements;
-    VkBufferMemoryRequirementsInfo2 buffer_memory_requirements_info = {};
-    buffer_memory_requirements_info.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2;
-    buffer_memory_requirements_info.buffer = buffer;
-    dfn.vkGetBufferMemoryRequirements2(device, &buffer_memory_requirements_info,
-                                       &buffer_memory_requirements2);
-    buffer_memory_requirements = buffer_memory_requirements2.memoryRequirements;
-    dedicated_required |= dedicated_requirements.requiresDedicatedAllocation != VK_FALSE;
-  } else {
-    dfn.vkGetBufferMemoryRequirements(device, buffer, &buffer_memory_requirements);
-  }
-  const zero_copy::HostImportBinding binding = zero_copy::GetHostImportBinding(
-      importable, handle_type_compatible, dedicated_required, dedicated_available);
-  if (binding == zero_copy::HostImportBinding::kUnavailable) {
-    REXGPU_INFO("Shared memory: the buffer requires dedicated memory, guest memory is copied");
-    dfn.vkDestroyBuffer(device, buffer, nullptr);
-    return false;
-  }
-  const gpu::vulkan::VulkanDevice::MemoryTypes& memory_types = vulkan_device->GetMemoryTypes();
-  const u32 memory_type = zero_copy::SelectImportMemoryType(
-      buffer_memory_requirements.memoryTypeBits, host_pointer_properties.memoryTypeBits,
-      memory_types.host_visible, memory_types.host_coherent, memory_types.device_local);
-  if (memory_type == zero_copy::kNoMemoryType ||
-      buffer_memory_requirements.size > VkDeviceSize(kBufferSize)) {
-    REXGPU_INFO("Shared memory: no host coherent memory type can import guest memory");
-    dfn.vkDestroyBuffer(device, buffer, nullptr);
-    return false;
-  }
-
-  // NOLINTNEXTLINE(bugprone-invalid-enum-default-initialization): set before use
-  VkImportMemoryHostPointerInfoEXT import_info = {};
-  import_info.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT;
-  import_info.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
-  import_info.pHostPointer = host_pointer;
-  VkMemoryDedicatedAllocateInfo dedicated_allocate_info = {};
-  if (binding == zero_copy::HostImportBinding::kDedicated) {
-    dedicated_allocate_info.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
-    dedicated_allocate_info.buffer = buffer;
-    import_info.pNext = &dedicated_allocate_info;
-  }
-  VkMemoryAllocateInfo memory_allocate_info = {};
-  memory_allocate_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-  memory_allocate_info.pNext = &import_info;
-  memory_allocate_info.allocationSize = kBufferSize;
-  memory_allocate_info.memoryTypeIndex = memory_type;
-  VkDeviceMemory memory;
-  if (dfn.vkAllocateMemory(device, &memory_allocate_info, nullptr, &memory) != VK_SUCCESS) {
-    REXGPU_INFO("Shared memory: the device failed to import {} MB of guest memory",
-                kBufferSize >> 20);
-    dfn.vkDestroyBuffer(device, buffer, nullptr);
-    return false;
-  }
-  if (dfn.vkBindBufferMemory(device, buffer, memory, 0) != VK_SUCCESS) {
-    REXGPU_ERROR("Shared memory: Failed to bind imported guest memory to the Vulkan buffer");
-    dfn.vkFreeMemory(device, memory, nullptr);
-    dfn.vkDestroyBuffer(device, buffer, nullptr);
-    return false;
-  }
-
-  buffer_ = buffer;
-  buffer_memory_type_ = memory_type;
-  buffer_memory_.push_back(memory);
-  host_view_ = std::move(*mapping);
-  zero_copy_ = true;
-  REXGPU_INFO("Shared memory: the buffer is imported guest memory (memory type {})", memory_type);
-  return true;
-}
-
 void VulkanSharedMemory::Shutdown(bool from_destructor) {
   upload_buffer_pool_.reset();
 
@@ -348,12 +174,6 @@ void VulkanSharedMemory::Shutdown(bool from_destructor) {
     dfn.vkFreeMemory(device, memory, nullptr);
   }
   buffer_memory_.clear();
-  // The view outlives the memory imported from it.
-  host_view_.unmap.Reset();
-  host_view_.data = {};
-  zero_copy_ = false;
-  written_since_submission_end_ = false;
-  early_uploads_.clear();
 
   if (!from_destructor) {
     ShutdownCommon();
@@ -414,24 +234,12 @@ void VulkanSharedMemory::RecordEarlyUploads(VkCommandBuffer command_buffer) {
 
 void VulkanSharedMemory::EndSubmission() {
   upload_buffer_pool_->FlushWrites();
-  if (zero_copy_ && written_since_submission_end_) {
-    // A fence wait alone does not make device writes visible to the host, which reads guest
-    // memory next.
-    command_processor_.PushBufferMemoryBarrier(
-        buffer_, 0, VK_WHOLE_SIZE, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_HOST_BIT,
-        VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_HOST_READ_BIT, VK_QUEUE_FAMILY_IGNORED,
-        VK_QUEUE_FAMILY_IGNORED, false);
-    written_since_submission_end_ = false;
-  }
 }
 
 void VulkanSharedMemory::Use(Usage usage, std::pair<u32, u32> written_range) {
   written_range.first = std::min(written_range.first, kBufferSize);
   written_range.second = std::min(written_range.second, kBufferSize - written_range.first);
   REX_ASSERT(usage != Usage::kRead || !written_range.second);
-  if (usage != Usage::kRead) {
-    written_since_submission_end_ = true;
-  }
   SharedMemoryUsageBarrier barrier = GetSharedMemoryUsageBarrier(
       last_usage_, last_written_range_.second, usage, written_range.second);
   if (barrier != SharedMemoryUsageBarrier::kNone) {
@@ -506,24 +314,13 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
   if (upload_page_ranges.empty()) {
     return true;
   }
-  if (zero_copy_) {
-    // The buffer is guest memory, so the pages only become valid.
-    for (const std::pair<u32, u32>& upload_range : upload_page_ranges) {
-      MarkRangeValid(upload_range.first << GetPageSizeLog2(),
-                     upload_range.second << GetPageSizeLog2(), false);
-    }
-    return true;
-  }
-  const bool early = IsUploadBeforeUse();
-  if (!early) {
-    // The ranges are sorted, so front and back bound the barrier.
-    Use(Usage::kTransferDestination,
-        std::make_pair(upload_page_ranges.front().first << GetPageSizeLog2(),
-                       (upload_page_ranges.back().first + upload_page_ranges.back().second -
-                        upload_page_ranges.front().first)
-                           << GetPageSizeLog2()));
-    command_processor_.SubmitBarriers(true);
-  }
+  // The ranges are sorted, so front and back bound the barrier.
+  Use(Usage::kTransferDestination,
+      std::make_pair(upload_page_ranges.front().first << GetPageSizeLog2(),
+                     (upload_page_ranges.back().first + upload_page_ranges.back().second -
+                      upload_page_ranges.front().first)
+                         << GetPageSizeLog2()));
+  command_processor_.SubmitBarriers(true);
   DeferredCommandBuffer& command_buffer = command_processor_.GetDeferredCommandBuffer();
   u64 submission_current = command_processor_.GetCurrentSubmission();
   bool successful = true;

@@ -203,16 +203,9 @@ class TestTextureCache final : public rex::gpu::TextureCache {
                      draw_resolution_scale_y) {}
 
   using TextureCache::GetHostExtent;
-  using TextureCache::GetScaledResolveMipGenerationMask;
-  using TextureCache::GetScaledResolveRuns;
-  using TextureCache::GetScaledResolveSkip;
   using TextureCache::GetTextureKeyFromFetchConstant;
-  using TextureCache::IsRangeScaledResolved;
   using TextureCache::LoadTextureData;
-  using TextureCache::ScaledResolveRun;
-  using TextureCache::ScaledResolveSkip;
   using TextureCache::SetFixedGuestValues;
-  using TextureCache::SetPointSnap;
   using TextureCache::Texture;
   using TextureCache::TextureKey;
 
@@ -224,23 +217,12 @@ class TestTextureCache final : public rex::gpu::TextureCache {
   /** False stops binding_masks from growing, for benchmarks. */
   bool record_binding_masks = true;
   bool scaled_resolve_supported = false;
-  /** True reports loading textures over scaled resolve data at 1x as a backend that can does. */
-  bool scaled_resolves_at_1x = false;
-  /** True keeps 1D textures wider than 8192 texels as rows of 8192 texels. */
-  bool wide_1d_texture_supported = false;
   /** The swizzle from the host format's components to the guest format's. */
   rex::u32 host_format_swizzle = rex::xenos::REXGPU_SWIZZLE_RGBA;
   /** Calls of CreateTexture, failed ones included. */
   rex::u32 creates = 0;
   /** True makes CreateTexture fail. */
   bool fail_creation = false;
-  /** True gives created textures a signed view of the same resource in another format. */
-  bool shared_signed_view = false;
-  /** True makes loads generate mips as a backend that can does. */
-  bool generates_scaled_mips = false;
-  /** The mips the latest load generated, and the loads of mips that loaded at least one level. */
-  rex::u32 generated_mips = 0;
-  rex::u32 mip_loads = 0;
 
   /** The texture bound to the fetch constant by the latest request, or null. */
   const Texture* BoundTexture(rex::u32 index) const {
@@ -269,8 +251,6 @@ class TestTextureCache final : public rex::gpu::TextureCache {
   bool IsScaledResolveSupportedForFormat(TextureKey) const override {
     return scaled_resolve_supported;
   }
-  bool CanLoadScaledResolvesAt1x() const override { return scaled_resolves_at_1x; }
-  bool IsWide1DTextureSupported() const override { return wide_1d_texture_supported; }
   rex::u32 GetHostFormatSwizzle(TextureKey) const override { return host_format_swizzle; }
   /** The largest guest limits, so no guest texture is reduced. */
   rex::u32 GetMaxHostTextureWidthHeight(rex::xenos::DataDimension) const override {
@@ -284,11 +264,7 @@ class TestTextureCache final : public rex::gpu::TextureCache {
     if (fail_creation) {
       return nullptr;
     }
-    auto texture = std::make_unique<TestTexture>(*this, key);
-    if (shared_signed_view) {
-      texture->SetHasSharedSignedView();
-    }
-    return texture;
+    return std::make_unique<TestTexture>(*this, key);
   }
   bool LoadHostTextureDataFromResidentMemory(Texture& texture, bool load_base,
                                              bool load_mips) override {
@@ -298,14 +274,6 @@ class TestTextureCache final : public rex::gpu::TextureCache {
     }
     if (load_mips) {
       load_bytes += texture.GetGuestMipsSize();
-    }
-    if (generates_scaled_mips) {
-      generated_mips = GetScaledResolveMipGenerationMask(texture);
-      texture.SetScaledMipsGenerated(generated_mips != 0);
-      rex::u32 max_level = texture.GetKey().mip_max_level;
-      if (load_mips && (rex::gpu::GetLevelRangeMask(1, max_level) & ~generated_mips)) {
-        ++mip_loads;
-      }
     }
     return true;
   }

@@ -49,7 +49,6 @@ inline constexpr auto kXenosCounters = std::to_array<XenosCounter>({
     {"shared_memory_write_faults"},
     {"vertex_fetch_range_requests"},
     {"pipelines_created_on_gpu_thread"},
-    {"pipelines_bound_late"},
     {"gpu_submissions"},
     {"render_passes_begun"},
     {"render_targets_created"},
@@ -73,13 +72,10 @@ inline constexpr auto kXenosCounters = std::to_array<XenosCounter>({
     {"host_viewport_recomputed"},
     {"zpd_events"},
     {"zpd_host_results"},
-    {"zpd_query_splits"},
     {"viz_query_events"},
-    {"viz_predicated_draws"},
     {"extent_events"},
     {"screen_extent_vertices"},
     {"memexport_whole_memory_draws"},
-    {"memexport_readback_changed_bytes"},
     {"memexport_index_snapshots"},
 });
 

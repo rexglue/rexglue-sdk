@@ -31,7 +31,7 @@ enum class DirectResolveEligibility : u8 {
   kNotHostRenderTargets,
   /** The copy converts formats or averages samples, which the direct shaders do not do. */
   kConvertingCopyShader,
-  /** Resolution scaled, and direct resolves into the scaled layout are off. */
+  /** The scaled destination layout is not in the direct shaders. */
   kResolutionScaled,
   /** No render target owns any of the source tiles. */
   kNoOwnership,
@@ -96,19 +96,18 @@ constexpr bool IsDirectResolveCopyShader(draw_state::ResolveCopyShaderIndex copy
  *        color_edram_info.
  * @param span_tiles Tiles of ResolveRequest::GetCopyEDRAMTileSpan, row length times rows.
  * @param sources Render targets owning tiles of the span.
- * @param scaled_layout Whether a resolution scaled resolve may be written in the scaled layout.
  */
 inline DirectResolveEligibility ClassifyDirectResolve(
     bool host_render_targets, draw_state::ResolveCopyShaderIndex copy_shader,
     bool resolution_scaled, bool is_depth, draw_state::ResolveEDRAMLayout edram_info,
-    u64 span_tiles, std::span<const DirectResolveSource> sources, bool scaled_layout = false) {
+    u64 span_tiles, std::span<const DirectResolveSource> sources) {
   if (!host_render_targets) {
     return DirectResolveEligibility::kNotHostRenderTargets;
   }
   if (!IsDirectResolveCopyShader(copy_shader)) {
     return DirectResolveEligibility::kConvertingCopyShader;
   }
-  if (resolution_scaled && !scaled_layout) {
+  if (resolution_scaled) {
     return DirectResolveEligibility::kResolutionScaled;
   }
   if (sources.empty()) {
@@ -134,9 +133,6 @@ inline constexpr u32 kDirectResolveEDRAMInfoBaseTilesShift =
     xenos::kEDRAMPitchTilesBits + xenos::kMSAASamplesBits + 1;
 inline constexpr u32 kDirectResolveEDRAMInfoFormatShift =
     kDirectResolveEDRAMInfoBaseTilesShift + xenos::kEDRAMBaseTilesBits;
-/** ResolveEDRAMLayout::fill_half_pixel_offset, after the format and the 64bpp flag. */
-inline constexpr u32 kDirectResolveEDRAMInfoFillHalfPixelOffsetShift =
-    kDirectResolveEDRAMInfoFormatShift + xenos::kRenderTargetFormatBits + 1;
 inline constexpr u32 kDirectResolveCoordinateInfoOffsetXShift = 0;
 inline constexpr u32 kDirectResolveCoordinateInfoOffsetXBits = 4;
 inline constexpr u32 kDirectResolveCoordinateInfoOffsetYShift = 4;
@@ -167,25 +163,20 @@ constexpr u32 DirectResolveExtract(u32 value, u32 shift, u32 bits) {
   return (value >> shift) & ((u32(1) << bits) - 1);
 }
 
-/** Host pixels a source tile covers along X and Y for a sample layout and resolution scale. */
+/** Pixels a source tile covers along X and Y for a sample layout. */
 constexpr std::pair<u32, u32> GetDirectResolveTilePixels(bool is_64bpp,
-                                                         xenos::MSAASamples msaa_samples,
-                                                         u32 scale_x = 1, u32 scale_y = 1) {
-  return {((xenos::kEDRAMTileWidthSamples >> static_cast<u32>(is_64bpp)) >>
-           static_cast<u32>(msaa_samples >= xenos::MSAASamples::k4X)) *
-              scale_x,
-          (xenos::kEDRAMTileHeightSamples >>
-           static_cast<u32>(msaa_samples >= xenos::MSAASamples::k2X)) *
-              scale_y};
+                                                         xenos::MSAASamples msaa_samples) {
+  return {
+      (xenos::kEDRAMTileWidthSamples >> static_cast<u32>(is_64bpp)) >>
+          static_cast<u32>(msaa_samples >= xenos::MSAASamples::k4X),
+      xenos::kEDRAMTileHeightSamples >> static_cast<u32>(msaa_samples >= xenos::MSAASamples::k2X)};
 }
 
 /** Group counts of a direct resolve dispatch over a rectangle of tiles. */
 constexpr std::pair<u32, u32> GetDirectResolveGroupCount(u32 width_tiles, u32 height_tiles,
                                                          bool is_64bpp,
-                                                         xenos::MSAASamples msaa_samples,
-                                                         u32 scale_x = 1, u32 scale_y = 1) {
-  auto [tile_pixels_x, tile_pixels_y] =
-      GetDirectResolveTilePixels(is_64bpp, msaa_samples, scale_x, scale_y);
+                                                         xenos::MSAASamples msaa_samples) {
+  auto [tile_pixels_x, tile_pixels_y] = GetDirectResolveTilePixels(is_64bpp, msaa_samples);
   u32 pixels_per_thread = GetEDRAMDumpShaderResolvePixelsPerThread(is_64bpp);
   u32 threads_x = (width_tiles * tile_pixels_x + (pixels_per_thread - 1)) / pixels_per_thread;
   return {(threads_x + (kEDRAMDumpShaderResolveThreadsPerGroupX - 1)) /
@@ -227,11 +218,21 @@ constexpr u32 GetDirectResolveTiledAddressXInMacroXor(u32 x, u32 bytes_per_block
 }
 
 /**
- * Byte offset of a destination texture pixel in the guest tiled layout, 2D or the slice of an
- * array (XenosTextureTiledAddress2D/3D).
+ * Byte offset of a destination pixel from the destination base, as the direct shaders compute it
+ * (XeResolveDestPixelAddress without resolution scaling).
+ *
+ * @param dest_x Pixel relative to the resolve rectangle.
  */
-constexpr u32 GetDirectResolveTiledOffset(u32 dest_info, u32 dest_coordinate_info, u32 x, u32 y,
-                                          u32 bytes_per_block_log2) {
+constexpr u32 GetDirectResolveDestOffset(u32 dest_info, u32 dest_coordinate_info, u32 dest_x,
+                                         u32 dest_y, u32 bytes_per_block_log2) {
+  u32 x = dest_x +
+          (DirectResolveExtract(dest_coordinate_info, kDirectResolveDestCoordinateInfoOffsetXShift,
+                                kDirectResolveDestCoordinateInfoOffsetBits)
+           << xenos::kResolveAlignmentPixelsLog2);
+  u32 y = dest_y +
+          (DirectResolveExtract(dest_coordinate_info, kDirectResolveDestCoordinateInfoOffsetYShift,
+                                kDirectResolveDestCoordinateInfoOffsetBits)
+           << xenos::kResolveAlignmentPixelsLog2);
   u32 pitch_macro_tiles =
       DirectResolveExtract(dest_coordinate_info, 0, kDirectResolveDestCoordinateInfoPitchBits);
   if (dest_info & (u32(1) << kDirectResolveDestInfoIsArrayShift)) {
@@ -258,104 +259,18 @@ constexpr u32 GetDirectResolveTiledOffset(u32 dest_info, u32 dest_coordinate_inf
                                           ((x >> 3) & 0x3) ^ (((y >> 3) & 0x1) << 1), y & 1);
 }
 
-/**
- * Byte offset of a destination pixel from the destination base, as the direct shaders compute it
- * (XeResolveDestPixelAddress without resolution scaling).
- *
- * @param dest_x Pixel relative to the resolve rectangle.
- */
-constexpr u32 GetDirectResolveDestOffset(u32 dest_info, u32 dest_coordinate_info, u32 dest_x,
-                                         u32 dest_y, u32 bytes_per_block_log2) {
-  u32 x = dest_x +
-          (DirectResolveExtract(dest_coordinate_info, kDirectResolveDestCoordinateInfoOffsetXShift,
-                                kDirectResolveDestCoordinateInfoOffsetBits)
-           << xenos::kResolveAlignmentPixelsLog2);
-  u32 y = dest_y +
-          (DirectResolveExtract(dest_coordinate_info, kDirectResolveDestCoordinateInfoOffsetYShift,
-                                kDirectResolveDestCoordinateInfoOffsetBits)
-           << xenos::kResolveAlignmentPixelsLog2);
-  return GetDirectResolveTiledOffset(dest_info, dest_coordinate_info, x, y, bytes_per_block_log2);
-}
-
-/**
- * Byte offset of a host destination pixel from the destination base in the resolution-scaled
- * layout the scaled resolve copies write and the scaled texture loads read. Each 16-byte block of
- * the guest tiled layout becomes scale_x * scale_y host 16-byte blocks, column-major, each holding
- * a 16-byte run of host pixels along X.
- *
- * @param dest_x Host pixel relative to the resolve rectangle.
- */
-constexpr u32 GetDirectResolveScaledDestOffset(u32 dest_info, u32 dest_coordinate_info, u32 dest_x,
-                                               u32 dest_y, u32 bytes_per_block_log2, u32 scale_x,
-                                               u32 scale_y) {
-  u32 x = dest_x +
-          (DirectResolveExtract(dest_coordinate_info, kDirectResolveDestCoordinateInfoOffsetXShift,
-                                kDirectResolveDestCoordinateInfoOffsetBits)
-           << xenos::kResolveAlignmentPixelsLog2) *
-              scale_x;
-  u32 y = dest_y +
-          (DirectResolveExtract(dest_coordinate_info, kDirectResolveDestCoordinateInfoOffsetYShift,
-                                kDirectResolveDestCoordinateInfoOffsetBits)
-           << xenos::kResolveAlignmentPixelsLog2) *
-              scale_y;
-  u32 pixels_per_block_log2 = 4 - bytes_per_block_log2;
-  u32 host_block_x = x >> pixels_per_block_log2;
-  u32 guest_block_x = host_block_x / scale_x;
-  u32 guest_y = y / scale_y;
-  u32 host_block_in_guest =
-      (host_block_x - guest_block_x * scale_x) * scale_y + (y - guest_y * scale_y);
-  return GetDirectResolveTiledOffset(dest_info, dest_coordinate_info,
-                                     guest_block_x << pixels_per_block_log2, guest_y,
-                                     bytes_per_block_log2) *
-             (scale_x * scale_y) +
-         (((host_block_in_guest << pixels_per_block_log2) |
-           (x & ((u32(1) << pixels_per_block_log2) - 1)))
-          << bytes_per_block_log2);
-}
-
-/**
- * Distance from the first to the second 16-byte block of a run in the scaled layout. The run
- * starts on an even host block, so when it leaves the guest block it enters the next one of the
- * same row, 32 guest bytes on.
- *
- * @param host_block_in_guest_x Host block of the run's start within its guest block along X.
- */
-constexpr u32 GetDirectResolveScaledSecondBlockDistance(u32 host_block_in_guest_x, u32 scale_x,
-                                                        u32 scale_y) {
-  return (host_block_in_guest_x + 1 == scale_x ? 16 * (scale_x + 1) : 16) * scale_y;
-}
-
-/** Host pixels on the left or top of a scaled resolve that the half pixel offset fill covers. */
-constexpr u32 GetDirectResolveFillExtent(u32 scale, bool fill_half_pixel_offset) {
-  return fill_half_pixel_offset ? scale >> 1 : 0;
-}
-
-/**
- * How far past a destination pixel the half pixel offset fill reads the source, so the pixels in
- * the band take the first one past it, as the scaled resolve copies do.
- */
-constexpr u32 GetDirectResolveFillBias(u32 dest, u32 fill_extent) {
-  return dest < fill_extent ? fill_extent - dest : 0;
-}
-
 /** What one direct resolve thread does, as the shaders compute it. */
 struct DirectResolveThread {
   /** Whether the run is inside the dispatch and the resolve rectangle, and is stored. */
   bool write = false;
-  /** First pixel of the run, relative to the resolve rectangle, in host pixels. */
+  /** First pixel of the run, relative to the resolve rectangle. */
   u32 dest_x = 0;
   u32 dest_y = 0;
   /** Unwrapped EDRAM tile of the run. */
   u32 edram_tile_index = 0;
-  /** Source render target sample of the run's first pixel, before the half pixel offset fill. */
+  /** Source render target sample of the run's first pixel. */
   u32 source_sample_x = 0;
   u32 source_sample_y = 0;
-  /**
-   * Half pixel offset fill: the run's pixel i reads source pixel max(fill_x, i) of the run, and
-   * the row is fill_bias_y further down.
-   */
-  u32 fill_x = 0;
-  u32 fill_bias_y = 0;
 };
 
 /**
@@ -363,15 +278,12 @@ struct DirectResolveThread {
  *
  * @param source_base_tiles Base tile of the source render target.
  * @param source_pitch_tiles Pitch of the source render target in tiles.
- * @param scale_x,scale_y Draw resolution scale, for the scaled destination layout.
  */
 constexpr DirectResolveThread GetDirectResolveThread(
     u32 thread_x, u32 thread_y, EDRAMDumpShaderResolveDispatchTile dispatch_tile, u32 edram_info,
     u32 coordinate_info, u32 dest_coordinate_info, u32 height_div_8, u32 source_base_tiles,
-    u32 source_pitch_tiles, bool is_64bpp, xenos::MSAASamples msaa_samples, u32 scale_x = 1,
-    u32 scale_y = 1) {
-  auto [tile_pixels_x, tile_pixels_y] =
-      GetDirectResolveTilePixels(is_64bpp, msaa_samples, scale_x, scale_y);
+    u32 source_pitch_tiles, bool is_64bpp, xenos::MSAASamples msaa_samples) {
+  auto [tile_pixels_x, tile_pixels_y] = GetDirectResolveTilePixels(is_64bpp, msaa_samples);
   u32 msaa_x_log2 = static_cast<u32>(msaa_samples >= xenos::MSAASamples::k4X);
   u32 msaa_y_log2 = static_cast<u32>(msaa_samples >= xenos::MSAASamples::k2X);
   u32 run_x = thread_x * GetEDRAMDumpShaderResolvePixelsPerThread(is_64bpp);
@@ -384,27 +296,18 @@ constexpr DirectResolveThread GetDirectResolveThread(
   thread.dest_x = tile_x * tile_pixels_x + pixel_in_tile_x -
                   (DirectResolveExtract(coordinate_info, kDirectResolveCoordinateInfoOffsetXShift,
                                         kDirectResolveCoordinateInfoOffsetXBits)
-                   << xenos::kResolveAlignmentPixelsLog2) *
-                      scale_x;
+                   << xenos::kResolveAlignmentPixelsLog2);
   thread.dest_y =
       tile_y * tile_pixels_y + pixel_in_tile_y -
       (DirectResolveExtract(coordinate_info, kDirectResolveCoordinateInfoOffsetYShift, 1)
-       << xenos::kResolveAlignmentPixelsLog2) *
-          scale_y;
+       << xenos::kResolveAlignmentPixelsLog2);
   // The groups round the dispatch up, and runs past its tiles belong to other dispatches.
   thread.write =
       run_x < dispatch_tile.width_tiles * tile_pixels_x &&
       thread.dest_x < (DirectResolveExtract(coordinate_info, kDirectResolveCoordinateInfoWidthShift,
                                             kDirectResolveCoordinateInfoWidthBits)
-                       << xenos::kResolveAlignmentPixelsLog2) *
-                          scale_x &&
-      thread.dest_y < (height_div_8 << xenos::kResolveAlignmentPixelsLog2) * scale_y;
-  bool fill = DirectResolveExtract(edram_info, kDirectResolveEDRAMInfoFillHalfPixelOffsetShift, 1);
-  // Runs start at a multiple of their length from the rectangle, so only the first is in the band.
-  thread.fill_x =
-      GetDirectResolveFillBias(thread.dest_x, GetDirectResolveFillExtent(scale_x, fill));
-  thread.fill_bias_y =
-      GetDirectResolveFillBias(thread.dest_y, GetDirectResolveFillExtent(scale_y, fill));
+                       << xenos::kResolveAlignmentPixelsLog2) &&
+      thread.dest_y < (height_div_8 << xenos::kResolveAlignmentPixelsLog2);
   u32 sample_select = DirectResolveExtract(dest_coordinate_info,
                                            kDirectResolveDestCoordinateInfoSampleSelectShift, 3);
   u32 tile_sample_x = (pixel_in_tile_x << msaa_x_log2) + ((sample_select >> 1) & 1);

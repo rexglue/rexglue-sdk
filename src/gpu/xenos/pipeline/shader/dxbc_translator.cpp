@@ -94,9 +94,6 @@ void DXBCShaderTranslator::Reset() {
 
   shader_code_.clear();
 
-  alu_result_rounding_sensitive_ = false;
-  estimate_coefficients_used_ = false;
-
   cbuffer_count_ = 0;
   cbuffer_index_system_constants_ = cbuffer_count_++;
   cbuffer_index_float_constants_ = kBindingIndexUnallocated;
@@ -791,9 +788,6 @@ void DXBCShaderTranslator::StartPixelShader() {
 }
 
 void DXBCShaderTranslator::StartTranslation() {
-  alu_precision_ = GetAluPrecision();
-  float16_extended_range_ = IsFloat16ExtendedRange();
-  float16_extended_range_render_targets_ = IsFloat16ExtendedRangeRenderTargets();
   Modification shader_modification = GetDXBCShaderModification();
   u32 interpolator_register_mask = GetModificationInterpolatorMask();
   u32 interpolator_register_count = rex::BitCount(interpolator_register_mask);
@@ -922,64 +916,6 @@ void DXBCShaderTranslator::CompleteVertexOrDomainShader() {
   dxbc::Dest temp_x_dest(dxbc::Dest::R(temp, 0b0001));
   dxbc::Src temp_x_src(dxbc::Src::R(temp, dxbc::Src::kXXXX));
 
-  Modification shader_modification = GetDXBCShaderModification();
-
-  // Distances divided with the position are kept in temporaries until its W is known.
-  const u32 clip_cull_distance_count = shader_modification.GetVertexClipDistanceCount() +
-                                       shader_modification.GetVertexCullDistanceCount();
-  const u32 divided_distance_temp_count =
-      shader_modification.vertex.persp_corr_dis ? (clip_cull_distance_count + 3) >> 2 : 0;
-  const u32 divided_distance_temp =
-      divided_distance_temp_count ? PushSystemTemp(0, divided_distance_temp_count) : UINT32_MAX;
-  const auto distance_dest = [&](u32 component) {
-    const u32 mask = UINT32_C(1) << (component & 3);
-    return divided_distance_temp_count
-               ? dxbc::Dest::R(divided_distance_temp + (component >> 2), mask)
-               : dxbc::Dest::O(out_reg_vs_clip_cull_distances_ + (component >> 2), mask);
-  };
-
-  // Clip and cull the raw position before PA_CL_VTE_CNTL converts it (draw_state::DrawClipping).
-  {
-    dxbc::Src position_src(dxbc::Src::R(system_temp_position_));
-    u32 raw_clip_distance_next_component = shader_modification.GetVertexUserClipDistanceCount();
-    if (shader_modification.vertex.z_clip_distances) {
-      // 0 or -W <= Z <= W.
-      if (shader_modification.vertex.z_clip_near_at_minus_w) {
-        a_.OpAdd(distance_dest(raw_clip_distance_next_component++), position_src.Select(2),
-                 position_src.Select(3));
-      } else {
-        a_.OpMov(distance_dest(raw_clip_distance_next_component++), position_src.Select(2));
-      }
-      a_.OpAdd(distance_dest(raw_clip_distance_next_component++), position_src.Select(3),
-               -position_src.Select(2));
-    }
-    if (shader_modification.vertex.guard_band_clip_distances ||
-        shader_modification.vertex.discard_band_cull_distances) {
-      // Band half sizes times W: guard band X and Y, then discard band X and Y.
-      a_.OpMul(dxbc::Dest::R(temp), position_src.Select(3),
-               LoadSystemConstant(SystemConstants::Index::kGuardBandAdj,
-                                  offsetof(SystemConstants, guard_band_adj), dxbc::Src::kXYZW));
-      // Pairs of adj * W + position and adj * W - position, positive inside the band.
-      auto write_band_distances = [&](u32 adj_first, u32& next_component) {
-        for (u32 i = 0; i < 2; ++i) {
-          a_.OpAdd(distance_dest(next_component++), dxbc::Src::R(temp).Select(adj_first + i),
-                   position_src.Select(i));
-          a_.OpAdd(distance_dest(next_component++), dxbc::Src::R(temp).Select(adj_first + i),
-                   -position_src.Select(i));
-        }
-      };
-      if (shader_modification.vertex.guard_band_clip_distances) {
-        write_band_distances(0, raw_clip_distance_next_component);
-      }
-      if (shader_modification.vertex.discard_band_cull_distances) {
-        // Primitives wholly past -adj * W or adj * W in X or Y are culled. They come last.
-        u32 discard_band_component = shader_modification.GetVertexClipDistanceCount() +
-                                     shader_modification.GetVertexCullDistanceCount() - 4;
-        write_band_distances(2, discard_band_component);
-      }
-    }
-  }
-
   dxbc::Src flags_src(LoadFlagsSystemConstant());
 
   a_.OpAnd(temp_x_dest, flags_src, dxbc::Src::LU(kSysFlagWNotReciprocal));
@@ -1001,6 +937,7 @@ void DXBCShaderTranslator::CompleteVertexOrDomainShader() {
            dxbc::Src::R(system_temp_position_, dxbc::Src::kWWWW));
   a_.OpEndIf();
 
+  Modification shader_modification = GetDXBCShaderModification();
   u32 clip_distance_next_component = 0;
   u32 cull_distance_next_component = shader_modification.GetVertexClipDistanceCount();
 
@@ -1280,8 +1217,8 @@ void DXBCShaderTranslator::PostTranslation() {
     return;
   }
   DXBCShader* dxbc_shader = dynamic_cast<DXBCShader*>(&translation.GetShader());
-  // A translation that loses the write waits for it, as it counts as done once this returns.
-  if (dxbc_shader && dxbc_shader->bindings_publication_.EnterOrWait()) {
+  if (dxbc_shader &&
+      !dxbc_shader->bindings_setup_entered_.test_and_set(std::memory_order_relaxed)) {
     dxbc_shader->translated_texture_bindings_.clear();
     dxbc_shader->translated_texture_bindings_.reserve(texture_bindings_.size());
     dxbc_shader->used_texture_mask_ = 0;
@@ -1306,7 +1243,11 @@ void DXBCShaderTranslator::PostTranslation() {
       shader_binding.mip_filter = translator_binding.mip_filter;
       shader_binding.aniso_filter = translator_binding.aniso_filter;
     }
-    dxbc_shader->bindings_publication_.Publish();
+    dxbc_shader->bindings_published_.store(true, std::memory_order_release);
+    dxbc_shader->bindings_published_.notify_all();
+  } else if (dxbc_shader) {
+    // Another translation is writing the bindings; they must be readable once this one is done.
+    dxbc_shader->bindings_published_.wait(false, std::memory_order_acquire);
   }
 }
 
@@ -2005,20 +1946,6 @@ const DXBCShaderTranslator::SystemConstantRDEF
         {"xe_edram_blend_constant", ShaderRDEFTypeIndex::kFloat4, sizeof(f32) * 4},
 
         {"xe_texture_integer_scale_bits", ShaderRDEFTypeIndex::kUint4Array8, sizeof(u32) * 32},
-
-        {"xe_guard_band_adj", ShaderRDEFTypeIndex::kFloat4, sizeof(f32) * 4},
-
-        {"xe_textures_scissor_sized", ShaderRDEFTypeIndex::kUint, sizeof(u32)},
-        {"xe_color_float16_bits", ShaderRDEFTypeIndex::kUint, sizeof(u32)},
-        {"xe_draw_resolution_scale_native", ShaderRDEFTypeIndex::kUint, sizeof(u32), sizeof(u32)},
-
-        {"xe_color_unorm_max", ShaderRDEFTypeIndex::kUint4, sizeof(u32) * 4},
-
-        {"xe_color_alpha_exp_bias", ShaderRDEFTypeIndex::kFloat4, sizeof(f32) * 4},
-
-        {"xe_param_gen_window_offset", ShaderRDEFTypeIndex::kFloat2, sizeof(f32) * 2},
-
-        {"xe_zpd_counter_index", ShaderRDEFTypeIndex::kUint, sizeof(u32), sizeof(u32)},
 };
 
 u32 DXBCShaderTranslator::GetDeclaredSystemConstantCount() const {
@@ -3110,21 +3037,6 @@ void DXBCShaderTranslator::WriteShaderCode() {
   bool global_flag_force_early_depth_stencil = IsForceEarlyDepthStencilGlobalFlagEnabled();
   ao_.OpDclGlobalFlags(
       global_flag_force_early_depth_stencil ? dxbc::kGlobalFlagForceEarlyDepthStencil : 0);
-
-  if (estimate_coefficients_used_) {
-    // 32 rows per estimate in alu::ScalarEstimateOp order.
-    constexpr u32 kRowBytes = sizeof(alu::ScalarEstimate::coefficients[0]);
-    u8* rows = static_cast<u8*>(ao_.OpCustomData(
-        dxbc::CustomDataClass::kDclImmediateConstantBuffer,
-        alu::kScalarEstimateOpCount * static_cast<u32>(std::size(alu::kRcpEstimate.coefficients)) *
-            kRowBytes));
-    for (u32 i = 0; i < alu::kScalarEstimateOpCount; ++i) {
-      const alu::ScalarEstimate& estimate =
-          alu::GetScalarEstimate(static_cast<alu::ScalarEstimateOp>(i));
-      std::memcpy(rows, estimate.coefficients, sizeof(estimate.coefficients));
-      rows += sizeof(estimate.coefficients);
-    }
-  }
 
   if (cbuffer_index_float_constants_ != kBindingIndexUnallocated) {
     const Shader::ConstantRegisterMap& constant_register_map =

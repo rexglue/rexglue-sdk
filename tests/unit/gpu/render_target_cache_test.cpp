@@ -79,7 +79,6 @@ class TestRenderTargetCache final : public rex::gpu::RenderTargetCache {
   using RenderTargetCache::GetDirectResolveEligibility;
   using RenderTargetCache::GetLastUpdateAccumulatedRenderTargets;
   using RenderTargetCache::GetRenderTargetsHostMemoryUsage;
-  using RenderTargetCache::GetResolveCopyRectanglesToDump;
   using RenderTargetCache::RenderTarget;
   using RenderTargetCache::ResolveCopyDumpRectangle;
 
@@ -133,19 +132,18 @@ struct CacheFixture {
   TestRenderTargetCache cache{*regs, settings, memory};
 
   /**
-   * Draws to the color render targets in color_mask with a pitch of 1280 pixels (16 tiles) by
-   * default. Clipping is disabled so the extent of the draw is the scissor, height pixels tall.
+   * Draws to the color render targets in color_mask with a 1280 pixel pitch, 16 tiles. Clipping
+   * is disabled so the extent of the draw is the scissor, height pixels tall.
    */
-  bool Draw(u32 height, u32 color_mask, u32 top = 0, u32 pitch = 1280) {
+  bool Draw(u32 height, u32 color_mask) {
     reg::RB_SURFACE_INFO surface{};
-    surface.surface_pitch = pitch;
+    surface.surface_pitch = 1280;
     Write(*regs, surface);
     reg::PA_SC_WINDOW_SCISSOR_TL window_tl{};
-    window_tl.tl_y = top;
     window_tl.window_offset_disable = 1;
     Write(*regs, window_tl);
     reg::PA_SC_WINDOW_SCISSOR_BR window_br{};
-    window_br.br_x = pitch;
+    window_br.br_x = 1280;
     window_br.br_y = height;
     Write(*regs, window_br);
     reg::PA_SC_SCREEN_SCISSOR_BR screen_br{};
@@ -361,27 +359,6 @@ REX_TEST_CASE("The render target idle the longest is reused first", "[gpu][rende
   }
 }
 
-REX_TEST_CASE("Direct host resolve is off unless set", "[gpu][render_target][settings]") {
-  XenosOwner settings;
-  CHECK_FALSE(settings.direct_host_resolve.Get());
-  CHECK(settings.direct_host_resolve.GetDefaultText() == "false");
-  REQUIRE(REX_SETTINGS().SetText("gpu.xenos.direct_host_resolve", "true"));
-  CHECK(settings.direct_host_resolve.Get());
-  REQUIRE(REX_SETTINGS().Reset("gpu.xenos.direct_host_resolve"));
-  CHECK_FALSE(settings.direct_host_resolve.Get());
-}
-
-REX_TEST_CASE("Direct host resolve into the scaled layout is off unless set",
-              "[gpu][render_target][settings][resolution_scale]") {
-  XenosOwner settings;
-  CHECK_FALSE(settings.direct_host_resolve_scaled.Get());
-  CHECK(settings.direct_host_resolve_scaled.GetDefaultText() == "false");
-  REQUIRE(REX_SETTINGS().SetText("gpu.xenos.direct_host_resolve_scaled", "true"));
-  CHECK(settings.direct_host_resolve_scaled.Get());
-  REQUIRE(REX_SETTINGS().Reset("gpu.xenos.direct_host_resolve_scaled"));
-  CHECK_FALSE(settings.direct_host_resolve_scaled.Get());
-}
-
 namespace {
 
 /** A color resolve of an 8888 surface with a 16 tile pitch. */
@@ -401,8 +378,7 @@ rex::gpu::draw_state::ResolveRequest ColorResolve(u32 base_tiles, u32 width_div_
 
 }  // namespace
 
-REX_TEST_CASE("Direct resolve eligibility follows the render targets owning the source",
-              "[gpu][render_target][direct_resolve]") {
+REX_TEST_CASE("Direct resolve eligibility follows the render targets owning the source", "[gpu]") {
   using rex::gpu::DirectResolveEligibility;
   using CopyShader = rex::gpu::draw_state::ResolveCopyShaderIndex;
   CacheFixture f;
@@ -435,8 +411,7 @@ REX_TEST_CASE("Direct resolve eligibility follows the render targets owning the 
         DirectResolveEligibility::kSourceLayoutMismatch);
 }
 
-REX_TEST_CASE("Render targets of an earlier draw stay bound until unbound after RT0",
-              "[gpu][render_target][dual_source_blend]") {
+REX_TEST_CASE("Render targets of an earlier draw stay bound until unbound after RT0", "[gpu]") {
   CacheFixture fixture;
   TestRenderTargetCache& cache = fixture.cache;
   SetColor(*fixture.regs, 0, 0, ColorRenderTargetFormat::k_8_8_8_8);
@@ -461,87 +436,4 @@ REX_TEST_CASE("Render targets of an earlier draw stay bound until unbound after 
   CHECK(cache.GetLastUpdateBoundRenderTargets() == 0b10);
   CHECK(cache.GetLastUpdateAccumulatedRenderTargets()[1] == rt0);
   CHECK(cache.created == 2);
-}
-
-REX_TEST_CASE("Render target ranges start at a scissor below the top with the setting",
-              "[gpu][render_target]") {
-  for (bool from_scissor_top : {false, true}) {
-    INFO("render_target_ranges_from_scissor_top " << from_scissor_top);
-    CacheFixture fixture;
-    REQUIRE(REX_SETTINGS().SetText("gpu.xenos.render_target_ranges_from_scissor_top",
-                                   from_scissor_top ? "true" : "false"));
-    // Rows [10, 20) of 16 tiles, drawn to a surface 160 tiles back and to another at 0.
-    SetColor(*fixture.regs, 0, 1888, ColorRenderTargetFormat::k_8_8_8_8);
-    SetColor(*fixture.regs, 1, 0, ColorRenderTargetFormat::k_8_8_8_8);
-    REQUIRE(fixture.Draw(320, 0xFF, 160));
-    CHECK(REX_SETTINGS().Reset("gpu.xenos.render_target_ranges_from_scissor_top"));
-    std::vector<TestRenderTargetCache::ResolveCopyDumpRectangle> owners;
-    // Tiles [0, 160) are the first surface's rows, [160, 320) the second's.
-    fixture.cache.GetResolveCopyRectanglesToDump(0, 16, 10, 16, owners);
-    REQUIRE(owners.size() == 1);
-    CHECK(owners[0].rows == 10);
-    CHECK(owners[0].render_target->GetKey().base_tiles == (from_scissor_top ? 1888 : 0));
-    fixture.cache.GetResolveCopyRectanglesToDump(160, 16, 10, 16, owners);
-    if (from_scissor_top) {
-      REQUIRE(owners.size() == 1);
-      CHECK(owners[0].rows == 10);
-      CHECK(owners[0].render_target->GetKey().base_tiles == 0);
-    } else {
-      CHECK(owners.empty());
-    }
-    // Ranges from the bases claim the rows above the scissor.
-    fixture.cache.GetResolveCopyRectanglesToDump(1888, 16, 10, 16, owners);
-    CHECK(owners.size() == (from_scissor_top ? 0 : 1));
-  }
-}
-
-REX_TEST_CASE("A draw into a render target not drawn in the 4 frames before waits for its pipeline",
-              "[gpu][render_target][draw_target_frames]") {
-  CacheFixture fixture;
-  TestRenderTargetCache& cache = fixture.cache;
-  using rex::gpu::PendingPipelineWait;
-  SetColor(*fixture.regs, 0, 0, ColorRenderTargetFormat::k_8_8_8_8);
-  REQUIRE(fixture.Draw(720, 0xF));
-  CHECK(cache.TrackLastUpdateDrawTarget(1) == PendingPipelineWait::kNotDrawnRecently);
-  REQUIRE(fixture.Draw(720, 0xF));
-  CHECK(cache.TrackLastUpdateDrawTarget(1) == PendingPipelineWait::kNotDrawnRecently);
-  REQUIRE(fixture.Draw(720, 0xF));
-  CHECK(cache.TrackLastUpdateDrawTarget(2) == PendingPipelineWait::kNone);
-  // Another EDRAM base is another render target.
-  SetColor(*fixture.regs, 0, 720, ColorRenderTargetFormat::k_8_8_8_8);
-  REQUIRE(fixture.Draw(720, 0xF));
-  CHECK(cache.TrackLastUpdateDrawTarget(2) == PendingPipelineWait::kNotDrawnRecently);
-  SetColor(*fixture.regs, 0, 0, ColorRenderTargetFormat::k_8_8_8_8);
-  REQUIRE(fixture.Draw(720, 0xF));
-  CHECK(cache.TrackLastUpdateDrawTarget(7) == PendingPipelineWait::kNotDrawnRecently);
-}
-
-REX_TEST_CASE("A draw into a render target at most 160 pixels wide always waits for its pipeline",
-              "[gpu][render_target][draw_target_frames]") {
-  CacheFixture fixture;
-  TestRenderTargetCache& cache = fixture.cache;
-  using rex::gpu::PendingPipelineWait;
-  // Four 128x512 32_32_FLOAT targets, 128 tiles each, as a particle state update draws.
-  for (u32 i = 0; i < 4; ++i) {
-    SetColor(*fixture.regs, i, 128 * i, ColorRenderTargetFormat::k_32_32_FLOAT);
-  }
-  for (u64 frame = 1; frame <= 3; ++frame) {
-    REQUIRE(fixture.Draw(512, 0xFFFF, 0, 128));
-    CHECK(cache.TrackLastUpdateDrawTarget(frame) == PendingPipelineWait::kSmallTarget);
-  }
-  // 161 pixels take 3 tiles.
-  REQUIRE(fixture.Draw(512, 0xFFFF, 0, 161));
-  CHECK(cache.TrackLastUpdateDrawTarget(4) == PendingPipelineWait::kNotDrawnRecently);
-  REQUIRE(fixture.Draw(512, 0xFFFF, 0, 161));
-  CHECK(cache.TrackLastUpdateDrawTarget(5) == PendingPipelineWait::kNone);
-}
-
-REX_TEST_CASE("A draw without render targets may be skipped while its pipeline is created",
-              "[gpu][render_target][draw_target_frames]") {
-  CacheFixture fixture;
-  TestRenderTargetCache& cache = fixture.cache;
-  SetColor(*fixture.regs, 0, 0, ColorRenderTargetFormat::k_8_8_8_8);
-  REQUIRE(fixture.Draw(720, 0xF, 0, 128));
-  REQUIRE(fixture.Draw(720, 0));
-  CHECK(cache.TrackLastUpdateDrawTarget(1) == rex::gpu::PendingPipelineWait::kNone);
 }

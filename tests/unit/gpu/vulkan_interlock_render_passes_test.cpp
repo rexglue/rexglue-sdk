@@ -20,7 +20,7 @@ using rex::xenos::MSAASamples;
 REX_TEST_CASE(
     "Vulkan interlock draws of 1x and 4x rasterization take separate render passes only without "
     "variableMultisampleRate",
-    "[gpu][vulkan]") {
+    "[gpu]") {
   CHECK(GetInterlockRenderPassCount(true) == 1);
   CHECK(GetInterlockRenderPassIndex(true, MSAASamples::k1X) == 0);
   CHECK(GetInterlockRenderPassIndex(true, MSAASamples::k2X) == 0);

@@ -21,13 +21,11 @@
 #include <set>
 #include <span>
 #include <string>
-#include <string_view>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
-#include <rex/settings_registry.h>
 #include <rex/string/text.h>
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
@@ -38,11 +36,8 @@
 
 #include "gpu/xenos/pipeline/shader/spirv.h"
 #include "gpu/xenos/draw_state.h"
-#include "gpu/xenos/interlock_fixed_blend.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
-#include "gpu/xenos/texture_tri_clamp.h"
-#include "gpu/xenos/xenos_settings.h"
 #include "shader_translate_fixture.h"
 #include "ucode_corpus.h"
 
@@ -1104,7 +1099,7 @@ REX_TEST_CASE("Vertex fetch words outside the fetch constant's buffer read 0", "
 }
 
 REX_TEST_CASE("Normalized 32-bit vertex fetches scale one component with a scalar multiply",
-              "[gpu][shader]") {
+              "[gpu]") {
   using rex::xenos::SignedRepeatingFractionMode;
   using rex::xenos::VertexFormat;
   // x from the format, y to w masked; then xyzw.
@@ -1137,7 +1132,7 @@ REX_TEST_CASE("Normalized 32-bit vertex fetches scale one component with a scala
 }
 
 REX_TEST_CASE("The exponent adjustment of a one-component vertex fetch is a scalar multiply",
-              "[gpu][shader]") {
+              "[gpu]") {
   using rex::xenos::SignedRepeatingFractionMode;
   using rex::xenos::VertexFormat;
   constexpr u32 kSwizzleX = 0b111'111'111'000;
@@ -1906,7 +1901,7 @@ REX_TEST_CASE("Interlock draws ask only for pixel modifications with a sample co
 }
 
 REX_TEST_CASE("A SPIR-V translation is published only when the backend marks it translated",
-              "[gpu][shader]") {
+              "[gpu]") {
   // An empty pixel shader, exec_end 1, 0.
   std::array<u32, 6> ucode{};
   ucode[0] = 1;
@@ -1927,7 +1922,7 @@ REX_TEST_CASE("A SPIR-V translation is published only when the backend marks it 
   CHECK(translation->IsTranslated());
 }
 
-REX_TEST_CASE("A failed translation is not published by the translator", "[gpu][shader]") {
+REX_TEST_CASE("A failed translation is not published by the translator", "[gpu]") {
   // exec_end of one fetch at address 1 with the undefined fetch opcode 2.
   std::array<u32, 6> ucode{};
   ucode[0] = 1 | (1 << 12) | (0b01 << 16);
@@ -1946,8 +1941,7 @@ REX_TEST_CASE("A failed translation is not published by the translator", "[gpu][
   CHECK_FALSE(translation->IsTranslated());
 }
 
-REX_TEST_CASE("The SPIR-V memexport checks all 12 bits of the Z marker of eA",
-              "[gpu][shader][memexport]") {
+REX_TEST_CASE("The SPIR-V memexport checks all 12 bits of the Z marker of eA", "[gpu]") {
   constexpr u32 kOpTypeInt = 21;
   constexpr u32 kOpTypeVector = 23;
   constexpr u32 kOpConstant = 43;
@@ -2034,7 +2028,7 @@ std::set<u32> SPIRVAndMasks(const std::vector<u32>& words) {
 
 }  // namespace
 
-REX_TEST_CASE("The SPIR-V vertex fetch masks the buffer base to physical memory", "[gpu][shader]") {
+REX_TEST_CASE("The SPIR-V vertex fetch masks the buffer base to physical memory", "[gpu]") {
   rex::test::SPIRVTranslateOptions options;
   options.type = rex::xenos::ShaderType::kVertex;
   const std::set<u32> masks =
@@ -2042,8 +2036,7 @@ REX_TEST_CASE("The SPIR-V vertex fetch masks the buffer base to physical memory"
   CHECK(masks.contains(0x1FFFFFFFu >> 2));
 }
 
-REX_TEST_CASE("The SPIR-V memexport masks the stream base to physical memory",
-              "[gpu][shader][memexport]") {
+REX_TEST_CASE("The SPIR-V memexport masks the stream base to physical memory", "[gpu]") {
   rex::test::SPIRVTranslateOptions options;
   options.type = rex::xenos::ShaderType::kVertex;
   const std::set<u32> masks = SPIRVAndMasks(rex::test::TranslateSPIRV(
@@ -2051,8 +2044,7 @@ REX_TEST_CASE("The SPIR-V memexport masks the stream base to physical memory",
   CHECK(masks.contains(0x1FFFFFFFu));
 }
 
-REX_TEST_CASE("The SPIR-V memexport saturates integer channels to their range",
-              "[gpu][shader][memexport]") {
+REX_TEST_CASE("The SPIR-V memexport saturates integer channels to their range", "[gpu]") {
   constexpr u32 kOpExtInst = 12;
   constexpr u32 kOpTypeFloat = 22;
   constexpr u32 kOpConstant = 43;
@@ -2091,67 +2083,13 @@ REX_TEST_CASE("The SPIR-V memexport saturates integer channels to their range",
 }
 
 REX_TEST_CASE("The SPIR-V memexport of two elements places the phis first in their blocks",
-              "[gpu][shader][memexport]") {
-  for (bool console_conversion : {false, true}) {
-    CAPTURE(console_conversion);
-    rex::test::SPIRVTranslateOptions options;
-    options.type = rex::xenos::ShaderType::kVertex;
-    options.memexport_console_conversion = console_conversion;
-    const PhiCheck phis = CheckPhis(
-        rex::test::TranslateSPIRV(rex::test::BuildMemExportTwoElementVertexUcode(), options));
-    CHECK(phis.misplaced == 0);
-    CHECK(phis.undominated_incoming == 0);
-  }
-}
-
-REX_TEST_CASE("The SPIR-V memexport console conversion is emitted only when asked",
-              "[gpu][shader][memexport]") {
-  constexpr u32 kOpExtInst = 12;
-  constexpr u32 kOpTypeInt = 21;
-  constexpr u32 kOpConstant = 43;
-  constexpr u32 kOpShiftRightArithmetic = 195;
-  constexpr u32 kGLSLstd450Trunc = 3;
-  struct Found {
-    bool shift_right_arithmetic = false;
-    bool trunc = false;
-    bool nan_saturate = false;
-  };
-  auto translate = [](bool console) {
-    rex::test::SPIRVTranslateOptions options;
-    options.type = rex::xenos::ShaderType::kVertex;
-    options.memexport_console_conversion = console;
-    const std::vector<u32> words = rex::test::TranslateSPIRV(
-        rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kConstant), options);
-    std::set<u32> int_types;
-    Found found;
-    for (size_t i = 5; i < words.size();) {
-      const u32 opcode = words[i] & 0xFFFF;
-      const u32 count = words[i] >> 16;
-      if (!count) {
-        break;
-      }
-      if (opcode == kOpTypeInt && words[i + 2] == 32) {
-        int_types.insert(words[i + 1]);
-      } else if (opcode == kOpConstant && count == 4 && int_types.contains(words[i + 1]) &&
-                 words[i + 3] == 0x7F800000u) {
-        found.nan_saturate = true;
-      } else if (opcode == kOpShiftRightArithmetic) {
-        found.shift_right_arithmetic = true;
-      } else if (opcode == kOpExtInst && words[i + 4] == kGLSLstd450Trunc) {
-        found.trunc = true;
-      }
-      i += count;
-    }
-    return found;
-  };
-  const Found host = translate(false);
-  CHECK_FALSE(host.shift_right_arithmetic);
-  CHECK_FALSE(host.trunc);
-  CHECK_FALSE(host.nan_saturate);
-  const Found console = translate(true);
-  CHECK(console.shift_right_arithmetic);
-  CHECK(console.trunc);
-  CHECK(console.nan_saturate);
+              "[gpu]") {
+  rex::test::SPIRVTranslateOptions options;
+  options.type = rex::xenos::ShaderType::kVertex;
+  const PhiCheck phis = CheckPhis(
+      rex::test::TranslateSPIRV(rex::test::BuildMemExportTwoElementVertexUcode(), options));
+  CHECK(phis.misplaced == 0);
+  CHECK(phis.undominated_incoming == 0);
 }
 
 namespace {
@@ -2366,14 +2304,12 @@ namespace {
  * Translates a pixel shader at 2x resolution scale with PsParamGen in r1 and counts the Floor
  * instructions taking a position already divided by 2.
  */
-u32 CountParamGenPositionsDividedBy2(std::span<const u32> ucode,
-                                     bool param_gen_guest_pixel = false) {
+u32 CountParamGenPositionsDividedBy2(std::span<const u32> ucode) {
   constexpr u32 kOpExtInst = 12;
   constexpr u32 kOpConstant = 43;
   constexpr u32 kOpFDiv = 136;
   rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
                                              true, false, 2, 2);
-  translator.SetResolutionScaleParamGenGuestPixel(param_gen_guest_pixel);
   rex::gpu::SPIRVShader shader(rex::xenos::ShaderType::kPixel, 1, ucode.data(), ucode.size(),
                                std::endian::native);
   rex::string::StringBuffer disassembly;
@@ -2415,29 +2351,6 @@ REX_TEST_CASE("A memory exporting pixel shader gets the guest pixel position at 
   CHECK(CountParamGenPositionsDividedBy2(rex::test::BuildMemExportVertexUcode(
             rex::test::SecondMemExportStream::kConstant, true)) == 2);
   CHECK(CountParamGenPositionsDividedBy2(rex::test::BuildPixelUcode(1, 1)) == 0);
-}
-
-REX_TEST_CASE(
-    "resolution_scale_param_gen_guest_pixel gives a pixel shader rounding the position "
-    "the guest pixel position",
-    "[gpu]") {
-  namespace corpus = rex::test::ucode_corpus_detail;
-  using Vector = rex::xenos::ucode::AluVectorOpcode;
-  constexpr u32 kColor0 = std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0);
-  // frc r2.xy, r1, as when taking the parity of the position.
-  const std::vector<u32> frc_xy = corpus::AssembleExecs({
-      corpus::Alu(Vector::kFrc, 2, false, 0b0011, {1, true}, {1, true}, {0, true}),
-      corpus::Export(kColor0, 2),
-  });
-  CHECK(CountParamGenPositionsDividedBy2(frc_xy, true) == 2);
-  CHECK(CountParamGenPositionsDividedBy2(frc_xy, false) == 0);
-  // Rounding only Z and W, not the position, keeps the host pixel's place.
-  const std::vector<u32> frc_zw = corpus::AssembleExecs({
-      corpus::Alu(Vector::kFrc, 2, false, 0b1100, {1, true}, {1, true}, {0, true}),
-      corpus::Export(kColor0, 2),
-  });
-  CHECK(CountParamGenPositionsDividedBy2(frc_zw, true) == 0);
-  CHECK(CountParamGenPositionsDividedBy2(rex::test::BuildPixelUcode(1, 1), true) == 0);
 }
 
 namespace {
@@ -2547,16 +2460,10 @@ class SPIRVValueGraph {
       case spv::OpFMul:
       case spv::OpFDiv:
       case spv::OpVectorTimesScalar:
-      case spv::OpDot:
       case spv::OpSelect:
       case spv::OpShiftLeftLogical:
       case spv::OpShiftRightLogical:
       case spv::OpBitwiseAnd:
-      case spv::OpINotEqual:
-      case spv::OpIEqual:
-      case spv::OpLogicalAnd:
-      case spv::OpVectorExtractDynamic:
-      case spv::OpImageQueryLod:
       case spv::OpBitFieldSExtract:
       case spv::OpBitFieldUExtract:
       case spv::OpPhi:
@@ -2616,990 +2523,6 @@ REX_TEST_CASE("A 2D fetch scales each register gradient by the exponent bias of 
 
 namespace {
 
-struct XenosOwner : rex::gpu::XenosSettings {
-  XenosOwner() { REQUIRE(REX_SETTINGS().Register(*this)); }
-  ~XenosOwner() { REX_SETTINGS().Unregister(*this); }
-};
-
-/** A tfetch r1, r0, tf0 with UseRegisterGradients, exported to oC0 or the position. */
-struct RegisterGradientUcodeOptions {
-  rex::xenos::ShaderType type = rex::xenos::ShaderType::kPixel;
-  rex::xenos::FetchOpDimension dimension = rex::xenos::FetchOpDimension::k2D;
-  rex::xenos::AnisoFilter aniso_filter = rex::xenos::AnisoFilter::kUseFetchConst;
-  bool use_computed_lod = true;
-  bool use_register_gradients = true;
-};
-
-std::vector<u32> BuildRegisterGradientUcode(const RegisterGradientUcodeOptions& options) {
-  namespace detail = rex::test::ucode_corpus_detail;
-  detail::Instruction fetch = detail::TextureFetch2D(1, 0, 0);
-  fetch.words[1] = (fetch.words[1] & ~(u32{0b111} << 18) & ~(u32{1} << 28)) |
-                   (std::to_underlying(options.aniso_filter) << 18) |
-                   (u32{options.use_computed_lod} << 28);
-  fetch.words[2] = (fetch.words[2] & ~(u32{0b11} << 14)) | u32{options.use_register_gradients} |
-                   (std::to_underlying(options.dimension) << 14);
-  const auto export_register = options.type == rex::xenos::ShaderType::kVertex
-                                   ? rex::xenos::ucode::ExportRegister::kVSPosition
-                                   : rex::xenos::ucode::ExportRegister::kPSColor0;
-  return detail::AssembleExecs({fetch, detail::Export(std::to_underlying(export_register), 1)});
-}
-
-std::vector<u32> TranslateRegisterGradients(const RegisterGradientUcodeOptions& options,
-                                            bool register_gradient_aniso) {
-  rex::test::SPIRVTranslateOptions translate_options;
-  translate_options.type = options.type;
-  translate_options.register_gradient_aniso = register_gradient_aniso;
-  return rex::test::TranslateSPIRV(BuildRegisterGradientUcode(options), translate_options);
-}
-
-u32 CountOp(const std::vector<u32>& words, spv::Op op) {
-  u32 count = 0;
-  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    count += static_cast<spv::Op>(words[i] & 0xFFFF) == op;
-  }
-  return count;
-}
-
-/** The coordinate and LOD operands of every OpImageSampleExplicitLod with only the Lod operand. */
-std::vector<std::pair<u32, u32>> SampleCoordinatesAndLODs(const std::vector<u32>& words) {
-  std::vector<std::pair<u32, u32>> samples;
-  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpImageSampleExplicitLod &&
-        (words[i] >> 16) == 7 && words[i + 5] == static_cast<u32>(spv::ImageOperandsLodMask)) {
-      samples.emplace_back(words[i + 4], words[i + 6]);
-    }
-  }
-  return samples;
-}
-
-}  // namespace
-
-REX_TEST_CASE("texture_register_gradient_aniso is off by default", "[gpu][texture]") {
-  XenosOwner settings;
-  CHECK_FALSE(settings.texture_register_gradient_aniso.Get());
-  rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
-                                             true, false);
-  CHECK_FALSE(translator.IsRegisterGradientAniso());
-}
-
-REX_TEST_CASE("A 2D register gradient fetch walks its anisotropic taps with an explicit LOD",
-              "[gpu][texture]") {
-  for (const auto type : {rex::xenos::ShaderType::kPixel, rex::xenos::ShaderType::kVertex}) {
-    CAPTURE(std::to_underlying(type));
-    RegisterGradientUcodeOptions options;
-    options.type = type;
-    const std::vector<u32> host = TranslateRegisterGradients(options, false);
-    const std::vector<u32> words = TranslateRegisterGradients(options, true);
-    CHECK(CountOp(words, spv::OpLoopMerge) == CountOp(host, spv::OpLoopMerge) + 1);
-    CHECK(SampleCoordinatesAndLODs(host).empty());
-    CHECK(SampleGradients(words).empty());
-    const SPIRVValueGraph graph(words);
-    // Neither gradient exponent bias.
-    CHECK(graph.BitFieldExtracts(spv::OpBitFieldSExtract, 22, 5).empty());
-    CHECK(graph.BitFieldExtracts(spv::OpBitFieldSExtract, 27, 5).empty());
-    const std::set<u32> gradient_h = {graph.Named("xe_var_tfetch_gradients_h")};
-    const std::set<u32> gradient_v = {graph.Named("xe_var_tfetch_gradients_v")};
-    // The anisotropy of word 3, the aniso bias of word 5 and the LOD bias of word 4.
-    const std::set<u32> anisotropy = graph.BitFieldExtracts(spv::OpBitFieldUExtract, 25, 3);
-    const std::set<u32> aniso_bias = graph.BitFieldExtracts(spv::OpBitFieldUExtract, 5, 4);
-    const std::set<u32> lod_bias = graph.BitFieldExtracts(spv::OpBitFieldSExtract, 12, 10);
-    REQUIRE(anisotropy.size() == 1);
-    REQUIRE(aniso_bias.size() == 1);
-    REQUIRE(lod_bias.size() == 1);
-    // The mag or min aniso walk bit of word 4 by the LOD.
-    const std::set<u32> walk_bit_offsets = graph.Results(spv::OpSelect, [&](const u32* select) {
-      return graph.ConstantBits(select[4]) == 11u && graph.ConstantBits(select[5]) == 10u;
-    });
-    CHECK(walk_bit_offsets.size() == 1);
-    const std::vector<std::pair<u32, u32>> samples = SampleCoordinatesAndLODs(words);
-    REQUIRE(!samples.empty());
-    for (const auto& [coordinates, lod] : samples) {
-      CHECK(graph.DependsOn(coordinates, gradient_h));
-      CHECK(graph.DependsOn(coordinates, gradient_v));
-      CHECK(graph.DependsOn(coordinates, anisotropy));
-      CHECK(graph.DependsOn(lod, gradient_h));
-      CHECK(graph.DependsOn(lod, gradient_v));
-      CHECK(graph.DependsOn(lod, anisotropy));
-      CHECK(graph.DependsOn(lod, aniso_bias));
-      CHECK(graph.DependsOn(lod, lod_bias));
-    }
-  }
-}
-
-REX_TEST_CASE("The anisotropy of a register gradient fetch instruction is a constant tap limit",
-              "[gpu][texture]") {
-  RegisterGradientUcodeOptions options;
-  options.aniso_filter = rex::xenos::AnisoFilter::kMax41;
-  const std::vector<u32> words = TranslateRegisterGradients(options, true);
-  const SPIRVValueGraph graph(words);
-  CHECK(graph.BitFieldExtracts(spv::OpBitFieldUExtract, 25, 3).empty());
-  const std::vector<std::pair<u32, u32>> samples = SampleCoordinatesAndLODs(words);
-  REQUIRE(!samples.empty());
-  // log2 of the 4 taps of 4:1, subtracted from log2 of the major axis.
-  const std::set<u32> anisotropy_lod = graph.Results(spv::OpFSub, [&](const u32* sub) {
-    return graph.ConstantBits(sub[4]) == std::bit_cast<u32>(2.0f);
-  });
-  CHECK(anisotropy_lod.size() == 1);
-  for (const auto& [coordinates, lod] : samples) {
-    CHECK(graph.DependsOn(lod, anisotropy_lod));
-  }
-}
-
-REX_TEST_CASE("texture_register_gradient_aniso leaves other fetches to the host",
-              "[gpu][texture]") {
-  std::vector<RegisterGradientUcodeOptions> cases;
-  for (const auto dimension :
-       {rex::xenos::FetchOpDimension::k1D, rex::xenos::FetchOpDimension::k3DOrStacked,
-        rex::xenos::FetchOpDimension::kCube}) {
-    RegisterGradientUcodeOptions options;
-    options.dimension = dimension;
-    cases.push_back(options);
-  }
-  RegisterGradientUcodeOptions implicit_gradients;
-  implicit_gradients.use_register_gradients = false;
-  cases.push_back(implicit_gradients);
-  RegisterGradientUcodeOptions explicit_lod;
-  explicit_lod.use_computed_lod = false;
-  cases.push_back(explicit_lod);
-  for (const RegisterGradientUcodeOptions& options : cases) {
-    CAPTURE(std::to_underlying(options.dimension), options.use_register_gradients,
-            options.use_computed_lod);
-    CHECK(TranslateRegisterGradients(options, true) == TranslateRegisterGradients(options, false));
-  }
-}
-
-namespace {
-
-/** Options translating at the scale with PsParamGen in r1 and r0 interpolated. */
-rex::test::SPIRVTranslateOptions ParamGenOptions(u32 scale) {
-  rex::test::SPIRVTranslateOptions options;
-  options.draw_resolution_scale = scale;
-  options.edit_modification = [](rex::gpu::SPIRVShaderTranslator::Modification& modification) {
-    modification.pixel.interpolator_mask = 0b11;
-    modification.SetParamGenInterpolator(1);
-  };
-  return options;
-}
-
-/** Index of the named member of the system constants block, UINT32_MAX if absent. */
-u32 SystemConstantMember(const std::vector<u32>& words, const std::string& name) {
-  constexpr u32 kOpMemberName = 6;
-  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    const u32 count = words[i] >> 16;
-    if ((words[i] & 0xFFFF) == kOpMemberName && NameString(words, i + 3, i + count) == name) {
-      return words[i + 2];
-    }
-  }
-  return UINT32_MAX;
-}
-
-/** The OpAccessChain results into the system constants at the member. */
-std::set<u32> SystemConstantAccesses(const std::vector<u32>& words, const std::string& name) {
-  const SPIRVValueGraph graph(words);
-  const u32 block = graph.Named("xe_uniform_system_constants");
-  const u32 member = SystemConstantMember(words, name);
-  return graph.Results(spv::OpAccessChain, [&](const u32* instruction) {
-    return (instruction[0] >> 16) == 5 && instruction[3] == block &&
-           graph.ConstantBits(instruction[4]) == member;
-  });
-}
-
-/** The coordinates of every implicit or explicit LOD image sample. */
-std::vector<u32> SampleCoordinates(const std::vector<u32>& words) {
-  std::vector<u32> coordinates;
-  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    const auto op = static_cast<spv::Op>(words[i] & 0xFFFF);
-    if (op == spv::OpImageSampleImplicitLod || op == spv::OpImageSampleExplicitLod) {
-      coordinates.push_back(words[i + 4]);
-    }
-  }
-  return coordinates;
-}
-
-namespace corpus = rex::test::ucode_corpus_detail;
-using Vector = rex::xenos::ucode::AluVectorOpcode;
-constexpr u32 kColor0 = std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0);
-
-/** floor r2.xy, r1 then tfetch2D r3, r<coordinates>, tf0, with PsParamGen in r1. */
-std::vector<u32> BuildRoundedPositionFetchUcode(u32 coordinates) {
-  return corpus::AssembleExecs({
-      corpus::Alu(Vector::kFloor, 2, false, 0b0011, {1, true}, {1, true}, {0, true}),
-      corpus::TextureFetch2D(3, coordinates, 0),
-      corpus::Alu(Vector::kAdd, 3, false, 0b1111, {3, true}, {2, true}, {0, true}),
-      corpus::Export(kColor0, 3),
-  });
-}
-
-}  // namespace
-
-REX_TEST_CASE(
-    "A fetch at the guest pixel position restores the host pixel in scissor sized "
-    "textures",
-    "[gpu][texture]") {
-  rex::test::SPIRVTranslateOptions options = ParamGenOptions(2);
-  options.resolution_scale_param_gen_guest_pixel = true;
-  const std::vector<u32> words =
-      rex::test::TranslateSPIRV(BuildRoundedPositionFetchUcode(1), options);
-  const std::set<u32> scissor_sized = SystemConstantAccesses(words, "textures_scissor_sized");
-  REQUIRE(scissor_sized.size() == 1);
-  const SPIRVValueGraph graph(words);
-  const std::vector<u32> coordinates = SampleCoordinates(words);
-  REQUIRE(!coordinates.empty());
-  for (u32 coordinate : coordinates) {
-    CHECK(graph.DependsOn(coordinate, scissor_sized));
-  }
-}
-
-REX_TEST_CASE("Only fetches at the guest pixel position read textures_scissor_sized",
-              "[gpu][texture]") {
-  rex::test::SPIRVTranslateOptions options = ParamGenOptions(2);
-  // Off.
-  CHECK(
-      SystemConstantAccesses(rex::test::TranslateSPIRV(BuildRoundedPositionFetchUcode(1), options),
-                             "textures_scissor_sized")
-          .empty());
-  options.resolution_scale_param_gen_guest_pixel = true;
-  // At the interpolant r0.
-  CHECK(
-      SystemConstantAccesses(rex::test::TranslateSPIRV(BuildRoundedPositionFetchUcode(0), options),
-                             "textures_scissor_sized")
-          .empty());
-  // The position not rounded, so at the host pixel.
-  CHECK(SystemConstantAccesses(rex::test::TranslateSPIRV(corpus::AssembleExecs({
-                                                             corpus::TextureFetch2D(3, 1, 0),
-                                                             corpus::Export(kColor0, 3),
-                                                         }),
-                                                         options),
-                               "textures_scissor_sized")
-            .empty());
-  // Not scaled.
-  rex::test::SPIRVTranslateOptions unscaled = ParamGenOptions(1);
-  unscaled.resolution_scale_param_gen_guest_pixel = true;
-  CHECK(
-      SystemConstantAccesses(rex::test::TranslateSPIRV(BuildRoundedPositionFetchUcode(1), unscaled),
-                             "textures_scissor_sized")
-          .empty());
-}
-
-namespace {
-
-/** Counts the instructions of the opcode. */
-size_t CountOps(const std::vector<u32>& words, spv::Op op) {
-  size_t count = 0;
-  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    count += static_cast<spv::Op>(words[i] & 0xFFFF) == op;
-  }
-  return count;
-}
-
-}  // namespace
-
-REX_TEST_CASE(
-    "resolution_scale_param_gen_texel_fraction keeps a fetch at the host pixel position "
-    "within the host texel",
-    "[gpu][texture]") {
-  // The OpDPdxCoarse and OpDPdyCoarse counts with the setting off and on.
-  const auto derivatives = [](const std::vector<u32>& ucode,
-                              rex::test::SPIRVTranslateOptions options) {
-    std::array<size_t, 4> counts;
-    for (u32 i = 0; i < 2; ++i) {
-      options.resolution_scale_param_gen_texel_fraction = i != 0;
-      const std::vector<u32> words = rex::test::TranslateSPIRV(ucode, options);
-      counts[size_t{i} * 2] = CountOps(words, spv::OpDPdxCoarse);
-      counts[size_t{i} * 2 + 1] = CountOps(words, spv::OpDPdyCoarse);
-    }
-    return counts;
-  };
-  // tfetch2D r3, r1, tf0 at the unrounded position, whether X and Y step by one host texel per
-  // host pixel.
-  const std::vector<u32> ucode = corpus::AssembleExecs({
-      corpus::TextureFetch2D(3, 1, 0),
-      corpus::Export(kColor0, 3),
-  });
-  const std::array<size_t, 4> at_position = derivatives(ucode, ParamGenOptions(2));
-  CHECK(at_position[2] == at_position[0] + 2);
-  CHECK(at_position[3] == at_position[1] + 2);
-  // Not at an interpolant, the guest pixel position, or without resolution scale.
-  const std::array<size_t, 4> at_interpolant =
-      derivatives(BuildRoundedPositionFetchUcode(0), ParamGenOptions(2));
-  CHECK(at_interpolant[2] == at_interpolant[0]);
-  CHECK(at_interpolant[3] == at_interpolant[1]);
-  rex::test::SPIRVTranslateOptions guest_pixel = ParamGenOptions(2);
-  guest_pixel.resolution_scale_param_gen_guest_pixel = true;
-  const std::array<size_t, 4> at_guest_pixel =
-      derivatives(BuildRoundedPositionFetchUcode(1), guest_pixel);
-  CHECK(at_guest_pixel[2] == at_guest_pixel[0]);
-  CHECK(at_guest_pixel[3] == at_guest_pixel[1]);
-  const std::array<size_t, 4> unscaled = derivatives(ucode, ParamGenOptions(1));
-  CHECK(unscaled[2] == unscaled[0]);
-  CHECK(unscaled[3] == unscaled[1]);
-}
-
-namespace {
-
-/** The literal components of every OpVectorShuffle of two float4 vectors. */
-std::vector<std::array<u32, 4>> Float4Shuffles(const std::vector<u32>& words) {
-  std::vector<std::array<u32, 4>> shuffles;
-  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpVectorShuffle && (words[i] >> 16) == 9) {
-      shuffles.push_back({words[i + 5], words[i + 6], words[i + 7], words[i + 8]});
-    }
-  }
-  return shuffles;
-}
-
-/** mul r2.x, r0.y, c0 then a vertex fetch indexed by r2.x, with r0 and r1 interpolated. */
-std::vector<u32> BuildInterpolatedVertexFetchUcode() {
-  corpus::Instruction mul =
-      corpus::Alu(Vector::kMul, 2, false, 0b0001, {0, true}, {0, false}, {0, true});
-  // X of source 1 from its Y.
-  mul.words[1] |= u32{1} << 16;
-  return corpus::AssembleExecs({
-      mul,
-      corpus::VertexFetchPosition(3, 2),
-      corpus::Alu(Vector::kAdd, 3, false, 0b1111, {3, true}, {1, true}, {0, true}),
-      corpus::Export(kColor0, 3),
-  });
-}
-
-}  // namespace
-
-REX_TEST_CASE(
-    "resolution_scale_vertex_fetch_guest_center takes interpolants reaching a vertex "
-    "fetch address at the guest pixel center",
-    "[gpu]") {
-  rex::test::SPIRVTranslateOptions options;
-  options.draw_resolution_scale = 2;
-  options.edit_modification = [](rex::gpu::SPIRVShaderTranslator::Modification& modification) {
-    modification.pixel.interpolator_mask = 0b11;
-  };
-  const std::vector<u32> off =
-      rex::test::TranslateSPIRV(BuildInterpolatedVertexFetchUcode(), options);
-  CHECK(CountOps(off, spv::OpDPdx) == 0);
-  options.resolution_scale_vertex_fetch_guest_center = true;
-  const std::vector<u32> on =
-      rex::test::TranslateSPIRV(BuildInterpolatedVertexFetchUcode(), options);
-  // Only r0, with Y from the guest pixel center.
-  CHECK(CountOps(on, spv::OpDPdx) == 1);
-  CHECK(CountOps(on, spv::OpDPdy) == 1);
-  size_t guest_center_shuffles = 0;
-  for (const std::array<u32, 4>& shuffle : Float4Shuffles(on)) {
-    guest_center_shuffles += shuffle == std::array<u32, 4>{0, 5, 2, 3};
-  }
-  CHECK(guest_center_shuffles == 1);
-  // Without resolution scale.
-  options.draw_resolution_scale = 1;
-  CHECK(CountOps(rex::test::TranslateSPIRV(BuildInterpolatedVertexFetchUcode(), options),
-                 spv::OpDPdx) == 0);
-}
-
-namespace {
-
-/** Whether a struct member has the name. */
-bool HasMemberName(const std::vector<u32>& words, std::string_view name) {
-  constexpr u32 kOpMemberName = 6;
-  for (size_t i = 5; i < words.size();) {
-    const u32 count = words[i] >> 16;
-    if (!count) {
-      break;
-    }
-    if ((words[i] & 0xFFFF) == kOpMemberName && NameString(words, i + 3, i + count) == name) {
-      return true;
-    }
-    i += count;
-  }
-  return false;
-}
-
-/** Translates max to oC0 from r0, with PsParamGen in r0 if param_gen. */
-std::vector<u32> TranslateParamGen(bool param_gen, bool window_offset_in_edram_base,
-                                   rex::xenos::ShaderType type = rex::xenos::ShaderType::kPixel) {
-  rex::test::SPIRVTranslateOptions options;
-  options.type = type;
-  options.window_offset_in_edram_base = window_offset_in_edram_base;
-  if (param_gen) {
-    options.edit_modification = [](rex::gpu::SPIRVShaderTranslator::Modification& modification) {
-      modification.SetParamGenInterpolator(0);
-    };
-  }
-  return rex::test::TranslateSPIRV(ExportMaxUcode(rex::xenos::ucode::ExportRegister::kPSColor0),
-                                   options);
-}
-
-}  // namespace
-
-REX_TEST_CASE("PsParamGen adds the window offset in the EDRAM bases only when configured",
-              "[gpu][window_offset]") {
-  const std::vector<u32> param_gen = TranslateParamGen(true, false);
-  const std::vector<u32> param_gen_window_offset = TranslateParamGen(true, true);
-  // X and Y.
-  CHECK(CountOpcode(param_gen_window_offset, spv::OpFAdd) ==
-        CountOpcode(param_gen, spv::OpFAdd) + 2);
-  CHECK_FALSE(HasMemberName(param_gen, "param_gen_window_offset"));
-  CHECK(HasMemberName(param_gen_window_offset, "param_gen_window_offset"));
-  CHECK(MisalignedSystemConstants(param_gen_window_offset).empty());
-
-  // Without PsParamGen, only the declaration differs.
-  const std::vector<u32> plain = TranslateParamGen(false, false);
-  const std::vector<u32> plain_window_offset = TranslateParamGen(false, true);
-  CHECK(CountOpcode(plain_window_offset, spv::OpFAdd) == CountOpcode(plain, spv::OpFAdd));
-  CHECK(HasMemberName(plain_window_offset, "param_gen_window_offset"));
-  CHECK(HasMemberName(TranslateParamGen(false, true, rex::xenos::ShaderType::kVertex),
-                      "param_gen_window_offset"));
-  CHECK_FALSE(HasMemberName(TranslateParamGen(false, false, rex::xenos::ShaderType::kVertex),
-                            "param_gen_window_offset"));
-}
-
-namespace {
-
-constexpr rex::xenos::ColorRenderTargetFormat kFixed10Formats[] = {
-    rex::xenos::ColorRenderTargetFormat::k_8_8_8_8,
-    rex::xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA,
-    rex::xenos::ColorRenderTargetFormat::k_2_10_10_10,
-    rex::xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10,
-};
-
-/** Switches of a 10-bit blend factor: kZero, the 12 operand factors and kSrcAlphaSaturate. */
-constexpr u32 kFixed10FactorCases = 14;
-/** Switches of a float color blend factor: the 12 operand factors and kSrcAlphaSaturate. */
-constexpr u32 kFloatFactorCases = 13;
-/** Switches of a float alpha blend factor, where kSrcAlphaSaturate is 1 as the default. */
-constexpr u32 kFloatAlphaFactorCases = 12;
-/** Switches on a run time format among the fixed point formats, with 8_8_8_8 as the default. */
-constexpr u32 kFixed10FormatCases = 3;
-
-/**
- * Translates the color 0 shader for the interlock with blending unless no_rt_blending, and with
- * the RT0 format built in when given.
- */
-std::vector<u32> TranslateInterlockColor0Blend(
-    bool fixed_point_blend, std::optional<rex::xenos::ColorRenderTargetFormat> format,
-    u32 no_rt_blending = 0, rex::xenos::MSAASamples msaa_samples = rex::xenos::MSAASamples::k1X) {
-  rex::test::SPIRVTranslateOptions options;
-  options.fsi = true;
-  options.interlock_fixed_point_blend = fixed_point_blend;
-  options.edit_modification = [=](rex::gpu::SPIRVShaderTranslator::Modification& m) {
-    BakeMSAASamples(msaa_samples)(m);
-    if (format) {
-      m.pixel_interlock.rt_formats_baked = 1;
-      m.pixel_interlock.rt0_format = std::to_underlying(*format);
-    }
-    m.pixel_interlock.no_rt_blending = no_rt_blending;
-  };
-  return rex::test::TranslateSPIRV(ExportMaxUcode(rex::xenos::ucode::ExportRegister::kPSColor0),
-                                   options);
-}
-
-/** Reports whether the module has a 32-bit integer constant with the value. */
-bool HasIntConstant(const std::vector<u32>& words, u32 value) {
-  constexpr u32 kOpTypeInt = 21;
-  constexpr u32 kOpConstant = 43;
-  std::set<u32> int_types;
-  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    const u32 opcode = words[i] & 0xFFFF;
-    if (opcode == kOpTypeInt && words[i + 2] == 32) {
-      int_types.insert(words[i + 1]);
-    } else if (opcode == kOpConstant && int_types.contains(words[i + 1]) && words[i + 3] == value) {
-      return true;
-    }
-  }
-  return false;
-}
-
-void CheckInterlockStructure(const std::vector<u32>& words) {
-  CHECK(InterlockBeginDominatesEnd(words));
-  const PhiCheck phis = CheckPhis(words);
-  CHECK(phis.undominated_incoming == 0);
-  CHECK(phis.unused == 0);
-}
-
-}  // namespace
-
-REX_TEST_CASE("interlock_fixed_point_blend is off by default", "[gpu]") {
-  XenosOwner settings;
-  CHECK_FALSE(settings.interlock_fixed_point_blend.Get());
-  rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
-                                             true, true);
-  CHECK_FALSE(translator.IsInterlockFixedPointBlend());
-}
-
-REX_TEST_CASE("A baked fixed point format blends in 10-bit integers with the fixed point blend",
-              "[gpu]") {
-  for (rex::xenos::ColorRenderTargetFormat format : kFixed10Formats) {
-    INFO("format " << std::to_underlying(format));
-    const std::vector<u32> off = TranslateInterlockColor0Blend(false, format);
-    const std::vector<u32> on = TranslateInterlockColor0Blend(true, format);
-    CHECK(CountSwitchesWithCases(off, kFloatFactorCases) == 2);
-    CHECK(CountSwitchesWithCases(off, kFloatAlphaFactorCases) == 2);
-    CHECK(CountSwitchesWithCases(off, kFixed10FactorCases) == 0);
-    CHECK(CountSwitchesWithCases(on, kFloatFactorCases) == 0);
-    CHECK(CountSwitchesWithCases(on, kFloatAlphaFactorCases) == 0);
-    // Source and destination factors of the color and the alpha.
-    CHECK(CountSwitchesWithCases(on, kFixed10FactorCases) == 4);
-    CHECK(CountFormatSwitches(on) == 0);
-    CHECK(CountSwitchesWithCases(on, kFixed10FormatCases) ==
-          CountSwitchesWithCases(off, kFixed10FormatCases));
-    // The exact unorm conversion of the source and the constant.
-    CHECK_FALSE(HasFloatConstant(off, 8388608.0f));
-    CHECK(HasFloatConstant(on, 8388608.0f));
-    // The 2-bit alpha of the destination times 341.
-    CHECK(HasIntConstant(on, 0x155) == !rex::gpu::interlock_fixed_blend::Is8bpc(format));
-    CHECK_FALSE(HasIntConstant(off, 0x155));
-    // No float unpacking of the destination.
-    CHECK_FALSE(HasFloatConstant(on, 1.0f / 255.0f));
-    CHECK_FALSE(HasFloatConstant(on, 1.0f / 1023.0f));
-    CheckInterlockStructure(on);
-  }
-}
-
-REX_TEST_CASE("Other formats translate the same with the fixed point blend", "[gpu]") {
-  for (rex::xenos::ColorRenderTargetFormat format : kColorRenderTargetFormats) {
-    if (rex::gpu::interlock_fixed_blend::IsFixed10Format(format)) {
-      continue;
-    }
-    INFO("format " << std::to_underlying(format));
-    CHECK(TranslateInterlockColor0Blend(true, format) ==
-          TranslateInterlockColor0Blend(false, format));
-    CHECK(TranslateInterlockColor0Blend(true, format, 1) ==
-          TranslateInterlockColor0Blend(false, format, 1));
-  }
-}
-
-REX_TEST_CASE(
-    "Unblended fixed point writes use the exact unorm conversion with the fixed point "
-    "blend",
-    "[gpu]") {
-  using rex::xenos::ColorRenderTargetFormat;
-  const std::vector<u32> off_8888 =
-      TranslateInterlockColor0Blend(false, ColorRenderTargetFormat::k_8_8_8_8, 1);
-  const std::vector<u32> on_8888 =
-      TranslateInterlockColor0Blend(true, ColorRenderTargetFormat::k_8_8_8_8, 1);
-  CHECK(HasFloatConstant(off_8888, 255.0f));
-  CHECK_FALSE(HasFloatConstant(off_8888, 8388608.0f));
-  CHECK_FALSE(HasFloatConstant(on_8888, 255.0f));
-  CHECK(HasFloatConstant(on_8888, 8388608.0f));
-  CheckInterlockStructure(on_8888);
-  // AS_10_10_10_10 converts its alpha to 10 bits and shifts it to 2.
-  auto shifts = [](bool fixed_point_blend, ColorRenderTargetFormat format) {
-    return CountOpcode(TranslateInterlockColor0Blend(fixed_point_blend, format, 1),
-                       spv::OpShiftRightLogical);
-  };
-  CHECK(shifts(false, ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10) ==
-        shifts(false, ColorRenderTargetFormat::k_2_10_10_10));
-  CHECK(shifts(true, ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10) ==
-        shifts(true, ColorRenderTargetFormat::k_2_10_10_10) + 1);
-  for (rex::xenos::ColorRenderTargetFormat format : kFixed10Formats) {
-    INFO("format " << std::to_underlying(format));
-    CheckInterlockStructure(TranslateInterlockColor0Blend(true, format, 1));
-  }
-}
-
-REX_TEST_CASE("A run time format takes the 10-bit blend for the fixed point formats", "[gpu]") {
-  for (rex::xenos::MSAASamples msaa_samples : kMSAASampleCounts) {
-    INFO("MSAA " << std::to_underlying(msaa_samples));
-    const u32 sample_count = UINT32_C(1) << std::to_underlying(msaa_samples);
-    const std::vector<u32> off =
-        TranslateInterlockColor0Blend(false, std::nullopt, 0, msaa_samples);
-    const std::vector<u32> on = TranslateInterlockColor0Blend(true, std::nullopt, 0, msaa_samples);
-    CHECK(CountSwitchesWithCases(off, kFixed10FactorCases) == 0);
-    CHECK(CountSwitchesWithCases(on, kFixed10FactorCases) == 4 * sample_count);
-    // The float blend stays for the other formats.
-    CHECK(CountSwitchesWithCases(on, kFloatFactorCases) ==
-          CountSwitchesWithCases(off, kFloatFactorCases));
-    // The source once, then the destination and the result of every sample.
-    CHECK(CountSwitchesWithCases(on, kFixed10FormatCases) -
-              CountSwitchesWithCases(off, kFixed10FormatCases) ==
-          1 + 2 * sample_count);
-    CheckInterlockStructure(on);
-  }
-}
-
-REX_TEST_CASE("RT3 takes the 10-bit blend for a run time or a baked fixed point format", "[gpu]") {
-  using rex::xenos::ColorRenderTargetFormat;
-  const auto translate = [](std::optional<ColorRenderTargetFormat> format) {
-    rex::test::SPIRVTranslateOptions options;
-    options.fsi = true;
-    options.interlock_fixed_point_blend = true;
-    options.edit_modification = [format](rex::gpu::SPIRVShaderTranslator::Modification& m) {
-      BakeMSAASamples(rex::xenos::MSAASamples::k1X)(m);
-      if (format) {
-        m.pixel_interlock.rt_formats_baked = 1;
-        m.pixel_interlock.rt3_format = std::to_underlying(*format);
-      }
-    };
-    return rex::test::TranslateSPIRV(ExportMaxUcode(rex::xenos::ucode::ExportRegister::kPSColor3),
-                                     options);
-  };
-  const std::vector<u32> run_time = translate(std::nullopt);
-  CHECK(CountSwitchesWithCases(run_time, kFixed10FactorCases) == 4);
-  CHECK(CountSwitchesWithCases(run_time, kFloatFactorCases) == 2);
-  CHECK(CountSwitchesWithCases(run_time, kFloatAlphaFactorCases) == 2);
-  CheckInterlockStructure(run_time);
-  for (ColorRenderTargetFormat format : kColorRenderTargetFormats) {
-    INFO("format " << std::to_underlying(format));
-    const bool fixed = rex::gpu::interlock_fixed_blend::IsFixed10Format(format);
-    const std::vector<u32> baked = translate(format);
-    CHECK(CountSwitchesWithCases(baked, kFixed10FactorCases) == (fixed ? 4 : 0));
-    CHECK(CountSwitchesWithCases(baked, kFloatFactorCases) == (fixed ? 0 : 2));
-    CHECK(CountSwitchesWithCases(baked, kFloatAlphaFactorCases) == (fixed ? 0 : 2));
-    CheckInterlockStructure(baked);
-  }
-}
-
-namespace {
-
-/** The index of the first instruction with the opcode, or SIZE_MAX. */
-size_t FindOpcode(const std::vector<u32>& words, spv::Op opcode) {
-  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    if (static_cast<spv::Op>(words[i] & 0xFFFF) == opcode) {
-      return i;
-    }
-  }
-  return SIZE_MAX;
-}
-
-/** Counts the variables decorated with the binding. */
-u32 CountBindingDecorations(const std::vector<u32>& words, u32 binding) {
-  u32 count = 0;
-  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpDecorate && (words[i] >> 16) == 4 &&
-        words[i + 2] == static_cast<u32>(spv::DecorationBinding) && words[i + 3] == binding) {
-      ++count;
-    }
-  }
-  return count;
-}
-
-/** Translates a pixel shader for the interlock with the ZPD counter and the modification edit. */
-std::vector<u32> TranslateInterlockZpd(
-    std::span<const u32> ucode, bool zpd_counter, bool demote_to_helper_invocation,
-    const std::function<void(rex::gpu::SPIRVShaderTranslator::Modification&)>& edit) {
-  rex::test::SPIRVTranslateOptions options;
-  options.fsi = true;
-  options.interlock_zpd_counter = zpd_counter;
-  options.demote_to_helper_invocation = demote_to_helper_invocation;
-  options.edit_modification = edit;
-  return rex::test::TranslateSPIRV(ucode, options);
-}
-
-/** max eM0, r0, r0 with kills_eq r0.w, which tests depth late, after the shader. */
-std::array<u32, 6> KillMemExportUcode() {
-  constexpr u32 kKillsEq = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kKillsEq);
-  constexpr u32 kExportData0 = std::to_underlying(rex::xenos::ucode::ExportRegister::kExportData0);
-  std::array<u32, 6> ucode{};
-  ucode[0] = 1 | (1 << 12);
-  ucode[1] = kExecEnd << 12;
-  ucode[3] = kExportData0 | (1 << 15) | (0b1111 << 16) | (kKillsEq << 26);
-  ucode[5] = (kMax << 24) | (u32{0b111} << 29);
-  return ucode;
-}
-
-/** Checks one atomic add after the interlock ends, of a bit count, with the counter bound. */
-void CheckZpdCounterAdd(const std::vector<u32>& words) {
-  CHECK(CountOpcode(words, spv::OpAtomicIAdd) == 1);
-  CHECK(FindOpcode(words, spv::OpAtomicIAdd) > FindOpcode(words, spv::OpEndInvocationInterlockEXT));
-  CHECK(FindOpcode(words, spv::OpBitCount) < FindOpcode(words, spv::OpEndInvocationInterlockEXT));
-  CHECK(CountBindingDecorations(words, 2) == 1);
-  CHECK(InterlockBeginDominatesEnd(words));
-  const PhiCheck phis = CheckPhis(words);
-  CHECK(phis.undominated_incoming == 0);
-  CHECK(phis.unused == 0);
-}
-
-}  // namespace
-
-REX_TEST_CASE("zpd_interlock_counter is off by default", "[gpu]") {
-  XenosOwner settings;
-  CHECK_FALSE(settings.zpd_interlock_counter.Get());
-  rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
-                                             true, true);
-  CHECK_FALSE(translator.IsInterlockZpdCounter());
-}
-
-REX_TEST_CASE("Interlock shaders add the samples that pass to the ZPD counter after the interlock",
-              "[gpu]") {
-  const std::array<u32, 6> color_0 = ExportMaxUcode(rex::xenos::ucode::ExportRegister::kPSColor0);
-  const std::array<u32, 6> kill_memexport = KillMemExportUcode();
-  for (bool demote : {false, true}) {
-    for (rex::xenos::MSAASamples msaa_samples : kMSAASampleCounts) {
-      for (u32 depth_stencil_off = 0; depth_stencil_off < 2; ++depth_stencil_off) {
-        auto edit = [&](rex::gpu::SPIRVShaderTranslator::Modification& m) {
-          BakeMSAASamples(msaa_samples)(m);
-          m.pixel_interlock.depth_stencil_off = depth_stencil_off;
-        };
-        INFO("demote " << demote << ", MSAA " << std::to_underlying(msaa_samples)
-                       << ", depth and stencil off " << depth_stencil_off);
-        // The early depth test, then the late one.
-        for (std::span<const u32> ucode :
-             {std::span<const u32>(color_0), std::span<const u32>(kill_memexport)}) {
-          const std::vector<u32> off = TranslateInterlockZpd(ucode, false, demote, edit);
-          CHECK(CountOpcode(off, spv::OpAtomicIAdd) == 0);
-          CHECK(CountBindingDecorations(off, 2) == 0);
-          CheckZpdCounterAdd(TranslateInterlockZpd(ucode, true, demote, edit));
-        }
-      }
-    }
-  }
-}
-
-REX_TEST_CASE("The interlock depth-only shader adds its samples to the ZPD counter", "[gpu]") {
-  for (bool zpd_counter : {false, true}) {
-    INFO("ZPD counter " << zpd_counter);
-    rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true),
-                                               false, false, true);
-    translator.SetInterlockZpdCounter(zpd_counter);
-    const std::vector<rex::u8> bytes = translator.CreateDepthOnlyFragmentShader();
-    std::vector<u32> words(bytes.size() / sizeof(u32));
-    std::memcpy(words.data(), bytes.data(), words.size() * sizeof(u32));
-    if (zpd_counter) {
-      CheckZpdCounterAdd(words);
-    } else {
-      CHECK(CountOpcode(words, spv::OpAtomicIAdd) == 0);
-    }
-  }
-}
-
-REX_TEST_CASE("Host render target shaders translate the same with the ZPD counter", "[gpu]") {
-  const std::array<u32, 6> color_0 = ExportMaxUcode(rex::xenos::ucode::ExportRegister::kPSColor0);
-  rex::test::SPIRVTranslateOptions options;
-  const std::vector<u32> off = rex::test::TranslateSPIRV(color_0, options);
-  options.interlock_zpd_counter = true;
-  CHECK(rex::test::TranslateSPIRV(color_0, options) == off);
-}
-
-REX_TEST_CASE("host_render_target_exact_unorm is off by default", "[gpu]") {
-  XenosOwner settings;
-  CHECK_FALSE(settings.host_render_target_exact_unorm.Get());
-  rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
-                                             true, false);
-  CHECK_FALSE(translator.IsHostRenderTargetExactUnorm());
-}
-
-REX_TEST_CASE("Host render target colors convert to their unorm value with the exact unorm setting",
-              "[gpu]") {
-  for (rex::xenos::ucode::ExportRegister export_register :
-       {rex::xenos::ucode::ExportRegister::kPSColor0,
-        rex::xenos::ucode::ExportRegister::kPSColor3}) {
-    INFO("export register " << std::to_underlying(export_register));
-    const std::array<u32, 6> ucode = ExportMaxUcode(export_register);
-    rex::test::SPIRVTranslateOptions options;
-    const std::vector<u32> off = rex::test::TranslateSPIRV(ucode, options);
-    options.host_render_target_exact_unorm = true;
-    const std::vector<u32> on = rex::test::TranslateSPIRV(ucode, options);
-    CHECK_FALSE(HasFloatConstant(off, 8388608.0f));
-    CHECK(HasFloatConstant(on, 8388608.0f));
-    for (float reciprocal : {1.0f / 255.0f, 1.0f / 1023.0f, 1.0f / 3.0f}) {
-      CHECK(HasFloatConstant(on, reciprocal));
-    }
-    // One branch on the maximum of the render target.
-    CHECK(CountOpcode(on, spv::OpSelectionMerge) == CountOpcode(off, spv::OpSelectionMerge) + 1);
-    const PhiCheck phis = CheckPhis(on);
-    CHECK(phis.undominated_incoming == 0);
-    CHECK(phis.unused == 0);
-  }
-}
-
-REX_TEST_CASE("Interlock shaders translate the same with the exact unorm setting", "[gpu]") {
-  const std::array<u32, 6> ucode = ExportMaxUcode(rex::xenos::ucode::ExportRegister::kPSColor0);
-  rex::test::SPIRVTranslateOptions options;
-  options.fsi = true;
-  const std::vector<u32> off = rex::test::TranslateSPIRV(ucode, options);
-  options.host_render_target_exact_unorm = true;
-  CHECK(rex::test::TranslateSPIRV(ucode, options) == off);
-}
-
-namespace {
-
-/** A fetch of the opcode into r1 from r0.xyw and tf0, exported to oC0 or the position. */
-std::vector<u32> BuildFetch2DAs3DUcode(
-    rex::xenos::ShaderType type,
-    rex::xenos::ucode::FetchOpcode opcode = rex::xenos::ucode::FetchOpcode::kTextureFetch) {
-  namespace detail = rex::test::ucode_corpus_detail;
-  detail::Instruction fetch = detail::TextureFetch2D(1, 0, 0);
-  // The source swizzle takes the third component from W.
-  fetch.words[0] = (fetch.words[0] & ~u32{0b11111} & ~(u32{0b111111} << 26)) |
-                   std::to_underlying(opcode) | (u32{0b11'01'00} << 26);
-  const auto export_register = type == rex::xenos::ShaderType::kVertex
-                                   ? rex::xenos::ucode::ExportRegister::kVSPosition
-                                   : rex::xenos::ucode::ExportRegister::kPSColor0;
-  return detail::AssembleExecs({fetch, detail::Export(std::to_underlying(export_register), 1)});
-}
-
-rex::test::SPIRVTranslateOptions Fetch2DAs3DOptions(rex::xenos::ShaderType type, bool setting,
-                                                    bool modification_bit, bool fsi = false) {
-  rex::test::SPIRVTranslateOptions options;
-  options.type = type;
-  options.fsi = fsi;
-  options.fetch_2d_as_3d = setting;
-  options.edit_modification = [type,
-                               modification_bit](rex::gpu::SPIRVShaderTranslator::Modification& m) {
-    if (type == rex::xenos::ShaderType::kVertex) {
-      m.vertex.fetch_2d_as_3d = modification_bit;
-    } else {
-      m.pixel.fetch_2d_as_3d = modification_bit;
-    }
-  };
-  return options;
-}
-
-using TextureBindingTuple = std::tuple<u32, rex::xenos::FetchOpDimension, bool>;
-
-std::vector<TextureBindingTuple> TranslatedTextureBindings(
-    const rex::test::PreparedSPIRV& prepared) {
-  std::vector<TextureBindingTuple> bindings;
-  for (const auto& binding : prepared.GetShader().GetTextureBindingsAfterTranslation()) {
-    bindings.emplace_back(binding.fetch_constant, binding.dimension, binding.is_signed != 0);
-  }
-  return bindings;
-}
-
-/** The OpLoad results of a variable. */
-std::set<u32> LoadsOf(const std::vector<u32>& words, u32 variable) {
-  std::set<u32> loads;
-  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpLoad && words[i + 3] == variable) {
-      loads.insert(words[i + 2]);
-    }
-  }
-  return loads;
-}
-
-/** The component literals of every OpVectorShuffle selecting three components. */
-std::set<std::array<u32, 3>> ThreeComponentShuffles(const std::vector<u32>& words) {
-  std::set<std::array<u32, 3>> shuffles;
-  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpVectorShuffle && (words[i] >> 16) == 8) {
-      shuffles.insert({words[i + 5], words[i + 6], words[i + 7]});
-    }
-  }
-  return shuffles;
-}
-
-}  // namespace
-
-REX_TEST_CASE("texture_fetch_2d_as_3d is off by default", "[gpu][texture]") {
-  XenosOwner settings;
-  CHECK_FALSE(settings.texture_fetch_2d_as_3d.Get());
-  rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
-                                             true, false);
-  CHECK_FALSE(translator.IsFetch2DAs3D());
-  CHECK_FALSE(translator.IsFetch2DAs3DPossible(false));
-  CHECK_FALSE(translator.IsFetch2DAs3DPossible(true));
-}
-
-REX_TEST_CASE("Pixel shaders on the interlock path don't fetch 2D as 3D", "[gpu][texture]") {
-  rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), false,
-                                             false, true);
-  translator.SetFetch2DAs3D(true);
-  CHECK(translator.IsFetch2DAs3DPossible(false));
-  CHECK_FALSE(translator.IsFetch2DAs3DPossible(true));
-}
-
-REX_TEST_CASE("2D fetches bind the 3D textures of their fetch constant in every modification",
-              "[gpu][texture]") {
-  using rex::xenos::FetchOpDimension;
-  const std::vector<TextureBindingTuple> bindings_2d = {{0, FetchOpDimension::k2D, false},
-                                                        {0, FetchOpDimension::k2D, true}};
-  std::vector<TextureBindingTuple> bindings_2d_3d = bindings_2d;
-  bindings_2d_3d.emplace_back(0, FetchOpDimension::k3DOrStacked, false);
-  bindings_2d_3d.emplace_back(0, FetchOpDimension::k3DOrStacked, true);
-  for (const auto type : {rex::xenos::ShaderType::kPixel, rex::xenos::ShaderType::kVertex}) {
-    for (const bool modification_bit : {false, true}) {
-      CAPTURE(std::to_underlying(type), modification_bit);
-      const std::vector<u32> ucode = BuildFetch2DAs3DUcode(type);
-      rex::test::PreparedSPIRV with(ucode, Fetch2DAs3DOptions(type, true, modification_bit));
-      REQUIRE(with.Translate());
-      CHECK(TranslatedTextureBindings(with) == bindings_2d_3d);
-      rex::test::PreparedSPIRV without(ucode, Fetch2DAs3DOptions(type, false, modification_bit));
-      REQUIRE(without.Translate());
-      CHECK(TranslatedTextureBindings(without) == bindings_2d);
-    }
-  }
-  // A pixel shader on the interlock path keeps only the 2D bindings.
-  rex::test::PreparedSPIRV fsi(
-      BuildFetch2DAs3DUcode(rex::xenos::ShaderType::kPixel),
-      Fetch2DAs3DOptions(rex::xenos::ShaderType::kPixel, true, false, true));
-  REQUIRE(fsi.Translate());
-  CHECK(TranslatedTextureBindings(fsi) == bindings_2d);
-}
-
-REX_TEST_CASE("A fetch_2d_as_3d modification fetches 2D as 3D with Z from the third source swizzle",
-              "[gpu][texture]") {
-  for (const auto type : {rex::xenos::ShaderType::kPixel, rex::xenos::ShaderType::kVertex}) {
-    CAPTURE(std::to_underlying(type));
-    const std::vector<u32> ucode = BuildFetch2DAs3DUcode(type);
-    const std::vector<u32> words_2d =
-        rex::test::TranslateSPIRV(ucode, Fetch2DAs3DOptions(type, true, false));
-    const std::vector<u32> words_3d =
-        rex::test::TranslateSPIRV(ucode, Fetch2DAs3DOptions(type, true, true));
-    const SPIRVValueGraph graph_2d(words_2d);
-    const SPIRVValueGraph graph_3d(words_3d);
-    // The 3D images are bound in both but loaded only for the 3D fetch.
-    REQUIRE(graph_2d.Named("xe_texture0_3d_u") != 0);
-    REQUIRE(graph_3d.Named("xe_texture0_3d_u") != 0);
-    CHECK(LoadsOf(words_2d, graph_2d.Named("xe_texture0_3d_u")).empty());
-    CHECK(LoadsOf(words_2d, graph_2d.Named("xe_texture0_3d_s")).empty());
-    CHECK(LoadsOf(words_3d, graph_3d.Named("xe_texture0_3d_u")).size() == 1);
-    CHECK(LoadsOf(words_3d, graph_3d.Named("xe_texture0_3d_s")).size() == 1);
-    // The coordinates are r0.xyw, and word 5 bits 9:10 choose between 3D and stacked.
-    const std::array<u32, 3> xyw = {0, 1, 3};
-    CHECK_FALSE(ThreeComponentShuffles(words_2d).contains(xyw));
-    CHECK(ThreeComponentShuffles(words_3d).contains(xyw));
-    CHECK(graph_2d.BitFieldExtracts(spv::OpBitFieldUExtract, 9, 2).empty());
-    CHECK(graph_3d.BitFieldExtracts(spv::OpBitFieldUExtract, 9, 2).size() == 1);
-  }
-}
-
-REX_TEST_CASE("getCompTexLOD2D of a fetch_2d_as_3d modification queries the LOD of the 3D image",
-              "[gpu][texture]") {
-  const std::vector<u32> ucode = BuildFetch2DAs3DUcode(
-      rex::xenos::ShaderType::kPixel, rex::xenos::ucode::FetchOpcode::kGetTextureComputedLOD);
-  const std::vector<u32> words_2d = rex::test::TranslateSPIRV(
-      ucode, Fetch2DAs3DOptions(rex::xenos::ShaderType::kPixel, true, false));
-  const std::vector<u32> words_3d = rex::test::TranslateSPIRV(
-      ucode, Fetch2DAs3DOptions(rex::xenos::ShaderType::kPixel, true, true));
-  const SPIRVValueGraph graph_2d(words_2d);
-  const SPIRVValueGraph graph_3d(words_3d);
-  CHECK(LoadsOf(words_2d, graph_2d.Named("xe_texture0_3d_u")).empty());
-  CHECK(LoadsOf(words_3d, graph_3d.Named("xe_texture0_3d_u")).size() == 1);
-  // Signed and unsigned, of the 2D array, and of the 3D image and the stacked 2D array.
-  CHECK(CountOp(words_2d, spv::OpImageQueryLod) == 2);
-  CHECK(CountOp(words_3d, spv::OpImageQueryLod) == 4);
-}
-
-REX_TEST_CASE("Without texture_fetch_2d_as_3d the modification bit changes nothing",
-              "[gpu][texture]") {
-  for (const auto type : {rex::xenos::ShaderType::kPixel, rex::xenos::ShaderType::kVertex}) {
-    CAPTURE(std::to_underlying(type));
-    const std::vector<u32> ucode = BuildFetch2DAs3DUcode(type);
-    CHECK(rex::test::TranslateSPIRV(ucode, Fetch2DAs3DOptions(type, false, true)) ==
-          rex::test::TranslateSPIRV(ucode, Fetch2DAs3DOptions(type, false, false)));
-  }
-}
-
-REX_TEST_CASE("fetch_2d_as_3d takes bit 45 of vertex and bit 61 of pixel modifications",
-              "[gpu][texture]") {
-  using Modification = rex::gpu::SPIRVShaderTranslator::Modification;
-  Modification modification;
-  modification.vertex.fetch_2d_as_3d = 1;
-  CHECK(modification.value == rex::u64{1} << 45);
-  modification.value = 0;
-  modification.pixel.fetch_2d_as_3d = 1;
-  CHECK(modification.value == rex::u64{1} << 61);
-  // The 2 bit depth mode keeps the pixel fields after it below bit 61.
-  modification.value = 0;
-  modification.pixel.depth_stencil_mode = Modification::DepthStencilMode::kFloat24Rounding;
-  CHECK(modification.value == rex::u64{3} << 46);
-  modification.value = 0;
-  modification.pixel.premultiply_source_alpha_fixed16_scaled = 0b1111;
-  CHECK(modification.value == rex::u64{0b1111} << 57);
-  modification.value = 0;
-  modification.pixel.interpolators_flat = 1;
-  CHECK(modification.value == rex::u64{1} << 62);
-}
-
-namespace {
-
 /** The OpAccessChain results into the system constants at the member, with any element indices. */
 std::set<u32> SystemConstantElementAccesses(const std::vector<u32>& words,
                                             const std::string& name) {
@@ -3639,44 +2562,28 @@ std::vector<u32> BuildFixedConversionUcode(
 }
 
 std::vector<u32> TranslateFixedConversion(
-    bool fixed_guest_values,
     rex::xenos::TextureFilter mag_filter = rex::xenos::TextureFilter::kUseFetchConst) {
-  rex::test::SPIRVTranslateOptions options;
-  options.texture_fixed_guest_values = fixed_guest_values;
-  return rex::test::TranslateSPIRV(BuildFixedConversionUcode(mag_filter), options);
+  return rex::test::TranslateSPIRV(BuildFixedConversionUcode(mag_filter));
 }
 
 }  // namespace
 
-REX_TEST_CASE("texture_fixed_guest_values is off by default", "[gpu][texture]") {
-  XenosOwner settings;
-  CHECK_FALSE(settings.texture_fixed_guest_values.Get());
-  rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
-                                             true, false);
-  CHECK_FALSE(translator.IsTextureFixedGuestValues());
-}
-
-REX_TEST_CASE("texture_fixed_guest_values reads 6 bit fields with the sign of each component",
-              "[gpu][texture]") {
-  const std::vector<u32> words = TranslateFixedConversion(true);
-  const std::vector<u32> host = TranslateFixedConversion(false);
+REX_TEST_CASE("Fixed-point fetches read 6 bit fields with the sign of each component", "[gpu]") {
+  const std::vector<u32> words = TranslateFixedConversion();
   const SPIRVValueGraph graph(words);
-  const SPIRVValueGraph host_graph(host);
   CHECK(SystemConstantElementAccesses(words, "texture_integer_scale_bits").size() == 1);
-  CHECK(SystemConstantElementAccesses(host, "texture_integer_scale_bits").size() == 1);
   for (u32 i = 0; i < 4; ++i) {
     CAPTURE(i);
-    // The bit count of an unsigned-biased component, and the 5 bit fields without the setting.
+    // The bit count of an unsigned-biased component, and no 5 bit integer scale fields.
     CHECK(graph.BitFieldExtracts(spv::OpBitFieldUExtract, 6 * i, 4).size() == 1);
     CHECK(graph.BitFieldExtracts(spv::OpBitFieldUExtract, 5 * i, 5).empty());
-    CHECK(host_graph.BitFieldExtracts(spv::OpBitFieldUExtract, 5 * i, 5).size() == 1);
   }
-  // Fixed-point formats, normalized num_format, any bit count, point sampled.
+  // Fixed-point formats, normalized num_format (for the conversion and for unsigned-biased
+  // components), any bit count, point sampled.
   CHECK(AndsWith(graph, (u32{1} << 26) - 1).size() == 1);
-  CHECK(AndsWith(graph, u32{1} << 24).size() == 1);
+  CHECK(AndsWith(graph, u32{1} << 24).size() == 2);
   CHECK(AndsWith(graph, (u32{1} << 24) - 1).size() == 1);
   CHECK(AndsWith(graph, u32{1} << 26).size() == 1);
-  CHECK(AndsWith(host_graph, u32{1} << 24).empty());
   // Rounded to 16 fractional bits.
   const std::set<u32> q16 = graph.Results(spv::OpVectorTimesScalar, [&](const u32* op) {
     return graph.ConstantBits(op[4]) == std::bit_cast<u32>(65536.0f);
@@ -3687,117 +2594,31 @@ REX_TEST_CASE("texture_fixed_guest_values reads 6 bit fields with the sign of ea
   REQUIRE(q16.size() == 1);
   REQUIRE(q16_back.size() == 1);
   CHECK(graph.DependsOn(*q16_back.begin(), q16));
-  CHECK(host_graph
-            .Results(spv::OpVectorTimesScalar,
-                     [&](const u32* op) {
-                       return host_graph.ConstantBits(op[4]) == std::bit_cast<u32>(65536.0f);
-                     })
-            .empty());
 }
 
 REX_TEST_CASE("Only fetches that may point sample expand narrow components and round integers",
-              "[gpu][texture]") {
-  // The texel of an expanded component, the 16 fractional bits, and the integer.
-  CHECK(CountGLSL(TranslateFixedConversion(true), GLSLstd450RoundEven) == 3);
-  CHECK(CountGLSL(TranslateFixedConversion(true, rex::xenos::TextureFilter::kLinear),
-                  GLSLstd450RoundEven) == 1);
-  CHECK(CountGLSL(TranslateFixedConversion(false), GLSLstd450RoundEven) == 0);
+              "[gpu]") {
+  // The texel of an expanded component, the 16 fractional bits and the integer, and the stored
+  // value of each of the four unsigned-biased components.
+  CHECK(CountGLSL(TranslateFixedConversion(), GLSLstd450RoundEven) == 3 + 4);
+  CHECK(CountGLSL(TranslateFixedConversion(rex::xenos::TextureFilter::kLinear),
+                  GLSLstd450RoundEven) == 1 + 4);
 }
 
-namespace {
-
-/** tfetch r1, r0, tf0 exported to oC0, with the instruction's mag filter, dimension and
- * coordinates. */
-std::vector<u32> BuildPointSnapUcode(rex::xenos::TextureFilter mag_filter,
-                                     rex::xenos::FetchOpDimension dimension, bool unnormalized) {
-  namespace detail = rex::test::ucode_corpus_detail;
-  detail::Instruction fetch = detail::TextureFetch2D(1, 0, 0);
-  fetch.words[0] |= u32{unnormalized} << 25;
-  fetch.words[1] = (fetch.words[1] & ~(u32{0b11} << 12)) | (std::to_underlying(mag_filter) << 12);
-  fetch.words[2] = (fetch.words[2] & ~(u32{0b11} << 14)) | (std::to_underlying(dimension) << 14);
-  return detail::AssembleExecs(
-      {fetch, detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 1)});
-}
-
-std::vector<u32> TranslatePointSnap(
-    bool point_snap,
-    rex::xenos::TextureFilter mag_filter = rex::xenos::TextureFilter::kUseFetchConst,
-    rex::xenos::FetchOpDimension dimension = rex::xenos::FetchOpDimension::k2D,
-    bool unnormalized = false) {
-  rex::test::SPIRVTranslateOptions options;
-  options.texture_point_snap = point_snap;
-  return rex::test::TranslateSPIRV(BuildPointSnapUcode(mag_filter, dimension, unnormalized),
-                                   options);
-}
-
-/** The OpFAdd results with a constant second operand. */
-std::set<u32> ConstantSums(const SPIRVValueGraph& graph, f32 constant) {
-  return graph.Results(spv::OpFAdd, [&](const u32* op) {
-    return graph.ConstantBits(op[4]) == std::bit_cast<u32>(constant);
-  });
-}
-
-}  // namespace
-
-REX_TEST_CASE("texture_point_snap is off by default", "[gpu][texture]") {
-  XenosOwner settings;
-  CHECK_FALSE(settings.texture_point_snap.Get());
-  rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
-                                             true, false);
-  CHECK_FALSE(translator.IsTexturePointSnap());
-}
-
-REX_TEST_CASE("texture_point_snap fetches point sampled fetch constants at texel centers",
-              "[gpu][texture]") {
-  const std::vector<u32> words = TranslatePointSnap(true);
-  const std::vector<u32> host = TranslatePointSnap(false);
-  const SPIRVValueGraph graph(words);
-  const SPIRVValueGraph host_graph(host);
-  // The point sampled bit chooses between floor(x * size) + 0.5 and the rounding offset.
-  CHECK(AndsWith(graph, u32{1} << 26).size() == 1);
-  CHECK(AndsWith(host_graph, u32{1} << 26).empty());
-  CHECK(CountGLSL(words, GLSLstd450Floor) == CountGLSL(host, GLSLstd450Floor) + 2);
-  const std::set<u32> centers = ConstantSums(graph, 0.5f);
-  CHECK(centers.size() == ConstantSums(host_graph, 0.5f).size() + 2);
-  CHECK(SystemConstantElementAccesses(words, "texture_integer_scale_bits").size() == 1);
-}
-
-REX_TEST_CASE("texture_point_snap leaves fetches that can't point sample or aren't normalized 2D",
-              "[gpu][texture]") {
-  using rex::xenos::FetchOpDimension;
-  using rex::xenos::TextureFilter;
-  const auto check = [](const std::vector<u32>& words, const std::vector<u32>& host) {
-    const SPIRVValueGraph graph(words);
-    CHECK(AndsWith(graph, u32{1} << 26).empty());
-    CHECK(CountGLSL(words, GLSLstd450Floor) == CountGLSL(host, GLSLstd450Floor));
+REX_TEST_CASE("Unsigned-biased fetches round 8 bit components to multiples of 2^-14", "[gpu]") {
+  const SPIRVValueGraph graph(TranslateFixedConversion());
+  const auto multiplies_by = [&](f32 factor) {
+    return graph.Results(spv::OpFMul, [&](const u32* op) {
+      return graph.ConstantBits(op[4]) == std::bit_cast<u32>(factor);
+    });
   };
-  check(TranslatePointSnap(true, TextureFilter::kLinear),
-        TranslatePointSnap(false, TextureFilter::kLinear));
-  check(TranslatePointSnap(true, TextureFilter::kUseFetchConst, FetchOpDimension::k3DOrStacked),
-        TranslatePointSnap(false, TextureFilter::kUseFetchConst, FetchOpDimension::k3DOrStacked));
-  check(TranslatePointSnap(true, TextureFilter::kUseFetchConst, FetchOpDimension::k2D, true),
-        TranslatePointSnap(false, TextureFilter::kUseFetchConst, FetchOpDimension::k2D, true));
-}
-
-REX_TEST_CASE("texture_point_snap snaps resolution scaled textures to host texel centers",
-              "[gpu][texture][resolution_scale]") {
-  rex::test::SPIRVTranslateOptions options;
-  options.texture_point_snap = true;
-  options.draw_resolution_scale = 3;
-  const std::vector<u32> words =
-      rex::test::TranslateSPIRV(BuildPointSnapUcode(rex::xenos::TextureFilter::kUseFetchConst,
-                                                    rex::xenos::FetchOpDimension::k2D, false),
-                                options);
-  const SPIRVValueGraph graph(words);
-  const std::set<u32> centers = ConstantSums(graph, 0.5f);
-  REQUIRE(centers.size() == 2);
-  // The size of each axis by the scale for a resolution scaled texture.
-  const std::set<u32> size_host = graph.Results(spv::OpFMul, [&](const u32* op) {
-    return graph.ConstantBits(op[4]) == std::bit_cast<u32>(3.0f);
-  });
-  CHECK(size_host.size() == 2);
-  for (const u32 center : centers) {
-    CHECK(graph.DependsOn(center, size_host));
+  const std::set<u32> grid = multiplies_by(16384.0f);
+  const std::set<u32> grid_back = multiplies_by(1.0f / 16384.0f);
+  // One for each of the four unsigned-biased components.
+  REQUIRE(grid.size() == 4);
+  REQUIRE(grid_back.size() == 4);
+  for (const u32 back : grid_back) {
+    CHECK(graph.DependsOn(back, grid));
   }
 }
 
@@ -3831,7 +2652,7 @@ std::set<u32> ConstantProducts(const SPIRVValueGraph& graph, f32 a, f32 b) {
 
 }  // namespace
 
-REX_TEST_CASE("draw_resolution_scaled_texture_offsets is on by default", "[gpu][texture]") {
+REX_TEST_CASE("draw_resolution_scaled_texture_offsets is on by default", "[gpu]") {
   XenosOwner settings;
   CHECK(settings.draw_resolution_scaled_texture_offsets.Get());
   rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
@@ -3840,7 +2661,7 @@ REX_TEST_CASE("draw_resolution_scaled_texture_offsets is on by default", "[gpu][
 }
 
 REX_TEST_CASE("Fetch offsets of resolution scaled textures step host texels with the setting",
-              "[gpu][texture][resolution_scale]") {
+              "[gpu]") {
   using rex::xenos::ucode::FetchOpcode;
   constexpr f32 kOffset = 0.5f + 1.5f / 1024.0f;
   const std::vector<u32> scaled = TranslateResolutionScaled(FetchOpcode::kTextureFetch, 2, true);
@@ -3852,7 +2673,7 @@ REX_TEST_CASE("Fetch offsets of resolution scaled textures step host texels with
 }
 
 REX_TEST_CASE("getWeights of resolution scaled textures is between host texels with the setting",
-              "[gpu][texture][resolution_scale]") {
+              "[gpu]") {
   using rex::xenos::ucode::FetchOpcode;
   const std::vector<u32> scaled =
       TranslateResolutionScaled(FetchOpcode::kGetTextureWeights, 2, true);
@@ -3877,380 +2698,7 @@ REX_TEST_CASE("getWeights of resolution scaled textures is between host texels w
             .empty());
 }
 
-REX_TEST_CASE("texture_point_snap keeps host texel centers without scaled texture offsets",
-              "[gpu][texture][resolution_scale]") {
-  rex::test::SPIRVTranslateOptions options;
-  options.texture_point_snap = true;
-  options.draw_resolution_scale = 3;
-  options.scaled_texture_offsets = false;
-  const std::vector<u32> words =
-      rex::test::TranslateSPIRV(BuildPointSnapUcode(rex::xenos::TextureFilter::kUseFetchConst,
-                                                    rex::xenos::FetchOpDimension::k2D, false),
-                                options);
-  const SPIRVValueGraph graph(words);
-  CHECK(SystemConstantAccesses(words, "textures_resolution_scaled").size() == 1);
-  CHECK(graph
-            .Results(spv::OpFMul,
-                     [&](const u32* op) {
-                       return graph.ConstantBits(op[4]) == std::bit_cast<u32>(3.0f);
-                     })
-            .size() == 2);
-}
-
-REX_TEST_CASE("resolution_scale_param_gen_texel_fraction keeps guest texels without scaled offsets",
-              "[gpu][texture][resolution_scale]") {
-  const std::vector<u32> ucode = corpus::AssembleExecs({
-      corpus::TextureFetch2D(3, 1, 0),
-      corpus::Export(kColor0, 3),
-  });
-  rex::test::SPIRVTranslateOptions options = ParamGenOptions(2);
-  options.scaled_texture_offsets = false;
-  const std::vector<u32> plain = rex::test::TranslateSPIRV(ucode, options);
-  options.resolution_scale_param_gen_texel_fraction = true;
-  const std::vector<u32> words = rex::test::TranslateSPIRV(ucode, options);
-  CHECK(CountOps(words, spv::OpDPdxCoarse) == CountOps(plain, spv::OpDPdxCoarse));
-  CHECK(CountOps(words, spv::OpDPdyCoarse) == CountOps(plain, spv::OpDPdyCoarse));
-}
-
-namespace {
-
-/** A tfetch r1, r0, tf0 exported to oC0 or the position, with the mip filter and LOD source. */
-struct TriClampUcodeOptions {
-  rex::xenos::ShaderType type = rex::xenos::ShaderType::kPixel;
-  rex::xenos::FetchOpDimension dimension = rex::xenos::FetchOpDimension::k2D;
-  rex::xenos::TextureFilter mip_filter = rex::xenos::TextureFilter::kUseFetchConst;
-  bool use_computed_lod = false;
-  bool use_register_gradients = false;
-  rex::xenos::ucode::FetchOpcode opcode = rex::xenos::ucode::FetchOpcode::kTextureFetch;
-};
-
-std::vector<u32> BuildTriClampUcode(const TriClampUcodeOptions& options) {
-  namespace detail = rex::test::ucode_corpus_detail;
-  detail::Instruction fetch = detail::TextureFetch2D(1, 0, 0);
-  fetch.words[0] = (fetch.words[0] & ~u32{0b11111}) | std::to_underlying(options.opcode);
-  fetch.words[1] = (fetch.words[1] & ~(u32{0b11} << 16) & ~(u32{1} << 28)) |
-                   (std::to_underlying(options.mip_filter) << 16) |
-                   (u32{options.use_computed_lod} << 28);
-  fetch.words[2] = (fetch.words[2] & ~(u32{0b11} << 14)) | u32{options.use_register_gradients} |
-                   (std::to_underlying(options.dimension) << 14);
-  const auto export_register = options.type == rex::xenos::ShaderType::kVertex
-                                   ? rex::xenos::ucode::ExportRegister::kVSPosition
-                                   : rex::xenos::ucode::ExportRegister::kPSColor0;
-  return detail::AssembleExecs({fetch, detail::Export(std::to_underlying(export_register), 1)});
-}
-
-std::vector<u32> TranslateTriClamp(const TriClampUcodeOptions& options, bool tri_clamp,
-                                   bool register_gradient_aniso = false) {
-  rex::test::SPIRVTranslateOptions translate_options;
-  translate_options.type = options.type;
-  translate_options.texture_tri_clamp = tri_clamp;
-  translate_options.register_gradient_aniso = register_gradient_aniso;
-  return rex::test::TranslateSPIRV(BuildTriClampUcode(options), translate_options);
-}
-
-/** tri_clamp, bits 3:4 of word 5. */
-std::set<u32> TriClampFields(const SPIRVValueGraph& graph) {
-  return graph.BitFieldExtracts(spv::OpBitFieldUExtract, 3, 2);
-}
-
-/** The fetch constant's mip filter, bits 23:24 of word 3. */
-std::set<u32> MipFilterFields(const SPIRVValueGraph& graph) {
-  return graph.BitFieldExtracts(spv::OpBitFieldUExtract, 23, 2);
-}
-
-/** The constituents, as bits, of every vector OpVectorExtractDynamic indexes by a value. */
-std::vector<std::vector<u32>> DynamicallyIndexedConstants(const std::vector<u32>& words,
-                                                          const std::set<u32>& indices) {
-  constexpr u32 kOpConstantComposite = 44;
-  const SPIRVValueGraph graph(words);
-  std::unordered_map<u32, std::vector<u32>> composites;
-  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    if ((words[i] & 0xFFFF) == kOpConstantComposite) {
-      std::vector<u32>& constituents = composites[words[i + 2]];
-      for (size_t j = i + 3; j < i + (words[i] >> 16); ++j) {
-        constituents.push_back(graph.ConstantBits(words[j]).value_or(UINT32_MAX));
-      }
-    }
-  }
-  std::vector<std::vector<u32>> vectors;
-  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpVectorExtractDynamic &&
-        indices.contains(words[i + 4])) {
-      const auto it = composites.find(words[i + 3]);
-      vectors.push_back(it != composites.end() ? it->second : std::vector<u32>());
-    }
-  }
-  return vectors;
-}
-
-std::vector<u32> FloatBits(const std::array<f32, 4>& values) {
-  std::vector<u32> bits;
-  bits.reserve(values.size());
-  for (f32 value : values) {
-    bits.push_back(std::bit_cast<u32>(value));
-  }
-  return bits;
-}
-
-}  // namespace
-
-REX_TEST_CASE("texture_tri_clamp is off by default", "[gpu][texture]") {
-  XenosOwner settings;
-  CHECK_FALSE(settings.texture_tri_clamp.Get());
-  rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
-                                             true, false);
-  CHECK_FALSE(translator.IsTextureTriClamp());
-}
-
-REX_TEST_CASE("texture_tri_clamp remaps an explicit LOD by the tri_clamp of word 5",
-              "[gpu][texture]") {
-  // An explicit LOD in a pixel shader, and a vertex shader's computed LOD of zero gradients.
-  TriClampUcodeOptions pixel;
-  TriClampUcodeOptions vertex;
-  vertex.type = rex::xenos::ShaderType::kVertex;
-  vertex.use_computed_lod = true;
-  for (const TriClampUcodeOptions& options : {pixel, vertex}) {
-    CAPTURE(std::to_underlying(options.type));
-    const std::vector<u32> host = TranslateTriClamp(options, false);
-    const std::vector<u32> words = TranslateTriClamp(options, true);
-    const SPIRVValueGraph host_graph(host);
-    const SPIRVValueGraph graph(words);
-    CHECK(TriClampFields(host_graph).empty());
-    CHECK(MipFilterFields(host_graph).empty());
-    const std::set<u32> tri_clamp = TriClampFields(graph);
-    const std::set<u32> mip_filter = MipFilterFields(graph);
-    REQUIRE(tri_clamp.size() == 1);
-    REQUIRE(mip_filter.size() == 1);
-    // The scale and offset of the fraction, by the tri_clamp.
-    const std::vector<std::vector<u32>> remaps = DynamicallyIndexedConstants(words, tri_clamp);
-    REQUIRE(remaps.size() == 2);
-    CHECK(remaps[0] == FloatBits(rex::gpu::kTextureTriClampScales));
-    CHECK(remaps[1] == FloatBits(rex::gpu::kTextureTriClampOffsets));
-    const std::vector<std::pair<u32, u32>> samples = SampleCoordinatesAndLODs(words);
-    REQUIRE(!samples.empty());
-    for (const auto& [coordinates, lod] : samples) {
-      CHECK(graph.DependsOn(lod, tri_clamp));
-      CHECK(graph.DependsOn(lod, mip_filter));
-    }
-    const std::vector<std::pair<u32, u32>> host_samples = SampleCoordinatesAndLODs(host);
-    CHECK(host_samples.size() == samples.size());
-  }
-}
-
-REX_TEST_CASE("A linear mip filter of the instruction takes no mip filter from word 3",
-              "[gpu][texture]") {
-  TriClampUcodeOptions options;
-  options.mip_filter = rex::xenos::TextureFilter::kLinear;
-  const std::vector<u32> words = TranslateTriClamp(options, true);
-  const SPIRVValueGraph graph(words);
-  const std::set<u32> tri_clamp = TriClampFields(graph);
-  REQUIRE(tri_clamp.size() == 1);
-  CHECK(MipFilterFields(graph).empty());
-  const std::vector<std::pair<u32, u32>> samples = SampleCoordinatesAndLODs(words);
-  REQUIRE(!samples.empty());
-  for (const auto& [coordinates, lod] : samples) {
-    CHECK(graph.DependsOn(lod, tri_clamp));
-  }
-}
-
-REX_TEST_CASE("texture_tri_clamp leaves fetches whose mip filter is point or base map",
-              "[gpu][texture]") {
-  for (const auto mip_filter :
-       {rex::xenos::TextureFilter::kPoint, rex::xenos::TextureFilter::kBaseMap}) {
-    for (const bool use_computed_lod : {false, true}) {
-      CAPTURE(std::to_underlying(mip_filter), use_computed_lod);
-      TriClampUcodeOptions options;
-      options.mip_filter = mip_filter;
-      options.use_computed_lod = use_computed_lod;
-      CHECK(TranslateTriClamp(options, true) == TranslateTriClamp(options, false));
-    }
-  }
-}
-
-REX_TEST_CASE("texture_tri_clamp remaps the LOD of the register gradient anisotropic taps",
-              "[gpu][texture]") {
-  TriClampUcodeOptions options;
-  options.use_computed_lod = true;
-  options.use_register_gradients = true;
-  const std::vector<u32> host = TranslateTriClamp(options, false, true);
-  const std::vector<u32> words = TranslateTriClamp(options, true, true);
-  CHECK(TriClampFields(SPIRVValueGraph(host)).empty());
-  const SPIRVValueGraph graph(words);
-  const std::set<u32> tri_clamp = TriClampFields(graph);
-  REQUIRE(tri_clamp.size() == 1);
-  const std::vector<std::pair<u32, u32>> samples = SampleCoordinatesAndLODs(words);
-  REQUIRE(!samples.empty());
-  for (const auto& [coordinates, lod] : samples) {
-    CHECK(graph.DependsOn(lod, tri_clamp));
-    // The taps along the major axis keep their coordinates.
-    CHECK_FALSE(graph.DependsOn(coordinates, tri_clamp));
-  }
-}
-
-namespace {
-
-/** The OpImageQueryLod results. */
-std::set<u32> LODQueries(const SPIRVValueGraph& graph) {
-  return graph.Results(spv::OpImageQueryLod, [](const u32*) { return true; });
-}
-
-/** The size of a 2D texture, bits 0:12 and 13:25 of word 2. */
-std::set<u32> Size2DFields(const SPIRVValueGraph& graph) {
-  std::set<u32> fields = graph.BitFieldExtracts(spv::OpBitFieldUExtract, 0, 13);
-  fields.merge(graph.BitFieldExtracts(spv::OpBitFieldUExtract, 13, 13));
-  return fields;
-}
-
-}  // namespace
-
-REX_TEST_CASE("texture_tri_clamp scales implicit gradients to the queried LOD's threshold",
-              "[gpu][texture]") {
-  TriClampUcodeOptions options;
-  options.use_computed_lod = true;
-  const std::vector<u32> host = TranslateTriClamp(options, false);
-  const std::vector<u32> words = TranslateTriClamp(options, true);
-  // The LOD of the unsigned or the signed image.
-  CHECK(CountOp(words, spv::OpImageQueryLod) == CountOp(host, spv::OpImageQueryLod) + 2);
-  const SPIRVValueGraph graph(words);
-  const std::set<u32> tri_clamp = TriClampFields(graph);
-  REQUIRE(tri_clamp.size() == 1);
-  const std::set<u32> mip_filter = MipFilterFields(graph);
-  REQUIRE(mip_filter.size() == 1);
-  const std::set<u32> queries = LODQueries(graph);
-  REQUIRE(queries.size() == 2);
-  // The isotropic LOD in texels and the exponent biases move the queried LOD.
-  const std::set<u32> size = Size2DFields(graph);
-  CHECK(size.size() == 2);
-  const std::set<u32> exp_adjust_h = graph.BitFieldExtracts(spv::OpBitFieldSExtract, 22, 5);
-  const std::set<u32> exp_adjust_v = graph.BitFieldExtracts(spv::OpBitFieldSExtract, 27, 5);
-  REQUIRE(exp_adjust_h.size() == 1);
-  REQUIRE(exp_adjust_v.size() == 1);
-  const std::vector<std::pair<u32, u32>> gradients = SampleGradients(words);
-  REQUIRE(!gradients.empty());
-  CHECK(gradients.size() == SampleGradients(host).size());
-  for (const auto& [x, y] : gradients) {
-    for (const u32 gradient : {x, y}) {
-      CHECK(graph.DependsOn(gradient, tri_clamp));
-      CHECK(graph.DependsOn(gradient, mip_filter));
-      CHECK(graph.DependsOn(gradient, queries));
-      CHECK(graph.DependsOn(gradient, size));
-      CHECK(graph.DependsOn(gradient, exp_adjust_h));
-      CHECK(graph.DependsOn(gradient, exp_adjust_v));
-    }
-  }
-  // Without the threshold, the gradients keep their scale of 1.
-  const std::set<u32> unscaled = graph.Results(spv::OpPhi, [&](const u32* phi) {
-    return graph.ConstantBits(phi[5]) == std::bit_cast<u32>(1.0f);
-  });
-  CHECK(unscaled.size() == 1);
-}
-
-REX_TEST_CASE("texture_tri_clamp scales register gradients to their isotropic LOD's threshold",
-              "[gpu][texture]") {
-  for (const auto type : {rex::xenos::ShaderType::kPixel, rex::xenos::ShaderType::kVertex}) {
-    CAPTURE(std::to_underlying(type));
-    TriClampUcodeOptions options;
-    options.type = type;
-    options.use_computed_lod = true;
-    options.use_register_gradients = true;
-    const std::vector<u32> host = TranslateTriClamp(options, false);
-    const std::vector<u32> words = TranslateTriClamp(options, true);
-    CHECK(CountOp(words, spv::OpImageQueryLod) == 0);
-    const SPIRVValueGraph host_graph(host);
-    const SPIRVValueGraph graph(words);
-    const std::set<u32> tri_clamp = TriClampFields(graph);
-    REQUIRE(tri_clamp.size() == 1);
-    const std::set<u32> size = Size2DFields(graph);
-    CHECK(size.size() == 2);
-    const std::set<u32> gradient_h = {graph.Named("xe_var_tfetch_gradients_h")};
-    const std::set<u32> gradient_v = {graph.Named("xe_var_tfetch_gradients_v")};
-    const std::vector<std::pair<u32, u32>> gradients = SampleGradients(words);
-    REQUIRE(!gradients.empty());
-    for (const auto& [x, y] : gradients) {
-      for (const u32 gradient : {x, y}) {
-        CHECK(graph.DependsOn(gradient, tri_clamp));
-        CHECK(graph.DependsOn(gradient, size));
-        // The LOD is that of the longer gradient.
-        CHECK(graph.DependsOn(gradient, gradient_h));
-        CHECK(graph.DependsOn(gradient, gradient_v));
-      }
-    }
-    for (const auto& [x, y] : SampleGradients(host)) {
-      CHECK_FALSE(host_graph.DependsOn(x, {host_graph.Named("xe_var_tfetch_gradients_v")}));
-      CHECK_FALSE(host_graph.DependsOn(x, Size2DFields(host_graph)));
-    }
-  }
-}
-
-REX_TEST_CASE("texture_tri_clamp scales the gradients of every fetch dimension", "[gpu][texture]") {
-  using rex::xenos::FetchOpDimension;
-  struct Case {
-    FetchOpDimension dimension;
-    bool use_register_gradients;
-    u32 queries;
-  };
-  // 3D and stacked textures query each image.
-  const Case cases[] = {
-      {FetchOpDimension::k1D, false, 2},          {FetchOpDimension::k1D, true, 0},
-      {FetchOpDimension::k3DOrStacked, false, 4}, {FetchOpDimension::k3DOrStacked, true, 0},
-      {FetchOpDimension::kCube, false, 2},        {FetchOpDimension::kCube, true, 0},
-  };
-  for (const Case& c : cases) {
-    CAPTURE(std::to_underlying(c.dimension), c.use_register_gradients);
-    TriClampUcodeOptions options;
-    options.dimension = c.dimension;
-    options.use_computed_lod = true;
-    options.use_register_gradients = c.use_register_gradients;
-    const std::vector<u32> host = TranslateTriClamp(options, false);
-    const std::vector<u32> words = TranslateTriClamp(options, true);
-    CHECK(CountOp(words, spv::OpImageQueryLod) == CountOp(host, spv::OpImageQueryLod) + c.queries);
-    const SPIRVValueGraph graph(words);
-    const std::set<u32> tri_clamp = TriClampFields(graph);
-    REQUIRE(tri_clamp.size() == 1);
-    const std::vector<std::pair<u32, u32>> gradients = SampleGradients(words);
-    REQUIRE(!gradients.empty());
-    for (const auto& [x, y] : gradients) {
-      CHECK(graph.DependsOn(x, tri_clamp));
-      CHECK(graph.DependsOn(y, tri_clamp));
-    }
-  }
-}
-
-REX_TEST_CASE("getCompTexLOD translates the same with texture_tri_clamp", "[gpu][texture]") {
-  for (const auto dimension :
-       {rex::xenos::FetchOpDimension::k2D, rex::xenos::FetchOpDimension::k3DOrStacked,
-        rex::xenos::FetchOpDimension::kCube}) {
-    CAPTURE(std::to_underlying(dimension));
-    TriClampUcodeOptions options;
-    options.dimension = dimension;
-    options.use_computed_lod = true;
-    options.opcode = rex::xenos::ucode::FetchOpcode::kGetTextureComputedLOD;
-    const std::vector<u32> host = TranslateTriClamp(options, false);
-    CHECK(TranslateTriClamp(options, true) == host);
-    CHECK(CountOp(host, spv::OpImageQueryLod) != 0);
-  }
-}
-
-namespace {
-
-/** Counts the module's member decorations of the given kind. */
-u32 CountMemberDecorations(const std::vector<u32>& words, spv::Decoration decoration) {
-  u32 count = 0;
-  for (size_t i = 5; i < words.size();) {
-    const u32 word_count = words[i] >> 16;
-    if (!word_count) {
-      break;
-    }
-    count += (words[i] & 0xFFFFu) == spv::OpMemberDecorate && words[i + 3] == decoration;
-    i += word_count;
-  }
-  return count;
-}
-
-}  // namespace
-
-REX_TEST_CASE("A SPIR-V memexport shader translates without store support",
-              "[gpu][shader][memexport]") {
+REX_TEST_CASE("A SPIR-V memexport shader translates without store support", "[gpu]") {
   for (bool pixel : {false, true}) {
     for (bool all_other_features : {false, true}) {
       CAPTURE(pixel, all_other_features);
@@ -4270,8 +2718,7 @@ REX_TEST_CASE("A SPIR-V memexport shader translates without store support",
   }
 }
 
-REX_TEST_CASE("A SPIR-V memexport vertex shader as compute skips its position export",
-              "[gpu][shader][memexport]") {
+REX_TEST_CASE("A SPIR-V memexport vertex shader as compute skips its position export", "[gpu]") {
   rex::test::SPIRVTranslateOptions options;
   options.type = rex::xenos::ShaderType::kVertex;
   options.edit_modification = [](rex::gpu::SPIRVShaderTranslator::Modification& modification) {

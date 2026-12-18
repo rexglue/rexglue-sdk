@@ -162,35 +162,33 @@ Module Translate(const std::vector<u32>& ucode, HostType host_type, bool gen_ind
   return Parse(rex::test::TranslateSPIRV(ucode, options));
 }
 
-bool GenIndexWritten(bool register_bit, bool enabled, HostType host_type) {
+bool GenIndexWritten(bool register_bit, HostType host_type) {
   auto regs = std::make_unique<rex::xenos::RegisterFile>();
   rex::xenos::reg::SQ_PROGRAM_CNTL program_cntl{};
   program_cntl.gen_index_vtx = register_bit;
   (*regs)[rex::xenos::reg::SQ_PROGRAM_CNTL::kRegisterIndex] = program_cntl.value;
-  return rex::gpu::draw_state::IsVertexGenIndexWritten(*regs, enabled, host_type);
+  return rex::gpu::draw_state::IsVertexGenIndexWritten(*regs, host_type);
 }
 
 }  // namespace
 
-REX_TEST_CASE("gen_index_vtx takes the vertex modification bit after 2D fetches as 3D",
-              "[gpu][vulkan][gen_index_vtx]") {
+REX_TEST_CASE("gen_index_vtx takes the vertex modification bit after flat_interpolator_copies",
+              "[gpu]") {
   Modification modification;
   modification.vertex.gen_index_vtx = 1;
-  CHECK(modification.value == u64{1} << 46);
-  CHECK(modification.vertex.fetch_2d_as_3d == 0);
+  CHECK(modification.value == u64{1} << 40);
+  CHECK(modification.vertex.flat_interpolator_copies == 0);
   rex::xenos::reg::SQ_PROGRAM_CNTL program_cntl{};
   program_cntl.gen_index_vtx = 1;
   CHECK(program_cntl.value == UINT32_C(0x80000000));
 }
 
-REX_TEST_CASE("gen_index_vtx is written with the setting for vertex host shader types",
-              "[gpu][vulkan][gen_index_vtx]") {
+REX_TEST_CASE("gen_index_vtx is written for vertex host shader types", "[gpu]") {
   for (const HostType host_type : {HostType::kVertex, HostType::kPointListAsTriangleStrip,
                                    HostType::kRectangleListAsTriangleStrip}) {
     CAPTURE(static_cast<u32>(host_type));
-    CHECK(GenIndexWritten(true, true, host_type));
-    CHECK_FALSE(GenIndexWritten(true, false, host_type));
-    CHECK_FALSE(GenIndexWritten(false, true, host_type));
+    CHECK(GenIndexWritten(true, host_type));
+    CHECK_FALSE(GenIndexWritten(false, host_type));
   }
   // Domain shaders have no vertex index.
   for (const HostType host_type :
@@ -198,12 +196,11 @@ REX_TEST_CASE("gen_index_vtx is written with the setting for vertex host shader 
         HostType::kTriangleDomainPatchIndexed, HostType::kQuadDomainCPIndexed,
         HostType::kQuadDomainPatchIndexed}) {
     CAPTURE(static_cast<u32>(host_type));
-    CHECK_FALSE(GenIndexWritten(true, true, host_type));
+    CHECK_FALSE(GenIndexWritten(true, host_type));
   }
 }
 
-REX_TEST_CASE("Vertex shaders write the 24-bit vertex index to r2.x with gen_index_vtx",
-              "[gpu][vulkan][gen_index_vtx]") {
+REX_TEST_CASE("Vertex shaders write the 24-bit vertex index to r2.x with gen_index_vtx", "[gpu]") {
   const std::vector<u32> ucode = BuildReadR2Ucode();
   // The rectangle loop writes it again for the second and third guest vertices.
   const std::pair<HostType, size_t> cases[] = {{HostType::kVertex, 1},
@@ -232,7 +229,7 @@ REX_TEST_CASE("Vertex shaders write the 24-bit vertex index to r2.x with gen_ind
 }
 
 REX_TEST_CASE("Memory exporting vertex shaders write the vertex index to r2.x with gen_index_vtx",
-              "[gpu][vulkan][gen_index_vtx]") {
+              "[gpu]") {
   // mad eA, r0, c0, r2 addresses the second export with r2.
   const std::vector<u32> ucode =
       rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kTemp);
@@ -243,8 +240,7 @@ REX_TEST_CASE("Memory exporting vertex shaders write the vertex index to r2.x wi
   CHECK(Translate(ucode, HostType::kVertex, false).RegisterComponentStores(2, 0).empty());
 }
 
-REX_TEST_CASE("gen_index_vtx writes nothing to shaders without r2 or in domain shaders",
-              "[gpu][vulkan][gen_index_vtx]") {
+REX_TEST_CASE("gen_index_vtx writes nothing to shaders without r2 or in domain shaders", "[gpu]") {
   const Module two_registers = Translate(BuildTwoRegisterUcode(), HostType::kVertex, true);
   CHECK(two_registers.RegisterComponentStores(2, 0).empty());
   CHECK(two_registers.RegisterComponentStores(0, 0).size() == 1);
