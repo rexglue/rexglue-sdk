@@ -428,20 +428,21 @@ constexpr VertexFormat GetVertexFormatReadAs(VertexFormat format) {
     case 43:
       return VertexFormat::k_32_32_32_32;
     case 46:
+    case 51:
+    case 54:
+    case 59:
+    case 62:
+      return VertexFormat::k_32_32_32_32_FLOAT;
     case 48:
     case 49:
     case 50:
-    case 51:
     case 52:
     case 53:
-    case 54:
     case 55:
     case 56:
     case 58:
-    case 59:
     case 60:
     case 61:
-    case 62:
     case 63:
       return VertexFormat::k_32_32_32_FLOAT;
     default:

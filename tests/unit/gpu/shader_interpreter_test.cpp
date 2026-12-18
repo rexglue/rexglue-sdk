@@ -97,7 +97,7 @@ struct VertexFetchInput {
  * given, through a fetch constant at fetch_address.
  */
 constexpr u32 kVertexAddress = 0x1000;
-std::array<f32, 4> RunVertexFetch(VertexFetchFormat fetch, std::array<u32, 2> vertex_dwords,
+std::array<f32, 4> RunVertexFetch(VertexFetchFormat fetch, std::vector<u32> vertex_dwords,
                                   VertexFetchInput input = {}, u32 fetch_address = kVertexAddress,
                                   u32 physical_address = kVertexAddress) {
   std::array<u32, 6> ucode{};
@@ -313,6 +313,12 @@ REX_TEST_CASE("Vertex format numbers without a name read as one that has a name"
     CAPTURE(format);
     CHECK(RunVertexFetch({static_cast<VertexFormat>(format)}, {0x44332211}) ==
           std::array<f32, 4>{0x11, 0x22, 0x33, 0x44});
+  }
+  for (u32 format : {46u, 51u, 54u, 59u, 62u}) {
+    CAPTURE(format);
+    CHECK(RunVertexFetch({static_cast<VertexFormat>(format)},
+                         {0x3F800000, 0x40000000, 0x40400000, 0x40800000},
+                         {.size = 4}) == std::array<f32, 4>{1, 2, 3, 4});
   }
   for (u32 format = 0; format < 64; ++format) {
     CAPTURE(format);
