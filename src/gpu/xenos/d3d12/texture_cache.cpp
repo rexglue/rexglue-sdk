@@ -993,18 +993,14 @@ const D3D12TextureCache::HostFormat& D3D12TextureCache::GetHostFormat(TextureKey
   if (!decompressed) {
     return host_format;
   }
-  const bool has_4x4_blocks = format_info->block_width == 4 && format_info->block_height == 4;
-  if (has_4x4_blocks) {
+  if (format_info->block_width == 4 && format_info->block_height == 4) {
     return *decompressed;
   }
   if (!host_format.is_block_compressed || (!(key.GetWidth() & (format_info->block_width - 1)) &&
                                            !(key.GetHeight() & (format_info->block_height - 1)))) {
     return host_format;
   }
-  // UnalignedBlockTexturesSupported covers 4x4 block compressed textures, not 2x1 subsampled ones.
-  return has_4x4_blocks && command_processor_.GetD3D12Provider().IsUnalignedBlockTextureSupported()
-             ? host_format
-             : *decompressed;
+  return *decompressed;
 }
 
 DXGI_FORMAT D3D12TextureCache::GetDXGIResourceFormat(TextureKey key) const {
