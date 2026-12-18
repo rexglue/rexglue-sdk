@@ -65,12 +65,10 @@ struct Draw {
   u32 count = 0;
   bool reset = false;
   u32 reset_index = kReset16;
-  bool convert = true;
   bool fans_supported = false;
   bool full_32bit_indices = true;
   bool tessellated = false;
   TessellationMode mode = TessellationMode::kDiscrete;
-  bool convert_2d = true;
   /** Whether the host tessellates lines. */
   bool line_tessellation = false;
 };
@@ -138,8 +136,6 @@ std::vector<Outcome> ProcessDraws(const std::vector<Draw>& draws, size_t* conver
 
   std::vector<Outcome> outcomes;
   for (const Draw& draw : draws) {
-    REQUIRE(settings.convert_quad_strips_and_polygons.Set(draw.convert));
-    REQUIRE(settings.convert_2d_strips.Set(draw.convert_2d));
     if (draw.format == IndexFormat::kInt16) {
       auto* guest = memory.TranslatePhysical<u16*>(kIndexBase);
       for (size_t i = 0; i < draw.indices.size(); ++i) {
@@ -580,37 +576,8 @@ REX_TEST_CASE_METHOD(MemoryFixture, "A tessellated line patch is drawn from its 
 
 #ifdef NDEBUG
 // Debug asserts on unsupported primitive types.
-REX_TEST_CASE_METHOD(
-    MemoryFixture, "Quad strips and polygons are dropped without convert_quad_strips_and_polygons",
-    "[gpu][primitive_processor]") {
-  for (const PrimitiveType type : {PrimitiveType::kQuadStrip, PrimitiveType::kPolygon}) {
-    CAPTURE(static_cast<u32>(type));
-    CHECK_FALSE(
-        ProcessDraw(
-            {.type = type, .source = SourceSelect::kAutoIndex, .count = 6, .convert = false})
-            .processed);
-    CHECK_FALSE(
-        ProcessDraw({.type = type, .indices = {0, 1, 2, 3, 4, 5}, .convert = false}).processed);
-  }
-  CHECK_FALSE(ProcessDraw({.type = PrimitiveType::kQuadStrip,
-                           .indices = {0, 1, 2, 3, 4, 5},
-                           .convert = false,
-                           .tessellated = true})
-                  .processed);
-}
-
-REX_TEST_CASE_METHOD(MemoryFixture, "2D strips are dropped without convert_2d_strips",
+REX_TEST_CASE_METHOD(MemoryFixture, "2D rectangle lists are dropped",
                      "[gpu][primitive_processor]") {
-  for (const PrimitiveType type : {PrimitiveType::k2DLineStrip, PrimitiveType::k2DTriStrip}) {
-    CAPTURE(static_cast<u32>(type));
-    CHECK_FALSE(
-        ProcessDraw(
-            {.type = type, .source = SourceSelect::kAutoIndex, .count = 4, .convert_2d = false})
-            .processed);
-    CHECK_FALSE(
-        ProcessDraw({.type = type, .indices = {0, 1, 2, 3}, .convert_2d = false}).processed);
-  }
-  // The 2D rectangle lists have no host path.
   for (const PrimitiveType type :
        {PrimitiveType::k2DCopyRectListV0, PrimitiveType::k2DCopyRectListV3,
         PrimitiveType::k2DFillRectList}) {
