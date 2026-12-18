@@ -343,7 +343,6 @@ class PipelineCache {
   bool bindless_resources_used_;
   // Read once so every translator and draw agree.
   bool unknown_memexport_streams_written_;
-  bool memexport_console_conversion_;
 
   string::StringBuffer ucode_disasm_buffer_;
   /** Used on the processor thread and, under translation_request_lock_, the creation threads. */

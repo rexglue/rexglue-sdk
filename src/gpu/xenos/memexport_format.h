@@ -20,8 +20,7 @@
 #include <rex/types.h>
 #include <rex/xenos/format.h>
 
-// Mirrors what the DXBC and SPIR-V ExportToMemory emit, and shares the constants of the console
-// conversion with them.
+// Mirrors what the DXBC and SPIR-V ExportToMemory emit.
 namespace rex::gpu::memexport {
 
 /** The format fields of eA.z, GPU_MEMEXPORT_STREAM_CONSTANT in d3d9gpu.h. */
@@ -131,41 +130,6 @@ constexpr std::optional<FormatLayout> GetFormatLayout(u32 format) {
   }
 }
 
-enum class Conversion : u8 {
-  /** Direct3D rules: NaN to 0, scale in float, add 0.5 away from zero and truncate. */
-  kHost,
-  /**
-   * The console model: NaN saturates by sign, normalized channels go through 23 bit fixed point
-   * and round half up, integer channels round half up with a wider negative threshold, and
-   * swap_rb makes 32_FLOAT export alpha and 32_32_FLOAT export red and alpha.
-   */
-  kConsole,
-};
-
-/** The fixed point fraction bits of the console normalized conversion. */
-inline constexpr u32 kNormFractionBits = 23;
-/** The console NaN replacement, ORed with the sign bit of the NaN. */
-inline constexpr u32 kNaNSaturateBits = 0x7F800000;
-
-/** Magnitude bits of a normalized channel, 2^m - 1 being its scale. */
-constexpr u32 NormMagnitudeBits(u32 width, bool is_signed) {
-  return width - u32{is_signed};
-}
-
-/** Right shift from the fixed point value to the quotient of its scale. */
-constexpr u32 NormQuotientShift(u32 width, bool is_signed) {
-  return kNormFractionBits - NormMagnitudeBits(width, is_signed);
-}
-
-constexpr u32 NormRemainderMask(u32 width, bool is_signed) {
-  return (u32{1} << NormQuotientShift(width, is_signed)) - 1;
-}
-
-/** Fraction from which a negative integer channel steps away from zero in the console model. */
-constexpr f32 NegativeRoundThreshold(u32 width) {
-  return 0.5f + static_cast<f32>(u32{1} << width) * 0x1p-24f;
-}
-
 constexpr f32 IntegerMin(u32 width, bool is_signed) {
   return is_signed ? -static_cast<f32>(u32{1} << (width - 1)) : 0.0f;
 }
@@ -174,70 +138,18 @@ constexpr f32 IntegerMax(u32 width, bool is_signed) {
   return static_cast<f32>((u32{1} << (width - u32{is_signed})) - 1);
 }
 
-/**
- * round(q * (2^m - 1) / 2^23), ties toward +infinity, in 32 bit integers as the shaders compute
- * it, splitting q into a quotient and a remainder of 2^(23 - m).
- */
-constexpr i32 NormalizeFixedSplit(i32 q, u32 width, bool is_signed) {
-  const u32 magnitude_bits = NormMagnitudeBits(width, is_signed);
-  const i32 quotient = q >> NormQuotientShift(width, is_signed);
-  const i32 remainder = q & static_cast<i32>(NormRemainderMask(width, is_signed));
-  const i32 correction =
-      ((remainder << magnitude_bits) - q + (i32{1} << (kNormFractionBits - 1))) >>
-      kNormFractionBits;
-  return quotient + correction;
-}
-
-/** The same rounding in 64 bit integers, for checking NormalizeFixedSplit. */
-constexpr i64 NormalizeFixedExact(i32 q, u32 width, bool is_signed) {
-  const i64 scale = (i64{1} << NormMagnitudeBits(width, is_signed)) - 1;
-  const i64 numerator = i64{q} * scale + (i64{1} << (kNormFractionBits - 1));
-  // Floor division by 2^23.
-  return numerator >> kNormFractionBits;
-}
-
-/** The console NaN handling, an infinity of the sign of the NaN. */
-inline f32 SaturateNaN(f32 value) {
-  if (!std::isnan(value)) {
-    return value;
-  }
-  return std::bit_cast<f32>((std::bit_cast<u32>(value) & 0x80000000u) | kNaNSaturateBits);
-}
-
-/** The console integer rounding of a value already in the range of the channel. */
-inline f32 RoundIntegerConsole(f32 value, u32 width, bool is_signed) {
-  const f32 integral = std::trunc(value);
-  const f32 fraction = std::abs(value - integral);
-  const bool negative = is_signed && value < 0.0f;
-  const f32 threshold = negative ? NegativeRoundThreshold(width) : 0.5f;
-  if (fraction >= threshold) {
-    return integral + (negative ? -1.0f : 1.0f);
-  }
-  return integral;
-}
-
 /** Converts one fixed point channel to its two's complement bits, masked to width. */
-inline u32 ConvertFixedChannel(f32 value, u32 width, bool is_signed, bool is_integer,
-                               Conversion conversion) {
-  const bool console = conversion == Conversion::kConsole;
+inline u32 ConvertFixedChannel(f32 value, u32 width, bool is_signed, bool is_integer) {
   if (std::isnan(value)) {
-    value = console ? SaturateNaN(value) : 0.0f;
+    value = 0.0f;
   }
   if (is_integer) {
     value = std::clamp(value, IntegerMin(width, is_signed), IntegerMax(width, is_signed));
-    if (console) {
-      value = RoundIntegerConsole(value, width, is_signed);
-    }
   } else {
     value = std::clamp(value, is_signed ? -1.0f : 0.0f, 1.0f);
-    if (console) {
-      const auto q = static_cast<i32>(value * 0x1p23f);
-      value = static_cast<f32>(NormalizeFixedSplit(q, width, is_signed));
-    } else {
-      value *= IntegerMax(width, is_signed);
-    }
+    value *= IntegerMax(width, is_signed);
   }
-  // Both models end with the bias away from zero and a truncation, which keeps integral values.
+  // The bias away from zero and a truncation keep integral values.
   i32 integer;
   if (is_signed) {
     const f32 biased = value + std::copysign(0.5f, value);
@@ -292,13 +204,11 @@ struct PackedElement {
 
 /** Packs one eM value, or nothing for a format that is not stored. */
 inline std::optional<PackedElement> PackElement(const StreamFormat& stream_format,
-                                                std::array<f32, 4> value, Conversion conversion) {
+                                                std::array<f32, 4> value) {
   const std::optional<FormatLayout> layout = GetFormatLayout(stream_format.format);
   if (!layout) {
     return std::nullopt;
   }
-  const bool console = conversion == Conversion::kConsole;
-  const std::array<f32, 4> original = value;
   if (stream_format.swap_red_blue) {
     std::swap(value[0], value[2]);
   }
@@ -308,18 +218,17 @@ inline std::optional<PackedElement> PackElement(const StreamFormat& stream_forma
     case ChannelKind::kFixed: {
       if (layout->widths[0] == 16 && layout->ChannelCount() == 4) {
         for (u32 i = 0; i < 4; ++i) {
-          packed.dwords[i >> 1] |= ConvertFixedChannel(value[i], 16, stream_format.IsSigned(),
-                                                       stream_format.IsInteger(), conversion)
-                                   << ((i & 1) * 16);
+          packed.dwords[i >> 1] |=
+              ConvertFixedChannel(value[i], 16, stream_format.IsSigned(), stream_format.IsInteger())
+              << ((i & 1) * 16);
         }
         break;
       }
       u32 offset = 0;
       for (u32 i = 0; i < layout->ChannelCount(); ++i) {
-        packed.dwords[0] |=
-            ConvertFixedChannel(value[i], layout->widths[i], stream_format.IsSigned(),
-                                stream_format.IsInteger(), conversion)
-            << offset;
+        packed.dwords[0] |= ConvertFixedChannel(value[i], layout->widths[i],
+                                                stream_format.IsSigned(), stream_format.IsInteger())
+                            << offset;
         offset += layout->widths[i];
       }
     } break;
@@ -329,11 +238,6 @@ inline std::optional<PackedElement> PackElement(const StreamFormat& stream_forma
       }
       break;
     case ChannelKind::kFloat32:
-      if (console && stream_format.swap_red_blue && layout->ChannelCount() < 4) {
-        // Red stays in X, and the last channel takes alpha.
-        value = original;
-        value[layout->ChannelCount() - 1] = original[3];
-      }
       for (u32 i = 0; i < layout->ChannelCount(); ++i) {
         packed.dwords[i] = std::bit_cast<u32>(value[i]);
       }

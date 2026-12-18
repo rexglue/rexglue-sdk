@@ -97,12 +97,6 @@ class XenosSettings : public SettingOwner {
               "Do memory exports whose eA is not a MAD with a stream constant addend. Each draw "
               "that may do one marks all of guest memory as GPU written. Off drops those exports",
               kRequiresRestart);
-  REX_SETTING(bool, memexport_console_conversion, false,
-              "Convert memory export data with the console model: NaN saturates by sign, "
-              "normalized channels round from 23 bit fixed point, integer channels round half up, "
-              "and swap_rb makes 32_FLOAT export alpha and 32_32_FLOAT red and alpha. Off uses the "
-              "Direct3D conversion rules",
-              kRequiresRestart);
   REX_SETTING(
       bool, async_shader_compilation, true,
       "Compile shaders and create pipelines asynchronously in background threads. This reduces "
