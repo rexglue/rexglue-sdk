@@ -39,11 +39,6 @@ class VulkanSettings : public SettingOwner {
   REX_SETTING(i32, pipeline_creation_threads, -1,
               "Number of pipeline creation threads for async pipeline creation, -1 for auto",
               Range{-1, 32}, kRequiresRestart);
-  REX_SETTING(i32, early_submission_draws, 0,
-              "End the submission being recorded once it holds this many draws and at most one "
-              "earlier submission is still queued, so the GPU runs them while a long burst is "
-              "recorded. 0 turns it off",
-              Range{0, 4096});
   REX_SETTING(bool, pipeline_cache_storage, false,
               "Keep the driver's Vulkan pipeline cache with the shader storage, so pipelines "
               "created in an earlier run are created faster",

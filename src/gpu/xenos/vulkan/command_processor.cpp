@@ -33,7 +33,6 @@
 #include <rex/math.h>
 #include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/draw_state.h"
-#include "gpu/xenos/early_submission.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include <rex/title.h>
@@ -3995,26 +3994,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
         memexport_used_pixel, GetXenosSettings().readback_memexport_sync_vertex_exports.Get()));
   }
 
-  ++submission_draw_count_;
-  EndSubmissionIfGpuAboutToIdle();
-
   return true;
-}
-
-void VulkanCommandProcessor::EndSubmissionIfGpuAboutToIdle() {
-  const i32 min_draws = GetVulkanSettings().early_submission_draws.Get();
-  if (!submission_open_ ||
-      !early_submission::IsCheckDue(submission_draw_count_, static_cast<u32>(min_draws))) {
-    return;
-  }
-  if (!early_submission::IsGpuAboutToIdle(GetCompletedSubmission(), GetCurrentSubmission())) {
-    // Without waiting, only updates the completed submission.
-    CheckSubmissionFenceAndDeviceLoss(GetCompletedSubmission());
-    if (!early_submission::IsGpuAboutToIdle(GetCompletedSubmission(), GetCurrentSubmission())) {
-      return;
-    }
-  }
-  EndSubmission(false);
 }
 
 bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size) {
@@ -5223,7 +5203,6 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
 
   if (!submission_open_) {
     submission_open_ = true;
-    submission_draw_count_ = 0;
     submission_history_enabled_ = GetVulkanSettings().device_fault.Get();
     if (submission_history_enabled_) {
       submission_history_.Begin(GetCurrentSubmission(), frame_current_);

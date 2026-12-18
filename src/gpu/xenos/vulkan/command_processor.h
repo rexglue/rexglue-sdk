@@ -448,11 +448,6 @@ class VulkanCommandProcessor : public CommandProcessor {
    * @return True when the submission completed, otherwise it stays open.
    */
   bool EndSubmission(bool is_swap);
-  /** Ends the submission early by gpu.vulkan.early_submission_draws when the GPU is about to idle.
-   */
-  void EndSubmissionIfGpuAboutToIdle();
-  /** Draws issued in the submission being recorded. */
-  u32 submission_draw_count_ = 0;
   bool AwaitAllQueueOperationsCompletion() {
     CheckSubmissionFenceAndDeviceLoss(GetCurrentSubmission());
     return !submission_open_ && submissions_in_flight_fences_.empty();
