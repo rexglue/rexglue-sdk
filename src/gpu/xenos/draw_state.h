@@ -567,52 +567,6 @@ struct HostTessellationFactorRange {
 REX_GPU_XENOS_API HostTessellationFactorRange
 GetHostTessellationFactorRange(const xenos::RegisterFile& regs);
 
-/** Whether oPts.x is the sprite size in a SQ_PROGRAM_CNTL vertex shader export mode. */
-constexpr bool IsPointSizeExported(xenos::VertexShaderExportMode mode) {
-  return mode == xenos::VertexShaderExportMode::kPosition2VectorsSprite ||
-         mode == xenos::VertexShaderExportMode::kPosition2VectorsSpriteKill;
-}
-
-/** Point sprite size system constants, diameters in guest pixels. */
-struct PointSizeConstants {
-  /** Clamp of the vertex shader size (PA_SU_POINT_MINMAX), on the float bits as signed ints. */
-  f32 vertex_diameter_min;
-  f32 vertex_diameter_max;
-  /** PA_SU_POINT_SIZE, used when the clamped vertex shader size is negative or not written. */
-  f32 constant_diameter[2];
-};
-
-/**
- * PA_SU_POINT_MINMAX and PA_SU_POINT_SIZE (12.4 fixed point radii) as diameters. With
- * point_size_by_export_mode outside the sprite export modes the vertex size clamp is -1 to -1, so
- * every clamped vertex size is negative and the shaders take the constant size.
- */
-REX_GPU_XENOS_API PointSizeConstants GetPointSizeConstants(const xenos::RegisterFile& regs,
-                                                           bool point_size_by_export_mode);
-
-/** The shaders' clamp of an oPts.x write: -0, negatives and -NaN give min, +NaN gives max. */
-inline f32 ClampVertexPointDiameter(f32 vertex_diameter, const PointSizeConstants& constants) {
-  i32 bits = std::bit_cast<i32>(vertex_diameter);
-  bits = std::max(std::bit_cast<i32>(constants.vertex_diameter_min), bits);
-  bits = std::min(std::bit_cast<i32>(constants.vertex_diameter_max), bits);
-  return std::bit_cast<f32>(bits);
-}
-
-/**
- * The point diameter the shaders draw: the clamped vertex shader size when the shader writes oPts.x
- * and it's not negative, otherwise the constant size.
- */
-inline std::array<f32, 2> GetDrawnPointDiameter(const PointSizeConstants& constants,
-                                                std::optional<f32> vertex_diameter) {
-  if (vertex_diameter.has_value()) {
-    f32 clamped = ClampVertexPointDiameter(*vertex_diameter, constants);
-    if (clamped >= 0.0f) {
-      return {clamped, clamped};
-    }
-  }
-  return {constants.constant_diameter[0], constants.constant_diameter[1]};
-}
-
 /** The RB_BLENDCONTROL bits of the blend factors and operations. */
 constexpr u32 kBlendControlFactorsOpsMask = 0x1FFF1FFF;
 /** The RB_BLENDCONTROL factors and operations of no blending: ONE, ZERO, ADD for color and alpha.
