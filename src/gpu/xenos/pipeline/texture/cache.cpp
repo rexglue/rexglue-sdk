@@ -375,10 +375,6 @@ void TextureCache::RequestTextures(u32 used_texture_mask) {
           load_unsigned_data = true;
         }
         binding.texture_signed = nullptr;
-        // Mips generated in the unsigned view are wrong for a signed fetch, so they load.
-        if (any_sign_is_signed && binding.texture && binding.texture->MarkSampledSigned()) {
-          load_unsigned_data = true;
-        }
       }
       if (binding.texture != old_texture || binding.texture_signed != old_texture_signed) {
         bindings_changed |= index_bit;
@@ -572,27 +568,6 @@ void TextureCache::Texture::MarkAsUsed() {
   used_next_ = nullptr;
   texture_cache_.texture_used_last_->used_next_ = this;
   texture_cache_.texture_used_last_ = this;
-}
-
-bool TextureCache::Texture::MarkSampledSigned() {
-  if (sampled_signed_) {
-    return false;
-  }
-  sampled_signed_ = true;
-  // Mips generated in the unsigned view are wrong for a signed fetch.
-  if (!shared_signed_view_ || !scaled_mips_generated_ || !GetGuestMipsSize()) {
-    return false;
-  }
-  scaled_mips_generated_ = false;
-  SharedMemory& shared_memory = GetTextureCache().GetSharedMemory();
-  auto watch_lock = shared_memory.AcquireLock();
-  if (mips_watch_handle_) {
-    shared_memory.UnwatchMemoryRange(watch_lock, mips_watch_handle_);
-    mips_watch_handle_ = nullptr;
-  }
-  mips_outdated_ = true;
-  outdated_mask_.fetch_or(kOutdatedBitMips, std::memory_order_release);
-  return true;
 }
 
 void TextureCache::Texture::WatchCallback(bool is_mip) {
@@ -990,20 +965,6 @@ bool TextureCache::IsRangeScaledResolved(u32 start_unscaled, u32 length_unscaled
     }
   }
   return false;
-}
-
-u32 TextureCache::GetScaledResolveMipGenerationMask(const Texture& texture) {
-  const TextureKey& key = texture.GetKey();
-  u32 mask = 0;
-  // Without a base there is nothing to generate from.
-  if (key.scaled_resolve && key.mip_max_level && key.base_page &&
-      settings_.resolution_scale_mips.Get() &&
-      !(texture.HasSharedSignedView() && texture.IsSampledSigned())) {
-    mask = GetScaledMipGenerationMask(
-        texture.GetGuestLayout(), key.mip_max_level, key.mip_page << 12,
-        [this](u32 start, u32 length) { return IsRangeScaledResolved(start, length); });
-  }
-  return mask;
 }
 
 void TextureCache::ScaledResolveGlobalWatchCallbackThunk(void* context, u32 address_first,

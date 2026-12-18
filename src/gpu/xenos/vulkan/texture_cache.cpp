@@ -867,24 +867,6 @@ std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(Texture
   image_create_info.samples = VK_SAMPLE_COUNT_1_BIT;
   image_create_info.tiling = VK_IMAGE_TILING_OPTIMAL;
   image_create_info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-  // Mips no resolve wrote are blitted from the base, which needs blits in the format.
-  VkFilter scaled_mip_filter = VK_FILTER_NEAREST;
-  bool generate_scaled_mips = false;
-  if (key.scaled_resolve && key.mip_max_level && GetXenosSettings().resolution_scale_mips.Get()) {
-    VkFormatProperties format_properties;
-    vulkan_device->GetVulkanInstance()->GetFunctions().vkGetPhysicalDeviceFormatProperties(
-        vulkan_device->GetPhysicalDevice(), formats[0], &format_properties);
-    constexpr VkFormatFeatureFlags kBlitFeatures =
-        VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
-    if ((format_properties.optimalTilingFeatures & kBlitFeatures) == kBlitFeatures) {
-      generate_scaled_mips = true;
-      image_create_info.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-      if (format_properties.optimalTilingFeatures &
-          VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) {
-        scaled_mip_filter = VK_FILTER_LINEAR;
-      }
-    }
-  }
   image_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   image_create_info.queueFamilyIndexCount = 0;
   image_create_info.pQueueFamilyIndices = nullptr;
@@ -910,15 +892,7 @@ std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(Texture
     return nullptr;
   }
 
-  auto texture = std::make_unique<VulkanTexture>(*this, key, image, allocation);
-  if (generate_scaled_mips) {
-    texture->SetScaledMipGeneration(scaled_mip_filter);
-  }
-  // Mips are blitted in formats[0], which a signed fetch reads as formats[1].
-  if (formats[1] != VK_FORMAT_UNDEFINED) {
-    texture->SetHasSharedSignedView();
-  }
-  return texture;
+  return std::make_unique<VulkanTexture>(*this, key, image, allocation);
 }
 
 bool VulkanTextureCache::CommitScaledResolveMemory(u32 start_unscaled, u32 length_unscaled,
@@ -933,31 +907,8 @@ bool VulkanTextureCache::CommitScaledResolveMemory(u32 start_unscaled, u32 lengt
 
 bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture, bool load_base,
                                                                bool load_mips) {
-  VulkanTexture& vulkan_texture = static_cast<VulkanTexture&>(texture);
-  u32 mip_max_level = vulkan_texture.GetKey().mip_max_level;
-  u32 generate_mask =
-      vulkan_texture.CanGenerateScaledMips() ? GetScaledResolveMipGenerationMask(texture) : 0;
-  // Resolved levels load first, as generated levels below them are made from them. Generated
-  // levels are made again whenever the base or the mips change.
-  u32 load_mask =
-      GetLevelRangeMask(load_base ? 0 : 1, load_mips ? mip_max_level : 0) & ~generate_mask;
-  u32 run_first, run_last;
-  while (GetFirstLevelRun(load_mask, run_first, run_last)) {
-    if (!LoadHostTextureLevelsFromResidentMemory(vulkan_texture, run_first, run_last)) {
-      return false;
-    }
-    load_mask &= ~GetLevelRangeMask(run_first, run_last);
-  }
-  vulkan_texture.SetScaledMipsGenerated(generate_mask != 0);
-  if (generate_mask) {
-    GenerateScaledMips(vulkan_texture, generate_mask);
-  }
-  return true;
-}
-
-bool VulkanTextureCache::LoadHostTextureLevelsFromResidentMemory(VulkanTexture& vulkan_texture,
-                                                                 u32 level_first, u32 level_last) {
   REX_PROFILE_SCOPE("gpu");
+  VulkanTexture& vulkan_texture = static_cast<VulkanTexture&>(texture);
   TextureKey texture_key = vulkan_texture.GetKey();
 
   const HostFormatPair& host_format_pair = GetHostFormatPair(texture_key);
@@ -1020,6 +971,8 @@ bool VulkanTextureCache::LoadHostTextureLevelsFromResidentMemory(VulkanTexture& 
   u32 block_width = guest_format_info->block_width;
   u32 block_height = guest_format_info->block_height;
   u32 bytes_per_block = guest_format_info->GetBytesPerBlock();
+  u32 level_first = load_base ? 0 : 1;
+  u32 level_last = load_mips ? texture_key.mip_max_level : 0;
   REX_ASSERT(level_first <= level_last);
   u32 level_packed = guest_layout.packed_level;
   u32 level_stored_first = std::min(level_first, level_packed);
@@ -1524,76 +1477,6 @@ bool VulkanTextureCache::LoadHostTextureLevelsFromResidentMemory(VulkanTexture& 
   }
 
   return true;
-}
-
-void VulkanTextureCache::GenerateScaledMips(VulkanTexture& texture, u32 level_mask) {
-  const TextureKey& key = texture.GetKey();
-  REX_ASSERT(level_mask && !(level_mask & 1) && !(level_mask >> (key.mip_max_level + 1)));
-  bool is_3d = key.dimension == xenos::DataDimension::k3D;
-  u32 depth_or_array_size = key.GetDepthOrArraySize();
-  u32 depth = is_3d ? depth_or_array_size : 1;
-  u32 array_size = is_3d ? 1 : depth_or_array_size;
-  VkImage image = texture.GetImage();
-  DeferredCommandBuffer& command_buffer = command_processor_.GetDeferredCommandBuffer();
-
-  texture.MarkAsUsed();
-  VulkanTexture::Usage old_usage = texture.SetUsage(VulkanTexture::Usage::kTransferDestination);
-  if (old_usage != VulkanTexture::Usage::kTransferDestination) {
-    VkPipelineStageFlags src_stage_mask, dst_stage_mask;
-    VkAccessFlags src_access_mask, dst_access_mask;
-    VkImageLayout old_layout, new_layout;
-    GetTextureUsageMasks(old_usage, src_stage_mask, src_access_mask, old_layout);
-    GetTextureUsageMasks(VulkanTexture::Usage::kTransferDestination, dst_stage_mask,
-                         dst_access_mask, new_layout);
-    command_processor_.PushImageMemoryBarrier(image, gpu::vulkan::objects::BuildSubresourceRange(),
-                                              src_stage_mask, dst_stage_mask, src_access_mask,
-                                              dst_access_mask, old_layout, new_layout);
-  }
-
-  u32 levels_remaining = level_mask;
-  u32 level;
-  while (rex::bit_scan_forward(levels_remaining, &level)) {
-    levels_remaining &= ~(UINT32_C(1) << level);
-    // The level above was written by the upload or the previous blit.
-    command_processor_.PushImageMemoryBarrier(
-        image,
-        gpu::vulkan::objects::BuildSubresourceRange(VK_IMAGE_ASPECT_COLOR_BIT, level - 1, 1, 0,
-                                                    array_size),
-        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
-        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    command_processor_.SubmitBarriers(true);
-    ScaledMipGeneration mip =
-        GetScaledMipGeneration(key.GetWidth(), key.GetHeight(), depth, GetDrawResolutionScaleX(),
-                               GetDrawResolutionScaleY(), level);
-    VkImageBlit region;
-    region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    region.srcSubresource.mipLevel = level - 1;
-    region.srcSubresource.baseArrayLayer = 0;
-    region.srcSubresource.layerCount = array_size;
-    region.srcOffsets[0] = {0, 0, 0};
-    region.srcOffsets[1] = {static_cast<i32>(mip.src_width), static_cast<i32>(mip.src_height),
-                            static_cast<i32>(mip.src_depth)};
-    region.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    region.dstSubresource.mipLevel = level;
-    region.dstSubresource.baseArrayLayer = 0;
-    region.dstSubresource.layerCount = array_size;
-    region.dstOffsets[0] = {0, 0, 0};
-    region.dstOffsets[1] = {static_cast<i32>(mip.dst_width), static_cast<i32>(mip.dst_height),
-                            static_cast<i32>(mip.dst_depth)};
-    command_buffer.CmdVkBlitImage(image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image,
-                                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region,
-                                  texture.GetScaledMipFilter());
-    // The usage says transfer target, so the source level goes back to it.
-    command_processor_.PushImageMemoryBarrier(
-        image,
-        gpu::vulkan::objects::BuildSubresourceRange(VK_IMAGE_ASPECT_COLOR_BIT, level - 1, 1, 0,
-                                                    array_size),
-        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT,
-        VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-  }
-  command_processor_.SubmitBarriers(true);
 }
 
 void VulkanTextureCache::UpdateHostTextureBindings(u32 fetch_constant_mask) {

@@ -214,29 +214,6 @@ class DeferredCommandBuffer {
         regions, sizeof(VkBufferImageCopy) * region_count);
   }
 
-  VkImageBlit* CmdVkBlitImageEmplace(VkImage src_image, VkImageLayout src_image_layout,
-                                     VkImage dst_image, VkImageLayout dst_image_layout,
-                                     u32 region_count, VkFilter filter) {
-    const size_t header_size = rex::RoundUpPow2(sizeof(ArgsVkBlitImage), alignof(VkImageBlit));
-    u8* args_ptr = reinterpret_cast<u8*>(
-        WriteCommand(Command::kVkBlitImage, header_size + sizeof(VkImageBlit) * region_count));
-    auto& args = *reinterpret_cast<ArgsVkBlitImage*>(args_ptr);
-    args.src_image = src_image;
-    args.src_image_layout = src_image_layout;
-    args.dst_image = dst_image;
-    args.dst_image_layout = dst_image_layout;
-    args.region_count = region_count;
-    args.filter = filter;
-    return reinterpret_cast<VkImageBlit*>(args_ptr + header_size);
-  }
-  void CmdVkBlitImage(VkImage src_image, VkImageLayout src_image_layout, VkImage dst_image,
-                      VkImageLayout dst_image_layout, u32 region_count, const VkImageBlit* regions,
-                      VkFilter filter) {
-    std::memcpy(CmdVkBlitImageEmplace(src_image, src_image_layout, dst_image, dst_image_layout,
-                                      region_count, filter),
-                regions, sizeof(VkImageBlit) * region_count);
-  }
-
   void CmdVkCopyQueryPoolResults(VkQueryPool query_pool, u32 first_query, u32 query_count,
                                  VkBuffer dst_buffer, VkDeviceSize dst_offset, VkDeviceSize stride,
                                  VkQueryResultFlags flags) {
@@ -384,7 +361,6 @@ class DeferredCommandBuffer {
     kVkBindIndexBuffer,
     kVkBindPipeline,
     kVkBindVertexBuffers,
-    kVkBlitImage,
     kVkClearAttachments,
     kVkClearColorImage,
     kVkCopyBuffer,
@@ -493,17 +469,6 @@ class DeferredCommandBuffer {
     u32 region_count;
     // Followed by aligned VkBufferCopy[].
     static_assert(alignof(VkBufferCopy) <= alignof(uintmax_t));
-  };
-
-  struct ArgsVkBlitImage {
-    VkImage src_image;
-    VkImageLayout src_image_layout;
-    VkImage dst_image;
-    VkImageLayout dst_image_layout;
-    u32 region_count;
-    VkFilter filter;
-    // Followed by aligned VkImageBlit[].
-    static_assert(alignof(VkImageBlit) <= alignof(uintmax_t));
   };
 
   struct ArgsVkCopyBufferToImage {
