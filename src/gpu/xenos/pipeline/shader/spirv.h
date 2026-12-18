@@ -14,7 +14,6 @@
 #include <atomic>
 #include <vector>
 
-#include "gpu/xenos/pipeline/shader/once_publication.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include <rex/xenos/fetch.h>
@@ -56,19 +55,13 @@ class SPIRVShader : public Shader {
     return sampler_bindings_;
   }
 
-  /**
-   * Whether a translation has finished writing the bindings. Every valid translation waits for
-   * this before returning, so it is true once any valid translation is translated.
-   */
-  bool AreBindingsPublished() const { return bindings_publication_.IsPublished(); }
-
  protected:
   std::unique_ptr<Translation> CreateTranslationInstance(u64 modification) override;
 
  private:
   friend class SPIRVShaderTranslator;
 
-  OncePublication bindings_publication_;
+  std::atomic_flag bindings_setup_entered_;
   std::vector<TranslatedTextureBinding> translated_texture_bindings_;
   std::vector<SamplerBinding> sampler_bindings_;
   u32 used_texture_mask_ = 0;

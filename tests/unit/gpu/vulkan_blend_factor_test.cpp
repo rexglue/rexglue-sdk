@@ -169,7 +169,7 @@ REX_TEST_CASE("Alpha slot factors that read the same alpha map to one host facto
 }
 
 REX_TEST_CASE("Without constant alpha color factors the Vulkan map reads the constant color",
-              "[gpu][vulkan]") {
+              "[gpu]") {
   for (u32 factor = 0; factor < 32; ++factor) {
     INFO("guest factor " << factor);
     const auto guest = static_cast<BlendFactor>(factor);
@@ -213,7 +213,7 @@ float ConstantFactorValue(PipelineBlendFactor factor, const std::array<float, 4>
 }  // namespace
 
 REX_TEST_CASE("Vulkan constant alpha color factors read the guest alpha without the feature",
-              "[gpu][vulkan]") {
+              "[gpu]") {
   namespace reg = rex::xenos::reg;
   using rex::xenos::Register;
   constexpr u32 kRT0Bound = 0b10;

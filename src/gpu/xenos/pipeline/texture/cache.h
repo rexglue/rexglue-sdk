@@ -15,11 +15,9 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
-#include <map>
 #include <memory>
 #include <type_traits>
 #include <unordered_map>
-#include <utility>
 #include <vector>
 
 #include <rex/assert.h>
@@ -81,13 +79,6 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   virtual void BeginFrame();
 
   void MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled);
-  /**
-   * Records that the shared memory buffer also holds the output of a scaled resolve, scaled down,
-   * so a CPU write into any of it unmarks all of it and textures over it load from shared memory.
-   * A later resolve over it drops the record, unless that resolve is mirrored too: the record then
-   * covers both. Called after MarkRangeAsResolved of the same resolve.
-   */
-  void MarkScaledResolveMirrored(u32 start_unscaled, u32 length_unscaled);
   /** Allocates the memory backing the range in the scaled resolve address space. */
   virtual bool CommitScaledResolveMemory(u32 /*start_unscaled*/, u32 /*length_unscaled*/,
                                          u32 /*length_scaled_alignment_log2*/ = 0) {
@@ -138,8 +129,6 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     return (binding->texture && binding->texture->GetKey().scaled_resolve) ||
            (binding->texture_signed && binding->texture_signed->GetKey().scaled_resolve);
   }
-  /** Returns the textures in the mask that are 2D scaled resolves of width by height. */
-  u32 GetActiveScaledTexturesSized(u32 fetch_constant_mask, u32 width, u32 height) const;
 
  protected:
   struct TextureKey {
@@ -225,37 +214,10 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     }
     void UpdateAndWatch(const ScopeGuard& watch_lock);
 
-    /**
-     * Returns whether the texels of the outdated base or mips can be compared with the loaded
-     * ones: loaded from guest memory before, not a scaled resolve, and with no page of the range
-     * written by the GPU now or since it was last made up to date.
-     */
-    bool IsContentComparable(const ScopeGuard& watch_lock, bool is_mips) const;
-    /**
-     * Returns whether the outdated base or mips need a load, false when their texels in guest
-     * memory hash as the loaded ones. Called once the range is requested from shared memory, with
-     * no other range requested before the load.
-     *
-     * @param comparable The result of IsContentComparable, false to always load.
-     */
-    bool PrepareContentLoad(bool is_mips, bool comparable);
-
     void WatchCallback(bool is_mip);
 
     /** Updates the last usage and moves the texture to the end of the LRU usage queue. */
     void MarkAsUsed();
-
-    /** A signed fetch reads the resource in another format than the unsigned one. */
-    bool HasSharedSignedView() const { return shared_signed_view_; }
-    void SetHasSharedSignedView() { shared_signed_view_ = true; }
-    bool IsSampledSigned() const { return sampled_signed_; }
-    /**
-     * Records a signed fetch. Returns true when mips generated in the unsigned view were dropped
-     * and the mips need a load.
-     */
-    bool MarkSampledSigned();
-    /** Set by each load to whether it generated scaled mips. */
-    void SetScaledMipsGenerated(bool generated) { scaled_mips_generated_ = generated; }
 
     void LogAction(const char* action) const;
 
@@ -284,9 +246,6 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     Texture* used_next_;
     bool in_usage_list_;
     bool force_load_3d_tiling_ = false;
-    bool shared_signed_view_ = false;
-    bool sampled_signed_ = false;
-    bool scaled_mips_generated_ = false;
 
     // Accessed within the global critical region to synchronize with shared memory.
     bool base_outdated_ = false;
@@ -294,35 +253,6 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     std::atomic<u32> outdated_mask_{0};
     SharedMemory::WatchHandle base_watch_handle_ = nullptr;
     SharedMemory::WatchHandle mips_watch_handle_ = nullptr;
-
-    /** Byte ranges of texels, as offset from the base or mip address and length. */
-    using ContentRuns = std::vector<std::pair<u32, u32>>;
-    /**
-     * Gets the blocks the load reads, none for tiled 3D data, blocks of other than a power of 2
-     * bytes, or too many runs.
-     */
-    void GetContentRuns(bool is_mips, ContentRuns& runs_out) const;
-    struct ContentState {
-      /** Built at the first comparison. */
-      ContentRuns runs;
-      bool are_runs_built = false;
-      /** Hash of the loaded texels. */
-      u64 hash = 0;
-      /** Hash of the texels being loaded, the hash once they are watched. */
-      u64 hash_pending = 0;
-      /** SharedMemory::GetGPUWriteCount when last made up to date. */
-      u64 gpu_write_count = 0;
-      bool loaded = false;
-      bool is_hash_valid = false;
-      bool is_hash_pending = false;
-    };
-    /** Updates the state of a part made up to date under the watch lock. */
-    void UpdateContent(const ScopeGuard& watch_lock, bool is_mips);
-    /**
-     * Of the base and the mips, on the thread loading textures. loaded and gpu_write_count are
-     * written under the watch lock.
-     */
-    std::array<ContentState, 2> content_;
   };
 
   /**
@@ -433,8 +363,7 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     TextureKey key;
     /**
      * Packed integer num_format scale, 5 bits per component (see GetIntegerScaleBits), or
-     * GetTextureFixedConversionBits with SetFixedGuestValues. With SetPointSnap,
-     * kTextureConversionPointSampledBit for a point sampled fetch constant.
+     * GetTextureFixedConversionBits with SetFixedGuestValues.
      */
     u32 integer_scale_bits;
     u32 host_swizzle;
@@ -493,19 +422,12 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    */
   virtual bool IsScaledResolveSupportedForFormat(TextureKey /*key*/) const { return false; }
   /**
-   * Reports whether the shaders fetch a 1D texture wider than kTexture2DCubeMaxWidthHeight from a
-   * 2D texture of rows of that many texels. Wider 1D textures are ignored otherwise.
-   */
-  virtual bool IsWide1DTextureSupported() const { return false; }
-  /**
    * Formats with fewer than 4 components replicate the last component into the missing ones (.xxxx,
    * .xyyy, .xyzz, .xyzw), and DXT3A and DXT5A use RRRR.
    *
    * @return Packed host swizzle.
    */
   virtual u32 GetHostFormatSwizzle(TextureKey key) const = 0;
-  /** gpu.xenos.fill_lacking_components, which takes effect on a restart. */
-  bool fill_lacking_components_ = false;
 
   virtual u32 GetMaxHostTextureWidthHeight(xenos::DataDimension dimension) const = 0;
   virtual u32 GetMaxHostTextureDepthOrArraySize(xenos::DataDimension dimension) const = 0;
@@ -544,14 +466,9 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
                                  u32 guest_swizzle, u8 swizzled_signs);
   /**
    * Packs GetTextureFixedConversionBits in the bindings instead of GetIntegerScaleBits, for
-   * shaders translated with SPIRVShaderTranslator::SetTextureFixedGuestValues.
+   * shaders translated by SPIRVShaderTranslator.
    */
   void SetFixedGuestValues(bool enabled) { fixed_guest_values_ = enabled; }
-  /**
-   * Sets kTextureConversionPointSampledBit for point sampled fetch constants in the bindings, for
-   * shaders translated with SPIRVShaderTranslator::SetTexturePointSnap.
-   */
-  void SetPointSnap(bool enabled) { point_snap_ = enabled; }
   bool LoadTextureData(Texture& texture);
   /**
    * Loads the base level, the mips or both from the shared memory or the scaled resolve memory.
@@ -585,28 +502,12 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   /** Called when a texture binding changes, for the implementation to update dependent state. */
   virtual void UpdateHostTextureBindings(u32 /*fetch_constant_mask*/) {}
 
-  /**
-   * Reports whether any page in the range contains scaled resolve data.
-   *
-   * @param start_unscaled Start address, unscaled.
-   * @param length_unscaled Length in bytes, unscaled.
-   */
-  bool IsRangeScaledResolved(u32 start_unscaled, u32 length_unscaled);
-  /**
-   * The mips of a scaled resolve texture to generate on the host from the level above each, as no
-   * resolve wrote them, as a mask of levels. Always 0 with gpu.xenos.resolution_scale_mips off, and
-   * for a texture with a shared signed view once fetched signed, as mips are filtered unsigned.
-   */
-  u32 GetScaledResolveMipGenerationMask(const Texture& texture);
-
  private:
   // Trivial, so the request arrays are not cleared on each call.
   struct PendingTextureLoad {
     Texture* texture;
     bool load_base;
     bool load_mips;
-    bool base_comparable;
-    bool mips_comparable;
   };
   struct PendingSharedMemoryRange {
     u32 start;
@@ -618,15 +519,18 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   bool CommitPreparedTextureLoad(const PendingTextureLoad& pending_load);
   /** Reports whether the binding holds an outdated texture or lacks one it needs. */
   bool IsTextureBindingOutdated(const TextureBinding& binding) const;
-  /** gpu.xenos.texture_compare_texels, off with zero copy shared memory. */
-  bool IsTexelComparisonEnabled() const {
-    return settings_.texture_compare_texels.Get() && !settings_.zero_copy_shared_memory.Get();
-  }
 
   void UpdateTexturesTotalHostMemoryUsage(u64 add, u64 subtract);
 
   static void WatchCallback(void* context, void* data, u64 argument, bool invalidated_by_gpu);
 
+  /**
+   * Reports whether any page in the range contains scaled resolve data.
+   *
+   * @param start_unscaled Start address, unscaled.
+   * @param length_unscaled Length in bytes, unscaled.
+   */
+  bool IsRangeScaledResolved(u32 start_unscaled, u32 length_unscaled);
   /**
    * Global shared memory invalidation callback that unmarks scaled resolved texture data.
    *
@@ -638,8 +542,6 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
                                                     u32 address_last, bool invalidated_by_gpu);
   void ScaledResolveGlobalWatchCallback(u32 address_first, u32 address_last,
                                         bool invalidated_by_gpu);
-  /** Clears the scaled marks of the pages under the watch lock, returning whether any was set. */
-  bool UnmarkScaledResolvePages(u32 page_first, u32 page_last);
 
   const xenos::RegisterFile& register_file_;
   const XenosSettings& settings_;
@@ -648,8 +550,6 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   u32 draw_resolution_scale_y_;
   /** Set by SetFixedGuestValues. */
   bool fixed_guest_values_ = false;
-  /** Set by SetPointSnap. */
-  bool point_snap_ = false;
 
   static const LoadShaderInfo kLoadShaderInfo[kLoadShaderCount];
 
@@ -663,18 +563,6 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    * words and 6 for level 2 words.
    */
   u64 scaled_resolve_pages_l2_[SharedMemory::kBufferSize >> (12 + 5 + 6)];
-  /**
-   * First to last page of each scaled resolve the shared memory buffer also holds, by first page.
-   * Under the watch lock.
-   */
-  std::map<u32, u32> scaled_resolve_extents_;
-  static constexpr size_t kMaxScaledResolveExtents = 4096;
-  /**
-   * First and last page of the records the latest resolve dropped, first above last for none, for
-   * MarkScaledResolveMirrored of that resolve to restore. Under the watch lock.
-   */
-  u32 scaled_resolve_dropped_page_first_ = UINT32_MAX;
-  u32 scaled_resolve_dropped_page_last_ = 0;
 
   SharedMemory::GlobalWatchHandle scaled_resolve_global_watch_handle_ = nullptr;
 

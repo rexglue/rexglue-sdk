@@ -23,40 +23,11 @@ namespace rex::gpu {
  */
 using ScreenExtentReport = std::array<u16, 6>;
 
-/** Reported for every draw, and always when the empty box is off. */
+/** Width and height of the screen in 8-pixel tiles. */
 inline constexpr u16 kScreenExtentFullTile = u16(xenos::kTexture2DCubeMaxWidthHeight >> 3);
-/** Largest tile coordinate and largest 11-bit Z, the min side of the empty box. */
-inline constexpr u16 kScreenExtentEmptyMinTile = u16(kScreenExtentFullTile - 1);
-inline constexpr u16 kScreenExtentMaxZ = 0x7FF;
 
-/** The report from before the empty box: the full screen with Z 0 to 1. */
+/** The full screen with Z 0 to 1, reported for every screen extent query. */
 inline constexpr ScreenExtentReport kScreenExtentLegacyReport = {
     0, kScreenExtentFullTile, 0, kScreenExtentFullTile, 0, 1};
-/** No draw since SCREEN_EXT_INIT: min above max on every axis. */
-inline constexpr ScreenExtentReport kScreenExtentEmptyReport = {
-    kScreenExtentEmptyMinTile, 0, kScreenExtentEmptyMinTile, 0, kScreenExtentMaxZ, 0};
-/** Any draw since SCREEN_EXT_INIT: positions are not known, so the full screen and Z range. */
-inline constexpr ScreenExtentReport kScreenExtentDrawnReport = {
-    0, kScreenExtentFullTile, 0, kScreenExtentFullTile, 0, kScreenExtentMaxZ};
-
-/** Whether a draw happened since the last SCREEN_EXT_INIT. */
-class ScreenExtentTracker {
- public:
-  void OnInit() { drawn_ = false; }
-  void OnDraw() { drawn_ = true; }
-  bool IsDrawn() const { return drawn_; }
-
-  /** With init_empty off, the legacy report whatever was drawn. */
-  ScreenExtentReport Report(bool init_empty) const {
-    if (!init_empty) {
-      return kScreenExtentLegacyReport;
-    }
-    return drawn_ ? kScreenExtentDrawnReport : kScreenExtentEmptyReport;
-  }
-
- private:
-  // Unknown before the first INIT, so report a draw.
-  bool drawn_ = true;
-};
 
 }  // namespace rex::gpu

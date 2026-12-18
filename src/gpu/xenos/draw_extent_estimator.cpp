@@ -12,7 +12,6 @@
 #include <algorithm>
 #include <bit>
 #include <cfloat>
-#include <cmath>
 #include <cstdint>
 
 #include <rex/bit.h>
@@ -21,12 +20,10 @@
 #include <rex/xenos/ucode.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_extent_estimator.h"
-#include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/physical_memory.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
-#include <rex/math.h>
 #include <rex/memory.h>
 #include "gpu/xenos/host/fixed_point.h"
 
@@ -118,9 +115,17 @@ u32 DrawExtentEstimator::EstimateVertexMaxY(const Shader& vertex_shader,
                               ? regs.Get<f32>(xenos::Register::PA_CL_VPORT_YOFFSET)
                               : 0.0f;
 
-  draw_state::PointSizeConstants point_size{};
+  i32 point_vertex_min_diameter_float = 0;
+  i32 point_vertex_max_diameter_float = 0;
+  f32 point_constant_radius_y = 0.0f;
   if (vgt_draw_initiator.prim_type == xenos::PrimitiveType::kPointList) {
-    point_size = draw_state::GetPointSizeConstants(regs, settings_.point_size_by_export_mode.Get());
+    auto pa_su_point_minmax = regs.Get<xenos::reg::PA_SU_POINT_MINMAX>();
+    point_vertex_min_diameter_float =
+        std::bit_cast<i32>(static_cast<f32>(pa_su_point_minmax.min_size) * (2.0f / 16.0f));
+    point_vertex_max_diameter_float =
+        std::bit_cast<i32>(static_cast<f32>(pa_su_point_minmax.max_size) * (2.0f / 16.0f));
+    point_constant_radius_y =
+        static_cast<f32>(regs.Get<xenos::reg::PA_SU_POINT_SIZE>().height) * (1.0f / 16.0f);
   }
 
   f32 max_y = -FLT_MAX;
@@ -193,8 +198,17 @@ u32 DrawExtentEstimator::EstimateVertexMaxY(const Shader& vertex_shader,
     vertex_y = vertex_y * viewport_y_scale + viewport_y_offset;
 
     if (vgt_draw_initiator.prim_type == xenos::PrimitiveType::kPointList) {
-      f32 point_radius_y = 0.5f * draw_state::GetDrawnPointDiameter(
-                                      point_size, position_y_export_sink.GetPointSize())[1];
+      f32 point_radius_y;
+      if (position_y_export_sink.GetPointSize().has_value()) {
+        point_radius_y =
+            0.5f *
+            std::bit_cast<f32>(std::min(
+                point_vertex_max_diameter_float,
+                std::max(point_vertex_min_diameter_float,
+                         std::bit_cast<i32>(position_y_export_sink.GetPointSize().value()))));
+      } else {
+        point_radius_y = point_constant_radius_y;
+      }
       vertex_y += point_radius_y;
     }
 
@@ -248,9 +262,7 @@ u32 DrawExtentEstimator::EstimateMaxY(bool try_to_estimate_vertex_max_y,
   scissor_bottom = std::min(scissor_bottom, screen_scissor_bottom);
   u32 max_y = static_cast<u32>(std::max(scissor_bottom, static_cast<i32>(0)));
 
-  const bool guard_band = settings_.guard_band.Get();
-  auto pa_cl_vte_cntl = regs.Get<xenos::reg::PA_CL_VTE_CNTL>();
-  if (!draw_state::GetDrawClipping(regs, guard_band, {}, false).primitives_clipped) {
+  if (regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().clip_disable) {
     if (try_to_estimate_vertex_max_y && settings_.execute_unclipped_draw_vs_on_cpu.Get()) {
       bool estimate_vertex_max_y;
       if (settings_.execute_unclipped_draw_vs_on_cpu_with_scissor.Get()) {
@@ -275,32 +287,8 @@ u32 DrawExtentEstimator::EstimateMaxY(bool try_to_estimate_vertex_max_y,
         max_y = std::min(max_y, EstimateVertexMaxY(vertex_shader, window_offset_in_edram_base));
       }
     }
-  } else if (guard_band) {
-    // X and Y are clipped at the guard band, as in draw_state::GetHostViewport. With XY given as
-    // XY/W or W as 1/W the guard band doesn't bound the window position, only the scissor does.
-    if (!pa_cl_vte_cntl.vtx_xy_fmt && pa_cl_vte_cntl.vtx_w0_fmt) {
-      f32 guard_band_bottom = 0.0f;
-      if (regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().vtx_window_offset_enable &&
-          !window_offset_in_edram_base) {
-        guard_band_bottom += static_cast<f32>(window_y_offset);
-      }
-      if (regs.Get<xenos::reg::PA_SU_VTX_CNTL>().pix_center == xenos::PixelCenter::kD3DZero) {
-        guard_band_bottom += 0.5f;
-      }
-      if (pa_cl_vte_cntl.vport_y_offset_ena) {
-        guard_band_bottom += regs.Get<f32>(xenos::Register::PA_CL_VPORT_YOFFSET);
-      }
-      f32 scale_y_abs = pa_cl_vte_cntl.vport_y_scale_ena
-                            ? std::abs(regs.Get<f32>(xenos::Register::PA_CL_VPORT_YSCALE))
-                            : 1.0f;
-      guard_band_bottom +=
-          rex::clamp_float(scale_y_abs * regs.Get<f32>(xenos::Register::PA_CL_GB_VERT_CLIP_ADJ),
-                           0.0f, static_cast<f32>(xenos::kTexture2DCubeMaxWidthHeight));
-      // The rows with their centers above the edge. max drops NaN and values below 0.
-      max_y = static_cast<u32>(
-          std::min(static_cast<f32>(max_y), std::ceil(std::max(0.0f, guard_band_bottom - 0.5f))));
-    }
   } else {
+    auto pa_cl_vte_cntl = regs.Get<xenos::reg::PA_CL_VTE_CNTL>();
     f32 viewport_bottom = 0.0f;
     if (regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().vtx_window_offset_enable &&
         !window_offset_in_edram_base) {

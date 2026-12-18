@@ -195,15 +195,6 @@ class DeferredCommandList {
     args.aligned_destination_buffer_offset = aligned_destination_buffer_offset;
   }
 
-  void D3DSetPredication(ID3D12Resource* buffer, UINT64 aligned_buffer_offset,
-                         D3D12_PREDICATION_OP operation) {
-    auto& args = *reinterpret_cast<D3DSetPredicationArguments*>(
-        WriteCommand(Command::kD3DSetPredication, sizeof(D3DSetPredicationArguments)));
-    args.buffer = buffer;
-    args.aligned_buffer_offset = aligned_buffer_offset;
-    args.operation = operation;
-  }
-
   void D3DIASetIndexBuffer(const D3D12_INDEX_BUFFER_VIEW* view) {
     auto& args = *reinterpret_cast<D3D12_INDEX_BUFFER_VIEW*>(
         WriteCommand(Command::kD3DIASetIndexBuffer, sizeof(D3D12_INDEX_BUFFER_VIEW)));
@@ -269,21 +260,6 @@ class DeferredCommandList {
     if (depth_stencil_descriptor != nullptr) {
       args.depth_stencil_descriptor.ptr = depth_stencil_descriptor->ptr;
     }
-  }
-
-  void D3DResolveSubresourceRegion(ID3D12Resource* dst_resource, UINT dst_subresource, UINT dst_x,
-                                   UINT dst_y, ID3D12Resource* src_resource, UINT src_subresource,
-                                   DXGI_FORMAT format, D3D12_RESOLVE_MODE resolve_mode) {
-    auto& args = *reinterpret_cast<D3DResolveSubresourceRegionArguments*>(WriteCommand(
-        Command::kD3DResolveSubresourceRegion, sizeof(D3DResolveSubresourceRegionArguments)));
-    args.dst_resource = dst_resource;
-    args.dst_subresource = dst_subresource;
-    args.dst_x = dst_x;
-    args.dst_y = dst_y;
-    args.src_resource = src_resource;
-    args.src_subresource = src_subresource;
-    args.format = format;
-    args.resolve_mode = resolve_mode;
   }
 
   void D3DOMSetStencilRef(UINT stencil_ref) {
@@ -517,14 +493,12 @@ class DeferredCommandList {
     kD3DBeginQuery,
     kD3DEndQuery,
     kD3DResolveQueryData,
-    kD3DSetPredication,
     kD3DIASetIndexBuffer,
     kD3DIASetPrimitiveTopology,
     kD3DIASetVertexBuffers,
     kD3DOMSetBlendFactor,
     kD3DOMSetRenderTargets,
     kD3DOMSetStencilRef,
-    kD3DResolveSubresourceRegion,
     kD3DOMSetFrontAndBackStencilRef,
     kD3DRSSetDepthBias,
     kD3DResourceBarrier,
@@ -629,12 +603,6 @@ class DeferredCommandList {
     UINT start_instance_location;
   };
 
-  struct D3DSetPredicationArguments {
-    ID3D12Resource* buffer;
-    UINT64 aligned_buffer_offset;
-    D3D12_PREDICATION_OP operation;
-  };
-
   struct D3DQueryArguments {
     ID3D12QueryHeap* query_heap;
     D3D12_QUERY_TYPE type;
@@ -683,18 +651,6 @@ class DeferredCommandList {
   struct SetDescriptorHeapsArguments {
     ID3D12DescriptorHeap* cbv_srv_uav_descriptor_heap;
     ID3D12DescriptorHeap* sampler_descriptor_heap;
-  };
-
-  /** The whole source subresource, as no source rectangle is passed. */
-  struct D3DResolveSubresourceRegionArguments {
-    ID3D12Resource* dst_resource;
-    UINT dst_subresource;
-    UINT dst_x;
-    UINT dst_y;
-    ID3D12Resource* src_resource;
-    UINT src_subresource;
-    DXGI_FORMAT format;
-    D3D12_RESOLVE_MODE resolve_mode;
   };
 
   struct D3DSetSamplePositionsArguments {

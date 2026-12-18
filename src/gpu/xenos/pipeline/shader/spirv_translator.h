@@ -20,7 +20,6 @@
 #include <utility>
 #include <vector>
 
-#include "gpu/xenos/pipeline/shader/alu_precision.h"
 #include "gpu/xenos/pipeline/shader/spirv_builder.h"
 #include "gpu/xenos/pipeline/shader/translator.h"
 #include <rex/xenos/fetch.h>
@@ -42,7 +41,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * Added to PipelineDescription::kVersion for the pipeline storage version. Only ever increase
      * it, on incompatible layout changes.
      */
-    static constexpr u32 kVersion = 16;
+    static constexpr u32 kVersion = 15;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
     enum class DepthStencilMode : u32 {
@@ -82,12 +81,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
        * and kCullAsClipDistanceInside otherwise, for hosts without cull distances.
        */
       u32 cull_distances_as_clip : 1;
-      /** draw_state::DrawClipping fields, clip and cull distances from the raw position. */
-      u32 z_clip_distances : 1;
-      u32 z_clip_near_at_minus_w : 1;
-      u32 guard_band_clip_distances : 1;
-      u32 discard_band_cull_distances : 1;
-      u32 : 1;
       /**
        * Writes a copy of every interpolator after the other outputs, for the Flat inputs of
        * PixelShaderModification::interpolators_flat. Rectangle lists copy the first guest vertex to
@@ -95,18 +88,13 @@ class SPIRVShaderTranslator : public ShaderTranslator {
        */
       u32 flat_interpolator_copies : 1;
       /**
-       * With SetFetch2DAs3D, a 2D fetch of the shader reads a 3D or stacked texture, so the 2D
-       * fetches are 3D ones with Z from the third source component.
-       */
-      u32 fetch_2d_as_3d : 1;
-      /**
-       * Bit 46, SQ_PROGRAM_CNTL::gen_index_vtx. Vertex shaders and memory export compute shaders
-       * write the vertex index before the base offset, masked to 24 bits, to r2.x.
+       * SQ_PROGRAM_CNTL::gen_index_vtx. Vertex shaders and memory export compute shaders write the
+       * vertex index before the base offset, masked to 24 bits, to r2.x.
        */
       u32 gen_index_vtx : 1;
       /**
-       * Bit 47, PA_SU_SC_MODE_CNTL::persp_corr_dis. Divides the position and the clip distances
-       * by |W|, so the host interpolates in screen space and clips in the same place.
+       * PA_SU_SC_MODE_CNTL::persp_corr_dis. Divides the position and the clip distances by |W|, so
+       * the host interpolates in screen space and clips in the same place.
        */
       u32 persp_corr_dis : 1;
     } vertex;
@@ -119,7 +107,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       u32 param_gen_interpolator : 4;
       /** Set for point primitives and clear for others when param_gen_enable is set. */
       u32 param_gen_point : 1;
-      DepthStencilMode depth_stencil_mode : 2;
+      DepthStencilMode depth_stencil_mode : 3;
       /**
        * Host render targets, a bit per render target, from
        * draw_state::GetMinMaxSourceAlphaPremultiplyMasks.
@@ -137,19 +125,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
        * source alpha, undoing the 16-bit fixed divide by 32.
        */
       u32 premultiply_source_alpha_fixed16_scaled : xenos::kMaxColorRenderTargets;
-      /** Bit 61, host render targets only, as vertex.fetch_2d_as_3d. */
-      u32 fetch_2d_as_3d : 1;
       /**
-       * Bit 62, host render targets only. Reads a Flat copy of every interpolator after the other
-       * inputs, and takes it for the interpolators in SystemConstants::interpolators_flat.
+       * Host render targets only. Reads a Flat copy of every interpolator after the other inputs,
+       * and takes it for the interpolators in SystemConstants::interpolators_flat.
        */
       u32 interpolators_flat : 1;
-      /**
-       * Bit 63 on both render target paths. Interpolates the non-centroid interpolators from their
-       * per-vertex values with the barycentric coordinates, needs
-       * Features::fragment_shader_barycentric. Filled triangles only.
-       */
-      u32 precise_interpolation : 1;
     } pixel;
     /**
      * Pixel modification on the fragment shader interlock. The fields after param_gen_point reuse
@@ -174,8 +154,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       u32 rt0_format : xenos::kColorRenderTargetFormatBits;
       u32 rt1_format : xenos::kColorRenderTargetFormatBits;
       u32 rt2_format : xenos::kColorRenderTargetFormatBits;
-      /** As in pixel. */
-      u32 precise_interpolation : 1;
     } pixel_interlock;
     u64 value = 0;
 
@@ -183,25 +161,14 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       REX_STATIC_ASSERT_SIZE(*this, sizeof(value));
     }
 
-    /** User clip planes in clip mode, the first clipping distances. */
-    u32 GetVertexUserClipDistanceCount() const {
+    /** Distances that clip: the user clip planes in clip mode. */
+    u32 GetVertexClippingDistanceCount() const {
       return vertex.user_clip_plane_cull ? 0 : vertex.user_clip_plane_count;
     }
-    /** Raw position Z, then guard band, clip distances after the user clip plane ones. */
-    u32 GetVertexRawClipDistanceCount() const {
-      return (vertex.z_clip_distances ? 2 : 0) + (vertex.guard_band_clip_distances ? 4 : 0);
-    }
-    /** Distances that clip: the user clip planes in clip mode, then the raw position ones. */
-    u32 GetVertexClippingDistanceCount() const {
-      return GetVertexUserClipDistanceCount() + GetVertexRawClipDistanceCount();
-    }
-    /**
-     * Distances that cull: the user clip planes in cull mode, the vertex kill one, then the
-     * discard band ones.
-     */
+    /** Distances that cull: the user clip planes in cull mode, then the vertex kill one. */
     u32 GetVertexCullingDistanceCount() const {
       return (vertex.user_clip_plane_cull ? vertex.user_clip_plane_count : 0) +
-             vertex.vertex_kill_and + (vertex.discard_band_cull_distances ? 4 : 0);
+             vertex.vertex_kill_and;
     }
     /** Host gl_ClipDistance size, the culling distances follow with cull_distances_as_clip. */
     u32 GetVertexClipDistanceCount() const {
@@ -349,12 +316,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     /** 1 bit per texture fetch constant that references a draw resolution scaled texture. */
     u32 textures_resolution_scaled;
     /**
-     * 1 bit per texture fetch constant that references a 2D draw resolution scaled resolve texture
-     * the guest size of the scissor, for fetches at the guest pixel restoring the host pixel's
-     * place.
-     */
-    u32 textures_scissor_sized;
-    /**
      * Interpolators with their SQ_INTERPOLATOR_CNTL::param_shade bit clear, taken from their Flat
      * copy by pixel shaders with Modification::pixel interpolators_flat.
      */
@@ -437,13 +398,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * Integer num_format on fixed-point textures, accessed as uint4[8] (std140). Each dword
      * packs the scale that turns normalized host samples back into guest integer values,
      * 5 bits per component: bits 0:3 = component bits - 1, bit 4 = signed. Zero means no scale.
-     * With SetTextureFixedGuestValues, the conversion of GetTextureFixedConversionBits. With
-     * SetTexturePointSnap, kTextureConversionPointSampledBit for a point sampled fetch constant.
+     * The SPIR-V translator reads the conversion of GetTextureFixedConversionBits instead.
      */
     alignas(16) u32 texture_integer_scale_bits[32];
-
-    /** PA_CL_GB_HORZ_CLIP_ADJ, PA_CL_GB_VERT_CLIP_ADJ, PA_CL_GB_HORZ_DISC_ADJ, VERT_DISC_ADJ. */
-    alignas(16) f32 guard_band_adj[4];
 
     /**
      * Host render targets with SetFloat16RenderTargetBits, a bit per 16-bit float render target
@@ -537,15 +494,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     bool demote_to_helper_invocation;
     bool sample_rate_shading;
 
-    bool fragment_shader_barycentric;
-
     /**
      * Keeps whole quads executing after the early interlock depth test with quad swaps rather than
      * fine derivatives. Configuration, off in both constructors.
      */
     bool interlock_quad_swaps;
-    /** Host shader stages with subgroup votes, from GetSubgroupVoteStages. */
-    VkShaderStageFlags subgroup_vote_stages;
   };
 
   SPIRVShaderTranslator(const Features& features, bool native_2x_msaa_with_attachments,
@@ -562,52 +515,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
                                          Shader::HostVertexShaderType host_vertex_shader_type =
                                              Shader::HostVertexShaderType::kVertex) const override;
   u64 GetDefaultPixelShaderModification(u32 dynamic_addressable_register_count) const override;
-
-  /**
-   * Filters 2D texture fetches with register gradients and a computed LOD with the console's
-   * anisotropic taps, each sampled with an explicit LOD, as GetRegisterGradientAnisoTaps in
-   * gpu/xenos/texture_register_gradient_aniso.h. Off, the host filters them with the gradients.
-   */
-  void SetRegisterGradientAniso(bool enabled) { register_gradient_aniso_ = enabled; }
-  bool IsRegisterGradientAniso() const { return register_gradient_aniso_; }
-
-  /**
-   * Gives pixel shaders whose PsParamGen position X or Y may reach a rounding-sensitive use the
-   * guest pixel's position at resolution scale, and 2D fetches at coordinates only from that
-   * position the host pixel's place within the guest texel when the texture is in
-   * SystemConstants::textures_scissor_sized. Off, only memory exporting shaders get the guest
-   * pixel's position.
-   */
-  void SetResolutionScaleParamGenGuestPixel(bool enabled) {
-    resolution_scale_param_gen_guest_pixel_ = enabled;
-  }
-  bool IsResolutionScaleParamGenGuestPixel() const {
-    return resolution_scale_param_gen_guest_pixel_;
-  }
-
-  /**
-   * Keeps a fraction of a guest texel added to the PsParamGen position at the host pixel within the
-   * host texel, for 2D fetches at coordinates only from the position that step by one host texel
-   * per host pixel at resolution scale.
-   */
-  void SetResolutionScaleParamGenTexelFraction(bool enabled) {
-    resolution_scale_param_gen_texel_fraction_ = enabled;
-  }
-  bool IsResolutionScaleParamGenTexelFraction() const {
-    return resolution_scale_param_gen_texel_fraction_;
-  }
-
-  /**
-   * Takes the pixel shader interpolant components that may reach a vertex fetch address at the
-   * guest pixel center through their derivatives at resolution scale, rather than at the host
-   * pixel.
-   */
-  void SetResolutionScaleVertexFetchGuestCenter(bool enabled) {
-    resolution_scale_vertex_fetch_guest_center_ = enabled;
-  }
-  bool IsResolutionScaleVertexFetchGuestCenter() const {
-    return resolution_scale_vertex_fetch_guest_center_;
-  }
 
   /**
    * Host render targets: the pixel shader writes the float16 bits of the color, divided by 65535,
@@ -633,21 +540,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   static constexpr f32 kFloat16BitsUnorm16Scale = 1.0f / 65535.0f;
 
   /**
-   * Decides predicated execs, calls, jumps and loop breaks for the whole subgroup with subgroup
-   * votes, as the console decides them for each vector of 64 invocations, in the stages of
-   * Features::subgroup_vote_stages. Off, each invocation decides them alone.
-   */
-  void SetSubgroupVoteControlFlow(bool enabled) { subgroup_vote_control_flow_ = enabled; }
-  bool IsSubgroupVoteControlFlow() const { return subgroup_vote_control_flow_; }
-
-  /** Host shader stages with subgroup votes, none below SPIR-V 1.3 or without vote operations. */
-  static constexpr VkShaderStageFlags GetSubgroupVoteStages(
-      unsigned int spirv_version, VkSubgroupFeatureFlags supported_operations,
-      VkShaderStageFlags supported_stages) {
-    return (spirv_version >= spv::Spv_1_3 && (supported_operations & VK_SUBGROUP_FEATURE_VOTE_BIT))
-               ? supported_stages
-               : 0;
-  }
 
   /**
    * Adds the param_gen_window_offset system constant to the PsParamGen position, for draws with
@@ -679,50 +571,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    */
   void SetHostRenderTargetExactUnorm(bool enabled) { host_render_target_exact_unorm_ = enabled; }
   bool IsHostRenderTargetExactUnorm() const { return host_render_target_exact_unorm_; }
-
-  /**
-   * Binds 3D textures for the 2D fetches and getCompTexLOD2D of every shader, and in the
-   * modifications with fetch_2d_as_3d, fetches them as 3D with Z from the third source component.
-   * Not for pixel shaders on the fragment shader interlock, which have no modification bit for it.
-   */
-  void SetFetch2DAs3D(bool enabled) { fetch_2d_as_3d_ = enabled; }
-  bool IsFetch2DAs3D() const { return fetch_2d_as_3d_; }
-  /**
-   * Converts fixed-point texture fetches to the console's values with the conversion
-   * GetTextureFixedConversionBits packs in texture_integer_scale_bits, as ConvertTextureNormalized
-   * and ConvertTextureInteger in gpu/xenos/texture_fixed_conversion.h, and unsigned-biased
-   * components as DecodeTextureUnsignedBiased. Off, the system constant holds GetIntegerScaleBits.
-   */
-  void SetTextureFixedGuestValues(bool enabled) { texture_fixed_guest_values_ = enabled; }
-  bool IsTextureFixedGuestValues() const { return texture_fixed_guest_values_; }
-  /**
-   * Fetches normalized 2D textures with point sampled fetch constants, by
-   * kTextureConversionPointSampledBit in texture_integer_scale_bits, at the center of the texel
-   * their coordinates fall in rather than with kTextureCoordinateRoundingOffset. Only for fetch
-   * instructions that may point sample.
-   */
-  void SetTexturePointSnap(bool enabled) { texture_point_snap_ = enabled; }
-  bool IsTexturePointSnap() const { return texture_point_snap_; }
-  /**
-   * Applies the trilinear threshold of the fetch constant's tri_clamp, as GetTriClampLOD in
-   * gpu/xenos/texture_tri_clamp.h, to tfetch instructions whose mip filter may be linear: to an
-   * explicit LOD, and to the host's LOD of the gradients of a computed one by scaling them as
-   * GetTriClampGradientScale.
-   */
-  void SetTextureTriClamp(bool enabled) { texture_tri_clamp_ = enabled; }
-  bool IsTextureTriClamp() const { return texture_tri_clamp_; }
-  /**
    * With draw resolution scaling, fetches of resolution scaled textures take their offsets in host
    * texels and getWeights its weights between host texels, as GetTextureResolutionScaleAxes. On by
    * default.
    */
   void SetScaledTextureOffsets(bool enabled) { scaled_texture_offsets_ = enabled; }
   bool IsScaledTextureOffsets() const { return scaled_texture_offsets_; }
-  /** Whether SetFetch2DAs3D applies to shaders of the type on this render target path. */
-  bool IsFetch2DAs3DPossible(bool is_pixel_shader) const {
-    return fetch_2d_as_3d_ && (!is_pixel_shader || !edram_fragment_shader_interlock_);
-  }
-
   static constexpr u32 GetSharedMemoryStorageBufferCountLog2(u32 max_storage_buffer_range) {
     if (max_storage_buffer_range >= 512 * 1024 * 1024) {
       return 0;
@@ -823,17 +677,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   static spv::Id Float7e3To32(SPIRVBuilder& builder, spv::Id f10_uint_scalar, u32 f10_shift,
                               bool result_as_uint, spv::Id ext_inst_glsl_std_450);
   /**
-   * Packs two floats as Xenos float16, as PackHalf2x16 but with the extended range, where exponent
-   * 31 holds finite values up to 131008. NaN becomes 0 and larger magnitudes saturate. See
-   * float16_extended_range.h.
-   *
-   * @param float2 32 bit float2 to pack, x in the low half.
-   * @param ext_inst_glsl_std_450 ID of the imported GLSL.std.450 instruction set.
-   * @return ID of the packed uint.
-   */
-  static spv::Id Float32x2ToFloat16x2ExtendedRange(SPIRVBuilder& builder, spv::Id float2,
-                                                   spv::Id ext_inst_glsl_std_450);
-  /**
    * Unpacks two Xenos float16 values with the extended range, as UnpackHalf2x16 but with exponent
    * 31 read as finite values.
    *
@@ -911,9 +754,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   /**
    * Vfetch_full computes `base + index * stride` in dwords for the following vfetch_mini. The base
    * is bits 2:31 of fetch constant word 0 and the endianness is bits 0:1 of word 1. The index is
-   * converted as floor(index + 0.5). Words outside the buffer are not bound checked. Float16 is
-   * converted as GLSL float16, or with the Xenos extended range with float16_extended_range. Signed
-   * normalized values map both -(2^(n-1)) and -(2^(n-1)-1) to -1.
+   * converted as floor(index + 0.5). Words outside the buffer are not bound checked. The extended
+   * range Xenos float16 is converted as GLSL float16. Signed normalized values map both -(2^(n-1))
+   * and -(2^(n-1)-1) to -1.
    */
   void ProcessVertexFetchInstruction(const ParsedVertexFetchInstruction& instr) override;
   void ProcessTextureFetchInstruction(const ParsedTextureFetchInstruction& instr) override;
@@ -985,15 +828,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     return depth_stencil_mode == Modification::DepthStencilMode::kFloat24Truncating ||
            depth_stencil_mode == Modification::DepthStencilMode::kFloat24Rounding;
   }
-  /** Whether the 2D fetches of the translation are 3D ones. */
-  bool AreFetches2DAs3D() const {
-    if (!IsFetch2DAs3DPossible(IsPixelShader())) {
-      return false;
-    }
-    Modification modification = GetSPIRVShaderModification();
-    return IsPixelShader() ? modification.pixel.fetch_2d_as_3d != 0
-                           : modification.vertex.fetch_2d_as_3d != 0;
-  }
   bool IsSampleRate() const {
     REX_ASSERT(IsPixelShader());
     return IsSampleRateShading(GetSPIRVShaderModification(), edram_fragment_shader_interlock_,
@@ -1004,22 +838,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     Modification modification = GetSPIRVShaderModification();
     return IsVertexShader() ? modification.vertex.interpolator_mask
                             : modification.pixel.interpolator_mask;
-  }
-
-  /**
-   * Returns the PS interpolators read as float4[3] PerVertexKHR arrays and interpolated with the
-   * barycentric coordinates. Centroid interpolators keep the fixed-function interpolation.
-   */
-  u32 GetPerVertexInterpolatorMask() const {
-    if (!IsPixelShader() || is_depth_only_fragment_shader_ ||
-        !features_.fragment_shader_barycentric) {
-      return 0;
-    }
-    Modification modification = GetSPIRVShaderModification();
-    if (!modification.pixel.precise_interpolation) {
-      return 0;
-    }
-    return modification.pixel.interpolator_mask & ~modification.pixel.interpolators_centroid;
   }
 
   /**
@@ -1045,18 +863,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * PsParamGen need not be written.
    */
   u32 GetPSParamGenInterpolator() const;
-  /**
-   * Whether the PsParamGen position is the guest pixel's, rather than keeping the host pixel's
-   * place within the guest pixel.
-   */
-  bool IsPSParamGenPositionGuestPixel() const;
-  /**
-   * Returns the axes, bit 0 for X and bit 1 for Y, of the coordinates of a 2D texture fetch that
-   * may be calculated only from the PsParamGen position, on axes with resolution scale.
-   */
-  u32 GetParamGenTextureFetchAxes(const ParsedTextureFetchInstruction& instr) const;
-  /** Whether interpolants that may reach a vertex fetch address are taken at the guest center. */
-  bool IsGuestPixelCenterVertexFetchNeeded() const;
 
   /** Starts a new block when the last instruction, such as OpBranch, terminated the current one. */
   void StartNewBlockIfTerminated();
@@ -1119,32 +925,16 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    *
    * @param bool_constant_index Index of the bool constant for a bool conditional.
    * @param condition Condition the exec requires.
-   * @param is_jump With subgroup votes, a predicated jump is taken only if all lanes pass, and
-   * other predicated control flow runs if any lane passes.
    */
   void UpdateExecConditionals(ParsedExecInstruction::Type type, u32 bool_constant_index,
-                              bool condition, bool is_jump = false);
-  /** Which lanes pass a predicate check. */
-  enum class PredicateVote : u8 {
-    /** Each lane where the predicate matches. */
-    kPerLane,
-    /** The whole subgroup if the predicate matches in any lane. */
-    kAny,
-    /** The whole subgroup only if the predicate matches in all lanes. */
-    kAll,
-  };
+                              bool condition);
   /**
    * Opens or reopens the predicate check conditional that a non control flow instruction is
    * emitted in.
    *
    * @param condition Predicate value the instruction requires.
    */
-  void UpdateInstructionPredication(bool predicated, bool condition,
-                                    PredicateVote vote = PredicateVote::kPerLane);
-  /** Whether predicated control flow of the current shader is decided for the whole subgroup. */
-  bool UsesSubgroupVotes() const;
-  /** Whether the predicate equals the condition in any or in all lanes of the subgroup. */
-  spv::Id SubgroupVotePredicate(bool condition, bool all);
+  void UpdateInstructionPredication(bool predicated, bool condition);
   /** Closes the instruction level predicate conditional so control flow code is not predicated. */
   void CloseInstructionPredication();
   /** Closes conditionals opened by exec and the instructions within it, but not by labels. */
@@ -1200,8 +990,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * -Infinity...-0 mapping to the minimum and +NaN to the maximum.
    *
    * @param value Float vector or scalar for the used components, or spv::NoResult for no store.
-   * @param can_store_memexport_address Whether an eA write is stored, see CanStoreMemExportAddress
-   * and CanStoreScalarMemExportAddress.
+   * @param can_store_memexport_address Whether an eA write is stored.
    */
   void StoreResult(const InstructionResult& result, spv::Id value,
                    bool can_store_memexport_address = false);
@@ -1216,6 +1005,19 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * @return ID of the product, or +0 when an operand is 0.
    */
   spv::Id ZeroIfAnyOperandIsZero(spv::Id value, spv::Id operand_0_abs, spv::Id operand_1_abs);
+
+  /** Emits the shared ALU code steps, see alu_precision_code.h. */
+  class ALUCodeEmitter;
+  /**
+   * Guest ALU sums and products of floats or float vectors. In vertex shaders they are cut toward
+   * zero as the console does, with the steps of alu_precision_code.h, and in pixel shaders they are
+   * the host's.
+   */
+  spv::Id ALUAdd(spv::Id a, spv::Id b);
+  spv::Id ALUSubtract(spv::Id a, spv::Id b);
+  spv::Id ALUMultiply(spv::Id a, spv::Id b);
+  /** Only in vertex shaders. */
+  spv::Id ALUMultiplyAdd(spv::Id a, spv::Id b, spv::Id c);
   /**
    * Conditionally discards the current fragment and changes the build point. Outstanding memory
    * exports are performed first.
@@ -1254,29 +1056,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * @return The rounded result. Infinity, NaN and signed zero are unchanged.
    */
   spv::Id ReduceFloatPrecision(spv::Id value, u32 mantissa_bits);
-
-  /** Emits the shared ALU precision code steps, see alu_precision_code.h. */
-  class ALUCodeEmitter;
-  /** Whether alu_round_toward_zero applies, to vertex shaders only. */
-  bool RoundsTowardZero() const { return alu_precision_.round_toward_zero && IsVertexShader(); }
-  /**
-   * Whether sums and products of the current ALU operation are stepped toward zero. Not the
-   * toward zero rounding mode, which would also round the host's own math such as fetch
-   * normalization and the viewport transform.
-   */
-  bool StepsTowardZero() const {
-    return RoundsTowardZero() &&
-           (alu_precision_.all_vertex_results || alu_result_rounding_sensitive_);
-  }
-  /** Guest ALU sums and products of floats or float vectors, see RoundsTowardZero. */
-  spv::Id ALUAdd(spv::Id a, spv::Id b);
-  spv::Id ALUSubtract(spv::Id a, spv::Id b);
-  spv::Id ALUMultiply(spv::Id a, spv::Id b);
-  /**
-   * RCP, RSQ, SQRT, EXP or LOG of a float: the console's estimate with alu_exact_scalar_estimates
-   * for vertex shader results it applies to, otherwise the host result rounded to 21 mantissa bits.
-   */
-  spv::Id ScalarEstimate(alu::ScalarEstimateOp op, spv::Id value);
   /**
    * Returns the float to write to the previous scalar register and the destination, or
    * spv::NoResult when it is ps itself in the retain_prev case. The result is a SPIR-V ID.
@@ -1387,43 +1166,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
                           spv::Id image_unsigned, spv::Id image_signed, spv::Id sampler,
                           spv::Id is_all_signed);
   /**
-   * Returns the float ID of the LOD the host computes from the implicit derivatives of the
-   * coordinates of a fetch of the dimension: of the 3D image or the stacked one by data_is_3d.
-   */
-  spv::Id QueryTextureFetchLOD(xenos::FetchOpDimension dimension, const spv::Id (&coordinates)[3],
-                               spv::Id image_2d_array_or_cube_unsigned,
-                               spv::Id image_2d_array_or_cube_signed, spv::Id image_3d_unsigned,
-                               spv::Id image_3d_signed, spv::Id sampler, spv::Id data_is_3d,
-                               spv::Id is_all_signed);
-  /** Reports whether a texture fetch takes its LOD from implicit or register gradients. */
-  bool TextureFetchUsesComputedLOD(const ParsedTextureFetchInstruction& instr) const {
-    return instr.attributes.use_computed_lod &&
-           (IsPixelShader() || instr.attributes.use_register_gradients);
-  }
-  /**
-   * With subgroup votes, whether a predicated pixel shader texture fetch taking gradients runs for
-   * the whole subgroup if any lane passes, so the gradients come from the whole quad.
-   */
-  bool IsTextureFetchRunForSubgroup(const ParsedTextureFetchInstruction& instr) const {
-    return instr.is_predicated && IsPixelShader() && UsesSubgroupVotes() &&
-           (instr.opcode == xenos::ucode::FetchOpcode::kGetTextureGradients ||
-            ((instr.opcode == xenos::ucode::FetchOpcode::kTextureFetch ||
-              instr.opcode == xenos::ucode::FetchOpcode::kGetTextureComputedLOD ||
-              instr.opcode == xenos::ucode::FetchOpcode::kGetTextureBorderColorFrac) &&
-             TextureFetchUsesComputedLOD(instr)));
-  }
-  /** Stores a texture fetch result, only where the predicate passes when run for the subgroup. */
-  void StoreTextureFetchResult(const ParsedTextureFetchInstruction& instr, spv::Id value,
-                               bool run_for_subgroup);
-  /**
-   * Returns the explicit LOD, or the bias of a computed one: the LOD bias of the fetch constant,
-   * the register LOD and the LOD bias of the instruction.
-   *
-   * @param fetch_constant_word_4_signed Word 4 of the fetch constant as a signed integer ID.
-   */
-  /**
-   * Converts the fixed-point result components after the signs with
-   * SetTextureFixedGuestValues.
+   * Converts the fixed-point result components after the signs to the console's values with the
+   * conversion GetTextureFixedConversionBits packs in texture_integer_scale_bits, as
+   * ConvertTextureNormalized and ConvertTextureInteger in gpu/xenos/texture_fixed_conversion.h.
    *
    * @param integer_scale_bits_packed The fetch constant's GetTextureFixedConversionBits.
    * @param result_components The components of result to replace.
@@ -1431,41 +1176,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   void ConvertTextureFixedGuestValues(const ParsedTextureFetchInstruction& instr,
                                       bool use_computed_lod, spv::Id integer_scale_bits_packed,
                                       u32 result_components, spv::Id (&result)[4]);
-  spv::Id TextureFetchLOD(const ParsedTextureFetchInstruction& instr,
-                          spv::Id fetch_constant_word_4_signed);
-  /** Whether SetTextureTriClamp may change a fetch: a tfetch whose mip filter may be linear. */
-  bool IsTextureTriClampPossible(const ParsedTextureFetchInstruction& instr) const {
-    return texture_tri_clamp_ && instr.opcode == xenos::ucode::FetchOpcode::kTextureFetch &&
-           (instr.attributes.mip_filter == xenos::TextureFilter::kLinear ||
-            instr.attributes.mip_filter == xenos::TextureFilter::kUseFetchConst);
-  }
-  /** The trilinear threshold of a fetch, as GetTextureFetchTriClamp. */
-  struct TextureTriClamp {
-    /** Bool ID, true with a linear mip filter and a nonzero tri_clamp. */
-    spv::Id active = spv::NoResult;
-    /** Float IDs of the scale and offset of the fraction in GetTriClampLOD. */
-    spv::Id scale = spv::NoResult;
-    spv::Id offset = spv::NoResult;
-  };
-  /**
-   * Loads the tri_clamp of the fetch constant with SetTextureTriClamp, leaving it inactive without
-   * the setting or when the instruction's mip filter is neither linear nor the fetch constant's.
-   *
-   * @param fetch_constant_word_3 Word 3 of the fetch constant as an unsigned integer ID.
-   */
-  TextureTriClamp LoadTextureTriClamp(const ParsedTextureFetchInstruction& instr,
-                                      spv::Id fetch_constant_word_3);
-  /** Returns the float ID of the LOD with the threshold where it is active, as GetTriClampLOD. */
-  spv::Id TextureTriClampLOD(const TextureTriClamp& tri_clamp, spv::Id lod);
-  /**
-   * Computes getBCF from the coordinates, filters, clamp modes and size, like
-   * GetTextureBorderColorFrac in gpu/xenos/texture_border_color_frac.h.
-   *
-   * @param lane_0_out Receives the float ID of X.
-   * @param lanes_1_3_out Receives the float ID of Y, Z and W.
-   */
-  void TextureBorderColorFrac(const ParsedTextureFetchInstruction& instr, spv::Id& lane_0_out,
-                              spv::Id& lanes_1_3_out);
 
   spv::Id LoadMSAASamplesFromFlags();
   /** Reports whether the modification has no depth and stencil test. */
@@ -1561,7 +1271,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   void FSILoadLateDepthAndSlope();
   /**
    * Returns the first and second 32 bits as two uints. NaN is flushed to 0 rather than the minimum
-   * value. Float16 uses the Xenos extended range only with float16_extended_range_render_targets.
+   * value, and the extended range Xenos float16 is unsupported.
    *
    * @param format_with_flags Uint ID of the color format with flags.
    * @param format The known format, to emit only its code, or empty to switch on the flags.
@@ -1795,7 +1505,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantPointConstantDiameter,
     kSystemConstantPointScreenDiameterToNDCRadius,
     kSystemConstantTexturesResolutionScaled,
-    kSystemConstantTexturesScissorSized,
     kSystemConstantInterpolatorsFlat,
     kSystemConstantTextureSwizzledSigns,
     kSystemConstantTextureSwizzles,
@@ -1818,7 +1527,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantEDRAMRTClamp,
     kSystemConstantEDRAMBlendConstant,
     kSystemConstantTextureIntegerScaleBits,
-    kSystemConstantGuardBandAdj,
     kSystemConstantColorFloat16Bits,
     kSystemConstantColorAlphaExpBias,
     kSystemConstantZpdCounterIndex,
@@ -1860,12 +1568,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id input_sample_id_;
   /** int[1], PS only when needed. */
   spv::Id input_sample_mask_;
-  /** float3 gl_BaryCoordKHR, PS only with per-vertex interpolators. */
-  spv::Id input_barycentric_coordinates_;
 
   /**
-   * float4 indexed by the guest interpolator index, spv::NoResult for unneeded ones, or float4[3]
-   * for the PS interpolators in GetPerVertexInterpolatorMask. Adreno
+   * float4 indexed by the guest interpolator index, spv::NoResult for unneeded ones. Adreno
    * requires separate variables in both stages, including the geometry shader, because it does not
    * link consecutive locations as array elements.
    */
@@ -1920,30 +1625,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id var_main_tfetch_gradients_h_;
   spv::Id var_main_tfetch_gradients_v_;
   spv::Id var_main_registers_;
-  /** uint4[32] coefficients of the console's estimates, created on first use. */
-  std::array<spv::Id, alu::kScalarEstimateOpCount> var_main_estimate_coefficients_;
-  /** Taken from GetAluPrecision when the translation starts. */
-  alu::Precision alu_precision_;
-  /** Taken from IsFloat16ExtendedRange when the translation starts. */
-  bool float16_extended_range_ = false;
-  /** Taken from IsFloat16ExtendedRangeRenderTargets when the translation starts. */
-  bool float16_extended_range_render_targets_ = false;
-  /** Set by SetRegisterGradientAniso. */
-  bool register_gradient_aniso_ = false;
-  /** Set by SetResolutionScaleParamGenGuestPixel. */
-  bool resolution_scale_param_gen_guest_pixel_ = false;
-  /** Set by SetResolutionScaleParamGenTexelFraction. */
-  bool resolution_scale_param_gen_texel_fraction_ = false;
-  /** Set by SetResolutionScaleVertexFetchGuestCenter. */
-  bool resolution_scale_vertex_fetch_guest_center_ = false;
   /** Set by SetFloat16RenderTargetBits. */
   bool float16_render_target_bits_ = false;
   /** Set by SetFixed16S5Point10. */
   bool fixed16_s5_10_ = false;
   /** Set by SetFixed16RemapPerChannel. */
   bool fixed16_remap_per_channel_ = false;
-  /** Set by SetSubgroupVoteControlFlow. */
-  bool subgroup_vote_control_flow_ = false;
   /** Set by SetWindowOffsetInEDRAMBase. */
   bool window_offset_in_edram_base_ = false;
   /** Set by SetInterlockFixedPointBlend. */
@@ -1952,18 +1639,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool interlock_zpd_counter_ = false;
   /** Set by SetHostRenderTargetExactUnorm. */
   bool host_render_target_exact_unorm_ = false;
-  /** Set by SetFetch2DAs3D. */
-  bool fetch_2d_as_3d_ = false;
   /** Set by SetScaledTextureOffsets. */
   bool scaled_texture_offsets_ = true;
-  /** Set by SetTextureFixedGuestValues. */
-  bool texture_fixed_guest_values_ = false;
-  /** Set by SetTexturePointSnap. */
-  bool texture_point_snap_ = false;
-  /** Set by SetTextureTriClamp. */
-  bool texture_tri_clamp_ = false;
-  /** Whether the result of the ALU operation being translated may reach a sensitive use. */
-  bool alu_result_rounding_sensitive_ = false;
   spv::Id var_main_memexport_address_;
   spv::Id var_main_memexport_data_[xenos::ucode::kMaxMemExportElementCount];
   /** uint bit field of the eM# elements written by the invocation since the last memory write. */
@@ -2057,12 +1734,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   static constexpr u32 kCFExecBoolConstantPredicate = UINT32_MAX;
   /** With cf_exec_conditional_merge_ set, the expected bool constant or predicate value. */
   bool cf_exec_condition_;
-  /** Which lanes pass the exec conditional when it is based on the predicate. */
-  PredicateVote cf_exec_predicate_vote_ = PredicateVote::kPerLane;
   /** With cf_instruction_predicate_merge_ set, the expected predicate value. */
   bool cf_instruction_predicate_condition_;
-  /** Which lanes pass the instruction level conditional when it is open. */
-  PredicateVote cf_instruction_predicate_vote_ = PredicateVote::kPerLane;
   /**
    * True when a `setp` occurred in the current exec before the current instruction, so the
    * instruction level predicate can differ from the exec level one and two execs with the same

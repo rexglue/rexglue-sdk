@@ -42,26 +42,14 @@ struct SPIRVTranslateOptions {
   std::optional<rex::gpu::SPIRVShaderTranslator::Features> features;
   /** Changes the chosen modification when set. */
   std::function<void(rex::gpu::SPIRVShaderTranslator::Modification&)> edit_modification;
-  /** Converts memexport data with the console model. */
-  bool memexport_console_conversion = false;
-  /** Takes the console's anisotropic taps for 2D fetches with register gradients. */
-  bool register_gradient_aniso = false;
   /** Draw resolution scale on both axes. */
   rex::u32 draw_resolution_scale = 1;
-  /** Gives pixel shaders rounding the PsParamGen position the guest pixel's position. */
-  bool resolution_scale_param_gen_guest_pixel = false;
-  /** Keeps texel fractions added to the PsParamGen position within the host texel. */
-  bool resolution_scale_param_gen_texel_fraction = false;
-  /** Takes interpolants reaching a vertex fetch address at the guest pixel center. */
-  bool resolution_scale_vertex_fetch_guest_center = false;
   /** Host render targets: writes float16 bits to the targets the system constants select. */
   bool float16_render_target_bits = false;
   /** 16-bit fixed render target components with 10 fraction bits. */
   bool fixed16_s5_10 = false;
   /** Host render targets: the alpha takes its own exponent bias scale. */
   bool fixed16_remap_per_channel = false;
-  /** Decides predicated control flow for the whole subgroup where the features allow. */
-  bool subgroup_vote_control_flow = false;
   /** Adds the window offset in the EDRAM bases to the PsParamGen position. */
   bool window_offset_in_edram_base = false;
   /** Blends the fixed point formats in 10-bit integers on the interlock path. */
@@ -70,14 +58,6 @@ struct SPIRVTranslateOptions {
   bool interlock_zpd_counter = false;
   /** Converts fixed point host render target colors to their unorm value. */
   bool host_render_target_exact_unorm = false;
-  /** Binds 3D textures for 2D fetches, fetched as 3D in modifications with fetch_2d_as_3d. */
-  bool fetch_2d_as_3d = false;
-  /** Converts fixed-point fetches to the console's values. */
-  bool texture_fixed_guest_values = false;
-  /** Fetches point sampled normalized 2D textures at texel centers. */
-  bool texture_point_snap = false;
-  /** Applies the trilinear threshold of tri_clamp. */
-  bool texture_tri_clamp = false;
   /** Texture offsets and getWeights in host texels for resolution scaled textures. */
   bool scaled_texture_offsets = true;
 };
@@ -89,7 +69,7 @@ class PreparedSPIRV {
       : translator_(MakeFeatures(options), !options.fsi, !options.fsi, options.fsi,
                     options.draw_resolution_scale, options.draw_resolution_scale),
         shader_(options.type, 1, ucode.data(), ucode.size(), std::endian::native) {
-    Configure(translator_, options);
+    translator_.SetScaledTextureOffsets(options.scaled_texture_offsets);
     rex::string::StringBuffer disassembly;
     shader_.AnalyzeUcode(disassembly, "");
     const rex::u32 register_count = shader_.GetDynamicAddressableRegisterCount(2);
@@ -122,7 +102,7 @@ class PreparedSPIRV {
     auto translator = std::make_unique<rex::gpu::SPIRVShaderTranslator>(
         MakeFeatures(options), !options.fsi, !options.fsi, options.fsi,
         options.draw_resolution_scale, options.draw_resolution_scale);
-    Configure(*translator, options);
+    translator->SetScaledTextureOffsets(options.scaled_texture_offsets);
     return translator;
   }
 
@@ -138,33 +118,14 @@ class PreparedSPIRV {
 
   const rex::gpu::Shader::Translation& GetTranslation() const { return *translation_; }
 
-  const rex::gpu::SPIRVShader& GetShader() const { return shader_; }
-
  private:
-  static void Configure(rex::gpu::SPIRVShaderTranslator& translator,
-                        const SPIRVTranslateOptions& options) {
-    translator.SetMemExportConsoleConversion(options.memexport_console_conversion);
-    translator.SetRegisterGradientAniso(options.register_gradient_aniso);
-    translator.SetResolutionScaleParamGenGuestPixel(options.resolution_scale_param_gen_guest_pixel);
-    translator.SetResolutionScaleParamGenTexelFraction(
-        options.resolution_scale_param_gen_texel_fraction);
-    translator.SetResolutionScaleVertexFetchGuestCenter(
-        options.resolution_scale_vertex_fetch_guest_center);
     translator.SetFloat16RenderTargetBits(options.float16_render_target_bits);
     translator.SetFixed16S5Point10(options.fixed16_s5_10);
     translator.SetFixed16RemapPerChannel(options.fixed16_remap_per_channel);
-    translator.SetSubgroupVoteControlFlow(options.subgroup_vote_control_flow);
     translator.SetWindowOffsetInEDRAMBase(options.window_offset_in_edram_base);
     translator.SetInterlockFixedPointBlend(options.interlock_fixed_point_blend);
     translator.SetInterlockZpdCounter(options.interlock_zpd_counter);
     translator.SetHostRenderTargetExactUnorm(options.host_render_target_exact_unorm);
-    translator.SetFetch2DAs3D(options.fetch_2d_as_3d);
-    translator.SetTextureFixedGuestValues(options.texture_fixed_guest_values);
-    translator.SetTexturePointSnap(options.texture_point_snap);
-    translator.SetTextureTriClamp(options.texture_tri_clamp);
-    translator.SetScaledTextureOffsets(options.scaled_texture_offsets);
-  }
-
   static rex::gpu::SPIRVShaderTranslator::Features MakeFeatures(
       const SPIRVTranslateOptions& options) {
     if (options.features) {

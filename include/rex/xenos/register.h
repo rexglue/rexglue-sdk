@@ -790,14 +790,6 @@ class RegisterFile {
   static constexpr size_t kRegisterCount = 0x5003;
   u32 values[kRegisterCount]{};
 
-  /** Writes the guard band adjust reset values: 2.0 clip and 1.0 discard. */
-  void SetGuardBandAdjustResetValues() {
-    values[std::to_underlying(Register::PA_CL_GB_VERT_CLIP_ADJ)] = 0x40000000;
-    values[std::to_underlying(Register::PA_CL_GB_VERT_DISC_ADJ)] = 0x3F800000;
-    values[std::to_underlying(Register::PA_CL_GB_HORZ_CLIP_ADJ)] = 0x40000000;
-    values[std::to_underlying(Register::PA_CL_GB_HORZ_DISC_ADJ)] = 0x3F800000;
-  }
-
   /** Returns a register value by dword register index or by register. @{ */
   const u32& operator[](u32 reg) const { return values[reg]; }
   u32& operator[](u32 reg) { return values[reg]; }
@@ -890,37 +882,15 @@ class RegisterFile {
 inline constexpr u32 kViewportLimit = 0x0FFF;
 
 /**
- * RB_HSIO_INTERFACE_ALIGNER_VALUE after HSIO training: six 4-bit mux selects, each with its
- * override bit (3) set and value 3 in bits 0-1.
+ * Returns the value a title reads from a register that reports the display mode or a fixed value,
+ * or empty when the register is not one of these.
  */
-inline constexpr u32 kHsioInterfaceAlignerValue = 0x00BBBBBB;
-
-/**
- * Returns the value a title reads from a register that always reads the same value, whatever was
- * written, or empty when the register is not one of these.
- */
-inline std::optional<u32> ReadConstantRegister(u32 index) {
+inline std::optional<u32> ReadFixedRegister(u32 index, const VideoMode& mode) {
   switch (index) {
     case static_cast<u32>(Register::RB_EDRAM_TIMING):
       return 0x08100748;
     case static_cast<u32>(Register::RB_BC_CONTROL):
       return 0x0000200E;
-    case static_cast<u32>(Register::RB_HSIO_INTERFACE_ALIGNER_VALUE):
-      return kHsioInterfaceAlignerValue;
-    default:
-      return std::nullopt;
-  }
-}
-
-/**
- * Returns the value a title reads from a register that reports the display mode or a fixed value,
- * or empty when the register is not one of these.
- */
-inline std::optional<u32> ReadFixedRegister(u32 index, const VideoMode& mode) {
-  if (const auto constant = ReadConstantRegister(index)) {
-    return constant;
-  }
-  switch (index) {
     case static_cast<u32>(Register::D1MODE_V_COUNTER):
       return std::min(mode.height, kViewportLimit);
     case static_cast<u32>(Register::D1MODE_VBLANK_VLINE_STATUS):

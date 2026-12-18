@@ -77,13 +77,9 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   struct Framebuffer {
     VkFramebuffer framebuffer = VK_NULL_HANDLE;
     VkExtent2D host_extent{};
-    RenderPassKey render_pass_key;
     Framebuffer() = default;
     Framebuffer(VkFramebuffer framebuffer, const VkExtent2D& host_extent)
         : framebuffer(framebuffer), host_extent(host_extent) {}
-    Framebuffer(VkFramebuffer framebuffer, const VkExtent2D& host_extent,
-                RenderPassKey render_pass_key)
-        : framebuffer(framebuffer), host_extent(host_extent), render_pass_key(render_pass_key) {}
   };
 
   VulkanRenderTargetCache(const xenos::RegisterFile& register_file, const XenosSettings& settings,
@@ -170,18 +166,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   }
 
   /**
-   * Returns the Xenos sample locations for host render target pipelines, render passes and depth
-   * barriers at the guest sample count, or nullptr for the standard locations.
-   */
-  const VkSampleLocationsInfoEXT* GetSampleLocationsInfo(xenos::MSAASamples msaa_samples,
-                                                         bool subpass_has_attachments) const {
-    if (!subpass_has_attachments ||
-        (msaa_samples != xenos::MSAASamples::k2X && msaa_samples != xenos::MSAASamples::k4X)) {
-      return nullptr;
-    }
-    const VkSampleLocationsInfoEXT& info =
-        sample_locations_info_[msaa_samples == xenos::MSAASamples::k4X];
-    return info.sampleLocationsCount ? &info : nullptr;
   }
   /**
    * Returns the pixel center sample locations of pipelines rasterizing at the host sample count,
@@ -218,23 +202,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
     return draw_state::AreSamplesAtPixelCenter(regs, render_pass_key.msaa_samples) &&
            AreCenterSampleLocationsUsed(render_pass_key.msaa_samples,
                                         render_pass_key.depth_and_color_used != 0);
-  }
-  /** Whether Xenos sample locations are used for any sample count. */
-  bool AreSampleLocationsUsed() const {
-    return sample_locations_info_[0].sampleLocationsCount ||
-           sample_locations_info_[1].sampleLocationsCount;
-  }
-  /**
-   * Whether the sample locations need VkRenderPassSampleLocationsBeginInfoEXT, so dynamic rendering
-   * can't be used, as the device lacks variableSampleLocations.
-   */
-  bool AreSampleLocationsRenderPassOnly() const { return sample_locations_render_pass_only_; }
-  /**
-   * Whether the interlock path needs render passes, as dynamic rendering without attachments
-   * doesn't rasterize at the sample count of the pipeline on the driver.
-   */
-  bool IsPixelShaderInterlockRenderPassOnly() const { return fsi_render_pass_only_; }
-  /**
    * Whether the interlock pixel shaders keep whole quads executing after the early depth test with
    * quad swaps, as the driver's fine derivatives don't tell the pixels of a quad apart.
    */
@@ -481,11 +448,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
 
     u32 temporary_sort_index_ = 0;
   };
-
-  /** Pushes the barrier to the new usage, with the depth sample locations, and records it. */
-  void TransitionRenderTarget(VulkanRenderTarget& render_target,
-                              VkPipelineStageFlags dst_stage_mask, VkAccessFlags dst_access_mask,
-                              VkImageLayout new_layout);
 
   struct FramebufferKey {
     RenderPassKey render_pass_key;
@@ -816,19 +778,17 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
 
   /**
    * Writes the host render targets of dump_rectangles_ straight into shared memory in the
-   * destination's guest texture layout, or with resolution scaling into the scaled resolve buffer
-   * in its layout, skipping edram_buffer_ and the copy back out of it. Records nothing and returns
-   * false if it cannot, leaving the caller to dump and copy.
+   * destination's guest texture layout, skipping edram_buffer_ and the copy back out of it.
+   * Records nothing and returns false if it cannot, leaving the caller to dump and copy.
    *
    * @param copy_shader_constants Constants of the fast copy the resolve would have used.
    * @param dump_base Span of the source, from ResolveRequest::GetCopyEDRAMTileSpan.
-   * @param dest_bpe_log2 Destination element size of the fast copy, for the scaled range.
    */
   bool DirectResolveRenderTargets(
       const draw_state::ResolveRequest& resolve_info,
       const draw_state::ResolveCopyShaderConstants& copy_shader_constants, u32 dump_base,
-      u32 dump_row_length_used, u32 dump_pitch, u32 dest_bpe_log2,
-      VulkanSharedMemory& shared_memory, VulkanTextureCache& texture_cache);
+      u32 dump_row_length_used, u32 dump_pitch, VulkanSharedMemory& shared_memory,
+      VulkanTextureCache& texture_cache);
 
   /**
    * Writes the host render target contents inside the dump rectangles to edram_buffer_.
@@ -853,11 +813,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
 
   bool msaa_2x_attachments_supported_ = false;
   bool msaa_2x_no_attachments_supported_ = false;
-  /** By whether MSAA is 4x. sampleLocationsCount is 0 for the standard locations. */
-  // NOLINTNEXTLINE(bugprone-invalid-enum-default-initialization): set before use
-  VkSampleLocationsInfoEXT sample_locations_info_[2] = {};
-  VkSampleLocationEXT sample_locations_[2][4] = {};
-  bool sample_locations_render_pass_only_ = false;
   /** By whether the host sample count is 4. sampleLocationsCount is 0 when not used. */
   // NOLINTNEXTLINE(bugprone-invalid-enum-default-initialization): set before use
   VkSampleLocationsInfoEXT center_sample_locations_info_[2] = {};
@@ -925,7 +880,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   std::array<VkRenderPass, 2> fsi_render_passes_ = {};
   std::array<Framebuffer, 2> fsi_framebuffers_;
   bool fsi_variable_multisample_rate_ = true;
-  bool fsi_render_pass_only_ = false;
   bool fsi_quad_swaps_ = false;
 
   VkPipelineLayout resolve_fsi_clear_pipeline_layout_ = VK_NULL_HANDLE;
