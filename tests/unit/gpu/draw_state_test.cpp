@@ -1092,8 +1092,7 @@ REX_TEST_CASE("A resolve to an 8-bit alias format resolves to the format it alia
   }
 }
 
-REX_TEST_CASE("Interlock blending treats the invalid blend operations as ADD",
-              "[gpu][draw_state][blend]") {
+REX_TEST_CASE("Interlock blending treats the invalid blend operations as ADD", "[gpu]") {
   using rex::gpu::draw_state::GetInterlockBlendFactorsOps;
   using rex::xenos::BlendFactor;
   using rex::xenos::BlendOp;

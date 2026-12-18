@@ -1087,7 +1087,7 @@ REX_TEST_CASE("Vertex fetch words outside the fetch constant's buffer read 0", "
 }
 
 REX_TEST_CASE("Normalized 32-bit vertex fetches scale one component with a scalar multiply",
-              "[gpu][shader]") {
+              "[gpu]") {
   using rex::xenos::SignedRepeatingFractionMode;
   using rex::xenos::VertexFormat;
   // x from the format, y to w masked; then xyzw.
@@ -1120,7 +1120,7 @@ REX_TEST_CASE("Normalized 32-bit vertex fetches scale one component with a scala
 }
 
 REX_TEST_CASE("The exponent adjustment of a one-component vertex fetch is a scalar multiply",
-              "[gpu][shader]") {
+              "[gpu]") {
   using rex::xenos::SignedRepeatingFractionMode;
   using rex::xenos::VertexFormat;
   constexpr u32 kSwizzleX = 0b111'111'111'000;

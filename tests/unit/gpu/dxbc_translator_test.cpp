@@ -338,7 +338,7 @@ REX_TEST_CASE("The DXBC memexport scales a 1 bit signed normalized channel by 0"
 }
 
 REX_TEST_CASE("Each RTV output is multiplied by the source alpha by its own DXBC mask bit",
-              "[gpu][shader][dxbc]") {
+              "[gpu]") {
   XenosOwner settings;
   using rex::gpu::DXBCShaderTranslator;
   for (u32 rt = 0; rt < rex::xenos::kMaxColorRenderTargets; ++rt) {
@@ -367,8 +367,7 @@ REX_TEST_CASE("Each RTV output is multiplied by the source alpha by its own DXBC
   }
 }
 
-REX_TEST_CASE("The DXBC RTV view of the pixel modification shares the common fields",
-              "[gpu][shader][dxbc]") {
+REX_TEST_CASE("The DXBC RTV view of the pixel modification shares the common fields", "[gpu]") {
   using Modification = rex::gpu::DXBCShaderTranslator::Modification;
   Modification modification;
   modification.value = 0;

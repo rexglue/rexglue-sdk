@@ -483,7 +483,7 @@ std::vector<ROVBlendCombine> FindROVBlendCombines(const rex::test::DXBCShaderSta
 
 }  // namespace
 
-REX_TEST_CASE("ROV MIN and MAX blend the same factored terms as ADD", "[gpu][shader][dxbc]") {
+REX_TEST_CASE("ROV MIN and MAX blend the same factored terms as ADD", "[gpu]") {
   using rex::xenos::ColorRenderTargetFormat;
   XenosOwner settings;
   const struct {
