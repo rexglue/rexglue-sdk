@@ -38,6 +38,9 @@
 #include <rex/title.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/vulkan/command_processor.h"
+
+#include "gpu/xenos/debug_markers.h"
+#include "gpu/xenos/host/renderdoc_api.h"
 #include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/xenos_counters.h"
 #include "gpu/xenos/host/present_policy.h"
@@ -709,6 +712,12 @@ bool VulkanCommandProcessor::SetupContext() {
   InvalidateAllVertexBufferResidency();
 
   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+  debug_markers_enabled_ =
+      vulkan_device->GetVulkanInstance()->GetExtensions().ext_EXT_debug_utils &&
+      RenderDocAPI::CreateIfConnected();
+  if (debug_markers_enabled_) {
+    REXGPU_INFO("Vulkan command buffers are labeled for frame capture tools");
+  }
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
   const gpu::vulkan::VulkanDevice::Properties& device_properties = vulkan_device->GetProperties();
@@ -3299,10 +3308,12 @@ VulkanCommandProcessor::ScratchBufferAcquisition VulkanCommandProcessor::Acquire
 
   VkDeviceMemory new_scratch_buffer_memory;
   VkBuffer new_scratch_buffer;
-  // VK_BUFFER_USAGE_TRANSFER_SRC_BIT and _STORAGE_BUFFER_BIT serve texture loading.
+  // VK_BUFFER_USAGE_TRANSFER_SRC_BIT and _STORAGE_BUFFER_BIT serve texture loading,
+  // _INDEX_BUFFER_BIT the guest DMA index snapshots of memexporting draws.
   if (!gpu::vulkan::objects::CreateDedicatedAllocationBuffer(
           vulkan_device, size,
-          VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+          VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+              VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
           gpu::vulkan::objects::MemoryPurpose::kDeviceLocal, new_scratch_buffer,
           new_scratch_buffer_memory)) {
     REXGPU_FAIL(ScratchBufferAcquisition(),
@@ -3778,9 +3789,12 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   RevalidateVertexBufferResidency(shared_memory_->GetInvalidationGeneration());
   draw_request_ranges_.clear();
   u64 vfetch_gathered[2] = {};
+  // Pixel shaders fetch vertices too, at indices they compute.
+  constexpr u32 kNoPixelFetches[3] = {};
   const VertexFetchGatherResult vfetch_gather = GatherVertexFetchRanges(
-      constant_map_vertex.vertex_fetch_bitmap, vertex_buffers_in_sync_,
-      GetXenosSettings().allow_invalid_fetch_constants.Get(),
+      constant_map_vertex.vertex_fetch_bitmap,
+      pixel_shader ? pixel_shader->GetConstantRegisterMap().vertex_fetch_bitmap : kNoPixelFetches,
+      vertex_buffers_in_sync_, GetXenosSettings().allow_invalid_fetch_constants.Get(),
       [&regs](u32 index) { return regs.GetVertexFetch(index); }, draw_request_ranges_,
       vfetch_gathered);
   switch (vfetch_gather.error) {
@@ -3881,6 +3895,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
       render_target_cache_->GetLastUpdateRenderPass(),
       render_target_cache_->GetLastUpdateFramebuffer());
 
+  if (debug_markers_enabled_) {
+    InsertDebugMarker(debug_markers::DrawLabel(
+        prim_type, primitive_processing_result, vertex_shader->GetUcodeDataHash(),
+        pixel_shader ? pixel_shader->GetUcodeDataHash() : 0));
+  }
   if (primitive_processing_result.index_buffer_type ==
           PrimitiveProcessor::ProcessedIndexBufferType::kNone ||
       shader_32bit_index_dma) {
@@ -4145,12 +4164,37 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) 
   return true;
 }
 
+void VulkanCommandProcessor::PushDebugMarker(std::string_view label) {
+  if (debug_markers_enabled_) {
+    deferred_command_buffer_.CmdVkBeginDebugUtilsLabel(label);
+  }
+}
+
+void VulkanCommandProcessor::PopDebugMarker() {
+  if (debug_markers_enabled_) {
+    deferred_command_buffer_.CmdVkEndDebugUtilsLabel();
+  }
+}
+
+void VulkanCommandProcessor::InsertDebugMarker(std::string_view label) {
+  if (debug_markers_enabled_) {
+    deferred_command_buffer_.CmdVkInsertDebugUtilsLabel(label);
+  }
+}
+
 bool VulkanCommandProcessor::IssueCopy() {
   REX_PROFILE_SCOPE("gpu");
 
   if (!BeginSubmission(true)) {
     return false;
   }
+  struct DebugMarkerScope {
+    VulkanCommandProcessor& processor;
+    ~DebugMarkerScope() { processor.PopDebugMarker(); }
+  };
+  PushDebugMarker(debug_markers_enabled_ ? debug_markers::ResolveLabel(*register_file_)
+                                         : std::string());
+  DebugMarkerScope debug_marker_scope{*this};
 
   ReadbackResolveMode readback_mode =
       GetReadbackResolveMode(GetVulkanSettings().readback_resolve.Get());

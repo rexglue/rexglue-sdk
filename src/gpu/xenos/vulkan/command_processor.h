@@ -557,6 +557,15 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool frame_open_ = false;
   bool frame_used_async_placeholder_pipeline_ = false;
   u64 frame_current_ = 1;
+
+  /**
+   * Command buffer labels for frame capture tools, under RenderDoc when the instance has
+   * VK_EXT_debug_utils.
+   */
+  bool debug_markers_enabled_ = false;
+  void PushDebugMarker(std::string_view label);
+  void PopDebugMarker();
+  void InsertDebugMarker(std::string_view label);
   u64 frame_completed_ = 0;
   u64 closed_frame_submissions_[kMaxFramesInFlight] = {};
 

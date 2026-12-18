@@ -184,7 +184,7 @@ bool VulkanPrimitiveProcessor::InitializeBuiltinIndexBuffer(
     return false;
   }
   fill_callback(mapping);
-  gpu::vulkan::objects::FlushMappedMemoryRange(vulkan_device, builtin_index_buffer_memory_,
+  gpu::vulkan::objects::FlushMappedMemoryRange(vulkan_device, builtin_index_buffer_upload_memory_,
                                                upload_memory_type);
   dfn.vkUnmapMemory(device, builtin_index_buffer_upload_memory_);
 

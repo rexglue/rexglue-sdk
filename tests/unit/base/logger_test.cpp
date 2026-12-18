@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <chrono>
 #include <random>
@@ -393,6 +394,24 @@ REX_TEST_CASE("a custom pattern changes the file line", "[base][logger]") {
   const auto files = LogFiles(app.folder);
   REQUIRE(files.size() == 1);
   CHECK(ReadFile(files[0]).find("\nI|core|custom pattern line\n") != std::string::npos);
+}
+
+REX_TEST_CASE("the %w flag writes the frame number the guest swaps advance", "[base]") {
+  ResetLogger();
+  REQUIRE(REX_LOGGER().pattern.Set("%w|%v"));
+  HarnessApp app;
+  REQUIRE(app.Start());
+  REXLOG_INFO("before the swap");
+  rex::log::AdvanceFrameNumber();
+  REXLOG_INFO("after the swap");
+  app.Finish();
+  const auto files = LogFiles(app.folder);
+  REQUIRE(files.size() == 1);
+  const std::string text = ReadFile(files[0]);
+  std::smatch before;
+  REQUIRE(std::regex_search(text, before, std::regex("\nf(\\d{6,})\\|before the swap\n")));
+  const int first = std::stoi(before[1].str());
+  CHECK(text.find(std::format("\nf{:06d}|after the swap\n", first + 1)) != std::string::npos);
 }
 
 REX_TEST_CASE("a pattern with an unknown flag logs an error and uses the default",

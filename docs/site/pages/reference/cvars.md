@@ -72,7 +72,7 @@ Every program has these settings. Declared by [`Logger`](../app/logging.md). Eac
 | `log.file` | `bool` | `true` | init only | Log to a file under `app.log_root`. |
 | `log.file_name` | `string` | `""` | init only | Name of the log file. When empty, the file has the name of the program. See [Logging](../app/logging.md#settings). |
 | `log.folder_budget` | `i64` | `0` | init only | Bytes of old log files to keep. When 0, the logger keeps all of them. 0 to 9007199254740992. |
-| `log.pattern` | `string` | `"%^%Y-%m-%d %H:%M:%S.%e %Q %-10n %j %v%$"` | init only | Layout of each line, an spdlog pattern. `%Q` is the level letter and `%j` the thread. |
+| `log.pattern` | `string` | `"%^%Y-%m-%d %H:%M:%S.%e %Q %-10n %j %v%$"` | init only | Layout of each line, an spdlog pattern. `%Q` is the level letter, `%j` the thread and `%w` the frame number, the guest swaps so far, written as `f` and six digits. |
 | `log.color` | `bool` | `false` | init only | Color the terminal output. |
 
 ### log.categories
@@ -205,7 +205,7 @@ Copies of GPU results back to guest memory, for games that read what they render
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
-| `gpu.xenos.readback_resolve` | `string` | `"none"` |  | Copies the result of each render to texture resolve back to guest memory, for games that read it. `none` is off. `fast` copies the previous result of the same resolve, and waits only when the GPU has not finished copying that result yet. `some` copies only the first result of each resolve and never waits after that. `full` waits for the GPU and copies every resolve, which is slow. See [Readback Settings](#readback-settings). |
+| `gpu.xenos.readback_resolve` | `string` | `"none"` |  | Copies the result of each render to texture resolve back to guest memory, for games that read it. `none` is off. `fast` copies the previous result of the same resolve, and waits only when the GPU has not finished copying that result yet. `some` copies only the first result of each resolve and never waits after that. `full` waits for the GPU and copies every resolve, which is slow. `on_access` leaves each result in GPU memory and copies it to guest memory when the CPU first reads or writes its destination, from the accessing thread, waiting for the GPU only then; a result whose commands were not yet submitted is copied at a later access, and the commands are submitted before the next fence, interrupt, coherency request or other command processor write to guest memory. A release or allocation of the memory, or a file read into it, drops the result instead, and a file write from it copies it first. Scaled resolves are scaled down into the GPU copy of guest memory first. With `gpu.xenos.zero_copy_shared_memory` the access only waits for the resolve. Vulkan only; Direct3D 12 treats it as `fast`. See [Readback Settings](#readback-settings). |
 | `gpu.xenos.readback_memexport` | `bool` | `true` |  | Copies data that shaders write with memory export back to guest memory, which keeps guest memory coherent and costs GPU and CPU synchronization. See [Readback Settings](#readback-settings). |
 | `gpu.xenos.readback_memexport_fast` | `bool` | `true` |  | Use the fast double buffered memexport readback when possible. It falls back to the full synchronous readback. |
 | `gpu.xenos.readback_resolve_half_pixel_offset` | `bool` | `false` |  | With draw resolution scaling active, sample from the center of each scaled block when a resolve readback scales down. |
@@ -230,7 +230,7 @@ Leave these at the default. Change one only to test whether it removes a renderi
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
 | `gpu.xenos.query_occlusion_fake_sample_count` | `i32` | `1000` |  | The sample count that the game receives for an occlusion query that the host does not run, such as while `gpu.xenos.occlusion_query_enable` is off. 1 to 100000. |
-| `gpu.xenos.allow_invalid_fetch_constants` | `bool` | `false` |  | Use a texture fetch constant of the invalid type. When off, the fetch is skipped with a warning. |
+| `gpu.xenos.allow_invalid_fetch_constants` | `bool` | `false` |  | Use a fetch constant of the invalid type, and read a texture fetch constant a vertex fetch names as a vertex one. When off, the fetch or the draw is skipped with a warning. |
 | `gpu.xenos.mrt_edram_used_range_clamp_to_min` | `bool` | `true` |  | Clamp the used EDRAM range of multiple render targets to the minimum. |
 | `gpu.xenos.execute_unclipped_draw_vs_on_cpu_for_psi_render_backend` | `bool` | `true` |  | Run the vertex shader of an unclipped draw on the CPU when render targets use pixel shader interlock, which is the `rov` path on Direct3D 12 and the `fsi` path on Vulkan. |
 | `gpu.xenos.pre_mask_resolve_l2_block` | `bool` | `true` |  | Mask scaled resolve L2 blocks to the write range before iterating. |
@@ -330,7 +330,7 @@ Compatibility and debugging switches. Leave these at the default. Change one onl
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
-| `gpu.d3d12.debug_markers` | `bool` | `false` |  | Debug markers for PIX and RenderDoc. Turns on when RenderDoc is detected. |
+| `gpu.d3d12.debug_markers` | `bool` | `false` |  | Debug markers for PIX and RenderDoc: one per draw with its primitive type, vertex count, index source and shader hashes, and one around each resolve. Turns on when RenderDoc is detected. |
 | `gpu.d3d12.bindless` | `bool` | `true` | requires restart | Use bindless resources where available. |
 | `gpu.d3d12.submit_on_primary_buffer_end` | `bool` | `true` |  | Submit the command list when a PM4 primary buffer ends. |
 | `gpu.d3d12.dxbc_disasm` | `bool` | `false` |  | Dump the DXBC disassembly of shaders. |
@@ -354,7 +354,7 @@ Two features copy GPU results back to guest memory. Each has one setting for all
 
 | Feature | Setting for all drivers | Setting per driver | Which one applies |
 |---|---|---|---|
-| Render to texture results | `gpu.xenos.readback_resolve` (`none`, `fast`, `some` or `full`) | `gpu.d3d12.readback_resolve` and `gpu.vulkan.readback_resolve`, where true means `fast` | `gpu.xenos.readback_resolve`, when it is not `none` or any source has set it, even to `none`. Otherwise the setting of the driver. |
+| Render to texture results | `gpu.xenos.readback_resolve` (`none`, `fast`, `some`, `full` or `on_access`) | `gpu.d3d12.readback_resolve` and `gpu.vulkan.readback_resolve`, where true means `fast` | `gpu.xenos.readback_resolve`, when it is not `none` or any source has set it, even to `none`. Otherwise the setting of the driver. |
 | Memory export data | `gpu.xenos.readback_memexport` | `gpu.d3d12.readback_memexport` and `gpu.vulkan.readback_memexport` | The setting of the driver, once any source has set it. Until then `gpu.xenos.readback_memexport`. |
 
 Set the `gpu.xenos` setting and leave the settings of the drivers unset.

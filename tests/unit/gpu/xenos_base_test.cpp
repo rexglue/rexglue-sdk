@@ -464,6 +464,31 @@ REX_TEST_CASE_METHOD(Fixture, "One invalid page uploads only that page",
   CHECK(shared.recorded[1] == std::pair<rex::u32, rex::u32>((kStart >> page_size_log2) + 5, 1));
 }
 
+REX_TEST_CASE_METHOD(Fixture, "Disjoint ranges sharing pages upload each page once", "[gpu]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  shared.record = true;
+  const rex::u32 page_size_log2 = shared.PageSizeLog2();
+  const rex::u32 page_size = rex::u32{1} << page_size_log2;
+  constexpr rex::u32 kStart = 0x100000;
+  // Three ranges in page 0, one crossing into page 1, one more in page 1 and one in page 4.
+  const std::vector<std::pair<rex::u32, rex::u32>> ranges = {
+      {kStart + 0x10, 0x10},
+      {kStart + 0x100, 0x10},
+      {kStart + 0x200, 0x10},
+      {kStart + page_size - 0x10, 0x20},
+      {kStart + page_size + 0x100, 0x10},
+      {kStart + 4 * page_size, 0x10},
+  };
+  REQUIRE(shared.RequestRanges(ranges.data(), ranges.size()));
+  const rex::u32 first_page = kStart >> page_size_log2;
+  CHECK(shared.recorded ==
+        std::vector<std::pair<rex::u32, rex::u32>>{{first_page, 2}, {first_page + 4, 1}});
+  CHECK(shared.uploads == 1);
+  CHECK(shared.pages == 3);
+}
+
 REX_TEST_CASE_METHOD(Fixture,
                      "An all-valid RequestRange stays valid while a neighbor page is invalidated",
                      "[gpu][xenos][shared_memory]") {

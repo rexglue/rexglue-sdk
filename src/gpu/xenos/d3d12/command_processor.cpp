@@ -37,6 +37,7 @@
 #include "gpu/xenos/host/d3d12/d3d12_presenter.h"
 #include "gpu/xenos/host/present_policy.h"
 #include "gpu/xenos/host/d3d12/d3d12_objects.h"
+#include "gpu/xenos/debug_markers.h"
 #include "gpu/xenos/host/renderdoc_api.h"
 
 namespace rex::gpu::d3d12 {
@@ -2151,7 +2152,7 @@ Shader* D3D12CommandProcessor::LoadShader(xenos::ShaderType shader_type,
   return pipeline_cache_->LoadShader(shader_type, host_address, dword_count);
 }
 
-bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType primitive_type,
+bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
                                       [[maybe_unused]] u32 index_count,
                                       [[maybe_unused]] IndexBuffer* index_buffer_info,
                                       [[maybe_unused]] bool major_mode_explicit) {
@@ -2347,9 +2348,12 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   RevalidateVertexBufferResidency(shared_memory_->GetInvalidationGeneration());
   draw_request_ranges_.clear();
   u64 vfetch_gathered[2] = {};
+  // Pixel shaders fetch vertices too, at indices they compute.
+  constexpr u32 kNoPixelFetches[3] = {};
   const VertexFetchGatherResult vfetch_gather = GatherVertexFetchRanges(
-      constant_map_vertex.vertex_fetch_bitmap, vertex_buffers_in_sync_,
-      GetXenosSettings().allow_invalid_fetch_constants.Get(),
+      constant_map_vertex.vertex_fetch_bitmap,
+      pixel_shader ? pixel_shader->GetConstantRegisterMap().vertex_fetch_bitmap : kNoPixelFetches,
+      vertex_buffers_in_sync_, GetXenosSettings().allow_invalid_fetch_constants.Get(),
       [&regs](u32 index) { return regs.GetVertexFetch(index); }, draw_request_ranges_,
       vfetch_gathered);
   switch (vfetch_gather.error) {
@@ -2461,6 +2465,13 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   SetPrimitiveTopology(primitive_topology);
   // Must not call anything that may change the primitive topology from now on.
 
+  if (debug_markers_enabled_) {
+    InsertDebugMarker("%s",
+                      debug_markers::DrawLabel(primitive_type, primitive_processing_result,
+                                               vertex_shader->GetUcodeDataHash(),
+                                               pixel_shader ? pixel_shader->GetUcodeDataHash() : 0)
+                          .c_str());
+  }
   if (primitive_processing_result.index_buffer_type ==
       PrimitiveProcessor::ProcessedIndexBufferType::kNone) {
     if (memexport_used) {
@@ -2708,6 +2719,14 @@ bool D3D12CommandProcessor::IssueCopy() {
   if (!BeginSubmission(true)) {
     return false;
   }
+  struct DebugMarkerScope {
+    D3D12CommandProcessor& processor;
+    ~DebugMarkerScope() { processor.PopDebugMarker(); }
+  };
+  if (debug_markers_enabled_) {
+    PushDebugMarker("%s", debug_markers::ResolveLabel(*register_file_).c_str());
+  }
+  DebugMarkerScope debug_marker_scope{*this};
   ReadbackResolveMode readback_mode =
       GetReadbackResolveMode(GetD3D12Settings().readback_resolve.Get());
   if (readback_mode == ReadbackResolveMode::kDisabled) {

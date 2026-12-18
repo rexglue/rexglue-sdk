@@ -705,7 +705,7 @@ u32 CommandProcessor::ExecutePrimaryBuffer(u32 read_index, u32 write_index) {
         PublishReadPointer(index);
       }
     }
-  } while (reader.GetReadCount());
+  } while (reader.GetReadCount() && worker_running_);
   primary_reader_ = nullptr;
 
   OnPrimaryBufferEnd();
@@ -729,7 +729,7 @@ void CommandProcessor::ExecuteIndirectBuffer(u32 ptr, u32 count) {
       REX_ASSERT_ALWAYS();
       break;
     }
-  } while (reader.GetReadCount());
+  } while (reader.GetReadCount() && worker_running_);
 }
 
 void CommandProcessor::ExecutePacket(u32 ptr, u32 count) {
@@ -746,7 +746,7 @@ void CommandProcessor::ExecutePacket(u32 ptr, u32 count) {
       REX_ASSERT_ALWAYS();
       break;
     }
-  } while (reader.GetReadCount());
+  } while (reader.GetReadCount() && worker_running_);
 }
 
 bool CommandProcessor::ExecutePacket(memory::RingBuffer* reader) {
@@ -1070,9 +1070,14 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
   u32 ref = reader->ReadAndSwap<u32>();
   u32 mask = reader->ReadAndSwap<u32>();
   u32 wait = reader->ReadAndSwap<u32>();
+  WaitForRegisterOrMemory(reader, (wait_info & 0x10) != 0, poll_reg_addr, wait_info & 0x7, ref,
+                          mask, wait);
+  return true;
+}
 
-  bool is_memory = (wait_info & 0x10) != 0;
-
+void CommandProcessor::WaitForRegisterOrMemory(memory::RingBuffer* reader, bool is_memory,
+                                               u32 poll_reg_addr, u32 wait_function, u32 ref,
+                                               u32 mask, u32 wait) {
   bool matched = false;
   u32 attempts = 0;
   const auto back_off = [&attempts] {
@@ -1098,7 +1103,6 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
         value = ReadRegisterValue(poll_reg_addr);
       }
     }
-    const u32 wait_function = wait_info & 0x7;
     switch (wait_function) {
       case 0x0:
         matched = false;
@@ -1143,12 +1147,11 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
       }
       ReturnFromWait(is_memory, poll_reg_addr, attempts);
       if (!worker_running_) {
-        return false;
+        // The packets after the wait rely on what it waited for, so the loops end here.
+        return;
       }
     }
   } while (!matched);
-
-  return true;
 }
 
 bool CommandProcessor::ExecutePacketType3_REG_RMW(memory::RingBuffer* reader,

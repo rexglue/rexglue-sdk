@@ -41,25 +41,31 @@ struct VertexFetchGatherResult {
 };
 
 /**
- * Appends the byte ranges of the vertex fetch constants in the bitmap that are not in sync, without
- * requesting them. Stops at the first constant with a bad type.
+ * Appends the byte ranges of the vertex fetch constants in the bitmaps that are not in sync,
+ * without requesting them. Stops at the first vertex shader constant with a bad type. A constant
+ * only the pixel shader reads is skipped when it is not a vertex constant, as the pixel shader may
+ * not reach the fetch.
  *
- * @param bitmap The vertex fetch constants the shader reads, 32 per word.
+ * @param bitmap The vertex fetch constants the vertex shader reads, 32 per word.
+ * @param pixel_bitmap The vertex fetch constants the pixel shader reads, 32 per word.
  * @param in_sync The constants whose ranges are already requested, 64 per word.
- * @param allow_invalid True to gather constants with the invalid vertex type.
+ * @param allow_invalid True to gather constants with the invalid vertex type, and texture
+ *     constants as vertex ones.
  * @param get_fetch Returns the vertex fetch constant of an index.
  * @param ranges_out The ranges as start and length pairs in bytes, appended to.
  * @param gathered_out The constants whose ranges were appended, 64 per word.
  */
 template <typename GetFetch>
-VertexFetchGatherResult GatherVertexFetchRanges(const u32 (&bitmap)[3], const u64 (&in_sync)[2],
-                                                bool allow_invalid, GetFetch&& get_fetch,
+VertexFetchGatherResult GatherVertexFetchRanges(const u32 (&bitmap)[3],
+                                                const u32 (&pixel_bitmap)[3],
+                                                const u64 (&in_sync)[2], bool allow_invalid,
+                                                GetFetch&& get_fetch,
                                                 std::vector<std::pair<u32, u32>>& ranges_out,
                                                 u64 (&gathered_out)[2]) {
   gathered_out[0] = 0;
   gathered_out[1] = 0;
   for (u32 i = 0; i < 3; ++i) {
-    u32 bits_remaining = bitmap[i];
+    u32 bits_remaining = bitmap[i] | pixel_bitmap[i];
     u32 j;
     while (rex::bit_scan_forward(bits_remaining, &j)) {
       bits_remaining &= ~(static_cast<u32>(1) << j);
@@ -69,6 +75,9 @@ VertexFetchGatherResult GatherVertexFetchRanges(const u32 (&bitmap)[3], const u6
         continue;
       }
       xenos::VertexFetch fetch = get_fetch(index);
+      if (fetch.type != xenos::FetchConstantType::kVertex && !(bitmap[i] & (u32{1} << j))) {
+        continue;
+      }
       switch (fetch.type) {
         case xenos::FetchConstantType::kVertex:
           break;
@@ -78,6 +87,10 @@ VertexFetchGatherResult GatherVertexFetchRanges(const u32 (&bitmap)[3], const u6
           }
           return {VertexFetchGatherError::kInvalidType, index, fetch};
         default:
+          // A texture constant is read as a vertex one too when invalid constants are allowed.
+          if (allow_invalid) {
+            break;
+          }
           return {VertexFetchGatherError::kNotVertex, index, fetch};
       }
       // The shaders mask the address too.
@@ -88,6 +101,17 @@ VertexFetchGatherResult GatherVertexFetchRanges(const u32 (&bitmap)[3], const u6
     }
   }
   return {};
+}
+
+/** GatherVertexFetchRanges for a draw whose pixel shader fetches no vertices. */
+template <typename GetFetch>
+VertexFetchGatherResult GatherVertexFetchRanges(const u32 (&bitmap)[3], const u64 (&in_sync)[2],
+                                                bool allow_invalid, GetFetch&& get_fetch,
+                                                std::vector<std::pair<u32, u32>>& ranges_out,
+                                                u64 (&gathered_out)[2]) {
+  constexpr u32 kNoPixelFetches[3] = {};
+  return GatherVertexFetchRanges(bitmap, kNoPixelFetches, in_sync, allow_invalid,
+                                 std::forward<GetFetch>(get_fetch), ranges_out, gathered_out);
 }
 
 /**
