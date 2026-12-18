@@ -1004,10 +1004,11 @@ REX_TEST_CASE("DXBC converts fixed point fetches like the CPU model", "[gpu]") {
                 const u32 fixed_bits = rex::gpu::kTextureConversionPointSampledBit - 1;
                 const bool point_sampling_possible = mag_filter != TextureFilter::kLinear;
                 if (sign == Sign::kUnsignedBiased) {
+                  // The instruction takes no point filters, so the sample is not rounded.
                   value[i] = rex::gpu::DecodeTextureUnsignedBiased(
                       value[i], field,
                       (draw.texture_conversion_bits & rex::gpu::kTextureConversionFractionBit) != 0,
-                      true);
+                      false);
                 } else if (sign == Sign::kGamma) {
                   value[i] = rex::gpu::ConvertTextureGamma(
                       value[i], point_sampling_possible && point_sampled);

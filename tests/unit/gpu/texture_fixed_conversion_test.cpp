@@ -75,7 +75,8 @@ f32 Convert(TextureFormat format, TextureSign sign, f32 sample, bool point_sampl
                                                       AllSigns(sign));
   const u32 field = bits & rex::gpu::kTextureConversionFieldMask;
   if (sign == TextureSign::kUnsignedBiased) {
-    sample = rex::gpu::DecodeTextureUnsignedBiased(sample, field, (bits & kFraction) != 0, true);
+    sample = rex::gpu::DecodeTextureUnsignedBiased(sample, field, (bits & kFraction) != 0,
+                                                   point_sampled);
   } else if (sign == TextureSign::kGamma) {
     sample = rex::gpu::ConvertTextureGamma(sample, point_sampled);
   }
