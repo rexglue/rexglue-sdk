@@ -2711,26 +2711,15 @@ bool D3D12CommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) {
   previous_slot.size = readback.sizes[read_index];
   previous_slot.written_size = readback.written_size[read_index];
   previous_slot.submission_written = readback.submission_written[read_index];
-  const readback::ResolveReadPlan read_plan = readback::PlanMemexportFastRead(
-      previous_slot, total_size, submission_completed_, submission_current_);
-  readback.current_index = read_index;
-
-  // Only the submission of the slot read is awaited, not the whole queue.
-  u32 slot_index = write_index;
-  u64 await_submission = submission_current_;
-  if (read_plan.source == readback::ResolveReadSource::kPreviousSlot) {
-    slot_index = read_index;
-    await_submission = read_plan.await_submission;
-  }
-  if (await_submission) {
-    CheckSubmissionFence(await_submission);
-    if (submission_completed_ < await_submission) {
-      REXGPU_ERROR("Failed to await completion of Direct3D 12 memexport readback");
-      return true;
-    }
+  const bool previous_slot_ready =
+      readback::IsSlotReadable(previous_slot, total_size, submission_completed_);
+  if (!previous_slot_ready) {
+    IssueDrawMemexportReadbackFullPath(total_size);
+    readback.current_index = read_index;
+    return true;
   }
 
-  const u8* readback_bytes = static_cast<const u8*>(readback.mapped_data[slot_index]);
+  const u8* readback_bytes = static_cast<const u8*>(readback.mapped_data[read_index]);
   for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
     if (u8* memexport_destination = GetPhysicalForWriteback(
             physical_memory_, primitive_processor_.get(), memexport_range.base_address_dwords << 2,
@@ -2739,6 +2728,7 @@ bool D3D12CommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) {
     }
     readback_bytes += memexport_range.size_bytes;
   }
+  readback.current_index = read_index;
   return true;
 }
 
