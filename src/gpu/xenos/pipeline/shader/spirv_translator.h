@@ -102,13 +102,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
        * source without the 16-bit fixed divide by 32 at index 1 for SRC1 blend factors.
        */
       u32 rt0_dual_source_blend : 1;
-      u32 : 11;
-      /**
-       * Bit 63 on both render target paths. Interpolates the non-centroid interpolators from their
-       * per-vertex values with the barycentric coordinates, needs
-       * Features::fragment_shader_barycentric. Filled triangles only.
-       */
-      u32 precise_interpolation : 1;
     } pixel;
     /**
      * Pixel modification on the fragment shader interlock. The fields after param_gen_point reuse
@@ -133,8 +126,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       u32 rt0_format : xenos::kColorRenderTargetFormatBits;
       u32 rt1_format : xenos::kColorRenderTargetFormatBits;
       u32 rt2_format : xenos::kColorRenderTargetFormatBits;
-      /** As in pixel. */
-      u32 precise_interpolation : 1;
     } pixel_interlock;
     u64 value = 0;
 
@@ -442,8 +433,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
 
     bool demote_to_helper_invocation;
     bool sample_rate_shading;
-
-    bool fragment_shader_barycentric;
   };
 
   SPIRVShaderTranslator(const Features& features, bool native_2x_msaa_with_attachments,
@@ -709,22 +698,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     Modification modification = GetSPIRVShaderModification();
     return IsVertexShader() ? modification.vertex.interpolator_mask
                             : modification.pixel.interpolator_mask;
-  }
-
-  /**
-   * Returns the PS interpolators read as float4[3] PerVertexKHR arrays and interpolated with the
-   * barycentric coordinates. Centroid interpolators keep the fixed-function interpolation.
-   */
-  u32 GetPerVertexInterpolatorMask() const {
-    if (!IsPixelShader() || is_depth_only_fragment_shader_ ||
-        !features_.fragment_shader_barycentric) {
-      return 0;
-    }
-    Modification modification = GetSPIRVShaderModification();
-    if (!modification.pixel.precise_interpolation) {
-      return 0;
-    }
-    return modification.pixel.interpolator_mask & ~modification.pixel.interpolators_centroid;
   }
 
   /**
@@ -1358,12 +1331,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id input_sample_id_;
   /** int[1], PS only when needed. */
   spv::Id input_sample_mask_;
-  /** float3 gl_BaryCoordKHR, PS only with per-vertex interpolators. */
-  spv::Id input_barycentric_coordinates_;
 
   /**
-   * float4 indexed by the guest interpolator index, spv::NoResult for unneeded ones, or float4[3]
-   * for the PS interpolators in GetPerVertexInterpolatorMask. Adreno
+   * float4 indexed by the guest interpolator index, spv::NoResult for unneeded ones. Adreno
    * requires separate variables in both stages, including the geometry shader, because it does not
    * link consecutive locations as array elements.
    */

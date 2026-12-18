@@ -736,15 +736,6 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
     modification.pixel.param_gen_point = 0;
   }
 
-  // Same bit on both render target paths.
-  const auto& vulkan_settings = command_processor_.GetVulkanSettings();
-  modification.pixel.precise_interpolation = static_cast<u32>(
-      vulkan_settings.fragment_barycentric.Get() &&
-      command_processor_.GetVulkanDevice()->GetProperties().fragmentShaderBarycentric &&
-      draw_state::IsRasterizedAsFilledTriangles(
-          regs, command_processor_.GetVulkanDevice()->GetProperties().fillModeNonSolid,
-          vulkan_settings.tessellation_wireframe.Get()));
-
   if (render_target_cache_.GetPath() == RenderTargetCache::Path::kHostRenderTargets) {
     using DepthStencilMode = SPIRVShaderTranslator::Modification::DepthStencilMode;
     if (render_target_cache_.IsDepthFloat24ConvertedInPixelShader() &&

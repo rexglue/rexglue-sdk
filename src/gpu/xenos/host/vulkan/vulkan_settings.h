@@ -63,10 +63,6 @@ class VulkanSettings : public SettingOwner {
               "Blend a single 16-bit fixed RT0 with source factors from a second pixel shader "
               "output, undoing the divide by 32 of the -32 to 32 range, when the device supports "
               "dual-source blending");
-  REX_SETTING(bool, fragment_barycentric, false,
-              "Interpolate pixel shader inputs from their vertex values with "
-              "VK_KHR_fragment_shader_barycentric when the device supports it, so inputs equal "
-              "at every vertex of a triangle stay exactly equal");
   REX_SETTING(std::string, cull_distance_emulation, "off",
               "Cull primitives by vertex kill with AND and by cull-only user clip planes with "
               "clip distances: auto on devices without cull distances, always on every device "

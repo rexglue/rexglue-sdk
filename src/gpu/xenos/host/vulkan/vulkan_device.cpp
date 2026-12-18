@@ -238,9 +238,6 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   VulkanFeatures<VkPhysicalDeviceDepthBiasControlFeaturesEXT,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_BIAS_CONTROL_FEATURES_EXT>
       features_ext_depth_bias_control;
-  VulkanFeatures<VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR,
-                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR>
-      features_khr_fragment_shader_barycentric;
   VulkanFeatures<VkPhysicalDeviceFaultFeaturesEXT,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT>
       features_ext_device_fault;
@@ -290,9 +287,6 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     }
     if (device->extensions_.ext_EXT_depth_bias_control) {
       features_ext_depth_bias_control.Link(supported_features_2, device_create_info);
-    }
-    if (device->extensions_.ext_KHR_fragment_shader_barycentric) {
-      features_khr_fragment_shader_barycentric.Link(supported_features_2, device_create_info);
     }
     if (device->extensions_.ext_EXT_device_fault) {
       features_ext_device_fault.Link(supported_features_2, device_create_info);
@@ -657,12 +651,6 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
       REX_VK_FEATURE_2(features_ext_depth_bias_control,
                        leastRepresentableValueForceUnormRepresentation)
       REX_VK_FEATURE_2(features_ext_depth_bias_control, depthBiasExact)
-    }
-  }
-
-  if (device->extensions_.ext_KHR_fragment_shader_barycentric) {
-    if (with_gpu_emulation && IsFragmentShaderBarycentricUsable(device->properties_.driverID)) {
-      REX_VK_FEATURE_2(features_khr_fragment_shader_barycentric, fragmentShaderBarycentric)
     }
   }
 

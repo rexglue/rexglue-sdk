@@ -93,39 +93,6 @@ inline bool IsPrimitivePolygonal(const xenos::RegisterFile& regs) {
                               regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type);
 }
 
-/**
- * Reports whether the host rasterizes the draw as filled triangles, as per-vertex barycentric
- * interpolation needs: no lines or points, and no line or point polygon mode on an unculled face,
- * which the host applies only with fillModeNonSolid. Rectangle lists are host triangles.
- */
-inline bool IsRasterizedAsFilledTriangles(const xenos::RegisterFile& regs, bool fill_mode_non_solid,
-                                          bool tessellation_wireframe) {
-  const bool tessellation = regs.Get<xenos::reg::VGT_OUTPUT_PATH_CNTL>().path_select ==
-                            xenos::VGTOutputPath::kTessellationEnable;
-  const xenos::PrimitiveType type = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type;
-  if (IsPrimitiveLine(tessellation, type) || type == xenos::PrimitiveType::kPointList) {
-    return false;
-  }
-  // Tessellated draws are polygonal, as in the pipeline description.
-  if (!tessellation && !IsPrimitivePolygonal(false, type)) {
-    return true;
-  }
-  if (!fill_mode_non_solid) {
-    return true;
-  }
-  if (tessellation && tessellation_wireframe) {
-    return false;
-  }
-  const auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
-  if (pa_su_sc_mode_cntl.poly_mode != xenos::PolygonModeEnable::kDualMode) {
-    return true;
-  }
-  return (pa_su_sc_mode_cntl.cull_front ||
-          pa_su_sc_mode_cntl.polymode_front_ptype >= xenos::PolygonType::kTriangles) &&
-         (pa_su_sc_mode_cntl.cull_back ||
-          pa_su_sc_mode_cntl.polymode_back_ptype >= xenos::PolygonType::kTriangles);
-}
-
 /** Reports whether any samples to rasterize can be generated with the current state. */
 REX_GPU_XENOS_API bool IsRasterizationPotentiallyDone(const xenos::RegisterFile& regs,
                                                       bool primitive_polygonal);

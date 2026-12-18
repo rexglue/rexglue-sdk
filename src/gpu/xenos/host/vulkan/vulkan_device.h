@@ -204,10 +204,6 @@ class VulkanDevice : public rex::NonCopyable {
       return depthBiasControl && leastRepresentableValueForceUnormRepresentation && depthBiasExact;
     }
 
-    // VK_KHR_fragment_shader_barycentric (#323)
-
-    bool fragmentShaderBarycentric = false;
-
     // VK_EXT_device_fault (#342)
 
     bool deviceFault = false;
@@ -245,8 +241,6 @@ class VulkanDevice : public rex::NonCopyable {
     bool ext_1_3_KHR_dynamic_rendering = false;
     // Optional features need their own flags.
     bool ext_EXT_depth_bias_control = false;
-    // Optional features need their own flags.
-    bool ext_KHR_fragment_shader_barycentric = false;
     // Requested only with gpu.vulkan.device_fault, usable when Properties::deviceFault is set.
     bool ext_EXT_device_fault = false;
   };
