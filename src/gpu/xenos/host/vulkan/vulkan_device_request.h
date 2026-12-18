@@ -165,10 +165,6 @@ inline DeviceRequest ResolveDeviceRequest(const DeviceRequestInput& input,
       REX_VK_STRUCT_EXTENSION(EXT_border_color_swizzle)
       // Required for true null descriptors in bindless texture bindings.
       REX_VK_STRUCT_EXTENSION(EXT_robustness2)
-      // Resets occlusion queries on the host once their results are read.
-      REX_VK_STRUCT_PROMOTED_EXTENSION(EXT_host_query_reset, 1, 2)
-      // Predicates draws on visibility query results.
-      REX_VK_STRUCT_EXTENSION(EXT_conditional_rendering)
       // Exact depth bias in constant units on floating point depth buffers.
       REX_VK_STRUCT_EXTENSION(EXT_depth_bias_control)
       // Programmable sample locations for the Xenos MSAA pattern.

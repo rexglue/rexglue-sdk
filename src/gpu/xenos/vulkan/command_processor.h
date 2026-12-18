@@ -17,7 +17,6 @@
 #include <deque>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -50,8 +49,6 @@
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
 #include "gpu/xenos/xenos_counters.h"
 #endif
-#include "gpu/xenos/zpd_pass_segments.h"
-#include "gpu/xenos/zpd_query_lifecycle.h"
 
 namespace rex::gpu::vulkan {
 
@@ -60,8 +57,6 @@ class VulkanCommandProcessor : public CommandProcessor {
   enum class SingleTransientDescriptorLayout : u8 {
     kStorageBufferCompute,
     kStorageBufferPairCompute,
-    /** A storage buffer at binding 0 and a storage image at binding 1. */
-    kStorageBufferAndImageCompute,
     kCount,
   };
 
@@ -243,20 +238,14 @@ class VulkanCommandProcessor : public CommandProcessor {
     return descriptor_set_layouts_single_transient_[static_cast<size_t>(
         transient_descriptor_layout)];
   }
-  /**
-   * Destroys an image, its view and its memory once the current submission completes. Any may be
-   * null.
-   */
-  void DestroyImageWhenIdle(VkImage image, VkImageView image_view, VkDeviceMemory memory);
-
   // A frame must be open.
   VkDescriptorSet AllocateSingleTransientDescriptor(
       SingleTransientDescriptorLayout transient_descriptor_layout);
 
-  // The returned reference is valid until a cache clear. pipeline_layouts_mutex_ must be held.
+  // The returned reference is valid until a cache clear.
   VkDescriptorSetLayout GetTextureDescriptorSetLayout(bool is_vertex, size_t texture_count,
                                                       size_t sampler_count);
-  // The returned reference is valid until a cache clear. Callable from pipeline creation threads.
+  // The returned reference is valid until a cache clear.
   const VulkanPipelineCache::IPipelineLayoutProvider* GetPipelineLayout(
       size_t texture_count_pixel, size_t sampler_count_pixel, size_t texture_count_vertex,
       size_t sampler_count_vertex);
@@ -295,29 +284,14 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool SetupContext() override;
   void ShutdownContext() override;
 
-  u64 GetGpuSubmissionOfRecordedWork() const override {
-    return submission_open_ ? GetCurrentSubmission() : GetCurrentSubmission() - 1;
-  }
-  u64 GetGpuCompletedSubmission() const override { return submission_completed_; }
-  void PollGpuCompletions() override;
-  void AwaitGpuCompletions() override;
-
   void WriteRegister(u32 index, u32 value) override;
   void WriteRegistersFromMem(u32 start_index, u32* base, u32 num_registers) override;
   bool ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader, u32 packet,
                                           u32 count) override;
 
-  bool IsVizPredicationAvailable() const override { return viz_query_pool_ != VK_NULL_HANDLE; }
-  bool OpenVizSurvey(u32 id) override;
-  bool CloseVizSurvey(u32 id, bool keep) override;
-  bool IsZpdHostQueryOpen() const override {
-    return active_occlusion_query_.valid || zpd_lifecycle_.IsActive();
-  }
-
   void OnGammaRamp256EntryTableValueWritten() override;
   void OnGammaRampPWLValueWritten() override;
   void OnPrimaryBufferEnd() override;
-  void OnGuestSync(readback::GuestSync sync) override;
 
   void IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width, u32 frontbuffer_height) override;
 
@@ -491,37 +465,12 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool IssueCopyReadbackResolvePath();
   bool IssueDrawMemexportReadbackFullPath(u32 total_size);
   bool IssueDrawMemexportReadbackFastPath(u32 total_size);
-  /**
-   * Before a draw, copies its export ranges into a changed bytes slot, or the slot staged for a
-   * guest sync point when deferred. False when it did not.
-   */
-  bool SnapshotMemexportForReadback(u32 total_size, bool deferred);
-  /** After a draw snapshotted for readback, writes back only the bytes exports changed. */
-  void IssueDrawMemexportReadbackChangedBytes(u32 total_size, bool fast);
-  /** Writes the oldest count pending changed bytes slots to guest memory. */
-  void WritePendingChangedBytes(size_t count);
-  /** Writes every pending changed bytes slot, awaiting the queue when a copy is in flight. */
-  void FlushPendingChangedBytes();
-  /** The draw's export ranges as staged readback ranges. */
-  std::vector<readback::DeferredRange> GetMemexportDeferredRanges() const;
-  /** After a draw, copies its export output into a slot written at the next guest sync point. */
-  void StageMemexportReadback(u32 total_size, bool changed_bytes, bool awaited);
-  /** Awaits the newest staged copy and writes every staged slot to guest memory. */
-  void FlushDeferredMemexportReadback();
-  /**
-   * Before a draw or copy, writes the staged output if the draw's indices overlap it or a CPU write
-   * invalidated a staged range, which a request would upload from guest memory.
-   */
-  void FlushDeferredMemexportBeforeGuestRead(const IndexBuffer* index_buffer_info);
 
   void SplitPendingBarrier();
 
   void DestroyScratchBuffer();
   bool InitializeOcclusionQueryResources();
   void ShutdownOcclusionQueryResources();
-  /** Creates the visibility survey query pool and predicate buffer with conditional rendering. */
-  void InitializeVizQueryResources();
-  void ShutdownVizQueryResources();
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   /** Creates the timestamp query pool when perf.gpu_timing is set and the queue has timestamps. */
   void InitializeGPUTiming();
@@ -532,52 +481,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool BeginGuestOcclusionQuery(u32 sample_count_address);
   bool EndGuestOcclusionQuery(u32 sample_count_address);
   void DisableHostOcclusionQueries();
-  void WriteGuestOcclusionResult(u32 sample_count_address, u32 samples);
-  /** Makes the occlusion query readback visible to the host on non-coherent memory. */
-  void InvalidateOcclusionQueryReadback();
-  /** Adapts host queries to ZpdQueryLifecycle. */
-  class ZpdHost;
-  /** Runs one EVENT_WRITE_ZPD through zpd_lifecycle_. */
-  bool ExecuteZpdLifecycleEvent(memory::RingBuffer* reader, u32 count);
-  /** Ends the per-address query without a result, when the ZPD model switches. */
-  void AbandonGuestOcclusionQuery();
-  /**
-   * Ends the lifecycle query without a result. With drop, for a switch to the per-address model,
-   * also writes its queued reports and forgets its open queries.
-   */
-  void AbandonZpdLifecycleQuery(bool drop = false);
-  /**
-   * Takes a host occlusion query slot, waiting for a deferred retire that still reads it.
-   *
-   * @param reset_on_host Receives whether the slot was reset on the host, needing no reset.
-   * @return False when the slot cannot be freed without ending the open submission.
-   */
-  bool AcquireHostOcclusionQuery(u32& host_index, bool& reset_on_host);
-  /** A lifecycle END result written once its submission completes. */
-  struct ZpdRetire {
-    std::vector<u32> host_indices;
-    u32 address = 0;
-    u32 scale_x = 1;
-    u32 scale_y = 1;
-    u64 sequence = 0;
-    // Nonzero for a running counter interval, which goes back to zpd_lifecycle_.
-    u64 running_ticket = 0;
-  };
-  void RetireZpdResult(const ZpdRetire& retire, bool completed);
-  /** Whether lifecycle queries keep their segments inside guest render passes. */
-  bool ZpdInPassSegmentsEnabled() const;
-  /** Resets slots for segments that begin inside a render pass. Outside a render pass only. */
-  void PrepareZpdPassSlots();
-  /** Begins a segment inside a guest render pass, or defers it to the next one. */
-  bool OpenZpdPassSegment(u32& host_index);
-  /** Lets the rest of a query that used its in-pass budget span render passes. */
-  void LeaveZpdPassSegmentsIfExhausted();
-  /** Opens the deferred segment of an active query once a guest render pass has begun. */
-  void BeginZpdPassSegment();
-  /** Ends the segment begun inside the render pass, before the render pass ends. */
-  void EndZpdPassSegment();
-  /** Copies the results of segments ended inside render passes. Outside a render pass only. */
-  void FlushZpdSegmentCopies();
+  u64 NormalizeOcclusionSamples(u64 samples) const;
+  void WriteGuestOcclusionResult(u32 sample_count_address, u64 samples);
   struct ReadbackBuffer {
     VkBuffer buffers[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkDeviceMemory memories[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
@@ -592,8 +497,6 @@ class VulkanCommandProcessor : public CommandProcessor {
   void OrderReadbackSlotWrite(const ReadbackBuffer& readback, u32 index);
   /** Unmaps a slot and destroys its buffer now or after its last write completes. */
   void RetireReadbackSlot(ReadbackBuffer& readback, u32 index);
-  /** Makes a memexport readback slot mapped and at least size bytes large. */
-  bool AcquireMemexportReadbackSlot(ReadbackBuffer& readback, u32 index, u32 size);
   void EvictOldReadbackBuffers(std::unordered_map<u64, ReadbackBuffer>& buffer_map);
   struct ResolveDownscaleConstants {
     u32 scale_x;
@@ -694,8 +597,6 @@ class VulkanCommandProcessor : public CommandProcessor {
       descriptor_set_layouts_single_transient_{};
   VkDescriptorSetLayout descriptor_set_layout_shared_memory_and_edram_ = VK_NULL_HANDLE;
 
-  /** Guards the texture descriptor set layouts and the pipeline layouts. */
-  std::mutex pipeline_layouts_mutex_;
   /** Referenced by pipeline_layouts_. */
   std::unordered_map<TextureDescriptorSetLayoutKey, VkDescriptorSetLayout,
                      TextureDescriptorSetLayoutKey::Hasher>
@@ -708,11 +609,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   static const VkDescriptorPoolSize kDescriptorPoolSizeUniformBufferDynamic;
   static const VkDescriptorPoolSize kDescriptorPoolSizeStorageBuffer;
   static const VkDescriptorPoolSize kDescriptorPoolSizeTextures[2];
-  static const VkDescriptorPoolSize kDescriptorPoolSizeStorageBufferAndImage[2];
   gpu::vulkan::LinkedTypeDescriptorSetAllocator transient_descriptor_allocator_uniform_buffer_;
   gpu::vulkan::LinkedTypeDescriptorSetAllocator transient_descriptor_allocator_storage_buffer_;
-  gpu::vulkan::LinkedTypeDescriptorSetAllocator
-      transient_descriptor_allocator_storage_buffer_and_image_;
   std::deque<UsedSingleTransientDescriptor> single_transient_descriptors_used_;
   std::array<std::vector<VkDescriptorSet>,
              static_cast<size_t>(SingleTransientDescriptorLayout::kCount)>
@@ -838,11 +736,6 @@ class VulkanCommandProcessor : public CommandProcessor {
   u64 scratch_buffer_last_usage_submission_ = 0;
   bool scratch_buffer_used_ = false;
 
-  // A query per visibility ID, and a 32-bit predicate per ID for conditional rendering.
-  VkQueryPool viz_query_pool_ = VK_NULL_HANDLE;
-  VkBuffer viz_predicate_buffer_ = VK_NULL_HANDLE;
-  VkDeviceMemory viz_predicate_memory_ = VK_NULL_HANDLE;
-
   VkQueryPool occlusion_query_pool_ = VK_NULL_HANDLE;
   VkBuffer occlusion_query_readback_buffer_ = VK_NULL_HANDLE;
   VkDeviceMemory occlusion_query_readback_memory_ = VK_NULL_HANDLE;
@@ -855,25 +748,8 @@ class VulkanCommandProcessor : public CommandProcessor {
     u32 host_index = UINT32_MAX;
     bool valid = false;
   } active_occlusion_query_;
-  ZpdQueryLifecycle zpd_lifecycle_;
-  ZpdQuerySlots zpd_query_slots_;
-  ZpdReportRetires zpd_report_retires_;
-  ZpdResetSlotPool zpd_reset_slots_;
-  ZpdSegmentCopies zpd_segment_copies_;
-  // The active lifecycle query keeps its segments inside guest render passes.
-  bool zpd_in_pass_query_ = false;
-  // The open segment began inside the current render pass and must end in it.
-  bool zpd_segment_in_pass_ = false;
-  // The current render pass draws guest geometry, not an EDRAM transfer.
-  bool in_guest_render_pass_ = false;
-  // A segment opens as a guest render pass begins, so the pass must not end.
-  bool zpd_pass_beginning_ = false;
   std::unordered_map<u64, ReadbackBuffer> readback_buffers_;
   std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
-  /** Memexport readback slots copied at draws and written at the next guest sync point. */
-  readback::DeferredReadbackQueue memexport_deferred_;
-  /** Changed bytes slots of draws not yet written to guest memory, in draw order. */
-  readback::ChangedBytesQueue memexport_changed_bytes_pending_;
 
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   /** perf.gpu_timing state, a begin and an end timestamp per ring slot. */

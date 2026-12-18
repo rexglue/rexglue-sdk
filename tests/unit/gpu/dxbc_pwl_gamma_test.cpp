@@ -174,8 +174,7 @@ class TempMachine {
 
 }  // namespace
 
-TEST_CASE("DXBC gamma byte decode matches the CPU round trip value for every byte",
-          "[gpu][gamma][dxbc]") {
+TEST_CASE("DXBC gamma byte decode matches the CPU round trip value for every byte", "[gpu]") {
   for (u32 byte = 0; byte <= 0xFF; ++byte) {
     INFO("byte " << byte);
     std::vector<u32> code;
@@ -190,7 +189,7 @@ TEST_CASE("DXBC gamma byte decode matches the CPU round trip value for every byt
   }
 }
 
-TEST_CASE("DXBC gamma byte decode keeps the source when the target differs", "[gpu][gamma][dxbc]") {
+TEST_CASE("DXBC gamma byte decode keeps the source when the target differs", "[gpu]") {
   std::vector<u32> code;
   dxbc::Statistics stat{};
   dxbc::Assembler a(code, stat);

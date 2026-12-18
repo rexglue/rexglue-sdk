@@ -14,7 +14,6 @@
 #include <atomic>
 
 #include "gpu/xenos/pipeline/shader/dxbc.h"
-#include "gpu/xenos/pipeline/shader/once_publication.h"
 #include "gpu/xenos/host/d3d12/d3d12_provider.h"
 
 namespace rex::gpu::d3d12 {
@@ -43,22 +42,19 @@ class D3D12Shader : public DXBCShader {
   size_t GetSamplerBindingLayoutUserUID() const { return sampler_binding_layout_user_uid_; }
   /**
    * Claims the one time setup of the binding layout identifiers, as modifications of the same
-   * shader can be translated on different threads, or waits until the claimer publishes them.
-   * The setters require a true result.
+   * shader can be translated on different threads. The setters require a true result.
    *
-   * @return True when the caller must set the identifiers and then publish them.
+   * @return True when the caller must set the identifiers.
    */
-  bool EnterBindingLayoutUserUIDSetup() { return binding_layout_user_uids_.EnterOrWait(); }
+  bool EnterBindingLayoutUserUIDSetup() { return !binding_layout_user_uids_set_up_.test_and_set(); }
   void SetTextureBindingLayoutUserUID(size_t uid) { texture_binding_layout_user_uid_ = uid; }
   void SetSamplerBindingLayoutUserUID(size_t uid) { sampler_binding_layout_user_uid_ = uid; }
-  /** Call after the setters, as the other translations of the shader wait for it. */
-  void PublishBindingLayoutUserUIDs() { binding_layout_user_uids_.Publish(); }
 
  protected:
   std::unique_ptr<Translation> CreateTranslationInstance(u64 modification) override;
 
  private:
-  OncePublication binding_layout_user_uids_;
+  std::atomic_flag binding_layout_user_uids_set_up_;
   size_t texture_binding_layout_user_uid_ = 0;
   size_t sampler_binding_layout_user_uid_ = 0;
 };

@@ -77,7 +77,7 @@ bool IsCulled(const std::vector<std::vector<bool>>& negative, u32 distance_first
 REX_TEST_CASE(
     "A Vulkan geometry shader primitive is culled when any one cull distance is negative at every "
     "vertex",
-    "[gpu][vulkan]") {
+    "[gpu]") {
   // Outside plane 0, inside plane 1.
   CHECK(IsCulled({{true, true, true}, {false, false, false}}));
   // Inside plane 0, outside plane 1.
@@ -96,7 +96,7 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE("Vulkan point list geometry shaders recalculate user plane distances by ps_ucp_mode",
-              "[gpu][vulkan]") {
+              "[gpu]") {
   // Cull mode with the vertex kill distance after the 3 user planes.
   auto counts = GetGeometryShaderDistanceCounts(true, 3, true, true, 3, false);
   CHECK(counts.clip_distance_count == 0);
@@ -128,8 +128,7 @@ REX_TEST_CASE("Vulkan point list geometry shaders recalculate user plane distanc
   CHECK_FALSE(counts.point_recalculate_cull_distances);
 }
 
-REX_TEST_CASE("Vulkan geometry shader cull distances match the vertex shader layout",
-              "[gpu][vulkan]") {
+REX_TEST_CASE("Vulkan geometry shader cull distances match the vertex shader layout", "[gpu]") {
   // Rectangle list, 2 user planes in cull mode and the vertex kill distance after them.
   auto counts = GetGeometryShaderDistanceCounts(false, 2, true, true, 0, false);
   CHECK(counts.clip_distance_count == 0);

@@ -1087,7 +1087,7 @@ REX_TEST_CASE("Vertex fetch words outside the fetch constant's buffer read 0", "
 }
 
 REX_TEST_CASE("Normalized 32-bit vertex fetches scale one component with a scalar multiply",
-              "[gpu][shader]") {
+              "[gpu]") {
   using rex::xenos::SignedRepeatingFractionMode;
   using rex::xenos::VertexFormat;
   // x from the format, y to w masked; then xyzw.
@@ -1120,7 +1120,7 @@ REX_TEST_CASE("Normalized 32-bit vertex fetches scale one component with a scala
 }
 
 REX_TEST_CASE("The exponent adjustment of a one-component vertex fetch is a scalar multiply",
-              "[gpu][shader]") {
+              "[gpu]") {
   using rex::xenos::SignedRepeatingFractionMode;
   using rex::xenos::VertexFormat;
   constexpr u32 kSwizzleX = 0b111'111'111'000;
@@ -1768,7 +1768,7 @@ REX_TEST_CASE("Interlock draws ask only for pixel modifications with a sample co
 }
 
 REX_TEST_CASE("A SPIR-V translation is published only when the backend marks it translated",
-              "[gpu][shader]") {
+              "[gpu]") {
   // An empty pixel shader, exec_end 1, 0.
   std::array<u32, 6> ucode{};
   ucode[0] = 1;
@@ -1789,7 +1789,7 @@ REX_TEST_CASE("A SPIR-V translation is published only when the backend marks it 
   CHECK(translation->IsTranslated());
 }
 
-REX_TEST_CASE("A failed translation is not published by the translator", "[gpu][shader]") {
+REX_TEST_CASE("A failed translation is not published by the translator", "[gpu]") {
   // exec_end of one fetch at address 1 with the undefined fetch opcode 2.
   std::array<u32, 6> ucode{};
   ucode[0] = 1 | (1 << 12) | (0b01 << 16);
@@ -1808,8 +1808,7 @@ REX_TEST_CASE("A failed translation is not published by the translator", "[gpu][
   CHECK_FALSE(translation->IsTranslated());
 }
 
-REX_TEST_CASE("The SPIR-V memexport checks all 12 bits of the Z marker of eA",
-              "[gpu][shader][memexport]") {
+REX_TEST_CASE("The SPIR-V memexport checks all 12 bits of the Z marker of eA", "[gpu]") {
   constexpr u32 kOpTypeInt = 21;
   constexpr u32 kOpTypeVector = 23;
   constexpr u32 kOpConstant = 43;
@@ -1896,7 +1895,7 @@ std::set<u32> SPIRVAndMasks(const std::vector<u32>& words) {
 
 }  // namespace
 
-REX_TEST_CASE("The SPIR-V vertex fetch masks the buffer base to physical memory", "[gpu][shader]") {
+REX_TEST_CASE("The SPIR-V vertex fetch masks the buffer base to physical memory", "[gpu]") {
   rex::test::SPIRVTranslateOptions options;
   options.type = rex::xenos::ShaderType::kVertex;
   const std::set<u32> masks =
@@ -1904,8 +1903,7 @@ REX_TEST_CASE("The SPIR-V vertex fetch masks the buffer base to physical memory"
   CHECK(masks.contains(0x1FFFFFFFu >> 2));
 }
 
-REX_TEST_CASE("The SPIR-V memexport masks the stream base to physical memory",
-              "[gpu][shader][memexport]") {
+REX_TEST_CASE("The SPIR-V memexport masks the stream base to physical memory", "[gpu]") {
   rex::test::SPIRVTranslateOptions options;
   options.type = rex::xenos::ShaderType::kVertex;
   const std::set<u32> masks = SPIRVAndMasks(rex::test::TranslateSPIRV(
@@ -1913,8 +1911,7 @@ REX_TEST_CASE("The SPIR-V memexport masks the stream base to physical memory",
   CHECK(masks.contains(0x1FFFFFFFu));
 }
 
-REX_TEST_CASE("The SPIR-V memexport saturates integer channels to their range",
-              "[gpu][shader][memexport]") {
+REX_TEST_CASE("The SPIR-V memexport saturates integer channels to their range", "[gpu]") {
   constexpr u32 kOpExtInst = 12;
   constexpr u32 kOpTypeFloat = 22;
   constexpr u32 kOpConstant = 43;
@@ -1950,54 +1947,4 @@ REX_TEST_CASE("The SPIR-V memexport saturates integer channels to their range",
   CHECK(scalar_clamps.contains({0.0f, 255.0f}));
   CHECK(scalar_clamps.contains({-32768.0f, 32767.0f}));
   CHECK(scalar_clamps.contains({0.0f, 65535.0f}));
-}
-
-REX_TEST_CASE("The SPIR-V memexport console conversion is emitted only when asked",
-              "[gpu][shader][memexport]") {
-  constexpr u32 kOpExtInst = 12;
-  constexpr u32 kOpTypeInt = 21;
-  constexpr u32 kOpConstant = 43;
-  constexpr u32 kOpShiftRightArithmetic = 195;
-  constexpr u32 kGLSLstd450Trunc = 3;
-  struct Found {
-    bool shift_right_arithmetic = false;
-    bool trunc = false;
-    bool nan_saturate = false;
-  };
-  auto translate = [](bool console) {
-    rex::test::SPIRVTranslateOptions options;
-    options.type = rex::xenos::ShaderType::kVertex;
-    options.memexport_console_conversion = console;
-    const std::vector<u32> words = rex::test::TranslateSPIRV(
-        rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kConstant), options);
-    std::set<u32> int_types;
-    Found found;
-    for (size_t i = 5; i < words.size();) {
-      const u32 opcode = words[i] & 0xFFFF;
-      const u32 count = words[i] >> 16;
-      if (!count) {
-        break;
-      }
-      if (opcode == kOpTypeInt && words[i + 2] == 32) {
-        int_types.insert(words[i + 1]);
-      } else if (opcode == kOpConstant && count == 4 && int_types.contains(words[i + 1]) &&
-                 words[i + 3] == 0x7F800000u) {
-        found.nan_saturate = true;
-      } else if (opcode == kOpShiftRightArithmetic) {
-        found.shift_right_arithmetic = true;
-      } else if (opcode == kOpExtInst && words[i + 4] == kGLSLstd450Trunc) {
-        found.trunc = true;
-      }
-      i += count;
-    }
-    return found;
-  };
-  const Found host = translate(false);
-  CHECK_FALSE(host.shift_right_arithmetic);
-  CHECK_FALSE(host.trunc);
-  CHECK_FALSE(host.nan_saturate);
-  const Found console = translate(true);
-  CHECK(console.shift_right_arithmetic);
-  CHECK(console.trunc);
-  CHECK(console.nan_saturate);
 }

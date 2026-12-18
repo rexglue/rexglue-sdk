@@ -19,7 +19,6 @@
 
 #include <rex/assert.h>
 #include "gpu/xenos/format/dxbc.h"
-#include "gpu/xenos/pipeline/shader/alu_precision.h"
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
 #include <rex/xenos/ucode.h>
@@ -901,16 +900,6 @@ class DXBCShaderTranslator : public ShaderTranslator {
   void ROVUnpackColor(u32 rt_index, u32 packed_temp, u32 packed_temp_components, u32 color_temp,
                       u32 temp1, u32 temp1_component, u32 temp2, u32 temp2_component);
   /**
-   * Converts float32 components to Xenos float16 with the extended range in their low 16 bits, as
-   * f32tof16 but with exponent 31 holding finite values up to 131008. NaN becomes 0 and larger
-   * magnitudes saturate. See float16_extended_range.h. Pushes and pops two temporaries.
-   *
-   * @param dest_temp Temporary register receiving the float16 values, may be src_temp.
-   * @param src_temp Temporary register holding the float32 values.
-   * @param components Mask of the components to convert.
-   */
-  void Float32ToF16ExtendedRange(u32 dest_temp, u32 src_temp, u32 components);
-  /**
    * Converts Xenos float16 with the extended range in the low 16 bits of components, with zeros
    * above, to float32, as f16tof32 but with exponent 31 read as finite values. Pushes and pops two
    * temporaries.
@@ -1058,8 +1047,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
    *
    * @param result Instruction result target.
    * @param src Value to write.
-   * @param can_store_memexport_address Whether an eA write is stored, see CanStoreMemExportAddress
-   * and CanStoreScalarMemExportAddress.
+   * @param can_store_memexport_address Whether an eA write is stored.
    */
   void StoreResult(const InstructionResult& result, const dxbc::Src& src,
                    bool can_store_memexport_address = false);
@@ -1138,24 +1126,14 @@ class DXBCShaderTranslator : public ShaderTranslator {
    */
   void ReduceFloatPrecision(const dxbc::Dest& dest, const dxbc::Src& value, u32 mantissa_bits);
 
-  /** Emits the shared ALU precision code steps into new system temps, see alu_precision_code.h. */
+  /** Emits the shared ALU code steps into new system temps, see alu_precision_code.h. */
   class ALUCodeEmitter;
-  /** Whether sums and products of the current ALU operation round toward zero. */
-  bool RoundsTowardZero() const {
-    return alu_precision_.round_toward_zero && IsVertexShader() &&
-           (alu_precision_.all_vertex_results || alu_result_rounding_sensitive_);
-  }
-  /** Writes a guest ALU sum or product to dest, see RoundsTowardZero. */
+  /**
+   * Writes a guest ALU sum or product to dest. In vertex shaders it is cut toward zero as the
+   * console does, with the steps of alu_precision_code.h, and in pixel shaders it is the host's.
+   */
   void EmitALUAdd(const dxbc::Dest& dest, const dxbc::Src& a, const dxbc::Src& b);
   void EmitALUMultiply(const dxbc::Dest& dest, const dxbc::Src& a, const dxbc::Src& b);
-  /** Writes a - floor(a) to dest, see RoundsTowardZero. */
-  void EmitALUFraction(const dxbc::Dest& dest, const dxbc::Src& a);
-  /**
-   * Writes RCP, RSQ, SQRT, EXP or LOG of a float to ps: the console's estimate with
-   * alu_exact_scalar_estimates for vertex shader results it applies to, otherwise the host result
-   * rounded to 21 mantissa bits.
-   */
-  void EmitScalarEstimate(alu::ScalarEstimateOp op, const dxbc::Src& value);
   void ProcessScalarAluOperation(const ParsedALUInstruction& instr,
                                  u8 memexport_em_potentially_written_before,
                                  bool& predicate_written);
@@ -1278,17 +1256,6 @@ class DXBCShaderTranslator : public ShaderTranslator {
 
   u32 system_temp_count_current_;
   u32 system_temp_count_max_;
-
-  /** Taken from GetAluPrecision when the translation starts. */
-  alu::Precision alu_precision_;
-  /** Taken from IsFloat16ExtendedRange when the translation starts. */
-  bool float16_extended_range_ = false;
-  /** Taken from IsFloat16ExtendedRangeRenderTargets when the translation starts. */
-  bool float16_extended_range_render_targets_ = false;
-  /** Whether the result of the ALU operation being translated may reach a sensitive use. */
-  bool alu_result_rounding_sensitive_;
-  /** Whether the immediate constant buffer of the estimate coefficients is declared. */
-  bool estimate_coefficients_used_;
 
   u32 system_temp_position_;
   u32 system_temp_point_size_edge_flag_kill_vertex_;

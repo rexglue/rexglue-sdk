@@ -140,8 +140,6 @@ void SPIRVShaderTranslator::Reset() {
 
   main_interface_.clear();
   var_main_registers_ = spv::NoResult;
-  var_main_estimate_coefficients_.fill(spv::NoResult);
-  alu_result_rounding_sensitive_ = false;
   var_main_memexport_address_ = spv::NoResult;
   std::ranges::fill(var_main_memexport_data_, spv::NoResult);
   var_main_memexport_data_written_ = spv::NoResult;
@@ -176,9 +174,6 @@ u32 SPIRVShaderTranslator::GetModificationRegisterCount() const {
 void SPIRVShaderTranslator::StartTranslation() {
   builder_ = std::make_unique<SPIRVBuilder>(features_.spirv_version, (kSPIRVMagicToolID << 16) | 1,
                                             nullptr);
-  alu_precision_ = GetAluPrecision();
-  float16_extended_range_ = IsFloat16ExtendedRange();
-  float16_extended_range_render_targets_ = IsFloat16ExtendedRangeRenderTargets();
 
   builder_->addCapability(IsSPIRVTessEvalShader() ? spv::CapabilityTessellation
                                                   : spv::CapabilityShader);
@@ -1230,11 +1225,10 @@ void SPIRVShaderTranslator::PostTranslation() {
     return;
   }
   SPIRVShader* spirv_shader = dynamic_cast<SPIRVShader*>(&translation.GetShader());
-  // A translation that loses the write waits for it, as it counts as done once this returns.
-  if (spirv_shader && spirv_shader->bindings_publication_.EnterOrWait()) {
+  if (spirv_shader &&
+      !spirv_shader->bindings_setup_entered_.test_and_set(std::memory_order_relaxed)) {
     spirv_shader->translated_texture_bindings_.clear();
     spirv_shader->translated_texture_bindings_.reserve(texture_bindings_.size());
-    spirv_shader->used_texture_mask_ = 0;
     for (const TextureBinding& translator_binding : texture_bindings_) {
       SPIRVShader::TranslatedTextureBinding& shader_binding =
           spirv_shader->translated_texture_bindings_.emplace_back();
@@ -1254,7 +1248,6 @@ void SPIRVShaderTranslator::PostTranslation() {
       shader_binding.mip_filter = translator_binding.mip_filter;
       shader_binding.aniso_filter = translator_binding.aniso_filter;
     }
-    spirv_shader->bindings_publication_.Publish();
   }
 }
 

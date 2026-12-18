@@ -825,17 +825,15 @@ inline bool IsMemExportWholeMemory(MemExportDestinations destinations) {
 
 /**
  * Whether a pipeline may be created on a background thread, its draws skipped until then. A
- * skipped memexport draw loses guest memory writes that are not redone, so with memexport_sync
- * the pipeline of a memexporting shader is created at the draw. Needs analyzed ucode.
+ * skipped memexport draw loses guest memory writes that are not redone, so the pipeline of a
+ * memexporting shader is created at the draw. Needs analyzed ucode.
  *
+ * @param vertex_shader The vertex shader of the pipeline.
  * @param pixel_shader The pixel shader of the pipeline, or null.
- * @param memexport_sync The async_memexport_sync setting.
+ * @return True when no shader of the pipeline writes eM.
  */
-inline bool IsAsyncPipelineCreationAllowed(const Shader& vertex_shader, const Shader* pixel_shader,
-                                           bool memexport_sync) {
-  if (!memexport_sync) {
-    return true;
-  }
+inline bool IsAsyncPipelineCreationAllowed(const Shader& vertex_shader,
+                                           const Shader* pixel_shader) {
   return !vertex_shader.GetMemExportEMWritten() &&
          !(pixel_shader && pixel_shader->GetMemExportEMWritten());
 }
@@ -922,44 +920,9 @@ union ResolveEDRAMLayout {
      * first covered column and row when resolution scaling is active.
      */
     u32 fill_half_pixel_offset : 1;
-    /**
-     * Full resolve copies of 8_8_8_8_GAMMA decode the RGB samples to linear before averaging, and
-     * encode back to gamma only for 8_8_8_8 destinations (resolve_pwl_gamma_decode).
-     */
-    u32 decode_pwl_gamma : 1;
   };
   ResolveEDRAMLayout() : packed(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(packed)); }
 };
-
-/**
- * Whether a full resolve copy with decode_pwl_gamma writes piecewise linear gamma back to the
- * destination: unsigned 8_8_8_8 destinations do, the others get linear values.
- */
-constexpr bool IsResolvePWLGammaDestination(xenos::ColorFormat format,
-                                            xenos::SurfaceNumberFormat number_format) {
-  return number_format == xenos::SurfaceNumberFormat::kUnsignedRepeatingFraction &&
-         (format == xenos::ColorFormat::k_8_8_8_8 || format == xenos::ColorFormat::k_8_8_8_8_A ||
-          format == xenos::ColorFormat::k_8_8_8_8_AS_16_16_16_16);
-}
-
-/**
- * The full resolve copy's output for a color component of an 8_8_8_8_GAMMA source with
- * decode_pwl_gamma, as the shaders compute it.
- *
- * @param linear_code_sum Sum of the 10 bit linear codes of the averaged samples.
- * @param exp_bias_factor The destination exponent bias factor times 1 / the sample count.
- * @param pwl_gamma_destination From IsResolvePWLGammaDestination.
- */
-inline f32 GetResolvePWLGammaOutput(f32 linear_code_sum, f32 exp_bias_factor,
-                                    bool pwl_gamma_destination) {
-  f32 linear_code = linear_code_sum * exp_bias_factor;
-  if (pwl_gamma_destination) {
-    // Truncate like the encoder: floor(code) / step == floor(code / step).
-    u32 code = static_cast<u32>(std::min(std::max(linear_code, 0.0f), 1023.0f));
-    return static_cast<f32>(xenos::LinearCodeToPWLGammaByte(code)) * (1.0f / 255.0f);
-  }
-  return linear_code * (1.0f / 1023.0f);
-}
 
 /** Packed, small enough to be passed to the shaders in root and push constants. */
 union ResolveCoordinates {
@@ -1114,12 +1077,6 @@ struct REX_GPU_XENOS_API ResolveRequest {
   u32 rb_color_clear;
   u32 rb_color_clear_lo;
 
-  /**
-   * The color source is 8_8_8_8_GAMMA and resolve_pwl_gamma_decode is on, so copies decode it to
-   * linear (ResolveEDRAMLayout::decode_pwl_gamma).
-   */
-  bool decode_pwl_gamma = false;
-
   bool IsCopyingDepth() const {
     return rb_copy_control.copy_src_select >= xenos::kMaxColorRenderTargets;
   }
@@ -1214,25 +1171,6 @@ struct REX_GPU_XENOS_API ResolveRequest {
     return std::make_pair((width_samples_div_8 + static_cast<u32>(7)) >> 3, height_samples_div_8);
   }
 };
-
-/**
- * Returns the destination height that spaces the slices of a volume resolve.
- *
- * D3D writes the row pitch times the level height to RB_COPY_SURFACE_SLICE for volume resolves,
- * while copy_dest_height also depends on the source and destination rectangles. Other resolves and
- * an unset slice size keep copy_dest_height.
- *
- * @param rb_copy_surface_slice RB_COPY_SURFACE_SLICE, the slice size in blocks.
- */
-inline u32 GetResolveCopyDestSliceHeight(xenos::reg::RB_COPY_DEST_INFO rb_copy_dest_info,
-                                         xenos::reg::RB_COPY_DEST_PITCH rb_copy_dest_pitch,
-                                         u32 rb_copy_surface_slice) {
-  if (!rb_copy_dest_info.copy_dest_array || !rb_copy_surface_slice ||
-      !rb_copy_dest_pitch.copy_dest_pitch) {
-    return rb_copy_dest_pitch.copy_dest_height;
-  }
-  return std::min(rb_copy_surface_slice / rb_copy_dest_pitch.copy_dest_pitch, u32(0x3FFF));
-}
 
 /**
  * Returns the resolve info from the registers. An invalid resolve leaves info_out empty. It returns

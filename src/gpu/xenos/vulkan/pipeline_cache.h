@@ -28,22 +28,20 @@
 #include <mutex>
 #include <queue>
 #include <set>
-#include <span>
 #include <thread>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "gpu/xenos/async_pipeline_creation.h"
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
-#include "gpu/xenos/pipeline/shader/translation_claims.h"
 #include "gpu/xenos/pipeline_creation_queue.h"
 #include <rex/hash.h>
 #include <rex/platform.h>
 #include "gpu/xenos/host/shader_storage.h"
 #include "gpu/xenos/pipeline_creation_failure.h"
-#include "gpu/xenos/pipeline_storage_warmup.h"
 #include <rex/platform/thread.h>
 #include <rex/platform/sync.h>
 #include "gpu/xenos/primitive_processor.h"
@@ -90,8 +88,6 @@ class VulkanPipelineCache {
   VulkanShader* LoadShader(xenos::ShaderType shader_type, const u32* host_address, u32 dword_count);
   // Analyze shader microcode on the translator thread.
   void AnalyzeShaderUCode(Shader& shader);
-  /** Whether translated shaders store eA writes without a stream constant addend. */
-  bool AreUnknownMemExportStreamsWritten() const { return unknown_memexport_streams_written_; }
 
   /** Host features the guard band clipping of draws may use, for the viewport and the shaders. */
   draw_state::DrawClippingHost GetDrawClippingHost() const;
@@ -104,27 +100,16 @@ class VulkanPipelineCache {
       const Shader& shader, u32 interpolator_mask, u32 param_gen_pos,
       xenos::reg::RB_DEPTHCONTROL normalized_depth_control) const;
 
-  /**
-   * With translation_deferred_out, shaders not yet translated may be left to the pipeline creation
-   * threads (gpu.vulkan.async_shader_translation). A deferred draw must be skipped, and passes
-   * true to ConfigurePipeline.
-   */
   bool TranslateShaders(VulkanShader::VulkanTranslation* vertex_shader,
-                        VulkanShader::VulkanTranslation* pixel_shader,
-                        bool* translation_deferred_out = nullptr);
+                        VulkanShader::VulkanTranslation* pixel_shader);
   bool ConfigurePipeline(
       VulkanShader::VulkanTranslation* vertex_shader, VulkanShader::VulkanTranslation* pixel_shader,
       const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
       xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
       VulkanRenderTargetCache::RenderPassKey render_pass_key, VkPipeline& pipeline_out,
-      const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out = nullptr,
-      bool translation_deferred = false, bool skip_allowed = true);
-  /** Waits until the creation and warm-up threads have created every queued pipeline. */
+      const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out = nullptr);
+  /** Waits until the creation threads have created every queued pipeline. */
   void AwaitPipelineCreation();
-  /** Pending pipelines a draw that could not be skipped created or waited for. */
-  u64 GetDrawPipelineAwaitCount() const { return draw_pipeline_awaits_; }
-  /** Whether the background storage warm-up still has stored pipelines to create. */
-  bool IsStorageWarmUpRunning() const { return storage_warmup_.IsRunning(); }
   void GetPipelineAndLayoutByHandle(void* handle, VkPipeline& pipeline_out,
                                     const IPipelineLayoutProvider*& pipeline_layout_out,
                                     bool* is_placeholder_out = nullptr) const;
@@ -249,8 +234,7 @@ class VulkanPipelineCache {
     /** Owned by VulkanCommandProcessor, which must keep it alive while the cache is active. */
     std::atomic<const IPipelineLayoutProvider*> pipeline_layout{nullptr};
     std::atomic<bool> is_placeholder{false};
-    /** Set by the one thread that creates a queued pipeline, cleared when it is queued. */
-    std::atomic<bool> creation_taken{false};
+    AsyncPipelineCreation creation;
     /** Set when creation failed, so draws stop retrying it. */
     PipelineCreationFailure failure;
     Pipeline() = default;
@@ -260,7 +244,7 @@ class VulkanPipelineCache {
         : pipeline(other.pipeline.load(std::memory_order_acquire)),
           pipeline_layout(other.pipeline_layout.load(std::memory_order_acquire)),
           is_placeholder(other.is_placeholder.load(std::memory_order_acquire)),
-          creation_taken(other.creation_taken.load(std::memory_order_acquire)),
+          creation(other.creation),
           failure(other.failure) {}
     Pipeline& operator=(const Pipeline& other) {
       if (this == &other) {
@@ -271,8 +255,7 @@ class VulkanPipelineCache {
                             std::memory_order_release);
       is_placeholder.store(other.is_placeholder.load(std::memory_order_acquire),
                            std::memory_order_release);
-      creation_taken.store(other.creation_taken.load(std::memory_order_acquire),
-                           std::memory_order_release);
+      creation = other.creation;
       failure = other.failure;
       return *this;
     }
@@ -283,18 +266,14 @@ class VulkanPipelineCache {
     u8 priority = 0;
     std::pair<const PipelineDescription, Pipeline>* pipeline = nullptr;
     const IPipelineLayoutProvider* pipeline_layout = nullptr;
-    VulkanShader::VulkanTranslation* vertex_shader = nullptr;
-    VulkanShader::VulkanTranslation* pixel_shader = nullptr;
-    /** The creation thread translates the shaders and picks the pipeline layout. */
-    bool translate_shaders = false;
+    const VulkanShader::VulkanTranslation* vertex_shader = nullptr;
+    const VulkanShader::VulkanTranslation* pixel_shader = nullptr;
     VkShaderModule tessellation_vertex_shader = VK_NULL_HANDLE;
     VkShaderModule tessellation_control_shader = VK_NULL_HANDLE;
     u32 tessellation_patch_control_points = 0;
     VkShaderModule geometry_shader = VK_NULL_HANDLE;
     /** VK_NULL_HANDLE when dynamic rendering is used. */
     VkRenderPass render_pass = VK_NULL_HANDLE;
-    /** A stored pipeline the warm-up counts until the thread that popped it is done. */
-    bool counted_by_storage_warmup = false;
   };
   struct PipelineCreationArgumentsPriorityComparator {
     bool operator()(const PipelineCreationArguments& a, const PipelineCreationArguments& b) const {
@@ -378,23 +357,10 @@ class VulkanPipelineCache {
   VkShaderModule GetTessellationControlShader(Shader::HostVertexShaderType host_vertex_shader_type,
                                               xenos::TessellationMode tessellation_mode);
   VkShaderModule GetGeometryShader(GeometryShaderKey key);
-  /** With translation_deferred, untranslated shaders are left to a creation thread. */
   bool TryGetPipelineCreationArgumentsForDescription(
       const PipelineDescription& description,
       std::pair<const PipelineDescription, Pipeline>* pipeline,
-      PipelineCreationArguments& creation_arguments, bool translation_deferred = false);
-  /** The shaders must be translated and valid. */
-  const IPipelineLayoutProvider* GetPipelineLayoutForShaders(
-      const VulkanShader::VulkanTranslation* vertex_shader,
-      const VulkanShader::VulkanTranslation* pixel_shader);
-  /** Marks the pipeline pending and queues it for a creation thread. */
-  void QueuePipelineCreation(const PipelineCreationArguments& creation_arguments);
-  /** Translates under a claim on the shader. Returns whether the translation is valid. */
-  bool TranslateClaimed(SPIRVShaderTranslator& translator,
-                        VulkanShader::VulkanTranslation& translation);
-  /** Translates deferred shaders and picks the pipeline layout on a creation thread. */
-  bool PrepareDeferredCreation(PipelineCreationArguments& creation_arguments,
-                               SPIRVShaderTranslator& translator);
+      PipelineCreationArguments& creation_arguments);
 
   /**
    * Creates the pipeline. Callable from creation threads once the shaders are translated and the
@@ -403,45 +369,17 @@ class VulkanPipelineCache {
    * @return True on success.
    */
   bool CreatePipeline(const PipelineCreationArguments& creation_arguments);
-  /**
-   * Creates a queued pipeline unless a draw took it, translating its shaders first if deferred.
-   * Clears the pending flag either way.
-   *
-   * @return True if this call took the pipeline.
-   */
-  bool CreateQueuedPipeline(PipelineCreationArguments& creation_arguments,
-                            std::unique_ptr<SPIRVShaderTranslator>& translator);
-  /** Pops one queued pipeline and creates it. Returns false when the queue is empty. */
-  bool CreateNextQueuedPipeline(std::unique_ptr<SPIRVShaderTranslator>& translator);
-  void CreationThread(size_t thread_index);
-  /** Whether a draw may skip a pipeline still being created instead of waiting for it. */
-  bool MayDrawSkipPendingPipeline() const;
-  /**
-   * Creates a pending pipeline on the command processor thread if no creation thread took it yet,
-   * else waits for that thread. The draw's shaders must be translated.
-   */
+  /** Creates a pipeline still queued on this thread, or waits for the creation thread. */
   void AwaitPendingPipeline(std::pair<const PipelineDescription, Pipeline>& pipeline);
-  /** Creation priority of a stored pipeline. The pixel shader ucode must be analyzed. */
-  static u8 GetStoredPipelinePriority(const PipelineDescription& description,
-                                      const PipelineCreationArguments& creation_arguments);
-  /** Threads that create the stored pipelines, from gpu.vulkan.pipeline_creation_threads. */
-  size_t GetStorageCreationThreadCount() const;
-  /** Queues the stored pipelines for the background warm-up, with their shaders untranslated. */
-  void StartStorageWarmUp(std::span<const PipelineStoredDescription> stored_descriptions,
-                          const std::set<std::pair<u64, u64>>& shader_translations_needed);
+  void CreationThread(size_t thread_index);
 
   VulkanCommandProcessor& command_processor_;
   const xenos::RegisterFile& register_file_;
   VulkanRenderTargetCache& render_target_cache_;
   VkShaderStageFlags guest_shader_vertex_stages_;
-  // Read once so every translator and draw agree.
-  bool unknown_memexport_streams_written_;
-  bool memexport_console_conversion_;
 
   string::StringBuffer ucode_disasm_buffer_;
   std::unique_ptr<SPIRVShaderTranslator> shader_translator_;
-  /** Draw and creation threads translate through it. */
-  ShaderTranslationClaims translation_claims_;
 
   struct LayoutUID {
     size_t uid;
@@ -475,7 +413,6 @@ class VulkanPipelineCache {
   std::unordered_map<PipelineDescription, Pipeline, PipelineDescription::Hasher> pipelines_;
 
   const std::pair<const PipelineDescription, Pipeline>* last_pipeline_ = nullptr;
-  u64 draw_pipeline_awaits_ = 0;
 
   void StorageWriteThread();
   gpu::ShaderStorage<Shader, PipelineStoredDescription> storage_;
@@ -485,14 +422,12 @@ class VulkanPipelineCache {
   PipelineCreationQueue<PipelineCreationArguments, PipelineCreationArgumentsPriorityComparator>
       creation_queue_;
   size_t creation_threads_busy_ = 0;
+  /** Notified with creation_request_lock_ when a pipeline's creation is done. */
+  std::condition_variable creation_done_cond_;
   std::unique_ptr<rex::platform::Event> creation_completion_event_;
   bool creation_completion_set_event_ = false;
   size_t creation_threads_shutdown_from_ = SIZE_MAX;
   std::vector<std::unique_ptr<rex::platform::Thread>> creation_threads_;
-
-  /** Last, so its threads are joined before the queue and the pipelines go away. */
-  pipeline_storage::StorageWarmUp storage_warmup_;
-  u64 storage_warmup_start_ = 0;
 };
 
 }  // namespace rex::gpu::vulkan

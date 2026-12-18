@@ -10,10 +10,8 @@
  */
 
 #include <algorithm>
-#include <atomic>
 #include <cstdarg>
 #include <cstring>
-#include <iterator>
 #include <set>
 #include <string>
 #include <utility>
@@ -51,8 +49,6 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer, const std::
       (disassemble || !dump_path.empty()) ? &ucode_disasm_buffer : nullptr;
 
   cf_pair_index_bound_ = static_cast<u32>(ucode_dwords_.size() / 3);
-  // Without loops, calls and backward jumps, an instruction runs only after those before it.
-  r0_x_may_be_written_ = false;
   for (u32 i = 0; i < cf_pair_index_bound_; ++i) {
     ControlFlowInstruction cf_ab[2];
     UnpackControlFlowInstructions(ucode_dwords_.data() + size_t{i} * 3, cf_ab);
@@ -64,21 +60,15 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer, const std::
       switch (cf.GetOpcode()) {
         case ControlFlowOpcode::kCondCall:
           label_addresses_.insert(cf.cond_call.GetAddress());
-          r0_x_may_be_written_ = true;
           break;
         case ControlFlowOpcode::kCondJmp:
           label_addresses_.insert(cf.cond_jmp.GetAddress());
-          if (cf.cond_jmp.GetAddress() <= i * 2 + j) {
-            r0_x_may_be_written_ = true;
-          }
           break;
         case ControlFlowOpcode::kLoopStart:
           label_addresses_.insert(cf.loop_start.GetAddress());
-          r0_x_may_be_written_ = true;
           break;
         case ControlFlowOpcode::kLoopEnd:
           label_addresses_.insert(cf.loop_end.GetAddress());
-          r0_x_may_be_written_ = true;
           break;
         default:
           break;
@@ -90,7 +80,6 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer, const std::
     disasm->Reset();
   }
   VertexFetchInstruction previous_vfetch_full{};
-  vfetch_full_fetched_with_vertex_index_ = false;
   u32 unique_texture_bindings = 0;
   for (u32 i = 0; i < cf_pair_index_bound_; ++i) {
     ControlFlowInstruction cf_ab[2];
@@ -296,327 +285,11 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer, const std::
     }
   }
 
-  const alu::Precision alu_precision = GetAluPrecision();
-  if (GetType() == xenos::ShaderType::kVertex &&
-      (alu_precision.exact_scalar_estimates || alu_precision.round_toward_zero)) {
-    GatherAluRoundingSensitivity();
-  }
-
   is_ucode_analyzed_ = true;
 
   if (!dump_path.empty() && !GetUcodeData().empty()) {
     DumpUcode(dump_path);
   }
-}
-
-namespace {
-
-/**
- * Temporary register components, 4 bits per register, and the previous scalar result, whose values
- * may reach a rounding-sensitive use.
- */
-struct RoundingSensitiveValues {
-  u64 registers[xenos::kMaxShaderTempRegisters / 16] = {};
-  bool previous_scalar = false;
-
-  bool operator==(const RoundingSensitiveValues& other) const {
-    return !std::memcmp(registers, other.registers, sizeof(registers)) &&
-           previous_scalar == other.previous_scalar;
-  }
-  void Merge(const RoundingSensitiveValues& other) {
-    for (size_t i = 0; i < std::size(registers); ++i) {
-      registers[i] |= other.registers[i];
-    }
-    previous_scalar = previous_scalar || other.previous_scalar;
-  }
-
-  // aL-relative addressing may access any register.
-  u32 GetComponents(u32 reg, bool is_relative, u32 components) const {
-    if (!is_relative) {
-      return static_cast<u32>(registers[reg >> 4] >> ((reg & 15) * 4)) & components;
-    }
-    u64 any_register = 0;
-    for (u64 registers_16 : registers) {
-      any_register |= registers_16;
-    }
-    any_register |= any_register >> 32;
-    any_register |= any_register >> 16;
-    any_register |= any_register >> 8;
-    any_register |= any_register >> 4;
-    return static_cast<u32>(any_register) & components;
-  }
-  void Add(u32 reg, bool is_relative, u32 components) {
-    if (!is_relative) {
-      registers[reg >> 4] |= static_cast<u64>(components) << ((reg & 15) * 4);
-      return;
-    }
-    for (u64& registers_16 : registers) {
-      registers_16 |= static_cast<u64>(components) * UINT64_C(0x1111111111111111);
-    }
-  }
-
-  // Components of an ALU result that may reach a rounding-sensitive use.
-  u32 GetResultComponents(const InstructionResult& result) const {
-    const u32 components = result.GetUsedResultComponents();
-    switch (result.storage_target) {
-      case InstructionStorageTarget::kRegister:
-        return GetComponents(
-            result.storage_index,
-            result.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute,
-            components);
-      case InstructionStorageTarget::kExportAddress:
-      case InstructionStorageTarget::kExportData:
-        return components;
-      case InstructionStorageTarget::kPosition:
-        // Z and W are clipped exactly at the near and far planes, so geometry on a plane must not
-        // round past it.
-        return components & 0b1100;
-      default:
-        return 0;
-    }
-  }
-  void RemoveResult(const InstructionResult& result) {
-    if (result.storage_target == InstructionStorageTarget::kRegister &&
-        result.storage_addressing_mode == InstructionStorageAddressingMode::kAbsolute) {
-      registers[result.storage_index >> 4] &=
-          ~(static_cast<u64>(result.GetUsedWriteMask()) << ((result.storage_index & 15) * 4));
-    }
-  }
-  void AddOperand(const InstructionOperand& operand, u32 operand_components) {
-    if (operand.storage_source != InstructionStorageSource::kRegister) {
-      return;
-    }
-    u32 components = 0;
-    for (u32 i = 0; i < 4; ++i) {
-      const SwizzleSource component = operand.GetComponent(i);
-      if ((operand_components & (1 << i)) && component <= SwizzleSource::kW) {
-        components |= 1 << static_cast<u32>(component);
-      }
-    }
-    Add(operand.storage_index,
-        operand.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute, components);
-  }
-};
-
-/**
- * Goes back over an instruction from the values that may reach a rounding-sensitive use after it,
- * and marks its ALU operations whose results may reach one.
- */
-void GatherInstructionRoundingSensitivity(const u32* op_ptr, bool is_fetch,
-                                          RoundingSensitiveValues& values, u8& alu_results) {
-  if (is_fetch) {
-    const auto& op = *reinterpret_cast<const FetchInstruction*>(op_ptr);
-    if (op.GetOpcode() == FetchOpcode::kVertexFetch) {
-      ParsedVertexFetchInstruction instr;
-      ParseVertexFetchInstruction(op.GetVertexFetch(), op.GetVertexFetch(), instr);
-      if (!instr.is_predicated) {
-        values.RemoveResult(instr.result);
-      }
-      // A vfetch_mini reuses the address of the vfetch_full.
-      if (!instr.is_mini_fetch) {
-        values.AddOperand(instr.operands[0], 0b0001);
-      }
-    } else {
-      ParsedTextureFetchInstruction instr;
-      if (ParseTextureFetchInstruction(op.GetTextureFetch(), instr) && !instr.is_predicated) {
-        values.RemoveResult(instr.result);
-      }
-    }
-    return;
-  }
-
-  ParsedALUInstruction instr;
-  ParseAluInstruction(*reinterpret_cast<const AluInstruction*>(op_ptr), xenos::ShaderType::kVertex,
-                      instr);
-
-  const u32 vector_sensitive = values.GetResultComponents(instr.vector_and_constant_result);
-  // Result components whose operands are needed, also for the operation's own rounding-sensitive
-  // use of them.
-  u32 vector_operands_used_for = vector_sensitive;
-  bool vector_operands_used = vector_sensitive != 0;
-  switch (instr.vector_opcode) {
-    case AluVectorOpcode::kFrc:
-    case AluVectorOpcode::kTrunc:
-    case AluVectorOpcode::kFloor:
-      vector_operands_used_for |= instr.vector_and_constant_result.GetUsedResultComponents();
-      vector_operands_used = vector_operands_used_for != 0;
-      break;
-    case AluVectorOpcode::kMaxA:
-      // a0 is set from W of the first operand.
-      vector_operands_used = true;
-      break;
-    default:
-      break;
-  }
-
-  // Retaining also passes the previous scalar result on.
-  const bool scalar_sensitive =
-      values.GetResultComponents(instr.scalar_result) != 0 || values.previous_scalar;
-  bool scalar_operands_used = scalar_sensitive;
-  switch (instr.scalar_opcode) {
-    case AluScalarOpcode::kMaxAs:
-    case AluScalarOpcode::kMaxAsf:
-    case AluScalarOpcode::kFrcs:
-    case AluScalarOpcode::kTruncs:
-    case AluScalarOpcode::kFloors:
-      scalar_operands_used = true;
-      break;
-    default:
-      break;
-  }
-
-  // Both operations read their operands before either writes its result.
-  if (!instr.is_predicated) {
-    values.RemoveResult(instr.vector_and_constant_result);
-    values.RemoveResult(instr.scalar_result);
-    if (instr.scalar_opcode != AluScalarOpcode::kRetainPrev) {
-      values.previous_scalar = false;
-    }
-  }
-  if (vector_operands_used) {
-    for (u32 i = 0; i < instr.vector_operand_count; ++i) {
-      values.AddOperand(instr.vector_operands[i],
-                        GetAluVectorOpNeededSourceComponents(instr.vector_opcode, i + 1,
-                                                             vector_operands_used_for));
-    }
-  }
-  if (scalar_operands_used) {
-    for (u32 i = 0; i < instr.scalar_operand_count; ++i) {
-      const InstructionOperand& operand = instr.scalar_operands[i];
-      values.AddOperand(operand, (UINT32_C(1) << operand.component_count) - 1);
-    }
-    switch (instr.scalar_opcode) {
-      case AluScalarOpcode::kAddsPrev:
-      case AluScalarOpcode::kMulsPrev:
-      case AluScalarOpcode::kMulsPrev2:
-      case AluScalarOpcode::kSubsPrev:
-      case AluScalarOpcode::kRetainPrev:
-        values.previous_scalar = true;
-        break;
-      default:
-        break;
-    }
-  }
-
-  if (vector_sensitive) {
-    alu_results |= 0b01;
-  }
-  if (scalar_sensitive) {
-    alu_results |= 0b10;
-  }
-}
-
-}  // namespace
-
-/**
- * Marks the vertex shader ALU results that may reach a rounding-sensitive use, by backward data
- * flow over the control flow graph, with subroutines returning to after any call.
- */
-void Shader::GatherAluRoundingSensitivity() {
-  const u32 cf_index_count = cf_pair_index_bound_ * 2;
-  std::vector<ParsedExecInstruction> execs(cf_index_count);
-  std::vector<bool> is_exec(cf_index_count, false);
-  std::vector<std::vector<u32>> successors(cf_index_count);
-  std::vector<u32> returns;
-  std::vector<u32> return_targets;
-  for (u32 i = 0; i < cf_pair_index_bound_; ++i) {
-    ControlFlowInstruction cf_ab[2];
-    UnpackControlFlowInstructions(ucode_dwords_.data() + size_t{i} * 3, cf_ab);
-    for (u32 j = 0; j < 2; ++j) {
-      const u32 cf_index = i * 2 + j;
-      const ControlFlowInstruction& cf = cf_ab[j];
-      std::vector<u32>& cf_successors = successors[cf_index];
-      auto add_successor = [&](u32 successor) {
-        if (successor < cf_index_count) {
-          cf_successors.push_back(successor);
-        }
-      };
-      bool next_is_successor = true;
-      switch (cf.GetOpcode()) {
-        case ControlFlowOpcode::kExec:
-        case ControlFlowOpcode::kExecEnd:
-          ParseControlFlowExec(cf.exec, cf_index, execs[cf_index]);
-          is_exec[cf_index] = true;
-          next_is_successor = cf.GetOpcode() != ControlFlowOpcode::kExecEnd;
-          break;
-        case ControlFlowOpcode::kCondExec:
-        case ControlFlowOpcode::kCondExecEnd:
-        case ControlFlowOpcode::kCondExecPredClean:
-        case ControlFlowOpcode::kCondExecPredCleanEnd:
-          ParseControlFlowCondExec(cf.cond_exec, cf_index, execs[cf_index]);
-          is_exec[cf_index] = true;
-          break;
-        case ControlFlowOpcode::kCondExecPred:
-        case ControlFlowOpcode::kCondExecPredEnd:
-          ParseControlFlowCondExecPred(cf.cond_exec_pred, cf_index, execs[cf_index]);
-          is_exec[cf_index] = true;
-          break;
-        case ControlFlowOpcode::kLoopStart:
-          add_successor(cf.loop_start.GetAddress());
-          break;
-        case ControlFlowOpcode::kLoopEnd:
-          add_successor(cf.loop_end.GetAddress());
-          break;
-        case ControlFlowOpcode::kCondCall:
-          add_successor(cf.cond_call.GetAddress());
-          return_targets.push_back(cf_index + 1);
-          break;
-        case ControlFlowOpcode::kReturn:
-          // A return outside a call is skipped.
-          returns.push_back(cf_index);
-          break;
-        case ControlFlowOpcode::kCondJmp:
-          add_successor(cf.cond_jmp.GetAddress());
-          next_is_successor = !cf.cond_jmp.IsUnconditional();
-          break;
-        default:
-          break;
-      }
-      if (next_is_successor) {
-        add_successor(cf_index + 1);
-      }
-    }
-  }
-  for (u32 cf_index : returns) {
-    for (u32 return_target : return_targets) {
-      if (return_target < cf_index_count) {
-        successors[cf_index].push_back(return_target);
-      }
-    }
-  }
-
-  alu_rounding_sensitive_results_.assign(ucode_dwords_.size() / 3, 0);
-  std::vector<RoundingSensitiveValues> values_before(cf_index_count);
-  bool values_changed;
-  do {
-    values_changed = false;
-    for (u32 cf_index = cf_index_count; cf_index-- > 0;) {
-      RoundingSensitiveValues values;
-      for (u32 successor : successors[cf_index]) {
-        values.Merge(values_before[successor]);
-      }
-      if (is_exec[cf_index]) {
-        const ParsedExecInstruction& exec = execs[cf_index];
-        const RoundingSensitiveValues values_if_skipped = values;
-        for (u32 i = exec.instruction_count; i-- > 0;) {
-          const u32 address = exec.instruction_address + i;
-          if (address >= alu_rounding_sensitive_results_.size()) {
-            continue;
-          }
-          GatherInstructionRoundingSensitivity(ucode_dwords_.data() + size_t{address} * 3,
-                                               ((exec.sequence >> (i * 2)) & 0b01) != 0, values,
-                                               alu_rounding_sensitive_results_[address]);
-        }
-        if (exec.type != ParsedExecInstruction::Type::kUnconditional) {
-          values.Merge(values_if_skipped);
-        }
-      }
-      if (!(values == values_before[cf_index])) {
-        values_before[cf_index] = values;
-        values_changed = true;
-      }
-    }
-  } while (values_changed);
 }
 
 void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer, const std::string& dump_path) {
@@ -663,8 +336,7 @@ void Shader::GatherExecInformation(const ParsedExecInstruction& instr,
     if (sequence & 0b01) {
       auto& op = *reinterpret_cast<const FetchInstruction*>(op_ptr);
       if (op.GetOpcode() == FetchOpcode::kVertexFetch) {
-        GatherVertexFetchInformation(op.GetVertexFetch(), instr, previous_vfetch_full,
-                                     ucode_disasm);
+        GatherVertexFetchInformation(op.GetVertexFetch(), previous_vfetch_full, ucode_disasm);
       } else {
         GatherTextureFetchInformation(op.GetTextureFetch(), unique_texture_bindings, ucode_disasm);
       }
@@ -676,7 +348,6 @@ void Shader::GatherExecInformation(const ParsedExecInstruction& instr,
 }
 
 void Shader::GatherVertexFetchInformation(const VertexFetchInstruction& op,
-                                          const ParsedExecInstruction& exec,
                                           VertexFetchInstruction& previous_vfetch_full,
                                           string::StringBuffer* ucode_disasm) {
   ParsedVertexFetchInstruction fetch_instr;
@@ -685,34 +356,6 @@ void Shader::GatherVertexFetchInformation(const VertexFetchInstruction& op,
   }
   if (ucode_disasm) {
     fetch_instr.Disassemble(ucode_disasm);
-  }
-
-  // Checked before this fetch's own result, which may be r0.x, is written.
-  bool fetched_with_vertex_index = false;
-  if (fetch_instr.is_mini_fetch) {
-    // The address is from the last vfetch_full that ran: the one before this in the ucode if it
-    // runs whenever this does, in the same exec or in an unconditional one with no label between.
-    if (vfetch_full_fetched_with_vertex_index_) {
-      if (exec.dword_index == vfetch_full_exec_cf_index_) {
-        fetched_with_vertex_index = true;
-      } else if (vfetch_full_exec_is_unconditional_) {
-        auto label_after_full = label_addresses_.upper_bound(vfetch_full_exec_cf_index_);
-        fetched_with_vertex_index =
-            label_after_full == label_addresses_.end() || *label_after_full > exec.dword_index;
-      }
-    }
-  } else {
-    const InstructionOperand& index_operand = fetch_instr.operands[0];
-    fetched_with_vertex_index =
-        !r0_x_may_be_written_ &&
-        index_operand.storage_source == InstructionStorageSource::kRegister &&
-        index_operand.storage_addressing_mode == InstructionStorageAddressingMode::kAbsolute &&
-        !index_operand.storage_index && index_operand.GetComponent(0) == SwizzleSource::kX &&
-        !index_operand.is_negated && !index_operand.is_absolute_value;
-    vfetch_full_fetched_with_vertex_index_ =
-        fetched_with_vertex_index && !fetch_instr.is_predicated;
-    vfetch_full_exec_cf_index_ = exec.dword_index;
-    vfetch_full_exec_is_unconditional_ = exec.type == ParsedExecInstruction::Type::kUnconditional;
   }
 
   GatherFetchResultInformation(fetch_instr.result);
@@ -729,12 +372,10 @@ void Shader::GatherVertexFetchInformation(const VertexFetchInstruction& op,
     return;
   }
 
-  // A vfetch_mini reads the buffer of the vfetch_full it takes the address from, not its own bits.
-  const u32 fetch_constant_index = fetch_instr.operands[1].storage_index;
   using VertexBinding = Shader::VertexBinding;
   VertexBinding::Attribute* attrib = nullptr;
   for (auto& vertex_binding : vertex_bindings_) {
-    if (vertex_binding.fetch_constant == fetch_constant_index) {
+    if (vertex_binding.fetch_constant == op.GetFetchConstantIndex()) {
       REX_ASSERT(!fetch_instr.attributes.stride ||
                  vertex_binding.stride_words == fetch_instr.attributes.stride);
       vertex_binding.attributes.push_back({});
@@ -746,7 +387,7 @@ void Shader::GatherVertexFetchInformation(const VertexFetchInstruction& op,
     REX_ASSERT(fetch_instr.attributes.stride != 0);
     VertexBinding vertex_binding;
     vertex_binding.binding_index = static_cast<int>(vertex_bindings_.size());
-    vertex_binding.fetch_constant = fetch_constant_index;
+    vertex_binding.fetch_constant = op.GetFetchConstantIndex();
     vertex_binding.stride_words = fetch_instr.attributes.stride;
     vertex_binding.attributes.push_back({});
     vertex_bindings_.emplace_back(std::move(vertex_binding));
@@ -754,7 +395,6 @@ void Shader::GatherVertexFetchInformation(const VertexFetchInstruction& op,
   }
 
   attrib->fetch_instr = fetch_instr;
-  attrib->fetched_with_vertex_index = fetched_with_vertex_index;
 }
 
 void Shader::GatherTextureFetchInformation(const TextureFetchInstruction& op,
@@ -911,19 +551,11 @@ void Shader::GatherFetchResultInformation(const InstructionResult& result) {
     return;
   }
   REX_ASSERT(result.storage_target == InstructionStorageTarget::kRegister);
-  GatherRegisterWriteInformation(result);
   if (result.storage_addressing_mode == InstructionStorageAddressingMode::kAbsolute) {
     register_static_address_bound_ =
         std::max(register_static_address_bound_, result.storage_index + static_cast<u32>(1));
   } else {
     uses_register_dynamic_addressing_ = true;
-  }
-}
-
-void Shader::GatherRegisterWriteInformation(const InstructionResult& result) {
-  if (result.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute ||
-      (!result.storage_index && (result.GetUsedWriteMask() & 0b0001))) {
-    r0_x_may_be_written_ = true;
   }
 }
 
@@ -934,7 +566,6 @@ void Shader::GatherAluResultInformation(const InstructionResult& result, u32 exe
   }
   switch (result.storage_target) {
     case InstructionStorageTarget::kRegister:
-      GatherRegisterWriteInformation(result);
       if (result.storage_addressing_mode == InstructionStorageAddressingMode::kAbsolute) {
         register_static_address_bound_ =
             std::max(register_static_address_bound_, result.storage_index + static_cast<u32>(1));
@@ -973,7 +604,6 @@ ShaderTranslator::~ShaderTranslator() = default;
 
 void ShaderTranslator::Reset() {
   errors_.clear();
-  instruction_address_ = 0;
   previous_vfetch_full_ = {};
 }
 
@@ -1245,7 +875,6 @@ void ShaderTranslator::TranslateExecInstructions(const ParsedExecInstruction& in
   for (u32 instr_offset = instr.instruction_address;
        instr_offset < instr.instruction_address + instr.instruction_count;
        ++instr_offset, sequence >>= 2) {
-    instruction_address_ = instr_offset;
     const u32* op_ptr = ucode_dwords + size_t{instr_offset} * 3;
     if (sequence & 0b01) {
       auto& op = *reinterpret_cast<const FetchInstruction*>(op_ptr);
@@ -1510,62 +1139,8 @@ u32 ParsedTextureFetchInstruction::GetNonZeroResultComponents() const {
   return result.GetUsedResultComponents() & components;
 }
 
-namespace {
-std::atomic<bool> scalar_b_from_z_with_3src_vector{false};
-}  // namespace
-
-void SetScalarBFromZWith3SrcVector(bool enabled) {
-  scalar_b_from_z_with_3src_vector.store(enabled, std::memory_order_relaxed);
-}
-
-bool IsScalarBFromZWith3SrcVector() {
-  return scalar_b_from_z_with_3src_vector.load(std::memory_order_relaxed);
-}
-
-namespace {
-std::atomic<u32> alu_precision_bits{0};
-}  // namespace
-
-void SetAluPrecision(const alu::Precision& precision) {
-  alu_precision_bits.store(static_cast<u32>(precision.exact_scalar_estimates) |
-                               (static_cast<u32>(precision.round_toward_zero) << 1) |
-                               (static_cast<u32>(precision.all_vertex_results) << 2),
-                           std::memory_order_relaxed);
-}
-
-alu::Precision GetAluPrecision() {
-  const u32 bits = alu_precision_bits.load(std::memory_order_relaxed);
-  alu::Precision precision;
-  precision.exact_scalar_estimates = (bits & 0b001) != 0;
-  precision.round_toward_zero = (bits & 0b010) != 0;
-  precision.all_vertex_results = (bits & 0b100) != 0;
-  return precision;
-}
-
-namespace {
-std::atomic<bool> float16_extended_range{false};
-std::atomic<bool> float16_extended_range_render_targets{false};
-}  // namespace
-
-void SetFloat16ExtendedRange(bool enabled) {
-  float16_extended_range.store(enabled, std::memory_order_relaxed);
-}
-
-bool IsFloat16ExtendedRange() {
-  return float16_extended_range.load(std::memory_order_relaxed);
-}
-
-void SetFloat16ExtendedRangeRenderTargets(bool enabled) {
-  float16_extended_range_render_targets.store(enabled, std::memory_order_relaxed);
-}
-
-bool IsFloat16ExtendedRangeRenderTargets() {
-  return IsFloat16ExtendedRange() &&
-         float16_extended_range_render_targets.load(std::memory_order_relaxed);
-}
-
 static void ParseAluInstructionOperand(const AluInstruction& op, u32 i, u32 swizzle_component_count,
-                                       InstructionOperand& out_op, u32 scalar_b_slot = 0) {
+                                       InstructionOperand& out_op) {
   out_op.is_negated = op.IsSrcNegated(i);
   u32 reg = op.GetSrcReg(i);
   if (op.IsSrcTemp(i)) {
@@ -1595,9 +1170,9 @@ static void ParseAluInstructionOperand(const AluInstruction& op, u32 i, u32 swiz
     // Scalar `a` (W).
     out_op.components[0] = GetSwizzledALUSourceComponent(swizzle, 3);
   } else if (swizzle_component_count == 2) {
-    // Scalar left `a` (W) and right `b` (X, or Z, see GetScalarOperandBSwizzleSlot).
+    // Scalar left `a` (W) and right `b` (X).
     out_op.components[0] = GetSwizzledALUSourceComponent(swizzle, 3);
-    out_op.components[1] = GetSwizzledALUSourceComponent(swizzle, scalar_b_slot);
+    out_op.components[1] = GetSwizzledALUSourceComponent(swizzle, 0);
   } else if (swizzle_component_count == 3) {
     REX_ASSERT_ALWAYS();
   } else if (swizzle_component_count == 4) {
@@ -1757,10 +1332,8 @@ void ParseAluInstruction(const AluInstruction& op, xenos::ShaderType shader_type
   instr.scalar_operand_count = scalar_opcode_info.operand_count;
   if (instr.scalar_operand_count) {
     if (instr.scalar_operand_count == 1) {
-      ParseAluInstructionOperand(
-          op, 3, scalar_opcode_info.single_operand_is_two_component ? 2 : 1,
-          instr.scalar_operands[0],
-          GetScalarOperandBSwizzleSlot(instr.vector_operand_count, IsScalarBFromZWith3SrcVector()));
+      ParseAluInstructionOperand(op, 3, scalar_opcode_info.single_operand_is_two_component ? 2 : 1,
+                                 instr.scalar_operands[0]);
     } else {
       bool src3_negate = op.IsSrcNegated(3);
       u32 src3_swizzle = op.GetSrcSwizzle(3);

@@ -377,7 +377,7 @@ FanDraws DrawFanTwice(u16 first_index, u16 second_index, u32 write_address, u32 
 
 REX_TEST_CASE_METHOD(MemoryFixture,
                      "A converted index buffer written during its conversion is converted again",
-                     "[gpu][primitive_processor]") {
+                     "[gpu]") {
   // The fault fires before the store lands, so the first draw still sees the old indices. A fault
   // elsewhere in the 256 KB bucket also unwatches the indices.
   for (const u32 write_address : {kFanBase, 0x10000u}) {
@@ -391,7 +391,7 @@ REX_TEST_CASE_METHOD(MemoryFixture,
 
 REX_TEST_CASE_METHOD(MemoryFixture,
                      "A converted index buffer is reused when no write overlaps its conversion",
-                     "[gpu][primitive_processor]") {
+                     "[gpu]") {
   for (const u32 write_address : {UINT32_MAX, 0x80000u}) {
     INFO("write at " << write_address);
     const FanDraws draws = DrawFanTwice(100, 100, write_address);
@@ -403,7 +403,7 @@ REX_TEST_CASE_METHOD(MemoryFixture,
 
 REX_TEST_CASE_METHOD(MemoryFixture,
                      "A write in another bucket does not unwatch a pending index conversion",
-                     "[gpu][primitive_processor]") {
+                     "[gpu]") {
   // The kernel unwatches at most what each listener returns. Shared memory returns its 64 page
   // block, which is 1 MB on 16 KiB pages, so the processor has to stop at the written bucket.
   const FanDraws draws = DrawFanTwice(100, 100, 0x1000, 0x41000);
@@ -414,8 +414,7 @@ REX_TEST_CASE_METHOD(MemoryFixture,
 }
 
 REX_TEST_CASE_METHOD(MemoryFixture,
-                     "A GPU writeback over a converted index buffer converts it again",
-                     "[gpu][primitive_processor]") {
+                     "A GPU writeback over a converted index buffer converts it again", "[gpu]") {
   // Resolve and memexport readback write guest memory without a write watch firing.
   for (const u32 writeback_address : {kFanBase, 0xC0000000u | kFanBase, kFanBase + 4}) {
     INFO("writeback at " << writeback_address);
@@ -550,7 +549,7 @@ REX_TEST_CASE_METHOD(MemoryFixture,
 }
 
 REX_TEST_CASE_METHOD(MemoryFixture, "A GPU writeback elsewhere keeps a converted index buffer",
-                     "[gpu][primitive_processor]") {
+                     "[gpu]") {
   // The writeback range is exact, so a write next to the indices in the same bucket keeps them.
   for (const u32 writeback_address : {kFanBase + kFanCount * 2, kFanBase - 0x10, 0x80000u}) {
     INFO("writeback at " << writeback_address);
@@ -561,7 +560,7 @@ REX_TEST_CASE_METHOD(MemoryFixture, "A GPU writeback elsewhere keeps a converted
 }
 
 REX_TEST_CASE_METHOD(MemoryFixture, "A converted index buffer in a mirror reads physical memory",
-                     "[gpu][primitive_processor]") {
+                     "[gpu]") {
   // 0xC0000000 and up is the tail writeback and XPS range, which mirrors physical memory. A write
   // to the physical indices converts them again.
   const FanDraws draws = DrawFanTwice(100, 200, kFanBase, 0xC0000000u | kFanBase);
@@ -571,7 +570,7 @@ REX_TEST_CASE_METHOD(MemoryFixture, "A converted index buffer in a mirror reads 
 }
 
 REX_TEST_CASE_METHOD(MemoryFixture, "A guest index buffer in a mirror has its physical base",
-                     "[gpu][primitive_processor]") {
+                     "[gpu]") {
   XenosOwner settings;
   auto& memory = rex::test::GetTestMemory();
   rex::test::FakeTitleContext title(memory);
