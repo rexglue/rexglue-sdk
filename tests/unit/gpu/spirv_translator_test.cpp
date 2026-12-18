@@ -2453,9 +2453,10 @@ REX_TEST_CASE("Fixed-point fetches read 6 bit fields with the sign of each compo
     CHECK(graph.BitFieldExtracts(spv::OpBitFieldUExtract, 6 * i, 4).size() == 1);
     CHECK(graph.BitFieldExtracts(spv::OpBitFieldUExtract, 5 * i, 5).empty());
   }
-  // Fixed-point formats, normalized num_format, any bit count, point sampled.
+  // Fixed-point formats, normalized num_format (for the conversion and for unsigned-biased
+  // components), any bit count, point sampled.
   CHECK(AndsWith(graph, (u32{1} << 26) - 1).size() == 1);
-  CHECK(AndsWith(graph, u32{1} << 24).size() == 1);
+  CHECK(AndsWith(graph, u32{1} << 24).size() == 2);
   CHECK(AndsWith(graph, (u32{1} << 24) - 1).size() == 1);
   CHECK(AndsWith(graph, u32{1} << 26).size() == 1);
   // Rounded to 16 fractional bits.
@@ -2472,10 +2473,29 @@ REX_TEST_CASE("Fixed-point fetches read 6 bit fields with the sign of each compo
 
 REX_TEST_CASE("Only fetches that may point sample expand narrow components and round integers",
               "[gpu][texture]") {
-  // The texel of an expanded component, the 16 fractional bits, and the integer.
-  CHECK(CountGLSL(TranslateFixedConversion(), GLSLstd450RoundEven) == 3);
+  // The texel of an expanded component, the 16 fractional bits and the integer, and the stored
+  // value of each of the four unsigned-biased components.
+  CHECK(CountGLSL(TranslateFixedConversion(), GLSLstd450RoundEven) == 3 + 4);
   CHECK(CountGLSL(TranslateFixedConversion(rex::xenos::TextureFilter::kLinear),
-                  GLSLstd450RoundEven) == 1);
+                  GLSLstd450RoundEven) == 1 + 4);
+}
+
+REX_TEST_CASE("Unsigned-biased fetches round 8 bit components to multiples of 2^-14",
+              "[gpu][texture]") {
+  const SPIRVValueGraph graph(TranslateFixedConversion());
+  const auto multiplies_by = [&](f32 factor) {
+    return graph.Results(spv::OpFMul, [&](const u32* op) {
+      return graph.ConstantBits(op[4]) == std::bit_cast<u32>(factor);
+    });
+  };
+  const std::set<u32> grid = multiplies_by(16384.0f);
+  const std::set<u32> grid_back = multiplies_by(1.0f / 16384.0f);
+  // One for each of the four unsigned-biased components.
+  REQUIRE(grid.size() == 4);
+  REQUIRE(grid_back.size() == 4);
+  for (const u32 back : grid_back) {
+    CHECK(graph.DependsOn(back, grid));
+  }
 }
 
 namespace {

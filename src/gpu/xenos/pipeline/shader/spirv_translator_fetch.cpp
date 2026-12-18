@@ -1830,6 +1830,11 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
 
         spv::Id const_float_2 = builder_->makeFloatConstant(2.0f);
         spv::Id const_float_minus_1 = builder_->makeFloatConstant(-1.0f);
+        spv::Id texture_normalized = builder_->createBinOp(
+            spv::OpINotEqual, type_bool,
+            builder_->createBinOp(spv::OpBitwiseAnd, type_uint, integer_scale_bits_packed,
+                                  builder_->makeUintConstant(kTextureConversionNormalizedBit)),
+            const_uint_0_);
         {
           u32 result_remaining_components = used_result_nonzero_components;
           u32 result_component_index;
@@ -1883,8 +1888,9 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
             sample_result_component_unsigned_biased = builder_->CreateNoContractionBinOp(
                 spv::OpFAdd, type_float, sample_result_component_unsigned_biased,
                 const_float_minus_1);
-            // Signed offset binary, (n - 2^(w-1)) / (2^(w-1) - 1), as
-            // DecodeTextureUnsignedBiased. 2u - 1 with no bit count or 1 bit.
+            // Signed offset binary, (n - 2^(w-1)) / (2^(w-1) - 1), as DecodeTextureUnsignedBiased.
+            // A normalized num_format clamps it to -1 and rounds 8 bit components half up to a
+            // multiple of 2^-14. 2u - 1 with no bit count or 1 bit.
             spv::Id biased_width_minus_1 = builder_->createTriOp(
                 spv::OpBitFieldUExtract, type_uint, integer_scale_bits_packed,
                 builder_->makeUintConstant(kTextureConversionFieldBits * result_component_index),
@@ -1893,20 +1899,41 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                 spv::OpConvertUToF, type_float,
                 builder_->createBinOp(spv::OpShiftLeftLogical, type_uint,
                                       builder_->makeUintConstant(1), biased_width_minus_1));
-            spv::Id biased_exact = builder_->CreateNoContractionBinOp(
-                spv::OpFSub, type_float,
+            spv::Id biased_stored = builder_->CreateUnaryBuiltinCall(
+                type_float, ext_inst_glsl_std_450_, GLSLstd450RoundEven,
                 builder_->CreateNoContractionBinOp(
                     spv::OpFMul, type_float, sample_result_component_unsigned,
                     builder_->CreateNoContractionBinOp(
                         spv::OpFSub, type_float,
                         builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, biased_half,
                                                            const_float_2),
-                        const_float_1)),
-                biased_half);
+                        const_float_1)));
+            spv::Id biased_exact = builder_->CreateNoContractionBinOp(spv::OpFSub, type_float,
+                                                                      biased_stored, biased_half);
             biased_exact = builder_->CreateNoContractionBinOp(
                 spv::OpFDiv, type_float, biased_exact,
                 builder_->CreateNoContractionBinOp(spv::OpFSub, type_float, biased_half,
                                                    const_float_1));
+            spv::Id biased_clamped =
+                builder_->CreateBinBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450FMax,
+                                               biased_exact, const_float_minus_1);
+            spv::Id biased_rounded = builder_->CreateNoContractionBinOp(
+                spv::OpFMul, type_float,
+                builder_->CreateUnaryBuiltinCall(
+                    type_float, ext_inst_glsl_std_450_, GLSLstd450Floor,
+                    builder_->CreateNoContractionBinOp(
+                        spv::OpFAdd, type_float,
+                        builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, biased_clamped,
+                                                           builder_->makeFloatConstant(16384.0f)),
+                        builder_->makeFloatConstant(0.5f))),
+                builder_->makeFloatConstant(1.0f / 16384.0f));
+            biased_clamped = builder_->createTriOp(
+                spv::OpSelect, type_float,
+                builder_->createBinOp(spv::OpIEqual, type_bool, biased_width_minus_1,
+                                      builder_->makeUintConstant(7)),
+                biased_rounded, biased_clamped);
+            biased_exact = builder_->createTriOp(spv::OpSelect, type_float, texture_normalized,
+                                                 biased_clamped, biased_exact);
             sample_result_component_unsigned_biased =
                 builder_->createTriOp(spv::OpSelect, type_float,
                                       builder_->createBinOp(spv::OpINotEqual, type_bool,
