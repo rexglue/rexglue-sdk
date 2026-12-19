@@ -444,9 +444,12 @@ struct ShaderBindingLayout {
  * "TexCoord".
  *
  * @param usage The usage to name.
- * @param semantic Receives the upper case semantic name.
- * @param stem Receives the camel case stem used in variable names.
+ * @param semantic Receives the upper case semantic name, or an empty name for a usage that is
+ *     not known.
+ * @param stem Receives the camel case stem used in variable names, or an empty stem for a usage
+ *     that is not known.
+ * @return False when the usage is not one of the usages of a shader container.
  */
-void GetUsageNames(ShaderUsage usage, std::string_view& semantic, std::string_view& stem);
+bool GetUsageNames(ShaderUsage usage, std::string_view& semantic, std::string_view& stem);
 
 }  // namespace rex::xenos

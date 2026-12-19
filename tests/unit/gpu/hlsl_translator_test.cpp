@@ -213,7 +213,6 @@ REX_TEST_CASE("The reference header defines every name the translator documents"
   const std::string header(rex::xenos::GetReferenceShaderHeader());
   const ShaderBindingLayout layout = MakeReferenceLayout();
   for (const char* name : {"REX_FLT_MAX",
-                           "REX_MAX_CUBE_MAP_DIRECTIONS",
                            "g_PushConstants",
                            "g_Booleans",
                            "g_BooleansArray",
@@ -225,13 +224,13 @@ REX_TEST_CASE("The reference header defines every name the translator documents"
                            "g_Texture2DDescriptorHeap",
                            "g_Texture3DDescriptorHeap",
                            "g_TextureCubeDescriptorHeap",
+                           "g_Texture2DArrayDescriptorHeap",
                            "g_SamplerDescriptorHeap",
                            "tfetch2D",
                            "tfetch3D",
                            "tfetchCube",
                            "getWeights2D",
                            "getWeights3D",
-                           "CubeMapData",
                            "cube(",
                            "rexMul",
                            "rexMax",
@@ -466,31 +465,101 @@ REX_TEST_CASE("The address register is limited to -256 and 256 and is -256 for a
   }
 }
 
-REX_TEST_CASE("A cube operation keeps the direction for the cube fetch", "[gpu][shader][hlsl]") {
+REX_TEST_CASE("A cube operation calls the cube function with the direction",
+              "[gpu][shader][hlsl]") {
   Alu alu = VectorOp(AluVectorOpcode::kCube);
   alu.src1_swizzle = AluSwizzle(kZ, kZ, kX, kY);
-  const Emitted emitted = Emit(One(alu), Pixel());
-  REQUIRE(emitted.ok);
-  CHECK_HAS(emitted.text, "v = cube(float4((r0.zzxy).zwx, 0.0), cubeMapData);");
-  CHECK_HAS(emitted.text, "CubeMapData cubeMapData = (CubeMapData)0;");
-}
-
-REX_TEST_CASE("A shader with cube operations checks the direction limit of the header",
-              "[gpu][shader][hlsl]") {
   Program program;
   program.Add(Exec(0, 2, Sequence({false, false}), true));
-  program.AddBody(VectorOp(AluVectorOpcode::kCube));
+  program.AddBody(alu);
   program.AddBody(VectorOp(AluVectorOpcode::kCube, 3));
   const Emitted emitted = Emit(program, Pixel());
   REQUIRE(emitted.ok);
-  CHECK_HAS(emitted.text, "#if REX_MAX_CUBE_MAP_DIRECTIONS < 2\n#error ");
-  CHECK_HAS(emitted.text,
-            "cube map directions. Define REX_MAX_CUBE_MAP_DIRECTIONS as 2 or more.\n#endif\n");
-  CHECK(emitted.text.find("#if REX_MAX_CUBE_MAP_DIRECTIONS") > emitted.text.find("#include"));
+  CHECK_HAS(emitted.text, "v = cube(float4((r0.zzxy).zwx, 0.0));");
+  CHECK_HAS(emitted.text, "v = cube(float4((r0).zwx, 0.0));");
+  CHECK_LACKS(emitted.text, "cubeMapData");
+  CHECK_LACKS(emitted.text, "CubeMapData");
+  CHECK_LACKS(emitted.text, "REX_MAX_CUBE_MAP_DIRECTIONS");
+}
 
-  const Emitted none = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Pixel());
-  REQUIRE(none.ok);
-  CHECK_LACKS(none.text, "REX_MAX_CUBE_MAP_DIRECTIONS");
+REX_TEST_CASE(
+    "The reference header text of the cube function holds the face rule and the doubled major axis",
+    "[gpu][shader][hlsl]") {
+  const std::string header(rex::xenos::GetReferenceShaderHeader());
+  CHECK_LACKS(header, "CubeMapData");
+  CHECK_LACKS(header, "REX_MAX_CUBE_MAP_DIRECTIONS");
+  CHECK_HAS(header, "float4 cube(float4 value)\n{\n");
+  CHECK(InOrder(header, {
+                            "if (abs(z) >= abs(x) && abs(z) >= abs(y))",
+                            "t = -y;",
+                            "s = z < 0.0 ? -x : x;",
+                            "major = z;",
+                            "face = z < 0.0 ? 5.0 : 4.0;",
+                            "else if (abs(y) >= abs(x))",
+                            "t = y < 0.0 ? -z : z;",
+                            "s = x;",
+                            "major = y;",
+                            "face = y < 0.0 ? 3.0 : 2.0;",
+                            "else",
+                            "t = -y;",
+                            "s = x < 0.0 ? z : -z;",
+                            "major = x;",
+                            "face = x < 0.0 ? 1.0 : 0.0;",
+                            "float doubled = max(min(2.0 * major, REX_FLT_MAX), -REX_FLT_MAX);",
+                            "doubled = abs(major) <= REX_FLT_MAX ? doubled : major;",
+                            "doubled = major == 0.0 ? 0.0 : doubled;",
+                            "return float4(t, s, doubled, face);",
+                        }));
+}
+
+REX_TEST_CASE(
+    "The reference header text of the cube fetch holds the direction rebuild and the signatures",
+    "[gpu][shader][hlsl]") {
+  const std::string header(rex::xenos::GetReferenceShaderHeader());
+  const std::string_view direction_signature =
+      "float3 getCubeDirection(float3 texCoord, float3 offset, float2 dimensions)";
+  CHECK(InOrder(header, {
+                            direction_signature,
+                            "float2 st = (texCoord.xy + offset.xy / dimensions - 1.0) * 2.0 - 1.0;",
+                            "float face = floor(abs(texCoord.z + offset.z));",
+                            "face = face < 6.0 ? face : 0.0;",
+                            "uint index = (uint)face;",
+                            "float side = (index & 1u) != 0u ? -1.0 : 1.0;",
+                            "uint axis = index >> 1u;",
+                            "if (axis == 0u)",
+                            "return float3(side, -st.y, -side * st.x);",
+                            "if (axis == 1u)",
+                            "return float3(st.x, side, side * st.y);",
+                            "return float3(side * st.x, -st.y, side);",
+                        }));
+  for (const char* signature :
+       {"float4 tfetchCube(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 "
+        "texCoord, float3 offset)",
+        "float4 tfetchCubeLod(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 "
+        "texCoord, float3 offset, float lod)",
+        "float4 tfetchCubeBias(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 "
+        "texCoord, float3 offset, float bias)"}) {
+    INFO(signature);
+    CHECK_STATEMENT(header, signature);
+  }
+}
+
+REX_TEST_CASE("A cube fetch passes its offset in texels and in faces", "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.dimension = 3;
+  fetch.destination = 1;
+  fetch.offset_x = 1;
+  fetch.offset_y = -1;
+  fetch.offset_z = 2;
+  fetch.lod_bias = 16;
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true}), true));
+  program.AddBody(fetch);
+  const Emitted emitted = Emit(program, Pixel());
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text,
+            "r1.xyzw = tfetchCubeBias(s0_TextureCubeDescriptorIndex, s0_SamplerDescriptorIndex, "
+            "r0.xyz, float3(0.5, -0.5, 1.0), 1.0);");
 }
 
 REX_TEST_CASE("A kill discards in place on Direct3D 12 and at the end of the shader on Vulkan",
@@ -1620,12 +1689,113 @@ REX_TEST_CASE("A 3D and a cube texture fetch use their own tables", "[gpu][shade
   REQUIRE(emitted.ok);
   CHECK_HAS(emitted.text,
             "r1.xyzw = tfetch3D(s0_Texture3DDescriptorIndex, s0_SamplerDescriptorIndex, r0.xyz, "
-            "float3(0.0, 0.0, 0.0));");
+            "float3(0.0, 0.0, 0.0), (g_StackedTextureMask & 0x00000001u) != 0u);");
   CHECK_HAS(emitted.text,
             "r2.xyzw = tfetchCube(s0_TextureCubeDescriptorIndex, s0_SamplerDescriptorIndex, "
-            "r0.xyz, cubeMapData);");
+            "r0.xyz, float3(0.0, 0.0, 0.0));");
   CHECK_HAS(emitted.text, "(g_PushConstants.SharedConstants + 64)");
   CHECK_HAS(emitted.text, "(g_PushConstants.SharedConstants + 128)");
+}
+
+REX_TEST_CASE("A 3D fetch passes the stacked texture bit of its fetch constant",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.dimension = 2;
+  fetch.constant = 5;
+  fetch.destination = 1;
+  fetch.offset_z = 2;
+  TexFetchFields weights = fetch;
+  weights.opcode = static_cast<u32>(rex::xenos::ucode::FetchOpcode::kGetTextureWeights);
+  weights.destination = 2;
+  Program program;
+  program.Add(Exec(0, 2, Sequence({true, true}), true));
+  program.AddBody(fetch);
+  program.AddBody(weights);
+  const Emitted emitted = Emit(program);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text,
+            "r1.xyzw = tfetch3DLod(s5_Texture3DDescriptorIndex, s5_SamplerDescriptorIndex, r0.xyz, "
+            "float3(0.0, 0.0, 1.0), (g_StackedTextureMask & 0x00000020u) != 0u, 0.0);");
+  CHECK_HAS(
+      emitted.text,
+      "r2.xyzw = getWeights3D(s5_Texture3DDescriptorIndex, s5_SamplerDescriptorIndex, r0.xyz, "
+      "float3(0.0, 0.0, 1.0), (g_StackedTextureMask & 0x00000020u) != 0u);");
+}
+
+REX_TEST_CASE("A layout without the stacked texture mask refuses a shader with a 3D fetch",
+              "[gpu][shader][hlsl]") {
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  std::erase_if(layout.shared_constants, [](const rex::xenos::SharedConstant& constant) {
+    return constant.name == HlslShaderTranslator::kStackedTextureMask;
+  });
+  TexFetchFields volume;
+  volume.dimension = 2;
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true}), true));
+  program.AddBody(volume);
+  const Emitted refused = Emit(program, Pixel(), layout);
+  CHECK_FALSE(refused.ok);
+  CHECK_HAS(refused.error, "the layout has no shared constant g_StackedTextureMask");
+
+  Program flat;
+  flat.Add(Exec(0, 1, Sequence({true}), true));
+  flat.AddBody(TexFetchFields{});
+  CHECK(Emit(flat, Pixel(), layout).ok);
+}
+
+REX_TEST_CASE("The 3D fetch of the reference header reads the 2D array heap for a stacked texture",
+              "[gpu][shader][hlsl]") {
+  const std::string header(rex::xenos::GetReferenceShaderHeader());
+  CHECK_STATEMENT(header,
+                  "Texture2DArray<float4> g_Texture2DArrayDescriptorHeap[] : register(t0, "
+                  "space4);");
+  CHECK_STATEMENT(header,
+                  "return float3(texCoord.xy + offset.xy / dimensions.xy, "
+                  "floor(texCoord.z * dimensions.z + offset.z));");
+  struct Case {
+    const char* signature;
+    const char* stacked;
+    const char* volume;
+  };
+  const Case cases[] = {
+      {"float4 tfetch3D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 "
+       "texCoord, float3 offset, bool stacked)",
+       "return layers.Sample(g_SamplerDescriptorHeap[samplerDescriptorIndex], "
+       "getStackedCoordinate(texCoord, offset, getTexture2DArrayDimensions(layers)));",
+       "return texture.Sample(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + offset / "
+       "getTexture3DDimensions(texture));"},
+      {"float4 tfetch3DLod(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 "
+       "texCoord, float3 offset, bool stacked, float lod)",
+       "return layers.SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], "
+       "getStackedCoordinate(texCoord, offset, getTexture2DArrayDimensions(layers)), lod);",
+       "return texture.SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + "
+       "offset / getTexture3DDimensions(texture), lod);"},
+      {"float4 tfetch3DBias(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 "
+       "texCoord, float3 offset, bool stacked, float bias)",
+       "return layers.SampleBias(g_SamplerDescriptorHeap[samplerDescriptorIndex], "
+       "getStackedCoordinate(texCoord, offset, getTexture2DArrayDimensions(layers)), bias);",
+       "return texture.SampleBias(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + "
+       "offset / getTexture3DDimensions(texture), bias);"},
+  };
+  const std::string_view layers =
+      "Texture2DArray<float4> layers = g_Texture2DArrayDescriptorHeap[resourceDescriptorIndex];";
+  const std::string_view volume =
+      "Texture3D<float4> texture = g_Texture3DDescriptorHeap[resourceDescriptorIndex];";
+  for (const Case& test : cases) {
+    INFO(test.signature);
+    CHECK(InOrder(header,
+                  {test.signature, "if (stacked)", layers, test.stacked, volume, test.volume}));
+  }
+  const std::string_view weights_signature =
+      "float4 getWeights3D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 "
+      "texCoord, float3 offset, bool stacked)";
+  const std::string_view stacked_dimensions =
+      "dimensions = "
+      "getTexture2DArrayDimensions(g_Texture2DArrayDescriptorHeap[resourceDescriptorIndex]);";
+  const std::string_view volume_dimensions =
+      "dimensions = getTexture3DDimensions(g_Texture3DDescriptorHeap[resourceDescriptorIndex]);";
+  CHECK(
+      InOrder(header, {weights_signature, "if (stacked)", stacked_dimensions, volume_dimensions}));
 }
 
 REX_TEST_CASE("A weights fetch reads the filter weights", "[gpu][shader][hlsl]") {
@@ -1726,6 +1896,58 @@ REX_TEST_CASE("A computed LOD fetch adds the register LOD and the bias as a bias
   CHECK_HAS(emitted.text,
             "r1.xyzw = tfetch2DBias(s0_Texture2DDescriptorIndex, s0_SamplerDescriptorIndex, r0.xy, "
             "float2(0.0, 0.0), tfetchLOD + -0.5);");
+}
+
+REX_TEST_CASE("A vertex shader fetch with the computed LOD leaves the LOD register out",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.destination = 1;
+  fetch.register_lod = true;
+  fetch.lod_bias = 16;
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true}), true));
+  program.AddBody(fetch);
+  const Emitted vertex = Emit(program);
+  REQUIRE(vertex.ok);
+  CHECK_HAS(vertex.text,
+            "r1.xyzw = tfetch2DLod(s0_Texture2DDescriptorIndex, s0_SamplerDescriptorIndex, r0.xy, "
+            "float2(0.0, 0.0), 1.0);");
+  CHECK_LACKS(vertex.text, "tfetchLOD");
+
+  const Emitted pixel = Emit(program, Pixel());
+  REQUIRE(pixel.ok);
+  CHECK_HAS(pixel.text,
+            "r1.xyzw = tfetch2DBias(s0_Texture2DDescriptorIndex, s0_SamplerDescriptorIndex, r0.xy, "
+            "float2(0.0, 0.0), tfetchLOD + 1.0);");
+}
+
+REX_TEST_CASE("The reference header text of the weights holds the rounding term",
+              "[gpu][shader][hlsl]") {
+  const std::string header(rex::xenos::GetReferenceShaderHeader());
+  CHECK_STATEMENT(header,
+                  "float2 weights = frac(texCoord * getTexture2DDimensions(texture) + "
+                  "(offset + (1.5 / 1024.0 - 0.5)));");
+  CHECK_STATEMENT(
+      header, "float3 weights = frac(texCoord * dimensions + (offset + (1.5 / 1024.0 - 0.5)));");
+}
+
+REX_TEST_CASE("A usage outside the usage table has no names and refuses the shader",
+              "[gpu][shader][hlsl]") {
+  std::string_view semantic = "unset";
+  std::string_view stem = "unset";
+  CHECK(rex::xenos::GetUsageNames(ShaderUsage::kSample, semantic, stem));
+  CHECK(semantic == "SAMPLE");
+  CHECK(stem == "Sample");
+  const auto unknown = static_cast<ShaderUsage>(static_cast<u32>(ShaderUsage::kSample) + 1);
+  CHECK_FALSE(rex::xenos::GetUsageNames(unknown, semantic, stem));
+  CHECK(semantic.empty());
+  CHECK(stem.empty());
+
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  layout.interpolators.push_back({unknown, 0, false});
+  const Emitted emitted = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout);
+  CHECK_FALSE(emitted.ok);
+  CHECK(emitted.error == "the usage 14 of an interpolator of the layout is not a known usage");
 }
 
 REX_TEST_CASE("A fetch without a register LOD or bias keeps the plain sample",

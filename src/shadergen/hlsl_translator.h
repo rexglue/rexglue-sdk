@@ -38,26 +38,35 @@ namespace rex::gpu {
  *
  * The emitted file includes the header named by the layout. The header must provide the following
  * names, and the tool writes a reference header that defines all of them.
- * - `REX_FLT_MAX` and `REX_MAX_CUBE_MAP_DIRECTIONS`.
+ * - `REX_FLT_MAX`.
  * - On Vulkan, `g_PushConstants` with one 64 bit address member for each push member of the layout.
  * - `g_Booleans(word)`.
  * - The file `shared_constants.hlsli`, which `rexglue shadergen` writes from the shared constant
  *   table of the layout. It follows the declaration of `g_PushConstants`. It defines each entry of
  *   the table on Vulkan and the macro `REX_SHARED_CONSTANT_MEMBERS` on Direct3D 12, which the
  *   shader places in its shared constant buffer. A vertex shader reads the entry
- *   `g_HalfPixelOffset`, and a layout without it refuses the shader.
+ *   `g_HalfPixelOffset` and a shader with a 3D or stacked texture fetch the entry
+ *   `g_StackedTextureMask`, and a layout without the entry refuses the shader.
  * - The function `rexAlphaTest(alpha)`, which a pixel shader with the alpha test calls with the
  *   alpha of the first color output. It discards the pixel that fails the compare function in
  *   `g_AlphaTestFunction` against `g_AlphaTestReference`.
  * - The macro named by `bool_macro`, which tests a bool by its index in the unified file of 256
  *   bools (vertex 0 to 127, pixel 128 to 255).
  * - The descriptor heaps `g_Texture2DDescriptorHeap`, `g_Texture3DDescriptorHeap`,
- *   `g_TextureCubeDescriptorHeap` and `g_SamplerDescriptorHeap`.
- * - The functions `tfetch2D`, `tfetch3D`, `tfetchCube`, `getWeights2D` and `getWeights3D`, the
- *   struct `CubeMapData` and the function `cube`.
+ *   `g_TextureCubeDescriptorHeap`, `g_Texture2DArrayDescriptorHeap` and `g_SamplerDescriptorHeap`.
+ * - The functions `tfetch2D`, `tfetch3D`, `tfetchCube`, `getWeights2D` and `getWeights3D`. Each
+ *   takes the texture and the sampler descriptor index, the coordinate and the offset of the
+ *   instruction in texels. `tfetch3D` and `getWeights3D` then take a bool that is true when the
+ *   texture is stacked. The descriptor index of a stacked texture comes from the 3D table and
+ *   indexes the 2D array heap, and the layer is the z coordinate times the layers of the texture
+ *   plus the z offset, rounded down.
+ * - The function `cube`, which returns the console result of the cube operation. The result holds
+ *   the T and the S coordinate, twice the major axis and the face. `tfetchCube` takes S plus 1 and
+ *   T plus 1 over the major axis and the face, as the console fetch does, and rebuilds the
+ *   direction from them.
  * - The functions `tfetch2DLod`, `tfetch3DLod` and `tfetchCubeLod`, which sample at an explicit
  *   LOD, and `tfetch2DBias`, `tfetch3DBias` and `tfetchCubeBias`, which add a bias to the computed
- *   LOD.
+ *   LOD. The LOD or the bias is the last argument.
  * - With `exact_arithmetic`: `rexMul`, `rexMax`, `rexMin`, `rexMaxNum`, `rexReduceFloatPrecision`,
  *   `rexLogc`, `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc`, `rexRsqf` and `rexAddress`. A vertex
  *   shader calls `rexAdd`, `rexMulV`, `rexMad`, `rexDot2`, `rexDot3` and `rexDot4` too, which take
@@ -78,14 +87,16 @@ namespace rex::gpu {
  * Texture fetches choose their LOD as Xenia does. A fetch uses the computed LOD when the
  * instruction asks for it and the shader is a pixel shader, adding the instruction's LOD bias.
  * Otherwise it samples at an explicit LOD, which is the LOD register that setTexLOD writes when the
- * instruction uses it, plus the instruction's LOD bias. A 1D texture is a 2D texture of height 1,
+ * instruction uses it, plus the instruction's LOD bias. A vertex shader fetch that asks for the
+ * computed LOD leaves the LOD register out. A 1D texture is a 2D texture of height 1,
  * bound in the 2D table and sampled at y = 0.
  *
  * The translation refuses a shader that uses memory export, call or return, dynamic
  * register indexing, a write to the edge flag or the kill vertex export, a texture fetch with
  * register gradients, unnormalized coordinates or a filter override in the instruction, a texture
  * fetch operation other than tfetch, getWeights and setTexLOD, a vertex element or interpolator
- * the layout lacks, or a loop constant with no literal and no loop constant expression. The error
+ * the layout lacks or whose usage is not known, or a loop constant with no literal and no loop
+ * constant expression. The error
  * names the feature. The texture filters, the anisotropy and the LOD bias of the fetch constant
  * are left to the host samplers.
  */
@@ -112,8 +123,14 @@ class HlslShaderTranslator final : public ShaderTranslator {
     std::vector<u32> literal_rule;
   };
 
-  /** The name of the shared constant the translator reads. */
+  /** The name of the shared constant a vertex shader reads for the half pixel offset. */
   static constexpr std::string_view kHalfPixelOffset = "g_HalfPixelOffset";
+
+  /**
+   * The name of the shared constant a 3D or stacked texture fetch reads. It is a `uint` with one
+   * bit for each fetch constant, set when the texture of the fetch constant is stacked.
+   */
+  static constexpr std::string_view kStackedTextureMask = "g_StackedTextureMask";
 
   /** The most fetches one `compare_fetch` rule stores in one shader. */
   static constexpr u32 kMaxCompareTaps = 8;
@@ -398,13 +415,12 @@ class HlslShaderTranslator final : public ShaderTranslator {
   /** For each literal rule, the literal components it rewrote, as register times four plus index.
    */
   std::vector<std::set<u32>> literal_rewritten_;
-  bool uses_cube_ = false;
-  /** The cube operations the shader holds, each of which stores one direction. */
-  u32 cube_count_ = 0;
   bool uses_register_lod_ = false;
   bool reads_loop_address_ = false;
   /** A constant operand with a relative index reads the whole constant file of the stage. */
   bool reads_constant_file_ = false;
+  /** A 3D or stacked texture fetch reads the stacked texture mask of the shared block. */
+  bool reads_stacked_texture_mask_ = false;
   /** A pixel shader has a kill operation and declares `pixelKilled` on Vulkan. */
   bool kills_pixel_ = false;
   const Usage* hints_ = nullptr;

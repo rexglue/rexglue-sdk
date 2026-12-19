@@ -416,10 +416,7 @@ void HlslShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
       break;
     }
     case AluVectorOpcode::kCube:
-      uses_cube_ = true;
-      ++cube_count_;
-      Line(
-          std::format("v = cube(float4(({}).zwx, 0.0), cubeMapData);", GetOperand(operands[0], 4)));
+      Line(std::format("v = cube(float4(({}).zwx, 0.0));", GetOperand(operands[0], 4)));
       break;
     case AluVectorOpcode::kMax4: {
       Line(std::format("float4 va = {};", GetOperand(operands[0], 4)));

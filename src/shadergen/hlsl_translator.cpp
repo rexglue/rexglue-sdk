@@ -692,6 +692,24 @@ void HlslShaderTranslator::StartTranslation() {
     }
   }
 
+  const auto check_usage = [this](xenos::ShaderUsage usage, std::string_view owner) {
+    std::string_view semantic;
+    std::string_view stem;
+    if (!xenos::GetUsageNames(usage, semantic, stem)) {
+      Refuse(
+          std::format("the usage {} of {} is not a known usage", static_cast<u32>(usage), owner));
+    }
+  };
+  for (const xenos::ShaderVertexElement& element : container_.GetVertexElements()) {
+    check_usage(element.usage, "a vertex element");
+  }
+  for (const xenos::ShaderInterpolator& interpolator : container_.GetInterpolators()) {
+    check_usage(interpolator.usage, "an interpolator");
+  }
+  for (const xenos::InterpolatorSignature& signature : layout_.interpolators) {
+    check_usage(signature.usage, "an interpolator of the layout");
+  }
+
   for (const xenos::ShaderInterpolator& interpolator : container_.GetInterpolators()) {
     const bool found = std::any_of(layout_.interpolators.begin(), layout_.interpolators.end(),
                                    [&](const xenos::InterpolatorSignature& signature) {
@@ -732,14 +750,6 @@ std::string HlslShaderTranslator::BuildFile() {
   add(std::format("// {} shader hash=0x{:016X} arithmetic={}", is_pixel_ ? "pixel" : "vertex",
                   hash_, is_exact_ ? "exact" : "plain"));
   add(std::format("#include \"{}\"", layout_.header));
-  if (cube_count_) {
-    add(std::format("#if REX_MAX_CUBE_MAP_DIRECTIONS < {}", cube_count_));
-    add(
-        std::format("#error This shader stores {} cube map directions. Define "
-                    "REX_MAX_CUBE_MAP_DIRECTIONS as {} or more.",
-                    cube_count_, cube_count_));
-    add("#endif");
-  }
   add("");
 
   // Stage float constants.
@@ -1108,9 +1118,6 @@ std::string HlslShaderTranslator::BuildFile() {
     add("#ifdef __spirv__");
     add("\tbool pixelKilled = false;");
     add("#endif");
-  }
-  if (uses_cube_) {
-    add("\tCubeMapData cubeMapData = (CubeMapData)0;");
   }
   if (uses_register_lod_) {
     add("\tfloat tfetchLOD = 0.0;");

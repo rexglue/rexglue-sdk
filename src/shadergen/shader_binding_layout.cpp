@@ -97,11 +97,16 @@ void AddInput(ShaderBindingLayout& layout, ShaderUsage usage, u8 index, u32 loca
 
 }  // namespace
 
-void GetUsageNames(ShaderUsage usage, std::string_view& semantic, std::string_view& stem) {
+bool GetUsageNames(ShaderUsage usage, std::string_view& semantic, std::string_view& stem) {
   const size_t index = static_cast<size_t>(usage);
-  const UsageNames& names = kUsageNames[index < kUsageNames.size() ? index : 0];
-  semantic = names.semantic;
-  stem = names.stem;
+  if (index >= kUsageNames.size()) {
+    semantic = {};
+    stem = {};
+    return false;
+  }
+  semantic = kUsageNames[index].semantic;
+  stem = kUsageNames[index].stem;
+  return true;
 }
 
 std::string_view GetSharedConstantTypeName(SharedConstantType type) {
@@ -337,6 +342,7 @@ ShaderBindingLayout MakeReferenceLayout() {
       {"g_HalfPixelOffset", SharedConstantType::kFloat2, 288, 0},
       {"g_AlphaTestReference", SharedConstantType::kFloat, 296, 0},
       {"g_AlphaTestFunction", SharedConstantType::kUint, 300, 0},
+      {"g_StackedTextureMask", SharedConstantType::kUint, 304, 0},
   };
 
   u32 location = 0;

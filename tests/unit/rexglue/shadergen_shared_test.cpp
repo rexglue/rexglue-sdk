@@ -42,7 +42,11 @@ REX_TEST_CASE("The HLSL include of the reference layout loads each value on both
                  "    uint4 g_BooleansArray[2] : packoffset(c16); \\\n"
                  "    float2 g_HalfPixelOffset : packoffset(c18.x); \\\n"
                  "    float g_AlphaTestReference : packoffset(c18.z); \\\n"
-                 "    uint g_AlphaTestFunction : packoffset(c18.w);\n"));
+                 "    uint g_AlphaTestFunction : packoffset(c18.w); \\\n"
+                 "    uint g_StackedTextureMask : packoffset(c19.x);\n"));
+  CHECK(Mentions(*text,
+                 "#define g_StackedTextureMask vk::RawBufferLoad<uint>"
+                 "(g_PushConstants.SharedConstants + 304)\n"));
 }
 
 REX_TEST_CASE("The HLSL include follows the push member and a table with no entries",
@@ -72,10 +76,14 @@ REX_TEST_CASE("The C++ header of the reference layout places each value at its o
                  "  f32 g_HalfPixelOffset[2];\n"
                  "  f32 g_AlphaTestReference;\n"
                  "  u32 g_AlphaTestFunction;\n"
+                 "  u32 g_StackedTextureMask;\n"
+                 "  u8 padding_1[12];\n"
                  "};\n"));
   CHECK(Mentions(*text, "static_assert(offsetof(SharedConstants, g_BooleansArray) == 256);\n"));
   CHECK(Mentions(*text, "static_assert(offsetof(SharedConstants, g_AlphaTestFunction) == 300);\n"));
-  CHECK(Mentions(*text, "static_assert(sizeof(SharedConstants) == 304);\n"));
+  CHECK(
+      Mentions(*text, "static_assert(offsetof(SharedConstants, g_StackedTextureMask) == 304);\n"));
+  CHECK(Mentions(*text, "static_assert(sizeof(SharedConstants) == 320);\n"));
   CHECK(Mentions(*text, "inline constexpr u32 kPosition0Location = 0;\n"));
   CHECK(Mentions(*text, "inline constexpr u32 kColor1Location = 12;\n"));
 }

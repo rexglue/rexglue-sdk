@@ -372,10 +372,13 @@ void HlslShaderTranslator::ProcessTextureFetchInstruction(
 
   // The LOD, as Xenia chooses it. A pixel shader that asks for the computed LOD gets it, with the
   // LOD register and the instruction's bias added as a bias. Any other fetch samples at an explicit
-  // LOD of the register and the bias. The bias of the fetch constant is the host sampler's.
+  // LOD of the register and the bias. A vertex shader fetch that asks for the computed LOD leaves
+  // the register out. The bias of the fetch constant is the host sampler's.
   const bool computed_lod = attributes.use_computed_lod && is_pixel_;
+  const bool reads_register_lod =
+      attributes.use_register_lod && (computed_lod || !attributes.use_computed_lod);
   std::string lod;
-  if (attributes.use_register_lod) {
+  if (reads_register_lod) {
     lod = "tfetchLOD";
   }
   if (attributes.lod_bias != 0.0f) {
@@ -391,28 +394,28 @@ void HlslShaderTranslator::ProcessTextureFetchInstruction(
     lod_suffix = "Bias";
   }
   const std::string lod_argument = lod_suffix.empty() ? "" : ", " + lod;
-  uses_register_lod_ |= attributes.use_register_lod && !lod_suffix.empty();
+  uses_register_lod_ |= reads_register_lod && !lod_suffix.empty();
 
-  std::string expression;
-  if (dimension_index == 2) {
-    uses_cube_ = true;
-    expression = std::format("tfetchCube{}({}, {}, {}, cubeMapData{})", lod_suffix, resource,
-                             sampler, coordinate, lod_argument);
-  } else {
-    const char* function = is_fetch ? (dimension_index == 0 ? "tfetch2D" : "tfetch3D")
-                                    : (dimension_index == 0 ? "getWeights2D" : "getWeights3D");
-    std::string offset =
-        dimension_index == 0
-            ? std::format("float2({}, {})", FormatFloat(attributes.offset_x),
-                          FormatFloat(is_1d ? 0.0f : attributes.offset_y))
-            : std::format("float3({}, {}, {})", FormatFloat(attributes.offset_x),
-                          FormatFloat(attributes.offset_y), FormatFloat(attributes.offset_z));
-    expression = std::format("{}{}({}, {}, {}, {}{})", function, lod_suffix, resource, sampler,
-                             coordinate, offset, lod_argument);
-    // A 1D texture has weights along x only.
-    if (is_1d && is_weights) {
-      expression = std::format("float4({}.x, 0.0, 0.0, 0.0)", expression);
-    }
+  static constexpr const char* kFetchFunctions[3] = {"tfetch2D", "tfetch3D", "tfetchCube"};
+  const char* function = is_fetch               ? kFetchFunctions[dimension_index]
+                         : dimension_index == 0 ? "getWeights2D"
+                                                : "getWeights3D";
+  std::string offset =
+      dimension_index == 0
+          ? std::format("float2({}, {})", FormatFloat(attributes.offset_x),
+                        FormatFloat(is_1d ? 0.0f : attributes.offset_y))
+          : std::format("float3({}, {}, {})", FormatFloat(attributes.offset_x),
+                        FormatFloat(attributes.offset_y), FormatFloat(attributes.offset_z));
+  if (dimension_index == 1) {
+    reads_stacked_texture_mask_ = true;
+    offset += std::format(", ({} & 0x{:08X}u) != 0u", kStackedTextureMask,
+                          u32{1} << instr.operands[1].storage_index);
+  }
+  std::string expression = std::format("{}{}({}, {}, {}, {}{})", function, lod_suffix, resource,
+                                       sampler, coordinate, offset, lod_argument);
+  // A 1D texture has weights along x only.
+  if (is_1d && is_weights) {
+    expression = std::format("float4({}.x, 0.0, 0.0, 0.0)", expression);
   }
 
   // A fetch from the sampler of a compare rule keeps its coordinate. The coordinate is saved before

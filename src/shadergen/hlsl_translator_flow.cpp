@@ -300,6 +300,9 @@ std::string_view HlslShaderTranslator::GetMissingSharedConstant() const {
   if (!is_pixel_ && layout_.half_pixel_offset && !layout_.FindSharedConstant(kHalfPixelOffset)) {
     return kHalfPixelOffset;
   }
+  if (reads_stacked_texture_mask_ && !layout_.FindSharedConstant(kStackedTextureMask)) {
+    return kStackedTextureMask;
+  }
   return {};
 }
 
