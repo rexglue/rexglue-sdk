@@ -20,6 +20,7 @@
 #include <rex/platform/file.h>
 
 #include "base/library_name.h"
+#include "fixture_dir.h"
 #include "modules/alloc/alloc_module.h"
 
 namespace {
@@ -28,7 +29,7 @@ class AllocModule {
  public:
   AllocModule() {
     const auto path =
-        rex::platform::GetExecutableFolder() / rex::detail::ModuleFileName("rexmod-test-alloc");
+        rex::test::GetTestBinaryFolder() / rex::detail::ModuleFileName("rexmod-test-alloc");
     REQUIRE(library_.Load(path, rex::platform::SymbolResolution::kImmediate));
     const auto get = library_.GetSymbol<const rex::test::AllocEntries* (*)()>("GetAllocEntries");
     REQUIRE(get != nullptr);
