@@ -10,7 +10,9 @@
  */
 
 #include "xam/app/xam_apps.h"
+#include <rex/kernel/heap.h>
 #include <rex/logging/log_category.h>
+#include <rex/memory/virtual_memory.h>
 #include "xam/categories.h"
 #include <rex/platform/thread.h>
 #include <rex/xam/title_lifecycle.h>
@@ -47,6 +49,37 @@ kernel::X_HRESULT XLiveBaseApp::DispatchMessageSync(u32 message, u32 buffer_ptr,
       REXXAM_DEBUG("CXLiveLogon::GetServiceInfo({:08X}, {:08X})", buffer_ptr, buffer_length);
       // XONLINE_E_LOGON_NO_NETWORK_CONNECTION
       return 0x80151802;
+    }
+    case 0x0005800E: {
+      // XUserMuteListQuery(dwUserIndex, XuidRemoteTalker, pfOnMuteList):
+      //   buffer_ptr (arg1)    = { be_u32 user_index, u32 pad, be_u64 xuid, be_u32 out_result }
+      //   buffer_length (arg2) = guest pointer to be_u32 pfOnMuteList (BOOL*)
+      REXXAM_DEBUG("XUserMuteListQuery({:08X}, {:08X})", buffer_ptr, buffer_length);
+      auto is_byte_writable = [this](u32 guest_addr) -> bool {
+        size_t region_len = 0;
+        memory::PageAccess access = memory::PageAccess::kNoAccess;
+        return memory::QueryProtect(membase_.TranslateVirtual(guest_addr), region_len, access) &&
+               region_len > 0 &&
+               (access == memory::PageAccess::kReadWrite ||
+                access == memory::PageAccess::kExecuteReadWrite);
+      };
+      auto is_u32_writable = [&](u32 guest_addr) -> bool {
+        if (!guest_addr || guest_addr > 0xFFFFFFFCu || !membase_.GetBase()) {
+          return false;
+        }
+        const u32 last_byte = guest_addr + static_cast<u32>(sizeof(u32)) - 1;
+        if (!title_.heap.IsAddressMapped(guest_addr) || !title_.heap.IsAddressMapped(last_byte)) {
+          return false;
+        }
+        return is_byte_writable(guest_addr) && is_byte_writable(last_byte);
+      };
+      if (is_u32_writable(buffer_length)) {
+        memory::store<be_u32>(membase_.TranslateVirtual(buffer_length), 0);
+      }
+      if (buffer_ptr && buffer_ptr <= 0xFFFFFFECu && is_u32_writable(buffer_ptr + 16)) {
+        memory::store<be_u32>(buffer + 16, 0);
+      }
+      return kernel::X_E_SUCCESS;
     }
     case 0x00058020: {
       REX_XAM_STUB("CXLiveFriends::Enumerate({:08X}, {:08X})", buffer_ptr, buffer_length);
