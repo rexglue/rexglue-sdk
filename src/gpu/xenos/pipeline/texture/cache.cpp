@@ -1019,31 +1019,6 @@ void TextureCache::GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fet
         static_cast<u8>(xenos::TextureSign::kUnsigned) * static_cast<u8>(0b01010101);
   }
 
-  switch (fetch.type) {
-    case xenos::FetchConstantType::kTexture:
-      break;
-    case xenos::FetchConstantType::kInvalidTexture: {
-      if (settings_.allow_invalid_fetch_constants.Get()) {
-        break;
-      }
-      REXGPU_WARN_FIRST(8,
-                        "Texture fetch constant ({:08X} {:08X} {:08X} {:08X} {:08X} {:08X}) "
-                        "has \"invalid\" type! This is incorrect behavior, but you can try "
-                        "bypassing this by setting "
-                        "xenos.allow_invalid_fetch_constants=true.",
-                        fetch.dword_0, fetch.dword_1, fetch.dword_2, fetch.dword_3, fetch.dword_4,
-                        fetch.dword_5);
-      return;
-    }
-    default:
-      REXGPU_WARN_FIRST(8,
-                        "Texture fetch constant ({:08X} {:08X} {:08X} {:08X} {:08X} {:08X}) "
-                        "is invalid!",
-                        fetch.dword_0, fetch.dword_1, fetch.dword_2, fetch.dword_3, fetch.dword_4,
-                        fetch.dword_5);
-      return;
-  }
-
   u32 width_minus_1, height_minus_1, depth_or_array_size_minus_1;
   u32 base_page, mip_page, mip_max_level;
   xenos::GetSubresourcesFromFetchConstant(fetch, &width_minus_1, &height_minus_1,

@@ -230,7 +230,6 @@ Leave these at the default. Change one only to test whether it removes a renderi
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
 | `gpu.xenos.query_occlusion_fake_sample_count` | `i32` | `1000` |  | The sample count that the game receives for an occlusion query that the host does not run, such as while `gpu.xenos.occlusion_query_enable` is off. 1 to 100000. |
-| `gpu.xenos.allow_invalid_fetch_constants` | `bool` | `false` |  | Use a fetch constant of the invalid type, and read a texture fetch constant a vertex fetch names as a vertex one. When off, the fetch or the draw is skipped with a warning. |
 | `gpu.xenos.mrt_edram_used_range_clamp_to_min` | `bool` | `true` |  | Clamp the used EDRAM range of multiple render targets to the minimum. |
 | `gpu.xenos.execute_unclipped_draw_vs_on_cpu_for_psi_render_backend` | `bool` | `true` |  | Run the vertex shader of an unclipped draw on the CPU when render targets use pixel shader interlock, which is the `rov` path on Direct3D 12 and the `fsi` path on Vulkan. |
 | `gpu.xenos.pre_mask_resolve_l2_block` | `bool` | `true` |  | Mask scaled resolve L2 blocks to the write range before iterating. |
@@ -483,7 +482,6 @@ Earlier SDK versions had these names for the settings. The old names work in the
 | `xenos.readback_resolve` | `gpu.xenos.readback_resolve` |
 | `xenos.readback_memexport` | `gpu.xenos.readback_memexport` |
 | `xenos.query_occlusion_fake_sample_count` | `gpu.xenos.query_occlusion_fake_sample_count` |
-| `xenos.allow_invalid_fetch_constants` | `gpu.xenos.allow_invalid_fetch_constants` |
 | `xenos.dump_shaders` | `gpu.xenos.dump_shaders` |
 | `xenos.swap_post_effect` | `gpu.xenos.swap_post_effect` |
 | `xenos.store_shaders` | `gpu.xenos.store_shaders` |
@@ -680,6 +678,8 @@ These names have no setting. The registry ignores a value set under one of them,
 | `xenos.present_from_non_ui_thread` | Nothing. Presentation no longer depends on a setting. |
 | `gpu.vulkan.cube_map_edge_filtering_off` | Nothing. Cube maps always filter across the edges of faces. |
 | `xenos.vulkan_cube_map_edge_filtering_off` | Nothing. Cube maps always filter across the edges of faces. |
+| `gpu.xenos.allow_invalid_fetch_constants` | Nothing. A fetch reads its fetch constant whatever the type of the constant. |
+| `xenos.allow_invalid_fetch_constants` | Nothing. A fetch reads its fetch constant whatever the type of the constant. |
 
 These names were removed with no replacement:
 

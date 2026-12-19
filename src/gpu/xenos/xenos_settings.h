@@ -38,7 +38,6 @@ class XenosSettings : public SettingOwner {
               "adds GPU and CPU sync cost");
   REX_SETTING(i32, query_occlusion_fake_sample_count, 1000,
               "Fake sample count for occlusion queries", Range{1, 100000});
-  REX_SETTING(bool, allow_invalid_fetch_constants, false, "Allow invalid fetch constants");
   REX_SETTING(std::string, dump_shaders, "", "Path to dump shaders to");
   REX_SETTING(std::string, swap_post_effect, "none", "Swap post effect",
               Allowed("none", "fxaa", "fxaa_extreme"), kRequiresRestart);

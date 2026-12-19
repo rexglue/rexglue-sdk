@@ -28,7 +28,6 @@ using rex::u32;
 using rex::u64;
 using rex::gpu::GatherVertexFetchRanges;
 using rex::gpu::RevalidateVertexFetchSync;
-using rex::gpu::VertexFetchGatherError;
 using rex::test::FakeTitleContext;
 using rex::test::TestSharedMemory;
 using Ranges = std::vector<std::pair<u32, u32>>;
@@ -74,9 +73,7 @@ struct Draws {
     const u32 bitmap[3] = {1, 0, 0};
     Ranges ranges;
     u64 gathered[2] = {};
-    REQUIRE(GatherVertexFetchRanges(
-                bitmap, in_sync, false, [this](u32) { return fetch; }, ranges, gathered)
-                .error == VertexFetchGatherError::kNone);
+    GatherVertexFetchRanges(bitmap, in_sync, [this](u32) { return fetch; }, ranges, gathered);
     REQUIRE(shared.RequestRanges(ranges.data(), ranges.size()));
     in_sync[0] |= gathered[0];
     in_sync[1] |= gathered[1];

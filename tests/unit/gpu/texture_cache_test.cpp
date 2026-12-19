@@ -404,6 +404,31 @@ REX_TEST_CASE_METHOD(Fixture, "A texture outside the cache reloads through its o
   CHECK(cache.loads == 4);
 }
 
+REX_TEST_CASE_METHOD(Fixture, "A texture fetch constant of every type gives the same texture",
+                     "[gpu]") {
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  TestTextureCache cache(registers, settings, shared);
+
+  const rex::xenos::TextureFetch texture = MakeTextureFetch2D(kFirstAddress, 64, 32);
+  TestTextureCache::TextureKey expected;
+  cache.GetTextureKeyFromFetchConstant(texture, expected, nullptr);
+  REQUIRE(expected.is_valid);
+  for (const auto type :
+       {rex::xenos::FetchConstantType::kInvalidTexture,
+        rex::xenos::FetchConstantType::kInvalidVertex, rex::xenos::FetchConstantType::kVertex}) {
+    INFO("type " << static_cast<rex::u32>(type));
+    rex::xenos::TextureFetch fetch = texture;
+    fetch.type = type;
+    TestTextureCache::TextureKey key;
+    cache.GetTextureKeyFromFetchConstant(fetch, key, nullptr);
+    CHECK(key == expected);
+  }
+}
+
 REX_TEST_CASE_METHOD(Fixture, "The host extent of a texture is scaled only for a scaled resolve",
                      "[gpu]") {
   XenosOwner settings;

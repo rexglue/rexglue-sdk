@@ -3813,27 +3813,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   u64 vfetch_gathered[2] = {};
   // Pixel shaders fetch vertices too, at indices they compute.
   constexpr u32 kNoPixelFetches[3] = {};
-  const VertexFetchGatherResult vfetch_gather = GatherVertexFetchRanges(
+  GatherVertexFetchRanges(
       constant_map_vertex.vertex_fetch_bitmap,
       pixel_shader ? pixel_shader->GetConstantRegisterMap().vertex_fetch_bitmap : kNoPixelFetches,
-      vertex_buffers_in_sync_, GetXenosSettings().allow_invalid_fetch_constants.Get(),
-      [&regs](u32 index) { return regs.GetVertexFetch(index); }, draw_request_ranges_,
-      vfetch_gathered);
-  switch (vfetch_gather.error) {
-    case VertexFetchGatherError::kNone:
-      break;
-    case VertexFetchGatherError::kInvalidType:
-      REXGPU_WARN(
-          "Vertex fetch constant {} ({:08X} {:08X}) has \"invalid\" type! "
-          "This is incorrect behavior, but you can try bypassing this by "
-          "setting xenos.allow_invalid_fetch_constants=true.",
-          vfetch_gather.index, vfetch_gather.fetch.dword_0, vfetch_gather.fetch.dword_1);
-      return false;
-    case VertexFetchGatherError::kNotVertex:
-      REXGPU_WARN("Vertex fetch constant {} ({:08X} {:08X}) is completely invalid!",
-                  vfetch_gather.index, vfetch_gather.fetch.dword_0, vfetch_gather.fetch.dword_1);
-      return false;
-  }
+      vertex_buffers_in_sync_, [&regs](u32 index) { return regs.GetVertexFetch(index); },
+      draw_request_ranges_, vfetch_gathered);
   REX_PERF_ADD("vertex_fetch_range_requests", static_cast<i64>(draw_request_ranges_.size()));
 
   if (memexport_whole_memory || !memexport_ranges_.empty()) {

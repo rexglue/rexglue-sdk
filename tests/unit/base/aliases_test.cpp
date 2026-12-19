@@ -132,7 +132,7 @@ constexpr OldName kOldCvars[] = {
     {"vulkan.require_fill_mode_non_solid", "gpu.vulkan.require_fill_mode_non_solid"},
     {"vulkan.require_geometry_shader", "gpu.vulkan.require_geometry_shader"},
     {"vulkan.validation", "gpu.vulkan.validation"},
-    {"xenos.allow_invalid_fetch_constants", "gpu.xenos.allow_invalid_fetch_constants"},
+    {"xenos.allow_invalid_fetch_constants", ""},
     {"xenos.clear_memory_page_state", "gpu.xenos.clear_memory_page_state"},
     {"xenos.d3d12_bindless", "gpu.d3d12.bindless"},
     {"xenos.d3d12_dxbc_disasm", "gpu.d3d12.dxbc_disasm"},
