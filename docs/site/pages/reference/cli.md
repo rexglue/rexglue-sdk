@@ -351,7 +351,7 @@ rexglue shadergen build <path> --output FOLDER [--layout FILE] [--include-direct
 | Argument | Meaning |
 |---|---|
 | `path` | Points to a shader file, or to a folder that is searched recursively. |
-| `--output FOLDER` | Receives `shader_cache.cpp`, the C++ file of the [shader cache](#shader-cache), its two object files and `shared_constants.h`, the C++ header of the [shared constants](shader-layout.md#shared-constants). Required. |
+| `--output FOLDER` | Receives `shader_cache.cpp`, the C++ file of the [shader cache](#shader-cache), its two binary files and `shared_constants.h`, the C++ header of the [shared constants](shader-layout.md#shared-constants). Required. |
 | `--layout FILE` | Reads the shader binding layout from this TOML file. Without it the command uses the reference layout. The `[compile]` tables of the layout set the profiles and the DXC arguments. See [Compile](shader-layout.md#compile). |
 | `--include-directory DIR` | A folder DXC searches for `#include` files. Repeat the option for more folders. |
 | `--target TARGET` | `dxil` or `spirv`. Repeat the option for both. Without it both are built. |

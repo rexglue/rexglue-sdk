@@ -82,7 +82,8 @@ macro (rexglue_project name)
       "${CMAKE_CURRENT_SOURCE_DIR}/${_rexglue_project_OUTPUT_DIR}/shaders.cmake"
   )
   _rexglue_prepare_generated_list(
-    "${_rexglue_project_shaders}" "set(REXGLUE_SHADER_CACHE_SOURCE)\n"
+    "${_rexglue_project_shaders}"
+    "set(REXGLUE_SHADER_CACHE_SOURCE)\nset(_rexglue_shader_cache_files)\n"
   )
   include("${_rexglue_project_shaders}")
   unset(_rexglue_project_shaders)
@@ -111,6 +112,7 @@ macro (rexglue_project name)
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     TOOL $<TARGET_FILE:rex::rexglue> ${_rexglue_codegen_max_file_size}
     SOURCES ${REXGLUE_ENTRYPOINT_GENERATED_SOURCES} ${REXGLUE_SHADER_CACHE_SOURCE}
+    BYPRODUCTS ${_rexglue_shader_cache_files}
     LISTS_RECORD "${_rexglue_project_lists}"
   )
   unset(_rexglue_project_lists)

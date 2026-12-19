@@ -27,22 +27,24 @@ endfunction ()
 #                     TOOL <command...>
 #                     [MAX_FILE_SIZE <bytes>]
 #                     [SOURCES <files...>]
+#                     [BYPRODUCTS <files...>]
 #                     [LISTS_RECORD <file>])
 # Runs the codegen tool as a build step. The tool writes the depfile into the build folder, and the
 # step reruns when a listed input of the depfile changes or when MAX_FILE_SIZE changes. SOURCES are
-# the generated files the step is ordered before. The step writes sources.cmake and shaders.cmake,
-# which rexglue_project creates empty at configure when they are missing. The files are configure
-# dependencies, so a run that changes the list of sources regenerates the build files before
-# anything compiles them. dll_targets.cmake is a configure dependency too, and it lists the
-# sources.cmake of each DLL module as one. LISTS_RECORD is the record of the lists the configure
-# read. A step after codegen compares it with the lists and regenerates the build files when they
-# differ, which the file times miss when the codegen of another build folder writes a list during
-# the configure. Stops the configure when generated/rexglue.cmake calls it, which is the file an
-# earlier SDK wrote into a project.
+# the generated files the step is ordered before. BYPRODUCTS are files the step writes that no
+# target compiles, such as the shader cache objects, so that a deleted file reruns the step. The
+# step writes sources.cmake and shaders.cmake, which rexglue_project creates empty at configure when
+# they are missing. The files are configure dependencies, so a run that changes the list of sources
+# regenerates the build files before anything compiles them. dll_targets.cmake is a configure
+# dependency too, and it lists the sources.cmake of each DLL module as one. LISTS_RECORD is the
+# record of the lists the configure read. A step after codegen compares it with the lists and
+# regenerates the build files when they differ, which the file times miss when the codegen of
+# another build folder writes a list during the configure. Stops the configure when
+# generated/rexglue.cmake calls it, which is the file an earlier SDK wrote into a project.
 function (rexglue_add_codegen target_name)
   cmake_parse_arguments(
     PARSE_ARGV 1 ARG "" "MANIFEST;OUTPUT_DIR;WORKING_DIRECTORY;MAX_FILE_SIZE;LISTS_RECORD"
-    "TOOL;SOURCES"
+    "TOOL;SOURCES;BYPRODUCTS"
   )
   # In a function, CMAKE_CURRENT_LIST_FILE is the file of the caller. rexglue_project calls this
   # function from the project's CMakeLists.txt, and only the earlier file calls it from a file
@@ -85,8 +87,12 @@ function (rexglue_add_codegen target_name)
   if (ARG_MAX_FILE_SIZE)
     set(size_option "--max_file_size_bytes=${ARG_MAX_FILE_SIZE}")
   endif ()
+  set(byproducts_option "")
+  if (ARG_BYPRODUCTS)
+    set(byproducts_option BYPRODUCTS ${ARG_BYPRODUCTS})
+  endif ()
   add_custom_command(
-    OUTPUT "${stamp}" "${source_list}" "${shader_list}" ${ARG_SOURCES}
+    OUTPUT "${stamp}" "${source_list}" "${shader_list}" ${ARG_SOURCES} ${byproducts_option}
     COMMAND ${ARG_TOOL} codegen "${ARG_MANIFEST}" --depfile "${depfile}" ${size_option}
     DEPFILE "${depfile}"
     WORKING_DIRECTORY "${ARG_WORKING_DIRECTORY}"

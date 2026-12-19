@@ -102,7 +102,7 @@ The call does these steps:
 - Declares the `REXGLUE_RECOMP_MAX_FILE_SIZE` cache variable and stops when it is not a byte count.
 - Calls `rexglue_recomp_options`, which sets `REXGLUE_RECOMP_OPTIONS` and `REXGLUE_RECOMP_OPTIMIZED`.
 - Includes `sources.cmake` from the output folder, and writes an empty one first when codegen has not run. It then sets `REXGLUE_ENTRYPOINT_GENERATED_SOURCES`, `REXGLUE_ENTRYPOINT_PREFIX` and `REXGLUE_ENTRYPOINT_INCLUDE_DIR`, and puts the compiler options for the recompiled code on the generated sources.
-- Includes `shaders.cmake` from the output folder, and creates it empty when codegen has not written it. It sets `REXGLUE_SHADER_CACHE_SOURCE` to the generated `shader_cache.cpp` of the [`[shaders]`](manifest.md#shaders) manifest section, or to nothing. The source is an output of the codegen step, and `rexglue_setup_target` compiles it into the host target.
+- Includes `shaders.cmake` from the output folder, and creates it empty when codegen has not written it. It sets `REXGLUE_SHADER_CACHE_SOURCE` to the generated `shader_cache.cpp` of the [`[shaders]`](manifest.md#shaders) manifest section, or to nothing. The source is an output of the codegen step, and `rexglue_setup_target` compiles it into the host target. The two binary files and `shared_constants.h` beside it are byproducts of the step, so the build reruns codegen when one of them is missing.
 - Calls `rexglue_add_codegen` for `foobar_codegen`.
 - Includes `dll_targets.cmake` when codegen has written it.
 
@@ -244,7 +244,7 @@ Applies the compile settings and the host allocator to the shared library of a D
 ```
 rexglue_add_codegen(<target> MANIFEST <file> OUTPUT_DIR <folder> WORKING_DIRECTORY <folder>
                     TOOL <command...> [MAX_FILE_SIZE <bytes>] [SOURCES <file>...]
-                    [LISTS_RECORD <file>])
+                    [BYPRODUCTS <file>...] [LISTS_RECORD <file>])
 ```
 
 Defines a custom target that runs `rexglue codegen`. `rexglue_project` calls it to create `foobar_codegen`.
@@ -262,6 +262,7 @@ Defines a custom target that runs `rexglue codegen`. `rexglue_project` calls it 
 | `TOOL` | Gives the command that runs the tool, such as `$<TARGET_FILE:rex::rexglue>`. |
 | `MAX_FILE_SIZE` | Passed as `--max_file_size_bytes`. |
 | `SOURCES` | Lists the generated files as outputs of the step. |
+| `BYPRODUCTS` | Lists the files the step writes that no target compiles. The step reruns when one of them is missing. |
 | `LISTS_RECORD` | Points to the record of the generated lists, which `rexglue_project` writes to `<target>.lists.cmake` in the build folder. |
 
 ### `rexglue_embed_metadata`

@@ -61,7 +61,10 @@ struct ShaderBuildHooks {
 struct ManifestShadersResult {
   /** False when the stamp showed that nothing changed. */
   bool built = false;
-  /** Every file the cache depends on, for the depfile of codegen. */
+  /**
+   * Every file the cache depends on and the shader folder with every folder under it, for the
+   * depfile of codegen. A file added to a folder changes its timestamp.
+   */
   std::vector<std::filesystem::path> inputs;
   /** The generated C++ file that holds the cache. */
   std::filesystem::path cache_source;
@@ -89,8 +92,8 @@ struct ManifestShadersResult {
     bool force);
 
 /**
- * Renders `shaders.cmake`, which sets `REXGLUE_SHADER_CACHE_SOURCE` to the cache file or to
- * nothing.
+ * Renders `shaders.cmake`, which sets `REXGLUE_SHADER_CACHE_SOURCE` to the cache file and the list
+ * of the other files of the cache to the files the step writes beside it, or both to nothing.
  *
  * @param cache_source The cache file relative to the folder of `shaders.cmake`, or none.
  */

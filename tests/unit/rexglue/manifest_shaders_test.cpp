@@ -116,11 +116,23 @@ REX_TEST_CASE("The job holds the paths of the manifest and the inputs are listed
   CHECK(project.last_job.include_directories == std::vector<fs::path>{project.folder.path / "."});
   CHECK(project.last_job.targets == std::vector<std::string>{"dxil"});
 
-  CHECK(result->inputs.size() == 4);
+  CHECK(result->inputs.size() == 5);
+  CHECK(Has(result->inputs, project.folder.path / "assets"));
   CHECK(Has(result->inputs, project.folder.path / "assets" / "a.bin"));
   CHECK(Has(result->inputs, project.folder.path / "assets" / "b.bin"));
   CHECK(Has(result->inputs, project.folder.path / "layout.toml"));
   CHECK(Has(result->inputs, project.folder.path / "common.hlsli"));
+}
+
+REX_TEST_CASE("Every folder under the shader input is listed for the depfile",
+              "[rexglue][shadergen][manifest]") {
+  Project project;
+  rex::test::WriteText(project.folder.path / "assets" / "deep" / "c.bin", "shader c");
+  auto result = project.Run();
+  REQUIRE(result);
+  CHECK(Has(result->inputs, project.folder.path / "assets"));
+  CHECK(Has(result->inputs, project.folder.path / "assets" / "deep"));
+  CHECK(Has(result->inputs, project.folder.path / "assets" / "deep" / "c.bin"));
 }
 
 REX_TEST_CASE("A changed shader, layout or included file builds again",
@@ -268,12 +280,18 @@ REX_TEST_CASE("A missing input or layout is an error that names the path",
   CHECK(project.builds == 0);
 }
 
-REX_TEST_CASE("The CMake file names the cache source or nothing",
+REX_TEST_CASE("The CMake file names the cache source, the files beside it or nothing",
               "[rexglue][shadergen][manifest]") {
   const std::string with = rexglue::cli::RenderShadersCMake(fs::path("shaders/shader_cache.cpp"));
   CHECK(with.find("set(REXGLUE_SHADER_CACHE_SOURCE \"${CMAKE_CURRENT_LIST_DIR}/shaders/"
                   "shader_cache.cpp\")") != std::string::npos);
+  CHECK(with.find("set(_rexglue_shader_cache_files\n"
+                  "    \"${CMAKE_CURRENT_LIST_DIR}/shaders/shader_cache_dxil.bin\"\n"
+                  "    \"${CMAKE_CURRENT_LIST_DIR}/shaders/shader_cache_spirv.bin\"\n"
+                  "    \"${CMAKE_CURRENT_LIST_DIR}/shaders/shared_constants.h\"\n)") !=
+        std::string::npos);
   const std::string without = rexglue::cli::RenderShadersCMake(std::nullopt);
   CHECK(without.find("set(REXGLUE_SHADER_CACHE_SOURCE)") != std::string::npos);
+  CHECK(without.find("set(_rexglue_shader_cache_files)") != std::string::npos);
   CHECK(without.find("shader_cache.cpp") == std::string::npos);
 }

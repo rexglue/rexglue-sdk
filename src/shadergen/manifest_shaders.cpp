@@ -73,6 +73,20 @@ std::vector<fs::path> ListShaderFiles(const fs::path& input) {
   return files;
 }
 
+/** The input folder and every folder under it. A file added to one changes its timestamp. */
+std::vector<fs::path> ListShaderFolders(const fs::path& input) {
+  std::vector<fs::path> folders;
+  if (fs::is_directory(input)) {
+    folders.push_back(input);
+    for (const auto& entry : fs::recursive_directory_iterator(input)) {
+      if (entry.is_directory()) {
+        folders.push_back(entry.path());
+      }
+    }
+  }
+  return folders;
+}
+
 std::vector<fs::path> SortedUnique(std::vector<fs::path> paths) {
   std::sort(paths.begin(), paths.end());
   paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
@@ -161,6 +175,8 @@ rex::Result<ManifestShadersResult> BuildManifestShaders(const rex::codegen::Shad
     result.inputs = SortedUnique([&] {
       std::vector<fs::path> all = inputs;
       all.insert(all.end(), previous->includes.begin(), previous->includes.end());
+      const std::vector<fs::path> folders = ListShaderFolders(job.input);
+      all.insert(all.end(), folders.begin(), folders.end());
       return all;
     }());
     return result;
@@ -190,6 +206,8 @@ rex::Result<ManifestShadersResult> BuildManifestShaders(const rex::codegen::Shad
 
   result.built = true;
   inputs.insert(inputs.end(), stamp.includes.begin(), stamp.includes.end());
+  const std::vector<fs::path> folders = ListShaderFolders(job.input);
+  inputs.insert(inputs.end(), folders.begin(), folders.end());
   result.inputs = SortedUnique(std::move(inputs));
   return result;
 }
@@ -201,10 +219,18 @@ std::string RenderShadersCMake(const std::optional<fs::path>& cache_source) {
       "# The source that holds the shader cache of the [shaders] manifest section, or nothing.\n\n"
       "# cmake-format: off\n";
   if (cache_source) {
+    const fs::path folder = cache_source->parent_path();
     text += std::format("set(REXGLUE_SHADER_CACHE_SOURCE \"${{CMAKE_CURRENT_LIST_DIR}}/{}\")\n",
                         cache_source->generic_string());
+    text += "set(_rexglue_shader_cache_files";
+    for (const char* name :
+         {kShaderCacheDXILFileName, kShaderCacheSPIRVFileName, kSharedConstantsHeaderFileName}) {
+      text +=
+          std::format("\n    \"${{CMAKE_CURRENT_LIST_DIR}}/{}\"", (folder / name).generic_string());
+    }
+    text += "\n)\n";
   } else {
-    text += "set(REXGLUE_SHADER_CACHE_SOURCE)\n";
+    text += "set(REXGLUE_SHADER_CACHE_SOURCE)\nset(_rexglue_shader_cache_files)\n";
   }
   text += "# cmake-format: on\n";
   return text;
