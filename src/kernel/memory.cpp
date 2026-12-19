@@ -311,10 +311,22 @@ bool GuestAddressSpace::Initialize() {
   mapping_base_ = 0;
   for (size_t n = 32; n < 64; n++) {
     auto mapping_base = std::bit_cast<u8*>(uintptr_t{1} << n);
+#if REX_PLATFORM_LINUX
+    // A view maps with MAP_FIXED and replaces any host mapping under it. The reservation takes the
+    // span only where it is free.
+    constexpr size_t kViewSpan = 0x120000000ull;
+    if (!rex::memory::AllocFixed(mapping_base, kViewSpan, rex::memory::AllocationType::kReserve,
+                                 rex::memory::PageAccess::kNoAccess)) {
+      continue;
+    }
+#endif
     if (!MapViews(mapping_base)) {
       mapping_base_ = mapping_base;
       break;
     }
+#if REX_PLATFORM_LINUX
+    rex::memory::DeallocFixed(mapping_base, kViewSpan, rex::memory::DeallocationType::kRelease);
+#endif
   }
   if (!mapping_base_) {
     REXSYS_ERROR("Unable to find a continuous block in the 64bit address space.");
