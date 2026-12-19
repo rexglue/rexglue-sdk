@@ -27,7 +27,7 @@ namespace rex::xenos {
  * builds the cache again when the stamp holds another number. The generated cache source asserts
  * that it was written for this number.
  */
-inline constexpr u32 kShaderCacheFormat = 3;
+inline constexpr u32 kShaderCacheFormat = 4;
 
 /** One shader of a ShaderCache. An object that was not built for a target has size 0. */
 struct ShaderCacheEntry {
@@ -175,14 +175,10 @@ class ShaderCache {
   ShaderBlock spirv_;
 };
 
-namespace detail {
-
 /** Defined by the file `rexglue shadergen build` generates. */
 const ShaderCache& GetShaderCache();
 
-}  // namespace detail
-
 /** The shader cache of the project. The project links the generated file that defines it. */
-#define REX_SHADER_CACHE() ::rex::xenos::detail::GetShaderCache()
+#define REX_SHADER_CACHE() ::rex::xenos::GetShaderCache()
 
 }  // namespace rex::xenos

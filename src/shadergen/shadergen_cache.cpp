@@ -203,7 +203,7 @@ std::string RenderSource(const ShaderCacheFiles& files) {
   out += "#if defined(__clang__)\n";
   out += "#pragma clang diagnostic pop\n";
   out += "#endif\n\n";
-  out += "namespace rex::xenos::detail {\n\n";
+  out += "namespace rex::xenos {\n\n";
   out += "const ShaderCache& GetShaderCache() {\n";
   out += std::format(
       "  static const ShaderCache cache(std::span<const ShaderCacheEntry>(kEntries, {}),\n"
@@ -213,7 +213,7 @@ std::string RenderSource(const ShaderCacheFiles& files) {
       files.spirv_size);
   out += "  return cache;\n";
   out += "}\n\n";
-  out += "}  // namespace rex::xenos::detail\n";
+  out += "}  // namespace rex::xenos\n";
   return out;
 }
 
