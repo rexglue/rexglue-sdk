@@ -192,6 +192,13 @@ struct TexFetchFields {
   u32 source_swizzle = 0b100100;
   u32 dimension = 1;
   bool unnormalized = false;
+  /** The filter overrides, each with the value that uses the fetch constant. */
+  u32 mag_filter = 3;
+  u32 min_filter = 3;
+  u32 mip_filter = 3;
+  u32 aniso_filter = 7;
+  u32 vol_mag_filter = 3;
+  u32 vol_min_filter = 3;
   bool computed_lod = true;
   bool register_lod = false;
   bool register_gradients = false;
@@ -210,7 +217,9 @@ inline std::array<u32, 3> Encode(const TexFetchFields& f) {
   w[0] = f.opcode | (f.source << 5) | ((f.source_relative ? 1u : 0u) << 11) |
          (f.destination << 12) | (1u << 19) | (f.constant << 20) |
          ((f.unnormalized ? 1u : 0u) << 25) | (f.source_swizzle << 26);
-  w[1] = f.destination_swizzle | ((f.computed_lod ? 1u : 0u) << 28) |
+  w[1] = f.destination_swizzle | (f.mag_filter << 12) | (f.min_filter << 14) |
+         (f.mip_filter << 16) | (f.aniso_filter << 18) | (f.vol_mag_filter << 24) |
+         (f.vol_min_filter << 26) | ((f.computed_lod ? 1u : 0u) << 28) |
          ((f.register_lod ? 1u : 0u) << 29) | ((f.predicated ? 1u : 0u) << 31);
   w[2] = (f.register_gradients ? 1u : 0u) | ((static_cast<u32>(f.lod_bias) & 0x7F) << 2) |
          (f.dimension << 14) | ((static_cast<u32>(f.offset_x) & 0x1F) << 16) |

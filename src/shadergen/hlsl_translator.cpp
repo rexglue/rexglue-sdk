@@ -682,6 +682,15 @@ void HlslShaderTranslator::StartTranslation() {
   if (GetCurrentShader().GetMemExportEMWritten()) {
     Refuse("memory export");
   }
+  if (!is_pixel_) {
+    const u32 exports = GetCurrentShader().GetWritesPointSizeEdgeFlagKillVertex();
+    if (exports & 0b010) {
+      Refuse("a write to the edge flag export");
+    }
+    if (exports & 0b100) {
+      Refuse("a write to the kill vertex export");
+    }
+  }
 
   for (const xenos::ShaderInterpolator& interpolator : container_.GetInterpolators()) {
     const bool found = std::any_of(layout_.interpolators.begin(), layout_.interpolators.end(),
@@ -851,6 +860,7 @@ std::string HlslShaderTranslator::BuildFile() {
   add("};");
   add("#endif");
   add("");
+  out += vertex_functions_;
 
   // Signature.
   std::vector<std::string> parameters;

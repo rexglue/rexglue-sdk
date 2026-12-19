@@ -177,15 +177,26 @@ enum class VertexInputClass : u8 {
 [[nodiscard]] u32 GetVertexInputComponentBits(const VertexInputBinding& input);
 
 /**
+ * @param input A vertex input with a format the layout knows.
+ * @return True when the host binds the whole element as one 32 bit unsigned integer, which the
+ *     shader takes apart. These are the formats 10_11_11 and 11_11_10 and the signed 2_10_10_10.
+ */
+[[nodiscard]] bool IsVertexInputPacked(const VertexInputBinding& input);
+
+/**
+ * Returns the HLSL type of the host attribute. A 32 bit float format is `float`. A 16 bit float
+ * format is `uint` with the bits of each component, an unsigned format `uint` and a signed format
+ * `int`, each with one component for each component of the format. A packed element is one `uint`.
+ *
  * @param input A vertex input that passed CheckVertexInput.
- * @return The HLSL type of the host attribute, for example "float2", "uint4" or "int".
+ * @return The type, for example "float2", "uint4" or "int".
  */
 [[nodiscard]] std::string GetVertexInputType(const VertexInputBinding& input);
 
 /**
- * Checks a vertex input. The host binds each element with the format of the same bit layout, so a
- * combination with no such format on Direct3D 12 or Vulkan is refused. A swizzle is checked after
- * the flip of an element with the endian 8in16, and selects only components the format has.
+ * Checks a vertex input. A float format is neither signed nor integer. The endian 8in16 takes a
+ * format with 16 bit components. A swizzle is checked after the flip of an element with the endian
+ * 8in16, and selects only components the format has.
  *
  * @param input The vertex input.
  * @return An error that names what is wrong, or success.

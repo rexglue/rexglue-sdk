@@ -11,12 +11,96 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <format>
+#include <utility>
 
+#include "shadergen/hlsl_alu_code_emitter.h"
 #include "shadergen/hlsl_translator.h"
+#include "xenos/shader/vertex_fetch_code.h"
 
 namespace rex::gpu {
+
+namespace {
+
+constexpr char kElementComponents[] = "xyzw";
+
+std::string FormatFloatBits(f32 value) {
+  return std::format("asfloat(0x{:08X}u)", std::bit_cast<u32>(value));
+}
+
+/** The bits of each component of a fixed point vertex format, in component order. */
+std::array<u32, 4> GetElementComponentWidths(const xenos::VertexInputBinding& binding) {
+  switch (binding.format) {
+    case xenos::VertexFormat::k_2_10_10_10:
+      return {10, 10, 10, 2};
+    case xenos::VertexFormat::k_10_11_11:
+      return {11, 11, 10, 0};
+    case xenos::VertexFormat::k_11_11_10:
+      return {10, 11, 11, 0};
+    default:
+      break;
+  }
+  const u32 bits = xenos::GetVertexInputComponentBits(binding);
+  return {bits, bits, bits, bits};
+}
+
+/** The first bit of each component of a packed vertex format in its 32 bit word. */
+std::array<u32, 4> GetPackedComponentOffsets(xenos::VertexFormat format) {
+  switch (format) {
+    case xenos::VertexFormat::k_10_11_11:
+      return {0, 11, 22, 0};
+    case xenos::VertexFormat::k_11_11_10:
+      return {0, 10, 21, 0};
+    default:
+      return {0, 10, 20, 30};
+  }
+}
+
+/**
+ * Appends the statements that convert one fixed point component by the steps of
+ * fetch::FixedToFloat.
+ *
+ * @param out Receives the statements, in a block of their own.
+ * @param raw The `uint` expression of the component, sign extended when signed.
+ * @param result The `float` variable that receives the value.
+ * @param width The bits of the component with its sign.
+ * @param is_signed The component is signed.
+ * @param is_normalized The component is a fraction of its largest value.
+ */
+void AppendFixedToFloat(std::string& out, const std::string& raw, const std::string& result,
+                        u32 width, bool is_signed, bool is_normalized) {
+  out += "\t{\n";
+  out += std::format("\t\tuint magnitude = {};\n",
+                     is_signed ? std::format("(int){0} < 0 ? 0u - {0} : {0}", raw) : raw);
+  if (width == 32) {
+    out += "\t\tfloat value = (float)(magnitude & ~(magnitude >> 24u));\n";
+    if (is_normalized) {
+      out += std::format("\t\tvalue = magnitude >= 0x{:08X}u ? 1.0 : value * {};\n",
+                         is_signed ? UINT32_C(0x7FFFFFFF) : UINT32_C(0xFFFFFFFF),
+                         FormatFloatBits(is_signed ? 0x1.0p-31f : 0x1.0p-32f));
+    }
+  } else {
+    out += "\t\tfloat value = (float)magnitude;\n";
+    if (is_normalized) {
+      const fetch::NormConstants constants = fetch::GetNormConstants(width - (is_signed ? 1 : 0));
+      std::string quotient = std::format("value * {}", FormatFloatBits(constants.scale));
+      if (constants.rest_mask) {
+        quotient += std::format(" + asfloat(asuint(value) & 0x{:08X}u) * {}", constants.rest_mask,
+                                FormatFloatBits(constants.rest_scale));
+      }
+      out += std::format("\t\tvalue = magnitude >= {}u ? 1.0 : {};\n",
+                         static_cast<u32>(constants.max), quotient);
+    }
+  }
+  out += std::format(
+      "\t\t{} = {};\n", result,
+      is_signed ? std::format("(int){} < 0 ? -value : value", raw) : std::string("value"));
+  out += "\t}\n";
+}
+
+}  // namespace
 
 void HlslShaderTranslator::ProcessVertexFetchInstruction(
     const ParsedVertexFetchInstruction& instr) {
@@ -69,36 +153,101 @@ void HlslShaderTranslator::ProcessVertexFetchInstruction(
   }
 }
 
+std::string HlslShaderTranslator::AddVertexElementFunction(const xenos::VertexInputBinding& binding,
+                                                           u32 address, i32 exp_adjust) {
+  const u32 count = xenos::GetVertexInputComponentCount(binding);
+  const xenos::VertexInputClass type = xenos::GetVertexInputClass(binding);
+  const std::string name = std::format("rexVertexElement{}", address);
+  const std::string float_type = count == 1 ? "float" : std::format("float{}", count);
+  const std::string uint_type = count == 1 ? "uint" : std::format("uint{}", count);
+  const auto component = [count](u32 index) {
+    return count == 1 ? std::string("raw") : std::format("raw.{}", kElementComponents[index]);
+  };
+
+  std::string body;
+  std::string results;
+  if (type == xenos::VertexInputClass::kFloat) {
+    if (xenos::GetVertexInputComponentBits(binding) == 16) {
+      std::string decoded;
+      for (u32 i = 0; i < count; ++i) {
+        decoded +=
+            std::format("{}rexFloat16DecodeBits(input.{})", i ? ", " : "", kElementComponents[i]);
+      }
+      body += std::format("\t{0} raw = {1};\n", uint_type,
+                          count == 4 ? std::string("rexFloat16DecodeBits(input)")
+                                     : std::format("{}({})", uint_type, decoded));
+    } else {
+      body += std::format("\t{} raw = asuint(input);\n", uint_type);
+    }
+    ALUCodeEmitter emitter(body);
+    for (u32 i = 0; i < count; ++i) {
+      const std::string bits = component(i);
+      results += i ? ", " : "";
+      results += exp_adjust ? fetch::EmitVertexExponentBias(emitter, bits, exp_adjust) : bits;
+    }
+    body += std::format("\treturn asfloat({});\n",
+                        count == 1 ? results : std::format("{}({})", uint_type, results));
+  } else {
+    const bool is_signed = type == xenos::VertexInputClass::kSignedInteger ||
+                           type == xenos::VertexInputClass::kSignedNormalized;
+    const bool is_normalized = type == xenos::VertexInputClass::kUnsignedNormalized ||
+                               type == xenos::VertexInputClass::kSignedNormalized;
+    const std::array<u32, 4> widths = GetElementComponentWidths(binding);
+    if (xenos::IsVertexInputPacked(binding)) {
+      const std::array<u32, 4> offsets = GetPackedComponentOffsets(binding.format);
+      std::string fields;
+      for (u32 i = 0; i < count; ++i) {
+        fields += i ? ", " : "";
+        fields += is_signed ? std::format("(uint)((int)(input << {}u) >> {})",
+                                          32 - offsets[i] - widths[i], 32 - widths[i])
+                            : std::format("(input >> {}u) & 0x{:08X}u", offsets[i],
+                                          (u32{1} << widths[i]) - 1);
+      }
+      body += std::format("\t{0} raw = {0}({1});\n", uint_type, fields);
+    } else {
+      body += std::format("\t{0} raw = ({0})input;\n", uint_type);
+    }
+    for (u32 i = 0; i < count; ++i) {
+      const std::string result(1, kElementComponents[i]);
+      body += std::format("\tfloat {};\n", result);
+      AppendFixedToFloat(body, component(i), result, widths[i], is_signed, is_normalized);
+      if (exp_adjust) {
+        body += std::format("\t{} *= {};\n", result, FormatFloatBits(std::ldexp(1.0f, exp_adjust)));
+      }
+      results += i ? ", " : "";
+      results += result;
+    }
+    body += std::format("\treturn {};\n",
+                        count == 1 ? results : std::format("{}({})", float_type, results));
+  }
+  vertex_functions_ += std::format("{} {}({} input)\n{{\n{}}}\n\n", float_type, name,
+                                   xenos::GetVertexInputType(binding), body);
+  return name;
+}
+
 std::string HlslShaderTranslator::GetVertexElementValue(
     const xenos::VertexInputBinding& binding, const std::string& input, u32 address,
     const ParsedVertexFetchInstruction::Attributes& attributes) {
   const u32 count = xenos::GetVertexInputComponentCount(binding);
-  const u32 bits = xenos::GetVertexInputComponentBits(binding);
   const std::string float_type = count == 1 ? "float" : std::format("float{}", count);
-  const auto number = [](double value) { return std::format("{:.9e}", value); };
-
-  std::string converted = input;
   const xenos::VertexInputClass type = xenos::GetVertexInputClass(binding);
-  if (type == xenos::VertexInputClass::kUnsignedInteger ||
-      type == xenos::VertexInputClass::kSignedInteger ||
-      type == xenos::VertexInputClass::kSignedNormalized) {
+  const bool is_integer = type == xenos::VertexInputClass::kUnsignedInteger ||
+                          type == xenos::VertexInputClass::kSignedInteger;
+  const std::array<u32, 4> widths = GetElementComponentWidths(binding);
+
+  const bool is_float_32 =
+      type == xenos::VertexInputClass::kFloat && xenos::GetVertexInputComponentBits(binding) == 32;
+  std::string converted;
+  if (is_float_32 && !attributes.exp_adjust) {
+    converted = input;
+  } else if (is_integer && !xenos::IsVertexInputPacked(binding) && widths[0] < 32) {
     converted = std::format("(({}){})", float_type, input);
-  }
-  if (type == xenos::VertexInputClass::kSignedNormalized) {
-    if (attributes.signed_rf_mode == xenos::SignedRepeatingFractionMode::kZeroClampMinusOne) {
-      const double scale = 1.0 / static_cast<double>((u64{1} << (bits - 1)) - 1);
-      converted = std::format("({} * {})", converted, number(static_cast<f32>(scale)));
-      if (bits < 32) {
-        converted = std::format("max({}, -1.0)", converted);
-      }
-    } else {
-      const double zero = 1.0 / static_cast<double>((u64{1} << bits) - 1);
-      converted = std::format("({} * {} + {})", converted, number(static_cast<f32>(2.0 * zero)),
-                              number(static_cast<f32>(zero)));
+    if (attributes.exp_adjust) {
+      converted = std::format("({} * {:.9e})", converted, std::ldexp(1.0, attributes.exp_adjust));
     }
-  }
-  if (attributes.exp_adjust) {
-    converted = std::format("({} * {})", converted, number(std::ldexp(1.0, attributes.exp_adjust)));
+  } else {
+    converted = std::format(
+        "{}({})", AddVertexElementFunction(binding, address, attributes.exp_adjust), input);
   }
 
   const std::string selectors = xenos::GetVertexInputSelectors(binding);
@@ -150,6 +299,20 @@ void HlslShaderTranslator::ProcessTextureFetchInstruction(
     return;
   }
   const auto& attributes = instr.attributes;
+  const std::array<std::pair<const char*, bool>, 6> overrides = {{
+      {"MagFilter", attributes.mag_filter != xenos::TextureFilter::kUseFetchConst},
+      {"MinFilter", attributes.min_filter != xenos::TextureFilter::kUseFetchConst},
+      {"MipFilter", attributes.mip_filter != xenos::TextureFilter::kUseFetchConst},
+      {"AnisoFilter", attributes.aniso_filter != xenos::AnisoFilter::kUseFetchConst},
+      {"VolMagFilter", attributes.vol_mag_filter != xenos::TextureFilter::kUseFetchConst},
+      {"VolMinFilter", attributes.vol_min_filter != xenos::TextureFilter::kUseFetchConst},
+  }};
+  for (const auto& [name, is_set] : overrides) {
+    if (is_set) {
+      Refuse(std::format("texture fetch with the filter override {} in the instruction", name));
+      return;
+    }
+  }
   if (attributes.unnormalized_coordinates) {
     Refuse("texture fetch with unnormalized coordinates");
     return;

@@ -232,19 +232,29 @@ u32 GetVertexInputComponentBits(const VertexInputBinding& input) {
   return info ? info->component_bits : 0;
 }
 
+bool IsVertexInputPacked(const VertexInputBinding& input) {
+  return input.format == VertexFormat::k_10_11_11 || input.format == VertexFormat::k_11_11_10 ||
+         (input.format == VertexFormat::k_2_10_10_10 && input.is_signed);
+}
+
 std::string GetVertexInputType(const VertexInputBinding& input) {
+  if (IsVertexInputPacked(input)) {
+    return "uint";
+  }
   const VertexFormatInfo* info = FindVertexFormatInfo(input.format);
   const u32 count = info ? info->component_count : 4;
   std::string_view base = "float";
   switch (GetVertexInputClass(input)) {
+    case VertexInputClass::kFloat:
+      base = info && info->component_bits == 16 ? "uint" : "float";
+      break;
     case VertexInputClass::kUnsignedInteger:
+    case VertexInputClass::kUnsignedNormalized:
       base = "uint";
       break;
     case VertexInputClass::kSignedInteger:
     case VertexInputClass::kSignedNormalized:
       base = "int";
-      break;
-    default:
       break;
   }
   return count == 1 ? std::string(base) : std::format("{}{}", base, count);
@@ -272,19 +282,8 @@ Result<void> CheckVertexInput(const VertexInputBinding& input) {
     return fail(std::format("the vertex format is not one of {}", GetVertexFormatNames()));
   }
   const std::string_view name = info->name;
-  if (info->is_float) {
-    if (input.is_signed || input.is_integer) {
-      return fail(std::format("the float format {} is neither signed nor integer", name));
-    }
-  } else if (info->format == VertexFormat::k_10_11_11 || info->format == VertexFormat::k_11_11_10) {
-    return fail(
-        std::format("the format {} has no host format, the host formats with these bits "
-                    "are floating point",
-                    name));
-  } else if (info->format == VertexFormat::k_2_10_10_10 && input.is_signed) {
-    return fail("the signed format 2_10_10_10 has no Direct3D 12 host format");
-  } else if (info->component_bits == 32 && !input.is_signed && !input.is_integer) {
-    return fail(std::format("the unsigned normalized format {} has no host format", name));
+  if (info->is_float && (input.is_signed || input.is_integer)) {
+    return fail(std::format("the float format {} is neither signed nor integer", name));
   }
   if (input.swizzle.size() != 4 || input.swizzle.find_first_not_of("xyzw01") != std::string::npos) {
     return fail(std::format("the swizzle '{}' must be four characters from x, y, z, w, 0 and 1",
@@ -292,6 +291,10 @@ Result<void> CheckVertexInput(const VertexInputBinding& input) {
   }
   if (input.endian != Endian128::k8in32 && input.endian != Endian128::k8in16) {
     return fail("the endian must be 8in32 or 8in16");
+  }
+  if (input.endian == Endian128::k8in16 && info->component_bits != 16) {
+    return fail(std::format(
+        "the endian 8in16 takes a format with 16 bit components, and the format is {}", name));
   }
   const std::string selectors = GetVertexInputSelectors(input);
   for (const char selector : selectors) {

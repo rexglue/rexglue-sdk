@@ -21,9 +21,11 @@
 
 #include "gpu/microcode_builder.h"
 #include "gpu/shader_container_builder.h"
+#include "shadergen/hlsl_alu_code_emitter.h"
 #include "shadergen/hlsl_translator.h"
 #include "shadergen/shader_binding_layout.h"
 #include "xenos/shader/shader_container.h"
+#include "xenos/shader/vertex_fetch_code.h"
 
 namespace {
 
@@ -1898,27 +1900,170 @@ REX_TEST_CASE("An integer element is converted to float by value", "[gpu][shader
   CHECK_HAS(signed_integer.text, "r1.xyzw = ((float4)iNormal0);");
 }
 
-REX_TEST_CASE("An unsigned normalized element arrives as float", "[gpu][shader][hlsl]") {
+namespace {
+
+std::string FloatBits(rex::f32 value) {
+  return std::format("asfloat(0x{:08X}u)", std::bit_cast<u32>(value));
+}
+
+/** The 32 bits written as eight hexadecimal digits after a marker of the text. */
+u32 HexAfter(const std::string& text, std::string_view marker) {
+  const size_t at = text.find(marker);
+  REQUIRE(at != std::string::npos);
+  return static_cast<u32>(std::stoul(text.substr(at + marker.size(), 8), nullptr, 16));
+}
+
+/** The text from the conversion function of the fetch at address 1 to the entry point. */
+std::string ElementFunction(const std::string& text) {
+  const size_t begin = text.find(" rexVertexElement1(");
+  const size_t end = text.find("void main(");
+  REQUIRE(begin != std::string::npos);
+  REQUIRE(end != std::string::npos);
+  REQUIRE(begin < end);
+  return text.substr(begin, end - begin);
+}
+
+}  // namespace
+
+REX_TEST_CASE("An unsigned normalized element is read as integers and divided by its largest value",
+              "[gpu][shader][hlsl]") {
   const Emitted emitted =
       EmitVertexElement(MakeElement(rex::xenos::VertexFormat::k_8_8_8_8, false, false), {});
   REQUIRE(emitted.ok);
-  CHECK_HAS(emitted.text, "in float4 iNormal0 : NORMAL0");
-  CHECK_HAS(emitted.text, "r1.xyzw = iNormal0;");
+  CHECK_HAS(emitted.text, "in uint4 iNormal0 : NORMAL0");
+  CHECK_HAS(emitted.text, "r1.xyzw = rexVertexElement1(iNormal0);");
+  CHECK_HAS(emitted.text,
+            "float4 rexVertexElement1(uint4 input)\n{\n\tuint4 raw = (uint4)input;\n\tfloat x;\n");
+  const rex::gpu::fetch::NormConstants constants = rex::gpu::fetch::GetNormConstants(8);
+  REQUIRE(constants.rest_mask == 0);
+  CHECK_HAS(emitted.text,
+            std::format("\t{{\n\t\tuint magnitude = raw.y;\n\t\tfloat value = (float)magnitude;\n"
+                        "\t\tvalue = magnitude >= 255u ? 1.0 : value * {};\n\t\ty = value;\n\t}}\n",
+                        FloatBits(constants.scale)));
+  CHECK_HAS(emitted.text, "\treturn float4(x, y, z, w);\n}\n");
 }
 
-REX_TEST_CASE("A signed normalized element is normalized by the signed fraction mode of the fetch",
+REX_TEST_CASE("A signed normalized element follows one rule for both signed fraction modes",
               "[gpu][shader][hlsl]") {
   const auto element = MakeElement(rex::xenos::VertexFormat::k_16_16_16_16, true, false);
-  const Emitted clamped = EmitVertexElement(element, {});
-  REQUIRE(clamped.ok);
-  CHECK_HAS(clamped.text, "in int4 iNormal0 : NORMAL0");
-  CHECK_HAS(clamped.text, "r1.xyzw = max((((float4)iNormal0) * 3.051850945e-05), -1.0);");
+  const Emitted emitted = EmitVertexElement(element, {});
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "in int4 iNormal0 : NORMAL0");
+  CHECK_HAS(emitted.text, "r1.xyzw = rexVertexElement1(iNormal0);");
+  CHECK_HAS(emitted.text, "\t\tuint magnitude = (int)raw.x < 0 ? 0u - raw.x : raw.x;\n");
+  CHECK_HAS(emitted.text, "\t\tx = (int)raw.x < 0 ? -value : value;\n");
 
   VtxFetchFields no_zero;
   no_zero.signed_rf_mode = 1;
-  const Emitted unbiased = EmitVertexElement(element, no_zero);
-  REQUIRE(unbiased.ok);
-  CHECK_HAS(unbiased.text, "r1.xyzw = (((float4)iNormal0) * 3.051804379e-05 + 1.525902189e-05);");
+  const Emitted other = EmitVertexElement(element, no_zero);
+  REQUIRE(other.ok);
+  CHECK(ElementFunction(emitted.text) == ElementFunction(other.text));
+
+  const rex::gpu::fetch::NormConstants constants = rex::gpu::fetch::GetNormConstants(15);
+  REQUIRE(constants.rest_mask != 0);
+  CHECK_HAS(emitted.text,
+            std::format(
+                "\t\tvalue = magnitude >= 32767u ? 1.0 : value * {} + asfloat(asuint(value) "
+                "& 0x{:08X}u) * {};\n",
+                FloatBits(constants.scale), constants.rest_mask, FloatBits(constants.rest_scale)));
+}
+
+REX_TEST_CASE(
+    "The emitted constants of a signed 16 bit fraction give the console value of every "
+    "input",
+    "[gpu][shader][hlsl]") {
+  const Emitted emitted =
+      EmitVertexElement(MakeElement(rex::xenos::VertexFormat::k_16_16_16_16, true, false), {});
+  REQUIRE(emitted.ok);
+  const std::string_view max_marker = "value = magnitude >= ";
+  const size_t max_at = emitted.text.find(max_marker);
+  REQUIRE(max_at != std::string::npos);
+  const u32 largest =
+      static_cast<u32>(std::stoul(emitted.text.substr(max_at + max_marker.size(), 10)));
+  const rex::f32 scale =
+      std::bit_cast<rex::f32>(HexAfter(emitted.text, "? 1.0 : value * asfloat(0x"));
+  const u32 rest_mask = HexAfter(emitted.text, "asuint(value) & 0x");
+  const rex::f32 rest_scale = std::bit_cast<rex::f32>(HexAfter(emitted.text, "u) * asfloat(0x"));
+
+  u32 differences = 0;
+  for (u32 word = 0; word < 0x10000; ++word) {
+    const u32 raw = static_cast<u32>(static_cast<rex::i32>(static_cast<rex::i16>(word)));
+    const bool is_negative = static_cast<rex::i32>(raw) < 0;
+    const u32 magnitude = is_negative ? 0u - raw : raw;
+    rex::f32 value = static_cast<rex::f32>(magnitude);
+    value = magnitude >= largest
+                ? 1.0f
+                : value * scale +
+                      std::bit_cast<rex::f32>(std::bit_cast<u32>(value) & rest_mask) * rest_scale;
+    value = is_negative ? -value : value;
+    const rex::f32 expected = rex::gpu::fetch::FixedToFloat(raw, 16, true, true);
+    differences += std::bit_cast<u32>(value) != std::bit_cast<u32>(expected) ? 1 : 0;
+  }
+  CHECK(differences == 0);
+}
+
+REX_TEST_CASE("A 32 bit element loses the bits a float cannot hold by truncation",
+              "[gpu][shader][hlsl]") {
+  const Emitted integer =
+      EmitVertexElement(MakeElement(rex::xenos::VertexFormat::k_32_32_32_32, true, true), {});
+  REQUIRE(integer.ok);
+  CHECK_HAS(integer.text, "in int4 iNormal0 : NORMAL0");
+  CHECK_HAS(integer.text,
+            "\t\tuint magnitude = (int)raw.w < 0 ? 0u - raw.w : raw.w;\n"
+            "\t\tfloat value = (float)(magnitude & ~(magnitude >> 24u));\n"
+            "\t\tw = (int)raw.w < 0 ? -value : value;\n");
+
+  const Emitted normalized =
+      EmitVertexElement(MakeElement(rex::xenos::VertexFormat::k_32_32_32_32, true, false), {});
+  REQUIRE(normalized.ok);
+  CHECK_HAS(normalized.text,
+            "\t\tvalue = magnitude >= 0x7FFFFFFFu ? 1.0 : value * asfloat(0x30000000u);\n");
+
+  const Emitted single =
+      EmitVertexElement(MakeElement(rex::xenos::VertexFormat::k_32, false, true, "x001"), {});
+  REQUIRE(single.ok);
+  CHECK_HAS(single.text,
+            "float rexVertexElement1(uint input)\n{\n\tuint raw = (uint)input;\n\tfloat x;\n\t{\n"
+            "\t\tuint magnitude = raw;\n");
+  CHECK_HAS(single.text, "\treturn x;\n}\n");
+  CHECK_HAS(single.text, "const float element1 = rexVertexElement1(iNormal0);");
+}
+
+REX_TEST_CASE("The exponent adjust of a 32 bit float element adds to the exponent field",
+              "[gpu][shader][hlsl]") {
+  VtxFetchFields fetch;
+  fetch.exp_adjust = -3;
+  const Emitted emitted = EmitVertexElement(
+      MakeElement(rex::xenos::VertexFormat::k_32_32_FLOAT, false, false, "xy01"), fetch);
+  REQUIRE(emitted.ok);
+  std::string steps;
+  rex::gpu::HlslShaderTranslator::ALUCodeEmitter emitter(steps);
+  const std::string x(rex::gpu::fetch::EmitVertexExponentBias(emitter, "raw.x", -3));
+  const std::string y(rex::gpu::fetch::EmitVertexExponentBias(emitter, "raw.y", -3));
+  CHECK_HAS(emitted.text,
+            std::format("float2 rexVertexElement1(float2 input)\n{{\n\tuint2 raw = asuint(input);\n"
+                        "{}\treturn asfloat(uint2({}, {}));\n}}\n",
+                        steps, x, y));
+  CHECK_HAS(emitted.text, "const float2 element1 = rexVertexElement1(iNormal0);");
+
+  rex::gpu::fetch::HostCodeEmitter host;
+  CHECK(rex::gpu::fetch::EmitVertexExponentBias(host, 0x3F800000u, -3) == 0x3E000000u);
+  CHECK(rex::gpu::fetch::EmitVertexExponentBias(host, 0x00800000u, -3) == 0x00000000u);
+  CHECK(rex::gpu::fetch::EmitVertexExponentBias(host, 0x7F000000u, 3) == 0x7F000000u);
+  CHECK(rex::gpu::fetch::EmitVertexExponentBias(host, 0x7F800000u, -3) == 0x7F800000u);
+}
+
+REX_TEST_CASE("The exponent adjust of a fixed point element multiplies the converted value",
+              "[gpu][shader][hlsl]") {
+  VtxFetchFields fetch;
+  fetch.exp_adjust = 2;
+  const Emitted emitted =
+      EmitVertexElement(MakeElement(rex::xenos::VertexFormat::k_16_16, true, false, "xy01"), fetch);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "float2 rexVertexElement1(int2 input)\n{\n\tuint2 raw = (uint2)input;\n");
+  CHECK_HAS(emitted.text, "\tx *= asfloat(0x40800000u);\n");
+  CHECK_HAS(emitted.text, "\ty *= asfloat(0x40800000u);\n");
+  CHECK_HAS(emitted.text, "\treturn float2(x, y);\n}\n");
 }
 
 REX_TEST_CASE("The exponent adjust applies after the conversion of an integer",
@@ -1955,6 +2100,25 @@ REX_TEST_CASE("An 8in16 element trades x with y and z with w and keeps the const
   CHECK_HAS(two.text, "r1.xyzw = float4(element1.y, element1.x, 0.0, 1.0);");
 }
 
+REX_TEST_CASE("An 8in16 element with components that are not 16 bit is refused",
+              "[gpu][shader][hlsl]") {
+  for (const rex::xenos::VertexFormat format :
+       {rex::xenos::VertexFormat::k_8_8_8_8, rex::xenos::VertexFormat::k_2_10_10_10,
+        rex::xenos::VertexFormat::k_32_32_32_32, rex::xenos::VertexFormat::k_32_32_32_32_FLOAT}) {
+    const bool is_float = format == rex::xenos::VertexFormat::k_32_32_32_32_FLOAT;
+    const Emitted emitted = EmitVertexElement(
+        MakeElement(format, false, !is_float, "xyzw", rex::xenos::Endian128::k8in16), {});
+    CHECK_FALSE(emitted.ok);
+    CHECK_HAS(emitted.error, "the endian 8in16 takes a format with 16 bit components");
+    CHECK_HAS(emitted.error, rex::xenos::GetVertexFormatName(format));
+  }
+  const Emitted half =
+      EmitVertexElement(MakeElement(rex::xenos::VertexFormat::k_16_16_16_16_FLOAT, false, false,
+                                    "xyzw", rex::xenos::Endian128::k8in16),
+                        {});
+  CHECK(half.ok);
+}
+
 REX_TEST_CASE("The destination swizzle of the fetch applies after the element swizzle",
               "[gpu][shader][hlsl]") {
   VtxFetchFields fetch;
@@ -1965,14 +2129,144 @@ REX_TEST_CASE("The destination swizzle of the fetch applies after the element sw
   CHECK_HAS(emitted.text, "float4(element1.x, element1.y, 0.0, 1.0).yx;");
 }
 
-REX_TEST_CASE("A vertex input the host has no format for is refused with the reason",
+namespace {
+
+/**
+ * Counts the inputs of one fixed point component whose value by the constants of the emitted
+ * conversion differs from fetch::FixedToFloat.
+ *
+ * @param text The emitted file.
+ * @param component The letter of the component.
+ * @param width The bits of the component with its sign.
+ * @param is_signed The component is signed.
+ */
+u32 CountNormalizedDifferences(const std::string& text, char component, u32 width, bool is_signed) {
+  const size_t begin = text.find(std::format("\tfloat {};\n\t{{\n", component));
+  REQUIRE(begin != std::string::npos);
+  const size_t end = text.find("\t}\n", begin);
+  REQUIRE(end != std::string::npos);
+  const std::string block = text.substr(begin, end - begin);
+  const std::string_view max_marker = "value = magnitude >= ";
+  const size_t max_at = block.find(max_marker);
+  REQUIRE(max_at != std::string::npos);
+  const u32 largest = static_cast<u32>(std::stoul(block.substr(max_at + max_marker.size(), 10)));
+  const rex::f32 scale = std::bit_cast<rex::f32>(HexAfter(block, "? 1.0 : value * asfloat(0x"));
+  const bool has_rest = Has(block, "asuint(value) & 0x");
+  const u32 rest_mask = has_rest ? HexAfter(block, "asuint(value) & 0x") : 0;
+  const rex::f32 rest_scale =
+      has_rest ? std::bit_cast<rex::f32>(HexAfter(block, "u) * asfloat(0x")) : 0.0f;
+
+  u32 differences = 0;
+  for (u32 field = 0; field < (u32{1} << width); ++field) {
+    const u32 raw =
+        is_signed ? static_cast<u32>(static_cast<rex::i32>(field << (32 - width)) >> (32 - width))
+                  : field;
+    const bool is_negative = is_signed && static_cast<rex::i32>(raw) < 0;
+    const u32 magnitude = is_negative ? 0u - raw : raw;
+    rex::f32 value = static_cast<rex::f32>(magnitude);
+    value = magnitude >= largest
+                ? 1.0f
+                : value * scale +
+                      std::bit_cast<rex::f32>(std::bit_cast<u32>(value) & rest_mask) * rest_scale;
+    value = is_negative ? -value : value;
+    const rex::f32 expected = rex::gpu::fetch::FixedToFloat(raw, width, is_signed, true);
+    differences += std::bit_cast<u32>(value) != std::bit_cast<u32>(expected) ? 1 : 0;
+  }
+  return differences;
+}
+
+}  // namespace
+
+REX_TEST_CASE("A packed signed element arrives as one word and is taken apart with sign extension",
               "[gpu][shader][hlsl]") {
-  const Emitted packed =
-      EmitVertexElement(MakeElement(rex::xenos::VertexFormat::k_10_11_11, false, false), {});
-  CHECK_FALSE(packed.ok);
-  const Emitted unsigned_32 =
+  const Emitted emitted =
+      EmitVertexElement(MakeElement(rex::xenos::VertexFormat::k_10_11_11, true, false, "xyz1"), {});
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "in uint iNormal0 : NORMAL0");
+  CHECK_HAS(emitted.text,
+            "float3 rexVertexElement1(uint input)\n{\n\tuint3 raw = uint3((uint)((int)(input << "
+            "21u) >> 21), (uint)((int)(input << 10u) >> 21), (uint)((int)(input << 0u) >> 22));\n");
+  CHECK_HAS(emitted.text, "\treturn float3(x, y, z);\n}\n");
+  CHECK_HAS(emitted.text, "const float3 element1 = rexVertexElement1(iNormal0);");
+  CHECK_HAS(emitted.text, "r1.xyzw = float4(element1.x, element1.y, element1.z, 1.0);");
+  CHECK(CountNormalizedDifferences(emitted.text, 'x', 11, true) == 0);
+  CHECK(CountNormalizedDifferences(emitted.text, 'y', 11, true) == 0);
+  CHECK(CountNormalizedDifferences(emitted.text, 'z', 10, true) == 0);
+
+  const Emitted four =
+      EmitVertexElement(MakeElement(rex::xenos::VertexFormat::k_2_10_10_10, true, false), {});
+  REQUIRE(four.ok);
+  CHECK_HAS(four.text, "in uint iNormal0 : NORMAL0");
+  CHECK_HAS(four.text,
+            "\tuint4 raw = uint4((uint)((int)(input << 22u) >> 22), (uint)((int)(input << 12u) >> "
+            "22), (uint)((int)(input << 2u) >> 22), (uint)((int)(input << 0u) >> 30));\n");
+  CHECK(CountNormalizedDifferences(four.text, 'x', 10, true) == 0);
+  CHECK(CountNormalizedDifferences(four.text, 'w', 2, true) == 0);
+}
+
+REX_TEST_CASE("A packed unsigned element is taken apart with masks", "[gpu][shader][hlsl]") {
+  const Emitted normalized = EmitVertexElement(
+      MakeElement(rex::xenos::VertexFormat::k_11_11_10, false, false, "xyz1"), {});
+  REQUIRE(normalized.ok);
+  CHECK_HAS(normalized.text, "in uint iNormal0 : NORMAL0");
+  CHECK_HAS(normalized.text,
+            "\tuint3 raw = uint3((input >> 0u) & 0x000003FFu, (input >> 10u) & 0x000007FFu, "
+            "(input >> 21u) & 0x000007FFu);\n");
+  CHECK(CountNormalizedDifferences(normalized.text, 'x', 10, false) == 0);
+  CHECK(CountNormalizedDifferences(normalized.text, 'y', 11, false) == 0);
+
+  const Emitted integer =
+      EmitVertexElement(MakeElement(rex::xenos::VertexFormat::k_11_11_10, false, true, "xyz1"), {});
+  REQUIRE(integer.ok);
+  CHECK_HAS(integer.text,
+            "\t\tuint magnitude = raw.z;\n\t\tfloat value = (float)magnitude;\n"
+            "\t\tz = value;\n");
+
+  const Emitted unpacked =
+      EmitVertexElement(MakeElement(rex::xenos::VertexFormat::k_2_10_10_10, false, false), {});
+  REQUIRE(unpacked.ok);
+  CHECK_HAS(unpacked.text, "in uint4 iNormal0 : NORMAL0");
+  CHECK_HAS(unpacked.text, "\tuint4 raw = (uint4)input;\n");
+  CHECK(CountNormalizedDifferences(unpacked.text, 'z', 10, false) == 0);
+  CHECK(CountNormalizedDifferences(unpacked.text, 'w', 2, false) == 0);
+}
+
+REX_TEST_CASE("An unsigned 32 bit fraction is divided by its largest value",
+              "[gpu][shader][hlsl]") {
+  const Emitted emitted =
       EmitVertexElement(MakeElement(rex::xenos::VertexFormat::k_32, false, false, "x001"), {});
-  CHECK_FALSE(unsigned_32.ok);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "in uint iNormal0 : NORMAL0");
+  CHECK_HAS(
+      emitted.text,
+      "\t\tuint magnitude = raw;\n\t\tfloat value = (float)(magnitude & ~(magnitude >> 24u));\n"
+      "\t\tvalue = magnitude >= 0xFFFFFFFFu ? 1.0 : value * asfloat(0x2F800000u);\n");
+}
+
+REX_TEST_CASE("A 16 bit float element arrives as its bits and is read with the extended range",
+              "[gpu][shader][hlsl]") {
+  const Emitted emitted = EmitVertexElement(
+      MakeElement(rex::xenos::VertexFormat::k_16_16_FLOAT, false, false, "xy01"), {});
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "in uint2 iNormal0 : NORMAL0");
+  CHECK_HAS(emitted.text,
+            "float2 rexVertexElement1(uint2 input)\n{\n"
+            "\tuint2 raw = uint2(rexFloat16DecodeBits(input.x), rexFloat16DecodeBits(input.y));\n"
+            "\treturn asfloat(uint2(raw.x, raw.y));\n}\n");
+  CHECK_LACKS(emitted.text, "f16tof32");
+  CHECK_HAS(emitted.text, "const float2 element1 = rexVertexElement1(iNormal0);");
+
+  VtxFetchFields fetch;
+  fetch.exp_adjust = 1;
+  const Emitted adjusted = EmitVertexElement(
+      MakeElement(rex::xenos::VertexFormat::k_16_16_16_16_FLOAT, false, false), fetch);
+  REQUIRE(adjusted.ok);
+  CHECK_HAS(adjusted.text, "in uint4 iNormal0 : NORMAL0");
+  CHECK_HAS(adjusted.text,
+            "\tuint4 raw = rexFloat16DecodeBits(input);\n\tuint t0 = raw.x >> 0x00000017u;\n");
+  CHECK_HAS(adjusted.text, "\tuint t1 = t0 & 0x000000FFu;\n\tuint t2 = t1 + 0x00000001u;\n");
+  CHECK_LACKS(adjusted.text, "f16tof32");
+  CHECK_HAS(adjusted.text, "r1.xyzw = rexVertexElement1(iNormal0);");
 }
 
 REX_TEST_CASE(
@@ -2174,6 +2468,28 @@ REX_TEST_CASE("A vertex shader writes the point size", "[gpu][shader][hlsl]") {
   CHECK_HAS(emitted.text, "oPointSize = v.x;");
 }
 
+REX_TEST_CASE("A write to the edge flag or the kill vertex export is refused",
+              "[gpu][shader][hlsl]") {
+  struct Case {
+    u32 mask;
+    const char* expected;
+  };
+  const Case cases[] = {
+      {0b0010, "a write to the edge flag export"},
+      {0b0100, "a write to the kill vertex export"},
+      {0b0101, "a write to the kill vertex export"},
+      {0b0111, "a write to the edge flag export"},
+  };
+  for (const Case& test : cases) {
+    INFO(test.mask);
+    Alu write = VectorOp(AluVectorOpcode::kAdd, kExportPointSize, test.mask);
+    write.export_data = true;
+    const Emitted emitted = Emit(One(write));
+    CHECK_FALSE(emitted.ok);
+    CHECK(emitted.error == test.expected);
+  }
+}
+
 REX_TEST_CASE("An interpolator the layout lacks is refused", "[gpu][shader][hlsl]") {
   Fixture fixture;
   fixture.interpolators = {{ShaderUsage::kTexCoord, 0, 0}};
@@ -2270,6 +2586,44 @@ REX_TEST_CASE("Texture fetches the back end cannot express are refused", "[gpu][
     CHECK_FALSE(emitted.ok);
     CHECK(emitted.error == test.expected);
   }
+}
+
+REX_TEST_CASE("A texture fetch with a filter override in the instruction is refused",
+              "[gpu][shader][hlsl]") {
+  struct Case {
+    u32 TexFetchFields::* field;
+    u32 value;
+    const char* name;
+  };
+  const Case cases[] = {
+      {&TexFetchFields::mag_filter, 0, "MagFilter"},
+      {&TexFetchFields::min_filter, 1, "MinFilter"},
+      {&TexFetchFields::mip_filter, 2, "MipFilter"},
+      {&TexFetchFields::aniso_filter, 0, "AnisoFilter"},
+      {&TexFetchFields::vol_mag_filter, 1, "VolMagFilter"},
+      {&TexFetchFields::vol_min_filter, 0, "VolMinFilter"},
+  };
+  for (const u32 opcode : {static_cast<u32>(rex::xenos::ucode::FetchOpcode::kTextureFetch),
+                           static_cast<u32>(rex::xenos::ucode::FetchOpcode::kGetTextureWeights)}) {
+    for (const Case& test : cases) {
+      INFO(test.name);
+      TexFetchFields fetch;
+      fetch.opcode = opcode;
+      fetch.*test.field = test.value;
+      Program program;
+      program.Add(Exec(0, 1, Sequence({true}), true));
+      program.AddBody(fetch);
+      const Emitted emitted = Emit(program, Pixel());
+      CHECK_FALSE(emitted.ok);
+      CHECK(emitted.error == std::format("texture fetch with the filter override {} in the "
+                                         "instruction",
+                                         test.name));
+    }
+  }
+  Program plain;
+  plain.Add(Exec(0, 1, Sequence({true}), true));
+  plain.AddBody(TexFetchFields{});
+  CHECK(Emit(plain, Pixel()).ok);
 }
 
 REX_TEST_CASE("A texture fetch from a slot past the descriptor tables is refused",

@@ -82,11 +82,12 @@ namespace rex::gpu {
  * bound in the 2D table and sampled at y = 0.
  *
  * The translation refuses a shader that uses memory export, call or return, dynamic
- * register indexing, a texture fetch with register gradients or unnormalized coordinates, a texture
+ * register indexing, a write to the edge flag or the kill vertex export, a texture fetch with
+ * register gradients, unnormalized coordinates or a filter override in the instruction, a texture
  * fetch operation other than tfetch, getWeights and setTexLOD, a vertex element or interpolator
  * the layout lacks, or a loop constant with no literal and no loop constant expression. The error
- * names the feature. Edge flag and kill vertex exports are ignored. Texture filters, anisotropy and
- * the LOD bias of the fetch constant are left to the host samplers.
+ * names the feature. The texture filters, the anisotropy and the LOD bias of the fetch constant
+ * are left to the host samplers.
  */
 class HlslShaderTranslator final : public ShaderTranslator {
  public:
@@ -315,13 +316,25 @@ class HlslShaderTranslator final : public ShaderTranslator {
    * @param binding The layout entry of the element.
    * @param input The name of the host input.
    * @param address The address of the vertex fetch, which names the temporary.
-   * @param attributes The attributes of the fetch, which hold the exponent adjust and the signed
-   *     fraction mode.
+   * @param attributes The attributes of the fetch, which hold the exponent adjust.
    * @return The expression of the float4.
    */
   std::string GetVertexElementValue(const xenos::VertexInputBinding& binding,
                                     const std::string& input, u32 address,
                                     const ParsedVertexFetchInstruction::Attributes& attributes);
+  /**
+   * Adds a function to the emitted file that converts a vertex element to floats as the console
+   * does. A fixed point component follows fetch::FixedToFloat, a 16 bit float component the
+   * steps of float16::DecodeCodeEmitter, and the exponent adjust of a float component is an add to
+   * its exponent field. A packed element is taken apart first.
+   *
+   * @param binding The layout entry of the element.
+   * @param address The address of the vertex fetch, which names the function.
+   * @param exp_adjust The exponent adjust of the fetch.
+   * @return The name of the function, which takes the host input.
+   */
+  std::string AddVertexElementFunction(const xenos::VertexInputBinding& binding, u32 address,
+                                       i32 exp_adjust);
   void ForgetCompareTaps(u32 register_index, u32 component_mask);
   void ForgetAllCompareTaps();
   /** Emits the compare as calls of the rule function, or returns false to emit it as it is. */
@@ -367,6 +380,8 @@ class HlslShaderTranslator final : public ShaderTranslator {
   std::set<u32> literal_registers_used_;
   std::map<u32, SamplerUse> samplers_used_;
   std::map<u32, InputUse> inputs_used_;
+  /** The functions of the emitted file that convert vertex elements. */
+  std::string vertex_functions_;
   std::set<u32> loop_constants_used_;
   /** The fetches whose values a compare can take from a coordinate, by register component. */
   std::map<u32, CompareTap> compare_taps_;

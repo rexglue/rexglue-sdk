@@ -22,6 +22,7 @@
 
 #include "shadergen/hlsl_translator.h"
 #include "xenos/shader/alu_precision_code.h"
+#include "xenos/shader/float16_code.h"
 #include "xenos/shader/shader.h"
 
 namespace rex::gpu {
@@ -261,6 +262,8 @@ class HlslShaderTranslator::ALUCodeEmitter {
  * - `rexReduceFloatPrecision` rounds a host result to kTranscendentalMantissaBits.
  * - `rexLogc`, `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc` and `rexRsqf` return the rounded result
  *   of the operation with its infinity rule.
+ * - `rexFloat16DecodeBits` takes a 16 bit float in the low bits of a `uint`, or of each component
+ *   of a `uint4`, and returns the float bits of its value by the steps of float16_code.h.
  *
  * @return The text, inside an include guard of its own.
  */
@@ -322,6 +325,9 @@ inline std::string RenderALUFunctions() {
                [](Emitter& e) { return EmitLimitNegativeInfinity(e, "a"); });
   add_function("uint rexZeroInfinityBits(uint a)",
                [](Emitter& e) { return EmitZeroInfinity(e, "a"); });
+  add_function("uint rexFloat16DecodeBits(uint a)",
+               [](Emitter& e) { return float16::DecodeCodeEmitter(e).Decode("a"); });
+  add_component_function("rexFloat16DecodeBits", "a");
 
   out +=
       "\nfloat rexReduceFloatPrecision(float a)\n"

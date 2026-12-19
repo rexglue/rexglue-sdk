@@ -108,7 +108,7 @@ REX_TEST_CASE("A vertex input table in the file replaces the reference table",
 [[vertex_input]]
 usage = "texcoord"
 index = 2
-format = "8_8_8_8"
+format = "16_16_16_16"
 integer = true
 endian = "8in16"
 location = 9
@@ -122,7 +122,7 @@ location = 0
   REQUIRE(layout->vertex_inputs.size() == 2);
   CHECK(layout->vertex_inputs[0].usage == ShaderUsage::kTexCoord);
   CHECK(layout->vertex_inputs[0].usage_index == 2);
-  CHECK(layout->vertex_inputs[0].format == rex::xenos::VertexFormat::k_8_8_8_8);
+  CHECK(layout->vertex_inputs[0].format == rex::xenos::VertexFormat::k_16_16_16_16);
   CHECK(layout->vertex_inputs[0].is_integer);
   CHECK_FALSE(layout->vertex_inputs[0].is_signed);
   CHECK(layout->vertex_inputs[0].swizzle == "xyzw");
@@ -216,8 +216,38 @@ location = 1
   CHECK(Mentions(layout.error().message, "[[vertex_input]] number 1"));
 }
 
-REX_TEST_CASE("A vertex input with a format the host cannot bind is an error that names the input",
+REX_TEST_CASE("A packed, a 16 bit float and a 32 bit fraction input reach the shader as integers",
               "[rexglue][shadergen]") {
+  struct Case {
+    const char* keys;
+    const char* type;
+    bool is_packed;
+  };
+  const Case cases[] = {
+      {"format = \"10_11_11\"\nsigned = true\nswizzle = \"xyz1\"", "uint", true},
+      {"format = \"11_11_10\"\nswizzle = \"xyz1\"", "uint", true},
+      {"format = \"2_10_10_10\"\nsigned = true", "uint", true},
+      {"format = \"2_10_10_10\"", "uint4", false},
+      {"format = \"32_32\"\nswizzle = \"xy01\"", "uint2", false},
+      {"format = \"16_16_FLOAT\"\nswizzle = \"xy01\"", "uint2", false},
+      {"format = \"16_16_16_16_FLOAT\"", "uint4", false},
+      {"format = \"32_32_FLOAT\"\nswizzle = \"xy01\"", "float2", false},
+  };
+  for (const Case& test : cases) {
+    INFO(test.keys);
+    auto layout = rexglue::cli::ParseShaderBindingLayout(
+        std::format("[[vertex_input]]\nusage = \"Position\"\n{}\n", test.keys));
+    REQUIRE(layout);
+    REQUIRE(layout->vertex_inputs.size() == 1);
+    CHECK(rex::xenos::GetVertexInputType(layout->vertex_inputs[0]) == test.type);
+    CHECK(rex::xenos::IsVertexInputPacked(layout->vertex_inputs[0]) == test.is_packed);
+  }
+}
+
+REX_TEST_CASE(
+    "A vertex input with an unknown format or a signed float format is an error that "
+    "names the input",
+    "[rexglue][shadergen]") {
   auto unknown = rexglue::cli::ParseShaderBindingLayout(R"toml(
 [[vertex_input]]
 usage = "Position"
@@ -227,32 +257,6 @@ format = "8_8"
   CHECK(Mentions(unknown.error().message, "[[vertex_input]] number 1"));
   CHECK(Mentions(unknown.error().message, "'8_8'"));
   CHECK(Mentions(unknown.error().message, "32_32_FLOAT"));
-
-  auto packed = rexglue::cli::ParseShaderBindingLayout(R"toml(
-[[vertex_input]]
-usage = "Position"
-format = "10_11_11"
-)toml");
-  REQUIRE_FALSE(packed);
-  CHECK(Mentions(packed.error().message, "10_11_11"));
-
-  auto signed_packed = rexglue::cli::ParseShaderBindingLayout(R"toml(
-[[vertex_input]]
-usage = "Position"
-format = "2_10_10_10"
-signed = true
-)toml");
-  REQUIRE_FALSE(signed_packed);
-  CHECK(Mentions(signed_packed.error().message, "Direct3D 12"));
-
-  auto unsigned_32 = rexglue::cli::ParseShaderBindingLayout(R"toml(
-[[vertex_input]]
-usage = "Position"
-format = "32_32"
-swizzle = "xy01"
-)toml");
-  REQUIRE_FALSE(unsigned_32);
-  CHECK(Mentions(unsigned_32.error().message, "unsigned normalized"));
 
   auto signed_float = rexglue::cli::ParseShaderBindingLayout(R"toml(
 [[vertex_input]]
@@ -278,12 +282,24 @@ format = "32_32_FLOAT"
   auto flipped = rexglue::cli::ParseShaderBindingLayout(R"toml(
 [[vertex_input]]
 usage = "Position"
+format = "16_16"
+signed = true
+swizzle = "xy01"
+endian = "8in16"
+)toml");
+  REQUIRE(flipped);
+  CHECK(rex::xenos::GetVertexInputSelectors(flipped->vertex_inputs[0]) == "yx01");
+
+  auto wide = rexglue::cli::ParseShaderBindingLayout(R"toml(
+[[vertex_input]]
+usage = "Position"
 format = "32_32_32_FLOAT"
 swizzle = "xyz1"
 endian = "8in16"
 )toml");
-  REQUIRE_FALSE(flipped);
-  CHECK(Mentions(flipped.error().message, "selects w"));
+  REQUIRE_FALSE(wide);
+  CHECK(Mentions(wide.error().message, "16 bit components"));
+  CHECK(Mentions(wide.error().message, "32_32_32_FLOAT"));
 
   auto not_a_selector = rexglue::cli::ParseShaderBindingLayout(R"toml(
 [[vertex_input]]
