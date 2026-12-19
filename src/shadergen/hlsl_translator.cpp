@@ -28,8 +28,12 @@ using xenos::ShaderContainerType;
 
 constexpr char kComponentLetters[] = "xyzw";
 
-constexpr u32 kVertexConstantFileSize = 256;
-constexpr u32 kPixelConstantFileSize = 224;
+/** The array a shader with a relative constant read declares for the whole stage constant file. */
+constexpr std::string_view kConstantFile = "rexConstantFile";
+/** The function of the emitted file that reads the stage constant file by a run-time index. */
+constexpr std::string_view kReadConstantFile = "rexReadConstantFile";
+/** The registers of the float constant file of each stage. */
+constexpr u32 kConstantFileSize = Shader::ConstantRegisterMap::kOutOfRangeFloatConstant;
 
 char GetComponentLetter(SwizzleSource source) {
   return kComponentLetters[static_cast<u32>(source) & 3];
@@ -83,15 +87,6 @@ std::string Group(const std::string& text) {
     }
   }
   return NeedsParentheses(text) ? "(" + text + ")" : text;
-}
-
-std::string ReplaceAll(std::string text, std::string_view from, const std::string& to) {
-  size_t position = 0;
-  while ((position = text.find(from, position)) != std::string::npos) {
-    text.replace(position, from.size(), to);
-    position += to.size();
-  }
-  return text;
 }
 
 }  // namespace
@@ -297,6 +292,16 @@ std::string HlslShaderTranslator::GetLoopConstant(u32 loop_index) {
   return ReplaceAll(layout_.loop_constant_expression, "{index}", std::to_string(loop_index));
 }
 
+std::string HlslShaderTranslator::ReplaceAll(std::string text, std::string_view from,
+                                             const std::string& to) {
+  size_t position = 0;
+  while ((position = text.find(from, position)) != std::string::npos) {
+    text.replace(position, from.size(), to);
+    position += to.size();
+  }
+  return text;
+}
+
 std::string HlslShaderTranslator::FormatFloat(f32 value) {
   std::string text = std::format("{}", value);
   if (text.find_first_of(".en") == std::string::npos) {
@@ -339,11 +344,6 @@ bool HlslShaderTranslator::GetOperandBase(const InstructionOperand& operand, std
         base = std::format("c{}", index);
         return true;
       }
-      const xenos::ShaderConstant* constant = FindFloatConstant(index);
-      if (!constant || FindFloatLiteral(index)) {
-        Refuse("relative addressing of a constant outside the constant table");
-        return false;
-      }
       std::string register_text = "a0";
       if (operand.storage_addressing_mode == InstructionStorageAddressingMode::kLoopRelative) {
         register_text = "loopAddress.x";
@@ -351,20 +351,11 @@ bool HlslShaderTranslator::GetOperandBase(const InstructionOperand& operand, std
       } else {
         uses_address_ = true;
       }
-      const u32 offset = index - constant->register_index;
-      if (offset) {
-        register_text += std::format(" + {}", offset);
+      if (index) {
+        register_text += std::format(" + {}", index);
       }
-      ConstantUse* use = UseFloatConstant(constant);
-      if (!use) {
-        return false;
-      }
-      if (constant->register_count > 1) {
-        use->is_indexed = true;
-        base = std::format("{}({})", use->name, register_text);
-      } else {
-        base = std::format("select((uint)({}) < 1u, {}, 0.0)", register_text, use->name);
-      }
+      reads_constant_file_ = true;
+      base = std::format("{}({})", kReadConstantFile, register_text);
       return true;
     }
     default:
@@ -572,7 +563,7 @@ bool HlslShaderTranslator::GetResultTarget(const InstructionResult& result, std:
       return true;
     case InstructionStorageTarget::kColor:
       target = std::format("oC{}", result.storage_index);
-      colour_outputs_ |= 1u << result.storage_index;
+      color_outputs_ |= 1u << result.storage_index;
       return true;
     case InstructionStorageTarget::kDepth:
       target = "oDepth";
@@ -672,6 +663,7 @@ void HlslShaderTranslator::EndInstructionPredicate(bool is_predicated) {
 void HlslShaderTranslator::StartTranslation() {
   is_pixel_ = IsPixelShader();
   is_exact_ = layout_.exact_arithmetic;
+  integer_sums_ = is_exact_ && !is_pixel_;
   hash_ = container_.GetHash();
 
   const auto lists_shader = [this](const std::vector<u64>& shaders) {
@@ -744,19 +736,14 @@ std::string HlslShaderTranslator::BuildFile() {
   // Stage float constants.
   const xenos::StageConstantBlock& stage =
       is_pixel_ ? layout_.pixel_constants : layout_.vertex_constants;
-  const u32 constant_file_size = is_pixel_ ? kPixelConstantFileSize : kVertexConstantFileSize;
-  if (!constants_used_.empty() || !raw_constants_used_.empty()) {
+  if (!constants_used_.empty() || !raw_constants_used_.empty() || reads_constant_file_) {
     add("#ifdef __spirv__");
     for (const auto& [first, use] : constants_used_) {
-      if (use.is_indexed && first >= constant_file_size) {
-        add(std::format("#define {}(INDEX) ((float4)0.0)", use.name));
-      } else if (use.is_indexed) {
-        const u32 bound = constant_file_size - first;
-        add(std::format(
-            "#define {0}(INDEX) select((uint)(INDEX) < {1}u, "
-            "vk::RawBufferLoad<float4>(g_PushConstants.{2} + ({3} + min((uint)(INDEX), {4}u)) * "
-            "16, 0x10), 0.0)",
-            use.name, bound, stage.push_member, first, bound - 1));
+      if (use.is_indexed) {
+        add(
+            std::format("#define {}(INDEX) vk::RawBufferLoad<float4>(g_PushConstants.{} + ({} + "
+                        "(INDEX)) * 16, 0x10)",
+                        use.name, stage.push_member, first));
       } else if (!layout_.trim_output) {
         add(std::format("#define {} vk::RawBufferLoad<float4>(g_PushConstants.{} + {}, 0x10)",
                         use.name, stage.push_member, first * 16));
@@ -771,29 +758,63 @@ std::string HlslShaderTranslator::BuildFile() {
     add("#else");
     add(std::format("cbuffer {} : register({})", stage.block_name, stage.cbuffer_register));
     add("{");
-    for (const auto& [first, use] : constants_used_) {
-      if (use.is_indexed) {
-        add(std::format("\tfloat4 {}[{}] : packoffset(c{});", use.name,
-                        use.constant->register_count, first));
-      } else {
-        add(std::format("\tfloat4 {} : packoffset(c{});", use.name, first));
+    if (reads_constant_file_) {
+      add(std::format("\tfloat4 {}[{}] : packoffset(c0);", kConstantFile, kConstantFileSize));
+    } else {
+      for (const auto& [first, use] : constants_used_) {
+        if (use.is_indexed) {
+          add(std::format("\tfloat4 {}[{}] : packoffset(c{});", use.name,
+                          use.constant->register_count, first));
+        } else {
+          add(std::format("\tfloat4 {} : packoffset(c{});", use.name, first));
+        }
       }
-    }
-    for (u32 index : raw_constants_used_) {
-      add(std::format("\tfloat4 c{} : packoffset(c{});", index, index));
+      for (u32 index : raw_constants_used_) {
+        add(std::format("\tfloat4 c{} : packoffset(c{});", index, index));
+      }
     }
     add("};");
     for (const auto& [first, use] : constants_used_) {
-      if (use.is_indexed && first >= constant_file_size) {
-        add(std::format("#define {}(INDEX) ((float4)0.0)", use.name));
+      if (reads_constant_file_ && use.is_indexed) {
+        add(std::format("#define {}(INDEX) {}[{} + (INDEX)]", use.name, kConstantFile, first));
+      } else if (reads_constant_file_) {
+        add(std::format("#define {} {}[{}]", use.name, kConstantFile, first));
       } else if (use.is_indexed) {
-        const u32 bound = constant_file_size - first;
-        add(std::format(
-            "#define {0}(INDEX) select((uint)(INDEX) < {1}u, {0}[min((uint)(INDEX), {2}u)], 0.0)",
-            use.name, bound, bound - 1));
+        add(std::format("#define {0}(INDEX) {0}[INDEX]", use.name));
+      }
+    }
+    if (reads_constant_file_) {
+      for (u32 index : raw_constants_used_) {
+        add(std::format("#define c{0} {1}[{0}]", index, kConstantFile));
       }
     }
     add("#endif");
+    add("");
+  }
+  if (reads_constant_file_) {
+    add(std::format("float4 {}(int index)", kReadConstantFile));
+    add("{");
+    add(std::format("\tuint entry = min((uint)index, {}u);", kConstantFileSize));
+    if (is_pixel_) {
+      add(std::format("\tif (entry == {}u)", kConstantFileSize));
+      add("\t{");
+      add("#ifdef __spirv__");
+      add(std::format("\t\treturn vk::RawBufferLoad<float4>(g_PushConstants.{}, 0x10);",
+                      layout_.vertex_constants.push_member));
+      add("#else");
+      add("\t\treturn (float4)0.0;");
+      add("#endif");
+      add("\t}");
+    } else {
+      add(std::format("\tentry = entry == {}u ? 0u : entry;", kConstantFileSize));
+    }
+    add("#ifdef __spirv__");
+    add(std::format("\treturn vk::RawBufferLoad<float4>(g_PushConstants.{} + entry * 16, 0x10);",
+                    stage.push_member));
+    add("#else");
+    add(std::format("\treturn {}[entry];", kConstantFile));
+    add("#endif");
+    add("}");
     add("");
   }
 
@@ -880,9 +901,9 @@ std::string HlslShaderTranslator::BuildFile() {
     parameters.push_back(
         "#ifdef __spirv__\n\tin bool iFace : SV_IsFrontFace\n#else\n\tin uint iFace : "
         "SV_IsFrontFace\n#endif");
-    const u32 colours = (container_.GetPixelOutputs() & 0xFu) | colour_outputs_;
+    const u32 colors = (container_.GetPixelOutputs() & 0xFu) | color_outputs_;
     for (u32 i = 0; i < 4; ++i) {
-      if (colours & (1u << i)) {
+      if (colors & (1u << i)) {
         parameters.push_back(std::format("\tout float4 oC{} : SV_Target{}", i, i));
       }
     }
@@ -987,9 +1008,9 @@ std::string HlslShaderTranslator::BuildFile() {
       add(std::format("\to{}{} = 0.0;", stem, signature.usage_index));
     }
   } else {
-    const u32 colours = (container_.GetPixelOutputs() & 0xFu) | colour_outputs_;
+    const u32 colors = (container_.GetPixelOutputs() & 0xFu) | color_outputs_;
     for (u32 i = 0; i < 4; ++i) {
-      if (colours & (1u << i)) {
+      if (colors & (1u << i)) {
         add(std::format("\toC{} = 0.0;", i));
       }
     }
@@ -1072,6 +1093,11 @@ std::string HlslShaderTranslator::BuildFile() {
   }
   if (!layout_.trim_output || uses_previous_scalar_) {
     add("\tfloat ps = 0.0;");
+  }
+  if (kills_pixel_) {
+    add("#ifdef __spirv__");
+    add("\tbool pixelKilled = false;");
+    add("#endif");
   }
   if (uses_cube_) {
     add("\tCubeMapData cubeMapData = (CubeMapData)0;");

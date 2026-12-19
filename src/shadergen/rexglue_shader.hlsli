@@ -156,7 +156,7 @@ float4 tfetchCubeBias(uint resourceDescriptorIndex, uint samplerDescriptorIndex,
 
 template<typename T> T rexMul(T a, T b)
 {
-    return select(min(abs(a), abs(b)) == 0.0, (T)0.0, a * b);
+    return select(min(asuint(a) & 0x7F800000u, asuint(b) & 0x7F800000u) == 0u, (T)0.0, a * b);
 }
 
 template<typename T> T rexMax(T a, T b)
@@ -169,43 +169,14 @@ template<typename T> T rexMin(T a, T b)
     return select(a < b, a, b);
 }
 
-float rexLogc(float a)
+float rexMaxNum(float a, float b)
 {
-    float result = log2(a);
-    return result == -REX_INFINITY ? -REX_FLT_MAX : result;
-}
-
-float rexRcpc(float a)
-{
-    float result = 1.0 / a;
-    result = result == -REX_INFINITY ? -REX_FLT_MAX : result;
-    return result == REX_INFINITY ? REX_FLT_MAX : result;
-}
-
-float rexRcpf(float a)
-{
-    float result = 1.0 / a;
-    result = result == REX_INFINITY ? 0.0 : result;
-    return result == -REX_INFINITY ? asfloat(0x80000000) : result;
-}
-
-float rexRsqc(float a)
-{
-    float result = rsqrt(a);
-    result = result == -REX_INFINITY ? -REX_FLT_MAX : result;
-    return result == REX_INFINITY ? REX_FLT_MAX : result;
-}
-
-float rexRsqf(float a)
-{
-    float result = rsqrt(a);
-    result = result == REX_INFINITY ? 0.0 : result;
-    return result == -REX_INFINITY ? asfloat(0x80000000) : result;
+    return (a >= b || (asuint(b) & 0x7FFFFFFFu) > 0x7F800000u) ? a : b;
 }
 
 int rexAddress(float value)
 {
-    return (int)(isnan(value) ? 255.0 : clamp(value, -256.0, 255.0));
+    return (int)(value >= -256.0 ? min(value, 256.0) : -256.0);
 }
 
 #endif

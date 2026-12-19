@@ -17,7 +17,7 @@ Every key is optional. A key that is missing keeps its reference value, and a ke
 | Key | Default | Meaning |
 |---|---|---|
 | `header` | `rexglue_shader.hlsli` | The file every emitted shader includes. The command serves the reference header as `rexglue_shader.hlsli`. A project header includes it or defines the [names the emitted files use](#names-the-header-provides). |
-| `exact_arithmetic` | `false` | Selects the console rules for multiply, max, min, reciprocal, reciprocal square root and log. The default emits plain HLSL. With `true` the shaders call `rexMul`, `rexMax`, `rexMin`, `rexLogc`, `rexRcpc`, `rexRcpf`, `rexRsqc`, `rexRsqf` and `rexAddress` from the header. |
+| `exact_arithmetic` | `false` | Selects the console arithmetic. A vertex shader computes sums, products and dot products bit for bit as the console does. Both stages follow the console for a product with zero, max and min, and round exp, log, reciprocal, reciprocal square root and square root as the console does. The default emits plain HLSL. |
 | `trim_output` | `true` | Leaves out registers and components nothing reads, constants nothing uses and the temporaries of an instruction that writes one value. The shader computes the same values. `false` emits every instruction as the hardware executes it, for comparing outputs. |
 | `bool_macro` | `BOOL_BIT` | The macro that tests a bool constant by its index in the unified file of 256 bools. Vertex bools are 0 to 127 and pixel bools 128 to 255. |
 | `loop_constant_expression` | empty | The `int4` expression for a loop constant the shader does not define as a literal. `{index}` is replaced by the register index. When empty, a shader that reads such a loop constant is refused. |
@@ -40,6 +40,8 @@ push_member = "PixelShaderConstants"
 block_name = "PixelShaderConstants"
 cbuffer_register = "b1, space4"
 ```
+
+Each stage has a file of 256 float constants, and the host buffer of each stage holds all 256 registers. A read with a relative index indexes the whole file as the console does, and an index past the end reads vertex constant 0.
 
 ## Shared Constants
 

@@ -58,13 +58,22 @@ namespace rex::gpu {
  * - The functions `tfetch2DLod`, `tfetch3DLod` and `tfetchCubeLod`, which sample at an explicit
  *   LOD, and `tfetch2DBias`, `tfetch3DBias` and `tfetchCubeBias`, which add a bias to the computed
  *   LOD.
- * - With `exact_arithmetic`: `rexMul`, `rexMax`, `rexMin`, `rexLogc`, `rexRcpc`, `rexRcpf`,
- *   `rexRsqc`, `rexRsqf` and `rexAddress`.
+ * - With `exact_arithmetic`: `rexMul`, `rexMax`, `rexMin`, `rexMaxNum`, `rexReduceFloatPrecision`,
+ *   `rexLogc`, `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc`, `rexRsqf` and `rexAddress`. A vertex
+ *   shader calls `rexAdd`, `rexMulV`, `rexMad`, `rexDot2`, `rexDot3` and `rexDot4` too, which take
+ *   and return float bits.
  *
  * Control flow is emitted as `if`, `else` and `for` when the jumps and loops of the shader nest.
  * Any other shape runs in a loop over a switch on a program counter, with the same results. A
  * loop runs the count of its loop constant from the start address and by the step of the
  * constant, and a loop address read inside it gets that address.
+ *
+ * A constant operand with a relative index reads the float constant file of the stage, which has
+ * 256 registers, at the address register or the loop address plus the register of the operand.
+ * The index is unsigned and limited to 256. Entry 256 is register 0 of the vertex stage. A pixel
+ * shader reads that entry through the vertex push member on Vulkan and as 0.0 on Direct3D 12. On
+ * Direct3D 12 such a shader declares the constant buffer of its stage as one array of 256
+ * registers.
  *
  * Texture fetches choose their LOD as Xenia does. A fetch uses the computed LOD when the
  * instruction asks for it and the shader is a pixel shader, adding the instruction's LOD bias.
@@ -110,6 +119,9 @@ class HlslShaderTranslator final : public ShaderTranslator {
 
   /** The most translations after the first that look for more to leave out. */
   static constexpr u32 kMaxTrimRounds = 8;
+
+  /** Writes the shared ALU code steps as HLSL statements, see hlsl_alu_code_emitter.h. */
+  class ALUCodeEmitter;
 
   /**
    * Creates a translator.
@@ -252,6 +264,9 @@ class HlslShaderTranslator final : public ShaderTranslator {
   [[nodiscard]] std::string GetBoolTest(u32 bool_index, bool condition) const;
   [[nodiscard]] std::string GetLoopConstant(u32 loop_index);
   [[nodiscard]] static std::string FormatFloat(f32 value);
+  /** Replaces every occurrence of a token in a text. */
+  [[nodiscard]] static std::string ReplaceAll(std::string text, std::string_view from,
+                                              const std::string& to);
 
   // Operands and results, in hlsl_translator.cpp.
   [[nodiscard]] bool GetOperandBase(const InstructionOperand& operand, std::string& base);
@@ -281,10 +296,18 @@ class HlslShaderTranslator final : public ShaderTranslator {
   void EmitVectorOperation(const ParsedALUInstruction& instr, std::vector<std::string>& commit);
   void EmitScalarOperation(const ParsedALUInstruction& instr, std::vector<std::string>& commit);
   [[nodiscard]] std::string Multiply(const std::string& a, const std::string& b) const;
+  /** The float bits of an operand as `uint`, with its modifiers applied to the bits. */
+  [[nodiscard]] std::string GetOperandBits(const InstructionOperand& operand, u32 component_count);
+  [[nodiscard]] std::string GetOperandComponentBits(const InstructionOperand& operand, u32 index);
   [[nodiscard]] std::string AddressFrom(const std::string& value, bool add_half) const;
+  /**
+   * Adds the lines that kill the pixel when a condition holds. Direct3D 12 discards in place. On
+   * Vulkan the lines set `pixelKilled`, and the end of the shader discards, to keep the pixel
+   * running for the derivatives of its quad. A vertex shader gets no lines.
+   */
+  void AddKill(const char* condition, std::vector<std::string>& lines);
 
   // Compare fetch rules, in hlsl_translator_fetch.cpp.
-  /** Forgets the fetches that wrote components of a register, given as a mask. */
   /**
    * Converts a vertex element to a float4 by its layout entry. Declares a temporary when the
    * element swizzle needs one.
@@ -324,6 +347,8 @@ class HlslShaderTranslator final : public ShaderTranslator {
   const xenos::ShaderBindingLayout& layout_;
   bool is_pixel_ = false;
   bool is_exact_ = false;
+  /** The exact mode of a vertex shader, whose sums and products are the integer functions. */
+  bool integer_sums_ = false;
   u64 hash_ = 0;
 
   std::string body_;
@@ -363,6 +388,10 @@ class HlslShaderTranslator final : public ShaderTranslator {
   u32 cube_count_ = 0;
   bool uses_register_lod_ = false;
   bool reads_loop_address_ = false;
+  /** A constant operand with a relative index reads the whole constant file of the stage. */
+  bool reads_constant_file_ = false;
+  /** A pixel shader has a kill operation and declares `pixelKilled` on Vulkan. */
+  bool kills_pixel_ = false;
   const Usage* hints_ = nullptr;
   /** What this translation read and declared. */
   Usage usage_;
@@ -374,8 +403,7 @@ class HlslShaderTranslator final : public ShaderTranslator {
   bool uses_previous_scalar_ = false;
   bool writes_point_size_ = false;
   bool writes_depth_ = false;
-  u32 colour_outputs_ = 0;
-  u32 colour_zero_written_ = 0;
+  u32 color_outputs_ = 0;
 };
 
 }  // namespace rex::gpu

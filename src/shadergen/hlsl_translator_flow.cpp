@@ -20,15 +20,6 @@ namespace rex::gpu {
 
 namespace {
 
-std::string ReplaceAll(std::string text, std::string_view from, const std::string& to) {
-  size_t position = 0;
-  while ((position = text.find(from, position)) != std::string::npos) {
-    text.replace(position, from.size(), to);
-    position += to.size();
-  }
-  return text;
-}
-
 enum class Shape : u8 { kNone, kCond, kUncond, kLoopStart, kLoopEnd };
 
 struct Summary {
@@ -301,8 +292,8 @@ bool HlslShaderTranslator::Structure(StructurePlan& plan) const {
 }
 
 bool HlslShaderTranslator::HasAlphaTest() const {
-  const bool writes_colour_0 = ((container_.GetPixelOutputs() & 0xFu) | colour_outputs_) & 1u;
-  return is_pixel_ && layout_.alpha_test && writes_colour_0;
+  const bool writes_color_0 = ((container_.GetPixelOutputs() & 0xFu) | color_outputs_) & 1u;
+  return is_pixel_ && layout_.alpha_test && writes_color_0;
 }
 
 std::string_view HlslShaderTranslator::GetMissingSharedConstant() const {
@@ -316,6 +307,14 @@ std::vector<std::string> HlslShaderTranslator::GetEpilogue(u32 indent) const {
   const std::string tabs(indent, '\t');
   std::vector<std::string> lines;
   if (is_pixel_) {
+    if (kills_pixel_) {
+      lines.push_back("#ifdef __spirv__");
+      lines.push_back(tabs + "if (pixelKilled)");
+      lines.push_back(tabs + "{");
+      lines.push_back(tabs + "\tdiscard;");
+      lines.push_back(tabs + "}");
+      lines.push_back("#endif");
+    }
     if (HasAlphaTest()) {
       lines.push_back(tabs + "rexAlphaTest(oC0.w);");
     }

@@ -300,10 +300,12 @@ struct ShaderBindingLayout {
   std::string header = std::string(kReferenceShaderHeaderName);
 
   /**
-   * Turns on the console arithmetic rules: a product with a zero operand is zero, the minimum and
-   * maximum follow the comparison order of the hardware, a multiply and an add are not fused, the
-   * reciprocal and the logarithm clamp as the hardware does, and the address register rounds as the
-   * hardware does. Off, the output uses plain HLSL operators.
+   * Turns on the console arithmetic rules of the run-time translators. A vertex shader computes
+   * its sums, products and dot products in integers, cut toward zero. A pixel shader computes them
+   * on the host, never fused, with a zero for a product with a zero operand. The minimum and
+   * maximum follow the comparison order of the hardware, and the exponent, logarithm, reciprocal
+   * and square root results are rounded to the mantissa bits of the hardware. Off, the output uses
+   * plain HLSL operators.
    */
   bool exact_arithmetic = false;
   /**

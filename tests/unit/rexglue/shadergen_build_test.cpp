@@ -477,30 +477,121 @@ fs::path FindSpirvVal(const fs::path& dxc) {
   return {};
 }
 
-/** Translates a fixture shader with the reference layout into HLSL. */
-std::string TranslateFixture(const shader_test::Program& program, shader_test::Fixture fixture) {
+/** Translates a fixture shader with a layout into HLSL. */
+std::string TranslateFixture(
+    const shader_test::Program& program, shader_test::Fixture fixture,
+    const rex::xenos::ShaderBindingLayout& layout = rex::xenos::MakeReferenceLayout()) {
   fixture.microcode = program.Words();
   const shader_test::Built built = shader_test::Build(fixture);
   auto container = rex::xenos::ShaderContainer::Parse(built.bytes);
   REQUIRE(container.has_value());
-  auto text =
-      rex::gpu::HlslShaderTranslator::Translate(*container, rex::xenos::MakeReferenceLayout());
+  auto text = rex::gpu::HlslShaderTranslator::Translate(*container, layout);
   INFO((text ? std::string() : text.error().message));
   REQUIRE(text);
   return *text;
 }
 
-/** A vertex shader that writes an indexed constant plus a register to the position. */
+/** A program of ALU instructions in exec blocks of four, the last of which ends the shader. */
+shader_test::Program MakeALUProgram(const std::vector<shader_test::Alu>& instructions) {
+  shader_test::Program program;
+  const rex::u32 count = static_cast<rex::u32>(instructions.size());
+  for (rex::u32 first = 0; first < count; first += 4) {
+    const rex::u32 block = std::min<rex::u32>(4, count - first);
+    program.Add(shader_test::Exec(first, block, 0, first + block == count));
+  }
+  for (const shader_test::Alu& instruction : instructions) {
+    program.AddBody(instruction);
+  }
+  return program;
+}
+
+/** The instruction that adds two registers into the position or the first color output. */
+shader_test::Alu MakeOutputInstruction(bool vertex, rex::u32 first, rex::u32 second) {
+  shader_test::Alu alu;
+  alu.vector_opcode = shader_test::AluVectorOpcode::kAdd;
+  alu.vector_dest = vertex ? 62 : 0;
+  alu.vector_mask = 0b1111;
+  alu.export_data = true;
+  alu.src1_register = first;
+  alu.src2_register = second;
+  return alu;
+}
+
+shader_test::Fixture MakeStageFixture(bool vertex) {
+  shader_test::Fixture fixture;
+  if (!vertex) {
+    fixture.vertex = false;
+    fixture.pixel_outputs = rex::xenos::kPixelOutputColor0;
+  }
+  return fixture;
+}
+
+/** Writes the reference header and the shared constants of a layout beside the shaders. */
+void WriteHeaders(const DxcRun& run, const rex::xenos::ShaderBindingLayout& layout) {
+  rex::test::WriteText(run.folder.path / rex::xenos::kReferenceShaderHeaderName,
+                       std::string(rex::xenos::GetReferenceShaderHeader()));
+  auto shared = rexglue::cli::RenderSharedConstantsShader(layout);
+  REQUIRE(shared);
+  rex::test::WriteText(run.folder.path / rex::xenos::kSharedConstantsShaderName, *shared);
+}
+
+/**
+ * Compiles a shader for DXIL and for SPIR-V with the arguments of a layout. The SPIR-V module is
+ * the file with the name and the extension obj in the folder of the run.
+ *
+ * @return The SPIR-V words.
+ */
+std::vector<rex::u32> CompileForEveryTarget(const DxcRun& run,
+                                            const rex::xenos::ShaderBindingLayout& layout,
+                                            const std::string& name, ShaderContainerType type,
+                                            const std::string& text) {
+  INFO(name);
+  INFO(text);
+  const std::string dxil_name = name + "_dxil";
+  const rexglue::cli::DxcOutput dxil = run.Compile(
+      text,
+      rexglue::cli::MakeCompileArguments(layout, ShaderTarget::kDXIL, type, {run.folder.path}),
+      dxil_name.c_str());
+  INFO(dxil.diagnostics);
+  REQUIRE(dxil.ok);
+  const rexglue::cli::DxcOutput spirv = run.Compile(
+      text,
+      rexglue::cli::MakeCompileArguments(layout, ShaderTarget::kSPIRV, type, {run.folder.path}),
+      name.c_str());
+  INFO(spirv.diagnostics);
+  REQUIRE(spirv.ok);
+  std::vector<rex::u32> words(spirv.object.size() / sizeof(rex::u32));
+  std::memcpy(words.data(), spirv.object.data(), words.size() * sizeof(rex::u32));
+  return words;
+}
+
+/** Checks SPIR-V modules of a run with spirv-val, or skips the test when it is not found. */
+void ValidateModules(const DxcRun& run, const std::vector<fs::path>& modules) {
+  const fs::path validator = FindSpirvVal(run.tool.executable);
+  if (validator.empty()) {
+    SKIP("spirv-val is not beside " << run.tool.executable.string() << " or on the path");
+  }
+  for (const fs::path& module : modules) {
+    INFO(module.string());
+    const rexglue::cli::ProcessResult result = rexglue::cli::RunProcess(
+        validator, {"--target-env", "vulkan1.2", module.string()}, std::chrono::minutes(1));
+    INFO(result.output);
+    INFO(result.error);
+    REQUIRE(result.started);
+    CHECK_FALSE(result.timed_out);
+    CHECK(result.status == 0);
+  }
+}
+
+/** A vertex shader that writes an element of a constant array plus a register to the position. */
 std::string MakeVertexFixture() {
   shader_test::Alu alu;
   alu.vector_opcode = shader_test::AluVectorOpcode::kAdd;
   alu.vector_dest = 62;
   alu.vector_mask = 0b1111;
   alu.export_data = true;
-  alu.src1_register = 10;
+  alu.src1_register = 12;
   alu.src1_temp = false;
-  alu.const_0_relative = true;
-  alu.const_address_register_relative = true;
   alu.src2_register = 1;
   shader_test::Program program;
   program.Add(shader_test::Exec(0, 1, shader_test::Sequence({false}), true));
@@ -553,7 +644,7 @@ REX_TEST_CASE(
       {"pixel", ShaderContainerType::kPixel, MakePixelFixture()},
   };
   CHECK(Mentions(stages[0].text, "float4 g_Matrix[4] : packoffset(c10);"));
-  CHECK(Mentions(stages[0].text, "g_Matrix[min((uint)(INDEX), 245u)]"));
+  CHECK(Mentions(stages[0].text, "#define g_Matrix(INDEX) g_Matrix[INDEX]"));
   const auto reads_matrix = [](const std::string& text) {
     std::istringstream lines(text);
     std::string line;
@@ -616,18 +707,227 @@ REX_TEST_CASE(
     CHECK(std::ranges::equal(spirv_objects->Get(*entry), shader.spirv));
   }
 
-  const fs::path validator = FindSpirvVal(run.tool.executable);
-  if (validator.empty()) {
-    SKIP("spirv-val is not beside " << run.tool.executable.string() << " or on the path");
+  ValidateModules(run, modules);
+}
+
+namespace {
+
+/**
+ * One instruction for each sum, product, limit, transcendental and address register operation,
+ * then the output.
+ */
+std::vector<shader_test::Alu> MakeArithmeticInstructions(bool vertex) {
+  using shader_test::AluScalarOpcode;
+  using shader_test::AluVectorOpcode;
+  std::vector<shader_test::Alu> instructions;
+  for (const AluVectorOpcode opcode :
+       {AluVectorOpcode::kAdd, AluVectorOpcode::kMul, AluVectorOpcode::kMad, AluVectorOpcode::kDp4,
+        AluVectorOpcode::kDp3, AluVectorOpcode::kDp2Add, AluVectorOpcode::kMax,
+        AluVectorOpcode::kMin, AluVectorOpcode::kMax4, AluVectorOpcode::kDst,
+        AluVectorOpcode::kMaxA}) {
+    shader_test::Alu alu;
+    alu.vector_opcode = opcode;
+    alu.vector_dest = 2;
+    alu.vector_mask = 0b1111;
+    alu.src1_register = 0x80;
+    alu.src2_register = 1;
+    alu.src2_negate = true;
+    alu.src3_register = 2;
+    instructions.push_back(alu);
   }
-  for (const fs::path& module : modules) {
-    INFO(module.string());
-    const rexglue::cli::ProcessResult result = rexglue::cli::RunProcess(
-        validator, {"--target-env", "vulkan1.2", module.string()}, std::chrono::minutes(1));
-    INFO(result.output);
-    INFO(result.error);
-    REQUIRE(result.started);
-    CHECK_FALSE(result.timed_out);
-    CHECK(result.status == 0);
+  for (const AluScalarOpcode opcode :
+       {AluScalarOpcode::kAdds,      AluScalarOpcode::kSubs,  AluScalarOpcode::kAddsPrev,
+        AluScalarOpcode::kSubsPrev,  AluScalarOpcode::kMuls,  AluScalarOpcode::kMulsPrev,
+        AluScalarOpcode::kMulsPrev2, AluScalarOpcode::kMaxs,  AluScalarOpcode::kMins,
+        AluScalarOpcode::kExp,       AluScalarOpcode::kLog,   AluScalarOpcode::kLogc,
+        AluScalarOpcode::kRcp,       AluScalarOpcode::kRcpc,  AluScalarOpcode::kRcpf,
+        AluScalarOpcode::kRsq,       AluScalarOpcode::kRsqc,  AluScalarOpcode::kRsqf,
+        AluScalarOpcode::kSqrt,      AluScalarOpcode::kSin,   AluScalarOpcode::kCos,
+        AluScalarOpcode::kMaxAs,     AluScalarOpcode::kMaxAsf}) {
+    shader_test::Alu alu;
+    alu.scalar_opcode = opcode;
+    alu.scalar_dest = 3;
+    alu.scalar_mask = 0b0001;
+    alu.src3_register = 1;
+    alu.src3_swizzle =
+        shader_test::AluSwizzle(shader_test::kY, shader_test::kY, shader_test::kZ, shader_test::kX);
+    instructions.push_back(alu);
   }
+  instructions.push_back(MakeOutputInstruction(vertex, 2, 3));
+  return instructions;
+}
+
+}  // namespace
+
+REX_TEST_CASE("Shaders with every exact arithmetic operation compile to DXIL and valid SPIR-V",
+              "[rexglue][shadergen][dxc]") {
+  DxcRun run;
+  rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  layout.exact_arithmetic = true;
+  layout.trim_output = false;
+  WriteHeaders(run, layout);
+  std::vector<fs::path> modules;
+  for (const bool vertex : {true, false}) {
+    const std::string text = TranslateFixture(MakeALUProgram(MakeArithmeticInstructions(vertex)),
+                                              MakeStageFixture(vertex), layout);
+    CHECK(Mentions(text, vertex ? "asfloat(rexDot4(" : "precise float4 p = rexMul("));
+    CHECK(Mentions(text, "rexMaxNum("));
+    CHECK(Mentions(text, "rexRsqf("));
+    const std::string name = vertex ? "exact_vertex" : "exact_pixel";
+    CompileForEveryTarget(run, layout, name,
+                          vertex ? ShaderContainerType::kVertex : ShaderContainerType::kPixel,
+                          text);
+    modules.push_back(run.folder.path / (name + ".obj"));
+  }
+  ValidateModules(run, modules);
+}
+
+REX_TEST_CASE("Shaders with every plain arithmetic operation compile to DXIL and valid SPIR-V",
+              "[rexglue][shadergen][dxc]") {
+  DxcRun run;
+  rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  layout.trim_output = false;
+  WriteHeaders(run, layout);
+  std::vector<fs::path> modules;
+  for (const bool vertex : {true, false}) {
+    const std::string text = TranslateFixture(MakeALUProgram(MakeArithmeticInstructions(vertex)),
+                                              MakeStageFixture(vertex), layout);
+    CHECK(Mentions(text, "float st = rcp("));
+    CHECK(Mentions(text, "float st = rsqrt("));
+    const std::string name = vertex ? "plain_vertex" : "plain_pixel";
+    CompileForEveryTarget(run, layout, name,
+                          vertex ? ShaderContainerType::kVertex : ShaderContainerType::kPixel,
+                          text);
+    modules.push_back(run.folder.path / (name + ".obj"));
+  }
+  ValidateModules(run, modules);
+}
+
+REX_TEST_CASE(
+    "Shaders that read the constant file by a relative index compile to DXIL and valid "
+    "SPIR-V",
+    "[rexglue][shadergen][dxc]") {
+  DxcRun run;
+  rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  WriteHeaders(run, layout);
+  std::vector<fs::path> modules;
+  for (const bool trim : {false, true}) {
+    layout.trim_output = trim;
+    for (const bool vertex : {true, false}) {
+      shader_test::Alu relative;
+      relative.vector_opcode = shader_test::AluVectorOpcode::kMaxA;
+      relative.vector_dest = 2;
+      relative.vector_mask = 0b1111;
+      relative.src1_register = 10;
+      relative.src1_temp = false;
+      relative.const_0_relative = true;
+      relative.const_address_register_relative = true;
+      relative.src2_register = 1;
+      shader_test::Alu named;
+      named.vector_opcode = shader_test::AluVectorOpcode::kMad;
+      named.vector_dest = 3;
+      named.vector_mask = 0b1111;
+      named.src1_register = 4;
+      named.src1_temp = false;
+      named.src2_register = 12;
+      named.src2_temp = false;
+      named.src3_register = 30;
+      named.src3_temp = false;
+      shader_test::Fixture fixture = MakeStageFixture(vertex);
+      fixture.constants = {{"g_Color", rex::xenos::ConstantRegisterSet::kFloat, 4, 1},
+                           {"g_Matrix", rex::xenos::ConstantRegisterSet::kFloat, 10, 4}};
+      const std::string text = TranslateFixture(
+          MakeALUProgram({relative, named, MakeOutputInstruction(vertex, 2, 3)}), fixture, layout);
+      CHECK(Mentions(text, "rexReadConstantFile(a0 + 10)"));
+      CHECK(Mentions(text, "float4 rexConstantFile[256] : packoffset(c0);"));
+      CHECK(Mentions(text, "#define g_Matrix(INDEX) rexConstantFile[10 + (INDEX)]"));
+      CHECK(Mentions(text, "#define c30 rexConstantFile[30]"));
+      const std::string name =
+          std::string(trim ? "trimmed_" : "full_") + (vertex ? "file_vertex" : "file_pixel");
+      CompileForEveryTarget(run, layout, name,
+                            vertex ? ShaderContainerType::kVertex : ShaderContainerType::kPixel,
+                            text);
+      modules.push_back(run.folder.path / (name + ".obj"));
+    }
+  }
+  ValidateModules(run, modules);
+}
+
+namespace {
+
+/** The count of the instructions with an opcode in a SPIR-V module. */
+rex::u32 CountInstructions(const std::vector<rex::u32>& words, rex::u32 opcode) {
+  rex::u32 count = 0;
+  size_t position = 5;
+  while (position < words.size()) {
+    const rex::u32 length = words[position] >> 16;
+    if (length == 0) {
+      break;
+    }
+    count += static_cast<rex::u32>((words[position] & 0xFFFF) == opcode);
+    position += length;
+  }
+  return count;
+}
+
+constexpr rex::u32 kSpirvOpKill = 252;
+constexpr rex::u32 kSpirvOpTerminateInvocation = 4416;
+constexpr rex::u32 kSpirvOpDemoteToHelperInvocation = 5380;
+
+}  // namespace
+
+REX_TEST_CASE("The reference arguments make DXC end a discarded pixel with OpKill",
+              "[rexglue][shadergen][dxc]") {
+  DxcRun run;
+  const rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  WriteHeaders(run, layout);
+  const std::string text = "#include \"" + std::string(rex::xenos::kReferenceShaderHeaderName) +
+                           "\"\n"
+                           "float4 main(float4 color : COLOR0) : SV_Target0\n"
+                           "{\n"
+                           "\tif (color.x > 0.5)\n"
+                           "\t{\n"
+                           "\t\tdiscard;\n"
+                           "\t}\n"
+                           "\treturn color;\n"
+                           "}\n";
+  const std::vector<rex::u32> words =
+      CompileForEveryTarget(run, layout, "discard_pixel", ShaderContainerType::kPixel, text);
+  CHECK(CountInstructions(words, kSpirvOpKill) == 1);
+  CHECK(CountInstructions(words, kSpirvOpDemoteToHelperInvocation) == 0);
+  CHECK(CountInstructions(words, kSpirvOpTerminateInvocation) == 0);
+}
+
+REX_TEST_CASE("Shaders with kill operations compile to DXIL and valid SPIR-V",
+              "[rexglue][shadergen][dxc]") {
+  DxcRun run;
+  const rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  WriteHeaders(run, layout);
+  std::vector<fs::path> modules;
+  for (const bool vertex : {true, false}) {
+    shader_test::Alu vector_kill;
+    vector_kill.vector_opcode = shader_test::AluVectorOpcode::kKillGt;
+    vector_kill.vector_dest = 2;
+    vector_kill.vector_mask = 0b1111;
+    vector_kill.src1_register = 0x80;
+    vector_kill.src2_register = 1;
+    shader_test::Alu scalar_kill;
+    scalar_kill.scalar_opcode = shader_test::AluScalarOpcode::kKillsOne;
+    scalar_kill.scalar_dest = 3;
+    scalar_kill.scalar_mask = 0b0001;
+    scalar_kill.src3_register = 1;
+    const std::string text = TranslateFixture(
+        MakeALUProgram({vector_kill, scalar_kill, MakeOutputInstruction(vertex, 2, 3)}),
+        MakeStageFixture(vertex), layout);
+    CHECK(Mentions(text, "pixelKilled = true;") == !vertex);
+    CHECK(Mentions(text, "discard;") == !vertex);
+    const std::string name = vertex ? "kill_vertex" : "kill_pixel";
+    const std::vector<rex::u32> words = CompileForEveryTarget(
+        run, layout, name, vertex ? ShaderContainerType::kVertex : ShaderContainerType::kPixel,
+        text);
+    CHECK((CountInstructions(words, kSpirvOpKill) > 0) == !vertex);
+    CHECK(CountInstructions(words, kSpirvOpDemoteToHelperInvocation) == 0);
+    modules.push_back(run.folder.path / (name + ".obj"));
+  }
+  ValidateModules(run, modules);
 }

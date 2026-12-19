@@ -18,19 +18,6 @@
 
 namespace rex::gpu {
 
-namespace {
-
-std::string ReplaceAll(std::string text, std::string_view from, const std::string& to) {
-  size_t position = 0;
-  while ((position = text.find(from, position)) != std::string::npos) {
-    text.replace(position, from.size(), to);
-    position += to.size();
-  }
-  return text;
-}
-
-}  // namespace
-
 void HlslShaderTranslator::ProcessVertexFetchInstruction(
     const ParsedVertexFetchInstruction& instr) {
   const u32 address = instruction_address_++;

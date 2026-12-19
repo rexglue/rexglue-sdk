@@ -15,6 +15,8 @@
 #include <cctype>
 #include <format>
 
+#include "shadergen/hlsl_alu_code_emitter.h"
+
 namespace rex::xenos {
 
 namespace {
@@ -357,7 +359,9 @@ ShaderBindingLayout MakeReferenceLayout() {
 }
 
 std::string_view GetReferenceShaderHeader() {
-  return kReferenceShaderHeader;
+  static const std::string kHeader =
+      std::string(kReferenceShaderHeader) + gpu::RenderALUFunctions();
+  return kHeader;
 }
 
 }  // namespace rex::xenos
