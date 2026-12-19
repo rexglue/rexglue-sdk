@@ -189,6 +189,8 @@ function (rexglue_audit_host_service_links)
   set(ui_sdl3_allowed "rexui-sdl3=rexbase|SDL3::SDL3")
   if (APPLE)
     string(APPEND ui_sdl3_allowed "|-framework CoreFoundation")
+  elseif (ANDROID)
+    string(APPEND ui_sdl3_allowed "|android")
   endif ()
   set(module_allowed
       "rexfilesystem=rexbase|excrypt|mspack"

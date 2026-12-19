@@ -83,6 +83,7 @@ set(_rex_unit_test_sources
     gpu/depth_bias_factor_test.cpp
     gpu/vulkan_device_request_test.cpp
     gpu/vulkan_device_fault_test.cpp
+    gpu/vulkan_window_test.cpp
     gpu/vulkan_rendering_attachments_test.cpp
     gpu/vulkan_interlock_render_passes_test.cpp
     gpu/flat_interpolation_test.cpp
