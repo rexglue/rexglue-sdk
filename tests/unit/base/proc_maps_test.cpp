@@ -85,6 +85,8 @@ REX_TEST_CASE(
   const Mapping after(PROT_READ | PROT_WRITE);
   REQUIRE(mapped.address != MAP_FAILED);
   REQUIRE(after.address != MAP_FAILED);
+  // The map holds the path without symbolic links, such as /data/user/0 in an Android app.
+  const std::string mapped_path = std::filesystem::canonical(file).string();
 
   const auto start = reinterpret_cast<rex::u64>(mapped.address);
   bool seen = false;
@@ -95,8 +97,8 @@ REX_TEST_CASE(
       CHECK(mapping.perms[0] == 'r');
       CHECK(mapping.perms[1] == '-');
       CHECK(mapping.offset == 0);
-      CHECK(file.string().starts_with(mapping.path));
-      CHECK(mapping.path.size() < file.string().size());
+      CHECK(mapped_path.starts_with(mapping.path));
+      CHECK(mapping.path.size() < mapped_path.size());
     }
     return true;
   });
