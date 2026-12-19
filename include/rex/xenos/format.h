@@ -628,15 +628,13 @@ inline f32 HalfToFloat(u16 value, bool preserve_denormal = false) {
   u32 mantissa = value & 0x3FFu;
   u32 exponent = (value >> 10u) & 0x1Fu;
   if (!exponent) {
-    if (!preserve_denormal) {
+    if (!mantissa || !preserve_denormal) {
       mantissa = 0;
-    } else if (mantissa) {
+      exponent = static_cast<u32>(-112);
+    } else {
       u32 mantissa_lzcnt = static_cast<u32>(std::countl_zero(mantissa)) - (32u - 11u);
       exponent = static_cast<u32>(1 - static_cast<i32>(mantissa_lzcnt));
       mantissa = (mantissa << mantissa_lzcnt) & 0x3FFu;
-    }
-    if (!mantissa) {
-      exponent = static_cast<u32>(-112);
     }
   }
   u32 result =

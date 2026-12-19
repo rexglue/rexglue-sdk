@@ -12,6 +12,7 @@
 #include "rex_test.h"
 
 #include <bit>
+#include <cmath>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -56,6 +57,23 @@ REX_TEST_CASE("Float16 extended range unpacking reads exponent 31 as finite", "[
     // The CPU conversion the shader interpreter uses.
     const f32 expected = rex::xenos::HalfToFloat(static_cast<u16>(value), true);
     mismatches += std::bit_cast<u32>(unpacked) != std::bit_cast<u32>(expected);
+  }
+  CHECK(mismatches == 0);
+}
+
+REX_TEST_CASE("HalfToFloat keeps every float16 denormal and reads exponent 31 as finite", "[gpu]") {
+  u32 mismatches = 0;
+  for (u32 value = 0; value <= 0xFFFF; ++value) {
+    const u32 exponent = (value >> 10) & 0x1F;
+    const u32 mantissa = value & 0x3FF;
+    f32 expected =
+        exponent ? std::ldexp(static_cast<f32>(1024 + mantissa), static_cast<int>(exponent) - 25)
+                 : std::ldexp(static_cast<f32>(mantissa), -24);
+    if (value & 0x8000) {
+      expected = -expected;
+    }
+    const f32 converted = rex::xenos::HalfToFloat(static_cast<u16>(value), true);
+    mismatches += std::bit_cast<u32>(converted) != std::bit_cast<u32>(expected);
   }
   CHECK(mismatches == 0);
 }
