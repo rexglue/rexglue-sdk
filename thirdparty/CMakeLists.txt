@@ -272,6 +272,11 @@ if (UNIX AND NOT APPLE AND NOT ANDROID)
   set(SDL_PIPEWIRE_SHARED ON)
 endif ()
 
+# The Java classes of SDL that an Android app runs, packaged by rexglue_add_android_apk.
+if (ANDROID)
+  set(SDL_ANDROID_JAR ON)
+endif ()
+
 add_subdirectory(sdl3)
 foreach (sdl_target SDL3-static SDL3-shared SDL3_test SDL_uclibc)
   if (TARGET ${sdl_target})

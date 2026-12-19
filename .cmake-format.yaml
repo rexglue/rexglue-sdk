@@ -25,6 +25,13 @@ lint:
 
 parse:
   additional_commands:
+    rexglue_add_android_apk:
+      pargs: 1
+      kwargs:
+        TARGET: 1
+        PACKAGE: 1
+        LABEL: 1
+        LIBRARIES: "*"
     rexglue_add_codegen:
       pargs: 1
       kwargs:
