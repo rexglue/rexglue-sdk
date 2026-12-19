@@ -53,7 +53,8 @@ REX_TEST_CASE("A file mapping on macOS gives up its name at once and keeps its m
   CloseFileMappingHandle(handle, name);
 }
 
-#else
+// Android shared memory regions have no global name. A second creation never collides.
+#elif !REX_PLATFORM_ANDROID
 
 REX_TEST_CASE("Creating a file mapping under a name that exists fails", "[base][file_mapping]") {
   const std::filesystem::path name =
