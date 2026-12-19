@@ -50,13 +50,7 @@
 static_assert(sizeof(off_t) == 8);
 
 #if REX_PLATFORM_ANDROID
-#include <string.h>
-
-#include <dlfcn.h>
-#include <sys/ioctl.h>
-
-#include <linux/ashmem.h>
-
+#include <android/sharedmem.h>
 #endif
 
 namespace rex {
@@ -83,32 +77,6 @@ static std::string BuildSHMName(const std::filesystem::path& path) {
 #endif
   return name;
 }
-
-#if REX_PLATFORM_ANDROID
-static void* libandroid_;
-// Android API 26 and later.
-static int (*android_ASharedMemory_create_)(const char* name, size_t size);
-
-void AndroidInitialize() {
-  if (rex::GetAndroidAPILevel() >= 26) {
-    libandroid_ = dlopen("libandroid.so", RTLD_NOW);
-    REX_ASSERT(libandroid_ != nullptr);
-    if (libandroid_) {
-      android_ASharedMemory_create_ = reinterpret_cast<decltype(android_ASharedMemory_create_)>(
-          dlsym(libandroid_, "ASharedMemory_create"));
-      REX_ASSERT(android_ASharedMemory_create_ != nullptr);
-    }
-  }
-}
-
-void AndroidShutdown() {
-  android_ASharedMemory_create_ = nullptr;
-  if (libandroid_) {
-    dlclose(libandroid_);
-    libandroid_ = nullptr;
-  }
-}
-#endif
 
 size_t GetPageSize() {
   return getpagesize();
@@ -334,26 +302,11 @@ bool QueryProtect(void* base_address, size_t& length, PageAccess& access_out) {
 }
 
 FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, size_t length,
-                                          PageAccess access, [[maybe_unused]] bool commit) {
+                                          [[maybe_unused]] PageAccess access,
+                                          [[maybe_unused]] bool commit) {
 #if REX_PLATFORM_ANDROID
-  if (android_ASharedMemory_create_) {
-    int sharedmem_fd = android_ASharedMemory_create_(path.c_str(), length);
-    return sharedmem_fd >= 0 ? sharedmem_fd : kFileMappingHandleInvalid;
-  }
-
-  // /dev/ashmem replaces ASharedMemory below API 26 and is disabled for apps targeting API 29.
-  int ashmem_fd = open("/" ASHMEM_NAME_DEF, O_RDWR);
-  if (ashmem_fd < 0) {
-    return kFileMappingHandleInvalid;
-  }
-  char ashmem_name[ASHMEM_NAME_LEN];
-  strlcpy(ashmem_name, path.c_str(), rex::CountOf(ashmem_name));
-  if (ioctl(ashmem_fd, ASHMEM_SET_NAME, ashmem_name) < 0 ||
-      ioctl(ashmem_fd, ASHMEM_SET_SIZE, length) < 0) {
-    close(ashmem_fd);
-    return kFileMappingHandleInvalid;
-  }
-  return ashmem_fd;
+  const int fd = ASharedMemory_create(path.c_str(), length);
+  return fd >= 0 ? fd : kFileMappingHandleInvalid;
 #else
   int oflag;
   switch (access) {

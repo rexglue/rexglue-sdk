@@ -35,13 +35,6 @@
 
 namespace rex::platform {
 
-#if REX_PLATFORM_ANDROID
-/** Loads the libc symbols thread naming needs on Android API 26 and later. */
-REX_API void AndroidInitialize();
-/** Releases what AndroidInitialize loaded. */
-REX_API void AndroidShutdown();
-#endif
-
 REX_API u32 GetLogicalProcessorCount();
 
 /** Widens the process affinity to every processor. Does nothing on POSIX. */
