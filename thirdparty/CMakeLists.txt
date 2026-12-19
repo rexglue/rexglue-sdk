@@ -261,7 +261,7 @@ set(SDL_DUMMYVIDEO ON)
 
 # Linux video and audio backends. Both video drivers are always built so the
 # one in use stays a runtime choice.
-if (UNIX AND NOT APPLE)
+if (UNIX AND NOT APPLE AND NOT ANDROID)
   set(SDL_X11 ON)
   set(SDL_WAYLAND ON)
   set(SDL_ALSA ON)

@@ -166,6 +166,8 @@ target_include_directories(
 
 if (APPLE)
   target_link_libraries(rexbase PRIVATE pthread)
+elseif (ANDROID)
+  target_link_libraries(rexbase PRIVATE dl log android)
 elseif (UNIX)
   target_link_libraries(rexbase PRIVATE pthread rt dl)
 endif ()
