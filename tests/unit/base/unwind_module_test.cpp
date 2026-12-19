@@ -12,6 +12,8 @@
 
 #include <rex/platform/dynlib.h>
 #include <rex/platform/file.h>
+#include <rex/platform/sync.h>
+#include <rex/platform/thread.h>
 
 #include "base/library_name.h"
 #include "modules/unwind/unwind_module.h"
@@ -31,4 +33,18 @@ REX_TEST_CASE("An exception thrown in a loaded module reaches a catch in the exe
     caught = stop.code;
   }
   CHECK(caught == 7);
+}
+
+REX_TEST_CASE("A ThreadStop thrown in a loaded module ends a rexbase thread", "[base][module]") {
+  rex::platform::DynamicLibrary library;
+  const auto path =
+      rex::platform::GetExecutableFolder() / rex::detail::ModuleFileName("rexmod-test-unwind");
+  REQUIRE(library.Load(path, rex::platform::SymbolResolution::kImmediate));
+  const auto thrower = library.GetSymbol<void (*)(rex::i32)>("ReXUnwindThreadStop");
+  REQUIRE(thrower != nullptr);
+  const rex::u64 before = rex::platform::detail::GetThreadCount();
+  auto thread = rex::platform::Thread::Create({}, [thrower] { thrower(3); });
+  REQUIRE(thread != nullptr);
+  REQUIRE(rex::platform::Wait(thread.get(), false) == rex::platform::WaitResult::kSuccess);
+  CHECK(rex::platform::detail::GetThreadCount() == before);
 }
