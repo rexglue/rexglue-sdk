@@ -1,5 +1,5 @@
 /**
- * @file        rexglue/command/manifest_shaders.h
+ * @file        shadergen/manifest_shaders.h
  * @brief       Builds the shaders of the `[shaders]` manifest section during codegen
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>

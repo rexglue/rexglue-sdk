@@ -17,9 +17,9 @@
 #include <string>
 #include <vector>
 
-#include "rexglue/command/manifest_shaders.h"
-#include "rexglue/command/shadergen_cache.h"
-#include "rexglue/command/shadergen_shared.h"
+#include "shadergen/manifest_shaders.h"
+#include "shadergen/shadergen_cache.h"
+#include "shadergen/shadergen_shared.h"
 
 namespace {
 

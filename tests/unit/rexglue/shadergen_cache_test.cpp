@@ -25,8 +25,8 @@
 
 #include <rex/xenos/shader_cache.h>
 
-#include "rexglue/command/shadergen_build.h"
-#include "rexglue/command/shadergen_cache.h"
+#include "shadergen/shadergen_build.h"
+#include "shadergen/shadergen_cache.h"
 
 namespace {
 

@@ -18,7 +18,7 @@
 #include <string>
 #include <vector>
 
-#include "rexglue/command/shadergen_layout.h"
+#include "shadergen/shadergen_layout.h"
 
 namespace {
 

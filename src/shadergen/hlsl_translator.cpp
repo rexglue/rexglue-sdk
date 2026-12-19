@@ -1,5 +1,5 @@
 /**
- * @file        xenos/shader/hlsl_translator.cpp
+ * @file        shadergen/hlsl_translator.cpp
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.
@@ -8,7 +8,7 @@
  *              See LICENSE file in the project root for full license text.
  */
 
-#include "xenos/shader/hlsl_translator.h"
+#include "shadergen/hlsl_translator.h"
 
 #include <algorithm>
 #include <bit>

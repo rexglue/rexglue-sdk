@@ -1,5 +1,5 @@
 /**
- * @file        rexglue/command/shadergen_cache.h
+ * @file        shadergen/shadergen_cache.h
  * @brief       Writes the C++ source that holds the compiled shaders of a project
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>

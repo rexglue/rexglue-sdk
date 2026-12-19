@@ -1,5 +1,5 @@
 /**
- * @file        rexglue/command/dxc_tool.cpp
+ * @file        shadergen/dxc_tool.cpp
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.

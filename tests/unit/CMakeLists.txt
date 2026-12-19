@@ -107,6 +107,7 @@ target_link_libraries(
           rexppc
           excrypt
           mspack
+          rexshadergen
           rexgpu
           rexbase
           simde

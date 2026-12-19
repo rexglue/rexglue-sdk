@@ -1,5 +1,5 @@
 /**
- * @file        xenos/shader/hlsl_translator.h
+ * @file        shadergen/hlsl_translator.h
  * @brief       HLSL back end of the shader translator
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
@@ -25,7 +25,7 @@
 #include <rex/types.h>
 
 #include "xenos/shader/shader.h"
-#include "xenos/shader/shader_binding_layout.h"
+#include "shadergen/shader_binding_layout.h"
 #include "xenos/shader/shader_container.h"
 #include "xenos/shader/translator.h"
 

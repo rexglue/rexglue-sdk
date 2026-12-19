@@ -1,5 +1,5 @@
 /**
- * @file        rexglue/command/run_process.h
+ * @file        shadergen/run_process.h
  * @brief       Runs an executable to its end and captures what it prints
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>

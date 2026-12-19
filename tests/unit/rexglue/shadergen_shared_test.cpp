@@ -12,7 +12,7 @@
 
 #include <string>
 
-#include "rexglue/command/shadergen_shared.h"
+#include "shadergen/shadergen_shared.h"
 
 namespace {
 

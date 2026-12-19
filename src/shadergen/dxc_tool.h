@@ -1,5 +1,5 @@
 /**
- * @file        rexglue/command/dxc_tool.h
+ * @file        shadergen/dxc_tool.h
  * @brief       Finds the dxc executable and compiles HLSL files by running it
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>

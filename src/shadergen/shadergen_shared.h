@@ -1,5 +1,5 @@
 /**
- * @file        rexglue/command/shadergen_shared.h
+ * @file        shadergen/shadergen_shared.h
  * @brief       Writes the HLSL include and the C++ header of the shared constant block
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
@@ -15,7 +15,7 @@
 
 #include <rex/result.h>
 
-#include "xenos/shader/shader_binding_layout.h"
+#include "shadergen/shader_binding_layout.h"
 
 namespace rexglue::cli {
 

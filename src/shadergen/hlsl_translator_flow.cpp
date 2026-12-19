@@ -1,5 +1,5 @@
 /**
- * @file        xenos/shader/hlsl_translator_flow.cpp
+ * @file        shadergen/hlsl_translator_flow.cpp
  * @brief       Control flow of the HLSL back end
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
@@ -14,7 +14,7 @@
 
 #include <format>
 
-#include "xenos/shader/hlsl_translator.h"
+#include "shadergen/hlsl_translator.h"
 
 namespace rex::gpu {
 

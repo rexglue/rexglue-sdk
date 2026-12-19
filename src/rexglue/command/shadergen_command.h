@@ -13,7 +13,7 @@
 #include <rex/result.h>
 
 #include "../cli_context.h"
-#include "manifest_shaders.h"
+#include "shadergen/manifest_shaders.h"
 
 namespace CLI {
 class App;

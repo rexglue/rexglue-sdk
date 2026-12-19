@@ -17,6 +17,7 @@ set(REXGLUE_ABOVE_CORE_TARGETS
     rexgpu-xenos-vulkan
     rexgpu-xenos-d3d12
     rexcodegen
+    rexshadergen
     rexapu-sdl3
     rexhid-sdl3
     rexhid-xinput

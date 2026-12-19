@@ -1,5 +1,5 @@
 /**
- * @file        rexglue/command/shadergen_build.h
+ * @file        shadergen/shadergen_build.h
  * @brief       Compiles translated shaders with DXC for the targets of a build
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
@@ -20,7 +20,7 @@
 #include <rex/result.h>
 #include <rex/types.h>
 
-#include "xenos/shader/shader_binding_layout.h"
+#include "shadergen/shader_binding_layout.h"
 #include "xenos/shader/shader_container.h"
 
 namespace rexglue::cli {

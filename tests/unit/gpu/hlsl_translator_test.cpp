@@ -21,8 +21,8 @@
 
 #include "gpu/microcode_builder.h"
 #include "gpu/shader_container_builder.h"
-#include "xenos/shader/hlsl_translator.h"
-#include "xenos/shader/shader_binding_layout.h"
+#include "shadergen/hlsl_translator.h"
+#include "shadergen/shader_binding_layout.h"
 #include "xenos/shader/shader_container.h"
 
 namespace {

@@ -1,5 +1,5 @@
 /**
- * @file        rexglue/command/shadergen_layout.h
+ * @file        shadergen/shadergen_layout.h
  * @brief       Reads the shader binding layout file of the shadergen command
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
@@ -18,7 +18,7 @@
 
 #include <rex/result.h>
 
-#include "xenos/shader/shader_binding_layout.h"
+#include "shadergen/shader_binding_layout.h"
 
 namespace rexglue::cli {
 

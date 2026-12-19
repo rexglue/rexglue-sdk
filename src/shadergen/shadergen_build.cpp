@@ -1,5 +1,5 @@
 /**
- * @file        rexglue/command/shadergen_build.cpp
+ * @file        shadergen/shadergen_build.cpp
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.

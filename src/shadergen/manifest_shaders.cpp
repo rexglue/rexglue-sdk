@@ -1,5 +1,5 @@
 /**
- * @file        rexglue/command/manifest_shaders.cpp
+ * @file        shadergen/manifest_shaders.cpp
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.

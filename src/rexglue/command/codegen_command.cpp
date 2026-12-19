@@ -16,9 +16,9 @@
 
 #include "codegen/manifest.h"
 #include "codegen/file_io.h"
-#include "dxc_tool.h"
-#include "manifest_shaders.h"
-#include "shadergen_cache.h"
+#include "shadergen/dxc_tool.h"
+#include "shadergen/manifest_shaders.h"
+#include "shadergen/shadergen_cache.h"
 #include "shadergen_command.h"
 #include "codegen/project_recompiler.h"
 #include <rex/logging/log_category.h>

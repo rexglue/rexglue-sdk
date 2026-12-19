@@ -1,5 +1,5 @@
 /**
- * @file        xenos/shader/shader_binding_layout.h
+ * @file        shadergen/shader_binding_layout.h
  * @brief       Where the generated HLSL finds every input
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>

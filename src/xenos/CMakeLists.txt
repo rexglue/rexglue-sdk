@@ -12,12 +12,7 @@ add_library(
   texture_extent.cpp
   texture_layout.cpp
   texture_conversion.cpp
-  shader/hlsl_translator.cpp
-  shader/hlsl_translator_alu.cpp
-  shader/hlsl_translator_fetch.cpp
-  shader/hlsl_translator_flow.cpp
   shader/shader.cpp
-  shader/shader_binding_layout.cpp
   shader/shader_container.cpp
   shader/interpreter.cpp
   shader/translator.cpp
