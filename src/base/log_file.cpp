@@ -23,6 +23,7 @@
 #include <rex/string/text.h>
 
 #include "base/logger.h"
+#include "base/platform/program_name.h"
 
 namespace rex::log {
 
@@ -105,8 +106,7 @@ std::filesystem::path NextRun(const std::filesystem::path& folder, std::string_v
 }  // namespace
 
 std::filesystem::path DefaultLogFolder() {
-  const std::filesystem::path root =
-      platform::GetAppRoot(rex::string::PathToUTF8(platform::GetExecutablePath().stem()));
+  const std::filesystem::path root = platform::GetAppRoot(platform::detail::GetProgramName());
   return (root.empty() ? platform::GetExecutableFolder() : root) / "logs";
 }
 
@@ -118,9 +118,7 @@ std::filesystem::path ResolveLogFile(const LogFileConfig& config) {
     return config.path;
   }
   const std::filesystem::path folder = config.folder.empty() ? DefaultLogFolder() : config.folder;
-  const std::string name = config.name.empty()
-                               ? rex::string::PathToUTF8(platform::GetExecutablePath().stem())
-                               : config.name;
+  const std::string name = config.name.empty() ? platform::detail::GetProgramName() : config.name;
   std::error_code ec;
   std::filesystem::create_directories(folder, ec);
   const std::filesystem::path next = NextRun(folder, name);

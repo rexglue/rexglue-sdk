@@ -12,6 +12,7 @@
 #include <rex/string/text.h>
 
 #include "base/platform/host_file_sync.h"
+#include "base/platform/program_name.h"
 
 namespace rex::platform {
 
@@ -26,6 +27,25 @@ Error IOError(std::string_view what, const std::filesystem::path& path) {
 std::filesystem::path GetExecutableFolder() {
   return GetExecutablePath().parent_path();
 }
+
+namespace detail {
+
+std::string GetProgramName() {
+#if REX_PLATFORM_ANDROID
+  if (IsPackagedApp()) {
+    // The zygote writes the package name over the first argument of an app process.
+    std::string name;
+    std::getline(std::ifstream("/proc/self/cmdline", std::ios::binary), name, '\0');
+    name = name.substr(0, name.find(':'));
+    if (!name.empty()) {
+      return name;
+    }
+  }
+#endif
+  return string::PathToUTF8(GetExecutablePath().stem());
+}
+
+}  // namespace detail
 
 std::filesystem::path GetAppRoot(std::string_view app_name) {
   std::filesystem::path folder = GetExecutableFolder();
