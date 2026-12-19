@@ -372,7 +372,9 @@ if (REXGLUE_ENABLE_TRACY)
 
   target_compile_options(TracyClient PRIVATE -w)
 
-  if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # Tracy defines dlclose as a function that returns 0 and unloads nothing. The version script makes
+  # it local to TracyClient.
+  if (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID)
     target_link_options(
       TracyClient PRIVATE
       "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/../cmake/tracy_client.map"
