@@ -8,6 +8,7 @@
  *              See LICENSE file in the project root for full license text.
  */
 
+#include <rex/platform.h>
 #include <rex/platform/process.h>
 
 #include <cerrno>
@@ -32,7 +33,13 @@ struct detail::LockHandle {
 };
 
 Result<InstanceLock> InstanceLock::Acquire(std::string_view name) {
-  const std::string runtime_dir = GetEnvironmentValue("XDG_RUNTIME_DIR").value_or("");
+  std::string runtime_dir = GetEnvironmentValue("XDG_RUNTIME_DIR").value_or("");
+#if REX_PLATFORM_ANDROID
+  // Android has no /tmp. adb shell sets TMPDIR.
+  if (runtime_dir.empty()) {
+    runtime_dir = GetEnvironmentValue("TMPDIR").value_or("/data/local/tmp");
+  }
+#endif
   const std::string_view directory = runtime_dir.empty() ? std::string_view("/tmp") : runtime_dir;
   const std::string path = std::format("{}/rex-{}.lock", directory, name);
   const i32 fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
