@@ -13,6 +13,8 @@
 
 #include "unwind_module.h"
 
+rex::test::UnwindStop::~UnwindStop() = default;
+
 namespace {
 
 __attribute__((noinline)) void Inner(int code) {

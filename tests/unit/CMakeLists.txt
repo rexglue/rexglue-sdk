@@ -461,6 +461,7 @@ target_link_libraries(
           Catch2::Catch2WithMain
           SDL3::Headers
           rex-vulkan-headers
+          rexmod-test-unwind
 )
 target_compile_definitions(
   unit_tests PRIVATE REX_BUILDING_KERNEL REX_BUILDING_XAM REX_BUILDING_APP REX_BUILDING_HID
@@ -606,7 +607,6 @@ add_dependencies(
   unit_tests
   rexmod-test-nomodule
   rexmod-test-alloc
-  rexmod-test-unwind
   rexapu-sdl3
   rexhid-sdl3
   rexui-sdl3
