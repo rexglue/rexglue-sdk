@@ -13,6 +13,7 @@
 #include <chrono>
 
 #include <rex/module.h>
+#include <rex/platform/native_window.h>
 #include <rex/result.h>
 #include <rex/title.h>
 #include <rex/types.h>
@@ -24,7 +25,7 @@ class IAchievementRegistry;
 namespace rex::ui {
 
 /** The UI calls of the title runtime and the app. Not part of the public API. */
-REX_DECLARE_PRIVATE_INTERFACE(IUIControl, 2)
+REX_DECLARE_PRIVATE_INTERFACE(IUIControl, 3)
 /**
  * @param achievements The achievements the overlays show.
  * @return Ok, or the error that stops the launch.
@@ -63,6 +64,16 @@ REX_DECLARE_PRIVATE_INTERFACE(IUIControl, 2)
    *        height.
    */
   virtual void SetResizeHandler(MoveOnlyFunction<void(u32, u32)> handler) = 0;
+
+  /**
+   * Sets the function the UI calls when the native window changed, as when an Android app goes to
+   * the background and returns with a new window surface. The app points it at the graphics
+   * system.
+   *
+   * @param handler The function, or an empty one for none. It receives the new window, of type
+   *        kNone while the window has no surface.
+   */
+  virtual void SetWindowHandler(MoveOnlyFunction<void(const NativeWindow&)> handler) = 0;
 
   /**
    * Runs the posted work, then waits for more. UI thread only.

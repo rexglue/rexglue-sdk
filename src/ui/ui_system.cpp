@@ -326,6 +326,8 @@ void UISystem::State::OpenWindow() {
     applied_size = std::pair{config.width, config.height};
   }
   focused = driver->HasFocus();
+  const Result<NativeWindow> native_window = driver->GetNativeWindow();
+  reported_window = native_window ? *native_window : NativeWindow{};
   const ui::WindowSize size = driver->GetWindowSize();
   window_width = size.width_px;
   window_height = size.height_px;

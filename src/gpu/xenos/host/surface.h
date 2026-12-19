@@ -124,6 +124,14 @@ class NativeSurface final : public Surface {
 
   const NativeWindow& GetWindow() const { return window_; }
 
+  /**
+   * Replaces the window, as when Android gives the app a new native window on its return from the
+   * background. The presenter must be detached from this surface.
+   *
+   * @param window The new window, of type kNone while the window has no surface.
+   */
+  void SetWindow(const NativeWindow& window) { window_ = window; }
+
  protected:
   bool ReadSize(u32& width_out, u32& height_out) const override {
     const u64 size = size_.load(std::memory_order_acquire);

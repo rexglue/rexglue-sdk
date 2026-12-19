@@ -16,6 +16,7 @@
 #include <chrono>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <stop_token>
 #include <thread>
 
@@ -23,6 +24,7 @@
 #include <rex/gpu/xenos_graphics_driver.h>
 #include "gpu/graphics_system.h"
 #include <rex/guest.h>
+#include <rex/platform/native_window.h>
 #include <rex/ppc/mmio.h>
 #include <rex/title.h>
 #include <rex/utility.h>
@@ -61,6 +63,7 @@ struct GraphicsSystem::State {
   bool resize_pending = false;
   u32 width = 0;
   u32 height = 0;
+  std::optional<NativeWindow> window_pending;
 
   TitleInfo title_info;
   IPhysicalMemory* memory = nullptr;

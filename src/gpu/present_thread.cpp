@@ -10,7 +10,10 @@
  */
 
 #include <algorithm>
+#include <optional>
 #include <thread>
+
+#include <rex/logging/log_category.h>
 
 #include "gpu/graphics_state.h"
 
@@ -46,12 +49,20 @@ void GraphicsSystem::State::PresentLoop(const std::stop_token& stop) {
     bool resize = false;
     u32 new_width = 0;
     u32 new_height = 0;
+    std::optional<NativeWindow> new_window;
     {
       std::lock_guard lock(resize_mutex);
       resize = resize_pending;
       new_width = width;
       new_height = height;
       resize_pending = false;
+      new_window.swap(window_pending);
+    }
+    if (new_window) {
+      if (auto replaced = driver->SetSurface(*new_window); !replaced) {
+        REXGPU_WARN("the graphics driver did not take the new window, {}",
+                    replaced.error().message);
+      }
     }
     if (resize) {
       driver->ResizeSurface(new_width, new_height);

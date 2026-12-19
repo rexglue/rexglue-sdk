@@ -45,7 +45,9 @@ class IGraphicsDriver : public IDriver, public IOverlayRenderer {
 
   /**
    * Gives the driver the window to present to. Called after Initialize and before the first
-   * present, only when the app has a window.
+   * present, only when the app has a window. Called again on the present thread when the native
+   * window changes, as when an Android app returns from the background. A window of type kNone
+   * has no surface, and BeginPresent returns false until a window with a surface arrives.
    *
    * @return Ok, or the failure of the provider or presenter, which stops the graphics start.
    */
