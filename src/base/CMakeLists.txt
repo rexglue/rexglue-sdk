@@ -114,7 +114,6 @@ elseif (UNIX)
             dynlib_posix.cpp
             crash_posix.cpp
             exception_handler_posix.cpp
-            fiber_posix.cpp
             instance_lock_posix.cpp
             log_sink_posix.cpp
             mapped_memory_posix.cpp
@@ -129,6 +128,13 @@ elseif (UNIX)
             threading_posix.cpp
             utf8_posix.cpp
   )
+  # Bionic lacks getcontext and swapcontext. Android fibers use their own switch routine.
+  if (ANDROID)
+    enable_language(ASM)
+    target_sources(rexbase PRIVATE fiber_android.cpp fiber_switch_arm64.S)
+  else ()
+    target_sources(rexbase PRIVATE fiber_posix.cpp)
+  endif ()
   if (APPLE)
     target_sources(rexbase PRIVATE platform/locale_mac.cpp)
     target_link_libraries(rexbase PRIVATE "-framework CoreFoundation")
@@ -166,6 +172,8 @@ target_include_directories(
 
 if (APPLE)
   target_link_libraries(rexbase PRIVATE pthread)
+elseif (ANDROID)
+  target_link_libraries(rexbase PRIVATE dl log android)
 elseif (UNIX)
   target_link_libraries(rexbase PRIVATE pthread rt dl)
 endif ()

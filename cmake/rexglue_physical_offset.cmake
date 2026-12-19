@@ -18,7 +18,7 @@ endif ()
 
 if (APPLE AND _rex_offset_arm64)
   set(REX_PHYSICAL_OFFSET_IN_CODE ON)
-elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND _rex_offset_arm64)
+elseif (CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND _rex_offset_arm64)
   set(_rex_offset_default OFF)
   if (NOT CMAKE_CROSSCOMPILING)
     execute_process(

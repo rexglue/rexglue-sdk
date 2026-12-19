@@ -480,15 +480,33 @@ target_include_directories(
 
 rex_target_pch(unit_tests <rex_test.h>)
 
+# An Android device runs the tests from one pushed folder. The tests resolve these relative paths
+# from the executable folder.
+if (ANDROID)
+  set(_rex_test_base_folder ".")
+  set(_rex_test_kernel_path "$<TARGET_FILE_NAME:rexkernel>")
+  set(_rex_test_xam_path "$<TARGET_FILE_NAME:rexxam>")
+  set(_rex_test_xbdm_path "$<TARGET_FILE_NAME:rexxbdm>")
+  set(_rex_test_fixture_dir "fixtures/filesystem")
+  set(_rex_test_hook_dir "variants_generated")
+else ()
+  set(_rex_test_base_folder "$<TARGET_FILE_DIR:rexbase>")
+  set(_rex_test_kernel_path "$<TARGET_FILE:rexkernel>")
+  set(_rex_test_xam_path "$<TARGET_FILE:rexxam>")
+  set(_rex_test_xbdm_path "$<TARGET_FILE:rexxbdm>")
+  set(_rex_test_fixture_dir "${PROJECT_SOURCE_DIR}/tests/fixtures/filesystem")
+  set(_rex_test_hook_dir "${CMAKE_CURRENT_SOURCE_DIR}/ppc/variants_generated")
+endif ()
+
 target_compile_definitions(
   unit_tests
-  PRIVATE REX_TEST_BASE_FOLDER="$<TARGET_FILE_DIR:rexbase>"
-          REX_TEST_KERNEL_PATH="$<TARGET_FILE:rexkernel>"
-          REX_TEST_XAM_PATH="$<TARGET_FILE:rexxam>"
-          REX_TEST_XBDM_PATH="$<TARGET_FILE:rexxbdm>"
+  PRIVATE REX_TEST_BASE_FOLDER="${_rex_test_base_folder}"
+          REX_TEST_KERNEL_PATH="${_rex_test_kernel_path}"
+          REX_TEST_XAM_PATH="${_rex_test_xam_path}"
+          REX_TEST_XBDM_PATH="${_rex_test_xbdm_path}"
           REX_TEST_RECOMPILED_A_NAME="$<TARGET_FILE_BASE_NAME:rexmod-test-recompiled-a>"
           REX_TEST_RECOMPILED_B_NAME="$<TARGET_FILE_BASE_NAME:rexmod-test-recompiled-b>"
-          REXGLUE_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/filesystem"
+          REXGLUE_FIXTURE_DIR="${_rex_test_fixture_dir}"
 )
 
 # Links the rexkernel library, as the cross modules do, and none of the kernel objects.
@@ -812,9 +830,7 @@ target_compile_definitions(
   variants-generated-tests PRIVATE REX_TEST_REAL_MODULES
                                    REX_VARIANTS_PROJECT_DIR="${_variants_dir}"
 )
-target_compile_definitions(
-  unit_tests PRIVATE REX_VARIANTS_HOOK_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ppc/variants_generated"
-)
+target_compile_definitions(unit_tests PRIVATE REX_VARIANTS_HOOK_DIR="${_rex_test_hook_dir}")
 add_dependencies(
   variants-generated-tests
   rexfilesystem

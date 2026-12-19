@@ -9,6 +9,8 @@
  */
 
 #include "rex_test.h"
+
+#include "fixture_dir.h"
 #include "temp_folder.h"
 
 #include <filesystem>
@@ -159,7 +161,7 @@ REX_TEST_CASE("The library folder is the folder the rexbase library was loaded f
   const std::filesystem::path folder = rex::platform::GetLibraryFolder();
   REQUIRE_FALSE(folder.empty());
   std::error_code ec;
-  CHECK(std::filesystem::equivalent(folder, std::filesystem::path(REX_TEST_BASE_FOLDER), ec));
+  CHECK(std::filesystem::equivalent(folder, rex::test::ResolveTestPath(REX_TEST_BASE_FOLDER), ec));
 }
 
 REX_TEST_CASE("A loose build keeps its files beside the executable when that folder is writable",

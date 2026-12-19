@@ -12,10 +12,22 @@
 
 #include <filesystem>
 
+#include <rex/platform/file.h>
+
 namespace rex::test {
 
+/**
+ * Resolves a path the build compiled into the tests.
+ *
+ * @param path An absolute path, or a path relative to the folder of the test executable.
+ * @return The path itself when it is absolute, otherwise the path under the executable folder.
+ */
+inline std::filesystem::path ResolveTestPath(const std::filesystem::path& path) {
+  return path.is_absolute() ? path : rex::platform::GetExecutableFolder() / path;
+}
+
 inline const std::filesystem::path& GetFixtureFolder() {
-  static const std::filesystem::path kFolder = REXGLUE_FIXTURE_DIR;
+  static const std::filesystem::path kFolder = ResolveTestPath(REXGLUE_FIXTURE_DIR);
   return kFolder;
 }
 

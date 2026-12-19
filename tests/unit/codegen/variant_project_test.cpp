@@ -11,6 +11,8 @@
 
 #include "rex_test.h"
 
+#include "fixture_dir.h"
+
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -38,7 +40,9 @@ REX_TEST_CASE("The project with two variants is written for the compile test", "
     folder = std::filesystem::path(*given);
   }
   const auto result = rex::test::GenerateVariantProject(
-      folder, {}, {}, std::format("hook_sources = [\"{}\"]\n", std::string(REX_VARIANTS_HOOK_DIR)));
+      folder, {}, {},
+      std::format("hook_sources = [\"{}\"]\n",
+                  rex::test::ResolveTestPath(REX_VARIANTS_HOOK_DIR).generic_string()));
   INFO((result ? std::string() : result.error().message));
   REQUIRE(result);
 
