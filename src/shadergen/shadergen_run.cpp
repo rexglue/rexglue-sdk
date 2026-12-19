@@ -546,15 +546,25 @@ struct HlslSummary {
   std::vector<RuleCount> literal_rules;
   /** The hashes of every shader the run parsed. */
   std::set<u64> hashes;
+  /** The vertex elements of every shader the run parsed, by hash, as keys from GetElementKey. */
+  std::map<u64, std::set<u32>> vertex_elements;
+  /** The lines of the errors one shader caused in a rule, in the order the run found them. */
+  std::vector<std::string> shader_errors;
 
-  [[nodiscard]] u32 CountUnusedRules() const {
-    u32 unused = 0;
+  /** Lines of an error for each rule without `allow_unused` that rewrote nothing in the run. */
+  [[nodiscard]] std::vector<std::string> GetUnusedRules() const {
+    std::vector<std::string> lines;
     for (const auto* group : {&compare_fetch, &literal_rules}) {
       for (const RuleCount& rule : *group) {
-        unused += (rule.IsUnused() && !rule.allow_unused) ? 1 : 0;
+        if (rule.IsUnused() && !rule.allow_unused) {
+          lines.push_back(std::format(
+              "{}: the rule rewrote nothing in the run; check its keys, or set allow_unused on a "
+              "rule that is meant to match nothing here",
+              rule.position));
+        }
       }
     }
-    return unused;
+    return lines;
   }
 
   /** The listed hashes of rules without `allow_unused` that no shader of the run has, as lines of
@@ -577,6 +587,65 @@ struct HlslSummary {
     return lines;
   }
 };
+
+/** True when the rule lists the shader of the container. */
+bool ListsShader(const RuleCount& rule, const ShaderContainer& container) {
+  return std::find(rule.listed.begin(), rule.listed.end(), container.GetHash()) !=
+         rule.listed.end();
+}
+
+/** The key of a vertex element or vertex input in a set. */
+u32 GetElementKey(ShaderUsage usage, u32 usage_index) {
+  return (static_cast<u32>(usage) << 8) | usage_index;
+}
+
+/**
+ * Checks the vertex input tables of the layout against the vertex elements of the run.
+ *
+ * @param summary The shaders the run parsed.
+ * @param layout The layout of the run.
+ * @param check_table True to check that a shader fetches every `vertex_input` entry. The run sets
+ * it when the table differs from the reference table.
+ * @return Lines of an error, one for each problem.
+ */
+std::vector<std::string> GetVertexInputErrors(const HlslSummary& summary,
+                                              const rex::xenos::ShaderBindingLayout& layout,
+                                              bool check_table) {
+  std::vector<std::string> lines;
+  const auto name = [](const rex::xenos::VertexInputBinding& input) {
+    return std::format("{}{}", GetUsageName(input.usage), input.usage_index);
+  };
+  for (size_t i = 0; i < layout.vertex_input_overrides.size(); ++i) {
+    const rex::xenos::VertexInputOverride& entry = layout.vertex_input_overrides[i];
+    const std::string position = std::format("[[vertex_input_override]] number {}", i + 1);
+    const auto shader = summary.vertex_elements.find(entry.shader_hash);
+    if (shader == summary.vertex_elements.end()) {
+      lines.push_back(std::format("{}: the shader {} is in no file of the run", position,
+                                  FormatHash(entry.shader_hash)));
+      continue;
+    }
+    for (const rex::xenos::VertexInputBinding& input : entry.inputs) {
+      if (!shader->second.count(GetElementKey(input.usage, input.usage_index))) {
+        lines.push_back(std::format("{}: the shader {} never fetches the input {}", position,
+                                    FormatHash(entry.shader_hash), name(input)));
+      }
+    }
+  }
+  if (check_table) {
+    for (size_t i = 0; i < layout.vertex_inputs.size(); ++i) {
+      const rex::xenos::VertexInputBinding& input = layout.vertex_inputs[i];
+      const u32 key = GetElementKey(input.usage, input.usage_index);
+      const bool fetched =
+          std::any_of(summary.vertex_elements.begin(), summary.vertex_elements.end(),
+                      [key](const auto& shader) { return shader.second.count(key) != 0; });
+      if (!fetched) {
+        lines.push_back(std::format("[[vertex_input]] number {}: no shader of the run fetches {}",
+                                    i + 1, name(input)));
+      }
+    }
+  }
+  return lines;
+}
 
 void PrintRuleCount(std::string& text, const RuleCount& rule) {
   text +=
@@ -745,6 +814,10 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
     const std::string hash = FormatHash(container.GetHash());
     if (translates) {
       hlsl_summary.hashes.insert(container.GetHash());
+      for (const auto& element : container.GetVertexElements()) {
+        hlsl_summary.vertex_elements[container.GetHash()].insert(
+            GetElementKey(element.usage, element.usage_index));
+      }
       rex::gpu::HlslShaderTranslator::RuleReport report;
       auto text = rex::gpu::HlslShaderTranslator::Translate(container, layout, &report);
       ++hlsl_summary.read;
@@ -774,11 +847,28 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
         }
         ++hlsl_summary.written;
         for (size_t i = 0; i < hlsl_summary.compare_fetch.size(); ++i) {
-          hlsl_summary.compare_fetch[i].Add(report.compare_fetch[i]);
-          hlsl_summary.compare_fetch[i].skipped += report.compare_fetch_skipped[i];
+          RuleCount& rule = hlsl_summary.compare_fetch[i];
+          rule.Add(report.compare_fetch[i]);
+          rule.skipped += report.compare_fetch_skipped[i];
+          if (report.compare_fetch_skipped[i]) {
+            hlsl_summary.shader_errors.push_back(std::format(
+                "{}: the shader {} has {} fetches beyond the limit of {} for one rule in one "
+                "shader",
+                rule.position, hash, report.compare_fetch_skipped[i],
+                rex::gpu::HlslShaderTranslator::kMaxCompareTaps));
+          }
+          if (!report.compare_fetch[i] && !rule.allow_unused && ListsShader(rule, container)) {
+            hlsl_summary.shader_errors.push_back(
+                std::format("{}: the rule rewrote nothing in the shader {}", rule.position, hash));
+          }
         }
         for (size_t i = 0; i < hlsl_summary.literal_rules.size(); ++i) {
-          hlsl_summary.literal_rules[i].Add(report.literal_rule[i]);
+          RuleCount& rule = hlsl_summary.literal_rules[i];
+          rule.Add(report.literal_rule[i]);
+          if (!report.literal_rule[i] && !rule.allow_unused && ListsShader(rule, container)) {
+            hlsl_summary.shader_errors.push_back(
+                std::format("{}: the rule rewrote nothing in the shader {}", rule.position, hash));
+          }
         }
       }
       continue;
@@ -819,72 +909,23 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
   if (translates) {
     PrintHlslSummary(hlsl_summary, print);
   }
-  u32 compile_failures = 0;
-  if (mode == ShaderRunMode::kBuild) {
-    BuildOutput build_output;
-    auto built = CompileShaders(build_input, build_output);
-    if (!built) {
-      return rex::Err<void>(built.error());
-    }
-    std::string text = "compile:\n";
-    text += std::format("  dxc: {}\n  dxc path: {}\n", build_output.dxc_version,
-                        build_output.dxc_path.generic_string());
-    std::string target_names;
-    for (ShaderTarget target : build_input.targets) {
-      target_names += (target_names.empty() ? "" : ", ");
-      target_names += GetShaderTargetName(target);
-    }
-    text += std::format("  targets: {}\n", target_names);
-    text += std::format("  shaders compiled: {} of {}\n", build_output.shaders.size(),
-                        build_input.shaders.size());
-    std::vector<const BuildShader*> by_hash;
-    by_hash.reserve(build_input.shaders.size());
-    for (const BuildShader& shader : build_input.shaders) {
-      by_hash.push_back(&shader);
-    }
-    std::sort(by_hash.begin(), by_hash.end(),
-              [](const BuildShader* a, const BuildShader* b) { return a->hash < b->hash; });
-    for (const BuildShader* shader : by_hash) {
-      text += std::format("  shader {} {}\n", shader->name,
-                          shader->type == ShaderContainerType::kVertex ? "vertex" : "pixel");
-    }
-    for (const std::string& failure : build_output.failures) {
-      text += std::format("error: {}\n", failure);
-    }
-    print(text);
-    if (build_report) {
-      build_report->dxc_version = build_output.dxc_version;
-      build_report->includes = build_output.includes;
-    }
-    compile_failures = static_cast<u32>(build_output.failures.size());
-    std::error_code error;
-    fs::create_directories(output, error);
-    if (!compile_failures) {
-      const rex::Result<ShaderCacheFiles> cache =
-          RenderShaderCache(build_output.shaders, build_input.targets);
-      if (!cache) {
-        return rex::Err<void>(cache.error());
+  std::vector<std::string> problems;
+  if (translates) {
+    problems = hlsl_summary.shader_errors;
+    const auto append = [&problems](const std::vector<std::string>& lines) {
+      problems.insert(problems.end(), lines.begin(), lines.end());
+    };
+    append(hlsl_summary.GetUnknownShaders());
+    append(hlsl_summary.GetUnusedRules());
+    append(GetVertexInputErrors(
+        hlsl_summary, layout,
+        layout.vertex_inputs != rex::xenos::MakeReferenceLayout().vertex_inputs));
+    if (!problems.empty()) {
+      std::string text;
+      for (const std::string& line : problems) {
+        text += std::format("error: {}\n", line);
       }
-      auto shared_header = RenderSharedConstantsHeader(layout);
-      if (!shared_header) {
-        return rex::Err<void>(shared_header.error());
-      }
-      // An object file of a target that was not built is written empty, so no stale objects stay.
-      const std::pair<fs::path, std::string_view> writes[] = {
-          {output / kShaderCacheDXILFileName,
-           {reinterpret_cast<const char*>(cache->dxil.data()), cache->dxil.size()}},
-          {output / kShaderCacheSPIRVFileName,
-           {reinterpret_cast<const char*>(cache->spirv.data()), cache->spirv.size()}},
-          {output / kShaderCacheFileName, cache->source},
-          {output / kSharedConstantsHeaderFileName, *shared_header},
-      };
-      for (const auto& [path, bytes] : writes) {
-        if (!WriteTextFile(path, std::string(bytes))) {
-          return rex::Err<void>(
-              rex::ErrorCategory::kIO,
-              std::format("the shader cache cannot be written to {}", path.generic_string()));
-        }
-      }
+      print(text);
     }
   }
   if (summary.failed || hlsl_summary.refused) {
@@ -892,30 +933,81 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
                           std::format("{} of {} files failed or were refused",
                                       summary.failed + hlsl_summary.refused, files.size()));
   }
-  if (translates) {
-    const std::vector<std::string> unknown = hlsl_summary.GetUnknownShaders();
-    if (!unknown.empty()) {
-      std::string text;
-      for (const std::string& line : unknown) {
-        text += std::format("error: {}\n", line);
-      }
-      print(text);
-      return rex::Err<void>(
-          rex::ErrorCategory::kConfig,
-          std::format("{} listed shaders are in no file of the run", unknown.size()));
-    }
+  if (!problems.empty()) {
+    return rex::Err<void>(rex::ErrorCategory::kConfig,
+                          std::format("{} problems with the rules of the layout", problems.size()));
   }
-  if (const u32 unused = hlsl_summary.CountUnusedRules()) {
-    return rex::Err<void>(
-        rex::ErrorCategory::kConfig,
-        std::format("{} layout rules matched nothing in the run; check their names, or set "
-                    "allow_unused on a rule that is meant to match nothing here",
-                    unused));
+  if (mode != ShaderRunMode::kBuild) {
+    return {};
   }
-  if (compile_failures) {
+
+  BuildOutput build_output;
+  auto built = CompileShaders(build_input, build_output);
+  if (!built) {
+    return rex::Err<void>(built.error());
+  }
+  std::string text = "compile:\n";
+  text += std::format("  dxc: {}\n  dxc path: {}\n", build_output.dxc_version,
+                      build_output.dxc_path.generic_string());
+  std::string target_names;
+  for (ShaderTarget target : build_input.targets) {
+    target_names += (target_names.empty() ? "" : ", ");
+    target_names += GetShaderTargetName(target);
+  }
+  text += std::format("  targets: {}\n", target_names);
+  text += std::format("  shaders compiled: {} of {}\n", build_output.shaders.size(),
+                      build_input.shaders.size());
+  std::vector<const BuildShader*> by_hash;
+  by_hash.reserve(build_input.shaders.size());
+  for (const BuildShader& shader : build_input.shaders) {
+    by_hash.push_back(&shader);
+  }
+  std::sort(by_hash.begin(), by_hash.end(),
+            [](const BuildShader* a, const BuildShader* b) { return a->hash < b->hash; });
+  for (const BuildShader* shader : by_hash) {
+    text += std::format("  shader {} {}\n", shader->name,
+                        shader->type == ShaderContainerType::kVertex ? "vertex" : "pixel");
+  }
+  for (const std::string& failure : build_output.failures) {
+    text += std::format("error: {}\n", failure);
+  }
+  print(text);
+  if (build_report) {
+    build_report->dxc_version = build_output.dxc_version;
+    build_report->includes = build_output.includes;
+  }
+  if (!build_output.failures.empty()) {
     return rex::Err<void>(
         rex::ErrorCategory::kFormat,
-        std::format("{} shaders failed to compile for a target", compile_failures));
+        std::format("{} shaders failed to compile for a target", build_output.failures.size()));
+  }
+
+  const rex::Result<ShaderCacheFiles> cache =
+      RenderShaderCache(build_output.shaders, build_input.targets);
+  if (!cache) {
+    return rex::Err<void>(cache.error());
+  }
+  auto shared_header = RenderSharedConstantsHeader(layout);
+  if (!shared_header) {
+    return rex::Err<void>(shared_header.error());
+  }
+  std::error_code error;
+  fs::create_directories(output, error);
+  // An object file of a target that was not built is written empty, so no stale objects stay.
+  const std::pair<fs::path, std::string_view> writes[] = {
+      {output / kShaderCacheDXILFileName,
+       {reinterpret_cast<const char*>(cache->dxil.data()), cache->dxil.size()}},
+      {output / kShaderCacheSPIRVFileName,
+       {reinterpret_cast<const char*>(cache->spirv.data()), cache->spirv.size()}},
+      {output / kShaderCacheFileName, cache->source},
+      {output / kSharedConstantsHeaderFileName, *shared_header},
+  };
+  for (const auto& [path, bytes] : writes) {
+    if (!WriteTextFile(path, std::string(bytes))) {
+      return rex::Err<void>(
+          rex::ErrorCategory::kIO,
+          std::format("the shader cache cannot be written to {}", path.generic_string()));
+    }
   }
   return {};
 }

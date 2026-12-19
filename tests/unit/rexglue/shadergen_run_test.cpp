@@ -1,0 +1,339 @@
+/**
+ * @file        tests/unit/rexglue/shadergen_run_test.cpp
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include "rex_test.h"
+
+#include <filesystem>
+#include <format>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "file_text.h"
+#include "gpu/microcode_builder.h"
+#include "gpu/shader_container_builder.h"
+#include "shadergen/dxc_tool.h"
+#include "shadergen/hlsl_translator.h"
+#include "shadergen/shadergen_cache.h"
+#include "shadergen/shadergen_run.h"
+#include "shadergen/shadergen_shared.h"
+#include "temp_folder.h"
+#include "xenos/shader/shader_container.h"
+
+namespace {
+
+namespace fs = std::filesystem;
+using namespace shader_test;
+using rexglue::cli::RunShadergen;
+using rexglue::cli::ShaderRunMode;
+using rexglue::cli::ShaderRunOptions;
+
+constexpr const char* kShadowFunction = "shadowCompare({texture}, {uv}, {ref})";
+
+bool Mentions(const std::string& text, const std::string& needle) {
+  return text.find(needle) != std::string::npos;
+}
+
+std::string FormatHash(rex::u64 hash) {
+  return std::format("{:016x}", hash);
+}
+
+/** What one run printed and returned. */
+struct RunResult {
+  rex::Result<void> result;
+  std::string text;
+};
+
+/** A folder of shader files and the layout for one run. */
+struct RunFolder {
+  rex::test::TempFolder folder;
+
+  /** Writes a shader file and returns the hash of its container. */
+  rex::u64 Add(const char* name, const Program& program, Fixture fixture) const {
+    fixture.microcode = program.Words();
+    const Built built = Build(fixture);
+    auto container = rex::xenos::ShaderContainer::Parse(built.bytes);
+    REQUIRE(container.has_value());
+    const fs::path path = folder.path / "in" / name;
+    fs::create_directories(path.parent_path());
+    rex::test::WriteText(path, std::string_view(reinterpret_cast<const char*>(built.bytes.data()),
+                                                built.bytes.size()));
+    return container->GetHash();
+  }
+
+  [[nodiscard]] fs::path GetOutput() const { return folder.path / "out"; }
+
+  RunResult Run(ShaderRunMode mode, const std::string& layout) const {
+    ShaderRunOptions options;
+    options.path = (folder.path / "in").generic_string();
+    options.output = GetOutput().generic_string();
+    if (!layout.empty()) {
+      const fs::path layout_path = folder.path / "layout.toml";
+      rex::test::WriteText(layout_path, layout);
+      options.layout = layout_path.generic_string();
+    }
+    RunResult run;
+    run.result = RunShadergen(mode, options, [&run](std::string_view text) { run.text += text; });
+    return run;
+  }
+};
+
+Fixture MakeShadowFixture() {
+  Fixture fixture;
+  fixture.vertex = false;
+  fixture.pixel_outputs = kPixelOutputColor0;
+  fixture.constants = {{"ShadowMap", ConstantRegisterSet::kSampler, 0, 1},
+                       {"Mask", ConstantRegisterSet::kSampler, 1, 1}};
+  return fixture;
+}
+
+TexFetchFields TapFetch(rex::u32 destination) {
+  TexFetchFields fetch;
+  fetch.destination = destination;
+  fetch.constant = 0;
+  fetch.destination_swizzle = FetchSwizzle(kX, kFetchKeep, kFetchKeep, kFetchKeep);
+  return fetch;
+}
+
+Alu TapCompare(rex::u32 destination, rex::u32 tap, rex::u32 ref) {
+  Alu alu;
+  alu.vector_opcode = AluVectorOpcode::kSgt;
+  alu.vector_dest = destination;
+  alu.vector_mask = 0b0001;
+  alu.src1_register = tap;
+  alu.src2_register = ref;
+  return alu;
+}
+
+/** Exports the register to color 0, so the trimmed shader keeps the instructions that wrote it. */
+Alu ExportColor(rex::u32 source) {
+  Alu alu;
+  alu.vector_dest = 0;
+  alu.vector_mask = 0b1111;
+  alu.export_data = true;
+  alu.src1_register = source;
+  alu.src2_register = source;
+  return alu;
+}
+
+/** A pixel shader with one fetch whose result a compare reads. */
+Program MakeTapProgram() {
+  Program program;
+  program.Add(Exec(0, 3, Sequence({true, false, false}), true));
+  program.AddBody(TapFetch(1));
+  program.AddBody(TapCompare(2, 1, 3));
+  program.AddBody(ExportColor(2));
+  return program;
+}
+
+/**
+ * A pixel shader with more fetches that feed a compare than one rule stores. Every compare writes
+ * r11, which the color export reads.
+ */
+Program MakeManyTapProgram() {
+  Program program;
+  for (rex::u32 i = 0; i < 3; ++i) {
+    program.Add(Exec(i * 6, 6, Sequence({true, false, true, false, true, false})));
+  }
+  program.Add(Exec(18, 1, Sequence({false}), true));
+  for (rex::u32 i = 0; i < 9; ++i) {
+    program.AddBody(TapFetch(1));
+    program.AddBody(TapCompare(11, 1, 10));
+  }
+  program.AddBody(ExportColor(11));
+  return program;
+}
+
+/** A pixel shader that has no fetch, so a compare rule cannot rewrite it. */
+Program MakeAddProgram() {
+  Alu alu;
+  alu.vector_opcode = AluVectorOpcode::kAdd;
+  alu.vector_dest = 0;
+  alu.vector_mask = 0b1111;
+  alu.export_data = true;
+  alu.src1_register = 0;
+  alu.src2_register = 1;
+  Program program;
+  program.Add(Exec(0, 1, Sequence({false}), true));
+  program.AddBody(alu);
+  return program;
+}
+
+/** A vertex shader with one fetch of a usage. */
+Program MakeVertexProgram() {
+  VtxFetchFields fetch;
+  fetch.destination = 1;
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true}), true));
+  program.AddBody(fetch);
+  return program;
+}
+
+Fixture MakeVertexFixture(ShaderUsage usage) {
+  Fixture fixture;
+  fixture.elements = {{usage, 0, 1}};
+  return fixture;
+}
+
+std::string MakeCompareRule(const std::vector<rex::u64>& hashes, const std::string& extra = "") {
+  std::string list;
+  for (const rex::u64 hash : hashes) {
+    list += std::format("{}\"0x{}\"", list.empty() ? "" : ", ", FormatHash(hash));
+  }
+  return std::format("[[compare_fetch]]\nshaders = [{}]\nregister = 1\nfunction = \"{}\"\n{}\n",
+                     list, kShadowFunction, extra);
+}
+
+constexpr const char* kPositionInput = "[[vertex_input]]\nusage = \"Position\"\nlocation = 0\n";
+
+}  // namespace
+
+REX_TEST_CASE("A compare rule that hits more fetches in one shader than it stores fails the run",
+              "[rexglue][shadergen]") {
+  RunFolder files;
+  const rex::u64 hash = files.Add("a.bin", MakeTapProgram(), MakeShadowFixture());
+  CHECK(files.Run(ShaderRunMode::kHlsl, MakeCompareRule({hash})).result);
+
+  RunFolder many;
+  const rex::u64 many_hash = many.Add("a.bin", MakeManyTapProgram(), MakeShadowFixture());
+  const RunResult run = many.Run(ShaderRunMode::kHlsl, MakeCompareRule({many_hash}));
+  REQUIRE_FALSE(run.result);
+  CHECK(run.result.error().category == rex::ErrorCategory::kConfig);
+  CHECK(Mentions(run.text, "error: [[compare_fetch]] number 1: the shader " +
+                               FormatHash(many_hash) + " has 1 fetches beyond the limit of " +
+                               std::to_string(rex::gpu::HlslShaderTranslator::kMaxCompareTaps)));
+}
+
+REX_TEST_CASE("A rule that lists a shader it rewrote nothing in fails the run",
+              "[rexglue][shadergen]") {
+  RunFolder files;
+  const rex::u64 tap_hash = files.Add("tap.bin", MakeTapProgram(), MakeShadowFixture());
+  const rex::u64 add_hash = files.Add("add.bin", MakeAddProgram(), MakeShadowFixture());
+  const std::vector<rex::u64> listed = {tap_hash, add_hash};
+
+  const RunResult run = files.Run(ShaderRunMode::kHlsl, MakeCompareRule(listed));
+  REQUIRE_FALSE(run.result);
+  CHECK(run.result.error().category == rex::ErrorCategory::kConfig);
+  CHECK(Mentions(run.text,
+                 "error: [[compare_fetch]] number 1: the rule rewrote nothing in the "
+                 "shader " +
+                     FormatHash(add_hash)));
+  CHECK_FALSE(Mentions(run.text, "rewrote nothing in the shader " + FormatHash(tap_hash)));
+
+  const RunResult allowed =
+      files.Run(ShaderRunMode::kHlsl, MakeCompareRule(listed, "allow_unused = true"));
+  CHECK(allowed.result);
+}
+
+REX_TEST_CASE("A vertex input override fails the run for an absent shader or an unfetched input",
+              "[rexglue][shadergen]") {
+  RunFolder files;
+  const rex::u64 hash =
+      files.Add("v.bin", MakeVertexProgram(), MakeVertexFixture(ShaderUsage::kPosition));
+  const auto make_override = [](rex::u64 shader, const char* usage) {
+    return std::format(
+        "{}\n[[vertex_input_override]]\nshader = \"0x{}\"\n\n[[vertex_input_override.input]]\n"
+        "usage = \"{}\"\nlocation = 4\n",
+        kPositionInput, FormatHash(shader), usage);
+  };
+  CHECK(files.Run(ShaderRunMode::kHlsl, make_override(hash, "Position")).result);
+
+  const RunResult absent = files.Run(ShaderRunMode::kHlsl, make_override(hash ^ 1, "Position"));
+  REQUIRE_FALSE(absent.result);
+  CHECK(absent.result.error().category == rex::ErrorCategory::kConfig);
+  CHECK(Mentions(absent.text, "error: [[vertex_input_override]] number 1: the shader " +
+                                  FormatHash(hash ^ 1) + " is in no file of the run"));
+
+  const RunResult unfetched = files.Run(ShaderRunMode::kHlsl, make_override(hash, "Normal"));
+  REQUIRE_FALSE(unfetched.result);
+  CHECK(unfetched.result.error().category == rex::ErrorCategory::kConfig);
+  CHECK(Mentions(unfetched.text, "error: [[vertex_input_override]] number 1: the shader " +
+                                     FormatHash(hash) + " never fetches the input Normal0"));
+}
+
+REX_TEST_CASE("A vertex input that no shader fetches fails the run", "[rexglue][shadergen]") {
+  RunFolder files;
+  files.Add("v.bin", MakeVertexProgram(), MakeVertexFixture(ShaderUsage::kPosition));
+  const std::string table =
+      std::string(kPositionInput) + "\n[[vertex_input]]\nusage = \"Normal\"\nlocation = 1\n";
+
+  const RunResult run = files.Run(ShaderRunMode::kHlsl, table);
+  REQUIRE_FALSE(run.result);
+  CHECK(run.result.error().category == rex::ErrorCategory::kConfig);
+  CHECK(Mentions(run.text,
+                 "error: [[vertex_input]] number 2: no shader of the run fetches "
+                 "Normal0"));
+  CHECK_FALSE(Mentions(run.text, "[[vertex_input]] number 1"));
+
+  // The reference table is not a rule of the project, so a run without a layout file passes.
+  CHECK(files.Run(ShaderRunMode::kHlsl, "").result);
+}
+
+REX_TEST_CASE("A run that fails a check or refuses a shader writes no cache files",
+              "[rexglue][shadergen]") {
+  const auto has_cache_files = [](const RunFolder& files) {
+    const fs::path out = files.GetOutput();
+    return fs::exists(out / rexglue::cli::kShaderCacheFileName) ||
+           fs::exists(out / rexglue::cli::kShaderCacheDXILFileName) ||
+           fs::exists(out / rexglue::cli::kShaderCacheSPIRVFileName) ||
+           fs::exists(out / rexglue::cli::kSharedConstantsHeaderFileName);
+  };
+
+  RunFolder unknown;
+  const rex::u64 hash = unknown.Add("a.bin", MakeAddProgram(), MakeShadowFixture());
+  const RunResult failed_check = unknown.Run(ShaderRunMode::kBuild, MakeCompareRule({hash ^ 1}));
+  REQUIRE_FALSE(failed_check.result);
+  CHECK(failed_check.result.error().category == rex::ErrorCategory::kConfig);
+  CHECK(Mentions(failed_check.text, "is in no file of the run"));
+  CHECK(fs::is_directory(unknown.GetOutput()));
+  CHECK_FALSE(has_cache_files(unknown));
+
+  RunFolder refused;
+  refused.Add("v.bin", MakeVertexProgram(), Fixture{});
+  const RunResult run = refused.Run(ShaderRunMode::kBuild, "");
+  REQUIRE_FALSE(run.result);
+  CHECK(run.result.error().category == rex::ErrorCategory::kFormat);
+  CHECK(Mentions(run.text, "refused "));
+  CHECK_FALSE(has_cache_files(refused));
+}
+
+REX_TEST_CASE("A build run that succeeds writes the cache files and the shared constants header",
+              "[rexglue][shadergen][dxc]") {
+  auto dxc = rexglue::cli::FindDxc({});
+  INFO((dxc ? std::string() : dxc.error().message));
+  REQUIRE(dxc);
+
+  RunFolder files;
+  files.Add("a.bin", MakeAddProgram(), MakeShadowFixture());
+  const RunResult run = files.Run(ShaderRunMode::kBuild, "");
+  INFO(run.text);
+  REQUIRE(run.result);
+
+  for (const char* name :
+       {rexglue::cli::kShaderCacheFileName, rexglue::cli::kShaderCacheDXILFileName,
+        rexglue::cli::kShaderCacheSPIRVFileName, rexglue::cli::kSharedConstantsHeaderFileName}) {
+    INFO(name);
+    const fs::path path = files.GetOutput() / name;
+    REQUIRE(fs::is_regular_file(path));
+    CHECK(fs::file_size(path) > 0);
+  }
+}
+
+REX_TEST_CASE("A refused shader does not hide the errors of the layout rules",
+              "[rexglue][shadergen]") {
+  RunFolder files;
+  const rex::u64 hash = files.Add("v.bin", MakeVertexProgram(), Fixture{});
+  const RunResult run = files.Run(ShaderRunMode::kHLSL, MakeCompareRule({hash ^ 1}));
+  REQUIRE_FALSE(run.result);
+  CHECK(run.result.error().category == rex::ErrorCategory::kFormat);
+  CHECK(Mentions(run.text, "refused "));
+  CHECK(Mentions(run.text, "error: [[compare_fetch]] number 1: the shader " + FormatHash(hash ^ 1) +
+                               " is in no file of the run"));
+}

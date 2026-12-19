@@ -264,7 +264,7 @@ The back end follows the fetches and the compares of one listed shader in progra
 - A vector greater-than or greater-or-equal compare whose first operand is a register that holds a tap in every component the result needs is emitted for each of those components as a call of the function. The result register must differ from both operand registers, and the first operand has no negation or absolute value.
 - Any other compare is emitted as it is, and so is a fetch that a tap does not cover.
 
-One rule stores at most eight fetches in one shader, and the saved coordinates live in an array of eight `float2` values in the shader. A ninth fetch is emitted as an ordinary fetch, and a compare that reads it is emitted as an ordinary compare. The summary reports how many fetches went beyond the limit.
+One rule stores at most eight fetches in one shader, and the saved coordinates live in an array of eight `float2` values in the shader. A shader with a ninth fetch for one rule fails the run. See [Rule Checks](#rule-checks).
 
 A compare of one tap in the fifth sample reads:
 
@@ -342,8 +342,14 @@ The command checks every rule to catch a wrong hash or register:
 
 - A key the layout does not have, a placeholder an expression does not take and a brace that never closes are errors. The message names the key, the position of the rule in the file and the set that is allowed.
 - A rule that lists a hash that no file of the run holds is an error, unless the rule sets `allow_unused`. The message gives the position of the rule and the hash.
+- A rule that lists a shader of the run and rewrites nothing in it is an error, unless the rule sets `allow_unused`.
 - A rule that matched nothing in the whole run is marked `unused` in the summary, and the command exits with an error. A rule that is meant to match nothing in some runs sets `allow_unused = true`.
+- A compare rule that meets more than eight fetches in one shader is an error, with or without `allow_unused`.
+- A `[[vertex_input_override]]` whose hash no file of the run holds, or that lists an input the shader never fetches, is an error.
+- A `[[vertex_input]]` entry that no shader of the run fetches is an error. The command checks this when the layout's table differs from the reference table.
 - The summary prints one line for each rule with the number of shaders it applied to and the number of rewrites it made, as in the example above.
+
+The command prints one `error:` line for each problem and then fails. `shadergen hlsl` writes each HLSL file as it translates the shader. `shadergen build` and codegen write the cache files only when no shader is refused, every check passes and every shader compiles.
 
 The hashes and registers a rule needs come from `shadergen info` and `shadergen disasm`. `info` prints the hash of every shader and each float literal with its value and its 32 bit pattern in hexadecimal, four floats to a register in the order x, y, z, w from the first register of the entry.
 

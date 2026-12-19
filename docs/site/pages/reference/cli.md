@@ -338,7 +338,7 @@ The command writes one `.hlsl` file per shader, named by its hash, and beside th
 
 A shader that uses a feature the back end does not translate is refused, and the command prints one line with the hash, the path and the feature. A folder can hold one shader in several files. The command translates and writes a shader once for each hash, and the files that repeat it are skipped. When two files have the same hash and a different content, the command names both files and fails. After the run the command prints a summary with the number of files read, the number of files that repeat a shader, the number of distinct shaders written, the number refused and a count for each feature. The exit code is nonzero when a shader is refused or a file cannot be parsed or written.
 
-The summary has one line for each rule of the layout with the number of shaders it applied to and the number of rewrites it made. A rule that matched nothing is marked `unused` and makes the exit code nonzero unless it sets `allow_unused`. See [Rule Checks](shader-layout.md#rule-checks).
+The summary has one line for each rule of the layout with the number of shaders it applied to and the number of rewrites it made. A rule that matched nothing is marked `unused`. A rule that fails a check makes the exit code nonzero. See [Rule Checks](shader-layout.md#rule-checks).
 
 ## `shadergen build`
 
