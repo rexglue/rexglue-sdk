@@ -31,6 +31,18 @@
 
 namespace {
 
+#if !REX_PLATFORM_WIN32
+// An Android app runs in a process the zygote started from app_process, and every such process is a
+// packaged app.
+bool IsAndroidAppProcess() {
+#if REX_PLATFORM_ANDROID
+  return rex::platform::GetExecutablePath().filename().string().starts_with("app_process");
+#else
+  return false;
+#endif
+}
+#endif
+
 class EnvGuard {
  public:
   EnvGuard(std::string name, const std::optional<std::string>& value) : name_(std::move(name)) {
@@ -133,6 +145,17 @@ REX_TEST_CASE("The user folder follows XDG_DATA_HOME and treats an empty one as 
 }
 #endif
 
+#if REX_PLATFORM_ANDROID
+REX_TEST_CASE("An Android app process is a packaged app and keeps its files in the config folder",
+              "[base][paths]") {
+  CHECK(rex::platform::IsPackagedApp() == IsAndroidAppProcess());
+  if (IsAndroidAppProcess()) {
+    CHECK(rex::platform::GetAppRoot("hostpathtest") ==
+          rex::platform::GetUserConfigFolder("hostpathtest"));
+  }
+}
+#endif
+
 #if !REX_PLATFORM_WIN32
 REX_TEST_CASE("An AppImage run is a packaged app and keeps its files in the user config folder",
               "[base][paths]") {
@@ -140,7 +163,7 @@ REX_TEST_CASE("An AppImage run is a packaged app and keeps its files in the user
   EnvGuard xdg("XDG_CONFIG_HOME", folder.path.string());
   {
     EnvGuard appimage("APPIMAGE", std::nullopt);
-    CHECK_FALSE(rex::platform::IsPackagedApp());
+    CHECK(rex::platform::IsPackagedApp() == IsAndroidAppProcess());
   }
   EnvGuard appimage("APPIMAGE", "/tmp/hostpathtest.AppImage");
   CHECK(rex::platform::IsPackagedApp());

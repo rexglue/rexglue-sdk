@@ -51,7 +51,8 @@ REX_API std::filesystem::path GetUserFolder();
 /**
  * Reports whether the application runs from a read only package.
  *
- * @return True for an AppImage or a macOS app bundle, false on Windows and for a loose build.
+ * @return True for an AppImage, a macOS app bundle or an Android app, false on Windows and for
+ *         a loose build.
  */
 [[nodiscard]] REX_API bool IsPackagedApp();
 
