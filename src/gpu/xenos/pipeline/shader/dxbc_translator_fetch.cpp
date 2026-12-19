@@ -1663,6 +1663,8 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
     dxbc::Src add_exponent_src(dxbc::Src::R(exp_adjust_temp, dxbc::Src::kYYYY));
     a_.OpIBFE(exp_adjust_dest, dxbc::Src::LU(6), dxbc::Src::LU(13),
               RequestTextureFetchConstantWord(tfetch_index, 3));
+    // A multiplication by 1 would flush denormals and quiet signaling NaNs.
+    a_.OpIf(true, exp_adjust_src);
     // The swizzle's constant 1 isn't biased.
     const u32 is_constant_temp = PushSystemTemp();
     dxbc::Src is_constant_src(dxbc::Src::R(is_constant_temp));
@@ -1690,6 +1692,7 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
       a_.OpMul(result_dest, result_src, dxbc::Src::R(component_scale_temp));
       PopSystemTemp();
     }
+    a_.OpEndIf();
     a_.OpEndIf();
     PopSystemTemp(2);
   }

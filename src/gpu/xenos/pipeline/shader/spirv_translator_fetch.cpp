@@ -2213,6 +2213,11 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
             bias(component);
           }
         };
+        // A multiplication by 1 would flush denormals and quiet signaling NaNs.
+        const std::array<spv::Id, 4> result_unbiased = std::to_array(result);
+        SPIRVBuilder::IfBuilder if_biased(
+            builder_->createBinOp(spv::OpINotEqual, type_bool, exponent_bias, const_int_0_),
+            spv::SelectionControlDontFlattenMask, *builder_);
         std::array<spv::Id, 4> result_added = {}, result_multiplied = {};
         // Uniform, so branching.
         SPIRVBuilder::IfBuilder if_add_exponent(
@@ -2247,6 +2252,11 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
         for_each_component([&](u32 component) {
           result[component] =
               if_add_exponent.CreateMergePhi(result_added[component], result_multiplied[component]);
+        });
+        if_biased.MakeEndIf();
+        for_each_component([&](u32 component) {
+          result[component] =
+              if_biased.CreateMergePhi(result[component], result_unbiased[component]);
         });
       }
     }
