@@ -56,6 +56,7 @@ static_assert(sizeof(off_t) == 8);
 namespace rex {
 namespace memory {
 
+#if !REX_PLATFORM_ANDROID
 /** Builds a shm_open name from a path, hashing long names on macOS (31 character limit). */
 static std::string BuildSHMName(const std::filesystem::path& path) {
   std::string name = path.string();
@@ -77,6 +78,7 @@ static std::string BuildSHMName(const std::filesystem::path& path) {
 #endif
   return name;
 }
+#endif
 
 size_t GetPageSize() {
   return getpagesize();
@@ -372,7 +374,8 @@ void RemoveStaleFileMappings([[maybe_unused]] std::string_view prefix) {
 #endif
 }
 
-void CloseFileMappingHandle(FileMappingHandle handle, const std::filesystem::path& path) {
+void CloseFileMappingHandle(FileMappingHandle handle,
+                            [[maybe_unused]] const std::filesystem::path& path) {
   close(handle);
 #if !REX_PLATFORM_ANDROID
   auto full_path = BuildSHMName(path);
