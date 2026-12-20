@@ -333,6 +333,14 @@ install(
         ${CMAKE_CURRENT_SOURCE_DIR}/cmake/rexglue_host_alloc_stub.cpp
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/rexglue
 )
+if (ANDROID)
+  install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/cmake/rexglue_android.cmake
+          DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/rexglue
+  )
+  install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/cmake/android
+          DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/rexglue
+  )
+endif ()
 
 # Export targets with rex:: namespace
 install(

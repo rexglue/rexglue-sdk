@@ -9,9 +9,10 @@ else ()
   set(_rexglue_android_api ${CMAKE_SYSTEM_VERSION})
 endif ()
 
+# The SDK source tree and the installed package hold these files in the folder of this file.
 set(_rexglue_android_manifest "${CMAKE_CURRENT_LIST_DIR}/android/AndroidManifest.xml.in")
 set(_rexglue_android_activity
-    "${CMAKE_CURRENT_LIST_DIR}/../src/app/android/java/dev/rexglue/app/ReXActivity.java"
+    "${CMAKE_CURRENT_LIST_DIR}/android/java/dev/rexglue/app/ReXActivity.java"
 )
 
 # Sets the _rexglue_android_* variables in the parent scope to the files an APK build runs. They are
@@ -123,7 +124,9 @@ function (_rexglue_add_android_dex)
       DEPENDS "${dex}"
       COMMENT "Android classes.dex"
     )
-    add_dependencies(rexglue_android_dex SDL3-jar)
+    if (TARGET SDL3-jar)
+      add_dependencies(rexglue_android_dex SDL3-jar)
+    endif ()
   endif ()
   set(_rexglue_android_dex
       "${dex}"
@@ -162,11 +165,13 @@ function (_rexglue_android_debug_keystore)
   )
 endfunction ()
 
-# Sets out_files in the parent scope to the native libraries of an APK and out_targets to the
-# targets among them. They are the library target, the shared SDL3 library, libc++_shared.so of the
-# NDK, every file rexglue_get_runtime_files lists for the target and every entry of the list named
-# by extra, which holds targets and file paths.
-function (_rexglue_android_apk_libraries target_name extra out_files out_targets)
+# Sets out_files in the parent scope to the native libraries of an APK, out_depends to the files
+# among them that exist before the library target builds, and out_targets to the targets this build
+# creates among them. The libraries are the library target, the shared SDL3 library,
+# libc++_shared.so of the NDK, every file rexglue_get_runtime_files lists for the target and every
+# entry of the list named by extra, which holds targets and file paths. The library target copies
+# the files of rexglue_get_runtime_files after its link, and a dependency on the target orders them.
+function (_rexglue_android_apk_libraries target_name extra out_files out_depends out_targets)
   set(files "$<TARGET_FILE:${target_name}>" "$<TARGET_FILE:SDL3::SDL3-shared>")
   set(triple "${CMAKE_LIBRARY_ARCHITECTURE}")
   if (NOT triple)
@@ -177,22 +182,30 @@ function (_rexglue_android_apk_libraries target_name extra out_files out_targets
     message(FATAL_ERROR "rexglue_add_android_apk: ${stl} is missing")
   endif ()
   list(APPEND files "${stl}")
-  rexglue_get_runtime_files(${target_name} runtime_files)
-  list(APPEND files ${runtime_files})
-  set(targets ${target_name} SDL3-shared)
+  set(targets ${target_name})
+  if (TARGET SDL3-shared)
+    list(APPEND targets SDL3-shared)
+  endif ()
   foreach (library IN LISTS ${extra})
     if (TARGET ${library})
       list(APPEND files "$<TARGET_FILE:${library}>")
       get_target_property(aliased ${library} ALIASED_TARGET)
+      get_target_property(imported ${library} IMPORTED)
       if (aliased)
         list(APPEND targets ${aliased})
-      else ()
+      elseif (NOT imported)
         list(APPEND targets ${library})
       endif ()
     else ()
       list(APPEND files "${library}")
     endif ()
   endforeach ()
+  set(${out_depends}
+      "${files}"
+      PARENT_SCOPE
+  )
+  rexglue_get_runtime_files(${target_name} runtime_files)
+  list(APPEND files ${runtime_files})
   set(${out_files}
       "${files}"
       PARENT_SCOPE
@@ -204,11 +217,31 @@ function (_rexglue_android_apk_libraries target_name extra out_files out_targets
 endfunction ()
 
 # Writes <dir>/<config>/AndroidManifest.xml for each configuration. The activity loads the library
-# target first and the shared SDL3 library after it.
+# target first and the shared SDL3 library after it. The SDL3 library of an installed package is an
+# imported target with no output name, and its name comes from the file name of its first imported
+# configuration.
 function (_rexglue_android_apk_manifest dir target_name apk_package apk_label)
-  set(apk_libraries
-      "$<TARGET_FILE_BASE_NAME:${target_name}>,$<TARGET_FILE_BASE_NAME:SDL3::SDL3-shared>"
-  )
+  get_target_property(sdl_imported SDL3::SDL3-shared IMPORTED)
+  if (sdl_imported)
+    get_target_property(sdl_configs SDL3::SDL3-shared IMPORTED_CONFIGURATIONS)
+    set(sdl_file "")
+    if (sdl_configs)
+      list(GET sdl_configs 0 sdl_config)
+      string(TOUPPER "${sdl_config}" sdl_config)
+      get_target_property(sdl_file SDL3::SDL3-shared IMPORTED_LOCATION_${sdl_config})
+    endif ()
+    if (NOT sdl_file)
+      get_target_property(sdl_file SDL3::SDL3-shared IMPORTED_LOCATION)
+    endif ()
+    if (NOT sdl_file)
+      message(FATAL_ERROR "rexglue_add_android_apk: SDL3::SDL3-shared has no library file")
+    endif ()
+    cmake_path(GET sdl_file STEM sdl_name)
+    string(REGEX REPLACE "^lib" "" sdl_name "${sdl_name}")
+  else ()
+    set(sdl_name "$<TARGET_FILE_BASE_NAME:SDL3::SDL3-shared>")
+  endif ()
+  set(apk_libraries "$<TARGET_FILE_BASE_NAME:${target_name}>,${sdl_name}")
   configure_file("${_rexglue_android_manifest}" "${dir}/AndroidManifest.xml.in" @ONLY)
   file(
     GENERATE
@@ -247,7 +280,9 @@ function (rexglue_add_android_apk apk_name)
   _rexglue_find_android_tools()
   _rexglue_add_android_dex()
   _rexglue_android_debug_keystore()
-  _rexglue_android_apk_libraries(${arg_TARGET} arg_LIBRARIES libraries library_targets)
+  _rexglue_android_apk_libraries(
+    ${arg_TARGET} arg_LIBRARIES libraries library_files library_targets
+  )
   set(dir "${CMAKE_CURRENT_BINARY_DIR}/${apk_name}")
   _rexglue_android_apk_manifest("${dir}" ${arg_TARGET} "${arg_PACKAGE}" "${arg_LABEL}")
 
@@ -272,7 +307,7 @@ function (rexglue_add_android_apk apk_name)
       --key-pass pass:android --ks-key-alias androiddebugkey --out "${out}/${apk_name}.apk"
       "${out}/aligned.apk"
     DEPENDS "${out}/AndroidManifest.xml" "${_rexglue_android_dex}" "${_rexglue_android_keystore}"
-            ${libraries}
+            ${library_files}
     COMMENT "Packaging ${apk_name}.apk"
     COMMAND_EXPAND_LISTS VERBATIM
   )

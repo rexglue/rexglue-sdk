@@ -1,5 +1,5 @@
 /**
- * @file        src/app/android/java/dev/rexglue/app/ReXActivity.java
+ * @file        cmake/android/java/dev/rexglue/app/ReXActivity.java
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.
