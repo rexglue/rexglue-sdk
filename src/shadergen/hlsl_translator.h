@@ -364,7 +364,7 @@ class HLSLShaderTranslator final : public ShaderTranslator {
    */
   void AddKill(const char* condition, std::vector<std::string>& lines);
 
-  // Compare fetch rules, in hlsl_translator_fetch.cpp.
+  // Compare fetch rules, in hlsl_translator_texture.cpp.
   /**
    * Converts a vertex element to a float4 by its layout entry. Declares a temporary when the
    * element swizzle needs one.

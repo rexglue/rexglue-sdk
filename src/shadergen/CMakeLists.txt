@@ -4,8 +4,9 @@
 set(SHADERGEN_SOURCES
     hlsl_translator.cpp
     hlsl_translator_alu.cpp
-    hlsl_translator_fetch.cpp
     hlsl_translator_flow.cpp
+    hlsl_translator_texture.cpp
+    hlsl_translator_vertex.cpp
     shader_binding_layout.cpp
     shadergen_layout.cpp
     shadergen_build.cpp
