@@ -81,7 +81,7 @@ REX_TEST_CASE("The plain vector operations of a pixel shader take the run-time f
   }
 }
 
-REX_TEST_CASE("Sums and products are the integer functions in a vertex shader",
+REX_TEST_CASE("Sums and products are the integer functions in a vertex shader and in exact mode",
               "[gpu][shader][hlsl]") {
   struct Case {
     AluVectorOpcode opcode;
@@ -100,7 +100,7 @@ REX_TEST_CASE("Sums and products are the integer functions in a vertex shader",
     bool is_exact;
     bool is_pixel;
   };
-  for (const Mode mode : {Mode{false, false}, Mode{true, false}}) {
+  for (const Mode mode : {Mode{false, false}, Mode{true, false}, Mode{true, true}}) {
     for (const Case& test : cases) {
       INFO(test.expected);
       ShaderBindingLayout layout = MakeReferenceLayout();
@@ -366,8 +366,9 @@ REX_TEST_CASE("The scalar estimates, max and min take the run-time forms in both
   }
 }
 
-REX_TEST_CASE("The scalar sums and products are the integer functions in a vertex shader",
-              "[gpu][shader][hlsl]") {
+REX_TEST_CASE(
+    "The scalar sums and products are the integer functions in a vertex shader and in exact mode",
+    "[gpu][shader][hlsl]") {
   struct Case {
     AluScalarOpcode opcode;
     const char* expected;
@@ -386,7 +387,7 @@ REX_TEST_CASE("The scalar sums and products are the integer functions in a verte
     bool is_exact;
     bool is_pixel;
   };
-  for (const Mode mode : {Mode{false, false}, Mode{true, false}}) {
+  for (const Mode mode : {Mode{false, false}, Mode{true, false}, Mode{true, true}}) {
     ShaderBindingLayout layout = MakeReferenceLayout();
     layout.exact_arithmetic = mode.is_exact;
     const Fixture fixture = mode.is_pixel ? Pixel() : Fixture{};
@@ -489,6 +490,9 @@ REX_TEST_CASE("A scalar operation with a constant takes the constant as its left
   const Emitted pixel = Emit(One(alu), pixel_fixture);
   REQUIRE(pixel.ok);
   CHECK_HAS(pixel.text, "s = rexMul(g_Scale.x, r");
+  const Emitted exact = EmitExact(One(alu), pixel_fixture);
+  REQUIRE(exact.ok);
+  CHECK_HAS(exact.text, "s = asfloat(rexMulBits(asuint(g_Scale.x), asuint(r");
 }
 
 REX_TEST_CASE("Both halves of a paired instruction compute before either is stored",

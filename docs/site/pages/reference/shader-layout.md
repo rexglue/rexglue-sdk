@@ -17,7 +17,7 @@ Every key is optional. A key that is missing keeps its reference value, and a ke
 | Key | Default | Meaning |
 |---|---|---|
 | `header` | `rexglue_shader.hlsli` | The file every emitted shader includes. The command serves the reference header as `rexglue_shader.hlsli`. A project header includes it or defines the [names the emitted files use](#names-the-header-provides). |
-| `exact_arithmetic` | `false` | Selects the console arithmetic. A vertex shader computes sums, products and dot products bit for bit as the console does. Both stages follow the console for a product with zero, max and min, and round exp, log, reciprocal, reciprocal square root and square root as the console does. The default emits plain HLSL. |
+| `exact_arithmetic` | `false` | Selects the console arithmetic in both stages. Without it, the emitted arithmetic equals that of the run-time translators. A vertex shader computes sums, products and dot products bit for bit as the console does, and a pixel shader computes them with host float operations. With it, a pixel shader computes them bit for bit too. Operand absolute value and negation then change the float bits, and the address register, `muls_prev2` and `max4` follow the console rules. |
 | `trim_output` | `true` | Leaves out registers and components nothing reads, constants nothing uses and the temporaries of an instruction that writes one value. The shader computes the same values. `false` emits every instruction as the hardware executes it, for comparing outputs. |
 | `bool_macro` | `BOOL_BIT` | The macro that tests a bool constant by its index in the unified file of 256 bools. Vertex bools are 0 to 127 and pixel bools 128 to 255. |
 | `loop_constant_expression` | empty | The `int4` expression for a loop constant the shader does not define as a literal. `{index}` is replaced by the register index. When empty, a shader that reads such a loop constant is refused. |
@@ -382,8 +382,8 @@ The emitted files rely on these names, and the reference header defines all of t
 - The descriptor heaps `g_Texture2DDescriptorHeap`, `g_Texture3DDescriptorHeap`, `g_TextureCubeDescriptorHeap`, `g_Texture2DArrayDescriptorHeap` and `g_SamplerDescriptorHeap`, and the functions `getTexture2DDimensions`, `getTexture3DDimensions`, `getTexture2DArrayDimensions` and `getTextureCubeDimensions`.
 - `REX_TEXTURE_FETCH(slot)`, which loads the six words of a texture fetch constant.
 - `tfetch2D`, `tfetch3D`, `tfetchCube`, `getWeights2D`, `getWeights3D` and `cube`. Each fetch function takes the texture fetch constant that `REX_TEXTURE_FETCH(slot)` loads after the sampler index.
-- `rexAddress`, which turns a value into the address register as the console does.
-- The arithmetic functions that shaders with `exact_arithmetic` call. A project header that replaces the reference header defines them.
+- `rexAddress`, which limits a rounded value to -256 to 256 and turns it into the address register.
+- The arithmetic functions the emitted shaders call. A project header that replaces the reference header defines them.
   - `rexMul`, `rexMax`, `rexMin` and `rexMaxNum`
   - `rexLogc`, `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc`, `rexRsqf` and `rexReduceFloatPrecision`
   - `rexAddBits`, `rexMulBits`, `rexMadBits`, `rexDot2Bits`, `rexDot3Bits` and `rexDot4Bits`, which take and return the bits of floats as `uint`

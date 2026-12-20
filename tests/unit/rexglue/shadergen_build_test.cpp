@@ -774,7 +774,7 @@ REX_TEST_CASE("Shaders with every exact arithmetic operation compile to DXIL and
   for (const bool vertex : {true, false}) {
     const std::string text = TranslateFixture(MakeALUProgram(MakeArithmeticInstructions(vertex)),
                                               MakeStageFixture(vertex), layout);
-    CHECK(Mentions(text, vertex ? "asfloat(rexDot4Bits(" : "precise float4 p = rexMul("));
+    CHECK(Mentions(text, "asfloat(rexDot4Bits("));
     CHECK(Mentions(text, "rexMaxNum("));
     CHECK(Mentions(text, "rexRsqf("));
     const std::string name = vertex ? "exact_vertex" : "exact_pixel";

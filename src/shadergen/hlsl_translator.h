@@ -78,10 +78,11 @@ inline constexpr u32 kHLSLTranslatorRevision = 3;
  * - The functions `tfetch2DLod`, `tfetch3DLod` and `tfetchCubeLod`, which sample at an explicit
  *   LOD, and `tfetch2DBias`, `tfetch3DBias` and `tfetchCubeBias`, which add a bias to the computed
  *   LOD. The LOD or the bias is the last argument.
- * - With `exact_arithmetic`, the functions `rexMul`, `rexMax`, `rexMin`, `rexMaxNum`,
- *   `rexReduceFloatPrecision`, `rexLogc`, `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc`, `rexRsqf` and
- *   `rexAddress`. A vertex shader calls `rexAddBits`, `rexMulBits`, `rexMadBits`, `rexDot2Bits`,
- *   `rexDot3Bits` and `rexDot4Bits` too, which take and return float bits.
+ * - The functions `rexMul`, `rexMax`, `rexMin`, `rexMaxNum`, `rexReduceFloatPrecision`, `rexLogc`,
+ *   `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc`, `rexRsqf` and `rexAddress`, and `rexAddBits`,
+ *   `rexMulBits`, `rexMadBits`, `rexDot2Bits`, `rexDot3Bits`, `rexDot4Bits` and
+ *   `rexFloat16DecodeBits`, which take and return float bits. The stage, the vertex formats and
+ *   `exact_arithmetic` select which of them a shader calls.
  *
  * A vertex shader starts with the vertex index of the console in component x of register 0, as a
  * float. The index is `SV_VertexID` plus `g_VertexIndexOffset`, cut to 24 bits and limited to the
@@ -410,8 +411,10 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   const xenos::ShaderContainer& container_;
   const xenos::ShaderBindingLayout& layout_;
   bool is_pixel_ = false;
+  /** The console arithmetic of the layout, in place of the run-time rules. */
   bool is_exact_ = false;
-  /** True in a vertex shader, whose sums and products are the integer functions. */
+  /** True when sums and products are the integer functions, in a vertex shader and in exact mode.
+   */
   bool integer_sums_ = false;
   u64 hash_ = 0;
 

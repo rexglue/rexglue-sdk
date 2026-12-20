@@ -940,9 +940,8 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
                              "it or defines the names the emitted files use.",
                              &ShaderBindingLayout::header));
     list.push_back(BoolKey("exact_arithmetic",
-                           "Selects the console arithmetic, with bit exact sums and products "
-                           "in vertex shaders and the console rules for zero products, max, "
-                           "min and rounded transcendentals.",
+                           "Selects the console arithmetic in both stages. Off, the arithmetic "
+                           "equals that of the run-time translators.",
                            &ShaderBindingLayout::exact_arithmetic));
     list.push_back(BoolKey("trim_output",
                            "Leaves out registers, components and constants nothing reads. False "

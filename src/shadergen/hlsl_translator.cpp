@@ -697,7 +697,7 @@ void HLSLShaderTranslator::EndInstructionPredicate(bool is_predicated) {
 void HLSLShaderTranslator::StartTranslation() {
   is_pixel_ = IsPixelShader();
   is_exact_ = layout_.exact_arithmetic;
-  integer_sums_ = !is_pixel_;
+  integer_sums_ = is_exact_ || !is_pixel_;
   hash_ = container_.GetHash();
 
   const auto lists_shader = [this](const std::vector<u64>& shaders) {
