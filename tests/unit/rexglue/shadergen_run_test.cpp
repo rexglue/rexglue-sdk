@@ -199,16 +199,16 @@ REX_TEST_CASE("A compare rule that hits more fetches in one shader than it store
               "[rexglue][shadergen]") {
   RunFolder files;
   const rex::u64 hash = files.Add("a.bin", MakeTapProgram(), MakeShadowFixture());
-  CHECK(files.Run(ShaderRunMode::kHlsl, MakeCompareRule({hash})).result);
+  CHECK(files.Run(ShaderRunMode::kHLSL, MakeCompareRule({hash})).result);
 
   RunFolder many;
   const rex::u64 many_hash = many.Add("a.bin", MakeManyTapProgram(), MakeShadowFixture());
-  const RunResult run = many.Run(ShaderRunMode::kHlsl, MakeCompareRule({many_hash}));
+  const RunResult run = many.Run(ShaderRunMode::kHLSL, MakeCompareRule({many_hash}));
   REQUIRE_FALSE(run.result);
   CHECK(run.result.error().category == rex::ErrorCategory::kConfig);
   CHECK(Mentions(run.text, "error: [[compare_fetch]] number 1: the shader " +
                                FormatHash(many_hash) + " has 1 fetches beyond the limit of " +
-                               std::to_string(rex::gpu::HlslShaderTranslator::kMaxCompareTaps)));
+                               std::to_string(rex::gpu::HLSLShaderTranslator::kMaxCompareTaps)));
 }
 
 REX_TEST_CASE("A rule that lists a shader it rewrote nothing in fails the run",
@@ -218,7 +218,7 @@ REX_TEST_CASE("A rule that lists a shader it rewrote nothing in fails the run",
   const rex::u64 add_hash = files.Add("add.bin", MakeAddProgram(), MakeShadowFixture());
   const std::vector<rex::u64> listed = {tap_hash, add_hash};
 
-  const RunResult run = files.Run(ShaderRunMode::kHlsl, MakeCompareRule(listed));
+  const RunResult run = files.Run(ShaderRunMode::kHLSL, MakeCompareRule(listed));
   REQUIRE_FALSE(run.result);
   CHECK(run.result.error().category == rex::ErrorCategory::kConfig);
   CHECK(Mentions(run.text,
@@ -228,7 +228,7 @@ REX_TEST_CASE("A rule that lists a shader it rewrote nothing in fails the run",
   CHECK_FALSE(Mentions(run.text, "rewrote nothing in the shader " + FormatHash(tap_hash)));
 
   const RunResult allowed =
-      files.Run(ShaderRunMode::kHlsl, MakeCompareRule(listed, "allow_unused = true"));
+      files.Run(ShaderRunMode::kHLSL, MakeCompareRule(listed, "allow_unused = true"));
   CHECK(allowed.result);
 }
 
@@ -243,15 +243,15 @@ REX_TEST_CASE("A vertex input override fails the run for an absent shader or an 
         "usage = \"{}\"\nlocation = 4\n",
         kPositionInput, FormatHash(shader), usage);
   };
-  CHECK(files.Run(ShaderRunMode::kHlsl, make_override(hash, "Position")).result);
+  CHECK(files.Run(ShaderRunMode::kHLSL, make_override(hash, "Position")).result);
 
-  const RunResult absent = files.Run(ShaderRunMode::kHlsl, make_override(hash ^ 1, "Position"));
+  const RunResult absent = files.Run(ShaderRunMode::kHLSL, make_override(hash ^ 1, "Position"));
   REQUIRE_FALSE(absent.result);
   CHECK(absent.result.error().category == rex::ErrorCategory::kConfig);
   CHECK(Mentions(absent.text, "error: [[vertex_input_override]] number 1: the shader " +
                                   FormatHash(hash ^ 1) + " is in no file of the run"));
 
-  const RunResult unfetched = files.Run(ShaderRunMode::kHlsl, make_override(hash, "Normal"));
+  const RunResult unfetched = files.Run(ShaderRunMode::kHLSL, make_override(hash, "Normal"));
   REQUIRE_FALSE(unfetched.result);
   CHECK(unfetched.result.error().category == rex::ErrorCategory::kConfig);
   CHECK(Mentions(unfetched.text, "error: [[vertex_input_override]] number 1: the shader " +
@@ -264,7 +264,7 @@ REX_TEST_CASE("A vertex input that no shader fetches fails the run", "[rexglue][
   const std::string table =
       std::string(kPositionInput) + "\n[[vertex_input]]\nusage = \"Normal\"\nlocation = 1\n";
 
-  const RunResult run = files.Run(ShaderRunMode::kHlsl, table);
+  const RunResult run = files.Run(ShaderRunMode::kHLSL, table);
   REQUIRE_FALSE(run.result);
   CHECK(run.result.error().category == rex::ErrorCategory::kConfig);
   CHECK(Mentions(run.text,
@@ -273,7 +273,7 @@ REX_TEST_CASE("A vertex input that no shader fetches fails the run", "[rexglue][
   CHECK_FALSE(Mentions(run.text, "[[vertex_input]] number 1"));
 
   // The reference table is not a rule of the project, so a run without a layout file passes.
-  CHECK(files.Run(ShaderRunMode::kHlsl, "").result);
+  CHECK(files.Run(ShaderRunMode::kHLSL, "").result);
 }
 
 REX_TEST_CASE("A run that fails a check or refuses a shader writes no cache files",

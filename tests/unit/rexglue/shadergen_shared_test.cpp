@@ -142,19 +142,19 @@ REX_TEST_CASE("The C++ header gives the host format of each vertex input", "[rex
     INFO(rex::xenos::GetVertexInputType(input));
     REQUIRE(rex::xenos::CheckVertexInput(input).has_value());
     CHECK(rex::xenos::GetVertexInputDXGIFormat(input) == test.dxgi);
-    CHECK(rex::xenos::GetVertexInputVkFormat(input) == test.vk);
+    CHECK(rex::xenos::GetVertexInputVulkanFormat(input) == test.vk);
     auto text = rexglue::cli::RenderSharedConstantsHeader(layout);
     REQUIRE(text);
     CHECK(Mentions(*text, std::format("inline constexpr u32 kPosition0Location = 0;\n"
                                       "inline constexpr u32 kPosition0DXGIFormat = {};\n"
-                                      "inline constexpr u32 kPosition0VkFormat = {};\n",
+                                      "inline constexpr u32 kPosition0VulkanFormat = {};\n",
                                       test.dxgi, test.vk)));
   }
 
   auto reference = rexglue::cli::RenderSharedConstantsHeader(rex::xenos::MakeReferenceLayout());
   REQUIRE(reference);
   CHECK(Mentions(*reference, "inline constexpr u32 kColor1DXGIFormat = 2;\n"));
-  CHECK(Mentions(*reference, "inline constexpr u32 kColor1VkFormat = 109;\n"));
+  CHECK(Mentions(*reference, "inline constexpr u32 kColor1VulkanFormat = 109;\n"));
 }
 
 REX_TEST_CASE("The C++ header pads gaps and the end of the block to a row",

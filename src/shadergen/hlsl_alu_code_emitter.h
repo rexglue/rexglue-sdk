@@ -164,7 +164,7 @@ Emitter::Value EmitZeroInfinity(Emitter& e, const typename Emitter::Value& bits)
  * `bool` temporary, a parameter or a literal, and every step declares one temporary on a line of
  * its own. The emitter holds the text of the values it returns.
  */
-class HlslShaderTranslator::ALUCodeEmitter {
+class HLSLShaderTranslator::ALUCodeEmitter {
  public:
   using Value = std::string_view;
 
@@ -255,10 +255,10 @@ class HlslShaderTranslator::ALUCodeEmitter {
 /**
  * Writes the HLSL functions of the console arithmetic, generated from the steps of
  * alu_precision_code.h and of this file.
- * - `rexAdd`, `rexMulV` and `rexMad` take and return float bits, as `uint` or for each component
- *   of a `uint4`.
- * - `rexDot2`, `rexDot3` and `rexDot4` take the bits of two vectors, `rexDot2` an addend too, and
- *   return the bits of the sum.
+ * - `rexAddBits`, `rexMulBits` and `rexMadBits` take and return float bits, as `uint` or for each
+ * component of a `uint4`.
+ * - `rexDot2Bits`, `rexDot3Bits` and `rexDot4Bits` take the bits of two vectors, `rexDot2Bits` an
+ * addend too, and return the bits of the sum.
  * - `rexReduceFloatPrecision` rounds a host result to kTranscendentalMantissaBits.
  * - `rexLogc`, `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc` and `rexRsqf` return the rounded result
  *   of the operation with its infinity rule.
@@ -268,7 +268,7 @@ class HlslShaderTranslator::ALUCodeEmitter {
  * @return The text, inside an include guard of its own.
  */
 inline std::string RenderALUFunctions() {
-  using Emitter = HlslShaderTranslator::ALUCodeEmitter;
+  using Emitter = HLSLShaderTranslator::ALUCodeEmitter;
   std::string out =
       "\n#ifndef REXGLUE_SHADER_ALU_FUNCTIONS\n#define REXGLUE_SHADER_ALU_FUNCTIONS\n";
   const auto add_function = [&out](std::string_view signature, const auto& emit) {
@@ -294,26 +294,27 @@ inline std::string RenderALUFunctions() {
         std::format("\nuint4 {}({})\n{{\n\treturn uint4({});\n}}\n", name, signature, components);
   };
 
-  add_function("uint rexAdd(uint a, uint b)",
+  add_function("uint rexAddBits(uint a, uint b)",
                [](Emitter& e) { return alu::SumCodeEmitter(e).Add("a", "b"); });
-  add_component_function("rexAdd", "ab");
-  add_function("uint rexMulV(uint a, uint b)",
+  add_component_function("rexAddBits", "ab");
+  add_function("uint rexMulBits(uint a, uint b)",
                [](Emitter& e) { return alu::SumCodeEmitter(e).Multiply("a", "b"); });
-  add_component_function("rexMulV", "ab");
-  add_function("uint rexMad(uint a, uint b, uint c)",
+  add_component_function("rexMulBits", "ab");
+  add_function("uint rexMadBits(uint a, uint b, uint c)",
                [](Emitter& e) { return alu::SumCodeEmitter(e).MultiplyAdd("a", "b", "c"); });
-  add_component_function("rexMad", "abc");
+  add_component_function("rexMadBits", "abc");
 
   const std::array<Emitter::Value, 4> a = {"a.x", "a.y", "a.z", "a.w"};
   const std::array<Emitter::Value, 4> b = {"b.x", "b.y", "b.z", "b.w"};
   const Emitter::Value addend = "c";
   for (size_t count = 2; count <= 4; ++count) {
-    add_function(
-        std::format("uint rexDot{0}(uint{0} a, uint{0} b{1})", count, count == 2 ? ", uint c" : ""),
-        [&](Emitter& e) {
-          return alu::SumCodeEmitter(e).Dot(std::span(a).first(count), std::span(b).first(count),
-                                            count == 2 ? &addend : nullptr);
-        });
+    add_function(std::format("uint rexDot{0}Bits(uint{0} a, uint{0} b{1})", count,
+                             count == 2 ? ", uint c" : ""),
+                 [&](Emitter& e) {
+                   return alu::SumCodeEmitter(e).Dot(std::span(a).first(count),
+                                                     std::span(b).first(count),
+                                                     count == 2 ? &addend : nullptr);
+                 });
   }
 
   add_function("uint rexReduceFloatPrecisionBits(uint a)", [](Emitter& e) {

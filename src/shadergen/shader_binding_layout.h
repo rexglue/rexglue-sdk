@@ -172,7 +172,7 @@ enum class VertexInputClass : u8 {
 
 /**
  * @param input A vertex input with a format the layout knows.
- * @return The bits of one component, or 0 for a packed format.
+ * @return The bits of one component, or 0 for a format whose components differ in bits.
  */
 [[nodiscard]] u32 GetVertexInputComponentBits(const VertexInputBinding& input);
 
@@ -210,7 +210,7 @@ enum class VertexInputClass : u8 {
  * @param input A vertex input that passed CheckVertexInput.
  * @return The VkFormat value, or 0 for a format that is not a vertex format.
  */
-[[nodiscard]] u32 GetVertexInputVkFormat(const VertexInputBinding& input);
+[[nodiscard]] u32 GetVertexInputVulkanFormat(const VertexInputBinding& input);
 
 /**
  * Checks a vertex input. A float format is neither signed nor integer. The endian 8in16 takes a
@@ -323,7 +323,7 @@ struct CompileArguments {
  * Where the generated HLSL finds every input. The translator knows what a shader does and this
  * value names where each input is, so one shader can be built for several hosts. The text of the
  * emitted file includes the header named by `header`, and the names the emitted code expects from
- * it are listed in the Doxygen of HlslShaderTranslator.
+ * it are listed in the Doxygen of HLSLShaderTranslator.
  */
 struct ShaderBindingLayout {
   /** The header the emitted file includes. */

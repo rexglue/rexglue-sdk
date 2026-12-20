@@ -485,7 +485,7 @@ std::string TranslateFixture(
   const shader_test::Built built = shader_test::Build(fixture);
   auto container = rex::xenos::ShaderContainer::Parse(built.bytes);
   REQUIRE(container.has_value());
-  auto text = rex::gpu::HlslShaderTranslator::Translate(*container, layout);
+  auto text = rex::gpu::HLSLShaderTranslator::Translate(*container, layout);
   INFO((text ? std::string() : text.error().message));
   REQUIRE(text);
   return *text;
@@ -770,7 +770,7 @@ REX_TEST_CASE("Shaders with every exact arithmetic operation compile to DXIL and
   for (const bool vertex : {true, false}) {
     const std::string text = TranslateFixture(MakeALUProgram(MakeArithmeticInstructions(vertex)),
                                               MakeStageFixture(vertex), layout);
-    CHECK(Mentions(text, vertex ? "asfloat(rexDot4(" : "precise float4 p = rexMul("));
+    CHECK(Mentions(text, vertex ? "asfloat(rexDot4Bits(" : "precise float4 p = rexMul("));
     CHECK(Mentions(text, "rexMaxNum("));
     CHECK(Mentions(text, "rexRsqf("));
     const std::string name = vertex ? "exact_vertex" : "exact_pixel";
@@ -839,9 +839,9 @@ REX_TEST_CASE(
       const std::string text = TranslateFixture(
           MakeALUProgram({relative, named, MakeOutputInstruction(vertex, 2, 3)}), fixture, layout);
       CHECK(Mentions(text, "rexReadConstantFile(a0 + 10)"));
-      CHECK(Mentions(text, "float4 rexConstantFile[256] : packoffset(c0);"));
-      CHECK(Mentions(text, "#define g_Matrix(INDEX) rexConstantFile[10 + (INDEX)]"));
-      CHECK(Mentions(text, "#define c30 rexConstantFile[30]"));
+      CHECK(Mentions(text, "float4 g_ConstantFile[256] : packoffset(c0);"));
+      CHECK(Mentions(text, "#define g_Matrix(INDEX) g_ConstantFile[10 + (INDEX)]"));
+      CHECK(Mentions(text, "#define c30 g_ConstantFile[30]"));
       const std::string name =
           std::string(trim ? "trimmed_" : "full_") + (vertex ? "file_vertex" : "file_pixel");
       CompileForEveryTarget(run, layout, name,

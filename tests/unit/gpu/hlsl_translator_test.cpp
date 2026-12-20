@@ -30,7 +30,7 @@
 namespace {
 
 using namespace shader_test;
-using rex::gpu::HlslShaderTranslator;
+using rex::gpu::HLSLShaderTranslator;
 using rex::xenos::MakeReferenceLayout;
 using rex::xenos::ShaderBindingLayout;
 
@@ -46,12 +46,12 @@ struct Emitted {
 };
 
 Emitted EmitWith(const Program& program, Fixture fixture, const ShaderBindingLayout& layout,
-                 HlslShaderTranslator::RuleReport* report = nullptr) {
+                 HLSLShaderTranslator::RuleReport* report = nullptr) {
   fixture.microcode = program.Words();
   const Built built = Build(fixture);
   auto container = rex::xenos::ShaderContainer::Parse(built.bytes);
   REQUIRE(container.has_value());
-  auto result = HlslShaderTranslator::Translate(*container, layout, report);
+  auto result = HLSLShaderTranslator::Translate(*container, layout, report);
   Emitted emitted;
   emitted.ok = result.has_value();
   if (result) {
@@ -73,7 +73,7 @@ Emitted Emit(const Program& program, Fixture fixture, ShaderBindingLayout layout
 /** Emits with every instruction in the form the hardware executes it and counts the rule rewrites.
  */
 Emitted EmitRules(const Program& program, Fixture fixture, ShaderBindingLayout layout,
-                  HlslShaderTranslator::RuleReport& report) {
+                  HLSLShaderTranslator::RuleReport& report) {
   layout.trim_output = false;
   return EmitWith(program, std::move(fixture), layout, &report);
 }
@@ -243,12 +243,12 @@ REX_TEST_CASE("The reference header defines every name the translator documents"
                            "float rexRsq(",
                            "float rexRsqc(",
                            "float rexRsqf(",
-                           "uint4 rexAdd(",
-                           "uint4 rexMulV(",
-                           "uint4 rexMad(",
-                           "uint rexDot2(",
-                           "uint rexDot3(",
-                           "uint rexDot4(",
+                           "uint4 rexAddBits(",
+                           "uint4 rexMulBits(",
+                           "uint4 rexMadBits(",
+                           "uint rexDot2Bits(",
+                           "uint rexDot3Bits(",
+                           "uint rexDot4Bits(",
                            "rexAddress"}) {
     INFO(name);
     CHECK_HAS(header, name);
@@ -371,13 +371,13 @@ REX_TEST_CASE("The exact sums and products of a vertex shader are the integer fu
     const char* expected;
   };
   const Case cases[] = {
-      {AluVectorOpcode::kAdd, "v = asfloat(rexAdd(asuint(r0), asuint(r1)));"},
-      {AluVectorOpcode::kMul, "v = asfloat(rexMulV(asuint(r0), asuint(r1)));"},
-      {AluVectorOpcode::kMad, "v = asfloat(rexMad(asuint(r0), asuint(r1), asuint(r2)));"},
-      {AluVectorOpcode::kDp4, "v = asfloat(rexDot4(asuint(r0), asuint(r1))).xxxx;"},
-      {AluVectorOpcode::kDp3, "v = asfloat(rexDot3(asuint(r0.xyz), asuint(r1.xyz))).xxxx;"},
+      {AluVectorOpcode::kAdd, "v = asfloat(rexAddBits(asuint(r0), asuint(r1)));"},
+      {AluVectorOpcode::kMul, "v = asfloat(rexMulBits(asuint(r0), asuint(r1)));"},
+      {AluVectorOpcode::kMad, "v = asfloat(rexMadBits(asuint(r0), asuint(r1), asuint(r2)));"},
+      {AluVectorOpcode::kDp4, "v = asfloat(rexDot4Bits(asuint(r0), asuint(r1))).xxxx;"},
+      {AluVectorOpcode::kDp3, "v = asfloat(rexDot3Bits(asuint(r0.xyz), asuint(r1.xyz))).xxxx;"},
       {AluVectorOpcode::kDp2Add,
-       "v = asfloat(rexDot2(asuint(r0.xy), asuint(r1.xy), asuint(r2.x))).xxxx;"},
+       "v = asfloat(rexDot2Bits(asuint(r0.xy), asuint(r1.xy), asuint(r2.x))).xxxx;"},
       {AluVectorOpcode::kMax, "v = rexMax(r0, r1);"},
       {AluVectorOpcode::kMin, "v = rexMin(r0, r1);"},
       {AluVectorOpcode::kDst, "v = float4(1.0, rexMul(va.y, vb.y), va.z, vb.w);"},
@@ -401,7 +401,7 @@ REX_TEST_CASE("The integer functions take the operand modifiers on the float bit
   const Emitted emitted = EmitExact(One(alu));
   REQUIRE(emitted.ok);
   CHECK_STATEMENT(emitted.text,
-                  "v = asfloat(rexAdd(((asuint(r3.wzyx) & 0x7FFFFFFFu) ^ 0x80000000u), "
+                  "v = asfloat(rexAddBits(((asuint(r3.wzyx) & 0x7FFFFFFFu) ^ 0x80000000u), "
                   "(asuint(r1) ^ 0x80000000u)));");
 }
 
@@ -718,21 +718,21 @@ REX_TEST_CASE("The exact scalar sums and products are integer functions in a ver
     const char* pixel;
   };
   const Case cases[] = {
-      {AluScalarOpcode::kAdds, "s = asfloat(rexAdd(asuint(r1.x), asuint(r1.y)));",
+      {AluScalarOpcode::kAdds, "s = asfloat(rexAddBits(asuint(r1.x), asuint(r1.y)));",
        "s = r1.x + r1.y;"},
-      {AluScalarOpcode::kSubs, "s = asfloat(rexAdd(asuint(r1.x), (asuint(r1.y) ^ 0x80000000u)));",
-       "s = r1.x - r1.y;"},
-      {AluScalarOpcode::kAddsPrev, "s = asfloat(rexAdd(asuint(r1.x), asuint(ps)));",
+      {AluScalarOpcode::kSubs,
+       "s = asfloat(rexAddBits(asuint(r1.x), (asuint(r1.y) ^ 0x80000000u)));", "s = r1.x - r1.y;"},
+      {AluScalarOpcode::kAddsPrev, "s = asfloat(rexAddBits(asuint(r1.x), asuint(ps)));",
        "s = r1.x + ps;"},
-      {AluScalarOpcode::kSubsPrev, "s = asfloat(rexAdd(asuint(r1.x), (asuint(ps) ^ 0x80000000u)));",
-       "s = r1.x - ps;"},
-      {AluScalarOpcode::kMuls, "s = asfloat(rexMulV(asuint(r1.x), asuint(r1.y)));",
+      {AluScalarOpcode::kSubsPrev,
+       "s = asfloat(rexAddBits(asuint(r1.x), (asuint(ps) ^ 0x80000000u)));", "s = r1.x - ps;"},
+      {AluScalarOpcode::kMuls, "s = asfloat(rexMulBits(asuint(r1.x), asuint(r1.y)));",
        "s = rexMul(r1.x, r1.y);"},
-      {AluScalarOpcode::kMulsPrev, "s = asfloat(rexMulV(asuint(r1.x), asuint(ps)));",
+      {AluScalarOpcode::kMulsPrev, "s = asfloat(rexMulBits(asuint(r1.x), asuint(ps)));",
        "s = rexMul(r1.x, ps);"},
       {AluScalarOpcode::kMulsPrev2,
        "s = (ps > -REX_FLT_MAX && r1.y > 0.0 && (asuint(r1.y) & 0x7F800000u) != 0u) ? "
-       "asfloat(rexMulV(asuint(r1.x), asuint(ps))) : -REX_FLT_MAX;",
+       "asfloat(rexMulBits(asuint(r1.x), asuint(ps))) : -REX_FLT_MAX;",
        "s = (ps > -REX_FLT_MAX && r1.y > 0.0 && (asuint(r1.y) & 0x7F800000u) != 0u) ? "
        "rexMul(r1.x, ps) : -REX_FLT_MAX;"},
   };
@@ -827,7 +827,7 @@ REX_TEST_CASE("A scalar operation with a constant takes the constant as its left
   CHECK_HAS(plain.text, "s = g_Scale.x * r");
   const Emitted exact = EmitExact(One(alu), fixture);
   REQUIRE(exact.ok);
-  CHECK_HAS(exact.text, "s = asfloat(rexMulV(asuint(g_Scale.x), asuint(r");
+  CHECK_HAS(exact.text, "s = asfloat(rexMulBits(asuint(g_Scale.x), asuint(r");
   Fixture pixel_fixture = Pixel();
   pixel_fixture.constants = fixture.constants;
   const Emitted pixel = EmitExact(One(alu), pixel_fixture);
@@ -911,7 +911,7 @@ REX_TEST_CASE("An element of a constant array reads by its offset from the first
                   "VertexShaderConstants + (10 + (INDEX)) * 16, 0x10)");
   CHECK_STATEMENT(emitted.text, "float4 g_Matrix[4] : packoffset(c10);");
   CHECK_STATEMENT(emitted.text, "#define g_Matrix(INDEX) g_Matrix[INDEX]");
-  CHECK_LACKS(emitted.text, "rexConstantFile");
+  CHECK_LACKS(emitted.text, "g_ConstantFile");
   CHECK_LACKS(emitted.text, "rexReadConstantFile");
 }
 
@@ -947,7 +947,7 @@ REX_TEST_CASE("A relative constant read indexes the whole constant file of the s
                           "#else\n"
                           "cbuffer {0} : register({1}, space4)\n"
                           "{{\n"
-                          "\tfloat4 rexConstantFile[256] : packoffset(c0);\n"
+                          "\tfloat4 g_ConstantFile[256] : packoffset(c0);\n"
                           "}};\n"
                           "#endif\n"
                           "\n"
@@ -959,7 +959,7 @@ REX_TEST_CASE("A relative constant read indexes the whole constant file of the s
                           "\treturn vk::RawBufferLoad<float4>(g_PushConstants.{0} + entry * 16, "
                           "0x10);\n"
                           "#else\n"
-                          "\treturn rexConstantFile[entry];\n"
+                          "\treturn g_ConstantFile[entry];\n"
                           "#endif\n"
                           "}}\n",
                           member, pixel ? "b1" : "b0", entry_256));
@@ -994,10 +994,10 @@ REX_TEST_CASE("The named constants of a shader with a relative read are entries 
   CHECK_STATEMENT(emitted.text, "v = rexReadConstantFile(a0 + 10) + r1;");
   CHECK_STATEMENT(emitted.text, "v = g_Color * g_Matrix(2);");
   CHECK_STATEMENT(emitted.text, "v = c30 + r1;");
-  CHECK_STATEMENT(emitted.text, "float4 rexConstantFile[256] : packoffset(c0);");
-  CHECK_STATEMENT(emitted.text, "#define g_Color rexConstantFile[4]");
-  CHECK_STATEMENT(emitted.text, "#define g_Matrix(INDEX) rexConstantFile[10 + (INDEX)]");
-  CHECK_STATEMENT(emitted.text, "#define c30 rexConstantFile[30]");
+  CHECK_STATEMENT(emitted.text, "float4 g_ConstantFile[256] : packoffset(c0);");
+  CHECK_STATEMENT(emitted.text, "#define g_Color g_ConstantFile[4]");
+  CHECK_STATEMENT(emitted.text, "#define g_Matrix(INDEX) g_ConstantFile[10 + (INDEX)]");
+  CHECK_STATEMENT(emitted.text, "#define c30 g_ConstantFile[30]");
   CHECK_LACKS(emitted.text, "packoffset(c4)");
   CHECK_LACKS(emitted.text, "packoffset(c10)");
   CHECK_LACKS(emitted.text, "packoffset(c30)");
@@ -1726,7 +1726,7 @@ REX_TEST_CASE("A layout without the stacked texture mask refuses a shader with a
               "[gpu][shader][hlsl]") {
   ShaderBindingLayout layout = MakeReferenceLayout();
   std::erase_if(layout.shared_constants, [](const rex::xenos::SharedConstant& constant) {
-    return constant.name == HlslShaderTranslator::kStackedTextureMask;
+    return constant.name == HLSLShaderTranslator::kStackedTextureMask;
   });
   TexFetchFields volume;
   volume.dimension = 2;
@@ -2259,7 +2259,7 @@ REX_TEST_CASE("The exponent adjust of a 32 bit float element adds to the exponen
       MakeElement(rex::xenos::VertexFormat::k_32_32_FLOAT, false, false, "xy01"), fetch);
   REQUIRE(emitted.ok);
   std::string steps;
-  rex::gpu::HlslShaderTranslator::ALUCodeEmitter emitter(steps);
+  rex::gpu::HLSLShaderTranslator::ALUCodeEmitter emitter(steps);
   const std::string x(rex::gpu::fetch::EmitVertexExponentBias(emitter, "raw.x", -3));
   const std::string y(rex::gpu::fetch::EmitVertexExponentBias(emitter, "raw.y", -3));
   CHECK_HAS(emitted.text,
@@ -2642,7 +2642,7 @@ REX_TEST_CASE("A layout without the half pixel offset constant refuses a vertex 
               "[gpu][shader][hlsl]") {
   ShaderBindingLayout layout = MakeReferenceLayout();
   std::erase_if(layout.shared_constants, [](const rex::xenos::SharedConstant& constant) {
-    return constant.name == HlslShaderTranslator::kHalfPixelOffset;
+    return constant.name == HLSLShaderTranslator::kHalfPixelOffset;
   });
 
   const Emitted vertex = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout);
@@ -2769,8 +2769,8 @@ REX_TEST_CASE("A trimmed vertex shader without register 0 takes no vertex index"
 REX_TEST_CASE("A layout without a vertex index constant refuses a vertex shader",
               "[gpu][shader][hlsl]") {
   for (const std::string_view name :
-       {HlslShaderTranslator::kVertexIndexOffset, HlslShaderTranslator::kVertexIndexMin,
-        HlslShaderTranslator::kVertexIndexMax}) {
+       {HLSLShaderTranslator::kVertexIndexOffset, HLSLShaderTranslator::kVertexIndexMin,
+        HLSLShaderTranslator::kVertexIndexMax}) {
     INFO(name);
     ShaderBindingLayout layout = MakeReferenceLayout();
     std::erase_if(layout.shared_constants, [name](const rex::xenos::SharedConstant& constant) {
@@ -3422,7 +3422,7 @@ REX_TEST_CASE("The exact mode keeps its precise temporary", "[gpu][shader][hlsl]
       EmitTrimmed(Two(VectorOp(AluVectorOpcode::kMul, 2), ReadToPosition(2)), Fixture{}, true);
   REQUIRE(emitted.ok);
   CHECK(InOrder(emitted.text,
-                {"{", "precise float4 v;", "v = asfloat(rexMulV(asuint(r0), asuint(r1)));",
+                {"{", "precise float4 v;", "v = asfloat(rexMulBits(asuint(r0), asuint(r1)));",
                  "r2.xyzw = v;", "}"}));
 }
 
@@ -3475,8 +3475,8 @@ REX_TEST_CASE("A relative read declares the constant file and the address regist
   alu.src2_temp = false;
   const Emitted emitted = EmitTrimmed(Two(alu, ReadToPosition(2)), fixture);
   REQUIRE(emitted.ok);
-  CHECK_STATEMENT(emitted.text, "float4 rexConstantFile[256] : packoffset(c0);");
-  CHECK_STATEMENT(emitted.text, "#define g_Color rexConstantFile[4]");
+  CHECK_STATEMENT(emitted.text, "float4 g_ConstantFile[256] : packoffset(c0);");
+  CHECK_STATEMENT(emitted.text, "#define g_Color g_ConstantFile[4]");
   CHECK_STATEMENT(emitted.text,
                   "float4 g_Color = vk::RawBufferLoad<float4>(g_PushConstants."
                   "VertexShaderConstants + 64, 0x10);");
@@ -3516,7 +3516,7 @@ REX_TEST_CASE("A folded literal is a 32 bit float in every helper", "[gpu][shade
   };
   const Case cases[] = {
       {AluVectorOpcode::kMul,
-       "v = asfloat(rexMulV(asuint(float4(0.5f, 0.25f, 2.0f, -3.0f)), asuint(r1)));"},
+       "v = asfloat(rexMulBits(asuint(float4(0.5f, 0.25f, 2.0f, -3.0f)), asuint(r1)));"},
       {AluVectorOpcode::kMax, "v = rexMax(float4(0.5f, 0.25f, 2.0f, -3.0f), r1);"},
       {AluVectorOpcode::kMin, "v = rexMin(float4(0.5f, 0.25f, 2.0f, -3.0f), r1);"},
   };
@@ -3538,7 +3538,7 @@ REX_TEST_CASE("A folded literal is a 32 bit float in every helper", "[gpu][shade
   scalar.src3_swizzle = (4u << 0) | (((kX - 3) & 3u) << 6);
   const Emitted helper = EmitTrimmed(Two(scalar, ReadToPosition(2)), fixture, true);
   REQUIRE(helper.ok);
-  CHECK_STATEMENT(helper.text, "s = asfloat(rexMulV(asuint(0.0009765625f), asuint(r4.x)));");
+  CHECK_STATEMENT(helper.text, "s = asfloat(rexMulBits(asuint(0.0009765625f), asuint(r4.x)));");
 }
 
 REX_TEST_CASE("An expression of two folded literals is computed in 32 bit floats",
@@ -3554,7 +3554,7 @@ REX_TEST_CASE("An expression of two folded literals is computed in 32 bit floats
   CHECK_STATEMENT(plain.text, "r2.x = -3.0f * 0.25f;");
   const Emitted exact = EmitTrimmed(Two(both, ReadToPosition(2)), fixture, true);
   REQUIRE(exact.ok);
-  CHECK_STATEMENT(exact.text, "s = asfloat(rexMulV(asuint(-3.0f), asuint(0.25f)));");
+  CHECK_STATEMENT(exact.text, "s = asfloat(rexMulBits(asuint(-3.0f), asuint(0.25f)));");
   CHECK_LACKS(exact.text, "-3.0,");
 }
 
@@ -3677,7 +3677,7 @@ REX_TEST_CASE("A compare of taps of a rule register becomes the rule function",
   program.Add(Exec(0, 2, Sequence({true, false}), true));
   program.AddBody(TapFetch(1));
   program.AddBody(TapCompare(2, 1, 3));
-  HlslShaderTranslator::RuleReport report;
+  HLSLShaderTranslator::RuleReport report;
   const Emitted emitted =
       EmitRules(program, MakeShadowFixture(), MakeShadowLayout(program), report);
   REQUIRE(emitted.ok);
@@ -3698,7 +3698,7 @@ REX_TEST_CASE("The coordinate is saved before the fetch that overwrites its regi
   program.Add(Exec(0, 2, Sequence({true, false}), true));
   program.AddBody(TapFetch(0));
   program.AddBody(TapCompare(2, 0, 3));
-  HlslShaderTranslator::RuleReport report;
+  HLSLShaderTranslator::RuleReport report;
   const Emitted emitted =
       EmitRules(program, MakeShadowFixture(), MakeShadowLayout(program, {0}), report);
   REQUIRE(emitted.ok);
@@ -3716,7 +3716,7 @@ REX_TEST_CASE("A write to the tap register forgets the tap", "[gpu][shader][hlsl
   program.AddBody(TapFetch(1));
   program.AddBody(VectorOp(AluVectorOpcode::kAdd, 1, 0b0001));
   program.AddBody(TapCompare(2, 1, 3));
-  HlslShaderTranslator::RuleReport report;
+  HLSLShaderTranslator::RuleReport report;
   const Emitted emitted =
       EmitRules(program, MakeShadowFixture(), MakeShadowLayout(program), report);
   REQUIRE(emitted.ok);
@@ -3739,7 +3739,7 @@ REX_TEST_CASE("A fetch into another register or with an offset or a predicate is
   program.AddBody(TapCompare(10, 1, 3));
   program.AddBody(TapCompare(11, 4, 3));
   program.AddBody(TapCompare(12, 5, 3));
-  HlslShaderTranslator::RuleReport report;
+  HLSLShaderTranslator::RuleReport report;
   const Emitted emitted =
       EmitRules(program, MakeShadowFixture(), MakeShadowLayout(program, {4, 5}), report);
   REQUIRE(emitted.ok);
@@ -3755,7 +3755,7 @@ REX_TEST_CASE("A rule listing other shaders rewrites nothing", "[gpu][shader][hl
   program.AddBody(TapCompare(2, 1, 3));
   ShaderBindingLayout layout = MakeShadowLayout(program);
   layout.compare_fetch[0].shaders[0] ^= 1;
-  HlslShaderTranslator::RuleReport report;
+  HLSLShaderTranslator::RuleReport report;
   const Emitted emitted = EmitRules(program, MakeShadowFixture(), layout, report);
   REQUIRE(emitted.ok);
   CHECK_LACKS(emitted.text, "shadowCompare(");
@@ -3767,7 +3767,7 @@ REX_TEST_CASE("A compare of a value that is not a tap is emitted as it is", "[gp
   program.Add(Exec(0, 2, Sequence({true, false}), true));
   program.AddBody(TapFetch(1));
   program.AddBody(TapCompare(2, 7, 3));
-  HlslShaderTranslator::RuleReport report;
+  HLSLShaderTranslator::RuleReport report;
   const Emitted emitted =
       EmitRules(program, MakeShadowFixture(), MakeShadowLayout(program), report);
   REQUIRE(emitted.ok);
@@ -3781,7 +3781,7 @@ REX_TEST_CASE("A compare whose result overwrites a source is emitted as it is",
   program.Add(Exec(0, 2, Sequence({true, false}), true));
   program.AddBody(TapFetch(1));
   program.AddBody(TapCompare(1, 1, 3));
-  HlslShaderTranslator::RuleReport report;
+  HLSLShaderTranslator::RuleReport report;
   const Emitted emitted =
       EmitRules(program, MakeShadowFixture(), MakeShadowLayout(program), report);
   REQUIRE(emitted.ok);
@@ -3798,11 +3798,11 @@ REX_TEST_CASE("A rule stores at most eight fetches in a shader", "[gpu][shader][
     program.AddBody(TapFetch(1));
     program.AddBody(TapCompare(11 + i, 1, 10));
   }
-  HlslShaderTranslator::RuleReport report;
+  HLSLShaderTranslator::RuleReport report;
   const Emitted emitted =
       EmitRules(program, MakeShadowFixture(), MakeShadowLayout(program), report);
   REQUIRE(emitted.ok);
-  CHECK(HlslShaderTranslator::kMaxCompareTaps == 8);
+  CHECK(HLSLShaderTranslator::kMaxCompareTaps == 8);
   CHECK_HAS(emitted.text, "compareUV0[7] = r0.xy;");
   CHECK_LACKS(emitted.text, "compareUV0[8] = r0.xy;");
   CHECK_HAS(emitted.text, "compareUV0[7], r10.x)");
@@ -3818,7 +3818,7 @@ REX_TEST_CASE("A tap fetched under a bool constant is used by a later block with
   program.Add(CondExec(5, true, 1, 1, Sequence({false}), true));
   program.AddBody(TapFetch(1));
   program.AddBody(TapCompare(2, 1, 3));
-  HlslShaderTranslator::RuleReport report;
+  HLSLShaderTranslator::RuleReport report;
   const Emitted emitted =
       EmitRules(program, MakeShadowFixture(), MakeShadowLayout(program), report);
   REQUIRE(emitted.ok);
@@ -3833,7 +3833,7 @@ REX_TEST_CASE("A tap is not used by a block under another bool constant or the o
   other_constant.Add(CondExec(6, true, 1, 1, Sequence({false}), true));
   other_constant.AddBody(TapFetch(1));
   other_constant.AddBody(TapCompare(2, 1, 3));
-  HlslShaderTranslator::RuleReport report;
+  HLSLShaderTranslator::RuleReport report;
   const Emitted constant_emitted =
       EmitRules(other_constant, MakeShadowFixture(), MakeShadowLayout(other_constant), report);
   REQUIRE(constant_emitted.ok);
@@ -3869,7 +3869,7 @@ REX_TEST_CASE("An unconditional tap is used inside a conditional block", "[gpu][
   program.Add(CondExec(5, true, 1, 1, Sequence({false}), true));
   program.AddBody(TapFetch(1));
   program.AddBody(TapCompare(2, 1, 3));
-  HlslShaderTranslator::RuleReport report;
+  HLSLShaderTranslator::RuleReport report;
   const Emitted emitted =
       EmitRules(program, MakeShadowFixture(), MakeShadowLayout(program), report);
   REQUIRE(emitted.ok);
@@ -3883,7 +3883,7 @@ REX_TEST_CASE("A fetch under the predicate stores no tap", "[gpu][shader][hlsl]"
   program.Add(PredExec(true, 1, 1, Sequence({false}), true));
   program.AddBody(TapFetch(1));
   program.AddBody(TapCompare(2, 1, 3));
-  HlslShaderTranslator::RuleReport report;
+  HLSLShaderTranslator::RuleReport report;
   const Emitted emitted =
       EmitRules(program, MakeShadowFixture(), MakeShadowLayout(program), report);
   REQUIRE(emitted.ok);
@@ -3899,7 +3899,7 @@ REX_TEST_CASE("A jump between the fetch and the compare forgets the tap", "[gpu]
   program.Add(Exec(1, 1, Sequence({false}), true));
   program.AddBody(TapFetch(1));
   program.AddBody(TapCompare(2, 1, 3));
-  HlslShaderTranslator::RuleReport report;
+  HLSLShaderTranslator::RuleReport report;
   const Emitted emitted =
       EmitRules(program, MakeShadowFixture(), MakeShadowLayout(program), report);
   REQUIRE(emitted.ok);
@@ -3918,7 +3918,7 @@ REX_TEST_CASE("A trimmed shader keeps the fetch whose value a compare rewrite re
   program.AddBody(TapFetch(1));
   program.AddBody(TapCompare(2, 1, 3));
   program.AddBody(colour);
-  HlslShaderTranslator::RuleReport report;
+  HLSLShaderTranslator::RuleReport report;
   const Emitted emitted =
       EmitWith(program, MakeShadowFixture(), MakeShadowLayout(program), &report);
   REQUIRE(emitted.ok);
@@ -3963,7 +3963,7 @@ ShaderBindingLayout MakeLiteralLayout(const Program& program) {
 REX_TEST_CASE("A literal rule rewrites the component of the register it names",
               "[gpu][shader][hlsl]") {
   const Program program = One(ReadLiteral());
-  HlslShaderTranslator::RuleReport report;
+  HLSLShaderTranslator::RuleReport report;
   const Emitted emitted =
       EmitRules(program, MakeLiteralFixture(), MakeLiteralLayout(program), report);
   REQUIRE(emitted.ok);
@@ -3988,7 +3988,7 @@ REX_TEST_CASE("A literal rule leaves the other registers and components alone",
   ShaderBindingLayout layout = MakeReferenceLayout();
   layout.literal_rules.push_back(
       {{GetShaderHashOf(program, fixture)}, 7, 2, "({value} * 2.0)", false});
-  HlslShaderTranslator::RuleReport report;
+  HLSLShaderTranslator::RuleReport report;
   const Emitted emitted = EmitRules(program, fixture, layout, report);
   REQUIRE(emitted.ok);
   CHECK_STATEMENT(emitted.text,
@@ -4003,7 +4003,7 @@ REX_TEST_CASE("A literal rule leaves the other registers and components alone",
 REX_TEST_CASE("A trimmed shader rewrites the literal where it is folded into the code",
               "[gpu][shader][hlsl]") {
   const Program program = One(ReadLiteral());
-  HlslShaderTranslator::RuleReport report;
+  HLSLShaderTranslator::RuleReport report;
   const Emitted emitted =
       EmitWith(program, MakeLiteralFixture(), MakeLiteralLayout(program), &report);
   REQUIRE(emitted.ok);
@@ -4018,7 +4018,7 @@ REX_TEST_CASE("A rewritten literal keeps the negation of the operand", "[gpu][sh
   Alu alu = ReadLiteral();
   alu.src1_negate = true;
   const Program program = One(alu);
-  HlslShaderTranslator::RuleReport report;
+  HLSLShaderTranslator::RuleReport report;
   const Emitted emitted =
       EmitWith(program, MakeLiteralFixture(), MakeLiteralLayout(program), &report);
   REQUIRE(emitted.ok);
@@ -4034,7 +4034,7 @@ REX_TEST_CASE("A literal read twice counts once for each component", "[gpu][shad
   program.Add(Exec(0, 2, Sequence({false, false}), true));
   program.AddBody(again);
   program.AddBody(ReadLiteral());
-  HlslShaderTranslator::RuleReport report;
+  HLSLShaderTranslator::RuleReport report;
   const Emitted emitted =
       EmitWith(program, MakeLiteralFixture(), MakeLiteralLayout(program), &report);
   REQUIRE(emitted.ok);
@@ -4048,7 +4048,7 @@ REX_TEST_CASE("A literal rule applies only to the shaders it lists", "[gpu][shad
   for (rex::xenos::LiteralRule& rule : layout.literal_rules) {
     rule.shaders[0] ^= 1;
   }
-  HlslShaderTranslator::RuleReport report;
+  HLSLShaderTranslator::RuleReport report;
   const Emitted emitted = EmitRules(program, MakeLiteralFixture(), layout, report);
   REQUIRE(emitted.ok);
   CHECK_LACKS(emitted.text, "g_Scale");

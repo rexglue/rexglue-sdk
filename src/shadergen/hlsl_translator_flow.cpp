@@ -147,11 +147,11 @@ class Structurer {
 
 }  // namespace
 
-void HlslShaderTranslator::ProcessLabel(u32 /*cf_index*/) {
+void HLSLShaderTranslator::ProcessLabel(u32 /*cf_index*/) {
   label_pending_ = true;
 }
 
-void HlslShaderTranslator::ProcessControlFlowInstructionBegin(u32 /*cf_index*/) {
+void HLSLShaderTranslator::ProcessControlFlowInstructionBegin(u32 /*cf_index*/) {
   if (label_pending_) {
     ForgetAllCompareTaps();
   }
@@ -161,11 +161,11 @@ void HlslShaderTranslator::ProcessControlFlowInstructionBegin(u32 /*cf_index*/) 
   indent_ = 0;
 }
 
-void HlslShaderTranslator::ProcessControlFlowInstructionEnd(u32 /*cf_index*/) {
+void HLSLShaderTranslator::ProcessControlFlowInstructionEnd(u32 /*cf_index*/) {
   indent_ = 0;
 }
 
-void HlslShaderTranslator::BeginExecPredicate(const ParsedExecInstruction& instr) {
+void HLSLShaderTranslator::BeginExecPredicate(const ParsedExecInstruction& instr) {
   switch (instr.type) {
     case ParsedExecInstruction::Type::kUnconditional:
       break;
@@ -178,7 +178,7 @@ void HlslShaderTranslator::BeginExecPredicate(const ParsedExecInstruction& instr
   }
 }
 
-void HlslShaderTranslator::ProcessExecInstructionBegin(const ParsedExecInstruction& instr) {
+void HLSLShaderTranslator::ProcessExecInstructionBegin(const ParsedExecInstruction& instr) {
   instruction_address_ = instr.instruction_address;
   nodes_.back().kind = CfNode::Kind::kExec;
   exec_condition_ = {instr.type == ParsedExecInstruction::Type::kConditional,
@@ -187,7 +187,7 @@ void HlslShaderTranslator::ProcessExecInstructionBegin(const ParsedExecInstructi
   BeginExecPredicate(instr);
 }
 
-void HlslShaderTranslator::ProcessExecInstructionEnd(const ParsedExecInstruction& instr) {
+void HLSLShaderTranslator::ProcessExecInstructionEnd(const ParsedExecInstruction& instr) {
   CfNode& node = nodes_.back();
   if (instr.is_end) {
     node.is_end = true;
@@ -201,7 +201,7 @@ void HlslShaderTranslator::ProcessExecInstructionEnd(const ParsedExecInstruction
   exec_is_predicated_ = false;
 }
 
-void HlslShaderTranslator::ProcessJumpInstruction(const ParsedJumpInstruction& instr) {
+void HLSLShaderTranslator::ProcessJumpInstruction(const ParsedJumpInstruction& instr) {
   CfNode& node = nodes_.back();
   ForgetAllCompareTaps();
   node.kind = CfNode::Kind::kJump;
@@ -220,7 +220,7 @@ void HlslShaderTranslator::ProcessJumpInstruction(const ParsedJumpInstruction& i
   }
 }
 
-void HlslShaderTranslator::ProcessLoopStartInstruction(const ParsedLoopStartInstruction& instr) {
+void HLSLShaderTranslator::ProcessLoopStartInstruction(const ParsedLoopStartInstruction& instr) {
   CfNode& node = nodes_.back();
   ForgetAllCompareTaps();
   node.kind = CfNode::Kind::kLoopStart;
@@ -229,7 +229,7 @@ void HlslShaderTranslator::ProcessLoopStartInstruction(const ParsedLoopStartInst
   node.loop_constant = GetLoopConstant(instr.loop_constant_index);
 }
 
-void HlslShaderTranslator::ProcessLoopEndInstruction(const ParsedLoopEndInstruction& instr) {
+void HLSLShaderTranslator::ProcessLoopEndInstruction(const ParsedLoopEndInstruction& instr) {
   CfNode& node = nodes_.back();
   ForgetAllCompareTaps();
   node.kind = CfNode::Kind::kLoopEnd;
@@ -240,15 +240,15 @@ void HlslShaderTranslator::ProcessLoopEndInstruction(const ParsedLoopEndInstruct
   }
 }
 
-void HlslShaderTranslator::ProcessCallInstruction(const ParsedCallInstruction& /*instr*/) {
+void HLSLShaderTranslator::ProcessCallInstruction(const ParsedCallInstruction& /*instr*/) {
   Refuse("call");
 }
 
-void HlslShaderTranslator::ProcessReturnInstruction(const ParsedReturnInstruction& /*instr*/) {
+void HLSLShaderTranslator::ProcessReturnInstruction(const ParsedReturnInstruction& /*instr*/) {
   Refuse("return");
 }
 
-bool HlslShaderTranslator::Structure(StructurePlan& plan) const {
+bool HLSLShaderTranslator::Structure(StructurePlan& plan) const {
   const u32 count = static_cast<u32>(nodes_.size());
   std::vector<Summary> summary(count);
   std::vector<u32> loop_starts;
@@ -294,17 +294,17 @@ bool HlslShaderTranslator::Structure(StructurePlan& plan) const {
   return structurer.Region(0, count, count);
 }
 
-bool HlslShaderTranslator::HasAlphaTest() const {
+bool HLSLShaderTranslator::HasAlphaTest() const {
   const bool writes_color_0 = ((container_.GetPixelOutputs() & 0xFu) | color_outputs_) & 1u;
   return is_pixel_ && layout_.alpha_test && writes_color_0;
 }
 
-bool HlslShaderTranslator::DeclaresVertexIndex() const {
+bool HLSLShaderTranslator::DeclaresVertexIndex() const {
   return !is_pixel_ && GetRegisterCount() > 0 &&
          (!layout_.trim_output || registers_used_.count(0) != 0);
 }
 
-void HlslShaderTranslator::TrackVertexIndexWrite(const InstructionResult& result) {
+void HLSLShaderTranslator::TrackVertexIndexWrite(const InstructionResult& result) {
   if (is_pixel_ || result.storage_target != InstructionStorageTarget::kRegister ||
       result.storage_index != 0 || !(result.original_write_mask & 0b0001)) {
     return;
@@ -313,7 +313,7 @@ void HlslShaderTranslator::TrackVertexIndexWrite(const InstructionResult& result
   vertex_index_write_nodes_.insert(static_cast<u32>(nodes_.size() - 1));
 }
 
-void HlslShaderTranslator::CheckVertexFetchLoops() {
+void HLSLShaderTranslator::CheckVertexFetchLoops() {
   if (vertex_fetch_nodes_.empty() || vertex_index_write_nodes_.empty()) {
     return;
   }
@@ -344,7 +344,7 @@ void HlslShaderTranslator::CheckVertexFetchLoops() {
   }
 }
 
-std::string_view HlslShaderTranslator::GetMissingSharedConstant() const {
+std::string_view HLSLShaderTranslator::GetMissingSharedConstant() const {
   if (!is_pixel_ && layout_.half_pixel_offset && !layout_.FindSharedConstant(kHalfPixelOffset)) {
     return kHalfPixelOffset;
   }
@@ -361,7 +361,7 @@ std::string_view HlslShaderTranslator::GetMissingSharedConstant() const {
   return {};
 }
 
-std::vector<std::string> HlslShaderTranslator::GetEpilogue(u32 indent) const {
+std::vector<std::string> HLSLShaderTranslator::GetEpilogue(u32 indent) const {
   const std::string tabs(indent, '\t');
   std::vector<std::string> lines;
   if (is_pixel_) {
@@ -384,7 +384,7 @@ std::vector<std::string> HlslShaderTranslator::GetEpilogue(u32 indent) const {
   return lines;
 }
 
-std::string HlslShaderTranslator::RenderStructured(const StructurePlan& plan) const {
+std::string HLSLShaderTranslator::RenderStructured(const StructurePlan& plan) const {
   std::string out;
   u32 level = 1;
   u32 loop_depth = 0;
@@ -505,7 +505,7 @@ std::string HlslShaderTranslator::RenderStructured(const StructurePlan& plan) co
   return out;
 }
 
-std::string HlslShaderTranslator::RenderSwitch() const {
+std::string HLSLShaderTranslator::RenderSwitch() const {
   std::string out;
   const auto emit = [&out](u32 tabs, const std::string& text) {
     out.append(tabs, '\t');

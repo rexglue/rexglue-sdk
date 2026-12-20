@@ -117,7 +117,7 @@ void RegisterShadergen(CLI::App& parent, const CLIContext& ctx, DeferredAction& 
       ->check(CLI::ExistingFile)
       ->type_name("FILE");
   hlsl->callback([hlsl_options, &pending]() {
-    pending = [hlsl_options]() { return RunShadergen(ShaderRunMode::kHlsl, *hlsl_options, Print); };
+    pending = [hlsl_options]() { return RunShadergen(ShaderRunMode::kHLSL, *hlsl_options, Print); };
   });
 
   auto build_options = std::make_shared<ShaderRunOptions>();

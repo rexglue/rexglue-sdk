@@ -71,8 +71,8 @@ namespace rex::gpu {
  *   LOD. The LOD or the bias is the last argument.
  * - With `exact_arithmetic`: `rexMul`, `rexMax`, `rexMin`, `rexMaxNum`, `rexReduceFloatPrecision`,
  *   `rexLogc`, `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc`, `rexRsqf` and `rexAddress`. A vertex
- *   shader calls `rexAdd`, `rexMulV`, `rexMad`, `rexDot2`, `rexDot3` and `rexDot4` too, which take
- *   and return float bits.
+ *   shader calls `rexAddBits`, `rexMulBits`, `rexMadBits`, `rexDot2Bits`, `rexDot3Bits` and
+ * `rexDot4Bits` too, which take and return float bits.
  *
  * A vertex shader starts with the vertex index of the console in component x of register 0, as a
  * float. The index is `SV_VertexID` plus `g_VertexIndexOffset`, cut to 24 bits and limited to the
@@ -111,7 +111,7 @@ namespace rex::gpu {
  * names the feature. The texture filters, the anisotropy and the LOD bias of the fetch constant
  * are left to the host samplers.
  */
-class HlslShaderTranslator final : public ShaderTranslator {
+class HLSLShaderTranslator final : public ShaderTranslator {
  public:
   /** What a translation of the shader reads, which a second translation uses to leave out the rest.
    */
@@ -170,7 +170,7 @@ class HlslShaderTranslator final : public ShaderTranslator {
    * @param hints What an earlier translation of the same shader read. With none, every result is
    * kept.
    */
-  HlslShaderTranslator(const xenos::ShaderContainer& container,
+  HLSLShaderTranslator(const xenos::ShaderContainer& container,
                        const xenos::ShaderBindingLayout& layout, const Usage* hints = nullptr);
 
   /**

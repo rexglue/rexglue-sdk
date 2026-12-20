@@ -88,23 +88,23 @@ std::string NegateBits(const std::string& bits) {
 
 }  // namespace
 
-std::string HlslShaderTranslator::Multiply(const std::string& a, const std::string& b) const {
+std::string HLSLShaderTranslator::Multiply(const std::string& a, const std::string& b) const {
   return is_exact_ ? std::format("rexMul({}, {})", a, b) : std::format("{} * {}", a, b);
 }
 
-std::string HlslShaderTranslator::GetOperandBits(const InstructionOperand& operand,
+std::string HLSLShaderTranslator::GetOperandBits(const InstructionOperand& operand,
                                                  u32 component_count) {
   return WithBitModifiers(
       std::format("asuint({})", GetOperand(WithoutModifiers(operand), component_count)), operand);
 }
 
-std::string HlslShaderTranslator::GetOperandComponentBits(const InstructionOperand& operand,
+std::string HLSLShaderTranslator::GetOperandComponentBits(const InstructionOperand& operand,
                                                           u32 index) {
   return WithBitModifiers(
       std::format("asuint({})", GetOperandComponent(WithoutModifiers(operand), index)), operand);
 }
 
-void HlslShaderTranslator::AddKill(const char* condition, std::vector<std::string>& lines) {
+void HLSLShaderTranslator::AddKill(const char* condition, std::vector<std::string>& lines) {
   if (!is_pixel_) {
     return;
   }
@@ -119,7 +119,7 @@ void HlslShaderTranslator::AddKill(const char* condition, std::vector<std::strin
   lines.push_back("}");
 }
 
-std::string HlslShaderTranslator::AddressFrom(const std::string& value, bool add_half) const {
+std::string HLSLShaderTranslator::AddressFrom(const std::string& value, bool add_half) const {
   const std::string rounded =
       add_half ? std::format("floor({} + 0.5)", value) : std::format("floor({})", value);
   if (is_exact_) {
@@ -177,7 +177,7 @@ std::string GetAssignedExpression(const std::string& text, std::string_view name
 
 }  // namespace
 
-void HlslShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& instr,
+void HLSLShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& instr,
                                                  u8 /*memexport_em_potentially_written_before*/) {
   ++instruction_address_;
   TrackVertexIndexWrite(instr.vector_and_constant_result);
@@ -292,12 +292,12 @@ void HlslShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& ins
   }
 }
 
-void HlslShaderTranslator::NotePreviousScalarRead() {
+void HLSLShaderTranslator::NotePreviousScalarRead() {
   usage_.reads_previous_scalar = true;
   uses_previous_scalar_ = true;
 }
 
-void HlslShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr,
+void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr,
                                                std::vector<std::string>& commit) {
   const char* const float4_type = is_exact_ ? "precise float4" : "float4";
   const auto& operands = instr.vector_operands;
@@ -307,7 +307,7 @@ void HlslShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
   switch (instr.vector_opcode) {
     case AluVectorOpcode::kAdd:
       if (integer_sums_) {
-        Line(std::format("v = asfloat(rexAdd({}, {}));", GetOperandBits(operands[0], 4),
+        Line(std::format("v = asfloat(rexAddBits({}, {}));", GetOperandBits(operands[0], 4),
                          GetOperandBits(operands[1], 4)));
       } else {
         Line(std::format("v = {} + {};", GetOperand(operands[0], 4), GetOperand(operands[1], 4)));
@@ -315,7 +315,7 @@ void HlslShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
       break;
     case AluVectorOpcode::kMul:
       if (integer_sums_) {
-        Line(std::format("v = asfloat(rexMulV({}, {}));", GetOperandBits(operands[0], 4),
+        Line(std::format("v = asfloat(rexMulBits({}, {}));", GetOperandBits(operands[0], 4),
                          GetOperandBits(operands[1], 4)));
       } else {
         Line(std::format("v = {};",
@@ -352,7 +352,7 @@ void HlslShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
       break;
     case AluVectorOpcode::kMad: {
       if (integer_sums_) {
-        Line(std::format("v = asfloat(rexMad({}, {}, {}));", GetOperandBits(operands[0], 4),
+        Line(std::format("v = asfloat(rexMadBits({}, {}, {}));", GetOperandBits(operands[0], 4),
                          GetOperandBits(operands[1], 4), GetOperandBits(operands[2], 4)));
         break;
       }
@@ -387,7 +387,7 @@ void HlslShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
         const std::string addend = instr.vector_opcode == AluVectorOpcode::kDp2Add
                                        ? ", " + GetOperandBits(operands[2], 1)
                                        : std::string();
-        Line(std::format("v = asfloat(rexDot{}({}, {}{})).xxxx;", count,
+        Line(std::format("v = asfloat(rexDot{}Bits({}, {}{})).xxxx;", count,
                          GetOperandBits(operands[0], count), GetOperandBits(operands[1], count),
                          addend));
         break;
@@ -478,7 +478,7 @@ void HlslShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
   }
 }
 
-void HlslShaderTranslator::EmitScalarOperation(const ParsedALUInstruction& instr,
+void HLSLShaderTranslator::EmitScalarOperation(const ParsedALUInstruction& instr,
                                                std::vector<std::string>& commit) {
   const char* const float_type = is_exact_ ? "precise float" : "float";
   const auto& operands = instr.scalar_operands;
@@ -491,10 +491,10 @@ void HlslShaderTranslator::EmitScalarOperation(const ParsedALUInstruction& instr
   const auto second_bits = [&]() { return GetOperandComponentBits(operands[0], 1); };
   const auto constant_bits = [&]() { return GetOperandComponentBits(operands[1], 0); };
   const auto sum = [](const std::string& a, const std::string& b) {
-    return std::format("s = asfloat(rexAdd({}, {}));", a, b);
+    return std::format("s = asfloat(rexAddBits({}, {}));", a, b);
   };
   const auto product = [](const std::string& a, const std::string& b) {
-    return std::format("asfloat(rexMulV({}, {}))", a, b);
+    return std::format("asfloat(rexMulBits({}, {}))", a, b);
   };
 
   switch (instr.scalar_opcode) {

@@ -29,7 +29,7 @@ enum class ShaderRunMode : rex::u8 {
   /** Prints or writes the microcode disassembly of each shader. */
   kDisasm,
   /** Translates each shader to HLSL. */
-  kHlsl,
+  kHLSL,
   /** Translates each shader to HLSL, compiles it and writes the shader cache. */
   kBuild,
 };
@@ -38,7 +38,7 @@ enum class ShaderRunMode : rex::u8 {
 struct ShaderRunOptions {
   /** A shader file or a folder searched recursively. */
   std::string path;
-  /** The disassembly target for kDisasm, the HLSL folder for kHlsl, the cache folder for kBuild. */
+  /** The disassembly target for kDisasm, the HLSL folder for kHLSL, the cache folder for kBuild. */
   std::string output;
   /** The layout file, or empty for the reference layout. */
   std::string layout;

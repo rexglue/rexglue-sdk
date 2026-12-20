@@ -102,7 +102,7 @@ void AppendFixedToFloat(std::string& out, const std::string& raw, const std::str
 
 }  // namespace
 
-void HlslShaderTranslator::ProcessVertexFetchInstruction(
+void HLSLShaderTranslator::ProcessVertexFetchInstruction(
     const ParsedVertexFetchInstruction& instr) {
   const u32 address = instruction_address_++;
   // A mini fetch reads another part of the vertex the full fetch before it addresses. The container
@@ -194,7 +194,7 @@ void HlslShaderTranslator::ProcessVertexFetchInstruction(
   }
 }
 
-std::string HlslShaderTranslator::AddVertexElementFunction(const xenos::VertexInputBinding& binding,
+std::string HLSLShaderTranslator::AddVertexElementFunction(const xenos::VertexInputBinding& binding,
                                                            u32 address, i32 exp_adjust) {
   const u32 count = xenos::GetVertexInputComponentCount(binding);
   const xenos::VertexInputClass type = xenos::GetVertexInputClass(binding);
@@ -266,7 +266,7 @@ std::string HlslShaderTranslator::AddVertexElementFunction(const xenos::VertexIn
   return name;
 }
 
-std::string HlslShaderTranslator::GetVertexElementValue(
+std::string HLSLShaderTranslator::GetVertexElementValue(
     const xenos::VertexInputBinding& binding, const std::string& input, u32 address,
     const ParsedVertexFetchInstruction::Attributes& attributes) {
   const u32 count = xenos::GetVertexInputComponentCount(binding);
@@ -307,7 +307,7 @@ std::string HlslShaderTranslator::GetVertexElementValue(
   return std::format("float4({})", components);
 }
 
-void HlslShaderTranslator::ForgetCompareTaps(u32 register_index, u32 component_mask) {
+void HLSLShaderTranslator::ForgetCompareTaps(u32 register_index, u32 component_mask) {
   if (compare_taps_.empty()) {
     return;
   }
@@ -318,11 +318,11 @@ void HlslShaderTranslator::ForgetCompareTaps(u32 register_index, u32 component_m
   }
 }
 
-void HlslShaderTranslator::ForgetAllCompareTaps() {
+void HLSLShaderTranslator::ForgetAllCompareTaps() {
   compare_taps_.clear();
 }
 
-void HlslShaderTranslator::ProcessTextureFetchInstruction(
+void HLSLShaderTranslator::ProcessTextureFetchInstruction(
     const ParsedTextureFetchInstruction& instr) {
   ++instruction_address_;
   TrackVertexIndexWrite(instr.result);
@@ -508,7 +508,7 @@ void HlslShaderTranslator::ProcessTextureFetchInstruction(
   }
 }
 
-bool HlslShaderTranslator::TryEmitCompareFetch(const ParsedALUInstruction& instr) {
+bool HLSLShaderTranslator::TryEmitCompareFetch(const ParsedALUInstruction& instr) {
   if (compare_taps_.empty()) {
     return false;
   }

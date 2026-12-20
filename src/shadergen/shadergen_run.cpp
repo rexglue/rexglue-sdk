@@ -531,7 +531,7 @@ struct RuleCount {
 };
 
 /** What the hlsl verb wrote and what it refused. */
-struct HlslSummary {
+struct HLSLSummary {
   /** The shader files parsed, with the repeats of a shader counted. */
   u32 read = 0;
   /** The parsed files that hold a shader an earlier file held. */
@@ -608,7 +608,7 @@ u32 GetElementKey(ShaderUsage usage, u32 usage_index) {
  * it when the table differs from the reference table.
  * @return Lines of an error, one for each problem.
  */
-std::vector<std::string> GetVertexInputErrors(const HlslSummary& summary,
+std::vector<std::string> GetVertexInputErrors(const HLSLSummary& summary,
                                               const rex::xenos::ShaderBindingLayout& layout,
                                               bool check_table) {
   std::vector<std::string> lines;
@@ -655,11 +655,11 @@ void PrintRuleCount(std::string& text, const RuleCount& rule) {
     text += std::format(
         "    {} fetches beyond the limit of {} for this rule in one shader were left as they "
         "were\n",
-        rule.skipped, rex::gpu::HlslShaderTranslator::kMaxCompareTaps);
+        rule.skipped, rex::gpu::HLSLShaderTranslator::kMaxCompareTaps);
   }
 }
 
-void PrintHlslSummary(const HlslSummary& summary, const ShaderRunPrinter& print) {
+void PrintHLSLSummary(const HLSLSummary& summary, const ShaderRunPrinter& print) {
   std::string text = "summary:\n";
   text += std::format("  files read: {}\n", summary.read);
   text += std::format("  files repeating a shader: {}\n", summary.repeated);
@@ -696,11 +696,11 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
     files.push_back(root);
   }
 
-  const bool translates = mode == ShaderRunMode::kHlsl || mode == ShaderRunMode::kBuild;
+  const bool translates = mode == ShaderRunMode::kHLSL || mode == ShaderRunMode::kBuild;
   const bool writes_hlsl =
-      mode == ShaderRunMode::kHlsl || (mode == ShaderRunMode::kBuild && !options.emit_hlsl.empty());
+      mode == ShaderRunMode::kHLSL || (mode == ShaderRunMode::kBuild && !options.emit_hlsl.empty());
   const fs::path hlsl_folder =
-      mode == ShaderRunMode::kHlsl ? fs::path(options.output) : fs::path(options.emit_hlsl);
+      mode == ShaderRunMode::kHLSL ? fs::path(options.output) : fs::path(options.emit_hlsl);
   const fs::path output(options.output);
   if (mode == ShaderRunMode::kDisasm && !options.output.empty()) {
     std::error_code error;
@@ -708,7 +708,7 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
   }
 
   rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
-  HlslSummary hlsl_summary;
+  HLSLSummary hlsl_summary;
   BuildInput build_input;
   if (mode == ShaderRunMode::kBuild) {
     auto targets = ParseShaderTargets(options.targets);
@@ -818,8 +818,8 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
         hlsl_summary.vertex_elements[container.GetHash()].insert(
             GetElementKey(element.usage, element.usage_index));
       }
-      rex::gpu::HlslShaderTranslator::RuleReport report;
-      auto text = rex::gpu::HlslShaderTranslator::Translate(container, layout, &report);
+      rex::gpu::HLSLShaderTranslator::RuleReport report;
+      auto text = rex::gpu::HLSLShaderTranslator::Translate(container, layout, &report);
       ++hlsl_summary.read;
       auto added = inputs.Add(container.GetHash(), display,
                               text ? *text : "refused: " + text.error().message);
@@ -855,7 +855,7 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
                 "{}: the shader {} has {} fetches beyond the limit of {} for one rule in one "
                 "shader",
                 rule.position, hash, report.compare_fetch_skipped[i],
-                rex::gpu::HlslShaderTranslator::kMaxCompareTaps));
+                rex::gpu::HLSLShaderTranslator::kMaxCompareTaps));
           }
           if (!report.compare_fetch[i] && !rule.allow_unused && ListsShader(rule, container)) {
             hlsl_summary.shader_errors.push_back(
@@ -907,7 +907,7 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
     PrintSummary(summary, print);
   }
   if (translates) {
-    PrintHlslSummary(hlsl_summary, print);
+    PrintHLSLSummary(hlsl_summary, print);
   }
   std::vector<std::string> problems;
   if (translates) {

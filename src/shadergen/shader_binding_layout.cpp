@@ -30,7 +30,7 @@ struct VertexFormatInfo {
   VertexFormat format;
   std::string_view name;
   u32 component_count;
-  /** The bits of one component, or 0 for a packed format. */
+  /** The bits of one component, or 0 for a format whose components differ in bits. */
   u32 component_bits;
   bool is_float;
 };
@@ -336,7 +336,7 @@ u32 GetVertexInputDXGIFormat(const VertexInputBinding& input) {
   return GetHostVertexFormat(input).dxgi;
 }
 
-u32 GetVertexInputVkFormat(const VertexInputBinding& input) {
+u32 GetVertexInputVulkanFormat(const VertexInputBinding& input) {
   return GetHostVertexFormat(input).vk;
 }
 

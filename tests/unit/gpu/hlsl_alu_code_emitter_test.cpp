@@ -37,7 +37,7 @@ using rex::f32;
 using rex::u32;
 using rex::u64;
 namespace alu = rex::gpu::alu;
-using Emitter = rex::gpu::HlslShaderTranslator::ALUCodeEmitter;
+using Emitter = rex::gpu::HLSLShaderTranslator::ALUCodeEmitter;
 
 /** Calculates the steps of the HLSL emitter on the CPU, the high product from 16 bit halves. */
 class HostALUCodeEmitter : public rex::gpu::fetch::HostCodeEmitter {
@@ -249,12 +249,12 @@ REX_TEST_CASE("The reference header holds the generated console sum functions",
     bool finds_highest_bit;
   };
   const Case cases[] = {
-      {"uint rexAdd(uint a, uint b)", "ab", true},
-      {"uint rexMulV(uint a, uint b)", "ab", false},
-      {"uint rexMad(uint a, uint b, uint c)", "abc", true},
-      {"uint rexDot2(uint2 a, uint2 b, uint c)", "abc", true},
-      {"uint rexDot3(uint3 a, uint3 b)", "ab", true},
-      {"uint rexDot4(uint4 a, uint4 b)", "ab", true},
+      {"uint rexAddBits(uint a, uint b)", "ab", true},
+      {"uint rexMulBits(uint a, uint b)", "ab", false},
+      {"uint rexMadBits(uint a, uint b, uint c)", "abc", true},
+      {"uint rexDot2Bits(uint2 a, uint2 b, uint c)", "abc", true},
+      {"uint rexDot3Bits(uint3 a, uint3 b)", "ab", true},
+      {"uint rexDot4Bits(uint4 a, uint4 b)", "ab", true},
   };
   for (const Case& test : cases) {
     INFO(test.signature);
@@ -263,15 +263,16 @@ REX_TEST_CASE("The reference header holds the generated console sum functions",
     CHECK(IsStraightLine(function, test.parameters));
     CHECK((function.find("firstbithigh") != std::string::npos) == test.finds_highest_bit);
   }
-  CHECK(GetFunction("uint4 rexMad(uint4 a, uint4 b, uint4 c)") ==
-        "uint4 rexMad(uint4 a, uint4 b, uint4 c)\n"
+  CHECK(GetFunction("uint4 rexMadBits(uint4 a, uint4 b, uint4 c)") ==
+        "uint4 rexMadBits(uint4 a, uint4 b, uint4 c)\n"
         "{\n"
-        "\treturn uint4(rexMad(a.x, b.x, c.x), rexMad(a.y, b.y, c.y), rexMad(a.z, b.z, c.z), "
-        "rexMad(a.w, b.w, c.w));\n"
+        "\treturn uint4(rexMadBits(a.x, b.x, c.x), rexMadBits(a.y, b.y, c.y), rexMadBits(a.z, b.z, "
+        "c.z), "
+        "rexMadBits(a.w, b.w, c.w));\n"
         "}\n");
-  CHECK(GetFunction("uint4 rexAdd(uint4 a, uint4 b)").find("rexAdd(a.w, b.w)") !=
+  CHECK(GetFunction("uint4 rexAddBits(uint4 a, uint4 b)").find("rexAddBits(a.w, b.w)") !=
         std::string::npos);
-  CHECK(GetFunction("uint4 rexMulV(uint4 a, uint4 b)").find("rexMulV(a.w, b.w)") !=
+  CHECK(GetFunction("uint4 rexMulBits(uint4 a, uint4 b)").find("rexMulBits(a.w, b.w)") !=
         std::string::npos);
 }
 

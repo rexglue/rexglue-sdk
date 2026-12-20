@@ -29,7 +29,7 @@ using xenos::ShaderContainerType;
 constexpr char kComponentLetters[] = "xyzw";
 
 /** The array a shader with a relative constant read declares for the whole stage constant file. */
-constexpr std::string_view kConstantFile = "rexConstantFile";
+constexpr std::string_view kConstantFile = "g_ConstantFile";
 /** The function of the emitted file that reads the stage constant file by a run-time index. */
 constexpr std::string_view kReadConstantFile = "rexReadConstantFile";
 /** The registers of the float constant file of each stage. */
@@ -91,7 +91,7 @@ std::string Group(const std::string& text) {
 
 }  // namespace
 
-HlslShaderTranslator::HlslShaderTranslator(const xenos::ShaderContainer& container,
+HLSLShaderTranslator::HLSLShaderTranslator(const xenos::ShaderContainer& container,
                                            const xenos::ShaderBindingLayout& layout,
                                            const Usage* hints)
     : container_(container), layout_(layout), hints_(hints) {
@@ -105,7 +105,7 @@ HlslShaderTranslator::HlslShaderTranslator(const xenos::ShaderContainer& contain
   literal_rewritten_.resize(layout.literal_rules.size());
 }
 
-Result<std::string> HlslShaderTranslator::Translate(const xenos::ShaderContainer& container,
+Result<std::string> HLSLShaderTranslator::Translate(const xenos::ShaderContainer& container,
                                                     const xenos::ShaderBindingLayout& layout,
                                                     RuleReport* report) {
   const auto microcode = container.GetMicrocode();
@@ -117,7 +117,7 @@ Result<std::string> HlslShaderTranslator::Translate(const xenos::ShaderContainer
     shader.AnalyzeUcode(disassembly_buffer, std::string());
 
     Shader::Translation* translation = shader.GetOrCreateTranslation(0);
-    HlslShaderTranslator translator(container, layout, hints);
+    HLSLShaderTranslator translator(container, layout, hints);
     if (!translator.TranslateAnalyzedShader(*translation)) {
       std::string message = "the shader cannot be translated";
       for (const Shader::Error& error : translation->GetErrors()) {
@@ -165,24 +165,24 @@ Result<std::string> HlslShaderTranslator::Translate(const xenos::ShaderContainer
   return result;
 }
 
-void HlslShaderTranslator::Line(const std::string& text) {
+void HLSLShaderTranslator::Line(const std::string& text) {
   if (!nodes_.empty()) {
     nodes_.back().lines.push_back({indent_, text});
   }
 }
 
-void HlslShaderTranslator::OpenBlock(const std::string& header) {
+void HLSLShaderTranslator::OpenBlock(const std::string& header) {
   Line(header);
   Line("{");
   ++indent_;
 }
 
-void HlslShaderTranslator::CloseBlock() {
+void HLSLShaderTranslator::CloseBlock() {
   --indent_;
   Line("}");
 }
 
-void HlslShaderTranslator::EmitTranslationError(const char* message, bool is_fatal) {
+void HLSLShaderTranslator::EmitTranslationError(const char* message, bool is_fatal) {
   if (refused_) {
     return;
   }
@@ -191,11 +191,11 @@ void HlslShaderTranslator::EmitTranslationError(const char* message, bool is_fat
   ShaderTranslator::EmitTranslationError(message, is_fatal);
 }
 
-void HlslShaderTranslator::Refuse(const std::string& feature) {
+void HLSLShaderTranslator::Refuse(const std::string& feature) {
   EmitTranslationError(feature.c_str());
 }
 
-std::string HlslShaderTranslator::ConstantName(std::string_view name, u32 register_index) {
+std::string HLSLShaderTranslator::ConstantName(std::string_view name, u32 register_index) {
   std::string text(name);
   if (!IsIdentifier(text) || std::isdigit(static_cast<unsigned char>(text[0]))) {
     return std::format("c{}", register_index);
@@ -203,7 +203,7 @@ std::string HlslShaderTranslator::ConstantName(std::string_view name, u32 regist
   return text;
 }
 
-const xenos::ShaderConstant* HlslShaderTranslator::FindFloatConstant(u32 register_index) const {
+const xenos::ShaderConstant* HLSLShaderTranslator::FindFloatConstant(u32 register_index) const {
   // Entries can alias: a single entry inside an array. The widest entry wins, the first one on a
   // tie, so every register resolves to one name and the narrower alias is never declared.
   const xenos::ShaderConstant* found = nullptr;
@@ -218,7 +218,7 @@ const xenos::ShaderConstant* HlslShaderTranslator::FindFloatConstant(u32 registe
   return found;
 }
 
-HlslShaderTranslator::ConstantUse* HlslShaderTranslator::UseFloatConstant(
+HLSLShaderTranslator::ConstantUse* HLSLShaderTranslator::UseFloatConstant(
     const xenos::ShaderConstant* constant) {
   const u32 first = constant->register_index;
   const u32 end = first + constant->register_count;
@@ -240,7 +240,7 @@ HlslShaderTranslator::ConstantUse* HlslShaderTranslator::UseFloatConstant(
   return &use;
 }
 
-const xenos::ShaderFloatLiteral* HlslShaderTranslator::FindFloatLiteral(u32 register_index) const {
+const xenos::ShaderFloatLiteral* HLSLShaderTranslator::FindFloatLiteral(u32 register_index) const {
   for (const xenos::ShaderFloatLiteral& literal : container_.GetFloatLiterals()) {
     const i32 first = container_.GetFloatLiteralRegister(literal);
     const i32 count = static_cast<i32>(literal.values.size() / 4);
@@ -252,7 +252,7 @@ const xenos::ShaderFloatLiteral* HlslShaderTranslator::FindFloatLiteral(u32 regi
   return nullptr;
 }
 
-std::string HlslShaderTranslator::GetSamplerName(u32 fetch_constant) {
+std::string HLSLShaderTranslator::GetSamplerName(u32 fetch_constant) {
   SamplerUse& use = samplers_used_[fetch_constant];
   if (use.name.empty()) {
     use.name = std::format("s{}", fetch_constant);
@@ -267,16 +267,16 @@ std::string HlslShaderTranslator::GetSamplerName(u32 fetch_constant) {
   return use.name;
 }
 
-std::string HlslShaderTranslator::GetPredicateTest(bool condition) {
+std::string HLSLShaderTranslator::GetPredicateTest(bool condition) {
   uses_predicate_ = true;
   return condition ? "p0" : "!p0";
 }
 
-std::string HlslShaderTranslator::GetBoolTest(u32 bool_index, bool condition) const {
+std::string HLSLShaderTranslator::GetBoolTest(u32 bool_index, bool condition) const {
   return std::format("{}{}({})", condition ? "" : "!", layout_.bool_macro, bool_index);
 }
 
-std::string HlslShaderTranslator::GetLoopConstant(u32 loop_index) {
+std::string HLSLShaderTranslator::GetLoopConstant(u32 loop_index) {
   for (const xenos::ShaderIntLiteral& literal : container_.GetIntLiterals()) {
     const i32 first = xenos::ShaderContainer::GetIntLiteralRegister(literal);
     if (static_cast<i32>(loop_index) >= first &&
@@ -295,7 +295,7 @@ std::string HlslShaderTranslator::GetLoopConstant(u32 loop_index) {
   return ReplaceAll(layout_.loop_constant_expression, "{index}", std::to_string(loop_index));
 }
 
-std::string HlslShaderTranslator::ReplaceAll(std::string text, std::string_view from,
+std::string HLSLShaderTranslator::ReplaceAll(std::string text, std::string_view from,
                                              const std::string& to) {
   size_t position = 0;
   while ((position = text.find(from, position)) != std::string::npos) {
@@ -305,7 +305,7 @@ std::string HlslShaderTranslator::ReplaceAll(std::string text, std::string_view 
   return text;
 }
 
-std::string HlslShaderTranslator::FormatFloat(f32 value) {
+std::string HLSLShaderTranslator::FormatFloat(f32 value) {
   std::string text = std::format("{}", value);
   if (text.find_first_of(".en") == std::string::npos) {
     text += ".0";
@@ -313,7 +313,7 @@ std::string HlslShaderTranslator::FormatFloat(f32 value) {
   return text;
 }
 
-bool HlslShaderTranslator::GetOperandBase(const InstructionOperand& operand, std::string& base) {
+bool HLSLShaderTranslator::GetOperandBase(const InstructionOperand& operand, std::string& base) {
   switch (operand.storage_source) {
     case InstructionStorageSource::kRegister:
       if (operand.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute) {
@@ -367,7 +367,7 @@ bool HlslShaderTranslator::GetOperandBase(const InstructionOperand& operand, std
   }
 }
 
-bool HlslShaderTranslator::GetLiteralComponent(u32 register_index, u32 component,
+bool HLSLShaderTranslator::GetLiteralComponent(u32 register_index, u32 component,
                                                f32& value) const {
   const xenos::ShaderFloatLiteral* literal = FindFloatLiteral(register_index);
   if (!literal) {
@@ -382,7 +382,7 @@ bool HlslShaderTranslator::GetLiteralComponent(u32 register_index, u32 component
   return std::isfinite(value);
 }
 
-std::string HlslShaderTranslator::RewriteLiteral(u32 register_index, u32 component, u32 bits) {
+std::string HLSLShaderTranslator::RewriteLiteral(u32 register_index, u32 component, u32 bits) {
   for (size_t i = 0; i < layout_.literal_rules.size(); ++i) {
     const xenos::LiteralRule& rule = layout_.literal_rules[i];
     if (!literal_rule_active_[i] || rule.register_index != register_index ||
@@ -397,7 +397,7 @@ std::string HlslShaderTranslator::RewriteLiteral(u32 register_index, u32 compone
   return {};
 }
 
-std::string HlslShaderTranslator::FormatLiteralComponent(const InstructionOperand& operand,
+std::string HLSLShaderTranslator::FormatLiteralComponent(const InstructionOperand& operand,
                                                          u32 component, bool& folded) {
   folded = false;
   if (!layout_.trim_output || operand.storage_source != InstructionStorageSource::kConstantFloat ||
@@ -447,7 +447,7 @@ u32 GetComponentBit(SwizzleSource source) {
 
 }  // namespace
 
-std::string HlslShaderTranslator::GetOperand(const InstructionOperand& operand,
+std::string HLSLShaderTranslator::GetOperand(const InstructionOperand& operand,
                                              u32 component_count) {
   if (layout_.trim_output) {
     std::vector<std::string> parts;
@@ -498,7 +498,7 @@ std::string HlslShaderTranslator::GetOperand(const InstructionOperand& operand,
   return expression;
 }
 
-std::string HlslShaderTranslator::GetOperandComponent(const InstructionOperand& operand,
+std::string HLSLShaderTranslator::GetOperandComponent(const InstructionOperand& operand,
                                                       u32 index) {
   bool folded = false;
   std::string literal = FormatLiteralComponent(operand, index, folded);
@@ -524,7 +524,7 @@ std::string HlslShaderTranslator::GetOperandComponent(const InstructionOperand& 
   return expression;
 }
 
-u32 HlslShaderTranslator::GetLiveMask(const InstructionResult& result) const {
+u32 HLSLShaderTranslator::GetLiveMask(const InstructionResult& result) const {
   u32 mask = result.GetUsedWriteMask();
   if (hints_ && result.storage_target == InstructionStorageTarget::kRegister) {
     const auto found = hints_->register_reads.find(result.storage_index);
@@ -533,7 +533,7 @@ u32 HlslShaderTranslator::GetLiveMask(const InstructionResult& result) const {
   return mask;
 }
 
-bool HlslShaderTranslator::GetResultTarget(const InstructionResult& result, std::string& target,
+bool HLSLShaderTranslator::GetResultTarget(const InstructionResult& result, std::string& target,
                                            bool& is_scalar) {
   is_scalar = false;
   switch (result.storage_target) {
@@ -582,7 +582,7 @@ bool HlslShaderTranslator::GetResultTarget(const InstructionResult& result, std:
   }
 }
 
-void HlslShaderTranslator::StoreResult(const InstructionResult& result, const std::string& value,
+void HLSLShaderTranslator::StoreResult(const InstructionResult& result, const std::string& value,
                                        bool value_is_scalar) {
   u32 mask = GetLiveMask(result);
   if (!mask) {
@@ -651,19 +651,19 @@ void HlslShaderTranslator::StoreResult(const InstructionResult& result, const st
   }
 }
 
-void HlslShaderTranslator::BeginInstructionPredicate(bool is_predicated, bool condition) {
+void HLSLShaderTranslator::BeginInstructionPredicate(bool is_predicated, bool condition) {
   if (is_predicated) {
     OpenBlock(std::format("if ({})", GetPredicateTest(condition)));
   }
 }
 
-void HlslShaderTranslator::EndInstructionPredicate(bool is_predicated) {
+void HLSLShaderTranslator::EndInstructionPredicate(bool is_predicated) {
   if (is_predicated) {
     CloseBlock();
   }
 }
 
-void HlslShaderTranslator::StartTranslation() {
+void HLSLShaderTranslator::StartTranslation() {
   is_pixel_ = IsPixelShader();
   is_exact_ = layout_.exact_arithmetic;
   integer_sums_ = is_exact_ && !is_pixel_;
@@ -728,7 +728,7 @@ void HlslShaderTranslator::StartTranslation() {
   }
 }
 
-std::vector<u8> HlslShaderTranslator::CompleteTranslation() {
+std::vector<u8> HLSLShaderTranslator::CompleteTranslation() {
   CheckVertexFetchLoops();
   StructurePlan plan;
   if (Structure(plan)) {
@@ -744,7 +744,7 @@ std::vector<u8> HlslShaderTranslator::CompleteTranslation() {
   return std::vector<u8>(text.begin(), text.end());
 }
 
-std::string HlslShaderTranslator::BuildFile() {
+std::string HLSLShaderTranslator::BuildFile() {
   std::string out;
   const auto add = [&out](const std::string& text) {
     out += text;
