@@ -45,6 +45,11 @@ std::string GetProgramName() {
   return string::PathToUTF8(GetExecutablePath().stem());
 }
 
+std::filesystem::path GetProgramRoot() {
+  std::filesystem::path root = GetAppRoot(GetProgramName());
+  return root.empty() ? GetExecutableFolder() : root;
+}
+
 }  // namespace detail
 
 std::filesystem::path GetAppRoot(std::string_view app_name) {

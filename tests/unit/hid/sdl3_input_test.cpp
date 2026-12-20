@@ -12,6 +12,8 @@
 
 #include <algorithm>
 #include <array>
+#include <format>
+#include <string>
 #include <vector>
 
 #include <SDL3/SDL_gamepad.h>
@@ -28,11 +30,14 @@
 #include <rex/logging/logger.h>
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
+#include <rex/string/text.h>
 #include <rex/utility.h>
 
+#include "base/app_harness.h"
 #include "base/driver_context.h"
 #include "base/module_group.h"
 #include "base/module_registration.h"
+#include "base/platform/program_name.h"
 
 namespace {
 
@@ -119,19 +124,70 @@ REX_TEST_CASE_METHOD(Fixture,
                      "mappings file setting is hid.sdl.mappings_file with alias from "
                      "hid.mappings_file",
                      "[hid][sdl3]") {
+  // The harness app logs the notice of the alias in its Init.
+  rex::test::HarnessApp app;
+  app.configure = [this](rex::SettingsRegistry& settings) -> rex::Result<void> {
+    auto driver = Create();
+    REQUIRE(driver);
+    rex::AppDriverContext context(settings, REX_LOGGER());
+    REQUIRE(driver->Initialize(context).has_value());
+
+    auto found = settings.Find("hid.sdl.mappings_file");
+    REQUIRE(found.has_value());
+    REQUIRE(
+        settings.SetText(rex::SettingLayer::kTitle, "hid.mappings_file", "pads.txt").has_value());
+    CHECK((*found)->GetText() == "pads.txt");
+    REQUIRE(settings.Reset("hid.sdl.mappings_file").has_value());
+
+    driver->Shutdown();
+    return rex::Ok();
+  };
+  REQUIRE(app.Start());
+  app.Finish();
+}
+
+REX_TEST_CASE_METHOD(Fixture, "the default mappings file is in the program root without an app",
+                     "[hid][sdl3]") {
+  REQUIRE_FALSE(REX_SETTINGS().Find("app.root").has_value());
   auto driver = Create();
   REQUIRE(driver);
-  rex::AppDriverContext context(REX_SETTINGS(), REX_LOGGER());
+  TrackingContext context;
   REQUIRE(driver->Initialize(context).has_value());
 
   auto found = REX_SETTINGS().Find("hid.sdl.mappings_file");
   REQUIRE(found.has_value());
-  REQUIRE(REX_SETTINGS()
-              .SetText(rex::SettingLayer::kTitle, "hid.mappings_file", "pads.txt")
-              .has_value());
-  CHECK((*found)->GetText() == "pads.txt");
+  CHECK(rex::detail::ResolveSettingPath(rex::string::to_path((*found)->GetText())) ==
+        rex::platform::detail::GetProgramRoot() / "gamecontrollerdb.txt");
 
   driver->Shutdown();
+  context.RunPosted();
+}
+
+REX_TEST_CASE_METHOD(Fixture, "a relative mappings file is in the program root without an app",
+                     "[hid][sdl3]") {
+  REQUIRE_FALSE(REX_SETTINGS().Find("app.root").has_value());
+  REQUIRE(REX_SETTINGS()
+              .SetText(rex::SettingLayer::kTitle, "hid.sdl.mappings_file", "rex_missing_pads.txt")
+              .has_value());
+  auto driver = Create();
+  REQUIRE(driver);
+  TrackingContext context;
+  rex::log::LogCaptureSink sink;
+  auto sink_guard = REX_LOGGER().AddSink(sink);
+  REQUIRE(driver->Initialize(context).has_value());
+  sink_guard.Reset();
+  REQUIRE(REX_SETTINGS().Reset("hid.sdl.mappings_file").has_value());
+  driver->Shutdown();
+  context.RunPosted();
+
+  std::vector<rex::log::CapturedMessage> entries;
+  sink.CopySince(0, entries);
+  const std::string expected = std::format(
+      "file '{}' does not exist",
+      rex::string::PathToUTF8(rex::platform::detail::GetProgramRoot() / "rex_missing_pads.txt"));
+  CHECK(std::ranges::any_of(entries, [&expected](const rex::log::CapturedMessage& entry) {
+    return entry.text.find(expected) != std::string::npos;
+  }));
 }
 
 REX_TEST_CASE_METHOD(Fixture, "sdl3 a pad read returns the state of the poll it makes",

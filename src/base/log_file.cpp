@@ -106,8 +106,7 @@ std::filesystem::path NextRun(const std::filesystem::path& folder, std::string_v
 }  // namespace
 
 std::filesystem::path DefaultLogFolder() {
-  const std::filesystem::path root = platform::GetAppRoot(platform::detail::GetProgramName());
-  return (root.empty() ? platform::GetExecutableFolder() : root) / "logs";
+  return platform::detail::GetProgramRoot() / "logs";
 }
 
 std::filesystem::path ResolveLogFile(const LogFileConfig& config) {

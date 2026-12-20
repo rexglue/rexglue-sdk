@@ -31,7 +31,7 @@
 #include <rex/hid/input_driver.h>
 #include <rex/hid/pad.h>
 #include <rex/platform.h>
-#include <rex/platform/file.h>
+#include <rex/setting.h>
 #include <rex/settings_registry.h>
 #include <rex/string/text.h>
 
@@ -443,7 +443,9 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
 
         if (!mappings.empty()) {
           const std::filesystem::path path =
-              mappings.is_relative() ? rex::platform::GetExecutableFolder() / mappings : mappings;
+              mappings.is_relative()
+                  ? rex::detail::ResolveSettingPath(std::filesystem::path("{app.root}")) / mappings
+                  : mappings;
           // SDL reads file names as UTF-8.
           const std::string file_name = rex::string::PathToUTF8(path);
           std::error_code exists_ec;

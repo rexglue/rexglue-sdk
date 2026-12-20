@@ -11,7 +11,10 @@
 
 #pragma once
 
+#include <filesystem>
 #include <string>
+
+#include <rex/platform.h>
 
 namespace rex::platform::detail {
 
@@ -22,5 +25,11 @@ namespace rex::platform::detail {
  * @return The name, or empty when the host reports neither.
  */
 [[nodiscard]] std::string GetProgramName();
+
+/**
+ * Returns the folder the running program keeps its files in when no app sets app.root. It is
+ * GetAppRoot for GetProgramName, or GetExecutableFolder when GetAppRoot is empty.
+ */
+[[nodiscard]] REX_API std::filesystem::path GetProgramRoot();
 
 }  // namespace rex::platform::detail
