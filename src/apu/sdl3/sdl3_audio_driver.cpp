@@ -94,6 +94,16 @@ Result<u32> SDL3AudioDriver::OpenDevice(u32 channels, AudioFill fill) {
     return Err<u32>(ErrorCategory::kPlatform,
                     std::format("SDL_ResumeAudioStreamDevice() failed: {}", why));
   }
+  const SDL_AudioDeviceID opened = SDL_GetAudioStreamDevice(stream_);
+  const char* backend = SDL_GetCurrentAudioDriver();
+  const char* name = SDL_GetAudioDeviceName(opened);
+  SDL_AudioSpec format = {};
+  int buffer_frames = 0;
+  if (SDL_GetAudioDeviceFormat(opened, &format, &buffer_frames)) {
+    REXAPU_INFO("SDL {} device '{}' plays {} Hz, {} channels, {} sample frames per buffer",
+                backend ? backend : "", name ? name : "", format.freq, format.channels,
+                buffer_frames);
+  }
   return channels_;
 }
 
