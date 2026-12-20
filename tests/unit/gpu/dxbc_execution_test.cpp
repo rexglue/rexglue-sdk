@@ -839,25 +839,19 @@ REX_TEST_CASE("DXBC unnormalized coordinates are in texels with the clamp modes 
 REX_TEST_CASE("DXBC layers of stacked textures take the clamp mode and filters of the depth",
               "[gpu]") {
   REQUIRE_WARP(device);
-  constexpr i32 kLayers = 4;
-  WARPTexture texture;
-  texture.depth_or_array_size = kLayers;
-  texture.linear = true;
-  texture.slice_texel = [](u32, u32, u32, u32 z) {
-    const f32 value = static_cast<f32>(1 + z);
-    return Float4{value, value, value, value};
+  const auto modulo = [](i32 value, i32 divisor) {
+    return ((value % divisor) + divisor) % divisor;
   };
-  const auto layer_value = [](ClampMode mode, i32 layer) {
-    const auto modulo = [](i32 value, i32 divisor) {
-      return ((value % divisor) + divisor) % divisor;
-    };
+  const auto floor_64 = [&](i32 value) { return (value - modulo(value, 64)) / 64; };
+  // The border is black. Linear filtering takes it in the halfway modes too.
+  const auto layer_value = [&](ClampMode mode, bool linear, i32 layers, i32 layer) {
     switch (mode) {
       case ClampMode::kRepeat:
-        layer = modulo(layer, kLayers);
+        layer = modulo(layer, layers);
         break;
       case ClampMode::kMirroredRepeat:
-        layer = modulo(layer, 2 * kLayers);
-        layer = std::min(layer, 2 * kLayers - 1 - layer);
+        layer = modulo(layer, 2 * layers);
+        layer = std::min(layer, 2 * layers - 1 - layer);
         break;
       case ClampMode::kMirrorClampToEdge:
       case ClampMode::kMirrorClampToHalfway:
@@ -867,52 +861,114 @@ REX_TEST_CASE("DXBC layers of stacked textures take the clamp mode and filters o
       default:
         break;
     }
-    // The border is black.
-    if (rex::xenos::ClampModeUsesBorder(mode) && (layer < 0 || layer >= kLayers)) {
+    const bool border = rex::xenos::ClampModeUsesBorder(mode) ||
+                        (linear && (mode == ClampMode::kClampToHalfway ||
+                                    mode == ClampMode::kMirrorClampToHalfway));
+    if (border && (layer < 0 || layer >= layers)) {
       return 0.0f;
     }
-    return static_cast<f32>(1 + std::clamp(layer, 0, kLayers - 1));
+    return static_cast<f32>(1 + std::clamp(layer, 0, layers - 1));
   };
-  for (bool linear : {false, true}) {
-    for (bool from_fetch_constant : {false, true}) {
-      std::vector<WARPDraw> draws;
-      std::vector<f32> expected;
-      for (u32 mode = 0; mode < 8; ++mode) {
-        for (i32 i = -40; i < 72; ++i) {
-          const f32 z = static_cast<f32>(i) * 0.125f;
-          const auto clamp_mode = static_cast<ClampMode>(mode);
-          WARPDraw draw;
-          draw.fetch = MakeFetch(1, 1);
-          draw.fetch.clamp_z = clamp_mode;
-          draw.fetch.stacked = 1;
-          draw.fetch.size_2d.stack_depth = kLayers - 1;
-          draw.fetch.vol_mag_filter = draw.fetch.vol_min_filter = linear;
-          draw.constants[0] = {0.5f, 0.5f, z / static_cast<f32>(kLayers), 0.0f};
-          draws.push_back(draw);
-          const f32 layer = std::floor(linear ? z - 0.5f : z);
-          const f32 weight = linear ? z - 0.5f - layer : 0.0f;
-          const f32 first = layer_value(clamp_mode, static_cast<i32>(layer));
-          const f32 second = layer_value(clamp_mode, static_cast<i32>(layer) + 1);
-          expected.push_back(first + (second - first) * weight);
-        }
-      }
-      FetchOptions fetch;
-      fetch.dimension = FetchOpDimension::k3DOrStacked;
-      if (!from_fetch_constant) {
-        fetch.vol_mag_filter = fetch.vol_min_filter =
-            linear ? TextureFilter::kLinear : TextureFilter::kPoint;
-      }
-      Options options;
-      const auto results = Draw(
-          device,
-          corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
-          draws, 1, 1, &texture, options);
-      for (size_t i = 0; i < draws.size(); ++i) {
-        CAPTURE(linear, from_fetch_constant, i / 112, draws[i].constants[0][2] * kLayers);
-        CHECK(std::abs(results[i][0][0] - expected[i]) <= 0x1p-20f);
+  // The value at a coordinate in 1/64 of a layer. Linear filtering clamps the coordinate in the
+  // halfway modes, folds it into the first half of the period in mirrored repeat, wraps the
+  // first layer in repeat, and cuts the weight toward zero to 1/32.
+  const auto expected_value = [&](ClampMode mode, bool linear, i32 layers, i32 c64) {
+    if (!linear) {
+      return layer_value(mode, false, layers, floor_64(c64));
+    }
+    const i32 n64 = 64 * layers;
+    if (mode == ClampMode::kClampToHalfway) {
+      c64 = std::clamp(c64, 0, n64);
+    } else if (mode == ClampMode::kMirrorClampToHalfway) {
+      c64 = std::min(std::abs(c64), n64);
+    } else if (mode == ClampMode::kMirroredRepeat) {
+      c64 = modulo(c64, 2 * n64);
+      if (c64 >= n64) {
+        c64 = 2 * n64 - c64;
       }
     }
+    i32 t64 = c64 - 32;
+    if (mode == ClampMode::kRepeat) {
+      t64 = modulo(t64, n64);
+    }
+    t64 = t64 / 2 * 2;
+    const i32 layer = floor_64(t64);
+    const f32 weight = static_cast<f32>(t64 - 64 * layer) / 64.0f;
+    const f32 first = layer_value(mode, true, layers, layer);
+    const f32 second = layer_value(mode, true, layers, layer + 1);
+    return first + (second - first) * weight;
+  };
+  struct Case {
+    u32 mode;
+    i32 c64;
+    f32 z;
+  };
+  const auto run = [&](i32 layers, const std::vector<Case>& cases) {
+    WARPTexture texture;
+    texture.depth_or_array_size = static_cast<u32>(layers);
+    texture.linear = true;
+    texture.slice_texel = [](u32, u32, u32, u32 z) {
+      const f32 value = static_cast<f32>(1 + z);
+      return Float4{value, value, value, value};
+    };
+    for (bool linear : {false, true}) {
+      for (bool from_fetch_constant : {false, true}) {
+        std::vector<WARPDraw> draws;
+        for (const Case& c : cases) {
+          WARPDraw draw;
+          draw.fetch = MakeFetch(1, 1);
+          draw.fetch.clamp_z = static_cast<ClampMode>(c.mode);
+          draw.fetch.stacked = 1;
+          draw.fetch.size_2d.stack_depth = static_cast<u32>(layers - 1);
+          draw.fetch.vol_mag_filter = draw.fetch.vol_min_filter = linear;
+          draw.constants[0] = {0.5f, 0.5f, c.z, 0.0f};
+          draws.push_back(draw);
+        }
+        FetchOptions fetch;
+        fetch.dimension = FetchOpDimension::k3DOrStacked;
+        if (!from_fetch_constant) {
+          fetch.vol_mag_filter = fetch.vol_min_filter =
+              linear ? TextureFilter::kLinear : TextureFilter::kPoint;
+        }
+        const auto results = Draw(
+            device,
+            corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
+            draws, 1, 1, &texture, Options());
+        for (size_t i = 0; i < draws.size(); ++i) {
+          const Case& c = cases[i];
+          const f32 expected =
+              expected_value(static_cast<ClampMode>(c.mode), linear, layers, c.c64);
+          CAPTURE(layers, linear, from_fetch_constant, c.mode, c.z, c.c64, expected);
+          CHECK(std::abs(results[i][0][0] - expected) <= 0x1p-20f);
+        }
+      }
+    }
+  };
+  // Steps of 1/8 and 5/64 of a layer around the layers, exact in the normalized coordinate.
+  constexpr i32 kLayers = 4;
+  std::vector<Case> cases;
+  for (u32 mode = 0; mode < 8; ++mode) {
+    for (i32 i = -40; i < 72; ++i) {
+      cases.push_back({mode, 8 * i, static_cast<f32>(8 * i) / (64.0f * kLayers)});
+    }
+    for (i32 i = -64; i < 116; ++i) {
+      cases.push_back({mode, 5 * i, static_cast<f32>(5 * i) / (64.0f * kLayers)});
+    }
   }
+  run(kLayers, cases);
+  // Repeat and mirrored repeat take NaN and infinities as 0, with a layer count that is not a power
+  // of 2. The halfway modes clamp infinities.
+  cases.clear();
+  for (u32 mode = 0; mode < 2; ++mode) {
+    for (u32 bits : {0x7FC00000u, 0xFFC00000u, 0x7F800000u, 0xFF800000u}) {
+      cases.push_back({mode, 0, std::bit_cast<f32>(bits)});
+    }
+  }
+  for (u32 mode : {4u, 5u}) {
+    cases.push_back({mode, 1 << 30, kInf});
+    cases.push_back({mode, -(1 << 30), -kInf});
+  }
+  run(3, cases);
 }
 
 REX_TEST_CASE("DXBC 3D fetches filter the depth apart from the slices", "[gpu]") {

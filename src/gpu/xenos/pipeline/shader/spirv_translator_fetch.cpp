@@ -1781,20 +1781,37 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
             };
             // The clamp mode of Z in bits 16:18 of word 0. The host clamps to the edge.
             spv::Id layer_clamp_mode = extract(load_fetch_constant_word(0), 16, 3);
+            // Modes 6 and 7 take the border, and modes 4 and 5 too with linear filtering.
+            spv::Id layer_border_clamp_mode =
+                builder_->makeUintConstant(std::to_underlying(xenos::ClampMode::kClampToBorder));
+            if (!vol_filter_always_point) {
+              spv::Id halfway_clamp_mode =
+                  builder_->makeUintConstant(std::to_underlying(xenos::ClampMode::kClampToHalfway));
+              layer_border_clamp_mode =
+                  vol_filter_always_linear
+                      ? halfway_clamp_mode
+                      : builder_->createTriOp(spv::OpSelect, type_uint, vol_filter_is_linear,
+                                              halfway_clamp_mode, layer_border_clamp_mode);
+            }
             spv::Id layer_clamp_z_uses_border = builder_->createBinOp(
-                spv::OpUGreaterThanEqual, type_bool, layer_clamp_mode,
-                builder_->makeUintConstant(std::to_underlying(xenos::ClampMode::kClampToBorder)));
+                spv::OpUGreaterThanEqual, type_bool, layer_clamp_mode, layer_border_clamp_mode);
             spv::Id layer_count = size[2];
             // Repeat and mirrored repeat wrap the coordinate before the half layer of linear
-            // filtering and the clamp below, which would lose the layer of a large one.
+            // filtering and the clamp below, which would lose the layer of a large one. NaN and
+            // infinities wrap to 0. For linear filtering, mirrored repeat folds the coordinate into
+            // the first half of the period, and repeat adds a period to make it positive before the
+            // weight cut. The halfway modes clamp a linear coordinate between 0 and the layer
+            // count, kMirrorClampToHalfway its magnitude. A point filter chosen by the fetch
+            // constant takes the coordinate plus a period in both repeat modes and reads the same
+            // layer.
+            spv::Id layer_clamp_mode_is_mirrored_repeat = builder_->createBinOp(
+                spv::OpIEqual, type_bool, layer_clamp_mode,
+                builder_->makeUintConstant(std::to_underlying(xenos::ClampMode::kMirroredRepeat)));
             spv::Id layer_period = builder_->CreateNoContractionBinOp(
                 spv::OpFMul, type_float, layer_count,
-                builder_->createTriOp(
-                    spv::OpSelect, type_float,
-                    builder_->createBinOp(spv::OpIEqual, type_bool, layer_clamp_mode,
-                                          builder_->makeUintConstant(std::to_underlying(
-                                              xenos::ClampMode::kMirroredRepeat))),
-                    builder_->makeFloatConstant(2.0f), const_float_1));
+                builder_->createTriOp(spv::OpSelect, type_float,
+                                      layer_clamp_mode_is_mirrored_repeat,
+                                      builder_->makeFloatConstant(2.0f), const_float_1));
             spv::Id layer_coordinate_wrapped = builder_->CreateNoContractionBinOp(
                 spv::OpFSub, type_float, coordinates[2],
                 builder_->CreateNoContractionBinOp(
@@ -1804,19 +1821,74 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                         builder_->CreateNoContractionBinOp(spv::OpFDiv, type_float, coordinates[2],
                                                            layer_period)),
                     layer_period));
-            // Linear filtering blends the layers with their centers around the coordinate, without
-            // its rounding offset.
+            layer_coordinate_wrapped = builder_->createTriOp(
+                spv::OpSelect, type_float,
+                builder_->createBinOp(
+                    spv::OpFOrdLessThan, type_bool,
+                    builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
+                                                     GLSLstd450FAbs, coordinates[2]),
+                    builder_->makeFloatConstant(kTextureCoordinateMax)),
+                layer_coordinate_wrapped, const_float_0);
+            spv::Id layer_coordinate_unwrapped = coordinates[2];
+            if (!vol_filter_always_point) {
+              spv::Id layer_fold = layer_clamp_mode_is_mirrored_repeat;
+              spv::Id layer_clamp_mode_is_halfway = builder_->createBinOp(
+                  spv::OpIEqual, type_bool,
+                  builder_->createBinOp(spv::OpBitwiseAnd, type_uint, layer_clamp_mode,
+                                        builder_->makeUintConstant(0b110)),
+                  builder_->makeUintConstant(
+                      std::to_underlying(xenos::ClampMode::kClampToHalfway)));
+              if (!vol_filter_always_linear) {
+                layer_fold = builder_->createBinOp(spv::OpLogicalAnd, type_bool, layer_fold,
+                                                   vol_filter_is_linear);
+                layer_clamp_mode_is_halfway =
+                    builder_->createBinOp(spv::OpLogicalAnd, type_bool, layer_clamp_mode_is_halfway,
+                                          vol_filter_is_linear);
+              }
+              layer_coordinate_wrapped = builder_->createTriOp(
+                  spv::OpSelect, type_float, layer_fold,
+                  builder_->CreateBinBuiltinCall(
+                      type_float, ext_inst_glsl_std_450_, GLSLstd450NMin, layer_coordinate_wrapped,
+                      builder_->CreateNoContractionBinOp(spv::OpFSub, type_float, layer_period,
+                                                         layer_coordinate_wrapped)),
+                  builder_->CreateNoContractionBinOp(spv::OpFAdd, type_float,
+                                                     layer_coordinate_wrapped, layer_period));
+              layer_coordinate_unwrapped = builder_->createTriOp(
+                  spv::OpSelect, type_float, layer_clamp_mode_is_halfway,
+                  builder_->CreateTriBuiltinCall(
+                      type_float, ext_inst_glsl_std_450_, GLSLstd450NClamp,
+                      builder_->createTriOp(
+                          spv::OpSelect, type_float,
+                          builder_->createBinOp(spv::OpIEqual, type_bool, layer_clamp_mode,
+                                                builder_->makeUintConstant(std::to_underlying(
+                                                    xenos::ClampMode::kMirrorClampToHalfway))),
+                          builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
+                                                           GLSLstd450FAbs, coordinates[2]),
+                          coordinates[2]),
+                      const_float_0, layer_count),
+                  coordinates[2]);
+            }
             spv::Id layer_coordinate = builder_->createTriOp(
                 spv::OpSelect, type_float,
                 builder_->createBinOp(spv::OpULessThanEqual, type_bool, layer_clamp_mode,
                                       builder_->makeUintConstant(
                                           std::to_underlying(xenos::ClampMode::kMirroredRepeat))),
-                layer_coordinate_wrapped, coordinates[2]);
+                layer_coordinate_wrapped, layer_coordinate_unwrapped);
             if (!vol_filter_always_point) {
+              // Linear filtering blends the layers with their centers around the coordinate,
+              // without its rounding offset, with the weight cut toward zero to 1/32 of a layer.
               spv::Id layer_coordinate_linear = builder_->CreateNoContractionBinOp(
                   spv::OpFAdd, type_float, layer_coordinate,
                   builder_->makeFloatConstant(
                       coordinate_snap ? -0.5f : -0.5f - kTextureCoordinateRoundingOffset));
+              layer_coordinate_linear = builder_->CreateNoContractionBinOp(
+                  spv::OpFMul, type_float,
+                  builder_->CreateUnaryBuiltinCall(
+                      type_float, ext_inst_glsl_std_450_, GLSLstd450Trunc,
+                      builder_->CreateNoContractionBinOp(spv::OpFMul, type_float,
+                                                         layer_coordinate_linear,
+                                                         builder_->makeFloatConstant(32.0f))),
+                  builder_->makeFloatConstant(1.0f / 32.0f));
               layer_coordinate =
                   vol_filter_always_linear
                       ? layer_coordinate_linear

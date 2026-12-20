@@ -2572,6 +2572,67 @@ REX_TEST_CASE("Texture fetches truncate the coordinates to 1/64 of a texel", "[g
   }
 }
 
+namespace {
+
+/** tfetch3D r1, r0, tf0 exported to oC0, with the instruction's volume mag and min filters. */
+std::vector<u32> TranslateVolumeFetch(rex::xenos::TextureFilter vol_filter) {
+  namespace detail = rex::test::ucode_corpus_detail;
+  detail::Instruction fetch = detail::TextureFetch2D(1, 0, 0);
+  fetch.words[1] = (fetch.words[1] & ~(u32{0b1111} << 24)) |
+                   (std::to_underlying(vol_filter) << 24) | (std::to_underlying(vol_filter) << 26);
+  fetch.words[2] = (fetch.words[2] & ~(u32{0b11} << 14)) |
+                   (std::to_underlying(rex::xenos::FetchOpDimension::k3DOrStacked) << 14);
+  return rex::test::TranslateSPIRV(detail::AssembleExecs(
+      {fetch,
+       detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 1)}));
+}
+
+/** The count of instructions of the opcode with a constant of the bits as the second operand. */
+u32 CountWithConstantOperand(const std::vector<u32>& words, spv::Op op, u32 bits) {
+  const SPIRVValueGraph graph(words);
+  u32 count = 0;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    count += static_cast<spv::Op>(words[i] & 0xFFFF) == op && (words[i] >> 16) >= 5 &&
+             graph.ConstantBits(words[i + 4]) == bits;
+  }
+  return count;
+}
+
+/** The OpSelect results between two constants. */
+std::set<u32> ConstantSelections(const SPIRVValueGraph& graph, u32 true_bits, u32 false_bits) {
+  return graph.Results(spv::OpSelect, [&](const u32* op) {
+    return graph.ConstantBits(op[4]) == true_bits && graph.ConstantBits(op[5]) == false_bits;
+  });
+}
+
+}  // namespace
+
+REX_TEST_CASE("Stacked texture layers take linear weights in 1/32, the halfway border and NaN as 0",
+              "[gpu]") {
+  using rex::xenos::TextureFilter;
+  const std::vector<u32> point = TranslateVolumeFetch(TextureFilter::kPoint);
+  const std::vector<u32> linear = TranslateVolumeFetch(TextureFilter::kLinear);
+  const std::vector<u32> from_fetch_constant = TranslateVolumeFetch(TextureFilter::kUseFetchConst);
+  // The weight of the second layer cut to 1/32, only with a linear filter.
+  const size_t point_cuts = ConstantMultiples(SPIRVValueGraph(point), 32.0f).size();
+  CHECK(ConstantMultiples(SPIRVValueGraph(linear), 32.0f).size() == point_cuts + 1);
+  CHECK(ConstantMultiples(SPIRVValueGraph(from_fetch_constant), 32.0f).size() == point_cuts + 1);
+  // A linear filter takes the border from kClampToHalfway, a point filter from kClampToBorder.
+  constexpr u32 kHalfway = std::to_underlying(rex::xenos::ClampMode::kClampToHalfway);
+  constexpr u32 kBorder = std::to_underlying(rex::xenos::ClampMode::kClampToBorder);
+  CHECK(CountWithConstantOperand(linear, spv::OpUGreaterThanEqual, kHalfway) ==
+        CountWithConstantOperand(point, spv::OpUGreaterThanEqual, kHalfway) + 1);
+  CHECK(ConstantSelections(SPIRVValueGraph(from_fetch_constant), kHalfway, kBorder).size() ==
+        ConstantSelections(SPIRVValueGraph(point), kHalfway, kBorder).size() + 1);
+  // Repeat and mirrored repeat take a coordinate at the limit, NaN and infinities, as 0.
+  constexpr u32 kLimit = std::bit_cast<u32>(static_cast<f32>(1 << 24));
+  const u32 limit_tests =
+      CountWithConstantOperand(TranslateDimensionFetch(), spv::OpFOrdLessThan, kLimit);
+  for (const std::vector<u32>* words : {&point, &linear, &from_fetch_constant}) {
+    CHECK(CountWithConstantOperand(*words, spv::OpFOrdLessThan, kLimit) == limit_tests + 1);
+  }
+}
+
 REX_TEST_CASE("The coordinate truncation takes the texels of resolution scaled textures", "[gpu]") {
   const std::vector<u32> words = TranslateDimensionFetch(rex::xenos::FetchOpDimension::k2D, 3);
   const SPIRVValueGraph graph(words);

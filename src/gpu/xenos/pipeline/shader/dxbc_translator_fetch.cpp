@@ -1388,19 +1388,30 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
           dxbc::Src layer_coord_src(dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ));
           {
             // Repeat and mirrored repeat wrap the coordinate before the half layer of linear
-            // filtering and the clamp below, which would lose the layer of a large one.
+            // filtering and the clamp below, which would lose the layer of a large one. NaN and
+            // infinities wrap to 0. For linear filtering, mirrored repeat folds the coordinate into
+            // the first half of the period, and repeat adds a period to make it positive before the
+            // weight cut. The halfway modes clamp a linear coordinate between 0 and the layer
+            // count, kMirrorClampToHalfway its magnitude. A point filter chosen by the fetch
+            // constant takes the coordinate plus a period in both repeat modes and reads the same
+            // layer.
             const u32 wrap_temp = PushSystemTemp();
             dxbc::Src mode_src(dxbc::Src::R(wrap_temp, dxbc::Src::kXXXX));
             dxbc::Dest period_dest(dxbc::Dest::R(wrap_temp, 0b0010));
             dxbc::Src period_src(dxbc::Src::R(wrap_temp, dxbc::Src::kYYYY));
             dxbc::Dest quotient_dest(dxbc::Dest::R(wrap_temp, 0b0100));
             dxbc::Src quotient_src(dxbc::Src::R(wrap_temp, dxbc::Src::kZZZZ));
+            dxbc::Dest flag_dest(dxbc::Dest::R(wrap_temp, 0b1000));
+            dxbc::Src flag_src(dxbc::Src::R(wrap_temp, dxbc::Src::kWWWW));
+            dxbc::Dest layer_coord_dest(dxbc::Dest::R(coord_and_sampler_temp, 0b0100));
+            dxbc::Src layer_filter_is_linear_src(dxbc::Src::R(volume_temp, dxbc::Src::kXXXX));
+            dxbc::Src layer_count_src(dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kZZZZ));
             // The clamp mode of Z in bits 16:18 of word 0.
             a_.OpUBFE(dxbc::Dest::R(wrap_temp, 0b0001), dxbc::Src::LU(3), dxbc::Src::LU(16),
                       RequestTextureFetchConstantWord(tfetch_index, 0));
-            a_.OpUGE(dxbc::Dest::R(wrap_temp, 0b1000), mode_src,
+            a_.OpUGE(flag_dest, mode_src,
                      dxbc::Src::LU(std::to_underlying(xenos::ClampMode::kClampToEdge)));
-            a_.OpIf(false, dxbc::Src::R(wrap_temp, dxbc::Src::kWWWW));
+            a_.OpIf(false, flag_src);
             a_.OpIEq(dxbc::Dest::R(wrap_temp, 0b0001), mode_src,
                      dxbc::Src::LU(std::to_underlying(xenos::ClampMode::kMirroredRepeat)));
             a_.OpMovC(period_dest, mode_src, dxbc::Src::LF(2.0f), dxbc::Src::LF(1.0f));
@@ -1408,17 +1419,45 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
             a_.OpDiv(quotient_dest, layer_coord_src, period_src);
             a_.OpRoundNI(quotient_dest, quotient_src);
             a_.OpMul(quotient_dest, quotient_src, period_src);
-            a_.OpAdd(dxbc::Dest::R(coord_and_sampler_temp, 0b0100), layer_coord_src, -quotient_src);
+            a_.OpLT(flag_dest, layer_coord_src.Abs(), dxbc::Src::LF(kTextureCoordinateMax));
+            a_.OpAdd(layer_coord_dest, layer_coord_src, -quotient_src);
+            a_.OpAnd(layer_coord_dest, layer_coord_src, flag_src);
+            if (layer_lerp_needed) {
+              a_.OpAdd(quotient_dest, period_src, -layer_coord_src);
+              a_.OpMin(quotient_dest, quotient_src, layer_coord_src);
+              a_.OpAdd(flag_dest, layer_coord_src, period_src);
+              if (!volume_filter_always_linear) {
+                a_.OpAnd(dxbc::Dest::R(wrap_temp, 0b0001), mode_src, layer_filter_is_linear_src);
+              }
+              a_.OpMovC(layer_coord_dest, mode_src, quotient_src, flag_src);
+              a_.OpElse();
+              a_.OpAnd(flag_dest, mode_src, dxbc::Src::LU(0b110));
+              a_.OpIEq(flag_dest, flag_src,
+                       dxbc::Src::LU(std::to_underlying(xenos::ClampMode::kClampToHalfway)));
+              if (!volume_filter_always_linear) {
+                a_.OpAnd(flag_dest, flag_src, layer_filter_is_linear_src);
+              }
+              a_.OpIf(true, flag_src);
+              a_.OpIEq(quotient_dest, mode_src,
+                       dxbc::Src::LU(std::to_underlying(xenos::ClampMode::kMirrorClampToHalfway)));
+              a_.OpMovC(quotient_dest, quotient_src, layer_coord_src.Abs(), layer_coord_src);
+              a_.OpMax(quotient_dest, quotient_src, dxbc::Src::LF(0.0f));
+              a_.OpMin(layer_coord_dest, quotient_src, layer_count_src);
+              a_.OpEndIf();
+            }
             a_.OpEndIf();
             PopSystemTemp();
           }
           a_.OpMov(layer_dest, layer_coord_src);
           if (layer_lerp_needed) {
             // Linear filtering blends the layers with their centers around the coordinate, without
-            // its rounding offset.
+            // its rounding offset, with the weight cut toward zero to 1/32 of a layer.
             a_.OpAdd(
                 layer_dest, layer_src,
                 dxbc::Src::LF(coordinate_snap ? -0.5f : -0.5f - kTextureCoordinateRoundingOffset));
+            a_.OpMul(layer_dest, layer_src, dxbc::Src::LF(32.0f));
+            a_.OpRoundZ(layer_dest, layer_src);
+            a_.OpMul(layer_dest, layer_src, dxbc::Src::LF(1.0f / 32.0f));
             if (!volume_filter_always_linear) {
               a_.OpMovC(layer_dest, dxbc::Src::R(volume_temp, dxbc::Src::kXXXX), layer_src,
                         layer_coord_src);
@@ -1464,10 +1503,23 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
         if (is_stacked) {
           layer_border_temp = PushSystemTemp();
           layer_border_flags_temp = PushSystemTemp();
+          // Modes 6 and 7 take the border, and modes 4 and 5 too with linear filtering.
           a_.OpUBFE(dxbc::Dest::R(layer_border_flags_temp, 0b0001), dxbc::Src::LU(2),
                     dxbc::Src::LU(17), RequestTextureFetchConstantWord(tfetch_index, 0));
-          a_.OpIEq(dxbc::Dest::R(layer_border_flags_temp, 0b0001),
-                   dxbc::Src::R(layer_border_flags_temp, dxbc::Src::kXXXX), dxbc::Src::LU(3));
+          if (!layer_lerp_needed) {
+            a_.OpIEq(dxbc::Dest::R(layer_border_flags_temp, 0b0001),
+                     dxbc::Src::R(layer_border_flags_temp, dxbc::Src::kXXXX), dxbc::Src::LU(3));
+          } else if (volume_filter_always_linear) {
+            a_.OpUGE(dxbc::Dest::R(layer_border_flags_temp, 0b0001),
+                     dxbc::Src::R(layer_border_flags_temp, dxbc::Src::kXXXX), dxbc::Src::LU(2));
+          } else {
+            a_.OpMovC(dxbc::Dest::R(layer_border_flags_temp, 0b0010),
+                      dxbc::Src::R(volume_temp, dxbc::Src::kXXXX), dxbc::Src::LU(2),
+                      dxbc::Src::LU(3));
+            a_.OpUGE(dxbc::Dest::R(layer_border_flags_temp, 0b0001),
+                     dxbc::Src::R(layer_border_flags_temp, dxbc::Src::kXXXX),
+                     dxbc::Src::R(layer_border_flags_temp, dxbc::Src::kYYYY));
+          }
           a_.OpUBFE(dxbc::Dest::R(layer_border_temp, 0b0001), dxbc::Src::LU(2), dxbc::Src::LU(0),
                     RequestTextureFetchConstantWord(tfetch_index, 5));
           a_.OpSwitch(dxbc::Src::R(layer_border_temp, dxbc::Src::kXXXX));
