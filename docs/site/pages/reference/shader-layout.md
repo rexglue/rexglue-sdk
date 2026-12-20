@@ -412,6 +412,10 @@ A texture fetch picks its LOD as Xenia does:
 
 A 1D texture is a 2D texture of height 1, as Xenia binds it. Its fetch reads the 2D descriptor table at the coordinate `float2(x, 0.0)`, and its weights are along x only.
 
+## Host Requirements
+
+On Vulkan the shaders read the stage constants and the shared block through the 64 bit addresses in `g_PushConstants`, and index the descriptor heaps with indexes from the shared block. The device needs the buffer device address and descriptor indexing features, with runtime descriptor arrays in four descriptor sets. On Direct3D 12 the shaders index the descriptor heaps as unbounded tables in spaces 0 to 4.
+
 ## What the Back End Does Not Translate
 
 The command refuses a shader that uses

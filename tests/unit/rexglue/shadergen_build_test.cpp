@@ -12,11 +12,15 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <map>
+#include <set>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <rex/platform/process.h>
@@ -871,6 +875,38 @@ rex::u32 CountInstructions(const std::vector<rex::u32>& words, rex::u32 opcode) 
   return count;
 }
 
+/** The descriptor set and binding of each resource variable of a SPIR-V module. */
+std::set<std::pair<rex::u32, rex::u32>> GetDescriptorBindings(const std::vector<rex::u32>& words) {
+  constexpr rex::u32 kOpDecorate = 71;
+  constexpr rex::u32 kDecorationBinding = 33;
+  constexpr rex::u32 kDecorationDescriptorSet = 34;
+  std::map<rex::u32, rex::u32> sets;
+  std::map<rex::u32, rex::u32> bindings;
+  size_t position = 5;
+  while (position < words.size()) {
+    const rex::u32 length = words[position] >> 16;
+    if (length == 0) {
+      break;
+    }
+    if ((words[position] & 0xFFFF) == kOpDecorate && length == 4 && position + 3 < words.size()) {
+      const rex::u32 target = words[position + 1];
+      const rex::u32 decoration = words[position + 2];
+      if (decoration == kDecorationDescriptorSet) {
+        sets[target] = words[position + 3];
+      } else if (decoration == kDecorationBinding) {
+        bindings[target] = words[position + 3];
+      }
+    }
+    position += length;
+  }
+  std::set<std::pair<rex::u32, rex::u32>> result;
+  for (const auto& [target, set] : sets) {
+    const auto binding = bindings.find(target);
+    result.insert({set, binding == bindings.end() ? UINT32_MAX : binding->second});
+  }
+  return result;
+}
+
 constexpr rex::u32 kSpirvOpKill = 252;
 constexpr rex::u32 kSpirvOpTerminateInvocation = 4416;
 constexpr rex::u32 kSpirvOpDemoteToHelperInvocation = 5380;
@@ -897,6 +933,34 @@ REX_TEST_CASE("The reference arguments make DXC end a discarded pixel with OpKil
   CHECK(CountInstructions(words, kSpirvOpKill) == 1);
   CHECK(CountInstructions(words, kSpirvOpDemoteToHelperInvocation) == 0);
   CHECK(CountInstructions(words, kSpirvOpTerminateInvocation) == 0);
+}
+
+REX_TEST_CASE(
+    "The descriptor heaps of the reference shader header use Vulkan descriptor sets 0 to 3",
+    "[rexglue][shadergen][dxc]") {
+  DxcRun run;
+  const rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  WriteHeaders(run, layout);
+  const std::string text = "#include \"" + std::string(rex::xenos::kReferenceShaderHeaderName) +
+                           "\"\n"
+                           "float4 main(float4 uv : TEXCOORD0) : SV_Target0\n"
+                           "{\n"
+                           "\tconst uint index = 0;\n"
+                           "\tSamplerState s = g_SamplerDescriptorHeap[index];\n"
+                           "\treturn g_Texture2DDescriptorHeap[index].Sample(s, uv.xy) +\n"
+                           "\t\tg_Texture3DDescriptorHeap[index].Sample(s, uv.xyz) +\n"
+                           "\t\tg_TextureCubeDescriptorHeap[index].Sample(s, uv.xyz) +\n"
+                           "\t\tg_Texture2DArrayDescriptorHeap[index].Sample(s, uv.xyz);\n"
+                           "}\n";
+  const std::vector<rex::u32> words =
+      CompileForEveryTarget(run, layout, "heap_pixel", ShaderContainerType::kPixel, text);
+  const std::set<std::pair<rex::u32, rex::u32>> expected = {{0, 0}, {1, 0}, {1, 1}, {2, 0}, {3, 0}};
+  const std::set<std::pair<rex::u32, rex::u32>> bindings = GetDescriptorBindings(words);
+  for (const auto& [set, binding] : bindings) {
+    UNSCOPED_INFO("set " << set << " binding " << binding);
+  }
+  CHECK(bindings == expected);
+  ValidateModules(run, {run.folder.path / "heap_pixel.obj"});
 }
 
 REX_TEST_CASE("Shaders with kill operations compile to DXIL and valid SPIR-V",

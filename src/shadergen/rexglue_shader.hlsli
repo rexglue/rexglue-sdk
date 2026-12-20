@@ -53,6 +53,9 @@ Texture2D<float4> g_Texture2DDescriptorHeap[] : register(t0, space0);
 Texture3D<float4> g_Texture3DDescriptorHeap[] : register(t0, space1);
 TextureCube<float4> g_TextureCubeDescriptorHeap[] : register(t0, space2);
 SamplerState g_SamplerDescriptorHeap[] : register(s0, space3);
+#ifdef __spirv__
+[[vk::binding(1, 1)]]
+#endif
 Texture2DArray<float4> g_Texture2DArrayDescriptorHeap[] : register(t0, space4);
 
 float2 getTexture2DDimensions(Texture2D<float4> texture)
