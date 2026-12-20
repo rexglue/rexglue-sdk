@@ -576,6 +576,11 @@ Result<void> SDL3UIDriver::OpenWindow(const WindowConfig& config) {
     return Err(ErrorCategory::kRuntime, "a window is already open");
   }
   SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
+#if REX_PLATFORM_ANDROID
+  // SDL replaces the orientation of the activity when it creates a resizable window. Without this
+  // hint it selects the orientation of the user's rotation setting, portrait on a locked phone.
+  SDL_SetHintWithPriority(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight", SDL_HINT_DEFAULT);
+#endif
 #if REX_PLATFORM_LINUX
   if (config.vulkan_surface) {
     flags |= SDL_WINDOW_VULKAN;

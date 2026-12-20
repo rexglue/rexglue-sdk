@@ -145,7 +145,7 @@ Connect the device with USB debugging on.
       --esa args --title.game_root=/storage/emulated/0/Android/data/com.example.foobar/files/game
     ```
 
-    The app opens full screen and asks Android for landscape.
+    The app opens full screen in landscape.
 
 The activity of every app is `dev.rexglue.app.ReXActivity`. The string array `args` of the start command holds the command line of the program. A comma separates two arguments, as in `--esa args --title.game_root=<folder>,--gpu.vsync=false`. Without `args` the program starts with an empty command line. The activity reads `args` once, when Android creates it.
 
@@ -161,7 +161,7 @@ See [Settings](app/logging.md#settings) on the logging page for the name of the 
 ## Limits
 
 - The log goes to the log file only. The SDK writes no log lines to logcat.
-- The app asks for landscape, and Android can show it in portrait after a return from the background.
+- The app runs in landscape only. It turns between the two landscape directions with the device.
 - The command line comes from the start command only. An app started from the launcher of the device has an empty command line, so set the game root in `OnConfigure` or in the config file for such a start.
 - The APK holds no game files.
 - The build signs with a debug key only.
