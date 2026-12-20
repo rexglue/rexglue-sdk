@@ -429,6 +429,63 @@ REX_TEST_CASE_METHOD(Fixture, "A texture fetch constant of every type gives the 
   }
 }
 
+REX_TEST_CASE_METHOD(Fixture,
+                     "Fetch constants with impossible dimension fields or a footprint past 512 MB "
+                     "give no texture",
+                     "[gpu]") {
+  using rex::xenos::DataDimension;
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  TestTextureCache cache(registers, settings, shared);
+  const auto is_valid = [&](const rex::xenos::TextureFetch& fetch) {
+    TestTextureCache::TextureKey key;
+    cache.GetTextureKeyFromFetchConstant(fetch, key, nullptr);
+    return key.is_valid != 0;
+  };
+
+  const rex::xenos::TextureFetch texture_2d = MakeTextureFetch2D(kFirstAddress, 128, 128);
+  REQUIRE(is_valid(texture_2d));
+  rex::xenos::TextureFetch cube = texture_2d;
+  cube.dimension = DataDimension::kCube;
+  cube.size_2d.stack_depth = 5;
+  CHECK(is_valid(cube));
+  rex::xenos::TextureFetch volume = texture_2d;
+  volume.dimension = DataDimension::k3D;
+  volume.size_3d.width = 15;
+  volume.size_3d.height = 15;
+  volume.size_3d.depth = 15;
+  CHECK(is_valid(volume));
+
+  rex::xenos::TextureFetch fetch = cube;
+  fetch.size_2d.stack_depth = 3;
+  CHECK_FALSE(is_valid(fetch));
+  fetch = cube;
+  fetch.stacked = 1;
+  CHECK_FALSE(is_valid(fetch));
+  fetch = volume;
+  fetch.stacked = 1;
+  CHECK_FALSE(is_valid(fetch));
+  fetch = texture_2d;
+  fetch.dimension = DataDimension::k1D;
+  fetch.tiled = 0;
+  fetch.stacked = 1;
+  fetch.size_1d.width = 63;
+  CHECK_FALSE(is_valid(fetch));
+
+  // 8192 x 8192 x 64 texels of 16 bytes.
+  fetch = texture_2d;
+  fetch.format = rex::xenos::TextureFormat::k_32_32_32_32_FLOAT;
+  fetch.stacked = 1;
+  fetch.size_2d.width = 8191;
+  fetch.size_2d.height = 8191;
+  fetch.size_2d.stack_depth = 63;
+  fetch.pitch = 511;
+  CHECK_FALSE(is_valid(fetch));
+}
+
 REX_TEST_CASE_METHOD(Fixture, "The host extent of a texture is scaled only for a scaled resolve",
                      "[gpu]") {
   XenosOwner settings;
