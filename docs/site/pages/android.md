@@ -121,6 +121,8 @@ The build signs every APK with a debug key.
 
 The build has no option for a release key.
 
+Every APK is debuggable. `adb shell run-as <package>` reads the private files of the app, and Android loads GPU debug layers, such as the Vulkan validation layer, into it.
+
 ## Install and Run
 
 Connect the device with USB debugging on.
@@ -164,7 +166,7 @@ See [Settings](app/logging.md#settings) on the logging page for the name of the 
 - The app runs in landscape only. It turns between the two landscape directions with the device.
 - The command line comes from the start command only. An app started from the launcher of the device has an empty command line, so set the game root in `OnConfigure` or in the config file for such a start.
 - The APK holds no game files.
-- The build signs with a debug key only.
+- The build signs with a debug key only, and every APK is debuggable.
 - After the SDK writes its crash report, the crash handler of Android runs and writes its own report.
 
 ## Troubleshooting
