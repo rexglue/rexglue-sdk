@@ -303,6 +303,20 @@ REX_TEST_CASE("DXBC muls_prev2 multiplies when the interpreter does", "[gpu]") {
       SpecialDraws(512));
 }
 
+REX_TEST_CASE("DXBC dst takes w of the second operand like the interpreter", "[gpu]") {
+  REQUIRE_WARP(device);
+  // dst r2, r0, r1.
+  const std::vector<u32> words = corpus::AssembleExecs(
+      {LoadConstant(0, 0), LoadConstant(1, 1),
+       corpus::Alu(Vector::kDst, 2, false, 0b1111, {0, true}, {1, true}, {0, true}),
+       corpus::Export(kColor0, 2)});
+  std::vector<WARPDraw> draws(1);
+  draws[0].constants[0] = {1.0f, 2.0f, 3.0f, 4.0f};
+  draws[0].constants[1] = {5.0f, 6.0f, 7.0f, 8.0f};
+  CHECK(Interpret(words, draws[0]) == Float4{1.0f, 12.0f, 3.0f, 8.0f});
+  CheckLikeInterpreter(device, words, draws);
+}
+
 REX_TEST_CASE("DXBC calls run the subroutine and return", "[gpu]") {
   REQUIRE_WARP(device);
   constexpr u32 kCall = std::to_underlying(ucode::ControlFlowOpcode::kCondCall) << 12;
