@@ -45,8 +45,10 @@ namespace rex::gpu {
  *   table of the layout. It follows the declaration of `g_PushConstants`. It defines each entry of
  *   the table on Vulkan and the macro `REX_SHARED_CONSTANT_MEMBERS` on Direct3D 12, which the
  *   shader places in its shared constant buffer. A vertex shader reads the entry
- *   `g_HalfPixelOffset` and a shader with a 3D or stacked texture fetch the entry
- *   `g_StackedTextureMask`, and a layout without the entry refuses the shader.
+ *   `g_HalfPixelOffset`, a vertex shader that uses register 0 or has a vertex fetch the entries
+ *   `g_VertexIndexOffset`, `g_VertexIndexMin` and `g_VertexIndexMax`, and a shader with a 3D or
+ *   stacked texture fetch the entry `g_StackedTextureMask`. A layout without the entry refuses the
+ *   shader.
  * - The function `rexAlphaTest(alpha)`, which a pixel shader with the alpha test calls with the
  *   alpha of the first color output. It discards the pixel that fails the compare function in
  *   `g_AlphaTestFunction` against `g_AlphaTestReference`.
@@ -72,6 +74,13 @@ namespace rex::gpu {
  *   shader calls `rexAdd`, `rexMulV`, `rexMad`, `rexDot2`, `rexDot3` and `rexDot4` too, which take
  *   and return float bits.
  *
+ * A vertex shader starts with the vertex index of the console in component x of register 0, as a
+ * float. The index is `SV_VertexID` plus `g_VertexIndexOffset`, cut to 24 bits and limited to the
+ * range from `g_VertexIndexMin` to `g_VertexIndexMax`. The host draws with a base vertex of 0 and
+ * a first vertex of 0, which makes `SV_VertexID` the same number on both hosts. A vertex fetch
+ * reads the host input of its vertex element and takes no index, so the translation accepts only a
+ * fetch whose index is component x of register 0 with the vertex index in it.
+ *
  * Control flow is emitted as `if`, `else` and `for` when the jumps and loops of the shader nest.
  * Any other shape runs in a loop over a switch on a program counter, with the same results. A
  * loop runs the count of its loop constant from the start address and by the step of the
@@ -92,7 +101,9 @@ namespace rex::gpu {
  * bound in the 2D table and sampled at y = 0.
  *
  * The translation refuses a shader that uses memory export, call or return, dynamic
- * register indexing, a write to the edge flag or the kill vertex export, a texture fetch with
+ * register indexing, a write to the edge flag or the kill vertex export, a vertex fetch whose
+ * index is not component x of register 0 or that can follow a write to that component, a vertex
+ * fetch whose format, sign or integer flag differs from its layout entry, a texture fetch with
  * register gradients, unnormalized coordinates or a filter override in the instruction, a texture
  * fetch operation other than tfetch, getWeights and setTexLOD, a vertex element or interpolator
  * the layout lacks or whose usage is not known, or a loop constant with no literal and no loop
@@ -131,6 +142,15 @@ class HlslShaderTranslator final : public ShaderTranslator {
    * bit for each fetch constant, set when the texture of the fetch constant is stacked.
    */
   static constexpr std::string_view kStackedTextureMask = "g_StackedTextureMask";
+
+  /** The name of the shared constant a vertex shader adds to `SV_VertexID`, an `int`. */
+  static constexpr std::string_view kVertexIndexOffset = "g_VertexIndexOffset";
+
+  /** The name of the shared constant that holds the lowest vertex index, a `uint`. */
+  static constexpr std::string_view kVertexIndexMin = "g_VertexIndexMin";
+
+  /** The name of the shared constant that holds the highest vertex index, a `uint`. */
+  static constexpr std::string_view kVertexIndexMax = "g_VertexIndexMax";
 
   /** The most fetches one `compare_fetch` rule stores in one shader. */
   static constexpr u32 kMaxCompareTaps = 8;
@@ -307,6 +327,17 @@ class HlslShaderTranslator final : public ShaderTranslator {
 
   /** Whether the pixel shader ends with the alpha test. */
   [[nodiscard]] bool HasAlphaTest() const;
+  /** Whether the vertex shader declares register 0, which starts with the vertex index. */
+  [[nodiscard]] bool DeclaresVertexIndex() const;
+  /** Marks a result that writes component x of register 0, which holds the vertex index. */
+  void TrackVertexIndexWrite(const InstructionResult& result);
+  /**
+   * Refuses the shader when a write to component x of register 0 shares a loop or a backward jump
+   * with a vertex fetch, which lets the write run before the fetch. A loop end and a backward jump
+   * each repeat the instructions from their target to themselves, and ranges that overlap count as
+   * one. A mini fetch counts at the place of its full fetch, whose index it reads.
+   */
+  void CheckVertexFetchLoops();
   /** The first shared constant the shader needs that the layout lacks, or empty. */
   [[nodiscard]] std::string_view GetMissingSharedConstant() const;
 
@@ -421,6 +452,18 @@ class HlslShaderTranslator final : public ShaderTranslator {
   bool reads_constant_file_ = false;
   /** A 3D or stacked texture fetch reads the stacked texture mask of the shared block. */
   bool reads_stacked_texture_mask_ = false;
+  /** The shader has a vertex fetch. */
+  bool has_vertex_fetch_ = false;
+  /** An instruction before the one being translated writes component x of register 0. */
+  bool vertex_index_written_ = false;
+  /** The last full vertex fetch follows a write to component x of register 0. */
+  bool fetch_follows_index_write_ = false;
+  /** The control flow instruction of the last full vertex fetch. */
+  u32 full_fetch_node_ = 0;
+  /** The control flow instructions with a vertex fetch that is emitted. */
+  std::set<u32> vertex_fetch_nodes_;
+  /** The control flow instructions with a write to component x of register 0. */
+  std::set<u32> vertex_index_write_nodes_;
   /** A pixel shader has a kill operation and declares `pixelKilled` on Vulkan. */
   bool kills_pixel_ = false;
   const Usage* hints_ = nullptr;

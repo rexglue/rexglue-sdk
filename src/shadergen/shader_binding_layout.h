@@ -194,6 +194,25 @@ enum class VertexInputClass : u8 {
 [[nodiscard]] std::string GetVertexInputType(const VertexInputBinding& input);
 
 /**
+ * Returns the format of the host attribute a vertex input reads on Direct3D 12. The format has the
+ * bit layout of the element after the host has put its bytes in host order, and the type
+ * GetVertexInputType returns.
+ *
+ * @param input A vertex input that passed CheckVertexInput.
+ * @return The DXGI_FORMAT value, or 0 for a format that is not a vertex format.
+ */
+[[nodiscard]] u32 GetVertexInputDXGIFormat(const VertexInputBinding& input);
+
+/**
+ * Returns the format of the host attribute a vertex input reads on Vulkan, which is the same
+ * format GetVertexInputDXGIFormat returns.
+ *
+ * @param input A vertex input that passed CheckVertexInput.
+ * @return The VkFormat value, or 0 for a format that is not a vertex format.
+ */
+[[nodiscard]] u32 GetVertexInputVkFormat(const VertexInputBinding& input);
+
+/**
  * Checks a vertex input. A float format is neither signed nor integer. The endian 8in16 takes a
  * format with 16 bit components. A swizzle is checked after the flip of an element with the endian
  * 8in16, and selects only components the format has.
@@ -433,7 +452,16 @@ struct ShaderBindingLayout {
  */
 [[nodiscard]] Result<void> CheckSharedConstants(const ShaderBindingLayout& layout);
 
-/** Returns the layout that reproduces the shape of the XenosRecomp output. */
+/**
+ * Returns the layout that reproduces the shape of the XenosRecomp output.
+ *
+ * The shared constant table holds the entries the emitted code reads by name. A vertex shader
+ * computes the vertex index of the console as `SV_VertexID` plus `g_VertexIndexOffset`, cut to 24
+ * bits and limited to the range from `g_VertexIndexMin` to `g_VertexIndexMax`. The host sets the
+ * three entries from the index offset and the index limits of the draw, and draws with a base
+ * vertex of 0 and a first vertex of 0 on Direct3D 12 and on Vulkan. `SV_VertexID` is then the value
+ * from the index buffer, or the number of the vertex in a draw without an index buffer, on both.
+ */
 [[nodiscard]] ShaderBindingLayout MakeReferenceLayout();
 
 /** Returns the text of the header that the reference layout includes. */

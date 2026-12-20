@@ -10,6 +10,7 @@
 
 #include "rex_test.h"
 
+#include <format>
 #include <string>
 
 #include "shadergen/shadergen_shared.h"
@@ -43,10 +44,16 @@ REX_TEST_CASE("The HLSL include of the reference layout loads each value on both
                  "    float2 g_HalfPixelOffset : packoffset(c18.x); \\\n"
                  "    float g_AlphaTestReference : packoffset(c18.z); \\\n"
                  "    uint g_AlphaTestFunction : packoffset(c18.w); \\\n"
-                 "    uint g_StackedTextureMask : packoffset(c19.x);\n"));
+                 "    uint g_StackedTextureMask : packoffset(c19.x); \\\n"
+                 "    int g_VertexIndexOffset : packoffset(c19.y); \\\n"
+                 "    uint g_VertexIndexMin : packoffset(c19.z); \\\n"
+                 "    uint g_VertexIndexMax : packoffset(c19.w);\n"));
   CHECK(Mentions(*text,
                  "#define g_StackedTextureMask vk::RawBufferLoad<uint>"
                  "(g_PushConstants.SharedConstants + 304)\n"));
+  CHECK(Mentions(*text,
+                 "#define g_VertexIndexOffset vk::RawBufferLoad<int>"
+                 "(g_PushConstants.SharedConstants + 308)\n"));
 }
 
 REX_TEST_CASE("The HLSL include follows the push member and a table with no entries",
@@ -77,15 +84,77 @@ REX_TEST_CASE("The C++ header of the reference layout places each value at its o
                  "  f32 g_AlphaTestReference;\n"
                  "  u32 g_AlphaTestFunction;\n"
                  "  u32 g_StackedTextureMask;\n"
-                 "  u8 padding_1[12];\n"
+                 "  i32 g_VertexIndexOffset;\n"
+                 "  u32 g_VertexIndexMin;\n"
+                 "  u32 g_VertexIndexMax;\n"
                  "};\n"));
   CHECK(Mentions(*text, "static_assert(offsetof(SharedConstants, g_BooleansArray) == 256);\n"));
   CHECK(Mentions(*text, "static_assert(offsetof(SharedConstants, g_AlphaTestFunction) == 300);\n"));
   CHECK(
       Mentions(*text, "static_assert(offsetof(SharedConstants, g_StackedTextureMask) == 304);\n"));
+  CHECK(Mentions(*text, "static_assert(offsetof(SharedConstants, g_VertexIndexMax) == 316);\n"));
   CHECK(Mentions(*text, "static_assert(sizeof(SharedConstants) == 320);\n"));
   CHECK(Mentions(*text, "inline constexpr u32 kPosition0Location = 0;\n"));
   CHECK(Mentions(*text, "inline constexpr u32 kColor1Location = 12;\n"));
+}
+
+REX_TEST_CASE("The C++ header gives the host format of each vertex input", "[rexglue][shadergen]") {
+  using rex::xenos::VertexFormat;
+  struct Case {
+    VertexFormat format;
+    bool is_signed;
+    bool is_integer;
+    rex::u32 dxgi;
+    rex::u32 vk;
+  };
+  const Case cases[] = {
+      {VertexFormat::k_8_8_8_8, false, false, 30, 41},
+      {VertexFormat::k_8_8_8_8, true, true, 32, 42},
+      {VertexFormat::k_2_10_10_10, false, false, 25, 68},
+      {VertexFormat::k_2_10_10_10, true, false, 42, 98},
+      {VertexFormat::k_10_11_11, true, false, 42, 98},
+      {VertexFormat::k_11_11_10, false, false, 42, 98},
+      {VertexFormat::k_16_16, false, true, 36, 81},
+      {VertexFormat::k_16_16, true, false, 38, 82},
+      {VertexFormat::k_16_16_16_16, false, false, 12, 95},
+      {VertexFormat::k_16_16_16_16, true, true, 14, 96},
+      {VertexFormat::k_16_16_FLOAT, false, false, 36, 81},
+      {VertexFormat::k_16_16_16_16_FLOAT, false, false, 12, 95},
+      {VertexFormat::k_32, false, false, 42, 98},
+      {VertexFormat::k_32, true, true, 43, 99},
+      {VertexFormat::k_32_32, false, true, 17, 101},
+      {VertexFormat::k_32_32, true, false, 18, 102},
+      {VertexFormat::k_32_32_32_32, false, true, 3, 107},
+      {VertexFormat::k_32_32_32_32, true, true, 4, 108},
+      {VertexFormat::k_32_FLOAT, false, false, 41, 100},
+      {VertexFormat::k_32_32_FLOAT, false, false, 16, 103},
+      {VertexFormat::k_32_32_32_FLOAT, false, false, 6, 106},
+      {VertexFormat::k_32_32_32_32_FLOAT, false, false, 2, 109},
+  };
+  for (const Case& test : cases) {
+    rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+    rex::xenos::VertexInputBinding& input = layout.vertex_inputs.front();
+    input.format = test.format;
+    input.is_signed = test.is_signed;
+    input.is_integer = test.is_integer;
+    input.swizzle = "xxxx";
+    INFO(rex::xenos::GetVertexFormatName(test.format));
+    INFO(rex::xenos::GetVertexInputType(input));
+    REQUIRE(rex::xenos::CheckVertexInput(input).has_value());
+    CHECK(rex::xenos::GetVertexInputDXGIFormat(input) == test.dxgi);
+    CHECK(rex::xenos::GetVertexInputVkFormat(input) == test.vk);
+    auto text = rexglue::cli::RenderSharedConstantsHeader(layout);
+    REQUIRE(text);
+    CHECK(Mentions(*text, std::format("inline constexpr u32 kPosition0Location = 0;\n"
+                                      "inline constexpr u32 kPosition0DXGIFormat = {};\n"
+                                      "inline constexpr u32 kPosition0VkFormat = {};\n",
+                                      test.dxgi, test.vk)));
+  }
+
+  auto reference = rexglue::cli::RenderSharedConstantsHeader(rex::xenos::MakeReferenceLayout());
+  REQUIRE(reference);
+  CHECK(Mentions(*reference, "inline constexpr u32 kColor1DXGIFormat = 2;\n"));
+  CHECK(Mentions(*reference, "inline constexpr u32 kColor1VkFormat = 109;\n"));
 }
 
 REX_TEST_CASE("The C++ header pads gaps and the end of the block to a row",

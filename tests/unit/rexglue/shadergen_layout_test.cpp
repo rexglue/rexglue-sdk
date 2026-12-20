@@ -348,7 +348,7 @@ REX_TEST_CASE("A shared constant table in the file replaces the reference table"
               "[rexglue][shadergen]") {
   auto reference = rexglue::cli::ParseShaderBindingLayout("");
   REQUIRE(reference);
-  REQUIRE(reference->shared_constants.size() == 5);
+  REQUIRE(reference->shared_constants.size() == 8);
   CHECK(reference->shared_constants[0].name == "g_BooleansArray");
   CHECK(reference->shared_constants[0].type == rex::xenos::SharedConstantType::kUint4);
   CHECK(reference->shared_constants[0].offset == 256);
@@ -358,6 +358,18 @@ REX_TEST_CASE("A shared constant table in the file replaces the reference table"
   CHECK(reference->FindSharedConstant("g_StackedTextureMask")->type ==
         rex::xenos::SharedConstantType::kUint);
   CHECK(reference->FindSharedConstant("g_StackedTextureMask")->offset == 304);
+  REQUIRE(reference->FindSharedConstant("g_VertexIndexOffset") != nullptr);
+  CHECK(reference->FindSharedConstant("g_VertexIndexOffset")->type ==
+        rex::xenos::SharedConstantType::kInt);
+  CHECK(reference->FindSharedConstant("g_VertexIndexOffset")->offset == 308);
+  REQUIRE(reference->FindSharedConstant("g_VertexIndexMin") != nullptr);
+  CHECK(reference->FindSharedConstant("g_VertexIndexMin")->type ==
+        rex::xenos::SharedConstantType::kUint);
+  CHECK(reference->FindSharedConstant("g_VertexIndexMin")->offset == 312);
+  REQUIRE(reference->FindSharedConstant("g_VertexIndexMax") != nullptr);
+  CHECK(reference->FindSharedConstant("g_VertexIndexMax")->type ==
+        rex::xenos::SharedConstantType::kUint);
+  CHECK(reference->FindSharedConstant("g_VertexIndexMax")->offset == 316);
 
   auto layout = rexglue::cli::ParseShaderBindingLayout(R"toml(
 [[shared_constant]]

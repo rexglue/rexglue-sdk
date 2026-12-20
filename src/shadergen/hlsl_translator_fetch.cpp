@@ -115,10 +115,28 @@ void HlslShaderTranslator::ProcessVertexFetchInstruction(
     Refuse(std::format("the vertex fetch at instruction {} has no vertex element", address));
     return;
   }
+  has_vertex_fetch_ = true;
+  if (!instr.is_mini_fetch) {
+    fetch_follows_index_write_ = vertex_index_written_;
+    full_fetch_node_ = static_cast<u32>(nodes_.size() - 1);
+  }
+  TrackVertexIndexWrite(instr.result);
   // A fetch whose result nothing reads is not emitted.
   if (layout_.trim_output && !GetLiveMask(instr.result)) {
     return;
   }
+  const InstructionOperand& index = instr.operands[0];
+  if (index.storage_index != 0 ||
+      index.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute ||
+      index.components[0] != SwizzleSource::kX) {
+    Refuse("a vertex fetch with an index other than r0.x");
+    return;
+  }
+  if (fetch_follows_index_write_) {
+    Refuse("a vertex fetch after a write to r0.x");
+    return;
+  }
+  vertex_fetch_nodes_.insert(full_fetch_node_);
   std::string_view semantic;
   std::string_view stem;
   xenos::GetUsageNames(element->usage, semantic, stem);
@@ -133,6 +151,29 @@ void HlslShaderTranslator::ProcessVertexFetchInstruction(
     Refuse(std::format("the vertex input {}{} of the layout: {}", stem, element->usage_index,
                        checked.error().message));
     return;
+  }
+  if (instr.attributes.has_data_format) {
+    xenos::VertexInputBinding declared;
+    declared.format = instr.attributes.data_format;
+    declared.is_signed = instr.attributes.is_signed;
+    declared.is_integer = instr.attributes.is_integer;
+    const auto form = [](const xenos::VertexInputBinding& input) {
+      std::string text(xenos::GetVertexFormatName(input.format));
+      if (xenos::GetVertexInputClass(input) != xenos::VertexInputClass::kFloat) {
+        text += input.is_signed ? " signed" : " unsigned";
+        text += input.is_integer ? " integer" : " normalized";
+      }
+      return text;
+    };
+    const bool is_float = xenos::GetVertexInputClass(*binding) == xenos::VertexInputClass::kFloat;
+    const bool same_flags =
+        declared.is_signed == binding->is_signed && declared.is_integer == binding->is_integer;
+    if (declared.format != binding->format || (!is_float && !same_flags)) {
+      Refuse(
+          std::format("the vertex fetch of {}{} reads {}, and its vertex input of the layout is {}",
+                      stem, element->usage_index, form(declared), form(*binding)));
+      return;
+    }
   }
 
   const u32 key = (static_cast<u32>(element->usage) << 8) | element->usage_index;
@@ -284,6 +325,7 @@ void HlslShaderTranslator::ForgetAllCompareTaps() {
 void HlslShaderTranslator::ProcessTextureFetchInstruction(
     const ParsedTextureFetchInstruction& instr) {
   ++instruction_address_;
+  TrackVertexIndexWrite(instr.result);
   // setTexLOD writes the LOD register, which a later fetch with UseRegisterLOD reads, as in Xenia.
   if (instr.opcode == xenos::ucode::FetchOpcode::kSetTextureLOD) {
     uses_register_lod_ = true;

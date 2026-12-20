@@ -231,6 +231,12 @@ inline std::array<u32, 3> Encode(const TexFetchFields& f) {
 /** The fields of one vertex fetch. */
 struct VtxFetchFields {
   u32 source = 0;
+  /** The component of the source register that holds the index. */
+  u32 source_swizzle = kX;
+  /** The vertex format number of a fetch bound to a declaration, with its sign and integer flag. */
+  u32 format = 0;
+  bool is_signed = false;
+  bool is_integer = false;
   u32 destination = 0;
   u32 destination_swizzle = FetchSwizzle(0, 1, 2, 3);
   u32 constant_group = 0;
@@ -245,8 +251,10 @@ struct VtxFetchFields {
 
 inline std::array<u32, 3> Encode(const VtxFetchFields& f) {
   std::array<u32, 3> w{};
-  w[0] = 0 | (f.source << 5) | (f.destination << 12) | (1u << 19) | (f.constant_group << 20);
-  w[1] = f.destination_swizzle | (f.signed_rf_mode << 14) |
+  w[0] = 0 | (f.source << 5) | (f.destination << 12) | (1u << 19) | (f.constant_group << 20) |
+         (f.source_swizzle << 30);
+  w[1] = f.destination_swizzle | ((f.is_signed ? 1u : 0u) << 12) |
+         ((f.is_integer ? 1u : 0u) << 13) | (f.signed_rf_mode << 14) | (f.format << 16) |
          ((static_cast<u32>(f.exp_adjust) & 0x3F) << 24) | ((f.mini ? 1u : 0u) << 30) |
          ((f.predicated ? 1u : 0u) << 31);
   w[2] = f.stride | ((f.predicate_condition ? 1u : 0u) << 31);

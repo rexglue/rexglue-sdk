@@ -35,7 +35,8 @@ inline constexpr const char* kSharedConstantsHeaderFileName = "shared_constants.
 
 /**
  * Renders the C++ header of the shared constant table. It holds a struct with each value at its
- * declared offset, and the location of each vertex input.
+ * declared offset, and for each vertex input its location and the DXGI_FORMAT and the VkFormat
+ * value of the host attribute it reads.
  *
  * @param layout The layout that holds the table and the vertex inputs.
  * @return The text, or an error when the table is not valid.

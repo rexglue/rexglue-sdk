@@ -128,6 +128,9 @@ Result<std::string> HlslShaderTranslator::Translate(const xenos::ShaderContainer
       }
       return Err<std::string>(ErrorCategory::kNotImplemented, message);
     }
+    if (translator.refused_) {
+      return Err<std::string>(ErrorCategory::kNotImplemented, translator.refusal_);
+    }
     if (const std::string_view missing = translator.GetMissingSharedConstant(); !missing.empty()) {
       return Err<std::string>(ErrorCategory::kNotImplemented,
                               std::format("the layout has no shared constant {}", missing));
@@ -726,6 +729,7 @@ void HlslShaderTranslator::StartTranslation() {
 }
 
 std::vector<u8> HlslShaderTranslator::CompleteTranslation() {
+  CheckVertexFetchLoops();
   StructurePlan plan;
   if (Structure(plan)) {
     body_ = RenderStructured(plan);
@@ -909,6 +913,9 @@ std::string HlslShaderTranslator::BuildFile() {
                                        xenos::GetVertexInputType(*use->binding), use->name,
                                        semantic, use->binding->usage_index));
     }
+    if (DeclaresVertexIndex()) {
+      parameters.push_back("\tin uint iVertexIndex : SV_VertexID");
+    }
     parameters.push_back("\tout float4 oPos : SV_Position");
     interpolator_parameters(true);
   } else {
@@ -1088,6 +1095,10 @@ std::string HlslShaderTranslator::BuildFile() {
     } else {
       add(std::format("\tfloat4 r{} = 0.0;", i));
     }
+  }
+  if (DeclaresVertexIndex()) {
+    add(std::format("\tr0.x = (float)min(max((uint)((int)iVertexIndex + {}) & 0x{:08X}u, {}), {});",
+                    kVertexIndexOffset, xenos::kVertexIndexMask, kVertexIndexMin, kVertexIndexMax));
   }
   if (is_pixel_) {
     for (const xenos::ShaderInterpolator& interpolator : container_.GetInterpolators()) {

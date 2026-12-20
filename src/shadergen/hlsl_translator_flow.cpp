@@ -12,7 +12,10 @@
  *              license).
  */
 
+#include <algorithm>
 #include <format>
+#include <utility>
+#include <vector>
 
 #include "shadergen/hlsl_translator.h"
 
@@ -296,9 +299,61 @@ bool HlslShaderTranslator::HasAlphaTest() const {
   return is_pixel_ && layout_.alpha_test && writes_color_0;
 }
 
+bool HlslShaderTranslator::DeclaresVertexIndex() const {
+  return !is_pixel_ && GetRegisterCount() > 0 &&
+         (!layout_.trim_output || registers_used_.count(0) != 0);
+}
+
+void HlslShaderTranslator::TrackVertexIndexWrite(const InstructionResult& result) {
+  if (is_pixel_ || result.storage_target != InstructionStorageTarget::kRegister ||
+      result.storage_index != 0 || !(result.original_write_mask & 0b0001)) {
+    return;
+  }
+  vertex_index_written_ = true;
+  vertex_index_write_nodes_.insert(static_cast<u32>(nodes_.size() - 1));
+}
+
+void HlslShaderTranslator::CheckVertexFetchLoops() {
+  if (vertex_fetch_nodes_.empty() || vertex_index_write_nodes_.empty()) {
+    return;
+  }
+  std::vector<std::pair<u32, u32>> ranges;
+  for (u32 i = 0; i < nodes_.size(); ++i) {
+    const CfNode& node = nodes_[i];
+    const bool repeats = node.kind == CfNode::Kind::kLoopEnd || node.kind == CfNode::Kind::kJump;
+    if (repeats && node.target <= i) {
+      ranges.emplace_back(node.target, i);
+    }
+  }
+  std::sort(ranges.begin(), ranges.end());
+  std::vector<std::pair<u32, u32>> merged;
+  for (const auto& range : ranges) {
+    if (!merged.empty() && range.first <= merged.back().second) {
+      merged.back().second = std::max(merged.back().second, range.second);
+    } else {
+      merged.push_back(range);
+    }
+  }
+  for (const auto& [first, last] : merged) {
+    const auto in_range = [&](u32 node) { return node >= first && node <= last; };
+    if (std::any_of(vertex_fetch_nodes_.begin(), vertex_fetch_nodes_.end(), in_range) &&
+        std::any_of(vertex_index_write_nodes_.begin(), vertex_index_write_nodes_.end(), in_range)) {
+      Refuse("a vertex fetch in a loop that writes r0.x");
+      return;
+    }
+  }
+}
+
 std::string_view HlslShaderTranslator::GetMissingSharedConstant() const {
   if (!is_pixel_ && layout_.half_pixel_offset && !layout_.FindSharedConstant(kHalfPixelOffset)) {
     return kHalfPixelOffset;
+  }
+  if (DeclaresVertexIndex() || has_vertex_fetch_) {
+    for (const std::string_view name : {kVertexIndexOffset, kVertexIndexMin, kVertexIndexMax}) {
+      if (!layout_.FindSharedConstant(name)) {
+        return name;
+      }
+    }
   }
   if (reads_stacked_texture_mask_ && !layout_.FindSharedConstant(kStackedTextureMask)) {
     return kStackedTextureMask;

@@ -864,7 +864,7 @@ REX_TEST_CASE("A half that writes nothing is skipped, so register 0 filler reads
   REQUIRE(emitted.ok);
   CHECK_HAS(emitted.text, "s = r1.x * r1.y;");
   CHECK_LACKS(emitted.text, "float4 v;");
-  CHECK_LACKS(emitted.text, "max(");
+  CHECK_LACKS(emitted.text, "v = ");
 }
 
 REX_TEST_CASE("A float constant takes the name and the register of the constant table",
@@ -2641,7 +2641,9 @@ REX_TEST_CASE("A pixel shader writes the colour outputs of its output mask and t
 REX_TEST_CASE("A layout without the half pixel offset constant refuses a vertex shader",
               "[gpu][shader][hlsl]") {
   ShaderBindingLayout layout = MakeReferenceLayout();
-  layout.shared_constants.clear();
+  std::erase_if(layout.shared_constants, [](const rex::xenos::SharedConstant& constant) {
+    return constant.name == HlslShaderTranslator::kHalfPixelOffset;
+  });
 
   const Emitted vertex = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout);
   CHECK_FALSE(vertex.ok);
@@ -2728,6 +2730,187 @@ REX_TEST_CASE("Memory export is refused", "[gpu][shader][hlsl]") {
   const Emitted emitted = Emit(One(address));
   CHECK_FALSE(emitted.ok);
   CHECK(emitted.error == "memory export");
+}
+
+REX_TEST_CASE("A vertex shader starts with the vertex index in r0.x", "[gpu][shader][hlsl]") {
+  const Emitted vertex = Emit(One(VectorOp(AluVectorOpcode::kAdd)));
+  REQUIRE(vertex.ok);
+  CHECK_HAS(vertex.text, "in uint iVertexIndex : SV_VertexID");
+  const std::string_view index =
+      "r0.x = (float)min(max((uint)((int)iVertexIndex + g_VertexIndexOffset) & 0x00FFFFFFu, "
+      "g_VertexIndexMin), g_VertexIndexMax);";
+  CHECK(InOrder(vertex.text, {"float4 r0 = 0.0;", index, "r2.xyzw = v;"}));
+
+  const Emitted pixel = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Pixel());
+  REQUIRE(pixel.ok);
+  CHECK_LACKS(pixel.text, "iVertexIndex");
+  CHECK_LACKS(pixel.text, "g_VertexIndexOffset");
+}
+
+REX_TEST_CASE("A trimmed vertex shader without register 0 takes no vertex index",
+              "[gpu][shader][hlsl][trim]") {
+  Alu write = VectorOp(AluVectorOpcode::kAdd, 2);
+  write.src1_register = 3;
+  write.src2_register = 3;
+  Alu read = VectorOp(AluVectorOpcode::kAdd, kExportPosition);
+  read.export_data = true;
+  read.src1_register = 2;
+  read.src2_register = 2;
+  Program program;
+  program.Add(Exec(0, 2, Sequence({false, false}), true));
+  program.AddBody(write);
+  program.AddBody(read);
+  const Emitted emitted = EmitTrimmed(program);
+  REQUIRE(emitted.ok);
+  CHECK_LACKS(emitted.text, "float4 r0");
+  CHECK_LACKS(emitted.text, "iVertexIndex");
+}
+
+REX_TEST_CASE("A layout without a vertex index constant refuses a vertex shader",
+              "[gpu][shader][hlsl]") {
+  for (const std::string_view name :
+       {HlslShaderTranslator::kVertexIndexOffset, HlslShaderTranslator::kVertexIndexMin,
+        HlslShaderTranslator::kVertexIndexMax}) {
+    INFO(name);
+    ShaderBindingLayout layout = MakeReferenceLayout();
+    std::erase_if(layout.shared_constants, [name](const rex::xenos::SharedConstant& constant) {
+      return constant.name == name;
+    });
+    const Emitted vertex = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout);
+    CHECK_FALSE(vertex.ok);
+    CHECK(vertex.error == std::format("the layout has no shared constant {}", name));
+    CHECK(Emit(One(VectorOp(AluVectorOpcode::kAdd)), Pixel(), layout).ok);
+  }
+}
+
+REX_TEST_CASE("A vertex fetch with an index other than r0.x is refused", "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.elements = {{ShaderUsage::kPosition, 0, 1}};
+  VtxFetchFields other_register;
+  other_register.source = 1;
+  other_register.destination = 2;
+  VtxFetchFields other_component;
+  other_component.source_swizzle = kY;
+  other_component.destination = 2;
+  for (const VtxFetchFields& fetch : {other_register, other_component}) {
+    Program program;
+    program.Add(Exec(0, 1, Sequence({true}), true));
+    program.AddBody(fetch);
+    const Emitted emitted = Emit(program, fixture);
+    CHECK_FALSE(emitted.ok);
+    CHECK(emitted.error == "a vertex fetch with an index other than r0.x");
+  }
+}
+
+REX_TEST_CASE("A vertex fetch after a write to r0.x is refused", "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.elements = {{ShaderUsage::kPosition, 0, 2}};
+  VtxFetchFields fetch;
+  fetch.destination = 2;
+  const auto emit = [&](u32 mask) {
+    Program program;
+    program.Add(Exec(0, 2, Sequence({false, true}), true));
+    program.AddBody(VectorOp(AluVectorOpcode::kAdd, 0, mask));
+    program.AddBody(fetch);
+    return Emit(program, fixture);
+  };
+  const Emitted written = emit(0b0001);
+  CHECK_FALSE(written.ok);
+  CHECK(written.error == "a vertex fetch after a write to r0.x");
+  CHECK(emit(0b1110).ok);
+}
+
+REX_TEST_CASE("A mini fetch after a write to r0.x reads at the index of its full fetch",
+              "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.elements = {{ShaderUsage::kPosition, 0, 1}, {ShaderUsage::kTexCoord, 1, 3}};
+  VtxFetchFields full;
+  full.destination = 1;
+  VtxFetchFields mini;
+  mini.destination = 2;
+  mini.mini = true;
+  Program program;
+  program.Add(Exec(0, 3, Sequence({true, false, true}), true));
+  program.AddBody(full);
+  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 0, 0b0001));
+  program.AddBody(mini);
+  const Emitted emitted = Emit(program, fixture);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "r2.xyzw = iTexCoord1;");
+}
+
+REX_TEST_CASE("A vertex fetch in a loop that writes r0.x is refused", "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.ints = {{8992 + 7 * 4, {0x00030204}}};
+  fixture.elements = {{ShaderUsage::kPosition, 0, 2}};
+  VtxFetchFields fetch;
+  fetch.destination = 2;
+  const Alu write = VectorOp(AluVectorOpcode::kAdd, 0, 0b0001);
+  const Alu other = VectorOp(AluVectorOpcode::kAdd, 3);
+
+  Program looped;
+  looped.Add(LoopStart(7, 3));
+  looped.Add(Exec(0, 2, Sequence({true, false})));
+  looped.Add(LoopEnd(7, 1));
+  looped.Add(Exec(2, 1, Sequence({false}), true));
+  looped.AddBody(fetch);
+  looped.AddBody(write);
+  looped.AddBody(other);
+  const Emitted refused = Emit(looped, fixture);
+  CHECK_FALSE(refused.ok);
+  CHECK(refused.error == "a vertex fetch in a loop that writes r0.x");
+
+  Program after;
+  after.Add(LoopStart(7, 3));
+  after.Add(Exec(0, 2, Sequence({true, false})));
+  after.Add(LoopEnd(7, 1));
+  after.Add(Exec(2, 1, Sequence({false}), true));
+  after.AddBody(fetch);
+  after.AddBody(other);
+  after.AddBody(write);
+  CHECK(Emit(after, fixture).ok);
+
+  Program before;
+  before.Add(Exec(0, 1, Sequence({true})));
+  before.Add(LoopStart(7, 4));
+  before.Add(Exec(1, 1, Sequence({false})));
+  before.Add(LoopEnd(7, 2));
+  before.Add(Exec(2, 1, Sequence({false}), true));
+  before.AddBody(fetch);
+  before.AddBody(write);
+  before.AddBody(other);
+  fixture.elements = {{ShaderUsage::kPosition, 0, 3}};
+  CHECK(Emit(before, fixture).ok);
+}
+
+REX_TEST_CASE("A bound vertex fetch that differs from its layout entry is refused",
+              "[gpu][shader][hlsl]") {
+  const rex::xenos::VertexInputBinding element =
+      MakeElement(rex::xenos::VertexFormat::k_16_16_16_16, true, false);
+  VtxFetchFields fetch;
+  fetch.format = static_cast<u32>(rex::xenos::VertexFormat::k_16_16_16_16);
+  fetch.is_signed = true;
+  CHECK(EmitVertexElement(element, fetch).ok);
+
+  VtxFetchFields integer = fetch;
+  integer.is_integer = true;
+  const Emitted flags = EmitVertexElement(element, integer);
+  CHECK_FALSE(flags.ok);
+  CHECK(flags.error ==
+        "the vertex fetch of Normal0 reads 16_16_16_16 signed integer, and its "
+        "vertex input of the layout is 16_16_16_16 signed normalized");
+
+  VtxFetchFields floats = fetch;
+  floats.format = static_cast<u32>(rex::xenos::VertexFormat::k_32_32_32_32_FLOAT);
+  const Emitted format = EmitVertexElement(element, floats);
+  CHECK_FALSE(format.ok);
+  CHECK(format.error ==
+        "the vertex fetch of Normal0 reads 32_32_32_32_FLOAT, and its vertex "
+        "input of the layout is 16_16_16_16 signed normalized");
+
+  CHECK(EmitVertexElement(MakeElement(rex::xenos::VertexFormat::k_32_32_32_32_FLOAT, false, false),
+                          floats)
+            .ok);
 }
 
 REX_TEST_CASE("A mini fetch reads the host input of its own vertex element",

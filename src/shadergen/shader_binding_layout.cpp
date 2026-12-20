@@ -88,6 +88,30 @@ constexpr std::string_view kReferenceShaderHeader =
 #include "reference_shader_header.inc"
     ;
 
+/** The DXGI_FORMAT and the VkFormat value of one host vertex attribute format. */
+struct HostVertexFormat {
+  u32 dxgi = 0;
+  u32 vk = 0;
+};
+
+constexpr HostVertexFormat kR32G32B32A32Float = {2, 109};
+constexpr HostVertexFormat kR32G32B32A32Uint = {3, 107};
+constexpr HostVertexFormat kR32G32B32A32Sint = {4, 108};
+constexpr HostVertexFormat kR32G32B32Float = {6, 106};
+constexpr HostVertexFormat kR16G16B16A16Uint = {12, 95};
+constexpr HostVertexFormat kR16G16B16A16Sint = {14, 96};
+constexpr HostVertexFormat kR32G32Float = {16, 103};
+constexpr HostVertexFormat kR32G32Uint = {17, 101};
+constexpr HostVertexFormat kR32G32Sint = {18, 102};
+constexpr HostVertexFormat kR10G10B10A2Uint = {25, 68};
+constexpr HostVertexFormat kR8G8B8A8Uint = {30, 41};
+constexpr HostVertexFormat kR8G8B8A8Sint = {32, 42};
+constexpr HostVertexFormat kR16G16Uint = {36, 81};
+constexpr HostVertexFormat kR16G16Sint = {38, 82};
+constexpr HostVertexFormat kR32Float = {41, 100};
+constexpr HostVertexFormat kR32Uint = {42, 98};
+constexpr HostVertexFormat kR32Sint = {43, 99};
+
 void AddInput(ShaderBindingLayout& layout, ShaderUsage usage, u8 index, u32 location) {
   VertexInputBinding& input = layout.vertex_inputs.emplace_back();
   input.usage = usage;
@@ -265,6 +289,57 @@ std::string GetVertexInputType(const VertexInputBinding& input) {
   return count == 1 ? std::string(base) : std::format("{}{}", base, count);
 }
 
+namespace {
+
+HostVertexFormat GetHostVertexFormat(const VertexInputBinding& input) {
+  if (IsVertexInputPacked(input)) {
+    return kR32Uint;
+  }
+  const VertexInputClass type = GetVertexInputClass(input);
+  const bool is_signed =
+      type == VertexInputClass::kSignedInteger || type == VertexInputClass::kSignedNormalized;
+  switch (input.format) {
+    case VertexFormat::k_8_8_8_8:
+      return is_signed ? kR8G8B8A8Sint : kR8G8B8A8Uint;
+    case VertexFormat::k_2_10_10_10:
+      return kR10G10B10A2Uint;
+    case VertexFormat::k_16_16:
+      return is_signed ? kR16G16Sint : kR16G16Uint;
+    case VertexFormat::k_16_16_16_16:
+      return is_signed ? kR16G16B16A16Sint : kR16G16B16A16Uint;
+    case VertexFormat::k_16_16_FLOAT:
+      return kR16G16Uint;
+    case VertexFormat::k_16_16_16_16_FLOAT:
+      return kR16G16B16A16Uint;
+    case VertexFormat::k_32:
+      return is_signed ? kR32Sint : kR32Uint;
+    case VertexFormat::k_32_32:
+      return is_signed ? kR32G32Sint : kR32G32Uint;
+    case VertexFormat::k_32_32_32_32:
+      return is_signed ? kR32G32B32A32Sint : kR32G32B32A32Uint;
+    case VertexFormat::k_32_FLOAT:
+      return kR32Float;
+    case VertexFormat::k_32_32_FLOAT:
+      return kR32G32Float;
+    case VertexFormat::k_32_32_32_FLOAT:
+      return kR32G32B32Float;
+    case VertexFormat::k_32_32_32_32_FLOAT:
+      return kR32G32B32A32Float;
+    default:
+      return {};
+  }
+}
+
+}  // namespace
+
+u32 GetVertexInputDXGIFormat(const VertexInputBinding& input) {
+  return GetHostVertexFormat(input).dxgi;
+}
+
+u32 GetVertexInputVkFormat(const VertexInputBinding& input) {
+  return GetHostVertexFormat(input).vk;
+}
+
 std::string GetVertexInputSelectors(const VertexInputBinding& input) {
   std::string selectors = input.swizzle;
   if (input.endian == Endian128::k8in16) {
@@ -343,6 +418,9 @@ ShaderBindingLayout MakeReferenceLayout() {
       {"g_AlphaTestReference", SharedConstantType::kFloat, 296, 0},
       {"g_AlphaTestFunction", SharedConstantType::kUint, 300, 0},
       {"g_StackedTextureMask", SharedConstantType::kUint, 304, 0},
+      {"g_VertexIndexOffset", SharedConstantType::kInt, 308, 0},
+      {"g_VertexIndexMin", SharedConstantType::kUint, 312, 0},
+      {"g_VertexIndexMax", SharedConstantType::kUint, 316, 0},
   };
 
   u32 location = 0;

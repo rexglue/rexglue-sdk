@@ -23,9 +23,9 @@ Every key is optional. A key that is missing keeps its reference value, and a ke
 | `loop_constant_expression` | empty | The `int4` expression for a loop constant the shader does not define as a literal. `{index}` is replaced by the register index. When empty, a shader that reads such a loop constant is refused. |
 | `alpha_test` | `true` | Adds the [alpha test](#alpha-test) at the end of a pixel shader that writes the first color output. |
 | `half_pixel_offset` | `true` | Adds the half pixel offset at the end of a vertex shader. The offset reads `g_HalfPixelOffset` from the [shared constants](#shared-constants). |
-| `pixel_position_expression` | see the reference header | The `float4` expression for the register the shader header names for the pixel position. `iPos` and `iFace` are the position and front face inputs. |
+| `pixel_position_expression` | see `shadergen layout` | The `float4` expression for the register the shader header names for the pixel position. `iPos` and `iFace` are the position and front face inputs. |
 | `shared_push_member`, `shared_block_name`, `shared_cbuffer_register` | `SharedConstants`, `SharedConstants`, `b2, space4` | Where the constants shared by both stages live, which is the push constant member on Vulkan and the block name and register on Direct3D 12. |
-| `descriptor_table_bytes` | `64` | The size in bytes of one table of texture or sampler indexes in the shared block. |
+| `descriptor_table_bytes` | `64` | The size in bytes of one table of texture or sampler indexes in the shared block, a multiple of 16 of at least 16. |
 
 The float constants of each stage use a table of three keys:
 
@@ -75,8 +75,12 @@ The reference table holds these values:
 | `g_HalfPixelOffset` | `float2` | 288 | single value |
 | `g_AlphaTestReference` | `float` | 296 | single value |
 | `g_AlphaTestFunction` | `uint` | 300 | single value |
+| `g_StackedTextureMask` | `uint` | 304 | single value |
+| `g_VertexIndexOffset` | `int` | 308 | single value |
+| `g_VertexIndexMin` | `uint` | 312 | single value |
+| `g_VertexIndexMax` | `uint` | 316 | single value |
 
-A table in the file replaces the whole reference table. The reference header reads `g_BooleansArray`, `g_AlphaTestReference` and `g_AlphaTestFunction`. A vertex shader with `half_pixel_offset` reads `g_HalfPixelOffset`, and the command refuses it when the table lacks the value.
+A table in the file replaces the whole reference table. The reference header reads `g_BooleansArray`, `g_AlphaTestReference` and `g_AlphaTestFunction`. A vertex shader with `half_pixel_offset` reads `g_HalfPixelOffset`, a vertex shader that uses r0, fetches a vertex or runs with `trim_output = false` reads the three [vertex index](#vertex-index) values, and a shader with a 3D fetch reads `g_StackedTextureMask`. The command refuses a shader that reads a value the table lacks.
 
 The command refuses a table with an entry that
 
@@ -86,13 +90,14 @@ The command refuses a table with an entry that
 - is an array at an offset that is not a multiple of 16
 - starts inside the descriptor tables, below four times `descriptor_table_bytes`
 - overlaps another entry
+- has the name of a value the emitted code reads, listed in the reference table above, with another type
 
 The message gives the name of the entry.
 
 The command writes two files from the table, one for the shaders and one for the host code:
 
 - `shared_constants.hlsli`, which the reference header includes. `shadergen hlsl` writes it beside the reference header, and `shadergen build` serves it to DXC. On Vulkan it reads each value from the address in `g_PushConstants`. On Direct3D 12 it defines `REX_SHARED_CONSTANT_MEMBERS`, the members that each shader places in its shared constant buffer.
-- `shared_constants.h`, which `shadergen build` writes to its output folder. It declares the struct `rex::shader::SharedConstants` with each value at its offset, checked with `static_assert`, and a constant `k<Usage><Index>Location` with the location of each entry of the [`[[vertex_input]]`](#vertex-inputs) table, such as `kPosition0Location`. A project includes it by its path from the project folder, such as `generated/shaders/shared_constants.h`.
+- `shared_constants.h`, which `shadergen build` writes to its output folder. It declares the struct `rex::shader::SharedConstants` with each value at its offset, checked with `static_assert`, and a constant `k<Usage><Index>Location` with the location of each entry of the [`[[vertex_input]]`](#vertex-inputs) table, such as `kPosition0Location`, and the constants of its [host format](#host-attributes). A project includes it by its path from the project folder, such as `generated/shaders/shared_constants.h`.
 
 ## Alpha Test
 
@@ -138,7 +143,7 @@ vertex_arguments = ["-fvk-invert-y"]
 | `vertex_arguments` | Passed after `arguments` for vertex shaders. |
 | `pixel_arguments` | Passed after `arguments` for pixel shaders. |
 
-The command fixes only these arguments. They are `-E main`, the profile with `-T`, one `-I` for each include directory, and `-spirv` for the SPIR-V target. Everything else comes from the lists, in the order of the file.
+The command fixes only these arguments. They are `-E main`, the profile with `-T`, one `-I` for each include directory, `-spirv` for the SPIR-V target, and the output arguments `-Fo` and `-MF` that [`shadergen build`](cli.md#shadergen-build) documents. Everything else comes from the lists, in the order of the file.
 
 ## Vertex Inputs
 
@@ -170,34 +175,44 @@ location = 7
 | `integer` | `false` | The element is an integer. A format that is not floating point is otherwise a normalized fraction. |
 | `swizzle` | `xyzw` | Four selectors from `x`, `y`, `z`, `w`, `0` and `1` that pick what the shader reads for each component. |
 | `endian` | `8in32` | The byte order of the element, `8in32` or `8in16`. |
-| `location` | `0` | The input location of the host attribute. |
+| `location` | `0` | The input location of the host attribute. Each entry of the table has a location of its own. |
 | `wrapper` | empty | An expression that turns the converted element, a `float4`, into the value the shader reads. `{value}` is the converted element and `{index}` the usage index. |
 
 A table in the file replaces the whole reference table. The reference table gives every entry the format `32_32_32_32_FLOAT` and a location of its own, and `shadergen layout` writes it out. A shader that fetches an element the table lacks is refused.
 
 ### Host Attributes
 
-The host swaps each vertex buffer by 32 bit word and binds each element with the host format of the same bit layout, in memory order after that swap. The host does not reorder components, and the shader does every reorder. The number class of the element picks the type of the host format, such as `R16G16_SINT` for a signed integer `16_16`, and the conversion:
+The host swaps each vertex buffer by 32 bit word and binds each element with the host format of the same bit layout, in memory order after that swap. The host does not reorder components, and the shader does every reorder and every conversion to float. The number class of the element picks the host format:
 
 | Element | HLSL input type | Host format type | Conversion in the shader |
 |---|---|---|---|
-| Floating point format | `float` | `FLOAT` | none |
-| Unsigned normalized | `float` | `UNORM` | none |
+| 32 bit floating point | `float` | `FLOAT` | none |
+| 16 bit floating point | `uint` | `UINT` | to float with the console's range |
+| Unsigned normalized | `uint` | `UINT` | to a fraction by the console rule |
+| Signed normalized | `int` | `SINT` | to a fraction by the console rule |
 | Unsigned integer | `uint` | `UINT` | to float |
 | Signed integer | `int` | `SINT` | to float |
-| Signed normalized | `int` | `SINT` | to float, then scaled by the signed mode of the fetch |
+| `10_11_11`, `11_11_10`, signed `2_10_10_10` | `uint` | `R32_UINT` | unpacked, then by the class of its components |
 
-The HLSL input has one component for each component of the format. A signed normalized element is scaled to the range -1 to 1 by the signed mode of the fetch instruction, either dividing by the largest value and clamping at -1, or as `(2 * value + 1) / (2^bits - 1)`. A fetch with an exponent adjust then multiplies the value by 2 to that power.
+`shared_constants.h` gives the host format of each entry of the `[[vertex_input]]` table as `k<Usage><Index>DXGIFormat` and `k<Usage><Index>VulkanFormat`, the `DXGI_FORMAT` and `VkFormat` values, beside its location. An input of a [per shader override](#per-shader-override) gets no constant, and the host takes its format from the override.
 
-The swizzle picks the components last. With `8in16` the selectors `x` and `y` trade places, and so do `z` and `w`, before the swizzle applies. The console Direct3D applies the same rule to an `8in16` element when it binds a vertex declaration. The layout states one format for each input of a shader.
+The HLSL input has one component for each component of the format. A fraction divides the value by the largest value of its bits and cuts toward zero, and a value at or past the largest value gives 1 with its sign. A 16 bit float reads exponent 31 as a finite number, as the console does. For `10_11_11` and `11_11_10` the console gives w the value of x when the fetch instruction names the format, and an input of the layout gets w from its swizzle, so `xyzx` gives the console value. A 32 bit integer read as a fraction or a float loses its low bits as on the console. A fetch with an exponent adjust adds it to the exponent of a 32 bit or 16 bit float and multiplies any other value by 2 to that power.
+
+The swizzle picks the components last. With `8in16` the selectors `x` and `y` trade places, and so do `z` and `w`, before the swizzle applies. The console Direct3D applies the same rule to an `8in16` element when it binds a vertex declaration. The layout states one format for each input of a shader. A fetch that a vertex declaration binds to another format, sign or integer flag than its input is refused.
 
 The command refuses an entry with
 
-- the format `10_11_11` or `11_11_10`, because the host formats with these bits are floating point
-- the signed format `2_10_10_10`, which has no Direct3D 12 host format
-- an unsigned normalized format with 32 bit components
+- the usage and index of another entry of the same table, or of the same override
+- the location of another entry of the title table
 - a floating point format marked `signed` or `integer`
+- the endian `8in16` on a format whose components are not 16 bit
 - a swizzle that selects a component the format lacks, after the byte order
+
+### Vertex Index
+
+A vertex shader starts with the console vertex index in r0.x. The shader adds `g_VertexIndexOffset` to `SV_VertexID`, keeps the low 24 bits and limits the result to the range from `g_VertexIndexMin` to `g_VertexIndexMax`, as the console does. The three values are [shared constants](#shared-constants). The host sets the three values from the index offset and the index limits of the draw, and draws with a base vertex of 0 and a first vertex of 0. A host that leaves the shared block at zero gives every vertex the index 0.
+
+A vertex fetch reads the host attribute of the vertex the host draws, so the host starts each vertex buffer at the element of the index offset, and the fetch reads the element the console reads at r0.x. The limits are not applied to the attributes. The command refuses a vertex fetch whose index is a register other than r0.x or a component other than x, a fetch that follows a write to r0.x in the program, on any branch, and a fetch in a loop that writes r0.x.
 
 ### Per Shader Override
 
@@ -351,7 +366,7 @@ The command checks every rule to catch a wrong hash or register:
 - A `[[vertex_input]]` entry that no shader of the run fetches is an error. The command checks this when the layout's table differs from the reference table.
 - The summary prints one line for each rule with the number of shaders it applied to and the number of rewrites it made, as in the example above.
 
-The command prints one `error:` line for each problem and then fails. `shadergen hlsl` writes each HLSL file as it translates the shader. `shadergen build` and codegen write the cache files only when no shader is refused, every check passes and every shader compiles.
+The command prints one `error:` line for each problem and then fails, and a run with a refused shader prints the rule errors too. `shadergen hlsl` writes each HLSL file as it translates the shader. `shadergen build` and codegen write the cache files only when no shader is refused, every check passes and every shader compiles.
 
 The hashes and registers a rule needs come from `shadergen info` and `shadergen disasm`. `info` prints the hash of every shader and each float literal with its value and its 32 bit pattern in hexadecimal, four floats to a register in the order x, y, z, w from the first register of the entry.
 
@@ -359,20 +374,30 @@ The hashes and registers a rule needs come from `shadergen info` and `shadergen 
 
 The emitted files rely on these names, and the reference header defines all of them:
 
-- `REX_FLT_MAX` and `REX_MAX_CUBE_MAP_DIRECTIONS`.
+- `REX_FLT_MAX`.
 - For Vulkan, `g_PushConstants` with one 64 bit address member for each push member, declared before the header includes `shared_constants.hlsli`.
 - The values of the [shared constants](#shared-constants), through `shared_constants.hlsli`. A project header that replaces the reference header includes that file itself.
 - `g_Booleans(word)` and the macro named by `bool_macro`, `BOOL_BIT` in the reference header.
 - `rexAlphaTest(alpha)`, which runs the [alpha test](#alpha-test).
-- The descriptor heaps `g_Texture2DDescriptorHeap`, `g_Texture3DDescriptorHeap`, `g_TextureCubeDescriptorHeap` and `g_SamplerDescriptorHeap`, and the functions `getTexture2DDimensions` and `getTexture3DDimensions`.
-- `tfetch2D`, `tfetch3D`, `tfetchCube`, `getWeights2D` and `getWeights3D`, the struct `CubeMapData` and the function `cube`.
+- The descriptor heaps `g_Texture2DDescriptorHeap`, `g_Texture3DDescriptorHeap`, `g_TextureCubeDescriptorHeap`, `g_Texture2DArrayDescriptorHeap` and `g_SamplerDescriptorHeap`, and the functions `getTexture2DDimensions`, `getTexture3DDimensions`, `getTexture2DArrayDimensions` and `getTextureCubeDimensions`.
+- `tfetch2D`, `tfetch3D`, `tfetchCube`, `getWeights2D`, `getWeights3D` and `cube`. The 3D forms take a last `bool` argument that is true for a stacked texture.
+- `rexAddress`, which turns a value into the address register as the console does.
+- The arithmetic functions that shaders with `exact_arithmetic` call. A project header that replaces the reference header defines them.
+  - `rexMul`, `rexMax`, `rexMin` and `rexMaxNum`
+  - `rexLogc`, `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc`, `rexRsqf` and `rexReduceFloatPrecision`
+  - `rexAddBits`, `rexMulBits`, `rexMadBits`, `rexDot2Bits`, `rexDot3Bits` and `rexDot4Bits`, which take and return the bits of floats as `uint`
+  - `rexFloat16DecodeBits`, which turns the bits of a 16 bit float into the bits of a 32 bit float as the console does
 - `tfetch2DLod`, `tfetch3DLod` and `tfetchCubeLod`, which take an explicit LOD as their last argument, and `tfetch2DBias`, `tfetch3DBias` and `tfetchCubeBias`, which take a bias of the computed LOD. See [Texture LOD](#texture-lod).
 
-A cube map operation stores one direction in `CubeMapData`, which holds `REX_MAX_CUBE_MAP_DIRECTIONS` of them, 8 by default. A shader with more cube operations fails to compile with a message that names the number it needs. A project raises the limit with a compile argument, such as `-DREX_MAX_CUBE_MAP_DIRECTIONS=9` in the [`[compile]`](#compile) lists. A cube operation inside a loop counts once, and its later directions overwrite the last slot at run time.
+`cube` returns the console result, the two face coordinates, twice the major axis and the face index, and `tfetchCube` rebuilds the direction from them. A shader can change the coordinates between the two, as on the console.
+
+A 3D fetch reads a stacked texture when the bit of its fetch constant in `g_StackedTextureMask` is set. It then reads `g_Texture2DArrayDescriptorHeap` at the slot of the 3D table and takes the layer that holds the coordinate, with no blend to the next layer. On Vulkan that heap is binding 1 of set 1, so the shaders use four descriptor sets. The host sets the bit for each fetch constant that holds a stacked texture. The shader applies no wrap mode or border across layers, so the host refuses a stacked texture whose fetch constant asks for one.
 
 ## Control Flow
 
 The back end emits `if`, `else` and `for` when the jumps and loops of a shader nest, as with forward jumps over a then block, a then block that ends in a jump over an else block, and loop starts paired with loop ends. A shader with any other shape, such as a jump backwards, runs in a `while` loop over a `switch` on a program counter, with the same results.
+
+A kill instruction discards the pixel. On Direct3D 12 the shader discards at the kill, and the pixel keeps running for the derivatives of its neighbors. On Vulkan the shader marks the pixel and discards it at the end, for the same reason. A kill in a vertex shader does nothing, as Xenia does.
 
 A loop runs the count held in the low byte of its loop constant. The second byte is the start address and the third the step, and a read of the loop address inside the loop gets the start plus the step times the iteration.
 
@@ -380,8 +405,8 @@ A loop runs the count held in the low byte of its loop constant. The second byte
 
 A texture fetch picks its LOD as Xenia does:
 
-- A pixel shader fetch that uses the computed LOD calls `tfetch2D`, `tfetch3D` or `tfetchCube`. When the fetch also uses the LOD register or has a LOD bias, it calls the `Bias` form with their sum.
-- Any other fetch, which is every vertex shader fetch and a fetch with `UseComputedLOD=false`, calls the `Lod` form. The LOD is the LOD register when the fetch uses it, plus the LOD bias of the instruction, or 0.
+- A pixel shader fetch that uses the computed LOD calls `tfetch2D`, `tfetch3D` or `tfetchCube`. When the fetch uses the LOD register too or has a LOD bias, it calls the `Bias` form with their sum.
+- Any other fetch, which is every vertex shader fetch and a fetch with `UseComputedLOD=false`, calls the `Lod` form. The LOD is the LOD register when the fetch uses it, plus the LOD bias of the instruction, or 0. A vertex shader fetch with `UseComputedLOD` leaves the LOD register out, as Xenia does.
 - `setTexLOD` writes the LOD register, a float named `tfetchLOD` that starts at 0.
 - The LOD bias of the fetch constant is left to the host sampler.
 
@@ -389,6 +414,26 @@ A 1D texture is a 2D texture of height 1, as Xenia binds it. Its fetch reads the
 
 ## What the Back End Does Not Translate
 
-The command refuses a shader that uses memory export, call or return, dynamic register indexing, a texture fetch with register gradients or unnormalized coordinates, a fetch operation other than `tfetch`, `getWeights` and `setTexLOD`, a texture fetch from a fetch constant past the end of the descriptor tables (16 and above with the default `descriptor_table_bytes`), or a loop constant with no literal and no `loop_constant_expression`. The refusal names the feature.
+The command refuses a shader that uses
 
-The edge flag and kill vertex exports are ignored. Texture filters and anisotropy are left to the host samplers.
+- memory export, call or return
+- dynamic register indexing
+- a texture fetch with register gradients, unnormalized coordinates or a filter in the instruction
+- a fetch operation other than `tfetch`, `getWeights` and `setTexLOD`, or `getWeights` on a cube texture
+- a texture fetch from a fetch constant past the end of the descriptor tables, 16 and above with the default `descriptor_table_bytes`
+- a loop constant with no literal and no `loop_constant_expression`
+- a write to the edge flag or kill vertex export
+- a vertex fetch the [vertex index](#vertex-index) rules or the [host attributes](#host-attributes) refuse, or a vertex fetch with no vertex element in the container
+- a vertex element or interpolator with a usage the container does not name
+- an ALU operand from a fetch constant
+- two constants the shader uses that overlap without one holding the other
+- a relative constant read in a pixel shader that the [constant blocks](#keys) do not allow
+
+The refusal names the feature. Texture filters and anisotropy of the fetch constant are left to the host samplers.
+
+The emitted shaders have no path for draw state the console applies outside the shader. The host refuses a draw that uses one of these:
+
+- a position format other than the viewport transform, such as `1 / w` or a position divided by w before the export
+- user clip planes
+- the point and line parameters of the pixel parameter register
+- flat shading and alpha to mask

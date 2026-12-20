@@ -180,6 +180,8 @@ std::string GetAssignedExpression(const std::string& text, std::string_view name
 void HlslShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& instr,
                                                  u8 /*memexport_em_potentially_written_before*/) {
   ++instruction_address_;
+  TrackVertexIndexWrite(instr.vector_and_constant_result);
+  TrackVertexIndexWrite(instr.scalar_result);
   if (instr.IsNop()) {
     return;
   }
