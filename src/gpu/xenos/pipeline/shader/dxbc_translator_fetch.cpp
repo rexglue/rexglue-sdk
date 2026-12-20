@@ -1884,6 +1884,33 @@ void DXBCShaderTranslator::ConvertTextureFixedPoint(u32 tfetch_index, bool point
     };
     const dxbc::Src min_field_src(dxbc::Src::R(scale_temp, dxbc::Src::kXXXX));
     if (point_sampling_possible) {
+      // A snap with a least field of up to kTextureConversionFilteredMinField rounds the stored
+      // value s of the field k as s / (2^k - 1) on the grid of 2^-2k, with no divide.
+      a_.OpAnd(dxbc::Dest::R(scale_temp, 0b0001), packed,
+               dxbc::Src::LU(kTextureConversionSnapBit | kTextureConversionHighMinFieldMask));
+      a_.OpIEq(dxbc::Dest::R(scale_temp, 0b0001), min_field_src,
+               dxbc::Src::LU(kTextureConversionSnapBit));
+      a_.OpIf(true, min_field_src);
+      load_min_field();
+      a_.OpUMax(dxbc::Dest::R(scale_temp, 0b0001), min_field_src, dxbc::Src::LU(1));
+      // k.
+      a_.OpUMax(field_dest, field_src, min_field_src);
+      a_.OpIShL(field_dest, field_src, dxbc::Src::LU(23));
+      // 2^k - 1, then the stored value s.
+      a_.OpIAdd(scale_dest, field_src, bits_1);
+      a_.OpAdd(scale_dest, scale_src, dxbc::Src::LF(-1.0f));
+      a_.OpMul(result_dest, result_src, scale_src);
+      a_.OpRoundNE(result_dest, result_src);
+      // s + c, with c = trunc(s * 2^(1-k)).
+      a_.OpIAdd(scale_dest, dxbc::Src::LU(0x40000000), -field_src);
+      a_.OpMul(scale_dest, result_src, scale_src);
+      a_.OpRoundZ(scale_dest, scale_src);
+      a_.OpAdd(scale_dest, scale_src, result_src);
+      // ((s + c) * 2^-k + s) * 2^-k.
+      a_.OpIAdd(field_dest, bits_1, -field_src);
+      a_.OpMAd(scale_dest, scale_src, field_src, result_src);
+      a_.OpMul(result_dest, scale_src, field_src);
+      a_.OpElse();
       if_any_bits(kTextureConversionSnapBit);
       load_min_field();
       a_.OpUMin(dxbc::Dest::R(scale_temp, 0b0001), min_field_src,
@@ -1910,6 +1937,9 @@ void DXBCShaderTranslator::ConvertTextureFixedPoint(u32 tfetch_index, bool point
     a_.OpRoundNE(result_dest, result_src);
     a_.OpIAdd(scale_dest, bits_1, -field_src);
     a_.OpMul(result_dest, result_src, scale_src);
+    if (point_sampling_possible) {
+      a_.OpEndIf();
+    }
     a_.OpMax(result_dest, result_src, dxbc::Src::LF(-1.0f));
   }
   a_.OpElse();

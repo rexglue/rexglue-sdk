@@ -2487,20 +2487,24 @@ REX_TEST_CASE("Fetches convert fixed-point textures with the bits of the fetch c
     CHECK(graph.BitFieldExtracts(spv::OpBitFieldUExtract, 6 * i, 6).size() == 1);
   }
   // Point sampled, fixed-point formats, fractions (for the conversion and for each of the four
-  // unsigned-biased components), snapped fractions.
+  // unsigned-biased components), snapped fractions, and snapped fractions with a least field of up
+  // to 7.
   CHECK(AndsWith(graph, u32{1} << 26).size() == 1);
   CHECK(AndsWith(graph, (u32{1} << 26) - 1).size() == 1);
   CHECK(AndsWith(graph, u32{1} << 24).size() == 1 + 4);
   CHECK(AndsWith(graph, u32{1} << 25).size() == 1);
+  CHECK(AndsWith(graph, (u32{1} << 25) | (u32{0b11} << 30)).size() == 1);
 }
 
 REX_TEST_CASE("Only fetches that may point sample snap narrow components and round integers",
               "[gpu]") {
-  // The texel of a snapped component, the fraction and the integer.
-  CHECK(CountGLSL(TranslateFixedConversion(), GLSLstd450RoundEven) == 3);
+  // The texel of a snapped component with a least field of up to 7 and of one with a higher least
+  // field, the fraction and the integer.
+  CHECK(CountGLSL(TranslateFixedConversion(), GLSLstd450RoundEven) == 4);
   const std::vector<u32> linear = TranslateFixedConversion(rex::xenos::TextureFilter::kLinear);
   CHECK(CountGLSL(linear, GLSLstd450RoundEven) == 1);
   CHECK(AndsWith(SPIRVValueGraph(linear), u32{1} << 26).empty());
+  CHECK(AndsWith(SPIRVValueGraph(linear), (u32{1} << 25) | (u32{0b11} << 30)).empty());
   // Point mag and min filters in the instruction also round the stored value of each of the four
   // unsigned-biased components.
   CHECK(CountGLSL(TranslateFixedConversion(rex::xenos::TextureFilter::kPoint,

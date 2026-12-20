@@ -12,6 +12,7 @@
 #include "rex_test.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <utility>
 
@@ -314,6 +315,31 @@ REX_TEST_CASE("The 2-bit channel of 2_10_10_10_AS_16 rounds on the grid of the 1
     CHECK(rex::gpu::ConvertTextureFraction(Unorm(n, 2), field_w,
                                            bits >> rex::gpu::kTextureConversionMinFieldShift,
                                            (bits & kSnap) != 0) == expected[n]);
+  }
+}
+
+REX_TEST_CASE("Snapped fractions of 9 to 11 bits round the quotient of the stored value", "[gpu]") {
+  // 255 of 511 in a signed 10-bit channel.
+  CHECK(std::bit_cast<u32>(Convert(TextureFormat::k_2_10_10_10_AS_16_16_16_16, TextureSign::kSigned,
+                                   255.0f / 511.0f, true)) == 1056931712u);
+  struct Channel {
+    TextureFormat format;
+    TextureSign sign;
+    int field;
+  };
+  for (const Channel& channel :
+       {Channel{TextureFormat::k_2_10_10_10_AS_16_16_16_16, TextureSign::kSigned, 9},
+        Channel{TextureFormat::k_2_10_10_10_AS_16_16_16_16, TextureSign::kUnsigned, 10},
+        Channel{TextureFormat::k_10_11_11_AS_16_16_16_16, TextureSign::kSigned, 10},
+        Channel{TextureFormat::k_10_11_11_AS_16_16_16_16, TextureSign::kUnsigned, 11}}) {
+    const double steps = static_cast<double>((1 << channel.field) - 1);
+    const double scale = static_cast<double>(1 << (2 * channel.field));
+    for (int stored = channel.sign == TextureSign::kSigned ? -static_cast<int>(steps) : 0;
+         stored <= static_cast<int>(steps); ++stored) {
+      CAPTURE(channel.field, stored);
+      CHECK(Convert(channel.format, channel.sign, static_cast<f32>(stored / steps), true) ==
+            static_cast<f32>(std::round(stored * scale / steps) / scale));
+    }
   }
 }
 

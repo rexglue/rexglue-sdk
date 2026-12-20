@@ -69,6 +69,10 @@ constexpr u32 kTextureConversionFieldMask = (UINT32_C(1) << kTextureConversionFi
 constexpr u32 kTextureConversionMinFieldShift = 27;
 /** The least field of a fraction that may be filtered. */
 constexpr u32 kTextureConversionFilteredMinField = 7;
+/** In the packed conversion, the bits of a least field above kTextureConversionFilteredMinField. */
+constexpr u32 kTextureConversionHighMinFieldMask = ~kTextureConversionFilteredMinField
+                                                   << kTextureConversionMinFieldShift;
+static_assert((kTextureConversionFilteredMinField & (kTextureConversionFilteredMinField + 1)) == 0);
 /** The least field that rounds no fraction of 10 to 16 bits. */
 constexpr u32 kTextureConversionExactMinField = 20;
 /** The least field of integers loaded as fractions of 2^n, not of 2^n - 1. */
@@ -274,6 +278,17 @@ inline f32 ConvertTextureGamma(f32 value, bool point_sampled) {
  *     instruction can't sample a single texel.
  */
 inline f32 ConvertTextureFraction(f32 value, u32 field, u32 min_field, bool snap) {
+  if (snap && min_field <= kTextureConversionFilteredMinField) {
+    // The snap field is the grid field k. With d = 2^k - 1, the stored value s is at
+    // s * (2^k + 1) + s / d on the grid of 2^-2k, and s / d rounds to 0 below half of d and to the
+    // sign of s from there. Every step is exact in float32, with no float quotient of s and d.
+    const int k = static_cast<int>(std::max({field, min_field, u32{1}}));
+    const f32 steps = std::ldexp(1.0f, k) - 1.0f;
+    const f32 stored = RoundTextureConversionEven(value * steps);
+    const f32 carry = std::trunc(std::ldexp(stored, 1 - k));
+    const f32 inverse = std::ldexp(1.0f, -k);
+    return std::max(((stored + carry) * inverse + stored) * inverse, -1.0f);
+  }
   if (snap) {
     const u32 snap_field = std::max(field, std::min(min_field, kTextureConversionFilteredMinField));
     const f32 steps = std::max(std::ldexp(1.0f, static_cast<int>(snap_field)) - 1.0f, 1.0f);
