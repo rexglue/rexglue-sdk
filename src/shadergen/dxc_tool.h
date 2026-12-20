@@ -33,8 +33,8 @@ struct DxcTool {
 /**
  * Finds the dxc executable and asks it for its version.
  *
- * The places are searched in this order: the folder given, the Vulkan SDK that `VULKAN_SDK` names
- * (`Bin` on Windows, `bin` elsewhere), and the folders of the path.
+ * The places are searched in this order. The folder given comes first, then the Vulkan SDK that
+ * `VULKAN_SDK` names (`Bin` on Windows, `bin` elsewhere), and then the folders of the path.
  *
  * @param directory The folder searched first, or empty.
  * @return The tool, or an error that lists every place searched.
@@ -79,9 +79,9 @@ struct DxcOutput {
                                std::chrono::milliseconds timeout);
 
 /**
- * Reads the files named by a dependency file in Make syntax: the target, a colon, then the files
- * separated by spaces, with a backslash before a space inside a name and a backslash at the end of
- * a line to continue it. The target is not returned.
+ * Reads the files named by a dependency file in Make syntax. The syntax holds the target, a colon,
+ * then the files separated by spaces, with a backslash before a space inside a name and a backslash
+ * at the end of a line to continue it. The target is not returned.
  */
 [[nodiscard]] std::vector<std::filesystem::path> ParseDependencies(std::string_view text);
 

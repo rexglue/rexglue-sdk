@@ -92,7 +92,7 @@ class ShaderTranslator : public rex::NonCopyable {
    */
   virtual void EmitTranslationError(const char* message, bool is_fatal = true);
 
-  /** Sets whether EmitTranslationError also writes the error to the log. It does by default. */
+  /** Sets whether EmitTranslationError writes the error to the log. It does by default. */
   void SetLogErrors(bool log_errors) { log_errors_ = log_errors; }
 
   /** Called at the start of translation after the vertex and texture bindings are gathered. */

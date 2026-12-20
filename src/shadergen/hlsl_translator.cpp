@@ -166,7 +166,7 @@ Result<std::string> HLSLShaderTranslator::Translate(const xenos::ShaderContainer
   }
   // The first translation finds what the shader reads. Each later one leaves out what nothing read
   // in the one before, which can leave more unread. It stops when a translation reads what the
-  // hints said, or after a few rounds. The output of any round is correct, because the hints only
+  // hints name, or after a few rounds. The output of any round is correct, because the hints only
   // ever name more than the shader reads.
   Usage hints;
   Result<std::string> result = run(nullptr, &hints);
@@ -220,8 +220,8 @@ std::string HLSLShaderTranslator::ConstantName(std::string_view name, u32 regist
 }
 
 const xenos::ShaderConstant* HLSLShaderTranslator::FindFloatConstant(u32 register_index) const {
-  // Entries can alias: a single entry inside an array. The widest entry wins, the first one on a
-  // tie, so every register resolves to one name and the narrower alias is never declared.
+  // Entries can alias, as a single entry inside an array does. The widest entry wins, the first one
+  // on a tie, so every register resolves to one name and the narrower alias is never declared.
   const xenos::ShaderConstant* found = nullptr;
   for (const xenos::ShaderConstant& constant : container_.GetConstants()) {
     if (constant.register_set == xenos::ConstantRegisterSet::kFloat &&
@@ -987,7 +987,7 @@ std::string HLSLShaderTranslator::BuildFile() {
     const bool last = i + 1 == parameters.size();
     if (!last) {
       if (text.find('#', 1) != std::string::npos) {
-        // iFace and point size blocks: comma after each declaration line.
+        // The iFace and point size blocks take a comma after each declaration line.
         std::string with_commas;
         size_t start = 0;
         while (start < text.size()) {

@@ -2661,7 +2661,7 @@ REX_TEST_CASE("The front face input is the last input of a pixel shader", "[gpu]
   CHECK(face < target);
 }
 
-REX_TEST_CASE("A pixel shader writes the colour outputs of its output mask and the depth",
+REX_TEST_CASE("A pixel shader writes the color outputs of its output mask and the depth",
               "[gpu][shader][hlsl]") {
   Fixture fixture = Pixel();
   fixture.pixel_outputs = kPixelOutputColor0 | kPixelOutputColor2 | kPixelOutputDepth;
@@ -3150,8 +3150,7 @@ REX_TEST_CASE("The retained previous scalar stores in any component", "[gpu][sha
   }
 }
 
-REX_TEST_CASE("A scalar result into a pixel colour output stores one value",
-              "[gpu][shader][hlsl]") {
+REX_TEST_CASE("A scalar result into a pixel color output stores one value", "[gpu][shader][hlsl]") {
   Alu alu = ScalarOp(AluScalarOpcode::kAdds, 0, 0b1100);
   alu.export_data = true;
   const Emitted emitted = Emit(One(alu), Pixel());

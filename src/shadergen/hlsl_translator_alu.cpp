@@ -8,8 +8,8 @@
  * @license     BSD 3-Clause License
  *              See LICENSE file in the project root for full license text.
  *
- * @remarks     The meaning of each operation follows the SPIR-V back end. The plain arithmetic
- *              forms follow XenosRecomp (hedge-dev and contributors, 2025, MIT license).
+ * @remarks     The exact mode follows the DXBC run-time rules. The plain arithmetic forms
+ *              follow XenosRecomp (hedge-dev and contributors, 2025, MIT license).
  */
 
 #include <format>

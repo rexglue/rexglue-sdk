@@ -33,7 +33,7 @@ std::string PathToUTF8(const fs::path& path) {
   return std::string(text.begin(), text.end());
 }
 
-/** One compile: a shader and a target. */
+/** One compile of a shader for a target. */
 struct Job {
   size_t shader = 0;
   ShaderTarget target = ShaderTarget::kDXIL;

@@ -69,10 +69,10 @@ namespace rex::gpu {
  * - The functions `tfetch2DLod`, `tfetch3DLod` and `tfetchCubeLod`, which sample at an explicit
  *   LOD, and `tfetch2DBias`, `tfetch3DBias` and `tfetchCubeBias`, which add a bias to the computed
  *   LOD. The LOD or the bias is the last argument.
- * - With `exact_arithmetic`: `rexMul`, `rexMax`, `rexMin`, `rexMaxNum`, `rexReduceFloatPrecision`,
- *   `rexLogc`, `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc`, `rexRsqf` and `rexAddress`. A vertex
- *   shader calls `rexAddBits`, `rexMulBits`, `rexMadBits`, `rexDot2Bits`, `rexDot3Bits` and
- * `rexDot4Bits` too, which take and return float bits.
+ * - With `exact_arithmetic`, the functions `rexMul`, `rexMax`, `rexMin`, `rexMaxNum`,
+ *   `rexReduceFloatPrecision`, `rexLogc`, `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc`, `rexRsqf` and
+ *   `rexAddress`. A vertex shader calls `rexAddBits`, `rexMulBits`, `rexMadBits`, `rexDot2Bits`,
+ *   `rexDot3Bits` and `rexDot4Bits` too, which take and return float bits.
  *
  * A vertex shader starts with the vertex index of the console in component x of register 0, as a
  * float. The index is `SV_VertexID` plus `g_VertexIndexOffset`, cut to 24 bits and limited to the

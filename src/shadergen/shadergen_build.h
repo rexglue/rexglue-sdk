@@ -45,8 +45,9 @@ enum class ShaderTarget : rex::u8 {
     const std::vector<std::string>& names);
 
 /**
- * Builds the DXC arguments of one shader: the entry point, the profile, the include directories,
- * for SPIR-V the -spirv argument, then the arguments of the layout for the target and the stage.
+ * Builds the DXC arguments of one shader. They are the entry point, the profile, the include
+ * directories, for SPIR-V the -spirv argument, then the arguments of the layout for the target and
+ * the stage.
  */
 [[nodiscard]] std::vector<std::string> MakeCompileArguments(
     const rex::xenos::ShaderBindingLayout& layout, ShaderTarget target,

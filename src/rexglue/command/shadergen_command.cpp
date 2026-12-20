@@ -107,8 +107,8 @@ void RegisterShadergen(CLI::App& parent, const CLIContext& ctx, DeferredAction& 
       ->required()
       ->check(CLI::ExistingPath);
   hlsl->add_option("--output", hlsl_options->output,
-                   "The folder that receives one .hlsl file per shader named by hash, and the "
-                   "reference header")
+                   "The folder that receives one .hlsl file per shader named by hash, "
+                   "rexglue_shader.hlsli and shared_constants.hlsli")
       ->required()
       ->type_name("FOLDER");
   hlsl->add_option("--layout", hlsl_options->layout,
@@ -153,7 +153,7 @@ void RegisterShadergen(CLI::App& parent, const CLIContext& ctx, DeferredAction& 
       ->type_name("DIR");
   build
       ->add_option("--target", build_options->targets,
-                   "A target to compile for: dxil or spirv. Repeat the option for both. Without it "
+                   "A target to compile for, dxil or spirv. Repeat the option for both. Without it "
                    "both are built")
       ->type_name("TARGET");
   build

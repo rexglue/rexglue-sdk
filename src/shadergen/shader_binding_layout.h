@@ -339,9 +339,10 @@ struct ShaderBindingLayout {
    */
   bool exact_arithmetic = false;
   /**
-   * Leaves out what the shader does not need: registers and components nothing reads, constants
-   * nothing uses, and the temporaries of an instruction that writes one value. The results are the
-   * same. False emits every instruction the way the hardware executes it, for comparing.
+   * Leaves out what the shader does not need, which is registers and components nothing reads,
+   * constants nothing uses, and the temporaries of an instruction that writes one value. The
+   * results are the same. False emits every instruction the way the hardware executes it, for
+   * comparing.
    */
   bool trim_output = true;
 
