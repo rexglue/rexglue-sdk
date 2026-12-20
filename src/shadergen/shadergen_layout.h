@@ -50,8 +50,8 @@ namespace rexglue::cli {
 
 /**
  * Returns a layout file that holds every key at its reference value, each with a one line comment
- * on what it does and which placeholders its expression takes. The tables that are empty in the
- * reference layout are examples in comments.
+ * on what it does and which placeholders its expression takes. The `[[vertex_input]]` table of the
+ * reference layout and the tables that are empty in the reference layout are examples in comments.
  */
 [[nodiscard]] std::string MakeShaderBindingLayoutTemplate();
 

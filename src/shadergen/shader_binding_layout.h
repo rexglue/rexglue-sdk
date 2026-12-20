@@ -53,7 +53,7 @@ enum class SharedConstantType : u8 {
 
 /** One named value of the shared block, which every shader of a project reads. */
 struct SharedConstant {
-  /** The HLSL identifier of the value, which is also the member name of the C++ struct. */
+  /** The HLSL identifier of the value, which is the member name of the C++ struct. */
   std::string name;
   /** The type of the value, or of one row of an array. */
   SharedConstantType type = SharedConstantType::kFloat;
@@ -405,6 +405,11 @@ struct ShaderBindingLayout {
 
   /** The vertex declaration all shaders share, from usage and usage index to host attribute. */
   std::vector<VertexInputBinding> vertex_inputs;
+  /**
+   * True when the layout file declares the `[[vertex_input]]` table. A run over a folder checks
+   * that a shader fetches each entry of a declared table.
+   */
+  bool declares_vertex_inputs = false;
   /** Per shader replacements of entries of `vertex_inputs`. */
   std::vector<VertexInputOverride> vertex_input_overrides;
 

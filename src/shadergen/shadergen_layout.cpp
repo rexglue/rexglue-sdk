@@ -103,8 +103,7 @@ const SubKeys& GetVertexInputKeys() {
 
 const SubKeys& GetSharedConstantKeys() {
   static const SubKeys kKeys = {
-      {"name",
-       "The HLSL identifier of the value, which is also the member name in the C++ header."},
+      {"name", "The HLSL identifier of the value, which is the member name in the C++ header."},
       {"type",
        "float, float2, float3, float4, uint, uint2, uint3, uint4, int, int2, int3 or int4. For an "
        "array, the type of one row."},
@@ -512,6 +511,7 @@ Result<void> ReadVertexInputs(const toml::table& root, ShaderBindingLayout& layo
     return {};
   }
   layout.vertex_inputs.clear();
+  layout.declares_vertex_inputs = true;
   for (size_t i = 0; i < array->size(); ++i) {
     const toml::table* table = array->get(i)->as_table();
     const std::string context = std::format("[[vertex_input]] number {}: ", i + 1);
@@ -780,19 +780,22 @@ std::string GetComment(std::string_view comment,
   return text;
 }
 
-/** Adds one table with the comments of its keys above them, for the first entry only. */
+/**
+ * Adds one table with the comments of its keys above them, for the first entry only. A commented
+ * table starts its lines with "# " and its key comments with "#   ", as an example does.
+ */
 void AddEntry(std::string& out, std::string_view header, const SubKeys& keys,
-              const std::vector<std::string>& values, bool with_comments) {
-  out += header;
-  out += '\n';
+              const std::vector<std::string>& values, bool with_comments, bool commented = false) {
+  const std::string_view prefix = commented ? "# " : "";
+  out += std::format("{}{}\n", prefix, header);
   for (size_t i = 0; i < keys.size() && i < values.size(); ++i) {
     if (values[i].empty()) {
       continue;
     }
     if (with_comments) {
-      AddComment(out, GetComment(keys[i].comment, keys[i].placeholders));
+      AddComment(out, GetComment(keys[i].comment, keys[i].placeholders), commented ? "#   " : "# ");
     }
-    out += std::format("{} = {}\n", keys[i].name, values[i]);
+    out += std::format("{}{} = {}\n", prefix, keys[i].name, values[i]);
   }
 }
 
@@ -998,7 +1001,8 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
     vertex_input.name = "vertex_input";
     vertex_input.comment =
         "The vertex declaration all shaders share, from usage and usage index to host attribute. A "
-        "table here replaces the whole reference table.";
+        "table here replaces the whole reference table, and a run over a folder fails when no "
+        "shader fetches one of its entries. The lines below are the reference table.";
     vertex_input.is_table = true;
     vertex_input.read = ReadVertexInputs;
     vertex_input.render = [comment = vertex_input.comment](const ShaderBindingLayout& reference,
@@ -1013,7 +1017,7 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
                   Quote(input.swizzle),
                   Quote(input.endian == rex::xenos::Endian128::k8in16 ? "8in16" : "8in32"),
                   std::to_string(input.location), Quote(input.wrapper)},
-                 first);
+                 first, true);
         first = false;
         out += '\n';
       }

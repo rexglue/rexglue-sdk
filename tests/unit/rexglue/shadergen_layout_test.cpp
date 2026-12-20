@@ -132,6 +132,12 @@ location = 0
   CHECK(layout->vertex_inputs[1].usage == ShaderUsage::kPosition);
   CHECK(layout->vertex_inputs[1].format == rex::xenos::VertexFormat::k_32_32_32_32_FLOAT);
   CHECK(layout->vertex_inputs[1].endian == rex::xenos::Endian128::k8in32);
+  CHECK(layout->declares_vertex_inputs);
+
+  auto without = rexglue::cli::ParseShaderBindingLayout("trim_output = false\n");
+  REQUIRE(without);
+  CHECK_FALSE(without->declares_vertex_inputs);
+  CHECK(without->vertex_inputs == rex::xenos::MakeReferenceLayout().vertex_inputs);
 }
 
 REX_TEST_CASE("A shader override in the file wins for its hash only", "[rexglue][shadergen]") {
@@ -391,6 +397,32 @@ count = 3
   CHECK(layout->FindSharedConstant("g_BooleansArray") == nullptr);
 }
 
+REX_TEST_CASE("A shared constant the generated code reads must have the type it reads",
+              "[rexglue][shadergen]") {
+  struct Case {
+    const char* name;
+    const char* given;
+    const char* expected;
+  };
+  const Case cases[] = {
+      {"g_BooleansArray", "float4", "uint4"},    {"g_HalfPixelOffset", "float3", "float2"},
+      {"g_AlphaTestReference", "uint", "float"}, {"g_AlphaTestFunction", "int", "uint"},
+      {"g_StackedTextureMask", "float", "uint"}, {"g_VertexIndexOffset", "uint", "int"},
+      {"g_VertexIndexMin", "float", "uint"},     {"g_VertexIndexMax", "int", "uint"},
+  };
+  for (const Case& test : cases) {
+    INFO(test.name);
+    auto layout = rexglue::cli::ParseShaderBindingLayout(
+        std::string("[[shared_constant]]\nname = \"") + test.name + "\"\ntype = \"" + test.given +
+        "\"\noffset = 320\n");
+    REQUIRE_FALSE(layout);
+    const std::string expected = std::string("shared constant '") + test.name +
+                                 "' is read by the generated code as " + test.expected + ", not " +
+                                 test.given;
+    CHECK(Mentions(layout.error().message, expected.c_str()));
+  }
+}
+
 REX_TEST_CASE("A shared constant table that cannot be laid out is an error that names the entry",
               "[rexglue][shadergen]") {
   struct Case {
@@ -425,6 +457,19 @@ REX_TEST_CASE("A shared constant table that cannot be laid out is an error that 
   auto tables = rexglue::cli::ParseShaderBindingLayout("descriptor_table_bytes = 128\n");
   REQUIRE_FALSE(tables);
   CHECK(Mentions(tables.error().message, "overlaps the descriptor tables"));
+}
+
+REX_TEST_CASE("A descriptor table size that is 0 or not a multiple of 16 is an error",
+              "[rexglue][shadergen]") {
+  for (const char* size : {"0", "8", "24"}) {
+    INFO(size);
+    auto layout = rexglue::cli::ParseShaderBindingLayout(std::string("descriptor_table_bytes = ") +
+                                                         size + "\n");
+    REQUIRE_FALSE(layout);
+    const std::string expected =
+        std::string("descriptor_table_bytes must be at least 16 and a multiple of 16, not ") + size;
+    CHECK(Mentions(layout.error().message, expected.c_str()));
+  }
 }
 
 REX_TEST_CASE("A compare fetch rule is read with its shaders, register and function",
@@ -759,6 +804,8 @@ REX_TEST_CASE("The tables that are empty by default appear as examples that pars
   CHECK(layout->vertex_input_overrides.size() == 1);
   CHECK(layout->literal_rules[0].component == 0);
   CHECK(layout->literal_rules[1].component == 1);
+  CHECK(layout->declares_vertex_inputs);
+  CHECK(layout->vertex_inputs == rex::xenos::MakeReferenceLayout().vertex_inputs);
 }
 
 REX_TEST_CASE("Writing the layout template refuses to overwrite a file unless forced",

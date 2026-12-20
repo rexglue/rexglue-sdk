@@ -22,6 +22,7 @@
 #include "shadergen/dxc_tool.h"
 #include "shadergen/hlsl_translator.h"
 #include "shadergen/shadergen_cache.h"
+#include "shadergen/shadergen_layout.h"
 #include "shadergen/shadergen_run.h"
 #include "shadergen/shadergen_shared.h"
 #include "temp_folder.h"
@@ -70,9 +71,10 @@ struct RunFolder {
 
   [[nodiscard]] fs::path GetOutput() const { return folder.path / "out"; }
 
-  RunResult Run(ShaderRunMode mode, const std::string& layout) const {
+  /** Runs over the input folder, or over one file of it when a name is given. */
+  RunResult Run(ShaderRunMode mode, const std::string& layout, const char* file = nullptr) const {
     ShaderRunOptions options;
-    options.path = (folder.path / "in").generic_string();
+    options.path = (file ? folder.path / "in" / file : folder.path / "in").generic_string();
     options.output = GetOutput().generic_string();
     if (!layout.empty()) {
       const fs::path layout_path = folder.path / "layout.toml";
@@ -272,8 +274,77 @@ REX_TEST_CASE("A vertex input that no shader fetches fails the run", "[rexglue][
                  "Normal0"));
   CHECK_FALSE(Mentions(run.text, "[[vertex_input]] number 1"));
 
-  // The reference table is not a rule of the project, so a run without a layout file passes.
+  // The reference table is not a rule of the project, so a run without a layout file or with a
+  // file that does not declare the table passes.
   CHECK(files.Run(ShaderRunMode::kHLSL, "").result);
+  CHECK(files.Run(ShaderRunMode::kHLSL, "trim_output = false\n").result);
+}
+
+REX_TEST_CASE("A shadergen run checks a declared vertex input table equal to the reference table",
+              "[rexglue][shadergen]") {
+  RunFolder files;
+  files.Add("v.bin", MakeVertexProgram(), MakeVertexFixture(ShaderUsage::kPosition));
+  const rex::xenos::ShaderBindingLayout reference = rex::xenos::MakeReferenceLayout();
+  std::string table;
+  for (const rex::xenos::VertexInputBinding& input : reference.vertex_inputs) {
+    std::string_view semantic;
+    std::string_view stem;
+    REQUIRE(rex::xenos::GetUsageNames(input.usage, semantic, stem));
+    table += std::format("[[vertex_input]]\nusage = \"{}\"\nindex = {}\nlocation = {}\n\n", stem,
+                         input.usage_index, input.location);
+  }
+  auto parsed = rexglue::cli::ParseShaderBindingLayout(table);
+  REQUIRE(parsed);
+  REQUIRE(parsed->vertex_inputs == reference.vertex_inputs);
+
+  const RunResult run = files.Run(ShaderRunMode::kHLSL, table);
+  REQUIRE_FALSE(run.result);
+  CHECK(run.result.error().category == rex::ErrorCategory::kConfig);
+  CHECK(Mentions(run.text,
+                 "error: [[vertex_input]] number 2: no shader of the run fetches "
+                 "Position1"));
+  CHECK_FALSE(Mentions(run.text, "[[vertex_input]] number 1:"));
+}
+
+REX_TEST_CASE("A shadergen run over one file skips the checks of the whole run",
+              "[rexglue][shadergen]") {
+  RunFolder files;
+  const rex::u64 tap_hash = files.Add("tap.bin", MakeTapProgram(), MakeShadowFixture());
+  const rex::u64 add_hash = files.Add("add.bin", MakeAddProgram(), MakeShadowFixture());
+  files.Add("v.bin", MakeVertexProgram(), MakeVertexFixture(ShaderUsage::kPosition));
+  const std::string layout =
+      MakeCompareRule({tap_hash}) + MakeCompareRule({tap_hash ^ 1}) + kPositionInput +
+      "\n[[vertex_input]]\nusage = \"Normal\"\nlocation = 1\n" +
+      std::format(
+          "\n[[vertex_input_override]]\nshader = \"0x{}\"\n\n"
+          "[[vertex_input_override.input]]\nusage = \"Position\"\nlocation = 4\n",
+          FormatHash(tap_hash ^ 2));
+
+  const RunResult folder = files.Run(ShaderRunMode::kHLSL, layout);
+  REQUIRE_FALSE(folder.result);
+  CHECK(Mentions(folder.text,
+                 "error: [[compare_fetch]] number 2: the rule rewrote nothing in the run"));
+  CHECK(Mentions(folder.text, "error: [[compare_fetch]] number 2: the shader " +
+                                  FormatHash(tap_hash ^ 1) + " is in no file of the run"));
+  CHECK(Mentions(folder.text, "error: [[vertex_input]] number 2: no shader of the run fetches"));
+  CHECK(Mentions(folder.text, "error: [[vertex_input_override]] number 1: the shader " +
+                                  FormatHash(tap_hash ^ 2) + " is in no file of the run"));
+
+  for (const char* file : {"tap.bin", "add.bin", "v.bin"}) {
+    INFO(file);
+    const RunResult one = files.Run(ShaderRunMode::kHLSL, layout, file);
+    CHECK(one.result);
+    CHECK_FALSE(Mentions(one.text, "error:"));
+  }
+
+  // The checks of one shader stay.
+  const RunResult listed = files.Run(ShaderRunMode::kHLSL, MakeCompareRule({add_hash}), "add.bin");
+  REQUIRE_FALSE(listed.result);
+  CHECK(Mentions(listed.text,
+                 "error: [[compare_fetch]] number 1: the rule rewrote nothing in the "
+                 "shader " +
+                     FormatHash(add_hash)));
+  CHECK_FALSE(Mentions(listed.text, "in the run"));
 }
 
 REX_TEST_CASE("A run that fails a check or refuses a shader writes no cache files",

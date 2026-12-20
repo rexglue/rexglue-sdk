@@ -170,7 +170,14 @@ Result<void> CheckSharedConstants(const ShaderBindingLayout& layout) {
   const auto fail = [](const std::string& message) {
     return Err<void>(ErrorCategory::kConfig, "shared constant " + message);
   };
+  if (layout.descriptor_table_bytes == 0 || layout.descriptor_table_bytes % 16 != 0) {
+    return Err<void>(
+        ErrorCategory::kConfig,
+        std::format("descriptor_table_bytes must be at least 16 and a multiple of 16, not {}",
+                    layout.descriptor_table_bytes));
+  }
   const u64 tables_end = u64{layout.descriptor_table_bytes} * 4;
+  const ShaderBindingLayout reference = MakeReferenceLayout();
   for (size_t i = 0; i < layout.shared_constants.size(); ++i) {
     const SharedConstant& constant = layout.shared_constants[i];
     const std::string& name = constant.name;
@@ -185,6 +192,12 @@ Result<void> CheckSharedConstants(const ShaderBindingLayout& layout) {
       if (layout.shared_constants[j].name == name) {
         return fail(std::format("'{}' is declared twice", name));
       }
+    }
+    if (const SharedConstant* expected = reference.FindSharedConstant(name);
+        expected && expected->type != constant.type) {
+      return fail(std::format("'{}' is read by the generated code as {}, not {}", name,
+                              GetSharedConstantTypeName(expected->type),
+                              GetSharedConstantTypeName(constant.type)));
     }
     if (constant.offset % 4 != 0) {
       return fail(

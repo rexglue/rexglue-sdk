@@ -604,13 +604,14 @@ u32 GetElementKey(ShaderUsage usage, u32 usage_index) {
  *
  * @param summary The shaders the run parsed.
  * @param layout The layout of the run.
- * @param check_table True to check that a shader fetches every `vertex_input` entry. The run sets
- * it when the table differs from the reference table.
+ * @param is_folder True when the run reads a folder. Only such a run checks that a file of the run
+ * holds the shader of each override and that a shader fetches each entry of a declared
+ * `vertex_input` table.
  * @return Lines of an error, one for each problem.
  */
 std::vector<std::string> GetVertexInputErrors(const HLSLSummary& summary,
                                               const rex::xenos::ShaderBindingLayout& layout,
-                                              bool check_table) {
+                                              bool is_folder) {
   std::vector<std::string> lines;
   const auto name = [](const rex::xenos::VertexInputBinding& input) {
     return std::format("{}{}", GetUsageName(input.usage), input.usage_index);
@@ -620,6 +621,9 @@ std::vector<std::string> GetVertexInputErrors(const HLSLSummary& summary,
     const std::string position = std::format("[[vertex_input_override]] number {}", i + 1);
     const auto shader = summary.vertex_elements.find(entry.shader_hash);
     if (shader == summary.vertex_elements.end()) {
+      if (!is_folder) {
+        continue;
+      }
       lines.push_back(std::format("{}: the shader {} is in no file of the run", position,
                                   FormatHash(entry.shader_hash)));
       continue;
@@ -631,7 +635,7 @@ std::vector<std::string> GetVertexInputErrors(const HLSLSummary& summary,
       }
     }
   }
-  if (check_table) {
+  if (is_folder && layout.declares_vertex_inputs) {
     for (size_t i = 0; i < layout.vertex_inputs.size(); ++i) {
       const rex::xenos::VertexInputBinding& input = layout.vertex_inputs[i];
       const u32 key = GetElementKey(input.usage, input.usage_index);
@@ -915,11 +919,11 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
     const auto append = [&problems](const std::vector<std::string>& lines) {
       problems.insert(problems.end(), lines.begin(), lines.end());
     };
-    append(hlsl_summary.GetUnknownShaders());
-    append(hlsl_summary.GetUnusedRules());
-    append(GetVertexInputErrors(
-        hlsl_summary, layout,
-        layout.vertex_inputs != rex::xenos::MakeReferenceLayout().vertex_inputs));
+    if (is_folder) {
+      append(hlsl_summary.GetUnknownShaders());
+      append(hlsl_summary.GetUnusedRules());
+    }
+    append(GetVertexInputErrors(hlsl_summary, layout, is_folder));
     if (!problems.empty()) {
       std::string text;
       for (const std::string& line : problems) {

@@ -8,7 +8,7 @@ Start from the file that [`shadergen layout`](cli.md#shadergen-layout) writes in
 rexglue shadergen layout --output shader_layout.toml
 ```
 
-It holds every key the layout accepts at its reference value, each with a one line comment on what it does and which placeholders its expression takes. The tables that are empty by default are examples in comments. The command and the parser read the same table of keys, so a key cannot be in one and missing from the other.
+It holds every key the layout accepts at its reference value, each with a one line comment on what it does and which placeholders its expression takes. The tables that are empty by default and the reference `[[vertex_input]]` table are in comments. The command and the parser read the same table of keys, so a key cannot be in one and missing from the other.
 
 Every key is optional. A key that is missing keeps its reference value, and a key the layout does not have is an error that names it.
 
@@ -178,7 +178,7 @@ location = 7
 | `location` | `0` | The input location of the host attribute. Each entry of the table has a location of its own. |
 | `wrapper` | empty | An expression that turns the converted element, a `float4`, into the value the shader reads. `{value}` is the converted element and `{index}` the usage index. |
 
-A table in the file replaces the whole reference table. The reference table gives every entry the format `32_32_32_32_FLOAT` and a location of its own, and `shadergen layout` writes it out. A shader that fetches an element the table lacks is refused.
+A table in the file replaces the whole reference table. The reference table gives every entry the format `32_32_32_32_FLOAT` and a location of its own, and `shadergen layout` writes it as comment lines. A shader that fetches an element the table lacks is refused.
 
 ### Host Attributes
 
@@ -358,12 +358,12 @@ summary:
 The command checks every rule to catch a wrong hash or register:
 
 - A key the layout does not have, a placeholder an expression does not take and a brace that never closes are errors. The message names the key, the position of the rule in the file and the set that is allowed.
-- A rule that lists a hash that no file of the run holds is an error, unless the rule sets `allow_unused`. The message gives the position of the rule and the hash.
+- On a folder, a rule that lists a hash that no file of the run holds is an error, unless the rule sets `allow_unused`. The message gives the position of the rule and the hash.
 - A rule that lists a shader of the run and rewrites nothing in it is an error, unless the rule sets `allow_unused`.
-- A rule that matched nothing in the whole run is marked `unused` in the summary, and the command exits with an error. A rule that is meant to match nothing in some runs sets `allow_unused = true`.
+- On a folder, a rule that matched nothing in the whole run is marked `unused` in the summary, and the command exits with an error. A rule that is meant to match nothing in some runs sets `allow_unused = true`.
 - A compare rule that meets more than eight fetches in one shader is an error, with or without `allow_unused`.
-- A `[[vertex_input_override]]` whose hash no file of the run holds, or that lists an input the shader never fetches, is an error.
-- A `[[vertex_input]]` entry that no shader of the run fetches is an error. The command checks this when the layout's table differs from the reference table.
+- A `[[vertex_input_override]]` that lists an input its shader never fetches is an error, and on a folder so is one whose hash no file holds.
+- On a folder, an entry of a `[[vertex_input]]` table in the layout file that no shader of the run fetches is an error.
 - The summary prints one line for each rule with the number of shaders it applied to and the number of rewrites it made, as in the example above.
 
 The command prints one `error:` line for each problem and then fails, and a run with a refused shader prints the rule errors too. `shadergen hlsl` writes each HLSL file as it translates the shader. `shadergen build` and codegen write the cache files only when no shader is refused, every check passes and every shader compiles.
