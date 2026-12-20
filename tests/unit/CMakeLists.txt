@@ -60,6 +60,7 @@ add_executable(
   gpu/vblank_pacing_test.cpp
   gpu/alu_precision_test.cpp
   gpu/alu_precision_translation_test.cpp
+  gpu/float16_code_test.cpp
   gpu/float16_extended_range_test.cpp
   gpu/shader_interpreter_test.cpp
   gpu/vertex_fetch_code_test.cpp
@@ -489,6 +490,7 @@ target_compile_definitions(
           REX_TEST_RECOMPILED_A_NAME="$<TARGET_FILE_BASE_NAME:rexmod-test-recompiled-a>"
           REX_TEST_RECOMPILED_B_NAME="$<TARGET_FILE_BASE_NAME:rexmod-test-recompiled-b>"
           REXGLUE_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/filesystem"
+          REXGLUE_CONSOLE_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures/xenos_console"
 )
 
 # Links the rexkernel library, as the cross modules do, and none of the kernel objects.
