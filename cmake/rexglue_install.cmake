@@ -157,21 +157,42 @@ if (TARGET rexglue-host)
     CONFIGURATIONS Release
   )
   # A build for the build machine from the same source tree writes its libraries and test libraries
-  # to the folder of the tool too. Only the shared libraries the tool loads from that folder are
-  # installed, and the libraries of the build machine system are left out.
+  # to the folder of the tool too. Only the modules the tool loads at run time and the shared
+  # libraries that the tool and those modules link from that folder are installed. The modules are
+  # the dependencies src/rexglue/CMakeLists.txt adds to rexglue. The libraries of the build machine
+  # system are left out.
+  if (CMAKE_HOST_WIN32)
+    set(_host_prefix "")
+    set(_host_suffix .dll)
+  elseif (CMAKE_HOST_APPLE)
+    set(_host_prefix lib)
+    set(_host_suffix .dylib)
+  else ()
+    set(_host_prefix lib)
+    set(_host_suffix .so)
+  endif ()
+  get_target_property(_host_module_names rexglue MANUALLY_ADDED_DEPENDENCIES)
+  set(_host_modules "")
+  foreach (_host_module_name IN LISTS _host_module_names)
+    list(APPEND _host_modules
+         "${_host_tool_dir}/${_host_prefix}${_host_module_name}${_host_suffix}"
+    )
+  endforeach ()
   string(
     CONFIGURE
       [[
 if (CMAKE_INSTALL_CONFIG_NAME MATCHES "^([Rr][Ee][Ll][Ee][Aa][Ss][Ee])$")
+  set(_rexglue_modules "@_host_modules@")
   file(
     GET_RUNTIME_DEPENDENCIES
     EXECUTABLES "@_host_tool@"
+    MODULES ${_rexglue_modules}
     DIRECTORIES "@_host_tool_dir@"
     RESOLVED_DEPENDENCIES_VAR _rexglue_resolved
     UNRESOLVED_DEPENDENCIES_VAR _rexglue_unresolved
   )
   file(REAL_PATH "@_host_tool_dir@" _rexglue_host_tool_dir)
-  set(_rexglue_host_libraries)
+  set(_rexglue_host_libraries ${_rexglue_modules})
   foreach (_rexglue_library IN LISTS _rexglue_resolved)
     file(REAL_PATH "${_rexglue_library}" _rexglue_real)
     cmake_path(GET _rexglue_real PARENT_PATH _rexglue_parent)
@@ -179,14 +200,13 @@ if (CMAKE_INSTALL_CONFIG_NAME MATCHES "^([Rr][Ee][Ll][Ee][Aa][Ss][Ee])$")
       list(APPEND _rexglue_host_libraries "${_rexglue_library}")
     endif ()
   endforeach ()
-  if (_rexglue_host_libraries)
-    file(
-      INSTALL
-      DESTINATION "${CMAKE_INSTALL_PREFIX}/@_tool_dir@"
-      TYPE SHARED_LIBRARY
-      FILES ${_rexglue_host_libraries}
-    )
-  endif ()
+  list(REMOVE_DUPLICATES _rexglue_host_libraries)
+  file(
+    INSTALL
+    DESTINATION "${CMAKE_INSTALL_PREFIX}/@_tool_dir@"
+    TYPE SHARED_LIBRARY
+    FILES ${_rexglue_host_libraries}
+  )
 endif ()
 ]]
       _host_install_code
