@@ -14,18 +14,11 @@
 #include <bit>
 #include <cmath>
 #include <limits>
-#include <utility>
-#include <vector>
 
 #include <rex/types.h>
 #include <rex/xenos/format.h>
-#include <rex/xenos/ucode.h>
-
-#include <SPIRV/GLSL.std.450.h>
 
 #include "gpu/xenos/pipeline/shader/float16_extended_range.h"
-#include "shader_translate_fixture.h"
-#include "ucode_corpus.h"
 
 namespace {
 
@@ -33,7 +26,6 @@ using rex::f32;
 using rex::u16;
 using rex::u32;
 namespace float16 = rex::gpu::float16;
-namespace corpus = rex::test::ucode_corpus_detail;
 
 /** A host f16tof32 reading exponent 31 as infinity and NaN, as IEEE does. */
 f32 HostToF32(u16 value) {
@@ -76,45 +68,6 @@ REX_TEST_CASE("HalfToFloat keeps every float16 denormal and reads exponent 31 as
     mismatches += std::bit_cast<u32>(converted) != std::bit_cast<u32>(expected);
   }
   CHECK(mismatches == 0);
-}
-
-constexpr u32 kPosition = std::to_underlying(rex::xenos::ucode::ExportRegister::kVSPosition);
-
-/** A vfetch of four float16 values to the position. */
-std::vector<u32> Float16FetchVertexUcode() {
-  corpus::Instruction fetch = corpus::VertexFetchPosition(4, 0);
-  constexpr u32 k16x4Float = std::to_underlying(rex::xenos::VertexFormat::k_16_16_16_16_FLOAT);
-  fetch.words[1] = (fetch.words[1] & ~(u32{0x3F} << 16)) | (k16x4Float << 16);
-  fetch.words[2] = 2;
-  return corpus::AssembleExecs({fetch, corpus::Export(kPosition, 4)});
-}
-
-/** Counts the 32 bit scalar OpConstant of a value. */
-u32 CountConstants(const std::vector<u32>& words, u32 value) {
-  u32 count = 0;
-  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    count += static_cast<u32>((words[i] & 0xFFFF) == spv::OpConstant && (words[i] >> 16) == 4 &&
-                              words[i + 3] == value);
-  }
-  return count;
-}
-
-u32 CountExtInst(const std::vector<u32>& words, u32 instruction) {
-  u32 count = 0;
-  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    count += static_cast<u32>((words[i] & 0xFFFF) == spv::OpExtInst && (words[i] >> 16) >= 5 &&
-                              words[i + 4] == instruction);
-  }
-  return count;
-}
-
-REX_TEST_CASE("SPIR-V float16 vertex fetches read exponent 31 as finite", "[gpu]") {
-  rex::test::SPIRVTranslateOptions options;
-  options.type = rex::xenos::ShaderType::kVertex;
-  const std::vector<u32> words = rex::test::TranslateSPIRV(Float16FetchVertexUcode(), options);
-  CHECK(CountExtInst(words, GLSLstd450UnpackHalf2x16) == 2);
-  CHECK(CountConstants(words, 0x7C00) == 1);
-  CHECK(CountConstants(words, 0x7C000000) == 1);
 }
 
 }  // namespace

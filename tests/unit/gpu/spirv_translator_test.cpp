@@ -2531,6 +2531,81 @@ REX_TEST_CASE("Unsigned-biased fetches round 8 bit components to multiples of 2^
   }
 }
 
+REX_TEST_CASE("Half float vertex fetches convert the bits with integer operations", "[gpu]") {
+  using rex::xenos::VertexFormat;
+  constexpr auto kZeroClamp = rex::xenos::SignedRepeatingFractionMode::kZeroClampMinusOne;
+  for (const auto& [format, word_count] :
+       {std::pair{VertexFormat::k_16_16_FLOAT, size_t{1}},
+        std::pair{VertexFormat::k_16_16_16_16_FLOAT, size_t{2}}}) {
+    CAPTURE(std::to_underlying(format));
+    const std::vector<u32> words =
+        TranslateVertexFetch(format, 0b011'010'001'000, false, false, kZeroClamp, 0);
+    const SPIRVValueGraph graph(words);
+    // The host's conversion may flush half denormals.
+    CHECK(CountGLSL(words, GLSLstd450UnpackHalf2x16) == 0);
+    // Vector constants with equal components, the first operand of each OpBitwiseOr and the second
+    // of each OpULessThan.
+    std::map<u32, u32> vector_bits;
+    std::map<u32, u32> or_first_operands;
+    std::map<u32, u32> less_than_bounds;
+    for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+      const u32 count = words[i] >> 16;
+      const auto op = static_cast<spv::Op>(words[i] & 0xFFFF);
+      if (op == spv::OpBitwiseOr && count == 5) {
+        or_first_operands[words[i + 2]] = words[i + 3];
+        continue;
+      }
+      if (op == spv::OpULessThan && count == 5) {
+        less_than_bounds[words[i + 2]] = words[i + 4];
+        continue;
+      }
+      if (op != spv::OpConstantComposite || count < 4) {
+        continue;
+      }
+      const std::optional<u32> first = graph.ConstantBits(words[i + 3]);
+      if (!first) {
+        continue;
+      }
+      bool same = true;
+      for (u32 j = 4; same && j < count; ++j) {
+        same = graph.ConstantBits(words[i + j]) == first;
+      }
+      if (same) {
+        vector_bits[words[i + 2]] = *first;
+      }
+    }
+    const auto is_vector_of = [&](u32 id, u32 bits) {
+      const auto it = vector_bits.find(id);
+      return it != vector_bits.end() && it->second == bits;
+    };
+    const std::set<u32> shifted = graph.Results(
+        spv::OpShiftLeftLogical, [&](const u32* op) { return is_vector_of(op[4], 13); });
+    const std::set<u32> normal = graph.Results(spv::OpIAdd, [&](const u32* op) {
+      return shifted.contains(op[3]) && is_vector_of(op[4], 0x38000000);
+    });
+    const std::set<u32> denormal = graph.Results(spv::OpFMul, [&](const u32* op) {
+      return is_vector_of(op[4], std::bit_cast<u32>(0x1.0p-24f));
+    });
+    // Magnitudes below 0x400 have exponent 0.
+    const std::set<u32> selected = graph.Results(spv::OpSelect, [&](const u32* op) {
+      const auto bound = less_than_bounds.find(op[3]);
+      return bound != less_than_bounds.end() && is_vector_of(bound->second, 0x400) &&
+             graph.DependsOn(op[4], denormal) && normal.contains(op[5]);
+    });
+    CHECK(selected.size() == word_count);
+    // The sign is set on the bits and the result is their bitcast.
+    std::set<u32> with_sign;
+    for (const auto& [result, first_operand] : or_first_operands) {
+      if (selected.contains(first_operand)) {
+        with_sign.insert(result);
+      }
+    }
+    CHECK(with_sign.size() == word_count);
+    CHECK(graph.Results(spv::OpBitcast, [&](const u32* op) { return with_sign.contains(op[3]); })
+              .size() == word_count);
+  }
+}
+
 namespace {
 
 /** tfetch r1, r0, tf0 exported to oC0, with the instruction's mag filter, dimension and

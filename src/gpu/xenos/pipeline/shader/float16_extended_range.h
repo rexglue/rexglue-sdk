@@ -22,7 +22,7 @@ inline constexpr u32 kExponentMask = 0x7C00;
 inline constexpr u32 kExponentOne = 0x0400;
 
 /**
- * The steps the shader translators emit to convert an extended range float16 to float32 with a host
+ * The steps the DXBC translator emits to convert an extended range float16 to float32 with a host
  * IEEE conversion. Exponent 31 is moved down one exponent, converted and doubled.
  *
  * @param host_to_f32 The host conversion, the 16 bit IEEE encoding to f32.

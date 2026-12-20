@@ -275,7 +275,7 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
         } else {
           word = words;
         }
-        word = Float16x2ExtendedRangeToFloat32x2(*builder_, word, ext_inst_glsl_std_450_);
+        word = Float16x2ExtendedRangeToFloat32x2(*builder_, word);
         if (word_needed_components != 0b11) {
           word = builder_->createCompositeExtract(word, type_float,
                                                   (word_needed_components & 0b01) ? 0 : 1);

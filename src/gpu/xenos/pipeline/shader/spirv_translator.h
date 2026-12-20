@@ -608,15 +608,13 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   static spv::Id Float7e3To32(SPIRVBuilder& builder, spv::Id f10_uint_scalar, u32 f10_shift,
                               bool result_as_uint, spv::Id ext_inst_glsl_std_450);
   /**
-   * Unpacks two Xenos float16 values with the extended range, as UnpackHalf2x16 but with exponent
-   * 31 read as finite values.
+   * Converts two Xenos float16 values of the extended range to float32 with integer operations.
+   * Exponent 31 holds finite values, and denormals keep their values.
    *
    * @param packed_uint Uint holding x in the low half and y in the high half.
-   * @param ext_inst_glsl_std_450 ID of the imported GLSL.std.450 instruction set.
    * @return ID of the float2.
    */
-  static spv::Id Float16x2ExtendedRangeToFloat32x2(SPIRVBuilder& builder, spv::Id packed_uint,
-                                                   spv::Id ext_inst_glsl_std_450);
+  static spv::Id Float16x2ExtendedRangeToFloat32x2(SPIRVBuilder& builder, spv::Id packed_uint);
   /**
    * Converts a depth value clamped to [0, 2) to 20e4 float with zeros in bits 24:31, rounding to
    * nearest even or towards zero.

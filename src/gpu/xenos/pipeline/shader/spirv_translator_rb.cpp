@@ -18,7 +18,6 @@
 
 #include <rex/assert.h>
 #include "gpu/xenos/pipeline/render_target/cache.h"
-#include "gpu/xenos/pipeline/shader/float16_extended_range.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "gpu/xenos/draw_state.h"
 #include <rex/bit.h>
@@ -189,35 +188,44 @@ spv::Id SPIRVShaderTranslator::Float7e3To32(SPIRVBuilder& builder, spv::Id f10_u
 }
 
 spv::Id SPIRVShaderTranslator::Float16x2ExtendedRangeToFloat32x2(SPIRVBuilder& builder,
-                                                                 spv::Id packed_uint,
-                                                                 spv::Id ext_inst_glsl_std_450) {
-  spv::Id type_bool = builder.makeBoolType();
+                                                                 spv::Id packed_uint) {
   spv::Id type_uint = builder.makeUintType(32);
-  spv::Id type_float = builder.makeFloatType(32);
-  spv::Id type_float2 = builder.makeVectorType(type_float, 2);
-
-  // Exponent 31 is finite. Move it down one exponent to convert, then double.
-  spv::Id reduce[2];
-  spv::Id scale[2];
-  for (u32 i = 0; i < 2; ++i) {
-    spv::Id exponent_mask = builder.makeUintConstant(float16::kExponentMask << (16 * i));
-    spv::Id exponent_31 = builder.createBinOp(
-        spv::OpIEqual, type_bool,
-        builder.createBinOp(spv::OpBitwiseAnd, type_uint, packed_uint, exponent_mask),
-        exponent_mask);
-    reduce[i] = builder.createTriOp(spv::OpSelect, type_uint, exponent_31,
-                                    builder.makeUintConstant(float16::kExponentOne << (16 * i)),
-                                    builder.makeUintConstant(0));
-    scale[i] =
-        builder.createTriOp(spv::OpSelect, type_float, exponent_31, builder.makeFloatConstant(2.0f),
-                            builder.makeFloatConstant(1.0f));
-  }
-  spv::Id unpacked = builder.CreateUnaryBuiltinCall(
-      type_float2, ext_inst_glsl_std_450, GLSLstd450UnpackHalf2x16,
-      builder.createBinOp(spv::OpISub, type_uint, packed_uint,
-                          builder.createBinOp(spv::OpBitwiseOr, type_uint, reduce[0], reduce[1])));
-  return builder.createBinOp(spv::OpFMul, type_float2, unpacked,
-                             builder.createCompositeConstruct(type_float2, {scale[0], scale[1]}));
+  spv::Id type_uint2 = builder.makeVectorType(type_uint, 2);
+  spv::Id type_float2 = builder.makeVectorType(builder.makeFloatType(32), 2);
+  spv::Id type_bool2 = builder.makeVectorType(builder.makeBoolType(), 2);
+  const auto uint2 = [&](u32 value) {
+    spv::Id scalar = builder.makeUintConstant(value);
+    return builder.makeCompositeConstant(type_uint2, {scalar, scalar});
+  };
+  // x is in the low half. Its upper bits are masked or shifted out below.
+  spv::Id halves = builder.createCompositeConstruct(
+      type_uint2, {packed_uint, builder.createBinOp(spv::OpShiftRightLogical, type_uint,
+                                                    packed_uint, builder.makeUintConstant(16))});
+  spv::Id magnitude = builder.createBinOp(spv::OpBitwiseAnd, type_uint2, halves, uint2(0x7FFF));
+  // Exponents 1 to 31 are normal. The fields move to their float32 places and the bias grows by
+  // 112.
+  spv::Id normal = builder.createBinOp(
+      spv::OpIAdd, type_uint2,
+      builder.createBinOp(spv::OpShiftLeftLogical, type_uint2, magnitude, uint2(13)),
+      uint2(0x38000000));
+  // Exponent 0 is the mantissa in units of 2^-24, a normal float32.
+  spv::Id float2_scale = builder.makeFloatConstant(0x1.0p-24f);
+  spv::Id denormal = builder.createUnaryOp(
+      spv::OpBitcast, type_uint2,
+      builder.createBinOp(
+          spv::OpFMul, type_float2,
+          builder.createUnaryOp(spv::OpConvertUToF, type_float2, magnitude),
+          builder.makeCompositeConstant(type_float2, {float2_scale, float2_scale})));
+  spv::Id bits = builder.createTriOp(
+      spv::OpSelect, type_uint2,
+      builder.createBinOp(spv::OpULessThan, type_bool2, magnitude, uint2(0x400)), denormal, normal);
+  // The sign is set on the bits, after the last float operation.
+  spv::Id sign = builder.createBinOp(
+      spv::OpBitwiseAnd, type_uint2,
+      builder.createBinOp(spv::OpShiftLeftLogical, type_uint2, halves, uint2(16)),
+      uint2(0x80000000));
+  return builder.createUnaryOp(spv::OpBitcast, type_float2,
+                               builder.createBinOp(spv::OpBitwiseOr, type_uint2, bits, sign));
 }
 
 spv::Id SPIRVShaderTranslator::PreClampedDepthTo20e4(SPIRVBuilder& builder, spv::Id f32_scalar,
