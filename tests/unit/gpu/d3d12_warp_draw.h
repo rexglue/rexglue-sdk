@@ -951,7 +951,7 @@ class WARPDevice {
     buffer_readback->Unmap(0, &written);
   }
 
- private:
+ protected:
   static constexpr rex::u32 kEDRAMDescriptor = 2;
   static constexpr rex::u32 kTextureDescriptor = 3;
 
