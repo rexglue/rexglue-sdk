@@ -24,6 +24,8 @@ namespace {
 
 namespace shaders {
 #include "gpu/xenos/shaders/bytecode/d3d12_5_1/texture_load_32_float_cs.h"
+#include "gpu/xenos/shaders/bytecode/d3d12_5_1/texture_load_32bpb_cs.h"
+#include "gpu/xenos/shaders/bytecode/d3d12_5_1/texture_load_64bpb_cs.h"
 }  // namespace shaders
 
 using rex::f32;
@@ -146,4 +148,54 @@ REX_TEST_CASE("The gamma of 24 and 32-bit integers is converted in the highest 3
   CHECK(loaded[1] == 0.5f);
   CHECK(loaded[2] == 33154.0f / 65536.0f);
   CHECK(loaded[4] == 33283.0f / 65536.0f);
+}
+
+REX_TEST_CASE("The 32 and 64-bit copy loads swap the bytes of each 32-bit word for every endian",
+              "[gpu]") {
+  WARPDevice device;
+  if (!device.IsAvailable()) {
+    SKIP("no software Direct3D 12 device");
+  }
+  struct CopyShader {
+    std::span<const u8> code;
+    u32 bytes_per_block;
+    u32 blocks_per_group_x;
+  };
+  const CopyShader copy_shaders[] = {
+      {{reinterpret_cast<const u8*>(shaders::kTextureLoad32BPBCS),
+        sizeof(shaders::kTextureLoad32BPBCS)},
+       4,
+       32},
+      {{reinterpret_cast<const u8*>(shaders::kTextureLoad64BPBCS),
+        sizeof(shaders::kTextureLoad64BPBCS)},
+       8,
+       16},
+  };
+  const std::vector<u32> words = MakeTexels();
+  for (const CopyShader& shader : copy_shaders) {
+    const u32 width = kWidth * 4 / shader.bytes_per_block;
+    const u32 pitch = width * shader.bytes_per_block;
+    for (u32 endian = 0; endian < 4; ++endian) {
+      WARPDispatch dispatch;
+      dispatch.groups = {width / shader.blocks_per_group_x, kHeight / 32, 1};
+      dispatch.b0_constants = {endian << 2, 0, pitch, 0, width, kHeight, 1, 0, pitch, kHeight, 0};
+      dispatch.source = words;
+      dispatch.source_format = DXGI_FORMAT_R32G32B32A32_UINT;
+      dispatch.source_format_dwords = 4;
+      dispatch.buffer.resize(words.size());
+      dispatch.buffer_format = DXGI_FORMAT_R32G32B32A32_UINT;
+      dispatch.buffer_format_dwords = 4;
+      device.Dispatch(shader.code, dispatch);
+      // Mode 1 reads byte a ^ 1, mode 2 byte a ^ 3 and mode 3 byte a ^ 2.
+      constexpr u32 kByteXor[] = {0, 1, 3, 2};
+      for (size_t i = 0; i < words.size(); ++i) {
+        u32 expected = 0;
+        for (u32 byte = 0; byte < 4; ++byte) {
+          expected |= ((words[i] >> ((byte ^ kByteXor[endian]) * 8)) & 0xFF) << (byte * 8);
+        }
+        CAPTURE(shader.bytes_per_block, endian, i, words[i]);
+        CHECK(dispatch.buffer[i] == expected);
+      }
+    }
+  }
 }
