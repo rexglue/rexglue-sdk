@@ -31,7 +31,14 @@ target_link_libraries(rexglue PRIVATE rexcodegen tomlplusplus)
 
 rex_target_pch(rexglue <CLI/CLI.hpp>)
 
-add_executable(rex::rexglue ALIAS rexglue)
+# The tool runs at build time. An Android build cannot run its own tool, and it builds a second one
+# for the build machine.
+if (CMAKE_CROSSCOMPILING AND ANDROID)
+  include(${REXGLUE_ROOT}/cmake/rexglue_host_tool.cmake)
+  rexglue_add_host_tool()
+else ()
+  add_executable(rex::rexglue ALIAS rexglue)
+endif ()
 add_dependencies(
   rexglue
   rexfilesystem

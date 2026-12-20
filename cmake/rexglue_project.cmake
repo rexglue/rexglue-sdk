@@ -102,6 +102,11 @@ macro (rexglue_project name)
     TOOL $<TARGET_FILE:rex::rexglue> ${_rexglue_codegen_max_file_size}
     SOURCES ${REXGLUE_ENTRYPOINT_GENERATED_SOURCES}
   )
+  # An Android build of the SDK source tree builds rex::rexglue in the target rexglue-host. The
+  # imported tool carries no dependency on it.
+  if (TARGET rexglue-host)
+    add_dependencies(${name}_codegen rexglue-host)
+  endif ()
 
   # Include DLL module shared library targets if codegen has generated them
   if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_rexglue_project_OUTPUT_DIR}/dll_targets.cmake")

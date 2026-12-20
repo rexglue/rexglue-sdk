@@ -19,7 +19,16 @@ set(_timed_keep
     ${CMAKE_INSTALL_INCLUDEDIR}/imstb_truetype.h
     ${CMAKE_INSTALL_LIBDIR}/cmake/rexglue
 )
-set(_timed_targets ${REXGLUE_INSTALL_TARGETS} ${REXGLUE_MODULE_TARGETS} rexglue)
+# An Android package holds the rexglue tool of the build machine in host/bin, with the shared
+# libraries it loads, and no rexglue for Android.
+set(_timed_targets ${REXGLUE_INSTALL_TARGETS} ${REXGLUE_MODULE_TARGETS})
+if (TARGET rexglue-host)
+  set(_tool_dir host/bin)
+  list(APPEND _timed_keep ${_tool_dir})
+else ()
+  set(_tool_dir ${CMAKE_INSTALL_BINDIR})
+  list(APPEND _timed_targets rexglue)
+endif ()
 foreach (_timed_target IN LISTS _timed_targets)
   get_target_property(_timed_type ${_timed_target} TYPE)
   if (_timed_type STREQUAL "EXECUTABLE")
@@ -138,21 +147,42 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/rexglueModules-$<CONFIG>.cmake
 )
 
 # A Debug codegen tool runs an order of magnitude slower, so only Release is installed.
-install(
-  TARGETS rexglue
-  EXPORT rexglueTargets
-  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} CONFIGURATIONS Release
-)
+if (TARGET rexglue-host)
+  get_target_property(_host_tool rex::rexglue IMPORTED_LOCATION)
+  get_filename_component(_host_tool_dir "${_host_tool}" DIRECTORY)
+  get_filename_component(_host_tool_name "${_host_tool}" NAME)
+  install(
+    PROGRAMS "${_host_tool}"
+    DESTINATION ${_tool_dir}
+    CONFIGURATIONS Release
+  )
+  install(
+    DIRECTORY "${_host_tool_dir}/"
+    DESTINATION ${_tool_dir}
+    CONFIGURATIONS Release
+    FILES_MATCHING
+    PATTERN "*.so"
+    PATTERN "*.so.*"
+    PATTERN "*.dylib"
+    PATTERN "*.dll"
+  )
+else ()
+  install(
+    TARGETS rexglue
+    EXPORT rexglueTargets
+    RUNTIME DESTINATION ${_tool_dir} CONFIGURATIONS Release
+  )
+endif ()
 # The tool includes the GNU binutils PowerPC disassembler and is distributed under GPL 2.0 or later.
 install(
   FILES docs/licenses/disasm/COPYING
-  DESTINATION ${CMAKE_INSTALL_BINDIR}
+  DESTINATION ${_tool_dir}
   CONFIGURATIONS Release
   RENAME rexglue-COPYING.txt
 )
 install(
   FILES src/rexglue/NOTICE
-  DESTINATION ${CMAKE_INSTALL_BINDIR}
+  DESTINATION ${_tool_dir}
   CONFIGURATIONS Release
   RENAME rexglue-NOTICE.txt
 )

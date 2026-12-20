@@ -13,6 +13,19 @@ set(REXGLUE_MOLTENVK_ICD
     "${PACKAGE_PREFIX_DIR}/@CMAKE_INSTALL_DATADIR@/vulkan/icd.d/MoltenVK_icd.json"
 )
 
+# An Android package holds the rexglue tool of the build machine that built it, in host/bin, and
+# only an install of the Release configuration writes it.
+set(_rexglue_android OFF)
+if ("@REX_PLATFORM@" MATCHES "^android-")
+  set(_rexglue_android ON)
+  set(_rexglue_host_tool "${PACKAGE_PREFIX_DIR}/host/bin/@_host_tool_name@")
+  if (NOT EXISTS "${_rexglue_host_tool}")
+    message(FATAL_ERROR "The ReXGlue SDK package at ${PACKAGE_PREFIX_DIR} has no rexglue tool at "
+                        "${_rexglue_host_tool}. Install the SDK in the Release configuration."
+    )
+  endif ()
+endif ()
+
 include(CMakeFindDependencyMacro)
 
 include("${CMAKE_CURRENT_LIST_DIR}/rexglue_target.cmake")
@@ -63,6 +76,13 @@ if (APPLE)
 endif ()
 
 include("${CMAKE_CURRENT_LIST_DIR}/rexglueTargets.cmake")
+
+if (_rexglue_android)
+  if (NOT TARGET rex::rexglue)
+    add_executable(rex::rexglue IMPORTED)
+    set_target_properties(rex::rexglue PROPERTIES IMPORTED_LOCATION "${_rexglue_host_tool}")
+  endif ()
+endif ()
 
 # Only Release rexglue is installed, so every consumer config has to reach it.
 if (TARGET rex::rexglue)
