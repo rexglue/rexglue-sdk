@@ -97,8 +97,9 @@ rex::gpu::draw_state::HostViewport ViewportWithWindowOffset(rex::i32 window_x_of
 constexpr rex::u32 kResolveVerticesAddress = 0x1000;
 constexpr rex::u32 kCopyDestBase = 0x200000;
 
-rex::gpu::draw_state::ResolveRequest Resolve(rex::xenos::TextureFormat format, rex::u32 x0,
-                                             rex::u32 dest_base) {
+rex::gpu::draw_state::ResolveRequest Resolve(
+    rex::xenos::TextureFormat format, rex::u32 x0, rex::u32 dest_base,
+    rex::xenos::FetchConstantType type = rex::xenos::FetchConstantType::kVertex) {
   XenosOwner settings;
   rex::test::FakeTitleContext memory(rex::test::GetTestMemory());
   const std::array<float, 6> vertices{float(x0), 0.0f, float(x0 + 32), 0.0f, float(x0 + 32), 32.0f};
@@ -107,7 +108,7 @@ rex::gpu::draw_state::ResolveRequest Resolve(rex::xenos::TextureFormat format, r
 
   auto regs = std::make_unique<RegisterFile>();
   rex::xenos::VertexFetch fetch{};
-  fetch.type = rex::xenos::FetchConstantType::kVertex;
+  fetch.type = type;
   fetch.address = kResolveVerticesAddress >> 2;
   fetch.size = 6;
   (*regs)[std::to_underlying(rex::xenos::Register::SHADER_CONSTANT_FETCH_00_0)] = fetch.dword_0;
@@ -161,6 +162,24 @@ REX_TEST_CASE("A resolve below 32 bpp takes the x offset left in the base's low 
               ResolveDest(format, x0 + phase * 32, kCopyDestBase));
       }
     }
+  }
+}
+
+REX_TEST_CASE("A resolve reads its rectangle through a fetch constant of every type", "[gpu]") {
+  using rex::xenos::FetchConstantType;
+  using rex::xenos::TextureFormat;
+  const rex::gpu::draw_state::ResolveRequest expected =
+      Resolve(TextureFormat::k_8_8_8_8, 96, kCopyDestBase);
+  for (const FetchConstantType type :
+       {FetchConstantType::kInvalidTexture, FetchConstantType::kInvalidVertex,
+        FetchConstantType::kTexture}) {
+    CAPTURE(static_cast<rex::u32>(type));
+    const rex::gpu::draw_state::ResolveRequest info =
+        Resolve(TextureFormat::k_8_8_8_8, 96, kCopyDestBase, type);
+    CHECK(info.copy_dest_base == expected.copy_dest_base);
+    CHECK(info.copy_dest_coordinate_info.packed == expected.copy_dest_coordinate_info.packed);
+    CHECK(info.coordinate_info.packed == expected.coordinate_info.packed);
+    CHECK(info.height_div_8 == expected.height_div_8);
   }
 }
 

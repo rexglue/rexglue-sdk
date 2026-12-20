@@ -786,7 +786,7 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
   }
 
   xenos::VertexFetch fetch = regs.GetVertexFetch(0);
-  if (fetch.type != xenos::FetchConstantType::kVertex || fetch.size != 3 * 2) {
+  if (fetch.size != 3 * 2) {
     REXGPU_ERROR("Unsupported resolve vertex buffer format");
     REX_ASSERT_ALWAYS();
     return false;
