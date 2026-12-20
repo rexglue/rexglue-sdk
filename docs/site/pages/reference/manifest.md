@@ -126,7 +126,15 @@ dxc_directory = ""
 
 An unknown key fails the load, and the error lists the allowed keys.
 
-Codegen builds the shaders before it analyzes the binaries, with the same translation, rule checks and summary as [`shadergen build`](cli.md#shadergen-build). A shader that is refused or fails to compile fails the run. The build is skipped when nothing changed since the last run. The stamp in `shader_cache.stamp` covers the contents of the shader files, the layout and every file DXC included, the targets, the include folders, the version of the tool, the format of the cache files and the version of DXC, and the run needs `shader_cache.cpp`, both binary files and `shared_constants.h` to exist. `--ignore-stamp` and `--force` turn off the skip for the shaders too.
+Codegen builds the shaders before it analyzes the binaries, with the same translation, rule checks and summary as [`shadergen build`](cli.md#shadergen-build). A shader that is refused or fails to compile fails the run. The build is skipped when nothing changed since the last run. The stamp in `shader_cache.stamp` covers:
+
+- the contents of the shader files, the layout and every file DXC included
+- the targets and the include folders
+- the version of the tool and the format of the cache files
+- the revision of the translator, which a new SDK raises when the translated shaders change
+- the version of DXC
+
+The run also needs `shader_cache.cpp`, both binary files and `shared_constants.h` to exist. `--ignore-stamp` and `--force` turn off the skip for the shaders too.
 
 Every file the cache depends on is listed in the depfile of codegen, so the build reruns codegen when a shader, the layout or an included file changes, or when a file is added to a shader folder. `rexglue_setup_target` compiles the generated `shader_cache.cpp` into the host target, and the project reads the cache through `REX_SHADER_CACHE()`.
 

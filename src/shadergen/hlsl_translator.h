@@ -32,6 +32,13 @@
 namespace rex::gpu {
 
 /**
+ * The revision of the text that HLSLShaderTranslator and the reference header produce. It is part
+ * of the stamp of a manifest build, which builds the shader cache again when the stamp holds
+ * another number. A change to the emitted text or to the reference header raises it.
+ */
+inline constexpr u32 kHLSLTranslatorRevision = 1;
+
+/**
  * Translates a compiled shader to HLSL text for DXC. The translator knows what the shader does and
  * the ShaderBindingLayout names where every input is, so the same shader builds for Direct3D 12 and
  * for Vulkan from one file, with `__spirv__` selecting the host.

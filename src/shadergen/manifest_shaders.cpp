@@ -108,6 +108,7 @@ rex::Result<ManifestShadersResult> BuildManifestShaders(const rex::codegen::Shad
                                                         const fs::path& manifest_dir,
                                                         const std::string& tool_version,
                                                         rex::u32 cache_format,
+                                                        rex::u32 translator_revision,
                                                         const ShaderBuildHooks& hooks, bool force) {
   ShaderBuildJob job;
   job.input = manifest_dir / config.input;
@@ -141,6 +142,7 @@ rex::Result<ManifestShadersResult> BuildManifestShaders(const rex::codegen::Shad
   }
 
   std::vector<std::string> flags = {tool_version, std::format("cache format {}", cache_format),
+                                    std::format("translator revision {}", translator_revision),
                                     *dxc_version, Join(job.targets)};
   for (const fs::path& directory : job.include_directories) {
     flags.push_back(directory.generic_string());

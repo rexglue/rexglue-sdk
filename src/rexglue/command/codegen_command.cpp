@@ -17,6 +17,7 @@
 #include "codegen/manifest.h"
 #include "codegen/file_io.h"
 #include "shadergen/dxc_tool.h"
+#include "shadergen/hlsl_translator.h"
 #include "shadergen/manifest_shaders.h"
 #include "shadergen/shadergen_cache.h"
 #include "shadergen_command.h"
@@ -237,7 +238,8 @@ Result<void> CodegenFromConfig(const std::string& config_path, const CLIContext&
     hooks.build = &BuildShaderCache;
     auto shaders = BuildManifestShaders(
         *summary.shaders, manifest_dir, REXGLUE_VERSION_FLOOR "-" REXGLUE_VERSION_CHANNEL,
-        rex::xenos::kShaderCacheFormat, hooks, ignore_stamp || ctx.generate_despite_errors);
+        rex::xenos::kShaderCacheFormat, rex::gpu::kHLSLTranslatorRevision, hooks,
+        ignore_stamp || ctx.generate_despite_errors);
     if (!shaders) {
       return Err<void>(shaders.error());
     }
