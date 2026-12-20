@@ -97,6 +97,19 @@ REX_TEST_CASE("The vertex fetch gatherer reads a constant of every type as a ver
 REX_TEST_CASE("The vertex fetch gatherer shifts the address and size from dwords to bytes",
               "[gpu][xenos]") {
   Constants constants;
+  constants.fetches[0].address = 0x0BFFFFFF >> 2;
+  constants.fetches[0].size = 0xFFFFFF;
+  const u32 bitmap[3] = {1, 0, 0};
+  const u64 in_sync[2] = {};
+  Ranges ranges;
+  u64 gathered[2] = {};
+  GatherVertexFetchRanges(bitmap, in_sync, constants.Getter(), ranges, gathered);
+  CHECK(ranges == Ranges{{(0x0BFFFFFFu >> 2) << 2, 0xFFFFFFu << 2}});
+}
+
+REX_TEST_CASE("The vertex fetch gatherer limits a range to the end of physical memory",
+              "[gpu][xenos]") {
+  Constants constants;
   constants.fetches[0].address = 0x1FFFFFFF >> 2;
   constants.fetches[0].size = 0xFFFFFF;
   const u32 bitmap[3] = {1, 0, 0};
@@ -104,7 +117,7 @@ REX_TEST_CASE("The vertex fetch gatherer shifts the address and size from dwords
   Ranges ranges;
   u64 gathered[2] = {};
   GatherVertexFetchRanges(bitmap, in_sync, constants.Getter(), ranges, gathered);
-  CHECK(ranges == Ranges{{(0x1FFFFFFFu >> 2) << 2, 0xFFFFFFu << 2}});
+  CHECK(ranges == Ranges{{0x1FFFFFFCu, 4u}});
 }
 
 REX_TEST_CASE("Guest GPU addresses mirror physical memory every 512 MB", "[gpu]") {
@@ -182,8 +195,7 @@ REX_TEST_CASE("The vertex fetch gatherer also gathers the constants the pixel sh
   CHECK(gathered[1] == (u64{1} << (70 - 64)));
 }
 
-REX_TEST_CASE("The vertex fetch gatherer skips a pixel shader constant that is not a vertex one",
-              "[gpu]") {
+REX_TEST_CASE("The vertex fetch gatherer reads a pixel shader constant of every type", "[gpu]") {
   Constants constants;
   constants.fetches[9].type = FetchConstantType::kTexture;
   constants.fetches[12].type = FetchConstantType::kInvalidVertex;
@@ -194,18 +206,7 @@ REX_TEST_CASE("The vertex fetch gatherer skips a pixel shader constant that is n
   u64 gathered[2] = {};
   GatherVertexFetchRanges(vertex_bitmap, pixel_bitmap, in_sync, constants.Getter(), ranges,
                           gathered);
-  CHECK(ranges == Ranges{RangeOf(constants.fetches[3])});
-  CHECK(gathered[0] == (1u << 3));
-}
-
-REX_TEST_CASE("The vertex fetch gatherer reads a texture constant both shaders fetch", "[gpu]") {
-  Constants constants;
-  constants.fetches[9].type = FetchConstantType::kTexture;
-  const u32 bitmap[3] = {1u << 9, 0, 0};
-  const u64 in_sync[2] = {};
-  Ranges ranges;
-  u64 gathered[2] = {};
-  GatherVertexFetchRanges(bitmap, bitmap, in_sync, constants.Getter(), ranges, gathered);
-  CHECK(ranges == Ranges{RangeOf(constants.fetches[9])});
-  CHECK(gathered[0] == (1u << 9));
+  CHECK(ranges == Ranges{RangeOf(constants.fetches[3]), RangeOf(constants.fetches[9]),
+                         RangeOf(constants.fetches[12])});
+  CHECK(gathered[0] == ((1u << 3) | (1u << 9) | (1u << 12)));
 }

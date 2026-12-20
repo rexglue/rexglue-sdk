@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <utility>
 #include <vector>
 
@@ -26,9 +27,8 @@ namespace rex::gpu {
 
 /**
  * Appends the byte ranges of the vertex fetch constants in the bitmaps that are not in sync,
- * without requesting them. A constant the vertex shader reads is read as a vertex constant whatever
- * its type. A constant only the pixel shader reads is skipped when it is not a vertex constant, as
- * the pixel shader may not reach the fetch.
+ * without requesting them. A constant is read as a vertex constant whatever its type. A range is
+ * limited to the end of physical memory.
  *
  * @param bitmap The vertex fetch constants the vertex shader reads, 32 per word.
  * @param pixel_bitmap The vertex fetch constants the pixel shader reads, 32 per word.
@@ -54,13 +54,10 @@ void GatherVertexFetchRanges(const u32 (&bitmap)[3], const u32 (&pixel_bitmap)[3
         continue;
       }
       xenos::VertexFetch fetch = get_fetch(index);
-      if (fetch.type != xenos::FetchConstantType::kVertex && !(bitmap[i] & (u32{1} << j))) {
-        continue;
-      }
       // The shaders mask the address too.
-      u32 address = ToPhysicalAddressDwords(fetch.address);
-      u32 size = fetch.size;
-      ranges_out.emplace_back(address << 2, size << 2);
+      const u32 address = ToPhysicalAddressDwords(fetch.address) << 2;
+      const u32 size = std::min(u32{fetch.size} << 2, kPhysicalAddressMask + 1 - address);
+      ranges_out.emplace_back(address, size);
       gathered_out[index >> 6] |= bit;
     }
   }
