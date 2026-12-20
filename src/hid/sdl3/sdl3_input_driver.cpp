@@ -442,10 +442,13 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
         ++state->revision;
 
         if (!mappings.empty()) {
-          const std::filesystem::path path =
+          std::filesystem::path path =
               mappings.is_relative()
                   ? rex::detail::ResolveSettingPath(std::filesystem::path("{app.root}")) / mappings
                   : mappings;
+          // A resolved setting path uses '/' and the join adds the native separator. The log
+          // line and SDL get the native form.
+          path.make_preferred();
           // SDL reads file names as UTF-8.
           const std::string file_name = rex::string::PathToUTF8(path);
           std::error_code exists_ec;
