@@ -34,6 +34,22 @@ constexpr std::string_view kConstantFile = "g_ConstantFile";
 constexpr std::string_view kReadConstantFile = "rexReadConstantFile";
 /** The registers of the float constant file of each stage. */
 constexpr u32 kConstantFileSize = Shader::ConstantRegisterMap::kOutOfRangeFloatConstant;
+/** The vertex constant 0 a pixel shader reads for entry 256 of its constant file on Direct3D 12. */
+constexpr std::string_view kVertexConstant0 = "g_VertexConstant0";
+
+/** Returns a cbuffer register without white space, in lowercase, with space0 when it has none. */
+std::string GetRegisterKey(std::string_view text) {
+  std::string key;
+  for (const char c : text) {
+    if (!std::isspace(static_cast<unsigned char>(c))) {
+      key += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+  }
+  if (key.find(',') == std::string::npos) {
+    key += ",space0";
+  }
+  return key;
+}
 
 char GetComponentLetter(SwizzleSource source) {
   return kComponentLetters[static_cast<u32>(source) & 3];
@@ -356,6 +372,21 @@ bool HLSLShaderTranslator::GetOperandBase(const InstructionOperand& operand, std
       }
       if (index) {
         register_text += std::format(" + {}", index);
+      }
+      if (is_pixel_ && GetRegisterKey(layout_.vertex_constants.cbuffer_register) ==
+                           GetRegisterKey(layout_.pixel_constants.cbuffer_register)) {
+        Refuse(std::format(
+            "a relative constant read in a pixel shader needs the vertex block {} and the pixel "
+            "block {} at different registers",
+            layout_.vertex_constants.block_name, layout_.pixel_constants.block_name));
+        return false;
+      }
+      if (is_pixel_ && layout_.vertex_constants.block_name == layout_.pixel_constants.block_name) {
+        Refuse(std::format(
+            "a relative constant read in a pixel shader needs the vertex block {} and the pixel "
+            "block {} to have different names",
+            layout_.vertex_constants.block_name, layout_.pixel_constants.block_name));
+        return false;
       }
       reads_constant_file_ = true;
       base = std::format("{}({})", kReadConstantFile, register_text);
@@ -797,6 +828,13 @@ std::string HLSLShaderTranslator::BuildFile() {
       }
     }
     add("};");
+    if (reads_constant_file_ && is_pixel_) {
+      add(std::format("cbuffer {} : register({})", layout_.vertex_constants.block_name,
+                      layout_.vertex_constants.cbuffer_register));
+      add("{");
+      add(std::format("\tfloat4 {} : packoffset(c0);", kVertexConstant0));
+      add("};");
+    }
     for (const auto& [first, use] : constants_used_) {
       if (reads_constant_file_ && use.is_indexed) {
         add(std::format("#define {}(INDEX) {}[{} + (INDEX)]", use.name, kConstantFile, first));
@@ -825,7 +863,7 @@ std::string HLSLShaderTranslator::BuildFile() {
       add(std::format("\t\treturn vk::RawBufferLoad<float4>(g_PushConstants.{}, 0x10);",
                       layout_.vertex_constants.push_member));
       add("#else");
-      add("\t\treturn (float4)0.0;");
+      add(std::format("\t\treturn {};", kVertexConstant0));
       add("#endif");
       add("\t}");
     } else {

@@ -842,6 +842,7 @@ REX_TEST_CASE(
       CHECK(Mentions(text, "float4 g_ConstantFile[256] : packoffset(c0);"));
       CHECK(Mentions(text, "#define g_Matrix(INDEX) g_ConstantFile[10 + (INDEX)]"));
       CHECK(Mentions(text, "#define c30 g_ConstantFile[30]"));
+      CHECK(Mentions(text, "return g_VertexConstant0;") == !vertex);
       const std::string name =
           std::string(trim ? "trimmed_" : "full_") + (vertex ? "file_vertex" : "file_pixel");
       CompileForEveryTarget(run, layout, name,

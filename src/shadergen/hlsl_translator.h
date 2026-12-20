@@ -89,9 +89,10 @@ namespace rex::gpu {
  * A constant operand with a relative index reads the float constant file of the stage, which has
  * 256 registers, at the address register or the loop address plus the register of the operand.
  * The index is unsigned and limited to 256. Entry 256 is register 0 of the vertex stage. A pixel
- * shader reads that entry through the vertex push member on Vulkan and as 0.0 on Direct3D 12. On
- * Direct3D 12 such a shader declares the constant buffer of its stage as one array of 256
- * registers.
+ * shader reads that entry through the vertex push member on Vulkan and through the vertex constant
+ * buffer, declared with register 0 only, on Direct3D 12. On Direct3D 12 such a shader declares the
+ * constant buffer of its stage as one array of 256 registers. A pixel shader with such a read is
+ * refused when the vertex and pixel constant buffers have the same register.
  *
  * Texture fetches choose their LOD as Xenia does. A fetch uses the computed LOD when the
  * instruction asks for it and the shader is a pixel shader, adding the instruction's LOD bias.

@@ -938,10 +938,16 @@ REX_TEST_CASE("A relative constant read indexes the whole constant file of the s
                 "\t\treturn vk::RawBufferLoad<float4>(g_PushConstants.VertexShaderConstants, "
                 "0x10);\n"
                 "#else\n"
-                "\t\treturn (float4)0.0;\n"
+                "\t\treturn g_VertexConstant0;\n"
                 "#endif\n"
                 "\t}\n"
               : "\tentry = entry == 256u ? 0u : entry;\n";
+    const std::string_view vertex_block = pixel ? "cbuffer VertexShaderConstants : register(b0, "
+                                                  "space4)\n"
+                                                  "{\n"
+                                                  "\tfloat4 g_VertexConstant0 : packoffset(c0);\n"
+                                                  "};\n"
+                                                : "";
     CHECK_HAS(emitted.text,
               std::format("#ifdef __spirv__\n"
                           "#else\n"
@@ -949,6 +955,7 @@ REX_TEST_CASE("A relative constant read indexes the whole constant file of the s
                           "{{\n"
                           "\tfloat4 g_ConstantFile[256] : packoffset(c0);\n"
                           "}};\n"
+                          "{3}"
                           "#endif\n"
                           "\n"
                           "float4 rexReadConstantFile(int index)\n"
@@ -962,8 +969,47 @@ REX_TEST_CASE("A relative constant read indexes the whole constant file of the s
                           "\treturn g_ConstantFile[entry];\n"
                           "#endif\n"
                           "}}\n",
-                          member, pixel ? "b1" : "b0", entry_256));
+                          member, pixel ? "b1" : "b0", entry_256, vertex_block));
   }
+}
+
+REX_TEST_CASE(
+    "A pixel shader with a relative constant read is refused when the vertex and pixel blocks "
+    "have the same register or the same name",
+    "[gpu][shader][hlsl]") {
+  Alu alu = VectorOp(AluVectorOpcode::kMul);
+  alu.src1_register = 20;
+  alu.src1_temp = false;
+  alu.const_0_relative = true;
+  alu.const_address_register_relative = true;
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  layout.pixel_constants.cbuffer_register = " B0,space4 ";
+  const Emitted refused = Emit(One(alu), Pixel(), layout);
+  CHECK_FALSE(refused.ok);
+  CHECK(refused.error ==
+        "a relative constant read in a pixel shader needs the vertex block VertexShaderConstants "
+        "and the pixel block PixelShaderConstants at different registers");
+  CHECK(Emit(One(alu), Fixture{}, layout).ok);
+  alu.const_0_relative = false;
+  alu.const_address_register_relative = false;
+  CHECK(Emit(One(alu), Pixel(), layout).ok);
+  layout.vertex_constants.cbuffer_register = "b0";
+  layout.pixel_constants.cbuffer_register = "b0, space0";
+  alu.const_0_relative = true;
+  alu.const_address_register_relative = true;
+  const Emitted same_register = Emit(One(alu), Pixel(), layout);
+  CHECK_FALSE(same_register.ok);
+  CHECK(same_register.error ==
+        "a relative constant read in a pixel shader needs the vertex block VertexShaderConstants "
+        "and the pixel block PixelShaderConstants at different registers");
+  layout = MakeReferenceLayout();
+  layout.pixel_constants.block_name = layout.vertex_constants.block_name;
+  const Emitted same_name = Emit(One(alu), Pixel(), layout);
+  CHECK_FALSE(same_name.ok);
+  CHECK(same_name.error ==
+        "a relative constant read in a pixel shader needs the vertex block VertexShaderConstants "
+        "and the pixel block VertexShaderConstants to have different names");
+  CHECK(Emit(One(alu), Fixture{}, layout).ok);
 }
 
 REX_TEST_CASE("The named constants of a shader with a relative read are entries of the file",

@@ -41,7 +41,7 @@ block_name = "PixelShaderConstants"
 cbuffer_register = "b1, space4"
 ```
 
-Each stage has a file of 256 float constants, and the host buffer of each stage holds all 256 registers. A read with a relative index indexes the whole file as the console does, and an index past the end reads vertex constant 0.
+Each stage has a file of 256 float constants, and the host buffer of each stage holds all 256 registers. A read with a relative index indexes the whole file as the console does, and an index past the end reads vertex constant 0. On Direct3D 12 a pixel shader with a relative read declares the vertex block too and reads that register from it, so the host binds the vertex block to the pixel stage for these shaders. The command refuses such a pixel shader when the vertex and pixel blocks have the same register or the same name.
 
 ## Shared Constants
 
