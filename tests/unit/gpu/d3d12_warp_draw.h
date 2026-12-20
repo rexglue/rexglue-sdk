@@ -256,6 +256,15 @@ class WARPDevice {
   }
 
   /**
+   * Sets the loop constants of the draws from loop constant 0. A constant holds the count in bits
+   * 0 to 7, the start address in bits 8 to 15 and the step in bits 16 to 23. The others are 0.
+   */
+  void SetLoopConstants(std::span<const rex::u32> constants) {
+    REQUIRE(constants.size() <= 32);
+    loop_constants_.assign(constants.begin(), constants.end());
+  }
+
+  /**
    * Sets the shared memory of the draws from address 0. Reads outside of it are 0.
    *
    * @param unordered Whether it is bound for memory export.
@@ -363,6 +372,9 @@ class WARPDevice {
     rex::u8* mapped = nullptr;
     REQUIRE(SUCCEEDED(constants->Map(0, nullptr, reinterpret_cast<void**>(&mapped))));
     std::memset(mapped, 0, kDrawsOffset + kDrawStride * draws.size());
+    // The loop constants follow the 8 words of the bool constants.
+    std::memcpy(mapped + kBoolLoopOffset + 8 * sizeof(u32), loop_constants_.data(),
+                sizeof(u32) * loop_constants_.size());
     SystemConstants system = GetDefaultSystemConstants();
     if (texture) {
       system.textures_resolution_scaled = texture->resolution_scaled ? UINT32_MAX : 0;
@@ -1349,6 +1361,7 @@ class WARPDevice {
   ComPtr<ID3D12Resource> shared_memory_;
   rex::u32 shared_memory_dwords_ = 0;
   bool shared_memory_unordered_ = false;
+  std::vector<rex::u32> loop_constants_;
   ComPtr<ID3D12CommandQueue> queue_;
   ComPtr<ID3D12Fence> fence_;
   rex::u64 fence_value_ = 0;
