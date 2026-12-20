@@ -18,7 +18,9 @@
 
 #include <rex/assert.h>
 #include "gpu/xenos/pipeline/render_target/cache.h"
+#include "gpu/xenos/pipeline/shader/spirv_alu_code_emitter.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
+#include "xenos/shader/float16_code.h"
 #include "gpu/xenos/draw_state.h"
 #include <rex/bit.h>
 
@@ -187,45 +189,15 @@ spv::Id SPIRVShaderTranslator::Float7e3To32(SPIRVBuilder& builder, spv::Id f10_u
   return f32;
 }
 
-spv::Id SPIRVShaderTranslator::Float16x2ExtendedRangeToFloat32x2(SPIRVBuilder& builder,
-                                                                 spv::Id packed_uint) {
-  spv::Id type_uint = builder.makeUintType(32);
-  spv::Id type_uint2 = builder.makeVectorType(type_uint, 2);
-  spv::Id type_float2 = builder.makeVectorType(builder.makeFloatType(32), 2);
-  spv::Id type_bool2 = builder.makeVectorType(builder.makeBoolType(), 2);
-  const auto uint2 = [&](u32 value) {
-    spv::Id scalar = builder.makeUintConstant(value);
-    return builder.makeCompositeConstant(type_uint2, {scalar, scalar});
-  };
-  // x is in the low half. Its upper bits are masked or shifted out below.
-  spv::Id halves = builder.createCompositeConstruct(
-      type_uint2, {packed_uint, builder.createBinOp(spv::OpShiftRightLogical, type_uint,
-                                                    packed_uint, builder.makeUintConstant(16))});
-  spv::Id magnitude = builder.createBinOp(spv::OpBitwiseAnd, type_uint2, halves, uint2(0x7FFF));
-  // Exponents 1 to 31 are normal. The fields move to their float32 places and the bias grows by
-  // 112.
-  spv::Id normal = builder.createBinOp(
-      spv::OpIAdd, type_uint2,
-      builder.createBinOp(spv::OpShiftLeftLogical, type_uint2, magnitude, uint2(13)),
-      uint2(0x38000000));
-  // Exponent 0 is the mantissa in units of 2^-24, a normal float32.
-  spv::Id float2_scale = builder.makeFloatConstant(0x1.0p-24f);
-  spv::Id denormal = builder.createUnaryOp(
-      spv::OpBitcast, type_uint2,
-      builder.createBinOp(
-          spv::OpFMul, type_float2,
-          builder.createUnaryOp(spv::OpConvertUToF, type_float2, magnitude),
-          builder.makeCompositeConstant(type_float2, {float2_scale, float2_scale})));
-  spv::Id bits = builder.createTriOp(
-      spv::OpSelect, type_uint2,
-      builder.createBinOp(spv::OpULessThan, type_bool2, magnitude, uint2(0x400)), denormal, normal);
-  // The sign is set on the bits, after the last float operation.
-  spv::Id sign = builder.createBinOp(
-      spv::OpBitwiseAnd, type_uint2,
-      builder.createBinOp(spv::OpShiftLeftLogical, type_uint2, halves, uint2(16)),
-      uint2(0x80000000));
-  return builder.createUnaryOp(spv::OpBitcast, type_float2,
-                               builder.createBinOp(spv::OpBitwiseOr, type_uint2, bits, sign));
+spv::Id SPIRVShaderTranslator::Float16x2ExtendedRangeToFloat32x2(spv::Id packed_uint) {
+  spv::Id type_uint = builder_->makeUintType(32);
+  // x is in the low half. The decode ignores the upper bits of each component.
+  spv::Id halves = builder_->createCompositeConstruct(
+      type_uint_vectors[1],
+      {packed_uint, builder_->createBinOp(spv::OpShiftRightLogical, type_uint, packed_uint,
+                                          builder_->makeUintConstant(16))});
+  ALUCodeEmitter emitter(*this, 2);
+  return emitter.FromBits(float16::DecodeCodeEmitter(emitter).Decode(halves));
 }
 
 spv::Id SPIRVShaderTranslator::PreClampedDepthTo20e4(SPIRVBuilder& builder, spv::Id f32_scalar,

@@ -14,8 +14,9 @@
 
 #include <rex/assert.h>
 #include "gpu/xenos/pipeline/render_target/cache.h"
+#include "gpu/xenos/pipeline/shader/dxbc_alu_code_emitter.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
-#include "xenos/shader/float16_extended_range.h"
+#include "xenos/shader/float16_code.h"
 #include "gpu/xenos/pipeline/texture/cache.h"
 #include "gpu/xenos/draw_state.h"
 #include <rex/math.h>
@@ -1747,22 +1748,9 @@ void DXBCShaderTranslator::CompletePixelShader() {
 }
 
 void DXBCShaderTranslator::F16ExtendedRangeToFloat32(u32 dest_temp, u32 src_temp, u32 components) {
-  u32 value_temp = PushSystemTemp();
-  u32 mask_temp = PushSystemTemp();
-  dxbc::Dest value_dest(dxbc::Dest::R(value_temp, components));
-  dxbc::Src value_src(dxbc::Src::R(value_temp));
-  dxbc::Dest mask_dest(dxbc::Dest::R(mask_temp, components));
-  dxbc::Src mask_src(dxbc::Src::R(mask_temp));
-  // Exponent 31 is finite. Move it down one exponent to convert, then double.
-  a_.OpAnd(mask_dest, dxbc::Src::R(src_temp), dxbc::Src::LU(float16::kExponentMask));
-  a_.OpIEq(mask_dest, mask_src, dxbc::Src::LU(float16::kExponentMask));
-  a_.OpIAdd(value_dest, dxbc::Src::R(src_temp),
-            dxbc::Src::LI(-static_cast<i32>(float16::kExponentOne)));
-  a_.OpMovC(value_dest, mask_src, value_src, dxbc::Src::R(src_temp));
-  a_.OpF16ToF32(value_dest, value_src);
-  a_.OpMovC(mask_dest, mask_src, dxbc::Src::LF(2.0f), dxbc::Src::LF(1.0f));
-  a_.OpMul(dxbc::Dest::R(dest_temp, components), value_src, mask_src);
-  PopSystemTemp(2);
+  ALUCodeEmitter emitter(*this, components);
+  a_.OpMov(dxbc::Dest::R(dest_temp, components),
+           float16::DecodeCodeEmitter(emitter).Decode(dxbc::Src::R(src_temp)));
 }
 
 void DXBCShaderTranslator::PreClampedFloat32To7e3(dxbc::Assembler& a, u32 f10_temp,

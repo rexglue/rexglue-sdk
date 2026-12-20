@@ -2583,9 +2583,9 @@ REX_TEST_CASE("Half float vertex fetches convert the bits with integer operation
     const std::set<u32> normal = graph.Results(spv::OpIAdd, [&](const u32* op) {
       return shifted.contains(op[3]) && is_vector_of(op[4], 0x38000000);
     });
-    const std::set<u32> denormal = graph.Results(spv::OpFMul, [&](const u32* op) {
-      return is_vector_of(op[4], std::bit_cast<u32>(0x1.0p-24f));
-    });
+    // Exponent 0 moves the highest set bit of the mantissa, with no float operation.
+    const std::set<u32> denormal =
+        graph.Results(spv::OpExtInst, [&](const u32* op) { return op[4] == GLSLstd450FindUMsb; });
     // Magnitudes below 0x400 have exponent 0.
     const std::set<u32> selected = graph.Results(spv::OpSelect, [&](const u32* op) {
       const auto bound = less_than_bounds.find(op[3]);

@@ -1008,9 +1008,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
   void ROVUnpackColor(u32 rt_index, u32 packed_temp, u32 packed_temp_components, u32 color_temp,
                       u32 temp1, u32 temp1_component, u32 temp2, u32 temp2_component);
   /**
-   * Converts Xenos float16 with the extended range in the low 16 bits of components, with zeros
-   * above, to float32, as f16tof32 but with exponent 31 read as finite values. Pushes and pops two
-   * temporaries.
+   * Converts Xenos float16 with the extended range in the low 16 bits of components to float32
+   * with integer operations. Exponent 31 holds finite values, and denormals keep their values.
    *
    * @param dest_temp Temporary register receiving the float32 values, may be src_temp.
    * @param src_temp Temporary register holding the float16 values.

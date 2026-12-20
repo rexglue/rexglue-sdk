@@ -614,7 +614,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * @param packed_uint Uint holding x in the low half and y in the high half.
    * @return ID of the float2.
    */
-  static spv::Id Float16x2ExtendedRangeToFloat32x2(SPIRVBuilder& builder, spv::Id packed_uint);
+  spv::Id Float16x2ExtendedRangeToFloat32x2(spv::Id packed_uint);
   /**
    * Converts a depth value clamped to [0, 2) to 20e4 float with zeros in bits 24:31, rounding to
    * nearest even or towards zero.
