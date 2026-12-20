@@ -553,14 +553,16 @@ std::string HLSLShaderTranslator::RenderSwitch() const {
       case CfNode::Kind::kLoopStart:
         emit(3, "{");
         emit(4, std::format("int4 loopConstant = {};", node.loop_constant));
-        emit(4, "loopCount = uint4(uint(loopConstant.x) & 0xFFu, loopCount.xyz);");
-        emit(4, std::format("loopAddress = int4({}, loopAddress.xyz);",
-                            node.is_repeat ? "loopAddress.x" : "loopConstant.y & 0xFF"));
-        emit(4, "if (loopCount.x == 0u)");
+        // A count of 0 skips the loop before the push to keep the count of an enclosing loop.
+        emit(4, "uint count = uint(loopConstant.x) & 0xFFu;");
+        emit(4, "if (count == 0u)");
         emit(4, "{");
         emit(5, std::format("pc = {}u;", node.target));
         emit(5, "continue;");
         emit(4, "}");
+        emit(4, "loopCount = uint4(count, loopCount.xyz);");
+        emit(4, std::format("loopAddress = int4({}, loopAddress.xyz);",
+                            node.is_repeat ? "loopAddress.x" : "loopConstant.y & 0xFF"));
         emit(3, "}");
         break;
       case CfNode::Kind::kLoopEnd:

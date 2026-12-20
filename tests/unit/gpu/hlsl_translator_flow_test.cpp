@@ -452,10 +452,10 @@ REX_TEST_CASE("Loops with an address that does not follow the loop run in the pr
   CHECK_HAS(emitted.text, "uint4 loopCount = 0;");
   CHECK_HAS(emitted.text, "int4 i7 = int4(4, 2, 3, 0);");
   CHECK_HAS(emitted.text, "int4 loopConstant = i7;");
-  CHECK_HAS(emitted.text, "loopCount = uint4(uint(loopConstant.x) & 0xFFu, loopCount.xyz);");
-  CHECK_HAS(emitted.text, "loopAddress = int4(loopConstant.y & 0xFF, loopAddress.xyz);");
-  CHECK_HAS(emitted.text, "if (loopCount.x == 0u)");
-  CHECK_HAS(emitted.text, "pc = 4u;");
+  // The count is tested before the push. A skipped loop leaves the stacks as they are.
+  CHECK(InOrder(emitted.text, {"uint count = uint(loopConstant.x) & 0xFFu;", "if (count == 0u)",
+                               "pc = 4u;", "continue;", "loopCount = uint4(count, loopCount.xyz);",
+                               "loopAddress = int4(loopConstant.y & 0xFF, loopAddress.xyz);"}));
   CHECK_HAS(emitted.text, "uint count = loopCount.x - 1u;");
   CHECK_HAS(emitted.text, "bool breakLoop = count == 0u;");
   CHECK_HAS(emitted.text, "loopAddress.x += loopConstant.z;");
