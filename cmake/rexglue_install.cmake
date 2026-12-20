@@ -156,16 +156,43 @@ if (TARGET rexglue-host)
     DESTINATION ${_tool_dir}
     CONFIGURATIONS Release
   )
-  install(
-    DIRECTORY "${_host_tool_dir}/"
-    DESTINATION ${_tool_dir}
-    CONFIGURATIONS Release
-    FILES_MATCHING
-    PATTERN "*.so"
-    PATTERN "*.so.*"
-    PATTERN "*.dylib"
-    PATTERN "*.dll"
+  # A build for the build machine from the same source tree writes its libraries and test libraries
+  # to the folder of the tool too. Only the shared libraries the tool loads from that folder are
+  # installed, and the libraries of the build machine system are left out.
+  string(
+    CONFIGURE
+      [[
+if (CMAKE_INSTALL_CONFIG_NAME MATCHES "^([Rr][Ee][Ll][Ee][Aa][Ss][Ee])$")
+  file(
+    GET_RUNTIME_DEPENDENCIES
+    EXECUTABLES "@_host_tool@"
+    DIRECTORIES "@_host_tool_dir@"
+    RESOLVED_DEPENDENCIES_VAR _rexglue_resolved
+    UNRESOLVED_DEPENDENCIES_VAR _rexglue_unresolved
   )
+  file(REAL_PATH "@_host_tool_dir@" _rexglue_host_tool_dir)
+  set(_rexglue_host_libraries)
+  foreach (_rexglue_library IN LISTS _rexglue_resolved)
+    file(REAL_PATH "${_rexglue_library}" _rexglue_real)
+    cmake_path(GET _rexglue_real PARENT_PATH _rexglue_parent)
+    if (_rexglue_parent STREQUAL _rexglue_host_tool_dir)
+      list(APPEND _rexglue_host_libraries "${_rexglue_library}")
+    endif ()
+  endforeach ()
+  if (_rexglue_host_libraries)
+    file(
+      INSTALL
+      DESTINATION "${CMAKE_INSTALL_PREFIX}/@_tool_dir@"
+      TYPE SHARED_LIBRARY
+      FILES ${_rexglue_host_libraries}
+    )
+  endif ()
+endif ()
+]]
+      _host_install_code
+    @ONLY
+  )
+  install(CODE "${_host_install_code}")
 else ()
   install(
     TARGETS rexglue
