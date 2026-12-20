@@ -428,6 +428,23 @@ std::string HLSLShaderTranslator::RewriteLiteral(u32 register_index, u32 compone
   return {};
 }
 
+std::string HLSLShaderTranslator::WithModifiers(std::string expression,
+                                                const InstructionOperand& operand) const {
+  if (is_exact_) {
+    if (operand.is_absolute_value) {
+      return std::format("asfloat(asuint({}) {} 0x{:08X}u)", expression,
+                         operand.is_negated ? "|" : "&",
+                         operand.is_negated ? 0x80000000u : 0x7FFFFFFFu);
+    }
+    return operand.is_negated ? std::format("asfloat(asuint({}) ^ 0x80000000u)", expression)
+                              : expression;
+  }
+  if (operand.is_absolute_value) {
+    expression = "abs(" + expression + ")";
+  }
+  return operand.is_negated ? "-" + expression : expression;
+}
+
 std::string HLSLShaderTranslator::FormatLiteralComponent(const InstructionOperand& operand,
                                                          u32 component, bool& folded) {
   folded = false;
@@ -445,11 +462,7 @@ std::string HLSLShaderTranslator::FormatLiteralComponent(const InstructionOperan
       RewriteLiteral(operand.storage_index, static_cast<u32>(source), std::bit_cast<u32>(value));
   if (!rewritten.empty()) {
     folded = true;
-    std::string text = Group(rewritten);
-    if (operand.is_absolute_value) {
-      text = "abs(" + text + ")";
-    }
-    return operand.is_negated ? "-" + text : text;
+    return WithModifiers(Group(rewritten), operand);
   }
   if (operand.is_absolute_value) {
     value = std::fabs(value);
@@ -520,13 +533,7 @@ std::string HLSLShaderTranslator::GetOperand(const InstructionOperand& operand,
       expression += GetComponentLetter(operand.GetComponent(i));
     }
   }
-  if (operand.is_absolute_value) {
-    expression = "abs(" + expression + ")";
-  }
-  if (operand.is_negated) {
-    expression = "-" + expression;
-  }
-  return expression;
+  return WithModifiers(std::move(expression), operand);
 }
 
 std::string HLSLShaderTranslator::GetOperandComponent(const InstructionOperand& operand,
@@ -546,13 +553,7 @@ std::string HLSLShaderTranslator::GetOperandComponent(const InstructionOperand& 
   }
   std::string expression =
       Parenthesize(base) + "." + GetComponentLetter(operand.GetComponent(index));
-  if (operand.is_absolute_value) {
-    expression = "abs(" + expression + ")";
-  }
-  if (operand.is_negated) {
-    expression = "-" + expression;
-  }
-  return expression;
+  return WithModifiers(std::move(expression), operand);
 }
 
 u32 HLSLShaderTranslator::GetLiveMask(const InstructionResult& result) const {

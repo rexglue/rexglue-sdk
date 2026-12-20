@@ -402,6 +402,12 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   [[nodiscard]] bool GetLiteralComponent(u32 register_index, u32 component, f32& value) const;
   [[nodiscard]] std::string FormatLiteralComponent(const InstructionOperand& operand, u32 component,
                                                    bool& folded);
+  /**
+   * The expression with the absolute value and the negation of an operand. The exact mode applies
+   * them to the float bits to keep a denormal and the payload of a NaN on every host.
+   */
+  [[nodiscard]] std::string WithModifiers(std::string expression,
+                                          const InstructionOperand& operand) const;
   /** The text of the first literal rule that matches a literal component, or empty. */
   [[nodiscard]] std::string RewriteLiteral(u32 register_index, u32 component, u32 bits);
 

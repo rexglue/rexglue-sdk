@@ -32,6 +32,30 @@ REX_TEST_CASE("Operand swizzle, negate and absolute value are applied", "[gpu][s
   CHECK_HAS(emitted.text, "v = -abs(r3.wzyx) + r1.xxxx;");
 }
 
+REX_TEST_CASE("The exact mode applies the operand modifiers to the float bits in every operation",
+              "[gpu][shader][hlsl]") {
+  Alu alu = VectorOp(AluVectorOpcode::kMax);
+  alu.src1_register = 0x80 | 3;
+  alu.src1_swizzle = AluSwizzle(kW, kZ, kY, kX);
+  alu.src1_negate = true;
+  alu.src2_negate = true;
+  for (const bool pixel : {false, true}) {
+    const Emitted emitted = EmitExact(One(alu), pixel ? Pixel() : Fixture{});
+    REQUIRE(emitted.ok);
+    CHECK_STATEMENT(emitted.text,
+                    "v = rexMax(asfloat(asuint(r3.wzyx) | 0x80000000u), "
+                    "asfloat(asuint(r1) ^ 0x80000000u));");
+    CHECK_LACKS(emitted.text, "abs(");
+  }
+  alu.src1_negate = false;
+  const Emitted absolute = EmitExact(One(alu), Pixel());
+  REQUIRE(absolute.ok);
+  CHECK_HAS(absolute.text, "asfloat(asuint(r3.wzyx) & 0x7FFFFFFFu)");
+  const Emitted plain = Emit(One(alu), Pixel());
+  REQUIRE(plain.ok);
+  CHECK_STATEMENT(plain.text, "v = rexMax(abs(r3.wzyx), -r1);");
+}
+
 REX_TEST_CASE("Saturation clamps the stored components only", "[gpu][shader][hlsl]") {
   Alu alu = VectorOp(AluVectorOpcode::kAdd);
   alu.vector_clamp = true;
