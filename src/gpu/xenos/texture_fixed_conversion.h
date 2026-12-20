@@ -184,8 +184,14 @@ inline u32 GetTextureConversionBits(const xenos::TextureFetch& fetch, u8 swizzle
           field = fraction && !is_expanded && (width == 10 || width == 11) ? width : 8;
           break;
         default:
-          field = !fraction || (point_sampled && (width == 5 || width == 6)) ? width
-                                                                             : std::max(width, 8u);
+          if (!fraction || (point_sampled && (width == 5 || width == 6))) {
+            field = width;
+          } else if (is_expanded && width == 2) {
+            // The 2 bit channel rounds on the grid of the 10 bit channels.
+            field = 10;
+          } else {
+            field = std::max(width, 8u);
+          }
           break;
       }
     }

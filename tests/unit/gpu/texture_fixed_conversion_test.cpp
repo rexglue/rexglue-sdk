@@ -302,6 +302,21 @@ REX_TEST_CASE("Fractions of up to 8 bits are rounded to twice their bits", "[gpu
         1.0f / 32767.0f);
 }
 
+REX_TEST_CASE("The 2-bit channel of 2_10_10_10_AS_16 rounds on the grid of the 10-bit channels",
+              "[gpu]") {
+  const u32 bits = rex::gpu::GetTextureConversionBits(
+      MakeFetch(TextureFormat::k_2_10_10_10_AS_16_16_16_16, true), kUnsigned);
+  const u32 field_w =
+      (bits >> (3 * rex::gpu::kTextureConversionFieldBits)) & rex::gpu::kTextureConversionFieldMask;
+  const f32 expected[] = {0.0f, 349525.0f / 1048576.0f, 699051.0f / 1048576.0f, 1.0f};
+  for (u32 n = 0; n < 4; ++n) {
+    CAPTURE(n);
+    CHECK(rex::gpu::ConvertTextureFraction(Unorm(n, 2), field_w,
+                                           bits >> rex::gpu::kTextureConversionMinFieldShift,
+                                           (bits & kSnap) != 0) == expected[n]);
+  }
+}
+
 REX_TEST_CASE("Integers scale to the stored range and round when point sampled", "[gpu]") {
   CHECK(Convert(TextureFormat::k_8, TextureSign::kUnsigned, Unorm(200, 8), true, 1) == 200.0f);
   // Signed 8 bits by 127, the host's -128 being -1.
