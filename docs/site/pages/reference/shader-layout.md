@@ -75,12 +75,12 @@ The reference table holds these values:
 | `g_HalfPixelOffset` | `float2` | 288 | single value |
 | `g_AlphaTestReference` | `float` | 296 | single value |
 | `g_AlphaTestFunction` | `uint` | 300 | single value |
-| `g_StackedTextureMask` | `uint` | 304 | single value |
 | `g_VertexIndexOffset` | `int` | 308 | single value |
 | `g_VertexIndexMin` | `uint` | 312 | single value |
 | `g_VertexIndexMax` | `uint` | 316 | single value |
+| `g_TextureFetchConstants` | `uint4` | 320 | 24 |
 
-A table in the file replaces the whole reference table. The reference header reads `g_BooleansArray`, `g_AlphaTestReference` and `g_AlphaTestFunction`. A vertex shader with `half_pixel_offset` reads `g_HalfPixelOffset`, a vertex shader that uses r0, fetches a vertex or runs with `trim_output = false` reads the three [vertex index](#vertex-index) values, and a shader with a 3D fetch reads `g_StackedTextureMask`. The command refuses a shader that reads a value the table lacks.
+A table in the file replaces the whole reference table. The reference header reads `g_BooleansArray`, `g_AlphaTestReference` and `g_AlphaTestFunction`. A vertex shader with `half_pixel_offset` reads `g_HalfPixelOffset`, and a vertex shader that uses r0, fetches a vertex or runs with `trim_output = false` reads the three [vertex index](#vertex-index) values. A shader with a texture fetch reads `g_TextureFetchConstants`, which holds the six words of each texture fetch constant in register order, words 6n to 6n + 5 for fetch constant n. The host copies them from the fetch constant registers of the draw. The command refuses a shader that reads a value the table lacks.
 
 The command refuses a table with an entry that
 
@@ -96,7 +96,7 @@ The message gives the name of the entry.
 
 The command writes two files from the table, one for the shaders and one for the host code:
 
-- `shared_constants.hlsli`, which the reference header includes. `shadergen hlsl` writes it beside the reference header, and `shadergen build` serves it to DXC. On Vulkan it reads each value from the address in `g_PushConstants`. On Direct3D 12 it defines `REX_SHARED_CONSTANT_MEMBERS`, the members that each shader places in its shared constant buffer.
+- `shared_constants.hlsli`, which the reference header includes. `shadergen hlsl` writes it beside the reference header, and `shadergen build` serves it to DXC. On Vulkan it reads each value from the address in `g_PushConstants`. On Direct3D 12 it defines `REX_SHARED_CONSTANT_MEMBERS`, the members that each shader places in its shared constant buffer. When the table holds `g_TextureFetchConstants`, it defines `REX_TEXTURE_FETCH_WORD(slot, word)` on both targets, which reads one word of a texture fetch constant.
 - `shared_constants.h`, which `shadergen build` writes to its output folder. It declares the struct `rex::shader::SharedConstants` with each value at its offset, checked with `static_assert`, and a constant `k<Usage><Index>Location` with the location of each entry of the [`[[vertex_input]]`](#vertex-inputs) table, such as `kPosition0Location`, and the constants of its [host format](#host-attributes). A project includes it by its path from the project folder, such as `generated/shaders/shared_constants.h`.
 
 ## Alpha Test
@@ -287,7 +287,7 @@ A compare of one tap in the fifth sample reads:
 
 ```hlsl
 compareUV0[4] = r0.xy;
-r1.x = tfetch2D(ShadowMap_Texture2DDescriptorIndex, ShadowMap_SamplerDescriptorIndex, r0.xy, float2(0.0, 0.0)).x;
+r1.x = tfetch2D(ShadowMap_Texture2DDescriptorIndex, ShadowMap_SamplerDescriptorIndex, REX_TEXTURE_FETCH(0), r0.xy, float2(0.0, 0.0)).x;
 ...
 v = float4(shadowCompare(ShadowMap_Texture2DDescriptorIndex, compareUV0[4], r3.x), 0.0, 0.0, 0.0);
 ```
@@ -380,7 +380,8 @@ The emitted files rely on these names, and the reference header defines all of t
 - `g_Booleans(word)` and the macro named by `bool_macro`, `BOOL_BIT` in the reference header.
 - `rexAlphaTest(alpha)`, which runs the [alpha test](#alpha-test).
 - The descriptor heaps `g_Texture2DDescriptorHeap`, `g_Texture3DDescriptorHeap`, `g_TextureCubeDescriptorHeap`, `g_Texture2DArrayDescriptorHeap` and `g_SamplerDescriptorHeap`, and the functions `getTexture2DDimensions`, `getTexture3DDimensions`, `getTexture2DArrayDimensions` and `getTextureCubeDimensions`.
-- `tfetch2D`, `tfetch3D`, `tfetchCube`, `getWeights2D`, `getWeights3D` and `cube`. The 3D forms take a last `bool` argument that is true for a stacked texture.
+- `REX_TEXTURE_FETCH(slot)`, which loads the six words of a texture fetch constant.
+- `tfetch2D`, `tfetch3D`, `tfetchCube`, `getWeights2D`, `getWeights3D` and `cube`. Each fetch function takes the texture fetch constant that `REX_TEXTURE_FETCH(slot)` loads after the sampler index.
 - `rexAddress`, which turns a value into the address register as the console does.
 - The arithmetic functions that shaders with `exact_arithmetic` call. A project header that replaces the reference header defines them.
   - `rexMul`, `rexMax`, `rexMin` and `rexMaxNum`
@@ -391,7 +392,7 @@ The emitted files rely on these names, and the reference header defines all of t
 
 `cube` returns the console result, the two face coordinates, twice the major axis and the face index, and `tfetchCube` rebuilds the direction from them. A shader can change the coordinates between the two, as on the console.
 
-A 3D fetch reads a stacked texture when the bit of its fetch constant in `g_StackedTextureMask` is set. It then reads `g_Texture2DArrayDescriptorHeap` at the slot of the 3D table and takes the layer that holds the coordinate, with no blend to the next layer. On Vulkan that heap is binding 1 of set 1, so the shaders use four descriptor sets. The host sets the bit for each fetch constant that holds a stacked texture. The shader applies no wrap mode or border across layers, so the host refuses a stacked texture whose fetch constant asks for one.
+A 3D fetch reads a stacked texture unless the dimension field of its texture fetch constant states a 3D texture. It then reads `g_Texture2DArrayDescriptorHeap` at the slot of the 3D table and takes the layer that holds the coordinate, with no blend to the next layer. On Vulkan that heap is binding 1 of set 1, so the shaders use four descriptor sets. The shader applies no wrap mode or border across layers, so the host refuses a stacked texture whose fetch constant asks for one.
 
 ## Control Flow
 
@@ -425,6 +426,7 @@ The command refuses a shader that uses
 - a texture fetch with register gradients, unnormalized coordinates or a filter in the instruction
 - a fetch operation other than `tfetch`, `getWeights` and `setTexLOD`, or `getWeights` on a cube texture
 - a texture fetch from a fetch constant past the end of the descriptor tables, 16 and above with the default `descriptor_table_bytes`
+- a texture fetch when the table has no `g_TextureFetchConstants` entry, or from a fetch constant past its rows
 - a loop constant with no literal and no `loop_constant_expression`
 - a write to the edge flag or kill vertex export
 - a vertex fetch the [vertex index](#vertex-index) rules or the [host attributes](#host-attributes) refuse, or a vertex fetch with no vertex element in the container

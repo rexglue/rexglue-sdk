@@ -36,7 +36,7 @@ namespace rex::gpu {
  * of the stamp of a manifest build, which builds the shader cache again when the stamp holds
  * another number. A change to the emitted text or to the reference header raises it.
  */
-inline constexpr u32 kHLSLTranslatorRevision = 1;
+inline constexpr u32 kHLSLTranslatorRevision = 2;
 
 /**
  * Translates a compiled shader to HLSL text for DXC. The translator knows what the shader does and
@@ -53,9 +53,10 @@ inline constexpr u32 kHLSLTranslatorRevision = 1;
  *   the table on Vulkan and the macro `REX_SHARED_CONSTANT_MEMBERS` on Direct3D 12, which the
  *   shader places in its shared constant buffer. A vertex shader reads the entry
  *   `g_HalfPixelOffset`, a vertex shader that uses register 0 or has a vertex fetch the entries
- *   `g_VertexIndexOffset`, `g_VertexIndexMin` and `g_VertexIndexMax`, and a shader with a 3D or
- *   stacked texture fetch the entry `g_StackedTextureMask`. A layout without the entry refuses the
- *   shader.
+ *   `g_VertexIndexOffset`, `g_VertexIndexMin` and `g_VertexIndexMax`, and a shader with a texture
+ *   fetch the entry `g_TextureFetchConstants`. The entry holds the six dwords of each fetch
+ *   constant, which a fetch reads through `REX_TEXTURE_FETCH_WORD(slot, word)`. A layout without
+ *   the entry refuses the shader, and so does a fetch from a slot past its rows.
  * - The function `rexAlphaTest(alpha)`, which a pixel shader with the alpha test calls with the
  *   alpha of the first color output. It discards the pixel that fails the compare function in
  *   `g_AlphaTestFunction` against `g_AlphaTestReference`.
@@ -64,11 +65,12 @@ inline constexpr u32 kHLSLTranslatorRevision = 1;
  * - The descriptor heaps `g_Texture2DDescriptorHeap`, `g_Texture3DDescriptorHeap`,
  *   `g_TextureCubeDescriptorHeap`, `g_Texture2DArrayDescriptorHeap` and `g_SamplerDescriptorHeap`.
  * - The functions `tfetch2D`, `tfetch3D`, `tfetchCube`, `getWeights2D` and `getWeights3D`. Each
- *   takes the texture and the sampler descriptor index, the coordinate and the offset of the
- *   instruction in texels. `tfetch3D` and `getWeights3D` then take a bool that is true when the
- *   texture is stacked. The descriptor index of a stacked texture comes from the 3D table and
- *   indexes the 2D array heap, and the layer is the z coordinate times the layers of the texture
- *   plus the z offset, rounded down.
+ *   takes the texture and the sampler descriptor index, the `rexTextureFetch` of the fetch
+ *   constant that `REX_TEXTURE_FETCH(slot)` loads, the coordinate and the offset of the
+ *   instruction in texels. `tfetch3D` and `getWeights3D` read a stacked texture when the data
+ *   dimension of the fetch constant is not 3D. The descriptor index of a stacked texture comes
+ *   from the 3D table and indexes the 2D array heap, and the layer is the z coordinate times the
+ *   layers of the texture plus the z offset, rounded down.
  * - The function `cube`, which returns the console result of the cube operation. The result holds
  *   the T and the S coordinate, twice the major axis and the face. `tfetchCube` takes S plus 1 and
  *   T plus 1 over the major axis and the face, as the console fetch does, and rebuilds the
@@ -144,12 +146,6 @@ class HLSLShaderTranslator final : public ShaderTranslator {
 
   /** The name of the shared constant a vertex shader reads for the half pixel offset. */
   static constexpr std::string_view kHalfPixelOffset = "g_HalfPixelOffset";
-
-  /**
-   * The name of the shared constant a 3D or stacked texture fetch reads. It is a `uint` with one
-   * bit for each fetch constant, set when the texture of the fetch constant is stacked.
-   */
-  static constexpr std::string_view kStackedTextureMask = "g_StackedTextureMask";
 
   /** The name of the shared constant a vertex shader adds to `SV_VertexID`, an `int`. */
   static constexpr std::string_view kVertexIndexOffset = "g_VertexIndexOffset";
@@ -458,8 +454,8 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   bool reads_loop_address_ = false;
   /** A constant operand with a relative index reads the whole constant file of the stage. */
   bool reads_constant_file_ = false;
-  /** A 3D or stacked texture fetch reads the stacked texture mask of the shared block. */
-  bool reads_stacked_texture_mask_ = false;
+  /** A texture fetch reads the fetch constants of the shared block. */
+  bool reads_texture_fetch_constants_ = false;
   /** The shader has a vertex fetch. */
   bool has_vertex_fetch_ = false;
   /** An instruction before the one being translated writes component x of register 0. */

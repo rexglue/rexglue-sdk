@@ -75,7 +75,23 @@ REX_TEST_CASE("The reference header defines every name the translator documents"
                            "uint rexDot2Bits(",
                            "uint rexDot3Bits(",
                            "uint rexDot4Bits(",
-                           "rexAddress"}) {
+                           "rexAddress",
+                           "struct rexTextureFetch",
+                           "#define REX_TEXTURE_FETCH(slot)",
+                           "uint rexGetTextureSign(rexTextureFetch fetch, uint index)",
+                           "uint rexGetTextureClampMode(rexTextureFetch fetch, uint index)",
+                           "uint rexGetTextureFormat(rexTextureFetch fetch)",
+                           "uint3 rexGetTextureSize(rexTextureFetch fetch)",
+                           "uint rexGetTextureNumberMode(rexTextureFetch fetch)",
+                           "uint rexGetTextureSwizzle(rexTextureFetch fetch, uint index)",
+                           "int rexGetTextureExponentBias(rexTextureFetch fetch)",
+                           "uint rexGetTextureFilter(rexTextureFetch fetch, uint index)",
+                           "uint rexGetTextureVolumeFilter(rexTextureFetch fetch, uint index)",
+                           "uint rexGetTextureMipLimit(rexTextureFetch fetch, uint index)",
+                           "int rexGetTextureLODBias(rexTextureFetch fetch)",
+                           "int rexGetTextureGradientBias(rexTextureFetch fetch, uint index)",
+                           "uint rexGetTextureBorder(rexTextureFetch fetch, uint index)",
+                           "uint rexGetTextureDimension(rexTextureFetch fetch)"}) {
     INFO(name);
     CHECK_HAS(header, name);
   }

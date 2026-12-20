@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "shadergen/shader_binding_layout.h"
 #include "shadergen/shadergen_layout.h"
 
 namespace {
@@ -360,10 +361,13 @@ REX_TEST_CASE("A shared constant table in the file replaces the reference table"
   CHECK(reference->shared_constants[0].offset == 256);
   CHECK(reference->shared_constants[0].count == 2);
   CHECK(reference->FindSharedConstant("g_AlphaTestFunction")->offset == 300);
-  REQUIRE(reference->FindSharedConstant("g_StackedTextureMask") != nullptr);
-  CHECK(reference->FindSharedConstant("g_StackedTextureMask")->type ==
-        rex::xenos::SharedConstantType::kUint);
-  CHECK(reference->FindSharedConstant("g_StackedTextureMask")->offset == 304);
+  CHECK(reference->FindSharedConstant("g_StackedTextureMask") == nullptr);
+  REQUIRE(reference->FindSharedConstant("g_TextureFetchConstants") != nullptr);
+  CHECK(reference->FindSharedConstant("g_TextureFetchConstants")->type ==
+        rex::xenos::SharedConstantType::kUint4);
+  CHECK(reference->FindSharedConstant("g_TextureFetchConstants")->offset == 320);
+  CHECK(reference->FindSharedConstant("g_TextureFetchConstants")->count == 24);
+  CHECK(rex::xenos::GetTextureFetchSlotCount(*reference) == 16);
   REQUIRE(reference->FindSharedConstant("g_VertexIndexOffset") != nullptr);
   CHECK(reference->FindSharedConstant("g_VertexIndexOffset")->type ==
         rex::xenos::SharedConstantType::kInt);
@@ -405,10 +409,10 @@ REX_TEST_CASE("A shared constant the generated code reads must have the type it 
     const char* expected;
   };
   const Case cases[] = {
-      {"g_BooleansArray", "float4", "uint4"},    {"g_HalfPixelOffset", "float3", "float2"},
-      {"g_AlphaTestReference", "uint", "float"}, {"g_AlphaTestFunction", "int", "uint"},
-      {"g_StackedTextureMask", "float", "uint"}, {"g_VertexIndexOffset", "uint", "int"},
-      {"g_VertexIndexMin", "float", "uint"},     {"g_VertexIndexMax", "int", "uint"},
+      {"g_BooleansArray", "float4", "uint4"},         {"g_HalfPixelOffset", "float3", "float2"},
+      {"g_AlphaTestReference", "uint", "float"},      {"g_AlphaTestFunction", "int", "uint"},
+      {"g_TextureFetchConstants", "float4", "uint4"}, {"g_VertexIndexOffset", "uint", "int"},
+      {"g_VertexIndexMin", "float", "uint"},          {"g_VertexIndexMax", "int", "uint"},
   };
   for (const Case& test : cases) {
     INFO(test.name);

@@ -34,12 +34,12 @@ REX_TEST_CASE(
                             "return float3(side * st.x, -st.y, side);",
                         }));
   for (const char* signature :
-       {"float4 tfetchCube(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 "
-        "texCoord, float3 offset)",
-        "float4 tfetchCubeLod(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 "
-        "texCoord, float3 offset, float lod)",
-        "float4 tfetchCubeBias(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 "
-        "texCoord, float3 offset, float bias)"}) {
+       {"float4 tfetchCube(uint resourceDescriptorIndex, uint samplerDescriptorIndex, "
+        "rexTextureFetch fetch, float3 texCoord, float3 offset)",
+        "float4 tfetchCubeLod(uint resourceDescriptorIndex, uint samplerDescriptorIndex, "
+        "rexTextureFetch fetch, float3 texCoord, float3 offset, float lod)",
+        "float4 tfetchCubeBias(uint resourceDescriptorIndex, uint samplerDescriptorIndex, "
+        "rexTextureFetch fetch, float3 texCoord, float3 offset, float bias)"}) {
     INFO(signature);
     CHECK_STATEMENT(header, signature);
   }
@@ -60,7 +60,7 @@ REX_TEST_CASE("A cube fetch passes its offset in texels and in faces", "[gpu][sh
   REQUIRE(emitted.ok);
   CHECK_HAS(emitted.text,
             "r1.xyzw = tfetchCubeBias(s0_TextureCubeDescriptorIndex, s0_SamplerDescriptorIndex, "
-            "r0.xyz, float3(0.5, -0.5, 1.0), 1.0);");
+            "REX_TEXTURE_FETCH(0), r0.xyz, float3(0.5, -0.5, 1.0), 1.0);");
 }
 
 REX_TEST_CASE("A 2D texture fetch names its descriptors and applies the offsets",
@@ -83,10 +83,10 @@ REX_TEST_CASE("A 2D texture fetch names its descriptors and applies the offsets"
   REQUIRE(emitted.ok);
   CHECK_HAS(emitted.text,
             "r1.xyzw = tfetch2D(STex_Texture2DDescriptorIndex, STex_SamplerDescriptorIndex, "
-            "r0.xy, float2(0.5, -1.0));");
+            "REX_TEXTURE_FETCH(0), r0.xy, float2(0.5, -1.0));");
   CHECK_HAS(emitted.text,
             "r2.xyzw = tfetch2D(Mask_Texture2DDescriptorIndex, Mask_SamplerDescriptorIndex, "
-            "r0.xy, float2(0.5, -1.0));");
+            "REX_TEXTURE_FETCH(3), r0.xy, float2(0.5, -1.0));");
   CHECK_HAS(emitted.text,
             "#define STex_Texture2DDescriptorIndex vk::RawBufferLoad<uint>"
             "(g_PushConstants.SharedConstants + 0)");
@@ -109,7 +109,7 @@ REX_TEST_CASE("A 2D texture fetch passes its offset to the fetch function", "[gp
   program.AddBody(fetch);
   const Emitted emitted = Emit(program, Pixel());
   REQUIRE(emitted.ok);
-  CHECK_HAS(emitted.text, "r0.xy, float2(0.5, 0.0));");
+  CHECK_HAS(emitted.text, "REX_TEXTURE_FETCH(0), r0.xy, float2(0.5, 0.0));");
 }
 
 REX_TEST_CASE("A sampler with no table entry is named by its fetch slot", "[gpu][shader][hlsl]") {
@@ -137,16 +137,16 @@ REX_TEST_CASE("A 3D and a cube texture fetch use their own tables", "[gpu][shade
   const Emitted emitted = Emit(program, Pixel());
   REQUIRE(emitted.ok);
   CHECK_HAS(emitted.text,
-            "r1.xyzw = tfetch3D(s0_Texture3DDescriptorIndex, s0_SamplerDescriptorIndex, r0.xyz, "
-            "float3(0.0, 0.0, 0.0), (g_StackedTextureMask & 0x00000001u) != 0u);");
+            "r1.xyzw = tfetch3D(s0_Texture3DDescriptorIndex, s0_SamplerDescriptorIndex, "
+            "REX_TEXTURE_FETCH(0), r0.xyz, float3(0.0, 0.0, 0.0));");
   CHECK_HAS(emitted.text,
             "r2.xyzw = tfetchCube(s0_TextureCubeDescriptorIndex, s0_SamplerDescriptorIndex, "
-            "r0.xyz, float3(0.0, 0.0, 0.0));");
+            "REX_TEXTURE_FETCH(0), r0.xyz, float3(0.0, 0.0, 0.0));");
   CHECK_HAS(emitted.text, "(g_PushConstants.SharedConstants + 64)");
   CHECK_HAS(emitted.text, "(g_PushConstants.SharedConstants + 128)");
 }
 
-REX_TEST_CASE("A 3D fetch passes the stacked texture bit of its fetch constant",
+REX_TEST_CASE("A 3D fetch and a weights fetch pass the fetch constant of their slot",
               "[gpu][shader][hlsl]") {
   TexFetchFields fetch;
   fetch.dimension = 2;
@@ -163,33 +163,65 @@ REX_TEST_CASE("A 3D fetch passes the stacked texture bit of its fetch constant",
   const Emitted emitted = Emit(program);
   REQUIRE(emitted.ok);
   CHECK_HAS(emitted.text,
-            "r1.xyzw = tfetch3DLod(s5_Texture3DDescriptorIndex, s5_SamplerDescriptorIndex, r0.xyz, "
-            "float3(0.0, 0.0, 1.0), (g_StackedTextureMask & 0x00000020u) != 0u, 0.0);");
-  CHECK_HAS(
-      emitted.text,
-      "r2.xyzw = getWeights3D(s5_Texture3DDescriptorIndex, s5_SamplerDescriptorIndex, r0.xyz, "
-      "float3(0.0, 0.0, 1.0), (g_StackedTextureMask & 0x00000020u) != 0u);");
+            "r1.xyzw = tfetch3DLod(s5_Texture3DDescriptorIndex, s5_SamplerDescriptorIndex, "
+            "REX_TEXTURE_FETCH(5), r0.xyz, float3(0.0, 0.0, 1.0), 0.0);");
+  CHECK_HAS(emitted.text,
+            "r2.xyzw = getWeights3D(s5_Texture3DDescriptorIndex, s5_SamplerDescriptorIndex, "
+            "REX_TEXTURE_FETCH(5), r0.xyz, float3(0.0, 0.0, 1.0));");
 }
 
-REX_TEST_CASE("A layout without the stacked texture mask refuses a shader with a 3D fetch",
+REX_TEST_CASE("A layout without the fetch constants refuses a shader with a texture fetch",
               "[gpu][shader][hlsl]") {
   ShaderBindingLayout layout = MakeReferenceLayout();
   std::erase_if(layout.shared_constants, [](const rex::xenos::SharedConstant& constant) {
-    return constant.name == HLSLShaderTranslator::kStackedTextureMask;
+    return constant.name == rex::xenos::kTextureFetchConstantsName;
   });
   TexFetchFields volume;
   volume.dimension = 2;
+  TexFetchFields flat;
+  for (const TexFetchFields& fetch : {volume, flat}) {
+    Program program;
+    program.Add(Exec(0, 1, Sequence({true}), true));
+    program.AddBody(fetch);
+    const Emitted refused = Emit(program, Pixel(), layout);
+    CHECK_FALSE(refused.ok);
+    CHECK_HAS(refused.error, "the layout has no shared constant g_TextureFetchConstants");
+  }
+
+  Program no_fetch;
+  no_fetch.Add(Exec(0, 1, Sequence({false}), true));
+  no_fetch.AddBody(VectorOp(AluVectorOpcode::kAdd));
+  CHECK(Emit(no_fetch, Pixel(), layout).ok);
+}
+
+REX_TEST_CASE("A fetch from a slot past the rows of the fetch constants is refused",
+              "[gpu][shader][hlsl]") {
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  layout.descriptor_table_bytes = 128;
+  TexFetchFields fetch;
   Program program;
   program.Add(Exec(0, 1, Sequence({true}), true));
-  program.AddBody(volume);
-  const Emitted refused = Emit(program, Pixel(), layout);
+  program.AddBody(fetch);
+  for (rex::xenos::SharedConstant& constant : layout.shared_constants) {
+    if (constant.name == rex::xenos::kTextureFetchConstantsName) {
+      constant.count = 6;
+      constant.offset = 512;
+    }
+  }
+  fetch.constant = 3;
+  Program inside;
+  inside.Add(Exec(0, 1, Sequence({true}), true));
+  inside.AddBody(fetch);
+  CHECK(Emit(inside, Pixel(), layout).ok);
+  fetch.constant = 4;
+  Program past;
+  past.Add(Exec(0, 1, Sequence({true}), true));
+  past.AddBody(fetch);
+  const Emitted refused = Emit(past, Pixel(), layout);
   CHECK_FALSE(refused.ok);
-  CHECK_HAS(refused.error, "the layout has no shared constant g_StackedTextureMask");
-
-  Program flat;
-  flat.Add(Exec(0, 1, Sequence({true}), true));
-  flat.AddBody(TexFetchFields{});
-  CHECK(Emit(flat, Pixel(), layout).ok);
+  CHECK(refused.error ==
+        "texture fetch from fetch constant 4, the shared constant g_TextureFetchConstants holds 4 "
+        "slots");
 }
 
 REX_TEST_CASE("The 3D fetch of the reference header reads the 2D array heap for a stacked texture",
@@ -207,20 +239,20 @@ REX_TEST_CASE("The 3D fetch of the reference header reads the 2D array heap for 
     const char* volume;
   };
   const Case cases[] = {
-      {"float4 tfetch3D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 "
-       "texCoord, float3 offset, bool stacked)",
+      {"float4 tfetch3D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, "
+       "rexTextureFetch fetch, float3 texCoord, float3 offset)",
        "return layers.Sample(g_SamplerDescriptorHeap[samplerDescriptorIndex], "
        "getStackedCoordinate(texCoord, offset, getTexture2DArrayDimensions(layers)));",
        "return texture.Sample(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + offset / "
        "getTexture3DDimensions(texture));"},
-      {"float4 tfetch3DLod(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 "
-       "texCoord, float3 offset, bool stacked, float lod)",
+      {"float4 tfetch3DLod(uint resourceDescriptorIndex, uint samplerDescriptorIndex, "
+       "rexTextureFetch fetch, float3 texCoord, float3 offset, float lod)",
        "return layers.SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], "
        "getStackedCoordinate(texCoord, offset, getTexture2DArrayDimensions(layers)), lod);",
        "return texture.SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + "
        "offset / getTexture3DDimensions(texture), lod);"},
-      {"float4 tfetch3DBias(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 "
-       "texCoord, float3 offset, bool stacked, float bias)",
+      {"float4 tfetch3DBias(uint resourceDescriptorIndex, uint samplerDescriptorIndex, "
+       "rexTextureFetch fetch, float3 texCoord, float3 offset, float bias)",
        "return layers.SampleBias(g_SamplerDescriptorHeap[samplerDescriptorIndex], "
        "getStackedCoordinate(texCoord, offset, getTexture2DArrayDimensions(layers)), bias);",
        "return texture.SampleBias(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + "
@@ -232,19 +264,19 @@ REX_TEST_CASE("The 3D fetch of the reference header reads the 2D array heap for 
       "Texture3D<float4> texture = g_Texture3DDescriptorHeap[resourceDescriptorIndex];";
   for (const Case& test : cases) {
     INFO(test.signature);
-    CHECK(InOrder(header,
-                  {test.signature, "if (stacked)", layers, test.stacked, volume, test.volume}));
+    CHECK(InOrder(header, {test.signature, "if (rexGetTextureDimension(fetch) != 2u)", layers,
+                           test.stacked, volume, test.volume}));
   }
   const std::string_view weights_signature =
-      "float4 getWeights3D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 "
-      "texCoord, float3 offset, bool stacked)";
+      "float4 getWeights3D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, "
+      "rexTextureFetch fetch, float3 texCoord, float3 offset)";
   const std::string_view stacked_dimensions =
       "dimensions = "
       "getTexture2DArrayDimensions(g_Texture2DArrayDescriptorHeap[resourceDescriptorIndex]);";
   const std::string_view volume_dimensions =
       "dimensions = getTexture3DDimensions(g_Texture3DDescriptorHeap[resourceDescriptorIndex]);";
-  CHECK(
-      InOrder(header, {weights_signature, "if (stacked)", stacked_dimensions, volume_dimensions}));
+  CHECK(InOrder(header, {weights_signature, "if (rexGetTextureDimension(fetch) != 2u)",
+                         stacked_dimensions, volume_dimensions}));
 }
 
 REX_TEST_CASE("A weights fetch reads the filter weights", "[gpu][shader][hlsl]") {
@@ -308,7 +340,8 @@ REX_TEST_CASE("setTexLOD writes the LOD register that a register LOD fetch sampl
   CHECK_HAS(emitted.text, "float tfetchLOD = 0.0;");
   CHECK_HAS(emitted.text, "tfetchLOD = r2.w;");
   CHECK_HAS(emitted.text,
-            "r1.xyzw = tfetch2DLod(s0_Texture2DDescriptorIndex, s0_SamplerDescriptorIndex, r0.xy, "
+            "r1.xyzw = tfetch2DLod(s0_Texture2DDescriptorIndex, s0_SamplerDescriptorIndex, "
+            "REX_TEXTURE_FETCH(0), r0.xy, "
             "float2(0.0, 0.0), tfetchLOD);");
 }
 
@@ -327,7 +360,7 @@ REX_TEST_CASE("A register LOD fetch without setTexLOD declares and passes the LO
     CHECK_HAS(emitted.text, "float tfetchLOD = 0.0;");
     CHECK_HAS(emitted.text,
               "r1.xyzw = tfetch2DLod(s0_Texture2DDescriptorIndex, s0_SamplerDescriptorIndex, "
-              "r0.xy, float2(0.0, 0.0), tfetchLOD);");
+              "REX_TEXTURE_FETCH(0), r0.xy, float2(0.0, 0.0), tfetchLOD);");
   }
 }
 
@@ -343,7 +376,8 @@ REX_TEST_CASE("A computed LOD fetch adds the register LOD and the bias as a bias
   const Emitted emitted = Emit(program, Pixel());
   REQUIRE(emitted.ok);
   CHECK_HAS(emitted.text,
-            "r1.xyzw = tfetch2DBias(s0_Texture2DDescriptorIndex, s0_SamplerDescriptorIndex, r0.xy, "
+            "r1.xyzw = tfetch2DBias(s0_Texture2DDescriptorIndex, s0_SamplerDescriptorIndex, "
+            "REX_TEXTURE_FETCH(0), r0.xy, "
             "float2(0.0, 0.0), tfetchLOD + -0.5);");
 }
 
@@ -359,14 +393,16 @@ REX_TEST_CASE("A vertex shader fetch with the computed LOD leaves the LOD regist
   const Emitted vertex = Emit(program);
   REQUIRE(vertex.ok);
   CHECK_HAS(vertex.text,
-            "r1.xyzw = tfetch2DLod(s0_Texture2DDescriptorIndex, s0_SamplerDescriptorIndex, r0.xy, "
+            "r1.xyzw = tfetch2DLod(s0_Texture2DDescriptorIndex, s0_SamplerDescriptorIndex, "
+            "REX_TEXTURE_FETCH(0), r0.xy, "
             "float2(0.0, 0.0), 1.0);");
   CHECK_LACKS(vertex.text, "tfetchLOD");
 
   const Emitted pixel = Emit(program, Pixel());
   REQUIRE(pixel.ok);
   CHECK_HAS(pixel.text,
-            "r1.xyzw = tfetch2DBias(s0_Texture2DDescriptorIndex, s0_SamplerDescriptorIndex, r0.xy, "
+            "r1.xyzw = tfetch2DBias(s0_Texture2DDescriptorIndex, s0_SamplerDescriptorIndex, "
+            "REX_TEXTURE_FETCH(0), r0.xy, "
             "float2(0.0, 0.0), tfetchLOD + 1.0);");
 }
 
@@ -403,7 +439,8 @@ REX_TEST_CASE("A vertex shader fetch samples at an explicit LOD", "[gpu][shader]
   const Emitted emitted = Emit(program);
   REQUIRE(emitted.ok);
   CHECK_HAS(emitted.text,
-            "r1.xyzw = tfetch2DLod(s0_Texture2DDescriptorIndex, s0_SamplerDescriptorIndex, r0.xy, "
+            "r1.xyzw = tfetch2DLod(s0_Texture2DDescriptorIndex, s0_SamplerDescriptorIndex, "
+            "REX_TEXTURE_FETCH(0), r0.xy, "
             "float2(0.0, 0.0), 1.0);");
 }
 
@@ -424,10 +461,10 @@ REX_TEST_CASE("A 1D texture fetch reads the 2D table at y zero", "[gpu][shader][
   REQUIRE(emitted.ok);
   CHECK_HAS(emitted.text,
             "r1.xyzw = tfetch2D(s0_Texture2DDescriptorIndex, s0_SamplerDescriptorIndex, "
-            "float2(r0.w, 0.0), float2(0.5, 0.0));");
+            "REX_TEXTURE_FETCH(0), float2(r0.w, 0.0), float2(0.5, 0.0));");
   CHECK_HAS(emitted.text,
             "r2.xyzw = float4(getWeights2D(s0_Texture2DDescriptorIndex, s0_SamplerDescriptorIndex, "
-            "float2(r0.w, 0.0), float2(0.5, 0.0)).x, 0.0, 0.0, 0.0);");
+            "REX_TEXTURE_FETCH(0), float2(r0.w, 0.0), float2(0.5, 0.0)).x, 0.0, 0.0, 0.0);");
 }
 
 REX_TEST_CASE("Texture fetches the back end cannot express are refused", "[gpu][shader][hlsl]") {

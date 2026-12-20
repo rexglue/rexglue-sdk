@@ -36,15 +36,15 @@ float3 getStackedCoordinate(float3 texCoord, float3 offset, float3 dimensions)
     return float3(texCoord.xy + offset.xy / dimensions.xy, floor(texCoord.z * dimensions.z + offset.z));
 }
 
-float4 tfetch2D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float2 texCoord, float2 offset)
+float4 tfetch2D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, rexTextureFetch fetch, float2 texCoord, float2 offset)
 {
     Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
     return texture.Sample(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + offset / getTexture2DDimensions(texture));
 }
 
-float4 tfetch3D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 texCoord, float3 offset, bool stacked)
+float4 tfetch3D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, rexTextureFetch fetch, float3 texCoord, float3 offset)
 {
-    if (stacked)
+    if (rexGetTextureDimension(fetch) != 2u)
     {
         Texture2DArray<float4> layers = g_Texture2DArrayDescriptorHeap[resourceDescriptorIndex];
         return layers.Sample(g_SamplerDescriptorHeap[samplerDescriptorIndex], getStackedCoordinate(texCoord, offset, getTexture2DArrayDimensions(layers)));
@@ -53,15 +53,15 @@ float4 tfetch3D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float
     return texture.Sample(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + offset / getTexture3DDimensions(texture));
 }
 
-float4 tfetch2DLod(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float2 texCoord, float2 offset, float lod)
+float4 tfetch2DLod(uint resourceDescriptorIndex, uint samplerDescriptorIndex, rexTextureFetch fetch, float2 texCoord, float2 offset, float lod)
 {
     Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
     return texture.SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + offset / getTexture2DDimensions(texture), lod);
 }
 
-float4 tfetch3DLod(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 texCoord, float3 offset, bool stacked, float lod)
+float4 tfetch3DLod(uint resourceDescriptorIndex, uint samplerDescriptorIndex, rexTextureFetch fetch, float3 texCoord, float3 offset, float lod)
 {
-    if (stacked)
+    if (rexGetTextureDimension(fetch) != 2u)
     {
         Texture2DArray<float4> layers = g_Texture2DArrayDescriptorHeap[resourceDescriptorIndex];
         return layers.SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], getStackedCoordinate(texCoord, offset, getTexture2DArrayDimensions(layers)), lod);
@@ -70,15 +70,15 @@ float4 tfetch3DLod(uint resourceDescriptorIndex, uint samplerDescriptorIndex, fl
     return texture.SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + offset / getTexture3DDimensions(texture), lod);
 }
 
-float4 tfetch2DBias(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float2 texCoord, float2 offset, float bias)
+float4 tfetch2DBias(uint resourceDescriptorIndex, uint samplerDescriptorIndex, rexTextureFetch fetch, float2 texCoord, float2 offset, float bias)
 {
     Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
     return texture.SampleBias(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + offset / getTexture2DDimensions(texture), bias);
 }
 
-float4 tfetch3DBias(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 texCoord, float3 offset, bool stacked, float bias)
+float4 tfetch3DBias(uint resourceDescriptorIndex, uint samplerDescriptorIndex, rexTextureFetch fetch, float3 texCoord, float3 offset, float bias)
 {
-    if (stacked)
+    if (rexGetTextureDimension(fetch) != 2u)
     {
         Texture2DArray<float4> layers = g_Texture2DArrayDescriptorHeap[resourceDescriptorIndex];
         return layers.SampleBias(g_SamplerDescriptorHeap[samplerDescriptorIndex], getStackedCoordinate(texCoord, offset, getTexture2DArrayDimensions(layers)), bias);
@@ -87,17 +87,17 @@ float4 tfetch3DBias(uint resourceDescriptorIndex, uint samplerDescriptorIndex, f
     return texture.SampleBias(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + offset / getTexture3DDimensions(texture), bias);
 }
 
-float4 getWeights2D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float2 texCoord, float2 offset)
+float4 getWeights2D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, rexTextureFetch fetch, float2 texCoord, float2 offset)
 {
     Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
     float2 weights = frac(texCoord * getTexture2DDimensions(texture) + (offset + (1.5 / 1024.0 - 0.5)));
     return float4(select(isnan(weights), 0.0, weights), 0.0, 0.0);
 }
 
-float4 getWeights3D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 texCoord, float3 offset, bool stacked)
+float4 getWeights3D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, rexTextureFetch fetch, float3 texCoord, float3 offset)
 {
     float3 dimensions;
-    if (stacked)
+    if (rexGetTextureDimension(fetch) != 2u)
     {
         dimensions = getTexture2DArrayDimensions(g_Texture2DArrayDescriptorHeap[resourceDescriptorIndex]);
     }
@@ -135,19 +135,19 @@ float3 getCubeDirection(float3 texCoord, float3 offset, float2 dimensions)
     return float3(side * st.x, -st.y, side);
 }
 
-float4 tfetchCube(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 texCoord, float3 offset)
+float4 tfetchCube(uint resourceDescriptorIndex, uint samplerDescriptorIndex, rexTextureFetch fetch, float3 texCoord, float3 offset)
 {
     TextureCube<float4> texture = g_TextureCubeDescriptorHeap[resourceDescriptorIndex];
     return texture.Sample(g_SamplerDescriptorHeap[samplerDescriptorIndex], getCubeDirection(texCoord, offset, getTextureCubeDimensions(texture)));
 }
 
-float4 tfetchCubeLod(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 texCoord, float3 offset, float lod)
+float4 tfetchCubeLod(uint resourceDescriptorIndex, uint samplerDescriptorIndex, rexTextureFetch fetch, float3 texCoord, float3 offset, float lod)
 {
     TextureCube<float4> texture = g_TextureCubeDescriptorHeap[resourceDescriptorIndex];
     return texture.SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], getCubeDirection(texCoord, offset, getTextureCubeDimensions(texture)), lod);
 }
 
-float4 tfetchCubeBias(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 texCoord, float3 offset, float bias)
+float4 tfetchCubeBias(uint resourceDescriptorIndex, uint samplerDescriptorIndex, rexTextureFetch fetch, float3 texCoord, float3 offset, float bias)
 {
     TextureCube<float4> texture = g_TextureCubeDescriptorHeap[resourceDescriptorIndex];
     return texture.SampleBias(g_SamplerDescriptorHeap[samplerDescriptorIndex], getCubeDirection(texCoord, offset, getTextureCubeDimensions(texture)), bias);

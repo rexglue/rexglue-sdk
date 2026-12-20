@@ -15,7 +15,10 @@
 #include <cctype>
 #include <format>
 
+#include <rex/xenos/fetch.h>
+
 #include "shadergen/hlsl_alu_code_emitter.h"
+#include "shadergen/hlsl_texture_fetch.h"
 
 namespace rex::xenos {
 
@@ -425,6 +428,12 @@ const VertexInputBinding* ShaderBindingLayout::FindVertexInput(u64 shader_hash, 
   return nullptr;
 }
 
+u32 GetTextureFetchSlotCount(const ShaderBindingLayout& layout) {
+  const SharedConstant* constants = layout.FindSharedConstant(kTextureFetchConstantsName);
+  constexpr u32 kWordsPerSlot = sizeof(TextureFetch) / sizeof(u32);
+  return constants ? constants->count * 4 / kWordsPerSlot : 0;
+}
+
 ShaderBindingLayout MakeReferenceLayout() {
   ShaderBindingLayout layout;
   layout.vertex_constants = {"VertexShaderConstants", "VertexShaderConstants", "b0, space4"};
@@ -434,10 +443,10 @@ ShaderBindingLayout MakeReferenceLayout() {
       {"g_HalfPixelOffset", SharedConstantType::kFloat2, 288, 0},
       {"g_AlphaTestReference", SharedConstantType::kFloat, 296, 0},
       {"g_AlphaTestFunction", SharedConstantType::kUint, 300, 0},
-      {"g_StackedTextureMask", SharedConstantType::kUint, 304, 0},
       {"g_VertexIndexOffset", SharedConstantType::kInt, 308, 0},
       {"g_VertexIndexMin", SharedConstantType::kUint, 312, 0},
       {"g_VertexIndexMax", SharedConstantType::kUint, 316, 0},
+      {std::string(kTextureFetchConstantsName), SharedConstantType::kUint4, 320, 24},
   };
 
   u32 location = 0;
@@ -465,7 +474,7 @@ ShaderBindingLayout MakeReferenceLayout() {
 std::string_view GetReferenceShaderHeader() {
   static const std::string kHeader =
       std::string(kReferenceShaderArithmetic) + gpu::RenderALUFunctions() +
-      std::string(kReferenceShaderTexture);
+      gpu::RenderTextureFetchFunctions() + std::string(kReferenceShaderTexture);
   return kHeader;
 }
 

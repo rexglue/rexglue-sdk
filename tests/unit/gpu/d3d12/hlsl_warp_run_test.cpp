@@ -233,7 +233,7 @@ void main(
 REX_TEST_CASE("The HLSL shared block reaches a shader at the offsets of the generated struct",
               "[gpu]") {
   ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
-  layout.interpolators.resize(4);
+  layout.interpolators.resize(5);
   HLSLWARPDevice device(layout);
   HLSLCompiler compiler(layout);
 
@@ -257,7 +257,8 @@ REX_TEST_CASE("The HLSL shared block reaches a shader at the offsets of the gene
   shared.Set("g_HalfPixelOffset", half_pixel);
   shared.Set("g_AlphaTestReference", u32{0x00000002});
   shared.Set("g_AlphaTestFunction", u32{0x80000003});
-  shared.Set("g_StackedTextureMask", u32{0x00C0FFEE});
+  const Bits4 fetch_row = {0x7F800001, 0x00000001, 0x80000000, 0x0000FFEE};
+  shared.Set("g_TextureFetchConstants", fetch_row, 23);
   shared.Set("g_VertexIndexOffset", u32{0xFFFFFFF0});
   shared.Set("g_VertexIndexMin", u32{0x7F800002});
   shared.Set("g_VertexIndexMax", u32{0x00FFFFFF});
@@ -282,14 +283,16 @@ void main(
     out float4 oTexCoord0 : TEXCOORD0,
     out float4 oTexCoord1 : TEXCOORD1,
     out float4 oTexCoord2 : TEXCOORD2,
-    out float4 oTexCoord3 : TEXCOORD3)
+    out float4 oTexCoord3 : TEXCOORD3,
+    out float4 oTexCoord4 : TEXCOORD4)
 {
     oPos = asfloat(g_BooleansArray[0]);
     oTexCoord0 = asfloat(g_BooleansArray[1]);
     oTexCoord1 = float4(g_HalfPixelOffset, g_AlphaTestReference, asfloat(g_AlphaTestFunction));
-    oTexCoord2 = asfloat(uint4(g_StackedTextureMask, asuint(g_VertexIndexOffset),
+    oTexCoord2 = asfloat(uint4(g_AlphaTestFunction, asuint(g_VertexIndexOffset),
                                g_VertexIndexMin, g_VertexIndexMax));
     oTexCoord3 = asfloat(uint4(texture2DIndex, texture3DIndex, textureCubeIndex, samplerIndex));
+    oTexCoord4 = asfloat(g_TextureFetchConstants[23]);
 }
 )",
       ShaderContainerType::kVertex);
@@ -301,8 +304,9 @@ void main(
   CheckBits(booleans[0], vertices[0][0], 0);
   CheckBits(booleans[1], vertices[0][1], 1);
   CheckBits({half_pixel[0], half_pixel[1], 0x00000002, 0x80000003}, vertices[0][2], 2);
-  CheckBits({0x00C0FFEE, 0xFFFFFFF0, 0x7F800002, 0x00FFFFFF}, vertices[0][3], 3);
+  CheckBits({0x80000003, 0xFFFFFFF0, 0x7F800002, 0x00FFFFFF}, vertices[0][3], 3);
   CheckBits({0x11111111, 0x22222222, 0x33333333, 0x44444444}, vertices[0][4], 4);
+  CheckBits(fetch_row, vertices[0][5], 5);
 }
 
 REX_TEST_CASE("An HLSL float vertex attribute reaches the stream output with its bits", "[gpu]") {

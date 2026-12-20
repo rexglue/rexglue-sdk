@@ -35,6 +35,13 @@ inline constexpr std::string_view kReferenceShaderHeaderName = "rexglue_shader.h
  */
 inline constexpr std::string_view kSharedConstantsShaderName = "shared_constants.hlsli";
 
+/**
+ * The name of the shared constant that holds the fetch constants of the texture slots. It is an
+ * array of `uint4` rows that holds the six dwords of each slot one after the other, in host byte
+ * order, as one copy of the fetch constant registers of the console.
+ */
+inline constexpr std::string_view kTextureFetchConstantsName = "g_TextureFetchConstants";
+
 /** The type of one value of the shared block. */
 enum class SharedConstantType : u8 {
   kFloat,
@@ -459,14 +466,25 @@ struct ShaderBindingLayout {
 [[nodiscard]] Result<void> CheckSharedConstants(const ShaderBindingLayout& layout);
 
 /**
+ * Returns the number of texture slots whose six fetch constant dwords fit in the rows of the
+ * shared constant `g_TextureFetchConstants`.
+ *
+ * @param layout The layout.
+ * @return The slot count, or 0 when the table has no such entry or the entry is not an array.
+ */
+[[nodiscard]] u32 GetTextureFetchSlotCount(const ShaderBindingLayout& layout);
+
+/**
  * Returns the layout that reproduces the shape of the XenosRecomp output.
  *
- * The shared constant table holds the entries the emitted code reads by name. A vertex shader
- * computes the vertex index of the console as `SV_VertexID` plus `g_VertexIndexOffset`, cut to 24
- * bits and limited to the range from `g_VertexIndexMin` to `g_VertexIndexMax`. The host sets the
- * three entries from the index offset and the index limits of the draw, and draws with a base
- * vertex of 0 and a first vertex of 0 on Direct3D 12 and on Vulkan. `SV_VertexID` is then the value
- * from the index buffer, or the number of the vertex in a draw without an index buffer, on both.
+ * The shared constant table holds the entries the emitted code reads by name. The entry
+ * `g_TextureFetchConstants` holds the fetch constants of 16 slots, which texture fetches read. A
+ * vertex shader computes the vertex index of the console as `SV_VertexID` plus
+ * `g_VertexIndexOffset`, cut to 24 bits and limited to the range from `g_VertexIndexMin` to
+ * `g_VertexIndexMax`. The host sets the three entries from the index offset and the index limits of
+ * the draw, and draws with a base vertex of 0 and a first vertex of 0 on Direct3D 12 and on Vulkan.
+ * `SV_VertexID` is then the value from the index buffer, or the number of the vertex in a draw
+ * without an index buffer, on both.
  */
 [[nodiscard]] ShaderBindingLayout MakeReferenceLayout();
 

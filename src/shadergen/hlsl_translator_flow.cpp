@@ -355,8 +355,9 @@ std::string_view HLSLShaderTranslator::GetMissingSharedConstant() const {
       }
     }
   }
-  if (reads_stacked_texture_mask_ && !layout_.FindSharedConstant(kStackedTextureMask)) {
-    return kStackedTextureMask;
+  if (reads_texture_fetch_constants_ &&
+      !layout_.FindSharedConstant(xenos::kTextureFetchConstantsName)) {
+    return xenos::kTextureFetchConstantsName;
   }
   return {};
 }

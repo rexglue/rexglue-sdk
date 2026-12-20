@@ -80,6 +80,15 @@ void HLSLShaderTranslator::ProcessTextureFetchInstruction(
         instr.operands[1].storage_index, slot_count - 1));
     return;
   }
+  reads_texture_fetch_constants_ = true;
+  const u32 fetch_slot_count = xenos::GetTextureFetchSlotCount(layout_);
+  if (layout_.FindSharedConstant(xenos::kTextureFetchConstantsName) &&
+      instr.operands[1].storage_index >= fetch_slot_count) {
+    Refuse(std::format(
+        "texture fetch from fetch constant {}, the shared constant {} holds {} slots",
+        instr.operands[1].storage_index, xenos::kTextureFetchConstantsName, fetch_slot_count));
+    return;
+  }
 
   // A 1D texture is a 2D texture of height 1, as Xenia binds it, so it reads the 2D table.
   u32 dimension_index = 0;
@@ -158,13 +167,9 @@ void HLSLShaderTranslator::ProcessTextureFetchInstruction(
                         FormatFloat(is_1d ? 0.0f : attributes.offset_y))
           : std::format("float3({}, {}, {})", FormatFloat(attributes.offset_x),
                         FormatFloat(attributes.offset_y), FormatFloat(attributes.offset_z));
-  if (dimension_index == 1) {
-    reads_stacked_texture_mask_ = true;
-    offset += std::format(", ({} & 0x{:08X}u) != 0u", kStackedTextureMask,
-                          u32{1} << instr.operands[1].storage_index);
-  }
-  std::string expression = std::format("{}{}({}, {}, {}, {}{})", function, lod_suffix, resource,
-                                       sampler, coordinate, offset, lod_argument);
+  std::string expression =
+      std::format("{}{}({}, {}, REX_TEXTURE_FETCH({}), {}, {}{})", function, lod_suffix, resource,
+                  sampler, instr.operands[1].storage_index, coordinate, offset, lod_argument);
   // A 1D texture has weights along x only.
   if (is_1d && is_weights) {
     expression = std::format("float4({}.x, 0.0, 0.0, 0.0)", expression);

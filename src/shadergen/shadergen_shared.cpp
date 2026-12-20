@@ -15,6 +15,8 @@
 #include <string_view>
 #include <vector>
 
+#include <rex/xenos/fetch.h>
+
 namespace rexglue::cli {
 
 namespace {
@@ -34,6 +36,23 @@ std::string_view GetScalarName(SharedConstantType type) {
 std::string GetCppScalarName(SharedConstantType type) {
   const std::string_view scalar = GetScalarName(type);
   return scalar == "float" ? "f32" : scalar == "uint" ? "u32" : "i32";
+}
+
+/** The words of one texture fetch constant, which the macro `REX_TEXTURE_FETCH_WORD` indexes. */
+constexpr u32 kTextureFetchWords = sizeof(rex::xenos::TextureFetch) / sizeof(u32);
+
+/**
+ * The macro that reads one dword of a texture fetch constant from the rows of the shared constant.
+ * Slot s holds its dwords from dword 6 * s of the array, four dwords to a row.
+ */
+std::string RenderTextureFetchWordMacro(const SharedConstant& constant, bool is_vulkan) {
+  const std::string index = std::format("((slot) * {}u + (word))", kTextureFetchWords);
+  const std::string row = std::format("{} / 4u", index);
+  const std::string component = std::format("{} % 4u", index);
+  return is_vulkan ? std::format("#define REX_TEXTURE_FETCH_WORD(slot, word) ({}({})[{}])\n",
+                                 constant.name, row, component)
+                   : std::format("#define REX_TEXTURE_FETCH_WORD(slot, word) ({}[{}][{}])\n",
+                                 constant.name, row, component);
 }
 
 std::vector<const SharedConstant*> SortByOffset(const rex::xenos::ShaderBindingLayout& layout) {
@@ -69,6 +88,12 @@ rex::Result<std::string> RenderSharedConstantsShader(
                          constant->name, type, layout.shared_push_member, constant->offset);
     }
   }
+  const SharedConstant* fetch_constants =
+      layout.FindSharedConstant(rex::xenos::kTextureFetchConstantsName);
+  const bool has_fetch_words = fetch_constants && fetch_constants->count;
+  if (has_fetch_words) {
+    out += "\n" + RenderTextureFetchWordMacro(*fetch_constants, true);
+  }
   out += "\n#else\n\n";
   out += "#define REX_SHARED_CONSTANT_MEMBERS";
   for (size_t i = 0; i < sorted.size(); ++i) {
@@ -85,7 +110,11 @@ rex::Result<std::string> RenderSharedConstantsShader(
     }
     out += std::format(" \\\n    {}", member);
   }
-  out += "\n\n#endif\n\n";
+  out += "\n";
+  if (has_fetch_words) {
+    out += "\n" + RenderTextureFetchWordMacro(*fetch_constants, false);
+  }
+  out += "\n#endif\n\n";
   out += "#endif\n";
   return out;
 }
@@ -130,6 +159,9 @@ rex::Result<std::string> RenderSharedConstantsHeader(
   out += "struct SharedConstants {\n" + members + "};\n\n";
   out += asserts;
   out += std::format("static_assert(sizeof(SharedConstants) == {});\n\n", position);
+  if (const u32 slots = rex::xenos::GetTextureFetchSlotCount(layout)) {
+    out += std::format("inline constexpr u32 kTextureFetchConstantSlots = {};\n\n", slots);
+  }
 
   for (const rex::xenos::VertexInputBinding& input : layout.vertex_inputs) {
     std::string_view semantic;
