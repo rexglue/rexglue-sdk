@@ -28,9 +28,6 @@ void GetSubresourcesFromFetchConstant(const xenos::TextureFetch& fetch, u32* wid
   u32 depth_or_array_size_minus_1 = 0;
   switch (fetch.dimension) {
     case xenos::DataDimension::k1D:
-      REX_ASSERT(!fetch.stacked);
-      REX_ASSERT(!fetch.tiled);
-      REX_ASSERT(!fetch.packed_mips);
       width_minus_1 = fetch.size_1d.width;
       break;
     case xenos::DataDimension::k2DOrStacked:
@@ -39,14 +36,11 @@ void GetSubresourcesFromFetchConstant(const xenos::TextureFetch& fetch, u32* wid
       depth_or_array_size_minus_1 = fetch.stacked ? fetch.size_2d.stack_depth : 0;
       break;
     case xenos::DataDimension::k3D:
-      REX_ASSERT(!fetch.stacked);
       width_minus_1 = fetch.size_3d.width;
       height_minus_1 = fetch.size_3d.height;
       depth_or_array_size_minus_1 = fetch.size_3d.depth;
       break;
     case xenos::DataDimension::kCube:
-      REX_ASSERT(!fetch.stacked);
-      REX_ASSERT(fetch.size_2d.stack_depth == 5);
       width_minus_1 = fetch.size_2d.width;
       height_minus_1 = fetch.size_2d.height;
       depth_or_array_size_minus_1 = 5;

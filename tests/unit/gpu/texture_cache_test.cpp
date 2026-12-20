@@ -690,3 +690,159 @@ REX_TEST_CASE_METHOD(Fixture, "Signed components next to linear ones have their 
   CHECK(cache.BoundTexture(0) != nullptr);
   CHECK(cache.BoundSignedTexture(0) == nullptr);
 }
+
+REX_TEST_CASE_METHOD(Fixture, "Texture fetch validation rejects corrupt and out-of-bounds keys",
+                     "[gpu]") {
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  TestTextureCache cache(registers, settings, shared);
+
+  auto validate = [&cache](const rex::xenos::TextureFetch& fetch) {
+    TestTextureCache::TextureKey key;
+    cache.GetTextureKeyFromFetchConstant(fetch, key, nullptr);
+    return key.is_valid != 0;
+  };
+
+  auto make_valid_2d = []() {
+    rex::xenos::TextureFetch fetch = {};
+    fetch.type = rex::xenos::FetchConstantType::kTexture;
+    fetch.dimension = rex::xenos::DataDimension::k2DOrStacked;
+    fetch.format = rex::xenos::TextureFormat::k_DXT1;
+    fetch.tiled = 1;
+    fetch.pitch = 128 >> 5;
+    fetch.base_address = 0x01000;
+    fetch.size_2d.width = 127;
+    fetch.size_2d.height = 127;
+    return fetch;
+  };
+
+  // Valid 1D, 2D, 3D, Cube, and 1-bit textures pass.
+  CHECK(validate(make_valid_2d()));
+
+  auto valid_1d = make_valid_2d();
+  valid_1d.dimension = rex::xenos::DataDimension::k1D;
+  valid_1d.tiled = 0;
+  valid_1d.size_1d.width = 63;
+  CHECK(validate(valid_1d));
+
+  auto valid_1bit = make_valid_2d();
+  valid_1bit.format = rex::xenos::TextureFormat::k_1;
+  CHECK(validate(valid_1bit));
+
+  auto valid_cube = make_valid_2d();
+  valid_cube.dimension = rex::xenos::DataDimension::kCube;
+  valid_cube.size_2d.stack_depth = 5;
+  CHECK(validate(valid_cube));
+
+  auto valid_3d = make_valid_2d();
+  valid_3d.dimension = rex::xenos::DataDimension::k3D;
+  valid_3d.size_3d.width = 15;
+  valid_3d.size_3d.height = 15;
+  valid_3d.size_3d.depth = 15;
+  CHECK(validate(valid_3d));
+
+  // Unbound / zero-address fetch constants are ignored cleanly without asserting.
+  rex::xenos::TextureFetch zero_cube = {};
+  zero_cube.dimension = rex::xenos::DataDimension::kCube;
+  CHECK_FALSE(validate(zero_cube));
+
+  // Invalid dimension flag combinations must be rejected without tripping assertions.
+  auto bad_cube_depth = valid_cube;
+  bad_cube_depth.size_2d.stack_depth = 3;
+  CHECK_FALSE(validate(bad_cube_depth));
+
+  auto bad_cube_stacked = valid_cube;
+  bad_cube_stacked.stacked = 1;
+  CHECK_FALSE(validate(bad_cube_stacked));
+
+  auto bad_3d_stacked = valid_3d;
+  bad_3d_stacked.stacked = 1;
+  CHECK_FALSE(validate(bad_3d_stacked));
+
+  auto bad_1d_stacked = valid_1d;
+  bad_1d_stacked.stacked = 1;
+  CHECK_FALSE(validate(bad_1d_stacked));
+
+  auto bad_1d_tiled = valid_1d;
+  bad_1d_tiled.tiled = 1;
+  CHECK_FALSE(validate(bad_1d_tiled));
+
+  auto bad_1d_packed = valid_1d;
+  bad_1d_packed.packed_mips = 1;
+  CHECK_FALSE(validate(bad_1d_packed));
+
+  auto bad_1d_wide = valid_1d;
+  bad_1d_wide.size_1d.width = rex::xenos::kTexture2DCubeMaxWidthHeight;
+  CHECK_FALSE(validate(bad_1d_wide));
+
+  // Direct subresource queries (used by backend GetSamplerParameters) must not assert either.
+  for (const auto& invalid : {bad_cube_depth, bad_cube_stacked, bad_3d_stacked, bad_1d_stacked,
+                              bad_1d_tiled, bad_1d_packed}) {
+    rex::u32 mip_min_level = 0, mip_max_level = 0;
+    rex::xenos::GetSubresourcesFromFetchConstant(invalid, nullptr, nullptr, nullptr, nullptr,
+                                                 nullptr, &mip_min_level, &mip_max_level);
+    CHECK(mip_min_level <= mip_max_level);
+  }
+
+  // Huge 2D stacked texture whose guest footprint overflows 512 MB and 32-bit stride.
+  auto huge_stacked = make_valid_2d();
+  huge_stacked.format = rex::xenos::TextureFormat::k_32_32_32_32_FLOAT;
+  huge_stacked.stacked = 1;
+  huge_stacked.size_2d.width = 8191;
+  huge_stacked.size_2d.height = 8191;
+  huge_stacked.size_2d.stack_depth = 63;
+  huge_stacked.pitch = 511;
+  CHECK_FALSE(validate(huge_stacked));
+
+  // Narrow stacked 2D texture with huge pitch whose padded stride overflows 32-bit even though
+  // the unpadded texel footprint is only 256 MB.
+  auto huge_pitch_stacked = huge_stacked;
+  huge_pitch_stacked.size_2d.width = 31;
+  CHECK_FALSE(validate(huge_pitch_stacked));
+
+  // Narrow 3D texture with huge pitch whose padded 3D stride overflows 32-bit.
+  auto huge_pitch_3d = valid_3d;
+  huge_pitch_3d.format = rex::xenos::TextureFormat::k_32_32_32_32_FLOAT;
+  huge_pitch_3d.size_3d.width = 15;
+  huge_pitch_3d.size_3d.height = 2047;
+  huge_pitch_3d.size_3d.depth = 1023;
+  huge_pitch_3d.pitch = 511;
+  CHECK_FALSE(validate(huge_pitch_3d));
+
+  // Mip-only packed-level-0 3D texture whose packed tail uses base strides and overflows 32-bit.
+  auto huge_packed_3d_mips = valid_3d;
+  huge_packed_3d_mips.format = rex::xenos::TextureFormat::k_32_32_32_32_FLOAT;
+  huge_packed_3d_mips.base_address = 0;
+  huge_packed_3d_mips.mip_address = 0x01000;
+  huge_packed_3d_mips.mip_min_level = 1;
+  huge_packed_3d_mips.mip_max_level = 10;
+  huge_packed_3d_mips.packed_mips = 1;
+  huge_packed_3d_mips.size_3d.width = 15;
+  huge_packed_3d_mips.size_3d.height = 15;
+  huge_packed_3d_mips.size_3d.depth = 1023;
+  huge_packed_3d_mips.pitch = 511;
+  CHECK_FALSE(validate(huge_packed_3d_mips));
+
+  // Base level extending past the 512 MB physical RAM ceiling.
+  auto base_oob = make_valid_2d();
+  base_oob.format = rex::xenos::TextureFormat::k_8_8_8_8;
+  base_oob.base_address = 0x1FFFF;  // last 4 KB page of 512 MB
+  base_oob.size_2d.width = 1023;
+  base_oob.size_2d.height = 1023;
+  base_oob.pitch = 1024 >> 5;
+  CHECK_FALSE(validate(base_oob));
+
+  // Mip chain extending past the 512 MB physical RAM ceiling.
+  auto mip_oob = make_valid_2d();
+  mip_oob.format = rex::xenos::TextureFormat::k_8_8_8_8;
+  mip_oob.base_address = 0x01000;
+  mip_oob.mip_address = 0x1FFFF;  // last 4 KB page of 512 MB
+  mip_oob.mip_max_level = 10;
+  mip_oob.size_2d.width = 1023;
+  mip_oob.size_2d.height = 1023;
+  mip_oob.pitch = 1024 >> 5;
+  CHECK_FALSE(validate(mip_oob));
+}
