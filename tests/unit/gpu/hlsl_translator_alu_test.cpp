@@ -188,7 +188,8 @@ REX_TEST_CASE("The maxa operation sets the address register", "[gpu][shader][hls
   const Emitted exact = EmitExact(One(VectorOp(AluVectorOpcode::kMaxA)));
   REQUIRE(exact.ok);
   CHECK_HAS(exact.text, "v = rexMax(va, vb);");
-  CHECK_STATEMENT(exact.text, "a0 = rexAddress(floor(va.w + 0.5));");
+  CHECK_STATEMENT(exact.text,
+                  "a0 = rexAddress(floor(asfloat(rexAddBits(asuint(va.w), 0x3F000000u))));");
 }
 
 REX_TEST_CASE("The address register is limited to -256 and 256 and is -256 for a NaN",
@@ -494,7 +495,11 @@ REX_TEST_CASE("The scalar maxas operations set the address register", "[gpu][sha
   CHECK_STATEMENT(floored.text, "a0 = rexAddress(floor(sa));");
   const Emitted exact = EmitExact(One(ScalarOp(AluScalarOpcode::kMaxAs)));
   REQUIRE(exact.ok);
-  CHECK_STATEMENT(exact.text, "a0 = rexAddress(floor(sa + 0.5));");
+  CHECK_STATEMENT(exact.text,
+                  "a0 = rexAddress(floor(asfloat(rexAddBits(asuint(sa), 0x3F000000u))));");
+  const Emitted exact_floored = EmitExact(One(ScalarOp(AluScalarOpcode::kMaxAsf)));
+  REQUIRE(exact_floored.ok);
+  CHECK_STATEMENT(exact_floored.text, "a0 = rexAddress(floor(sa));");
 }
 
 REX_TEST_CASE("A scalar operation with a constant takes the constant as its left operand",

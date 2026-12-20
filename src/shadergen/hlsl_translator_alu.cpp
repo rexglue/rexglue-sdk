@@ -113,7 +113,13 @@ void HLSLShaderTranslator::AddKill(const char* condition, std::vector<std::strin
 }
 
 std::string HLSLShaderTranslator::AddressFrom(const std::string& value, bool add_half) const {
-  return std::format("rexAddress(floor({}{}))", value, add_half ? " + 0.5" : "");
+  if (!add_half) {
+    return std::format("rexAddress(floor({}))", value);
+  }
+  if (is_exact_) {
+    return std::format("rexAddress(floor(asfloat(rexAddBits(asuint({}), 0x3F000000u))))", value);
+  }
+  return std::format("rexAddress(floor({} + 0.5))", value);
 }
 
 namespace {
