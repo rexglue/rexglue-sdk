@@ -5,7 +5,7 @@ ReXGlue is an experimental toolset for studying Xbox 360 software and hardware. 
 !!! note "Purpose"
     ReXGlue is for education and research. It is not a tool for porting, cloning or redistributing existing games. The SDK contains no game code or data. Use it only with executables you have the right to use.
 
-The SDK has build presets for Windows, Linux and macOS, each for x86-64 and ARM64. Graphics run on Direct3D 12 (Windows) or Vulkan.
+The SDK has build presets for Windows, Linux and macOS, each for x86-64 and ARM64, and one for Android on ARM64 (see [Android](android.md)). Graphics run on Direct3D 12 (Windows) or Vulkan.
 
 The diagram shows the two stages, the build and the run. The [Glossary](reference/glossary.md) explains guest, host, title and the other SDK terms.
 

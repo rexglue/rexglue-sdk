@@ -180,6 +180,10 @@ REX_DECLARE_INTERFACE(IUISystem, 6)
   /**
    * Returns the window's native handles, for a project that presents with its own renderer, or
    * kNotFound when the window is not open.
+   *
+   * On Android the window is an ANativeWindow. The app loses it in the background and has
+   * another one after its return. The result has the type kNone while the app has no window
+   * surface. Call this again after each kMinimized and kRestored event.
    */
   [[nodiscard]] virtual Result<NativeWindow> GetNativeWindow() const = 0;
 

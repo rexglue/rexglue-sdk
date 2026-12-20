@@ -74,7 +74,7 @@ The `rexglue` tool is distributed under GPL 2.0 or later, because it includes th
 
 - A game built with the SDK does not link this code. The SDK libraries and the runtime stay under the SDK license.
 - The configure fails when a target other than the codegen library, the `rexglue` tool and the test executables links the disassembler or the codegen library, directly or through other targets.
-- The install puts the license text in `bin/rexglue-COPYING.txt` and `licenses/disasm/COPYING`, and the notice in `bin/rexglue-NOTICE.txt`.
+- The install puts the license text in `bin/rexglue-COPYING.txt` and `licenses/disasm/COPYING`, and the notice in `bin/rexglue-NOTICE.txt`. An [Android package](../android.md#package-layout) has the tool in `host/bin`, and the two `rexglue-` files are in that folder.
 - The corresponding source is the public repository [rexglue/rexglue-sdk](https://github.com/rexglue/rexglue-sdk) at the release tag.
 
 ## Other Remarks

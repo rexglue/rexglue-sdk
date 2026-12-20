@@ -17,6 +17,12 @@ The audio system plays through the driver that `apu.driver` selects. The result 
 
 See [Driver Modules](../appendix/binaries-and-modules.md#driver-modules) for the audio driver module.
 
+When the SDL3 driver opens a device, it logs one line at info level in the `apu` category. The line gives the SDL audio driver, the device name, the sample rate, the channel count and the buffer size in sample frames.
+
+```
+SDL <driver> device '<name>' plays <rate> Hz, <channels> channels, <frames> sample frames per buffer
+```
+
 ### Streams and Frames
 
 A client of the audio system opens a stream and submits frames to it. A frame is 256 samples on each of six channels at 48000 Hz, in this order:

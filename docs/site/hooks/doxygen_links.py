@@ -39,6 +39,7 @@ PAGE_LINKS = {
     "rexglue_embed_metadata": "reference/cmake.md#rexglue_embed_metadata",
     "rexglue_setup_host_library": "reference/cmake.md#rexglue_setup_host_library",
     "rexglue_apply_recomp_settings": "reference/cmake.md#rexglue_apply_recomp_settings",
+    "rexglue_add_android_apk": "reference/cmake.md#rexglue_add_android_apk",
     "REXGLUE_RECOMP_OPTIMIZATION": "reference/cmake.md#cache-variables",
     "REXGLUE_RECOMP_DEBUG_INFO": "reference/cmake.md#cache-variables",
     "REXGLUE_RECOMP_MAX_FILE_SIZE": "reference/cmake.md#cache-variables",
