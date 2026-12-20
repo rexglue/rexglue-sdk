@@ -18,19 +18,22 @@ set(SHADERGEN_SOURCES
     run_process.cpp
 )
 
-# The reference shader header is read from rexglue_shader.hlsli and written into a raw string
-# literal that shader_binding_layout.cpp includes.
-set(REFERENCE_SHADER_HEADER_FILE "${CMAKE_CURRENT_SOURCE_DIR}/rexglue_shader.hlsli")
-set_property(
-  DIRECTORY
-  APPEND
-  PROPERTY CMAKE_CONFIGURE_DEPENDS "${REFERENCE_SHADER_HEADER_FILE}"
-)
-file(READ "${REFERENCE_SHADER_HEADER_FILE}" REXGLUE_REFERENCE_SHADER_HEADER)
-configure_file(
-  reference_shader_header.inc.in
-  "${CMAKE_CURRENT_BINARY_DIR}/generated/reference_shader_header.inc" @ONLY
-)
+# The two parts of the reference shader header are read from rexglue_shader_arithmetic.hlsli and
+# rexglue_shader_texture.hlsli and written into raw string literals that shader_binding_layout.cpp
+# includes.
+foreach (reference_part arithmetic texture)
+  set(REFERENCE_PART_FILE "${CMAKE_CURRENT_SOURCE_DIR}/rexglue_shader_${reference_part}.hlsli")
+  set_property(
+    DIRECTORY
+    APPEND
+    PROPERTY CMAKE_CONFIGURE_DEPENDS "${REFERENCE_PART_FILE}"
+  )
+  file(READ "${REFERENCE_PART_FILE}" REXGLUE_REFERENCE_SHADER_PART)
+  configure_file(
+    reference_shader_part.inc.in
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/reference_shader_${reference_part}.inc" @ONLY
+  )
+endforeach ()
 
 add_library(rexshadergen-objects OBJECT ${SHADERGEN_SOURCES})
 set_target_properties(rexshadergen-objects PROPERTIES POSITION_INDEPENDENT_CODE ON)

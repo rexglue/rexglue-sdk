@@ -84,8 +84,12 @@ constexpr std::array<UsageNames, 14> kUsageNames = {{
     {"SAMPLE", "Sample"},
 }};
 
-constexpr std::string_view kReferenceShaderHeader =
-#include "reference_shader_header.inc"
+constexpr std::string_view kReferenceShaderArithmetic =
+#include "reference_shader_arithmetic.inc"
+    ;
+
+constexpr std::string_view kReferenceShaderTexture =
+#include "reference_shader_texture.inc"
     ;
 
 /** The DXGI_FORMAT and the VkFormat value of one host vertex attribute format. */
@@ -460,7 +464,8 @@ ShaderBindingLayout MakeReferenceLayout() {
 
 std::string_view GetReferenceShaderHeader() {
   static const std::string kHeader =
-      std::string(kReferenceShaderHeader) + gpu::RenderALUFunctions();
+      std::string(kReferenceShaderArithmetic) + gpu::RenderALUFunctions() +
+      std::string(kReferenceShaderTexture);
   return kHeader;
 }
 
