@@ -122,7 +122,7 @@ REX_TEST_CASE("A float constant takes the name and the register of the constant 
   alu.src1_temp = false;
   const Emitted emitted = Emit(One(alu), fixture);
   REQUIRE(emitted.ok);
-  CHECK_HAS(emitted.text, "v = g_Color + r1;");
+  CHECK_HAS(emitted.text, "v = asfloat(rexAddBits(asuint(g_Color), asuint(r1)));");
   CHECK_HAS(emitted.text,
             "#define g_Color vk::RawBufferLoad<float4>(g_PushConstants.VertexShaderConstants + "
             "64, 0x10)");
@@ -151,7 +151,7 @@ REX_TEST_CASE("An element of a constant array reads by its offset from the first
   alu.src1_temp = false;
   const Emitted emitted = Emit(One(alu), fixture);
   REQUIRE(emitted.ok);
-  CHECK_HAS(emitted.text, "v = g_Matrix(2) * r1;");
+  CHECK_HAS(emitted.text, "v = asfloat(rexMulBits(asuint(g_Matrix(2)), asuint(r1)));");
   CHECK_STATEMENT(emitted.text,
                   "#define g_Matrix(INDEX) vk::RawBufferLoad<float4>(g_PushConstants."
                   "VertexShaderConstants + (10 + (INDEX)) * 16, 0x10)");
@@ -175,7 +175,10 @@ REX_TEST_CASE("A relative constant read indexes the whole constant file of the s
     const Emitted emitted = Emit(One(alu), fixture);
     REQUIRE(emitted.ok);
     const std::string_view member = pixel ? "PixelShaderConstants" : "VertexShaderConstants";
-    CHECK_STATEMENT(emitted.text, "v = rexReadConstantFile(a0 + 20) * r1;");
+    CHECK_STATEMENT(emitted.text,
+                    pixel ? "v = rexMul(rexReadConstantFile(a0 + 20), r1);"
+                          : "v = asfloat(rexMulBits(asuint(rexReadConstantFile(a0 + 20)), "
+                            "asuint(r1)));");
     CHECK_LACKS(emitted.text, "g_Pair");
     const std::string_view entry_256 =
         pixel ? "\tif (entry == 256u)\n"
@@ -283,9 +286,10 @@ REX_TEST_CASE("The named constants of a shader with a relative read are entries 
   program.AddBody(raw);
   const Emitted emitted = Emit(program, fixture);
   REQUIRE(emitted.ok);
-  CHECK_STATEMENT(emitted.text, "v = rexReadConstantFile(a0 + 10) + r1;");
-  CHECK_STATEMENT(emitted.text, "v = g_Color * g_Matrix(2);");
-  CHECK_STATEMENT(emitted.text, "v = c30 + r1;");
+  CHECK_STATEMENT(emitted.text,
+                  "v = asfloat(rexAddBits(asuint(rexReadConstantFile(a0 + 10)), asuint(r1)));");
+  CHECK_STATEMENT(emitted.text, "v = asfloat(rexMulBits(asuint(g_Color), asuint(g_Matrix(2))));");
+  CHECK_STATEMENT(emitted.text, "v = asfloat(rexAddBits(asuint(c30), asuint(r1)));");
   CHECK_STATEMENT(emitted.text, "float4 g_ConstantFile[256] : packoffset(c0);");
   CHECK_STATEMENT(emitted.text, "#define g_Color g_ConstantFile[4]");
   CHECK_STATEMENT(emitted.text, "#define g_Matrix(INDEX) g_ConstantFile[10 + (INDEX)]");
@@ -307,7 +311,7 @@ REX_TEST_CASE("A pixel constant array in the last registers of the file is read"
   alu.src1_temp = false;
   const Emitted emitted = Emit(One(alu), fixture);
   REQUIRE(emitted.ok);
-  CHECK_STATEMENT(emitted.text, "v = g_Far(1) * r1;");
+  CHECK_STATEMENT(emitted.text, "v = rexMul(g_Far(1), r1);");
   CHECK_STATEMENT(emitted.text,
                   "#define g_Far(INDEX) vk::RawBufferLoad<float4>(g_PushConstants."
                   "PixelShaderConstants + (230 + (INDEX)) * 16, 0x10)");
@@ -329,7 +333,9 @@ REX_TEST_CASE("Every relative operand indexes with the address register", "[gpu]
   alu.const_address_register_relative = true;
   const Emitted emitted = Emit(One(alu), fixture);
   REQUIRE(emitted.ok);
-  CHECK_STATEMENT(emitted.text, "v = rexReadConstantFile(a0 + 10) + rexReadConstantFile(a0 + 13);");
+  CHECK_STATEMENT(emitted.text,
+                  "v = asfloat(rexAddBits(asuint(rexReadConstantFile(a0 + 10)), "
+                  "asuint(rexReadConstantFile(a0 + 13))));");
 }
 
 REX_TEST_CASE("A loop relative constant indexes with the loop counter", "[gpu][shader][hlsl]") {
@@ -342,7 +348,8 @@ REX_TEST_CASE("A loop relative constant indexes with the loop counter", "[gpu][s
   const Emitted emitted = Emit(One(alu), fixture);
   REQUIRE(emitted.ok);
   // Outside any loop the loop address is zero.
-  CHECK_STATEMENT(emitted.text, "v = rexReadConstantFile(0 + 11) * r1;");
+  CHECK_STATEMENT(emitted.text,
+                  "v = asfloat(rexMulBits(asuint(rexReadConstantFile(0 + 11)), asuint(r1)));");
   CHECK_LACKS(emitted.text, "loopAddress");
 }
 
@@ -356,7 +363,7 @@ REX_TEST_CASE("A literal from the container is a local constant", "[gpu][shader]
   REQUIRE(emitted.ok);
   CHECK_HAS(emitted.text,
             "float4 c20 = asfloat(uint4(0x3F800000u, 0x40000000u, 0x40400000u, 0x40800000u));");
-  CHECK_HAS(emitted.text, "v = c20 * r1;");
+  CHECK_HAS(emitted.text, "v = asfloat(rexMulBits(asuint(c20), asuint(r1)));");
 }
 
 REX_TEST_CASE("A pixel literal uses the register the microcode reads", "[gpu][shader][hlsl]") {
@@ -378,7 +385,7 @@ REX_TEST_CASE("A register with no table entry and no literal reads the stage blo
   alu.src1_temp = false;
   const Emitted emitted = Emit(One(alu));
   REQUIRE(emitted.ok);
-  CHECK_HAS(emitted.text, "v = c30 + r1;");
+  CHECK_HAS(emitted.text, "v = asfloat(rexAddBits(asuint(c30), asuint(r1)));");
   CHECK_HAS(emitted.text, "float4 c30 : packoffset(c30);");
   CHECK_HAS(emitted.text,
             "#define c30 vk::RawBufferLoad<float4>(g_PushConstants.VertexShaderConstants + 480");
@@ -395,7 +402,8 @@ REX_TEST_CASE("A relative read needs no entry in the constant table", "[gpu][sha
   for (const Fixture& test : {Fixture{}, fixture}) {
     const Emitted emitted = Emit(One(alu), test);
     REQUIRE(emitted.ok);
-    CHECK_STATEMENT(emitted.text, "v = rexReadConstantFile(a0 + 30) + r1;");
+    CHECK_STATEMENT(emitted.text,
+                    "v = asfloat(rexAddBits(asuint(rexReadConstantFile(a0 + 30)), asuint(r1)));");
     CHECK_LACKS(emitted.text, "#define c30");
     CHECK_LACKS(emitted.text, "packoffset(c30)");
   }
@@ -409,7 +417,8 @@ REX_TEST_CASE("A relative read at register 0 adds no offset", "[gpu][shader][hls
   alu.const_address_register_relative = true;
   const Emitted emitted = Emit(One(alu));
   REQUIRE(emitted.ok);
-  CHECK_STATEMENT(emitted.text, "v = rexReadConstantFile(a0) + r1;");
+  CHECK_STATEMENT(emitted.text,
+                  "v = asfloat(rexAddBits(asuint(rexReadConstantFile(a0)), asuint(r1)));");
 }
 
 REX_TEST_CASE("Dynamic register indexing is refused", "[gpu][shader][hlsl]") {
@@ -554,15 +563,15 @@ REX_TEST_CASE("A result nothing reads is not computed", "[gpu][shader][hlsl][tri
   const Emitted emitted = EmitTrimmed(program);
   REQUIRE(emitted.ok);
   CHECK_LACKS(emitted.text, "r2");
-  CHECK_STATEMENT(emitted.text, "r4.xyzw = r0 * r1;");
-  CHECK_STATEMENT(emitted.text, "oPos.xyzw = r4 + r1;");
+  CHECK_STATEMENT(emitted.text, "r4.xyzw = asfloat(rexMulBits(asuint(r0), asuint(r1)));");
+  CHECK_STATEMENT(emitted.text, "oPos.xyzw = asfloat(rexAddBits(asuint(r4), asuint(r1)));");
 }
 
 REX_TEST_CASE("Only the components something reads are written", "[gpu][shader][hlsl][trim]") {
   Alu write = VectorOp(AluVectorOpcode::kAdd, 2);
   const Emitted emitted = EmitTrimmed(Two(write, ReadToPosition(2, AluSwizzle(kY, kZ, kZ, kY))));
   REQUIRE(emitted.ok);
-  CHECK_STATEMENT(emitted.text, "r2.yz = (r0 + r1).yz;");
+  CHECK_STATEMENT(emitted.text, "r2.yz = asfloat(rexAddBits(asuint(r0), asuint(r1))).yz;");
   CHECK_LACKS(emitted.text, "r2.xyzw");
   CHECK_LACKS(emitted.text, "r2.x ");
 }
@@ -596,14 +605,14 @@ REX_TEST_CASE("A fetch nothing reads is not emitted and its sampler is not decla
 REX_TEST_CASE("One half that writes one value assigns it", "[gpu][shader][hlsl][trim]") {
   const Emitted vector = EmitTrimmed(Two(VectorOp(AluVectorOpcode::kAdd, 2), ReadToPosition(2)));
   REQUIRE(vector.ok);
-  CHECK_STATEMENT(vector.text, "r2.xyzw = r0 + r1;");
+  CHECK_STATEMENT(vector.text, "r2.xyzw = asfloat(rexAddBits(asuint(r0), asuint(r1)));");
   CHECK_LACKS(vector.text, "float4 v;");
 
   // A scalar result into a component other than x, with nothing reading the previous scalar.
   Alu scalar = ScalarOp(AluScalarOpcode::kAdds, 2, 0b0100);
   const Emitted one = EmitTrimmed(Two(scalar, ReadToPosition(2, AluSwizzle(kZ, kZ, kZ, kZ))));
   REQUIRE(one.ok);
-  CHECK_STATEMENT(one.text, "r2.z = r1.x + r1.y;");
+  CHECK_STATEMENT(one.text, "r2.z = asfloat(rexAddBits(asuint(r1.x), asuint(r1.y)));");
   CHECK_LACKS(one.text, "float s;");
   CHECK_LACKS(one.text, "ps");
 
@@ -619,9 +628,9 @@ REX_TEST_CASE("One half that writes one value assigns it", "[gpu][shader][hlsl][
   const Emitted kept = EmitTrimmed(program);
   REQUIRE(kept.ok);
   CHECK_STATEMENT(kept.text, "float ps = 0.0;");
-  CHECK_STATEMENT(kept.text, "ps = r1.x + r1.y;");
+  CHECK_STATEMENT(kept.text, "ps = asfloat(rexAddBits(asuint(r1.x), asuint(r1.y)));");
   CHECK_STATEMENT(kept.text, "r2.z = ps;");
-  CHECK_STATEMENT(kept.text, "ps = r1.x + ps;");
+  CHECK_STATEMENT(kept.text, "ps = asfloat(rexAddBits(asuint(r1.x), asuint(ps)));");
   CHECK_STATEMENT(kept.text, "r3.x = ps;");
 }
 
@@ -636,27 +645,20 @@ REX_TEST_CASE("Two halves of one instruction keep their temporaries", "[gpu][sha
   read_both.src2_register = 3;
   const Emitted emitted = EmitTrimmed(Two(pair, read_both));
   REQUIRE(emitted.ok);
-  CHECK(InOrder(emitted.text, {"{", "float4 v;", "v = r0 * r1;", "float s;", "s = r1.x + r1.y;",
+  CHECK(InOrder(emitted.text, {"{", "float4 v;", "v = asfloat(rexMulBits(asuint(r0), asuint(r1)));",
+                               "float s;", "s = asfloat(rexAddBits(asuint(r1.x), asuint(r1.y)));",
                                "r1.xyzw = v;", "r3.x = s;", "}"}));
 }
 
-REX_TEST_CASE("The exact mode keeps its precise temporary", "[gpu][shader][hlsl][trim]") {
-  const Emitted emitted =
-      EmitTrimmed(Two(VectorOp(AluVectorOpcode::kMul, 2), ReadToPosition(2)), Fixture{}, true);
+REX_TEST_CASE("Host arithmetic keeps its precise temporary", "[gpu][shader][hlsl][trim]") {
+  Alu out = VectorOp(AluVectorOpcode::kMax, 0);
+  out.export_data = true;
+  out.src1_register = 2;
+  out.src2_register = 2;
+  const Emitted emitted = EmitTrimmed(Two(VectorOp(AluVectorOpcode::kMul, 2), out), Pixel());
   REQUIRE(emitted.ok);
   CHECK(InOrder(emitted.text,
-                {"{", "precise float4 v;", "v = asfloat(rexMulBits(asuint(r0), asuint(r1)));",
-                 "r2.xyzw = v;", "}"}));
-}
-
-REX_TEST_CASE("The plain rcpf keeps the temporary of its host result when trimmed",
-              "[gpu][shader][hlsl][trim]") {
-  const Emitted trimmed = EmitTrimmed(Two(ScalarOp(AluScalarOpcode::kRcpf), ReadToPosition(2)));
-  REQUIRE(trimmed.ok);
-  CHECK(InOrder(
-      trimmed.text,
-      {"{", "float s;", "float st = rcp(r1.x);",
-       "s = abs(st) > REX_FLT_MAX ? asfloat(asuint(st) & 0x80000000u) : st;", "r2.x = s;", "}"}));
+                {"{", "precise float4 v;", "v = rexMul(r0, r1);", "r2.xyzw = v;", "}"}));
 }
 
 REX_TEST_CASE("An operand that is a literal is written as the number",
@@ -664,23 +666,23 @@ REX_TEST_CASE("An operand that is a literal is written as the number",
   Fixture fixture;
   // 0.5, 0.25, 2.0 and -3.0.
   fixture.floats = {{20, {0x3F000000, 0x3E800000, 0x40000000, 0xC0400000}}};
-  Alu whole = VectorOp(AluVectorOpcode::kMul, 2);
+  Alu whole = VectorOp(AluVectorOpcode::kMax, 2);
   whole.src1_register = 20;
   whole.src1_temp = false;
   const Emitted all = EmitTrimmed(Two(whole, ReadToPosition(2)), fixture);
   REQUIRE(all.ok);
-  CHECK_STATEMENT(all.text, "r2.xyzw = float4(0.5f, 0.25f, 2.0f, -3.0f) * r1;");
+  CHECK_STATEMENT(all.text, "r2.xyzw = rexMax(float4(0.5f, 0.25f, 2.0f, -3.0f), r1);");
   CHECK_LACKS(all.text, "c20");
 
   // A swizzle, a negate and an absolute value are applied to the number.
-  Alu one = ScalarOp(AluScalarOpcode::kMuls, 2, 0b0001);
+  Alu one = ScalarOp(AluScalarOpcode::kMaxs, 2, 0b0001);
   one.src3_register = 20;
   one.src3_temp = false;
   one.src3_swizzle = ScalarSwizzle(kW, kY);
   one.src3_negate = true;
   const Emitted scalar = EmitTrimmed(Two(one, ReadToPosition(2)), fixture);
   REQUIRE(scalar.ok);
-  CHECK_STATEMENT(scalar.text, "r2.x = 3.0f * -0.25f;");
+  CHECK_STATEMENT(scalar.text, "r2.x = rexMax(3.0f, -0.25f);");
   CHECK_LACKS(scalar.text, "c20");
 }
 
@@ -704,7 +706,9 @@ REX_TEST_CASE("A relative read declares the constant file and the address regist
                   "float4 g_Color = vk::RawBufferLoad<float4>(g_PushConstants."
                   "VertexShaderConstants + 64, 0x10);");
   CHECK_LACKS(emitted.text, "g_Matrix");
-  CHECK_STATEMENT(emitted.text, "r2.xyzw = rexReadConstantFile(a0 + 10) + g_Color;");
+  CHECK_STATEMENT(emitted.text,
+                  "r2.xyzw = "
+                  "asfloat(rexAddBits(asuint(rexReadConstantFile(a0 + 10)), asuint(g_Color)));");
   CHECK_STATEMENT(emitted.text, "int a0 = 0;");
 }
 
@@ -739,9 +743,9 @@ REX_TEST_CASE("A folded literal is a 32 bit float in every helper", "[gpu][shade
   };
   const Case cases[] = {
       {AluVectorOpcode::kMul,
-       "v = asfloat(rexMulBits(asuint(float4(0.5f, 0.25f, 2.0f, -3.0f)), asuint(r1)));"},
-      {AluVectorOpcode::kMax, "v = rexMax(float4(0.5f, 0.25f, 2.0f, -3.0f), r1);"},
-      {AluVectorOpcode::kMin, "v = rexMin(float4(0.5f, 0.25f, 2.0f, -3.0f), r1);"},
+       "r2.xyzw = asfloat(rexMulBits(asuint(float4(0.5f, 0.25f, 2.0f, -3.0f)), asuint(r1)));"},
+      {AluVectorOpcode::kMax, "r2.xyzw = rexMax(float4(0.5f, 0.25f, 2.0f, -3.0f), r1);"},
+      {AluVectorOpcode::kMin, "r2.xyzw = rexMin(float4(0.5f, 0.25f, 2.0f, -3.0f), r1);"},
   };
   for (const Case& test : cases) {
     INFO(test.expected);
@@ -761,7 +765,7 @@ REX_TEST_CASE("A folded literal is a 32 bit float in every helper", "[gpu][shade
   scalar.src3_swizzle = (4u << 0) | (((kX - 3) & 3u) << 6);
   const Emitted helper = EmitTrimmed(Two(scalar, ReadToPosition(2)), fixture, true);
   REQUIRE(helper.ok);
-  CHECK_STATEMENT(helper.text, "s = asfloat(rexMulBits(asuint(0.0009765625f), asuint(r4.x)));");
+  CHECK_STATEMENT(helper.text, "r2.x = asfloat(rexMulBits(asuint(0.0009765625f), asuint(r4.x)));");
 }
 
 REX_TEST_CASE("An expression of two folded literals is computed in 32 bit floats",
@@ -774,10 +778,10 @@ REX_TEST_CASE("An expression of two folded literals is computed in 32 bit floats
   both.src3_swizzle = ScalarSwizzle(kW, kY);
   const Emitted plain = EmitTrimmed(Two(both, ReadToPosition(2)), fixture);
   REQUIRE(plain.ok);
-  CHECK_STATEMENT(plain.text, "r2.x = -3.0f * 0.25f;");
+  CHECK_STATEMENT(plain.text, "r2.x = asfloat(rexMulBits(asuint(-3.0f), asuint(0.25f)));");
   const Emitted exact = EmitTrimmed(Two(both, ReadToPosition(2)), fixture, true);
   REQUIRE(exact.ok);
-  CHECK_STATEMENT(exact.text, "s = asfloat(rexMulBits(asuint(-3.0f), asuint(0.25f)));");
+  CHECK_STATEMENT(exact.text, "r2.x = asfloat(rexMulBits(asuint(-3.0f), asuint(0.25f)));");
   CHECK_LACKS(exact.text, "-3.0,");
 }
 
@@ -790,7 +794,8 @@ REX_TEST_CASE("Awkward numbers keep their value and their suffix", "[gpu][shader
   alu.src1_temp = false;
   const Emitted emitted = EmitTrimmed(Two(alu, ReadToPosition(2)), fixture);
   REQUIRE(emitted.ok);
-  CHECK_HAS(emitted.text, "float4(1e-45f, 3.4028235e+38f, 1.1754944e-38f, 0.1f) * r1;");
+  CHECK_HAS(emitted.text,
+            "rexMulBits(asuint(float4(1e-45f, 3.4028235e+38f, 1.1754944e-38f, 0.1f)), asuint(r1))");
 }
 
 REX_TEST_CASE("An instruction read only by a removed instruction is removed too",
@@ -807,7 +812,7 @@ REX_TEST_CASE("An instruction read only by a removed instruction is removed too"
   program.AddBody(ReadToPosition(0));
   const Emitted emitted = EmitTrimmed(program);
   REQUIRE(emitted.ok);
-  CHECK_STATEMENT(emitted.text, "oPos.xyzw = r0 + r1;");
+  CHECK_STATEMENT(emitted.text, "oPos.xyzw = asfloat(rexAddBits(asuint(r0), asuint(r1)));");
   CHECK_LACKS(emitted.text, "r2");
   CHECK_LACKS(emitted.text, "r3");
   CHECK_LACKS(emitted.text, "r4");
@@ -839,9 +844,9 @@ REX_TEST_CASE("A chain of dead instructions longer than the round cap translates
   const Emitted emitted = EmitTrimmed(program);
   REQUIRE(emitted.ok);
   // Each round removes the end of the chain, so the head remains when the rounds run out.
-  CHECK_STATEMENT(emitted.text, "r2.xyzw = r0 + r1;");
+  CHECK_STATEMENT(emitted.text, "r2.xyzw = asfloat(rexAddBits(asuint(r0), asuint(r1)));");
   CHECK_LACKS(emitted.text, "r15");
-  CHECK_STATEMENT(emitted.text, "oPos.xyzw = r0 + r1;");
+  CHECK_STATEMENT(emitted.text, "oPos.xyzw = asfloat(rexAddBits(asuint(r0), asuint(r1)));");
 }
 
 namespace {

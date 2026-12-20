@@ -348,7 +348,6 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   // ALU, in hlsl_translator_alu.cpp.
   void EmitVectorOperation(const ParsedALUInstruction& instr, std::vector<std::string>& commit);
   void EmitScalarOperation(const ParsedALUInstruction& instr, std::vector<std::string>& commit);
-  [[nodiscard]] std::string Multiply(const std::string& a, const std::string& b) const;
   /** The float bits of an operand as `uint`, with its modifiers applied to the bits. */
   [[nodiscard]] std::string GetOperandBits(const InstructionOperand& operand, u32 component_count);
   [[nodiscard]] std::string GetOperandComponentBits(const InstructionOperand& operand, u32 index);
@@ -412,7 +411,7 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   const xenos::ShaderBindingLayout& layout_;
   bool is_pixel_ = false;
   bool is_exact_ = false;
-  /** The exact mode of a vertex shader, whose sums and products are the integer functions. */
+  /** True in a vertex shader, whose sums and products are the integer functions. */
   bool integer_sums_ = false;
   u64 hash_ = 0;
 
