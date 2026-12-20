@@ -996,3 +996,50 @@ REX_TEST_CASE("Shaders with kill operations compile to DXIL and valid SPIR-V",
   }
   ValidateModules(run, modules);
 }
+
+REX_TEST_CASE(
+    "A project header that includes only the shared constants reads the fetch constant words on "
+    "both targets",
+    "[rexglue][shadergen][dxc]") {
+  DxcRun run;
+  const rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  auto shared = rexglue::cli::RenderSharedConstantsShader(layout);
+  REQUIRE(shared);
+  rex::test::WriteText(run.folder.path / rex::xenos::kSharedConstantsShaderName, *shared);
+  rex::test::WriteText(run.folder.path / "project.hlsli", R"(
+#ifdef __spirv__
+struct PushConstants
+{
+    uint64_t VertexShaderConstants;
+    uint64_t PixelShaderConstants;
+    uint64_t SharedConstants;
+};
+[[vk::push_constant]] ConstantBuffer<PushConstants> g_PushConstants;
+#endif
+#include "shared_constants.hlsli"
+#ifndef __spirv__
+cbuffer SharedConstants : register(b2, space4)
+{
+    REX_SHARED_CONSTANT_MEMBERS
+};
+#endif
+)");
+  const std::string text = R"(
+#include "project.hlsli"
+void main(uint id : SV_VertexID, out float4 oPos : SV_Position)
+{
+    oPos = asfloat(uint4(REX_TEXTURE_FETCH_WORD(0, 0), REX_TEXTURE_FETCH_WORD(15, 5),
+                         REX_TEXTURE_FETCH_WORD(7, 3), REX_TEXTURE_FETCH_WORD(id & 15u, 4)));
+}
+)";
+  for (const ShaderTarget target : {ShaderTarget::kDXIL, ShaderTarget::kSPIRV}) {
+    const rexglue::cli::DxcOutput output =
+        run.Compile(text,
+                    rexglue::cli::MakeCompileArguments(layout, target, ShaderContainerType::kVertex,
+                                                       {run.folder.path}),
+                    target == ShaderTarget::kDXIL ? "project_dxil" : "project_spirv");
+    INFO(output.diagnostics);
+    CHECK(output.ok);
+    CHECK(output.object.size() > 4);
+  }
+}
