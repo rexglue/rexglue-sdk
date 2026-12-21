@@ -107,14 +107,15 @@ Emitter::Value EmitExponentBias(Emitter& e, typename Emitter::Value bits,
   using Value = Emitter::Value;
   using alu::IntCompare;
   using alu::IntOp;
-  const Value exponent =
-      e.Int(IntOp::kAnd, e.Int(IntOp::kShiftRight, bits, e.Constant(23)), e.Constant(0xFF));
+  const Value shifted = e.Int(IntOp::kShiftRight, bits, e.Constant(23));
+  const Value exponent = e.Int(IntOp::kAnd, shifted, e.Constant(0xFF));
   const Value biased = bias_exponent(exponent);
-  const Value result = e.Int(IntOp::kOr, e.Int(IntOp::kAnd, bits, e.Constant(UINT32_C(0x807FFFFF))),
-                             e.Int(IntOp::kShiftLeft, biased, e.Constant(23)));
+  const Value kept = e.Int(IntOp::kAnd, bits, e.Constant(UINT32_C(0x807FFFFF)));
+  const Value biased_bits = e.Int(IntOp::kShiftLeft, biased, e.Constant(23));
+  const Value result = e.Int(IntOp::kOr, kept, biased_bits);
   // Exponents 1 to 254.
-  const Value is_normal = e.Compare(
-      IntCompare::kLess, e.Int(IntOp::kSubtract, exponent, e.Constant(1)), e.Constant(254));
+  const Value offset = e.Int(IntOp::kSubtract, exponent, e.Constant(1));
+  const Value is_normal = e.Compare(IntCompare::kLess, offset, e.Constant(254));
   return e.Select(is_normal, result, bits);
 }
 
@@ -127,7 +128,9 @@ Emitter::Value EmitVertexExponentBias(Emitter& e, typename Emitter::Value bits, 
   return EmitExponentBias(e, bits, [&](const Value& exponent) {
     if (bias >= 0) {
       const Value sum = e.Int(IntOp::kAdd, exponent, e.Constant(static_cast<u32>(bias)));
-      return e.Select(e.Compare(IntCompare::kGreater, sum, e.Constant(255)), e.Constant(254), sum);
+      const Value is_overflow = e.Compare(IntCompare::kGreater, sum, e.Constant(255));
+      const Value limit = e.Constant(254);
+      return e.Select(is_overflow, limit, sum);
     }
     const Value amount = e.Constant(static_cast<u32>(-bias));
     return e.Int(IntOp::kSubtract, e.Int(IntOp::kMax, exponent, amount), amount);
@@ -146,8 +149,11 @@ Emitter::Value EmitTextureExponentBias(Emitter& e, typename Emitter::Value bits,
   using alu::IntCompare;
   using alu::IntOp;
   return EmitExponentBias(e, bits, [&](const Value& exponent) {
-    const Value sum = e.Int(IntOp::kSignedMax, e.Int(IntOp::kAdd, exponent, bias), e.Constant(0));
-    return e.Select(e.Compare(IntCompare::kGreater, sum, e.Constant(255)), e.Constant(254), sum);
+    const Value biased = e.Int(IntOp::kAdd, exponent, bias);
+    const Value sum = e.Int(IntOp::kSignedMax, biased, e.Constant(0));
+    const Value is_overflow = e.Compare(IntCompare::kGreater, sum, e.Constant(255));
+    const Value limit = e.Constant(254);
+    return e.Select(is_overflow, limit, sum);
   });
 }
 
