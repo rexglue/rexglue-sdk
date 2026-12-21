@@ -2494,6 +2494,8 @@ REX_TEST_CASE("Fetches convert fixed-point textures with the bits of the fetch c
   CHECK(AndsWith(graph, u32{1} << 24).size() == 1 + 4);
   CHECK(AndsWith(graph, u32{1} << 25).size() == 1);
   CHECK(AndsWith(graph, (u32{1} << 25) | (u32{0b11} << 30)).size() == 1);
+  // Flags of loaded gamma components in integers.
+  CHECK(AndsWith(graph, u32{0xF} << 28).size() == 1);
 }
 
 REX_TEST_CASE("Only fetches that may point sample snap narrow components and round integers",

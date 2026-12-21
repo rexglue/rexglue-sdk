@@ -1990,6 +1990,27 @@ void DXBCShaderTranslator::ConvertTextureFixedPoint(u32 tfetch_index, bool point
     a_.OpRoundZ(offset_dest, offset_src);
     a_.OpMovC(scale_dest, wide_src, offset_src, scale_src);
     a_.OpMin(result_dest, result_src, scale_src);
+    // Gamma components that the cache loaded as linear. Uniform, so branching.
+    if_any_bits(kTextureConversionComponentFlagMask);
+    {
+      const dxbc::Src flags_src(dxbc::Src::LU(
+          kTextureConversionLoadedGammaBit | (UINT32_C(1) << kTextureConversionComponentFlagShift),
+          kTextureConversionLoadedGammaBit |
+              (UINT32_C(1) << (kTextureConversionComponentFlagShift + 1)),
+          kTextureConversionLoadedGammaBit |
+              (UINT32_C(1) << (kTextureConversionComponentFlagShift + 2)),
+          kTextureConversionLoadedGammaBit |
+              (UINT32_C(1) << (kTextureConversionComponentFlagShift + 3))));
+      a_.OpAnd(scale_dest, packed, flags_src);
+      a_.OpIEq(offset_dest, scale_src, flags_src);
+      // 2^(8 - field).
+      a_.OpIAdd(scale_dest, dxbc::Src::LU(8), -field_src);
+      a_.OpIShL(scale_dest, scale_src, dxbc::Src::LU(23));
+      a_.OpIAdd(scale_dest, scale_src, bits_1);
+      a_.OpMovC(scale_dest, offset_src, scale_src, dxbc::Src::LF(1.0f));
+      a_.OpMul(result_dest, result_src, scale_src);
+    }
+    a_.OpEndIf();
     PopSystemTemp(2);
   }
   a_.OpEndIf();

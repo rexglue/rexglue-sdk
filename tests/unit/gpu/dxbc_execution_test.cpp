@@ -1124,6 +1124,84 @@ REX_TEST_CASE("DXBC converts fixed point fetches like the CPU model", "[gpu]") {
   }
 }
 
+REX_TEST_CASE("DXBC multiplies the integers of loaded gamma components by the field", "[gpu]") {
+  REQUIRE_WARP(device);
+  using Format = rex::xenos::TextureFormat;
+  using Sign = rex::xenos::TextureSign;
+  constexpr u32 kSize = 16;
+  for (TextureFilter mag_filter : {TextureFilter::kUseFetchConst, TextureFilter::kLinear}) {
+    std::vector<WARPDraw> draws;
+    std::vector<Float4> expected;
+    for (Format format : {Format::k_2_10_10_10, Format::k_11_11_10}) {
+      for (u32 mask : {0u, 0b0111u, 0b1111u}) {
+        for (bool point_sampled : {false, true}) {
+          for (u32 texel = 0; texel < kSize * kSize; texel += 3) {
+            WARPDraw draw;
+            draw.fetch = MakeFetch(kSize, kSize);
+            TextureFetch guest = draw.fetch;
+            guest.format = format;
+            guest.num_format = 1;
+            guest.mip_filter = TextureFilter::kBaseMap;
+            guest.mag_filter = guest.min_filter =
+                point_sampled ? TextureFilter::kPoint : TextureFilter::kLinear;
+            // The cache makes the loaded components unsigned and the others stay gamma.
+            u32 signs = 0;
+            for (u32 i = 0; i < 4; ++i) {
+              signs |= std::to_underlying((mask >> i) & 1 ? Sign::kUnsigned : Sign::kGamma)
+                       << (i * 2);
+            }
+            draw.texture_swizzled_signs = static_cast<u8>(signs);
+            draw.texture_conversion_bits = rex::gpu::GetTextureConversionBits(
+                guest, static_cast<u8>(std::to_underlying(Sign::kGamma) * 0b01010101), mask);
+            const u32 column = texel % kSize;
+            const u32 row = texel / kSize;
+            draw.constants[0] = {(static_cast<f32>(column) + 0.5f) / kSize,
+                                 (static_cast<f32>(row) + 0.5f) / kSize, 0.0f, 0.0f};
+            Float4 value;
+            for (u32 i = 0; i < 4; ++i) {
+              const u32 field = (draw.texture_conversion_bits >> (i * 6)) & 0x3F;
+              const bool loaded = (draw.texture_conversion_bits >>
+                                   (rex::gpu::kTextureConversionComponentFlagShift + i)) &
+                                  1;
+              const bool point = mag_filter != TextureFilter::kLinear && point_sampled;
+              value[i] = (static_cast<f32>(texel) + 0.25f * static_cast<f32>(i)) / 256.0f;
+              // A component the cache made unsigned reads its stored value.
+              if (!((mask >> i) & 1)) {
+                value[i] = rex::gpu::ConvertTextureGamma(value[i], point);
+              }
+              value[i] = rex::gpu::ConvertTextureInteger(value[i], field, point, loaded);
+            }
+            draws.push_back(draw);
+            expected.push_back(value);
+          }
+        }
+      }
+    }
+    WARPTexture texture;
+    texture.width = kSize;
+    texture.height = kSize;
+    texture.texel = [](u32, u32 x, u32 y) {
+      const f32 value = static_cast<f32>(y * kSize + x);
+      return Float4{value / 256.0f, (value + 0.25f) / 256.0f, (value + 0.5f) / 256.0f,
+                    (value + 0.75f) / 256.0f};
+    };
+    FetchOptions fetch;
+    fetch.mag_filter = mag_filter;
+    const auto results =
+        Draw(device,
+             corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
+             draws, 1, 1, &texture, Options());
+    for (size_t i = 0; i < draws.size(); ++i) {
+      CAPTURE(static_cast<int>(mag_filter), i, draws[i].texture_conversion_bits,
+              draws[i].texture_swizzled_signs, draws[i].constants[0]);
+      for (u32 component = 0; component < 4; ++component) {
+        const f32 tolerance = std::max(std::abs(expected[i][component]), 1.0f) * 0x1p-22f;
+        CHECK(std::abs(results[i][0][component] - expected[i][component]) <= tolerance);
+      }
+    }
+  }
+}
+
 REX_TEST_CASE("DXBC adds the exponent bias of 32-bit float textures to the exponent field",
               "[gpu]") {
   REQUIRE_WARP(device);

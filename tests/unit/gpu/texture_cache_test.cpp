@@ -651,6 +651,37 @@ REX_TEST_CASE_METHOD(Fixture, "Gamma components load as linear before they are f
   check(TextureFormat::k_DXT1, TextureFilter::kPoint, true);
 }
 
+REX_TEST_CASE_METHOD(Fixture, "Integer fetches flag the gamma components that are loaded as linear",
+                     "[gpu]") {
+  using rex::xenos::TextureFormat;
+  using rex::xenos::TextureSign;
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(0x00100000, 64, 64);
+  fetch.num_format = 1;
+  fetch.mag_filter = rex::xenos::TextureFilter::kLinear;
+  fetch.sign_x = TextureSign::kGamma;
+  fetch.sign_y = TextureSign::kGamma;
+  fetch.format = TextureFormat::k_2_10_10_10;
+  SetTextureFetch(registers, 0, fetch);
+  // W reads the first channel of the 3 channel format.
+  fetch.format = TextureFormat::k_10_11_11;
+  fetch.base_address = 0x00200000 >> 12;
+  fetch.sign_w = TextureSign::kUnsigned;
+  fetch.sign_z = TextureSign::kGamma;
+  SetTextureFetch(registers, 1, fetch);
+  TestTextureCache cache(registers, settings, shared);
+  cache.RequestTextures(0b11);
+  CHECK(cache.GetActiveTextureConversionBits(0) ==
+        (10u | (10u << 6) | (10u << 12) | (2u << 18) | (1u << 25) | (0b0011u << 28)));
+  // X stays gamma in the texture, as W reads it as unsigned, and has the field of 8 bits.
+  CHECK(cache.GetActiveTextureConversionBits(1) ==
+        (8u | (11u << 6) | (10u << 12) | (11u << 18) | (1u << 25) | (0b0110u << 28)));
+}
+
 REX_TEST_CASE_METHOD(Fixture, "A stored component read with several signs is not loaded as linear",
                      "[gpu]") {
   using rex::xenos::TextureFormat;

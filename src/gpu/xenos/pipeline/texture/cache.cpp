@@ -507,7 +507,13 @@ void TextureCache::RequestTextures(u32 used_texture_mask) {
       signed_swizzle_key.linear_components = 0;
       binding.host_swizzle_signed =
           GuestToHostSwizzle(fetch.swizzle, GetHostFormatSwizzle(signed_swizzle_key));
-      binding.conversion_bits = GetTextureConversionBits(fetch, xenos::SwizzleSigns(fetch));
+      const u8 loaded_signs = xenos::SwizzleSigns(fetch) ^ binding.swizzled_signs;
+      u32 loaded_gamma_mask = 0;
+      for (u32 i = 0; i < 4; ++i) {
+        loaded_gamma_mask |= u32((loaded_signs >> (i * 2)) & 0b11 ? 1 : 0) << i;
+      }
+      binding.conversion_bits =
+          GetTextureConversionBits(fetch, xenos::SwizzleSigns(fetch), loaded_gamma_mask);
 
       bool key_changed = binding.key != old_key;
       bool any_sign_was_not_signed = xenos::HasNonSignedComponent(old_swizzled_signs);

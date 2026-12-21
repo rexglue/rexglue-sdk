@@ -20,6 +20,7 @@
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/texture.h>
 
+#include "console_records.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
 
 namespace {
@@ -396,4 +397,129 @@ REX_TEST_CASE("The integers of blocks with fractions and of wide gamma component
   CHECK_FALSE(is_point_sampled(TextureFormat::k_DXT5A, TextureSign::kSigned));
   CHECK(is_point_sampled(TextureFormat::k_8_8_8_8_AS_16_16_16_16, TextureSign::kUnsigned));
   CHECK_FALSE(is_point_sampled(TextureFormat::k_8_8_8_8_AS_16_16_16_16, TextureSign::kGamma));
+}
+
+REX_TEST_CASE("The packed conversion flags loaded gamma components of 10 and 11 bits", "[gpu]") {
+  using rex::gpu::GetTextureConversionBits;
+  constexpr u32 kLoadedGamma = rex::gpu::kTextureConversionLoadedGammaBit;
+  const auto flags = [](u32 mask) {
+    return mask << rex::gpu::kTextureConversionComponentFlagShift;
+  };
+  const rex::u8 gamma = AllSigns(TextureSign::kGamma);
+  CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_2_10_10_10, true, 1), gamma, 0b0111) ==
+        (Fields(10, 10, 10, 8) | kLoadedGamma | flags(0b0111) | kPointSampled));
+  CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_2_10_10_10, true, 1), gamma, 0b0101) ==
+        (Fields(10, 8, 10, 8) | kLoadedGamma | flags(0b0101) | kPointSampled));
+  CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_2_10_10_10, true, 1), gamma, 0) ==
+        (Fields(8, 8, 8, 8) | kPointSampled));
+  // The 2 bit channel is not flagged.
+  CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_2_10_10_10, true, 1), gamma, 0b1111) ==
+        (Fields(10, 10, 10, 8) | kLoadedGamma | flags(0b0111) | kPointSampled));
+  for (const TextureFormat format : {TextureFormat::k_10_11_11, TextureFormat::k_11_11_10}) {
+    const auto& info = *rex::xenos::FormatInfo::Get(format);
+    const u32 x = info.component_bits[0], y = info.component_bits[1], z = info.component_bits[2];
+    CAPTURE(std::to_underlying(format));
+    CHECK(GetTextureConversionBits(MakeFetch(format, true, 1), gamma, 0b0111) ==
+          (Fields(x, y, z, 8) | kLoadedGamma | flags(0b0111) | kPointSampled));
+    // W reads the first channel.
+    CHECK(GetTextureConversionBits(MakeFetch(format, true, 1), gamma, 0b1111) ==
+          (Fields(x, y, z, x) | kLoadedGamma | flags(0b1111) | kPointSampled));
+  }
+  // Expanded formats and other widths are not flagged.
+  for (const TextureFormat format :
+       {TextureFormat::k_2_10_10_10_AS_16_16_16_16, TextureFormat::k_10_11_11_AS_16_16_16_16,
+        TextureFormat::k_11_11_10_AS_16_16_16_16, TextureFormat::k_8_8_8_8,
+        TextureFormat::k_16_16}) {
+    CAPTURE(std::to_underlying(format));
+    for (u32 mask = 0; mask < 16; ++mask) {
+      CHECK(GetTextureConversionBits(MakeFetch(format, true, 1), gamma, mask) ==
+            GetTextureConversionBits(MakeFetch(format, true, 1), gamma, 0));
+    }
+  }
+  // Fractions and the exponent bias never read the flags.
+  for (u32 format_index = 0; format_index < 64; ++format_index) {
+    const auto format = static_cast<TextureFormat>(format_index);
+    if (!rex::xenos::FormatInfo::Get(format)) {
+      continue;
+    }
+    for (const TextureSign sign : {TextureSign::kUnsigned, TextureSign::kSigned,
+                                   TextureSign::kUnsignedBiased, TextureSign::kGamma}) {
+      for (u32 mask = 0; mask < 16; ++mask) {
+        for (const bool point_sampled : {false, true}) {
+          CAPTURE(format_index, std::to_underlying(sign), mask, point_sampled);
+          const u32 integer_bits =
+              GetTextureConversionBits(MakeFetch(format, point_sampled, 1), AllSigns(sign), mask);
+          CHECK((integer_bits & rex::gpu::kTextureConversionAddExponentBit) == 0);
+          CHECK(
+              GetTextureConversionBits(MakeFetch(format, point_sampled, 0), AllSigns(sign), mask) ==
+              GetTextureConversionBits(MakeFetch(format, point_sampled, 0), AllSigns(sign), 0));
+        }
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("Loaded gamma components of 10 and 11 bits read their stored byte as integers",
+              "[gpu]") {
+  for (const auto& [format, width] : std::initializer_list<std::pair<TextureFormat, u32>>{
+           {TextureFormat::k_2_10_10_10, 10}, {TextureFormat::k_10_11_11, 11}}) {
+    const u32 bits = rex::gpu::GetTextureConversionBits(MakeFetch(format, true, 1),
+                                                        AllSigns(TextureSign::kGamma), 0b0111);
+    const u32 field = bits & rex::gpu::kTextureConversionFieldMask;
+    const bool loaded_gamma =
+        (bits & (UINT32_C(1) << rex::gpu::kTextureConversionComponentFlagShift)) != 0;
+    CHECK(loaded_gamma);
+    CHECK(field == rex::xenos::FormatInfo::Get(format)->component_bits[0]);
+    for (u32 k = 0; k < 256; ++k) {
+      CAPTURE(width, k);
+      // The load shader stores the byte in the high bits of the field.
+      const f32 sample = Unorm(k << (width - 8), width);
+      CHECK(rex::gpu::ConvertTextureInteger(sample, field, true, loaded_gamma) ==
+            static_cast<f32>(k));
+      CHECK(std::abs(rex::gpu::ConvertTextureInteger(sample, field, false, loaded_gamma) -
+                     static_cast<f32>(k)) < 1.0f / 256.0f);
+    }
+  }
+}
+
+REX_TEST_CASE("Integer fetches of loaded gamma components read the console values", "[gpu]") {
+  const rex::test::ConsoleRecords records = rex::test::ReadConsoleRecords("T-GAMMA1010.txt");
+  const u32 bits = rex::gpu::GetTextureConversionBits(
+      MakeFetch(TextureFormat::k_2_10_10_10, true, 1), AllSigns(TextureSign::kGamma), 0b0111);
+  // The 8 bit gamma byte as the load shader converts it, and stores it in the high bits of the
+  // 10 bit field.
+  const auto linear_byte = [](u32 gamma_byte) {
+    const u32 gamma = gamma_byte << 2;
+    const u32 linear = gamma < 384 ? (gamma < 256 ? gamma : gamma * 2 - 255)
+                                   : ((gamma < 768 ? gamma * 4 - 1020 : gamma * 8 - 4080) & 0xFFF);
+    return (linear + 8) >> 4;
+  };
+  size_t checked = 0;
+  for (size_t i = 0; i < records.count; ++i) {
+    const auto record = records.GetRecord(i);
+    rex::xenos::TextureFetch fetch{};
+    fetch.dword_0 = record[0];
+    fetch.dword_1 = record[1];
+    fetch.dword_3 = record[2];
+    REQUIRE(fetch.format == TextureFormat::k_2_10_10_10);
+    REQUIRE(fetch.sign_x == TextureSign::kGamma);
+    REQUIRE(fetch.sign_y == TextureSign::kGamma);
+    REQUIRE(fetch.sign_z == TextureSign::kGamma);
+    REQUIRE(std::has_single_bit(record[4]));
+    // The host field of channel w holds 2 bits.
+    const u32 channel = (fetch.swizzle >> (3 * std::countr_zero(record[4]))) & 0b111;
+    if (fetch.num_format != 1 || channel > 2) {
+      continue;
+    }
+    const u32 field = (bits >> (channel * rex::gpu::kTextureConversionFieldBits)) &
+                      rex::gpu::kTextureConversionFieldMask;
+    const bool loaded_gamma =
+        (bits >> (rex::gpu::kTextureConversionComponentFlagShift + channel)) & 1;
+    const u32 stored = linear_byte((record[3] >> (8 * channel)) & 0xFF) << 2;
+    CAPTURE(i, record[3], channel);
+    CHECK(rex::gpu::ConvertTextureInteger(Unorm(stored, 10), field, true, loaded_gamma) ==
+          std::bit_cast<f32>(record[5]));
+    ++checked;
+  }
+  CHECK(checked == 299);
 }

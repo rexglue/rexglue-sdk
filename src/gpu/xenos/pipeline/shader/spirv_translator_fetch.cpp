@@ -2910,6 +2910,32 @@ void SPIRVShaderTranslator::ConvertTextureFixedPoint(spv::Id conversion_bits,
       integer = builder_->CreateBinBuiltinCall(
           type_float4, ext_inst_glsl_std_450_, GLSLstd450FMin, integer,
           builder_->createTriOp(spv::OpSelect, type_float4, is_wide, wide_max, scale));
+      // Gamma components that the cache loaded as linear. Uniform, so branching.
+      SPIRVBuilder::IfBuilder if_loaded_gamma(has_bits(kTextureConversionComponentFlagMask),
+                                              spv::SelectionControlDontFlattenMask, *builder_);
+      id_vector_temp_.clear();
+      for (u32 i = 0; i < 4; ++i) {
+        id_vector_temp_.push_back(builder_->makeUintConstant(
+            kTextureConversionLoadedGammaBit |
+            (UINT32_C(1) << (kTextureConversionComponentFlagShift + i))));
+      }
+      spv::Id flags = builder_->makeCompositeConstant(type_uint4, id_vector_temp_);
+      spv::Id is_loaded_gamma = builder_->createBinOp(
+          spv::OpIEqual, type_bool4,
+          builder_->createBinOp(
+              spv::OpBitwiseAnd, type_uint4,
+              builder_->smearScalar(spv::NoPrecision, conversion_bits, type_uint4), flags),
+          flags);
+      // 2^(8 - field).
+      spv::Id gamma_scale = bitcast_float(builder_->createBinOp(
+          spv::OpIAdd, type_uint4, const_uint4_bits_1,
+          shift_left(builder_->createBinOp(spv::OpISub, type_uint4, smear_uint(8), fields), 23)));
+      spv::Id gamma_integer = builder_->CreateNoContractionBinOp(
+          spv::OpFMul, type_float4, integer,
+          builder_->createTriOp(spv::OpSelect, type_float4, is_loaded_gamma, gamma_scale,
+                                const_float4_1));
+      if_loaded_gamma.MakeEndIf();
+      integer = if_loaded_gamma.CreateMergePhi(gamma_integer, integer);
     }
     if_fraction.MakeEndIf();
     converted = if_fraction.CreateMergePhi(fraction, integer);
