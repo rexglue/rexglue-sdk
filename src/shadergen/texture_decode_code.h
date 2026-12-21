@@ -815,6 +815,125 @@ class TexelDecodeCodeEmitter {
     return e_.Select(flags.has_gamma, curved, channel);
   }
 
+  /**
+   * Emits the float32 bits of dividend / divisor cut toward zero, for a divisor of 2^period - 1 and
+   * a dividend up to the divisor.
+   *
+   * @param is_period_wide True for a period of 31 or 32, where one repeat fills the mantissa.
+   *     False for a period of 9 or more.
+   */
+  Value Quotient(Value dividend, Value divisor, Value period, bool is_period_wide) {
+    const Value nonzero = With(alu::IntOp::kOr, dividend, 1);
+    const Value highest_bit = e_.HighestBit(nonzero);
+    const Value top_bit = e_.Constant(31);
+    const Value shift = e_.Int(alu::IntOp::kSubtract, top_bit, highest_bit);
+    const Value first = e_.Int(alu::IntOp::kShiftLeft, dividend, shift);
+    Value repeated = first;
+    if (is_period_wide) {
+      // The repeat starts a period below the highest bit, in two shifts that are each below 32.
+      const Value near_repeat = e_.Int(alu::IntOp::kShiftRight, dividend, highest_bit);
+      const Value rest = With(alu::IntOp::kSubtract, period, 31);
+      const Value repeat = e_.Int(alu::IntOp::kShiftRight, near_repeat, rest);
+      repeated = e_.Int(alu::IntOp::kOr, repeated, repeat);
+    } else {
+      Value distance = period;
+      const Value zero = e_.Constant(0);
+      for (u32 repeat_index = 0; repeat_index < 3; ++repeat_index) {
+        const Value count = With(alu::IntOp::kMin, distance, 31);
+        const Value shifted = e_.Int(alu::IntOp::kShiftRight, first, count);
+        const Value is_in_word = IsWith(alu::IntCompare::kLess, distance, 32);
+        const Value repeat = e_.Select(is_in_word, shifted, zero);
+        repeated = e_.Int(alu::IntOp::kOr, repeated, repeat);
+        distance = e_.Int(alu::IntOp::kAdd, distance, period);
+      }
+    }
+    // The quotient is the repeated word times 2^(highest_bit - period - 31).
+    const Value mantissa = With(alu::IntOp::kShiftRight, repeated, 8);
+    const Value raised_exponent = With(alu::IntOp::kAdd, highest_bit, kUnitExponentBase);
+    const Value exponent = e_.Int(alu::IntOp::kSubtract, raised_exponent, period);
+    const Value exponent_field = With(alu::IntOp::kShiftLeft, exponent, 23);
+    const Value bits = e_.Int(alu::IntOp::kAdd, mantissa, exponent_field);
+    const Value zero = e_.Constant(0);
+    const Value is_zero = e_.Compare(alu::IntCompare::kEqual, dividend, zero);
+    const Value below_one = e_.Select(is_zero, zero, bits);
+    const Value is_one = e_.Compare(alu::IntCompare::kEqual, dividend, divisor);
+    const Value unit = e_.Constant(kOne);
+    return e_.Select(is_one, unit, below_one);
+  }
+
+  /**
+   * Emits the float32 bits of n / (2^w - 1) for a width w of 10 or 11 and n below 2^w - 1, rounded
+   * to nearest. The binary expansion is the w bits of n repeated, so no step divides. Other inputs
+   * give an unused result with every shift below 32.
+   *
+   * @param number The integer n.
+   * @param width The width w.
+   * @return The float32 bits of the quotient, 0 for 0.
+   */
+  Value QuotientNearest(Value number, Value width) {
+    const Value nonzero = With(alu::IntOp::kOr, number, 1);
+    const Value highest_bit = e_.HighestBit(nonzero);
+    const Value width_less_one = With(alu::IntOp::kSubtract, width, 1);
+    const Value left_distance = e_.Int(alu::IntOp::kSubtract, width_less_one, highest_bit);
+    const Value left_count = With(alu::IntOp::kMin, left_distance, 31);
+    const Value left = e_.Int(alu::IntOp::kShiftLeft, number, left_count);
+    const Value right_distance = With(alu::IntOp::kAdd, highest_bit, 1);
+    const Value right_count = With(alu::IntOp::kMin, right_distance, 31);
+    const Value right = e_.Int(alu::IntOp::kShiftRight, number, right_count);
+    const Value rotated_any = e_.Int(alu::IntOp::kOr, left, right);
+    const Value one = e_.Constant(1);
+    const Value past_field = e_.Int(alu::IntOp::kShiftLeft, one, width);
+    const Value field_mask = e_.Int(alu::IntOp::kSubtract, past_field, one);
+    const Value rotated = e_.Int(alu::IntOp::kAnd, rotated_any, field_mask);
+    // The repeats at 24 - w, 24 - 2 w and 24 - 3 w fill the 24 bits of the mantissa.
+    const Value twenty_four = e_.Constant(24);
+    const Value first_count = e_.Int(alu::IntOp::kSubtract, twenty_four, width);
+    const Value first = e_.Int(alu::IntOp::kShiftLeft, rotated, first_count);
+    const Value second_count = e_.Int(alu::IntOp::kSubtract, first_count, width);
+    const Value second = e_.Int(alu::IntOp::kShiftLeft, rotated, second_count);
+    const Value third_distance = e_.Int(alu::IntOp::kSubtract, width, second_count);
+    const Value third_count = With(alu::IntOp::kMin, third_distance, 31);
+    const Value third = e_.Int(alu::IntOp::kShiftRight, rotated, third_count);
+    const Value first_two = e_.Int(alu::IntOp::kOr, first, second);
+    const Value repeated = e_.Int(alu::IntOp::kOr, first_two, third);
+    const Value mantissa = With(alu::IntOp::kAnd, repeated, 0x7FFFFF);
+    const Value round_distance = e_.Int(alu::IntOp::kSubtract, third_count, one);
+    const Value round_count = With(alu::IntOp::kMin, round_distance, 31);
+    const Value round_at_0 = e_.Int(alu::IntOp::kShiftRight, rotated, round_count);
+    const Value round = e_.Int(alu::IntOp::kAnd, round_at_0, one);
+    const Value base = e_.Constant(127);
+    const Value base_less_width = e_.Int(alu::IntOp::kSubtract, base, width);
+    const Value exponent = e_.Int(alu::IntOp::kAdd, base_less_width, highest_bit);
+    const Value exponent_field = With(alu::IntOp::kShiftLeft, exponent, 23);
+    const Value fields = e_.Int(alu::IntOp::kAdd, exponent_field, mantissa);
+    const Value bits = e_.Int(alu::IntOp::kAdd, fields, round);
+    const Value zero = e_.Constant(0);
+    const Value is_zero = e_.Compare(alu::IntCompare::kEqual, number, zero);
+    return e_.Select(is_zero, zero, bits);
+  }
+
+  /**
+   * Emits the decode of a fraction F in 65536ths that the run-time converts on load, F cut toward
+   * zero to float32 in fraction number mode and the UNORM16 view of F times 255 in integer number
+   * mode (texture_fixed_conversion.h).
+   *
+   * @param number F, 0 to 65536.
+   * @param is_integer A bool, true for the integer number mode.
+   * @return The float32 bits of the component.
+   */
+  Value WideFraction(Value number, Value is_integer) {
+    const Value wide_base = e_.Constant(kUnitExponentBase - 16);
+    const Value wide_fraction = Truncate(number, wide_base);
+    const Value is_above_half = IsWith(alu::IntCompare::kGreater, number, 32768);
+    const Value one = e_.Constant(1);
+    const Value zero = e_.Constant(0);
+    const Value view_step = e_.Select(is_above_half, one, zero);
+    const Value view = e_.Int(alu::IntOp::kSubtract, number, view_step);
+    const Value view_bits = NormalizedBits(view, 16);
+    const Value wide_integer = TimesMaxCode(view_bits, 8);
+    return e_.Select(is_integer, wide_integer, wide_fraction);
+  }
+
  private:
   /** The value that a sign mode makes of a channel. */
   struct SignValue {
@@ -928,52 +1047,6 @@ class TexelDecodeCodeEmitter {
     const Value base = e_.Constant(kUnitExponentBase);
     const Value magnitude = Truncate(value.magnitude, base);
     return Negate(magnitude, value.is_negative);
-  }
-
-  /**
-   * The float32 bits of dividend / divisor cut toward zero, for a divisor of 2^period - 1 and a
-   * dividend up to the divisor.
-   *
-   * @param is_period_wide True for a period of 31 or 32, where one repeat fills the mantissa.
-   *     False for a period of 9 or more.
-   */
-  Value Quotient(Value dividend, Value divisor, Value period, bool is_period_wide) {
-    const Value nonzero = With(alu::IntOp::kOr, dividend, 1);
-    const Value highest_bit = e_.HighestBit(nonzero);
-    const Value top_bit = e_.Constant(31);
-    const Value shift = e_.Int(alu::IntOp::kSubtract, top_bit, highest_bit);
-    const Value first = e_.Int(alu::IntOp::kShiftLeft, dividend, shift);
-    Value repeated = first;
-    if (is_period_wide) {
-      // The repeat starts a period below the highest bit, in two shifts that are each below 32.
-      const Value near_repeat = e_.Int(alu::IntOp::kShiftRight, dividend, highest_bit);
-      const Value rest = With(alu::IntOp::kSubtract, period, 31);
-      const Value repeat = e_.Int(alu::IntOp::kShiftRight, near_repeat, rest);
-      repeated = e_.Int(alu::IntOp::kOr, repeated, repeat);
-    } else {
-      Value distance = period;
-      const Value zero = e_.Constant(0);
-      for (u32 repeat_index = 0; repeat_index < 3; ++repeat_index) {
-        const Value count = With(alu::IntOp::kMin, distance, 31);
-        const Value shifted = e_.Int(alu::IntOp::kShiftRight, first, count);
-        const Value is_in_word = IsWith(alu::IntCompare::kLess, distance, 32);
-        const Value repeat = e_.Select(is_in_word, shifted, zero);
-        repeated = e_.Int(alu::IntOp::kOr, repeated, repeat);
-        distance = e_.Int(alu::IntOp::kAdd, distance, period);
-      }
-    }
-    // The quotient is the repeated word times 2^(highest_bit - period - 31).
-    const Value mantissa = With(alu::IntOp::kShiftRight, repeated, 8);
-    const Value raised_exponent = With(alu::IntOp::kAdd, highest_bit, kUnitExponentBase);
-    const Value exponent = e_.Int(alu::IntOp::kSubtract, raised_exponent, period);
-    const Value exponent_field = With(alu::IntOp::kShiftLeft, exponent, 23);
-    const Value bits = e_.Int(alu::IntOp::kAdd, mantissa, exponent_field);
-    const Value zero = e_.Constant(0);
-    const Value is_zero = e_.Compare(alu::IntCompare::kEqual, dividend, zero);
-    const Value below_one = e_.Select(is_zero, zero, bits);
-    const Value is_one = e_.Compare(alu::IntCompare::kEqual, dividend, divisor);
-    const Value unit = e_.Constant(kOne);
-    return e_.Select(is_one, unit, below_one);
   }
 
   /** The 8 bit rule of a block class, as Fixed or as the call of Rules. */
@@ -1157,16 +1230,7 @@ class TexelDecodeCodeEmitter {
     const Value unit_number = gamma.UnitFraction(unit_linear);
 
     const Value wide_number = e_.Select(flags.is_unit_curve, unit_number, pair_number);
-    const Value wide_base = e_.Constant(kUnitExponentBase - 16);
-    const Value wide_fraction = Truncate(wide_number, wide_base);
-    const Value is_above_half = IsWith(alu::IntCompare::kGreater, wide_number, 32768);
-    const Value one = e_.Constant(1);
-    const Value zero = e_.Constant(0);
-    const Value view_step = e_.Select(is_above_half, one, zero);
-    const Value view = e_.Int(alu::IntOp::kSubtract, wide_number, view_step);
-    const Value view_bits = NormalizedBits(view, 16);
-    const Value wide_integer = TimesMaxCode(view_bits, 8);
-    const Value wide = e_.Select(flags.is_integer, wide_integer, wide_fraction);
+    const Value wide = WideFraction(wide_number, flags.is_integer);
     const Value is_narrow = IsWith(alu::IntCompare::kLess, field.width, 9);
     const Value is_byte = e_.Logical(alu::BoolOp::kAnd, is_narrow, flags.is_byte_curve);
     const Value gamma_value = e_.Select(is_byte, byte_value, wide);
@@ -1297,57 +1361,6 @@ class TexelDecodeCodeEmitter {
     const Value result = e_.Int(alu::IntOp::kAdd, exponent_field, mantissa_field);
     const Value is_zero = e_.Compare(alu::IntCompare::kEqual, bits, zero);
     return e_.Select(is_zero, zero, result);
-  }
-
-  /**
-   * The float32 bits of n / (2^w - 1) for a width w of 10 or 11 and n below 2^w - 1, rounded to
-   * nearest. The binary expansion is the w bits of n repeated, so no step divides. Other inputs
-   * give an unused result with every shift below 32.
-   *
-   * @param number The integer n.
-   * @param width The width w.
-   * @return The float32 bits of the quotient, 0 for 0.
-   */
-  Value QuotientNearest(Value number, Value width) {
-    const Value nonzero = With(alu::IntOp::kOr, number, 1);
-    const Value highest_bit = e_.HighestBit(nonzero);
-    const Value width_less_one = With(alu::IntOp::kSubtract, width, 1);
-    const Value left_distance = e_.Int(alu::IntOp::kSubtract, width_less_one, highest_bit);
-    const Value left_count = With(alu::IntOp::kMin, left_distance, 31);
-    const Value left = e_.Int(alu::IntOp::kShiftLeft, number, left_count);
-    const Value right_distance = With(alu::IntOp::kAdd, highest_bit, 1);
-    const Value right_count = With(alu::IntOp::kMin, right_distance, 31);
-    const Value right = e_.Int(alu::IntOp::kShiftRight, number, right_count);
-    const Value rotated_any = e_.Int(alu::IntOp::kOr, left, right);
-    const Value one = e_.Constant(1);
-    const Value past_field = e_.Int(alu::IntOp::kShiftLeft, one, width);
-    const Value field_mask = e_.Int(alu::IntOp::kSubtract, past_field, one);
-    const Value rotated = e_.Int(alu::IntOp::kAnd, rotated_any, field_mask);
-    // The repeats at 24 - w, 24 - 2 w and 24 - 3 w fill the 24 bits of the mantissa.
-    const Value twenty_four = e_.Constant(24);
-    const Value first_count = e_.Int(alu::IntOp::kSubtract, twenty_four, width);
-    const Value first = e_.Int(alu::IntOp::kShiftLeft, rotated, first_count);
-    const Value second_count = e_.Int(alu::IntOp::kSubtract, first_count, width);
-    const Value second = e_.Int(alu::IntOp::kShiftLeft, rotated, second_count);
-    const Value third_distance = e_.Int(alu::IntOp::kSubtract, width, second_count);
-    const Value third_count = With(alu::IntOp::kMin, third_distance, 31);
-    const Value third = e_.Int(alu::IntOp::kShiftRight, rotated, third_count);
-    const Value first_two = e_.Int(alu::IntOp::kOr, first, second);
-    const Value repeated = e_.Int(alu::IntOp::kOr, first_two, third);
-    const Value mantissa = With(alu::IntOp::kAnd, repeated, 0x7FFFFF);
-    const Value round_distance = e_.Int(alu::IntOp::kSubtract, third_count, one);
-    const Value round_count = With(alu::IntOp::kMin, round_distance, 31);
-    const Value round_at_0 = e_.Int(alu::IntOp::kShiftRight, rotated, round_count);
-    const Value round = e_.Int(alu::IntOp::kAnd, round_at_0, one);
-    const Value base = e_.Constant(127);
-    const Value base_less_width = e_.Int(alu::IntOp::kSubtract, base, width);
-    const Value exponent = e_.Int(alu::IntOp::kAdd, base_less_width, highest_bit);
-    const Value exponent_field = With(alu::IntOp::kShiftLeft, exponent, 23);
-    const Value fields = e_.Int(alu::IntOp::kAdd, exponent_field, mantissa);
-    const Value bits = e_.Int(alu::IntOp::kAdd, fields, round);
-    const Value zero = e_.Constant(0);
-    const Value is_zero = e_.Compare(alu::IntCompare::kEqual, number, zero);
-    return e_.Select(is_zero, zero, bits);
   }
 
   /**

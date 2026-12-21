@@ -503,3 +503,72 @@ REX_TEST_CASE(
   }
   CHECK(matched == total);
 }
+
+REX_TEST_CASE(
+    "The bilinear blend steps give the console's fetches of 16_16 and 16_16_16_16 textures "
+    "(T-FILTER)",
+    "[gpu]") {
+  using rex::xenos::TextureFormat;
+  ScoreRecords("T-FILTER.16.txt", "kind,texture,x,y,result_x,result_y,result_z,result_w", 4,
+               MakeFormatBlend(TextureFormat::k_16_16, TextureFormat::k_16_16_16_16));
+}
+
+REX_TEST_CASE("The bilinear blend steps give the console's fetches of gamma textures (T-GAMMAFILT)",
+              "[gpu]") {
+  CPUCodeEmitter e;
+  std::array<size_t, 64> matched = {};
+  std::array<size_t, 64> total = {};
+  for (const bool is_wide : {false, true}) {
+    const std::string_view name = is_wide ? "T-GAMMAFILT.64.txt" : "T-GAMMAFILT.txt";
+    const ConsoleRecords records = ReadConsoleRecords(name);
+    REQUIRE(records.issue == "T-GAMMAFILT");
+    REQUIRE(records.columns == (is_wide ? "setup,t00,t00b,t10,t10b,t01,t01b,t11,t11b,x,y,z,w"
+                                        : "setup,t00,t10,t01,t11,x,y,z,w"));
+    const size_t texel_words = is_wide ? 2 : 1;
+    for (size_t i = 0; i < records.count; ++i) {
+      const std::span<const u32> record = records.GetRecord(i);
+      const u32 format = record[0] & 0xFF;
+      const u32 kx = (record[0] >> 8) & 0xFF;
+      const u32 ky = (record[0] >> 16) & 0xFF;
+      const u32 mask = record[0] >> 24;
+      REQUIRE(format < 64);
+      REQUIRE(kx <= 64);
+      REQUIRE(ky <= 64);
+      REQUIRE(mask != 0);
+      REQUIRE(mask < 16);
+      Blender::Taps taps;
+      for (size_t tap = 0; tap < 4; ++tap) {
+        const size_t column = 1 + tap * texel_words;
+        taps.texels[tap] = {record[column], is_wide ? record[column + 1] : 0, 0, 0};
+      }
+      taps.is_border = {0, 0, 0, 0};
+      taps.weights = {(64 - kx) * (64 - ky), kx * (64 - ky), (64 - kx) * ky, kx * ky};
+      const std::array<u32, 4> positions = {};
+      const std::array<u32, 4> signs = {3, 3, 3, 3};
+      const std::array<u32, 4> result = BlendFormat(e, format, taps, positions, signs, 0);
+      const size_t first_result = 1 + 4 * texel_words;
+      bool is_match = true;
+      for (u32 component = 0; component < 4; ++component) {
+        if (mask & (1 << component)) {
+          is_match &= result[component] == record[first_result + component];
+        }
+      }
+      if (!is_match) {
+        UNSCOPED_INFO(name << " record " << i << std::hex << " gives " << result[0] << ' '
+                           << result[1] << ' ' << result[2] << ' ' << result[3]);
+      }
+      matched[format] += is_match;
+      ++total[format];
+    }
+  }
+  CHECK(!e.IsMisused());
+  using rex::xenos::TextureFormat;
+  for (const TextureFormat format :
+       {TextureFormat::k_8, TextureFormat::k_8_8_8_8, TextureFormat::k_2_10_10_10,
+        TextureFormat::k_16, TextureFormat::k_16_16, TextureFormat::k_16_16_16_16,
+        TextureFormat::k_8_8_8_8_AS_16_16_16_16}) {
+    CAPTURE(static_cast<u32>(format));
+    CHECK(total[static_cast<u32>(format)] != 0);
+  }
+  CHECK(matched == total);
+}
