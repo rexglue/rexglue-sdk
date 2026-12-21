@@ -222,23 +222,15 @@ Score RunRecords(HLSLWARPDevice& device, std::span<const u8> vertex_shader, std:
   return score;
 }
 
-}  // namespace
-
-REX_TEST_CASE(
-    "The point fetch of the reference header equals the console for the texel decode issues",
-    "[gpu]") {
+/** Runs the records of each issue through rexFetchPoint2D and checks every component. */
+void CheckIssues(std::span<const std::string_view> issues) {
   ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
   layout.interpolators = {{ShaderUsage::kTexCoord, 0, false}};
   HLSLWARPDevice device(layout);
   HLSLCompiler compiler(layout);
   const std::vector<u8> vertex_shader =
       compiler.Compile(kFetchShader, ShaderContainerType::kVertex);
-
-  constexpr std::string_view kIssues[] = {
-      "T-BIASED", "T-INTEGER",   "T-WIDEGRID", "T-REPEAT", "T-RGRG",  "T-EXPAND",
-      "T-HALF",   "T-SIGNFLOAT", "T-EXPADD",   "T-EXPSWZ", "T-FRAC8", "T-NOHOST",
-  };
-  for (const std::string_view issue : kIssues) {
+  for (const std::string_view issue : issues) {
     const Score score = RunRecords(device, vertex_shader, std::format("{}.txt", issue), issue);
     INFO(score.report);
     INFO(std::format("{} matched {} of {} components in {} records", issue, score.matched,
@@ -246,4 +238,31 @@ REX_TEST_CASE(
     CHECK(score.records != 0);
     CHECK(score.matched == score.components);
   }
+}
+
+}  // namespace
+
+REX_TEST_CASE(
+    "The point fetch of the reference header equals the console for the texel decode issues",
+    "[gpu]") {
+  constexpr std::string_view kIssues[] = {
+      "T-BIASED", "T-INTEGER",   "T-WIDEGRID", "T-REPEAT", "T-RGRG",  "T-EXPAND",
+      "T-HALF",   "T-SIGNFLOAT", "T-EXPADD",   "T-EXPSWZ", "T-FRAC8", "T-NOHOST",
+  };
+  CheckIssues(kIssues);
+}
+
+REX_TEST_CASE("The point fetch of the reference header equals the console for the gamma issues",
+              "[gpu]") {
+  constexpr std::string_view kIssues[] = {
+      "T-GAMMA8", "T-GAMMA1010", "T-GAMMA16", "T-GAMMA64", "T-GAMMAFLOAT",
+  };
+  CheckIssues(kIssues);
+}
+
+REX_TEST_CASE(
+    "The point fetch of the reference header equals the console for the video and MPEG issues",
+    "[gpu]") {
+  constexpr std::string_view kIssues[] = {"T-VIDEO", "T-MPEG"};
+  CheckIssues(kIssues);
 }
