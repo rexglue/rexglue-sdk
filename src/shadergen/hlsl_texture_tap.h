@@ -19,7 +19,8 @@ namespace rex::gpu {
 /**
  * Writes the HLSL functions that fetch a texture with `Load` and integer arithmetic, with no host
  * sampler. Every statement of arithmetic comes from the steps of texture_fetch_field.h,
- * texture_coordinate_code.h, texture_border_code.h, texture_tap_code.h and texture_blend_code.h.
+ * texture_coordinate_code.h, texture_border_code.h, texture_tap_code.h, texture_blend_code.h and
+ * texture_decode_code.h.
  * - `rexGetBilinearTaps` and `rexGetBilinearTapsUnnormalized` take the float bits of the
  *   coordinate of one axis, the texel count and the clamp mode of the axis, and return the texel,
  *   the border mark and the weight in 64ths of each of the two taps.

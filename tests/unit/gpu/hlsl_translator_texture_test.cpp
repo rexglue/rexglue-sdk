@@ -844,3 +844,22 @@ REX_TEST_CASE("A trimmed shader keeps the fetch whose value a compare rewrite re
   CHECK_HAS(emitted.text, "shadowCompare(ShadowMap_Texture2DDescriptorIndex, compareUV0[0], r3.x)");
   CHECK(report.compare_fetch[0] == 1);
 }
+
+REX_TEST_CASE("No translated texture fetch calls the tap fetch functions of the reference header",
+              "[gpu][shader][hlsl]") {
+  for (rex::u32 dimension = 0; dimension < 4; ++dimension) {
+    CAPTURE(dimension);
+    TexFetchFields fetch;
+    fetch.dimension = dimension;
+    fetch.destination = 1;
+    Program program;
+    program.Add(Exec(0, 1, Sequence({true}), true));
+    program.AddBody(fetch);
+    const Emitted emitted = Emit(program, Pixel());
+    REQUIRE(emitted.ok);
+    CHECK(emitted.text.find("tfetch") != std::string::npos);
+    CHECK(emitted.text.find("rexFetchPoint2D") == std::string::npos);
+    CHECK(emitted.text.find("rexFetchBilinear2D8888") == std::string::npos);
+    CHECK(emitted.text.find("rexDecodeTexel") == std::string::npos);
+  }
+}
