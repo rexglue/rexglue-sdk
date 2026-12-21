@@ -321,29 +321,32 @@ rexglue_install_times_end(REPLACE ${_timed_replace} KEEP ${_timed_keep})
 # Unix keeps it in ~/.cmake/packages/rexglue/<hash> (file containing prefix path)
 install(
   CODE [[
-    # A relative prefix, as in cmake --install --prefix ../x, is made absolute against the folder
-    # the install runs from. Windows paths are lower cased before hashing to avoid duplicates.
-    cmake_path(ABSOLUTE_PATH CMAKE_INSTALL_PREFIX NORMALIZE OUTPUT_VARIABLE _reg_prefix)
-    if(CMAKE_HOST_WIN32)
+    # DESTDIR installs stage package payloads and must not register the staging machine.
+    if ("$ENV{DESTDIR}" STREQUAL "" AND NOT "$ENV{REXGLUE_SKIP_PACKAGE_REGISTRATION}")
+      # A relative prefix, as in cmake --install --prefix ../x, is made absolute against the folder
+      # the install runs from. Windows paths are lower cased before hashing to avoid duplicates.
+      cmake_path(ABSOLUTE_PATH CMAKE_INSTALL_PREFIX NORMALIZE OUTPUT_VARIABLE _reg_prefix)
+      if (CMAKE_HOST_WIN32)
         string(TOLOWER "${_reg_prefix}" _reg_key)
-    else()
+      else ()
         set(_reg_key "${_reg_prefix}")
-    endif()
-    string(MD5 _hash "${_reg_key}")
+      endif ()
+      string(MD5 _hash "${_reg_key}")
 
-    if(CMAKE_HOST_WIN32)
+      if (CMAKE_HOST_WIN32)
         # Windows CMake User Package Registry is stored in HKCU (not the filesystem)
         set(_reg_root "HKCU\\Software\\Kitware\\CMake\\Packages\\rexglue")
         execute_process(
-            COMMAND reg add "${_reg_root}" /v "${_hash}" /t REG_SZ /d "${_reg_prefix}" /f
-            OUTPUT_QUIET ERROR_QUIET
+          COMMAND reg add "${_reg_root}" /v "${_hash}" /t REG_SZ /d "${_reg_prefix}" /f
+          OUTPUT_QUIET ERROR_QUIET
         )
-    else()
+      else ()
         set(_reg_dir "$ENV{HOME}/.cmake/packages/rexglue")
         file(MAKE_DIRECTORY "${_reg_dir}")
         file(WRITE "${_reg_dir}/${_hash}" "${_reg_prefix}")
-    endif()
-    message(STATUS "Registered rexglue in CMake user package registry")
-    message(STATUS "  -> ${_reg_prefix}")
+      endif ()
+      message(STATUS "Registered rexglue in CMake user package registry")
+      message(STATUS "  -> ${_reg_prefix}")
+    endif ()
 ]]
 )

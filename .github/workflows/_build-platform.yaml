@@ -50,6 +50,8 @@ jobs:
         run: cmake --preset ${{ inputs.platform }} -DCMAKE_C_COMPILER="${{ env.CC }}" -DCMAKE_CXX_COMPILER="${{ env.CXX }}" -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DREXGLUE_BUILD_TESTS=OFF ${{ startsWith(inputs.platform, 'linux-') && '-DREXGLUE_GCC_INSTALL_DIR=$REXGLUE_GCC_INSTALL_DIR' || '' }}
 
       - name: Build and install
+        env:
+          REXGLUE_SKIP_PACKAGE_REGISTRATION: '1'
         run: cmake --build out/build/${{ inputs.platform }} --target install --parallel
 
       - name: sccache stats
@@ -78,11 +80,73 @@ jobs:
           cd out/install
           zip -r "rexglue-sdk-${{ steps.version.outputs.v }}-${{ inputs.platform }}.zip" ${{ inputs.platform }}
 
+      - name: Build Debian installer
+        if: startsWith(inputs.platform, 'linux-')
+        shell: bash
+        run: bash tools/packaging/linux/build-deb.sh out/build/${{ inputs.platform }} out/install
+
+      - name: Test Debian installer
+        if: startsWith(inputs.platform, 'linux-')
+        shell: bash
+        run: |
+          sudo apt-get install -y ./out/install/rexglue-sdk-*.deb
+          rexglue --version
+          rexglue init --project-name installercheck --project-root "$RUNNER_TEMP/installercheck"
+          env -u CMAKE_PREFIX_PATH -u REXSDK cmake --preset ${{ inputs.platform }} -S "$RUNNER_TEMP/installercheck" -DCMAKE_FIND_USE_PACKAGE_REGISTRY=FALSE
+          sudo dpkg -r rexglue-sdk
+          test ! -e /usr/bin/rexglue
+
+      - name: Install NSIS
+        if: inputs.platform == 'win-amd64'
+        shell: pwsh
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+            choco install nsis --no-progress -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Build Windows installer
+        if: inputs.platform == 'win-amd64'
+        shell: pwsh
+        run: ./tools/packaging/windows/build-installer.ps1 out/build/${{ inputs.platform }} out/install
+
+      - name: Test Windows installer
+        if: inputs.platform == 'win-amd64'
+        shell: pwsh
+        run: |
+          $installer = Get-Item out/install/rexglue-sdk-*-win-amd64.exe
+          $process = Start-Process $installer.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Installer failed: $($process.ExitCode)" }
+          $sdk = Join-Path $env:LOCALAPPDATA 'Programs\ReXGlue'
+          $bin = Join-Path $sdk 'bin'
+          if (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -notcontains $bin) { throw 'Installer did not add its bin directory to PATH' }
+          $registered = (Get-ItemProperty 'HKCU:\Software\Kitware\CMake\Packages\rexglue').ReXGlueInstaller
+          if ($registered -ne $sdk) { throw 'Installer did not register the SDK with CMake' }
+          & "$sdk\bin\rexglue.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw 'Installed CLI failed' }
+          $project = Join-Path $env:RUNNER_TEMP 'installercheck'
+          & "$sdk\bin\rexglue.exe" init --project-name installercheck --project-root $project
+          if ($LASTEXITCODE -ne 0) { throw 'Project initialization failed' }
+          Remove-Item Env:CMAKE_PREFIX_PATH -ErrorAction SilentlyContinue
+          Remove-Item Env:REXSDK -ErrorAction SilentlyContinue
+          cmake --preset win-amd64 -S $project
+          if ($LASTEXITCODE -ne 0) { throw 'CMake package discovery failed' }
+          $cache = Get-Content "$project/out/build/win-amd64/CMakeCache.txt" -Raw
+          $expected = ($sdk -replace '\\', '/') + '/lib/cmake/rexglue'
+          if (!$cache.Contains("rexglue_DIR:PATH=$expected")) { throw 'CMake did not discover the installed SDK' }
+          $process = Start-Process "$sdk\Uninstall.exe" -ArgumentList '/S' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Uninstaller failed: $($process.ExitCode)" }
+          if (Test-Path "$sdk\bin\rexglue.exe") { throw 'Uninstaller left the CLI behind' }
+          if (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains $bin) { throw 'Uninstaller left the PATH entry behind' }
+
       - name: Upload as workflow artifact
         uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.artifact_name }}
-          path: out/install/rexglue-sdk-*-${{ inputs.platform }}.zip
+          path: |
+            out/install/rexglue-sdk-*-${{ inputs.platform }}.zip
+            out/install/rexglue-sdk-*-${{ inputs.platform }}.deb
+            out/install/rexglue-sdk-*-${{ inputs.platform }}.exe
           retention-days: 14
 
       - name: Attach to the release
@@ -91,4 +155,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
-        run: gh release upload "${RELEASE_TAG}" out/install/rexglue-sdk-*-${{ inputs.platform }}.zip --clobber
+        run: |
+          files=(out/install/rexglue-sdk-*-${{ inputs.platform }}.zip)
+          for ext in deb exe; do
+            for file in out/install/rexglue-sdk-*-${{ inputs.platform }}.$ext; do
+              [ ! -f "$file" ] || files+=("$file")
+            done
+          done
+          gh release upload "${RELEASE_TAG}" "${files[@]}" --clobber
