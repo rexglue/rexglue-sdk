@@ -24,6 +24,7 @@
 #include "shadergen/hlsl_alu_code_emitter.h"
 #include "shadergen/shader_binding_layout.h"
 #include "shadergen/texture_blend_code.h"
+#include "shadergen/texture_block_code.h"
 #include "shadergen/texture_decode_code.h"
 #include "shadergen/texture_gamma_code.h"
 #include "shadergen/texture_tap_code.h"
@@ -91,6 +92,7 @@ constexpr std::string_view kPointSignature =
 struct DecodeFunction {
   fetch::TextureDecodeClass decode_class;
   std::string_view name;
+  bool is_block = false;
 };
 
 constexpr DecodeFunction kDecodeFunctions[] = {
@@ -105,7 +107,21 @@ constexpr DecodeFunction kDecodeFunctions[] = {
     {fetch::TextureDecodeClass::kDepthFloat, "rexDecodeTexelDepthFloat"},
     {fetch::TextureDecodeClass::kMPEG, "rexDecodeTexelMPEG"},
     {fetch::TextureDecodeClass::kVideo, "rexDecodeTexelVideo"},
+    {fetch::TextureDecodeClass::kDXT1, "rexDecodeTexelDXT1", true},
+    {fetch::TextureDecodeClass::kDXT3, "rexDecodeTexelDXT3", true},
+    {fetch::TextureDecodeClass::kDXT5, "rexDecodeTexelDXT5", true},
+    {fetch::TextureDecodeClass::kDXN, "rexDecodeTexelDXN", true},
+    {fetch::TextureDecodeClass::kDXT3A, "rexDecodeTexelDXT3A", true},
+    {fetch::TextureDecodeClass::kDXT5A, "rexDecodeTexelDXT5A", true},
+    {fetch::TextureDecodeClass::kCTX1, "rexDecodeTexelCTX1", true},
 };
+
+/** True for the classes whose component function calls the function of the 32nds rule. */
+bool IsInterpolated(fetch::TextureDecodeClass decode_class) {
+  return decode_class == fetch::TextureDecodeClass::kDXN ||
+         decode_class == fetch::TextureDecodeClass::kDXT5A ||
+         decode_class == fetch::TextureDecodeClass::kCTX1;
+}
 
 /** The values of a row of rexTextureFormatRows before the fields of the four components. */
 constexpr rex::u32 kRowHeaderValues = 5;
@@ -275,8 +291,8 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE(
-    "The reference header holds a texel decode function for each decode class of a fixed, a "
-    "float or a video format, which calls the component function of the class four times",
+    "The reference header holds a texel decode function for each decode class, which calls the "
+    "component function of the class four times",
     "[gpu]") {
   for (const DecodeFunction& decode : kDecodeFunctions) {
     CAPTURE(decode.name);
@@ -333,8 +349,35 @@ REX_TEST_CASE(
       CHECK(function.find(constant) == std::string::npos);
     }
     const bool has_gamma = decode.decode_class != fetch::TextureDecodeClass::kExpand &&
-                           decode.decode_class != fetch::TextureDecodeClass::kDepthFloat;
+                           decode.decode_class != fetch::TextureDecodeClass::kDepthFloat &&
+                           !decode.is_block;
     CHECK((function.find(" = rexGamma") != std::string::npos) == has_gamma);
+  }
+}
+
+REX_TEST_CASE(
+    "The component decode function of a block class calls the function of its rule and holds no "
+    "copy of the rule",
+    "[gpu]") {
+  for (const DecodeFunction& decode : kDecodeFunctions) {
+    if (!decode.is_block) {
+      continue;
+    }
+    CAPTURE(decode.name);
+    const std::string name = std::format("rexDecodeComponent{}", decode.name.substr(14));
+    const std::string function = GetFunction(std::format(
+        "uint {}(uint4 texel, uint word, uint offset, uint width, uint grid, uint wWidth, uint "
+        "gammaCurve, uint positionOffset, uint sign, uint numberMode)",
+        name));
+    const std::string_view rule =
+        IsInterpolated(decode.decode_class) ? "rexDecodeInterpolated(" : "rexDecodeFixed(";
+    const std::string_view other_rule =
+        IsInterpolated(decode.decode_class) ? "rexDecodeFixed(" : "rexDecodeInterpolated(";
+    CHECK(function.find(std::format(" = {}", rule)) != std::string::npos);
+    CHECK(function.find(other_rule) == std::string::npos);
+    // The rules find a highest set bit and the block steps find none.
+    CHECK(function.find("firstbithigh") == std::string::npos);
+    CHECK(IsGlueFreeOfOperators(function));
   }
 }
 
@@ -366,4 +409,30 @@ REX_TEST_CASE(
   CHECK(count("\t\trexGetPointTap(asuint(texCoord.x), t") == 1);
   CHECK(count("\t\trexGetPointTap(asuint(texCoord.y), t") == 1);
   CHECK(count("\treturn asfloat(uint4(t") == 1);
+}
+
+REX_TEST_CASE(
+    "The reference header holds one function for each channel rule of the block formats, generated "
+    "from the decode steps",
+    "[gpu]") {
+  {
+    std::string lines;
+    Emitter e(lines);
+    const Value result = fetch::TexelDecodeCodeEmitter(e).Fixed(
+        Value("channel"), Value("width"), Value("grid"), Value("sign"), Value("numberMode"));
+    const std::string signature =
+        "uint rexDecodeFixed(uint channel, uint width, uint grid, uint sign, uint numberMode)";
+    CHECK(GetFunction(signature) ==
+          std::format("{}\n{{\n{}\treturn {};\n}}\n", signature, lines, result));
+  }
+  {
+    std::string lines;
+    Emitter e(lines);
+    const Value result = fetch::TexelDecodeCodeEmitter(e).Interpolated(
+        Value("value"), Value("sign"), Value("numberMode"));
+    const std::string signature =
+        "uint rexDecodeInterpolated(uint value, uint sign, uint numberMode)";
+    CHECK(GetFunction(signature) ==
+          std::format("{}\n{{\n{}\treturn {};\n}}\n", signature, lines, result));
+  }
 }

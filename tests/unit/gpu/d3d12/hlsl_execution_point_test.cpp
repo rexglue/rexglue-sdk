@@ -125,8 +125,8 @@ struct Score {
 };
 
 /**
- * Runs every record of a fixture through rexFetchPoint2D. The texel of each record is one element
- * of the texture of its view format.
+ * Runs every record of a fixture through rexFetchPoint2D. The texel or block of each record is one
+ * element of the texture of its view format.
  */
 Score RunRecords(HLSLWARPDevice& device, std::span<const u8> vertex_shader, std::string_view name,
                  std::string_view issue) {
@@ -174,15 +174,18 @@ Score RunRecords(HLSLWARPDevice& device, std::span<const u8> vertex_shader, std:
       const u32 unit_x = place.unit % kUnitsPerRow;
       const u32 unit_y = place.unit / kUnitsPerRow;
       const u32 unit_size = u32{1} << row.unit_shift_x;
+      const u32 unit_rows = u32{1} << row.unit_shift_y;
       // A column below 0 stays outside the texture, where clamp mode 6 reads the border color.
       const bool is_outside = record.texel_x > 0x7FFFFFFF;
       const f32 x =
           is_outside
               ? -0.5f
               : static_cast<f32>(unit_x * unit_size + (record.texel_x & (unit_size - 1))) + 0.5f;
-      const f32 y = static_cast<f32>(unit_y) + 0.5f;
+      const f32 y =
+          static_cast<f32>(unit_y * unit_rows + (record.texel_y & (unit_rows - 1))) + 0.5f;
       const u32 width = kUnitsPerRow * unit_size;
-      const u32 size = (width - 1) | (heights[place.view] - 1) << 13;
+      const u32 height = heights[place.view] * unit_rows;
+      const u32 size = (width - 1) | (height - 1) << 13;
       // Clamp mode 2 along y, where an unnormalized coordinate counts texels.
       const u32 word_0 = record.fetch[0] | 2 << 13;
       draw.vertex_constants[i * kConstantsPerRecord] =
@@ -264,5 +267,11 @@ REX_TEST_CASE(
     "The point fetch of the reference header equals the console for the video and MPEG issues",
     "[gpu]") {
   constexpr std::string_view kIssues[] = {"T-VIDEO", "T-MPEG"};
+  CheckIssues(kIssues);
+}
+
+REX_TEST_CASE("The point fetch of the reference header equals the console for the block issues",
+              "[gpu]") {
+  constexpr std::string_view kIssues[] = {"T-DXT1", "T-DXT3A", "T-DXT5A", "T-DXN"};
   CheckIssues(kIssues);
 }
