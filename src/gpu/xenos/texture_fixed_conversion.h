@@ -49,8 +49,10 @@ constexpr u32 kTextureConversionFractionBit = UINT32_C(1) << 24;
  */
 constexpr u32 kTextureConversionSnapBit = UINT32_C(1) << 25;
 /**
- * In the packed conversion of an integer fetch, set when a flagged component is a gamma component
- * that the texture cache loaded as linear, whose integer is the field bits times 2^(8 - field).
+ * In the packed conversion of an integer fetch, set when the flagged components are gamma
+ * components that the texture cache loaded as linear, whose integer is the field bits times
+ * 2^(8 - field). Clear, they are signed components that the cache fetched as unsigned, whose
+ * integer is the two's complement of the field bits.
  */
 constexpr u32 kTextureConversionLoadedGammaBit = kTextureConversionSnapBit;
 /** The flags of the 4 result components in the packed conversion of an integer fetch. */
@@ -142,15 +144,17 @@ constexpr bool HasTextureFractionalIntegers(const xenos::TextureFetch& fetch) {
  * - For an integer, the n of the 2^n - 1 that the normalized value is multiplied by.
  * Both are the width minus 1 for unsigned-biased components.
  *
- * An integer fetch of a gamma component of 10 or 11 bits that the cache loaded as linear has the
- * component's flag in bits 28:31 and kTextureConversionLoadedGammaBit set, and its field is the
- * width.
+ * An integer fetch of a component that the cache read as unsigned has the component's flag in bits
+ * 28:31 and its field is the width. These are a gamma component of 10 or 11 bits that the cache
+ * loaded as linear, with kTextureConversionLoadedGammaBit set, and a signed component of 1 to 16
+ * bits, with it clear.
  *
  * @param swizzled_signs Signs after the swizzle, 2 bits per component, from xenos::SwizzleSigns.
- * @param loaded_gamma_mask The result components that the cache loaded as linear, 1 bit each.
+ * @param unsigned_mask The result components whose sign the cache replaced with unsigned, 1 bit
+ *     each. A gamma component loaded as linear and a signed one are never in it together.
  */
 inline u32 GetTextureConversionBits(const xenos::TextureFetch& fetch, u8 swizzled_signs,
-                                    u32 loaded_gamma_mask = 0) {
+                                    u32 unsigned_mask = 0) {
   const bool point_sampled = IsTextureFetchPointSampled(fetch);
   u32 bits =
       point_sampled && !HasTextureFractionalIntegers(fetch) ? kTextureConversionPointSampledBit : 0;
@@ -193,6 +197,10 @@ inline u32 GetTextureConversionBits(const xenos::TextureFetch& fetch, u8 swizzle
           // 1 and 4 bits are loaded as 8.
           field = width == 1 || (fraction && width == 4) ? 7 : width - 1;
           has_over_8_bits |= width == 16;
+          if (!fraction && width <= 16 && ((unsigned_mask >> i) & 1)) {
+            field = width;
+            bits |= UINT32_C(1) << (kTextureConversionComponentFlagShift + i);
+          }
           break;
         case xenos::TextureSign::kUnsignedBiased:
           field = width - 1;
@@ -202,7 +210,7 @@ inline u32 GetTextureConversionBits(const xenos::TextureFetch& fetch, u8 swizzle
           // The bytes of 10 and 11 bits are converted, but the fraction is that of the whole field.
           field = fraction && !is_expanded && (width == 10 || width == 11) ? width : 8;
           if (!fraction && !is_expanded && (width == 10 || width == 11) &&
-              ((loaded_gamma_mask >> i) & 1)) {
+              ((unsigned_mask >> i) & 1)) {
             field = width;
             bits |= kTextureConversionLoadedGammaBit |
                     (UINT32_C(1) << (kTextureConversionComponentFlagShift + i));
@@ -328,9 +336,11 @@ inline f32 ConvertTextureFraction(f32 value, u32 field, u32 min_field, bool snap
  *     single texel.
  * @param loaded_gamma Whether the component is a gamma component that the cache loaded as linear,
  *     for the result multiplied by 2^(8 - field) after the clamp.
+ * @param twos_complement Whether the component is a signed one that the cache fetched as unsigned,
+ *     for 2^field subtracted from a result of at least 2^(field - 1) after the clamp.
  */
 inline f32 ConvertTextureInteger(f32 value, u32 field, bool point_sampled,
-                                 bool loaded_gamma = false) {
+                                 bool loaded_gamma = false, bool twos_complement = false) {
   const bool is_wide = field >= kTextureConversionWideField;
   f32 scale = std::ldexp(1.0f, static_cast<int>(field)) - (is_wide ? 0.0f : 1.0f);
   const f32 offset = std::min(scale, 0.5f) - 0.5f;
@@ -341,6 +351,10 @@ inline f32 ConvertTextureInteger(f32 value, u32 field, bool point_sampled,
     result = is_wide ? std::trunc(result) : RoundTextureConversionEven(result);
   }
   result = std::min(result, is_wide ? std::trunc(std::nextafter(scale, 0.0f)) : scale);
+  if (twos_complement) {
+    const f32 range = std::ldexp(1.0f, static_cast<int>(field));
+    return result >= range * 0.5f ? result - range : result;
+  }
   return loaded_gamma ? result * std::ldexp(1.0f, 8 - static_cast<int>(field)) : result;
 }
 

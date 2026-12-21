@@ -1461,6 +1461,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * maxPerStageDescriptorSampledImages.
    */
   std::vector<TextureBinding> texture_bindings_;
+  /** The fetch constants that a texture fetch of the shader filters, see IsFilteringForced. */
+  u32 forced_filtering_texture_mask_;
   std::vector<SamplerBinding> sampler_bindings_;
 
   /** int for VS as VS, uint3 for VS as compute (kMemExportCompute). */

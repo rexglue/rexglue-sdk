@@ -211,6 +211,9 @@ class TestTextureCache final : public rex::gpu::TextureCache {
   rex::u32 creates = 0;
   /** True makes CreateTexture fail. */
   bool fail_creation = false;
+  /** True gives every format a separate signed texture, as formats with their own host data have.
+   */
+  bool signed_separate = false;
 
   /** The texture bound to the fetch constant by the latest request, or null. */
   const Texture* BoundTexture(rex::u32 index) const {
@@ -246,7 +249,7 @@ class TestTextureCache final : public rex::gpu::TextureCache {
     return scaled_resolve_supported;
   }
   bool IsSignedVersionSeparateForFormat(TextureKey key) const override {
-    return key.linear_components != 0;
+    return signed_separate || key.linear_components != 0;
   }
   rex::u32 GetHostFormatSwizzle(TextureKey) const override { return host_format_swizzle; }
   /** The largest guest limits, so no guest texture is reduced. */

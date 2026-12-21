@@ -2281,7 +2281,10 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   u32 used_texture_mask =
       vertex_shader->GetUsedTextureMaskAfterTranslation() |
       (pixel_shader != nullptr ? pixel_shader->GetUsedTextureMaskAfterTranslation() : 0);
-  texture_cache_->RequestTextures(used_texture_mask);
+  u32 forced_filtering_texture_mask =
+      vertex_shader->GetForcedFilteringTextureMaskAfterTranslation() |
+      (pixel_shader != nullptr ? pixel_shader->GetForcedFilteringTextureMaskAfterTranslation() : 0);
+  texture_cache_->RequestTextures(used_texture_mask, forced_filtering_texture_mask);
 
   // Bind the pipeline after everything that may bind other pipelines.
   if (current_guest_pipeline_ != pipeline_handle) {

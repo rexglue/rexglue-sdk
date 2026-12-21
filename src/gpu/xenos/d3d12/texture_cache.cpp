@@ -330,10 +330,10 @@ void D3D12TextureCache::EndFrame() {
   }
 }
 
-void D3D12TextureCache::RequestTextures(u32 used_texture_mask) {
+void D3D12TextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask) {
   REX_PROFILE_SCOPE("gpu");
 
-  TextureCache::RequestTextures(used_texture_mask);
+  TextureCache::RequestTextures(used_texture_mask, forced_filtering_texture_mask);
 
   // Loading 3D as 2D textures may bind compute pipelines, so they are created here.
   if (command_processor_.GetXenosSettings().texture_3d_to_2d.Get()) {

@@ -165,6 +165,7 @@ void SPIRVShaderTranslator::Reset() {
 
   sampler_bindings_.clear();
   texture_bindings_.clear();
+  forced_filtering_texture_mask_ = 0;
 
   main_interface_.clear();
   var_main_registers_ = spv::NoResult;
@@ -1294,6 +1295,7 @@ void SPIRVShaderTranslator::PostTranslation() {
   if (spirv_shader &&
       !spirv_shader->bindings_setup_entered_.test_and_set(std::memory_order_relaxed)) {
     spirv_shader->translated_texture_bindings_.clear();
+    spirv_shader->forced_filtering_texture_mask_ = forced_filtering_texture_mask_;
     spirv_shader->translated_texture_bindings_.reserve(texture_bindings_.size());
     for (const TextureBinding& translator_binding : texture_bindings_) {
       SPIRVShader::TranslatedTextureBinding& shader_binding =

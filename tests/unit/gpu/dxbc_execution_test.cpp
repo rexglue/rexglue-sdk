@@ -1202,6 +1202,98 @@ REX_TEST_CASE("DXBC multiplies the integers of loaded gamma components by the fi
   }
 }
 
+REX_TEST_CASE("DXBC subtracts the range from the integers of unsigned codes read as signed",
+              "[gpu]") {
+  REQUIRE_WARP(device);
+  using Format = rex::xenos::TextureFormat;
+  using Sign = rex::xenos::TextureSign;
+  constexpr u32 kSize = 16;
+  constexpr u32 kSignedSigns = std::to_underlying(Sign::kSigned) * 0b01010101;
+  for (Format format : {Format::k_8, Format::k_5_6_5, Format::k_1_5_5_5, Format::k_2_10_10_10,
+                        Format::k_10_11_11, Format::k_16_16_16_16}) {
+    const auto& info = *rex::xenos::FormatInfo::Get(format);
+    u32 stored_components = 0;
+    for (u32 i = 0; i < 4; ++i) {
+      stored_components += info.component_bits[i] != 0;
+    }
+    // The code of a component at a texel, from the edges of the signed range and its neighbors.
+    const auto code_of = [](u32 texel, u32 component, u32 width) {
+      const u32 top = (UINT32_C(1) << width) - 1;
+      const u32 half = UINT32_C(1) << (width - 1);
+      const u32 codes[] = {0, 1, half - 1, half, half + 1, top - 1, top, (texel * 37) & top};
+      return codes[(texel + component) % std::size(codes)];
+    };
+    const auto width_of = [&](u32 component) {
+      return static_cast<u32>(info.component_bits[component % stored_components]);
+    };
+    std::vector<WARPDraw> draws;
+    std::vector<Float4> expected;
+    for (u32 mask : {0u, 0b1111u, 0b0101u}) {
+      for (u32 texel = 0; texel < kSize * kSize; ++texel) {
+        WARPDraw draw;
+        draw.fetch = MakeFetch(kSize, kSize);
+        TextureFetch guest = draw.fetch;
+        guest.format = format;
+        guest.num_format = 1;
+        guest.mip_filter = TextureFilter::kBaseMap;
+        guest.mag_filter = guest.min_filter = TextureFilter::kPoint;
+        // The cache makes the flagged components unsigned.
+        u32 signs = kSignedSigns;
+        for (u32 i = 0; i < 4; ++i) {
+          if ((mask >> i) & 1) {
+            signs &= ~(UINT32_C(0b11) << (i * 2));
+          }
+        }
+        draw.texture_swizzled_signs = static_cast<u8>(signs);
+        draw.texture_conversion_bits =
+            rex::gpu::GetTextureConversionBits(guest, static_cast<u8>(kSignedSigns), mask);
+        const u32 column = texel % kSize;
+        const u32 row = texel / kSize;
+        draw.constants[0] = {(static_cast<f32>(column) + 0.5f) / kSize,
+                             (static_cast<f32>(row) + 0.5f) / kSize, 0.0f, 0.0f};
+        Float4 value;
+        for (u32 i = 0; i < 4; ++i) {
+          const u32 width = width_of(i);
+          const u32 field = (draw.texture_conversion_bits >> (i * 6)) & 0x3F;
+          const bool flagged = (draw.texture_conversion_bits >>
+                                (rex::gpu::kTextureConversionComponentFlagShift + i)) &
+                               1;
+          const f32 unorm = static_cast<f32>(code_of(texel, i, width)) /
+                            static_cast<f32>((UINT32_C(1) << width) - 1);
+          value[i] = rex::gpu::ConvertTextureInteger(unorm, field, true, false, flagged);
+        }
+        draws.push_back(draw);
+        expected.push_back(value);
+      }
+    }
+    WARPTexture texture;
+    texture.width = kSize;
+    texture.height = kSize;
+    texture.texel = [&](u32, u32 x, u32 y) {
+      const u32 texel = y * kSize + x;
+      Float4 value;
+      for (u32 i = 0; i < 4; ++i) {
+        const u32 width = width_of(i);
+        value[i] = static_cast<f32>(code_of(texel, i, width)) /
+                   static_cast<f32>((UINT32_C(1) << width) - 1);
+      }
+      return value;
+    };
+    const auto results = Draw(device,
+                              corpus::AssembleExecs({LoadConstant(0, 0), Fetch(FetchOptions{}),
+                                                     corpus::Export(kColor0, 1)}),
+                              draws, 1, 1, &texture, Options());
+    for (size_t i = 0; i < draws.size(); ++i) {
+      CAPTURE(std::to_underlying(format), i, draws[i].texture_conversion_bits,
+              draws[i].texture_swizzled_signs, draws[i].constants[0]);
+      for (u32 component = 0; component < 4; ++component) {
+        const f32 tolerance = std::max(std::abs(expected[i][component]), 1.0f) * 0x1p-22f;
+        CHECK(std::abs(results[i][0][component] - expected[i][component]) <= tolerance);
+      }
+    }
+  }
+}
+
 REX_TEST_CASE("DXBC adds the exponent bias of 32-bit float textures to the exponent field",
               "[gpu]") {
   REQUIRE_WARP(device);

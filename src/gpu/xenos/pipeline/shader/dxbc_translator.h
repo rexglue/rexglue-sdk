@@ -1461,6 +1461,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
 
   /** The first binding is at t[SRVMainRegister::kBindfulTexturesStart] of SRVSpace::kMain. */
   std::vector<TextureBinding> texture_bindings_;
+  /** The fetch constants that a texture fetch of the shader filters, see IsFilteringForced. */
+  u32 forced_filtering_texture_mask_;
   std::unordered_map<u32, u32> texture_bindings_for_bindful_srv_indices_;
 
   u32 uav_count_;

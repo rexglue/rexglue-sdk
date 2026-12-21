@@ -2447,6 +2447,15 @@ std::set<u32> AndsWith(const SPIRVValueGraph& graph, u32 bits) {
   });
 }
 
+/** The count of instructions of the opcode. */
+u32 CountOps(const std::vector<u32>& words, spv::Op op) {
+  u32 count = 0;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    count += static_cast<spv::Op>(words[i] & 0xFFFF) == op;
+  }
+  return count;
+}
+
 /** The count of GLSL.std.450 instructions of the opcode. */
 u32 CountGLSL(const std::vector<u32>& words, u32 glsl_opcode) {
   u32 count = 0;
@@ -2492,10 +2501,15 @@ REX_TEST_CASE("Fetches convert fixed-point textures with the bits of the fetch c
   CHECK(AndsWith(graph, u32{1} << 26).size() == 1);
   CHECK(AndsWith(graph, (u32{1} << 26) - 1).size() == 1);
   CHECK(AndsWith(graph, u32{1} << 24).size() == 1 + 4);
-  CHECK(AndsWith(graph, u32{1} << 25).size() == 1);
+  // The snapped fractions and the loaded gamma components of integers.
+  CHECK(AndsWith(graph, u32{1} << 25).size() == 1 + 1);
   CHECK(AndsWith(graph, (u32{1} << 25) | (u32{0b11} << 30)).size() == 1);
-  // Flags of loaded gamma components in integers.
+  // Flags of the components that the cache read as unsigned in integers.
   CHECK(AndsWith(graph, u32{0xF} << 28).size() == 1);
+  // Two's complement components are negative when they are flagged and the stored code is at least
+  // half of the range.
+  // The step adds one to the three of the rest of the fetch.
+  CHECK(CountOps(words, spv::OpLogicalAnd) == 3 + 1);
 }
 
 REX_TEST_CASE("Only fetches that may point sample snap narrow components and round integers",
@@ -2962,4 +2976,13 @@ REX_TEST_CASE("SPIR-V vertex shader compares read flushed operands, pixel shader
   // Both operands of sge and of max, and the operand of setp_eq.
   CHECK(CountCompareFlushes(rex::xenos::ShaderType::kVertex) == 5);
   CHECK(CountCompareFlushes(rex::xenos::ShaderType::kPixel) == 0);
+}
+
+REX_TEST_CASE("The SPIR-V translator reports the fetch constants that a fetch filters", "[gpu]") {
+  const std::vector<u32> ucode = rex::test::BuildForcedFilteringPixelUcode();
+  rex::test::PreparedSPIRV prepared(ucode);
+  REQUIRE(prepared.Translate());
+  CHECK(prepared.GetShader().GetUsedTextureMaskAfterTranslation() == 0xFF);
+  CHECK(prepared.GetShader().GetForcedFilteringTextureMaskAfterTranslation() ==
+        rex::test::kForcedFilteringFetchMask);
 }

@@ -672,6 +672,9 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
   u32 tfetch_index = instr.operands[1].storage_index;
 
   bool use_computed_lod = TextureFetchUsesComputedLOD(instr);
+  if (instr.opcode == FetchOpcode::kTextureFetch && instr.IsFilteringForced(use_computed_lod)) {
+    forced_filtering_texture_mask_ |= UINT32_C(1) << tfetch_index;
+  }
   if (instr.opcode == FetchOpcode::kGetTextureComputedLOD &&
       (!use_computed_lod || instr.attributes.use_register_gradients)) {
     REX_ASSERT_ALWAYS();
@@ -1990,8 +1993,9 @@ void DXBCShaderTranslator::ConvertTextureFixedPoint(u32 tfetch_index, bool point
     a_.OpRoundZ(offset_dest, offset_src);
     a_.OpMovC(scale_dest, wide_src, offset_src, scale_src);
     a_.OpMin(result_dest, result_src, scale_src);
-    // Gamma components that the cache loaded as linear. Uniform, so branching.
+    // Components that the cache read as unsigned. Uniform, so branching.
     if_any_bits(kTextureConversionComponentFlagMask);
+    if_any_bits(kTextureConversionLoadedGammaBit);
     {
       const dxbc::Src flags_src(dxbc::Src::LU(
           kTextureConversionLoadedGammaBit | (UINT32_C(1) << kTextureConversionComponentFlagShift),
@@ -2010,6 +2014,23 @@ void DXBCShaderTranslator::ConvertTextureFixedPoint(u32 tfetch_index, bool point
       a_.OpMovC(scale_dest, offset_src, scale_src, dxbc::Src::LF(1.0f));
       a_.OpMul(result_dest, result_src, scale_src);
     }
+    a_.OpElse();
+    {
+      // 2^field is subtracted from the flagged components of at least 2^(field - 1).
+      a_.OpAnd(offset_dest, packed,
+               dxbc::Src::LU(UINT32_C(1) << kTextureConversionComponentFlagShift,
+                             UINT32_C(1) << (kTextureConversionComponentFlagShift + 1),
+                             UINT32_C(1) << (kTextureConversionComponentFlagShift + 2),
+                             UINT32_C(1) << (kTextureConversionComponentFlagShift + 3)));
+      a_.OpIShL(scale_dest, field_src, dxbc::Src::LU(23));
+      a_.OpIAdd(scale_dest, scale_src, bits_1);
+      a_.OpMul(wide_dest, scale_src, dxbc::Src::LF(0.5f));
+      a_.OpGE(wide_dest, result_src, wide_src);
+      a_.OpAnd(wide_dest, wide_src, offset_src);
+      a_.OpMovC(scale_dest, wide_src, scale_src, dxbc::Src::LF(0.0f));
+      a_.OpAdd(result_dest, result_src, -scale_src);
+    }
+    a_.OpEndIf();
     a_.OpEndIf();
     PopSystemTemp(2);
   }

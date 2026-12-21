@@ -439,6 +439,17 @@ struct ParsedTextureFetchInstruction {
             attributes.aniso_filter == xenos::AnisoFilter::kUseFetchConst);
   }
 
+  /**
+   * Whether the instruction filters a texture even if its fetch constant has point filters: its
+   * filters or anisotropy may be linear, or it blends the layers of a volume or a stack.
+   */
+  bool IsFilteringForced(bool use_computed_lod) const {
+    return !IsPointSamplingPossible(use_computed_lod) ||
+           (dimension == xenos::FetchOpDimension::k3DOrStacked &&
+            (attributes.vol_mag_filter == xenos::TextureFilter::kLinear ||
+             attributes.vol_min_filter == xenos::TextureFilter::kLinear));
+  }
+
   void Disassemble(string::StringBuffer* out) const;
 };
 

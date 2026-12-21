@@ -105,7 +105,16 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     texture_bindings_in_sync_ &= ~mask;
   }
 
-  virtual void RequestTextures(u32 used_texture_mask);
+  /**
+   * Updates the bindings of the fetch constants a draw uses.
+   *
+   * @param used_texture_mask Mask of the used texture fetch constants.
+   * @param forced_filtering_texture_mask Mask of the fetch constants that a texture fetch of a used
+   *     shader filters even where the constant has point filters. Integer fetches of signed
+   *     components read the two's complement code through the unsigned texture only where they do
+   *     not filter.
+   */
+  virtual void RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask = 0);
 
   // Active textures are those of the latest RequestTextures call.
 
@@ -679,6 +688,10 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   u32 texture_bindings_in_sync_ = 0;
   /** Bindings to check for outdated textures at their next use. */
   u32 texture_bindings_outdated_check_ = 0;
+  /** The forced_filtering_texture_mask of RequestTextures that each binding was built with. */
+  u32 texture_bindings_forced_filtering_ = 0;
+  /** Bindings that read signed components through the unsigned texture without forced filtering. */
+  u32 texture_bindings_twos_complement_ = 0;
 };
 
 }  // namespace rex::gpu

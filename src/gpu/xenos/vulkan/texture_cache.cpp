@@ -196,10 +196,10 @@ void VulkanTextureCache::EndFrame() {
   }
 }
 
-void VulkanTextureCache::RequestTextures(u32 used_texture_mask) {
+void VulkanTextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask) {
   REX_PROFILE_SCOPE("gpu");
 
-  TextureCache::RequestTextures(used_texture_mask);
+  TextureCache::RequestTextures(used_texture_mask, forced_filtering_texture_mask);
 
   if (command_processor_.GetXenosSettings().texture_3d_to_2d.Get()) {
     u32 textures_3d = used_texture_mask;

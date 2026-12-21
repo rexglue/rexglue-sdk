@@ -45,6 +45,10 @@ class DXBCShader : public Shader {
     return translated_texture_bindings_;
   }
   u32 GetUsedTextureMaskAfterTranslation() const { return used_texture_mask_; }
+  /** The fetch constants that a texture fetch of the shader filters, see IsFilteringForced. */
+  u32 GetForcedFilteringTextureMaskAfterTranslation() const {
+    return forced_filtering_texture_mask_;
+  }
 
   static constexpr u32 kMaxSamplerBindingIndexBits =
       DXBCShaderTranslator::kMaxSamplerBindingIndexBits;
@@ -85,6 +89,7 @@ class DXBCShader : public Shader {
   std::vector<TextureBinding> translated_texture_bindings_;
   std::vector<SamplerBinding> sampler_bindings_;
   u32 used_texture_mask_ = 0;
+  u32 forced_filtering_texture_mask_ = 0;
 };
 
 }  // namespace rex::gpu

@@ -105,6 +105,70 @@ constexpr u32 GetLoadBitConversion(bool is_reversed) {
   return static_cast<u32>(is_reversed);
 }
 
+/** Whether the texture of the format holds the code of each channel, in the unsigned view. */
+constexpr bool IsTwosComplementFormat(xenos::TextureFormat base_format) {
+  switch (base_format) {
+    case xenos::TextureFormat::k_8:
+    case xenos::TextureFormat::k_1_5_5_5:
+    case xenos::TextureFormat::k_5_6_5:
+    case xenos::TextureFormat::k_6_5_5:
+    case xenos::TextureFormat::k_8_8_8_8:
+    case xenos::TextureFormat::k_2_10_10_10:
+    case xenos::TextureFormat::k_8_8:
+    case xenos::TextureFormat::k_4_4_4_4:
+    case xenos::TextureFormat::k_10_11_11:
+    case xenos::TextureFormat::k_11_11_10:
+    case xenos::TextureFormat::k_16:
+    case xenos::TextureFormat::k_16_16:
+    case xenos::TextureFormat::k_16_16_16_16:
+    case xenos::TextureFormat::k_32_AS_8:
+    case xenos::TextureFormat::k_32_AS_8_8:
+    case xenos::TextureFormat::k_8_INTERLACED:
+    case xenos::TextureFormat::k_32_AS_8_INTERLACED:
+    case xenos::TextureFormat::k_32_AS_8_8_INTERLACED:
+    case xenos::TextureFormat::k_16_INTERLACED:
+      return true;
+    default:
+      return false;
+  }
+}
+
+/**
+ * The result components of an integer fetch that read the two's complement code of a signed
+ * component of 1 to 16 bits through the unsigned texture, 1 bit each, 0 where the fetch constant
+ * may filter. The caller excludes the fetch constants that an instruction filters.
+ *
+ * @param base_format The format of the key of the fetch constant, which has no linear components.
+ */
+u32 GetTwosComplementComponents(const xenos::TextureFetch& fetch,
+                                xenos::TextureFormat base_format) {
+  if (fetch.num_format != 1 || !IsTextureFetchPointSampled(fetch) ||
+      !IsTwosComplementFormat(base_format)) {
+    return 0;
+  }
+  if ((fetch.dimension == xenos::DataDimension::k3D ||
+       (fetch.dimension == xenos::DataDimension::k2DOrStacked && fetch.stacked)) &&
+      (fetch.vol_mag_filter || fetch.vol_min_filter)) {
+    return 0;
+  }
+  const xenos::FormatInfo& format_info = *xenos::FormatInfo::Get(fetch.format);
+  const u8 signs = xenos::SwizzleSigns(fetch);
+  u32 components = 0;
+  for (u32 i = 0; i < 4; ++i) {
+    const u32 source_component = (fetch.swizzle >> (i * 3)) & 0b111;
+    if (source_component >= 4 ||
+        static_cast<xenos::TextureSign>((signs >> (i * 2)) & 0b11) != xenos::TextureSign::kSigned) {
+      continue;
+    }
+    const u32 width =
+        format_info.component_bits[GetStoredTextureComponent(fetch.format, source_component)];
+    if (width >= 1 && width <= 16) {
+      components |= UINT32_C(1) << i;
+    }
+  }
+  return components;
+}
+
 }  // namespace
 
 // Order matches LoadShaderIndex.
@@ -434,7 +498,7 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
   return true;
 }
 
-void TextureCache::RequestTextures(u32 used_texture_mask) {
+void TextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask) {
   const auto& regs = GetRegisterFile();
 
   if (texture_became_outdated_.exchange(false, std::memory_order_acquire)) {
@@ -443,6 +507,10 @@ void TextureCache::RequestTextures(u32 used_texture_mask) {
   }
   u32 outdated_check = used_texture_mask & texture_bindings_outdated_check_;
   texture_bindings_outdated_check_ &= ~used_texture_mask;
+  // A binding reads the two's complement codes only without forced filtering.
+  texture_bindings_in_sync_ &=
+      ~((forced_filtering_texture_mask ^ texture_bindings_forced_filtering_) & used_texture_mask &
+        texture_bindings_twos_complement_);
 
   u32 bindings_changed = 0;
   // Up to two textures per binding and two ranges per texture.
@@ -499,6 +567,7 @@ void TextureCache::RequestTextures(u32 used_texture_mask) {
           bindings_changed |= index_bit;
         }
         binding.Reset();
+        texture_bindings_twos_complement_ &= ~index_bit;
         continue;
       }
       u32 old_host_swizzle = binding.host_swizzle;
@@ -507,13 +576,27 @@ void TextureCache::RequestTextures(u32 used_texture_mask) {
       signed_swizzle_key.linear_components = 0;
       binding.host_swizzle_signed =
           GuestToHostSwizzle(fetch.swizzle, GetHostFormatSwizzle(signed_swizzle_key));
-      const u8 loaded_signs = xenos::SwizzleSigns(fetch) ^ binding.swizzled_signs;
-      u32 loaded_gamma_mask = 0;
+      const u32 twos_complement_components =
+          binding.key.linear_components ? 0
+                                        : GetTwosComplementComponents(fetch, binding.key.format);
+      texture_bindings_twos_complement_ = (texture_bindings_twos_complement_ & ~index_bit) |
+                                          (twos_complement_components ? index_bit : 0);
+      texture_bindings_forced_filtering_ = (texture_bindings_forced_filtering_ & ~index_bit) |
+                                           (forced_filtering_texture_mask & index_bit);
+      if (!(forced_filtering_texture_mask & index_bit)) {
+        for (u32 i = 0; i < 4; ++i) {
+          if ((twos_complement_components >> i) & 1) {
+            binding.swizzled_signs &= static_cast<u8>(~(UINT32_C(0b11) << (i * 2)));
+          }
+        }
+      }
+      const u8 unsigned_signs = xenos::SwizzleSigns(fetch) ^ binding.swizzled_signs;
+      u32 unsigned_mask = 0;
       for (u32 i = 0; i < 4; ++i) {
-        loaded_gamma_mask |= u32((loaded_signs >> (i * 2)) & 0b11 ? 1 : 0) << i;
+        unsigned_mask |= u32((unsigned_signs >> (i * 2)) & 0b11 ? 1 : 0) << i;
       }
       binding.conversion_bits =
-          GetTextureConversionBits(fetch, xenos::SwizzleSigns(fetch), loaded_gamma_mask);
+          GetTextureConversionBits(fetch, xenos::SwizzleSigns(fetch), unsigned_mask);
 
       bool key_changed = binding.key != old_key;
       bool any_sign_was_not_signed = xenos::HasNonSignedComponent(old_swizzled_signs);

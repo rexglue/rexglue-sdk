@@ -560,6 +560,10 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
 
     u32 fetch_constant_index = instr.operands[1].storage_index;
     u32 fetch_constant_word_0_index = 6 * fetch_constant_index;
+    if (instr.opcode == xenos::ucode::FetchOpcode::kTextureFetch &&
+        instr.IsFilteringForced(use_computed_lod)) {
+      forced_filtering_texture_mask_ |= UINT32_C(1) << fetch_constant_index;
+    }
 
     spv::Id sampler = spv::NoResult;
     spv::Id image_2d_array_unsigned = spv::NoResult;
@@ -2910,8 +2914,10 @@ void SPIRVShaderTranslator::ConvertTextureFixedPoint(spv::Id conversion_bits,
       integer = builder_->CreateBinBuiltinCall(
           type_float4, ext_inst_glsl_std_450_, GLSLstd450FMin, integer,
           builder_->createTriOp(spv::OpSelect, type_float4, is_wide, wide_max, scale));
-      // Gamma components that the cache loaded as linear. Uniform, so branching.
-      SPIRVBuilder::IfBuilder if_loaded_gamma(has_bits(kTextureConversionComponentFlagMask),
+      // Components that the cache read as unsigned. Uniform, so branching.
+      SPIRVBuilder::IfBuilder if_unsigned(has_bits(kTextureConversionComponentFlagMask),
+                                          spv::SelectionControlDontFlattenMask, *builder_);
+      SPIRVBuilder::IfBuilder if_loaded_gamma(has_bits(kTextureConversionLoadedGammaBit),
                                               spv::SelectionControlDontFlattenMask, *builder_);
       id_vector_temp_.clear();
       for (u32 i = 0; i < 4; ++i) {
@@ -2934,8 +2940,40 @@ void SPIRVShaderTranslator::ConvertTextureFixedPoint(spv::Id conversion_bits,
           spv::OpFMul, type_float4, integer,
           builder_->createTriOp(spv::OpSelect, type_float4, is_loaded_gamma, gamma_scale,
                                 const_float4_1));
+      if_loaded_gamma.MakeBeginElse();
+      id_vector_temp_.clear();
+      for (u32 i = 0; i < 4; ++i) {
+        id_vector_temp_.push_back(
+            builder_->makeUintConstant(UINT32_C(1) << (kTextureConversionComponentFlagShift + i)));
+      }
+      spv::Id twos_complement_flags = builder_->makeCompositeConstant(type_uint4, id_vector_temp_);
+      spv::Id conversion_bits_flagged = builder_->createBinOp(
+          spv::OpBitwiseAnd, type_uint4,
+          builder_->smearScalar(spv::NoPrecision, conversion_bits, type_uint4),
+          twos_complement_flags);
+      spv::Id const_uint4_0 = smear_uint(0);
+      spv::Id is_twos_complement = builder_->createBinOp(spv::OpINotEqual, type_bool4,
+                                                         conversion_bits_flagged, const_uint4_0);
+      // 2^field, subtracted from the flagged components of at least 2^(field - 1).
+      spv::Id range_shifted = shift_left(fields, 23);
+      spv::Id range = bitcast_float(
+          builder_->createBinOp(spv::OpIAdd, type_uint4, const_uint4_bits_1, range_shifted));
+      spv::Id half_range =
+          builder_->CreateNoContractionBinOp(spv::OpFMul, type_float4, range, const_float4_half);
+      spv::Id is_high =
+          builder_->createBinOp(spv::OpFOrdGreaterThanEqual, type_bool4, integer, half_range);
+      spv::Id is_negative =
+          builder_->createBinOp(spv::OpLogicalAnd, type_bool4, is_twos_complement, is_high);
+      spv::Id const_float4_0 = smear_float(0.0f);
+      spv::Id negative_range =
+          builder_->createTriOp(spv::OpSelect, type_float4, is_negative, range, const_float4_0);
+      spv::Id twos_complement_integer =
+          builder_->CreateNoContractionBinOp(spv::OpFSub, type_float4, integer, negative_range);
       if_loaded_gamma.MakeEndIf();
-      integer = if_loaded_gamma.CreateMergePhi(gamma_integer, integer);
+      spv::Id unsigned_integer =
+          if_loaded_gamma.CreateMergePhi(gamma_integer, twos_complement_integer);
+      if_unsigned.MakeEndIf();
+      integer = if_unsigned.CreateMergePhi(unsigned_integer, integer);
     }
     if_fraction.MakeEndIf();
     converted = if_fraction.CreateMergePhi(fraction, integer);

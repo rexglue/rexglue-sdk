@@ -417,3 +417,14 @@ REX_TEST_CASE("Only pixel shaders discard in DXBC for a kill", "[gpu]") {
   CHECK(discards(ShaderType::kPixel) == 2);
   CHECK(discards(ShaderType::kVertex) == 0);
 }
+
+REX_TEST_CASE("The DXBC translator reports the fetch constants that a fetch filters", "[gpu]") {
+  XenosOwner settings;
+  const std::vector<u32> ucode = rex::test::BuildForcedFilteringPixelUcode();
+  rex::test::PreparedDXBC prepared(ucode, rex::xenos::ShaderType::kPixel, false, settings);
+  REQUIRE(prepared.Translate());
+  REQUIRE(prepared.IsValid());
+  CHECK(prepared.Shader().GetUsedTextureMaskAfterTranslation() == 0xFF);
+  CHECK(prepared.Shader().GetForcedFilteringTextureMaskAfterTranslation() ==
+        rex::test::kForcedFilteringFetchMask);
+}
