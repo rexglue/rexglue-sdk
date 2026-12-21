@@ -32,7 +32,7 @@ void CopySwapBlock(xenos::Endian endian, void* output, const void* input, size_t
       memory::copy_and_swap_32_unaligned(output, input, length / 4);
       break;
     case xenos::Endian::k16in32:
-      memory::copy_and_swap_16_in_32_unaligned(output, input, length);
+      memory::copy_and_swap_16_in_32_unaligned(output, input, length / 4);
       break;
     default:
     case xenos::Endian::kNone:
