@@ -27,6 +27,7 @@
 #include <rex/xenos/shader_cache.h>
 
 #include "file_text.h"
+#include "gpu/hlsl_view_read.h"
 #include "gpu/microcode_builder.h"
 #include "gpu/shader_container_builder.h"
 #include "shadergen/dxc_tool.h"
@@ -908,6 +909,39 @@ std::set<std::pair<rex::u32, rex::u32>> GetDescriptorBindings(const std::vector<
   return result;
 }
 
+/** One OpTypeImage of a SPIR-V module. */
+struct SpirvImageType {
+  /** True when the sampled type is an unsigned integer of 32 bits. */
+  bool is_uint_sampled = false;
+  rex::u32 dim = 0;
+  rex::u32 format = 0;
+};
+
+/** The image types of a SPIR-V module in the order of their declarations. */
+std::vector<SpirvImageType> GetImageTypes(const std::vector<rex::u32>& words) {
+  constexpr rex::u32 kOpTypeInt = 21;
+  constexpr rex::u32 kOpTypeImage = 25;
+  std::set<rex::u32> uint_types;
+  std::vector<SpirvImageType> images;
+  size_t position = 5;
+  while (position < words.size()) {
+    const rex::u32 length = words[position] >> 16;
+    if (length == 0 || position + length > words.size()) {
+      break;
+    }
+    const rex::u32 opcode = words[position] & 0xFFFF;
+    if (opcode == kOpTypeInt && length == 4 && words[position + 2] == 32 &&
+        words[position + 3] == 0) {
+      uint_types.insert(words[position + 1]);
+    } else if (opcode == kOpTypeImage && length >= 9) {
+      images.push_back(
+          {uint_types.contains(words[position + 2]), words[position + 3], words[position + 8]});
+    }
+    position += length;
+  }
+  return images;
+}
+
 constexpr rex::u32 kSpirvOpKill = 252;
 constexpr rex::u32 kSpirvOpTerminateInvocation = 4416;
 constexpr rex::u32 kSpirvOpDemoteToHelperInvocation = 5380;
@@ -962,6 +996,26 @@ REX_TEST_CASE(
   }
   CHECK(bindings == expected);
   ValidateModules(run, {run.folder.path / "heap_pixel.obj"});
+}
+
+REX_TEST_CASE(
+    "A uint4 texture table compiles to a valid SPIR-V image of an unsigned sampled type and no "
+    "format",
+    "[rexglue][shadergen][dxc]") {
+  constexpr rex::u32 kSpirvOpImageFetch = 95;
+  constexpr rex::u32 kSpirvDim2D = 1;
+  constexpr rex::u32 kSpirvImageFormatUnknown = 0;
+  DxcRun run;
+  const rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  const std::vector<rex::u32> words = CompileForEveryTarget(
+      run, layout, "view_vertex", ShaderContainerType::kVertex, rex::test::kViewReadVertexShader);
+  const std::vector<SpirvImageType> images = GetImageTypes(words);
+  REQUIRE(images.size() == 1);
+  CHECK(images[0].is_uint_sampled);
+  CHECK(images[0].dim == kSpirvDim2D);
+  CHECK(images[0].format == kSpirvImageFormatUnknown);
+  CHECK(CountInstructions(words, kSpirvOpImageFetch) == 1);
+  ValidateModules(run, {run.folder.path / "view_vertex.obj"});
 }
 
 REX_TEST_CASE("Shaders with kill operations compile to DXIL and valid SPIR-V",

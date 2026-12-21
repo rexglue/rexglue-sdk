@@ -11,6 +11,7 @@
 
 #include "rex_test.h"
 
+#include <array>
 #include <cstring>
 #include <format>
 #include <span>
@@ -19,6 +20,7 @@
 
 #include <rex/types.h>
 
+#include "gpu/hlsl_view_read.h"
 #include "gpu/hlsl_warp_run.h"
 
 namespace {
@@ -528,6 +530,72 @@ void main(
   const std::vector<Float4> pixels = device.RunPixels(run, kTargetWidth, 1);
   for (size_t i = 0; i < texels.size(); ++i) {
     CheckBits(GetBits(texels[i].expected), pixels[i], i);
+  }
+}
+
+REX_TEST_CASE("One uint4 texture table reads integer views of one, two and four components",
+              "[gpu]") {
+  struct View {
+    DXGI_FORMAT format;
+    u32 component_count;
+    u32 component_bits;
+  };
+  constexpr View kViews[] = {
+      {DXGI_FORMAT_R8_UINT, 1, 8},
+      {DXGI_FORMAT_R16_UINT, 1, 16},
+      {DXGI_FORMAT_R32_UINT, 1, 32},
+      {DXGI_FORMAT_R32G32_UINT, 2, 32},
+      {DXGI_FORMAT_R32G32B32A32_UINT, 4, 32},
+  };
+  constexpr Bits4 kMissingComponents = {0, 0, 0, 1};
+  constexpr u32 kTexelCount = rex::test::kViewReadWidth * rex::test::kViewReadHeight;
+
+  ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  layout.interpolators = {{ShaderUsage::kTexCoord, 0, false}};
+  HLSLWARPDevice device(layout);
+  HLSLCompiler compiler(layout);
+  const std::vector<u8> vertex_shader =
+      compiler.Compile(rex::test::kViewReadVertexShader, ShaderContainerType::kVertex);
+
+  HLSLRun run;
+  run.vertex_shader = vertex_shader;
+  std::vector<Bits4> expected;
+  for (u32 view = 0; view < std::size(kViews); ++view) {
+    const u32 component_size = kViews[view].component_bits / 8;
+    HLSLTexture& texture = run.textures.emplace_back();
+    texture.descriptor_index = view;
+    texture.format = kViews[view].format;
+    texture.width = rex::test::kViewReadWidth;
+    texture.height = rex::test::kViewReadHeight;
+    std::vector<u8>& bytes = texture.subresources.emplace_back();
+    for (u32 texel = 0; texel < kTexelCount; ++texel) {
+      Bits4 components = kMissingComponents;
+      for (u32 component = 0; component < kViews[view].component_count; ++component) {
+        const u32 stored = (0x9E3779B9u * (view * 64 + texel * 4 + component + 1)) >>
+                           (32 - kViews[view].component_bits);
+        components[component] = stored;
+        const size_t at = bytes.size();
+        bytes.resize(at + component_size);
+        std::memcpy(bytes.data() + at, &stored, component_size);
+      }
+      expected.push_back(components);
+    }
+  }
+  HLSLDraw& draw = run.draws.emplace_back();
+  draw.vertex_count = static_cast<u32>(expected.size());
+
+  const std::vector<std::vector<Float4>> vertices = device.RunVertices(run);
+  REQUIRE(vertices.size() == expected.size());
+  std::array<u32, std::size(kViews)> high_bit_count = {};
+  for (size_t i = 0; i < expected.size(); ++i) {
+    const u32 view = static_cast<u32>(i / kTexelCount);
+    INFO(std::format("view {} of {} components of {} bits", view, kViews[view].component_count,
+                     kViews[view].component_bits));
+    CheckBits(expected[i], vertices[i][1], i);
+    high_bit_count[view] += (expected[i][0] >> (kViews[view].component_bits - 1)) & 1;
+  }
+  for (const u32 count : high_bit_count) {
+    CHECK(count != 0);
   }
 }
 
