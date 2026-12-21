@@ -22,6 +22,7 @@
 
 #include "shadergen/texture_decode_code.h"
 #include "shadergen/texture_gamma_code.h"
+#include "shadergen/texture_video_code.h"
 #include "xenos/shader/float16_code.h"
 #include "xenos/shader/alu_precision_code.h"
 #include "xenos/shader/texture_border_code.h"
@@ -722,24 +723,34 @@ class ByteBlendCodeEmitter {
  * Each tap gives an operand for each component, the blend of the operands takes the weights of
  * the taps, and the result of the blend converts to the component. The rule of a component
  * follows from the decode class, the channel width, the sign mode and the gamma curve:
- * - 8 bit channels, the channels of the video formats and the 8 bit values of DXT1, DXT2_3,
- *   DXT4_5 and DXT3A take the 8 bit lane rule of Blend8CodeEmitter. A channel of 1 bit reads as 0
- *   or 255. In the gamma sign mode with the byte curve the operand is the linear value of the 8
- *   bit curve. Each texel of a video format gives its own Cr, Y and Cb.
- * - 8_8_8_8_AS_16_16_16_16 in the gamma sign mode and the 16 bit fixed point formats take the
- *   rules of Split16CodeEmitter.
- * - 2_10_10_10, 10_11_11, 11_11_10 and 2_10_10_10_FLOAT_EDRAM in the gamma sign mode blend the
- *   linear value of the 8 bit curve of a byte of each tap with CodeBlendCodeEmitter.
+ * - 8 bit channels, channels of 1 bit in fraction number mode, the channels of the video formats
+ * and the 8 bit values of DXT1, DXT2_3, DXT4_5 and DXT3A take the 8 bit lane rule of
+ * Blend8CodeEmitter, and so do the channels of 1 to 8 bits in the gamma sign mode with the byte
+ * curve. A channel of 1 bit reads as 0 or 255, and a channel of 2 to 7 bits in the gamma sign mode
+ * as its bits repeated to a byte. In the gamma sign mode the operand is the linear value of the 8
+ * bit curve. Each texel of a video format gives its own Cr, Y and Cb.
+ * - 16 bit fixed point channels in the unsigned and the gamma sign mode, and
+ *   8_8_8_8_AS_16_16_16_16 in the gamma sign mode, take the rules of Split16CodeEmitter.
+ * - 2_10_10_10 and its layouts in the gamma sign mode blend the linear value of the 8 bit curve of
+ *   a byte of each tap.
  * - 16_FLOAT, 32_FLOAT, the EXPAND formats and 24_8_FLOAT blend each byte of the stored channel,
  *   then the point decode of the class reads the blended bits. In the gamma sign mode the curve
- *   applies to the stored bits of each tap first.
+ *   applies to the stored bits of each tap first. The gamma sign mode of the 24 and 32 bit fixed
+ *   point formats and of the MPEG formats takes the same order.
+ * - The other channels blend their codes with CodeBlendCodeEmitter, then the point decode of the
+ *   class reads the blended code. The code of a signed channel has its top bit flipped before the
+ *   blend and after it. The other kFixed channels in the gamma sign mode blend the fraction of the
+ *   point decode of each tap, and the interpolated values of DXN, DXT5A and CTX1 their value in
+ *   32nds.
  *
  * A border tap takes an operand made from the border color C in 255ths:
  * - C for the 8 bit lane rule, C >> 1 in the signed and the biased sign mode;
- * - 257 C for a 16 bit channel and 256 C for the operand 256 L of the 16 bit gamma rule;
+ * - 256 C for the operand 256 L of the 16 bit gamma rule;
  * - C in place of the linear value k of the gamma sign mode of 2_10_10_10 and its layouts;
  * - the float32 bits of the unsigned fraction of C for 32_FLOAT, its half bits for 16_FLOAT and
- *   the EXPAND formats, and its 24 bit float for 24_8_FLOAT.
+ *   the EXPAND formats, and its 24 bit float for 24_8_FLOAT;
+ * - for a code, the bits of C repeated to the width of the channel, or the code of half that
+ *   value with the top bit flipped in the signed and the biased sign mode.
  *
  * The console results of the unsigned 8 bit lanes of 8_8_8_8, the video formats, 16_16,
  * 16_16_16_16, 16_16_FLOAT, 16_16_16_16_FLOAT and 32_FLOAT, and of the gamma sign mode of 8,
@@ -808,8 +819,7 @@ class BilinearBlendCodeEmitter {
       case TextureDecodeClass::kFixed:
       case TextureDecodeClass::kVideo: {
         const std::array<Value, 4> channels = GetChannels(taps, offsets, field);
-        return Fixed(taps, channels, field.width, component, border, sign, number_mode, flags,
-                     false);
+        return Fixed(taps, channels, field, component, border, sign, number_mode, flags, false);
       }
       case TextureDecodeClass::kFixedQuotient: {
         const std::array<Value, 4> channels = GetChannels(taps, offsets, field);
@@ -819,25 +829,33 @@ class BilinearBlendCodeEmitter {
         const std::array<Value, 4> channels = GetChannels(taps, offsets, field);
         return Fixed16(taps, channels, component, border, sign, number_mode, flags);
       }
+      case TextureDecodeClass::kFixed24:
+      case TextureDecodeClass::kFixed32:
+        return FixedWide(decode_class, taps, offsets, field, border, sign, number_mode, flags);
+      case TextureDecodeClass::kMPEG: {
+        const std::array<Value, 4> channels = GetChannels(taps, offsets, field);
+        return MPEG(taps, channels, component, border, sign, number_mode, flags);
+      }
       case TextureDecodeClass::kDXT1:
       case TextureDecodeClass::kDXT3:
       case TextureDecodeClass::kDXT5:
       case TextureDecodeClass::kDXT3A: {
-        std::array<Value, 4> channels;
-        for (size_t tap = 0; tap < 4; ++tap) {
-          channels[tap] = decoder.BlockChannel(decode_class, taps.texels[tap], field, offsets[tap]);
-        }
-        return Fixed(taps, channels, field.width, component, border, sign, number_mode, flags,
-                     true);
+        const std::array<Value, 4> channels = GetBlockChannels(decode_class, taps, offsets, field);
+        return Fixed(taps, channels, field, component, border, sign, number_mode, flags, true);
+      }
+      case TextureDecodeClass::kDXN:
+      case TextureDecodeClass::kDXT5A:
+      case TextureDecodeClass::kCTX1: {
+        const std::array<Value, 4> values = GetBlockChannels(decode_class, taps, offsets, field);
+        return Interpolated(taps, values, border, sign, number_mode, flags);
       }
       case TextureDecodeClass::kExpand:
       case TextureDecodeClass::kFloat16:
       case TextureDecodeClass::kFloat32:
       case TextureDecodeClass::kDepthFloat:
         return Float(decode_class, taps, offsets, field, border, sign, number_mode, flags);
-      default:
-        return e_.Constant(0);
     }
+    return e_.Constant(0);
   }
 
   /**
@@ -981,6 +999,18 @@ class BilinearBlendCodeEmitter {
     return channels;
   }
 
+  /** The channel value of a component of each tap of a block class. */
+  std::array<Value, 4> GetBlockChannels(TextureDecodeClass decode_class, const Taps& taps,
+                                        std::span<const Value, 4> offsets,
+                                        const ChannelField& field) {
+    Decoder decoder(e_);
+    std::array<Value, 4> channels;
+    for (size_t tap = 0; tap < 4; ++tap) {
+      channels[tap] = decoder.BlockChannel(decode_class, taps.texels[tap], field, offsets[tap]);
+    }
+    return channels;
+  }
+
   /** The fraction bits of the 8 bit lane rule, 4 in component x and 8 in the others. */
   Value GetLaneFractionBits(Value component) {
     const Value is_x = IsWith(alu::IntCompare::kEqual, component, 0);
@@ -998,29 +1028,103 @@ class BilinearBlendCodeEmitter {
     return e_.Select(is_odd, odd_bits, even_bits);
   }
 
+  /** The value of the highest bit of a channel of 1 to 32 bits. */
+  Value GetTopBit(Value width) {
+    const Value width_less_one = With(alu::IntOp::kSubtract, width, 1);
+    const Value count = With(alu::IntOp::kMin, width_less_one, 31);
+    const Value one = e_.Constant(1);
+    return e_.Int(alu::IntOp::kShiftLeft, one, count);
+  }
+
   /**
-   * The rules of a fixed point channel of 1 to 8 bits, of the video formats and of the 8 bit
-   * values of the DXT formats.
-   * - The 8 bit lane rule. The operand of a tap is its byte, the linear value of the byte in the
-   *   gamma sign mode with the byte curve, or the value of the byte under the signed or the biased
-   *   sign mode.
+   * The operand of a code for CodeBlendCodeEmitter, the code with its top bit flipped in the
+   * signed sign mode, which orders the values of the codes as unsigned numbers. The same steps
+   * turn a blended operand back into a code.
+   */
+  Value GetCodeOperand(Value code, Value top, Value is_signed) {
+    const Value flipped = e_.Int(alu::IntOp::kXor, code, top);
+    return e_.Select(is_signed, flipped, code);
+  }
+
+  /**
+   * The operand of a border tap for CodeBlendCodeEmitter. The bits of the border color repeat to
+   * the width of the channel. In the signed and the biased sign mode the code is the one of the
+   * positive value with the top bit flipped.
+   */
+  Value GetCodeBorder(Value border, Value width, Value top, Value has_sign) {
+    const Value byte_ones = e_.Constant(0x01010101);
+    const Value repeated = e_.MultiplyLow(border, byte_ones);
+    const Value thirty_two = e_.Constant(32);
+    const Value shift_distance = e_.Int(alu::IntOp::kSubtract, thirty_two, width);
+    const Value shift = With(alu::IntOp::kMin, shift_distance, 31);
+    const Value code = e_.Int(alu::IntOp::kShiftRight, repeated, shift);
+    const Value half = With(alu::IntOp::kShiftRight, code, 1);
+    const Value signed_code = e_.Int(alu::IntOp::kAdd, top, half);
+    return e_.Select(has_sign, signed_code, code);
+  }
+
+  /** The 8 bit rule, as TexelDecodeCodeEmitter::Fixed or as the call of Rules. */
+  Value FixedRule(Value channel, Value width, Value grid, Value sign, Value number_mode) {
+    if constexpr (std::is_void_v<Rules>) {
+      return Decoder(e_).Fixed(channel, width, grid, sign, number_mode);
+    } else {
+      return Rules(e_).Fixed(channel, width, grid, sign, number_mode);
+    }
+  }
+
+  /** The 32nds rule, as TexelDecodeCodeEmitter::Interpolated or as the call of Rules. */
+  Value InterpolatedRule(Value value, Value sign, Value number_mode) {
+    if constexpr (std::is_void_v<Rules>) {
+      return Decoder(e_).Interpolated(value, sign, number_mode);
+    } else {
+      return Rules(e_).Interpolated(value, sign, number_mode);
+    }
+  }
+
+  /**
+   * The rules of a kFixed channel, of the video formats and of the 8 bit values of the DXT
+   * formats.
+   * - The 8 bit lane rule for channels of 8 bits, channels of 1 bit in fraction number mode, and
+   *   channels of 1 to 8 bits in the gamma sign mode with the byte curve. The operand of a tap is
+   * its byte, the linear value of the byte in the gamma sign mode, or the value of the byte under
+   * the signed or the biased sign mode.
    * - 8_8_8_8_AS_16_16_16_16 in the gamma sign mode, with the unit curve, takes the 16 bit gamma
    *   rule of Split16CodeEmitter. The operand of a tap is 256 L of the unit curve of the byte at
    *   the top of 16 bits, and the result converts as the point decode does on load.
+   * - The other channels in the gamma sign mode blend the fraction F of the point decode of each
+   *   tap with CodeBlendCodeEmitter, then convert as the point decode does on load.
+   * - The other channels in the other sign modes blend their codes with CodeBlendCodeEmitter,
+   *   a signed code with its top bit flipped before the blend and after it, then the point decode
+   *   reads the code.
+   * - The DXT formats in the gamma sign mode with the unit curve blend the value in 32nds of the
+   *   unit curve of each tap, then the 32nds rule reads it.
    *
    * @param is_block True for the DXT formats.
    */
-  Value Fixed(const Taps& taps, std::span<const Value, 4> channels, Value width, Value component,
-              Value border, Value sign, Value number_mode, const Decoder::GammaFlags& flags,
-              bool is_block) {
+  Value Fixed(const Taps& taps, std::span<const Value, 4> channels, const ChannelField& field,
+              Value component, Value border, Value sign, Value number_mode,
+              const Decoder::GammaFlags& flags, bool is_block) {
+    Decoder decoder(e_);
     Gamma gamma(e_);
-    const Value is_byte_gamma = e_.Logical(alu::BoolOp::kAnd, flags.has_gamma, flags.is_byte_curve);
+    const Value width = field.width;
     const Value is_signed = IsWith(alu::IntCompare::kEqual, sign, 1);
     const Value is_biased = IsWith(alu::IntCompare::kEqual, sign, 2);
     const Value has_sign = e_.Logical(alu::BoolOp::kOr, is_signed, is_biased);
-    const Value is_unit_gamma = e_.Logical(alu::BoolOp::kAnd, flags.has_gamma, flags.is_unit_curve);
+    const Value is_byte_curve_gamma =
+        e_.Logical(alu::BoolOp::kAnd, flags.has_gamma, flags.is_byte_curve);
+    const Value is_narrow = IsWith(alu::IntCompare::kLess, width, 9);
+    const Value is_byte_gamma = e_.Logical(alu::BoolOp::kAnd, is_byte_curve_gamma, is_narrow);
     const Value is_byte_width = IsWith(alu::IntCompare::kEqual, width, 8);
+    // A channel of 1 bit reads as a byte in fraction number mode, and as its bit in integer number
+    // mode.
+    const Value is_one_bit = IsWith(alu::IntCompare::kEqual, width, 1);
+    const Value is_fraction = IsWith(alu::IntCompare::kEqual, number_mode, 0);
+    const Value is_one_bit_fraction = e_.Logical(alu::BoolOp::kAnd, is_one_bit, is_fraction);
+    const Value is_lane_width = e_.Logical(alu::BoolOp::kOr, is_byte_width, is_one_bit_fraction);
+    const Value is_lane = e_.Select(flags.has_gamma, is_byte_gamma, is_lane_width);
+    const Value is_unit_gamma = e_.Logical(alu::BoolOp::kAnd, flags.has_gamma, flags.is_unit_curve);
     const Value is_wide_gamma = e_.Logical(alu::BoolOp::kAnd, is_unit_gamma, is_byte_width);
+    const Value top = GetTopBit(width);
     std::array<Value, 4> operands;
     for (size_t tap = 0; tap < 4; ++tap) {
       const Value byte = ExpandByte(channels[tap], width);
@@ -1031,44 +1135,79 @@ class BilinearBlendCodeEmitter {
       const Value biased_or_byte = e_.Select(is_biased, biased_value, byte);
       const Value by_sign = e_.Select(is_signed, signed_value, biased_or_byte);
       const Value lane_operand = e_.Select(is_byte_gamma, linear, by_sign);
-      if (is_block) {
-        operands[tap] = lane_operand;
-        continue;
-      }
       const Value unit = With(alu::IntOp::kShiftLeft, channels[tap], 8);
       const Value unit_linear = gamma.Unit(unit);
-      const Value wide_operand = With(alu::IntOp::kShiftLeft, unit_linear, 4);
-      operands[tap] = e_.Select(is_wide_gamma, wide_operand, lane_operand);
+      const Value code = GetCodeOperand(channels[tap], top, is_signed);
+      Value other_operand;
+      if (is_block) {
+        const Value value = With(alu::IntOp::kShiftLeft, unit_linear, 1);
+        other_operand = e_.Select(flags.has_gamma, value, code);
+      } else {
+        const Value wide_operand = With(alu::IntOp::kShiftLeft, unit_linear, 4);
+        const Value number = decoder.GammaWideNumber(channels[tap], width, flags.is_unit_curve);
+        const Value number_or_code = e_.Select(flags.has_gamma, number, code);
+        other_operand = e_.Select(is_wide_gamma, wide_operand, number_or_code);
+      }
+      operands[tap] = e_.Select(is_lane, lane_operand, other_operand);
     }
     const Value half_border = With(alu::IntOp::kShiftRight, border, 1);
     const Value lane_border = e_.Select(has_sign, half_border, border);
-    const Value wide_border = With(alu::IntOp::kShiftLeft, border, 8);
-    const Value border_operand =
-        is_block ? lane_border : e_.Select(is_wide_gamma, wide_border, lane_border);
+    const Value code_border = GetCodeBorder(border, width, top, has_sign);
+    Value other_border;
+    if (is_block) {
+      const Value value_border = With(alu::IntOp::kShiftLeft, border, 5);
+      other_border = e_.Select(flags.has_gamma, value_border, code_border);
+    } else {
+      const Value wide_border = With(alu::IntOp::kShiftLeft, border, 8);
+      const Value number_border = GetBorderFraction(border);
+      const Value number_or_code = e_.Select(flags.has_gamma, number_border, code_border);
+      other_border = e_.Select(is_wide_gamma, wide_border, number_or_code);
+    }
+    const Value border_operand = e_.Select(is_lane, lane_border, other_border);
     const std::array<Value, 4> selected = SelectBorder(taps, border_operand, operands);
 
     const Value fraction_bits = GetLaneFractionBits(component);
     const Value lane = BlendLane(selected, taps.weights, fraction_bits, sign, number_mode);
+    const Value code_blend = BlendCode(selected, taps.weights);
+    const Value code = GetCodeOperand(code_blend, top, is_signed);
+    const Value fixed = FixedRule(code, width, field.grid, sign, number_mode);
     if (is_block) {
-      return lane;
+      // The blend of values in 32nds stays at most 8160. The limit keeps the steps of the other
+      // rules in range.
+      const Value value_blend = With(alu::IntOp::kMin, code_blend, 8160);
+      const Value zero = e_.Constant(0);
+      const Value interpolated = InterpolatedRule(value_blend, zero, number_mode);
+      const Value interpolated_or_fixed = e_.Select(flags.has_gamma, interpolated, fixed);
+      return e_.Select(is_lane, lane, interpolated_or_fixed);
     }
     const Value high_bits = GetHighBits(component);
     const Value gamma_lane_bits = e_.Constant(kGammaCodeBits);
     const Value wide_blend = BlendSplit(selected, taps.weights, high_bits, gamma_lane_bits);
     const Value wide_number = Split16CodeEmitter<Emitter>(e_).ConvertGamma(wide_blend);
-    const Value wide = Decoder(e_).WideFraction(wide_number, flags.is_integer);
-    return e_.Select(is_wide_gamma, wide, lane);
+    const Value wide = decoder.WideFraction(wide_number, flags.is_integer);
+    // The blend of fractions in 65536ths stays at most 65536. The limit keeps the steps of the
+    // other rules in range.
+    const Value number_blend = With(alu::IntOp::kMin, code_blend, 65536);
+    const Value number = decoder.WideFraction(number_blend, flags.is_integer);
+    const Value number_or_fixed = e_.Select(flags.has_gamma, number, fixed);
+    const Value other = e_.Select(is_wide_gamma, wide, number_or_fixed);
+    return e_.Select(is_lane, lane, other);
   }
 
   /**
    * The rules of a 16 bit fixed point channel (TextureDecodeClass::kFixed16). The unsigned sign
    * mode takes the 16 bit rule of Split16CodeEmitter. The gamma sign mode takes its 16 bit gamma
    * rule, with the operand 256 L of a tap from the byte curve of each byte or from the unit curve.
-   * Integer number mode reads V.
+   * Integer number mode of both reads V. The signed and the biased sign mode blend the codes with
+   * CodeBlendCodeEmitter, then the point decode reads the code.
    */
   Value Fixed16(const Taps& taps, std::span<const Value, 4> channels, Value component, Value border,
                 Value sign, Value number_mode, const Decoder::GammaFlags& flags) {
     Gamma gamma(e_);
+    const Value is_signed = IsWith(alu::IntCompare::kEqual, sign, 1);
+    const Value is_biased = IsWith(alu::IntCompare::kEqual, sign, 2);
+    const Value has_sign = e_.Logical(alu::BoolOp::kOr, is_signed, is_biased);
+    const Value top = e_.Constant(0x8000);
     std::array<Value, 4> operands;
     for (size_t tap = 0; tap < 4; ++tap) {
       const Value high_code = With(alu::IntOp::kShiftRight, channels[tap], 8);
@@ -1080,11 +1219,13 @@ class BilinearBlendCodeEmitter {
       const Value unit = gamma.Unit(channels[tap]);
       const Value unit_linear = With(alu::IntOp::kShiftLeft, unit, 4);
       const Value linear = e_.Select(flags.is_unit_curve, unit_linear, byte_linear);
-      operands[tap] = e_.Select(flags.has_gamma, linear, channels[tap]);
+      const Value code = GetCodeOperand(channels[tap], top, is_signed);
+      operands[tap] = e_.Select(flags.has_gamma, linear, code);
     }
     const Value gamma_border = With(alu::IntOp::kShiftLeft, border, 8);
-    const Value channel_border = e_.Int(alu::IntOp::kOr, gamma_border, border);
-    const Value border_operand = e_.Select(flags.has_gamma, gamma_border, channel_border);
+    const Value width = e_.Constant(16);
+    const Value code_border = GetCodeBorder(border, width, top, has_sign);
+    const Value border_operand = e_.Select(flags.has_gamma, gamma_border, code_border);
     const std::array<Value, 4> selected = SelectBorder(taps, border_operand, operands);
 
     const Value high_bits = GetHighBits(component);
@@ -1106,12 +1247,18 @@ class BilinearBlendCodeEmitter {
     const Value fraction_base = e_.Constant(kUnitExponentBase - 16);
     const Value gamma_fraction = Decoder(e_).Truncate(gamma_number, fraction_base);
     const Value any_fraction = e_.Select(flags.has_gamma, gamma_fraction, fraction);
-    return e_.Select(flags.is_integer, integer, any_fraction);
+    const Value split_value = e_.Select(flags.is_integer, integer, any_fraction);
+    const Value code_blend = BlendCode(selected, taps.weights);
+    const Value code = GetCodeOperand(code_blend, top, is_signed);
+    const Value fixed = Decoder(e_).FixedWide(code, 16, sign, number_mode);
+    return e_.Select(has_sign, fixed, split_value);
   }
 
   /**
    * The rules of a fixed point channel of 2, 10 or 11 bits with no rounding grid
-   * (TextureDecodeClass::kFixedQuotient). In the gamma sign mode the operand of a tap is the
+   * (TextureDecodeClass::kFixedQuotient). The other sign modes blend the codes with
+   * CodeBlendCodeEmitter, then the point decode reads the code. In the gamma sign mode the
+   * operand of a tap is the
    * linear value k of the 8 bit curve of the byte that holds the lowest bit of the field, and the
    * blend B of k converts as the point decode converts k.
    * - 2_10_10_10: floor(4 B) / 1023 in the 10 bit fields and floor(B / 64) / 3 in the 2 bit
@@ -1136,15 +1283,23 @@ class BilinearBlendCodeEmitter {
     const Value shift = e_.Select(is_byte_layout, byte_shift, field_shift);
     const Value byte_index = With(alu::IntOp::kShiftRight, field.offset, 3);
     const Value byte_offset = With(alu::IntOp::kShiftLeft, byte_index, 3);
+    const Value is_signed = IsWith(alu::IntCompare::kEqual, sign, 1);
+    const Value is_biased = IsWith(alu::IntCompare::kEqual, sign, 2);
+    const Value has_sign = e_.Logical(alu::BoolOp::kOr, is_signed, is_biased);
+    const Value top = GetTopBit(field.width);
     std::array<Value, 4> operands;
     for (size_t tap = 0; tap < 4; ++tap) {
       const Value word = decoder.Word(taps.texels[tap], field.word);
       const Value at_0 = e_.Int(alu::IntOp::kShiftRight, word, byte_offset);
-      const Value code = With(alu::IntOp::kAnd, at_0, 0xFF);
-      const Value linear = gamma.Byte(code);
-      operands[tap] = e_.Int(alu::IntOp::kShiftLeft, linear, shift);
+      const Value byte = With(alu::IntOp::kAnd, at_0, 0xFF);
+      const Value linear = gamma.Byte(byte);
+      const Value scaled = e_.Int(alu::IntOp::kShiftLeft, linear, shift);
+      const Value code = GetCodeOperand(channels[tap], top, is_signed);
+      operands[tap] = e_.Select(flags.has_gamma, scaled, code);
     }
-    const Value border_operand = e_.Int(alu::IntOp::kShiftLeft, border, shift);
+    const Value gamma_border = e_.Int(alu::IntOp::kShiftLeft, border, shift);
+    const Value code_border = GetCodeBorder(border, field.width, top, has_sign);
+    const Value border_operand = e_.Select(flags.has_gamma, gamma_border, code_border);
     const std::array<Value, 4> selected = SelectBorder(taps, border_operand, operands);
     const Value blend = BlendCode(selected, taps.weights);
 
@@ -1161,7 +1316,135 @@ class BilinearBlendCodeEmitter {
     const Value nearest = decoder.QuotientNearest(blend, field.width);
     const Value fraction = e_.Select(is_byte_layout, truncated, nearest);
     const Value gamma_value = e_.Select(flags.is_integer, whole, fraction);
-    return gamma_value;
+    const Value code = GetCodeOperand(blend, top, is_signed);
+    const Value fixed = decoder.FixedQuotient(code, field.width, sign, number_mode);
+    return e_.Select(flags.has_gamma, gamma_value, fixed);
+  }
+
+  /**
+   * The rules of a fixed point channel of 24 or 32 bits (TextureDecodeClass::kFixed24 and
+   * kFixed32). The codes blend with CodeBlendCodeEmitter, then the point decode reads the code. In
+   * the gamma sign mode the curve of the point decode takes the channel at the top of the word of
+   * each tap, the curved words blend byte by byte, and the gamma rule of the point decode reads
+   * the blended word.
+   */
+  Value FixedWide(TextureDecodeClass decode_class, const Taps& taps,
+                  std::span<const Value, 4> offsets, const ChannelField& field, Value border,
+                  Value sign, Value number_mode, const Decoder::GammaFlags& flags) {
+    Decoder decoder(e_);
+    Gamma gamma(e_);
+    const bool is_32 = decode_class == TextureDecodeClass::kFixed32;
+    const u32 width = is_32 ? 32 : 24;
+    const Value is_signed = IsWith(alu::IntCompare::kEqual, sign, 1);
+    const Value is_biased = IsWith(alu::IntCompare::kEqual, sign, 2);
+    const Value has_sign = e_.Logical(alu::BoolOp::kOr, is_signed, is_biased);
+    const Value top = e_.Constant(u32{1} << (width - 1));
+    std::array<Value, 4> operands;
+    for (size_t tap = 0; tap < 4; ++tap) {
+      const Value channel = is_32 ? decoder.Word(taps.texels[tap], field.word)
+                                  : decoder.Channel(taps.texels[tap], field, offsets[tap]);
+      const Value word = is_32 ? channel : With(alu::IntOp::kShiftLeft, channel, 8);
+      const Value bytes = gamma.Bytes(word);
+      const Value units = gamma.Units(word);
+      const Value curved = e_.Select(flags.is_unit_curve, units, bytes);
+      const Value code = GetCodeOperand(channel, top, is_signed);
+      operands[tap] = e_.Select(flags.has_gamma, curved, code);
+    }
+    const Value byte_ones = e_.Constant(0x01010100);
+    const Value gamma_border = e_.MultiplyLow(border, byte_ones);
+    const Value width_value = e_.Constant(width);
+    const Value code_border = GetCodeBorder(border, width_value, top, has_sign);
+    const Value border_operand = e_.Select(flags.has_gamma, gamma_border, code_border);
+    const std::array<Value, 4> selected = SelectBorder(taps, border_operand, operands);
+    const Value code_blend = BlendCode(selected, taps.weights);
+    const Value byte_blend = BlendBytes(selected, taps.weights);
+    const Value code = GetCodeOperand(code_blend, top, is_signed);
+    const Value fixed = decoder.FixedWide(code, width, sign, number_mode);
+    const Value curved = decoder.WideLinear(byte_blend, flags.is_integer);
+    return e_.Select(flags.has_gamma, curved, fixed);
+  }
+
+  /**
+   * The rules of a channel of the MPEG formats (TextureDecodeClass::kMPEG). Each tap clamps its
+   * channel first. The unsigned sign mode takes the 16 bit rule of Split16CodeEmitter, and the
+   * signed and the biased sign mode blend the codes with CodeBlendCodeEmitter. In the gamma sign
+   * mode the bytes of TextureVideoCodeEmitter::GammaBytesMPEG of each tap blend byte by byte, then
+   * the 16 bit rule of the byte curve reads them.
+   */
+  Value MPEG(const Taps& taps, std::span<const Value, 4> channels, Value component, Value border,
+             Value sign, Value number_mode, const Decoder::GammaFlags& flags) {
+    Decoder decoder(e_);
+    TextureVideoCodeEmitter<Emitter> video(e_);
+    const Value is_signed = IsWith(alu::IntCompare::kEqual, sign, 1);
+    const Value is_biased = IsWith(alu::IntCompare::kEqual, sign, 2);
+    const Value has_sign = e_.Logical(alu::BoolOp::kOr, is_signed, is_biased);
+    const Value top = e_.Constant(0x8000);
+    std::array<Value, 4> operands;
+    for (size_t tap = 0; tap < 4; ++tap) {
+      const Value clamped = video.ClampMPEG(channels[tap]);
+      const Value bytes = video.GammaBytesMPEG(channels[tap]);
+      const Value code = GetCodeOperand(clamped, top, is_signed);
+      operands[tap] = e_.Select(flags.is_gamma_sign, bytes, code);
+    }
+    const Value width = e_.Constant(16);
+    const Value code_border = GetCodeBorder(border, width, top, has_sign);
+    const std::array<Value, 4> selected = SelectBorder(taps, code_border, operands);
+
+    const Value high_bits = GetHighBits(component);
+    const Value odd = With(alu::IntOp::kAnd, component, 1);
+    const Value is_odd = IsWith(alu::IntCompare::kNotEqual, odd, 0);
+    const Value odd_bits = e_.Constant(8);
+    const Value even_bits = e_.Constant(4);
+    const Value lane_bits = e_.Select(is_odd, odd_bits, even_bits);
+    const Value split_blend = BlendSplit(selected, taps.weights, high_bits, lane_bits);
+    Split16CodeEmitter<Emitter> split(e_);
+    const Value fraction = split.Convert(split_blend, lane_bits);
+    const Value integer = split.ConvertInteger(split_blend, lane_bits);
+    const Value split_value = e_.Select(flags.is_integer, integer, fraction);
+    const Value code_blend = BlendCode(selected, taps.weights);
+    const Value code = GetCodeOperand(code_blend, top, is_signed);
+    const Value fixed = decoder.FixedWide(code, 16, sign, number_mode);
+    const Value byte_blend = BlendBytes(selected, taps.weights);
+    const Value high = With(alu::IntOp::kShiftRight, byte_blend, 8);
+    const Value low = With(alu::IntOp::kAnd, byte_blend, 0xFF);
+    const Value gamma_value = decoder.Pair(high, low, flags.is_integer);
+    const Value signed_or_split = e_.Select(has_sign, fixed, split_value);
+    return e_.Select(flags.is_gamma_sign, gamma_value, signed_or_split);
+  }
+
+  /**
+   * The rules of an interpolated channel of DXN, DXT5A or CTX1, a value v in 32nds. The values
+   * blend with CodeBlendCodeEmitter, a signed value with bit 12 flipped before the blend and
+   * after it, then the 32nds rule reads the blend. In the gamma sign mode the operand of a tap is
+   * the value in 32nds of the unit curve of 8 v, as the point decode reads it.
+   */
+  Value Interpolated(const Taps& taps, std::span<const Value, 4> values, Value border, Value sign,
+                     Value number_mode, const Decoder::GammaFlags& flags) {
+    Gamma gamma(e_);
+    const Value is_signed = IsWith(alu::IntCompare::kEqual, sign, 1);
+    const Value is_biased = IsWith(alu::IntCompare::kEqual, sign, 2);
+    const Value has_sign = e_.Logical(alu::BoolOp::kOr, is_signed, is_biased);
+    const Value top = e_.Constant(128 * 32);
+    std::array<Value, 4> operands;
+    for (size_t tap = 0; tap < 4; ++tap) {
+      const Value unit = With(alu::IntOp::kShiftLeft, values[tap], 3);
+      const Value unit_linear = gamma.Unit(unit);
+      const Value linear = With(alu::IntOp::kShiftLeft, unit_linear, 1);
+      const Value code = GetCodeOperand(values[tap], top, is_signed);
+      operands[tap] = e_.Select(flags.has_gamma, linear, code);
+    }
+    const Value unsigned_border = With(alu::IntOp::kShiftLeft, border, 5);
+    const Value half_border = With(alu::IntOp::kShiftRight, border, 1);
+    const Value half_value = With(alu::IntOp::kShiftLeft, half_border, 5);
+    const Value signed_border = e_.Int(alu::IntOp::kAdd, top, half_value);
+    const Value code_border = e_.Select(has_sign, signed_border, unsigned_border);
+    const Value border_operand = e_.Select(flags.has_gamma, unsigned_border, code_border);
+    const std::array<Value, 4> selected = SelectBorder(taps, border_operand, operands);
+    const Value blend = BlendCode(selected, taps.weights);
+    const Value code = GetCodeOperand(blend, top, is_signed);
+    const Value zero = e_.Constant(0);
+    const Value rule_sign = e_.Select(flags.has_gamma, zero, sign);
+    return InterpolatedRule(code, rule_sign, number_mode);
   }
 
   /**

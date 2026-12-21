@@ -934,6 +934,101 @@ class TexelDecodeCodeEmitter {
     return e_.Select(is_integer, wide_integer, wide_fraction);
   }
 
+  /**
+   * Emits the fraction F of a kFixed channel of 9 or more bits, or of a channel with the unit
+   * curve, in the gamma sign mode, as the run-time converts it on load. With the byte curve, the
+   * channel at the top of 16 bits takes the 16 bit rule of the byte curve
+   * (texture_load_packed.hlsli). With the unit curve, the channel in 1020ths takes the unit curve
+   * (texture_load_packed.hlsli, texture_load.hlsli).
+   *
+   * @param channel The bits of the channel.
+   * @param width The bit count of the channel.
+   * @param is_unit_curve A bool, true for TextureGammaCurve::kUnit16.
+   * @return F in 65536ths, 0 to 65536.
+   */
+  Value GammaWideNumber(Value channel, Value width, Value is_unit_curve) {
+    Gamma gamma(e_);
+    const Value sixteen = e_.Constant(16);
+    const Value top_distance = e_.Int(alu::IntOp::kSubtract, sixteen, width);
+    const Value top_count = With(alu::IntOp::kMin, top_distance, 31);
+    const Value top = e_.Int(alu::IntOp::kShiftLeft, channel, top_count);
+    const Value high_code = With(alu::IntOp::kShiftRight, top, 8);
+    const Value high_masked = With(alu::IntOp::kAnd, high_code, 0xFF);
+    const Value high = gamma.Byte(high_masked);
+    const Value low_code = With(alu::IntOp::kAnd, top, 0xFF);
+    const Value low = gamma.Byte(low_code);
+    const Value pair_number = gamma.PairFraction(high, low);
+
+    const Value quadrupled = With(alu::IntOp::kShiftLeft, channel, 2);
+    const Value carry = With(alu::IntOp::kShiftRight, channel, 8);
+    const Value ten_bit = e_.Int(alu::IntOp::kSubtract, channel, carry);
+    const Value two_bit_scale = e_.Constant(340);
+    const Value two_bit = e_.MultiplyLow(channel, two_bit_scale);
+    const Value is_ten_bits = IsWith(alu::IntCompare::kEqual, width, 10);
+    const Value is_two_bits = IsWith(alu::IntCompare::kEqual, width, 2);
+    const Value wide_input = e_.Select(is_ten_bits, ten_bit, quadrupled);
+    const Value input = e_.Select(is_two_bits, two_bit, wide_input);
+    const Value unit = With(alu::IntOp::kShiftLeft, input, 6);
+    const Value unit_linear = gamma.Unit(unit);
+    const Value unit_number = gamma.UnitFraction(unit_linear);
+
+    return e_.Select(is_unit_curve, unit_number, pair_number);
+  }
+
+  /**
+   * Emits the decode of a kFixed24 or kFixed32 word after the curve of the gamma sign mode, by the
+   * rule of GammaWide.
+   *
+   * @param linear The word with bytes 1 to 3 after the byte curve or both halves after the unit
+   *     curve, c3, c2 and c1 in bytes 3 to 1.
+   * @param is_integer A bool, true for the integer number mode.
+   * @return The float32 bits of the component.
+   */
+  Value WideLinear(Value linear, Value is_integer) {
+    const Value third = With(alu::IntOp::kShiftRight, linear, 24);
+    const Value third_shifted = With(alu::IntOp::kShiftLeft, third, 8);
+    const Value third_scaled = e_.Int(alu::IntOp::kAdd, third_shifted, third);
+    const Value second_at_0 = With(alu::IntOp::kShiftRight, linear, 16);
+    const Value second = With(alu::IntOp::kAnd, second_at_0, 0xFF);
+    const Value sum = e_.Int(alu::IntOp::kAdd, third_scaled, second);
+    const Value top_31 = With(alu::IntOp::kShiftRight, linear, 31);
+    const Value at_23 = With(alu::IntOp::kShiftRight, linear, 23);
+    const Value top_23 = With(alu::IntOp::kAnd, at_23, 1);
+    const Value at_15 = With(alu::IntOp::kShiftRight, linear, 15);
+    const Value top_15 = With(alu::IntOp::kAnd, at_15, 1);
+    const Value top_count = e_.Int(alu::IntOp::kAdd, top_31, top_23);
+    const Value top_all = e_.Int(alu::IntOp::kAdd, top_count, top_15);
+    const Value top_raised = With(alu::IntOp::kAdd, top_all, 1);
+    const Value rounding = With(alu::IntOp::kShiftRight, top_raised, 1);
+    const Value raised = e_.Int(alu::IntOp::kAdd, sum, rounding);
+    const Value number = With(alu::IntOp::kMin, raised, 65536);
+    const Value base = e_.Constant(kUnitExponentBase - 16);
+    const Value fraction = Truncate(number, base);
+    const Value number_shifted = With(alu::IntOp::kShiftLeft, number, 8);
+    const Value integer_number = e_.Int(alu::IntOp::kSubtract, number_shifted, number);
+    const Value integer = Truncate(integer_number, base);
+    return e_.Select(is_integer, integer, fraction);
+  }
+
+  /**
+   * Emits the float32 bits of a 16 bit channel whose bytes took the 8 bit curve.
+   *
+   * @param high The linear value of the high byte in 255ths.
+   * @param low The linear value of the low byte in 255ths.
+   * @param is_integer A bool, true for the integer number mode.
+   * @return The float32 bits of the component.
+   */
+  Value Pair(Value high, Value low, Value is_integer) {
+    Gamma gamma(e_);
+    const Value fraction_number = gamma.PairFraction(high, low);
+    const Value fraction_base = e_.Constant(kUnitExponentBase - 16);
+    const Value fraction = Truncate(fraction_number, fraction_base);
+    const Value integer_number = gamma.PairInteger(high, low);
+    const Value integer_base = e_.Constant(kUnitExponentBase - 8);
+    const Value integer = Truncate(integer_number, integer_base);
+    return e_.Select(is_integer, integer, fraction);
+  }
+
  private:
   /** The value that a sign mode makes of a channel. */
   struct SignValue {
@@ -1150,25 +1245,6 @@ class TexelDecodeCodeEmitter {
   }
 
   /**
-   * The float32 bits of a 16 bit channel whose bytes took the 8 bit curve.
-   *
-   * @param high The linear value of the high byte in 255ths.
-   * @param low The linear value of the low byte in 255ths.
-   * @param is_integer A bool, true for the integer number mode.
-   * @return The float32 bits of the component.
-   */
-  Value Pair(Value high, Value low, Value is_integer) {
-    Gamma gamma(e_);
-    const Value fraction_number = gamma.PairFraction(high, low);
-    const Value fraction_base = e_.Constant(kUnitExponentBase - 16);
-    const Value fraction = Truncate(fraction_number, fraction_base);
-    const Value integer_number = gamma.PairInteger(high, low);
-    const Value integer_base = e_.Constant(kUnitExponentBase - 8);
-    const Value integer = Truncate(integer_number, integer_base);
-    return e_.Select(is_integer, integer, fraction);
-  }
-
-  /**
    * The decode of a kFixed channel. In the gamma sign mode a channel of 1 to 8 bits expands to a
    * byte and takes the 8 bit curve. The other widths follow the run-time, which converts them on
    * load. With the byte curve, a channel of 10 or 11 bits at the top of 16 bits takes the 16 bit
@@ -1205,31 +1281,7 @@ class TexelDecodeCodeEmitter {
     const Value linear = gamma.Byte(code);
     const Value byte_value = Unsigned8(linear, flags.is_integer);
 
-    const Value sixteen = e_.Constant(16);
-    const Value top_distance = e_.Int(alu::IntOp::kSubtract, sixteen, field.width);
-    const Value top_count = With(alu::IntOp::kMin, top_distance, 31);
-    const Value top = e_.Int(alu::IntOp::kShiftLeft, channel, top_count);
-    const Value high_code = With(alu::IntOp::kShiftRight, top, 8);
-    const Value high_masked = With(alu::IntOp::kAnd, high_code, 0xFF);
-    const Value high = gamma.Byte(high_masked);
-    const Value low_code = With(alu::IntOp::kAnd, top, 0xFF);
-    const Value low = gamma.Byte(low_code);
-    const Value pair_number = gamma.PairFraction(high, low);
-
-    const Value quadrupled = With(alu::IntOp::kShiftLeft, channel, 2);
-    const Value carry = With(alu::IntOp::kShiftRight, channel, 8);
-    const Value ten_bit = e_.Int(alu::IntOp::kSubtract, channel, carry);
-    const Value two_bit_scale = e_.Constant(340);
-    const Value two_bit = e_.MultiplyLow(channel, two_bit_scale);
-    const Value is_ten_bits = IsWith(alu::IntCompare::kEqual, field.width, 10);
-    const Value is_two_bits = IsWith(alu::IntCompare::kEqual, field.width, 2);
-    const Value wide_input = e_.Select(is_ten_bits, ten_bit, quadrupled);
-    const Value input = e_.Select(is_two_bits, two_bit, wide_input);
-    const Value unit = With(alu::IntOp::kShiftLeft, input, 6);
-    const Value unit_linear = gamma.Unit(unit);
-    const Value unit_number = gamma.UnitFraction(unit_linear);
-
-    const Value wide_number = e_.Select(flags.is_unit_curve, unit_number, pair_number);
+    const Value wide_number = GammaWideNumber(channel, field.width, flags.is_unit_curve);
     const Value wide = WideFraction(wide_number, flags.is_integer);
     const Value is_narrow = IsWith(alu::IntCompare::kLess, field.width, 9);
     const Value is_byte = e_.Logical(alu::BoolOp::kAnd, is_narrow, flags.is_byte_curve);
@@ -1410,29 +1462,7 @@ class TexelDecodeCodeEmitter {
     const Value bytes = gamma.Bytes(word);
     const Value units = gamma.Units(word);
     const Value linear = e_.Select(flags.is_unit_curve, units, bytes);
-    const Value third = With(alu::IntOp::kShiftRight, linear, 24);
-    const Value third_shifted = With(alu::IntOp::kShiftLeft, third, 8);
-    const Value third_scaled = e_.Int(alu::IntOp::kAdd, third_shifted, third);
-    const Value second_at_0 = With(alu::IntOp::kShiftRight, linear, 16);
-    const Value second = With(alu::IntOp::kAnd, second_at_0, 0xFF);
-    const Value sum = e_.Int(alu::IntOp::kAdd, third_scaled, second);
-    const Value top_31 = With(alu::IntOp::kShiftRight, linear, 31);
-    const Value at_23 = With(alu::IntOp::kShiftRight, linear, 23);
-    const Value top_23 = With(alu::IntOp::kAnd, at_23, 1);
-    const Value at_15 = With(alu::IntOp::kShiftRight, linear, 15);
-    const Value top_15 = With(alu::IntOp::kAnd, at_15, 1);
-    const Value top_count = e_.Int(alu::IntOp::kAdd, top_31, top_23);
-    const Value top_all = e_.Int(alu::IntOp::kAdd, top_count, top_15);
-    const Value top_raised = With(alu::IntOp::kAdd, top_all, 1);
-    const Value rounding = With(alu::IntOp::kShiftRight, top_raised, 1);
-    const Value raised = e_.Int(alu::IntOp::kAdd, sum, rounding);
-    const Value number = With(alu::IntOp::kMin, raised, 65536);
-    const Value base = e_.Constant(kUnitExponentBase - 16);
-    const Value fraction = Truncate(number, base);
-    const Value number_shifted = With(alu::IntOp::kShiftLeft, number, 8);
-    const Value integer_number = e_.Int(alu::IntOp::kSubtract, number_shifted, number);
-    const Value integer = Truncate(integer_number, base);
-    const Value gamma_value = e_.Select(flags.is_integer, integer, fraction);
+    const Value gamma_value = WideLinear(linear, flags.is_integer);
     return e_.Select(flags.has_gamma, gamma_value, fixed);
   }
 

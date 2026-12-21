@@ -572,3 +572,73 @@ REX_TEST_CASE("The bilinear blend steps give the console's fetches of gamma text
   }
   CHECK(matched == total);
 }
+
+REX_TEST_CASE(
+    "The bilinear blend steps give the point decode of every format, sign mode and number mode for "
+    "four taps of one texel and for a tap of the full weight",
+    "[gpu]") {
+  CPUCodeEmitter e;
+  u32 state = 0x2545F491;
+  const auto next = [&state] {
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    return state;
+  };
+  size_t format_count = 0;
+  for (u32 format = 0; format < 64; ++format) {
+    const fetch::TextureFormatRow& row = fetch::kTextureFormatRows[format];
+    if (row.components[0].width == 0) {
+      continue;
+    }
+    ++format_count;
+    CAPTURE(format);
+    using enum fetch::TextureDecodeClass;
+    const fetch::TextureDecodeClass decode_class = row.decode_class;
+    const bool is_block = decode_class == kDXT1 || decode_class == kDXT3 || decode_class == kDXT5 ||
+                          decode_class == kDXN || decode_class == kDXT3A ||
+                          decode_class == kDXT5A || decode_class == kCTX1;
+    std::array<Blender::ChannelField, 4> fields;
+    for (size_t component = 0; component < 4; ++component) {
+      const fetch::TextureFormatChannel& channel = row.components[component];
+      fields[component] = {channel.word, channel.offset, channel.width, channel.grid};
+    }
+    for (u32 sign = 0; sign < 4; ++sign) {
+      for (u32 number_mode = 0; number_mode < 2; ++number_mode) {
+        for (u32 sample = 0; sample < 32; ++sample) {
+          CAPTURE(sign, number_mode, sample);
+          const std::array<u32, 4> words = {next(), next(), next(), next()};
+          const u32 position = is_block ? next() & 15
+                                        : fetch::TexelDecodeCodeEmitter(e).PositionOffset(
+                                              next() & ((u32{1} << row.unit_shift_x) - 1),
+                                              row.position_shift, row.position_flip);
+          const std::array<u32, 4> signs = {sign, sign, sign, sign};
+          const std::array<u32, 4> point = fetch::TexelDecodeCodeEmitter(e).Decode(
+              decode_class, words, fields, static_cast<u32>(row.gamma_curve), position, signs,
+              number_mode);
+          const std::array<u32, 4> positions = {position, position, position, position};
+
+          Blender::Taps equal;
+          equal.texels = {words, words, words, words};
+          equal.is_border = {0, 0, 0, 0};
+          const u32 first = next() % 4097;
+          const u32 second = next() % (4097 - first);
+          const u32 third = next() % (4097 - first - second);
+          equal.weights = {first, second, third, 4096 - first - second - third};
+          CHECK(BlendFormat(e, format, equal, positions, signs, number_mode) == point);
+
+          Blender::Taps full;
+          full.texels[0] = words;
+          for (size_t tap = 1; tap < 4; ++tap) {
+            full.texels[tap] = {next(), next(), next(), next()};
+          }
+          full.is_border = {0, 0, 0, 0};
+          full.weights = {4096, 0, 0, 0};
+          CHECK(BlendFormat(e, format, full, positions, signs, number_mode) == point);
+        }
+      }
+    }
+  }
+  CHECK(format_count > 50);
+  CHECK(!e.IsMisused());
+}
