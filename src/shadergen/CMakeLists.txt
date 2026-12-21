@@ -3,6 +3,7 @@
 
 set(SHADERGEN_SOURCES
     hlsl_texture_fetch.cpp
+    hlsl_texture_tap.cpp
     hlsl_translator.cpp
     hlsl_translator_alu.cpp
     hlsl_translator_flow.cpp

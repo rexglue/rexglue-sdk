@@ -19,6 +19,7 @@
 
 #include "shadergen/hlsl_alu_code_emitter.h"
 #include "shadergen/hlsl_texture_fetch.h"
+#include "shadergen/hlsl_texture_tap.h"
 
 namespace rex::xenos {
 
@@ -474,7 +475,8 @@ ShaderBindingLayout MakeReferenceLayout() {
 std::string_view GetReferenceShaderHeader() {
   static const std::string kHeader =
       std::string(kReferenceShaderArithmetic) + gpu::RenderALUFunctions() +
-      gpu::RenderTextureFetchFunctions() + std::string(kReferenceShaderTexture);
+      gpu::RenderTextureFetchFunctions() + gpu::RenderTextureTapFunctions() +
+      std::string(kReferenceShaderTexture);
   return kHeader;
 }
 

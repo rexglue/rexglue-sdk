@@ -281,6 +281,8 @@ class HLSLWARPDevice : public WARPDevice {
   static constexpr rex::u32 kStageConstantsSize = 4096;
   static constexpr rex::u32 kSharedConstantsSize = 4096;
   static constexpr rex::u32 kDrawConstantsSize = 2 * kStageConstantsSize + kSharedConstantsSize;
+  /** The texture tables of the root signature, which all read one descriptor heap. */
+  static constexpr rex::u32 kTextureTableCount = 5;
 
   /** The root parameters, in the order CreateLayoutRootSignature adds them. */
   enum RootParameter : rex::u8 {
@@ -288,7 +290,7 @@ class HLSLWARPDevice : public WARPDevice {
     kPixelConstants,
     kSharedConstants,
     kFirstTextureTable,
-    kSamplerTable = kFirstTextureTable + 4,
+    kSamplerTable = kFirstTextureTable + kTextureTableCount,
     kRootParameterCount,
   };
 
@@ -326,12 +328,13 @@ class HLSLWARPDevice : public WARPDevice {
   /**
    * Creates the root signature of the layout. It holds the constant buffers of the two stages and
    * the shared block, one table for each texture heap of the reference header (spaces 0, 1, 2 and
-   * 4), all on one descriptor heap, and the sampler table (space 3).
+   * 4) and one for a heap that a test shader declares (space 5), all on one descriptor heap, and
+   * the sampler table (space 3).
    */
   void CreateLayoutRootSignature() {
-    constexpr UINT kTextureSpaces[] = {0, 1, 2, 4};
+    constexpr UINT kTextureSpaces[kTextureTableCount] = {0, 1, 2, 4, 5};
     constexpr UINT kSamplerSpace = 3;
-    D3D12_DESCRIPTOR_RANGE ranges[5] = {};
+    D3D12_DESCRIPTOR_RANGE ranges[kTextureTableCount + 1] = {};
     D3D12_ROOT_PARAMETER parameters[kRootParameterCount] = {};
     const std::string_view registers[] = {layout_.vertex_constants.cbuffer_register,
                                           layout_.pixel_constants.cbuffer_register,
@@ -340,9 +343,11 @@ class HLSLWARPDevice : public WARPDevice {
       parameters[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
       parameters[i].Descriptor = ParseRegister(registers[i]);
     }
-    for (UINT i = 0; i < 5; ++i) {
-      ranges[i] = {i < 4 ? D3D12_DESCRIPTOR_RANGE_TYPE_SRV : D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,
-                   UINT_MAX, 0, i < 4 ? kTextureSpaces[i] : kSamplerSpace, 0};
+    for (UINT i = 0; i <= kTextureTableCount; ++i) {
+      const bool is_texture = i < kTextureTableCount;
+      ranges[i] = {
+          is_texture ? D3D12_DESCRIPTOR_RANGE_TYPE_SRV : D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,
+          UINT_MAX, 0, is_texture ? kTextureSpaces[i] : kSamplerSpace, 0};
       parameters[kFirstTextureTable + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
       parameters[kFirstTextureTable + i].DescriptorTable = {1, &ranges[i]};
     }
@@ -519,7 +524,7 @@ class HLSLWARPDevice : public WARPDevice {
     ID3D12DescriptorHeap* const heaps[] = {bound.views.Get(), bound.samplers.Get()};
     list->SetDescriptorHeaps(2, heaps);
     list->SetGraphicsRootSignature(layout_root_signature_.Get());
-    for (UINT i = 0; i < 4; ++i) {
+    for (UINT i = 0; i < kTextureTableCount; ++i) {
       list->SetGraphicsRootDescriptorTable(kFirstTextureTable + i,
                                            bound.views->GetGPUDescriptorHandleForHeapStart());
     }
