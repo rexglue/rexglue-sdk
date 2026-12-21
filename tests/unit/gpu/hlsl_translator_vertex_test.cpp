@@ -373,6 +373,20 @@ REX_TEST_CASE("An 8in16 element with components that are not 16 bit is refused",
   CHECK(half.ok);
 }
 
+REX_TEST_CASE("An element with the endian none or 16in32 is refused", "[gpu][shader][hlsl]") {
+  for (const rex::xenos::Endian128 endian :
+       {rex::xenos::Endian128::kNone, rex::xenos::Endian128::k16in32}) {
+    for (const rex::xenos::VertexFormat format :
+         {rex::xenos::VertexFormat::k_8_8_8_8, rex::xenos::VertexFormat::k_16_16}) {
+      CAPTURE(static_cast<u32>(endian), rex::xenos::GetVertexFormatName(format));
+      const Emitted emitted =
+          EmitVertexElement(MakeElement(format, false, true, "xy01", endian), {});
+      CHECK_FALSE(emitted.ok);
+      CHECK_HAS(emitted.error, "the endian must be 8in32 or 8in16");
+    }
+  }
+}
+
 REX_TEST_CASE("The destination swizzle of the fetch applies after the element swizzle",
               "[gpu][shader][hlsl]") {
   VtxFetchFields fetch;

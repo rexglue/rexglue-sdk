@@ -194,6 +194,10 @@ The host swaps each vertex buffer by 32 bit word and binds each element with the
 | Signed integer | `int` | `SINT` | to float |
 | `10_11_11`, `11_11_10`, signed `2_10_10_10` | `uint` | `R32_UINT` | unpacked, then by the class of its components |
 
+That swap gives the bytes the console reads for a fetch constant with the endian 8in32, and for 8in16 with the exchange of selectors below. For the endian none or 16in32, byte i of each dword comes from memory byte i xor k, with k 0 for none and 2 for 16in32, and the host converts such a buffer to the 8in32 order before it binds it, for example with `rex::xenos::CopySwapBlock`. The console reads a buffer in the endian of its first fetch since the last vertex cache invalidate, so the host converts it by that endian.
+
+A fetch past the size in its fetch constant reads the last dword of the buffer, or 0 when bit 26 of the second fetch constant dword is set. The host binds each buffer with the values the console reads past its end. A fetch constant with bit 30 set reads memory with no check, which no host attribute can follow, and the host refuses the draw.
+
 `shared_constants.h` gives the host format of each entry of the `[[vertex_input]]` table as `k<Usage><Index>DXGIFormat` and `k<Usage><Index>VulkanFormat`, the `DXGI_FORMAT` and `VkFormat` values, beside its location. An input of a [per shader override](#per-shader-override) gets no constant, and the host takes its format from the override.
 
 The HLSL input has one component for each component of the format. A fraction divides the value by the largest value of its bits and cuts toward zero, and a value at or past the largest value gives 1 with its sign. A 16 bit float reads exponent 31 as a finite number, as the console does. For `10_11_11` and `11_11_10` the console gives w the value of x, and so does a fetch that names its format. A fetch with format 0 gets w from the swizzle of its entry, so `xyzx` gives the console value. A 32 bit integer read as a fraction or a float loses its low bits as on the console. A fetch with an exponent adjust adds it to the exponent of a 32 bit or 16 bit float and multiplies any other value by 2 to that power.

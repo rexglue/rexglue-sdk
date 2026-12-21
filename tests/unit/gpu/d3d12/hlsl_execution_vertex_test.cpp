@@ -154,6 +154,18 @@ u32 GetElementDwordCount(VertexFormat format) {
   }
 }
 
+/**
+ * @param format A vertex format.
+ * @param component The index of a component. W of a format with three components reads x.
+ * @return The index of the dword of a vertex element that holds the component.
+ */
+u32 GetComponentDword(VertexFormat format, u32 component) {
+  VertexInputBinding entry;
+  entry.format = format;
+  const u32 bits = rex::xenos::GetVertexInputComponentBits(entry);
+  return bits ? component * bits / 32 : 0;
+}
+
 /** One vertex of a fetch and the console result for it. */
 struct FetchRecord {
   VertexFetch fetch;
@@ -305,6 +317,24 @@ class VertexFetchRunner {
 };
 
 /**
+ * Builds the record of one component of one fetch.
+ *
+ * @param fetch The fetch.
+ * @param component The index of the component.
+ * @param dword The dword of the element that holds the component.
+ * @param expected The console float bits of the component.
+ * @return The record, with the component alone in its mask.
+ */
+FetchRecord MakeComponentRecord(const VertexFetch& fetch, u32 component, u32 dword, u32 expected) {
+  FetchRecord record;
+  record.fetch = fetch;
+  record.element[GetComponentDword(fetch.format, component)] = dword;
+  record.mask = 1u << component;
+  record.expected[component] = expected;
+  return record;
+}
+
+/**
  * @param bits The bits of a float.
  * @return True when the float is a denormal.
  */
@@ -454,4 +484,363 @@ REX_TEST_CASE("O-ALPHATEST: the emitted alpha test passes the pixels the console
   CHECK(passed[0] == 0);
   CHECK(passed[1] != 0);
   CHECK(passed[4] != 0);
+}
+
+namespace {
+
+/** The columns of a fixture whose record is one component of one fetch. */
+struct ComponentColumns {
+  size_t format;
+  size_t is_signed;
+  size_t is_integer;
+  size_t signed_rf_mode;
+  size_t component;
+  size_t dword;
+  size_t value;
+};
+
+/**
+ * Builds the fetch of a fixture record of one component.
+ *
+ * @param record The words of the record.
+ * @param columns The columns of the fixture.
+ * @return The fetch, with no exponent adjust.
+ */
+VertexFetch MakeRecordFetch(std::span<const u32> record, const ComponentColumns& columns) {
+  REQUIRE(record[columns.is_signed] < 2);
+  REQUIRE(record[columns.is_integer] < 2);
+  REQUIRE(record[columns.signed_rf_mode] < 2);
+  REQUIRE(record[columns.component] < 4);
+  VertexFetch fetch = MakeNamedFetch(record[columns.format], record[columns.is_signed] != 0,
+                                     record[columns.is_integer] != 0);
+  fetch.signed_rf_mode = record[columns.signed_rf_mode];
+  return fetch;
+}
+
+/**
+ * Scores the records of one signed_rf_mode value of a fixture of fixed point fetches.
+ *
+ * @param file The fixture file.
+ * @param signed_rf_mode The signed_rf_mode value of the fetches to run.
+ * @param fetch_count The fetches the fixture holds with that value.
+ * @param record_count The records the fixture holds with that value.
+ */
+void CheckFixedPointRecords(const char* file, u32 signed_rf_mode, size_t fetch_count,
+                            size_t record_count) {
+  VertexFetchRunner runner;
+  constexpr ComponentColumns kColumns = {0, 1, 2, 3, 4, 5, 6};
+  const ConsoleRecords fixture = rex::test::ReadConsoleRecords(file);
+  REQUIRE(fixture.columns == "format,signed,integer,rf_mode,component,dword,value");
+  std::vector<FetchRecord> records;
+  std::set<VertexFetch> fetches;
+  for (size_t i = 0; i < fixture.count; ++i) {
+    const std::span<const u32> record = fixture.GetRecord(i);
+    const VertexFetch fetch = MakeRecordFetch(record, kColumns);
+    if (fetch.signed_rf_mode != signed_rf_mode) {
+      continue;
+    }
+    fetches.insert(fetch);
+    records.push_back(MakeComponentRecord(fetch, record[4], record[5], record[6]));
+  }
+  CHECK(fetches.size() == fetch_count);
+  const Score score = runner.ScoreRecords(records);
+  INFO(score.misses);
+  CHECK(score.total == record_count);
+  CHECK(score.matched == score.total);
+}
+
+}  // namespace
+
+REX_TEST_CASE("V-ROUND: an emitted fixed point fetch with signed_rf_mode 0 gives the console bits",
+              "[gpu][hlsl][console]") {
+  CheckFixedPointRecords("V-ROUND.txt", 0, 27, 781);
+}
+
+REX_TEST_CASE("V-ROUND: an emitted fixed point fetch with signed_rf_mode 1 gives the console bits",
+              "[gpu][hlsl][console]") {
+  CheckFixedPointRecords("V-ROUND.txt", 1, 27, 777);
+}
+
+REX_TEST_CASE("V-SIGNED: an emitted fixed point fetch with signed_rf_mode 0 gives the console bits",
+              "[gpu][hlsl][console]") {
+  CheckFixedPointRecords("V-SIGNED.txt", 0, 9, 770);
+}
+
+REX_TEST_CASE("V-SIGNED: an emitted fixed point fetch with signed_rf_mode 1 gives the console bits",
+              "[gpu][hlsl][console]") {
+  CheckFixedPointRecords("V-SIGNED.txt", 1, 9, 763);
+}
+
+REX_TEST_CASE("V-PACKED-W: an emitted fetch of 10_11_11 and 11_11_10 gives w the bits of x",
+              "[gpu][hlsl][console]") {
+  constexpr u32 kNoPreset = 0xFFFFFFFF;
+  constexpr u32 kWithPreset = 96;
+  VertexFetchRunner runner;
+  constexpr ComponentColumns kColumns = {0, 1, 2, 3, 4, 5, 7};
+  const ConsoleRecords fixture = rex::test::ReadConsoleRecords("V-PACKED-W.txt");
+  REQUIRE(fixture.columns == "format,signed,integer,rf_mode,component,dword,preset,value");
+  std::vector<FetchRecord> records;
+  u32 with_preset = 0;
+  for (size_t i = 0; i < fixture.count; ++i) {
+    const std::span<const u32> record = fixture.GetRecord(i);
+    REQUIRE(record[4] == 3);
+    FetchRecord& entry = records.emplace_back(
+        MakeComponentRecord(MakeRecordFetch(record, kColumns), 3, record[5], record[7]));
+    if (record[6] != kNoPreset) {
+      // A fetch that left w alone would return the preset.
+      entry.preload = {0x40E00000, 0x41000000, 0x41100000, record[6]};
+      ++with_preset;
+    }
+  }
+  CHECK(with_preset == kWithPreset);
+  const Score score = runner.ScoreRecords(records);
+  INFO(score.misses);
+  CHECK(score.total == fixture.count);
+  CHECK(score.matched == score.total);
+}
+
+namespace {
+
+/**
+ * Scores the V-EXPBIAS records of one exponent bias.
+ *
+ * @param bias The exponent bias of the fetches to run.
+ * @param record_count The records the fixture holds with that bias.
+ */
+void CheckExponentBiasRecords(i32 bias, size_t record_count) {
+  constexpr u32 kFloat32Count = 153;
+  VertexFetchRunner runner;
+  const ConsoleRecords fixture = rex::test::ReadConsoleRecords("V-EXPBIAS.txt");
+  REQUIRE(fixture.columns == "set,format,signed,integer,exp,component,dword,value");
+  std::vector<FetchRecord> records;
+  std::set<i32> biases;
+  u32 float32_unchanged_or_limited = 0;
+  for (size_t i = 0; i < fixture.count; ++i) {
+    const std::span<const u32> record = fixture.GetRecord(i);
+    REQUIRE(record[0] < 3);
+    VertexFetch fetch = MakeNamedFetch(record[1], record[2] != 0, record[3] != 0);
+    fetch.exp_adjust = static_cast<i32>(record[4]);
+    REQUIRE(fetch.exp_adjust >= -32);
+    REQUIRE(fetch.exp_adjust <= 31);
+    biases.insert(fetch.exp_adjust);
+    if (fetch.exp_adjust == bias) {
+      records.push_back(MakeComponentRecord(fetch, record[5], record[6], record[7]));
+    }
+    VertexInputBinding entry;
+    entry.format = fetch.format;
+    if (rex::xenos::GetVertexInputClass(entry) == rex::xenos::VertexInputClass::kFloat &&
+        rex::xenos::GetVertexInputComponentBits(entry) == 32) {
+      // A 32 bit float that the bias leaves alone, or whose exponent sum leaves 1 to 254.
+      const i32 exponent = static_cast<i32>((record[6] >> 23) & 0xFF);
+      const i32 sum = exponent + fetch.exp_adjust;
+      float32_unchanged_or_limited += exponent == 0 || exponent == 255 || sum < 1 || sum > 254;
+    }
+  }
+  CHECK(biases == std::set<i32>{-32, -1, 1, 31});
+  CHECK(float32_unchanged_or_limited == kFloat32Count);
+  const Score score = runner.ScoreRecords(records);
+  INFO(score.misses);
+  CHECK(score.total == record_count);
+  CHECK(score.matched == score.total);
+}
+
+}  // namespace
+
+REX_TEST_CASE("V-EXPBIAS: an emitted fetch with the exponent bias -32 gives the console bits",
+              "[gpu][hlsl][console]") {
+  CheckExponentBiasRecords(-32, 341);
+}
+
+REX_TEST_CASE("V-EXPBIAS: an emitted fetch with the exponent bias -1 gives the console bits",
+              "[gpu][hlsl][console]") {
+  CheckExponentBiasRecords(-1, 313);
+}
+
+REX_TEST_CASE("V-EXPBIAS: an emitted fetch with the exponent bias 1 gives the console bits",
+              "[gpu][hlsl][console]") {
+  CheckExponentBiasRecords(1, 313);
+}
+
+REX_TEST_CASE("V-EXPBIAS: an emitted fetch with the exponent bias 31 gives the console bits",
+              "[gpu][hlsl][console]") {
+  CheckExponentBiasRecords(31, 357);
+}
+
+REX_TEST_CASE("V-MISSING: an emitted fetch keeps the components its format lacks",
+              "[gpu][hlsl][console]") {
+  VertexFetchRunner runner;
+  const ConsoleRecords fixture = rex::test::ReadConsoleRecords("V-MISSING.txt");
+  REQUIRE(fixture.columns ==
+          "format,swizzle,preload_x,preload_y,preload_z,preload_w,w0,w1,w2,w3,x,y,z,w");
+  std::vector<FetchRecord> records;
+  u32 kept_components = 0;
+  for (size_t i = 0; i < fixture.count; ++i) {
+    const std::span<const u32> record = fixture.GetRecord(i);
+    FetchRecord& entry = records.emplace_back();
+    entry.fetch = MakeNamedFetch(record[0], false, false);
+    // The column holds the destination swizzle field of the instruction.
+    entry.fetch.destination_swizzle = record[1];
+    for (u32 k = 0; k < 4; ++k) {
+      entry.preload[k] = record[2 + k];
+      entry.element[k] = record[6 + k];
+      entry.expected[k] = record[10 + k];
+      kept_components += record[10 + k] == record[2 + k];
+    }
+  }
+  CHECK(kept_components != 0);
+  const Score score = runner.ScoreRecords(records);
+  INFO(score.misses);
+  CHECK(score.total == fixture.count);
+  CHECK(score.matched == score.total);
+}
+
+REX_TEST_CASE(
+    "V-UNNAMED: an emitted fetch of a format number without a name gives the console "
+    "bits, and number 0 under an unsigned normalized 8_8_8_8 layout entry",
+    "[gpu][hlsl][console]") {
+  constexpr u32 kNumberZeroCount = 256;
+  constexpr size_t kNumberCount = 49;
+  VertexFetchRunner runner;
+  const ConsoleRecords fixture = rex::test::ReadConsoleRecords("V-UNNAMED.txt");
+  REQUIRE(fixture.columns == "format,component,dword,value");
+  std::vector<FetchRecord> named;
+  std::vector<FetchRecord> bound;
+  std::set<u32> numbers;
+  for (size_t i = 0; i < fixture.count; ++i) {
+    const std::span<const u32> record = fixture.GetRecord(i);
+    REQUIRE(record[1] < 4);
+    numbers.insert(record[0]);
+    // Number 0 names no format, so the fetch takes the layout entry, which MakeNamedFetch makes
+    // unsigned normalized 8_8_8_8.
+    (record[0] ? named : bound)
+        .push_back(MakeComponentRecord(MakeNamedFetch(record[0], false, false), record[1],
+                                       record[2], record[3]));
+  }
+  CHECK(numbers.size() == kNumberCount);
+  REQUIRE(!bound.empty());
+  CHECK(bound[0].fetch.format == VertexFormat::k_8_8_8_8);
+  CHECK(bound[0].fetch.format_number == 0);
+  const Score bound_score = runner.ScoreRecords(bound);
+  INFO(bound_score.misses);
+  CHECK(bound_score.total == kNumberZeroCount);
+  CHECK(bound_score.matched == bound_score.total);
+  const Score named_score = runner.ScoreRecords(named);
+  INFO(named_score.misses);
+  CHECK(named_score.total == fixture.count - kNumberZeroCount);
+  CHECK(named_score.matched == named_score.total);
+}
+
+REX_TEST_CASE("V-ENDIAN: an emitted fetch gives the console bits after the host swap of its dword",
+              "[gpu][hlsl][console]") {
+  // The layout states 8in32 for every format and 8in16 for 16 bit components. For another byte
+  // order the host swaps the buffer by that order and the layout entry is 8in32.
+  constexpr u32 kThroughLayout = 384;
+  constexpr u32 kThroughHost = 256;
+  VertexFetchRunner runner;
+  const ConsoleRecords fixture = rex::test::ReadConsoleRecords("V-ENDIAN.txt");
+  REQUIRE(fixture.columns == "format,endian,request,memory,component,value");
+  // The dword the input assembler reads after the host copied the guest dword by a byte order.
+  const auto copy_guest_dword = [](u32 memory, rex::xenos::Endian endian) {
+    const std::array<u8, 4> guest = {static_cast<u8>(memory >> 24), static_cast<u8>(memory >> 16),
+                                     static_cast<u8>(memory >> 8), static_cast<u8>(memory)};
+    u32 host = 0;
+    rex::xenos::CopySwapBlock(endian, &host, guest.data(), guest.size());
+    return host;
+  };
+  std::vector<FetchRecord> layout_records;
+  std::vector<FetchRecord> host_records;
+  u32 exchanged = 0;
+  for (size_t i = 0; i < fixture.count; ++i) {
+    const std::span<const u32> record = fixture.GetRecord(i);
+    REQUIRE(record[1] < 4);
+    const auto endian = static_cast<rex::xenos::Endian>(record[1]);
+    VertexFetch fetch = MakeNamedFetch(record[0], false, true);
+    fetch.endian = static_cast<Endian128>(record[1]);
+    if (rex::xenos::CheckVertexInput(MakeLayoutEntry(fetch))) {
+      exchanged += fetch.endian == Endian128::k8in16;
+      layout_records.push_back(MakeComponentRecord(
+          fetch, record[4], copy_guest_dword(record[3], rex::xenos::Endian::k8in32), record[5]));
+    } else {
+      fetch.endian = Endian128::k8in32;
+      host_records.push_back(
+          MakeComponentRecord(fetch, record[4], copy_guest_dword(record[3], endian), record[5]));
+    }
+  }
+  CHECK(exchanged == 32);
+  const Score layout_score = runner.ScoreRecords(layout_records);
+  INFO(layout_score.misses);
+  CHECK(layout_score.total == kThroughLayout);
+  CHECK(layout_score.matched == layout_score.total);
+  const Score host_score = runner.ScoreRecords(host_records);
+  INFO(host_score.misses);
+  CHECK(host_score.total == kThroughHost);
+  CHECK(host_score.matched == host_score.total);
+}
+
+REX_TEST_CASE(
+    "The host vertex formats of the layout are the enumerators of dxgiformat.h and vulkan_core.h",
+    "[gpu][hlsl]") {
+  struct Row {
+    VertexFormat format;
+    bool is_signed;
+    DXGI_FORMAT dxgi;
+    VkFormat vulkan;
+  };
+  // A packed element is one 32 bit unsigned integer.
+  const Row rows[] = {
+      {VertexFormat::k_8_8_8_8, false, DXGI_FORMAT_R8G8B8A8_UINT, VK_FORMAT_R8G8B8A8_UINT},
+      {VertexFormat::k_8_8_8_8, true, DXGI_FORMAT_R8G8B8A8_SINT, VK_FORMAT_R8G8B8A8_SINT},
+      {VertexFormat::k_2_10_10_10, false, DXGI_FORMAT_R10G10B10A2_UINT,
+       VK_FORMAT_A2B10G10R10_UINT_PACK32},
+      {VertexFormat::k_2_10_10_10, true, DXGI_FORMAT_R32_UINT, VK_FORMAT_R32_UINT},
+      {VertexFormat::k_10_11_11, false, DXGI_FORMAT_R32_UINT, VK_FORMAT_R32_UINT},
+      {VertexFormat::k_10_11_11, true, DXGI_FORMAT_R32_UINT, VK_FORMAT_R32_UINT},
+      {VertexFormat::k_11_11_10, false, DXGI_FORMAT_R32_UINT, VK_FORMAT_R32_UINT},
+      {VertexFormat::k_11_11_10, true, DXGI_FORMAT_R32_UINT, VK_FORMAT_R32_UINT},
+      {VertexFormat::k_16_16, false, DXGI_FORMAT_R16G16_UINT, VK_FORMAT_R16G16_UINT},
+      {VertexFormat::k_16_16, true, DXGI_FORMAT_R16G16_SINT, VK_FORMAT_R16G16_SINT},
+      {VertexFormat::k_16_16_16_16, false, DXGI_FORMAT_R16G16B16A16_UINT,
+       VK_FORMAT_R16G16B16A16_UINT},
+      {VertexFormat::k_16_16_16_16, true, DXGI_FORMAT_R16G16B16A16_SINT,
+       VK_FORMAT_R16G16B16A16_SINT},
+      {VertexFormat::k_16_16_FLOAT, false, DXGI_FORMAT_R16G16_UINT, VK_FORMAT_R16G16_UINT},
+      {VertexFormat::k_16_16_16_16_FLOAT, false, DXGI_FORMAT_R16G16B16A16_UINT,
+       VK_FORMAT_R16G16B16A16_UINT},
+      {VertexFormat::k_32, false, DXGI_FORMAT_R32_UINT, VK_FORMAT_R32_UINT},
+      {VertexFormat::k_32, true, DXGI_FORMAT_R32_SINT, VK_FORMAT_R32_SINT},
+      {VertexFormat::k_32_32, false, DXGI_FORMAT_R32G32_UINT, VK_FORMAT_R32G32_UINT},
+      {VertexFormat::k_32_32, true, DXGI_FORMAT_R32G32_SINT, VK_FORMAT_R32G32_SINT},
+      {VertexFormat::k_32_32_32_32, false, DXGI_FORMAT_R32G32B32A32_UINT,
+       VK_FORMAT_R32G32B32A32_UINT},
+      {VertexFormat::k_32_32_32_32, true, DXGI_FORMAT_R32G32B32A32_SINT,
+       VK_FORMAT_R32G32B32A32_SINT},
+      {VertexFormat::k_32_FLOAT, false, DXGI_FORMAT_R32_FLOAT, VK_FORMAT_R32_SFLOAT},
+      {VertexFormat::k_32_32_FLOAT, false, DXGI_FORMAT_R32G32_FLOAT, VK_FORMAT_R32G32_SFLOAT},
+      {VertexFormat::k_32_32_32_FLOAT, false, DXGI_FORMAT_R32G32B32_FLOAT,
+       VK_FORMAT_R32G32B32_SFLOAT},
+      {VertexFormat::k_32_32_32_32_FLOAT, false, DXGI_FORMAT_R32G32B32A32_FLOAT,
+       VK_FORMAT_R32G32B32A32_SFLOAT},
+  };
+  std::set<u32> dxgi_formats;
+  std::set<u32> vulkan_formats;
+  for (const Row& row : rows) {
+    VertexInputBinding entry;
+    entry.format = row.format;
+    entry.is_signed = row.is_signed;
+    const bool is_float =
+        rex::xenos::GetVertexInputClass(entry) == rex::xenos::VertexInputClass::kFloat;
+    for (const bool is_integer : {false, true}) {
+      if (is_float && is_integer) {
+        continue;
+      }
+      entry.is_integer = is_integer;
+      CAPTURE(rex::xenos::GetVertexFormatName(row.format), row.is_signed, is_integer);
+      CHECK(rex::xenos::GetVertexInputDXGIFormat(entry) == static_cast<u32>(row.dxgi));
+      CHECK(rex::xenos::GetVertexInputVulkanFormat(entry) == static_cast<u32>(row.vulkan));
+      dxgi_formats.insert(rex::xenos::GetVertexInputDXGIFormat(entry));
+      vulkan_formats.insert(rex::xenos::GetVertexInputVulkanFormat(entry));
+    }
+  }
+  CHECK(dxgi_formats.size() == 17);
+  CHECK(vulkan_formats.size() == 17);
 }
