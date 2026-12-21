@@ -62,3 +62,25 @@ REX_TEST_CASE("A fetch whose four taps read the border returns the border color"
         std::array<u32, 4>{kSixteen, kHalf, kHalf, kOne});
   CHECK(!e.IsMisused());
 }
+
+REX_TEST_CASE("The border color bits are the results of a fetch whose taps all read the border",
+              "[gpu]") {
+  CPUCodeEmitter e;
+  const std::array<u32, 4> words = {0x12345678, 0x9ABCDEF0, 0x0F1E2D3C, 0x4B5A6978};
+  const std::array<u32, 4> is_border = {1, 1, 1, 1};
+  const std::array<u32, 4> weights = {1024, 1024, 1024, 1024};
+  fetch::Blend8CodeEmitter blend(e);
+  for (u32 color = 0; color < 4; ++color) {
+    for (u32 force_alpha = 0; force_alpha < 2; ++force_alpha) {
+      CAPTURE(color, force_alpha);
+      const std::array<u32, 4> blended =
+          blend.BlendTexels(words, is_border, weights, 12, color, force_alpha);
+      for (u32 component = 0; component < 4; ++component) {
+        CAPTURE(component);
+        CHECK(fetch::EmitBorderColorBits(e, color, force_alpha, component) == blended[component]);
+      }
+    }
+    CHECK(fetch::kBorderColorBits[color][0] == fetch::EmitBorderColorBits(e, color, 0, 0));
+  }
+  CHECK(!e.IsMisused());
+}

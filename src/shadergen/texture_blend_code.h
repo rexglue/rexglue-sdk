@@ -17,8 +17,12 @@
 
 #include <rex/types.h>
 
+#include <rex/xenos/format.h>
+
+#include "shadergen/texture_decode_code.h"
 #include "xenos/shader/alu_precision_code.h"
 #include "xenos/shader/texture_border_code.h"
+#include "xenos/shader/texture_format_row.h"
 
 namespace rex::gpu::fetch {
 
@@ -112,18 +116,6 @@ class Blend8CodeEmitter {
   explicit Blend8CodeEmitter(Emitter& emitter) : e_(emitter) {}
 
   /**
-   * Emits the read of one channel of an 8_8_8_8 texel.
-   *
-   * @param word The stored 32 bit word of the texel, with x in bits 0 to 7.
-   * @param component The component of the fetch result, 0 to 3 for x to w.
-   * @return The channel, 0 to 255.
-   */
-  Value Channel(Value word, u32 component) {
-    const Value at_0 = component ? With(alu::IntOp::kShiftRight, word, component * 8) : word;
-    return With(alu::IntOp::kAnd, at_0, 0xFF);
-  }
-
-  /**
    * Emits the cut sum of one component.
    *
    * @param channels The channel of each tap, 0 to 255.
@@ -185,7 +177,8 @@ class Blend8CodeEmitter {
 
   /**
    * Emits a filtered fetch of 8_8_8_8 texels with unsigned fraction channels, from the texels of
-   * the taps to the result, by the steps of Channel, EmitBorderColor8, Blend and Convert.
+   * the taps to the result, by the steps of TexelDecodeCodeEmitter::Channel, EmitBorderColor8,
+   * Blend and Convert.
    *
    * @param words The stored 32 bit word of the texel of each tap.
    * @param is_border A bool for each tap, true when the tap reads the border color.
@@ -199,12 +192,15 @@ class Blend8CodeEmitter {
   std::array<Value, 4> BlendTexels(std::span<const Value> words, std::span<const Value> is_border,
                                    std::span<const Value> weights, u32 weight_bits,
                                    Value border_color, Value force_alpha) {
+    const TextureFormatRow& row =
+        kTextureFormatRows[static_cast<u32>(xenos::TextureFormat::k_8_8_8_8)];
     std::array<Value, 4> result;
     for (u32 component = 0; component < 4; ++component) {
       const Value border = EmitBorderColor8(e_, border_color, force_alpha, component);
       std::array<Value, kMaxTapCount> channels;
       for (size_t tap = 0; tap < words.size(); ++tap) {
-        const Value channel = Channel(words[tap], component);
+        const Value channel =
+            TexelDecodeCodeEmitter(e_).Channel(words[tap], row.components[component]);
         channels[tap] = e_.Select(is_border[tap], border, channel);
       }
       const Value blend =

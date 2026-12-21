@@ -102,4 +102,39 @@ constexpr std::array<std::array<u32, 4>, 4> MakeBorderColorBits() {
  */
 inline constexpr std::array<std::array<u32, 4>, 4> kBorderColorBits = detail::MakeBorderColorBits();
 
+/**
+ * Emits one component of the border color as float32 bits.
+ *
+ * The bit of the fetch constant that forces the alpha of the border gives w the value 1.
+ *
+ * The emitter provides what EmitBorderColor8 takes.
+ *
+ * @tparam Emitter The emitter of a shader translator, or one that calculates on the CPU.
+ * @param e The emitter.
+ * @param border_color The border color field of the fetch constant, 0 to 3.
+ * @param force_alpha The force alpha field of the fetch constant, 0 or 1.
+ * @param component The component of the fetch result, 0 to 3 for x to w.
+ * @return The float32 bits of the component, before the exponent bias.
+ */
+template <typename Emitter>
+Emitter::Value EmitBorderColorBits(Emitter& e, typename Emitter::Value border_color,
+                                   typename Emitter::Value force_alpha, u32 component) {
+  using Value = Emitter::Value;
+  using alu::IntCompare;
+  Value color = e.Constant(kBorderColorBits[3][component]);
+  for (u32 index = 3; index-- > 0;) {
+    const Value number = e.Constant(index);
+    const Value is_color = e.Compare(IntCompare::kEqual, border_color, number);
+    const Value value = e.Constant(kBorderColorBits[index][component]);
+    color = e.Select(is_color, value, color);
+  }
+  if (component != 3) {
+    return color;
+  }
+  const Value zero = e.Constant(0);
+  const Value is_forced = e.Compare(IntCompare::kNotEqual, force_alpha, zero);
+  const Value full = e.Constant(kBorderColorBits[1][3]);
+  return e.Select(is_forced, full, color);
+}
+
 }  // namespace rex::gpu::fetch

@@ -43,9 +43,9 @@ namespace rex::gpu::fetch {
  * - Value Select(Value condition, Value if_true, Value if_false);
  * - Value Logical(alu::BoolOp, Value, Value) for bools.
  *
- * The steps use alu::IntOp kAnd, kXor, kShiftLeft, kAdd, kSubtract, kMin and kSignedMax, and
- * alu::IntCompare kEqual, kNotEqual, kLess, kGreater and kSignedGreaterEqual. Every shift is below
- * 32, and no step is a float operation.
+ * The steps use alu::IntOp kAnd, kXor, kShiftLeft, kShiftRight, kAdd, kSubtract, kMin and
+ * kSignedMax, and alu::IntCompare kEqual, kNotEqual, kLess, kGreater and kSignedGreaterEqual. Every
+ * shift is below 32, and no step is a float operation.
  *
  * @tparam Emitter The emitter of a shader translator, or one that calculates on the CPU.
  */
@@ -60,6 +60,14 @@ class TapIndexCodeEmitter {
     Value index;
     /** A bool, true when the tap reads the border color. */
     Value is_border;
+  };
+
+  /** Where the texel of a tap is in a host view whose elements are units of texels. */
+  struct TapUnit {
+    /** The unit along the axis, the index of the view element to load. */
+    Value index;
+    /** The texel in the unit along the axis, counted from 0. */
+    Value position;
   };
 
   /**
@@ -117,6 +125,23 @@ class TapIndexCodeEmitter {
         IsWith(alu::IntCompare::kGreater, clamp_mode, is_linear ? u32{3} : u32{5});
     const Value is_border = e_.Logical(alu::BoolOp::kAnd, has_border, is_outside);
     return {index, is_border};
+  }
+
+  /**
+   * Emits the unit that holds a texel along one axis. A format with one texel for each view
+   * element has a unit shift of 0, which gives the texel and position 0.
+   *
+   * @param texel TapTexel::index of the tap.
+   * @param unit_shift The binary logarithm of the texels of a unit along the axis, 0 to 5.
+   * @return The unit and the position of the texel in it.
+   */
+  TapUnit Unit(Value texel, Value unit_shift) {
+    const Value index = e_.Int(alu::IntOp::kShiftRight, texel, unit_shift);
+    const Value one = e_.Constant(1);
+    const Value unit_size = e_.Int(alu::IntOp::kShiftLeft, one, unit_shift);
+    const Value mask = With(alu::IntOp::kSubtract, unit_size, 1);
+    const Value position = e_.Int(alu::IntOp::kAnd, texel, mask);
+    return {index, position};
   }
 
  private:

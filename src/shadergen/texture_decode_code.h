@@ -1,0 +1,691 @@
+/**
+ * @file        shadergen/texture_decode_code.h
+ * @brief       The shader code steps that turn the stored bits of a texel into the result of a
+ * Xenos texture fetch.
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#pragma once
+
+#include <array>
+#include <span>
+
+#include <rex/types.h>
+
+#include "xenos/shader/alu_precision_code.h"
+#include "xenos/shader/float16_code.h"
+#include "xenos/shader/texture_border_code.h"
+#include "xenos/shader/texture_format_row.h"
+#include "xenos/shader/vertex_fetch_code.h"
+
+namespace rex::gpu::fetch {
+
+/**
+ * Emits the fetch constant swizzle of one result component.
+ *
+ * The emitter provides `Value Constant(u32)`, `Value Compare(alu::IntCompare, Value, Value)` and
+ * `Value Select(Value condition, Value if_true, Value if_false)`. The steps use alu::IntCompare
+ * kEqual.
+ *
+ * @tparam Emitter The emitter of a shader translator, or one that calculates on the CPU.
+ * @param e The emitter.
+ * @param components The float32 bits of components x to w before the swizzle.
+ * @param selector The swizzle field of the result component. 0 to 3 pick a component, 5 is the
+ *     constant 1, and every other value is the constant 0.
+ * @return The float32 bits of the result component.
+ */
+template <typename Emitter>
+Emitter::Value EmitTextureSwizzle(Emitter& e,
+                                  std::span<const typename Emitter::Value, 4> components,
+                                  typename Emitter::Value selector) {
+  using Value = Emitter::Value;
+  using alu::IntCompare;
+  Value result = e.Constant(0);
+  const Value one_selector = e.Constant(5);
+  const Value is_one = e.Compare(IntCompare::kEqual, selector, one_selector);
+  const Value one = e.Constant(UINT32_C(0x3F800000));
+  result = e.Select(is_one, one, result);
+  for (u32 index = 4; index-- > 0;) {
+    const Value number = e.Constant(index);
+    const Value is_component = e.Compare(IntCompare::kEqual, selector, number);
+    result = e.Select(is_component, components[index], result);
+  }
+  return result;
+}
+
+/**
+ * Emits the decode of the stored bits of a texel to the float32 bits of the result components, in
+ * integers, so the result doesn't depend on a host view format or a host conversion.
+ *
+ * The sign mode of a component is 0 for unsigned, 1 for signed and 2 for biased, and 3 reads as
+ * unsigned. With u the bits of a channel of n bits, its value s is u, the two's complement value
+ * or u - 2^(n-1). The number mode is 0 for a fraction and 1 for an integer.
+ *
+ * In integer number mode every fixed point class gives s, cut toward zero to float32.
+ *
+ * The emitter provides, for 32-bit unsigned values and bools:
+ * - Value Constant(u32);
+ * - Value Int(alu::IntOp, Value, Value);
+ * - Value MultiplyLow(Value, Value), the low 32 bits of the unsigned product;
+ * - Value Compare(alu::IntCompare, Value, Value), a bool;
+ * - Value Select(Value condition, Value if_true, Value if_false);
+ * - Value Logical(alu::BoolOp, Value, Value) for bools;
+ * - Value HighestBit(Value), the index of the highest set bit, with any result for 0.
+ *
+ * The steps use alu::IntOp kAnd, kOr, kXor, kShiftLeft, kShiftRight, kAdd, kSubtract, kMin, kMax
+ * and kSignedMax, and alu::IntCompare kEqual, kNotEqual, kLess and kGreater. Every shift is below
+ * 32, and no step is a float operation.
+ *
+ * @tparam Emitter The emitter of a shader translator, or one that calculates on the CPU.
+ */
+template <typename Emitter>
+class TexelDecodeCodeEmitter {
+ public:
+  using Value = Emitter::Value;
+
+  /** The values of a TextureFormatChannel. */
+  struct ChannelField {
+    Value word;
+    Value offset;
+    Value width;
+    Value grid;
+  };
+
+  /**
+   * Creates the decode steps for an emitter.
+   *
+   * @param emitter Receives the steps. It outlives this object.
+   */
+  explicit TexelDecodeCodeEmitter(Emitter& emitter) : e_(emitter) {}
+
+  /**
+   * Emits the read of a channel of a format that the translator knows.
+   *
+   * @param word The stored 32 bit word that holds the channel.
+   * @param field The bits of the channel, below 32 bits wide.
+   * @return The bits of the channel.
+   */
+  Value Channel(Value word, const TextureFormatChannel& field) {
+    const Value at_0 = field.offset ? With(alu::IntOp::kShiftRight, word, field.offset) : word;
+    return With(alu::IntOp::kAnd, at_0, (u32{1} << field.width) - 1);
+  }
+
+  /**
+   * Emits the bit offset of a texel in a unit that is a row of texels.
+   *
+   * @param position The texel in the unit, counted from 0.
+   * @param position_shift TextureFormatRow::position_shift of the format.
+   * @param position_flip TextureFormatRow::position_flip of the format.
+   * @return The bits to add to the offset of every field.
+   */
+  Value PositionOffset(Value position, Value position_shift, Value position_flip) {
+    const Value flipped = e_.Int(alu::IntOp::kXor, position, position_flip);
+    return e_.Int(alu::IntOp::kShiftLeft, flipped, position_shift);
+  }
+
+  /**
+   * Emits the select of one of the stored words of a texel.
+   *
+   * @param words The four 32 bit words that the host view gives for the texel or its unit.
+   * @param index The word, 0 to 3.
+   * @return The word.
+   */
+  Value Word(std::span<const Value, 4> words, Value index) {
+    Value word = words[3];
+    for (u32 i = 3; i-- > 0;) {
+      const Value is_word = IsWith(alu::IntCompare::kEqual, index, i);
+      word = e_.Select(is_word, words[i], word);
+    }
+    return word;
+  }
+
+  /**
+   * Emits the read of a channel of a format that is a value at run time.
+   *
+   * @param words The four 32 bit words that the host view gives for the texel or its unit.
+   * @param field The bits of the channel, below 32 bits wide.
+   * @param position_offset The result of PositionOffset.
+   * @return The bits of the channel.
+   */
+  Value Channel(std::span<const Value, 4> words, const ChannelField& field, Value position_offset) {
+    const Value word = Word(words, field.word);
+    const Value shift = e_.Int(alu::IntOp::kAdd, field.offset, position_offset);
+    const Value at_0 = e_.Int(alu::IntOp::kShiftRight, word, shift);
+    const Value one = e_.Constant(1);
+    const Value past = e_.Int(alu::IntOp::kShiftLeft, one, field.width);
+    const Value mask = With(alu::IntOp::kSubtract, past, 1);
+    return e_.Int(alu::IntOp::kAnd, at_0, mask);
+  }
+
+  /**
+   * Emits the conversion of an unsigned integer times a power of two to float32 bits, cut toward
+   * zero to 24 significant bits.
+   *
+   * @param number The integer.
+   * @param exponent_base The float32 exponent field of the integer 1 times the power of two, less
+   *     1.
+   * @return The float32 bits, 0 for 0.
+   */
+  Value Truncate(Value number, Value exponent_base) {
+    // The OR gives a zero a set bit for emitters with no HighestBit of 0.
+    const Value nonzero = With(alu::IntOp::kOr, number, 1);
+    const Value highest_bit = e_.HighestBit(nonzero);
+    const Value top_bit = e_.Constant(23);
+    const Value right_distance = e_.Int(alu::IntOp::kSubtract, highest_bit, top_bit);
+    const Value right_count = With(alu::IntOp::kMin, right_distance, 31);
+    const Value right = e_.Int(alu::IntOp::kShiftRight, number, right_count);
+    const Value left_distance = e_.Int(alu::IntOp::kSubtract, top_bit, highest_bit);
+    const Value left_count = With(alu::IntOp::kMin, left_distance, 31);
+    const Value left = e_.Int(alu::IntOp::kShiftLeft, number, left_count);
+    const Value is_right = e_.Compare(alu::IntCompare::kGreater, highest_bit, top_bit);
+    // The highest set bit is at bit 23, where it adds 1 to the exponent field below it.
+    const Value mantissa = e_.Select(is_right, right, left);
+    const Value exponent = e_.Int(alu::IntOp::kAdd, highest_bit, exponent_base);
+    const Value exponent_field = With(alu::IntOp::kShiftLeft, exponent, 23);
+    const Value bits = e_.Int(alu::IntOp::kAdd, mantissa, exponent_field);
+    const Value zero = e_.Constant(0);
+    const Value is_zero = e_.Compare(alu::IntCompare::kEqual, number, zero);
+    return e_.Select(is_zero, zero, bits);
+  }
+
+  /**
+   * Emits the decode of a fixed point channel of 1 to 11 bits (TextureDecodeClass::kFixed).
+   *
+   * In fraction number mode, with m the grid width of the channel:
+   * - unsigned, u / (2^n - 1) rounded half up to a multiple of 2^-2m
+   * - signed and biased, with k = n - 1, s / (2^k - 1) clamped to -1 and rounded half up to a
+   *   multiple of 2^-2k
+   * - a signed or biased channel of 1 bit reads as the 8 bit channel 0 or 255
+   *
+   * The grid width equals n, except for a channel of 2 bits with a grid width of 10.
+   *
+   * @param channel The bits of the channel.
+   * @param width The bit count n of the channel.
+   * @param grid The grid width m.
+   * @param sign The sign mode of the component.
+   * @param number_mode The number mode of the fetch constant.
+   * @return The float32 bits of the component.
+   */
+  Value Fixed(Value channel, Value width, Value grid, Value sign, Value number_mode) {
+    // One step for each statement, so every compiler emits the steps in the same order.
+    const Value one = e_.Constant(1);
+    const Value width_less_one = With(alu::IntOp::kSubtract, width, 1);
+    const Value top = e_.Int(alu::IntOp::kShiftLeft, one, width_less_one);
+    const SignValue value = GetSignValue(channel, top, sign);
+    const Value integer = Integer(value);
+
+    // Unsigned. 2^2n / (2^n - 1) is 2^n + 1 and a rest that rounds up from the top bit on.
+    const Value shifted = e_.Int(alu::IntOp::kShiftLeft, channel, width);
+    const Value scaled = e_.Int(alu::IntOp::kAdd, shifted, channel);
+    const Value top_less_one = With(alu::IntOp::kSubtract, top, 1);
+    const Value is_upper = e_.Compare(alu::IntCompare::kGreater, channel, top_less_one);
+    const Value zero = e_.Constant(0);
+    const Value upper = e_.Select(is_upper, one, zero);
+    const Value on_own_grid = e_.Int(alu::IntOp::kAdd, scaled, upper);
+    // A channel of 2 bits on another grid. A third of 2^2m is every second bit below bit 2m.
+    const Value grid_bits = With(alu::IntOp::kShiftLeft, grid, 1);
+    const Value grid_one = e_.Int(alu::IntOp::kShiftLeft, one, grid_bits);
+    const Value grid_mask = With(alu::IntOp::kSubtract, grid_one, 1);
+    const Value third = With(alu::IntOp::kAnd, grid_mask, UINT32_C(0x55555555));
+    const Value thirds = e_.MultiplyLow(channel, third);
+    const Value half_channel = With(alu::IntOp::kShiftRight, channel, 1);
+    const Value on_other_grid = e_.Int(alu::IntOp::kAdd, thirds, half_channel);
+    const Value has_other_grid = e_.Compare(alu::IntCompare::kNotEqual, width, grid);
+    const Value unsigned_number = e_.Select(has_other_grid, on_other_grid, on_own_grid);
+    const Value width_bits = With(alu::IntOp::kShiftLeft, width, 1);
+    const Value unsigned_bits = e_.Select(has_other_grid, grid_bits, width_bits);
+    const Value unit_exponent = e_.Constant(kUnitExponentBase);
+    const Value unsigned_base = e_.Int(alu::IntOp::kSubtract, unit_exponent, unsigned_bits);
+    const Value unsigned_fraction = Truncate(unsigned_number, unsigned_base);
+
+    const Value is_one_bit = e_.Compare(alu::IntCompare::kEqual, width, one);
+    const Value full_byte = e_.Constant(255);
+    const Value expanded = e_.MultiplyLow(channel, full_byte);
+    const Value wide_channel = e_.Select(is_one_bit, expanded, channel);
+    const Value seven = e_.Constant(7);
+    const Value value_bits = e_.Select(is_one_bit, seven, width_less_one);
+    const Value wide_top = e_.Int(alu::IntOp::kShiftLeft, one, value_bits);
+    const SignValue wide_value = GetSignValue(wide_channel, wide_top, sign);
+    const Value limit = With(alu::IntOp::kSubtract, wide_top, 1);
+    const Value magnitude = e_.Int(alu::IntOp::kMin, wide_value.magnitude, limit);
+    const Value magnitude_shifted = e_.Int(alu::IntOp::kShiftLeft, magnitude, value_bits);
+    const Value magnitude_scaled = e_.Int(alu::IntOp::kAdd, magnitude_shifted, magnitude);
+    const Value doubled = With(alu::IntOp::kShiftLeft, magnitude, 1);
+    const Value is_upper_half = e_.Compare(alu::IntCompare::kGreater, doubled, limit);
+    const Value upper_half = e_.Select(is_upper_half, one, zero);
+    const Value signed_number = e_.Int(alu::IntOp::kAdd, magnitude_scaled, upper_half);
+    const Value signed_bits = With(alu::IntOp::kShiftLeft, value_bits, 1);
+    const Value signed_base = e_.Int(alu::IntOp::kSubtract, unit_exponent, signed_bits);
+    const Value signed_magnitude = Truncate(signed_number, signed_base);
+    const Value signed_fraction = Negate(signed_magnitude, wide_value.is_negative);
+
+    const Value fraction = e_.Select(value.has_sign, signed_fraction, unsigned_fraction);
+    const Value is_integer = e_.Compare(alu::IntCompare::kNotEqual, number_mode, zero);
+    return e_.Select(is_integer, integer, fraction);
+  }
+
+  /**
+   * Emits the decode of a fixed point channel of 2, 10 or 11 bits with no rounding grid
+   * (TextureDecodeClass::kFixedQuotient).
+   *
+   * In fraction number mode the result is u / (2^n - 1), or s / (2^(n-1) - 1) clamped to -1 for a
+   * signed or biased channel, cut toward zero to float32. The quotient of a value below 2^p - 1
+   * by 2^p - 1 is the value repeated every p bits below the binary point, so no step divides.
+   *
+   * @param channel The bits of the channel.
+   * @param width The bit count n of the channel.
+   * @param sign The sign mode of the component.
+   * @param number_mode The number mode of the fetch constant.
+   * @return The float32 bits of the component.
+   */
+  Value FixedQuotient(Value channel, Value width, Value sign, Value number_mode) {
+    const Value one = e_.Constant(1);
+    const Value width_less_one = With(alu::IntOp::kSubtract, width, 1);
+    const Value top = e_.Int(alu::IntOp::kShiftLeft, one, width_less_one);
+    const SignValue value = GetSignValue(channel, top, sign);
+    const Value integer = Integer(value);
+
+    // An unsigned channel of 2 bits reads as u / 3, the quotient of 341 u by 1023.
+    const Value is_two_bits = IsWith(alu::IntCompare::kEqual, width, 2);
+    const Value ten_bit_scale = e_.Constant(341);
+    const Value ten_bit_channel = e_.MultiplyLow(channel, ten_bit_scale);
+    const Value unsigned_dividend = e_.Select(is_two_bits, ten_bit_channel, channel);
+    const Value ten = e_.Constant(10);
+    const Value unsigned_period = e_.Select(is_two_bits, ten, width);
+    const Value period = e_.Select(value.has_sign, width_less_one, unsigned_period);
+    const Value any_dividend = e_.Select(value.has_sign, value.magnitude, unsigned_dividend);
+    const Value period_one = e_.Int(alu::IntOp::kShiftLeft, one, period);
+    const Value divisor = With(alu::IntOp::kSubtract, period_one, 1);
+    const Value dividend = e_.Int(alu::IntOp::kMin, any_dividend, divisor);
+    const Value fraction = Quotient(dividend, divisor, period, false);
+    const Value signed_fraction = Negate(fraction, value.is_negative);
+    const Value zero = e_.Constant(0);
+    const Value is_integer = e_.Compare(alu::IntCompare::kNotEqual, number_mode, zero);
+    return e_.Select(is_integer, integer, signed_fraction);
+  }
+
+  /**
+   * Emits the decode of a fixed point channel of 16, 24 or 32 bits (TextureDecodeClass::kFixed16,
+   * kFixed24 and kFixed32).
+   *
+   * In fraction number mode the result is u / (2^n - 1) rounded half up to a multiple of 2^-32,
+   * or s / (2^(n-1) - 1) clamped to -1 and rounded half up to a multiple of 2^-30 for 16 bits and
+   * of 2^-31 for 24 and 32 bits, then cut toward zero to float32.
+   *
+   * @param channel The bits of the channel.
+   * @param width The bit count n of the channel, 16, 24 or 32.
+   * @param sign The sign mode of the component.
+   * @param number_mode The number mode of the fetch constant.
+   * @return The float32 bits of the component.
+   */
+  Value FixedWide(Value channel, u32 width, Value sign, Value number_mode) {
+    const u32 top_value = u32{1} << (width - 1);
+    const Value top = e_.Constant(top_value);
+    const SignValue value = GetSignValue(channel, top, sign);
+    const Value integer = Integer(value);
+
+    // Unsigned. 2^32 / (2^n - 1) is 2^(32 - n) times the sum of 2^-kn over every k from 0.
+    const Value zero = e_.Constant(0);
+    const Value one = e_.Constant(1);
+    Value unsigned_number;
+    if (width == 16) {
+      const Value shifted = With(alu::IntOp::kShiftLeft, channel, 16);
+      const Value scaled = e_.Int(alu::IntOp::kAdd, shifted, channel);
+      const Value upper = With(alu::IntOp::kShiftRight, channel, 15);
+      unsigned_number = e_.Int(alu::IntOp::kAdd, scaled, upper);
+    } else if (width == 24) {
+      const Value shifted = With(alu::IntOp::kShiftLeft, channel, 8);
+      const Value raised = With(alu::IntOp::kAdd, channel, 0x8000);
+      const Value rounded = With(alu::IntOp::kShiftRight, raised, 16);
+      unsigned_number = e_.Int(alu::IntOp::kAdd, shifted, rounded);
+    } else {
+      const Value upper = With(alu::IntOp::kShiftRight, channel, 31);
+      unsigned_number = e_.Int(alu::IntOp::kAdd, channel, upper);
+    }
+    const Value unsigned_base = e_.Constant(kUnitExponentBase - 32);
+    const Value below_one = Truncate(unsigned_number, unsigned_base);
+    const u32 all_bits = top_value | (top_value - 1);
+    const Value is_all_bits = IsWith(alu::IntCompare::kEqual, channel, all_bits);
+    const Value unit = e_.Constant(kOne);
+    const Value unsigned_fraction = e_.Select(is_all_bits, unit, below_one);
+
+    const u32 limit_value = top_value - 1;
+    const Value magnitude = With(alu::IntOp::kMin, value.magnitude, limit_value);
+    Value signed_number;
+    u32 grid_bits = 31;
+    if (width == 16) {
+      const Value shifted = With(alu::IntOp::kShiftLeft, magnitude, 15);
+      const Value scaled = e_.Int(alu::IntOp::kAdd, shifted, magnitude);
+      const Value is_upper = IsWith(alu::IntCompare::kGreater, magnitude, 0x3FFF);
+      const Value upper = e_.Select(is_upper, one, zero);
+      signed_number = e_.Int(alu::IntOp::kAdd, scaled, upper);
+      grid_bits = 30;
+    } else if (width == 24) {
+      const Value shifted = With(alu::IntOp::kShiftLeft, magnitude, 8);
+      const Value raised = With(alu::IntOp::kAdd, magnitude, 0x4000);
+      const Value rounded = With(alu::IntOp::kShiftRight, raised, 15);
+      signed_number = e_.Int(alu::IntOp::kAdd, shifted, rounded);
+    } else {
+      const Value upper = With(alu::IntOp::kShiftRight, magnitude, 30);
+      signed_number = e_.Int(alu::IntOp::kAdd, magnitude, upper);
+    }
+    const Value signed_base = e_.Constant(kUnitExponentBase - grid_bits);
+    const Value signed_magnitude = Truncate(signed_number, signed_base);
+    const Value signed_fraction = Negate(signed_magnitude, value.is_negative);
+
+    const Value fraction = e_.Select(value.has_sign, signed_fraction, unsigned_fraction);
+    const Value is_integer = e_.Compare(alu::IntCompare::kNotEqual, number_mode, zero);
+    return e_.Select(is_integer, integer, fraction);
+  }
+
+  /**
+   * Emits the decode of a float16 channel of an EXPAND format (TextureDecodeClass::kExpand).
+   *
+   * The value of the float16, with exponent 31 as a normal exponent, times 65536 is cut toward
+   * zero and limited to the signed 32 bit range. Its 32 bits U are a fixed point channel. Integer
+   * number mode gives s / 65536, and fraction number mode gives U / (2^32 - 1), or s / (2^31 - 1)
+   * clamped to -1 for a signed or biased channel, each cut toward zero to float32.
+   *
+   * @param channel The 16 bits of the channel.
+   * @param sign The sign mode of the component.
+   * @param number_mode The number mode of the fetch constant.
+   * @return The float32 bits of the component.
+   */
+  Value Expand(Value channel, Value sign, Value number_mode) {
+    const Value stored_mantissa = With(alu::IntOp::kAnd, channel, 0x3FF);
+    const Value exponent_at_0 = With(alu::IntOp::kShiftRight, channel, 10);
+    const Value stored_exponent = With(alu::IntOp::kAnd, exponent_at_0, 31);
+    const Value zero = e_.Constant(0);
+    const Value has_leading_bit = e_.Compare(alu::IntCompare::kNotEqual, stored_exponent, zero);
+    const Value leading_bit_value = e_.Constant(0x400);
+    const Value leading_bit = e_.Select(has_leading_bit, leading_bit_value, zero);
+    const Value mantissa = e_.Int(alu::IntOp::kOr, stored_mantissa, leading_bit);
+    const Value exponent = With(alu::IntOp::kMax, stored_exponent, 1);
+    // The mantissa counts 65536ths of 2^(exponent - 9).
+    const Value whole_exponent = e_.Constant(9);
+    const Value down_distance = e_.Int(alu::IntOp::kSubtract, whole_exponent, exponent);
+    const Value down_count = With(alu::IntOp::kMin, down_distance, 31);
+    const Value shifted_down = e_.Int(alu::IntOp::kShiftRight, mantissa, down_count);
+    const Value up_distance = e_.Int(alu::IntOp::kSubtract, exponent, whole_exponent);
+    const Value up_count = With(alu::IntOp::kMin, up_distance, 31);
+    const Value shifted_up = e_.Int(alu::IntOp::kShiftLeft, mantissa, up_count);
+    const Value is_up = IsWith(alu::IntCompare::kGreater, exponent, 8);
+    const Value in_range = e_.Select(is_up, shifted_up, shifted_down);
+    // From exponent 30 on the magnitude is 2^31 or more.
+    const Value is_past = IsWith(alu::IntCompare::kGreater, exponent, 29);
+    const Value lowest = e_.Constant(UINT32_C(0x80000000));
+    const Value any_magnitude = e_.Select(is_past, lowest, in_range);
+    const Value positive = With(alu::IntOp::kMin, any_magnitude, 0x7FFFFFFF);
+    const Value negative = e_.Int(alu::IntOp::kSubtract, zero, any_magnitude);
+    const Value is_half_negative = IsWith(alu::IntCompare::kGreater, channel, 0x7FFF);
+    const Value fixed_point = e_.Select(is_half_negative, negative, positive);
+
+    const SignValue value = GetSignValue(fixed_point, lowest, sign);
+    const Value integer_base = e_.Constant(kUnitExponentBase - 16);
+    const Value integer_magnitude = Truncate(value.magnitude, integer_base);
+    const Value integer = Negate(integer_magnitude, value.is_negative);
+
+    const Value unsigned_divisor = e_.Constant(UINT32_C(0xFFFFFFFF));
+    const Value signed_divisor = e_.Constant(0x7FFFFFFF);
+    const Value divisor = e_.Select(value.has_sign, signed_divisor, unsigned_divisor);
+    const Value dividend = e_.Int(alu::IntOp::kMin, value.magnitude, divisor);
+    const Value unsigned_period = e_.Constant(32);
+    const Value signed_period = e_.Constant(31);
+    const Value period = e_.Select(value.has_sign, signed_period, unsigned_period);
+    const Value fraction = Quotient(dividend, divisor, period, true);
+    const Value signed_fraction = Negate(fraction, value.is_negative);
+    const Value is_integer = e_.Compare(alu::IntCompare::kNotEqual, number_mode, zero);
+    return e_.Select(is_integer, integer, signed_fraction);
+  }
+
+  /**
+   * Emits the decode of a 24 bit float channel with 20 mantissa bits and 4 exponent bits
+   * (TextureDecodeClass::kDepthFloat). The sign mode and the number mode don't change the result.
+   *
+   * @param channel The 24 bits of the channel.
+   * @return The float32 bits of the component.
+   */
+  Value DepthFloat(Value channel) {
+    const Value stored_mantissa = With(alu::IntOp::kAnd, channel, 0xFFFFF);
+    const Value stored_exponent = With(alu::IntOp::kShiftRight, channel, 20);
+    // Exponent 0. The highest set bit of the mantissa moves to bit 20 and leaves the mantissa.
+    const Value nonzero = With(alu::IntOp::kOr, stored_mantissa, 1);
+    const Value highest_bit = e_.HighestBit(nonzero);
+    const Value leading_bit = e_.Constant(20);
+    const Value shift = e_.Int(alu::IntOp::kSubtract, leading_bit, highest_bit);
+    const Value shifted = e_.Int(alu::IntOp::kShiftLeft, stored_mantissa, shift);
+    const Value denormal_mantissa = With(alu::IntOp::kAnd, shifted, 0xFFFFF);
+    const Value one = e_.Constant(1);
+    const Value denormal_exponent = e_.Int(alu::IntOp::kSubtract, one, shift);
+    const Value zero = e_.Constant(0);
+    const Value is_denormal = e_.Compare(alu::IntCompare::kEqual, stored_exponent, zero);
+    const Value mantissa = e_.Select(is_denormal, denormal_mantissa, stored_mantissa);
+    const Value exponent = e_.Select(is_denormal, denormal_exponent, stored_exponent);
+    const Value float_exponent = With(alu::IntOp::kAdd, exponent, 112);
+    const Value exponent_field = With(alu::IntOp::kShiftLeft, float_exponent, 23);
+    const Value mantissa_field = With(alu::IntOp::kShiftLeft, mantissa, 3);
+    const Value bits = e_.Int(alu::IntOp::kOr, exponent_field, mantissa_field);
+    const Value is_zero = e_.Compare(alu::IntCompare::kEqual, channel, zero);
+    return e_.Select(is_zero, zero, bits);
+  }
+
+  /**
+   * Emits the decode of the four result components of one texel.
+   *
+   * @param decode_class The decode class of the format. A class of a video or a block format
+   *     gives 0 in every component.
+   * @param words The four 32 bit words that the host view gives for the texel or its unit.
+   * @param fields The fields of components x to w of the row of the format.
+   * @param position_offset The result of PositionOffset.
+   * @param signs The sign modes of components x to w.
+   * @param number_mode The number mode of the fetch constant.
+   * @return The float32 bits of components x to w, before the border color, the exponent bias
+   *     and the swizzle.
+   */
+  std::array<Value, 4> Decode(TextureDecodeClass decode_class, std::span<const Value, 4> words,
+                              std::span<const ChannelField, 4> fields, Value position_offset,
+                              std::span<const Value, 4> signs, Value number_mode) {
+    std::array<Value, 4> result = {};
+    for (u32 component = 0; component < 4; ++component) {
+      const ChannelField& field = fields[component];
+      const Value sign = signs[component];
+      switch (decode_class) {
+        case TextureDecodeClass::kFixed: {
+          const Value channel = Channel(words, field, position_offset);
+          result[component] = Fixed(channel, field.width, field.grid, sign, number_mode);
+        } break;
+        case TextureDecodeClass::kFixedQuotient: {
+          const Value channel = Channel(words, field, position_offset);
+          result[component] = FixedQuotient(channel, field.width, sign, number_mode);
+        } break;
+        case TextureDecodeClass::kFixed16: {
+          const Value channel = Channel(words, field, position_offset);
+          result[component] = FixedWide(channel, 16, sign, number_mode);
+        } break;
+        case TextureDecodeClass::kFixed24: {
+          const Value channel = Channel(words, field, position_offset);
+          result[component] = FixedWide(channel, 24, sign, number_mode);
+        } break;
+        case TextureDecodeClass::kFixed32: {
+          const Value channel = Word(words, field.word);
+          result[component] = FixedWide(channel, 32, sign, number_mode);
+        } break;
+        case TextureDecodeClass::kExpand: {
+          const Value channel = Channel(words, field, position_offset);
+          result[component] = Expand(channel, sign, number_mode);
+        } break;
+        case TextureDecodeClass::kFloat16: {
+          const Value channel = Channel(words, field, position_offset);
+          result[component] = float16::DecodeCodeEmitter(e_).Decode(channel);
+        } break;
+        case TextureDecodeClass::kFloat32:
+          result[component] = Word(words, field.word);
+          break;
+        case TextureDecodeClass::kDepthFloat: {
+          const Value channel = Channel(words, field, position_offset);
+          result[component] = DepthFloat(channel);
+        } break;
+        case TextureDecodeClass::kMPEG:
+        case TextureDecodeClass::kVideo:
+        case TextureDecodeClass::kDXT1:
+        case TextureDecodeClass::kDXT3:
+        case TextureDecodeClass::kDXT5:
+        case TextureDecodeClass::kDXN:
+        case TextureDecodeClass::kDXT3A:
+        case TextureDecodeClass::kDXT5A:
+        case TextureDecodeClass::kCTX1:
+          result[component] = e_.Constant(0);
+          break;
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Emits the steps after the decode of a point fetch. A border tap takes the border color in
+   * place of the decoded components, then the exponent bias applies, then the swizzle of the fetch
+   * constant. The exponent bias leaves the constants of the swizzle alone.
+   *
+   * @param components The float32 bits that Decode returns.
+   * @param is_border A bool, true when the tap reads the border color.
+   * @param border_color The border color field of the fetch constant, 0 to 3.
+   * @param force_alpha The force alpha field of the fetch constant, 0 or 1.
+   * @param exponent_bias The exponent bias field of the fetch constant, signed.
+   * @param swizzle The swizzle fields of result components x to w.
+   * @return The float32 bits of the fetch result, before the swizzle of the instruction.
+   */
+  std::array<Value, 4> Result(std::span<const Value, 4> components, Value is_border,
+                              Value border_color, Value force_alpha, Value exponent_bias,
+                              std::span<const Value, 4> swizzle) {
+    std::array<Value, 4> biased = {};
+    for (u32 component = 0; component < 4; ++component) {
+      const Value border = EmitBorderColorBits(e_, border_color, force_alpha, component);
+      const Value value = e_.Select(is_border, border, components[component]);
+      biased[component] = EmitTextureExponentBias(e_, value, exponent_bias);
+    }
+    std::array<Value, 4> result = {};
+    for (u32 component = 0; component < 4; ++component) {
+      result[component] = EmitTextureSwizzle<Emitter>(e_, biased, swizzle[component]);
+    }
+    return result;
+  }
+
+ private:
+  /** The value that a sign mode makes of a channel. */
+  struct SignValue {
+    Value magnitude;
+    /** A bool, true for a value below 0. */
+    Value is_negative;
+    /** A bool, true for the signed and the biased sign mode. */
+    Value has_sign;
+  };
+
+  /** The float32 bits of 1. */
+  static constexpr u32 kOne = UINT32_C(0x3F800000);
+  /** The exponent base that Truncate takes for a whole number. */
+  static constexpr u32 kUnitExponentBase = 127 - 1;
+
+  Value With(alu::IntOp op, Value a, u32 b) {
+    const Value constant = e_.Constant(b);
+    return e_.Int(op, a, constant);
+  }
+
+  Value IsWith(alu::IntCompare op, Value a, u32 b) {
+    const Value constant = e_.Constant(b);
+    return e_.Compare(op, a, constant);
+  }
+
+  /**
+   * The value of a channel under a sign mode.
+   *
+   * @param top The value of the highest bit of the channel.
+   */
+  SignValue GetSignValue(Value channel, Value top, Value sign) {
+    const Value flipped = e_.Int(alu::IntOp::kXor, channel, top);
+    const Value signed_value = e_.Int(alu::IntOp::kSubtract, flipped, top);
+    const Value biased_value = e_.Int(alu::IntOp::kSubtract, channel, top);
+    const Value is_signed = IsWith(alu::IntCompare::kEqual, sign, 1);
+    const Value is_biased = IsWith(alu::IntCompare::kEqual, sign, 2);
+    const Value biased_or_unsigned = e_.Select(is_biased, biased_value, channel);
+    const Value value = e_.Select(is_signed, signed_value, biased_or_unsigned);
+    const Value has_sign = e_.Logical(alu::BoolOp::kOr, is_signed, is_biased);
+    const Value is_below_zero = IsWith(alu::IntCompare::kGreater, value, 0x7FFFFFFF);
+    const Value is_negative = e_.Logical(alu::BoolOp::kAnd, has_sign, is_below_zero);
+    const Value zero = e_.Constant(0);
+    const Value negated = e_.Int(alu::IntOp::kSubtract, zero, value);
+    const Value magnitude = e_.Select(is_negative, negated, value);
+    return {magnitude, is_negative, has_sign};
+  }
+
+  /** Sets the sign bit of float32 bits that are not 0. */
+  Value Negate(Value bits, Value is_negative) {
+    const Value zero = e_.Constant(0);
+    const Value is_nonzero = e_.Compare(alu::IntCompare::kNotEqual, bits, zero);
+    const Value has_sign_bit = e_.Logical(alu::BoolOp::kAnd, is_negative, is_nonzero);
+    const Value sign_bit_value = e_.Constant(UINT32_C(0x80000000));
+    const Value sign_bit = e_.Select(has_sign_bit, sign_bit_value, zero);
+    return e_.Int(alu::IntOp::kOr, bits, sign_bit);
+  }
+
+  /** The float32 bits of a sign mode value as a whole number, cut toward zero. */
+  Value Integer(const SignValue& value) {
+    const Value base = e_.Constant(kUnitExponentBase);
+    const Value magnitude = Truncate(value.magnitude, base);
+    return Negate(magnitude, value.is_negative);
+  }
+
+  /**
+   * The float32 bits of dividend / divisor cut toward zero, for a divisor of 2^period - 1 and a
+   * dividend up to the divisor.
+   *
+   * @param is_period_wide True for a period of 31 or 32, where one repeat fills the mantissa.
+   *     False for a period of 9 or more.
+   */
+  Value Quotient(Value dividend, Value divisor, Value period, bool is_period_wide) {
+    const Value nonzero = With(alu::IntOp::kOr, dividend, 1);
+    const Value highest_bit = e_.HighestBit(nonzero);
+    const Value top_bit = e_.Constant(31);
+    const Value shift = e_.Int(alu::IntOp::kSubtract, top_bit, highest_bit);
+    const Value first = e_.Int(alu::IntOp::kShiftLeft, dividend, shift);
+    Value repeated = first;
+    if (is_period_wide) {
+      // The repeat starts a period below the highest bit, in two shifts that are each below 32.
+      const Value near_repeat = e_.Int(alu::IntOp::kShiftRight, dividend, highest_bit);
+      const Value rest = With(alu::IntOp::kSubtract, period, 31);
+      const Value repeat = e_.Int(alu::IntOp::kShiftRight, near_repeat, rest);
+      repeated = e_.Int(alu::IntOp::kOr, repeated, repeat);
+    } else {
+      Value distance = period;
+      const Value zero = e_.Constant(0);
+      for (u32 repeat_index = 0; repeat_index < 3; ++repeat_index) {
+        const Value count = With(alu::IntOp::kMin, distance, 31);
+        const Value shifted = e_.Int(alu::IntOp::kShiftRight, first, count);
+        const Value is_in_word = IsWith(alu::IntCompare::kLess, distance, 32);
+        const Value repeat = e_.Select(is_in_word, shifted, zero);
+        repeated = e_.Int(alu::IntOp::kOr, repeated, repeat);
+        distance = e_.Int(alu::IntOp::kAdd, distance, period);
+      }
+    }
+    // The quotient is the repeated word times 2^(highest_bit - period - 31).
+    const Value mantissa = With(alu::IntOp::kShiftRight, repeated, 8);
+    const Value raised_exponent = With(alu::IntOp::kAdd, highest_bit, kUnitExponentBase);
+    const Value exponent = e_.Int(alu::IntOp::kSubtract, raised_exponent, period);
+    const Value exponent_field = With(alu::IntOp::kShiftLeft, exponent, 23);
+    const Value bits = e_.Int(alu::IntOp::kAdd, mantissa, exponent_field);
+    const Value zero = e_.Constant(0);
+    const Value is_zero = e_.Compare(alu::IntCompare::kEqual, dividend, zero);
+    const Value below_one = e_.Select(is_zero, zero, bits);
+    const Value is_one = e_.Compare(alu::IntCompare::kEqual, dividend, divisor);
+    const Value unit = e_.Constant(kOne);
+    return e_.Select(is_one, unit, below_one);
+  }
+
+  Emitter& e_;
+};
+
+}  // namespace rex::gpu::fetch
