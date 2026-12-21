@@ -349,8 +349,7 @@ REX_TEST_CASE(
       CHECK(function.find(constant) == std::string::npos);
     }
     const bool has_gamma = decode.decode_class != fetch::TextureDecodeClass::kExpand &&
-                           decode.decode_class != fetch::TextureDecodeClass::kDepthFloat &&
-                           !decode.is_block;
+                           decode.decode_class != fetch::TextureDecodeClass::kDepthFloat;
     CHECK((function.find(" = rexGamma") != std::string::npos) == has_gamma);
   }
 }
@@ -369,12 +368,10 @@ REX_TEST_CASE(
         "uint {}(uint4 texel, uint word, uint offset, uint width, uint grid, uint wWidth, uint "
         "gammaCurve, uint positionOffset, uint sign, uint numberMode)",
         name));
-    const std::string_view rule =
-        IsInterpolated(decode.decode_class) ? "rexDecodeInterpolated(" : "rexDecodeFixed(";
-    const std::string_view other_rule =
-        IsInterpolated(decode.decode_class) ? "rexDecodeFixed(" : "rexDecodeInterpolated(";
-    CHECK(function.find(std::format(" = {}", rule)) != std::string::npos);
-    CHECK(function.find(other_rule) == std::string::npos);
+    // The 8 bit classes read a linear value of the unit curve by the 32nds rule.
+    CHECK(function.find(" = rexDecodeInterpolated(") != std::string::npos);
+    CHECK((function.find(" = rexDecodeFixed(") != std::string::npos) ==
+          !IsInterpolated(decode.decode_class));
     // The rules find a highest set bit and the block steps find none.
     CHECK(function.find("firstbithigh") == std::string::npos);
     CHECK(IsGlueFreeOfOperators(function));

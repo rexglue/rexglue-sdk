@@ -637,21 +637,15 @@ class TexelDecodeCodeEmitter {
       case TextureDecodeClass::kDXT5:
       case TextureDecodeClass::kDXT3A: {
         const Value channel = BlockChannel(decode_class, words, field, position_offset);
-        if constexpr (std::is_void_v<Rules>) {
-          return Fixed(channel, field.width, field.grid, sign, number_mode);
-        } else {
-          return Rules(e_).Fixed(channel, field.width, field.grid, sign, number_mode);
-        }
+        const GammaFlags flags = GetGammaFlags(sign, gamma_curve, number_mode);
+        return BlockFixed(channel, field, sign, number_mode, flags);
       }
       case TextureDecodeClass::kDXN:
       case TextureDecodeClass::kDXT5A:
       case TextureDecodeClass::kCTX1: {
         const Value channel = BlockChannel(decode_class, words, field, position_offset);
-        if constexpr (std::is_void_v<Rules>) {
-          return Interpolated(channel, sign, number_mode);
-        } else {
-          return Rules(e_).Interpolated(channel, sign, number_mode);
-        }
+        const GammaFlags flags = GetGammaFlags(sign, gamma_curve, number_mode);
+        return BlockInterpolated(channel, sign, number_mode, flags);
       }
     }
     return e_.Constant(0);
@@ -938,6 +932,87 @@ class TexelDecodeCodeEmitter {
         IsWith(alu::IntCompare::kEqual, gamma_curve, static_cast<u32>(TextureGammaCurve::kUnit16));
     const Value is_integer = IsWith(alu::IntCompare::kNotEqual, number_mode, 0);
     return {is_gamma_sign, has_gamma, is_byte_curve, is_unit_curve, is_integer};
+  }
+
+  /** The 8 bit rule of a block class, as Fixed or as the call of Rules. */
+  Value FixedRule(Value channel, Value width, Value grid, Value sign, Value number_mode) {
+    if constexpr (std::is_void_v<Rules>) {
+      return Fixed(channel, width, grid, sign, number_mode);
+    } else {
+      return Rules(e_).Fixed(channel, width, grid, sign, number_mode);
+    }
+  }
+
+  /** The 32nds rule of a block class, as Interpolated or as the call of Rules. */
+  Value InterpolatedRule(Value value, Value sign, Value number_mode) {
+    if constexpr (std::is_void_v<Rules>) {
+      return Interpolated(value, sign, number_mode);
+    } else {
+      return Rules(e_).Interpolated(value, sign, number_mode);
+    }
+  }
+
+  /**
+   * The decode of an 8 bit channel of DXT1, DXT2_3, DXT4_5 or DXT3A (TextureDecodeClass::kDXT1,
+   * kDXT3, kDXT5 and kDXT3A) by the 8 bit rule. The gamma sign mode follows the load conversion of
+   * the run-time (texture_load_blocks.hlsli, texture_load.hlsli). With the byte curve the channel,
+   * or a channel of 1 bit as 0 or 255, takes the 8 bit curve and reads as an unsigned 8 bit
+   * channel. With the unit curve the 16 bit unit of the channel at the top takes the unit curve,
+   * and its linear value L in 255ths reads as the unsigned interpolated value 32 L.
+   *
+   * @param channel The 8 bit channel value, or the bit of a component of 1 bit.
+   * @param field The field of the component in the row of the format.
+   * @param sign The sign mode of the component.
+   * @param number_mode The number mode of the fetch constant.
+   * @param flags The values of the gamma sign mode of the component.
+   * @return The float32 bits of the component.
+   */
+  Value BlockFixed(Value channel, const ChannelField& field, Value sign, Value number_mode,
+                   const GammaFlags& flags) {
+    Gamma gamma(e_);
+    const Value full_byte = e_.Constant(255);
+    const Value expanded = e_.MultiplyLow(channel, full_byte);
+    const Value is_one_bit = IsWith(alu::IntCompare::kEqual, field.width, 1);
+    const Value code = e_.Select(is_one_bit, expanded, channel);
+    const Value linear = gamma.Byte(code);
+    const Value is_byte_gamma = e_.Logical(alu::BoolOp::kAnd, flags.has_gamma, flags.is_byte_curve);
+    const Value byte_width = e_.Constant(8);
+    const Value zero = e_.Constant(0);
+    const Value fixed_channel = e_.Select(is_byte_gamma, linear, channel);
+    const Value fixed_width = e_.Select(is_byte_gamma, byte_width, field.width);
+    const Value fixed_grid = e_.Select(is_byte_gamma, byte_width, field.grid);
+    const Value fixed_sign = e_.Select(is_byte_gamma, zero, sign);
+    const Value fixed = FixedRule(fixed_channel, fixed_width, fixed_grid, fixed_sign, number_mode);
+
+    const Value unit = With(alu::IntOp::kShiftLeft, channel, 8);
+    const Value unit_linear = gamma.Unit(unit);
+    const Value unit_value = With(alu::IntOp::kShiftLeft, unit_linear, 1);
+    const Value interpolated = InterpolatedRule(unit_value, zero, number_mode);
+    const Value is_unit_gamma = e_.Logical(alu::BoolOp::kAnd, flags.has_gamma, flags.is_unit_curve);
+    return e_.Select(is_unit_gamma, interpolated, fixed);
+  }
+
+  /**
+   * The decode of an interpolated channel of DXN, DXT5A or CTX1 (TextureDecodeClass::kDXN,
+   * kDXT5A and kCTX1) by the 32nds rule. The gamma sign mode follows the load conversion of the
+   * run-time (XePackComponent in texture_load_blocks.hlsli). The value v in 32nds as the 16 bit
+   * unit 8 v takes the unit curve, which reads its highest 10 bits v / 8, and the linear value L in
+   * 255ths reads as the unsigned interpolated value 32 L.
+   *
+   * @param value The channel value v in 32nds, 0 to 8160.
+   * @param sign The sign mode of the component.
+   * @param number_mode The number mode of the fetch constant.
+   * @param flags The values of the gamma sign mode of the component.
+   * @return The float32 bits of the component.
+   */
+  Value BlockInterpolated(Value value, Value sign, Value number_mode, const GammaFlags& flags) {
+    const Value unit = With(alu::IntOp::kShiftLeft, value, 3);
+    const Value linear = Gamma(e_).Unit(unit);
+    const Value linear_value = With(alu::IntOp::kShiftLeft, linear, 1);
+    const Value zero = e_.Constant(0);
+    const Value rule_value = e_.Select(flags.has_gamma, linear_value, value);
+    const Value rule_sign = e_.Select(flags.has_gamma, zero, sign);
+    return InterpolatedRule(rule_value, rule_sign, number_mode);
   }
 
   /**

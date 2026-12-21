@@ -142,13 +142,19 @@ bool HasFirstTwoRows(const Score& score) {
   return true;
 }
 
-/** The fetch of a texel of a block in sign mode 0, fraction number mode. */
-std::array<u32, 4> FetchTexel(TextureFormat format, const std::array<u32, 4>& words, u32 texel) {
-  CPUCodeEmitter e;
+/**
+ * The fetch of a texel of a block, by default in sign mode 0 and fraction number mode.
+ *
+ * @param signs The sign fields of components x to w, 2 bits each from bit 0.
+ */
+std::array<u32, 4> FetchTexel(TextureFormat format, const std::array<u32, 4>& words, u32 texel,
+                              u32 signs = 0, u32 number_mode = 0,
+                              bool zero_highest_bit_32 = false) {
+  CPUCodeEmitter e(zero_highest_bit_32);
   TexelFetchRecord record;
-  record.fetch[0] = rex::test::kClampToEdgeWord;
+  record.fetch[0] = signs << 2 | rex::test::kClampToEdgeWord;
   record.fetch[1] = static_cast<u32>(format);
-  record.fetch[3] = rex::test::kIdentitySwizzleWord;
+  record.fetch[3] = rex::test::kIdentitySwizzleWord | number_mode;
   record.texel_x = texel & 3;
   record.texel_y = texel >> 2;
   record.words = words;
@@ -166,6 +172,60 @@ void SetField(std::array<u32, 4>& words, u32 first_word, u32 first_bit, u32 bits
   half = (half & ~mask) | (u64{value} << shift);
   words[first_word] = static_cast<u32>(half);
   words[first_word + 1] = static_cast<u32>(half >> 32);
+}
+
+/** XeGammaToLinear10 of texture_load.hlsli, a 10 bit code to 16ths of a 255th. */
+u32 LoadGammaToLinear10(u32 gamma) {
+  if (gamma < 384) {
+    return gamma < 256 ? gamma : gamma * 2 - 255;
+  }
+  return (gamma < 768 ? gamma * 4 - 1020 : gamma * 8 - 4080) & 0xFFF;
+}
+
+/** XeLinearToUNorm16 of texture_load.hlsli, 16ths of a 255th to a UNORM16 value. */
+u32 LoadLinearToUNorm16(u32 linear) {
+  const u32 fraction = std::min((linear * 257 + (linear >= 2048 ? 16 : 8)) >> 4, u32{65536});
+  return fraction - (fraction > 32768 ? 1 : 0);
+}
+
+/**
+ * The run-time result of a component of a block format in the gamma sign mode. The load shader
+ * (texture_load_blocks.hlsli) writes the linear value to a UNORM8 or UNORM16 texture, and the
+ * fetch converts the texture value with a field of 8 (GetTextureConversionBits).
+ */
+u32 RunTimeGamma(TextureFormat format, u32 channel, u32 number_mode) {
+  rex::f32 value;
+  bool is_point_sampled = true;
+  switch (format) {
+    case TextureFormat::k_DXT1:
+    case TextureFormat::k_DXT2_3:
+    case TextureFormat::k_DXT4_5:
+      // XeGammaBytesToLinear.
+      value = static_cast<rex::f32>((LoadGammaToLinear10(channel << 2) + 8) >> 4) / 255.0f;
+      break;
+    case TextureFormat::k_DXT3A_AS_1_1_1_1:
+      value = static_cast<rex::f32>(channel * 255) / 255.0f;
+      break;
+    case TextureFormat::k_DXT1_AS_16_16_16_16:
+    case TextureFormat::k_DXT2_3_AS_16_16_16_16:
+    case TextureFormat::k_DXT4_5_AS_16_16_16_16:
+      // XeExpandComponent.
+      value =
+          static_cast<rex::f32>(LoadLinearToUNorm16(LoadGammaToLinear10(channel << 2))) / 65535.0f;
+      is_point_sampled = false;
+      break;
+    default: {
+      // XePackComponent, of a value in 32nds.
+      const u32 interpolated = format == TextureFormat::k_DXT3A ? channel * 32 : channel;
+      value = static_cast<rex::f32>(LoadLinearToUNorm16(LoadGammaToLinear10(interpolated >> 3))) /
+              65535.0f;
+      is_point_sampled = false;
+      break;
+    }
+  }
+  const rex::f32 result = number_mode ? rex::gpu::ConvertTextureInteger(value, 8, is_point_sampled)
+                                      : rex::gpu::ConvertTextureFraction(value, 8, 7, false);
+  return std::bit_cast<u32>(result);
 }
 
 }  // namespace
@@ -301,4 +361,77 @@ REX_TEST_CASE(
   CHECK(differences == 0);
   CHECK(!msb_emitter.IsMisused());
   CHECK(!firstbit_emitter.IsMisused());
+}
+
+REX_TEST_CASE(
+    "The gamma sign mode of a block format follows the load conversion and the fetch conversion of "
+    "the run-time",
+    "[gpu]") {
+  constexpr TextureFormat kFormats[] = {
+      TextureFormat::k_DXT1,
+      TextureFormat::k_DXT2_3,
+      TextureFormat::k_DXT4_5,
+      TextureFormat::k_DXT1_AS_16_16_16_16,
+      TextureFormat::k_DXT2_3_AS_16_16_16_16,
+      TextureFormat::k_DXT4_5_AS_16_16_16_16,
+      TextureFormat::k_DXT3A,
+      TextureFormat::k_DXT3A_AS_1_1_1_1,
+      TextureFormat::k_DXT5A,
+      TextureFormat::k_DXN,
+      TextureFormat::k_CTX1,
+  };
+  std::vector<std::array<u32, 4>> blocks;
+  // DXT5A endpoints 192 and 188 at index 2 give 6124 32nds, the linear value 2040 16ths, whose
+  // UNORM16 value is 32768.
+  std::array<u32, 4> half_block = {192 | 188 << 8, 0, 0, 0};
+  for (u32 texel = 0; texel < 16; ++texel) {
+    SetField(half_block, 0, 16, 3, texel, 2);
+  }
+  blocks.push_back(half_block);
+  u32 state = 0x2545F491;
+  for (u32 block = 0; block < 96; ++block) {
+    std::array<u32, 4> words;
+    for (u32& word : words) {
+      state = state * 1664525 + 1013904223;
+      word = state;
+    }
+    blocks.push_back(words);
+  }
+  size_t compared = 0;
+  size_t differences = 0;
+  for (const TextureFormat format : kFormats) {
+    const fetch::TextureFormatRow& row = fetch::kTextureFormatRows[static_cast<u32>(format)];
+    for (const std::array<u32, 4>& words : blocks) {
+      for (u32 texel = 0; texel < 16; ++texel) {
+        std::array<u32, 4> expected[2];
+        for (u32 component = 0; component < 4; ++component) {
+          CPUCodeEmitter e;
+          const u32 channel = fetch::BlockDecodeCodeEmitter(e).Channel(
+              row.decode_class, words, texel, component, row.components[component].width);
+          CHECK(!e.IsMisused());
+          for (u32 number_mode = 0; number_mode < 2; ++number_mode) {
+            expected[number_mode][component] = RunTimeGamma(format, channel, number_mode);
+          }
+        }
+        for (u32 number_mode = 0; number_mode < 2; ++number_mode) {
+          for (const bool zero_highest_bit_32 : {false, true}) {
+            const std::array<u32, 4> result =
+                FetchTexel(format, words, texel, 0xFF, number_mode, zero_highest_bit_32);
+            if (result != expected[number_mode]) {
+              UNSCOPED_INFO("format "
+                            << static_cast<u32>(format) << " texel " << texel << " number mode "
+                            << number_mode << std::hex << " gives " << result[0] << " " << result[1]
+                            << " " << result[2] << " " << result[3] << " run-time "
+                            << expected[number_mode][0] << " " << expected[number_mode][1] << " "
+                            << expected[number_mode][2] << " " << expected[number_mode][3]);
+              ++differences;
+            }
+            ++compared;
+          }
+        }
+      }
+    }
+  }
+  CHECK(compared == std::size(kFormats) * 97 * 16 * 4);
+  CHECK(differences == 0);
 }
