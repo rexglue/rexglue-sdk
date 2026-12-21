@@ -34,6 +34,8 @@ struct TexelFetchRecord {
   std::array<u32, 6> fetch = {};
   /** The texel column, a signed number. A column below 0 reads the border color. */
   u32 texel_x = 0;
+  /** The texel row in its unit. */
+  u32 texel_y = 0;
   /** The stored words of the texel or of its unit after the endian swap. */
   std::array<u32, 4> words = {};
   /** Bit k is set when the record holds result component k. */
@@ -58,6 +60,7 @@ inline constexpr u32 kClampToEdgeWord = 2 << 10;
  *   `fetch3` column has the swizzle that keeps the components, and one with no `fetch0` column
  *   has sign mode 0. A file with no clamp mode has clamp mode 2 along x.
  * - `texel_x` is the texel column.
+ * - `texel_y` is the texel row in its unit, 0 for a file with no `texel_y` column.
  * - `w0` to `w3` are the stored words.
  * - `mask` has bit k set when the record holds result component k.
  * - `x`, `y`, `z` and `w` are the result components, or `value` is the word of every component
@@ -100,10 +103,11 @@ inline std::vector<TexelFetchRecord> ReadTexelFetchRecords(std::string_view name
   for (const std::string_view column : columns) {
     INFO("column " << column);
     REQUIRE((column == "fetch0" || column == "fetch1" || column == "fetch3" || column == "fetch5" ||
-             column == "texel_x" || column == "w0" || column == "w1" || column == "w2" ||
-             column == "w3" || column == "mask" || column == "x" || column == "y" ||
-             column == "z" || column == "w" || column == "value" || column == "format" ||
-             column == "sign" || column == "number" || column == "component" || column == "h"));
+             column == "texel_x" || column == "texel_y" || column == "w0" || column == "w1" ||
+             column == "w2" || column == "w3" || column == "mask" || column == "x" ||
+             column == "y" || column == "z" || column == "w" || column == "value" ||
+             column == "format" || column == "sign" || column == "number" ||
+             column == "component" || column == "h"));
   }
   const bool is_channel_file = find("h").has_value();
   REQUIRE(is_channel_file == find("component").has_value());
@@ -137,6 +141,7 @@ inline std::vector<TexelFetchRecord> ReadTexelFetchRecords(std::string_view name
       record.fetch[3] = get(words, "fetch3", kIdentitySwizzleWord);
       record.fetch[5] = get(words, "fetch5", 0);
       record.texel_x = get(words, "texel_x", 0);
+      record.texel_y = get(words, "texel_y", 0);
       record.words = {get(words, "w0", 0), get(words, "w1", 0), get(words, "w2", 0),
                       get(words, "w3", 0)};
       record.mask = get(words, "mask", 0xF);

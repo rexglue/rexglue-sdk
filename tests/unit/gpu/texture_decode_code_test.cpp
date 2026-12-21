@@ -385,14 +385,6 @@ REX_TEST_CASE("The gamma sign mode reads as the unsigned sign mode in a format w
   }
 }
 
-REX_TEST_CASE("A format of a block decode class decodes to 0", "[gpu]") {
-  for (const TextureFormat format :
-       {TextureFormat::k_DXT1, TextureFormat::k_DXN, TextureFormat::k_CTX1}) {
-    CAPTURE(format);
-    CHECK(DecodeX(format, 0xFFFFFFFF, 0, 0) == 0);
-  }
-}
-
 REX_TEST_CASE("The swizzle steps pick a component, 0 for selector 4 and 1 for selector 5",
               "[gpu]") {
   CPUCodeEmitter e;

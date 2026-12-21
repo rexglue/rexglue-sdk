@@ -14,6 +14,7 @@
 
 #include <array>
 #include <span>
+#include <type_traits>
 
 #include <rex/types.h>
 
@@ -23,6 +24,7 @@
 #include "xenos/shader/texture_format_row.h"
 #include "xenos/shader/vertex_fetch_code.h"
 
+#include "shadergen/texture_block_code.h"
 #include "shadergen/texture_gamma_code.h"
 #include "shadergen/texture_video_code.h"
 
@@ -88,8 +90,11 @@ Emitter::Value EmitTextureSwizzle(Emitter& e,
  * @tparam Emitter The emitter of a shader translator, or one that calculates on the CPU.
  * @tparam Gamma The gamma curves, TextureGammaCodeEmitter or a type with its methods that calls
  *     functions of the curves.
+ * @tparam Rules The 8 bit rule and the 32nds rule of the block classes, void for the steps of
+ *     Fixed and Interpolated, or a type with those two methods that calls functions of the rules.
  */
-template <typename Emitter, typename Gamma = TextureGammaCodeEmitter<Emitter>>
+template <typename Emitter, typename Gamma = TextureGammaCodeEmitter<Emitter>,
+          typename Rules = void>
 class TexelDecodeCodeEmitter {
  public:
   using Value = Emitter::Value;
@@ -481,15 +486,89 @@ class TexelDecodeCodeEmitter {
   }
 
   /**
+   * Emits the decode of an interpolated channel of DXN, DXT5A or CTX1
+   * (TextureDecodeClass::kDXN, kDXT5A and kCTX1), a value v in 32nds of the 8 bit unit.
+   *
+   * In fraction number mode:
+   * - unsigned, floor(257 v + 1/2 + [v >= 128] / 2) / 65536
+   * - signed, with s the two's complement value of v as 8 bits, -1 from s <= -127, else
+   *   sign(s) floor(129 |s| + 1/2 + [|s| >= 64] / 2) / 16384, with no clamp at 1
+   * - biased, the biased 8 bit channel of v rounded to the nearest whole number, with a value
+   *   that ends in a half rounded up below 128 and down from 128
+   *
+   * Integer number mode gives the biased value of the rounded 8 bit channel in the biased sign
+   * mode. In the unsigned and the signed sign mode it gives the fraction stored as a UNORM16 or
+   * SNORM16 value, times 255 or 127, rounded to the nearest float32 with ties to even.
+   *
+   * @param value The channel value v in 32nds, 0 to 8160.
+   * @param sign The sign mode of the component.
+   * @param number_mode The number mode of the fetch constant.
+   * @return The float32 bits of the component.
+   */
+  Value Interpolated(Value value, Value sign, Value number_mode) {
+    const Value zero = e_.Constant(0);
+    const Value half = e_.Constant(16);
+    const Value is_upper = IsWith(alu::IntCompare::kGreater, value, 4095);
+
+    const Value unsigned_scale = e_.Constant(257);
+    const Value unsigned_scaled = e_.MultiplyLow(value, unsigned_scale);
+    const Value unsigned_raised = e_.Int(alu::IntOp::kAdd, unsigned_scaled, half);
+    const Value unsigned_upper = e_.Select(is_upper, half, zero);
+    const Value unsigned_rounded = e_.Int(alu::IntOp::kAdd, unsigned_raised, unsigned_upper);
+    const Value unsigned_number = With(alu::IntOp::kShiftRight, unsigned_rounded, 5);
+    const Value unsigned_base = e_.Constant(kUnitExponentBase - 16);
+    const Value unsigned_fraction = Truncate(unsigned_number, unsigned_base);
+
+    // From 128 on, v is the 8 bit two's complement of a value below 0.
+    const Value full = e_.Constant(256 * 32);
+    const Value negated = e_.Int(alu::IntOp::kSubtract, full, value);
+    const Value magnitude = e_.Select(is_upper, negated, value);
+    const Value signed_scale = e_.Constant(129);
+    const Value signed_scaled = e_.MultiplyLow(magnitude, signed_scale);
+    const Value signed_raised = e_.Int(alu::IntOp::kAdd, signed_scaled, half);
+    const Value is_upper_magnitude = IsWith(alu::IntCompare::kGreater, magnitude, 64 * 32 - 1);
+    const Value signed_upper = e_.Select(is_upper_magnitude, half, zero);
+    const Value signed_rounded = e_.Int(alu::IntOp::kAdd, signed_raised, signed_upper);
+    const Value signed_number = With(alu::IntOp::kShiftRight, signed_rounded, 5);
+    const Value signed_base = e_.Constant(kUnitExponentBase - 14);
+    const Value signed_magnitude = Truncate(signed_number, signed_base);
+    const Value signed_in_range = Negate(signed_magnitude, is_upper);
+    const Value is_lowest_magnitude = IsWith(alu::IntCompare::kGreater, magnitude, 127 * 32 - 1);
+    const Value is_lowest = e_.Logical(alu::BoolOp::kAnd, is_upper, is_lowest_magnitude);
+    const Value minus_one = e_.Constant(kMinusOne);
+    const Value signed_fraction = e_.Select(is_lowest, minus_one, signed_in_range);
+
+    // Biased. The nearest 8 bit channel, by the rounding of the 65536ths that the unsigned rule
+    // gives, then the biased 8 bit decode.
+    const Value lower_raise = e_.Constant(16);
+    const Value upper_raise = e_.Constant(15);
+    const Value raise = e_.Select(is_upper, upper_raise, lower_raise);
+    const Value raised = e_.Int(alu::IntOp::kAdd, value, raise);
+    const Value channel = With(alu::IntOp::kShiftRight, raised, 5);
+    const Value channel_width = e_.Constant(8);
+    const Value biased = Fixed(channel, channel_width, channel_width, sign, number_mode);
+
+    const Value is_signed = IsWith(alu::IntCompare::kEqual, sign, 1);
+    const Value fraction = e_.Select(is_signed, signed_fraction, unsigned_fraction);
+    const Value integer = InterpolatedInteger(unsigned_number, signed_number, is_upper, is_signed);
+    const Value is_integer = e_.Compare(alu::IntCompare::kNotEqual, number_mode, zero);
+    const Value by_number_mode = e_.Select(is_integer, integer, fraction);
+    const Value is_biased = IsWith(alu::IntCompare::kEqual, sign, 2);
+    return e_.Select(is_biased, biased, by_number_mode);
+  }
+
+  /**
    * Emits the decode of one result component of a texel.
    *
-   * @param decode_class The decode class of the format. A class of a block format gives 0.
+   * @param decode_class The decode class of the format.
    * @param words The four 32 bit words that the host view gives for the texel or its unit.
    * @param field The field of the component in the row of the format.
    * @param w_width The width of the w field of the row of the format.
    * @param gamma_curve The TextureGammaCurve of the row of the format.
-   * @param position_offset The result of PositionOffset, or 0 for a field of a video format that
-   *     the texel in the pair doesn't move.
+   * @param position_offset The result of GetComponentOffset, which is the result of PositionOffset
+   *     for a class of a fixed point or float format, or 0 for a field of a video format that the
+   *     texel in the pair doesn't move. For a block class it holds the texel in the block, 4 y + x,
+   *     in bits 0 to 3 and the component in bits 4 and 5.
    * @param sign The sign mode of the component.
    * @param number_mode The number mode of the fetch constant.
    * @return The float32 bits of the component, before the border color, the exponent bias and the
@@ -556,11 +635,24 @@ class TexelDecodeCodeEmitter {
       case TextureDecodeClass::kDXT1:
       case TextureDecodeClass::kDXT3:
       case TextureDecodeClass::kDXT5:
+      case TextureDecodeClass::kDXT3A: {
+        const Value channel = BlockChannel(decode_class, words, field, position_offset);
+        if constexpr (std::is_void_v<Rules>) {
+          return Fixed(channel, field.width, field.grid, sign, number_mode);
+        } else {
+          return Rules(e_).Fixed(channel, field.width, field.grid, sign, number_mode);
+        }
+      }
       case TextureDecodeClass::kDXN:
-      case TextureDecodeClass::kDXT3A:
       case TextureDecodeClass::kDXT5A:
-      case TextureDecodeClass::kCTX1:
-        break;
+      case TextureDecodeClass::kCTX1: {
+        const Value channel = BlockChannel(decode_class, words, field, position_offset);
+        if constexpr (std::is_void_v<Rules>) {
+          return Interpolated(channel, sign, number_mode);
+        } else {
+          return Rules(e_).Interpolated(channel, sign, number_mode);
+        }
+      }
     }
     return e_.Constant(0);
   }
@@ -568,12 +660,12 @@ class TexelDecodeCodeEmitter {
   /**
    * Emits the decode of the four result components of one texel.
    *
-   * @param decode_class The decode class of the format. A class of a block format gives 0 in every
-   *     component.
+   * @param decode_class The decode class of the format.
    * @param words The four 32 bit words that the host view gives for the texel or its unit.
    * @param fields The fields of components x to w of the row of the format.
    * @param gamma_curve The TextureGammaCurve of the row of the format.
-   * @param position_offset The result of PositionOffset.
+   * @param position_offset The result of PositionOffset. For a block class, the texel in the block,
+   *     4 y + x.
    * @param signs The sign modes of components x to w.
    * @param number_mode The number mode of the fetch constant.
    * @return The float32 bits of components x to w, before the border color, the exponent bias
@@ -599,9 +691,14 @@ class TexelDecodeCodeEmitter {
    * @param component The component, 0 to 3.
    * @param position_offset The result of PositionOffset.
    * @return The position offset, or 0 for a field of a video format that the texel in the pair
-   *     doesn't move.
+   *     doesn't move. For a block class, the texel in the block, which is the position of the
+   *     fetch, with the component in bits 4 and 5.
    */
   Value GetComponentOffset(TextureDecodeClass decode_class, u32 component, Value position_offset) {
+    if (IsBlockClass(decode_class)) {
+      const Value component_bits = e_.Constant(component << 4);
+      return e_.Int(alu::IntOp::kOr, position_offset, component_bits);
+    }
     // Only the luma field of component y moves with the texel in the pair.
     if (decode_class == TextureDecodeClass::kVideo && component != 1) {
       return e_.Constant(0);
@@ -650,6 +747,66 @@ class TexelDecodeCodeEmitter {
 
   /** The float32 bits of 1. */
   static constexpr u32 kOne = UINT32_C(0x3F800000);
+  /** The float32 bits of -1. */
+  static constexpr u32 kMinusOne = UINT32_C(0xBF800000);
+
+  /** True for a class of a format of 4 by 4 texel blocks. */
+  static constexpr bool IsBlockClass(TextureDecodeClass decode_class) {
+    switch (decode_class) {
+      case TextureDecodeClass::kDXT1:
+      case TextureDecodeClass::kDXT3:
+      case TextureDecodeClass::kDXT5:
+      case TextureDecodeClass::kDXN:
+      case TextureDecodeClass::kDXT3A:
+      case TextureDecodeClass::kDXT5A:
+      case TextureDecodeClass::kCTX1:
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /** The channel value of one component of a texel of a block, from the offset of the component. */
+  Value BlockChannel(TextureDecodeClass decode_class, std::span<const Value, 4> words,
+                     const ChannelField& field, Value position_offset) {
+    const Value texel = With(alu::IntOp::kAnd, position_offset, 15);
+    const Value component = With(alu::IntOp::kShiftRight, position_offset, 4);
+    return BlockDecodeCodeEmitter<Emitter>(e_).Channel(decode_class, words, texel, component,
+                                                       field.width);
+  }
+
+  /**
+   * The integer number mode of an interpolated channel in the unsigned and the signed sign mode.
+   * The fraction is stored as a UNORM16 or SNORM16 value, read back as float32, and multiplied by
+   * 255 or 127 with the product rounded to the nearest float32, ties to even.
+   *
+   * @param unsigned_number The unsigned fraction in 65536ths, 0 to 65536.
+   * @param signed_number The magnitude of the signed fraction in 16384ths, 0 to 16513.
+   * @param is_negative A bool, true when the signed value is below 0.
+   * @param is_signed A bool, true for the signed sign mode.
+   */
+  Value InterpolatedInteger(Value unsigned_number, Value signed_number, Value is_negative,
+                            Value is_signed) {
+    // The UNORM16 value of 65536ths, with 65536 and the values above 32768 one lower.
+    const Value is_unsigned_upper = IsWith(alu::IntCompare::kGreater, unsigned_number, 32768);
+    const Value one = e_.Constant(1);
+    const Value zero = e_.Constant(0);
+    const Value unsigned_lower = e_.Select(is_unsigned_upper, one, zero);
+    const Value unorm = e_.Int(alu::IntOp::kSubtract, unsigned_number, unsigned_lower);
+    const Value unorm_bits = NormalizedBits(unorm, 16);
+    const Value unsigned_integer = TimesMaxCode(unorm_bits, 8);
+
+    // The SNORM16 magnitude of 16384ths, at most 1, doubled and one lower above 8192.
+    const Value fraction = With(alu::IntOp::kMin, signed_number, 16384);
+    const Value is_signed_upper = IsWith(alu::IntCompare::kGreater, fraction, 8192);
+    const Value signed_lower = e_.Select(is_signed_upper, one, zero);
+    const Value doubled = e_.Int(alu::IntOp::kAdd, fraction, fraction);
+    const Value snorm = e_.Int(alu::IntOp::kSubtract, doubled, signed_lower);
+    const Value snorm_bits = NormalizedBits(snorm, 15);
+    const Value signed_product = TimesMaxCode(snorm_bits, 7);
+    const Value signed_integer = Negate(signed_product, is_negative);
+    return e_.Select(is_signed, signed_integer, unsigned_integer);
+  }
   /** The exponent base that Truncate takes for a whole number. */
   static constexpr u32 kUnitExponentBase = 127 - 1;
 
@@ -890,8 +1047,8 @@ class TexelDecodeCodeEmitter {
     const Value zero = e_.Constant(0);
     const Value view_step = e_.Select(is_above_half, one, zero);
     const Value view = e_.Int(alu::IntOp::kSubtract, wide_number, view_step);
-    const Value view_bits = UNorm16Bits(view);
-    const Value wide_integer = Times255(view_bits);
+    const Value view_bits = NormalizedBits(view, 16);
+    const Value wide_integer = TimesMaxCode(view_bits, 8);
     const Value wide = e_.Select(flags.is_integer, wide_integer, wide_fraction);
     const Value is_narrow = IsWith(alu::IntCompare::kLess, field.width, 9);
     const Value is_byte = e_.Logical(alu::BoolOp::kAnd, is_narrow, flags.is_byte_curve);
@@ -953,53 +1110,55 @@ class TexelDecodeCodeEmitter {
   }
 
   /**
-   * The float32 bits of u / 65535, rounded to nearest. The binary expansion is the 16 bits of u
-   * repeated, so no step divides.
+   * The float32 bits of n / (2^width - 1), rounded to nearest. The binary expansion is the width
+   * bits of n repeated, so no step divides.
    *
-   * @param view The UNORM16 value u.
+   * @param stored The UNORM16 or SNORM16 magnitude n, 0 to 2^width - 1.
+   * @param width 16 for a UNORM16 value, or 15 for the magnitude of a SNORM16 value.
    * @return The float32 bits, 0 for 0.
    */
-  Value UNorm16Bits(Value view) {
-    const Value nonzero = With(alu::IntOp::kOr, view, 1);
+  Value NormalizedBits(Value stored, u32 width) {
+    const Value nonzero = With(alu::IntOp::kOr, stored, 1);
     const Value highest_bit = e_.HighestBit(nonzero);
-    const Value fifteen = e_.Constant(15);
-    const Value left_count = e_.Int(alu::IntOp::kSubtract, fifteen, highest_bit);
-    const Value left = e_.Int(alu::IntOp::kShiftLeft, view, left_count);
+    const Value top_bit = e_.Constant(width - 1);
+    const Value left_count = e_.Int(alu::IntOp::kSubtract, top_bit, highest_bit);
+    const Value left = e_.Int(alu::IntOp::kShiftLeft, stored, left_count);
     const Value right_count = With(alu::IntOp::kAdd, highest_bit, 1);
-    const Value right = e_.Int(alu::IntOp::kShiftRight, view, right_count);
+    const Value right = e_.Int(alu::IntOp::kShiftRight, stored, right_count);
     const Value rotated_any = e_.Int(alu::IntOp::kOr, left, right);
-    const Value rotated = With(alu::IntOp::kAnd, rotated_any, 0xFFFF);
-    const Value exponent = With(alu::IntOp::kAdd, highest_bit, 111);
+    const Value rotated = With(alu::IntOp::kAnd, rotated_any, (u32{1} << width) - 1);
+    const Value exponent = With(alu::IntOp::kAdd, highest_bit, 127 - width);
     const Value exponent_field = With(alu::IntOp::kShiftLeft, exponent, 23);
-    const Value high = With(alu::IntOp::kShiftLeft, rotated, 8);
-    const Value low = With(alu::IntOp::kShiftRight, rotated, 8);
+    const Value high = With(alu::IntOp::kShiftLeft, rotated, 24 - width);
+    const Value low = With(alu::IntOp::kShiftRight, rotated, 2 * width - 24);
     const Value mantissa_any = e_.Int(alu::IntOp::kOr, high, low);
     const Value mantissa = With(alu::IntOp::kAnd, mantissa_any, 0x7FFFFF);
-    const Value round_at_0 = With(alu::IntOp::kShiftRight, rotated, 7);
+    const Value round_at_0 = With(alu::IntOp::kShiftRight, rotated, 2 * width - 25);
     const Value round = With(alu::IntOp::kAnd, round_at_0, 1);
     const Value fields = e_.Int(alu::IntOp::kAdd, exponent_field, mantissa);
     const Value bits = e_.Int(alu::IntOp::kAdd, fields, round);
     const Value zero = e_.Constant(0);
-    const Value is_zero = e_.Compare(alu::IntCompare::kEqual, view, zero);
+    const Value is_zero = e_.Compare(alu::IntCompare::kEqual, stored, zero);
     return e_.Select(is_zero, zero, bits);
   }
 
   /**
-   * The float32 bits of a positive float32 times 255, rounded to nearest even.
+   * The float32 bits of a positive float32 times 2^code_bits - 1, rounded to nearest even.
    *
-   * @param bits The float32 bits, 0 or a positive normal number.
+   * @param bits The float32 bits, 0 or a positive normal number of at most 1.
+   * @param code_bits 8 for a product by 255, or 7 for 127.
    * @return The float32 bits of the product, 0 for 0.
    */
-  Value Times255(Value bits) {
+  Value TimesMaxCode(Value bits, u32 code_bits) {
     const Value exponent_at_0 = With(alu::IntOp::kShiftRight, bits, 23);
     const Value exponent = With(alu::IntOp::kAnd, exponent_at_0, 0xFF);
     const Value stored_mantissa = With(alu::IntOp::kAnd, bits, 0x7FFFFF);
     const Value mantissa = With(alu::IntOp::kOr, stored_mantissa, 0x800000);
-    const Value shifted = With(alu::IntOp::kShiftLeft, mantissa, 8);
+    const Value shifted = With(alu::IntOp::kShiftLeft, mantissa, code_bits);
     const Value product = e_.Int(alu::IntOp::kSubtract, shifted, mantissa);
-    const Value top = With(alu::IntOp::kShiftRight, product, 31);
-    const Value seven = e_.Constant(7);
-    const Value shift = e_.Int(alu::IntOp::kAdd, seven, top);
+    const Value top = With(alu::IntOp::kShiftRight, product, 23 + code_bits);
+    const Value base_shift = e_.Constant(code_bits - 1);
+    const Value shift = e_.Int(alu::IntOp::kAdd, base_shift, top);
     const Value quotient = e_.Int(alu::IntOp::kShiftRight, product, shift);
     const Value one = e_.Constant(1);
     const Value past_rest = e_.Int(alu::IntOp::kShiftLeft, one, shift);
