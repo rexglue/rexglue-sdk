@@ -231,6 +231,23 @@ class HLSLShaderTranslator::ALUCodeEmitter {
   Value HighestBit(const Value& value) {
     return Declare("uint", std::format("(uint)firstbithigh({})", value));
   }
+  /**
+   * Writes the call of a function that returns a `uint`.
+   *
+   * @param function The name of the function.
+   * @param arguments The arguments in order.
+   * @return The temporary that holds the result.
+   */
+  Value Call(std::string_view function, std::span<const Value> arguments) {
+    std::string list;
+    for (const Value& argument : arguments) {
+      if (!list.empty()) {
+        list += ", ";
+      }
+      list += argument;
+    }
+    return Declare("uint", std::format("{}({})", function, list));
+  }
   Value Logical(alu::BoolOp op, const Value& a, const Value& b) {
     switch (op) {
       case alu::BoolOp::kAnd:

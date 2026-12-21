@@ -173,6 +173,8 @@ REX_TEST_CASE("The HLSL code emitter declares one temporary for each step", "[gp
   CHECK(emitter.HighestBit("a") == "t18");
   CHECK(emitter.Logical(alu::BoolOp::kAnd, "t12", "t13") == "t19");
   CHECK(emitter.Logical(alu::BoolOp::kOr, "t12", "t13") == "t20");
+  const std::array<std::string_view, 2> arguments = {"a", "t20"};
+  CHECK(emitter.Call("rexFunction", arguments) == "t21");
   CHECK(lines ==
         "\tuint t0 = a & b;\n"
         "\tuint t1 = a | b;\n"
@@ -194,7 +196,8 @@ REX_TEST_CASE("The HLSL code emitter declares one temporary for each step", "[gp
         "\tuint t17 = t12 ? a : b;\n"
         "\tuint t18 = (uint)firstbithigh(a);\n"
         "\tbool t19 = t12 && t13;\n"
-        "\tbool t20 = t12 || t13;\n");
+        "\tbool t20 = t12 || t13;\n"
+        "\tuint t21 = rexFunction(a, t20);\n");
 }
 
 REX_TEST_CASE("The HLSL code emitter writes the high product from 16 bit halves",
