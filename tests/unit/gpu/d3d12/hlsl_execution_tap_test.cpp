@@ -1,6 +1,7 @@
 /**
  * @file        tests/unit/gpu/d3d12/hlsl_execution_tap_test.cpp
- * @brief       The bilinear 8_8_8_8 fetch of the reference header against console records.
+ * @brief       The bilinear fetch of 8_8_8_8 textures by the reference header against console
+ * records.
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.
@@ -85,12 +86,12 @@ void main(
 {
     uint4 record = g_Records[id];
     oPos = float4(0.0, 0.0, 0.0, 1.0);
-    o0 = rexFetchBilinear2D8888(g_TexelDescriptorHeap[g_Records[255].x], REX_TEXTURE_FETCH(0u),
-                                asfloat(record.xy), record.z != 0u);
+    o0 = rexFetchBilinear2D(g_TexelDescriptorHeap[g_Records[255].x], REX_TEXTURE_FETCH(0u),
+                            asfloat(record.xy), record.z != 0u);
 }
 )";
 
-/** The fetch constant of a 2D texture with clamp mode 2 on both axes. */
+/** The fetch constant of a 2D 8_8_8_8 texture with clamp mode 2 on both axes. */
 std::array<u32, 6> MakeFetchConstant(const FilterTexture& texture) {
   TextureFetch fetch;
   std::memset(&fetch, 0, sizeof(fetch));
@@ -99,6 +100,8 @@ std::array<u32, 6> MakeFetchConstant(const FilterTexture& texture) {
   fetch.size_2d.width = texture.width - 1;
   fetch.size_2d.height = texture.height - 1;
   fetch.dimension = rex::xenos::DataDimension::k2DOrStacked;
+  fetch.format = rex::xenos::TextureFormat::k_8_8_8_8;
+  fetch.swizzle = 0 | 1 << 3 | 2 << 6 | 3 << 9;
   std::array<u32, 6> words;
   static_assert(sizeof(words) == sizeof(fetch));
   std::memcpy(words.data(), &fetch, sizeof(words));

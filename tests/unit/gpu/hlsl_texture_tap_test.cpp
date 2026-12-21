@@ -77,12 +77,9 @@ bool IsGlueFreeOfOperators(std::string_view function) {
 constexpr std::string_view kTapsParameters =
     "(uint coordinate, uint size, uint clampMode, out uint2 texel, out bool2 isBorder, out uint2 "
     "weight)";
-constexpr std::string_view kBlendSignature =
-    "uint4 rexBlendBilinear8888(uint4 texel, bool2 isColumnBorder, bool2 isRowBorder, uint2 "
-    "columnWeight, uint2 rowWeight, uint borderColor, uint forceAlpha)";
-constexpr std::string_view kFetchSignature =
-    "float4 rexFetchBilinear2D8888(Texture2D<uint4> texels, rexTextureFetch fetch, float2 "
-    "texCoord, bool isUnnormalized)";
+constexpr std::string_view kBilinearSignature =
+    "float4 rexFetchBilinear2D(Texture2D<uint4> texels, rexTextureFetch fetch, float2 texCoord, "
+    "bool isUnnormalized)";
 
 constexpr std::string_view kPointSignature =
     "float4 rexFetchPoint2D(Texture2D<uint4> texels, rexTextureFetch fetch, float2 texCoord, bool "
@@ -152,72 +149,113 @@ REX_TEST_CASE("The reference header holds the tap functions generated from the a
   }
 }
 
-REX_TEST_CASE(
-    "The reference header holds the 8_8_8_8 blend function generated from the blend steps",
-    "[gpu]") {
-  std::string lines;
-  Emitter e(lines);
-  const std::array<Value, 4> words = {"texel.x", "texel.y", "texel.z", "texel.w"};
-  const std::array<Value, 2> is_column_border = {"isColumnBorder.x", "isColumnBorder.y"};
-  const std::array<Value, 2> is_row_border = {"isRowBorder.x", "isRowBorder.y"};
-  const std::array<Value, 2> column_weights = {"columnWeight.x", "columnWeight.y"};
-  const std::array<Value, 2> row_weights = {"rowWeight.x", "rowWeight.y"};
-  const std::array<Value, 4> is_border =
-      fetch::EmitTapBorders<Emitter>(e, is_column_border, is_row_border);
-  const std::array<Value, 4> weights =
-      fetch::EmitTapWeights<Emitter>(e, column_weights, row_weights);
-  const std::array<Value, 4> result = fetch::Blend8CodeEmitter(e).BlendTexels(
-      words, is_border, weights, 12, "borderColor", "forceAlpha");
-  const std::string function = GetFunction(kBlendSignature);
-  CHECK(function == std::format("{}\n{{\n{}\treturn uint4({}, {}, {}, {});\n}}\n", kBlendSignature,
-                                lines, result[0], result[1], result[2], result[3]));
-  CHECK(IsGlueFreeOfOperators(function));
+REX_TEST_CASE("The reference header holds the blend functions generated from the blend steps",
+              "[gpu]") {
+  const std::array<Value, 4> operands = {"operand.x", "operand.y", "operand.z", "operand.w"};
+  const std::array<Value, 4> words = {"word.x", "word.y", "word.z", "word.w"};
+  const std::array<Value, 4> weights = {"weight.x", "weight.y", "weight.z", "weight.w"};
+  const auto check = [](std::string_view signature, const std::string& lines, Value result) {
+    CAPTURE(signature);
+    CHECK(GetFunction(signature) ==
+          std::format("{}\n{{\n{}\treturn {};\n}}\n", signature, lines, result));
+  };
+  {
+    std::string lines;
+    Emitter e(lines);
+    const Value result = fetch::Blend8CodeEmitter(e).Lane(
+        operands, weights, 12, Value("fractionBits"), Value("sign"), Value("numberMode"));
+    check(
+        "uint rexBlendLane8(uint4 operand, uint4 weight, uint fractionBits, uint sign, uint "
+        "numberMode)",
+        lines, result);
+  }
+  {
+    std::string lines;
+    Emitter e(lines);
+    const Value result = fetch::Split16CodeEmitter(e).Blend(operands, weights, 12,
+                                                            Value("highBits"), Value("laneBits"));
+    check("uint rexBlendSplit16(uint4 operand, uint4 weight, uint highBits, uint laneBits)", lines,
+          result);
+  }
+  {
+    std::string lines;
+    Emitter e(lines);
+    const Value result = fetch::CodeBlendCodeEmitter(e).Blend(operands, weights, 12);
+    check("uint rexBlendCode(uint4 operand, uint4 weight)", lines, result);
+  }
+  {
+    std::string lines;
+    Emitter e(lines);
+    const Value result = fetch::ByteBlendCodeEmitter(e).Blend(words, weights, 12);
+    check("uint rexBlendBytes(uint4 word, uint4 weight)", lines, result);
+  }
 }
 
 REX_TEST_CASE(
-    "The 8_8_8_8 fetch function of the reference header reads its fields by the field steps and "
-    "holds no other arithmetic",
+    "The reference header holds a blend function for each decode class, which calls the component "
+    "blend function of the class four times",
     "[gpu]") {
-  std::string lines;
-  Emitter e(lines);
-  const Value width =
-      fetch::EmitTextureFetchSize(e, Value("fetch.words[2]"), fetch::kTextureSize2DFields[0]);
-  const Value height =
-      fetch::EmitTextureFetchSize(e, Value("fetch.words[2]"), fetch::kTextureSize2DFields[1]);
-  const Value column_clamp_mode =
-      fetch::EmitTextureFetchField(e, Value("fetch.words[0]"), fetch::kTextureClampModeFields[0]);
-  const Value row_clamp_mode =
-      fetch::EmitTextureFetchField(e, Value("fetch.words[0]"), fetch::kTextureClampModeFields[1]);
-  const Value border_color =
-      fetch::EmitTextureFetchField(e, Value("fetch.words[5]"), fetch::kTextureBorderFields[0]);
-  const Value force_alpha =
-      fetch::EmitTextureFetchField(e, Value("fetch.words[5]"), fetch::kTextureBorderFields[1]);
-  const std::string function = GetFunction(kFetchSignature);
+  const std::string_view header = rex::xenos::GetReferenceShaderHeader();
+  for (const DecodeFunction& decode : kDecodeFunctions) {
+    CAPTURE(decode.name);
+    const std::string_view suffix = decode.name.substr(std::string_view("rexDecodeTexel").size());
+    const std::string component = std::format(
+        "uint rexBlendComponent{}(uint4 texel0, uint4 texel1, uint4 texel2, uint4 texel3, uint4 "
+        "positionOffset, bool4 isBorder, uint4 weight, uint word, uint offset, uint width, uint "
+        "grid, uint wWidth, uint gammaCurve, uint component, uint border, uint sign, uint "
+        "numberMode)",
+        suffix);
+    const std::string texel = std::format(
+        "uint4 rexBlendTexel{}(uint4 texel0, uint4 texel1, uint4 texel2, uint4 texel3, uint "
+        "format, uint4 position, bool4 isBorder, uint4 weight, uint4 sign, uint numberMode, uint "
+        "borderColor, uint forceAlpha)",
+        suffix);
+    CHECK(header.find(component + "\n{\n") != std::string_view::npos);
+    const std::string function = GetFunction(texel);
+    CHECK(IsGlueFreeOfOperators(function));
+    size_t calls = 0;
+    const std::string call =
+        std::format("rexBlendComponent{}(texel0, texel1, texel2, texel3, ", suffix);
+    for (size_t at = function.find(call); at != std::string::npos;
+         at = function.find(call, at + 1)) {
+      ++calls;
+    }
+    CHECK(calls == 4);
+  }
+}
+
+REX_TEST_CASE(
+    "The bilinear fetch function of the reference header loads the four taps and calls the blend "
+    "function of the class of the format, with no arithmetic of its own",
+    "[gpu]") {
+  const std::string function = GetFunction(kBilinearSignature);
   CHECK(IsGlueFreeOfOperators(function));
-  CHECK(function.starts_with(std::format("{}\n{{\n{}\tuint2 column;\n", kFetchSignature, lines)));
-  const auto holds = [&function](const std::string& text) {
-    return function.find(text) != std::string::npos;
+  const auto count = [&function](std::string_view text) {
+    size_t found = 0;
+    for (size_t at = function.find(text); at != std::string::npos;
+         at = function.find(text, at + 1)) {
+      ++found;
+    }
+    return found;
   };
-  CHECK(
-      holds(std::format("\t\trexGetBilinearTapsUnnormalized(asuint(texCoord.x), {}, {}, column, "
-                        "isColumnBorder, columnWeight);\n",
-                        width, column_clamp_mode)));
-  CHECK(
-      holds(std::format("\t\trexGetBilinearTapsUnnormalized(asuint(texCoord.y), {}, {}, row, "
-                        "isRowBorder, rowWeight);\n",
-                        height, row_clamp_mode)));
-  CHECK(
-      holds(std::format("\t\trexGetBilinearTaps(asuint(texCoord.x), {}, {}, column, "
-                        "isColumnBorder, columnWeight);\n",
-                        width, column_clamp_mode)));
-  CHECK(
-      holds(std::format("\t\trexGetBilinearTaps(asuint(texCoord.y), {}, {}, row, isRowBorder, "
-                        "rowWeight);\n",
-                        height, row_clamp_mode)));
-  CHECK(
-      holds(std::format("\treturn asfloat(rexBlendBilinear8888(texel, isColumnBorder, "
-                        "isRowBorder, columnWeight, rowWeight, {}, {}));\n}}\n",
-                        border_color, force_alpha)));
+  CHECK(count(".Load(") == 4);
+  for (int tap = 0; tap < 4; ++tap) {
+    CHECK(count(std::format("\tuint4 texel{} = texels.Load(int3(t", tap)) == 1);
+  }
+  CHECK(count("\tuint4 value = uint4(0u, 0u, 0u, 0u);\n\tswitch (rexTextureFormatRows[t") == 1);
+  CHECK(count("\tcase ") == std::size(kDecodeFunctions));
+  for (const DecodeFunction& decode : kDecodeFunctions) {
+    CAPTURE(decode.name);
+    const std::string_view suffix = decode.name.substr(std::string_view("rexDecodeTexel").size());
+    CHECK(count(std::format("\tcase {}u:\n\t\tvalue = rexBlendTexel{}(texel0, texel1, texel2, "
+                            "texel3, t",
+                            static_cast<rex::u32>(decode.decode_class), suffix)) == 1);
+  }
+  CHECK(count("\t\trexGetBilinearTapsUnnormalized(asuint(texCoord.x), t") == 1);
+  CHECK(count("\t\trexGetBilinearTapsUnnormalized(asuint(texCoord.y), t") == 1);
+  CHECK(count("\t\trexGetBilinearTaps(asuint(texCoord.x), t") == 1);
+  CHECK(count("\t\trexGetBilinearTaps(asuint(texCoord.y), t") == 1);
+  CHECK(count("\treturn asfloat(uint4(t") == 1);
 }
 
 REX_TEST_CASE("The reference header holds the point tap functions generated from the axis steps",
