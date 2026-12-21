@@ -90,7 +90,7 @@ const SubKeys& GetVertexInputKeys() {
        "an integer."},
       {"swizzle",
        "Four selectors from x, y, z, w, 0 and 1 that pick what the shader reads for each component "
-       "of the element."},
+       "of the element, for a vertex fetch with format 0."},
       {"endian", "The byte order of the element, 8in32 or 8in16."},
       {"location", "The Vulkan location of the host attribute."},
       {"wrapper",

@@ -362,8 +362,9 @@ class HLSLShaderTranslator final : public ShaderTranslator {
 
   // Compare fetch rules, in hlsl_translator_texture.cpp.
   /**
-   * Converts a vertex element to a float4 by its layout entry. Declares a temporary when the
-   * element swizzle needs one.
+   * Converts a vertex element to a float4 by its layout entry. The selectors of the entry apply to
+   * a fetch that holds format 0. A fetch that names its format gets the components of the format in
+   * place, with the 8in16 exchange. Declares a temporary when the selectors need one.
    *
    * @param binding The layout entry of the element.
    * @param input The name of the host input.

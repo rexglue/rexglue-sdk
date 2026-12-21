@@ -173,7 +173,7 @@ location = 7
 | `format` | `32_32_32_32_FLOAT` | The Xenos vertex format of the element, without the `k_` prefix, such as `16_16`, `8_8_8_8` or `32_32_FLOAT`. An unknown name is an error that lists the names. |
 | `signed` | `false` | The element is signed. |
 | `integer` | `false` | The element is an integer. A format that is not floating point is otherwise a normalized fraction. |
-| `swizzle` | `xyzw` | Four selectors from `x`, `y`, `z`, `w`, `0` and `1` that pick what the shader reads for each component. |
+| `swizzle` | `xyzw` | Four selectors from `x`, `y`, `z`, `w`, `0` and `1` that pick what the shader reads for each component, for a fetch that holds format 0 and takes its format from this entry. |
 | `endian` | `8in32` | The byte order of the element, `8in32` or `8in16`. |
 | `location` | `0` | The input location of the host attribute. Each entry of the table has a location of its own. |
 | `wrapper` | empty | An expression that turns the converted element, a `float4`, into the value the shader reads. `{value}` is the converted element and `{index}` the usage index. |
@@ -196,9 +196,9 @@ The host swaps each vertex buffer by 32 bit word and binds each element with the
 
 `shared_constants.h` gives the host format of each entry of the `[[vertex_input]]` table as `k<Usage><Index>DXGIFormat` and `k<Usage><Index>VulkanFormat`, the `DXGI_FORMAT` and `VkFormat` values, beside its location. An input of a [per shader override](#per-shader-override) gets no constant, and the host takes its format from the override.
 
-The HLSL input has one component for each component of the format. A fraction divides the value by the largest value of its bits and cuts toward zero, and a value at or past the largest value gives 1 with its sign. A 16 bit float reads exponent 31 as a finite number, as the console does. For `10_11_11` and `11_11_10` the console gives w the value of x when the fetch instruction names the format, and an input of the layout gets w from its swizzle, so `xyzx` gives the console value. A 32 bit integer read as a fraction or a float loses its low bits as on the console. A fetch with an exponent adjust adds it to the exponent of a 32 bit or 16 bit float and multiplies any other value by 2 to that power.
+The HLSL input has one component for each component of the format. A fraction divides the value by the largest value of its bits and cuts toward zero, and a value at or past the largest value gives 1 with its sign. A 16 bit float reads exponent 31 as a finite number, as the console does. For `10_11_11` and `11_11_10` the console gives w the value of x, and so does a fetch that names its format. A fetch with format 0 gets w from the swizzle of its entry, so `xyzx` gives the console value. A 32 bit integer read as a fraction or a float loses its low bits as on the console. A fetch with an exponent adjust adds it to the exponent of a 32 bit or 16 bit float and multiplies any other value by 2 to that power.
 
-The swizzle picks the components last. With `8in16` the selectors `x` and `y` trade places, and so do `z` and `w`, before the swizzle applies. The console Direct3D applies the same rule to an `8in16` element when it binds a vertex declaration. The layout states one format for each input of a shader. A fetch that a vertex declaration binds to another format, sign or integer flag than its input is refused.
+The swizzle of a fetch with format 0 picks the components last. With `8in16` the selectors `x` and `y` trade places, and so do `z` and `w`, before the swizzle applies. The console Direct3D applies the same rule to an `8in16` element when it binds a vertex declaration. The layout states one format for each input of a shader. A fetch that a vertex declaration binds to another format, sign or integer flag than its input is refused. A fetch that names its format takes no selector from its entry, and the command refuses it when the swizzle of its entry reorders the components.
 
 The command refuses an entry with
 

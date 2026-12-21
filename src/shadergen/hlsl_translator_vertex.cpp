@@ -173,6 +173,15 @@ void HLSLShaderTranslator::ProcessVertexFetchInstruction(
                       stem, element->usage_index, form(declared), form(*binding)));
       return;
     }
+    // The instruction swizzle alone picks the components of a format the instruction names.
+    const u32 count = xenos::GetVertexInputComponentCount(*binding);
+    if (binding->swizzle.compare(0, count, std::string_view("xyzw").substr(0, count)) != 0) {
+      Refuse(
+          std::format("the vertex fetch of {}{} names its format, and the swizzle '{}' of its "
+                      "vertex input reorders the components",
+                      stem, element->usage_index, binding->swizzle));
+      return;
+    }
   }
 
   const u32 key = (static_cast<u32>(element->usage) << 8) | element->usage_index;
@@ -290,7 +299,11 @@ std::string HLSLShaderTranslator::GetVertexElementValue(
         "{}({})", AddVertexElementFunction(binding, address, attributes.exp_adjust), input);
   }
 
-  const std::string selectors = xenos::GetVertexInputSelectors(binding);
+  xenos::VertexInputBinding selected = binding;
+  if (attributes.has_data_format) {
+    selected.swizzle = std::string("xyzw").substr(0, count) + std::string(4 - count, '0');
+  }
+  const std::string selectors = xenos::GetVertexInputSelectors(selected);
   if (count == 4 && selectors == "xyzw") {
     return converted;
   }

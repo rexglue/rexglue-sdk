@@ -119,7 +119,7 @@ struct VertexInputBinding {
   bool is_integer = false;
   /**
    * The four selectors of the element, each one of x, y, z, w, 0 or 1. They pick what the shader
-   * reads for each component of the vertex fetch.
+   * reads for each component of a vertex fetch with format 0.
    */
   std::string swizzle = "xyzw";
   /** The byte order of the element, k8in32 or k8in16. */

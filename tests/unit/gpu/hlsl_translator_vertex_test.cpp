@@ -945,6 +945,58 @@ REX_TEST_CASE("A bound vertex fetch that differs from its layout entry is refuse
             .ok);
 }
 
+REX_TEST_CASE("A vertex fetch that names its format takes no selector from its layout entry",
+              "[gpu][shader][hlsl]") {
+  VtxFetchFields fetch;
+  fetch.format = static_cast<u32>(rex::xenos::VertexFormat::k_16_16);
+  // The format has no z and no w, so the fetch leaves them in the register.
+  const Emitted constants = EmitVertexElement(
+      MakeElement(rex::xenos::VertexFormat::k_16_16, false, false, "xy01"), fetch);
+  REQUIRE(constants.ok);
+  CHECK_HAS(constants.text, "r1.xy = float4(element1.x, element1.y, 0.0, 0.0)");
+
+  const Emitted exchanged =
+      EmitVertexElement(MakeElement(rex::xenos::VertexFormat::k_16_16, false, false, "xy01",
+                                    rex::xenos::Endian128::k8in16),
+                        fetch);
+  REQUIRE(exchanged.ok);
+  CHECK_HAS(exchanged.text, "r1.xy = float4(element1.y, element1.x, 0.0, 0.0)");
+
+  // W of a packed format with three components reads x, whatever the layout selects for it.
+  VtxFetchFields packed;
+  packed.format = static_cast<u32>(rex::xenos::VertexFormat::k_10_11_11);
+  const Emitted repeated = EmitVertexElement(
+      MakeElement(rex::xenos::VertexFormat::k_10_11_11, false, false, "xyz1"), packed);
+  REQUIRE(repeated.ok);
+  CHECK_HAS(repeated.text, "float4(element1.x, element1.y, element1.z, 0.0).xyzx;");
+
+  // A fetch that holds format 0 takes its selectors from the layout entry.
+  const Emitted bound =
+      EmitVertexElement(MakeElement(rex::xenos::VertexFormat::k_16_16, false, false, "yx01"), {});
+  REQUIRE(bound.ok);
+  CHECK_HAS(bound.text, "r1.xyzw = float4(element1.y, element1.x, 0.0, 1.0);");
+}
+
+REX_TEST_CASE("A layout swizzle that reorders is refused on a vertex fetch that names its format",
+              "[gpu][shader][hlsl]") {
+  VtxFetchFields fetch;
+  fetch.format = static_cast<u32>(rex::xenos::VertexFormat::k_8_8_8_8);
+  for (const char* swizzle : {"zyxw", "x0zw", "xyz1"}) {
+    CAPTURE(swizzle);
+    const Emitted emitted = EmitVertexElement(
+        MakeElement(rex::xenos::VertexFormat::k_8_8_8_8, false, false, swizzle), fetch);
+    CHECK_FALSE(emitted.ok);
+    CHECK(emitted.error == std::format("the vertex fetch of Normal0 names its format, and the "
+                                       "swizzle '{}' of its vertex input reorders the components",
+                                       swizzle));
+  }
+  VtxFetchFields narrow;
+  narrow.format = static_cast<u32>(rex::xenos::VertexFormat::k_16_16);
+  CHECK_FALSE(EmitVertexElement(
+                  MakeElement(rex::xenos::VertexFormat::k_16_16, false, false, "yx01"), narrow)
+                  .ok);
+}
+
 REX_TEST_CASE("A mini fetch reads the host input of its own vertex element",
               "[gpu][shader][hlsl]") {
   Fixture fixture;
