@@ -24,6 +24,7 @@
 #include "gpu/xenos/pipeline/shader/spirv_alu_code_emitter.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "xenos/shader/vertex_fetch_code.h"
+#include "gpu/xenos/texture_border_color.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
 #include "gpu/xenos/texture_resolution_scale.h"
 #include <rex/bit.h>
@@ -1965,25 +1966,23 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                 spv::OpIEqual, type_bool, layer_border_color_index, builder_->makeUintConstant(2));
             spv::Id layer_border_is_ycbcr_1 = builder_->createBinOp(
                 spv::OpIEqual, type_bool, layer_border_color_index, builder_->makeUintConstant(3));
-            spv::Id const_float_half = builder_->makeFloatConstant(0.5f);
             spv::Id const_float_one = builder_->makeFloatConstant(1.0f);
             spv::Id const_float_zero = builder_->makeFloatConstant(0.0f);
+            const std::array<f32, 4> ycbcr_0 =
+                GetTextureBorderColor(xenos::BorderColor::k_ACBYCR_Black, false);
+            const std::array<f32, 4> ycbcr_1 =
+                GetTextureBorderColor(xenos::BorderColor::k_ACBCRY_Black, false);
             id_vector_temp_.clear();
-            id_vector_temp_.push_back(builder_->createTriOp(
-                spv::OpSelect, type_float, layer_border_is_white, const_float_one,
-                builder_->createTriOp(spv::OpSelect, type_float, layer_border_is_ycbcr_0,
-                                      const_float_half, const_float_zero)));
-            id_vector_temp_.push_back(builder_->createTriOp(
-                spv::OpSelect, type_float, layer_border_is_white, const_float_one,
-                builder_->createTriOp(spv::OpSelect, type_float, layer_border_is_ycbcr_1,
-                                      const_float_half, const_float_zero)));
-            id_vector_temp_.push_back(builder_->createTriOp(
-                spv::OpSelect, type_float, layer_border_is_white, const_float_one,
-                builder_->createTriOp(
-                    spv::OpSelect, type_float,
-                    builder_->createBinOp(spv::OpLogicalOr, type_bool, layer_border_is_ycbcr_0,
-                                          layer_border_is_ycbcr_1),
-                    const_float_half, const_float_zero)));
+            for (u32 i = 0; i < 3; ++i) {
+              id_vector_temp_.push_back(builder_->createTriOp(
+                  spv::OpSelect, type_float, layer_border_is_white, const_float_one,
+                  builder_->createTriOp(
+                      spv::OpSelect, type_float, layer_border_is_ycbcr_0,
+                      builder_->makeFloatConstant(ycbcr_0[i]),
+                      builder_->createTriOp(spv::OpSelect, type_float, layer_border_is_ycbcr_1,
+                                            builder_->makeFloatConstant(ycbcr_1[i]),
+                                            const_float_zero))));
+            }
             id_vector_temp_.push_back(builder_->createTriOp(
                 spv::OpSelect, type_float,
                 builder_->createBinOp(spv::OpLogicalOr, type_bool, layer_border_is_white,

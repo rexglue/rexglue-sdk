@@ -10,6 +10,7 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <memory>
 #include <sstream>
@@ -22,11 +23,22 @@
 #include "gpu/xenos/pipeline/shader/dxbc_alu_code_emitter.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include "xenos/shader/vertex_fetch_code.h"
+#include "gpu/xenos/texture_border_color.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
 #include <rex/bit.h>
 
 namespace rex::gpu {
 using namespace xenos::ucode;
+
+namespace {
+
+/** A border color without ForceBCWToMax as a DXBC literal, for the stacked texture layer border. */
+dxbc::Src LayerBorderColor(xenos::BorderColor border_color) {
+  const std::array<f32, 4> color = GetTextureBorderColor(border_color, false);
+  return dxbc::Src::LF(color[0], color[1], color[2], color[3]);
+}
+
+}  // namespace
 
 /**
  * The address `base + index * stride` is kept in system_temp_grad_v_vfetch_address_.w and shared
@@ -1527,10 +1539,12 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
           a_.OpMov(dxbc::Dest::R(layer_border_temp), dxbc::Src::LF(1.0f));
           a_.OpBreak();
           a_.OpCase(dxbc::Src::LU(std::to_underlying(xenos::BorderColor::k_ACBYCR_Black)));
-          a_.OpMov(dxbc::Dest::R(layer_border_temp), dxbc::Src::LF(0.5f, 0.0f, 0.5f, 0.0f));
+          a_.OpMov(dxbc::Dest::R(layer_border_temp),
+                   LayerBorderColor(xenos::BorderColor::k_ACBYCR_Black));
           a_.OpBreak();
           a_.OpCase(dxbc::Src::LU(std::to_underlying(xenos::BorderColor::k_ACBCRY_Black)));
-          a_.OpMov(dxbc::Dest::R(layer_border_temp), dxbc::Src::LF(0.0f, 0.5f, 0.5f, 0.0f));
+          a_.OpMov(dxbc::Dest::R(layer_border_temp),
+                   LayerBorderColor(xenos::BorderColor::k_ACBCRY_Black));
           a_.OpBreak();
           a_.OpDefault();
           a_.OpMov(dxbc::Dest::R(layer_border_temp), dxbc::Src::LF(0.0f));

@@ -93,8 +93,8 @@ enum class AnisoFilter : u32 {
 enum class BorderColor : u32 {
   k_ABGR_Black = 0,
   k_ABGR_White = 1,
-  k_ACBYCR_Black = 2, /**< Host border (0.5, 0, 0.5) in unsigned (Cr, Y, Cb). */
-  k_ACBCRY_Black = 3, /**< Host border (0, 0.5, 0.5) in unsigned (Y, Cr, Cb). */
+  k_ACBYCR_Black = 2, /**< Video black (128, 16, 128) / 255 in unsigned (Cr, Y, Cb). */
+  k_ACBCRY_Black = 3, /**< Video black (16, 128, 128) / 255 in unsigned (Y, Cr, Cb). */
 };
 
 /** Dimension of the tfetch instruction. Stacked textures are accessed with tfetch3D. */

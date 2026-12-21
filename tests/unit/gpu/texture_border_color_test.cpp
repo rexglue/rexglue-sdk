@@ -15,6 +15,7 @@
 #include "rex_test.h"
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <map>
 #include <set>
@@ -131,13 +132,30 @@ size_t CountMistypedVectorConstructs(const std::vector<u32>& words) {
   return mistyped;
 }
 
+/** Whether the SPIR-V declares a 32 bit float constant with the bits of value. */
+bool HasFloatConstant(const std::vector<u32>& words, f32 value) {
+  std::set<u32> float_types;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const auto op = static_cast<spv::Op>(words[i] & 0xFFFF);
+    if (op == spv::OpTypeFloat && words[i + 2] == 32) {
+      float_types.insert(words[i + 1]);
+    } else if (op == spv::OpConstant && float_types.count(words[i + 1]) &&
+               words[i + 3] == std::bit_cast<u32>(value)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 REX_TEST_CASE("Border colors without ForceBCWToMax keep their own W", "[gpu]") {
   CHECK(GetTextureBorderColor(BorderColor::k_ABGR_Black, false) == Color{0.0f, 0.0f, 0.0f, 0.0f});
   CHECK(GetTextureBorderColor(BorderColor::k_ABGR_White, false) == Color{1.0f, 1.0f, 1.0f, 1.0f});
-  CHECK(GetTextureBorderColor(BorderColor::k_ACBYCR_Black, false) == Color{0.5f, 0.0f, 0.5f, 0.0f});
-  CHECK(GetTextureBorderColor(BorderColor::k_ACBCRY_Black, false) == Color{0.0f, 0.5f, 0.5f, 0.0f});
+  CHECK(GetTextureBorderColor(BorderColor::k_ACBYCR_Black, false) ==
+        Color{128.0f / 255.0f, 16.0f / 255.0f, 128.0f / 255.0f, 0.0f});
+  CHECK(GetTextureBorderColor(BorderColor::k_ACBCRY_Black, false) ==
+        Color{16.0f / 255.0f, 128.0f / 255.0f, 128.0f / 255.0f, 0.0f});
 }
 
 REX_TEST_CASE("ForceBCWToMax makes only the W of the border color white", "[gpu]") {
@@ -185,4 +203,11 @@ REX_TEST_CASE("The stacked texture layer border is built from float components",
   CHECK(CountMistypedVectorConstructs(TranslateTextureFetch3D()) == 0);
   CHECK(CountMistypedVectorConstructs(
             rex::test::TranslateSPIRV(rex::test::BuildPixelUcode(1, 0))) == 0);
+}
+
+REX_TEST_CASE("The stacked texture layer border reads video black for the YCbCr border colors",
+              "[gpu]") {
+  const std::vector<u32> words = TranslateTextureFetch3D();
+  CHECK(HasFloatConstant(words, 128.0f / 255.0f));
+  CHECK(HasFloatConstant(words, 16.0f / 255.0f));
 }

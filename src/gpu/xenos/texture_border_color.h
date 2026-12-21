@@ -29,10 +29,10 @@ constexpr std::array<f32, 4> GetTextureBorderColor(xenos::BorderColor border_col
       color = {1.0f, 1.0f, 1.0f, 1.0f};
       break;
     case xenos::BorderColor::k_ACBYCR_Black:
-      color = {0.5f, 0.0f, 0.5f, 0.0f};
+      color = {128.0f / 255.0f, 16.0f / 255.0f, 128.0f / 255.0f, 0.0f};
       break;
     case xenos::BorderColor::k_ACBCRY_Black:
-      color = {0.0f, 0.5f, 0.5f, 0.0f};
+      color = {16.0f / 255.0f, 128.0f / 255.0f, 128.0f / 255.0f, 0.0f};
       break;
     default:
       color = {0.0f, 0.0f, 0.0f, 0.0f};
