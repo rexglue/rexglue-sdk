@@ -358,6 +358,40 @@ REX_TEST_CASE("The steps of the HLSL infinity rules give the results of the c an
   }
 }
 
+REX_TEST_CASE("The reference header holds the generated float16 decode functions",
+              "[gpu][shader][hlsl]") {
+  const std::string function = GetFunction("uint rexFloat16DecodeBits(uint a)");
+  CHECK(IsStraightLine(function, "a"));
+  CHECK(function ==
+        "uint rexFloat16DecodeBits(uint a)\n"
+        "{\n"
+        "\tuint t0 = a & 0x00007FFFu;\n"
+        "\tuint t1 = t0 << 0x0000000Du;\n"
+        "\tuint t2 = t1 + 0x38000000u;\n"
+        "\tuint t3 = t0 | 0x00000001u;\n"
+        "\tuint t4 = (uint)firstbithigh(t3);\n"
+        "\tuint t5 = 0x00000017u - t4;\n"
+        "\tuint t6 = t0 << t5;\n"
+        "\tuint t7 = t4 + 0x00000066u;\n"
+        "\tuint t8 = t7 << 0x00000017u;\n"
+        "\tuint t9 = t6 + t8;\n"
+        "\tbool t10 = t0 == 0x00000000u;\n"
+        "\tuint t11 = t10 ? 0x00000000u : t9;\n"
+        "\tbool t12 = t0 < 0x00000400u;\n"
+        "\tuint t13 = t12 ? t11 : t2;\n"
+        "\tuint t14 = a << 0x00000010u;\n"
+        "\tuint t15 = t14 & 0x80000000u;\n"
+        "\tuint t16 = t13 | t15;\n"
+        "\treturn t16;\n"
+        "}\n");
+  CHECK(GetFunction("uint4 rexFloat16DecodeBits(uint4 a)") ==
+        "uint4 rexFloat16DecodeBits(uint4 a)\n"
+        "{\n"
+        "\treturn uint4(rexFloat16DecodeBits(a.x), rexFloat16DecodeBits(a.y), "
+        "rexFloat16DecodeBits(a.z), rexFloat16DecodeBits(a.w));\n"
+        "}\n");
+}
+
 REX_TEST_CASE("The reference header holds the generated rounding and infinity functions",
               "[gpu][shader][hlsl]") {
   CHECK(GetFunction("uint rexZeroInfinityBits(uint a)") ==

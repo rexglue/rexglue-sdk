@@ -998,6 +998,38 @@ REX_TEST_CASE("Shaders with kill operations compile to DXIL and valid SPIR-V",
   ValidateModules(run, modules);
 }
 
+REX_TEST_CASE("A vertex shader with 16 bit float fetches compiles to DXIL and valid SPIR-V",
+              "[rexglue][shadergen][dxc]") {
+  DxcRun run;
+  rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  REQUIRE(layout.vertex_inputs.size() >= 2);
+  layout.vertex_inputs[0].format = rex::xenos::VertexFormat::k_16_16_FLOAT;
+  layout.vertex_inputs[0].swizzle = "xy01";
+  layout.vertex_inputs[1].format = rex::xenos::VertexFormat::k_16_16_16_16_FLOAT;
+  WriteHeaders(run, layout);
+  shader_test::Fixture fixture;
+  fixture.elements = {
+      {layout.vertex_inputs[0].usage, layout.vertex_inputs[0].usage_index, 1},
+      {layout.vertex_inputs[1].usage, layout.vertex_inputs[1].usage_index, 2},
+  };
+  shader_test::VtxFetchFields two;
+  two.destination = 1;
+  shader_test::VtxFetchFields four;
+  four.destination = 2;
+  four.exp_adjust = -3;
+  shader_test::Program program;
+  program.Add(shader_test::Exec(0, 3, shader_test::Sequence({true, true, false}), true));
+  program.AddBody(two);
+  program.AddBody(four);
+  program.AddBody(MakeOutputInstruction(true, 1, 2));
+  const std::string text = TranslateFixture(program, fixture, layout);
+  CHECK(Mentions(text, "uint2(rexFloat16DecodeBits(input.x), rexFloat16DecodeBits(input.y))"));
+  CHECK(Mentions(text, "uint4 raw = rexFloat16DecodeBits(input);"));
+  CHECK_FALSE(Mentions(text, "f16tof32"));
+  CompileForEveryTarget(run, layout, "half_vertex", ShaderContainerType::kVertex, text);
+  ValidateModules(run, {run.folder.path / "half_vertex.obj"});
+}
+
 REX_TEST_CASE(
     "A project header that includes only the shared constants reads the fetch constant words on "
     "both targets",
