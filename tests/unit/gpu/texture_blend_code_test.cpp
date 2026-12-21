@@ -12,6 +12,7 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <ios>
@@ -20,6 +21,7 @@
 #include <vector>
 
 #include <rex/types.h>
+#include <rex/xenos/format.h>
 
 #include "console_records.h"
 #include "cpu_code_emitter.h"
@@ -27,6 +29,8 @@
 #include "shadergen/texture_blend_code.h"
 #include "shadergen/texture_decode_code.h"
 #include "shadergen/texture_tap_code.h"
+#include "xenos/shader/texture_coordinate_code.h"
+#include "xenos/shader/texture_format_row.h"
 
 namespace {
 
@@ -132,6 +136,64 @@ void ScoreRecords(std::string_view name, std::string_view columns, size_t result
     CHECK(total[static_cast<u32>(FilterFetchType::kRow)] != 0);
     CHECK(total[static_cast<u32>(FilterFetchType::kTwoByTwo)] != 0);
   }
+}
+
+/**
+ * The filtered fetch of an 8 by 8 8_8_8_8 texture at unnormalized coordinates, after the blend
+ * and before the exponent bias and the swizzle.
+ */
+std::array<u32, 4> FetchBilinear8x8(CPUCodeEmitter& e, std::span<const u32> texels, u32 x, u32 y,
+                                    u32 clamp_mode, u32 border_color, u32 force_alpha) {
+  const auto column = fetch::EmitLinearAxisTaps(e, x, 8, clamp_mode, true);
+  const auto row = fetch::EmitLinearAxisTaps(e, y, 8, clamp_mode, true);
+  const std::array<u32, 2> column_weights = {column.first_weight, column.second_weight};
+  const std::array<u32, 2> row_weights = {row.first_weight, row.second_weight};
+  const std::array<u32, 2> is_column_border = {column.first.is_border, column.second.is_border};
+  const std::array<u32, 2> is_row_border = {row.first.is_border, row.second.is_border};
+  const std::array<u32, 4> weights =
+      fetch::EmitTapWeights<CPUCodeEmitter>(e, column_weights, row_weights);
+  const std::array<u32, 4> is_border =
+      fetch::EmitTapBorders<CPUCodeEmitter>(e, is_column_border, is_row_border);
+  const std::array column_taps = {column.first, column.second};
+  const std::array row_taps = {row.first, row.second};
+  std::array<u32, 4> words;
+  for (size_t tap = 0; tap < 4; ++tap) {
+    words[tap] = texels[size_t{row_taps[tap >> 1].index} * 8 + column_taps[tap & 1].index];
+  }
+  return fetch::Blend8CodeEmitter(e).BlendTexels(words, is_border, weights, 12, border_color,
+                                                 force_alpha);
+}
+
+/** The point fetch of an 8 by 8 8_8_8_8 texture at unnormalized coordinates, with no swizzle. */
+std::array<u32, 4> FetchPoint8x8(CPUCodeEmitter& e, std::span<const u32> texels, u32 x, u32 y,
+                                 u32 clamp_mode, u32 border_color, u32 force_alpha) {
+  std::array<u32, 2> indices;
+  std::array<u32, 2> is_borders;
+  const std::array<u32, 2> coordinates = {x, y};
+  for (size_t axis = 0; axis < 2; ++axis) {
+    fetch::TexelCoordinateCodeEmitter coordinate_emitter(e);
+    const auto coordinate = coordinate_emitter.Coordinate(coordinates[axis], 8, clamp_mode, true);
+    const u32 tap = coordinate_emitter.PointTap(coordinate);
+    const auto texel = fetch::TapIndexCodeEmitter(e).Index(tap, 8, clamp_mode, false);
+    indices[axis] = texel.index;
+    is_borders[axis] = texel.is_border;
+  }
+  const fetch::TextureFormatRow& row =
+      fetch::kTextureFormatRows[static_cast<u32>(rex::xenos::TextureFormat::k_8_8_8_8)];
+  using Decoder = fetch::TexelDecodeCodeEmitter<CPUCodeEmitter>;
+  std::array<Decoder::ChannelField, 4> fields;
+  for (size_t component = 0; component < 4; ++component) {
+    const fetch::TextureFormatChannel& channel = row.components[component];
+    fields[component] = {channel.word, channel.offset, channel.width, channel.grid};
+  }
+  const std::array<u32, 4> words = {texels[size_t{indices[1]} * 8 + indices[0]], 0, 0, 0};
+  const std::array<u32, 4> signs = {0, 0, 0, 0};
+  Decoder decoder(e);
+  const std::array<u32, 4> decoded = decoder.Decode(row.decode_class, words, fields,
+                                                    static_cast<u32>(row.gamma_curve), 0, signs, 0);
+  const u32 is_border = e.Logical(rex::gpu::alu::BoolOp::kOr, is_borders[0], is_borders[1]);
+  const std::array<u32, 4> swizzle = {0, 1, 2, 3};
+  return decoder.Result(decoded, is_border, border_color, force_alpha, 0, swizzle);
 }
 
 }  // namespace
@@ -261,4 +323,73 @@ REX_TEST_CASE(
   const std::array<u32, 2> halves = {2048, 2048};
   CHECK(fetch::Blend8CodeEmitter(e).Lane(taps, halves, 12, 4, 1, 0) == UINT32_C(0xBB820000));
   CHECK(!e.IsMisused());
+}
+
+REX_TEST_CASE(
+    "The 8 bit blend steps and the fetch constant swizzle give the console's bilinear fetches "
+    "(T-FILTERSWZ)",
+    "[gpu]") {
+  const ConsoleRecords records = ReadConsoleRecords("T-FILTERSWZ.txt");
+  REQUIRE(records.issue == "T-FILTERSWZ");
+  REQUIRE(records.columns == "fetch3,x,y,result_x,result_y,result_z,result_w");
+  const std::vector<u32> texels = rex::test::ReadFilterTexture8x8(records);
+  CPUCodeEmitter e;
+  size_t matched = 0;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    const std::array<u32, 4> blended = FetchBilinear8x8(e, texels, record[1], record[2], 2, 0, 0);
+    std::array<u32, 4> swizzle;
+    for (u32 component = 0; component < 4; ++component) {
+      swizzle[component] = (record[0] >> (1 + component * 3)) & 7;
+    }
+    const std::array<u32, 4> result = fetch::TexelDecodeCodeEmitter(e).Finish(blended, 0, swizzle);
+    const bool is_match = std::equal(result.begin(), result.end(), record.begin() + 3);
+    if (!is_match) {
+      UNSCOPED_INFO("record " << i << std::hex << " gives " << result[0] << ' ' << result[1] << ' '
+                              << result[2] << ' ' << result[3]);
+    }
+    matched += is_match;
+  }
+  CHECK(!e.IsMisused());
+  CHECK(matched == records.count);
+}
+
+REX_TEST_CASE(
+    "The 8 bit blend steps and the point decode give the console's fetches of a border with the "
+    "force alpha bit (T-BORDERW)",
+    "[gpu]") {
+  const ConsoleRecords records = ReadConsoleRecords("T-BORDERW.txt");
+  REQUIRE(records.issue == "T-BORDERW");
+  REQUIRE(records.columns == "color,bcw,linear,x,y,result_x,result_y,result_z,result_w");
+  const std::vector<u32> texels = rex::test::ReadFilterTexture8x8(records);
+  /** Clamp to the border color, the clamp mode of every record. */
+  constexpr u32 kClampBorder = 6;
+  CPUCodeEmitter e;
+  std::array<size_t, 2> matched = {};
+  std::array<size_t, 2> total = {};
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    const u32 is_linear = record[2];
+    REQUIRE(is_linear < 2);
+    std::array<u32, 4> result;
+    if (is_linear) {
+      const std::array<u32, 4> blended =
+          FetchBilinear8x8(e, texels, record[3], record[4], kClampBorder, record[0], record[1]);
+      const std::array<u32, 4> swizzle = {0, 1, 2, 3};
+      result = fetch::TexelDecodeCodeEmitter(e).Finish(blended, 0, swizzle);
+    } else {
+      result = FetchPoint8x8(e, texels, record[3], record[4], kClampBorder, record[0], record[1]);
+    }
+    const bool is_match = std::equal(result.begin(), result.end(), record.begin() + 5);
+    if (!is_match) {
+      UNSCOPED_INFO("record " << i << std::hex << " gives " << result[0] << ' ' << result[1] << ' '
+                              << result[2] << ' ' << result[3]);
+    }
+    matched[is_linear] += is_match;
+    ++total[is_linear];
+  }
+  CHECK(!e.IsMisused());
+  CHECK(total[0] != 0);
+  CHECK(total[1] != 0);
+  CHECK(matched == total);
 }

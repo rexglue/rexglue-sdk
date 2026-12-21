@@ -702,8 +702,7 @@ class TexelDecodeCodeEmitter {
 
   /**
    * Emits the steps after the decode of a point fetch. A border tap takes the border color in
-   * place of the decoded components, then the exponent bias applies, then the swizzle of the fetch
-   * constant. The exponent bias leaves the constants of the swizzle alone.
+   * place of the decoded components, then the steps of Finish apply.
    *
    * @param components The float32 bits that Decode returns.
    * @param is_border A bool, true when the tap reads the border color.
@@ -716,11 +715,29 @@ class TexelDecodeCodeEmitter {
   std::array<Value, 4> Result(std::span<const Value, 4> components, Value is_border,
                               Value border_color, Value force_alpha, Value exponent_bias,
                               std::span<const Value, 4> swizzle) {
-    std::array<Value, 4> biased = {};
+    std::array<Value, 4> selected = {};
     for (u32 component = 0; component < 4; ++component) {
       const Value border = EmitBorderColorBits(e_, border_color, force_alpha, component);
-      const Value value = e_.Select(is_border, border, components[component]);
-      biased[component] = EmitTextureExponentBias(e_, value, exponent_bias);
+      selected[component] = e_.Select(is_border, border, components[component]);
+    }
+    return Finish(selected, exponent_bias, swizzle);
+  }
+
+  /**
+   * Emits the last steps of a fetch. The exponent bias applies, then the swizzle of the fetch
+   * constant. The exponent bias leaves the constants of the swizzle alone.
+   *
+   * @param components The float32 bits of components x to w, with the border color of a point
+   *     fetch or after the blend of a filtered fetch.
+   * @param exponent_bias The exponent bias field of the fetch constant, signed.
+   * @param swizzle The swizzle fields of result components x to w.
+   * @return The float32 bits of the fetch result, before the swizzle of the instruction.
+   */
+  std::array<Value, 4> Finish(std::span<const Value, 4> components, Value exponent_bias,
+                              std::span<const Value, 4> swizzle) {
+    std::array<Value, 4> biased = {};
+    for (u32 component = 0; component < 4; ++component) {
+      biased[component] = EmitTextureExponentBias(e_, components[component], exponent_bias);
     }
     std::array<Value, 4> result = {};
     for (u32 component = 0; component < 4; ++component) {

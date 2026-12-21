@@ -96,4 +96,27 @@ inline std::vector<FilterTexture> ReadFilterTextures() {
   return textures;
 }
 
+/**
+ * Reads the 8 by 8 texture of a T-FILTERSWZ or T-BORDERW fixture, the `texture` header field of
+ * 64 hex words.
+ *
+ * @return The stored 32 bit word of each texel, row by row.
+ */
+inline std::vector<u32> ReadFilterTexture8x8(const ConsoleRecords& records) {
+  std::string_view text = GetHeaderField(records, "texture");
+  std::vector<u32> texels;
+  while (!text.empty()) {
+    const size_t space = text.find(' ');
+    const std::string_view word = text.substr(0, space);
+    u32 value = 0;
+    const auto result = std::from_chars(word.data(), word.data() + word.size(), value, 16);
+    REQUIRE(result.ec == std::errc{});
+    REQUIRE(result.ptr == word.data() + word.size());
+    texels.push_back(value);
+    text.remove_prefix(space == std::string_view::npos ? text.size() : space + 1);
+  }
+  REQUIRE(texels.size() == 64);
+  return texels;
+}
+
 }  // namespace rex::test
