@@ -69,8 +69,8 @@ std::array<u32, 4> Fetch(CPUCodeEmitter& e, const TexelFetchRecord& record) {
       decoder.PositionOffset(unit.position, row.position_shift, row.position_flip);
   const std::array<u32, 4> signs = read_all(fetch::kTextureSignFields);
   const std::array<u32, 4> decoded =
-      decoder.Decode(row.decode_class, record.words, fields, position_offset, signs,
-                     read(fetch::kTextureNumberModeField));
+      decoder.Decode(row.decode_class, record.words, fields, static_cast<u32>(row.gamma_curve),
+                     position_offset, signs, read(fetch::kTextureNumberModeField));
   const std::array<u32, 4> swizzle = read_all(fetch::kTextureSwizzleFields);
   return decoder.Result(decoded, tap.is_border, read(fetch::kTextureBorderFields[0]),
                         read(fetch::kTextureBorderFields[1]),
@@ -176,7 +176,9 @@ REX_TEST_CASE(
 REX_TEST_CASE("T-REPEAT the decode steps fill four components from fewer channels as the console",
               "[gpu]") {
   const Score score = ScoreRecords("T-REPEAT.txt", "T-REPEAT");
-  CHECK(CountFormats(score) == 19);
+  CHECK(CountFormats(score) == 21);
+  CHECK(score.by_format[static_cast<u32>(TextureFormat::k_Cr_Y1_Cb_Y0_REP)] != 0);
+  CHECK(score.by_format[static_cast<u32>(TextureFormat::k_Y1_Cr_Y0_Cb_REP)] != 0);
 }
 
 REX_TEST_CASE("T-RGRG the decode steps read a 32_32_FLOAT texel as x y x y", "[gpu]") {
@@ -235,12 +237,70 @@ REX_TEST_CASE("T-FRAC8 the decode steps give the console's fractions on the grid
 
 REX_TEST_CASE(
     "T-NOHOST the decode steps read the texels that share a word and the formats with no host "
-    "format in sign modes 0 to 2",
+    "format",
     "[gpu]") {
   const Score score = ScoreRecords("T-NOHOST.txt", "T-NOHOST");
   CHECK(CountFormats(score) == 8);
-  CHECK(score.by_mode[0][3] == 0);
-  CHECK(score.by_mode[1][3] == 0);
+  CHECK(score.by_mode[0][3] != 0);
+  CHECK(score.by_mode[1][3] != 0);
+}
+
+REX_TEST_CASE("T-GAMMA8 the decode steps give the console's 8 bit gamma curve", "[gpu]") {
+  const Score score = ScoreRecords("T-GAMMA8.txt", "T-GAMMA8");
+  CHECK(CountFormats(score) == 6);
+  CHECK(score.by_mode[0][3] != 0);
+  CHECK(score.by_mode[1][3] != 0);
+}
+
+REX_TEST_CASE("T-GAMMA1010 the decode steps read the bytes of a 2_10_10_10 texel in gamma mode",
+              "[gpu]") {
+  const Score score = ScoreRecords("T-GAMMA1010.txt", "T-GAMMA1010");
+  CHECK(score.by_format[static_cast<u32>(TextureFormat::k_2_10_10_10)] == score.records);
+  CHECK(score.by_mode[0][3] != 0);
+  CHECK(score.by_mode[1][3] != 0);
+}
+
+REX_TEST_CASE("T-GAMMA16 the decode steps give the console's gamma of 16 bit channels", "[gpu]") {
+  const Score score = ScoreRecords("T-GAMMA16.txt", "T-GAMMA16");
+  CHECK(CountFormats(score) == 2);
+  CHECK(score.by_mode[0][3] != 0);
+  CHECK(score.by_mode[1][3] != 0);
+}
+
+REX_TEST_CASE("T-GAMMA64 the decode steps give the console's gamma curve of 16 bit units",
+              "[gpu]") {
+  const Score score = ScoreRecords("T-GAMMA64.txt", "T-GAMMA64");
+  CHECK(score.by_format[static_cast<u32>(TextureFormat::k_16_16_16_16)] == score.records);
+  CHECK(score.by_mode[0][3] != 0);
+  CHECK(score.by_mode[1][3] != 0);
+}
+
+REX_TEST_CASE("T-GAMMAFLOAT the decode steps take the gamma curve of the stored bits of a float",
+              "[gpu]") {
+  const Score score = ScoreRecords("T-GAMMAFLOAT.txt", "T-GAMMAFLOAT");
+  CHECK(CountFormats(score) == 6);
+  CHECK(score.by_mode[0][3] != 0);
+  CHECK(score.by_mode[1][3] != 0);
+}
+
+REX_TEST_CASE("T-VIDEO the decode steps read the channels of a texel of a video format", "[gpu]") {
+  const Score score = ScoreRecords("T-VIDEO.txt", "T-VIDEO");
+  CHECK(CountFormats(score) == 2);
+  for (u32 number_mode = 0; number_mode < 2; ++number_mode) {
+    for (u32 sign = 0; sign < 4; ++sign) {
+      CHECK(score.by_mode[number_mode][sign] != 0);
+    }
+  }
+}
+
+REX_TEST_CASE("T-MPEG the decode steps clamp MPEG channels and read their gamma bytes", "[gpu]") {
+  const Score score = ScoreRecords("T-MPEG.txt", "T-MPEG");
+  CHECK(CountFormats(score) == 4);
+  for (u32 number_mode = 0; number_mode < 2; ++number_mode) {
+    for (u32 sign = 0; sign < 4; ++sign) {
+      CHECK(score.by_mode[number_mode][sign] != 0);
+    }
+  }
 }
 
 REX_TEST_CASE("The 24 bit float decode steps give Float20e4To32 for every exponent", "[gpu]") {
@@ -313,10 +373,10 @@ REX_TEST_CASE("k_32_32_32_FLOAT reads x y z z and never the fourth word", "[gpu]
   CHECK(!e.IsMisused());
 }
 
-REX_TEST_CASE("The gamma sign mode reads as the unsigned sign mode", "[gpu]") {
+REX_TEST_CASE("The gamma sign mode reads as the unsigned sign mode in a format with no curve",
+              "[gpu]") {
   for (const TextureFormat format :
-       {TextureFormat::k_8, TextureFormat::k_2_10_10_10, TextureFormat::k_16, TextureFormat::k_24_8,
-        TextureFormat::k_32, TextureFormat::k_16_EXPAND}) {
+       {TextureFormat::k_16_EXPAND, TextureFormat::k_16_16_EXPAND, TextureFormat::k_24_8_FLOAT}) {
     for (u32 number_mode = 0; number_mode < 2; ++number_mode) {
       CAPTURE(format, number_mode);
       CHECK(DecodeX(format, 0x9C3A71E5, 3, number_mode) ==
@@ -325,10 +385,9 @@ REX_TEST_CASE("The gamma sign mode reads as the unsigned sign mode", "[gpu]") {
   }
 }
 
-REX_TEST_CASE("A format of a video or a block decode class decodes to 0", "[gpu]") {
+REX_TEST_CASE("A format of a block decode class decodes to 0", "[gpu]") {
   for (const TextureFormat format :
-       {TextureFormat::k_Cr_Y1_Cb_Y0_REP, TextureFormat::k_16_MPEG, TextureFormat::k_DXT1,
-        TextureFormat::k_DXN, TextureFormat::k_CTX1}) {
+       {TextureFormat::k_DXT1, TextureFormat::k_DXN, TextureFormat::k_CTX1}) {
     CAPTURE(format);
     CHECK(DecodeX(format, 0xFFFFFFFF, 0, 0) == 0);
   }
@@ -377,4 +436,52 @@ REX_TEST_CASE("A border tap of a point fetch reads the border color with the exp
   record.fetch[3] = rex::test::kIdentitySwizzleWord;
   CHECK(Fetch(e, record) == std::array<u32, 4>{0x12345678, 0x12345678, 0x12345678, 0x12345678});
   CHECK(!e.IsMisused());
+}
+
+REX_TEST_CASE(
+    "The gamma sign mode of a format with no console record follows the load conversion of the "
+    "run-time",
+    "[gpu]") {
+  const auto decode = [](TextureFormat format, u32 word, u32 number_mode) {
+    CPUCodeEmitter e;
+    TexelFetchRecord record;
+    record.fetch[0] = 0xFF << 2 | rex::test::kClampToEdgeWord;
+    record.fetch[1] = static_cast<u32>(format);
+    record.fetch[3] = rex::test::kIdentitySwizzleWord | number_mode;
+    record.words[0] = word;
+    const std::array<u32, 4> result = Fetch(e, record);
+    CHECK(!e.IsMisused());
+    return result;
+  };
+  // A 5 bit channel expands to a byte and takes the 8 bit curve.
+  CHECK(decode(TextureFormat::k_5_6_5, 0x13, 0)[0] == 0x3EB8B800);
+  CHECK(decode(TextureFormat::k_5_6_5, 0x13, 1)[0] == 0x42B80000);
+  CHECK(decode(TextureFormat::k_4_4_4_4, 0xA, 0)[0] == 0x3ED4D400);
+  // The AS_16_16_16_16 formats keep 16 bits of the linear value.
+  CHECK(decode(TextureFormat::k_8_8_8_8_AS_16_16_16_16, 0xC3, 0)[0] == 0x3F078800);
+  const std::array<u32, 4> wide =
+      decode(TextureFormat::k_2_10_10_10_AS_16_16_16_16, 0x2F1 | UINT32_C(2) << 30, 0);
+  CHECK(wide[0] == 0x3EF8F800);
+  CHECK(wide[3] == 0x3ED55400);
+  CHECK(decode(TextureFormat::k_10_11_11_AS_16_16_16_16, 0x5A3, 0)[0] == 0x3EE92800);
+  // Bytes 1 to 3 of a 24 or 32 bit channel, or both halves of a 32_32 channel, give the result.
+  for (const TextureFormat format : {TextureFormat::k_24_8, TextureFormat::k_32}) {
+    CAPTURE(format);
+    CHECK(decode(format, 0x9C3A71E5, 0)[0] == 0x3EB8D600);
+    CHECK(decode(format, 0x9C3A71E5, 1)[0] == 0x42B81D2A);
+  }
+  CHECK(decode(TextureFormat::k_32_32, 0x9C3A71E5, 0)[0] == 0x3EB93800);
+  CHECK(decode(TextureFormat::k_32_32, 0x9C3A71E5, 1)[0] == 0x42B87EC8);
+  // Integer number mode of an AS_16_16_16_16 format reads the UNORM16 value times 255.
+  CHECK(decode(TextureFormat::k_8_8_8_8_AS_16_16_16_16, 0xC3, 1)[0] == 0x43070000);
+  CHECK(decode(TextureFormat::k_10_11_11_AS_16_16_16_16, 0x5A3, 1)[0] == 0x42E83FC0);
+  // A field of 10_11_11 or 11_11_10 reads the byte that holds its lowest bit after the curve.
+  CHECK(decode(TextureFormat::k_10_11_11, 0x9C3A71E5, 0) ==
+        std::array<u32, 4>{0x3F4B1963, 0x3E441883, 0x3D703C0F, 0x3F4B1963});
+  CHECK(decode(TextureFormat::k_10_11_11, 0x9C3A71E5, 1) ==
+        std::array<u32, 4>{0x434B0000, 0x42440000, 0x41700000, 0x434B0000});
+  CHECK(decode(TextureFormat::k_11_11_10, 0x9C3A71E5, 0) ==
+        std::array<u32, 4>{0x3F4B32CD, 0x3E441883, 0x3D701E04, 0x3F4B32CD});
+  CHECK(decode(TextureFormat::k_11_11_10, 0x9C3A71E5, 1) ==
+        std::array<u32, 4>{0x434B0000, 0x42440000, 0x41700000, 0x434B0000});
 }

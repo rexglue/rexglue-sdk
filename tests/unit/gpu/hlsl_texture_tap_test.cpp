@@ -25,6 +25,7 @@
 #include "shadergen/shader_binding_layout.h"
 #include "shadergen/texture_blend_code.h"
 #include "shadergen/texture_decode_code.h"
+#include "shadergen/texture_gamma_code.h"
 #include "shadergen/texture_tap_code.h"
 #include "xenos/shader/texture_fetch_field.h"
 #include "xenos/shader/texture_format_row.h"
@@ -102,10 +103,14 @@ constexpr DecodeFunction kDecodeFunctions[] = {
     {fetch::TextureDecodeClass::kFloat16, "rexDecodeTexelFloat16"},
     {fetch::TextureDecodeClass::kFloat32, "rexDecodeTexelFloat32"},
     {fetch::TextureDecodeClass::kDepthFloat, "rexDecodeTexelDepthFloat"},
+    {fetch::TextureDecodeClass::kMPEG, "rexDecodeTexelMPEG"},
+    {fetch::TextureDecodeClass::kVideo, "rexDecodeTexelVideo"},
 };
 
 /** The values of a row of rexTextureFormatRows before the fields of the four components. */
 constexpr rex::u32 kRowHeaderValues = 5;
+/** The value of a row of rexTextureFormatRows after the fields, its gamma curve. */
+constexpr rex::u32 kRowGammaCurve = kRowHeaderValues + 16;
 
 }  // namespace
 
@@ -223,8 +228,8 @@ REX_TEST_CASE("The reference header holds the point tap functions generated from
 
 REX_TEST_CASE("The reference header holds a row of values for each texture format", "[gpu]") {
   const std::string_view header = rex::xenos::GetReferenceShaderHeader();
-  std::string table = std::format("\nstatic const uint rexTextureFormatRows[64][{}] =\n{{\n",
-                                  kRowHeaderValues + 16);
+  std::string table =
+      std::format("\nstatic const uint rexTextureFormatRows[64][{}] =\n{{\n", kRowGammaCurve + 1);
   for (size_t format = 0; format < fetch::kTextureFormatRows.size(); ++format) {
     const fetch::TextureFormatRow& row = fetch::kTextureFormatRows[format];
     table += std::format("\t{{ {}u, {}u, {}u, {}u, {}u", static_cast<rex::u32>(row.decode_class),
@@ -233,6 +238,7 @@ REX_TEST_CASE("The reference header holds a row of values for each texture forma
       table +=
           std::format(", {}u, {}u, {}u, {}u", field.word, field.offset, field.width, field.grid);
     }
+    table += std::format(", {}u", static_cast<rex::u32>(row.gamma_curve));
     table += format + 1 < fetch::kTextureFormatRows.size() ? " },\n" : " }\n";
   }
   table += "};\n";
@@ -240,8 +246,37 @@ REX_TEST_CASE("The reference header holds a row of values for each texture forma
 }
 
 REX_TEST_CASE(
-    "The reference header holds a texel decode function for each decode class of a fixed or a "
-    "float format, generated from the decode steps",
+    "The reference header holds one function of each gamma curve, generated from the "
+    "gamma steps",
+    "[gpu]") {
+  using Gamma = fetch::TextureGammaCodeEmitter<Emitter>;
+  const auto check = [](std::string_view signature, const auto& emit) {
+    CAPTURE(signature);
+    std::string lines;
+    Emitter e(lines);
+    Gamma gamma(e);
+    const Value result = emit(gamma);
+    const std::string_view header = rex::xenos::GetReferenceShaderHeader();
+    const std::string start = std::string(signature) + "\n{\n";
+    CHECK(header.find(start) == header.rfind(start));
+    CHECK(GetFunction(signature) ==
+          std::format("{}\n{{\n{}\treturn {};\n}}\n", signature, lines, result));
+  };
+  check("uint rexGammaByte(uint code)", [](Gamma& gamma) { return gamma.Byte(Value("code")); });
+  check("uint rexGammaUnit(uint unit)", [](Gamma& gamma) { return gamma.Unit(Value("unit")); });
+  check("uint rexGammaBytes(uint word)", [](Gamma& gamma) { return gamma.Bytes(Value("word")); });
+  check("uint rexGammaUnits(uint word)", [](Gamma& gamma) { return gamma.Units(Value("word")); });
+  check("uint rexGammaPairFraction(uint high, uint low)",
+        [](Gamma& gamma) { return gamma.PairFraction(Value("high"), Value("low")); });
+  check("uint rexGammaPairInteger(uint high, uint low)",
+        [](Gamma& gamma) { return gamma.PairInteger(Value("high"), Value("low")); });
+  check("uint rexGammaUnitFraction(uint value)",
+        [](Gamma& gamma) { return gamma.UnitFraction(Value("value")); });
+}
+
+REX_TEST_CASE(
+    "The reference header holds a texel decode function for each decode class of a fixed, a "
+    "float or a video format, which calls the component function of the class four times",
     "[gpu]") {
   for (const DecodeFunction& decode : kDecodeFunctions) {
     CAPTURE(decode.name);
@@ -251,27 +286,55 @@ REX_TEST_CASE(
     const auto row_value = [&names](rex::u32 index) -> Value {
       return names.emplace_back(std::format("rexTextureFormatRows[format][{}]", index));
     };
-    using Decoder = fetch::TexelDecodeCodeEmitter<Emitter>;
-    std::array<Decoder::ChannelField, 4> fields;
-    for (rex::u32 component = 0; component < 4; ++component) {
-      const rex::u32 first = kRowHeaderValues + component * 4;
-      fields[component] = {row_value(first), row_value(first + 1), row_value(first + 2),
-                           row_value(first + 3)};
-    }
-    const std::array<Value, 4> words = {"texel.x", "texel.y", "texel.z", "texel.w"};
-    const std::array<Value, 4> signs = {"sign.x", "sign.y", "sign.z", "sign.w"};
-    Decoder decoder(e);
+    fetch::TexelDecodeCodeEmitter<Emitter> decoder(e);
     const Value position_offset =
         decoder.PositionOffset(Value("position"), row_value(3), row_value(4));
-    const std::array<Value, 4> result = decoder.Decode(decode.decode_class, words, fields,
-                                                       position_offset, signs, Value("numberMode"));
+    const std::string component_function =
+        std::format("rexDecodeComponent{}", decode.name.substr(14));
+    constexpr std::array<std::string_view, 4> kSigns = {"sign.x", "sign.y", "sign.z", "sign.w"};
+    std::array<std::string, 4> calls;
+    for (rex::u32 component = 0; component < 4; ++component) {
+      const rex::u32 first = kRowHeaderValues + component * 4;
+      const Value offset =
+          decoder.GetComponentOffset(decode.decode_class, component, position_offset);
+      calls[component] =
+          std::format("{}(texel, {}, {}, {}, {}, {}, {}, {}, {}, numberMode)", component_function,
+                      row_value(first), row_value(first + 1), row_value(first + 2),
+                      row_value(first + 3), row_value(kRowHeaderValues + 3 * 4 + 2),
+                      row_value(kRowGammaCurve), offset, kSigns[component]);
+    }
     const std::string signature = std::format(
         "uint4 {}(uint4 texel, uint format, uint position, uint4 sign, uint numberMode)",
         decode.name);
     const std::string function = GetFunction(signature);
     CHECK(function == std::format("{}\n{{\n{}\treturn uint4({}, {}, {}, {});\n}}\n", signature,
-                                  lines, result[0], result[1], result[2], result[3]));
+                                  lines, calls[0], calls[1], calls[2], calls[3]));
     CHECK(IsGlueFreeOfOperators(function));
+  }
+}
+
+REX_TEST_CASE(
+    "The component decode functions of the reference header call the gamma curve functions and "
+    "hold no copy of a curve",
+    "[gpu]") {
+  // Constants that only the byte curve, the unit curve and the fraction of the unit curve use.
+  constexpr std::array<std::string_view, 3> kCurveConstants = {"0x000000C0u", "0x00000FF0u",
+                                                               "0x00000800u"};
+  for (const DecodeFunction& decode : kDecodeFunctions) {
+    CAPTURE(decode.name);
+    const std::string name = std::format("rexDecodeComponent{}", decode.name.substr(14));
+    const std::string function = GetFunction(std::format(
+        "uint {}(uint4 texel, uint word, uint offset, uint width, uint grid, uint wWidth, uint "
+        "gammaCurve, uint positionOffset, uint sign, uint numberMode)",
+        name));
+    CHECK(IsGlueFreeOfOperators(function));
+    for (const std::string_view constant : kCurveConstants) {
+      CAPTURE(constant);
+      CHECK(function.find(constant) == std::string::npos);
+    }
+    const bool has_gamma = decode.decode_class != fetch::TextureDecodeClass::kExpand &&
+                           decode.decode_class != fetch::TextureDecodeClass::kDepthFloat;
+    CHECK((function.find(" = rexGamma") != std::string::npos) == has_gamma);
   }
 }
 

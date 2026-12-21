@@ -12,6 +12,7 @@
 #include "shadergen/hlsl_alu_code_emitter.h"
 #include "shadergen/texture_blend_code.h"
 #include "shadergen/texture_decode_code.h"
+#include "shadergen/texture_gamma_code.h"
 #include "shadergen/texture_tap_code.h"
 #include "xenos/shader/texture_fetch_field.h"
 #include "xenos/shader/texture_format_row.h"
@@ -126,7 +127,8 @@ enum RowValue : u8 {
   kRowPositionShift,
   kRowPositionFlip,
   kRowComponents,
-  kRowValueCount = kRowComponents + 4 * 4,
+  kRowGammaCurve = kRowComponents + 4 * 4,
+  kRowValueCount,
 };
 
 /** A decode class that has a function in the header, and the name of the function. */
@@ -135,7 +137,7 @@ struct DecodeFunction {
   std::string_view name;
 };
 
-constexpr std::array<DecodeFunction, 9> kDecodeFunctions = {{
+constexpr std::array<DecodeFunction, 11> kDecodeFunctions = {{
     {fetch::TextureDecodeClass::kFixed, "rexDecodeTexelFixed"},
     {fetch::TextureDecodeClass::kFixedQuotient, "rexDecodeTexelFixedQuotient"},
     {fetch::TextureDecodeClass::kFixed16, "rexDecodeTexelFixed16"},
@@ -145,6 +147,8 @@ constexpr std::array<DecodeFunction, 9> kDecodeFunctions = {{
     {fetch::TextureDecodeClass::kFloat16, "rexDecodeTexelFloat16"},
     {fetch::TextureDecodeClass::kFloat32, "rexDecodeTexelFloat32"},
     {fetch::TextureDecodeClass::kDepthFloat, "rexDecodeTexelDepthFloat"},
+    {fetch::TextureDecodeClass::kMPEG, "rexDecodeTexelMPEG"},
+    {fetch::TextureDecodeClass::kVideo, "rexDecodeTexelVideo"},
 }};
 
 std::string RenderFormatRows() {
@@ -160,7 +164,7 @@ std::string RenderFormatRows() {
       out += std::format(", {}u, {}u, {}u, {}u", channel.word, channel.offset, channel.width,
                          channel.grid);
     }
-    out += " }";
+    out += std::format(", {}u }}", static_cast<u32>(row.gamma_curve));
   }
   out += "\n};\n";
   return out;
@@ -186,7 +190,97 @@ std::string RenderPointTap(std::string_view name, bool is_unnormalized) {
       name, lines, texel.index, texel.is_border);
 }
 
-/** The function that decodes one texel of a format of a decode class. */
+/** The gamma curves of TextureGammaCodeEmitter as calls of the functions RenderGammaFunctions
+ * writes. */
+class GammaCalls {
+ public:
+  explicit GammaCalls(Emitter& emitter) : e_(emitter) {}
+
+  Value Byte(Value code) { return CallOne("rexGammaByte", code); }
+  Value Unit(Value unit) { return CallOne("rexGammaUnit", unit); }
+  Value Bytes(Value word) { return CallOne("rexGammaBytes", word); }
+  Value Units(Value word) { return CallOne("rexGammaUnits", word); }
+  Value PairFraction(Value high, Value low) { return CallTwo("rexGammaPairFraction", high, low); }
+  Value PairInteger(Value high, Value low) { return CallTwo("rexGammaPairInteger", high, low); }
+  Value UnitFraction(Value linear) { return CallOne("rexGammaUnitFraction", linear); }
+
+ private:
+  Value CallOne(std::string_view function, Value argument) {
+    const std::array<Value, 1> arguments = {argument};
+    return e_.Call(function, arguments);
+  }
+  Value CallTwo(std::string_view function, Value first, Value second) {
+    const std::array<Value, 2> arguments = {first, second};
+    return e_.Call(function, arguments);
+  }
+
+  Emitter& e_;
+};
+
+/** The function of one gamma curve of TextureGammaCodeEmitter. */
+template <typename Emit>
+std::string RenderGammaFunction(std::string_view signature, const Emit& emit) {
+  std::string lines;
+  Emitter e(lines);
+  fetch::TextureGammaCodeEmitter<Emitter> gamma(e);
+  const Value result = emit(gamma);
+  return std::format("\n{}\n{{\n{}\treturn {};\n}}\n", signature, lines, result);
+}
+
+/** The functions of the gamma curves that the component functions call. */
+std::string RenderGammaFunctions() {
+  using Gamma = fetch::TextureGammaCodeEmitter<Emitter>;
+  std::string out;
+  out += RenderGammaFunction("uint rexGammaByte(uint code)",
+                             [](Gamma& gamma) { return gamma.Byte(Value("code")); });
+  out += RenderGammaFunction("uint rexGammaUnit(uint unit)",
+                             [](Gamma& gamma) { return gamma.Unit(Value("unit")); });
+  out += RenderGammaFunction("uint rexGammaBytes(uint word)",
+                             [](Gamma& gamma) { return gamma.Bytes(Value("word")); });
+  out += RenderGammaFunction("uint rexGammaUnits(uint word)",
+                             [](Gamma& gamma) { return gamma.Units(Value("word")); });
+  out += RenderGammaFunction("uint rexGammaPairFraction(uint high, uint low)", [](Gamma& gamma) {
+    return gamma.PairFraction(Value("high"), Value("low"));
+  });
+  out += RenderGammaFunction("uint rexGammaPairInteger(uint high, uint low)", [](Gamma& gamma) {
+    return gamma.PairInteger(Value("high"), Value("low"));
+  });
+  out += RenderGammaFunction("uint rexGammaUnitFraction(uint value)",
+                             [](Gamma& gamma) { return gamma.UnitFraction(Value("value")); });
+  return out;
+}
+
+/** The name of the component function of a decode class, rexDecodeComponent and the class. */
+std::string GetComponentFunctionName(const DecodeFunction& function) {
+  constexpr std::string_view kTexelPrefix = "rexDecodeTexel";
+  return std::format("rexDecodeComponent{}", function.name.substr(kTexelPrefix.size()));
+}
+
+/** The function that decodes one component of a texel of a format of a decode class. */
+std::string RenderDecodeComponent(const DecodeFunction& function) {
+  std::string lines;
+  Emitter e(lines);
+  using Decoder = fetch::TexelDecodeCodeEmitter<Emitter, GammaCalls>;
+  const std::array<Value, 4> words = {"texel.x", "texel.y", "texel.z", "texel.w"};
+  const Decoder::ChannelField field = {Value("word"), Value("offset"), Value("width"),
+                                       Value("grid")};
+  const Value result = Decoder(e).DecodeComponent(
+      function.decode_class, words, field, Value("wWidth"), Value("gammaCurve"),
+      Value("positionOffset"), Value("sign"), Value("numberMode"));
+  return std::format(
+      "\nuint {}(uint4 texel, uint word, uint offset, uint width, uint grid, uint wWidth, uint "
+      "gammaCurve, uint positionOffset, uint sign, uint numberMode)\n"
+      "{{\n"
+      "{}"
+      "\treturn {};\n"
+      "}}\n",
+      GetComponentFunctionName(function), lines, result);
+}
+
+/**
+ * The function that decodes one texel of a format of a decode class. It calls the component
+ * function of the class for each component.
+ */
 std::string RenderDecodeTexel(const DecodeFunction& function) {
   std::string lines;
   Emitter e(lines);
@@ -194,27 +288,31 @@ std::string RenderDecodeTexel(const DecodeFunction& function) {
   const auto row_value = [&names](u32 index) -> Value {
     return names.emplace_back(std::format("rexTextureFormatRows[format][{}]", index));
   };
-  using Decoder = fetch::TexelDecodeCodeEmitter<Emitter>;
-  std::array<Decoder::ChannelField, 4> fields;
-  for (u32 component = 0; component < 4; ++component) {
-    const u32 first = kRowComponents + component * 4;
-    fields[component] = {row_value(first), row_value(first + 1), row_value(first + 2),
-                         row_value(first + 3)};
-  }
-  const std::array<Value, 4> words = {"texel.x", "texel.y", "texel.z", "texel.w"};
-  const std::array<Value, 4> signs = {"sign.x", "sign.y", "sign.z", "sign.w"};
+  using Decoder = fetch::TexelDecodeCodeEmitter<Emitter, GammaCalls>;
   Decoder decoder(e);
   const Value position_offset = decoder.PositionOffset(
       Value("position"), row_value(kRowPositionShift), row_value(kRowPositionFlip));
-  const std::array<Value, 4> result = decoder.Decode(function.decode_class, words, fields,
-                                                     position_offset, signs, Value("numberMode"));
+  const std::string component_function = GetComponentFunctionName(function);
+  constexpr std::array<std::string_view, 4> kSigns = {"sign.x", "sign.y", "sign.z", "sign.w"};
+  const Value w_width = row_value(kRowComponents + 3 * 4 + 2);
+  const Value gamma_curve = row_value(kRowGammaCurve);
+  std::array<std::string, 4> calls;
+  for (u32 component = 0; component < 4; ++component) {
+    const u32 first = kRowComponents + component * 4;
+    const Value offset =
+        decoder.GetComponentOffset(function.decode_class, component, position_offset);
+    calls[component] =
+        std::format("{}(texel, {}, {}, {}, {}, {}, {}, {}, {}, numberMode)", component_function,
+                    row_value(first), row_value(first + 1), row_value(first + 2),
+                    row_value(first + 3), w_width, gamma_curve, offset, kSigns[component]);
+  }
   return std::format(
       "\nuint4 {}(uint4 texel, uint format, uint position, uint4 sign, uint numberMode)\n"
       "{{\n"
       "{}"
       "\treturn uint4({}, {}, {}, {});\n"
       "}}\n",
-      function.name, lines, result[0], result[1], result[2], result[3]);
+      function.name, lines, calls[0], calls[1], calls[2], calls[3]);
 }
 
 std::string RenderFetchPoint2D() {
@@ -324,7 +422,9 @@ std::string RenderTextureTapFunctions() {
   out += RenderFormatRows();
   out += RenderPointTap("rexGetPointTap", false);
   out += RenderPointTap("rexGetPointTapUnnormalized", true);
+  out += RenderGammaFunctions();
   for (const DecodeFunction& function : kDecodeFunctions) {
+    out += RenderDecodeComponent(function);
     out += RenderDecodeTexel(function);
   }
   out += RenderFetchPoint2D();

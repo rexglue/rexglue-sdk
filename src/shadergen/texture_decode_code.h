@@ -23,6 +23,9 @@
 #include "xenos/shader/texture_format_row.h"
 #include "xenos/shader/vertex_fetch_code.h"
 
+#include "shadergen/texture_gamma_code.h"
+#include "shadergen/texture_video_code.h"
+
 namespace rex::gpu::fetch {
 
 /**
@@ -62,9 +65,10 @@ Emitter::Value EmitTextureSwizzle(Emitter& e,
  * Emits the decode of the stored bits of a texel to the float32 bits of the result components, in
  * integers, so the result doesn't depend on a host view format or a host conversion.
  *
- * The sign mode of a component is 0 for unsigned, 1 for signed and 2 for biased, and 3 reads as
- * unsigned. With u the bits of a channel of n bits, its value s is u, the two's complement value
- * or u - 2^(n-1). The number mode is 0 for a fraction and 1 for an integer.
+ * The sign mode of a component is 0 for unsigned, 1 for signed, 2 for biased and 3 for gamma.
+ * With u the bits of a channel of n bits, its value s is u, the two's complement value or
+ * u - 2^(n-1). The gamma sign mode takes the curve of the TextureGammaCurve of the format row, and
+ * a row with no curve reads as unsigned. The number mode is 0 for a fraction and 1 for an integer.
  *
  * In integer number mode every fixed point class gives s, cut toward zero to float32.
  *
@@ -78,12 +82,14 @@ Emitter::Value EmitTextureSwizzle(Emitter& e,
  * - Value HighestBit(Value), the index of the highest set bit, with any result for 0.
  *
  * The steps use alu::IntOp kAnd, kOr, kXor, kShiftLeft, kShiftRight, kAdd, kSubtract, kMin, kMax
- * and kSignedMax, and alu::IntCompare kEqual, kNotEqual, kLess and kGreater. Every shift is below
- * 32, and no step is a float operation.
+ * and kSignedMax, and alu::IntCompare kEqual, kNotEqual, kLess, kGreater and kSignedGreaterEqual.
+ * Every shift is below 32, and no step is a float operation.
  *
  * @tparam Emitter The emitter of a shader translator, or one that calculates on the CPU.
+ * @tparam Gamma The gamma curves, TextureGammaCodeEmitter or a type with its methods that calls
+ *     functions of the curves.
  */
-template <typename Emitter>
+template <typename Emitter, typename Gamma = TextureGammaCodeEmitter<Emitter>>
 class TexelDecodeCodeEmitter {
  public:
   using Value = Emitter::Value;
@@ -475,12 +481,98 @@ class TexelDecodeCodeEmitter {
   }
 
   /**
+   * Emits the decode of one result component of a texel.
+   *
+   * @param decode_class The decode class of the format. A class of a block format gives 0.
+   * @param words The four 32 bit words that the host view gives for the texel or its unit.
+   * @param field The field of the component in the row of the format.
+   * @param w_width The width of the w field of the row of the format.
+   * @param gamma_curve The TextureGammaCurve of the row of the format.
+   * @param position_offset The result of PositionOffset, or 0 for a field of a video format that
+   *     the texel in the pair doesn't move.
+   * @param sign The sign mode of the component.
+   * @param number_mode The number mode of the fetch constant.
+   * @return The float32 bits of the component, before the border color, the exponent bias and the
+   *     swizzle.
+   */
+  Value DecodeComponent(TextureDecodeClass decode_class, std::span<const Value, 4> words,
+                        const ChannelField& field, Value w_width, Value gamma_curve,
+                        Value position_offset, Value sign, Value number_mode) {
+    switch (decode_class) {
+      case TextureDecodeClass::kFixed:
+      case TextureDecodeClass::kVideo: {
+        const Value channel = Channel(words, field, position_offset);
+        const GammaFlags flags = GetGammaFlags(sign, gamma_curve, number_mode);
+        return GammaFixed(channel, field, sign, number_mode, flags);
+      }
+      case TextureDecodeClass::kFixedQuotient: {
+        const Value channel = Channel(words, field, position_offset);
+        const Value word = Word(words, field.word);
+        const GammaFlags flags = GetGammaFlags(sign, gamma_curve, number_mode);
+        return GammaQuotient(channel, word, field, w_width, sign, number_mode, flags);
+      }
+      case TextureDecodeClass::kFixed16: {
+        const Value channel = Channel(words, field, position_offset);
+        const GammaFlags flags = GetGammaFlags(sign, gamma_curve, number_mode);
+        return Gamma16(channel, sign, number_mode, flags);
+      }
+      case TextureDecodeClass::kFixed24: {
+        const Value channel = Channel(words, field, position_offset);
+        const Value fixed = FixedWide(channel, 24, sign, number_mode);
+        const Value word = With(alu::IntOp::kShiftLeft, channel, 8);
+        const GammaFlags flags = GetGammaFlags(sign, gamma_curve, number_mode);
+        return GammaWide(fixed, word, flags);
+      }
+      case TextureDecodeClass::kFixed32: {
+        const Value channel = Word(words, field.word);
+        const Value fixed = FixedWide(channel, 32, sign, number_mode);
+        const GammaFlags flags = GetGammaFlags(sign, gamma_curve, number_mode);
+        return GammaWide(fixed, channel, flags);
+      }
+      case TextureDecodeClass::kExpand: {
+        const Value channel = Channel(words, field, position_offset);
+        return Expand(channel, sign, number_mode);
+      }
+      case TextureDecodeClass::kFloat16: {
+        const Value channel = Channel(words, field, position_offset);
+        const GammaFlags flags = GetGammaFlags(sign, gamma_curve, number_mode);
+        const Value curved = GammaBits(channel, flags);
+        return float16::DecodeCodeEmitter(e_).Decode(curved);
+      }
+      case TextureDecodeClass::kFloat32: {
+        const Value channel = Word(words, field.word);
+        const GammaFlags flags = GetGammaFlags(sign, gamma_curve, number_mode);
+        return GammaBits(channel, flags);
+      }
+      case TextureDecodeClass::kDepthFloat: {
+        const Value channel = Channel(words, field, position_offset);
+        return DepthFloat(channel);
+      }
+      case TextureDecodeClass::kMPEG: {
+        const Value channel = Channel(words, field, position_offset);
+        const GammaFlags flags = GetGammaFlags(sign, gamma_curve, number_mode);
+        return MPEG(channel, sign, number_mode, flags);
+      }
+      case TextureDecodeClass::kDXT1:
+      case TextureDecodeClass::kDXT3:
+      case TextureDecodeClass::kDXT5:
+      case TextureDecodeClass::kDXN:
+      case TextureDecodeClass::kDXT3A:
+      case TextureDecodeClass::kDXT5A:
+      case TextureDecodeClass::kCTX1:
+        break;
+    }
+    return e_.Constant(0);
+  }
+
+  /**
    * Emits the decode of the four result components of one texel.
    *
-   * @param decode_class The decode class of the format. A class of a video or a block format
-   *     gives 0 in every component.
+   * @param decode_class The decode class of the format. A class of a block format gives 0 in every
+   *     component.
    * @param words The four 32 bit words that the host view gives for the texel or its unit.
    * @param fields The fields of components x to w of the row of the format.
+   * @param gamma_curve The TextureGammaCurve of the row of the format.
    * @param position_offset The result of PositionOffset.
    * @param signs The sign modes of components x to w.
    * @param number_mode The number mode of the fetch constant.
@@ -488,62 +580,33 @@ class TexelDecodeCodeEmitter {
    *     and the swizzle.
    */
   std::array<Value, 4> Decode(TextureDecodeClass decode_class, std::span<const Value, 4> words,
-                              std::span<const ChannelField, 4> fields, Value position_offset,
-                              std::span<const Value, 4> signs, Value number_mode) {
+                              std::span<const ChannelField, 4> fields, Value gamma_curve,
+                              Value position_offset, std::span<const Value, 4> signs,
+                              Value number_mode) {
     std::array<Value, 4> result = {};
     for (u32 component = 0; component < 4; ++component) {
-      const ChannelField& field = fields[component];
-      const Value sign = signs[component];
-      switch (decode_class) {
-        case TextureDecodeClass::kFixed: {
-          const Value channel = Channel(words, field, position_offset);
-          result[component] = Fixed(channel, field.width, field.grid, sign, number_mode);
-        } break;
-        case TextureDecodeClass::kFixedQuotient: {
-          const Value channel = Channel(words, field, position_offset);
-          result[component] = FixedQuotient(channel, field.width, sign, number_mode);
-        } break;
-        case TextureDecodeClass::kFixed16: {
-          const Value channel = Channel(words, field, position_offset);
-          result[component] = FixedWide(channel, 16, sign, number_mode);
-        } break;
-        case TextureDecodeClass::kFixed24: {
-          const Value channel = Channel(words, field, position_offset);
-          result[component] = FixedWide(channel, 24, sign, number_mode);
-        } break;
-        case TextureDecodeClass::kFixed32: {
-          const Value channel = Word(words, field.word);
-          result[component] = FixedWide(channel, 32, sign, number_mode);
-        } break;
-        case TextureDecodeClass::kExpand: {
-          const Value channel = Channel(words, field, position_offset);
-          result[component] = Expand(channel, sign, number_mode);
-        } break;
-        case TextureDecodeClass::kFloat16: {
-          const Value channel = Channel(words, field, position_offset);
-          result[component] = float16::DecodeCodeEmitter(e_).Decode(channel);
-        } break;
-        case TextureDecodeClass::kFloat32:
-          result[component] = Word(words, field.word);
-          break;
-        case TextureDecodeClass::kDepthFloat: {
-          const Value channel = Channel(words, field, position_offset);
-          result[component] = DepthFloat(channel);
-        } break;
-        case TextureDecodeClass::kMPEG:
-        case TextureDecodeClass::kVideo:
-        case TextureDecodeClass::kDXT1:
-        case TextureDecodeClass::kDXT3:
-        case TextureDecodeClass::kDXT5:
-        case TextureDecodeClass::kDXN:
-        case TextureDecodeClass::kDXT3A:
-        case TextureDecodeClass::kDXT5A:
-        case TextureDecodeClass::kCTX1:
-          result[component] = e_.Constant(0);
-          break;
-      }
+      const Value offset = GetComponentOffset(decode_class, component, position_offset);
+      result[component] = DecodeComponent(decode_class, words, fields[component], fields[3].width,
+                                          gamma_curve, offset, signs[component], number_mode);
     }
     return result;
+  }
+
+  /**
+   * Emits the position offset that DecodeComponent takes for one component.
+   *
+   * @param decode_class The decode class of the format.
+   * @param component The component, 0 to 3.
+   * @param position_offset The result of PositionOffset.
+   * @return The position offset, or 0 for a field of a video format that the texel in the pair
+   *     doesn't move.
+   */
+  Value GetComponentOffset(TextureDecodeClass decode_class, u32 component, Value position_offset) {
+    // Only the luma field of component y moves with the texel in the pair.
+    if (decode_class == TextureDecodeClass::kVideo && component != 1) {
+      return e_.Constant(0);
+    }
+    return position_offset;
   }
 
   /**
@@ -683,6 +746,443 @@ class TexelDecodeCodeEmitter {
     const Value is_one = e_.Compare(alu::IntCompare::kEqual, dividend, divisor);
     const Value unit = e_.Constant(kOne);
     return e_.Select(is_one, unit, below_one);
+  }
+
+  /** The values of the gamma sign mode of one component. */
+  struct GammaFlags {
+    /** A bool, true for the gamma sign mode. */
+    Value is_gamma_sign;
+    /** A bool, true for the gamma sign mode and a row with a curve. */
+    Value has_gamma;
+    /** A bool, true for TextureGammaCurve::kByte. */
+    Value is_byte_curve;
+    /** A bool, true for TextureGammaCurve::kUnit16. */
+    Value is_unit_curve;
+    /** A bool, true for the integer number mode. */
+    Value is_integer;
+  };
+
+  /**
+   * The values of the gamma sign mode of one component.
+   *
+   * @param sign The sign mode of the component.
+   * @param gamma_curve The TextureGammaCurve of the row of the format.
+   * @param number_mode The number mode of the fetch constant.
+   * @return The values.
+   */
+  GammaFlags GetGammaFlags(Value sign, Value gamma_curve, Value number_mode) {
+    const Value is_gamma_sign = IsWith(alu::IntCompare::kEqual, sign, 3);
+    const Value has_curve =
+        IsWith(alu::IntCompare::kNotEqual, gamma_curve, static_cast<u32>(TextureGammaCurve::kNone));
+    const Value has_gamma = e_.Logical(alu::BoolOp::kAnd, is_gamma_sign, has_curve);
+    const Value is_byte_curve =
+        IsWith(alu::IntCompare::kEqual, gamma_curve, static_cast<u32>(TextureGammaCurve::kByte));
+    const Value is_unit_curve =
+        IsWith(alu::IntCompare::kEqual, gamma_curve, static_cast<u32>(TextureGammaCurve::kUnit16));
+    const Value is_integer = IsWith(alu::IntCompare::kNotEqual, number_mode, 0);
+    return {is_gamma_sign, has_gamma, is_byte_curve, is_unit_curve, is_integer};
+  }
+
+  /**
+   * The float32 bits of a linear value in 255ths, 257 k + [k >= 128] in 65536ths or k.
+   *
+   * @param linear The linear value k in 255ths.
+   * @param is_integer A bool, true for the integer number mode.
+   * @return The float32 bits of the component.
+   */
+  Value Unsigned8(Value linear, Value is_integer) {
+    const Value shifted = With(alu::IntOp::kShiftLeft, linear, 8);
+    const Value scaled = e_.Int(alu::IntOp::kAdd, shifted, linear);
+    const Value upper = With(alu::IntOp::kShiftRight, linear, 7);
+    const Value number = e_.Int(alu::IntOp::kAdd, scaled, upper);
+    const Value fraction_base = e_.Constant(kUnitExponentBase - 16);
+    const Value fraction = Truncate(number, fraction_base);
+    const Value integer_base = e_.Constant(kUnitExponentBase);
+    const Value integer = Truncate(linear, integer_base);
+    return e_.Select(is_integer, integer, fraction);
+  }
+
+  /**
+   * The float32 bits of a 16 bit channel whose bytes took the 8 bit curve.
+   *
+   * @param high The linear value of the high byte in 255ths.
+   * @param low The linear value of the low byte in 255ths.
+   * @param is_integer A bool, true for the integer number mode.
+   * @return The float32 bits of the component.
+   */
+  Value Pair(Value high, Value low, Value is_integer) {
+    Gamma gamma(e_);
+    const Value fraction_number = gamma.PairFraction(high, low);
+    const Value fraction_base = e_.Constant(kUnitExponentBase - 16);
+    const Value fraction = Truncate(fraction_number, fraction_base);
+    const Value integer_number = gamma.PairInteger(high, low);
+    const Value integer_base = e_.Constant(kUnitExponentBase - 8);
+    const Value integer = Truncate(integer_number, integer_base);
+    return e_.Select(is_integer, integer, fraction);
+  }
+
+  /**
+   * The decode of a kFixed channel. In the gamma sign mode a channel of 1 to 8 bits expands to a
+   * byte and takes the 8 bit curve. The other widths follow the run-time, which converts them on
+   * load. With the byte curve, a channel of 10 or 11 bits at the top of 16 bits takes the 16 bit
+   * rule of the byte curve (texture_load_packed.hlsli). With the unit curve, a channel in 1020ths
+   * takes the unit curve (texture_load_packed.hlsli, texture_load.hlsli). Both give a fraction F
+   * in 65536ths. Integer number mode of those widths reads the UNORM16 view of F times 255, as the
+   * run-time does (texture_fixed_conversion.h).
+   *
+   * @param channel The bits of the channel.
+   * @param field The field of the component in the row of the format.
+   * @param sign The sign mode of the component.
+   * @param number_mode The number mode of the fetch constant.
+   * @param flags The values of the gamma sign mode of the component.
+   * @return The float32 bits of the component.
+   */
+  Value GammaFixed(Value channel, const ChannelField& field, Value sign, Value number_mode,
+                   const GammaFlags& flags) {
+    const Value normal = Fixed(channel, field.width, field.grid, sign, number_mode);
+    Gamma gamma(e_);
+
+    const Value eight = e_.Constant(8);
+    const Value left_distance = e_.Int(alu::IntOp::kSubtract, eight, field.width);
+    const Value left_count = With(alu::IntOp::kMin, left_distance, 31);
+    const Value left = e_.Int(alu::IntOp::kShiftLeft, channel, left_count);
+    const Value doubled_width = With(alu::IntOp::kShiftLeft, field.width, 1);
+    const Value right_distance = With(alu::IntOp::kSubtract, doubled_width, 8);
+    const Value right_count = With(alu::IntOp::kMin, right_distance, 31);
+    const Value right = e_.Int(alu::IntOp::kShiftRight, channel, right_count);
+    const Value repeated = e_.Int(alu::IntOp::kOr, left, right);
+    const Value full_byte = e_.Constant(255);
+    const Value expanded = e_.MultiplyLow(channel, full_byte);
+    const Value is_one_bit = IsWith(alu::IntCompare::kEqual, field.width, 1);
+    const Value code = e_.Select(is_one_bit, expanded, repeated);
+    const Value linear = gamma.Byte(code);
+    const Value byte_value = Unsigned8(linear, flags.is_integer);
+
+    const Value sixteen = e_.Constant(16);
+    const Value top_distance = e_.Int(alu::IntOp::kSubtract, sixteen, field.width);
+    const Value top_count = With(alu::IntOp::kMin, top_distance, 31);
+    const Value top = e_.Int(alu::IntOp::kShiftLeft, channel, top_count);
+    const Value high_code = With(alu::IntOp::kShiftRight, top, 8);
+    const Value high_masked = With(alu::IntOp::kAnd, high_code, 0xFF);
+    const Value high = gamma.Byte(high_masked);
+    const Value low_code = With(alu::IntOp::kAnd, top, 0xFF);
+    const Value low = gamma.Byte(low_code);
+    const Value pair_number = gamma.PairFraction(high, low);
+
+    const Value quadrupled = With(alu::IntOp::kShiftLeft, channel, 2);
+    const Value carry = With(alu::IntOp::kShiftRight, channel, 8);
+    const Value ten_bit = e_.Int(alu::IntOp::kSubtract, channel, carry);
+    const Value two_bit_scale = e_.Constant(340);
+    const Value two_bit = e_.MultiplyLow(channel, two_bit_scale);
+    const Value is_ten_bits = IsWith(alu::IntCompare::kEqual, field.width, 10);
+    const Value is_two_bits = IsWith(alu::IntCompare::kEqual, field.width, 2);
+    const Value wide_input = e_.Select(is_ten_bits, ten_bit, quadrupled);
+    const Value input = e_.Select(is_two_bits, two_bit, wide_input);
+    const Value unit = With(alu::IntOp::kShiftLeft, input, 6);
+    const Value unit_linear = gamma.Unit(unit);
+    const Value unit_number = gamma.UnitFraction(unit_linear);
+
+    const Value wide_number = e_.Select(flags.is_unit_curve, unit_number, pair_number);
+    const Value wide_base = e_.Constant(kUnitExponentBase - 16);
+    const Value wide_fraction = Truncate(wide_number, wide_base);
+    const Value is_above_half = IsWith(alu::IntCompare::kGreater, wide_number, 32768);
+    const Value one = e_.Constant(1);
+    const Value zero = e_.Constant(0);
+    const Value view_step = e_.Select(is_above_half, one, zero);
+    const Value view = e_.Int(alu::IntOp::kSubtract, wide_number, view_step);
+    const Value view_bits = UNorm16Bits(view);
+    const Value wide_integer = Times255(view_bits);
+    const Value wide = e_.Select(flags.is_integer, wide_integer, wide_fraction);
+    const Value is_narrow = IsWith(alu::IntCompare::kLess, field.width, 9);
+    const Value is_byte = e_.Logical(alu::BoolOp::kAnd, is_narrow, flags.is_byte_curve);
+    const Value gamma_value = e_.Select(is_byte, byte_value, wide);
+    return e_.Select(flags.has_gamma, gamma_value, normal);
+  }
+
+  /**
+   * The decode of a kFixedQuotient channel. In the gamma sign mode a field reads the byte that
+   * holds its lowest bit after the 8 bit curve, k.
+   * - The 2_10_10_10 layout, with a w field of 2 bits. Fraction number mode gives 4 k / 1023 in
+   *   the 10 bit fields and (k >> 6) / 3 in the 2 bit field, cut toward zero, and integer number
+   *   mode gives k.
+   * - The other layouts take the fraction of the run-time (texture_load_packed.hlsli,
+   *   texture_fixed_conversion.h), (k << (n - 8)) / (2^n - 1) rounded to nearest even, and
+   *   integer number mode gives k.
+   *
+   * @param channel The bits of the channel.
+   * @param word The stored 32 bit word that holds the field.
+   * @param field The field of the component in the row of the format.
+   * @param w_width The width of the w field of the row.
+   * @param sign The sign mode of the component.
+   * @param number_mode The number mode of the fetch constant.
+   * @param flags The values of the gamma sign mode of the component.
+   * @return The float32 bits of the component.
+   */
+  Value GammaQuotient(Value channel, Value word, const ChannelField& field, Value w_width,
+                      Value sign, Value number_mode, const GammaFlags& flags) {
+    const Value normal = FixedQuotient(channel, field.width, sign, number_mode);
+    const Value byte_index = With(alu::IntOp::kShiftRight, field.offset, 3);
+    const Value byte_shift = With(alu::IntOp::kShiftLeft, byte_index, 3);
+    const Value at_0 = e_.Int(alu::IntOp::kShiftRight, word, byte_shift);
+    const Value code = With(alu::IntOp::kAnd, at_0, 0xFF);
+    const Value linear = Gamma(e_).Byte(code);
+    const Value integer_base = e_.Constant(kUnitExponentBase);
+
+    const Value quadrupled = With(alu::IntOp::kShiftLeft, linear, 2);
+    // (k >> 6) / 3 is 341 (k >> 6) / 1023.
+    const Value two_bits = With(alu::IntOp::kShiftRight, linear, 6);
+    const Value two_bit_scale = e_.Constant(341);
+    const Value two_bit_dividend = e_.MultiplyLow(two_bits, two_bit_scale);
+    const Value is_two_bits = IsWith(alu::IntCompare::kEqual, field.width, 2);
+    const Value dividend = e_.Select(is_two_bits, two_bit_dividend, quadrupled);
+    const Value divisor = e_.Constant(1023);
+    const Value period = e_.Constant(10);
+    const Value truncated = Quotient(dividend, divisor, period, false);
+    const Value whole = Truncate(linear, integer_base);
+    const Value byte_value = e_.Select(flags.is_integer, whole, truncated);
+
+    const Value width_less_eight = With(alu::IntOp::kSubtract, field.width, 8);
+    const Value number_count = With(alu::IntOp::kMin, width_less_eight, 31);
+    const Value number = e_.Int(alu::IntOp::kShiftLeft, linear, number_count);
+    const Value nearest = QuotientNearest(number, field.width);
+    const Value field_value = e_.Select(flags.is_integer, whole, nearest);
+
+    const Value is_byte_layout = IsWith(alu::IntCompare::kEqual, w_width, 2);
+    const Value gamma_value = e_.Select(is_byte_layout, byte_value, field_value);
+    return e_.Select(flags.has_gamma, gamma_value, normal);
+  }
+
+  /**
+   * The float32 bits of u / 65535, rounded to nearest. The binary expansion is the 16 bits of u
+   * repeated, so no step divides.
+   *
+   * @param view The UNORM16 value u.
+   * @return The float32 bits, 0 for 0.
+   */
+  Value UNorm16Bits(Value view) {
+    const Value nonzero = With(alu::IntOp::kOr, view, 1);
+    const Value highest_bit = e_.HighestBit(nonzero);
+    const Value fifteen = e_.Constant(15);
+    const Value left_count = e_.Int(alu::IntOp::kSubtract, fifteen, highest_bit);
+    const Value left = e_.Int(alu::IntOp::kShiftLeft, view, left_count);
+    const Value right_count = With(alu::IntOp::kAdd, highest_bit, 1);
+    const Value right = e_.Int(alu::IntOp::kShiftRight, view, right_count);
+    const Value rotated_any = e_.Int(alu::IntOp::kOr, left, right);
+    const Value rotated = With(alu::IntOp::kAnd, rotated_any, 0xFFFF);
+    const Value exponent = With(alu::IntOp::kAdd, highest_bit, 111);
+    const Value exponent_field = With(alu::IntOp::kShiftLeft, exponent, 23);
+    const Value high = With(alu::IntOp::kShiftLeft, rotated, 8);
+    const Value low = With(alu::IntOp::kShiftRight, rotated, 8);
+    const Value mantissa_any = e_.Int(alu::IntOp::kOr, high, low);
+    const Value mantissa = With(alu::IntOp::kAnd, mantissa_any, 0x7FFFFF);
+    const Value round_at_0 = With(alu::IntOp::kShiftRight, rotated, 7);
+    const Value round = With(alu::IntOp::kAnd, round_at_0, 1);
+    const Value fields = e_.Int(alu::IntOp::kAdd, exponent_field, mantissa);
+    const Value bits = e_.Int(alu::IntOp::kAdd, fields, round);
+    const Value zero = e_.Constant(0);
+    const Value is_zero = e_.Compare(alu::IntCompare::kEqual, view, zero);
+    return e_.Select(is_zero, zero, bits);
+  }
+
+  /**
+   * The float32 bits of a positive float32 times 255, rounded to nearest even.
+   *
+   * @param bits The float32 bits, 0 or a positive normal number.
+   * @return The float32 bits of the product, 0 for 0.
+   */
+  Value Times255(Value bits) {
+    const Value exponent_at_0 = With(alu::IntOp::kShiftRight, bits, 23);
+    const Value exponent = With(alu::IntOp::kAnd, exponent_at_0, 0xFF);
+    const Value stored_mantissa = With(alu::IntOp::kAnd, bits, 0x7FFFFF);
+    const Value mantissa = With(alu::IntOp::kOr, stored_mantissa, 0x800000);
+    const Value shifted = With(alu::IntOp::kShiftLeft, mantissa, 8);
+    const Value product = e_.Int(alu::IntOp::kSubtract, shifted, mantissa);
+    const Value top = With(alu::IntOp::kShiftRight, product, 31);
+    const Value seven = e_.Constant(7);
+    const Value shift = e_.Int(alu::IntOp::kAdd, seven, top);
+    const Value quotient = e_.Int(alu::IntOp::kShiftRight, product, shift);
+    const Value one = e_.Constant(1);
+    const Value past_rest = e_.Int(alu::IntOp::kShiftLeft, one, shift);
+    const Value rest_mask = e_.Int(alu::IntOp::kSubtract, past_rest, one);
+    const Value rest = e_.Int(alu::IntOp::kAnd, product, rest_mask);
+    const Value half = e_.Int(alu::IntOp::kShiftRight, past_rest, one);
+    const Value is_above_half = e_.Compare(alu::IntCompare::kGreater, rest, half);
+    const Value is_half = e_.Compare(alu::IntCompare::kEqual, rest, half);
+    const Value odd = e_.Int(alu::IntOp::kAnd, quotient, one);
+    const Value zero = e_.Constant(0);
+    const Value is_odd = e_.Compare(alu::IntCompare::kNotEqual, odd, zero);
+    const Value is_tie_up = e_.Logical(alu::BoolOp::kAnd, is_half, is_odd);
+    const Value is_up = e_.Logical(alu::BoolOp::kOr, is_above_half, is_tie_up);
+    const Value round = e_.Select(is_up, one, zero);
+    const Value rounded = e_.Int(alu::IntOp::kAdd, quotient, round);
+    const Value raised_exponent = e_.Int(alu::IntOp::kAdd, exponent, shift);
+    const Value exponent_field = With(alu::IntOp::kShiftLeft, raised_exponent, 23);
+    const Value mantissa_field = With(alu::IntOp::kSubtract, rounded, 0x800000);
+    const Value result = e_.Int(alu::IntOp::kAdd, exponent_field, mantissa_field);
+    const Value is_zero = e_.Compare(alu::IntCompare::kEqual, bits, zero);
+    return e_.Select(is_zero, zero, result);
+  }
+
+  /**
+   * The float32 bits of n / (2^w - 1) for a width w of 10 or 11 and n below 2^w - 1, rounded to
+   * nearest. The binary expansion is the w bits of n repeated, so no step divides. Other inputs
+   * give an unused result with every shift below 32.
+   *
+   * @param number The integer n.
+   * @param width The width w.
+   * @return The float32 bits of the quotient, 0 for 0.
+   */
+  Value QuotientNearest(Value number, Value width) {
+    const Value nonzero = With(alu::IntOp::kOr, number, 1);
+    const Value highest_bit = e_.HighestBit(nonzero);
+    const Value width_less_one = With(alu::IntOp::kSubtract, width, 1);
+    const Value left_distance = e_.Int(alu::IntOp::kSubtract, width_less_one, highest_bit);
+    const Value left_count = With(alu::IntOp::kMin, left_distance, 31);
+    const Value left = e_.Int(alu::IntOp::kShiftLeft, number, left_count);
+    const Value right_distance = With(alu::IntOp::kAdd, highest_bit, 1);
+    const Value right_count = With(alu::IntOp::kMin, right_distance, 31);
+    const Value right = e_.Int(alu::IntOp::kShiftRight, number, right_count);
+    const Value rotated_any = e_.Int(alu::IntOp::kOr, left, right);
+    const Value one = e_.Constant(1);
+    const Value past_field = e_.Int(alu::IntOp::kShiftLeft, one, width);
+    const Value field_mask = e_.Int(alu::IntOp::kSubtract, past_field, one);
+    const Value rotated = e_.Int(alu::IntOp::kAnd, rotated_any, field_mask);
+    // The repeats at 24 - w, 24 - 2 w and 24 - 3 w fill the 24 bits of the mantissa.
+    const Value twenty_four = e_.Constant(24);
+    const Value first_count = e_.Int(alu::IntOp::kSubtract, twenty_four, width);
+    const Value first = e_.Int(alu::IntOp::kShiftLeft, rotated, first_count);
+    const Value second_count = e_.Int(alu::IntOp::kSubtract, first_count, width);
+    const Value second = e_.Int(alu::IntOp::kShiftLeft, rotated, second_count);
+    const Value third_distance = e_.Int(alu::IntOp::kSubtract, width, second_count);
+    const Value third_count = With(alu::IntOp::kMin, third_distance, 31);
+    const Value third = e_.Int(alu::IntOp::kShiftRight, rotated, third_count);
+    const Value first_two = e_.Int(alu::IntOp::kOr, first, second);
+    const Value repeated = e_.Int(alu::IntOp::kOr, first_two, third);
+    const Value mantissa = With(alu::IntOp::kAnd, repeated, 0x7FFFFF);
+    const Value round_distance = e_.Int(alu::IntOp::kSubtract, third_count, one);
+    const Value round_count = With(alu::IntOp::kMin, round_distance, 31);
+    const Value round_at_0 = e_.Int(alu::IntOp::kShiftRight, rotated, round_count);
+    const Value round = e_.Int(alu::IntOp::kAnd, round_at_0, one);
+    const Value base = e_.Constant(127);
+    const Value base_less_width = e_.Int(alu::IntOp::kSubtract, base, width);
+    const Value exponent = e_.Int(alu::IntOp::kAdd, base_less_width, highest_bit);
+    const Value exponent_field = With(alu::IntOp::kShiftLeft, exponent, 23);
+    const Value fields = e_.Int(alu::IntOp::kAdd, exponent_field, mantissa);
+    const Value bits = e_.Int(alu::IntOp::kAdd, fields, round);
+    const Value zero = e_.Constant(0);
+    const Value is_zero = e_.Compare(alu::IntCompare::kEqual, number, zero);
+    return e_.Select(is_zero, zero, bits);
+  }
+
+  /**
+   * The decode of a kFixed16 channel. In the gamma sign mode the byte curve takes each byte, and
+   * the unit curve takes the channel, then the 16 bit rule of each curve applies. Integer number
+   * mode gives the linear value h + l / 256 or L.
+   *
+   * @param channel The bits of the channel.
+   * @param sign The sign mode of the component.
+   * @param number_mode The number mode of the fetch constant.
+   * @param flags The values of the gamma sign mode of the component.
+   * @return The float32 bits of the component.
+   */
+  Value Gamma16(Value channel, Value sign, Value number_mode, const GammaFlags& flags) {
+    const Value normal = FixedWide(channel, 16, sign, number_mode);
+    Gamma gamma(e_);
+    const Value high_code = With(alu::IntOp::kShiftRight, channel, 8);
+    const Value high = gamma.Byte(high_code);
+    const Value low_code = With(alu::IntOp::kAnd, channel, 0xFF);
+    const Value low = gamma.Byte(low_code);
+    const Value pair = Pair(high, low, flags.is_integer);
+    const Value unit_linear = gamma.Unit(channel);
+    const Value unit_number = gamma.UnitFraction(unit_linear);
+    const Value fraction_base = e_.Constant(kUnitExponentBase - 16);
+    const Value unit_fraction = Truncate(unit_number, fraction_base);
+    const Value integer_base = e_.Constant(kUnitExponentBase - 4);
+    const Value unit_integer = Truncate(unit_linear, integer_base);
+    const Value unit = e_.Select(flags.is_integer, unit_integer, unit_fraction);
+    const Value gamma_value = e_.Select(flags.is_unit_curve, unit, pair);
+    return e_.Select(flags.has_gamma, gamma_value, normal);
+  }
+
+  /**
+   * The decode of a kFixed24 or kFixed32 channel in the gamma sign mode, by the rule of the
+   * run-time (texture_load_32_float.hlsli). Bytes 1 to 3 of the word take the byte curve, or both
+   * halves take the unit curve, giving c3, c2 and c1. The fraction F is
+   * min(65536, 257 c3 + c2 + (top bits of c3, c2 and c1 + 1) / 2) in 65536ths. Fraction number
+   * mode reads F and integer number mode reads 255 F, both in 65536ths.
+   *
+   * @param fixed The decode of the other sign modes.
+   * @param word The stored 32 bit word that holds the field.
+   * @param flags The values of the gamma sign mode of the component.
+   * @return The float32 bits of the component.
+   */
+  Value GammaWide(Value fixed, Value word, const GammaFlags& flags) {
+    Gamma gamma(e_);
+    const Value bytes = gamma.Bytes(word);
+    const Value units = gamma.Units(word);
+    const Value linear = e_.Select(flags.is_unit_curve, units, bytes);
+    const Value third = With(alu::IntOp::kShiftRight, linear, 24);
+    const Value third_shifted = With(alu::IntOp::kShiftLeft, third, 8);
+    const Value third_scaled = e_.Int(alu::IntOp::kAdd, third_shifted, third);
+    const Value second_at_0 = With(alu::IntOp::kShiftRight, linear, 16);
+    const Value second = With(alu::IntOp::kAnd, second_at_0, 0xFF);
+    const Value sum = e_.Int(alu::IntOp::kAdd, third_scaled, second);
+    const Value top_31 = With(alu::IntOp::kShiftRight, linear, 31);
+    const Value at_23 = With(alu::IntOp::kShiftRight, linear, 23);
+    const Value top_23 = With(alu::IntOp::kAnd, at_23, 1);
+    const Value at_15 = With(alu::IntOp::kShiftRight, linear, 15);
+    const Value top_15 = With(alu::IntOp::kAnd, at_15, 1);
+    const Value top_count = e_.Int(alu::IntOp::kAdd, top_31, top_23);
+    const Value top_all = e_.Int(alu::IntOp::kAdd, top_count, top_15);
+    const Value top_raised = With(alu::IntOp::kAdd, top_all, 1);
+    const Value rounding = With(alu::IntOp::kShiftRight, top_raised, 1);
+    const Value raised = e_.Int(alu::IntOp::kAdd, sum, rounding);
+    const Value number = With(alu::IntOp::kMin, raised, 65536);
+    const Value base = e_.Constant(kUnitExponentBase - 16);
+    const Value fraction = Truncate(number, base);
+    const Value number_shifted = With(alu::IntOp::kShiftLeft, number, 8);
+    const Value integer_number = e_.Int(alu::IntOp::kSubtract, number_shifted, number);
+    const Value integer = Truncate(integer_number, base);
+    const Value gamma_value = e_.Select(flags.is_integer, integer, fraction);
+    return e_.Select(flags.has_gamma, gamma_value, fixed);
+  }
+
+  /**
+   * The stored bits of a float channel after the curve of the gamma sign mode, the bits
+   * unchanged in the other sign modes.
+   *
+   * @param channel The bits of the channel.
+   * @param flags The values of the gamma sign mode of the component.
+   * @return The stored bits that the float decode reads.
+   */
+  Value GammaBits(Value channel, const GammaFlags& flags) {
+    Gamma gamma(e_);
+    const Value bytes = gamma.Bytes(channel);
+    const Value units = gamma.Units(channel);
+    const Value curved = e_.Select(flags.is_unit_curve, units, bytes);
+    return e_.Select(flags.has_gamma, curved, channel);
+  }
+
+  /**
+   * The decode of a kMPEG channel. The unsigned, signed and biased sign modes clamp the channel
+   * and read it with the 16 bit rules. The gamma sign mode reads the bytes of GammaBytesMPEG with
+   * the 16 bit rule of the byte curve.
+   *
+   * @param channel The bits of the channel.
+   * @param sign The sign mode of the component.
+   * @param number_mode The number mode of the fetch constant.
+   * @param flags The values of the gamma sign mode of the component.
+   * @return The float32 bits of the component.
+   */
+  Value MPEG(Value channel, Value sign, Value number_mode, const GammaFlags& flags) {
+    TextureVideoCodeEmitter<Emitter> video(e_);
+    const Value clamped = video.ClampMPEG(channel);
+    const Value normal = FixedWide(clamped, 16, sign, number_mode);
+    const Value bytes = video.GammaBytesMPEG(channel);
+    const Value high = With(alu::IntOp::kShiftRight, bytes, 8);
+    const Value low = With(alu::IntOp::kAnd, bytes, 0xFF);
+    const Value gamma_value = Pair(high, low, flags.is_integer);
+    return e_.Select(flags.is_gamma_sign, gamma_value, normal);
   }
 
   Emitter& e_;
