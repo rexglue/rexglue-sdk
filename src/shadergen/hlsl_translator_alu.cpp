@@ -112,6 +112,10 @@ void HLSLShaderTranslator::AddKill(const char* condition, std::vector<std::strin
   lines.push_back("}");
 }
 
+std::string HLSLShaderTranslator::CompareOperand(const std::string& value) const {
+  return flushes_compares_ ? std::format("rexFlush({})", value) : value;
+}
+
 std::string HLSLShaderTranslator::AddressFrom(const std::string& value, bool add_half) const {
   if (!add_half) {
     return std::format("rexAddress(floor({}))", value);
@@ -376,6 +380,13 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
       break;
     case AluVectorOpcode::kMax:
     case AluVectorOpcode::kMin:
+      if (flushes_compares_) {
+        Line(std::format("float4 va = {};", GetOperand(operands[0], 4)));
+        Line(std::format("float4 vb = {};", GetOperand(operands[1], 4)));
+        Line(std::format("v = select(rexFlush(va) {} rexFlush(vb), va, vb);",
+                         instr.vector_opcode == AluVectorOpcode::kMax ? ">=" : "<"));
+        break;
+      }
       Line(std::format("v = {}({}, {});",
                        instr.vector_opcode == AluVectorOpcode::kMax ? "rexMax" : "rexMin",
                        GetOperand(operands[0], 4), GetOperand(operands[1], 4)));
@@ -388,17 +399,17 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
       [[fallthrough]];
     case AluVectorOpcode::kSeq:
     case AluVectorOpcode::kSne:
-      Line(std::format("v = float4({} {} {});", GetOperand(operands[0], 4), op,
-                       GetOperand(operands[1], 4)));
+      Line(std::format("v = float4({} {} {});", CompareOperand(GetOperand(operands[0], 4)), op,
+                       CompareOperand(GetOperand(operands[1], 4))));
       break;
     case AluVectorOpcode::kFrc:
-      Line(std::format("v = frac({});", GetOperand(operands[0], 4)));
+      Line(std::format("v = frac({});", CompareOperand(GetOperand(operands[0], 4))));
       break;
     case AluVectorOpcode::kTrunc:
       Line(std::format("v = trunc({});", GetOperand(operands[0], 4)));
       break;
     case AluVectorOpcode::kFloor:
-      Line(std::format("v = floor({});", GetOperand(operands[0], 4)));
+      Line(std::format("v = floor({});", CompareOperand(GetOperand(operands[0], 4))));
       break;
     case AluVectorOpcode::kMad: {
       if (integer_sums_) {
@@ -419,8 +430,8 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
       const char* condition = instr.vector_opcode == AluVectorOpcode::kCndEq
                                   ? "=="
                                   : (instr.vector_opcode == AluVectorOpcode::kCndGe ? ">=" : ">");
-      Line(std::format("v = select({} {} 0.0, {}, {});", GetOperand(operands[0], 4), condition,
-                       GetOperand(operands[1], 4), GetOperand(operands[2], 4)));
+      Line(std::format("v = select({} {} 0.0, {}, {});", CompareOperand(GetOperand(operands[0], 4)),
+                       condition, GetOperand(operands[1], 4), GetOperand(operands[2], 4)));
       break;
     }
     case AluVectorOpcode::kDp4:
@@ -458,10 +469,18 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
       break;
     }
     case AluVectorOpcode::kCube:
+      if (flushes_compares_) {
+        // The compares read the flushed components and the results the components as they are.
+        Line(std::format("float4 va = float4(({}).zwx, 0.0);", GetOperand(operands[0], 4)));
+        Line(std::format("v = cube(va, rexFlush(va), {});",
+                         is_exact_ ? "asfloat(rexMulBits(asuint(va), asuint((2.0).xxxx))).xyz"
+                                   : "va.xyz * 2.0"));
+        break;
+      }
       Line(std::format("v = cube(float4(({}).zwx, 0.0));", GetOperand(operands[0], 4)));
       break;
     case AluVectorOpcode::kMax4: {
-      Line(std::format("float4 va = {};", GetOperand(operands[0], 4)));
+      Line(std::format("float4 va = {};", CompareOperand(GetOperand(operands[0], 4))));
       // The run-time takes the host maximum of each source component once, in component order.
       const char* const maximum = is_exact_ ? "rexMaxNum" : "max";
       std::string largest;
@@ -485,8 +504,10 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
     case AluVectorOpcode::kSetpGePush: {
       Line(std::format("float4 va = {};", GetOperand(operands[0], 4)));
       Line(std::format("float4 vb = {};", GetOperand(operands[1], 4)));
-      Line(std::format("bool vp = va.w == 0.0 && vb.w {} 0.0;", op));
-      Line(std::format("v = (((va.x == 0.0 && vb.x {} 0.0) ? -1.0 : va.x) + 1.0).xxxx;", op));
+      Line(std::format("bool vp = {} == 0.0 && {} {} 0.0;", CompareOperand("va.w"),
+                       CompareOperand("vb.w"), op));
+      Line(std::format("v = ((({} == 0.0 && {} {} 0.0) ? -1.0 : va.x) + 1.0).xxxx;",
+                       CompareOperand("va.x"), CompareOperand("vb.x"), op));
       commit.push_back("p0 = vp;");
       break;
     }
@@ -494,8 +515,8 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
     case AluVectorOpcode::kKillGt:
     case AluVectorOpcode::kKillGe:
     case AluVectorOpcode::kKillNe:
-      Line(std::format("bool vk = any({} {} {});", GetOperand(operands[0], 4), op,
-                       GetOperand(operands[1], 4)));
+      Line(std::format("bool vk = any({} {} {});", CompareOperand(GetOperand(operands[0], 4)), op,
+                       CompareOperand(GetOperand(operands[1], 4))));
       Line("v = (vk ? 1.0 : 0.0).xxxx;");
       AddKill("vk", commit);
       break;
@@ -507,7 +528,8 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
     case AluVectorOpcode::kMaxA:
       Line(std::format("float4 va = {};", GetOperand(operands[0], 4)));
       Line(std::format("float4 vb = {};", GetOperand(operands[1], 4)));
-      Line("v = rexMax(va, vb);");
+      Line(flushes_compares_ ? "v = select(rexFlush(va) >= rexFlush(vb), va, vb);"
+                             : "v = rexMax(va, vb);");
       commit.push_back("a0 = " + AddressFrom("va.w", true) + ";");
       break;
     default:
@@ -577,25 +599,35 @@ void HLSLShaderTranslator::EmitScalarOperation(const ParsedALUInstruction& instr
       break;
     case AluScalarOpcode::kMulsPrev2: {
       const std::string b = second();
-      // The console reads a denormal b as a zero, which the exact mode tests on the exponent bits.
-      const std::string denormal_test =
-          is_exact_ ? std::format(" && (asuint({}) & 0x7F800000u) != 0u", b) : std::string();
       Line(std::format(
-          "s = (ps > -REX_FLT_MAX && {} > 0.0{}) ? {} : -REX_FLT_MAX;", b, denormal_test,
+          "s = (ps > -REX_FLT_MAX && {} > 0.0) ? {} : -REX_FLT_MAX;", CompareOperand(b),
           integer_sums_ ? product(first_bits(), "asuint(ps)") : host_product(first(), "ps")));
       break;
     }
     case AluScalarOpcode::kMaxs:
     case AluScalarOpcode::kMins:
+      if (flushes_compares_) {
+        Line(std::format("float sa = {};", first()));
+        Line(std::format("float sb = {};", second()));
+        Line(std::format("s = select(rexFlush(sa) {} rexFlush(sb), sa, sb);",
+                         instr.scalar_opcode == AluScalarOpcode::kMaxs ? ">=" : "<"));
+        break;
+      }
       Line(std::format("s = {}({}, {});",
                        instr.scalar_opcode == AluScalarOpcode::kMaxs ? "rexMax" : "rexMin", first(),
                        second()));
       break;
     case AluScalarOpcode::kMaxAs:
     case AluScalarOpcode::kMaxAsf: {
+      const bool adds_half = instr.scalar_opcode == AluScalarOpcode::kMaxAs;
       Line(std::format("float sa = {};", first()));
-      Line(std::format("s = rexMax(sa, {});", second()));
-      commit.push_back("a0 = " + AddressFrom("sa", instr.scalar_opcode == AluScalarOpcode::kMaxAs) +
+      if (flushes_compares_) {
+        Line(std::format("float sb = {};", second()));
+        Line("s = select(rexFlush(sa) >= rexFlush(sb), sa, sb);");
+      } else {
+        Line(std::format("s = rexMax(sa, {});", second()));
+      }
+      commit.push_back("a0 = " + AddressFrom(adds_half ? "sa" : CompareOperand("sa"), adds_half) +
                        ";");
       break;
     }
@@ -603,16 +635,16 @@ void HLSLShaderTranslator::EmitScalarOperation(const ParsedALUInstruction& instr
     case AluScalarOpcode::kSgts:
     case AluScalarOpcode::kSges:
     case AluScalarOpcode::kSnes:
-      Line(std::format("s = ({} {} 0.0) ? 1.0 : 0.0;", first(), op));
+      Line(std::format("s = ({} {} 0.0) ? 1.0 : 0.0;", CompareOperand(first()), op));
       break;
     case AluScalarOpcode::kFrcs:
-      Line(std::format("s = frac({});", first()));
+      Line(std::format("s = frac({});", CompareOperand(first())));
       break;
     case AluScalarOpcode::kTruncs:
       Line(std::format("s = trunc({});", first()));
       break;
     case AluScalarOpcode::kFloors:
-      Line(std::format("s = floor({});", first()));
+      Line(std::format("s = floor({});", CompareOperand(first())));
       break;
     case AluScalarOpcode::kExp:
       Line(std::format("s = rexReduceFloatPrecision(exp2({}));", first()));
@@ -645,14 +677,14 @@ void HLSLShaderTranslator::EmitScalarOperation(const ParsedALUInstruction& instr
     case AluScalarOpcode::kSetpNe:
     case AluScalarOpcode::kSetpGt:
     case AluScalarOpcode::kSetpGe:
-      Line(std::format("bool sp = {} {} 0.0;", first(), op));
+      Line(std::format("bool sp = {} {} 0.0;", CompareOperand(first()), op));
       Line("s = sp ? 0.0 : 1.0;");
       commit.push_back("p0 = sp;");
       break;
     case AluScalarOpcode::kSetpInv:
       Line(std::format("float sa = {};", first()));
-      Line("bool sp = sa == 1.0;");
-      Line("s = sp ? 0.0 : ((sa == 0.0) ? 1.0 : sa);");
+      Line(std::format("bool sp = {} == 1.0;", CompareOperand("sa")));
+      Line(std::format("s = sp ? 0.0 : (({} == 0.0) ? 1.0 : sa);", CompareOperand("sa")));
       commit.push_back("p0 = sp;");
       break;
     case AluScalarOpcode::kSetpPop:
@@ -667,7 +699,7 @@ void HLSLShaderTranslator::EmitScalarOperation(const ParsedALUInstruction& instr
       break;
     case AluScalarOpcode::kSetpRstr:
       Line(std::format("float sa = {};", first()));
-      Line("bool sp = sa == 0.0;");
+      Line(std::format("bool sp = {} == 0.0;", CompareOperand("sa")));
       Line("s = sp ? 0.0 : sa;");
       commit.push_back("p0 = sp;");
       break;
@@ -676,7 +708,7 @@ void HLSLShaderTranslator::EmitScalarOperation(const ParsedALUInstruction& instr
     case AluScalarOpcode::kKillsGe:
     case AluScalarOpcode::kKillsNe:
     case AluScalarOpcode::kKillsOne:
-      Line(std::format("bool sk = {} {} {};", first(),
+      Line(std::format("bool sk = {} {} {};", CompareOperand(first()),
                        instr.scalar_opcode == AluScalarOpcode::kKillsOne ? "==" : op,
                        instr.scalar_opcode == AluScalarOpcode::kKillsOne ? "1.0" : "0.0"));
       Line("s = sk ? 1.0 : 0.0;");

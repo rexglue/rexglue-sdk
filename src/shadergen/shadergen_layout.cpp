@@ -940,8 +940,15 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
                              "it or defines the names the emitted files use.",
                              &ShaderBindingLayout::header));
     list.push_back(BoolKey("exact_arithmetic",
-                           "Selects the console arithmetic in both stages. Off, the arithmetic "
-                           "equals that of the run-time translators.",
+                           "Selects the console arithmetic in both stages. Without it, the emitted "
+                           "arithmetic equals that of the run-time translators. A vertex shader "
+                           "computes sums, products and dot products bit for bit as the console "
+                           "does and reads a denormal compare operand as zero, and a pixel shader "
+                           "computes them with host float operations and compares the host values. "
+                           "With it, a pixel shader computes them bit for bit too and reads a "
+                           "denormal compare operand as zero. Operand absolute value and negation "
+                           "then change the float bits, and the address register, muls_prev2 and "
+                           "max4 follow the console rules.",
                            &ShaderBindingLayout::exact_arithmetic));
     list.push_back(BoolKey("trim_output",
                            "Leaves out registers, components and constants nothing reads. False "

@@ -79,6 +79,7 @@ constexpr Op kOps[] = {
     {"mad", OpForm::kVector, AluVectorOpcode::kMad},
     {"max", OpForm::kVector, AluVectorOpcode::kMax},
     {"min", OpForm::kVector, AluVectorOpcode::kMin},
+    {"cube", OpForm::kVector, AluVectorOpcode::kCube},
     {"seq", OpForm::kVector, AluVectorOpcode::kSeq},
     {"sgt", OpForm::kVector, AluVectorOpcode::kSgt},
     {"sge", OpForm::kVector, AluVectorOpcode::kSge},
@@ -416,9 +417,8 @@ REX_TEST_CASE("A-DENORM: emitted sums and products flush denormals as the consol
 
 REX_TEST_CASE("A-COMPARE: emitted compares against the console records on the software device",
               "[gpu][hlsl][console]") {
-  // The emitted compares are host compares. They read a denormal as a zero, as the console does,
-  // only on a host that flushes denormals, which the software device is. The records with a
-  // denormal compare operand depend on that until the compare flush is emitted.
+  // The compares read their operands through rexFlush, so a denormal is a zero on every host. The
+  // records with a denormal compare operand count how many of them test that.
   constexpr u32 kMatched = 2155;
   constexpr u32 kDifferent = 0;
   constexpr u32 kWithDenormalOperand = 823;
@@ -444,8 +444,8 @@ REX_TEST_CASE("A-COMPARE: emitted compares against the console records on the so
 
 REX_TEST_CASE("A-MAXMIN: emitted max and min against the console records on the software device",
               "[gpu][hlsl][console]") {
-  // As A-COMPARE. The compare of max and min is a host compare and the result is a select of the
-  // operand bits.
+  // As A-COMPARE. The compare reads the flushed operands and the result is a select of the
+  // unflushed operand bits.
   constexpr u32 kMatched = 1733;
   constexpr u32 kDifferent = 0;
   constexpr u32 kWithDenormalOperand = 298;
@@ -462,6 +462,69 @@ REX_TEST_CASE("A-MAXMIN: emitted max and min against the console records on the 
     INFO(score.misses);
     CHECK(score.total == kMatched + kDifferent);
     CHECK(score.matched == kMatched);
+  }
+}
+
+REX_TEST_CASE("An emitted max and min return the unflushed operand bits of a denormal and a zero",
+              "[gpu][hlsl][console]") {
+  struct Case {
+    const char* op;
+    u32 a;
+    u32 b;
+    u32 expected;
+  };
+  // The compare reads a denormal as a zero of its sign and the result is the operand itself.
+  const Case cases[] = {
+      {"max", 0x00000001, 0x80000000, 0x00000001},  {"max", 0x80000000, 0x00000001, 0x80000000},
+      {"max", 0x80000001, 0x00000000, 0x80000001},  {"min", 0x80000001, 0x00000000, 0x00000000},
+      {"min", 0x00000000, 0x80000001, 0x80000001},  {"min", 0x00000001, 0x80000000, 0x80000000},
+      {"maxs", 0x00000001, 0x80000000, 0x00000001}, {"mins", 0x00000000, 0x80000001, 0x80000001},
+  };
+  struct Mode {
+    bool is_exact;
+    Stage stage;
+  };
+  for (const Mode mode :
+       {Mode{true, Stage::kVertex}, Mode{true, Stage::kPixel}, Mode{false, Stage::kVertex}}) {
+    HLSLStageRunner runner(mode.is_exact);
+    for (const Case& test : cases) {
+      const std::array<OpInputs, 1> inputs = {OpInputs{test.a, test.b, 0, 0, 0, 0, 0, 0}};
+      const std::vector<u32> actual = RunOp(runner, mode.stage, FindOp(test.op), inputs);
+      INFO(GetStageName(mode.stage) << " " << test.op << " a " << std::format("{:08X}", test.a)
+                                    << " b " << std::format("{:08X}", test.b));
+      REQUIRE(actual.size() == 1);
+      CHECK(actual[0] == test.expected);
+    }
+  }
+}
+
+REX_TEST_CASE("An emitted cube of normal numbers gives the same bits in every mode and stage",
+              "[gpu][hlsl]") {
+  constexpr u32 kNormals[] = {0x3F800000, 0xBF800000, 0x3F000000, 0xBE800000,
+                              0x40400000, 0xC0E00000, 0x3FC00000, 0xBFA00000};
+  std::vector<OpInputs> records;
+  for (const u32 x : kNormals) {
+    for (const u32 y : kNormals) {
+      for (const u32 z : kNormals) {
+        records.push_back({x, y, z, 0, 0, 0, 0, 0});
+      }
+    }
+  }
+  HLSLStageRunner plain(false);
+  const std::vector<u32> reference = RunOp(plain, Stage::kPixel, FindOp("cube"), records);
+  HLSLStageRunner exact(true);
+  for (const bool is_exact : {false, true}) {
+    HLSLStageRunner& runner = is_exact ? exact : plain;
+    for (const Stage stage : {Stage::kVertex, Stage::kPixel}) {
+      const std::vector<u32> actual = RunOp(runner, stage, FindOp("cube"), records);
+      REQUIRE(actual.size() == reference.size());
+      u32 different = 0;
+      for (size_t i = 0; i < actual.size(); ++i) {
+        different += actual[i] != reference[i];
+      }
+      INFO(GetStageName(stage) << (is_exact ? " exact" : " plain"));
+      CHECK(different == 0);
+    }
   }
 }
 

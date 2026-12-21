@@ -62,6 +62,10 @@ REX_TEST_CASE("The reference header defines every name the translator documents"
                            "rexMax",
                            "rexMin",
                            "float rexMaxNum(",
+                           "uint rexFlushBits(",
+                           "uint4 rexFlushBits(",
+                           "float rexFlush(",
+                           "float4 rexFlush(",
                            "float rexReduceFloatPrecision(",
                            "float rexLogc(",
                            "float rexRcpc(",
@@ -674,7 +678,7 @@ REX_TEST_CASE("An operand that is a literal is written as the number",
   whole.src1_temp = false;
   const Emitted all = EmitTrimmed(Two(whole, ReadToPosition(2)), fixture);
   REQUIRE(all.ok);
-  CHECK_STATEMENT(all.text, "r2.xyzw = rexMax(float4(0.5f, 0.25f, 2.0f, -3.0f), r1);");
+  CHECK_STATEMENT(all.text, "float4 va = float4(0.5f, 0.25f, 2.0f, -3.0f);");
   CHECK_LACKS(all.text, "c20");
 
   // A swizzle, a negate and an absolute value are applied to the number.
@@ -685,7 +689,8 @@ REX_TEST_CASE("An operand that is a literal is written as the number",
   one.src3_negate = true;
   const Emitted scalar = EmitTrimmed(Two(one, ReadToPosition(2)), fixture);
   REQUIRE(scalar.ok);
-  CHECK_STATEMENT(scalar.text, "r2.x = rexMax(3.0f, -0.25f);");
+  CHECK_STATEMENT(scalar.text, "float sa = 3.0f;");
+  CHECK_STATEMENT(scalar.text, "float sb = -0.25f;");
   CHECK_LACKS(scalar.text, "c20");
 }
 
@@ -747,8 +752,8 @@ REX_TEST_CASE("A folded literal is a 32 bit float in every helper", "[gpu][shade
   const Case cases[] = {
       {AluVectorOpcode::kMul,
        "r2.xyzw = asfloat(rexMulBits(asuint(float4(0.5f, 0.25f, 2.0f, -3.0f)), asuint(r1)));"},
-      {AluVectorOpcode::kMax, "r2.xyzw = rexMax(float4(0.5f, 0.25f, 2.0f, -3.0f), r1);"},
-      {AluVectorOpcode::kMin, "r2.xyzw = rexMin(float4(0.5f, 0.25f, 2.0f, -3.0f), r1);"},
+      {AluVectorOpcode::kMax, "float4 va = float4(0.5f, 0.25f, 2.0f, -3.0f);"},
+      {AluVectorOpcode::kMin, "float4 va = float4(0.5f, 0.25f, 2.0f, -3.0f);"},
   };
   for (const Case& test : cases) {
     INFO(test.expected);

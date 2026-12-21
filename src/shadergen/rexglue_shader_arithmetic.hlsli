@@ -52,7 +52,7 @@ void rexAlphaTestCompare(uint function, float reference, float alpha)
 
 #define rexAlphaTest(alpha) rexAlphaTestCompare(g_AlphaTestFunction, g_AlphaTestReference, (alpha))
 
-float4 cube(float4 value)
+float4 cube(float4 value, float4 compare, float3 twice)
 {
     float x = value.x;
     float y = value.y;
@@ -60,32 +60,41 @@ float4 cube(float4 value)
     float t;
     float s;
     float major;
+    float doubled;
     float face;
-    if (abs(z) >= abs(x) && abs(z) >= abs(y))
+    if (abs(compare.z) >= abs(compare.x) && abs(compare.z) >= abs(compare.y))
     {
         t = -y;
-        s = z < 0.0 ? -x : x;
+        s = compare.z < 0.0 ? -x : x;
         major = z;
-        face = z < 0.0 ? 5.0 : 4.0;
+        doubled = twice.z;
+        face = compare.z < 0.0 ? 5.0 : 4.0;
     }
-    else if (abs(y) >= abs(x))
+    else if (abs(compare.y) >= abs(compare.x))
     {
-        t = y < 0.0 ? -z : z;
+        t = compare.y < 0.0 ? -z : z;
         s = x;
         major = y;
-        face = y < 0.0 ? 3.0 : 2.0;
+        doubled = twice.y;
+        face = compare.y < 0.0 ? 3.0 : 2.0;
     }
     else
     {
         t = -y;
-        s = x < 0.0 ? z : -z;
+        s = compare.x < 0.0 ? z : -z;
         major = x;
-        face = x < 0.0 ? 1.0 : 0.0;
+        doubled = twice.x;
+        face = compare.x < 0.0 ? 1.0 : 0.0;
     }
-    float doubled = max(min(2.0 * major, REX_FLT_MAX), -REX_FLT_MAX);
+    doubled = max(min(doubled, REX_FLT_MAX), -REX_FLT_MAX);
     doubled = abs(major) <= REX_FLT_MAX ? doubled : major;
     doubled = major == 0.0 ? 0.0 : doubled;
     return float4(t, s, doubled, face);
+}
+
+float4 cube(float4 value)
+{
+    return cube(value, value, value.xyz * 2.0);
 }
 
 template<typename T> T rexMul(T a, T b)

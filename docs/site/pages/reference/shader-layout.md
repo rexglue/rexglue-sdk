@@ -17,7 +17,7 @@ Every key is optional. A key that is missing keeps its reference value, and a ke
 | Key | Default | Meaning |
 |---|---|---|
 | `header` | `rexglue_shader.hlsli` | The file every emitted shader includes. The command serves the reference header as `rexglue_shader.hlsli`. A project header includes it or defines the [names the emitted files use](#names-the-header-provides). |
-| `exact_arithmetic` | `false` | Selects the console arithmetic in both stages. Without it, the emitted arithmetic equals that of the run-time translators. A vertex shader computes sums, products and dot products bit for bit as the console does, and a pixel shader computes them with host float operations. With it, a pixel shader computes them bit for bit too. Operand absolute value and negation then change the float bits, and the address register, `muls_prev2` and `max4` follow the console rules. |
+| `exact_arithmetic` | `false` | Selects the console arithmetic in both stages. Without it, the emitted arithmetic equals that of the run-time translators. A vertex shader computes sums, products and dot products bit for bit as the console does and reads a denormal compare operand as zero, and a pixel shader computes them with host float operations and compares the host values. With it, a pixel shader computes them bit for bit too and reads a denormal compare operand as zero. Operand absolute value and negation then change the float bits, and the address register, `muls_prev2` and `max4` follow the console rules. |
 | `trim_output` | `true` | Leaves out registers and components nothing reads, constants nothing uses and the temporaries of an instruction that writes one value. The shader computes the same values. `false` emits every instruction as the hardware executes it, for comparing outputs. |
 | `bool_macro` | `BOOL_BIT` | The macro that tests a bool constant by its index in the unified file of 256 bools. Vertex bools are 0 to 127 and pixel bools 128 to 255. |
 | `loop_constant_expression` | empty | The `int4` expression for a loop constant the shader does not define as a literal. `{index}` is replaced by the register index. When empty, a shader that reads such a loop constant is refused. |
@@ -392,9 +392,10 @@ The emitted files rely on these names, and the reference header defines all of t
   - `rexLogc`, `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc`, `rexRsqf` and `rexReduceFloatPrecision`
   - `rexAddBits`, `rexMulBits`, `rexMadBits`, `rexDot2Bits`, `rexDot3Bits` and `rexDot4Bits`, which take and return the bits of floats as `uint`
   - `rexFloat16DecodeBits`, which turns the bits of a 16 bit float into the bits of a 32 bit float as the console does
+  - `rexFlushBits` and `rexFlush`, which turn a denormal into a zero of the same sign as the console does before a compare
 - `tfetch2DLod`, `tfetch3DLod` and `tfetchCubeLod`, which take an explicit LOD as their last argument, and `tfetch2DBias`, `tfetch3DBias` and `tfetchCubeBias`, which take a bias of the computed LOD. See [Texture LOD](#texture-lod).
 
-`cube` returns the console result, the two face coordinates, twice the major axis and the face index, and `tfetchCube` rebuilds the direction from them. A shader can change the coordinates between the two, as on the console.
+`cube` returns the console result, the two face coordinates, twice the major axis and the face index, and `tfetchCube` rebuilds the direction from them. The emitted shaders call the form `cube(value, compare, twice)`, which picks the face from `compare`, the components after the flush, and takes the coordinates and twice the major axis from `value` and `twice`. A shader can change the coordinates between the two, as on the console.
 
 A 3D fetch reads a stacked texture unless the dimension field of its texture fetch constant states a 3D texture. It then reads `g_Texture2DArrayDescriptorHeap` at the slot of the 3D table and takes the layer that holds the coordinate, with no blend to the next layer. On Vulkan that heap is binding 1 of set 1, so the shaders use four descriptor sets. The shader applies no wrap mode or border across layers, so the host refuses a stacked texture whose fetch constant asks for one.
 

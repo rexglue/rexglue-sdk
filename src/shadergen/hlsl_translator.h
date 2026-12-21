@@ -36,7 +36,7 @@ namespace rex::gpu {
  * of the stamp of a manifest build, which builds the shader cache again when the stamp holds
  * another number. A change to the emitted text or to the reference header raises it.
  */
-inline constexpr u32 kHLSLTranslatorRevision = 4;
+inline constexpr u32 kHLSLTranslatorRevision = 5;
 
 /**
  * Translates a compiled shader to HLSL text for DXC. The translator knows what the shader does and
@@ -72,17 +72,18 @@ inline constexpr u32 kHLSLTranslatorRevision = 4;
  *   from the 3D table and indexes the 2D array heap, and the layer is the z coordinate times the
  *   layers of the texture plus the z offset, rounded down.
  * - The function `cube`, which returns the console result of the cube operation. The result holds
- *   the T and the S coordinate, twice the major axis and the face. `tfetchCube` takes S plus 1 and
- *   T plus 1 over the major axis and the face, as the console fetch does, and rebuilds the
- *   direction from them.
+ *   the T and the S coordinate, twice the major axis and the face. The emitted shaders call the
+ *   form with three arguments, which picks the face from the flushed components. `tfetchCube`
+ *   takes S plus 1 and T plus 1 over the major axis and the face, as the console fetch does, and
+ *   rebuilds the direction from them.
  * - The functions `tfetch2DLod`, `tfetch3DLod` and `tfetchCubeLod`, which sample at an explicit
  *   LOD, and `tfetch2DBias`, `tfetch3DBias` and `tfetchCubeBias`, which add a bias to the computed
  *   LOD. The LOD or the bias is the last argument.
  * - The functions `rexMul`, `rexMax`, `rexMin`, `rexMaxNum`, `rexReduceFloatPrecision`, `rexLogc`,
  *   `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc`, `rexRsqf` and `rexAddress`, and `rexAddBits`,
- *   `rexMulBits`, `rexMadBits`, `rexDot2Bits`, `rexDot3Bits`, `rexDot4Bits` and
- *   `rexFloat16DecodeBits`, which take and return float bits. The stage, the vertex formats and
- *   `exact_arithmetic` select which of them a shader calls.
+ *   `rexMulBits`, `rexMadBits`, `rexDot2Bits`, `rexDot3Bits`, `rexDot4Bits`,
+ *   `rexFloat16DecodeBits` and `rexFlushBits`, which take and return float bits, and `rexFlush`.
+ *   The stage, the vertex formats and `exact_arithmetic` select which of them a shader calls.
  *
  * A vertex shader starts with the vertex index of the console in component x of register 0, as a
  * float. The index is `SV_VertexID` plus `g_VertexIndexOffset`, cut to 24 bits and limited to the
@@ -353,6 +354,8 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   [[nodiscard]] std::string GetOperandBits(const InstructionOperand& operand, u32 component_count);
   [[nodiscard]] std::string GetOperandComponentBits(const InstructionOperand& operand, u32 index);
   [[nodiscard]] std::string AddressFrom(const std::string& value, bool add_half) const;
+  /** The operand a compare reads, with the denormal flush where the shader flushes compares. */
+  [[nodiscard]] std::string CompareOperand(const std::string& value) const;
   /**
    * Adds the lines that kill the pixel when a condition holds. Direct3D 12 discards in place. On
    * Vulkan the lines set `pixelKilled`, and the end of the shader discards, to keep the pixel
@@ -423,6 +426,8 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   /** True when sums and products are the integer functions, in a vertex shader and in exact mode.
    */
   bool integer_sums_ = false;
+  /** True when compares read operands the console flush turns into zeros. */
+  bool flushes_compares_ = false;
   u64 hash_ = 0;
 
   std::string body_;

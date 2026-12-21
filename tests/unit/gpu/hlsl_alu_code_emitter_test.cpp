@@ -25,6 +25,7 @@
 
 #include "shadergen/hlsl_alu_code_emitter.h"
 #include "shadergen/shader_binding_layout.h"
+#include "xenos/shader/alu_flush_code.h"
 #include "xenos/shader/alu_precision.h"
 #include "xenos/shader/alu_precision_code.h"
 #include "xenos/shader/interpreter.h"
@@ -389,6 +390,42 @@ REX_TEST_CASE("The reference header holds the generated float16 decode functions
         "{\n"
         "\treturn uint4(rexFloat16DecodeBits(a.x), rexFloat16DecodeBits(a.y), "
         "rexFloat16DecodeBits(a.z), rexFloat16DecodeBits(a.w));\n"
+        "}\n");
+}
+
+REX_TEST_CASE("The reference header holds the generated compare flush functions",
+              "[gpu][shader][hlsl]") {
+  std::string lines;
+  Emitter emitter(lines);
+  const std::string result(alu::FlushCodeEmitter(emitter).Flush("a"));
+  const std::string function = GetFunction("uint rexFlushBits(uint a)");
+  CHECK(IsStraightLine(function, "a"));
+  CHECK(function ==
+        std::format("uint rexFlushBits(uint a)\n{{\n{}\treturn {};\n}}\n", lines, result));
+  CHECK(function ==
+        "uint rexFlushBits(uint a)\n"
+        "{\n"
+        "\tuint t0 = a & 0x7F800000u;\n"
+        "\tbool t1 = t0 == 0x00000000u;\n"
+        "\tuint t2 = a & 0x80000000u;\n"
+        "\tuint t3 = t1 ? t2 : a;\n"
+        "\treturn t3;\n"
+        "}\n");
+  CHECK(GetFunction("uint4 rexFlushBits(uint4 a)") ==
+        "uint4 rexFlushBits(uint4 a)\n"
+        "{\n"
+        "\treturn uint4(rexFlushBits(a.x), rexFlushBits(a.y), rexFlushBits(a.z), "
+        "rexFlushBits(a.w));\n"
+        "}\n");
+  CHECK(GetFunction("float rexFlush(float a)") ==
+        "float rexFlush(float a)\n"
+        "{\n"
+        "\treturn asfloat(rexFlushBits(asuint(a)));\n"
+        "}\n");
+  CHECK(GetFunction("float4 rexFlush(float4 a)") ==
+        "float4 rexFlush(float4 a)\n"
+        "{\n"
+        "\treturn asfloat(rexFlushBits(asuint(a)));\n"
         "}\n");
 }
 

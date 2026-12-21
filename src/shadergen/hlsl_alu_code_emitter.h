@@ -21,6 +21,7 @@
 #include <rex/types.h>
 
 #include "shadergen/hlsl_translator.h"
+#include "xenos/shader/alu_flush_code.h"
 #include "xenos/shader/alu_precision_code.h"
 #include "xenos/shader/float16_code.h"
 #include "xenos/shader/shader.h"
@@ -262,6 +263,9 @@ class HLSLShaderTranslator::ALUCodeEmitter {
  * - `rexReduceFloatPrecision` rounds a host result to kTranscendentalMantissaBits.
  * - `rexLogc`, `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc` and `rexRsqf` return the rounded result
  *   of the operation with its infinity rule.
+ * - `rexFlushBits` takes the float bits of a compare operand, as `uint` or for each component of a
+ *   `uint4`, and returns the bits a compare reads, by the steps of alu_flush_code.h. `rexFlush`
+ *   does the same for a `float` or a `float4`.
  * - `rexFloat16DecodeBits` takes a 16 bit float in the low bits of a `uint`, or of each component
  *   of a `uint4`, and returns the float bits of its value by the steps of float16_code.h.
  *
@@ -330,7 +334,19 @@ inline std::string RenderALUFunctions() {
                [](Emitter& e) { return float16::DecodeCodeEmitter(e).Decode("a"); });
   add_component_function("rexFloat16DecodeBits", "a");
 
+  add_function("uint rexFlushBits(uint a)",
+               [](Emitter& e) { return alu::FlushCodeEmitter(e).Flush("a"); });
+  add_component_function("rexFlushBits", "a");
+
   out +=
+      "\nfloat rexFlush(float a)\n"
+      "{\n"
+      "\treturn asfloat(rexFlushBits(asuint(a)));\n"
+      "}\n"
+      "\nfloat4 rexFlush(float4 a)\n"
+      "{\n"
+      "\treturn asfloat(rexFlushBits(asuint(a)));\n"
+      "}\n"
       "\nfloat rexReduceFloatPrecision(float a)\n"
       "{\n"
       "\treturn asfloat(rexReduceFloatPrecisionBits(asuint(a)));\n"
