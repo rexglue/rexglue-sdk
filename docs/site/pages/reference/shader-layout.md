@@ -114,7 +114,7 @@ A pixel shader that writes the first color output calls `rexAlphaTest` at the en
 | 6 | the alpha is greater than or equal to the reference |
 | 7 | always |
 
-The compare is exact. A host with the alpha test off writes 7. A host that leaves the shared block at zero gets every pixel of these shaders discarded.
+The compare reads the alpha and the reference as the console does. Denormals keep their values, +0 equals -0, and a NaN passes only functions 5 and 7. When both values are negative and differ, the console reads the alpha as less than the reference whichever is lower, so function 1 passes an alpha of -0.498 against a reference of -0.5. A host with the alpha test off writes 7. A host that leaves the shared block at zero gets every pixel of these shaders discarded.
 
 ## Compile
 

@@ -31,6 +31,10 @@ struct HLSLStageDraw {
   std::vector<Float4> constants;
   /** Loop constants 0 to 3, each as the count, the start address and the step. */
   std::array<std::array<rex::u8, 3>, 4> loop_constants = {};
+  /** The float bits of the alpha test reference of a pixel. */
+  rex::u32 alpha_test_reference = 0;
+  /** The compare function of the alpha test of a pixel. Function 7 passes every alpha. */
+  rex::u32 alpha_test_function = 7;
 };
 
 /** Adds instructions to a program in execs of four, the last of which ends the shader. */
@@ -164,10 +168,13 @@ class HLSLStageRunner {
    *
    * @param program The microcode.
    * @param draws The guest state of each pixel.
+   * @param is_written Receives 1 for each pixel a draw wrote and 0 for each pixel the shader
+   *     discarded. Without it, a discarded pixel fails the test.
    * @return The bits of color 0 of each pixel.
    */
   std::vector<Bits4> RunPixel(const shader_test::Program& program,
-                              std::span<const HLSLStageDraw> draws) {
+                              std::span<const HLSLStageDraw> draws,
+                              std::vector<rex::u8>* is_written = nullptr) {
     if (position_shader_.empty()) {
       shader_test::Fixture fixture;
       fixture.elements = {{rex::xenos::ShaderUsage::kPosition, 0, 1}};
@@ -223,11 +230,20 @@ class HLSLStageRunner {
                                     HLSLWARPDevice::kClearValue, HLSLWARPDevice::kClearValue};
     std::vector<Bits4> outputs(count);
     rex::u32 written = 0;
+    if (is_written) {
+      is_written->assign(count, 0);
+    }
     for (rex::u32 i = 0; i < count; ++i) {
       outputs[i] = GetBits(pixels[i]);
-      written += outputs[i] != GetBits(kNotWritten);
+      const bool is_pixel_written = outputs[i] != GetBits(kNotWritten);
+      written += is_pixel_written;
+      if (is_written) {
+        (*is_written)[i] = is_pixel_written;
+      }
     }
-    CHECK(written == count);
+    if (!is_written) {
+      CHECK(written == count);
+    }
     return outputs;
   }
 
@@ -282,11 +298,12 @@ class HLSLStageRunner {
     return layout;
   }
 
-  /** A shared block that passes every pixel, limits no vertex index and holds the loop constants.
+  /** A shared block with the alpha test of the draw, no vertex index limit and the loop constants.
    */
   std::vector<rex::u8> MakeSharedConstants(const HLSLStageDraw& draw) const {
     HLSLSharedConstants shared(layout_);
-    shared.Set("g_AlphaTestFunction", rex::u32{7});
+    shared.Set("g_AlphaTestReference", draw.alpha_test_reference);
+    shared.Set("g_AlphaTestFunction", draw.alpha_test_function);
     shared.Set("g_VertexIndexMax", rex::u32{0xFFFFFF});
     for (rex::u32 i = 0; i < draw.loop_constants.size(); ++i) {
       // The emitted code reads each byte as a signed number, as it does for a literal.

@@ -36,7 +36,7 @@ namespace rex::gpu {
  * of the stamp of a manifest build, which builds the shader cache again when the stamp holds
  * another number. A change to the emitted text or to the reference header raises it.
  */
-inline constexpr u32 kHLSLTranslatorRevision = 3;
+inline constexpr u32 kHLSLTranslatorRevision = 4;
 
 /**
  * Translates a compiled shader to HLSL text for DXC. The translator knows what the shader does and

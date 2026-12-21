@@ -45,11 +45,14 @@ using rex::test::ConsoleRecords;
 using rex::test::Float4;
 using rex::test::FromBits;
 using rex::test::GetBits;
+using rex::test::HLSLStageDraw;
+using rex::test::HLSLStageRunner;
 using rex::test::MakeMove;
 using rex::xenos::Endian128;
 using rex::xenos::ShaderUsage;
 using rex::xenos::VertexFormat;
 using rex::xenos::VertexInputBinding;
+using shader_test::Alu;
 using shader_test::FetchSwizzle;
 using shader_test::Program;
 using shader_test::VtxFetchFields;
@@ -302,6 +305,14 @@ class VertexFetchRunner {
 };
 
 /**
+ * @param bits The bits of a float.
+ * @return True when the float is a denormal.
+ */
+bool IsDenormal(u32 bits) {
+  return (bits & 0x7F800000) == 0 && (bits & 0x007FFFFF) != 0;
+}
+
+/**
  * Builds the fetches of 16 bit floats. Each vertex holds the halves of as many records as the
  * format has components.
  *
@@ -397,4 +408,50 @@ REX_TEST_CASE(
     CHECK(score.total == (records.count + 3) / 4);
     CHECK(score.matched == score.total);
   }
+}
+
+REX_TEST_CASE("O-ALPHATEST: the emitted alpha test passes the pixels the console passes",
+              "[gpu][hlsl][console]") {
+  constexpr u32 kWithDenormal = 744;
+  constexpr u32 kWithBothSigns = 1264;
+  HLSLStageRunner runner(true);
+  const ConsoleRecords records = rex::test::ReadConsoleRecords("O-ALPHATEST.txt");
+  REQUIRE(records.columns == "function,reference,alpha,pass");
+  std::vector<HLSLStageDraw> draws(records.count);
+  u32 with_denormal = 0;
+  u32 with_both_signs = 0;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    REQUIRE(record[0] < 8);
+    draws[i].constants = {FromBits({0x3F800000, 0x3F800000, 0x3F800000, record[2]})};
+    draws[i].alpha_test_function = record[0];
+    draws[i].alpha_test_reference = record[1];
+    with_denormal += IsDenormal(record[1]) || IsDenormal(record[2]);
+    with_both_signs += (record[1] & record[2]) >> 31;
+  }
+  CHECK(with_denormal == kWithDenormal);
+  CHECK(with_both_signs == kWithBothSigns);
+
+  // The shader moves constant 0 to color 0, so the alpha is component w of the constant.
+  const Alu move[] = {MakeMove(0, true, 0, false)};
+  Program program;
+  rex::test::AddEndingExecs(program, move);
+  std::vector<u8> is_written;
+  const std::vector<Bits4> colors = runner.RunPixel(program, draws, &is_written);
+  REQUIRE(is_written.size() == records.count);
+  Score score;
+  std::array<u32, 8> passed = {};
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    passed[record[0]] += is_written[i];
+    score.Add(is_written[i] == record[3] && (!is_written[i] || colors[i][3] == record[2]),
+              std::format("function {} reference {:08X} alpha {:08X} console {} emitted {}",
+                          record[0], record[1], record[2], record[3], is_written[i]));
+  }
+  INFO(score.misses);
+  CHECK(score.total == records.count);
+  CHECK(score.matched == score.total);
+  CHECK(passed[0] == 0);
+  CHECK(passed[1] != 0);
+  CHECK(passed[4] != 0);
 }

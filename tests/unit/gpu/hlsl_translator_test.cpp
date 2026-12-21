@@ -101,15 +101,18 @@ REX_TEST_CASE("The reference header defines every name the translator documents"
   CHECK_HAS(header, layout.bool_macro);
 }
 
-REX_TEST_CASE(
-    "The reference header text of the alpha test holds the exact compares and the not equal case",
-    "[gpu][shader][hlsl]") {
+REX_TEST_CASE("The reference header text of the alpha test compares the float bits in integers",
+              "[gpu][shader][hlsl]") {
   const std::string header(rex::xenos::GetReferenceShaderHeader());
-  CHECK_HAS(header, "bool less = alpha < reference;");
-  CHECK_HAS(header, "bool equal = alpha == reference;");
-  CHECK_HAS(header, "bool greater = alpha > reference;");
-  CHECK_HAS(header, "function == 5u ? !equal :");
+  CHECK_HAS(header, "max(alphaBits & 0x7FFFFFFFu, referenceBits & 0x7FFFFFFFu) > 0x7F800000u;");
+  CHECK_HAS(header,
+            "alphaBits == referenceBits || ((alphaBits | referenceBits) & 0x7FFFFFFFu) == "
+            "0u;");
+  CHECK_HAS(header, "(int)(alphaBits & referenceBits) < 0 || (int)alphaBits < (int)referenceBits;");
+  CHECK_HAS(header, "unordered ? function == 5u : (function & relation) != 0u;");
   CHECK_HAS(header, "if (function == 7u)");
+  CHECK_LACKS(header, "alpha < reference");
+  CHECK_LACKS(header, "alpha == reference");
   CHECK_LACKS(header, "0.001");
 }
 

@@ -37,10 +37,13 @@ void rexAlphaTestCompare(uint function, float reference, float alpha)
     {
         return;
     }
-    bool less = alpha < reference;
-    bool equal = alpha == reference;
-    bool greater = alpha > reference;
-    bool pass = function == 5u ? !equal : (((function & 1u) != 0 && less) || ((function & 2u) != 0 && equal) || ((function & 4u) != 0 && greater));
+    uint alphaBits = asuint(alpha);
+    uint referenceBits = asuint(reference);
+    bool unordered = max(alphaBits & 0x7FFFFFFFu, referenceBits & 0x7FFFFFFFu) > 0x7F800000u;
+    bool equal = alphaBits == referenceBits || ((alphaBits | referenceBits) & 0x7FFFFFFFu) == 0u;
+    bool less = (int)(alphaBits & referenceBits) < 0 || (int)alphaBits < (int)referenceBits;
+    uint relation = equal ? 2u : (less ? 1u : 4u);
+    bool pass = unordered ? function == 5u : (function & relation) != 0u;
     if (!pass)
     {
         discard;
