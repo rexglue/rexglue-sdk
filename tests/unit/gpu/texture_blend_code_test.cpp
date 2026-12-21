@@ -25,6 +25,7 @@
 #include "cpu_code_emitter.h"
 #include "filter_records.h"
 #include "shadergen/texture_blend_code.h"
+#include "shadergen/texture_decode_code.h"
 #include "shadergen/texture_tap_code.h"
 
 namespace {
@@ -149,4 +150,56 @@ REX_TEST_CASE(
                  const u32 word = fetch::ByteBlendCodeEmitter(e).Blend(words, taps.weights, 12);
                  return std::array<u32, 4>{word, word, word, word};
                });
+}
+
+REX_TEST_CASE(
+    "The 8 bit lane steps give the console's bilinear fetches of 8_8_8_8 textures (T-FILTER)",
+    "[gpu]") {
+  ScoreRecords("T-FILTER.8888.txt", "kind,texture,x,y,result_x,result_y,result_z,result_w", 4,
+               [](CPUCodeEmitter& e, const Taps& taps) {
+                 std::array<u32, 4> result;
+                 for (u32 component = 0; component < 4; ++component) {
+                   std::array<u32, 4> channels;
+                   for (size_t tap = 0; tap < 4; ++tap) {
+                     const u32 border = fetch::EmitBorderColor8(e, 0, 0, component);
+                     const u32 channel = (taps.words[tap] >> (component * 8)) & 0xFF;
+                     channels[tap] = e.Select(taps.is_border[tap], border, channel);
+                   }
+                   const u32 fraction_bits = component ? 8 : 4;
+                   result[component] = fetch::Blend8CodeEmitter(e).Lane(channels, taps.weights, 12,
+                                                                        fraction_bits, 0, 0);
+                 }
+                 return result;
+               });
+}
+
+REX_TEST_CASE(
+    "The 8 bit lane steps give the point decode of signed and biased channels for equal taps and "
+    "for a tap of the full weight",
+    "[gpu]") {
+  CPUCodeEmitter e;
+  const std::array<u32, 4> weights = {1000, 1500, 96, 1500};
+  const std::array<u32, 4> full_weight = {4096, 0, 0, 0};
+  for (u32 sign = 1; sign < 3; ++sign) {
+    for (u32 number_mode = 0; number_mode < 2; ++number_mode) {
+      for (u32 code = 0; code < 256; ++code) {
+        CAPTURE(sign, number_mode, code);
+        const u32 value =
+            sign == 1 ? static_cast<u32>(static_cast<rex::i32>(code << 24) >> 24) : code - 128;
+        const std::array<u32, 4> equal = {value, value, value, value};
+        const std::array<u32, 4> first = {value, 0x7F, UINT32_C(0xFFFFFF80), 3};
+        const u32 point = fetch::TexelDecodeCodeEmitter(e).Fixed(code, 8, 8, sign, number_mode);
+        for (const u32 fraction_bits : {4u, 8u}) {
+          fetch::Blend8CodeEmitter blend(e);
+          CHECK(blend.Lane(equal, weights, 12, fraction_bits, sign, number_mode) == point);
+          CHECK(blend.Lane(first, full_weight, 12, fraction_bits, sign, number_mode) == point);
+        }
+      }
+    }
+  }
+  // A blend below 0: -128 and 127 at half weight each is -1/2, which reads -65/16384.
+  const std::array<u32, 2> taps = {UINT32_C(0xFFFFFF80), 127};
+  const std::array<u32, 2> halves = {2048, 2048};
+  CHECK(fetch::Blend8CodeEmitter(e).Lane(taps, halves, 12, 4, 1, 0) == UINT32_C(0xBB820000));
+  CHECK(!e.IsMisused());
 }
