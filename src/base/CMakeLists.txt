@@ -66,6 +66,11 @@ rex_target_headers(
 )
 rexglue_link_host_allocator(rexbase)
 set_target_properties(rexbase PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+if (UNIX AND NOT APPLE)
+  # Prevent private static dependencies (e.g. spdlog, xxhash) from leaking into librexbase.so's
+  # dynamic symbol table and interposing system libraries loaded by Vulkan layers such as MangoHud.
+  target_link_options(rexbase PRIVATE "LINKER:--exclude-libs,ALL")
+endif ()
 target_compile_definitions(rexbase PRIVATE REX_BUILDING_BASE)
 target_compile_definitions(
   rexbase PUBLIC REX_PHYSICAL_OFFSET_IN_CODE=${REX_PHYSICAL_OFFSET_IN_CODE_VALUE}
