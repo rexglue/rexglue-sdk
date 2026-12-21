@@ -16,6 +16,7 @@
 #include <utility>
 
 #include <rex/assert.h>
+#include "xenos/shader/alu_flush_code.h"
 #include "xenos/shader/alu_precision_code.h"
 #include "gpu/xenos/pipeline/shader/dxbc_alu_code_emitter.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
@@ -58,6 +59,14 @@ void DXBCShaderTranslator::EmitALUMultiply(const dxbc::Dest& dest, const dxbc::S
   }
   ALUCodeEmitter emitter(*this, dest.write_mask);
   a_.OpMov(dest, alu::SumCodeEmitter(emitter).Multiply(emitter.Bits(a), emitter.Bits(b)));
+}
+
+dxbc::Src DXBCShaderTranslator::ALUFlushCompareOperand(ALUCodeEmitter& emitter,
+                                                       const dxbc::Src& operand) {
+  if (!FlushCompareOperands() || operand.type == dxbc::OperandType::kImmediate32) {
+    return operand;
+  }
+  return alu::FlushCodeEmitter(emitter).Flush(emitter.Bits(operand));
 }
 
 void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction& instr,
@@ -141,10 +150,13 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
       u32 different = used_result_components & ~identical;
       if (different) {
         // Shader Model 3 NaN behavior (`a op b ? a : b`, not fmax/fmin).
+        ALUCodeEmitter emitter(*this, different);
+        const dxbc::Src compare_0 = ALUFlushCompareOperand(emitter, operands[0]);
+        const dxbc::Src compare_1 = ALUFlushCompareOperand(emitter, operands[1]);
         if (instr.vector_opcode == AluVectorOpcode::kMin) {
-          a_.OpLT(dxbc::Dest::R(system_temp_result_, different), operands[0], operands[1]);
+          a_.OpLT(dxbc::Dest::R(system_temp_result_, different), compare_0, compare_1);
         } else {
-          a_.OpGE(dxbc::Dest::R(system_temp_result_, different), operands[0], operands[1]);
+          a_.OpGE(dxbc::Dest::R(system_temp_result_, different), compare_0, compare_1);
         }
         a_.OpMovC(dxbc::Dest::R(system_temp_result_, different), dxbc::Src::R(system_temp_result_),
                   operands[0], operands[1]);
@@ -154,45 +166,65 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
       }
     } break;
 
-    case AluVectorOpcode::kSeq:
-      a_.OpEq(per_component_dest, operands[0], operands[1]);
+    case AluVectorOpcode::kSeq: {
+      ALUCodeEmitter emitter(*this, used_result_components);
+      const dxbc::Src compare_0 = ALUFlushCompareOperand(emitter, operands[0]);
+      const dxbc::Src compare_1 = ALUFlushCompareOperand(emitter, operands[1]);
+      a_.OpEq(per_component_dest, compare_0, compare_1);
       a_.OpAnd(per_component_dest, dxbc::Src::R(system_temp_result_), dxbc::Src::LF(1.0f));
-      break;
-    case AluVectorOpcode::kSgt:
-      a_.OpLT(per_component_dest, operands[1], operands[0]);
+    } break;
+    case AluVectorOpcode::kSgt: {
+      ALUCodeEmitter emitter(*this, used_result_components);
+      const dxbc::Src compare_0 = ALUFlushCompareOperand(emitter, operands[0]);
+      const dxbc::Src compare_1 = ALUFlushCompareOperand(emitter, operands[1]);
+      a_.OpLT(per_component_dest, compare_1, compare_0);
       a_.OpAnd(per_component_dest, dxbc::Src::R(system_temp_result_), dxbc::Src::LF(1.0f));
-      break;
-    case AluVectorOpcode::kSge:
-      a_.OpGE(per_component_dest, operands[0], operands[1]);
+    } break;
+    case AluVectorOpcode::kSge: {
+      ALUCodeEmitter emitter(*this, used_result_components);
+      const dxbc::Src compare_0 = ALUFlushCompareOperand(emitter, operands[0]);
+      const dxbc::Src compare_1 = ALUFlushCompareOperand(emitter, operands[1]);
+      a_.OpGE(per_component_dest, compare_0, compare_1);
       a_.OpAnd(per_component_dest, dxbc::Src::R(system_temp_result_), dxbc::Src::LF(1.0f));
-      break;
-    case AluVectorOpcode::kSne:
-      a_.OpNE(per_component_dest, operands[0], operands[1]);
+    } break;
+    case AluVectorOpcode::kSne: {
+      ALUCodeEmitter emitter(*this, used_result_components);
+      const dxbc::Src compare_0 = ALUFlushCompareOperand(emitter, operands[0]);
+      const dxbc::Src compare_1 = ALUFlushCompareOperand(emitter, operands[1]);
+      a_.OpNE(per_component_dest, compare_0, compare_1);
       a_.OpAnd(per_component_dest, dxbc::Src::R(system_temp_result_), dxbc::Src::LF(1.0f));
-      break;
+    } break;
 
-    case AluVectorOpcode::kFrc:
-      a_.OpFrc(per_component_dest, operands[0]);
-      break;
+    case AluVectorOpcode::kFrc: {
+      ALUCodeEmitter emitter(*this, used_result_components);
+      a_.OpFrc(per_component_dest, ALUFlushCompareOperand(emitter, operands[0]));
+    } break;
     case AluVectorOpcode::kTrunc:
       a_.OpRoundZ(per_component_dest, operands[0]);
       break;
-    case AluVectorOpcode::kFloor:
-      a_.OpRoundNI(per_component_dest, operands[0]);
-      break;
+    case AluVectorOpcode::kFloor: {
+      ALUCodeEmitter emitter(*this, used_result_components);
+      a_.OpRoundNI(per_component_dest, ALUFlushCompareOperand(emitter, operands[0]));
+    } break;
 
-    case AluVectorOpcode::kCndEq:
-      a_.OpEq(per_component_dest, operands[0], dxbc::Src::LF(0.0f));
+    case AluVectorOpcode::kCndEq: {
+      ALUCodeEmitter emitter(*this, used_result_components);
+      a_.OpEq(per_component_dest, ALUFlushCompareOperand(emitter, operands[0]),
+              dxbc::Src::LF(0.0f));
       a_.OpMovC(per_component_dest, dxbc::Src::R(system_temp_result_), operands[1], operands[2]);
-      break;
-    case AluVectorOpcode::kCndGe:
-      a_.OpGE(per_component_dest, operands[0], dxbc::Src::LF(0.0f));
+    } break;
+    case AluVectorOpcode::kCndGe: {
+      ALUCodeEmitter emitter(*this, used_result_components);
+      a_.OpGE(per_component_dest, ALUFlushCompareOperand(emitter, operands[0]),
+              dxbc::Src::LF(0.0f));
       a_.OpMovC(per_component_dest, dxbc::Src::R(system_temp_result_), operands[1], operands[2]);
-      break;
-    case AluVectorOpcode::kCndGt:
-      a_.OpLT(per_component_dest, dxbc::Src::LF(0.0f), operands[0]);
+    } break;
+    case AluVectorOpcode::kCndGt: {
+      ALUCodeEmitter emitter(*this, used_result_components);
+      a_.OpLT(per_component_dest, dxbc::Src::LF(0.0f),
+              ALUFlushCompareOperand(emitter, operands[0]));
       a_.OpMovC(per_component_dest, dxbc::Src::R(system_temp_result_), operands[1], operands[2]);
-      break;
+    } break;
 
     case AluVectorOpcode::kDp4:
     case AluVectorOpcode::kDp3:
@@ -260,8 +292,14 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
       dxbc::Src cube_x_src(operands[0].SelectFromSwizzled(kCubeX));
       dxbc::Src cube_y_src(operands[0].SelectFromSwizzled(kCubeY));
       dxbc::Src cube_z_src(operands[0].SelectFromSwizzled(kCubeZ));
-      a_.OpGE(dxbc::Dest::R(system_temp_result_, 0b0011), cube_z_src.Abs(),
-              operands[0].SwizzleSwizzled(kCubeX | (kCubeY << 2)).Abs());
+      // The compares read the flushed components, the results take the components as they are.
+      ALUCodeEmitter emitter(*this, 0b1101);
+      const dxbc::Src cube_compare = ALUFlushCompareOperand(emitter, operands[0]);
+      const dxbc::Src cube_x_compare = cube_compare.SelectFromSwizzled(kCubeX);
+      const dxbc::Src cube_y_compare = cube_compare.SelectFromSwizzled(kCubeY);
+      const dxbc::Src cube_z_compare = cube_compare.SelectFromSwizzled(kCubeZ);
+      a_.OpGE(dxbc::Dest::R(system_temp_result_, 0b0011), cube_z_compare.Abs(),
+              cube_compare.SwizzleSwizzled(kCubeX | (kCubeY << 2)).Abs());
       a_.OpAnd(dxbc::Dest::R(system_temp_result_, 0b0001),
                dxbc::Src::R(system_temp_result_, dxbc::Src::kXXXX),
                dxbc::Src::R(system_temp_result_, dxbc::Src::kYYYY));
@@ -273,7 +311,7 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
       {
         u32 ma_neg_component = (used_result_components & 0b1000) ? 3 : 1;
         if (used_result_components & 0b1010) {
-          a_.OpLT(dxbc::Dest::R(system_temp_result_, 1 << ma_neg_component), cube_z_src,
+          a_.OpLT(dxbc::Dest::R(system_temp_result_, 1 << ma_neg_component), cube_z_compare,
                   dxbc::Src::LF(0.0f));
         }
         if (used_result_components & 0b0001) {
@@ -293,12 +331,13 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
       }
       a_.OpElse();
       {
-        a_.OpGE(dxbc::Dest::R(system_temp_result_, 0b0001), cube_y_src.Abs(), cube_x_src.Abs());
+        a_.OpGE(dxbc::Dest::R(system_temp_result_, 0b0001), cube_y_compare.Abs(),
+                cube_x_compare.Abs());
         a_.OpIf(true, dxbc::Src::R(system_temp_result_, dxbc::Src::kXXXX));
         {
           u32 ma_neg_component = (used_result_components & 0b1000) ? 3 : 0;
           if (used_result_components & 0b1001) {
-            a_.OpLT(dxbc::Dest::R(system_temp_result_, 1 << ma_neg_component), cube_y_src,
+            a_.OpLT(dxbc::Dest::R(system_temp_result_, 1 << ma_neg_component), cube_y_compare,
                     dxbc::Src::LF(0.0f));
           }
           if (used_result_components & 0b0001) {
@@ -320,7 +359,7 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
         {
           u32 ma_neg_component = (used_result_components & 0b1000) ? 3 : 1;
           if (used_result_components & 0b1010) {
-            a_.OpLT(dxbc::Dest::R(system_temp_result_, 1 << ma_neg_component), cube_x_src,
+            a_.OpLT(dxbc::Dest::R(system_temp_result_, 1 << ma_neg_component), cube_x_compare,
                     dxbc::Src::LF(0.0f));
           }
           if (used_result_components & 0b0001) {
@@ -367,6 +406,9 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
       for (u32 i = 0; i < 4; ++i) {
         remaining_components |= 1 << ((operands[0].swizzle >> (i * 2)) & 3);
       }
+      ALUCodeEmitter emitter(*this, remaining_components);
+      const dxbc::Src max4_operand =
+          ALUFlushCompareOperand(emitter, operands[0].Swizzle(dxbc::Src::kXYZW));
       u32 unique_component_0;
       rex::bit_scan_forward(remaining_components, &unique_component_0);
       remaining_components &= ~static_cast<u32>(1 << unique_component_0);
@@ -374,29 +416,35 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
         u32 unique_component_1;
         rex::bit_scan_forward(remaining_components, &unique_component_1);
         remaining_components &= ~static_cast<u32>(1 << unique_component_1);
-        a_.OpMax(dxbc::Dest::R(system_temp_result_, 0b0001), operands[0].Select(unique_component_0),
-                 operands[0].Select(unique_component_1));
+        a_.OpMax(dxbc::Dest::R(system_temp_result_, 0b0001),
+                 max4_operand.Select(unique_component_0), max4_operand.Select(unique_component_1));
         while (remaining_components) {
           u32 unique_component;
           rex::bit_scan_forward(remaining_components, &unique_component);
           remaining_components &= ~static_cast<u32>(1 << unique_component);
           a_.OpMax(dxbc::Dest::R(system_temp_result_, 0b0001),
                    dxbc::Src::R(system_temp_result_, dxbc::Src::kXXXX),
-                   operands[0].Select(unique_component));
+                   max4_operand.Select(unique_component));
         }
       } else {
         a_.OpMov(dxbc::Dest::R(system_temp_result_, 0b0001),
-                 operands[0].Select(unique_component_0));
+                 max4_operand.Select(unique_component_0));
       }
     } break;
 
-    case AluVectorOpcode::kSetpEqPush:
+    case AluVectorOpcode::kSetpEqPush: {
       predicate_written = true;
       result_swizzle = dxbc::Src::kXXXX;
-      a_.OpEq(dxbc::Dest::R(system_temp_result_, used_result_components ? 0b0011 : 0b0010),
-              operands[0].SwizzleSwizzled(0b1100), dxbc::Src::LF(0.0f));
-      a_.OpEq(dxbc::Dest::R(system_temp_result_, used_result_components ? 0b1100 : 0b1000),
-              operands[1].SwizzleSwizzled(0b11000000), dxbc::Src::LF(0.0f));
+      const u32 mask_0 = used_result_components ? 0b0011 : 0b0010;
+      const u32 mask_1 = used_result_components ? 0b1100 : 0b1000;
+      ALUCodeEmitter emitter_0(*this, mask_0);
+      const dxbc::Src compare_0 =
+          ALUFlushCompareOperand(emitter_0, operands[0].SwizzleSwizzled(0b1100));
+      ALUCodeEmitter emitter_1(*this, mask_1);
+      const dxbc::Src compare_1 =
+          ALUFlushCompareOperand(emitter_1, operands[1].SwizzleSwizzled(0b11000000));
+      a_.OpEq(dxbc::Dest::R(system_temp_result_, mask_0), compare_0, dxbc::Src::LF(0.0f));
+      a_.OpEq(dxbc::Dest::R(system_temp_result_, mask_1), compare_1, dxbc::Src::LF(0.0f));
       a_.OpAnd(dxbc::Dest::R(system_temp_ps_pc_p0_a0_, 0b0100),
                dxbc::Src::R(system_temp_result_, dxbc::Src::kYYYY),
                dxbc::Src::R(system_temp_result_, dxbc::Src::kWWWW));
@@ -410,14 +458,20 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
         a_.OpAdd(dxbc::Dest::R(system_temp_result_, 0b0001),
                  dxbc::Src::R(system_temp_result_, dxbc::Src::kXXXX), dxbc::Src::LF(1.0f));
       }
-      break;
-    case AluVectorOpcode::kSetpNePush:
+    } break;
+    case AluVectorOpcode::kSetpNePush: {
       predicate_written = true;
       result_swizzle = dxbc::Src::kXXXX;
-      a_.OpEq(dxbc::Dest::R(system_temp_result_, used_result_components ? 0b0011 : 0b0010),
-              operands[0].SwizzleSwizzled(0b1100), dxbc::Src::LF(0.0f));
-      a_.OpNE(dxbc::Dest::R(system_temp_result_, used_result_components ? 0b1100 : 0b1000),
-              operands[1].SwizzleSwizzled(0b11000000), dxbc::Src::LF(0.0f));
+      const u32 mask_0 = used_result_components ? 0b0011 : 0b0010;
+      const u32 mask_1 = used_result_components ? 0b1100 : 0b1000;
+      ALUCodeEmitter emitter_0(*this, mask_0);
+      const dxbc::Src compare_0 =
+          ALUFlushCompareOperand(emitter_0, operands[0].SwizzleSwizzled(0b1100));
+      ALUCodeEmitter emitter_1(*this, mask_1);
+      const dxbc::Src compare_1 =
+          ALUFlushCompareOperand(emitter_1, operands[1].SwizzleSwizzled(0b11000000));
+      a_.OpEq(dxbc::Dest::R(system_temp_result_, mask_0), compare_0, dxbc::Src::LF(0.0f));
+      a_.OpNE(dxbc::Dest::R(system_temp_result_, mask_1), compare_1, dxbc::Src::LF(0.0f));
       a_.OpAnd(dxbc::Dest::R(system_temp_ps_pc_p0_a0_, 0b0100),
                dxbc::Src::R(system_temp_result_, dxbc::Src::kYYYY),
                dxbc::Src::R(system_temp_result_, dxbc::Src::kWWWW));
@@ -431,14 +485,20 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
         a_.OpAdd(dxbc::Dest::R(system_temp_result_, 0b0001),
                  dxbc::Src::R(system_temp_result_, dxbc::Src::kXXXX), dxbc::Src::LF(1.0f));
       }
-      break;
-    case AluVectorOpcode::kSetpGtPush:
+    } break;
+    case AluVectorOpcode::kSetpGtPush: {
       predicate_written = true;
       result_swizzle = dxbc::Src::kXXXX;
-      a_.OpEq(dxbc::Dest::R(system_temp_result_, used_result_components ? 0b0011 : 0b0010),
-              operands[0].SwizzleSwizzled(0b1100), dxbc::Src::LF(0.0f));
-      a_.OpLT(dxbc::Dest::R(system_temp_result_, used_result_components ? 0b1100 : 0b1000),
-              dxbc::Src::LF(0.0f), operands[1].SwizzleSwizzled(0b11000000));
+      const u32 mask_0 = used_result_components ? 0b0011 : 0b0010;
+      const u32 mask_1 = used_result_components ? 0b1100 : 0b1000;
+      ALUCodeEmitter emitter_0(*this, mask_0);
+      const dxbc::Src compare_0 =
+          ALUFlushCompareOperand(emitter_0, operands[0].SwizzleSwizzled(0b1100));
+      ALUCodeEmitter emitter_1(*this, mask_1);
+      const dxbc::Src compare_1 =
+          ALUFlushCompareOperand(emitter_1, operands[1].SwizzleSwizzled(0b11000000));
+      a_.OpEq(dxbc::Dest::R(system_temp_result_, mask_0), compare_0, dxbc::Src::LF(0.0f));
+      a_.OpLT(dxbc::Dest::R(system_temp_result_, mask_1), dxbc::Src::LF(0.0f), compare_1);
       a_.OpAnd(dxbc::Dest::R(system_temp_ps_pc_p0_a0_, 0b0100),
                dxbc::Src::R(system_temp_result_, dxbc::Src::kYYYY),
                dxbc::Src::R(system_temp_result_, dxbc::Src::kWWWW));
@@ -452,14 +512,20 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
         a_.OpAdd(dxbc::Dest::R(system_temp_result_, 0b0001),
                  dxbc::Src::R(system_temp_result_, dxbc::Src::kXXXX), dxbc::Src::LF(1.0f));
       }
-      break;
-    case AluVectorOpcode::kSetpGePush:
+    } break;
+    case AluVectorOpcode::kSetpGePush: {
       predicate_written = true;
       result_swizzle = dxbc::Src::kXXXX;
-      a_.OpEq(dxbc::Dest::R(system_temp_result_, used_result_components ? 0b0011 : 0b0010),
-              operands[0].SwizzleSwizzled(0b1100), dxbc::Src::LF(0.0f));
-      a_.OpGE(dxbc::Dest::R(system_temp_result_, used_result_components ? 0b1100 : 0b1000),
-              operands[1].SwizzleSwizzled(0b11000000), dxbc::Src::LF(0.0f));
+      const u32 mask_0 = used_result_components ? 0b0011 : 0b0010;
+      const u32 mask_1 = used_result_components ? 0b1100 : 0b1000;
+      ALUCodeEmitter emitter_0(*this, mask_0);
+      const dxbc::Src compare_0 =
+          ALUFlushCompareOperand(emitter_0, operands[0].SwizzleSwizzled(0b1100));
+      ALUCodeEmitter emitter_1(*this, mask_1);
+      const dxbc::Src compare_1 =
+          ALUFlushCompareOperand(emitter_1, operands[1].SwizzleSwizzled(0b11000000));
+      a_.OpEq(dxbc::Dest::R(system_temp_result_, mask_0), compare_0, dxbc::Src::LF(0.0f));
+      a_.OpGE(dxbc::Dest::R(system_temp_result_, mask_1), compare_1, dxbc::Src::LF(0.0f));
       a_.OpAnd(dxbc::Dest::R(system_temp_ps_pc_p0_a0_, 0b0100),
                dxbc::Src::R(system_temp_result_, dxbc::Src::kYYYY),
                dxbc::Src::R(system_temp_result_, dxbc::Src::kWWWW));
@@ -473,11 +539,14 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
         a_.OpAdd(dxbc::Dest::R(system_temp_result_, 0b0001),
                  dxbc::Src::R(system_temp_result_, dxbc::Src::kXXXX), dxbc::Src::LF(1.0f));
       }
-      break;
+    } break;
 
-    case AluVectorOpcode::kKillEq:
+    case AluVectorOpcode::kKillEq: {
       result_swizzle = dxbc::Src::kXXXX;
-      a_.OpEq(dxbc::Dest::R(system_temp_result_), operands[0], operands[1]);
+      ALUCodeEmitter emitter(*this, 0b1111);
+      const dxbc::Src compare_0 = ALUFlushCompareOperand(emitter, operands[0]);
+      const dxbc::Src compare_1 = ALUFlushCompareOperand(emitter, operands[1]);
+      a_.OpEq(dxbc::Dest::R(system_temp_result_), compare_0, compare_1);
       a_.OpOr(dxbc::Dest::R(system_temp_result_, 0b0011), dxbc::Src::R(system_temp_result_, 0b0100),
               dxbc::Src::R(system_temp_result_, 0b1110));
       a_.OpOr(dxbc::Dest::R(system_temp_result_, 0b0001),
@@ -489,10 +558,13 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
         a_.OpAnd(dxbc::Dest::R(system_temp_result_, 0b0001),
                  dxbc::Src::R(system_temp_result_, dxbc::Src::kXXXX), dxbc::Src::LF(1.0f));
       }
-      break;
-    case AluVectorOpcode::kKillGt:
+    } break;
+    case AluVectorOpcode::kKillGt: {
       result_swizzle = dxbc::Src::kXXXX;
-      a_.OpLT(dxbc::Dest::R(system_temp_result_), operands[1], operands[0]);
+      ALUCodeEmitter emitter(*this, 0b1111);
+      const dxbc::Src compare_0 = ALUFlushCompareOperand(emitter, operands[0]);
+      const dxbc::Src compare_1 = ALUFlushCompareOperand(emitter, operands[1]);
+      a_.OpLT(dxbc::Dest::R(system_temp_result_), compare_1, compare_0);
       a_.OpOr(dxbc::Dest::R(system_temp_result_, 0b0011), dxbc::Src::R(system_temp_result_, 0b0100),
               dxbc::Src::R(system_temp_result_, 0b1110));
       a_.OpOr(dxbc::Dest::R(system_temp_result_, 0b0001),
@@ -504,10 +576,13 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
         a_.OpAnd(dxbc::Dest::R(system_temp_result_, 0b0001),
                  dxbc::Src::R(system_temp_result_, dxbc::Src::kXXXX), dxbc::Src::LF(1.0f));
       }
-      break;
-    case AluVectorOpcode::kKillGe:
+    } break;
+    case AluVectorOpcode::kKillGe: {
       result_swizzle = dxbc::Src::kXXXX;
-      a_.OpGE(dxbc::Dest::R(system_temp_result_), operands[0], operands[1]);
+      ALUCodeEmitter emitter(*this, 0b1111);
+      const dxbc::Src compare_0 = ALUFlushCompareOperand(emitter, operands[0]);
+      const dxbc::Src compare_1 = ALUFlushCompareOperand(emitter, operands[1]);
+      a_.OpGE(dxbc::Dest::R(system_temp_result_), compare_0, compare_1);
       a_.OpOr(dxbc::Dest::R(system_temp_result_, 0b0011), dxbc::Src::R(system_temp_result_, 0b0100),
               dxbc::Src::R(system_temp_result_, 0b1110));
       a_.OpOr(dxbc::Dest::R(system_temp_result_, 0b0001),
@@ -519,10 +594,13 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
         a_.OpAnd(dxbc::Dest::R(system_temp_result_, 0b0001),
                  dxbc::Src::R(system_temp_result_, dxbc::Src::kXXXX), dxbc::Src::LF(1.0f));
       }
-      break;
-    case AluVectorOpcode::kKillNe:
+    } break;
+    case AluVectorOpcode::kKillNe: {
       result_swizzle = dxbc::Src::kXXXX;
-      a_.OpNE(dxbc::Dest::R(system_temp_result_), operands[0], operands[1]);
+      ALUCodeEmitter emitter(*this, 0b1111);
+      const dxbc::Src compare_0 = ALUFlushCompareOperand(emitter, operands[0]);
+      const dxbc::Src compare_1 = ALUFlushCompareOperand(emitter, operands[1]);
+      a_.OpNE(dxbc::Dest::R(system_temp_result_), compare_0, compare_1);
       a_.OpOr(dxbc::Dest::R(system_temp_result_, 0b0011), dxbc::Src::R(system_temp_result_, 0b0100),
               dxbc::Src::R(system_temp_result_, 0b1110));
       a_.OpOr(dxbc::Dest::R(system_temp_result_, 0b0001),
@@ -534,7 +612,7 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
         a_.OpAnd(dxbc::Dest::R(system_temp_result_, 0b0001),
                  dxbc::Src::R(system_temp_result_, dxbc::Src::kXXXX), dxbc::Src::LF(1.0f));
       }
-      break;
+    } break;
 
     case AluVectorOpcode::kDst:
       if (used_result_components & 0b0001) {
@@ -581,7 +659,10 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
         u32 different = used_result_components & ~identical;
         if (different) {
           // Shader Model 3 NaN behavior (`a >= b ? a : b`, not fmax).
-          a_.OpGE(dxbc::Dest::R(system_temp_result_, different), operands[0], operands[1]);
+          ALUCodeEmitter emitter(*this, different);
+          const dxbc::Src compare_0 = ALUFlushCompareOperand(emitter, operands[0]);
+          const dxbc::Src compare_1 = ALUFlushCompareOperand(emitter, operands[1]);
+          a_.OpGE(dxbc::Dest::R(system_temp_result_, different), compare_0, compare_1);
           a_.OpMovC(dxbc::Dest::R(system_temp_result_, different),
                     dxbc::Src::R(system_temp_result_), operands[0], operands[1]);
         }
@@ -686,7 +767,11 @@ void DXBCShaderTranslator::ProcessScalarAluOperation(const ParsedALUInstruction&
       if (instr.scalar_opcode == AluScalarOpcode::kMulsPrev2) {
         // ps > -FLT_MAX and src0.b > 0: a NaN or -Inf ps or a NaN src0.b fails, a +Inf one passes.
         a_.OpLT(dxbc::Dest::R(test_temp, 0b0001), dxbc::Src::LF(-FLT_MAX), ps_src);
-        a_.OpLT(dxbc::Dest::R(test_temp, 0b0010), dxbc::Src::LF(0.0f), operand_0_b);
+        {
+          ALUCodeEmitter emitter(*this, 0);
+          a_.OpLT(dxbc::Dest::R(test_temp, 0b0010), dxbc::Src::LF(0.0f),
+                  ALUFlushCompareOperand(emitter, operand_0_b));
+        }
         a_.OpAnd(dxbc::Dest::R(test_temp, 0b0001), dxbc::Src::R(test_temp, dxbc::Src::kXXXX),
                  dxbc::Src::R(test_temp, dxbc::Src::kYYYY));
         a_.OpIf(true, dxbc::Src::R(test_temp, dxbc::Src::kXXXX));
@@ -712,41 +797,50 @@ void DXBCShaderTranslator::ProcessScalarAluOperation(const ParsedALUInstruction&
         a_.OpMov(ps_dest, operand_0_a);
       } else {
         // Shader Model 3 NaN behavior (`a op b ? a : b`, not fmax/fmin).
+        ALUCodeEmitter emitter(*this, 0);
+        const dxbc::Src compare_a = ALUFlushCompareOperand(emitter, operand_0_a);
+        const dxbc::Src compare_b = ALUFlushCompareOperand(emitter, operand_0_b);
         if (instr.scalar_opcode == AluScalarOpcode::kMins) {
-          a_.OpLT(ps_dest, operand_0_a, operand_0_b);
+          a_.OpLT(ps_dest, compare_a, compare_b);
         } else {
-          a_.OpGE(ps_dest, operand_0_a, operand_0_b);
+          a_.OpGE(ps_dest, compare_a, compare_b);
         }
         a_.OpMovC(ps_dest, ps_src, operand_0_a, operand_0_b);
       }
       break;
 
-    case AluScalarOpcode::kSeqs:
-      a_.OpEq(ps_dest, operand_0_a, dxbc::Src::LF(0.0f));
+    case AluScalarOpcode::kSeqs: {
+      ALUCodeEmitter emitter(*this, 0);
+      a_.OpEq(ps_dest, ALUFlushCompareOperand(emitter, operand_0_a), dxbc::Src::LF(0.0f));
       a_.OpAnd(ps_dest, ps_src, dxbc::Src::LF(1.0f));
-      break;
-    case AluScalarOpcode::kSgts:
-      a_.OpLT(ps_dest, dxbc::Src::LF(0.0f), operand_0_a);
+    } break;
+    case AluScalarOpcode::kSgts: {
+      ALUCodeEmitter emitter(*this, 0);
+      a_.OpLT(ps_dest, dxbc::Src::LF(0.0f), ALUFlushCompareOperand(emitter, operand_0_a));
       a_.OpAnd(ps_dest, ps_src, dxbc::Src::LF(1.0f));
-      break;
-    case AluScalarOpcode::kSges:
-      a_.OpGE(ps_dest, operand_0_a, dxbc::Src::LF(0.0f));
+    } break;
+    case AluScalarOpcode::kSges: {
+      ALUCodeEmitter emitter(*this, 0);
+      a_.OpGE(ps_dest, ALUFlushCompareOperand(emitter, operand_0_a), dxbc::Src::LF(0.0f));
       a_.OpAnd(ps_dest, ps_src, dxbc::Src::LF(1.0f));
-      break;
-    case AluScalarOpcode::kSnes:
-      a_.OpNE(ps_dest, operand_0_a, dxbc::Src::LF(0.0f));
+    } break;
+    case AluScalarOpcode::kSnes: {
+      ALUCodeEmitter emitter(*this, 0);
+      a_.OpNE(ps_dest, ALUFlushCompareOperand(emitter, operand_0_a), dxbc::Src::LF(0.0f));
       a_.OpAnd(ps_dest, ps_src, dxbc::Src::LF(1.0f));
-      break;
+    } break;
 
-    case AluScalarOpcode::kFrcs:
-      a_.OpFrc(ps_dest, operand_0_a);
-      break;
+    case AluScalarOpcode::kFrcs: {
+      ALUCodeEmitter emitter(*this, 0);
+      a_.OpFrc(ps_dest, ALUFlushCompareOperand(emitter, operand_0_a));
+    } break;
     case AluScalarOpcode::kTruncs:
       a_.OpRoundZ(ps_dest, operand_0_a);
       break;
-    case AluScalarOpcode::kFloors:
-      a_.OpRoundNI(ps_dest, operand_0_a);
-      break;
+    case AluScalarOpcode::kFloors: {
+      ALUCodeEmitter emitter(*this, 0);
+      a_.OpRoundNI(ps_dest, ALUFlushCompareOperand(emitter, operand_0_a));
+    } break;
 
     case AluScalarOpcode::kExp:
       a_.OpExp(ps_dest, operand_0_a);
@@ -808,9 +902,16 @@ void DXBCShaderTranslator::ProcessScalarAluOperation(const ParsedALUInstruction&
       break;
 
     case AluScalarOpcode::kMaxAs:
-    case AluScalarOpcode::kMaxAsf:
+    case AluScalarOpcode::kMaxAsf: {
+      const bool identical =
+          instr.scalar_operands[0].components[0] == instr.scalar_operands[0].components[1];
+      ALUCodeEmitter emitter(*this, 0);
+      dxbc::Src compare_a = operand_0_a;
+      if (instr.scalar_opcode == AluScalarOpcode::kMaxAsf || !identical) {
+        compare_a = ALUFlushCompareOperand(emitter, operand_0_a);
+      }
       if (instr.scalar_opcode == AluScalarOpcode::kMaxAsf) {
-        a_.OpRoundNI(dxbc::Dest::R(system_temp_ps_pc_p0_a0_, 0b1000), operand_0_a);
+        a_.OpRoundNI(dxbc::Dest::R(system_temp_ps_pc_p0_a0_, 0b1000), compare_a);
       } else {
         a_.OpAdd(dxbc::Dest::R(system_temp_ps_pc_p0_a0_, 0b1000), operand_0_a, dxbc::Src::LF(0.5f));
         a_.OpRoundNI(dxbc::Dest::R(system_temp_ps_pc_p0_a0_, 0b1000),
@@ -822,14 +923,14 @@ void DXBCShaderTranslator::ProcessScalarAluOperation(const ParsedALUInstruction&
                dxbc::Src::R(system_temp_ps_pc_p0_a0_, dxbc::Src::kWWWW), dxbc::Src::LF(256.0f));
       a_.OpFToI(dxbc::Dest::R(system_temp_ps_pc_p0_a0_, 0b1000),
                 dxbc::Src::R(system_temp_ps_pc_p0_a0_, dxbc::Src::kWWWW));
-      if (instr.scalar_operands[0].components[0] == instr.scalar_operands[0].components[1]) {
+      if (identical) {
         a_.OpMov(ps_dest, operand_0_a);
       } else {
         // Shader Model 3 NaN behavior (`a >= b ? a : b`, not fmax).
-        a_.OpGE(ps_dest, operand_0_a, operand_0_b);
+        a_.OpGE(ps_dest, compare_a, ALUFlushCompareOperand(emitter, operand_0_b));
         a_.OpMovC(ps_dest, ps_src, operand_0_a, operand_0_b);
       }
-      break;
+    } break;
 
     case AluScalarOpcode::kSubs:
       EmitALUAdd(ps_dest, operand_0_a, -operand_0_b);
@@ -838,38 +939,48 @@ void DXBCShaderTranslator::ProcessScalarAluOperation(const ParsedALUInstruction&
       EmitALUAdd(ps_dest, operand_0_a, -ps_src);
       break;
 
-    case AluScalarOpcode::kSetpEq:
+    case AluScalarOpcode::kSetpEq: {
       predicate_written = true;
-      a_.OpEq(dxbc::Dest::R(system_temp_ps_pc_p0_a0_, 0b0100), operand_0_a, dxbc::Src::LF(0.0f));
+      ALUCodeEmitter emitter(*this, 0);
+      a_.OpEq(dxbc::Dest::R(system_temp_ps_pc_p0_a0_, 0b0100),
+              ALUFlushCompareOperand(emitter, operand_0_a), dxbc::Src::LF(0.0f));
       a_.OpMovC(ps_dest, dxbc::Src::R(system_temp_ps_pc_p0_a0_, dxbc::Src::kZZZZ),
                 dxbc::Src::LF(0.0f), dxbc::Src::LF(1.0f));
-      break;
-    case AluScalarOpcode::kSetpNe:
+    } break;
+    case AluScalarOpcode::kSetpNe: {
       predicate_written = true;
-      a_.OpNE(dxbc::Dest::R(system_temp_ps_pc_p0_a0_, 0b0100), operand_0_a, dxbc::Src::LF(0.0f));
+      ALUCodeEmitter emitter(*this, 0);
+      a_.OpNE(dxbc::Dest::R(system_temp_ps_pc_p0_a0_, 0b0100),
+              ALUFlushCompareOperand(emitter, operand_0_a), dxbc::Src::LF(0.0f));
       a_.OpMovC(ps_dest, dxbc::Src::R(system_temp_ps_pc_p0_a0_, dxbc::Src::kZZZZ),
                 dxbc::Src::LF(0.0f), dxbc::Src::LF(1.0f));
-      break;
-    case AluScalarOpcode::kSetpGt:
+    } break;
+    case AluScalarOpcode::kSetpGt: {
       predicate_written = true;
-      a_.OpLT(dxbc::Dest::R(system_temp_ps_pc_p0_a0_, 0b0100), dxbc::Src::LF(0.0f), operand_0_a);
+      ALUCodeEmitter emitter(*this, 0);
+      a_.OpLT(dxbc::Dest::R(system_temp_ps_pc_p0_a0_, 0b0100), dxbc::Src::LF(0.0f),
+              ALUFlushCompareOperand(emitter, operand_0_a));
       a_.OpMovC(ps_dest, dxbc::Src::R(system_temp_ps_pc_p0_a0_, dxbc::Src::kZZZZ),
                 dxbc::Src::LF(0.0f), dxbc::Src::LF(1.0f));
-      break;
-    case AluScalarOpcode::kSetpGe:
+    } break;
+    case AluScalarOpcode::kSetpGe: {
       predicate_written = true;
-      a_.OpGE(dxbc::Dest::R(system_temp_ps_pc_p0_a0_, 0b0100), operand_0_a, dxbc::Src::LF(0.0f));
+      ALUCodeEmitter emitter(*this, 0);
+      a_.OpGE(dxbc::Dest::R(system_temp_ps_pc_p0_a0_, 0b0100),
+              ALUFlushCompareOperand(emitter, operand_0_a), dxbc::Src::LF(0.0f));
       a_.OpMovC(ps_dest, dxbc::Src::R(system_temp_ps_pc_p0_a0_, dxbc::Src::kZZZZ),
                 dxbc::Src::LF(0.0f), dxbc::Src::LF(1.0f));
-      break;
-    case AluScalarOpcode::kSetpInv:
+    } break;
+    case AluScalarOpcode::kSetpInv: {
       predicate_written = true;
-      a_.OpEq(ps_dest, operand_0_a, dxbc::Src::LF(0.0f));
+      ALUCodeEmitter emitter(*this, 0);
+      const dxbc::Src compare_a = ALUFlushCompareOperand(emitter, operand_0_a);
+      a_.OpEq(ps_dest, compare_a, dxbc::Src::LF(0.0f));
       a_.OpMovC(ps_dest, ps_src, dxbc::Src::LF(1.0f), operand_0_a);
-      a_.OpEq(dxbc::Dest::R(system_temp_ps_pc_p0_a0_, 0b0100), operand_0_a, dxbc::Src::LF(1.0f));
+      a_.OpEq(dxbc::Dest::R(system_temp_ps_pc_p0_a0_, 0b0100), compare_a, dxbc::Src::LF(1.0f));
       a_.OpMovC(ps_dest, dxbc::Src::R(system_temp_ps_pc_p0_a0_, dxbc::Src::kZZZZ),
                 dxbc::Src::LF(0.0f), ps_src);
-      break;
+    } break;
     case AluScalarOpcode::kSetpPop:
       predicate_written = true;
       a_.OpAdd(ps_dest, operand_0_a, dxbc::Src::LF(-1.0f));
@@ -882,38 +993,45 @@ void DXBCShaderTranslator::ProcessScalarAluOperation(const ParsedALUInstruction&
       a_.OpMov(ps_dest, dxbc::Src::LF(FLT_MAX));
       a_.OpMov(dxbc::Dest::R(system_temp_ps_pc_p0_a0_, 0b0100), dxbc::Src::LU(0));
       break;
-    case AluScalarOpcode::kSetpRstr:
+    case AluScalarOpcode::kSetpRstr: {
       predicate_written = true;
-      a_.OpEq(dxbc::Dest::R(system_temp_ps_pc_p0_a0_, 0b0100), operand_0_a, dxbc::Src::LF(0.0f));
+      ALUCodeEmitter emitter(*this, 0);
+      a_.OpEq(dxbc::Dest::R(system_temp_ps_pc_p0_a0_, 0b0100),
+              ALUFlushCompareOperand(emitter, operand_0_a), dxbc::Src::LF(0.0f));
       a_.OpMovC(ps_dest, dxbc::Src::R(system_temp_ps_pc_p0_a0_, dxbc::Src::kZZZZ),
                 dxbc::Src::LF(0.0f), operand_0_a);
-      break;
+    } break;
 
-    case AluScalarOpcode::kKillsEq:
-      a_.OpEq(ps_dest, operand_0_a, dxbc::Src::LF(0.0f));
+    case AluScalarOpcode::kKillsEq: {
+      ALUCodeEmitter emitter(*this, 0);
+      a_.OpEq(ps_dest, ALUFlushCompareOperand(emitter, operand_0_a), dxbc::Src::LF(0.0f));
       KillPixel(true, ps_src, memexport_em_potentially_written_before);
       a_.OpAnd(ps_dest, ps_src, dxbc::Src::LF(1.0f));
-      break;
-    case AluScalarOpcode::kKillsGt:
-      a_.OpLT(ps_dest, dxbc::Src::LF(0.0f), operand_0_a);
+    } break;
+    case AluScalarOpcode::kKillsGt: {
+      ALUCodeEmitter emitter(*this, 0);
+      a_.OpLT(ps_dest, dxbc::Src::LF(0.0f), ALUFlushCompareOperand(emitter, operand_0_a));
       KillPixel(true, ps_src, memexport_em_potentially_written_before);
       a_.OpAnd(ps_dest, ps_src, dxbc::Src::LF(1.0f));
-      break;
-    case AluScalarOpcode::kKillsGe:
-      a_.OpGE(ps_dest, operand_0_a, dxbc::Src::LF(0.0f));
+    } break;
+    case AluScalarOpcode::kKillsGe: {
+      ALUCodeEmitter emitter(*this, 0);
+      a_.OpGE(ps_dest, ALUFlushCompareOperand(emitter, operand_0_a), dxbc::Src::LF(0.0f));
       KillPixel(true, ps_src, memexport_em_potentially_written_before);
       a_.OpAnd(ps_dest, ps_src, dxbc::Src::LF(1.0f));
-      break;
-    case AluScalarOpcode::kKillsNe:
-      a_.OpNE(ps_dest, operand_0_a, dxbc::Src::LF(0.0f));
+    } break;
+    case AluScalarOpcode::kKillsNe: {
+      ALUCodeEmitter emitter(*this, 0);
+      a_.OpNE(ps_dest, ALUFlushCompareOperand(emitter, operand_0_a), dxbc::Src::LF(0.0f));
       KillPixel(true, ps_src, memexport_em_potentially_written_before);
       a_.OpAnd(ps_dest, ps_src, dxbc::Src::LF(1.0f));
-      break;
-    case AluScalarOpcode::kKillsOne:
-      a_.OpEq(ps_dest, operand_0_a, dxbc::Src::LF(1.0f));
+    } break;
+    case AluScalarOpcode::kKillsOne: {
+      ALUCodeEmitter emitter(*this, 0);
+      a_.OpEq(ps_dest, ALUFlushCompareOperand(emitter, operand_0_a), dxbc::Src::LF(1.0f));
       KillPixel(true, ps_src, memexport_em_potentially_written_before);
       a_.OpAnd(ps_dest, ps_src, dxbc::Src::LF(1.0f));
-      break;
+    } break;
 
     case AluScalarOpcode::kSqrt:
       a_.OpSqRt(ps_dest, operand_0_a);

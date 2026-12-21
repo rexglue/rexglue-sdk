@@ -1242,6 +1242,14 @@ class DXBCShaderTranslator : public ShaderTranslator {
    */
   void EmitALUAdd(const dxbc::Dest& dest, const dxbc::Src& a, const dxbc::Src& b);
   void EmitALUMultiply(const dxbc::Dest& dest, const dxbc::Src& a, const dxbc::Src& b);
+  /** True in vertex shaders. Pixel shaders keep the host compare. */
+  bool FlushCompareOperands() const { return IsVertexShader(); }
+  /**
+   * Returns the value a compare reads for an operand. Where FlushCompareOperands is true, a
+   * denormal reads as a zero of its sign, as on the console, with the steps of alu_flush_code.h in
+   * temps of the emitter. An immediate is returned unchanged.
+   */
+  dxbc::Src ALUFlushCompareOperand(ALUCodeEmitter& emitter, const dxbc::Src& operand);
   void ProcessScalarAluOperation(const ParsedALUInstruction& instr,
                                  u8 memexport_em_potentially_written_before,
                                  bool& predicate_written);

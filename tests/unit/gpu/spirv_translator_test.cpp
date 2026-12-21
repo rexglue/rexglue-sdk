@@ -2878,3 +2878,86 @@ REX_TEST_CASE("A SPIR-V memexport vertex shader as compute skips its position ex
   CHECK(output_variables == 0);
   CHECK(CheckPhis(words).undominated_incoming == 0);
 }
+
+namespace {
+
+/** sge r2, r0, r1, then max r3, r0, r1 with setp_eq of r0, written to the position or the color. */
+std::vector<u32> BuildCompareUcode(rex::xenos::ShaderType type) {
+  namespace detail = rex::test::ucode_corpus_detail;
+  using rex::xenos::ucode::AluScalarOpcode;
+  using rex::xenos::ucode::AluVectorOpcode;
+  using rex::xenos::ucode::ExportRegister;
+  return detail::AssembleExecs({
+      detail::Alu(AluVectorOpcode::kSge, 2, false, 0b1111, {0, true}, {1, true}, {0, true}),
+      detail::Alu(AluVectorOpcode::kMax, 3, false, 0b1111, {0, true}, {1, true}, {0, true},
+                  AluScalarOpcode::kSetpEq, 4, 0b0001),
+      detail::Export(
+          std::to_underlying(type == rex::xenos::ShaderType::kPixel ? ExportRegister::kPSColor0
+                                                                    : ExportRegister::kVSPosition),
+          3),
+  });
+}
+
+/**
+ * Counts the flushes of compare operands. A flush is an OpSelect on the OpIEqual of the value's AND
+ * with the exponent mask, between the value's AND with the sign bit and the value.
+ */
+u32 CountCompareFlushes(rex::xenos::ShaderType type) {
+  rex::test::SPIRVTranslateOptions options;
+  options.type = type;
+  const std::vector<u32> words = rex::test::TranslateSPIRV(BuildCompareUcode(type), options);
+  constexpr u32 kOpConstant = 43;
+  constexpr u32 kOpConstantComposite = 44;
+  // Scalars, and vectors with equal components.
+  std::map<u32, u32> constant_bits;
+  // The value of each AND with the exponent mask and with the sign bit, by result.
+  std::map<u32, u32> exponent_ands;
+  std::map<u32, u32> sign_ands;
+  // The value of each exponent field compared with another value, by result.
+  std::map<u32, u32> exponent_compares;
+  u32 flushes = 0;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const u32 count = words[i] >> 16;
+    const u32 op = words[i] & 0xFFFF;
+    if (op == kOpConstant && count == 4) {
+      constant_bits[words[i + 2]] = words[i + 3];
+    } else if (op == kOpConstantComposite && count >= 4) {
+      const auto first = constant_bits.find(words[i + 3]);
+      bool equal = first != constant_bits.end();
+      for (u32 j = 4; equal && j < count; ++j) {
+        const auto component = constant_bits.find(words[i + j]);
+        equal = component != constant_bits.end() && component->second == first->second;
+      }
+      if (equal) {
+        constant_bits[words[i + 2]] = first->second;
+      }
+    } else if (static_cast<spv::Op>(op) == spv::OpBitwiseAnd && count == 5) {
+      const auto mask = constant_bits.find(words[i + 4]);
+      if (mask != constant_bits.end() && mask->second == 0x7F800000) {
+        exponent_ands[words[i + 2]] = words[i + 3];
+      } else if (mask != constant_bits.end() && mask->second == 0x80000000) {
+        sign_ands[words[i + 2]] = words[i + 3];
+      }
+    } else if (static_cast<spv::Op>(op) == spv::OpIEqual && count == 5) {
+      const auto exponent = exponent_ands.find(words[i + 3]);
+      if (exponent != exponent_ands.end()) {
+        exponent_compares[words[i + 2]] = exponent->second;
+      }
+    } else if (static_cast<spv::Op>(op) == spv::OpSelect && count == 6) {
+      const auto condition = exponent_compares.find(words[i + 3]);
+      const auto sign = sign_ands.find(words[i + 4]);
+      flushes += condition != exponent_compares.end() && sign != sign_ands.end() &&
+                 condition->second == words[i + 5] && sign->second == words[i + 5];
+    }
+  }
+  return flushes;
+}
+
+}  // namespace
+
+REX_TEST_CASE("SPIR-V vertex shader compares read flushed operands, pixel shader ones do not",
+              "[gpu]") {
+  // Both operands of sge and of max, and the operand of setp_eq.
+  CHECK(CountCompareFlushes(rex::xenos::ShaderType::kVertex) == 5);
+  CHECK(CountCompareFlushes(rex::xenos::ShaderType::kPixel) == 0);
+}

@@ -947,10 +947,15 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id ALUMultiply(spv::Id a, spv::Id b);
   /** Only in vertex shaders. */
   spv::Id ALUMultiplyAdd(spv::Id a, spv::Id b, spv::Id c);
+  /** True in vertex shaders. Pixel shaders keep the host compare. */
+  bool FlushCompareOperands() const { return IsVertexShader(); }
   /**
-   * Compares floats or float vectors with a float comparison op. In vertex shaders denormal
-   * operands compare as zeros of their sign, as on the console, also on hosts that keep denormals.
+   * Returns the value a compare reads for a float or a float vector. Where FlushCompareOperands is
+   * true, a denormal reads as a zero of its sign, as on the console, with the steps of
+   * alu_flush_code.h. A constant is returned unchanged.
    */
+  spv::Id ALUFlushCompareOperand(spv::Id value);
+  /** Compares floats or float vectors with a float comparison op on the flushed operands. */
   spv::Id ALUCompare(spv::Op op, spv::Id a, spv::Id b);
   /**
    * Conditionally discards the current fragment and changes the build point. Outstanding memory
