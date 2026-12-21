@@ -58,6 +58,7 @@ add_executable(
   gpu/dxbc_operand_test.cpp
   gpu/present_policy_test.cpp
   gpu/vblank_pacing_test.cpp
+  gpu/alu_flush_code_test.cpp
   gpu/alu_precision_test.cpp
   gpu/alu_precision_translation_test.cpp
   gpu/float16_code_test.cpp
