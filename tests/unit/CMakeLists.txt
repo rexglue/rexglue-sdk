@@ -65,6 +65,7 @@ add_executable(
   gpu/shader_interpreter_test.cpp
   gpu/vertex_fetch_code_test.cpp
   gpu/shader_translation_test.cpp
+  gpu/texture_format_row_test.cpp
   gpu/texture_fetch_field_test.cpp
   gpu/spirv_translator_test.cpp
   gpu/ucode_corpus_test.cpp
