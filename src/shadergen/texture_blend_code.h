@@ -384,6 +384,191 @@ class Blend8CodeEmitter {
 };
 
 /**
+ * Emits the blend of the taps of a filtered fetch of 16 bit channels and the conversion of the
+ * blend, in integers, so the result doesn't depend on the host sampler.
+ *
+ * The console blends one component of 16 bit unsigned fraction channels this way:
+ * - The sum of the high byte of the channel of each tap times the weight of the tap is cut
+ *   toward zero to 8 fraction bits in components x and z and to 11 in y and w.
+ * - The low bytes blend exactly.
+ * - V, 256 times the cut high blend plus the low blend, is cut toward zero to 4 fraction bits in
+ *   x and z and to 8 in y and w.
+ * - The result is floor(65537 V + 1/2 + [V >= 32768] / 2) / 2^32, cut toward zero to float32.
+ *
+ * In the gamma sign mode the channel of a tap is 256 L, with L the linear value in 255ths of the
+ * texel. The blend of the high and the low bytes is the same, V is cut toward zero to 9 fraction
+ * bits, and the result is min(65536, floor(257 V + 1/2 + [V >= 128] / 2)) in 65536ths.
+ *
+ * The emitter provides what TexelDecodeCodeEmitter takes. The steps use alu::IntOp kAnd, kOr,
+ * kShiftLeft, kShiftRight, kAdd, kSubtract and kMin, and alu::IntCompare kEqual, kNotEqual and
+ * kGreater. Every shift is below 32, and no step is a float operation.
+ *
+ * @tparam Emitter The emitter of a shader translator, or one that calculates on the CPU.
+ */
+template <typename Emitter>
+class Split16CodeEmitter {
+ public:
+  using Value = Emitter::Value;
+
+  /**
+   * Creates the blend steps for an emitter.
+   *
+   * @param emitter Receives the steps. It outlives this object.
+   */
+  explicit Split16CodeEmitter(Emitter& emitter) : e_(emitter) {}
+
+  /**
+   * Emits the cut blend V of one component.
+   *
+   * @param channels The 16 bit channel of each tap.
+   * @param weights The weight of each tap. The weights add up to 2^weight_bits.
+   * @param weight_bits The fraction bits of a weight, 11 or 12.
+   * @param high_bits The fraction bits that the blend of the high bytes keeps, at most
+   *     weight_bits.
+   * @param lane_bits The fraction bits that V keeps, at most weight_bits.
+   * @return V with lane_bits fraction bits.
+   */
+  Value Blend(std::span<const Value> channels, std::span<const Value> weights, u32 weight_bits,
+              Value high_bits, Value lane_bits) {
+    // One step for each statement, so every compiler emits the steps in the same order.
+    Value high_sum = GetHighTerm(channels[0], weights[0]);
+    Value low_sum = GetLowTerm(channels[0], weights[0]);
+    for (size_t tap = 1; tap < channels.size(); ++tap) {
+      const Value high_term = GetHighTerm(channels[tap], weights[tap]);
+      high_sum = e_.Int(alu::IntOp::kAdd, high_sum, high_term);
+      const Value low_term = GetLowTerm(channels[tap], weights[tap]);
+      low_sum = e_.Int(alu::IntOp::kAdd, low_sum, low_term);
+    }
+    const Value weight_bit_count = e_.Constant(weight_bits);
+    const Value high_shift = e_.Int(alu::IntOp::kSubtract, weight_bit_count, high_bits);
+    const Value high = e_.Int(alu::IntOp::kShiftRight, high_sum, high_shift);
+    // The high blend counts units of 2^(8 - high_bits), and the low sum units of 2^-weight_bits.
+    const Value place_bits = With(alu::IntOp::kAdd, weight_bit_count, 8);
+    const Value place = e_.Int(alu::IntOp::kSubtract, place_bits, high_bits);
+    const Value placed = e_.Int(alu::IntOp::kShiftLeft, high, place);
+    const Value sum = e_.Int(alu::IntOp::kAdd, placed, low_sum);
+    const Value lane_shift = e_.Int(alu::IntOp::kSubtract, weight_bit_count, lane_bits);
+    return e_.Int(alu::IntOp::kShiftRight, sum, lane_shift);
+  }
+
+  /**
+   * Emits the conversion of the blend of one component of unsigned fraction channels.
+   *
+   * @param blend The V that Blend returns.
+   * @param lane_bits The fraction bits of V, 1 to 8.
+   * @return The float32 bits of the component, from 0 to 1.
+   */
+  Value Convert(Value blend, Value lane_bits) {
+    // 65537 V is V times 2^16 plus V. The whole part of V times 2^16 fits 32 bits.
+    const Value sixteen = e_.Constant(16);
+    const Value high_shift = e_.Int(alu::IntOp::kSubtract, sixteen, lane_bits);
+    const Value high = e_.Int(alu::IntOp::kShiftLeft, blend, high_shift);
+    const Value one = e_.Constant(1);
+    const Value lane_less_one = With(alu::IntOp::kSubtract, lane_bits, 1);
+    const Value half = e_.Int(alu::IntOp::kShiftLeft, one, lane_less_one);
+    const Value upper_unit = e_.Constant(32768);
+    const Value upper_start = e_.Int(alu::IntOp::kShiftLeft, upper_unit, lane_bits);
+    const Value upper_first = With(alu::IntOp::kSubtract, upper_start, 1);
+    const Value is_upper = e_.Compare(alu::IntCompare::kGreater, blend, upper_first);
+    const Value zero = e_.Constant(0);
+    const Value upper_half = e_.Select(is_upper, half, zero);
+    const Value rounded = e_.Int(alu::IntOp::kAdd, blend, half);
+    const Value raised = e_.Int(alu::IntOp::kAdd, rounded, upper_half);
+    const Value low = e_.Int(alu::IntOp::kShiftRight, raised, lane_bits);
+    const Value number = e_.Int(alu::IntOp::kAdd, high, low);
+    const Value exponent_base = e_.Constant(kUnitExponentBase - 32);
+    const Value below_one = TexelDecodeCodeEmitter<Emitter>(e_).Truncate(number, exponent_base);
+    // V of 65535 gives 2^32, the number 1.
+    const Value full_unit = e_.Constant(65535);
+    const Value full = e_.Int(alu::IntOp::kShiftLeft, full_unit, lane_bits);
+    const Value is_full = e_.Compare(alu::IntCompare::kEqual, blend, full);
+    const Value unit = e_.Constant(kOne);
+    return e_.Select(is_full, unit, below_one);
+  }
+
+  /**
+   * Emits the conversion of the blend of one component in the integer number mode, V as a
+   * float32.
+   *
+   * @param blend The V that Blend returns.
+   * @param lane_bits The fraction bits of V, 0 to 9.
+   * @return The float32 bits of the component.
+   */
+  Value ConvertInteger(Value blend, Value lane_bits) {
+    const Value unit_base = e_.Constant(kUnitExponentBase);
+    const Value exponent_base = e_.Int(alu::IntOp::kSubtract, unit_base, lane_bits);
+    return TexelDecodeCodeEmitter<Emitter>(e_).Truncate(blend, exponent_base);
+  }
+
+  /**
+   * Emits the cut blend V of one component in the gamma sign mode.
+   *
+   * @param linear256 256 L of each tap, with L the linear value of the tap in 255ths.
+   * @param weights The weight of each tap. The weights add up to 2^weight_bits.
+   * @param weight_bits The fraction bits of a weight, 11 or 12.
+   * @param high_bits The fraction bits that the blend of the high bytes keeps, at most
+   *     weight_bits.
+   * @return V in 255ths with 9 fraction bits.
+   */
+  Value BlendGamma(std::span<const Value> linear256, std::span<const Value> weights,
+                   u32 weight_bits, Value high_bits) {
+    const Value lane_bits = e_.Constant(kGammaLaneBits);
+    return Blend(linear256, weights, weight_bits, high_bits, lane_bits);
+  }
+
+  /**
+   * Emits the conversion of the blend of one component in the gamma sign mode.
+   *
+   * @param blend The V that BlendGamma returns.
+   * @return The result in 65536ths, 0 to 65536.
+   */
+  Value ConvertGamma(Value blend) {
+    const Value scale = e_.Constant(257);
+    const Value scaled = e_.MultiplyLow(blend, scale);
+    const Value half = e_.Constant(u32{1} << (kGammaLaneBits - 1));
+    const Value rounded = e_.Int(alu::IntOp::kAdd, scaled, half);
+    const Value is_upper = IsWith(alu::IntCompare::kGreater, blend, (128 << kGammaLaneBits) - 1);
+    const Value zero = e_.Constant(0);
+    const Value upper_half = e_.Select(is_upper, half, zero);
+    const Value raised = e_.Int(alu::IntOp::kAdd, rounded, upper_half);
+    const Value number = With(alu::IntOp::kShiftRight, raised, kGammaLaneBits);
+    return With(alu::IntOp::kMin, number, 65536);
+  }
+
+ private:
+  /** The fraction bits that V keeps in the gamma sign mode. */
+  static constexpr u32 kGammaLaneBits = 9;
+  /** The float32 exponent field of 1, less 1. */
+  static constexpr u32 kUnitExponentBase = 127 - 1;
+  /** The float32 bits of 1. */
+  static constexpr u32 kOne = UINT32_C(0x3F800000);
+
+  Value With(alu::IntOp op, Value a, u32 b) {
+    const Value constant = e_.Constant(b);
+    return e_.Int(op, a, constant);
+  }
+
+  Value IsWith(alu::IntCompare op, Value a, u32 b) {
+    const Value constant = e_.Constant(b);
+    return e_.Compare(op, a, constant);
+  }
+
+  /** The high byte of a 16 bit channel times the weight of its tap. */
+  Value GetHighTerm(Value channel, Value weight) {
+    const Value high = With(alu::IntOp::kShiftRight, channel, 8);
+    return e_.MultiplyLow(high, weight);
+  }
+
+  /** The low byte of a 16 bit channel times the weight of its tap. */
+  Value GetLowTerm(Value channel, Value weight) {
+    const Value low = With(alu::IntOp::kAnd, channel, 0xFF);
+    return e_.MultiplyLow(low, weight);
+  }
+
+  Emitter& e_;
+};
+
+/**
  * Emits the blend of the taps of a filtered fetch of a float format, in integers.
  *
  * The console doesn't blend floats. Each byte of a stored 32 bit word blends as an unsigned 8 bit

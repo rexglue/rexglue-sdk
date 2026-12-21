@@ -125,7 +125,7 @@ REX_TEST_CASE("T-FILTER a bilinear 8_8_8_8 fetch of the reference header equals 
   for (size_t i = 0; i < textures.size(); ++i) {
     HLSLTexture& texture = run.textures.emplace_back();
     texture.descriptor_index = static_cast<u32>(i);
-    texture.format = DXGI_FORMAT_R32_UINT;
+    texture.format = textures[i].texel_words == 2 ? DXGI_FORMAT_R32G32_UINT : DXGI_FORMAT_R32_UINT;
     texture.width = textures[i].width;
     texture.height = textures[i].height;
     std::vector<u8>& bytes = texture.subresources.emplace_back(textures[i].texels.size() * 4);
@@ -188,9 +188,11 @@ REX_TEST_CASE("T-FILTER a bilinear 8_8_8_8 fetch of the reference header equals 
     }
   }
   INFO(report);
-  for (u32 kind = 0; kind < kKindCount; ++kind) {
+  // The fixture holds no 8_8_8_8 fetch at normalized 2D coordinates.
+  for (u32 kind = 0; kind < static_cast<u32>(FilterFetchType::kRandomNormalized); ++kind) {
     INFO(std::format("kind {} matched {} of {}", kind, matched[kind], scored[kind]));
     CHECK(scored[kind] != 0);
     CHECK(matched[kind] == scored[kind]);
   }
+  CHECK(scored[static_cast<u32>(FilterFetchType::kRandomNormalized)] == 0);
 }

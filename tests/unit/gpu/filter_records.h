@@ -26,10 +26,12 @@
 
 namespace rex::test {
 
-/** One texture of T-FILTER.texels.txt, the stored 32 bit word of each texel row by row. */
+/** One texture of T-FILTER.texels.txt, the stored 32 bit words of each texel row by row. */
 struct FilterTexture {
   u32 width = 0;
   u32 height = 0;
+  /** The stored 32 bit words of a texel, 1 or 2. */
+  u32 texel_words = 1;
   std::vector<u32> texels;
 };
 
@@ -51,8 +53,9 @@ inline bool IsFilterFetchUnnormalized(u32 kind) {
 
 /**
  * Reads the textures of the T-FILTER fixtures. The `sizes` header field holds the width and the
- * height of each texture, and the records hold the texels of one texture after the other. The
- * `texture` column of a record file is an index into the result.
+ * height of each texture, and `x2` after them for a texture of 64 bit texels. The records hold the
+ * words of the texels of one texture after the other, a 64 bit texel as its first word then its
+ * second. The `texture` column of a record file is an index into the result.
  */
 inline std::vector<FilterTexture> ReadFilterTextures() {
   const ConsoleRecords file = ReadConsoleRecords("T-FILTER.texels.txt");
@@ -68,8 +71,12 @@ inline std::vector<FilterTexture> ReadFilterTextures() {
     const size_t separator = size.find('x');
     REQUIRE(separator != std::string_view::npos);
     const std::string_view width = size.substr(0, separator);
-    const std::string_view height = size.substr(separator + 1);
+    std::string_view height = size.substr(separator + 1);
     FilterTexture& texture = textures.emplace_back();
+    if (height.ends_with("x2")) {
+      height.remove_suffix(2);
+      texture.texel_words = 2;
+    }
     const auto width_result =
         std::from_chars(width.data(), width.data() + width.size(), texture.width);
     const auto height_result =
@@ -78,7 +85,7 @@ inline std::vector<FilterTexture> ReadFilterTextures() {
     REQUIRE(width_result.ptr == width.data() + width.size());
     REQUIRE(height_result.ec == std::errc{});
     REQUIRE(height_result.ptr == height.data() + height.size());
-    const size_t count = size_t{texture.width} * texture.height;
+    const size_t count = size_t{texture.width} * texture.height * texture.texel_words;
     REQUIRE(count != 0);
     REQUIRE(next + count <= file.count);
     const std::span<const u32> texels = std::span(file.words).subspan(next, count);

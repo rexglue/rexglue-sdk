@@ -48,7 +48,12 @@ constexpr u32 kClampMode = 2;
 
 /** The texels, the border marks and the weights of the four taps of a record. */
 struct Taps {
+  /** The first stored word of the texel of each tap. */
   std::array<u32, 4> words;
+  /** The second stored word of a 64 bit texel of each tap, 0 for a 32 bit texel. */
+  std::array<u32, 4> second_words;
+  /** True for a texture of 64 bit texels. */
+  bool is_wide;
   std::array<u32, 4> is_border;
   std::array<u32, 4> weights;
 };
@@ -64,6 +69,7 @@ Taps GetTaps(CPUCodeEmitter& e, const FilterTexture& texture, std::span<const u3
   const std::array<u32, 2> is_column_border = {column.first.is_border, column.second.is_border};
   const std::array<u32, 2> is_row_border = {row.first.is_border, row.second.is_border};
   Taps taps;
+  taps.is_wide = texture.texel_words == 2;
   taps.weights = fetch::EmitTapWeights<CPUCodeEmitter>(e, column_weights, row_weights);
   taps.is_border = fetch::EmitTapBorders<CPUCodeEmitter>(e, is_column_border, is_row_border);
   const std::array column_taps = {column.first, column.second};
@@ -71,7 +77,10 @@ Taps GetTaps(CPUCodeEmitter& e, const FilterTexture& texture, std::span<const u3
   for (size_t tap = 0; tap < 4; ++tap) {
     const auto& column_tap = column_taps[tap & 1];
     const auto& row_tap = row_taps[tap >> 1];
-    taps.words[tap] = texture.texels[size_t{row_tap.index} * texture.width + column_tap.index];
+    const size_t texel = size_t{row_tap.index} * texture.width + column_tap.index;
+    taps.words[tap] = texture.texels[texel * texture.texel_words];
+    taps.second_words[tap] =
+        texture.texel_words == 2 ? texture.texels[texel * texture.texel_words + 1] : 0;
   }
   return taps;
 }
@@ -119,10 +128,9 @@ void ScoreRecords(std::string_view name, std::string_view columns, size_t result
   }
   CHECK(total[static_cast<u32>(FilterFetchType::kTwoTexels)] != 0);
   CHECK(total[static_cast<u32>(FilterFetchType::kRandom)] != 0);
-  if (result_count == 4) {
+  if (name == "T-FILTER.8888.txt") {
     CHECK(total[static_cast<u32>(FilterFetchType::kRow)] != 0);
     CHECK(total[static_cast<u32>(FilterFetchType::kTwoByTwo)] != 0);
-    CHECK(total[static_cast<u32>(FilterFetchType::kRandomNormalized)] != 0);
   }
 }
 
@@ -171,6 +179,57 @@ REX_TEST_CASE(
                  }
                  return result;
                });
+}
+
+REX_TEST_CASE(
+    "The 16 bit blend steps give the console's bilinear fetches of 16_16 and 16_16_16_16 textures "
+    "(T-FILTER)",
+    "[gpu]") {
+  ScoreRecords("T-FILTER.16.txt", "kind,texture,x,y,result_x,result_y,result_z,result_w", 4,
+               [](CPUCodeEmitter& e, const Taps& taps) {
+                 // Components x to w read the channels at bits 0 and 16 of the first word and then
+                 // of the second, or of the first word again for a 32 bit texel.
+                 std::array<u32, 4> result;
+                 for (u32 component = 0; component < 4; ++component) {
+                   std::array<u32, 4> channels;
+                   for (size_t tap = 0; tap < 4; ++tap) {
+                     const u32 word =
+                         component >= 2 && taps.is_wide ? taps.second_words[tap] : taps.words[tap];
+                     const u32 channel = (word >> ((component & 1) * 16)) & 0xFFFF;
+                     channels[tap] = e.Select(taps.is_border[tap], 0, channel);
+                   }
+                   const bool is_odd = (component & 1) != 0;
+                   fetch::Split16CodeEmitter blend(e);
+                   const u32 lane_bits = is_odd ? 8 : 4;
+                   const u32 cut =
+                       blend.Blend(channels, taps.weights, 12, is_odd ? 11 : 8, lane_bits);
+                   result[component] = blend.Convert(cut, lane_bits);
+                 }
+                 return result;
+               });
+}
+
+REX_TEST_CASE("The 16 bit blend steps give the point decode of 16 bit channels for equal taps",
+              "[gpu]") {
+  CPUCodeEmitter e;
+  const std::array<u32, 4> weights = {1000, 1500, 96, 1500};
+  for (u32 channel = 0; channel < 0x10000; channel += 0x101) {
+    for (const u32 low : {0u, 1u, 0x7Fu, 0x80u, 0xFEu}) {
+      const u32 code = (channel & 0xFF00) | low;
+      CAPTURE(code);
+      const std::array<u32, 4> equal = {code, code, code, code};
+      fetch::TexelDecodeCodeEmitter decoder(e);
+      const u32 fraction = decoder.FixedWide(code, 16, 0, 0);
+      const u32 integer = decoder.FixedWide(code, 16, 0, 1);
+      for (const u32 lane_bits : {4u, 8u}) {
+        fetch::Split16CodeEmitter blend(e);
+        const u32 cut = blend.Blend(equal, weights, 12, lane_bits == 8 ? 11 : 8, lane_bits);
+        CHECK(blend.Convert(cut, lane_bits) == fraction);
+        CHECK(blend.ConvertInteger(cut, lane_bits) == integer);
+      }
+    }
+  }
+  CHECK(!e.IsMisused());
 }
 
 REX_TEST_CASE(
