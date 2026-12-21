@@ -1,6 +1,7 @@
 /**
  * @file        xenos/shader/texture_border_code.h
- * @brief       The Xenos border colors of a texture fetch, as 8 bit values and as float32 bits.
+ * @brief       The Xenos border colors of a texture fetch and the shader code steps that select
+ * one, written once for the shader translators.
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.
@@ -15,6 +16,8 @@
 
 #include <rex/types.h>
 
+#include "xenos/shader/alu_precision_code.h"
+
 namespace rex::gpu::fetch {
 
 /**
@@ -27,6 +30,43 @@ inline constexpr std::array<std::array<u32, 4>, 4> kBorderColors8 = {{
     {128, 16, 128, 0},
     {16, 128, 128, 0},
 }};
+
+/**
+ * Emits one component of the border color of a texture with 8 bit channels.
+ *
+ * The bit of the fetch constant that forces the alpha of the border gives w the value 255.
+ *
+ * The emitter provides `Value Constant(u32)`, `Value Compare(alu::IntCompare, Value, Value)` and
+ * `Value Select(Value condition, Value if_true, Value if_false)`. The steps use alu::IntCompare
+ * kEqual and kNotEqual.
+ *
+ * @tparam Emitter The emitter of a shader translator, or one that calculates on the CPU.
+ * @param e The emitter.
+ * @param border_color The border color field of the fetch constant, 0 to 3.
+ * @param force_alpha The force alpha field of the fetch constant, 0 or 1.
+ * @param component The component of the fetch result, 0 to 3 for x to w.
+ * @return The value of the component in 255ths.
+ */
+template <typename Emitter>
+Emitter::Value EmitBorderColor8(Emitter& e, typename Emitter::Value border_color,
+                                typename Emitter::Value force_alpha, u32 component) {
+  using Value = Emitter::Value;
+  using alu::IntCompare;
+  Value color = e.Constant(kBorderColors8[3][component]);
+  for (u32 index = 3; index-- > 0;) {
+    const Value number = e.Constant(index);
+    const Value is_color = e.Compare(IntCompare::kEqual, border_color, number);
+    const Value value = e.Constant(kBorderColors8[index][component]);
+    color = e.Select(is_color, value, color);
+  }
+  if (component != 3) {
+    return color;
+  }
+  const Value zero = e.Constant(0);
+  const Value is_forced = e.Compare(IntCompare::kNotEqual, force_alpha, zero);
+  const Value full = e.Constant(255);
+  return e.Select(is_forced, full, color);
+}
 
 namespace detail {
 

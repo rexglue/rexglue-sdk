@@ -22,6 +22,7 @@
 
 #include "console_records.h"
 #include "cpu_code_emitter.h"
+#include "shadergen/texture_tap_code.h"
 #include "xenos/shader/texture_coordinate_code.h"
 
 namespace {
@@ -50,15 +51,17 @@ u32 GetWeightBits(CPUCodeEmitter& e, u32 bits, u32 size, u32 clamp_mode, bool is
 }  // namespace
 
 REX_TEST_CASE(
-    "The texel coordinate steps keep every shift below 32 and the two weights of a linear fetch "
-    "sum to 64",
+    "The texel coordinate steps keep every shift below 32 and every tap inside the range of the "
+    "tap steps",
     "[gpu]") {
   CPUCodeEmitter e;
   fetch::TexelCoordinateCodeEmitter coordinates(e);
+  fetch::TapIndexCodeEmitter taps(e);
   u32 bad_weights = 0;
   u32 bad_taps = 0;
   u32 far_taps = 0;
   u32 different_weights = 0;
+  u32 outside_texels = 0;
   for (u32 high = 0; high < 512; ++high) {
     for (const u32 mantissa : kMantissas) {
       const u32 bits = (high << 23) | mantissa;
@@ -72,7 +75,7 @@ REX_TEST_CASE(
                                             linear.second_weight > 63);
             bad_taps += static_cast<u32>(linear.second != linear.first + 1);
             if (mode < 2) {
-              // A tap is at most one period outside the axis.
+              // The tap steps take a tap at most one period outside the axis.
               const i64 period = i64{size} << mode;
               const i64 first = static_cast<i32>(linear.first);
               const i64 point_tap = static_cast<i32>(point);
@@ -85,6 +88,11 @@ REX_TEST_CASE(
                 is_mirrored ? (64 - linear.second_weight) % 64 : linear.second_weight;
             const u32 weight = coordinates.LinearWeight(coordinate, size, mode);
             different_weights += static_cast<u32>(weight != expected_weight);
+            outside_texels += static_cast<u32>(taps.Index(point, size, mode, false).index >= size);
+            outside_texels +=
+                static_cast<u32>(taps.Index(linear.first, size, mode, true).index >= size);
+            outside_texels +=
+                static_cast<u32>(taps.Index(linear.second, size, mode, true).index >= size);
           }
         }
       }
@@ -94,6 +102,7 @@ REX_TEST_CASE(
   CHECK(bad_taps == 0);
   CHECK(far_taps == 0);
   CHECK(different_weights == 0);
+  CHECK(outside_texels == 0);
   CHECK(!e.IsMisused());
 }
 
