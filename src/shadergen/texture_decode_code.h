@@ -746,6 +746,75 @@ class TexelDecodeCodeEmitter {
     return result;
   }
 
+  /** The values of the gamma sign mode of one component. */
+  struct GammaFlags {
+    /** A bool, true for the gamma sign mode. */
+    Value is_gamma_sign;
+    /** A bool, true for the gamma sign mode and a row with a curve. */
+    Value has_gamma;
+    /** A bool, true for TextureGammaCurve::kByte. */
+    Value is_byte_curve;
+    /** A bool, true for TextureGammaCurve::kUnit16. */
+    Value is_unit_curve;
+    /** A bool, true for the integer number mode. */
+    Value is_integer;
+  };
+
+  /**
+   * Emits the values of the gamma sign mode of one component.
+   *
+   * @param sign The sign mode of the component.
+   * @param gamma_curve The TextureGammaCurve of the row of the format.
+   * @param number_mode The number mode of the fetch constant.
+   * @return The values.
+   */
+  GammaFlags GetGammaFlags(Value sign, Value gamma_curve, Value number_mode) {
+    const Value is_gamma_sign = IsWith(alu::IntCompare::kEqual, sign, 3);
+    const Value has_curve =
+        IsWith(alu::IntCompare::kNotEqual, gamma_curve, static_cast<u32>(TextureGammaCurve::kNone));
+    const Value has_gamma = e_.Logical(alu::BoolOp::kAnd, is_gamma_sign, has_curve);
+    const Value is_byte_curve =
+        IsWith(alu::IntCompare::kEqual, gamma_curve, static_cast<u32>(TextureGammaCurve::kByte));
+    const Value is_unit_curve =
+        IsWith(alu::IntCompare::kEqual, gamma_curve, static_cast<u32>(TextureGammaCurve::kUnit16));
+    const Value is_integer = IsWith(alu::IntCompare::kNotEqual, number_mode, 0);
+    return {is_gamma_sign, has_gamma, is_byte_curve, is_unit_curve, is_integer};
+  }
+
+  /**
+   * Emits the channel value of one component of a texel of a block.
+   *
+   * @param decode_class The decode class of the format, a block class.
+   * @param words The four 32 bit words that the host view gives for the block.
+   * @param field The field of the component in the row of the format.
+   * @param position_offset The result of GetComponentOffset for the component.
+   * @return The 8 bit channel value, the bit of a component of 1 bit, or the value in 32nds of an
+   *     interpolated channel.
+   */
+  Value BlockChannel(TextureDecodeClass decode_class, std::span<const Value, 4> words,
+                     const ChannelField& field, Value position_offset) {
+    const Value texel = With(alu::IntOp::kAnd, position_offset, 15);
+    const Value component = With(alu::IntOp::kShiftRight, position_offset, 4);
+    return BlockDecodeCodeEmitter<Emitter>(e_).Channel(decode_class, words, texel, component,
+                                                       field.width);
+  }
+
+  /**
+   * Emits the stored bits of a float channel after the curve of the gamma sign mode, the bits
+   * unchanged in the other sign modes.
+   *
+   * @param channel The bits of the channel.
+   * @param flags The values of the gamma sign mode of the component.
+   * @return The stored bits that the float decode reads.
+   */
+  Value GammaBits(Value channel, const GammaFlags& flags) {
+    Gamma gamma(e_);
+    const Value bytes = gamma.Bytes(channel);
+    const Value units = gamma.Units(channel);
+    const Value curved = e_.Select(flags.is_unit_curve, units, bytes);
+    return e_.Select(flags.has_gamma, curved, channel);
+  }
+
  private:
   /** The value that a sign mode makes of a channel. */
   struct SignValue {
@@ -775,15 +844,6 @@ class TexelDecodeCodeEmitter {
       default:
         return false;
     }
-  }
-
-  /** The channel value of one component of a texel of a block, from the offset of the component. */
-  Value BlockChannel(TextureDecodeClass decode_class, std::span<const Value, 4> words,
-                     const ChannelField& field, Value position_offset) {
-    const Value texel = With(alu::IntOp::kAnd, position_offset, 15);
-    const Value component = With(alu::IntOp::kShiftRight, position_offset, 4);
-    return BlockDecodeCodeEmitter<Emitter>(e_).Channel(decode_class, words, texel, component,
-                                                       field.width);
   }
 
   /**
@@ -914,41 +974,6 @@ class TexelDecodeCodeEmitter {
     const Value is_one = e_.Compare(alu::IntCompare::kEqual, dividend, divisor);
     const Value unit = e_.Constant(kOne);
     return e_.Select(is_one, unit, below_one);
-  }
-
-  /** The values of the gamma sign mode of one component. */
-  struct GammaFlags {
-    /** A bool, true for the gamma sign mode. */
-    Value is_gamma_sign;
-    /** A bool, true for the gamma sign mode and a row with a curve. */
-    Value has_gamma;
-    /** A bool, true for TextureGammaCurve::kByte. */
-    Value is_byte_curve;
-    /** A bool, true for TextureGammaCurve::kUnit16. */
-    Value is_unit_curve;
-    /** A bool, true for the integer number mode. */
-    Value is_integer;
-  };
-
-  /**
-   * The values of the gamma sign mode of one component.
-   *
-   * @param sign The sign mode of the component.
-   * @param gamma_curve The TextureGammaCurve of the row of the format.
-   * @param number_mode The number mode of the fetch constant.
-   * @return The values.
-   */
-  GammaFlags GetGammaFlags(Value sign, Value gamma_curve, Value number_mode) {
-    const Value is_gamma_sign = IsWith(alu::IntCompare::kEqual, sign, 3);
-    const Value has_curve =
-        IsWith(alu::IntCompare::kNotEqual, gamma_curve, static_cast<u32>(TextureGammaCurve::kNone));
-    const Value has_gamma = e_.Logical(alu::BoolOp::kAnd, is_gamma_sign, has_curve);
-    const Value is_byte_curve =
-        IsWith(alu::IntCompare::kEqual, gamma_curve, static_cast<u32>(TextureGammaCurve::kByte));
-    const Value is_unit_curve =
-        IsWith(alu::IntCompare::kEqual, gamma_curve, static_cast<u32>(TextureGammaCurve::kUnit16));
-    const Value is_integer = IsWith(alu::IntCompare::kNotEqual, number_mode, 0);
-    return {is_gamma_sign, has_gamma, is_byte_curve, is_unit_curve, is_integer};
   }
 
   /** The 8 bit rule of a block class, as Fixed or as the call of Rules. */
@@ -1396,22 +1421,6 @@ class TexelDecodeCodeEmitter {
     const Value integer = Truncate(integer_number, base);
     const Value gamma_value = e_.Select(flags.is_integer, integer, fraction);
     return e_.Select(flags.has_gamma, gamma_value, fixed);
-  }
-
-  /**
-   * The stored bits of a float channel after the curve of the gamma sign mode, the bits
-   * unchanged in the other sign modes.
-   *
-   * @param channel The bits of the channel.
-   * @param flags The values of the gamma sign mode of the component.
-   * @return The stored bits that the float decode reads.
-   */
-  Value GammaBits(Value channel, const GammaFlags& flags) {
-    Gamma gamma(e_);
-    const Value bytes = gamma.Bytes(channel);
-    const Value units = gamma.Units(channel);
-    const Value curved = e_.Select(flags.is_unit_curve, units, bytes);
-    return e_.Select(flags.has_gamma, curved, channel);
   }
 
   /**

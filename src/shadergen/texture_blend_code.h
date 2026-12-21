@@ -14,12 +14,15 @@
 #include <array>
 #include <cstddef>
 #include <span>
+#include <type_traits>
 
 #include <rex/types.h>
 
 #include <rex/xenos/format.h>
 
 #include "shadergen/texture_decode_code.h"
+#include "shadergen/texture_gamma_code.h"
+#include "xenos/shader/float16_code.h"
 #include "xenos/shader/alu_precision_code.h"
 #include "xenos/shader/texture_border_code.h"
 #include "xenos/shader/texture_format_row.h"
@@ -637,6 +640,311 @@ class ByteBlendCodeEmitter {
       sum = e_.Int(alu::IntOp::kAdd, sum, term);
     }
     return With(alu::IntOp::kShiftRight, sum, weight_bits);
+  }
+
+  Emitter& e_;
+};
+
+/**
+ * Emits the blend of a bilinear fetch of a format of any decode class, from the stored words of
+ * the four taps to the float32 bits of the result components before the exponent bias and the
+ * swizzle of the fetch constant, in integers.
+ *
+ * Each tap gives an operand for each component, the blend of the operands takes the weights of
+ * the taps, and the result of the blend converts to the component. The rule of a component
+ * follows from the decode class, the channel width, the sign mode and the gamma curve:
+ * - 8 bit channels, the channels of the video formats and the 8 bit values of DXT1, DXT2_3,
+ *   DXT4_5 and DXT3A take the 8 bit lane rule of Blend8CodeEmitter. A channel of 1 bit reads as 0
+ *   or 255. In the gamma sign mode with the byte curve the operand is the linear value of the 8
+ *   bit curve. Each texel of a video format gives its own Cr, Y and Cb.
+ * - 16_FLOAT, 32_FLOAT, the EXPAND formats and 24_8_FLOAT blend each byte of the stored channel,
+ *   then the point decode of the class reads the blended bits. In the gamma sign mode the curve
+ *   applies to the stored bits of each tap first.
+ *
+ * A border tap takes an operand made from the border color C in 255ths:
+ * - C for the 8 bit lane rule, C >> 1 in the signed and the biased sign mode;
+ * - the float32 bits of the unsigned fraction of C for 32_FLOAT, its half bits for 16_FLOAT and
+ *   the EXPAND formats, and its 24 bit float for 24_8_FLOAT.
+ *
+ * The console results of the unsigned 8 bit lanes of 8_8_8_8, the video formats, the gamma sign
+ * mode of 8 and 8_8_8_8, 16_16_FLOAT, 16_16_16_16_FLOAT and 32_FLOAT are in the evidence pack. The
+ * signed and the biased 8 bit lanes were measured and are not in the evidence pack. The other
+ * rules and the border operands outside 8_8_8_8 are not held by console results. Every rule gives
+ * the point decode of the class for four taps of one texel.
+ *
+ * The emitter provides what TexelDecodeCodeEmitter and Blend8CodeEmitter take.
+ *
+ * @tparam Emitter The emitter of a shader translator, or one that calculates on the CPU.
+ * @tparam Gamma The gamma curves, TextureGammaCodeEmitter or a type with its methods that calls
+ *     functions of the curves.
+ * @tparam Rules The 8 bit rule and the 32nds rule of TexelDecodeCodeEmitter.
+ * @tparam Blends The blends, void for the steps of Blend8CodeEmitter::Lane,
+ *     Split16CodeEmitter::Blend, CodeBlendCodeEmitter::Blend and ByteBlendCodeEmitter::Blend, or a
+ *     type with the methods Lane8, Split16, Code and Bytes that calls functions of the blends.
+ */
+template <typename Emitter, typename Gamma = TextureGammaCodeEmitter<Emitter>,
+          typename Rules = void, typename Blends = void>
+class BilinearBlendCodeEmitter {
+ public:
+  using Value = Emitter::Value;
+  using Decoder = TexelDecodeCodeEmitter<Emitter, Gamma, Rules>;
+  using ChannelField = Decoder::ChannelField;
+
+  /** The taps of a bilinear fetch, in the order of EmitTapWeights. */
+  struct Taps {
+    /** The four 32 bit words that the host view gives for the texel or the unit of each tap. */
+    std::array<std::array<Value, 4>, 4> texels;
+    /** A bool for each tap, true when the tap reads the border color. */
+    std::array<Value, 4> is_border;
+    /** The weight of each tap in 4096ths. */
+    std::array<Value, 4> weights;
+  };
+
+  /**
+   * Creates the blend steps for an emitter.
+   *
+   * @param emitter Receives the steps. It outlives this object.
+   */
+  explicit BilinearBlendCodeEmitter(Emitter& emitter) : e_(emitter) {}
+
+  /**
+   * Emits the blend of one result component.
+   *
+   * @param decode_class The decode class of the format.
+   * @param taps The taps of the fetch.
+   * @param offsets The result of TexelDecodeCodeEmitter::GetComponentOffset for each tap.
+   * @param field The field of the component in the row of the format.
+   * @param w_width The width of the w field of the row of the format.
+   * @param gamma_curve The TextureGammaCurve of the row of the format.
+   * @param component The component, 0 to 3 for x to w.
+   * @param border The border color of the component in 255ths, from EmitBorderColor8.
+   * @param sign The sign mode of the component.
+   * @param number_mode The number mode of the fetch constant.
+   * @return The float32 bits of the component, before the exponent bias and the swizzle.
+   */
+  Value Component(TextureDecodeClass decode_class, const Taps& taps,
+                  std::span<const Value, 4> offsets, const ChannelField& field, Value w_width,
+                  Value gamma_curve, Value component, Value border, Value sign, Value number_mode) {
+    Decoder decoder(e_);
+    const typename Decoder::GammaFlags flags =
+        decoder.GetGammaFlags(sign, gamma_curve, number_mode);
+    switch (decode_class) {
+      case TextureDecodeClass::kFixed:
+      case TextureDecodeClass::kVideo: {
+        std::array<Value, 4> channels;
+        for (size_t tap = 0; tap < 4; ++tap) {
+          channels[tap] = decoder.Channel(taps.texels[tap], field, offsets[tap]);
+        }
+        return Lane(taps, channels, field.width, component, border, sign, number_mode, flags);
+      }
+      case TextureDecodeClass::kDXT1:
+      case TextureDecodeClass::kDXT3:
+      case TextureDecodeClass::kDXT5:
+      case TextureDecodeClass::kDXT3A: {
+        std::array<Value, 4> channels;
+        for (size_t tap = 0; tap < 4; ++tap) {
+          channels[tap] = decoder.BlockChannel(decode_class, taps.texels[tap], field, offsets[tap]);
+        }
+        return Lane(taps, channels, field.width, component, border, sign, number_mode, flags);
+      }
+      case TextureDecodeClass::kExpand:
+      case TextureDecodeClass::kFloat16:
+      case TextureDecodeClass::kFloat32:
+      case TextureDecodeClass::kDepthFloat:
+        return Float(decode_class, taps, offsets, field, border, sign, number_mode, flags);
+      default:
+        return e_.Constant(0);
+    }
+  }
+
+  /**
+   * Emits the blend of the four result components.
+   *
+   * @param decode_class The decode class of the format.
+   * @param taps The taps of the fetch.
+   * @param positions The result of TexelDecodeCodeEmitter::PositionOffset for each tap. For a
+   *     block class, the texel of the tap in its block, 4 y + x.
+   * @param fields The fields of components x to w of the row of the format.
+   * @param gamma_curve The TextureGammaCurve of the row of the format.
+   * @param signs The sign modes of components x to w.
+   * @param number_mode The number mode of the fetch constant.
+   * @param border_color The border color field of the fetch constant, 0 to 3.
+   * @param force_alpha The force alpha field of the fetch constant, 0 or 1.
+   * @return The float32 bits of components x to w, before the exponent bias and the swizzle.
+   */
+  std::array<Value, 4> Blend(TextureDecodeClass decode_class, const Taps& taps,
+                             std::span<const Value, 4> positions,
+                             std::span<const ChannelField, 4> fields, Value gamma_curve,
+                             std::span<const Value, 4> signs, Value number_mode, Value border_color,
+                             Value force_alpha) {
+    Decoder decoder(e_);
+    std::array<Value, 4> result = {};
+    for (u32 component = 0; component < 4; ++component) {
+      std::array<Value, 4> offsets;
+      for (size_t tap = 0; tap < 4; ++tap) {
+        offsets[tap] = decoder.GetComponentOffset(decode_class, component, positions[tap]);
+      }
+      const Value border = EmitBorderColor8(e_, border_color, force_alpha, component);
+      const Value component_value = e_.Constant(component);
+      result[component] =
+          Component(decode_class, taps, offsets, fields[component], fields[3].width, gamma_curve,
+                    component_value, border, signs[component], number_mode);
+    }
+    return result;
+  }
+
+ private:
+  /** The fraction bits of a weight. */
+  static constexpr u32 kWeightBits = 12;
+  /** The float32 exponent field of 1, less 1. */
+  static constexpr u32 kUnitExponentBase = 127 - 1;
+
+  Value With(alu::IntOp op, Value a, u32 b) {
+    const Value constant = e_.Constant(b);
+    return e_.Int(op, a, constant);
+  }
+
+  Value IsWith(alu::IntCompare op, Value a, u32 b) {
+    const Value constant = e_.Constant(b);
+    return e_.Compare(op, a, constant);
+  }
+
+  /** The operand of each tap, border_operand for a border tap. */
+  std::array<Value, 4> SelectBorder(const Taps& taps, Value border_operand,
+                                    std::span<const Value, 4> operands) {
+    std::array<Value, 4> result;
+    for (size_t tap = 0; tap < 4; ++tap) {
+      result[tap] = e_.Select(taps.is_border[tap], border_operand, operands[tap]);
+    }
+    return result;
+  }
+
+  Value BlendLane(std::span<const Value, 4> operands, std::span<const Value, 4> weights,
+                  Value fraction_bits, Value sign, Value number_mode) {
+    if constexpr (std::is_void_v<Blends>) {
+      return Blend8CodeEmitter<Emitter>(e_).Lane(operands, weights, kWeightBits, fraction_bits,
+                                                 sign, number_mode);
+    } else {
+      return Blends(e_).Lane8(operands, weights, fraction_bits, sign, number_mode);
+    }
+  }
+
+  Value BlendBytes(std::span<const Value, 4> words, std::span<const Value, 4> weights) {
+    if constexpr (std::is_void_v<Blends>) {
+      return ByteBlendCodeEmitter<Emitter>(e_).Blend(words, weights, kWeightBits);
+    } else {
+      return Blends(e_).Bytes(words, weights);
+    }
+  }
+
+  /** The 16 bit unsigned fraction of a border color in 255ths, in 65536ths. */
+  Value GetBorderFraction(Value border) {
+    const Value shifted = With(alu::IntOp::kShiftLeft, border, 8);
+    const Value scaled = e_.Int(alu::IntOp::kAdd, shifted, border);
+    const Value upper = With(alu::IntOp::kShiftRight, border, 7);
+    return e_.Int(alu::IntOp::kAdd, scaled, upper);
+  }
+
+  /**
+   * The channel of 1 to 8 bits as a byte, its bits repeated, or 255 for a channel of 1 bit that is
+   * set. Other widths give an unused value with every shift below 32.
+   */
+  Value ExpandByte(Value channel, Value width) {
+    const Value eight = e_.Constant(8);
+    const Value left_distance = e_.Int(alu::IntOp::kSubtract, eight, width);
+    const Value left_count = With(alu::IntOp::kMin, left_distance, 31);
+    const Value left = e_.Int(alu::IntOp::kShiftLeft, channel, left_count);
+    const Value doubled_width = With(alu::IntOp::kShiftLeft, width, 1);
+    const Value right_distance = With(alu::IntOp::kSubtract, doubled_width, 8);
+    const Value right_count = With(alu::IntOp::kMin, right_distance, 31);
+    const Value right = e_.Int(alu::IntOp::kShiftRight, channel, right_count);
+    const Value repeated = e_.Int(alu::IntOp::kOr, left, right);
+    const Value full_byte = e_.Constant(255);
+    const Value expanded = e_.MultiplyLow(channel, full_byte);
+    const Value is_one_bit = IsWith(alu::IntCompare::kEqual, width, 1);
+    return e_.Select(is_one_bit, expanded, repeated);
+  }
+
+  /**
+   * The 8 bit lane rule. The operand of a tap is its byte, the linear value of the byte in the
+   * gamma sign mode with the byte curve, or the value of the byte under the signed or the biased
+   * sign mode.
+   */
+  Value Lane(const Taps& taps, std::span<const Value, 4> channels, Value width, Value component,
+             Value border, Value sign, Value number_mode, const Decoder::GammaFlags& flags) {
+    Gamma gamma(e_);
+    const Value is_byte_gamma = e_.Logical(alu::BoolOp::kAnd, flags.has_gamma, flags.is_byte_curve);
+    const Value is_signed = IsWith(alu::IntCompare::kEqual, sign, 1);
+    const Value is_biased = IsWith(alu::IntCompare::kEqual, sign, 2);
+    const Value has_sign = e_.Logical(alu::BoolOp::kOr, is_signed, is_biased);
+    std::array<Value, 4> operands;
+    for (size_t tap = 0; tap < 4; ++tap) {
+      const Value byte = ExpandByte(channels[tap], width);
+      const Value linear = gamma.Byte(byte);
+      const Value flipped = With(alu::IntOp::kXor, byte, 0x80);
+      const Value signed_value = With(alu::IntOp::kSubtract, flipped, 0x80);
+      const Value biased_value = With(alu::IntOp::kSubtract, byte, 0x80);
+      const Value biased_or_byte = e_.Select(is_biased, biased_value, byte);
+      const Value by_sign = e_.Select(is_signed, signed_value, biased_or_byte);
+      operands[tap] = e_.Select(is_byte_gamma, linear, by_sign);
+    }
+    const Value half_border = With(alu::IntOp::kShiftRight, border, 1);
+    const Value border_operand = e_.Select(has_sign, half_border, border);
+    const std::array<Value, 4> selected = SelectBorder(taps, border_operand, operands);
+    const Value is_x = IsWith(alu::IntCompare::kEqual, component, 0);
+    const Value x_bits = e_.Constant(4);
+    const Value other_bits = e_.Constant(8);
+    const Value fraction_bits = e_.Select(is_x, x_bits, other_bits);
+    return BlendLane(selected, taps.weights, fraction_bits, sign, number_mode);
+  }
+
+  /**
+   * The byte blend of the stored channel of each tap, then the point decode of the class. The
+   * channel moves to bit 0 before the blend.
+   */
+  Value Float(TextureDecodeClass decode_class, const Taps& taps, std::span<const Value, 4> offsets,
+              const ChannelField& field, Value border, Value sign, Value number_mode,
+              const Decoder::GammaFlags& flags) {
+    Decoder decoder(e_);
+    std::array<Value, 4> operands;
+    for (size_t tap = 0; tap < 4; ++tap) {
+      const Value channel = decode_class == TextureDecodeClass::kFloat32
+                                ? decoder.Word(taps.texels[tap], field.word)
+                                : decoder.Channel(taps.texels[tap], field, offsets[tap]);
+      operands[tap] = decode_class == TextureDecodeClass::kFloat16 ||
+                              decode_class == TextureDecodeClass::kFloat32
+                          ? decoder.GammaBits(channel, flags)
+                          : channel;
+    }
+    const Value fraction = GetBorderFraction(border);
+    const Value fraction_base = e_.Constant(kUnitExponentBase - 16);
+    const Value float_bits = decoder.Truncate(fraction, fraction_base);
+    // The half and the 24 bit float of the border color take the exponent and the high mantissa
+    // bits of its float32 bits. Every border color other than 0 is a normal number.
+    const Value zero = e_.Constant(0);
+    const Value is_zero = e_.Compare(alu::IntCompare::kEqual, float_bits, zero);
+    Value border_operand = float_bits;
+    if (decode_class == TextureDecodeClass::kDepthFloat) {
+      const Value depth_at_0 = With(alu::IntOp::kShiftRight, float_bits, 3);
+      const Value depth = With(alu::IntOp::kSubtract, depth_at_0, 112 << 20);
+      border_operand = e_.Select(is_zero, zero, depth);
+    } else if (decode_class != TextureDecodeClass::kFloat32) {
+      const Value half_at_0 = With(alu::IntOp::kShiftRight, float_bits, 13);
+      const Value half = With(alu::IntOp::kSubtract, half_at_0, 112 << 10);
+      border_operand = e_.Select(is_zero, zero, half);
+    }
+    const std::array<Value, 4> selected = SelectBorder(taps, border_operand, operands);
+    const Value blended = BlendBytes(selected, taps.weights);
+    switch (decode_class) {
+      case TextureDecodeClass::kExpand:
+        return decoder.Expand(blended, sign, number_mode);
+      case TextureDecodeClass::kFloat16:
+        return float16::DecodeCodeEmitter(e_).Decode(blended);
+      case TextureDecodeClass::kDepthFloat:
+        return decoder.DepthFloat(blended);
+      default:
+        return blended;
+    }
   }
 
   Emitter& e_;

@@ -196,6 +196,41 @@ std::array<u32, 4> FetchPoint8x8(CPUCodeEmitter& e, std::span<const u32> texels,
   return decoder.Result(decoded, is_border, border_color, force_alpha, 0, swizzle);
 }
 
+using Blender = fetch::BilinearBlendCodeEmitter<CPUCodeEmitter>;
+
+/** The blend of a bilinear fetch of a format by BilinearBlendCodeEmitter. */
+std::array<u32, 4> BlendFormat(CPUCodeEmitter& e, u32 format, const Blender::Taps& taps,
+                               std::span<const u32, 4> positions, std::span<const u32, 4> signs,
+                               u32 number_mode, u32 border_color = 0, u32 force_alpha = 0) {
+  const fetch::TextureFormatRow& row = fetch::kTextureFormatRows[format];
+  std::array<Blender::ChannelField, 4> fields;
+  for (size_t component = 0; component < 4; ++component) {
+    const fetch::TextureFormatChannel& channel = row.components[component];
+    fields[component] = {channel.word, channel.offset, channel.width, channel.grid};
+  }
+  return Blender(e).Blend(row.decode_class, taps, positions, fields,
+                          static_cast<u32>(row.gamma_curve), signs, number_mode, border_color,
+                          force_alpha);
+}
+
+/**
+ * Returns a function that blends the taps of a T-FILTER record by BilinearBlendCodeEmitter, in
+ * sign mode 0, for the format of a texture of 32 bit texels or the one of 64 bit texels.
+ */
+auto MakeFormatBlend(rex::xenos::TextureFormat format, rex::xenos::TextureFormat wide_format) {
+  return [format, wide_format](CPUCodeEmitter& e, const Taps& taps) {
+    Blender::Taps blend_taps;
+    for (size_t tap = 0; tap < 4; ++tap) {
+      blend_taps.texels[tap] = {taps.words[tap], taps.second_words[tap], 0, 0};
+    }
+    blend_taps.is_border = taps.is_border;
+    blend_taps.weights = taps.weights;
+    const std::array<u32, 4> zero = {};
+    return BlendFormat(e, static_cast<u32>(taps.is_wide ? wide_format : format), blend_taps, zero,
+                       zero, 0);
+  };
+}
+
 }  // namespace
 
 REX_TEST_CASE(
@@ -391,5 +426,80 @@ REX_TEST_CASE(
   CHECK(!e.IsMisused());
   CHECK(total[0] != 0);
   CHECK(total[1] != 0);
+  CHECK(matched == total);
+}
+
+REX_TEST_CASE(
+    "The bilinear blend steps give the console's fetches of 8_8_8_8, 32_FLOAT, 16_16_FLOAT and "
+    "16_16_16_16_FLOAT textures (T-FILTER)",
+    "[gpu]") {
+  using rex::xenos::TextureFormat;
+  ScoreRecords("T-FILTER.8888.txt", "kind,texture,x,y,result_x,result_y,result_z,result_w", 4,
+               MakeFormatBlend(TextureFormat::k_8_8_8_8, TextureFormat::k_8_8_8_8));
+  ScoreRecords("T-FILTER.32_FLOAT.txt", "kind,texture,x,y,value", 1,
+               MakeFormatBlend(TextureFormat::k_32_FLOAT, TextureFormat::k_32_FLOAT));
+  ScoreRecords("T-FILTER.half.txt", "kind,texture,x,y,result_x,result_y,result_z,result_w", 4,
+               MakeFormatBlend(TextureFormat::k_16_16_FLOAT, TextureFormat::k_16_16_16_16_FLOAT));
+}
+
+REX_TEST_CASE(
+    "The bilinear blend steps give the console's fetches of the video formats in the unsigned and "
+    "the gamma sign mode (T-VIDEOFILT)",
+    "[gpu]") {
+  const ConsoleRecords records = ReadConsoleRecords("T-VIDEOFILT.txt");
+  REQUIRE(records.issue == "T-VIDEOFILT");
+  REQUIRE(records.columns == "format,sign,w0,t0,w1,t1,w,result_x,result_y,result_z,result_w");
+  /** The columns of a record. */
+  enum VideoColumn : u8 {
+    kFormat,
+    kSign,
+    kFirstWord,
+    kFirst,
+    kSecondWord,
+    kSecond,
+    kWeight,
+    kVideoResult
+  };
+  CPUCodeEmitter e;
+  std::array<std::array<size_t, 4>, 2> matched = {};
+  std::array<std::array<size_t, 4>, 2> total = {};
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    const u32 format = record[kFormat];
+    REQUIRE((format == static_cast<u32>(rex::xenos::TextureFormat::k_Cr_Y1_Cb_Y0_REP) ||
+             format == static_cast<u32>(rex::xenos::TextureFormat::k_Y1_Cr_Y0_Cb_REP)));
+    REQUIRE(record[kSign] < 4);
+    REQUIRE(record[kWeight] <= 64);
+    const fetch::TextureFormatRow& row = fetch::kTextureFormatRows[format];
+    // The fetch is along x, so the taps of the second row have the weight 0.
+    Blender::Taps taps;
+    taps.texels = {{{record[kFirstWord], 0, 0, 0},
+                    {record[kSecondWord], 0, 0, 0},
+                    {record[kFirstWord], 0, 0, 0},
+                    {record[kSecondWord], 0, 0, 0}}};
+    taps.is_border = {0, 0, 0, 0};
+    taps.weights = {(64 - record[kWeight]) * 64, record[kWeight] * 64, 0, 0};
+    fetch::TexelDecodeCodeEmitter decoder(e);
+    const u32 first =
+        decoder.PositionOffset(record[kFirst] & 1, row.position_shift, row.position_flip);
+    const u32 second =
+        decoder.PositionOffset(record[kSecond] & 1, row.position_shift, row.position_flip);
+    const std::array<u32, 4> positions = {first, second, first, second};
+    const std::array<u32, 4> signs = {record[kSign], record[kSign], record[kSign], record[kSign]};
+    const std::array<u32, 4> result = BlendFormat(e, format, taps, positions, signs, 0);
+    const bool is_match = std::equal(result.begin(), result.end(), record.begin() + kVideoResult);
+    if (!is_match) {
+      UNSCOPED_INFO("record " << i << std::hex << " gives " << result[0] << ' ' << result[1] << ' '
+                              << result[2] << ' ' << result[3]);
+    }
+    const size_t format_index = format & 1;
+    matched[format_index][record[kSign]] += is_match;
+    ++total[format_index][record[kSign]];
+  }
+  CHECK(!e.IsMisused());
+  for (size_t format_index = 0; format_index < 2; ++format_index) {
+    CHECK(total[format_index][0] != 0);
+    CHECK(total[format_index][3] != 0);
+  }
   CHECK(matched == total);
 }
