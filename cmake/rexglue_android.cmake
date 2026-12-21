@@ -18,8 +18,15 @@ set(_rexglue_android_activity
 # Sets the _rexglue_android_* variables in the parent scope to the files an APK build runs. They are
 # the android.jar of the target API level, aapt2, d8, zipalign and apksigner of the newest build
 # tools, and javac, jar and keytool of the JDK. The Android SDK is the folder in the ANDROID_HOME
-# environment variable. Fails configure when one is missing, or when zip is missing.
+# environment variable. Fails configure when one is missing.
 function (_rexglue_find_android_tools)
+  if (CMAKE_HOST_WIN32)
+    set(exe ".exe")
+    set(bat ".bat")
+  else ()
+    set(exe "")
+    set(bat "")
+  endif ()
   find_package(Java COMPONENTS Development Runtime)
   if (NOT Java_JAVAC_EXECUTABLE
       OR NOT Java_JAR_EXECUTABLE
@@ -28,7 +35,7 @@ function (_rexglue_find_android_tools)
     message(FATAL_ERROR "rexglue_add_android_apk: a JDK with javac, jar and keytool is required")
   endif ()
   get_filename_component(jdk_bin "${Java_JAVA_EXECUTABLE}" DIRECTORY)
-  if (NOT EXISTS "${jdk_bin}/keytool")
+  if (NOT EXISTS "${jdk_bin}/keytool${exe}")
     message(FATAL_ERROR "rexglue_add_android_apk: keytool is not in ${jdk_bin}")
   endif ()
 
@@ -56,10 +63,10 @@ function (_rexglue_find_android_tools)
   )
   set(build_tools "")
   foreach (candidate IN LISTS build_tools_versions)
-    if (EXISTS "${candidate}/aapt2"
-        AND EXISTS "${candidate}/d8"
-        AND EXISTS "${candidate}/zipalign"
-        AND EXISTS "${candidate}/apksigner"
+    if (EXISTS "${candidate}/aapt2${exe}"
+        AND EXISTS "${candidate}/d8${bat}"
+        AND EXISTS "${candidate}/zipalign${exe}"
+        AND EXISTS "${candidate}/apksigner${bat}"
     )
       set(build_tools "${candidate}")
       break()
@@ -70,23 +77,24 @@ function (_rexglue_find_android_tools)
                         "apksigner in ${sdk}/build-tools"
     )
   endif ()
-  find_program(_REXGLUE_ZIP zip)
-  if (NOT _REXGLUE_ZIP)
-    message(FATAL_ERROR "rexglue_add_android_apk: zip is required")
-  endif ()
-
   set(_rexglue_android_platform_jar
       "${platform_jar}"
       PARENT_SCOPE
   )
-  foreach (tool IN ITEMS aapt2 d8 zipalign apksigner)
+  foreach (tool IN ITEMS aapt2 zipalign)
     set(_rexglue_android_${tool}
-        "${build_tools}/${tool}"
+        "${build_tools}/${tool}${exe}"
+        PARENT_SCOPE
+    )
+  endforeach ()
+  foreach (tool IN ITEMS d8 apksigner)
+    set(_rexglue_android_${tool}
+        "${build_tools}/${tool}${bat}"
         PARENT_SCOPE
     )
   endforeach ()
   set(_rexglue_android_keytool
-      "${jdk_bin}/keytool"
+      "${jdk_bin}/keytool${exe}"
       PARENT_SCOPE
   )
 endfunction ()
@@ -138,8 +146,12 @@ endfunction ()
 # debug.keystore in the .android folder of the home folder, which the Android SDK tools create and
 # use, or a key the build creates in its own folder when that file is missing.
 function (_rexglue_android_debug_keystore)
-  set(keystore "$ENV{HOME}/.android/debug.keystore")
-  if ("$ENV{HOME}" STREQUAL "" OR NOT EXISTS "${keystore}")
+  set(home "$ENV{HOME}")
+  if (CMAKE_HOST_WIN32 AND home STREQUAL "")
+    file(TO_CMAKE_PATH "$ENV{USERPROFILE}" home)
+  endif ()
+  set(keystore "${home}/.android/debug.keystore")
+  if (home STREQUAL "" OR NOT EXISTS "${keystore}")
     set(keystore "${CMAKE_BINARY_DIR}/rexglue_android/debug.keystore")
     if (NOT TARGET rexglue_android_keystore)
       message(STATUS "Android APKs are signed with a new debug key at ${keystore}")
@@ -299,8 +311,8 @@ function (rexglue_add_android_apk apk_name)
       ${_rexglue_android_api} $<$<CONFIG:Debug>:--debug-mode> -o "${out}/unaligned.apk"
     COMMAND ${CMAKE_COMMAND} -E copy "${_rexglue_android_dex}" "${stage}/classes.dex"
     COMMAND ${CMAKE_COMMAND} -E copy ${libraries} "${abi_dir}"
-    COMMAND ${CMAKE_COMMAND} -E chdir "${stage}" ${_REXGLUE_ZIP} -q -r "${out}/unaligned.apk"
-            classes.dex lib
+    COMMAND ${Java_JAR_EXECUTABLE} --update --no-manifest --file "${out}/unaligned.apk" -C
+            "${stage}" classes.dex -C "${stage}" lib
     COMMAND ${_rexglue_android_zipalign} -f -p 4 "${out}/unaligned.apk" "${out}/aligned.apk"
     COMMAND
       ${_rexglue_android_apksigner} sign --ks "${_rexglue_android_keystore}" --ks-pass pass:android
