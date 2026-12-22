@@ -1492,6 +1492,19 @@ bool ParsedALUInstruction::BothOperationsWritePredicate() const {
           xenos::ucode::kAluOpChangedStatePredicate) != 0;
 }
 
+void ParsedALUInstruction::SelectScalarOperands(xenos::ShaderType shader_type) {
+  if (scalar_operand_count == 2) {
+    if (scalar_operands[0].components[0] == scalar_operands[1].components[0]) {
+      scalar_operands[0] = scalar_operands[1];
+    }
+  } else if (scalar_operand_count == 1 && scalar_operands[0].component_count == 2 &&
+             vector_opcode == xenos::ucode::AluVectorOpcode::kMad &&
+             shader_type == xenos::ShaderType::kVertex) {
+    // The third operand of mad is source 3 with every slot of its swizzle.
+    scalar_operands[0].components[1] = vector_operands[2].components[2];
+  }
+}
+
 u32 ParsedALUInstruction::GetMemExportStreamConstant() const {
   if (vector_and_constant_result.storage_target == InstructionStorageTarget::kExportAddress &&
       vector_opcode == xenos::ucode::AluVectorOpcode::kMad &&

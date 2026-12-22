@@ -371,6 +371,8 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   // ALU, in hlsl_translator_alu.cpp.
   void EmitVectorOperation(const ParsedALUInstruction& instr, std::vector<std::string>& commit);
   void EmitScalarOperation(const ParsedALUInstruction& instr, std::vector<std::string>& commit);
+  /** Emits an instruction with the operands that the console reads. */
+  void EmitALUInstruction(const ParsedALUInstruction& instr);
   /**
    * Emits an instruction whose scalar operation is predicated or saturated, for a shader that reads
    * the previous scalar.

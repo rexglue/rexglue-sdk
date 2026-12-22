@@ -552,6 +552,19 @@ struct ParsedALUInstruction {
    */
   bool BothOperationsWritePredicate() const;
 
+  /**
+   * Applies the operand selection of the scalar operation that depends on the rest of the
+   * instruction. For translation and not disassembly.
+   * - A constant and register form (mulsc, addsc, subsc) whose constant component equals its
+   *   register component reads the register for both operands.
+   * - A two operand scalar operation beside mad in a vertex shader takes b from the Z slot of the
+   *   source 3 swizzle in place of the X slot. No measurement covers a pixel shader or the other
+   *   vector operations with three operands.
+   *
+   * @param shader_type The stage of the shader.
+   */
+  void SelectScalarOperands(xenos::ShaderType shader_type);
+
   /** Returns the stream float constant index if this is a normal eA write, otherwise UINT32_MAX. */
   u32 GetMemExportStreamConstant() const;
 

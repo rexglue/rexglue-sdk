@@ -777,10 +777,10 @@ REX_TEST_CASE("A folded literal is a 32 bit float in every helper", "[gpu][shade
   Alu scalar = ScalarOp(AluScalarOpcode::kMulsc0);
   scalar.src3_register = 21;
   scalar.src3_temp = false;
-  scalar.src3_swizzle = (4u << 0) | (((kX - 3) & 3u) << 6);
+  scalar.src3_swizzle = 4u | kY | (((kX - 3) & 3u) << 6);
   const Emitted helper = EmitTrimmed(Two(scalar, ReadToPosition(2)), fixture, true);
   REQUIRE(helper.ok);
-  CHECK_STATEMENT(helper.text, "r2.x = asfloat(rexMulBits(asuint(0.0009765625f), asuint(r4.x)));");
+  CHECK_STATEMENT(helper.text, "r2.x = asfloat(rexMulBits(asuint(0.0009765625f), asuint(r4.y)));");
 }
 
 REX_TEST_CASE("An expression of two folded literals is computed in 32 bit floats",

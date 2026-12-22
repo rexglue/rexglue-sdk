@@ -526,6 +526,105 @@ REX_TEST_CASE("A-PS: the previous scalar of an emitted shader has the console bi
   }
 }
 
+namespace {
+
+/** Every record of A-CFORM matches in a stage. */
+void CheckConstantForms(Stage stage) {
+  constexpr AluScalarOpcode kOpcodes[] = {AluScalarOpcode::kMulsc1, AluScalarOpcode::kAddsc1,
+                                          AluScalarOpcode::kSubsc1};
+  constexpr std::string_view kOpNames[] = {"mulsc", "addsc", "subsc"};
+  HLSLStageRunner runner(true);
+  const ConsoleRecords records = rex::test::ReadConsoleRecords("A-CFORM.txt");
+  REQUIRE(std::ranges::equal(records.ops, kOpNames));
+  // The operation, the constant component and the register component select the program.
+  std::map<std::array<u32, 3>, std::vector<std::span<const u32>>> programs;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    programs[{record[0], record[1], record[2]}].push_back(record);
+  }
+  Score score;
+  for (const auto& [key, scored] : programs) {
+    const auto [op, constant_component, register_component] = key;
+    Alu form;
+    form.scalar_opcode = kOpcodes[op];
+    form.src3_register = 0;
+    form.src3_temp = false;
+    form.src3_swizzle = register_component | (((constant_component - kW) & 3) << 6);
+    const Alu instructions[] = {MakeMove(1, false, 1, false), ToExportComponent(form, 0)};
+    std::vector<HLSLStageDraw> draws;
+    for (const std::span<const u32> record : scored) {
+      Bits4 constant = {};
+      Bits4 value = {};
+      constant[constant_component] = record[3];
+      value[register_component] = record[4];
+      draws.emplace_back().constants = {FromBits(constant), FromBits(value)};
+    }
+    const std::vector<Bits4> outputs = RunStage(runner, stage, MakeProgram(instructions), draws);
+    for (size_t i = 0; i < draws.size(); ++i) {
+      const std::span<const u32> record = scored[i];
+      score.Add(outputs[i][0] == record[5],
+                std::format("{} {} constant {} {:08X} register {} {:08X} console {:08X} emitted "
+                            "{:08X}",
+                            GetStageName(stage), kOpNames[op], record[1], record[3], record[2],
+                            record[4], record[5], outputs[i][0]));
+    }
+  }
+  INFO(score.misses);
+  CHECK(score.total == records.count);
+  CHECK(score.matched == score.total);
+}
+
+}  // namespace
+
+REX_TEST_CASE("A-CFORM: a constant form of a vertex shader reads the operands the console reads",
+              "[gpu][hlsl][console]") {
+  CheckConstantForms(Stage::kVertex);
+}
+
+REX_TEST_CASE("A-CFORM: a constant form of a pixel shader reads the operands the console reads",
+              "[gpu][hlsl][console]") {
+  CheckConstantForms(Stage::kPixel);
+}
+
+REX_TEST_CASE("A-SECOND: an emitted scalar operation beside mad reads the operands of the console",
+              "[gpu][hlsl][console]") {
+  HLSLStageRunner runner(true);
+  const ConsoleRecords records = rex::test::ReadConsoleRecords("A-SECOND.txt");
+  // The operation, the swizzle and the vector operation select the program.
+  std::map<std::array<u32, 3>, std::vector<std::span<const u32>>> programs;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    programs[{record[0], record[1], record[2]}].push_back(record);
+  }
+  Score score;
+  for (const auto& [key, scored] : programs) {
+    const auto [op, swizzle, is_beside_mad] = key;
+    Alu pair = MakeMove(2, false, 1, true);
+    pair.vector_opcode = is_beside_mad ? AluVectorOpcode::kMad : AluVectorOpcode::kAdd;
+    pair.scalar_opcode = FindOp(records.ops[op]).scalar_opcode;
+    pair.src3_register = 1;
+    pair.src3_swizzle = swizzle;
+    const Alu instructions[] = {MakeMove(1, false, 0, false), ToRegister(pair, 3),
+                                MakeMove(0, true, 3, true)};
+    std::vector<HLSLStageDraw> draws;
+    for (const std::span<const u32> record : scored) {
+      draws.emplace_back().constants = {FromBits({record[3], record[4], record[5], record[6]})};
+    }
+    // The records come from vertex shaders.
+    const std::vector<Bits4> outputs =
+        RunStage(runner, Stage::kVertex, MakeProgram(instructions), draws);
+    for (size_t i = 0; i < draws.size(); ++i) {
+      const std::span<const u32> record = scored[i];
+      score.Add(outputs[i][0] == record[7],
+                std::format("{} swizzle {:02X} beside mad {} console {:08X} emitted {:08X}",
+                            records.ops[op], record[1], record[2], record[7], outputs[i][0]));
+    }
+  }
+  INFO(score.misses);
+  CHECK(score.total == records.count);
+  CHECK(score.matched == score.total);
+}
+
 REX_TEST_CASE("A-MAX4: an emitted max4 gives the console bits in both stages",
               "[gpu][hlsl][console]") {
   HLSLStageRunner runner(true);
@@ -1202,8 +1301,11 @@ REX_TEST_CASE("The plain scalar arithmetic of an emitted pixel shader equals the
       alu.src3_register = 0;
       alu.src3_temp = false;
       // The constant component is the w selector and the register component the x selector. The
-      // two selectors between them are part of the register number and stay 0.
-      alu.src3_swizzle = (k & 3) | (((k - kW) & 3) << 6);
+      // two selectors between them are part of the register number and stay 0. The run-time reads
+      // the constant for equal components too, where the console and the emitted code read the
+      // register.
+      const u32 constant_component = (k + 1) & 3;
+      alu.src3_swizzle = k | (((constant_component - kW) & 3) << 6);
       instructions.push_back(ToExportComponent(alu, k));
     }
     CompareProgram(runner, MakeProgram(instructions), vector_draws, 0b1111, test.name, comparison);

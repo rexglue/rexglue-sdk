@@ -586,8 +586,9 @@ REX_TEST_CASE("A scalar operation with a constant takes the constant as its left
   Alu alu = ScalarOp(AluScalarOpcode::kMulsc0);
   alu.src3_register = 4;
   alu.src3_temp = false;
-  // The temporary register 4 sits in bits 2 to 5 of the swizzle field, and the constant uses W.
-  alu.src3_swizzle = (4u << 0) | (((kX - 3) & 3u) << 6);
+  // The temporary register 4 sits in bits 2 to 5 of the swizzle field, its component y in bits 0
+  // and 1, and the constant uses W.
+  alu.src3_swizzle = 4u | kY | (((kX - 3) & 3u) << 6);
   const Emitted plain = Emit(One(alu), fixture);
   REQUIRE(plain.ok);
   CHECK_HAS(plain.text, "s = asfloat(rexMulBits(asuint(g_Scale.x), asuint(r");
@@ -599,6 +600,51 @@ REX_TEST_CASE("A scalar operation with a constant takes the constant as its left
   const Emitted exact = EmitExact(One(alu), pixel_fixture);
   REQUIRE(exact.ok);
   CHECK_HAS(exact.text, "s = asfloat(rexMulBits(asuint(g_Scale.x), asuint(r");
+}
+
+REX_TEST_CASE("A constant form with equal components reads the register for both operands",
+              "[gpu][shader][hlsl]") {
+  Alu alu;
+  alu.scalar_opcode = AluScalarOpcode::kMulsc1;
+  alu.scalar_dest = 2;
+  alu.scalar_mask = 0b0001;
+  alu.src3_register = 5;
+  alu.src3_temp = false;
+  // The constant component is the W slot and the register component the X slot. The register is 1.
+  constexpr u32 kRegister1 = 1u << 2;
+  alu.src3_swizzle = AluSwizzle(kY, kY, kZ, kY) | kRegister1;
+  const Emitted equal = Emit(One(alu), Pixel());
+  REQUIRE(equal.ok);
+  const size_t first = equal.text.find("rexMul(");
+  REQUIRE(first != std::string::npos);
+  const std::string call = equal.text.substr(first, equal.text.find(';', first) - first);
+  INFO(call);
+  CHECK(call.find("c5") == std::string::npos);
+  CHECK(call.find(".y, ") != std::string::npos);
+  alu.src3_swizzle = AluSwizzle(kX, kY, kZ, kY) | kRegister1;
+  const Emitted other = Emit(One(alu), Pixel());
+  REQUIRE(other.ok);
+  CHECK_HAS(other.text, "rexMul(c5.y, ");
+}
+
+REX_TEST_CASE("A two operand scalar operation beside mad takes b from the third swizzle slot",
+              "[gpu][shader][hlsl]") {
+  Alu alu = VectorOp(AluVectorOpcode::kMad);
+  alu.scalar_opcode = AluScalarOpcode::kMaxs;
+  alu.scalar_dest = 3;
+  alu.scalar_mask = 0b0001;
+  alu.src3_swizzle = AluSwizzle(kX, kY, kZ, kW);
+  const Emitted vertex = Emit(One(alu));
+  REQUIRE(vertex.ok);
+  CHECK_STATEMENT(vertex.text, "float sa = r2.w;");
+  CHECK_STATEMENT(vertex.text, "float sb = r2.z;");
+  const Emitted pixel = Emit(One(alu), Pixel());
+  REQUIRE(pixel.ok);
+  CHECK_LACKS(pixel.text, "r2.z");
+  alu.vector_opcode = AluVectorOpcode::kAdd;
+  const Emitted add = Emit(One(alu));
+  REQUIRE(add.ok);
+  CHECK_STATEMENT(add.text, "float sb = r2.x;");
 }
 
 REX_TEST_CASE("Both halves of a paired instruction compute before either is stored",

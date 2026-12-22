@@ -244,6 +244,12 @@ void HLSLShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& ins
   ++instruction_address_;
   TrackVertexIndexWrite(instr.vector_and_constant_result);
   TrackVertexIndexWrite(instr.scalar_result);
+  ParsedALUInstruction selected = instr;
+  selected.SelectScalarOperands(is_pixel_ ? xenos::ShaderType::kPixel : xenos::ShaderType::kVertex);
+  EmitALUInstruction(selected);
+}
+
+void HLSLShaderTranslator::EmitALUInstruction(const ParsedALUInstruction& instr) {
   const bool keeps_previous_scalar =
       !layout_.trim_output || !hints_ || hints_->reads_previous_scalar;
   // A saturated retain_prev saturates the previous scalar, with an empty write mask too.
