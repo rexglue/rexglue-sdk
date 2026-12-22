@@ -181,319 +181,6 @@ constexpr TBuiltInResource kGlslangDefaultTBuiltInResource = {
     },
 };
 
-const char* GetSwapFXAAComputeSource(bool extreme_quality) {
-  return extreme_quality ? R"(#version 450
-layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
-
-layout(push_constant) uniform XeFXAAConstants {
-  uvec2 xe_fxaa_size;
-  vec2 xe_fxaa_size_inv;
-};
-
-layout(set = 0, binding = 0) uniform sampler2D xe_fxaa_source;
-layout(set = 1, binding = 0, rgb10_a2) writeonly uniform image2D xe_fxaa_dest;
-
-const vec3 kLumaWeights = vec3(0.299, 0.587, 0.114);
-const float kEdgeThreshold = 0.063;
-const float kEdgeThresholdMin = 0.0312;
-const float kSpanMax = 12.0;
-const float kDirReduceMul = 0.125;
-const float kDirReduceMin = 1.0 / 128.0;
-
-float SampleLuma(vec2 uv) {
-  return textureLod(xe_fxaa_source, uv, 0.0).a;
-}
-
-void main() {
-  uvec2 pixel = gl_GlobalInvocationID.xy;
-  if (any(greaterThanEqual(pixel, xe_fxaa_size))) {
-    return;
-  }
-
-  vec2 uv = (vec2(pixel) + vec2(0.5)) * xe_fxaa_size_inv;
-  vec2 texel = xe_fxaa_size_inv;
-  vec4 rgbm = textureLod(xe_fxaa_source, uv, 0.0);
-
-  float lumaM = rgbm.a;
-  float lumaNW = SampleLuma(uv + vec2(-texel.x, -texel.y));
-  float lumaNE = SampleLuma(uv + vec2( texel.x, -texel.y));
-  float lumaSW = SampleLuma(uv + vec2(-texel.x,  texel.y));
-  float lumaSE = SampleLuma(uv + vec2( texel.x,  texel.y));
-
-  float lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));
-  float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
-  float lumaRange = lumaMax - lumaMin;
-
-  vec3 result = rgbm.rgb;
-  if (lumaRange >= max(kEdgeThresholdMin, lumaMax * kEdgeThreshold)) {
-    vec2 dir;
-    dir.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));
-    dir.y =  ((lumaNW + lumaSW) - (lumaNE + lumaSE));
-
-    float dirReduce = max(
-        (lumaNW + lumaNE + lumaSW + lumaSE) * (0.25 * kDirReduceMul),
-        kDirReduceMin);
-    float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
-    dir = clamp(dir * rcpDirMin, vec2(-kSpanMax), vec2(kSpanMax)) * texel;
-
-    vec3 rgbA =
-        0.5 *
-        (textureLod(xe_fxaa_source, uv + dir * (1.0 / 3.0 - 0.5), 0.0).rgb +
-         textureLod(xe_fxaa_source, uv + dir * (2.0 / 3.0 - 0.5), 0.0).rgb);
-    vec3 rgbB =
-        rgbA * 0.5 +
-        0.25 *
-            (textureLod(xe_fxaa_source, uv + dir * -0.5, 0.0).rgb +
-             textureLod(xe_fxaa_source, uv + dir * 0.5, 0.0).rgb);
-    float lumaB = dot(rgbB, kLumaWeights);
-    result = (lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB;
-  }
-
-  imageStore(xe_fxaa_dest, ivec2(pixel), vec4(result, 1.0));
-}
-)"
-                         : R"(#version 450
-layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
-
-layout(push_constant) uniform XeFXAAConstants {
-  uvec2 xe_fxaa_size;
-  vec2 xe_fxaa_size_inv;
-};
-
-layout(set = 0, binding = 0) uniform sampler2D xe_fxaa_source;
-layout(set = 1, binding = 0, rgb10_a2) writeonly uniform image2D xe_fxaa_dest;
-
-const vec3 kLumaWeights = vec3(0.299, 0.587, 0.114);
-const float kEdgeThreshold = 0.166;
-const float kEdgeThresholdMin = 0.0833;
-const float kSpanMax = 8.0;
-const float kDirReduceMul = 0.125;
-const float kDirReduceMin = 1.0 / 128.0;
-
-float SampleLuma(vec2 uv) {
-  return textureLod(xe_fxaa_source, uv, 0.0).a;
-}
-
-void main() {
-  uvec2 pixel = gl_GlobalInvocationID.xy;
-  if (any(greaterThanEqual(pixel, xe_fxaa_size))) {
-    return;
-  }
-
-  vec2 uv = (vec2(pixel) + vec2(0.5)) * xe_fxaa_size_inv;
-  vec2 texel = xe_fxaa_size_inv;
-  vec4 rgbm = textureLod(xe_fxaa_source, uv, 0.0);
-
-  float lumaM = rgbm.a;
-  float lumaNW = SampleLuma(uv + vec2(-texel.x, -texel.y));
-  float lumaNE = SampleLuma(uv + vec2( texel.x, -texel.y));
-  float lumaSW = SampleLuma(uv + vec2(-texel.x,  texel.y));
-  float lumaSE = SampleLuma(uv + vec2( texel.x,  texel.y));
-
-  float lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));
-  float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
-  float lumaRange = lumaMax - lumaMin;
-
-  vec3 result = rgbm.rgb;
-  if (lumaRange >= max(kEdgeThresholdMin, lumaMax * kEdgeThreshold)) {
-    vec2 dir;
-    dir.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));
-    dir.y =  ((lumaNW + lumaSW) - (lumaNE + lumaSE));
-
-    float dirReduce = max(
-        (lumaNW + lumaNE + lumaSW + lumaSE) * (0.25 * kDirReduceMul),
-        kDirReduceMin);
-    float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
-    dir = clamp(dir * rcpDirMin, vec2(-kSpanMax), vec2(kSpanMax)) * texel;
-
-    vec3 rgbA =
-        0.5 *
-        (textureLod(xe_fxaa_source, uv + dir * (1.0 / 3.0 - 0.5), 0.0).rgb +
-         textureLod(xe_fxaa_source, uv + dir * (2.0 / 3.0 - 0.5), 0.0).rgb);
-    vec3 rgbB =
-        rgbA * 0.5 +
-        0.25 *
-            (textureLod(xe_fxaa_source, uv + dir * -0.5, 0.0).rgb +
-             textureLod(xe_fxaa_source, uv + dir * 0.5, 0.0).rgb);
-    float lumaB = dot(rgbB, kLumaWeights);
-    result = (lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB;
-  }
-
-  imageStore(xe_fxaa_dest, ivec2(pixel), vec4(result, 1.0));
-}
-)";
-}
-
-const char* GetSwapApplyGammaTablePixelRBSwapSource() {
-  return R"(#version 450
-layout(set = 0, binding = 0) uniform textureBuffer xe_apply_gamma_ramp;
-layout(set = 1, binding = 0) uniform texture2D xe_apply_gamma_source;
-
-layout(location = 0) out vec4 xe_apply_gamma_color;
-
-void main() {
-  ivec2 pixel = ivec2(gl_FragCoord.xy);
-  uvec3 source = uvec3(texelFetch(xe_apply_gamma_source, pixel, 0).rgb * 255.0 + vec3(0.5)).bgr;
-  xe_apply_gamma_color = vec4(
-      texelFetch(xe_apply_gamma_ramp, int(source.r)).b,
-      texelFetch(xe_apply_gamma_ramp, int(source.g)).g,
-      texelFetch(xe_apply_gamma_ramp, int(source.b)).r,
-      1.0);
-}
-)";
-}
-
-const char* GetSwapApplyGammaPWLPixelRBSwapSource() {
-  return R"(#version 450
-layout(set = 0, binding = 0) uniform utextureBuffer xe_apply_gamma_ramp;
-layout(set = 1, binding = 0) uniform texture2D xe_apply_gamma_source;
-
-layout(location = 0) out vec4 xe_apply_gamma_color;
-
-float ApplyPwl(uint source_value_10b, uint channel) {
-  uint source_value_base = source_value_10b >> 3u;
-  uvec4 pwl = texelFetch(xe_apply_gamma_ramp, int(source_value_base * 3u + channel));
-  float value = float(pwl.x) + float((source_value_10b & 7u) * pwl.y) * 0.125;
-  return clamp(value * 1.52737048e-05, 0.0, 1.0);
-}
-
-void main() {
-  ivec2 pixel = ivec2(gl_FragCoord.xy);
-  uvec3 source = uvec3(texelFetch(xe_apply_gamma_source, pixel, 0).rgb * 1023.0 + vec3(0.5)).bgr;
-  xe_apply_gamma_color = vec4(
-      ApplyPwl(source.r, 0u),
-      ApplyPwl(source.g, 1u),
-      ApplyPwl(source.b, 2u),
-      1.0);
-}
-)";
-}
-
-const char* GetSwapApplyGammaTableComputeRBSwapSource() {
-  return R"(#version 450
-layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
-
-layout(push_constant) uniform XeFXAAConstants {
-  uvec2 xe_apply_gamma_size;
-};
-
-layout(set = 0, binding = 0) uniform textureBuffer xe_apply_gamma_ramp;
-layout(set = 1, binding = 0) uniform texture2D xe_apply_gamma_source;
-layout(set = 2, binding = 0, rgb10_a2) writeonly uniform image2D xe_apply_gamma_dest;
-
-void main() {
-  ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-  if (any(greaterThanEqual(uvec2(pixel), xe_apply_gamma_size))) {
-    return;
-  }
-
-  uvec3 source = uvec3(texelFetch(xe_apply_gamma_source, pixel, 0).rgb * 255.0 + vec3(0.5)).bgr;
-  imageStore(
-      xe_apply_gamma_dest, pixel,
-      vec4(texelFetch(xe_apply_gamma_ramp, int(source.r)).b,
-           texelFetch(xe_apply_gamma_ramp, int(source.g)).g,
-           texelFetch(xe_apply_gamma_ramp, int(source.b)).r, 1.0));
-}
-)";
-}
-
-const char* GetSwapApplyGammaPWLComputeRBSwapSource() {
-  return R"(#version 450
-layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
-
-layout(push_constant) uniform XeFXAAConstants {
-  uvec2 xe_apply_gamma_size;
-};
-
-layout(set = 0, binding = 0) uniform utextureBuffer xe_apply_gamma_ramp;
-layout(set = 1, binding = 0) uniform texture2D xe_apply_gamma_source;
-layout(set = 2, binding = 0, rgb10_a2) writeonly uniform image2D xe_apply_gamma_dest;
-
-float ApplyPwl(uint source_value_10b, uint channel) {
-  uint source_value_base = source_value_10b >> 3u;
-  uvec4 pwl = texelFetch(xe_apply_gamma_ramp, int(source_value_base * 3u + channel));
-  float value = float(pwl.x) + float((source_value_10b & 7u) * pwl.y) * 0.125;
-  return clamp(value * 1.52737048e-05, 0.0, 1.0);
-}
-
-void main() {
-  ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-  if (any(greaterThanEqual(uvec2(pixel), xe_apply_gamma_size))) {
-    return;
-  }
-
-  uvec3 source = uvec3(texelFetch(xe_apply_gamma_source, pixel, 0).rgb * 1023.0 + vec3(0.5)).bgr;
-  imageStore(xe_apply_gamma_dest, pixel,
-             vec4(ApplyPwl(source.r, 0u), ApplyPwl(source.g, 1u),
-                  ApplyPwl(source.b, 2u), 1.0));
-}
-)";
-}
-
-const char* GetSwapApplyGammaTableFXAALumaComputeRBSwapSource() {
-  return R"(#version 450
-layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
-
-layout(push_constant) uniform XeFXAAConstants {
-  uvec2 xe_apply_gamma_size;
-};
-
-layout(set = 0, binding = 0) uniform textureBuffer xe_apply_gamma_ramp;
-layout(set = 1, binding = 0) uniform texture2D xe_apply_gamma_source;
-layout(set = 2, binding = 0, rgba16f) writeonly uniform image2D xe_apply_gamma_dest;
-
-const vec3 kLumaWeights = vec3(0.299, 0.587, 0.114);
-
-void main() {
-  ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-  if (any(greaterThanEqual(uvec2(pixel), xe_apply_gamma_size))) {
-    return;
-  }
-
-  uvec3 source = uvec3(texelFetch(xe_apply_gamma_source, pixel, 0).rgb * 255.0 + vec3(0.5)).bgr;
-  vec3 rgb = vec3(texelFetch(xe_apply_gamma_ramp, int(source.r)).b,
-                  texelFetch(xe_apply_gamma_ramp, int(source.g)).g,
-                  texelFetch(xe_apply_gamma_ramp, int(source.b)).r);
-  imageStore(xe_apply_gamma_dest, pixel, vec4(rgb, dot(rgb, kLumaWeights)));
-}
-)";
-}
-
-const char* GetSwapApplyGammaPWLFXAALumaComputeRBSwapSource() {
-  return R"(#version 450
-layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
-
-layout(push_constant) uniform XeFXAAConstants {
-  uvec2 xe_apply_gamma_size;
-};
-
-layout(set = 0, binding = 0) uniform utextureBuffer xe_apply_gamma_ramp;
-layout(set = 1, binding = 0) uniform texture2D xe_apply_gamma_source;
-layout(set = 2, binding = 0, rgba16f) writeonly uniform image2D xe_apply_gamma_dest;
-
-const vec3 kLumaWeights = vec3(0.299, 0.587, 0.114);
-
-float ApplyPwl(uint source_value_10b, uint channel) {
-  uint source_value_base = source_value_10b >> 3u;
-  uvec4 pwl = texelFetch(xe_apply_gamma_ramp, int(source_value_base * 3u + channel));
-  float value = float(pwl.x) + float((source_value_10b & 7u) * pwl.y) * 0.125;
-  return clamp(value * 1.52737048e-05, 0.0, 1.0);
-}
-
-void main() {
-  ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-  if (any(greaterThanEqual(uvec2(pixel), xe_apply_gamma_size))) {
-    return;
-  }
-
-  uvec3 source = uvec3(texelFetch(xe_apply_gamma_source, pixel, 0).rgb * 1023.0 + vec3(0.5)).bgr;
-  vec3 rgb = vec3(ApplyPwl(source.r, 0u), ApplyPwl(source.g, 1u),
-                  ApplyPwl(source.b, 2u));
-  imageStore(xe_apply_gamma_dest, pixel, vec4(rgb, dot(rgb, kLumaWeights)));
-}
-)";
-}
-
 bool CompileGLSLToSPIRVInternal(EShLanguage stage, std::string_view source,
                                 std::vector<u32>& spirv_out, std::string& error_out) {
   static std::once_flag glslang_initialize_once;
@@ -550,14 +237,22 @@ bool CompileGLSLToSPIRVInternal(EShLanguage stage, std::string_view source,
 
 namespace shaders {
 #include "gpu/xenos/shaders/vulkan_spirv/apply_gamma_pwl_cs.h"
-#include "gpu/xenos/shaders/vulkan_spirv/apply_gamma_pwl_fxaa_luma_ps.h"
 #include "gpu/xenos/shaders/vulkan_spirv/apply_gamma_pwl_fxaa_luma_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/apply_gamma_pwl_fxaa_luma_ps.h"
+#include "gpu/xenos/shaders/vulkan_spirv/apply_gamma_pwl_fxaa_luma_swap_rb_cs.h"
 #include "gpu/xenos/shaders/vulkan_spirv/apply_gamma_pwl_ps.h"
+#include "gpu/xenos/shaders/vulkan_spirv/apply_gamma_pwl_swap_rb_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/apply_gamma_pwl_swap_rb_ps.h"
 #include "gpu/xenos/shaders/vulkan_spirv/apply_gamma_table_cs.h"
-#include "gpu/xenos/shaders/vulkan_spirv/apply_gamma_table_fxaa_luma_ps.h"
 #include "gpu/xenos/shaders/vulkan_spirv/apply_gamma_table_fxaa_luma_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/apply_gamma_table_fxaa_luma_ps.h"
+#include "gpu/xenos/shaders/vulkan_spirv/apply_gamma_table_fxaa_luma_swap_rb_cs.h"
 #include "gpu/xenos/shaders/vulkan_spirv/apply_gamma_table_ps.h"
+#include "gpu/xenos/shaders/vulkan_spirv/apply_gamma_table_swap_rb_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/apply_gamma_table_swap_rb_ps.h"
 #include "gpu/xenos/shaders/vulkan_spirv/fullscreen_cw_vs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/fxaa_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/fxaa_extreme_cs.h"
 #include "gpu/xenos/shaders/vulkan_spirv/resolve_downscale_cs.h"
 }  // namespace shaders
 
@@ -1607,16 +1302,10 @@ bool VulkanCommandProcessor::SetupContext() {
         swap_apply_gamma_pipelines[i]);
   }
   if (!vulkan_device->GetProperties().imageViewFormatSwizzle) {
-    auto create_rb_swap_pipeline = [&](const char* source, VkPipeline& pipeline_out,
+    auto create_rb_swap_pipeline = [&](std::span<const u32> code, VkPipeline& pipeline_out,
                                        const char* pipeline_name) {
-      std::vector<u32> pixel_spirv;
-      std::string compile_error;
-      if (!CompileGLSLToSPIRV(VK_SHADER_STAGE_FRAGMENT_BIT, source, pixel_spirv, compile_error)) {
-        REXGPU_WARN("Failed to compile {} shader to SPIR-V ({})", pipeline_name, compile_error);
-        return;
-      }
-      VkShaderModule pixel_shader_module = gpu::vulkan::objects::CreateShaderModule(
-          vulkan_device, pixel_spirv.data(), sizeof(u32) * pixel_spirv.size());
+      VkShaderModule pixel_shader_module =
+          gpu::vulkan::objects::CreateShaderModule(vulkan_device, code.data(), code.size_bytes());
       if (pixel_shader_module == VK_NULL_HANDLE) {
         REXGPU_WARN("Failed to create {} shader module", pipeline_name);
         return;
@@ -1630,11 +1319,10 @@ bool VulkanCommandProcessor::SetupContext() {
       }
       dfn.vkDestroyShaderModule(device, pixel_shader_module, nullptr);
     };
-    create_rb_swap_pipeline(GetSwapApplyGammaTablePixelRBSwapSource(),
+    create_rb_swap_pipeline(shaders::kApplyGammaTableSwapRBPS,
                             swap_apply_gamma_256_entry_table_rb_swap_pipeline_,
                             "swap gamma table red/blue fallback");
-    create_rb_swap_pipeline(GetSwapApplyGammaPWLPixelRBSwapSource(),
-                            swap_apply_gamma_pwl_rb_swap_pipeline_,
+    create_rb_swap_pipeline(shaders::kApplyGammaPWLSwapRBPS, swap_apply_gamma_pwl_rb_swap_pipeline_,
                             "swap gamma PWL red/blue fallback");
   }
   dfn.vkDestroyShaderModule(device, swap_apply_gamma_pipeline_stages[0].module, nullptr);
@@ -1680,63 +1368,39 @@ bool VulkanCommandProcessor::SetupContext() {
         "luma output");
   }
   if (!vulkan_device->GetProperties().imageViewFormatSwizzle) {
-    auto create_rb_swap_compute_pipeline = [&](const char* source, VkPipeline& pipeline_out,
+    auto create_rb_swap_compute_pipeline = [&](std::span<const u32> code, VkPipeline& pipeline_out,
                                                const char* pipeline_name) {
-      std::vector<u32> compute_spirv;
-      std::string compile_error;
-      if (!CompileGLSLToSPIRV(VK_SHADER_STAGE_COMPUTE_BIT, source, compute_spirv, compile_error)) {
-        REXGPU_WARN("Failed to compile {} shader to SPIR-V ({})", pipeline_name, compile_error);
-        return;
-      }
       pipeline_out = gpu::vulkan::objects::CreateComputePipeline(
-          vulkan_device, swap_apply_gamma_compute_pipeline_layout_, compute_spirv.data(),
-          sizeof(u32) * compute_spirv.size());
+          vulkan_device, swap_apply_gamma_compute_pipeline_layout_, code.data(), code.size_bytes());
       if (pipeline_out == VK_NULL_HANDLE) {
         REXGPU_WARN("Failed to create {} pipeline", pipeline_name);
       }
     };
-    create_rb_swap_compute_pipeline(GetSwapApplyGammaTableComputeRBSwapSource(),
+    create_rb_swap_compute_pipeline(shaders::kApplyGammaTableSwapRBCS,
                                     swap_apply_gamma_compute_256_entry_table_rb_swap_pipeline_,
                                     "swap gamma table compute red/blue fallback");
-    create_rb_swap_compute_pipeline(GetSwapApplyGammaPWLComputeRBSwapSource(),
+    create_rb_swap_compute_pipeline(shaders::kApplyGammaPWLSwapRBCS,
                                     swap_apply_gamma_compute_pwl_rb_swap_pipeline_,
                                     "swap gamma PWL compute red/blue fallback");
     create_rb_swap_compute_pipeline(
-        GetSwapApplyGammaTableFXAALumaComputeRBSwapSource(),
+        shaders::kApplyGammaTableFXAALumaSwapRBCS,
         swap_apply_gamma_compute_256_entry_table_fxaa_luma_rb_swap_pipeline_,
         "swap gamma table FXAA luma compute red/blue fallback");
-    create_rb_swap_compute_pipeline(GetSwapApplyGammaPWLFXAALumaComputeRBSwapSource(),
+    create_rb_swap_compute_pipeline(shaders::kApplyGammaPWLFXAALumaSwapRBCS,
                                     swap_apply_gamma_compute_pwl_fxaa_luma_rb_swap_pipeline_,
                                     "swap gamma PWL FXAA luma compute red/blue fallback");
   }
 
-  std::vector<u32> swap_fxaa_spirv;
-  std::string swap_fxaa_compile_error;
-  if (!CompileGLSLToSPIRV(VK_SHADER_STAGE_COMPUTE_BIT, GetSwapFXAAComputeSource(false),
-                          swap_fxaa_spirv, swap_fxaa_compile_error)) {
-    REXGPU_WARN("Failed to compile FXAA compute shader to SPIR-V ({})", swap_fxaa_compile_error);
-  } else {
-    swap_fxaa_pipeline_ = gpu::vulkan::objects::CreateComputePipeline(
-        vulkan_device, swap_fxaa_pipeline_layout_, swap_fxaa_spirv.data(),
-        sizeof(u32) * swap_fxaa_spirv.size());
-    if (swap_fxaa_pipeline_ == VK_NULL_HANDLE) {
-      REXGPU_WARN("Failed to create the FXAA compute pipeline");
-    }
+  swap_fxaa_pipeline_ = gpu::vulkan::objects::CreateComputePipeline(
+      vulkan_device, swap_fxaa_pipeline_layout_, shaders::kFXAACS, sizeof(shaders::kFXAACS));
+  if (swap_fxaa_pipeline_ == VK_NULL_HANDLE) {
+    REXGPU_WARN("Failed to create the FXAA compute pipeline");
   }
-
-  std::vector<u32> swap_fxaa_extreme_spirv;
-  std::string swap_fxaa_extreme_compile_error;
-  if (!CompileGLSLToSPIRV(VK_SHADER_STAGE_COMPUTE_BIT, GetSwapFXAAComputeSource(true),
-                          swap_fxaa_extreme_spirv, swap_fxaa_extreme_compile_error)) {
-    REXGPU_WARN("Failed to compile extreme FXAA compute shader to SPIR-V ({})",
-                swap_fxaa_extreme_compile_error);
-  } else {
-    swap_fxaa_extreme_pipeline_ = gpu::vulkan::objects::CreateComputePipeline(
-        vulkan_device, swap_fxaa_pipeline_layout_, swap_fxaa_extreme_spirv.data(),
-        sizeof(u32) * swap_fxaa_extreme_spirv.size());
-    if (swap_fxaa_extreme_pipeline_ == VK_NULL_HANDLE) {
-      REXGPU_WARN("Failed to create the extreme quality FXAA compute pipeline");
-    }
+  swap_fxaa_extreme_pipeline_ = gpu::vulkan::objects::CreateComputePipeline(
+      vulkan_device, swap_fxaa_pipeline_layout_, shaders::kFXAAExtremeCS,
+      sizeof(shaders::kFXAAExtremeCS));
+  if (swap_fxaa_extreme_pipeline_ == VK_NULL_HANDLE) {
+    REXGPU_WARN("Failed to create the extreme quality FXAA compute pipeline");
   }
 
   VkPipelineLayoutCreateInfo resolve_downscale_layout_create_info = {};

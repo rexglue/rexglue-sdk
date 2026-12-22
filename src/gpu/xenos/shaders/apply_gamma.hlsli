@@ -7,6 +7,8 @@
 
 // XE_APPLY_GAMMA_COMPUTE is 1 in the compute shaders and 0 in the pixel shaders.
 // XE_APPLY_GAMMA_FXAA_LUMA is 1 to write the luma that FXAA reads to the alpha.
+// XE_APPLY_GAMMA_SWAP_RB is defined to swap red and blue of the source, for devices whose image
+// views have no swizzle.
 
 #if XE_APPLY_GAMMA_COMPUTE
 // ApplyGammaConstants in the command processors.
@@ -58,7 +60,11 @@ void main() {
   }
 #endif
   float4 color;
+#ifdef XE_APPLY_GAMMA_SWAP_RB
+  color.rgb = XeApplyGamma(XE_FETCH_2D(xe_apply_gamma_source, pixel).bgr);
+#else
   color.rgb = XeApplyGamma(XE_FETCH_2D(xe_apply_gamma_source, pixel).rgb);
+#endif
 #if XE_APPLY_GAMMA_FXAA_LUMA
   color.a = dot(color.rgb, float3(0.299, 0.587, 0.114));
 #else

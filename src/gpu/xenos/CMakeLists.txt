@@ -128,6 +128,8 @@ set(REXGPU_XENOS_SHADERS
     shaders/apply_gamma_table.cs=kApplyGammaTableCS
     shaders/apply_gamma_table_fxaa_luma.cs=kApplyGammaTableFXAALumaCS
     shaders/fullscreen_cw.vs=kFullscreenCWVS
+    shaders/fxaa.cs=kFXAACS
+    shaders/fxaa_extreme.cs=kFXAAExtremeCS
     shaders/host_depth_store_1xmsaa.cs=kHostDepthStore1xMSAACS
     shaders/host_depth_store_2xmsaa.cs=kHostDepthStore2xMSAACS
     shaders/host_depth_store_4xmsaa.cs=kHostDepthStore4xMSAACS
@@ -193,18 +195,22 @@ set(REXGPU_XENOS_D3D12_SHADERS
     shaders/discrete_triangle_3cp.hs=kDiscreteTriangle3CPHS
     shaders/float24_round.ps=kFloat24RoundPS
     shaders/float24_truncate.ps=kFloat24TruncatePS
-    shaders/fxaa.cs=kFXAACS
-    shaders/fxaa_extreme.cs=kFXAAExtremeCS
     shaders/tessellation_adaptive.vs=kTessellationAdaptiveVS
     shaders/tessellation_indexed.vs=kTessellationIndexedVS
     shaders/texture_load_bgrg8_rgbg8.cs=kTextureLoadBGRG8RGBG8CS
     shaders/texture_load_gbgr8_grgb8.cs=kTextureLoadGBGR8GRGB8CS
 )
 set(REXGPU_XENOS_VULKAN_SHADERS
-    shaders/apply_gamma_pwl.ps=kApplyGammaPWLPS
     shaders/apply_gamma_pwl_fxaa_luma.ps=kApplyGammaPWLFXAALumaPS
-    shaders/apply_gamma_table.ps=kApplyGammaTablePS
+    shaders/apply_gamma_pwl_fxaa_luma_swap_rb.cs=kApplyGammaPWLFXAALumaSwapRBCS
+    shaders/apply_gamma_pwl.ps=kApplyGammaPWLPS
+    shaders/apply_gamma_pwl_swap_rb.cs=kApplyGammaPWLSwapRBCS
+    shaders/apply_gamma_pwl_swap_rb.ps=kApplyGammaPWLSwapRBPS
     shaders/apply_gamma_table_fxaa_luma.ps=kApplyGammaTableFXAALumaPS
+    shaders/apply_gamma_table_fxaa_luma_swap_rb.cs=kApplyGammaTableFXAALumaSwapRBCS
+    shaders/apply_gamma_table.ps=kApplyGammaTablePS
+    shaders/apply_gamma_table_swap_rb.cs=kApplyGammaTableSwapRBCS
+    shaders/apply_gamma_table_swap_rb.ps=kApplyGammaTableSwapRBPS
 )
 
 set(REXGPU_XENOS_INCLUDE_DIRS ${REXGLUE_ROOT}/src ${PROJECT_BINARY_DIR}/include

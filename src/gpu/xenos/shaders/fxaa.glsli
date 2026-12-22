@@ -1,0 +1,74 @@
+// From the Vulkan command processor, added by Ryan Fisher in 38cbd3024
+// BSD license in LICENSE
+
+// The shaders that include this define
+// - XE_FXAA_EDGE_THRESHOLD, the contrast of an edge relative to the highest luma
+// - XE_FXAA_EDGE_THRESHOLD_MIN, the lowest contrast of an edge
+// - XE_FXAA_SPAN_MAX, the longest blend along an edge in pixels
+
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+
+// SwapFXAAConstants in command_processor.h.
+layout(push_constant) uniform XeFXAAConstants {
+  uvec2 xe_fxaa_size;
+  vec2 xe_fxaa_size_inv;
+};
+
+layout(set = 0, binding = 0) uniform sampler2D xe_fxaa_source;
+layout(set = 1, binding = 0, rgb10_a2) writeonly uniform image2D xe_fxaa_dest;
+
+const vec3 kLumaWeights = vec3(0.299, 0.587, 0.114);
+const float kDirReduceMul = 0.125;
+const float kDirReduceMin = 1.0 / 128.0;
+
+float SampleLuma(vec2 uv) {
+  return textureLod(xe_fxaa_source, uv, 0.0).a;
+}
+
+void main() {
+  uvec2 pixel = gl_GlobalInvocationID.xy;
+  if (any(greaterThanEqual(pixel, xe_fxaa_size))) {
+    return;
+  }
+
+  vec2 uv = (vec2(pixel) + vec2(0.5)) * xe_fxaa_size_inv;
+  vec2 texel = xe_fxaa_size_inv;
+  vec4 rgbm = textureLod(xe_fxaa_source, uv, 0.0);
+
+  float lumaM = rgbm.a;
+  float lumaNW = SampleLuma(uv + vec2(-texel.x, -texel.y));
+  float lumaNE = SampleLuma(uv + vec2( texel.x, -texel.y));
+  float lumaSW = SampleLuma(uv + vec2(-texel.x,  texel.y));
+  float lumaSE = SampleLuma(uv + vec2( texel.x,  texel.y));
+
+  float lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));
+  float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
+  float lumaRange = lumaMax - lumaMin;
+
+  vec3 result = rgbm.rgb;
+  if (lumaRange >= max(XE_FXAA_EDGE_THRESHOLD_MIN, lumaMax * XE_FXAA_EDGE_THRESHOLD)) {
+    vec2 dir;
+    dir.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));
+    dir.y =  ((lumaNW + lumaSW) - (lumaNE + lumaSE));
+
+    float dirReduce = max(
+        (lumaNW + lumaNE + lumaSW + lumaSE) * (0.25 * kDirReduceMul),
+        kDirReduceMin);
+    float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+    dir = clamp(dir * rcpDirMin, vec2(-XE_FXAA_SPAN_MAX), vec2(XE_FXAA_SPAN_MAX)) * texel;
+
+    vec3 rgbA =
+        0.5 *
+        (textureLod(xe_fxaa_source, uv + dir * (1.0 / 3.0 - 0.5), 0.0).rgb +
+         textureLod(xe_fxaa_source, uv + dir * (2.0 / 3.0 - 0.5), 0.0).rgb);
+    vec3 rgbB =
+        rgbA * 0.5 +
+        0.25 *
+            (textureLod(xe_fxaa_source, uv + dir * -0.5, 0.0).rgb +
+             textureLod(xe_fxaa_source, uv + dir * 0.5, 0.0).rgb);
+    float lumaB = dot(rgbB, kLumaWeights);
+    result = (lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB;
+  }
+
+  imageStore(xe_fxaa_dest, ivec2(pixel), vec4(result, 1.0));
+}
