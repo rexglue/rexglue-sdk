@@ -126,9 +126,15 @@ void SPIRVShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& in
   spv::Id vector_result = ProcessVectorALUOperation(instr, memexport_em_potentially_written_before,
                                                     predicate_written_vector);
 
+  const spv::Id vector_predicate = instr.BothOperationsWritePredicate()
+                                       ? builder_->createLoad(var_main_predicate_, spv::NoPrecision)
+                                       : spv::NoResult;
   bool predicate_written_scalar = false;
   spv::Id scalar_result = ProcessScalarALUOperation(instr, memexport_em_potentially_written_before,
                                                     predicate_written_scalar);
+  if (vector_predicate != spv::NoResult) {
+    builder_->createStore(vector_predicate, var_main_predicate_);
+  }
   if (scalar_result != spv::NoResult) {
     StartNewBlockIfTerminated();
     builder_->createStore(scalar_result, var_main_previous_scalar_);

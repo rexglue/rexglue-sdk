@@ -536,6 +536,12 @@ struct ParsedALUInstruction {
    */
   bool ScalarNeedsPreviousAddressRegister() const;
 
+  /**
+   * Reports whether the vector and the scalar operation both write the predicate. The predicate
+   * after the instruction is the one of the vector operation.
+   */
+  bool BothOperationsWritePredicate() const;
+
   /** Returns the stream float constant index if this is a normal eA write, otherwise UINT32_MAX. */
   u32 GetMemExportStreamConstant() const;
 

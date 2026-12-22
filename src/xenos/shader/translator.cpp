@@ -1473,6 +1473,12 @@ bool ParsedALUInstruction::ScalarNeedsPreviousAddressRegister() const {
                              });
 }
 
+bool ParsedALUInstruction::BothOperationsWritePredicate() const {
+  return (xenos::ucode::GetAluVectorOpcodeTraits(vector_opcode).changed_state &
+          xenos::ucode::GetAluScalarOpcodeTraits(scalar_opcode).changed_state &
+          xenos::ucode::kAluOpChangedStatePredicate) != 0;
+}
+
 u32 ParsedALUInstruction::GetMemExportStreamConstant() const {
   if (vector_and_constant_result.storage_target == InstructionStorageTarget::kExportAddress &&
       vector_opcode == xenos::ucode::AluVectorOpcode::kMad &&

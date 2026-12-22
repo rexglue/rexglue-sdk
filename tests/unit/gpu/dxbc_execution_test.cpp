@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <memory>
 #include <random>
 #include <span>
@@ -323,6 +324,46 @@ REX_TEST_CASE("DXBC dst takes w of the second operand like the interpreter", "[g
   draws[0].constants[1] = {5.0f, 6.0f, 7.0f, 8.0f};
   CHECK(Interpret(words, draws[0]) == Float4{1.0f, 12.0f, 3.0f, 8.0f});
   CheckLikeInterpreter(device, words, draws);
+}
+
+REX_TEST_CASE("DXBC keeps the predicate of the vector operation as the console does (A-PREDPAIR)",
+              "[gpu]") {
+  REQUIRE_WARP(device);
+  const rex::test::ConsoleRecords records = rex::test::ReadConsoleRecords("A-PREDPAIR.txt");
+  REQUIRE(records.columns == "vector_opcode,scalar_opcode,a,b,c,predicate");
+  constexpr u32 kPredicatedOnTrue = 0b11u << 27;
+  std::map<std::pair<u32, u32>, std::vector<size_t>> pairs;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    pairs[{record[0], record[1]}].push_back(i);
+  }
+  CHECK(pairs.size() == 32);
+  for (const auto& [opcodes, indices] : pairs) {
+    std::vector<WARPDraw> draws;
+    for (const size_t index : indices) {
+      const std::span<const u32> record = records.GetRecord(index);
+      WARPDraw draw;
+      for (u32 i = 0; i < 3; ++i) {
+        draw.constants[i].fill(std::bit_cast<f32>(record[2 + i]));
+      }
+      draw.constants[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+      draws.push_back(draw);
+    }
+    corpus::Instruction predicated = LoadConstant(5, 4);
+    predicated.words[1] |= kPredicatedOnTrue;
+    const auto results =
+        Draw(device,
+             corpus::AssembleExecs(
+                 {LoadConstant(0, 0), LoadConstant(1, 1), LoadConstant(2, 2), LoadConstant(5, 3),
+                  corpus::Alu(static_cast<Vector>(opcodes.first), 3, false, 0b1111, {0, true},
+                              {1, true}, {2, true}, static_cast<Scalar>(opcodes.second), 4, 0b0001),
+                  predicated, corpus::Export(kColor0, 5)}),
+             draws);
+    for (size_t i = 0; i < draws.size(); ++i) {
+      CAPTURE(indices[i], opcodes.first, opcodes.second);
+      CHECK(results[i][0][0] == static_cast<f32>(records.GetRecord(indices[i])[5]));
+    }
+  }
 }
 
 REX_TEST_CASE("DXBC calls run the subroutine and return", "[gpu]") {
