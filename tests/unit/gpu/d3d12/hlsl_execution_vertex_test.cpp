@@ -12,6 +12,7 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <compare>
@@ -41,6 +42,7 @@ namespace {
 
 using rex::f32;
 using rex::i32;
+using rex::u16;
 using rex::u32;
 using rex::u8;
 using rex::test::Bits4;
@@ -101,12 +103,13 @@ struct VertexFetch {
  * Builds the layout entry of the element of a fetch. A float format is neither signed nor integer.
  *
  * @param fetch The fetch.
+ * @param usage_index The usage index of the element.
  * @return The entry, with the components of the format in place.
  */
-VertexInputBinding MakeLayoutEntry(const VertexFetch& fetch) {
+VertexInputBinding MakeLayoutEntry(const VertexFetch& fetch, u8 usage_index = 0) {
   VertexInputBinding entry;
   entry.usage = ShaderUsage::kPosition;
-  entry.usage_index = 0;
+  entry.usage_index = usage_index;
   entry.format = fetch.format;
   entry.endian = fetch.endian;
   entry.swizzle = "xyzw";
@@ -185,78 +188,13 @@ struct FetchRecord {
 };
 
 /**
- * Runs vertex fetches as emitted HLSL. A shader moves float constant 0 into a register, fetches
- * into that register and writes it to texture coordinate 0, which stream output captures.
+ * Runs vertex fetches as emitted HLSL. A shader holds up to kFetchCount fetches. For fetch i it
+ * moves float constant i into a register, fetches into that register and writes it to texture
+ * coordinate i, which stream output captures.
  */
 class VertexFetchRunner {
  public:
   VertexFetchRunner() : layout_(MakeLayout()), device_(layout_), compiler_(layout_) {}
-
-  /**
-   * Runs one fetch on one vertex for each element.
-   *
-   * @param fetch The instruction and its layout entry.
-   * @param elements The dwords of each element.
-   * @param preload The register before the fetch.
-   * @return The bits of the register after the fetch, for each vertex.
-   */
-  std::vector<Bits4> Run(const VertexFetch& fetch, std::span<const std::array<u32, 4>> elements,
-                         const Bits4& preload) {
-    layout_.vertex_inputs = {MakeLayoutEntry(fetch)};
-    auto shader = shaders_.find(fetch);
-    if (shader == shaders_.end()) {
-      shader_test::Fixture fixture;
-      // The fetch is the second instruction of the body, which starts at address 1.
-      fixture.elements = {{ShaderUsage::kPosition, 0, 2}};
-      fixture.interpolators.push_back({ShaderUsage::kTexCoord, 0, 0});
-      VtxFetchFields fields;
-      fields.destination = 1;
-      fields.format = fetch.format_number;
-      fields.is_signed = fetch.is_signed;
-      fields.is_integer = fetch.is_integer;
-      fields.exp_adjust = fetch.exp_adjust;
-      fields.signed_rf_mode = fetch.signed_rf_mode;
-      fields.destination_swizzle = fetch.destination_swizzle;
-      Program program;
-      program.Add(shader_test::Exec(0, 3, shader_test::Sequence({false, true, false}), true));
-      program.AddBody(MakeMove(1, false, 0, false));
-      program.AddBody(fields);
-      program.AddBody(MakeMove(0, true, 1, true));
-      shader =
-          shaders_
-              .emplace(fetch, compiler_.Compile(rex::test::TranslateHLSL(program, fixture, layout_),
-                                                rex::xenos::ShaderContainerType::kVertex))
-              .first;
-    }
-
-    const u32 dword_count = GetElementDwordCount(fetch.format);
-    rex::test::HLSLVertexInput input;
-    input.usage = ShaderUsage::kPosition;
-    input.usage_index = 0;
-    input.stride = 4 * dword_count;
-    input.bytes.resize(size_t{input.stride} * elements.size());
-    for (size_t i = 0; i < elements.size(); ++i) {
-      std::memcpy(input.bytes.data() + size_t{input.stride} * i, elements[i].data(), input.stride);
-    }
-    rex::test::HLSLSharedConstants shared(layout_);
-    shared.Set("g_AlphaTestFunction", u32{7});
-    shared.Set("g_VertexIndexMax", u32{0xFFFFFF});
-    rex::test::HLSLRun run;
-    run.vertex_shader = shader->second;
-    run.vertex_inputs.push_back(std::move(input));
-    rex::test::HLSLDraw& draw = run.draws.emplace_back();
-    draw.vertex_constants = {FromBits(preload)};
-    draw.shared_constants = shared.GetBytes();
-    draw.vertex_count = static_cast<u32>(elements.size());
-    const std::vector<std::vector<Float4>> vertices = device_.RunVertices(run);
-    REQUIRE(vertices.size() == elements.size());
-    std::vector<Bits4> outputs(elements.size());
-    for (size_t i = 0; i < elements.size(); ++i) {
-      // Entry 0 of a captured vertex is the position.
-      outputs[i] = GetBits(vertices[i][1]);
-    }
-    return outputs;
-  }
 
   /**
    * Runs every record and compares the components of its mask with the console words.
@@ -265,58 +203,172 @@ class VertexFetchRunner {
    * @return The matched and the total records.
    */
   Score ScoreRecords(std::span<const FetchRecord> records) {
-    std::map<std::pair<VertexFetch, Bits4>, std::vector<size_t>> draws;
+    std::map<VertexFetch, std::map<Bits4, std::vector<size_t>>> by_fetch;
     for (size_t i = 0; i < records.size(); ++i) {
-      draws[{records[i].fetch, records[i].preload}].push_back(i);
+      by_fetch[records[i].fetch][records[i].preload].push_back(i);
+    }
+    std::vector<FetchGroup> groups;
+    groups.reserve(by_fetch.size());
+    for (const auto& [fetch, by_preload] : by_fetch) {
+      groups.push_back({fetch, {by_preload.begin(), by_preload.end()}});
     }
     Score score;
-    for (const auto& [key, indexes] : draws) {
-      std::vector<std::array<u32, 4>> elements;
-      elements.reserve(indexes.size());
-      for (const size_t index : indexes) {
-        elements.push_back(records[index].element);
-      }
-      const std::vector<Bits4> outputs = Run(key.first, elements, key.second);
-      for (size_t i = 0; i < indexes.size(); ++i) {
-        const FetchRecord& record = records[indexes[i]];
-        bool is_match = true;
-        for (u32 component = 0; component < 4; ++component) {
-          if (record.mask & (1u << component)) {
-            is_match &= outputs[i][component] == record.expected[component];
-          }
-        }
-        score.Add(is_match,
-                  std::format("format number {} layout format {} signed {} integer {} endian {} "
-                              "exp {} rf {} swizzle {:03X} element {:08X} {:08X} {:08X} {:08X} "
-                              "mask {:X} console {:08X} {:08X} {:08X} {:08X} emitted {:08X} {:08X} "
-                              "{:08X} {:08X}",
-                              record.fetch.format_number,
-                              rex::xenos::GetVertexFormatName(record.fetch.format),
-                              record.fetch.is_signed, record.fetch.is_integer,
-                              static_cast<u32>(record.fetch.endian), record.fetch.exp_adjust,
-                              record.fetch.signed_rf_mode, record.fetch.destination_swizzle,
-                              record.element[0], record.element[1], record.element[2],
-                              record.element[3], record.mask, record.expected[0],
-                              record.expected[1], record.expected[2], record.expected[3],
-                              outputs[i][0], outputs[i][1], outputs[i][2], outputs[i][3]));
-      }
+    for (size_t first = 0; first < groups.size(); first += kFetchCount) {
+      const size_t count = std::min(kFetchCount, groups.size() - first);
+      RunGroups(records, std::span<const FetchGroup>(groups).subspan(first, count), score);
     }
     return score;
   }
 
  private:
+  /** The fetches of one shader. */
+  static constexpr size_t kFetchCount = 8;
+
+  /** The records of one fetch. */
+  struct FetchGroup {
+    VertexFetch fetch;
+    /** The register before the fetch and the indexes of the records with it, one draw for each. */
+    std::vector<std::pair<Bits4, std::vector<size_t>>> draws;
+  };
+
+  /** Compiles a shader with one fetch for each group. */
+  std::vector<u8> CompileFetches(std::span<const FetchGroup> groups) {
+    constexpr u32 kExecSize = 4;
+    const u32 count = static_cast<u32>(groups.size());
+    const u32 instruction_count = 3 * count;
+    const u32 exec_count = (instruction_count + kExecSize - 1) / kExecSize;
+    // Two control flow instructions have the size of one instruction of the body.
+    const u32 body_address = (exec_count + 1) / 2;
+    shader_test::Fixture fixture;
+    Program program;
+    layout_.vertex_inputs.clear();
+    for (u32 i = 0; i < count; ++i) {
+      program.AddBody(MakeMove(1 + i, false, i, false));
+    }
+    for (u32 i = 0; i < count; ++i) {
+      const VertexFetch& fetch = groups[i].fetch;
+      layout_.vertex_inputs.push_back(MakeLayoutEntry(fetch, static_cast<u8>(i)));
+      fixture.elements.push_back(
+          {ShaderUsage::kPosition, static_cast<u8>(i), static_cast<u16>(body_address + count + i)});
+      fixture.interpolators.push_back(
+          {ShaderUsage::kTexCoord, static_cast<u8>(i), static_cast<u8>(i)});
+      VtxFetchFields fields;
+      fields.destination = 1 + i;
+      fields.format = fetch.format_number;
+      fields.is_signed = fetch.is_signed;
+      fields.is_integer = fetch.is_integer;
+      fields.exp_adjust = fetch.exp_adjust;
+      fields.signed_rf_mode = fetch.signed_rf_mode;
+      fields.destination_swizzle = fetch.destination_swizzle;
+      program.AddBody(fields);
+    }
+    for (u32 i = 0; i < count; ++i) {
+      program.AddBody(MakeMove(i, true, 1 + i, true));
+    }
+    for (u32 first = 0; first < instruction_count; first += kExecSize) {
+      const u32 size = std::min(kExecSize, instruction_count - first);
+      u32 sequence = 0;
+      for (u32 i = 0; i < size; ++i) {
+        const bool is_fetch = first + i >= count && first + i < 2 * count;
+        sequence |= static_cast<u32>(is_fetch) << (2 * i);
+      }
+      program.Add(shader_test::Exec(first, size, sequence, first + size == instruction_count));
+    }
+    return compiler_.Compile(rex::test::TranslateHLSL(program, fixture, layout_),
+                             rex::xenos::ShaderContainerType::kVertex);
+  }
+
+  /** Runs the fetches of up to kFetchCount groups and scores their records. */
+  void RunGroups(std::span<const FetchRecord> records, std::span<const FetchGroup> groups,
+                 Score& score) {
+    const std::vector<u8> shader = CompileFetches(groups);
+    rex::test::HLSLSharedConstants shared(layout_);
+    shared.Set("g_AlphaTestFunction", u32{7});
+    shared.Set("g_VertexIndexMax", u32{0xFFFFFF});
+    rex::test::HLSLRun run;
+    run.vertex_shader = shader;
+    size_t draw_count = 0;
+    for (const FetchGroup& group : groups) {
+      draw_count = std::max(draw_count, group.draws.size());
+    }
+    u32 vertex_count = 0;
+    for (size_t i = 0; i < draw_count; ++i) {
+      rex::test::HLSLDraw& draw = run.draws.emplace_back();
+      draw.shared_constants = shared.GetBytes();
+      draw.first_vertex = vertex_count;
+      size_t size = 0;
+      for (const FetchGroup& group : groups) {
+        const bool has_draw = i < group.draws.size();
+        draw.vertex_constants.push_back(FromBits(has_draw ? group.draws[i].first : Bits4{}));
+        size = std::max(size, has_draw ? group.draws[i].second.size() : 0);
+      }
+      draw.vertex_count = static_cast<u32>(size);
+      vertex_count += draw.vertex_count;
+    }
+    // A fetch with fewer records than another one reads zeros in the rest of the vertices.
+    for (size_t i = 0; i < groups.size(); ++i) {
+      rex::test::HLSLVertexInput& input = run.vertex_inputs.emplace_back();
+      input.usage = ShaderUsage::kPosition;
+      input.usage_index = static_cast<u8>(i);
+      input.stride = 4 * GetElementDwordCount(groups[i].fetch.format);
+      input.bytes.resize(size_t{input.stride} * vertex_count);
+      for (size_t j = 0; j < groups[i].draws.size(); ++j) {
+        size_t vertex = run.draws[j].first_vertex;
+        for (const size_t index : groups[i].draws[j].second) {
+          std::memcpy(input.bytes.data() + size_t{input.stride} * vertex++,
+                      records[index].element.data(), input.stride);
+        }
+      }
+    }
+    const std::vector<std::vector<Float4>> vertices = device_.RunVertices(run);
+    REQUIRE(vertices.size() == vertex_count);
+    for (size_t i = 0; i < groups.size(); ++i) {
+      for (size_t j = 0; j < groups[i].draws.size(); ++j) {
+        size_t vertex = run.draws[j].first_vertex;
+        for (const size_t index : groups[i].draws[j].second) {
+          // Entry 0 of a captured vertex is the position.
+          AddRecord(records[index], GetBits(vertices[vertex++][1 + i]), score);
+        }
+      }
+    }
+  }
+
+  /** Compares the components of the mask of a record with the console words. */
+  static void AddRecord(const FetchRecord& record, const Bits4& output, Score& score) {
+    bool is_match = true;
+    for (u32 component = 0; component < 4; ++component) {
+      if (record.mask & (1u << component)) {
+        is_match &= output[component] == record.expected[component];
+      }
+    }
+    score.Add(
+        is_match,
+        std::format(
+            "format number {} layout format {} signed {} integer {} endian {} exp {} rf {} "
+            "swizzle {:03X} element {:08X} {:08X} {:08X} {:08X} mask {:X} console {:08X} "
+            "{:08X} {:08X} {:08X} emitted {:08X} {:08X} {:08X} {:08X}",
+            record.fetch.format_number, rex::xenos::GetVertexFormatName(record.fetch.format),
+            record.fetch.is_signed, record.fetch.is_integer, static_cast<u32>(record.fetch.endian),
+            record.fetch.exp_adjust, record.fetch.signed_rf_mode, record.fetch.destination_swizzle,
+            record.element[0], record.element[1], record.element[2], record.element[3], record.mask,
+            record.expected[0], record.expected[1], record.expected[2], record.expected[3],
+            output[0], output[1], output[2], output[3]));
+  }
+
   /** @return The reference layout with the bit keeping moves of the console arithmetic. */
   static rex::xenos::ShaderBindingLayout MakeLayout() {
     rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
     layout.exact_arithmetic = true;
-    layout.interpolators = {{ShaderUsage::kTexCoord, 0, false}};
+    layout.interpolators.clear();
+    for (u8 i = 0; i < kFetchCount; ++i) {
+      layout.interpolators.push_back({ShaderUsage::kTexCoord, i, false});
+    }
     return layout;
   }
 
   rex::xenos::ShaderBindingLayout layout_;
   rex::test::HLSLWARPDevice device_;
   rex::test::HLSLCompiler compiler_;
-  std::map<VertexFetch, std::vector<u8>> shaders_;
 };
 
 /**
