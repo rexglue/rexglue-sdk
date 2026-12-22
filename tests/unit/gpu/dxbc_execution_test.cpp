@@ -1986,3 +1986,156 @@ REX_TEST_CASE("DXBC limits vertex fetches to the buffer like the interpreter", "
   // X and W only, which are not next to each other.
   CheckLikeInterpreter(device, VertexFetchUcode(k32x4Float, 0b011'111'111'000, 4, 0), draws);
 }
+
+namespace {
+
+constexpr u32 kExportAddress = std::to_underlying(ucode::ExportRegister::kExportAddress);
+constexpr u32 kExportData0 = std::to_underlying(ucode::ExportRegister::kExportData0);
+/**
+ * The constants of ExportUcode with zeros and with the stream, then those of an ExportCase. The
+ * shader takes the constants it uses without gaps.
+ */
+constexpr u32 kZeroConstant = 0;
+constexpr u32 kStreamConstant = 1;
+constexpr u32 kFirstExportConstant = 2;
+/** The dwords of the shared memory for each draw of CheckExports. */
+constexpr u32 kExportDwords = 4;
+
+struct ExportCase {
+  rex::xenos::ColorFormat format;
+  bool is_signed;
+  bool is_integer;
+  bool swap_red_blue;
+  std::array<Float4, 2> constants;
+  std::array<u32, kExportDwords> expected;
+};
+
+/** A pixel shader with the exports after mad eA, c0, c0, c1. */
+std::vector<u32> ExportUcode(const std::vector<corpus::Instruction>& exports) {
+  std::vector<corpus::Instruction> instructions = {
+      corpus::Alu(Vector::kMad, kExportAddress, true, 0b1111, {kZeroConstant, false},
+                  {kZeroConstant, false}, {kStreamConstant, false})};
+  instructions.insert(instructions.end(), exports.begin(), exports.end());
+  instructions.push_back(corpus::Export(kColor0, 0));
+  return corpus::AssembleExecs(instructions);
+}
+
+/** max eM0 with the vector mask, from a constant of the ExportCase. */
+corpus::Instruction ExportConstant(u32 constant, u32 vector_mask) {
+  const corpus::Source source = {kFirstExportConstant + constant, false};
+  return corpus::Alu(Vector::kMax, kExportData0, true, vector_mask, source, source, {0, true});
+}
+
+void CheckExports(WARPDevice& device, const std::vector<u32>& words,
+                  const std::vector<ExportCase>& cases) {
+  device.SetSharedMemory(std::vector<u32>(cases.size() * kExportDwords), true);
+  std::vector<WARPDraw> draws(cases.size());
+  for (size_t i = 0; i < cases.size(); ++i) {
+    const ExportCase& c = cases[i];
+    std::ranges::copy(c.constants, draws[i].constants.begin() + kFirstExportConstant);
+    // One element at index 0.
+    const u32 stream[4] = {(u32{1} << 30) | static_cast<u32>(i * kExportDwords), 0x4B000000,
+                           (u32{0x4B0} << 20) | (std::to_underlying(c.format) << 8) |
+                               (u32{c.is_signed} << 16) | (u32{c.is_integer} << 17) |
+                               (u32{c.swap_red_blue} << 19),
+                           0x4B000001};
+    std::memcpy(&draws[i].constants[kStreamConstant], stream, sizeof(stream));
+  }
+  Draw(device, words, draws);
+  const std::vector<u32> memory = device.ReadSharedMemory();
+  for (size_t i = 0; i < cases.size(); ++i) {
+    CAPTURE(i, std::to_underlying(cases[i].format), cases[i].constants[0]);
+    for (u32 j = 0; j < kExportDwords; ++j) {
+      CAPTURE(j);
+      CHECK(memory[i * kExportDwords + j] == cases[i].expected[j]);
+    }
+  }
+}
+
+}  // namespace
+
+REX_TEST_CASE("DXBC memory export converts to float16 as the console does (M-HALF)", "[gpu]") {
+  REQUIRE_WARP(device);
+  const rex::test::ConsoleRecords records = rex::test::ReadConsoleRecords("M-HALF.txt");
+  REQUIRE(records.columns == "value,half");
+  REQUIRE(records.count % 4 == 0);
+  std::vector<ExportCase> cases;
+  for (size_t i = 0; i < records.count; i += 4) {
+    Float4 value{};
+    std::array<u32, 4> half{};
+    for (size_t j = 0; j < 4; ++j) {
+      value[j] = std::bit_cast<f32>(records.GetRecord(i + j)[0]);
+      half[j] = records.GetRecord(i + j)[1];
+    }
+    const u32 xy = half[0] | (half[1] << 16);
+    const u32 zw = half[2] | (half[3] << 16);
+    using enum rex::xenos::ColorFormat;
+    cases.push_back({k_16_16_16_16_FLOAT, true, true, false, {value}, {xy, zw}});
+    cases.push_back({k_16_16_FLOAT, true, true, false, {value}, {xy}});
+    cases.push_back({k_16_FLOAT, true, true, false, {value}, {half[0]}});
+  }
+  CheckExports(device, ExportUcode({ExportConstant(0, 0b1111)}), cases);
+}
+
+REX_TEST_CASE("DXBC memory export converts a NaN to fixed point as the infinity with its sign",
+              "[gpu]") {
+  REQUIRE_WARP(device);
+  using enum rex::xenos::ColorFormat;
+  const Float4 value = {kNaN, -kNaN, kInf, -kInf};
+  CheckExports(device, ExportUcode({ExportConstant(0, 0b1111)}),
+               {{k_8_8_8_8, false, false, false, {value}, {0x00FF00FF}},
+                {k_8_8_8_8, true, false, false, {value}, {0x817F817F}},
+                {k_8_8_8_8, false, true, false, {value}, {0x00FF00FF}},
+                {k_8_8_8_8, true, true, false, {value}, {0x807F807F}},
+                {k_16_16_16_16, false, false, false, {value}, {0x0000FFFF, 0x0000FFFF}},
+                {k_16_16_16_16, true, false, false, {value}, {0x80017FFF, 0x80017FFF}},
+                {k_16_16_16_16, false, true, false, {value}, {0x0000FFFF, 0x0000FFFF}},
+                {k_16_16_16_16, true, true, false, {value}, {0x80007FFF, 0x80007FFF}}});
+}
+
+REX_TEST_CASE("DXBC memory export swaps red and blue as the component count says", "[gpu]") {
+  REQUIRE_WARP(device);
+  using enum rex::xenos::ColorFormat;
+  const Float4 value = {0.25f, 0.0f, 0.75f, 1.0f};
+  CheckExports(
+      device, ExportUcode({ExportConstant(0, 0b1111)}),
+      {{k_8, false, false, false, {value}, {0x40}},
+       {k_8, false, false, true, {value}, {0xFF}},
+       {k_8_A, false, false, true, {value}, {0xFF}},
+       {k_8_B, false, false, true, {value}, {0xFF}},
+       {k_8_8, false, false, true, {value}, {0xFF40}},
+       {k_8_8_8_8, false, false, false, {value}, {0xFFBF0040}},
+       {k_8_8_8_8, false, false, true, {value}, {0xFF4000BF}},
+       {k_16, false, false, true, {value}, {0xFFFF}},
+       {k_16_16, false, false, true, {value}, {0xFFFF4000}},
+       {k_16_FLOAT, true, true, true, {value}, {0x3C00}},
+       {k_16_16_FLOAT, true, true, true, {value}, {0x3C003400}},
+       {k_16_16_16_16_FLOAT, true, true, true, {value}, {0x00003A00, 0x3C003400}},
+       {k_32_FLOAT, true, true, true, {value}, {0x3F800000}},
+       {k_32_32_FLOAT, true, true, true, {value}, {0x3E800000, 0x3F800000}},
+       {k_32_32_32_32_FLOAT, true, true, true, {value}, {0x3F400000, 0, 0x3E800000, 0x3F800000}}});
+}
+
+REX_TEST_CASE("DXBC memory export fills the components that no write mask has", "[gpu]") {
+  REQUIRE_WARP(device);
+  const Float4 first = {1.0f, 2.0f, 3.0f, 4.0f};
+  const Float4 second = {21.0f, 22.0f, 23.0f, 24.0f};
+  const auto check = [&](const std::vector<corpus::Instruction>& exports, const Float4& expected) {
+    CheckExports(device, ExportUcode(exports),
+                 {{rex::xenos::ColorFormat::k_32_32_32_32_FLOAT,
+                   true,
+                   true,
+                   false,
+                   {first, second},
+                   std::bit_cast<std::array<u32, 4>>(expected)}});
+  };
+  check({ExportConstant(0, 0b1001)}, first);
+  check({ExportConstant(0, 0b0000)}, first);
+  // A later export keeps the components outside its masks.
+  check({ExportConstant(0, 0b0001), ExportConstant(1, 0b0110)}, {1.0f, 22.0f, 23.0f, 4.0f});
+  // max eM0.x_z_ with maxs eM0._yz_ of w and x, and 1 in the component of both masks.
+  const corpus::Source vector_source = {kFirstExportConstant, false};
+  check({corpus::Alu(Vector::kMax, kExportData0, true, 0b0101, vector_source, vector_source,
+                     {kFirstExportConstant + 1, false}, Scalar::kMaxs, 0, 0b0110)},
+        {1.0f, 24.0f, 1.0f, 4.0f});
+}

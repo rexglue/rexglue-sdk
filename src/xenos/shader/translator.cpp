@@ -500,6 +500,7 @@ void Shader::GatherALUInstructionInformation(const AluInstruction& op, u32 exec_
   if (ucode_disasm) {
     instr.Disassemble(ucode_disasm);
   }
+  instr.AddFirstWriteComponents();
 
   kills_pixels_ = kills_pixels_ ||
                   (xenos::ucode::GetAluVectorOpcodeTraits(op.GetVectorOpcode()).changed_state &
@@ -942,6 +943,7 @@ void ShaderTranslator::TranslateExecInstructions(const ParsedExecInstruction& in
       auto& op = *reinterpret_cast<const AluInstruction*>(op_ptr);
       ParsedALUInstruction alu_instr;
       ParseAluInstruction(op, GetCurrentShader().GetType(), alu_instr);
+      alu_instr.AddFirstWriteComponents();
       ProcessALUInstruction(alu_instr, em_potentially_written_before);
       if (alu_instr.vector_and_constant_result.storage_target ==
               InstructionStorageTarget::kExportData &&
@@ -1445,6 +1447,15 @@ bool ParsedALUInstruction::IsScalarOpDefaultNop() const {
   }
   // For exports with both nop, the vector operation is kept to mark the destination as an export.
   return true;
+}
+
+void ParsedALUInstruction::AddFirstWriteComponents() {
+  if (vector_and_constant_result.storage_target != InstructionStorageTarget::kExportData) {
+    return;
+  }
+  first_write_components = 0b1111 & ~(vector_and_constant_result.original_write_mask |
+                                      scalar_result.original_write_mask);
+  vector_and_constant_result.original_write_mask |= first_write_components;
 }
 
 bool ParsedALUInstruction::IsNop() const {

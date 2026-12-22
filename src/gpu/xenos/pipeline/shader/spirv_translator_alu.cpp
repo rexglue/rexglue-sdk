@@ -140,8 +140,39 @@ void SPIRVShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& in
   }
   previous_address_register_ = spv::NoResult;
 
+  const u32 em_index = instr.vector_and_constant_result.storage_index;
+  const spv::Id em_pointer =
+      instr.first_write_components && ((memexport_em_potentially_written_before >> em_index) & 1)
+          ? var_main_memexport_data_[em_index]
+          : spv::NoResult;
+  spv::Id previous_em = spv::NoResult;
+  spv::Id is_em_written = spv::NoResult;
+  if (em_pointer != spv::NoResult) {
+    StartNewBlockIfTerminated();
+    previous_em = builder_->createLoad(em_pointer, spv::NoPrecision);
+    is_em_written = builder_->createBinOp(
+        spv::OpINotEqual, type_bool,
+        builder_->createBinOp(
+            spv::OpBitwiseAnd, type_uint,
+            builder_->createLoad(var_main_memexport_data_written_, spv::NoPrecision),
+            builder_->makeUintConstant(UINT32_C(1) << em_index)),
+        const_uint_0_);
+  }
   StoreResult(instr.vector_and_constant_result, vector_result, true);
   StoreResult(instr.scalar_result, scalar_result, true);
+  if (em_pointer != spv::NoResult) {
+    id_vector_temp_.clear();
+    for (u32 i = 0; i < 4; ++i) {
+      id_vector_temp_.push_back((instr.first_write_components >> i) & 1
+                                    ? is_em_written
+                                    : builder_->makeBoolConstant(false));
+    }
+    builder_->createStore(
+        builder_->createTriOp(spv::OpSelect, type_float4,
+                              builder_->createCompositeConstruct(type_bool4, id_vector_temp_),
+                              previous_em, builder_->createLoad(em_pointer, spv::NoPrecision)),
+        em_pointer);
+  }
 
   if (predicate_written_vector || predicate_written_scalar) {
     cf_exec_predicate_written_ = true;

@@ -1959,6 +1959,34 @@ REX_TEST_CASE("The SPIR-V memexport saturates integer channels to their range", 
   CHECK(scalar_clamps.contains({0.0f, 65535.0f}));
 }
 
+REX_TEST_CASE("The SPIR-V memexport keeps the components of a written element that no mask has",
+              "[gpu]") {
+  namespace corpus = rex::test::ucode_corpus_detail;
+  using Vector = rex::xenos::ucode::AluVectorOpcode;
+  constexpr u32 kAddress = std::to_underlying(rex::xenos::ucode::ExportRegister::kExportAddress);
+  constexpr u32 kData0 = std::to_underlying(rex::xenos::ucode::ExportRegister::kExportData0);
+  constexpr u32 kPosition = std::to_underlying(rex::xenos::ucode::ExportRegister::kVSPosition);
+  const auto count_selects = [&](u32 second_mask) {
+    const auto export_data = [&](u32 mask) {
+      return corpus::Alu(Vector::kMax, kData0, true, mask, {1, true}, {1, true}, {0, true});
+    };
+    rex::test::SPIRVTranslateOptions options;
+    options.type = rex::xenos::ShaderType::kVertex;
+    const std::vector<u32> words = rex::test::TranslateSPIRV(
+        corpus::AssembleExecs(
+            {corpus::Alu(Vector::kMad, kAddress, true, 0b1111, {0, true}, {0, false}, {5, false}),
+             export_data(0b0001), export_data(second_mask), corpus::Export(kPosition, 0)}),
+        options);
+    CHECK(CheckPhis(words).undominated_incoming == 0);
+    u32 selects = 0;
+    for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+      selects += static_cast<u32>((words[i] & 0xFFFF) == spv::OpSelect);
+    }
+    return selects;
+  };
+  CHECK(count_selects(0b0110) == count_selects(0b1111) + 1);
+}
+
 REX_TEST_CASE("The SPIR-V memexport of two elements places the phis first in their blocks",
               "[gpu]") {
   rex::test::SPIRVTranslateOptions options;

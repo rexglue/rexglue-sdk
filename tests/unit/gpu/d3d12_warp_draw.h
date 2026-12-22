@@ -250,10 +250,36 @@ class WARPDevice {
     }
   }
 
+  /** Returns the shared memory that SetSharedMemory bound for memory export. */
+  std::vector<rex::u32> ReadSharedMemory() {
+    REQUIRE(shared_memory_unordered_);
+    std::vector<rex::u32> dwords(shared_memory_dwords_);
+    const size_t size = sizeof(rex::u32) * dwords.size();
+    ComPtr<ID3D12Resource> readback =
+        CreateBuffer(size, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    REQUIRE(SUCCEEDED(
+        device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))));
+    REQUIRE(SUCCEEDED(device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(),
+                                                 nullptr, IID_PPV_ARGS(&list))));
+    Transition(list.Get(), shared_memory_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+               D3D12_RESOURCE_STATE_COPY_SOURCE);
+    list->CopyBufferRegion(readback.Get(), 0, shared_memory_.Get(), 0, size);
+    Transition(list.Get(), shared_memory_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
+               D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    Execute(list.Get());
+    void* mapped = nullptr;
+    REQUIRE(SUCCEEDED(readback->Map(0, nullptr, &mapped)));
+    std::memcpy(dwords.data(), mapped, size);
+    readback->Unmap(0, nullptr);
+    return dwords;
+  }
+
   /**
    * Draws a full screen triangle for every draw, each to its own width by height target.
    *
-   * @param pixel_shader A translation without memory export writes.
+   * @param pixel_shader A translation. Its memory exports write to SetSharedMemory's buffer.
    * @param width At most 16.
    * @param vertex_shader Of a triangle covering the target, if the pixel shader has interpolators.
    * @param edram For a translation with ROV, drawing 1 by 1 pixels without depth and MSAA.

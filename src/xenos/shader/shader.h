@@ -496,6 +496,12 @@ struct ParsedALUInstruction {
   InstructionResult scalar_result;
   // Both paired ops run before any result is stored, so a result cannot feed the other's operand.
 
+  /**
+   * The components of vector_and_constant_result that are stored only if no earlier instruction has
+   * written the memory export element.
+   */
+  u32 first_write_components = 0b0000;
+
   u32 vector_operand_count = 0;
   InstructionOperand vector_operands[3];
   u32 scalar_operand_count = 0;
@@ -514,6 +520,12 @@ struct ParsedALUInstruction {
    * reassembling without it gives the same microcode.
    */
   bool IsScalarOpDefaultNop() const;
+
+  /**
+   * Adds the components of a memory export element in neither write mask to the vector operation
+   * result, which the first write of the element stores there. For translation and not disassembly.
+   */
+  void AddFirstWriteComponents();
 
   /** Reports whether the instruction has no effect, for translation and not disassembly. */
   bool IsNop() const;

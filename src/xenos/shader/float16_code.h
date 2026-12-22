@@ -1,7 +1,7 @@
 /**
  * @file        xenos/shader/float16_code.h
- * @brief       The shader code steps of the Xenos float16 decode, written once for the shader
- * translators.
+ * @brief       The shader code steps of the Xenos float16 decode and encode, written once for the
+ * shader translators.
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.
@@ -103,6 +103,74 @@ class DecodeCodeEmitter {
    * the bit adds. The denormal is 2^-24, exponent field 103.
    */
   static constexpr u32 kDenormalExponentBase = 127 - 24 - 1;
+
+  Value With(alu::IntOp op, Value a, u32 b) {
+    const Value constant = e_.Constant(b);
+    return e_.Int(op, a, constant);
+  }
+
+  Emitter& e_;
+};
+
+/**
+ * Emits the conversion of float32 bits to a Xenos float16 in integers, as a memory export converts
+ * them.
+ *
+ * - The value is rounded to the nearest float16. One halfway between two has the larger magnitude.
+ * - Magnitudes below 2^-14 give denormals, and exponent 31 is a normal exponent.
+ * - Magnitudes of 131040 and above, infinities and NaNs give 0x7FFF with their sign.
+ *
+ * The emitter provides what DecodeCodeEmitter requires but HighestBit. Encode uses alu::IntOp kAnd,
+ * kOr, kShiftRight, kAdd, kSubtract and kMin, and alu::IntCompare kLess. Every shift is below 32,
+ * and no step is a float operation.
+ *
+ * @tparam Emitter The emitter of a shader translator, or one that calculates on the CPU.
+ */
+template <typename Emitter>
+class EncodeCodeEmitter {
+ public:
+  using Value = Emitter::Value;
+
+  /**
+   * Creates the encode steps for an emitter.
+   *
+   * @param emitter Receives the steps. It outlives this object.
+   */
+  explicit EncodeCodeEmitter(Emitter& emitter) : e_(emitter) {}
+
+  /**
+   * Emits the conversion of float32 values to float16 values.
+   *
+   * @param bits The float32 bits of each component.
+   * @return The float16 in bits 0 to 15 of each component, with bits 16 to 31 clear.
+   */
+  Value Encode(Value bits) {
+    // One step for each statement, so every compiler emits the steps in the same order.
+    const Value magnitude = With(alu::IntOp::kAnd, bits, 0x7FFFFFFF);
+    // Both cases have the float16 above 13 fractional bits.
+    const Value normal = With(alu::IntOp::kSubtract, magnitude, kExponentOffset << 23);
+    const Value exponent = With(alu::IntOp::kShiftRight, magnitude, 23);
+    const Value lowest_exponent = e_.Constant(kExponentOffset + 1);
+    const Value unlimited_shift = e_.Int(alu::IntOp::kSubtract, lowest_exponent, exponent);
+    // A shift by 24 clears the mantissa.
+    const Value shift = With(alu::IntOp::kMin, unlimited_shift, 24);
+    const Value fraction = With(alu::IntOp::kAnd, magnitude, 0x7FFFFF);
+    const Value mantissa = With(alu::IntOp::kOr, fraction, 0x800000);
+    const Value denormal = e_.Int(alu::IntOp::kShiftRight, mantissa, shift);
+    const Value lowest_normal = e_.Constant((kExponentOffset + 1) << 23);
+    const Value is_denormal = e_.Compare(alu::IntCompare::kLess, magnitude, lowest_normal);
+    const Value fixed = e_.Select(is_denormal, denormal, normal);
+    const Value biased = With(alu::IntOp::kAdd, fixed, 0x1000);
+    const Value rounded = With(alu::IntOp::kShiftRight, biased, 13);
+    const Value limited = With(alu::IntOp::kMin, rounded, 0x7FFF);
+    const Value sign_at_15 = With(alu::IntOp::kShiftRight, bits, 16);
+    const Value sign = With(alu::IntOp::kAnd, sign_at_15, 0x8000);
+    return e_.Int(alu::IntOp::kOr, limited, sign);
+  }
+
+ private:
+  /** The float32 exponent field of a float16 exponent field of 0, for exponents 1 to 31. */
+  static constexpr u32 kExponentOffset = 127 - 15;
 
   Value With(alu::IntOp op, Value a, u32 b) {
     const Value constant = e_.Constant(b);

@@ -9,19 +9,23 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include <SPIRV/GLSL.std.450.h>
 
 #include <rex/assert.h>
 #include <rex/xenos/ucode.h>
 #include "xenos/physical_memory.h"
+#include "gpu/xenos/pipeline/shader/spirv_alu_code_emitter.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
+#include "xenos/shader/float16_code.h"
 #include <rex/bit.h>
 
 namespace rex::gpu {
@@ -97,20 +101,25 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
       builder_->createBinOp(spv::OpBitwiseAnd, type_uint, format_word,
                             builder_->makeUintConstant(static_cast<u32>(1) << 19)),
       const_uint_0_);
-  EMIdArray em_swapped;
-  uint_vector_temp_.clear();
-  uint_vector_temp_.push_back(2);
-  uint_vector_temp_.push_back(1);
-  uint_vector_temp_.push_back(0);
-  uint_vector_temp_.push_back(3);
-  for_each_em([&](u32 em_index) {
-    em_swapped[em_index] = builder_->createTriOp(
-        spv::OpSelect, type_float4,
-        builder_->smearScalar(spv::NoPrecision, swap_red_blue, type_bool4),
-        builder_->createRvalueSwizzle(spv::NoPrecision, type_float4, em_original[em_index],
-                                      uint_vector_temp_),
-        em_original[em_index]);
-  });
+  // The elements for formats of 1, 2 and more components. With the swap, the second of two
+  // components, and a single one, is W.
+  std::array<EMIdArray, 3> em_swapped_variants;
+  constexpr std::array<std::array<unsigned int, 4>, 3> kSwapSwizzles = {
+      {{3, 1, 2, 3}, {0, 3, 2, 3}, {2, 1, 0, 3}}};
+  spv::Id swap_red_blue_vector = builder_->smearScalar(spv::NoPrecision, swap_red_blue, type_bool4);
+  for (size_t i = 0; i < kSwapSwizzles.size(); ++i) {
+    uint_vector_temp_.assign(kSwapSwizzles[i].begin(), kSwapSwizzles[i].end());
+    for_each_em([&](u32 em_index) {
+      em_swapped_variants[i][em_index] = builder_->createTriOp(
+          spv::OpSelect, type_float4, swap_red_blue_vector,
+          builder_->createRvalueSwizzle(spv::NoPrecision, type_float4, em_original[em_index],
+                                        uint_vector_temp_),
+          em_original[em_index]);
+    });
+  }
+  auto em_swapped = [&](u32 component_count) -> const EMIdArray& {
+    return em_swapped_variants[std::min(component_count, u32{3}) - 1];
+  };
 
   spv::Id is_signed = builder_->createBinOp(
       spv::OpINotEqual, type_bool,
@@ -123,18 +132,21 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
                             builder_->makeUintConstant(static_cast<u32>(1) << 17)),
       const_uint_0_);
 
-  auto flush_nan = [&](const EMIdArray& em) -> EMIdArray {
-    EMIdArray em_flushed;
+  // A NaN converts as the infinity with its sign.
+  auto replace_nan = [&](const EMIdArray& em) -> EMIdArray {
+    EMIdArray em_replaced;
     for_each_em([&](u32 em_index) {
-      spv::Id element_unflushed = em[em_index];
-      unsigned int component_count = builder_->getNumComponents(element_unflushed);
-      em_flushed[em_index] = builder_->createTriOp(
-          spv::OpSelect, type_float_vectors[component_count - 1],
-          builder_->createUnaryOp(spv::OpIsNan, type_bool_vectors[component_count - 1],
-                                  element_unflushed),
-          const_float_vectors_0[component_count - 1], element_unflushed);
+      const spv::Id element = em[em_index];
+      const auto component_count = static_cast<u32>(builder_->getNumComponents(element));
+      ALUCodeEmitter emitter(*this, component_count);
+      const spv::Id element_bits = emitter.Bits(element);
+      const spv::Id infinity_mask = emitter.Constant(0xFF800000);
+      const spv::Id infinity = emitter.Int(alu::IntOp::kAnd, element_bits, infinity_mask);
+      const spv::Id is_nan =
+          builder_->createUnaryOp(spv::OpIsNan, type_bool_vectors[component_count - 1], element);
+      em_replaced[em_index] = emitter.Select(is_nan, emitter.FromBits(infinity), element);
     });
-    return em_flushed;
+    return em_replaced;
   };
 
   auto make_float_constant_vectors = [&](f32 value) -> std::array<spv::Id, 4> {
@@ -194,12 +206,12 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
     }
     REX_ASSERT(component_count != 0);
 
-    EMIdArray em_unflushed = em_swapped;
+    EMIdArray em_source = em_swapped(component_count);
     if (component_count < 4) {
       if (component_count == 1) {
         for_each_em([&](u32 em_index) {
-          em_unflushed[em_index] =
-              builder_->createCompositeExtract(em_unflushed[em_index], type_float, 0);
+          em_source[em_index] =
+              builder_->createCompositeExtract(em_source[em_index], type_float, 0);
         });
       } else {
         uint_vector_temp_.clear();
@@ -208,14 +220,14 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
           uint_vector_temp_.push_back(component_index);
         }
         for_each_em([&](u32 em_index) {
-          em_unflushed[em_index] = builder_->createRvalueSwizzle(
-              spv::NoPrecision, type_float_vectors[component_count - 1], em_unflushed[em_index],
+          em_source[em_index] = builder_->createRvalueSwizzle(
+              spv::NoPrecision, type_float_vectors[component_count - 1], em_source[em_index],
               uint_vector_temp_);
         });
       }
     }
 
-    EMIdArray em_flushed = flush_nan(em_unflushed);
+    EMIdArray em_number = replace_nan(em_source);
 
     SPIRVBuilder::IfBuilder if_signed(is_signed, spv::SelectionControlDontFlattenMask, *builder_);
     EMIdArray em_signed;
@@ -238,7 +250,7 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
               spv::OpFMul, type_float_vectors[component_count - 1],
               builder_->CreateTriBuiltinCall(
                   type_float_vectors[component_count - 1], ext_inst_glsl_std_450_, GLSLstd450FClamp,
-                  em_flushed[em_index], const_float_vectors_minus_1[component_count - 1],
+                  em_number[em_index], const_float_vectors_minus_1[component_count - 1],
                   const_float_vectors_1[component_count - 1]),
               const_max_value);
         });
@@ -246,7 +258,7 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
       if_norm.MakeEndIf();
       // All phis come first in the merge block.
       for_each_em([&](u32 em_index) {
-        em_signed[em_index] = if_norm.CreateMergePhi(em_norm[em_index], em_flushed[em_index]);
+        em_signed[em_index] = if_norm.CreateMergePhi(em_norm[em_index], em_number[em_index]);
       });
       for_each_em([&](u32 em_index) {
         em_signed[em_index] = saturate_integer(em_signed[em_index], widths, component_count, true);
@@ -288,14 +300,14 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
               spv::OpFMul, type_float_vectors[component_count - 1],
               builder_->CreateTriBuiltinCall(
                   type_float_vectors[component_count - 1], ext_inst_glsl_std_450_, GLSLstd450FClamp,
-                  em_flushed[em_index], const_float_vectors_0[component_count - 1],
+                  em_number[em_index], const_float_vectors_0[component_count - 1],
                   const_float_vectors_1[component_count - 1]),
               const_max_value);
         });
       }
       if_norm.MakeEndIf();
       for_each_em([&](u32 em_index) {
-        em_unsigned[em_index] = if_norm.CreateMergePhi(em_norm[em_index], em_flushed[em_index]);
+        em_unsigned[em_index] = if_norm.CreateMergePhi(em_norm[em_index], em_number[em_index]);
       });
       for_each_em([&](u32 em_index) {
         em_unsigned[em_index] =
@@ -404,7 +416,7 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
 
   format_switch.MakeBeginCase(static_cast<unsigned int>(xenos::ColorFormat::k_16_16_16_16));
   {
-    EMIdArray fixed16_flushed = flush_nan(em_swapped);
+    EMIdArray fixed16_number = replace_nan(em_swapped(4));
     constexpr std::array<u32, 4> kFixed16Widths = {16, 16, 16, 16};
 
     SPIRVBuilder::IfBuilder if_signed(is_signed, spv::SelectionControlDontFlattenMask, *builder_);
@@ -422,7 +434,7 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
           fixed16_norm[em_index] = builder_->CreateNoContractionBinOp(
               spv::OpFMul, type_float4,
               builder_->CreateTriBuiltinCall(type_float4, ext_inst_glsl_std_450_, GLSLstd450FClamp,
-                                             fixed16_flushed[em_index],
+                                             fixed16_number[em_index],
                                              const_float_vectors_minus_1[3], const_float4_1),
               const_snorm16_max_value);
         });
@@ -430,7 +442,7 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
       if_norm.MakeEndIf();
       for_each_em([&](u32 em_index) {
         fixed16_signed[em_index] =
-            if_norm.CreateMergePhi(fixed16_norm[em_index], fixed16_flushed[em_index]);
+            if_norm.CreateMergePhi(fixed16_norm[em_index], fixed16_number[em_index]);
       });
       for_each_em([&](u32 em_index) {
         fixed16_signed[em_index] =
@@ -465,7 +477,7 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
           fixed16_norm[em_index] = builder_->CreateNoContractionBinOp(
               spv::OpFMul, type_float4,
               builder_->CreateTriBuiltinCall(type_float4, ext_inst_glsl_std_450_, GLSLstd450FClamp,
-                                             fixed16_flushed[em_index], const_float4_0,
+                                             fixed16_number[em_index], const_float4_0,
                                              const_float4_1),
               const_unorm16_max_value);
         });
@@ -473,7 +485,7 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
       if_norm.MakeEndIf();
       for_each_em([&](u32 em_index) {
         fixed16_unsigned[em_index] =
-            if_norm.CreateMergePhi(fixed16_norm[em_index], fixed16_flushed[em_index]);
+            if_norm.CreateMergePhi(fixed16_norm[em_index], fixed16_number[em_index]);
       });
       for_each_em([&](u32 em_index) {
         fixed16_unsigned[em_index] =
@@ -516,77 +528,52 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
     add_format_case(fixed16_packed, 3);
   }
 
-  format_switch.MakeBeginCase(static_cast<unsigned int>(xenos::ColorFormat::k_16_FLOAT));
-  {
-    EMIdArray format_packed_16_float;
+  auto pack_16_float = [&](u32 component_count) -> EMIdArray {
+    EMIdArray em_packed;
+    const spv::Id const_uint_16 = builder_->makeUintConstant(16);
     for_each_em([&](u32 em_index) {
-      id_vector_temp_.clear();
-      id_vector_temp_.push_back(
-          builder_->createCompositeExtract(em_swapped[em_index], type_float, 0));
-      id_vector_temp_.push_back(const_float_0);
-      spv::Id format_packed_16_float_x = builder_->CreateUnaryBuiltinCall(
-          type_uint, ext_inst_glsl_std_450_, GLSLstd450PackHalf2x16,
-          builder_->createCompositeConstruct(type_float2, id_vector_temp_));
-      id_vector_temp_.clear();
-      id_vector_temp_.resize(4, const_uint_0_);
-      id_vector_temp_.front() = format_packed_16_float_x;
-      format_packed_16_float[em_index] =
-          builder_->createCompositeConstruct(type_uint4, id_vector_temp_);
+      const spv::Id element = em_swapped(component_count)[em_index];
+      spv::Id components = element;
+      if (component_count == 1) {
+        components = builder_->createCompositeExtract(element, type_float, 0);
+      } else if (component_count == 2) {
+        uint_vector_temp_.assign({0, 1});
+        components = builder_->createRvalueSwizzle(spv::NoPrecision, type_float2, element,
+                                                   uint_vector_temp_);
+      }
+      ALUCodeEmitter emitter(*this, component_count);
+      const spv::Id halves = float16::EncodeCodeEmitter(emitter).Encode(emitter.Bits(components));
+      std::vector<spv::Id> words(4, const_uint_0_);
+      if (component_count == 1) {
+        words[0] = halves;
+      } else {
+        for (u32 i = 0; i < component_count; i += 2) {
+          const spv::Id low = builder_->createCompositeExtract(halves, type_uint, i);
+          const spv::Id high = builder_->createCompositeExtract(halves, type_uint, i + 1);
+          words[i / 2] = builder_->CreateQuadOp(spv::OpBitFieldInsert, type_uint, low, high,
+                                                const_uint_16, const_uint_16);
+        }
+      }
+      em_packed[em_index] = builder_->createCompositeConstruct(type_uint4, words);
     });
-    add_format_case(format_packed_16_float, 1);
-  }
+    return em_packed;
+  };
+
+  format_switch.MakeBeginCase(static_cast<unsigned int>(xenos::ColorFormat::k_16_FLOAT));
+  add_format_case(pack_16_float(1), 1);
 
   format_switch.MakeBeginCase(static_cast<unsigned int>(xenos::ColorFormat::k_16_16_FLOAT));
-  {
-    EMIdArray format_packed_16_16_float;
-    for_each_em([&](u32 em_index) {
-      uint_vector_temp_.clear();
-      uint_vector_temp_.push_back(0);
-      uint_vector_temp_.push_back(1);
-      spv::Id format_packed_16_16_float_xy = builder_->CreateUnaryBuiltinCall(
-          type_uint, ext_inst_glsl_std_450_, GLSLstd450PackHalf2x16,
-          builder_->createRvalueSwizzle(spv::NoPrecision, type_float2, em_swapped[em_index],
-                                        uint_vector_temp_));
-      id_vector_temp_.clear();
-      id_vector_temp_.resize(4, const_uint_0_);
-      id_vector_temp_.front() = format_packed_16_16_float_xy;
-      format_packed_16_16_float[em_index] =
-          builder_->createCompositeConstruct(type_uint4, id_vector_temp_);
-    });
-    add_format_case(format_packed_16_16_float, 2);
-  }
+  add_format_case(pack_16_float(2), 2);
 
   format_switch.MakeBeginCase(static_cast<unsigned int>(xenos::ColorFormat::k_16_16_16_16_FLOAT));
-  {
-    EMIdArray format_packed_16_16_16_16_float;
-    for_each_em([&](u32 em_index) {
-      spv::Id format_packed_16_16_16_16_float_xy_zw[2];
-      for (u32 component_index = 0; component_index < 2; ++component_index) {
-        uint_vector_temp_.clear();
-        uint_vector_temp_.push_back(2 * component_index);
-        uint_vector_temp_.push_back(2 * component_index + 1);
-        format_packed_16_16_16_16_float_xy_zw[component_index] = builder_->CreateUnaryBuiltinCall(
-            type_uint, ext_inst_glsl_std_450_, GLSLstd450PackHalf2x16,
-            builder_->createRvalueSwizzle(spv::NoPrecision, type_float2, em_swapped[em_index],
-                                          uint_vector_temp_));
-      }
-      id_vector_temp_.clear();
-      id_vector_temp_.push_back(format_packed_16_16_16_16_float_xy_zw[0]);
-      id_vector_temp_.push_back(format_packed_16_16_16_16_float_xy_zw[1]);
-      id_vector_temp_.push_back(const_uint_0_);
-      id_vector_temp_.push_back(const_uint_0_);
-      format_packed_16_16_16_16_float[em_index] =
-          builder_->createCompositeConstruct(type_uint4, id_vector_temp_);
-    });
-    add_format_case(format_packed_16_16_16_16_float, 3);
-  }
+  add_format_case(pack_16_float(4), 3);
 
   format_switch.MakeBeginCase(static_cast<unsigned int>(xenos::ColorFormat::k_32_FLOAT));
   {
     EMIdArray format_packed_32_float;
     for_each_em([&](u32 em_index) {
       format_packed_32_float[em_index] =
-          builder_->createUnaryOp(spv::OpBitcast, type_uint4, em_swapped[em_index]);
+          builder_->createUnaryOp(spv::OpBitcast, type_uint4, em_swapped(1)[em_index]);
     });
     add_format_case(format_packed_32_float, 2);
   }
@@ -596,7 +583,7 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
     EMIdArray format_packed_32_32_float;
     for_each_em([&](u32 em_index) {
       format_packed_32_32_float[em_index] =
-          builder_->createUnaryOp(spv::OpBitcast, type_uint4, em_swapped[em_index]);
+          builder_->createUnaryOp(spv::OpBitcast, type_uint4, em_swapped(2)[em_index]);
     });
     add_format_case(format_packed_32_32_float, 3);
   }
@@ -606,7 +593,7 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
     EMIdArray format_packed_32_32_32_32_float;
     for_each_em([&](u32 em_index) {
       format_packed_32_32_32_32_float[em_index] =
-          builder_->createUnaryOp(spv::OpBitcast, type_uint4, em_swapped[em_index]);
+          builder_->createUnaryOp(spv::OpBitcast, type_uint4, em_swapped(4)[em_index]);
     });
     add_format_case(format_packed_32_32_32_32_float, 4);
   }

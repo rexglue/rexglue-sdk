@@ -1,6 +1,7 @@
 /**
  * @file        tests/unit/gpu/float16_code_test.cpp
- * @brief       The shader code steps of the Xenos float16 decode against console results.
+ * @brief       The shader code steps of the Xenos float16 decode and encode against console
+ * results.
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.
@@ -164,6 +165,31 @@ REX_TEST_CASE(
       CHECK(matched[sign_mode][number_mode] == total[sign_mode][number_mode]);
     }
   }
+}
+
+REX_TEST_CASE("The float16 encode steps give the console's memory export results (M-HALF)",
+              "[gpu]") {
+  const ConsoleRecords records = ReadConsoleRecords("M-HALF.txt");
+  REQUIRE(records.issue == "M-HALF");
+  REQUIRE(records.columns == "value,half");
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    CPUCodeEmitter emitter;
+    const u32 half = float16::EncodeCodeEmitter(emitter).Encode(record[0]);
+    INFO("record " << i << std::hex << " value " << record[0]);
+    CHECK(half == record[1]);
+    CHECK_FALSE(emitter.IsMisused());
+  }
+}
+
+REX_TEST_CASE("The float16 encode steps return every float16 to itself", "[gpu]") {
+  u32 mismatches = 0;
+  for (u32 half = 0; half <= 0xFFFF; ++half) {
+    CPUCodeEmitter emitter;
+    const u32 bits = float16::DecodeCodeEmitter(emitter).Decode(half);
+    mismatches += static_cast<u32>(float16::EncodeCodeEmitter(emitter).Encode(bits) != half);
+  }
+  CHECK(mismatches == 0);
 }
 
 REX_TEST_CASE("The float16 decode steps give one result on every emitter for every value",

@@ -1108,9 +1108,29 @@ void DXBCShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& ins
     PopSystemTemp();
   }
 
+  const u32 em_index = instr.vector_and_constant_result.storage_index;
+  const bool keep_em_components =
+      instr.first_write_components && ((memexport_em_potentially_written_before >> em_index) & 1);
+  u32 previous_em_temp = UINT32_MAX, em_written_temp = UINT32_MAX;
+  if (keep_em_components) {
+    previous_em_temp = PushSystemTemp();
+    em_written_temp = PushSystemTemp();
+    a_.OpMov(dxbc::Dest::R(previous_em_temp, instr.first_write_components),
+             dxbc::Src::R(system_temps_memexport_data_[em_index]));
+    a_.OpAnd(dxbc::Dest::R(em_written_temp, 0b0001),
+             dxbc::Src::R(system_temp_memexport_enabled_and_em_written_, dxbc::Src::kYYYY),
+             dxbc::Src::LU(UINT32_C(1) << em_index));
+  }
   StoreResult(instr.vector_and_constant_result,
               dxbc::Src::R(system_temp_result_, vector_result_swizzle), true);
   StoreResult(instr.scalar_result, dxbc::Src::R(system_temp_ps_pc_p0_a0_, dxbc::Src::kXXXX), true);
+  if (keep_em_components) {
+    const u32 em = system_temps_memexport_data_[em_index];
+    a_.OpMovC(dxbc::Dest::R(em, instr.first_write_components),
+              dxbc::Src::R(em_written_temp, dxbc::Src::kXXXX), dxbc::Src::R(previous_em_temp),
+              dxbc::Src::R(em));
+    PopSystemTemp(2);
+  }
 
   if (predicate_written_vector || predicate_written_scalar) {
     cf_exec_predicate_written_ = true;
