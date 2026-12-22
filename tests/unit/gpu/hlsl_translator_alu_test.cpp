@@ -11,6 +11,8 @@
 
 #include "gpu/hlsl_translator_test.h"
 
+#include "reference_shader.h"
+
 using namespace hlsl_translator_test;
 
 REX_TEST_CASE("A vector add writes the components of its write mask", "[gpu][shader][hlsl]") {
@@ -209,7 +211,7 @@ REX_TEST_CASE("The maxa operation sets the address register", "[gpu][shader][hls
 
 REX_TEST_CASE("The address register is limited to -256 and 256 and is -256 for a NaN",
               "[gpu][shader][hlsl]") {
-  const std::string header(rex::xenos::GetReferenceShaderHeader());
+  const std::string& header = rex::test::GetReferenceShaderText();
   CHECK_HAS(
       header,
       "int rexAddress(float value)\n{\n    return (int)(value >= -256.0 ? min(value, 256.0) : "
@@ -260,7 +262,7 @@ REX_TEST_CASE("A cube operation calls the cube function with the direction",
 REX_TEST_CASE(
     "The reference header text of the cube function holds the face rule and the doubled major axis",
     "[gpu][shader][hlsl]") {
-  const std::string header(rex::xenos::GetReferenceShaderHeader());
+  const std::string& header = rex::test::GetReferenceShaderText();
   CHECK_LACKS(header, "CubeMapData");
   CHECK_LACKS(header, "REX_MAX_CUBE_MAP_DIRECTIONS");
   CHECK_HAS(header, "float4 cube(float4 value, float4 compare, float3 twice)\n{\n");
@@ -465,7 +467,7 @@ REX_TEST_CASE(
     "The reference header text of the exact functions holds the multiply, max, reciprocal and "
     "logarithm code",
     "[gpu][shader][hlsl]") {
-  const std::string header(rex::xenos::GetReferenceShaderHeader());
+  const std::string& header = rex::test::GetReferenceShaderText();
   CHECK_HAS(header,
             "select(min(asuint(a) & 0x7F800000u, asuint(b) & 0x7F800000u) == 0u, (T)0.0, a * b)");
   CHECK_LACKS(header, "min(abs(a), abs(b))");
@@ -652,7 +654,7 @@ REX_TEST_CASE("A vector result selects its components by swizzle", "[gpu][shader
 
 REX_TEST_CASE("The reference header uses no infinity macro the language lacks",
               "[gpu][shader][hlsl]") {
-  const std::string header(rex::xenos::GetReferenceShaderHeader());
+  const std::string& header = rex::test::GetReferenceShaderText();
   CHECK_HAS(header, "#define REX_INFINITY asfloat(0x7f800000)");
   size_t position = 0;
   while ((position = header.find("INFINITY", position)) != std::string::npos) {

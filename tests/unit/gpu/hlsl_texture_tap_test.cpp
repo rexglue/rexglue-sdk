@@ -21,6 +21,7 @@
 #include <rex/types.h>
 
 #include "cpu_code_emitter.h"
+#include "reference_shader.h"
 #include "shadergen/hlsl_alu_code_emitter.h"
 #include "shadergen/shader_binding_layout.h"
 #include "shadergen/texture_blend_code.h"
@@ -38,7 +39,7 @@ using Blender = fetch::TapBlendCodeEmitter<Emitter>;
 
 /** The text of the function of the reference header with a signature, to its closing brace. */
 std::string GetFunction(std::string_view signature) {
-  const std::string_view header = rex::xenos::GetReferenceShaderHeader();
+  const std::string_view header = rex::test::GetReferenceShaderText();
   const std::string start = std::string(signature) + "\n{\n";
   const size_t begin = header.find(start);
   REQUIRE(begin != std::string_view::npos);
@@ -180,7 +181,7 @@ REX_TEST_CASE("The reference header holds the blend functions generated from the
 }
 
 REX_TEST_CASE("The reference header holds a row of values for each texture format", "[gpu]") {
-  const std::string_view header = rex::xenos::GetReferenceShaderHeader();
+  const std::string_view header = rex::test::GetReferenceShaderText();
   std::string table =
       std::format("\nstatic const uint rexTextureFormatRows[64][{}] =\n{{\n", kRowSources + 1);
   for (size_t format = 0; format < fetch::kTextureFormatRows.size(); ++format) {
@@ -225,7 +226,7 @@ REX_TEST_CASE(
     Emitter e(lines);
     Gamma gamma(e);
     const Value result = emit(gamma);
-    const std::string_view header = rex::xenos::GetReferenceShaderHeader();
+    const std::string_view header = rex::test::GetReferenceShaderText();
     const std::string start = std::string(signature) + "\n{\n";
     CHECK(header.find(start) == header.rfind(start));
     CHECK(GetFunction(signature) ==

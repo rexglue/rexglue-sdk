@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <map>
 #include <set>
 #include <sstream>
@@ -30,6 +31,7 @@
 #include "gpu/hlsl_view_read.h"
 #include "gpu/microcode_builder.h"
 #include "gpu/shader_container_builder.h"
+#include "reference_shader.h"
 #include "shadergen/dxc_tool.h"
 #include "shadergen/run_process.h"
 #include "shadergen/shadergen_build.h"
@@ -423,6 +425,55 @@ REX_TEST_CASE("A project header that includes the reference header compiles for 
   CHECK_FALSE(output.shaders[0].spirv.empty());
 }
 
+REX_TEST_CASE(
+    "A project header that includes the arithmetic file and defines the texture names compiles for "
+    "every target",
+    "[rexglue][shadergen][dxc]") {
+  rex::test::TempFolder work;
+  rex::test::TempFolder includes;
+  rex::test::WriteText(
+      includes.path / "title.hlsli",
+      "#include \"rexglue_shader_arithmetic.hlsli\"\n"
+      "Texture2D<float4> g_Texture2DDescriptorHeap[] : register(t0, space0);\n"
+      "SamplerState g_SamplerDescriptorHeap[] : register(s0, space3);\n"
+      "float4 tfetch2D(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, float2 "
+      "texCoord, float2 offset)\n"
+      "{\n"
+      "\treturn g_Texture2DDescriptorHeap[textureIndex].Sample("
+      "g_SamplerDescriptorHeap[samplerIndex], texCoord + offset) * float(fetch.words[0]);\n"
+      "}\n");
+  rexglue::cli::BuildInput input;
+  input.targets = {ShaderTarget::kDXIL, ShaderTarget::kSPIRV};
+  input.work_directory = work.path;
+  input.layout.header = "title.hlsli";
+  input.include_directories = {includes.path};
+  rexglue::cli::BuildShader shader;
+  shader.hash = 0x51;
+  shader.name = "0000000000000051";
+  shader.type = ShaderContainerType::kPixel;
+  shader.text =
+      "#include \"title.hlsli\"\n"
+      "#ifdef REXGLUE_SHADER_TEXTURE_HLSLI\n"
+      "#error the arithmetic file includes the texture file\n"
+      "#endif\n"
+      "float4 main(float4 a : TEXCOORD0) : SV_Target0\n"
+      "{\n"
+      "\trexTextureFetch fetch = rexMakeTextureFetch(1u, 0u, 0u, 0u, 0u, 0u);\n"
+      "\treturn tfetch2D(0u, 0u, fetch, a.xy, a.zw);\n"
+      "}\n";
+  input.shaders.push_back(shader);
+
+  rexglue::cli::BuildOutput output;
+  auto status = rexglue::cli::CompileShaders(input, output);
+  INFO((status ? std::string() : status.error().message));
+  REQUIRE(status);
+  INFO((output.failures.empty() ? std::string() : output.failures[0]));
+  CHECK(output.failures.empty());
+  REQUIRE(output.shaders.size() == 1);
+  CHECK_FALSE(output.shaders[0].dxil.empty());
+  CHECK_FALSE(output.shaders[0].spirv.empty());
+}
+
 REX_TEST_CASE("Files that repeat a shader count once and a clash is an error",
               "[rexglue][shadergen]") {
   rexglue::cli::ShaderInputs inputs;
@@ -533,8 +584,7 @@ shader_test::Fixture MakeStageFixture(bool vertex) {
 
 /** Writes the reference header and the shared constants of a layout beside the shaders. */
 void WriteHeaders(const DxcRun& run, const rex::xenos::ShaderBindingLayout& layout) {
-  rex::test::WriteText(run.folder.path / rex::xenos::kReferenceShaderHeaderName,
-                       std::string(rex::xenos::GetReferenceShaderHeader()));
+  rex::test::WriteReferenceShaderFiles(run.folder.path);
   auto shared = rexglue::cli::RenderSharedConstantsShader(layout);
   REQUIRE(shared);
   rex::test::WriteText(run.folder.path / rex::xenos::kSharedConstantsShaderName, *shared);
@@ -639,8 +689,7 @@ REX_TEST_CASE(
     "from the cache",
     "[rexglue][shadergen][dxc]") {
   DxcRun run;
-  rex::test::WriteText(run.folder.path / rex::xenos::kReferenceShaderHeaderName,
-                       std::string(rex::xenos::GetReferenceShaderHeader()));
+  rex::test::WriteReferenceShaderFiles(run.folder.path);
   const rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
   auto shared = rexglue::cli::RenderSharedConstantsShader(layout);
   REQUIRE(shared);
@@ -1089,9 +1138,21 @@ void CheckLevelShader(const std::string& statements, ShaderTarget target) {
   }
 }
 
-constexpr const char* kLevelFetch =
-    "\tcolor += rexFetch2D(y.w, fetch, a.xy, y.x != 0u, x.zw, y, true, gradients.xz, "
-    "gradients.yw, true, y.z, 0u);\n";
+/** The count of the fetches of GetLevelFetches. */
+constexpr rex::u32 kLevelFetchCount = 8;
+
+/** The calls of rexFetch2D for one texture each. */
+std::string GetLevelFetches() {
+  std::string statements;
+  for (rex::u32 i = 0; i < kLevelFetchCount; ++i) {
+    statements += std::format(
+        "\tcolor += rexFetch2D(y.w + {}u, fetch, a.xy, y.x != 0u, x.zw, y, true, gradients.xz, "
+        "gradients.yw, true, y.z, 0u);\n",
+        i);
+  }
+  return statements;
+}
+
 constexpr const char* kLevelFunctions =
     "\tcolor += rexGetWeights2D(fetch, a.xy, y.x != 0u, x.zw, y, true, gradients.xz, gradients.yw, "
     "true, y.z, 0u);\n"
@@ -1100,14 +1161,14 @@ constexpr const char* kLevelFunctions =
 
 }  // namespace
 
-REX_TEST_CASE("The mip level fetch of the reference shader header compiles to DXIL",
+REX_TEST_CASE("Eight mip level fetches of the reference shader header compile to DXIL",
               "[rexglue][shadergen][dxc]") {
-  CheckLevelShader(kLevelFetch, ShaderTarget::kDXIL);
+  CheckLevelShader(GetLevelFetches(), ShaderTarget::kDXIL);
 }
 
-REX_TEST_CASE("The mip level fetch of the reference shader header compiles to valid SPIR-V",
+REX_TEST_CASE("Eight mip level fetches of the reference shader header compile to valid SPIR-V",
               "[rexglue][shadergen][dxc]") {
-  CheckLevelShader(kLevelFetch, ShaderTarget::kSPIRV);
+  CheckLevelShader(GetLevelFetches(), ShaderTarget::kSPIRV);
 }
 
 REX_TEST_CASE("The level functions of the reference shader header compile to DXIL and valid SPIR-V",

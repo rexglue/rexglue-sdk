@@ -190,12 +190,14 @@ rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
     fs::create_directories(folder, error);
   }
 
-  // The tool always serves the reference header under its own name. A file of that name in an
-  // include directory wins.
-  if (!WriteFile(header_folder / std::string(rex::xenos::kReferenceShaderHeaderName),
-                 rex::xenos::GetReferenceShaderHeader())) {
-    return rex::Err<void>(rex::ErrorCategory::kIO, std::format("the header cannot be written to {}",
-                                                               header_folder.generic_string()));
+  // The tool always serves the files of the reference header under their own names. A file of that
+  // name in an include directory wins.
+  for (const rex::xenos::ReferenceShaderFile& file : rex::xenos::GetReferenceShaderFiles()) {
+    if (!WriteFile(header_folder / std::string(file.name), file.text)) {
+      return rex::Err<void>(
+          rex::ErrorCategory::kIO,
+          std::format("the header cannot be written to {}", header_folder.generic_string()));
+    }
   }
   auto shared = RenderSharedConstantsShader(input.layout);
   if (!shared) {

@@ -21,9 +21,9 @@ set(SHADERGEN_SOURCES
     run_process.cpp
 )
 
-# The two parts of the reference shader header are read from rexglue_shader_arithmetic.hlsli and
-# rexglue_shader_texture.hlsli and written into raw string literals that shader_binding_layout.cpp
-# includes.
+# The text of the reference shader header that is not generated is read from
+# rexglue_shader_arithmetic.hlsli and rexglue_shader_texture.hlsli and written into raw string
+# literals that shader_binding_layout.cpp includes.
 foreach (reference_part arithmetic texture)
   set(REFERENCE_PART_FILE "${CMAKE_CURRENT_SOURCE_DIR}/rexglue_shader_${reference_part}.hlsli")
   set_property(

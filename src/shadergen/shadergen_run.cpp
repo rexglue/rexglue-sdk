@@ -765,14 +765,15 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
             std::format("the folder {} cannot be created", hlsl_folder.generic_string()));
       }
     }
-    const fs::path header_path = hlsl_folder / std::string(rex::xenos::kReferenceShaderHeaderName);
-    if (writes_hlsl &&
-        !WriteTextFile(header_path, std::string(rex::xenos::GetReferenceShaderHeader()))) {
-      return rex::Err<void>(
-          rex::ErrorCategory::kIO,
-          std::format("the header cannot be written to {}", header_path.generic_string()));
-    }
     if (writes_hlsl) {
+      for (const rex::xenos::ReferenceShaderFile& file : rex::xenos::GetReferenceShaderFiles()) {
+        const fs::path header_path = hlsl_folder / std::string(file.name);
+        if (!WriteTextFile(header_path, std::string(file.text))) {
+          return rex::Err<void>(
+              rex::ErrorCategory::kIO,
+              std::format("the header cannot be written to {}", header_path.generic_string()));
+        }
+      }
       auto shared = RenderSharedConstantsShader(layout);
       if (!shared) {
         return rex::Err<void>(shared.error());

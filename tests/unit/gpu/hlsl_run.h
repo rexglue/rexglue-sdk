@@ -32,6 +32,7 @@
 #include "file_text.h"
 #include "gpu/microcode_builder.h"
 #include "gpu/shader_container_builder.h"
+#include "reference_shader.h"
 #include "shadergen/dxc_tool.h"
 #include "shadergen/hlsl_translator.h"
 #include "shadergen/shader_binding_layout.h"
@@ -115,8 +116,7 @@ class HLSLCompiler {
       FAIL("no dxc executable, " << tool.error().message);
     }
     tool_ = std::move(*tool);
-    WriteText(folder_.path / rex::xenos::kReferenceShaderHeaderName,
-              rex::xenos::GetReferenceShaderHeader());
+    rex::test::WriteReferenceShaderFiles(folder_.path);
     auto shared = rexglue::cli::RenderSharedConstantsShader(layout);
     REQUIRE(shared);
     WriteText(folder_.path / rex::xenos::kSharedConstantsShaderName, *shared);

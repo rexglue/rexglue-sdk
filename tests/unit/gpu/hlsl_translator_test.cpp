@@ -11,6 +11,8 @@
 
 #include "gpu/hlsl_translator_test.h"
 
+#include "reference_shader.h"
+
 using namespace hlsl_translator_test;
 
 REX_TEST_CASE("The shader file names its type, its hash and the arithmetic mode",
@@ -19,7 +21,8 @@ REX_TEST_CASE("The shader file names its type, its hash and the arithmetic mode"
   REQUIRE(vertex.ok);
   CHECK_HAS(vertex.text, "// vertex shader hash=0x");
   CHECK_HAS(vertex.text, "arithmetic=plain");
-  CHECK_HAS(vertex.text, "#include \"rexglue_shader.hlsli\"");
+  // A shader without a texture instruction takes no texture function.
+  CHECK_HAS(vertex.text, "#include \"rexglue_shader_arithmetic.hlsli\"");
   const Emitted pixel = EmitExact(One(VectorOp(AluVectorOpcode::kAdd)), Pixel());
   REQUIRE(pixel.ok);
   CHECK_HAS(pixel.text, "// pixel shader hash=0x");
@@ -36,7 +39,7 @@ REX_TEST_CASE("The layout names the header the file includes", "[gpu][shader][hl
 
 REX_TEST_CASE("The reference header defines every name the translator documents",
               "[gpu][shader][hlsl]") {
-  const std::string header(rex::xenos::GetReferenceShaderHeader());
+  const std::string& header = rex::test::GetReferenceShaderText();
   const ShaderBindingLayout layout = MakeReferenceLayout();
   for (const char* name : {"REX_FLT_MAX",
                            "g_PushConstants",
@@ -107,7 +110,7 @@ REX_TEST_CASE("The reference header defines every name the translator documents"
 
 REX_TEST_CASE("The reference header text of the alpha test compares the float bits in integers",
               "[gpu][shader][hlsl]") {
-  const std::string header(rex::xenos::GetReferenceShaderHeader());
+  const std::string& header = rex::test::GetReferenceShaderText();
   CHECK_HAS(header, "max(alphaBits & 0x7FFFFFFFu, referenceBits & 0x7FFFFFFFu) > 0x7F800000u;");
   CHECK_HAS(header,
             "alphaBits == referenceBits || ((alphaBits | referenceBits) & 0x7FFFFFFFu) == "

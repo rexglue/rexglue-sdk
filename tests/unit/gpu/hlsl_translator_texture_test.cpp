@@ -11,12 +11,14 @@
 
 #include "gpu/hlsl_translator_test.h"
 
+#include "reference_shader.h"
+
 using namespace hlsl_translator_test;
 
 REX_TEST_CASE(
     "The reference header text of the cube fetch holds the direction rebuild and the signatures",
     "[gpu][shader][hlsl]") {
-  const std::string header(rex::xenos::GetReferenceShaderHeader());
+  const std::string& header = rex::test::GetReferenceShaderText();
   const std::string_view direction_signature =
       "float3 getCubeDirection(float3 texCoord, float3 offset, float2 dimensions)";
   CHECK(InOrder(header, {
@@ -226,7 +228,7 @@ REX_TEST_CASE("A fetch from a slot past the rows of the fetch constants is refus
 
 REX_TEST_CASE("The 3D fetch of the reference header reads the 2D array heap for a stacked texture",
               "[gpu][shader][hlsl]") {
-  const std::string header(rex::xenos::GetReferenceShaderHeader());
+  const std::string& header = rex::test::GetReferenceShaderText();
   CHECK_STATEMENT(header,
                   "Texture2DArray<float4> g_Texture2DArrayDescriptorHeap[] : register(t0, "
                   "space4);");
@@ -408,7 +410,7 @@ REX_TEST_CASE("A vertex shader fetch with the computed LOD leaves the LOD regist
 
 REX_TEST_CASE("The reference header text of the weights holds the rounding term",
               "[gpu][shader][hlsl]") {
-  const std::string header(rex::xenos::GetReferenceShaderHeader());
+  const std::string& header = rex::test::GetReferenceShaderText();
   CHECK_STATEMENT(header,
                   "float2 weights = frac(texCoord * getTexture2DDimensions(texture) + "
                   "(offset + (1.5 / 1024.0 - 0.5)));");
@@ -857,6 +859,7 @@ REX_TEST_CASE("No translated texture fetch calls the tap fetch functions of the 
     program.AddBody(fetch);
     const Emitted emitted = Emit(program, Pixel());
     REQUIRE(emitted.ok);
+    CHECK(emitted.text.find("#include \"rexglue_shader.hlsli\"") != std::string::npos);
     CHECK(emitted.text.find("tfetch") != std::string::npos);
     CHECK(emitted.text.find("rexFetch2D") == std::string::npos);
   }

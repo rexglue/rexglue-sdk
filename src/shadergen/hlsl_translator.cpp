@@ -795,7 +795,11 @@ std::string HLSLShaderTranslator::BuildFile() {
 
   add(std::format("// {} shader hash=0x{:016X} arithmetic={}", is_pixel_ ? "pixel" : "vertex",
                   hash_, is_exact_ ? "exact" : "plain"));
-  add(std::format("#include \"{}\"", layout_.header));
+  // A shader without a texture instruction reads nothing of the texture file, the largest one.
+  const bool needs_only_arithmetic =
+      samplers_used_.empty() && layout_.header == xenos::kReferenceShaderHeaderName;
+  add(std::format("#include \"{}\"", needs_only_arithmetic ? xenos::kReferenceShaderArithmeticName
+                                                           : std::string_view(layout_.header)));
   add("");
 
   // Stage float constants.

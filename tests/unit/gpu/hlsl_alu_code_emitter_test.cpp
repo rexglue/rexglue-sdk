@@ -23,6 +23,7 @@
 
 #include <rex/types.h>
 
+#include "reference_shader.h"
 #include "shadergen/hlsl_alu_code_emitter.h"
 #include "shadergen/shader_binding_layout.h"
 #include "xenos/shader/alu_flush_code.h"
@@ -68,7 +69,7 @@ constexpr u32 kEdgeBits[] = {
 
 /** The text of the function of the reference header with a signature, to its closing brace. */
 std::string GetFunction(std::string_view signature) {
-  const std::string_view header = rex::xenos::GetReferenceShaderHeader();
+  const std::string_view header = rex::test::GetReferenceShaderText();
   const std::string start = std::string(signature) + "\n{\n";
   const size_t begin = header.find(start);
   REQUIRE(begin != std::string_view::npos);
@@ -242,7 +243,7 @@ REX_TEST_CASE("The HLSL code emitter writes the high product from 16 bit halves"
 
 REX_TEST_CASE("The reference header holds the generated console sum functions",
               "[gpu][shader][hlsl]") {
-  const std::string header(rex::xenos::GetReferenceShaderHeader());
+  const std::string& header = rex::test::GetReferenceShaderText();
   CHECK(header.find("#ifndef REXGLUE_SHADER_ALU_FUNCTIONS") > header.find("int rexAddress("));
   CHECK(header.find("uint64_t", header.find("#ifndef REXGLUE_SHADER_ALU_FUNCTIONS")) ==
         std::string::npos);

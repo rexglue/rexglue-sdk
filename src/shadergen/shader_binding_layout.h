@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -28,6 +29,11 @@ namespace rex::xenos {
 
 /** The file name of the reference header, which is the default header of a layout. */
 inline constexpr std::string_view kReferenceShaderHeaderName = "rexglue_shader.hlsli";
+/** The name of the file of the arithmetic, the fetch constants and the shared constants. */
+inline constexpr std::string_view kReferenceShaderArithmeticName =
+    "rexglue_shader_arithmetic.hlsli";
+/** The name of the file of the descriptor heaps and the texture functions. */
+inline constexpr std::string_view kReferenceShaderTextureName = "rexglue_shader_texture.hlsli";
 
 /**
  * The file name of the HLSL include that `rexglue shadergen` writes from the shared constant
@@ -492,8 +498,19 @@ struct ShaderBindingLayout {
  */
 [[nodiscard]] ShaderBindingLayout MakeReferenceLayout();
 
-/** Returns the text of the header that the reference layout includes. */
-[[nodiscard]] std::string_view GetReferenceShaderHeader();
+/** One file of the reference shader header. */
+struct ReferenceShaderFile {
+  /** The name that an include directive takes. */
+  std::string_view name;
+  std::string_view text;
+};
+
+/**
+ * Returns the files of the reference shader header. The file named kReferenceShaderHeaderName
+ * includes the other two. The arithmetic file needs no other file than the shared constants, and
+ * the texture file needs the arithmetic file before it.
+ */
+[[nodiscard]] std::span<const ReferenceShaderFile> GetReferenceShaderFiles();
 
 /**
  * Returns the name of the HLSL semantic and variable stem of a usage, for example "TEXCOORD" and

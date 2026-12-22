@@ -476,12 +476,22 @@ ShaderBindingLayout MakeReferenceLayout() {
   return layout;
 }
 
-std::string_view GetReferenceShaderHeader() {
+std::span<const ReferenceShaderFile> GetReferenceShaderFiles() {
   static const std::string kHeader =
-      std::string(kReferenceShaderArithmetic) + gpu::RenderALUFunctions() +
-      gpu::RenderTextureFetchFunctions() + gpu::RenderTextureLODFunctions() +
-      gpu::RenderTextureTapFunctions() + std::string(kReferenceShaderTexture);
-  return kHeader;
+      std::format("#include \"{}\"\n#include \"{}\"\n", kReferenceShaderArithmeticName,
+                  kReferenceShaderTextureName);
+  static const std::string kArithmetic = std::string(kReferenceShaderArithmetic) +
+                                         gpu::RenderALUFunctions() +
+                                         gpu::RenderTextureFetchFunctions();
+  static const std::string kTexture = gpu::RenderTextureLODFunctions() +
+                                      gpu::RenderTextureTapFunctions() +
+                                      std::string(kReferenceShaderTexture);
+  static const std::array<ReferenceShaderFile, 3> kFiles = {{
+      {kReferenceShaderHeaderName, kHeader},
+      {kReferenceShaderArithmeticName, kArithmetic},
+      {kReferenceShaderTextureName, kTexture},
+  }};
+  return kFiles;
 }
 
 }  // namespace rex::xenos
