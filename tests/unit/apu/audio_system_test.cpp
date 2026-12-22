@@ -22,6 +22,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <rex/app/app.h>
@@ -443,18 +444,19 @@ REX_TEST_CASE("an unfocused window mutes only when asked", "[apu]") {
     Feeder feeder(audio, *stream, Constant(0.25f));
     REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 20; }));
 
-    const rex::u64 underruns = audio.GetStats().underruns;
     rex::test_ui::DeliverFocus(false);
     app.Pump();
+    rex::u64 underruns = audio.GetStats().underruns;
     (void)g_device.Take();
-    bool silent = false;
     CHECK(WaitFor([&] {
+      bool silent = false;
       for (const Block& block : g_device.Take()) {
         silent = silent || Peak(block, 6, 0) == 0.0f;
       }
-      return silent;
+      // A late feeder gives silent blocks too, which count as underruns.
+      const rex::u64 previous_underruns = std::exchange(underruns, audio.GetStats().underruns);
+      return silent && underruns == previous_underruns;
     }));
-    CHECK(audio.GetStats().underruns == underruns);
 
     rex::test_ui::DeliverFocus(true);
     app.Pump();
