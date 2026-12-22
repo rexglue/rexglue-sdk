@@ -44,9 +44,9 @@ namespace gpu {
 namespace vulkan {
 
 namespace shaders {
-#include "../shaders/vulkan_spirv/guest_output_bilinear_dither_ps.h"
-#include "../shaders/vulkan_spirv/guest_output_bilinear_ps.h"
-#include "../shaders/vulkan_spirv/guest_output_triangle_strip_rect_vs.h"
+#include "gpu/xenos/host/shaders/vulkan_spirv/guest_output_bilinear_dither_ps.h"
+#include "gpu/xenos/host/shaders/vulkan_spirv/guest_output_bilinear_ps.h"
+#include "gpu/xenos/host/shaders/vulkan_spirv/guest_output_triangle_strip_rect_vs.h"
 }  // namespace shaders
 
 VulkanPresenter::PaintContext::Submission::~Submission() {

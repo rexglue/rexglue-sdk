@@ -44,13 +44,13 @@
 namespace rex::gpu::d3d12 {
 
 namespace shaders {
-#include "../shaders/bytecode/d3d12_5_1/apply_gamma_pwl_cs.h"
-#include "../shaders/bytecode/d3d12_5_1/apply_gamma_pwl_fxaa_luma_cs.h"
-#include "../shaders/bytecode/d3d12_5_1/apply_gamma_table_cs.h"
-#include "../shaders/bytecode/d3d12_5_1/apply_gamma_table_fxaa_luma_cs.h"
-#include "../shaders/bytecode/d3d12_5_1/fxaa_cs.h"
-#include "../shaders/bytecode/d3d12_5_1/fxaa_extreme_cs.h"
-#include "../shaders/bytecode/d3d12_5_1/resolve_downscale_cs.h"
+#include "gpu/xenos/shaders/bytecode/d3d12_5_1/apply_gamma_pwl_cs.h"
+#include "gpu/xenos/shaders/bytecode/d3d12_5_1/apply_gamma_pwl_fxaa_luma_cs.h"
+#include "gpu/xenos/shaders/bytecode/d3d12_5_1/apply_gamma_table_cs.h"
+#include "gpu/xenos/shaders/bytecode/d3d12_5_1/apply_gamma_table_fxaa_luma_cs.h"
+#include "gpu/xenos/shaders/bytecode/d3d12_5_1/fxaa_cs.h"
+#include "gpu/xenos/shaders/bytecode/d3d12_5_1/fxaa_extreme_cs.h"
+#include "gpu/xenos/shaders/bytecode/d3d12_5_1/resolve_downscale_cs.h"
 }  // namespace shaders
 
 D3D12CommandProcessor::D3D12CommandProcessor(D3D12XenosGraphicsDriver* graphics_system,

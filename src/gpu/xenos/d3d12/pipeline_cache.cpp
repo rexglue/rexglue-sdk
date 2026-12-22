@@ -58,8 +58,8 @@
 namespace rex::gpu::d3d12 {
 
 namespace shaders {
-#include "../shaders/bytecode/d3d12_5_1/float24_round_ps.h"
-#include "../shaders/bytecode/d3d12_5_1/float24_truncate_ps.h"
+#include "gpu/xenos/shaders/bytecode/d3d12_5_1/float24_round_ps.h"
+#include "gpu/xenos/shaders/bytecode/d3d12_5_1/float24_truncate_ps.h"
 }  // namespace shaders
 
 namespace {

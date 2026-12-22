@@ -549,16 +549,16 @@ bool CompileGLSLToSPIRVInternal(EShLanguage stage, std::string_view source,
 }  // namespace
 
 namespace shaders {
-#include "../shaders/vulkan_spirv/apply_gamma_pwl_cs.h"
-#include "../shaders/vulkan_spirv/apply_gamma_pwl_fxaa_luma_ps.h"
-#include "../shaders/vulkan_spirv/apply_gamma_pwl_fxaa_luma_cs.h"
-#include "../shaders/vulkan_spirv/apply_gamma_pwl_ps.h"
-#include "../shaders/vulkan_spirv/apply_gamma_table_cs.h"
-#include "../shaders/vulkan_spirv/apply_gamma_table_fxaa_luma_ps.h"
-#include "../shaders/vulkan_spirv/apply_gamma_table_fxaa_luma_cs.h"
-#include "../shaders/vulkan_spirv/apply_gamma_table_ps.h"
-#include "../shaders/vulkan_spirv/fullscreen_cw_vs.h"
-#include "../shaders/vulkan_spirv/resolve_downscale_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/apply_gamma_pwl_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/apply_gamma_pwl_fxaa_luma_ps.h"
+#include "gpu/xenos/shaders/vulkan_spirv/apply_gamma_pwl_fxaa_luma_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/apply_gamma_pwl_ps.h"
+#include "gpu/xenos/shaders/vulkan_spirv/apply_gamma_table_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/apply_gamma_table_fxaa_luma_ps.h"
+#include "gpu/xenos/shaders/vulkan_spirv/apply_gamma_table_fxaa_luma_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/apply_gamma_table_ps.h"
+#include "gpu/xenos/shaders/vulkan_spirv/fullscreen_cw_vs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/resolve_downscale_cs.h"
 }  // namespace shaders
 
 const VkDescriptorPoolSize VulkanCommandProcessor::kDescriptorPoolSizeUniformBufferDynamic = {

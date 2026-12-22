@@ -116,6 +116,97 @@ if (REXGLUE_GPU_D3D12)
   )
 endif ()
 
+# Shaders of both drivers, then those of one of them
+set(REXGPU_XENOS_SHADERS
+    host/shaders/guest_output_bilinear.ps=kGuestOutputBilinearPS
+    host/shaders/guest_output_bilinear_dither.ps=kGuestOutputBilinearDitherPS
+    host/shaders/guest_output_triangle_strip_rect.vs=kGuestOutputTriangleStripRectVS
+    host/shaders/immediate.ps=kImmediatePS
+    host/shaders/immediate.vs=kImmediateVS
+    shaders/apply_gamma_pwl.cs=kApplyGammaPWLCS
+    shaders/apply_gamma_pwl_fxaa_luma.cs=kApplyGammaPWLFXAALumaCS
+    shaders/apply_gamma_table.cs=kApplyGammaTableCS
+    shaders/apply_gamma_table_fxaa_luma.cs=kApplyGammaTableFXAALumaCS
+    shaders/fullscreen_cw.vs=kFullscreenCWVS
+    shaders/host_depth_store_1xmsaa.cs=kHostDepthStore1xMSAACS
+    shaders/host_depth_store_2xmsaa.cs=kHostDepthStore2xMSAACS
+    shaders/host_depth_store_4xmsaa.cs=kHostDepthStore4xMSAACS
+    shaders/passthrough_position_xy.vs=kPassthroughPositionXYVS
+    shaders/resolve_clear_32bpp.cs=kResolveClear32BPPCS
+    shaders/resolve_clear_32bpp_scaled.cs=kResolveClear32BPPScaledCS
+    shaders/resolve_clear_64bpp.cs=kResolveClear64BPPCS
+    shaders/resolve_clear_64bpp_scaled.cs=kResolveClear64BPPScaledCS
+    shaders/resolve_downscale.cs=kResolveDownscaleCS
+    shaders/resolve_fast_32bpp_1x2xmsaa.cs=kResolveFast32BPP1x2xMSAACS
+    shaders/resolve_fast_32bpp_1x2xmsaa_scaled.cs=kResolveFast32BPP1x2xMSAAScaledCS
+    shaders/resolve_fast_32bpp_4xmsaa.cs=kResolveFast32BPP4xMSAACS
+    shaders/resolve_fast_32bpp_4xmsaa_scaled.cs=kResolveFast32BPP4xMSAAScaledCS
+    shaders/resolve_fast_64bpp_1x2xmsaa.cs=kResolveFast64BPP1x2xMSAACS
+    shaders/resolve_fast_64bpp_1x2xmsaa_scaled.cs=kResolveFast64BPP1x2xMSAAScaledCS
+    shaders/resolve_fast_64bpp_4xmsaa.cs=kResolveFast64BPP4xMSAACS
+    shaders/resolve_fast_64bpp_4xmsaa_scaled.cs=kResolveFast64BPP4xMSAAScaledCS
+    shaders/resolve_full_128bpp.cs=kResolveFull128BPPCS
+    shaders/resolve_full_128bpp_scaled.cs=kResolveFull128BPPScaledCS
+    shaders/resolve_full_16bpp.cs=kResolveFull16BPPCS
+    shaders/resolve_full_16bpp_scaled.cs=kResolveFull16BPPScaledCS
+    shaders/resolve_full_32bpp.cs=kResolveFull32BPPCS
+    shaders/resolve_full_32bpp_scaled.cs=kResolveFull32BPPScaledCS
+    shaders/resolve_full_64bpp.cs=kResolveFull64BPPCS
+    shaders/resolve_full_64bpp_scaled.cs=kResolveFull64BPPScaledCS
+    shaders/resolve_full_8bpp.cs=kResolveFull8BPPCS
+    shaders/resolve_full_8bpp_scaled.cs=kResolveFull8BPPScaledCS
+    shaders/texture_load_128bpb.cs=kTextureLoad128BPBCS
+    shaders/texture_load_128bpb_scaled.cs=kTextureLoad128BPBScaledCS
+    shaders/texture_load_1bpp.cs=kTextureLoad1BPPCS
+    shaders/texture_load_32_float.cs=kTextureLoad32FloatCS
+    shaders/texture_load_32_float_scaled.cs=kTextureLoad32FloatScaledCS
+    shaders/texture_load_32bpb.cs=kTextureLoad32BPBCS
+    shaders/texture_load_32bpb_scaled.cs=kTextureLoad32BPBScaledCS
+    shaders/texture_load_64bpb.cs=kTextureLoad64BPBCS
+    shaders/texture_load_64bpb_scaled.cs=kTextureLoad64BPBScaledCS
+    shaders/texture_load_bgrg8_rgb8.cs=kTextureLoadBGRG8RGB8CS
+    shaders/texture_load_blocks.cs=kTextureLoadBlocksCS
+    shaders/texture_load_convert.cs=kTextureLoadConvertCS
+    shaders/texture_load_convert_scaled.cs=kTextureLoadConvertScaledCS
+    shaders/texture_load_depth_float.cs=kTextureLoadDepthFloatCS
+    shaders/texture_load_depth_float_scaled.cs=kTextureLoadDepthFloatScaledCS
+    shaders/texture_load_gbgr8_rgb8.cs=kTextureLoadGBGR8RGB8CS
+    shaders/texture_load_packed.cs=kTextureLoadPackedCS
+    shaders/texture_load_packed_scaled.cs=kTextureLoadPackedScaledCS
+)
+set(REXGPU_XENOS_D3D12_SHADERS
+    shaders/adaptive_line.hs=kAdaptiveLineHS
+    shaders/adaptive_quad.hs=kAdaptiveQuadHS
+    shaders/adaptive_triangle.hs=kAdaptiveTriangleHS
+    shaders/clear_uint2.ps=kClearUInt2PS
+    shaders/continuous_line_1cp.hs=kContinuousLine1CPHS
+    shaders/continuous_line_2cp.hs=kContinuousLine2CPHS
+    shaders/continuous_quad_1cp.hs=kContinuousQuad1CPHS
+    shaders/continuous_quad_4cp.hs=kContinuousQuad4CPHS
+    shaders/continuous_triangle_1cp.hs=kContinuousTriangle1CPHS
+    shaders/continuous_triangle_3cp.hs=kContinuousTriangle3CPHS
+    shaders/discrete_line_1cp.hs=kDiscreteLine1CPHS
+    shaders/discrete_line_2cp.hs=kDiscreteLine2CPHS
+    shaders/discrete_quad_1cp.hs=kDiscreteQuad1CPHS
+    shaders/discrete_quad_4cp.hs=kDiscreteQuad4CPHS
+    shaders/discrete_triangle_1cp.hs=kDiscreteTriangle1CPHS
+    shaders/discrete_triangle_3cp.hs=kDiscreteTriangle3CPHS
+    shaders/float24_round.ps=kFloat24RoundPS
+    shaders/float24_truncate.ps=kFloat24TruncatePS
+    shaders/fxaa.cs=kFXAACS
+    shaders/fxaa_extreme.cs=kFXAAExtremeCS
+    shaders/tessellation_adaptive.vs=kTessellationAdaptiveVS
+    shaders/tessellation_indexed.vs=kTessellationIndexedVS
+    shaders/texture_load_bgrg8_rgbg8.cs=kTextureLoadBGRG8RGBG8CS
+    shaders/texture_load_gbgr8_grgb8.cs=kTextureLoadGBGR8GRGB8CS
+)
+set(REXGPU_XENOS_VULKAN_SHADERS
+    shaders/apply_gamma_pwl.ps=kApplyGammaPWLPS
+    shaders/apply_gamma_pwl_fxaa_luma.ps=kApplyGammaPWLFXAALumaPS
+    shaders/apply_gamma_table.ps=kApplyGammaTablePS
+    shaders/apply_gamma_table_fxaa_luma.ps=kApplyGammaTableFXAALumaPS
+)
+
 set(REXGPU_XENOS_INCLUDE_DIRS ${REXGLUE_ROOT}/src ${PROJECT_BINARY_DIR}/include
                               ${REXGLUE_ROOT}/thirdparty/renderdoc ${REXGLUE_ROOT}
 )
@@ -180,6 +271,12 @@ rexgpu_xenos_library(
 target_compile_definitions(rexgpu-xenos-null PRIVATE REX_GPU_XENOS_STATIC)
 target_link_libraries(rexgpu-xenos-null PRIVATE rexgpu-xenos-base)
 
+rexglue_add_shaders(
+  rexgpu-xenos-spirv
+  FORMAT SPIRV
+  SHADERS ${REXGPU_XENOS_SHADERS} ${REXGPU_XENOS_VULKAN_SHADERS}
+)
+
 rexgpu_xenos_library(
   rexgpu-xenos-vulkan gpu-xenos-vulkan "ReXGlue Xenos GPU emulation on Vulkan"
   ${REXGPU_XENOS_VULKAN_ALL}
@@ -188,6 +285,7 @@ target_compile_definitions(rexgpu-xenos-vulkan PRIVATE REX_GPU_XENOS_STATIC)
 target_link_libraries(
   rexgpu-xenos-vulkan
   PRIVATE rexgpu-xenos-base
+          rexgpu-xenos-spirv
           rexgpu
           renderdoc
           xxHash::xxhash
@@ -198,6 +296,12 @@ target_link_libraries(
 )
 
 if (REXGLUE_GPU_D3D12)
+  rexglue_add_shaders(
+    rexgpu-xenos-dxbc
+    FORMAT DXBC
+    SHADERS ${REXGPU_XENOS_SHADERS} ${REXGPU_XENOS_D3D12_SHADERS}
+  )
+
   rexgpu_xenos_library(
     rexgpu-xenos-d3d12 gpu-xenos-d3d12 "ReXGlue Xenos GPU emulation on Direct3D 12"
     ${REXGPU_XENOS_D3D12_ALL}
@@ -206,6 +310,7 @@ if (REXGLUE_GPU_D3D12)
   target_link_libraries(
     rexgpu-xenos-d3d12
     PRIVATE rexgpu-xenos-base
+            rexgpu-xenos-dxbc
             rexgpu
             renderdoc
             xxHash::xxhash

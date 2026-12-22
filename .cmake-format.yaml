@@ -32,6 +32,11 @@ parse:
         PACKAGE: 1
         LABEL: 1
         LIBRARIES: "*"
+    rexglue_add_shaders:
+      pargs: 1
+      kwargs:
+        FORMAT: 1
+        SHADERS: "*"
     rexglue_add_codegen:
       pargs: 1
       kwargs:

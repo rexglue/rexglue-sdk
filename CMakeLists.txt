@@ -224,6 +224,7 @@ add_compile_definitions(REXGLUE_BUILD_CONFIG="$<CONFIG>")
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/rex_pch.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/rex_header_set.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/rexglue_folders.cmake)
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/rexglue_shaders.cmake)
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/rex_version.cmake)
 rex_resolve_version(

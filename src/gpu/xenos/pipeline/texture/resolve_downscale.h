@@ -28,7 +28,7 @@ constexpr u32 GetResolutionScaledRunPixelsLog2(u32 bytes_per_block_log2) {
  * Byte offset, from the scaled data of a 32x32 tile, of the kept sample of the 1x block at
  * tile-relative byte tile_rel_bytes. Each guest run of pixels along X becomes scale_x * scale_y
  * host runs, column-major, as the scaled resolve copies write and the scaled texture loads read.
- * resolve_downscale.cs.glsl and resolve_downscale.cs.hlsl compute the same.
+ * resolve_downscale.cs.hlsl computes the same.
  *
  * @param pixel_size_log2 0 to 3 (1 to 8 bytes per block).
  * @param sample_x,sample_y Host block kept within each scale_x * scale_y block.

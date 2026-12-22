@@ -28,8 +28,8 @@ namespace gpu {
 namespace vulkan {
 
 namespace shaders {
-#include "../shaders/vulkan_spirv/immediate_ps.h"
-#include "../shaders/vulkan_spirv/immediate_vs.h"
+#include "gpu/xenos/host/shaders/vulkan_spirv/immediate_ps.h"
+#include "gpu/xenos/host/shaders/vulkan_spirv/immediate_vs.h"
 }  // namespace shaders
 
 std::unique_ptr<VulkanImmediateDrawer> VulkanImmediateDrawer::Create(

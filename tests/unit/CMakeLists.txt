@@ -438,6 +438,7 @@ if (REXGLUE_GPU_D3D12)
             gpu/dxbc_dual_source_blend_test.cpp
   )
   target_include_directories(unit_tests PRIVATE ${PROJECT_SOURCE_DIR})
+  target_link_libraries(unit_tests PRIVATE rexgpu-xenos-dxbc)
   set_source_files_properties(
     ${_dxbc_checksum} PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_OPTIONS -w
   )
