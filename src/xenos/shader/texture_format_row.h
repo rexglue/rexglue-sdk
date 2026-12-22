@@ -305,7 +305,6 @@ constexpr std::array<TextureFormatRow, 64> MakeTextureFormatRows() {
   for (const xenos::TextureFormat format : unit_curve) {
     at(format).gamma_curve = TextureGammaCurve::kUnit16;
   }
-  // The floating point formats have no signs.
   const xenos::TextureFormat xyxy_signs[] = {k_16_16_EDRAM,
                                              k_16,
                                              k_16_16,
@@ -319,11 +318,14 @@ constexpr std::array<TextureFormatRow, 64> MakeTextureFormatRows() {
                                              k_DXN,
                                              k_DXT3A,
                                              k_DXT5A,
-                                             k_CTX1};
+                                             k_CTX1,
+                                             k_16_FLOAT,
+                                             k_16_16_FLOAT,
+                                             k_32_32_FLOAT};
   for (const xenos::TextureFormat format : xyxy_signs) {
     at(format).sign_components = {0, 1, 0, 1};
   }
-  for (const xenos::TextureFormat format : {k_24_8, k_16_EXPAND, k_32}) {
+  for (const xenos::TextureFormat format : {k_24_8, k_24_8_FLOAT, k_16_EXPAND, k_32, k_32_FLOAT}) {
     at(format).sign_components = {0, 0, 0, 0};
   }
   for (const xenos::TextureFormat format : {k_10_11_11, k_11_11_10}) {

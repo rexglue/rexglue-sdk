@@ -797,6 +797,7 @@ REX_TEST_CASE_METHOD(Fixture, "A stored component read with several signs is not
   // Z and W of the 2 channel format take the signs of X and Y.
   check(TextureFormat::k_DXN, kXYZW, 0b0001, (1 << 2) | (1 << 6));
   check(TextureFormat::k_DXN, kWWWW, 0b0001, 0b01010101);
+  check(TextureFormat::k_16_16_FLOAT, kXYZW, 0b0001, 0);
 }
 
 REX_TEST_CASE_METHOD(Fixture, "The formats filtered with 16 bits differ only in gamma components",

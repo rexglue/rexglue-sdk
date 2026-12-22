@@ -277,6 +277,37 @@ REX_TEST_CASE("A component takes the sign of the fetch constant that the console
   }
 }
 
+REX_TEST_CASE("Components of a float format that the console converts alike take one sign field",
+              "[gpu]") {
+  const rex::test::ConsoleRecords records = rex::test::ReadConsoleRecords("T-FLOATSIGN.txt");
+  REQUIRE(records.columns == "format,signs,number_mode,x,y,z,w");
+  u32 matched = 0;
+  for (size_t i = 0; i < records.count; ++i) {
+    const auto record = records.GetRecord(i);
+    rex::xenos::TextureFetch fetch =
+        MakeFetch(static_cast<TextureFormat>(record[0]), false, record[2]);
+    fetch.sign_x = static_cast<TextureSign>(record[1] & 3);
+    fetch.sign_y = static_cast<TextureSign>((record[1] >> 2) & 3);
+    fetch.sign_z = static_cast<TextureSign>((record[1] >> 4) & 3);
+    fetch.sign_w = static_cast<TextureSign>((record[1] >> 6) & 3);
+    const auto is_gamma = [&fetch](u32 component) {
+      return rex::xenos::GetComponentSign(fetch, component) == TextureSign::kGamma;
+    };
+    bool is_match = true;
+    for (u32 a = 0; a < 4; ++a) {
+      for (u32 b = 0; b < a; ++b) {
+        const bool is_equal = record[3 + a] == record[3 + b] && record[3 + a] != 0;
+        is_match &= !is_equal || is_gamma(a) == is_gamma(b);
+      }
+    }
+    if (!is_match) {
+      UNSCOPED_INFO("record " << i);
+    }
+    matched += static_cast<u32>(is_match);
+  }
+  CHECK(matched == records.count);
+}
+
 REX_TEST_CASE("Floats have no signs", "[gpu]") {
   rex::xenos::TextureFetch fetch = MakeFetch(TextureFormat::k_16_16_FLOAT, true);
   fetch.sign_x = TextureSign::kSigned;
