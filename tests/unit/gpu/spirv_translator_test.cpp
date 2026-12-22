@@ -2047,40 +2047,6 @@ REX_TEST_CASE("Host render targets convert an exported float24 depth", "[gpu]") 
 
 namespace {
 
-/** The bit offsets of the OpBitFieldSExtract instructions with a constant offset and count of 5. */
-std::multiset<u32> SignedFiveBitFieldOffsets(const std::vector<u32>& words) {
-  constexpr u32 kOpConstant = 43;
-  constexpr u32 kOpBitFieldSExtract = 202;
-  std::unordered_map<u32, u32> constant_bits;
-  std::multiset<u32> offsets;
-  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    const u32 opcode = words[i] & 0xFFFF;
-    const u32 count = words[i] >> 16;
-    if (opcode == kOpConstant && count == 4) {
-      constant_bits[words[i + 2]] = words[i + 3];
-    } else if (opcode == kOpBitFieldSExtract && count == 6) {
-      const auto offset = constant_bits.find(words[i + 4]);
-      const auto bits = constant_bits.find(words[i + 5]);
-      if (offset != constant_bits.end() && bits != constant_bits.end() && bits->second == 5) {
-        offsets.insert(offset->second);
-      }
-    }
-  }
-  return offsets;
-}
-
-}  // namespace
-
-REX_TEST_CASE("A computed LOD fetch scales its gradients by the per-axis exponent biases",
-              "[gpu]") {
-  const std::multiset<u32> offsets =
-      SignedFiveBitFieldOffsets(rex::test::TranslateSPIRV(rex::test::BuildPixelUcode(1, 1)));
-  CHECK(offsets.count(22) == 1);
-  CHECK(offsets.count(27) == 1);
-}
-
-namespace {
-
 /** The case literals of every OpSwitch. */
 std::set<u32> SwitchCaseLiterals(const std::vector<u32>& words) {
   constexpr u32 kOpSwitch = 251;
@@ -2389,8 +2355,7 @@ std::vector<std::pair<u32, u32>> SampleGradients(const std::vector<u32>& words) 
 
 }  // namespace
 
-REX_TEST_CASE("A 2D fetch scales each register gradient by the exponent bias of its axis",
-              "[gpu]") {
+REX_TEST_CASE("A 2D fetch ignores the gradient exponent biases of the fetch constant", "[gpu]") {
   std::vector<u32> ucode = rex::test::BuildPixelUcode(1, 1);
   // The tfetch is the first instruction, after one control flow pair. Bit 0 of its third word is
   // UseRegisterGradients.
@@ -2399,21 +2364,15 @@ REX_TEST_CASE("A 2D fetch scales each register gradient by the exponent bias of 
   const SPIRVValueGraph graph(words);
   const std::set<u32> gradient_h = {graph.Named("xe_var_tfetch_gradients_h")};
   const std::set<u32> gradient_v = {graph.Named("xe_var_tfetch_gradients_v")};
-  const std::set<u32> exp_adjust_h = graph.BitFieldExtracts(spv::OpBitFieldSExtract, 22, 5);
-  const std::set<u32> exp_adjust_v = graph.BitFieldExtracts(spv::OpBitFieldSExtract, 27, 5);
-  REQUIRE(exp_adjust_h.size() == 1);
-  REQUIRE(exp_adjust_v.size() == 1);
+  CHECK(graph.BitFieldExtracts(spv::OpBitFieldSExtract, 22, 5).empty());
+  CHECK(graph.BitFieldExtracts(spv::OpBitFieldSExtract, 27, 5).empty());
   const std::vector<std::pair<u32, u32>> gradients = SampleGradients(words);
   REQUIRE(!gradients.empty());
   for (const auto& [x, y] : gradients) {
     CHECK(graph.DependsOn(x, gradient_h));
-    CHECK(graph.DependsOn(x, exp_adjust_h));
     CHECK_FALSE(graph.DependsOn(x, gradient_v));
-    CHECK_FALSE(graph.DependsOn(x, exp_adjust_v));
     CHECK(graph.DependsOn(y, gradient_v));
-    CHECK(graph.DependsOn(y, exp_adjust_v));
     CHECK_FALSE(graph.DependsOn(y, gradient_h));
-    CHECK_FALSE(graph.DependsOn(y, exp_adjust_h));
   }
 }
 

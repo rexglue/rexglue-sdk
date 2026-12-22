@@ -417,7 +417,7 @@ REX_TEST_CASE("DXBC outputs the weight of the 2 bit alpha blend", "[gpu]") {
   }
 }
 
-REX_TEST_CASE("DXBC scales the gradients of each axis by its exponent bias", "[gpu]") {
+REX_TEST_CASE("DXBC ignores the gradient exponent biases of the fetch constant", "[gpu]") {
   REQUIRE_WARP(device);
   WARPTexture texture;
   texture.width = 64;
@@ -431,9 +431,8 @@ REX_TEST_CASE("DXBC scales the gradients of each axis by its exponent bias", "[g
   struct Case {
     i32 h;
     i32 v;
-    f32 lod;
   };
-  const Case cases[] = {{0, 0, 1.0f}, {2, 0, 3.0f}, {0, 3, 4.0f}, {-1, -1, 0.0f}, {-16, 1, 2.0f}};
+  const Case cases[] = {{0, 0}, {2, 0}, {0, 3}, {-1, -1}, {-16, 15}};
   std::vector<WARPDraw> draws;
   for (const Case& c : cases) {
     WARPDraw draw;
@@ -467,7 +466,7 @@ REX_TEST_CASE("DXBC scales the gradients of each axis by its exponent bias", "[g
     for (size_t i = 0; i < std::size(cases); ++i) {
       CAPTURE(use_register_gradients, cases[i].h, cases[i].v);
       for (const Float4& pixel : results[i]) {
-        CHECK(std::abs(pixel[0] - cases[i].lod) < 0.02f);
+        CHECK(std::abs(pixel[0] - 1.0f) < 0.02f);
       }
     }
   }

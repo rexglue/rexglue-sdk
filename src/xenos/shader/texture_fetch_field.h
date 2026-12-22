@@ -68,7 +68,7 @@ inline constexpr std::array<TextureFetchField, 2> kTextureVolumeFilterFields = {
 inline constexpr std::array<TextureFetchField, 2> kTextureMipLimitFields = {{{4, 2, 4}, {4, 6, 4}}};
 /** The LOD bias in 32nds. */
 inline constexpr TextureFetchField kTextureLODBiasField = {4, 12, 10, true};
-/** The exponent bias of the horizontal and of the vertical gradient. */
+/** The exponent bias of the horizontal and of the vertical gradient. The console ignores both. */
 inline constexpr std::array<TextureFetchField, 2> kTextureGradientBiasFields = {
     {{4, 22, 5, true}, {4, 27, 5, true}}};
 /** The border color, and the bit that forces the alpha of the border to 1. */

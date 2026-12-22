@@ -1286,19 +1286,8 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
           }
           REX_ASSERT(grad_component_count != 0);
           u32 grad_mask = (1 << grad_component_count) - 1;
-          // The gradient exponent biases in bits 22:26 and 27:31 of word 4 scale each axis's
-          // gradients by a power of 2. The horizontal scale is left in the LOD component.
-          dxbc::Src grad_scale_v(dxbc::Src::R(grad_v_temp, dxbc::Src::kWWWW));
-          a_.OpIBFE(dxbc::Dest::R(grad_v_temp, 0b1100),
-                    dxbc::Src::LU(0, 0, fetch::kTextureGradientBiasFields[0].width,
-                                  fetch::kTextureGradientBiasFields[1].width),
-                    dxbc::Src::LU(0, 0, fetch::kTextureGradientBiasFields[0].offset,
-                                  fetch::kTextureGradientBiasFields[1].offset),
-                    RequestTextureFetchConstantWord(tfetch_index, 4));
-          a_.OpIToF(dxbc::Dest::R(grad_v_temp, 0b1100), dxbc::Src::R(grad_v_temp));
-          a_.OpAdd(dxbc::Dest::R(grad_v_temp, 0b1100), dxbc::Src::R(grad_v_temp), lod_src);
-          a_.OpExp(dxbc::Dest::R(grad_v_temp, 0b1100), dxbc::Src::R(grad_v_temp));
-          a_.OpMov(lod_dest, dxbc::Src::R(grad_v_temp, dxbc::Src::kZZZZ));
+          // The LOD scales the gradients of both axes by a power of 2.
+          a_.OpExp(lod_dest, lod_src);
           const bool is_cube = instr.dimension == xenos::FetchOpDimension::kCube;
           const u32 cube_face_temp = is_cube ? PushSystemTemp() : UINT32_MAX;
           const u32 cube_face_axes_temp = is_cube ? PushSystemTemp() : UINT32_MAX;
@@ -1312,7 +1301,7 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
             a_.OpMul(dxbc::Dest::R(grad_h_lod_temp, grad_mask),
                      dxbc::Src::R(system_temp_grad_h_lod_), lod_src);
             a_.OpMul(dxbc::Dest::R(grad_v_temp, grad_mask),
-                     dxbc::Src::R(system_temp_grad_v_vfetch_address_), grad_scale_v);
+                     dxbc::Src::R(system_temp_grad_v_vfetch_address_), lod_src);
             if (instr.attributes.unnormalized_coordinates &&
                 instr.dimension != xenos::FetchOpDimension::kCube) {
               REX_ASSERT((size_needed_components & grad_mask) == grad_mask);
@@ -1331,8 +1320,7 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
             a_.OpMul(dxbc::Dest::R(grad_h_lod_temp, grad_mask), dxbc::Src::R(grad_h_lod_temp),
                      lod_src);
             a_.OpDerivRTYCoarse(dxbc::Dest::R(grad_v_temp, grad_mask), grad_coord);
-            a_.OpMul(dxbc::Dest::R(grad_v_temp, grad_mask), dxbc::Src::R(grad_v_temp),
-                     grad_scale_v);
+            a_.OpMul(dxbc::Dest::R(grad_v_temp, grad_mask), dxbc::Src::R(grad_v_temp), lod_src);
           }
           if (is_cube) {
             ProjectCubeGradients(cube_face_temp, cube_face_axes_temp, grad_h_lod_temp, grad_v_temp);
