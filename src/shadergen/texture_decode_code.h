@@ -821,6 +821,25 @@ class TexelDecodeCodeEmitter {
     return With(alu::IntOp::kShiftLeft, input, 6);
   }
 
+  /**
+   * Emits the channel value of one component of a texel of a block.
+   *
+   * @param decode_class The decode class of the format, a block class.
+   * @param words The four 32 bit words that the host view gives for the block.
+   * @param field The field of the component in the row of the format.
+   * @param position_offset The result of GetComponentOffset for the component.
+   * @return The 8 bit channel value, the bit of a component of 1 bit, or the value in 32nds of an
+   *     interpolated channel.
+   */
+  Value BlockChannel(TextureDecodeClass decode_class, std::span<const Value, 4> words,
+                     const ChannelField& field, Value position_offset) {
+    const Value texel = With(alu::IntOp::kAnd, position_offset, 15);
+    const Value component = With(alu::IntOp::kShiftRight, position_offset, 4);
+    return BlockDecodeCodeEmitter<Emitter>(e_).Channel(decode_class, words, texel, component,
+                                                       field.width);
+  }
+
+ private:
   /** The values of the gamma sign mode of one component. */
   struct GammaFlags {
     /** A bool, true for the gamma sign mode. */
@@ -854,24 +873,6 @@ class TexelDecodeCodeEmitter {
         IsWith(alu::IntCompare::kEqual, gamma_curve, static_cast<u32>(TextureGammaCurve::kUnit16));
     const Value is_integer = IsWith(alu::IntCompare::kNotEqual, number_mode, 0);
     return {is_gamma_sign, has_gamma, is_byte_curve, is_unit_curve, is_integer};
-  }
-
-  /**
-   * Emits the channel value of one component of a texel of a block.
-   *
-   * @param decode_class The decode class of the format, a block class.
-   * @param words The four 32 bit words that the host view gives for the block.
-   * @param field The field of the component in the row of the format.
-   * @param position_offset The result of GetComponentOffset for the component.
-   * @return The 8 bit channel value, the bit of a component of 1 bit, or the value in 32nds of an
-   *     interpolated channel.
-   */
-  Value BlockChannel(TextureDecodeClass decode_class, std::span<const Value, 4> words,
-                     const ChannelField& field, Value position_offset) {
-    const Value texel = With(alu::IntOp::kAnd, position_offset, 15);
-    const Value component = With(alu::IntOp::kShiftRight, position_offset, 4);
-    return BlockDecodeCodeEmitter<Emitter>(e_).Channel(decode_class, words, texel, component,
-                                                       field.width);
   }
 
   /**
@@ -1095,7 +1096,6 @@ class TexelDecodeCodeEmitter {
     return e_.Select(is_integer, integer, fraction);
   }
 
- private:
   /** The value that a sign mode makes of a channel. */
   struct SignValue {
     Value magnitude;
