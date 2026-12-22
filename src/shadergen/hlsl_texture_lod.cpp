@@ -6,6 +6,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <rex/types.h>
 
@@ -73,14 +74,22 @@ std::string RenderComputedLevel(std::string_view name, size_t axis_count) {
       name, axis_count, lines, level.is_horizontal, level.level);
 }
 
-/** The function of getCompTexLOD. */
+/** The function of getCompTexLOD, for a volume with three axes and else a 1D or a 2D texture. */
 std::string RenderComputedLOD(std::string_view name, std::string_view level_function,
-                              std::span<const fetch::TextureFetchField> sizes) {
+                              size_t axis_count) {
   std::string lines;
   Emitter e(lines);
+  std::vector<Value> sizes;
+  if (axis_count == 3) {
+    for (const fetch::TextureFetchField& field : fetch::kTextureSize3DFields) {
+      sizes.push_back(EmitHLSLFetchSize(e, field));
+    }
+  } else {
+    const std::array<Value, 2> sizes_2d = EmitHLSLFetchSizes2D(e);
+    sizes.assign(sizes_2d.begin(), sizes_2d.end());
+  }
   std::string logs;
-  for (const fetch::TextureFetchField& field : sizes) {
-    const Value size = EmitHLSLFetchSize(e, field);
+  for (const Value size : sizes) {
     const Value log = CallOne(e, "rexGetWholeLog", size);
     logs += std::format("{}{}", logs.empty() ? "" : ", ", log);
   }
@@ -284,11 +293,16 @@ std::string RenderTextureLevel() {
     const Value is_field = e.Compare(alu::IntCompare::kEqual, kFilters[i], use_field);
     filters[i] = e.Select(is_field, field, kFilters[i]);
   }
-  std::array<Value, 2> sizes;
+  const std::array<Value, 2> sizes = EmitHLSLFetchSizes2D(e);
+  const Value zero = e.Constant(0);
   std::array<Value, 2> size_logs;
   for (size_t axis = 0; axis < 2; ++axis) {
-    sizes[axis] = EmitHLSLFetchSize(e, fetch::kTextureSize2DFields[axis]);
-    size_logs[axis] = CallOne(e, "rexGetWholeLog", sizes[axis]);
+    // The gradient of a coordinate that counts texels counts them too.
+    const Value clamp_mode = EmitHLSLFetchField(e, fetch::kTextureClampModeFields[axis]);
+    const Value counts_texels = Coordinates(e).CountsTexels(clamp_mode);
+    const Value is_texels = e.Logical(alu::BoolOp::kAnd, Value("isUnnormalized"), counts_texels);
+    const Value size_log = CallOne(e, "rexGetWholeLog", sizes[axis]);
+    size_logs[axis] = e.Select(is_texels, zero, size_log);
   }
   const Value aniso_bias = EmitHLSLFetchField(e, fetch::kTextureAnisoBiasField);
   const Value one = e.Constant(1);
@@ -310,7 +324,10 @@ std::string RenderTextureLevel() {
   const Value is_minified = lod.IsMinified(biased);
   const Value lowest = EmitHLSLFetchField(e, fetch::kTextureMipLimitFields[0]);
   const Value highest = EmitHLSLFetchField(e, fetch::kTextureMipLimitFields[1]);
-  const Value limited = lod.LimitedLevel(biased, lowest, highest, sizes, Value("levelCount"));
+  const Value base_page = EmitHLSLFetchField(e, fetch::kTextureBasePageField);
+  const Value has_base = e.Compare(alu::IntCompare::kNotEqual, base_page, zero);
+  const Value limited =
+      lod.LimitedLevel(biased, lowest, highest, sizes, Value("levelCount"), has_base);
   const Value threshold = EmitHLSLFetchField(e, fetch::kTextureTrilinearThresholdField);
   const auto levels = lod.MipLevels(limited, filters[2], threshold);
   const Value filter = e.Select(is_minified, filters[1], filters[0]);
@@ -337,8 +354,9 @@ std::string RenderTextureLevel() {
       "    // True when the horizontal gradient is the longer one.\n"
       "    bool isHorizontal;\n"
       "}};\n"
-      "\nrexTextureLevel rexGetTextureLevel2D(rexTextureFetch fetch, uint levelCount, uint4 "
-      "filters, bool hasComputedLOD, uint2 gradientH, uint2 gradientV, bool hasRegisterLOD, uint "
+      "\nrexTextureLevel rexGetTextureLevel2D(rexTextureFetch fetch, uint levelCount, bool "
+      "isUnnormalized, uint4 filters, bool hasComputedLOD, uint2 gradientH, uint2 gradientV, bool "
+      "hasRegisterLOD, uint "
       "registerLOD, uint instructionBias)\n"
       "{{\n"
       "{0}"
@@ -423,7 +441,7 @@ std::string RenderLevelCoordinate() {
       lines, coordinate.is_negative, coordinate.magnitude);
 }
 
-/** The function of getWeights for a 2D texture. */
+/** The function of getWeights for a 1D or a 2D texture. */
 std::string RenderWeights() {
   static constexpr std::array<std::string_view, 2> kAxes = {"x", "y"};
   std::string lines;
@@ -432,10 +450,9 @@ std::string RenderWeights() {
   Coordinates coordinates(e);
   // The mip level fields and the size limit the level.
   const Value level_count = e.Constant(16);
-  std::array<Value, 2> sizes;
+  const std::array<Value, 2> sizes = EmitHLSLFetchSizes2D(e);
   std::array<Value, 2> clamp_modes;
   for (size_t axis = 0; axis < 2; ++axis) {
-    sizes[axis] = EmitHLSLFetchSize(e, fetch::kTextureSize2DFields[axis]);
     clamp_modes[axis] = EmitHLSLFetchField(e, fetch::kTextureClampModeFields[axis]);
   }
   const std::string field_lines = lines;
@@ -474,7 +491,8 @@ std::string RenderWeights() {
       "hasRegisterLOD, uint registerLOD, uint instructionBias)\n"
       "{{\n"
       "{}"
-      "\trexTextureLevel level = rexGetTextureLevel2D(fetch, {}, filters, hasComputedLOD, "
+      "\trexTextureLevel level = rexGetTextureLevel2D(fetch, {}, isUnnormalized, filters, "
+      "hasComputedLOD, "
       "gradientH, "
       "gradientV, hasRegisterLOD, registerLOD, instructionBias);\n"
       "{}"
@@ -496,10 +514,8 @@ std::string RenderTextureLODFunctions() {
                         [](Emitter& e) { return LOD(e).LevelBits(Value("level")); });
   out += RenderComputedLevel("rexGetComputedLevel2D", 2);
   out += RenderComputedLevel("rexGetComputedLevel3D", 3);
-  out += RenderComputedLOD("rexGetComputedLOD2D", "rexGetComputedLevel2D",
-                           std::span(fetch::kTextureSize2DFields).first(2));
-  out += RenderComputedLOD("rexGetComputedLOD3D", "rexGetComputedLevel3D",
-                           fetch::kTextureSize3DFields);
+  out += RenderComputedLOD("rexGetComputedLOD2D", "rexGetComputedLevel2D", 2);
+  out += RenderComputedLOD("rexGetComputedLOD3D", "rexGetComputedLevel3D", 3);
   out += RenderGradients();
   out += RenderQuadRead();
   out += RenderQuadGradients();

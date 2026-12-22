@@ -267,9 +267,10 @@ REX_TEST_CASE(
         "void rexReadQuad(uint3 bits, float2 pixel, out uint3 topLeft, out uint3 topRight, out "
         "uint3 bottomLeft)",
         "rexGradients rexGetQuadGradients(uint3 coordinate, float2 pixel, bool isCube)",
-        "rexTextureLevel rexGetTextureLevel2D(rexTextureFetch fetch, uint levelCount, uint4 "
-        "filters, bool hasComputedLOD, uint2 gradientH, uint2 gradientV, bool hasRegisterLOD, uint "
-        "registerLOD, uint instructionBias)",
+        "rexTextureLevel rexGetTextureLevel2D(rexTextureFetch fetch, uint levelCount, bool "
+        "isUnnormalized, uint4 filters, bool hasComputedLOD, uint2 gradientH, uint2 gradientV, "
+        "bool "
+        "hasRegisterLOD, uint registerLOD, uint instructionBias)",
         "float4 rexGetWeights2D(rexTextureFetch fetch, float2 texCoord, bool isUnnormalized, uint2 "
         "offset, uint4 filters, bool hasComputedLOD, uint2 gradientH, uint2 gradientV, bool "
         "hasRegisterLOD, uint registerLOD, uint instructionBias)"}) {

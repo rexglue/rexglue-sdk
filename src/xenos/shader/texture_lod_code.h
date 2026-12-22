@@ -324,17 +324,19 @@ class TextureLODCodeEmitter {
   }
 
   /**
-   * Emits the limits of a level. The highest level wins over a higher lowest level.
+   * Emits the limits of a level. The highest level wins over a higher lowest level. A texture with
+   * no base address has no mip level 0 when its highest level is above 0.
    *
    * @param level The result of BiasedLevel.
    * @param lowest The lowest mip level field of the fetch constant.
    * @param highest The highest mip level field of the fetch constant.
    * @param sizes The texel counts of the axes of mip level 0.
    * @param level_count The mip levels that the host view has, 1 or more.
+   * @param has_base A bool, true when the fetch constant holds a base address.
    * @return The level, 0 or more.
    */
   Value LimitedLevel(Value level, Value lowest, Value highest, std::span<const Value> sizes,
-                     Value level_count) {
+                     Value level_count, Value has_base) {
     Value longest = sizes[0];
     for (size_t axis = 1; axis < sizes.size(); ++axis) {
       longest = e_.Int(alu::IntOp::kMax, longest, sizes[axis]);
@@ -342,7 +344,11 @@ class TextureLODCodeEmitter {
     const Value last_of_size = e_.HighestBit(longest);
     const Value last_of_view = With(alu::IntOp::kSubtract, level_count, 1);
     const Value last = e_.Int(alu::IntOp::kMin, last_of_size, last_of_view);
-    const Value lowest_level = e_.Int(alu::IntOp::kMin, lowest, last);
+    const Value zero = e_.Constant(0);
+    const Value one = e_.Constant(1);
+    const Value first = e_.Select(has_base, zero, one);
+    const Value any_lowest = e_.Int(alu::IntOp::kMin, lowest, last);
+    const Value lowest_level = e_.Int(alu::IntOp::kMax, any_lowest, first);
     const Value highest_level = e_.Int(alu::IntOp::kMin, highest, last);
     const Value lowest_limit = With(alu::IntOp::kShiftLeft, lowest_level, 6);
     const Value highest_limit = With(alu::IntOp::kShiftLeft, highest_level, 6);

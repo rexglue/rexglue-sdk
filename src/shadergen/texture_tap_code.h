@@ -143,6 +143,24 @@ class TapIndexCodeEmitter {
     return {index, position};
   }
 
+  /**
+   * Emits the block that a texel of a 1D texture of a block format reads. With x the texel, it is
+   * bit 3 of x plus 2 times bit 5 of x for blocks of 8 bytes, and bit 3 of x for blocks of 16
+   * bytes.
+   *
+   * @param texel TapTexel::index of the tap.
+   * @param is_wide_block A bool, true for blocks of 16 bytes.
+   * @return The block along x.
+   */
+  Value BlockIndex1D(Value texel, Value is_wide_block) {
+    const Value low_at_0 = With(alu::IntOp::kShiftRight, texel, 3);
+    const Value low = With(alu::IntOp::kAnd, low_at_0, 1);
+    const Value high_at_1 = With(alu::IntOp::kShiftRight, texel, 4);
+    const Value high = With(alu::IntOp::kAnd, high_at_1, 2);
+    const Value both = e_.Int(alu::IntOp::kAdd, low, high);
+    return e_.Select(is_wide_block, low, both);
+  }
+
  private:
   static constexpr u32 kHighestPositive = 0x7FFFFFFF;
 

@@ -42,6 +42,8 @@ inline constexpr std::array<TextureFetchField, 3> kTextureClampModeFields = {
     {{0, 10, 3}, {0, 13, 3}, {0, 16, 3}}};
 /** The texture format number. */
 inline constexpr TextureFetchField kTextureFormatField = {1, 0, 6};
+/** The base address in pages of 4 KB. 0 is no base address. */
+inline constexpr TextureFetchField kTextureBasePageField = {1, 12, 17};
 /** The width less 1 of a 1D texture. */
 inline constexpr TextureFetchField kTextureSize1DField = {2, 0, 24};
 /** The width, the height and the layer count of a 2D or stacked texture, each less 1. */

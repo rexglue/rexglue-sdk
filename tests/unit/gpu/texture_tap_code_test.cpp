@@ -12,6 +12,7 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -129,4 +130,25 @@ REX_TEST_CASE(
     "clamp mode (T-UNNORM)",
     "[gpu]") {
   ScoreRecords("T-UNNORM.linear.txt", true);
+}
+
+REX_TEST_CASE("T-DXT1D the block steps give the console's fetches of 1D block textures", "[gpu]") {
+  const ConsoleRecords records = ReadConsoleRecords("T-DXT1D.txt");
+  REQUIRE(records.issue == "T-DXT1D");
+  REQUIRE(records.columns == "format,width,texel_x,x,y,z,w");
+  CPUCodeEmitter e;
+  size_t matched = 0;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    const u32 is_wide = record[0] == static_cast<u32>(rex::xenos::TextureFormat::k_DXT4_5) ? 1 : 0;
+    const u32 color = 1000 + fetch::TapIndexCodeEmitter(e).BlockIndex1D(record[2], is_wide);
+    const std::array<u32, 4> words = {color, 0, is_wide ? color : 0, 0};
+    const std::array<u32, 4> signs = {};
+    const std::array<u32, 4> result =
+        rex::test::DecodeTexel(e, fetch::kTextureFormatRows[record[0]], words, 0, signs, 0);
+    matched += std::equal(result.begin(), result.end(), record.begin() + 3);
+  }
+  CHECK(!e.IsMisused());
+  CHECK(records.count != 0);
+  CHECK(matched == records.count);
 }

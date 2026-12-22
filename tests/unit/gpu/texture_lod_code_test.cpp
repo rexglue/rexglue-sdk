@@ -84,7 +84,8 @@ Level GetLevel(CPUCodeEmitter& e, const LODFetch& item, const LODTexture& textur
   const u32 is_minified = lod.IsMinified(biased);
   const u32 limited = lod.LimitedLevel(biased, GetField(e, item, fetch::kTextureMipLimitFields[0]),
                                        GetField(e, item, fetch::kTextureMipLimitFields[1]), sizes,
-                                       static_cast<u32>(texture.levels.size()));
+                                       static_cast<u32>(texture.levels.size()),
+                                       GetField(e, item, fetch::kTextureBasePageField) != 0);
   result.levels = lod.MipLevels(limited, item.filters[2],
                                 GetField(e, item, fetch::kTextureTrilinearThresholdField));
   result.is_linear = item.filters[is_minified] == 1;
@@ -409,4 +410,17 @@ REX_TEST_CASE("T-LOD the blend steps give the console's blend of two mip levels"
 
 REX_TEST_CASE("T-LOD the anisotropic taps give the console's result", "[gpu]") {
   CheckFetches("T-LOD.taps.txt");
+}
+
+REX_TEST_CASE("A texture with no base address reads no mip level 0 when it has another", "[gpu]") {
+  CPUCodeEmitter e;
+  LOD lod(e);
+  const std::array<u32, 2> sizes = {32, 16};
+  // The level is 0. The arguments after it are the lowest and the highest level field.
+  CHECK(lod.LimitedLevel(0, 0, 5, sizes, 6, 1) == 0);
+  CHECK(lod.LimitedLevel(0, 0, 5, sizes, 6, 0) == 64);
+  CHECK(lod.LimitedLevel(0, 2, 5, sizes, 6, 0) == 128);
+  CHECK(lod.LimitedLevel(0, 0, 0, sizes, 6, 0) == 0);
+  CHECK(lod.LimitedLevel(0, 0, 5, sizes, 1, 0) == 0);
+  CHECK(!e.IsMisused());
 }

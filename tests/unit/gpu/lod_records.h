@@ -129,8 +129,13 @@ inline std::vector<LODFetch> ReadLODFetches(std::string_view name) {
     };
     LODFetch& fetch = fetches.emplace_back();
     fetch.texture = record[0];
-    fetch.constant = {record[1], texture.format, (texture.width - 1) | (texture.height - 1) << 13,
-                      record[2], record[3],      record[4]};
+    // Any base address, which makes mip level 0 readable.
+    fetch.constant = {record[1],
+                      texture.format | 1 << 12,
+                      (texture.width - 1) | (texture.height - 1) << 13,
+                      record[2],
+                      record[3],
+                      record[4]};
     fetch.is_weights = (instruction & 1) != 0;
     fetch.is_unnormalized = ((instruction >> 2) & 1) != 0;
     fetch.has_computed_lod = ((instruction >> 3) & 1) != 0;

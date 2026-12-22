@@ -191,8 +191,9 @@ Score RunRecords(HLSLWARPDevice& device, std::span<const u8> vertex_shader, std:
       const u32 word_0 = record.fetch[0] | 2 << 13;
       draw.vertex_constants[i * kConstantsPerRecord] =
           rex::test::FromBits({word_0, record.fetch[1], size, record.fetch[3]});
-      draw.vertex_constants[i * kConstantsPerRecord + 1] = rex::test::FromBits(
-          {record.fetch[4], record.fetch[5], std::bit_cast<u32>(x), std::bit_cast<u32>(y)});
+      draw.vertex_constants[i * kConstantsPerRecord + 1] =
+          rex::test::FromBits({record.fetch[4], record.fetch[5] | 1 << 9, std::bit_cast<u32>(x),
+                               std::bit_cast<u32>(y)});
       draw.vertex_constants[i * kConstantsPerRecord + 2] =
           rex::test::FromBits({place.view, 0, 0, 0});
     }

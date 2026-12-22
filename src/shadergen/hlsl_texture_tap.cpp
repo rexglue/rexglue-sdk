@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include <rex/types.h>
+#include <rex/xenos/fetch.h>
 
 #include "shadergen/hlsl_alu_code_emitter.h"
 #include "shadergen/hlsl_texture_fetch.h"
@@ -18,6 +19,7 @@
 #include "shadergen/texture_decode_code.h"
 #include "shadergen/texture_gamma_code.h"
 #include "shadergen/texture_tap_code.h"
+#include "xenos/shader/texture_fetch_field.h"
 #include "xenos/shader/texture_format_row.h"
 #include "xenos/shader/texture_lod_code.h"
 
@@ -651,7 +653,7 @@ std::string RenderComponentArrays(Emitter& e, std::string& lines, const HLSLTexe
 }
 
 /**
- * The functions that fetch a 2D texture with every step from the gradients to the result.
+ * The functions that fetch a 1D or a 2D texture with every step from the gradients to the result.
  * rexFetch2DBits holds the steps, and rexFetch2D passes it the scalars of its parameters.
  */
 std::string RenderFetch2D() {
@@ -677,10 +679,10 @@ std::string RenderFetch2D() {
       "\tuint viewHeight;\n"
       "\tuint levelCount;\n"
       "\t{}[textureIndex].GetDimensions(0u, viewWidth, viewHeight, levelCount);\n"
-      "\trexTextureLevel level = rexGetTextureLevel2D(fetch, levelCount, uint4(magFilter, "
+      "\trexTextureLevel level = rexGetTextureLevel2D(fetch, levelCount, {}, uint4(magFilter, "
       "minFilter, mipFilter, anisoFilter), {}, uint2(gradientHX, gradientHY), uint2(gradientVX, "
       "gradientVY), {}, registerLOD, instructionBias);\n",
-      kTexelHeap2D, has_computed_lod, has_register_lod);
+      kTexelHeap2D, is_unnormalized, has_computed_lod, has_register_lod);
 
   const HLSLTexelFields fields = EmitHLSLTexelFields(e);
   const Value is_blended = e.Compare(alu::IntCompare::kNotEqual, Value("level.secondWeight"), zero);
@@ -709,9 +711,22 @@ std::string RenderFetch2D() {
   LevelBlender::Lanes lanes =
       blender.GetLanes(fetch::TextureDecodeClass::kFixed, channel_fields, fields.signs,
                        fields.border_color, fields.force_alpha);
-  const Value quotient_class =
-      e.Constant(static_cast<u32>(fetch::TextureDecodeClass::kFixedQuotient));
-  const Value is_quotient = e.Compare(alu::IntCompare::kEqual, decode_class, quotient_class);
+  const Value dimension = EmitHLSLFetchField(e, fetch::kTextureDimensionField);
+  const Value dimension_1d = e.Constant(static_cast<u32>(xenos::DataDimension::k1D));
+  const Value is_1d = e.Compare(alu::IntCompare::kEqual, dimension, dimension_1d);
+  const Value is_block = e.Compare(alu::IntCompare::kNotEqual, row_value(kRowUnitShiftY), zero);
+  const Value is_block_1d = e.Logical(alu::BoolOp::kAnd, is_1d, is_block);
+  const auto is_class = [&e, &decode_class](fetch::TextureDecodeClass expected) {
+    const Value class_value = e.Constant(static_cast<u32>(expected));
+    return e.Compare(alu::IntCompare::kEqual, decode_class, class_value);
+  };
+  // The classes with blocks of 16 bytes.
+  const Value is_dxt3 = is_class(fetch::TextureDecodeClass::kDXT3);
+  const Value is_dxt5 = is_class(fetch::TextureDecodeClass::kDXT5);
+  const Value is_dxn = is_class(fetch::TextureDecodeClass::kDXN);
+  const Value is_dxt3_or_dxt5 = e.Logical(alu::BoolOp::kOr, is_dxt3, is_dxt5);
+  const Value is_wide_block = e.Logical(alu::BoolOp::kOr, is_dxt3_or_dxt5, is_dxn);
+  const Value is_quotient = is_class(fetch::TextureDecodeClass::kFixedQuotient);
   setup += lines;
   lines.clear();
   // Only the quotient class reads these two lanes.
@@ -789,15 +804,22 @@ std::string RenderFetch2D() {
   }
   level_lines += lines;
   lines.clear();
-  level_lines +=
-      std::format("\tuint4 texel0 = {}[textureIndex].Load(int3({}, {}, {}));\n", kTexelHeap2D,
-                  texels.columns[0].index, texels.rows[0].index, mip_level);
+  level_lines += std::format("\tuint2 unit = uint2({}, {});\n", texels.columns[0].index,
+                             texels.columns[1].index);
+  fetch::TapIndexCodeEmitter<Emitter> tap_index(e);
+  const Value first_block = tap_index.BlockIndex1D(Value("column.x"), is_wide_block);
+  const Value second_block = tap_index.BlockIndex1D(Value("column.y"), is_wide_block);
+  level_lines += std::format("\tif ({})\n\t{{\n{}\tunit = uint2({}, {});\n\t}}\n", is_block_1d,
+                             lines, first_block, second_block);
+  lines.clear();
+  static constexpr std::array<std::string_view, 2> kUnits = {"unit.x", "unit.y"};
+  level_lines += std::format("\tuint4 texel0 = {}[textureIndex].Load(int3({}, {}, {}));\n",
+                             kTexelHeap2D, kUnits[0], texels.rows[0].index, mip_level);
   std::string loads;
   for (size_t tap = 1; tap < 4; ++tap) {
     level_lines += std::format("\tuint4 texel{} = uint4(0u, 0u, 0u, 0u);\n", tap);
-    loads +=
-        std::format("\ttexel{} = {}[textureIndex].Load(int3({}, {}, {}));\n", tap, kTexelHeap2D,
-                    texels.columns[tap & 1].index, texels.rows[tap >> 1].index, mip_level);
+    loads += std::format("\ttexel{} = {}[textureIndex].Load(int3({}, {}, {}));\n", tap,
+                         kTexelHeap2D, kUnits[tap & 1], texels.rows[tap >> 1].index, mip_level);
   }
   level_lines += std::format("\tif (level.isLinear)\n\t{{\n{}\t}}\n", loads);
 

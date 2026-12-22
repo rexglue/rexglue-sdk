@@ -36,7 +36,7 @@ namespace rex::gpu {
  */
 std::string RenderTextureFetchFunctions();
 
-/** The fields that a fetch of a 2D texture reads for its texels and its result. */
+/** The fields that a fetch of a 1D or a 2D texture reads for its texels and its result. */
 struct HLSLTexelFields {
   using Value = HLSLShaderTranslator::ALUCodeEmitter::Value;
 
@@ -73,8 +73,18 @@ HLSLShaderTranslator::ALUCodeEmitter::Value EmitHLSLFetchSize(
     HLSLShaderTranslator::ALUCodeEmitter& e, const fetch::TextureFetchField& field);
 
 /**
- * Writes the reads of the fields that a fetch of a 2D texture takes from the `rexTextureFetch`
- * parameter `fetch`.
+ * Writes the reads of the texel counts of a 1D or a 2D texture from the `rexTextureFetch` parameter
+ * `fetch`.
+ *
+ * @param e The emitter of the function.
+ * @return The width and the height of mip level 0. The height of a 1D texture is 1.
+ */
+std::array<HLSLShaderTranslator::ALUCodeEmitter::Value, 2> EmitHLSLFetchSizes2D(
+    HLSLShaderTranslator::ALUCodeEmitter& e);
+
+/**
+ * Writes the reads of the fields that a fetch of a 1D or a 2D texture takes from the
+ * `rexTextureFetch` parameter `fetch`.
  *
  * @param e The emitter of the function.
  * @return The fields.

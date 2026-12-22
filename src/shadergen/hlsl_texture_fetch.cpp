@@ -189,12 +189,25 @@ HLSLShaderTranslator::ALUCodeEmitter::Value EmitHLSLFetchSize(
   return fetch::EmitTextureFetchSize(e, kWords[field.word], field);
 }
 
+std::array<HLSLShaderTranslator::ALUCodeEmitter::Value, 2> EmitHLSLFetchSizes2D(
+    HLSLShaderTranslator::ALUCodeEmitter& e) {
+  using Value = HLSLShaderTranslator::ALUCodeEmitter::Value;
+  const Value dimension = EmitHLSLFetchField(e, fetch::kTextureDimensionField);
+  const Value dimension_1d = e.Constant(static_cast<u32>(xenos::DataDimension::k1D));
+  const Value is_1d = e.Compare(alu::IntCompare::kEqual, dimension, dimension_1d);
+  const Value width_1d = EmitHLSLFetchSize(e, fetch::kTextureSize1DField);
+  const Value width_2d = EmitHLSLFetchSize(e, fetch::kTextureSize2DFields[0]);
+  const Value height_2d = EmitHLSLFetchSize(e, fetch::kTextureSize2DFields[1]);
+  const Value one = e.Constant(1);
+  const Value width = e.Select(is_1d, width_1d, width_2d);
+  const Value height = e.Select(is_1d, one, height_2d);
+  return {width, height};
+}
+
 HLSLTexelFields EmitHLSLTexelFields(HLSLShaderTranslator::ALUCodeEmitter& e) {
   // One step for each statement, so every compiler emits the steps in the same order.
   HLSLTexelFields fields;
-  for (size_t axis = 0; axis < 2; ++axis) {
-    fields.sizes[axis] = EmitHLSLFetchSize(e, fetch::kTextureSize2DFields[axis]);
-  }
+  fields.sizes = EmitHLSLFetchSizes2D(e);
   for (size_t axis = 0; axis < 2; ++axis) {
     fields.clamp_modes[axis] = EmitHLSLFetchField(e, fetch::kTextureClampModeFields[axis]);
   }

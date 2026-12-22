@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstring>
 #include <format>
@@ -13,6 +14,7 @@
 #include <vector>
 
 #include <rex/types.h>
+#include <rex/xenos/format.h>
 
 #include "gpu/blend_records.h"
 #include "gpu/console_records.h"
@@ -23,6 +25,7 @@
 namespace {
 
 namespace fetch = rex::gpu::fetch;
+using rex::f32;
 using rex::u32;
 using rex::u8;
 using rex::test::Bits4;
@@ -120,7 +123,7 @@ void main(
     uint4 first = g_Records[id * 3u];
     uint4 second = g_Records[id * 3u + 1u];
     uint4 third = g_Records[id * 3u + 2u];
-    rexTextureFetch fetch = rexMakeTextureFetch(0u, 0u, first.y, 0u, 0u, 0u);
+    rexTextureFetch fetch = rexMakeTextureFetch(0u, 0u, first.y, 0u, 0u, (first.x - 1u) << 9);
     oPos = float4(0.0, 0.0, 0.0, 1.0);
     if (first.x == 0u)
     {
@@ -373,17 +376,113 @@ u32 AddBlendTextures(const ConsoleRecords& records, std::vector<HLSLTexture>& vi
   return first_descriptor;
 }
 
+/**
+ * A fetch of a 1D texture. Clamp mode 6 along y shows that the height has no part in the result.
+ *
+ * @param x The float32 bits of the coordinate.
+ */
+LODFetch Make1DFetch(u32 texture, rex::xenos::TextureFormat format, u32 width, u32 clamp_mode,
+                     u32 x, bool is_unnormalized, bool is_linear) {
+  constexpr u32 kIdentitySwizzle = 0xD10;
+  LODFetch item;
+  item.texture = texture;
+  item.constant = {
+      clamp_mode << 10 | 6 << 13, static_cast<u32>(format), width - 1, kIdentitySwizzle, 0, 0};
+  item.is_unnormalized = is_unnormalized;
+  const u32 filter = is_linear ? 1 : 0;
+  item.filters = {filter, filter, 2, 0};
+  item.coordinate = {x, std::bit_cast<u32>(0.5f)};
+  return item;
+}
+
+/** Adds the fetches of a T-UNNORM fixture, each along the one axis of a 32_FLOAT texture. */
+void AddUnnormalizedFetches(FetchBatch& batch, std::string_view name, bool is_linear) {
+  const ConsoleRecords records = ReadConsoleRecords(name);
+  REQUIRE(records.columns == "unnorm,mode,x,size,first,step,value");
+  std::map<std::array<u32, 3>, u32> textures;
+  std::vector<LODFetch> fetches;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    const u32 size = record[3];
+    const u32 next_texture = static_cast<u32>(batch.textures.size());
+    const auto [entry, is_new] = textures.try_emplace({size, record[4], record[5]}, next_texture);
+    if (is_new) {
+      std::vector<u32> words(size);
+      for (u32 texel = 0; texel < size; ++texel) {
+        words[texel] = std::bit_cast<u32>(static_cast<f32>(record[4] + texel * record[5]));
+      }
+      batch.textures.push_back(MakeTexture(next_texture, size, 1, 1, {&words, 1}));
+    }
+    LODFetch item = Make1DFetch(entry->second, rex::xenos::TextureFormat::k_32_FLOAT, size,
+                                record[1], record[2], record[0] != 0, is_linear);
+    item.result.fill(record[6]);
+    fetches.push_back(item);
+  }
+  batch.Add(name, fetches, 0);
+}
+
+/**
+ * Adds the fetches of T-DXT1D. A linear fetch at the center of a texel has the result of the point
+ * fetch.
+ */
+void AddBlockFetches(FetchBatch& batch, bool is_linear) {
+  const ConsoleRecords records = ReadConsoleRecords("T-DXT1D.txt");
+  REQUIRE(records.columns == "format,width,texel_x,x,y,z,w");
+  std::map<std::array<u32, 2>, u32> textures;
+  std::vector<LODFetch> fetches;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    const auto format = static_cast<rex::xenos::TextureFormat>(record[0]);
+    const bool is_wide = format == rex::xenos::TextureFormat::k_DXT4_5;
+    const u32 width = record[1];
+    const u32 next_texture = static_cast<u32>(batch.textures.size());
+    const auto [entry, is_new] = textures.try_emplace({record[0], width}, next_texture);
+    if (is_new) {
+      std::vector<u32> words;
+      for (u32 block = 0; block < width / 4; ++block) {
+        if (is_wide) {
+          words.insert(words.end(), {1000 + block, 0});
+        }
+        words.insert(words.end(), {1000 + block, 0});
+      }
+      batch.textures.push_back(
+          MakeTexture(next_texture, width / 4, 1, is_wide ? 4 : 2, {&words, 1}));
+    }
+    const u32 x = std::bit_cast<u32>(static_cast<f32>(record[2]) + 0.5f);
+    LODFetch item = Make1DFetch(entry->second, format, width, 2, x, true, is_linear);
+    std::copy_n(record.begin() + 3, 4, item.result.begin());
+    fetches.push_back(item);
+  }
+  batch.Add(is_linear ? "T-DXT1D linear" : "T-DXT1D", fetches, 0);
+}
+
+/** Runs a batch in one run and checks every fixture of it. */
+void CheckBatch(FetchBatch& batch) {
+  const ShaderBindingLayout layout = MakeLayout();
+  HLSLWARPDevice device(layout);
+  HLSLCompiler compiler(layout);
+  const std::vector<u8> shader = compiler.Compile(kFetchShader, ShaderContainerType::kVertex);
+  HLSLRun run;
+  run.vertex_shader = shader;
+  run.textures = std::move(batch.textures);
+  AddDraws(run, batch.constants, 5);
+  const std::vector<std::vector<Float4>> vertices = device.RunVertices(run);
+  REQUIRE(vertices.size() == batch.expected.size());
+  size_t first = 0;
+  for (const FetchBatch::Fixture& fixture : batch.fixtures) {
+    const size_t count = fixture.end - first;
+    CheckResults(fixture.name, std::span(vertices).subspan(first, count),
+                 std::span<const Bits4>(batch.expected).subspan(first, count));
+    first = fixture.end;
+  }
+}
+
 }  // namespace
 
 REX_TEST_CASE(
     "T-LOD a 2D fetch of the reference header equals the console at the mip levels, for "
     "anisotropic taps and for the formats, the sign modes and the borders of T-BLEND",
     "[gpu]") {
-  const ShaderBindingLayout layout = MakeLayout();
-  HLSLWARPDevice device(layout);
-  HLSLCompiler compiler(layout);
-  const std::vector<u8> shader = compiler.Compile(kFetchShader, ShaderContainerType::kVertex);
-
   // One run takes every fixture. The device compiles the shader again for each run.
   FetchBatch batch;
   for (const LODTexture& texture : rex::test::ReadLODTextures()) {
@@ -400,19 +499,73 @@ REX_TEST_CASE(
     batch.Add(issue, GetBlendFetches(records), first_descriptor);
   }
 
-  HLSLRun run;
-  run.vertex_shader = shader;
-  run.textures = std::move(batch.textures);
-  AddDraws(run, batch.constants, 5);
-  const std::vector<std::vector<Float4>> vertices = device.RunVertices(run);
-  REQUIRE(vertices.size() == batch.expected.size());
-  size_t first = 0;
-  for (const FetchBatch::Fixture& fixture : batch.fixtures) {
-    const size_t count = fixture.end - first;
-    CheckResults(fixture.name, std::span(vertices).subspan(first, count),
-                 std::span<const Bits4>(batch.expected).subspan(first, count));
-    first = fixture.end;
+  CheckBatch(batch);
+}
+
+REX_TEST_CASE(
+    "T-UNNORM, T-DXT1D and T-GETWEIGHTS a 1D fetch of the reference header equals the console",
+    "[gpu]") {
+  FetchBatch batch;
+  AddUnnormalizedFetches(batch, "T-UNNORM.point.txt", false);
+  AddUnnormalizedFetches(batch, "T-UNNORM.linear.txt", true);
+  AddBlockFetches(batch, false);
+  AddBlockFetches(batch, true);
+
+  const ConsoleRecords records = ReadConsoleRecords("T-GETWEIGHTS.txt");
+  std::vector<LODFetch> weights;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    // The 1D texture has no height.
+    if (record[1] != 0) {
+      continue;
+    }
+    LODFetch item = Make1DFetch(0, rex::xenos::TextureFormat::k_8_8_8_8, record[0], 0, record[6],
+                                false, record[3] != 0);
+    item.is_weights = true;
+    item.result = {record[9], record[10], record[11], 0};
+    weights.push_back(item);
   }
+  batch.Add("T-GETWEIGHTS", weights, 0);
+  CheckBatch(batch);
+}
+
+REX_TEST_CASE(
+    "The gradients of a coordinate that counts texels give the level of the normalized gradients",
+    "[gpu]") {
+  // Weight w of getWeights is the weight of the second mip level.
+  constexpr u32 kSize = 32;
+  std::vector<Bits4> constants;
+  for (const f32 gradient : {0.03125f, 0.04f, 0.05f, 0.07f, 0.1f, 0.15f, 0.22f, 0.4f}) {
+    for (const bool is_unnormalized : {false, true}) {
+      LODFetch item;
+      item.constant = {
+          2 << 10 | 2 << 13, 1 << 12, (kSize - 1) | (kSize - 1) << 13, 0, 5 << 6, 1 << 9};
+      item.is_weights = true;
+      item.has_computed_lod = true;
+      item.is_unnormalized = is_unnormalized;
+      item.filters = {0, 0, 1, 0};
+      const f32 scale = is_unnormalized ? static_cast<f32>(kSize) : 1.0f;
+      item.horizontal[0] = std::bit_cast<u32>(gradient * scale);
+      item.vertical[1] = std::bit_cast<u32>(gradient * scale * 0.5f);
+      AddFetch(item, constants);
+    }
+  }
+  const ShaderBindingLayout layout = MakeLayout();
+  HLSLWARPDevice device(layout);
+  HLSLCompiler compiler(layout);
+  HLSLRun run;
+  const std::vector<u8> shader = compiler.Compile(kFetchShader, ShaderContainerType::kVertex);
+  run.vertex_shader = shader;
+  AddDraws(run, constants, 5);
+  const std::vector<std::vector<Float4>> vertices = device.RunVertices(run);
+  REQUIRE(vertices.size() == 16);
+  size_t weighted = 0;
+  for (size_t i = 0; i < vertices.size(); i += 2) {
+    CAPTURE(i);
+    CHECK(GetBits(vertices[i][1]) == GetBits(vertices[i + 1][1]));
+    weighted += vertices[i][1][3] != 0.0f;
+  }
+  CHECK(weighted > 4);
 }
 
 REX_TEST_CASE(
