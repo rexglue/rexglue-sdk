@@ -621,12 +621,10 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
 
   u32 used_result_components = instr.result.GetUsedResultComponents();
   u32 used_result_nonzero_components = instr.GetNonZeroResultComponents();
-  bool has_integer_weights = false;
   // The LOD is not applied in getWeights, which is mostly used for PCF of shadow maps without mips.
   if (instr.opcode == FetchOpcode::kGetTextureWeights) {
     used_result_nonzero_components &= ~static_cast<u32>(0b1000);
-    has_integer_weights = instr.HasIntegerWeights(used_result_nonzero_components);
-    for (u32 axis = 0; has_integer_weights && axis < 3; ++axis) {
+    for (u32 axis = 0; axis < 3; ++axis) {
       if (instr.IsWeightAlwaysZero(axis)) {
         used_result_nonzero_components &= ~(UINT32_C(1) << axis);
       }
@@ -698,44 +696,14 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
 
   // Offsets apply at LOD 0 as their 0.5 granularity prevents passing them as AOffImmI to `sample`.
   f32 offsets[3] = {};
-  // getCompTexLOD takes no offsets.
-  if (instr.opcode != FetchOpcode::kGetTextureComputedLOD) {
-    const f32 rounding_offset = coordinate_snap ? 0.0f : kTextureCoordinateRoundingOffset;
-    switch (instr.dimension) {
-      case xenos::FetchOpDimension::k1D:
-        offsets[0] = instr.attributes.offset_x + rounding_offset;
-        if (instr.opcode == FetchOpcode::kGetTextureWeights) {
-          offsets[0] -= 0.5f;
-        }
-        break;
-      case xenos::FetchOpDimension::k2D:
-        offsets[0] = instr.attributes.offset_x + rounding_offset;
-        offsets[1] = instr.attributes.offset_y + rounding_offset;
-        if (instr.opcode == FetchOpcode::kGetTextureWeights) {
-          offsets[0] -= 0.5f;
-          offsets[1] -= 0.5f;
-        }
-        break;
-      case xenos::FetchOpDimension::k3DOrStacked:
-        offsets[0] = instr.attributes.offset_x + rounding_offset;
-        offsets[1] = instr.attributes.offset_y + rounding_offset;
-        offsets[2] = instr.attributes.offset_z + rounding_offset;
-        if (instr.opcode == FetchOpcode::kGetTextureWeights) {
-          offsets[0] -= 0.5f;
-          offsets[1] -= 0.5f;
-          offsets[2] -= 0.5f;
-        }
-        break;
-      case xenos::FetchOpDimension::kCube:
-        offsets[0] = instr.attributes.offset_x + rounding_offset;
-        offsets[1] = instr.attributes.offset_y + rounding_offset;
-        if (instr.opcode == FetchOpcode::kGetTextureWeights) {
-          offsets[0] -= 0.5f;
-          offsets[1] -= 0.5f;
-        } else {
-          offsets[2] = instr.attributes.offset_z;
-        }
-        break;
+  // getCompTexLOD takes no offsets, and LoadTextureWeights adds those of getWeights.
+  if (instr.opcode == FetchOpcode::kTextureFetch) {
+    offsets[0] = instr.attributes.offset_x;
+    if (instr.dimension != xenos::FetchOpDimension::k1D) {
+      offsets[1] = instr.attributes.offset_y;
+    }
+    if (xenos::GetFetchOpDimensionComponentCount(instr.dimension) == 3) {
+      offsets[2] = instr.attributes.offset_z;
     }
   }
   u32 offsets_not_zero = 0b000;
@@ -875,7 +843,7 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
                   dxbc::Src::R(size_and_is_3d_temp));
         PopSystemTemp();
       }
-      if (!has_integer_weights) {
+      if (instr.opcode != FetchOpcode::kGetTextureWeights) {
         a_.OpUToF(dxbc::Dest::R(size_and_is_3d_temp, size_needed_components & 0b0111),
                   dxbc::Src::R(size_and_is_3d_temp));
       }
@@ -886,53 +854,9 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
                                                (static_cast<u32>(draw_resolution_scale_y_ > 1) << 1)
                                          : 0;
 
-  if (has_integer_weights) {
+  if (instr.opcode == FetchOpcode::kGetTextureWeights) {
     LoadTextureWeights(instr, used_result_nonzero_components, size_and_is_3d_temp,
                        used_result_nonzero_components & revert_resolution_scale_axes);
-  } else if (instr.opcode == FetchOpcode::kGetTextureWeights) {
-    REX_ASSERT((used_result_nonzero_components & 0b1000) == 0);
-
-    if (instr.attributes.unnormalized_coordinates) {
-      // Axes with coordinates in texels need no scaling by the size.
-      const u32 scale_temp = PushSystemTemp();
-      LoadUnnormalizedCoordinateScale(tfetch_index, used_result_nonzero_components,
-                                      size_and_is_3d_temp, scale_temp);
-      a_.OpMov(dxbc::Dest::R(size_and_is_3d_temp, used_result_nonzero_components),
-               dxbc::Src::R(scale_temp));
-      PopSystemTemp();
-    }
-    bool coord_operand_temp_pushed = false;
-    dxbc::Src coord_operand =
-        LoadOperand(instr.operands[0], used_result_nonzero_components, coord_operand_temp_pushed);
-    dxbc::Src coord_src(coord_operand);
-    REX_ASSERT((size_needed_components & used_result_nonzero_components) ==
-               used_result_nonzero_components);
-    u32 resolution_scaled_size_components =
-        used_result_nonzero_components & revert_resolution_scale_axes;
-    if (resolution_scaled_size_components) {
-      a_.OpAnd(dxbc::Dest::R(system_temp_result_, 0b1000),
-               LoadSystemConstant(SystemConstants::Index::kTexturesResolutionScaled,
-                                  offsetof(SystemConstants, textures_resolution_scaled),
-                                  dxbc::Src::kXXXX),
-               dxbc::Src::LU(static_cast<u32>(1) << tfetch_index));
-      a_.OpIf(true, dxbc::Src::R(system_temp_result_, dxbc::Src::kWWWW));
-      a_.OpMul(dxbc::Dest::R(size_and_is_3d_temp, resolution_scaled_size_components),
-               dxbc::Src::R(size_and_is_3d_temp),
-               dxbc::Src::LF(static_cast<f32>(draw_resolution_scale_x_),
-                             static_cast<f32>(draw_resolution_scale_y_), 1.0f, 1.0f));
-      a_.OpEndIf();
-    }
-    dxbc::Dest coord_dest(dxbc::Dest::R(system_temp_result_, used_result_nonzero_components));
-    if (offsets_not_zero & used_result_nonzero_components) {
-      a_.OpMAd(coord_dest, coord_operand, dxbc::Src::R(size_and_is_3d_temp), offsets_src);
-    } else {
-      a_.OpMul(coord_dest, coord_operand, dxbc::Src::R(size_and_is_3d_temp));
-    }
-    coord_src = dxbc::Src::R(system_temp_result_);
-    a_.OpFrc(dxbc::Dest::R(system_temp_result_, used_result_nonzero_components), coord_src);
-    if (coord_operand_temp_pushed) {
-      PopSystemTemp();
-    }
   } else {
     dxbc::Src signs_uint_src(GetSystemConstantSrc(
         offsetof(SystemConstants, texture_swizzled_signs) + sizeof(u32) * (tfetch_index >> 2),
@@ -2179,8 +2103,19 @@ void DXBCShaderTranslator::LoadTextureWeights(const ParsedTextureFetchInstructio
     ALUCodeEmitter emitter(*this, axes);
     fetch::TexelCoordinateCodeEmitter coordinates(emitter);
     const dxbc::Src bits = emitter.Bits(coord_src);
-    const auto coordinate = coordinates.Coordinate(bits, size_src, field_src, is_unnormalized);
-    const dxbc::Src weight = coordinates.LinearWeight(coordinate, size_src, field_src);
+    const bool is_cube = instr.dimension == xenos::FetchOpDimension::kCube;
+    auto coordinate = is_cube
+                          ? coordinates.FaceCoordinate(bits, size_src, field_src, is_unnormalized)
+                          : coordinates.Coordinate(bits, size_src, field_src, is_unnormalized);
+    const std::array<u32, 3> offsets = instr.GetWeightOffsets(axes);
+    if (offsets != std::array<u32, 3>{}) {
+      coordinate =
+          coordinates.AddOffset(coordinate, dxbc::Src::LU(offsets[0], offsets[1], offsets[2], 0));
+    }
+    // The coordinates of every cube map clamp to the face.
+    const dxbc::Src weight_clamp_mode =
+        is_cube ? dxbc::Src::LU(std::to_underlying(xenos::ClampMode::kClampToHalfway)) : field_src;
+    const dxbc::Src weight = coordinates.LinearWeight(coordinate, size_src, weight_clamp_mode);
     a_.OpUToF(result_dest, weight);
   }
   a_.OpMul(result_dest, result_src, dxbc::Src::LF(1.0f / 64.0f));

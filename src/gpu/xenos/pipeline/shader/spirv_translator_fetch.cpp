@@ -487,7 +487,6 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
 
   u32 used_result_components = instr.result.GetUsedResultComponents();
   u32 used_result_nonzero_components = instr.GetNonZeroResultComponents();
-  bool has_integer_weights = false;
   switch (instr.opcode) {
     case xenos::ucode::FetchOpcode::kTextureFetch:
       break;
@@ -501,8 +500,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
       break;
     case xenos::ucode::FetchOpcode::kGetTextureWeights:
       used_result_nonzero_components &= ~static_cast<u32>(0b1000);
-      has_integer_weights = instr.HasIntegerWeights(used_result_nonzero_components);
-      for (u32 axis = 0; has_integer_weights && axis < 3; ++axis) {
+      for (u32 axis = 0; axis < 3; ++axis) {
         if (instr.IsWeightAlwaysZero(axis)) {
           used_result_nonzero_components &= ~(UINT32_C(1) << axis);
         }
@@ -523,7 +521,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
 
   spv::Id result[] = {const_float_0, const_float_0, const_float_0, const_float_0};
 
-  if (has_integer_weights) {
+  if (instr.opcode == xenos::ucode::FetchOpcode::kGetTextureWeights) {
     LoadTextureWeights(instr, used_result_nonzero_components, result);
   } else if (instr.opcode == xenos::ucode::FetchOpcode::kGetTextureGradients) {
     spv::Id operand_0_storage = LoadOperandStorage(instr.operands[0]);
@@ -581,99 +579,66 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
     spv::Id image_2d_array_signed = spv::NoResult;
     spv::Id image_3d_unsigned = spv::NoResult;
     spv::Id image_3d_signed = spv::NoResult;
-    if (instr.opcode != xenos::ucode::FetchOpcode::kGetTextureWeights) {
-      bool bindings_set_up = true;
-      size_t sampler_index = FindOrAddSamplerBinding(
-          fetch_constant_index, instr.attributes.mag_filter, instr.attributes.min_filter,
-          instr.opcode == xenos::ucode::FetchOpcode::kGetTextureComputedLOD
-              ? xenos::TextureFilter::kLinear
-              : instr.attributes.mip_filter,
-          use_computed_lod ? instr.attributes.aniso_filter : xenos::AnisoFilter::kDisabled);
-      xenos::FetchOpDimension dimension_2d_array =
-          instr.dimension == xenos::FetchOpDimension::k3DOrStacked ? xenos::FetchOpDimension::k2D
-                                                                   : instr.dimension;
-      size_t image_2d_array_unsigned_index =
-          FindOrAddTextureBinding(fetch_constant_index, dimension_2d_array, false);
-      size_t image_2d_array_signed_index =
-          FindOrAddTextureBinding(fetch_constant_index, dimension_2d_array, true);
-      if (sampler_index == SIZE_MAX || image_2d_array_unsigned_index == SIZE_MAX ||
-          image_2d_array_signed_index == SIZE_MAX) {
+    bool bindings_set_up = true;
+    size_t sampler_index = FindOrAddSamplerBinding(
+        fetch_constant_index, instr.attributes.mag_filter, instr.attributes.min_filter,
+        instr.opcode == xenos::ucode::FetchOpcode::kGetTextureComputedLOD
+            ? xenos::TextureFilter::kLinear
+            : instr.attributes.mip_filter,
+        use_computed_lod ? instr.attributes.aniso_filter : xenos::AnisoFilter::kDisabled);
+    xenos::FetchOpDimension dimension_2d_array =
+        instr.dimension == xenos::FetchOpDimension::k3DOrStacked ? xenos::FetchOpDimension::k2D
+                                                                 : instr.dimension;
+    size_t image_2d_array_unsigned_index =
+        FindOrAddTextureBinding(fetch_constant_index, dimension_2d_array, false);
+    size_t image_2d_array_signed_index =
+        FindOrAddTextureBinding(fetch_constant_index, dimension_2d_array, true);
+    if (sampler_index == SIZE_MAX || image_2d_array_unsigned_index == SIZE_MAX ||
+        image_2d_array_signed_index == SIZE_MAX) {
+      bindings_set_up = false;
+    }
+    size_t image_3d_unsigned_index = SIZE_MAX;
+    size_t image_3d_signed_index = SIZE_MAX;
+    if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
+      image_3d_unsigned_index = FindOrAddTextureBinding(
+          fetch_constant_index, xenos::FetchOpDimension::k3DOrStacked, false);
+      image_3d_signed_index = FindOrAddTextureBinding(fetch_constant_index,
+                                                      xenos::FetchOpDimension::k3DOrStacked, true);
+      if (image_3d_unsigned_index == SIZE_MAX || image_3d_signed_index == SIZE_MAX) {
         bindings_set_up = false;
       }
-      size_t image_3d_unsigned_index = SIZE_MAX;
-      size_t image_3d_signed_index = SIZE_MAX;
-      if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
-        image_3d_unsigned_index = FindOrAddTextureBinding(
-            fetch_constant_index, xenos::FetchOpDimension::k3DOrStacked, false);
-        image_3d_signed_index = FindOrAddTextureBinding(
-            fetch_constant_index, xenos::FetchOpDimension::k3DOrStacked, true);
-        if (image_3d_unsigned_index == SIZE_MAX || image_3d_signed_index == SIZE_MAX) {
-          bindings_set_up = false;
-        }
-      }
-      if (!bindings_set_up) {
-        StoreResult(instr.result, const_float_vectors_0[used_result_component_count - 1]);
-        return;
-      }
-      sampler = builder_->createLoad(sampler_bindings_[sampler_index].variable, spv::NoPrecision);
-      const TextureBinding& image_2d_array_unsigned_binding =
-          texture_bindings_[image_2d_array_unsigned_index];
-      image_2d_array_unsigned =
-          builder_->createLoad(image_2d_array_unsigned_binding.variable, spv::NoPrecision);
-      const TextureBinding& image_2d_array_signed_binding =
-          texture_bindings_[image_2d_array_signed_index];
-      image_2d_array_signed =
-          builder_->createLoad(image_2d_array_signed_binding.variable, spv::NoPrecision);
-      if (image_3d_unsigned_index != SIZE_MAX) {
-        const TextureBinding& image_3d_unsigned_binding =
-            texture_bindings_[image_3d_unsigned_index];
-        image_3d_unsigned =
-            builder_->createLoad(image_3d_unsigned_binding.variable, spv::NoPrecision);
-      }
-      if (image_3d_signed_index != SIZE_MAX) {
-        const TextureBinding& image_3d_signed_binding = texture_bindings_[image_3d_signed_index];
-        image_3d_signed = builder_->createLoad(image_3d_signed_binding.variable, spv::NoPrecision);
-      }
+    }
+    if (!bindings_set_up) {
+      StoreResult(instr.result, const_float_vectors_0[used_result_component_count - 1]);
+      return;
+    }
+    sampler = builder_->createLoad(sampler_bindings_[sampler_index].variable, spv::NoPrecision);
+    const TextureBinding& image_2d_array_unsigned_binding =
+        texture_bindings_[image_2d_array_unsigned_index];
+    image_2d_array_unsigned =
+        builder_->createLoad(image_2d_array_unsigned_binding.variable, spv::NoPrecision);
+    const TextureBinding& image_2d_array_signed_binding =
+        texture_bindings_[image_2d_array_signed_index];
+    image_2d_array_signed =
+        builder_->createLoad(image_2d_array_signed_binding.variable, spv::NoPrecision);
+    if (image_3d_unsigned_index != SIZE_MAX) {
+      const TextureBinding& image_3d_unsigned_binding = texture_bindings_[image_3d_unsigned_index];
+      image_3d_unsigned =
+          builder_->createLoad(image_3d_unsigned_binding.variable, spv::NoPrecision);
+    }
+    if (image_3d_signed_index != SIZE_MAX) {
+      const TextureBinding& image_3d_signed_binding = texture_bindings_[image_3d_signed_index];
+      image_3d_signed = builder_->createLoad(image_3d_signed_binding.variable, spv::NoPrecision);
     }
 
     f32 offset_values[3] = {};
-    if (instr.opcode != xenos::ucode::FetchOpcode::kGetTextureComputedLOD) {
-      const f32 rounding_offset = coordinate_snap ? 0.0f : kTextureCoordinateRoundingOffset;
-      switch (instr.dimension) {
-        case xenos::FetchOpDimension::k1D:
-          offset_values[0] = instr.attributes.offset_x + rounding_offset;
-          if (instr.opcode == xenos::ucode::FetchOpcode::kGetTextureWeights) {
-            offset_values[0] -= 0.5f;
-          }
-          break;
-        case xenos::FetchOpDimension::k2D:
-          offset_values[0] = instr.attributes.offset_x + rounding_offset;
-          offset_values[1] = instr.attributes.offset_y + rounding_offset;
-          if (instr.opcode == xenos::ucode::FetchOpcode::kGetTextureWeights) {
-            offset_values[0] -= 0.5f;
-            offset_values[1] -= 0.5f;
-          }
-          break;
-        case xenos::FetchOpDimension::k3DOrStacked:
-          offset_values[0] = instr.attributes.offset_x + rounding_offset;
-          offset_values[1] = instr.attributes.offset_y + rounding_offset;
-          offset_values[2] = instr.attributes.offset_z + rounding_offset;
-          if (instr.opcode == xenos::ucode::FetchOpcode::kGetTextureWeights) {
-            offset_values[0] -= 0.5f;
-            offset_values[1] -= 0.5f;
-            offset_values[2] -= 0.5f;
-          }
-          break;
-        case xenos::FetchOpDimension::kCube:
-          offset_values[0] = instr.attributes.offset_x + rounding_offset;
-          offset_values[1] = instr.attributes.offset_y + rounding_offset;
-          if (instr.opcode == xenos::ucode::FetchOpcode::kGetTextureWeights) {
-            offset_values[0] -= 0.5f;
-            offset_values[1] -= 0.5f;
-          } else {
-            offset_values[2] = instr.attributes.offset_z;
-          }
-          break;
+    if (instr.opcode == xenos::ucode::FetchOpcode::kTextureFetch) {
+      offset_values[0] = instr.attributes.offset_x;
+      if (instr.dimension != xenos::FetchOpDimension::k1D) {
+        offset_values[1] = instr.attributes.offset_y;
+      }
+      if (xenos::GetFetchOpDimensionComponentCount(instr.dimension) == 3) {
+        offset_values[2] = instr.attributes.offset_z;
       }
     }
     u32 offsets_not_zero = 0b000;
@@ -683,53 +648,37 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
       }
     }
 
-    u32 size_needed_components = 0b000;
+    u32 size_needed_components = offsets_not_zero;
     bool data_is_3d_needed = false;
-    if (instr.opcode == xenos::ucode::FetchOpcode::kGetTextureWeights) {
-      switch (instr.dimension) {
-        case xenos::FetchOpDimension::k1D:
-          size_needed_components |= used_result_nonzero_components & 0b0001;
-          break;
-        case xenos::FetchOpDimension::k2D:
-        case xenos::FetchOpDimension::kCube:
-          size_needed_components |= used_result_nonzero_components & 0b0011;
-          break;
-        case xenos::FetchOpDimension::k3DOrStacked:
-          size_needed_components |= used_result_nonzero_components & 0b0111;
-          break;
-      }
-    } else {
-      size_needed_components |= offsets_not_zero;
-      switch (instr.dimension) {
-        case xenos::FetchOpDimension::k1D:
-          if (instr.attributes.unnormalized_coordinates || coordinate_snap) {
-            size_needed_components |= 0b0001;
-          }
-          break;
-        case xenos::FetchOpDimension::k2D:
-          if (instr.attributes.unnormalized_coordinates || coordinate_snap) {
-            size_needed_components |= 0b0011;
-          }
-          break;
-        case xenos::FetchOpDimension::k3DOrStacked:
-          data_is_3d_needed = true;
-          if (instr.attributes.unnormalized_coordinates || coordinate_snap ||
-              !instr.IsVolumeFilterAlwaysLinear()) {
-            size_needed_components |= 0b0111;
-          } else {
-            size_needed_components |= 0b0100;
-          }
-          break;
-        case xenos::FetchOpDimension::kCube:
-          if (instr.attributes.unnormalized_coordinates || coordinate_snap) {
-            size_needed_components |= 0b0011;
-          }
-          if (instr.opcode == xenos::ucode::FetchOpcode::kGetTextureComputedLOD) {
-            size_needed_components |= 0b0001;
-          }
-          size_needed_components &= 0b0011;
-          break;
-      }
+    switch (instr.dimension) {
+      case xenos::FetchOpDimension::k1D:
+        if (instr.attributes.unnormalized_coordinates || coordinate_snap) {
+          size_needed_components |= 0b0001;
+        }
+        break;
+      case xenos::FetchOpDimension::k2D:
+        if (instr.attributes.unnormalized_coordinates || coordinate_snap) {
+          size_needed_components |= 0b0011;
+        }
+        break;
+      case xenos::FetchOpDimension::k3DOrStacked:
+        data_is_3d_needed = true;
+        if (instr.attributes.unnormalized_coordinates || coordinate_snap ||
+            !instr.IsVolumeFilterAlwaysLinear()) {
+          size_needed_components |= 0b0111;
+        } else {
+          size_needed_components |= 0b0100;
+        }
+        break;
+      case xenos::FetchOpDimension::kCube:
+        if (instr.attributes.unnormalized_coordinates || coordinate_snap) {
+          size_needed_components |= 0b0011;
+        }
+        if (instr.opcode == xenos::ucode::FetchOpcode::kGetTextureComputedLOD) {
+          size_needed_components |= 0b0001;
+        }
+        size_needed_components &= 0b0011;
+        break;
     }
     if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked && size_needed_components) {
       data_is_3d_needed = true;
@@ -883,14 +832,8 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
       }
     }
 
-    REX_ASSERT(!(instr.opcode == xenos::ucode::FetchOpcode::kGetTextureWeights &&
-                 (used_result_nonzero_components & 0b1000)));
-
-    u32 coordinates_needed_components =
-        instr.opcode == xenos::ucode::FetchOpcode::kGetTextureWeights
-            ? used_result_nonzero_components
-            : ((UINT32_C(1) << xenos::GetFetchOpDimensionComponentCount(instr.dimension)) - 1);
-    REX_ASSERT(coordinates_needed_components != 0);
+    const u32 coordinates_needed_components =
+        (UINT32_C(1) << xenos::GetFetchOpDimensionComponentCount(instr.dimension)) - 1;
     spv::Id coordinates_operand = GetOperandComponents(
         LoadOperandStorage(instr.operands[0]), instr.operands[0], coordinates_needed_components);
     spv::Id coordinates[] = {const_float_0, const_float_0, const_float_0};
@@ -945,7 +888,6 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
     spv::Id texture_resolution_scaled = spv::NoResult;
     u32 revert_resolution_scale_axes = GetTextureResolutionScaleAxes(
         scaled_texture_offsets_, draw_resolution_scale_x_, draw_resolution_scale_y_);
-    spv::Id const_texture_resolution_scale[] = {spv::NoResult, spv::NoResult};
     spv::Id const_texture_resolution_scale_reciprocal[] = {spv::NoResult, spv::NoResult};
     if (revert_resolution_scale_axes) {
       id_vector_temp_.clear();
@@ -960,69 +902,16 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                                 builder_->makeUintConstant(UINT32_C(1) << fetch_constant_index)),
           const_uint_0_);
       if (revert_resolution_scale_axes & 0b001) {
-        const_texture_resolution_scale[0] =
-            builder_->makeFloatConstant(static_cast<f32>(draw_resolution_scale_x_));
         const_texture_resolution_scale_reciprocal[0] =
             builder_->makeFloatConstant(1.0f / static_cast<f32>(draw_resolution_scale_x_));
       }
       if (revert_resolution_scale_axes & 0b010) {
-        const_texture_resolution_scale[1] =
-            builder_->makeFloatConstant(static_cast<f32>(draw_resolution_scale_y_));
         const_texture_resolution_scale_reciprocal[1] =
             builder_->makeFloatConstant(1.0f / static_cast<f32>(draw_resolution_scale_y_));
       }
     }
 
-    if (instr.opcode == xenos::ucode::FetchOpcode::kGetTextureWeights) {
-      u32 resolution_scaled_result_components =
-          used_result_nonzero_components & revert_resolution_scale_axes;
-      u32 resolution_scaled_coord_components =
-          instr.attributes.unnormalized_coordinates ? resolution_scaled_result_components : 0b000;
-      u32 resolution_scaled_size_components =
-          size_needed_components & resolution_scaled_result_components;
-      if (texture_resolution_scaled != spv::NoResult &&
-          (resolution_scaled_coord_components || resolution_scaled_size_components)) {
-        for (u32 i = 0; i < 2; ++i) {
-          if (resolution_scaled_coord_components & (UINT32_C(1) << i)) {
-            coordinates[i] = builder_->createTriOp(
-                spv::OpSelect, type_float, texture_resolution_scaled,
-                builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, coordinates[i],
-                                                   const_texture_resolution_scale[i]),
-                coordinates[i]);
-          }
-          if (resolution_scaled_size_components & (UINT32_C(1) << i)) {
-            REX_ASSERT(size[i] != spv::NoResult);
-            size[i] = builder_->createTriOp(
-                spv::OpSelect, type_float, texture_resolution_scaled,
-                builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, size[i],
-                                                   const_texture_resolution_scale[i]),
-                size[i]);
-          }
-        }
-      }
-
-      u32 coordinates_remaining_components = coordinates_needed_components;
-      u32 coordinate_component_index;
-      while (rex::bit_scan_forward(coordinates_remaining_components, &coordinate_component_index)) {
-        coordinates_remaining_components &= ~(UINT32_C(1) << coordinate_component_index);
-        spv::Id result_component = coordinates[coordinate_component_index];
-        if (!instr.attributes.unnormalized_coordinates) {
-          spv::Id size_component = size[coordinate_component_index];
-          REX_ASSERT(size_component != spv::NoResult);
-          result_component = builder_->CreateNoContractionBinOp(spv::OpFMul, type_float,
-                                                                result_component, size_component);
-        }
-        f32 component_offset = offset_values[coordinate_component_index];
-        if (component_offset != 0.0f) {
-          result_component =
-              builder_->CreateNoContractionBinOp(spv::OpFAdd, type_float, result_component,
-                                                 builder_->makeFloatConstant(component_offset));
-        }
-        result_component = builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
-                                                            GLSLstd450Fract, result_component);
-        result[coordinate_component_index] = result_component;
-      }
-    } else {
+    {
       CubeFace cube_face = {};
       for (u32 i = 0; i <= static_cast<u32>(instr.dimension != xenos::FetchOpDimension::k1D); ++i) {
         spv::Id& coordinate_ref = coordinates[i];
@@ -2478,9 +2367,21 @@ void SPIRVShaderTranslator::LoadTextureWeights(const ParsedTextureFetchInstructi
 
   fetch::TexelCoordinateCodeEmitter coordinate_emitter(emitter);
   const spv::Id bits = emitter.Bits(coordinates);
-  const auto texel_coordinate =
-      coordinate_emitter.Coordinate(bits, size, clamp_mode, is_unnormalized);
-  const spv::Id weight = coordinate_emitter.LinearWeight(texel_coordinate, size, clamp_mode);
+  const bool is_cube = instr.dimension == xenos::FetchOpDimension::kCube;
+  auto texel_coordinate =
+      is_cube ? coordinate_emitter.FaceCoordinate(bits, size, clamp_mode, is_unnormalized)
+              : coordinate_emitter.Coordinate(bits, size, clamp_mode, is_unnormalized);
+  const std::array<u32, 3> offsets = instr.GetWeightOffsets(axes);
+  if (offsets != std::array<u32, 3>{}) {
+    const spv::Id offset = for_axes(
+        type_uint_axes, [&](u32 axis) { return builder_->makeUintConstant(offsets[axis]); });
+    texel_coordinate = coordinate_emitter.AddOffset(texel_coordinate, offset);
+  }
+  // The coordinates of every cube map clamp to the face.
+  const spv::Id weight_clamp_mode =
+      is_cube ? emitter.Constant(std::to_underlying(xenos::ClampMode::kClampToHalfway))
+              : clamp_mode;
+  const spv::Id weight = coordinate_emitter.LinearWeight(texel_coordinate, size, weight_clamp_mode);
   const spv::Id weight_float = builder_->createUnaryOp(spv::OpConvertUToF, type_float_axes, weight);
 
   spv::Id is_linear = spv::NoResult;

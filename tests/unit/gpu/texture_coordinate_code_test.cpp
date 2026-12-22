@@ -157,3 +157,79 @@ REX_TEST_CASE("The weight steps give the console's getWeights results (T-GETWEIG
   CHECK(layer_mode_records.size() == 7);
   CHECK(!e.IsMisused());
 }
+
+REX_TEST_CASE("An offset adds to the texel coordinate with its sign", "[gpu]") {
+  CPUCodeEmitter e;
+  fetch::TexelCoordinateCodeEmitter coordinates(e);
+  u32 different = 0;
+  for (const i32 texels : {0, 1, 31, 32, 63, 64, 511, 512, 513, 0x40000000}) {
+    for (const bool is_negative : {false, true}) {
+      for (i32 offset = -512; offset <= 480; offset += 32) {
+        const i64 value = is_negative ? -i64{texels} : i64{texels};
+        const auto sum = coordinates.AddOffset({static_cast<u32>(texels), u32{is_negative}},
+                                               static_cast<u32>(offset));
+        const i64 actual = sum.is_negative ? -i64{sum.magnitude} : i64{sum.magnitude};
+        different += static_cast<u32>(actual != value + offset);
+      }
+    }
+  }
+  CHECK(different == 0);
+  CHECK(!e.IsMisused());
+}
+
+REX_TEST_CASE("The offset steps give the console's getWeights results (T-WEIGHTOFFSET)", "[gpu]") {
+  const rex::test::ConsoleRecords records = rex::test::ReadConsoleRecords("T-WEIGHTOFFSET.txt");
+  REQUIRE(records.columns ==
+          "width,height,depth,mode,layer_mode,offset_x,offset_y,offset_z,x,y,z,wx,wy,wz");
+  CPUCodeEmitter e;
+  fetch::TexelCoordinateCodeEmitter coordinates(e);
+  u32 matched = 0;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    bool is_equal = true;
+    for (u32 axis = 0; axis < 3; ++axis) {
+      const u32 size = record[axis];
+      u32 weight = 0;
+      if (size) {
+        const u32 mode = record[axis == 2 ? 4 : 3];
+        const auto coordinate = coordinates.Coordinate(record[8 + axis], size, mode, false);
+        const auto sum = coordinates.AddOffset(coordinate, record[5 + axis] * 32);
+        weight = coordinates.LinearWeight(sum, size, mode);
+      }
+      is_equal &= std::bit_cast<u32>(static_cast<f32>(weight) / 64.0f) == record[11 + axis];
+    }
+    if (!is_equal) {
+      UNSCOPED_INFO("record " << i);
+    }
+    matched += static_cast<u32>(is_equal);
+  }
+  CHECK(matched == records.count);
+  CHECK(!e.IsMisused());
+}
+
+REX_TEST_CASE("The face steps give the console's getWeights results of cube maps (T-WEIGHTCUBE)",
+              "[gpu]") {
+  const rex::test::ConsoleRecords records = rex::test::ReadConsoleRecords("T-WEIGHTCUBE.txt");
+  REQUIRE(records.columns == "size,linear,mode,s,t,wx,wy,wz");
+  constexpr u32 kClampToHalfway = 4;
+  CPUCodeEmitter e;
+  fetch::TexelCoordinateCodeEmitter coordinates(e);
+  u32 matched = 0;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    const u32 size = record[0];
+    bool is_equal = record[7] == 0;
+    for (u32 axis = 0; axis < 2; ++axis) {
+      const auto coordinate = coordinates.FaceCoordinate(record[3 + axis], size, record[2], false);
+      const u32 weight = coordinates.LinearWeight(coordinate, size, kClampToHalfway);
+      const u32 expected = record[1] ? weight : 0;
+      is_equal &= std::bit_cast<u32>(static_cast<f32>(expected) / 64.0f) == record[5 + axis];
+    }
+    if (!is_equal) {
+      UNSCOPED_INFO("record " << i);
+    }
+    matched += static_cast<u32>(is_equal);
+  }
+  CHECK(matched == records.count);
+  CHECK(!e.IsMisused());
+}

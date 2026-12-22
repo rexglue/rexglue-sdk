@@ -462,14 +462,18 @@ struct ParsedTextureFetchInstruction {
            filter != xenos::TextureFilter::kUseFetchConst;
   }
   /**
-   * Whether getWeights takes the integer steps of fetch::TexelCoordinateCodeEmitter. With an offset
-   * on one of the axes, bits 0 to 2 for X to Z, and for a cube map it takes float arithmetic.
+   * The offsets that getWeights adds to the texel coordinates of axes, bits 0 to 2 for X to Z, as
+   * signed numbers of 1/64 of a texel. The offsets of the other axes are 0.
    */
-  bool HasIntegerWeights(u32 axes) const {
-    return dimension != xenos::FetchOpDimension::kCube &&
-           (!(axes & 0b001) || attributes.offset_x == 0.0f) &&
-           (!(axes & 0b010) || attributes.offset_y == 0.0f) &&
-           (!(axes & 0b100) || attributes.offset_z == 0.0f);
+  std::array<u32, 3> GetWeightOffsets(u32 axes) const {
+    const f32 offsets[] = {attributes.offset_x, attributes.offset_y, attributes.offset_z};
+    std::array<u32, 3> weight_offsets = {};
+    for (u32 axis = 0; axis < 3; ++axis) {
+      if ((axes >> axis) & 1) {
+        weight_offsets[axis] = static_cast<u32>(static_cast<i32>(offsets[axis] * 64.0f));
+      }
+    }
+    return weight_offsets;
   }
 
   void Disassemble(string::StringBuffer* out) const;

@@ -37,7 +37,10 @@ namespace rex::gpu::fetch {
  *   is the floor of t, the second tap is the next texel, and the weight of the second tap is the
  *   fraction of t in 64ths.
  * - getWeights returns the weight of the second tap with the sign of the coordinate kept under
- *   clamp mode 5.
+ *   clamp mode 5. The offset of the instruction adds to the texel coordinate after the cut to 1/64
+ *   and before the clamp.
+ * - getWeights of a cube map takes 1 to 2 as the range of the face on both axes, and clamps the
+ *   texel coordinate to 0 and the size under every clamp mode.
  *
  * A texel coordinate is a magnitude in 64ths of a texel and a sign, so an axis of 2^24 texels
  * stays inside 32 bits. Under clamp mode 0 the whole part of a normalized coordinate is left out,
@@ -56,9 +59,9 @@ namespace rex::gpu::fetch {
  * - Value Select(Value condition, Value if_true, Value if_false);
  * - Value Logical(alu::BoolOp, Value, Value) for bools.
  *
- * The steps use alu::IntOp kAnd, kOr, kShiftLeft, kShiftRight, kAdd, kSubtract, kMultiplyHigh and
- * kMin, and alu::IntCompare kEqual, kNotEqual, kLess and kGreater. Every shift is below 32, and no
- * step is a float operation.
+ * The steps use alu::IntOp kAnd, kOr, kXor, kShiftLeft, kShiftRight, kAdd, kSubtract, kMultiplyHigh
+ * and kMin, and alu::IntCompare kEqual, kNotEqual, kLess and kGreater. Every shift is below 32, and
+ * no step is a float operation.
  *
  * @tparam Emitter The emitter of a shader translator, or one that calculates on the CPU.
  */
@@ -173,6 +176,55 @@ class TexelCoordinateCodeEmitter {
     const Value is_even = e_.Compare(alu::IntCompare::kEqual, mode_bit_0, zero);
     const Value counts_texels = e_.Logical(alu::BoolOp::kAnd, is_above_repeat, is_even);
     const Value magnitude = e_.Select(counts_texels, texels, normalized);
+    return {magnitude, is_negative};
+  }
+
+  /**
+   * Emits the texel coordinate of one axis within the face of a cube map, whose coordinates are 1
+   * to 2. It is not clamped to the face.
+   *
+   * @param bits The float32 bits of the coordinate that the fetch instruction reads.
+   * @param size The texel count of the axis, 1 to 2^24.
+   * @param clamp_mode The clamp mode of the axis, 0 to 7.
+   * @param is_unnormalized True when the fetch instruction takes unnormalized coordinates.
+   * @return The texel coordinate from the start of the face.
+   */
+  TexelCoordinate FaceCoordinate(Value bits, Value size, Value clamp_mode, bool is_unnormalized) {
+    // Clamp modes 0 and 1 leave out the whole part, and clamp mode 3 reads the same coordinates.
+    const Value is_repeated = IsWith(alu::IntCompare::kLess, clamp_mode, 2);
+    const Value mode_3 = e_.Constant(3);
+    const Value whole_mode = e_.Select(is_repeated, mode_3, clamp_mode);
+    const TexelCoordinate coordinate = Coordinate(bits, size, whole_mode, is_unnormalized);
+    const Value size_in_64ths = With(alu::IntOp::kShiftLeft, size, 6);
+    const Value zero = e_.Constant(0);
+    const Value face_start = e_.Int(alu::IntOp::kSubtract, zero, size_in_64ths);
+    return AddOffset(coordinate, face_start);
+  }
+
+  /**
+   * Emits the sum of a texel coordinate and an offset.
+   *
+   * @param coordinate The texel coordinate of the axis.
+   * @param offset The offset in 64ths of a texel, a signed number.
+   * @return The texel coordinate of the sum.
+   */
+  TexelCoordinate AddOffset(const TexelCoordinate& coordinate, Value offset) {
+    const Value zero = e_.Constant(0);
+    const Value negated_offset = e_.Int(alu::IntOp::kSubtract, zero, offset);
+    // The offset along the sign of the coordinate. Against it, it can reach past 0.
+    const Value along = e_.Select(coordinate.is_negative, negated_offset, offset);
+    const Value against = e_.Int(alu::IntOp::kSubtract, zero, along);
+    const Value is_against = IsWith(alu::IntCompare::kGreater, along, 0x7FFFFFFF);
+    const Value is_shorter = e_.Compare(alu::IntCompare::kLess, coordinate.magnitude, against);
+    const Value is_past_zero = e_.Logical(alu::BoolOp::kAnd, is_against, is_shorter);
+    const Value sum = e_.Int(alu::IntOp::kAdd, coordinate.magnitude, along);
+    const Value negated_sum = e_.Int(alu::IntOp::kSubtract, zero, sum);
+    const Value magnitude = e_.Select(is_past_zero, negated_sum, sum);
+    const Value one = e_.Constant(1);
+    const Value sign = e_.Select(coordinate.is_negative, one, zero);
+    const Value sign_change = e_.Select(is_past_zero, one, zero);
+    const Value new_sign = e_.Int(alu::IntOp::kXor, sign, sign_change);
+    const Value is_negative = e_.Compare(alu::IntCompare::kNotEqual, new_sign, zero);
     return {magnitude, is_negative};
   }
 

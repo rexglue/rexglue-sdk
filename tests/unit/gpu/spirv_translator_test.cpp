@@ -2814,23 +2814,11 @@ REX_TEST_CASE("getWeights of resolution scaled textures is between host texels w
       TranslateResolutionScaled(FetchOpcode::kGetTextureWeights, 2, true);
   const std::vector<u32> unscaled =
       TranslateResolutionScaled(FetchOpcode::kGetTextureWeights, 2, false);
-  const SPIRVValueGraph graph(scaled);
   CHECK(SystemConstantAccesses(scaled, "textures_resolution_scaled").size() == 1);
-  // The size of both axes by the scale.
-  CHECK(graph
-            .Results(spv::OpFMul,
-                     [&](const u32* op) {
-                       return graph.ConstantBits(op[4]) == std::bit_cast<u32>(2.0f);
-                     })
-            .size() == 2);
+  // The scale of the size of each axis.
+  CHECK(ConstantSelections(SPIRVValueGraph(scaled), 2, 1).size() == 2);
   CHECK(SystemConstantAccesses(unscaled, "textures_resolution_scaled").empty());
-  const SPIRVValueGraph unscaled_graph(unscaled);
-  CHECK(unscaled_graph
-            .Results(spv::OpFMul,
-                     [&](const u32* op) {
-                       return unscaled_graph.ConstantBits(op[4]) == std::bit_cast<u32>(2.0f);
-                     })
-            .empty());
+  CHECK(ConstantSelections(SPIRVValueGraph(unscaled), 2, 1).empty());
 }
 
 namespace {
@@ -2908,19 +2896,25 @@ REX_TEST_CASE("SPIR-V getWeights computes the weights in integers", "[gpu]") {
   }
 }
 
-REX_TEST_CASE("SPIR-V getWeights of cube maps and with offsets computes the weights in floats",
+REX_TEST_CASE("SPIR-V getWeights of cube maps and with offsets computes the weights in integers",
               "[gpu]") {
-  for (const WeightsFetch& weights :
-       {WeightsFetch{.dimension = rex::xenos::FetchOpDimension::kCube},
-        WeightsFetch{.offset_y = 1}}) {
+  using rex::xenos::FetchOpDimension;
+  const auto count_sign_changes = [](const WeightsFetch& weights) {
     const std::vector<u32> words = TranslateWeights(weights);
-    CHECK(CountOps(words, spv::OpUMulExtended) == 0);
-    CHECK(CountGLSL(words, GLSLstd450Fract) == 2);
-  }
+    CHECK(CountOps(words, spv::OpUMulExtended) == 1);
+    CHECK(CountGLSL(words, GLSLstd450Fract) == 0);
+    CHECK(ConstantMultiples(SPIRVValueGraph(words), 1.0f / 64.0f).size() ==
+          (weights.dimension == FetchOpDimension::k1D ? 1u : 2u));
+    return CountOps(words, spv::OpBitwiseXor);
+  };
+  // Each offset changes the sign of the coordinate once. The start of a cube map face is one.
+  const auto plain = count_sign_changes({});
+  CHECK(count_sign_changes({.offset_y = 1}) == plain + 1);
+  CHECK(count_sign_changes({.dimension = FetchOpDimension::kCube}) == plain + 1);
+  CHECK(count_sign_changes({.dimension = FetchOpDimension::kCube, .offset_y = 1}) == plain + 2);
   // A 1D texture has no Y axis.
-  const std::vector<u32> words =
-      TranslateWeights({.dimension = rex::xenos::FetchOpDimension::k1D, .offset_y = 1});
-  CHECK(CountOps(words, spv::OpUMulExtended) == 1);
+  CHECK(count_sign_changes({.dimension = FetchOpDimension::k1D, .offset_y = 1}) ==
+        count_sign_changes({.dimension = FetchOpDimension::k1D}));
 }
 
 REX_TEST_CASE("SPIR-V getWeights multiplies the integer sizes by the resolution scale", "[gpu]") {

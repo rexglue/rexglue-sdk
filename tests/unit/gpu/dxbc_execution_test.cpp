@@ -222,8 +222,10 @@ struct FetchOptions {
   bool unnormalized = false;
   bool use_computed_lod = true;
   bool use_register_gradients = false;
-  /** In 1/2 texel steps. */
+  /** In 1/2 texel steps, for every axis. */
   i32 offset = 0;
+  /** Added to offset, one for each axis. */
+  std::array<i32, 3> axis_offsets = {};
 };
 
 /** A fetch of r1 from r0 with tf0. */
@@ -236,11 +238,13 @@ corpus::Instruction Fetch(const FetchOptions& options) {
       (FilterBits(options.mag_filter) << 12) | (FilterBits(options.min_filter) << 14) |
       (FilterBits(options.mip_filter) << 16) | (FilterBits(options.vol_mag_filter) << 24) |
       (FilterBits(options.vol_min_filter) << 26) | (u32{options.use_computed_lod} << 28);
-  const u32 offset = static_cast<u32>(options.offset) & 0b11111;
+  const auto get_offset = [&](u32 axis) {
+    return static_cast<u32>(options.offset + options.axis_offsets[axis]) & 0b11111;
+  };
   fetch.words[2] = u32{options.use_register_gradients} |
                    (std::to_underlying(rex::xenos::SampleLocation::kCenter) << 1) |
-                   (std::to_underlying(options.dimension) << 14) | (offset << 16) | (offset << 21) |
-                   (offset << 26);
+                   (std::to_underlying(options.dimension) << 14) | (get_offset(0) << 16) |
+                   (get_offset(1) << 21) | (get_offset(2) << 26);
   return fetch;
 }
 
@@ -1260,27 +1264,163 @@ REX_TEST_CASE("DXBC getWeights takes unnormalized coordinates and the size of a 
   CHECK(!emitter.IsMisused());
 }
 
-REX_TEST_CASE("DXBC getWeights with an offset or of a cube map computes the weights in floats",
-              "[gpu]") {
+REX_TEST_CASE("DXBC getWeights adds the offsets as the console does (T-WEIGHTOFFSET)", "[gpu]") {
   REQUIRE_WARP(device);
-  std::vector<WARPDraw> draws(1);
-  draws[0].fetch = MakeFetch(8, 8);
-  draws[0].constants[0] = {0.5f, 0.25f, 0.0f, 0.0f};
-  FetchOptions offset;
-  offset.opcode = ucode::FetchOpcode::kGetTextureWeights;
-  offset.offset = 1;
-  FetchOptions cube;
-  cube.opcode = ucode::FetchOpcode::kGetTextureWeights;
-  cube.dimension = FetchOpDimension::kCube;
-  constexpr f32 kRounding = rex::gpu::kTextureCoordinateRoundingOffset;
-  for (const auto& [fetch, expected] :
-       {std::pair(offset, kRounding), std::pair(cube, 0.5f + kRounding)}) {
+  const rex::test::ConsoleRecords records = rex::test::ReadConsoleRecords("T-WEIGHTOFFSET.txt");
+  REQUIRE(records.columns ==
+          "width,height,depth,mode,layer_mode,offset_x,offset_y,offset_z,x,y,z,wx,wy,wz");
+  // The records that one shader fetches, by the depth and the offsets.
+  std::map<std::array<u32, 4>, std::vector<size_t>> groups;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    groups[{record[2], record[5], record[6], record[7]}].push_back(i);
+  }
+  for (const auto& [key, indices] : groups) {
+    const auto [depth, offset_x, offset_y, offset_z] = key;
+    std::vector<WARPDraw> draws;
+    for (const size_t index : indices) {
+      const std::span<const u32> record = records.GetRecord(index);
+      WARPDraw draw;
+      draw.fetch = MakeFetch(record[0], record[1]);
+      draw.fetch.mag_filter = TextureFilter::kLinear;
+      draw.fetch.clamp_x = static_cast<ClampMode>(record[3]);
+      draw.fetch.clamp_y = static_cast<ClampMode>(record[3]);
+      draw.fetch.clamp_z = static_cast<ClampMode>(record[4]);
+      if (depth) {
+        draw.fetch.stacked = 1;
+        draw.fetch.size_2d.stack_depth = depth - 1;
+        draw.fetch.vol_mag_filter = 1;
+      }
+      draw.constants[0] = {std::bit_cast<f32>(record[8]), std::bit_cast<f32>(record[9]),
+                           std::bit_cast<f32>(record[10]), 0.0f};
+      draws.push_back(draw);
+    }
+    FetchOptions fetch;
+    fetch.opcode = ucode::FetchOpcode::kGetTextureWeights;
+    fetch.dimension = depth ? FetchOpDimension::k3DOrStacked : FetchOpDimension::k2D;
+    fetch.axis_offsets = {static_cast<i32>(offset_x), static_cast<i32>(offset_y),
+                          static_cast<i32>(offset_z)};
     const auto results =
         Draw(device,
              corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
              draws);
-    CHECK(results[0][0] == Float4{expected, expected, 0.0f, 0.0f});
+    for (size_t i = 0; i < draws.size(); ++i) {
+      const std::span<const u32> record = records.GetRecord(indices[i]);
+      CAPTURE(indices[i], results[i][0]);
+      CHECK(std::bit_cast<std::array<u32, 4>>(results[i][0]) ==
+            std::array<u32, 4>{record[11], record[12], record[13], 0});
+    }
   }
+}
+
+REX_TEST_CASE("DXBC getWeights of cube maps clamps to the face as the console does (T-WEIGHTCUBE)",
+              "[gpu]") {
+  REQUIRE_WARP(device);
+  const rex::test::ConsoleRecords records = rex::test::ReadConsoleRecords("T-WEIGHTCUBE.txt");
+  REQUIRE(records.columns == "size,linear,mode,s,t,wx,wy,wz");
+  std::vector<WARPDraw> draws;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    WARPDraw draw;
+    draw.fetch = MakeFetch(record[0], record[0]);
+    draw.fetch.dimension = DataDimension::kCube;
+    draw.fetch.mag_filter = record[1] ? TextureFilter::kLinear : TextureFilter::kPoint;
+    draw.fetch.clamp_x = static_cast<ClampMode>(record[2]);
+    draw.fetch.clamp_y = static_cast<ClampMode>(record[2]);
+    draw.constants[0] = {std::bit_cast<f32>(record[3]), std::bit_cast<f32>(record[4]), 0.0f, 0.0f};
+    draws.push_back(draw);
+  }
+  FetchOptions fetch;
+  fetch.opcode = ucode::FetchOpcode::kGetTextureWeights;
+  fetch.dimension = FetchOpDimension::kCube;
+  const auto results = Draw(
+      device, corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
+      draws);
+  for (size_t i = 0; i < draws.size(); ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    CAPTURE(i, results[i][0]);
+    CHECK(std::bit_cast<std::array<u32, 4>>(results[i][0]) ==
+          std::array<u32, 4>{record[5], record[6], record[7], 0});
+  }
+}
+
+REX_TEST_CASE("DXBC getWeights with offsets gives the weights of the CPU steps", "[gpu]") {
+  REQUIRE_WARP(device);
+  constexpr u32 kSize = 16;
+  constexpr u32 kScale = 3;
+  constexpr std::array<i32, 3> kOffsets = {-3, 5, 1};
+  constexpr f32 kCoordinates[] = {0.0f, 0.03f, 0.7109375f, 1.0f,  1.37f, 1.96f,
+                                  2.5f, 15.4f, 17.25f,     31.8f, 100.4f};
+  rex::test::CPUCodeEmitter emitter;
+  rex::gpu::fetch::TexelCoordinateCodeEmitter coordinates(emitter);
+  WARPTexture texture;
+  texture.texel = [](u32, u32, u32) { return Float4{}; };
+  for (const DataDimension dimension : {DataDimension::k1D, DataDimension::k2DOrStacked,
+                                        DataDimension::k3D, DataDimension::kCube}) {
+    const bool is_cube = dimension == DataDimension::kCube;
+    const u32 axis_count = is_cube ? 2 : std::to_underlying(dimension) + 1;
+    std::vector<WARPDraw> draws;
+    for (u32 mode = 0; mode < 8; ++mode) {
+      for (const f32 magnitude : kCoordinates) {
+        for (const f32 coordinate : {magnitude, -magnitude}) {
+          WARPDraw draw;
+          draw.fetch = MakeFetch(kSize, kSize);
+          draw.fetch.dimension = dimension;
+          if (dimension == DataDimension::k1D) {
+            draw.fetch.size_1d.width = kSize - 1;
+          } else if (dimension == DataDimension::k3D) {
+            draw.fetch.size_3d.width = kSize - 1;
+            draw.fetch.size_3d.height = kSize - 1;
+            draw.fetch.size_3d.depth = kSize - 1;
+          }
+          draw.fetch.clamp_x = static_cast<ClampMode>(mode);
+          draw.fetch.clamp_y = static_cast<ClampMode>(mode);
+          draw.fetch.clamp_z = static_cast<ClampMode>(mode);
+          draw.fetch.mag_filter = TextureFilter::kLinear;
+          draw.fetch.vol_mag_filter = 1;
+          draw.constants[0] = {coordinate, coordinate, coordinate, 0.0f};
+          draws.push_back(draw);
+        }
+      }
+    }
+    for (const bool unnormalized : {false, true}) {
+      FetchOptions fetch;
+      fetch.opcode = ucode::FetchOpcode::kGetTextureWeights;
+      fetch.dimension = static_cast<FetchOpDimension>(std::to_underlying(dimension));
+      fetch.unnormalized = unnormalized;
+      fetch.axis_offsets = kOffsets;
+      const std::vector<u32> words =
+          corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)});
+      for (const bool resolution_scaled : {false, true}) {
+        texture.resolution_scaled = resolution_scaled;
+        Options options;
+        options.scale = kScale;
+        const auto results = Draw(device, words, draws, 1, 1, &texture, options);
+        for (size_t i = 0; i < draws.size(); ++i) {
+          const u32 mode = std::to_underlying(ClampMode{draws[i].fetch.clamp_x});
+          const bool is_in_texels = unnormalized && (mode == 2 || mode == 4 || mode == 6);
+          Float4 expected = {};
+          for (u32 axis = 0; axis < axis_count; ++axis) {
+            const u32 scale = resolution_scaled && axis < 2 ? kScale : 1;
+            const u32 size = kSize * scale;
+            const u32 bits = std::bit_cast<u32>(draws[i].constants[0][axis] *
+                                                static_cast<f32>(is_in_texels ? scale : 1));
+            const auto coordinate = is_cube
+                                        ? coordinates.FaceCoordinate(bits, size, mode, unnormalized)
+                                        : coordinates.Coordinate(bits, size, mode, unnormalized);
+            const auto sum =
+                coordinates.AddOffset(coordinate, static_cast<u32>(kOffsets[axis] * 32));
+            const u32 weight = coordinates.LinearWeight(sum, size, is_cube ? 4 : mode);
+            expected[axis] = static_cast<f32>(weight) / 64.0f;
+          }
+          CAPTURE(static_cast<u32>(dimension), draws[i].constants[0][0], mode, unnormalized,
+                  resolution_scaled);
+          CHECK(results[i][0] == expected);
+        }
+      }
+    }
+  }
+  CHECK(!emitter.IsMisused());
 }
 
 REX_TEST_CASE("DXBC 3D fetches filter the depth apart from the slices", "[gpu]") {
