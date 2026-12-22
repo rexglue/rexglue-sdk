@@ -555,7 +555,7 @@ enum class LevelBlendRule : u8 {
  * - AddLevel cuts it to the bits of LaneBits and adds it to the blends before it. Of two mip levels
  *   or several taps each blend times the product of the weights of its mip level and its tap is cut
  *   to 11 fraction bits. Of two layers each blend times its weight is cut to 11 fraction bits,
- * after the weight of the mip level and the tap.
+ *   after the weight of the mip level and the tap.
  *
  * Every cut is toward minus infinity.
  *

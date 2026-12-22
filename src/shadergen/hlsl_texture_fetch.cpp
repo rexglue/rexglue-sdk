@@ -235,6 +235,7 @@ HLSLTexelFields EmitHLSLTexelFields(HLSLShaderTranslator::ALUCodeEmitter& e) {
   fields.exponent_bias = EmitHLSLFetchField(e, fetch::kTextureExponentBiasField);
   fields.border_color = EmitHLSLFetchField(e, fetch::kTextureBorderFields[0]);
   fields.force_alpha = EmitHLSLFetchField(e, fetch::kTextureBorderFields[1]);
+  fields.border_size = EmitHLSLFetchField(e, fetch::kTextureBorderSizeField);
   return fields;
 }
 

@@ -50,6 +50,8 @@ struct HLSLTexelFields {
   Value exponent_bias;
   Value border_color;
   Value force_alpha;
+  /** 1 for a texture that holds a border of one texel, else 0. */
+  Value border_size;
 };
 
 /**

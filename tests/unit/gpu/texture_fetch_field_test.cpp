@@ -108,6 +108,7 @@ REX_TEST_CASE("The fetch constant field steps read every field of a texture fetc
     check(fetch::kTextureFilterFields[1], static_cast<u32>(constant.min_filter));
     check(fetch::kTextureFilterFields[2], static_cast<u32>(constant.mip_filter));
     check(fetch::kTextureFilterFields[3], static_cast<u32>(constant.aniso_filter));
+    check(fetch::kTextureBorderSizeField, constant.border_size);
     check(fetch::kTextureVolumeFilterFields[0], constant.vol_mag_filter);
     check(fetch::kTextureVolumeFilterFields[1], constant.vol_min_filter);
     check(fetch::kTextureMipLimitFields[0], constant.mip_min_level);

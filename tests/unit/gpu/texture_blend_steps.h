@@ -52,13 +52,17 @@ inline LinearAxisTaps GetLinearAxisTaps(CPUCodeEmitter& e, u32 bits, u32 size, u
 /**
  * The four components of a fetch of one mip level, before the exponent bias and the swizzle.
  *
+ * @param layers The taps of one layer, or of the two layers of a blend.
+ * @param layer_weights The weight of each layer in 64ths.
  * @param positions The result of TexelDecodeCodeEmitter::PositionOffset for each tap, or the texel
  *     of the tap in its block.
  */
-inline std::array<u32, 4> BlendTaps(CPUCodeEmitter& e, const gpu::fetch::TextureFormatRow& row,
-                                    const TapBlender::Taps& taps, std::span<const u32, 4> positions,
-                                    std::span<const u32, 4> signs, u32 number_mode,
-                                    u32 border_color = 0, u32 force_alpha = 0) {
+inline std::array<u32, 4> BlendLayers(CPUCodeEmitter& e, const gpu::fetch::TextureFormatRow& row,
+                                      std::span<const TapBlender::Taps> layers,
+                                      std::span<const u32> layer_weights,
+                                      std::span<const u32, 4> positions,
+                                      std::span<const u32, 4> signs, u32 number_mode,
+                                      u32 border_color, u32 force_alpha) {
   TapBlender blender(e);
   TapBlender::Decoder decoder(e);
   gpu::fetch::LevelBlendCodeEmitter levels(e);
@@ -77,23 +81,38 @@ inline std::array<u32, 4> BlendTaps(CPUCodeEmitter& e, const gpu::fetch::Texture
     for (size_t tap = 0; tap < offsets.size(); ++tap) {
       offsets[tap] = decoder.GetComponentOffset(row.decode_class, component, positions[tap]);
     }
-    std::array<u32, 4> channels = {};
-    if (rule == gpu::fetch::LevelBlendRule::kLane) {
-      channels = blender.GetChannels(row.decode_class, taps, offsets, fields[component]);
-    }
     const auto source = blender.GetSource(component, row.sign_components[component], fields, signs);
-    const auto operands =
-        blender.LevelComponent(level_class, taps, channels, offsets, fields[component], gamma_curve,
-                               component, source, lanes, number_mode);
-    const std::array<u32, 4> zero = {};
-    const std::array<u32, 4> bytes = levels.Bytes(operands.words, taps.weights, operands.is_signed);
-    const std::array<u32, 4> sums =
-        levels.AddLevel(zero, bytes, operands.bits, {64, 0, 0}, {64, 0});
+    const u32 is_blended = layers.size() > 1 ? 1 : 0;
+    std::array<u32, 4> sums = {};
+    for (size_t layer = 0; layer < layers.size(); ++layer) {
+      const TapBlender::Taps& taps = layers[layer];
+      std::array<u32, 4> channels = {};
+      if (rule == gpu::fetch::LevelBlendRule::kLane) {
+        channels = blender.GetChannels(row.decode_class, taps, offsets, fields[component]);
+      }
+      const auto operands =
+          blender.LevelComponent(level_class, taps, channels, offsets, fields[component],
+                                 gamma_curve, component, source, lanes, number_mode);
+      const std::array<u32, 4> bytes =
+          levels.Bytes(operands.words, taps.weights, operands.is_signed);
+      sums = levels.AddLevel(sums, bytes, operands.bits, {64, 0, 0},
+                             {layer_weights[layer], is_blended});
+    }
     result[component] =
         blender.LevelResult(rule, static_cast<u32>(row.decode_class), sums, fields[component],
-                            gamma_curve, source, lanes, 0, number_mode);
+                            gamma_curve, source, lanes, is_blended, number_mode);
   }
   return result;
+}
+
+/** The four components of a fetch of one layer of one mip level. */
+inline std::array<u32, 4> BlendTaps(CPUCodeEmitter& e, const gpu::fetch::TextureFormatRow& row,
+                                    const TapBlender::Taps& taps, std::span<const u32, 4> positions,
+                                    std::span<const u32, 4> signs, u32 number_mode,
+                                    u32 border_color = 0, u32 force_alpha = 0) {
+  constexpr u32 kFullWeight = 64;
+  return BlendLayers(e, row, {&taps, 1}, {&kFullWeight, 1}, positions, signs, number_mode,
+                     border_color, force_alpha);
 }
 
 /** The four components of a point fetch, before the border, the exponent bias and the swizzle. */

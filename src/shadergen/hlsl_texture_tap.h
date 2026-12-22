@@ -27,9 +27,10 @@ namespace rex::gpu {
  *   dimension, and it is the same for every vertex or pixel of a draw. The view holds the stored
  *   bits of a texel, or of the unit that holds it, as unsigned integers. Mip level i of the view
  *   holds the texels of level i of the fetch constant, and the level count of the view limits the
- *   levels. `offset` is the offset of the instruction in halves of a texel. The offset, the
- *   instruction bias and the gradients are integers or float bits, as RenderTextureLODFunctions
- *   gives them.
+ *   levels. With the border size bit of the fetch constant, texel 0 of an axis of a level is its
+ *   border texel, except for the layers of a stacked texture and the faces of a cube map.
+ *   `offset` is the offset of the instruction in halves of a texel. The offset, the instruction
+ *   bias and the gradients are integers or float bits, as RenderTextureLODFunctions gives them.
  * - `rexFetchBits` holds the steps of both, with the float32 bits of the result in `x` to `w`. It
  * is not inlined, so the size of a shader does not grow with the count of its fetches.
  *

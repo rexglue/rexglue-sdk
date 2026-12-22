@@ -67,6 +67,8 @@ inline constexpr TextureFetchField kTextureExponentBiasField = {3, 13, 6, true};
 /** The magnification, the minification, the mip and the anisotropy filter. */
 inline constexpr std::array<TextureFetchField, 4> kTextureFilterFields = {
     {{3, 19, 2}, {3, 21, 2}, {3, 23, 2}, {3, 25, 3}}};
+/** True for a texture that holds a border of one texel on each side of every axis. */
+inline constexpr TextureFetchField kTextureBorderSizeField = {3, 31, 1};
 /** The magnification and the minification filter across the layers of a volume. */
 inline constexpr std::array<TextureFetchField, 2> kTextureVolumeFilterFields = {
     {{4, 0, 1}, {4, 1, 1}}};

@@ -32,6 +32,12 @@ namespace rex::gpu::fetch {
  *
  * Under clamp modes 3, 5 and 7 a tap below 0 reads as the tap -1 - t first.
  *
+ * A texture with the border size bit holds a border of one texel on each side of an axis, texels -1
+ * and n. Where a tap reads the border color without the bit, it reads the border texel on its side.
+ * Under clamp mode 0 the second tap of a linear fetch reads the texel after the one of the first
+ * tap, the border texel n after texel n - 1. An axis of one texel and the depth of a 3D texture
+ * read no border texel under clamp mode 0.
+ *
  * Under clamp modes 0 and 1 the tap comes from a coordinate of TexelCoordinateCodeEmitter, which
  * is at most one period outside the axis, so the modulo needs no division.
  *
@@ -59,6 +65,8 @@ class TapIndexCodeEmitter {
     Value index;
     /** A bool, true when the tap reads the border color. */
     Value is_border;
+    /** A bool, true for a border tap below the axis. Unused for the other taps. */
+    Value is_below;
   };
 
   /** Where the texel of a tap is in a host view whose elements are units of texels. */
@@ -123,7 +131,52 @@ class TapIndexCodeEmitter {
     const Value has_border =
         IsWith(alu::IntCompare::kGreater, clamp_mode, is_linear ? u32{3} : u32{5});
     const Value is_border = e_.Logical(alu::BoolOp::kAnd, has_border, is_outside);
-    return {index, is_border};
+    const Value is_below = IsWith(alu::IntCompare::kGreater, texel, kHighestPositive);
+    return {index, is_border, is_below};
+  }
+
+  /**
+   * Emits the texel of a tap in a texture that can hold a border.
+   *
+   * @param texel The result of Index.
+   * @param size The texel count of the axis without the border.
+   * @param border_size 1 for a texture that holds a border of one texel along the axis, else 0.
+   * @return The texel counted from the first one that the texture holds, and the border mark, false
+   *     in a texture that holds a border.
+   */
+  TapTexel InBorder(const TapTexel& texel, Value size, Value border_size) {
+    const Value zero = e_.Constant(0);
+    const Value has_texels = e_.Compare(alu::IntCompare::kNotEqual, border_size, zero);
+    const Value has_color = e_.Compare(alu::IntCompare::kEqual, border_size, zero);
+    const Value past = With(alu::IntOp::kAdd, size, 1);
+    const Value border = e_.Select(texel.is_below, zero, past);
+    const Value is_border_texel = e_.Logical(alu::BoolOp::kAnd, texel.is_border, has_texels);
+    const Value inside = e_.Int(alu::IntOp::kAdd, texel.index, border_size);
+    const Value index = e_.Select(is_border_texel, border, inside);
+    const Value is_border = e_.Logical(alu::BoolOp::kAnd, texel.is_border, has_color);
+    return {index, is_border, texel.is_below};
+  }
+
+  /**
+   * Emits the second tap of a linear fetch along x or y in a texture that can hold a border.
+   *
+   * @param first The result of InBorder for the first tap.
+   * @param second The result of InBorder for the second tap.
+   * @param size The texel count of the axis without the border.
+   * @param clamp_mode The clamp mode of the axis, 0 to 7.
+   * @param border_size The border size that InBorder takes.
+   * @return The second tap.
+   */
+  TapTexel NextInBorder(const TapTexel& first, const TapTexel& second, Value size, Value clamp_mode,
+                        Value border_size) {
+    const Value is_mode_0 = IsWith(alu::IntCompare::kEqual, clamp_mode, 0);
+    const Value has_texels = IsWith(alu::IntCompare::kNotEqual, border_size, 0);
+    const Value has_more = IsWith(alu::IntCompare::kGreater, size, 1);
+    const Value is_long = e_.Logical(alu::BoolOp::kAnd, has_texels, has_more);
+    const Value is_next = e_.Logical(alu::BoolOp::kAnd, is_mode_0, is_long);
+    const Value next = With(alu::IntOp::kAdd, first.index, 1);
+    const Value index = e_.Select(is_next, next, second.index);
+    return {index, second.is_border, second.is_below};
   }
 
   /**

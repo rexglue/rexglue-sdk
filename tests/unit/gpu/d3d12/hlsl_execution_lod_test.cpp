@@ -18,6 +18,7 @@
 #include <rex/xenos/format.h>
 
 #include "gpu/blend_records.h"
+#include "gpu/border_size_records.h"
 #include "gpu/console_records.h"
 #include "gpu/filter_records.h"
 #include "gpu/hlsl_execution.h"
@@ -739,6 +740,70 @@ void AddUnnormalizedLayerFetches(FetchBatch& batch, std::string_view name, DataD
   batch.Add(name, fetches, 0);
 }
 
+/**
+ * Adds the textures and the fetches of T-BORDERSIZE. The view of a texture holds the border, and
+ * its level 0 is large enough for the border of the smallest level.
+ */
+void AddBorderSizeFetches(FetchBatch& batch) {
+  std::map<std::array<u32, 5>, u32> textures;
+  std::vector<LODFetch> fetches;
+  for (const rex::test::BorderSizeFetch& record : rex::test::ReadBorderSizeFetches()) {
+    const bool is_1d = record.dimension == 1;
+    const bool is_volume = record.dimension == 3;
+    const DataDimension dimension = is_1d       ? DataDimension::k1D
+                                    : is_volume ? DataDimension::k3D
+                                                : DataDimension::k2DOrStacked;
+    const u32 layout = record.dimension | static_cast<u32>(record.is_stacked) << 2 |
+                       static_cast<u32>(record.has_layer_rows) << 3;
+    const auto [entry, is_new] = textures.try_emplace(
+        {record.sizes[0], record.sizes[1], record.sizes[2], layout, record.level_count},
+        GetNextDescriptor(batch));
+    if (is_new) {
+      const size_t axis_count = is_1d ? 1 : 2;
+      std::array<u32, 3> sizes = {1, 1, is_volume ? record.sizes[2] + 2 : record.sizes[2]};
+      for (u32 level = 0; level < record.level_count; ++level) {
+        for (size_t axis = 0; axis < axis_count; ++axis) {
+          const u32 level_size = std::max(record.sizes[axis] >> level, u32{1}) + 2;
+          sizes[axis] = std::max(sizes[axis], level_size << level);
+        }
+      }
+      std::vector<std::vector<u32>> levels;
+      for (u32 level = 0; level < record.level_count; ++level) {
+        std::vector<u32>& words = levels.emplace_back();
+        for (u32 z = 0; z < sizes[2]; ++z) {
+          for (u32 y = 0; y < std::max(sizes[1] >> level, u32{1}); ++y) {
+            for (u32 x = 0; x < std::max(sizes[0] >> level, u32{1}); ++x) {
+              words.push_back(record.GetTexel(x, y, z, level));
+            }
+          }
+        }
+      }
+      batch.textures.push_back(is_volume || record.is_stacked
+                                   ? MakeLayerTexture(entry->second, dimension, sizes, 1, levels)
+                                   : MakeTexture(entry->second, sizes[0], sizes[1], 1, levels));
+    }
+    LODFetch& item = fetches.emplace_back();
+    item.texture = entry->second;
+    item.constant = MakeLayerConstant(rex::xenos::TextureFormat::k_8_8_8_8, dimension, record.sizes,
+                                      record.clamp_modes);
+    if (!record.is_stacked && !is_volume) {
+      item.constant[1] &= ~(u32{1} << 10);
+    }
+    item.constant[3] |= record.border_size << 31;
+    item.constant[4] = (record.level_count - 1) << 6;
+    item.constant[5] |= rex::test::kBorderSizeColor;
+    item.is_3d = record.is_stacked || is_volume;
+    item.has_register_lod = record.level_count > 1;
+    item.register_lod = std::bit_cast<u32>(static_cast<f32>(record.level));
+    item.filters = {record.is_linear, record.is_linear, record.level_count > 1 ? u32{0} : u32{2},
+                    0};
+    item.volume_filters.fill(record.is_layer_linear);
+    item.coordinate = record.coordinate;
+    item.result = record.result;
+  }
+  batch.Add("T-BORDERSIZE", fetches, 0);
+}
+
 /** Adds the cube map of T-CUBEEDGE with a face size and an offset, and returns its descriptor. */
 u32 AddCubeTexture(FetchBatch& batch, u32 size, u32 offset) {
   constexpr u32 kFaceCount = 6;
@@ -1081,9 +1146,8 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE(
-    "T-CUBEEDGE, T-CUBEFACE, T-LAYERS and T-UNNORM a fetch of a cube map, a stacked or a 3D "
-    "texture "
-    "of the reference header equals the console",
+    "T-CUBEEDGE, T-CUBEFACE, T-LAYERS, T-UNNORM and T-BORDERSIZE a fetch of a cube map, a stacked "
+    "or a 3D texture or of a texture with a border of the reference header equals the console",
     "[gpu]") {
   FetchBatch batch;
   AddCubeFetches(batch);
@@ -1096,6 +1160,7 @@ REX_TEST_CASE(
   AddUnnormalizedLayerFetches(batch, "T-UNNORM.layers.txt", DataDimension::k2DOrStacked, true);
   AddLayerWeights(batch);
   AddOffsetWeights(batch);
+  AddBorderSizeFetches(batch);
   CheckBatch(batch);
 }
 
@@ -1348,8 +1413,8 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE(
-    "T-CUBEEDGE, T-CUBEFACE and T-LAYERS the cube, stacked and 3D fetches of a translated shader "
-    "equal the console",
+    "T-CUBEEDGE, T-CUBEFACE, T-LAYERS and T-BORDERSIZE the cube, stacked and 3D fetches and the "
+    "fetches of a border of a translated shader equal the console",
     "[gpu]") {
   FetchBatch batch;
   AddCubeFetches(batch);
@@ -1359,6 +1424,7 @@ REX_TEST_CASE(
   AddLayerFetches(batch, "T-LAYERS-BORDER.txt", first_descriptor);
   AddUnnormalizedLayerFetches(batch, "T-UNNORM.layers.txt", DataDimension::k2DOrStacked, true);
   AddLayerWeights(batch);
+  AddBorderSizeFetches(batch);
   CheckTranslatedBatch(batch);
 }
 

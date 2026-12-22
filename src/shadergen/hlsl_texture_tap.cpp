@@ -513,8 +513,12 @@ std::string RenderLevelTaps() {
   Coordinates coordinates(e);
   fetch::TapIndexCodeEmitter<Emitter> indices(e);
   const auto taps = coordinates.LinearTaps(coordinate, Value("size"), Value("clampMode"));
-  const auto first = indices.Index(taps.first, Value("size"), Value("clampMode"), true);
-  const auto second = indices.Index(taps.second, Value("size"), Value("clampMode"), true);
+  const auto any_first = indices.Index(taps.first, Value("size"), Value("clampMode"), true);
+  const auto any_second = indices.Index(taps.second, Value("size"), Value("clampMode"), true);
+  const auto first = indices.InBorder(any_first, Value("size"), Value("borderSize"));
+  const auto placed_second = indices.InBorder(any_second, Value("size"), Value("borderSize"));
+  const auto second = indices.NextInBorder(first, placed_second, Value("size"), Value("clampMode"),
+                                           Value("borderSize"));
   const std::string linear_lines = lines;
   lines.clear();
   const Coordinates::TexelCoordinate any_coordinate = {Value("anyCoordinate"),
@@ -523,11 +527,12 @@ std::string RenderLevelTaps() {
   const std::string face_lines = lines;
   lines.clear();
   const Value tap = coordinates.PointTap(coordinate);
-  const auto point = indices.Index(tap, Value("size"), Value("clampMode"), false);
+  const auto any_point = indices.Index(tap, Value("size"), Value("clampMode"), false);
+  const auto point = indices.InBorder(any_point, Value("size"), Value("borderSize"));
   return std::format(
       "\nvoid rexGetLevelTaps(uint anyCoordinate, bool isBelowAxis, uint size, uint clampMode, "
-      "bool "
-      "isLinear, bool isFace, out uint2 texel, out bool2 isBorder, out uint2 weight)\n"
+      "uint borderSize, bool isLinear, bool isFace, out uint2 texel, out bool2 isBorder, out uint2 "
+      "weight)\n"
       "{{\n"
       "\tuint coordinate = anyCoordinate;\n"
       "\tbool isNegative = isBelowAxis;\n"
@@ -577,10 +582,13 @@ std::string RenderLayerTaps() {
   const std::string volume_lines =
       get_taps(coordinates.LinearTaps(coordinate, Value("size"), Value("clampMode")));
 
-  const TapIndex::TapTexel first =
+  const TapIndex::TapTexel any_first =
       indices.Index(Value("tap.x"), Value("size"), Value("clampMode"), true);
-  const TapIndex::TapTexel second =
+  const TapIndex::TapTexel any_second =
       indices.Index(Value("tap.y"), Value("size"), Value("clampMode"), true);
+  const TapIndex::TapTexel first = indices.InBorder(any_first, Value("size"), Value("borderSize"));
+  const TapIndex::TapTexel second =
+      indices.InBorder(any_second, Value("size"), Value("borderSize"));
   const Value is_other_index = e.Compare(alu::IntCompare::kNotEqual, first.index, second.index);
   // Two neighbor taps outside the texture are on the same side of it.
   const Value one = e.Constant(1);
@@ -592,11 +600,13 @@ std::string RenderLayerTaps() {
   const std::string index_lines = lines;
   lines.clear();
   const Value tap = coordinates.PointTap(coordinate);
-  const TapIndex::TapTexel point = indices.Index(tap, Value("size"), Value("clampMode"), false);
+  const TapIndex::TapTexel any_point = indices.Index(tap, Value("size"), Value("clampMode"), false);
+  const TapIndex::TapTexel point = indices.InBorder(any_point, Value("size"), Value("borderSize"));
   return std::format(
       "\n// The two layers count as one when both taps read the same layer or the border.\n"
-      "void rexGetLayerTaps(uint coordinate, bool isNegative, uint size, uint clampMode, bool "
-      "isLinear, bool isVolume, out uint2 layer, out bool2 isBorder, out uint2 weight, out bool "
+      "void rexGetLayerTaps(uint coordinate, bool isNegative, uint size, uint clampMode, uint "
+      "borderSize, bool isLinear, bool isVolume, out uint2 layer, out bool2 isBorder, out uint2 "
+      "weight, out bool "
       "isBlended)\n"
       "{{\n"
       "\tisBlended = false;\n"
@@ -947,6 +957,9 @@ std::string RenderFetch() {
   const Value is_first = e.Compare(alu::IntCompare::kEqual, Value("i"), zero);
   const Value mip_weight = e.Select(is_first, first_weight, Value("level.secondWeight"));
   const Value level_weight = e.MultiplyLow(mip_weight, tap_weight);
+  // The row of a 1D texture and the layers of a stacked texture have no border.
+  const Value row_border = e.Select(is_1d, zero, fields.border_size);
+  const std::array<Value, 2> border_sizes = {fields.border_size, row_border};
   std::string level_lines;
   for (size_t axis = 0; axis < 2; ++axis) {
     const Value size = lod.LevelSize(fields.sizes[axis], mip_level);
@@ -959,11 +972,12 @@ std::string RenderFetch() {
         "\tuint2 {1};\n"
         "\tbool2 is{0}Border;\n"
         "\tuint2 {1}Weight;\n"
-        "\trexGetLevelTaps({1}Coordinate, is{0}Negative, {3}, {5}, level.isLinear, {6}, {1}, "
+        "\trexGetLevelTaps({1}Coordinate, is{0}Negative, {3}, {5}, {7}, level.isLinear, {6}, {1}, "
         "is{0}Border, {1}Weight);\n",
         axis ? "Row" : "Column", kNames[axis], kAxes[axis], size, coordinate_modes[axis],
-        fields.clamp_modes[axis], is_cube);
+        fields.clamp_modes[axis], is_cube, border_sizes[axis]);
   }
+  const Value depth_border = e.Select(is_volume, fields.border_size, zero);
   const Value level_depth = lod.LevelSize(fields.sizes[2], mip_level);
   const Value depth = e.Select(is_volume, level_depth, fields.sizes[2]);
   level_lines += std::format(
@@ -976,10 +990,11 @@ std::string RenderFetch() {
       "\tbool isLayerNegative;\n"
       "\tuint layerCoordinate = rexGetLevelCoordinate(layerFirst, layerTexels, offsetZ, {2}, {3}, "
       "isLayerNegative);\n"
-      "\trexGetLayerTaps(layerCoordinate, isLayerNegative, {2}, {3}, level.isLayerLinear, {4}, "
+      "\trexGetLayerTaps(layerCoordinate, isLayerNegative, {2}, {3}, {5}, level.isLayerLinear, "
+      "{4}, "
       "layer, isLayerBorder, layerWeight, isLayerBlended);\n"
       "\t}}\n",
-      has_layers, lines, depth, coordinate_modes[2], is_volume);
+      has_layers, lines, depth, coordinate_modes[2], is_volume, depth_border);
   lines.clear();
   const Value layer_count = e.Select(Value("isLayerBlended"), two, one);
   const auto texels = EmitBilinearTexels(e, row_value(kRowUnitShiftX), row_value(kRowUnitShiftY));

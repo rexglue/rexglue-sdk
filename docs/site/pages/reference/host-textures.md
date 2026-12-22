@@ -6,7 +6,7 @@ For each texture of a draw the host does the following:
 
 1. Copies the six words of the fetch constant to [`g_TextureFetchConstants`](shader-layout.md#shared-constants).
 2. Creates a texture with the [view format](#view-formats) of the console format.
-3. Fills it with the [untiled and byte swapped data](#texture-data) of each [mip level](#mip-levels).
+3. Fills it with the [untiled and byte swapped data](#texture-data) of each [mip level](#mip-levels), and with the [border](#textures-with-a-border) if the texture stores one.
 4. Writes the index of the view into the [table](#descriptor-tables) of its dimension.
 
 ## Descriptor Tables
@@ -78,6 +78,22 @@ The mip chain of a view ends when both sides have one element, and the chain of 
 
 A 64 by 64 `DXT1` texture with seven levels takes a view of 64 by 16 elements. In a view of 16 by 16 elements the chain ends at level 4, and a fetch of level 5 or 6 reads level 4.
 
+## Textures with a Border
+
+When `border_size` of the fetch constant is 1, the texture stores a border of one texel on each side in its own memory. The base address is the address of the first border texel. The shader reads these texels in place of the border color, so the view holds them too. The fetch constant keeps the size without the border.
+
+| Texture | Axes with a border |
+|---|---|
+| 1D | x |
+| 2D and stacked | x and y |
+| 3D | x, y and z |
+
+- Element 0 of an axis is the border before the texture. Texel i of the texture is element i + 1, and the border after the texture follows the last texel.
+- Each mip level has its own border. Level i holds max(size >> i, 1) + 2 texels on an axis with a border.
+- The slices of a 3D or stacked texture lie (height + 2) rows apart in console memory, rounded up to a multiple of 32. For a 3D texture the first slice is the border slice.
+
+The sizes of the levels of a view halve from level to level, so a small level has no room for its border in a view of the size of the texture. Give each axis of level 0 the largest value of (max(size >> i, 1) + 2) << i over all levels. A 16 by 16 texture with four levels takes a view of 32 by 32. The shader does not read the elements that stay empty.
+
 ## Draw State
 
 - Variable rate shading and sample rate shading change which pixels are neighbors, and the [LOD](shader-layout.md#texture-lod) of an implicit gradient is wrong with them.
@@ -90,9 +106,10 @@ The shaders follow the rules of the console where tests on it have confirmed the
 - cube textures with more than one mip level, anisotropy, texel offsets, unnormalized coordinates or a border color other than 0
 - blends between layers, for formats other than `8_8_8_8` and `32_FLOAT`
 - stacked and 3D textures with more than one mip level or with anisotropy
-- 1D textures with bilinear filters or more than one mip level
+- 1D textures with more than one mip level, and with bilinear filters for formats other than `8_8_8_8`
 - blends of two mip levels for signed, gamma, packed, 32 bit fixed point and block formats
-- anisotropy together with a blend of two mip levels
+- anisotropy together with a blend of two mip levels, for formats other than unsigned `8_8_8_8`
+- textures with a border, for formats other than `8_8_8_8`, for cube textures and for the distance between slices
 - the 1 bit formats and `32_32_32_FLOAT`
 - formats 13, 21, 62 and 63, whose results on the console differ between runs
 - tiled textures and mip levels of the interlaced formats
