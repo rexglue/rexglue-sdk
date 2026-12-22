@@ -1032,6 +1032,8 @@ std::vector<SpirvImageType> GetImageTypes(const std::vector<rex::u32>& words) {
   return images;
 }
 
+constexpr rex::u32 kSpirvOpFunction = 54;
+constexpr rex::u32 kSpirvOpFunctionCall = 57;
 constexpr rex::u32 kSpirvOpKill = 252;
 constexpr rex::u32 kSpirvOpTerminateInvocation = 4416;
 constexpr rex::u32 kSpirvOpDemoteToHelperInvocation = 5380;
@@ -1138,6 +1140,9 @@ void CheckFetchShader(ShaderTarget target) {
     std::memcpy(words.data(), output.object.data(), words.size() * sizeof(rex::u32));
     const std::set<std::pair<rex::u32, rex::u32>> expected = {{0, 0}, {1, 0}, {1, 1}, {2, 0}};
     CHECK(GetDescriptorBindings(words) == expected);
+    // The module holds the entry point and one function that every tfetch calls.
+    CHECK(CountInstructions(words, kSpirvOpFunction) == 2);
+    CHECK(CountInstructions(words, kSpirvOpFunctionCall) == kFetchCount - 1);
     ValidateModules(run, {run.folder.path / "fetch_pixel.obj"});
   }
 }
