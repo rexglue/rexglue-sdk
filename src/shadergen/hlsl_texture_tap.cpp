@@ -595,8 +595,8 @@ BilinearTexels EmitBilinearTexels(Emitter& e, Value unit_shift_x, Value unit_shi
   return texels;
 }
 
-/** The views of the stored bits of the 2D textures. */
-constexpr std::string_view kTexelHeap2D = "g_Texture2DTexelDescriptorHeap";
+/** The views of the stored bits of the 1D and the 2D textures. */
+constexpr std::string_view kTexelHeap2D = "g_Texture2DDescriptorHeap";
 
 /** A loop over the four components, to its opening brace. */
 constexpr std::string_view kComponentLoop =
@@ -996,7 +996,6 @@ std::string RenderFetch2D() {
 
 std::string RenderTextureTapFunctions() {
   std::string out = "\n#ifndef REXGLUE_SHADER_TEXTURE_TAP\n#define REXGLUE_SHADER_TEXTURE_TAP\n";
-  out += std::format("\nTexture2D<uint4> {}[] : register(t0, space0);\n", kTexelHeap2D);
   out += RenderFormatRows();
   out += RenderGammaFunctions();
   out += RenderBlendFunctions();

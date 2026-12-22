@@ -42,13 +42,15 @@ struct LODTexture {
   u32 GetHeight(u32 level) const { return std::max(height >> level, u32{1}); }
 };
 
-/** One getWeights or tfetch2D of a T-LOD fixture. */
+/** One getWeights, tfetch or getCompTexLOD of a T-LOD fixture. */
 struct LODFetch {
   /** The index of the texture in ReadLODTextures. */
   u32 texture = 0;
   std::array<u32, 6> constant = {};
   /** True for getWeights. */
   bool is_weights = false;
+  /** True for getCompTexLOD, with the level in component x of the result. */
+  bool is_computed_level = false;
   bool is_unnormalized = false;
   bool has_computed_lod = false;
   bool has_register_lod = false;

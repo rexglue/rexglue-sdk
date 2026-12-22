@@ -1061,7 +1061,7 @@ REX_TEST_CASE("The reference arguments make DXC end a discarded pixel with OpKil
 }
 
 REX_TEST_CASE(
-    "The descriptor heaps of the reference shader header use Vulkan descriptor sets 0 to 3",
+    "The descriptor heaps of the reference shader header use Vulkan descriptor sets 0 to 2",
     "[rexglue][shadergen][dxc]") {
   DxcRun run;
   const rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
@@ -1071,21 +1071,87 @@ REX_TEST_CASE(
                            "float4 main(float4 uv : TEXCOORD0) : SV_Target0\n"
                            "{\n"
                            "\tconst uint index = 0;\n"
-                           "\tSamplerState s = g_SamplerDescriptorHeap[index];\n"
-                           "\treturn g_Texture2DDescriptorHeap[index].Sample(s, uv.xy) +\n"
-                           "\t\tg_Texture3DDescriptorHeap[index].Sample(s, uv.xyz) +\n"
-                           "\t\tg_TextureCubeDescriptorHeap[index].Sample(s, uv.xyz) +\n"
-                           "\t\tg_Texture2DArrayDescriptorHeap[index].Sample(s, uv.xyz);\n"
+                           "\tint4 texel = int4(uv);\n"
+                           "\treturn float4(g_Texture2DDescriptorHeap[index].Load(texel.xyz) +\n"
+                           "\t\tg_Texture3DDescriptorHeap[index].Load(texel) +\n"
+                           "\t\tg_TextureCubeDescriptorHeap[index].Load(texel) +\n"
+                           "\t\tg_Texture2DArrayDescriptorHeap[index].Load(texel));\n"
                            "}\n";
   const std::vector<rex::u32> words =
       CompileForEveryTarget(run, layout, "heap_pixel", ShaderContainerType::kPixel, text);
-  const std::set<std::pair<rex::u32, rex::u32>> expected = {{0, 0}, {1, 0}, {1, 1}, {2, 0}, {3, 0}};
+  const std::set<std::pair<rex::u32, rex::u32>> expected = {{0, 0}, {1, 0}, {1, 1}, {2, 0}};
   const std::set<std::pair<rex::u32, rex::u32>> bindings = GetDescriptorBindings(words);
   for (const auto& [set, binding] : bindings) {
     UNSCOPED_INFO("set " << set << " binding " << binding);
   }
   CHECK(bindings == expected);
   ValidateModules(run, {run.folder.path / "heap_pixel.obj"});
+}
+
+namespace {
+
+/** Compiles a translated pixel shader with eight texture fetches, and validates a SPIR-V module. */
+void CheckFetchShader(ShaderTarget target) {
+  using rex::xenos::ucode::FetchOpcode;
+  constexpr rex::u32 kFetchCount = 8;
+  shader_test::Program program;
+  for (rex::u32 i = 0; i < kFetchCount; ++i) {
+    shader_test::TexFetchFields fetch;
+    fetch.constant = i;
+    fetch.destination = 1 + i;
+    fetch.dimension = i == 7 ? 0 : 1;
+    fetch.opcode = static_cast<rex::u32>(i == 6 ? FetchOpcode::kGetTextureWeights
+                                                : FetchOpcode::kTextureFetch);
+    fetch.register_lod = i % 2 != 0;
+    fetch.register_gradients = i == 5;
+    fetch.predicated = i == 4;
+    program.AddBody(fetch);
+  }
+  for (rex::u32 i = 0; i < kFetchCount; ++i) {
+    // Color 0 is the sum of the results in register 0.
+    shader_test::Alu add;
+    add.vector_opcode = shader_test::AluVectorOpcode::kAdd;
+    add.vector_dest = 0;
+    add.vector_mask = 0b1111;
+    add.export_data = i + 1 == kFetchCount;
+    add.src1_register = 0;
+    add.src2_register = 1 + i;
+    program.AddBody(add);
+  }
+  program.Add(shader_test::Exec(0, 6, 0b010101010101));
+  program.Add(shader_test::Exec(6, 6, 0b000000000101));
+  program.Add(shader_test::Exec(12, 4, 0, true));
+  shader_test::Fixture fixture;
+  fixture.vertex = false;
+  fixture.interpolators = {{rex::xenos::ShaderUsage::kTexCoord, 0, 0}};
+  fixture.pixel_outputs = rex::xenos::kPixelOutputColor0;
+  const std::string text = TranslateFixture(program, fixture);
+  CHECK(Mentions(text, "s7_Texture2DDescriptorIndex"));
+
+  DxcRun run;
+  const rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  WriteHeaders(run, layout);
+  const rexglue::cli::DxcOutput output =
+      CompileForTarget(run, layout, "fetch_pixel", ShaderContainerType::kPixel, text, target);
+  if (target == ShaderTarget::kSPIRV) {
+    std::vector<rex::u32> words(output.object.size() / sizeof(rex::u32));
+    std::memcpy(words.data(), output.object.data(), words.size() * sizeof(rex::u32));
+    const std::set<std::pair<rex::u32, rex::u32>> expected = {{0, 0}};
+    CHECK(GetDescriptorBindings(words) == expected);
+    ValidateModules(run, {run.folder.path / "fetch_pixel.obj"});
+  }
+}
+
+}  // namespace
+
+REX_TEST_CASE("A translated pixel shader with eight texture fetches compiles to DXIL",
+              "[rexglue][shadergen][dxc]") {
+  CheckFetchShader(ShaderTarget::kDXIL);
+}
+
+REX_TEST_CASE("A translated pixel shader with eight texture fetches compiles to valid SPIR-V",
+              "[rexglue][shadergen][dxc]") {
+  CheckFetchShader(ShaderTarget::kSPIRV);
 }
 
 REX_TEST_CASE(
@@ -1138,21 +1204,6 @@ void CheckLevelShader(const std::string& statements, ShaderTarget target) {
   }
 }
 
-/** The count of the fetches of GetLevelFetches. */
-constexpr rex::u32 kLevelFetchCount = 8;
-
-/** The calls of rexFetch2D for one texture each. */
-std::string GetLevelFetches() {
-  std::string statements;
-  for (rex::u32 i = 0; i < kLevelFetchCount; ++i) {
-    statements += std::format(
-        "\tcolor += rexFetch2D(y.w + {}u, fetch, a.xy, y.x != 0u, x.zw, y, true, gradients.xz, "
-        "gradients.yw, true, y.z, 0u);\n",
-        i);
-  }
-  return statements;
-}
-
 constexpr const char* kLevelFunctions =
     "\tcolor += rexGetWeights2D(fetch, a.xy, y.x != 0u, x.zw, y, true, gradients.xz, gradients.yw, "
     "true, y.z, 0u);\n"
@@ -1160,16 +1211,6 @@ constexpr const char* kLevelFunctions =
     "\tcolor.y += rexGetComputedLOD3D(fetch, gradients.xzy, gradients.ywx);\n";
 
 }  // namespace
-
-REX_TEST_CASE("Eight mip level fetches of the reference shader header compile to DXIL",
-              "[rexglue][shadergen][dxc]") {
-  CheckLevelShader(GetLevelFetches(), ShaderTarget::kDXIL);
-}
-
-REX_TEST_CASE("Eight mip level fetches of the reference shader header compile to valid SPIR-V",
-              "[rexglue][shadergen][dxc]") {
-  CheckLevelShader(GetLevelFetches(), ShaderTarget::kSPIRV);
-}
 
 REX_TEST_CASE("The level functions of the reference shader header compile to DXIL and valid SPIR-V",
               "[rexglue][shadergen][dxc]") {

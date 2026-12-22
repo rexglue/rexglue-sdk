@@ -36,151 +36,111 @@ void HLSLShaderTranslator::ProcessTextureFetchInstruction(
     const ParsedTextureFetchInstruction& instr) {
   ++instruction_address_;
   TrackVertexIndexWrite(instr.result);
-  // setTexLOD writes the LOD register, which a later fetch with UseRegisterLOD reads, as in Xenia.
-  if (instr.opcode == xenos::ucode::FetchOpcode::kSetTextureLOD) {
-    uses_register_lod_ = true;
+  using xenos::ucode::FetchOpcode;
+  // The console keeps these registers for each vertex or pixel, and later fetches read them.
+  const auto set_register = [&](const std::string& line) {
     BeginInstructionPredicate(instr.is_predicated, instr.predicate_condition);
-    Line(std::format("tfetchLOD = {};", GetOperandComponent(instr.operands[0], 0)));
+    Line(line);
     EndInstructionPredicate(instr.is_predicated);
-    return;
-  }
-  const bool is_fetch = instr.opcode == xenos::ucode::FetchOpcode::kTextureFetch;
-  const bool is_weights = instr.opcode == xenos::ucode::FetchOpcode::kGetTextureWeights;
-  if (!is_fetch && !is_weights) {
-    Refuse(std::format("texture fetch operation {}", instr.opcode_name));
-    return;
-  }
-  const auto& attributes = instr.attributes;
-  const std::array<std::pair<const char*, bool>, 6> overrides = {{
-      {"MagFilter", attributes.mag_filter != xenos::TextureFilter::kUseFetchConst},
-      {"MinFilter", attributes.min_filter != xenos::TextureFilter::kUseFetchConst},
-      {"MipFilter", attributes.mip_filter != xenos::TextureFilter::kUseFetchConst},
-      {"AnisoFilter", attributes.aniso_filter != xenos::AnisoFilter::kUseFetchConst},
-      {"VolMagFilter", attributes.vol_mag_filter != xenos::TextureFilter::kUseFetchConst},
-      {"VolMinFilter", attributes.vol_min_filter != xenos::TextureFilter::kUseFetchConst},
-  }};
-  for (const auto& [name, is_set] : overrides) {
-    if (is_set) {
-      Refuse(std::format("texture fetch with the filter override {} in the instruction", name));
+  };
+  switch (instr.opcode) {
+    case FetchOpcode::kSetTextureLOD:
+      uses_register_lod_ = true;
+      set_register(
+          std::format("tfetchLOD = asuint({});", GetOperandComponent(instr.operands[0], 0)));
       return;
-    }
+    case FetchOpcode::kSetTextureGradientsHorz:
+    case FetchOpcode::kSetTextureGradientsVert:
+      uses_register_gradients_ = true;
+      set_register(std::format("{} = asuint({});",
+                               instr.opcode == FetchOpcode::kSetTextureGradientsHorz
+                                   ? "tfetchGradientH"
+                                   : "tfetchGradientV",
+                               GetOperand(instr.operands[0], 3)));
+      return;
+    case FetchOpcode::kGetTextureGradients:
+      EmitTextureGradients(instr);
+      return;
+    case FetchOpcode::kTextureFetch:
+    case FetchOpcode::kGetTextureWeights:
+    case FetchOpcode::kGetTextureComputedLOD:
+      break;
+    default:
+      Refuse(std::format("texture fetch operation {}", instr.opcode_name));
+      return;
   }
-  if (attributes.unnormalized_coordinates) {
-    Refuse("texture fetch with unnormalized coordinates");
+  const bool is_fetch = instr.opcode == FetchOpcode::kTextureFetch;
+  const auto& attributes = instr.attributes;
+  if (instr.opcode == FetchOpcode::kGetTextureComputedLOD && !attributes.use_computed_lod) {
+    Refuse("getCompTexLOD without the computed LOD");
     return;
   }
-  if (attributes.use_register_gradients) {
-    Refuse("texture fetch with register gradients");
+  const bool is_1d = instr.dimension == xenos::FetchOpDimension::k1D;
+  if (!is_1d && instr.dimension != xenos::FetchOpDimension::k2D) {
+    Refuse("texture fetch of a 3D, stacked or cube texture");
     return;
   }
+  const u32 fetch_constant = instr.operands[1].storage_index;
   const u32 slot_count = layout_.descriptor_table_bytes / 4;
-  if (instr.operands[1].storage_index >= slot_count) {
+  if (fetch_constant >= slot_count) {
     Refuse(std::format(
         "texture fetch from fetch constant {}, the descriptor tables hold slots 0 to {}",
-        instr.operands[1].storage_index, slot_count - 1));
+        fetch_constant, slot_count - 1));
     return;
   }
   reads_texture_fetch_constants_ = true;
   const u32 fetch_slot_count = xenos::GetTextureFetchSlotCount(layout_);
   if (layout_.FindSharedConstant(xenos::kTextureFetchConstantsName) &&
-      instr.operands[1].storage_index >= fetch_slot_count) {
-    Refuse(std::format(
-        "texture fetch from fetch constant {}, the shared constant {} holds {} slots",
-        instr.operands[1].storage_index, xenos::kTextureFetchConstantsName, fetch_slot_count));
+      fetch_constant >= fetch_slot_count) {
+    Refuse(
+        std::format("texture fetch from fetch constant {}, the shared constant {} holds {} slots",
+                    fetch_constant, xenos::kTextureFetchConstantsName, fetch_slot_count));
     return;
-  }
-
-  // A 1D texture is a 2D texture of height 1, as Xenia binds it, so it reads the 2D table.
-  u32 dimension_index = 0;
-  u32 coordinate_count = 2;
-  bool is_1d = false;
-  switch (instr.dimension) {
-    case xenos::FetchOpDimension::k1D:
-      is_1d = true;
-      coordinate_count = 1;
-      break;
-    case xenos::FetchOpDimension::k2D:
-      break;
-    case xenos::FetchOpDimension::k3DOrStacked:
-      dimension_index = 1;
-      coordinate_count = 3;
-      break;
-    case xenos::FetchOpDimension::kCube:
-      dimension_index = 2;
-      coordinate_count = 3;
-      if (is_weights) {
-        Refuse("getWeights on a cube texture");
-        return;
-      }
-      break;
   }
 
   if (layout_.trim_output && !GetLiveMask(instr.result)) {
     return;
   }
 
-  const std::string name = GetSamplerName(instr.operands[1].storage_index);
-  samplers_used_[instr.operands[1].storage_index].dimensions[dimension_index] = true;
-  std::string coordinate = GetOperand(instr.operands[0], coordinate_count);
-  if (is_1d) {
-    coordinate = std::format("float2({}, 0.0)", coordinate);
+  uses_texture_functions_ = true;
+  const std::string coordinate = GetOperand(instr.operands[0], is_1d ? 1 : 2);
+  std::string gradients = "rexMakeGradients(uint3(0u, 0u, 0u), uint3(0u, 0u, 0u))";
+  std::string quad_gradients;
+  if (attributes.use_computed_lod && attributes.use_register_gradients) {
+    uses_register_gradients_ = true;
+    gradients = "rexMakeGradients(tfetchGradientH, tfetchGradientV)";
+  } else if (attributes.use_computed_lod && is_pixel_) {
+    gradients = "fetchGradients";
+    quad_gradients = std::format(
+        "rexGradients fetchGradients = rexGetQuadGradients(asuint(float3({}, {})), iPos.xy, "
+        "false);",
+        coordinate, is_1d ? "0.0, 0.0" : "0.0");
   }
-  const std::string resource = std::format("{}_Texture{}DescriptorIndex", name,
-                                           dimension_index == 0   ? "2D"
-                                           : dimension_index == 1 ? "3D"
-                                                                  : "Cube");
-  const std::string sampler = std::format("{}_SamplerDescriptorIndex", name);
-
-  // The LOD, as Xenia chooses it. A pixel shader that asks for the computed LOD gets it, with the
-  // LOD register and the instruction's bias added as a bias. Any other fetch samples at an explicit
-  // LOD of the register and the bias. A vertex shader fetch that asks for the computed LOD leaves
-  // the register out. The bias of the fetch constant is the host sampler's.
-  const bool computed_lod = attributes.use_computed_lod && is_pixel_;
-  const bool reads_register_lod =
-      attributes.use_register_lod && (computed_lod || !attributes.use_computed_lod);
-  std::string lod;
-  if (reads_register_lod) {
-    lod = "tfetchLOD";
-  }
-  if (attributes.lod_bias != 0.0f) {
-    lod += (lod.empty() ? "" : " + ") + FormatFloat(attributes.lod_bias);
-  }
-  std::string lod_suffix;
-  if (is_fetch && !computed_lod) {
-    lod_suffix = "Lod";
-    if (lod.empty()) {
-      lod = "0.0";
+  const std::string fetch = std::format("REX_TEXTURE_FETCH({})", fetch_constant);
+  const std::string_view dimension = is_1d ? "1D" : "2D";
+  std::string resource;
+  std::string expression;
+  if (instr.opcode == FetchOpcode::kGetTextureComputedLOD) {
+    expression = std::format("getCompTexLOD{}({}, {})", dimension, fetch, gradients);
+  } else {
+    const std::string arguments = GetFetchArguments(instr, fetch, coordinate, gradients);
+    if (is_fetch) {
+      const std::string name = GetSamplerName(fetch_constant);
+      samplers_used_[fetch_constant].dimensions[0] = true;
+      resource = name + "_Texture2DDescriptorIndex";
+      expression = std::format("tfetch{}({}, {}_SamplerDescriptorIndex, {})", dimension, resource,
+                               name, arguments);
+    } else {
+      expression = std::format("getWeights{}({})", dimension, arguments);
     }
-  } else if (is_fetch && !lod.empty()) {
-    lod_suffix = "Bias";
-  }
-  const std::string lod_argument = lod_suffix.empty() ? "" : ", " + lod;
-  uses_register_lod_ |= reads_register_lod && !lod_suffix.empty();
-
-  static constexpr const char* kFetchFunctions[3] = {"tfetch2D", "tfetch3D", "tfetchCube"};
-  const char* function = is_fetch               ? kFetchFunctions[dimension_index]
-                         : dimension_index == 0 ? "getWeights2D"
-                                                : "getWeights3D";
-  std::string offset =
-      dimension_index == 0
-          ? std::format("float2({}, {})", FormatFloat(attributes.offset_x),
-                        FormatFloat(is_1d ? 0.0f : attributes.offset_y))
-          : std::format("float3({}, {}, {})", FormatFloat(attributes.offset_x),
-                        FormatFloat(attributes.offset_y), FormatFloat(attributes.offset_z));
-  std::string expression =
-      std::format("{}{}({}, {}, REX_TEXTURE_FETCH({}), {}, {}{})", function, lod_suffix, resource,
-                  sampler, instr.operands[1].storage_index, coordinate, offset, lod_argument);
-  // A 1D texture has weights along x only.
-  if (is_1d && is_weights) {
-    expression = std::format("float4({}.x, 0.0, 0.0, 0.0)", expression);
   }
 
   // A fetch from the sampler of a compare rule keeps its coordinate. The coordinate is saved before
   // the fetch, because the shader can write the fetched value over the register it came from.
   u32 rule_index = 0;
   bool is_tap = false;
-  if (is_fetch && dimension_index == 0 && !is_1d && !instr.is_predicated && !exec_is_predicated_ &&
-      attributes.offset_x == 0.0f && attributes.offset_y == 0.0f &&
+  if (is_fetch && !is_1d && !attributes.unnormalized_coordinates && !instr.is_predicated &&
+      !exec_is_predicated_ && attributes.offset_x == 0.0f && attributes.offset_y == 0.0f &&
       instr.result.storage_target == InstructionStorageTarget::kRegister) {
     for (; rule_index < layout_.compare_fetch.size(); ++rule_index) {
       if (compare_rule_active_[rule_index] &&
@@ -204,9 +164,18 @@ void HLSLShaderTranslator::ProcessTextureFetchInstruction(
     }
   }
 
+  // Every pixel of the quad runs the derivatives, whatever its predicate is.
+  if (!quad_gradients.empty()) {
+    Line("{");
+    ++indent_;
+    Line(quad_gradients);
+  }
   BeginInstructionPredicate(instr.is_predicated, instr.predicate_condition);
   StoreResult(instr.result, expression);
   EndInstructionPredicate(instr.is_predicated);
+  if (!quad_gradients.empty()) {
+    CloseBlock();
+  }
 
   if (instr.result.storage_target == InstructionStorageTarget::kRegister) {
     ForgetCompareTaps(instr.result.storage_index, instr.result.GetUsedWriteMask());
@@ -220,6 +189,54 @@ void HLSLShaderTranslator::ProcessTextureFetchInstruction(
       }
       ++compare_tap_counts_[rule_index];
     }
+  }
+}
+
+std::string HLSLShaderTranslator::GetFetchArguments(const ParsedTextureFetchInstruction& instr,
+                                                    const std::string& fetch,
+                                                    const std::string& coordinate,
+                                                    const std::string& gradients) {
+  const auto& attributes = instr.attributes;
+  // The fields of the instruction as it holds them, in halves of a texel and in 16ths of a level.
+  const auto get_field = [](f32 value, f32 scale) {
+    return static_cast<u32>(static_cast<i32>(value * scale));
+  };
+  const u32 offset_x = get_field(attributes.offset_x, 2.0f);
+  const std::string offset =
+      instr.dimension == xenos::FetchOpDimension::k1D
+          ? std::format("{}u", offset_x)
+          : std::format("uint2({}u, {}u)", offset_x, get_field(attributes.offset_y, 2.0f));
+  uses_register_lod_ |= attributes.use_register_lod;
+  return std::format(
+      "{}, {}, {}, {}, uint4({}u, {}u, {}u, {}u), {}, {}, {}, {}, {}u", fetch, coordinate,
+      attributes.unnormalized_coordinates, offset, static_cast<u32>(attributes.mag_filter),
+      static_cast<u32>(attributes.min_filter), static_cast<u32>(attributes.mip_filter),
+      static_cast<u32>(attributes.aniso_filter), attributes.use_computed_lod, gradients,
+      attributes.use_register_lod, attributes.use_register_lod ? "tfetchLOD" : "0u",
+      get_field(attributes.lod_bias, 16.0f));
+}
+
+void HLSLShaderTranslator::EmitTextureGradients(const ParsedTextureFetchInstruction& instr) {
+  if (!is_pixel_) {
+    Refuse("getGradients in a vertex shader");
+    return;
+  }
+  if (layout_.trim_output && !GetLiveMask(instr.result)) {
+    return;
+  }
+  uses_texture_functions_ = true;
+  // Every pixel of the quad runs the derivatives, whatever its predicate is.
+  Line("{");
+  ++indent_;
+  Line(std::format("float4 fetchGradients = getGradients({}, iPos.xy, {});",
+                   GetOperand(instr.operands[0], 2),
+                   instr.dimension == xenos::FetchOpDimension::kCube));
+  BeginInstructionPredicate(instr.is_predicated, instr.predicate_condition);
+  StoreResult(instr.result, "fetchGradients");
+  EndInstructionPredicate(instr.is_predicated);
+  CloseBlock();
+  if (instr.result.storage_target == InstructionStorageTarget::kRegister) {
+    ForgetCompareTaps(instr.result.storage_index, instr.result.GetUsedWriteMask());
   }
 }
 

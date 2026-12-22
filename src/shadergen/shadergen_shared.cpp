@@ -55,6 +55,33 @@ std::string RenderTextureFetchWordMacro(const SharedConstant& constant, bool is_
                                  constant.name, row, component);
 }
 
+/** The host views of the texture formats, which every texture of the fetch constants needs. */
+std::string RenderTextureViews() {
+  std::string out =
+      "/** The host view of one texture format. */\n"
+      "struct TextureView {\n"
+      "  u32 dxgi_format;\n"
+      "  u32 vulkan_format;\n"
+      "  /** The texels of one view element along x and y. */\n"
+      "  u8 unit_width;\n"
+      "  u8 unit_height;\n"
+      "  /** The bytes of one view element in console memory, or 0 for a view of zero bits. */\n"
+      "  u8 stored_bytes;\n"
+      "  /** The bytes of one view element. */\n"
+      "  u8 view_bytes;\n"
+      "};\n\n"
+      "/** The views by the format number of the fetch constant. */\n"
+      "inline constexpr TextureView kTextureViews[64] = {\n";
+  for (u32 format = 0; format < 64; ++format) {
+    const rex::xenos::TextureViewFormat view =
+        rex::xenos::GetTextureViewFormat(static_cast<rex::xenos::TextureFormat>(format));
+    out += std::format("    {{{}, {}, {}, {}, {}, {}}},\n", view.dxgi_format, view.vulkan_format,
+                       view.unit_width, view.unit_height, view.stored_bytes, view.view_bytes);
+  }
+  out += "};\n\n";
+  return out;
+}
+
 std::vector<const SharedConstant*> SortByOffset(const rex::xenos::ShaderBindingLayout& layout) {
   std::vector<const SharedConstant*> sorted;
   sorted.reserve(layout.shared_constants.size());
@@ -161,6 +188,7 @@ rex::Result<std::string> RenderSharedConstantsHeader(
   out += std::format("static_assert(sizeof(SharedConstants) == {});\n\n", position);
   if (const u32 slots = rex::xenos::GetTextureFetchSlotCount(layout)) {
     out += std::format("inline constexpr u32 kTextureFetchConstantSlots = {};\n\n", slots);
+    out += RenderTextureViews();
   }
 
   for (const rex::xenos::VertexInputBinding& input : layout.vertex_inputs) {

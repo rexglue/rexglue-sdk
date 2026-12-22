@@ -16,11 +16,13 @@
 #include <format>
 
 #include <rex/xenos/fetch.h>
+#include <rex/xenos/texture.h>
 
 #include "shadergen/hlsl_alu_code_emitter.h"
 #include "shadergen/hlsl_texture_fetch.h"
 #include "shadergen/hlsl_texture_lod.h"
 #include "shadergen/hlsl_texture_tap.h"
+#include "xenos/shader/texture_format_row.h"
 
 namespace rex::xenos {
 
@@ -93,33 +95,54 @@ constexpr std::string_view kReferenceShaderArithmetic =
 #include "reference_shader_arithmetic.inc"
     ;
 
+/**
+ * The descriptor heaps of the reference header, integer views of the stored bits. A cube is an
+ * array of its six faces.
+ */
+constexpr std::string_view kTextureHeaps = R"(
+#ifndef REXGLUE_SHADER_TEXTURE_HEAPS
+#define REXGLUE_SHADER_TEXTURE_HEAPS
+
+Texture2D<uint4> g_Texture2DDescriptorHeap[] : register(t0, space0);
+Texture3D<uint4> g_Texture3DDescriptorHeap[] : register(t0, space1);
+Texture2DArray<uint4> g_TextureCubeDescriptorHeap[] : register(t0, space2);
+#ifdef __spirv__
+[[vk::binding(1, 1)]]
+#endif
+Texture2DArray<uint4> g_Texture2DArrayDescriptorHeap[] : register(t0, space4);
+
+#endif
+)";
+
 constexpr std::string_view kReferenceShaderTexture =
 #include "reference_shader_texture.inc"
     ;
 
-/** The DXGI_FORMAT and the VkFormat value of one host vertex attribute format. */
-struct HostVertexFormat {
+/** The DXGI_FORMAT and the VkFormat value of one host format. */
+struct HostFormat {
   u32 dxgi = 0;
   u32 vk = 0;
 };
 
-constexpr HostVertexFormat kR32G32B32A32Float = {2, 109};
-constexpr HostVertexFormat kR32G32B32A32Uint = {3, 107};
-constexpr HostVertexFormat kR32G32B32A32Sint = {4, 108};
-constexpr HostVertexFormat kR32G32B32Float = {6, 106};
-constexpr HostVertexFormat kR16G16B16A16Uint = {12, 95};
-constexpr HostVertexFormat kR16G16B16A16Sint = {14, 96};
-constexpr HostVertexFormat kR32G32Float = {16, 103};
-constexpr HostVertexFormat kR32G32Uint = {17, 101};
-constexpr HostVertexFormat kR32G32Sint = {18, 102};
-constexpr HostVertexFormat kR10G10B10A2Uint = {25, 68};
-constexpr HostVertexFormat kR8G8B8A8Uint = {30, 41};
-constexpr HostVertexFormat kR8G8B8A8Sint = {32, 42};
-constexpr HostVertexFormat kR16G16Uint = {36, 81};
-constexpr HostVertexFormat kR16G16Sint = {38, 82};
-constexpr HostVertexFormat kR32Float = {41, 100};
-constexpr HostVertexFormat kR32Uint = {42, 98};
-constexpr HostVertexFormat kR32Sint = {43, 99};
+constexpr HostFormat kR32G32B32A32Float = {2, 109};
+constexpr HostFormat kR32G32B32A32Uint = {3, 107};
+constexpr HostFormat kR32G32B32A32Sint = {4, 108};
+constexpr HostFormat kR32G32B32Float = {6, 106};
+constexpr HostFormat kR16G16B16A16Uint = {12, 95};
+constexpr HostFormat kR16G16B16A16Sint = {14, 96};
+constexpr HostFormat kR32G32Float = {16, 103};
+constexpr HostFormat kR32G32Uint = {17, 101};
+constexpr HostFormat kR32G32Sint = {18, 102};
+constexpr HostFormat kR10G10B10A2Uint = {25, 68};
+constexpr HostFormat kR8G8B8A8Uint = {30, 41};
+constexpr HostFormat kR8G8B8A8Sint = {32, 42};
+constexpr HostFormat kR16G16Uint = {36, 81};
+constexpr HostFormat kR16G16Sint = {38, 82};
+constexpr HostFormat kR32Float = {41, 100};
+constexpr HostFormat kR32Uint = {42, 98};
+constexpr HostFormat kR32Sint = {43, 99};
+constexpr HostFormat kR16Uint = {57, 74};
+constexpr HostFormat kR8Uint = {62, 13};
 
 void AddInput(ShaderBindingLayout& layout, ShaderUsage usage, u8 index, u32 location) {
   VertexInputBinding& input = layout.vertex_inputs.emplace_back();
@@ -313,7 +336,7 @@ std::string GetVertexInputType(const VertexInputBinding& input) {
 
 namespace {
 
-HostVertexFormat GetHostVertexFormat(const VertexInputBinding& input) {
+HostFormat GetHostVertexFormat(const VertexInputBinding& input) {
   if (IsVertexInputPacked(input)) {
     return kR32Uint;
   }
@@ -360,6 +383,42 @@ u32 GetVertexInputDXGIFormat(const VertexInputBinding& input) {
 
 u32 GetVertexInputVulkanFormat(const VertexInputBinding& input) {
   return GetHostVertexFormat(input).vk;
+}
+
+TextureViewFormat GetTextureViewFormat(TextureFormat format) {
+  const gpu::fetch::TextureFormatRow& row =
+      gpu::fetch::kTextureFormatRows[static_cast<u32>(format)];
+  TextureViewFormat view;
+  view.unit_width = static_cast<u8>(1 << row.unit_shift_x);
+  view.unit_height = static_cast<u8>(1 << row.unit_shift_y);
+  const u32 unit_bytes = FormatInfo::Get(format)->GetBytesPerBlock();
+  HostFormat host;
+  switch (unit_bytes) {
+    case 1:
+      host = kR8Uint;
+      break;
+    case 2:
+      host = kR16Uint;
+      break;
+    case 4:
+      host = kR32Uint;
+      break;
+    case 8:
+      host = kR32G32Uint;
+      break;
+    default:
+      host = kR32G32B32A32Uint;
+      break;
+  }
+  view.dxgi_format = host.dxgi;
+  view.vulkan_format = host.vk;
+  view.view_bytes = static_cast<u8>(unit_bytes > 8 ? 16 : unit_bytes);
+  const bool is_edram = format == TextureFormat::k_16_16_EDRAM ||
+                        format == TextureFormat::k_16_16_16_16_EDRAM ||
+                        format == TextureFormat::k_8_8_8_8_GAMMA_EDRAM ||
+                        format == TextureFormat::k_2_10_10_10_FLOAT_EDRAM;
+  view.stored_bytes = static_cast<u8>(is_edram ? 0 : unit_bytes);
+  return view;
 }
 
 std::string GetVertexInputSelectors(const VertexInputBinding& input) {
@@ -483,9 +542,9 @@ std::span<const ReferenceShaderFile> GetReferenceShaderFiles() {
   static const std::string kArithmetic = std::string(kReferenceShaderArithmetic) +
                                          gpu::RenderALUFunctions() +
                                          gpu::RenderTextureFetchFunctions();
-  static const std::string kTexture = gpu::RenderTextureLODFunctions() +
-                                      gpu::RenderTextureTapFunctions() +
-                                      std::string(kReferenceShaderTexture);
+  static const std::string kTexture =
+      std::string(kTextureHeaps) + gpu::RenderTextureLODFunctions() +
+      gpu::RenderTextureTapFunctions() + std::string(kReferenceShaderTexture);
   static const std::array<ReferenceShaderFile, 3> kFiles = {{
       {kReferenceShaderHeaderName, kHeader},
       {kReferenceShaderArithmeticName, kArithmetic},

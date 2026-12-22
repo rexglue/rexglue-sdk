@@ -795,9 +795,9 @@ std::string HLSLShaderTranslator::BuildFile() {
 
   add(std::format("// {} shader hash=0x{:016X} arithmetic={}", is_pixel_ ? "pixel" : "vertex",
                   hash_, is_exact_ ? "exact" : "plain"));
-  // A shader without a texture instruction reads nothing of the texture file, the largest one.
+  // A shader with no call of a texture function reads nothing of the texture file, the largest one.
   const bool needs_only_arithmetic =
-      samplers_used_.empty() && layout_.header == xenos::kReferenceShaderHeaderName;
+      !uses_texture_functions_ && layout_.header == xenos::kReferenceShaderHeaderName;
   add(std::format("#include \"{}\"", needs_only_arithmetic ? xenos::kReferenceShaderArithmeticName
                                                            : std::string_view(layout_.header)));
   add("");
@@ -1186,7 +1186,12 @@ std::string HLSLShaderTranslator::BuildFile() {
     add("#endif");
   }
   if (uses_register_lod_) {
-    add("\tfloat tfetchLOD = 0.0;");
+    add("\tuint tfetchLOD = 0u;");
+  }
+  if (uses_register_gradients_) {
+    // The largest gradient, which reads the highest mip level.
+    add("\tuint3 tfetchGradientH = uint3(0x47FFE000u, 0x47FFE000u, 0x47FFE000u);");
+    add("\tuint3 tfetchGradientV = uint3(0x47FFE000u, 0x47FFE000u, 0x47FFE000u);");
   }
   for (size_t rule = 0; rule < compare_tap_counts_.size(); ++rule) {
     if (compare_tap_counts_[rule]) {

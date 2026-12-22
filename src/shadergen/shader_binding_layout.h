@@ -226,6 +226,34 @@ enum class VertexInputClass : u8 {
 [[nodiscard]] u32 GetVertexInputVulkanFormat(const VertexInputBinding& input);
 
 /**
+ * The host view that the reference header reads for a texture format. The view holds the stored
+ * bits after the endian swap. A unit is a texel, a row of texels that share a 32 bit word, or a
+ * block of 4 by 4 texels, and each view element holds one unit.
+ */
+struct TextureViewFormat {
+  /** The DXGI_FORMAT value. */
+  u32 dxgi_format = 0;
+  /** The VkFormat value. */
+  u32 vulkan_format = 0;
+  /** The texels of a unit along x. */
+  u8 unit_width = 1;
+  /** The texels of a unit along y. */
+  u8 unit_height = 1;
+  /** The bytes of a unit in console memory, or 0 for a format whose view holds zero bits. */
+  u8 stored_bytes = 0;
+  /** The bytes of a view element. */
+  u8 view_bytes = 0;
+};
+
+/**
+ * Returns the host view of a texture format.
+ *
+ * @param format The format of the fetch constant.
+ * @return The view format and the units of the format.
+ */
+[[nodiscard]] TextureViewFormat GetTextureViewFormat(TextureFormat format);
+
+/**
  * Checks a vertex input. A float format is neither signed nor integer. The endian 8in16 takes a
  * format with 16 bit components. A swizzle is checked after the flip of an element with the endian
  * 8in16, and selects only components the format has.

@@ -36,7 +36,7 @@ namespace rex::gpu {
  * of the stamp of a manifest build, which builds the shader cache again when the stamp holds
  * another number. A change to the emitted text or to the reference header raises it.
  */
-inline constexpr u32 kHLSLTranslatorRevision = 6;
+inline constexpr u32 kHLSLTranslatorRevision = 7;
 
 /**
  * Translates a compiled shader to HLSL text for DXC. The translator knows what the shader does and
@@ -392,6 +392,23 @@ class HLSLShaderTranslator final : public ShaderTranslator {
    */
   void AddKill(const char* condition, std::vector<std::string>& lines);
 
+  // Texture fetches, in hlsl_translator_texture.cpp.
+  /**
+   * The arguments that tfetch and getWeights share.
+   *
+   * @param instr The instruction, a fetch of a 1D or a 2D texture.
+   * @param fetch The expression of the fetch constant.
+   * @param coordinate The expression of the coordinate.
+   * @param gradients The expression of the `rexGradients`.
+   * @return The arguments from the fetch constant to the LOD bias of the instruction.
+   */
+  [[nodiscard]] std::string GetFetchArguments(const ParsedTextureFetchInstruction& instr,
+                                              const std::string& fetch,
+                                              const std::string& coordinate,
+                                              const std::string& gradients);
+  /** Emits a getGradients. */
+  void EmitTextureGradients(const ParsedTextureFetchInstruction& instr);
+
   // Compare fetch rules, in hlsl_translator_texture.cpp.
   /**
    * Converts a vertex element to a float4 by its layout entry. The selectors of the entry apply to
@@ -494,6 +511,9 @@ class HLSLShaderTranslator final : public ShaderTranslator {
    */
   std::vector<std::set<u32>> literal_rewritten_;
   bool uses_register_lod_ = false;
+  bool uses_register_gradients_ = false;
+  /** The shader calls a function of the texture file of the reference header. */
+  bool uses_texture_functions_ = false;
   bool reads_loop_address_ = false;
   /** A constant operand with a relative index reads the whole constant file of the stage. */
   bool reads_constant_file_ = false;

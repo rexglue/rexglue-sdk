@@ -35,6 +35,10 @@ struct HLSLStageDraw {
   rex::u32 alpha_test_reference = 0;
   /** The compare function of the alpha test of a pixel. Function 7 passes every alpha. */
   rex::u32 alpha_test_function = 7;
+  /** The dwords of fetch constant 0. */
+  std::array<rex::u32, 6> fetch_constant = {};
+  /** The descriptor index of the 2D texture of fetch constant 0. */
+  rex::u32 texture = 0;
 };
 
 /** Adds instructions to a program in execs of four, the last of which ends the shader. */
@@ -163,6 +167,9 @@ class HLSLStageRunner {
     return outputs;
   }
 
+  /** Sets the textures that the pixel shaders of the later runs read. */
+  void SetTextures(std::vector<HLSLTexture> textures) { textures_ = std::move(textures); }
+
   /**
    * Runs a program as an emitted pixel shader, each draw on a pixel of its own.
    *
@@ -218,6 +225,7 @@ class HLSLStageRunner {
     HLSLRun run;
     run.vertex_shader = position_shader_;
     run.pixel_shader = shader;
+    run.textures = textures_;
     run.vertex_inputs.push_back(std::move(input));
     for (rex::u32 i = 0; i < count; ++i) {
       HLSLDraw& entry = run.draws.emplace_back();
@@ -298,7 +306,9 @@ class HLSLStageRunner {
     return layout;
   }
 
-  /** A shared block with the alpha test of the draw, no vertex index limit and the loop constants.
+  /**
+   * A shared block with the alpha test, the loop constants and the texture of the draw, and with no
+   * vertex index limit.
    */
   std::vector<rex::u8> MakeSharedConstants(const HLSLStageDraw& draw) const {
     HLSLSharedConstants shared(layout_);
@@ -313,6 +323,11 @@ class HLSLStageRunner {
                                              static_cast<rex::i8>(loop[2]), 0};
       shared.Set(kLoopConstantsName, value, i);
     }
+    const std::array<rex::u32, 6>& words = draw.fetch_constant;
+    shared.Set(rex::xenos::kTextureFetchConstantsName,
+               Bits4{words[0], words[1], words[2], words[3]}, 0);
+    shared.Set(rex::xenos::kTextureFetchConstantsName, Bits4{words[4], words[5], 0, 0}, 1);
+    shared.SetDescriptorIndex(HLSLDescriptorTable::kTexture2D, 0, draw.texture);
     return shared.GetBytes();
   }
 
@@ -320,6 +335,7 @@ class HLSLStageRunner {
   HLSLWARPDevice device_;
   HLSLCompiler compiler_;
   std::vector<rex::u8> position_shader_;
+  std::vector<HLSLTexture> textures_;
 };
 
 }  // namespace rex::test

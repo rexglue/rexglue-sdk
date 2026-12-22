@@ -84,8 +84,6 @@ struct HLSLRun {
   D3D_PRIMITIVE_TOPOLOGY topology = D3D_PRIMITIVE_TOPOLOGY_POINTLIST;
   std::vector<HLSLVertexInput> vertex_inputs;
   std::vector<HLSLTexture> textures;
-  /** The samplers by descriptor index. */
-  std::vector<D3D12_SAMPLER_DESC> samplers;
   std::vector<HLSLDraw> draws;
   /** RunVertices captures the output PSIZE of the vertex shader too. */
   bool capture_point_size = false;
@@ -299,8 +297,7 @@ class HLSLWARPDevice : public WARPDevice {
     kPixelConstants,
     kSharedConstants,
     kFirstTextureTable,
-    kSamplerTable = kFirstTextureTable + kTextureTableCount,
-    kRootParameterCount,
+    kRootParameterCount = kFirstTextureTable + kTextureTableCount,
   };
 
   /** What one run keeps alive until its command list has run. */
@@ -315,7 +312,6 @@ class HLSLWARPDevice : public WARPDevice {
     /** The offset of each vertex input in `vertices`. */
     std::vector<rex::u64> vertex_offsets;
     ComPtr<ID3D12DescriptorHeap> views;
-    ComPtr<ID3D12DescriptorHeap> samplers;
     std::vector<ComPtr<ID3D12Resource>> textures;
     std::vector<ComPtr<ID3D12Resource>> uploads;
   };
@@ -336,13 +332,12 @@ class HLSLWARPDevice : public WARPDevice {
 
   /**
    * Creates the root signature of the layout. It holds the constant buffers of the two stages and
-   * the shared block, one table for each texture heap of the reference header (spaces 0, 1, 2 and
-   * 4), all on one descriptor heap, and the sampler table (space 3).
+   * the shared block, and one table for each texture heap of the reference header (spaces 0, 1, 2
+   * and 4), all on one descriptor heap.
    */
   void CreateLayoutRootSignature() {
     constexpr UINT kTextureSpaces[kTextureTableCount] = {0, 1, 2, 4};
-    constexpr UINT kSamplerSpace = 3;
-    D3D12_DESCRIPTOR_RANGE ranges[kTextureTableCount + 1] = {};
+    D3D12_DESCRIPTOR_RANGE ranges[kTextureTableCount] = {};
     D3D12_ROOT_PARAMETER parameters[kRootParameterCount] = {};
     const std::string_view registers[] = {layout_.vertex_constants.cbuffer_register,
                                           layout_.pixel_constants.cbuffer_register,
@@ -351,11 +346,8 @@ class HLSLWARPDevice : public WARPDevice {
       parameters[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
       parameters[i].Descriptor = ParseRegister(registers[i]);
     }
-    for (UINT i = 0; i <= kTextureTableCount; ++i) {
-      const bool is_texture = i < kTextureTableCount;
-      ranges[i] = {
-          is_texture ? D3D12_DESCRIPTOR_RANGE_TYPE_SRV : D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,
-          UINT_MAX, 0, is_texture ? kTextureSpaces[i] : kSamplerSpace, 0};
+    for (UINT i = 0; i < kTextureTableCount; ++i) {
+      ranges[i] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, 0, kTextureSpaces[i], 0};
       parameters[kFirstTextureTable + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
       parameters[kFirstTextureTable + i].DescriptorTable = {1, &ranges[i]};
     }
@@ -494,7 +486,7 @@ class HLSLWARPDevice : public WARPDevice {
     const D3D12_CPU_DESCRIPTOR_HANDLE views_start =
         bound.views->GetCPUDescriptorHandleForHeapStart();
     D3D12_SHADER_RESOURCE_VIEW_DESC null_view = {};
-    null_view.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    null_view.Format = DXGI_FORMAT_R32_UINT;
     null_view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
     null_view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     null_view.Texture2D.MipLevels = 1;
@@ -508,36 +500,13 @@ class HLSLWARPDevice : public WARPDevice {
                         bound);
     }
 
-    const u32 sampler_count = std::max<u32>(1, static_cast<u32>(run.samplers.size()));
-    bound.samplers = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, sampler_count, true);
-    const u32 sampler_increment =
-        device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
-    const D3D12_CPU_DESCRIPTOR_HANDLE samplers_start =
-        bound.samplers->GetCPUDescriptorHandleForHeapStart();
-    for (u32 i = 0; i < sampler_count; ++i) {
-      const D3D12_SAMPLER_DESC point_sampler = {.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT,
-                                                .AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-                                                .AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-                                                .AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-                                                .MipLODBias = 0.0f,
-                                                .MaxAnisotropy = 1,
-                                                .ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER,
-                                                .BorderColor = {},
-                                                .MinLOD = 0.0f,
-                                                .MaxLOD = D3D12_FLOAT32_MAX};
-      device_->CreateSampler(i < run.samplers.size() ? &run.samplers[i] : &point_sampler,
-                             {samplers_start.ptr + SIZE_T{sampler_increment} * i});
-    }
-
-    ID3D12DescriptorHeap* const heaps[] = {bound.views.Get(), bound.samplers.Get()};
-    list->SetDescriptorHeaps(2, heaps);
+    ID3D12DescriptorHeap* const heaps[] = {bound.views.Get()};
+    list->SetDescriptorHeaps(1, heaps);
     list->SetGraphicsRootSignature(layout_root_signature_.Get());
     for (UINT i = 0; i < kTextureTableCount; ++i) {
       list->SetGraphicsRootDescriptorTable(kFirstTextureTable + i,
                                            bound.views->GetGPUDescriptorHandleForHeapStart());
     }
-    list->SetGraphicsRootDescriptorTable(kSamplerTable,
-                                         bound.samplers->GetGPUDescriptorHandleForHeapStart());
     list->IASetPrimitiveTopology(run.topology);
   }
 

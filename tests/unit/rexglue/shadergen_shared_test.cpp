@@ -14,9 +14,11 @@
 #include <string>
 
 #include "shadergen/shadergen_shared.h"
+#include "xenos/shader/texture_format_row.h"
 
 namespace {
 
+using rex::u32;
 using rex::xenos::SharedConstantType;
 
 bool Mentions(const std::string& text, const std::string& needle) {
@@ -117,6 +119,60 @@ REX_TEST_CASE("The C++ header of the reference layout places each value at its o
   CHECK(Mentions(*text, "inline constexpr u32 kColor1Location = 12;\n"));
 }
 
+REX_TEST_CASE("The C++ header gives the host view of each texture format", "[rexglue][shadergen]") {
+  using rex::xenos::TextureFormat;
+  auto text = rexglue::cli::RenderSharedConstantsHeader(rex::xenos::MakeReferenceLayout());
+  REQUIRE(text);
+  std::string expected = "inline constexpr TextureView kTextureViews[64] = {\n";
+  for (u32 format = 0; format < 64; ++format) {
+    CAPTURE(format);
+    const rex::gpu::fetch::TextureFormatRow& row = rex::gpu::fetch::kTextureFormatRows[format];
+    const rex::xenos::TextureViewFormat view =
+        rex::xenos::GetTextureViewFormat(static_cast<TextureFormat>(format));
+    CHECK(view.unit_width == 1 << row.unit_shift_x);
+    CHECK(view.unit_height == 1 << row.unit_shift_y);
+    // Every field that the fetch reads lies inside the view element.
+    for (const rex::gpu::fetch::TextureFormatChannel& channel : row.components) {
+      CHECK(channel.word * 32 + channel.offset + channel.width <= view.view_bytes * 8);
+    }
+    expected +=
+        std::format("    {{{}, {}, {}, {}, {}, {}}},\n", view.dxgi_format, view.vulkan_format,
+                    view.unit_width, view.unit_height, view.stored_bytes, view.view_bytes);
+  }
+  expected += "};\n";
+  CHECK(Mentions(*text, expected));
+
+  struct Case {
+    TextureFormat format;
+    rex::xenos::TextureViewFormat view;
+  };
+  const Case cases[] = {
+      {TextureFormat::k_8, {62, 13, 1, 1, 1, 1}},
+      {TextureFormat::k_1, {42, 98, 32, 1, 4, 4}},
+      {TextureFormat::k_5_6_5, {57, 74, 1, 1, 2, 2}},
+      {TextureFormat::k_8_8_8_8, {42, 98, 1, 1, 4, 4}},
+      {TextureFormat::k_Y1_Cr_Y0_Cb_REP, {42, 98, 2, 1, 4, 4}},
+      {TextureFormat::k_32_AS_8, {42, 98, 4, 1, 4, 4}},
+      {TextureFormat::k_DXT1, {17, 101, 4, 4, 8, 8}},
+      {TextureFormat::k_DXT4_5, {3, 107, 4, 4, 16, 16}},
+      {TextureFormat::k_32_32_32_FLOAT, {3, 107, 1, 1, 12, 16}},
+      {TextureFormat::k_16_16_EDRAM, {42, 98, 1, 1, 0, 4}},
+      {TextureFormat::k_16_16_16_16_EDRAM, {17, 101, 1, 1, 0, 8}},
+      {TextureFormat::k_8_8_8_8_GAMMA_EDRAM, {42, 98, 1, 1, 0, 4}},
+      {TextureFormat::k_2_10_10_10_FLOAT_EDRAM, {42, 98, 1, 1, 0, 4}},
+  };
+  for (const Case& test : cases) {
+    const rex::xenos::TextureViewFormat view = rex::xenos::GetTextureViewFormat(test.format);
+    CAPTURE(static_cast<u32>(test.format));
+    CHECK(view.dxgi_format == test.view.dxgi_format);
+    CHECK(view.vulkan_format == test.view.vulkan_format);
+    CHECK(view.unit_width == test.view.unit_width);
+    CHECK(view.unit_height == test.view.unit_height);
+    CHECK(view.stored_bytes == test.view.stored_bytes);
+    CHECK(view.view_bytes == test.view.view_bytes);
+  }
+}
+
 REX_TEST_CASE("The C++ header gives the host format of each vertex input", "[rexglue][shadergen]") {
   using rex::xenos::VertexFormat;
   struct Case {
@@ -214,6 +270,7 @@ REX_TEST_CASE("A layout without rows for the fetch constants gets no word macro 
   auto header = rexglue::cli::RenderSharedConstantsHeader(layout);
   REQUIRE(header);
   CHECK_FALSE(Mentions(*header, "kTextureFetchConstantSlots"));
+  CHECK_FALSE(Mentions(*header, "kTextureViews"));
   CHECK(rex::xenos::GetTextureFetchSlotCount(layout) == 0);
 
   layout.shared_constants.push_back(

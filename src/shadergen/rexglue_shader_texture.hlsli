@@ -1,156 +1,68 @@
 #ifndef REXGLUE_SHADER_TEXTURE_HLSLI
 #define REXGLUE_SHADER_TEXTURE_HLSLI
 
-Texture2D<float4> g_Texture2DDescriptorHeap[] : register(t0, space0);
-Texture3D<float4> g_Texture3DDescriptorHeap[] : register(t0, space1);
-TextureCube<float4> g_TextureCubeDescriptorHeap[] : register(t0, space2);
-SamplerState g_SamplerDescriptorHeap[] : register(s0, space3);
-#ifdef __spirv__
-[[vk::binding(1, 1)]]
-#endif
-Texture2DArray<float4> g_Texture2DArrayDescriptorHeap[] : register(t0, space4);
+// Each function returns 0 when the fetch constant holds another data dimension than the instruction
+// reads. A 1D texture is a view of height 1, read at the center of its row. The sampler index is
+// for a project header that defines these functions with host samplers.
 
-float2 getTexture2DDimensions(Texture2D<float4> texture)
+float4 tfetch1D(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, float texCoord, bool isUnnormalized, uint offset, uint4 filters, bool hasComputedLOD, rexGradients gradients, bool hasRegisterLOD, uint registerLOD, uint instructionBias)
 {
-    uint2 dimensions;
-    texture.GetDimensions(dimensions.x, dimensions.y);
-    return float2(dimensions);
-}
-
-float3 getTexture3DDimensions(Texture3D<float4> texture)
-{
-    uint3 dimensions;
-    texture.GetDimensions(dimensions.x, dimensions.y, dimensions.z);
-    return float3(dimensions);
-}
-
-float3 getTexture2DArrayDimensions(Texture2DArray<float4> texture)
-{
-    uint3 dimensions;
-    texture.GetDimensions(dimensions.x, dimensions.y, dimensions.z);
-    return float3(dimensions);
-}
-
-float3 getStackedCoordinate(float3 texCoord, float3 offset, float3 dimensions)
-{
-    return float3(texCoord.xy + offset.xy / dimensions.xy, floor(texCoord.z * dimensions.z + offset.z));
-}
-
-float4 tfetch2D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, rexTextureFetch fetch, float2 texCoord, float2 offset)
-{
-    Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
-    return texture.Sample(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + offset / getTexture2DDimensions(texture));
-}
-
-float4 tfetch3D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, rexTextureFetch fetch, float3 texCoord, float3 offset)
-{
-    if (rexGetTextureDimension(fetch) != 2u)
+    if (rexGetTextureDimension(fetch) != 0u)
     {
-        Texture2DArray<float4> layers = g_Texture2DArrayDescriptorHeap[resourceDescriptorIndex];
-        return layers.Sample(g_SamplerDescriptorHeap[samplerDescriptorIndex], getStackedCoordinate(texCoord, offset, getTexture2DArrayDimensions(layers)));
+        return float4(0.0, 0.0, 0.0, 0.0);
     }
-    Texture3D<float4> texture = g_Texture3DDescriptorHeap[resourceDescriptorIndex];
-    return texture.Sample(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + offset / getTexture3DDimensions(texture));
+    return rexFetch2D(textureIndex, fetch, float2(texCoord, 0.5), isUnnormalized, uint2(offset, 0u), filters, hasComputedLOD, uint2(gradients.horizontal.x, 0u), uint2(gradients.vertical.x, 0u), hasRegisterLOD, registerLOD, instructionBias);
 }
 
-float4 tfetch2DLod(uint resourceDescriptorIndex, uint samplerDescriptorIndex, rexTextureFetch fetch, float2 texCoord, float2 offset, float lod)
+float4 tfetch2D(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, float2 texCoord, bool isUnnormalized, uint2 offset, uint4 filters, bool hasComputedLOD, rexGradients gradients, bool hasRegisterLOD, uint registerLOD, uint instructionBias)
 {
-    Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
-    return texture.SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + offset / getTexture2DDimensions(texture), lod);
-}
-
-float4 tfetch3DLod(uint resourceDescriptorIndex, uint samplerDescriptorIndex, rexTextureFetch fetch, float3 texCoord, float3 offset, float lod)
-{
-    if (rexGetTextureDimension(fetch) != 2u)
+    if (rexGetTextureDimension(fetch) != 1u)
     {
-        Texture2DArray<float4> layers = g_Texture2DArrayDescriptorHeap[resourceDescriptorIndex];
-        return layers.SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], getStackedCoordinate(texCoord, offset, getTexture2DArrayDimensions(layers)), lod);
+        return float4(0.0, 0.0, 0.0, 0.0);
     }
-    Texture3D<float4> texture = g_Texture3DDescriptorHeap[resourceDescriptorIndex];
-    return texture.SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + offset / getTexture3DDimensions(texture), lod);
+    return rexFetch2D(textureIndex, fetch, texCoord, isUnnormalized, offset, filters, hasComputedLOD, gradients.horizontal.xy, gradients.vertical.xy, hasRegisterLOD, registerLOD, instructionBias);
 }
 
-float4 tfetch2DBias(uint resourceDescriptorIndex, uint samplerDescriptorIndex, rexTextureFetch fetch, float2 texCoord, float2 offset, float bias)
+float4 getWeights1D(rexTextureFetch fetch, float texCoord, bool isUnnormalized, uint offset, uint4 filters, bool hasComputedLOD, rexGradients gradients, bool hasRegisterLOD, uint registerLOD, uint instructionBias)
 {
-    Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
-    return texture.SampleBias(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + offset / getTexture2DDimensions(texture), bias);
-}
-
-float4 tfetch3DBias(uint resourceDescriptorIndex, uint samplerDescriptorIndex, rexTextureFetch fetch, float3 texCoord, float3 offset, float bias)
-{
-    if (rexGetTextureDimension(fetch) != 2u)
+    if (rexGetTextureDimension(fetch) != 0u)
     {
-        Texture2DArray<float4> layers = g_Texture2DArrayDescriptorHeap[resourceDescriptorIndex];
-        return layers.SampleBias(g_SamplerDescriptorHeap[samplerDescriptorIndex], getStackedCoordinate(texCoord, offset, getTexture2DArrayDimensions(layers)), bias);
+        return float4(0.0, 0.0, 0.0, 0.0);
     }
-    Texture3D<float4> texture = g_Texture3DDescriptorHeap[resourceDescriptorIndex];
-    return texture.SampleBias(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + offset / getTexture3DDimensions(texture), bias);
+    return rexGetWeights2D(fetch, float2(texCoord, 0.5), isUnnormalized, uint2(offset, 0u), filters, hasComputedLOD, uint2(gradients.horizontal.x, 0u), uint2(gradients.vertical.x, 0u), hasRegisterLOD, registerLOD, instructionBias);
 }
 
-float4 getWeights2D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, rexTextureFetch fetch, float2 texCoord, float2 offset)
+float4 getWeights2D(rexTextureFetch fetch, float2 texCoord, bool isUnnormalized, uint2 offset, uint4 filters, bool hasComputedLOD, rexGradients gradients, bool hasRegisterLOD, uint registerLOD, uint instructionBias)
 {
-    Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
-    float2 weights = frac(texCoord * getTexture2DDimensions(texture) + (offset + (1.5 / 1024.0 - 0.5)));
-    return float4(select(isnan(weights), 0.0, weights), 0.0, 0.0);
-}
-
-float4 getWeights3D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, rexTextureFetch fetch, float3 texCoord, float3 offset)
-{
-    float3 dimensions;
-    if (rexGetTextureDimension(fetch) != 2u)
+    if (rexGetTextureDimension(fetch) != 1u)
     {
-        dimensions = getTexture2DArrayDimensions(g_Texture2DArrayDescriptorHeap[resourceDescriptorIndex]);
+        return float4(0.0, 0.0, 0.0, 0.0);
     }
-    else
+    return rexGetWeights2D(fetch, texCoord, isUnnormalized, offset, filters, hasComputedLOD, gradients.horizontal.xy, gradients.vertical.xy, hasRegisterLOD, registerLOD, instructionBias);
+}
+
+float4 getCompTexLOD1D(rexTextureFetch fetch, rexGradients gradients)
+{
+    if (rexGetTextureDimension(fetch) != 0u)
     {
-        dimensions = getTexture3DDimensions(g_Texture3DDescriptorHeap[resourceDescriptorIndex]);
+        return float4(0.0, 0.0, 0.0, 0.0);
     }
-    float3 weights = frac(texCoord * dimensions + (offset + (1.5 / 1024.0 - 0.5)));
-    return float4(select(isnan(weights), 0.0, weights), 0.0);
+    return float4(rexGetComputedLOD2D(fetch, uint2(gradients.horizontal.x, 0u), uint2(gradients.vertical.x, 0u)), 0.0, 0.0, 0.0);
 }
 
-float2 getTextureCubeDimensions(TextureCube<float4> texture)
+float4 getCompTexLOD2D(rexTextureFetch fetch, rexGradients gradients)
 {
-    uint2 dimensions;
-    texture.GetDimensions(dimensions.x, dimensions.y);
-    return float2(dimensions);
-}
-
-float3 getCubeDirection(float3 texCoord, float3 offset, float2 dimensions)
-{
-    float2 st = (texCoord.xy + offset.xy / dimensions - 1.0) * 2.0 - 1.0;
-    float face = floor(abs(texCoord.z + offset.z));
-    face = face < 6.0 ? face : 0.0;
-    uint index = (uint)face;
-    float side = (index & 1u) != 0u ? -1.0 : 1.0;
-    uint axis = index >> 1u;
-    if (axis == 0u)
+    if (rexGetTextureDimension(fetch) != 1u)
     {
-        return float3(side, -st.y, -side * st.x);
+        return float4(0.0, 0.0, 0.0, 0.0);
     }
-    if (axis == 1u)
-    {
-        return float3(st.x, side, side * st.y);
-    }
-    return float3(side * st.x, -st.y, side);
+    return float4(rexGetComputedLOD2D(fetch, gradients.horizontal.xy, gradients.vertical.xy), 0.0, 0.0, 0.0);
 }
 
-float4 tfetchCube(uint resourceDescriptorIndex, uint samplerDescriptorIndex, rexTextureFetch fetch, float3 texCoord, float3 offset)
+float4 getGradients(float2 texCoord, float2 pixel, bool isCube)
 {
-    TextureCube<float4> texture = g_TextureCubeDescriptorHeap[resourceDescriptorIndex];
-    return texture.Sample(g_SamplerDescriptorHeap[samplerDescriptorIndex], getCubeDirection(texCoord, offset, getTextureCubeDimensions(texture)));
-}
-
-float4 tfetchCubeLod(uint resourceDescriptorIndex, uint samplerDescriptorIndex, rexTextureFetch fetch, float3 texCoord, float3 offset, float lod)
-{
-    TextureCube<float4> texture = g_TextureCubeDescriptorHeap[resourceDescriptorIndex];
-    return texture.SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], getCubeDirection(texCoord, offset, getTextureCubeDimensions(texture)), lod);
-}
-
-float4 tfetchCubeBias(uint resourceDescriptorIndex, uint samplerDescriptorIndex, rexTextureFetch fetch, float3 texCoord, float3 offset, float bias)
-{
-    TextureCube<float4> texture = g_TextureCubeDescriptorHeap[resourceDescriptorIndex];
-    return texture.SampleBias(g_SamplerDescriptorHeap[samplerDescriptorIndex], getCubeDirection(texCoord, offset, getTextureCubeDimensions(texture)), bias);
+    rexGradients gradients = rexGetQuadGradients(asuint(float3(texCoord, 0.0)), pixel, isCube);
+    return asfloat(uint4(gradients.horizontal.x, gradients.vertical.x, gradients.horizontal.y, gradients.vertical.y));
 }
 
 #endif

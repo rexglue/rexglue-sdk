@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <format>
@@ -18,7 +19,8 @@
 
 #include "gpu/blend_records.h"
 #include "gpu/console_records.h"
-#include "gpu/hlsl_warp_run.h"
+#include "gpu/filter_records.h"
+#include "gpu/hlsl_execution.h"
 #include "gpu/lod_records.h"
 #include "xenos/shader/texture_format_row.h"
 
@@ -36,6 +38,8 @@ using rex::test::GetBits;
 using rex::test::HLSLCompiler;
 using rex::test::HLSLDraw;
 using rex::test::HLSLRun;
+using rex::test::HLSLStageDraw;
+using rex::test::HLSLStageRunner;
 using rex::test::HLSLTexture;
 using rex::test::HLSLWARPDevice;
 using rex::test::LODFetch;
@@ -44,6 +48,13 @@ using rex::test::ReadConsoleRecords;
 using rex::xenos::ShaderBindingLayout;
 using rex::xenos::ShaderContainerType;
 using rex::xenos::ShaderUsage;
+using rex::xenos::ucode::AluScalarOpcode;
+using rex::xenos::ucode::AluVectorOpcode;
+using shader_test::Alu;
+using shader_test::Exec;
+using shader_test::Program;
+using shader_test::Sequence;
+using shader_test::TexFetchFields;
 
 /** The constants of the vertex stage. */
 constexpr u32 kConstantCount = 256;
@@ -243,15 +254,25 @@ void AddDraws(HLSLRun& run, std::span<const Bits4> constants, u32 constants_per_
   }
 }
 
-/** Checks the first interpolator of every vertex. */
-void CheckResults(std::string_view name, std::span<const std::vector<Float4>> vertices,
+/** The bits of the first interpolator of every vertex. */
+std::vector<Bits4> GetFirstInterpolators(std::span<const std::vector<Float4>> vertices) {
+  std::vector<Bits4> results;
+  results.reserve(vertices.size());
+  for (const std::vector<Float4>& vertex : vertices) {
+    results.push_back(GetBits(vertex[1]));
+  }
+  return results;
+}
+
+/** Checks the result of every record. */
+void CheckResults(std::string_view name, std::span<const Bits4> results,
                   std::span<const Bits4> expected) {
-  REQUIRE(vertices.size() == expected.size());
+  REQUIRE(results.size() == expected.size());
   size_t matched = 0;
   size_t reported = 0;
   std::string report;
   for (size_t i = 0; i < expected.size(); ++i) {
-    const Bits4 actual = GetBits(vertices[i][1]);
+    const Bits4& actual = results[i];
     matched += actual == expected[i];
     if (actual != expected[i] && reported < 16) {
       ++reported;
@@ -301,7 +322,7 @@ void AddFetch(const LODFetch& item, std::vector<Bits4>& constants) {
 
 /** The fetches of the fixtures, which one run of kFetchShader takes. */
 struct FetchBatch {
-  /** The end of the fetches of a fixture in `expected`. */
+  /** The end of the fetches of a fixture in `fetches`. */
   struct Fixture {
     std::string_view name;
     size_t end = 0;
@@ -309,17 +330,15 @@ struct FetchBatch {
 
   std::vector<HLSLTexture> textures;
   std::vector<Fixture> fixtures;
-  std::vector<Bits4> constants;
-  std::vector<Bits4> expected;
+  std::vector<LODFetch> fetches;
 
   /** Adds the fetches of a fixture, whose textures start at a descriptor. */
-  void Add(std::string_view name, std::span<const LODFetch> fetches, u32 first_descriptor) {
-    for (LODFetch item : fetches) {
+  void Add(std::string_view name, std::span<const LODFetch> items, u32 first_descriptor) {
+    for (LODFetch item : items) {
       item.texture += first_descriptor;
-      AddFetch(item, constants);
-      expected.push_back(item.result);
+      fetches.push_back(item);
     }
-    fixtures.push_back({name, expected.size()});
+    fixtures.push_back({name, fetches.size()});
   }
 };
 
@@ -456,6 +475,35 @@ void AddBlockFetches(FetchBatch& batch, bool is_linear) {
   batch.Add(is_linear ? "T-DXT1D linear" : "T-DXT1D", fetches, 0);
 }
 
+/** Adds the textures and the fetches of the T-LOD fixtures. */
+void AddLODFetches(FetchBatch& batch) {
+  for (const LODTexture& texture : rex::test::ReadLODTextures()) {
+    batch.textures.push_back(MakeTexture(static_cast<u32>(batch.textures.size()), texture.width,
+                                         texture.height, texture.texel_words, texture.levels));
+  }
+  for (const char* name : {"T-LOD.level.txt", "T-LOD.sample.txt", "T-LOD.blend.txt",
+                           "T-LOD.taps.txt", "T-LOD.weights.txt"}) {
+    batch.Add(name, rex::test::ReadLODFetches(name), 0);
+  }
+}
+
+/** Checks the result of every fetch of a batch, by fixture. */
+void CheckFixtures(const FetchBatch& batch, std::span<const Bits4> results) {
+  REQUIRE(results.size() == batch.fetches.size());
+  std::vector<Bits4> expected;
+  expected.reserve(batch.fetches.size());
+  for (const LODFetch& item : batch.fetches) {
+    expected.push_back(item.result);
+  }
+  size_t first = 0;
+  for (const FetchBatch::Fixture& fixture : batch.fixtures) {
+    const size_t count = fixture.end - first;
+    CheckResults(fixture.name, results.subspan(first, count),
+                 std::span<const Bits4>(expected).subspan(first, count));
+    first = fixture.end;
+  }
+}
+
 /** Runs a batch in one run and checks every fixture of it. */
 void CheckBatch(FetchBatch& batch) {
   const ShaderBindingLayout layout = MakeLayout();
@@ -465,16 +513,213 @@ void CheckBatch(FetchBatch& batch) {
   HLSLRun run;
   run.vertex_shader = shader;
   run.textures = std::move(batch.textures);
-  AddDraws(run, batch.constants, 5);
-  const std::vector<std::vector<Float4>> vertices = device.RunVertices(run);
-  REQUIRE(vertices.size() == batch.expected.size());
-  size_t first = 0;
-  for (const FetchBatch::Fixture& fixture : batch.fixtures) {
-    const size_t count = fixture.end - first;
-    CheckResults(fixture.name, std::span(vertices).subspan(first, count),
-                 std::span<const Bits4>(batch.expected).subspan(first, count));
-    first = fixture.end;
+  std::vector<Bits4> constants;
+  for (const LODFetch& item : batch.fetches) {
+    AddFetch(item, constants);
   }
+  AddDraws(run, constants, 5);
+  CheckFixtures(batch, GetFirstInterpolators(device.RunVertices(run)));
+}
+
+/** Adds the 2D fetches of a T-FILTER fixture, whose textures start at a descriptor. */
+void AddFilterFetches(FetchBatch& batch, std::string_view name, rex::xenos::TextureFormat format,
+                      rex::xenos::TextureFormat wide_format,
+                      std::span<const rex::test::FilterTexture> textures, u32 first_descriptor) {
+  const ConsoleRecords records = ReadConsoleRecords(name);
+  const size_t result_count = records.column_count - 4;
+  REQUIRE((result_count == 1 || result_count == 4));
+  std::vector<LODFetch> fetches;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    REQUIRE(record[1] < textures.size());
+    const rex::test::FilterTexture& texture = textures[record[1]];
+    LODFetch item =
+        Make1DFetch(record[1], texture.texel_words == 2 ? wide_format : format, texture.width, 2,
+                    record[2], rex::test::IsFilterFetchUnnormalized(record[0]), true);
+    item.constant[0] = 2 << 10 | 2 << 13;
+    item.constant[2] = (texture.width - 1) | (texture.height - 1) << 13;
+    item.constant[5] = 1 << 9;
+    item.coordinate[1] = record[3];
+    for (size_t component = 0; component < 4; ++component) {
+      item.result[component] = record[4 + component % result_count];
+    }
+    fetches.push_back(item);
+  }
+  batch.Add(name, fetches, first_descriptor);
+}
+
+/** Adds the getWeights of T-GETWEIGHTS on the 1D or on the 2D texture. */
+void AddWeightFetches(FetchBatch& batch, bool is_1d) {
+  const ConsoleRecords records = ReadConsoleRecords("T-GETWEIGHTS.txt");
+  std::vector<LODFetch> weights;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    // The 1D texture has no height, and the stack has layers.
+    if ((record[1] == 0) != is_1d || record[2] != 0) {
+      continue;
+    }
+    LODFetch item = Make1DFetch(0, rex::xenos::TextureFormat::k_8_8_8_8, record[0], 0, record[6],
+                                false, record[3] != 0);
+    if (!is_1d) {
+      item.constant[0] = 0;
+      item.constant[2] |= (record[1] - 1) << 13;
+      item.constant[5] = 1 << 9;
+      item.coordinate[1] = record[7];
+    }
+    item.is_weights = true;
+    item.result = {record[9], record[10], record[11], 0};
+    weights.push_back(item);
+  }
+  batch.Add(is_1d ? "T-GETWEIGHTS 1D" : "T-GETWEIGHTS 2D", weights, 0);
+}
+
+/** Adds the getCompTexLOD of the 2D textures of T-LOD. */
+void AddComputedLevels(FetchBatch& batch) {
+  const ConsoleRecords records = ReadConsoleRecords("T-LOD.computed.txt");
+  std::vector<LODFetch> fetches;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    if (record[2] != 0) {
+      continue;
+    }
+    LODFetch& item = fetches.emplace_back();
+    item.constant = {0, 1 << 12, (record[0] - 1) | (record[1] - 1) << 13, 0, 0, 1 << 9};
+    item.is_computed_level = true;
+    item.has_computed_lod = true;
+    item.horizontal = {record[3], record[4]};
+    item.vertical = {record[6], record[7]};
+    item.result = {record[9], 0, 0, 0};
+  }
+  batch.Add("T-LOD.computed", fetches, 0);
+}
+
+/**
+ * The texture instruction of a fetch, without its registers. A tfetch1D holds its filters in the
+ * instruction and the other fetches hold them in the fetch constant.
+ */
+TexFetchFields GetInstruction(const LODFetch& item) {
+  using rex::xenos::ucode::FetchOpcode;
+  TexFetchFields fields;
+  fields.opcode = static_cast<u32>(item.is_weights          ? FetchOpcode::kGetTextureWeights
+                                   : item.is_computed_level ? FetchOpcode::kGetTextureComputedLOD
+                                                            : FetchOpcode::kTextureFetch);
+  fields.dimension = (item.constant[5] >> 9) & 3;
+  fields.unnormalized = item.is_unnormalized;
+  fields.computed_lod = item.has_computed_lod;
+  fields.register_lod = item.has_register_lod;
+  fields.register_gradients = true;
+  fields.offset_x = static_cast<rex::i32>(item.offset[0]);
+  fields.offset_y = static_cast<rex::i32>(item.offset[1]);
+  fields.lod_bias = static_cast<rex::i32>(item.lod_bias);
+  if (fields.dimension == 0 && !item.is_weights) {
+    fields.mag_filter = item.filters[0];
+    fields.min_filter = item.filters[1];
+    fields.mip_filter = item.filters[2];
+    fields.aniso_filter = item.filters[3];
+  }
+  return fields;
+}
+
+/** The fetch constant of a fetch, with other filters than the ones the instruction holds. */
+std::array<u32, 6> GetFetchConstant(const LODFetch& item, const TexFetchFields& instruction) {
+  std::array<u32, 6> constant = item.constant;
+  std::array<u32, 4> filters = item.filters;
+  if (instruction.mag_filter != 3) {
+    filters = {filters[0] ^ 1, filters[1] ^ 1, filters[2] ^ 1, filters[3] ^ 1};
+  }
+  constant[3] &= ~(u32{0x1FF} << 19);
+  constant[3] |= filters[0] << 19 | filters[1] << 21 | filters[2] << 23 | filters[3] << 25;
+  return constant;
+}
+
+/** The fetches of one shader. */
+constexpr u32 kFetchesPerShader = 8;
+
+/**
+ * A pixel shader with eight texture fetches, each under the predicate. Constants 0 to 3 hold the
+ * coordinate, the two gradients and the LOD, and the constants 4 and 5 hold 0 in the component of
+ * the fetch that a pixel runs.
+ */
+Program MakeFetchProgram(std::span<const std::array<u32, 3>> instructions) {
+  using rex::xenos::ucode::FetchOpcode;
+  Program program;
+  u32 first = 0;
+  for (u32 i = 0; i < 4; ++i) {
+    const u32 index = program.AddBody(rex::test::MakeMove(i, false, i, false));
+    first = i ? first : index;
+  }
+  program.Add(Exec(first, 4, 0));
+  TexFetchFields set;
+  set.opcode = static_cast<u32>(FetchOpcode::kSetTextureLOD);
+  set.source = 3;
+  first = program.AddBody(set);
+  set.opcode = static_cast<u32>(FetchOpcode::kSetTextureGradientsHorz);
+  set.source = 1;
+  program.AddBody(set);
+  set.opcode = static_cast<u32>(FetchOpcode::kSetTextureGradientsVert);
+  set.source = 2;
+  program.AddBody(set);
+  program.Add(Exec(first, 3, Sequence({true, true, true})));
+  for (u32 i = 0; i < instructions.size(); ++i) {
+    first = program.AddBody(rex::test::ToRegister(
+        rex::test::MakeConstantScalar(AluScalarOpcode::kSetpEq, 4 + i / 4, i % 4, i % 4), 5));
+    program.AddBody(instructions[i]);
+    program.Add(Exec(first, 2, Sequence({false, true})));
+  }
+  first = program.AddBody(rex::test::MakeMove(0, true, 4, true));
+  program.Add(Exec(first, 1, 0, true));
+  return program;
+}
+
+/**
+ * Checks the fetches of a batch in translated pixel shaders. Each instruction of the batch is one
+ * fetch of a shader.
+ */
+void CheckTranslatedBatch(FetchBatch& batch) {
+  std::map<std::array<u32, 3>, std::vector<size_t>> by_instruction;
+  for (size_t i = 0; i < batch.fetches.size(); ++i) {
+    TexFetchFields fields = GetInstruction(batch.fetches[i]);
+    fields.destination = 4;
+    fields.predicated = true;
+    fields.predicate_condition = true;
+    by_instruction[shader_test::Encode(fields)].push_back(i);
+  }
+  HLSLStageRunner runner(true);
+  runner.SetTextures(std::move(batch.textures));
+  std::vector<Bits4> results(batch.fetches.size());
+  auto next = by_instruction.begin();
+  while (next != by_instruction.end()) {
+    std::vector<std::array<u32, 3>> instructions;
+    std::vector<size_t> indexes;
+    std::vector<HLSLStageDraw> draws;
+    for (; next != by_instruction.end() && instructions.size() < kFetchesPerShader; ++next) {
+      const u32 position = static_cast<u32>(instructions.size());
+      instructions.push_back(next->first);
+      for (const size_t index : next->second) {
+        const LODFetch& item = batch.fetches[index];
+        std::array<Bits4, 2> selectors;
+        constexpr u32 kOne = std::bit_cast<u32>(1.0f);
+        selectors.fill({kOne, kOne, kOne, kOne});
+        selectors[position / 4][position % 4] = 0;
+        HLSLStageDraw& draw = draws.emplace_back();
+        draw.constants = {FromBits({item.coordinate[0], item.coordinate[1], 0, 0}),
+                          FromBits({item.horizontal[0], item.horizontal[1], 0, 0}),
+                          FromBits({item.vertical[0], item.vertical[1], 0, 0}),
+                          FromBits({item.register_lod, 0, 0, 0}),
+                          FromBits(selectors[0]),
+                          FromBits(selectors[1])};
+        draw.fetch_constant = GetFetchConstant(item, GetInstruction(item));
+        draw.texture = item.texture;
+        indexes.push_back(index);
+      }
+    }
+    const std::vector<Bits4> pixels = runner.RunPixel(MakeFetchProgram(instructions), draws);
+    REQUIRE(pixels.size() == indexes.size());
+    for (size_t i = 0; i < pixels.size(); ++i) {
+      results[indexes[i]] = pixels[i];
+    }
+  }
+  CheckFixtures(batch, results);
 }
 
 }  // namespace
@@ -485,14 +730,7 @@ REX_TEST_CASE(
     "[gpu]") {
   // One run takes every fixture. The device compiles the shader again for each run.
   FetchBatch batch;
-  for (const LODTexture& texture : rex::test::ReadLODTextures()) {
-    batch.textures.push_back(MakeTexture(static_cast<u32>(batch.textures.size()), texture.width,
-                                         texture.height, texture.texel_words, texture.levels));
-  }
-  for (const char* name : {"T-LOD.level.txt", "T-LOD.sample.txt", "T-LOD.blend.txt",
-                           "T-LOD.taps.txt", "T-LOD.weights.txt"}) {
-    batch.Add(name, rex::test::ReadLODFetches(name), 0);
-  }
+  AddLODFetches(batch);
   for (const char* issue : {"T-BLEND8", "T-BLEND16", "T-BLEND32", "T-BLENDPACK", "T-BLENDFLOAT"}) {
     const ConsoleRecords records = rex::test::ReadBlendRecords(issue);
     const u32 first_descriptor = AddBlendTextures(records, batch.textures);
@@ -511,21 +749,7 @@ REX_TEST_CASE(
   AddBlockFetches(batch, false);
   AddBlockFetches(batch, true);
 
-  const ConsoleRecords records = ReadConsoleRecords("T-GETWEIGHTS.txt");
-  std::vector<LODFetch> weights;
-  for (size_t i = 0; i < records.count; ++i) {
-    const std::span<const u32> record = records.GetRecord(i);
-    // The 1D texture has no height.
-    if (record[1] != 0) {
-      continue;
-    }
-    LODFetch item = Make1DFetch(0, rex::xenos::TextureFormat::k_8_8_8_8, record[0], 0, record[6],
-                                false, record[3] != 0);
-    item.is_weights = true;
-    item.result = {record[9], record[10], record[11], 0};
-    weights.push_back(item);
-  }
-  batch.Add("T-GETWEIGHTS", weights, 0);
+  AddWeightFetches(batch, true);
   CheckBatch(batch);
 }
 
@@ -600,7 +824,7 @@ REX_TEST_CASE(
   HLSLRun run;
   run.vertex_shader = shader;
   AddDraws(run, constants, 3);
-  CheckResults("T-LOD", device.RunVertices(run), expected);
+  CheckResults("T-LOD", GetFirstInterpolators(device.RunVertices(run)), expected);
 }
 
 REX_TEST_CASE(
@@ -644,4 +868,170 @@ REX_TEST_CASE(
     CHECK(gradient_differences == 0);
     CHECK(matched == pixels.size());
   }
+}
+
+REX_TEST_CASE(
+    "T-LOD the 2D fetches, getWeights and getCompTexLOD of a translated shader equal the console",
+    "[gpu]") {
+  FetchBatch batch;
+  AddLODFetches(batch);
+  AddComputedLevels(batch);
+  CheckTranslatedBatch(batch);
+}
+
+REX_TEST_CASE(
+    "T-FILTER, T-UNNORM, T-DXT1D and T-GETWEIGHTS the 1D and 2D fetches of a translated shader "
+    "equal the console",
+    "[gpu]") {
+  using rex::xenos::TextureFormat;
+  FetchBatch batch;
+  AddUnnormalizedFetches(batch, "T-UNNORM.point.txt", false);
+  AddUnnormalizedFetches(batch, "T-UNNORM.linear.txt", true);
+  AddBlockFetches(batch, false);
+  AddWeightFetches(batch, true);
+  AddWeightFetches(batch, false);
+  const std::vector<rex::test::FilterTexture> textures = rex::test::ReadFilterTextures();
+  const u32 first_descriptor = static_cast<u32>(batch.textures.size());
+  for (const rex::test::FilterTexture& texture : textures) {
+    batch.textures.push_back(MakeTexture(static_cast<u32>(batch.textures.size()), texture.width,
+                                         texture.height, texture.texel_words,
+                                         {&texture.texels, 1}));
+  }
+  AddFilterFetches(batch, "T-FILTER.8888.txt", TextureFormat::k_8_8_8_8, TextureFormat::k_8_8_8_8,
+                   textures, first_descriptor);
+  AddFilterFetches(batch, "T-FILTER.16.txt", TextureFormat::k_16_16, TextureFormat::k_16_16_16_16,
+                   textures, first_descriptor);
+  AddFilterFetches(batch, "T-FILTER.half.txt", TextureFormat::k_16_16_FLOAT,
+                   TextureFormat::k_16_16_16_16_FLOAT, textures, first_descriptor);
+  AddFilterFetches(batch, "T-FILTER.32_FLOAT.txt", TextureFormat::k_32_FLOAT,
+                   TextureFormat::k_32_FLOAT, textures, first_descriptor);
+  CheckTranslatedBatch(batch);
+}
+
+REX_TEST_CASE(
+    "A translated fetch without register gradients uses the gradients of its quad on both sides of "
+    "a predicate",
+    "[gpu]") {
+  using rex::xenos::ucode::FetchOpcode;
+  constexpr u32 kSize = 32;
+  constexpr u32 kTextureSize = 64;
+  constexpr u32 kLevelCount = 7;
+  constexpr u32 kLevelStep = 32;
+  const ShaderBindingLayout layout = MakeLayout();
+  HLSLWARPDevice device(layout);
+  HLSLCompiler compiler(layout);
+  // The perspective gives each quad other gradients.
+  const std::vector<u8> vertex_shader = compiler.Compile(R"(
+void main(uint id : SV_VertexID, out float4 oPos : SV_Position, out float4 oTexCoord0 : TEXCOORD0)
+{
+    float2 corner = float2(id == 1u ? 2.0 : 0.0, id == 2u ? 2.0 : 0.0);
+    float w = id == 0u ? 1.0 : 24.0;
+    oPos = float4((corner * 2.0 - 1.0) * w, 0.0, w);
+    oTexCoord0 = float4(corner * float2(8.0, 5.0), corner.x - corner.y, 0.0);
+}
+)",
+                                                         ShaderContainerType::kVertex);
+
+  // Registers 1 to 4 hold the gradients, the fetch with these gradients as register gradients, the
+  // fetch with the gradients of the quad, and the computed LOD.
+  TexFetchFields gradients;
+  gradients.opcode = static_cast<u32>(FetchOpcode::kGetTextureGradients);
+  gradients.destination = 1;
+  TexFetchFields horizontal;
+  horizontal.opcode = static_cast<u32>(FetchOpcode::kSetTextureGradientsHorz);
+  horizontal.source = 1;
+  horizontal.source_swizzle = 0b101000;
+  TexFetchFields vertical = horizontal;
+  vertical.opcode = static_cast<u32>(FetchOpcode::kSetTextureGradientsVert);
+  vertical.source_swizzle = 0b111101;
+  TexFetchFields register_fetch;
+  register_fetch.destination = 2;
+  register_fetch.register_gradients = true;
+  Alu set_predicate;
+  set_predicate.scalar_opcode = AluScalarOpcode::kSetpGt;
+  set_predicate.src3_register = 0;
+  set_predicate.src3_swizzle =
+      shader_test::AluSwizzle(shader_test::kZ, shader_test::kY, shader_test::kZ, shader_test::kZ);
+  TexFetchFields fetch;
+  fetch.destination = 3;
+  fetch.predicated = true;
+  fetch.predicate_condition = true;
+  TexFetchFields other_fetch = fetch;
+  other_fetch.predicate_condition = false;
+  TexFetchFields level;
+  level.opcode = static_cast<u32>(FetchOpcode::kGetTextureComputedLOD);
+  level.destination = 4;
+  Alu compare = rex::test::MakeMove(0, true, 2, true, 0b0011);
+  compare.vector_opcode = AluVectorOpcode::kSeq;
+  compare.src2_register = 3;
+  Alu move = rex::test::MakeMove(0, true, 3, true, 0b0100);
+  Alu move_level = rex::test::MakeMove(0, true, 4, true, 0b1000);
+  move_level.src1_swizzle =
+      shader_test::AluSwizzle(shader_test::kX, shader_test::kX, shader_test::kX, shader_test::kX);
+  move_level.src2_swizzle = move_level.src1_swizzle;
+  Program program;
+  program.Add(Exec(0, 4, Sequence({true, true, true, true})));
+  program.Add(Exec(4, 4, Sequence({false, true, true, true})));
+  program.Add(Exec(8, 3, 0, true));
+  program.AddBody(gradients);
+  program.AddBody(horizontal);
+  program.AddBody(vertical);
+  program.AddBody(register_fetch);
+  program.AddBody(set_predicate);
+  program.AddBody(fetch);
+  program.AddBody(other_fetch);
+  program.AddBody(level);
+  program.AddBody(compare);
+  program.AddBody(move);
+  program.AddBody(move_level);
+  shader_test::Fixture fixture;
+  fixture.vertex = false;
+  fixture.interpolators = {{ShaderUsage::kTexCoord, 0, 0}};
+  fixture.pixel_outputs = rex::xenos::kPixelOutputColor0;
+  const std::vector<u8> pixel_shader = compiler.Compile(
+      rex::test::TranslateHLSL(program, fixture, layout), ShaderContainerType::kPixel);
+
+  // Every byte of a mip level holds kLevelStep times the number of the level.
+  std::vector<std::vector<u32>> levels;
+  for (u32 i = 0; i < kLevelCount; ++i) {
+    const size_t size = kTextureSize >> i;
+    levels.emplace_back(size * size, kLevelStep * i * 0x01010101);
+  }
+  HLSLRun run;
+  run.vertex_shader = vertex_shader;
+  run.pixel_shader = pixel_shader;
+  run.topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+  run.textures.push_back(MakeTexture(5, kTextureSize, kTextureSize, 1, levels));
+  LODFetch item =
+      Make1DFetch(0, rex::xenos::TextureFormat::k_8_8_8_8, kTextureSize, 0, 0, false, true);
+  item.constant[0] = 0;
+  item.constant[1] |= 1 << 12;
+  item.constant[2] |= (kTextureSize - 1) << 13;
+  item.constant[4] = (kLevelCount - 1) << 6;
+  item.constant[5] = 1 << 9;
+  item.filters = {1, 1, 1, 0};
+  const std::array<u32, 6> words = GetFetchConstant(item, TexFetchFields{});
+  rex::test::HLSLSharedConstants shared(layout);
+  shared.Set("g_AlphaTestFunction", u32{7});
+  shared.Set(rex::xenos::kTextureFetchConstantsName, Bits4{words[0], words[1], words[2], words[3]});
+  shared.Set(rex::xenos::kTextureFetchConstantsName, Bits4{words[4], words[5], 0, 0}, 1);
+  shared.SetDescriptorIndex(rex::test::HLSLDescriptorTable::kTexture2D, 0, 5);
+  HLSLDraw& draw = run.draws.emplace_back();
+  draw.vertex_count = 3;
+  draw.shared_constants = shared.GetBytes();
+  const std::vector<Float4> pixels = device.RunPixels(run, kSize, kSize);
+
+  size_t equal = 0;
+  size_t computed = 0;
+  std::map<u32, u32> level_counts;
+  for (const Float4& pixel : pixels) {
+    equal += pixel[0] == 1.0f && pixel[1] == 1.0f;
+    const f32 level_number = pixel[2] * 255.0f / static_cast<f32>(kLevelStep);
+    const f32 clamped = std::clamp(pixel[3], 0.0f, static_cast<f32>(kLevelCount - 1));
+    computed += std::abs(level_number - clamped) <= 1.0f / 16.0f;
+    ++level_counts[static_cast<u32>(level_number * 2.0f)];
+  }
+  CHECK(equal == pixels.size());
+  CHECK(computed == pixels.size());
+  CHECK(level_counts.size() > 3);
 }
