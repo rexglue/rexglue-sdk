@@ -59,4 +59,18 @@ inline const std::filesystem::path& GetFixtureFolder() {
   return kFolder;
 }
 
+/**
+ * Returns the folder of the console result fixtures. A file is text with LF line endings. It
+ * starts with header lines of the form `# key=value` that hold the issue, the columns, the record
+ * count, the record count of the full data, the subset rule, and the pack, group and CRC of each
+ * capture the records come from. Each following line is one record, its columns as 8 digit
+ * uppercase hex words separated by single spaces.
+ *
+ * @return The folder.
+ */
+inline const std::filesystem::path& GetConsoleFixtureFolder() {
+  static const std::filesystem::path kFolder = ResolveTestDataPath(REXGLUE_CONSOLE_FIXTURE_DIR);
+  return kFolder;
+}
+
 }  // namespace rex::test

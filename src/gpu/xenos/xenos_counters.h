@@ -75,6 +75,7 @@ inline constexpr auto kXenosCounters = std::to_array<XenosCounter>({
     {"extent_events"},
     {"memexport_whole_memory_draws"},
     {"memexport_index_snapshots"},
+    {"render_target_changes"},
 });
 
 /**

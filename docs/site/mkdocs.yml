@@ -74,6 +74,7 @@ nav:
   - Contributing:
       - Contributing: contributing.md
       - Running the Benchmarks: running-benchmarks.md
+      - Profiling with Tracy: profiling-with-tracy.md
   - Code Generation:
       - Codegen Pipeline: codegen/codegen-pipeline.md
       - Generated Code: codegen/generated-code.md

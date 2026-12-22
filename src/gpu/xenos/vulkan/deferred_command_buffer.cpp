@@ -32,7 +32,7 @@ void DeferredCommandBuffer::Reset() {
 }
 
 void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Command list writing");
 
   const gpu::vulkan::VulkanDevice::Functions& dfn =
       command_processor_.GetVulkanDevice()->GetFunctions();
@@ -355,6 +355,17 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
                                  reinterpret_cast<const u8*>(stream) +
                                  rex::RoundUpPow2(sizeof(ArgsVkSetViewport), alignof(VkViewport))));
       } break;
+
+#ifdef REXGLUE_ENABLE_PROFILING
+      case Command::kBeginProfileZone: {
+        command_processor_.GetGPUProfileZones().Begin(
+            *reinterpret_cast<const tracy::SourceLocationData* const*>(stream));
+      } break;
+
+      case Command::kEndProfileZone: {
+        command_processor_.GetGPUProfileZones().End();
+      } break;
+#endif
 
       default:
         REX_UNHANDLED_CASE(header.command);

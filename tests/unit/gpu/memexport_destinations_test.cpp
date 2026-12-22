@@ -25,7 +25,7 @@
 #include <rex/xenos/register.h>
 
 #include "gpu/xenos/draw_state.h"
-#include "gpu/xenos/pipeline/shader/shader.h"
+#include "xenos/shader/shader.h"
 #include "shader_translate_fixture.h"
 #include "ucode_corpus.h"
 
@@ -108,6 +108,37 @@ REX_TEST_CASE("Earlier eM writes reach every branch of a shader", "[gpu]") {
   CHECK(states[6].em_potentially_written_before == 1);
   CHECK(states[8].em_potentially_written_before == 1);
   CHECK(states[9].em_potentially_written_before == 1);
+}
+
+REX_TEST_CASE("A memexport element takes the vector result in the components of no write mask",
+              "[gpu]") {
+  namespace detail = rex::test::ucode_corpus_detail;
+  using Vector = rex::xenos::ucode::AluVectorOpcode;
+  constexpr u32 kExportData1 =
+      std::to_underlying(rex::xenos::ucode::ExportRegister::kExportData0) + 1;
+  const auto parse = [](u32 dest, u32 vector_mask, u32 scalar_mask, bool has_constant_0) {
+    detail::Instruction instruction =
+        detail::Alu(Vector::kMax, dest, true, vector_mask, {1, true}, {1, true}, {0, true},
+                    rex::xenos::ucode::AluScalarOpcode::kRetainPrev, 0, scalar_mask);
+    // The relative scalar destination.
+    instruction.words[0] |= u32{has_constant_0} << 14;
+    const auto op = std::bit_cast<rex::xenos::ucode::AluInstruction>(instruction.words);
+    rex::gpu::ParsedALUInstruction parsed;
+    rex::gpu::ParseAluInstruction(op, rex::xenos::ShaderType::kVertex, parsed);
+    parsed.AddFirstWriteComponents();
+    return parsed;
+  };
+  CHECK(parse(kExportData1, 0b1111, 0, false).first_write_components == 0);
+  const rex::gpu::ParsedALUInstruction partial = parse(kExportData1, 0b0011, 0b0110, false);
+  CHECK(partial.first_write_components == 0b1000);
+  CHECK(partial.vector_and_constant_result.GetUsedResultComponents() == 0b1001);
+  CHECK(partial.scalar_result.GetUsedWriteMask() == 0b0100);
+  const rex::gpu::ParsedALUInstruction empty = parse(kExportData1, 0, 0, false);
+  CHECK(empty.first_write_components == 0b1111);
+  CHECK_FALSE(empty.IsNop());
+  CHECK(parse(kExportData1, 0b0011, 0, true).first_write_components == 0);
+  constexpr u32 kPosition = std::to_underlying(rex::xenos::ucode::ExportRegister::kVSPosition);
+  CHECK(parse(kPosition, 0b0011, 0, false).first_write_components == 0);
 }
 
 REX_TEST_CASE("A memexport stream is written when the host shader address checks pass", "[gpu]") {

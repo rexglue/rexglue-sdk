@@ -205,10 +205,11 @@ f32 Float7e3To32(u32 f10);
  * Converts an IEEE 754 32 bit number to Xenos 20e4 depth.
  *
  * @param value Value to convert. Values not above 0 become 0.
- * @param round_to_nearest_even Round to the nearest even value instead of toward 0.
+ * @param round_half_up Round to the nearest value with ties up, as the GPU does, instead of toward
+ * 0.
  * @return 20e4 value in bits 0:23.
  */
-u32 Float32To20e4(f32 value, bool round_to_nearest_even);
+u32 Float32To20e4(f32 value, bool round_half_up);
 
 /**
  * Converts Xenos 20e4 depth to an IEEE 754 32 bit number without clamping.
@@ -628,15 +629,13 @@ inline f32 HalfToFloat(u16 value, bool preserve_denormal = false) {
   u32 mantissa = value & 0x3FFu;
   u32 exponent = (value >> 10u) & 0x1Fu;
   if (!exponent) {
-    if (!preserve_denormal) {
+    if (!mantissa || !preserve_denormal) {
       mantissa = 0;
-    } else if (mantissa) {
+      exponent = static_cast<u32>(-112);
+    } else {
       u32 mantissa_lzcnt = static_cast<u32>(std::countl_zero(mantissa)) - (32u - 11u);
       exponent = static_cast<u32>(1 - static_cast<i32>(mantissa_lzcnt));
       mantissa = (mantissa << mantissa_lzcnt) & 0x3FFu;
-    }
-    if (!mantissa) {
-      exponent = static_cast<u32>(-112);
     }
   }
   u32 result =

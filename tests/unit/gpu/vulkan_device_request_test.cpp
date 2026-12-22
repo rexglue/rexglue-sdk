@@ -354,3 +354,18 @@ REX_TEST_CASE("Vulkan device fault is requested whenever properties2 is availabl
   }
   CHECK_FALSE(rex::gpu::vulkan::VulkanDevice::Properties().deviceFault);
 }
+
+REX_TEST_CASE("Vulkan calibrated timestamps are requested only for a profiler", "[gpu]") {
+  constexpr const char* kCalibratedTimestamps = "VK_EXT_calibrated_timestamps";
+  std::vector<std::string> available = AllAvailable();
+  available.emplace_back(kCalibratedTimestamps);
+  DeviceRequestInput input = MakeInput(kApi13);
+  const DeviceRequest off = Resolve(input, available);
+  CHECK(CountEnabled(off, kCalibratedTimestamps) == 0);
+  CHECK_FALSE(off.extensions.calibrated_timestamps);
+
+  input.with_calibrated_timestamps = true;
+  const DeviceRequest on = Resolve(input, available);
+  CHECK(CountEnabled(on, kCalibratedTimestamps) == 1);
+  CHECK(on.extensions.calibrated_timestamps);
+}

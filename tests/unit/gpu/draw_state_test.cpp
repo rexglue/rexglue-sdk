@@ -97,8 +97,9 @@ rex::gpu::draw_state::HostViewport ViewportWithWindowOffset(rex::i32 window_x_of
 constexpr rex::u32 kResolveVerticesAddress = 0x1000;
 constexpr rex::u32 kCopyDestBase = 0x200000;
 
-rex::gpu::draw_state::ResolveRequest Resolve(rex::xenos::TextureFormat format, rex::u32 x0,
-                                             rex::u32 dest_base) {
+rex::gpu::draw_state::ResolveRequest Resolve(
+    rex::xenos::TextureFormat format, rex::u32 x0, rex::u32 dest_base,
+    rex::xenos::FetchConstantType type = rex::xenos::FetchConstantType::kVertex) {
   XenosOwner settings;
   rex::test::FakeTitleContext memory(rex::test::GetTestMemory());
   const std::array<float, 6> vertices{float(x0), 0.0f, float(x0 + 32), 0.0f, float(x0 + 32), 32.0f};
@@ -107,7 +108,7 @@ rex::gpu::draw_state::ResolveRequest Resolve(rex::xenos::TextureFormat format, r
 
   auto regs = std::make_unique<RegisterFile>();
   rex::xenos::VertexFetch fetch{};
-  fetch.type = rex::xenos::FetchConstantType::kVertex;
+  fetch.type = type;
   fetch.address = kResolveVerticesAddress >> 2;
   fetch.size = 6;
   (*regs)[std::to_underlying(rex::xenos::Register::SHADER_CONSTANT_FETCH_00_0)] = fetch.dword_0;
@@ -161,6 +162,24 @@ REX_TEST_CASE("A resolve below 32 bpp takes the x offset left in the base's low 
               ResolveDest(format, x0 + phase * 32, kCopyDestBase));
       }
     }
+  }
+}
+
+REX_TEST_CASE("A resolve reads its rectangle through a fetch constant of every type", "[gpu]") {
+  using rex::xenos::FetchConstantType;
+  using rex::xenos::TextureFormat;
+  const rex::gpu::draw_state::ResolveRequest expected =
+      Resolve(TextureFormat::k_8_8_8_8, 96, kCopyDestBase);
+  for (const FetchConstantType type :
+       {FetchConstantType::kInvalidTexture, FetchConstantType::kInvalidVertex,
+        FetchConstantType::kTexture}) {
+    CAPTURE(static_cast<rex::u32>(type));
+    const rex::gpu::draw_state::ResolveRequest info =
+        Resolve(TextureFormat::k_8_8_8_8, 96, kCopyDestBase, type);
+    CHECK(info.copy_dest_base == expected.copy_dest_base);
+    CHECK(info.copy_dest_coordinate_info.packed == expected.copy_dest_coordinate_info.packed);
+    CHECK(info.coordinate_info.packed == expected.coordinate_info.packed);
+    CHECK(info.height_div_8 == expected.height_div_8);
   }
 }
 
@@ -565,6 +584,33 @@ REX_TEST_CASE("MIN and MAX pre-multiply undoes the 16-bit fixed divide by 32 on 
   CHECK(std::max(host_source, 0.1f / 32.0f) * 32.0f == Catch::Approx(0.4f));
 }
 
+REX_TEST_CASE("Only rectangle lists are drawn whole with clipping on", "[gpu][draw_state]") {
+  using rex::xenos::PrimitiveType;
+  namespace draw_state = rex::gpu::draw_state;
+  auto regs = std::make_unique<RegisterFile>();
+  reg::PA_CL_CLIP_CNTL clip{};
+  clip.ucp_ena = 0b100101;
+  clip.ucp_cull_only_ena = 1;
+  for (const PrimitiveType type :
+       {PrimitiveType::kPointList, PrimitiveType::kLineList, PrimitiveType::kTriangleList,
+        PrimitiveType::kTriangleStrip, PrimitiveType::kRectangleList, PrimitiveType::kQuadList,
+        PrimitiveType::kTrianglePatch}) {
+    CAPTURE(type);
+    reg::VGT_DRAW_INITIATOR initiator{};
+    initiator.prim_type = type;
+    Write(*regs, initiator);
+    const bool rectangles = type == PrimitiveType::kRectangleList;
+    clip.clip_disable = 0;
+    Write(*regs, clip);
+    CHECK(draw_state::IsClippedByPlanes(*regs) == !rectangles);
+    CHECK(draw_state::GetUserClipPlanes(*regs) == (rectangles ? 0 : 0b100101));
+    clip.clip_disable = 1;
+    Write(*regs, clip);
+    CHECK_FALSE(draw_state::IsClippedByPlanes(*regs));
+    CHECK(draw_state::GetUserClipPlanes(*regs) == 0);
+  }
+}
+
 REX_TEST_CASE("The D3D10 depth bias rounds the offset and converts the slope to pixels",
               "[gpu][draw_state]") {
   using rex::xenos::DepthRenderTargetFormat;
@@ -585,21 +631,24 @@ REX_TEST_CASE("The D3D10 depth bias rounds the offset and converts the slope to 
     return regs;
   };
 
+  reg::RB_DEPTHCONTROL depth_control{};
+  depth_control.z_enable = 1;
   auto regs = make_regs(DepthRenderTargetFormat::kD24S8, 1e-6f);
-  draw_state::D3D10DepthBias bias = draw_state::GetD3D10DepthBias(*regs, true);
+  draw_state::D3D10DepthBias bias =
+      draw_state::GetD3D10DepthBias(*regs, true, depth_control, false);
   CHECK(bias.constant ==
         draw_state::GetD3D10IntegerPolygonOffset(DepthRenderTargetFormat::kD24S8, 1e-6f));
   CHECK(bias.constant == 17);
   CHECK(bias.slope_scaled == 2.0f);
 
-  regs = make_regs(DepthRenderTargetFormat::kD24FS8, 1e-6f);
-  bias = draw_state::GetD3D10DepthBias(*regs, true);
-  CHECK(bias.constant == 24);
+  regs = make_regs(DepthRenderTargetFormat::kD24FS8, -1e-6f);
+  bias = draw_state::GetD3D10DepthBias(*regs, true, depth_control, false);
+  CHECK(bias.constant == -24);
   CHECK(bias.constant % 8 == 0);
   CHECK(bias.slope_scaled == 2.0f);
 
   regs = make_regs(DepthRenderTargetFormat::kD24S8, -1e-6f);
-  CHECK(draw_state::GetD3D10DepthBias(*regs, true).constant == -17);
+  CHECK(draw_state::GetD3D10DepthBias(*regs, true, depth_control, false).constant == -17);
 
   // A culled front face takes the back registers.
   regs = make_regs(DepthRenderTargetFormat::kD24S8, 1e-6f);
@@ -612,16 +661,111 @@ REX_TEST_CASE("The D3D10 depth bias rounds the offset and converts the slope to 
       std::bit_cast<rex::u32>(16.0f);
   (*regs)[std::to_underlying(Register::PA_SU_POLY_OFFSET_BACK_OFFSET)] =
       std::bit_cast<rex::u32>(2e-6f);
-  bias = draw_state::GetD3D10DepthBias(*regs, true);
+  bias = draw_state::GetD3D10DepthBias(*regs, true, depth_control, false);
   CHECK(bias.constant ==
         draw_state::GetD3D10IntegerPolygonOffset(DepthRenderTargetFormat::kD24S8, 2e-6f));
   CHECK(bias.slope_scaled == 1.0f);
 
   // A non-polygonal draw has no bias without poly_offset_para_enable.
   regs = make_regs(DepthRenderTargetFormat::kD24S8, 1e-6f);
-  bias = draw_state::GetD3D10DepthBias(*regs, false);
+  bias = draw_state::GetD3D10DepthBias(*regs, false, depth_control, false);
   CHECK(bias.constant == 0);
   CHECK(bias.slope_scaled == 0.0f);
+}
+
+REX_TEST_CASE("20e4 depth rounds halfway values up", "[gpu]") {
+  struct Case {
+    rex::u32 depth;
+    rex::u32 rounded;
+    rex::u32 cut;
+  };
+  // Depth that pixel shaders exported on the GPU, with the value it stored.
+  constexpr Case kCases[] = {
+      {0x37FDE010, 0x07EF01, 0x07EF00}, {0x38BC6FE4, 0x178DFD, 0x178DFC},
+      {0x3B008084, 0x601011, 0x601010}, {0x3C1FEDD4, 0x83FDBB, 0x83FDBA},
+      {0x3E028284, 0xC05051, 0xC05050}, {0x3F590E44, 0xEB21C9, 0xEB21C8},
+      {0x3F800000, 0xF00000, 0xF00000}, {0x00800000, 0x000000, 0x000000},
+  };
+  for (const Case& test : kCases) {
+    CAPTURE(test.depth);
+    const float depth = std::bit_cast<float>(test.depth);
+    CHECK(rex::xenos::Float32To20e4(depth, true) == test.rounded);
+    CHECK(rex::xenos::Float32To20e4(depth, false) == test.cut);
+  }
+  // Around a tie, with an odd and an even value below it.
+  for (const rex::u32 base : {0x3F000000u, 0x3F000008u}) {
+    CAPTURE(base);
+    const rex::u32 cut = rex::xenos::Float32To20e4(std::bit_cast<float>(base), true);
+    CHECK(rex::xenos::Float32To20e4(std::bit_cast<float>(base + 3), true) == cut);
+    CHECK(rex::xenos::Float32To20e4(std::bit_cast<float>(base + 4), true) == cut + 1);
+    CHECK(rex::xenos::Float32To20e4(std::bit_cast<float>(base + 5), true) == cut + 1);
+  }
+}
+
+REX_TEST_CASE("Positive float24 polygon offsets move the viewport in place of the constant bias",
+              "[gpu][draw_state]") {
+  using rex::xenos::DepthRenderTargetFormat;
+  using rex::xenos::Register;
+  namespace draw_state = rex::gpu::draw_state;
+  auto regs = std::make_unique<RegisterFile>();
+  reg::PA_SU_SC_MODE_CNTL mode{};
+  mode.poly_offset_front_enable = 1;
+  Write(*regs, mode);
+  (*regs)[Register::PA_SU_POLY_OFFSET_FRONT_SCALE] = std::bit_cast<rex::u32>(32.0f);
+  struct Case {
+    float offset;
+    DepthRenderTargetFormat format;
+    bool z_enable;
+    bool pixel_shader_writes_depth;
+    bool in_viewport;
+  };
+  for (const Case& test : {Case{0.01f, DepthRenderTargetFormat::kD24FS8, true, false, true},
+                           Case{-0.01f, DepthRenderTargetFormat::kD24FS8, true, false, false},
+                           Case{0.01f, DepthRenderTargetFormat::kD24S8, true, false, false},
+                           Case{0.01f, DepthRenderTargetFormat::kD24FS8, false, false, false},
+                           Case{0.01f, DepthRenderTargetFormat::kD24FS8, true, true, false}}) {
+    CAPTURE(test.offset, test.format, test.z_enable, test.pixel_shader_writes_depth);
+    (*regs)[Register::PA_SU_POLY_OFFSET_FRONT_OFFSET] = std::bit_cast<rex::u32>(test.offset);
+    reg::RB_DEPTH_INFO depth_info{};
+    depth_info.depth_format = test.format;
+    Write(*regs, depth_info);
+    reg::RB_DEPTHCONTROL depth_control{};
+    depth_control.z_enable = test.z_enable;
+    CHECK(draw_state::GetFloat24ViewportPolygonOffset(*regs, true, depth_control,
+                                                      test.pixel_shader_writes_depth) ==
+          (test.in_viewport ? test.offset : 0.0f));
+    const draw_state::D3D10DepthBias bias =
+        draw_state::GetD3D10DepthBias(*regs, true, depth_control, test.pixel_shader_writes_depth);
+    CHECK(bias.constant ==
+          (test.in_viewport ? 0
+                            : draw_state::GetD3D10IntegerPolygonOffset(test.format, test.offset)));
+    CHECK(bias.slope_scaled == 2.0f);
+  }
+}
+
+REX_TEST_CASE("The float24 polygon offset moves both ends of the viewport depth range",
+              "[gpu][draw_state]") {
+  namespace draw_state = rex::gpu::draw_state;
+  const auto offset_range = [](float z_min, float z_max, float offset, bool convert) {
+    draw_state::HostViewport viewport{};
+    viewport.z_min = z_min;
+    viewport.z_max = z_max;
+    draw_state::OffsetFloat24ViewportDepth(offset, convert, viewport);
+    return std::pair(viewport.z_min, viewport.z_max);
+  };
+  using Range = std::pair<float, float>;
+  CHECK(offset_range(0.0f, 0.5f, 0.0f, false) == Range(0.0f, 0.5f));
+  CHECK(offset_range(0.0f, 0.5f, 0.25f, false) == Range(0.125f, 0.625f));
+  CHECK(offset_range(0.5f, 0.0f, 0.25f, false) == Range(0.625f, 0.125f));
+  CHECK(offset_range(0.25f, 0.25f, 0.25f, false) == Range(0.375f, 0.375f));
+  // The guest stores 1 at every depth.
+  CHECK(offset_range(0.0f, 0.5f, 2.0f, false) == Range(0.5f, 0.5f));
+  CHECK(offset_range(0.4f, 0.5f, 0.25f, false) == Range(0.5f, 0.5f));
+
+  const Range rounded = offset_range(0.0f, 0.5f, 0.01f, true);
+  CHECK(rounded.first * 2.0f == rex::xenos::Float20e4To32(rex::xenos::Float32To20e4(0.01f, true)));
+  CHECK(rounded.second * 2.0f ==
+        rex::xenos::Float20e4To32(rex::xenos::Float32To20e4(1.0f + 0.01f, true)));
 }
 
 namespace {
@@ -974,6 +1118,46 @@ REX_TEST_CASE(
   CHECK(SpecializeInterlock(*regs, 0b0001).no_blend);
   (*regs)[rt0_blend] = rex::gpu::draw_state::kBlendControlNoBlend | 0x00000100;
   CHECK_FALSE(SpecializeInterlock(*regs, 0b0001).no_blend);
+}
+
+REX_TEST_CASE("An interlock pixel shader has the 2 bit alpha of the console for its blends",
+              "[gpu]") {
+  using rex::xenos::BlendFactor;
+  using rex::xenos::BlendOp;
+  using rex::xenos::ColorRenderTargetFormat;
+  auto regs = MakeDraw(CompareFunction::kLess, true, false);
+  (*regs)[rex::xenos::Register::RB_COLOR_MASK] = 0xFFFF;
+  const auto set_format = [&](rex::u32 rt, ColorRenderTargetFormat format) {
+    reg::RB_COLOR_INFO color_info{};
+    color_info.color_format = format;
+    (*regs)[reg::RB_COLOR_INFO::kRTRegisterIndices[rt]] = color_info.value;
+  };
+  for (rex::u32 i = 0; i < 4; ++i) {
+    set_format(i, ColorRenderTargetFormat::k_8_8_8_8);
+    SetColorBlend(*regs, i, BlendFactor::kSrcAlpha, BlendFactor::kOneMinusSrcAlpha);
+  }
+  CHECK_FALSE(SpecializeInterlock(*regs, 0b1111).alpha_2bit);
+  set_format(1, ColorRenderTargetFormat::k_2_10_10_10);
+  CHECK(SpecializeInterlock(*regs, 0b0010).alpha_2bit);
+  CHECK(SpecializeInterlock(*regs, 0b0011).alpha_2bit);
+  CHECK_FALSE(SpecializeInterlock(*regs, 0b0001).alpha_2bit);
+
+  // Without blending, only the formats with 10 bit blends store the alpha another way.
+  SetColorBlend(*regs, 1, BlendFactor::kOne, BlendFactor::kZero);
+  CHECK_FALSE(SpecializeInterlock(*regs, 0b0010).alpha_2bit);
+  set_format(1, ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10);
+  CHECK(SpecializeInterlock(*regs, 0b0010).alpha_2bit);
+
+  // A target with another blend keeps every target unchanged.
+  set_format(2, ColorRenderTargetFormat::k_2_10_10_10);
+  SetColorBlend(*regs, 2, BlendFactor::kSrcAlpha, BlendFactor::kOne, BlendOp::kSubtract);
+  CHECK_FALSE(SpecializeInterlock(*regs, 0b0110).alpha_2bit);
+  SetColorBlend(*regs, 2, BlendFactor::kSrcAlpha, BlendFactor::kOne);
+  CHECK(SpecializeInterlock(*regs, 0b0110).alpha_2bit);
+
+  // Render target 3 has no format at translation.
+  set_format(3, ColorRenderTargetFormat::k_2_10_10_10);
+  CHECK_FALSE(SpecializeInterlock(*regs, 0b1000).alpha_2bit);
 }
 
 REX_TEST_CASE("The host viewport key changes whenever an input changes the viewport",

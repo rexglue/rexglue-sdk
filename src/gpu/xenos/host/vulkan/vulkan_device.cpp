@@ -19,13 +19,13 @@
 #include <rex/platform.h>
 #include <rex/string/text.h>
 #include "gpu/xenos/host/vulkan/vulkan_device.h"
+#include <rex/platform/perf.h>
 #include "gpu/xenos/host/vulkan/vulkan_device_fault.h"
 #include "gpu/xenos/host/vulkan/vulkan_device_request.h"
 #include "gpu/xenos/host/vulkan/vulkan_objects.h"
 #include "gpu/xenos/host/vulkan/vulkan_to_string.h"
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
 #include <format>
-#include <rex/platform/perf.h>
 #endif
 
 namespace rex {
@@ -162,7 +162,8 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
       ResolveDeviceRequest({.api_version = properties.apiVersion,
                             .instance_properties2 = get_physical_device_properties2_supported,
                             .with_gpu_emulation = with_gpu_emulation,
-                            .with_swapchain = with_swapchain},
+                            .with_swapchain = with_swapchain,
+                            .with_calibrated_timestamps = rex::platform::Profiler::IsEnabled()},
                            supported_extensions);
   device->extensions_ = request.extensions;
   const DeviceCreationExtensions& creation = request.creation;
@@ -769,6 +770,12 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
       REXUI_WARN("Failed to get vkGetDeviceFaultInfoEXT, device faults will not be reported");
       device->properties_.deviceFault = false;
     }
+  }
+
+  // Used by the profiler only, which takes GPU time without calibration when it is missing.
+  if (device->extensions_.calibrated_timestamps) {
+    dfn.vkGetCalibratedTimestampsEXT = reinterpret_cast<PFN_vkGetCalibratedTimestampsEXT>(
+        ifn.vkGetDeviceProcAddr(device->device_, "vkGetCalibratedTimestampsEXT"));
   }
 
   for (size_t queue_family_index = 0; queue_family_index < device->queue_families_.size();

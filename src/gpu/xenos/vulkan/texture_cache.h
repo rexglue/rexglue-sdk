@@ -90,8 +90,10 @@ class VulkanTextureCache final : public TextureCache {
    * usage. Runs within a frame and may bind compute pipelines.
    *
    * @param used_texture_mask Mask of used fetch constants.
+   * @param forced_filtering_texture_mask Mask of the fetch constants that a texture fetch of a
+   *     used shader filters even where the constant has point filters.
    */
-  void RequestTextures(u32 used_texture_mask) override;
+  void RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask = 0) override;
 
   VkImageView GetActiveBindingOrNullImageView(u32 fetch_constant_index,
                                               xenos::FetchOpDimension dimension, bool is_signed);

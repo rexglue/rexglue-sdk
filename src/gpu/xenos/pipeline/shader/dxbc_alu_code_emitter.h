@@ -17,7 +17,7 @@
 
 #include <rex/types.h>
 
-#include "gpu/xenos/pipeline/shader/alu_precision_code.h"
+#include "xenos/shader/alu_precision_code.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 
 namespace rex::gpu {
@@ -77,6 +77,12 @@ class DXBCShaderTranslator::ALUCodeEmitter {
         a_.OpIMax(dest, a, b);
         break;
     }
+    return result;
+  }
+  /** The low 32 bits of the unsigned product. */
+  Value MultiplyLow(const Value& a, const Value& b) {
+    const auto [dest, result] = NewValue();
+    a_.OpUMul(dxbc::Dest::Null(), dest, a, b);
     return result;
   }
   Value Compare(alu::IntCompare op, const Value& a, const Value& b) {

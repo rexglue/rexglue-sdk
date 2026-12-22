@@ -122,9 +122,10 @@ class RecordingPrimitiveProcessor final : public rex::gpu::PrimitiveProcessor {
       : PrimitiveProcessor(registers, settings, title, title, shared) {}
 
   bool Init(bool triangle_fans_supported, bool full_32bit_vertex_indices_supported = true,
-            bool line_tessellation_supported = false) {
+            bool line_tessellation_supported = false, bool points_and_rectangles_supported = true) {
     return InitializeCommon(full_32bit_vertex_indices_supported, triangle_fans_supported, true,
-                            true, true, true, line_tessellation_supported);
+                            true, points_and_rectangles_supported, points_and_rectangles_supported,
+                            line_tessellation_supported);
   }
 
   std::vector<rex::u16> ReadIndices(const ProcessingResult& result) const {
@@ -211,6 +212,9 @@ class TestTextureCache final : public rex::gpu::TextureCache {
   rex::u32 creates = 0;
   /** True makes CreateTexture fail. */
   bool fail_creation = false;
+  /** True gives every format a separate signed texture, as formats with their own host data have.
+   */
+  bool signed_separate = false;
 
   /** The texture bound to the fetch constant by the latest request, or null. */
   const Texture* BoundTexture(rex::u32 index) const {
@@ -246,7 +250,7 @@ class TestTextureCache final : public rex::gpu::TextureCache {
     return scaled_resolve_supported;
   }
   bool IsSignedVersionSeparateForFormat(TextureKey key) const override {
-    return key.linear_components != 0;
+    return signed_separate || key.linear_components != 0;
   }
   rex::u32 GetHostFormatSwizzle(TextureKey) const override { return host_format_swizzle; }
   /** The largest guest limits, so no guest texture is reduced. */

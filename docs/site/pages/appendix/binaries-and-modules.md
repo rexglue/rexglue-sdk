@@ -16,7 +16,7 @@ The program links the first seven libraries of the table. At startup `rex::Init`
 |---|---|---|---|
 | `rexbase` | Yes | No | Settings, logging, `rex::Init`, ImGui and the platform layer |
 | `rexppc` | Yes | No | What recompiled code needs at runtime, which is the routing of the MMIO blocks, the registry of recompiled code, exception handling, and the guest stack and detour frames |
-| `rexxenos` | Yes, as a static library | No | The register, format and texture layout definitions of the Xenos GPU |
+| `rexxenos` | Yes, as a static library | No | The register, format and texture layout definitions of the Xenos GPU, and the shader front end that parses, analyzes and disassembles microcode |
 | `rexapp` | Yes | No | `App`, `TitleApp`, the command line and the entry macros |
 | `rexkernel` | Yes | Yes | `TitleRuntime`, the kernel exports, guest memory, and guest audio with XMA decoding |
 | `rexxam` | Yes | Yes | The XAM exports |

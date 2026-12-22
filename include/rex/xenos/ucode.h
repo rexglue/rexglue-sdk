@@ -2150,7 +2150,8 @@ struct alignas(u32) AluInstruction {
       /**
        * Exports write vector_dest from both operations and can write constants 0 and 1. Per
        * component, with vector and scalar write masks in that order.
-       * - 0, 0 is unchanged for scalar_dest_rel 0 and constant 0 for scalar_dest_rel 1.
+       * - 0, 0 is unchanged for scalar_dest_rel 0 and constant 0 for scalar_dest_rel 1. The first
+       *   write of a memory export element has the vector operation result in place of unchanged.
        * - 1, 0 is from the vector operation.
        * - 0, 1 is from the scalar operation.
        * - 1, 1 is constant 1.

@@ -30,6 +30,7 @@
 namespace {
 
 using rex::u32;
+using rex::gpu::draw_state::RT0DualSource;
 
 struct XenosOwner : rex::gpu::XenosSettings {
   XenosOwner() { REQUIRE(REX_SETTINGS().Register(*this)); }
@@ -89,7 +90,8 @@ std::vector<rex::u8> TranslateDXBCPixel(const XenosOwner& settings, bool rt1,
       PixelUcode(rt1), rex::xenos::ShaderType::kPixel, false, settings,
       rex::gpu::GraphicsProvider::GPUVendorID::kNvidia,
       [dual_source_blend](rex::gpu::DXBCShaderTranslator::Modification& modification) {
-        modification.pixel_rtv.rt0_dual_source_blend = dual_source_blend;
+        modification.pixel_rtv.rt0_dual_source =
+            dual_source_blend ? RT0DualSource::kTimes32 : RT0DualSource::kNone;
       });
 }
 
@@ -127,7 +129,7 @@ REX_TEST_CASE("The DXBC render target view modification shares the common pixel 
   modification.pixel.param_gen_enable = 1;
   modification.pixel.param_gen_interpolator = 0b1010;
   modification.pixel.param_gen_point = 1;
-  modification.pixel.dynamic_addressable_register_count = 0xA5;
+  modification.pixel.dynamic_addressable_register_count = 0x65;
   modification.pixel.depth_stencil_mode = Modification::DepthStencilMode::kFloat24Rounding;
   modification.pixel_rtv.premultiply_color_by_source_alpha = 0b0001;
   modification.pixel_rtv.premultiply_alpha_by_source_alpha = 0b1000;
@@ -136,15 +138,15 @@ REX_TEST_CASE("The DXBC render target view modification shares the common pixel 
   CHECK(modification.pixel_rtv.param_gen_enable == 1);
   CHECK(modification.pixel_rtv.param_gen_interpolator == 0b1010);
   CHECK(modification.pixel_rtv.param_gen_point == 1);
-  CHECK(modification.pixel_rtv.dynamic_addressable_register_count == 0xA5);
+  CHECK(modification.pixel_rtv.dynamic_addressable_register_count == 0x65);
   CHECK(modification.pixel_rtv.depth_stencil_mode ==
         Modification::DepthStencilMode::kFloat24Rounding);
   CHECK(modification.pixel_rtv.premultiply_color_by_source_alpha == 0b0001);
   CHECK(modification.pixel_rtv.premultiply_alpha_by_source_alpha == 0b1000);
-  CHECK(modification.pixel_rtv.rt0_dual_source_blend == 0);
+  CHECK(modification.pixel_rtv.rt0_dual_source == RT0DualSource::kNone);
 
   Modification dual;
-  dual.pixel_rtv.rt0_dual_source_blend = 1;
+  dual.pixel_rtv.rt0_dual_source = RT0DualSource::kTimes32;
   CHECK(dual.value == rex::u64{1} << 56);
   CHECK(dual.pixel.rov_rt1_format == 0b1000);
 }

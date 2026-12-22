@@ -305,10 +305,6 @@ void XenosGraphicsDriverBase::DispatchInterruptCallback(u32 source, u32 cpu) {
 }
 
 void XenosGraphicsDriverBase::MarkVblank() {
-  if (command_processor_) {
-    command_processor_->IncrementCounter();
-  }
-
   DispatchInterruptCallback(0, 2);
 }
 

@@ -27,7 +27,7 @@
 #include "dxbc_translate_fixture.h"
 #include "gpu/xenos/d3d12/tessellation.h"
 #include "gpu/xenos/format/dxbc.h"
-#include "gpu/xenos/pipeline/shader/shader.h"
+#include "xenos/shader/shader.h"
 #include "gpu/xenos/vulkan/tessellation_glsl.h"
 #include "gpu/xenos/xenos_settings.h"
 #include "ucode_corpus.h"

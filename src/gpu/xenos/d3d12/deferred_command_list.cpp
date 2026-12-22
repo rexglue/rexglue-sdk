@@ -29,7 +29,7 @@ void DeferredCommandList::Reset() {
 
 void DeferredCommandList::Execute(ID3D12GraphicsCommandList* command_list,
                                   ID3D12GraphicsCommandList1* command_list_1) {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Command list writing");
   const uintmax_t* stream = command_stream_.Data();
   size_t stream_remaining = command_stream_.Size();
   ID3D12PipelineState* current_pipeline_state = nullptr;
@@ -293,6 +293,15 @@ void DeferredCommandList::Execute(ID3D12GraphicsCommandList* command_list,
                                                                sizeof(DebugMarkerHeader));
         command_list->SetMarker(1, label_name, static_cast<UINT>(args.label_length + 1));
       } break;
+#ifdef REXGLUE_ENABLE_PROFILING
+      case Command::kBeginProfileZone: {
+        command_processor_.GetGPUProfileZones().Begin(
+            *reinterpret_cast<const tracy::SourceLocationData* const*>(stream));
+      } break;
+      case Command::kEndProfileZone: {
+        command_processor_.GetGPUProfileZones().End();
+      } break;
+#endif
       default:
         REX_UNHANDLED_CASE(header.command);
         break;

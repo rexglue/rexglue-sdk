@@ -25,7 +25,7 @@
 #include <rex/types.h>
 #include <rex/assert.h>
 #include "gpu/xenos/xenos_export.h"
-#include "gpu/xenos/pipeline/shader/shader.h"
+#include "xenos/shader/shader.h"
 #include "gpu/xenos/xenos_settings.h"
 #include <rex/xenos/register.h>
 #include <rex/xenos/fetch.h>
@@ -90,6 +90,21 @@ inline bool IsPrimitivePolygonal(const xenos::RegisterFile& regs) {
   return IsPrimitivePolygonal(regs.Get<xenos::reg::VGT_OUTPUT_PATH_CNTL>().path_select ==
                                   xenos::VGTOutputPath::kTessellationEnable,
                               regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type);
+}
+
+/**
+ * True when the near, far and user clip planes clip the draw. Rectangle lists are drawn whole with
+ * their depth clamped, as with PA_CL_CLIP_CNTL::clip_disable.
+ */
+inline bool IsClippedByPlanes(const xenos::RegisterFile& regs) {
+  return !regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().clip_disable &&
+         regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type !=
+             xenos::PrimitiveType::kRectangleList;
+}
+
+/** Returns the PA_CL_CLIP_CNTL::ucp_ena mask of the user clip planes that apply to the draw. */
+inline u32 GetUserClipPlanes(const xenos::RegisterFile& regs) {
+  return IsClippedByPlanes(regs) ? regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().ucp_ena : 0;
 }
 
 /**
@@ -262,9 +277,27 @@ struct D3D10DepthBias {
   f32 slope_scaled = 0.0f;
 };
 
-/** Returns the depth bias of a draw from its preferred face polygon offset. */
-REX_GPU_XENOS_API D3D10DepthBias GetD3D10DepthBias(const xenos::RegisterFile& regs,
-                                                   bool primitive_polygonal);
+/**
+ * Returns the polygon offset that moves the host viewport depth range with
+ * OffsetFloat24ViewportDepth instead of the constant depth bias of the host, or 0.
+ *
+ * The bias unit of a float32 depth buffer shrinks with the depth, and the guest offset does not.
+ * Negative offsets keep the host bias, as the range can't go below 0.
+ *
+ * @param normalized_depth_control Normalized RB_DEPTHCONTROL.
+ * @param pixel_shader_writes_depth True when the pixel shader writes depth, which has no offset.
+ */
+REX_GPU_XENOS_API f32 GetFloat24ViewportPolygonOffset(
+    const xenos::RegisterFile& regs, bool primitive_polygonal,
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool pixel_shader_writes_depth);
+
+/**
+ * Returns the depth bias of a draw from its preferred face polygon offset, without the constant
+ * part when GetFloat24ViewportPolygonOffset returns it.
+ */
+REX_GPU_XENOS_API D3D10DepthBias GetD3D10DepthBias(
+    const xenos::RegisterFile& regs, bool primitive_polygonal,
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool pixel_shader_writes_depth);
 
 inline bool IsCoverageAlphaDependent(xenos::reg::RB_COLORCONTROL rb_colorcontrol) {
   return (rb_colorcontrol.alpha_test_enable &&
@@ -318,6 +351,19 @@ REX_GPU_XENOS_API void GetHostViewport(const XenosSettings& settings,
                                        bool convert_z_to_float24, bool full_float24_in_0_to_1,
                                        bool pixel_shader_writes_depth,
                                        HostViewport& viewport_info_out);
+
+/**
+ * Adds a guest float24 polygon offset to the depth range of a host viewport that stores guest
+ * [0, 1] as [0, 0.5]. The range stays within [0, 1] of the host.
+ *
+ * The guest clamps the sum to 1. The host does so only when the whole range is past it. In a range
+ * partly past it, host render targets store up to 1 plus the offset.
+ *
+ * @param polygon_offset GetFloat24ViewportPolygonOffset of the draw.
+ * @param convert_z_to_float24 True to round the depth bounds to float24.
+ */
+REX_GPU_XENOS_API void OffsetFloat24ViewportDepth(f32 polygon_offset, bool convert_z_to_float24,
+                                                  HostViewport& viewport);
 
 /** Every input GetHostViewport reads. A missing field makes a cached host viewport stale. */
 struct REX_GPU_XENOS_API HostViewportKey {
@@ -472,6 +518,134 @@ REX_GPU_XENOS_API bool IsRT0DualSourceBlendNeeded(const xenos::RegisterFile& reg
                                                   u32 pixel_shader_writes_color_targets,
                                                   bool rg16_remapped, bool rgba16_remapped);
 
+/** What the pixel shader outputs for RT0 with dual-source blending. */
+// NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
+enum class RT0DualSource : u32 {
+  /** No second output. */
+  kNone,
+  /** The source times 32 at the second output, from IsRT0DualSourceBlendNeeded. */
+  kTimes32,
+  /**
+   * From GetAlpha2BitOutputs. The alpha is GetAlphaSquare2Bit, a source with its SRC_ALPHA factor,
+   * and the second output has the source for the color factors.
+   */
+  kAlphaSquare,
+  /** From GetAlpha2BitOutputs. As kAlphaSquare, with GetAlpha2Bit for a factor of ONE. */
+  kAlphaOne,
+};
+
+/** Whether the first output has the alpha with its source factor. */
+constexpr bool IsAlphaDualSource(RT0DualSource source) {
+  return source == RT0DualSource::kAlphaSquare || source == RT0DualSource::kAlphaOne;
+}
+
+/**
+ * The formats with a 2 bit alpha. k_2_10_10_10 and k_2_10_10_10_FLOAT blend with the source alpha
+ * rounded to 2 bits. The others blend with 10 bits.
+ */
+constexpr bool IsAlpha2BitFormat(xenos::ColorRenderTargetFormat format) {
+  return format == xenos::ColorRenderTargetFormat::k_2_10_10_10 ||
+         format == xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT ||
+         format == xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10 ||
+         format == xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16;
+}
+
+/** Whether the console cuts the alpha of the format from 10 bits to 2 when it stores it. */
+constexpr bool IsAlphaCutFrom10Bit(xenos::ColorRenderTargetFormat format) {
+  return format == xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10 ||
+         format == xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16;
+}
+
+/** The outputs of the pixel shader for host render targets with a 2 bit alpha. */
+struct Alpha2BitOutputs {
+  /**
+   * Render targets (bit i for RT i) with GetAlpha2Bit in place of the source alpha, in the second
+   * output with RT0DualSource::kAlphaSquare.
+   */
+  u32 targets = 0;
+  /** Whether the outputs are for IsAlphaCutFrom10Bit formats. */
+  bool is_cut = false;
+  RT0DualSource rt0_dual_source = RT0DualSource::kNone;
+};
+
+/**
+ * Returns the outputs for the blends of 2_10_10_10 formats that read the source alpha with ADD, as
+ * SRC_ALPHA with ONE_MINUS_SRC_ALPHA, ZERO or ONE, or ONE with ONE_MINUS_SRC_ALPHA, and for the
+ * alpha the IsAlphaCutFrom10Bit formats store without blending. Draws with other operations or
+ * factors that read the source alpha of these formats have unchanged outputs.
+ *
+ * @param pixel_shader_writes_color_targets Bit mask of color targets written by the pixel shader.
+ * @param dual_source_supported Whether the host has dual-source blending.
+ */
+REX_GPU_XENOS_API Alpha2BitOutputs GetAlpha2BitOutputs(const xenos::RegisterFile& regs,
+                                                       u32 pixel_shader_writes_color_targets,
+                                                       bool dual_source_supported);
+
+/** The source alpha with the 2 bits the console has for it. */
+constexpr f32 GetAlpha2Bit(bool is_cut, f32 source_alpha) {
+  const f32 alpha = source_alpha > 0.0f ? std::min(source_alpha, 1.0f) : 0.0f;
+  const u32 code =
+      static_cast<u32>(is_cut ? alpha * (1023.0f / 256.0f) + (0.5f / 256.0f) : alpha * 3.0f + 0.5f);
+  return static_cast<f32>(code) * (1.0f / 3.0f);
+}
+
+/**
+ * The 2 bit source alpha multiplied by itself, the weight and the value of the source in a blend
+ * with SRC_ALPHA and ONE_MINUS_SRC_ALPHA.
+ *
+ * For the formats that are not cut, weight + dest * (1 - weight) rounds to the 2 bit alpha the
+ * console stores. For the others it does for a stored 0. The console cuts the other results from 10
+ * bits, and 5 to 14 percent of the source alphas give the next 2 bit alpha.
+ */
+constexpr f32 GetAlphaSquare2Bit(bool is_cut, f32 source_alpha) {
+  if (is_cut) {
+    const f32 alpha = source_alpha > 0.0f ? std::min(source_alpha, 1.0f) : 0.0f;
+    // The 2 highest bits of a 10 bit product.
+    const u32 code = static_cast<u32>(alpha * alpha * (1023.0f / 256.0f));
+    return static_cast<f32>(code) * (1.0f / 3.0f);
+  }
+  const f32 code = source_alpha * 3.0f + 0.5f;
+  return code >= 3.0f ? 1.0f : (code >= 2.0f ? 1.0f / 3.0f : 0.0f);
+}
+
+/** The factors of a host alpha blend for the outputs of GetAlpha2BitOutputs. */
+struct Alpha2BitBlendFactors {
+  /** The factor of the guest if not set, as in dest. */
+  std::optional<xenos::BlendFactor> source;
+  /** ONE_MINUS_SRC_ALPHA reads the first output. */
+  std::optional<xenos::BlendFactor> dest;
+};
+
+/**
+ * Returns the alpha factors to replace for a render target.
+ *
+ * @param rt0_dual_source RT0DualSource::kNone for the other render targets.
+ * @param is_alpha_2bit Whether the target is in Alpha2BitOutputs::targets.
+ * @param format The guest format or the storage format of the target.
+ * @param dest_inverse_source_alpha Whether the guest factor is ONE_MINUS_SRC_ALPHA.
+ */
+constexpr Alpha2BitBlendFactors GetAlpha2BitBlendFactors(RT0DualSource rt0_dual_source,
+                                                         bool is_alpha_2bit,
+                                                         xenos::ColorRenderTargetFormat format,
+                                                         bool dest_inverse_source_alpha) {
+  Alpha2BitBlendFactors factors;
+  // The host clamps the sum to 1 in this format alone. The float formats have a host alpha of 16
+  // bits that a sum with ONE takes above 1.
+  const bool is_clamped =
+      xenos::GetStorageColorFormat(format) == xenos::ColorRenderTargetFormat::k_2_10_10_10;
+  if (IsAlphaDualSource(rt0_dual_source)) {
+    factors.source = xenos::BlendFactor::kOne;
+    if (dest_inverse_source_alpha) {
+      factors.dest = rt0_dual_source == RT0DualSource::kAlphaOne && is_clamped
+                         ? xenos::BlendFactor::kOne
+                         : xenos::BlendFactor::kOneMinusSrcAlpha;
+    }
+  } else if (is_alpha_2bit && dest_inverse_source_alpha && is_clamped) {
+    factors.dest = xenos::BlendFactor::kOne;
+  }
+  return factors;
+}
+
 /**
  * Whether RT0's blend may take dual-source factors with these color render targets bound on the
  * host (bit i for RT i). Dual-source blending allows RT0 alone, while the host keeps targets of
@@ -534,6 +708,32 @@ constexpr u32 GetInterlockBlendFactorsOps(u32 rb_blendcontrol) {
   return value;
 }
 
+/** The multiplier and the offset of an alpha before a cut to the 2 bits of the render target. */
+struct AlphaStoreScale {
+  f32 scale = 3.0f;
+  f32 offset = 0.5f;
+};
+
+/**
+ * Returns the scale for an interlock store of a 2 bit alpha with
+ * InterlockPixelShaderSpecialization::alpha_2bit. The console adds 10 bit products and cuts the sum
+ * in a blend.
+ */
+constexpr AlphaStoreScale GetAlphaStoreScale(xenos::ColorRenderTargetFormat format,
+                                             bool is_blended) {
+  if (!is_blended) {
+    return IsAlphaCutFrom10Bit(format) ? AlphaStoreScale{1023.0f / 256.0f, 0.5f / 256.0f}
+                                       : AlphaStoreScale{};
+  }
+  // This format has 1024 steps to 1. The scale is below 4 to hold the 2 bits.
+  return format == xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16
+             ? AlphaStoreScale{3.9995f, 0.0004f}
+             : AlphaStoreScale{1023.0f / 256.0f, 0.0f};
+}
+
+/** Render targets 0 to this count - 1 can have a format fixed at translation. */
+constexpr u32 kInterlockSpecializedRenderTargets = 3;
+
 /** Fixed function state that an interlock (ROV or FSI) pixel shader can be specialized for. */
 struct InterlockPixelShaderSpecialization {
   /** The draw neither tests nor writes depth and stencil. */
@@ -545,6 +745,11 @@ struct InterlockPixelShaderSpecialization {
       color_formats;
   /** No render target the draw writes blends, also true when it writes none. */
   bool no_blend = true;
+  /**
+   * The render targets of color_formats with a 2 bit alpha blend and store it as the console does,
+   * for the draws of GetAlpha2BitOutputs. Render target 3 is not specialized and does not count.
+   */
+  bool alpha_2bit = false;
 };
 
 /**

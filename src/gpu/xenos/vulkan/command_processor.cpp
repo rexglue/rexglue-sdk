@@ -33,7 +33,7 @@
 #include <rex/math.h>
 #include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/draw_state.h"
-#include "gpu/xenos/pipeline/shader/shader.h"
+#include "xenos/shader/shader.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include <rex/title.h>
 #include <rex/xenos/register.h>
@@ -41,7 +41,7 @@
 
 #include "gpu/xenos/debug_markers.h"
 #include "gpu/xenos/host/renderdoc_api.h"
-#include "gpu/xenos/physical_memory.h"
+#include "xenos/physical_memory.h"
 #include "gpu/xenos/xenos_counters.h"
 #include "gpu/xenos/host/present_policy.h"
 #include "gpu/xenos/vulkan/guest_dynamic_state.h"
@@ -1761,6 +1761,9 @@ bool VulkanCommandProcessor::SetupContext() {
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   InitializeGPUTiming();
 #endif
+#ifdef REXGLUE_ENABLE_PROFILING
+  gpu_profile_zones_->Initialize("GPU emulation", GetVulkanDevice());
+#endif
 
   // Not to expose uninitialized memory.
   std::memset(&system_constants_, 0, sizeof(system_constants_));
@@ -1774,6 +1777,9 @@ void VulkanCommandProcessor::ShutdownContext() {
   ShutdownOcclusionQueryResources();
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   ShutdownGPUTiming();
+#endif
+#ifdef REXGLUE_ENABLE_PROFILING
+  gpu_profile_zones_->Shutdown();
 #endif
 
   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
@@ -2166,7 +2172,8 @@ void VulkanCommandProcessor::OnGammaRampPWLValueWritten() {
 
 void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 frontbuffer_width,
                                        u32 frontbuffer_height) {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Swap");
+  REX_PROFILE_PLOT_F64("GPU busy time (ms)", gpu_profile_zones_->TakeBusyMilliseconds());
   vertex_buffers_in_sync_[0] = 0;
   vertex_buffers_in_sync_[1] = 0;
 
@@ -2183,6 +2190,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
     REXGPU_ERROR("XELOG_GPU PRESENT: BeginSubmission FAILED");
     return;
   }
+  REX_PROFILE_GPU_RUN_END(deferred_command_buffer_.GetProfileZones());
 
   bool skip_present_due_async_placeholder =
       GetVulkanSettings().async_skip_incomplete_frames.Get() &&
@@ -2402,6 +2410,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
         bool use_compute_gamma = swap_apply_gamma_compute_pipeline != VK_NULL_HANDLE;
 
         context.SetIs8bpc(!use_pwl_gamma_ramp && !use_fxaa);
+        REX_PROFILE_GPU_SCOPE(deferred_command_buffer_.GetProfileZones(), "Gamma and FXAA");
 
         u32& gamma_ramp_frame_index_ref = use_pwl_gamma_ramp
                                               ? gamma_ramp_pwl_current_frame_
@@ -2560,6 +2569,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
           deferred_command_buffer_.CmdVkDispatch(group_count_x, group_count_y, 1);
 
           if (use_fxaa) {
+            REX_PROFILE_GPU_SCOPE(deferred_command_buffer_.GetProfileZones(), "FXAA");
             PushImageMemoryBarrier(swap_fxaa_source_image_, guest_output_subresource_range,
                                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
@@ -2909,7 +2919,6 @@ bool VulkanCommandProcessor::PushImageMemoryBarrier(
 }
 
 bool VulkanCommandProcessor::SubmitBarriers(bool force_end_render_pass) {
-  REX_PROFILE_SCOPE("gpu");
   REX_ASSERT(submission_open_);
   SplitPendingBarrier();
   if (pending_barriers_.empty()) {
@@ -3113,7 +3122,6 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
 }
 
 void VulkanCommandProcessor::EndRenderPass() {
-  REX_PROFILE_SCOPE("gpu");
   REX_ASSERT(submission_open_);
   if (!in_render_pass_) {
     return;
@@ -3442,10 +3450,7 @@ Shader* VulkanCommandProcessor::LoadShader(xenos::ShaderType shader_type,
 
 bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index_count,
                                        IndexBuffer* index_buffer_info, bool major_mode_explicit) {
-  REX_PROFILE_SCOPE("gpu");
-
   const xenos::RegisterFile& regs = *register_file_;
-  (void)index_buffer_info;
   auto draw_fail = [&](const char* stage) {
     auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
     REXGPU_FAIL(
@@ -3565,7 +3570,9 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
       return draw_fail("begin_submission");
     }
 
-    if (!primitive_processor_->Process(primitive_processing_result)) {
+    if (!primitive_processor_->Process(
+            primitive_processing_result,
+            index_buffer_info ? index_buffer_info->immediate_indices : std::span<const u32>{})) {
       return draw_fail("primitive_processing");
     }
     if (!primitive_processing_result.host_draw_vertex_count) {
@@ -3676,11 +3683,20 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   u32 used_texture_mask =
       vertex_shader->GetUsedTextureMaskAfterTranslation() |
       (pixel_shader != nullptr ? pixel_shader->GetUsedTextureMaskAfterTranslation() : 0);
-  texture_cache_->RequestTextures(used_texture_mask);
+  u32 forced_filtering_texture_mask =
+      vertex_shader->GetForcedFilteringTextureMaskAfterTranslation() |
+      (pixel_shader != nullptr ? pixel_shader->GetForcedFilteringTextureMaskAfterTranslation() : 0);
+  texture_cache_->RequestTextures(used_texture_mask, forced_filtering_texture_mask);
+  texture_cache_->LogDimensionMismatches(used_texture_mask,
+                                         vertex_shader->GetTextureMasksByDimension());
+  if (pixel_shader != nullptr) {
+    texture_cache_->LogDimensionMismatches(used_texture_mask,
+                                           pixel_shader->GetTextureMasksByDimension());
+  }
 
   const VulkanPipelineCache::IPipelineLayoutProvider* pipeline_layout_provider;
   if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
-      pixel_shader_modification.pixel.rt0_dual_source_blend) {
+      pixel_shader_modification.pixel.rt0_dual_source != draw_state::RT0DualSource::kNone) {
     // Dual-source blending allows RT0 alone, not the targets kept bound from earlier draws.
     render_target_cache_->UnbindRenderTargetsAfterRT0();
   }
@@ -3688,6 +3704,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                                     normalized_color_mask, *vertex_shader)) {
     return draw_fail("render_target_update");
   }
+  REX_PROFILE_GPU_RUN(deferred_command_buffer_.GetProfileZones(), "Draws");
 
   // The pipeline needs the render target cache render pass and translates the shaders.
   VkPipeline pipeline;
@@ -3750,20 +3767,30 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   u32 draw_resolution_scale_x = texture_cache_->GetDrawResolutionScaleX();
   u32 draw_resolution_scale_y = texture_cache_->GetDrawResolutionScaleY();
 
+  const bool convert_z_to_float24 =
+      host_render_targets_used && render_target_cache_->IsDepthFloat24ConvertedInPixelShader();
+  const bool pixel_shader_writes_depth = pixel_shader && pixel_shader->IsDepthWritten();
+
   draw_state::HostViewport viewport_info;
   // maxViewportDimensions alone suffices since viewportBoundsRange[1] is at least twice as large.
   if (host_viewport_cache_.Get(
           GetXenosSettings(), regs, draw_resolution_scale_x, draw_resolution_scale_y, false,
           device_properties.maxViewportDimensions[0], device_properties.maxViewportDimensions[1],
-          true, normalized_depth_control,
-          host_render_targets_used && render_target_cache_->IsDepthFloat24ConvertedInPixelShader(),
-          host_render_targets_used, pixel_shader && pixel_shader->IsDepthWritten(),
-          viewport_info)) {
+          true, normalized_depth_control, convert_z_to_float24, host_render_targets_used,
+          pixel_shader_writes_depth, viewport_info)) {
     REX_PERF_INC("host_viewport_recomputed");
   }
+  // The exact force UNORM bias gives the offset at every depth without the viewport.
+  f32 viewport_polygon_offset = 0.0f;
+  if (host_render_targets_used && !device_properties.SupportsExactForceUnormDepthBias()) {
+    viewport_polygon_offset = draw_state::GetFloat24ViewportPolygonOffset(
+        regs, primitive_polygonal, normalized_depth_control, pixel_shader_writes_depth);
+    draw_state::OffsetFloat24ViewportDepth(viewport_polygon_offset, convert_z_to_float24,
+                                           viewport_info);
+  }
 
-  UpdateDynamicState(viewport_info, primitive_polygonal, normalized_depth_control,
-                     normalized_color_mask, pipeline_rasterizer_discard);
+  UpdateDynamicState(viewport_info, viewport_polygon_offset != 0.0f, primitive_polygonal,
+                     normalized_depth_control, normalized_color_mask, pipeline_rasterizer_discard);
 
   auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
 
@@ -3813,27 +3840,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   u64 vfetch_gathered[2] = {};
   // Pixel shaders fetch vertices too, at indices they compute.
   constexpr u32 kNoPixelFetches[3] = {};
-  const VertexFetchGatherResult vfetch_gather = GatherVertexFetchRanges(
+  GatherVertexFetchRanges(
       constant_map_vertex.vertex_fetch_bitmap,
       pixel_shader ? pixel_shader->GetConstantRegisterMap().vertex_fetch_bitmap : kNoPixelFetches,
-      vertex_buffers_in_sync_, GetXenosSettings().allow_invalid_fetch_constants.Get(),
-      [&regs](u32 index) { return regs.GetVertexFetch(index); }, draw_request_ranges_,
-      vfetch_gathered);
-  switch (vfetch_gather.error) {
-    case VertexFetchGatherError::kNone:
-      break;
-    case VertexFetchGatherError::kInvalidType:
-      REXGPU_WARN(
-          "Vertex fetch constant {} ({:08X} {:08X}) has \"invalid\" type! "
-          "This is incorrect behavior, but you can try bypassing this by "
-          "setting xenos.allow_invalid_fetch_constants=true.",
-          vfetch_gather.index, vfetch_gather.fetch.dword_0, vfetch_gather.fetch.dword_1);
-      return false;
-    case VertexFetchGatherError::kNotVertex:
-      REXGPU_WARN("Vertex fetch constant {} ({:08X} {:08X}) is completely invalid!",
-                  vfetch_gather.index, vfetch_gather.fetch.dword_0, vfetch_gather.fetch.dword_1);
-      return false;
-  }
+      vertex_buffers_in_sync_, [&regs](u32 index) { return regs.GetVertexFetch(index); },
+      draw_request_ranges_, vfetch_gathered);
   REX_PERF_ADD("vertex_fetch_range_requests", static_cast<i64>(draw_request_ranges_.size()));
 
   if (memexport_whole_memory || !memexport_ranges_.empty()) {
@@ -4220,7 +4231,7 @@ void VulkanCommandProcessor::OnFetchCacheInvalidate() {
 }
 
 bool VulkanCommandProcessor::IssueCopy() {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Resolve");
   shared_memory_->ApplyCommandProcessorWrites();
 
   if (!BeginSubmission(true)) {
@@ -4230,6 +4241,8 @@ bool VulkanCommandProcessor::IssueCopy() {
     VulkanCommandProcessor& processor;
     ~DebugMarkerScope() { processor.PopDebugMarker(); }
   };
+  REX_PROFILE_GPU_RUN_END(deferred_command_buffer_.GetProfileZones());
+  REX_PROFILE_GPU_SCOPE(deferred_command_buffer_.GetProfileZones(), "Resolve");
   PushDebugMarker(debug_markers_enabled_ ? debug_markers::ResolveLabel(*register_file_)
                                          : std::string());
   DebugMarkerScope debug_marker_scope{*this};
@@ -4916,7 +4929,7 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
     const u64 wait_start = fences_pending ? rex::Clock::GetHostTickCount() : 0;
 #endif
     {
-      REX_PROFILE_SCOPE("gpu");
+      REX_PROFILE_SCOPE("Wait for the GPU");
       while (fences_awaited < fences_to_await) {
         const u32 chunk_size =
             static_cast<u32>(std::min(kFenceWaitChunkSize, fences_to_await - fences_awaited));
@@ -4973,6 +4986,9 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
   if (gpu_timing_) {
     CollectGPUTimestamps(submission_completed_ - fences_awaited, submission_completed_);
   }
+#endif
+#ifdef REXGLUE_ENABLE_PROFILING
+  gpu_profile_zones_->CompleteSubmissions(submission_completed_);
 #endif
 
   while (!submissions_in_flight_semaphores_.empty()) {
@@ -5048,8 +5064,6 @@ bool VulkanCommandProcessor::CanEndSubmissionImmediately() const {
 }
 
 bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
-  REX_PROFILE_SCOPE("gpu");
-
   if (device_lost_) {
     return false;
   }
@@ -5084,6 +5098,9 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
 
     // The deferred command buffer submits to the real one at the end, after async pipelines finish.
     deferred_command_buffer_.Reset();
+#ifdef REXGLUE_ENABLE_PROFILING
+    deferred_command_buffer_.GetProfileZones().BeginSubmission(gpu_profile_zones_->IsConnected());
+#endif
 
     dynamic_viewport_update_needed_ = true;
     dynamic_scissor_update_needed_ = true;
@@ -5183,7 +5200,7 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
 }
 
 bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Submission");
   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
@@ -5341,7 +5358,18 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
                               gpu_timestamp_pool_, 2 * timestamp_slot);
     }
 #endif
+#ifdef REXGLUE_ENABLE_PROFILING
+    static constexpr tracy::SourceLocationData kSubmissionLocation = {
+        "Submission", TracyFunction, TracyFile, static_cast<uint32_t>(TracyLine), 0};
+    deferred_command_buffer_.GetProfileZones().EndSubmission();
+    gpu_profile_zones_->BeginSubmission(command_buffer.buffer, GetCurrentSubmission(),
+                                        deferred_command_buffer_.GetProfileZones().GetZoneCount(),
+                                        &kSubmissionLocation);
+#endif
     deferred_command_buffer_.Execute(command_buffer.buffer);
+#ifdef REXGLUE_ENABLE_PROFILING
+    gpu_profile_zones_->EndSubmission();
+#endif
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
     if (timestamp_slot != GPUTimestampRing::kNoSlot) {
       dfn.vkCmdWriteTimestamp(command_buffer.buffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
@@ -5380,6 +5408,9 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
       submit_result = dfn.vkQueueSubmit(queue_acquisition.GetQueue(), 1, &submit_info, fence);
     }
     if (submit_result != VK_SUCCESS) {
+#ifdef REXGLUE_ENABLE_PROFILING
+      gpu_profile_zones_->Stop();
+#endif
       REXGPU_ERROR("Failed to submit a Vulkan command buffer");
       if (submit_result == VK_ERROR_DEVICE_LOST && !device_lost_) {
         device_lost_ = true;
@@ -5617,11 +5648,9 @@ void VulkanCommandProcessor::DestroySwapFXAASourceImage() {
 }
 
 void VulkanCommandProcessor::UpdateDynamicState(
-    const draw_state::HostViewport& viewport_info, bool primitive_polygonal,
-    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
-    bool rasterizer_discard) {
-  REX_PROFILE_SCOPE("gpu");
-
+    const draw_state::HostViewport& viewport_info, bool viewport_has_polygon_offset,
+    bool primitive_polygonal, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+    u32 normalized_color_mask, bool rasterizer_discard) {
   const xenos::RegisterFile& regs = *register_file_;
   u32 draw_resolution_scale_x = texture_cache_ ? texture_cache_->GetDrawResolutionScaleX() : 1;
   u32 draw_resolution_scale_y = texture_cache_ ? texture_cache_->GetDrawResolutionScaleY() : 1;
@@ -5665,6 +5694,9 @@ void VulkanCommandProcessor::UpdateDynamicState(
     f32 depth_bias_constant_factor, depth_bias_slope_factor;
     draw_state::GetPreferredFacePolygonOffset(regs, primitive_polygonal, depth_bias_slope_factor,
                                               depth_bias_constant_factor);
+    if (viewport_has_polygon_offset) {
+      depth_bias_constant_factor = 0.0f;
+    }
     // Host render targets always store guest float24 [0, 1] as [0, 0.5].
     depth_bias_constant_factor *= draw_state::GetD3D10PolygonOffsetFactor(
         regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format, depth_bias_force_unorm, true);
@@ -5830,8 +5862,6 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
     bool shader_32bit_index_dma, u32 compute_memexport_vertex_count,
     const draw_state::HostViewport& viewport_info, u32 used_texture_mask,
     xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask) {
-  REX_PROFILE_SCOPE("gpu");
-
   const xenos::RegisterFile& regs = *register_file_;
   auto pa_cl_clip_cntl = regs.Get<xenos::reg::PA_CL_CLIP_CNTL>();
   auto pa_cl_vte_cntl = regs.Get<xenos::reg::PA_CL_VTE_CNTL>();
@@ -6290,8 +6320,6 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
 
 bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
                                             const VulkanShader* pixel_shader) {
-  REX_PROFILE_SCOPE("gpu");
-
   const xenos::RegisterFile& regs = *register_file_;
 
   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();

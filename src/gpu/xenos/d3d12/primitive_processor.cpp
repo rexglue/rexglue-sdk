@@ -19,7 +19,6 @@
 #include "gpu/xenos/d3d12/deferred_command_list.h"
 #include "gpu/xenos/d3d12/primitive_processor.h"
 #include <rex/logging/log_category.h>
-#include <rex/platform/perf.h>
 #include "gpu/xenos/host/d3d12/d3d12_provider.h"
 #include "gpu/xenos/host/d3d12/d3d12_objects.h"
 
@@ -60,7 +59,6 @@ void D3D12PrimitiveProcessor::CompletedSubmissionUpdated() {
 }
 
 void D3D12PrimitiveProcessor::BeginSubmission() {
-  REX_PROFILE_SCOPE("gpu");
   if (builtin_index_buffer_upload_ && builtin_index_buffer_upload_submission_ == UINT64_MAX) {
     command_processor_.GetDeferredCommandList().D3DCopyResource(builtin_index_buffer_.Get(),
                                                                 builtin_index_buffer_upload_.Get());
@@ -72,12 +70,10 @@ void D3D12PrimitiveProcessor::BeginSubmission() {
 }
 
 void D3D12PrimitiveProcessor::BeginFrame() {
-  REX_PROFILE_SCOPE("gpu");
   frame_index_buffer_pool_->Reclaim(command_processor_.GetCompletedFrame());
 }
 
 void D3D12PrimitiveProcessor::EndFrame() {
-  REX_PROFILE_SCOPE("gpu");
   ClearPerFrameCache();
   frame_index_buffers_.clear();
 }
@@ -135,7 +131,6 @@ bool D3D12PrimitiveProcessor::InitializeBuiltinIndexBuffer(
 void* D3D12PrimitiveProcessor::RequestHostConvertedIndexBufferForCurrentFrame(
     xenos::IndexFormat format, u32 index_count, bool coalign_for_simd,
     u32 coalignment_original_address, size_t& driver_handle_out) {
-  REX_PROFILE_SCOPE("gpu");
   size_t index_size = format == xenos::IndexFormat::kInt16 ? sizeof(u16) : sizeof(u32);
   D3D12_GPU_VIRTUAL_ADDRESS gpu_address;
   u8* mapping = frame_index_buffer_pool_->Request(

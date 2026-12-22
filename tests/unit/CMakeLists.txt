@@ -27,6 +27,7 @@ set(_rex_unit_test_sources
     gpu/null_command_processor_test.cpp
     gpu/fence_endianness_test.cpp
     gpu/pm4_packet_test.cpp
+    gpu/draw_packet_test.cpp
     gpu/graphics_system_test.cpp
     gpu/packet_header_test.cpp
     gpu/texture_info_test.cpp
@@ -57,12 +58,16 @@ set(_rex_unit_test_sources
     gpu/dxbc_operand_test.cpp
     gpu/present_policy_test.cpp
     gpu/vblank_pacing_test.cpp
+    gpu/alu_flush_code_test.cpp
     gpu/alu_precision_test.cpp
     gpu/alu_precision_translation_test.cpp
-    gpu/float16_extended_range_test.cpp
+    gpu/float16_code_test.cpp
     gpu/shader_interpreter_test.cpp
     gpu/vertex_fetch_code_test.cpp
     gpu/shader_translation_test.cpp
+    gpu/texture_format_row_test.cpp
+    gpu/texture_fetch_field_test.cpp
+    gpu/texture_coordinate_code_test.cpp
     gpu/spirv_translator_test.cpp
     gpu/ucode_corpus_test.cpp
     gpu/spirv_translation_benchmark_test.cpp
@@ -73,6 +78,7 @@ set(_rex_unit_test_sources
     gpu/line_tessellation_test.cpp
     gpu/xenos_counters_test.cpp
     gpu/gpu_timestamp_ring_test.cpp
+    gpu/profile_zones_test.cpp
     gpu/vulkan_texture_descriptor_reuse_test.cpp
     gpu/vulkan_constant_buffer_binding_test.cpp
     gpu/vulkan_shared_memory_descriptor_test.cpp
@@ -408,6 +414,7 @@ if (REXGLUE_GPU_D3D12)
             ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_memexport.cpp
             ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_om.cpp
             ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/render_target/edram_dump_shader_dxbc.cpp
+            ${PROJECT_SOURCE_DIR}/src/gpu/xenos/d3d12/builtin_geometry_shader.cpp
             ${PROJECT_SOURCE_DIR}/src/gpu/xenos/d3d12/tessellation.cpp
             ${_dxbc_checksum}
             gpu/alu_precision_dxbc_test.cpp
@@ -421,7 +428,11 @@ if (REXGLUE_GPU_D3D12)
             gpu/dxbc_rov_specialization_test.cpp
             gpu/dxbc_shader_bindings_test.cpp
             gpu/dxbc_clip_distances_test.cpp
+            gpu/dxbc_depth_test.cpp
             gpu/dxbc_execution_test.cpp
+            gpu/d3d12_gpu_timestamps_test.cpp
+            gpu/dxbc_geometry_shader_test.cpp
+            gpu/resolve_shader_test.cpp
             gpu/texture_load_test.cpp
             gpu/dxbc_tessellation_test.cpp
             gpu/dxbc_dual_source_blend_test.cpp
@@ -499,6 +510,7 @@ if (ANDROID)
   set(_rex_test_xam_path "$<TARGET_FILE_NAME:rexxam>")
   set(_rex_test_xbdm_path "$<TARGET_FILE_NAME:rexxbdm>")
   set(_rex_test_fixture_dir "fixtures/filesystem")
+  set(_rex_test_console_fixture_dir "fixtures/xenos_console")
   set(_rex_test_hook_dir "variants_generated")
 else ()
   set(_rex_test_base_folder "$<TARGET_FILE_DIR:rexbase>")
@@ -506,6 +518,7 @@ else ()
   set(_rex_test_xam_path "$<TARGET_FILE:rexxam>")
   set(_rex_test_xbdm_path "$<TARGET_FILE:rexxbdm>")
   set(_rex_test_fixture_dir "${PROJECT_SOURCE_DIR}/tests/fixtures/filesystem")
+  set(_rex_test_console_fixture_dir "${PROJECT_SOURCE_DIR}/tests/fixtures/xenos_console")
   set(_rex_test_hook_dir "${CMAKE_CURRENT_SOURCE_DIR}/ppc/variants_generated")
 endif ()
 
@@ -518,6 +531,7 @@ target_compile_definitions(
           REX_TEST_RECOMPILED_A_NAME="$<TARGET_FILE_BASE_NAME:rexmod-test-recompiled-a>"
           REX_TEST_RECOMPILED_B_NAME="$<TARGET_FILE_BASE_NAME:rexmod-test-recompiled-b>"
           REXGLUE_FIXTURE_DIR="${_rex_test_fixture_dir}"
+          REXGLUE_CONSOLE_FIXTURE_DIR="${_rex_test_console_fixture_dir}"
 )
 
 # Links the rexkernel library, as the cross modules do, and none of the kernel objects.

@@ -773,7 +773,7 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
     // Blending is done in linear space in shaders.
     gamma_render_target_as_unorm16_ = false;
 
-    // float24 depth is always rounded to the nearest even.
+    // float24 depth is always rounded to the nearest, ties up.
     depth_float24_round_ = true;
     depth_float24_convert_in_pixel_shader_ = true;
 
@@ -1081,7 +1081,6 @@ void VulkanRenderTargetCache::EndSubmission() {
 bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemory& shared_memory,
                                       VulkanTextureCache& texture_cache, u32& written_address_out,
                                       u32& written_length_out) {
-  REX_PROFILE_SCOPE("gpu");
   written_address_out = 0;
   written_length_out = 0;
 
@@ -1336,7 +1335,6 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
 bool VulkanRenderTargetCache::Update(bool is_rasterization_done,
                                      xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                                      u32 normalized_color_mask, const Shader& vertex_shader) {
-  REX_PROFILE_SCOPE("gpu");
   if (!RenderTargetCache::Update(is_rasterization_done, normalized_depth_control,
                                  normalized_color_mask, vertex_shader)) {
     return false;
@@ -1417,6 +1415,10 @@ bool VulkanRenderTargetCache::Update(bool is_rasterization_done,
       last_update_framebuffer_pitch_tiles_at_32bpp_ = pitch_tiles_at_32bpp;
       std::copy_n(depth_and_color_render_targets, std::size(last_update_framebuffer_attachments_),
                   std::begin(last_update_framebuffer_attachments_));
+      if (last_update_framebuffer_ != framebuffer) {
+        REX_PERF_INC("render_target_changes");
+        REX_PROFILE_GPU_RUN_END(command_processor_.GetDeferredCommandBuffer().GetProfileZones());
+      }
       last_update_framebuffer_ = framebuffer;
 
       for (u32 i = 0; i < 1 + xenos::kMaxColorRenderTargets; ++i) {
@@ -1753,7 +1755,7 @@ u32 VulkanRenderTargetCache::GetMaxRenderTargetHeight() const {
 
 std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::CreateRenderTarget(
     RenderTargetKey key) {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Render target creation");
   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
@@ -4194,7 +4196,6 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
     const std::vector<Transfer>* render_target_transfers,
     const u64* render_target_resolve_clear_values,
     const Transfer::Rectangle* resolve_clear_rectangle) {
-  REX_PROFILE_SCOPE("gpu");
   REX_ASSERT(GetPath() == Path::kHostRenderTargets);
 
   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
@@ -4202,6 +4203,14 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
   DeferredCommandBuffer& command_buffer = command_processor_.GetDeferredCommandBuffer();
 
   bool resolve_clear_needed = render_target_resolve_clear_values && resolve_clear_rectangle;
+  if (!resolve_clear_needed &&
+      std::all_of(render_target_transfers, render_target_transfers + render_target_count,
+                  [](const std::vector<Transfer>& transfers) { return transfers.empty(); })) {
+    return;
+  }
+  REX_PROFILE_GPU_RUN_END(command_buffer.GetProfileZones());
+  REX_PROFILE_SCOPE("Render target transfers");
+  REX_PROFILE_GPU_SCOPE(command_buffer.GetProfileZones(), "Render target transfers");
   VkClearRect resolve_clear_rect;
   if (resolve_clear_needed) {
     resolve_clear_rect.rect.offset.x =
@@ -5038,11 +5047,13 @@ bool VulkanRenderTargetCache::DirectResolveRenderTargets(
     const draw_state::ResolveCopyShaderConstants& copy_shader_constants, u32 dump_base,
     u32 dump_row_length_used, u32 dump_pitch, VulkanSharedMemory& shared_memory,
     VulkanTextureCache& texture_cache) {
-  REX_PROFILE_SCOPE("gpu");
   REX_ASSERT(GetPath() == Path::kHostRenderTargets);
   if (dump_rectangles_.empty()) {
     return false;
   }
+  REX_PROFILE_SCOPE("Direct resolve");
+  REX_PROFILE_GPU_SCOPE(command_processor_.GetDeferredCommandBuffer().GetProfileZones(),
+                        "Direct resolve");
 
   // Every pipeline must exist before anything is recorded, as falling back after the first
   // dispatch would resolve part of the range twice.
@@ -5233,7 +5244,6 @@ bool VulkanRenderTargetCache::DirectResolveRenderTargets(
 
 bool VulkanRenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_length_used,
                                                 u32 dump_rows, u32 dump_pitch) {
-  REX_PROFILE_SCOPE("gpu");
   REX_ASSERT(GetPath() == Path::kHostRenderTargets);
 
   GetResolveCopyRectanglesToDump(dump_base, dump_row_length_used, dump_rows, dump_pitch,
@@ -5241,6 +5251,9 @@ bool VulkanRenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_leng
   if (dump_rectangles_.empty()) {
     return true;
   }
+  REX_PROFILE_SCOPE("EDRAM dump");
+  REX_PROFILE_GPU_SCOPE(command_processor_.GetDeferredCommandBuffer().GetProfileZones(),
+                        "EDRAM dump");
 
   for (const ResolveCopyDumpRectangle& rectangle : dump_rectangles_) {
     static_cast<VulkanRenderTarget*>(rectangle.render_target)->SetTemporarySortIndex(UINT32_MAX);

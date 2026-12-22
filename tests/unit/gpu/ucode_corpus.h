@@ -221,6 +221,54 @@ inline std::vector<rex::u32> BuildPixelUcode(rex::u32 tfetch_count, rex::u32 alu
   return detail::AssembleExecs(instructions);
 }
 
+/** The fetch constants of BuildForcedFilteringPixelUcode whose fetch filters a point constant. */
+constexpr rex::u32 kForcedFilteringFetchMask = 0b1000'1110;
+
+/**
+ * A pixel shader that fetches tf0 to tf7 and exports r1 to oC0. The fetches of tf1 (mag filter),
+ * tf2 (mip filter), tf3 (volume mag filter of a 3D or stacked fetch) and tf7 (anisotropy) filter
+ * where the fetch constant has point filters. The fetches of the other constants do not: tf0 has
+ * the filters of the fetch constant, tf4 a point volume filter, tf5 the volume filters of the
+ * fetch constant, tf6 a linear volume filter of a 2D fetch.
+ */
+inline std::vector<rex::u32> BuildForcedFilteringPixelUcode() {
+  namespace detail = ucode_corpus_detail;
+  using rex::xenos::AnisoFilter;
+  using rex::xenos::FetchOpDimension;
+  using rex::xenos::TextureFilter;
+  const auto fetch = [](rex::u32 index, FetchOpDimension dimension, TextureFilter mag,
+                        TextureFilter mip, TextureFilter volume_mag, AnisoFilter aniso) {
+    detail::Instruction instruction = detail::TextureFetch2D(1, 0, index);
+    constexpr rex::u32 kFilters = (rex::u32{0b11} << 12) | (rex::u32{0b11} << 16) |
+                                  (rex::u32{0b111} << 18) | (rex::u32{0b11} << 24);
+    instruction.words[1] = (instruction.words[1] & ~kFilters) | (std::to_underlying(mag) << 12) |
+                           (std::to_underlying(mip) << 16) | (std::to_underlying(aniso) << 18) |
+                           (std::to_underlying(volume_mag) << 24);
+    instruction.words[2] =
+        (instruction.words[2] & ~(rex::u32{0b11} << 14)) | (std::to_underlying(dimension) << 14);
+    return instruction;
+  };
+  constexpr auto kUseConstant = TextureFilter::kUseFetchConst;
+  constexpr auto kAnisoConstant = AnisoFilter::kUseFetchConst;
+  return detail::AssembleExecs(
+      {fetch(0, FetchOpDimension::k2D, kUseConstant, kUseConstant, kUseConstant, kAnisoConstant),
+       fetch(1, FetchOpDimension::k2D, TextureFilter::kLinear, kUseConstant, kUseConstant,
+             kAnisoConstant),
+       fetch(2, FetchOpDimension::k2D, kUseConstant, TextureFilter::kLinear, kUseConstant,
+             kAnisoConstant),
+       fetch(3, FetchOpDimension::k3DOrStacked, kUseConstant, kUseConstant, TextureFilter::kLinear,
+             kAnisoConstant),
+       fetch(4, FetchOpDimension::k3DOrStacked, kUseConstant, kUseConstant, TextureFilter::kPoint,
+             kAnisoConstant),
+       fetch(5, FetchOpDimension::k3DOrStacked, TextureFilter::kPoint, kUseConstant, kUseConstant,
+             kAnisoConstant),
+       fetch(6, FetchOpDimension::k2D, kUseConstant, kUseConstant, TextureFilter::kLinear,
+             kAnisoConstant),
+       fetch(7, FetchOpDimension::k2D, kUseConstant, kUseConstant, kUseConstant,
+             AnisoFilter::kMax21),
+       detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 1)});
+}
+
 /** A pixel shader of one exec_end that exports r0 to oC0. */
 inline std::vector<rex::u32> BuildTrivialPixelUcode() {
   namespace detail = ucode_corpus_detail;

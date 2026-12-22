@@ -46,15 +46,18 @@ std::vector<u32> Float16FetchVertexUcode() {
   return corpus::AssembleExecs({fetch, corpus::Export(kPosition, 4)});
 }
 
-REX_TEST_CASE("DXBC float16 vertex fetches read exponent 31 as finite", "[gpu]") {
+REX_TEST_CASE("DXBC float16 vertex fetches convert the bits with integer operations", "[gpu]") {
   XenosOwner settings;
   const std::vector<rex::u8> bytes = rex::test::TranslateDXBC(
       Float16FetchVertexUcode(), rex::xenos::ShaderType::kVertex, false, settings);
   const rex::test::DXBCShaderStats stats = rex::test::WalkDXBCShader(bytes);
   REQUIRE(stats.found);
   REQUIRE(stats.walked_dwords == stats.length_dwords);
-  CHECK(rex::test::CountOpcode(stats, dxbc::Opcode::kF16ToF32) == 1);
-  CHECK(std::find(stats.code.begin(), stats.code.end(), 0x7C00u) != stats.code.end());
+  // The host conversion may flush float16 denormals and read exponent 31 as infinity or NaN.
+  CHECK(rex::test::CountOpcode(stats, dxbc::Opcode::kF16ToF32) == 0);
+  CHECK(rex::test::CountOpcode(stats, dxbc::Opcode::kFirstBitHi) >= 1);
+  // Exponents 1 to 31 move to float32 with 127 - 15 added to the exponent field.
+  CHECK(std::find(stats.code.begin(), stats.code.end(), u32{127 - 15} << 23) != stats.code.end());
 }
 
 }  // namespace

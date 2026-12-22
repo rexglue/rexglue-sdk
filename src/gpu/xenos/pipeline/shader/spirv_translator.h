@@ -20,8 +20,9 @@
 #include <utility>
 #include <vector>
 
+#include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/shader/spirv_builder.h"
-#include "gpu/xenos/pipeline/shader/translator.h"
+#include "xenos/shader/translator.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
@@ -30,10 +31,6 @@
 
 namespace rex::gpu {
 
-namespace draw_state {
-struct InterlockPixelShaderSpecialization;
-}  // namespace draw_state
-
 class SPIRVShaderTranslator : public ShaderTranslator {
  public:
   union Modification {
@@ -41,7 +38,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * Added to PipelineDescription::kVersion for the pipeline storage version. Only ever increase
      * it, on incompatible layout changes.
      */
-    static constexpr u32 kVersion = 15;
+    static constexpr u32 kVersion = 17;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
     enum class DepthStencilMode : u32 {
@@ -102,7 +99,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       u32 interpolator_mask : xenos::kMaxInterpolators;
       u32 interpolators_centroid : xenos::kMaxInterpolators;
       /** From SQ_PROGRAM_CNTL. */
-      u32 dynamic_addressable_register_count : 8;
+      u32 dynamic_addressable_register_count : 7;
+      /** Host render targets. draw_state::Alpha2BitOutputs::is_cut. */
+      u32 alpha_2bit_is_cut : 1;
       u32 param_gen_enable : 1;
       u32 param_gen_interpolator : 4;
       /** Set for point primitives and clear for others when param_gen_enable is set. */
@@ -115,14 +114,15 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       u32 premultiply_color_by_source_alpha : xenos::kMaxColorRenderTargets;
       u32 premultiply_alpha_by_source_alpha : xenos::kMaxColorRenderTargets;
       /**
-       * Host render targets, from draw_state::IsRT0DualSourceBlendNeeded. RT0 also outputs its
-       * source without the 16-bit fixed divide by 32 at index 1 for SRC1 blend factors.
+       * Host render targets. RT0 outputs the source of its blend factors at index 1 unless this is
+       * kNone.
        */
-      u32 rt0_dual_source_blend : 1;
+      draw_state::RT0DualSource rt0_dual_source : 2;
       /**
        * Host render targets, a bit per render target, from
        * draw_state::GetMinMaxSourceAlphaPremultiplyMasks. The pre-multiply takes 32 times the
-       * source alpha, undoing the 16-bit fixed divide by 32.
+       * source alpha, undoing the 16-bit fixed divide by 32. Without a pre-multiply, the bit is the
+       * one of draw_state::Alpha2BitOutputs::targets.
        */
       u32 premultiply_source_alpha_fixed16_scaled : xenos::kMaxColorRenderTargets;
       /**
@@ -138,7 +138,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     struct PixelShaderInterlockModification {
       u32 interpolator_mask : xenos::kMaxInterpolators;
       u32 interpolators_centroid : xenos::kMaxInterpolators;
-      u32 dynamic_addressable_register_count : 8;
+      u32 dynamic_addressable_register_count : 7;
+      /** draw_state::InterlockPixelShaderSpecialization::alpha_2bit. */
+      u32 alpha_2bit : 1;
       u32 param_gen_enable : 1;
       u32 param_gen_interpolator : 4;
       u32 param_gen_point : 1;
@@ -161,6 +163,22 @@ class SPIRVShaderTranslator : public ShaderTranslator {
 
     explicit Modification(u64 modification_value = 0) : value(modification_value) {
       REX_STATIC_ASSERT_SIZE(*this, sizeof(value));
+    }
+
+    /** On host render targets, draw_state::Alpha2BitOutputs::targets. */
+    u32 GetAlpha2BitTargets() const {
+      return pixel.premultiply_source_alpha_fixed16_scaled &
+             ~(pixel.premultiply_color_by_source_alpha | pixel.premultiply_alpha_by_source_alpha);
+    }
+    /** To be set after the pre-multiply fields and rt0_dual_source. */
+    void SetAlpha2BitOutputs(const draw_state::Alpha2BitOutputs& outputs) {
+      pixel.premultiply_source_alpha_fixed16_scaled |=
+          outputs.targets &
+          ~(pixel.premultiply_color_by_source_alpha | pixel.premultiply_alpha_by_source_alpha);
+      pixel.alpha_2bit_is_cut = static_cast<u32>(outputs.is_cut);
+      if (outputs.rt0_dual_source != draw_state::RT0DualSource::kNone) {
+        pixel.rt0_dual_source = outputs.rt0_dual_source;
+      }
     }
 
     /** Distances that clip: the user clip planes in clip mode. */
@@ -608,27 +626,25 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   static spv::Id Float7e3To32(SPIRVBuilder& builder, spv::Id f10_uint_scalar, u32 f10_shift,
                               bool result_as_uint, spv::Id ext_inst_glsl_std_450);
   /**
-   * Unpacks two Xenos float16 values with the extended range, as UnpackHalf2x16 but with exponent
-   * 31 read as finite values.
+   * Converts two Xenos float16 values of the extended range to float32 with integer operations.
+   * Exponent 31 holds finite values, and denormals keep their values.
    *
    * @param packed_uint Uint holding x in the low half and y in the high half.
-   * @param ext_inst_glsl_std_450 ID of the imported GLSL.std.450 instruction set.
    * @return ID of the float2.
    */
-  static spv::Id Float16x2ExtendedRangeToFloat32x2(SPIRVBuilder& builder, spv::Id packed_uint,
-                                                   spv::Id ext_inst_glsl_std_450);
+  spv::Id Float16x2ExtendedRangeToFloat32x2(spv::Id packed_uint);
   /**
    * Converts a depth value clamped to [0, 2) to 20e4 float with zeros in bits 24:31, rounding to
-   * nearest even or towards zero.
+   * nearest with ties up or towards zero.
    *
    * @param f32_scalar Clamped 32 bit float scalar.
-   * @param round_to_nearest_even True to round to nearest even, false to round towards zero.
+   * @param round_half_up True to round to nearest with ties up, false to round towards zero.
    * @param remap_from_0_to_0_5 True when the input range 0...1 is pre remapped to 0...0.5.
    * @param ext_inst_glsl_std_450 ID of the imported GLSL.std.450 instruction set.
    * @return ID of the 20e4 value as a uint.
    */
   static spv::Id PreClampedDepthTo20e4(SPIRVBuilder& builder, spv::Id f32_scalar,
-                                       bool round_to_nearest_even, bool remap_from_0_to_0_5,
+                                       bool round_half_up, bool remap_from_0_to_0_5,
                                        spv::Id ext_inst_glsl_std_450);
   /**
    * Converts the 20e4 number in bits [f24_shift, f24_shift + 24) to a 32 bit float.
@@ -848,6 +864,10 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * host render target path happens before blending, while the Xenos converts after blending.
    */
   void CompleteFragmentShaderInMain();
+  /** Emits draw_state::GetAlpha2Bit. */
+  spv::Id EmitAlpha2Bit(bool is_cut, spv::Id alpha);
+  /** Emits draw_state::GetAlphaSquare2Bit. */
+  spv::Id EmitAlphaSquare2Bit(bool is_cut, spv::Id alpha);
 
   /**
    * Updates the current flow control condition at the start of exec and in jumps, closing the
@@ -949,10 +969,15 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id ALUMultiply(spv::Id a, spv::Id b);
   /** Only in vertex shaders. */
   spv::Id ALUMultiplyAdd(spv::Id a, spv::Id b, spv::Id c);
+  /** True in vertex shaders. Pixel shaders keep the host compare. */
+  bool FlushCompareOperands() const { return IsVertexShader(); }
   /**
-   * Compares floats or float vectors with a float comparison op. In vertex shaders denormal
-   * operands compare as zeros of their sign, as on the console, also on hosts that keep denormals.
+   * Returns the value a compare reads for a float or a float vector. Where FlushCompareOperands is
+   * true, a denormal reads as a zero of its sign, as on the console, with the steps of
+   * alu_flush_code.h. A constant is returned unchanged.
    */
+  spv::Id ALUFlushCompareOperand(spv::Id value);
+  /** Compares floats or float vectors with a float comparison op on the flushed operands. */
   spv::Id ALUCompare(spv::Op op, spv::Id a, spv::Id b);
   /**
    * Conditionally discards the current fragment and changes the build point. Outstanding memory
@@ -1132,6 +1157,15 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    */
   spv::Id DecodeTextureUnsignedBiased(spv::Id value, spv::Id conversion_bits, u32 component,
                                       bool point_sampled);
+  /**
+   * Calculates the getWeights results of axes of a fetch with the integer steps of
+   * fetch::TexelCoordinateCodeEmitter.
+   *
+   * @param axes The axes to calculate, bits 0 to 2 for X to Z, none with IsWeightAlwaysZero.
+   * @param result Receives the results of the axes. The other components are unchanged.
+   */
+  void LoadTextureWeights(const ParsedTextureFetchInstruction& instr, u32 axes,
+                          spv::Id (&result)[4]);
   /** Converts a component of a fetch, as gpu::ConvertTextureGamma. */
   spv::Id ConvertTextureGamma(spv::Id value, spv::Id is_point_sampled);
   /**
@@ -1162,6 +1196,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool FSIIsRTBlendingOff() const {
     REX_ASSERT(edram_fragment_shader_interlock_);
     return GetSPIRVShaderModification().pixel_interlock.no_rt_blending != 0;
+  }
+  /** Whether the interlock blends and stores the alpha of the format as the console does. */
+  bool FSIIsAlpha2Bit(xenos::ColorRenderTargetFormat format) const {
+    REX_ASSERT(edram_fragment_shader_interlock_);
+    return draw_state::IsAlpha2BitFormat(format) &&
+           GetSPIRVShaderModification().pixel_interlock.alpha_2bit != 0;
   }
   /** The format built into an interlock pixel shader for a render target it writes, if any. */
   std::optional<xenos::ColorRenderTargetFormat> FSIBakedRTFormat(u32 rt) const {
@@ -1250,10 +1290,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    *
    * @param format_with_flags Uint ID of the color format with flags.
    * @param format The known format, to emit only its code, or empty to switch on the flags.
+   * @param is_blended Whether the color is the result of a blend.
    */
-  std::array<spv::Id, 2> FSIClampAndPackColor(
-      spv::Id color_float4, spv::Id format_with_flags,
-      std::optional<xenos::ColorRenderTargetFormat> format = std::nullopt);
+  std::array<spv::Id, 2> FSIClampAndPackColor(spv::Id color_float4, spv::Id format_with_flags,
+                                              std::optional<xenos::ColorRenderTargetFormat> format,
+                                              bool is_blended);
   /** As FSIClampAndPackColor, the other way. */
   std::array<spv::Id, 4> FSIUnpackColor(
       std::array<spv::Id, 2> color_packed, spv::Id format_with_flags,
@@ -1458,6 +1499,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * maxPerStageDescriptorSampledImages.
    */
   std::vector<TextureBinding> texture_bindings_;
+  /** The fetch constants that a texture fetch of the shader filters, see IsFilteringForced. */
+  u32 forced_filtering_texture_mask_;
   std::vector<SamplerBinding> sampler_bindings_;
 
   /** int for VS as VS, uint3 for VS as compute (kMemExportCompute). */

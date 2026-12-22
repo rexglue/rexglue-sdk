@@ -11,8 +11,13 @@
 
 #include "rex_test.h"
 
+#include <array>
 #include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
 
+#include <rex/logging/logger.h>
 #include <rex/settings_registry.h>
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
@@ -69,7 +74,75 @@ void WriteFromCpu(TestSharedMemory& shared, rex::u32 address, rex::u32 length) {
   shared.OnPhysicalWrite({address, length}, true);
 }
 
+/** Keeps the lines about textures that a draw binds to instructions of another dimension. */
+struct DimensionSink final : rex::log::ILogSink {
+  void Write(const rex::log::Message& message) override {
+    if (message.text.find("the dimension of the fetch constant") != std::string_view::npos) {
+      lines.emplace_back(message.text);
+    }
+  }
+  void Flush() override {}
+  std::vector<std::string> lines;
+};
+
 }  // namespace
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "A texture bound to an instruction of another dimension is logged once",
+                     "[gpu]") {
+  using rex::xenos::DataDimension;
+  XenosOwner settings;
+  FakeTitleContext title(rex::test::GetTestMemory());
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  SetTextureFetches(registers, 4);
+  // 2D, stacked, 3D and 2D.
+  rex::xenos::TextureFetch stacked = MakeTextureFetch2D(TextureAddress(1), 64, 64);
+  stacked.stacked = 1;
+  stacked.size_2d.stack_depth = 1;
+  SetTextureFetch(registers, 1, stacked);
+  rex::xenos::TextureFetch volume = MakeTextureFetch2D(TextureAddress(2), 64, 64);
+  volume.dimension = DataDimension::k3D;
+  volume.size_3d.width = 31;
+  volume.size_3d.height = 31;
+  volume.size_3d.depth = 1;
+  SetTextureFetch(registers, 2, volume);
+  TestTextureCache cache(registers, settings, shared);
+  DimensionSink sink;
+  auto sink_guard = REX_LOGGER().AddSink(sink);
+  // The masks of the 1D, 2D, 3D or stacked and cube instructions.
+  using Masks = std::array<rex::u32, 4>;
+  const auto draw = [&](rex::u32 used, const Masks& masks) {
+    cache.RequestTextures(used);
+    cache.LogDimensionMismatches(used, masks);
+    REX_LOGGER().Flush();
+    return sink.lines.size();
+  };
+
+  CHECK(draw(0b1111, Masks{0, 0b1001, 0b0110, 0}) == 0);
+  // A constant that no texture fetch of the draw binds.
+  CHECK(draw(0b1110, Masks{0, 0b1000, 0b0110, 0b0001}) == 0);
+
+  // Two 2D textures fetched as cube maps give one line.
+  CHECK(draw(0b1111, Masks{0, 0, 0b0110, 0b1001}) == 1);
+  CHECK(sink.lines[0].find("a 2D texture (fetch constant 0) to a cube fetch") != std::string::npos);
+  CHECK(draw(0b1111, Masks{0, 0, 0b0110, 0b1001}) == 1);
+  // The same dimensions again after the fetch constants are written.
+  cache.TextureFetchConstantsWritten(0, 3);
+  CHECK(draw(0b1111, Masks{0, 0, 0b0110, 0b1001}) == 1);
+
+  // The stacked and the 3D texture to 2D instructions.
+  CHECK(draw(0b1111, Masks{0, 0b1111, 0, 0}) == 2);
+  CHECK(sink.lines[1].find("a 3D or stacked texture (fetch constant 1) to a 2D fetch") !=
+        std::string::npos);
+
+  // One constant with instructions of two dimensions, then a new texture in the constant.
+  CHECK(draw(0b1111, Masks{0b1000, 0b1001, 0b0110, 0}) == 3);
+  SetTextureFetch(registers, 0, stacked);
+  cache.TextureFetchConstantWritten(0);
+  CHECK(draw(0b0001, Masks{0b0001, 0, 0, 0}) == 4);
+  sink_guard.Reset();
+}
 
 REX_TEST_CASE_METHOD(Fixture, "A bound texture loads once and a second request loads nothing",
                      "[gpu]") {
@@ -404,6 +477,88 @@ REX_TEST_CASE_METHOD(Fixture, "A texture outside the cache reloads through its o
   CHECK(cache.loads == 4);
 }
 
+REX_TEST_CASE_METHOD(Fixture, "A texture fetch constant of every type gives the same texture",
+                     "[gpu]") {
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  TestTextureCache cache(registers, settings, shared);
+
+  const rex::xenos::TextureFetch texture = MakeTextureFetch2D(kFirstAddress, 64, 32);
+  TestTextureCache::TextureKey expected;
+  cache.GetTextureKeyFromFetchConstant(texture, expected, nullptr);
+  REQUIRE(expected.is_valid);
+  for (const auto type :
+       {rex::xenos::FetchConstantType::kInvalidTexture,
+        rex::xenos::FetchConstantType::kInvalidVertex, rex::xenos::FetchConstantType::kVertex}) {
+    INFO("type " << static_cast<rex::u32>(type));
+    rex::xenos::TextureFetch fetch = texture;
+    fetch.type = type;
+    TestTextureCache::TextureKey key;
+    cache.GetTextureKeyFromFetchConstant(fetch, key, nullptr);
+    CHECK(key == expected);
+  }
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "Fetch constants with impossible dimension fields or a footprint past 512 MB "
+                     "give no texture",
+                     "[gpu]") {
+  using rex::xenos::DataDimension;
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  TestTextureCache cache(registers, settings, shared);
+  const auto is_valid = [&](const rex::xenos::TextureFetch& fetch) {
+    TestTextureCache::TextureKey key;
+    cache.GetTextureKeyFromFetchConstant(fetch, key, nullptr);
+    return key.is_valid != 0;
+  };
+
+  const rex::xenos::TextureFetch texture_2d = MakeTextureFetch2D(kFirstAddress, 128, 128);
+  REQUIRE(is_valid(texture_2d));
+  rex::xenos::TextureFetch cube = texture_2d;
+  cube.dimension = DataDimension::kCube;
+  cube.size_2d.stack_depth = 5;
+  CHECK(is_valid(cube));
+  rex::xenos::TextureFetch volume = texture_2d;
+  volume.dimension = DataDimension::k3D;
+  volume.size_3d.width = 15;
+  volume.size_3d.height = 15;
+  volume.size_3d.depth = 15;
+  CHECK(is_valid(volume));
+
+  rex::xenos::TextureFetch fetch = cube;
+  fetch.size_2d.stack_depth = 3;
+  CHECK_FALSE(is_valid(fetch));
+  fetch = cube;
+  fetch.stacked = 1;
+  CHECK_FALSE(is_valid(fetch));
+  fetch = volume;
+  fetch.stacked = 1;
+  CHECK_FALSE(is_valid(fetch));
+  fetch = texture_2d;
+  fetch.dimension = DataDimension::k1D;
+  fetch.tiled = 0;
+  fetch.stacked = 1;
+  fetch.size_1d.width = 63;
+  CHECK_FALSE(is_valid(fetch));
+
+  // 8192 x 8192 x 64 texels of 16 bytes.
+  fetch = texture_2d;
+  fetch.format = rex::xenos::TextureFormat::k_32_32_32_32_FLOAT;
+  fetch.stacked = 1;
+  fetch.size_2d.width = 8191;
+  fetch.size_2d.height = 8191;
+  fetch.size_2d.stack_depth = 63;
+  fetch.pitch = 511;
+  CHECK_FALSE(is_valid(fetch));
+}
+
 REX_TEST_CASE_METHOD(Fixture, "The host extent of a texture is scaled only for a scaled resolve",
                      "[gpu]") {
   XenosOwner settings;
@@ -569,6 +724,36 @@ REX_TEST_CASE_METHOD(Fixture, "Gamma components load as linear before they are f
   check(TextureFormat::k_DXT1, TextureFilter::kPoint, true);
 }
 
+REX_TEST_CASE_METHOD(Fixture, "Integer fetches flag the gamma components that are loaded as linear",
+                     "[gpu]") {
+  using rex::xenos::TextureFormat;
+  using rex::xenos::TextureSign;
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(0x00100000, 64, 64);
+  fetch.num_format = 1;
+  fetch.mag_filter = rex::xenos::TextureFilter::kLinear;
+  fetch.sign_x = TextureSign::kGamma;
+  fetch.sign_y = TextureSign::kGamma;
+  fetch.format = TextureFormat::k_2_10_10_10;
+  SetTextureFetch(registers, 0, fetch);
+  // W reads the first channel of the 3 channel format with the sign of X.
+  fetch.format = TextureFormat::k_10_11_11;
+  fetch.base_address = 0x00200000 >> 12;
+  fetch.sign_w = TextureSign::kUnsigned;
+  fetch.sign_z = TextureSign::kGamma;
+  SetTextureFetch(registers, 1, fetch);
+  TestTextureCache cache(registers, settings, shared);
+  cache.RequestTextures(0b11);
+  CHECK(cache.GetActiveTextureConversionBits(0) ==
+        (10u | (10u << 6) | (10u << 12) | (2u << 18) | (1u << 25) | (0b0011u << 28)));
+  CHECK(cache.GetActiveTextureConversionBits(1) ==
+        (11u | (11u << 6) | (10u << 12) | (11u << 18) | (1u << 25) | (0b1111u << 28)));
+}
+
 REX_TEST_CASE_METHOD(Fixture, "A stored component read with several signs is not loaded as linear",
                      "[gpu]") {
   using rex::xenos::TextureFormat;
@@ -609,6 +794,10 @@ REX_TEST_CASE_METHOD(Fixture, "A stored component read with several signs is not
   fetch.sign_y = TextureSign::kSigned;
   fetch.sign_z = TextureSign::kSigned;
   check(TextureFormat::k_8, kXYZW, 0b0001, (1 << 2) | (1 << 4));
+  // Z and W of the 2 channel format take the signs of X and Y.
+  check(TextureFormat::k_DXN, kXYZW, 0b0001, (1 << 2) | (1 << 6));
+  check(TextureFormat::k_DXN, kWWWW, 0b0001, 0b01010101);
+  check(TextureFormat::k_16_16_FLOAT, kXYZW, 0b0001, 0);
 }
 
 REX_TEST_CASE_METHOD(Fixture, "The formats filtered with 16 bits differ only in gamma components",
@@ -664,4 +853,162 @@ REX_TEST_CASE_METHOD(Fixture, "Signed components next to linear ones have their 
   CHECK(cache.loads == 2);
   CHECK(cache.BoundTexture(0) != nullptr);
   CHECK(cache.BoundSignedTexture(0) == nullptr);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "Point sampled integer fetches read signed components as unsigned",
+                     "[gpu]") {
+  using rex::xenos::TextureFormat;
+  using rex::xenos::TextureSign;
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(0x00100000, 64, 64);
+  fetch.num_format = 1;
+  fetch.sign_x = TextureSign::kSigned;
+  fetch.sign_y = TextureSign::kSigned;
+  fetch.sign_z = TextureSign::kSigned;
+  fetch.sign_w = TextureSign::kSigned;
+  SetTextureFetch(registers, 0, fetch);
+  TestTextureCache cache(registers, settings, shared);
+  constexpr rex::u32 kFlags = 0b1111u << 28;
+  cache.RequestTextures(1);
+  CHECK(cache.GetActiveTextureSwizzledSigns(0) == 0);
+  CHECK(cache.GetActiveTextureConversionBits(0) ==
+        (8u | (8u << 6) | (8u << 12) | (8u << 18) | (1u << 26) | kFlags));
+  CHECK(cache.BoundTexture(0) != nullptr);
+  CHECK(cache.BoundSignedTexture(0) == nullptr);
+
+  // A format with a separate signed texture loads only the unsigned one.
+  cache.signed_separate = true;
+  fetch.format = TextureFormat::k_5_6_5;
+  SetTextureFetch(registers, 0, fetch);
+  cache.TextureFetchConstantWritten(0);
+  cache.RequestTextures(1);
+  CHECK(cache.GetActiveTextureSwizzledSigns(0) == 0);
+  CHECK(cache.GetActiveTextureConversionBits(0) ==
+        (5u | (6u << 6) | (5u << 12) | (5u << 18) | (1u << 26) | kFlags));
+  REQUIRE(cache.BoundTexture(0) != nullptr);
+  CHECK(cache.BoundTexture(0)->GetKey().format == TextureFormat::k_5_6_5);
+  CHECK(cache.BoundSignedTexture(0) == nullptr);
+
+  // Components that are not signed or have more than 16 bits stay as they are.
+  fetch.sign_y = TextureSign::kUnsigned;
+  fetch.sign_w = TextureSign::kUnsignedBiased;
+  SetTextureFetch(registers, 0, fetch);
+  cache.TextureFetchConstantWritten(0);
+  cache.RequestTextures(1);
+  CHECK(cache.GetActiveTextureSwizzledSigns(0) == (2 << 6));
+  CHECK(cache.GetActiveTextureConversionBits(0) ==
+        (5u | (6u << 6) | (5u << 12) | (4u << 18) | (1u << 26) | (0b0101u << 28)));
+  fetch.format = TextureFormat::k_32_32;
+  fetch.sign_y = TextureSign::kSigned;
+  fetch.sign_w = TextureSign::kSigned;
+  SetTextureFetch(registers, 0, fetch);
+  cache.TextureFetchConstantWritten(0);
+  cache.RequestTextures(1);
+  CHECK(cache.GetActiveTextureSwizzledSigns(0) == 0b01010101);
+  CHECK((cache.GetActiveTextureConversionBits(0) >> 28) == 0);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "Signed components stay signed where a fetch may filter", "[gpu]") {
+  using rex::xenos::TextureFormat;
+  using rex::xenos::TextureSign;
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  TestTextureCache cache(registers, settings, shared);
+  cache.signed_separate = true;
+  rex::xenos::TextureFetch point_fetch = MakeTextureFetch2D(0x00100000, 64, 64);
+  point_fetch.num_format = 1;
+  point_fetch.sign_x = TextureSign::kSigned;
+  point_fetch.sign_y = TextureSign::kSigned;
+  const auto signs_after = [&](const rex::xenos::TextureFetch& fetch, rex::u32 forced_filtering) {
+    SetTextureFetch(registers, 0, fetch);
+    cache.TextureFetchConstantWritten(0);
+    cache.RequestTextures(1, forced_filtering);
+    return cache.GetActiveTextureSwizzledSigns(0);
+  };
+  constexpr rex::u8 kSigned = 1 | (1 << 2);
+  CHECK(signs_after(point_fetch, 0) == 0);
+  rex::xenos::TextureFetch fetch = point_fetch;
+  fetch.mag_filter = rex::xenos::TextureFilter::kLinear;
+  CHECK(signs_after(fetch, 0) == kSigned);
+  fetch = point_fetch;
+  fetch.mip_filter = rex::xenos::TextureFilter::kLinear;
+  CHECK(signs_after(fetch, 0) == kSigned);
+  fetch = point_fetch;
+  fetch.num_format = 0;
+  CHECK(signs_after(fetch, 0) == kSigned);
+  // A fetch instruction of the shader filters.
+  CHECK(signs_after(point_fetch, 1) == kSigned);
+  CHECK(signs_after(point_fetch, 0b10) == 0);
+  // A stack or a volume that the constant or an instruction blends.
+  fetch = point_fetch;
+  fetch.stacked = 1;
+  CHECK(signs_after(fetch, 0) == 0);
+  fetch.vol_mag_filter = 1;
+  CHECK(signs_after(fetch, 0) == kSigned);
+  fetch.vol_mag_filter = 0;
+  fetch.vol_min_filter = 1;
+  CHECK(signs_after(fetch, 0) == kSigned);
+  // A texture with linear gamma components has its own signed texture.
+  fetch = point_fetch;
+  fetch.format = TextureFormat::k_2_10_10_10;
+  fetch.sign_x = TextureSign::kGamma;
+  CHECK(signs_after(fetch, 0) == (1 << 2));
+  // A format whose unsigned texture does not hold the code. Z and W take the signs of X and Y.
+  fetch = point_fetch;
+  fetch.format = TextureFormat::k_32_32;
+  CHECK(signs_after(fetch, 0) == 0b01010101);
+  fetch.format = TextureFormat::k_8_8;
+  CHECK(signs_after(fetch, 0) == 0);
+}
+
+REX_TEST_CASE_METHOD(
+    Fixture, "A binding is rebuilt when its forced filtering changes only if it reads codes",
+    "[gpu]") {
+  using rex::xenos::TextureSign;
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(0x00100000, 64, 64);
+  fetch.num_format = 1;
+  fetch.sign_x = TextureSign::kSigned;
+  SetTextureFetch(registers, 0, fetch);
+  // Filtered by its constant, so no forced filtering matters.
+  rex::xenos::TextureFetch ordinary = MakeTextureFetch2D(0x00200000, 64, 64);
+  ordinary.num_format = 1;
+  ordinary.mag_filter = rex::xenos::TextureFilter::kLinear;
+  ordinary.sign_x = TextureSign::kSigned;
+  SetTextureFetch(registers, 1, ordinary);
+  TestTextureCache cache(registers, settings, shared);
+  cache.RequestTextures(0b11, 0);
+  REQUIRE(cache.binding_masks.size() == 1);
+  CHECK(cache.GetActiveTextureSwizzledSigns(0) == 0);
+  CHECK(cache.GetActiveTextureSwizzledSigns(1) == 1);
+
+  cache.RequestTextures(0b11, 0);
+  CHECK(cache.binding_masks.size() == 1);
+  cache.RequestTextures(0b11, 0b01);
+  REQUIRE(cache.binding_masks.size() == 2);
+  CHECK(cache.binding_masks[1] == 0b01);
+  CHECK(cache.GetActiveTextureSwizzledSigns(0) == 1);
+  cache.RequestTextures(0b11, 0b01);
+  CHECK(cache.binding_masks.size() == 2);
+  cache.RequestTextures(0b11, 0b11);
+  CHECK(cache.binding_masks.size() == 2);
+  // A change outside the used textures builds nothing.
+  cache.RequestTextures(0b10, 0);
+  CHECK(cache.binding_masks.size() == 2);
+  cache.RequestTextures(0b11, 0);
+  REQUIRE(cache.binding_masks.size() == 3);
+  CHECK(cache.binding_masks[2] == 0b01);
+  CHECK(cache.GetActiveTextureSwizzledSigns(0) == 0);
+  CHECK(cache.loads == 2);
 }

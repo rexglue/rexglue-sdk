@@ -30,8 +30,8 @@
 #include <rex/utility.h>
 #include <rex/xenos/ucode.h>
 
-#include "gpu/xenos/pipeline/shader/shader.h"
-#include "gpu/xenos/pipeline/shader/translator.h"
+#include "xenos/shader/shader.h"
+#include "xenos/shader/translator.h"
 #include "temp_folder.h"
 #include "ucode_corpus.h"
 
@@ -184,6 +184,17 @@ REX_TEST_CASE("A shader frees the translations it still holds", "[gpu][shader]")
     CHECK(g_destroyed == 0);
   }
   CHECK(g_destroyed == 3);
+}
+
+REX_TEST_CASE("Analysis gathers the texture fetch constants of each instruction dimension",
+              "[gpu]") {
+  const std::vector<rex::u32> ucode = rex::test::BuildForcedFilteringPixelUcode();
+  CountedShader shader(rex::xenos::ShaderType::kPixel, 3, ucode.data(), ucode.size(),
+                       std::endian::native);
+  rex::string::StringBuffer disasm;
+  shader.AnalyzeUcode(disasm, {}, false);
+  CHECK(shader.GetTextureMasksByDimension() ==
+        std::array<rex::u32, 4>{0, 0b1100'0111, 0b0011'1000, 0});
 }
 
 REX_TEST_CASE("An undefined fetch opcode makes the ucode invalid", "[gpu]") {

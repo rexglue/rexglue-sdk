@@ -26,6 +26,7 @@
 #include <rex/xenos/ucode.h>
 
 #include "dxbc_translate_fixture.h"
+#include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/format/dxbc.h"
 #include "gpu/xenos/xenos_settings.h"
 #include "ucode_corpus.h"
@@ -322,6 +323,25 @@ REX_TEST_CASE("ROV color packing is fixed for a known render target format", "[g
     CHECK(rex::test::CountOpcode(fixed, Opcode::kLdUAVTyped) == edram_dwords);
     CHECK(rex::test::CountOpcode(fixed, Opcode::kStoreUAVTyped) == edram_dwords);
     CHECK(fixed.instruction_count < run_time.instruction_count);
+  }
+
+  SECTION("the 2 bit alpha adds instructions only to round the source") {
+    using enum rex::xenos::ColorRenderTargetFormat;
+    for (const rex::xenos::ColorRenderTargetFormat format : kColorFormats) {
+      CAPTURE(format);
+      const rex::test::DXBCModificationEdit edit = SingleSampleColorOnly(format);
+      const rex::test::DXBCShaderStats plain = TranslateROV(trivial, settings, edit);
+      const rex::test::DXBCShaderStats alpha_2bit =
+          TranslateROV(trivial, settings, [&edit](Modification& modification) {
+            edit(modification);
+            modification.pixel.rov_alpha_2bit = 1;
+          });
+      const bool is_rounded = format == k_2_10_10_10 || format == k_2_10_10_10_FLOAT;
+      CHECK(alpha_2bit.instruction_count == plain.instruction_count + (is_rounded ? 3 : 0));
+      if (!rex::gpu::draw_state::IsAlpha2BitFormat(format)) {
+        CHECK(alpha_2bit.code == plain.code);
+      }
+    }
   }
 
   SECTION("render target 3 keeps the run-time format") {

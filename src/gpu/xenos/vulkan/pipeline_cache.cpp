@@ -547,7 +547,6 @@ void VulkanPipelineCache::ShutdownShaderStorage() {
 }
 
 void VulkanPipelineCache::EndSubmission() {
-  REX_PROFILE_SCOPE("gpu");
   if (storage_.shader_file_flush_needed || storage_.pipeline_file_flush_needed) {
     {
       std::lock_guard<std::mutex> lock(storage_.write_request_lock);
@@ -689,12 +688,11 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentVertexShaderM
   }
 
   auto pa_cl_clip_cntl = regs.Get<xenos::reg::PA_CL_CLIP_CNTL>();
-  const VertexDistanceModes distance_modes =
-      GetVertexDistanceModes(pa_cl_clip_cntl.clip_disable ? 0 : pa_cl_clip_cntl.ucp_ena,
-                             pa_cl_clip_cntl.ucp_cull_only_ena != 0,
-                             (shader.GetWritesPointSizeEdgeFlagKillVertex() & 0b100) != 0,
-                             pa_cl_clip_cntl.vtx_kill_or != 0, device_properties.shaderClipDistance,
-                             device_properties.shaderCullDistance);
+  const VertexDistanceModes distance_modes = GetVertexDistanceModes(
+      draw_state::GetUserClipPlanes(regs), pa_cl_clip_cntl.ucp_cull_only_ena != 0,
+      (shader.GetWritesPointSizeEdgeFlagKillVertex() & 0b100) != 0,
+      pa_cl_clip_cntl.vtx_kill_or != 0, device_properties.shaderClipDistance,
+      device_properties.shaderCullDistance);
   modification.vertex.user_clip_plane_cull = static_cast<u32>(distance_modes.user_clip_plane_cull);
   modification.vertex.user_clip_plane_count = rex::BitCount(distance_modes.user_clip_planes);
   modification.vertex.point_ps_ucp_mode = pa_cl_clip_cntl.ps_ucp_mode;
@@ -777,12 +775,17 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
     modification.pixel.premultiply_color_by_source_alpha = premultiply.color;
     modification.pixel.premultiply_alpha_by_source_alpha = premultiply.alpha;
     modification.pixel.premultiply_source_alpha_fixed16_scaled = premultiply.fixed16_scaled;
-    modification.pixel.rt0_dual_source_blend = static_cast<u32>(
-        command_processor_.GetVulkanDevice()->GetProperties().SupportsDualSourceBlend() &&
-        draw_state::IsRT0DualSourceBlendNeeded(
-            regs, shader.GetWritesColorTargets(),
-            !render_target_cache_.IsFixedRG16TruncatedToMinus1To1(),
-            !render_target_cache_.IsFixedRGBA16TruncatedToMinus1To1()));
+    const bool dual_source_supported =
+        command_processor_.GetVulkanDevice()->GetProperties().SupportsDualSourceBlend();
+    modification.pixel.rt0_dual_source =
+        dual_source_supported && draw_state::IsRT0DualSourceBlendNeeded(
+                                     regs, shader.GetWritesColorTargets(),
+                                     !render_target_cache_.IsFixedRG16TruncatedToMinus1To1(),
+                                     !render_target_cache_.IsFixedRGBA16TruncatedToMinus1To1())
+            ? draw_state::RT0DualSource::kTimes32
+            : draw_state::RT0DualSource::kNone;
+    modification.SetAlpha2BitOutputs(draw_state::GetAlpha2BitOutputs(
+        regs, shader.GetWritesColorTargets(), dual_source_supported));
     modification.pixel.interpolators_flat = static_cast<u32>(interpolators_flat);
   } else {
     modification.pixel_interlock.interpolators_flat = static_cast<u32>(interpolators_flat);
@@ -835,8 +838,6 @@ bool VulkanPipelineCache::ConfigurePipeline(
     VulkanRenderTargetCache::RenderPassKey render_pass_key, VkPipeline& pipeline_out,
     const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out,
     bool* rasterizer_discard_out) {
-  REX_PROFILE_SCOPE("gpu");
-
   if (!TranslateShaders(vertex_shader, pixel_shader)) {
     return false;
   }
@@ -1041,7 +1042,7 @@ void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
 
 bool VulkanPipelineCache::TranslateAnalyzedShader(SPIRVShaderTranslator& translator,
                                                   VulkanShader::VulkanTranslation& translation) {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Shader translation");
   // Every return path must call MarkTranslated, or the shader is translated again on every draw.
   VulkanShader& shader = static_cast<VulkanShader&>(translation.GetShader());
 
@@ -1240,7 +1241,7 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
       device_properties.SupportsProvokingVertexLastPerPipeline()));
 
   description_out.depth_clamp_enable =
-      device_properties.depthClamp && regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().clip_disable;
+      device_properties.depthClamp && !draw_state::IsClippedByPlanes(regs);
 
   // Tessellated triangles and quads are polygonal even when the major mode is not explicit,
   // isolines are lines.
@@ -1400,7 +1401,7 @@ bool VulkanPipelineCache::IsPipelineSupported(const PipelineDescription& descrip
   if (!device_properties.SupportsDualSourceBlend() && description.pixel_shader_hash &&
       render_target_cache_.GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
       SPIRVShaderTranslator::Modification(description.pixel_shader_modification)
-          .pixel.rt0_dual_source_blend) {
+              .pixel.rt0_dual_source != draw_state::RT0DualSource::kNone) {
     return false;
   }
 
@@ -1697,6 +1698,7 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
       VK_NULL_HANDLE) {
     return true;
   }
+  REX_PROFILE_SCOPE("Pipeline creation");
 
   if (creation_arguments.pixel_shader) {
     REXGPU_DEBUG("Creating graphics pipeline state with VS {:016X}, PS {:016X}",
@@ -2038,11 +2040,17 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
       REX_ASSERT(vulkan_device->GetProperties().independentBlend);
       // RT0's source factors read the pixel shader's second output when RT0 is the only bound
       // target. With others bound, the factors stay unchanged and that output goes unused.
-      const bool rt0_dual_source_blend =
-          description.pixel_shader_hash &&
-          SPIRVShaderTranslator::Modification(description.pixel_shader_modification)
-              .pixel.rt0_dual_source_blend &&
-          draw_state::IsRT0DualSourceBlendBindable(color_rts_used);
+      const SPIRVShaderTranslator::Modification pixel_shader_modification(
+          description.pixel_shader_hash ? description.pixel_shader_modification : 0);
+      const u32 alpha_2bit_targets = pixel_shader_modification.GetAlpha2BitTargets();
+      const draw_state::RT0DualSource rt0_dual_source =
+          draw_state::IsRT0DualSourceBlendBindable(color_rts_used)
+              ? pixel_shader_modification.pixel.rt0_dual_source
+              : draw_state::RT0DualSource::kNone;
+      const auto& render_pass_key = description.render_pass_key;
+      const xenos::ColorRenderTargetFormat color_formats[] = {
+          render_pass_key.color_0_view_format, render_pass_key.color_1_view_format,
+          render_pass_key.color_2_view_format, render_pass_key.color_3_view_format};
       u32 color_rts_remaining = color_rts_used;
       u32 color_rt_index;
       while (rex::bit_scan_forward(color_rts_remaining, &color_rt_index)) {
@@ -2069,14 +2077,10 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
               kBlendFactorMap[static_cast<u32>(color_rt.dst_alpha_blend_factor)];
           color_blend_attachment.alphaBlendOp =
               kBlendOpMap[static_cast<u32>(color_rt.alpha_blend_op)];
-          if (color_rt_index == 0 && rt0_dual_source_blend) {
-            for (VkBlendFactor* factor : {&color_blend_attachment.srcColorBlendFactor,
-                                          &color_blend_attachment.dstColorBlendFactor,
-                                          &color_blend_attachment.srcAlphaBlendFactor,
-                                          &color_blend_attachment.dstAlphaBlendFactor}) {
-              *factor = GetDualSourceBlendFactor(*factor);
-            }
-          }
+          SetFragmentShaderOutputFactors(
+              color_blend_attachment,
+              color_rt_index == 0 ? rt0_dual_source : draw_state::RT0DualSource::kNone,
+              ((alpha_2bit_targets >> color_rt_index) & 1) != 0, color_formats[color_rt_index]);
         }
         color_blend_attachment.colorWriteMask =
             static_cast<VkColorComponentFlags>(color_rt.color_write_mask);

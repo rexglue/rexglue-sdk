@@ -13,12 +13,15 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 
 #include <rex/types.h>
 
+#include "cpu_code_emitter.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
 #include "gpu/xenos/texture_resolution_scale.h"
+#include "xenos/shader/texture_coordinate_code.h"
 
 namespace {
 
@@ -29,6 +32,7 @@ using rex::u32;
 constexpr f32 kEpsilon = rex::gpu::kTextureCoordinateRoundingOffset;
 constexpr u32 kScale = 2;
 constexpr f32 kGuestSize = 4.0f;
+constexpr u32 kClampToEdge = 2;
 /** A row of a 4 texel texture resolved at 2x. */
 constexpr std::array<f32, 8> kHostTexels = {0.0f, 8.0f, 16.0f, 64.0f, 32.0f, 24.0f, 40.0f, 48.0f};
 
@@ -48,15 +52,19 @@ i32 GetTexturePointSampledHostTexel(f32 coordinate, f32 guest_size, f32 offset, 
 }
 
 /**
- * getWeights at a normalized coordinate on an axis of a texture scaled by the axis scale,
- * frac(coordinate * size + offset) with the size in host texels when weights are between them.
+ * getWeights at a normalized coordinate on an axis of a texture scaled by the axis scale, with the
+ * size in host texels when weights are between them.
  *
  * @param weight_scale The axis scale when weights are between host texels, 1 otherwise.
  */
-f32 GetTextureWeight(f32 coordinate, f32 guest_size, f32 offset, u32 weight_scale) {
-  const f32 texel = coordinate * (guest_size * static_cast<f32>(weight_scale));
-  const f32 texel_offset = texel + offset;
-  return texel_offset - std::floor(texel_offset);
+f32 GetTextureWeight(f32 coordinate, f32 guest_size, u32 weight_scale) {
+  rex::test::CPUCodeEmitter emitter;
+  rex::gpu::fetch::TexelCoordinateCodeEmitter coordinates(emitter);
+  const u32 size = static_cast<u32>(guest_size) * weight_scale;
+  const auto texel_coordinate =
+      coordinates.Coordinate(std::bit_cast<u32>(coordinate), size, kClampToEdge, false);
+  const u32 weight = coordinates.LinearWeight(texel_coordinate, size, kClampToEdge);
+  return static_cast<f32>(weight) / 64.0f;
 }
 
 f32 HostTexel(i32 index) {
@@ -65,22 +73,25 @@ f32 HostTexel(i32 index) {
 
 /**
  * The XDK's manual bilinear filter of shadow maps on one axis: point fetches at offsets -0.5 and
- * 0.5 blended by getWeights, with the translators' rounding offset in both.
+ * 0.5 with the rounding offset of the translators, blended by getWeights.
  */
 f32 ManualBilinear(f32 coordinate, u32 offset_scale, u32 weight_scale) {
   const f32 left = HostTexel(GetTexturePointSampledHostTexel(
       coordinate, kGuestSize, -0.5f + kEpsilon, kScale, offset_scale));
   const f32 right = HostTexel(GetTexturePointSampledHostTexel(
       coordinate, kGuestSize, 0.5f + kEpsilon, kScale, offset_scale));
-  const f32 weight = GetTextureWeight(coordinate, kGuestSize, -0.5f + kEpsilon, weight_scale);
+  const f32 weight = GetTextureWeight(coordinate, kGuestSize, weight_scale);
   return left + (right - left) * weight;
 }
 
-/** The host's bilinear filter of the resolved texture at the same rounding offset. */
+/**
+ * The host's bilinear filter of the resolved texture at the same rounding offset, with the weights
+ * cut to 8 bits.
+ */
 f32 HostBilinear(f32 coordinate) {
   const f32 position = coordinate * (kGuestSize * kScale) + (-0.5f + kEpsilon);
   const f32 index = std::floor(position);
-  const f32 fraction = position - index;
+  const f32 fraction = std::floor((position - index) * 256.0f) / 256.0f;
   const f32 left = HostTexel(static_cast<i32>(index));
   const f32 right = HostTexel(static_cast<i32>(index) + 1);
   return left + (right - left) * fraction;
@@ -108,8 +119,8 @@ REX_TEST_CASE("Host texel offsets need getWeights between host texels at 2x", "[
   // Weights between guest texels with offsets in host texels blend the wrong pair: past the first
   // host texel of a guest texel, the fetches move on while the weight keeps rising.
   const f32 coordinate = 3.75f / (kGuestSize * kScale);
-  CHECK(HostBilinear(coordinate) == 64.0f + (32.0f - 64.0f) * (0.25f + kEpsilon));
-  CHECK(ManualBilinear(coordinate, kScale, 1) == 64.0f + (32.0f - 64.0f) * (0.375f + kEpsilon));
+  CHECK(HostBilinear(coordinate) == 64.0f + (32.0f - 64.0f) * 0.25f);
+  CHECK(ManualBilinear(coordinate, kScale, 1) == 64.0f + (32.0f - 64.0f) * 0.375f);
   // Offsets in guest texels fetch the host texels around the one sampled, 2 and 4.
-  CHECK(ManualBilinear(coordinate, 1, 1) == 16.0f + (32.0f - 16.0f) * (0.375f + kEpsilon));
+  CHECK(ManualBilinear(coordinate, 1, 1) == 16.0f + (32.0f - 16.0f) * 0.375f);
 }

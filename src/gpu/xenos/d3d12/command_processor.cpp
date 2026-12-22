@@ -21,7 +21,7 @@
 #include <rex/assert.h>
 #include <rex/platform/perf.h>
 #include "gpu/xenos/d3d12/command_processor.h"
-#include "gpu/xenos/physical_memory.h"
+#include "xenos/physical_memory.h"
 #include "gpu/xenos/xenos_counters.h"
 #include "gpu/xenos/d3d12/d3d12_xenos_graphics_driver.h"
 #include "gpu/xenos/d3d12/shader.h"
@@ -1504,6 +1504,10 @@ bool D3D12CommandProcessor::SetupContext() {
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   InitializeGPUTiming();
 #endif
+#ifdef REXGLUE_ENABLE_PROFILING
+  gpu_profile_zones_->Initialize("GPU emulation", GetD3D12Provider().GetDevice(),
+                                 GetD3D12Provider().GetDirectQueue());
+#endif
 
   std::memset(&system_constants_, 0, sizeof(system_constants_));
 
@@ -1517,6 +1521,9 @@ void D3D12CommandProcessor::ShutdownContext() {
   ShutdownOcclusionQueryResources();
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   ShutdownGPUTiming();
+#endif
+#ifdef REXGLUE_ENABLE_PROFILING
+  gpu_profile_zones_->Shutdown();
 #endif
 
   gpu::d3d12::objects::ReleaseAndNull(readback_buffer_);
@@ -1790,7 +1797,8 @@ void D3D12CommandProcessor::OnGammaRampPWLValueWritten() {
 
 void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 frontbuffer_width,
                                       u32 frontbuffer_height) {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Swap");
+  REX_PROFILE_PLOT_F64("GPU busy time (ms)", gpu_profile_zones_->TakeBusyMilliseconds());
   vertex_buffers_in_sync_[0] = 0;
   vertex_buffers_in_sync_[1] = 0;
 
@@ -1806,6 +1814,7 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
     REXGPU_ERROR("IssueSwap: BeginSubmission failed");
     return;
   }
+  REX_PROFILE_GPU_RUN_END(deferred_command_list_.GetProfileZones());
 
   D3D12_SHADER_RESOURCE_VIEW_DESC swap_texture_srv_desc;
   xenos::TextureFormat frontbuffer_format;
@@ -1933,6 +1942,8 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
 
         context.SetIs8bpc(!use_pwl_gamma_ramp && !use_fxaa);
 
+        REX_PROFILE_GPU_SCOPE(deferred_command_list_.GetProfileZones(), "Gamma and FXAA");
+
         // The frame closes after this, so the ramp is written at most once per frame.
         if (!(use_pwl_gamma_ramp ? gamma_ramp_pwl_up_to_date_
                                  : gamma_ramp_256_entry_table_up_to_date_)) {
@@ -2050,6 +2061,7 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
         deferred_command_list_.D3DDispatch(group_count_x, group_count_y, 1);
 
         if (use_fxaa) {
+          REX_PROFILE_GPU_SCOPE(deferred_command_list_.GetProfileZones(), "FXAA");
           gpu::d3d12::objects::DescriptorCPUGPUHandlePair fxaa_descriptors[2];
           if (!RequestOneUseSingleViewDescriptors(static_cast<u32>(rex::CountOf(fxaa_descriptors)),
                                                   fxaa_descriptors)) {
@@ -2144,10 +2156,8 @@ Shader* D3D12CommandProcessor::LoadShader(xenos::ShaderType shader_type,
 
 bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
                                       [[maybe_unused]] u32 index_count,
-                                      [[maybe_unused]] IndexBuffer* index_buffer_info,
+                                      IndexBuffer* index_buffer_info,
                                       [[maybe_unused]] bool major_mode_explicit) {
-  REX_PROFILE_SCOPE("gpu");
-
   const xenos::RegisterFile& regs = *register_file_;
 
   xenos::EDRAMMode edram_mode = regs.Get<xenos::reg::RB_MODECONTROL>().edram_mode;
@@ -2205,7 +2215,9 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   }
 
   PrimitiveProcessor::ProcessingResult primitive_processing_result;
-  if (!primitive_processor_->Process(primitive_processing_result)) {
+  if (!primitive_processor_->Process(
+          primitive_processing_result,
+          index_buffer_info ? index_buffer_info->immediate_indices : std::span<const u32>{})) {
     return false;
   }
   if (!primitive_processing_result.host_draw_vertex_count) {
@@ -2235,7 +2247,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
       pixel_shader ? draw_state::GetNormalizedColorMask(regs, pixel_shader->GetWritesColorTargets())
                    : 0;
   if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
-      pixel_shader_modification.pixel_rtv.rt0_dual_source_blend) {
+      pixel_shader_modification.pixel_rtv.rt0_dual_source != draw_state::RT0DualSource::kNone) {
     // Dual-source blending allows RT0 alone, not the targets kept bound from earlier draws.
     render_target_cache_->UnbindRenderTargetsAfterRT0();
   }
@@ -2243,6 +2255,8 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
                                     normalized_color_mask, *vertex_shader)) {
     return false;
   }
+
+  REX_PROFILE_GPU_RUN(deferred_command_list_.GetProfileZones(), "Draws");
 
   // Translation precedes the pipeline, which needs the used textures and render target formats.
   D3D12Shader::D3D12Translation* vertex_shader_translation =
@@ -2281,7 +2295,16 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   u32 used_texture_mask =
       vertex_shader->GetUsedTextureMaskAfterTranslation() |
       (pixel_shader != nullptr ? pixel_shader->GetUsedTextureMaskAfterTranslation() : 0);
-  texture_cache_->RequestTextures(used_texture_mask);
+  u32 forced_filtering_texture_mask =
+      vertex_shader->GetForcedFilteringTextureMaskAfterTranslation() |
+      (pixel_shader != nullptr ? pixel_shader->GetForcedFilteringTextureMaskAfterTranslation() : 0);
+  texture_cache_->RequestTextures(used_texture_mask, forced_filtering_texture_mask);
+  texture_cache_->LogDimensionMismatches(used_texture_mask,
+                                         vertex_shader->GetTextureMasksByDimension());
+  if (pixel_shader != nullptr) {
+    texture_cache_->LogDimensionMismatches(used_texture_mask,
+                                           pixel_shader->GetTextureMasksByDimension());
+  }
 
   // Bind the pipeline after everything that may bind other pipelines.
   if (current_guest_pipeline_ != pipeline_handle) {
@@ -2305,6 +2328,12 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
           convert_z_to_float24, host_render_targets_used, ps_writes_depth, viewport_info)) {
     REX_PERF_INC("host_viewport_recomputed");
   }
+  if (host_render_targets_used) {
+    draw_state::OffsetFloat24ViewportDepth(
+        draw_state::GetFloat24ViewportPolygonOffset(regs, primitive_polygonal,
+                                                    normalized_depth_control, ps_writes_depth),
+        convert_z_to_float24, viewport_info);
+  }
 
   draw_state::Scissor scissor;
   draw_state::GetScissor(regs, scissor);
@@ -2314,7 +2343,8 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   scissor.extent[1] *= draw_resolution_scale_y;
 
   UpdateFixedFunctionState(viewport_info, scissor, primitive_polygonal, normalized_depth_control,
-                           normalized_color_mask, bound_depth_and_color_render_target_bits);
+                           normalized_color_mask, bound_depth_and_color_render_target_bits,
+                           ps_writes_depth);
 
   UpdateSystemConstantValues(memexport_used, primitive_polygonal,
                              primitive_processing_result.line_loop_closing_index,
@@ -2340,27 +2370,11 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   u64 vfetch_gathered[2] = {};
   // Pixel shaders fetch vertices too, at indices they compute.
   constexpr u32 kNoPixelFetches[3] = {};
-  const VertexFetchGatherResult vfetch_gather = GatherVertexFetchRanges(
+  GatherVertexFetchRanges(
       constant_map_vertex.vertex_fetch_bitmap,
       pixel_shader ? pixel_shader->GetConstantRegisterMap().vertex_fetch_bitmap : kNoPixelFetches,
-      vertex_buffers_in_sync_, GetXenosSettings().allow_invalid_fetch_constants.Get(),
-      [&regs](u32 index) { return regs.GetVertexFetch(index); }, draw_request_ranges_,
-      vfetch_gathered);
-  switch (vfetch_gather.error) {
-    case VertexFetchGatherError::kNone:
-      break;
-    case VertexFetchGatherError::kInvalidType:
-      REXGPU_WARN(
-          "Vertex fetch constant {} ({:08X} {:08X}) has \"invalid\" type! "
-          "This is incorrect behavior, but you can try bypassing this by "
-          "setting xenos.allow_invalid_fetch_constants=true.",
-          vfetch_gather.index, vfetch_gather.fetch.dword_0, vfetch_gather.fetch.dword_1);
-      return false;
-    case VertexFetchGatherError::kNotVertex:
-      REXGPU_WARN("Vertex fetch constant {} ({:08X} {:08X}) is completely invalid!",
-                  vfetch_gather.index, vfetch_gather.fetch.dword_0, vfetch_gather.fetch.dword_1);
-      return false;
-  }
+      vertex_buffers_in_sync_, [&regs](u32 index) { return regs.GetVertexFetch(index); },
+      draw_request_ranges_, vfetch_gathered);
   REX_PERF_ADD("vertex_fetch_range_requests", static_cast<i64>(draw_request_ranges_.size()));
 
   if (memexport_used) {
@@ -2704,7 +2718,7 @@ void D3D12CommandProcessor::OnFetchCacheInvalidate() {
 }
 
 bool D3D12CommandProcessor::IssueCopy() {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Resolve");
   shared_memory_->ApplyCommandProcessorWrites();
   if (!BeginSubmission(true)) {
     return false;
@@ -2713,6 +2727,8 @@ bool D3D12CommandProcessor::IssueCopy() {
     D3D12CommandProcessor& processor;
     ~DebugMarkerScope() { processor.PopDebugMarker(); }
   };
+  REX_PROFILE_GPU_RUN_END(deferred_command_list_.GetProfileZones());
+  REX_PROFILE_GPU_SCOPE(deferred_command_list_.GetProfileZones(), "Resolve");
   if (debug_markers_enabled_) {
     PushDebugMarker("%s", debug_markers::ResolveLabel(*register_file_).c_str());
   }
@@ -2963,7 +2979,7 @@ bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
 
 void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
   auto wait_for_fence_event = [this]() {
-    REX_PROFILE_SCOPE("gpu");
+    REX_PROFILE_SCOPE("Wait for the GPU");
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
     const u64 wait_start = rex::Clock::GetHostTickCount();
 #endif
@@ -3016,6 +3032,9 @@ void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
   if (gpu_timing_) {
     CollectGPUTimestamps(submission_completed_before, submission_completed_);
   }
+#endif
+#ifdef REXGLUE_ENABLE_PROFILING
+  gpu_profile_zones_->CompleteSubmissions(submission_completed_);
 #endif
 
   while (command_allocator_submitted_first_) {
@@ -3116,8 +3135,6 @@ void D3D12CommandProcessor::LogDeviceRemovalDiagnostics(ID3D12Device* device, HR
 }
 
 bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
-  REX_PROFILE_SCOPE("gpu");
-
   if (device_removed_) {
     return false;
   }
@@ -3155,6 +3172,9 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
     submission_open_ = true;
 
     deferred_command_list_.Reset();
+#ifdef REXGLUE_ENABLE_PROFILING
+    deferred_command_list_.GetProfileZones().BeginSubmission(gpu_profile_zones_->IsConnected());
+#endif
 
     ff_viewport_update_needed_ = true;
     ff_scissor_update_needed_ = true;
@@ -3222,7 +3242,7 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
 }
 
 bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Submission");
   const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
 
   if (submission_open_ && !command_allocator_writable_first_) {
@@ -3278,7 +3298,18 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
                               2 * timestamp_slot);
     }
 #endif
+#ifdef REXGLUE_ENABLE_PROFILING
+    static constexpr tracy::SourceLocationData kSubmissionLocation = {
+        "Submission", TracyFunction, TracyFile, static_cast<uint32_t>(TracyLine), 0};
+    deferred_command_list_.GetProfileZones().EndSubmission();
+    gpu_profile_zones_->BeginSubmission(command_list_, submission_current_,
+                                        deferred_command_list_.GetProfileZones().GetZoneCount(),
+                                        &kSubmissionLocation);
+#endif
     deferred_command_list_.Execute(command_list_, command_list_1_);
+#ifdef REXGLUE_ENABLE_PROFILING
+    gpu_profile_zones_->EndSubmission();
+#endif
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
     if (timestamp_slot != GPUTimestampRing::kNoSlot) {
       command_list_->EndQuery(gpu_timestamp_heap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
@@ -3380,9 +3411,8 @@ void D3D12CommandProcessor::ClearCommandAllocatorCache() {
 void D3D12CommandProcessor::UpdateFixedFunctionState(
     const draw_state::HostViewport& viewport_info, const draw_state::Scissor& scissor,
     bool primitive_polygonal, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-    u32 normalized_color_mask, u32 bound_depth_and_color_render_target_bits) {
-  REX_PROFILE_SCOPE("gpu");
-
+    u32 normalized_color_mask, u32 bound_depth_and_color_render_target_bits,
+    bool pixel_shader_writes_depth) {
   D3D12_VIEWPORT viewport;
   viewport.TopLeftX = static_cast<f32>(viewport_info.xy_offset[0]);
   viewport.TopLeftY = static_cast<f32>(viewport_info.xy_offset[1]);
@@ -3448,8 +3478,8 @@ void D3D12CommandProcessor::UpdateFixedFunctionState(
 
     // Guest pipelines have the dynamic depth bias flag here, and the pipeline is already bound.
     if (GetD3D12Provider().IsDynamicDepthBiasSupported()) {
-      const draw_state::D3D10DepthBias depth_bias =
-          draw_state::GetD3D10DepthBias(regs, primitive_polygonal);
+      const draw_state::D3D10DepthBias depth_bias = draw_state::GetD3D10DepthBias(
+          regs, primitive_polygonal, normalized_depth_control, pixel_shader_writes_depth);
       const f32 depth_bias_constant = static_cast<f32>(depth_bias.constant);
       // The values the pipeline cache bakes without the dynamic depth bias.
       const f32 depth_bias_slope_scaled =
@@ -3475,8 +3505,6 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
     xenos::Endian index_endian, const draw_state::HostViewport& viewport_info,
     u32 used_texture_mask, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
     u32 normalized_color_mask) {
-  REX_PROFILE_SCOPE("gpu");
-
   const xenos::RegisterFile& regs = *register_file_;
   auto pa_cl_clip_cntl = regs.Get<xenos::reg::PA_CL_CLIP_CNTL>();
   auto pa_cl_vte_cntl = regs.Get<xenos::reg::PA_CL_VTE_CNTL>();
@@ -3860,8 +3888,6 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
   const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
   ID3D12Device* device = provider.GetDevice();
   const xenos::RegisterFile& regs = *register_file_;
-
-  REX_PROFILE_SCOPE("gpu");
 
   if (current_graphics_root_signature_ != root_signature) {
     current_graphics_root_signature_ = root_signature;

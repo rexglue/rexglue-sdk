@@ -17,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <queue>
+#include <span>
 #include <thread>
 #include <string>
 #include <unordered_map>
@@ -88,11 +89,6 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
 
   virtual ~CommandProcessor();
 
-  u32 GetCounter() const { return counter_; }
-  void IncrementCounter() {
-    CallInThread([this] { counter_++; });
-  }
-
   Shader* GetActiveVertexShader() const { return active_vertex_shader_; }
   Shader* GetActivePixelShader() const { return active_pixel_shader_; }
 
@@ -151,6 +147,9 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
  protected:
   /** Value in an occlusion query result that marks it finished. */
   static constexpr u32 kQueryFinished = std::byteswap(0xFFFFFEEDu);
+
+  /** The GPU clock, which event writes with the counter bit report, over the guest time base. */
+  static constexpr u32 kGPUClocksPerGuestTick = 10;
 
   static constexpr u32 kReadbackBufferSizeIncrement = 16 * 1024 * 1024;
   static constexpr size_t kMaxReadbackBuffers = 256;
@@ -213,6 +212,8 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
     u32 count = 0;
     u32 guest_base = 0;
     size_t length = 0;
+    /** The packet dwords that hold the indices of SourceSelect::kImmediate, in host endian. */
+    std::span<const u32> immediate_indices;
   };
 
   void WorkerThreadMain();
@@ -429,8 +430,7 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   std::queue<rex::MoveOnlyFunction<void()>> pending_fns_;
 
   std::vector<u32> me_bin_;
-
-  u32 counter_ = 0;
+  std::vector<u32> immediate_indices_;
 
   u32 primary_buffer_ptr_ = 0;
   u32 primary_buffer_size_ = 0;

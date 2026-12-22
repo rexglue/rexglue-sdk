@@ -28,6 +28,7 @@
 
 #include <rex/assert.h>
 #include "gpu/xenos/async_pipeline_creation.h"
+#include "gpu/xenos/d3d12/builtin_geometry_shader.h"
 #include "gpu/xenos/d3d12/render_target_cache.h"
 #include "gpu/xenos/d3d12/shader.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
@@ -158,14 +159,6 @@ class PipelineCache {
   };
 
   // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
-  enum class PipelineGeometryShader : u32 {
-    kNone,
-    kPointList,
-    kRectangleList,
-    kQuadList,
-  };
-
-  // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
   enum class PipelineCullMode : u32 {
     kNone,
     kFront,
@@ -226,6 +219,8 @@ class PipelineCache {
     u32 primitive_topology_type_or_tessellation_mode : 2;
     /** 0 for non kVertex host_vertex_shader_type. */
     PipelineGeometryShader geometry_shader : 2;
+    /** PA_SU_SC_MODE_CNTL::provoking_vtx_last with a geometry shader that uses it. */
+    u32 provoking_vertex_last : 1;
     u32 fill_mode_wireframe : 1;
     PipelineCullMode cull_mode : 2;
     u32 front_counter_clockwise : 1;
@@ -255,7 +250,7 @@ class PipelineCache {
 
     bool operator==(const PipelineDescription&) const = default;
 
-    static constexpr u32 kVersion = 0x20261216;
+    static constexpr u32 kVersion = 0x20261222;
   });
 
   REX_PACKED_STRUCT(PipelineStoredDescription, {
@@ -272,30 +267,6 @@ class PipelineCache {
   };
 
   struct Pipeline;
-
-  union GeometryShaderKey {
-    u32 key;
-    struct {
-      PipelineGeometryShader type : 2;
-      u32 interpolator_count : 5;
-      u32 user_clip_plane_count : 3;
-      u32 user_clip_plane_cull : 1;
-      u32 has_vertex_kill_and : 1;
-      u32 has_point_size : 1;
-      u32 has_point_coordinates : 1;
-      /** PA_CL_CLIP_CNTL::ps_ucp_mode for point primitives. */
-      u32 point_ps_ucp_mode : 2;
-      /** Vectors of the interpolators that every vertex takes from the first one, for flat shading.
-       */
-      u32 interpolators_flat : 16;
-    };
-
-    GeometryShaderKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
-
-    using Hasher = rex::KeyHasher<GeometryShaderKey>;
-    bool operator==(const GeometryShaderKey& other_key) const { return key == other_key.key; }
-    bool operator!=(const GeometryShaderKey& other_key) const { return !(*this == other_key); }
-  };
 
   DXBCOptions GetDXBCOptions() const;
 
@@ -335,15 +306,10 @@ class PipelineCache {
       PipelineRuntimeDescription& runtime_description_out, bool for_placeholder = false);
 
   static bool GetGeometryShaderKey(PipelineGeometryShader geometry_shader_type,
+                                   bool provoking_vertex_last,
                                    DXBCShaderTranslator::Modification vertex_shader_modification,
                                    DXBCShaderTranslator::Modification pixel_shader_modification,
                                    GeometryShaderKey& key_out);
-  /**
-   * Builds a DXBC geometry shader container for the key.
-   *
-   * @param shader_out Receives the container dwords.
-   */
-  static void CreateDXBCGeometryShader(GeometryShaderKey key, std::vector<u32>& shader_out);
   const std::vector<u32>& GetGeometryShader(GeometryShaderKey key);
 
   /** Creates the pipeline state object, or returns null on failure. */

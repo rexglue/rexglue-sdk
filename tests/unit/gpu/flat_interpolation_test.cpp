@@ -213,9 +213,8 @@ const std::set<std::string> kFlatOutputs = {
 REX_TEST_CASE("Flat interpolator modification bits take free bits", "[gpu]") {
   Modification pixel;
   pixel.pixel.interpolators_flat = 1;
-  // The bit after premultiply_source_alpha_fixed16_scaled, which no other host render target field
-  // uses.
-  CHECK(pixel.value == u64{1} << 62);
+  // The highest bit, which no other host render target field uses.
+  CHECK(pixel.value == u64{1} << 63);
   CHECK(pixel.pixel.premultiply_source_alpha_fixed16_scaled == 0);
 
   Modification pixel_interlock;

@@ -22,7 +22,7 @@
 #include <rex/xenos/state.h>
 
 #include "gpu/xenos/pipeline/render_target/cache.h"
-#include "gpu/xenos/pipeline/shader/shader.h"
+#include "xenos/shader/shader.h"
 #include "gpu/xenos/xenos_settings.h"
 #include "fake_title_context.h"
 #include "test_memory.h"

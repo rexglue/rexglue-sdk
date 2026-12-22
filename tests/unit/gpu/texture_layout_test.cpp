@@ -10,6 +10,10 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
+#include <array>
+#include <utility>
+
 #include <rex/types.h>
 #include <rex/xenos/texture.h>
 #include <rex/xenos/fetch.h>
@@ -151,4 +155,26 @@ REX_TEST_CASE("The tail levels of a 2x1 texture go along X", "[gpu]") {
   REQUIRE(rex::xenos::GetPackedMipOffset(4, 1, 1, TextureFormat::k_8_8_8_8, 1, x, y, z));
   CHECK(x == 0);
   CHECK(y == 8);
+}
+
+REX_TEST_CASE("CopySwapBlock writes only the block in every endian mode", "[gpu]") {
+  using rex::xenos::Endian;
+  // Eight bytes of input, then guard bytes the copy must not change.
+  const std::array<rex::u8, 8> input = {0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77};
+  for (const auto& [endian, expected] :
+       {std::pair{Endian::kNone,
+                  std::array<rex::u8, 8>{0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77}},
+        std::pair{Endian::k8in16,
+                  std::array<rex::u8, 8>{0x11, 0x00, 0x33, 0x22, 0x55, 0x44, 0x77, 0x66}},
+        std::pair{Endian::k8in32,
+                  std::array<rex::u8, 8>{0x33, 0x22, 0x11, 0x00, 0x77, 0x66, 0x55, 0x44}},
+        std::pair{Endian::k16in32,
+                  std::array<rex::u8, 8>{0x22, 0x33, 0x00, 0x11, 0x66, 0x77, 0x44, 0x55}}}) {
+    CAPTURE(std::to_underlying(endian));
+    std::array<rex::u8, 32> output;
+    output.fill(0xCD);
+    rex::xenos::CopySwapBlock(endian, output.data(), input.data(), input.size());
+    CHECK(std::equal(expected.begin(), expected.end(), output.begin()));
+    CHECK(std::all_of(output.begin() + 8, output.end(), [](rex::u8 byte) { return byte == 0xCD; }));
+  }
 }

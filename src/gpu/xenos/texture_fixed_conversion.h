@@ -36,10 +36,6 @@ constexpr f32 kTextureCoordinateFractions = 64.0f;
 constexpr f32 kTextureCoordinateInterpolationError = 1.0f / static_cast<f32>(1 << 21);
 /** Texel coordinates are clamped to it with their sign. NaN becomes it with the sign of the NaN. */
 constexpr f32 kTextureCoordinateMax = static_cast<f32>(1 << 24);
-/** mip_filter of fetch constant word 3. */
-constexpr u32 kTextureMipFilterShift = 23;
-constexpr u32 kTextureMipFilterBits = 2;
-
 /** In the packed conversion, set for a fixed-point format fetched with a fraction num_format. */
 constexpr u32 kTextureConversionFractionBit = UINT32_C(1) << 24;
 /**
@@ -48,6 +44,17 @@ constexpr u32 kTextureConversionFractionBit = UINT32_C(1) << 24;
  * value.
  */
 constexpr u32 kTextureConversionSnapBit = UINT32_C(1) << 25;
+/**
+ * In the packed conversion of an integer fetch, set when the flagged components are gamma
+ * components that the texture cache loaded as linear, whose integer is the field bits times
+ * 2^(8 - field). Clear, they are signed components that the cache fetched as unsigned, whose
+ * integer is the two's complement of the field bits.
+ */
+constexpr u32 kTextureConversionLoadedGammaBit = kTextureConversionSnapBit;
+/** The flags of the 4 result components in the packed conversion of an integer fetch. */
+constexpr u32 kTextureConversionComponentFlagShift = 28;
+constexpr u32 kTextureConversionComponentFlagMask = UINT32_C(0xF)
+                                                    << kTextureConversionComponentFlagShift;
 /**
  * In the packed conversion, set for a point sampled fetch constant where the integers of single
  * texels are whole.
@@ -69,6 +76,10 @@ constexpr u32 kTextureConversionFieldMask = (UINT32_C(1) << kTextureConversionFi
 constexpr u32 kTextureConversionMinFieldShift = 27;
 /** The least field of a fraction that may be filtered. */
 constexpr u32 kTextureConversionFilteredMinField = 7;
+/** In the packed conversion, the bits of a least field above kTextureConversionFilteredMinField. */
+constexpr u32 kTextureConversionHighMinFieldMask = ~kTextureConversionFilteredMinField
+                                                   << kTextureConversionMinFieldShift;
+static_assert((kTextureConversionFilteredMinField & (kTextureConversionFilteredMinField + 1)) == 0);
 /** The least field that rounds no fraction of 10 to 16 bits. */
 constexpr u32 kTextureConversionExactMinField = 20;
 /** The least field of integers loaded as fractions of 2^n, not of 2^n - 1. */
@@ -129,9 +140,17 @@ constexpr bool HasTextureFractionalIntegers(const xenos::TextureFetch& fetch) {
  * - For an integer, the n of the 2^n - 1 that the normalized value is multiplied by.
  * Both are the width minus 1 for unsigned-biased components.
  *
+ * An integer fetch of a component that the cache read as unsigned has the component's flag in bits
+ * 28:31 and its field is the width. These are a gamma component of 10 or 11 bits that the cache
+ * loaded as linear, with kTextureConversionLoadedGammaBit set, and a signed component of 1 to 16
+ * bits, with it clear.
+ *
  * @param swizzled_signs Signs after the swizzle, 2 bits per component, from xenos::SwizzleSigns.
+ * @param unsigned_mask The result components whose sign the cache replaced with unsigned, 1 bit
+ *     each. A gamma component loaded as linear and a signed one are never in it together.
  */
-inline u32 GetTextureConversionBits(const xenos::TextureFetch& fetch, u8 swizzled_signs) {
+inline u32 GetTextureConversionBits(const xenos::TextureFetch& fetch, u8 swizzled_signs,
+                                    u32 unsigned_mask = 0) {
   const bool point_sampled = IsTextureFetchPointSampled(fetch);
   u32 bits =
       point_sampled && !HasTextureFractionalIntegers(fetch) ? kTextureConversionPointSampledBit : 0;
@@ -174,6 +193,10 @@ inline u32 GetTextureConversionBits(const xenos::TextureFetch& fetch, u8 swizzle
           // 1 and 4 bits are loaded as 8.
           field = width == 1 || (fraction && width == 4) ? 7 : width - 1;
           has_over_8_bits |= width == 16;
+          if (!fraction && width <= 16 && ((unsigned_mask >> i) & 1)) {
+            field = width;
+            bits |= UINT32_C(1) << (kTextureConversionComponentFlagShift + i);
+          }
           break;
         case xenos::TextureSign::kUnsignedBiased:
           field = width - 1;
@@ -182,10 +205,22 @@ inline u32 GetTextureConversionBits(const xenos::TextureFetch& fetch, u8 swizzle
         case xenos::TextureSign::kGamma:
           // The bytes of 10 and 11 bits are converted, but the fraction is that of the whole field.
           field = fraction && !is_expanded && (width == 10 || width == 11) ? width : 8;
+          if (!fraction && !is_expanded && (width == 10 || width == 11) &&
+              ((unsigned_mask >> i) & 1)) {
+            field = width;
+            bits |= kTextureConversionLoadedGammaBit |
+                    (UINT32_C(1) << (kTextureConversionComponentFlagShift + i));
+          }
           break;
         default:
-          field = !fraction || (point_sampled && (width == 5 || width == 6)) ? width
-                                                                             : std::max(width, 8u);
+          if (!fraction || (point_sampled && (width == 5 || width == 6))) {
+            field = width;
+          } else if (is_expanded && width == 2) {
+            // The 2 bit channel rounds on the grid of the 10 bit channels.
+            field = 10;
+          } else {
+            field = std::max(width, 8u);
+          }
           break;
       }
     }
@@ -268,6 +303,17 @@ inline f32 ConvertTextureGamma(f32 value, bool point_sampled) {
  *     instruction can't sample a single texel.
  */
 inline f32 ConvertTextureFraction(f32 value, u32 field, u32 min_field, bool snap) {
+  if (snap && min_field <= kTextureConversionFilteredMinField) {
+    // The snap field is the grid field k. With d = 2^k - 1, the stored value s is at
+    // s * (2^k + 1) + s / d on the grid of 2^-2k, and s / d rounds to 0 below half of d and to the
+    // sign of s from there. Every step is exact in float32, with no float quotient of s and d.
+    const int k = static_cast<int>(std::max({field, min_field, u32{1}}));
+    const f32 steps = std::ldexp(1.0f, k) - 1.0f;
+    const f32 stored = RoundTextureConversionEven(value * steps);
+    const f32 carry = std::trunc(std::ldexp(stored, 1 - k));
+    const f32 inverse = std::ldexp(1.0f, -k);
+    return std::max(((stored + carry) * inverse + stored) * inverse, -1.0f);
+  }
   if (snap) {
     const u32 snap_field = std::max(field, std::min(min_field, kTextureConversionFilteredMinField));
     const f32 steps = std::max(std::ldexp(1.0f, static_cast<int>(snap_field)) - 1.0f, 1.0f);
@@ -284,8 +330,13 @@ inline f32 ConvertTextureFraction(f32 value, u32 field, u32 min_field, bool snap
  *
  * @param point_sampled Whether the fetch instruction may and the fetch constant does sample a
  *     single texel.
+ * @param loaded_gamma Whether the component is a gamma component that the cache loaded as linear,
+ *     for the result multiplied by 2^(8 - field) after the clamp.
+ * @param twos_complement Whether the component is a signed one that the cache fetched as unsigned,
+ *     for 2^field subtracted from a result of at least 2^(field - 1) after the clamp.
  */
-inline f32 ConvertTextureInteger(f32 value, u32 field, bool point_sampled) {
+inline f32 ConvertTextureInteger(f32 value, u32 field, bool point_sampled,
+                                 bool loaded_gamma = false, bool twos_complement = false) {
   const bool is_wide = field >= kTextureConversionWideField;
   f32 scale = std::ldexp(1.0f, static_cast<int>(field)) - (is_wide ? 0.0f : 1.0f);
   const f32 offset = std::min(scale, 0.5f) - 0.5f;
@@ -295,7 +346,12 @@ inline f32 ConvertTextureInteger(f32 value, u32 field, bool point_sampled) {
   if (point_sampled) {
     result = is_wide ? std::trunc(result) : RoundTextureConversionEven(result);
   }
-  return std::min(result, is_wide ? std::trunc(std::nextafter(scale, 0.0f)) : scale);
+  result = std::min(result, is_wide ? std::trunc(std::nextafter(scale, 0.0f)) : scale);
+  if (twos_complement) {
+    const f32 range = std::ldexp(1.0f, static_cast<int>(field));
+    return result >= range * 0.5f ? result - range : result;
+  }
+  return loaded_gamma ? result * std::ldexp(1.0f, 8 - static_cast<int>(field)) : result;
 }
 
 }  // namespace rex::gpu

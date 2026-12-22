@@ -818,7 +818,7 @@ bool D3D12RenderTargetCache::Initialize() {
     // Blending is done in linear space in shaders.
     gamma_render_target_as_unorm16_ = false;
 
-    // Float24 depth is always rounded to the nearest even.
+    // Float24 depth is always rounded to the nearest, ties up.
     depth_float24_round_ = true;
     depth_float24_convert_in_pixel_shader_ = true;
 
@@ -991,7 +991,6 @@ void D3D12RenderTargetCache::BeginSubmission() {
 bool D3D12RenderTargetCache::Update(bool is_rasterization_done,
                                     xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                                     u32 normalized_color_mask, const Shader& vertex_shader) {
-  REX_PROFILE_SCOPE("gpu");
   if (!RenderTargetCache::Update(is_rasterization_done, normalized_depth_control,
                                  normalized_color_mask, vertex_shader)) {
     return false;
@@ -1096,7 +1095,6 @@ void D3D12RenderTargetCache::WriteEDRAMUintPow2UAVDescriptor(D3D12_CPU_DESCRIPTO
 bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory& shared_memory,
                                      D3D12TextureCache& texture_cache, u32& written_address_out,
                                      u32& written_length_out) {
-  REX_PROFILE_SCOPE("gpu");
   written_address_out = 0;
   written_length_out = 0;
 
@@ -1475,7 +1473,7 @@ DXGI_FORMAT D3D12RenderTargetCache::GetDepthSRVStencilDXGIFormat(
 
 std::unique_ptr<RenderTargetCache::RenderTarget> D3D12RenderTargetCache::CreateRenderTarget(
     RenderTargetKey key) {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Render target creation");
   ID3D12Device* device = command_processor_.GetD3D12Provider().GetDevice();
 
   D3D12_RESOURCE_DESC resource_desc;
@@ -3386,7 +3384,6 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
     const std::vector<Transfer>* render_target_transfers,
     const u64* render_target_resolve_clear_values,
     const Transfer::Rectangle* resolve_clear_rectangle) {
-  REX_PROFILE_SCOPE("gpu");
   REX_ASSERT(GetPath() == Path::kHostRenderTargets);
 
   const gpu::d3d12::D3D12Provider& provider = command_processor_.GetD3D12Provider();
@@ -3395,6 +3392,14 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
   DeferredCommandList& command_list = command_processor_.GetDeferredCommandList();
 
   bool resolve_clear_needed = render_target_resolve_clear_values && resolve_clear_rectangle;
+  if (!resolve_clear_needed &&
+      std::all_of(render_target_transfers, render_target_transfers + render_target_count,
+                  [](const std::vector<Transfer>& transfers) { return transfers.empty(); })) {
+    return;
+  }
+  REX_PROFILE_GPU_RUN_END(command_list.GetProfileZones());
+  REX_PROFILE_SCOPE("Render target transfers");
+  REX_PROFILE_GPU_SCOPE(command_list.GetProfileZones(), "Render target transfers");
   D3D12_RECT clear_rect;
   if (resolve_clear_needed) {
     // The rectangle is clamped by the common render target cache setup.
@@ -4236,9 +4241,10 @@ void D3D12RenderTargetCache::SetCommandListRenderTargets(
         D3D12_RESOURCE_STATE_RENDER_TARGET);
   }
 
-  if (are_current_command_list_render_targets_valid_ &&
-      !std::equal(std::begin(current_command_list_render_targets_),
+  if (!std::equal(std::begin(current_command_list_render_targets_),
                   std::end(current_command_list_render_targets_), depth_and_color_render_targets)) {
+    REX_PERF_INC("render_target_changes");
+    REX_PROFILE_GPU_RUN_END(command_processor_.GetDeferredCommandList().GetProfileZones());
     are_current_command_list_render_targets_valid_ = false;
   }
   if (!are_current_command_list_render_targets_valid_) {
@@ -4327,12 +4333,14 @@ bool D3D12RenderTargetCache::DirectResolveRenderTargets(
     const draw_state::ResolveRequest& resolve_info,
     const draw_state::ResolveCopyShaderConstants& copy_shader_constants, u32 dump_base,
     u32 dump_row_length_used, u32 dump_pitch, D3D12SharedMemory& shared_memory) {
-  REX_PROFILE_SCOPE("gpu");
   REX_ASSERT(GetPath() == Path::kHostRenderTargets);
   if (dump_rectangles_.empty() || !direct_resolve_root_signature_color_ ||
       !direct_resolve_root_signature_depth_) {
     return false;
   }
+  REX_PROFILE_SCOPE("Direct resolve");
+  REX_PROFILE_GPU_SCOPE(command_processor_.GetDeferredCommandList().GetProfileZones(),
+                        "Direct resolve");
 
   // Every pipeline must exist before anything is recorded, as falling back after the first
   // dispatch would resolve part of the range twice.
@@ -4551,7 +4559,6 @@ bool D3D12RenderTargetCache::DirectResolveRenderTargets(
 
 bool D3D12RenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_length_used,
                                                u32 dump_rows, u32 dump_pitch) {
-  REX_PROFILE_SCOPE("gpu");
   REX_ASSERT(GetPath() == Path::kHostRenderTargets);
 
   GetResolveCopyRectanglesToDump(dump_base, dump_row_length_used, dump_rows, dump_pitch,
@@ -4559,6 +4566,9 @@ bool D3D12RenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_lengt
   if (dump_rectangles_.empty()) {
     return true;
   }
+  REX_PROFILE_SCOPE("EDRAM dump");
+  REX_PROFILE_GPU_SCOPE(command_processor_.GetDeferredCommandList().GetProfileZones(),
+                        "EDRAM dump");
 
   for (const ResolveCopyDumpRectangle& rectangle : dump_rectangles_) {
     auto& d3d12_rt = *static_cast<D3D12RenderTarget*>(rectangle.render_target);

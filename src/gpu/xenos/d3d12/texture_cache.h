@@ -99,8 +99,10 @@ class D3D12TextureCache final : public TextureCache {
    * before the drawing pipeline is bound.
    *
    * @param used_texture_mask Mask of the used texture fetch constants.
+   * @param forced_filtering_texture_mask Mask of the fetch constants that a texture fetch of a
+   *     used shader filters even where the constant has point filters.
    */
-  void RequestTextures(u32 used_texture_mask) override;
+  void RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask = 0) override;
 
   /**
    * Reports whether stored texture SRV keys match the current bindings and host shader binding

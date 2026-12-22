@@ -10,6 +10,7 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <iterator>
 #include <utility>
@@ -31,6 +32,22 @@
 namespace rex::gpu {
 
 namespace {
+
+/** Returns the dimension of the fetch instructions that match a fetch constant. */
+xenos::FetchOpDimension GetFetchOpDimension(const xenos::TextureFetch& fetch) {
+  switch (fetch.dimension) {
+    case xenos::DataDimension::k1D:
+      return xenos::FetchOpDimension::k1D;
+    case xenos::DataDimension::k2DOrStacked:
+      return fetch.stacked ? xenos::FetchOpDimension::k3DOrStacked : xenos::FetchOpDimension::k2D;
+    case xenos::DataDimension::k3D:
+      return xenos::FetchOpDimension::k3DOrStacked;
+    case xenos::DataDimension::kCube:
+      return xenos::FetchOpDimension::kCube;
+  }
+  REX_UNHANDLED_CASE(fetch.dimension);
+  return xenos::FetchOpDimension::k2D;
+}
 
 /**
  * The conversion of texture_load_packed.
@@ -103,6 +120,70 @@ constexpr u32 kLoadFloat3Conversion = 2 | (UINT32_C(1) << 3) | kLoad32FloatCompo
 /** The conversion of texture_load_1bpp. */
 constexpr u32 GetLoadBitConversion(bool is_reversed) {
   return static_cast<u32>(is_reversed);
+}
+
+/** Whether the texture of the format holds the code of each channel, in the unsigned view. */
+constexpr bool IsTwosComplementFormat(xenos::TextureFormat base_format) {
+  switch (base_format) {
+    case xenos::TextureFormat::k_8:
+    case xenos::TextureFormat::k_1_5_5_5:
+    case xenos::TextureFormat::k_5_6_5:
+    case xenos::TextureFormat::k_6_5_5:
+    case xenos::TextureFormat::k_8_8_8_8:
+    case xenos::TextureFormat::k_2_10_10_10:
+    case xenos::TextureFormat::k_8_8:
+    case xenos::TextureFormat::k_4_4_4_4:
+    case xenos::TextureFormat::k_10_11_11:
+    case xenos::TextureFormat::k_11_11_10:
+    case xenos::TextureFormat::k_16:
+    case xenos::TextureFormat::k_16_16:
+    case xenos::TextureFormat::k_16_16_16_16:
+    case xenos::TextureFormat::k_32_AS_8:
+    case xenos::TextureFormat::k_32_AS_8_8:
+    case xenos::TextureFormat::k_8_INTERLACED:
+    case xenos::TextureFormat::k_32_AS_8_INTERLACED:
+    case xenos::TextureFormat::k_32_AS_8_8_INTERLACED:
+    case xenos::TextureFormat::k_16_INTERLACED:
+      return true;
+    default:
+      return false;
+  }
+}
+
+/**
+ * The result components of an integer fetch that read the two's complement code of a signed
+ * component of 1 to 16 bits through the unsigned texture, 1 bit each, 0 where the fetch constant
+ * may filter. The caller excludes the fetch constants that an instruction filters.
+ *
+ * @param base_format The format of the key of the fetch constant, which has no linear components.
+ */
+u32 GetTwosComplementComponents(const xenos::TextureFetch& fetch,
+                                xenos::TextureFormat base_format) {
+  if (fetch.num_format != 1 || !IsTextureFetchPointSampled(fetch) ||
+      !IsTwosComplementFormat(base_format)) {
+    return 0;
+  }
+  if ((fetch.dimension == xenos::DataDimension::k3D ||
+       (fetch.dimension == xenos::DataDimension::k2DOrStacked && fetch.stacked)) &&
+      (fetch.vol_mag_filter || fetch.vol_min_filter)) {
+    return 0;
+  }
+  const xenos::FormatInfo& format_info = *xenos::FormatInfo::Get(fetch.format);
+  const u8 signs = xenos::SwizzleSigns(fetch);
+  u32 components = 0;
+  for (u32 i = 0; i < 4; ++i) {
+    const u32 source_component = (fetch.swizzle >> (i * 3)) & 0b111;
+    if (source_component >= 4 ||
+        static_cast<xenos::TextureSign>((signs >> (i * 2)) & 0b11) != xenos::TextureSign::kSigned) {
+      continue;
+    }
+    const u32 width =
+        format_info.component_bits[GetStoredTextureComponent(fetch.format, source_component)];
+    if (width >= 1 && width <= 16) {
+      components |= UINT32_C(1) << i;
+    }
+  }
+  return components;
 }
 
 }  // namespace
@@ -399,7 +480,6 @@ bool TextureCache::PrepareTextureLoad(Texture& texture, PendingTextureLoad& pend
 }
 
 bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_load) {
-  REX_PROFILE_SCOPE("gpu");
   if (!pending_load.texture || (!pending_load.load_base && !pending_load.load_mips)) {
     return true;
   }
@@ -434,7 +514,7 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
   return true;
 }
 
-void TextureCache::RequestTextures(u32 used_texture_mask) {
+void TextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask) {
   const auto& regs = GetRegisterFile();
 
   if (texture_became_outdated_.exchange(false, std::memory_order_acquire)) {
@@ -443,6 +523,10 @@ void TextureCache::RequestTextures(u32 used_texture_mask) {
   }
   u32 outdated_check = used_texture_mask & texture_bindings_outdated_check_;
   texture_bindings_outdated_check_ &= ~used_texture_mask;
+  // A binding reads the two's complement codes only without forced filtering.
+  texture_bindings_in_sync_ &=
+      ~((forced_filtering_texture_mask ^ texture_bindings_forced_filtering_) & used_texture_mask &
+        texture_bindings_twos_complement_);
 
   u32 bindings_changed = 0;
   // Up to two textures per binding and two ranges per texture.
@@ -471,7 +555,6 @@ void TextureCache::RequestTextures(u32 used_texture_mask) {
     pending_shared_memory_range_count += pending_range_count;
   };
   {
-    REX_PROFILE_SCOPE("gpu");
     u32 index = 0;
     u32 in_sync_check = outdated_check & texture_bindings_in_sync_;
     while (rex::bit_scan_forward(in_sync_check, &index)) {
@@ -494,20 +577,45 @@ void TextureCache::RequestTextures(u32 used_texture_mask) {
       bool outdated = (outdated_check & index_bit) && IsTextureBindingOutdated(binding);
       GetTextureKeyFromFetchConstant(fetch, binding.key, &binding.swizzled_signs);
       texture_bindings_in_sync_ |= index_bit;
+      for (u32& mask : texture_bindings_by_dimension_) {
+        mask &= ~index_bit;
+      }
       if (!binding.key.is_valid) {
         if (old_key.is_valid) {
           bindings_changed |= index_bit;
         }
         binding.Reset();
+        texture_bindings_twos_complement_ &= ~index_bit;
         continue;
       }
+      texture_bindings_by_dimension_[std::to_underlying(GetFetchOpDimension(fetch))] |= index_bit;
       u32 old_host_swizzle = binding.host_swizzle;
       binding.host_swizzle = GuestToHostSwizzle(fetch.swizzle, GetHostFormatSwizzle(binding.key));
       TextureKey signed_swizzle_key = binding.key;
       signed_swizzle_key.linear_components = 0;
       binding.host_swizzle_signed =
           GuestToHostSwizzle(fetch.swizzle, GetHostFormatSwizzle(signed_swizzle_key));
-      binding.conversion_bits = GetTextureConversionBits(fetch, xenos::SwizzleSigns(fetch));
+      const u32 twos_complement_components =
+          binding.key.linear_components ? 0
+                                        : GetTwosComplementComponents(fetch, binding.key.format);
+      texture_bindings_twos_complement_ = (texture_bindings_twos_complement_ & ~index_bit) |
+                                          (twos_complement_components ? index_bit : 0);
+      texture_bindings_forced_filtering_ = (texture_bindings_forced_filtering_ & ~index_bit) |
+                                           (forced_filtering_texture_mask & index_bit);
+      if (!(forced_filtering_texture_mask & index_bit)) {
+        for (u32 i = 0; i < 4; ++i) {
+          if ((twos_complement_components >> i) & 1) {
+            binding.swizzled_signs &= static_cast<u8>(~(UINT32_C(0b11) << (i * 2)));
+          }
+        }
+      }
+      const u8 unsigned_signs = xenos::SwizzleSigns(fetch) ^ binding.swizzled_signs;
+      u32 unsigned_mask = 0;
+      for (u32 i = 0; i < 4; ++i) {
+        unsigned_mask |= u32((unsigned_signs >> (i * 2)) & 0b11 ? 1 : 0) << i;
+      }
+      binding.conversion_bits =
+          GetTextureConversionBits(fetch, xenos::SwizzleSigns(fetch), unsigned_mask);
 
       bool key_changed = binding.key != old_key;
       bool any_sign_was_not_signed = xenos::HasNonSignedComponent(old_swizzled_signs);
@@ -563,13 +671,7 @@ void TextureCache::RequestTextures(u32 used_texture_mask) {
     }
   }
 
-  REX_PROFILE_PLOT("gpu/texture_cache/request_textures_pending_load_count",
-                   static_cast<u32>(pending_texture_load_count));
-  REX_PROFILE_PLOT("gpu/texture_cache/request_textures_pending_range_count",
-                   static_cast<u32>(pending_shared_memory_range_count));
-
   {
-    REX_PROFILE_SCOPE("gpu");
     bool batched_shared_memory_request_succeeded = true;
     if (pending_shared_memory_range_count) {
       std::pair<u32, u32>
@@ -596,6 +698,27 @@ void TextureCache::RequestTextures(u32 used_texture_mask) {
   }
   if (bindings_changed) {
     UpdateHostTextureBindings(bindings_changed);
+  }
+}
+
+void TextureCache::WriteDimensionMismatches(u32 mismatched_texture_mask,
+                                            const std::array<u32, 4>& masks_by_dimension) {
+  static constexpr const char* kDimensionNames[] = {"1D", "2D", "3D or stacked", "cube"};
+  u32 index;
+  while (rex::bit_scan_forward(mismatched_texture_mask, &index)) {
+    const u32 index_bit = UINT32_C(1) << index;
+    mismatched_texture_mask &= ~index_bit;
+    const u32 constant_dimension =
+        std::to_underlying(GetFetchOpDimension(GetRegisterFile().GetTextureFetch(index)));
+    for (u32 i = 0; i < masks_by_dimension.size(); ++i) {
+      if (i == constant_dimension || !(masks_by_dimension[i] & index_bit)) {
+        continue;
+      }
+      REXGPU_WARN_ONCE(dimension_mismatch_once_, i * 4 + constant_dimension,
+                       "TextureCache: a draw binds a {} texture (fetch constant {}) to a {} fetch "
+                       "instruction, and the console takes the dimension of the fetch constant",
+                       kDimensionNames[constant_dimension], index, kDimensionNames[i]);
+    }
   }
 }
 
@@ -773,7 +896,6 @@ void TextureCache::DestroyAllTextures(bool from_destructor) {
 }
 
 TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
-  REX_PROFILE_SCOPE("gpu");
   if (IsDrawResolutionScaled() && key.tiled && IsScaledResolveSupportedForFormat(key)) {
     xenos::GuestTextureLayout scaled_resolve_guest_layout = key.GetGuestLayout();
     if ((scaled_resolve_guest_layout.base.level_data_extent_bytes &&
@@ -1019,29 +1141,59 @@ void TextureCache::GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fet
         static_cast<u8>(xenos::TextureSign::kUnsigned) * static_cast<u8>(0b01010101);
   }
 
-  switch (fetch.type) {
-    case xenos::FetchConstantType::kTexture:
-      break;
-    case xenos::FetchConstantType::kInvalidTexture: {
-      if (settings_.allow_invalid_fetch_constants.Get()) {
-        break;
-      }
+  if (fetch.dimension == xenos::DataDimension::k1D) {
+    bool is_invalid_1d = false;
+    if (fetch.size_1d.width >= xenos::kTexture2DCubeMaxWidthHeight) {
       REXGPU_WARN_FIRST(8,
-                        "Texture fetch constant ({:08X} {:08X} {:08X} {:08X} {:08X} {:08X}) "
-                        "has \"invalid\" type! This is incorrect behavior, but you can try "
-                        "bypassing this by setting "
-                        "xenos.allow_invalid_fetch_constants=true.",
-                        fetch.dword_0, fetch.dword_1, fetch.dword_2, fetch.dword_3, fetch.dword_4,
-                        fetch.dword_5);
+                        "1D texture is too wide ({}) and is ignored. Report the title to ReXGlue "
+                        "developers",
+                        fetch.size_1d.width + 1);
+      is_invalid_1d = true;
+    }
+    if (fetch.tiled) {
+      REXGPU_WARN_FIRST(8,
+                        "1D texture has tiling enabled in the fetch constant, but this "
+                        "appears to be wrong and is ignored. Report the title to ReXGlue "
+                        "developers");
+      is_invalid_1d = true;
+    }
+    if (fetch.packed_mips) {
+      REXGPU_WARN_FIRST(8,
+                        "1D texture has packed mips enabled in the fetch constant, but this "
+                        "appears to be wrong and is ignored. Report the title to ReXGlue "
+                        "developers");
+      is_invalid_1d = true;
+    }
+    if (fetch.stacked) {
+      REXGPU_WARN_FIRST(
+          8,
+          "1D texture has stacked enabled in the fetch constant ({:08X} {:08X} {:08X} {:08X} "
+          "{:08X} {:08X}) and is ignored.",
+          fetch.dword_0, fetch.dword_1, fetch.dword_2, fetch.dword_3, fetch.dword_4, fetch.dword_5);
+      is_invalid_1d = true;
+    }
+    if (is_invalid_1d) {
       return;
     }
-    default:
-      REXGPU_WARN_FIRST(8,
-                        "Texture fetch constant ({:08X} {:08X} {:08X} {:08X} {:08X} {:08X}) "
-                        "is invalid!",
-                        fetch.dword_0, fetch.dword_1, fetch.dword_2, fetch.dword_3, fetch.dword_4,
-                        fetch.dword_5);
+  } else if (fetch.dimension == xenos::DataDimension::k3D) {
+    if (fetch.stacked) {
+      REXGPU_WARN_FIRST(
+          8,
+          "3D texture has stacked enabled in the fetch constant ({:08X} {:08X} {:08X} {:08X} "
+          "{:08X} {:08X}) and is ignored.",
+          fetch.dword_0, fetch.dword_1, fetch.dword_2, fetch.dword_3, fetch.dword_4, fetch.dword_5);
       return;
+    }
+  } else if (fetch.dimension == xenos::DataDimension::kCube) {
+    if (fetch.stacked || fetch.size_2d.stack_depth != 5) {
+      REXGPU_WARN_FIRST(
+          8,
+          "Cube texture has invalid stacked/depth ({}/{}) in the fetch constant ({:08X} {:08X} "
+          "{:08X} {:08X} {:08X} {:08X}) and is ignored.",
+          static_cast<u32>(fetch.stacked), static_cast<u32>(fetch.size_2d.stack_depth),
+          fetch.dword_0, fetch.dword_1, fetch.dword_2, fetch.dword_3, fetch.dword_4, fetch.dword_5);
+      return;
+    }
   }
 
   u32 width_minus_1, height_minus_1, depth_or_array_size_minus_1;
@@ -1052,37 +1204,52 @@ void TextureCache::GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fet
   if (base_page == 0 && mip_page == 0) {
     return;
   }
-  if (fetch.dimension == xenos::DataDimension::k1D) {
-    bool is_invalid_1d = false;
-    if (width_minus_1 >= xenos::kTexture2DCubeMaxWidthHeight) {
-      REXGPU_ERROR(
-          "1D texture is too wide ({}) and is ignored. Report the title to ReXGlue "
-          "developers",
-          width_minus_1 + 1);
-      is_invalid_1d = true;
-    }
-    REX_ASSERT(!fetch.tiled);
-    if (fetch.tiled) {
-      REXGPU_ERROR(
-          "1D texture has tiling enabled in the fetch constant, but this "
-          "appears to be wrong and is ignored. Report the title to ReXGlue "
-          "developers");
-      is_invalid_1d = true;
-    }
-    REX_ASSERT(!fetch.packed_mips);
-    if (fetch.packed_mips) {
-      REXGPU_ERROR(
-          "1D texture has packed mips enabled in the fetch constant, but this "
-          "appears to be wrong and is ignored. Report the title to ReXGlue "
-          "developers");
-      is_invalid_1d = true;
-    }
-    if (is_invalid_1d) {
+
+  xenos::TextureFormat format = GetBaseFormat(fetch.format);
+  const xenos::FormatInfo& format_info = *xenos::FormatInfo::Get(format);
+  const u32 bytes_per_block = format_info.GetBytesPerBlock();
+
+  // In 64 bits, as the 32 bit strides of the layout overflow for corrupt sizes.
+  const u64 min_x_blocks =
+      (static_cast<u64>(width_minus_1) + format_info.block_width) / format_info.block_width;
+  const u64 min_y_blocks = fetch.dimension == xenos::DataDimension::k1D
+                               ? 1
+                               : (static_cast<u64>(height_minus_1) + format_info.block_height) /
+                                     format_info.block_height;
+  const u64 layers = static_cast<u64>(depth_or_array_size_minus_1) + 1;
+  if (base_page != 0) {
+    const u64 min_base_bytes = min_x_blocks * min_y_blocks * layers * bytes_per_block;
+    if (min_base_bytes > SharedMemory::kBufferSize) {
+      REXGPU_WARN_FIRST(
+          8,
+          "Texture fetch constant ({:08X} {:08X} {:08X} {:08X} {:08X} {:08X}) base footprint "
+          "({} bytes) exceeds physical memory and is ignored.",
+          fetch.dword_0, fetch.dword_1, fetch.dword_2, fetch.dword_3, fetch.dword_4, fetch.dword_5,
+          min_base_bytes);
       return;
     }
   }
-
-  xenos::TextureFormat format = GetBaseFormat(fetch.format);
+  if (mip_page != 0 && mip_max_level != 0) {
+    const u64 mip1_w = std::max<u64>((static_cast<u64>(width_minus_1) + 1) >> 1, 1);
+    const u64 mip1_h = fetch.dimension == xenos::DataDimension::k1D
+                           ? 1
+                           : std::max<u64>((static_cast<u64>(height_minus_1) + 1) >> 1, 1);
+    const u64 mip1_d =
+        fetch.dimension == xenos::DataDimension::k3D ? std::max<u64>(layers >> 1, 1) : layers;
+    const u64 min_mip1_bytes =
+        ((mip1_w + format_info.block_width - 1) / format_info.block_width) *
+        ((mip1_h + format_info.block_height - 1) / format_info.block_height) * mip1_d *
+        bytes_per_block;
+    if (min_mip1_bytes > SharedMemory::kBufferSize) {
+      REXGPU_WARN_FIRST(
+          8,
+          "Texture fetch constant ({:08X} {:08X} {:08X} {:08X} {:08X} {:08X}) mip footprint "
+          "({} bytes) exceeds physical memory and is ignored.",
+          fetch.dword_0, fetch.dword_1, fetch.dword_2, fetch.dword_3, fetch.dword_4, fetch.dword_5,
+          min_mip1_bytes);
+      return;
+    }
+  }
 
   key_out.base_page = base_page;
   key_out.mip_page = mip_page;
@@ -1102,7 +1269,9 @@ void TextureCache::GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fet
   if (swizzled_signs_out != nullptr) {
     *swizzled_signs_out = xenos::SwizzleSigns(fetch);
     if (IsGammaConvertedOnLoad(fetch.format, IsTextureFetchPointSampled(fetch))) {
-      const xenos::TextureSign signs[] = {fetch.sign_x, fetch.sign_y, fetch.sign_z, fetch.sign_w};
+      const xenos::TextureSign signs[] = {
+          xenos::GetComponentSign(fetch, 0), xenos::GetComponentSign(fetch, 1),
+          xenos::GetComponentSign(fetch, 2), xenos::GetComponentSign(fetch, 3)};
       for (u32 i = 0; i < 4; ++i) {
         if (signs[i] == xenos::TextureSign::kGamma) {
           key_out.linear_components |= UINT32_C(1) << GetStoredTextureComponent(fetch.format, i);

@@ -46,6 +46,7 @@
 #include "gpu/xenos/host/vulkan/vulkan_presenter.h"
 #include "gpu/xenos/host/vulkan/vulkan_provider.h"
 #include "gpu/xenos/host/vulkan/vulkan_upload_buffer_pool.h"
+#include "gpu/xenos/host/vulkan/vulkan_profile_zones.h"
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
 #include "gpu/xenos/xenos_counters.h"
 #endif
@@ -145,6 +146,11 @@ class VulkanCommandProcessor : public CommandProcessor {
 
   bool CompileGLSLToSPIRV(VkShaderStageFlagBits stage, std::string_view source,
                           std::vector<u32>& spirv_out, std::string& error_out) const;
+
+#ifdef REXGLUE_ENABLE_PROFILING
+  /** Returns the profiler zones of the submission that executes. */
+  gpu::vulkan::VulkanProfileZones& GetGPUProfileZones() const { return *gpu_profile_zones_; }
+#endif
 
   /** Returns the deferred drawing command list for the open submission. */
   DeferredCommandBuffer& GetDeferredCommandBuffer() {
@@ -502,8 +508,13 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool EnsureSwapFXAASourceImage(u32 width, u32 height);
   void DestroySwapFXAASourceImage();
 
-  /** @param rasterizer_discard True when the bound guest pipeline discards the primitives. */
-  void UpdateDynamicState(const draw_state::HostViewport& viewport_info, bool primitive_polygonal,
+  /**
+   * @param viewport_has_polygon_offset True when the viewport depth range holds the constant
+   * polygon offset, leaving the slope to the depth bias.
+   * @param rasterizer_discard True when the bound guest pipeline discards the primitives.
+   */
+  void UpdateDynamicState(const draw_state::HostViewport& viewport_info,
+                          bool viewport_has_polygon_offset, bool primitive_polygonal,
                           xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                           u32 normalized_color_mask, bool rasterizer_discard);
   /**
@@ -753,6 +764,11 @@ class VulkanCommandProcessor : public CommandProcessor {
   } active_occlusion_query_;
   std::unordered_map<u64, ReadbackBuffer> readback_buffers_;
   std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
+
+#ifdef REXGLUE_ENABLE_PROFILING
+  std::unique_ptr<gpu::vulkan::VulkanProfileZones> gpu_profile_zones_ =
+      std::make_unique<gpu::vulkan::VulkanProfileZones>();
+#endif
 
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   /** perf.gpu_timing state, a begin and an end timestamp per ring slot. */

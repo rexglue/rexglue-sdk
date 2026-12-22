@@ -19,12 +19,13 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <unordered_map>
 #include <utility>
 
 #include <rex/hash.h>
 #include <rex/assert.h>
-#include "gpu/xenos/pipeline/shader/shader.h"
+#include "xenos/shader/shader.h"
 #include <rex/types.h>
 #include <rex/utility.h>
 #include <rex/xenos/register.h>
@@ -157,8 +158,11 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
   /**
    * Processes the primitives of the current draw. Submission must be open, as the index buffer in
    * the shared memory may be requested.
+   *
+   * @param immediate_indices The host endian dwords after the draw initiator, for
+   *     SourceSelect::kImmediate. 16 bit indices are packed in pairs, the first in the low half.
    */
-  bool Process(ProcessingResult& result_out);
+  bool Process(ProcessingResult& result_out, std::span<const u32> immediate_indices = {});
 
   /**
    * Invalidates the cache within the range.

@@ -19,7 +19,6 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"xenos.readback_resolve", "gpu.xenos.readback_resolve"},
     {"xenos.readback_memexport", "gpu.xenos.readback_memexport"},
     {"xenos.query_occlusion_fake_sample_count", "gpu.xenos.query_occlusion_fake_sample_count"},
-    {"xenos.allow_invalid_fetch_constants", "gpu.xenos.allow_invalid_fetch_constants"},
     {"xenos.dump_shaders", "gpu.xenos.dump_shaders"},
     {"xenos.swap_post_effect", "gpu.xenos.swap_post_effect"},
     {"xenos.store_shaders", "gpu.xenos.store_shaders"},
@@ -243,6 +242,8 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"video_driver", ""},
     {"gpu.vulkan.cube_map_edge_filtering_off", ""},
     {"xenos.vulkan_cube_map_edge_filtering_off", ""},
+    {"gpu.xenos.allow_invalid_fetch_constants", ""},
+    {"xenos.allow_invalid_fetch_constants", ""},
 };
 
 }  // namespace

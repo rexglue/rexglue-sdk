@@ -15,6 +15,7 @@
 #include "rex_test.h"
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <map>
 #include <set>
@@ -27,6 +28,7 @@
 #include "gpu/xenos/texture_border_color.h"
 #include "shader_translate_fixture.h"
 #include "ucode_corpus.h"
+#include "xenos/shader/texture_border_code.h"
 
 using rex::f32;
 using rex::u32;
@@ -39,6 +41,10 @@ using rex::xenos::BorderColor;
 namespace {
 
 using Color = std::array<f32, 4>;
+
+/** The 8 bit values 128 and 16 of video black as the console returns them. */
+constexpr f32 kVideo128 = std::bit_cast<f32>(u32{0x3F008100});
+constexpr f32 kVideo16 = std::bit_cast<f32>(u32{0x3D808000});
 
 constexpr BorderColor kBorderColors[] = {
     BorderColor::k_ABGR_Black,
@@ -131,13 +137,58 @@ size_t CountMistypedVectorConstructs(const std::vector<u32>& words) {
   return mistyped;
 }
 
+/** Whether the SPIR-V declares a 32 bit float constant with the bits of value. */
+bool HasFloatConstant(const std::vector<u32>& words, f32 value) {
+  std::set<u32> float_types;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const auto op = static_cast<spv::Op>(words[i] & 0xFFFF);
+    if (op == spv::OpTypeFloat && words[i + 2] == 32) {
+      float_types.insert(words[i + 1]);
+    } else if (op == spv::OpConstant && float_types.count(words[i + 1]) &&
+               words[i + 3] == std::bit_cast<u32>(value)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 REX_TEST_CASE("Border colors without ForceBCWToMax keep their own W", "[gpu]") {
   CHECK(GetTextureBorderColor(BorderColor::k_ABGR_Black, false) == Color{0.0f, 0.0f, 0.0f, 0.0f});
   CHECK(GetTextureBorderColor(BorderColor::k_ABGR_White, false) == Color{1.0f, 1.0f, 1.0f, 1.0f});
-  CHECK(GetTextureBorderColor(BorderColor::k_ACBYCR_Black, false) == Color{0.5f, 0.0f, 0.5f, 0.0f});
-  CHECK(GetTextureBorderColor(BorderColor::k_ACBCRY_Black, false) == Color{0.0f, 0.5f, 0.5f, 0.0f});
+  CHECK(GetTextureBorderColor(BorderColor::k_ACBYCR_Black, false) ==
+        Color{kVideo128, kVideo16, kVideo128, 0.0f});
+  CHECK(GetTextureBorderColor(BorderColor::k_ACBCRY_Black, false) ==
+        Color{kVideo16, kVideo128, kVideo128, 0.0f});
+}
+
+REX_TEST_CASE("Host border colors have the bits of the console's 8 bit border colors", "[gpu]") {
+  const auto expected_bits = [](u32 value) -> u32 {
+    switch (value) {
+      case 0:
+        return 0;
+      case 16:
+        return 0x3D808000;
+      case 128:
+        return 0x3F008100;
+      default:
+        return 0x3F800000;
+    }
+  };
+  for (BorderColor border_color : kBorderColors) {
+    for (bool force_w_to_max : {false, true}) {
+      const u32 index = std::to_underlying(border_color);
+      const Color color = GetTextureBorderColor(border_color, force_w_to_max);
+      for (u32 component = 0; component < 4; ++component) {
+        CAPTURE(index, force_w_to_max, component);
+        const u32 value = component == 3 && force_w_to_max
+                              ? 255
+                              : rex::gpu::fetch::kBorderColors8[index][component];
+        CHECK(std::bit_cast<u32>(color[component]) == expected_bits(value));
+      }
+    }
+  }
 }
 
 REX_TEST_CASE("ForceBCWToMax makes only the W of the border color white", "[gpu]") {
@@ -185,4 +236,11 @@ REX_TEST_CASE("The stacked texture layer border is built from float components",
   CHECK(CountMistypedVectorConstructs(TranslateTextureFetch3D()) == 0);
   CHECK(CountMistypedVectorConstructs(
             rex::test::TranslateSPIRV(rex::test::BuildPixelUcode(1, 0))) == 0);
+}
+
+REX_TEST_CASE("The stacked texture layer border reads video black for the YCbCr border colors",
+              "[gpu]") {
+  const std::vector<u32> words = TranslateTextureFetch3D();
+  CHECK(HasFloatConstant(words, kVideo128));
+  CHECK(HasFloatConstant(words, kVideo16));
 }

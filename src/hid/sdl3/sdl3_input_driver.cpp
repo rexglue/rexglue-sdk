@@ -402,7 +402,10 @@ void SDL3InputDriver::State::Pump() const {
   if (!running || !events_up) {
     return;
   }
-  std::ignore = context->RunOnUIThread([] { SDL_PumpEvents(); });
+  // The UI thread can wait for the input system mutex that Pump holds. The pump is posted to
+  // prevent a deadlock, and the pads are polled on the calling thread.
+  context->PostToUIThread([] { SDL_PumpEvents(); });
+  SDL_UpdateJoysticks();
 }
 
 SDL3InputDriver::SDL3InputDriver() : SettingOwner("hid.sdl") {}

@@ -376,14 +376,14 @@ REX_TEST_CASE("The DXBC RTV view of the pixel modification shares the common fie
   modification.pixel.param_gen_enable = 1;
   modification.pixel.param_gen_interpolator = 0b1010;
   modification.pixel.param_gen_point = 1;
-  modification.pixel.dynamic_addressable_register_count = 0xA5;
+  modification.pixel.dynamic_addressable_register_count = 0x65;
   modification.pixel.depth_stencil_mode = Modification::DepthStencilMode::kFloat24Rounding;
   CHECK(modification.pixel_rtv.interpolator_mask == 0x8421);
   CHECK(modification.pixel_rtv.interpolators_centroid == 0x0180);
   CHECK(modification.pixel_rtv.param_gen_enable == 1);
   CHECK(modification.pixel_rtv.param_gen_interpolator == 0b1010);
   CHECK(modification.pixel_rtv.param_gen_point == 1);
-  CHECK(modification.pixel_rtv.dynamic_addressable_register_count == 0xA5);
+  CHECK(modification.pixel_rtv.dynamic_addressable_register_count == 0x65);
   CHECK(modification.pixel_rtv.depth_stencil_mode ==
         Modification::DepthStencilMode::kFloat24Rounding);
   CHECK(modification.pixel_rtv.premultiply_color_by_source_alpha == 0);
@@ -392,7 +392,7 @@ REX_TEST_CASE("The DXBC RTV view of the pixel modification shares the common fie
   modification.pixel_rtv.premultiply_color_by_source_alpha = 0b1111;
   modification.pixel_rtv.premultiply_alpha_by_source_alpha = 0b1111;
   CHECK(modification.pixel.interpolator_mask == 0x8421);
-  CHECK(modification.pixel.dynamic_addressable_register_count == 0xA5);
+  CHECK(modification.pixel.dynamic_addressable_register_count == 0x65);
   CHECK(modification.pixel.depth_stencil_mode == Modification::DepthStencilMode::kFloat24Rounding);
   CHECK(modification.pixel_rtv.premultiply_color_by_source_alpha == 0b1111);
   CHECK(modification.pixel_rtv.premultiply_alpha_by_source_alpha == 0b1111);
@@ -416,4 +416,15 @@ REX_TEST_CASE("Only pixel shaders discard in DXBC for a kill", "[gpu]") {
   };
   CHECK(discards(ShaderType::kPixel) == 2);
   CHECK(discards(ShaderType::kVertex) == 0);
+}
+
+REX_TEST_CASE("The DXBC translator reports the fetch constants that a fetch filters", "[gpu]") {
+  XenosOwner settings;
+  const std::vector<u32> ucode = rex::test::BuildForcedFilteringPixelUcode();
+  rex::test::PreparedDXBC prepared(ucode, rex::xenos::ShaderType::kPixel, false, settings);
+  REQUIRE(prepared.Translate());
+  REQUIRE(prepared.IsValid());
+  CHECK(prepared.Shader().GetUsedTextureMaskAfterTranslation() == 0xFF);
+  CHECK(prepared.Shader().GetForcedFilteringTextureMaskAfterTranslation() ==
+        rex::test::kForcedFilteringFetchMask);
 }

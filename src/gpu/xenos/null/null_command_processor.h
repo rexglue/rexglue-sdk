@@ -14,7 +14,7 @@
 #include <unordered_map>
 
 #include "gpu/xenos/command_processor.h"
-#include "gpu/xenos/pipeline/shader/shader.h"
+#include "xenos/shader/shader.h"
 
 namespace rex::gpu::null {
 

@@ -21,7 +21,7 @@
 #include <rex/types.h>
 #include <rex/xenos/state.h>
 
-#include "gpu/xenos/pipeline/shader/shader.h"
+#include "xenos/shader/shader.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "gpu/xenos/vulkan/tessellation_glsl.h"
 

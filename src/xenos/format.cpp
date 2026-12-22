@@ -114,7 +114,7 @@ f32 Float7e3To32(u32 f10) {
   return std::bit_cast<f32>(((exponent + 124) << 23) | (mantissa << 16));
 }
 
-u32 Float32To20e4(f32 value, bool round_to_nearest_even) {
+u32 Float32To20e4(f32 value, bool round_half_up) {
   if (!(value > 0.0f)) {
     return 0;
   }
@@ -128,8 +128,8 @@ u32 Float32To20e4(f32 value, bool round_to_nearest_even) {
   } else {
     f32u32 += 0xC8000000u;
   }
-  if (round_to_nearest_even) {
-    f32u32 += 3 + ((f32u32 >> 3) & 1);
+  if (round_half_up) {
+    f32u32 += 4;
   }
   return (f32u32 >> 3) & 0xFFFFFF;
 }

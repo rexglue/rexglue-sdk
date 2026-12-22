@@ -15,7 +15,7 @@
 
 #include <rex/xenos/state.h>
 
-#include "gpu/xenos/pipeline/shader/shader.h"
+#include "xenos/shader/shader.h"
 
 namespace rex::gpu::d3d12 {
 

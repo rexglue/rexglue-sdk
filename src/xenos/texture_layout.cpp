@@ -17,6 +17,8 @@
 #include <rex/math.h>
 #include <rex/bit.h>
 
+#include "xenos/shader/texture_format_row.h"
+
 namespace rex::xenos {
 
 void GetSubresourcesFromFetchConstant(const xenos::TextureFetch& fetch, u32* width_minus_1_out,
@@ -28,9 +30,6 @@ void GetSubresourcesFromFetchConstant(const xenos::TextureFetch& fetch, u32* wid
   u32 depth_or_array_size_minus_1 = 0;
   switch (fetch.dimension) {
     case xenos::DataDimension::k1D:
-      REX_ASSERT(!fetch.stacked);
-      REX_ASSERT(!fetch.tiled);
-      REX_ASSERT(!fetch.packed_mips);
       width_minus_1 = fetch.size_1d.width;
       break;
     case xenos::DataDimension::k2DOrStacked:
@@ -39,14 +38,11 @@ void GetSubresourcesFromFetchConstant(const xenos::TextureFetch& fetch, u32* wid
       depth_or_array_size_minus_1 = fetch.stacked ? fetch.size_2d.stack_depth : 0;
       break;
     case xenos::DataDimension::k3D:
-      REX_ASSERT(!fetch.stacked);
       width_minus_1 = fetch.size_3d.width;
       height_minus_1 = fetch.size_3d.height;
       depth_or_array_size_minus_1 = fetch.size_3d.depth;
       break;
     case xenos::DataDimension::kCube:
-      REX_ASSERT(!fetch.stacked);
-      REX_ASSERT(fetch.size_2d.stack_depth == 5);
       width_minus_1 = fetch.size_2d.width;
       height_minus_1 = fetch.size_2d.height;
       depth_or_array_size_minus_1 = 5;
@@ -457,6 +453,12 @@ static bool AreSignsIgnored(TextureFormat format) {
   }
 }
 
+xenos::TextureSign GetComponentSign(const xenos::TextureFetch& fetch, u32 component) {
+  const u32 field =
+      gpu::fetch::kTextureFormatRows[std::to_underlying(fetch.format)].sign_components[component];
+  return static_cast<xenos::TextureSign>((fetch.dword_0 >> (2 + field * 2)) & 0b11);
+}
+
 u8 SwizzleSigns(const xenos::TextureFetch& fetch) {
   if (AreSignsIgnored(fetch.format)) {
     return std::to_underlying(xenos::TextureSign::kUnsigned) * 0b01010101;
@@ -469,8 +471,7 @@ u8 SwizzleSigns(const xenos::TextureFetch& fetch) {
     if (swizzle & 0b100) {
       constant_mask |= static_cast<u8>(1) << (i * 2);
     } else {
-      xenos::TextureSign sign =
-          static_cast<xenos::TextureSign>((fetch.dword_0 >> (2 + swizzle * 2)) & 0b11);
+      const xenos::TextureSign sign = GetComponentSign(fetch, swizzle);
       signs |= static_cast<u8>(sign) << (i * 2);
       if (sign == xenos::TextureSign::kSigned) {
         any_signed = true;

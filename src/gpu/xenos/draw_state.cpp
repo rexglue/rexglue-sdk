@@ -18,7 +18,7 @@
 #include <rex/xenos/texture.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
-#include "gpu/xenos/physical_memory.h"
+#include "xenos/physical_memory.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
@@ -107,9 +107,28 @@ void GetPreferredFacePolygonOffset(const xenos::RegisterFile& regs, bool primiti
   offset_out = offset;
 }
 
-D3D10DepthBias GetD3D10DepthBias(const xenos::RegisterFile& regs, bool primitive_polygonal) {
+f32 GetFloat24ViewportPolygonOffset(const xenos::RegisterFile& regs, bool primitive_polygonal,
+                                    xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                                    bool pixel_shader_writes_depth) {
+  if (pixel_shader_writes_depth || !normalized_depth_control.z_enable ||
+      regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format !=
+          xenos::DepthRenderTargetFormat::kD24FS8) {
+    return 0.0f;
+  }
   f32 scale, offset;
   GetPreferredFacePolygonOffset(regs, primitive_polygonal, scale, offset);
+  return std::isfinite(offset) && offset > 0.0f ? offset : 0.0f;
+}
+
+D3D10DepthBias GetD3D10DepthBias(const xenos::RegisterFile& regs, bool primitive_polygonal,
+                                 xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                                 bool pixel_shader_writes_depth) {
+  f32 scale, offset;
+  GetPreferredFacePolygonOffset(regs, primitive_polygonal, scale, offset);
+  if (GetFloat24ViewportPolygonOffset(regs, primitive_polygonal, normalized_depth_control,
+                                      pixel_shader_writes_depth) != 0.0f) {
+    offset = 0.0f;
+  }
   D3D10DepthBias bias;
   bias.constant =
       GetD3D10IntegerPolygonOffset(regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format, offset);
@@ -313,6 +332,21 @@ void GetHostViewport(const XenosSettings& settings, const xenos::RegisterFile& r
                       pixel_shader_writes_depth, viewport_info_out);
 }
 
+void OffsetFloat24ViewportDepth(f32 polygon_offset, bool convert_z_to_float24,
+                                HostViewport& viewport) {
+  if (polygon_offset == 0.0f) {
+    return;
+  }
+  const bool past_1 = std::min(viewport.z_min, viewport.z_max) * 2.0f + polygon_offset >= 1.0f;
+  for (f32* const z : {&viewport.z_min, &viewport.z_max}) {
+    f32 guest_z = past_1 ? 1.0f : *z * 2.0f + polygon_offset;
+    if (convert_z_to_float24) {
+      guest_z = xenos::Float20e4To32(xenos::Float32To20e4(guest_z, true));
+    }
+    *z = guest_z * 0.5f;
+  }
+}
+
 HostViewportKey MakeHostViewportKey(bool half_pixel_offset, const xenos::RegisterFile& regs,
                                     u32 draw_resolution_scale_x, u32 draw_resolution_scale_y,
                                     bool origin_bottom_left, u32 x_max, u32 y_max,
@@ -486,6 +520,73 @@ HostTessellationFactorRange GetHostTessellationFactorRange(const xenos::Register
   return range;
 }
 
+namespace {
+
+/** What a draw needs for a render target with a 2 bit alpha. */
+struct Alpha2BitTarget {
+  /** The alpha of the source as the console has it is needed for a written component. */
+  bool color = false;
+  bool alpha = false;
+  /** The alpha is written without blending. */
+  bool alpha_stored = false;
+  /** SRC_ALPHA and ONE_MINUS_SRC_ALPHA for the alpha. */
+  bool alpha_lerp = false;
+  /** No other operation or factor of the draw depends on the bits of the source alpha. */
+  bool supported = false;
+};
+
+bool IsSourceAlphaPair(xenos::BlendFactor source, xenos::BlendFactor dest) {
+  using enum xenos::BlendFactor;
+  return (source == kSrcAlpha && (dest == kOneMinusSrcAlpha || dest == kZero || dest == kOne)) ||
+         (source == kOne && dest == kOneMinusSrcAlpha);
+}
+
+/** In the alpha slot, the color factors read the alpha. */
+xenos::BlendFactor GetAlphaSlotFactor(xenos::BlendFactor factor) {
+  switch (factor) {
+    case xenos::BlendFactor::kSrcColor:
+      return xenos::BlendFactor::kSrcAlpha;
+    case xenos::BlendFactor::kOneMinusSrcColor:
+      return xenos::BlendFactor::kOneMinusSrcAlpha;
+    default:
+      return factor;
+  }
+}
+
+Alpha2BitTarget GetAlpha2BitTarget(const xenos::RegisterFile& regs, u32 rt_index,
+                                   u32 rt_write_mask) {
+  using enum xenos::BlendFactor;
+  const auto blend_control = regs.Get<xenos::reg::RB_BLENDCONTROL>(
+      xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[rt_index]);
+  Alpha2BitTarget target;
+  bool color_supported = true;
+  if (rt_write_mask & 0b0111) {
+    const auto reads_source_alpha = [](xenos::BlendFactor factor) {
+      return factor == kSrcAlpha || factor == kOneMinusSrcAlpha || factor == kSrcAlphaSaturate;
+    };
+    target.color = blend_control.color_comb_fcn == xenos::BlendOp::kAdd &&
+                   IsSourceAlphaPair(blend_control.color_srcblend, blend_control.color_destblend);
+    color_supported = target.color || (!IsBlendMinMax(blend_control.color_comb_fcn) &&
+                                       !reads_source_alpha(blend_control.color_srcblend) &&
+                                       !reads_source_alpha(blend_control.color_destblend));
+  }
+  bool alpha_supported = true;
+  if (rt_write_mask & 0b1000) {
+    const xenos::BlendFactor source = GetAlphaSlotFactor(blend_control.alpha_srcblend);
+    const xenos::BlendFactor dest = GetAlphaSlotFactor(blend_control.alpha_destblend);
+    const bool is_add = blend_control.alpha_comb_fcn == xenos::BlendOp::kAdd;
+    target.alpha = is_add && IsSourceAlphaPair(source, dest);
+    target.alpha_lerp = target.alpha && source == kSrcAlpha && dest == kOneMinusSrcAlpha;
+    target.alpha_stored = is_add && source == kOne && dest == kZero;
+    alpha_supported = target.alpha || target.alpha_stored ||
+                      (is_add && dest == kOne && (source == kZero || source == kOne));
+  }
+  target.supported = color_supported && alpha_supported;
+  return target;
+}
+
+}  // namespace
+
 InterlockPixelShaderSpecialization GetInterlockPixelShaderSpecialization(
     const xenos::RegisterFile& regs, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
     u32 normalized_color_mask) {
@@ -496,6 +597,7 @@ InterlockPixelShaderSpecialization GetInterlockPixelShaderSpecialization(
   if (msaa_samples <= xenos::MSAASamples::k4X) {
     specialization.msaa_samples = msaa_samples;
   }
+  bool alpha_2bit_supported = true;
   // The shader skips render targets without written components at run time.
   for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
     if (!((normalized_color_mask >> (4 * i)) & 0b1111)) {
@@ -507,11 +609,19 @@ InterlockPixelShaderSpecialization GetInterlockPixelShaderSpecialization(
     if (xenos::IsColorRenderTargetFormatValid(format)) {
       specialization.color_formats[i] = format;
     }
+    if (i < kInterlockSpecializedRenderTargets && IsAlpha2BitFormat(format)) {
+      const Alpha2BitTarget target =
+          GetAlpha2BitTarget(regs, i, (normalized_color_mask >> (4 * i)) & 0b1111);
+      alpha_2bit_supported &= target.supported;
+      specialization.alpha_2bit |=
+          target.alpha || (IsAlphaCutFrom10Bit(format) ? target.alpha_stored : target.color);
+    }
     if ((regs[xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[i]] & kBlendControlFactorsOpsMask) !=
         kBlendControlNoBlend) {
       specialization.no_blend = false;
     }
   }
+  specialization.alpha_2bit &= alpha_2bit_supported;
   return specialization;
 }
 
@@ -624,6 +734,68 @@ bool IsRT0DualSourceBlendNeeded(const xenos::RegisterFile& regs,
          (!IsBlendMinMax(blend_control.alpha_comb_fcn) &&
           (IsSourceBlendFactor(blend_control.alpha_srcblend) ||
            IsSourceBlendFactor(blend_control.alpha_destblend)));
+}
+
+Alpha2BitOutputs GetAlpha2BitOutputs(const xenos::RegisterFile& regs,
+                                     u32 pixel_shader_writes_color_targets,
+                                     bool dual_source_supported) {
+  const u32 color_mask = GetNormalizedColorMask(regs, pixel_shader_writes_color_targets);
+  Alpha2BitOutputs outputs;
+  bool is_cut_known = false;
+  for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+    const u32 rt_write_mask = (color_mask >> (4 * i)) & 0b1111;
+    const xenos::ColorRenderTargetFormat format =
+        regs.Get<xenos::reg::RB_COLOR_INFO>(xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[i])
+            .color_format;
+    if (!rt_write_mask || !IsAlpha2BitFormat(format)) {
+      continue;
+    }
+    const bool is_cut = IsAlphaCutFrom10Bit(format);
+    // The shader has one conversion for every target.
+    if (is_cut_known && is_cut != outputs.is_cut) {
+      continue;
+    }
+    const Alpha2BitTarget target = GetAlpha2BitTarget(regs, i, rt_write_mask);
+    bool is_alpha_2bit = false;
+    RT0DualSource dual_source = RT0DualSource::kNone;
+    if (dual_source_supported && pixel_shader_writes_color_targets == 0b1) {
+      const auto blend_control =
+          regs.Get<xenos::reg::RB_BLENDCONTROL>(xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[i]);
+      // MIN, MAX and the saturate factor have no dual-source variant for the color.
+      if (target.alpha_lerp && !IsBlendMinMax(blend_control.color_comb_fcn) &&
+          blend_control.color_srcblend != xenos::BlendFactor::kSrcAlphaSaturate &&
+          blend_control.color_destblend != xenos::BlendFactor::kSrcAlphaSaturate) {
+        dual_source = RT0DualSource::kAlphaSquare;
+      } else if (is_cut && target.supported) {
+        if (target.alpha) {
+          const xenos::BlendFactor dest = GetAlphaSlotFactor(blend_control.alpha_destblend);
+          if (dest == xenos::BlendFactor::kZero) {
+            dual_source = RT0DualSource::kAlphaSquare;
+          } else if (dest == xenos::BlendFactor::kOneMinusSrcAlpha) {
+            dual_source = RT0DualSource::kAlphaOne;
+          }
+        } else if (target.alpha_stored && target.color) {
+          dual_source = RT0DualSource::kAlphaOne;
+        }
+      }
+    }
+    if (target.supported) {
+      if (is_cut) {
+        is_alpha_2bit = target.alpha_stored && !target.color;
+      } else {
+        is_alpha_2bit =
+            dual_source == RT0DualSource::kNone ? target.color || target.alpha : target.color;
+      }
+    }
+    if (!is_alpha_2bit && dual_source == RT0DualSource::kNone) {
+      continue;
+    }
+    is_cut_known = true;
+    outputs.is_cut = is_cut;
+    outputs.targets |= u32{is_alpha_2bit} << i;
+    outputs.rt0_dual_source = dual_source;
+  }
+  return outputs;
 }
 
 void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,
@@ -786,7 +958,7 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
   }
 
   xenos::VertexFetch fetch = regs.GetVertexFetch(0);
-  if (fetch.type != xenos::FetchConstantType::kVertex || fetch.size != 3 * 2) {
+  if (fetch.size != 3 * 2) {
     REXGPU_ERROR("Unsupported resolve vertex buffer format");
     REX_ASSERT_ALWAYS();
     return false;

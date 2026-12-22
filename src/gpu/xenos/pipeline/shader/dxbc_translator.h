@@ -18,11 +18,12 @@
 #include <vector>
 
 #include <rex/assert.h>
+#include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/format/dxbc.h"
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
 #include <rex/xenos/ucode.h>
-#include "gpu/xenos/pipeline/shader/translator.h"
+#include "xenos/shader/translator.h"
 #include <rex/math.h>
 #include <rex/string/text.h>
 #include "gpu/xenos/host/graphics_provider.h"
@@ -72,7 +73,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
      * Layout version in 0xYYYYMMDD form, added to PipelineDescription::kVersion for the pipeline
      * storage version. Only ever increase it, on incompatible layout changes.
      */
-    static constexpr u32 kVersion = 0x20261209;
+    static constexpr u32 kVersion = 0x20261222;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
     enum class DepthStencilMode : u32 {
@@ -91,8 +92,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
        */
       kFloat24Truncating,
       /**
-       * Like kFloat24Truncating but rounds to nearest even and always writes SV_Depth, since
-       * rounding up gives a bigger value.
+       * Like kFloat24Truncating but rounds to nearest with ties up and always writes SV_Depth,
+       * since rounding up gives a bigger value.
        */
       kFloat24Rounding,
     };
@@ -127,7 +128,9 @@ class DXBCShaderTranslator : public ShaderTranslator {
        * the point sprite coordinates input and changes the PsParamGen flag bits.
        */
       u32 param_gen_point : 1;
-      u32 dynamic_addressable_register_count : 8;
+      u32 dynamic_addressable_register_count : 7;
+      /** With ROV, draw_state::InterlockPixelShaderSpecialization::alpha_2bit. */
+      u32 rov_alpha_2bit : 1;
       /**
        * Without ROV, a DepthStencilMode. With ROV, 0 for the run-time sample count, else 1 +
        * xenos::MSAASamples, read through GetROVMSAASamples.
@@ -160,28 +163,45 @@ class DXBCShaderTranslator : public ShaderTranslator {
       u32 param_gen_enable : 1;
       u32 param_gen_interpolator : 4;
       u32 param_gen_point : 1;
-      u32 dynamic_addressable_register_count : 8;
+      u32 dynamic_addressable_register_count : 7;
+      /** draw_state::Alpha2BitOutputs::is_cut. */
+      u32 alpha_2bit_is_cut : 1;
       DepthStencilMode depth_stencil_mode : 2;
       /** A bit per render target, from draw_state::GetMinMaxSourceAlphaPremultiplyMasks. */
       u32 premultiply_color_by_source_alpha : xenos::kMaxColorRenderTargets;
       u32 premultiply_alpha_by_source_alpha : xenos::kMaxColorRenderTargets;
-      /**
-       * From draw_state::IsRT0DualSourceBlendNeeded. RT0 also outputs its source without the
-       * 16-bit fixed divide by 32 to o1 for SRC1 blend factors.
-       */
-      u32 rt0_dual_source_blend : 1;
+      /** RT0 outputs the source of its blend factors to o1 unless this is kNone. */
+      draw_state::RT0DualSource rt0_dual_source : 2;
       /**
        * A bit per render target, from draw_state::GetMinMaxSourceAlphaPremultiplyMasks. The
-       * pre-multiply takes the source alpha * 32, undoing the 16-bit fixed divide by 32.
+       * pre-multiply takes the source alpha * 32, undoing the 16-bit fixed divide by 32. Without a
+       * pre-multiply, the bit is the one of draw_state::Alpha2BitOutputs::targets.
        */
       u32 premultiply_source_alpha_fixed16_scaled : xenos::kMaxColorRenderTargets;
-      u32 : 1;
       u32 interpolators_flat : 1;
       u32 interpolators_smooth_centroid : 1;
     } pixel_rtv;
 
+    /** Without ROV, draw_state::Alpha2BitOutputs::targets. */
+    u32 GetAlpha2BitTargets() const {
+      return pixel_rtv.premultiply_source_alpha_fixed16_scaled &
+             ~(pixel_rtv.premultiply_color_by_source_alpha |
+               pixel_rtv.premultiply_alpha_by_source_alpha);
+    }
+    /** To be set after the pre-multiply fields and rt0_dual_source. */
+    void SetAlpha2BitOutputs(const draw_state::Alpha2BitOutputs& outputs) {
+      pixel_rtv.premultiply_source_alpha_fixed16_scaled |=
+          outputs.targets & ~(pixel_rtv.premultiply_color_by_source_alpha |
+                              pixel_rtv.premultiply_alpha_by_source_alpha);
+      pixel_rtv.alpha_2bit_is_cut = static_cast<u32>(outputs.is_cut);
+      if (outputs.rt0_dual_source != draw_state::RT0DualSource::kNone) {
+        pixel_rtv.rt0_dual_source = outputs.rt0_dual_source;
+      }
+    }
+
     /** Render targets 0 to this count - 1 can have a ROV format fixed at translation. */
-    static constexpr u32 kROVColorFormatRenderTargets = 3;
+    static constexpr u32 kROVColorFormatRenderTargets =
+        draw_state::kInterlockSpecializedRenderTargets;
 
     /** Format 8 is not an enumerator, so the codes of the valid formats are never 0. */
     static constexpr u32 EncodeROVColorFormat(xenos::ColorRenderTargetFormat format) {
@@ -644,19 +664,19 @@ class DXBCShaderTranslator : public ShaderTranslator {
                            u32 temp1_temp_component, u32 temp2_temp, u32 temp2_temp_component);
   /**
    * Converts a depth externally clamped to [0, 2) to 20e4 floating point in bits 0 to 23, rounding
-   * to nearest even or towards zero.
+   * to nearest with ties up or towards zero.
    *
    * Source and destination may be the same, the temporary must differ from both.
    *
    * @param f24_temp Temporary register receiving the 20e4 value.
    * @param f32_temp Temporary register holding the clamped float32 source.
    * @param temp_temp Scratch temporary register.
-   * @param round_to_nearest_even Whether to round to nearest even instead of towards zero.
+   * @param round_half_up Whether to round to nearest with ties up instead of towards zero.
    * @param remap_from_0_to_0_5 Whether the input has 0...1 pre remapped to 0...0.5.
    */
   static void PreClampedDepthTo20e4(dxbc::Assembler& a, u32 f24_temp, u32 f24_temp_component,
                                     u32 f32_temp, u32 f32_temp_component, u32 temp_temp,
-                                    u32 temp_temp_component, bool round_to_nearest_even,
+                                    u32 temp_temp_component, bool round_half_up,
                                     bool remap_from_0_to_0_5);
   /**
    * Converts the 20e4 number in bits [f24_shift, f24_shift + 24) to a 32 bit float.
@@ -855,6 +875,17 @@ class DXBCShaderTranslator : public ShaderTranslator {
    * clamp modes are in xenos::kUnnormalizedCoordinateClampModes, and the size for the others.
    */
   void LoadUnnormalizedCoordinateScale(u32 tfetch_index, u32 axes, u32 size_temp, u32 scale_temp);
+  /**
+   * Writes the getWeights results of axes of a fetch to system_temp_result_ with the integer steps
+   * of fetch::TexelCoordinateCodeEmitter.
+   *
+   * @param axes The axes to write, bits 0 to 2 for X to Z, none with IsWeightAlwaysZero.
+   * @param size_temp The uint sizes in guest texels. Those of scaled_axes are replaced.
+   * @param scaled_axes The axes with weights between the host texels of a resolution scaled
+   * texture.
+   */
+  void LoadTextureWeights(const ParsedTextureFetchInstruction& instr, u32 axes, u32 size_temp,
+                          u32 scaled_axes);
   /** The swizzles between the axes of a cube map and S, T and the major axis of its X, Y and Z. */
   static constexpr u32 kCubeFaceAxisSwizzles[] = {0b000110, 0b011000, 0b100100};
   /**
@@ -951,7 +982,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
   /** Without ROV, whether o1 is the second input of RT0's blend (dual-source blending). */
   bool IsRT0DualSourceBlendOutput() const {
     return !edram_rov_used_ && IsPixelShader() && !is_depth_only_pixel_shader_ &&
-           GetDXBCShaderModification().pixel_rtv.rt0_dual_source_blend &&
+           GetDXBCShaderModification().pixel_rtv.rt0_dual_source !=
+               draw_state::RT0DualSource::kNone &&
            GetCurrentShader().GetWritesColorTargets() == 0b1;
   }
   /** Without ROV, the color outputs of the pixel shader, with o1 for dual-source blending. */
@@ -963,6 +995,12 @@ class DXBCShaderTranslator : public ShaderTranslator {
   bool IsROVNoBlend() const {
     REX_ASSERT(edram_rov_used_);
     return GetDXBCShaderModification().pixel.rov_no_blend != 0;
+  }
+  /** Whether the ROV shader blends and stores the alpha of the format as the console does. */
+  bool IsROVAlpha2Bit(xenos::ColorRenderTargetFormat format) const {
+    REX_ASSERT(edram_rov_used_);
+    return GetDXBCShaderModification().pixel.rov_alpha_2bit != 0 &&
+           draw_state::IsAlpha2BitFormat(format);
   }
   /** Reports whether the ROV shader may test or write depth and stencil. */
   bool IsROVDepthStencilUsed() const {
@@ -1008,9 +1046,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
   void ROVUnpackColor(u32 rt_index, u32 packed_temp, u32 packed_temp_components, u32 color_temp,
                       u32 temp1, u32 temp1_component, u32 temp2, u32 temp2_component);
   /**
-   * Converts Xenos float16 with the extended range in the low 16 bits of components, with zeros
-   * above, to float32, as f16tof32 but with exponent 31 read as finite values. Pushes and pops two
-   * temporaries.
+   * Converts Xenos float16 with the extended range in the low 16 bits of components to float32
+   * with integer operations. Exponent 31 holds finite values, and denormals keep their values.
    *
    * @param dest_temp Temporary register receiving the float32 values, may be src_temp.
    * @param src_temp Temporary register holding the float16 values.
@@ -1029,10 +1066,11 @@ class DXBCShaderTranslator : public ShaderTranslator {
    * @param packed_temp_components Component of packed_temp where the packed color starts.
    * @param temp1 First scratch VGPR.
    * @param temp2 Second scratch VGPR.
+   * @param is_blended Whether the color is the result of a blend.
    */
   void ROVPackPreClampedColor(u32 rt_index, u32 color_temp, u32 packed_temp,
                               u32 packed_temp_components, u32 temp1, u32 temp1_component, u32 temp2,
-                              u32 temp2_component);
+                              u32 temp2_component, bool is_blended);
   /**
    * Emits `case` labels for color blend factors, generating the factor from src_temp.rgb and
    * dst_temp.rgb into factor_temp.rgb.
@@ -1243,6 +1281,14 @@ class DXBCShaderTranslator : public ShaderTranslator {
    */
   void EmitALUAdd(const dxbc::Dest& dest, const dxbc::Src& a, const dxbc::Src& b);
   void EmitALUMultiply(const dxbc::Dest& dest, const dxbc::Src& a, const dxbc::Src& b);
+  /** True in vertex shaders. Pixel shaders keep the host compare. */
+  bool FlushCompareOperands() const { return IsVertexShader(); }
+  /**
+   * Returns the value a compare reads for an operand. Where FlushCompareOperands is true, a
+   * denormal reads as a zero of its sign, as on the console, with the steps of alu_flush_code.h in
+   * temps of the emitter. An immediate is returned unchanged.
+   */
+  dxbc::Src ALUFlushCompareOperand(ALUCodeEmitter& emitter, const dxbc::Src& operand);
   void ProcessScalarAluOperation(const ParsedALUInstruction& instr,
                                  u8 memexport_em_potentially_written_before,
                                  bool& predicate_written);
@@ -1454,6 +1500,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
 
   /** The first binding is at t[SRVMainRegister::kBindfulTexturesStart] of SRVSpace::kMain. */
   std::vector<TextureBinding> texture_bindings_;
+  /** The fetch constants that a texture fetch of the shader filters, see IsFilteringForced. */
+  u32 forced_filtering_texture_mask_;
   std::unordered_map<u32, u32> texture_bindings_for_bindful_srv_indices_;
 
   u32 uav_count_;

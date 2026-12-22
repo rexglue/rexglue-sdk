@@ -25,10 +25,11 @@
 #include <rex/xenos/register.h>
 #include <rex/xenos/ucode.h>
 
+#include "cpu_code_emitter.h"
 #include "fake_title_context.h"
-#include "gpu/xenos/pipeline/shader/alu_precision.h"
-#include "gpu/xenos/pipeline/shader/alu_precision_code.h"
-#include "gpu/xenos/pipeline/shader/interpreter.h"
+#include "xenos/shader/alu_precision.h"
+#include "xenos/shader/alu_precision_code.h"
+#include "xenos/shader/interpreter.h"
 #include "test_memory.h"
 
 namespace {
@@ -38,6 +39,7 @@ using rex::i32;
 using rex::u32;
 using rex::u64;
 namespace alu = rex::gpu::alu;
+using rex::test::CPUCodeEmitter;
 using Scalar = rex::xenos::ucode::AluScalarOpcode;
 
 enum class Op : rex::u8 { kAdd, kAdds, kSubs, kSubsPrev, kAddsPrev, kMul, kMuls, kMulsPrev, kMad };
@@ -181,93 +183,6 @@ REX_TEST_CASE("Dot products give the console's results", "[gpu]") {
                        std::span(record.b).first(record.count)) == record.result);
   }
 }
-
-/**
- * Runs the shader code steps on the CPU. A zero's highest bit is -1 as SPIR-V FindUMsb gives it,
- * or 32 as 31 XOR DXBC firstbit_hi gives it.
- */
-class CPUCodeEmitter {
- public:
-  using Value = u32;
-
-  explicit CPUCodeEmitter(bool zero_highest_bit_32 = false)
-      : zero_highest_bit_32_(zero_highest_bit_32) {}
-
-  /** Whether a shift was by 32 or more, or a select was of a value that is not a bool. */
-  bool IsMisused() const { return misused_; }
-
-  Value Constant(u32 value) { return value; }
-  Value Int(alu::IntOp op, u32 a, u32 b) {
-    switch (op) {
-      case alu::IntOp::kAnd:
-        return a & b;
-      case alu::IntOp::kOr:
-        return a | b;
-      case alu::IntOp::kXor:
-        return a ^ b;
-      case alu::IntOp::kShiftLeft:
-        misused_ |= b >= 32;
-        return a << (b & 31);
-      case alu::IntOp::kShiftRight:
-        misused_ |= b >= 32;
-        return a >> (b & 31);
-      case alu::IntOp::kAdd:
-        return a + b;
-      case alu::IntOp::kSubtract:
-        return a - b;
-      case alu::IntOp::kMultiplyHigh:
-        return static_cast<u32>((u64{a} * b) >> 32);
-      case alu::IntOp::kMin:
-        return std::min(a, b);
-      case alu::IntOp::kMax:
-        return std::max(a, b);
-      case alu::IntOp::kSignedShiftRight:
-        misused_ |= b >= 32;
-        return static_cast<u32>(static_cast<i32>(a) >> (b & 31));
-      case alu::IntOp::kSignedMax:
-        return static_cast<u32>(std::max(static_cast<i32>(a), static_cast<i32>(b)));
-    }
-    return 0;
-  }
-  Value Compare(alu::IntCompare op, u32 a, u32 b) {
-    switch (op) {
-      case alu::IntCompare::kEqual:
-        return a == b;
-      case alu::IntCompare::kNotEqual:
-        return a != b;
-      case alu::IntCompare::kLess:
-        return a < b;
-      case alu::IntCompare::kGreater:
-        return a > b;
-      case alu::IntCompare::kSignedGreaterEqual:
-        return static_cast<i32>(a) >= static_cast<i32>(b);
-    }
-    return 0;
-  }
-  Value Select(u32 condition, u32 if_true, u32 if_false) {
-    misused_ |= condition > 1;
-    return condition ? if_true : if_false;
-  }
-  Value HighestBit(u32 value) const {
-    if (!value) {
-      return zero_highest_bit_32_ ? 32 : UINT32_MAX;
-    }
-    return 31 - static_cast<u32>(std::countl_zero(value));
-  }
-  Value Logical(alu::BoolOp op, u32 a, u32 b) {
-    switch (op) {
-      case alu::BoolOp::kAnd:
-        return a & b;
-      case alu::BoolOp::kOr:
-        return a | b;
-    }
-    return 0;
-  }
-
- private:
-  bool zero_highest_bit_32_;
-  bool misused_ = false;
-};
 
 REX_TEST_CASE("The shader code steps of sums and products give the console's results", "[gpu]") {
   for (const bool zero_highest_bit_32 : {false, true}) {

@@ -13,7 +13,9 @@
 
 #include <algorithm>
 #include <functional>
+#include <map>
 #include <set>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -160,6 +162,55 @@ REX_TEST_CASE("An instruction predicated on the result of setp_clr reads the pre
   CHECK(predicate_loads(Scalar::kAdds) == 1);
   CHECK(predicate_loads(Scalar::kSetpRstr) == 2);
   CHECK(predicate_loads(Scalar::kSetpClr) == 2);
+}
+
+REX_TEST_CASE("SPIR-V keeps the predicate of the vector operation when both operations write one",
+              "[gpu]") {
+  namespace detail = rex::test::ucode_corpus_detail;
+  using Scalar = rex::xenos::ucode::AluScalarOpcode;
+  using Vector = rex::xenos::ucode::AluVectorOpcode;
+  constexpr u32 kOpName = 5;
+  constexpr u32 kOpLoad = 61;
+  constexpr u32 kOpStore = 62;
+  constexpr u32 kOpLogicalAnd = 167;
+  // V for each store of the predicate of the vector operation and S for each other store.
+  const auto predicate_stores = [](Vector vector, Scalar scalar) {
+    const std::vector<u32> words = rex::test::TranslateSPIRV(detail::AssembleExecs(
+        {detail::Alu(vector, 1, false, 0b1111, {0, true}, {1, true}, {2, true}, scalar, 2, 0b0001),
+         detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 1)}));
+    u32 predicate = 0;
+    std::set<u32> vector_results;
+    // The predicate that each load gives, by the ID of the load.
+    std::map<u32, char> loads;
+    std::string stores;
+    ForEachInstruction(words, [&](u32 opcode, const u32* instruction, u32) {
+      if (opcode == kOpName &&
+          std::string_view(reinterpret_cast<const char*>(instruction + 2)) == "xe_var_predicate") {
+        predicate = instruction[1];
+      } else if (opcode == kOpLogicalAnd) {
+        vector_results.insert(instruction[2]);
+      } else if (opcode == kOpLoad && instruction[3] == predicate) {
+        loads[instruction[2]] = stores.empty() ? '0' : stores.back();
+      } else if (opcode == kOpStore && instruction[1] == predicate) {
+        const auto load = loads.find(instruction[2]);
+        stores += load != loads.end()                       ? load->second
+                  : vector_results.contains(instruction[2]) ? 'V'
+                                                            : 'S';
+      }
+    });
+    return stores;
+  };
+  for (const Vector vector :
+       {Vector::kSetpEqPush, Vector::kSetpNePush, Vector::kSetpGtPush, Vector::kSetpGePush}) {
+    CHECK(predicate_stores(vector, Scalar::kRetainPrev).ends_with("V"));
+    for (const Scalar scalar :
+         {Scalar::kSetpEq, Scalar::kSetpNe, Scalar::kSetpGt, Scalar::kSetpGe, Scalar::kSetpInv,
+          Scalar::kSetpPop, Scalar::kSetpClr, Scalar::kSetpRstr}) {
+      CAPTURE(static_cast<int>(vector), static_cast<int>(scalar));
+      CHECK(predicate_stores(vector, scalar).ends_with("VSV"));
+      CHECK(predicate_stores(Vector::kMax, scalar).ends_with("S"));
+    }
+  }
 }
 
 REX_TEST_CASE("Only pixel shaders demote in SPIR-V for a kill", "[gpu]") {

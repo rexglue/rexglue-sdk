@@ -20,7 +20,7 @@
 
 #include <rex/types.h>
 
-#include "gpu/xenos/pipeline/shader/alu_precision_code.h"
+#include "xenos/shader/alu_precision_code.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 
 namespace rex::gpu {
@@ -84,6 +84,10 @@ class SPIRVShaderTranslator::ALUCodeEmitter {
                                              GLSLstd450SMax, a, b);
     }
     return spv::NoResult;
+  }
+  /** The low 32 bits of the unsigned product. */
+  Value MultiplyLow(Value a, Value b) {
+    return builder_.createBinOp(spv::OpIMul, type_uint_, a, b);
   }
   Value Compare(alu::IntCompare op, Value a, Value b) {
     switch (op) {

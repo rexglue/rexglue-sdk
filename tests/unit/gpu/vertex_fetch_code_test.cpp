@@ -14,7 +14,7 @@
 
 #include <rex/types.h>
 
-#include "gpu/xenos/pipeline/shader/vertex_fetch_code.h"
+#include "xenos/shader/vertex_fetch_code.h"
 
 namespace {
 

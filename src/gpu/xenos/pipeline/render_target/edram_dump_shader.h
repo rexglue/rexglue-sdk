@@ -188,7 +188,7 @@ struct EDRAMDumpShaderOptions {
   /** Color only: whether 8_8_8_8_GAMMA is stored as linear R16G16B16A16_UNORM. */
   bool gamma_as_unorm16 = false;
 
-  /** Depth only: whether float24 conversion rounds to nearest even rather than truncating. */
+  /** Depth only: whether float24 conversion rounds to nearest, ties up, rather than truncating. */
   bool depth_float24_round = false;
 };
 
