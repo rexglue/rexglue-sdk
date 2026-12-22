@@ -11,9 +11,13 @@
 #pragma once
 
 #include <array>
+#include <bit>
+#include <utility>
 
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
+
+#include "xenos/shader/texture_border_code.h"
 
 namespace rex::gpu {
 
@@ -23,25 +27,10 @@ namespace rex::gpu {
  */
 constexpr std::array<f32, 4> GetTextureBorderColor(xenos::BorderColor border_color,
                                                    bool force_w_to_max) {
-  std::array<f32, 4> color = {};
-  switch (border_color) {
-    case xenos::BorderColor::k_ABGR_White:
-      color = {1.0f, 1.0f, 1.0f, 1.0f};
-      break;
-    case xenos::BorderColor::k_ACBYCR_Black:
-      color = {128.0f / 255.0f, 16.0f / 255.0f, 128.0f / 255.0f, 0.0f};
-      break;
-    case xenos::BorderColor::k_ACBCRY_Black:
-      color = {16.0f / 255.0f, 128.0f / 255.0f, 128.0f / 255.0f, 0.0f};
-      break;
-    default:
-      color = {0.0f, 0.0f, 0.0f, 0.0f};
-      break;
-  }
-  if (force_w_to_max) {
-    color[3] = 1.0f;
-  }
-  return color;
+  const std::array<u32, 4>& bits = fetch::kBorderColorBits[std::to_underlying(border_color)];
+  const u32 w = force_w_to_max ? fetch::kBorderColorBits[1][3] : bits[3];
+  return {std::bit_cast<f32>(bits[0]), std::bit_cast<f32>(bits[1]), std::bit_cast<f32>(bits[2]),
+          std::bit_cast<f32>(w)};
 }
 
 /** Host border colors that need no custom border color support. */

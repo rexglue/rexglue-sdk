@@ -35,6 +35,7 @@
 #include "fake_title_context.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "xenos/shader/interpreter.h"
+#include "xenos/shader/texture_border_code.h"
 #include "xenos/shader/vertex_fetch_code.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
 #include "gpu/xenos/xenos_settings.h"
@@ -983,6 +984,40 @@ REX_TEST_CASE("DXBC layers of stacked textures take the clamp mode and filters o
     cases.push_back({mode, -(1 << 30), -kInf});
   }
   run(3, cases);
+
+  // A point fetch outside the layers takes the bits of the console's border colors.
+  WARPTexture texture;
+  texture.depth_or_array_size = 2;
+  texture.slice_texel = [](u32, u32, u32, u32) { return Float4{1.0f, 1.0f, 1.0f, 1.0f}; };
+  std::vector<WARPDraw> draws;
+  for (u32 color = 0; color < 4; ++color) {
+    for (u32 force_alpha = 0; force_alpha < 2; ++force_alpha) {
+      WARPDraw draw;
+      draw.fetch = MakeFetch(1, 1);
+      draw.fetch.clamp_z = ClampMode::kClampToBorder;
+      draw.fetch.stacked = 1;
+      draw.fetch.size_2d.stack_depth = 1;
+      draw.fetch.border_color = static_cast<rex::xenos::BorderColor>(color);
+      draw.fetch.force_bc_w_to_max = force_alpha;
+      draw.constants[0] = {0.5f, 0.5f, 2.0f, 0.0f};
+      draws.push_back(draw);
+    }
+  }
+  FetchOptions fetch;
+  fetch.dimension = FetchOpDimension::k3DOrStacked;
+  const auto results = Draw(
+      device, corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
+      draws, 1, 1, &texture, Options());
+  for (u32 i = 0; i < draws.size(); ++i) {
+    const u32 color = i / 2;
+    const bool force_alpha = i % 2;
+    CAPTURE(color, force_alpha);
+    std::array<u32, 4> expected = rex::gpu::fetch::kBorderColorBits[color];
+    if (force_alpha) {
+      expected[3] = rex::gpu::fetch::kBorderColorBits[1][3];
+    }
+    CHECK(std::bit_cast<std::array<u32, 4>>(results[i][0]) == expected);
+  }
 }
 
 REX_TEST_CASE("DXBC 3D fetches filter the depth apart from the slices", "[gpu]") {

@@ -28,6 +28,7 @@
 #include "gpu/xenos/texture_border_color.h"
 #include "shader_translate_fixture.h"
 #include "ucode_corpus.h"
+#include "xenos/shader/texture_border_code.h"
 
 using rex::f32;
 using rex::u32;
@@ -40,6 +41,10 @@ using rex::xenos::BorderColor;
 namespace {
 
 using Color = std::array<f32, 4>;
+
+/** The 8 bit values 128 and 16 of video black as the console returns them. */
+constexpr f32 kVideo128 = std::bit_cast<f32>(u32{0x3F008100});
+constexpr f32 kVideo16 = std::bit_cast<f32>(u32{0x3D808000});
 
 constexpr BorderColor kBorderColors[] = {
     BorderColor::k_ABGR_Black,
@@ -153,9 +158,37 @@ REX_TEST_CASE("Border colors without ForceBCWToMax keep their own W", "[gpu]") {
   CHECK(GetTextureBorderColor(BorderColor::k_ABGR_Black, false) == Color{0.0f, 0.0f, 0.0f, 0.0f});
   CHECK(GetTextureBorderColor(BorderColor::k_ABGR_White, false) == Color{1.0f, 1.0f, 1.0f, 1.0f});
   CHECK(GetTextureBorderColor(BorderColor::k_ACBYCR_Black, false) ==
-        Color{128.0f / 255.0f, 16.0f / 255.0f, 128.0f / 255.0f, 0.0f});
+        Color{kVideo128, kVideo16, kVideo128, 0.0f});
   CHECK(GetTextureBorderColor(BorderColor::k_ACBCRY_Black, false) ==
-        Color{16.0f / 255.0f, 128.0f / 255.0f, 128.0f / 255.0f, 0.0f});
+        Color{kVideo16, kVideo128, kVideo128, 0.0f});
+}
+
+REX_TEST_CASE("Host border colors have the bits of the console's 8 bit border colors", "[gpu]") {
+  const auto expected_bits = [](u32 value) -> u32 {
+    switch (value) {
+      case 0:
+        return 0;
+      case 16:
+        return 0x3D808000;
+      case 128:
+        return 0x3F008100;
+      default:
+        return 0x3F800000;
+    }
+  };
+  for (BorderColor border_color : kBorderColors) {
+    for (bool force_w_to_max : {false, true}) {
+      const u32 index = std::to_underlying(border_color);
+      const Color color = GetTextureBorderColor(border_color, force_w_to_max);
+      for (u32 component = 0; component < 4; ++component) {
+        CAPTURE(index, force_w_to_max, component);
+        const u32 value = component == 3 && force_w_to_max
+                              ? 255
+                              : rex::gpu::fetch::kBorderColors8[index][component];
+        CHECK(std::bit_cast<u32>(color[component]) == expected_bits(value));
+      }
+    }
+  }
 }
 
 REX_TEST_CASE("ForceBCWToMax makes only the W of the border color white", "[gpu]") {
@@ -208,6 +241,6 @@ REX_TEST_CASE("The stacked texture layer border is built from float components",
 REX_TEST_CASE("The stacked texture layer border reads video black for the YCbCr border colors",
               "[gpu]") {
   const std::vector<u32> words = TranslateTextureFetch3D();
-  CHECK(HasFloatConstant(words, 128.0f / 255.0f));
-  CHECK(HasFloatConstant(words, 16.0f / 255.0f));
+  CHECK(HasFloatConstant(words, kVideo128));
+  CHECK(HasFloatConstant(words, kVideo16));
 }
