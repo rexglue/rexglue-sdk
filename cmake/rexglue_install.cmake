@@ -314,6 +314,7 @@ install(FILES docs/licenses/ProggyFonts/LICENSE DESTINATION ${_licenses}/ProggyF
 if (REXGLUE_GPU_D3D12)
   install(FILES docs/licenses/dxbc/LICENSE DESTINATION ${_licenses}/dxbc)
   install(FILES docs/licenses/dxc/LICENSE.TXT DESTINATION ${_licenses}/dxc)
+  install(FILES docs/licenses/fxaa/LICENSE DESTINATION ${_licenses}/fxaa)
 endif ()
 if (APPLE)
   install(

@@ -65,6 +65,7 @@ The license file of a part is in its folder under `thirdparty`. Where the Licens
 ## License Text Inside a Source File
 
 - tlsf, renderdoc and stb hold their license text in `tlsf.h`, `renderdoc_app.h` and at the end of `stb_image.h`. The files in `docs/licenses` are those lines, unchanged.
+- `fxaa.hlsli` in `src/gpu/xenos/shaders` is a changed copy of NVIDIA FXAA 3.11 with its BSD-3-Clause license text. `rexgpu-xenos-d3d12` includes the compiled shaders, and the text is in `docs/licenses/fxaa`.
 - `DXBCChecksum.cpp` contains the RSA Data Security, Inc. MD5 Message Digest Algorithm, and its RSA notice stays in the file.
 - pe carries only the Microsoft copyright line of `pe_image.h`, with no terms.
 
@@ -80,4 +81,4 @@ The `rexglue` tool is distributed under GPL 2.0 or later, because it includes th
 ## Other Remarks
 
 - dxc holds two headers of DirectXShaderCompiler. Its README gives the commit and the license.
-- On macOS the install copies the Vulkan loader and MoltenVK from the Vulkan SDK, with their license texts. On other platforms the Vulkan SDK is a build requirement only.
+- On macOS the install copies the Vulkan loader and MoltenVK from the Vulkan SDK, with their license texts. A build on another platform does not need the Vulkan SDK.
