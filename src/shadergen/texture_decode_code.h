@@ -412,19 +412,14 @@ class TexelDecodeCodeEmitter {
   }
 
   /**
-   * Emits the decode of a float16 channel of an EXPAND format (TextureDecodeClass::kExpand).
-   *
-   * The value of the float16, with exponent 31 as a normal exponent, times 65536 is cut toward
-   * zero and limited to the signed 32 bit range. Its 32 bits U are a fixed point channel. Integer
-   * number mode gives s / 65536, and fraction number mode gives U / (2^32 - 1), or s / (2^31 - 1)
-   * clamped to -1 for a signed or biased channel, each cut toward zero to float32.
+   * Emits the fixed point value of a float16 channel of an EXPAND format. The value of the
+   * float16, with exponent 31 as a normal exponent, times 65536 is cut toward zero and limited to
+   * the signed 32 bit range.
    *
    * @param channel The 16 bits of the channel.
-   * @param sign The sign mode of the component.
-   * @param number_mode The number mode of the fetch constant.
-   * @return The float32 bits of the component.
+   * @return The 32 bits of the fixed point value, in two's complement.
    */
-  Value Expand(Value channel, Value sign, Value number_mode) {
+  Value ExpandToFixed(Value channel) {
     const Value stored_mantissa = With(alu::IntOp::kAnd, channel, 0x3FF);
     const Value exponent_at_0 = With(alu::IntOp::kShiftRight, channel, 10);
     const Value stored_exponent = With(alu::IntOp::kAnd, exponent_at_0, 31);
@@ -451,8 +446,25 @@ class TexelDecodeCodeEmitter {
     const Value positive = With(alu::IntOp::kMin, any_magnitude, 0x7FFFFFFF);
     const Value negative = e_.Int(alu::IntOp::kSubtract, zero, any_magnitude);
     const Value is_half_negative = IsWith(alu::IntCompare::kGreater, channel, 0x7FFF);
-    const Value fixed_point = e_.Select(is_half_negative, negative, positive);
+    return e_.Select(is_half_negative, negative, positive);
+  }
 
+  /**
+   * Emits the decode of a float16 channel of an EXPAND format (TextureDecodeClass::kExpand).
+   *
+   * The 32 bits U of ExpandToFixed are a fixed point channel. Integer number mode gives s / 65536,
+   * and fraction number mode gives U / (2^32 - 1), or s / (2^31 - 1) clamped to -1 for a signed or
+   * biased channel, each cut toward zero to float32.
+   *
+   * @param channel The 16 bits of the channel.
+   * @param sign The sign mode of the component.
+   * @param number_mode The number mode of the fetch constant.
+   * @return The float32 bits of the component.
+   */
+  Value Expand(Value channel, Value sign, Value number_mode) {
+    const Value zero = e_.Constant(0);
+    const Value lowest = e_.Constant(UINT32_C(0x80000000));
+    const Value fixed_point = ExpandToFixed(channel);
     const SignValue value = GetSignValue(fixed_point, lowest, sign);
     const Value integer_base = e_.Constant(kUnitExponentBase - 16);
     const Value integer_magnitude = Truncate(value.magnitude, integer_base);

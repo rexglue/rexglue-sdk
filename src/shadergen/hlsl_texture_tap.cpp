@@ -423,6 +423,14 @@ class BlendCalls {
     const std::array<Value, 6> arguments = {operand, weight, component, width, sign, number_mode};
     return e_.Call("rexBlendLane16", arguments);
   }
+  Value Lane32(std::span<const Value, 4> operands, std::span<const Value, 4> weights, Value width,
+               Value sign, Value integer_bits, Value number_mode) {
+    const std::string operand = GetVector(operands);
+    const std::string weight = GetVector(weights);
+    const std::array<Value, 6> arguments = {operand, weight,       width,
+                                            sign,    integer_bits, number_mode};
+    return e_.Call("rexBlendLane32", arguments);
+  }
   Value Code(std::span<const Value, 4> operands, std::span<const Value, 4> weights) {
     const std::string operand = GetVector(operands);
     const std::string weight = GetVector(weights);
@@ -508,6 +516,13 @@ std::string RenderBlendFunctions() {
       [](Emitter& e) {
         return Lanes(e).Lane16(kOperands, kWeights, Value("component"), Value("width"),
                                Value("sign"), Value("numberMode"));
+      });
+  out += RenderBlendFunction(
+      "uint rexBlendLane32(uint4 operand, uint4 weight, uint width, uint sign, uint integerBits, "
+      "uint numberMode)",
+      [](Emitter& e) {
+        return Lanes(e).Lane32(kOperands, kWeights, Value("width"), Value("sign"),
+                               Value("integerBits"), Value("numberMode"));
       });
   out += RenderBlendFunction("uint rexBlendCode(uint4 operand, uint4 weight)", [](Emitter& e) {
     return fetch::CodeBlendCodeEmitter(e).Blend(kOperands, kWeights, kWeightBits);

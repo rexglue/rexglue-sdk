@@ -131,6 +131,11 @@ inline bool HasOwnPointRule(const gpu::fetch::TextureFormatRow& row, u32 sign, u
     case TextureDecodeClass::kDXT5A:
     case TextureDecodeClass::kCTX1:
       return !is_gamma && (number_mode || sign == 2);
+    case TextureDecodeClass::kFixed24:
+    case TextureDecodeClass::kFixed32:
+      return is_gamma;
+    case TextureDecodeClass::kExpand:
+      return !number_mode;
     default:
       return false;
   }

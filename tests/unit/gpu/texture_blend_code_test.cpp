@@ -794,6 +794,13 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE(
+    "T-BLEND32 the bilinear blend steps give the console's fetches of channels of 24 and 32 bits "
+    "and of the EXPAND formats",
+    "[gpu]") {
+  ScoreBlendRecords("T-BLEND32", true);
+}
+
+REX_TEST_CASE(
     "T-BLEND8 and T-BLEND16 the decode steps give the console's point fetches of the block formats "
     "in the gamma sign mode",
     "[gpu]") {

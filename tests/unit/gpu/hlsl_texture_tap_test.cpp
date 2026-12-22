@@ -215,6 +215,13 @@ REX_TEST_CASE("The reference header holds the blend functions generated from the
         return lanes.Lane16(operands, weights, Value("component"), Value("width"), Value("sign"),
                             Value("numberMode"));
       });
+  check_lanes(
+      "uint rexBlendLane32(uint4 operand, uint4 weight, uint width, uint sign, uint integerBits, "
+      "uint numberMode)",
+      [&](auto& lanes) {
+        return lanes.Lane32(operands, weights, Value("width"), Value("sign"), Value("integerBits"),
+                            Value("numberMode"));
+      });
   {
     std::string lines;
     Emitter e(lines);
