@@ -98,6 +98,27 @@ class TexelDecodeCodeEmitter {
   };
 
   /**
+   * True when the texels of a decode class are in blocks of 4 by 4.
+   *
+   * @param decode_class The decode class of a format.
+   * @return True for a block class.
+   */
+  static constexpr bool IsBlockClass(TextureDecodeClass decode_class) {
+    switch (decode_class) {
+      case TextureDecodeClass::kDXT1:
+      case TextureDecodeClass::kDXT3:
+      case TextureDecodeClass::kDXT5:
+      case TextureDecodeClass::kDXN:
+      case TextureDecodeClass::kDXT3A:
+      case TextureDecodeClass::kDXT5A:
+      case TextureDecodeClass::kCTX1:
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /**
    * Creates the decode steps for an emitter.
    *
    * @param emitter Receives the steps. It outlives this object.
@@ -469,22 +490,6 @@ class TexelDecodeCodeEmitter {
 
   /** The float32 bits of 1. */
   static constexpr u32 kOne = UINT32_C(0x3F800000);
-
-  /** True for a class of a format of 4 by 4 texel blocks. */
-  static constexpr bool IsBlockClass(TextureDecodeClass decode_class) {
-    switch (decode_class) {
-      case TextureDecodeClass::kDXT1:
-      case TextureDecodeClass::kDXT3:
-      case TextureDecodeClass::kDXT5:
-      case TextureDecodeClass::kDXN:
-      case TextureDecodeClass::kDXT3A:
-      case TextureDecodeClass::kDXT5A:
-      case TextureDecodeClass::kCTX1:
-        return true;
-      default:
-        return false;
-    }
-  }
 
   /** The exponent base that Truncate takes for a whole number. */
   static constexpr u32 kUnitExponentBase = 127 - 1;
