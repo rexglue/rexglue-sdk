@@ -68,6 +68,9 @@ inline constexpr std::array<TextureFetchField, 2> kTextureVolumeFilterFields = {
     {{4, 0, 1}, {4, 1, 1}}};
 /** The lowest and the highest mip level. */
 inline constexpr std::array<TextureFetchField, 2> kTextureMipLimitFields = {{{4, 2, 4}, {4, 6, 4}}};
+/** The bits that turn the anisotropic taps on for the magnification and the minification filter. */
+inline constexpr std::array<TextureFetchField, 2> kTextureAnisoWalkFields = {
+    {{4, 10, 1}, {4, 11, 1}}};
 /** The LOD bias in 32nds. */
 inline constexpr TextureFetchField kTextureLODBiasField = {4, 12, 10, true};
 /** The exponent bias of the horizontal and of the vertical gradient. The console ignores both. */
@@ -75,6 +78,11 @@ inline constexpr std::array<TextureFetchField, 2> kTextureGradientBiasFields = {
     {{4, 22, 5, true}, {4, 27, 5, true}}};
 /** The border color, and the bit that forces the alpha of the border to 1. */
 inline constexpr std::array<TextureFetchField, 2> kTextureBorderFields = {{{5, 0, 2}, {5, 2, 1}}};
+/** The part of a mip level that the blend of two levels leaves out, as TextureLODCodeEmitter reads
+ * it. */
+inline constexpr TextureFetchField kTextureTrilinearThresholdField = {5, 3, 2};
+/** The anisotropy bias in eighths of a level, read as an unsigned value. */
+inline constexpr TextureFetchField kTextureAnisoBiasField = {5, 5, 4};
 /** The data dimension. 0 is 1D, 1 is 2D or stacked, 2 is 3D and 3 is a cube. */
 inline constexpr TextureFetchField kTextureDimensionField = {5, 9, 2};
 

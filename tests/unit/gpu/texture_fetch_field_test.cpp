@@ -112,11 +112,15 @@ REX_TEST_CASE("The fetch constant field steps read every field of a texture fetc
     check(fetch::kTextureVolumeFilterFields[1], constant.vol_min_filter);
     check(fetch::kTextureMipLimitFields[0], constant.mip_min_level);
     check(fetch::kTextureMipLimitFields[1], constant.mip_max_level);
+    check(fetch::kTextureAnisoWalkFields[0], constant.mag_aniso_walk);
+    check(fetch::kTextureAnisoWalkFields[1], constant.min_aniso_walk);
     check(fetch::kTextureLODBiasField, AsWord(constant.lod_bias));
     check(fetch::kTextureGradientBiasFields[0], AsWord(constant.grad_exp_adjust_h));
     check(fetch::kTextureGradientBiasFields[1], AsWord(constant.grad_exp_adjust_v));
     check(fetch::kTextureBorderFields[0], static_cast<u32>(constant.border_color));
     check(fetch::kTextureBorderFields[1], constant.force_bc_w_to_max);
+    check(fetch::kTextureTrilinearThresholdField, constant.tri_clamp);
+    check(fetch::kTextureAnisoBiasField, AsWord(constant.aniso_bias) & 15);
     check(fetch::kTextureDimensionField, static_cast<u32>(constant.dimension));
     mismatches +=
         static_cast<u32>(fetch::EmitTextureFetchSize(e, words[2], fetch::kTextureSize2DFields[1]) !=
