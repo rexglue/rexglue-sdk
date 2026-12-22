@@ -23,6 +23,7 @@
 #include "xenos/physical_memory.h"
 #include "gpu/xenos/pipeline/shader/spirv_alu_code_emitter.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
+#include "xenos/shader/texture_fetch_field.h"
 #include "xenos/shader/vertex_fetch_code.h"
 #include "gpu/xenos/texture_border_color.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
@@ -737,7 +738,8 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
           spv::NoPrecision);
       spv::Id data_dimension =
           builder_->createTriOp(spv::OpBitFieldUExtract, type_uint, fetch_constant_word_5,
-                                builder_->makeUintConstant(9), builder_->makeUintConstant(2));
+                                builder_->makeUintConstant(fetch::kTextureDimensionField.offset),
+                                builder_->makeUintConstant(fetch::kTextureDimensionField.width));
       data_is_3d = builder_->createBinOp(
           spv::OpIEqual, type_bool, data_dimension,
           builder_->makeUintConstant(static_cast<unsigned int>(xenos::DataDimension::k3D)));
@@ -757,9 +759,10 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
       switch (instr.dimension) {
         case xenos::FetchOpDimension::k1D: {
           if (size_needed_components & 0b1) {
-            size[0] = builder_->createTriOp(
-                spv::OpBitFieldUExtract, type_uint, fetch_constant_word_2, const_uint_0_,
-                builder_->makeUintConstant(xenos::kTexture1DMaxWidthLog2));
+            size[0] =
+                builder_->createTriOp(spv::OpBitFieldUExtract, type_uint, fetch_constant_word_2,
+                                      builder_->makeUintConstant(fetch::kTextureSize1DField.offset),
+                                      builder_->makeUintConstant(fetch::kTextureSize1DField.width));
           }
           REX_ASSERT((size_needed_components & 0b110) == 0);
         } break;
@@ -767,52 +770,52 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
         case xenos::FetchOpDimension::kCube: {
           if (size_needed_components & 0b1) {
             size[0] = builder_->createTriOp(
-                spv::OpBitFieldUExtract, type_uint, fetch_constant_word_2, const_uint_0_,
-                builder_->makeUintConstant(xenos::kTexture2DCubeMaxWidthHeightLog2));
+                spv::OpBitFieldUExtract, type_uint, fetch_constant_word_2,
+                builder_->makeUintConstant(fetch::kTextureSize2DFields[0].offset),
+                builder_->makeUintConstant(fetch::kTextureSize2DFields[0].width));
           }
           if (size_needed_components & 0b10) {
-            spv::Id width_height_bit_count =
-                builder_->makeUintConstant(xenos::kTexture2DCubeMaxWidthHeightLog2);
-            size[1] =
-                builder_->createTriOp(spv::OpBitFieldUExtract, type_uint, fetch_constant_word_2,
-                                      width_height_bit_count, width_height_bit_count);
+            size[1] = builder_->createTriOp(
+                spv::OpBitFieldUExtract, type_uint, fetch_constant_word_2,
+                builder_->makeUintConstant(fetch::kTextureSize2DFields[1].offset),
+                builder_->makeUintConstant(fetch::kTextureSize2DFields[1].width));
           }
           REX_ASSERT((size_needed_components & 0b100) == 0);
         } break;
         case xenos::FetchOpDimension::k3DOrStacked: {
           if (size_needed_components & 0b1) {
             spv::Id size_3d = builder_->createTriOp(
-                spv::OpBitFieldUExtract, type_uint, fetch_constant_word_2, const_uint_0_,
-                builder_->makeUintConstant(xenos::kTexture3DMaxWidthHeightLog2));
+                spv::OpBitFieldUExtract, type_uint, fetch_constant_word_2,
+                builder_->makeUintConstant(fetch::kTextureSize3DFields[0].offset),
+                builder_->makeUintConstant(fetch::kTextureSize3DFields[0].width));
             spv::Id size_2d = builder_->createTriOp(
-                spv::OpBitFieldUExtract, type_uint, fetch_constant_word_2, const_uint_0_,
-                builder_->makeUintConstant(xenos::kTexture2DCubeMaxWidthHeightLog2));
+                spv::OpBitFieldUExtract, type_uint, fetch_constant_word_2,
+                builder_->makeUintConstant(fetch::kTextureSize2DFields[0].offset),
+                builder_->makeUintConstant(fetch::kTextureSize2DFields[0].width));
             REX_ASSERT(data_is_3d != spv::NoResult);
             size[0] = builder_->createTriOp(spv::OpSelect, type_uint, data_is_3d, size_3d, size_2d);
           }
           if (size_needed_components & 0b10) {
-            spv::Id width_height_bit_count_3d =
-                builder_->makeUintConstant(xenos::kTexture3DMaxWidthHeightLog2);
-            spv::Id size_3d =
-                builder_->createTriOp(spv::OpBitFieldUExtract, type_uint, fetch_constant_word_2,
-                                      width_height_bit_count_3d, width_height_bit_count_3d);
-            spv::Id width_height_bit_count_2d =
-                builder_->makeUintConstant(xenos::kTexture2DCubeMaxWidthHeightLog2);
-            spv::Id size_2d =
-                builder_->createTriOp(spv::OpBitFieldUExtract, type_uint, fetch_constant_word_2,
-                                      width_height_bit_count_2d, width_height_bit_count_2d);
+            spv::Id size_3d = builder_->createTriOp(
+                spv::OpBitFieldUExtract, type_uint, fetch_constant_word_2,
+                builder_->makeUintConstant(fetch::kTextureSize3DFields[1].offset),
+                builder_->makeUintConstant(fetch::kTextureSize3DFields[1].width));
+            spv::Id size_2d = builder_->createTriOp(
+                spv::OpBitFieldUExtract, type_uint, fetch_constant_word_2,
+                builder_->makeUintConstant(fetch::kTextureSize2DFields[1].offset),
+                builder_->makeUintConstant(fetch::kTextureSize2DFields[1].width));
             REX_ASSERT(data_is_3d != spv::NoResult);
             size[1] = builder_->createTriOp(spv::OpSelect, type_uint, data_is_3d, size_3d, size_2d);
           }
           if (size_needed_components & 0b100) {
             spv::Id size_3d = builder_->createTriOp(
                 spv::OpBitFieldUExtract, type_uint, fetch_constant_word_2,
-                builder_->makeUintConstant(xenos::kTexture3DMaxWidthHeightLog2 * 2),
-                builder_->makeUintConstant(xenos::kTexture3DMaxDepthLog2));
+                builder_->makeUintConstant(fetch::kTextureSize3DFields[2].offset),
+                builder_->makeUintConstant(fetch::kTextureSize3DFields[2].width));
             spv::Id size_2d = builder_->createTriOp(
                 spv::OpBitFieldUExtract, type_uint, fetch_constant_word_2,
-                builder_->makeUintConstant(xenos::kTexture2DCubeMaxWidthHeightLog2 * 2),
-                builder_->makeUintConstant(xenos::kTexture2DMaxStackDepthLog2));
+                builder_->makeUintConstant(fetch::kTextureSize2DFields[2].offset),
+                builder_->makeUintConstant(fetch::kTextureSize2DFields[2].width));
             REX_ASSERT(data_is_3d != spv::NoResult);
             size[2] = builder_->createTriOp(spv::OpSelect, type_uint, data_is_3d, size_3d, size_2d);
           }
@@ -835,13 +838,16 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
             builder_->createAccessChain(spv::StorageClassUniform, uniform_fetch_constants_,
                                         id_vector_temp_),
             spv::NoPrecision);
-        locked_mip_level =
-            builder_->createTriOp(spv::OpBitFieldUExtract, type_uint, fetch_constant_word_4_mips,
-                                  builder_->makeUintConstant(2), builder_->makeUintConstant(4));
+        locked_mip_level = builder_->createTriOp(
+            spv::OpBitFieldUExtract, type_uint, fetch_constant_word_4_mips,
+            builder_->makeUintConstant(fetch::kTextureMipLimitFields[0].offset),
+            builder_->makeUintConstant(fetch::kTextureMipLimitFields[0].width));
         mip_locked = builder_->createBinOp(
             spv::OpIEqual, type_bool, locked_mip_level,
-            builder_->createTriOp(spv::OpBitFieldUExtract, type_uint, fetch_constant_word_4_mips,
-                                  builder_->makeUintConstant(6), builder_->makeUintConstant(4)));
+            builder_->createTriOp(
+                spv::OpBitFieldUExtract, type_uint, fetch_constant_word_4_mips,
+                builder_->makeUintConstant(fetch::kTextureMipLimitFields[1].offset),
+                builder_->makeUintConstant(fetch::kTextureMipLimitFields[1].width)));
       }
       {
         u32 size_remaining_components = size_needed_components;
@@ -910,7 +916,8 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
         }
         spv::Id clamp_mode = builder_->createTriOp(
             spv::OpBitFieldUExtract, type_uint, fetch_constant_word_0,
-            builder_->makeUintConstant(10 + 3 * i), builder_->makeUintConstant(3));
+            builder_->makeUintConstant(fetch::kTextureClampModeFields[i].offset),
+            builder_->makeUintConstant(fetch::kTextureClampModeFields[i].width));
         spv::Id is_in_texels = builder_->createBinOp(
             spv::OpINotEqual, type_bool,
             builder_->createBinOp(
@@ -1281,9 +1288,10 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
             spv::OpFMul, type_float,
             builder_->createUnaryOp(
                 spv::OpConvertSToF, type_float,
-                builder_->createTriOp(spv::OpBitFieldSExtract, type_int,
-                                      fetch_constant_word_4_signed, builder_->makeUintConstant(12),
-                                      builder_->makeUintConstant(10))),
+                builder_->createTriOp(
+                    spv::OpBitFieldSExtract, type_int, fetch_constant_word_4_signed,
+                    builder_->makeUintConstant(fetch::kTextureLODBiasField.offset),
+                    builder_->makeUintConstant(fetch::kTextureLODBiasField.width))),
             builder_->makeFloatConstant(1.0f / 32.0f));
         // A vertex shader's computed LOD without register gradients is that of zero gradients,
         // which the register LOD doesn't bias.
@@ -1301,18 +1309,19 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
         spv::Id gradients_h = spv::NoResult, gradients_v = spv::NoResult;
         if (use_computed_lod) {
           // The gradient exponent biases of word 4 scale each axis's gradients by a power of 2.
-          auto gradient_scale = [&](u32 exp_adjust_offset) {
+          auto gradient_scale = [&](const fetch::TextureFetchField& field) {
             spv::Id exp_adjust = builder_->createUnaryOp(
                 spv::OpConvertSToF, type_float,
-                builder_->createTriOp(
-                    spv::OpBitFieldSExtract, type_int, fetch_constant_word_4_signed,
-                    builder_->makeUintConstant(exp_adjust_offset), builder_->makeUintConstant(5)));
+                builder_->createTriOp(spv::OpBitFieldSExtract, type_int,
+                                      fetch_constant_word_4_signed,
+                                      builder_->makeUintConstant(field.offset),
+                                      builder_->makeUintConstant(field.width)));
             return builder_->CreateUnaryBuiltinCall(
                 type_float, ext_inst_glsl_std_450_, GLSLstd450Exp2,
                 builder_->CreateNoContractionBinOp(spv::OpFAdd, type_float, lod, exp_adjust));
           };
-          spv::Id lod_gradient_scale_h = gradient_scale(22);
-          spv::Id lod_gradient_scale_v = gradient_scale(27);
+          spv::Id lod_gradient_scale_h = gradient_scale(fetch::kTextureGradientBiasFields[0]);
+          spv::Id lod_gradient_scale_v = gradient_scale(fetch::kTextureGradientBiasFields[1]);
           auto normalize_gradient = [&](spv::Id gradient, u32 axis) {
             REX_ASSERT(size[axis] != spv::NoResult && unnormalized_scale[axis] != spv::NoResult);
             return builder_->CreateNoContractionBinOp(
@@ -1590,9 +1599,10 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
             auto clamp_mode_bits_equal = [&](u32 mask, u32 bits) {
               spv::Id is_equal = builder_->createBinOp(
                   spv::OpIEqual, type_bool,
-                  builder_->createBinOp(spv::OpBitwiseAnd, type_uint, fetch_constant_word_0,
-                                        builder_->makeUintConstant(mask << (10 + i * 3))),
-                  builder_->makeUintConstant(bits << (10 + i * 3)));
+                  builder_->createBinOp(
+                      spv::OpBitwiseAnd, type_uint, fetch_constant_word_0,
+                      builder_->makeUintConstant(mask << fetch::kTextureClampModeFields[i].offset)),
+                  builder_->makeUintConstant(bits << fetch::kTextureClampModeFields[i].offset));
               // The clamp mode of the layers of a stacked texture is applied to their indices.
               return i == 2
                          ? builder_->createBinOp(spv::OpLogicalAnd, type_bool, is_equal, data_is_3d)
@@ -1641,10 +1651,10 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
           REX_ASSERT(data_is_3d != spv::NoResult && size[2] != spv::NoResult);
           const bool vol_filter_always_linear = instr.IsVolumeFilterAlwaysLinear();
           const bool vol_filter_always_point = instr.IsVolumeFilterAlwaysPoint();
-          auto extract = [&](spv::Id word, u32 offset, u32 count) {
+          auto extract = [&](spv::Id word, const fetch::TextureFetchField& field) {
             return builder_->createTriOp(spv::OpBitFieldUExtract, type_uint, word,
-                                         builder_->makeUintConstant(offset),
-                                         builder_->makeUintConstant(count));
+                                         builder_->makeUintConstant(field.offset),
+                                         builder_->makeUintConstant(field.width));
           };
           spv::Id vol_filter_is_linear = spv::NoResult;
           spv::Id vol_lod = lod;
@@ -1663,20 +1673,21 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
             }
             if (!vol_filter_always_point) {
               // VolMagFilter and VolMinFilter in bits 0 and 1 of word 4.
-              auto filter_is_linear = [&](xenos::TextureFilter filter, u32 bit) {
+              auto filter_is_linear = [&](xenos::TextureFilter filter,
+                                          const fetch::TextureFetchField& field) {
                 return filter == xenos::TextureFilter::kUseFetchConst
                            ? builder_->createBinOp(
                                  spv::OpINotEqual, type_bool,
                                  builder_->createBinOp(
                                      spv::OpBitwiseAnd, type_uint, fetch_constant_word_4,
-                                     builder_->makeUintConstant(UINT32_C(1) << bit)),
+                                     builder_->makeUintConstant(UINT32_C(1) << field.offset)),
                                  const_uint_0_)
                            : builder_->makeBoolConstant(filter == xenos::TextureFilter::kLinear);
               };
-              spv::Id vol_min_filter_is_linear =
-                  filter_is_linear(instr.attributes.vol_min_filter, 1);
-              spv::Id vol_mag_filter_is_linear =
-                  filter_is_linear(instr.attributes.vol_mag_filter, 0);
+              spv::Id vol_min_filter_is_linear = filter_is_linear(
+                  instr.attributes.vol_min_filter, fetch::kTextureVolumeFilterFields[1]);
+              spv::Id vol_mag_filter_is_linear = filter_is_linear(
+                  instr.attributes.vol_mag_filter, fetch::kTextureVolumeFilterFields[0]);
               vol_filter_is_linear = builder_->createTriOp(
                   spv::OpSelect, type_bool,
                   builder_->createBinOp(spv::OpFOrdGreaterThan, type_bool, vol_lod, const_float_0),
@@ -1691,14 +1702,16 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
             if (!vol_filter_always_linear) {
               // The host filters the depth like the other axes, so the center of the slice in the
               // nearest of the levels in bits 2:5 to 6:9 of word 4 if it's point sampled.
-              spv::Id mip_min_level = builder_->createUnaryOp(spv::OpConvertUToF, type_float,
-                                                              extract(fetch_constant_word_4, 2, 4));
+              spv::Id mip_min_level = builder_->createUnaryOp(
+                  spv::OpConvertUToF, type_float,
+                  extract(fetch_constant_word_4, fetch::kTextureMipLimitFields[0]));
               spv::Id level = mip_min_level;
               if (instr.attributes.mip_filter != xenos::TextureFilter::kBaseMap) {
                 spv::Id mip_max_level = builder_->CreateBinBuiltinCall(
                     type_float, ext_inst_glsl_std_450_, GLSLstd450NMax,
-                    builder_->createUnaryOp(spv::OpConvertUToF, type_float,
-                                            extract(fetch_constant_word_4, 6, 4)),
+                    builder_->createUnaryOp(
+                        spv::OpConvertUToF, type_float,
+                        extract(fetch_constant_word_4, fetch::kTextureMipLimitFields[1])),
                     mip_min_level);
                 level = builder_->CreateUnaryBuiltinCall(
                     type_float, ext_inst_glsl_std_450_, GLSLstd450Floor,
@@ -1711,11 +1724,11 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                 if (instr.attributes.mip_filter == xenos::TextureFilter::kUseFetchConst) {
                   level = builder_->createTriOp(
                       spv::OpSelect, type_float,
-                      builder_->createBinOp(spv::OpIEqual, type_bool,
-                                            extract(fetch_constant_word_3, kTextureMipFilterShift,
-                                                    kTextureMipFilterBits),
-                                            builder_->makeUintConstant(std::to_underlying(
-                                                xenos::TextureFilter::kBaseMap))),
+                      builder_->createBinOp(
+                          spv::OpIEqual, type_bool,
+                          extract(fetch_constant_word_3, fetch::kTextureFilterFields[2]),
+                          builder_->makeUintConstant(
+                              std::to_underlying(xenos::TextureFilter::kBaseMap))),
                       mip_min_level, level);
                 }
               }
@@ -1785,7 +1798,8 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                   spv::NoPrecision);
             };
             // The clamp mode of Z in bits 16:18 of word 0. The host clamps to the edge.
-            spv::Id layer_clamp_mode = extract(load_fetch_constant_word(0), 16, 3);
+            spv::Id layer_clamp_mode =
+                extract(load_fetch_constant_word(0), fetch::kTextureClampModeFields[2]);
             // Modes 6 and 7 take the border, and modes 4 and 5 too with linear filtering.
             spv::Id layer_border_clamp_mode =
                 builder_->makeUintConstant(std::to_underlying(xenos::ClampMode::kClampToBorder));
@@ -1956,13 +1970,15 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
             spv::Id layer_0_coordinate = address_layer(layer_0);
             spv::Id layer_fetch_constant_word_5 = load_fetch_constant_word(5);
             spv::Id layer_border_color_index = builder_->createTriOp(
-                spv::OpBitFieldUExtract, type_uint, layer_fetch_constant_word_5, const_uint_0_,
-                builder_->makeUintConstant(2));
+                spv::OpBitFieldUExtract, type_uint, layer_fetch_constant_word_5,
+                builder_->makeUintConstant(fetch::kTextureBorderFields[0].offset),
+                builder_->makeUintConstant(fetch::kTextureBorderFields[0].width));
             // ForceBCWToMax makes W white.
             spv::Id layer_border_w_is_max = builder_->createBinOp(
                 spv::OpINotEqual, type_bool,
                 builder_->createBinOp(spv::OpBitwiseAnd, type_uint, layer_fetch_constant_word_5,
-                                      builder_->makeUintConstant(UINT32_C(1) << 2)),
+                                      builder_->makeUintConstant(
+                                          UINT32_C(1) << fetch::kTextureBorderFields[1].offset)),
                 const_uint_0_);
             spv::Id layer_border_is_white = builder_->createBinOp(
                 spv::OpIEqual, type_bool, layer_border_color_index, builder_->makeUintConstant(1));
@@ -2266,16 +2282,18 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                                  instr.IsPointSamplingPossible(use_computed_lod),
                                  used_result_nonzero_components, result);
 
-        spv::Id exponent_bias =
-            builder_->createTriOp(spv::OpBitFieldSExtract, type_int, fetch_constant_word_3_signed,
-                                  builder_->makeUintConstant(13), builder_->makeUintConstant(6));
+        spv::Id exponent_bias = builder_->createTriOp(
+            spv::OpBitFieldSExtract, type_int, fetch_constant_word_3_signed,
+            builder_->makeUintConstant(fetch::kTextureExponentBiasField.offset),
+            builder_->makeUintConstant(fetch::kTextureExponentBiasField.width));
         // The swizzle's constant 1 isn't biased.
         auto unless_constant = [&](u32 component, spv::Id biased) {
           spv::Id swizzle_is_constant = builder_->createBinOp(
               spv::OpINotEqual, type_bool,
               builder_->createBinOp(
                   spv::OpBitwiseAnd, type_int, fetch_constant_word_3_signed,
-                  builder_->makeIntConstant(INT32_C(1) << (1 + 3 * component + 2))),
+                  builder_->makeIntConstant(
+                      INT32_C(1) << (fetch::kTextureSwizzleFields[component].offset + 2))),
               const_int_0_);
           return builder_->createTriOp(spv::OpSelect, type_float, swizzle_is_constant,
                                        result[component], biased);

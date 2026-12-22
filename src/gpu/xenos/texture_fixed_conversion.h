@@ -36,10 +36,6 @@ constexpr f32 kTextureCoordinateFractions = 64.0f;
 constexpr f32 kTextureCoordinateInterpolationError = 1.0f / static_cast<f32>(1 << 21);
 /** Texel coordinates are clamped to it with their sign. NaN becomes it with the sign of the NaN. */
 constexpr f32 kTextureCoordinateMax = static_cast<f32>(1 << 24);
-/** mip_filter of fetch constant word 3. */
-constexpr u32 kTextureMipFilterShift = 23;
-constexpr u32 kTextureMipFilterBits = 2;
-
 /** In the packed conversion, set for a fixed-point format fetched with a fraction num_format. */
 constexpr u32 kTextureConversionFractionBit = UINT32_C(1) << 24;
 /**

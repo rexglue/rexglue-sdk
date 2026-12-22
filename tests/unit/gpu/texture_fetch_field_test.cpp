@@ -13,12 +13,17 @@
 
 #include <array>
 #include <cstring>
+#include <map>
 #include <span>
+#include <utility>
+#include <vector>
 
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
 
 #include "cpu_code_emitter.h"
+#include "shader_translate_fixture.h"
+#include "ucode_corpus.h"
 #include "xenos/shader/texture_fetch_field.h"
 
 namespace {
@@ -33,6 +38,24 @@ namespace fetch = rex::gpu::fetch;
 u32 ReadField(CPUCodeEmitter& e, std::span<const u32, 6> words,
               const fetch::TextureFetchField& field) {
   return fetch::EmitTextureFetchField(e, words[field.word], field);
+}
+
+/** Counts the OpBitFieldUExtract instructions whose offset and count are those of the field. */
+u32 CountExtracts(const std::vector<u32>& words, const fetch::TextureFetchField& field) {
+  std::map<u32, u32> constants;
+  u32 count = 0;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const auto op = static_cast<spv::Op>(words[i] & 0xFFFF);
+    if (op == spv::OpConstant) {
+      constants[words[i + 2]] = words[i + 3];
+    } else if (op == spv::OpBitFieldUExtract) {
+      const auto offset = constants.find(words[i + 4]);
+      const auto width = constants.find(words[i + 5]);
+      count += static_cast<u32>(offset != constants.end() && width != constants.end() &&
+                                offset->second == field.offset && width->second == field.width);
+    }
+  }
+  return count;
 }
 
 u32 AsWord(i32 value) {
@@ -101,4 +124,23 @@ REX_TEST_CASE("The fetch constant field steps read every field of a texture fetc
   }
   CHECK(mismatches == 0);
   CHECK(!e.IsMisused());
+}
+
+REX_TEST_CASE("The translators read the fields of a fetch constant at the positions of the table",
+              "[gpu]") {
+  std::vector<u32> ucode = rex::test::BuildPixelUcode(1, 0);
+  // One control flow pair, then the tfetch. Make its coordinates unnormalized and set its
+  // dimension.
+  ucode[3] |= u32{1} << 25;
+  ucode[3 + 2] = (ucode[3 + 2] & ~(u32{0b11} << 14)) |
+                 (std::to_underlying(rex::xenos::FetchOpDimension::k3DOrStacked) << 14);
+  const std::vector<u32> words = rex::test::TranslateSPIRV(ucode);
+  CHECK(CountExtracts(words, fetch::kTextureDimensionField) > 0);
+  for (u32 axis = 0; axis < 3; ++axis) {
+    CAPTURE(axis);
+    CHECK(CountExtracts(words, fetch::kTextureSize2DFields[axis]) > 0);
+    CHECK(CountExtracts(words, fetch::kTextureSize3DFields[axis]) > 0);
+    CHECK(CountExtracts(words, fetch::kTextureClampModeFields[axis]) > 0);
+  }
+  CHECK(CountExtracts(words, fetch::kTextureBorderFields[0]) > 0);
 }

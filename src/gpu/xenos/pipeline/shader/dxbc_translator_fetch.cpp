@@ -22,6 +22,7 @@
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/shader/dxbc_alu_code_emitter.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
+#include "xenos/shader/texture_fetch_field.h"
 #include "xenos/shader/vertex_fetch_code.h"
 #include "gpu/xenos/texture_border_color.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
@@ -792,17 +793,24 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
   if (size_needed_components) {
     switch (instr.dimension) {
       case xenos::FetchOpDimension::k1D:
-        a_.OpUBFE(dxbc::Dest::R(size_and_is_3d_temp, 0b0001), dxbc::Src::LU(24), dxbc::Src::LU(0),
+        a_.OpUBFE(dxbc::Dest::R(size_and_is_3d_temp, 0b0001),
+                  dxbc::Src::LU(fetch::kTextureSize1DField.width),
+                  dxbc::Src::LU(fetch::kTextureSize1DField.offset),
                   RequestTextureFetchConstantWord(tfetch_index, 2));
         break;
       case xenos::FetchOpDimension::k2D:
       case xenos::FetchOpDimension::kCube:
         a_.OpUBFE(dxbc::Dest::R(size_and_is_3d_temp, size_needed_components),
-                  dxbc::Src::LU(13, 13, 0, 0), dxbc::Src::LU(0, 13, 0, 0),
+                  dxbc::Src::LU(fetch::kTextureSize2DFields[0].width,
+                                fetch::kTextureSize2DFields[1].width, 0, 0),
+                  dxbc::Src::LU(fetch::kTextureSize2DFields[0].offset,
+                                fetch::kTextureSize2DFields[1].offset, 0, 0),
                   RequestTextureFetchConstantWord(tfetch_index, 2));
         break;
       case xenos::FetchOpDimension::k3DOrStacked:
-        a_.OpUBFE(dxbc::Dest::R(size_and_is_3d_temp, 0b1000), dxbc::Src::LU(2), dxbc::Src::LU(9),
+        a_.OpUBFE(dxbc::Dest::R(size_and_is_3d_temp, 0b1000),
+                  dxbc::Src::LU(fetch::kTextureDimensionField.width),
+                  dxbc::Src::LU(fetch::kTextureDimensionField.offset),
                   RequestTextureFetchConstantWord(tfetch_index, 5));
         a_.OpIEq(dxbc::Dest::R(size_and_is_3d_temp, 0b1000),
                  dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW),
@@ -810,11 +818,21 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
         if (size_needed_components & 0b0111) {
           a_.OpIf(true, dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW));
           a_.OpUBFE(dxbc::Dest::R(size_and_is_3d_temp, size_needed_components & 0b0111),
-                    dxbc::Src::LU(11, 11, 10, 0), dxbc::Src::LU(0, 11, 22, 0),
+                    dxbc::Src::LU(fetch::kTextureSize3DFields[0].width,
+                                  fetch::kTextureSize3DFields[1].width,
+                                  fetch::kTextureSize3DFields[2].width, 0),
+                    dxbc::Src::LU(fetch::kTextureSize3DFields[0].offset,
+                                  fetch::kTextureSize3DFields[1].offset,
+                                  fetch::kTextureSize3DFields[2].offset, 0),
                     RequestTextureFetchConstantWord(tfetch_index, 2));
           a_.OpElse();
           a_.OpUBFE(dxbc::Dest::R(size_and_is_3d_temp, size_needed_components & 0b0111),
-                    dxbc::Src::LU(13, 13, 6, 0), dxbc::Src::LU(0, 13, 26, 0),
+                    dxbc::Src::LU(fetch::kTextureSize2DFields[0].width,
+                                  fetch::kTextureSize2DFields[1].width,
+                                  fetch::kTextureSize2DFields[2].width, 0),
+                    dxbc::Src::LU(fetch::kTextureSize2DFields[0].offset,
+                                  fetch::kTextureSize2DFields[1].offset,
+                                  fetch::kTextureSize2DFields[2].offset, 0),
                     RequestTextureFetchConstantWord(tfetch_index, 2));
           a_.OpEndIf();
         }
@@ -831,8 +849,12 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
           instr.attributes.unnormalized_coordinates) {
         u32 size_mask = size_needed_components & 0b0011;
         u32 locked_mip_temp = PushSystemTemp();
-        a_.OpUBFE(dxbc::Dest::R(locked_mip_temp, 0b1100), dxbc::Src::LU(0, 0, 4, 4),
-                  dxbc::Src::LU(0, 0, 2, 6), RequestTextureFetchConstantWord(tfetch_index, 4));
+        a_.OpUBFE(dxbc::Dest::R(locked_mip_temp, 0b1100),
+                  dxbc::Src::LU(0, 0, fetch::kTextureMipLimitFields[0].width,
+                                fetch::kTextureMipLimitFields[1].width),
+                  dxbc::Src::LU(0, 0, fetch::kTextureMipLimitFields[0].offset,
+                                fetch::kTextureMipLimitFields[1].offset),
+                  RequestTextureFetchConstantWord(tfetch_index, 4));
         a_.OpUShR(dxbc::Dest::R(locked_mip_temp, size_mask), dxbc::Src::R(size_and_is_3d_temp),
                   dxbc::Src::R(locked_mip_temp, dxbc::Src::kZZZZ));
         a_.OpUMax(dxbc::Dest::R(locked_mip_temp, size_mask), dxbc::Src::R(locked_mip_temp),
@@ -1254,8 +1276,12 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
           // The gradient exponent biases in bits 22:26 and 27:31 of word 4 scale each axis's
           // gradients by a power of 2. The horizontal scale is left in the LOD component.
           dxbc::Src grad_scale_v(dxbc::Src::R(grad_v_temp, dxbc::Src::kWWWW));
-          a_.OpIBFE(dxbc::Dest::R(grad_v_temp, 0b1100), dxbc::Src::LU(0, 0, 5, 5),
-                    dxbc::Src::LU(0, 0, 22, 27), RequestTextureFetchConstantWord(tfetch_index, 4));
+          a_.OpIBFE(dxbc::Dest::R(grad_v_temp, 0b1100),
+                    dxbc::Src::LU(0, 0, fetch::kTextureGradientBiasFields[0].width,
+                                  fetch::kTextureGradientBiasFields[1].width),
+                    dxbc::Src::LU(0, 0, fetch::kTextureGradientBiasFields[0].offset,
+                                  fetch::kTextureGradientBiasFields[1].offset),
+                    RequestTextureFetchConstantWord(tfetch_index, 4));
           a_.OpIToF(dxbc::Dest::R(grad_v_temp, 0b1100), dxbc::Src::R(grad_v_temp));
           a_.OpAdd(dxbc::Dest::R(grad_v_temp, 0b1100), dxbc::Src::R(grad_v_temp), lod_src);
           a_.OpExp(dxbc::Dest::R(grad_v_temp, 0b1100), dxbc::Src::R(grad_v_temp));
@@ -1422,7 +1448,9 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
             dxbc::Src layer_filter_is_linear_src(dxbc::Src::R(volume_temp, dxbc::Src::kXXXX));
             dxbc::Src layer_count_src(dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kZZZZ));
             // The clamp mode of Z in bits 16:18 of word 0.
-            a_.OpUBFE(dxbc::Dest::R(wrap_temp, 0b0001), dxbc::Src::LU(3), dxbc::Src::LU(16),
+            a_.OpUBFE(dxbc::Dest::R(wrap_temp, 0b0001),
+                      dxbc::Src::LU(fetch::kTextureClampModeFields[2].width),
+                      dxbc::Src::LU(fetch::kTextureClampModeFields[2].offset),
                       RequestTextureFetchConstantWord(tfetch_index, 0));
             a_.OpUGE(flag_dest, mode_src,
                      dxbc::Src::LU(std::to_underlying(xenos::ClampMode::kClampToEdge)));
@@ -1519,8 +1547,10 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
           layer_border_temp = PushSystemTemp();
           layer_border_flags_temp = PushSystemTemp();
           // Modes 6 and 7 take the border, and modes 4 and 5 too with linear filtering.
-          a_.OpUBFE(dxbc::Dest::R(layer_border_flags_temp, 0b0001), dxbc::Src::LU(2),
-                    dxbc::Src::LU(17), RequestTextureFetchConstantWord(tfetch_index, 0));
+          a_.OpUBFE(dxbc::Dest::R(layer_border_flags_temp, 0b0001),
+                    dxbc::Src::LU(fetch::kTextureClampModeFields[2].width - 1),
+                    dxbc::Src::LU(fetch::kTextureClampModeFields[2].offset + 1),
+                    RequestTextureFetchConstantWord(tfetch_index, 0));
           if (!layer_lerp_needed) {
             a_.OpIEq(dxbc::Dest::R(layer_border_flags_temp, 0b0001),
                      dxbc::Src::R(layer_border_flags_temp, dxbc::Src::kXXXX), dxbc::Src::LU(3));
@@ -1535,7 +1565,9 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
                      dxbc::Src::R(layer_border_flags_temp, dxbc::Src::kXXXX),
                      dxbc::Src::R(layer_border_flags_temp, dxbc::Src::kYYYY));
           }
-          a_.OpUBFE(dxbc::Dest::R(layer_border_temp, 0b0001), dxbc::Src::LU(2), dxbc::Src::LU(0),
+          a_.OpUBFE(dxbc::Dest::R(layer_border_temp, 0b0001),
+                    dxbc::Src::LU(fetch::kTextureBorderFields[0].width),
+                    dxbc::Src::LU(fetch::kTextureBorderFields[0].offset),
                     RequestTextureFetchConstantWord(tfetch_index, 5));
           a_.OpSwitch(dxbc::Src::R(layer_border_temp, dxbc::Src::kXXXX));
           a_.OpCase(dxbc::Src::LU(std::to_underlying(xenos::BorderColor::k_ABGR_White)));
@@ -1556,7 +1588,7 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
           // ForceBCWToMax makes W white.
           a_.OpAnd(dxbc::Dest::R(layer_border_flags_temp, 0b0010),
                    RequestTextureFetchConstantWord(tfetch_index, 5),
-                   dxbc::Src::LU(UINT32_C(1) << 2));
+                   dxbc::Src::LU(UINT32_C(1) << fetch::kTextureBorderFields[1].offset));
           a_.OpMovC(dxbc::Dest::R(layer_border_temp, 0b1000),
                     dxbc::Src::R(layer_border_flags_temp, dxbc::Src::kYYYY), dxbc::Src::LF(1.0f),
                     dxbc::Src::R(layer_border_temp, dxbc::Src::kWWWW));
@@ -1730,7 +1762,8 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
     dxbc::Src exp_adjust_src(dxbc::Src::R(exp_adjust_temp, dxbc::Src::kXXXX));
     dxbc::Dest add_exponent_dest(dxbc::Dest::R(exp_adjust_temp, 0b0010));
     dxbc::Src add_exponent_src(dxbc::Src::R(exp_adjust_temp, dxbc::Src::kYYYY));
-    a_.OpIBFE(exp_adjust_dest, dxbc::Src::LU(6), dxbc::Src::LU(13),
+    a_.OpIBFE(exp_adjust_dest, dxbc::Src::LU(fetch::kTextureExponentBiasField.width),
+              dxbc::Src::LU(fetch::kTextureExponentBiasField.offset),
               RequestTextureFetchConstantWord(tfetch_index, 3));
     // A multiplication by 1 would flush denormals and quiet signaling NaNs.
     a_.OpIf(true, exp_adjust_src);
@@ -1739,7 +1772,10 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
     dxbc::Src is_constant_src(dxbc::Src::R(is_constant_temp));
     a_.OpAnd(dxbc::Dest::R(is_constant_temp, used_result_nonzero_components),
              RequestTextureFetchConstantWord(tfetch_index, 3),
-             dxbc::Src::LU(1 << 3, 1 << 6, 1 << 9, 1 << 12));
+             dxbc::Src::LU(UINT32_C(1) << (fetch::kTextureSwizzleFields[0].offset + 2),
+                           UINT32_C(1) << (fetch::kTextureSwizzleFields[1].offset + 2),
+                           UINT32_C(1) << (fetch::kTextureSwizzleFields[2].offset + 2),
+                           UINT32_C(1) << (fetch::kTextureSwizzleFields[3].offset + 2)));
     dxbc::Dest result_dest(dxbc::Dest::R(system_temp_result_, used_result_nonzero_components));
     dxbc::Src result_src(dxbc::Src::R(system_temp_result_));
     a_.OpAnd(add_exponent_dest, LoadTextureConversionBits(tfetch_index),
@@ -2042,7 +2078,8 @@ void DXBCShaderTranslator::ConvertTextureFixedPoint(u32 tfetch_index, bool point
 void DXBCShaderTranslator::TextureFetchLOD(const ParsedTextureFetchInstruction& instr,
                                            const dxbc::Dest& lod_dest, const dxbc::Src& lod_src) {
   // The LOD bias of the fetch constant, in bits 12:21 of word 4, is stored multiplied by 32.
-  a_.OpIBFE(lod_dest, dxbc::Src::LU(10), dxbc::Src::LU(12),
+  a_.OpIBFE(lod_dest, dxbc::Src::LU(fetch::kTextureLODBiasField.width),
+            dxbc::Src::LU(fetch::kTextureLODBiasField.offset),
             RequestTextureFetchConstantWord(instr.operands[1].storage_index, 4));
   a_.OpIToF(lod_dest, lod_src);
   // A vertex shader's computed LOD without register gradients is that of zero gradients, which the
@@ -2077,7 +2114,10 @@ void DXBCShaderTranslator::LoadUnnormalizedCoordinateScale(u32 tfetch_index, u32
   dxbc::Dest scale_dest(dxbc::Dest::R(scale_temp, axes));
   dxbc::Src scale_src(dxbc::Src::R(scale_temp));
   // The clamp modes of the axes in bits 10:12, 13:15 and 16:18 of word 0.
-  a_.OpUBFE(scale_dest, dxbc::Src::LU(3), dxbc::Src::LU(10, 13, 16, 0),
+  a_.OpUBFE(scale_dest, dxbc::Src::LU(fetch::kTextureClampModeFields[0].width),
+            dxbc::Src::LU(fetch::kTextureClampModeFields[0].offset,
+                          fetch::kTextureClampModeFields[1].offset,
+                          fetch::kTextureClampModeFields[2].offset, 0),
             RequestTextureFetchConstantWord(tfetch_index, 0));
   a_.OpUShR(scale_dest, dxbc::Src::LU(xenos::kUnnormalizedCoordinateClampModes), scale_src);
   a_.OpAnd(scale_dest, scale_src, dxbc::Src::LU(1));
@@ -2191,16 +2231,20 @@ void DXBCShaderTranslator::LoadVolumeFilter(const ParsedTextureFetchInstruction&
   // VolMagFilter and VolMinFilter in bits 0 and 1 of word 4.
   dxbc::Dest is_linear_dest(dxbc::Dest::R(volume_temp, 0b0001));
   dxbc::Src is_minified_src(dxbc::Src::R(volume_temp, dxbc::Src::kXXXX));
-  const auto filter_is_linear = [&](xenos::TextureFilter filter, u32 bit, u32 component) {
+  const auto filter_is_linear = [&](xenos::TextureFilter filter,
+                                    const fetch::TextureFetchField& field, u32 component) {
     if (filter != xenos::TextureFilter::kUseFetchConst) {
       return dxbc::Src::LU(static_cast<u32>(filter == xenos::TextureFilter::kLinear));
     }
-    a_.OpUBFE(dxbc::Dest::R(volume_temp, 1 << component), dxbc::Src::LU(1), dxbc::Src::LU(bit),
+    a_.OpUBFE(dxbc::Dest::R(volume_temp, 1 << component), dxbc::Src::LU(field.width),
+              dxbc::Src::LU(field.offset),
               RequestTextureFetchConstantWord(instr.operands[1].storage_index, 4));
     return dxbc::Src::R(volume_temp).Select(component);
   };
-  const dxbc::Src min_filter_is_linear = filter_is_linear(instr.attributes.vol_min_filter, 1, 2);
-  const dxbc::Src mag_filter_is_linear = filter_is_linear(instr.attributes.vol_mag_filter, 0, 3);
+  const dxbc::Src min_filter_is_linear =
+      filter_is_linear(instr.attributes.vol_min_filter, fetch::kTextureVolumeFilterFields[1], 2);
+  const dxbc::Src mag_filter_is_linear =
+      filter_is_linear(instr.attributes.vol_mag_filter, fetch::kTextureVolumeFilterFields[0], 3);
   a_.OpLT(is_linear_dest, dxbc::Src::LF(0.0f), lod_src);
   a_.OpMovC(is_linear_dest, is_minified_src, min_filter_is_linear, mag_filter_is_linear);
 }
@@ -2218,7 +2262,10 @@ void DXBCShaderTranslator::SnapVolumeSlice(const ParsedTextureFetchInstruction& 
   dxbc::Dest depth_dest(dxbc::Dest::R(level_temp, 0b1000));
   dxbc::Src depth_src(dxbc::Src::R(level_temp, dxbc::Src::kWWWW));
   // The nearest of the levels in bits 2:5 to 6:9 of word 4.
-  a_.OpUBFE(dxbc::Dest::R(level_temp, 0b0011), dxbc::Src::LU(4), dxbc::Src::LU(2, 6, 0, 0),
+  a_.OpUBFE(dxbc::Dest::R(level_temp, 0b0011),
+            dxbc::Src::LU(fetch::kTextureMipLimitFields[0].width),
+            dxbc::Src::LU(fetch::kTextureMipLimitFields[0].offset,
+                          fetch::kTextureMipLimitFields[1].offset, 0, 0),
             RequestTextureFetchConstantWord(tfetch_index, 4));
   a_.OpUToF(dxbc::Dest::R(level_temp, 0b0011), dxbc::Src::R(level_temp));
   if (instr.attributes.mip_filter == xenos::TextureFilter::kBaseMap) {
@@ -2230,8 +2277,8 @@ void DXBCShaderTranslator::SnapVolumeSlice(const ParsedTextureFetchInstruction& 
     a_.OpAdd(level_dest, level_src, dxbc::Src::LF(0.5f));
     a_.OpRoundNI(level_dest, level_src);
     if (instr.attributes.mip_filter == xenos::TextureFilter::kUseFetchConst) {
-      a_.OpUBFE(depth_dest, dxbc::Src::LU(kTextureMipFilterBits),
-                dxbc::Src::LU(kTextureMipFilterShift),
+      a_.OpUBFE(depth_dest, dxbc::Src::LU(fetch::kTextureFilterFields[2].width),
+                dxbc::Src::LU(fetch::kTextureFilterFields[2].offset),
                 RequestTextureFetchConstantWord(tfetch_index, 3));
       a_.OpIEq(depth_dest, depth_src,
                dxbc::Src::LU(std::to_underlying(xenos::TextureFilter::kBaseMap)));
@@ -2274,7 +2321,8 @@ void DXBCShaderTranslator::AddressTextureLayer(u32 tfetch_index, u32 volume_temp
     a_.OpMAd(coord_dest, -scratch_src, divisor, layer_src);
   };
   // The clamp mode of Z in bits 16:18 of word 0. The host clamps to the edge.
-  a_.OpUBFE(scratch_dest, dxbc::Src::LU(3), dxbc::Src::LU(16),
+  a_.OpUBFE(scratch_dest, dxbc::Src::LU(fetch::kTextureClampModeFields[2].width),
+            dxbc::Src::LU(fetch::kTextureClampModeFields[2].offset),
             RequestTextureFetchConstantWord(tfetch_index, 0));
   a_.OpSwitch(scratch_src);
   a_.OpCase(dxbc::Src::LU(std::to_underlying(xenos::ClampMode::kRepeat)));
@@ -2385,7 +2433,10 @@ void DXBCShaderTranslator::ClampTextureCoordinatesToBorder(
   dxbc::Dest texel_dest(dxbc::Dest::R(texel_temp, axes));
   dxbc::Src texel_src(dxbc::Src::R(texel_temp));
   // The clamp modes of the axes in bits 10:12, 13:15 and 16:18 of word 0.
-  a_.OpUBFE(mode_dest, dxbc::Src::LU(3), dxbc::Src::LU(10, 13, 16, 0),
+  a_.OpUBFE(mode_dest, dxbc::Src::LU(fetch::kTextureClampModeFields[0].width),
+            dxbc::Src::LU(fetch::kTextureClampModeFields[0].offset,
+                          fetch::kTextureClampModeFields[1].offset,
+                          fetch::kTextureClampModeFields[2].offset, 0),
             RequestTextureFetchConstantWord(instr.operands[1].storage_index, 0));
   if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
     // The clamp mode of the layers of a stacked texture is applied to their indices.
