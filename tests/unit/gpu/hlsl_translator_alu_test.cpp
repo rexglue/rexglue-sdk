@@ -515,6 +515,19 @@ REX_TEST_CASE("The scalar set predicate operations store the predicate", "[gpu][
   CHECK_HAS(clear.text, "p0 = false;");
 }
 
+REX_TEST_CASE("The predicate of the vector operation stays beside a scalar set predicate",
+              "[gpu][shader][hlsl]") {
+  Alu alu = VectorOp(AluVectorOpcode::kSetpGtPush);
+  for (const AluScalarOpcode opcode : {AluScalarOpcode::kSetpEq, AluScalarOpcode::kSetpClr}) {
+    alu.scalar_opcode = opcode;
+    const Emitted emitted = Emit(One(alu));
+    REQUIRE(emitted.ok);
+    CHECK_HAS(emitted.text, "p0 = vp;");
+    CHECK(emitted.text.find("p0 = sp;") == std::string::npos);
+    CHECK(emitted.text.find("p0 = false;") == emitted.text.rfind("p0 = false;"));
+  }
+}
+
 REX_TEST_CASE("The scalar maxas operations set the address register", "[gpu][shader][hlsl]") {
   const Emitted rounded = Emit(One(ScalarOp(AluScalarOpcode::kMaxAs)));
   REQUIRE(rounded.ok);

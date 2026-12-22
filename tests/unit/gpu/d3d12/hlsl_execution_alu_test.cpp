@@ -14,9 +14,11 @@
 
 #include <array>
 #include <format>
+#include <map>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <rex/types.h>
@@ -702,6 +704,59 @@ REX_TEST_CASE("A-LATE: the scalar half beside an emitted maxa reads with the ear
                 std::format("{} z {:08X} w {:08X} console {:08X} {:08X} emitted {:08X} {:08X}",
                             GetStageName(stage), record[0], record[1], record[2], record[3],
                             outputs[i][0], outputs[i][1]));
+    }
+    INFO(score.misses);
+    CHECK(score.total == records.count);
+    CHECK(score.matched == score.total);
+  }
+}
+
+REX_TEST_CASE("A-PREDPAIR: an emitted instruction keeps the predicate of its vector operation",
+              "[gpu][hlsl][console]") {
+  constexpr u32 kOne = 3;
+  constexpr u32 kZero = 4;
+  HLSLStageRunner runner(true);
+  const ConsoleRecords records = rex::test::ReadConsoleRecords("A-PREDPAIR.txt");
+  REQUIRE(records.columns == "vector_opcode,scalar_opcode,a,b,c,predicate");
+  std::map<std::pair<u32, u32>, std::vector<size_t>> pairs;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    pairs[{record[0], record[1]}].push_back(i);
+  }
+  for (const Stage stage : {Stage::kVertex, Stage::kPixel}) {
+    Score score;
+    for (const auto& [opcodes, indices] : pairs) {
+      Alu pair = MakeConstantVector(static_cast<AluVectorOpcode>(opcodes.first));
+      pair.export_data = false;
+      pair.vector_dest = 1;
+      pair.scalar_opcode = static_cast<AluScalarOpcode>(opcodes.second);
+      pair.scalar_dest = 2;
+      pair.scalar_mask = 0b0001;
+      Alu predicated = MakeMove(3, false, kOne, false);
+      predicated.predicated = true;
+      predicated.predicate_condition = true;
+      const Alu instructions[] = {MakeMove(3, false, kZero, false), pair, predicated,
+                                  MakeMove(0, true, 3, true)};
+      std::vector<HLSLStageDraw> draws;
+      for (const size_t index : indices) {
+        const std::span<const u32> record = records.GetRecord(index);
+        HLSLStageDraw& draw = draws.emplace_back();
+        for (u32 i = 0; i < 3; ++i) {
+          const u32 bits = record[2 + i];
+          draw.constants.push_back(FromBits({bits, bits, bits, bits}));
+        }
+        draw.constants.push_back({1.0f, 1.0f, 1.0f, 1.0f});
+        draw.constants.push_back({0.0f, 0.0f, 0.0f, 0.0f});
+      }
+      const std::vector<Bits4> outputs = RunStage(runner, stage, MakeProgram(instructions), draws);
+      for (size_t i = 0; i < draws.size(); ++i) {
+        const std::span<const u32> record = records.GetRecord(indices[i]);
+        const bool predicate = FromBits(outputs[i])[0] == 1.0f;
+        score.Add(predicate == (record[5] != 0),
+                  std::format("{} vector {} scalar {} a {:08X} b {:08X} c {:08X} console {}",
+                              GetStageName(stage), record[0], record[1], record[2], record[3],
+                              record[4], record[5]));
+      }
     }
     INFO(score.misses);
     CHECK(score.total == records.count);

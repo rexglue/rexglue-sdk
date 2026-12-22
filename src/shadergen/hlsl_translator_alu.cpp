@@ -13,6 +13,7 @@
  *              contributors, 2025, MIT license).
  */
 
+#include <algorithm>
 #include <format>
 
 #include "shadergen/hlsl_translator.h"
@@ -262,8 +263,15 @@ void HLSLShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& ins
   if (vector_active) {
     EmitVectorOperation(instr, commit);
   }
+  const auto vector_commit_count = static_cast<std::ptrdiff_t>(commit.size());
   if (scalar_active) {
     EmitScalarOperation(instr, commit);
+  }
+  if (instr.BothOperationsWritePredicate()) {
+    const auto removed =
+        std::remove_if(commit.begin() + vector_commit_count, commit.end(),
+                       [](const std::string& statement) { return statement.starts_with("p0 = "); });
+    commit.erase(removed, commit.end());
   }
 
   // One half that writes one value through a temporary the result takes straight from the
