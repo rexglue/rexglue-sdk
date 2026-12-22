@@ -261,7 +261,7 @@ set(SDL_DUMMYVIDEO ON)
 
 # Linux video and audio backends. Both video drivers are always built so the
 # one in use stays a runtime choice.
-if (UNIX AND NOT APPLE)
+if (UNIX AND NOT APPLE AND NOT ANDROID)
   set(SDL_X11 ON)
   set(SDL_WAYLAND ON)
   set(SDL_ALSA ON)
@@ -270,6 +270,11 @@ if (UNIX AND NOT APPLE)
   set(SDL_PULSEAUDIO_SHARED ON)
   set(SDL_PIPEWIRE ON)
   set(SDL_PIPEWIRE_SHARED ON)
+endif ()
+
+# The Java classes of SDL that an Android app runs, packaged by rexglue_add_android_apk.
+if (ANDROID)
+  set(SDL_ANDROID_JAR ON)
 endif ()
 
 add_subdirectory(sdl3)
@@ -372,7 +377,9 @@ if (REXGLUE_ENABLE_TRACY)
 
   target_compile_options(TracyClient PRIVATE -w)
 
-  if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # Tracy defines dlclose as a function that returns 0 and unloads nothing. The version script makes
+  # it local to TracyClient.
+  if (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID)
     target_link_options(
       TracyClient PRIVATE
       "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/../cmake/tracy_client.map"

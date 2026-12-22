@@ -220,6 +220,10 @@ void UISystem::State::OnEvent(ui::UIEvent& event) {
       RefreshCapture();
       break;
     }
+    case Type::kMinimized:
+    case Type::kRestored:
+      ReportNativeWindow();
+      break;
     case Type::kClose:
       RequestClose();
       break;
@@ -265,6 +269,22 @@ bool UISystem::RunFrame(u32 timeout_ms) {
 
 void UISystem::SetResizeHandler(MoveOnlyFunction<void(u32, u32)> handler) {
   state_->resize_handler = std::move(handler);
+}
+
+void UISystem::SetWindowHandler(MoveOnlyFunction<void(const NativeWindow&)> handler) {
+  state_->window_handler = std::move(handler);
+}
+
+void UISystem::State::ReportNativeWindow() {
+  const Result<NativeWindow> current = driver->GetNativeWindow();
+  const NativeWindow window = current ? *current : NativeWindow{};
+  if (window.type == reported_window.type && window.window == reported_window.window) {
+    return;
+  }
+  reported_window = window;
+  if (window_handler) {
+    window_handler(window);
+  }
 }
 
 void UISystem::SetCloseHandler(MoveOnlyFunction<void()> handler) {

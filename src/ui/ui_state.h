@@ -24,6 +24,7 @@
 
 #include <rex/input_keys.h>
 #include <rex/logging/logger.h>
+#include <rex/platform/native_window.h>
 #include <rex/title.h>
 #include <rex/ui/ui_driver.h>
 #include <rex/ui/ui_event.h>
@@ -86,6 +87,9 @@ struct UISystem::State {
   rex::apu::IAudioSystem* audio = nullptr;
   rex::gpu::IGraphicsSystem* graphics = nullptr;
   MoveOnlyFunction<void(u32, u32)> resize_handler;
+  MoveOnlyFunction<void(const NativeWindow&)> window_handler;
+  /** The native window the window handler last received, or the one at the window opening. */
+  NativeWindow reported_window;
   std::thread::id ui_thread;
 
   std::atomic<bool> started{false};
@@ -185,6 +189,8 @@ struct UISystem::State {
   void CloseWindow();
   void WatchWindowSettings();
   void RequestClose();
+  /** Calls the window handler when the driver reports a native window other than the last one. */
+  void ReportNativeWindow();
   void OnEvent(ui::UIEvent& event);
   void OnInputEvent(InputEvent& event);
   void RefreshCapture();

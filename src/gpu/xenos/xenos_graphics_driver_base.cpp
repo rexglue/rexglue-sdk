@@ -76,6 +76,10 @@ Result<void> XenosGraphicsDriverBase::Initialize(IDriverContext& context) {
 }
 
 Result<void> XenosGraphicsDriverBase::SetSurface(const NativeWindow& window) {
+  if (presentation_) {
+    presentation_->SetWindow(window);
+    return Ok();
+  }
   CreateProvider(true);
   if (!provider_) {
     return Err(ErrorCategory::kRuntime, "Unable to create graphics provider");

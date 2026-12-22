@@ -38,6 +38,10 @@
 #include <SDL3/SDL_metal.h>
 #endif
 
+#if REX_PLATFORM_ANDROID
+#include <android/native_window.h>
+#endif
+
 namespace rex::ui::sdl3 {
 
 namespace {
@@ -169,6 +173,46 @@ struct SDL3UIDriver::State {
   IUIEventListener* listener = nullptr;
 #if REX_PLATFORM_MAC
   void* metal_view = nullptr;
+#endif
+#if REX_PLATFORM_ANDROID
+  /**
+   * References on the last two native windows GetNativeWindow reported. Android releases its own
+   * reference when the app goes to the background, and the present thread may create a Vulkan
+   * surface from the old window until it receives the new one.
+   */
+  std::array<ANativeWindow*, 2> held_windows{};
+
+  /**
+   * Reads the native window of the SDL window and holds a reference on it. The property lock keeps
+   * the Java thread from releasing the window between the read and the acquire.
+   *
+   * @return The native window, or null while the activity has no surface.
+   */
+  ANativeWindow* HoldNativeWindow() {
+    const SDL_PropertiesID props = SDL_GetWindowProperties(window);
+    SDL_LockProperties(props);
+    auto* current = static_cast<ANativeWindow*>(
+        SDL_GetPointerProperty(props, SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr));
+    if (current && current != held_windows[0]) {
+      ANativeWindow_acquire(current);
+      if (held_windows[1]) {
+        ANativeWindow_release(held_windows[1]);
+      }
+      held_windows[1] = held_windows[0];
+      held_windows[0] = current;
+    }
+    SDL_UnlockProperties(props);
+    return current;
+  }
+
+  void ReleaseNativeWindows() {
+    for (ANativeWindow*& held : held_windows) {
+      if (held) {
+        ANativeWindow_release(held);
+        held = nullptr;
+      }
+    }
+  }
 #endif
 
   f32 GetPixelDensity() const {
@@ -532,6 +576,11 @@ Result<void> SDL3UIDriver::OpenWindow(const WindowConfig& config) {
     return Err(ErrorCategory::kRuntime, "a window is already open");
   }
   SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
+#if REX_PLATFORM_ANDROID
+  // SDL replaces the orientation of the activity when it creates a resizable window. Without this
+  // hint it selects the orientation of the user's rotation setting, portrait on a locked phone.
+  SDL_SetHintWithPriority(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight", SDL_HINT_DEFAULT);
+#endif
 #if REX_PLATFORM_LINUX
   if (config.vulkan_surface) {
     flags |= SDL_WINDOW_VULKAN;
@@ -581,6 +630,9 @@ void SDL3UIDriver::CloseUIWindow() {
     SDL_Metal_DestroyView(static_cast<SDL_MetalView>(s.metal_view));
     s.metal_view = nullptr;
   }
+#endif
+#if REX_PLATFORM_ANDROID
+  s.ReleaseNativeWindows();
 #endif
   if (s.window) {
     SDL_DestroyWindow(s.window);
@@ -756,6 +808,11 @@ Result<NativeWindow> SDL3UIDriver::GetNativeWindow() const {
   }
   NativeWindow result;
   result.sdl = s.window;
+#if REX_PLATFORM_ANDROID
+  result.window = state_->HoldNativeWindow();
+  result.type = result.window ? NativeWindow::Type::kAndroid : NativeWindow::Type::kNone;
+  return result;
+#else
   const SDL_PropertiesID props = SDL_GetWindowProperties(s.window);
   if (void* hwnd = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr)) {
     result.type = NativeWindow::Type::kWin32;
@@ -793,6 +850,7 @@ Result<NativeWindow> SDL3UIDriver::GetNativeWindow() const {
     result.display = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr);
   }
   return result;
+#endif
 }
 
 bool SDL3UIDriver::WaitEvents(IUIEventListener& listener, u32 timeout_ms) {

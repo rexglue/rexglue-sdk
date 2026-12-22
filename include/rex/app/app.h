@@ -492,6 +492,26 @@ REX_APP_API CLIArgList GetWindowsCommandLine();
     return ::rex::app::detail::RunGuarded(                                                       \
         [&] { return ::rex::app::detail::RunEntry(fn, ::rex::CLIArgList::Parse(argc, argv)); }); \
   }
+#elif REX_PLATFORM_ANDROID
+/**
+ * Defines SDL_main and main, both calling fn with the parsed command line. SDL_main has C linkage
+ * and default visibility. An Android app loads the program as a shared library and SDL calls its
+ * SDL_main.
+ *
+ * @param fn A function taking const rex::CLIArgList& and returning int.
+ *
+ * @code
+ * REX_DETAIL_ENTRY_POINTS(FooEntry)
+ * @endcode
+ */
+#define REX_DETAIL_ENTRY_POINTS(fn)                                                              \
+  extern "C" __attribute__((visibility("default"))) int SDL_main(int argc, char** argv) {        \
+    return ::rex::app::detail::RunGuarded(                                                       \
+        [&] { return ::rex::app::detail::RunEntry(fn, ::rex::CLIArgList::Parse(argc, argv)); }); \
+  }                                                                                              \
+  int main(int argc, char** argv) {                                                              \
+    return SDL_main(argc, argv);                                                                 \
+  }
 #else
 #define REX_DETAIL_ENTRY_POINTS(fn)                                                              \
   int main(int argc, char** argv) {                                                              \

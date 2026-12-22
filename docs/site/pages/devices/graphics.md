@@ -68,14 +68,17 @@ No PM4 packet runs. A game that waits for a fence that a PM4 packet writes waits
 
 A driver presents frames through two objects. The graphics provider holds the connection to the host GPU, and the presenter shows the finished frames in the window.
 
-- With a window, the driver creates both in `SetSurface`, when the graphics system starts. If either cannot be created, graphics fails to start.
+- With a window, the driver creates both in the first `SetSurface` call, when the graphics system starts. If either cannot be created, graphics fails to start.
 - Without a window, the driver creates only the graphics provider, when a game attaches.
 
 The graphics system makes the present calls of a driver from one thread, the present thread. The ring buffer and register calls of a Xenos driver come from guest threads. The present thread runs this loop:
 
 ```mermaid
 flowchart TD
-    W["WaitForFrame"] --> Z{"Resize pending?"}
+    W["WaitForFrame"] --> N{"Window changed?"}
+    N -- yes --> U["SetSurface"]
+    N -- no --> Z{"Resize pending?"}
+    U --> Z
     Z -- yes --> R["ResizeSurface"]
     Z -- no --> B{"BeginPresent"}
     R --> B
@@ -87,7 +90,9 @@ flowchart TD
     L -- no --> W
 ```
 
-`BeginPresent` returns false while the window is minimized or the surface is lost, and the loop then waits 5 ms before it tries again. The UI overlays are the UI system's debug, settings, achievements and console windows, which it draws on top of the frame.
+The graphics system calls `SetSurface` again, on the present thread, each time the native window of the program changes. An Android app gets a new native window when it returns from the background. While it has none, the driver receives a window of type `NativeWindow::Type::kNone`, which has no surface. When the call returns an error, the graphics system logs a warning and the loop continues. See [Native Window](ui.md#native-window) for the window types.
+
+`BeginPresent` returns false while the window is minimized, has no surface or the surface is lost, and the loop then waits 5 ms before it tries again. The UI overlays are the UI system's debug, settings, achievements and console windows, which it draws on top of the frame.
 
 `IGraphicsSystem::GetFrameStats` returns `frame_time_ms` and `fps` over the last second, and `frame_count` since launch. A program that presents with its own renderer instead of a driver calls `IGraphicsSystem::ReportFrame` once per present, so these counts stay correct.
 

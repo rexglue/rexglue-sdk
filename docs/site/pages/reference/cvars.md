@@ -70,7 +70,7 @@ Every program has these settings. Declared by [`Logger`](../app/logging.md). Eac
 | `log.console` | `bool` | `true` | init only | Log to the terminal. |
 | `log.debugger` | `bool` | `true` | init only | Log to an attached debugger, on Windows only. |
 | `log.file` | `bool` | `true` | init only | Log to a file under `app.log_root`. |
-| `log.file_name` | `string` | `""` | init only | Name of the log file. When empty, the file has the name of the program. See [Logging](../app/logging.md#settings). |
+| `log.file_name` | `string` | `""` | init only | Name of the log file. When empty, the file has the name of the app. See [Logging](../app/logging.md#settings). |
 | `log.folder_budget` | `i64` | `0` | init only | Bytes of old log files to keep. When 0, the logger keeps all of them. 0 to 9007199254740992. |
 | `log.pattern` | `string` | `"%^%Y-%m-%d %H:%M:%S.%e %Q %-10n %j %v%$"` | init only | Layout of each line, an spdlog pattern. `%Q` is the level letter, `%j` the thread and `%w` the frame number, the guest swaps so far, written as `f` and six digits. |
 | `log.color` | `bool` | `false` | init only | Color the terminal output. |

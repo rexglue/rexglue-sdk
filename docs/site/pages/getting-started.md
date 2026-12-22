@@ -87,7 +87,7 @@ Every system needs CMake 3.25 or newer and Ninja. The compiler differs by system
 
 3. Run `rexglue --help`. It prints the list of commands. If the shell does not find `rexglue`, the `PATH` line did not run in this shell.
 
-See [CMake](reference/cmake.md#presets) for the other presets.
+See [CMake](reference/cmake.md#presets) for the other presets, and [Android](android.md) to build a project as an Android app.
 
 ## Create a Project
 

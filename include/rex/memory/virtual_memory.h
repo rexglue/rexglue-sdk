@@ -24,13 +24,6 @@
 
 namespace rex::memory {
 
-#if REX_PLATFORM_ANDROID
-/** Loads the Android shared memory functions available on API level 26 and later. */
-REX_API void AndroidInitialize();
-/** Unloads the functions AndroidInitialize loaded. */
-REX_API void AndroidShutdown();
-#endif
-
 /**
  * @return Page size in bytes, usually 4 KiB.
  */

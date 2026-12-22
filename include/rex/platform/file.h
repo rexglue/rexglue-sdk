@@ -51,7 +51,8 @@ REX_API std::filesystem::path GetUserFolder();
 /**
  * Reports whether the application runs from a read only package.
  *
- * @return True for an AppImage or a macOS app bundle, false on Windows and for a loose build.
+ * @return True for an AppImage, a macOS app bundle or an Android app, false on Windows and for
+ *         a loose build.
  */
 [[nodiscard]] REX_API bool IsPackagedApp();
 
@@ -100,6 +101,30 @@ REX_API std::filesystem::path GetUserFolder();
 [[nodiscard]] REX_API std::string SanitizeFolderName(std::string_view name,
                                                      std::string_view fallback = "default");
 
+/** The name, size and type of a host file or folder. */
+struct HostFileInfo {
+  std::string name; /**< The file name in UTF-8, with its extension. */
+  u64 size = 0;     /**< Size in bytes, 0 for a folder. */
+  bool directory = false;
+};
+
+/**
+ * Reports whether a path is the content URI of a document that the user chose in the Android file
+ * picker. MappedMemory::Open, ReadHostFile, WriteHostFile and GetHostFileInfo accept such a path.
+ * std::filesystem and file streams do not.
+ *
+ * @return True for a content:// URI on Android, false on every other host.
+ */
+[[nodiscard]] REX_API bool IsContentURI(const std::filesystem::path& path);
+
+/**
+ * Returns the name, size and type of a host file or folder. For a content URI the name is the
+ * display name of the document, because the URI does not hold the file name.
+ *
+ * @return The information, or an IO error when the path is missing or cannot be opened.
+ */
+[[nodiscard]] REX_API Result<HostFileInfo> GetHostFileInfo(const std::filesystem::path& path);
+
 /**
  * Reads a host file into memory.
  *
@@ -112,7 +137,7 @@ REX_API std::filesystem::path GetUserFolder();
 
 /**
  * Replaces a host file atomically through a temporary file and a rename. Creates missing parent
- * folders.
+ * folders. A content URI is written in place, without the temporary file.
  *
  * @return An IO error when a folder, the temporary file or the rename fails.
  */

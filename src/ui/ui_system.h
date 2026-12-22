@@ -94,6 +94,7 @@ class UISystem final : public rex::ui::IUISystem, public IUIControl, public IUIT
   void EndFrameLoop() override;
   void SetCloseHandler(MoveOnlyFunction<void()> handler) override;
   void SetResizeHandler(MoveOnlyFunction<void(u32, u32)> handler) override;
+  void SetWindowHandler(MoveOnlyFunction<void(const NativeWindow&)> handler) override;
   bool ServePosts(std::chrono::milliseconds timeout) override;
 
   /**

@@ -55,7 +55,7 @@ function (add_rexglue_exit_code_test name expected)
   string(JOIN "$<SEMICOLON>" arguments ${ARGN})
   add_test(
     NAME ${name}
-    COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:rexglue> "-DARGS=${arguments}"
+    COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:rex::rexglue> "-DARGS=${arguments}"
             -DEXPECTED=${expected} -P ${CMAKE_CURRENT_SOURCE_DIR}/rexglue_exit_code/exit_code.cmake
   )
 endfunction ()

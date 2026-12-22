@@ -332,9 +332,40 @@ rexglue_apply_recomp_settings(<target> <pch_header>)
 
 Applies the precompiled header and the compiler options for the recompiled code to a target. Call [`rexglue_project`](#rexglue_project) first.
 
+## Android App
+
+### `rexglue_add_android_apk`
+
+```
+rexglue_add_android_apk(<name>
+  TARGET <library>
+  PACKAGE <id>
+  LABEL <text>
+  [LIBRARIES <target or file>...])
+```
+
+Adds the target `<name>`, which builds the signed Android app `<name>.apk` in `<name>/<config>` under the build folder of the calling `CMakeLists.txt`. Only an SDK package built for Android has this function, and `find_package(rexglue)` defines it. See [Android](../android.md) for the whole build.
+
+| Argument | Meaning |
+|---|---|
+| `TARGET` | The shared library with the program, which the app loads first. Create it with `add_library(<library> SHARED ...)`. |
+| `PACKAGE` | The Android package name of the app, such as `com.example.foobar`. |
+| `LABEL` | The name that the device shows for the app. |
+| `LIBRARIES` | More shared libraries for the APK, as targets or file paths. |
+
+The APK holds these libraries for the ABI of the build:
+
+- the `TARGET` library
+- SDL3
+- `libc++_shared.so` of the NDK
+- every file that [`rexglue_get_runtime_files`](#rexglue_get_runtime_files) lists for `TARGET`
+- every `LIBRARIES` entry
+
+The function fails the configure when the build does not target Android, when an argument is missing, or when a tool it needs is missing. See [Troubleshooting](../android.md#troubleshooting) for the messages.
+
 ## Presets
 
-`CMakePresets.json` in the SDK root defines these configure presets. Each one builds into `out/build` and installs into `out/install`, in a folder named after the preset, such as `out/install/linux-amd64`. A preset is available only on its host system. The project presets that `rexglue init` writes have the same names, except `linux-amd64-tsan`.
+`CMakePresets.json` in the SDK root defines these configure presets. Each one builds into `out/build` and installs into `out/install`, in a folder named after the preset, such as `out/install/linux-amd64`. A Windows, Linux or macOS preset is available only on its host system. The project presets that `rexglue init` writes have the same names, except `linux-amd64-tsan` and `android-arm64`.
 
 | Configure preset | Host | Build presets |
 |---|---|---|
@@ -343,11 +374,13 @@ Applies the precompiled header and the compiler options for the recompiled code 
 | `linux-amd64` | Linux | `linux-amd64-debug`, `linux-amd64-release`, `linux-amd64-relwithdebinfo` |
 | `linux-amd64-tsan` | Linux | `linux-amd64-tsan` (Debug only) |
 | `linux-arm64` | Linux | `linux-arm64-debug`, `linux-arm64-release`, `linux-arm64-relwithdebinfo` |
+| `android-arm64` | Linux or macOS, with the Android NDK | `android-arm64-debug`, `android-arm64-release` |
 | `mac-amd64` | macOS | `mac-amd64-debug`, `mac-amd64-release`, `mac-amd64-relwithdebinfo` |
 | `mac-arm64` | macOS | `mac-arm64-debug`, `mac-arm64-release`, `mac-arm64-relwithdebinfo` |
 
 - `linux-amd64-tsan` is `linux-amd64` with `REXGLUE_ENABLE_TSAN` on.
-- Each build preset has a test preset with the same name.
+- `android-arm64` builds the SDK for Android devices. See [Android](../android.md) for what it needs.
+- Each build preset has a test preset with the same name, except the `android-arm64` build presets.
 
 ## SDK Build Options
 

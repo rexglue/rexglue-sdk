@@ -19,7 +19,16 @@ set(_timed_keep
     ${CMAKE_INSTALL_INCLUDEDIR}/imstb_truetype.h
     ${CMAKE_INSTALL_LIBDIR}/cmake/rexglue
 )
-set(_timed_targets ${REXGLUE_INSTALL_TARGETS} ${REXGLUE_MODULE_TARGETS} rexglue)
+# An Android package holds the rexglue tool of the build machine in host/bin, with the shared
+# libraries it loads, and no rexglue for Android.
+set(_timed_targets ${REXGLUE_INSTALL_TARGETS} ${REXGLUE_MODULE_TARGETS})
+if (TARGET rexglue-host)
+  set(_tool_dir host/bin)
+  list(APPEND _timed_keep ${_tool_dir})
+else ()
+  set(_tool_dir ${CMAKE_INSTALL_BINDIR})
+  list(APPEND _timed_targets rexglue)
+endif ()
 foreach (_timed_target IN LISTS _timed_targets)
   get_target_property(_timed_type ${_timed_target} TYPE)
   if (_timed_type STREQUAL "EXECUTABLE")
@@ -138,21 +147,89 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/rexglueModules-$<CONFIG>.cmake
 )
 
 # A Debug codegen tool runs an order of magnitude slower, so only Release is installed.
-install(
-  TARGETS rexglue
-  EXPORT rexglueTargets
-  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} CONFIGURATIONS Release
-)
+if (TARGET rexglue-host)
+  get_target_property(_host_tool rex::rexglue IMPORTED_LOCATION)
+  get_filename_component(_host_tool_dir "${_host_tool}" DIRECTORY)
+  get_filename_component(_host_tool_name "${_host_tool}" NAME)
+  install(
+    PROGRAMS "${_host_tool}"
+    DESTINATION ${_tool_dir}
+    CONFIGURATIONS Release
+  )
+  # A build for the build machine from the same source tree writes its libraries and test libraries
+  # to the folder of the tool too. Only the modules the tool loads at run time and the shared
+  # libraries that the tool and those modules link from that folder are installed. The modules are
+  # the dependencies src/rexglue/CMakeLists.txt adds to rexglue. The libraries of the build machine
+  # system are left out.
+  if (CMAKE_HOST_WIN32)
+    set(_host_prefix "")
+    set(_host_suffix .dll)
+  elseif (CMAKE_HOST_APPLE)
+    set(_host_prefix lib)
+    set(_host_suffix .dylib)
+  else ()
+    set(_host_prefix lib)
+    set(_host_suffix .so)
+  endif ()
+  get_target_property(_host_module_names rexglue MANUALLY_ADDED_DEPENDENCIES)
+  set(_host_modules "")
+  foreach (_host_module_name IN LISTS _host_module_names)
+    list(APPEND _host_modules
+         "${_host_tool_dir}/${_host_prefix}${_host_module_name}${_host_suffix}"
+    )
+  endforeach ()
+  string(
+    CONFIGURE
+      [[
+if (CMAKE_INSTALL_CONFIG_NAME MATCHES "^([Rr][Ee][Ll][Ee][Aa][Ss][Ee])$")
+  set(_rexglue_modules "@_host_modules@")
+  file(
+    GET_RUNTIME_DEPENDENCIES
+    EXECUTABLES "@_host_tool@"
+    MODULES ${_rexglue_modules}
+    DIRECTORIES "@_host_tool_dir@"
+    RESOLVED_DEPENDENCIES_VAR _rexglue_resolved
+    UNRESOLVED_DEPENDENCIES_VAR _rexglue_unresolved
+  )
+  file(REAL_PATH "@_host_tool_dir@" _rexglue_host_tool_dir)
+  set(_rexglue_host_libraries ${_rexglue_modules})
+  foreach (_rexglue_library IN LISTS _rexglue_resolved)
+    file(REAL_PATH "${_rexglue_library}" _rexglue_real)
+    cmake_path(GET _rexglue_real PARENT_PATH _rexglue_parent)
+    if (_rexglue_parent STREQUAL _rexglue_host_tool_dir)
+      list(APPEND _rexglue_host_libraries "${_rexglue_library}")
+    endif ()
+  endforeach ()
+  list(REMOVE_DUPLICATES _rexglue_host_libraries)
+  file(
+    INSTALL
+    DESTINATION "${CMAKE_INSTALL_PREFIX}/@_tool_dir@"
+    TYPE SHARED_LIBRARY
+    FILES ${_rexglue_host_libraries}
+  )
+endif ()
+]]
+      _host_install_code
+    @ONLY
+  )
+  install(CODE "${_host_install_code}")
+else ()
+  install(
+    TARGETS rexglue
+    EXPORT rexglueTargets
+    RUNTIME DESTINATION ${_tool_dir} CONFIGURATIONS Release
+  )
+endif ()
 # The tool includes the GNU binutils PowerPC disassembler and is distributed under GPL 2.0 or later.
 install(
   FILES docs/licenses/disasm/COPYING
-  DESTINATION ${CMAKE_INSTALL_BINDIR}
+  DESTINATION ${_tool_dir}
   CONFIGURATIONS Release
   RENAME rexglue-COPYING.txt
 )
 install(
   FILES src/rexglue/NOTICE
-  DESTINATION ${CMAKE_INSTALL_BINDIR}
+  DESTINATION ${_tool_dir}
   CONFIGURATIONS Release
   RENAME rexglue-NOTICE.txt
 )
@@ -303,6 +380,14 @@ install(
         ${CMAKE_CURRENT_SOURCE_DIR}/cmake/rexglue_host_alloc_stub.cpp
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/rexglue
 )
+if (ANDROID)
+  install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/cmake/rexglue_android.cmake
+          DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/rexglue
+  )
+  install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/cmake/android
+          DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/rexglue
+  )
+endif ()
 
 # Export targets with rex:: namespace
 install(

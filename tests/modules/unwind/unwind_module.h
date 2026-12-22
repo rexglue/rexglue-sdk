@@ -12,7 +12,10 @@
 
 namespace rex::test {
 
+// The destructor is defined in the module, the one binary that emits the type_info a catch matches.
 struct __attribute__((visibility("default"))) UnwindStop {
+  explicit UnwindStop(int stop_code) : code(stop_code) {}
+  virtual ~UnwindStop();
   int code;
 };
 

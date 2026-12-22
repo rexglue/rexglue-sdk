@@ -1,6 +1,6 @@
 # Command Line
 
-`rexglue` is the SDK's command line tool. It creates projects, recompiles their XEX files into C++, and has a few commands for working with game files. The SDK install puts it in the `bin` folder (see [Getting Started](../getting-started.md#build-and-install-the-sdk)). This page lists every command with its options and defaults.
+`rexglue` is the SDK's command line tool. It creates projects, recompiles their XEX files into C++, and has a few commands for working with game files. The SDK install puts it in the `bin` folder (see [Getting Started](../getting-started.md#build-and-install-the-sdk)), and an Android package has it in `host/bin` (see [Package Layout](../android.md#package-layout)). This page lists every command with its options and defaults.
 
 ```
 rexglue [global options] <command> [options]

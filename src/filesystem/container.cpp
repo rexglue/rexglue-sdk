@@ -63,6 +63,17 @@ std::optional<std::filesystem::path> FindPackageIn(const std::filesystem::path& 
 
 }  // namespace
 
+std::pair<std::filesystem::path, std::filesystem::file_status> FindSource(
+    const std::filesystem::path& path) {
+  if (platform::IsContentURI(path)) {
+    return {path, std::filesystem::file_status(std::filesystem::file_type::regular)};
+  }
+  std::error_code ec;
+  std::filesystem::path absolute = std::filesystem::absolute(path, ec);
+  const std::filesystem::file_status status = std::filesystem::status(absolute, ec);
+  return {std::move(absolute), status};
+}
+
 Result<ProviderType> DetectProviderType(const std::filesystem::path& path) {
   auto map = memory::MappedMemory::Open(path, memory::MappedMemory::Mode::kRead);
   if (!map) {

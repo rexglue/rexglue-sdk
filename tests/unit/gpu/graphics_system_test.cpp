@@ -14,6 +14,8 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <format>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -127,6 +129,10 @@ class FakeDriver final : public rex::gpu::IXenosGraphicsDriver {
   void ResizeSurface(rex::u32 width, rex::u32 height) override {
     g_fake.Log("resize " + std::to_string(width) + " " + std::to_string(height));
   }
+  rex::Result<void> SetSurface(const rex::NativeWindow& window) override {
+    g_fake.Log(std::format("surface {:x}", reinterpret_cast<std::uintptr_t>(window.window)));
+    return {};
+  }
   bool BeginPresent() override {
     g_fake.Log("begin");
     return true;
@@ -186,6 +192,8 @@ class GraphicsApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
   }
 
   rex::Result<void> StartApp() { return Init(rex::CLIArgList::Parse(std::vector<std::string>{})); }
+
+  bool Pump() { return RunFrame(); }
 
   rex::Result<rex::codegen::ToolRuntime> OpenTitle() { return Open(folder_.path); }
 
@@ -293,6 +301,46 @@ REX_TEST_CASE("resize before begin", "[gpu]") {
     }
   }
   CHECK(seen);
+}
+
+REX_TEST_CASE("a new native window reaches the driver before the next begin", "[gpu]") {
+  GraphicsApp app("fake", true);
+  REQUIRE(app.StartApp());
+  REQUIRE(WaitFor([] { return g_fake.presents.load() >= 1; }));
+  const auto has_event = [](std::string_view wanted) {
+    for (const std::string& event : g_fake.Events()) {
+      if (event == wanted) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const auto deliver = [](rex::ui::UIEvent::Type type, std::uintptr_t native_window) {
+    rex::test_ui::Deliver([type, native_window](rex::ui::IUIEventListener& listener) {
+      rex::test_ui::g_ui.native_window = native_window;
+      listener.OnUIEvent(rex::ui::UIEvent(type));
+    });
+  };
+  deliver(rex::ui::UIEvent::Type::kMinimized, 0);
+  app.Pump();
+  REQUIRE(WaitFor([&] { return has_event("surface 0"); }));
+  deliver(rex::ui::UIEvent::Type::kRestored, 0x5678);
+  app.Pump();
+  REQUIRE(WaitFor([&] { return has_event("surface 5678"); }));
+  app.Shutdown();
+
+  const std::vector<std::string> events = g_fake.Events();
+  std::vector<std::string> surfaces;
+  for (size_t i = 0; i < events.size(); ++i) {
+    if (events[i].starts_with("surface")) {
+      surfaces.push_back(events[i]);
+      if (events[i] != "surface 1234") {
+        REQUIRE(i + 1 < events.size());
+        CHECK(events[i + 1] == "begin");
+      }
+    }
+  }
+  CHECK(surfaces == std::vector<std::string>{"surface 1234", "surface 0", "surface 5678"});
 }
 
 REX_TEST_CASE("frame limit paces presents", "[gpu]") {

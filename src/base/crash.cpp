@@ -20,6 +20,7 @@
 #include <rex/version.h>
 
 #include "base/crash_report.h"
+#include "base/platform/program_name.h"
 #include "base/logger.h"
 
 #if !REX_PLATFORM_WIN32
@@ -280,7 +281,7 @@ void WriteBacktraceFrame(u32 index, u64 address) {
   std::lock_guard lock(g_install_mutex);
   g_options = options;
   if (g_options.app_name.empty()) {
-    g_options.app_name = rex::string::PathToUTF8(GetExecutablePath().stem());
+    g_options.app_name = detail::GetProgramName();
   }
   PrepareThreadForCrash();
   if (g_installed.load(std::memory_order_acquire)) {

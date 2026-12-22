@@ -141,6 +141,31 @@
             "inherits": "linux-arm64-base"
         },
         {
+            "name": "android-arm64-base",
+            "hidden": true,
+            "generator": "Ninja Multi-Config",
+            "binaryDir": "${sourceDir}/out/build/${presetName}",
+            "cacheVariables": {
+                "CMAKE_TOOLCHAIN_FILE": "$env{ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake",
+                "ANDROID_ABI": "arm64-v8a",
+                "ANDROID_PLATFORM": "android-34",
+                "ANDROID_STL": "c++_shared",
+                "CMAKE_CXX_STANDARD": "23",
+                "CMAKE_CONFIGURATION_TYPES": "Debug;Release;RelWithDebInfo",
+                "CMAKE_CROSS_CONFIGS": "all",
+                "CMAKE_DEFAULT_BUILD_TYPE": "Debug",
+                "CMAKE_DEFAULT_CONFIGS": "all",
+                "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+                "CMAKE_INSTALL_PREFIX": "${sourceDir}/out/install/${presetName}"
+            }
+        },
+        {
+            "name": "android-arm64",
+            "displayName": "Android ARM64",
+            "description": "Multi-config cross build for Android ARM64 with the NDK",
+            "inherits": "android-arm64-base"
+        },
+        {
             "name": "mac-amd64",
             "displayName": "macOS AMD64",
             "description": "Multi-config build for macOS AMD64 using Clang",
@@ -218,6 +243,16 @@
             "name": "linux-arm64-relwithdebinfo",
             "configurePreset": "linux-arm64",
             "configuration": "RelWithDebInfo"
+        },
+        {
+            "name": "android-arm64-debug",
+            "configurePreset": "android-arm64",
+            "configuration": "Debug"
+        },
+        {
+            "name": "android-arm64-release",
+            "configurePreset": "android-arm64",
+            "configuration": "Release"
         },
         {
             "name": "mac-amd64-debug",

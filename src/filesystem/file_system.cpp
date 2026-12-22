@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <format>
-#include <system_error>
+#include <tuple>
 #include <utility>
 
 #include <rex/filesystem/file_system_error.h>
@@ -386,12 +386,11 @@ Result<void> FileSystem::ConfigureStandardMounts(const StandardMounts& mounts) {
   std::lock_guard lock(mutex_);
   Clear();
   const std::filesystem::path& game_root = mounts.game_root;
-  std::error_code ec;
   ProviderType game_type = ProviderType::kProvider;
   std::filesystem::path game_path;
   if (!mounts.provider) {
-    game_path = std::filesystem::absolute(game_root, ec);
-    const std::filesystem::file_status status = std::filesystem::status(game_path, ec);
+    std::filesystem::file_status status;
+    std::tie(game_path, status) = FindSource(game_root);
     if (game_root.empty() ||
         (!std::filesystem::is_regular_file(status) && !std::filesystem::is_directory(status))) {
       return Err(BuildError(
@@ -424,8 +423,7 @@ Result<void> FileSystem::ConfigureStandardMounts(const StandardMounts& mounts) {
   REX_TRY_VOID(Link("d:", kGamePartition));
 
   if (!mounts.update_root.empty()) {
-    const std::filesystem::path update_path = std::filesystem::absolute(mounts.update_root, ec);
-    const std::filesystem::file_status update_status = std::filesystem::status(update_path, ec);
+    const auto [update_path, update_status] = FindSource(mounts.update_root);
     if (std::filesystem::exists(update_status)) {
       auto mounted = [&]() -> Result<void> {
         REX_TRY(ProviderType type, DescribeSource(update_path, update_status));

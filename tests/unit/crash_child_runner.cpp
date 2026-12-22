@@ -2,10 +2,15 @@
 
 #include "rex_test.h"
 
+#include "fixture_dir.h"
+
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <sstream>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include <rex/platform.h>
 #include <rex/platform/file.h>
@@ -83,6 +88,22 @@ int RunProcess(const std::filesystem::path& program, std::string_view mode,
   posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO);
 #if defined(__APPLE__)
   char** environment = *_NSGetEnviron();
+#elif REX_PLATFORM_ANDROID
+  // The Android executables carry no run path, so the child finds the SDK libraries in its folder
+  // through LD_LIBRARY_PATH.
+  std::vector<std::string> entries;
+  for (char** entry = environ; *entry != nullptr; ++entry) {
+    if (!std::string_view(*entry).starts_with("LD_LIBRARY_PATH=")) {
+      entries.emplace_back(*entry);
+    }
+  }
+  entries.push_back("LD_LIBRARY_PATH=" + program.parent_path().string());
+  std::vector<char*> pointers;
+  for (std::string& entry : entries) {
+    pointers.push_back(entry.data());
+  }
+  pointers.push_back(nullptr);
+  char** environment = pointers.data();
 #else
   char** environment = environ;
 #endif
@@ -103,9 +124,11 @@ int RunProcess(const std::filesystem::path& program, std::string_view mode,
 }  // namespace
 
 ChildResult RunChild(std::string_view mode) {
-  const std::filesystem::path folder = rex::platform::GetExecutableFolder();
+  const std::filesystem::path folder = rex::test::GetTestBinaryFolder();
 #if REX_PLATFORM_WIN32
   const std::filesystem::path child = folder / "rex-crash-test.exe";
+#elif REX_PLATFORM_ANDROID
+  const std::filesystem::path child = folder / "librex-crash-test.so";
 #else
   const std::filesystem::path child = folder / "rex-crash-test";
 #endif

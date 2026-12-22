@@ -21,7 +21,7 @@ flowchart LR
 
 `hid.drivers` lists the input drivers in priority order, separated by commas. When two drivers see the same pad, the driver listed first wins. If a driver fails to load, the SDK logs a warning and starts the others. See [Driver Modules](../appendix/binaries-and-modules.md#driver-modules) for the input drivers.
 
-- The SDL3 driver reads gamepads through SDL. A relative `hid.sdl.mappings_file` is relative to the executable folder. With an empty path, the driver loads no extra mappings file.
+- The SDL3 driver reads gamepads through SDL. A relative `hid.sdl.mappings_file` is relative to `app.root`. With an empty path, the driver loads no extra mappings file. For a pad that has no entry in the SDL mappings or in the file, SDL builds a mapping from the buttons and axes that the host reports, where the host reports them. A pad with no mapping after that cannot be used, and the driver logs a warning with its name.
 - The XInput driver runs on Windows and reports the guide button.
 
 The keyboard and the mouse do not come from an input driver. The UI system receives them as window events and forwards them to the input system.

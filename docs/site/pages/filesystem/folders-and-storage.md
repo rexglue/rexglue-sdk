@@ -21,13 +21,14 @@ From code, `app.root` and `app.log_root` are members of your `App`. `app.config_
 The app folder is the folder of the executable. In two cases the app uses a folder named after the app in the user config folder of the system:
 
 - The app cannot write to the folder of the executable.
-- The app runs as a packaged app, which is an app bundle on macOS and an AppImage on Linux.
+- The app runs as a packaged app, which is an app bundle on macOS, an AppImage on Linux and an app on Android.
 
 | Platform | User config folder |
 |---|---|
 | Windows | `%APPDATA%` |
 | macOS | `~/Library/Application Support` |
 | Linux | `$XDG_CONFIG_HOME`, or `~/.config` when that is unset |
+| Android | The external files folder of the app. See [Files on the Device](../android.md#files-on-the-device). |
 
 When the system has no user config folder, such as with no home folder, the app folder stays the folder of the executable.
 

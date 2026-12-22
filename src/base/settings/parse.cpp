@@ -18,6 +18,8 @@
 #include <rex/settings_registry.h>
 #include <rex/string/text.h>
 
+#include "base/platform/program_name.h"
+
 namespace rex {
 
 namespace {
@@ -147,10 +149,16 @@ std::filesystem::path ResolveSettingPath(const std::filesystem::path& value) {
     if (close == std::string::npos)
       break;
     const std::string name = text.substr(open + 1, close - open - 1);
-    auto found = settings.Find(name);
-    if (!found)
+    std::string replacement;
+    if (auto found = settings.Find(name)) {
+      replacement = (*found)->GetText();
+    } else if (name == "app.root") {
+      // A process without an App has no app.root setting.
+      replacement = GenericPathText(platform::detail::GetProgramRoot());
+    } else {
       break;
-    text.replace(open, close - open + 1, (*found)->GetText());
+    }
+    text.replace(open, close - open + 1, replacement);
   }
   return string::to_path(text);
 }

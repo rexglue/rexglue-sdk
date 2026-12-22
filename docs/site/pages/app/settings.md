@@ -29,7 +29,7 @@ rex::Result<void> MyApp::OnConfigure(rex::SettingsRegistry& settings) {
 
 `SettingsRegistry::Register` fails when one of its full names is registered or is an [old name](#old-names). Destroying a settings class removes its settings from the registry.
 
-A path setting can refer to another setting by its name in braces, such as `{app.root}`. `Get()` replaces the reference with the current value of that setting. For example, `app.log_root` defaults to `{app.root}/logs`, and a user who changes `app.root` moves the log folder with it. When a name in braces is not a setting, `Get()` stops there. That name and every reference after it stay as written.
+A path setting can refer to another setting by its name in braces, such as `{app.root}`. `Get()` replaces the reference with the current value of that setting. For example, `app.log_root` defaults to `{app.root}/logs`, and a user who changes `app.root` moves the log folder with it. When a name in braces is not a setting, `Get()` stops there. That name and every reference after it stay as written. `{app.root}` is the exception. In a program with no `App`, where no `app.root` setting exists, `Get()` replaces it with the [app folder](../filesystem/folders-and-storage.md#app-folder) of the program.
 
 ### Traits
 

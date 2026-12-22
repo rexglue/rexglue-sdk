@@ -15,7 +15,9 @@
 #include <cstdint>
 #include <cmath>
 #include <cstring>
+#include <format>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -164,6 +166,11 @@ gpu::Surface::TypeFlags VulkanPresenter::GetSurfaceTypesSupportedByInstance(
 #if REX_PLATFORM_MAC
   if (instance_extensions.ext_EXT_metal_surface) {
     type_flags |= gpu::Surface::kTypeFlagCAMetalLayer;
+  }
+#endif
+#if REX_PLATFORM_ANDROID
+  if (instance_extensions.ext_KHR_android_surface) {
+    type_flags |= gpu::Surface::kTypeFlagAndroidNativeWindow;
   }
 #endif
   return type_flags;
@@ -336,6 +343,18 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
         surface_create_info.flags = 0;
         surface_create_info.pLayer = metal_surface.GetLayer();
         vulkan_surface_create_result = ifn.vkCreateMetalSurfaceEXT(
+            instance, &surface_create_info, nullptr, &paint_context_.vulkan_surface);
+      } break;
+#endif
+#if REX_PLATFORM_ANDROID
+      case gpu::Surface::kTypeIndexAndroidNativeWindow: {
+        auto& android_surface = static_cast<const gpu::NativeSurface&>(new_surface);
+        VkAndroidSurfaceCreateInfoKHR surface_create_info;
+        surface_create_info.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
+        surface_create_info.pNext = nullptr;
+        surface_create_info.flags = 0;
+        surface_create_info.window = static_cast<ANativeWindow*>(android_surface.GetHWND());
+        vulkan_surface_create_result = ifn.vkCreateAndroidSurfaceKHR(
             instance, &surface_create_info, nullptr, &paint_context_.vulkan_surface);
       } break;
 #endif
@@ -755,6 +774,24 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
     // FIFO is required everywhere, so assume it alone on error.
     present_modes.clear();
   }
+  std::string offered_formats;
+  for (const VkSurfaceFormatKHR& surface_format : surface_formats) {
+    offered_formats += std::format("{}{}/{}", offered_formats.empty() ? "" : " ",
+                                   static_cast<u32>(surface_format.format),
+                                   static_cast<u32>(surface_format.colorSpace));
+  }
+  std::string offered_present_modes;
+  for (const VkPresentModeKHR present_mode : present_modes) {
+    offered_present_modes += std::format("{}{}", offered_present_modes.empty() ? "" : " ",
+                                         static_cast<u32>(present_mode));
+  }
+  REXUI_INFO(
+      "VulkanPresenter: The surface offers the formats {} as format/color space, the presentation "
+      "modes {}, and the transforms {:#x} with the current transform {:#x}",
+      offered_formats.empty() ? "none" : offered_formats,
+      offered_present_modes.empty() ? "none" : offered_present_modes,
+      static_cast<u32>(surface_capabilities.supportedTransforms),
+      static_cast<u32>(surface_capabilities.currentTransform));
 
   VkSwapchainCreateInfoKHR swapchain_create_info;
   swapchain_create_info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;

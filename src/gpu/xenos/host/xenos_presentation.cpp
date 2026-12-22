@@ -51,13 +51,21 @@ void XenosPresentation::Resize(u32 width, u32 height) {
 bool XenosPresentation::ConnectToWindow() {
   u32 width = 0;
   u32 height = 0;
-  if (!surface_.GetSize(width, height)) {
+  if (surface_.GetWindow().type == NativeWindow::Type::kNone || !surface_.GetSize(width, height)) {
     return false;
   }
   if (!attached_) {
     attached_ = presenter_->Attach(this, &surface_);
   }
   return attached_;
+}
+
+void XenosPresentation::SetWindow(const NativeWindow& window) {
+  if (attached_) {
+    presenter_->Attach(nullptr, nullptr);
+    attached_ = false;
+  }
+  surface_.SetWindow(window);
 }
 
 void XenosPresentation::SetOverlays(ImDrawData& draw_data) {
