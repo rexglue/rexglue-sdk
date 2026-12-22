@@ -10,6 +10,7 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <iterator>
 #include <utility>
@@ -31,6 +32,22 @@
 namespace rex::gpu {
 
 namespace {
+
+/** Returns the dimension of the fetch instructions that match a fetch constant. */
+xenos::FetchOpDimension GetFetchOpDimension(const xenos::TextureFetch& fetch) {
+  switch (fetch.dimension) {
+    case xenos::DataDimension::k1D:
+      return xenos::FetchOpDimension::k1D;
+    case xenos::DataDimension::k2DOrStacked:
+      return fetch.stacked ? xenos::FetchOpDimension::k3DOrStacked : xenos::FetchOpDimension::k2D;
+    case xenos::DataDimension::k3D:
+      return xenos::FetchOpDimension::k3DOrStacked;
+    case xenos::DataDimension::kCube:
+      return xenos::FetchOpDimension::kCube;
+  }
+  REX_UNHANDLED_CASE(fetch.dimension);
+  return xenos::FetchOpDimension::k2D;
+}
 
 /**
  * The conversion of texture_load_packed.
@@ -562,6 +579,9 @@ void TextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_t
       bool outdated = (outdated_check & index_bit) && IsTextureBindingOutdated(binding);
       GetTextureKeyFromFetchConstant(fetch, binding.key, &binding.swizzled_signs);
       texture_bindings_in_sync_ |= index_bit;
+      for (u32& mask : texture_bindings_by_dimension_) {
+        mask &= ~index_bit;
+      }
       if (!binding.key.is_valid) {
         if (old_key.is_valid) {
           bindings_changed |= index_bit;
@@ -570,6 +590,7 @@ void TextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_t
         texture_bindings_twos_complement_ &= ~index_bit;
         continue;
       }
+      texture_bindings_by_dimension_[std::to_underlying(GetFetchOpDimension(fetch))] |= index_bit;
       u32 old_host_swizzle = binding.host_swizzle;
       binding.host_swizzle = GuestToHostSwizzle(fetch.swizzle, GetHostFormatSwizzle(binding.key));
       TextureKey signed_swizzle_key = binding.key;
@@ -685,6 +706,27 @@ void TextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_t
   }
   if (bindings_changed) {
     UpdateHostTextureBindings(bindings_changed);
+  }
+}
+
+void TextureCache::WriteDimensionMismatches(u32 mismatched_texture_mask,
+                                            const std::array<u32, 4>& masks_by_dimension) {
+  static constexpr const char* kDimensionNames[] = {"1D", "2D", "3D or stacked", "cube"};
+  u32 index;
+  while (rex::bit_scan_forward(mismatched_texture_mask, &index)) {
+    const u32 index_bit = UINT32_C(1) << index;
+    mismatched_texture_mask &= ~index_bit;
+    const u32 constant_dimension =
+        std::to_underlying(GetFetchOpDimension(GetRegisterFile().GetTextureFetch(index)));
+    for (u32 i = 0; i < masks_by_dimension.size(); ++i) {
+      if (i == constant_dimension || !(masks_by_dimension[i] & index_bit)) {
+        continue;
+      }
+      REXGPU_WARN_ONCE(dimension_mismatch_once_, i * 4 + constant_dimension,
+                       "TextureCache: a draw binds a {} texture (fetch constant {}) to a {} fetch "
+                       "instruction, and the console takes the dimension of the fetch constant",
+                       kDimensionNames[constant_dimension], index, kDimensionNames[i]);
+    }
   }
 }
 

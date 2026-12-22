@@ -468,6 +468,8 @@ void Shader::GatherTextureFetchInformation(const TextureFetchInstruction& op,
   }
   binding.binding_index = SIZE_MAX;
   binding.fetch_constant = binding.fetch_instr.operands[1].storage_index;
+  texture_masks_by_dimension_[std::to_underlying(binding.fetch_instr.dimension)] |=
+      UINT32_C(1) << binding.fetch_constant;
 
   for (auto& tex_binding : texture_bindings_) {
     if (tex_binding.fetch_constant == binding.fetch_constant) {

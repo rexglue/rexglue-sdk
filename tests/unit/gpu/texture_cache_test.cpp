@@ -11,8 +11,13 @@
 
 #include "rex_test.h"
 
+#include <array>
 #include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
 
+#include <rex/logging/logger.h>
 #include <rex/settings_registry.h>
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
@@ -69,7 +74,75 @@ void WriteFromCpu(TestSharedMemory& shared, rex::u32 address, rex::u32 length) {
   shared.OnPhysicalWrite({address, length}, true);
 }
 
+/** Keeps the lines about textures that a draw binds to instructions of another dimension. */
+struct DimensionSink final : rex::log::ILogSink {
+  void Write(const rex::log::Message& message) override {
+    if (message.text.find("the dimension of the fetch constant") != std::string_view::npos) {
+      lines.emplace_back(message.text);
+    }
+  }
+  void Flush() override {}
+  std::vector<std::string> lines;
+};
+
 }  // namespace
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "A texture bound to an instruction of another dimension is logged once",
+                     "[gpu]") {
+  using rex::xenos::DataDimension;
+  XenosOwner settings;
+  FakeTitleContext title(rex::test::GetTestMemory());
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  SetTextureFetches(registers, 4);
+  // 2D, stacked, 3D and 2D.
+  rex::xenos::TextureFetch stacked = MakeTextureFetch2D(TextureAddress(1), 64, 64);
+  stacked.stacked = 1;
+  stacked.size_2d.stack_depth = 1;
+  SetTextureFetch(registers, 1, stacked);
+  rex::xenos::TextureFetch volume = MakeTextureFetch2D(TextureAddress(2), 64, 64);
+  volume.dimension = DataDimension::k3D;
+  volume.size_3d.width = 31;
+  volume.size_3d.height = 31;
+  volume.size_3d.depth = 1;
+  SetTextureFetch(registers, 2, volume);
+  TestTextureCache cache(registers, settings, shared);
+  DimensionSink sink;
+  auto sink_guard = REX_LOGGER().AddSink(sink);
+  // The masks of the 1D, 2D, 3D or stacked and cube instructions.
+  using Masks = std::array<rex::u32, 4>;
+  const auto draw = [&](rex::u32 used, const Masks& masks) {
+    cache.RequestTextures(used);
+    cache.LogDimensionMismatches(used, masks);
+    REX_LOGGER().Flush();
+    return sink.lines.size();
+  };
+
+  CHECK(draw(0b1111, Masks{0, 0b1001, 0b0110, 0}) == 0);
+  // A constant that no texture fetch of the draw binds.
+  CHECK(draw(0b1110, Masks{0, 0b1000, 0b0110, 0b0001}) == 0);
+
+  // Two 2D textures fetched as cube maps give one line.
+  CHECK(draw(0b1111, Masks{0, 0, 0b0110, 0b1001}) == 1);
+  CHECK(sink.lines[0].find("a 2D texture (fetch constant 0) to a cube fetch") != std::string::npos);
+  CHECK(draw(0b1111, Masks{0, 0, 0b0110, 0b1001}) == 1);
+  // The same dimensions again after the fetch constants are written.
+  cache.TextureFetchConstantsWritten(0, 3);
+  CHECK(draw(0b1111, Masks{0, 0, 0b0110, 0b1001}) == 1);
+
+  // The stacked and the 3D texture to 2D instructions.
+  CHECK(draw(0b1111, Masks{0, 0b1111, 0, 0}) == 2);
+  CHECK(sink.lines[1].find("a 3D or stacked texture (fetch constant 1) to a 2D fetch") !=
+        std::string::npos);
+
+  // One constant with instructions of two dimensions, then a new texture in the constant.
+  CHECK(draw(0b1111, Masks{0b1000, 0b1001, 0b0110, 0}) == 3);
+  SetTextureFetch(registers, 0, stacked);
+  cache.TextureFetchConstantWritten(0);
+  CHECK(draw(0b0001, Masks{0b0001, 0, 0, 0}) == 4);
+  sink_guard.Reset();
+}
 
 REX_TEST_CASE_METHOD(Fixture, "A bound texture loads once and a second request loads nothing",
                      "[gpu]") {

@@ -12,6 +12,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
@@ -814,6 +815,14 @@ class Shader : public rex::NonCopyable {
 
   const std::vector<TextureBinding>& GetTextureBindings() const { return texture_bindings_; }
 
+  /**
+   * Returns the masks of the texture fetch constants that the fetch instructions read, one for each
+   * xenos::FetchOpDimension of an instruction.
+   */
+  const std::array<u32, 4>& GetTextureMasksByDimension() const {
+    return texture_masks_by_dimension_;
+  }
+
   const ConstantRegisterMap& GetConstantRegisterMap() const { return constant_register_map_; }
 
   /** Memory export state per control flow instruction, empty when there are no eM# writes. */
@@ -952,6 +961,7 @@ class Shader : public rex::NonCopyable {
   std::string ucode_disassembly_;
   std::vector<VertexBinding> vertex_bindings_;
   std::vector<TextureBinding> texture_bindings_;
+  std::array<u32, 4> texture_masks_by_dimension_ = {};
   ConstantRegisterMap constant_register_map_ = {};
   std::set<u32> label_addresses_;
   bool uses_subroutines_ = false;

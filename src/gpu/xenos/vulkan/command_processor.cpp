@@ -3681,6 +3681,12 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
       vertex_shader->GetForcedFilteringTextureMaskAfterTranslation() |
       (pixel_shader != nullptr ? pixel_shader->GetForcedFilteringTextureMaskAfterTranslation() : 0);
   texture_cache_->RequestTextures(used_texture_mask, forced_filtering_texture_mask);
+  texture_cache_->LogDimensionMismatches(used_texture_mask,
+                                         vertex_shader->GetTextureMasksByDimension());
+  if (pixel_shader != nullptr) {
+    texture_cache_->LogDimensionMismatches(used_texture_mask,
+                                           pixel_shader->GetTextureMasksByDimension());
+  }
 
   const VulkanPipelineCache::IPipelineLayoutProvider* pipeline_layout_provider;
   if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets &&

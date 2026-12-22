@@ -186,6 +186,17 @@ REX_TEST_CASE("A shader frees the translations it still holds", "[gpu][shader]")
   CHECK(g_destroyed == 3);
 }
 
+REX_TEST_CASE("Analysis gathers the texture fetch constants of each instruction dimension",
+              "[gpu]") {
+  const std::vector<rex::u32> ucode = rex::test::BuildForcedFilteringPixelUcode();
+  CountedShader shader(rex::xenos::ShaderType::kPixel, 3, ucode.data(), ucode.size(),
+                       std::endian::native);
+  rex::string::StringBuffer disasm;
+  shader.AnalyzeUcode(disasm, {}, false);
+  CHECK(shader.GetTextureMasksByDimension() ==
+        std::array<rex::u32, 4>{0, 0b1100'0111, 0b0011'1000, 0});
+}
+
 REX_TEST_CASE("An undefined fetch opcode makes the ucode invalid", "[gpu]") {
   // 0 is a vertex fetch; 1, 16 to 19 and 24 to 26 are the defined texture fetch opcodes.
   for (rex::u32 fetch_opcode : {2u, 15u, 20u, 31u}) {

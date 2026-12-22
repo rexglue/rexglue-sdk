@@ -30,6 +30,7 @@
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/hash.h>
+#include <rex/logging/log_category.h>
 #include <rex/platform/lock_order.h>
 #include <rex/types.h>
 #include "gpu/xenos/xenos_export.h"
@@ -115,6 +116,27 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    *     not filter.
    */
   virtual void RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask = 0);
+
+  /**
+   * Logs textures that a shader of the draw fetches with instructions of another dimension than the
+   * one of the fetch constant, once for each pair of dimensions. The host texture is the one of the
+   * instruction, and the console takes the dimension of the fetch constant.
+   *
+   * @param used_texture_mask The used_texture_mask of the latest RequestTextures call.
+   * @param masks_by_dimension Shader::GetTextureMasksByDimension of the shader.
+   */
+  void LogDimensionMismatches(u32 used_texture_mask, const std::array<u32, 4>& masks_by_dimension) {
+    u32 mismatched = 0;
+    u32 bound = 0;
+    for (size_t i = 0; i < masks_by_dimension.size(); ++i) {
+      mismatched |= masks_by_dimension[i] & ~texture_bindings_by_dimension_[i];
+      bound |= texture_bindings_by_dimension_[i];
+    }
+    mismatched &= bound & used_texture_mask;
+    if (mismatched) [[unlikely]] {
+      WriteDimensionMismatches(mismatched, masks_by_dimension);
+    }
+  }
 
   // Active textures are those of the latest RequestTextures call.
 
@@ -608,6 +630,10 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   virtual void UpdateHostTextureBindings(u32 /*fetch_constant_mask*/) {}
 
  private:
+  /** Writes the lines of LogDimensionMismatches for the fetch constants of the mask. */
+  void WriteDimensionMismatches(u32 mismatched_texture_mask,
+                                const std::array<u32, 4>& masks_by_dimension);
+
   // Trivial, so the request arrays are not cleared on each call.
   struct PendingTextureLoad {
     Texture* texture;
@@ -692,6 +718,13 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   u32 texture_bindings_forced_filtering_ = 0;
   /** Bindings that read signed components through the unsigned texture without forced filtering. */
   u32 texture_bindings_twos_complement_ = 0;
+  /**
+   * Valid bindings by the xenos::FetchOpDimension of the instructions that match the fetch
+   * constant.
+   */
+  std::array<u32, 4> texture_bindings_by_dimension_ = {};
+  /** By the dimension of the instruction times 4 plus the one that matches the fetch constant. */
+  rex::log::OncePerKey<16> dimension_mismatch_once_;
 };
 
 }  // namespace rex::gpu
