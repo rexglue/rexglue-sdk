@@ -69,6 +69,7 @@ struct Resolve {
   xenos::CopySampleSelect sample_select = xenos::CopySampleSelect::k0;
   u32 dest_dwords_per_pixel = 1;
   bool swap = false;
+  i32 exp_bias = 0;
 
   bool IsScaled() const { return scale.x > 1 || scale.y > 1; }
   u32 GetPitchTiles() const {
@@ -120,6 +121,7 @@ struct Resolve {
     coordinates.draw_resolution_scale_y = scale.y;
     constants.dest_relative.dest_info.copy_dest_format = dest_format;
     constants.dest_relative.dest_info.copy_dest_swap = swap;
+    constants.dest_relative.dest_info.copy_dest_exp_bias = exp_bias;
     draw_state::ResolveCopyDestCoordinates& dest = constants.dest_relative.dest_coordinate_info;
     dest.pitch_aligned_div_32 = width / 32;
     dest.height_aligned_div_32 = 1;
@@ -239,6 +241,67 @@ REX_TEST_CASE("A resolve that averages samples cuts the average of 10 bits like 
           CHECK(texture[resolve.GetDestDword(static_cast<u32>(i % resolve.width),
                                              static_cast<u32>(i / resolve.width))] ==
                 (swap ? SwapRedBlue(average, is_2_10_10_10) : average));
+        }
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("A resolve of 8_8_8_8 applies the exponent bias to 8 bits like the console",
+              "[gpu]") {
+  WARPDevice device;
+  if (!device.IsAvailable()) {
+    SKIP("no software Direct3D 12 device");
+  }
+  struct Texel {
+    std::array<u32, 4> samples;
+    u32 result;
+  };
+  // By the samples per pixel, copy_sample_select and the exponent bias.
+  std::map<std::tuple<u32, u32, i32>, std::vector<Texel>> cases;
+  const ConsoleRecords averages = ReadConsoleRecords("E-BIAS.txt");
+  for (size_t i = 0; i < averages.count; ++i) {
+    const std::span<const u32> record = averages.GetRecord(i);
+    cases[{record[0], record[1], static_cast<i32>(record[2])}].push_back(
+        {{record[3], record[4], record[5], record[6]}, record[7]});
+  }
+  const ConsoleRecords range = ReadConsoleRecords("E-BIASRANGE.txt");
+  for (size_t i = 0; i < range.count; ++i) {
+    const std::span<const u32> record = range.GetRecord(i);
+    cases[{1, 0, static_cast<i32>(record[0])}].push_back({{record[1]}, record[2]});
+  }
+  CHECK(cases.size() == 16);
+  for (const Scale scale : {Scale{1, 1}, Scale{2, 2}}) {
+    for (const auto& [key, texels] : cases) {
+      const auto [samples, choice, exp_bias] = key;
+      Resolve resolve;
+      resolve.scale = scale;
+      resolve.msaa_samples =
+          samples == 4 ? xenos::MSAASamples::k4X
+                       : (samples == 2 ? xenos::MSAASamples::k2X : xenos::MSAASamples::k1X);
+      resolve.sample_select = draw_state::SanitizeCopySampleSelect(
+          static_cast<xenos::CopySampleSelect>(choice), resolve.msaa_samples, false);
+      resolve.exp_bias = exp_bias;
+      REQUIRE(texels.size() <= size_t{resolve.width} * resolve.height);
+      std::vector<u32> edram(resolve.GetEDRAMDwords());
+      for (size_t i = 0; i < texels.size(); ++i) {
+        for (u32 sample = 0; sample < samples; ++sample) {
+          edram[resolve.GetEDRAMDword(static_cast<u32>(i % resolve.width),
+                                      static_cast<u32>(i / resolve.width), sample)] =
+              texels[i].samples[sample];
+        }
+      }
+      const std::span<const u8> code = resolve.IsScaled()
+                                           ? GetCode(shaders::kResolveFull32BPPScaledCS)
+                                           : GetCode(shaders::kResolveFull32BPPCS);
+      for (const bool swap : {false, true}) {
+        resolve.swap = swap;
+        const std::vector<u32> texture = resolve.Run(device, code, edram, false);
+        for (size_t i = 0; i < texels.size(); ++i) {
+          CAPTURE(samples, choice, exp_bias, scale.x, swap, i);
+          CHECK(texture[resolve.GetDestDword(static_cast<u32>(i % resolve.width),
+                                             static_cast<u32>(i / resolve.width))] ==
+                (swap ? SwapRedBlue(texels[i].result, false) : texels[i].result));
         }
       }
     }

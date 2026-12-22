@@ -108,6 +108,26 @@ uint4 XeResolveAverageUNorm(uint source, bool is_2_10_10_10) {
   return red_blue | (((green_alpha >> (samples_log2 + 2u)) & 0x00FF00FFu) << 8u);
 }
 
+// 8_8_8_8 pixels times the exponent bias. The console rounds to the nearest value and exact halves
+// down, and 255 is 256 in a shift to the right.
+uint4 XeResolveBiasUNorm8888(uint4 pixels) {
+  int exp_bias = int(xe_resolve_dest_info << 10u) >> 26;
+  uint left = uint(clamp(exp_bias, 0, 8));
+  uint right = uint(clamp(-exp_bias, 0, 9));
+  uint below_half = right != 0u ? (1u << (right - 1u)) - 1u : 0u;
+  uint4 result = uint4(0u, 0u, 0u, 0u);
+  for (uint shift = 0u; shift < 32u; shift += 8u) {
+    uint4 values = (pixels >> shift) & 255u;
+    if (right != 0u) {
+      values = (values + ((values + 1u) >> 8u) + below_half) >> right;
+    } else {
+      values = min(values << left, uint4(255u, 255u, 255u, 255u));
+    }
+    result |= values << shift;
+  }
+  return result;
+}
+
 // A thread copies 4 pixels.
 XE_RESOLVE_MAIN {
   uint2 pixel = uint2(XE_RESOLVE_THREAD.x << 2u, XE_RESOLVE_THREAD.y);
@@ -128,9 +148,18 @@ XE_RESOLVE_MAIN {
       (dest_format == kXenosColorFormat_2_10_10_10 ||
        dest_format == kXenosColorFormat_2_10_10_10_AS_16_16_16_16);
   bool has_exp_bias = (xe_resolve_dest_info & (63u << 16u)) != 0u;
-  XE_BRANCH if (XeResolveSampleSelect() >= kXenosCopySampleSelect_01 && !has_exp_bias &&
-                (is_8_8_8_8 || is_2_10_10_10)) {
+  bool is_average = XeResolveSampleSelect() >= kXenosCopySampleSelect_01;
+  XE_BRANCH if (is_8_8_8_8 && has_exp_bias && !is_average) {
+    pixels = XeResolveLoadDwords(source, XeResolvePixelStride());
+    if (XeResolveDestSwap()) {
+      pixels = (pixels & 0xFF00FF00u) | ((pixels >> 16u) & 0xFFu) | ((pixels & 0xFFu) << 16u);
+    }
+    pixels = XeResolveBiasUNorm8888(pixels);
+  } else if (is_average && (is_8_8_8_8 || (is_2_10_10_10 && !has_exp_bias))) {
     pixels = XeResolveAverageUNorm(source, is_2_10_10_10);
+    if (has_exp_bias) {
+      pixels = XeResolveBiasUNorm8888(pixels);
+    }
   } else {
     pixels = XeResolveConvert(source);
   }
