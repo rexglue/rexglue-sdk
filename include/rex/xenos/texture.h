@@ -197,6 +197,16 @@ u32 GetTiledAddressUpperBound3D(u32 right, u32 bottom, u32 back, u32 pitch, u32 
                                 u32 bytes_per_block_log2);
 
 /**
+ * Returns the sign that a component before the swizzle is read with. In some formats a component
+ * takes the sign field of another one.
+ *
+ * @param fetch Fetch constant of the texture.
+ * @param component Component from 0 to 3 for X to W.
+ * @return Sign of the component. A floating point format ignores it.
+ */
+xenos::TextureSign GetComponentSign(const xenos::TextureFetch& fetch, u32 component);
+
+/**
  * Packs the TextureSign of each component after the swizzle. Constant 0 and 1 count as unsigned
  * unless every other component is signed.
  *

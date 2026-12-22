@@ -17,6 +17,8 @@
 #include <rex/math.h>
 #include <rex/bit.h>
 
+#include "xenos/shader/texture_format_row.h"
+
 namespace rex::xenos {
 
 void GetSubresourcesFromFetchConstant(const xenos::TextureFetch& fetch, u32* width_minus_1_out,
@@ -451,6 +453,12 @@ static bool AreSignsIgnored(TextureFormat format) {
   }
 }
 
+xenos::TextureSign GetComponentSign(const xenos::TextureFetch& fetch, u32 component) {
+  const u32 field =
+      gpu::fetch::kTextureFormatRows[std::to_underlying(fetch.format)].sign_components[component];
+  return static_cast<xenos::TextureSign>((fetch.dword_0 >> (2 + field * 2)) & 0b11);
+}
+
 u8 SwizzleSigns(const xenos::TextureFetch& fetch) {
   if (AreSignsIgnored(fetch.format)) {
     return std::to_underlying(xenos::TextureSign::kUnsigned) * 0b01010101;
@@ -463,8 +471,7 @@ u8 SwizzleSigns(const xenos::TextureFetch& fetch) {
     if (swizzle & 0b100) {
       constant_mask |= static_cast<u8>(1) << (i * 2);
     } else {
-      xenos::TextureSign sign =
-          static_cast<xenos::TextureSign>((fetch.dword_0 >> (2 + swizzle * 2)) & 0b11);
+      const xenos::TextureSign sign = GetComponentSign(fetch, swizzle);
       signs |= static_cast<u8>(sign) << (i * 2);
       if (sign == xenos::TextureSign::kSigned) {
         any_signed = true;

@@ -27,6 +27,7 @@ namespace {
 
 using rex::f32;
 using rex::u32;
+using rex::u8;
 using rex::xenos::TextureFormat;
 using rex::xenos::TextureSign;
 
@@ -216,6 +217,66 @@ REX_TEST_CASE("The packed conversion of integers and floats", "[gpu]") {
         0);
 }
 
+REX_TEST_CASE("A component takes the sign of the fetch constant that the console reads for it",
+              "[gpu]") {
+  using enum TextureFormat;
+  // Unsigned, signed, unsigned biased and gamma for X to W, whose values are the field numbers.
+  constexpr u8 kXYZW = 0b11'10'01'00;
+  constexpr u8 kXYXY = 0b01'00'01'00;
+  constexpr u8 kXXXX = 0b00'00'00'00;
+  constexpr u8 kXYZX = 0b00'10'01'00;
+  constexpr std::pair<TextureFormat, u8> kSigns[] = {
+      {k_16, kXYXY},
+      {k_16_INTERLACED, kXYXY},
+      {k_16_16, kXYXY},
+      {k_16_16_EXPAND, kXYXY},
+      {k_32_32, kXYXY},
+      {k_16_MPEG, kXYXY},
+      {k_16_16_MPEG, kXYXY},
+      {k_16_MPEG_INTERLACED, kXYXY},
+      {k_DXN, kXYXY},
+      {k_16_16_MPEG_INTERLACED, kXYXY},
+      {k_DXT3A, kXYXY},
+      {k_DXT5A, kXYXY},
+      {k_CTX1, kXYXY},
+      {k_24_8, kXXXX},
+      {k_16_EXPAND, kXXXX},
+      {k_32, kXXXX},
+      {k_10_11_11, kXYZX},
+      {k_11_11_10, kXYZX},
+      {k_8, kXYZW},
+      {k_8_8, kXYZW},
+      {k_5_6_5, kXYZW},
+      {k_6_5_5, kXYZW},
+      {k_1_5_5_5, kXYZW},
+      {k_4_4_4_4, kXYZW},
+      {k_8_8_8_8, kXYZW},
+      {k_2_10_10_10, kXYZW},
+      {k_DXT1, kXYZW},
+      {k_DXT4_5, kXYZW},
+      {k_16_16_16_16, kXYZW},
+      {k_32_32_32_32, kXYZW},
+      {k_16_16_16_16_EXPAND, kXYZW},
+      {k_10_11_11_AS_16_16_16_16, kXYZW},
+      {k_DXT3A_AS_1_1_1_1, kXYZW},
+  };
+  for (const auto& [format, signs] : kSigns) {
+    CAPTURE(static_cast<u32>(format));
+    rex::xenos::TextureFetch fetch = MakeFetch(format, true);
+    fetch.sign_x = TextureSign::kUnsigned;
+    fetch.sign_y = TextureSign::kSigned;
+    fetch.sign_z = TextureSign::kUnsignedBiased;
+    fetch.sign_w = TextureSign::kGamma;
+    fetch.swizzle = 0b011'010'001'000;
+    CHECK(rex::xenos::SwizzleSigns(fetch) == signs);
+    // W, Z, Y, X.
+    fetch.swizzle = 0b000'001'010'011;
+    CHECK(rex::xenos::SwizzleSigns(fetch) ==
+          static_cast<u8>((signs >> 6) | ((signs >> 2) & 0b11'00) | ((signs & 0b11'00) << 2) |
+                          ((signs & 0b11) << 6)));
+  }
+}
+
 REX_TEST_CASE("Floats have no signs", "[gpu]") {
   rex::xenos::TextureFetch fetch = MakeFetch(TextureFormat::k_16_16_FLOAT, true);
   fetch.sign_x = TextureSign::kSigned;
@@ -224,7 +285,8 @@ REX_TEST_CASE("Floats have no signs", "[gpu]") {
   CHECK(rex::xenos::SwizzleSigns(fetch) == kUnsigned);
   fetch.format = TextureFormat::k_16_16;
   CHECK(rex::xenos::SwizzleSigns(fetch) == Signs(TextureSign::kSigned, TextureSign::kUnsignedBiased,
-                                                 TextureSign::kGamma, TextureSign::kGamma));
+                                                 TextureSign::kSigned,
+                                                 TextureSign::kUnsignedBiased));
 }
 
 REX_TEST_CASE("Unsigned-biased components are signed offset binary", "[gpu]") {

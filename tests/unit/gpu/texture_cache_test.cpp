@@ -667,7 +667,7 @@ REX_TEST_CASE_METHOD(Fixture, "Integer fetches flag the gamma components that ar
   fetch.sign_y = TextureSign::kGamma;
   fetch.format = TextureFormat::k_2_10_10_10;
   SetTextureFetch(registers, 0, fetch);
-  // W reads the first channel of the 3 channel format.
+  // W reads the first channel of the 3 channel format with the sign of X.
   fetch.format = TextureFormat::k_10_11_11;
   fetch.base_address = 0x00200000 >> 12;
   fetch.sign_w = TextureSign::kUnsigned;
@@ -677,9 +677,8 @@ REX_TEST_CASE_METHOD(Fixture, "Integer fetches flag the gamma components that ar
   cache.RequestTextures(0b11);
   CHECK(cache.GetActiveTextureConversionBits(0) ==
         (10u | (10u << 6) | (10u << 12) | (2u << 18) | (1u << 25) | (0b0011u << 28)));
-  // X stays gamma in the texture, as W reads it as unsigned, and has the field of 8 bits.
   CHECK(cache.GetActiveTextureConversionBits(1) ==
-        (8u | (11u << 6) | (10u << 12) | (11u << 18) | (1u << 25) | (0b0110u << 28)));
+        (11u | (11u << 6) | (10u << 12) | (11u << 18) | (1u << 25) | (0b1111u << 28)));
 }
 
 REX_TEST_CASE_METHOD(Fixture, "A stored component read with several signs is not loaded as linear",
@@ -722,6 +721,9 @@ REX_TEST_CASE_METHOD(Fixture, "A stored component read with several signs is not
   fetch.sign_y = TextureSign::kSigned;
   fetch.sign_z = TextureSign::kSigned;
   check(TextureFormat::k_8, kXYZW, 0b0001, (1 << 2) | (1 << 4));
+  // Z and W of the 2 channel format take the signs of X and Y.
+  check(TextureFormat::k_DXN, kXYZW, 0b0001, (1 << 2) | (1 << 6));
+  check(TextureFormat::k_DXN, kWWWW, 0b0001, 0b01010101);
 }
 
 REX_TEST_CASE_METHOD(Fixture, "The formats filtered with 16 bits differ only in gamma components",
@@ -884,10 +886,10 @@ REX_TEST_CASE_METHOD(Fixture, "Signed components stay signed where a fetch may f
   fetch.format = TextureFormat::k_2_10_10_10;
   fetch.sign_x = TextureSign::kGamma;
   CHECK(signs_after(fetch, 0) == (1 << 2));
-  // A format whose unsigned texture does not hold the code.
+  // A format whose unsigned texture does not hold the code. Z and W take the signs of X and Y.
   fetch = point_fetch;
   fetch.format = TextureFormat::k_32_32;
-  CHECK(signs_after(fetch, 0) == kSigned);
+  CHECK(signs_after(fetch, 0) == 0b01010101);
   fetch.format = TextureFormat::k_8_8;
   CHECK(signs_after(fetch, 0) == 0);
 }

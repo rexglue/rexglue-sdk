@@ -98,6 +98,8 @@ struct TextureFormatRow {
   std::array<TextureFormatChannel, 4> components;
   /** The curve of the gamma sign mode. */
   TextureGammaCurve gamma_curve = TextureGammaCurve::kNone;
+  /** The component of the fetch constant, 0 to 3 for x to w, whose sign each component takes. */
+  std::array<u8, 4> sign_components = {0, 1, 2, 3};
 
   bool operator==(const TextureFormatRow&) const = default;
 };
@@ -302,6 +304,30 @@ constexpr std::array<TextureFormatRow, 64> MakeTextureFormatRows() {
                                              k_2_10_10_10_AS_16_16_16_16};
   for (const xenos::TextureFormat format : unit_curve) {
     at(format).gamma_curve = TextureGammaCurve::kUnit16;
+  }
+  // The floating point formats have no signs.
+  const xenos::TextureFormat xyxy_signs[] = {k_16_16_EDRAM,
+                                             k_16,
+                                             k_16_16,
+                                             k_16_16_EXPAND,
+                                             k_32_32,
+                                             k_16_MPEG,
+                                             k_16_16_MPEG,
+                                             k_16_INTERLACED,
+                                             k_16_MPEG_INTERLACED,
+                                             k_16_16_MPEG_INTERLACED,
+                                             k_DXN,
+                                             k_DXT3A,
+                                             k_DXT5A,
+                                             k_CTX1};
+  for (const xenos::TextureFormat format : xyxy_signs) {
+    at(format).sign_components = {0, 1, 0, 1};
+  }
+  for (const xenos::TextureFormat format : {k_24_8, k_16_EXPAND, k_32}) {
+    at(format).sign_components = {0, 0, 0, 0};
+  }
+  for (const xenos::TextureFormat format : {k_10_11_11, k_11_11_10}) {
+    at(format).sign_components = {0, 1, 2, 0};
   }
   return rows;
 }

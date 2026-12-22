@@ -1236,7 +1236,9 @@ void TextureCache::GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fet
   if (swizzled_signs_out != nullptr) {
     *swizzled_signs_out = xenos::SwizzleSigns(fetch);
     if (IsGammaConvertedOnLoad(fetch.format, IsTextureFetchPointSampled(fetch))) {
-      const xenos::TextureSign signs[] = {fetch.sign_x, fetch.sign_y, fetch.sign_z, fetch.sign_w};
+      const xenos::TextureSign signs[] = {
+          xenos::GetComponentSign(fetch, 0), xenos::GetComponentSign(fetch, 1),
+          xenos::GetComponentSign(fetch, 2), xenos::GetComponentSign(fetch, 3)};
       for (u32 i = 0; i < 4; ++i) {
         if (signs[i] == xenos::TextureSign::kGamma) {
           key_out.linear_components |= UINT32_C(1) << GetStoredTextureComponent(fetch.format, i);
