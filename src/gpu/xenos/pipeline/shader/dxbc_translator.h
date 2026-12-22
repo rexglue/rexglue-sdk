@@ -855,6 +855,17 @@ class DXBCShaderTranslator : public ShaderTranslator {
    * clamp modes are in xenos::kUnnormalizedCoordinateClampModes, and the size for the others.
    */
   void LoadUnnormalizedCoordinateScale(u32 tfetch_index, u32 axes, u32 size_temp, u32 scale_temp);
+  /**
+   * Writes the getWeights results of axes of a fetch to system_temp_result_ with the integer steps
+   * of fetch::TexelCoordinateCodeEmitter.
+   *
+   * @param axes The axes to write, bits 0 to 2 for X to Z, none with IsWeightAlwaysZero.
+   * @param size_temp The uint sizes in guest texels. Those of scaled_axes are replaced.
+   * @param scaled_axes The axes with weights between the host texels of a resolution scaled
+   * texture.
+   */
+  void LoadTextureWeights(const ParsedTextureFetchInstruction& instr, u32 axes, u32 size_temp,
+                          u32 scaled_axes);
   /** The swizzles between the axes of a cube map and S, T and the major axis of its X, Y and Z. */
   static constexpr u32 kCubeFaceAxisSwizzles[] = {0b000110, 0b011000, 0b100100};
   /**

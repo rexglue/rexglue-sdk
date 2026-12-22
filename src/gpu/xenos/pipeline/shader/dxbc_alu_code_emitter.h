@@ -79,6 +79,12 @@ class DXBCShaderTranslator::ALUCodeEmitter {
     }
     return result;
   }
+  /** The low 32 bits of the unsigned product. */
+  Value MultiplyLow(const Value& a, const Value& b) {
+    const auto [dest, result] = NewValue();
+    a_.OpUMul(dxbc::Dest::Null(), dest, a, b);
+    return result;
+  }
   Value Compare(alu::IntCompare op, const Value& a, const Value& b) {
     const auto [dest, result] = NewValue();
     switch (op) {

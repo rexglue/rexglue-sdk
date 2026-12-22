@@ -1135,6 +1135,15 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    */
   spv::Id DecodeTextureUnsignedBiased(spv::Id value, spv::Id conversion_bits, u32 component,
                                       bool point_sampled);
+  /**
+   * Calculates the getWeights results of axes of a fetch with the integer steps of
+   * fetch::TexelCoordinateCodeEmitter.
+   *
+   * @param axes The axes to calculate, bits 0 to 2 for X to Z, none with IsWeightAlwaysZero.
+   * @param result Receives the results of the axes. The other components are unchanged.
+   */
+  void LoadTextureWeights(const ParsedTextureFetchInstruction& instr, u32 axes,
+                          spv::Id (&result)[4]);
   /** Converts a component of a fetch, as gpu::ConvertTextureGamma. */
   spv::Id ConvertTextureGamma(spv::Id value, spv::Id is_point_sampled);
   /**

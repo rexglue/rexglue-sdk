@@ -2337,6 +2337,9 @@ class SPIRVValueGraph {
       case spv::OpFSub:
       case spv::OpFMul:
       case spv::OpFDiv:
+      case spv::OpIMul:
+      case spv::OpUMulExtended:
+      case spv::OpBitwiseOr:
       case spv::OpVectorTimesScalar:
       case spv::OpSelect:
       case spv::OpShiftLeftLogical:
@@ -2826,6 +2829,123 @@ REX_TEST_CASE("getWeights of resolution scaled textures is between host texels w
                        return unscaled_graph.ConstantBits(op[4]) == std::bit_cast<u32>(2.0f);
                      })
             .empty());
+}
+
+namespace {
+
+/** The instruction fields of a getWeights r1, r0, tf0 exported to oC0. */
+struct WeightsFetch {
+  rex::xenos::FetchOpDimension dimension = rex::xenos::FetchOpDimension::k2D;
+  rex::xenos::TextureFilter filter = rex::xenos::TextureFilter::kUseFetchConst;
+  bool unnormalized = false;
+  /** OffsetY in 1/2 texels, 0 to 15. */
+  u32 offset_y = 0;
+  u32 scale = 1;
+  bool scaled_texture_offsets = true;
+};
+
+std::vector<u32> TranslateWeights(const WeightsFetch& weights) {
+  namespace detail = rex::test::ucode_corpus_detail;
+  const u32 filter = std::to_underlying(weights.filter);
+  detail::Instruction fetch = detail::TextureFetch2D(1, 0, 0);
+  fetch.words[0] = (fetch.words[0] & ~u32{0b11111}) |
+                   std::to_underlying(rex::xenos::ucode::FetchOpcode::kGetTextureWeights) |
+                   (u32{weights.unnormalized} << 25);
+  fetch.words[1] = (fetch.words[1] & ~((u32{0b1111} << 12) | (u32{0b1111} << 24))) |
+                   (filter << 12) | (filter << 14) | (filter << 24) | (filter << 26);
+  fetch.words[2] = (fetch.words[2] & ~(u32{0b11} << 14)) |
+                   (std::to_underlying(weights.dimension) << 14) | (weights.offset_y << 21);
+  rex::test::SPIRVTranslateOptions options;
+  options.draw_resolution_scale = weights.scale;
+  options.scaled_texture_offsets = weights.scaled_texture_offsets;
+  return rex::test::TranslateSPIRV(
+      detail::AssembleExecs(
+          {fetch,
+           detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 1)}),
+      options);
+}
+
+}  // namespace
+
+REX_TEST_CASE("SPIR-V getWeights computes the weights in integers", "[gpu]") {
+  using rex::xenos::FetchOpDimension;
+  using rex::xenos::TextureFilter;
+  for (const auto& [dimension, axis_count] :
+       {std::pair(FetchOpDimension::k1D, 1u), std::pair(FetchOpDimension::k2D, 2u),
+        std::pair(FetchOpDimension::k3DOrStacked, 3u)}) {
+    CAPTURE(static_cast<int>(dimension));
+    const std::vector<u32> words = TranslateWeights({.dimension = dimension});
+    const SPIRVValueGraph graph(words);
+    CHECK(CountOps(words, spv::OpUMulExtended) == 1);
+    CHECK(CountGLSL(words, GLSLstd450Fract) == 0);
+    // The weight of each axis in 64ths, or 0 with a point filter in the fetch constant.
+    const std::set<u32> weights = ConstantMultiples(graph, 1.0f / 64.0f);
+    CHECK(weights.size() == axis_count);
+    const std::set<u32> filters = dimension == FetchOpDimension::k3DOrStacked
+                                      ? graph.BitFieldExtracts(spv::OpBitFieldUExtract, 0, 1)
+                                      : graph.BitFieldExtracts(spv::OpBitFieldUExtract, 19, 2);
+    CHECK(filters.size() == 1);
+    const std::set<u32> selected = graph.Results(spv::OpSelect, [&](const u32* op) {
+      return weights.contains(op[4]) && graph.ConstantBits(op[5]) == 0u;
+    });
+    CHECK(selected.size() == axis_count);
+    const std::set<u32> products =
+        graph.Results(spv::OpUMulExtended, [](const u32*) { return true; });
+    for (const u32 weight : weights) {
+      CHECK(graph.DependsOn(weight, products));
+    }
+    // The filter of the instruction replaces the one of the fetch constant.
+    const std::vector<u32> linear =
+        TranslateWeights({.dimension = dimension, .filter = TextureFilter::kLinear});
+    CHECK(CountOps(linear, spv::OpUMulExtended) == 1);
+    CHECK(SPIRVValueGraph(linear).BitFieldExtracts(spv::OpBitFieldUExtract, 19, 2).empty());
+    const std::vector<u32> point =
+        TranslateWeights({.dimension = dimension, .filter = TextureFilter::kPoint});
+    CHECK(CountOps(point, spv::OpUMulExtended) == 0);
+    CHECK(CountGLSL(point, GLSLstd450Fract) == 0);
+  }
+}
+
+REX_TEST_CASE("SPIR-V getWeights of cube maps and with offsets computes the weights in floats",
+              "[gpu]") {
+  for (const WeightsFetch& weights :
+       {WeightsFetch{.dimension = rex::xenos::FetchOpDimension::kCube},
+        WeightsFetch{.offset_y = 1}}) {
+    const std::vector<u32> words = TranslateWeights(weights);
+    CHECK(CountOps(words, spv::OpUMulExtended) == 0);
+    CHECK(CountGLSL(words, GLSLstd450Fract) == 2);
+  }
+  // A 1D texture has no Y axis.
+  const std::vector<u32> words =
+      TranslateWeights({.dimension = rex::xenos::FetchOpDimension::k1D, .offset_y = 1});
+  CHECK(CountOps(words, spv::OpUMulExtended) == 1);
+}
+
+REX_TEST_CASE("SPIR-V getWeights multiplies the integer sizes by the resolution scale", "[gpu]") {
+  for (const bool unnormalized : {false, true}) {
+    CAPTURE(unnormalized);
+    const std::vector<u32> scaled = TranslateWeights({.unnormalized = unnormalized, .scale = 3});
+    const SPIRVValueGraph graph(scaled);
+    CHECK(SystemConstantAccesses(scaled, "textures_resolution_scaled").size() == 1);
+    const std::set<u32> scales = ConstantSelections(graph, 3, 1);
+    CHECK(scales.size() == 2);
+    const std::set<u32> sizes =
+        graph.Results(spv::OpIMul, [&](const u32* op) { return graph.DependsOn(op[4], scales); });
+    CHECK(!sizes.empty());
+    const std::set<u32> products =
+        graph.Results(spv::OpUMulExtended, [](const u32*) { return true; });
+    REQUIRE(products.size() == 1);
+    CHECK(graph.DependsOn(*products.begin(), sizes));
+    // Coordinates in texels are multiplied by the scale.
+    const std::set<u32> coordinates =
+        graph.Results(spv::OpFMul, [&](const u32* op) { return graph.DependsOn(op[4], scales); });
+    CHECK(coordinates.size() == (unnormalized ? 1u : 0u));
+
+    const std::vector<u32> unscaled = TranslateWeights(
+        {.unnormalized = unnormalized, .scale = 3, .scaled_texture_offsets = false});
+    CHECK(SystemConstantAccesses(unscaled, "textures_resolution_scaled").empty());
+    CHECK(ConstantSelections(SPIRVValueGraph(unscaled), 3, 1).empty());
+  }
 }
 
 namespace {

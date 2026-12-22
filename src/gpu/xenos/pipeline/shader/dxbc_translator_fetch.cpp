@@ -22,6 +22,7 @@
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/shader/dxbc_alu_code_emitter.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
+#include "xenos/shader/texture_coordinate_code.h"
 #include "xenos/shader/texture_fetch_field.h"
 #include "xenos/shader/vertex_fetch_code.h"
 #include "gpu/xenos/texture_border_color.h"
@@ -620,9 +621,16 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
 
   u32 used_result_components = instr.result.GetUsedResultComponents();
   u32 used_result_nonzero_components = instr.GetNonZeroResultComponents();
+  bool has_integer_weights = false;
   // The LOD is not applied in getWeights, which is mostly used for PCF of shadow maps without mips.
   if (instr.opcode == FetchOpcode::kGetTextureWeights) {
     used_result_nonzero_components &= ~static_cast<u32>(0b1000);
+    has_integer_weights = instr.HasIntegerWeights(used_result_nonzero_components);
+    for (u32 axis = 0; has_integer_weights && axis < 3; ++axis) {
+      if (instr.IsWeightAlwaysZero(axis)) {
+        used_result_nonzero_components &= ~(UINT32_C(1) << axis);
+      }
+    }
   }
   if (!used_result_nonzero_components) {
     StoreResult(instr.result, dxbc::Src::LF(0.0f));
@@ -867,8 +875,10 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
                   dxbc::Src::R(size_and_is_3d_temp));
         PopSystemTemp();
       }
-      a_.OpUToF(dxbc::Dest::R(size_and_is_3d_temp, size_needed_components & 0b0111),
-                dxbc::Src::R(size_and_is_3d_temp));
+      if (!has_integer_weights) {
+        a_.OpUToF(dxbc::Dest::R(size_and_is_3d_temp, size_needed_components & 0b0111),
+                  dxbc::Src::R(size_and_is_3d_temp));
+      }
     }
   }
   u32 revert_resolution_scale_axes = options_.scaled_texture_offsets
@@ -876,7 +886,10 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
                                                (static_cast<u32>(draw_resolution_scale_y_ > 1) << 1)
                                          : 0;
 
-  if (instr.opcode == FetchOpcode::kGetTextureWeights) {
+  if (has_integer_weights) {
+    LoadTextureWeights(instr, used_result_nonzero_components, size_and_is_3d_temp,
+                       used_result_nonzero_components & revert_resolution_scale_axes);
+  } else if (instr.opcode == FetchOpcode::kGetTextureWeights) {
     REX_ASSERT((used_result_nonzero_components & 0b1000) == 0);
 
     if (instr.attributes.unnormalized_coordinates) {
@@ -2122,6 +2135,100 @@ void DXBCShaderTranslator::LoadUnnormalizedCoordinateScale(u32 tfetch_index, u32
   a_.OpUShR(scale_dest, dxbc::Src::LU(xenos::kUnnormalizedCoordinateClampModes), scale_src);
   a_.OpAnd(scale_dest, scale_src, dxbc::Src::LU(1));
   a_.OpMovC(scale_dest, scale_src, dxbc::Src::LF(1.0f), dxbc::Src::R(size_temp));
+}
+
+void DXBCShaderTranslator::LoadTextureWeights(const ParsedTextureFetchInstruction& instr, u32 axes,
+                                              u32 size_temp, u32 scaled_axes) {
+  const u32 tfetch_index = instr.operands[1].storage_index;
+  const bool is_unnormalized = instr.attributes.unnormalized_coordinates;
+  bool coord_operand_temp_pushed = false;
+  dxbc::Src coord_src = LoadOperand(instr.operands[0], axes, coord_operand_temp_pushed);
+  dxbc::Src size_src(dxbc::Src::R(size_temp));
+  const u32 field_temp = PushSystemTemp();
+  dxbc::Src field_src(dxbc::Src::R(field_temp));
+  a_.OpUBFE(dxbc::Dest::R(field_temp, axes), dxbc::Src::LU(fetch::kTextureClampModeFields[0].width),
+            dxbc::Src::LU(fetch::kTextureClampModeFields[0].offset,
+                          fetch::kTextureClampModeFields[1].offset,
+                          fetch::kTextureClampModeFields[2].offset, 0),
+            RequestTextureFetchConstantWord(tfetch_index, 0));
+
+  u32 coord_temp = UINT32_MAX;
+  if (scaled_axes) {
+    if (is_unnormalized) {
+      coord_temp = PushSystemTemp();
+      a_.OpMov(dxbc::Dest::R(coord_temp, axes), coord_src);
+      coord_src = dxbc::Src::R(coord_temp);
+    }
+    dxbc::Src is_scaled_src(dxbc::Src::R(system_temp_result_, dxbc::Src::kWWWW));
+    a_.OpAnd(
+        dxbc::Dest::R(system_temp_result_, 0b1000),
+        LoadSystemConstant(SystemConstants::Index::kTexturesResolutionScaled,
+                           offsetof(SystemConstants, textures_resolution_scaled), dxbc::Src::kXXXX),
+        dxbc::Src::LU(UINT32_C(1) << tfetch_index));
+    a_.OpIf(true, is_scaled_src);
+    if (is_unnormalized) {
+      // Coordinates in texels take the scale. The others take it from the size.
+      const u32 scale_temp = PushSystemTemp();
+      dxbc::Dest scale_dest(dxbc::Dest::R(scale_temp, scaled_axes));
+      dxbc::Src scale_src(dxbc::Src::R(scale_temp));
+      a_.OpUShR(scale_dest, dxbc::Src::LU(xenos::kUnnormalizedCoordinateClampModes), field_src);
+      a_.OpAnd(scale_dest, scale_src, dxbc::Src::LU(1));
+      a_.OpMovC(scale_dest, scale_src,
+                dxbc::Src::LF(static_cast<f32>(draw_resolution_scale_x_),
+                              static_cast<f32>(draw_resolution_scale_y_), 1.0f, 1.0f),
+                dxbc::Src::LF(1.0f));
+      a_.OpMul(dxbc::Dest::R(coord_temp, scaled_axes), coord_src, scale_src);
+      PopSystemTemp();
+    }
+    a_.OpUMul(dxbc::Dest::Null(), dxbc::Dest::R(size_temp, scaled_axes), size_src,
+              dxbc::Src::LU(draw_resolution_scale_x_, draw_resolution_scale_y_, 1, 1));
+    a_.OpEndIf();
+  }
+
+  dxbc::Dest result_dest(dxbc::Dest::R(system_temp_result_, axes));
+  dxbc::Src result_src(dxbc::Src::R(system_temp_result_));
+  {
+    ALUCodeEmitter emitter(*this, axes);
+    fetch::TexelCoordinateCodeEmitter coordinates(emitter);
+    const dxbc::Src bits = emitter.Bits(coord_src);
+    const auto coordinate = coordinates.Coordinate(bits, size_src, field_src, is_unnormalized);
+    const dxbc::Src weight = coordinates.LinearWeight(coordinate, size_src, field_src);
+    a_.OpUToF(result_dest, weight);
+  }
+  a_.OpMul(result_dest, result_src, dxbc::Src::LF(1.0f / 64.0f));
+
+  // An axis with a point filter returns 0.
+  u32 fetch_constant_filter_axes = 0;
+  for (u32 axis = 0; axis < 3; ++axis) {
+    if (instr.GetWeightFilter(axis) == xenos::TextureFilter::kUseFetchConst) {
+      fetch_constant_filter_axes |= axes & (UINT32_C(1) << axis);
+    }
+  }
+  if (fetch_constant_filter_axes) {
+    if (fetch_constant_filter_axes & 0b011) {
+      a_.OpUBFE(dxbc::Dest::R(field_temp, fetch_constant_filter_axes & 0b011),
+                dxbc::Src::LU(fetch::kTextureFilterFields[0].width),
+                dxbc::Src::LU(fetch::kTextureFilterFields[0].offset),
+                RequestTextureFetchConstantWord(tfetch_index, 3));
+    }
+    if (fetch_constant_filter_axes & 0b100) {
+      a_.OpUBFE(dxbc::Dest::R(field_temp, 0b100),
+                dxbc::Src::LU(fetch::kTextureVolumeFilterFields[0].width),
+                dxbc::Src::LU(fetch::kTextureVolumeFilterFields[0].offset),
+                RequestTextureFetchConstantWord(tfetch_index, 4));
+    }
+    a_.OpIEq(dxbc::Dest::R(field_temp, fetch_constant_filter_axes), field_src,
+             dxbc::Src::LU(std::to_underlying(xenos::TextureFilter::kLinear)));
+    a_.OpAnd(dxbc::Dest::R(system_temp_result_, fetch_constant_filter_axes), result_src, field_src);
+  }
+
+  if (coord_temp != UINT32_MAX) {
+    PopSystemTemp();
+  }
+  PopSystemTemp();
+  if (coord_operand_temp_pushed) {
+    PopSystemTemp();
+  }
 }
 
 void DXBCShaderTranslator::LoadCubeFace(u32 coord_temp, u32 face_temp, u32 face_axes_temp,

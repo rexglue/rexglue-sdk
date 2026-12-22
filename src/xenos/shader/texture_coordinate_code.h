@@ -1,0 +1,295 @@
+/**
+ * @file        xenos/shader/texture_coordinate_code.h
+ * @brief       The shader code steps of the Xenos texel coordinate and filter weights of a texture
+ * fetch, written once for the shader translators.
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#pragma once
+
+#include <rex/types.h>
+
+#include "xenos/shader/alu_precision_code.h"
+
+namespace rex::gpu::fetch {
+
+/**
+ * Emits the texel coordinate of one axis of a texture fetch and the taps it selects, in integers
+ * from the float32 bits of the coordinate, so the texels and the weights don't depend on the host
+ * sampler.
+ *
+ * The console calculates one axis this way:
+ * - A normalized coordinate keeps 24 fraction bits of its magnitude, cut toward zero, and is
+ *   multiplied by the size of the axis.
+ * - An unnormalized coordinate counts texels under clamp modes 2, 4 and 6. Under clamp modes 0, 1,
+ *   3, 5 and 7 it is read as a normalized coordinate.
+ * - The texel coordinate is cut toward zero to a multiple of 1/64.
+ * - A NaN reads as an infinity of its sign. An infinity is past every texel on its side, and reads
+ *   as 0 under clamp modes 0 and 1.
+ * - A point fetch reads the texel at the floor of the texel coordinate.
+ * - A linear fetch clamps the texel coordinate to 0 and the size under clamp mode 4, and its
+ *   magnitude to the size under clamp mode 5. With t the texel coordinate less 1/2, the first tap
+ *   is the floor of t, the second tap is the next texel, and the weight of the second tap is the
+ *   fraction of t in 64ths.
+ * - getWeights returns the weight of the second tap with the sign of the coordinate kept under
+ *   clamp mode 5.
+ *
+ * A texel coordinate is a magnitude in 64ths of a texel and a sign, so an axis of 2^24 texels
+ * stays inside 32 bits. Under clamp mode 0 the whole part of a normalized coordinate is left out,
+ * and under clamp mode 1 all of it but its lowest bit, which keeps the coordinate inside one
+ * period on each side of 0. Under the other modes a magnitude past the axis is a value of at
+ * least 2 sizes, which reads as every coordinate past the axis does.
+ *
+ * A tap is a signed texel number that the clamp mode has not been applied to. It can be outside
+ * the axis.
+ *
+ * The emitter provides, for 32-bit unsigned values and bools:
+ * - Value Constant(u32);
+ * - Value Int(alu::IntOp, Value, Value);
+ * - Value MultiplyLow(Value, Value), the low 32 bits of the unsigned product;
+ * - Value Compare(alu::IntCompare, Value, Value), a bool;
+ * - Value Select(Value condition, Value if_true, Value if_false);
+ * - Value Logical(alu::BoolOp, Value, Value) for bools.
+ *
+ * The steps use alu::IntOp kAnd, kOr, kShiftLeft, kShiftRight, kAdd, kSubtract, kMultiplyHigh and
+ * kMin, and alu::IntCompare kEqual, kNotEqual, kLess and kGreater. Every shift is below 32, and no
+ * step is a float operation.
+ *
+ * @tparam Emitter The emitter of a shader translator, or one that calculates on the CPU.
+ */
+template <typename Emitter>
+class TexelCoordinateCodeEmitter {
+ public:
+  using Value = Emitter::Value;
+
+  /** The texel coordinate of one axis. */
+  struct TexelCoordinate {
+    /** The magnitude in 64ths of a texel. */
+    Value magnitude;
+    /** A bool, true when the sign bit of the coordinate is set. */
+    Value is_negative;
+  };
+
+  /** The two taps of a linear fetch along one axis. */
+  struct LinearTap {
+    /** The first tap, a signed texel number. */
+    Value first;
+    /** The second tap, the texel after the first tap. */
+    Value second;
+    /** The weight of the first tap in 64ths, 1 to 64. */
+    Value first_weight;
+    /** The weight of the second tap in 64ths, 0 to 63. */
+    Value second_weight;
+  };
+
+  /**
+   * Creates the coordinate steps for an emitter.
+   *
+   * @param emitter Receives the steps. It outlives this object.
+   */
+  explicit TexelCoordinateCodeEmitter(Emitter& emitter) : e_(emitter) {}
+
+  /**
+   * Emits the texel coordinate of one axis.
+   *
+   * @param bits The float32 bits of the coordinate that the fetch instruction reads.
+   * @param size The texel count of the axis, 1 to 2^24.
+   * @param clamp_mode The clamp mode of the axis, 0 to 7.
+   * @param is_unnormalized True when the fetch instruction takes unnormalized coordinates.
+   * @return The texel coordinate.
+   */
+  TexelCoordinate Coordinate(Value bits, Value size, Value clamp_mode, bool is_unnormalized) {
+    // One step for each statement, so every compiler emits the steps in the same order.
+    const Value exponent_at_0 = With(alu::IntOp::kShiftRight, bits, 23);
+    const Value exponent = With(alu::IntOp::kAnd, exponent_at_0, 0xFF);
+    const Value stored_mantissa = With(alu::IntOp::kAnd, bits, 0x7FFFFF);
+    const Value zero = e_.Constant(0);
+    const Value has_leading_bit = e_.Compare(alu::IntCompare::kNotEqual, exponent, zero);
+    const Value leading_bit_value = e_.Constant(kLeadingBit);
+    const Value leading_bit = e_.Select(has_leading_bit, leading_bit_value, zero);
+    const Value mantissa = e_.Int(alu::IntOp::kOr, stored_mantissa, leading_bit);
+    const Value is_negative = IsWith(alu::IntCompare::kGreater, bits, 0x7FFFFFFF);
+
+    // The whole part. The mantissa counts units of 2^(exponent - 150).
+    const Value whole_exponent = e_.Constant(kWholeExponent);
+    const Value whole_distance = e_.Int(alu::IntOp::kSubtract, whole_exponent, exponent);
+    const Value whole_count = With(alu::IntOp::kMin, whole_distance, 31);
+    const Value small_whole = e_.Int(alu::IntOp::kShiftRight, mantissa, whole_count);
+    const Value is_past_whole = IsWith(alu::IntCompare::kGreater, exponent, kWholeExponent);
+    const Value past = e_.Constant(kPastWhole);
+    const Value any_whole = e_.Select(is_past_whole, past, small_whole);
+    const Value limited_whole = e_.Int(alu::IntOp::kMin, any_whole, past);
+    // Clamp mode 0 keeps no bit of the whole part and clamp mode 1 keeps bit 0.
+    const Value repeated_whole = e_.Int(alu::IntOp::kAnd, any_whole, clamp_mode);
+    const Value is_repeated = IsWith(alu::IntCompare::kLess, clamp_mode, 2);
+    const Value whole = e_.Select(is_repeated, repeated_whole, limited_whole);
+
+    // The 24 fraction bits. A left shift of 24 or more leaves none of them.
+    const Value fraction_exponent = e_.Constant(kFractionExponent);
+    const Value left_distance = e_.Int(alu::IntOp::kSubtract, exponent, fraction_exponent);
+    const Value left_count = With(alu::IntOp::kMin, left_distance, 31);
+    const Value left_shifted = e_.Int(alu::IntOp::kShiftLeft, mantissa, left_count);
+    const Value left_fraction = With(alu::IntOp::kAnd, left_shifted, 0xFFFFFF);
+    const Value right_distance = e_.Int(alu::IntOp::kSubtract, fraction_exponent, exponent);
+    const Value right_count = With(alu::IntOp::kMin, right_distance, 31);
+    const Value right_fraction = e_.Int(alu::IntOp::kShiftRight, mantissa, right_count);
+    const Value is_left = IsWith(alu::IntCompare::kGreater, exponent, kFractionExponent - 1);
+    const Value fraction = e_.Select(is_left, left_fraction, right_fraction);
+
+    // The 48 bit product of the fraction and the size, less its low 18 bits.
+    const Value product_high = e_.Int(alu::IntOp::kMultiplyHigh, fraction, size);
+    const Value product_low = e_.MultiplyLow(fraction, size);
+    const Value product_high_part = With(alu::IntOp::kShiftLeft, product_high, 14);
+    const Value product_low_part = With(alu::IntOp::kShiftRight, product_low, 18);
+    const Value fraction_part = e_.Int(alu::IntOp::kOr, product_high_part, product_low_part);
+    const Value size_in_64ths = With(alu::IntOp::kShiftLeft, size, 6);
+    const Value whole_part = e_.MultiplyLow(whole, size_in_64ths);
+    const Value normalized = e_.Int(alu::IntOp::kAdd, whole_part, fraction_part);
+    if (!is_unnormalized) {
+      return {normalized, is_negative};
+    }
+
+    // A texel count. The mantissa counts 64ths of 2^(exponent - 144).
+    const Value texel_exponent = e_.Constant(kTexelExponent);
+    const Value up_distance = e_.Int(alu::IntOp::kSubtract, exponent, texel_exponent);
+    const Value up_count = With(alu::IntOp::kMin, up_distance, 31);
+    const Value shifted_up = e_.Int(alu::IntOp::kShiftLeft, mantissa, up_count);
+    const Value down_distance = e_.Int(alu::IntOp::kSubtract, texel_exponent, exponent);
+    const Value down_count = With(alu::IntOp::kMin, down_distance, 31);
+    const Value shifted_down = e_.Int(alu::IntOp::kShiftRight, mantissa, down_count);
+    const Value is_up = IsWith(alu::IntCompare::kGreater, exponent, kTexelExponent - 1);
+    const Value in_range = e_.Select(is_up, shifted_up, shifted_down);
+    const Value is_past_texels = IsWith(alu::IntCompare::kGreater, exponent, kLastTexelExponent);
+    const Value past_texels = e_.Constant(kPastTexels);
+    const Value texels = e_.Select(is_past_texels, past_texels, in_range);
+    // Clamp modes 2, 4 and 6.
+    const Value is_above_repeat = IsWith(alu::IntCompare::kGreater, clamp_mode, 1);
+    const Value mode_bit_0 = With(alu::IntOp::kAnd, clamp_mode, 1);
+    const Value is_even = e_.Compare(alu::IntCompare::kEqual, mode_bit_0, zero);
+    const Value counts_texels = e_.Logical(alu::BoolOp::kAnd, is_above_repeat, is_even);
+    const Value magnitude = e_.Select(counts_texels, texels, normalized);
+    return {magnitude, is_negative};
+  }
+
+  /**
+   * Emits the tap of a point fetch along one axis, the floor of the texel coordinate.
+   *
+   * @param coordinate The texel coordinate of the axis.
+   * @return The tap, a signed texel number.
+   */
+  Value PointTap(const TexelCoordinate& coordinate) {
+    const Value positive_tap = With(alu::IntOp::kShiftRight, coordinate.magnitude, 6);
+    const Value raised = With(alu::IntOp::kAdd, coordinate.magnitude, 63);
+    const Value whole_above = With(alu::IntOp::kShiftRight, raised, 6);
+    const Value zero = e_.Constant(0);
+    const Value negative_tap = e_.Int(alu::IntOp::kSubtract, zero, whole_above);
+    return e_.Select(coordinate.is_negative, negative_tap, positive_tap);
+  }
+
+  /**
+   * Emits the two taps of a linear fetch along one axis and their weights.
+   *
+   * @param coordinate The texel coordinate of the axis.
+   * @param size The texel count of the axis, 1 to 2^24.
+   * @param clamp_mode The clamp mode of the axis, 0 to 7.
+   * @return The two taps and their weights.
+   */
+  LinearTap LinearTaps(const TexelCoordinate& coordinate, Value size, Value clamp_mode) {
+    // Clamp modes 4 and 5 clamp the coordinate to 0 and the size.
+    const Value size_in_64ths = With(alu::IntOp::kShiftLeft, size, 6);
+    const Value limited = e_.Int(alu::IntOp::kMin, coordinate.magnitude, size_in_64ths);
+    const Value is_mode_4 = IsWith(alu::IntCompare::kEqual, clamp_mode, 4);
+    const Value is_below_axis = e_.Logical(alu::BoolOp::kAnd, is_mode_4, coordinate.is_negative);
+    const Value zero = e_.Constant(0);
+    const Value halfway = e_.Select(is_below_axis, zero, limited);
+    const Value mode_bits = With(alu::IntOp::kAnd, clamp_mode, 6);
+    const Value is_halfway = IsWith(alu::IntCompare::kEqual, mode_bits, 4);
+    const Value magnitude = e_.Select(is_halfway, halfway, coordinate.magnitude);
+    const Value is_not_halfway = IsWith(alu::IntCompare::kNotEqual, mode_bits, 4);
+    const Value is_negative = e_.Logical(alu::BoolOp::kAnd, coordinate.is_negative, is_not_halfway);
+
+    // With m the magnitude plus 1/2, t is m - 1 for a positive coordinate and -m for a negative
+    // one.
+    const Value raised = With(alu::IntOp::kAdd, magnitude, 32);
+    const Value whole = With(alu::IntOp::kShiftRight, raised, 6);
+    const Value positive_first = With(alu::IntOp::kSubtract, whole, 1);
+    const Value positive_weight = With(alu::IntOp::kAnd, raised, 63);
+    const Value raised_to_whole = With(alu::IntOp::kAdd, raised, 63);
+    const Value whole_above = With(alu::IntOp::kShiftRight, raised_to_whole, 6);
+    const Value negative_first = e_.Int(alu::IntOp::kSubtract, zero, whole_above);
+    const Value negated = e_.Int(alu::IntOp::kSubtract, zero, raised);
+    const Value negative_weight = With(alu::IntOp::kAnd, negated, 63);
+    const Value first = e_.Select(is_negative, negative_first, positive_first);
+    const Value second = With(alu::IntOp::kAdd, first, 1);
+    const Value second_weight = e_.Select(is_negative, negative_weight, positive_weight);
+    const Value full_weight = e_.Constant(64);
+    const Value first_weight = e_.Int(alu::IntOp::kSubtract, full_weight, second_weight);
+    return {first, second, first_weight, second_weight};
+  }
+
+  /**
+   * Emits the weight that getWeights returns for one axis with a linear filter.
+   *
+   * Under clamp mode 5 LinearTaps reads a negative coordinate from its magnitude. This weight is
+   * the one of the coordinate with its sign, 64 less the weight of LinearTaps for a weight above
+   * 0. Under the other clamp modes both weights are equal.
+   *
+   * @param coordinate The texel coordinate of the axis.
+   * @param size The texel count of the axis, 1 to 2^24.
+   * @param clamp_mode The clamp mode of the axis, 0 to 7.
+   * @return The weight in 64ths, 0 to 63.
+   */
+  Value LinearWeight(const TexelCoordinate& coordinate, Value size, Value clamp_mode) {
+    // Clamp modes 4 and 5 clamp the magnitude to the size, and clamp mode 4 a negative coordinate
+    // to 0.
+    const Value size_in_64ths = With(alu::IntOp::kShiftLeft, size, 6);
+    const Value limited = e_.Int(alu::IntOp::kMin, coordinate.magnitude, size_in_64ths);
+    const Value is_mode_4 = IsWith(alu::IntCompare::kEqual, clamp_mode, 4);
+    const Value is_below_axis = e_.Logical(alu::BoolOp::kAnd, is_mode_4, coordinate.is_negative);
+    const Value zero = e_.Constant(0);
+    const Value halfway = e_.Select(is_below_axis, zero, limited);
+    const Value mode_bits = With(alu::IntOp::kAnd, clamp_mode, 6);
+    const Value is_halfway = IsWith(alu::IntCompare::kEqual, mode_bits, 4);
+    const Value magnitude = e_.Select(is_halfway, halfway, coordinate.magnitude);
+
+    const Value raised = With(alu::IntOp::kAdd, magnitude, 32);
+    const Value negated = e_.Int(alu::IntOp::kSubtract, zero, raised);
+    const Value signed_raised = e_.Select(coordinate.is_negative, negated, raised);
+    return With(alu::IntOp::kAnd, signed_raised, 63);
+  }
+
+ private:
+  /** The leading mantissa bit of a float32 that is not a denormal. */
+  static constexpr u32 kLeadingBit = 0x800000;
+  /** The exponent field of a float32 whose mantissa counts whole numbers. */
+  static constexpr u32 kWholeExponent = 127 + 23;
+  /** The exponent field of a float32 whose mantissa counts 2^-24. */
+  static constexpr u32 kFractionExponent = kWholeExponent - 24;
+  /** The exponent field of a float32 whose mantissa counts 64ths. */
+  static constexpr u32 kTexelExponent = kWholeExponent - 6;
+  /** The highest exponent field of a texel count that an axis of 2^24 texels can hold. */
+  static constexpr u32 kLastTexelExponent = kWholeExponent + 1;
+  /** The whole part that stands for every normalized coordinate past the axis. */
+  static constexpr u32 kPastWhole = 2;
+  /** The magnitude in 64ths that stands for every texel count past the longest axis. */
+  static constexpr u32 kPastTexels = UINT32_C(0x80000000);
+
+  Value With(alu::IntOp op, Value a, u32 b) {
+    const Value constant = e_.Constant(b);
+    return e_.Int(op, a, constant);
+  }
+
+  Value IsWith(alu::IntCompare op, Value a, u32 b) {
+    const Value constant = e_.Constant(b);
+    return e_.Compare(op, a, constant);
+  }
+
+  Emitter& e_;
+};
+
+}  // namespace rex::gpu::fetch

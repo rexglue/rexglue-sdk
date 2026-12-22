@@ -85,6 +85,10 @@ class SPIRVShaderTranslator::ALUCodeEmitter {
     }
     return spv::NoResult;
   }
+  /** The low 32 bits of the unsigned product. */
+  Value MultiplyLow(Value a, Value b) {
+    return builder_.createBinOp(spv::OpIMul, type_uint_, a, b);
+  }
   Value Compare(alu::IntCompare op, Value a, Value b) {
     switch (op) {
       case alu::IntCompare::kEqual:

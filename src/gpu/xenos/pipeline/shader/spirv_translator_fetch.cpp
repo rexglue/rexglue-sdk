@@ -23,6 +23,7 @@
 #include "xenos/physical_memory.h"
 #include "gpu/xenos/pipeline/shader/spirv_alu_code_emitter.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
+#include "xenos/shader/texture_coordinate_code.h"
 #include "xenos/shader/texture_fetch_field.h"
 #include "xenos/shader/vertex_fetch_code.h"
 #include "gpu/xenos/texture_border_color.h"
@@ -486,6 +487,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
 
   u32 used_result_components = instr.result.GetUsedResultComponents();
   u32 used_result_nonzero_components = instr.GetNonZeroResultComponents();
+  bool has_integer_weights = false;
   switch (instr.opcode) {
     case xenos::ucode::FetchOpcode::kTextureFetch:
       break;
@@ -499,6 +501,12 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
       break;
     case xenos::ucode::FetchOpcode::kGetTextureWeights:
       used_result_nonzero_components &= ~static_cast<u32>(0b1000);
+      has_integer_weights = instr.HasIntegerWeights(used_result_nonzero_components);
+      for (u32 axis = 0; has_integer_weights && axis < 3; ++axis) {
+        if (instr.IsWeightAlwaysZero(axis)) {
+          used_result_nonzero_components &= ~(UINT32_C(1) << axis);
+        }
+      }
       break;
     default:
       REX_UNHANDLED_CASE(instr.opcode);
@@ -515,7 +523,9 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
 
   spv::Id result[] = {const_float_0, const_float_0, const_float_0, const_float_0};
 
-  if (instr.opcode == xenos::ucode::FetchOpcode::kGetTextureGradients) {
+  if (has_integer_weights) {
+    LoadTextureWeights(instr, used_result_nonzero_components, result);
+  } else if (instr.opcode == xenos::ucode::FetchOpcode::kGetTextureGradients) {
     spv::Id operand_0_storage = LoadOperandStorage(instr.operands[0]);
     bool derivative_function_x_used = (used_result_nonzero_components & 0b0011) != 0;
     bool derivative_function_y_used = (used_result_nonzero_components & 0b1100) != 0;
@@ -2372,6 +2382,146 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
     result_vector = result[result_component_index];
   }
   StoreResult(instr.result, result_vector);
+}
+
+void SPIRVShaderTranslator::LoadTextureWeights(const ParsedTextureFetchInstruction& instr, u32 axes,
+                                               spv::Id (&result)[4]) {
+  const u32 fetch_constant_index = instr.operands[1].storage_index;
+  const bool is_unnormalized = instr.attributes.unnormalized_coordinates;
+  const u32 axis_count = rex::BitCount(axes);
+  const spv::Id type_uint_axes = type_uint_vectors[axis_count - 1];
+  const spv::Id type_float_axes = type_float_vectors[axis_count - 1];
+  const auto load_word = [&](u32 word) {
+    const u32 index = 6 * fetch_constant_index + word;
+    id_vector_temp_.clear();
+    id_vector_temp_.push_back(const_int_0_);
+    id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(index >> 2)));
+    id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(index & 3)));
+    const spv::Id pointer = builder_->createAccessChain(spv::StorageClassUniform,
+                                                        uniform_fetch_constants_, id_vector_temp_);
+    return builder_->createLoad(pointer, spv::NoPrecision);
+  };
+  const auto extract = [&](spv::Id word, const fetch::TextureFetchField& field) {
+    const spv::Id offset = builder_->makeUintConstant(field.offset);
+    const spv::Id width = builder_->makeUintConstant(field.width);
+    return builder_->createTriOp(spv::OpBitFieldUExtract, type_uint, word, offset, width);
+  };
+  // A scalar for one axis, or a vector with a component for each axis.
+  const auto for_axes = [&](spv::Id type, const auto& get_value) {
+    std::vector<spv::Id> values;
+    for (u32 axis = 0; axis < 3; ++axis) {
+      if (axes & (UINT32_C(1) << axis)) {
+        values.push_back(get_value(axis));
+      }
+    }
+    return values.size() == 1 ? values[0] : builder_->createCompositeConstruct(type, values);
+  };
+  ALUCodeEmitter emitter(*this, axis_count);
+
+  const spv::Id size_word = load_word(2);
+  spv::Id is_3d = spv::NoResult;
+  if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
+    const spv::Id dimension_word = load_word(5);
+    const spv::Id data_dimension = extract(dimension_word, fetch::kTextureDimensionField);
+    is_3d = builder_->createBinOp(
+        spv::OpIEqual, type_bool, data_dimension,
+        builder_->makeUintConstant(std::to_underlying(xenos::DataDimension::k3D)));
+  }
+  const spv::Id size_less_one = for_axes(type_uint_axes, [&](u32 axis) {
+    if (instr.dimension == xenos::FetchOpDimension::k1D) {
+      return extract(size_word, fetch::kTextureSize1DField);
+    }
+    const spv::Id size_2d = extract(size_word, fetch::kTextureSize2DFields[axis]);
+    if (is_3d == spv::NoResult) {
+      return size_2d;
+    }
+    const spv::Id size_3d = extract(size_word, fetch::kTextureSize3DFields[axis]);
+    return builder_->createTriOp(spv::OpSelect, type_uint, is_3d, size_3d, size_2d);
+  });
+  const spv::Id one = emitter.Constant(1);
+  spv::Id size = emitter.Int(alu::IntOp::kAdd, size_less_one, one);
+
+  const spv::Id clamp_mode_word = load_word(0);
+  const spv::Id clamp_mode = for_axes(type_uint_axes, [&](u32 axis) {
+    return extract(clamp_mode_word, fetch::kTextureClampModeFields[axis]);
+  });
+
+  const spv::Id operand_storage = LoadOperandStorage(instr.operands[0]);
+  spv::Id coordinates = GetOperandComponents(operand_storage, instr.operands[0], axes);
+
+  const u32 scaled_axes =
+      axes & GetTextureResolutionScaleAxes(scaled_texture_offsets_, draw_resolution_scale_x_,
+                                           draw_resolution_scale_y_);
+  if (scaled_axes) {
+    id_vector_temp_.clear();
+    id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantTexturesResolutionScaled));
+    const spv::Id scaled_textures_pointer = builder_->createAccessChain(
+        spv::StorageClassUniform, uniform_system_constants_, id_vector_temp_);
+    const spv::Id scaled_textures = builder_->createLoad(scaled_textures_pointer, spv::NoPrecision);
+    const spv::Id scaled_texture =
+        builder_->createBinOp(spv::OpBitwiseAnd, type_uint, scaled_textures,
+                              builder_->makeUintConstant(UINT32_C(1) << fetch_constant_index));
+    const spv::Id is_scaled =
+        builder_->createBinOp(spv::OpINotEqual, type_bool, scaled_texture, const_uint_0_);
+    const spv::Id scale = for_axes(type_uint_axes, [&](u32 axis) {
+      const spv::Id scale_1 = builder_->makeUintConstant(1);
+      if (!(scaled_axes & (UINT32_C(1) << axis))) {
+        return scale_1;
+      }
+      const spv::Id axis_scale =
+          builder_->makeUintConstant(axis ? draw_resolution_scale_y_ : draw_resolution_scale_x_);
+      return builder_->createTriOp(spv::OpSelect, type_uint, is_scaled, axis_scale, scale_1);
+    });
+    size = emitter.MultiplyLow(size, scale);
+    if (is_unnormalized) {
+      // Coordinates in texels take the scale. The others take it from the size.
+      const spv::Id texel_modes = emitter.Constant(xenos::kUnnormalizedCoordinateClampModes);
+      const spv::Id mode_flags = emitter.Int(alu::IntOp::kShiftRight, texel_modes, clamp_mode);
+      const spv::Id mode_flag = emitter.Int(alu::IntOp::kAnd, mode_flags, one);
+      const spv::Id is_in_texels = emitter.Compare(alu::IntCompare::kEqual, mode_flag, one);
+      const spv::Id coordinate_scale = emitter.Select(is_in_texels, scale, one);
+      const spv::Id coordinate_scale_float =
+          builder_->createUnaryOp(spv::OpConvertUToF, type_float_axes, coordinate_scale);
+      coordinates = builder_->CreateNoContractionBinOp(spv::OpFMul, type_float_axes, coordinates,
+                                                       coordinate_scale_float);
+    }
+  }
+
+  fetch::TexelCoordinateCodeEmitter coordinate_emitter(emitter);
+  const spv::Id bits = emitter.Bits(coordinates);
+  const auto texel_coordinate =
+      coordinate_emitter.Coordinate(bits, size, clamp_mode, is_unnormalized);
+  const spv::Id weight = coordinate_emitter.LinearWeight(texel_coordinate, size, clamp_mode);
+  const spv::Id weight_float = builder_->createUnaryOp(spv::OpConvertUToF, type_float_axes, weight);
+
+  spv::Id is_linear = spv::NoResult;
+  u32 component = 0;
+  for (u32 axis = 0; axis < 3; ++axis) {
+    if (!(axes & (UINT32_C(1) << axis))) {
+      continue;
+    }
+    const spv::Id axis_weight =
+        axis_count == 1 ? weight_float
+                        : builder_->createCompositeExtract(weight_float, type_float, component);
+    ++component;
+    result[axis] = builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, axis_weight,
+                                                      builder_->makeFloatConstant(1.0f / 64.0f));
+    if (instr.GetWeightFilter(axis) != xenos::TextureFilter::kUseFetchConst) {
+      continue;
+    }
+    // An axis with a point filter returns 0. X and Y have the same filter.
+    if (is_linear == spv::NoResult || axis == 2) {
+      const fetch::TextureFetchField& field =
+          axis == 2 ? fetch::kTextureVolumeFilterFields[0] : fetch::kTextureFilterFields[0];
+      const spv::Id filter_word = load_word(field.word);
+      const spv::Id filter = extract(filter_word, field);
+      is_linear = builder_->createBinOp(
+          spv::OpIEqual, type_bool, filter,
+          builder_->makeUintConstant(std::to_underlying(xenos::TextureFilter::kLinear)));
+    }
+    result[axis] =
+        builder_->createTriOp(spv::OpSelect, type_float, is_linear, result[axis], const_float_0);
+  }
 }
 
 size_t SPIRVShaderTranslator::FindOrAddTextureBinding(u32 fetch_constant,

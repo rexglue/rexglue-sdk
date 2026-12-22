@@ -67,6 +67,8 @@ class CPUCodeEmitter {
     }
     return 0;
   }
+  /** The low 32 bits of the unsigned product. */
+  Value MultiplyLow(u32 a, u32 b) const { return a * b; }
   Value Compare(gpu::alu::IntCompare op, u32 a, u32 b) {
     switch (op) {
       case gpu::alu::IntCompare::kEqual:

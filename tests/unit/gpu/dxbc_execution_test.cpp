@@ -20,6 +20,7 @@
 #include <limits>
 #include <memory>
 #include <random>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -30,12 +31,15 @@
 #include <rex/xenos/state.h>
 #include <rex/xenos/ucode.h>
 
+#include "console_records.h"
+#include "cpu_code_emitter.h"
 #include "d3d12_warp_draw.h"
 #include "dxbc_translate_fixture.h"
 #include "fake_title_context.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "xenos/shader/interpreter.h"
 #include "xenos/shader/texture_border_code.h"
+#include "xenos/shader/texture_coordinate_code.h"
 #include "xenos/shader/vertex_fetch_code.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
 #include "gpu/xenos/xenos_settings.h"
@@ -1017,6 +1021,193 @@ REX_TEST_CASE("DXBC layers of stacked textures take the clamp mode and filters o
       expected[3] = rex::gpu::fetch::kBorderColorBits[1][3];
     }
     CHECK(std::bit_cast<std::array<u32, 4>>(results[i][0]) == expected);
+  }
+}
+
+REX_TEST_CASE("DXBC getWeights returns the console's weights (T-GETWEIGHTS)", "[gpu]") {
+  REQUIRE_WARP(device);
+  const rex::test::ConsoleRecords records = rex::test::ReadConsoleRecords("T-GETWEIGHTS.txt");
+  REQUIRE(records.columns == "width,height,depth,linear,layer_linear,layer_mode,x,y,z,wx,wy,wz");
+  /** The records that one shader fetches, with the filters of the instruction. */
+  struct Group {
+    FetchOpDimension dimension;
+    bool is_linear;
+    bool is_layer_linear;
+    std::vector<size_t> records;
+  };
+  std::vector<Group> groups;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    const FetchOpDimension dimension = record[2]   ? FetchOpDimension::k3DOrStacked
+                                       : record[1] ? FetchOpDimension::k2D
+                                                   : FetchOpDimension::k1D;
+    const bool is_linear = record[3] != 0;
+    const bool is_layer_linear = record[4] != 0;
+    auto group = std::ranges::find_if(groups, [&](const Group& other) {
+      return other.dimension == dimension && other.is_linear == is_linear &&
+             other.is_layer_linear == is_layer_linear;
+    });
+    if (group == groups.end()) {
+      group = groups.insert(group, Group{dimension, is_linear, is_layer_linear, {}});
+    }
+    group->records.push_back(i);
+  }
+  const auto get_filter = [](bool is_linear) {
+    return is_linear ? TextureFilter::kLinear : TextureFilter::kPoint;
+  };
+  size_t fetched = 0;
+  for (const Group& group : groups) {
+    for (const bool is_3d : {false, true}) {
+      // The layers of a stack and the depth of a 3D texture take the same weights.
+      if (is_3d && group.dimension != FetchOpDimension::k3DOrStacked) {
+        continue;
+      }
+      std::vector<WARPDraw> draws;
+      for (const size_t index : group.records) {
+        const std::span<const u32> record = records.GetRecord(index);
+        WARPDraw draw;
+        draw.fetch = MakeFetch(1, 1);
+        draw.fetch.clamp_x = ClampMode::kRepeat;
+        draw.fetch.clamp_y = ClampMode::kRepeat;
+        draw.fetch.clamp_z = static_cast<ClampMode>(record[5]);
+        if (group.dimension == FetchOpDimension::k1D) {
+          draw.fetch.dimension = DataDimension::k1D;
+          draw.fetch.size_1d.width = record[0] - 1;
+        } else if (is_3d) {
+          draw.fetch.dimension = DataDimension::k3D;
+          draw.fetch.size_3d.width = record[0] - 1;
+          draw.fetch.size_3d.height = record[1] - 1;
+          draw.fetch.size_3d.depth = record[2] - 1;
+        } else {
+          draw.fetch.size_2d.width = record[0] - 1;
+          draw.fetch.size_2d.height = record[1] - 1;
+          if (record[2]) {
+            draw.fetch.stacked = 1;
+            draw.fetch.size_2d.stack_depth = record[2] - 1;
+          }
+        }
+        draw.constants[0] = {std::bit_cast<f32>(record[6]), std::bit_cast<f32>(record[7]),
+                             std::bit_cast<f32>(record[8]), 0.0f};
+        draws.push_back(draw);
+      }
+      for (const bool from_fetch_constant : {false, true}) {
+        FetchOptions fetch;
+        fetch.opcode = ucode::FetchOpcode::kGetTextureWeights;
+        fetch.dimension = group.dimension;
+        if (!from_fetch_constant) {
+          fetch.mag_filter = fetch.min_filter = get_filter(group.is_linear);
+          fetch.vol_mag_filter = fetch.vol_min_filter = get_filter(group.is_layer_linear);
+        }
+        // The fetch constant has the opposite filters when the instruction sets its own.
+        for (WARPDraw& draw : draws) {
+          draw.fetch.mag_filter = draw.fetch.min_filter =
+              get_filter(group.is_linear == from_fetch_constant);
+          draw.fetch.vol_mag_filter = draw.fetch.vol_min_filter =
+              group.is_layer_linear == from_fetch_constant;
+        }
+        const auto results = Draw(
+            device,
+            corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
+            draws);
+        for (size_t i = 0; i < draws.size(); ++i) {
+          const std::span<const u32> record = records.GetRecord(group.records[i]);
+          const auto actual = std::bit_cast<std::array<u32, 4>>(results[i][0]);
+          CAPTURE(group.records[i], is_3d, from_fetch_constant, results[i][0]);
+          CHECK(actual == std::array<u32, 4>{record[9], record[10], record[11], 0});
+        }
+        fetched += is_3d ? 0 : draws.size();
+      }
+    }
+  }
+  CHECK(fetched == 2 * records.count);
+}
+
+REX_TEST_CASE("DXBC getWeights takes unnormalized coordinates and the size of a scaled texture",
+              "[gpu]") {
+  REQUIRE_WARP(device);
+  constexpr u32 kWidth = 36;
+  constexpr u32 kHeight = 28;
+  constexpr u32 kScale = 3;
+  constexpr f32 kCoordinates[] = {0.0f,   0.3f,    0.7109375f, 1.0f, 1.37f, 5.8125f,
+                                  27.77f, 36.125f, 100.4f,     kInf, -kInf, kNaN};
+  rex::test::CPUCodeEmitter emitter;
+  rex::gpu::fetch::TexelCoordinateCodeEmitter coordinates(emitter);
+  const auto expected_weight = [&](f32 coordinate, u32 size, u32 mode, bool unnormalized) {
+    const auto texel_coordinate =
+        coordinates.Coordinate(std::bit_cast<u32>(coordinate), size, mode, unnormalized);
+    return static_cast<f32>(coordinates.LinearWeight(texel_coordinate, size, mode)) / 64.0f;
+  };
+  struct Case {
+    f32 coordinate;
+    u32 mode;
+  };
+  std::vector<Case> cases;
+  std::vector<WARPDraw> draws;
+  for (u32 mode = 0; mode < 8; ++mode) {
+    for (const f32 magnitude : kCoordinates) {
+      for (const f32 coordinate : {magnitude, -magnitude}) {
+        WARPDraw draw;
+        draw.fetch = MakeFetch(kWidth, kHeight);
+        draw.fetch.clamp_x = static_cast<ClampMode>(mode);
+        draw.fetch.clamp_y = static_cast<ClampMode>(7 - mode);
+        draw.fetch.mag_filter = TextureFilter::kLinear;
+        draw.constants[0] = {coordinate, coordinate, 0.0f, 0.0f};
+        draws.push_back(draw);
+        cases.push_back({coordinate, mode});
+      }
+    }
+  }
+  WARPTexture texture;
+  texture.texel = [](u32, u32, u32) { return Float4{}; };
+  for (const bool unnormalized : {false, true}) {
+    FetchOptions fetch;
+    fetch.opcode = ucode::FetchOpcode::kGetTextureWeights;
+    fetch.unnormalized = unnormalized;
+    const std::vector<u32> words =
+        corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)});
+    for (const bool resolution_scaled : {false, true}) {
+      texture.resolution_scaled = resolution_scaled;
+      Options options;
+      options.scale = kScale;
+      const auto results = Draw(device, words, draws, 1, 1, &texture, options);
+      const u32 scale = resolution_scaled ? kScale : 1;
+      for (size_t i = 0; i < draws.size(); ++i) {
+        const Case& c = cases[i];
+        const auto expected = [&](u32 size, u32 mode) {
+          const bool is_in_texels = unnormalized && (mode == 2 || mode == 4 || mode == 6);
+          const f32 coordinate =
+              is_in_texels ? c.coordinate * static_cast<f32>(scale) : c.coordinate;
+          return expected_weight(coordinate, size * scale, mode, unnormalized);
+        };
+        CAPTURE(c.coordinate, c.mode, unnormalized, resolution_scaled);
+        CHECK(results[i][0][0] == expected(kWidth, c.mode));
+        CHECK(results[i][0][1] == expected(kHeight, 7 - c.mode));
+      }
+    }
+  }
+  CHECK(!emitter.IsMisused());
+}
+
+REX_TEST_CASE("DXBC getWeights with an offset or of a cube map computes the weights in floats",
+              "[gpu]") {
+  REQUIRE_WARP(device);
+  std::vector<WARPDraw> draws(1);
+  draws[0].fetch = MakeFetch(8, 8);
+  draws[0].constants[0] = {0.5f, 0.25f, 0.0f, 0.0f};
+  FetchOptions offset;
+  offset.opcode = ucode::FetchOpcode::kGetTextureWeights;
+  offset.offset = 1;
+  FetchOptions cube;
+  cube.opcode = ucode::FetchOpcode::kGetTextureWeights;
+  cube.dimension = FetchOpDimension::kCube;
+  constexpr f32 kRounding = rex::gpu::kTextureCoordinateRoundingOffset;
+  for (const auto& [fetch, expected] :
+       {std::pair(offset, kRounding), std::pair(cube, 0.5f + kRounding)}) {
+    const auto results =
+        Draw(device,
+             corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
+             draws);
+    CHECK(results[0][0] == Float4{expected, expected, 0.0f, 0.0f});
   }
 }
 

@@ -450,6 +450,27 @@ struct ParsedTextureFetchInstruction {
              attributes.vol_min_filter == xenos::TextureFilter::kLinear));
   }
 
+  /** The filter that getWeights takes for an axis, 0 to 2 for X to Z. */
+  xenos::TextureFilter GetWeightFilter(u32 axis) const {
+    return axis == 2 ? attributes.vol_mag_filter : attributes.mag_filter;
+  }
+  /** Whether getWeights returns 0 for an axis, 0 to 2 for X to Z, with any fetch constant. */
+  bool IsWeightAlwaysZero(u32 axis) const {
+    const xenos::TextureFilter filter = GetWeightFilter(axis);
+    return filter != xenos::TextureFilter::kLinear &&
+           filter != xenos::TextureFilter::kUseFetchConst;
+  }
+  /**
+   * Whether getWeights takes the integer steps of fetch::TexelCoordinateCodeEmitter. With an offset
+   * on one of the axes, bits 0 to 2 for X to Z, and for a cube map it takes float arithmetic.
+   */
+  bool HasIntegerWeights(u32 axes) const {
+    return dimension != xenos::FetchOpDimension::kCube &&
+           (!(axes & 0b001) || attributes.offset_x == 0.0f) &&
+           (!(axes & 0b010) || attributes.offset_y == 0.0f) &&
+           (!(axes & 0b100) || attributes.offset_z == 0.0f);
+  }
+
   void Disassemble(string::StringBuffer* out) const;
 };
 
