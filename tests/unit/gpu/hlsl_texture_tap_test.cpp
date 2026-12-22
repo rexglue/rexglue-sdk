@@ -244,9 +244,8 @@ REX_TEST_CASE(
         "uint rexBlendComponent{}(uint4 texel0, uint4 texel1, uint4 texel2, uint4 texel3, uint4 "
         "positionOffset, bool4 isBorder, uint4 weight, uint word, uint offset, uint width, uint "
         "grid, uint gammaCurve, uint component, uint source, uint sign, bool isSingle, "
-        "uint gammaLanes, uint borderColor, uint fullBorder, uint signedBits, uint packedBorder, "
-        "uint "
-        "numberMode)",
+        "uint scaleSign, uint gammaLanes, uint borderColor, uint fullBorder, uint signedBits, uint "
+        "packedBorder, uint numberMode)",
         suffix);
     const std::string texel = std::format(
         "uint4 rexBlendTexel{}(uint4 texel0, uint4 texel1, uint4 texel2, uint4 texel3, uint "

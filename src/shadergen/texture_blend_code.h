@@ -411,7 +411,8 @@ class LaneBlendCodeEmitter {
    * @param weights The weight of each tap. The weights add up to 4096.
    * @param width The bit count of the channel, 24 or 32.
    * @param sign The sign mode of the component.
-   * @param integer_bits The fraction bits that integer number mode reads in the 32 bits.
+   * @param integer_bits The fraction bits that integer number mode reads in the 32 bits. A blend
+   *     below 0 keeps its sign when it cuts to 0.
    * @param number_mode The number mode of the fetch constant.
    * @return The float32 bits of the component.
    */
@@ -491,23 +492,23 @@ class LaneBlendCodeEmitter {
     const Value is_lowest = e_.Logical(alu::BoolOp::kAnd, is_negative, is_below_lowest);
     const Value is_one = e_.Logical(alu::BoolOp::kOr, is_past, is_lowest);
     const Value one_bits = e_.Constant(kOne);
-    const Value fraction = e_.Select(is_one, one_bits, below_one);
+    const Value code_fraction = e_.Select(is_one, one_bits, below_one);
+
+    const Value linear_bits = e_.Constant(24);
+    const Value byte_width = e_.Constant(8);
+    const Value linear = ConvertBlend(whole, linear_bits, byte_width, sign, zero);
+    const Value is_full = IsWith(alu::IntCompare::kGreater, whole, UINT32_C(0xFEFFFFFF));
+    const Value linear_fraction = e_.Select(is_full, one_bits, linear);
+    const Value is_gamma = IsWith(alu::IntCompare::kEqual, sign, 3);
+    const Value fraction = e_.Select(is_gamma, linear_fraction, code_fraction);
 
     const Value unit_base = e_.Constant(kUnitExponentBase);
     const Value integer_base = e_.Int(alu::IntOp::kSubtract, unit_base, integer_bits);
     const Value integer = decoder.Truncate(magnitude, integer_base);
     const Value is_integer = IsWith(alu::IntCompare::kNotEqual, number_mode, 0);
     const Value any_bits = e_.Select(is_integer, integer, fraction);
-    const Value is_nonzero = IsWith(alu::IntCompare::kNotEqual, any_bits, 0);
-    const Value has_sign_bit = e_.Logical(alu::BoolOp::kAnd, is_negative, is_nonzero);
-    const Value sign_bit = e_.Select(has_sign_bit, top_bit, zero);
-    const Value bits = e_.Int(alu::IntOp::kOr, any_bits, sign_bit);
-
-    const Value linear_bits = e_.Constant(24);
-    const Value byte_width = e_.Constant(8);
-    const Value linear = ConvertBlend(whole, linear_bits, byte_width, sign, number_mode);
-    const Value is_gamma = IsWith(alu::IntCompare::kEqual, sign, 3);
-    return e_.Select(is_gamma, linear, bits);
+    const Value sign_bit = e_.Select(is_negative, top_bit, zero);
+    return e_.Int(alu::IntOp::kOr, any_bits, sign_bit);
   }
 
  private:
@@ -755,14 +756,19 @@ class BilinearBlendCodeEmitter {
     std::array<Value, 4> weights;
   };
 
-  /** The component whose sign mode and border color a result component takes. */
+  /** What a result component takes from the sign modes and the fields of the format. */
   struct Source {
-    /** The component, 0 to 3 for x to w. */
+    /** The component whose sign mode and border color it takes, 0 to 3 for x to w. */
     Value index;
-    /** Its sign mode. */
+    /** The sign mode of that component. */
     Value sign;
     /** A bool, true for a format of one channel. */
     Value is_single;
+    /**
+     * The sign mode that selects the scale of Lane32 in integer number mode. It is the sign mode of
+     * w for the components that read channel x, and the one of the source for the others.
+     */
+    Value scale_sign;
   };
 
   /** What the bytes of the texels and of the border take, the same for every component. */
@@ -798,31 +804,11 @@ class BilinearBlendCodeEmitter {
   Source GetSource(TextureDecodeClass decode_class, u32 component,
                    std::span<const ChannelField, 4> fields, std::span<const Value, 4> signs) {
     const Value is_single = IsSameField(fields[1], fields[0]);
-    const Value own_index = e_.Constant(component);
-    if (component == 0) {
-      return {own_index, signs[0], is_single};
-    }
-    const Value x_index = e_.Constant(0);
-    if (component == 1) {
-      // A single channel of 24 or 32 bits or of an EXPAND format reads as x in every component.
-      if (!IsSharedByAll(decode_class)) {
-        return {own_index, signs[1], is_single};
-      }
-      const Value index = e_.Select(is_single, x_index, own_index);
-      const Value sign = e_.Select(is_single, signs[0], signs[1]);
-      return {index, sign, is_single};
-    }
-    if (decode_class == TextureDecodeClass::kFixedQuotient && component == 3) {
-      const Value has_fourth = HasFourthChannel(fields);
-      const Value index = e_.Select(has_fourth, own_index, x_index);
-      const Value sign = e_.Select(has_fourth, signs[3], signs[0]);
-      return {index, sign, is_single};
-    }
-    const Value is_repeated = IsRepeated(decode_class, fields);
-    const Source first = GetSource(decode_class, component - 2, fields, signs);
-    const Value index = e_.Select(is_repeated, first.index, own_index);
-    const Value sign = e_.Select(is_repeated, first.sign, signs[component]);
-    return {index, sign, is_single};
+    const ChannelSource channel =
+        GetChannelSource(decode_class, component, fields, signs, is_single);
+    const Value reads_x = IsSameField(fields[component], fields[0]);
+    const Value scale_sign = e_.Select(reads_x, signs[3], channel.sign);
+    return {channel.index, channel.sign, is_single, scale_sign};
   }
 
   /**
@@ -1050,6 +1036,44 @@ class BilinearBlendCodeEmitter {
       default:
         return IsSameField(fields[2], fields[0]);
     }
+  }
+
+  /** The component that a stored channel takes its sign mode from, and the sign mode. */
+  struct ChannelSource {
+    Value index;
+    Value sign;
+  };
+
+  /** The source of a component, from the rules of its decode class. */
+  ChannelSource GetChannelSource(TextureDecodeClass decode_class, u32 component,
+                                 std::span<const ChannelField, 4> fields,
+                                 std::span<const Value, 4> signs, Value is_single) {
+    const Value own_index = e_.Constant(component);
+    if (component == 0) {
+      return {own_index, signs[0]};
+    }
+    const Value x_index = e_.Constant(0);
+    if (component == 1) {
+      // A single channel of 24 or 32 bits or of an EXPAND format reads as x in every component.
+      if (!IsSharedByAll(decode_class)) {
+        return {own_index, signs[1]};
+      }
+      const Value index = e_.Select(is_single, x_index, own_index);
+      const Value sign = e_.Select(is_single, signs[0], signs[1]);
+      return {index, sign};
+    }
+    if (decode_class == TextureDecodeClass::kFixedQuotient && component == 3) {
+      const Value has_fourth = HasFourthChannel(fields);
+      const Value index = e_.Select(has_fourth, own_index, x_index);
+      const Value sign = e_.Select(has_fourth, signs[3], signs[0]);
+      return {index, sign};
+    }
+    const Value is_repeated = IsRepeated(decode_class, fields);
+    const ChannelSource first =
+        GetChannelSource(decode_class, component - 2, fields, signs, is_single);
+    const Value index = e_.Select(is_repeated, first.index, own_index);
+    const Value sign = e_.Select(is_repeated, first.sign, signs[component]);
+    return {index, sign};
   }
 
   /** The operand of each tap, border_operand for a border tap. */
@@ -1331,6 +1355,14 @@ class BilinearBlendCodeEmitter {
     return e_.Select(is_unit_curve, by_half, by_byte);
   }
 
+  /** The fraction bits of Lane32 in integer number mode, 24 for the scale of a linear value. */
+  Value GetIntegerBits(u32 channel_bits, const Source& source) {
+    const Value linear_bits = e_.Constant(24);
+    const Value bits = e_.Constant(channel_bits);
+    const Value is_gamma = IsWith(alu::IntCompare::kEqual, source.scale_sign, 3);
+    return e_.Select(is_gamma, linear_bits, bits);
+  }
+
   /** The blend of a fixed point channel of 24 or 32 bits. */
   Value FixedWide(TextureDecodeClass decode_class, const Taps& taps,
                   std::span<const Value, 4> offsets, const ChannelField& field, Value is_unit_curve,
@@ -1353,7 +1385,7 @@ class BilinearBlendCodeEmitter {
     const Value border = e_.Select(is_gamma, lanes.border, border_code);
     const std::array<Value, 4> selected = SelectBorder(taps, border, operands);
     const Value width_value = e_.Constant(width);
-    const Value integer_bits = e_.Constant(32 - width);
+    const Value integer_bits = GetIntegerBits(32 - width, source);
     return BlendEmitter(e_).Lane32(selected, taps.weights, width_value, source.sign, integer_bits,
                                    number_mode);
   }

@@ -559,7 +559,8 @@ std::string RenderBlendComponent(const DecodeFunction& function) {
                                         "positionOffset.w"};
   const Blender::ChannelField field = {Value("word"), Value("offset"), Value("width"),
                                        Value("grid")};
-  const Blender::Source source = {Value("source"), Value("sign"), Value("isSingle")};
+  const Blender::Source source = {Value("source"), Value("sign"), Value("isSingle"),
+                                  Value("scaleSign")};
   const Blender::Lanes lanes = {Value("gammaLanes"), Value("borderColor"), Value("fullBorder"),
                                 Value("signedBits"), Value("packedBorder")};
   const Value result =
@@ -568,8 +569,9 @@ std::string RenderBlendComponent(const DecodeFunction& function) {
   return std::format(
       "\nuint {}(uint4 texel0, uint4 texel1, uint4 texel2, uint4 texel3, uint4 positionOffset, "
       "bool4 isBorder, uint4 weight, uint word, uint offset, uint width, uint grid, uint "
-      "gammaCurve, uint component, uint source, uint sign, bool isSingle, uint gammaLanes, "
-      "uint borderColor, uint fullBorder, uint signedBits, uint packedBorder, uint numberMode)\n"
+      "gammaCurve, uint component, uint source, uint sign, bool isSingle, uint scaleSign, uint "
+      "gammaLanes, uint borderColor, uint fullBorder, uint signedBits, uint packedBorder, uint "
+      "numberMode)\n"
       "{{\n"
       "{}"
       "\treturn {};\n"
@@ -625,11 +627,11 @@ std::string RenderBlendTexel(const DecodeFunction& function) {
     const Blender::ChannelField& field = fields[component];
     calls[component] = std::format(
         "{}(texel0, texel1, texel2, texel3, uint4({}, {}, {}, {}), isBorder, weight, {}, {}, {}, "
-        "{}, {}, {}u, {}, {}, {}, {}, {}, {}, {}, {}, numberMode)",
+        "{}, {}, {}u, {}, {}, {}, {}, {}, {}, {}, {}, {}, numberMode)",
         component_function, offsets[0], offsets[1], offsets[2], offsets[3], field.word,
         field.offset, field.width, field.grid, gamma_curve, component, source.index, source.sign,
-        source.is_single, lanes.gamma, lanes.border, lanes.full_border, lanes.signed_bits,
-        lanes.packed_border);
+        source.is_single, source.scale_sign, lanes.gamma, lanes.border, lanes.full_border,
+        lanes.signed_bits, lanes.packed_border);
   }
   return std::format(
       "\nuint4 {}(uint4 texel0, uint4 texel1, uint4 texel2, uint4 texel3, uint format, uint4 "
