@@ -15,7 +15,6 @@
 #include <rex/types.h>
 
 #include "xenos/shader/alu_precision_code.h"
-#include "xenos/shader/texture_coordinate_code.h"
 
 namespace rex::gpu::fetch {
 
@@ -167,43 +166,5 @@ class TapIndexCodeEmitter {
 
   Emitter& e_;
 };
-
-/** What the two taps of a linear fetch read along one axis. */
-template <typename Emitter>
-struct LinearAxisTaps {
-  TapIndexCodeEmitter<Emitter>::TapTexel first;
-  TapIndexCodeEmitter<Emitter>::TapTexel second;
-  /** The weight of the first tap in 64ths, 1 to 64. */
-  Emitter::Value first_weight;
-  /** The weight of the second tap in 64ths, 0 to 63. */
-  Emitter::Value second_weight;
-};
-
-/**
- * Emits the two taps of a linear fetch along one axis, from the coordinate of the fetch
- * instruction to the texels that the taps read, by the steps of TexelCoordinateCodeEmitter and
- * TapIndexCodeEmitter.
- *
- * @tparam Emitter An emitter with what the two classes take.
- * @param e The emitter.
- * @param bits The float32 bits of the coordinate that the fetch instruction reads.
- * @param size The texel count of the axis, 1 to 2^24.
- * @param clamp_mode The clamp mode of the axis, 0 to 7.
- * @param is_unnormalized True when the fetch instruction takes unnormalized coordinates.
- * @return The texels, the border marks and the weights of the two taps.
- */
-template <typename Emitter>
-LinearAxisTaps<Emitter> EmitLinearAxisTaps(Emitter& e, typename Emitter::Value bits,
-                                           typename Emitter::Value size,
-                                           typename Emitter::Value clamp_mode,
-                                           bool is_unnormalized) {
-  TexelCoordinateCodeEmitter<Emitter> coordinates(e);
-  TapIndexCodeEmitter<Emitter> taps(e);
-  const auto coordinate = coordinates.Coordinate(bits, size, clamp_mode, is_unnormalized);
-  const auto linear = coordinates.LinearTaps(coordinate, size, clamp_mode);
-  const auto first = taps.Index(linear.first, size, clamp_mode, true);
-  const auto second = taps.Index(linear.second, size, clamp_mode, true);
-  return {first, second, linear.first_weight, linear.second_weight};
-}
 
 }  // namespace rex::gpu::fetch

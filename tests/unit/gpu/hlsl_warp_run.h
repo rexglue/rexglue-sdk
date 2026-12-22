@@ -291,7 +291,7 @@ class HLSLWARPDevice : public WARPDevice {
   static constexpr rex::u32 kSharedConstantsSize = 4096;
   static constexpr rex::u32 kDrawConstantsSize = 2 * kStageConstantsSize + kSharedConstantsSize;
   /** The texture tables of the root signature, which all read one descriptor heap. */
-  static constexpr rex::u32 kTextureTableCount = 5;
+  static constexpr rex::u32 kTextureTableCount = 4;
 
   /** The root parameters, in the order CreateLayoutRootSignature adds them. */
   enum RootParameter : rex::u8 {
@@ -337,11 +337,10 @@ class HLSLWARPDevice : public WARPDevice {
   /**
    * Creates the root signature of the layout. It holds the constant buffers of the two stages and
    * the shared block, one table for each texture heap of the reference header (spaces 0, 1, 2 and
-   * 4) and one for a heap that a test shader declares (space 5), all on one descriptor heap, and
-   * the sampler table (space 3).
+   * 4), all on one descriptor heap, and the sampler table (space 3).
    */
   void CreateLayoutRootSignature() {
-    constexpr UINT kTextureSpaces[kTextureTableCount] = {0, 1, 2, 4, 5};
+    constexpr UINT kTextureSpaces[kTextureTableCount] = {0, 1, 2, 4};
     constexpr UINT kSamplerSpace = 3;
     D3D12_DESCRIPTOR_RANGE ranges[kTextureTableCount + 1] = {};
     D3D12_ROOT_PARAMETER parameters[kRootParameterCount] = {};

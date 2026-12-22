@@ -25,11 +25,11 @@
 
 #include "cpu_code_emitter.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
-#include "shadergen/texture_blend_code.h"
 #include "shadergen/texture_block_code.h"
 #include "shadergen/texture_decode_code.h"
 #include "shadergen/texture_tap_code.h"
 #include "texel_fetch_records.h"
+#include "texture_blend_steps.h"
 #include "xenos/shader/texture_fetch_field.h"
 #include "xenos/shader/texture_format_row.h"
 
@@ -42,8 +42,6 @@ using rex::test::TexelFetchRecord;
 using rex::xenos::TextureFormat;
 namespace fetch = rex::gpu::fetch;
 using Decoder = fetch::TexelDecodeCodeEmitter<CPUCodeEmitter>;
-/** The steps of a point fetch, the blend of one tap. */
-using PointFetch = fetch::TapBlendCodeEmitter<CPUCodeEmitter, 1>;
 
 /** The result of the fetch of a texel of a block by the steps, from its fetch constant fields. */
 std::array<u32, 4> Fetch(CPUCodeEmitter& e, const TexelFetchRecord& record) {
@@ -60,18 +58,10 @@ std::array<u32, 4> Fetch(CPUCodeEmitter& e, const TexelFetchRecord& record) {
   const auto row_unit = tap_index.Unit(record.texel_y, row.unit_shift_y);
   const u32 texel = fetch::BlockDecodeCodeEmitter(e).Texel(column_unit.position, row_unit.position);
   Decoder decoder(e);
-  std::array<Decoder::ChannelField, 4> fields;
-  for (size_t component = 0; component < 4; ++component) {
-    const fetch::TextureFormatChannel& field = row.components[component];
-    fields[component] = {field.word, field.offset, field.width, field.grid};
-  }
   const u32 position_offset = decoder.PositionOffset(texel, row.position_shift, row.position_flip);
   const std::array<u32, 4> signs = read_all(fetch::kTextureSignFields);
-  const PointFetch::Taps taps = {{record.words}, {0}, {4096}};
-  const std::array<u32, 1> positions = {position_offset};
-  const std::array<u32, 4> decoded = PointFetch(e).Blend(
-      row.decode_class, taps, positions, fields, static_cast<u32>(row.gamma_curve), signs,
-      read(fetch::kTextureNumberModeField), 0, 0);
+  const std::array<u32, 4> decoded = rex::test::DecodeTexel(
+      e, row, record.words, position_offset, signs, read(fetch::kTextureNumberModeField));
   const std::array<u32, 4> swizzle = read_all(fetch::kTextureSwizzleFields);
   return decoder.Result(decoded, false, read(fetch::kTextureBorderFields[0]),
                         read(fetch::kTextureBorderFields[1]),

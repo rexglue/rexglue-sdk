@@ -30,6 +30,7 @@
 #include "shadergen/texture_blend_code.h"
 #include "shadergen/texture_decode_code.h"
 #include "shadergen/texture_tap_code.h"
+#include "texture_blend_steps.h"
 #include "xenos/shader/texture_coordinate_code.h"
 #include "xenos/shader/texture_format_row.h"
 
@@ -38,15 +39,24 @@ namespace {
 using rex::u32;
 using rex::u8;
 using rex::test::BlendFetch;
+using rex::test::BlendTaps;
 using rex::test::ConsoleRecords;
 using rex::test::CPUCodeEmitter;
+using rex::test::DecodeTexel;
 using rex::test::FilterFetchType;
 using rex::test::FilterTexture;
+using rex::test::GetLinearAxisTaps;
 using rex::test::ReadConsoleRecords;
+using rex::test::TapBlender;
 namespace fetch = rex::gpu::fetch;
 
 /** The first columns of a record of the T-FILTER record files. The result follows them. */
 enum Column : u8 { kKind, kTexture, kX, kY, kResult };
+
+/** The row of a format. */
+const fetch::TextureFormatRow& GetRow(rex::xenos::TextureFormat format) {
+  return fetch::kTextureFormatRows[static_cast<u32>(format)];
+}
 
 constexpr u32 kKindCount = static_cast<u32>(FilterFetchType::kCount);
 /** Clamp to the last texel, the clamp mode of every record. */
@@ -66,10 +76,8 @@ struct Taps {
 
 Taps GetTaps(CPUCodeEmitter& e, const FilterTexture& texture, std::span<const u32> record) {
   const bool is_unnormalized = rex::test::IsFilterFetchUnnormalized(record[kKind]);
-  const auto column =
-      fetch::EmitLinearAxisTaps(e, record[kX], texture.width, kClampMode, is_unnormalized);
-  const auto row =
-      fetch::EmitLinearAxisTaps(e, record[kY], texture.height, kClampMode, is_unnormalized);
+  const auto column = GetLinearAxisTaps(e, record[kX], texture.width, kClampMode, is_unnormalized);
+  const auto row = GetLinearAxisTaps(e, record[kY], texture.height, kClampMode, is_unnormalized);
   const std::array<u32, 2> column_weights = {column.first_weight, column.second_weight};
   const std::array<u32, 2> row_weights = {row.first_weight, row.second_weight};
   const std::array<u32, 2> is_column_border = {column.first.is_border, column.second.is_border};
@@ -140,38 +148,14 @@ void ScoreRecords(std::string_view name, std::string_view columns, size_t result
   }
 }
 
-using Blender = fetch::TapBlendCodeEmitter<CPUCodeEmitter>;
-/** The steps of a point fetch, the blend of one tap. */
-using PointFetch = fetch::TapBlendCodeEmitter<CPUCodeEmitter, 1>;
-
-/** The fields of components x to w of a row. */
-std::array<Blender::ChannelField, 4> GetFields(const fetch::TextureFormatRow& row) {
-  std::array<Blender::ChannelField, 4> fields;
-  for (size_t component = 0; component < 4; ++component) {
-    const fetch::TextureFormatChannel& channel = row.components[component];
-    fields[component] = {channel.word, channel.offset, channel.width, channel.grid};
-  }
-  return fields;
-}
-
-/** The blend of a bilinear fetch of a format by TapBlendCodeEmitter. */
-std::array<u32, 4> BlendFormat(CPUCodeEmitter& e, u32 format, const Blender::Taps& taps,
-                               std::span<const u32, 4> positions, std::span<const u32, 4> signs,
-                               u32 number_mode, u32 border_color = 0, u32 force_alpha = 0) {
-  const fetch::TextureFormatRow& row = fetch::kTextureFormatRows[format];
-  return Blender(e).Blend(row.decode_class, taps, positions, GetFields(row),
-                          static_cast<u32>(row.gamma_curve), signs, number_mode, border_color,
-                          force_alpha);
-}
-
 /**
  * The filtered fetch of an 8 by 8 8_8_8_8 texture at unnormalized coordinates, after the blend
  * and before the exponent bias and the swizzle.
  */
 std::array<u32, 4> FetchBilinear8x8(CPUCodeEmitter& e, std::span<const u32> texels, u32 x, u32 y,
                                     u32 clamp_mode, u32 border_color, u32 force_alpha) {
-  const auto column = fetch::EmitLinearAxisTaps(e, x, 8, clamp_mode, true);
-  const auto row = fetch::EmitLinearAxisTaps(e, y, 8, clamp_mode, true);
+  const auto column = GetLinearAxisTaps(e, x, 8, clamp_mode, true);
+  const auto row = GetLinearAxisTaps(e, y, 8, clamp_mode, true);
   const std::array<u32, 2> column_weights = {column.first_weight, column.second_weight};
   const std::array<u32, 2> row_weights = {row.first_weight, row.second_weight};
   const std::array<u32, 2> is_column_border = {column.first.is_border, column.second.is_border};
@@ -182,7 +166,7 @@ std::array<u32, 4> FetchBilinear8x8(CPUCodeEmitter& e, std::span<const u32> texe
       fetch::EmitTapBorders<CPUCodeEmitter>(e, is_column_border, is_row_border);
   const std::array column_taps = {column.first, column.second};
   const std::array row_taps = {row.first, row.second};
-  Blender::Taps taps;
+  TapBlender::Taps taps;
   for (size_t tap = 0; tap < 4; ++tap) {
     const size_t texel = size_t{row_taps[tap >> 1].index} * 8 + column_taps[tap & 1].index;
     taps.texels[tap] = {texels[texel], 0, 0, 0};
@@ -190,18 +174,8 @@ std::array<u32, 4> FetchBilinear8x8(CPUCodeEmitter& e, std::span<const u32> texe
   taps.is_border = is_border;
   taps.weights = weights;
   const std::array<u32, 4> zero = {};
-  return BlendFormat(e, static_cast<u32>(rex::xenos::TextureFormat::k_8_8_8_8), taps, zero, zero, 0,
-                     border_color, force_alpha);
-}
-
-/** The point fetch of a texel or of the unit that holds it. */
-std::array<u32, 4> DecodeFormat(CPUCodeEmitter& e, u32 format, const std::array<u32, 4>& words,
-                                u32 position, std::span<const u32, 4> signs, u32 number_mode) {
-  const fetch::TextureFormatRow& row = fetch::kTextureFormatRows[format];
-  const PointFetch::Taps taps = {{words}, {0}, {4096}};
-  const std::array<u32, 1> positions = {position};
-  return PointFetch(e).Blend(row.decode_class, taps, positions, GetFields(row),
-                             static_cast<u32>(row.gamma_curve), signs, number_mode, 0, 0);
+  return BlendTaps(e, GetRow(rex::xenos::TextureFormat::k_8_8_8_8), taps, zero, zero, 0,
+                   border_color, force_alpha);
 }
 
 /** The point fetch of an 8 by 8 8_8_8_8 texture at unnormalized coordinates, with no swizzle. */
@@ -221,7 +195,7 @@ std::array<u32, 4> FetchPoint8x8(CPUCodeEmitter& e, std::span<const u32> texels,
   const std::array<u32, 4> words = {texels[size_t{indices[1]} * 8 + indices[0]], 0, 0, 0};
   const std::array<u32, 4> signs = {0, 0, 0, 0};
   const std::array<u32, 4> decoded =
-      DecodeFormat(e, static_cast<u32>(rex::xenos::TextureFormat::k_8_8_8_8), words, 0, signs, 0);
+      DecodeTexel(e, GetRow(rex::xenos::TextureFormat::k_8_8_8_8), words, 0, signs, 0);
   const u32 is_border = e.Logical(rex::gpu::alu::BoolOp::kOr, is_borders[0], is_borders[1]);
   const std::array<u32, 4> swizzle = {0, 1, 2, 3};
   return fetch::TexelDecodeCodeEmitter(e).Result(decoded, is_border, border_color, force_alpha, 0,
@@ -229,20 +203,19 @@ std::array<u32, 4> FetchPoint8x8(CPUCodeEmitter& e, std::span<const u32> texels,
 }
 
 /**
- * Returns a function that blends the taps of a T-FILTER record by TapBlendCodeEmitter, in
- * sign mode 0, for the format of a texture of 32 bit texels or the one of 64 bit texels.
+ * Returns a function that blends the taps of a T-FILTER record in sign mode 0, for the format of a
+ * texture of 32 bit texels or the one of 64 bit texels.
  */
 auto MakeFormatBlend(rex::xenos::TextureFormat format, rex::xenos::TextureFormat wide_format) {
   return [format, wide_format](CPUCodeEmitter& e, const Taps& taps) {
-    Blender::Taps blend_taps;
+    TapBlender::Taps blend_taps;
     for (size_t tap = 0; tap < 4; ++tap) {
       blend_taps.texels[tap] = {taps.words[tap], taps.second_words[tap], 0, 0};
     }
     blend_taps.is_border = taps.is_border;
     blend_taps.weights = taps.weights;
     const std::array<u32, 4> zero = {};
-    return BlendFormat(e, static_cast<u32>(taps.is_wide ? wide_format : format), blend_taps, zero,
-                       zero, 0);
+    return BlendTaps(e, GetRow(taps.is_wide ? wide_format : format), blend_taps, zero, zero, 0);
   };
 }
 
@@ -280,18 +253,19 @@ std::array<u32, 4> FetchBlendRecord(CPUCodeEmitter& e, const BlendFetch& record,
       REQUIRE(!texel.is_border);
       indices[axis] = texel.index;
     }
-    return DecodeFormat(e, record.format, read_unit(indices[0], indices[1]),
-                        get_position(indices[0], indices[1]), record.signs, record.number_mode);
+    return DecodeTexel(e, fetch::kTextureFormatRows[record.format],
+                       read_unit(indices[0], indices[1]), get_position(indices[0], indices[1]),
+                       record.signs, record.number_mode);
   }
-  const auto column = fetch::EmitLinearAxisTaps(e, record.x, kSize, record.clamp_mode, true);
-  const auto line = fetch::EmitLinearAxisTaps(e, record.y, kSize, record.clamp_mode, true);
+  const auto column = GetLinearAxisTaps(e, record.x, kSize, record.clamp_mode, true);
+  const auto line = GetLinearAxisTaps(e, record.y, kSize, record.clamp_mode, true);
   const std::array<u32, 2> column_weights = {column.first_weight, column.second_weight};
   const std::array<u32, 2> line_weights = {line.first_weight, line.second_weight};
   const std::array<u32, 2> is_column_border = {column.first.is_border, column.second.is_border};
   const std::array<u32, 2> is_line_border = {line.first.is_border, line.second.is_border};
   const std::array columns = {column.first.index, column.second.index};
   const std::array lines = {line.first.index, line.second.index};
-  Blender::Taps taps;
+  TapBlender::Taps taps;
   taps.weights = fetch::EmitTapWeights<CPUCodeEmitter>(e, column_weights, line_weights);
   taps.is_border = fetch::EmitTapBorders<CPUCodeEmitter>(e, is_column_border, is_line_border);
   std::array<u32, 4> positions;
@@ -299,8 +273,8 @@ std::array<u32, 4> FetchBlendRecord(CPUCodeEmitter& e, const BlendFetch& record,
     taps.texels[tap] = read_unit(columns[tap & 1], lines[tap >> 1]);
     positions[tap] = get_position(columns[tap & 1], lines[tap >> 1]);
   }
-  return BlendFormat(e, record.format, taps, positions, record.signs, record.number_mode,
-                     record.border_color, record.force_alpha);
+  return BlendTaps(e, fetch::kTextureFormatRows[record.format], taps, positions, record.signs,
+                   record.number_mode, record.border_color, record.force_alpha);
 }
 
 /** Scores the bilinear or the point fetches of a T-BLEND fixture. */
@@ -336,71 +310,15 @@ void ScoreBlendRecords(std::string_view issue, bool is_linear) {
 
 }  // namespace
 
-REX_TEST_CASE(
-    "The byte blend steps give the console's bilinear fetches of 32_FLOAT textures (T-FILTER)",
-    "[gpu]") {
-  ScoreRecords("T-FILTER.32_FLOAT.txt", "kind,texture,x,y,value", 1,
-               [](CPUCodeEmitter& e, const Taps& taps) {
-                 std::array<u32, 4> words;
-                 for (size_t tap = 0; tap < 4; ++tap) {
-                   words[tap] = e.Select(taps.is_border[tap], 0, taps.words[tap]);
-                 }
-                 const u32 word = fetch::ByteBlendCodeEmitter(e).Blend(words, taps.weights, 12);
-                 return std::array<u32, 4>{word, word, word, word};
-               });
-}
-
-REX_TEST_CASE(
-    "The 8 bit lane blend steps give the console's bilinear fetches of 8_8_8_8 textures (T-FILTER)",
-    "[gpu]") {
-  ScoreRecords("T-FILTER.8888.txt", "kind,texture,x,y,result_x,result_y,result_z,result_w", 4,
-               [](CPUCodeEmitter& e, const Taps& taps) {
-                 fetch::LaneBlendCodeEmitter lanes(e);
-                 std::array<u32, 4> result;
-                 for (u32 component = 0; component < 4; ++component) {
-                   std::array<u32, 4> operands;
-                   for (size_t tap = 0; tap < 4; ++tap) {
-                     const u32 channel = (taps.words[tap] >> (component * 8)) & 0xFF;
-                     const u32 operand = lanes.Lane8Operand(channel, 8, 0, 0);
-                     operands[tap] = e.Select(taps.is_border[tap], 0, operand);
-                   }
-                   result[component] = lanes.Lane8(operands, taps.weights, component, 8, 0, 0);
-                 }
-                 return result;
-               });
-}
-
-REX_TEST_CASE(
-    "The 16 bit lane blend steps give the console's bilinear fetches of 16_16 and 16_16_16_16 "
-    "textures (T-FILTER)",
-    "[gpu]") {
-  ScoreRecords("T-FILTER.16.txt", "kind,texture,x,y,result_x,result_y,result_z,result_w", 4,
-               [](CPUCodeEmitter& e, const Taps& taps) {
-                 // Components x to w read the channels at bits 0 and 16 of the first word and then
-                 // of the second, or of the first word again for a 32 bit texel.
-                 fetch::LaneBlendCodeEmitter lanes(e);
-                 std::array<u32, 4> result;
-                 for (u32 component = 0; component < 4; ++component) {
-                   std::array<u32, 4> operands;
-                   for (size_t tap = 0; tap < 4; ++tap) {
-                     const u32 word =
-                         component >= 2 && taps.is_wide ? taps.second_words[tap] : taps.words[tap];
-                     const u32 channel = (word >> ((component & 1) * 16)) & 0xFFFF;
-                     const u32 operand = lanes.Lane16Operand(channel, 16, 0, 0);
-                     operands[tap] = e.Select(taps.is_border[tap], 0, operand);
-                   }
-                   result[component] = lanes.Lane16(operands, taps.weights, component, 16, 0, 0);
-                 }
-                 return result;
-               });
-}
-
-REX_TEST_CASE("The 8 bit lane blend steps keep the fraction of a blend below 0", "[gpu]") {
-  // -128 and 127 at half weight each is -1/2, which reads -65/16384.
+REX_TEST_CASE("The 8 bit blend steps keep the fraction of a blend below 0", "[gpu]") {
+  // -128 and 127 at half weight each is -1/2, which reads -65/16384 in component x.
   CPUCodeEmitter e;
-  const std::array<u32, 2> taps = {UINT32_C(0xFFFFFF80), 127};
-  const std::array<u32, 2> halves = {2048, 2048};
-  CHECK(fetch::LaneBlendCodeEmitter(e).Lane8(taps, halves, 0, 8, 1, 0) == UINT32_C(0xBB820000));
+  const TapBlender::Taps taps = {
+      {{{0x80, 0, 0, 0}, {0x7F, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}}}, {}, {2048, 2048, 0, 0}};
+  const std::array<u32, 4> zero = {};
+  const std::array<u32, 4> signs = {1, 1, 1, 1};
+  CHECK(BlendTaps(e, GetRow(rex::xenos::TextureFormat::k_8_8_8_8), taps, zero, signs, 0)[0] ==
+        UINT32_C(0xBB820000));
   CHECK(!e.IsMisused());
 }
 
@@ -516,7 +434,7 @@ REX_TEST_CASE(
     REQUIRE(record[kWeight] <= 64);
     const fetch::TextureFormatRow& row = fetch::kTextureFormatRows[format];
     // The fetch is along x, so the taps of the second row have the weight 0.
-    Blender::Taps taps;
+    TapBlender::Taps taps;
     taps.texels = {{{record[kFirstWord], 0, 0, 0},
                     {record[kSecondWord], 0, 0, 0},
                     {record[kFirstWord], 0, 0, 0},
@@ -530,7 +448,8 @@ REX_TEST_CASE(
         decoder.PositionOffset(record[kSecond] & 1, row.position_shift, row.position_flip);
     const std::array<u32, 4> positions = {first, second, first, second};
     const std::array<u32, 4> signs = {record[kSign], record[kSign], record[kSign], record[kSign]};
-    const std::array<u32, 4> result = BlendFormat(e, format, taps, positions, signs, 0);
+    const std::array<u32, 4> result =
+        BlendTaps(e, fetch::kTextureFormatRows[format], taps, positions, signs, 0);
     const bool is_match = std::equal(result.begin(), result.end(), record.begin() + kVideoResult);
     if (!is_match) {
       UNSCOPED_INFO("record " << i << std::hex << " gives " << result[0] << ' ' << result[1] << ' '
@@ -580,7 +499,7 @@ REX_TEST_CASE("The bilinear blend steps give the console's fetches of gamma text
       REQUIRE(ky <= 64);
       REQUIRE(mask != 0);
       REQUIRE(mask < 16);
-      Blender::Taps taps;
+      TapBlender::Taps taps;
       for (size_t tap = 0; tap < 4; ++tap) {
         const size_t column = 1 + tap * texel_words;
         taps.texels[tap] = {record[column], is_wide ? record[column + 1] : 0, 0, 0};
@@ -589,7 +508,8 @@ REX_TEST_CASE("The bilinear blend steps give the console's fetches of gamma text
       taps.weights = {(64 - kx) * (64 - ky), kx * (64 - ky), (64 - kx) * ky, kx * ky};
       const std::array<u32, 4> positions = {};
       const std::array<u32, 4> signs = {3, 3, 3, 3};
-      const std::array<u32, 4> result = BlendFormat(e, format, taps, positions, signs, 0);
+      const std::array<u32, 4> result =
+          BlendTaps(e, fetch::kTextureFormatRows[format], taps, positions, signs, 0);
       const size_t first_result = 1 + 4 * texel_words;
       bool is_match = true;
       for (u32 component = 0; component < 4; ++component) {
@@ -698,27 +618,29 @@ REX_TEST_CASE(
               component_sign = next() & 3;
             }
           }
-          const std::array<u32, 4> point =
-              DecodeFormat(e, format, words, position, signs, number_mode);
+          const std::array<u32, 4> point = DecodeTexel(e, fetch::kTextureFormatRows[format], words,
+                                                       position, signs, number_mode);
           const std::array<u32, 4> positions = {position, position, position, position};
 
-          Blender::Taps equal;
+          TapBlender::Taps equal;
           equal.texels = {words, words, words, words};
           equal.is_border = {0, 0, 0, 0};
           const u32 first = next() % 4097;
           const u32 second = next() % (4097 - first);
           const u32 third = next() % (4097 - first - second);
           equal.weights = {first, second, third, 4096 - first - second - third};
-          CHECK(BlendFormat(e, format, equal, positions, signs, number_mode) == point);
+          CHECK(BlendTaps(e, fetch::kTextureFormatRows[format], equal, positions, signs,
+                          number_mode) == point);
 
-          Blender::Taps full;
+          TapBlender::Taps full;
           full.texels[0] = words;
           for (size_t tap = 1; tap < 4; ++tap) {
             full.texels[tap] = {next(), next(), next(), next()};
           }
           full.is_border = {0, 0, 0, 0};
           full.weights = {4096, 0, 0, 0};
-          CHECK(BlendFormat(e, format, full, positions, signs, number_mode) == point);
+          CHECK(BlendTaps(e, fetch::kTextureFormatRows[format], full, positions, signs,
+                          number_mode) == point);
         }
       }
     }

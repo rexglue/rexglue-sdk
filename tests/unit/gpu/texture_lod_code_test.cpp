@@ -35,7 +35,6 @@ using LOD = fetch::TextureLODCodeEmitter<CPUCodeEmitter>;
 using Coordinates = fetch::TexelCoordinateCodeEmitter<CPUCodeEmitter>;
 using AnisotropicTaps = fetch::AnisotropicTapCodeEmitter<CPUCodeEmitter>;
 using Blender = fetch::TapBlendCodeEmitter<CPUCodeEmitter>;
-using PointFetch = fetch::TapBlendCodeEmitter<CPUCodeEmitter, 1>;
 
 /** What a fetch reads. */
 struct Level {
@@ -182,7 +181,6 @@ std::array<u32, 4> Fetch(CPUCodeEmitter& e, const LODFetch& item, const LODTextu
   fetch::LevelBlendCodeEmitter<CPUCodeEmitter> levels(e);
   fetch::TexelDecodeCodeEmitter<CPUCodeEmitter> decoder(e);
   Blender blender(e);
-  PointFetch point(e);
   const u32 gamma_curve = static_cast<u32>(row.gamma_curve);
   std::array<u32, 4> signs;
   std::array<Blender::ChannelField, 4> fields;
@@ -194,7 +192,6 @@ std::array<u32, 4> Fetch(CPUCodeEmitter& e, const LODFetch& item, const LODTextu
   const fetch::TextureDecodeClass level_class = Blender::GetLevelClass(row.decode_class);
   const fetch::LevelBlendRule rule = Blender::GetLevelRule(row.decode_class);
   const auto lanes = blender.GetLanes(level_class, fields, signs, 0, 0);
-  const auto point_lanes = point.GetLanes(level_class, fields, signs, 0, 0);
 
   const std::array<u32, 2>& gradient = level.is_horizontal ? item.horizontal : item.vertical;
   std::array<AnisotropicTaps::TapLine, 2> lines;
@@ -242,10 +239,10 @@ std::array<u32, 4> Fetch(CPUCodeEmitter& e, const LODFetch& item, const LODTextu
   }
   std::array<u32, 4> result;
   for (u32 component = 0; component < 4; ++component) {
-    result[component] = point.LevelResult(
+    result[component] = blender.LevelResult(
         rule, static_cast<u32>(row.decode_class), levels.Total(sums[component], weight_bits),
-        fields[component], gamma_curve, point.GetSource(level_class, component, fields, signs),
-        point_lanes, is_blended, 0);
+        fields[component], gamma_curve, blender.GetSource(level_class, component, fields, signs),
+        lanes, is_blended, 0);
   }
   return result;
 }

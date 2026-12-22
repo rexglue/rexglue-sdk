@@ -20,12 +20,14 @@
 #include <string_view>
 
 #include <rex/types.h>
+#include <rex/xenos/format.h>
 
 #include "console_records.h"
 #include "cpu_code_emitter.h"
-#include "shadergen/texture_blend_code.h"
 #include "shadergen/texture_tap_code.h"
+#include "texture_blend_steps.h"
 #include "xenos/shader/texture_coordinate_code.h"
+#include "xenos/shader/texture_format_row.h"
 
 namespace {
 
@@ -63,11 +65,16 @@ u32 Fetch(CPUCodeEmitter& e, std::span<const u32> record, bool is_linear) {
         fetch::TapIndexCodeEmitter(e).Index(coordinates.PointTap(coordinate), size, mode, false);
     return GetTexel(record, tap);
   }
-  const auto taps =
-      fetch::EmitLinearAxisTaps(e, record[kX], size, mode, record[kUnnormalized] != 0);
-  const std::array<u32, 2> words = {GetTexel(record, taps.first), GetTexel(record, taps.second)};
-  const std::array<u32, 2> weights = {taps.first_weight, taps.second_weight};
-  return fetch::ByteBlendCodeEmitter(e).Blend(words, weights, 6);
+  const auto axis =
+      rex::test::GetLinearAxisTaps(e, record[kX], size, mode, record[kUnnormalized] != 0);
+  const std::array<u32, 4> first = {GetTexel(record, axis.first), 0, 0, 0};
+  const std::array<u32, 4> second = {GetTexel(record, axis.second), 0, 0, 0};
+  const rex::test::TapBlender::Taps taps = {
+      {first, second, first, second}, {}, {axis.first_weight * 64, axis.second_weight * 64, 0, 0}};
+  const std::array<u32, 4> zero = {};
+  return rex::test::BlendTaps(
+      e, fetch::kTextureFormatRows[static_cast<u32>(rex::xenos::TextureFormat::k_32_FLOAT)], taps,
+      zero, zero, 0)[0];
 }
 
 /**

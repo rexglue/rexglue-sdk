@@ -313,12 +313,8 @@ constexpr std::array<std::array<Value, 4>, 4> kTexels = {{
     {"texel3.x", "texel3.y", "texel3.z", "texel3.w"},
 }};
 
-/** The emitter of the functions of a decode class for a number of taps. */
-template <size_t TapCount>
-using TapBlender = fetch::TapBlendCodeEmitter<Emitter, TapCount, GammaCalls, BlendCalls>;
-
 /** The emitter of the functions of a mip level. */
-using LevelBlender = TapBlender<4>;
+using LevelBlender = fetch::TapBlendCodeEmitter<Emitter, GammaCalls, BlendCalls>;
 
 /** A conversion of the byte blends, and the suffix of its functions. */
 struct LevelRule {
@@ -463,19 +459,19 @@ std::string RenderTapSum() {
 /** The function that converts the byte blends of the decode classes of one rule. */
 std::string RenderLevelResult(const LevelRule& level_rule) {
   static constexpr std::array<Value, 4> kSums = {"sum.x", "sum.y", "sum.z", "sum.w"};
-  using Blender = TapBlender<1>;
   std::string lines;
   Emitter e(lines);
-  const Blender::ChannelField field = {Value("word"), Value("offset"), Value("width"),
-                                       Value("grid")};
-  const Blender::Source source = {Value("0u"), Value("sign"), Value("false"), Value("scaleSign")};
-  const Blender::Lanes lanes = {Value("gammaLanes"), Value("0u"), Value("0u"), Value("0u"),
-                                Value("0u")};
+  const LevelBlender::ChannelField field = {Value("word"), Value("offset"), Value("width"),
+                                            Value("grid")};
+  const LevelBlender::Source source = {Value("0u"), Value("sign"), Value("false"),
+                                       Value("scaleSign")};
+  const LevelBlender::Lanes lanes = {Value("gammaLanes"), Value("0u"), Value("0u"), Value("0u"),
+                                     Value("0u")};
   const std::array<Value, 4> bytes =
       fetch::LevelBlendCodeEmitter<Emitter>(e).Total(kSums, Value("weightBits"));
-  const Value result = Blender(e).LevelResult(level_rule.rule, Value("decodeClass"), bytes, field,
-                                              Value("gammaCurve"), source, lanes,
-                                              Value("isBlended"), Value("numberMode"));
+  const Value result = LevelBlender(e).LevelResult(level_rule.rule, Value("decodeClass"), bytes,
+                                                   field, Value("gammaCurve"), source, lanes,
+                                                   Value("isBlended"), Value("numberMode"));
   return std::format(
       "\nuint rexConvertLevel{}(uint4 sum, uint weightBits, bool isBlended, uint decodeClass, uint "
       "word, uint offset, uint width, uint grid, uint gammaCurve, uint sign, uint scaleSign, uint "

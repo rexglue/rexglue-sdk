@@ -18,7 +18,7 @@
 #include <rex/xenos/format.h>
 
 #include "cpu_code_emitter.h"
-#include "shadergen/texture_blend_code.h"
+#include "texture_blend_steps.h"
 #include "xenos/shader/texture_border_code.h"
 #include "xenos/shader/texture_format_row.h"
 
@@ -30,22 +30,15 @@ namespace fetch = rex::gpu::fetch;
 
 /** The blend of four taps of 8_8_8_8 texels that all read the border. */
 std::array<u32, 4> BlendBorder(CPUCodeEmitter& e, u32 color, u32 force_alpha) {
-  using Blender = fetch::TapBlendCodeEmitter<CPUCodeEmitter>;
   const fetch::TextureFormatRow& row =
       fetch::kTextureFormatRows[static_cast<u32>(rex::xenos::TextureFormat::k_8_8_8_8)];
-  std::array<Blender::ChannelField, 4> fields;
-  for (size_t component = 0; component < 4; ++component) {
-    const fetch::TextureFormatChannel& channel = row.components[component];
-    fields[component] = {channel.word, channel.offset, channel.width, channel.grid};
-  }
-  Blender::Taps taps;
+  rex::test::TapBlender::Taps taps;
   taps.texels = {
       {{0x12345678, 0, 0, 0}, {0x9ABCDEF0, 0, 0, 0}, {0x0F1E2D3C, 0, 0, 0}, {0x4B5A6978, 0, 0, 0}}};
   taps.is_border = {1, 1, 1, 1};
   taps.weights = {1024, 1024, 1024, 1024};
   const std::array<u32, 4> zero = {};
-  return Blender(e).Blend(row.decode_class, taps, zero, fields, static_cast<u32>(row.gamma_curve),
-                          zero, 0, color, force_alpha);
+  return rex::test::BlendTaps(e, row, taps, zero, zero, 0, color, force_alpha);
 }
 
 }  // namespace
