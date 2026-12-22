@@ -35,6 +35,7 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
               "SDL gamepad mappings file", kInitOnly);
 
   SDL3InputDriver();
+  ~SDL3InputDriver() override;
 
   std::string_view GetName() const override;
   [[nodiscard]] Result<void> Initialize(IDriverContext& context) override;

@@ -410,6 +410,10 @@ void SDL3InputDriver::State::Pump() const {
 
 SDL3InputDriver::SDL3InputDriver() : SettingOwner("hid.sdl") {}
 
+SDL3InputDriver::~SDL3InputDriver() {
+  Shutdown();
+}
+
 std::string_view SDL3InputDriver::GetName() const {
   return "sdl3";
 }
@@ -500,6 +504,10 @@ void SDL3InputDriver::Shutdown() {
     }
   });
   if (!ran) {
+    if (state->events_up) {
+      SDL_RemoveEventWatch(&State::EventWatch, state.get());
+      state->events_up = false;
+    }
     REXHID_WARN("SDL input was not stopped, {}", ran.error().message);
   }
 }

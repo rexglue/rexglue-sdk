@@ -113,6 +113,14 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a pad read returns the state of the poll it 
   REQUIRE(driver);
   TrackingContext context;
   REQUIRE(driver->Initialize(context).has_value());
+  struct DriverGuard {
+    std::unique_ptr<rex::hid::IInputDriver>& driver;
+    TrackingContext& context;
+    ~DriverGuard() {
+      driver->Shutdown();
+      context.RunPosted();
+    }
+  } driver_guard{driver, context};
 
   SDL_VirtualJoystickDesc desc;
   SDL_INIT_INTERFACE(&desc);
@@ -125,15 +133,31 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a pad read returns the state of the poll it 
   const SDL_JoystickID instance = SDL_AttachVirtualJoystick(&desc);
   REQUIRE(instance != 0);
   SDL_Joystick* joystick = SDL_OpenJoystick(instance);
+  struct JoystickGuard {
+    SDL_Joystick* joystick;
+    SDL_JoystickID instance;
+    ~JoystickGuard() {
+      if (joystick) {
+        SDL_CloseJoystick(joystick);
+      }
+      SDL_DetachVirtualJoystick(instance);
+    }
+  } joystick_guard{joystick, instance};
   REQUIRE(joystick != nullptr);
 
-  std::vector<rex::hid::PadDevice> devices;
-  for (int attempt = 0; attempt < 10 && devices.empty(); ++attempt) {
+  rex::hid::PadDeviceID id = rex::hid::kInvalidPadDeviceID;
+  for (int attempt = 0; attempt < 10 && id == rex::hid::kInvalidPadDeviceID; ++attempt) {
     context.RunPosted();
+    std::vector<rex::hid::PadDevice> devices;
     driver->EnumerateDevices(devices);
+    for (const auto& device : devices) {
+      if (device.name == "virtual pad") {
+        id = device.id;
+        break;
+      }
+    }
   }
-  REQUIRE(devices.size() == 1);
-  const rex::hid::PadDeviceID id = devices[0].id;
+  REQUIRE(id != rex::hid::kInvalidPadDeviceID);
 
   auto before = driver->GetDeviceState(id);
   REQUIRE(before.has_value());
@@ -143,11 +167,6 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a pad read returns the state of the poll it 
   auto after = driver->GetDeviceState(id);
   REQUIRE(after.has_value());
   CHECK((after->buttons & rex::hid::kPadA) != 0);
-
-  SDL_CloseJoystick(joystick);
-  SDL_DetachVirtualJoystick(instance);
-  driver->Shutdown();
-  context.RunPosted();
 }
 
 REX_TEST_CASE_METHOD(Fixture, "sdl3 a press and release between two reads is a press",
@@ -156,6 +175,14 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a press and release between two reads is a p
   REQUIRE(driver);
   TrackingContext context;
   REQUIRE(driver->Initialize(context).has_value());
+  struct DriverGuard {
+    std::unique_ptr<rex::hid::IInputDriver>& driver;
+    TrackingContext& context;
+    ~DriverGuard() {
+      driver->Shutdown();
+      context.RunPosted();
+    }
+  } driver_guard{driver, context};
 
   SDL_VirtualJoystickDesc desc;
   SDL_INIT_INTERFACE(&desc);
@@ -168,15 +195,31 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a press and release between two reads is a p
   const SDL_JoystickID instance = SDL_AttachVirtualJoystick(&desc);
   REQUIRE(instance != 0);
   SDL_Joystick* joystick = SDL_OpenJoystick(instance);
+  struct JoystickGuard {
+    SDL_Joystick* joystick;
+    SDL_JoystickID instance;
+    ~JoystickGuard() {
+      if (joystick) {
+        SDL_CloseJoystick(joystick);
+      }
+      SDL_DetachVirtualJoystick(instance);
+    }
+  } joystick_guard{joystick, instance};
   REQUIRE(joystick != nullptr);
 
-  std::vector<rex::hid::PadDevice> devices;
-  for (int attempt = 0; attempt < 10 && devices.empty(); ++attempt) {
+  rex::hid::PadDeviceID id = rex::hid::kInvalidPadDeviceID;
+  for (int attempt = 0; attempt < 10 && id == rex::hid::kInvalidPadDeviceID; ++attempt) {
     context.RunPosted();
+    std::vector<rex::hid::PadDevice> devices;
     driver->EnumerateDevices(devices);
+    for (const auto& device : devices) {
+      if (device.name == "virtual pad") {
+        id = device.id;
+        break;
+      }
+    }
   }
-  REQUIRE(devices.size() == 1);
-  const rex::hid::PadDeviceID id = devices[0].id;
+  REQUIRE(id != rex::hid::kInvalidPadDeviceID);
   REQUIRE(driver->GetDeviceState(id).has_value());
   CHECK(driver->TakeDevicePresses(id) == 0);
 
@@ -188,9 +231,25 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a press and release between two reads is a p
   CHECK((after->buttons & rex::hid::kPadA) == 0);
   CHECK(driver->TakeDevicePresses(id) == rex::hid::kPadA);
   CHECK(driver->TakeDevicePresses(id) == 0);
+}
 
-  SDL_CloseJoystick(joystick);
-  SDL_DetachVirtualJoystick(instance);
-  driver->Shutdown();
+REX_TEST_CASE_METHOD(Fixture,
+                     "sdl3 destroying an initialized driver without Shutdown removes its watch",
+                     "[hid][sdl3]") {
+  TrackingContext context;
+  {
+    auto driver = Create();
+    REQUIRE(driver);
+    REQUIRE(driver->Initialize(context).has_value());
+    // Destroy without calling Shutdown(); destructor must unregister the SDL event watch.
+  }
+  context.RunPosted();
+
+  auto second = Create();
+  REQUIRE(second);
+  REQUIRE(second->Initialize(context).has_value());
+  std::vector<rex::hid::PadDevice> devices;
+  second->EnumerateDevices(devices);
+  second->Shutdown();
   context.RunPosted();
 }
