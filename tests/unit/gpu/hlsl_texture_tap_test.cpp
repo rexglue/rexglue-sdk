@@ -371,12 +371,6 @@ REX_TEST_CASE(
   check("uint rexGammaUnit(uint unit)", [](Gamma& gamma) { return gamma.Unit(Value("unit")); });
   check("uint rexGammaBytes(uint word)", [](Gamma& gamma) { return gamma.Bytes(Value("word")); });
   check("uint rexGammaUnits(uint word)", [](Gamma& gamma) { return gamma.Units(Value("word")); });
-  check("uint rexGammaPairFraction(uint high, uint low)",
-        [](Gamma& gamma) { return gamma.PairFraction(Value("high"), Value("low")); });
-  check("uint rexGammaPairInteger(uint high, uint low)",
-        [](Gamma& gamma) { return gamma.PairInteger(Value("high"), Value("low")); });
-  check("uint rexGammaUnitFraction(uint value)",
-        [](Gamma& gamma) { return gamma.UnitFraction(Value("value")); });
 }
 
 REX_TEST_CASE(

@@ -137,17 +137,10 @@ class GammaCalls {
   Value Unit(Value unit) { return CallOne("rexGammaUnit", unit); }
   Value Bytes(Value word) { return CallOne("rexGammaBytes", word); }
   Value Units(Value word) { return CallOne("rexGammaUnits", word); }
-  Value PairFraction(Value high, Value low) { return CallTwo("rexGammaPairFraction", high, low); }
-  Value PairInteger(Value high, Value low) { return CallTwo("rexGammaPairInteger", high, low); }
-  Value UnitFraction(Value linear) { return CallOne("rexGammaUnitFraction", linear); }
 
  private:
   Value CallOne(std::string_view function, Value argument) {
     const std::array<Value, 1> arguments = {argument};
-    return e_.Call(function, arguments);
-  }
-  Value CallTwo(std::string_view function, Value first, Value second) {
-    const std::array<Value, 2> arguments = {first, second};
     return e_.Call(function, arguments);
   }
 
@@ -176,14 +169,6 @@ std::string RenderGammaFunctions() {
                              [](Gamma& gamma) { return gamma.Bytes(Value("word")); });
   out += RenderGammaFunction("uint rexGammaUnits(uint word)",
                              [](Gamma& gamma) { return gamma.Units(Value("word")); });
-  out += RenderGammaFunction("uint rexGammaPairFraction(uint high, uint low)", [](Gamma& gamma) {
-    return gamma.PairFraction(Value("high"), Value("low"));
-  });
-  out += RenderGammaFunction("uint rexGammaPairInteger(uint high, uint low)", [](Gamma& gamma) {
-    return gamma.PairInteger(Value("high"), Value("low"));
-  });
-  out += RenderGammaFunction("uint rexGammaUnitFraction(uint value)",
-                             [](Gamma& gamma) { return gamma.UnitFraction(Value("value")); });
   return out;
 }
 

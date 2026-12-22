@@ -127,55 +127,6 @@ class TextureGammaCodeEmitter {
     return e_.Int(alu::IntOp::kOr, low, high);
   }
 
-  /**
-   * Emits the fraction of a 16 bit channel whose bytes took the 8 bit curve,
-   * min(65536, 257 h + l + ((h | l) >> 7)).
-   *
-   * @param high The linear value h of the high byte in 255ths.
-   * @param low The linear value l of the low byte in 255ths.
-   * @return The fraction in 65536ths.
-   */
-  Value PairFraction(Value high, Value low) {
-    const Value shifted = With(alu::IntOp::kShiftLeft, high, 8);
-    const Value scaled = e_.Int(alu::IntOp::kAdd, shifted, high);
-    const Value sum = e_.Int(alu::IntOp::kAdd, scaled, low);
-    const Value either = e_.Int(alu::IntOp::kOr, high, low);
-    const Value upper = With(alu::IntOp::kShiftRight, either, 7);
-    const Value raised = e_.Int(alu::IntOp::kAdd, sum, upper);
-    return With(alu::IntOp::kMin, raised, 65536);
-  }
-
-  /**
-   * Emits the integer of a 16 bit channel whose bytes took the 8 bit curve, h + l / 256.
-   *
-   * @param high The linear value h of the high byte in 255ths.
-   * @param low The linear value l of the low byte in 255ths.
-   * @return The integer in 256ths.
-   */
-  Value PairInteger(Value high, Value low) {
-    const Value shifted = With(alu::IntOp::kShiftLeft, high, 8);
-    return e_.Int(alu::IntOp::kOr, shifted, low);
-  }
-
-  /**
-   * Emits the fraction of a linear value L in 255ths of the unit curve,
-   * min(65536, floor(257 L + 1/2 + [L >= 128] / 2)).
-   *
-   * @param linear The result of Unit, L in 16ths.
-   * @return The fraction in 65536ths.
-   */
-  Value UnitFraction(Value linear) {
-    const Value shifted = With(alu::IntOp::kShiftLeft, linear, 8);
-    const Value scaled = e_.Int(alu::IntOp::kAdd, shifted, linear);
-    const Value half = e_.Constant(8);
-    const Value is_lower = IsWith(alu::IntCompare::kLess, linear, 2048);
-    const Value full = e_.Constant(16);
-    const Value rounding = e_.Select(is_lower, half, full);
-    const Value raised = e_.Int(alu::IntOp::kAdd, scaled, rounding);
-    const Value fraction = With(alu::IntOp::kShiftRight, raised, 4);
-    return With(alu::IntOp::kMin, fraction, 65536);
-  }
-
  private:
   Value With(alu::IntOp op, Value a, u32 b) {
     const Value constant = e_.Constant(b);
