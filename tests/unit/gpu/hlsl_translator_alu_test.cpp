@@ -189,27 +189,31 @@ REX_TEST_CASE("The integer functions take the operand modifiers on the float bit
                   "(asuint(r1) ^ 0x80000000u)));");
 }
 
-REX_TEST_CASE("The exact max4 takes each source component once in component order",
+REX_TEST_CASE("The max4 of a pixel shader takes each source component once in component order",
               "[gpu][shader][hlsl]") {
   Alu alu = VectorOp(AluVectorOpcode::kMax4);
   alu.src1_swizzle = AluSwizzle(kZ, kZ, kX, kZ);
-  const Emitted emitted = EmitExact(One(alu), Pixel());
+  const Emitted emitted = Emit(One(alu), Pixel());
   REQUIRE(emitted.ok);
-  CHECK_STATEMENT(emitted.text, "float4 va = rexFlush(r0.zzxz);");
-  CHECK_STATEMENT(emitted.text, "v = rexMaxNum(va.z, va.x).xxxx;");
+  CHECK_STATEMENT(emitted.text, "float4 va = r0.zzxz;");
+  CHECK_STATEMENT(emitted.text, "v = max(va.z, va.x).xxxx;");
   alu.src1_swizzle = AluSwizzle(kY, kY, kY, kY);
-  const Emitted one = EmitExact(One(alu), Pixel());
+  const Emitted one = Emit(One(alu), Pixel());
   REQUIRE(one.ok);
   CHECK_STATEMENT(one.text, "v = va.x.xxxx;");
-  alu.src1_swizzle = AluSwizzle(kZ, kZ, kX, kZ);
-  const Emitted plain = Emit(One(alu), Pixel());
-  REQUIRE(plain.ok);
-  CHECK_STATEMENT(plain.text, "float4 va = r0.zzxz;");
-  CHECK_STATEMENT(plain.text, "v = max(va.z, va.x).xxxx;");
-  const Emitted vertex = Emit(One(alu));
-  REQUIRE(vertex.ok);
-  CHECK_STATEMENT(vertex.text, "float4 va = rexFlush(r0.zzxz);");
-  CHECK_STATEMENT(vertex.text, "v = rexMaxNum(va.z, va.x).xxxx;");
+}
+
+REX_TEST_CASE("The exact max4 selects from w to x and skips a component equal to the last one",
+              "[gpu][shader][hlsl]") {
+  Alu alu = VectorOp(AluVectorOpcode::kMax4);
+  alu.src1_swizzle = AluSwizzle(kZ, kX, kX, kZ);
+  const Emitted emitted = EmitExact(One(alu), Pixel());
+  REQUIRE(emitted.ok);
+  CHECK(InOrder(emitted.text, {"float4 va = r0.zxxz;", "float4 vb = rexFlush(va);",
+                               "float2 vm = float2(va.w, vb.w);",
+                               "vm = (vb.z >= vm.y) ? float2(va.z, vb.z) : vm;",
+                               "vm = (vb.x >= vm.y) ? float2(va.x, vb.x) : vm;", "v = vm.xxxx;"}));
+  CHECK_LACKS(emitted.text, "vb.y >=");
 }
 
 REX_TEST_CASE("The set predicate operations store the predicate and the pushed value",
@@ -496,14 +500,13 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE(
-    "The reference header text of the exact functions holds the multiply, max, reciprocal and "
+    "The reference header text of the exact functions holds the multiply, reciprocal and "
     "logarithm code",
     "[gpu][shader][hlsl]") {
   const std::string& header = rex::test::GetReferenceShaderText();
   CHECK_HAS(header,
             "select(min(asuint(a) & 0x7F800000u, asuint(b) & 0x7F800000u) == 0u, (T)0.0, a * b)");
   CHECK_LACKS(header, "min(abs(a), abs(b))");
-  CHECK_HAS(header, "return (a >= b || (asuint(b) & 0x7FFFFFFFu) > 0x7F800000u) ? a : b;");
   CHECK_LACKS(header, "rsqrt");
   CHECK_HAS(header,
             "float rexRsq(float a)\n{\n\tprecise float root = sqrt(a);\n\tprecise float result = "
@@ -968,19 +971,6 @@ REX_TEST_CASE("The address floors flush only the maxasf operand", "[gpu][shader]
     REQUIRE(maxasf.ok);
     CHECK_STATEMENT(maxasf.text, mode.flushes ? "a0 = rexAddress(floor(rexFlush(sa)));"
                                               : "a0 = rexAddress(floor(sa));");
-  }
-}
-
-REX_TEST_CASE("The max4 compares flushed components with the host max and the exact rexMaxNum",
-              "[gpu][shader][hlsl]") {
-  for (const FlushMode& mode : kFlushModes) {
-    const Emitted emitted = EmitInMode(One(VectorOp(AluVectorOpcode::kMax4)), mode);
-    REQUIRE(emitted.ok);
-    CHECK_STATEMENT(emitted.text, mode.flushes ? "float4 va = rexFlush(r0);" : "float4 va = r0;");
-    CHECK_STATEMENT(emitted.text,
-                    mode.flushes
-                        ? "v = rexMaxNum(rexMaxNum(rexMaxNum(va.x, va.y), va.z), va.w).xxxx;"
-                        : "v = max(max(max(va.x, va.y), va.z), va.w).xxxx;");
   }
 }
 

@@ -112,11 +112,6 @@ template<typename T> T rexMin(T a, T b)
     return select(a < b, a, b);
 }
 
-float rexMaxNum(float a, float b)
-{
-    return (a >= b || (asuint(b) & 0x7FFFFFFFu) > 0x7F800000u) ? a : b;
-}
-
 int rexAddress(float value)
 {
     return (int)(value >= -256.0 ? min(value, 256.0) : -256.0);

@@ -546,9 +546,23 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
       Line(std::format("v = cube(float4(({}).zwx, 0.0));", GetOperand(operands[0], 4)));
       break;
     case AluVectorOpcode::kMax4: {
-      Line(std::format("float4 va = {};", CompareOperand(GetOperand(operands[0], 4))));
+      Line(std::format("float4 va = {};", GetOperand(operands[0], 4)));
+      if (is_exact_) {
+        // From w to x, a component that compares greater or equal replaces the result. The compare
+        // reads the flushed bits in y, and the result is the operand bits in x.
+        Line("float4 vb = rexFlush(va);");
+        Line("float2 vm = float2(va.w, vb.w);");
+        for (u32 i = 3; i-- > 0;) {
+          if (operands[0].GetComponent(i) == operands[0].GetComponent(i + 1)) {
+            continue;
+          }
+          const char component = "xyzw"[i];
+          Line(std::format("vm = (vb.{0} >= vm.y) ? float2(va.{0}, vb.{0}) : vm;", component));
+        }
+        Line("v = vm.xxxx;");
+        break;
+      }
       // The run-time takes the host maximum of each source component once, in component order.
-      const char* const maximum = is_exact_ ? "rexMaxNum" : "max";
       std::string largest;
       for (u32 source = 0; source < 4; ++source) {
         for (u32 i = 0; i < 4; ++i) {
@@ -556,8 +570,7 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
             continue;
           }
           const std::string component = std::format("va.{}", "xyzw"[i]);
-          largest =
-              largest.empty() ? component : std::format("{}({}, {})", maximum, largest, component);
+          largest = largest.empty() ? component : std::format("max({}, {})", largest, component);
           break;
         }
       }

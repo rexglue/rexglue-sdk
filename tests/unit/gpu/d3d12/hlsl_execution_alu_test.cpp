@@ -526,6 +526,33 @@ REX_TEST_CASE("A-PS: the previous scalar of an emitted shader has the console bi
   }
 }
 
+REX_TEST_CASE("A-MAX4: an emitted max4 gives the console bits in both stages",
+              "[gpu][hlsl][console]") {
+  HLSLStageRunner runner(true);
+  const ConsoleRecords records = rex::test::ReadConsoleRecords("A-MAX4.txt");
+  const Alu instructions[] = {MakeConstantVector(AluVectorOpcode::kMax4)};
+  std::vector<HLSLStageDraw> draws(records.count);
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    draws[i].constants = {FromBits({record[0], record[1], record[2], record[3]})};
+  }
+  for (const Stage stage : {Stage::kVertex, Stage::kPixel}) {
+    Score score;
+    const std::vector<Bits4> outputs = RunStage(runner, stage, MakeProgram(instructions), draws);
+    for (size_t i = 0; i < records.count; ++i) {
+      const std::span<const u32> record = records.GetRecord(i);
+      const u32 result = record[4];
+      score.Add(outputs[i] == Bits4{result, result, result, result},
+                std::format("{} {:08X} {:08X} {:08X} {:08X} console {:08X} emitted {:08X}",
+                            GetStageName(stage), record[0], record[1], record[2], record[3], result,
+                            outputs[i][0]));
+    }
+    INFO(score.misses);
+    CHECK(score.total == records.count);
+    CHECK(score.matched == score.total);
+  }
+}
+
 REX_TEST_CASE("A-DST: an emitted dst gives the console bits in both stages",
               "[gpu][hlsl][console]") {
   HLSLStageRunner runner(true);

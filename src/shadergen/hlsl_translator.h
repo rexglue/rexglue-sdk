@@ -75,10 +75,11 @@ inline constexpr u32 kHLSLTranslatorRevision = 9;
  *   data dimension of the fetch constant is not 3D.
  * - The type `rexGradients` and the functions `rexGetQuadGradients`, which takes the coordinate and
  *   the position of a pixel, and `rexMakeGradients`, which takes the gradient registers.
- * - The functions `rexMul`, `rexMax`, `rexMin`, `rexMaxNum`, `rexReduceFloatPrecision`, `rexLogc`,
+ * - The functions `rexMul`, `rexMax`, `rexMin`, `rexReduceFloatPrecision`, `rexLogc`,
  *   `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc`, `rexRsqf` and `rexAddress`, and `rexAddBits`,
- *   `rexMulBits`, `rexMadBits`, `rexDot2Bits`, `rexDot3Bits`, `rexDot4Bits`,
- *   `rexFloat16DecodeBits` and `rexFlushBits`, which take and return float bits, `rexFlush`, and
+ *   `rexMulBits`, `rexMadBits`, `rexFrcBits`, `rexDot2Bits`, `rexDot3Bits`, `rexDot4Bits`,
+ *   `rexFloat16DecodeBits`, `rexFlushBits` and `rexSaturateBits`, which take and return float bits,
+ *   `rexFlush`, `rexSaturate`, and
  *   `rexPointSizeEighths`, which takes the float bits of a point size and its limits in 1/8 pixel.
  *   The stage, the vertex formats and `exact_arithmetic` select which of them a shader calls.
  *

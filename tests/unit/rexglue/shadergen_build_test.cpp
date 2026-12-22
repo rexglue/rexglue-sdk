@@ -784,11 +784,12 @@ std::vector<shader_test::Alu> MakeArithmeticInstructions(bool vertex) {
        {AluVectorOpcode::kAdd, AluVectorOpcode::kMul, AluVectorOpcode::kMad, AluVectorOpcode::kDp4,
         AluVectorOpcode::kDp3, AluVectorOpcode::kDp2Add, AluVectorOpcode::kMax,
         AluVectorOpcode::kMin, AluVectorOpcode::kMax4, AluVectorOpcode::kDst,
-        AluVectorOpcode::kMaxA}) {
+        AluVectorOpcode::kMaxA, AluVectorOpcode::kFrc, AluVectorOpcode::kSetpGtPush}) {
     shader_test::Alu alu;
     alu.vector_opcode = opcode;
     alu.vector_dest = 2;
     alu.vector_mask = 0b1111;
+    alu.vector_clamp = opcode == AluVectorOpcode::kFrc;
     alu.src1_register = 0x80;
     alu.src2_register = 1;
     alu.src2_negate = true;
@@ -796,18 +797,20 @@ std::vector<shader_test::Alu> MakeArithmeticInstructions(bool vertex) {
     instructions.push_back(alu);
   }
   for (const AluScalarOpcode opcode :
-       {AluScalarOpcode::kAdds,      AluScalarOpcode::kSubs,  AluScalarOpcode::kAddsPrev,
-        AluScalarOpcode::kSubsPrev,  AluScalarOpcode::kMuls,  AluScalarOpcode::kMulsPrev,
-        AluScalarOpcode::kMulsPrev2, AluScalarOpcode::kMaxs,  AluScalarOpcode::kMins,
-        AluScalarOpcode::kExp,       AluScalarOpcode::kLog,   AluScalarOpcode::kLogc,
-        AluScalarOpcode::kRcp,       AluScalarOpcode::kRcpc,  AluScalarOpcode::kRcpf,
-        AluScalarOpcode::kRsq,       AluScalarOpcode::kRsqc,  AluScalarOpcode::kRsqf,
-        AluScalarOpcode::kSqrt,      AluScalarOpcode::kSin,   AluScalarOpcode::kCos,
-        AluScalarOpcode::kMaxAs,     AluScalarOpcode::kMaxAsf}) {
+       {AluScalarOpcode::kAdds,      AluScalarOpcode::kSubs,   AluScalarOpcode::kAddsPrev,
+        AluScalarOpcode::kSubsPrev,  AluScalarOpcode::kMuls,   AluScalarOpcode::kMulsPrev,
+        AluScalarOpcode::kMulsPrev2, AluScalarOpcode::kMaxs,   AluScalarOpcode::kMins,
+        AluScalarOpcode::kExp,       AluScalarOpcode::kLog,    AluScalarOpcode::kLogc,
+        AluScalarOpcode::kRcp,       AluScalarOpcode::kRcpc,   AluScalarOpcode::kRcpf,
+        AluScalarOpcode::kRsq,       AluScalarOpcode::kRsqc,   AluScalarOpcode::kRsqf,
+        AluScalarOpcode::kSqrt,      AluScalarOpcode::kSin,    AluScalarOpcode::kCos,
+        AluScalarOpcode::kMaxAs,     AluScalarOpcode::kMaxAsf, AluScalarOpcode::kFrcs,
+        AluScalarOpcode::kSetpPop}) {
     shader_test::Alu alu;
     alu.scalar_opcode = opcode;
     alu.scalar_dest = 3;
     alu.scalar_mask = 0b0001;
+    alu.scalar_clamp = opcode == AluScalarOpcode::kFrcs;
     alu.src3_register = 1;
     alu.src3_swizzle =
         shader_test::AluSwizzle(shader_test::kY, shader_test::kY, shader_test::kZ, shader_test::kX);
@@ -831,7 +834,7 @@ REX_TEST_CASE("Shaders with every exact arithmetic operation compile to DXIL and
     const std::string text = TranslateFixture(MakeALUProgram(MakeArithmeticInstructions(vertex)),
                                               MakeStageFixture(vertex), layout);
     CHECK(Mentions(text, "asfloat(rexDot4Bits("));
-    CHECK(Mentions(text, "rexMaxNum("));
+    CHECK(Mentions(text, "rexFrcBits("));
     CHECK(Mentions(text, "rexRsqf("));
     const std::string name = vertex ? "exact_vertex" : "exact_pixel";
     CompileForEveryTarget(run, layout, name,
@@ -854,7 +857,7 @@ REX_TEST_CASE("Shaders with every plain arithmetic operation compile to DXIL and
                                               MakeStageFixture(vertex), layout);
     CHECK(Mentions(text, vertex ? "asfloat(rexDot4Bits(" : "precise float4 p = rexMul("));
     CHECK(Mentions(text, "rexRsqf("));
-    CHECK_FALSE(Mentions(text, "rexMaxNum("));
+    CHECK(Mentions(text, "rexFrcBits(") == vertex);
     const std::string name = vertex ? "plain_vertex" : "plain_pixel";
     CompileForEveryTarget(run, layout, name,
                           vertex ? ShaderContainerType::kVertex : ShaderContainerType::kPixel,
