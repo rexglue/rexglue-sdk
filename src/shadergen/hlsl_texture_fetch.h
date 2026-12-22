@@ -11,7 +11,11 @@
 
 #pragma once
 
+#include <array>
 #include <string>
+
+#include "shadergen/hlsl_alu_code_emitter.h"
+#include "xenos/shader/texture_fetch_field.h"
 
 namespace rex::gpu {
 
@@ -31,5 +35,50 @@ namespace rex::gpu {
  * @return The text, inside an include guard of its own.
  */
 std::string RenderTextureFetchFunctions();
+
+/** The fields that a fetch of a 2D texture reads for its texels and its result. */
+struct HLSLTexelFields {
+  using Value = HLSLShaderTranslator::ALUCodeEmitter::Value;
+
+  /** The texel counts of mip level 0. */
+  std::array<Value, 2> sizes;
+  std::array<Value, 2> clamp_modes;
+  Value format;
+  std::array<Value, 4> signs;
+  Value number_mode;
+  std::array<Value, 4> swizzle;
+  Value exponent_bias;
+  Value border_color;
+  Value force_alpha;
+};
+
+/**
+ * Writes the read of one field of the `rexTextureFetch` parameter `fetch`.
+ *
+ * @param e The emitter of the function.
+ * @param field The bits of the field.
+ * @return The field, as fetch::EmitTextureFetchField gives it.
+ */
+HLSLShaderTranslator::ALUCodeEmitter::Value EmitHLSLFetchField(
+    HLSLShaderTranslator::ALUCodeEmitter& e, const fetch::TextureFetchField& field);
+
+/**
+ * Writes the read of the texel count of one axis from the `rexTextureFetch` parameter `fetch`.
+ *
+ * @param e The emitter of the function.
+ * @param field The bits of the size.
+ * @return The texel count, 1 or more.
+ */
+HLSLShaderTranslator::ALUCodeEmitter::Value EmitHLSLFetchSize(
+    HLSLShaderTranslator::ALUCodeEmitter& e, const fetch::TextureFetchField& field);
+
+/**
+ * Writes the reads of the fields that a fetch of a 2D texture takes from the `rexTextureFetch`
+ * parameter `fetch`.
+ *
+ * @param e The emitter of the function.
+ * @return The fields.
+ */
+HLSLTexelFields EmitHLSLTexelFields(HLSLShaderTranslator::ALUCodeEmitter& e);
 
 }  // namespace rex::gpu

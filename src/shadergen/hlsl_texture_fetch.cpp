@@ -11,6 +11,7 @@
 
 #include "shadergen/hlsl_texture_fetch.h"
 
+#include <array>
 #include <format>
 #include <span>
 #include <string>
@@ -26,6 +27,11 @@ namespace rex::gpu {
 namespace {
 
 constexpr u32 kWordCount = sizeof(xenos::TextureFetch) / sizeof(u32);
+
+/** The dwords of the `rexTextureFetch` parameter of a function. */
+constexpr std::array<std::string_view, kWordCount> kWords = {"fetch.words[0]", "fetch.words[1]",
+                                                             "fetch.words[2]", "fetch.words[3]",
+                                                             "fetch.words[4]", "fetch.words[5]"};
 
 /** One function of the header. The function reads one of its fields, or the one that `index`
  * selects. */
@@ -171,6 +177,39 @@ std::string RenderTextureFetchFunctions() {
   }
   out += "\n#endif\n";
   return out;
+}
+
+HLSLShaderTranslator::ALUCodeEmitter::Value EmitHLSLFetchField(
+    HLSLShaderTranslator::ALUCodeEmitter& e, const fetch::TextureFetchField& field) {
+  return fetch::EmitTextureFetchField(e, kWords[field.word], field);
+}
+
+HLSLShaderTranslator::ALUCodeEmitter::Value EmitHLSLFetchSize(
+    HLSLShaderTranslator::ALUCodeEmitter& e, const fetch::TextureFetchField& field) {
+  return fetch::EmitTextureFetchSize(e, kWords[field.word], field);
+}
+
+HLSLTexelFields EmitHLSLTexelFields(HLSLShaderTranslator::ALUCodeEmitter& e) {
+  // One step for each statement, so every compiler emits the steps in the same order.
+  HLSLTexelFields fields;
+  for (size_t axis = 0; axis < 2; ++axis) {
+    fields.sizes[axis] = EmitHLSLFetchSize(e, fetch::kTextureSize2DFields[axis]);
+  }
+  for (size_t axis = 0; axis < 2; ++axis) {
+    fields.clamp_modes[axis] = EmitHLSLFetchField(e, fetch::kTextureClampModeFields[axis]);
+  }
+  fields.format = EmitHLSLFetchField(e, fetch::kTextureFormatField);
+  for (size_t component = 0; component < 4; ++component) {
+    fields.signs[component] = EmitHLSLFetchField(e, fetch::kTextureSignFields[component]);
+  }
+  fields.number_mode = EmitHLSLFetchField(e, fetch::kTextureNumberModeField);
+  for (size_t component = 0; component < 4; ++component) {
+    fields.swizzle[component] = EmitHLSLFetchField(e, fetch::kTextureSwizzleFields[component]);
+  }
+  fields.exponent_bias = EmitHLSLFetchField(e, fetch::kTextureExponentBiasField);
+  fields.border_color = EmitHLSLFetchField(e, fetch::kTextureBorderFields[0]);
+  fields.force_alpha = EmitHLSLFetchField(e, fetch::kTextureBorderFields[1]);
+  return fields;
 }
 
 }  // namespace rex::gpu
