@@ -541,6 +541,24 @@ void WriteHeaders(const DxcRun& run, const rex::xenos::ShaderBindingLayout& layo
 }
 
 /**
+ * Compiles a shader for one target with the arguments of a layout. The object is the file with the
+ * name and the extension obj in the folder of the run.
+ */
+rexglue::cli::DxcOutput CompileForTarget(const DxcRun& run,
+                                         const rex::xenos::ShaderBindingLayout& layout,
+                                         const std::string& name, ShaderContainerType type,
+                                         const std::string& text, ShaderTarget target) {
+  INFO(name);
+  INFO(text);
+  rexglue::cli::DxcOutput output =
+      run.Compile(text, rexglue::cli::MakeCompileArguments(layout, target, type, {run.folder.path}),
+                  name.c_str());
+  INFO(output.diagnostics);
+  REQUIRE(output.ok);
+  return output;
+}
+
+/**
  * Compiles a shader for DXIL and for SPIR-V with the arguments of a layout. The SPIR-V module is
  * the file with the name and the extension obj in the folder of the run.
  *
@@ -550,21 +568,9 @@ std::vector<rex::u32> CompileForEveryTarget(const DxcRun& run,
                                             const rex::xenos::ShaderBindingLayout& layout,
                                             const std::string& name, ShaderContainerType type,
                                             const std::string& text) {
-  INFO(name);
-  INFO(text);
-  const std::string dxil_name = name + "_dxil";
-  const rexglue::cli::DxcOutput dxil = run.Compile(
-      text,
-      rexglue::cli::MakeCompileArguments(layout, ShaderTarget::kDXIL, type, {run.folder.path}),
-      dxil_name.c_str());
-  INFO(dxil.diagnostics);
-  REQUIRE(dxil.ok);
-  const rexglue::cli::DxcOutput spirv = run.Compile(
-      text,
-      rexglue::cli::MakeCompileArguments(layout, ShaderTarget::kSPIRV, type, {run.folder.path}),
-      name.c_str());
-  INFO(spirv.diagnostics);
-  REQUIRE(spirv.ok);
+  CompileForTarget(run, layout, name + "_dxil", type, text, ShaderTarget::kDXIL);
+  const rexglue::cli::DxcOutput spirv =
+      CompileForTarget(run, layout, name, type, text, ShaderTarget::kSPIRV);
   std::vector<rex::u32> words(spirv.object.size() / sizeof(rex::u32));
   std::memcpy(words.data(), spirv.object.data(), words.size() * sizeof(rex::u32));
   return words;
@@ -1053,11 +1059,13 @@ REX_TEST_CASE(
   ValidateModules(run, {run.folder.path / "view_vertex.obj"});
 }
 
-REX_TEST_CASE(
-    "The mip level fetch and the level functions of the reference shader header compile to DXIL "
-    "and "
-    "valid SPIR-V",
-    "[rexglue][shadergen][dxc]") {
+namespace {
+
+/**
+ * Compiles a pixel shader that adds calls of the reference header to its color, and validates a
+ * SPIR-V module.
+ */
+void CheckLevelShader(const std::string& statements, ShaderTarget target) {
   DxcRun run;
   const rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
   WriteHeaders(run, layout);
@@ -1065,24 +1073,48 @@ REX_TEST_CASE(
       "#include \"" + std::string(rex::xenos::kReferenceShaderHeaderName) +
       "\"\n"
       "Texture2D<uint4> texelTable[] : register(t0, space5);\n"
-      "float4 main(nointerpolation float4 a : TEXCOORD0, nointerpolation "
-      "float4 b : TEXCOORD1) : SV_Target0\n"
+      "float4 main(nointerpolation float4 a : TEXCOORD0, nointerpolation float4 b : TEXCOORD1) : "
+      "SV_Target0\n"
       "{\n"
       "\tuint4 x = asuint(a);\n"
       "\tuint4 y = asuint(b);\n"
-      "\trexTextureFetch fetch = rexMakeTextureFetch(x.x, x.y, x.z, x.w, y.x, "
-      "y.y);\n"
+      "\trexTextureFetch fetch = rexMakeTextureFetch(x.x, x.y, x.z, x.w, y.x, y.y);\n"
       "\tuint4 gradients = rexGetGradients(x.xy, x.zw, y.xy, y.z != 0u);\n"
-      "\tfloat4 color = rexFetch2D(texelTable[y.w], fetch, a.xy, y.x != 0u, "
-      "x.zw, y, true, gradients.xz, gradients.yw, true, y.z, 0u);\n"
-      "\tcolor += rexGetWeights2D(fetch, a.xy, y.x != 0u, x.zw, y, true, "
-      "gradients.xz, gradients.yw, true, y.z, 0u);\n"
-      "\tcolor.x += rexGetComputedLOD2D(fetch, gradients.xz, gradients.yw);\n"
-      "\tcolor.y += rexGetComputedLOD3D(fetch, gradients.xzy, gradients.ywx);\n"
+      "\tfloat4 color = float4(0.0, 0.0, 0.0, 0.0);\n" +
+      statements +
       "\treturn color;\n"
       "}\n";
-  CompileForEveryTarget(run, layout, "level_pixel", ShaderContainerType::kPixel, text);
-  ValidateModules(run, {run.folder.path / "level_pixel.obj"});
+  CompileForTarget(run, layout, "level_pixel", ShaderContainerType::kPixel, text, target);
+  if (target == ShaderTarget::kSPIRV) {
+    ValidateModules(run, {run.folder.path / "level_pixel.obj"});
+  }
+}
+
+constexpr const char* kLevelFetch =
+    "\tcolor += rexFetch2D(texelTable[y.w], fetch, a.xy, y.x != 0u, x.zw, y, true, gradients.xz, "
+    "gradients.yw, true, y.z, 0u);\n";
+constexpr const char* kLevelFunctions =
+    "\tcolor += rexGetWeights2D(fetch, a.xy, y.x != 0u, x.zw, y, true, gradients.xz, gradients.yw, "
+    "true, y.z, 0u);\n"
+    "\tcolor.x += rexGetComputedLOD2D(fetch, gradients.xz, gradients.yw);\n"
+    "\tcolor.y += rexGetComputedLOD3D(fetch, gradients.xzy, gradients.ywx);\n";
+
+}  // namespace
+
+REX_TEST_CASE("The mip level fetch of the reference shader header compiles to DXIL",
+              "[rexglue][shadergen][dxc]") {
+  CheckLevelShader(kLevelFetch, ShaderTarget::kDXIL);
+}
+
+REX_TEST_CASE("The mip level fetch of the reference shader header compiles to valid SPIR-V",
+              "[rexglue][shadergen][dxc]") {
+  CheckLevelShader(kLevelFetch, ShaderTarget::kSPIRV);
+}
+
+REX_TEST_CASE("The level functions of the reference shader header compile to DXIL and valid SPIR-V",
+              "[rexglue][shadergen][dxc]") {
+  CheckLevelShader(kLevelFunctions, ShaderTarget::kDXIL);
+  CheckLevelShader(kLevelFunctions, ShaderTarget::kSPIRV);
 }
 
 REX_TEST_CASE("Shaders with kill operations compile to DXIL and valid SPIR-V",
