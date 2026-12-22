@@ -120,7 +120,6 @@ class GPUProfileZones {
     list_ = list;
     recording_ = true;
     timestamps_.Reset(list, ring_.GetOpen().first, ring_.GetOpen().capacity);
-    busy_time_.BeginSubmission(submission);
     Begin(location);
   }
 
@@ -192,11 +191,12 @@ class GPUProfileZones {
       if (timestamps_.Read(range->first, ticks_) && ticks_.front() != 0 &&
           ticks_.back() >= ticks_.front()) {
         last_ticks_ = ticks_.back();
+        // A slot held only here is always free, however many submissions are in flight.
+        busy_time_.BeginSubmission(range->submission);
         busy_time_.Complete(range->submission, ticks_.front(), ticks_.back());
       } else {
         // Tracy needs a time for every query before the query is used again.
         std::ranges::fill(ticks_, last_ticks_);
-        busy_time_.Drop(range->submission);
       }
       if (!HasConnection(range->connection)) {
         continue;

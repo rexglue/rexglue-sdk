@@ -53,5 +53,6 @@ bool ProfilingEnabledZones([[maybe_unused]] const std::string& name) {
   REX_PROFILE_PLOT_CONFIG("ProfilingEnabledZones Integer", kNumber);
   REX_PROFILE_PLOT_CONFIG("ProfilingEnabledZones Float", kPercent);
   REX_PROFILE_FRAME();
+  REX_PROFILE_FRAME_NAMED("ProfilingEnabledZones Frame");
   return REX_PROFILE_IS_CONNECTED();
 }

@@ -547,6 +547,21 @@ constexpr ::tracy::PlotFormatType ToTracyPlotFormat(PlotFormat format) {
       FrameMark;            \
   } while (0)
 
+/**
+ * Marks the end of a frame of a second frame set in Tracy, beside the one of REX_PROFILE_FRAME.
+ *
+ * @param name The name of the frame set, a string literal.
+ *
+ * @code
+ * REX_PROFILE_FRAME_NAMED("Presented frame");
+ * @endcode
+ */
+#define REX_PROFILE_FRAME_NAMED(name) \
+  do {                                \
+    if (TracyIsStarted)               \
+      FrameMarkNamed(name);           \
+  } while (0)
+
 namespace rex::platform::detail {
 
 /**
@@ -666,6 +681,7 @@ class GPUProfileScope {
 #define REX_PROFILE_FREE_NAMED_STACK(ptr, depth, pool)
 #define REX_PROFILE_SCOPE_DYNAMIC(name)
 #define REX_PROFILE_FRAME()
+#define REX_PROFILE_FRAME_NAMED(name)
 #define REX_PROFILE_GPU_SCOPE(zones, name)
 #define REX_PROFILE_GPU_RUN(zones, name)
 #define REX_PROFILE_GPU_RUN_END(zones)

@@ -345,6 +345,7 @@ void CommandProcessor::SetDesiredSwapPostEffect(SwapPostEffect swap_post_effect)
 }
 
 void CommandProcessor::WorkerThreadMain() {
+  REX_PROFILE_THREAD("GPU Commands");
   if (!SetupContext()) {
     REXGPU_FATAL("Unable to setup command processor internal state");
   }

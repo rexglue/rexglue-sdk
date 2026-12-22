@@ -163,6 +163,7 @@ A counter counts what happened in one frame, unless the table marks it as a gaug
 | `pipelines_created_on_gpu_thread` | GPU, both drivers | Pipelines created on the command processor thread while it waits for them. Pipelines loaded from the pipeline storage at startup are not counted |
 | `gpu_submissions` | GPU, both drivers | Submissions to the GPU queue |
 | `render_passes_begun` | GPU, Vulkan | Render passes begun |
+| `render_target_changes` | GPU, both drivers | Changes of the host render targets between draws. 0 on the render paths that use pixel shader interlock |
 | `render_targets_created` | GPU, both drivers | Host render targets created |
 | `render_targets_reused` | GPU, both drivers | Idle host render targets given to a surface at another EDRAM base instead of creating one |
 | `render_targets_live` | GPU, both drivers | Gauge. Host render targets that exist |
@@ -221,4 +222,4 @@ The benchmarks above time parts of the SDK on the CPU. To measure a change to th
 
 - Compare runs taken on one machine, with the same graphics driver and render path. The `.info` file of each run holds its setup.
 - `--perf.gpu_timing=true` adds the GPU busy time. Give it the same value in every run.
-- Leave the Tracy profiler off. A running Tracy changes the frame times.
+- Leave the [Tracy profiler](profiling-with-tracy.md) off. A running Tracy changes the frame times.

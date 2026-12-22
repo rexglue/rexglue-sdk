@@ -18,6 +18,7 @@
 #include <rex/logging/log_category.h>
 #include <rex/ui/window.h>
 #include <rex/platform.h>
+#include <rex/platform/perf.h>
 #include <rex/platform/thread.h>
 #if REX_PLATFORM_WIN32
 #include <rex/utility.h>
@@ -708,6 +709,9 @@ Presenter::PaintResult Presenter::PaintAndPresent(bool execute_ui_drawers) {
     return PaintResult::kNotPresentedConnectionOutdated;
   }
   PaintResult result = DriverPaintAndPresent(execute_ui_drawers);
+  if (result == PaintResult::kPresented || result == PaintResult::kPresentedSuboptimal) {
+    REX_PROFILE_FRAME_NAMED("Presented frame");
+  }
   switch (result) {
     case PaintResult::kPresented:
       surface_paint_connection_was_optimal_at_successful_paint_ = true;
