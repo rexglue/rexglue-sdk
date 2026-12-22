@@ -308,6 +308,9 @@ REX_DECLARE_INTERFACE(IUISystem, 6)
   /**
    * Shows the host's open or save dialog and waits. Any thread.
    *
+   * On Android each path is the content URI of a document, see rex::platform::IsContentURI. The
+   * folder modes return an error there.
+   *
    * @param config The mode, filters and start folder.
    * @return The paths chosen, empty when canceled, or an error when headless.
    */

@@ -23,6 +23,11 @@
 #include <rex/math.h>
 #include <rex/memory/virtual_memory.h>
 #include <rex/platform.h>
+#include <rex/platform/file.h>
+
+#if REX_PLATFORM_ANDROID
+#include "base/platform/document_android.h"
+#endif
 
 static_assert(sizeof(off_t) == 8);
 
@@ -106,6 +111,14 @@ std::unique_ptr<MappedMemory> MappedMemory::Open(const std::filesystem::path& pa
       open_flags |= O_RDWR;
       break;
   }
+#if REX_PLATFORM_ANDROID
+  if (platform::IsContentURI(path)) {
+    const int document =
+        platform::detail::OpenDocument(path, mode == Mode::kReadWrite ? "rw" : "r");
+    return document < 0 ? nullptr
+                        : PosixMappedMemory::WrapFileDescriptor(document, mode, offset, length);
+  }
+#endif
   int file_descriptor = open(path.c_str(), open_flags);
   if (file_descriptor < 0) {
     return nullptr;

@@ -16,6 +16,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <rex/filesystem/mount.h>
@@ -45,6 +46,13 @@ namespace rex::filesystem {
  * @return The header, kNotFound when the file cannot be opened, or kCorrupt as the span form.
  */
 [[nodiscard]] Result<XContentPackageHeader> ReadSTFSHeader(const std::filesystem::path& path);
+
+/**
+ * Returns the absolute path and the host status of a mount source. A content URI is returned
+ * unchanged, as a regular file.
+ */
+[[nodiscard]] std::pair<std::filesystem::path, std::filesystem::file_status> FindSource(
+    const std::filesystem::path& path);
 
 /**
  * Returns the provider type of a container file from its first bytes, without parsing the image.

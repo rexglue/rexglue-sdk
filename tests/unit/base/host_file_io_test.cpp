@@ -50,6 +50,28 @@ size_t CountEntries(const std::filesystem::path& folder) {
 
 }  // namespace
 
+REX_TEST_CASE_METHOD(HostFileFixture, "GetHostFileInfo returns the name and size of a file",
+                     "[base][file]") {
+  auto info = rex::platform::GetHostFileInfo(path);
+  REQUIRE(info);
+  CHECK(info->name == "data.bin");
+  CHECK(info->size == GetBytes().size());
+  CHECK_FALSE(info->directory);
+}
+
+REX_TEST_CASE_METHOD(HostFileFixture, "GetHostFileInfo reports a folder with a size of 0",
+                     "[base][file]") {
+  auto info = rex::platform::GetHostFileInfo(folder.path);
+  REQUIRE(info);
+  CHECK(info->directory);
+  CHECK(info->size == 0);
+}
+
+REX_TEST_CASE_METHOD(HostFileFixture, "GetHostFileInfo of a missing path is an error",
+                     "[base][file]") {
+  CHECK_FALSE(rex::platform::GetHostFileInfo(folder.path / "missing"));
+}
+
 REX_TEST_CASE_METHOD(HostFileFixture, "ReadHostFile reads the whole file by default",
                      "[base][file]") {
   auto read = rex::platform::ReadHostFile(path);

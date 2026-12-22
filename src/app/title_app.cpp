@@ -232,7 +232,7 @@ Result<void> TitleApp::LaunchTitle() {
     }
     // A folder with the game files, or a package or disc image file.
     std::error_code exists_ec;
-    if (!std::filesystem::exists(game_root, exists_ec)) {
+    if (!rex::platform::IsContentURI(game_root) && !std::filesystem::exists(game_root, exists_ec)) {
       if (exists_ec) {
         return failure(std::format("--game_data_root {} cannot be checked, {}",
                                    rex::string::PathToUTF8(game_root), exists_ec.message()));

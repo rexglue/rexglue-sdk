@@ -160,6 +160,24 @@ The app keeps its files in its external files folder, the folder that Android as
 
 See [Settings](app/logging.md#settings) on the logging page for the name of the log file.
 
+### File Dialogs
+
+The file dialog of an app is the Android file picker. The app has no storage permission and opens only the documents that the user chooses in the picker. It keeps this access after a restart, until the document is moved or removed.
+
+`IUISystem::ShowFileDialog` returns the content URI of each document, such as `content://com.android.externalstorage.documents/document/primary%3ADownload%2Fgame.iso`. These functions and settings accept a content URI:
+
+- `rex::platform::GetHostFileInfo`, which returns the file name and size
+- `rex::platform::ReadHostFile` and `rex::platform::WriteHostFile`
+- `rex::memory::MappedMemory::Open`
+- `IFileSystemFactory::OpenContainer` and `IFileSystemFactory::ReadPackageHeader`
+- the game root, the update root and a VFS overlay, for a package or a disc image
+
+`std::filesystem` and file streams cannot open a content URI, and the URI does not hold the file name. `rex::platform::IsContentURI` reports whether a path is one.
+
+The dialog returns an error for the folder modes. A document that the app cannot read at offsets, such as a file of some cloud providers, does not open. Copy such a file to the device storage first.
+
+A package that keeps its data in a separate `.data` folder, as Games on Demand packages do, does not open from the picker. Copy the package and its folder to the [files folder of the app](#files-on-the-device) and give the path of the package instead.
+
 ## Limits
 
 - The log goes to the log file only. The SDK writes no log lines to logcat.

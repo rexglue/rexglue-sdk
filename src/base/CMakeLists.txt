@@ -131,7 +131,9 @@ elseif (UNIX)
   # Bionic lacks getcontext and swapcontext. Android fibers use their own switch routine.
   if (ANDROID)
     enable_language(ASM)
-    target_sources(rexbase PRIVATE fiber_android.cpp fiber_switch_arm64.S)
+    target_sources(
+      rexbase PRIVATE fiber_android.cpp fiber_switch_arm64.S platform/document_android.cpp
+    )
   else ()
     target_sources(rexbase PRIVATE fiber_posix.cpp)
   endif ()

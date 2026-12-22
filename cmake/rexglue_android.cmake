@@ -229,31 +229,13 @@ function (_rexglue_android_apk_libraries target_name extra out_files out_depends
 endfunction ()
 
 # Writes <dir>/<config>/AndroidManifest.xml for each configuration. The activity loads the library
-# target first and the shared SDL3 library after it. The SDL3 library of an installed package is an
-# imported target with no output name, and its name comes from the file name of its first imported
-# configuration.
+# target first, then the shared SDL3 library and rexbase.
 function (_rexglue_android_apk_manifest dir target_name apk_package apk_label)
-  get_target_property(sdl_imported SDL3::SDL3-shared IMPORTED)
-  if (sdl_imported)
-    get_target_property(sdl_configs SDL3::SDL3-shared IMPORTED_CONFIGURATIONS)
-    set(sdl_file "")
-    if (sdl_configs)
-      list(GET sdl_configs 0 sdl_config)
-      string(TOUPPER "${sdl_config}" sdl_config)
-      get_target_property(sdl_file SDL3::SDL3-shared IMPORTED_LOCATION_${sdl_config})
-    endif ()
-    if (NOT sdl_file)
-      get_target_property(sdl_file SDL3::SDL3-shared IMPORTED_LOCATION)
-    endif ()
-    if (NOT sdl_file)
-      message(FATAL_ERROR "rexglue_add_android_apk: SDL3::SDL3-shared has no library file")
-    endif ()
-    cmake_path(GET sdl_file STEM sdl_name)
-    string(REGEX REPLACE "^lib" "" sdl_name "${sdl_name}")
-  else ()
-    set(sdl_name "$<TARGET_FILE_BASE_NAME:SDL3::SDL3-shared>")
-  endif ()
-  set(apk_libraries "$<TARGET_FILE_BASE_NAME:${target_name}>,${sdl_name}")
+  set(apk_libraries "")
+  foreach (library IN ITEMS ${target_name} SDL3::SDL3-shared rex::base)
+    list(APPEND apk_libraries "$<TARGET_FILE_NAME:${library}>")
+  endforeach ()
+  list(JOIN apk_libraries "," apk_libraries)
   configure_file("${_rexglue_android_manifest}" "${dir}/AndroidManifest.xml.in" @ONLY)
   file(
     GENERATE
