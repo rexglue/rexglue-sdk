@@ -708,9 +708,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   void ProcessVertexFetchInstruction(const ParsedVertexFetchInstruction& instr) override;
   void ProcessTextureFetchInstruction(const ParsedTextureFetchInstruction& instr) override;
   /**
-   * Floating point arithmetic carries the NoContraction decoration (glslang does not apply it to
-   * OpDot) and outputs the Invariant one, so results are identical across shaders for multipass
-   * rendering.
+   * Floating point arithmetic carries the NoContraction decoration and outputs the Invariant one,
+   * so results are identical across shaders for multipass rendering.
    *
    * @param memexport_em_potentially_written_before Bit mask of eM# elements possibly written.
    */

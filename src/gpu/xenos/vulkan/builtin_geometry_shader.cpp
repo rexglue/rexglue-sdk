@@ -42,21 +42,21 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
   u32 output_max_vertices = 0;
   switch (key.type) {
     case PipelineGeometryShader::kPointList:
-      input_primitive_execution_mode = spv::ExecutionModeInputPoints;
+      input_primitive_execution_mode = spv::ExecutionMode::InputPoints;
       input_primitive_vertex_count = 1;
-      output_primitive_execution_mode = spv::ExecutionModeOutputTriangleStrip;
+      output_primitive_execution_mode = spv::ExecutionMode::OutputTriangleStrip;
       output_max_vertices = 4;
       break;
     case PipelineGeometryShader::kRectangleList:
-      input_primitive_execution_mode = spv::ExecutionModeTriangles;
+      input_primitive_execution_mode = spv::ExecutionMode::Triangles;
       input_primitive_vertex_count = 3;
-      output_primitive_execution_mode = spv::ExecutionModeOutputTriangleStrip;
+      output_primitive_execution_mode = spv::ExecutionMode::OutputTriangleStrip;
       output_max_vertices = 4;
       break;
     case PipelineGeometryShader::kQuadList:
-      input_primitive_execution_mode = spv::ExecutionModeInputLinesAdjacency;
+      input_primitive_execution_mode = spv::ExecutionMode::InputLinesAdjacency;
       input_primitive_vertex_count = 4;
-      output_primitive_execution_mode = spv::ExecutionModeOutputTriangleStrip;
+      output_primitive_execution_mode = spv::ExecutionMode::OutputTriangleStrip;
       output_max_vertices = 4;
       break;
     default:
@@ -82,12 +82,12 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
       spirv_version == spv::Spv_1_0 ? &builder_logger : nullptr;
   SPIRVBuilder builder(spirv_version, (SPIRVShaderTranslator::kSPIRVMagicToolID << 16) | 1,
                        builder_logger_ptr);
-  builder.addCapability(spv::CapabilityGeometry);
+  builder.addCapability(spv::Capability::Geometry);
   if (input_clip_distance_count) {
-    builder.addCapability(spv::CapabilityClipDistance);
+    builder.addCapability(spv::Capability::ClipDistance);
   }
   if (input_cull_distance_count) {
-    builder.addCapability(spv::CapabilityCullDistance);
+    builder.addCapability(spv::Capability::CullDistance);
   }
   bool denorm_flush_to_zero_float32 = features.denorm_flush_to_zero_float32;
   bool signed_zero_inf_nan_preserve_float32 = features.signed_zero_inf_nan_preserve_float32;
@@ -98,8 +98,8 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
       builder.addExtension("SPV_KHR_float_controls");
     }
   }
-  builder.setMemoryModel(spv::AddressingModelLogical, spv::MemoryModelGLSL450);
-  builder.setSource(spv::SourceLanguageUnknown, 0);
+  builder.setMemoryModel(spv::AddressingModel::Logical, spv::MemoryModel::GLSL450);
+  builder.setSource(spv::SourceLanguage::Unknown, 0);
 
   std::vector<spv::Id> main_interface;
 
@@ -113,7 +113,7 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
   spv::Id type_float4 = builder.makeVectorType(type_float, 4);
   spv::Id type_float4_array_6 =
       builder.makeArrayType(type_float4, builder.makeUintConstant(6), sizeof(f32) * 4);
-  builder.addDecoration(type_float4_array_6, spv::DecorationArrayStride, sizeof(f32) * 4);
+  builder.addDecoration(type_float4_array_6, spv::Decoration::ArrayStride, sizeof(f32) * 4);
   spv::Id type_clip_distances =
       clip_distance_count
           ? builder.makeArrayType(type_float, builder.makeUintConstant(clip_distance_count), 0)
@@ -146,41 +146,41 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
     id_vector_temp[kPointConstantNdcScale] = type_float3;
     id_vector_temp[kPointConstantNdcOffset] = type_float3;
     id_vector_temp[kPointConstantUserClipPlanes] = type_float4_array_6;
-    type_system_constants = builder.makeStructType(id_vector_temp, "XeSystemConstants");
+    type_system_constants = builder.makeStructType(id_vector_temp, {}, "XeSystemConstants");
     builder.addMemberName(type_system_constants, kPointConstantConstantDiameter,
                           "point_constant_diameter");
     builder.addMemberDecoration(type_system_constants, kPointConstantConstantDiameter,
-                                spv::DecorationOffset,
+                                spv::Decoration::Offset,
                                 static_cast<int>(offsetof(SPIRVShaderTranslator::SystemConstants,
                                                           point_constant_diameter)));
     builder.addMemberName(type_system_constants, kPointConstantScreenDiameterToNdcRadius,
                           "point_screen_diameter_to_ndc_radius");
     builder.addMemberDecoration(type_system_constants, kPointConstantScreenDiameterToNdcRadius,
-                                spv::DecorationOffset,
+                                spv::Decoration::Offset,
                                 static_cast<int>(offsetof(SPIRVShaderTranslator::SystemConstants,
                                                           point_screen_diameter_to_ndc_radius)));
     builder.addMemberName(type_system_constants, kPointConstantNdcScale, "ndc_scale");
     builder.addMemberDecoration(
-        type_system_constants, kPointConstantNdcScale, spv::DecorationOffset,
+        type_system_constants, kPointConstantNdcScale, spv::Decoration::Offset,
         static_cast<int>(offsetof(SPIRVShaderTranslator::SystemConstants, ndc_scale)));
     builder.addMemberName(type_system_constants, kPointConstantNdcOffset, "ndc_offset");
     builder.addMemberDecoration(
-        type_system_constants, kPointConstantNdcOffset, spv::DecorationOffset,
+        type_system_constants, kPointConstantNdcOffset, spv::Decoration::Offset,
         static_cast<int>(offsetof(SPIRVShaderTranslator::SystemConstants, ndc_offset)));
     builder.addMemberName(type_system_constants, kPointConstantUserClipPlanes, "user_clip_planes");
     builder.addMemberDecoration(
-        type_system_constants, kPointConstantUserClipPlanes, spv::DecorationOffset,
+        type_system_constants, kPointConstantUserClipPlanes, spv::Decoration::Offset,
         static_cast<int>(offsetof(SPIRVShaderTranslator::SystemConstants, user_clip_planes)));
   }
   spv::Id uniform_system_constants = spv::NoResult;
   if (type_system_constants != spv::NoType) {
-    builder.addDecoration(type_system_constants, spv::DecorationBlock);
+    builder.addDecoration(type_system_constants, spv::Decoration::Block);
     uniform_system_constants =
-        builder.createVariable(spv::NoPrecision, spv::StorageClassUniform, type_system_constants,
+        builder.createVariable(spv::NoPrecision, spv::StorageClass::Uniform, type_system_constants,
                                "xe_uniform_system_constants");
-    builder.addDecoration(uniform_system_constants, spv::DecorationDescriptorSet,
+    builder.addDecoration(uniform_system_constants, spv::Decoration::DescriptorSet,
                           static_cast<int>(SPIRVShaderTranslator::kDescriptorSetConstants));
-    builder.addDecoration(uniform_system_constants, spv::DecorationBinding,
+    builder.addDecoration(uniform_system_constants, spv::Decoration::Binding,
                           static_cast<int>(SPIRVShaderTranslator::kConstantBufferSystem));
     // Before SPIR-V 1.4, the entry point interface lists only Input and Output variables.
     if (spirv_version >= spv::Spv_1_4) {
@@ -209,27 +209,29 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
     member_in_gl_per_vertex_cull_distance = static_cast<i32>(id_vector_temp.size());
     id_vector_temp.push_back(type_cull_distances);
   }
-  spv::Id type_struct_in_gl_per_vertex = builder.makeStructType(id_vector_temp, "gl_PerVertex");
+  spv::Id type_struct_in_gl_per_vertex = builder.makeStructType(id_vector_temp, {}, "gl_PerVertex");
   builder.addMemberName(type_struct_in_gl_per_vertex, member_in_gl_per_vertex_position,
                         "gl_Position");
   builder.addMemberDecoration(type_struct_in_gl_per_vertex, member_in_gl_per_vertex_position,
-                              spv::DecorationBuiltIn, spv::BuiltInPosition);
+                              spv::Decoration::BuiltIn, static_cast<int>(spv::BuiltIn::Position));
   if (input_clip_distance_count) {
     builder.addMemberName(type_struct_in_gl_per_vertex, member_in_gl_per_vertex_clip_distance,
                           "gl_ClipDistance");
     builder.addMemberDecoration(type_struct_in_gl_per_vertex, member_in_gl_per_vertex_clip_distance,
-                                spv::DecorationBuiltIn, spv::BuiltInClipDistance);
+                                spv::Decoration::BuiltIn,
+                                static_cast<int>(spv::BuiltIn::ClipDistance));
   }
   if (input_cull_distance_count) {
     builder.addMemberName(type_struct_in_gl_per_vertex, member_in_gl_per_vertex_cull_distance,
                           "gl_CullDistance");
     builder.addMemberDecoration(type_struct_in_gl_per_vertex, member_in_gl_per_vertex_cull_distance,
-                                spv::DecorationBuiltIn, spv::BuiltInCullDistance);
+                                spv::Decoration::BuiltIn,
+                                static_cast<int>(spv::BuiltIn::CullDistance));
   }
-  builder.addDecoration(type_struct_in_gl_per_vertex, spv::DecorationBlock);
+  builder.addDecoration(type_struct_in_gl_per_vertex, spv::Decoration::Block);
   spv::Id type_array_in_gl_per_vertex =
       builder.makeArrayType(type_struct_in_gl_per_vertex, const_input_primitive_vertex_count, 0);
-  spv::Id in_gl_per_vertex = builder.createVariable(spv::NoPrecision, spv::StorageClassInput,
+  spv::Id in_gl_per_vertex = builder.createVariable(spv::NoPrecision, spv::StorageClass::Input,
                                                     type_array_in_gl_per_vertex, "gl_in");
   main_interface.push_back(in_gl_per_vertex);
   // The input clip distances that clip, as the output gl_ClipDistance type.
@@ -239,7 +241,7 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
       id_vector_temp.push_back(vertex_index);
       id_vector_temp.push_back(const_member_in_gl_per_vertex_clip_distance);
       return builder.createLoad(
-          builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
+          builder.CreateAccessChain(spv::StorageClass::Input, in_gl_per_vertex, id_vector_temp),
           spv::NoPrecision);
     }
     std::vector<spv::Id> clip_distances;
@@ -250,7 +252,7 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
       id_vector_temp.push_back(const_member_in_gl_per_vertex_clip_distance);
       id_vector_temp.push_back(builder.makeIntConstant(static_cast<i32>(i)));
       clip_distances.push_back(builder.createLoad(
-          builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
+          builder.CreateAccessChain(spv::StorageClass::Input, in_gl_per_vertex, id_vector_temp),
           spv::NoPrecision));
     }
     return builder.createCompositeConstruct(type_clip_distances, clip_distances);
@@ -261,23 +263,23 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
   std::array<spv::Id, xenos::kMaxInterpolators> out_interpolators;
   for (u32 i = 0; i < key.interpolator_count; ++i) {
     spv::Id out_interpolator =
-        builder.createVariable(spv::NoPrecision, spv::StorageClassOutput, type_float4,
+        builder.createVariable(spv::NoPrecision, spv::StorageClass::Output, type_float4,
                                std::format("xe_out_interpolator_{}", i).c_str());
     out_interpolators[i] = out_interpolator;
-    builder.addDecoration(out_interpolator, spv::DecorationLocation,
+    builder.addDecoration(out_interpolator, spv::Decoration::Location,
                           static_cast<int>(output_location));
-    builder.addDecoration(out_interpolator, spv::DecorationInvariant);
+    builder.addDecoration(out_interpolator, spv::Decoration::Invariant);
     main_interface.push_back(out_interpolator);
     ++output_location;
   }
 
   spv::Id out_point_coordinates = spv::NoResult;
   if (key.has_point_coordinates) {
-    out_point_coordinates = builder.createVariable(spv::NoPrecision, spv::StorageClassOutput,
+    out_point_coordinates = builder.createVariable(spv::NoPrecision, spv::StorageClass::Output,
                                                    type_float2, "xe_out_point_coordinates");
-    builder.addDecoration(out_point_coordinates, spv::DecorationLocation,
+    builder.addDecoration(out_point_coordinates, spv::Decoration::Location,
                           static_cast<int>(output_location));
-    builder.addDecoration(out_point_coordinates, spv::DecorationInvariant);
+    builder.addDecoration(out_point_coordinates, spv::Decoration::Invariant);
     main_interface.push_back(out_point_coordinates);
     ++output_location;
   }
@@ -290,11 +292,11 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
   std::array<spv::Id, xenos::kMaxInterpolators> out_flat_interpolators;
   for (u32 i = 0; i < flat_interpolator_count; ++i) {
     out_flat_interpolators[i] =
-        builder.createVariable(spv::NoPrecision, spv::StorageClassOutput, type_float4,
+        builder.createVariable(spv::NoPrecision, spv::StorageClass::Output, type_float4,
                                std::format("xe_out_interpolator_flat_{}", i).c_str());
-    builder.addDecoration(out_flat_interpolators[i], spv::DecorationLocation,
+    builder.addDecoration(out_flat_interpolators[i], spv::Decoration::Location,
                           static_cast<int>(output_location));
-    builder.addDecoration(out_flat_interpolators[i], spv::DecorationInvariant);
+    builder.addDecoration(out_flat_interpolators[i], spv::Decoration::Invariant);
     main_interface.push_back(out_flat_interpolators[i]);
     ++output_location;
   }
@@ -304,11 +306,11 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
   std::array<spv::Id, xenos::kMaxInterpolators> in_interpolators;
   for (u32 i = 0; i < key.interpolator_count; ++i) {
     spv::Id in_interpolator = builder.createVariable(
-        spv::NoPrecision, spv::StorageClassInput,
+        spv::NoPrecision, spv::StorageClass::Input,
         builder.makeArrayType(type_float4, const_input_primitive_vertex_count, 0),
         std::format("xe_in_interpolator_{}", i).c_str());
     in_interpolators[i] = in_interpolator;
-    builder.addDecoration(in_interpolator, spv::DecorationLocation,
+    builder.addDecoration(in_interpolator, spv::Decoration::Location,
                           static_cast<int>(input_location));
     main_interface.push_back(in_interpolator);
     ++input_location;
@@ -317,10 +319,11 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
   spv::Id in_point_size = spv::NoResult;
   if (key.has_point_size) {
     in_point_size = builder.createVariable(
-        spv::NoPrecision, spv::StorageClassInput,
+        spv::NoPrecision, spv::StorageClass::Input,
         builder.makeArrayType(type_float, const_input_primitive_vertex_count, 0),
         "xe_in_point_size");
-    builder.addDecoration(in_point_size, spv::DecorationLocation, static_cast<int>(input_location));
+    builder.addDecoration(in_point_size, spv::Decoration::Location,
+                          static_cast<int>(input_location));
     main_interface.push_back(in_point_size);
     ++input_location;
   }
@@ -328,10 +331,10 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
   std::array<spv::Id, xenos::kMaxInterpolators> in_flat_interpolators;
   for (u32 i = 0; i < flat_interpolator_count; ++i) {
     in_flat_interpolators[i] = builder.createVariable(
-        spv::NoPrecision, spv::StorageClassInput,
+        spv::NoPrecision, spv::StorageClass::Input,
         builder.makeArrayType(type_float4, const_input_primitive_vertex_count, 0),
         std::format("xe_in_interpolator_flat_{}", i).c_str());
-    builder.addDecoration(in_flat_interpolators[i], spv::DecorationLocation,
+    builder.addDecoration(in_flat_interpolators[i], spv::Decoration::Location,
                           static_cast<int>(input_location));
     main_interface.push_back(in_flat_interpolators[i]);
     ++input_location;
@@ -350,50 +353,52 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
     const_member_out_gl_per_vertex_clip_distance =
         builder.makeIntConstant(member_out_gl_per_vertex_clip_distance);
   }
-  spv::Id type_struct_out_gl_per_vertex = builder.makeStructType(id_vector_temp, "gl_PerVertex");
+  spv::Id type_struct_out_gl_per_vertex =
+      builder.makeStructType(id_vector_temp, {}, "gl_PerVertex");
   builder.addMemberName(type_struct_out_gl_per_vertex, member_out_gl_per_vertex_position,
                         "gl_Position");
   builder.addMemberDecoration(type_struct_out_gl_per_vertex, member_out_gl_per_vertex_position,
-                              spv::DecorationBuiltIn, spv::BuiltInPosition);
+                              spv::Decoration::BuiltIn, static_cast<int>(spv::BuiltIn::Position));
   if (clip_distance_count) {
     builder.addMemberName(type_struct_out_gl_per_vertex, member_out_gl_per_vertex_clip_distance,
                           "gl_ClipDistance");
     builder.addMemberDecoration(type_struct_out_gl_per_vertex,
-                                member_out_gl_per_vertex_clip_distance, spv::DecorationBuiltIn,
-                                spv::BuiltInClipDistance);
+                                member_out_gl_per_vertex_clip_distance, spv::Decoration::BuiltIn,
+                                static_cast<int>(spv::BuiltIn::ClipDistance));
   }
-  builder.addDecoration(type_struct_out_gl_per_vertex, spv::DecorationBlock);
-  spv::Id out_gl_per_vertex = builder.createVariable(spv::NoPrecision, spv::StorageClassOutput,
+  builder.addDecoration(type_struct_out_gl_per_vertex, spv::Decoration::Block);
+  spv::Id out_gl_per_vertex = builder.createVariable(spv::NoPrecision, spv::StorageClass::Output,
                                                      type_struct_out_gl_per_vertex, "");
-  builder.addDecoration(out_gl_per_vertex, spv::DecorationInvariant);
+  builder.addDecoration(out_gl_per_vertex, spv::Decoration::Invariant);
   main_interface.push_back(out_gl_per_vertex);
 
   std::vector<spv::Id> main_param_types;
   std::vector<std::vector<spv::Decoration>> main_precisions;
   spv::Block* main_entry;
-  spv::Function* main_function = builder.makeFunctionEntry(
-      spv::NoPrecision, type_void, "main", main_param_types, main_precisions, &main_entry);
+  spv::Function* main_function =
+      builder.makeFunctionEntry(spv::NoPrecision, type_void, "main", spv::LinkageType::Max,
+                                main_param_types, main_precisions, &main_entry);
   spv::Instruction* entry_point =
-      builder.addEntryPoint(spv::ExecutionModelGeometry, main_function, "main");
+      builder.addEntryPoint(spv::ExecutionModel::Geometry, main_function, "main");
   for (spv::Id interface_id : main_interface) {
     entry_point->addIdOperand(interface_id);
   }
   builder.addExecutionMode(main_function, input_primitive_execution_mode);
-  builder.addExecutionMode(main_function, spv::ExecutionModeInvocations, 1);
+  builder.addExecutionMode(main_function, spv::ExecutionMode::Invocations, 1);
   builder.addExecutionMode(main_function, output_primitive_execution_mode);
-  builder.addExecutionMode(main_function, spv::ExecutionModeOutputVertices,
+  builder.addExecutionMode(main_function, spv::ExecutionMode::OutputVertices,
                            static_cast<int>(output_max_vertices));
   if (denorm_flush_to_zero_float32) {
-    builder.addCapability(spv::CapabilityDenormFlushToZero);
-    builder.addExecutionMode(main_function, spv::ExecutionModeDenormFlushToZero, 32);
+    builder.addCapability(spv::Capability::DenormFlushToZero);
+    builder.addExecutionMode(main_function, spv::ExecutionMode::DenormFlushToZero, 32);
   }
   if (signed_zero_inf_nan_preserve_float32) {
-    builder.addCapability(spv::CapabilitySignedZeroInfNanPreserve);
-    builder.addExecutionMode(main_function, spv::ExecutionModeSignedZeroInfNanPreserve, 32);
+    builder.addCapability(spv::Capability::SignedZeroInfNanPreserve);
+    builder.addExecutionMode(main_function, spv::ExecutionMode::SignedZeroInfNanPreserve, 32);
   }
   if (rounding_mode_rte_float32) {
-    builder.addCapability(spv::CapabilityRoundingModeRTE);
-    builder.addExecutionMode(main_function, spv::ExecutionModeRoundingModeRTE, 32);
+    builder.addCapability(spv::Capability::RoundingModeRTE);
+    builder.addExecutionMode(main_function, spv::ExecutionMode::RoundingModeRTE, 32);
   }
 
   // After every OpEmitVertex all output variables are undefined.
@@ -404,19 +409,19 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
     id_vector_temp.push_back(builder.makeIntConstant(static_cast<i32>(i)));
     id_vector_temp.push_back(const_member_in_gl_per_vertex_position);
     spv::Id position_is_nan = builder.createUnaryOp(
-        spv::OpAny, type_bool,
+        spv::Op::OpAny, type_bool,
         builder.createUnaryOp(
-            spv::OpIsNan, type_bool4,
-            builder.createLoad(
-                builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
-                spv::NoPrecision)));
+            spv::Op::OpIsNan, type_bool4,
+            builder.createLoad(builder.CreateAccessChain(spv::StorageClass::Input, in_gl_per_vertex,
+                                                         id_vector_temp),
+                               spv::NoPrecision)));
     spv::Block& discard_predecessor = *builder.getBuildPoint();
     spv::Block& discard_then_block = builder.makeNewBlock();
     spv::Block& discard_merge_block = builder.makeNewBlock();
-    builder.createSelectionMerge(&discard_merge_block, spv::SelectionControlDontFlattenMask);
+    builder.createSelectionMerge(&discard_merge_block, spv::SelectionControlMask::DontFlatten);
     {
       std::unique_ptr<spv::Instruction> branch_conditional_op(
-          std::make_unique<spv::Instruction>(spv::OpBranchConditional));
+          std::make_unique<spv::Instruction>(spv::Op::OpBranchConditional));
       branch_conditional_op->addIdOperand(position_is_nan);
       branch_conditional_op->addIdOperand(discard_then_block.getId());
       branch_conditional_op->addIdOperand(discard_merge_block.getId());
@@ -427,7 +432,7 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
     discard_then_block.addPredecessor(&discard_predecessor);
     discard_merge_block.addPredecessor(&discard_predecessor);
     builder.setBuildPoint(&discard_then_block);
-    builder.createNoResultOp(spv::OpReturn);
+    builder.createNoResultOp(spv::Op::OpReturn);
     builder.setBuildPoint(&discard_merge_block);
   }
 
@@ -452,8 +457,8 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
             id_vector_temp.push_back(
                 builder.makeIntConstant(static_cast<i32>(input_cull_distance_first + i)));
             return builder.createBinOp(
-                spv::OpFOrdLessThan, type_bool,
-                builder.createLoad(builder.createAccessChain(spv::StorageClassInput,
+                spv::Op::OpFOrdLessThan, type_bool,
+                builder.createLoad(builder.CreateAccessChain(spv::StorageClass::Input,
                                                              in_gl_per_vertex, id_vector_temp),
                                    spv::NoPrecision),
                 const_float_0);
@@ -462,10 +467,10 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
       spv::Block& discard_predecessor = *builder.getBuildPoint();
       spv::Block& discard_then_block = builder.makeNewBlock();
       spv::Block& discard_merge_block = builder.makeNewBlock();
-      builder.createSelectionMerge(&discard_merge_block, spv::SelectionControlDontFlattenMask);
+      builder.createSelectionMerge(&discard_merge_block, spv::SelectionControlMask::DontFlatten);
       {
         std::unique_ptr<spv::Instruction> branch_conditional_op(
-            std::make_unique<spv::Instruction>(spv::OpBranchConditional));
+            std::make_unique<spv::Instruction>(spv::Op::OpBranchConditional));
         branch_conditional_op->addIdOperand(cull_condition);
         branch_conditional_op->addIdOperand(discard_then_block.getId());
         branch_conditional_op->addIdOperand(discard_merge_block.getId());
@@ -476,7 +481,7 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
       discard_then_block.addPredecessor(&discard_predecessor);
       discard_merge_block.addPredecessor(&discard_predecessor);
       builder.setBuildPoint(&discard_then_block);
-      builder.createNoResultOp(spv::OpReturn);
+      builder.createNoResultOp(spv::Op::OpReturn);
       builder.setBuildPoint(&discard_merge_block);
     }
   }
@@ -489,12 +494,12 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
       id_vector_temp.clear();
       id_vector_temp.push_back(flat_vertex_index);
       builder.createStore(
-          builder.createLoad(builder.createAccessChain(spv::StorageClassInput,
+          builder.createLoad(builder.CreateAccessChain(spv::StorageClass::Input,
                                                        in_flat_interpolators[i], id_vector_temp),
                              spv::NoPrecision),
           out_flat_interpolators[i]);
     }
-    builder.createNoResultOp(spv::OpEmitVertex);
+    builder.createNoResultOp(spv::Op::OpEmitVertex);
   };
 
   switch (key.type) {
@@ -510,12 +515,12 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
           builder.makeIntConstant(static_cast<i32>(kPointConstantConstantDiameter)));
       id_vector_temp.push_back(const_int_0);
       spv::Id point_guest_diameter_x =
-          builder.createLoad(builder.createAccessChain(spv::StorageClassUniform,
+          builder.createLoad(builder.CreateAccessChain(spv::StorageClass::Uniform,
                                                        uniform_system_constants, id_vector_temp),
                              spv::NoPrecision);
       id_vector_temp.back() = const_int_1;
       spv::Id point_guest_diameter_y =
-          builder.createLoad(builder.createAccessChain(spv::StorageClassUniform,
+          builder.createLoad(builder.CreateAccessChain(spv::StorageClass::Uniform,
                                                        uniform_system_constants, id_vector_temp),
                              spv::NoPrecision);
       if (key.has_point_size) {
@@ -523,33 +528,33 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
         id_vector_temp.clear();
         id_vector_temp.push_back(const_int_0);
         spv::Id point_vertex_diameter = builder.createLoad(
-            builder.createAccessChain(spv::StorageClassInput, in_point_size, id_vector_temp),
+            builder.CreateAccessChain(spv::StorageClass::Input, in_point_size, id_vector_temp),
             spv::NoPrecision);
         spv::Id point_vertex_diameter_written = builder.createBinOp(
-            spv::OpFOrdGreaterThanEqual, type_bool, point_vertex_diameter, const_float_0);
+            spv::Op::OpFOrdGreaterThanEqual, type_bool, point_vertex_diameter, const_float_0);
         point_guest_diameter_x =
-            builder.createTriOp(spv::OpSelect, type_float, point_vertex_diameter_written,
+            builder.createTriOp(spv::Op::OpSelect, type_float, point_vertex_diameter_written,
                                 point_vertex_diameter, point_guest_diameter_x);
         point_guest_diameter_y =
-            builder.createTriOp(spv::OpSelect, type_float, point_vertex_diameter_written,
+            builder.createTriOp(spv::Op::OpSelect, type_float, point_vertex_diameter_written,
                                 point_vertex_diameter, point_guest_diameter_y);
       }
 
       // Zero size points are discarded early, point lists may run as compute with memexport.
       spv::Id point_size_not_zero =
-          builder.createBinOp(spv::OpLogicalAnd, type_bool,
-                              builder.createBinOp(spv::OpFOrdGreaterThan, type_bool,
+          builder.createBinOp(spv::Op::OpLogicalAnd, type_bool,
+                              builder.createBinOp(spv::Op::OpFOrdGreaterThan, type_bool,
                                                   point_guest_diameter_x, const_float_0),
-                              builder.createBinOp(spv::OpFOrdGreaterThan, type_bool,
+                              builder.createBinOp(spv::Op::OpFOrdGreaterThan, type_bool,
                                                   point_guest_diameter_y, const_float_0));
       spv::Block& point_size_zero_predecessor = *builder.getBuildPoint();
       spv::Block& point_size_zero_then_block = builder.makeNewBlock();
       spv::Block& point_size_zero_merge_block = builder.makeNewBlock();
       builder.createSelectionMerge(&point_size_zero_merge_block,
-                                   spv::SelectionControlDontFlattenMask);
+                                   spv::SelectionControlMask::DontFlatten);
       {
         std::unique_ptr<spv::Instruction> branch_conditional_op(
-            std::make_unique<spv::Instruction>(spv::OpBranchConditional));
+            std::make_unique<spv::Instruction>(spv::Op::OpBranchConditional));
         branch_conditional_op->addIdOperand(point_size_not_zero);
         branch_conditional_op->addIdOperand(point_size_zero_merge_block.getId());
         branch_conditional_op->addIdOperand(point_size_zero_then_block.getId());
@@ -560,7 +565,7 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
       point_size_zero_then_block.addPredecessor(&point_size_zero_predecessor);
       point_size_zero_merge_block.addPredecessor(&point_size_zero_predecessor);
       builder.setBuildPoint(&point_size_zero_then_block);
-      builder.createNoResultOp(spv::OpReturn);
+      builder.createNoResultOp(spv::Op::OpReturn);
       builder.setBuildPoint(&point_size_zero_merge_block);
 
       // Convert the diameter in guest screen coordinates to NDC radius, then to clip space by W.
@@ -569,41 +574,42 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
           builder.makeIntConstant(static_cast<i32>(kPointConstantScreenDiameterToNdcRadius)));
       id_vector_temp.push_back(const_int_0);
       spv::Id point_radius_x = builder.CreateNoContractionBinOp(
-          spv::OpFMul, type_float, point_guest_diameter_x,
-          builder.createLoad(builder.createAccessChain(spv::StorageClassUniform,
+          spv::Op::OpFMul, type_float, point_guest_diameter_x,
+          builder.createLoad(builder.CreateAccessChain(spv::StorageClass::Uniform,
                                                        uniform_system_constants, id_vector_temp),
                              spv::NoPrecision));
       id_vector_temp.back() = const_int_1;
       spv::Id point_radius_y = builder.CreateNoContractionBinOp(
-          spv::OpFMul, type_float, point_guest_diameter_y,
-          builder.createLoad(builder.createAccessChain(spv::StorageClassUniform,
+          spv::Op::OpFMul, type_float, point_guest_diameter_y,
+          builder.createLoad(builder.CreateAccessChain(spv::StorageClass::Uniform,
                                                        uniform_system_constants, id_vector_temp),
                              spv::NoPrecision));
       id_vector_temp.clear();
       id_vector_temp.push_back(const_int_0);
       id_vector_temp.push_back(const_member_in_gl_per_vertex_position);
       spv::Id point_position = builder.createLoad(
-          builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
+          builder.CreateAccessChain(spv::StorageClass::Input, in_gl_per_vertex, id_vector_temp),
           spv::NoPrecision);
       spv::Id point_w = builder.createCompositeExtract(point_position, type_float, 3);
       point_radius_x =
-          builder.CreateNoContractionBinOp(spv::OpFMul, type_float, point_radius_x, point_w);
+          builder.CreateNoContractionBinOp(spv::Op::OpFMul, type_float, point_radius_x, point_w);
       point_radius_y =
-          builder.CreateNoContractionBinOp(spv::OpFMul, type_float, point_radius_y, point_w);
+          builder.CreateNoContractionBinOp(spv::Op::OpFMul, type_float, point_radius_y, point_w);
 
       std::array<spv::Id, xenos::kMaxInterpolators> point_interpolators;
       id_vector_temp.clear();
       id_vector_temp.push_back(const_int_0);
       for (u32 i = 0; i < key.interpolator_count; ++i) {
-        point_interpolators[i] = builder.createLoad(
-            builder.createAccessChain(spv::StorageClassInput, in_interpolators[i], id_vector_temp),
-            spv::NoPrecision);
+        point_interpolators[i] =
+            builder.createLoad(builder.CreateAccessChain(spv::StorageClass::Input,
+                                                         in_interpolators[i], id_vector_temp),
+                               spv::NoPrecision);
       }
       spv::Id point_x = builder.createCompositeExtract(point_position, type_float, 0);
       spv::Id point_y = builder.createCompositeExtract(point_position, type_float, 1);
       std::array<spv::Id, 2> point_edge_x, point_edge_y;
       for (u32 i = 0; i < 2; ++i) {
-        spv::Op point_radius_add_op = i ? spv::OpFAdd : spv::OpFSub;
+        spv::Op point_radius_add_op = i ? spv::Op::OpFAdd : spv::Op::OpFSub;
         point_edge_x[i] = builder.CreateNoContractionBinOp(point_radius_add_op, type_float, point_x,
                                                            point_radius_x);
         point_edge_y[i] = builder.CreateNoContractionBinOp(point_radius_add_op, type_float, point_y,
@@ -619,14 +625,14 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
         id_vector_temp.clear();
         id_vector_temp.push_back(builder.makeIntConstant(static_cast<i32>(kPointConstantNdcScale)));
         point_ndc_scale =
-            builder.createLoad(builder.createAccessChain(spv::StorageClassUniform,
+            builder.createLoad(builder.CreateAccessChain(spv::StorageClass::Uniform,
                                                          uniform_system_constants, id_vector_temp),
                                spv::NoPrecision);
         id_vector_temp.clear();
         id_vector_temp.push_back(
             builder.makeIntConstant(static_cast<i32>(kPointConstantNdcOffset)));
         point_ndc_offset =
-            builder.createLoad(builder.createAccessChain(spv::StorageClassUniform,
+            builder.createLoad(builder.CreateAccessChain(spv::StorageClass::Uniform,
                                                          uniform_system_constants, id_vector_temp),
                                spv::NoPrecision);
         u32 point_user_clip_plane_count =
@@ -637,7 +643,7 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
               builder.makeIntConstant(static_cast<i32>(kPointConstantUserClipPlanes)));
           id_vector_temp.push_back(builder.makeIntConstant(static_cast<i32>(i)));
           point_user_clip_planes.push_back(builder.createLoad(
-              builder.createAccessChain(spv::StorageClassUniform, uniform_system_constants,
+              builder.CreateAccessChain(spv::StorageClass::Uniform, uniform_system_constants,
                                         id_vector_temp),
               spv::NoPrecision));
         }
@@ -667,11 +673,11 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
           spv::Id point_vertex_position_xyz =
               builder.createCompositeConstruct(type_float3, id_vector_temp);
           spv::Id point_guest_position_xyz = builder.CreateNoContractionBinOp(
-              spv::OpFSub, type_float3, point_vertex_position_xyz,
-              builder.CreateNoContractionBinOp(spv::OpVectorTimesScalar, type_float3,
+              spv::Op::OpFSub, type_float3, point_vertex_position_xyz,
+              builder.CreateNoContractionBinOp(spv::Op::OpVectorTimesScalar, type_float3,
                                                point_ndc_offset, point_w));
           point_guest_position_xyz = builder.CreateNoContractionBinOp(
-              spv::OpFDiv, type_float3, point_guest_position_xyz, point_ndc_scale);
+              spv::Op::OpFDiv, type_float3, point_guest_position_xyz, point_ndc_scale);
           id_vector_temp.clear();
           id_vector_temp.push_back(
               builder.createCompositeExtract(point_guest_position_xyz, type_float, 0));
@@ -687,13 +693,13 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
           spv::Id point_plane_cull_condition = spv::NoResult;
           for (u32 j = 0; j < 4; ++j) {
             spv::Id point_distance_is_negative = builder.createBinOp(
-                spv::OpFOrdLessThan, type_bool,
-                builder.createBinOp(spv::OpDot, type_float, point_guest_positions[j],
+                spv::Op::OpFOrdLessThan, type_bool,
+                builder.createBinOp(spv::Op::OpDot, type_float, point_guest_positions[j],
                                     point_user_clip_planes[i]),
                 const_float_0);
             if (point_plane_cull_condition != spv::NoResult) {
               point_plane_cull_condition =
-                  builder.createBinOp(spv::OpLogicalAnd, type_bool, point_plane_cull_condition,
+                  builder.createBinOp(spv::Op::OpLogicalAnd, type_bool, point_plane_cull_condition,
                                       point_distance_is_negative);
             } else {
               point_plane_cull_condition = point_distance_is_negative;
@@ -701,7 +707,7 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
           }
           if (point_cull_condition != spv::NoResult) {
             point_cull_condition = builder.createBinOp(
-                spv::OpLogicalOr, type_bool, point_cull_condition, point_plane_cull_condition);
+                spv::Op::OpLogicalOr, type_bool, point_cull_condition, point_plane_cull_condition);
           } else {
             point_cull_condition = point_plane_cull_condition;
           }
@@ -710,10 +716,11 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
         spv::Block& point_cull_predecessor = *builder.getBuildPoint();
         spv::Block& point_cull_then_block = builder.makeNewBlock();
         spv::Block& point_cull_merge_block = builder.makeNewBlock();
-        builder.createSelectionMerge(&point_cull_merge_block, spv::SelectionControlDontFlattenMask);
+        builder.createSelectionMerge(&point_cull_merge_block,
+                                     spv::SelectionControlMask::DontFlatten);
         {
           std::unique_ptr<spv::Instruction> branch_conditional_op(
-              std::make_unique<spv::Instruction>(spv::OpBranchConditional));
+              std::make_unique<spv::Instruction>(spv::Op::OpBranchConditional));
           branch_conditional_op->addIdOperand(point_cull_condition);
           branch_conditional_op->addIdOperand(point_cull_then_block.getId());
           branch_conditional_op->addIdOperand(point_cull_merge_block.getId());
@@ -724,7 +731,7 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
         point_cull_then_block.addPredecessor(&point_cull_predecessor);
         point_cull_merge_block.addPredecessor(&point_cull_predecessor);
         builder.setBuildPoint(&point_cull_then_block);
-        builder.createNoResultOp(spv::OpReturn);
+        builder.createNoResultOp(spv::Op::OpReturn);
         builder.setBuildPoint(&point_cull_merge_block);
       }
 
@@ -751,9 +758,9 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
             builder.createCompositeConstruct(type_float4, id_vector_temp);
         id_vector_temp.clear();
         id_vector_temp.push_back(const_member_out_gl_per_vertex_position);
-        builder.createStore(
-            point_vertex_position,
-            builder.createAccessChain(spv::StorageClassOutput, out_gl_per_vertex, id_vector_temp));
+        builder.createStore(point_vertex_position,
+                            builder.CreateAccessChain(spv::StorageClass::Output, out_gl_per_vertex,
+                                                      id_vector_temp));
         if (point_recalculate_clip_distances) {
           // Convert host clip space back to guest clip space before applying user clip planes.
           id_vector_temp.clear();
@@ -766,11 +773,11 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
           spv::Id point_vertex_position_xyz =
               builder.createCompositeConstruct(type_float3, id_vector_temp);
           spv::Id point_guest_position_xyz = builder.CreateNoContractionBinOp(
-              spv::OpFSub, type_float3, point_vertex_position_xyz,
-              builder.CreateNoContractionBinOp(spv::OpVectorTimesScalar, type_float3,
+              spv::Op::OpFSub, type_float3, point_vertex_position_xyz,
+              builder.CreateNoContractionBinOp(spv::Op::OpVectorTimesScalar, type_float3,
                                                point_ndc_offset, point_w));
           point_guest_position_xyz = builder.CreateNoContractionBinOp(
-              spv::OpFDiv, type_float3, point_guest_position_xyz, point_ndc_scale);
+              spv::Op::OpFDiv, type_float3, point_guest_position_xyz, point_ndc_scale);
           id_vector_temp.clear();
           id_vector_temp.push_back(
               builder.createCompositeExtract(point_guest_position_xyz, type_float, 0));
@@ -785,21 +792,22 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
             id_vector_temp.clear();
             id_vector_temp.push_back(const_member_out_gl_per_vertex_clip_distance);
             id_vector_temp.push_back(builder.makeIntConstant(static_cast<i32>(j)));
-            builder.createStore(builder.createBinOp(spv::OpDot, type_float, point_guest_position,
-                                                    point_user_clip_planes[j]),
-                                builder.createAccessChain(spv::StorageClassOutput,
-                                                          out_gl_per_vertex, id_vector_temp));
+            builder.createStore(
+                builder.createBinOp(spv::Op::OpDot, type_float, point_guest_position,
+                                    point_user_clip_planes[j]),
+                builder.CreateAccessChain(spv::StorageClass::Output, out_gl_per_vertex,
+                                          id_vector_temp));
           }
         } else if (clip_distance_count) {
           id_vector_temp.clear();
           id_vector_temp.push_back(const_member_out_gl_per_vertex_clip_distance);
           builder.createStore(point_clip_distances,
-                              builder.createAccessChain(spv::StorageClassOutput, out_gl_per_vertex,
-                                                        id_vector_temp));
+                              builder.CreateAccessChain(spv::StorageClass::Output,
+                                                        out_gl_per_vertex, id_vector_temp));
         }
         emit_vertex();
       }
-      builder.createNoResultOp(spv::OpEndPrimitive);
+      builder.createNoResultOp(spv::Op::OpEndPrimitive);
     } break;
 
     case PipelineGeometryShader::kRectangleList: {
@@ -818,50 +826,53 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
         id_vector_temp[0] = builder.makeIntConstant(static_cast<i32>((1 + i) % 3));
         id_vector_temp[2] = const_int_0;
         spv::Id edge_0_x = builder.createLoad(
-            builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
+            builder.CreateAccessChain(spv::StorageClass::Input, in_gl_per_vertex, id_vector_temp),
             spv::NoPrecision);
         id_vector_temp[2] = const_int_1;
         spv::Id edge_0_y = builder.createLoad(
-            builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
+            builder.CreateAccessChain(spv::StorageClass::Input, in_gl_per_vertex, id_vector_temp),
             spv::NoPrecision);
         id_vector_temp[0] = builder.makeIntConstant(static_cast<i32>((2 + i) % 3));
         id_vector_temp[2] = const_int_0;
         spv::Id edge_1_x = builder.createLoad(
-            builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
+            builder.CreateAccessChain(spv::StorageClass::Input, in_gl_per_vertex, id_vector_temp),
             spv::NoPrecision);
         id_vector_temp[2] = const_int_1;
         spv::Id edge_1_y = builder.createLoad(
-            builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
+            builder.CreateAccessChain(spv::StorageClass::Input, in_gl_per_vertex, id_vector_temp),
             spv::NoPrecision);
-        spv::Id edge_x = builder.createBinOp(spv::OpFSub, type_float, edge_1_x, edge_0_x);
-        spv::Id edge_y = builder.createBinOp(spv::OpFSub, type_float, edge_1_y, edge_0_y);
-        edge_lengths[i] = builder.createBinOp(
-            spv::OpFAdd, type_float, builder.createBinOp(spv::OpFMul, type_float, edge_x, edge_x),
-            builder.createBinOp(spv::OpFMul, type_float, edge_y, edge_y));
+        spv::Id edge_x = builder.createBinOp(spv::Op::OpFSub, type_float, edge_1_x, edge_0_x);
+        spv::Id edge_y = builder.createBinOp(spv::Op::OpFSub, type_float, edge_1_y, edge_0_y);
+        edge_lengths[i] =
+            builder.createBinOp(spv::Op::OpFAdd, type_float,
+                                builder.createBinOp(spv::Op::OpFMul, type_float, edge_x, edge_x),
+                                builder.createBinOp(spv::Op::OpFMul, type_float, edge_y, edge_y));
       }
 
       spv::Id vertex_indices[3];
       vertex_indices[0] = builder.createTriOp(
-          spv::OpSelect, type_int,
-          builder.createBinOp(spv::OpLogicalAnd, type_bool,
-                              builder.createBinOp(spv::OpFOrdGreaterThan, type_bool,
+          spv::Op::OpSelect, type_int,
+          builder.createBinOp(spv::Op::OpLogicalAnd, type_bool,
+                              builder.createBinOp(spv::Op::OpFOrdGreaterThan, type_bool,
                                                   edge_lengths[0], edge_lengths[1]),
-                              builder.createBinOp(spv::OpFOrdGreaterThan, type_bool,
+                              builder.createBinOp(spv::Op::OpFOrdGreaterThan, type_bool,
                                                   edge_lengths[0], edge_lengths[2])),
           const_int_0,
-          builder.createTriOp(spv::OpSelect, type_int,
-                              builder.createBinOp(spv::OpFOrdGreaterThan, type_bool,
+          builder.createTriOp(spv::Op::OpSelect, type_int,
+                              builder.createBinOp(spv::Op::OpFOrdGreaterThan, type_bool,
                                                   edge_lengths[1], edge_lengths[2]),
                               const_int_1, const_int_2));
       for (u32 i = 1; i < 3; ++i) {
-        spv::Id vertex_index_without_wrapping = builder.createBinOp(
-            spv::OpIAdd, type_int, vertex_indices[0], builder.makeIntConstant(static_cast<i32>(i)));
-        vertex_indices[i] = builder.createTriOp(
-            spv::OpSelect, type_int,
-            builder.createBinOp(spv::OpSLessThan, type_bool, vertex_index_without_wrapping,
-                                const_int_3),
-            vertex_index_without_wrapping,
-            builder.createBinOp(spv::OpISub, type_int, vertex_index_without_wrapping, const_int_3));
+        spv::Id vertex_index_without_wrapping =
+            builder.createBinOp(spv::Op::OpIAdd, type_int, vertex_indices[0],
+                                builder.makeIntConstant(static_cast<i32>(i)));
+        vertex_indices[i] =
+            builder.createTriOp(spv::Op::OpSelect, type_int,
+                                builder.createBinOp(spv::Op::OpSLessThan, type_bool,
+                                                    vertex_index_without_wrapping, const_int_3),
+                                vertex_index_without_wrapping,
+                                builder.createBinOp(spv::Op::OpISub, type_int,
+                                                    vertex_index_without_wrapping, const_int_3));
       }
 
       spv::Id const_point_coordinates_zero = spv::NoResult;
@@ -879,7 +890,7 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
         id_vector_temp.push_back(vertex_index);
         for (u32 j = 0; j < key.interpolator_count; ++j) {
           builder.createStore(
-              builder.createLoad(builder.createAccessChain(spv::StorageClassInput,
+              builder.createLoad(builder.CreateAccessChain(spv::StorageClass::Input,
                                                            in_interpolators[j], id_vector_temp),
                                  spv::NoPrecision),
               out_interpolators[j]);
@@ -891,20 +902,20 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
         id_vector_temp.push_back(vertex_index);
         id_vector_temp.push_back(const_member_in_gl_per_vertex_position);
         spv::Id vertex_position = builder.createLoad(
-            builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
+            builder.CreateAccessChain(spv::StorageClass::Input, in_gl_per_vertex, id_vector_temp),
             spv::NoPrecision);
         id_vector_temp.clear();
         id_vector_temp.push_back(const_member_out_gl_per_vertex_position);
-        builder.createStore(
-            vertex_position,
-            builder.createAccessChain(spv::StorageClassOutput, out_gl_per_vertex, id_vector_temp));
+        builder.createStore(vertex_position,
+                            builder.CreateAccessChain(spv::StorageClass::Output, out_gl_per_vertex,
+                                                      id_vector_temp));
         if (clip_distance_count) {
           spv::Id vertex_clip_distances = load_input_clip_distances(vertex_index);
           id_vector_temp.clear();
           id_vector_temp.push_back(const_member_out_gl_per_vertex_clip_distance);
           builder.createStore(vertex_clip_distances,
-                              builder.createAccessChain(spv::StorageClassOutput, out_gl_per_vertex,
-                                                        id_vector_temp));
+                              builder.CreateAccessChain(spv::StorageClass::Output,
+                                                        out_gl_per_vertex, id_vector_temp));
         }
         emit_vertex();
       }
@@ -914,21 +925,21 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
         id_vector_temp.clear();
         id_vector_temp.push_back(vertex_indices[0]);
         spv::Id vertex_interpolator_v0 = builder.createLoad(
-            builder.createAccessChain(spv::StorageClassInput, in_interpolator, id_vector_temp),
+            builder.CreateAccessChain(spv::StorageClass::Input, in_interpolator, id_vector_temp),
             spv::NoPrecision);
         id_vector_temp[0] = vertex_indices[1];
         spv::Id vertex_interpolator_v01 = builder.CreateNoContractionBinOp(
-            spv::OpFSub, type_float4,
-            builder.createLoad(
-                builder.createAccessChain(spv::StorageClassInput, in_interpolator, id_vector_temp),
-                spv::NoPrecision),
+            spv::Op::OpFSub, type_float4,
+            builder.createLoad(builder.CreateAccessChain(spv::StorageClass::Input, in_interpolator,
+                                                         id_vector_temp),
+                               spv::NoPrecision),
             vertex_interpolator_v0);
         id_vector_temp[0] = vertex_indices[2];
         spv::Id vertex_interpolator_v3 = builder.CreateNoContractionBinOp(
-            spv::OpFAdd, type_float4, vertex_interpolator_v01,
-            builder.createLoad(
-                builder.createAccessChain(spv::StorageClassInput, in_interpolator, id_vector_temp),
-                spv::NoPrecision));
+            spv::Op::OpFAdd, type_float4, vertex_interpolator_v01,
+            builder.createLoad(builder.CreateAccessChain(spv::StorageClass::Input, in_interpolator,
+                                                         id_vector_temp),
+                               spv::NoPrecision));
         builder.createStore(vertex_interpolator_v3, out_interpolators[i]);
       }
       if (key.has_point_coordinates) {
@@ -938,26 +949,26 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
       id_vector_temp.push_back(vertex_indices[0]);
       id_vector_temp.push_back(const_member_in_gl_per_vertex_position);
       spv::Id vertex_position_v0 = builder.createLoad(
-          builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
+          builder.CreateAccessChain(spv::StorageClass::Input, in_gl_per_vertex, id_vector_temp),
           spv::NoPrecision);
       id_vector_temp[0] = vertex_indices[1];
       spv::Id vertex_position_v01 = builder.CreateNoContractionBinOp(
-          spv::OpFSub, type_float4,
+          spv::Op::OpFSub, type_float4,
           builder.createLoad(
-              builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
+              builder.CreateAccessChain(spv::StorageClass::Input, in_gl_per_vertex, id_vector_temp),
               spv::NoPrecision),
           vertex_position_v0);
       id_vector_temp[0] = vertex_indices[2];
       spv::Id vertex_position_v3 = builder.CreateNoContractionBinOp(
-          spv::OpFAdd, type_float4, vertex_position_v01,
+          spv::Op::OpFAdd, type_float4, vertex_position_v01,
           builder.createLoad(
-              builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
+              builder.CreateAccessChain(spv::StorageClass::Input, in_gl_per_vertex, id_vector_temp),
               spv::NoPrecision));
       id_vector_temp.clear();
       id_vector_temp.push_back(const_member_out_gl_per_vertex_position);
       builder.createStore(
           vertex_position_v3,
-          builder.createAccessChain(spv::StorageClassOutput, out_gl_per_vertex, id_vector_temp));
+          builder.CreateAccessChain(spv::StorageClass::Output, out_gl_per_vertex, id_vector_temp));
       for (u32 i = 0; i < clip_distance_count; ++i) {
         spv::Id const_int_i = builder.makeIntConstant(static_cast<i32>(i));
         id_vector_temp.clear();
@@ -965,30 +976,30 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
         id_vector_temp.push_back(const_member_in_gl_per_vertex_clip_distance);
         id_vector_temp.push_back(const_int_i);
         spv::Id vertex_clip_distance_v0 = builder.createLoad(
-            builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
+            builder.CreateAccessChain(spv::StorageClass::Input, in_gl_per_vertex, id_vector_temp),
             spv::NoPrecision);
         id_vector_temp[0] = vertex_indices[1];
         spv::Id vertex_clip_distance_v01 = builder.CreateNoContractionBinOp(
-            spv::OpFSub, type_float,
-            builder.createLoad(
-                builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
-                spv::NoPrecision),
+            spv::Op::OpFSub, type_float,
+            builder.createLoad(builder.CreateAccessChain(spv::StorageClass::Input, in_gl_per_vertex,
+                                                         id_vector_temp),
+                               spv::NoPrecision),
             vertex_clip_distance_v0);
         id_vector_temp[0] = vertex_indices[2];
         spv::Id vertex_clip_distance_v3 = builder.CreateNoContractionBinOp(
-            spv::OpFAdd, type_float, vertex_clip_distance_v01,
-            builder.createLoad(
-                builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
-                spv::NoPrecision));
+            spv::Op::OpFAdd, type_float, vertex_clip_distance_v01,
+            builder.createLoad(builder.CreateAccessChain(spv::StorageClass::Input, in_gl_per_vertex,
+                                                         id_vector_temp),
+                               spv::NoPrecision));
         id_vector_temp.clear();
         id_vector_temp.push_back(const_member_out_gl_per_vertex_clip_distance);
         id_vector_temp.push_back(const_int_i);
-        builder.createStore(
-            vertex_clip_distance_v3,
-            builder.createAccessChain(spv::StorageClassOutput, out_gl_per_vertex, id_vector_temp));
+        builder.createStore(vertex_clip_distance_v3,
+                            builder.CreateAccessChain(spv::StorageClass::Output, out_gl_per_vertex,
+                                                      id_vector_temp));
       }
       emit_vertex();
-      builder.createNoResultOp(spv::OpEndPrimitive);
+      builder.createNoResultOp(spv::Op::OpEndPrimitive);
     } break;
 
     case PipelineGeometryShader::kQuadList: {
@@ -1009,7 +1020,7 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
         id_vector_temp.push_back(const_vertex_index);
         for (u32 j = 0; j < key.interpolator_count; ++j) {
           builder.createStore(
-              builder.createLoad(builder.createAccessChain(spv::StorageClassInput,
+              builder.createLoad(builder.CreateAccessChain(spv::StorageClass::Input,
                                                            in_interpolators[j], id_vector_temp),
                                  spv::NoPrecision),
               out_interpolators[j]);
@@ -1021,24 +1032,24 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
         id_vector_temp.push_back(const_vertex_index);
         id_vector_temp.push_back(const_member_in_gl_per_vertex_position);
         spv::Id vertex_position = builder.createLoad(
-            builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
+            builder.CreateAccessChain(spv::StorageClass::Input, in_gl_per_vertex, id_vector_temp),
             spv::NoPrecision);
         id_vector_temp.clear();
         id_vector_temp.push_back(const_member_out_gl_per_vertex_position);
-        builder.createStore(
-            vertex_position,
-            builder.createAccessChain(spv::StorageClassOutput, out_gl_per_vertex, id_vector_temp));
+        builder.createStore(vertex_position,
+                            builder.CreateAccessChain(spv::StorageClass::Output, out_gl_per_vertex,
+                                                      id_vector_temp));
         if (clip_distance_count) {
           spv::Id vertex_clip_distances = load_input_clip_distances(const_vertex_index);
           id_vector_temp.clear();
           id_vector_temp.push_back(const_member_out_gl_per_vertex_clip_distance);
           builder.createStore(vertex_clip_distances,
-                              builder.createAccessChain(spv::StorageClassOutput, out_gl_per_vertex,
-                                                        id_vector_temp));
+                              builder.CreateAccessChain(spv::StorageClass::Output,
+                                                        out_gl_per_vertex, id_vector_temp));
         }
         emit_vertex();
       }
-      builder.createNoResultOp(spv::OpEndPrimitive);
+      builder.createNoResultOp(spv::Op::OpEndPrimitive);
     } break;
 
     default:

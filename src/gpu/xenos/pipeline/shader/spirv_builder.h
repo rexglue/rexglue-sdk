@@ -25,12 +25,25 @@
 namespace rex::gpu {
 
 class SPIRVBuilder : public spv::Builder {
+  using spv::Builder::createAccessChain;
+
  public:
   SPIRVBuilder(unsigned int spv_version, unsigned int user_number,
                spv::SpvBuildLogger* build_logger)
       : spv::Builder(spv_version, user_number, build_logger) {}
 
   using spv::Builder::createSelectionMerge;
+
+  /**
+   * Appends an OpAccessChain whose result type follows from the base and the offsets.
+   *
+   * @param storage_class Storage class of the result pointer
+   * @param base Pointer the chain starts from
+   * @param offsets Index ids, one per level
+   * @return Id of the result pointer
+   */
+  spv::Id CreateAccessChain(spv::StorageClass storage_class, spv::Id base,
+                            const std::vector<spv::Id>& offsets);
 
   spv::Id CreateQuadOp(spv::Op op_code, spv::Id type_id, spv::Id operand1, spv::Id operand2,
                        spv::Id operand3, spv::Id operand4);
@@ -49,7 +62,7 @@ class SPIRVBuilder : public spv::Builder {
   /** Builds nested if-then-else control flow, extending SpvBuilder::If. */
   class IfBuilder : public rex::NonCopyable {
    public:
-    IfBuilder(spv::Id condition, unsigned int control, SPIRVBuilder& builder,
+    IfBuilder(spv::Id condition, spv::SelectionControlMask control, SPIRVBuilder& builder,
               unsigned int then_weight = 0, unsigned int else_weight = 0);
 
     ~IfBuilder() {
@@ -75,7 +88,7 @@ class SPIRVBuilder : public spv::Builder {
 
     SPIRVBuilder& builder_;
     spv::Id condition_;
-    unsigned int control_;
+    spv::SelectionControlMask control_;
     unsigned int then_weight_;
     unsigned int else_weight_;
 
@@ -97,7 +110,8 @@ class SPIRVBuilder : public spv::Builder {
   /** Switch builder allowing multiple cases to share a block, unlike makeSwitch. */
   class SwitchBuilder {
    public:
-    SwitchBuilder(spv::Id selector, unsigned int selection_control, SPIRVBuilder& builder);
+    SwitchBuilder(spv::Id selector, spv::SelectionControlMask selection_control,
+                  SPIRVBuilder& builder);
     ~SwitchBuilder() { REX_ASSERT(current_branch_ == Branch::kMerge); }
 
     void MakeBeginDefault();
@@ -119,7 +133,7 @@ class SPIRVBuilder : public spv::Builder {
 
     SPIRVBuilder& builder_;
     spv::Id selector_;
-    unsigned int selection_control_;
+    spv::SelectionControlMask selection_control_;
 
     spv::Function& function_;
 

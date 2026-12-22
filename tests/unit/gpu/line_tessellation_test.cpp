@@ -82,27 +82,27 @@ std::map<u32, RegisterSource> GetFirstRegister0Stores(const std::vector<u32>& wo
     const auto op = static_cast<spv::Op>(words[i] & 0xFFFF);
     const u32 count = words[i] >> 16;
     switch (op) {
-      case spv::OpName:
+      case spv::Op::OpName:
         names[words[i + 1]] = NameString(words, i + 2, i + count);
         break;
-      case spv::OpConstant:
+      case spv::Op::OpConstant:
         if (count == 4) {
           constants[words[i + 2]] = words[i + 3];
         }
         break;
-      case spv::OpAccessChain:
+      case spv::Op::OpAccessChain:
         access_chains[words[i + 2]].assign(words.begin() + static_cast<std::ptrdiff_t>(i + 3),
                                            words.begin() + static_cast<std::ptrdiff_t>(i + count));
         break;
-      case spv::OpLoad:
+      case spv::Op::OpLoad:
         loads[words[i + 2]] = words[i + 3];
         break;
-      case spv::OpCompositeExtract:
+      case spv::Op::OpCompositeExtract:
         if (count == 5) {
           extracts[words[i + 2]] = {words[i + 3], words[i + 4]};
         }
         break;
-      case spv::OpStore: {
+      case spv::Op::OpStore: {
         // Component stores index the registers by register and component.
         const auto chain = access_chains.find(words[i + 1]);
         if (chain == access_chains.end() || chain->second.size() != 3 ||
@@ -134,7 +134,8 @@ std::map<u32, RegisterSource> GetFirstRegister0Stores(const std::vector<u32>& wo
 std::vector<u32> GetExecutionModes(const std::vector<u32>& words) {
   std::vector<u32> modes;
   for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpExecutionMode && (words[i] >> 16) >= 3) {
+    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::Op::OpExecutionMode &&
+        (words[i] >> 16) >= 3) {
       modes.push_back(words[i + 2]);
     }
   }

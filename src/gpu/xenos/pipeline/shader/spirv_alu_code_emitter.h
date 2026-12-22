@@ -53,22 +53,22 @@ class SPIRVShaderTranslator::ALUCodeEmitter {
   Value Int(alu::IntOp op, Value a, Value b) {
     switch (op) {
       case alu::IntOp::kAnd:
-        return builder_.createBinOp(spv::OpBitwiseAnd, type_uint_, a, b);
+        return builder_.createBinOp(spv::Op::OpBitwiseAnd, type_uint_, a, b);
       case alu::IntOp::kOr:
-        return builder_.createBinOp(spv::OpBitwiseOr, type_uint_, a, b);
+        return builder_.createBinOp(spv::Op::OpBitwiseOr, type_uint_, a, b);
       case alu::IntOp::kXor:
-        return builder_.createBinOp(spv::OpBitwiseXor, type_uint_, a, b);
+        return builder_.createBinOp(spv::Op::OpBitwiseXor, type_uint_, a, b);
       case alu::IntOp::kShiftLeft:
-        return builder_.createBinOp(spv::OpShiftLeftLogical, type_uint_, a, b);
+        return builder_.createBinOp(spv::Op::OpShiftLeftLogical, type_uint_, a, b);
       case alu::IntOp::kShiftRight:
-        return builder_.createBinOp(spv::OpShiftRightLogical, type_uint_, a, b);
+        return builder_.createBinOp(spv::Op::OpShiftRightLogical, type_uint_, a, b);
       case alu::IntOp::kAdd:
-        return builder_.createBinOp(spv::OpIAdd, type_uint_, a, b);
+        return builder_.createBinOp(spv::Op::OpIAdd, type_uint_, a, b);
       case alu::IntOp::kSubtract:
-        return builder_.createBinOp(spv::OpISub, type_uint_, a, b);
+        return builder_.createBinOp(spv::Op::OpISub, type_uint_, a, b);
       case alu::IntOp::kMultiplyHigh: {
         const spv::Id product = builder_.createBinOp(
-            spv::OpUMulExtended, builder_.makeStructResultType(type_uint_, type_uint_), a, b);
+            spv::Op::OpUMulExtended, builder_.makeStructResultType(type_uint_, type_uint_), a, b);
         return builder_.createCompositeExtract(product, type_uint_, 1);
       }
       case alu::IntOp::kMin:
@@ -78,7 +78,7 @@ class SPIRVShaderTranslator::ALUCodeEmitter {
         return builder_.CreateBinBuiltinCall(type_uint_, translator_.ext_inst_glsl_std_450_,
                                              GLSLstd450UMax, a, b);
       case alu::IntOp::kSignedShiftRight:
-        return builder_.createBinOp(spv::OpShiftRightArithmetic, type_uint_, a, b);
+        return builder_.createBinOp(spv::Op::OpShiftRightArithmetic, type_uint_, a, b);
       case alu::IntOp::kSignedMax:
         return builder_.CreateBinBuiltinCall(type_uint_, translator_.ext_inst_glsl_std_450_,
                                              GLSLstd450SMax, a, b);
@@ -87,43 +87,47 @@ class SPIRVShaderTranslator::ALUCodeEmitter {
   }
   /** The low 32 bits of the unsigned product. */
   Value MultiplyLow(Value a, Value b) {
-    return builder_.createBinOp(spv::OpIMul, type_uint_, a, b);
+    return builder_.createBinOp(spv::Op::OpIMul, type_uint_, a, b);
   }
   Value Compare(alu::IntCompare op, Value a, Value b) {
     switch (op) {
       case alu::IntCompare::kEqual:
-        return builder_.createBinOp(spv::OpIEqual, type_bool_, a, b);
+        return builder_.createBinOp(spv::Op::OpIEqual, type_bool_, a, b);
       case alu::IntCompare::kNotEqual:
-        return builder_.createBinOp(spv::OpINotEqual, type_bool_, a, b);
+        return builder_.createBinOp(spv::Op::OpINotEqual, type_bool_, a, b);
       case alu::IntCompare::kLess:
-        return builder_.createBinOp(spv::OpULessThan, type_bool_, a, b);
+        return builder_.createBinOp(spv::Op::OpULessThan, type_bool_, a, b);
       case alu::IntCompare::kGreater:
-        return builder_.createBinOp(spv::OpUGreaterThan, type_bool_, a, b);
+        return builder_.createBinOp(spv::Op::OpUGreaterThan, type_bool_, a, b);
       case alu::IntCompare::kSignedGreaterEqual:
-        return builder_.createBinOp(spv::OpSGreaterThanEqual, type_bool_, a, b);
+        return builder_.createBinOp(spv::Op::OpSGreaterThanEqual, type_bool_, a, b);
     }
     return spv::NoResult;
   }
   Value Select(Value condition, Value if_true, Value if_false) {
-    return builder_.createTriOp(spv::OpSelect, builder_.getTypeId(if_true), condition, if_true,
+    return builder_.createTriOp(spv::Op::OpSelect, builder_.getTypeId(if_true), condition, if_true,
                                 if_false);
   }
   Value HighestBit(Value value) {
     return builder_.createUnaryOp(
-        spv::OpBitcast, type_uint_,
+        spv::Op::OpBitcast, type_uint_,
         builder_.CreateUnaryBuiltinCall(translator_.type_int_vectors[component_count_ - 1],
                                         translator_.ext_inst_glsl_std_450_, GLSLstd450FindUMsb,
                                         value));
   }
   /** The bits of a float or a float vector. */
-  Value Bits(spv::Id value) { return builder_.createUnaryOp(spv::OpBitcast, type_uint_, value); }
-  spv::Id FromBits(Value bits) { return builder_.createUnaryOp(spv::OpBitcast, type_float_, bits); }
+  Value Bits(spv::Id value) {
+    return builder_.createUnaryOp(spv::Op::OpBitcast, type_uint_, value);
+  }
+  spv::Id FromBits(Value bits) {
+    return builder_.createUnaryOp(spv::Op::OpBitcast, type_float_, bits);
+  }
   Value Logical(alu::BoolOp op, Value a, Value b) {
     switch (op) {
       case alu::BoolOp::kAnd:
-        return builder_.createBinOp(spv::OpLogicalAnd, type_bool_, a, b);
+        return builder_.createBinOp(spv::Op::OpLogicalAnd, type_bool_, a, b);
       case alu::BoolOp::kOr:
-        return builder_.createBinOp(spv::OpLogicalOr, type_bool_, a, b);
+        return builder_.createBinOp(spv::Op::OpLogicalOr, type_bool_, a, b);
     }
     return spv::NoResult;
   }

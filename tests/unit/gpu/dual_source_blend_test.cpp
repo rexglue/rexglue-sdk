@@ -116,14 +116,14 @@ struct SPIRVOutput {
 std::vector<SPIRVOutput> SPIRVOutputs(const std::vector<u32>& words) {
   std::vector<u32> outputs;
   for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpVariable &&
-        static_cast<spv::StorageClass>(words[i + 3]) == spv::StorageClassOutput) {
+    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::Op::OpVariable &&
+        static_cast<spv::StorageClass>(words[i + 3]) == spv::StorageClass::Output) {
       outputs.push_back(words[i + 2]);
     }
   }
   std::vector<SPIRVOutput> decorations(outputs.size());
   for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    if (static_cast<spv::Op>(words[i] & 0xFFFF) != spv::OpDecorate || (words[i] >> 16) < 4) {
+    if (static_cast<spv::Op>(words[i] & 0xFFFF) != spv::Op::OpDecorate || (words[i] >> 16) < 4) {
       continue;
     }
     for (size_t j = 0; j < outputs.size(); ++j) {
@@ -131,10 +131,10 @@ std::vector<SPIRVOutput> SPIRVOutputs(const std::vector<u32>& words) {
         continue;
       }
       switch (static_cast<spv::Decoration>(words[i + 2])) {
-        case spv::DecorationLocation:
+        case spv::Decoration::Location:
           decorations[j].location = words[i + 3];
           break;
-        case spv::DecorationIndex:
+        case spv::Decoration::Index:
           decorations[j].index = words[i + 3];
           break;
         default:
@@ -675,8 +675,8 @@ REX_TEST_CASE("SPIR-V rounds the alpha of the outputs for a 2 bit alpha", "[gpu]
   const auto count = [](const std::vector<u32>& words, u32 instruction) {
     u32 result = 0;
     for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-      result +=
-          static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpExtInst && words[i + 4] == instruction;
+      result += static_cast<spv::Op>(words[i] & 0xFFFF) == spv::Op::OpExtInst &&
+                words[i + 4] == instruction;
     }
     return result;
   };
@@ -684,8 +684,8 @@ REX_TEST_CASE("SPIR-V rounds the alpha of the outputs for a 2 bit alpha", "[gpu]
     u32 result = 0;
     for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
       const auto op = static_cast<spv::Op>(words[i] & 0xFFFF);
-      result += op != spv::OpConstant && op != spv::OpVariable && op != spv::OpDecorate &&
-                op != spv::OpName && op != spv::OpEntryPoint;
+      result += op != spv::Op::OpConstant && op != spv::Op::OpVariable &&
+                op != spv::Op::OpDecorate && op != spv::Op::OpName && op != spv::Op::OpEntryPoint;
     }
     return result;
   };
@@ -786,7 +786,7 @@ REX_TEST_CASE("The SPIR-V interlock changes only for the formats with a 2 bit al
     const std::vector<u32> alpha_2bit = translate(format, true);
     CHECK(plain != alpha_2bit);
     // The floor and the clamp of the rounded source alpha.
-    CHECK(count(alpha_2bit, spv::OpExtInst) == count(plain, spv::OpExtInst) + added);
-    CHECK(count(alpha_2bit, spv::OpFMul) == count(plain, spv::OpFMul) + (added ? 2u : 0u));
+    CHECK(count(alpha_2bit, spv::Op::OpExtInst) == count(plain, spv::Op::OpExtInst) + added);
+    CHECK(count(alpha_2bit, spv::Op::OpFMul) == count(plain, spv::Op::OpFMul) + (added ? 2u : 0u));
   }
 }

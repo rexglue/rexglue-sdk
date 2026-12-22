@@ -193,10 +193,6 @@ target_link_libraries(
           xxHash::xxhash
           glslang::SPIRV
           glslang
-          MachineIndependent
-          GenericCodeGen
-          OSDependent
-          OGLCompiler
           rex-vma
           rex-vulkan-headers
 )

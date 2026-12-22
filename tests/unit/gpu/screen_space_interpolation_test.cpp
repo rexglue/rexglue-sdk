@@ -43,7 +43,7 @@ using Modification = SPIRVShaderTranslator::Modification;
 
 /** A SPIR-V instruction: its opcode and the words after the opcode word. */
 struct Instruction {
-  spv::Op op = spv::OpNop;
+  spv::Op op = spv::Op::OpNop;
   std::vector<u32> operands;
 };
 
@@ -67,15 +67,15 @@ struct Module {
 
   u32 Constant(u32 id) const {
     const Instruction* instruction = Find(id);
-    return instruction && instruction->op == spv::OpConstant ? instruction->operands[2]
-                                                             : UINT32_MAX;
+    return instruction && instruction->op == spv::Op::OpConstant ? instruction->operands[2]
+                                                                 : UINT32_MAX;
   }
 
   /** Constant indices of an access chain into gl_PerVertex, empty for other pointers. */
   std::vector<u32> PerVertexIndices(u32 pointer) const {
     const Instruction* chain = Find(pointer);
     std::vector<u32> indices;
-    if (!chain || chain->op != spv::OpAccessChain || chain->operands[2] != per_vertex) {
+    if (!chain || chain->op != spv::Op::OpAccessChain || chain->operands[2] != per_vertex) {
       return indices;
     }
     for (size_t i = 3; i < chain->operands.size(); ++i) {
@@ -107,24 +107,24 @@ Module Parse(const std::vector<u32>& words) {
                                 words.begin() + static_cast<std::ptrdiff_t>(i + (words[i] >> 16)));
     const std::vector<u32>& operands = instruction.operands;
     switch (instruction.op) {
-      case spv::OpName:
+      case spv::Op::OpName:
         names[operands[0]] = reinterpret_cast<const char*>(operands.data() + 1);
         break;
-      case spv::OpTypePointer:
-        if (operands[1] == spv::StorageClassOutput) {
+      case spv::Op::OpTypePointer:
+        if (operands[1] == static_cast<u32>(spv::StorageClass::Output)) {
           output_pointer_types[operands[0]] = operands[2];
         }
         break;
-      case spv::OpVariable: {
+      case spv::Op::OpVariable: {
         const auto pointee = output_pointer_types.find(operands[0]);
         if (pointee != output_pointer_types.end() && names[pointee->second] == "gl_PerVertex") {
           module.per_vertex = operands[1];
         }
       } break;
-      case spv::OpStore:
+      case spv::Op::OpStore:
         module.stores.emplace_back(operands[0], operands[1]);
         break;
-      case spv::OpExtInst:
+      case spv::Op::OpExtInst:
         ++module.glsl_counts[operands[3]];
         break;
       default:
@@ -162,22 +162,23 @@ Module Translate(const VertexOptions& vertex) {
 /** The divisor of a position written as (xyz / divisor, sign or W), or 0. */
 u32 PositionDivisor(const Module& module, u32 position) {
   const Instruction* construct = module.Find(position);
-  if (!construct || construct->op != spv::OpCompositeConstruct || construct->operands.size() != 4) {
+  if (!construct || construct->op != spv::Op::OpCompositeConstruct ||
+      construct->operands.size() != 4) {
     return 0;
   }
   const Instruction* xyz = module.Find(construct->operands[2]);
   const Instruction* w = module.Find(construct->operands[3]);
-  if (!xyz || xyz->op != spv::OpFDiv || !w || w->op != spv::OpSelect) {
+  if (!xyz || xyz->op != spv::Op::OpFDiv || !w || w->op != spv::Op::OpSelect) {
     return 0;
   }
   const Instruction* smear = module.Find(xyz->operands[3]);
-  if (!smear || smear->op != spv::OpCompositeConstruct || smear->operands.size() != 5 ||
+  if (!smear || smear->op != spv::Op::OpCompositeConstruct || smear->operands.size() != 5 ||
       smear->operands[2] != smear->operands[3] || smear->operands[2] != smear->operands[4]) {
     return 0;
   }
   // Selects |W| or 1.
   const Instruction* divisor = module.Find(smear->operands[2]);
-  return divisor && divisor->op == spv::OpSelect ? smear->operands[2] : 0;
+  return divisor && divisor->op == spv::Op::OpSelect ? smear->operands[2] : 0;
 }
 
 bool PerspectiveCorrectionDisabled(bool register_bit, u32 interpolator_mask) {
@@ -224,7 +225,7 @@ REX_TEST_CASE("persp_corr_dis divides the position and the clip distances by |W|
   CHECK(PositionDivisor(module, positions[1]) == 0);
   const Instruction* w_scaled = module.Find(module.Find(divisor)->operands[2]);
   REQUIRE(w_scaled != nullptr);
-  CHECK(w_scaled->op == spv::OpLogicalAnd);
+  CHECK(w_scaled->op == spv::Op::OpLogicalAnd);
 
   // 4 user clip planes, each written, then divided by the same divisor.
   for (u32 i = 0; i < 4; ++i) {
@@ -233,11 +234,11 @@ REX_TEST_CASE("persp_corr_dis divides the position and the clip distances by |W|
     REQUIRE(distances.size() == 2);
     const Instruction* divide = module.Find(distances[1]);
     REQUIRE(divide != nullptr);
-    CHECK(divide->op == spv::OpFDiv);
+    CHECK(divide->op == spv::Op::OpFDiv);
     CHECK(divide->operands[3] == divisor);
     const Instruction* load = module.Find(divide->operands[2]);
     REQUIRE(load != nullptr);
-    CHECK(load->op == spv::OpLoad);
+    CHECK(load->op == spv::Op::OpLoad);
     CHECK(module.PerVertexIndices(load->operands[2]) == std::vector<u32>{1, i});
   }
 
@@ -263,7 +264,7 @@ REX_TEST_CASE("persp_corr_dis leaves the cull distances", "[gpu]") {
     CAPTURE(i);
     const std::vector<u32> distances = module.Stores({1, i});
     REQUIRE(distances.size() == 1);
-    CHECK(module.Find(distances[0])->op != spv::OpFDiv);
+    CHECK(module.Find(distances[0])->op != spv::Op::OpFDiv);
   }
 }
 

@@ -42,7 +42,7 @@ using Modification = SPIRVShaderTranslator::Modification;
 
 /** A SPIR-V instruction: its opcode and the words after the opcode word. */
 struct Instruction {
-  spv::Op op = spv::OpNop;
+  spv::Op op = spv::Op::OpNop;
   std::vector<u32> operands;
 };
 
@@ -58,7 +58,7 @@ struct Module {
     for (const auto& [id, variable_name] : names) {
       const auto result = results.find(id);
       if (variable_name == name && result != results.end() &&
-          result->second.op == spv::OpVariable) {
+          result->second.op == spv::Op::OpVariable) {
         return id;
       }
     }
@@ -68,7 +68,7 @@ struct Module {
   /** Value of a 32-bit OpConstant, or UINT32_MAX for anything else. */
   u32 Constant(u32 id) const {
     const auto result = results.find(id);
-    return result != results.end() && result->second.op == spv::OpConstant
+    return result != results.end() && result->second.op == spv::Op::OpConstant
                ? result->second.operands[2]
                : UINT32_MAX;
   }
@@ -76,7 +76,7 @@ struct Module {
   /** Opcode of the instruction defining the ID. */
   spv::Op Op(u32 id) const {
     const auto result = results.find(id);
-    return result != results.end() ? result->second.op : spv::OpNop;
+    return result != results.end() ? result->second.op : spv::Op::OpNop;
   }
 
   /** Values stored to xe_var_registers[index].component. */
@@ -85,7 +85,7 @@ struct Module {
     std::vector<u32> values;
     for (const auto& [pointer, value] : stores) {
       const auto chain = results.find(pointer);
-      if (chain == results.end() || chain->second.op != spv::OpAccessChain) {
+      if (chain == results.end() || chain->second.op != spv::Op::OpAccessChain) {
         continue;
       }
       // Result type, result, base, then the indices.
@@ -101,11 +101,11 @@ struct Module {
   /** Whether the value is OpConvertUToF of the uint masked with 0xFFFFFF. */
   bool IsMasked24BitFloat(u32 value) const {
     const auto convert = results.find(value);
-    if (convert == results.end() || convert->second.op != spv::OpConvertUToF) {
+    if (convert == results.end() || convert->second.op != spv::Op::OpConvertUToF) {
       return false;
     }
     const auto mask = results.find(convert->second.operands[2]);
-    return mask != results.end() && mask->second.op == spv::OpBitwiseAnd &&
+    return mask != results.end() && mask->second.op == spv::Op::OpBitwiseAnd &&
            (Constant(mask->second.operands[2]) == 0xFFFFFF ||
             Constant(mask->second.operands[3]) == 0xFFFFFF);
   }
@@ -120,10 +120,10 @@ Module Parse(const std::vector<u32>& words) {
                                 words.begin() + static_cast<std::ptrdiff_t>(i + (words[i] >> 16)));
     bool has_result_type = false, has_result = false;
     spv::HasResultAndType(instruction.op, &has_result, &has_result_type);
-    if (instruction.op == spv::OpName) {
+    if (instruction.op == spv::Op::OpName) {
       module.names[instruction.operands[0]] =
           reinterpret_cast<const char*>(instruction.operands.data() + 1);
-    } else if (instruction.op == spv::OpStore) {
+    } else if (instruction.op == spv::Op::OpStore) {
       module.stores.emplace_back(instruction.operands[0], instruction.operands[1]);
     }
     if (has_result) {
@@ -218,7 +218,7 @@ REX_TEST_CASE("Vertex shaders write the 24-bit vertex index to r2.x with gen_ind
     const std::vector<u32> r0_stores = module.RegisterComponentStores(0, 0);
     REQUIRE(r0_stores.size() == store_count);
     for (const u32 value : r0_stores) {
-      CHECK(module.Op(value) == spv::OpConvertUToF);
+      CHECK(module.Op(value) == spv::Op::OpConvertUToF);
       CHECK_FALSE(module.IsMasked24BitFloat(value));
     }
 

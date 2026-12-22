@@ -300,24 +300,14 @@ endif ()
 #=============================================================================
 # glslang/SPIRV - SPIR-V code generation for shader translation
 set(ENABLE_GLSLANG_BINARIES OFF)
-set(ENABLE_SPVREMAPPER OFF)
 set(ENABLE_HLSL OFF)
 set(ENABLE_OPT OFF)
-set(BUILD_TESTING OFF)
-set(SKIP_GLSLANG_INSTALL ON)
 # Enable RTTI for spv::Builder inheritance in SpirvBuilder
 set(ENABLE_RTTI ON)
 
-# Older glslang versions declare an outdated cmake_minimum_required
-block()
-set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
-# glslang sets CMAKE_INSTALL_PREFIX to the relative folder "install" in the cache on Windows when
-# the prefix is the default. In a project that builds the SDK from source that changes the
-# project's own cache, so the next configure sees a relative prefix.
-set(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT OFF)
 add_subdirectory(glslang)
-endblock()
-foreach (glslang_target glslang MachineIndependent GenericCodeGen OSDependent SPIRV)
+foreach (glslang_target glslang MachineIndependent GenericCodeGen OSDependent SPIRV
+                        glslang-default-resource-limits)
   if (TARGET ${glslang_target})
     target_compile_options(${glslang_target} PRIVATE -w)
     set_target_properties(${glslang_target} PROPERTIES SYSTEM ON)
@@ -325,10 +315,6 @@ foreach (glslang_target glslang MachineIndependent GenericCodeGen OSDependent SP
 endforeach ()
 # glslang sets the FOLDER of its targets itself, which replaces the folder set above
 rexglue_set_folder_recursive(${CMAKE_CURRENT_SOURCE_DIR}/glslang "thirdparty/glslang")
-# Create alias for older glslang versions that don't provide it
-if (NOT TARGET glslang::SPIRV)
-  add_library(glslang::SPIRV ALIAS SPIRV)
-endif ()
 
 #=============================================================================
 # Catch2 - Test framework (only when tests are enabled, not part of SDK install)

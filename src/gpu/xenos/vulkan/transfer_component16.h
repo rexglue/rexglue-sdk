@@ -34,8 +34,8 @@ inline spv::Id UnpackTransferDest16Component(SPIRVBuilder& builder, spv::Id ext_
   spv::Id const_uint_16 = builder.makeUintConstant(16);
   spv::Id component_offset = component_index & 1 ? const_uint_16 : builder.makeUintConstant(0);
   if (dest_is_uint) {
-    return builder.createTriOp(spv::OpBitFieldUExtract, type_uint, packed_word, component_offset,
-                               const_uint_16);
+    return builder.createTriOp(spv::Op::OpBitFieldUExtract, type_uint, packed_word,
+                               component_offset, const_uint_16);
   }
   if (dest_is_float16) {
     spv::Id component_pair =
@@ -45,13 +45,13 @@ inline spv::Id UnpackTransferDest16Component(SPIRVBuilder& builder, spv::Id ext_
   }
   // The base of OpBitFieldSExtract has the result type.
   spv::Id component_snorm =
-      builder.createTriOp(spv::OpBitFieldSExtract, type_int,
-                          builder.createUnaryOp(spv::OpBitcast, type_int, packed_word),
+      builder.createTriOp(spv::Op::OpBitFieldSExtract, type_int,
+                          builder.createUnaryOp(spv::Op::OpBitcast, type_int, packed_word),
                           component_offset, const_uint_16);
-  spv::Id component_float =
-      builder.createBinOp(spv::OpFMul, type_float,
-                          builder.createUnaryOp(spv::OpConvertSToF, type_float, component_snorm),
-                          builder.makeFloatConstant(1.0f / 32767.0f));
+  spv::Id component_float = builder.createBinOp(
+      spv::Op::OpFMul, type_float,
+      builder.createUnaryOp(spv::Op::OpConvertSToF, type_float, component_snorm),
+      builder.makeFloatConstant(1.0f / 32767.0f));
   return builder.CreateTriBuiltinCall(type_float, ext_inst_glsl_std_450, GLSLstd450NClamp,
                                       component_float, builder.makeFloatConstant(-1.0f),
                                       builder.makeFloatConstant(1.0f));

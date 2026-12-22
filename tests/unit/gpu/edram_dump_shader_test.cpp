@@ -72,7 +72,7 @@ EDRAMDumpShaderKey DepthKey(xenos::DepthRenderTargetFormat format,
 std::set<u32> Constants(const std::vector<u32>& words) {
   std::set<u32> constants;
   for (const Instruction& instruction : Parse(words)) {
-    if (instruction.op == spv::OpConstant && instruction.operands.size() == 3) {
+    if (instruction.op == spv::Op::OpConstant && instruction.operands.size() == 3) {
       constants.insert(instruction.operands[2]);
     }
   }
@@ -83,7 +83,7 @@ std::set<u32> Constants(const std::vector<u32>& words) {
 std::multiset<u32> Decorations(const std::vector<u32>& words, spv::Decoration decoration) {
   std::multiset<u32> values;
   for (const Instruction& instruction : Parse(words)) {
-    if (instruction.op == spv::OpDecorate && instruction.operands.size() == 3 &&
+    if (instruction.op == spv::Op::OpDecorate && instruction.operands.size() == 3 &&
         instruction.operands[1] == static_cast<u32>(decoration)) {
       values.insert(instruction.operands[2]);
     }
@@ -96,13 +96,13 @@ std::vector<spv::Op> ImageComponentTypes(const std::vector<u32>& words) {
   std::vector<Instruction> instructions = Parse(words);
   std::map<u32, spv::Op> scalar_types;
   for (const Instruction& instruction : instructions) {
-    if (instruction.op == spv::OpTypeInt || instruction.op == spv::OpTypeFloat) {
+    if (instruction.op == spv::Op::OpTypeInt || instruction.op == spv::Op::OpTypeFloat) {
       scalar_types[instruction.operands[0]] = instruction.op;
     }
   }
   std::vector<spv::Op> component_types;
   for (const Instruction& instruction : instructions) {
-    if (instruction.op == spv::OpTypeImage) {
+    if (instruction.op == spv::Op::OpTypeImage) {
       component_types.push_back(scalar_types.at(instruction.operands[1]));
     }
   }
@@ -140,11 +140,11 @@ void CheckComputeModule(const std::vector<u32>& words, u32 group_x = 0, u32 grou
   CHECK(words[1] == 0x00010000);
   u32 entry_points = 0, local_sizes = 0;
   for (const Instruction& instruction : Parse(words)) {
-    if (instruction.op == spv::OpEntryPoint) {
+    if (instruction.op == spv::Op::OpEntryPoint) {
       ++entry_points;
-      CHECK(instruction.operands[0] == static_cast<u32>(spv::ExecutionModelGLCompute));
-    } else if (instruction.op == spv::OpExecutionMode &&
-               instruction.operands[1] == static_cast<u32>(spv::ExecutionModeLocalSize)) {
+      CHECK(instruction.operands[0] == static_cast<u32>(spv::ExecutionModel::GLCompute));
+    } else if (instruction.op == spv::Op::OpExecutionMode &&
+               instruction.operands[1] == static_cast<u32>(spv::ExecutionMode::LocalSize)) {
       ++local_sizes;
       REQUIRE(instruction.operands.size() == 5);
       CHECK(instruction.operands[2] == group_x);
@@ -199,16 +199,17 @@ TEST_CASE("EDRAM dump shader binds the descriptor sets it is given", "[gpu]") {
 
   std::vector<u32> color =
       BuildEDRAMDumpShaderSPIRV(ColorKey(xenos::ColorRenderTargetFormat::k_8_8_8_8), options);
-  CHECK(Decorations(color, spv::DecorationDescriptorSet) == std::multiset<u32>{3, 5});
-  CHECK(Decorations(color, spv::DecorationBinding) == std::multiset<u32>{0, 0});
-  CHECK(ImageComponentTypes(color) == std::vector<spv::Op>{spv::OpTypeFloat});
+  CHECK(Decorations(color, spv::Decoration::DescriptorSet) == std::multiset<u32>{3, 5});
+  CHECK(Decorations(color, spv::Decoration::Binding) == std::multiset<u32>{0, 0});
+  CHECK(ImageComponentTypes(color) == std::vector<spv::Op>{spv::Op::OpTypeFloat});
 
   // Depth adds the stencil at binding 1 of the source set.
   std::vector<u32> depth =
       BuildEDRAMDumpShaderSPIRV(DepthKey(xenos::DepthRenderTargetFormat::kD24S8), options);
-  CHECK(Decorations(depth, spv::DecorationDescriptorSet) == std::multiset<u32>{3, 5, 5});
-  CHECK(Decorations(depth, spv::DecorationBinding) == std::multiset<u32>{0, 0, 1});
-  CHECK(ImageComponentTypes(depth) == std::vector<spv::Op>{spv::OpTypeFloat, spv::OpTypeInt});
+  CHECK(Decorations(depth, spv::Decoration::DescriptorSet) == std::multiset<u32>{3, 5, 5});
+  CHECK(Decorations(depth, spv::Decoration::Binding) == std::multiset<u32>{0, 0, 1});
+  CHECK(ImageComponentTypes(depth) ==
+        std::vector<spv::Op>{spv::Op::OpTypeFloat, spv::Op::OpTypeInt});
 }
 
 TEST_CASE("EDRAM dump shader push constants are pitches then offsets", "[gpu]") {
@@ -216,8 +217,8 @@ TEST_CASE("EDRAM dump shader push constants are pitches then offsets", "[gpu]") 
       ColorKey(xenos::ColorRenderTargetFormat::k_8_8_8_8), EDRAMDumpShaderOptions());
   std::map<u32, std::map<u32, u32>> member_offsets;
   for (const Instruction& instruction : Parse(words)) {
-    if (instruction.op == spv::OpMemberDecorate && instruction.operands.size() == 4 &&
-        instruction.operands[2] == static_cast<u32>(spv::DecorationOffset)) {
+    if (instruction.op == spv::Op::OpMemberDecorate && instruction.operands.size() == 4 &&
+        instruction.operands[2] == static_cast<u32>(spv::Decoration::Offset)) {
       member_offsets[instruction.operands[0]][instruction.operands[1]] = instruction.operands[3];
     }
   }
@@ -238,7 +239,7 @@ TEST_CASE("EDRAM dump shader stores 64bpp formats as sample pairs", "[gpu]") {
   EDRAMDumpShaderOptions options;
   auto stride = [&](EDRAMDumpShaderKey key) {
     std::multiset<u32> strides =
-        Decorations(BuildEDRAMDumpShaderSPIRV(key, options), spv::DecorationArrayStride);
+        Decorations(BuildEDRAMDumpShaderSPIRV(key, options), spv::Decoration::ArrayStride);
     REQUIRE(strides.size() == 1);
     return *strides.begin();
   };
@@ -287,18 +288,18 @@ TEST_CASE("EDRAM dump shader samples a uint source only for uint color views", "
   options.source_is_uint = true;
   CHECK(ImageComponentTypes(BuildEDRAMDumpShaderSPIRV(
             ColorKey(xenos::ColorRenderTargetFormat::k_32_FLOAT), options)) ==
-        std::vector<spv::Op>{spv::OpTypeInt});
+        std::vector<spv::Op>{spv::Op::OpTypeInt});
   // Formats packed from normalized or 7e3 values never sample an integer view.
   CHECK(ImageComponentTypes(BuildEDRAMDumpShaderSPIRV(
             ColorKey(xenos::ColorRenderTargetFormat::k_8_8_8_8), options)) ==
-        std::vector<spv::Op>{spv::OpTypeFloat});
+        std::vector<spv::Op>{spv::Op::OpTypeFloat});
   CHECK(ImageComponentTypes(BuildEDRAMDumpShaderSPIRV(
             ColorKey(xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT), options)) ==
-        std::vector<spv::Op>{spv::OpTypeFloat});
+        std::vector<spv::Op>{spv::Op::OpTypeFloat});
   // Depth is always sampled as float with a uint stencil.
   CHECK(ImageComponentTypes(
             BuildEDRAMDumpShaderSPIRV(DepthKey(xenos::DepthRenderTargetFormat::kD24S8), options)) ==
-        std::vector<spv::Op>{spv::OpTypeFloat, spv::OpTypeInt});
+        std::vector<spv::Op>{spv::Op::OpTypeFloat, spv::Op::OpTypeInt});
 }
 
 TEST_CASE("EDRAM dump shader options affect only the keys they apply to", "[gpu]") {
@@ -400,8 +401,8 @@ TEST_CASE("EDRAM direct resolve shader stores 16-byte blocks to the destination 
                                  ColorKey(xenos::ColorRenderTargetFormat::k_32_32_FLOAT),
                                  DepthKey(xenos::DepthRenderTargetFormat::kD24FS8)}) {
     std::vector<u32> words = BuildEDRAMDumpShaderSPIRV(Direct(key), options);
-    CHECK(Decorations(words, spv::DecorationArrayStride) == std::multiset<u32>{16});
-    std::multiset<u32> sets = Decorations(words, spv::DecorationDescriptorSet);
+    CHECK(Decorations(words, spv::Decoration::ArrayStride) == std::multiset<u32>{16});
+    std::multiset<u32> sets = Decorations(words, spv::Decoration::DescriptorSet);
     CHECK(sets.count(2) == 1);
     CHECK(sets.count(4) == (key.is_depth ? 2u : 1u));
   }
@@ -423,8 +424,8 @@ TEST_CASE("EDRAM dump and direct resolve shaders share every push constant offse
     std::vector<u32> words = BuildEDRAMDumpShaderSPIRV(key, EDRAMDumpShaderOptions());
     std::map<u32, std::map<u32, u32>> member_offsets;
     for (const Instruction& instruction : Parse(words)) {
-      if (instruction.op == spv::OpMemberDecorate && instruction.operands.size() == 4 &&
-          instruction.operands[2] == static_cast<u32>(spv::DecorationOffset)) {
+      if (instruction.op == spv::Op::OpMemberDecorate && instruction.operands.size() == 4 &&
+          instruction.operands[2] == static_cast<u32>(spv::Decoration::Offset)) {
         member_offsets[instruction.operands[0]][instruction.operands[1]] = instruction.operands[3];
       }
     }

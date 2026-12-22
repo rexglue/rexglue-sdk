@@ -110,7 +110,7 @@ spv::Id BuildPrimitiveCullCondition(SPIRVBuilder& builder, u32 distance_first, u
       spv::Id cull_distance_is_negative = is_negative(i, j);
       if (distance_cull_condition != spv::NoResult) {
         distance_cull_condition = builder.createBinOp(
-            spv::OpLogicalAnd, type_bool, distance_cull_condition, cull_distance_is_negative);
+            spv::Op::OpLogicalAnd, type_bool, distance_cull_condition, cull_distance_is_negative);
       } else {
         distance_cull_condition = cull_distance_is_negative;
       }
@@ -119,8 +119,8 @@ spv::Id BuildPrimitiveCullCondition(SPIRVBuilder& builder, u32 distance_first, u
       continue;
     }
     if (cull_condition != spv::NoResult) {
-      cull_condition =
-          builder.createBinOp(spv::OpLogicalOr, type_bool, cull_condition, distance_cull_condition);
+      cull_condition = builder.createBinOp(spv::Op::OpLogicalOr, type_bool, cull_condition,
+                                           distance_cull_condition);
     } else {
       cull_condition = distance_cull_condition;
     }

@@ -63,9 +63,9 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
 
   SPIRVBuilder builder(spv::Spv_1_0, (SPIRVShaderTranslator::kSPIRVMagicToolID << 16) | 1, nullptr);
   spv::Id ext_inst_glsl_std_450 = builder.import("GLSL.std.450");
-  builder.addCapability(spv::CapabilityShader);
-  builder.setMemoryModel(spv::AddressingModelLogical, spv::MemoryModelGLSL450);
-  builder.setSource(spv::SourceLanguageUnknown, 0);
+  builder.addCapability(spv::Capability::Shader);
+  builder.setMemoryModel(spv::AddressingModel::Logical, spv::MemoryModel::GLSL450);
+  builder.setSource(spv::SourceLanguage::Unknown, 0);
 
   spv::Id type_void = builder.makeVoidType();
   spv::Id type_int = builder.makeIntType(32);
@@ -85,53 +85,54 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
   id_vector_temp.push_back(builder.makeRuntimeArray(
       key.direct_resolve ? type_uint4 : (format_is_64bpp ? type_uint2 : type_uint)));
   // Storage buffers use std430 packing, so there is no vec4 padding.
-  builder.addDecoration(id_vector_temp.back(), spv::DecorationArrayStride,
+  builder.addDecoration(id_vector_temp.back(), spv::Decoration::ArrayStride,
                         key.direct_resolve
                             ? static_cast<int>(sizeof(u32) * 4)
                             : static_cast<int>(sizeof(u32) << static_cast<u32>(format_is_64bpp)));
   spv::Id type_dest =
-      builder.makeStructType(id_vector_temp, key.direct_resolve ? "XeResolveDest" : "XeEdram");
+      builder.makeStructType(id_vector_temp, {}, key.direct_resolve ? "XeResolveDest" : "XeEdram");
   builder.addMemberName(type_dest, 0, key.direct_resolve ? "resolve_dest" : "edram");
-  builder.addMemberDecoration(type_dest, 0, spv::DecorationNonReadable);
-  builder.addMemberDecoration(type_dest, 0, spv::DecorationOffset, 0);
+  builder.addMemberDecoration(type_dest, 0, spv::Decoration::NonReadable);
+  builder.addMemberDecoration(type_dest, 0, spv::Decoration::Offset, 0);
   // BufferBlock rather than Block, as SPIR-V 1.0 is generated.
-  builder.addDecoration(type_dest, spv::DecorationBufferBlock);
+  builder.addDecoration(type_dest, spv::Decoration::BufferBlock);
   // Uniform rather than StorageBuffer, as SPIR-V 1.0 is generated.
   spv::Id dest_buffer =
-      builder.createVariable(spv::NoPrecision, spv::StorageClassUniform, type_dest,
+      builder.createVariable(spv::NoPrecision, spv::StorageClass::Uniform, type_dest,
                              key.direct_resolve ? "xe_resolve_dest" : "xe_edram");
-  builder.addDecoration(dest_buffer, spv::DecorationDescriptorSet,
+  builder.addDecoration(dest_buffer, spv::Decoration::DescriptorSet,
                         static_cast<int>(options.descriptor_set_dest));
-  builder.addDecoration(dest_buffer, spv::DecorationBinding, 0);
+  builder.addDecoration(dest_buffer, spv::Decoration::Binding, 0);
   bool source_is_multisampled = key.msaa_samples != xenos::MSAASamples::k1X;
   bool source_is_uint =
       !key.is_depth && options.source_is_uint && IsUintSourceFormat(key.GetColorFormat());
   spv::Id source_component_type = source_is_uint ? type_uint : type_float;
   spv::Id source_texture = builder.createVariable(
-      spv::NoPrecision, spv::StorageClassUniformConstant,
-      builder.makeImageType(source_component_type, spv::Dim2D, false, false, source_is_multisampled,
-                            1, spv::ImageFormatUnknown),
+      spv::NoPrecision, spv::StorageClass::UniformConstant,
+      builder.makeImageType(source_component_type, spv::Dim::Dim2D, false, false,
+                            source_is_multisampled, 1, spv::ImageFormat::Unknown, ""),
       "xe_edram_dump_source");
-  builder.addDecoration(source_texture, spv::DecorationDescriptorSet,
+  builder.addDecoration(source_texture, spv::Decoration::DescriptorSet,
                         static_cast<int>(options.descriptor_set_source));
-  builder.addDecoration(source_texture, spv::DecorationBinding, 0);
+  builder.addDecoration(source_texture, spv::Decoration::Binding, 0);
   spv::Id source_stencil_texture = spv::NoResult;
   if (key.is_depth) {
     source_stencil_texture = builder.createVariable(
-        spv::NoPrecision, spv::StorageClassUniformConstant,
-        builder.makeImageType(type_uint, spv::Dim2D, false, false, source_is_multisampled, 1,
-                              spv::ImageFormatUnknown),
+        spv::NoPrecision, spv::StorageClass::UniformConstant,
+        builder.makeImageType(type_uint, spv::Dim::Dim2D, false, false, source_is_multisampled, 1,
+                              spv::ImageFormat::Unknown, ""),
         "xe_edram_dump_stencil");
-    builder.addDecoration(source_stencil_texture, spv::DecorationDescriptorSet,
+    builder.addDecoration(source_stencil_texture, spv::Decoration::DescriptorSet,
                           static_cast<int>(options.descriptor_set_source));
-    builder.addDecoration(source_stencil_texture, spv::DecorationBinding, 1);
+    builder.addDecoration(source_stencil_texture, spv::Decoration::Binding, 1);
   }
   id_vector_temp.clear();
   id_vector_temp.reserve(kEDRAMDumpShaderPushConstantCount);
   for (u32 i = 0; i < kEDRAMDumpShaderPushConstantCount; ++i) {
     id_vector_temp.push_back(type_uint);
   }
-  spv::Id type_push_constants = builder.makeStructType(id_vector_temp, "XeEdramDumpPushConstants");
+  spv::Id type_push_constants =
+      builder.makeStructType(id_vector_temp, {}, "XeEdramDumpPushConstants");
   // The direct resolve constants are declared but unused in the dumps, for one layout for both.
   static const char* const kPushConstantNames[] = {
       "pitches",
@@ -148,24 +149,25 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
                 "Every push constant needs a name");
   for (u32 i = 0; i < kEDRAMDumpShaderPushConstantCount; ++i) {
     builder.addMemberName(type_push_constants, static_cast<int>(i), kPushConstantNames[i]);
-    builder.addMemberDecoration(type_push_constants, i, spv::DecorationOffset,
+    builder.addMemberDecoration(type_push_constants, i, spv::Decoration::Offset,
                                 static_cast<int>(sizeof(u32) * i));
   }
-  builder.addDecoration(type_push_constants, spv::DecorationBlock);
+  builder.addDecoration(type_push_constants, spv::Decoration::Block);
   spv::Id push_constants =
-      builder.createVariable(spv::NoPrecision, spv::StorageClassPushConstant, type_push_constants,
+      builder.createVariable(spv::NoPrecision, spv::StorageClass::PushConstant, type_push_constants,
                              "xe_edram_dump_push_constants");
 
   spv::Id input_global_invocation_id = builder.createVariable(
-      spv::NoPrecision, spv::StorageClassInput, type_uint3, "gl_GlobalInvocationID");
-  builder.addDecoration(input_global_invocation_id, spv::DecorationBuiltIn,
-                        spv::BuiltInGlobalInvocationId);
+      spv::NoPrecision, spv::StorageClass::Input, type_uint3, "gl_GlobalInvocationID");
+  builder.addDecoration(input_global_invocation_id, spv::Decoration::BuiltIn,
+                        static_cast<int>(spv::BuiltIn::GlobalInvocationId));
 
   std::vector<spv::Id> main_param_types;
   std::vector<std::vector<spv::Decoration>> main_precisions;
   spv::Block* main_entry;
-  spv::Function* main_function = builder.makeFunctionEntry(
-      spv::NoPrecision, type_void, "main", main_param_types, main_precisions, &main_entry);
+  spv::Function* main_function =
+      builder.makeFunctionEntry(spv::NoPrecision, type_void, "main", spv::LinkageType::Max,
+                                main_param_types, main_precisions, &main_entry);
 
   spv::Id global_invocation_id = builder.createLoad(input_global_invocation_id, spv::NoPrecision);
   spv::Id const_uint_0 = builder.makeUintConstant(0);
@@ -181,36 +183,36 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
                                             linear, const_float_0, const_float_1);
     }
     spv::Id is_piece_at_least_3 =
-        builder.createBinOp(spv::OpFOrdGreaterThanEqual, builder.makeBoolType(), linear,
+        builder.createBinOp(spv::Op::OpFOrdGreaterThanEqual, builder.makeBoolType(), linear,
                             builder.makeFloatConstant(512.0f / 1023.0f));
-    spv::Id scale_3_or_2 = builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_3,
+    spv::Id scale_3_or_2 = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_3,
                                                builder.makeFloatConstant(1023.0f / 8.0f),
                                                builder.makeFloatConstant(1023.0f / 4.0f));
-    spv::Id offset_3_or_2 = builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_3,
+    spv::Id offset_3_or_2 = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_3,
                                                 builder.makeFloatConstant(128.0f / 255.0f),
                                                 builder.makeFloatConstant(64.0f / 255.0f));
     spv::Id is_piece_at_least_1 =
-        builder.createBinOp(spv::OpFOrdGreaterThanEqual, builder.makeBoolType(), linear,
+        builder.createBinOp(spv::Op::OpFOrdGreaterThanEqual, builder.makeBoolType(), linear,
                             builder.makeFloatConstant(64.0f / 1023.0f));
-    spv::Id scale_1_or_0 = builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_1,
+    spv::Id scale_1_or_0 = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_1,
                                                builder.makeFloatConstant(1023.0f / 2.0f),
                                                builder.makeFloatConstant(1023.0f));
     spv::Id offset_1_or_0 =
-        builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_1,
+        builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_1,
                             builder.makeFloatConstant(32.0f / 255.0f), const_float_0);
     spv::Id is_piece_at_least_2 =
-        builder.createBinOp(spv::OpFOrdGreaterThanEqual, builder.makeBoolType(), linear,
+        builder.createBinOp(spv::Op::OpFOrdGreaterThanEqual, builder.makeBoolType(), linear,
                             builder.makeFloatConstant(128.0f / 1023.0f));
-    spv::Id scale = builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_2,
+    spv::Id scale = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_2,
                                         scale_3_or_2, scale_1_or_0);
-    spv::Id offset = builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_2,
+    spv::Id offset = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_2,
                                          offset_3_or_2, offset_1_or_0);
     return builder.createBinOp(
-        spv::OpFAdd, type_float,
-        builder.createBinOp(spv::OpFMul, type_float,
+        spv::Op::OpFAdd, type_float,
+        builder.createBinOp(spv::Op::OpFMul, type_float,
                             builder.CreateUnaryBuiltinCall(
                                 type_float, ext_inst_glsl_std_450, GLSLstd450Trunc,
-                                builder.createBinOp(spv::OpFMul, type_float, linear, scale)),
+                                builder.createBinOp(spv::Op::OpFMul, type_float, linear, scale)),
                             builder.makeFloatConstant(1.0f / 255.0f)),
         offset);
   };
@@ -225,7 +227,7 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
       spv::Id packed_half = builder.CreateUnaryBuiltinCall(
           type_uint, ext_inst_glsl_std_450, GLSLstd450PackHalf2x16,
           builder.createCompositeConstruct(builder.makeVectorType(type_float, 2), id_vector_temp));
-      return builder.createTriOp(spv::OpBitFieldUExtract, type_uint, packed_half, const_uint_0,
+      return builder.createTriOp(spv::Op::OpBitFieldUExtract, type_uint, packed_half, const_uint_0,
                                  const_uint_16);
     }
     spv::Id component_clamped =
@@ -233,17 +235,18 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
                                      const_float_minus_1, const_float_1);
     spv::Id component_rounded = builder.CreateUnaryBuiltinCall(
         type_float, ext_inst_glsl_std_450, GLSLstd450RoundEven,
-        builder.createBinOp(spv::OpFMul, type_float, component_clamped, const_float_32767));
+        builder.createBinOp(spv::Op::OpFMul, type_float, component_clamped, const_float_32767));
     spv::Id component_snorm =
-        builder.createUnaryOp(spv::OpConvertFToS, type_int, component_rounded);
-    return builder.createTriOp(spv::OpBitFieldUExtract, type_uint,
-                               builder.createUnaryOp(spv::OpBitcast, type_uint, component_snorm),
-                               const_uint_0, const_uint_16);
+        builder.createUnaryOp(spv::Op::OpConvertFToS, type_int, component_rounded);
+    return builder.createTriOp(
+        spv::Op::OpBitFieldUExtract, type_uint,
+        builder.createUnaryOp(spv::Op::OpBitcast, type_uint, component_snorm), const_uint_0,
+        const_uint_16);
   };
   auto pack_dump_source16_pair_to_uint32 = [&](spv::Id component_0,
                                                spv::Id component_1) -> spv::Id {
     return builder.CreateQuadOp(
-        spv::OpBitFieldInsert, type_uint, pack_dump_source16_component_to_uint(component_0),
+        spv::Op::OpBitFieldInsert, type_uint, pack_dump_source16_component_to_uint(component_0),
         pack_dump_source16_component_to_uint(component_1), const_uint_16, const_uint_16);
   };
   // Loads one source sample and packs it into one or two dwords in the render target's EDRAM
@@ -253,35 +256,35 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
     spv::Builder::TextureParameters source_texture_parameters = {};
     source_texture_parameters.sampler = builder.createLoad(source_texture, spv::NoPrecision);
     id_vector_temp.clear();
-    id_vector_temp.push_back(builder.createUnaryOp(spv::OpBitcast, type_int, source_pixel_x));
-    id_vector_temp.push_back(builder.createUnaryOp(spv::OpBitcast, type_int, source_pixel_y));
+    id_vector_temp.push_back(builder.createUnaryOp(spv::Op::OpBitcast, type_int, source_pixel_x));
+    id_vector_temp.push_back(builder.createUnaryOp(spv::Op::OpBitcast, type_int, source_pixel_y));
     source_texture_parameters.coords = builder.createCompositeConstruct(type_int2, id_vector_temp);
     if (source_is_multisampled) {
       source_texture_parameters.sample =
-          builder.createUnaryOp(spv::OpBitcast, type_int, source_sample_id);
+          builder.createUnaryOp(spv::Op::OpBitcast, type_int, source_sample_id);
     } else {
       source_texture_parameters.lod = builder.makeIntConstant(0);
     }
     spv::Id source_vec4 = builder.createTextureCall(
         spv::NoPrecision, builder.makeVectorType(source_component_type, 4), false, true, false,
-        false, false, source_texture_parameters, spv::ImageOperandsMaskNone);
+        false, false, source_texture_parameters, spv::ImageOperandsMask::MaskNone);
     if (key.is_depth) {
       source_texture_parameters.sampler =
           builder.createLoad(source_stencil_texture, spv::NoPrecision);
       spv::Id source_stencil = builder.createCompositeExtract(
           builder.createTextureCall(spv::NoPrecision, builder.makeVectorType(type_uint, 4), false,
                                     true, false, false, false, source_texture_parameters,
-                                    spv::ImageOperandsMaskNone),
+                                    spv::ImageOperandsMask::MaskNone),
           type_uint, 0);
       spv::Id source_depth32 = builder.createCompositeExtract(source_vec4, type_float, 0);
       switch (key.GetDepthFormat()) {
         case xenos::DepthRenderTargetFormat::kD24S8: {
           // Nearest even rounding, as +0.5 with truncation makes black red in a clear shader.
           packed[0] = builder.createUnaryOp(
-              spv::OpConvertFToU, type_uint,
+              spv::Op::OpConvertFToU, type_uint,
               builder.CreateUnaryBuiltinCall(
                   type_float, ext_inst_glsl_std_450, GLSLstd450RoundEven,
-                  builder.createBinOp(spv::OpFMul, type_float, source_depth32,
+                  builder.createBinOp(spv::Op::OpFMul, type_float, source_depth32,
                                       builder.makeFloatConstant(static_cast<f32>(0xFFFFFF)))));
         } break;
         case xenos::DepthRenderTargetFormat::kD24FS8: {
@@ -289,8 +292,9 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
               builder, source_depth32, options.depth_float24_round, true, ext_inst_glsl_std_450);
         } break;
       }
-      packed[0] = builder.CreateQuadOp(spv::OpBitFieldInsert, type_uint, source_stencil, packed[0],
-                                       builder.makeUintConstant(8), builder.makeUintConstant(24));
+      packed[0] =
+          builder.CreateQuadOp(spv::Op::OpBitFieldInsert, type_uint, source_stencil, packed[0],
+                               builder.makeUintConstant(8), builder.makeUintConstant(24));
     } else {
       switch (key.GetColorFormat()) {
         case xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA: {
@@ -313,10 +317,10 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
             color_0 = id_vector_temp[0];
           }
           packed[0] = builder.createUnaryOp(
-              spv::OpConvertFToU, type_uint,
+              spv::Op::OpConvertFToU, type_uint,
               builder.createBinOp(
-                  spv::OpFAdd, type_float,
-                  builder.createBinOp(spv::OpFMul, type_float, color_0, unorm_scale),
+                  spv::Op::OpFAdd, type_float,
+                  builder.createBinOp(spv::Op::OpFMul, type_float, color_0, unorm_scale),
                   unorm_round_offset));
           spv::Id component_width = builder.makeUintConstant(8);
           for (u32 i = 1; i < 4; ++i) {
@@ -326,12 +330,12 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
               color_i = id_vector_temp[i];
             }
             packed[0] = builder.CreateQuadOp(
-                spv::OpBitFieldInsert, type_uint, packed[0],
+                spv::Op::OpBitFieldInsert, type_uint, packed[0],
                 builder.createUnaryOp(
-                    spv::OpConvertFToU, type_uint,
+                    spv::Op::OpConvertFToU, type_uint,
                     builder.createBinOp(
-                        spv::OpFAdd, type_float,
-                        builder.createBinOp(spv::OpFMul, type_float, color_i, unorm_scale),
+                        spv::Op::OpFAdd, type_float,
+                        builder.createBinOp(spv::Op::OpFMul, type_float, color_i, unorm_scale),
                         unorm_round_offset)),
                 builder.makeUintConstant(8 * i), component_width);
           }
@@ -341,10 +345,10 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
           spv::Id unorm_round_offset = builder.makeFloatConstant(0.5f);
           spv::Id unorm_scale_rgb = builder.makeFloatConstant(1023.0f);
           packed[0] = builder.createUnaryOp(
-              spv::OpConvertFToU, type_uint,
+              spv::Op::OpConvertFToU, type_uint,
               builder.createBinOp(
-                  spv::OpFAdd, type_float,
-                  builder.createBinOp(spv::OpFMul, type_float,
+                  spv::Op::OpFAdd, type_float,
+                  builder.createBinOp(spv::Op::OpFMul, type_float,
                                       builder.createCompositeExtract(source_vec4, type_float, 0),
                                       unorm_scale_rgb),
                   unorm_round_offset));
@@ -353,13 +357,13 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
           spv::Id width_a = builder.makeUintConstant(2);
           for (u32 i = 1; i < 4; ++i) {
             packed[0] = builder.CreateQuadOp(
-                spv::OpBitFieldInsert, type_uint, packed[0],
+                spv::Op::OpBitFieldInsert, type_uint, packed[0],
                 builder.createUnaryOp(
-                    spv::OpConvertFToU, type_uint,
+                    spv::Op::OpConvertFToU, type_uint,
                     builder.createBinOp(
-                        spv::OpFAdd, type_float,
+                        spv::Op::OpFAdd, type_float,
                         builder.createBinOp(
-                            spv::OpFMul, type_float,
+                            spv::Op::OpFMul, type_float,
                             builder.createCompositeExtract(source_vec4, type_float, i),
                             i == 3 ? unorm_scale_a : unorm_scale_rgb),
                         unorm_round_offset)),
@@ -375,7 +379,7 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
           spv::Id width_rgb = builder.makeUintConstant(10);
           for (u32 i = 1; i < 3; ++i) {
             packed[0] = builder.CreateQuadOp(
-                spv::OpBitFieldInsert, type_uint, packed[0],
+                spv::Op::OpBitFieldInsert, type_uint, packed[0],
                 SPIRVShaderTranslator::UnclampedFloat32To7e3(
                     builder, builder.createCompositeExtract(source_vec4, type_float, i),
                     ext_inst_glsl_std_450),
@@ -386,13 +390,14 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
               builder.createCompositeExtract(source_vec4, type_float, 3),
               builder.makeFloatConstant(0.0f), builder.makeFloatConstant(1.0f));
           packed[0] = builder.CreateQuadOp(
-              spv::OpBitFieldInsert, type_uint, packed[0],
+              spv::Op::OpBitFieldInsert, type_uint, packed[0],
               builder.createUnaryOp(
-                  spv::OpConvertFToU, type_uint,
-                  builder.createBinOp(spv::OpFAdd, type_float,
-                                      builder.createBinOp(spv::OpFMul, type_float, alpha_saturated,
-                                                          builder.makeFloatConstant(3.0f)),
-                                      builder.makeFloatConstant(0.5f))),
+                  spv::Op::OpConvertFToU, type_uint,
+                  builder.createBinOp(
+                      spv::Op::OpFAdd, type_float,
+                      builder.createBinOp(spv::Op::OpFMul, type_float, alpha_saturated,
+                                          builder.makeFloatConstant(3.0f)),
+                      builder.makeFloatConstant(0.5f))),
               builder.makeUintConstant(30), builder.makeUintConstant(2));
         } break;
         case xenos::ColorRenderTargetFormat::k_16_16:
@@ -412,7 +417,7 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
             spv::Id& packed_ref = packed[i];
             packed_ref = builder.createCompositeExtract(source_vec4, source_component_type, i);
             if (!source_is_uint) {
-              packed_ref = builder.createUnaryOp(spv::OpBitcast, type_uint, packed_ref);
+              packed_ref = builder.createUnaryOp(spv::Op::OpBitcast, type_uint, packed_ref);
             }
           }
         } break;
@@ -426,113 +431,113 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
                      options.resolution_scale_x;
     spv::Id const_tile_width = builder.makeUintConstant(tile_width);
     spv::Id rectangle_tile_index_x =
-        builder.createBinOp(spv::OpUDiv, type_uint, rectangle_sample_x, const_tile_width);
+        builder.createBinOp(spv::Op::OpUDiv, type_uint, rectangle_sample_x, const_tile_width);
     spv::Id tile_sample_x =
-        builder.createBinOp(spv::OpUMod, type_uint, rectangle_sample_x, const_tile_width);
+        builder.createBinOp(spv::Op::OpUMod, type_uint, rectangle_sample_x, const_tile_width);
     spv::Id rectangle_sample_y = builder.createCompositeExtract(global_invocation_id, type_uint, 1);
     u32 tile_height = xenos::kEDRAMTileHeightSamples * options.resolution_scale_y;
     spv::Id const_tile_height = builder.makeUintConstant(tile_height);
     spv::Id rectangle_tile_index_y =
-        builder.createBinOp(spv::OpUDiv, type_uint, rectangle_sample_y, const_tile_height);
+        builder.createBinOp(spv::Op::OpUDiv, type_uint, rectangle_sample_y, const_tile_height);
     spv::Id tile_sample_y =
-        builder.createBinOp(spv::OpUMod, type_uint, rectangle_sample_y, const_tile_height);
+        builder.createBinOp(spv::Op::OpUMod, type_uint, rectangle_sample_y, const_tile_height);
 
     id_vector_temp.clear();
     id_vector_temp.push_back(builder.makeIntConstant(kEDRAMDumpShaderPushConstantPitches));
     spv::Id pitches_constant = builder.createLoad(
-        builder.createAccessChain(spv::StorageClassPushConstant, push_constants, id_vector_temp),
+        builder.CreateAccessChain(spv::StorageClass::PushConstant, push_constants, id_vector_temp),
         spv::NoPrecision);
     spv::Id const_edram_pitch_tiles_bits = builder.makeUintConstant(xenos::kEDRAMPitchTilesBits);
     spv::Id rectangle_tile_index = builder.createBinOp(
-        spv::OpIAdd, type_uint,
+        spv::Op::OpIAdd, type_uint,
         builder.createBinOp(
-            spv::OpIMul, type_uint,
-            builder.createTriOp(spv::OpBitFieldUExtract, type_uint, pitches_constant, const_uint_0,
-                                const_edram_pitch_tiles_bits),
+            spv::Op::OpIMul, type_uint,
+            builder.createTriOp(spv::Op::OpBitFieldUExtract, type_uint, pitches_constant,
+                                const_uint_0, const_edram_pitch_tiles_bits),
             rectangle_tile_index_y),
         rectangle_tile_index_x);
     // Not wrapped yet, so the address relative to the base stays non negative after subtraction.
     id_vector_temp.clear();
     id_vector_temp.push_back(builder.makeIntConstant(kEDRAMDumpShaderPushConstantOffsets));
     spv::Id offsets_constant = builder.createLoad(
-        builder.createAccessChain(spv::StorageClassPushConstant, push_constants, id_vector_temp),
+        builder.CreateAccessChain(spv::StorageClass::PushConstant, push_constants, id_vector_temp),
         spv::NoPrecision);
     spv::Id const_edram_base_tiles_bits_plus_1 =
         builder.makeUintConstant(xenos::kEDRAMBaseTilesBits + 1);
     spv::Id edram_tile_index_non_wrapped = builder.createBinOp(
-        spv::OpIAdd, type_uint,
-        builder.createTriOp(spv::OpBitFieldUExtract, type_uint, offsets_constant, const_uint_0,
+        spv::Op::OpIAdd, type_uint,
+        builder.createTriOp(spv::Op::OpBitFieldUExtract, type_uint, offsets_constant, const_uint_0,
                             const_edram_base_tiles_bits_plus_1),
         rectangle_tile_index);
 
     spv::Id edram_sample_address = builder.createBinOp(
-        spv::OpIAdd, type_uint,
+        spv::Op::OpIAdd, type_uint,
         builder.createBinOp(
-            spv::OpIMul, type_uint, builder.makeUintConstant(tile_width * tile_height),
-            builder.createBinOp(spv::OpBitwiseAnd, type_uint, edram_tile_index_non_wrapped,
+            spv::Op::OpIMul, type_uint, builder.makeUintConstant(tile_width * tile_height),
+            builder.createBinOp(spv::Op::OpBitwiseAnd, type_uint, edram_tile_index_non_wrapped,
                                 builder.makeUintConstant(xenos::kEDRAMTileCount - 1))),
         builder.createBinOp(
-            spv::OpIAdd, type_uint,
-            builder.createBinOp(spv::OpIMul, type_uint, const_tile_width, tile_sample_y),
+            spv::Op::OpIAdd, type_uint,
+            builder.createBinOp(spv::Op::OpIMul, type_uint, const_tile_width, tile_sample_y),
             tile_sample_x));
     if (key.is_depth) {
       // Depth buffers swap 40 sample columns in the destination address.
       u32 tile_width_half = tile_width >> 1;
       edram_sample_address = builder.createUnaryOp(
-          spv::OpBitcast, type_uint,
+          spv::Op::OpBitcast, type_uint,
           builder.createBinOp(
-              spv::OpIAdd, type_int,
-              builder.createUnaryOp(spv::OpBitcast, type_int, edram_sample_address),
+              spv::Op::OpIAdd, type_int,
+              builder.createUnaryOp(spv::Op::OpBitcast, type_int, edram_sample_address),
               builder.createTriOp(
-                  spv::OpSelect, type_int,
-                  builder.createBinOp(spv::OpULessThan, builder.makeBoolType(), tile_sample_x,
+                  spv::Op::OpSelect, type_int,
+                  builder.createBinOp(spv::Op::OpULessThan, builder.makeBoolType(), tile_sample_x,
                                       builder.makeUintConstant(tile_width_half)),
                   builder.makeIntConstant(static_cast<i32>(tile_width_half)),
                   builder.makeIntConstant(-static_cast<i32>(tile_width_half)))));
     }
 
     spv::Id source_tile_index = builder.createBinOp(
-        spv::OpISub, type_uint, edram_tile_index_non_wrapped,
-        builder.createTriOp(spv::OpBitFieldUExtract, type_uint, offsets_constant,
+        spv::Op::OpISub, type_uint, edram_tile_index_non_wrapped,
+        builder.createTriOp(spv::Op::OpBitFieldUExtract, type_uint, offsets_constant,
                             const_edram_base_tiles_bits_plus_1,
                             builder.makeUintConstant(xenos::kEDRAMBaseTilesBits)));
     spv::Id source_pitch_tiles =
-        builder.createTriOp(spv::OpBitFieldUExtract, type_uint, pitches_constant,
+        builder.createTriOp(spv::Op::OpBitFieldUExtract, type_uint, pitches_constant,
                             const_edram_pitch_tiles_bits, const_edram_pitch_tiles_bits);
     spv::Id source_tile_index_y =
-        builder.createBinOp(spv::OpUDiv, type_uint, source_tile_index, source_pitch_tiles);
+        builder.createBinOp(spv::Op::OpUDiv, type_uint, source_tile_index, source_pitch_tiles);
     spv::Id source_tile_index_x =
-        builder.createBinOp(spv::OpUMod, type_uint, source_tile_index, source_pitch_tiles);
+        builder.createBinOp(spv::Op::OpUMod, type_uint, source_tile_index, source_pitch_tiles);
     spv::Id source_sample_x = builder.createBinOp(
-        spv::OpIAdd, type_uint,
-        builder.createBinOp(spv::OpIMul, type_uint, const_tile_width, source_tile_index_x),
+        spv::Op::OpIAdd, type_uint,
+        builder.createBinOp(spv::Op::OpIMul, type_uint, const_tile_width, source_tile_index_x),
         tile_sample_x);
     spv::Id source_sample_y = builder.createBinOp(
-        spv::OpIAdd, type_uint,
-        builder.createBinOp(spv::OpIMul, type_uint, const_tile_height, source_tile_index_y),
+        spv::Op::OpIAdd, type_uint,
+        builder.createBinOp(spv::Op::OpIMul, type_uint, const_tile_height, source_tile_index_y),
         tile_sample_y);
     spv::Id source_pixel_x = source_sample_x, source_pixel_y = source_sample_y;
     spv::Id source_sample_id = spv::NoResult;
     if (source_is_multisampled) {
       spv::Id const_uint_1 = builder.makeUintConstant(1);
-      source_pixel_y =
-          builder.createBinOp(spv::OpShiftRightLogical, type_uint, source_sample_y, const_uint_1);
+      source_pixel_y = builder.createBinOp(spv::Op::OpShiftRightLogical, type_uint, source_sample_y,
+                                           const_uint_1);
       if (key.msaa_samples >= xenos::MSAASamples::k4X) {
-        source_pixel_x =
-            builder.createBinOp(spv::OpShiftRightLogical, type_uint, source_sample_x, const_uint_1);
+        source_pixel_x = builder.createBinOp(spv::Op::OpShiftRightLogical, type_uint,
+                                             source_sample_x, const_uint_1);
         // The 4x sample index has the horizontal sample in bit 0 and the vertical one in bit 1.
         source_sample_id = builder.CreateQuadOp(
-            spv::OpBitFieldInsert, type_uint,
-            builder.createBinOp(spv::OpBitwiseAnd, type_uint, source_sample_x, const_uint_1),
+            spv::Op::OpBitFieldInsert, type_uint,
+            builder.createBinOp(spv::Op::OpBitwiseAnd, type_uint, source_sample_x, const_uint_1),
             source_sample_y, const_uint_1, const_uint_1);
       } else {
         // The 2x sample index is converted from the guest to Vulkan standard sample locations.
         source_sample_id = builder.createTriOp(
-            spv::OpSelect, type_uint,
-            builder.createBinOp(
-                spv::OpINotEqual, builder.makeBoolType(),
-                builder.createBinOp(spv::OpBitwiseAnd, type_uint, source_sample_y, const_uint_1),
-                const_uint_0),
+            spv::Op::OpSelect, type_uint,
+            builder.createBinOp(spv::Op::OpINotEqual, builder.makeBoolType(),
+                                builder.createBinOp(spv::Op::OpBitwiseAnd, type_uint,
+                                                    source_sample_y, const_uint_1),
+                                const_uint_0),
             builder.makeUintConstant(draw_state::GetD3D10SampleIndexForGuest2xMSAA(
                 1, options.msaa_2x_attachments_supported)),
             builder.makeUintConstant(draw_state::GetD3D10SampleIndexForGuest2xMSAA(
@@ -552,53 +557,54 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
     id_vector_temp.clear();
     // The only SSBO structure member.
     id_vector_temp.push_back(builder.makeIntConstant(0));
-    id_vector_temp.push_back(builder.createUnaryOp(spv::OpBitcast, type_int, edram_sample_address));
+    id_vector_temp.push_back(
+        builder.createUnaryOp(spv::Op::OpBitcast, type_int, edram_sample_address));
     // Uniform rather than StorageBuffer, as SPIR-V 1.0 is generated.
-    builder.createStore(store_value, builder.createAccessChain(spv::StorageClassUniform,
+    builder.createStore(store_value, builder.CreateAccessChain(spv::StorageClass::Uniform,
                                                                dest_buffer, id_vector_temp));
 
   } else {
     auto load_push_constant = [&](EDRAMDumpShaderPushConstant constant) {
       id_vector_temp.clear();
       id_vector_temp.push_back(builder.makeIntConstant(static_cast<int>(constant)));
-      return builder.createLoad(
-          builder.createAccessChain(spv::StorageClassPushConstant, push_constants, id_vector_temp),
-          spv::NoPrecision);
+      return builder.createLoad(builder.CreateAccessChain(spv::StorageClass::PushConstant,
+                                                          push_constants, id_vector_temp),
+                                spv::NoPrecision);
     };
     auto uconst = [&](u32 value) { return builder.makeUintConstant(value); };
     auto extract = [&](spv::Id value, u32 offset, u32 count) {
-      return builder.createTriOp(spv::OpBitFieldUExtract, type_uint, value, uconst(offset),
+      return builder.createTriOp(spv::Op::OpBitFieldUExtract, type_uint, value, uconst(offset),
                                  uconst(count));
     };
     auto shift_left = [&](spv::Id value, u32 amount) {
-      return builder.createBinOp(spv::OpShiftLeftLogical, type_uint, value, uconst(amount));
+      return builder.createBinOp(spv::Op::OpShiftLeftLogical, type_uint, value, uconst(amount));
     };
     auto shift_right = [&](spv::Id value, u32 amount) {
-      return builder.createBinOp(spv::OpShiftRightLogical, type_uint, value, uconst(amount));
+      return builder.createBinOp(spv::Op::OpShiftRightLogical, type_uint, value, uconst(amount));
     };
     auto bitwise_and = [&](spv::Id value, u32 mask) {
-      return builder.createBinOp(spv::OpBitwiseAnd, type_uint, value, uconst(mask));
+      return builder.createBinOp(spv::Op::OpBitwiseAnd, type_uint, value, uconst(mask));
     };
     auto bitwise_or = [&](spv::Id a, spv::Id b) {
-      return builder.createBinOp(spv::OpBitwiseOr, type_uint, a, b);
+      return builder.createBinOp(spv::Op::OpBitwiseOr, type_uint, a, b);
     };
     auto bitwise_xor = [&](spv::Id a, spv::Id b) {
-      return builder.createBinOp(spv::OpBitwiseXor, type_uint, a, b);
+      return builder.createBinOp(spv::Op::OpBitwiseXor, type_uint, a, b);
     };
     auto add = [&](spv::Id a, spv::Id b) {
-      return builder.createBinOp(spv::OpIAdd, type_uint, a, b);
+      return builder.createBinOp(spv::Op::OpIAdd, type_uint, a, b);
     };
     auto subtract = [&](spv::Id a, spv::Id b) {
-      return builder.createBinOp(spv::OpISub, type_uint, a, b);
+      return builder.createBinOp(spv::Op::OpISub, type_uint, a, b);
     };
     auto multiply = [&](spv::Id a, spv::Id b) {
-      return builder.createBinOp(spv::OpIMul, type_uint, a, b);
+      return builder.createBinOp(spv::Op::OpIMul, type_uint, a, b);
     };
     auto equals = [&](spv::Id value, u32 constant) {
-      return builder.createBinOp(spv::OpIEqual, type_bool, value, uconst(constant));
+      return builder.createBinOp(spv::Op::OpIEqual, type_bool, value, uconst(constant));
     };
     auto select = [&](spv::Id condition, spv::Id a, spv::Id b) {
-      return builder.createTriOp(spv::OpSelect, type_uint, condition, a, b);
+      return builder.createTriOp(spv::Op::OpSelect, type_uint, condition, a, b);
     };
 
     // One thread writes a run of destination pixels that the guest layout stores contiguously, so
@@ -629,13 +635,14 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
     spv::Id run_y = builder.createCompositeExtract(global_invocation_id, type_uint, 1);
     // A run never crosses a tile edge, as tiles are a whole number of runs wide. Tiles are a
     // power of two pixels tall, but not wide.
-    spv::Id tile_x = add(extract(dispatch_tile, 0, xenos::kEDRAMPitchTilesBits),
-                         builder.createBinOp(spv::OpUDiv, type_uint, run_x, uconst(tile_pixels_x)));
+    spv::Id tile_x =
+        add(extract(dispatch_tile, 0, xenos::kEDRAMPitchTilesBits),
+            builder.createBinOp(spv::Op::OpUDiv, type_uint, run_x, uconst(tile_pixels_x)));
     spv::Id tile_y =
         add(extract(dispatch_tile, xenos::kEDRAMPitchTilesBits, xenos::kEDRAMPitchTilesBits),
             shift_right(run_y, rex::log2_floor(tile_pixels_y)));
     spv::Id pixel_in_tile_x =
-        builder.createBinOp(spv::OpUMod, type_uint, run_x, uconst(tile_pixels_x));
+        builder.createBinOp(spv::Op::OpUMod, type_uint, run_x, uconst(tile_pixels_x));
     spv::Id pixel_in_tile_y = bitwise_and(run_y, tile_pixels_y - 1);
 
     // The destination pixel relative to the resolve rectangle. Pixels of the first tile before
@@ -651,21 +658,21 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
                    xenos::kResolveAlignmentPixelsLog2));
     // The groups round the dispatch up, and runs past its tiles belong to other dispatches.
     spv::Id in_dispatch = builder.createBinOp(
-        spv::OpULessThan, type_bool, run_x,
+        spv::Op::OpULessThan, type_bool, run_x,
         multiply(
             extract(dispatch_tile, 2 * xenos::kEDRAMPitchTilesBits, xenos::kEDRAMPitchTilesBits),
             uconst(tile_pixels_x)));
     spv::Id write_condition = builder.createBinOp(
-        spv::OpLogicalAnd, type_bool, in_dispatch,
+        spv::Op::OpLogicalAnd, type_bool, in_dispatch,
         builder.createBinOp(
-            spv::OpLogicalAnd, type_bool,
+            spv::Op::OpLogicalAnd, type_bool,
             builder.createBinOp(
-                spv::OpULessThan, type_bool, dest_x,
+                spv::Op::OpULessThan, type_bool, dest_x,
                 shift_left(extract(resolve_coordinate_info, kDirectResolveCoordinateInfoWidthShift,
                                    kDirectResolveCoordinateInfoWidthBits),
                            xenos::kResolveAlignmentPixelsLog2)),
             builder.createBinOp(
-                spv::OpULessThan, type_bool, dest_y,
+                spv::Op::OpULessThan, type_bool, dest_y,
                 shift_left(load_push_constant(kEDRAMDumpShaderPushConstantResolveHeightDiv8),
                            xenos::kResolveAlignmentPixelsLog2))));
 
@@ -689,12 +696,12 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
     spv::Id source_pitch_tiles =
         extract(pitches_constant, xenos::kEDRAMPitchTilesBits, xenos::kEDRAMPitchTilesBits);
     spv::Id source_sample_x = add(
-        multiply(uconst(tile_width), builder.createBinOp(spv::OpUMod, type_uint, source_tile_index,
-                                                         source_pitch_tiles)),
+        multiply(uconst(tile_width), builder.createBinOp(spv::Op::OpUMod, type_uint,
+                                                         source_tile_index, source_pitch_tiles)),
         tile_sample_x);
     spv::Id source_sample_y = add(
-        multiply(uconst(tile_height), builder.createBinOp(spv::OpUDiv, type_uint, source_tile_index,
-                                                          source_pitch_tiles)),
+        multiply(uconst(tile_height), builder.createBinOp(spv::Op::OpUDiv, type_uint,
+                                                          source_tile_index, source_pitch_tiles)),
         tile_sample_y);
     // The sample index is the same across the run, which only advances the pixel.
     spv::Id source_pixel_x = shift_right(source_sample_x, msaa_x_log2);
@@ -704,12 +711,12 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
       spv::Id const_uint_1 = uconst(1);
       if (key.msaa_samples >= xenos::MSAASamples::k4X) {
         // The 4x sample index has the horizontal sample in bit 0 and the vertical one in bit 1.
-        source_sample_id =
-            builder.CreateQuadOp(spv::OpBitFieldInsert, type_uint, bitwise_and(source_sample_x, 1),
-                                 source_sample_y, const_uint_1, const_uint_1);
+        source_sample_id = builder.CreateQuadOp(spv::Op::OpBitFieldInsert, type_uint,
+                                                bitwise_and(source_sample_x, 1), source_sample_y,
+                                                const_uint_1, const_uint_1);
       } else {
         // The 2x sample index is converted from the guest to Vulkan standard sample locations.
-        source_sample_id = select(builder.createBinOp(spv::OpINotEqual, type_bool,
+        source_sample_id = select(builder.createBinOp(spv::Op::OpINotEqual, type_bool,
                                                       bitwise_and(source_sample_y, 1), uconst(0)),
                                   uconst(draw_state::GetD3D10SampleIndexForGuest2xMSAA(
                                       1, options.msaa_2x_attachments_supported)),
@@ -718,7 +725,7 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
       }
     }
 
-    SPIRVBuilder::IfBuilder if_write(write_condition, spv::SelectionControlMaskNone, builder);
+    SPIRVBuilder::IfBuilder if_write(write_condition, spv::SelectionControlMask::MaskNone, builder);
 
     // Dense dwords, one per pixel at 32bpp and two at 64bpp, so four are one 16-byte store.
     u32 dwords_per_pixel = static_cast<u32>(format_is_64bpp) + 1;
@@ -735,7 +742,7 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
     // What the fast copy does to the bits after reading them back from EDRAM. The red and blue
     // swap is keyed on the resolve's format, not the render target's, like the round trip.
     spv::Id dest_swap = builder.createBinOp(
-        spv::OpINotEqual, type_bool,
+        spv::Op::OpINotEqual, type_bool,
         bitwise_and(resolve_dest_info, u32(1) << kDirectResolveDestInfoSwapShift), uconst(0));
     spv::Id edram_format = extract(resolve_edram_info, kDirectResolveEDRAMInfoFormatShift,
                                    xenos::kRenderTargetFormatBits);
@@ -745,7 +752,7 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
         spv::Id is_format = equals(edram_format, static_cast<u32>(format));
         result = result == spv::NoResult
                      ? is_format
-                     : builder.createBinOp(spv::OpLogicalOr, type_bool, result, is_format);
+                     : builder.createBinOp(spv::Op::OpLogicalOr, type_bool, result, is_format);
       }
       return result;
     };
@@ -758,10 +765,10 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
     }
     spv::Id endian_is_8in32 = equals(endian, static_cast<u32>(xenos::Endian128::k8in32));
     spv::Id swap_bytes_in_16 = builder.createBinOp(
-        spv::OpLogicalOr, type_bool, equals(endian, static_cast<u32>(xenos::Endian128::k8in16)),
+        spv::Op::OpLogicalOr, type_bool, equals(endian, static_cast<u32>(xenos::Endian128::k8in16)),
         endian_is_8in32);
     spv::Id swap_halves_in_32 =
-        builder.createBinOp(spv::OpLogicalOr, type_bool, endian_is_8in32,
+        builder.createBinOp(spv::Op::OpLogicalOr, type_bool, endian_is_8in32,
                             equals(endian, static_cast<u32>(xenos::Endian128::k16in32)));
     if (!format_is_64bpp) {
       spv::Id swap_8888 = format_is({xenos::ColorRenderTargetFormat::k_8_8_8_8,
@@ -786,7 +793,7 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
       }
     } else {
       spv::Id swap_64bpp =
-          builder.createBinOp(spv::OpLogicalAnd, type_bool, dest_swap,
+          builder.createBinOp(spv::Op::OpLogicalAnd, type_bool, dest_swap,
                               format_is({xenos::ColorRenderTargetFormat::k_16_16_16_16,
                                          xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT}));
       for (u32 i = 0; i < pixels_per_thread; ++i) {
@@ -872,7 +879,7 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
         bitwise_and(tiled_y, 1));
     spv::Id dest_address =
         add(select(builder.createBinOp(
-                       spv::OpINotEqual, type_bool,
+                       spv::Op::OpINotEqual, type_bool,
                        bitwise_and(resolve_dest_info, u32(1) << kDirectResolveDestInfoIsArrayShift),
                        uconst(0)),
                    address_3d, address_2d),
@@ -894,8 +901,8 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
       // The only SSBO structure member.
       id_vector_temp.push_back(builder.makeIntConstant(0));
       id_vector_temp.push_back(
-          builder.createUnaryOp(spv::OpBitcast, type_int, shift_right(block_address, 4)));
-      builder.createStore(block_value, builder.createAccessChain(spv::StorageClassUniform,
+          builder.createUnaryOp(spv::Op::OpBitcast, type_int, shift_right(block_address, 4)));
+      builder.createStore(block_value, builder.CreateAccessChain(spv::StorageClass::Uniform,
                                                                  dest_buffer, id_vector_temp));
     }
     if_write.MakeEndIf();
@@ -903,14 +910,14 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
 
   builder.leaveFunction();
   builder.addExecutionMode(
-      main_function, spv::ExecutionModeLocalSize,
+      main_function, spv::ExecutionMode::LocalSize,
       static_cast<int>(key.direct_resolve ? kEDRAMDumpShaderResolveThreadsPerGroupX
                                           : kEDRAMDumpShaderSamplesPerGroupX),
       static_cast<int>(key.direct_resolve ? kEDRAMDumpShaderResolveThreadsPerGroupY
                                           : kEDRAMDumpShaderSamplesPerGroupY),
       1);
   spv::Instruction* entry_point =
-      builder.addEntryPoint(spv::ExecutionModelGLCompute, main_function, "main");
+      builder.addEntryPoint(spv::ExecutionModel::GLCompute, main_function, "main");
   // SPIR-V 1.0 needs only inputs and outputs in the entry point interface, not bindings.
   entry_point->addIdOperand(input_global_invocation_id);
 

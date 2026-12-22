@@ -14,7 +14,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include <SPIRV/spirv.hpp>
+#include <SPIRV/spirv.hpp11>
 
 #include <rex/types.h>
 #include "gpu/xenos/pipeline/shader/spirv_builder.h"
@@ -30,21 +30,22 @@ namespace {
 std::vector<u32> BuildUnpack(bool dest_is_uint, bool dest_is_float16) {
   SPIRVBuilder builder(spv::Spv_1_0, 0, nullptr);
   spv::Id ext_inst_glsl_std_450 = builder.import("GLSL.std.450");
-  builder.addCapability(spv::CapabilityShader);
-  builder.setMemoryModel(spv::AddressingModelLogical, spv::MemoryModelGLSL450);
+  builder.addCapability(spv::Capability::Shader);
+  builder.setMemoryModel(spv::AddressingModel::Logical, spv::MemoryModel::GLSL450);
   std::vector<spv::Id> param_types;
   std::vector<std::vector<spv::Decoration>> precisions;
   spv::Block* entry;
-  spv::Function* main_function = builder.makeFunctionEntry(spv::NoPrecision, builder.makeVoidType(),
-                                                           "main", param_types, precisions, &entry);
+  spv::Function* main_function =
+      builder.makeFunctionEntry(spv::NoPrecision, builder.makeVoidType(), "main",
+                                spv::LinkageType::Max, param_types, precisions, &entry);
   spv::Id packed_word = builder.makeUintConstant(0x8001FFFFu);
   for (u32 i = 0; i < 2; ++i) {
     UnpackTransferDest16Component(builder, ext_inst_glsl_std_450, packed_word, i, dest_is_uint,
                                   dest_is_float16);
   }
   builder.leaveFunction();
-  builder.addExecutionMode(main_function, spv::ExecutionModeOriginUpperLeft);
-  builder.addEntryPoint(spv::ExecutionModelFragment, main_function, "main");
+  builder.addExecutionMode(main_function, spv::ExecutionMode::OriginUpperLeft);
+  builder.addEntryPoint(spv::ExecutionModel::Fragment, main_function, "main");
   std::vector<unsigned int> code;
   builder.dump(code);
   return {code.begin(), code.end()};
@@ -67,7 +68,7 @@ BitFieldExtracts CheckBitFieldExtracts(const std::vector<u32>& words, spv::Op op
     }
     const auto op = static_cast<spv::Op>(words[i] & 0xFFFFu);
     // The bases are constants or bitcasts.
-    if (op == spv::OpConstant || op == spv::OpBitcast) {
+    if (op == spv::Op::OpConstant || op == spv::Op::OpBitcast) {
       result_types[words[i + 2]] = words[i + 1];
     }
     if (op == opcode) {
@@ -86,21 +87,21 @@ BitFieldExtracts CheckBitFieldExtracts(const std::vector<u32>& words, spv::Op op
 
 REX_TEST_CASE("A Vulkan snorm16 transfer component is sign extended from a signed word", "[gpu]") {
   const BitFieldExtracts extracts =
-      CheckBitFieldExtracts(BuildUnpack(false, false), spv::OpBitFieldSExtract);
+      CheckBitFieldExtracts(BuildUnpack(false, false), spv::Op::OpBitFieldSExtract);
   CHECK(extracts.count == 2);
   CHECK(extracts.base_type_mismatches == 0);
 }
 
 REX_TEST_CASE("A Vulkan uint16 transfer component is zero extended from the uint word", "[gpu]") {
   const std::vector<u32> words = BuildUnpack(true, false);
-  const BitFieldExtracts extracts = CheckBitFieldExtracts(words, spv::OpBitFieldUExtract);
+  const BitFieldExtracts extracts = CheckBitFieldExtracts(words, spv::Op::OpBitFieldUExtract);
   CHECK(extracts.count == 2);
   CHECK(extracts.base_type_mismatches == 0);
-  CHECK(CheckBitFieldExtracts(words, spv::OpBitFieldSExtract).count == 0);
+  CHECK(CheckBitFieldExtracts(words, spv::Op::OpBitFieldSExtract).count == 0);
 }
 
 REX_TEST_CASE("A Vulkan float16 transfer component unpacks with no bit field extract", "[gpu]") {
   const std::vector<u32> words = BuildUnpack(false, true);
-  CHECK(CheckBitFieldExtracts(words, spv::OpBitFieldSExtract).count == 0);
-  CHECK(CheckBitFieldExtracts(words, spv::OpBitFieldUExtract).count == 0);
+  CHECK(CheckBitFieldExtracts(words, spv::Op::OpBitFieldSExtract).count == 0);
+  CHECK(CheckBitFieldExtracts(words, spv::Op::OpBitFieldUExtract).count == 0);
 }

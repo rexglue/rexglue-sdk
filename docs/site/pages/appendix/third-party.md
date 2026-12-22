@@ -15,7 +15,7 @@ The license file of a part is in its folder under `thirdparty`. Where the Licens
 | Name | Source | Upstream and version | License | Included in | Obligation |
 |---|---|---|---|---|---|
 | libmspack | submodule | [kyz/libmspack](https://github.com/kyz/libmspack) v1.11 | LGPL-2.1-only | `rexfilesystem` | license text, library source, relinking allowed |
-| glslang | submodule | [KhronosGroup/glslang](https://github.com/KhronosGroup/glslang) `f4f1d8a` | BSD-3-Clause and others | `rexgpu-xenos-vulkan` | attribution |
+| glslang | submodule | [KhronosGroup/glslang](https://github.com/KhronosGroup/glslang) 16.6.0 | BSD-3-Clause and others | `rexgpu-xenos-vulkan` | attribution |
 | FFmpeg | submodule | [wmarti/FFmpeg](https://github.com/wmarti/FFmpeg) n4.4-22-g0604b464c7 | LGPL-2.1-or-later | `rexkernel` | license text, library source, relinking allowed |
 | ffmpeg-overlay | vendored | the codec, parser and filter lists of the FFmpeg configure | LGPL-2.1-or-later | `rexkernel` | as FFmpeg |
 | tomlplusplus | submodule | [marzer/tomlplusplus](https://github.com/marzer/tomlplusplus) v3.4.0 | MIT | SDK libraries, `rexglue` tool | attribution |

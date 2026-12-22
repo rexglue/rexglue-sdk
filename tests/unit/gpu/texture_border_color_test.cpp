@@ -73,16 +73,17 @@ bool HasForceBCWToMaxTest(const std::vector<u32>& words) {
   std::set<u32> and_4_nonzero;
   for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
     const auto op = static_cast<spv::Op>(words[i] & 0xFFFF);
-    if (op == spv::OpTypeInt && words[i + 2] == 32 && words[i + 3] == 0) {
+    if (op == spv::Op::OpTypeInt && words[i + 2] == 32 && words[i + 3] == 0) {
       uint_types.insert(words[i + 1]);
-    } else if (op == spv::OpConstant && uint_types.count(words[i + 1]) && words[i + 3] == 4) {
+    } else if (op == spv::Op::OpConstant && uint_types.count(words[i + 1]) && words[i + 3] == 4) {
       uint_4.insert(words[i + 2]);
-    } else if (op == spv::OpBitwiseAnd &&
+    } else if (op == spv::Op::OpBitwiseAnd &&
                (uint_4.count(words[i + 3]) || uint_4.count(words[i + 4]))) {
       and_4.insert(words[i + 2]);
-    } else if (op == spv::OpINotEqual && (and_4.count(words[i + 3]) || and_4.count(words[i + 4]))) {
+    } else if (op == spv::Op::OpINotEqual &&
+               (and_4.count(words[i + 3]) || and_4.count(words[i + 4]))) {
       and_4_nonzero.insert(words[i + 2]);
-    } else if (op == spv::OpLogicalOr &&
+    } else if (op == spv::Op::OpLogicalOr &&
                (and_4_nonzero.count(words[i + 3]) || and_4_nonzero.count(words[i + 4]))) {
       return true;
     }
@@ -101,7 +102,7 @@ size_t CountMistypedVectorConstructs(const std::vector<u32>& words) {
   for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
     const auto op = static_cast<spv::Op>(words[i] & 0xFFFF);
     const size_t word_count = words[i] >> 16;
-    if (op == spv::OpTypeVector) {
+    if (op == spv::Op::OpTypeVector) {
       vector_component_types[words[i + 1]] = words[i + 2];
       continue;
     }
@@ -111,7 +112,7 @@ size_t CountMistypedVectorConstructs(const std::vector<u32>& words) {
       continue;
     }
     value_types[words[i + 2]] = words[i + 1];
-    if (op != spv::OpCompositeConstruct) {
+    if (op != spv::Op::OpCompositeConstruct) {
       continue;
     }
     const auto vector_it = vector_component_types.find(words[i + 1]);
@@ -142,9 +143,9 @@ bool HasFloatConstant(const std::vector<u32>& words, f32 value) {
   std::set<u32> float_types;
   for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
     const auto op = static_cast<spv::Op>(words[i] & 0xFFFF);
-    if (op == spv::OpTypeFloat && words[i + 2] == 32) {
+    if (op == spv::Op::OpTypeFloat && words[i + 2] == 32) {
       float_types.insert(words[i + 1]);
-    } else if (op == spv::OpConstant && float_types.count(words[i + 1]) &&
+    } else if (op == spv::Op::OpConstant && float_types.count(words[i + 1]) &&
                words[i + 3] == std::bit_cast<u32>(value)) {
       return true;
     }

@@ -293,14 +293,14 @@ bool InterlockBeginDominatesEnd(const std::vector<u32>& words) {
 bool InterlockBeginDominatesImageSample(const std::vector<u32>& words) {
   return InterlockBeginDominates(words, [](u32 opcode) {
     switch (static_cast<spv::Op>(opcode)) {
-      case spv::OpImageSampleImplicitLod:
-      case spv::OpImageSampleExplicitLod:
-      case spv::OpImageSampleDrefImplicitLod:
-      case spv::OpImageSampleDrefExplicitLod:
-      case spv::OpImageSampleProjImplicitLod:
-      case spv::OpImageSampleProjExplicitLod:
-      case spv::OpImageSampleProjDrefImplicitLod:
-      case spv::OpImageSampleProjDrefExplicitLod:
+      case spv::Op::OpImageSampleImplicitLod:
+      case spv::Op::OpImageSampleExplicitLod:
+      case spv::Op::OpImageSampleDrefImplicitLod:
+      case spv::Op::OpImageSampleDrefExplicitLod:
+      case spv::Op::OpImageSampleProjImplicitLod:
+      case spv::Op::OpImageSampleProjExplicitLod:
+      case spv::Op::OpImageSampleProjDrefImplicitLod:
+      case spv::Op::OpImageSampleProjDrefExplicitLod:
         return true;
       default:
         return false;
@@ -361,7 +361,8 @@ bool DerivativesOutsideBranches(const std::vector<u32>& words) {
         }
       } else if (opcode == kOpReturn || opcode == kOpReturnValue) {
         function.returns.insert(label);
-      } else if (opcode >= spv::OpDPdx && opcode <= spv::OpFwidthCoarse) {
+      } else if (opcode >= static_cast<u32>(spv::Op::OpDPdx) &&
+                 opcode <= static_cast<u32>(spv::Op::OpFwidthCoarse)) {
         function.derivative_blocks.insert(label);
       }
     }
@@ -617,7 +618,7 @@ std::vector<u32> TranslateColorPremultiplied(u32 color_target, u32 color_mask, u
 u32 CountSwitchesWithCases(const std::vector<u32>& words, u32 case_count) {
   u32 count = 0;
   for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpSwitch &&
+    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::Op::OpSwitch &&
         ((words[i] >> 16) - 3) / 2 == case_count) {
       ++count;
     }
@@ -634,7 +635,7 @@ u32 CountFormatSwitches(const std::vector<u32>& words) {
       rex::xenos::ColorRenderTargetFormat::k_8_8_8_8);
   u32 count = 0;
   for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    if (static_cast<spv::Op>(words[i] & 0xFFFF) != spv::OpSwitch) {
+    if (static_cast<spv::Op>(words[i] & 0xFFFF) != spv::Op::OpSwitch) {
       continue;
     }
     for (size_t j = 3; j + 1 < (words[i] >> 16); j += 2) {
@@ -1056,10 +1057,10 @@ REX_TEST_CASE("Vertex fetches outside of the buffer take one branch for all dwor
     CAPTURE(std::to_underlying(format), swizzle);
     const std::vector<u32> words =
         TranslateVertexFetch(format, swizzle, false, false, kZeroClamp, 0);
-    CHECK(CountOpcode(words, spv::OpAny) == CountOpcode(none, spv::OpAny) + is_vector);
+    CHECK(CountOpcode(words, spv::Op::OpAny) == CountOpcode(none, spv::Op::OpAny) + is_vector);
     // The other two are for the byte order.
-    CHECK(CountOpcode(words, spv::OpSelectionMerge) ==
-          CountOpcode(none, spv::OpSelectionMerge) + 3);
+    CHECK(CountOpcode(words, spv::Op::OpSelectionMerge) ==
+          CountOpcode(none, spv::Op::OpSelectionMerge) + 3);
   }
 }
 
@@ -1078,8 +1079,8 @@ REX_TEST_CASE("Normalized vertex fetches multiply once more if 24 bits are not w
         TranslateVertexFetch(format, kSwizzleXYZW, is_signed, true, kZeroClamp, 0);
     const std::vector<u32> normalized =
         TranslateVertexFetch(format, kSwizzleXYZW, is_signed, false, kZeroClamp, 0);
-    CHECK(CountOpcode(normalized, spv::OpFMul) ==
-          CountOpcode(integer, spv::OpFMul) + multiplications);
+    CHECK(CountOpcode(normalized, spv::Op::OpFMul) ==
+          CountOpcode(integer, spv::Op::OpFMul) + multiplications);
     // The console ignores the mode of signed values.
     CHECK(TranslateVertexFetch(format, kSwizzleXYZW, is_signed, false,
                                rex::xenos::SignedRepeatingFractionMode::kNoZero, 0) == normalized);
@@ -1105,9 +1106,9 @@ REX_TEST_CASE("The exponent bias of a vertex fetch multiplies only values that s
           TranslateVertexFetch(format, swizzle, false, is_integer, kZeroClamp, exp_adjust);
       const std::vector<u32> plain =
           TranslateVertexFetch(format, swizzle, false, is_integer, kZeroClamp, 0);
-      CHECK(CountOpcode(adjusted, spv::OpFMul) ==
-            CountOpcode(plain, spv::OpFMul) + is_multiplication);
-      CHECK((CountOpcode(adjusted, spv::OpSelect) > CountOpcode(plain, spv::OpSelect)) !=
+      CHECK(CountOpcode(adjusted, spv::Op::OpFMul) ==
+            CountOpcode(plain, spv::Op::OpFMul) + is_multiplication);
+      CHECK((CountOpcode(adjusted, spv::Op::OpSelect) > CountOpcode(plain, spv::Op::OpSelect)) !=
             is_multiplication);
     }
   }
@@ -1169,7 +1170,7 @@ namespace {
 /** Whether the module declares the capability. */
 bool HasCapability(const std::vector<u32>& words, spv::Capability capability) {
   for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpCapability &&
+    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::Op::OpCapability &&
         words[i + 1] == static_cast<u32>(capability)) {
       return true;
     }
@@ -1183,9 +1184,9 @@ std::vector<std::pair<u32, u32>> QuadSwapScopesAndDirections(const std::vector<u
   std::vector<std::pair<u32, u32>> swaps;
   for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
     const auto op = static_cast<spv::Op>(words[i] & 0xFFFF);
-    if (op == spv::OpConstant) {
+    if (op == spv::Op::OpConstant) {
       constants[words[i + 2]] = words[i + 3];
-    } else if (op == spv::OpGroupNonUniformQuadSwap) {
+    } else if (op == spv::Op::OpGroupNonUniformQuadSwap) {
       swaps.emplace_back(constants.at(words[i + 3]), constants.at(words[i + 5]));
     }
   }
@@ -1205,18 +1206,18 @@ REX_TEST_CASE("The early interlock depth test keeps quads executing with quad sw
   CHECK_FALSE(features.interlock_quad_swaps);
   const std::vector<u32> derivatives =
       Translate(features, ucode, rex::xenos::ShaderType::kPixel, true);
-  CHECK(CountOpcode(derivatives, spv::OpDPdxFine) == 1);
+  CHECK(CountOpcode(derivatives, spv::Op::OpDPdxFine) == 1);
   CHECK(QuadSwapScopesAndDirections(derivatives).empty());
-  CHECK_FALSE(HasCapability(derivatives, spv::CapabilityGroupNonUniformQuad));
+  CHECK_FALSE(HasCapability(derivatives, spv::Capability::GroupNonUniformQuad));
 
   features.interlock_quad_swaps = true;
   const std::vector<u32> quad_swaps =
       Translate(features, ucode, rex::xenos::ShaderType::kPixel, true);
-  CHECK(CountOpcode(quad_swaps, spv::OpDPdxFine) == 0);
-  const std::vector<std::pair<u32, u32>> expected = {{spv::ScopeSubgroup, 0},
-                                                     {spv::ScopeSubgroup, 1}};
+  CHECK(CountOpcode(quad_swaps, spv::Op::OpDPdxFine) == 0);
+  const std::vector<std::pair<u32, u32>> expected = {{static_cast<u32>(spv::Scope::Subgroup), 0},
+                                                     {static_cast<u32>(spv::Scope::Subgroup), 1}};
   CHECK(QuadSwapScopesAndDirections(quad_swaps) == expected);
-  CHECK(HasCapability(quad_swaps, spv::CapabilityGroupNonUniformQuad));
+  CHECK(HasCapability(quad_swaps, spv::Capability::GroupNonUniformQuad));
 }
 
 REX_TEST_CASE("Relative register and constant indices are bounded before they index", "[gpu]") {
@@ -1267,23 +1268,23 @@ REX_TEST_CASE("The system constants follow the standard uniform buffer layout", 
 
 REX_TEST_CASE("RT0 output is multiplied by the source alpha for a MIN or MAX source factor",
               "[gpu]") {
-  const u32 plain = CountOpcode(TranslateColorPremultiplied(0, 0, 0), spv::OpFMul);
-  CHECK(CountOpcode(TranslateColorPremultiplied(0, 0b0001, 0), spv::OpFMul) == plain + 3);
-  CHECK(CountOpcode(TranslateColorPremultiplied(0, 0, 0b0001), spv::OpFMul) == plain + 1);
-  CHECK(CountOpcode(TranslateColorPremultiplied(0, 0b0001, 0b0001), spv::OpFMul) == plain + 4);
+  const u32 plain = CountOpcode(TranslateColorPremultiplied(0, 0, 0), spv::Op::OpFMul);
+  CHECK(CountOpcode(TranslateColorPremultiplied(0, 0b0001, 0), spv::Op::OpFMul) == plain + 3);
+  CHECK(CountOpcode(TranslateColorPremultiplied(0, 0, 0b0001), spv::Op::OpFMul) == plain + 1);
+  CHECK(CountOpcode(TranslateColorPremultiplied(0, 0b0001, 0b0001), spv::Op::OpFMul) == plain + 4);
 }
 
 REX_TEST_CASE("RT1 to RT3 output is multiplied by the source alpha by its own mask bit", "[gpu]") {
   for (u32 rt = 1; rt < rex::xenos::kMaxColorRenderTargets; ++rt) {
     CAPTURE(rt);
     const u32 bit = u32{1} << rt;
-    const u32 plain = CountOpcode(TranslateColorPremultiplied(rt, 0, 0), spv::OpFMul);
-    CHECK(CountOpcode(TranslateColorPremultiplied(rt, bit, 0), spv::OpFMul) == plain + 3);
-    CHECK(CountOpcode(TranslateColorPremultiplied(rt, 0, bit), spv::OpFMul) == plain + 1);
-    CHECK(CountOpcode(TranslateColorPremultiplied(rt, bit, bit), spv::OpFMul) == plain + 4);
+    const u32 plain = CountOpcode(TranslateColorPremultiplied(rt, 0, 0), spv::Op::OpFMul);
+    CHECK(CountOpcode(TranslateColorPremultiplied(rt, bit, 0), spv::Op::OpFMul) == plain + 3);
+    CHECK(CountOpcode(TranslateColorPremultiplied(rt, 0, bit), spv::Op::OpFMul) == plain + 1);
+    CHECK(CountOpcode(TranslateColorPremultiplied(rt, bit, bit), spv::Op::OpFMul) == plain + 4);
     // Bits of other render targets leave this one alone.
-    CHECK(CountOpcode(TranslateColorPremultiplied(rt, 0b1111 & ~bit, 0b1111 & ~bit), spv::OpFMul) ==
-          plain);
+    CHECK(CountOpcode(TranslateColorPremultiplied(rt, 0b1111 & ~bit, 0b1111 & ~bit),
+                      spv::Op::OpFMul) == plain);
   }
 }
 
@@ -1354,9 +1355,9 @@ REX_TEST_CASE("An FSI draw without depth and stencil samples textures before the
   CHECK(phis.undominated_incoming == 0);
   CHECK(phis.unused == 0);
   // The early path's quad check and the depth test's derivative are gone.
-  CHECK(CountOpcode(generic, spv::OpDPdxFine) == 1);
-  CHECK(CountOpcode(off, spv::OpDPdxFine) == 0);
-  CHECK(CountOpcode(generic, spv::OpDPdxCoarse) - CountOpcode(off, spv::OpDPdxCoarse) == 1);
+  CHECK(CountOpcode(generic, spv::Op::OpDPdxFine) == 1);
+  CHECK(CountOpcode(off, spv::Op::OpDPdxFine) == 0);
+  CHECK(CountOpcode(generic, spv::Op::OpDPdxCoarse) - CountOpcode(off, spv::Op::OpDPdxCoarse) == 1);
   for (bool demote : {false, true}) {
     INFO("demote to helper invocation " << demote);
     const std::vector<u32> color0 =
@@ -1453,7 +1454,7 @@ REX_TEST_CASE("FSI shaders writing depth with a baked sample count keep a valid 
         };
         const std::vector<u32> words = rex::test::TranslateSPIRV(ucode, options);
         // No quad check of the early path.
-        CHECK(CountOpcode(words, spv::OpDPdxFine) == 0);
+        CHECK(CountOpcode(words, spv::Op::OpDPdxFine) == 0);
         CHECK(InterlockBeginDominatesEnd(words));
         const PhiCheck phis = CheckPhis(words);
         CHECK(phis.undominated_incoming == 0);
@@ -1590,10 +1591,11 @@ REX_TEST_CASE("A baked RT0 format packs and unpacks with the code of that format
   const std::vector<u32> format_32_32 =
       TranslateInterlockColor0Format(ColorRenderTargetFormat::k_32_32_FLOAT);
   // The second component of a 32_32 destination.
-  CHECK(CountOpcode(format_32_32, spv::OpBitcast) == CountOpcode(format_32, spv::OpBitcast) + 1);
+  CHECK(CountOpcode(format_32_32, spv::Op::OpBitcast) ==
+        CountOpcode(format_32, spv::Op::OpBitcast) + 1);
   // The second dword of 64bpp samples.
-  CHECK(CountOpcode(format_32_32, spv::OpStore) > CountOpcode(format_32, spv::OpStore));
-  CHECK(CountOpcode(format_32_32, spv::OpLoad) > CountOpcode(format_32, spv::OpLoad));
+  CHECK(CountOpcode(format_32_32, spv::Op::OpStore) > CountOpcode(format_32, spv::Op::OpStore));
+  CHECK(CountOpcode(format_32_32, spv::Op::OpLoad) > CountOpcode(format_32, spv::Op::OpLoad));
   for (ColorRenderTargetFormat format : kColorRenderTargetFormats) {
     INFO("format " << std::to_underlying(format));
     const std::vector<u32> words = TranslateInterlockColor0Format(format);
@@ -1620,15 +1622,15 @@ REX_TEST_CASE("A baked RT0 format packs and unpacks with the code of that format
           (code == FormatCode::k10Float));
     CHECK(HasFloatConstant(words, 32.0f / 32767.0f) == (code == FormatCode::k16));
     const u32 components_16 = is_64bpp ? 4 : 2;
-    CHECK(CountOpcode(words, spv::OpBitFieldSExtract) -
-              CountOpcode(format_32, spv::OpBitFieldSExtract) ==
+    CHECK(CountOpcode(words, spv::Op::OpBitFieldSExtract) -
+              CountOpcode(format_32, spv::Op::OpBitFieldSExtract) ==
           (code == FormatCode::k16 ? components_16 : 0));
     CHECK(CountGLSLInstructions(words, GLSLstd450UnpackHalf2x16) ==
           (code == FormatCode::k16Float ? components_16 / 2 : 0));
     // Access to the second dword.
     const std::vector<u32>& same_size = is_64bpp ? format_32_32 : format_32;
-    CHECK(CountOpcode(words, spv::OpStore) == CountOpcode(same_size, spv::OpStore));
-    CHECK(CountOpcode(words, spv::OpLoad) == CountOpcode(same_size, spv::OpLoad));
+    CHECK(CountOpcode(words, spv::Op::OpStore) == CountOpcode(same_size, spv::Op::OpStore));
+    CHECK(CountOpcode(words, spv::Op::OpLoad) == CountOpcode(same_size, spv::Op::OpLoad));
   }
 }
 
@@ -1980,7 +1982,7 @@ REX_TEST_CASE("The SPIR-V memexport keeps the components of a written element th
     CHECK(CheckPhis(words).undominated_incoming == 0);
     u32 selects = 0;
     for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-      selects += static_cast<u32>((words[i] & 0xFFFF) == spv::OpSelect);
+      selects += static_cast<u32>(static_cast<spv::Op>(words[i] & 0xFFFF) == spv::Op::OpSelect);
     }
     return selects;
   };
@@ -2068,9 +2070,9 @@ REX_TEST_CASE("Host render targets convert an exported float24 depth", "[gpu]") 
   };
   const std::vector<u32> rounding = translate(Modification::DepthStencilMode::kFloat24Rounding);
   const std::vector<u32> cutting = translate(Modification::DepthStencilMode::kFloat24Truncating);
-  CHECK(CountOpcode(rounding, spv::OpIAdd) == CountOpcode(cutting, spv::OpIAdd) + 1);
-  CHECK(CountOpcode(rounding, spv::OpBitFieldUExtract) ==
-        CountOpcode(cutting, spv::OpBitFieldUExtract));
+  CHECK(CountOpcode(rounding, spv::Op::OpIAdd) == CountOpcode(cutting, spv::Op::OpIAdd) + 1);
+  CHECK(CountOpcode(rounding, spv::Op::OpBitFieldUExtract) ==
+        CountOpcode(cutting, spv::Op::OpBitFieldUExtract));
 }
 
 namespace {
@@ -2313,9 +2315,9 @@ class SPIRVValueGraph {
       const size_t first = index + FirstOperand(op);
       // Literals follow the IDs of these.
       size_t last = end;
-      if (op == spv::OpLoad || op == spv::OpCompositeExtract) {
+      if (op == spv::Op::OpLoad || op == spv::Op::OpCompositeExtract) {
         last = first + 1;
-      } else if (op == spv::OpVectorShuffle) {
+      } else if (op == spv::Op::OpVectorShuffle) {
         last = first + 2;
       }
       for (size_t i = first; i < last; ++i) {
@@ -2329,34 +2331,34 @@ class SPIRVValueGraph {
   /** The word of the first ID operand of a value instruction, 0 for an unfollowed opcode. */
   static u32 FirstOperand(spv::Op op) {
     switch (op) {
-      case spv::OpExtInst:
+      case spv::Op::OpExtInst:
         return 5;
-      case spv::OpLoad:
-      case spv::OpAccessChain:
-      case spv::OpCompositeConstruct:
-      case spv::OpCompositeExtract:
-      case spv::OpVectorShuffle:
-      case spv::OpConvertUToF:
-      case spv::OpConvertSToF:
-      case spv::OpBitcast:
-      case spv::OpFNegate:
-      case spv::OpIAdd:
-      case spv::OpISub:
-      case spv::OpFAdd:
-      case spv::OpFSub:
-      case spv::OpFMul:
-      case spv::OpFDiv:
-      case spv::OpIMul:
-      case spv::OpUMulExtended:
-      case spv::OpBitwiseOr:
-      case spv::OpVectorTimesScalar:
-      case spv::OpSelect:
-      case spv::OpShiftLeftLogical:
-      case spv::OpShiftRightLogical:
-      case spv::OpBitwiseAnd:
-      case spv::OpBitFieldSExtract:
-      case spv::OpBitFieldUExtract:
-      case spv::OpPhi:
+      case spv::Op::OpLoad:
+      case spv::Op::OpAccessChain:
+      case spv::Op::OpCompositeConstruct:
+      case spv::Op::OpCompositeExtract:
+      case spv::Op::OpVectorShuffle:
+      case spv::Op::OpConvertUToF:
+      case spv::Op::OpConvertSToF:
+      case spv::Op::OpBitcast:
+      case spv::Op::OpFNegate:
+      case spv::Op::OpIAdd:
+      case spv::Op::OpISub:
+      case spv::Op::OpFAdd:
+      case spv::Op::OpFSub:
+      case spv::Op::OpFMul:
+      case spv::Op::OpFDiv:
+      case spv::Op::OpIMul:
+      case spv::Op::OpUMulExtended:
+      case spv::Op::OpBitwiseOr:
+      case spv::Op::OpVectorTimesScalar:
+      case spv::Op::OpSelect:
+      case spv::Op::OpShiftLeftLogical:
+      case spv::Op::OpShiftRightLogical:
+      case spv::Op::OpBitwiseAnd:
+      case spv::Op::OpBitFieldSExtract:
+      case spv::Op::OpBitFieldUExtract:
+      case spv::Op::OpPhi:
         return 3;
       default:
         return 0;
@@ -2373,8 +2375,8 @@ class SPIRVValueGraph {
 std::vector<std::pair<u32, u32>> SampleGradients(const std::vector<u32>& words) {
   std::vector<std::pair<u32, u32>> gradients;
   for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpImageSampleExplicitLod &&
-        (words[i] >> 16) == 8 && words[i + 5] == static_cast<u32>(spv::ImageOperandsGradMask)) {
+    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::Op::OpImageSampleExplicitLod &&
+        (words[i] >> 16) == 8 && words[i + 5] == static_cast<u32>(spv::ImageOperandsMask::Grad)) {
       gradients.emplace_back(words[i + 6], words[i + 7]);
     }
   }
@@ -2392,8 +2394,8 @@ REX_TEST_CASE("A 2D fetch ignores the gradient exponent biases of the fetch cons
   const SPIRVValueGraph graph(words);
   const std::set<u32> gradient_h = {graph.Named("xe_var_tfetch_gradients_h")};
   const std::set<u32> gradient_v = {graph.Named("xe_var_tfetch_gradients_v")};
-  CHECK(graph.BitFieldExtracts(spv::OpBitFieldSExtract, 22, 5).empty());
-  CHECK(graph.BitFieldExtracts(spv::OpBitFieldSExtract, 27, 5).empty());
+  CHECK(graph.BitFieldExtracts(spv::Op::OpBitFieldSExtract, 22, 5).empty());
+  CHECK(graph.BitFieldExtracts(spv::Op::OpBitFieldSExtract, 27, 5).empty());
   const std::vector<std::pair<u32, u32>> gradients = SampleGradients(words);
   REQUIRE(!gradients.empty());
   for (const auto& [x, y] : gradients) {
@@ -2428,7 +2430,7 @@ std::set<u32> SystemConstantAccesses(const std::vector<u32>& words, const std::s
   const SPIRVValueGraph graph(words);
   const u32 block = graph.Named("xe_uniform_system_constants");
   const u32 member = SystemConstantMember(words, name);
-  return graph.Results(spv::OpAccessChain, [&](const u32* instruction) {
+  return graph.Results(spv::Op::OpAccessChain, [&](const u32* instruction) {
     return (instruction[0] >> 16) == 5 && instruction[3] == block &&
            graph.ConstantBits(instruction[4]) == member;
   });
@@ -2440,14 +2442,14 @@ std::set<u32> SystemConstantElementAccesses(const std::vector<u32>& words,
   const SPIRVValueGraph graph(words);
   const u32 block = graph.Named("xe_uniform_system_constants");
   const u32 member = SystemConstantMember(words, name);
-  return graph.Results(spv::OpAccessChain, [&](const u32* access) {
+  return graph.Results(spv::Op::OpAccessChain, [&](const u32* access) {
     return access[3] == block && graph.ConstantBits(access[4]) == member;
   });
 }
 
 /** The OpBitwiseAnd results with a constant operand of the bits. */
 std::set<u32> AndsWith(const SPIRVValueGraph& graph, u32 bits) {
-  return graph.Results(spv::OpBitwiseAnd, [&](const u32* op) {
+  return graph.Results(spv::Op::OpBitwiseAnd, [&](const u32* op) {
     return graph.ConstantBits(op[3]) == bits || graph.ConstantBits(op[4]) == bits;
   });
 }
@@ -2465,8 +2467,8 @@ u32 CountOps(const std::vector<u32>& words, spv::Op op) {
 u32 CountGLSL(const std::vector<u32>& words, u32 glsl_opcode) {
   u32 count = 0;
   for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    count +=
-        static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpExtInst && words[i + 4] == glsl_opcode;
+    count += static_cast<spv::Op>(words[i] & 0xFFFF) == spv::Op::OpExtInst &&
+             words[i + 4] == glsl_opcode;
   }
   return count;
 }
@@ -2498,7 +2500,7 @@ REX_TEST_CASE("Fetches convert fixed-point textures with the bits of the fetch c
   for (u32 i = 0; i < 4; ++i) {
     CAPTURE(i);
     // The width of an unsigned-biased component.
-    CHECK(graph.BitFieldExtracts(spv::OpBitFieldUExtract, 6 * i, 6).size() == 1);
+    CHECK(graph.BitFieldExtracts(spv::Op::OpBitFieldUExtract, 6 * i, 6).size() == 1);
   }
   // Point sampled, fixed-point formats, fractions (for the conversion and for each of the four
   // unsigned-biased components), snapped fractions, and snapped fractions with a least field of up
@@ -2514,7 +2516,7 @@ REX_TEST_CASE("Fetches convert fixed-point textures with the bits of the fetch c
   // Two's complement components are negative when they are flagged and the stored code is at least
   // half of the range.
   // The step adds one to the three of the rest of the fetch.
-  CHECK(CountOps(words, spv::OpLogicalAnd) == 3 + 1);
+  CHECK(CountOps(words, spv::Op::OpLogicalAnd) == 3 + 1);
 }
 
 REX_TEST_CASE("Only fetches that may point sample snap narrow components and round integers",
@@ -2538,7 +2540,7 @@ REX_TEST_CASE("Unsigned-biased fetches round 8 bit components to multiples of 2^
   const std::vector<u32> words = TranslateFixedConversion();
   const SPIRVValueGraph graph(words);
   const auto multiplies_by = [&](f32 factor) {
-    return graph.Results(spv::OpFMul, [&](const u32* op) {
+    return graph.Results(spv::Op::OpFMul, [&](const u32* op) {
       return graph.ConstantBits(op[4]) == std::bit_cast<u32>(factor);
     });
   };
@@ -2572,15 +2574,15 @@ REX_TEST_CASE("Half float vertex fetches convert the bits with integer operation
     for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
       const u32 count = words[i] >> 16;
       const auto op = static_cast<spv::Op>(words[i] & 0xFFFF);
-      if (op == spv::OpBitwiseOr && count == 5) {
+      if (op == spv::Op::OpBitwiseOr && count == 5) {
         or_first_operands[words[i + 2]] = words[i + 3];
         continue;
       }
-      if (op == spv::OpULessThan && count == 5) {
+      if (op == spv::Op::OpULessThan && count == 5) {
         less_than_bounds[words[i + 2]] = words[i + 4];
         continue;
       }
-      if (op != spv::OpConstantComposite || count < 4) {
+      if (op != spv::Op::OpConstantComposite || count < 4) {
         continue;
       }
       const std::optional<u32> first = graph.ConstantBits(words[i + 3]);
@@ -2600,15 +2602,15 @@ REX_TEST_CASE("Half float vertex fetches convert the bits with integer operation
       return it != vector_bits.end() && it->second == bits;
     };
     const std::set<u32> shifted = graph.Results(
-        spv::OpShiftLeftLogical, [&](const u32* op) { return is_vector_of(op[4], 13); });
-    const std::set<u32> normal = graph.Results(spv::OpIAdd, [&](const u32* op) {
+        spv::Op::OpShiftLeftLogical, [&](const u32* op) { return is_vector_of(op[4], 13); });
+    const std::set<u32> normal = graph.Results(spv::Op::OpIAdd, [&](const u32* op) {
       return shifted.contains(op[3]) && is_vector_of(op[4], 0x38000000);
     });
     // Exponent 0 moves the highest set bit of the mantissa, with no float operation.
-    const std::set<u32> denormal =
-        graph.Results(spv::OpExtInst, [&](const u32* op) { return op[4] == GLSLstd450FindUMsb; });
+    const std::set<u32> denormal = graph.Results(
+        spv::Op::OpExtInst, [&](const u32* op) { return op[4] == GLSLstd450FindUMsb; });
     // Magnitudes below 0x400 have exponent 0.
-    const std::set<u32> selected = graph.Results(spv::OpSelect, [&](const u32* op) {
+    const std::set<u32> selected = graph.Results(spv::Op::OpSelect, [&](const u32* op) {
       const auto bound = less_than_bounds.find(op[3]);
       return bound != less_than_bounds.end() && is_vector_of(bound->second, 0x400) &&
              graph.DependsOn(op[4], denormal) && normal.contains(op[5]);
@@ -2622,8 +2624,9 @@ REX_TEST_CASE("Half float vertex fetches convert the bits with integer operation
       }
     }
     CHECK(with_sign.size() == word_count);
-    CHECK(graph.Results(spv::OpBitcast, [&](const u32* op) { return with_sign.contains(op[3]); })
-              .size() == word_count);
+    CHECK(
+        graph.Results(spv::Op::OpBitcast, [&](const u32* op) { return with_sign.contains(op[3]); })
+            .size() == word_count);
   }
 }
 
@@ -2652,7 +2655,7 @@ std::vector<u32> TranslateDimensionFetch(
 
 /** The OpFMul results with a constant second operand. */
 std::set<u32> ConstantMultiples(const SPIRVValueGraph& graph, f32 constant) {
-  return graph.Results(spv::OpFMul, [&](const u32* op) {
+  return graph.Results(spv::Op::OpFMul, [&](const u32* op) {
     return graph.ConstantBits(op[4]) == std::bit_cast<u32>(constant);
   });
 }
@@ -2700,7 +2703,7 @@ u32 CountWithConstantOperand(const std::vector<u32>& words, spv::Op op, u32 bits
 
 /** The OpSelect results between two constants. */
 std::set<u32> ConstantSelections(const SPIRVValueGraph& graph, u32 true_bits, u32 false_bits) {
-  return graph.Results(spv::OpSelect, [&](const u32* op) {
+  return graph.Results(spv::Op::OpSelect, [&](const u32* op) {
     return graph.ConstantBits(op[4]) == true_bits && graph.ConstantBits(op[5]) == false_bits;
   });
 }
@@ -2720,16 +2723,16 @@ REX_TEST_CASE("Stacked texture layers take linear weights in 1/32, the halfway b
   // A linear filter takes the border from kClampToHalfway, a point filter from kClampToBorder.
   constexpr u32 kHalfway = std::to_underlying(rex::xenos::ClampMode::kClampToHalfway);
   constexpr u32 kBorder = std::to_underlying(rex::xenos::ClampMode::kClampToBorder);
-  CHECK(CountWithConstantOperand(linear, spv::OpUGreaterThanEqual, kHalfway) ==
-        CountWithConstantOperand(point, spv::OpUGreaterThanEqual, kHalfway) + 1);
+  CHECK(CountWithConstantOperand(linear, spv::Op::OpUGreaterThanEqual, kHalfway) ==
+        CountWithConstantOperand(point, spv::Op::OpUGreaterThanEqual, kHalfway) + 1);
   CHECK(ConstantSelections(SPIRVValueGraph(from_fetch_constant), kHalfway, kBorder).size() ==
         ConstantSelections(SPIRVValueGraph(point), kHalfway, kBorder).size() + 1);
   // Repeat and mirrored repeat take a coordinate at the limit, NaN and infinities, as 0.
   constexpr u32 kLimit = std::bit_cast<u32>(static_cast<f32>(1 << 24));
   const u32 limit_tests =
-      CountWithConstantOperand(TranslateDimensionFetch(), spv::OpFOrdLessThan, kLimit);
+      CountWithConstantOperand(TranslateDimensionFetch(), spv::Op::OpFOrdLessThan, kLimit);
   for (const std::vector<u32>* words : {&point, &linear, &from_fetch_constant}) {
-    CHECK(CountWithConstantOperand(*words, spv::OpFOrdLessThan, kLimit) == limit_tests + 1);
+    CHECK(CountWithConstantOperand(*words, spv::Op::OpFOrdLessThan, kLimit) == limit_tests + 1);
   }
 }
 
@@ -2751,8 +2754,8 @@ REX_TEST_CASE("Cube maps are fetched from 2D arrays of their faces", "[gpu]") {
   const SPIRVValueGraph graph(words);
   // No image has the cube dimension.
   CHECK(graph
-            .Results(spv::OpTypeImage,
-                     [](const u32* op) { return op[3] == static_cast<u32>(spv::DimCube); })
+            .Results(spv::Op::OpTypeImage,
+                     [](const u32* op) { return op[3] == static_cast<u32>(spv::Dim::Cube); })
             .empty());
 }
 
@@ -2778,7 +2781,7 @@ std::vector<u32> TranslateResolutionScaled(rex::xenos::ucode::FetchOpcode opcode
 
 /** The OpFMul results of two constants. */
 std::set<u32> ConstantProducts(const SPIRVValueGraph& graph, f32 a, f32 b) {
-  return graph.Results(spv::OpFMul, [&](const u32* op) {
+  return graph.Results(spv::Op::OpFMul, [&](const u32* op) {
     return graph.ConstantBits(op[3]) == std::bit_cast<u32>(a) &&
            graph.ConstantBits(op[4]) == std::bit_cast<u32>(b);
   });
@@ -2866,32 +2869,32 @@ REX_TEST_CASE("SPIR-V getWeights computes the weights in integers", "[gpu]") {
     CAPTURE(static_cast<int>(dimension));
     const std::vector<u32> words = TranslateWeights({.dimension = dimension});
     const SPIRVValueGraph graph(words);
-    CHECK(CountOps(words, spv::OpUMulExtended) == 1);
+    CHECK(CountOps(words, spv::Op::OpUMulExtended) == 1);
     CHECK(CountGLSL(words, GLSLstd450Fract) == 0);
     // The weight of each axis in 64ths, or 0 with a point filter in the fetch constant.
     const std::set<u32> weights = ConstantMultiples(graph, 1.0f / 64.0f);
     CHECK(weights.size() == axis_count);
     const std::set<u32> filters = dimension == FetchOpDimension::k3DOrStacked
-                                      ? graph.BitFieldExtracts(spv::OpBitFieldUExtract, 0, 1)
-                                      : graph.BitFieldExtracts(spv::OpBitFieldUExtract, 19, 2);
+                                      ? graph.BitFieldExtracts(spv::Op::OpBitFieldUExtract, 0, 1)
+                                      : graph.BitFieldExtracts(spv::Op::OpBitFieldUExtract, 19, 2);
     CHECK(filters.size() == 1);
-    const std::set<u32> selected = graph.Results(spv::OpSelect, [&](const u32* op) {
+    const std::set<u32> selected = graph.Results(spv::Op::OpSelect, [&](const u32* op) {
       return weights.contains(op[4]) && graph.ConstantBits(op[5]) == 0u;
     });
     CHECK(selected.size() == axis_count);
     const std::set<u32> products =
-        graph.Results(spv::OpUMulExtended, [](const u32*) { return true; });
+        graph.Results(spv::Op::OpUMulExtended, [](const u32*) { return true; });
     for (const u32 weight : weights) {
       CHECK(graph.DependsOn(weight, products));
     }
     // The filter of the instruction replaces the one of the fetch constant.
     const std::vector<u32> linear =
         TranslateWeights({.dimension = dimension, .filter = TextureFilter::kLinear});
-    CHECK(CountOps(linear, spv::OpUMulExtended) == 1);
-    CHECK(SPIRVValueGraph(linear).BitFieldExtracts(spv::OpBitFieldUExtract, 19, 2).empty());
+    CHECK(CountOps(linear, spv::Op::OpUMulExtended) == 1);
+    CHECK(SPIRVValueGraph(linear).BitFieldExtracts(spv::Op::OpBitFieldUExtract, 19, 2).empty());
     const std::vector<u32> point =
         TranslateWeights({.dimension = dimension, .filter = TextureFilter::kPoint});
-    CHECK(CountOps(point, spv::OpUMulExtended) == 0);
+    CHECK(CountOps(point, spv::Op::OpUMulExtended) == 0);
     CHECK(CountGLSL(point, GLSLstd450Fract) == 0);
   }
 }
@@ -2901,11 +2904,11 @@ REX_TEST_CASE("SPIR-V getWeights of cube maps and with offsets computes the weig
   using rex::xenos::FetchOpDimension;
   const auto count_sign_changes = [](const WeightsFetch& weights) {
     const std::vector<u32> words = TranslateWeights(weights);
-    CHECK(CountOps(words, spv::OpUMulExtended) == 1);
+    CHECK(CountOps(words, spv::Op::OpUMulExtended) == 1);
     CHECK(CountGLSL(words, GLSLstd450Fract) == 0);
     CHECK(ConstantMultiples(SPIRVValueGraph(words), 1.0f / 64.0f).size() ==
           (weights.dimension == FetchOpDimension::k1D ? 1u : 2u));
-    return CountOps(words, spv::OpBitwiseXor);
+    return CountOps(words, spv::Op::OpBitwiseXor);
   };
   // Each offset changes the sign of the coordinate once. The start of a cube map face is one.
   const auto plain = count_sign_changes({});
@@ -2925,16 +2928,16 @@ REX_TEST_CASE("SPIR-V getWeights multiplies the integer sizes by the resolution 
     CHECK(SystemConstantAccesses(scaled, "textures_resolution_scaled").size() == 1);
     const std::set<u32> scales = ConstantSelections(graph, 3, 1);
     CHECK(scales.size() == 2);
-    const std::set<u32> sizes =
-        graph.Results(spv::OpIMul, [&](const u32* op) { return graph.DependsOn(op[4], scales); });
+    const std::set<u32> sizes = graph.Results(
+        spv::Op::OpIMul, [&](const u32* op) { return graph.DependsOn(op[4], scales); });
     CHECK(!sizes.empty());
     const std::set<u32> products =
-        graph.Results(spv::OpUMulExtended, [](const u32*) { return true; });
+        graph.Results(spv::Op::OpUMulExtended, [](const u32*) { return true; });
     REQUIRE(products.size() == 1);
     CHECK(graph.DependsOn(*products.begin(), sizes));
     // Coordinates in texels are multiplied by the scale.
-    const std::set<u32> coordinates =
-        graph.Results(spv::OpFMul, [&](const u32* op) { return graph.DependsOn(op[4], scales); });
+    const std::set<u32> coordinates = graph.Results(
+        spv::Op::OpFMul, [&](const u32* op) { return graph.DependsOn(op[4], scales); });
     CHECK(coordinates.size() == (unnormalized ? 1u : 0u));
 
     const std::vector<u32> unscaled = TranslateWeights(
@@ -2954,7 +2957,8 @@ u32 CountMemberDecorations(const std::vector<u32>& words, spv::Decoration decora
     if (!word_count) {
       break;
     }
-    count += (words[i] & 0xFFFFu) == spv::OpMemberDecorate && words[i + 3] == decoration;
+    count += static_cast<spv::Op>(words[i] & 0xFFFFu) == spv::Op::OpMemberDecorate &&
+             words[i + 3] == static_cast<u32>(decoration);
     i += word_count;
   }
   return count;
@@ -2976,7 +2980,7 @@ REX_TEST_CASE("A SPIR-V memexport shader translates without store support", "[gp
           rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kConstant, pixel),
           options);
       // The shared memory stays read only.
-      CHECK(CountMemberDecorations(words, spv::DecorationNonWritable) == 1);
+      CHECK(CountMemberDecorations(words, spv::Decoration::NonWritable) == 1);
       CHECK(CheckPhis(words).undominated_incoming == 0);
     }
   }
@@ -2999,14 +3003,15 @@ REX_TEST_CASE("A SPIR-V memexport vertex shader as compute skips its position ex
       break;
     }
     const auto opcode = static_cast<spv::Op>(words[i] & 0xFFFFu);
-    if (opcode == spv::OpEntryPoint) {
+    if (opcode == spv::Op::OpEntryPoint) {
       execution_model = words[i + 1];
-    } else if (opcode == spv::OpVariable && words[i + 3] == spv::StorageClassOutput) {
+    } else if (opcode == spv::Op::OpVariable &&
+               words[i + 3] == static_cast<u32>(spv::StorageClass::Output)) {
       ++output_variables;
     }
     i += word_count;
   }
-  CHECK(execution_model == spv::ExecutionModelGLCompute);
+  CHECK(execution_model == static_cast<u32>(spv::ExecutionModel::GLCompute));
   CHECK(output_variables == 0);
   CHECK(CheckPhis(words).undominated_incoming == 0);
 }
@@ -3063,19 +3068,19 @@ u32 CountCompareFlushes(rex::xenos::ShaderType type) {
       if (equal) {
         constant_bits[words[i + 2]] = first->second;
       }
-    } else if (static_cast<spv::Op>(op) == spv::OpBitwiseAnd && count == 5) {
+    } else if (static_cast<spv::Op>(op) == spv::Op::OpBitwiseAnd && count == 5) {
       const auto mask = constant_bits.find(words[i + 4]);
       if (mask != constant_bits.end() && mask->second == 0x7F800000) {
         exponent_ands[words[i + 2]] = words[i + 3];
       } else if (mask != constant_bits.end() && mask->second == 0x80000000) {
         sign_ands[words[i + 2]] = words[i + 3];
       }
-    } else if (static_cast<spv::Op>(op) == spv::OpIEqual && count == 5) {
+    } else if (static_cast<spv::Op>(op) == spv::Op::OpIEqual && count == 5) {
       const auto exponent = exponent_ands.find(words[i + 3]);
       if (exponent != exponent_ands.end()) {
         exponent_compares[words[i + 2]] = exponent->second;
       }
-    } else if (static_cast<spv::Op>(op) == spv::OpSelect && count == 6) {
+    } else if (static_cast<spv::Op>(op) == spv::Op::OpSelect && count == 6) {
       const auto condition = exponent_compares.find(words[i + 3]);
       const auto sign = sign_ands.find(words[i + 4]);
       flushes += condition != exponent_compares.end() && sign != sign_ands.end() &&

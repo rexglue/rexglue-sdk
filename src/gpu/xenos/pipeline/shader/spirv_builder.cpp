@@ -18,6 +18,17 @@
 
 namespace rex::gpu {
 
+spv::Id SPIRVBuilder::CreateAccessChain(spv::StorageClass storage_class, spv::Id base,
+                                        const std::vector<spv::Id>& offsets) {
+  // The base class takes the result type from its access chain, not from the arguments.
+  clearAccessChain();
+  setAccessChainLValue(base);
+  for (spv::Id offset : offsets) {
+    accessChainPush(offset, {}, 0);
+  }
+  return spv::Builder::createAccessChain(storage_class, base, offsets);
+}
+
 spv::Id SPIRVBuilder::CreateQuadOp(spv::Op op_code, spv::Id type_id, spv::Id operand1,
                                    spv::Id operand2, spv::Id operand3, spv::Id operand4) {
   if (generatingOpCodeForSpecConst) {
@@ -42,21 +53,21 @@ spv::Id SPIRVBuilder::CreateQuadOp(spv::Op op_code, spv::Id type_id, spv::Id ope
 spv::Id SPIRVBuilder::CreateNoContractionUnaryOp(spv::Op op_code, spv::Id type_id,
                                                  spv::Id operand) {
   spv::Id result = createUnaryOp(op_code, type_id, operand);
-  addDecoration(result, spv::DecorationNoContraction);
+  addDecoration(result, spv::Decoration::NoContraction);
   return result;
 }
 
 spv::Id SPIRVBuilder::CreateNoContractionBinOp(spv::Op op_code, spv::Id type_id, spv::Id operand1,
                                                spv::Id operand2) {
   spv::Id result = createBinOp(op_code, type_id, operand1, operand2);
-  addDecoration(result, spv::DecorationNoContraction);
+  addDecoration(result, spv::Decoration::NoContraction);
   return result;
 }
 
 spv::Id SPIRVBuilder::CreateUnaryBuiltinCall(spv::Id result_type, spv::Id builtins, int entry_point,
                                              spv::Id operand) {
   std::unique_ptr<spv::Instruction> instruction =
-      std::make_unique<spv::Instruction>(getUniqueId(), result_type, spv::OpExtInst);
+      std::make_unique<spv::Instruction>(getUniqueId(), result_type, spv::Op::OpExtInst);
   instruction->addIdOperand(builtins);
   instruction->addImmediateOperand(entry_point);
   instruction->addIdOperand(operand);
@@ -68,7 +79,7 @@ spv::Id SPIRVBuilder::CreateUnaryBuiltinCall(spv::Id result_type, spv::Id builti
 spv::Id SPIRVBuilder::CreateBinBuiltinCall(spv::Id result_type, spv::Id builtins, int entry_point,
                                            spv::Id operand1, spv::Id operand2) {
   std::unique_ptr<spv::Instruction> instruction =
-      std::make_unique<spv::Instruction>(getUniqueId(), result_type, spv::OpExtInst);
+      std::make_unique<spv::Instruction>(getUniqueId(), result_type, spv::Op::OpExtInst);
   instruction->addIdOperand(builtins);
   instruction->addImmediateOperand(entry_point);
   instruction->addIdOperand(operand1);
@@ -81,7 +92,7 @@ spv::Id SPIRVBuilder::CreateBinBuiltinCall(spv::Id result_type, spv::Id builtins
 spv::Id SPIRVBuilder::CreateTriBuiltinCall(spv::Id result_type, spv::Id builtins, int entry_point,
                                            spv::Id operand1, spv::Id operand2, spv::Id operand3) {
   std::unique_ptr<spv::Instruction> instruction =
-      std::make_unique<spv::Instruction>(getUniqueId(), result_type, spv::OpExtInst);
+      std::make_unique<spv::Instruction>(getUniqueId(), result_type, spv::Op::OpExtInst);
   instruction->addIdOperand(builtins);
   instruction->addImmediateOperand(entry_point);
   instruction->addIdOperand(operand1);
@@ -92,8 +103,9 @@ spv::Id SPIRVBuilder::CreateTriBuiltinCall(spv::Id result_type, spv::Id builtins
   return result;
 }
 
-SPIRVBuilder::IfBuilder::IfBuilder(spv::Id condition, unsigned int control, SPIRVBuilder& builder,
-                                   unsigned int then_weight, unsigned int else_weight)
+SPIRVBuilder::IfBuilder::IfBuilder(spv::Id condition, spv::SelectionControlMask control,
+                                   SPIRVBuilder& builder, unsigned int then_weight,
+                                   unsigned int else_weight)
     : builder_(builder),
       condition_(condition),
       control_(control),
@@ -121,7 +133,7 @@ void SPIRVBuilder::IfBuilder::MakeBeginElse(bool branch_to_merge) {
 
   if (branch_to_merge && !builder_.getBuildPoint()->isTerminated()) {
     then_phi_parent_ = builder_.getBuildPoint()->getId();
-    builder_.createBranch(merge_block_);
+    builder_.createBranch(false, merge_block_);
   }
 
   else_block_ = new spv::Block(builder_.getUniqueId(), function_);
@@ -141,7 +153,7 @@ void SPIRVBuilder::IfBuilder::MakeEndIf(bool branch_to_merge) {
 
   if (branch_to_merge && !builder_.getBuildPoint()->isTerminated()) {
     (else_block_ ? else_phi_parent_ : then_phi_parent_) = builder_.getBuildPoint()->getId();
-    builder_.createBranch(merge_block_);
+    builder_.createBranch(false, merge_block_);
   }
 
   builder_.setBuildPoint(header_block_);
@@ -149,7 +161,7 @@ void SPIRVBuilder::IfBuilder::MakeEndIf(bool branch_to_merge) {
   {
     spv::Block* false_block = else_block_ ? else_block_ : merge_block_;
     std::unique_ptr<spv::Instruction> branch =
-        std::make_unique<spv::Instruction>(spv::OpBranchConditional);
+        std::make_unique<spv::Instruction>(spv::Op::OpBranchConditional);
     branch->addIdOperand(condition_);
     branch->addIdOperand(then_block_->getId());
     branch->addIdOperand(false_block->getId());
@@ -173,11 +185,12 @@ void SPIRVBuilder::IfBuilder::MakeEndIf(bool branch_to_merge) {
 spv::Id SPIRVBuilder::IfBuilder::CreateMergePhi(spv::Id then_variable,
                                                 spv::Id else_variable) const {
   REX_ASSERT(builder_.getBuildPoint() == merge_block_);
-  return builder_.CreateQuadOp(spv::OpPhi, builder_.getTypeId(then_variable), then_variable,
+  return builder_.CreateQuadOp(spv::Op::OpPhi, builder_.getTypeId(then_variable), then_variable,
                                GetThenPhiParent(), else_variable, GetElsePhiParent());
 }
 
-SPIRVBuilder::SwitchBuilder::SwitchBuilder(spv::Id selector, unsigned int selection_control,
+SPIRVBuilder::SwitchBuilder::SwitchBuilder(spv::Id selector,
+                                           spv::SelectionControlMask selection_control,
                                            SPIRVBuilder& builder)
     : builder_(builder),
       selector_(selector),
@@ -227,7 +240,7 @@ void SPIRVBuilder::SwitchBuilder::MakeEndSwitch() {
   builder_.createSelectionMerge(merge_block_, selection_control_);
 
   std::unique_ptr<spv::Instruction> switch_instruction =
-      std::make_unique<spv::Instruction>(spv::OpSwitch);
+      std::make_unique<spv::Instruction>(spv::Op::OpSwitch);
   switch_instruction->addIdOperand(selector_);
   if (default_block_) {
     switch_instruction->addIdOperand(default_block_->getId());
@@ -256,7 +269,7 @@ void SPIRVBuilder::SwitchBuilder::EndSegment() {
   }
 
   if (!builder_.getBuildPoint()->isTerminated()) {
-    builder_.createBranch(merge_block_);
+    builder_.createBranch(false, merge_block_);
     if (current_branch_ == Branch::kDefault) {
       default_phi_parent_ = builder_.getBuildPoint()->getId();
     }

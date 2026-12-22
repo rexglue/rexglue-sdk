@@ -74,41 +74,41 @@ Interface Scan(const std::vector<u32>& words) {
     const auto op = static_cast<spv::Op>(words[i] & 0xFFFF);
     const u32 length = words[i] >> 16;
     switch (op) {
-      case spv::OpName:
+      case spv::Op::OpName:
         names[words[i + 1]] = ReadString(words, i + 2);
         break;
-      case spv::OpMemberName:
+      case spv::Op::OpMemberName:
         member_names[words[i + 1]][words[i + 2]] = ReadString(words, i + 3);
         break;
-      case spv::OpMemberDecorate:
-        if (words[i + 3] == spv::DecorationOffset) {
+      case spv::Op::OpMemberDecorate:
+        if (words[i + 3] == static_cast<u32>(spv::Decoration::Offset)) {
           member_offsets[words[i + 1]][words[i + 2]] = words[i + 4];
         }
         break;
-      case spv::OpDecorate:
-        if (length >= 4 && words[i + 2] == spv::DecorationLocation) {
+      case spv::Op::OpDecorate:
+        if (length >= 4 && words[i + 2] == static_cast<u32>(spv::Decoration::Location)) {
           locations[words[i + 1]] = words[i + 3];
-        } else if (words[i + 2] == spv::DecorationFlat) {
+        } else if (words[i + 2] == static_cast<u32>(spv::Decoration::Flat)) {
           flat.insert(words[i + 1]);
         }
         break;
-      case spv::OpTypePointer:
+      case spv::Op::OpTypePointer:
         pointer_types[words[i + 1]] = words[i + 3];
         break;
-      case spv::OpConstant:
+      case spv::Op::OpConstant:
         constants[words[i + 2]] = words[i + 3];
         break;
-      case spv::OpVariable:
+      case spv::Op::OpVariable:
         variables[words[i + 2]] = static_cast<spv::StorageClass>(words[i + 3]);
         variable_types[words[i + 2]] = words[i + 1];
         break;
-      case spv::OpLoad:
+      case spv::Op::OpLoad:
         loaded.insert(words[i + 3]);
         break;
-      case spv::OpStore:
+      case spv::Op::OpStore:
         stored.insert(words[i + 1]);
         break;
-      case spv::OpAccessChain:
+      case spv::Op::OpAccessChain:
         access_chains.emplace_back(words.begin() + static_cast<std::ptrdiff_t>(i + 3),
                                    words.begin() + static_cast<std::ptrdiff_t>(i + length));
         break;
@@ -121,7 +121,7 @@ Interface Scan(const std::vector<u32>& words) {
   for (const auto& [variable, storage_class] : variables) {
     const std::string& name = names[variable];
     const u32 struct_type = pointer_types[variable_types[variable]];
-    if (storage_class == spv::StorageClassUniform && names[struct_type] == "XeSystemConstants") {
+    if (storage_class == spv::StorageClass::Uniform && names[struct_type] == "XeSystemConstants") {
       system_constants = variable;
       for (const auto& [member, member_name] : member_names[struct_type]) {
         result.system_constant_offsets[member_name] = member_offsets[struct_type][member];
@@ -132,9 +132,9 @@ Interface Scan(const std::vector<u32>& words) {
     if (location == locations.end()) {
       continue;
     }
-    if (storage_class == spv::StorageClassInput) {
+    if (storage_class == spv::StorageClass::Input) {
       result.input_locations[name] = location->second;
-    } else if (storage_class == spv::StorageClassOutput) {
+    } else if (storage_class == spv::StorageClass::Output) {
       result.output_locations[name] = location->second;
     }
     if (flat.contains(variable)) {

@@ -59,7 +59,7 @@ u32 CountOpcode(const std::vector<u32>& words, spv::Op opcode) {
 u32 CountProductSteps(const std::vector<u32>& ucode, rex::xenos::ShaderType type) {
   rex::test::SPIRVTranslateOptions options;
   options.type = type;
-  return CountOpcode(rex::test::TranslateSPIRV(ucode, options), spv::OpUMulExtended);
+  return CountOpcode(rex::test::TranslateSPIRV(ucode, options), spv::Op::OpUMulExtended);
 }
 
 REX_TEST_CASE("SPIR-V vertex shader products are cut toward zero, pixel shader ones are not",

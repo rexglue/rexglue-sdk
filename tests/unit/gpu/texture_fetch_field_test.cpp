@@ -46,9 +46,9 @@ u32 CountExtracts(const std::vector<u32>& words, const fetch::TextureFetchField&
   u32 count = 0;
   for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
     const auto op = static_cast<spv::Op>(words[i] & 0xFFFF);
-    if (op == spv::OpConstant) {
+    if (op == spv::Op::OpConstant) {
       constants[words[i + 2]] = words[i + 3];
-    } else if (op == spv::OpBitFieldUExtract) {
+    } else if (op == spv::Op::OpBitFieldUExtract) {
       const auto offset = constants.find(words[i + 4]);
       const auto width = constants.find(words[i + 5]);
       count += static_cast<u32>(offset != constants.end() && width != constants.end() &&

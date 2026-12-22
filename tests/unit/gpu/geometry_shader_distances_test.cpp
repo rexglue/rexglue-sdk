@@ -42,16 +42,16 @@ class EvaluatingBuilder : public SPIRVBuilder {
   bool Evaluate(spv::Id id) const {
     const spv::Instruction& instruction = *module.getInstruction(id);
     switch (instruction.getOpCode()) {
-      case spv::OpConstantTrue:
+      case spv::Op::OpConstantTrue:
         return true;
-      case spv::OpConstantFalse:
+      case spv::Op::OpConstantFalse:
         return false;
-      case spv::OpLogicalAnd:
+      case spv::Op::OpLogicalAnd:
         return Evaluate(instruction.getIdOperand(0)) && Evaluate(instruction.getIdOperand(1));
-      case spv::OpLogicalOr:
+      case spv::Op::OpLogicalOr:
         return Evaluate(instruction.getIdOperand(0)) || Evaluate(instruction.getIdOperand(1));
       default:
-        FAIL("unexpected opcode " << instruction.getOpCode());
+        FAIL("unexpected opcode " << static_cast<u32>(instruction.getOpCode()));
         return false;
     }
   }
@@ -296,12 +296,12 @@ bool HasFunctionVariableWithArrayStride(const std::vector<u32>& words) {
     if (!word_count) {
       break;
     }
-    const u32 opcode = words[i] & 0xFFFFu;
-    if (opcode == spv::OpDecorate && word_count >= 3 &&
-        words[i + 2] == spv::DecorationArrayStride) {
+    const auto opcode = static_cast<spv::Op>(words[i] & 0xFFFFu);
+    if (opcode == spv::Op::OpDecorate && word_count >= 3 &&
+        words[i + 2] == static_cast<u32>(spv::Decoration::ArrayStride)) {
       strided.push_back(words[i + 1]);
-    } else if (opcode == spv::OpTypePointer && word_count == 4 &&
-               words[i + 2] == spv::StorageClassFunction) {
+    } else if (opcode == spv::Op::OpTypePointer && word_count == 4 &&
+               words[i + 2] == static_cast<u32>(spv::StorageClass::Function)) {
       function_pointees.push_back(words[i + 3]);
     }
     i += word_count;
@@ -349,11 +349,11 @@ std::pair<std::vector<u32>, std::vector<u32>> GetCapabilitiesAndMemberBuiltIns(
     if (!word_count) {
       break;
     }
-    const u32 opcode = words[i] & 0xFFFFu;
-    if (opcode == spv::OpCapability && word_count >= 2) {
+    const auto opcode = static_cast<spv::Op>(words[i] & 0xFFFFu);
+    if (opcode == spv::Op::OpCapability && word_count >= 2) {
       capabilities.push_back(words[i + 1]);
-    } else if (opcode == spv::OpMemberDecorate && word_count >= 5 &&
-               words[i + 3] == spv::DecorationBuiltIn) {
+    } else if (opcode == spv::Op::OpMemberDecorate && word_count >= 5 &&
+               words[i + 3] == static_cast<u32>(spv::Decoration::BuiltIn)) {
       built_ins.push_back(words[i + 4]);
     }
     i += word_count;
@@ -361,9 +361,10 @@ std::pair<std::vector<u32>, std::vector<u32>> GetCapabilitiesAndMemberBuiltIns(
   return {capabilities, built_ins};
 }
 
-bool Contains(const std::vector<u32>& values, u32 value) {
+template <typename T>
+bool Contains(const std::vector<u32>& values, T value) {
   for (u32 v : values) {
-    if (v == value) {
+    if (v == static_cast<u32>(value)) {
       return true;
     }
   }
@@ -376,7 +377,7 @@ bool HasFloatConstant(const std::vector<u32>& words, f32 value) {
     if (!word_count) {
       break;
     }
-    if ((words[i] & 0xFFFFu) == spv::OpConstant && word_count == 4 &&
+    if (static_cast<spv::Op>(words[i] & 0xFFFFu) == spv::Op::OpConstant && word_count == 4 &&
         words[i + 3] == std::bit_cast<u32>(value)) {
       return true;
     }
@@ -423,10 +424,10 @@ REX_TEST_CASE("Vulkan vertex shaders write cull distances as clip distances with
       };
       const std::vector<u32> words = rex::test::TranslateSPIRV(ucode, options);
       auto [capabilities, built_ins] = GetCapabilitiesAndMemberBuiltIns(words);
-      CHECK(Contains(capabilities, spv::CapabilityClipDistance));
-      CHECK_FALSE(Contains(capabilities, spv::CapabilityCullDistance));
-      CHECK(Contains(built_ins, spv::BuiltInClipDistance));
-      CHECK_FALSE(Contains(built_ins, spv::BuiltInCullDistance));
+      CHECK(Contains(capabilities, spv::Capability::ClipDistance));
+      CHECK_FALSE(Contains(capabilities, spv::Capability::CullDistance));
+      CHECK(Contains(built_ins, spv::BuiltIn::ClipDistance));
+      CHECK_FALSE(Contains(built_ins, spv::BuiltIn::CullDistance));
       CHECK(HasFloatConstant(words, SPIRVShaderTranslator::kCullAsClipDistanceInside));
       CHECK_FALSE(HasFunctionVariableWithArrayStride(words));
     }
@@ -442,7 +443,7 @@ REX_TEST_CASE("Vulkan vertex shaders write cull distances as clip distances with
   };
   const std::vector<u32> words = rex::test::TranslateSPIRV(ucode, options);
   auto [capabilities, built_ins] = GetCapabilitiesAndMemberBuiltIns(words);
-  CHECK(Contains(capabilities, spv::CapabilityCullDistance));
-  CHECK(Contains(built_ins, spv::BuiltInCullDistance));
+  CHECK(Contains(capabilities, spv::Capability::CullDistance));
+  CHECK(Contains(built_ins, spv::BuiltIn::CullDistance));
   CHECK_FALSE(HasFloatConstant(words, SPIRVShaderTranslator::kCullAsClipDistanceInside));
 }
