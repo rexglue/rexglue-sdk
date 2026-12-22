@@ -710,8 +710,9 @@ class ByteBlendCodeEmitter {
  *   packed format in the gamma sign mode, component c reads byte c of the texel by the rule of
  *   Lane8, and the number of the whole and the fraction bits of the channel gives the fraction.
  *
- * In a format of one or two channels, z and w take the sign modes of x and y. In a format of three
- * channels, w copies channel x and has its own sign mode.
+ * The Lane8 path applies the sign mode of the result component, for a component that repeats a
+ * channel too. The other paths apply the sign mode of the stored channel. In a format of one or two
+ * channels z and w take the sign modes of x and y, and w of 10_11_11 and 11_11_10 is a copy of x.
  *
  * The byte curve applies to each byte of a stored word of 16 or 32 bits by the sign mode of the
  * component with the number of the byte, whichever component reads the word, and the unit curve of
@@ -801,16 +802,20 @@ class BilinearBlendCodeEmitter {
     if (component == 0) {
       return {own_index, signs[0], is_single};
     }
+    const Value x_index = e_.Constant(0);
     if (component == 1) {
       // A single channel of 24 or 32 bits or of an EXPAND format reads as x in every component.
-      if (decode_class != TextureDecodeClass::kFixed24 &&
-          decode_class != TextureDecodeClass::kFixed32 &&
-          decode_class != TextureDecodeClass::kExpand) {
+      if (!IsSharedByAll(decode_class)) {
         return {own_index, signs[1], is_single};
       }
-      const Value x_index = e_.Constant(0);
       const Value index = e_.Select(is_single, x_index, own_index);
       const Value sign = e_.Select(is_single, signs[0], signs[1]);
+      return {index, sign, is_single};
+    }
+    if (decode_class == TextureDecodeClass::kFixedQuotient && component == 3) {
+      const Value has_fourth = HasFourthChannel(fields);
+      const Value index = e_.Select(has_fourth, own_index, x_index);
+      const Value sign = e_.Select(has_fourth, signs[3], signs[0]);
       return {index, sign, is_single};
     }
     const Value is_repeated = IsRepeated(decode_class, fields);
@@ -918,7 +923,7 @@ class BilinearBlendCodeEmitter {
         return Expand(taps, channels, source, lanes, number_mode);
       }
       case TextureDecodeClass::kFixedQuotient:
-        return Packed(taps, field, component, source, lanes, number_mode);
+        return Packed(taps, field, source, lanes, number_mode);
       case TextureDecodeClass::kFloat16: {
         const std::array<Value, 4> channels = GetChannels(taps, offsets, field);
         return Float16(taps, channels, is_unit_curve, component, source, lanes);
@@ -1018,9 +1023,21 @@ class BilinearBlendCodeEmitter {
     return e_.Logical(alu::BoolOp::kAnd, is_same_word, is_same_offset);
   }
 
-  /** True for a format of one or two channels. The class gives the count for a block format. */
+  /** True for a class where a single channel has the sign mode of x in every component. */
+  static constexpr bool IsSharedByAll(TextureDecodeClass decode_class) {
+    return decode_class == TextureDecodeClass::kFixed24 ||
+           decode_class == TextureDecodeClass::kFixed32 ||
+           decode_class == TextureDecodeClass::kExpand;
+  }
+
+  /**
+   * True for a format of one or two channels whose z and w take the sign modes of x and y. The
+   * class gives the count for a block format.
+   */
   Value IsRepeated(TextureDecodeClass decode_class, std::span<const ChannelField, 4> fields) {
     switch (decode_class) {
+      case TextureDecodeClass::kFixed:
+      case TextureDecodeClass::kVideo:
       case TextureDecodeClass::kDXT1:
       case TextureDecodeClass::kDXT3:
       case TextureDecodeClass::kDXT5: {
@@ -1440,7 +1457,7 @@ class BilinearBlendCodeEmitter {
    * The blend of a channel of 2_10_10_10, 10_11_11 or 11_11_10
    * (TextureDecodeClass::kFixedQuotient).
    */
-  Value Packed(const Taps& taps, const ChannelField& field, Value component, const Source& source,
+  Value Packed(const Taps& taps, const ChannelField& field, const Source& source,
                const Lanes& lanes, Value number_mode) {
     Gamma gamma(e_);
     std::array<Value, 4> operands;
@@ -1451,7 +1468,7 @@ class BilinearBlendCodeEmitter {
       operands[tap] = e_.Int(alu::IntOp::kXor, curved, lanes.signed_bits);
     }
     const Value lane = With(alu::IntOp::kShiftRight, field.offset, 3);
-    const Value border = GetByte(lanes.border, component);
+    const Value border = GetByte(lanes.border, source.index);
     std::array<Value, 4> bytes;
     for (size_t tap = 0; tap < 4; ++tap) {
       bytes[tap] = GetByte(operands[tap], lane);
