@@ -1,0 +1,346 @@
+#include "rex_test.h"
+
+#include <array>
+#include <cstddef>
+#include <format>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <rex/types.h>
+
+#include "console_records.h"
+#include "cpu_code_emitter.h"
+#include "lod_records.h"
+#include "shadergen/texture_anisotropy_code.h"
+#include "shadergen/texture_blend_code.h"
+#include "shadergen/texture_decode_code.h"
+#include "shadergen/texture_tap_code.h"
+#include "xenos/shader/texture_coordinate_code.h"
+#include "xenos/shader/texture_fetch_field.h"
+#include "xenos/shader/texture_format_row.h"
+#include "xenos/shader/texture_lod_code.h"
+
+namespace {
+
+using rex::u32;
+using rex::test::ConsoleRecords;
+using rex::test::CPUCodeEmitter;
+using rex::test::LODFetch;
+using rex::test::LODTexture;
+using rex::test::ReadConsoleRecords;
+namespace fetch = rex::gpu::fetch;
+using LOD = fetch::TextureLODCodeEmitter<CPUCodeEmitter>;
+using Coordinates = fetch::TexelCoordinateCodeEmitter<CPUCodeEmitter>;
+using AnisotropicTaps = fetch::AnisotropicTapCodeEmitter<CPUCodeEmitter>;
+using Blender = fetch::TapBlendCodeEmitter<CPUCodeEmitter>;
+using PointFetch = fetch::TapBlendCodeEmitter<CPUCodeEmitter, 1>;
+
+/** What a fetch reads. */
+struct Level {
+  LOD::MipLevel levels;
+  bool is_linear = false;
+  u32 tap_count = 1;
+  u32 ratio = 0;
+  bool is_horizontal = true;
+};
+
+u32 GetField(CPUCodeEmitter& e, const LODFetch& item, const fetch::TextureFetchField& field) {
+  return fetch::EmitTextureFetchField(e, item.constant[field.word], field);
+}
+
+/** The length of a gradient with the steps. */
+u32 GetLength(CPUCodeEmitter& e, std::span<const u32> gradient, std::span<const u32> sizes) {
+  LOD lod(e);
+  std::vector<u32> logs;
+  logs.reserve(gradient.size());
+  for (size_t axis = 0; axis < gradient.size(); ++axis) {
+    logs.push_back(lod.GradientLog(gradient[axis]) + lod.WholeLog(sizes[axis]));
+  }
+  return lod.Length(logs);
+}
+
+Level GetLevel(CPUCodeEmitter& e, const LODFetch& item, const LODTexture& texture) {
+  LOD lod(e);
+  const std::array<u32, 2> sizes = {texture.width, texture.height};
+  Level result;
+  u32 level = 0;
+  const u32 aniso_filter = item.filters[3];
+  if (item.has_computed_lod) {
+    const auto computed =
+        lod.ComputedLevel(GetLength(e, item.horizontal, sizes), GetLength(e, item.vertical, sizes));
+    const u32 size_log = lod.WholeLog(sizes[0]) + lod.WholeLog(sizes[1]);
+    const u32 area_log = lod.AreaLog(item.horizontal, item.vertical, size_log);
+    result.ratio =
+        lod.Ratio(computed.level, area_log, GetField(e, item, fetch::kTextureAnisoBiasField));
+    result.is_horizontal = computed.is_horizontal != 0;
+    level = lod.AnisotropicLevel(computed.level, result.ratio, aniso_filter);
+  }
+  if (item.has_register_lod) {
+    level += lod.RegisterLevel(item.register_lod);
+  }
+  const u32 biased =
+      lod.BiasedLevel(level, GetField(e, item, fetch::kTextureLODBiasField), item.lod_bias);
+  const u32 is_minified = lod.IsMinified(biased);
+  const u32 limited = lod.LimitedLevel(biased, GetField(e, item, fetch::kTextureMipLimitFields[0]),
+                                       GetField(e, item, fetch::kTextureMipLimitFields[1]), sizes,
+                                       static_cast<u32>(texture.levels.size()));
+  result.levels = lod.MipLevels(limited, item.filters[2],
+                                GetField(e, item, fetch::kTextureTrilinearThresholdField));
+  result.is_linear = item.filters[is_minified] == 1;
+  if (item.has_computed_lod) {
+    result.tap_count = AnisotropicTaps(e).Count(
+        result.ratio, aniso_filter, GetField(e, item, fetch::kTextureAnisoWalkFields[is_minified]));
+  }
+  return result;
+}
+
+/** The normalized part and the texel part of the coordinate of one axis. */
+struct AxisCoordinate {
+  Coordinates::NormalizedCoordinate normalized;
+  u32 texels = 0;
+};
+
+AxisCoordinate GetAxisCoordinate(CPUCodeEmitter& e, const LODFetch& item, size_t axis) {
+  Coordinates coordinates(e);
+  const u32 bits = item.coordinate[axis];
+  if (item.is_unnormalized &&
+      coordinates.CountsTexels(GetField(e, item, fetch::kTextureClampModeFields[axis]))) {
+    return {{0, 0}, coordinates.TexelCount(bits)};
+  }
+  return {coordinates.Normalized(bits), 0};
+}
+
+std::array<u32, 4> GetWeights(CPUCodeEmitter& e, const LODFetch& item, const LODTexture& texture) {
+  LOD lod(e);
+  Coordinates coordinates(e);
+  const Level level = GetLevel(e, item, texture);
+  const std::array<u32, 2> sizes = {texture.width, texture.height};
+  std::array<u32, 4> result = {0, 0, 0, lod.LevelBits(level.levels.second_weight)};
+  for (size_t axis = 0; axis < 2 && level.is_linear; ++axis) {
+    const u32 size = lod.LevelSize(sizes[axis], level.levels.first);
+    const u32 clamp_mode = GetField(e, item, fetch::kTextureClampModeFields[axis]);
+    const AxisCoordinate axis_coordinate = GetAxisCoordinate(e, item, axis);
+    const u32 offset = coordinates.TexelOffset(item.offset[axis], size, clamp_mode);
+    const auto coordinate = coordinates.AtLevel(axis_coordinate.normalized,
+                                                axis_coordinate.texels + offset, size, clamp_mode);
+    result[axis] = lod.LevelBits(coordinates.LinearWeight(coordinate, size, clamp_mode));
+  }
+  return result;
+}
+
+/** The taps of one mip level for the blend steps. */
+Blender::Taps GetTaps(CPUCodeEmitter& e, const LODFetch& item, const LODTexture& texture, u32 level,
+                      bool is_linear, std::span<const Coordinates::NormalizedCoordinate, 2> places,
+                      std::span<const u32, 2> texels) {
+  LOD lod(e);
+  Coordinates coordinates(e);
+  fetch::TapIndexCodeEmitter<CPUCodeEmitter> indices(e);
+  const std::array<u32, 2> sizes = {texture.width, texture.height};
+  std::array<std::array<u32, 2>, 2> index = {};
+  std::array<std::array<u32, 2>, 2> weight = {};
+  std::array<std::array<u32, 2>, 2> is_border = {};
+  for (size_t axis = 0; axis < 2; ++axis) {
+    const u32 size = lod.LevelSize(sizes[axis], level);
+    const u32 clamp_mode = GetField(e, item, fetch::kTextureClampModeFields[axis]);
+    const u32 offset = coordinates.TexelOffset(item.offset[axis], size, clamp_mode);
+    const auto coordinate =
+        coordinates.AtLevel(places[axis], texels[axis] + offset, size, clamp_mode);
+    if (is_linear) {
+      const auto taps = coordinates.LinearTaps(coordinate, size, clamp_mode);
+      const auto first = indices.Index(taps.first, size, clamp_mode, true);
+      const auto second = indices.Index(taps.second, size, clamp_mode, true);
+      index[axis] = {first.index, second.index};
+      is_border[axis] = {first.is_border, second.is_border};
+      weight[axis] = {taps.first_weight, taps.second_weight};
+    } else {
+      const auto tap = indices.Index(coordinates.PointTap(coordinate), size, clamp_mode, false);
+      index[axis] = {tap.index, tap.index};
+      is_border[axis] = {tap.is_border, tap.is_border};
+      weight[axis] = {64, 0};
+    }
+  }
+  Blender::Taps taps;
+  taps.weights = fetch::EmitTapWeights<CPUCodeEmitter>(e, weight[0], weight[1]);
+  taps.is_border = fetch::EmitTapBorders<CPUCodeEmitter>(e, is_border[0], is_border[1]);
+  for (size_t tap = 0; tap < 4; ++tap) {
+    const size_t texel = size_t{index[1][tap >> 1]} * texture.GetWidth(level) + index[0][tap & 1];
+    taps.texels[tap] = {};
+    for (u32 word = 0; word < texture.texel_words; ++word) {
+      taps.texels[tap][word] = texture.levels.at(level).at(texel * texture.texel_words + word);
+    }
+  }
+  return taps;
+}
+
+/** Runs the steps of a tfetch2D, before the exponent bias and the swizzle. */
+std::array<u32, 4> Fetch(CPUCodeEmitter& e, const LODFetch& item, const LODTexture& texture) {
+  const Level level = GetLevel(e, item, texture);
+  const fetch::TextureFormatRow& row = fetch::kTextureFormatRows[texture.format];
+  AnisotropicTaps anisotropic_taps(e);
+  fetch::LevelBlendCodeEmitter<CPUCodeEmitter> levels(e);
+  fetch::TexelDecodeCodeEmitter<CPUCodeEmitter> decoder(e);
+  Blender blender(e);
+  PointFetch point(e);
+  const u32 gamma_curve = static_cast<u32>(row.gamma_curve);
+  std::array<u32, 4> signs;
+  std::array<Blender::ChannelField, 4> fields;
+  for (size_t i = 0; i < 4; ++i) {
+    const auto& channel = row.components[i];
+    signs[i] = GetField(e, item, fetch::kTextureSignFields[i]);
+    fields[i] = {channel.word, channel.offset, channel.width, channel.grid};
+  }
+  const auto lanes = blender.GetLanes(row.decode_class, fields, signs, 0, 0);
+  const auto point_lanes = point.GetLanes(row.decode_class, fields, signs, 0, 0);
+
+  const std::array<u32, 2>& gradient = level.is_horizontal ? item.horizontal : item.vertical;
+  std::array<AnisotropicTaps::TapLine, 2> lines;
+  std::array<u32, 2> texels = {};
+  for (size_t axis = 0; axis < 2; ++axis) {
+    const AxisCoordinate coordinate = GetAxisCoordinate(e, item, axis);
+    lines[axis] =
+        anisotropic_taps.Line(coordinate.normalized, gradient[axis], level.ratio, level.tap_count);
+    texels[axis] = coordinate.texels;
+  }
+  const u32 weight_bits = anisotropic_taps.WeightBits(level.tap_count);
+  const u32 is_blended = level.levels.second_weight != 0;
+  std::array<std::array<u32, 4>, 4> sums = {};
+  for (u32 tap = 0; tap < level.tap_count; ++tap) {
+    const std::array<Coordinates::NormalizedCoordinate, 2> places = {
+        anisotropic_taps.Tap(lines[0], tap), anisotropic_taps.Tap(lines[1], tap)};
+    std::array<std::array<u32, 4>, 4> bytes = {};
+    std::array<u32, 4> tap_bits = {};
+    for (u32 i = 0; i <= is_blended; ++i) {
+      const Blender::Taps taps =
+          GetTaps(e, item, texture, level.levels.first + i, level.is_linear, places, texels);
+      const u32 level_weight = i ? level.levels.second_weight : 64 - level.levels.second_weight;
+      for (u32 component = 0; component < 4; ++component) {
+        std::array<u32, 4> offsets;
+        offsets.fill(decoder.GetComponentOffset(row.decode_class, component, 0));
+        const auto operands = blender.LevelComponent(
+            row.decode_class, taps, offsets, fields[component], gamma_curve, component,
+            blender.GetSource(row.decode_class, component, fields, signs), lanes, 0);
+        const std::array<u32, 4> blend =
+            levels.Bytes(operands.words, taps.weights, operands.is_signed);
+        bytes[component] =
+            levels.AddLevel(bytes[component], blend, operands.bits, level_weight, is_blended);
+        tap_bits[component] = operands.bits.tap;
+      }
+    }
+    const u32 tap_weight = anisotropic_taps.Weight(tap, level.tap_count, weight_bits);
+    for (u32 component = 0; component < 4; ++component) {
+      sums[component] =
+          levels.AddTap(sums[component], bytes[component], tap_bits[component], tap_weight);
+    }
+  }
+  std::array<u32, 4> result;
+  for (u32 component = 0; component < 4; ++component) {
+    result[component] = point.LevelResult(
+        row.decode_class, levels.Total(sums[component], weight_bits), fields[component],
+        gamma_curve, point.GetSource(row.decode_class, component, fields, signs), point_lanes,
+        is_blended, 0);
+  }
+  return result;
+}
+
+/** Runs every record of a fixture and checks every result component. */
+void CheckFetches(std::string_view name) {
+  const std::vector<LODTexture> textures = rex::test::ReadLODTextures();
+  const std::vector<LODFetch> fetches = rex::test::ReadLODFetches(name);
+  std::string report;
+  size_t matched = 0;
+  size_t reported = 0;
+  bool is_misused = false;
+  for (size_t i = 0; i < fetches.size(); ++i) {
+    CPUCodeEmitter e((i & 1) != 0);
+    const LODFetch& item = fetches[i];
+    const LODTexture& texture = textures[item.texture];
+    const std::array<u32, 4> result =
+        item.is_weights ? GetWeights(e, item, texture) : Fetch(e, item, texture);
+    is_misused |= e.IsMisused();
+    matched += result == item.result;
+    if (result != item.result && reported < 16) {
+      ++reported;
+      report += std::format(
+          "{} record {} texture {} expected {:08X} {:08X} {:08X} {:08X} steps {:08X} {:08X} "
+          "{:08X} {:08X}\n",
+          name, i, item.texture, item.result[0], item.result[1], item.result[2], item.result[3],
+          result[0], result[1], result[2], result[3]);
+    }
+  }
+  INFO(report);
+  CHECK(!fetches.empty());
+  CHECK(matched == fetches.size());
+  CHECK(!is_misused);
+}
+
+}  // namespace
+
+REX_TEST_CASE("T-LOD the level steps give the console's getCompTexLOD result", "[gpu]") {
+  const ConsoleRecords records = ReadConsoleRecords("T-LOD.computed.txt");
+  REQUIRE(records.columns == "width,height,depth,h_x,h_y,h_z,v_x,v_y,v_z,level");
+  size_t matched = 0;
+  bool is_misused = false;
+  for (size_t i = 0; i < records.count; ++i) {
+    CPUCodeEmitter e((i & 1) != 0);
+    LOD lod(e);
+    const std::span<const u32> record = records.GetRecord(i);
+    const size_t axis_count = record[2] ? 3 : 2;
+    const std::span<const u32> sizes = record.first(axis_count);
+    const auto level = lod.ComputedLevel(GetLength(e, record.subspan(3, axis_count), sizes),
+                                         GetLength(e, record.subspan(6, axis_count), sizes));
+    matched += lod.LevelBits(level.level) == record[9];
+    is_misused |= e.IsMisused();
+  }
+  CHECK(records.count != 0);
+  CHECK(matched == records.count);
+  CHECK(!is_misused);
+}
+
+REX_TEST_CASE("T-LOD the gradient steps give the console's getGradients result", "[gpu]") {
+  const ConsoleRecords records = ReadConsoleRecords("T-LOD.gradients.txt");
+  REQUIRE(records.columns ==
+          "cube,left_x,left_y,right_x,right_y,below_x,below_y,dudx,dudy,dvdx,dvdy");
+  size_t matched = 0;
+  bool is_misused = false;
+  for (size_t i = 0; i < records.count; ++i) {
+    CPUCodeEmitter e((i & 1) != 0);
+    fetch::QuadGradientCodeEmitter<CPUCodeEmitter> gradients(e);
+    const std::span<const u32> record = records.GetRecord(i);
+    std::array<u32, 6> pixels;
+    for (size_t k = 0; k < 6; ++k) {
+      pixels[k] = record[0] ? gradients.LimitFaceCoordinate(record[1 + k]) : record[1 + k];
+    }
+    const std::array<u32, 4> result = {
+        gradients.Difference(pixels[2], pixels[0]), gradients.Difference(pixels[4], pixels[0]),
+        gradients.Difference(pixels[3], pixels[1]), gradients.Difference(pixels[5], pixels[1])};
+    matched += result == std::array<u32, 4>{record[7], record[8], record[9], record[10]};
+    is_misused |= e.IsMisused();
+  }
+  CHECK(records.count != 0);
+  CHECK(matched == records.count);
+  CHECK(!is_misused);
+}
+
+REX_TEST_CASE("T-LOD the level steps give the console's getWeights result at a mip level",
+              "[gpu]") {
+  CheckFetches("T-LOD.weights.txt");
+}
+
+REX_TEST_CASE("T-LOD the biases, the limits and the mip filter select the console's mip levels",
+              "[gpu]") {
+  CheckFetches("T-LOD.level.txt");
+}
+
+REX_TEST_CASE("T-LOD a fetch reads the console's texels at a mip level", "[gpu]") {
+  CheckFetches("T-LOD.sample.txt");
+}
+
+REX_TEST_CASE("T-LOD the blend steps give the console's blend of two mip levels", "[gpu]") {
+  CheckFetches("T-LOD.blend.txt");
+}
+
+REX_TEST_CASE("T-LOD the anisotropic taps give the console's result", "[gpu]") {
+  CheckFetches("T-LOD.taps.txt");
+}
