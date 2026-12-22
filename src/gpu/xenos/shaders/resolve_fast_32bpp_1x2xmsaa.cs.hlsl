@@ -1,13 +1,6 @@
-/**
- * @file        gpu/xenos/shaders/resolve_fast_32bpp_1x2xmsaa.cs.hlsl
- * @brief       Copies the bits of 32bpp samples of 1x and 2x MSAA.
- *
- * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
- *              All rights reserved.
- *
- * @license     BSD 3-Clause License
- *              See LICENSE file in the project root for full license text.
- */
+// From Xenia, https://github.com/xenia-canary/xenia-canary
+// src/xenia/gpu/shaders/resolve_fast_32bpp_1x2xmsaa.cs.xesl
+// Copyright 2022 Ben Vanik, BSD license in LICENSE
 
 #define XE_RESOLVE_4X 0
 #define XE_RESOLVE_SCALED 0

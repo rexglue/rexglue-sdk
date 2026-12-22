@@ -1,13 +1,6 @@
-/**
- * @file        gpu/xenos/shaders/texture_load.hlsli
- * @brief       Constants and addresses of the texture load shaders.
- *
- * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
- *              All rights reserved.
- *
- * @license     BSD 3-Clause License
- *              See LICENSE file in the project root for full license text.
- */
+// Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>, BSD license in LICENSE
+
+// Constants and addresses of the texture load shaders.
 
 #include "hlsl_glsl.hlsli"
 
@@ -28,8 +21,13 @@ cbuffer TextureLoadConstants : register(b0) {
   uint xe_texture_load_conversion;
 };
 
+#ifdef XE_TEXTURE_LOAD_VECTORS
+XE_DEST_VECTORS(uint4, xe_texture_load_dest, 0);
+XE_SOURCE_VECTORS(uint4, xe_texture_load_source, 1);
+#else
 XE_DEST_BUFFER(xe_texture_load_dest, 0, 0);
 XE_SOURCE_BUFFER(xe_texture_load_source, 1, 0);
+#endif
 
 // TextureCache::kLoadGuestXThreadsPerGroupLog2 and kLoadGuestYBlocksPerGroupLog2.
 #ifdef XESL_LANGUAGE_GLSL
@@ -42,7 +40,13 @@ layout(local_size_x = 4, local_size_y = 32, local_size_z = 1) in;
 #define XE_TEXTURE_LOAD_THREAD xe_thread_id
 #endif
 
-bool XeTextureLoadIsTiled() { return (xe_texture_load_is_tiled_3d_endian_scale & 1u) != 0u; }
+bool XeTextureLoadIsTiled() {
+#ifdef XE_TEXTURE_LOAD_ALWAYS_TILED
+  return true;
+#else
+  return (xe_texture_load_is_tiled_3d_endian_scale & 1u) != 0u;
+#endif
+}
 bool XeTextureLoadIs3D() { return (xe_texture_load_is_tiled_3d_endian_scale & 2u) != 0u; }
 uint XeTextureLoadEndian() { return (xe_texture_load_is_tiled_3d_endian_scale >> 2u) & 3u; }
 uint2 XeTextureLoadScale() {

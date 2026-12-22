@@ -1,20 +1,9 @@
-/**
- ******************************************************************************
- * Xenia : Xbox 360 Emulator Research Project                                 *
- ******************************************************************************
- * Copyright 2022 Ben Vanik. All rights reserved.                             *
- * Released under the BSD license - see LICENSE in the root for more details. *
- ******************************************************************************
- *
- * @modified    Tom Clay, 2026 - Builds as HLSL and as GLSL
- */
+// From Xenia, https://github.com/xenia-canary/xenia-canary
+// src/xenia/gpu/shaders/resolve.xesli
+// Copyright 2022 Ben Vanik, BSD license in LICENSE
 
 #include "hlsl_glsl.hlsli"
 
-// The builds of the shaders that include this:
-// - bytecode/d3d12_5_1: fxc /T cs_5_1 /E main /all_resources_bound /Qstrip_reflect /Qstrip_debug
-//   /Qstrip_priv
-// - vulkan_spirv: glslangValidator -DXESL_LANGUAGE_GLSL=1 -S comp -V, spirv-opt --strip-debug -O
 // XE_RESOLVE_SCALED is 1 with resolution scaling, XE_RESOLVE_CLEAR is 1 in the clears.
 
 // ResolveCopyShaderConstants and ResolveClearShaderConstants in draw_state.h.
@@ -36,19 +25,6 @@ cbuffer ResolveConstants : register(b0) {
 #endif
 #endif
 };
-
-// Buffers of 2 or 4 dwords per element.
-#ifdef XESL_LANGUAGE_GLSL
-#define XE_RESOLVE_SOURCE_VECTORS(type, name, set_index) \
-  layout(std430, set = set_index, binding = 0) readonly buffer name##_block { type data[]; } name
-#define XE_RESOLVE_DEST_VECTORS(type, name, set_index) \
-  layout(std430, set = set_index, binding = 0) writeonly buffer name##_block { type data[]; } name
-#define XE_RESOLVE_AT(name, index) name.data[index]
-#else
-#define XE_RESOLVE_SOURCE_VECTORS(type, name, set_index) Buffer<type> name : register(t0)
-#define XE_RESOLVE_DEST_VECTORS(type, name, set_index) RWBuffer<type> name : register(u0)
-#define XE_RESOLVE_AT(name, index) name[index]
-#endif
 
 #ifdef XESL_LANGUAGE_GLSL
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
@@ -198,25 +174,7 @@ uint XeResolveDestPixelAddress(uint2 pixel, uint bytes_per_pixel_log2) {
 
 // The bytes from an even run of pixels to the odd one after it.
 uint XeResolveDestNextRun(uint pixel_x, uint bytes_per_pixel_log2) {
-  uint next_guest_run = bytes_per_pixel_log2 >= 2u ? 32u : 64u;
-#if XE_RESOLVE_SCALED
-  uint2 scale = XeResolveScale();
-  uint run_log2 = min(4u - bytes_per_pixel_log2, 3u);
-  uint run_bytes_log2 = run_log2 + bytes_per_pixel_log2;
-  uint columns = next_guest_run;
-  XE_BRANCH if (scale.x > 1u) {
-    uint host_run = pixel_x >> run_log2;
-    uint in_guest_run = host_run - (host_run / scale.x) * scale.x;
-    if (in_guest_run + 1u == scale.x) {
-      columns = next_guest_run * scale.x - (in_guest_run << run_bytes_log2);
-    } else {
-      columns = 1u << run_bytes_log2;
-    }
-  }
-  return columns * scale.y;
-#else
-  return next_guest_run;
-#endif
+  return XeTiledNextRun(pixel_x, bytes_per_pixel_log2, XeResolveScale());
 }
 
 // Stretches the pixel after the columns to fill over the first pixels.

@@ -1,13 +1,6 @@
-/**
- * @file        gpu/xenos/shaders/texture_load_32_float.hlsli
- * @brief       Loads 32-bit integers, or 3 floats, as 32-bit floats.
- *
- * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
- *              All rights reserved.
- *
- * @license     BSD 3-Clause License
- *              See LICENSE file in the project root for full license text.
- */
+// Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>, BSD license in LICENSE
+
+// Loads 32-bit integers, or 3 floats, as 32-bit floats.
 
 #include "texture_load.hlsli"
 

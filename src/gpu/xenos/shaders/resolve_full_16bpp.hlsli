@@ -1,18 +1,11 @@
-/**
- ******************************************************************************
- * Xenia : Xbox 360 Emulator Research Project                                 *
- ******************************************************************************
- * Copyright 2022 Ben Vanik. All rights reserved.                             *
- * Released under the BSD license - see LICENSE in the root for more details. *
- ******************************************************************************
- *
- * @modified    Tom Clay, 2026 - Builds as HLSL and as GLSL
- */
+// From Xenia, https://github.com/xenia-canary/xenia-canary
+// src/xenia/gpu/shaders/resolve_full_16bpp.xesli
+// Copyright 2022 Ben Vanik, BSD license in LICENSE
 
 #define XE_RESOLVE_PIXELS 4
 #include "resolve_full.hlsli"
 
-XE_RESOLVE_DEST_VECTORS(uint2, xe_resolve_dest, 1);
+XE_DEST_VECTORS(uint2, xe_resolve_dest, 1);
 
 uint XePackUNorm5551(float4 color) {
   uint4 n = XeToUNorm(color, float4(31.0, 31.0, 31.0, 1.0));
@@ -83,5 +76,5 @@ XE_RESOLVE_MAIN {
   if (XeResolveDestEndian() == 1u) {
     result = ((result & 0x00FF00FFu) << 8u) | ((result & 0xFF00FF00u) >> 8u);
   }
-  XE_RESOLVE_AT(xe_resolve_dest, XeResolveDestPixelAddress(pixel, 1u) >> 3u) = result;
+  XE_AT(xe_resolve_dest, XeResolveDestPixelAddress(pixel, 1u) >> 3u) = result;
 }

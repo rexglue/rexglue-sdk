@@ -1,18 +1,11 @@
-/**
- ******************************************************************************
- * Xenia : Xbox 360 Emulator Research Project                                 *
- ******************************************************************************
- * Copyright 2022 Ben Vanik. All rights reserved.                             *
- * Released under the BSD license - see LICENSE in the root for more details. *
- ******************************************************************************
- *
- * @modified    Tom Clay, 2026 - Builds as HLSL and as GLSL
- */
+// From Xenia, https://github.com/xenia-canary/xenia-canary
+// src/xenia/gpu/shaders/resolve_full_64bpp.xesli
+// Copyright 2022 Ben Vanik, BSD license in LICENSE
 
 #define XE_RESOLVE_PIXELS 4
 #include "resolve_full.hlsli"
 
-XE_RESOLVE_DEST_VECTORS(uint4, xe_resolve_dest, 1);
+XE_DEST_VECTORS(uint4, xe_resolve_dest, 1);
 
 uint2 XePackUNorm16161616(float4 color) {
   uint4 n = XeToUNorm(color, float4(65535.0, 65535.0, 65535.0, 65535.0));
@@ -50,7 +43,7 @@ XE_RESOLVE_MAIN {
   XeResolveFillHalfPixel64(pixels_01, pixels_23, pixel.x);
   uint endian = XeResolveDestEndian();
   uint dest = XeResolveDestPixelAddress(pixel, 3u) >> 4u;
-  XE_RESOLVE_AT(xe_resolve_dest, dest) = XeEndianSwap64(pixels_01, endian);
+  XE_AT(xe_resolve_dest, dest) = XeEndianSwap64(pixels_01, endian);
   dest += XeResolveDestNextRun(pixel.x, 3u) >> 4u;
-  XE_RESOLVE_AT(xe_resolve_dest, dest) = XeEndianSwap64(pixels_23, endian);
+  XE_AT(xe_resolve_dest, dest) = XeEndianSwap64(pixels_23, endian);
 }

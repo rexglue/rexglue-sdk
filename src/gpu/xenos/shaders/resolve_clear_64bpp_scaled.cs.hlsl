@@ -1,13 +1,6 @@
-/**
- * @file        gpu/xenos/shaders/resolve_clear_64bpp_scaled.cs.hlsl
- * @brief       Clears a 64bpp color target in the EDRAM with resolution scaling.
- *
- * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
- *              All rights reserved.
- *
- * @license     BSD 3-Clause License
- *              See LICENSE file in the project root for full license text.
- */
+// From Xenia, https://github.com/xenia-canary/xenia-canary
+// src/xenia/gpu/shaders/resolve_clear_64bpp_scaled.cs.xesl
+// Copyright 2022 Ben Vanik, BSD license in LICENSE
 
 #define XE_RESOLVE_64BPP 1
 #define XE_RESOLVE_SCALED 1

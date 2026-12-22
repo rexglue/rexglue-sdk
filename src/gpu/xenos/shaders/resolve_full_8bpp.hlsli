@@ -1,18 +1,11 @@
-/**
- ******************************************************************************
- * Xenia : Xbox 360 Emulator Research Project                                 *
- ******************************************************************************
- * Copyright 2022 Ben Vanik. All rights reserved.                             *
- * Released under the BSD license - see LICENSE in the root for more details. *
- ******************************************************************************
- *
- * @modified    Tom Clay, 2026 - Builds as HLSL and as GLSL
- */
+// From Xenia, https://github.com/xenia-canary/xenia-canary
+// src/xenia/gpu/shaders/resolve_full_8bpp.xesli
+// Copyright 2022 Ben Vanik, BSD license in LICENSE
 
 #define XE_RESOLVE_PIXELS 4
 #include "resolve_full.hlsli"
 
-XE_RESOLVE_DEST_VECTORS(uint2, xe_resolve_dest, 1);
+XE_DEST_VECTORS(uint2, xe_resolve_dest, 1);
 
 struct XeResolveReds {
   float4 pixels_0123;
@@ -116,7 +109,7 @@ XE_RESOLVE_MAIN {
   uint4 red_0123 = XeToUNorm(reds.pixels_0123 * factor, float4(scale));
   uint4 red_4567 = XeToUNorm(reds.pixels_4567 * factor, float4(scale));
   XeResolveFillHalfPixel(red_0123, pixel.x);
-  XE_RESOLVE_AT(xe_resolve_dest, XeResolveDestPixelAddress(pixel, 0u) >> 3u) =
+  XE_AT(xe_resolve_dest, XeResolveDestPixelAddress(pixel, 0u) >> 3u) =
       uint2(red_0123.x | (red_0123.y << 8u) | (red_0123.z << 16u) | (red_0123.w << 24u),
             red_4567.x | (red_4567.y << 8u) | (red_4567.z << 16u) | (red_4567.w << 24u));
 }

@@ -1,16 +1,12 @@
-/**
- * @file        gpu/xenos/shaders/hlsl_glsl.hlsli
- * @brief       Lets one include build as HLSL and as GLSL.
- *
- * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
- *              All rights reserved.
- *
- * @license     BSD 3-Clause License
- *              See LICENSE file in the project root for full license text.
- */
+// Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>, BSD license in LICENSE
+
+// Lets one include build as HLSL and as GLSL.
 
 // The includes are written in HLSL. Types and functions the languages name differently are
-// #defined for GLSL. XE_BUFFER_* declare a buffer and XE_LOAD* and XE_STORE* take dword indices.
+// #defined for GLSL. XE_*_BUFFER declare a buffer and XE_LOAD* and XE_STORE* take dword indices.
+// XE_*_VECTORS declare a buffer of vectors and XE_AT takes the index of one. XE_TEXTURE_* declare a
+// texture and XE_FETCH_* take the position of a texel. XE_SELECT, XE_EQUAL and XE_GREATER_EQUAL
+// take vectors.
 
 #ifdef XESL_LANGUAGE_GLSL
 
@@ -19,6 +15,7 @@
 #define uint4 uvec4
 #define int2 ivec2
 #define int4 ivec4
+#define bool4 bvec4
 #define float2 vec2
 #define float3 vec3
 #define float4 vec4
@@ -30,6 +27,10 @@
 #define XE_BRANCH
 #define XE_LOOP
 #define XE_UNROLL
+
+#define XE_SELECT(condition, if_true, if_false) mix(if_false, if_true, condition)
+#define XE_EQUAL(a, b) equal(a, b)
+#define XE_GREATER_EQUAL(a, b) greaterThanEqual(a, b)
 
 #define XE_SOURCE_BUFFER(name, set_index, binding_index) \
   layout(std430, set = set_index, binding = binding_index) readonly buffer name##_block { \
@@ -61,14 +62,40 @@
     name.data[store_index + 3u] = store_value.w; \
   }
 
+#define XE_SOURCE_VECTORS(type, name, set_index) \
+  layout(std430, set = set_index, binding = 0) readonly buffer name##_block { type data[]; } name
+#define XE_DEST_VECTORS(type, name, set_index) \
+  layout(std430, set = set_index, binding = 0) writeonly buffer name##_block { type data[]; } name
+#define XE_AT(name, index) name.data[index]
+
+#define XE_TEXTURE(type, name, set_index) \
+  layout(set = set_index, binding = 0) uniform type name
+#define XE_TEXTURE_2D(name, set_index, register_index) XE_TEXTURE(texture2D, name, set_index)
+#define XE_TEXTURE_2DMS(name, set_index, register_index) XE_TEXTURE(texture2DMS, name, set_index)
+#define XE_TEXTURE_BUFFER(name, set_index, register_index) \
+  XE_TEXTURE(textureBuffer, name, set_index)
+#define XE_TEXTURE_BUFFER_UINT(name, set_index, register_index) \
+  XE_TEXTURE(utextureBuffer, name, set_index)
+#define XE_FETCH_2D(name, position) texelFetch(name, int2(position), 0)
+#define XE_FETCH_2DMS(name, position, sample_index) \
+  texelFetch(name, int2(position), int(sample_index))
+#define XE_FETCH_BUFFER(name, position) texelFetch(name, int(position))
+
 float2 XeHalf2ToFloat(uint halves) { return unpackHalf2x16(halves); }
 uint XeFloat2ToHalf(float2 floats) { return packHalf2x16(floats); }
 
 #else
 
+// fxc reports a variable as uninitialized after an early return.
+#pragma warning(disable : 4000)
+
 #define XE_BRANCH [branch]
 #define XE_LOOP [loop]
 #define XE_UNROLL [unroll]
+
+#define XE_SELECT(condition, if_true, if_false) ((condition) ? (if_true) : (if_false))
+#define XE_EQUAL(a, b) ((a) == (b))
+#define XE_GREATER_EQUAL(a, b) ((a) >= (b))
 
 #define XE_SOURCE_BUFFER(name, set_index, binding_index) ByteAddressBuffer name : register(t0)
 #define XE_DEST_BUFFER(name, set_index, binding_index) RWByteAddressBuffer name : register(u0)
@@ -78,6 +105,22 @@ uint XeFloat2ToHalf(float2 floats) { return packHalf2x16(floats); }
 #define XE_STORE(name, index, value) name.Store((index) << 2u, value)
 #define XE_STORE2(name, index, value) name.Store2((index) << 2u, value)
 #define XE_STORE4(name, index, value) name.Store4((index) << 2u, value)
+
+#define XE_SOURCE_VECTORS(type, name, set_index) Buffer<type> name : register(t0)
+#define XE_DEST_VECTORS(type, name, set_index) RWBuffer<type> name : register(u0)
+#define XE_AT(name, index) name[index]
+
+#define XE_TEXTURE_2D(name, set_index, register_index) \
+  Texture2D<float4> name : register(t##register_index)
+#define XE_TEXTURE_2DMS(name, set_index, register_index) \
+  Texture2DMS<float4> name : register(t##register_index)
+#define XE_TEXTURE_BUFFER(name, set_index, register_index) \
+  Buffer<float4> name : register(t##register_index)
+#define XE_TEXTURE_BUFFER_UINT(name, set_index, register_index) \
+  Buffer<uint4> name : register(t##register_index)
+#define XE_FETCH_2D(name, position) name.Load(int3(position, 0))
+#define XE_FETCH_2DMS(name, position, sample_index) name.Load(int2(position), int(sample_index))
+#define XE_FETCH_BUFFER(name, position) name.Load(int(position))
 
 float2 XeHalf2ToFloat(uint halves) { return f16tof32(uint2(halves, halves >> 16u)); }
 uint XeFloat2ToHalf(float2 floats) {
@@ -147,4 +190,23 @@ uint XeTiledOffset3D(uint3 position, uint pitch_div_32, uint height_div_32,
   address = (address << 3u) + (offset1 & ~1u);
   address = (address << 2u) + (offset2 & ~511u);
   return (address << 3u) + (offset2 & 63u);
+}
+
+// Bytes from an even run of blocks in a tiled texture to the odd one after it. A run is 8 bytes of
+// blocks of 8 bits and 16 bytes of others. Scaled, each run becomes scale.x * scale.y host runs
+// that go down first.
+uint XeTiledNextRun(uint x, uint bytes_per_block_log2, uint2 scale) {
+  uint columns = bytes_per_block_log2 >= 2u ? 32u : 64u;
+  XE_BRANCH if (scale.x > 1u) {
+    uint run_log2 = min(4u - bytes_per_block_log2, 3u);
+    uint run_bytes_log2 = run_log2 + bytes_per_block_log2;
+    uint host_run = x >> run_log2;
+    uint in_guest_run = host_run - (host_run / scale.x) * scale.x;
+    if (in_guest_run + 1u == scale.x) {
+      columns = columns * scale.x - (in_guest_run << run_bytes_log2);
+    } else {
+      columns = 1u << run_bytes_log2;
+    }
+  }
+  return columns * scale.y;
 }

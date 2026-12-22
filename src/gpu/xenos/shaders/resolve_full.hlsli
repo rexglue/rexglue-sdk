@@ -1,13 +1,7 @@
-/**
- ******************************************************************************
- * Xenia : Xbox 360 Emulator Research Project                                 *
- ******************************************************************************
- * Copyright 2022 Ben Vanik. All rights reserved.                             *
- * Released under the BSD license - see LICENSE in the root for more details. *
- ******************************************************************************
- *
- * @modified    Tom Clay, 2026 - Builds as HLSL and as GLSL
- */
+// From Xenia, https://github.com/xenia-canary/xenia-canary
+// src/xenia/gpu/shaders/resolve.xesli
+// src/xenia/gpu/shaders/pixel_formats.xesli
+// Copyright 2022 Ben Vanik, BSD license in LICENSE
 
 #include "resolve.hlsli"
 
@@ -38,14 +32,6 @@ uint XeResolveDestFormat() { return (xe_resolve_dest_info >> 7u) & 63u; }
 float XeResolveExpBiasFactor() {
   return asfloat(((int(xe_resolve_dest_info) << 10) >> 26 << 23) + 0x3F800000);
 }
-
-#ifdef XESL_LANGUAGE_GLSL
-#define XE_SELECT(condition, if_true, if_false) mix(if_false, if_true, condition)
-#define XE_EQUAL(a, b) equal(a, b)
-#else
-#define XE_SELECT(condition, if_true, if_false) ((condition) ? (if_true) : (if_false))
-#define XE_EQUAL(a, b) ((a) == (b))
-#endif
 
 // The lowest 16_16 and 16_16_16_16 value. The range of the console is -32 to 32.
 #define XE_FIXED_16_MIN -32.0

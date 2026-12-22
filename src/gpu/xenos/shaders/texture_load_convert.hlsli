@@ -1,14 +1,7 @@
-/**
- * @file        gpu/xenos/shaders/texture_load_convert.hlsli
- * @brief       Loads texels of 8 to 64 bits with the conversions that the console does before it
- *              filters.
- *
- * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
- *              All rights reserved.
- *
- * @license     BSD 3-Clause License
- *              See LICENSE file in the project root for full license text.
- */
+// Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>, BSD license in LICENSE
+
+// Loads texels of 8 to 64 bits with the conversions that the console does before it
+// filters.
 
 #include "texture_load.hlsli"
 

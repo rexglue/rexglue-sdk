@@ -1,18 +1,12 @@
-/**
- ******************************************************************************
- * Xenia : Xbox 360 Emulator Research Project                                 *
- ******************************************************************************
- * Copyright 2022 Ben Vanik. All rights reserved.                             *
- * Released under the BSD license - see LICENSE in the root for more details. *
- ******************************************************************************
- *
- * @modified    Tom Clay, 2026 - Builds as HLSL and as GLSL, 32bpp and 64bpp
- */
+// From Xenia, https://github.com/xenia-canary/xenia-canary
+// src/xenia/gpu/shaders/resolve_clear_32bpp.xesli
+// src/xenia/gpu/shaders/resolve_clear_64bpp.xesli
+// Copyright 2022 Ben Vanik, BSD license in LICENSE
 
 #define XE_RESOLVE_CLEAR 1
 #include "resolve.hlsli"
 
-XE_RESOLVE_DEST_VECTORS(uint4, xe_resolve_edram, 0);
+XE_DEST_VECTORS(uint4, xe_resolve_edram, 0);
 
 // A thread clears 8 samples.
 XE_RESOLVE_MAIN {
@@ -25,12 +19,12 @@ XE_RESOLVE_MAIN {
 #if XE_RESOLVE_64BPP
   uint dest = XeEDRAMOffset(position, kXenosMSAASamples_1X, false, 1u, 0u) >> 2u;
   uint4 value = xe_resolve_clear_value.xyxy;
-  XE_RESOLVE_AT(xe_resolve_edram, dest + 2u) = value;
-  XE_RESOLVE_AT(xe_resolve_edram, dest + 3u) = value;
+  XE_AT(xe_resolve_edram, dest + 2u) = value;
+  XE_AT(xe_resolve_edram, dest + 3u) = value;
 #else
   uint dest = XeEDRAMOffset(position, kXenosMSAASamples_1X, XeResolveIsDepth(), 0u, 0u) >> 2u;
   uint4 value = xe_resolve_clear_value.xxxx;
 #endif
-  XE_RESOLVE_AT(xe_resolve_edram, dest) = value;
-  XE_RESOLVE_AT(xe_resolve_edram, dest + 1u) = value;
+  XE_AT(xe_resolve_edram, dest) = value;
+  XE_AT(xe_resolve_edram, dest + 1u) = value;
 }

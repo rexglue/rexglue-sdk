@@ -1,16 +1,4 @@
-/**
- * @file        gpu/xenos/shaders/adaptive_line.hs.hlsl
- * @brief       Draws line patches, each with the tessellation factor of its edge.
- *
- * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
- *              All rights reserved.
- *
- * @license     BSD 3-Clause License
- *              See LICENSE file in the project root for full license text.
- */
-
-// bytecode/d3d12_5_1/adaptive_line_hs.h is built with
-// fxc /T hs_5_1 /E main /all_resources_bound /Qstrip_reflect /Qstrip_debug /Qstrip_priv
+// Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>, BSD license in LICENSE
 
 #include "line_tessellation.hlsli"
 

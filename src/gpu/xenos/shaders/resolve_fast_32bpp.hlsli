@@ -1,18 +1,12 @@
-/**
- ******************************************************************************
- * Xenia : Xbox 360 Emulator Research Project                                 *
- ******************************************************************************
- * Copyright 2022 Ben Vanik. All rights reserved.                             *
- * Released under the BSD license - see LICENSE in the root for more details. *
- ******************************************************************************
- *
- * @modified    Tom Clay, 2026 - Builds as HLSL and as GLSL, 4x MSAA and fewer samples
- */
+// From Xenia, https://github.com/xenia-canary/xenia-canary
+// src/xenia/gpu/shaders/resolve_fast_32bpp_1x2xmsaa.xesli
+// src/xenia/gpu/shaders/resolve_fast_32bpp_4xmsaa.xesli
+// Copyright 2022 Ben Vanik, BSD license in LICENSE
 
 #include "resolve.hlsli"
 
-XE_RESOLVE_SOURCE_VECTORS(uint4, xe_resolve_edram, 0);
-XE_RESOLVE_DEST_VECTORS(uint4, xe_resolve_dest, 1);
+XE_SOURCE_VECTORS(uint4, xe_resolve_edram, 0);
+XE_DEST_VECTORS(uint4, xe_resolve_dest, 1);
 
 uint4 XeResolveSwapRedBlue_8_8_8_8(uint4 pixels) {
   return (pixels & ~0xFF00FFu) | ((pixels & 0xFFu) << 16u) | ((pixels >> 16u) & 0xFFu);
@@ -58,10 +52,10 @@ XE_RESOLVE_MAIN {
   if (source_4567 % row == 0u) {
     source_4567 -= row;
   }
-  uint4 samples_01 = XE_RESOLVE_AT(xe_resolve_edram, source);
-  uint4 samples_23 = XE_RESOLVE_AT(xe_resolve_edram, source + 1u);
-  uint4 samples_45 = XE_RESOLVE_AT(xe_resolve_edram, source_4567);
-  uint4 samples_67 = XE_RESOLVE_AT(xe_resolve_edram, source_4567 + 1u);
+  uint4 samples_01 = XE_AT(xe_resolve_edram, source);
+  uint4 samples_23 = XE_AT(xe_resolve_edram, source + 1u);
+  uint4 samples_45 = XE_AT(xe_resolve_edram, source_4567);
+  uint4 samples_67 = XE_AT(xe_resolve_edram, source_4567 + 1u);
   uint sample_select = XeResolveSampleSelect();
   XE_BRANCH if (sample_select != kXenosCopySampleSelect_2 &&
                 sample_select != kXenosCopySampleSelect_3) {
@@ -74,15 +68,15 @@ XE_RESOLVE_MAIN {
 #else
   uint source =
       XeResolveSourceDword(pixel, XeResolveMSAASamples(), XeResolveIsDepth(), 0u) >> 2u;
-  pixels_0123 = XE_RESOLVE_AT(xe_resolve_edram, source);
-  pixels_4567 = XE_RESOLVE_AT(xe_resolve_edram, source + 1u);
+  pixels_0123 = XE_AT(xe_resolve_edram, source);
+  pixels_4567 = XE_AT(xe_resolve_edram, source + 1u);
 #endif
   XeResolveFillHalfPixel(pixels_0123, pixel.x);
   pixels_0123 = XeResolveSwapRedBlue(pixels_0123);
   pixels_4567 = XeResolveSwapRedBlue(pixels_4567);
   uint endian = XeResolveDestEndian();
   uint dest = XeResolveDestPixelAddress(pixel, 2u) >> 4u;
-  XE_RESOLVE_AT(xe_resolve_dest, dest) = XeEndianSwap32(pixels_0123, endian);
+  XE_AT(xe_resolve_dest, dest) = XeEndianSwap32(pixels_0123, endian);
   dest += XeResolveDestNextRun(pixel.x, 2u) >> 4u;
-  XE_RESOLVE_AT(xe_resolve_dest, dest) = XeEndianSwap32(pixels_4567, endian);
+  XE_AT(xe_resolve_dest, dest) = XeEndianSwap32(pixels_4567, endian);
 }

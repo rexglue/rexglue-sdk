@@ -1,16 +1,4 @@
-/**
- * @file        gpu/xenos/shaders/continuous_line_1cp.hs.hlsl
- * @brief       Draws continuously tessellated line patches from their index.
- *
- * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
- *              All rights reserved.
- *
- * @license     BSD 3-Clause License
- *              See LICENSE file in the project root for full license text.
- */
-
-// bytecode/d3d12_5_1/continuous_line_1cp_hs.h is built with
-// fxc /T hs_5_1 /E main /all_resources_bound /Qstrip_reflect /Qstrip_debug /Qstrip_priv
+// Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>, BSD license in LICENSE
 
 #include "line_tessellation.hlsli"
 
