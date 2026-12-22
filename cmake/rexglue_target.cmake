@@ -148,7 +148,7 @@ function (rexglue_link_flags out_var)
   set(flags "")
   rexglue_uses_lld(use_lld)
   if (use_lld)
-    find_program(REXGLUE_LLD NAMES ld.lld-20 ld.lld)
+    find_program(REXGLUE_LLD NAMES ld.lld-23 ld.lld-22 ld.lld-21 ld.lld-20 ld.lld)
     if (NOT REXGLUE_LLD)
       message(FATAL_ERROR "ReXGlue links with lld on Linux x86_64. "
                           "Install lld-20 (sudo apt install lld-20) and configure again."
