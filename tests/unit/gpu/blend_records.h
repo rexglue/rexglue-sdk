@@ -138,6 +138,8 @@ inline bool HasOwnPointRule(const gpu::fetch::TextureFormatRow& row, u32 sign, u
       return !number_mode;
     case TextureDecodeClass::kFixedQuotient:
       return is_gamma && !number_mode;
+    case TextureDecodeClass::kDepthFloat:
+      return is_gamma;
     default:
       return false;
   }
