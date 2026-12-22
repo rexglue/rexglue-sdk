@@ -153,6 +153,8 @@ REX_TEST_CASE("Sums and products are the integer functions in a vertex shader an
       {AluVectorOpcode::kDp3, "v = asfloat(rexDot3Bits(asuint(r0.xyz), asuint(r1.xyz))).xxxx;"},
       {AluVectorOpcode::kDp2Add,
        "v = asfloat(rexDot2Bits(asuint(r0.xy), asuint(r1.xy), asuint(r2.x))).xxxx;"},
+      {AluVectorOpcode::kDst,
+       "v = float4(1.0, asfloat(rexMulBits(asuint(va.y), asuint(vb.y))), va.z, vb.w);"},
   };
   struct Mode {
     bool is_exact;
@@ -215,13 +217,15 @@ REX_TEST_CASE("The set predicate operations store the predicate and the pushed v
   const Emitted pixel = Emit(One(VectorOp(AluVectorOpcode::kSetpGtPush)), Pixel());
   REQUIRE(pixel.ok);
   CHECK_HAS(pixel.text, "bool vp = va.w == 0.0 && vb.w > 0.0;");
-  CHECK_HAS(pixel.text, "v = (((va.x == 0.0 && vb.x > 0.0) ? -1.0 : va.x) + 1.0).xxxx;");
+  CHECK_HAS(pixel.text, "float vx = (va.x == 0.0 && vb.x > 0.0) ? -1.0 : va.x;");
+  CHECK_HAS(pixel.text, "v = (vx + 1.0).xxxx;");
   CHECK_HAS(pixel.text, "p0 = vp;");
   const Emitted emitted = Emit(One(VectorOp(AluVectorOpcode::kSetpGtPush)));
   REQUIRE(emitted.ok);
   CHECK_HAS(emitted.text, "bool vp = rexFlush(va.w) == 0.0 && rexFlush(vb.w) > 0.0;");
   CHECK_HAS(emitted.text,
-            "v = (((rexFlush(va.x) == 0.0 && rexFlush(vb.x) > 0.0) ? -1.0 : va.x) + 1.0).xxxx;");
+            "float vx = (rexFlush(va.x) == 0.0 && rexFlush(vb.x) > 0.0) ? -1.0 : va.x;");
+  CHECK_HAS(emitted.text, "v = asfloat(rexAddBits(asuint(vx), 0x3F800000u)).xxxx;");
   CHECK_HAS(emitted.text, "p0 = vp;");
 }
 
@@ -527,7 +531,7 @@ REX_TEST_CASE("The scalar set predicate operations store the predicate", "[gpu][
       {AluScalarOpcode::kSetpGt, "bool sp = rexFlush(r1.x) > 0.0;"},
       {AluScalarOpcode::kSetpGe, "bool sp = rexFlush(r1.x) >= 0.0;"},
       {AluScalarOpcode::kSetpInv, "s = sp ? 0.0 : ((rexFlush(sa) == 0.0) ? 1.0 : sa);"},
-      {AluScalarOpcode::kSetpPop, "float st = r1.x - 1.0;"},
+      {AluScalarOpcode::kSetpPop, "float st = asfloat(rexAddBits(asuint(r1.x), 0xBF800000u));"},
       {AluScalarOpcode::kSetpRstr, "bool sp = rexFlush(sa) == 0.0;"},
   };
   for (const Case& test : cases) {
@@ -910,7 +914,8 @@ REX_TEST_CASE("The scalar compares, rounding and set predicates read flushed ope
       {AluScalarOpcode::kSetpGe, "bool sp = rexFlush(r1.x) >= 0.0;", "bool sp = r1.x >= 0.0;"},
       {AluScalarOpcode::kSetpInv, "bool sp = rexFlush(sa) == 1.0;", "bool sp = sa == 1.0;"},
       {AluScalarOpcode::kSetpRstr, "bool sp = rexFlush(sa) == 0.0;", "bool sp = sa == 0.0;"},
-      {AluScalarOpcode::kSetpPop, "float st = r1.x - 1.0;", "float st = r1.x - 1.0;"},
+      {AluScalarOpcode::kSetpPop, "float st = asfloat(rexAddBits(asuint(r1.x), 0xBF800000u));",
+       "float st = r1.x - 1.0;"},
       {AluScalarOpcode::kKillsGe, "bool sk = rexFlush(r1.x) >= 0.0;", "bool sk = r1.x >= 0.0;"},
       {AluScalarOpcode::kMulsPrev2, "(ps > -REX_FLT_MAX && rexFlush(r1.y) > 0.0) ? ",
        "(ps > -REX_FLT_MAX && r1.y > 0.0) ? "},

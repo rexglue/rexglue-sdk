@@ -173,13 +173,12 @@ bool HasHostArithmetic(AluVectorOpcode opcode, bool is_exact) {
     case AluVectorOpcode::kDp4:
     case AluVectorOpcode::kDp3:
     case AluVectorOpcode::kDp2Add:
-      return !is_exact;
     case AluVectorOpcode::kSetpEqPush:
     case AluVectorOpcode::kSetpNePush:
     case AluVectorOpcode::kSetpGtPush:
     case AluVectorOpcode::kSetpGePush:
     case AluVectorOpcode::kDst:
-      return true;
+      return !is_exact;
     default:
       return false;
   }
@@ -201,6 +200,7 @@ bool HasHostArithmetic(AluScalarOpcode opcode, bool is_exact) {
     case AluScalarOpcode::kAddsc1:
     case AluScalarOpcode::kSubsc0:
     case AluScalarOpcode::kSubsc1:
+    case AluScalarOpcode::kSetpPop:
       return !is_exact;
     case AluScalarOpcode::kExp:
     case AluScalarOpcode::kLogc:
@@ -212,7 +212,6 @@ bool HasHostArithmetic(AluScalarOpcode opcode, bool is_exact) {
     case AluScalarOpcode::kRsqf:
     case AluScalarOpcode::kRsq:
     case AluScalarOpcode::kSqrt:
-    case AluScalarOpcode::kSetpPop:
       return true;
     default:
       return false;
@@ -573,8 +572,10 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
       Line(std::format("float4 vb = {};", GetOperand(operands[1], 4)));
       Line(std::format("bool vp = {} == 0.0 && {} {} 0.0;", CompareOperand("va.w"),
                        CompareOperand("vb.w"), op));
-      Line(std::format("v = ((({} == 0.0 && {} {} 0.0) ? -1.0 : va.x) + 1.0).xxxx;",
-                       CompareOperand("va.x"), CompareOperand("vb.x"), op));
+      Line(std::format("float vx = ({} == 0.0 && {} {} 0.0) ? -1.0 : va.x;", CompareOperand("va.x"),
+                       CompareOperand("vb.x"), op));
+      Line(is_exact_ ? "v = asfloat(rexAddBits(asuint(vx), 0x3F800000u)).xxxx;"
+                     : "v = (vx + 1.0).xxxx;");
       commit.push_back("p0 = vp;");
       break;
     }
@@ -590,7 +591,9 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
     case AluVectorOpcode::kDst:
       Line(std::format("float4 va = {};", GetOperand(operands[0], 4)));
       Line(std::format("float4 vb = {};", GetOperand(operands[1], 4)));
-      Line("v = float4(1.0, rexMul(va.y, vb.y), va.z, vb.w);");
+      Line(is_exact_
+               ? "v = float4(1.0, asfloat(rexMulBits(asuint(va.y), asuint(vb.y))), va.z, vb.w);"
+               : "v = float4(1.0, rexMul(va.y, vb.y), va.z, vb.w);");
       break;
     case AluVectorOpcode::kMaxA:
       Line(std::format("float4 va = {};", GetOperand(operands[0], 4)));
@@ -756,7 +759,8 @@ void HLSLShaderTranslator::EmitScalarOperation(const ParsedALUInstruction& instr
       commit.push_back("p0 = sp;");
       break;
     case AluScalarOpcode::kSetpPop:
-      Line(std::format("float st = {} - 1.0;", first()));
+      Line(is_exact_ ? std::format("float st = asfloat(rexAddBits({}, 0xBF800000u));", first_bits())
+                     : std::format("float st = {} - 1.0;", first()));
       Line("bool sp = st <= 0.0;");
       Line("s = sp ? 0.0 : st;");
       commit.push_back("p0 = sp;");

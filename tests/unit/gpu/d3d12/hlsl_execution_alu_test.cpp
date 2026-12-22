@@ -12,6 +12,7 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <array>
 #include <format>
 #include <map>
@@ -517,6 +518,92 @@ REX_TEST_CASE("A-PS: the previous scalar of an emitted shader has the console bi
                               "{:08X}",
                               GetStageName(stage), records.ops[op_index], input[0], input[1],
                               input[2], input[3], expected[i], outputs[i][0]));
+      }
+    }
+    INFO(score.misses);
+    CHECK(score.total == records.count);
+    CHECK(score.matched == score.total);
+  }
+}
+
+REX_TEST_CASE("A-DST: an emitted dst gives the console bits in both stages",
+              "[gpu][hlsl][console]") {
+  HLSLStageRunner runner(true);
+  const ConsoleRecords records = rex::test::ReadConsoleRecords("A-DST.txt");
+  const Alu instructions[] = {MakeConstantVector(AluVectorOpcode::kDst)};
+  std::vector<HLSLStageDraw> draws(records.count);
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    draws[i].constants = {FromBits({0, record[0], record[1], 0}),
+                          FromBits({0, record[2], 0, record[3]})};
+  }
+  for (const Stage stage : {Stage::kVertex, Stage::kPixel}) {
+    Score score;
+    const std::vector<Bits4> outputs = RunStage(runner, stage, MakeProgram(instructions), draws);
+    for (size_t i = 0; i < records.count; ++i) {
+      const std::span<const u32> record = records.GetRecord(i);
+      score.Add(std::ranges::equal(outputs[i], record.subspan(4)),
+                std::format("{} a.y {:08X} b.y {:08X} console {:08X} emitted {:08X}",
+                            GetStageName(stage), record[0], record[2], record[5], outputs[i][1]));
+    }
+    INFO(score.misses);
+    CHECK(score.total == records.count);
+    CHECK(score.matched == score.total);
+  }
+}
+
+REX_TEST_CASE("A-SETP: emitted set predicate operations give the console bits and predicate",
+              "[gpu][hlsl][console]") {
+  constexpr AluVectorOpcode kPushOpcodes[] = {
+      AluVectorOpcode::kSetpEqPush, AluVectorOpcode::kSetpNePush, AluVectorOpcode::kSetpGtPush,
+      AluVectorOpcode::kSetpGePush};
+  constexpr std::string_view kOpNames[] = {"setp_eq_push", "setp_ne_push", "setp_gt_push",
+                                           "setp_ge_push", "setp_pop"};
+  constexpr u32 kPredicateConstant = 2;
+  HLSLStageRunner runner(true);
+  const ConsoleRecords records = rex::test::ReadConsoleRecords("A-SETP.txt");
+  REQUIRE(std::ranges::equal(records.ops, kOpNames));
+  for (const Stage stage : {Stage::kVertex, Stage::kPixel}) {
+    Score score;
+    for (u32 op = 0; op < std::size(kOpNames); ++op) {
+      const bool is_push = op < std::size(kPushOpcodes);
+      Alu operation = is_push ? MakeConstantVector(kPushOpcodes[op])
+                              : MakeConstantScalar(AluScalarOpcode::kSetpPop, 0, kX, kX);
+      if (is_push) {
+        operation.export_data = false;
+        operation.vector_dest = 1;
+      } else {
+        operation = ToRegister(operation, 1);
+      }
+      // Component x is the result, and component y is 1.0 when the predicate is set.
+      Alu predicated = MakeMove(1, false, kPredicateConstant, false, 0b0010);
+      predicated.predicated = true;
+      predicated.predicate_condition = true;
+      Alu clear = predicated;
+      clear.predicate_condition = false;
+      clear.src1_swizzle = AluSwizzle(kX, kX, kX, kX);
+      clear.src2_swizzle = clear.src1_swizzle;
+      const Alu instructions[] = {operation, predicated, clear, MakeMove(0, true, 1, true)};
+      std::vector<HLSLStageDraw> draws;
+      std::vector<std::span<const u32>> scored;
+      for (size_t i = 0; i < records.count; ++i) {
+        const std::span<const u32> record = records.GetRecord(i);
+        if (record[0] == op) {
+          draws.emplace_back().constants = {FromBits({record[1], 0, 0, record[2]}),
+                                            FromBits({record[3], 0, 0, record[4]}),
+                                            {0.0f, 1.0f, 0.0f, 0.0f}};
+          scored.push_back(record);
+        }
+      }
+      REQUIRE(!draws.empty());
+      const std::vector<Bits4> outputs = RunStage(runner, stage, MakeProgram(instructions), draws);
+      for (size_t i = 0; i < draws.size(); ++i) {
+        const std::span<const u32> record = scored[i];
+        score.Add(outputs[i][0] == record[5] && outputs[i][1] == record[6],
+                  std::format("{} {} a.x {:08X} b.x {:08X} console {:08X} {:08X} emitted {:08X} "
+                              "{:08X}",
+                              GetStageName(stage), kOpNames[op], record[1], record[3], record[5],
+                              record[6], outputs[i][0], outputs[i][1]));
       }
     }
     INFO(score.misses);
