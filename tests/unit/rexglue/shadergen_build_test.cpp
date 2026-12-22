@@ -1053,6 +1053,38 @@ REX_TEST_CASE(
   ValidateModules(run, {run.folder.path / "view_vertex.obj"});
 }
 
+REX_TEST_CASE(
+    "The mip level fetch and the level functions of the reference shader header compile to DXIL "
+    "and "
+    "valid SPIR-V",
+    "[rexglue][shadergen][dxc]") {
+  DxcRun run;
+  const rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  WriteHeaders(run, layout);
+  const std::string text =
+      "#include \"" + std::string(rex::xenos::kReferenceShaderHeaderName) +
+      "\"\n"
+      "Texture2D<uint4> texelTable[] : register(t0, space5);\n"
+      "float4 main(nointerpolation float4 a : TEXCOORD0, nointerpolation "
+      "float4 b : TEXCOORD1) : SV_Target0\n"
+      "{\n"
+      "\tuint4 x = asuint(a);\n"
+      "\tuint4 y = asuint(b);\n"
+      "\trexTextureFetch fetch = rexMakeTextureFetch(x.x, x.y, x.z, x.w, y.x, "
+      "y.y);\n"
+      "\tuint4 gradients = rexGetGradients(x.xy, x.zw, y.xy, y.z != 0u);\n"
+      "\tfloat4 color = rexFetch2D(texelTable[y.w], fetch, a.xy, y.x != 0u, "
+      "x.zw, y, true, gradients.xz, gradients.yw, true, y.z, 0u);\n"
+      "\tcolor += rexGetWeights2D(fetch, a.xy, y.x != 0u, x.zw, y, true, "
+      "gradients.xz, gradients.yw, true, y.z, 0u);\n"
+      "\tcolor.x += rexGetComputedLOD2D(fetch, gradients.xz, gradients.yw);\n"
+      "\tcolor.y += rexGetComputedLOD3D(fetch, gradients.xzy, gradients.ywx);\n"
+      "\treturn color;\n"
+      "}\n";
+  CompileForEveryTarget(run, layout, "level_pixel", ShaderContainerType::kPixel, text);
+  ValidateModules(run, {run.folder.path / "level_pixel.obj"});
+}
+
 REX_TEST_CASE("Shaders with kill operations compile to DXIL and valid SPIR-V",
               "[rexglue][shadergen][dxc]") {
   DxcRun run;

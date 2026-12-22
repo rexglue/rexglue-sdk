@@ -29,6 +29,7 @@
 #include "shadergen/texture_tap_code.h"
 #include "xenos/shader/texture_fetch_field.h"
 #include "xenos/shader/texture_format_row.h"
+#include "xenos/shader/texture_lod_code.h"
 
 namespace {
 
@@ -464,4 +465,70 @@ REX_TEST_CASE(
   CHECK(count("\t\trexGetPointTap(asuint(texCoord.x), t") == 1);
   CHECK(count("\t\trexGetPointTap(asuint(texCoord.y), t") == 1);
   CHECK(count("\treturn asfloat(uint4(t") == 1);
+}
+
+REX_TEST_CASE("The reference header holds the level functions generated from the level steps",
+              "[gpu]") {
+  const auto check = [](std::string_view signature, const auto& emit) {
+    CAPTURE(signature);
+    std::string lines;
+    Emitter e(lines);
+    fetch::TextureLODCodeEmitter<Emitter> lod(e);
+    const Value result = emit(lod);
+    CHECK(GetFunction(signature) ==
+          std::format("{}\n{{\n{}\treturn {};\n}}\n", signature, lines, result));
+  };
+  check("uint rexGetGradientLog(uint gradient)",
+        [](auto& lod) { return lod.GradientLog(Value("gradient")); });
+  check("uint rexGetWholeLog(uint number)",
+        [](auto& lod) { return lod.WholeLog(Value("number")); });
+  check("uint rexGetLevelBits(uint level)",
+        [](auto& lod) { return lod.LevelBits(Value("level")); });
+}
+
+REX_TEST_CASE(
+    "The level and fetch functions of the reference header hold no arithmetic of their own",
+    "[gpu]") {
+  for (const std::string_view signature :
+       {"float rexGetComputedLOD2D(rexTextureFetch fetch, uint2 gradientH, uint2 gradientV)",
+        "float rexGetComputedLOD3D(rexTextureFetch fetch, uint3 gradientH, uint3 gradientV)",
+        "uint4 rexGetGradients(uint2 topLeft, uint2 topRight, uint2 bottomLeft, bool isCube)",
+        "rexTextureLevel rexGetTextureLevel2D(rexTextureFetch fetch, uint levelCount, uint4 "
+        "filters, bool hasComputedLOD, uint2 gradientH, uint2 gradientV, bool hasRegisterLOD, uint "
+        "registerLOD, uint instructionBias)",
+        "float4 rexGetWeights2D(rexTextureFetch fetch, float2 texCoord, bool isUnnormalized, uint2 "
+        "offset, uint4 filters, bool hasComputedLOD, uint2 gradientH, uint2 gradientV, bool "
+        "hasRegisterLOD, uint registerLOD, uint instructionBias)"}) {
+    CAPTURE(signature);
+    CHECK(IsGlueFreeOfOperators(GetFunction(signature)));
+  }
+  std::string function = GetFunction(
+      "float4 rexFetch2D(Texture2D<uint4> texels, rexTextureFetch fetch, float2 texCoord, bool "
+      "isUnnormalized, uint2 offset, uint4 filters, bool hasComputedLOD, uint2 gradientH, uint2 "
+      "gradientV, bool hasRegisterLOD, uint registerLOD, uint instructionBias)");
+  const auto count = [&function](std::string_view text) {
+    size_t found = 0;
+    for (size_t at = function.find(text); at != std::string::npos;
+         at = function.find(text, at + 1)) {
+      ++found;
+    }
+    return found;
+  };
+  CHECK(count(".Load(") == 4);
+  for (const DecodeFunction& decode : kDecodeFunctions) {
+    CAPTURE(decode.name);
+    const std::string_view suffix = decode.name.substr(std::string_view("rexDecodeTexel").size());
+    const rex::u32 decode_class = static_cast<rex::u32>(decode.decode_class);
+    CHECK(count(std::format("\tcase {}u:\n\t\trexAddLevelTexel{}(bytes, ", decode_class, suffix)) ==
+          1);
+    CHECK(count(std::format("\tcase {}u:\n\t\tvalue = rexConvertLevelTexel{}(sums, ", decode_class,
+                            suffix)) == 1);
+  }
+  // The two loops count taps and mip levels.
+  constexpr std::string_view kLoop = "\t[loop] for (uint ";
+  CHECK(count(kLoop) == 2);
+  for (size_t at = function.find(kLoop); at != std::string::npos; at = function.find(kLoop)) {
+    function.erase(at, function.find('\n', at) + 1 - at);
+  }
+  CHECK(IsGlueFreeOfOperators(function));
 }
