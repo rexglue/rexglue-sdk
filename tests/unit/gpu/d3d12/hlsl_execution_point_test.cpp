@@ -35,6 +35,7 @@ using rex::f32;
 using rex::u32;
 using rex::u8;
 using rex::test::Bits4;
+using rex::test::CountDrawRecords;
 using rex::test::Float4;
 using rex::test::GetBits;
 using rex::test::HLSLCompiler;
@@ -163,8 +164,10 @@ Score RunRecords(HLSLWARPDevice& device, std::span<const u8> vertex_shader, std:
     texture.subresources.push_back(texels[view]);
   }
 
-  for (size_t first = 0; first < records.size(); first += kRecordsPerDraw) {
-    const size_t count = std::min<size_t>(kRecordsPerDraw, records.size() - first);
+  size_t count = 0;
+  for (size_t first = 0; first < records.size(); first += count) {
+    count = CountDrawRecords(first, records.size(), kRecordsPerDraw,
+                             [&placed](size_t i) { return placed[i].view; });
     HLSLDraw& draw = run.draws.emplace_back();
     draw.vertex_count = static_cast<u32>(count);
     draw.vertex_constants.resize(count * kConstantsPerRecord);

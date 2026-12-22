@@ -32,6 +32,7 @@ using rex::u32;
 using rex::u8;
 using rex::test::Bits4;
 using rex::test::ConsoleRecords;
+using rex::test::CountDrawRecords;
 using rex::test::Float4;
 using rex::test::FromBits;
 using rex::test::GetBits;
@@ -550,11 +551,17 @@ std::vector<Bits4> RunBatch(FetchBatch& batch) {
   HLSLRun run;
   run.vertex_shader = shader;
   run.textures = std::move(batch.textures);
-  std::vector<Bits4> constants;
-  for (const LODFetch& item : batch.fetches) {
-    AddFetch(item, constants);
+  const std::vector<LODFetch>& fetches = batch.fetches;
+  size_t count = 0;
+  for (size_t first = 0; first < fetches.size(); first += count) {
+    count = CountDrawRecords(first, fetches.size(), kConstantCount / kConstantsPerFetch,
+                             [&fetches](size_t i) { return fetches[i].texture; });
+    std::vector<Bits4> constants;
+    for (size_t i = first; i < first + count; ++i) {
+      AddFetch(fetches[i], constants);
+    }
+    AddDraws(run, constants, kConstantsPerFetch);
   }
-  AddDraws(run, constants, kConstantsPerFetch);
   return GetFirstInterpolators(device.RunVertices(run));
 }
 

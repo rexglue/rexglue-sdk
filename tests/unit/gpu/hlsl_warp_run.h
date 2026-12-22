@@ -90,6 +90,29 @@ struct HLSLRun {
 };
 
 /**
+ * Counts the records of a draw with one vertex for each record. Every vertex of a draw reads one
+ * descriptor, as in a translated shader. In a draw with several descriptors GetDimensions of the
+ * software device returns the level count of the first of four vertices for all four, with
+ * NonUniformResourceIndex as well.
+ *
+ * @param first The first record of the draw.
+ * @param record_count The records of the run.
+ * @param highest_count The records that fit the constants of a draw.
+ * @param get_texture Returns the descriptor index of a record.
+ * @return The records from the first one that read its texture, at most highest_count.
+ */
+template <typename GetTexture>
+size_t CountDrawRecords(size_t first, size_t record_count, size_t highest_count,
+                        GetTexture get_texture) {
+  const size_t end = std::min(record_count, first + highest_count);
+  size_t last = first + 1;
+  while (last < end && get_texture(last) == get_texture(first)) {
+    ++last;
+  }
+  return last - first;
+}
+
+/**
  * The software device with the root signature of a shader binding layout. A machine without the
  * device, or with a device below shader model 6.0, fails the test.
  */

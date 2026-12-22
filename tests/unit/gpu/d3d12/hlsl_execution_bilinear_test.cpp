@@ -41,6 +41,7 @@ using rex::u32;
 using rex::u8;
 using rex::test::Bits4;
 using rex::test::ConsoleRecords;
+using rex::test::CountDrawRecords;
 using rex::test::FilterTexture;
 using rex::test::Float4;
 using rex::test::GetBits;
@@ -158,8 +159,10 @@ std::vector<Bits4> RunFetches(std::vector<HLSLTexture> textures,
   HLSLRun run;
   run.vertex_shader = vertex_shader;
   run.textures = std::move(textures);
-  for (size_t first = 0; first < fetches.size(); first += kRecordsPerDraw) {
-    const size_t count = std::min<size_t>(kRecordsPerDraw, fetches.size() - first);
+  size_t count = 0;
+  for (size_t first = 0; first < fetches.size(); first += count) {
+    count = CountDrawRecords(first, fetches.size(), kRecordsPerDraw,
+                             [&fetches](size_t i) { return fetches[i].texture; });
     HLSLDraw& draw = run.draws.emplace_back();
     draw.vertex_count = static_cast<u32>(count);
     draw.vertex_constants.resize(count * kConstantsPerRecord);
