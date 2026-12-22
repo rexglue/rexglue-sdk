@@ -15,6 +15,10 @@
 
 #include <algorithm>
 #include <format>
+#include <iterator>
+#include <string_view>
+
+#include <rex/assert.h>
 
 #include "shadergen/hlsl_translator.h"
 
@@ -201,7 +205,6 @@ bool HasHostArithmetic(AluScalarOpcode opcode, bool is_exact) {
     case AluScalarOpcode::kSubsc0:
     case AluScalarOpcode::kSubsc1:
     case AluScalarOpcode::kSetpPop:
-      return !is_exact;
     case AluScalarOpcode::kExp:
     case AluScalarOpcode::kLogc:
     case AluScalarOpcode::kLog:
@@ -212,7 +215,7 @@ bool HasHostArithmetic(AluScalarOpcode opcode, bool is_exact) {
     case AluScalarOpcode::kRsqf:
     case AluScalarOpcode::kRsq:
     case AluScalarOpcode::kSqrt:
-      return true;
+      return !is_exact;
     default:
       return false;
   }
@@ -416,6 +419,51 @@ void HLSLShaderTranslator::ForgetWrittenCompareTaps(const ParsedALUInstruction& 
       ForgetCompareTaps(result->storage_index, result->GetUsedWriteMask());
     }
   }
+}
+
+void HLSLShaderTranslator::EmitEstimate(AluScalarOpcode opcode, const std::string& operand) {
+  struct Estimate {
+    AluScalarOpcode opcode;
+    /** The host operation on sf, the flushed operand. */
+    std::string_view host;
+    /** The function that replaces the results the console gives exactly. */
+    std::string_view table;
+    /** The infinity rule of the c and f forms. */
+    std::string_view limit;
+    /** The run-time form. */
+    std::string_view plain;
+  };
+  static constexpr std::string_view kRsqHost = "1.0 / sq";
+  static constexpr Estimate kEstimates[] = {
+      {AluScalarOpcode::kExp, "exp2(sf)", "rexExpBits", "", "rexReduceFloatPrecision(exp2({}))"},
+      {AluScalarOpcode::kLogc, "log2(sf)", "rexLogBits", "rexLimitNegativeInfinityBits",
+       "rexLogc({})"},
+      {AluScalarOpcode::kLog, "log2(sf)", "rexLogBits", "", "rexReduceFloatPrecision(log2({}))"},
+      {AluScalarOpcode::kRcpc, "1.0 / sf", "rexRcpBits", "rexLimitInfinityBits", "rexRcpc({})"},
+      {AluScalarOpcode::kRcpf, "1.0 / sf", "rexRcpBits", "rexZeroInfinityBits", "rexRcpf({})"},
+      {AluScalarOpcode::kRcp, "1.0 / sf", "rexRcpBits", "", "rexReduceFloatPrecision(1.0 / {})"},
+      {AluScalarOpcode::kRsqc, kRsqHost, "rexRsqBits", "rexLimitInfinityBits", "rexRsqc({})"},
+      {AluScalarOpcode::kRsqf, kRsqHost, "rexRsqBits", "rexZeroInfinityBits", "rexRsqf({})"},
+      {AluScalarOpcode::kRsq, kRsqHost, "rexRsqBits", "", "rexRsq({})"},
+      {AluScalarOpcode::kSqrt, "sqrt(sf)", "rexSqrtBits", "", "rexReduceFloatPrecision(sqrt({}))"},
+  };
+  const auto* estimate = std::ranges::find(kEstimates, opcode, &Estimate::opcode);
+  REX_ASSERT(estimate != std::end(kEstimates));
+  if (!is_exact_) {
+    Line(std::format("s = {};", std::vformat(estimate->plain, std::make_format_args(operand))));
+    return;
+  }
+  // The console results are within a few steps of the true result, closer than the 21 mantissa bits
+  // of the run-time forms.
+  Line(std::format("float sa = {};", operand));
+  Line("float sf = rexFlush(sa);");
+  if (estimate->host == kRsqHost) {
+    Line("precise float sq = sqrt(sf);");
+  }
+  Line(std::format("precise float sr = {};", estimate->host));
+  const std::string bits = std::format("{}(asuint(sa), asuint(sr))", estimate->table);
+  Line(std::format("s = asfloat({});",
+                   estimate->limit.empty() ? bits : std::format("{}({})", estimate->limit, bits)));
 }
 
 void HLSLShaderTranslator::NotePreviousScalarRead() {
@@ -737,31 +785,16 @@ void HLSLShaderTranslator::EmitScalarOperation(const ParsedALUInstruction& instr
       Line(std::format("s = floor({});", CompareOperand(first())));
       break;
     case AluScalarOpcode::kExp:
-      Line(std::format("s = rexReduceFloatPrecision(exp2({}));", first()));
-      break;
     case AluScalarOpcode::kLogc:
-      Line(std::format("s = rexLogc({});", first()));
-      break;
     case AluScalarOpcode::kLog:
-      Line(std::format("s = rexReduceFloatPrecision(log2({}));", first()));
-      break;
     case AluScalarOpcode::kRcpc:
-      Line(std::format("s = rexRcpc({});", first()));
-      break;
     case AluScalarOpcode::kRcpf:
-      Line(std::format("s = rexRcpf({});", first()));
-      break;
     case AluScalarOpcode::kRcp:
-      Line(std::format("s = rexReduceFloatPrecision(1.0 / {});", first()));
-      break;
     case AluScalarOpcode::kRsqc:
-      Line(std::format("s = rexRsqc({});", first()));
-      break;
     case AluScalarOpcode::kRsqf:
-      Line(std::format("s = rexRsqf({});", first()));
-      break;
     case AluScalarOpcode::kRsq:
-      Line(std::format("s = rexRsq({});", first()));
+    case AluScalarOpcode::kSqrt:
+      EmitEstimate(instr.scalar_opcode, first());
       break;
     case AluScalarOpcode::kSetpEq:
     case AluScalarOpcode::kSetpNe:
@@ -804,9 +837,6 @@ void HLSLShaderTranslator::EmitScalarOperation(const ParsedALUInstruction& instr
                        instr.scalar_opcode == AluScalarOpcode::kKillsOne ? "1.0" : "0.0"));
       Line("s = sk ? 1.0 : 0.0;");
       AddKill("sk", commit);
-      break;
-    case AluScalarOpcode::kSqrt:
-      Line(std::format("s = rexReduceFloatPrecision(sqrt({}));", first()));
       break;
     case AluScalarOpcode::kMulsc0:
     case AluScalarOpcode::kMulsc1:

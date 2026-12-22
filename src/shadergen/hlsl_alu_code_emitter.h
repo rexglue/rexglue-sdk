@@ -22,6 +22,7 @@
 
 #include "shadergen/hlsl_translator.h"
 #include "shadergen/point_size_code.h"
+#include "xenos/shader/alu_estimate_code.h"
 #include "xenos/shader/alu_flush_code.h"
 #include "xenos/shader/alu_precision_code.h"
 #include "xenos/shader/alu_saturate_code.h"
@@ -283,6 +284,9 @@ class HLSLShaderTranslator::ALUCodeEmitter {
  * - `rexReduceFloatPrecision` rounds a host result to kTranscendentalMantissaBits.
  * - `rexLogc`, `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc` and `rexRsqf` return the rounded result
  *   of the operation with its infinity rule.
+ * - `rexRcpBits`, `rexRsqBits`, `rexSqrtBits`, `rexLogBits` and `rexExpBits` take the float bits
+ *   of the operand and of the host result, and return the bits of the console result by the steps
+ *   of alu_estimate_code.h.
  * - `rexFlushBits` takes the float bits of a compare operand, as `uint` or for each component of a
  *   `uint4`, and returns the bits a compare reads, by the steps of alu_flush_code.h. `rexFlush`
  *   does the same for a `float` or a `float4`.
@@ -358,6 +362,17 @@ inline std::string RenderALUFunctions() {
                [](Emitter& e) { return EmitLimitNegativeInfinity(e, "a"); });
   add_function("uint rexZeroInfinityBits(uint a)",
                [](Emitter& e) { return EmitZeroInfinity(e, "a"); });
+  using Estimates = alu::EstimateCodeEmitter<Emitter>;
+  add_function("uint rexRcpBits(uint a, uint b)",
+               [](Emitter& e) { return Estimates(e).Reciprocal("a", "b"); });
+  add_function("uint rexRsqBits(uint a, uint b)",
+               [](Emitter& e) { return Estimates(e).ReciprocalSquareRoot("a", "b"); });
+  add_function("uint rexSqrtBits(uint a, uint b)",
+               [](Emitter& e) { return Estimates(e).SquareRoot("a", "b"); });
+  add_function("uint rexLogBits(uint a, uint b)",
+               [](Emitter& e) { return Estimates(e).Logarithm("a", "b"); });
+  add_function("uint rexExpBits(uint a, uint b)",
+               [](Emitter& e) { return Estimates(e).Exponent("a", "b"); });
   add_function("uint rexFloat16DecodeBits(uint a)",
                [](Emitter& e) { return float16::DecodeCodeEmitter(e).Decode("a"); });
   add_component_function("rexFloat16DecodeBits", "a");

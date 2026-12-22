@@ -14,6 +14,8 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cmath>
 #include <format>
 #include <map>
 #include <span>
@@ -29,6 +31,9 @@
 
 namespace {
 
+using rex::f32;
+using rex::f64;
+using rex::i64;
 using rex::u32;
 using rex::test::Bits4;
 using rex::test::ConsoleRecords;
@@ -623,6 +628,93 @@ REX_TEST_CASE("A-SECOND: an emitted scalar operation beside mad reads the operan
   INFO(score.misses);
   CHECK(score.total == records.count);
   CHECK(score.matched == score.total);
+}
+
+namespace {
+
+/** The true result of an estimate for an operand in the domain of its operation. */
+f64 GetTrueEstimate(std::string_view op, f32 a) {
+  const f64 value = a;
+  if (op.starts_with("rcp")) {
+    return 1.0 / value;
+  }
+  if (op.starts_with("rsq")) {
+    return 1.0 / std::sqrt(value);
+  }
+  if (op == "sqrt") {
+    return std::sqrt(value);
+  }
+  return op == "exp" ? std::exp2(value) : std::log2(value);
+}
+
+/** True when a result is within the distance from the true result that the console keeps. */
+bool IsInEstimateBound(std::string_view op, u32 bits, f64 true_result) {
+  const auto order = [](u32 word) {
+    const i64 magnitude = word & UINT32_C(0x7FFFFFFF);
+    return word >> 31 ? -magnitude : magnitude;
+  };
+  const i64 steps = op.starts_with("log") ? 1 : (op == "exp" || op.starts_with("rcp") ? 3 : 2);
+  const u32 nearest = std::bit_cast<u32>(static_cast<f32>(true_result));
+  if (std::abs(order(bits) - order(nearest)) <= steps) {
+    return true;
+  }
+  return op.starts_with("log") && std::abs(std::bit_cast<f32>(bits) - true_result) <= 0x1p-22;
+}
+
+}  // namespace
+
+REX_TEST_CASE("A-ESTIMATE: an emitted estimate gives the console bits or keeps the console bound",
+              "[gpu][hlsl][console]") {
+  constexpr std::pair<std::string_view, AluScalarOpcode> kOpcodes[] = {
+      {"exp", AluScalarOpcode::kExp},   {"log", AluScalarOpcode::kLog},
+      {"logc", AluScalarOpcode::kLogc}, {"rcp", AluScalarOpcode::kRcp},
+      {"rcpc", AluScalarOpcode::kRcpc}, {"rcpf", AluScalarOpcode::kRcpf},
+      {"rsq", AluScalarOpcode::kRsq},   {"rsqc", AluScalarOpcode::kRsqc},
+      {"rsqf", AluScalarOpcode::kRsqf}, {"sqrt", AluScalarOpcode::kSqrt}};
+  HLSLStageRunner runner(true);
+  const ConsoleRecords records = rex::test::ReadConsoleRecords("A-ESTIMATE.txt");
+  for (const Stage stage : {Stage::kVertex, Stage::kPixel}) {
+    Score exact;
+    Score bounded;
+    for (u32 op = 0; op < records.ops.size(); ++op) {
+      const std::string& name = records.ops[op];
+      const auto* opcode =
+          std::ranges::find(kOpcodes, name, [](const auto& row) { return row.first; });
+      REQUIRE(opcode != std::end(kOpcodes));
+      std::vector<HLSLStageDraw> draws;
+      std::vector<std::span<const u32>> scored;
+      for (size_t i = 0; i < records.count; ++i) {
+        const std::span<const u32> record = records.GetRecord(i);
+        if (record[0] == op) {
+          draws.emplace_back().constants = {FromBits({record[1], 0, 0, 0})};
+          scored.push_back(record);
+        }
+      }
+      REQUIRE(!draws.empty());
+      const Alu instructions[] = {
+          ToExportComponent(MakeConstantScalar(opcode->second, 0, kX, kX), 0)};
+      const std::vector<Bits4> outputs = RunStage(runner, stage, MakeProgram(instructions), draws);
+      for (size_t i = 0; i < draws.size(); ++i) {
+        const u32 input = scored[i][1];
+        const u32 console = scored[i][2];
+        const u32 emitted = outputs[i][0];
+        const std::string miss = std::format("{} {} {:08X} console {:08X} emitted {:08X}",
+                                             GetStageName(stage), name, input, console, emitted);
+        if (scored[i][3]) {
+          exact.Add(emitted == console, miss);
+          continue;
+        }
+        const f64 true_result = GetTrueEstimate(name, std::bit_cast<f32>(input));
+        CHECK(IsInEstimateBound(name, console, true_result));
+        bounded.Add(IsInEstimateBound(name, emitted, true_result), miss);
+      }
+    }
+    INFO(exact.misses);
+    INFO(bounded.misses);
+    CHECK(exact.total + bounded.total == records.count);
+    CHECK(exact.matched == exact.total);
+    CHECK(bounded.matched == bounded.total);
+  }
 }
 
 REX_TEST_CASE("A-MAX4: an emitted max4 gives the console bits in both stages",

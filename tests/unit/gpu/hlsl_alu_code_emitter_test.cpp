@@ -23,9 +23,11 @@
 
 #include <rex/types.h>
 
+#include "console_records.h"
 #include "reference_shader.h"
 #include "shadergen/hlsl_alu_code_emitter.h"
 #include "shadergen/shader_binding_layout.h"
+#include "xenos/shader/alu_estimate_code.h"
 #include "xenos/shader/alu_flush_code.h"
 #include "xenos/shader/alu_precision.h"
 #include "xenos/shader/alu_precision_code.h"
@@ -259,6 +261,11 @@ REX_TEST_CASE("The reference header holds the generated console sum functions",
       {"uint rexMadBits(uint a, uint b, uint c)", "abc", true},
       {"uint rexFrcBits(uint a)", "a", true},
       {"uint rexSaturateBits(uint a)", "a", false},
+      {"uint rexRcpBits(uint a, uint b)", "ab", false},
+      {"uint rexRsqBits(uint a, uint b)", "ab", false},
+      {"uint rexSqrtBits(uint a, uint b)", "ab", false},
+      {"uint rexLogBits(uint a, uint b)", "ab", false},
+      {"uint rexExpBits(uint a, uint b)", "ab", false},
       {"uint rexDot2Bits(uint2 a, uint2 b, uint c)", "abc", true},
       {"uint rexDot3Bits(uint3 a, uint3 b)", "ab", true},
       {"uint rexDot4Bits(uint4 a, uint4 b)", "ab", true},
@@ -345,6 +352,47 @@ REX_TEST_CASE("The steps of the HLSL rounding function give the interpreter's ro
   CHECK(reduce(0x7F800000u) == 0x7F800000u);
   CHECK(reduce(0xFFC12345u) == 0xFFC12345u);
   CHECK(reduce(0x80000000u) == 0x80000000u);
+}
+
+REX_TEST_CASE("A-ESTIMATE: the shader code steps of the estimates give the console's exact results",
+              "[gpu]") {
+  // The host result is replaced in every one of these records, so it is a value no rule gives.
+  constexpr u32 kHostResult = UINT32_C(0x42F6E979);
+  const rex::test::ConsoleRecords records = rex::test::ReadConsoleRecords("A-ESTIMATE.txt");
+  HostALUCodeEmitter emitter;
+  alu::EstimateCodeEmitter estimates(emitter);
+  u32 exact_count = 0;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    if (!record[3]) {
+      continue;
+    }
+    ++exact_count;
+    const std::string& op = records.ops[record[0]];
+    const u32 a = record[1];
+    CAPTURE(op, a);
+    u32 result = 0;
+    if (op.starts_with("rcp")) {
+      result = estimates.Reciprocal(a, kHostResult);
+    } else if (op.starts_with("rsq")) {
+      result = estimates.ReciprocalSquareRoot(a, kHostResult);
+    } else if (op == "sqrt") {
+      result = estimates.SquareRoot(a, kHostResult);
+    } else if (op == "exp") {
+      result = estimates.Exponent(a, kHostResult);
+    } else {
+      result = estimates.Logarithm(a, kHostResult);
+    }
+    if (op == "rcpc" || op == "rsqc") {
+      result = rex::gpu::EmitLimitInfinity(emitter, result);
+    } else if (op == "rcpf" || op == "rsqf") {
+      result = rex::gpu::EmitZeroInfinity(emitter, result);
+    } else if (op == "logc") {
+      result = rex::gpu::EmitLimitNegativeInfinity(emitter, result);
+    }
+    CHECK(result == record[2]);
+  }
+  CHECK(exact_count > records.count / 4);
 }
 
 REX_TEST_CASE("The steps of the HLSL infinity rules give the results of the c and f operations",

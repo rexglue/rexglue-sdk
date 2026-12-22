@@ -835,7 +835,7 @@ REX_TEST_CASE("Shaders with every exact arithmetic operation compile to DXIL and
                                               MakeStageFixture(vertex), layout);
     CHECK(Mentions(text, "asfloat(rexDot4Bits("));
     CHECK(Mentions(text, "rexFrcBits("));
-    CHECK(Mentions(text, "rexRsqf("));
+    CHECK(Mentions(text, "rexRsqBits("));
     const std::string name = vertex ? "exact_vertex" : "exact_pixel";
     CompileForEveryTarget(run, layout, name,
                           vertex ? ShaderContainerType::kVertex : ShaderContainerType::kPixel,
@@ -856,7 +856,7 @@ REX_TEST_CASE("Shaders with every plain arithmetic operation compile to DXIL and
     const std::string text = TranslateFixture(MakeALUProgram(MakeArithmeticInstructions(vertex)),
                                               MakeStageFixture(vertex), layout);
     CHECK(Mentions(text, vertex ? "asfloat(rexDot4Bits(" : "precise float4 p = rexMul("));
-    CHECK(Mentions(text, "rexRsqf("));
+    CHECK(Mentions(text, vertex ? "rexRsqBits(" : "rexRsqf("));
     CHECK(Mentions(text, "rexFrcBits(") == vertex);
     const std::string name = vertex ? "plain_vertex" : "plain_pixel";
     CompileForEveryTarget(run, layout, name,

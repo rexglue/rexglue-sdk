@@ -78,8 +78,9 @@ inline constexpr u32 kHLSLTranslatorRevision = 9;
  * - The functions `rexMul`, `rexMax`, `rexMin`, `rexReduceFloatPrecision`, `rexLogc`,
  *   `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc`, `rexRsqf` and `rexAddress`, and `rexAddBits`,
  *   `rexMulBits`, `rexMadBits`, `rexFrcBits`, `rexDot2Bits`, `rexDot3Bits`, `rexDot4Bits`,
- *   `rexFloat16DecodeBits`, `rexFlushBits` and `rexSaturateBits`, which take and return float bits,
- *   `rexFlush`, `rexSaturate`, and
+ *   `rexFloat16DecodeBits`, `rexFlushBits`, `rexSaturateBits`, `rexRcpBits`, `rexRsqBits`,
+ * `rexSqrtBits`, `rexLogBits`, `rexExpBits`, `rexLimitInfinityBits`, `rexLimitNegativeInfinityBits`
+ * and `rexZeroInfinityBits`, which take and return float bits, `rexFlush`, `rexSaturate`, and
  *   `rexPointSizeEighths`, which takes the float bits of a point size and its limits in 1/8 pixel.
  *   The stage, the vertex formats and `exact_arithmetic` select which of them a shader calls.
  *
@@ -371,6 +372,8 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   // ALU, in hlsl_translator_alu.cpp.
   void EmitVectorOperation(const ParsedALUInstruction& instr, std::vector<std::string>& commit);
   void EmitScalarOperation(const ParsedALUInstruction& instr, std::vector<std::string>& commit);
+  /** Emits the reciprocal, square root, exponent or logarithm of an operand into s. */
+  void EmitEstimate(xenos::ucode::AluScalarOpcode opcode, const std::string& operand);
   /** Emits an instruction with the operands that the console reads. */
   void EmitALUInstruction(const ParsedALUInstruction& instr);
   /**

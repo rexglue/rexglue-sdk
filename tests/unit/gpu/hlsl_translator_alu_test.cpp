@@ -421,40 +421,83 @@ REX_TEST_CASE("The plain scalar operations of a pixel shader take the run-time f
   }
 }
 
-REX_TEST_CASE("The scalar estimates, max and min take the run-time forms in both modes and stages",
+REX_TEST_CASE("The scalar estimates of a pixel shader take the run-time forms",
               "[gpu][shader][hlsl]") {
   struct Case {
     AluScalarOpcode opcode;
     const char* expected;
-    bool is_precise;
   };
   const Case cases[] = {
-      {AluScalarOpcode::kExp, "s = rexReduceFloatPrecision(exp2(r1.x));", true},
-      {AluScalarOpcode::kLogc, "s = rexLogc(r1.x);", true},
-      {AluScalarOpcode::kLog, "s = rexReduceFloatPrecision(log2(r1.x));", true},
-      {AluScalarOpcode::kRcpc, "s = rexRcpc(r1.x);", true},
-      {AluScalarOpcode::kRcpf, "s = rexRcpf(r1.x);", true},
-      {AluScalarOpcode::kRcp, "s = rexReduceFloatPrecision(1.0 / r1.x);", true},
-      {AluScalarOpcode::kRsqc, "s = rexRsqc(r1.x);", true},
-      {AluScalarOpcode::kRsqf, "s = rexRsqf(r1.x);", true},
-      {AluScalarOpcode::kRsq, "s = rexRsq(r1.x);", true},
-      {AluScalarOpcode::kSqrt, "s = rexReduceFloatPrecision(sqrt(r1.x));", true},
-      {AluScalarOpcode::kSin, "s = sin(r1.x);", false},
-      {AluScalarOpcode::kCos, "s = cos(r1.x);", false},
+      {AluScalarOpcode::kExp, "s = rexReduceFloatPrecision(exp2(r1.x));"},
+      {AluScalarOpcode::kLogc, "s = rexLogc(r1.x);"},
+      {AluScalarOpcode::kLog, "s = rexReduceFloatPrecision(log2(r1.x));"},
+      {AluScalarOpcode::kRcpc, "s = rexRcpc(r1.x);"},
+      {AluScalarOpcode::kRcpf, "s = rexRcpf(r1.x);"},
+      {AluScalarOpcode::kRcp, "s = rexReduceFloatPrecision(1.0 / r1.x);"},
+      {AluScalarOpcode::kRsqc, "s = rexRsqc(r1.x);"},
+      {AluScalarOpcode::kRsqf, "s = rexRsqf(r1.x);"},
+      {AluScalarOpcode::kRsq, "s = rexRsq(r1.x);"},
+      {AluScalarOpcode::kSqrt, "s = rexReduceFloatPrecision(sqrt(r1.x));"},
   };
   for (const Case& test : cases) {
     INFO(test.expected);
+    const Emitted emitted = Emit(One(ScalarOp(test.opcode)), Pixel());
+    REQUIRE(emitted.ok);
+    CHECK_STATEMENT(emitted.text, test.expected);
+    CHECK_STATEMENT(emitted.text, "precise float s;");
+  }
+}
+
+REX_TEST_CASE("The exact scalar estimates replace the results that the console gives exactly",
+              "[gpu][shader][hlsl]") {
+  struct Case {
+    AluScalarOpcode opcode;
+    const char* host;
+    const char* expected;
+  };
+  const Case cases[] = {
+      {AluScalarOpcode::kExp, "exp2(sf)", "rexExpBits(asuint(sa), asuint(sr))"},
+      {AluScalarOpcode::kLogc, "log2(sf)",
+       "rexLimitNegativeInfinityBits(rexLogBits(asuint(sa), asuint(sr)))"},
+      {AluScalarOpcode::kLog, "log2(sf)", "rexLogBits(asuint(sa), asuint(sr))"},
+      {AluScalarOpcode::kRcpc, "1.0 / sf",
+       "rexLimitInfinityBits(rexRcpBits(asuint(sa), asuint(sr)))"},
+      {AluScalarOpcode::kRcpf, "1.0 / sf",
+       "rexZeroInfinityBits(rexRcpBits(asuint(sa), asuint(sr)))"},
+      {AluScalarOpcode::kRcp, "1.0 / sf", "rexRcpBits(asuint(sa), asuint(sr))"},
+      {AluScalarOpcode::kRsqc, "1.0 / sq",
+       "rexLimitInfinityBits(rexRsqBits(asuint(sa), asuint(sr)))"},
+      {AluScalarOpcode::kRsqf, "1.0 / sq",
+       "rexZeroInfinityBits(rexRsqBits(asuint(sa), asuint(sr)))"},
+      {AluScalarOpcode::kRsq, "1.0 / sq", "rexRsqBits(asuint(sa), asuint(sr))"},
+      {AluScalarOpcode::kSqrt, "sqrt(sf)", "rexSqrtBits(asuint(sa), asuint(sr))"},
+  };
+  for (const Case& test : cases) {
+    INFO(test.expected);
+    for (const bool pixel : {false, true}) {
+      const Emitted emitted = EmitExact(One(ScalarOp(test.opcode)), pixel ? Pixel() : Fixture{});
+      REQUIRE(emitted.ok);
+      const std::string host = std::format("precise float sr = {};", test.host);
+      const std::string result = std::format("s = asfloat({});", test.expected);
+      CHECK(InOrder(emitted.text, {"float sa = r1.x;", "float sf = rexFlush(sa);", host, result}));
+      CHECK_LACKS(emitted.text, "rexReduceFloatPrecision(");
+    }
+  }
+}
+
+REX_TEST_CASE("The sine and the cosine take the host functions in both modes and stages",
+              "[gpu][shader][hlsl]") {
+  for (const bool pixel : {false, true}) {
+    const Fixture fixture = pixel ? Pixel() : Fixture{};
     for (const bool exact : {false, true}) {
-      for (const bool pixel : {false, true}) {
-        ShaderBindingLayout layout = MakeReferenceLayout();
-        layout.exact_arithmetic = exact;
-        const Emitted emitted =
-            Emit(One(ScalarOp(test.opcode)), pixel ? Pixel() : Fixture{}, layout);
-        REQUIRE(emitted.ok);
-        CHECK_STATEMENT(emitted.text, test.expected);
-        CHECK_STATEMENT(emitted.text, test.is_precise ? "precise float s;" : "float s;");
-        CHECK_LACKS(emitted.text, "clamp(");
-      }
+      ShaderBindingLayout layout = MakeReferenceLayout();
+      layout.exact_arithmetic = exact;
+      const Emitted sine = Emit(One(ScalarOp(AluScalarOpcode::kSin)), fixture, layout);
+      REQUIRE(sine.ok);
+      CHECK_STATEMENT(sine.text, "s = sin(r1.x);");
+      const Emitted cosine = Emit(One(ScalarOp(AluScalarOpcode::kCos)), fixture, layout);
+      REQUIRE(cosine.ok);
+      CHECK_STATEMENT(cosine.text, "s = cos(r1.x);");
     }
   }
 }
