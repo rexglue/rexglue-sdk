@@ -59,7 +59,6 @@ cbuffer SharedConstants : register(b2, space4)
 {
     REX_SHARED_CONSTANT_MEMBERS
 };
-Texture2D<uint4> g_TexelDescriptorHeap[] : register(t0, space5);
 void main(
     uint id : SV_VertexID,
     out float4 oPos : SV_Position,
@@ -92,7 +91,7 @@ void main(
     }
     else
     {
-        o0 = rexFetch2D(g_TexelDescriptorHeap[third.x], fetch, asfloat(second.zw), isUnnormalized,
+        o0 = rexFetch2D(third.x, fetch, asfloat(second.zw), isUnnormalized,
                         offset, filters, hasComputedLOD, gradients.xy, gradients.zw,
                         hasRegisterLOD, third.z, bias);
     }

@@ -55,8 +55,8 @@ constexpr u32 kRecordsPerDraw = 256 / kConstantsPerRecord;
 constexpr u32 kUnitsPerRow = 64;
 
 /**
- * One vertex for each record fetches its texel with the fetch constant of the record. The texture
- * table is declared here because the 2D table of the reference header holds float views.
+ * One vertex for each record fetches its texel with the point filter and the fetch constant of the
+ * record.
  */
 constexpr const char* kFetchShader = R"(
 #include "rexglue_shader.hlsli"
@@ -68,7 +68,6 @@ cbuffer SharedConstants : register(b2, space4)
 {
     REX_SHARED_CONSTANT_MEMBERS
 };
-Texture2D<uint4> g_TexelDescriptorHeap[] : register(t0, space5);
 void main(
     uint id : SV_VertexID,
     out float4 oPos : SV_Position,
@@ -85,7 +84,9 @@ void main(
     fetch.words[4] = second.x;
     fetch.words[5] = second.y;
     oPos = float4(0.0, 0.0, 0.0, 1.0);
-    o0 = rexFetchPoint2D(g_TexelDescriptorHeap[third.x], fetch, asfloat(second.zw), true);
+    uint2 zero = uint2(0u, 0u);
+    o0 = rexFetch2D(third.x, fetch, asfloat(second.zw), true, zero, uint4(0u, 0u, 2u, 0u), false,
+                    zero, zero, false, 0u, 0u);
 }
 )";
 
@@ -125,7 +126,7 @@ struct Score {
 };
 
 /**
- * Runs every record of a fixture through rexFetchPoint2D. The texel or block of each record is one
+ * Runs every record of a fixture through rexFetch2D. The texel or block of each record is one
  * element of the texture of its view format.
  */
 Score RunRecords(HLSLWARPDevice& device, std::span<const u8> vertex_shader, std::string_view name,
@@ -225,7 +226,7 @@ Score RunRecords(HLSLWARPDevice& device, std::span<const u8> vertex_shader, std:
   return score;
 }
 
-/** Runs the records of each issue through rexFetchPoint2D and checks every component. */
+/** Runs the records of each issue through rexFetch2D and checks every component. */
 void CheckIssues(std::span<const std::string_view> issues) {
   ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
   layout.interpolators = {{ShaderUsage::kTexCoord, 0, false}};

@@ -20,13 +20,11 @@
 
 #include <rex/types.h>
 
+#include "cpu_code_emitter.h"
 #include "shadergen/hlsl_alu_code_emitter.h"
 #include "shadergen/shader_binding_layout.h"
 #include "shadergen/texture_blend_code.h"
-#include "shadergen/texture_block_code.h"
-#include "shadergen/texture_decode_code.h"
 #include "shadergen/texture_gamma_code.h"
-#include "shadergen/texture_tap_code.h"
 #include "xenos/shader/texture_fetch_field.h"
 #include "xenos/shader/texture_format_row.h"
 #include "xenos/shader/texture_lod_code.h"
@@ -75,18 +73,7 @@ bool IsGlueFreeOfOperators(std::string_view function) {
   return true;
 }
 
-constexpr std::string_view kTapsParameters =
-    "(uint coordinate, uint size, uint clampMode, out uint2 texel, out bool2 isBorder, out uint2 "
-    "weight)";
-constexpr std::string_view kBilinearSignature =
-    "float4 rexFetchBilinear2D(Texture2D<uint4> texels, rexTextureFetch fetch, float2 texCoord, "
-    "bool isUnnormalized)";
-
-constexpr std::string_view kPointSignature =
-    "float4 rexFetchPoint2D(Texture2D<uint4> texels, rexTextureFetch fetch, float2 texCoord, bool "
-    "isUnnormalized)";
-
-/** The decode classes that have a function in the header. */
+/** The decode classes and the suffixes of their functions in the header. */
 struct DecodeFunction {
   fetch::TextureDecodeClass decode_class;
   std::string_view name;
@@ -94,42 +81,25 @@ struct DecodeFunction {
 };
 
 constexpr DecodeFunction kDecodeFunctions[] = {
-    {fetch::TextureDecodeClass::kFixed, "rexDecodeTexelFixed"},
-    {fetch::TextureDecodeClass::kFixedQuotient, "rexDecodeTexelFixedQuotient"},
-    {fetch::TextureDecodeClass::kFixed16, "rexDecodeTexelFixed16"},
-    {fetch::TextureDecodeClass::kFixed24, "rexDecodeTexelFixed24"},
-    {fetch::TextureDecodeClass::kFixed32, "rexDecodeTexelFixed32"},
-    {fetch::TextureDecodeClass::kExpand, "rexDecodeTexelExpand"},
-    {fetch::TextureDecodeClass::kFloat16, "rexDecodeTexelFloat16"},
-    {fetch::TextureDecodeClass::kFloat32, "rexDecodeTexelFloat32"},
-    {fetch::TextureDecodeClass::kDepthFloat, "rexDecodeTexelDepthFloat"},
-    {fetch::TextureDecodeClass::kMPEG, "rexDecodeTexelMPEG"},
-    {fetch::TextureDecodeClass::kVideo, "rexDecodeTexelVideo"},
-    {fetch::TextureDecodeClass::kDXT1, "rexDecodeTexelDXT1", true},
-    {fetch::TextureDecodeClass::kDXT3, "rexDecodeTexelDXT3", true},
-    {fetch::TextureDecodeClass::kDXT5, "rexDecodeTexelDXT5", true},
-    {fetch::TextureDecodeClass::kDXN, "rexDecodeTexelDXN", true},
-    {fetch::TextureDecodeClass::kDXT3A, "rexDecodeTexelDXT3A", true},
-    {fetch::TextureDecodeClass::kDXT5A, "rexDecodeTexelDXT5A", true},
-    {fetch::TextureDecodeClass::kCTX1, "rexDecodeTexelCTX1", true},
+    {fetch::TextureDecodeClass::kFixed, "Fixed"},
+    {fetch::TextureDecodeClass::kFixedQuotient, "FixedQuotient"},
+    {fetch::TextureDecodeClass::kFixed16, "Fixed16"},
+    {fetch::TextureDecodeClass::kFixed24, "Fixed24"},
+    {fetch::TextureDecodeClass::kFixed32, "Fixed32"},
+    {fetch::TextureDecodeClass::kExpand, "Expand"},
+    {fetch::TextureDecodeClass::kFloat16, "Float16"},
+    {fetch::TextureDecodeClass::kFloat32, "Float32"},
+    {fetch::TextureDecodeClass::kDepthFloat, "DepthFloat"},
+    {fetch::TextureDecodeClass::kMPEG, "MPEG"},
+    {fetch::TextureDecodeClass::kVideo, "Video"},
+    {fetch::TextureDecodeClass::kDXT1, "DXT1", true},
+    {fetch::TextureDecodeClass::kDXT3, "DXT3", true},
+    {fetch::TextureDecodeClass::kDXT5, "DXT5", true},
+    {fetch::TextureDecodeClass::kDXN, "DXN", true},
+    {fetch::TextureDecodeClass::kDXT3A, "DXT3A", true},
+    {fetch::TextureDecodeClass::kDXT5A, "DXT5A", true},
+    {fetch::TextureDecodeClass::kCTX1, "CTX1", true},
 };
-
-/** True for the block classes whose channels all take the 16 bit blend. */
-bool IsInterpolated(fetch::TextureDecodeClass decode_class) {
-  return decode_class == fetch::TextureDecodeClass::kDXN ||
-         decode_class == fetch::TextureDecodeClass::kDXT5A ||
-         decode_class == fetch::TextureDecodeClass::kCTX1;
-}
-
-/** The signature of the function that gives one component of a point fetch of a decode class. */
-std::string GetComponentSignature(const DecodeFunction& decode) {
-  const std::string_view suffix = decode.name.substr(std::string_view("rexDecodeTexel").size());
-  return std::format(
-      "uint rexDecodeComponent{}(uint4 texel, uint positionOffset, uint word, uint offset, uint "
-      "width, uint grid, uint gammaCurve, uint component, uint source, uint sign, bool isSingle, "
-      "uint scaleSign, uint gammaLanes, uint signedBits, uint numberMode)",
-      suffix);
-}
 
 /** The gamma curve and the blend conversion as the calls of the reference header. */
 struct GammaCalls {
@@ -151,38 +121,14 @@ struct ConversionCalls {
 
 /** The values of a row of rexTextureFormatRows before the fields of the four components. */
 constexpr rex::u32 kRowHeaderValues = 5;
-/** The value of a row of rexTextureFormatRows after the fields, its gamma curve. */
+/** The values of a row of rexTextureFormatRows after the fields. */
 constexpr rex::u32 kRowGammaCurve = kRowHeaderValues + 16;
+constexpr rex::u32 kRowSources = kRowGammaCurve + 1;
 
 }  // namespace
 
-REX_TEST_CASE("The reference header holds the tap functions generated from the axis steps",
-              "[gpu]") {
-  for (const bool is_unnormalized : {false, true}) {
-    CAPTURE(is_unnormalized);
-    std::string lines;
-    Emitter e(lines);
-    const auto taps = fetch::EmitLinearAxisTaps(e, Value("coordinate"), Value("size"),
-                                                Value("clampMode"), is_unnormalized);
-    const std::string signature = std::format(
-        "void {}{}", is_unnormalized ? "rexGetBilinearTapsUnnormalized" : "rexGetBilinearTaps",
-        kTapsParameters);
-    const std::string function = GetFunction(signature);
-    CHECK(function == std::format("{}\n{{\n{}\ttexel = uint2({}, {});\n\tisBorder = bool2({}, "
-                                  "{});\n\tweight = uint2({}, {});\n}}\n",
-                                  signature, lines, taps.first.index, taps.second.index,
-                                  taps.first.is_border, taps.second.is_border, taps.first_weight,
-                                  taps.second_weight));
-    CHECK(IsGlueFreeOfOperators(function));
-    CHECK(!lines.empty());
-  }
-}
-
 REX_TEST_CASE("The reference header holds the blend functions generated from the blend steps",
               "[gpu]") {
-  const std::array<Value, 4> operands = {"operand.x", "operand.y", "operand.z", "operand.w"};
-  const std::array<Value, 4> words = {"word.x", "word.y", "word.z", "word.w"};
-  const std::array<Value, 4> weights = {"weight.x", "weight.y", "weight.z", "weight.w"};
   const auto check = [](std::string_view signature, const std::string& lines, Value result) {
     CAPTURE(signature);
     CHECK(GetFunction(signature) ==
@@ -207,136 +153,36 @@ REX_TEST_CASE("The reference header holds the blend functions generated from the
                 return lanes.Lane8Operand(Value("channel"), Value("width"), Value("sign"),
                                           Value("numberMode"));
               });
-  check_lanes(
-      "uint rexBlendLane8(uint4 operand, uint4 weight, uint component, uint width, uint sign, "
-      "uint numberMode)",
-      [&](auto& lanes) {
-        return lanes.Lane8(operands, weights, Value("component"), Value("width"), Value("sign"),
-                           Value("numberMode"));
-      });
   check_lanes("uint rexGetLane16Operand(uint code, uint width, uint sign, uint numberMode)",
               [](auto& lanes) {
                 return lanes.Lane16Operand(Value("code"), Value("width"), Value("sign"),
                                            Value("numberMode"));
               });
   check_lanes(
-      "uint rexBlendLane16(uint4 operand, uint4 weight, uint component, uint width, uint sign, "
-      "uint numberMode)",
-      [&](auto& lanes) {
-        return lanes.Lane16(operands, weights, Value("component"), Value("width"), Value("sign"),
-                            Value("numberMode"));
+      "uint rexGetLane8Result(uint blend, uint laneBits, uint width, uint sign, uint numberMode)",
+      [](auto& lanes) {
+        return lanes.Lane8Result(Value("blend"), Value("laneBits"), Value("width"), Value("sign"),
+                                 Value("numberMode"));
       });
   check_lanes(
-      "uint rexBlendLane32(uint4 operand, uint4 weight, uint width, uint sign, uint integerBits, "
-      "uint numberMode)",
-      [&](auto& lanes) {
-        return lanes.Lane32(operands, weights, Value("width"), Value("sign"), Value("integerBits"),
-                            Value("numberMode"));
+      "uint rexGetLane16Result(uint sum, uint laneBits, uint width, uint sign, uint numberMode)",
+      [](auto& lanes) {
+        return lanes.Lane16Result(Value("sum"), Value("laneBits"), Value("width"), Value("sign"),
+                                  Value("numberMode"));
       });
-  check_lanes("uint rexBlendSum(uint4 operand, uint4 weight)",
-              [&](auto& lanes) { return lanes.Sum(operands, weights); });
-  {
-    std::string lines;
-    Emitter e(lines);
-    const Value result = fetch::ByteBlendCodeEmitter(e).Blend(words, weights, 12);
-    check("uint rexBlendBytes(uint4 word, uint4 weight)", lines, result);
-  }
-}
-
-REX_TEST_CASE(
-    "The reference header holds a blend function for each decode class, which calls the component "
-    "blend function of the class four times",
-    "[gpu]") {
-  const std::string_view header = rex::xenos::GetReferenceShaderHeader();
-  for (const DecodeFunction& decode : kDecodeFunctions) {
-    CAPTURE(decode.name);
-    const std::string_view suffix = decode.name.substr(std::string_view("rexDecodeTexel").size());
-    const std::string component = std::format(
-        "uint rexBlendComponent{}(uint4 texel0, uint4 texel1, uint4 texel2, uint4 texel3, uint4 "
-        "positionOffset, bool4 isBorder, uint4 weight, uint word, uint offset, uint width, uint "
-        "grid, uint gammaCurve, uint component, uint source, uint sign, bool isSingle, "
-        "uint scaleSign, uint gammaLanes, uint signedBits, uint borderColor, uint fullBorder, uint "
-        "packedBorder, uint numberMode)",
-        suffix);
-    const std::string texel = std::format(
-        "uint4 rexBlendTexel{}(uint4 texel0, uint4 texel1, uint4 texel2, uint4 texel3, uint "
-        "format, uint4 position, bool4 isBorder, uint4 weight, uint4 sign, uint numberMode, uint "
-        "borderColor, uint forceAlpha)",
-        suffix);
-    CHECK(header.find(component + "\n{\n") != std::string_view::npos);
-    const std::string function = GetFunction(texel);
-    CHECK(IsGlueFreeOfOperators(function));
-    size_t calls = 0;
-    const std::string call =
-        std::format("rexBlendComponent{}(texel0, texel1, texel2, texel3, ", suffix);
-    for (size_t at = function.find(call); at != std::string::npos;
-         at = function.find(call, at + 1)) {
-      ++calls;
-    }
-    CHECK(calls == 4);
-  }
-}
-
-REX_TEST_CASE(
-    "The bilinear fetch function of the reference header loads the four taps and calls the blend "
-    "function of the class of the format, with no arithmetic of its own",
-    "[gpu]") {
-  const std::string function = GetFunction(kBilinearSignature);
-  CHECK(IsGlueFreeOfOperators(function));
-  const auto count = [&function](std::string_view text) {
-    size_t found = 0;
-    for (size_t at = function.find(text); at != std::string::npos;
-         at = function.find(text, at + 1)) {
-      ++found;
-    }
-    return found;
-  };
-  CHECK(count(".Load(") == 4);
-  for (int tap = 0; tap < 4; ++tap) {
-    CHECK(count(std::format("\tuint4 texel{} = texels.Load(int3(t", tap)) == 1);
-  }
-  CHECK(count("\tuint4 value = uint4(0u, 0u, 0u, 0u);\n\tswitch (rexTextureFormatRows[t") == 1);
-  CHECK(count("\tcase ") == std::size(kDecodeFunctions));
-  for (const DecodeFunction& decode : kDecodeFunctions) {
-    CAPTURE(decode.name);
-    const std::string_view suffix = decode.name.substr(std::string_view("rexDecodeTexel").size());
-    CHECK(count(std::format("\tcase {}u:\n\t\tvalue = rexBlendTexel{}(texel0, texel1, texel2, "
-                            "texel3, t",
-                            static_cast<rex::u32>(decode.decode_class), suffix)) == 1);
-  }
-  CHECK(count("\t\trexGetBilinearTapsUnnormalized(asuint(texCoord.x), t") == 1);
-  CHECK(count("\t\trexGetBilinearTapsUnnormalized(asuint(texCoord.y), t") == 1);
-  CHECK(count("\t\trexGetBilinearTaps(asuint(texCoord.x), t") == 1);
-  CHECK(count("\t\trexGetBilinearTaps(asuint(texCoord.y), t") == 1);
-  CHECK(count("\treturn asfloat(uint4(t") == 1);
-}
-
-REX_TEST_CASE("The reference header holds the point tap functions generated from the axis steps",
-              "[gpu]") {
-  for (const bool is_unnormalized : {false, true}) {
-    CAPTURE(is_unnormalized);
-    std::string lines;
-    Emitter e(lines);
-    fetch::TexelCoordinateCodeEmitter coordinates(e);
-    const auto coordinate = coordinates.Coordinate(Value("coordinate"), Value("size"),
-                                                   Value("clampMode"), is_unnormalized);
-    const Value tap = coordinates.PointTap(coordinate);
-    const auto texel =
-        fetch::TapIndexCodeEmitter(e).Index(tap, Value("size"), Value("clampMode"), false);
-    const std::string signature = std::format(
-        "void {}(uint coordinate, uint size, uint clampMode, out uint texel, out bool isBorder)",
-        is_unnormalized ? "rexGetPointTapUnnormalized" : "rexGetPointTap");
-    const std::string function = GetFunction(signature);
-    CHECK(function == std::format("{}\n{{\n{}\ttexel = {};\n\tisBorder = {};\n}}\n", signature,
-                                  lines, texel.index, texel.is_border));
-    CHECK(IsGlueFreeOfOperators(function));
-  }
+  check_lanes(
+      "uint rexGetLane32Result(uint whole, uint sixteenths, uint width, uint sign, uint "
+      "integerBits, uint numberMode)",
+      [](auto& lanes) {
+        return lanes.Lane32Result(Value("whole"), Value("sixteenths"), Value("width"),
+                                  Value("sign"), Value("integerBits"), Value("numberMode"));
+      });
 }
 
 REX_TEST_CASE("The reference header holds a row of values for each texture format", "[gpu]") {
   const std::string_view header = rex::xenos::GetReferenceShaderHeader();
   std::string table =
-      std::format("\nstatic const uint rexTextureFormatRows[64][{}] =\n{{\n", kRowGammaCurve + 1);
+      std::format("\nstatic const uint rexTextureFormatRows[64][{}] =\n{{\n", kRowSources + 1);
   for (size_t format = 0; format < fetch::kTextureFormatRows.size(); ++format) {
     const fetch::TextureFormatRow& row = fetch::kTextureFormatRows[format];
     table += std::format("\t{{ {}u, {}u, {}u, {}u, {}u", static_cast<rex::u32>(row.decode_class),
@@ -346,6 +192,22 @@ REX_TEST_CASE("The reference header holds a row of values for each texture forma
           std::format(", {}u, {}u, {}u, {}u", field.word, field.offset, field.width, field.grid);
     }
     table += std::format(", {}u", static_cast<rex::u32>(row.gamma_curve));
+    // The sources of the four components, for signs that hold the number of their component.
+    rex::test::CPUCodeEmitter e;
+    fetch::TapBlendCodeEmitter<rex::test::CPUCodeEmitter> blender(e);
+    std::array<decltype(blender)::ChannelField, 4> fields;
+    for (size_t i = 0; i < fields.size(); ++i) {
+      const fetch::TextureFormatChannel& field = row.components[i];
+      fields[i] = {field.word, field.offset, field.width, field.grid};
+    }
+    constexpr std::array<rex::u32, 4> kSigns = {0, 1, 2, 3};
+    rex::u32 sources = 0;
+    for (rex::u32 i = 0; i < 4; ++i) {
+      const auto source = blender.GetSource(row.decode_class, i, fields, kSigns);
+      sources |= source.index << (i * 2) | (source.scale_sign == 3 ? 256u << i : 0u) |
+                 (source.is_single != 0 ? 4096u : 0u);
+    }
+    table += std::format(", {}u", sources);
     table += format + 1 < fetch::kTextureFormatRows.size() ? " },\n" : " }\n";
   }
   table += "};\n";
@@ -373,99 +235,6 @@ REX_TEST_CASE(
   check("uint rexGammaUnit(uint unit)", [](Gamma& gamma) { return gamma.Unit(Value("unit")); });
   check("uint rexGammaBytes(uint word)", [](Gamma& gamma) { return gamma.Bytes(Value("word")); });
   check("uint rexGammaUnits(uint word)", [](Gamma& gamma) { return gamma.Units(Value("word")); });
-}
-
-REX_TEST_CASE(
-    "The reference header holds a texel decode function for each decode class, which calls the "
-    "component function of the class four times",
-    "[gpu]") {
-  for (const DecodeFunction& decode : kDecodeFunctions) {
-    CAPTURE(decode.name);
-    const std::string function = GetFunction(std::format(
-        "uint4 {}(uint4 texel, uint format, uint position, uint4 sign, uint numberMode)",
-        decode.name));
-    CHECK(IsGlueFreeOfOperators(function));
-    const std::string call =
-        std::format("rexDecodeComponent{}(texel, ",
-                    decode.name.substr(std::string_view("rexDecodeTexel").size()));
-    size_t calls = 0;
-    for (size_t at = function.find(call); at != std::string::npos;
-         at = function.find(call, at + 1)) {
-      ++calls;
-    }
-    CHECK(calls == 4);
-  }
-}
-
-REX_TEST_CASE(
-    "The component decode functions of the reference header call the gamma curve functions and "
-    "hold no copy of a curve",
-    "[gpu]") {
-  // Constants that only the byte curve and the unit curve use.
-  constexpr std::array<std::string_view, 2> kCurveConstants = {"0x000000C0u", "0x00000FF0u"};
-  for (const DecodeFunction& decode : kDecodeFunctions) {
-    CAPTURE(decode.name);
-    const std::string function = GetFunction(GetComponentSignature(decode));
-    CHECK(IsGlueFreeOfOperators(function));
-    for (const std::string_view constant : kCurveConstants) {
-      CAPTURE(constant);
-      CHECK(function.find(constant) == std::string::npos);
-    }
-    // The operand function of the 8 bit path holds the curve of the video formats, and the EXPAND
-    // and the MPEG formats have curves of their own.
-    const bool has_gamma = decode.decode_class != fetch::TextureDecodeClass::kExpand &&
-                           decode.decode_class != fetch::TextureDecodeClass::kMPEG &&
-                           decode.decode_class != fetch::TextureDecodeClass::kVideo;
-    CHECK((function.find(" = rexGamma") != std::string::npos) == has_gamma);
-  }
-}
-
-REX_TEST_CASE(
-    "The component decode function of a block class calls the blend functions of its data paths "
-    "and "
-    "holds no copy of the conversion",
-    "[gpu]") {
-  for (const DecodeFunction& decode : kDecodeFunctions) {
-    if (!decode.is_block) {
-      continue;
-    }
-    CAPTURE(decode.name);
-    const std::string function = GetFunction(GetComponentSignature(decode));
-    CHECK((function.find(" = rexBlendLane8(") != std::string::npos) ==
-          !IsInterpolated(decode.decode_class));
-    CHECK(function.find(" = rexBlendLane16(") != std::string::npos);
-    CHECK(function.find("firstbithigh") == std::string::npos);
-  }
-}
-
-REX_TEST_CASE(
-    "The point fetch function of the reference header loads one view element and calls the "
-    "decode function of the class of the format, with no arithmetic of its own",
-    "[gpu]") {
-  const std::string function = GetFunction(kPointSignature);
-  CHECK(IsGlueFreeOfOperators(function));
-  const auto count = [&function](std::string_view text) {
-    size_t found = 0;
-    for (size_t at = function.find(text); at != std::string::npos;
-         at = function.find(text, at + 1)) {
-      ++found;
-    }
-    return found;
-  };
-  CHECK(count(".Load(") == 1);
-  CHECK(count("\tuint4 texel = texels.Load(int3(t") == 1);
-  CHECK(count("\tuint4 value = uint4(0u, 0u, 0u, 0u);\n\tswitch (rexTextureFormatRows[t") == 1);
-  CHECK(count("\tcase ") == std::size(kDecodeFunctions));
-  for (const DecodeFunction& decode : kDecodeFunctions) {
-    CAPTURE(decode.name);
-    CHECK(count(std::format("\tcase {}u:\n\t\tvalue = {}(texel, t",
-                            static_cast<rex::u32>(decode.decode_class), decode.name)) == 1);
-  }
-  CHECK(count("\t\trexGetPointTapUnnormalized(asuint(texCoord.x), t") == 1);
-  CHECK(count("\t\trexGetPointTapUnnormalized(asuint(texCoord.y), t") == 1);
-  CHECK(count("\t\trexGetPointTap(asuint(texCoord.x), t") == 1);
-  CHECK(count("\t\trexGetPointTap(asuint(texCoord.y), t") == 1);
-  CHECK(count("\treturn asfloat(uint4(t") == 1);
 }
 
 REX_TEST_CASE("The reference header holds the level functions generated from the level steps",
@@ -506,10 +275,18 @@ REX_TEST_CASE(
     CAPTURE(signature);
     CHECK(IsGlueFreeOfOperators(GetFunction(signature)));
   }
-  std::string function = GetFunction(
-      "float4 rexFetch2D(Texture2D<uint4> texels, rexTextureFetch fetch, float2 texCoord, bool "
+  CHECK(IsGlueFreeOfOperators(GetFunction(
+      "float4 rexFetch2D(uint textureIndex, rexTextureFetch fetch, float2 texCoord, bool "
       "isUnnormalized, uint2 offset, uint4 filters, bool hasComputedLOD, uint2 gradientH, uint2 "
-      "gradientV, bool hasRegisterLOD, uint registerLOD, uint instructionBias)");
+      "gradientV, bool hasRegisterLOD, uint registerLOD, uint instructionBias)")));
+  std::string function = GetFunction(
+      "[noinline]\n"
+      "void rexFetch2DBits(uint textureIndex, uint word0, uint word1, uint word2, uint word3, uint "
+      "word4, uint word5, uint texCoordX, uint texCoordY, uint unnormalized, uint offsetX, uint "
+      "offsetY, uint magFilter, uint minFilter, uint mipFilter, uint anisoFilter, uint "
+      "computedLOD, uint gradientHX, uint gradientHY, uint gradientVX, uint gradientVY, uint "
+      "usesRegisterLOD, uint registerLOD, uint instructionBias, out uint x, out uint y, out uint "
+      "z, out uint w)");
   const auto count = [&function](std::string_view text) {
     size_t found = 0;
     for (size_t at = function.find(text); at != std::string::npos;
@@ -519,24 +296,28 @@ REX_TEST_CASE(
     return found;
   };
   CHECK(count(".Load(") == 4);
+  size_t level_class_count = 0;
   for (const DecodeFunction& decode : kDecodeFunctions) {
     CAPTURE(decode.name);
-    const std::string_view suffix = decode.name.substr(std::string_view("rexDecodeTexel").size());
-    // Two switches select the operands and the conversion, and one the channels of a block class.
+    const bool is_level_class = Blender::GetLevelClass(decode.decode_class) == decode.decode_class;
+    level_class_count += is_level_class;
+    // One switch selects the operands and one the conversion, and one the channels of a block.
     CHECK(count(std::format("\tcase {}u:\n", static_cast<rex::u32>(decode.decode_class))) ==
           (decode.is_block ? 3 : 2));
-    CHECK(count(std::format("\t\trexGetLevelChannels{}(channels, ", suffix)) == decode.is_block);
-    CHECK(count(std::format("\t\trexGetLevelTexel{}(texel, ", suffix)) ==
-          (Blender::GetLevelClass(decode.decode_class) == decode.decode_class));
+    CHECK(count(std::format("\t\tchannel = rexGetLevelChannels{}(texel0, ", decode.name)) ==
+          decode.is_block);
+    CHECK(count(std::format("\tuint4 operand = rexGetLevelComponent{}(isSigned, ", decode.name)) ==
+          is_level_class);
   }
-  CHECK(count(" = rexAddLevel(") == 4);
+  CHECK(count(" = rexAddLevel(") == level_class_count);
   for (const std::string_view rule : {"Lane", "Word", "Float", "Packed"}) {
     CAPTURE(rule);
-    CHECK(count(std::format("\t\tvalue = rexConvertLevelTexel{}(sums, ", rule)) == 1);
+    CHECK(count(std::format("\tvalue[component] = rexConvertLevel{}(sums[component], ", rule)) ==
+          1);
   }
-  // The two loops count taps and mip levels.
+  // One loop counts the taps, one the mip levels and the others the components.
   constexpr std::string_view kLoop = "\t[loop] for (uint ";
-  CHECK(count(kLoop) == 2);
+  CHECK(count(kLoop) == 2 + level_class_count + 4 + 1);
   for (size_t at = function.find(kLoop); at != std::string::npos; at = function.find(kLoop)) {
     function.erase(at, function.find('\n', at) + 1 - at);
   }

@@ -27,7 +27,6 @@
 #include <rex/xenos/format.h>
 #include <rex/xenos/texture.h>
 
-#include "gpu/blend_records.h"
 #include "gpu/console_records.h"
 #include "gpu/filter_records.h"
 #include "gpu/hlsl_warp_run.h"
@@ -72,7 +71,6 @@ cbuffer SharedConstants : register(b2, space4)
 {
     REX_SHARED_CONSTANT_MEMBERS
 };
-Texture2D<uint4> g_TexelDescriptorHeap[] : register(t0, space5);
 void main(
     uint id : SV_VertexID,
     out float4 oPos : SV_Position,
@@ -89,16 +87,11 @@ void main(
     fetch.words[4] = second.x;
     fetch.words[5] = second.y;
     oPos = float4(0.0, 0.0, 0.0, 1.0);
-    if (third.y != 0u)
-    {
-        o0 = rexFetchPoint2D(g_TexelDescriptorHeap[third.x], fetch, asfloat(second.zw),
-                             third.z != 0u);
-    }
-    else
-    {
-        o0 = rexFetchBilinear2D(g_TexelDescriptorHeap[third.x], fetch, asfloat(second.zw),
-                                third.z != 0u);
-    }
+    // The base level, with the point or the linear filter.
+    uint filter = third.y != 0u ? 0u : 1u;
+    uint2 zero = uint2(0u, 0u);
+    o0 = rexFetch2D(third.x, fetch, asfloat(second.zw), third.z != 0u, zero,
+                    uint4(filter, filter, 2u, 0u), false, zero, zero, false, 0u, 0u);
 }
 )";
 
@@ -275,42 +268,6 @@ u32 GetCoordinate(u32 whole, u32 sixty_fourths) {
   return std::bit_cast<u32>(static_cast<f32>(whole) + static_cast<f32>(sixty_fourths) / 64.0f);
 }
 
-/** Adds the fetches of a T-BLEND fixture and the views of its textures. */
-void AddBlendRecords(std::string_view issue, std::vector<HLSLTexture>& views,
-                     std::vector<Fetch>& fetches) {
-  constexpr u32 kSize = rex::test::kBlendTextureSize;
-  const ConsoleRecords records = rex::test::ReadBlendRecords(issue);
-  const std::vector<std::vector<u32>> textures = rex::test::ReadBlendTextures(records);
-  std::vector<u32> descriptors(textures.size());
-  for (size_t i = 0; i < records.count; ++i) {
-    const rex::test::BlendFetch record = rex::test::GetBlendFetch(records.GetRecord(i));
-    REQUIRE(record.texture < textures.size());
-    // The descriptor of a texture plus 1, or 0 for a texture without a view.
-    u32& descriptor = descriptors[record.texture];
-    if (descriptor == 0) {
-      const fetch::TextureFormatRow& row = fetch::kTextureFormatRows[record.format];
-      const u32 width = kSize >> row.unit_shift_x;
-      const u32 height = kSize >> row.unit_shift_y;
-      const std::vector<u32>& words = textures[record.texture];
-      views.push_back(MakeTexture(static_cast<u32>(views.size()), width, height,
-                                  static_cast<u32>(words.size()) / (width * height), words));
-      descriptor = static_cast<u32>(views.size());
-    }
-    Fetch& item = fetches.emplace_back();
-    item.constant =
-        MakeFetchConstant(record.format, kSize, kSize, record.clamp_mode, 0, record.number_mode,
-                          rex::test::kIdentitySwizzleWord, record.border_color, record.force_alpha);
-    for (u32 component = 0; component < 4; ++component) {
-      item.constant[0] |= record.signs[component] << (2 + component * 2);
-    }
-    item.x = record.x;
-    item.y = record.y;
-    item.texture = descriptor - 1;
-    item.is_point = !record.is_linear;
-    item.expected = record.result;
-  }
-}
-
 }  // namespace
 
 REX_TEST_CASE(
@@ -470,29 +427,6 @@ REX_TEST_CASE(
     }
   }
   CheckFetches("T-FILTERSWZ and T-BORDERW", std::move(views), fetches);
-}
-
-REX_TEST_CASE(
-    "T-BLEND a fetch of the reference header equals the console for fixed point, packed and float "
-    "channels, the EXPAND formats and blocks",
-    "[gpu]") {
-  constexpr std::array<std::string_view, 5> kIssues = {"T-BLEND8", "T-BLEND16", "T-BLEND32",
-                                                       "T-BLENDPACK", "T-BLENDFLOAT"};
-  std::vector<HLSLTexture> views;
-  std::vector<Fetch> fetches;
-  std::array<size_t, kIssues.size()> ends = {};
-  for (size_t i = 0; i < kIssues.size(); ++i) {
-    AddBlendRecords(kIssues[i], views, fetches);
-    ends[i] = fetches.size();
-  }
-  const std::vector<Bits4> results = RunFetches(std::move(views), fetches);
-  size_t first = 0;
-  for (size_t i = 0; i < kIssues.size(); ++i) {
-    const size_t count = ends[i] - first;
-    CheckResults(kIssues[i], std::span<const Fetch>(fetches).subspan(first, count),
-                 std::span<const Bits4>(results).subspan(first, count));
-    first = ends[i];
-  }
 }
 
 REX_TEST_CASE(

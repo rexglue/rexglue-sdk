@@ -858,8 +858,6 @@ REX_TEST_CASE("No translated texture fetch calls the tap fetch functions of the 
     const Emitted emitted = Emit(program, Pixel());
     REQUIRE(emitted.ok);
     CHECK(emitted.text.find("tfetch") != std::string::npos);
-    CHECK(emitted.text.find("rexFetchPoint2D") == std::string::npos);
-    CHECK(emitted.text.find("rexFetchBilinear2D8888") == std::string::npos);
-    CHECK(emitted.text.find("rexDecodeTexel") == std::string::npos);
+    CHECK(emitted.text.find("rexFetch2D") == std::string::npos);
   }
 }

@@ -65,8 +65,7 @@ constexpr u32 kConstantCount = 256;
 constexpr u32 kRecordsPerDraw = kConstantCount - 1;
 
 /**
- * One vertex for each record fetches from the texture of the draw. The texture table is declared
- * here because the 2D table of the reference header holds float views.
+ * One vertex for each record fetches from the texture of the draw with the linear filter.
  */
 constexpr const char* kFetchShader = R"(
 #include "rexglue_shader.hlsli"
@@ -78,7 +77,6 @@ cbuffer SharedConstants : register(b2, space4)
 {
     REX_SHARED_CONSTANT_MEMBERS
 };
-Texture2D<uint4> g_TexelDescriptorHeap[] : register(t0, space5);
 void main(
     uint id : SV_VertexID,
     out float4 oPos : SV_Position,
@@ -86,8 +84,9 @@ void main(
 {
     uint4 record = g_Records[id];
     oPos = float4(0.0, 0.0, 0.0, 1.0);
-    o0 = rexFetchBilinear2D(g_TexelDescriptorHeap[g_Records[255].x], REX_TEXTURE_FETCH(0u),
-                            asfloat(record.xy), record.z != 0u);
+    uint2 zero = uint2(0u, 0u);
+    o0 = rexFetch2D(g_Records[255].x, REX_TEXTURE_FETCH(0u), asfloat(record.xy), record.z != 0u,
+                    zero, uint4(1u, 1u, 2u, 0u), false, zero, zero, false, 0u, 0u);
 }
 )";
 

@@ -322,14 +322,19 @@ class TexelDecodeCodeEmitter {
    *     doesn't move. For a block class, the texel in the block, which is the position of the
    *     fetch, with the component in bits 4 and 5.
    */
-  Value GetComponentOffset(TextureDecodeClass decode_class, u32 component, Value position_offset) {
+  Value GetComponentOffset(TextureDecodeClass decode_class, Value component,
+                           Value position_offset) {
     if (IsBlockClass(decode_class)) {
-      const Value component_bits = e_.Constant(component << 4);
+      const Value shift = e_.Constant(4);
+      const Value component_bits = e_.Int(alu::IntOp::kShiftLeft, component, shift);
       return e_.Int(alu::IntOp::kOr, position_offset, component_bits);
     }
     // Only the luma field of component y moves with the texel in the pair.
-    if (decode_class == TextureDecodeClass::kVideo && component != 1) {
-      return e_.Constant(0);
+    if (decode_class == TextureDecodeClass::kVideo) {
+      const Value zero = e_.Constant(0);
+      const Value one = e_.Constant(1);
+      const Value is_luma = e_.Compare(alu::IntCompare::kEqual, component, one);
+      return e_.Select(is_luma, position_offset, zero);
     }
     return position_offset;
   }

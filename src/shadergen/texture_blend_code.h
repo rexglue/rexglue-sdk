@@ -1412,12 +1412,12 @@ class TapBlendCodeEmitter {
     const Lanes lanes = GetLanes(decode_class, fields, signs, border_color, force_alpha);
     std::array<Value, 4> result = {};
     for (u32 component = 0; component < 4; ++component) {
+      const Value component_value = e_.Constant(component);
       std::array<Value, TapCount> offsets;
       for (size_t tap = 0; tap < TapCount; ++tap) {
-        offsets[tap] = decoder.GetComponentOffset(decode_class, component, positions[tap]);
+        offsets[tap] = decoder.GetComponentOffset(decode_class, component_value, positions[tap]);
       }
       const Source source = GetSource(decode_class, component, fields, signs);
-      const Value component_value = e_.Constant(component);
       result[component] = Component(decode_class, taps, offsets, fields[component], gamma_curve,
                                     component_value, source, lanes, number_mode);
     }

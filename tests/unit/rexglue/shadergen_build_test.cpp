@@ -1072,7 +1072,6 @@ void CheckLevelShader(const std::string& statements, ShaderTarget target) {
   const std::string text =
       "#include \"" + std::string(rex::xenos::kReferenceShaderHeaderName) +
       "\"\n"
-      "Texture2D<uint4> texelTable[] : register(t0, space5);\n"
       "float4 main(nointerpolation float4 a : TEXCOORD0, nointerpolation float4 b : TEXCOORD1) : "
       "SV_Target0\n"
       "{\n"
@@ -1091,7 +1090,7 @@ void CheckLevelShader(const std::string& statements, ShaderTarget target) {
 }
 
 constexpr const char* kLevelFetch =
-    "\tcolor += rexFetch2D(texelTable[y.w], fetch, a.xy, y.x != 0u, x.zw, y, true, gradients.xz, "
+    "\tcolor += rexFetch2D(y.w, fetch, a.xy, y.x != 0u, x.zw, y, true, gradients.xz, "
     "gradients.yw, true, y.z, 0u);\n";
 constexpr const char* kLevelFunctions =
     "\tcolor += rexGetWeights2D(fetch, a.xy, y.x != 0u, x.zw, y, true, gradients.xz, gradients.yw, "
