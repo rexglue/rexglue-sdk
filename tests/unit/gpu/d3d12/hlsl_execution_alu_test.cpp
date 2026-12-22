@@ -853,17 +853,31 @@ REX_TEST_CASE("The plain vector operations of an emitted pixel shader equal the 
   CHECK(comparison.excluded != 0);
 }
 
-REX_TEST_CASE("The plain scalar operations of an emitted pixel shader equal the run-time",
+namespace {
+
+struct ScalarCase {
+  AluScalarOpcode opcode;
+  const char* name;
+};
+
+/** Compares scalar operations, each in a pixel shader of its own, with the run-time translator. */
+void CompareScalarOps(HLSLStageRunner& runner, std::span<const OpInputs> records,
+                      std::span<const ScalarCase> cases, RunTimeComparison& comparison) {
+  const std::vector<HLSLStageDraw> draws = MakeOpDraws(OpForm::kScalarPrevious, records);
+  for (const ScalarCase& test : cases) {
+    const Op op = {test.name, OpForm::kScalarPrevious, AluVectorOpcode::kMax, test.opcode};
+    CompareProgram(runner, MakeOpProgram(op), draws, 0b1111, test.name, comparison);
+  }
+  CHECK(comparison.compared + comparison.excluded == 4 * draws.size() * cases.size());
+}
+
+}  // namespace
+
+REX_TEST_CASE("The plain scalar arithmetic of an emitted pixel shader equals the run-time",
               "[gpu][hlsl]") {
   HLSLStageRunner runner(false);
   const std::vector<OpInputs> records = MakeValueRecords();
-  const std::vector<HLSLStageDraw> draws = MakeOpDraws(OpForm::kScalarPrevious, records);
-  struct Case {
-    AluScalarOpcode opcode;
-    const char* name;
-  };
-  // The kill operations are left out. A killed pixel has no color to compare.
-  const Case cases[] = {
+  const ScalarCase cases[] = {
       {AluScalarOpcode::kAdds, "adds"},
       {AluScalarOpcode::kAddsPrev, "adds_prev"},
       {AluScalarOpcode::kMuls, "muls"},
@@ -875,49 +889,22 @@ REX_TEST_CASE("The plain scalar operations of an emitted pixel shader equal the 
       {AluScalarOpcode::kSgts, "sgts"},
       {AluScalarOpcode::kSges, "sges"},
       {AluScalarOpcode::kSnes, "snes"},
-      {AluScalarOpcode::kFrcs, "frcs"},
-      {AluScalarOpcode::kTruncs, "truncs"},
-      {AluScalarOpcode::kFloors, "floors"},
-      {AluScalarOpcode::kExp, "exp"},
-      {AluScalarOpcode::kLogc, "logc"},
-      {AluScalarOpcode::kLog, "log"},
-      {AluScalarOpcode::kRcpc, "rcpc"},
-      {AluScalarOpcode::kRcpf, "rcpf"},
-      {AluScalarOpcode::kRcp, "rcp"},
-      {AluScalarOpcode::kRsqc, "rsqc"},
-      {AluScalarOpcode::kRsqf, "rsqf"},
-      {AluScalarOpcode::kRsq, "rsq"},
       {AluScalarOpcode::kMaxAs, "maxas"},
       {AluScalarOpcode::kMaxAsf, "maxasf"},
       {AluScalarOpcode::kSubs, "subs"},
       {AluScalarOpcode::kSubsPrev, "subs_prev"},
-      {AluScalarOpcode::kSetpEq, "setp_eq"},
-      {AluScalarOpcode::kSetpNe, "setp_ne"},
-      {AluScalarOpcode::kSetpGt, "setp_gt"},
-      {AluScalarOpcode::kSetpGe, "setp_ge"},
-      {AluScalarOpcode::kSetpInv, "setp_inv"},
-      {AluScalarOpcode::kSetpPop, "setp_pop"},
-      {AluScalarOpcode::kSetpClr, "setp_clr"},
-      {AluScalarOpcode::kSetpRstr, "setp_rstr"},
-      {AluScalarOpcode::kSqrt, "sqrt"},
-      {AluScalarOpcode::kSin, "sin"},
-      {AluScalarOpcode::kCos, "cos"},
   };
   RunTimeComparison comparison;
-  for (const Case& test : cases) {
-    const Op op = {test.name, OpForm::kScalarPrevious, AluVectorOpcode::kMax, test.opcode};
-    CompareProgram(runner, MakeOpProgram(op), draws, 0b1111, test.name, comparison);
-  }
-  CHECK(comparison.compared + comparison.excluded == 4 * draws.size() * std::size(cases));
+  CompareScalarOps(runner, records, cases, comparison);
 
   // The forms with a constant take a from c0 and b from r1, which holds c1.
   const std::vector<HLSLStageDraw> vector_draws = MakeOpDraws(OpForm::kVector, records);
-  const Case constant_cases[] = {
+  const ScalarCase constant_cases[] = {
       {AluScalarOpcode::kMulsc1, "mulsc"},
       {AluScalarOpcode::kAddsc1, "addsc"},
       {AluScalarOpcode::kSubsc1, "subsc"},
   };
-  for (const Case& test : constant_cases) {
+  for (const ScalarCase& test : constant_cases) {
     std::vector<Alu> instructions = {MakeMove(1, false, 1, false)};
     for (u32 k = 0; k < kRecordsPerDraw; ++k) {
       Alu alu;
@@ -931,6 +918,45 @@ REX_TEST_CASE("The plain scalar operations of an emitted pixel shader equal the 
     }
     CompareProgram(runner, MakeProgram(instructions), vector_draws, 0b1111, test.name, comparison);
   }
+  INFO(comparison.misses);
+  CHECK(comparison.different == 0);
+  CHECK(comparison.excluded != 0);
+}
+
+REX_TEST_CASE(
+    "The plain scalar functions and predicate operations of an emitted pixel shader equal the "
+    "run-time",
+    "[gpu][hlsl]") {
+  HLSLStageRunner runner(false);
+  const std::vector<OpInputs> records = MakeValueRecords();
+  // The kill operations are left out. A killed pixel has no color to compare.
+  const ScalarCase cases[] = {
+      {AluScalarOpcode::kFrcs, "frcs"},
+      {AluScalarOpcode::kTruncs, "truncs"},
+      {AluScalarOpcode::kFloors, "floors"},
+      {AluScalarOpcode::kExp, "exp"},
+      {AluScalarOpcode::kLogc, "logc"},
+      {AluScalarOpcode::kLog, "log"},
+      {AluScalarOpcode::kRcpc, "rcpc"},
+      {AluScalarOpcode::kRcpf, "rcpf"},
+      {AluScalarOpcode::kRcp, "rcp"},
+      {AluScalarOpcode::kRsqc, "rsqc"},
+      {AluScalarOpcode::kRsqf, "rsqf"},
+      {AluScalarOpcode::kRsq, "rsq"},
+      {AluScalarOpcode::kSqrt, "sqrt"},
+      {AluScalarOpcode::kSin, "sin"},
+      {AluScalarOpcode::kCos, "cos"},
+      {AluScalarOpcode::kSetpEq, "setp_eq"},
+      {AluScalarOpcode::kSetpNe, "setp_ne"},
+      {AluScalarOpcode::kSetpGt, "setp_gt"},
+      {AluScalarOpcode::kSetpGe, "setp_ge"},
+      {AluScalarOpcode::kSetpInv, "setp_inv"},
+      {AluScalarOpcode::kSetpPop, "setp_pop"},
+      {AluScalarOpcode::kSetpClr, "setp_clr"},
+      {AluScalarOpcode::kSetpRstr, "setp_rstr"},
+  };
+  RunTimeComparison comparison;
+  CompareScalarOps(runner, records, cases, comparison);
   INFO(comparison.misses);
   CHECK(comparison.different == 0);
   CHECK(comparison.excluded != 0);
