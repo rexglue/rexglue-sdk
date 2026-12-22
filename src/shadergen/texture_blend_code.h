@@ -847,20 +847,20 @@ class TapBlendCodeEmitter {
   /**
    * Emits the source of one result component.
    *
-   * @param decode_class The decode class of the format.
    * @param component The component, 0 to 3 for x to w.
+   * @param sign_component TextureFormatRow::sign_components of the component.
    * @param fields The fields of components x to w of the row of the format.
    * @param signs The sign modes of components x to w.
    * @return The source.
    */
-  Source GetSource(TextureDecodeClass decode_class, u32 component,
-                   std::span<const ChannelField, 4> fields, std::span<const Value, 4> signs) {
+  Source GetSource(u32 component, u32 sign_component, std::span<const ChannelField, 4> fields,
+                   std::span<const Value, 4> signs) {
     const Value is_single = IsSameField(fields[1], fields[0]);
-    const ChannelSource channel =
-        GetChannelSource(decode_class, component, fields, signs, is_single);
+    const Value index = e_.Constant(sign_component);
+    const Value sign = signs[sign_component];
     const Value reads_x = IsSameField(fields[component], fields[0]);
-    const Value scale_sign = e_.Select(reads_x, signs[3], channel.sign);
-    return {channel.index, channel.sign, is_single, scale_sign};
+    const Value scale_sign = e_.Select(reads_x, signs[3], sign);
+    return {index, sign, is_single, scale_sign};
   }
 
   /**
@@ -925,8 +925,8 @@ class TapBlendCodeEmitter {
   }
 
   /**
-   * The class whose GetSource, GetLanes and LevelComponent have the steps of a decode class. The
-   * block classes differ in GetChannels.
+   * The class whose GetLanes and LevelComponent have the steps of a decode class. The block
+   * classes differ in GetChannels.
    */
   static constexpr TextureDecodeClass GetLevelClass(TextureDecodeClass decode_class) {
     switch (decode_class) {
@@ -1168,75 +1168,6 @@ class TapBlendCodeEmitter {
     const Value is_same_word = e_.Compare(alu::IntCompare::kEqual, a.word, b.word);
     const Value is_same_offset = e_.Compare(alu::IntCompare::kEqual, a.offset, b.offset);
     return e_.Logical(alu::BoolOp::kAnd, is_same_word, is_same_offset);
-  }
-
-  /** True for a class where a single channel has the sign mode of x in every component. */
-  static constexpr bool IsSharedByAll(TextureDecodeClass decode_class) {
-    return decode_class == TextureDecodeClass::kFixed24 ||
-           decode_class == TextureDecodeClass::kFixed32 ||
-           decode_class == TextureDecodeClass::kExpand ||
-           decode_class == TextureDecodeClass::kFloat32 ||
-           decode_class == TextureDecodeClass::kDepthFloat;
-  }
-
-  /**
-   * True for a format of one or two channels whose z and w take the sign modes of x and y. The
-   * class gives the count for a block format.
-   */
-  Value IsRepeated(TextureDecodeClass decode_class, std::span<const ChannelField, 4> fields) {
-    switch (decode_class) {
-      case TextureDecodeClass::kFixed:
-      case TextureDecodeClass::kVideo:
-      case TextureDecodeClass::kDXT1:
-      case TextureDecodeClass::kDXT3:
-      case TextureDecodeClass::kDXT5: {
-        const Value zero = e_.Constant(0);
-        return IsWith(alu::IntCompare::kNotEqual, zero, 0);
-      }
-      case TextureDecodeClass::kDXT3A:
-        // The components of DXT3A_AS_1_1_1_1 are the four bits of the value.
-        return IsWith(alu::IntCompare::kNotEqual, fields[0].width, 1);
-      default:
-        return IsSameField(fields[2], fields[0]);
-    }
-  }
-
-  /** The component that a stored channel takes its sign mode from, and the sign mode. */
-  struct ChannelSource {
-    Value index;
-    Value sign;
-  };
-
-  /** The source of a component, from the rules of its decode class. */
-  ChannelSource GetChannelSource(TextureDecodeClass decode_class, u32 component,
-                                 std::span<const ChannelField, 4> fields,
-                                 std::span<const Value, 4> signs, Value is_single) {
-    const Value own_index = e_.Constant(component);
-    if (component == 0) {
-      return {own_index, signs[0]};
-    }
-    const Value x_index = e_.Constant(0);
-    if (component == 1) {
-      // A single channel of these classes reads as x in every component.
-      if (!IsSharedByAll(decode_class)) {
-        return {own_index, signs[1]};
-      }
-      const Value index = e_.Select(is_single, x_index, own_index);
-      const Value sign = e_.Select(is_single, signs[0], signs[1]);
-      return {index, sign};
-    }
-    if (decode_class == TextureDecodeClass::kFixedQuotient && component == 3) {
-      const Value has_fourth = HasFourthChannel(fields);
-      const Value index = e_.Select(has_fourth, own_index, x_index);
-      const Value sign = e_.Select(has_fourth, signs[3], signs[0]);
-      return {index, sign};
-    }
-    const Value is_repeated = IsRepeated(decode_class, fields);
-    const ChannelSource first =
-        GetChannelSource(decode_class, component - 2, fields, signs, is_single);
-    const Value index = e_.Select(is_repeated, first.index, own_index);
-    const Value sign = e_.Select(is_repeated, first.sign, signs[component]);
-    return {index, sign};
   }
 
   /** Replaces the operand of each border tap. */

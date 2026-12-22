@@ -126,7 +126,8 @@ u32 GetRowSources(const fetch::TextureFormatRow& row) {
   Blender blender(e);
   u32 sources = 0;
   for (u32 i = 0; i < 4; ++i) {
-    const Blender::Source source = blender.GetSource(row.decode_class, i, fields, kComponents);
+    const Blender::Source source =
+        blender.GetSource(i, row.sign_components[i], fields, kComponents);
     sources |= source.index << (i * 2);
     sources |= static_cast<u32>(source.scale_sign == 3) << (kFirstScaleBit + i);
     sources |= source.is_single << kSingleBit;

@@ -81,7 +81,7 @@ inline std::array<u32, 4> BlendTaps(CPUCodeEmitter& e, const gpu::fetch::Texture
     if (rule == gpu::fetch::LevelBlendRule::kLane) {
       channels = blender.GetChannels(row.decode_class, taps, offsets, fields[component]);
     }
-    const auto source = blender.GetSource(row.decode_class, component, fields, signs);
+    const auto source = blender.GetSource(component, row.sign_components[component], fields, signs);
     const auto operands =
         blender.LevelComponent(level_class, taps, channels, offsets, fields[component], gamma_curve,
                                component, source, lanes, number_mode);
