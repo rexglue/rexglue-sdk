@@ -737,41 +737,14 @@ class WARPDevice {
     const bool has_source = !dispatch.source.empty();
     const bool has_dest_texture = dispatch.dest_texture_format != DXGI_FORMAT_UNKNOWN;
     const u32 source_count = u32{has_texture} + u32{has_source};
-    const D3D12_DESCRIPTOR_RANGE ranges[] = {
-        {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0},
-        {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, source_count, 0, 0, 1}};
-    D3D12_ROOT_PARAMETER parameters[3] = {};
-    for (u32 i = 0; i < 2; ++i) {
-      parameters[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-      parameters[i].Constants = {i, 0, 1};
-    }
-    if (!dispatch.b0_constants.empty()) {
-      parameters[0].Constants.Num32BitValues = static_cast<UINT>(dispatch.b0_constants.size());
-    }
-    parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    parameters[2].DescriptorTable = {source_count ? 2u : 1u, ranges};
-    D3D12_ROOT_SIGNATURE_DESC root_signature_desc = {};
-    root_signature_desc.NumParameters = static_cast<UINT>(std::size(parameters));
-    root_signature_desc.pParameters = parameters;
-    ComPtr<ID3DBlob> blob;
-    ComPtr<ID3DBlob> error;
-    ComPtr<ID3D12RootSignature> root_signature;
-    REQUIRE(
-        SUCCEEDED(serialize_(&root_signature_desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)));
-    REQUIRE(SUCCEEDED(device_->CreateRootSignature(
-        0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root_signature))));
-    D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc = {};
-    pipeline_desc.pRootSignature = root_signature.Get();
-    pipeline_desc.CS = {compute_shader.data(), compute_shader.size()};
-    ComPtr<ID3D12PipelineState> pipeline;
-    REQUIRE(
-        SUCCEEDED(device_->CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(&pipeline))));
+    const u32 b0_constant_count = static_cast<u32>(dispatch.b0_constants.size());
+    CreateComputePipeline(compute_shader, b0_constant_count, source_count);
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> list;
     REQUIRE(SUCCEEDED(
         device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))));
     REQUIRE(SUCCEEDED(device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(),
-                                                 pipeline.Get(), IID_PPV_ARGS(&list))));
+                                                 compute_pipeline_.Get(), IID_PPV_ARGS(&list))));
     ComPtr<ID3D12DescriptorHeap> views =
         CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 3, true);
     D3D12_CPU_DESCRIPTOR_HANDLE view = views->GetCPUDescriptorHandleForHeapStart();
@@ -892,7 +865,7 @@ class WARPDevice {
 
     ID3D12DescriptorHeap* const heap = views.Get();
     list->SetDescriptorHeaps(1, &heap);
-    list->SetComputeRootSignature(root_signature.Get());
+    list->SetComputeRootSignature(compute_root_signature_.Get());
     for (u32 i = 0; i < 2; ++i) {
       list->SetComputeRoot32BitConstant(i, dispatch.constants[i], 0);
     }
@@ -998,6 +971,50 @@ class WARPDevice {
     desc.SampleDesc.Count = 1;
     desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
     return CreateResource(desc, heap_type, state);
+  }
+
+  /** Creates the pipeline of a compute shader. The last one is kept. */
+  void CreateComputePipeline(std::span<const rex::u8> compute_shader, rex::u32 b0_constant_count,
+                             rex::u32 source_count) {
+    using rex::u32;
+    if (compute_pipeline_ && b0_constant_count == compute_b0_constant_count_ &&
+        source_count == compute_source_count_ &&
+        std::ranges::equal(compute_shader, compute_shader_)) {
+      return;
+    }
+    compute_pipeline_.Reset();
+    compute_root_signature_.Reset();
+    const D3D12_DESCRIPTOR_RANGE ranges[] = {
+        {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0},
+        {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, source_count, 0, 0, 1}};
+    D3D12_ROOT_PARAMETER parameters[3] = {};
+    for (u32 i = 0; i < 2; ++i) {
+      parameters[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+      parameters[i].Constants = {i, 0, 1};
+    }
+    if (b0_constant_count) {
+      parameters[0].Constants.Num32BitValues = b0_constant_count;
+    }
+    parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    parameters[2].DescriptorTable = {source_count ? 2u : 1u, ranges};
+    D3D12_ROOT_SIGNATURE_DESC root_signature_desc = {};
+    root_signature_desc.NumParameters = static_cast<UINT>(std::size(parameters));
+    root_signature_desc.pParameters = parameters;
+    ComPtr<ID3DBlob> blob;
+    ComPtr<ID3DBlob> error;
+    REQUIRE(
+        SUCCEEDED(serialize_(&root_signature_desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)));
+    REQUIRE(
+        SUCCEEDED(device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(),
+                                               IID_PPV_ARGS(&compute_root_signature_))));
+    D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc = {};
+    pipeline_desc.pRootSignature = compute_root_signature_.Get();
+    pipeline_desc.CS = {compute_shader.data(), compute_shader.size()};
+    REQUIRE(SUCCEEDED(
+        device_->CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(&compute_pipeline_))));
+    compute_shader_.assign(compute_shader.begin(), compute_shader.end());
+    compute_b0_constant_count_ = b0_constant_count;
+    compute_source_count_ = source_count;
   }
 
   ComPtr<ID3D12DescriptorHeap> CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE type, rex::u32 count,
@@ -1289,6 +1306,11 @@ class WARPDevice {
   ComPtr<ID3D12Fence> fence_;
   rex::u64 fence_value_ = 0;
   ComPtr<ID3D12RootSignature> root_signature_;
+  ComPtr<ID3D12RootSignature> compute_root_signature_;
+  ComPtr<ID3D12PipelineState> compute_pipeline_;
+  std::vector<rex::u8> compute_shader_;
+  rex::u32 compute_b0_constant_count_ = 0;
+  rex::u32 compute_source_count_ = 0;
 };
 
 }  // namespace rex::test

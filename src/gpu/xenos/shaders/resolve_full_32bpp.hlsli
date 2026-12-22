@@ -62,6 +62,52 @@ uint4 XeResolveConvert(uint source) {
   }
 }
 
+// The average of samples of 8_8_8_8 and 2_10_10_10 targets in their own format. The console sums
+// 10 bits of each component and cuts the average. Red and blue are in one dword of each sum, green
+// and alpha in the other.
+uint4 XeWiden8To10(uint4 values) { return (values << 2u) + ((values >> 6u) & 0x00030003u); }
+void XeResolveAddSamples(uint4 samples, bool is_2_10_10_10, inout uint4 red_blue,
+                         inout uint4 green_alpha) {
+  if (is_2_10_10_10) {
+    red_blue += samples & 0x3FF003FFu;
+    green_alpha += (samples >> 10u) & 0x003003FFu;
+  } else {
+    red_blue += XeWiden8To10(samples & 0x00FF00FFu);
+    green_alpha += XeWiden8To10((samples >> 8u) & 0x00FF00FFu);
+  }
+}
+uint4 XeResolveAverageUNorm(uint source, bool is_2_10_10_10) {
+  uint stride = XeResolvePixelStride();
+  uint next_row = source + XeResolveSampleRowStride();
+  uint4 red_blue = uint4(0u, 0u, 0u, 0u);
+  uint4 green_alpha = uint4(0u, 0u, 0u, 0u);
+  XeResolveAddSamples(XeResolveLoadDwords(source, stride), is_2_10_10_10, red_blue, green_alpha);
+  XeResolveAddSamples(XeResolveLoadDwords(next_row, stride), is_2_10_10_10, red_blue, green_alpha);
+  uint samples_log2 = 1u;
+  XE_BRANCH if (XeResolveSampleSelect() >= kXenosCopySampleSelect_0123) {
+    samples_log2 = 2u;
+    XeResolveAddSamples(XeResolveLoadDwords(source + 1u, stride), is_2_10_10_10, red_blue,
+                        green_alpha);
+    XeResolveAddSamples(XeResolveLoadDwords(next_row + 1u, stride), is_2_10_10_10, red_blue,
+                        green_alpha);
+  }
+  bool swap_red_blue = XeResolveDestSwap();
+  if (is_2_10_10_10) {
+    red_blue = (red_blue >> samples_log2) & 0x3FF003FFu;
+    if (swap_red_blue) {
+      red_blue = (red_blue >> 20u) | (red_blue << 20u);
+    }
+    // 2 bits are 341 times as much in 10.
+    uint4 alpha = ((green_alpha >> 20u) * 341u) >> (samples_log2 + 8u);
+    return red_blue | (((green_alpha >> samples_log2) & 0x3FFu) << 10u) | (alpha << 30u);
+  }
+  red_blue = (red_blue >> (samples_log2 + 2u)) & 0x00FF00FFu;
+  if (swap_red_blue) {
+    red_blue = (red_blue >> 16u) | (red_blue << 16u);
+  }
+  return red_blue | (((green_alpha >> (samples_log2 + 2u)) & 0x00FF00FFu) << 8u);
+}
+
 // A thread copies 4 pixels.
 XE_RESOLVE_MAIN {
   uint2 pixel = uint2(XE_RESOLVE_THREAD.x << 2u, XE_RESOLVE_THREAD.y);
@@ -69,7 +115,25 @@ XE_RESOLVE_MAIN {
     return;
   }
   uint source = XeResolveSourceDword(pixel, XeResolveMSAASamples(), false, XeResolveIs64BPP());
-  uint4 pixels = XeResolveConvert(source);
+  uint4 pixels;
+  uint edram_format = XeResolveEDRAMFormat();
+  uint dest_format = XeResolveDestFormat();
+  bool is_8_8_8_8 = edram_format == kXenosColorRenderTargetFormat_8_8_8_8 &&
+                    (dest_format == kXenosColorFormat_8_8_8_8 ||
+                     dest_format == kXenosColorFormat_8_8_8_8_A ||
+                     dest_format == kXenosColorFormat_8_8_8_8_AS_16_16_16_16);
+  bool is_2_10_10_10 =
+      (edram_format == kXenosColorRenderTargetFormat_2_10_10_10 ||
+       edram_format == kXenosColorRenderTargetFormat_2_10_10_10_AS_10_10_10_10) &&
+      (dest_format == kXenosColorFormat_2_10_10_10 ||
+       dest_format == kXenosColorFormat_2_10_10_10_AS_16_16_16_16);
+  bool has_exp_bias = (xe_resolve_dest_info & (63u << 16u)) != 0u;
+  XE_BRANCH if (XeResolveSampleSelect() >= kXenosCopySampleSelect_01 && !has_exp_bias &&
+                (is_8_8_8_8 || is_2_10_10_10)) {
+    pixels = XeResolveAverageUNorm(source, is_2_10_10_10);
+  } else {
+    pixels = XeResolveConvert(source);
+  }
   XeResolveFillHalfPixel(pixels, pixel.x);
   XE_RESOLVE_AT(xe_resolve_dest, XeResolveDestPixelAddress(pixel, 2u) >> 4u) =
       XeEndianSwap32(pixels, XeResolveDestEndian());

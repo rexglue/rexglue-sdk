@@ -16,7 +16,9 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <span>
+#include <tuple>
 #include <vector>
 
 #include <rex/types.h>
@@ -29,6 +31,8 @@
 namespace {
 
 namespace shaders {
+#include "gpu/xenos/shaders/bytecode/d3d12_5_1/resolve_full_32bpp_cs.h"
+#include "gpu/xenos/shaders/bytecode/d3d12_5_1/resolve_full_32bpp_scaled_cs.h"
 #include "gpu/xenos/shaders/bytecode/d3d12_5_1/resolve_full_64bpp_cs.h"
 }  // namespace shaders
 
@@ -143,6 +147,13 @@ std::span<const u8> GetCode(const BYTE (&code)[Size]) {
   return {reinterpret_cast<const u8*>(code), Size};
 }
 
+u32 SwapRedBlue(u32 value, bool is_2_10_10_10) {
+  if (is_2_10_10_10) {
+    return (value & 0xC00FFC00) | ((value & 0x3FF) << 20) | ((value >> 20) & 0x3FF);
+  }
+  return (value & 0xFF00FF00) | ((value & 0xFF) << 16) | ((value >> 16) & 0xFF);
+}
+
 }  // namespace
 
 REX_TEST_CASE("A resolve of 16_16 keeps the range of the render target like the console", "[gpu]") {
@@ -176,6 +187,57 @@ REX_TEST_CASE("A resolve of 16_16 keeps the range of the render target like the 
       const float result = std::bit_cast<float>(texture[dword + component]);
       CAPTURE(record[0], component, expected, result);
       CHECK(std::abs(result - expected) <= kTolerance);
+    }
+  }
+}
+
+REX_TEST_CASE("A resolve that averages samples cuts the average of 10 bits like the console",
+              "[gpu]") {
+  WARPDevice device;
+  if (!device.IsAvailable()) {
+    SKIP("no software Direct3D 12 device");
+  }
+  const ConsoleRecords records = ReadConsoleRecords("E-AVERAGE.txt");
+  std::map<std::tuple<u32, u32, u32>, std::vector<std::span<const u32>>> cases;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    cases[{record[0], record[1], record[2]}].push_back(record);
+  }
+  CHECK(cases.size() == 12);
+  for (const Scale scale : {Scale{1, 1}, Scale{2, 2}}) {
+    for (const auto& [key, case_records] : cases) {
+      const auto [format, samples, choice] = key;
+      const bool is_2_10_10_10 = format != 0;
+      Resolve resolve;
+      resolve.scale = scale;
+      resolve.msaa_samples = samples == 4 ? xenos::MSAASamples::k4X : xenos::MSAASamples::k2X;
+      resolve.edram_format = format;
+      resolve.dest_format =
+          is_2_10_10_10 ? xenos::ColorFormat::k_2_10_10_10 : xenos::ColorFormat::k_8_8_8_8;
+      resolve.sample_select = draw_state::SanitizeCopySampleSelect(
+          static_cast<xenos::CopySampleSelect>(choice), resolve.msaa_samples, false);
+      std::vector<u32> edram(resolve.GetEDRAMDwords());
+      for (size_t i = 0; i < case_records.size(); ++i) {
+        const u32 x = static_cast<u32>(i % resolve.width);
+        const u32 y = static_cast<u32>(i / resolve.width);
+        for (u32 sample = 0; sample < samples; ++sample) {
+          edram[resolve.GetEDRAMDword(x, y, sample)] = case_records[i][3 + sample];
+        }
+      }
+      const std::span<const u8> code = resolve.IsScaled()
+                                           ? GetCode(shaders::kResolveFull32BPPScaledCS)
+                                           : GetCode(shaders::kResolveFull32BPPCS);
+      for (const bool swap : {false, true}) {
+        resolve.swap = swap;
+        const std::vector<u32> texture = resolve.Run(device, code, edram, false);
+        for (size_t i = 0; i < case_records.size(); ++i) {
+          const u32 average = case_records[i][7];
+          CAPTURE(format, samples, choice, scale.x, swap, i);
+          CHECK(texture[resolve.GetDestDword(static_cast<u32>(i % resolve.width),
+                                             static_cast<u32>(i / resolve.width))] ==
+                (swap ? SwapRedBlue(average, is_2_10_10_10) : average));
+        }
+      }
     }
   }
 }
