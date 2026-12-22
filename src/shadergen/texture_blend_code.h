@@ -642,6 +642,437 @@ class CodeBlendCodeEmitter {
 };
 
 /**
+ * Emits the blend of the taps of a filtered fetch in the data paths of the texture unit that hold
+ * one channel, and the conversion of the blend to float32 bits, in integers, so the result doesn't
+ * depend on the host sampler.
+ *
+ * A path blends the code of the channel of each tap as a whole number c, the unsigned code, the
+ * two's complement value or the code less half its range by the sign mode. The weights count
+ * 4096ths, and every cut is toward minus infinity.
+ * - Lane8, a channel of 1 to 8 bits. c moves to the top of 8 bits. The blend keeps 4 fraction bits
+ *   in component x and 8 in components y, z and w. The component is the one after the format has
+ *   filled the four components from its channels, before the exponent bias and the swizzle of the
+ *   fetch constant. In fraction number mode a channel of 1 or 4 bits widens to 8 bits first.
+ * - Lane16, a channel of up to 16 bits. c moves to the top of 16 bits and splits into the high
+ *   byte, with the sign, and the low byte. The blend of the high bytes keeps 8 fraction bits in
+ *   components x and z and 11 in y and w, and the blend of the low bytes is exact. Their sum keeps
+ *   4 fraction bits in x and z and 8 in y and w.
+ *
+ * Integer number mode gives the blend with the bits that the path keeps, cut toward zero to
+ * float32. Fraction number mode takes the rule of Convert.
+ *
+ * In the gamma sign mode each tap holds the result of its curve, a linear value in 255ths at the
+ * top of the path, and the blend reads as an unsigned 8 bit channel with a fraction.
+ *
+ * The emitter provides what TexelDecodeCodeEmitter takes. The steps use alu::IntOp kAnd, kOr, kXor,
+ * kShiftLeft, kShiftRight, kSignedShiftRight, kAdd, kSubtract and kMin, and alu::IntCompare kEqual,
+ * kNotEqual, kLess and kGreater. Every shift is below 32, and no step is a float operation.
+ *
+ * @tparam Emitter The emitter of a shader translator, or one that calculates on the CPU.
+ * @tparam Gamma The gamma curves, TextureGammaCodeEmitter or a type with its methods that calls
+ *     functions of the curves.
+ * @tparam Conversion The conversion of a blend, void for the steps of Convert, or a type with that
+ *     method that calls a function of the conversion.
+ */
+template <typename Emitter, typename Gamma = TextureGammaCodeEmitter<Emitter>,
+          typename Conversion = void>
+class LaneBlendCodeEmitter {
+ public:
+  using Value = Emitter::Value;
+
+  /**
+   * Creates the blend steps for an emitter.
+   *
+   * @param emitter Receives the steps. It outlives this object.
+   */
+  explicit LaneBlendCodeEmitter(Emitter& emitter) : e_(emitter) {}
+
+  /**
+   * Emits the conversion of the blend of a channel of n bits to float32 bits.
+   *
+   * With V the blend in units of one code, k the magnitude bits of the channel, n or n - 1 with a
+   * sign, and m = |V|:
+   * - Fraction number mode gives sign(V) (floor(2^k m) + floor(m) + c) / 2^2k. The carry c is
+   *   floor((d + h + t + 1) / 2), with d the first bit of 2^k m below the point, h the first bit
+   *   of m below the point and t bit k - 1 of m. A V of -(2^k - 1) or less gives -1, and a
+   *   negative V that rounds to 0 gives -0.
+   * - Integer number mode gives V cut toward zero to float32.
+   *
+   * @param blend V times 2^fraction_bits, in two's complement in the signed and the biased sign
+   *     mode and unsigned in the other sign modes.
+   * @param fraction_bits The fraction bits of the blend, 4 to 24. k is not above 16, and
+   *     fraction_bits + k is not above 32.
+   * @param width The bit count n of the channel.
+   * @param sign The sign mode of the component.
+   * @param number_mode The number mode of the fetch constant.
+   * @return The float32 bits of the component.
+   */
+  Value Convert(Value blend, Value fraction_bits, Value width, Value sign, Value number_mode) {
+    // One step for each statement, so every compiler emits the steps in the same order.
+    TexelDecodeCodeEmitter<Emitter> decoder(e_);
+    const Value zero = e_.Constant(0);
+    const Value one = e_.Constant(1);
+    const Value has_sign = HasSign(sign);
+    const Value is_below_zero = IsWith(alu::IntCompare::kGreater, blend, 0x7FFFFFFF);
+    const Value is_negative = e_.Logical(alu::BoolOp::kAnd, has_sign, is_below_zero);
+    const Value negated = e_.Int(alu::IntOp::kSubtract, zero, blend);
+    const Value magnitude = e_.Select(is_negative, negated, blend);
+    const Value width_less_one = With(alu::IntOp::kSubtract, width, 1);
+    const Value value_bits = e_.Select(has_sign, width_less_one, width);
+
+    const Value up_distance = e_.Int(alu::IntOp::kSubtract, value_bits, fraction_bits);
+    const Value up_count = With(alu::IntOp::kMin, up_distance, 31);
+    const Value scaled_up = e_.Int(alu::IntOp::kShiftLeft, magnitude, up_count);
+    const Value down_distance = e_.Int(alu::IntOp::kSubtract, fraction_bits, value_bits);
+    const Value down_count = With(alu::IntOp::kMin, down_distance, 31);
+    const Value scaled_down = e_.Int(alu::IntOp::kShiftRight, magnitude, down_count);
+    const Value is_up = e_.Compare(alu::IntCompare::kLess, fraction_bits, value_bits);
+    const Value scaled = e_.Select(is_up, scaled_up, scaled_down);
+    const Value whole = e_.Int(alu::IntOp::kShiftRight, magnitude, fraction_bits);
+    // With no bit of 2^k m below the point the count is 31, where the magnitude has no bit.
+    const Value cut_distance = With(alu::IntOp::kSubtract, down_distance, 1);
+    const Value cut_count = With(alu::IntOp::kMin, cut_distance, 31);
+    const Value cut_at_0 = e_.Int(alu::IntOp::kShiftRight, magnitude, cut_count);
+    const Value cut = With(alu::IntOp::kAnd, cut_at_0, 1);
+    const Value half_shift = With(alu::IntOp::kSubtract, fraction_bits, 1);
+    const Value half_at_0 = e_.Int(alu::IntOp::kShiftRight, magnitude, half_shift);
+    const Value half = With(alu::IntOp::kAnd, half_at_0, 1);
+    const Value top_shift = e_.Int(alu::IntOp::kAdd, half_shift, value_bits);
+    const Value top_at_0 = e_.Int(alu::IntOp::kShiftRight, magnitude, top_shift);
+    const Value top = With(alu::IntOp::kAnd, top_at_0, 1);
+    const Value cut_and_half = e_.Int(alu::IntOp::kAdd, cut, half);
+    const Value carries = e_.Int(alu::IntOp::kAdd, cut_and_half, top);
+    const Value raised = With(alu::IntOp::kAdd, carries, 1);
+    const Value carry = With(alu::IntOp::kShiftRight, raised, 1);
+    const Value sum = e_.Int(alu::IntOp::kAdd, scaled, whole);
+    const Value number = e_.Int(alu::IntOp::kAdd, sum, carry);
+    const Value unit_base = e_.Constant(kUnitExponentBase);
+    const Value number_bits = With(alu::IntOp::kShiftLeft, value_bits, 1);
+    const Value number_base = e_.Int(alu::IntOp::kSubtract, unit_base, number_bits);
+    const Value below_one = decoder.Truncate(number, number_base);
+
+    // The highest code gives 1, and a lower number than its negative -1.
+    const Value past_highest = e_.Int(alu::IntOp::kShiftLeft, one, value_bits);
+    const Value highest_code = e_.Int(alu::IntOp::kSubtract, past_highest, one);
+    const Value highest = e_.Int(alu::IntOp::kShiftLeft, highest_code, fraction_bits);
+    const Value is_highest = e_.Compare(alu::IntCompare::kEqual, magnitude, highest);
+    const Value is_past = e_.Compare(alu::IntCompare::kGreater, magnitude, highest);
+    const Value is_lowest = e_.Logical(alu::BoolOp::kAnd, is_negative, is_past);
+    const Value is_one = e_.Logical(alu::BoolOp::kOr, is_highest, is_lowest);
+    const Value one_bits = e_.Constant(kOne);
+    const Value fraction = e_.Select(is_one, one_bits, below_one);
+
+    const Value integer_base = e_.Int(alu::IntOp::kSubtract, unit_base, fraction_bits);
+    const Value integer = decoder.Truncate(magnitude, integer_base);
+    const Value is_integer = IsWith(alu::IntCompare::kNotEqual, number_mode, 0);
+    const Value bits = e_.Select(is_integer, integer, fraction);
+    const Value sign_bit_value = e_.Constant(UINT32_C(0x80000000));
+    const Value sign_bit = e_.Select(is_negative, sign_bit_value, zero);
+    return e_.Int(alu::IntOp::kOr, bits, sign_bit);
+  }
+
+  /**
+   * Emits the operand of one tap for Lane8.
+   *
+   * @param channel The bits of the channel of the tap.
+   * @param width The bit count of the channel, 1 to 8. Other widths give an unused value with every
+   *     shift below 32.
+   * @param sign The sign mode of the component. The gamma sign mode takes the 8 bit curve of the
+   *     bits of the channel repeated to a byte.
+   * @param number_mode The number mode of the fetch constant.
+   * @return The operand, -128 to 255 in two's complement.
+   */
+  Value Lane8Operand(Value channel, Value width, Value sign, Value number_mode) {
+    const Value byte = TexelDecodeCodeEmitter<Emitter>(e_).RepeatToByte(channel, width);
+    const Value linear = Gamma(e_).Byte(byte);
+    const Value eight = e_.Constant(8);
+    const Value distance = e_.Int(alu::IntOp::kSubtract, eight, width);
+    const Value count = With(alu::IntOp::kMin, distance, 31);
+    const Value shifted = e_.Int(alu::IntOp::kShiftLeft, channel, count);
+    const Value is_widened = IsWidened(width, number_mode);
+    const Value code = e_.Select(is_widened, byte, shifted);
+    const Value value = GetSignedValue(code, 0x80, sign);
+
+    // The magnitude of a widened channel of 4 bits with a sign is its 3 bits repeated to 7. It is
+    // the shifted code, 16 times the 4 bit magnitude, and its bits 3 and 6 lower.
+    const Value shifted_value = GetSignedValue(shifted, 0x80, sign);
+    const Value is_negative = IsWith(alu::IntCompare::kGreater, shifted_value, 0x7FFFFFFF);
+    const Value zero = e_.Constant(0);
+    const Value negated = e_.Int(alu::IntOp::kSubtract, zero, shifted_value);
+    const Value magnitude = e_.Select(is_negative, negated, shifted_value);
+    const Value second = With(alu::IntOp::kShiftRight, magnitude, 3);
+    const Value third = With(alu::IntOp::kShiftRight, magnitude, 6);
+    const Value first_two = e_.Int(alu::IntOp::kOr, magnitude, second);
+    const Value repeated = e_.Int(alu::IntOp::kOr, first_two, third);
+    const Value limited = With(alu::IntOp::kMin, repeated, 128);
+    const Value negated_repeated = e_.Int(alu::IntOp::kSubtract, zero, limited);
+    const Value repeated_value = e_.Select(is_negative, negated_repeated, limited);
+
+    const Value is_four_bits = IsWith(alu::IntCompare::kEqual, width, 4);
+    const Value has_sign = HasSign(sign);
+    const Value is_signed_four = e_.Logical(alu::BoolOp::kAnd, is_four_bits, has_sign);
+    const Value is_repeated = e_.Logical(alu::BoolOp::kAnd, is_signed_four, is_widened);
+    const Value by_sign = e_.Select(is_repeated, repeated_value, value);
+    const Value is_gamma = IsWith(alu::IntCompare::kEqual, sign, 3);
+    return e_.Select(is_gamma, linear, by_sign);
+  }
+
+  /**
+   * Emits the blend of a channel of 1 to 8 bits.
+   *
+   * @param operands The operand of each tap, from Lane8Operand.
+   * @param weights The weight of each tap. The weights add up to 4096.
+   * @param component The component, 0 to 3 for x to w.
+   * @param width The bit count of the channel. Other widths up to 11 give an unused value with
+   *     every shift below 32.
+   * @param sign The sign mode of the component.
+   * @param number_mode The number mode of the fetch constant.
+   * @return The float32 bits of the component.
+   */
+  Value Lane8(std::span<const Value> operands, std::span<const Value> weights, Value component,
+              Value width, Value sign, Value number_mode) {
+    const Value sum = Sum(operands, weights);
+    const Value lane_bits = GetLane8Bits(component);
+    const Value weight_bits = e_.Constant(kWeightBits);
+    const Value shift = e_.Int(alu::IntOp::kSubtract, weight_bits, lane_bits);
+    const Value blend = e_.Int(alu::IntOp::kSignedShiftRight, sum, shift);
+    const Value is_widened = IsWidened(width, number_mode);
+    const Value is_gamma = IsWith(alu::IntCompare::kEqual, sign, 3);
+    const Value is_byte = e_.Logical(alu::BoolOp::kOr, is_widened, is_gamma);
+    const Value eight = e_.Constant(8);
+    const Value code_width = e_.Select(is_byte, eight, width);
+    const Value past_code = e_.Int(alu::IntOp::kSubtract, eight, code_width);
+    const Value fraction_bits = e_.Int(alu::IntOp::kAdd, lane_bits, past_code);
+    return ConvertBlend(blend, fraction_bits, code_width, sign, number_mode);
+  }
+
+  /**
+   * Emits the fraction bits that Lane8 keeps of a component.
+   *
+   * @param component The component, 0 to 3 for x to w.
+   * @return 4 for component x and 8 for the others.
+   */
+  Value GetLane8Bits(Value component) {
+    const Value is_x = IsWith(alu::IntCompare::kEqual, component, 0);
+    const Value x_bits = e_.Constant(4);
+    const Value other_bits = e_.Constant(8);
+    return e_.Select(is_x, x_bits, other_bits);
+  }
+
+  /**
+   * Emits the exact blend of small operands.
+   *
+   * @param operands The operand of each tap, below 2^19 in magnitude.
+   * @param weights The weight of each tap. The weights add up to 4096.
+   * @return The sum of the operand of each tap times the weight of the tap, in 4096ths.
+   */
+  Value Sum(std::span<const Value> operands, std::span<const Value> weights) {
+    Value sum = e_.MultiplyLow(operands[0], weights[0]);
+    for (size_t tap = 1; tap < operands.size(); ++tap) {
+      const Value term = e_.MultiplyLow(operands[tap], weights[tap]);
+      sum = e_.Int(alu::IntOp::kAdd, sum, term);
+    }
+    return sum;
+  }
+
+  /**
+   * Emits the operand of one tap for Lane16.
+   *
+   * @param code The code of the channel of the tap at the top of 16 bits, or 256 times the linear
+   *     value in 255ths in the gamma sign mode.
+   * @param width The bit count of the channel. In fraction number mode a channel of 2 bits widens
+   *     to 10 bits.
+   * @param sign The sign mode of the component.
+   * @param number_mode The number mode of the fetch constant.
+   * @return The operand, -32768 to 65535 in two's complement.
+   */
+  Value Lane16Operand(Value code, Value width, Value sign, Value number_mode) {
+    const Value value = GetSignedValue(code, 0x8000, sign);
+    // A code of 2 bits is 0 to 3 without a sign, and -2 to 1 with one, where -2 gives the lowest
+    // number of 10 bits and 1 the highest.
+    const Value unsigned_code = With(alu::IntOp::kShiftRight, code, 14);
+    const Value unsigned_scale = e_.Constant(341 << 6);
+    const Value unsigned_value = e_.MultiplyLow(unsigned_code, unsigned_scale);
+    const Value is_negative = IsWith(alu::IntCompare::kGreater, value, 0x7FFFFFFF);
+    const Value zero = e_.Constant(0);
+    const Value negated = e_.Int(alu::IntOp::kSubtract, zero, value);
+    const Value magnitude = e_.Select(is_negative, negated, value);
+    const Value magnitude_code = With(alu::IntOp::kShiftRight, magnitude, 14);
+    const Value signed_scale = e_.Constant(511 << 6);
+    const Value scaled = e_.MultiplyLow(magnitude_code, signed_scale);
+    const Value limited = With(alu::IntOp::kMin, scaled, 0x8000);
+    const Value negated_limited = e_.Int(alu::IntOp::kSubtract, zero, limited);
+    const Value signed_value = e_.Select(is_negative, negated_limited, limited);
+    const Value has_sign = HasSign(sign);
+    const Value widened = e_.Select(has_sign, signed_value, unsigned_value);
+    const Value is_widened = IsWidenedTo10(width, sign, number_mode);
+    return e_.Select(is_widened, widened, value);
+  }
+
+  /**
+   * Emits the blend of a channel of up to 16 bits.
+   *
+   * @param operands The operand of each tap, from Lane16Operand.
+   * @param weights The weight of each tap. The weights add up to 4096.
+   * @param component The component, 0 to 3 for x to w.
+   * @param width The bit count of the channel, 1 to 16.
+   * @param sign The sign mode of the component. The gamma sign mode cuts the blend to 9 fraction
+   *     bits of a 255th in fraction number mode, and gives at most 1.
+   * @param number_mode The number mode of the fetch constant.
+   * @return The float32 bits of the component.
+   */
+  Value Lane16(std::span<const Value> operands, std::span<const Value> weights, Value component,
+               Value width, Value sign, Value number_mode) {
+    Value high_sum = GetHighTerm(operands[0], weights[0]);
+    Value low_sum = GetLowTerm(operands[0], weights[0]);
+    for (size_t tap = 1; tap < operands.size(); ++tap) {
+      const Value high_term = GetHighTerm(operands[tap], weights[tap]);
+      high_sum = e_.Int(alu::IntOp::kAdd, high_sum, high_term);
+      const Value low_term = GetLowTerm(operands[tap], weights[tap]);
+      low_sum = e_.Int(alu::IntOp::kAdd, low_sum, low_term);
+    }
+    const Value odd = With(alu::IntOp::kAnd, component, 1);
+    const Value is_odd = IsWith(alu::IntCompare::kNotEqual, odd, 0);
+    const Value four = e_.Constant(4);
+    const Value eight = e_.Constant(8);
+    const Value eleven = e_.Constant(11);
+    const Value high_bits = e_.Select(is_odd, eleven, eight);
+    const Value lane_bits = e_.Select(is_odd, eight, four);
+    const Value weight_bits = e_.Constant(kWeightBits);
+    const Value high_shift = e_.Int(alu::IntOp::kSubtract, weight_bits, high_bits);
+    const Value high = e_.Int(alu::IntOp::kSignedShiftRight, high_sum, high_shift);
+    // The high blend counts units of 2^(8 - high_bits), and the low sum 4096ths.
+    const Value place = With(alu::IntOp::kAdd, high_shift, 8);
+    const Value placed = e_.Int(alu::IntOp::kShiftLeft, high, place);
+    const Value sum = e_.Int(alu::IntOp::kAdd, placed, low_sum);
+    const Value lane_shift = e_.Int(alu::IntOp::kSubtract, weight_bits, lane_bits);
+    const Value blend = e_.Int(alu::IntOp::kSignedShiftRight, sum, lane_shift);
+
+    const Value is_widened = IsWidenedTo10(width, sign, number_mode);
+    const Value ten = e_.Constant(10);
+    const Value code_width = e_.Select(is_widened, ten, width);
+    const Value is_gamma = IsWith(alu::IntCompare::kEqual, sign, 3);
+    const Value blend_width = e_.Select(is_gamma, eight, code_width);
+    const Value lane_end = With(alu::IntOp::kAdd, lane_bits, 16);
+    const Value fraction_bits = e_.Int(alu::IntOp::kSubtract, lane_end, blend_width);
+    const Value converted = ConvertBlend(blend, fraction_bits, blend_width, sign, number_mode);
+    const Value linear = With(alu::IntOp::kShiftRight, sum, kWeightBits + 8 - kGammaBits);
+    const Value gamma_fraction = ConvertGamma(linear);
+    const Value is_fraction = IsWith(alu::IntCompare::kEqual, number_mode, 0);
+    const Value is_gamma_fraction = e_.Logical(alu::BoolOp::kAnd, is_gamma, is_fraction);
+    return e_.Select(is_gamma_fraction, gamma_fraction, converted);
+  }
+
+ private:
+  /** The fraction bits of a weight. */
+  static constexpr u32 kWeightBits = 12;
+  /** The fraction bits of a 255th that the blend of Lane16 keeps for a fraction in the gamma sign
+   * mode. */
+  static constexpr u32 kGammaBits = 9;
+  /** The float32 exponent field of 1, less 1. */
+  static constexpr u32 kUnitExponentBase = 127 - 1;
+  /** The float32 bits of 1. */
+  static constexpr u32 kOne = UINT32_C(0x3F800000);
+
+  Value With(alu::IntOp op, Value a, u32 b) {
+    const Value constant = e_.Constant(b);
+    return e_.Int(op, a, constant);
+  }
+
+  Value IsWith(alu::IntCompare op, Value a, u32 b) {
+    const Value constant = e_.Constant(b);
+    return e_.Compare(op, a, constant);
+  }
+
+  /** True for the signed and the biased sign mode. */
+  Value HasSign(Value sign) {
+    const Value is_signed = IsWith(alu::IntCompare::kEqual, sign, 1);
+    const Value is_biased = IsWith(alu::IntCompare::kEqual, sign, 2);
+    return e_.Logical(alu::BoolOp::kOr, is_signed, is_biased);
+  }
+
+  /**
+   * The two's complement value or the value less top in the signed and the biased sign mode, and
+   * the code in the others.
+   *
+   * @param top The value of the highest bit of the code.
+   */
+  Value GetSignedValue(Value code, u32 top, Value sign) {
+    const Value flipped = With(alu::IntOp::kXor, code, top);
+    const Value signed_value = With(alu::IntOp::kSubtract, flipped, top);
+    const Value biased_value = With(alu::IntOp::kSubtract, code, top);
+    const Value is_signed = IsWith(alu::IntCompare::kEqual, sign, 1);
+    const Value is_biased = IsWith(alu::IntCompare::kEqual, sign, 2);
+    const Value biased_or_code = e_.Select(is_biased, biased_value, code);
+    return e_.Select(is_signed, signed_value, biased_or_code);
+  }
+
+  /** True for a channel of 1 or 4 bits in fraction number mode. */
+  Value IsWidened(Value width, Value number_mode) {
+    const Value is_one_bit = IsWith(alu::IntCompare::kEqual, width, 1);
+    const Value is_four_bits = IsWith(alu::IntCompare::kEqual, width, 4);
+    const Value is_narrow = e_.Logical(alu::BoolOp::kOr, is_one_bit, is_four_bits);
+    const Value is_fraction = IsWith(alu::IntCompare::kEqual, number_mode, 0);
+    return e_.Logical(alu::BoolOp::kAnd, is_narrow, is_fraction);
+  }
+
+  /** True for a channel of 2 bits in fraction number mode, except in the gamma sign mode. */
+  Value IsWidenedTo10(Value width, Value sign, Value number_mode) {
+    const Value is_two_bits = IsWith(alu::IntCompare::kEqual, width, 2);
+    const Value is_fraction = IsWith(alu::IntCompare::kEqual, number_mode, 0);
+    const Value is_two_bit_fraction = e_.Logical(alu::BoolOp::kAnd, is_two_bits, is_fraction);
+    const Value has_no_curve = IsWith(alu::IntCompare::kNotEqual, sign, 3);
+    return e_.Logical(alu::BoolOp::kAnd, is_two_bit_fraction, has_no_curve);
+  }
+
+  /** The bits of a 16 bit operand above its low byte, with the sign, times the weight of its tap.
+   */
+  Value GetHighTerm(Value operand, Value weight) {
+    const Value high = With(alu::IntOp::kSignedShiftRight, operand, 8);
+    return e_.MultiplyLow(high, weight);
+  }
+
+  /** The low byte of an operand times the weight of its tap. */
+  Value GetLowTerm(Value operand, Value weight) {
+    const Value low = With(alu::IntOp::kAnd, operand, 0xFF);
+    return e_.MultiplyLow(low, weight);
+  }
+
+  /**
+   * The fraction of a blend of linear values, min(65536, floor(257 V + 1/2 + [V >= 128] / 2)) in
+   * 65536ths.
+   *
+   * @param blend V in 255ths with kGammaBits fraction bits.
+   * @return The float32 bits of the component.
+   */
+  Value ConvertGamma(Value blend) {
+    const Value scale = e_.Constant(257);
+    const Value scaled = e_.MultiplyLow(blend, scale);
+    const Value half = e_.Constant(u32{1} << (kGammaBits - 1));
+    const Value rounded = e_.Int(alu::IntOp::kAdd, scaled, half);
+    const Value is_upper = IsWith(alu::IntCompare::kGreater, blend, (128 << kGammaBits) - 1);
+    const Value zero = e_.Constant(0);
+    const Value upper_half = e_.Select(is_upper, half, zero);
+    const Value raised = e_.Int(alu::IntOp::kAdd, rounded, upper_half);
+    const Value any_number = With(alu::IntOp::kShiftRight, raised, kGammaBits);
+    const Value number = With(alu::IntOp::kMin, any_number, 65536);
+    const Value base = e_.Constant(kUnitExponentBase - 16);
+    return TexelDecodeCodeEmitter<Emitter>(e_).Truncate(number, base);
+  }
+
+  /** The conversion of a blend, as Convert or as the call of Conversion. */
+  Value ConvertBlend(Value blend, Value fraction_bits, Value width, Value sign, Value number_mode) {
+    if constexpr (std::is_void_v<Conversion>) {
+      return Convert(blend, fraction_bits, width, sign, number_mode);
+    } else {
+      return Conversion(e_).Convert(blend, fraction_bits, width, sign, number_mode);
+    }
+  }
+
+  Emitter& e_;
+};
+
+/**
  * Emits the blend of the taps of a filtered fetch of a float format, in integers.
  *
  * The console doesn't blend floats. Each byte of a stored 32 bit word blends as an unsigned 8 bit

@@ -763,6 +763,30 @@ class TexelDecodeCodeEmitter {
     return result;
   }
 
+  /**
+   * Emits the 8 bit code that repeats the bits of a channel, 0 or 255 for a channel of 1 bit.
+   *
+   * @param channel The bits of the channel.
+   * @param width The bit count of the channel. 1 or 4 to 8 give the code, and other widths an
+   *     unused value with every shift below 32.
+   * @return The 8 bit code.
+   */
+  Value RepeatToByte(Value channel, Value width) {
+    const Value eight = e_.Constant(8);
+    const Value left_distance = e_.Int(alu::IntOp::kSubtract, eight, width);
+    const Value left_count = With(alu::IntOp::kMin, left_distance, 31);
+    const Value left = e_.Int(alu::IntOp::kShiftLeft, channel, left_count);
+    const Value doubled_width = With(alu::IntOp::kShiftLeft, width, 1);
+    const Value right_distance = With(alu::IntOp::kSubtract, doubled_width, 8);
+    const Value right_count = With(alu::IntOp::kMin, right_distance, 31);
+    const Value right = e_.Int(alu::IntOp::kShiftRight, channel, right_count);
+    const Value repeated = e_.Int(alu::IntOp::kOr, left, right);
+    const Value full_byte = e_.Constant(255);
+    const Value expanded = e_.MultiplyLow(channel, full_byte);
+    const Value is_one_bit = IsWith(alu::IntCompare::kEqual, width, 1);
+    return e_.Select(is_one_bit, expanded, repeated);
+  }
+
   /** The values of the gamma sign mode of one component. */
   struct GammaFlags {
     /** A bool, true for the gamma sign mode. */
@@ -1282,19 +1306,7 @@ class TexelDecodeCodeEmitter {
     const Value normal = Fixed(channel, field.width, field.grid, sign, number_mode);
     Gamma gamma(e_);
 
-    const Value eight = e_.Constant(8);
-    const Value left_distance = e_.Int(alu::IntOp::kSubtract, eight, field.width);
-    const Value left_count = With(alu::IntOp::kMin, left_distance, 31);
-    const Value left = e_.Int(alu::IntOp::kShiftLeft, channel, left_count);
-    const Value doubled_width = With(alu::IntOp::kShiftLeft, field.width, 1);
-    const Value right_distance = With(alu::IntOp::kSubtract, doubled_width, 8);
-    const Value right_count = With(alu::IntOp::kMin, right_distance, 31);
-    const Value right = e_.Int(alu::IntOp::kShiftRight, channel, right_count);
-    const Value repeated = e_.Int(alu::IntOp::kOr, left, right);
-    const Value full_byte = e_.Constant(255);
-    const Value expanded = e_.MultiplyLow(channel, full_byte);
-    const Value is_one_bit = IsWith(alu::IntCompare::kEqual, field.width, 1);
-    const Value code = e_.Select(is_one_bit, expanded, repeated);
+    const Value code = RepeatToByte(channel, field.width);
     const Value linear = gamma.Byte(code);
     const Value byte_value = Unsigned8(linear, flags.is_integer);
 

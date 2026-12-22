@@ -361,6 +361,109 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE(
+    "The 8 bit lane blend steps give the console's bilinear fetches of 8_8_8_8 textures (T-FILTER)",
+    "[gpu]") {
+  ScoreRecords("T-FILTER.8888.txt", "kind,texture,x,y,result_x,result_y,result_z,result_w", 4,
+               [](CPUCodeEmitter& e, const Taps& taps) {
+                 fetch::LaneBlendCodeEmitter lanes(e);
+                 std::array<u32, 4> result;
+                 for (u32 component = 0; component < 4; ++component) {
+                   std::array<u32, 4> operands;
+                   for (size_t tap = 0; tap < 4; ++tap) {
+                     const u32 channel = (taps.words[tap] >> (component * 8)) & 0xFF;
+                     const u32 operand = lanes.Lane8Operand(channel, 8, 0, 0);
+                     operands[tap] = e.Select(taps.is_border[tap], 0, operand);
+                   }
+                   result[component] = lanes.Lane8(operands, taps.weights, component, 8, 0, 0);
+                 }
+                 return result;
+               });
+}
+
+REX_TEST_CASE(
+    "The 16 bit lane blend steps give the console's bilinear fetches of 16_16 and 16_16_16_16 "
+    "textures (T-FILTER)",
+    "[gpu]") {
+  ScoreRecords("T-FILTER.16.txt", "kind,texture,x,y,result_x,result_y,result_z,result_w", 4,
+               [](CPUCodeEmitter& e, const Taps& taps) {
+                 // Components x to w read the channels at bits 0 and 16 of the first word and then
+                 // of the second, or of the first word again for a 32 bit texel.
+                 fetch::LaneBlendCodeEmitter lanes(e);
+                 std::array<u32, 4> result;
+                 for (u32 component = 0; component < 4; ++component) {
+                   std::array<u32, 4> operands;
+                   for (size_t tap = 0; tap < 4; ++tap) {
+                     const u32 word =
+                         component >= 2 && taps.is_wide ? taps.second_words[tap] : taps.words[tap];
+                     const u32 channel = (word >> ((component & 1) * 16)) & 0xFFFF;
+                     const u32 operand = lanes.Lane16Operand(channel, 16, 0, 0);
+                     operands[tap] = e.Select(taps.is_border[tap], 0, operand);
+                   }
+                   result[component] = lanes.Lane16(operands, taps.weights, component, 16, 0, 0);
+                 }
+                 return result;
+               });
+}
+
+REX_TEST_CASE(
+    "The 8 bit lane blend steps give the point decode of channels of 1 to 8 bits for equal taps "
+    "and for a tap of the full weight",
+    "[gpu]") {
+  CPUCodeEmitter e;
+  const std::array<u32, 4> weights = {1000, 1500, 96, 1500};
+  const std::array<u32, 4> full_weight = {4096, 0, 0, 0};
+  fetch::LaneBlendCodeEmitter lanes(e);
+  for (const u32 width : {1u, 4u, 5u, 6u, 8u}) {
+    const u32 grid = width == 4 ? 8 : width;
+    for (u32 sign = 0; sign < 3; ++sign) {
+      for (u32 number_mode = 0; number_mode < 2; ++number_mode) {
+        for (u32 code = 0; code < u32{1} << width; ++code) {
+          CAPTURE(width, sign, number_mode, code);
+          const u32 operand = lanes.Lane8Operand(code, width, sign, number_mode);
+          const u32 other = lanes.Lane8Operand(0, width, sign, number_mode);
+          const std::array<u32, 4> equal = {operand, operand, operand, operand};
+          const std::array<u32, 4> first = {operand, other, other, other};
+          const u32 point =
+              fetch::TexelDecodeCodeEmitter(e).Fixed(code, width, grid, sign, number_mode);
+          for (u32 component = 0; component < 2; ++component) {
+            CHECK(lanes.Lane8(equal, weights, component, width, sign, number_mode) == point);
+            CHECK(lanes.Lane8(first, full_weight, component, width, sign, number_mode) == point);
+          }
+        }
+      }
+    }
+  }
+  // A blend below 0. -128 and 127 at half weight each is -1/2, which reads -65/16384.
+  const std::array<u32, 2> taps = {UINT32_C(0xFFFFFF80), 127};
+  const std::array<u32, 2> halves = {2048, 2048};
+  CHECK(lanes.Lane8(taps, halves, 0, 8, 1, 0) == UINT32_C(0xBB820000));
+  CHECK(!e.IsMisused());
+}
+
+REX_TEST_CASE("The 16 bit lane blend steps give the point decode of 16 bit channels for equal taps",
+              "[gpu]") {
+  CPUCodeEmitter e;
+  const std::array<u32, 4> weights = {1000, 1500, 96, 1500};
+  fetch::LaneBlendCodeEmitter lanes(e);
+  for (u32 high = 0; high < 0x10000; high += 0x100) {
+    for (const u32 low : {0u, 1u, 0x7Fu, 0x80u, 0xFFu}) {
+      const u32 code = high | low;
+      for (u32 sign = 0; sign < 3; ++sign) {
+        for (u32 number_mode = 0; number_mode < 2; ++number_mode) {
+          CAPTURE(code, sign, number_mode);
+          const u32 operand = lanes.Lane16Operand(code, 16, sign, number_mode);
+          const std::array<u32, 4> equal = {operand, operand, operand, operand};
+          const u32 point = fetch::TexelDecodeCodeEmitter(e).FixedWide(code, 16, sign, number_mode);
+          CHECK(lanes.Lane16(equal, weights, 0, 16, sign, number_mode) == point);
+          CHECK(lanes.Lane16(equal, weights, 1, 16, sign, number_mode) == point);
+        }
+      }
+    }
+  }
+  CHECK(!e.IsMisused());
+}
+
+REX_TEST_CASE(
     "The 8 bit blend steps and the fetch constant swizzle give the console's bilinear fetches "
     "(T-FILTERSWZ)",
     "[gpu]") {
