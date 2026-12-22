@@ -884,20 +884,13 @@ xenos::CopySampleSelect SanitizeCopySampleSelect(xenos::CopySampleSelect copy_sa
       }
     }
   } else if (msaa_samples >= xenos::MSAASamples::k2X) {
-    switch (copy_sample_select) {
-      case xenos::CopySampleSelect::k2:
-        copy_sample_select = xenos::CopySampleSelect::k0;
-        break;
-      case xenos::CopySampleSelect::k3:
-        copy_sample_select = xenos::CopySampleSelect::k1;
-        break;
-      default:
-        if (copy_sample_select > xenos::CopySampleSelect::k01) {
-          copy_sample_select = xenos::CopySampleSelect::k01;
-        }
-    }
-    if (is_depth && copy_sample_select == xenos::CopySampleSelect::k01) {
-      copy_sample_select = xenos::CopySampleSelect::k0;
+    if (is_depth) {
+      copy_sample_select = copy_sample_select == xenos::CopySampleSelect::k1 ||
+                                   copy_sample_select == xenos::CopySampleSelect::k3
+                               ? xenos::CopySampleSelect::k1
+                               : xenos::CopySampleSelect::k0;
+    } else if (copy_sample_select > xenos::CopySampleSelect::k1) {
+      copy_sample_select = xenos::CopySampleSelect::k01;
     }
   } else {
     copy_sample_select = xenos::CopySampleSelect::k0;

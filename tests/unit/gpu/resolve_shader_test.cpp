@@ -202,13 +202,16 @@ REX_TEST_CASE("A resolve that averages samples cuts the average of 10 bits like 
   if (!device.IsAvailable()) {
     SKIP("no software Direct3D 12 device");
   }
-  const ConsoleRecords records = ReadConsoleRecords("E-AVERAGE.txt");
+  const std::array<ConsoleRecords, 2> fixtures = {ReadConsoleRecords("E-AVERAGE.txt"),
+                                                  ReadConsoleRecords("O-RESOLVE-TENBIT.txt")};
   std::map<std::tuple<u32, u32, u32>, std::vector<std::span<const u32>>> cases;
-  for (size_t i = 0; i < records.count; ++i) {
-    const std::span<const u32> record = records.GetRecord(i);
-    cases[{record[0], record[1], record[2]}].push_back(record);
+  for (const ConsoleRecords& records : fixtures) {
+    for (size_t i = 0; i < records.count; ++i) {
+      const std::span<const u32> record = records.GetRecord(i);
+      cases[{record[0], record[1], record[2]}].push_back(record);
+    }
   }
-  CHECK(cases.size() == 12);
+  CHECK(cases.size() == 16);
   for (const Scale scale : {Scale{1, 1}, Scale{2, 2}}) {
     for (const auto& [key, case_records] : cases) {
       const auto [format, samples, choice] = key;
@@ -259,18 +262,20 @@ REX_TEST_CASE("A resolve of 8_8_8_8 applies the exponent bias to 8 bits like the
   };
   // By the samples per pixel, copy_sample_select and the exponent bias.
   std::map<std::tuple<u32, u32, i32>, std::vector<Texel>> cases;
-  const ConsoleRecords averages = ReadConsoleRecords("E-BIAS.txt");
-  for (size_t i = 0; i < averages.count; ++i) {
-    const std::span<const u32> record = averages.GetRecord(i);
-    cases[{record[0], record[1], static_cast<i32>(record[2])}].push_back(
-        {{record[3], record[4], record[5], record[6]}, record[7]});
+  for (const char* name : {"E-BIAS.txt", "O-RESOLVE-BIAS.txt"}) {
+    const ConsoleRecords averages = ReadConsoleRecords(name);
+    for (size_t i = 0; i < averages.count; ++i) {
+      const std::span<const u32> record = averages.GetRecord(i);
+      cases[{record[0], record[1], static_cast<i32>(record[2])}].push_back(
+          {{record[3], record[4], record[5], record[6]}, record[7]});
+    }
   }
   const ConsoleRecords range = ReadConsoleRecords("E-BIASRANGE.txt");
   for (size_t i = 0; i < range.count; ++i) {
     const std::span<const u32> record = range.GetRecord(i);
     cases[{1, 0, static_cast<i32>(record[0])}].push_back({{record[1]}, record[2]});
   }
-  CHECK(cases.size() == 16);
+  CHECK(cases.size() == 18);
   for (const Scale scale : {Scale{1, 1}, Scale{2, 2}}) {
     for (const auto& [key, texels] : cases) {
       const auto [samples, choice, exp_bias] = key;

@@ -183,6 +183,33 @@ REX_TEST_CASE("A resolve reads its rectangle through a fetch constant of every t
   }
 }
 
+REX_TEST_CASE("A resolve of 2x color averages both samples for every choice above 1",
+              "[gpu][draw_state]") {
+  using enum rex::xenos::CopySampleSelect;
+  using rex::gpu::draw_state::SanitizeCopySampleSelect;
+  constexpr auto k2X = rex::xenos::MSAASamples::k2X;
+  CHECK(SanitizeCopySampleSelect(k0, k2X, false) == k0);
+  CHECK(SanitizeCopySampleSelect(k1, k2X, false) == k1);
+  for (const auto choice : {k2, k3, k01, k23, k0123}) {
+    CAPTURE(static_cast<rex::u32>(choice));
+    CHECK(SanitizeCopySampleSelect(choice, k2X, false) == k01);
+  }
+}
+
+REX_TEST_CASE("A resolve of 2x depth reads one sample for every choice", "[gpu][draw_state]") {
+  using enum rex::xenos::CopySampleSelect;
+  using rex::gpu::draw_state::SanitizeCopySampleSelect;
+  constexpr auto k2X = rex::xenos::MSAASamples::k2X;
+  for (const auto choice : {k0, k2, k01, k23, k0123}) {
+    CAPTURE(static_cast<rex::u32>(choice));
+    CHECK(SanitizeCopySampleSelect(choice, k2X, true) == k0);
+  }
+  for (const auto choice : {k1, k3}) {
+    CAPTURE(static_cast<rex::u32>(choice));
+    CHECK(SanitizeCopySampleSelect(choice, k2X, true) == k1);
+  }
+}
+
 REX_TEST_CASE("A depth test that never passes ends rasterization without a pixel shader memexport",
               "[gpu][draw_state]") {
   auto regs = MakeDraw(CompareFunction::kNever, true, false);
