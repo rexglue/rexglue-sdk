@@ -373,11 +373,10 @@ struct ShaderBindingLayout {
   std::string header = std::string(kReferenceShaderHeaderName);
 
   /**
-   * Selects the console arithmetic in both stages. Off, the emitted arithmetic equals that of the
-   * run-time translators, with console sums, products and dot products in vertex shaders and host
-   * float operations in pixel shaders. On, pixel shaders compute them in integers as the console
-   * does, operand absolute value and negation change the float bits, and the address register,
-   * `muls_prev2` and `max4` follow the console rules.
+   * Selects the console arithmetic in pixel shaders. Off, a pixel shader computes with the host
+   * float operations of the run-time translators. On, it computes as the console does, with sums,
+   * products and dot products in integers, and operand absolute value and negation change the float
+   * bits. A vertex shader computes as the console does with both values.
    */
   bool exact_arithmetic = false;
   /**

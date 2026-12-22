@@ -597,9 +597,7 @@ Alu MakeAddressedRead(u32 destination, bool is_export, u32 offset, u32 mask) {
 
 REX_TEST_CASE("A-A0: an emitted address register reads the constant the console reads",
               "[gpu][hlsl][console]") {
-  // maxasf takes the floor of the operand with a host function. It reads a denormal as a zero, as
-  // the console does, only on a host that flushes denormals, which the software device is. The
-  // maxasf records with a denormal operand depend on that until the compare flush is emitted.
+  // maxasf takes the floor of the flushed operand.
   constexpr u32 kMatched = 2434;
   constexpr u32 kDifferent = 0;
   constexpr u32 kFloorOfDenormal = 3;

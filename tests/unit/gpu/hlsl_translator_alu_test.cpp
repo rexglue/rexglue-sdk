@@ -58,6 +58,35 @@ REX_TEST_CASE("The exact mode applies the operand modifiers to the float bits in
   CHECK_STATEMENT(plain.text, "v = rexMax(abs(r3.wzyx), -r1);");
 }
 
+REX_TEST_CASE("A vertex shader has the same code with and without exact arithmetic",
+              "[gpu][shader][hlsl]") {
+  const auto get_code = [](const Emitted& emitted) {
+    REQUIRE(emitted.ok);
+    // The first line names the arithmetic of the layout.
+    return emitted.text.substr(emitted.text.find('\n'));
+  };
+  constexpr u32 kVectorOpcodeCount = static_cast<u32>(AluVectorOpcode::kMaxA) + 1;
+  constexpr u32 kScalarOpcodeCount = static_cast<u32>(AluScalarOpcode::kRetainPrev) + 1;
+  // Scalar opcode 41 has no operation.
+  constexpr u32 kUnusedScalarOpcode = 41;
+  const auto check = [&get_code](Alu alu) {
+    alu.src1_negate = true;
+    alu.src3_negate = true;
+    CHECK(get_code(Emit(One(alu))) == get_code(EmitExact(One(alu))));
+  };
+  for (u32 opcode = 0; opcode < kVectorOpcodeCount; ++opcode) {
+    INFO("vector opcode " << opcode);
+    check(VectorOp(static_cast<AluVectorOpcode>(opcode)));
+  }
+  for (u32 opcode = 0; opcode < kScalarOpcodeCount; ++opcode) {
+    if (opcode == kUnusedScalarOpcode) {
+      continue;
+    }
+    INFO("scalar opcode " << opcode);
+    check(ScalarOp(static_cast<AluScalarOpcode>(opcode)));
+  }
+}
+
 REX_TEST_CASE("Saturation clamps the stored components only", "[gpu][shader][hlsl]") {
   Alu alu = VectorOp(AluVectorOpcode::kAdd);
   alu.vector_clamp = true;
@@ -175,7 +204,7 @@ REX_TEST_CASE("The exact max4 takes each source component once in component orde
   const Emitted vertex = Emit(One(alu));
   REQUIRE(vertex.ok);
   CHECK_STATEMENT(vertex.text, "float4 va = rexFlush(r0.zzxz);");
-  CHECK_STATEMENT(vertex.text, "v = max(va.z, va.x).xxxx;");
+  CHECK_STATEMENT(vertex.text, "v = rexMaxNum(va.z, va.x).xxxx;");
 }
 
 REX_TEST_CASE("The set predicate operations store the predicate and the pushed value",
@@ -198,11 +227,7 @@ REX_TEST_CASE("The maxa operation sets the address register", "[gpu][shader][hls
   REQUIRE(pixel.ok);
   CHECK_HAS(pixel.text, "v = rexMax(va, vb);");
   CHECK_STATEMENT(pixel.text, "a0 = rexAddress(floor(va.w + 0.5));");
-  const Emitted plain = Emit(One(VectorOp(AluVectorOpcode::kMaxA)));
-  REQUIRE(plain.ok);
-  CHECK_HAS(plain.text, "v = select(rexFlush(va) >= rexFlush(vb), va, vb);");
-  CHECK_STATEMENT(plain.text, "a0 = rexAddress(floor(va.w + 0.5));");
-  const Emitted exact = EmitExact(One(VectorOp(AluVectorOpcode::kMaxA)));
+  const Emitted exact = Emit(One(VectorOp(AluVectorOpcode::kMaxA)));
   REQUIRE(exact.ok);
   CHECK_HAS(exact.text, "v = select(rexFlush(va) >= rexFlush(vb), va, vb);");
   CHECK_STATEMENT(exact.text,
@@ -247,8 +272,8 @@ REX_TEST_CASE("A cube operation calls the cube function with the direction",
   const Emitted vertex = Emit(program);
   REQUIRE(vertex.ok);
   CHECK_HAS(vertex.text, "float4 va = float4((r0.zzxy).zwx, 0.0);");
-  CHECK_HAS(vertex.text, "v = cube(va, rexFlush(va), va.xyz * 2.0);");
-  CHECK_LACKS(vertex.text, "rexMulBits");
+  CHECK_HAS(vertex.text,
+            "v = cube(va, rexFlush(va), asfloat(rexMulBits(asuint(va), asuint((2.0).xxxx))).xyz);");
   const Emitted exact = EmitExact(program, Pixel());
   REQUIRE(exact.ok);
   CHECK_HAS(exact.text, "float4 va = float4((r0.zzxy).zwx, 0.0);");
@@ -529,17 +554,17 @@ REX_TEST_CASE("The predicate of the vector operation stays beside a scalar set p
 }
 
 REX_TEST_CASE("The scalar maxas operations set the address register", "[gpu][shader][hlsl]") {
-  const Emitted rounded = Emit(One(ScalarOp(AluScalarOpcode::kMaxAs)));
+  const Emitted rounded = Emit(One(ScalarOp(AluScalarOpcode::kMaxAs)), Pixel());
   REQUIRE(rounded.ok);
   CHECK_STATEMENT(rounded.text, "a0 = rexAddress(floor(sa + 0.5));");
-  const Emitted floored = Emit(One(ScalarOp(AluScalarOpcode::kMaxAsf)));
+  const Emitted floored = Emit(One(ScalarOp(AluScalarOpcode::kMaxAsf)), Pixel());
   REQUIRE(floored.ok);
-  CHECK_STATEMENT(floored.text, "a0 = rexAddress(floor(rexFlush(sa)));");
-  const Emitted exact = EmitExact(One(ScalarOp(AluScalarOpcode::kMaxAs)));
+  CHECK_STATEMENT(floored.text, "a0 = rexAddress(floor(sa));");
+  const Emitted exact = Emit(One(ScalarOp(AluScalarOpcode::kMaxAs)));
   REQUIRE(exact.ok);
   CHECK_STATEMENT(exact.text,
                   "a0 = rexAddress(floor(asfloat(rexAddBits(asuint(sa), 0x3F000000u))));");
-  const Emitted exact_floored = EmitExact(One(ScalarOp(AluScalarOpcode::kMaxAsf)));
+  const Emitted exact_floored = Emit(One(ScalarOp(AluScalarOpcode::kMaxAsf)));
   REQUIRE(exact_floored.ok);
   CHECK_STATEMENT(exact_floored.text, "a0 = rexAddress(floor(rexFlush(sa)));");
 }
@@ -912,7 +937,7 @@ REX_TEST_CASE("The max4 compares flushed components with the host max and the ex
     REQUIRE(emitted.ok);
     CHECK_STATEMENT(emitted.text, mode.flushes ? "float4 va = rexFlush(r0);" : "float4 va = r0;");
     CHECK_STATEMENT(emitted.text,
-                    mode.is_exact
+                    mode.flushes
                         ? "v = rexMaxNum(rexMaxNum(rexMaxNum(va.x, va.y), va.z), va.w).xxxx;"
                         : "v = max(max(max(va.x, va.y), va.z), va.w).xxxx;");
   }
@@ -925,12 +950,10 @@ REX_TEST_CASE("The cube operation flushes the compare components and not the res
     REQUIRE(emitted.ok);
     if (!mode.flushes) {
       CHECK_STATEMENT(emitted.text, "v = cube(float4((r0).zwx, 0.0));");
-    } else if (mode.is_exact) {
+    } else {
       CHECK_STATEMENT(
           emitted.text,
           "v = cube(va, rexFlush(va), asfloat(rexMulBits(asuint(va), asuint((2.0).xxxx))).xyz);");
-    } else {
-      CHECK_STATEMENT(emitted.text, "v = cube(va, rexFlush(va), va.xyz * 2.0);");
     }
   }
 }

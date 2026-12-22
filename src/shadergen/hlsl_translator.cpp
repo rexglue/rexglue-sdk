@@ -706,9 +706,7 @@ void HLSLShaderTranslator::EndInstructionPredicate(bool is_predicated) {
 
 void HLSLShaderTranslator::StartTranslation() {
   is_pixel_ = IsPixelShader();
-  is_exact_ = layout_.exact_arithmetic;
-  integer_sums_ = is_exact_ || !is_pixel_;
-  flushes_compares_ = is_exact_ || !is_pixel_;
+  is_exact_ = layout_.exact_arithmetic || !is_pixel_;
   hash_ = container_.GetHash();
 
   const auto lists_shader = [this](const std::vector<u64>& shaders) {
@@ -794,7 +792,7 @@ std::string HLSLShaderTranslator::BuildFile() {
   };
 
   add(std::format("// {} shader hash=0x{:016X} arithmetic={}", is_pixel_ ? "pixel" : "vertex",
-                  hash_, is_exact_ ? "exact" : "plain"));
+                  hash_, layout_.exact_arithmetic ? "exact" : "plain"));
   // A shader with no call of a texture function reads nothing of the texture file, the largest one.
   const bool needs_only_arithmetic =
       !uses_texture_functions_ && layout_.header == xenos::kReferenceShaderHeaderName;

@@ -36,7 +36,7 @@ namespace rex::gpu {
  * of the stamp of a manifest build, which builds the shader cache again when the stamp holds
  * another number. A change to the emitted text or to the reference header raises it.
  */
-inline constexpr u32 kHLSLTranslatorRevision = 8;
+inline constexpr u32 kHLSLTranslatorRevision = 9;
 
 /**
  * Translates a compiled shader to HLSL text for DXC. The translator knows what the shader does and
@@ -444,7 +444,7 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   [[nodiscard]] std::string FormatLiteralComponent(const InstructionOperand& operand, u32 component,
                                                    bool& folded);
   /**
-   * The expression with the absolute value and the negation of an operand. The exact mode applies
+   * The expression with the absolute value and the negation of an operand. Exact code applies
    * them to the float bits to keep a denormal and the payload of a NaN on every host.
    */
   [[nodiscard]] std::string WithModifiers(std::string expression,
@@ -458,13 +458,11 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   const xenos::ShaderContainer& container_;
   const xenos::ShaderBindingLayout& layout_;
   bool is_pixel_ = false;
-  /** The console arithmetic of the layout, in place of the run-time rules. */
-  bool is_exact_ = false;
-  /** True when sums and products are the integer functions, in a vertex shader and in exact mode.
+  /**
+   * The arithmetic is the one of the console, in a vertex shader and in a pixel shader with
+   * `exact_arithmetic`. Any other pixel shader takes the run-time forms.
    */
-  bool integer_sums_ = false;
-  /** True when compares read operands the console flush turns into zeros. */
-  bool flushes_compares_ = false;
+  bool is_exact_ = false;
   u64 hash_ = 0;
 
   std::string body_;
