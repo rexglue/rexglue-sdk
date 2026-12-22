@@ -78,6 +78,17 @@ class TexelCoordinateCodeEmitter {
     Value is_negative;
   };
 
+  /**
+   * A normalized coordinate in two's complement with 32 fraction bits. A coordinate past every
+   * whole number that a texture has keeps its sign and is an even number.
+   */
+  struct NormalizedCoordinate {
+    /** The whole part, rounded down. */
+    Value whole;
+    /** The fraction in units of 2^-32. */
+    Value fraction;
+  };
+
   /** The two taps of a linear fetch along one axis. */
   struct LinearTap {
     /** The first tap, a signed texel number. */
@@ -108,41 +119,16 @@ class TexelCoordinateCodeEmitter {
    */
   TexelCoordinate Coordinate(Value bits, Value size, Value clamp_mode, bool is_unnormalized) {
     // One step for each statement, so every compiler emits the steps in the same order.
-    const Value exponent_at_0 = With(alu::IntOp::kShiftRight, bits, 23);
-    const Value exponent = With(alu::IntOp::kAnd, exponent_at_0, 0xFF);
-    const Value stored_mantissa = With(alu::IntOp::kAnd, bits, 0x7FFFFF);
-    const Value zero = e_.Constant(0);
-    const Value has_leading_bit = e_.Compare(alu::IntCompare::kNotEqual, exponent, zero);
-    const Value leading_bit_value = e_.Constant(kLeadingBit);
-    const Value leading_bit = e_.Select(has_leading_bit, leading_bit_value, zero);
-    const Value mantissa = e_.Int(alu::IntOp::kOr, stored_mantissa, leading_bit);
-    const Value is_negative = IsWith(alu::IntCompare::kGreater, bits, 0x7FFFFFFF);
-
-    // The whole part. The mantissa counts units of 2^(exponent - 150).
-    const Value whole_exponent = e_.Constant(kWholeExponent);
-    const Value whole_distance = e_.Int(alu::IntOp::kSubtract, whole_exponent, exponent);
-    const Value whole_count = With(alu::IntOp::kMin, whole_distance, 31);
-    const Value small_whole = e_.Int(alu::IntOp::kShiftRight, mantissa, whole_count);
-    const Value is_past_whole = IsWith(alu::IntCompare::kGreater, exponent, kWholeExponent);
+    const Number number = ReadNumber(bits);
     const Value past = e_.Constant(kPastWhole);
-    const Value any_whole = e_.Select(is_past_whole, past, small_whole);
+    const Value any_whole = GetWhole(number, past);
     const Value limited_whole = e_.Int(alu::IntOp::kMin, any_whole, past);
     // Clamp mode 0 keeps no bit of the whole part and clamp mode 1 keeps bit 0.
     const Value repeated_whole = e_.Int(alu::IntOp::kAnd, any_whole, clamp_mode);
     const Value is_repeated = IsWith(alu::IntCompare::kLess, clamp_mode, 2);
     const Value whole = e_.Select(is_repeated, repeated_whole, limited_whole);
 
-    // The 24 fraction bits. A left shift of 24 or more leaves none of them.
-    const Value fraction_exponent = e_.Constant(kFractionExponent);
-    const Value left_distance = e_.Int(alu::IntOp::kSubtract, exponent, fraction_exponent);
-    const Value left_count = With(alu::IntOp::kMin, left_distance, 31);
-    const Value left_shifted = e_.Int(alu::IntOp::kShiftLeft, mantissa, left_count);
-    const Value left_fraction = With(alu::IntOp::kAnd, left_shifted, 0xFFFFFF);
-    const Value right_distance = e_.Int(alu::IntOp::kSubtract, fraction_exponent, exponent);
-    const Value right_count = With(alu::IntOp::kMin, right_distance, 31);
-    const Value right_fraction = e_.Int(alu::IntOp::kShiftRight, mantissa, right_count);
-    const Value is_left = IsWith(alu::IntCompare::kGreater, exponent, kFractionExponent - 1);
-    const Value fraction = e_.Select(is_left, left_fraction, right_fraction);
+    const Value fraction = GetFraction(number);
 
     // The 48 bit product of the fraction and the size, less its low 18 bits.
     const Value product_high = e_.Int(alu::IntOp::kMultiplyHigh, fraction, size);
@@ -154,28 +140,191 @@ class TexelCoordinateCodeEmitter {
     const Value whole_part = e_.MultiplyLow(whole, size_in_64ths);
     const Value normalized = e_.Int(alu::IntOp::kAdd, whole_part, fraction_part);
     if (!is_unnormalized) {
-      return {normalized, is_negative};
+      return {normalized, number.is_negative};
     }
 
-    // A texel count. The mantissa counts 64ths of 2^(exponent - 144).
-    const Value texel_exponent = e_.Constant(kTexelExponent);
-    const Value up_distance = e_.Int(alu::IntOp::kSubtract, exponent, texel_exponent);
-    const Value up_count = With(alu::IntOp::kMin, up_distance, 31);
-    const Value shifted_up = e_.Int(alu::IntOp::kShiftLeft, mantissa, up_count);
-    const Value down_distance = e_.Int(alu::IntOp::kSubtract, texel_exponent, exponent);
-    const Value down_count = With(alu::IntOp::kMin, down_distance, 31);
-    const Value shifted_down = e_.Int(alu::IntOp::kShiftRight, mantissa, down_count);
-    const Value is_up = IsWith(alu::IntCompare::kGreater, exponent, kTexelExponent - 1);
-    const Value in_range = e_.Select(is_up, shifted_up, shifted_down);
-    const Value is_past_texels = IsWith(alu::IntCompare::kGreater, exponent, kLastTexelExponent);
-    const Value past_texels = e_.Constant(kPastTexels);
-    const Value texels = e_.Select(is_past_texels, past_texels, in_range);
-    // Clamp modes 2, 4 and 6.
+    const Value texels = GetTexels(number);
+    const Value counts_texels = CountsTexels(clamp_mode);
+    const Value magnitude = e_.Select(counts_texels, texels, normalized);
+    return {magnitude, number.is_negative};
+  }
+
+  /**
+   * Emits a normalized coordinate that the steps Add and AtLevel take.
+   *
+   * @param bits The float32 bits of the coordinate that the fetch instruction reads.
+   * @return The coordinate with 24 fraction bits of its magnitude.
+   */
+  NormalizedCoordinate Normalized(Value bits) {
+    const Number number = ReadNumber(bits);
+    const Value past = e_.Constant(kFarWhole);
+    const Value whole = GetWhole(number, past);
+    const Value any_fraction = GetFraction(number);
+    const Value fraction = With(alu::IntOp::kShiftLeft, any_fraction, 8);
+    const NormalizedCoordinate magnitude = {whole, fraction};
+    return WithSign(magnitude, number.is_negative);
+  }
+
+  /**
+   * Emits an unnormalized coordinate that counts texels.
+   *
+   * @param bits The float32 bits of the coordinate that the fetch instruction reads.
+   * @return The coordinate cut toward zero to 64ths of a texel, signed and at most 2^23 texels in
+   *     magnitude.
+   */
+  Value TexelCount(Value bits) {
+    const Number number = ReadNumber(bits);
+    const Value any_texels = GetTexels(number);
+    const Value texels = With(alu::IntOp::kMin, any_texels, kFarTexels);
+    const Value zero = e_.Constant(0);
+    const Value negated = e_.Int(alu::IntOp::kSubtract, zero, texels);
+    return e_.Select(number.is_negative, negated, texels);
+  }
+
+  /**
+   * Emits the test for the clamp modes under which an unnormalized coordinate counts texels.
+   *
+   * @param clamp_mode The clamp mode of the axis, 0 to 7.
+   * @return A bool, true for clamp modes 2, 4 and 6.
+   */
+  Value CountsTexels(Value clamp_mode) {
     const Value is_above_repeat = IsWith(alu::IntCompare::kGreater, clamp_mode, 1);
     const Value mode_bit_0 = With(alu::IntOp::kAnd, clamp_mode, 1);
-    const Value is_even = e_.Compare(alu::IntCompare::kEqual, mode_bit_0, zero);
-    const Value counts_texels = e_.Logical(alu::BoolOp::kAnd, is_above_repeat, is_even);
-    const Value magnitude = e_.Select(counts_texels, texels, normalized);
+    const Value is_even = IsWith(alu::IntCompare::kEqual, mode_bit_0, 0);
+    return e_.Logical(alu::BoolOp::kAnd, is_above_repeat, is_even);
+  }
+
+  /**
+   * Emits the texel offset of a fetch instruction on one axis.
+   *
+   * @param offset The offset field of the instruction, signed, in halves of a texel of the mip
+   *     level that is read.
+   * @param size The texel count of the axis at the mip level, 1 to 2^20.
+   * @param clamp_mode The clamp mode of the axis, 0 to 7.
+   * @return The offset in 64ths of a texel, less than one period of clamp mode 0 or 1.
+   */
+  Value TexelOffset(Value offset, Value size, Value clamp_mode) {
+    const Value zero = e_.Constant(0);
+    const Value is_negative = IsWith(alu::IntCompare::kGreater, offset, 0x7FFFFFFF);
+    const Value negated = e_.Int(alu::IntOp::kSubtract, zero, offset);
+    const Value magnitude = e_.Select(is_negative, negated, offset);
+    const Value mode_bit_0 = With(alu::IntOp::kAnd, clamp_mode, 1);
+    const Value repeated_size = e_.Int(alu::IntOp::kShiftLeft, size, mode_bit_0);
+    // The field is at most 16 halves and a period at least two.
+    Value rest = magnitude;
+    for (u32 step = 0; step < 4; ++step) {
+      const Value periods = With(alu::IntOp::kShiftLeft, repeated_size, 4 - step);
+      const Value lowered = e_.Int(alu::IntOp::kSubtract, rest, periods);
+      const Value is_below = e_.Compare(alu::IntCompare::kLess, rest, periods);
+      rest = e_.Select(is_below, rest, lowered);
+    }
+    const Value is_repeated = IsWith(alu::IntCompare::kLess, clamp_mode, 2);
+    const Value any_offset = e_.Select(is_repeated, rest, magnitude);
+    const Value negated_offset = e_.Int(alu::IntOp::kSubtract, zero, any_offset);
+    const Value signed_offset = e_.Select(is_negative, negated_offset, any_offset);
+    return With(alu::IntOp::kShiftLeft, signed_offset, 5);
+  }
+
+  /**
+   * Emits the negative of a normalized coordinate.
+   *
+   * @param coordinate The coordinate.
+   * @return The coordinate times -1.
+   */
+  NormalizedCoordinate Negate(const NormalizedCoordinate& coordinate) {
+    const Value zero = e_.Constant(0);
+    const Value fraction = e_.Int(alu::IntOp::kSubtract, zero, coordinate.fraction);
+    const Value inverted = With(alu::IntOp::kXor, coordinate.whole, UINT32_C(0xFFFFFFFF));
+    const Value one = e_.Constant(1);
+    const Value has_no_fraction = e_.Compare(alu::IntCompare::kEqual, coordinate.fraction, zero);
+    const Value carry = e_.Select(has_no_fraction, one, zero);
+    const Value whole = e_.Int(alu::IntOp::kAdd, inverted, carry);
+    return {whole, fraction};
+  }
+
+  /**
+   * Emits a normalized coordinate with a sign.
+   *
+   * @param coordinate The coordinate.
+   * @param is_negative A bool, true for the negative of the coordinate.
+   * @return The coordinate or its negative.
+   */
+  NormalizedCoordinate WithSign(const NormalizedCoordinate& coordinate, Value is_negative) {
+    const NormalizedCoordinate negated = Negate(coordinate);
+    const Value whole = e_.Select(is_negative, negated.whole, coordinate.whole);
+    const Value fraction = e_.Select(is_negative, negated.fraction, coordinate.fraction);
+    return {whole, fraction};
+  }
+
+  /**
+   * Emits the sum of a normalized coordinate and a multiple of a distance.
+   *
+   * @param coordinate The coordinate.
+   * @param distance The distance in normalized coordinates.
+   * @param count The factor of the distance, 0 to 65535.
+   * @return coordinate + count * distance.
+   */
+  NormalizedCoordinate Add(const NormalizedCoordinate& coordinate,
+                           const NormalizedCoordinate& distance, Value count) {
+    const Value low_half = With(alu::IntOp::kAnd, distance.fraction, 0xFFFF);
+    const Value high_half = With(alu::IntOp::kShiftRight, distance.fraction, 16);
+    const Value low_product = e_.MultiplyLow(low_half, count);
+    const Value high_product = e_.MultiplyLow(high_half, count);
+    const Value low_carry = With(alu::IntOp::kShiftRight, low_product, 16);
+    const Value middle = e_.Int(alu::IntOp::kAdd, high_product, low_carry);
+    const Value whole_carry = With(alu::IntOp::kShiftRight, middle, 16);
+    const Value whole_product = e_.MultiplyLow(distance.whole, count);
+    const Value whole_term = e_.Int(alu::IntOp::kAdd, whole_product, whole_carry);
+    const Value fraction_term = e_.MultiplyLow(distance.fraction, count);
+    const Value fraction = e_.Int(alu::IntOp::kAdd, coordinate.fraction, fraction_term);
+    const Value is_carried = e_.Compare(alu::IntCompare::kLess, fraction, fraction_term);
+    const Value one = e_.Constant(1);
+    const Value zero = e_.Constant(0);
+    const Value carry = e_.Select(is_carried, one, zero);
+    const Value any_whole = e_.Int(alu::IntOp::kAdd, coordinate.whole, whole_term);
+    const Value whole = e_.Int(alu::IntOp::kAdd, any_whole, carry);
+    return {whole, fraction};
+  }
+
+  /**
+   * Emits the texel coordinate of one axis of a mip level, the product of a normalized coordinate
+   * and the texel count of the level, cut toward zero to a multiple of 1/64, plus a number of
+   * texels.
+   *
+   * @param coordinate The normalized coordinate, 0 for a coordinate that counts texels.
+   * @param texels The texels to add in 64ths, signed. It is the sum of TexelOffset and, for a
+   *     coordinate that counts texels, TexelCount.
+   * @param size The texel count of the axis at the mip level, 1 to 2^20.
+   * @param clamp_mode The clamp mode of the axis, 0 to 7.
+   * @return The texel coordinate.
+   */
+  TexelCoordinate AtLevel(const NormalizedCoordinate& coordinate, Value texels, Value size,
+                          Value clamp_mode) {
+    const Value is_below_zero = IsWith(alu::IntCompare::kGreater, coordinate.whole, 0x7FFFFFFF);
+    const NormalizedCoordinate distance = WithSign(coordinate, is_below_zero);
+    const Value limited_whole = With(alu::IntOp::kMin, distance.whole, kPastLevelWhole);
+    // Clamp mode 0 keeps no bit of the whole part and clamp mode 1 keeps bit 0.
+    const Value repeated_whole = e_.Int(alu::IntOp::kAnd, distance.whole, clamp_mode);
+    const Value is_repeated = IsWith(alu::IntCompare::kLess, clamp_mode, 2);
+    const Value whole = e_.Select(is_repeated, repeated_whole, limited_whole);
+
+    // The product of the fraction and the size, less its low 26 bits.
+    const Value product_high = e_.Int(alu::IntOp::kMultiplyHigh, distance.fraction, size);
+    const Value product_low = e_.MultiplyLow(distance.fraction, size);
+    const Value product_high_part = With(alu::IntOp::kShiftLeft, product_high, 6);
+    const Value product_low_part = With(alu::IntOp::kShiftRight, product_low, 26);
+    const Value fraction_part = e_.Int(alu::IntOp::kOr, product_high_part, product_low_part);
+    const Value size_in_64ths = With(alu::IntOp::kShiftLeft, size, 6);
+    const Value whole_part = e_.MultiplyLow(whole, size_in_64ths);
+    const Value product = e_.Int(alu::IntOp::kAdd, whole_part, fraction_part);
+
+    const Value zero = e_.Constant(0);
+    const Value negated_product = e_.Int(alu::IntOp::kSubtract, zero, product);
+    const Value signed_product = e_.Select(is_below_zero, negated_product, product);
+    const Value sum = e_.Int(alu::IntOp::kAdd, signed_product, texels);
+    const Value is_negative = IsWith(alu::IntCompare::kGreater, sum, 0x7FFFFFFF);
+    const Value negated_sum = e_.Int(alu::IntOp::kSubtract, zero, sum);
+    const Value magnitude = e_.Select(is_negative, negated_sum, sum);
     return {magnitude, is_negative};
   }
 
@@ -330,6 +479,22 @@ class TexelCoordinateCodeEmitter {
   static constexpr u32 kPastWhole = 2;
   /** The magnitude in 64ths that stands for every texel count past the longest axis. */
   static constexpr u32 kPastTexels = UINT32_C(0x80000000);
+  /** The whole part that AtLevel reads for one past the axis, with every texel offset added. */
+  static constexpr u32 kPastLevelWhole = 16;
+  /** The whole part of NormalizedCoordinate that stands for every coordinate of 2^24 and more. */
+  static constexpr u32 kFarWhole = 0x2000000;
+  /** The highest magnitude of TexelCount in 64ths. */
+  static constexpr u32 kFarTexels = 0x20000000;
+
+  /** The parts of a float32. */
+  struct Number {
+    /** The exponent field. */
+    Value exponent;
+    /** The 24 bits of the mantissa in units of 2^(exponent - 150). */
+    Value mantissa;
+    /** A bool, true when the sign bit is set. */
+    Value is_negative;
+  };
 
   Value With(alu::IntOp op, Value a, u32 b) {
     const Value constant = e_.Constant(b);
@@ -339,6 +504,62 @@ class TexelCoordinateCodeEmitter {
   Value IsWith(alu::IntCompare op, Value a, u32 b) {
     const Value constant = e_.Constant(b);
     return e_.Compare(op, a, constant);
+  }
+
+  Number ReadNumber(Value bits) {
+    const Value exponent_at_0 = With(alu::IntOp::kShiftRight, bits, 23);
+    const Value exponent = With(alu::IntOp::kAnd, exponent_at_0, 0xFF);
+    const Value stored_mantissa = With(alu::IntOp::kAnd, bits, 0x7FFFFF);
+    const Value zero = e_.Constant(0);
+    const Value has_leading_bit = e_.Compare(alu::IntCompare::kNotEqual, exponent, zero);
+    const Value leading_bit_value = e_.Constant(kLeadingBit);
+    const Value leading_bit = e_.Select(has_leading_bit, leading_bit_value, zero);
+    const Value mantissa = e_.Int(alu::IntOp::kOr, stored_mantissa, leading_bit);
+    const Value is_negative = IsWith(alu::IntCompare::kGreater, bits, 0x7FFFFFFF);
+    return {exponent, mantissa, is_negative};
+  }
+
+  /** The whole part of the magnitude, or past from 2^24 on. */
+  Value GetWhole(const Number& number, Value past) {
+    const Value whole_exponent = e_.Constant(kWholeExponent);
+    const Value distance = e_.Int(alu::IntOp::kSubtract, whole_exponent, number.exponent);
+    const Value count = With(alu::IntOp::kMin, distance, 31);
+    const Value whole = e_.Int(alu::IntOp::kShiftRight, number.mantissa, count);
+    const Value is_past = IsWith(alu::IntCompare::kGreater, number.exponent, kWholeExponent);
+    return e_.Select(is_past, past, whole);
+  }
+
+  /** The first 24 fraction bits of the magnitude. */
+  Value GetFraction(const Number& number) {
+    // A left shift of 24 or more leaves none of them.
+    const Value fraction_exponent = e_.Constant(kFractionExponent);
+    const Value left_distance = e_.Int(alu::IntOp::kSubtract, number.exponent, fraction_exponent);
+    const Value left_count = With(alu::IntOp::kMin, left_distance, 31);
+    const Value left_shifted = e_.Int(alu::IntOp::kShiftLeft, number.mantissa, left_count);
+    const Value left_fraction = With(alu::IntOp::kAnd, left_shifted, 0xFFFFFF);
+    const Value right_distance = e_.Int(alu::IntOp::kSubtract, fraction_exponent, number.exponent);
+    const Value right_count = With(alu::IntOp::kMin, right_distance, 31);
+    const Value right_fraction = e_.Int(alu::IntOp::kShiftRight, number.mantissa, right_count);
+    const Value is_left = IsWith(alu::IntCompare::kGreater, number.exponent, kFractionExponent - 1);
+    return e_.Select(is_left, left_fraction, right_fraction);
+  }
+
+  /** The magnitude of a texel count in 64ths, cut toward zero. */
+  Value GetTexels(const Number& number) {
+    // The mantissa counts 64ths of 2^(exponent - 144).
+    const Value texel_exponent = e_.Constant(kTexelExponent);
+    const Value up_distance = e_.Int(alu::IntOp::kSubtract, number.exponent, texel_exponent);
+    const Value up_count = With(alu::IntOp::kMin, up_distance, 31);
+    const Value shifted_up = e_.Int(alu::IntOp::kShiftLeft, number.mantissa, up_count);
+    const Value down_distance = e_.Int(alu::IntOp::kSubtract, texel_exponent, number.exponent);
+    const Value down_count = With(alu::IntOp::kMin, down_distance, 31);
+    const Value shifted_down = e_.Int(alu::IntOp::kShiftRight, number.mantissa, down_count);
+    const Value is_up = IsWith(alu::IntCompare::kGreater, number.exponent, kTexelExponent - 1);
+    const Value in_range = e_.Select(is_up, shifted_up, shifted_down);
+    const Value is_past_texels =
+        IsWith(alu::IntCompare::kGreater, number.exponent, kLastTexelExponent);
+    const Value past_texels = e_.Constant(kPastTexels);
+    return e_.Select(is_past_texels, past_texels, in_range);
   }
 
   Emitter& e_;
