@@ -480,7 +480,6 @@ bool TextureCache::PrepareTextureLoad(Texture& texture, PendingTextureLoad& pend
 }
 
 bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_load) {
-  REX_PROFILE_SCOPE("gpu");
   if (!pending_load.texture || (!pending_load.load_base && !pending_load.load_mips)) {
     return true;
   }
@@ -556,7 +555,6 @@ void TextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_t
     pending_shared_memory_range_count += pending_range_count;
   };
   {
-    REX_PROFILE_SCOPE("gpu");
     u32 index = 0;
     u32 in_sync_check = outdated_check & texture_bindings_in_sync_;
     while (rex::bit_scan_forward(in_sync_check, &index)) {
@@ -673,13 +671,7 @@ void TextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_t
     }
   }
 
-  REX_PROFILE_PLOT("gpu/texture_cache/request_textures_pending_load_count",
-                   static_cast<u32>(pending_texture_load_count));
-  REX_PROFILE_PLOT("gpu/texture_cache/request_textures_pending_range_count",
-                   static_cast<u32>(pending_shared_memory_range_count));
-
   {
-    REX_PROFILE_SCOPE("gpu");
     bool batched_shared_memory_request_succeeded = true;
     if (pending_shared_memory_range_count) {
       std::pair<u32, u32>
@@ -904,7 +896,6 @@ void TextureCache::DestroyAllTextures(bool from_destructor) {
 }
 
 TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
-  REX_PROFILE_SCOPE("gpu");
   if (IsDrawResolutionScaled() && key.tiled && IsScaledResolveSupportedForFormat(key)) {
     xenos::GuestTextureLayout scaled_resolve_guest_layout = key.GetGuestLayout();
     if ((scaled_resolve_guest_layout.base.level_data_extent_bytes &&

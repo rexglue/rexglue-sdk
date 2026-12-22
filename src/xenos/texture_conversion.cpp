@@ -98,7 +98,7 @@ static u32 TiledOffset2DColumn(u32 x, u32 y, u32 log2_bpp, u32 base_offset) {
 }
 
 void Untile(u8* output_buffer, const u8* input_buffer, const UntileRegion* untile_info) {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Texture untile");
   REX_ASSERT(untile_info != nullptr);
   REX_ASSERT(untile_info->input_format_info != nullptr);
   REX_ASSERT(untile_info->output_format_info != nullptr);

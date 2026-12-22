@@ -49,8 +49,6 @@ void DrawExtentEstimator::PositionYExportSink::Export(xenos::ucode::ExportRegist
 }
 
 u32 DrawExtentEstimator::EstimateVertexMaxY(const Shader& vertex_shader) {
-  REX_PROFILE_SCOPE("gpu");
-
   const xenos::RegisterFile& regs = register_file_;
 
   auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
@@ -237,8 +235,6 @@ u32 DrawExtentEstimator::EstimateVertexMaxY(const Shader& vertex_shader) {
 
 u32 DrawExtentEstimator::EstimateMaxY(bool try_to_estimate_vertex_max_y,
                                       const Shader& vertex_shader) {
-  REX_PROFILE_SCOPE("gpu");
-
   const xenos::RegisterFile& regs = register_file_;
 
   auto pa_sc_window_offset = regs.Get<xenos::reg::PA_SC_WINDOW_OFFSET>();

@@ -16,7 +16,6 @@
 #include <utility>
 
 #include <rex/assert.h>
-#include <rex/platform/perf.h>
 #include "xenos/shader/shader.h"
 #include "gpu/xenos/primitive_processor.h"
 #include <rex/xenos/register.h>
@@ -157,8 +156,6 @@ void PrimitiveProcessor::ClearPerFrameCache() {
 
 bool PrimitiveProcessor::Process(ProcessingResult& result_out,
                                  std::span<const u32> immediate_indices) {
-  REX_PROFILE_SCOPE("gpu");
-
   const xenos::RegisterFile& regs = register_file_;
   auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
 

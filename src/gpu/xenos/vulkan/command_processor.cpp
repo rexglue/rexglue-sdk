@@ -2172,7 +2172,7 @@ void VulkanCommandProcessor::OnGammaRampPWLValueWritten() {
 
 void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 frontbuffer_width,
                                        u32 frontbuffer_height) {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Swap");
   vertex_buffers_in_sync_[0] = 0;
   vertex_buffers_in_sync_[1] = 0;
 
@@ -2918,7 +2918,6 @@ bool VulkanCommandProcessor::PushImageMemoryBarrier(
 }
 
 bool VulkanCommandProcessor::SubmitBarriers(bool force_end_render_pass) {
-  REX_PROFILE_SCOPE("gpu");
   REX_ASSERT(submission_open_);
   SplitPendingBarrier();
   if (pending_barriers_.empty()) {
@@ -3122,7 +3121,6 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
 }
 
 void VulkanCommandProcessor::EndRenderPass() {
-  REX_PROFILE_SCOPE("gpu");
   REX_ASSERT(submission_open_);
   if (!in_render_pass_) {
     return;
@@ -3451,8 +3449,6 @@ Shader* VulkanCommandProcessor::LoadShader(xenos::ShaderType shader_type,
 
 bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index_count,
                                        IndexBuffer* index_buffer_info, bool major_mode_explicit) {
-  REX_PROFILE_SCOPE("gpu");
-
   const xenos::RegisterFile& regs = *register_file_;
   auto draw_fail = [&](const char* stage) {
     auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
@@ -4234,7 +4230,7 @@ void VulkanCommandProcessor::OnFetchCacheInvalidate() {
 }
 
 bool VulkanCommandProcessor::IssueCopy() {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Resolve");
   shared_memory_->ApplyCommandProcessorWrites();
 
   if (!BeginSubmission(true)) {
@@ -4932,7 +4928,7 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
     const u64 wait_start = fences_pending ? rex::Clock::GetHostTickCount() : 0;
 #endif
     {
-      REX_PROFILE_SCOPE("gpu");
+      REX_PROFILE_SCOPE("Wait for the GPU");
       while (fences_awaited < fences_to_await) {
         const u32 chunk_size =
             static_cast<u32>(std::min(kFenceWaitChunkSize, fences_to_await - fences_awaited));
@@ -5067,8 +5063,6 @@ bool VulkanCommandProcessor::CanEndSubmissionImmediately() const {
 }
 
 bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
-  REX_PROFILE_SCOPE("gpu");
-
   if (device_lost_) {
     return false;
   }
@@ -5205,7 +5199,7 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
 }
 
 bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Submission");
   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
@@ -5656,8 +5650,6 @@ void VulkanCommandProcessor::UpdateDynamicState(
     const draw_state::HostViewport& viewport_info, bool viewport_has_polygon_offset,
     bool primitive_polygonal, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
     u32 normalized_color_mask, bool rasterizer_discard) {
-  REX_PROFILE_SCOPE("gpu");
-
   const xenos::RegisterFile& regs = *register_file_;
   u32 draw_resolution_scale_x = texture_cache_ ? texture_cache_->GetDrawResolutionScaleX() : 1;
   u32 draw_resolution_scale_y = texture_cache_ ? texture_cache_->GetDrawResolutionScaleY() : 1;
@@ -5869,8 +5861,6 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
     bool shader_32bit_index_dma, u32 compute_memexport_vertex_count,
     const draw_state::HostViewport& viewport_info, u32 used_texture_mask,
     xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask) {
-  REX_PROFILE_SCOPE("gpu");
-
   const xenos::RegisterFile& regs = *register_file_;
   auto pa_cl_clip_cntl = regs.Get<xenos::reg::PA_CL_CLIP_CNTL>();
   auto pa_cl_vte_cntl = regs.Get<xenos::reg::PA_CL_VTE_CNTL>();
@@ -6329,8 +6319,6 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
 
 bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
                                             const VulkanShader* pixel_shader) {
-  REX_PROFILE_SCOPE("gpu");
-
   const xenos::RegisterFile& regs = *register_file_;
 
   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();

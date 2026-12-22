@@ -16,6 +16,7 @@
 #include <cinttypes>
 #include <cmath>
 #include <cstring>
+#include <optional>
 #include <string_view>
 #include <utility>
 
@@ -127,6 +128,32 @@ u32 FindNextRegister(const RegisterBits& bits, u32 index, u32 end) {
     index = (index | 63) + 1;
   }
   return end;
+}
+
+/** Plots what the ended guest frame did in the profiler. */
+void PlotFrameCounters() {
+#if defined(REXGLUE_ENABLE_PROFILING) && defined(REXGLUE_ENABLE_PERF_COUNTERS)
+  if (!REX_PROFILE_IS_CONNECTED()) {
+    return;
+  }
+  struct FramePlot {
+    const char* name;
+    std::optional<rex::platform::CounterID> counter;
+  };
+  static const auto kPlots = std::to_array<FramePlot>({
+      {"Draws", rex::platform::FindCounter("draw_calls")},
+      {"Render target changes", rex::platform::FindCounter("render_target_changes")},
+      {"Texture loads", rex::platform::FindCounter("textures_loaded")},
+      {"Bytes uploaded", rex::platform::FindCounter("shared_memory_upload_bytes")},
+      {"Pipelines created", rex::platform::FindCounter("pipeline_cache_misses")},
+      {"Submissions", rex::platform::FindCounter("gpu_submissions")},
+  });
+  for (const FramePlot& plot : kPlots) {
+    if (plot.counter) {
+      REX_PROFILE_PLOT(plot.name, rex::platform::GetSnapshotCounter(*plot.counter));
+    }
+  }
+#endif
 }
 
 }  // namespace
@@ -327,7 +354,7 @@ void CommandProcessor::WorkerThreadMain() {
 
     u32 write_ptr_index = write_ptr_index_.load();
     if (write_ptr_index == 0xBAADF00D || read_ptr_index_ == write_ptr_index) {
-      REX_PROFILE_SCOPE_TEXT("gpu", "rex::gpu::CommandProcessor::Stall");
+      REX_PROFILE_SCOPE("Wait for guest commands");
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
       const u64 idle_start = rex::Clock::GetHostTickCount();
 #endif
@@ -650,8 +677,6 @@ void CommandProcessor::StorePacketDword(u32 address, u32 value) {
 }
 
 void CommandProcessor::SyncCoherency() {
-  REX_PROFILE_SCOPE("gpu");
-
   // Volatile because this may be called from the WAIT_REG_MEM loop.
   volatile u32* regs_volatile = register_file_->values;
   auto status_host = std::bit_cast<xenos::reg::COHER_STATUS_HOST>(
@@ -686,7 +711,7 @@ void CommandProcessor::PrepareForWait(bool /*is_memory*/, u32 /*address*/, u32 /
 void CommandProcessor::ReturnFromWait(bool /*is_memory*/, u32 /*address*/, u32 /*attempt*/) {}
 
 u32 CommandProcessor::ExecutePrimaryBuffer(u32 read_index, u32 write_index) {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Primary buffer");
 
   u8* primary_buffer =
       GetPhysicalForWrite(physical_memory_, primary_buffer_ptr_, primary_buffer_size_);
@@ -722,8 +747,6 @@ u32 CommandProcessor::ExecutePrimaryBuffer(u32 read_index, u32 write_index) {
 }
 
 void CommandProcessor::ExecuteIndirectBuffer(u32 ptr, u32 count) {
-  REX_PROFILE_SCOPE("gpu");
-
   u8* indirect_buffer = GetPhysicalForWrite(physical_memory_, ptr, count * sizeof(u32));
   if (!indirect_buffer) {
     REXGPU_ERROR("indirect buffer is outside physical memory");
@@ -1008,7 +1031,7 @@ bool CommandProcessor::ExecutePacketType3_NOP(memory::RingBuffer* reader,
 bool CommandProcessor::ExecutePacketType3_INTERRUPT(memory::RingBuffer* reader,
                                                     [[maybe_unused]] u32 packet,
                                                     [[maybe_unused]] u32 count) {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Guest interrupt");
 
   u32 cpu_mask = reader->ReadAndSwap<u32>();
   for (int n = 0; n < 6; n++) {
@@ -1023,8 +1046,6 @@ bool CommandProcessor::ExecutePacketType3_INTERRUPT(memory::RingBuffer* reader,
 
 bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
                                                   [[maybe_unused]] u32 packet, u32 count) {
-  REX_PROFILE_SCOPE("gpu");
-
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   {
     static u64 last_frame_tick = 0;
@@ -1039,6 +1060,7 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
   }
 #endif
   rex::platform::Profiler::EndFrame();
+  PlotFrameCounters();
 
   u32 magic = reader->ReadAndSwap<memory::FourCCT>();
   REX_ASSERT(magic == kSwapSignature);
@@ -1069,8 +1091,6 @@ bool CommandProcessor::ExecutePacketType3_INDIRECT_BUFFER(memory::RingBuffer* re
 bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reader,
                                                        [[maybe_unused]] u32 packet,
                                                        [[maybe_unused]] u32 count) {
-  REX_PROFILE_SCOPE("gpu");
-
   u32 wait_info = reader->ReadAndSwap<u32>();
   u32 poll_reg_addr = reader->ReadAndSwap<u32>();
   u32 ref = reader->ReadAndSwap<u32>();
@@ -1084,7 +1104,6 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
 void CommandProcessor::WaitForRegisterOrMemory(memory::RingBuffer* reader, bool is_memory,
                                                u32 poll_reg_addr, u32 wait_function, u32 ref,
                                                u32 mask, u32 wait) {
-  bool matched = false;
   u32 attempts = 0;
   const auto back_off = [&attempts] {
     constexpr u32 kYields = 16;
@@ -1098,7 +1117,8 @@ void CommandProcessor::WaitForRegisterOrMemory(memory::RingBuffer* reader, bool 
     }
     ++attempts;
   };
-  do {
+  const auto is_matched = [&] {
+    bool matched = false;
     u32 value = 0;
     if (is_memory) {
       value = LoadAcquireSwapped(physical_memory_, poll_reg_addr);
@@ -1138,26 +1158,32 @@ void CommandProcessor::WaitForRegisterOrMemory(memory::RingBuffer* reader, bool 
         REX_UNHANDLED_CASE(wait_function);
         break;
     }
-    if (!matched) {
-      // The guest may wait for ring space before it writes what this packet waits on. A wait in an
-      // indirect buffer publishes only up to the primary packet that started the buffer.
-      if (attempts == 0 && primary_reader_ != nullptr) {
-        PublishReadPointer(reader == primary_reader_
-                               ? static_cast<u32>(reader->GetReadOffset() / sizeof(u32))
-                               : primary_packet_start_);
-      }
-      PrepareForWait(is_memory, poll_reg_addr, attempts);
-      back_off();
-      if (wait >= 0x100) {
-        rex::platform::SyncMemory();
-      }
-      ReturnFromWait(is_memory, poll_reg_addr, attempts);
-      if (!worker_running_) {
-        // The packets after the wait rely on what it waited for, so the loops end here.
-        return;
-      }
+    return matched;
+  };
+  if (is_matched()) {
+    return;
+  }
+
+  REX_PROFILE_SCOPE("Wait for register or memory");
+  do {
+    // The guest may wait for ring space before it writes what this packet waits on. A wait in an
+    // indirect buffer publishes only up to the primary packet that started the buffer.
+    if (attempts == 0 && primary_reader_ != nullptr) {
+      PublishReadPointer(reader == primary_reader_
+                             ? static_cast<u32>(reader->GetReadOffset() / sizeof(u32))
+                             : primary_packet_start_);
     }
-  } while (!matched);
+    PrepareForWait(is_memory, poll_reg_addr, attempts);
+    back_off();
+    if (wait >= 0x100) {
+      rex::platform::SyncMemory();
+    }
+    ReturnFromWait(is_memory, poll_reg_addr, attempts);
+    if (!worker_running_) {
+      // The packets after the wait rely on what it waited for, so the loops end here.
+      return;
+    }
+  } while (!is_matched());
 }
 
 bool CommandProcessor::ExecutePacketType3_REG_RMW(memory::RingBuffer* reader,
@@ -1549,8 +1575,6 @@ bool CommandProcessor::ExecutePacketType3_SET_SHADER_CONSTANTS(memory::RingBuffe
 bool CommandProcessor::ExecutePacketType3_IM_LOAD(memory::RingBuffer* reader,
                                                   [[maybe_unused]] u32 packet,
                                                   [[maybe_unused]] u32 count) {
-  REX_PROFILE_SCOPE("gpu");
-
   u32 addr_type = reader->ReadAndSwap<u32>();
   auto shader_type = static_cast<xenos::ShaderType>(addr_type & 0x3);
   u32 addr = addr_type & ~0x3;
@@ -1582,8 +1606,6 @@ bool CommandProcessor::ExecutePacketType3_IM_LOAD(memory::RingBuffer* reader,
 bool CommandProcessor::ExecutePacketType3_IM_LOAD_IMMEDIATE(memory::RingBuffer* reader,
                                                             [[maybe_unused]] u32 packet,
                                                             u32 count) {
-  REX_PROFILE_SCOPE("gpu");
-
   u32 dword0 = reader->ReadAndSwap<u32>();
   u32 dword1 = reader->ReadAndSwap<u32>();
   auto shader_type = static_cast<xenos::ShaderType>(dword0);

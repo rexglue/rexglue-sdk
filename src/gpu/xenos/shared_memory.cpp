@@ -459,8 +459,6 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
     return true;
   }
 
-  REX_PROFILE_SCOPE("gpu");
-
   // Allocate every range, valid or not: a resolve can make pages valid without allocating them.
   bool all_valid = true;
   for (size_t i = 0; i < count; ++i) {
@@ -509,11 +507,10 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
   }
   merged_ranges_.resize(merged_write + 1);
 
-  return UploadMergedRanges(merged_ranges_.data(), merged_ranges_.size(), count);
+  return UploadMergedRanges(merged_ranges_.data(), merged_ranges_.size());
 }
 
-bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t merged_count,
-                                      [[maybe_unused]] size_t request_count) {
+bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t merged_count) {
   upload_ranges_.clear();
   auto append_upload_range = [this](u32 page_start, u32 page_count) {
     if (!page_count) {
@@ -583,11 +580,6 @@ bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t 
     }
   }
 
-  REX_PROFILE_PLOT("gpu/shared_memory/request_ranges_count", static_cast<u32>(request_count));
-  REX_PROFILE_PLOT("gpu/shared_memory/request_ranges_merged_count", static_cast<u32>(merged_count));
-  REX_PROFILE_PLOT("gpu/shared_memory/request_ranges_upload_count",
-                   static_cast<u32>(upload_ranges_.size()));
-
   if (upload_ranges_.empty()) {
     return true;
   }
@@ -612,8 +604,6 @@ bool SharedMemory::RequestRange(u32 start, u32 length) {
     return false;
   }
 
-  REX_PROFILE_SCOPE("gpu");
-
   if (!AllocateHostGPUMemory(start, length)) {
     return false;
   }
@@ -621,7 +611,7 @@ bool SharedMemory::RequestRange(u32 start, u32 length) {
     return true;
   }
   const std::pair<u32, u32> range(start, length);
-  return UploadMergedRanges(&range, 1, 1);
+  return UploadMergedRanges(&range, 1);
 }
 
 PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_range) {

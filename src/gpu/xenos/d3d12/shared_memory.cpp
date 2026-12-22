@@ -296,13 +296,13 @@ bool D3D12SharedMemory::AllocateSparseHostGPUMemoryRange(u32 offset_allocations,
 }
 
 bool D3D12SharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& upload_page_ranges) {
-  REX_PROFILE_SCOPE("gpu");
   if (upload_page_ranges.empty()) {
     return true;
   }
   CommitUAVWritesAndTransitionBuffer(D3D12_RESOURCE_STATE_COPY_DEST);
   command_processor_.SubmitBarriers();
   auto& command_list = command_processor_.GetDeferredCommandList();
+  REX_PROFILE_SCOPE("Shared memory upload");
   REX_PROFILE_GPU_SCOPE(command_list.GetProfileZones(), "Shared memory upload");
   for (auto upload_range : upload_page_ranges) {
     u32 upload_range_start = upload_range.first;

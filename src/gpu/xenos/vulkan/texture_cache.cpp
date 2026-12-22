@@ -197,8 +197,6 @@ void VulkanTextureCache::EndFrame() {
 }
 
 void VulkanTextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask) {
-  REX_PROFILE_SCOPE("gpu");
-
   TextureCache::RequestTextures(used_texture_mask, forced_filtering_texture_mask);
 
   if (command_processor_.GetXenosSettings().texture_3d_to_2d.Get()) {
@@ -742,7 +740,7 @@ u32 VulkanTextureCache::GetMaxHostTextureDepthOrArraySize(xenos::DataDimension d
 }
 
 std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(TextureKey key) {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Texture creation");
   VkFormat formats[] = {VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED};
   const HostFormatPair& host_format = GetHostFormatPair(key);
   if (host_format.format_signed.format == VK_FORMAT_UNDEFINED) {
@@ -833,7 +831,7 @@ bool VulkanTextureCache::CommitScaledResolveMemory(u32 start_unscaled, u32 lengt
 
 bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture, bool load_base,
                                                                bool load_mips) {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Texture load");
   VulkanTexture& vulkan_texture = static_cast<VulkanTexture&>(texture);
   TextureKey texture_key = vulkan_texture.GetKey();
 

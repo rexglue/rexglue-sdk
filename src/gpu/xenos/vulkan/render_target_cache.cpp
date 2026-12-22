@@ -1081,7 +1081,6 @@ void VulkanRenderTargetCache::EndSubmission() {
 bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemory& shared_memory,
                                       VulkanTextureCache& texture_cache, u32& written_address_out,
                                       u32& written_length_out) {
-  REX_PROFILE_SCOPE("gpu");
   written_address_out = 0;
   written_length_out = 0;
 
@@ -1336,7 +1335,6 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
 bool VulkanRenderTargetCache::Update(bool is_rasterization_done,
                                      xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                                      u32 normalized_color_mask, const Shader& vertex_shader) {
-  REX_PROFILE_SCOPE("gpu");
   if (!RenderTargetCache::Update(is_rasterization_done, normalized_depth_control,
                                  normalized_color_mask, vertex_shader)) {
     return false;
@@ -1418,6 +1416,7 @@ bool VulkanRenderTargetCache::Update(bool is_rasterization_done,
       std::copy_n(depth_and_color_render_targets, std::size(last_update_framebuffer_attachments_),
                   std::begin(last_update_framebuffer_attachments_));
       if (last_update_framebuffer_ != framebuffer) {
+        REX_PERF_INC("render_target_changes");
         REX_PROFILE_GPU_RUN_END(command_processor_.GetDeferredCommandBuffer().GetProfileZones());
       }
       last_update_framebuffer_ = framebuffer;
@@ -1756,7 +1755,7 @@ u32 VulkanRenderTargetCache::GetMaxRenderTargetHeight() const {
 
 std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::CreateRenderTarget(
     RenderTargetKey key) {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Render target creation");
   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
@@ -4197,7 +4196,6 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
     const std::vector<Transfer>* render_target_transfers,
     const u64* render_target_resolve_clear_values,
     const Transfer::Rectangle* resolve_clear_rectangle) {
-  REX_PROFILE_SCOPE("gpu");
   REX_ASSERT(GetPath() == Path::kHostRenderTargets);
 
   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
@@ -4211,6 +4209,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
     return;
   }
   REX_PROFILE_GPU_RUN_END(command_buffer.GetProfileZones());
+  REX_PROFILE_SCOPE("Render target transfers");
   REX_PROFILE_GPU_SCOPE(command_buffer.GetProfileZones(), "Render target transfers");
   VkClearRect resolve_clear_rect;
   if (resolve_clear_needed) {
@@ -5048,11 +5047,11 @@ bool VulkanRenderTargetCache::DirectResolveRenderTargets(
     const draw_state::ResolveCopyShaderConstants& copy_shader_constants, u32 dump_base,
     u32 dump_row_length_used, u32 dump_pitch, VulkanSharedMemory& shared_memory,
     VulkanTextureCache& texture_cache) {
-  REX_PROFILE_SCOPE("gpu");
   REX_ASSERT(GetPath() == Path::kHostRenderTargets);
   if (dump_rectangles_.empty()) {
     return false;
   }
+  REX_PROFILE_SCOPE("Direct resolve");
   REX_PROFILE_GPU_SCOPE(command_processor_.GetDeferredCommandBuffer().GetProfileZones(),
                         "Direct resolve");
 
@@ -5245,7 +5244,6 @@ bool VulkanRenderTargetCache::DirectResolveRenderTargets(
 
 bool VulkanRenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_length_used,
                                                 u32 dump_rows, u32 dump_pitch) {
-  REX_PROFILE_SCOPE("gpu");
   REX_ASSERT(GetPath() == Path::kHostRenderTargets);
 
   GetResolveCopyRectanglesToDump(dump_base, dump_row_length_used, dump_rows, dump_pitch,
@@ -5253,6 +5251,7 @@ bool VulkanRenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_leng
   if (dump_rectangles_.empty()) {
     return true;
   }
+  REX_PROFILE_SCOPE("EDRAM dump");
   REX_PROFILE_GPU_SCOPE(command_processor_.GetDeferredCommandBuffer().GetProfileZones(),
                         "EDRAM dump");
 

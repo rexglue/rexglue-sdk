@@ -29,7 +29,7 @@ void DeferredCommandList::Reset() {
 
 void DeferredCommandList::Execute(ID3D12GraphicsCommandList* command_list,
                                   ID3D12GraphicsCommandList1* command_list_1) {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Command list writing");
   const uintmax_t* stream = command_stream_.Data();
   size_t stream_remaining = command_stream_.Size();
   ID3D12PipelineState* current_pipeline_state = nullptr;

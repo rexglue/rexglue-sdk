@@ -1797,7 +1797,7 @@ void D3D12CommandProcessor::OnGammaRampPWLValueWritten() {
 
 void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 frontbuffer_width,
                                       u32 frontbuffer_height) {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Swap");
   vertex_buffers_in_sync_[0] = 0;
   vertex_buffers_in_sync_[1] = 0;
 
@@ -2157,8 +2157,6 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
                                       [[maybe_unused]] u32 index_count,
                                       IndexBuffer* index_buffer_info,
                                       [[maybe_unused]] bool major_mode_explicit) {
-  REX_PROFILE_SCOPE("gpu");
-
   const xenos::RegisterFile& regs = *register_file_;
 
   xenos::EDRAMMode edram_mode = regs.Get<xenos::reg::RB_MODECONTROL>().edram_mode;
@@ -2719,7 +2717,7 @@ void D3D12CommandProcessor::OnFetchCacheInvalidate() {
 }
 
 bool D3D12CommandProcessor::IssueCopy() {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Resolve");
   shared_memory_->ApplyCommandProcessorWrites();
   if (!BeginSubmission(true)) {
     return false;
@@ -2980,7 +2978,7 @@ bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
 
 void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
   auto wait_for_fence_event = [this]() {
-    REX_PROFILE_SCOPE("gpu");
+    REX_PROFILE_SCOPE("Wait for the GPU");
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
     const u64 wait_start = rex::Clock::GetHostTickCount();
 #endif
@@ -3136,8 +3134,6 @@ void D3D12CommandProcessor::LogDeviceRemovalDiagnostics(ID3D12Device* device, HR
 }
 
 bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
-  REX_PROFILE_SCOPE("gpu");
-
   if (device_removed_) {
     return false;
   }
@@ -3245,7 +3241,7 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
 }
 
 bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Submission");
   const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
 
   if (submission_open_ && !command_allocator_writable_first_) {
@@ -3416,8 +3412,6 @@ void D3D12CommandProcessor::UpdateFixedFunctionState(
     bool primitive_polygonal, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
     u32 normalized_color_mask, u32 bound_depth_and_color_render_target_bits,
     bool pixel_shader_writes_depth) {
-  REX_PROFILE_SCOPE("gpu");
-
   D3D12_VIEWPORT viewport;
   viewport.TopLeftX = static_cast<f32>(viewport_info.xy_offset[0]);
   viewport.TopLeftY = static_cast<f32>(viewport_info.xy_offset[1]);
@@ -3510,8 +3504,6 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
     xenos::Endian index_endian, const draw_state::HostViewport& viewport_info,
     u32 used_texture_mask, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
     u32 normalized_color_mask) {
-  REX_PROFILE_SCOPE("gpu");
-
   const xenos::RegisterFile& regs = *register_file_;
   auto pa_cl_clip_cntl = regs.Get<xenos::reg::PA_CL_CLIP_CNTL>();
   auto pa_cl_vte_cntl = regs.Get<xenos::reg::PA_CL_VTE_CNTL>();
@@ -3895,8 +3887,6 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
   const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
   ID3D12Device* device = provider.GetDevice();
   const xenos::RegisterFile& regs = *register_file_;
-
-  REX_PROFILE_SCOPE("gpu");
 
   if (current_graphics_root_signature_ != root_signature) {
     current_graphics_root_signature_ = root_signature;

@@ -32,7 +32,7 @@ void DeferredCommandBuffer::Reset() {
 }
 
 void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Command list writing");
 
   const gpu::vulkan::VulkanDevice::Functions& dfn =
       command_processor_.GetVulkanDevice()->GetFunctions();

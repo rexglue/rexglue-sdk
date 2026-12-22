@@ -1001,8 +1001,6 @@ bool PipelineCache::ConfigurePipeline(
     u32 bound_depth_and_color_render_target_bits,
     const u32* bound_depth_and_color_render_target_formats, void** pipeline_handle_out,
     ID3D12RootSignature** root_signature_out) {
-  REX_PROFILE_SCOPE("gpu");
-
   REX_ASSERT(pipeline_handle_out != nullptr);
   REX_ASSERT(root_signature_out != nullptr);
 
@@ -1188,6 +1186,7 @@ bool PipelineCache::TranslateAnalyzedShader(DXBCShaderTranslator& translator,
                                             D3D12Shader::D3D12Translation& translation,
                                             IDxbcConverter* dxbc_converter, IDxcUtils* dxc_utils,
                                             IDxcCompiler* dxc_compiler) {
+  REX_PROFILE_SCOPE("Shader translation");
   // Every return path must call MarkTranslated, or the shader is translated again on every draw.
   D3D12Shader& shader = static_cast<D3D12Shader&>(translation.GetShader());
 
@@ -1716,6 +1715,7 @@ const std::vector<u32>& PipelineCache::GetGeometryShader(GeometryShaderKey key) 
 
 ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
     const PipelineRuntimeDescription& runtime_description) {
+  REX_PROFILE_SCOPE("Pipeline creation");
   const PipelineDescription& description = runtime_description.description;
 
   if (runtime_description.pixel_shader != nullptr) {

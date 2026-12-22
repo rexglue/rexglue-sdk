@@ -547,7 +547,6 @@ void VulkanPipelineCache::ShutdownShaderStorage() {
 }
 
 void VulkanPipelineCache::EndSubmission() {
-  REX_PROFILE_SCOPE("gpu");
   if (storage_.shader_file_flush_needed || storage_.pipeline_file_flush_needed) {
     {
       std::lock_guard<std::mutex> lock(storage_.write_request_lock);
@@ -838,8 +837,6 @@ bool VulkanPipelineCache::ConfigurePipeline(
     VulkanRenderTargetCache::RenderPassKey render_pass_key, VkPipeline& pipeline_out,
     const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out,
     bool* rasterizer_discard_out) {
-  REX_PROFILE_SCOPE("gpu");
-
   if (!TranslateShaders(vertex_shader, pixel_shader)) {
     return false;
   }
@@ -1044,7 +1041,7 @@ void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
 
 bool VulkanPipelineCache::TranslateAnalyzedShader(SPIRVShaderTranslator& translator,
                                                   VulkanShader::VulkanTranslation& translation) {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Shader translation");
   // Every return path must call MarkTranslated, or the shader is translated again on every draw.
   VulkanShader& shader = static_cast<VulkanShader&>(translation.GetShader());
 
@@ -1700,6 +1697,7 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
       VK_NULL_HANDLE) {
     return true;
   }
+  REX_PROFILE_SCOPE("Pipeline creation");
 
   if (creation_arguments.pixel_shader) {
     REXGPU_DEBUG("Creating graphics pipeline state with VS {:016X}, PS {:016X}",
