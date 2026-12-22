@@ -277,9 +277,27 @@ struct D3D10DepthBias {
   f32 slope_scaled = 0.0f;
 };
 
-/** Returns the depth bias of a draw from its preferred face polygon offset. */
-REX_GPU_XENOS_API D3D10DepthBias GetD3D10DepthBias(const xenos::RegisterFile& regs,
-                                                   bool primitive_polygonal);
+/**
+ * Returns the polygon offset that moves the host viewport depth range with
+ * OffsetFloat24ViewportDepth instead of the constant depth bias of the host, or 0.
+ *
+ * The bias unit of a float32 depth buffer shrinks with the depth, and the guest offset does not.
+ * Negative offsets keep the host bias, as the range can't go below 0.
+ *
+ * @param normalized_depth_control Normalized RB_DEPTHCONTROL.
+ * @param pixel_shader_writes_depth True when the pixel shader writes depth, which has no offset.
+ */
+REX_GPU_XENOS_API f32 GetFloat24ViewportPolygonOffset(
+    const xenos::RegisterFile& regs, bool primitive_polygonal,
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool pixel_shader_writes_depth);
+
+/**
+ * Returns the depth bias of a draw from its preferred face polygon offset, without the constant
+ * part when GetFloat24ViewportPolygonOffset returns it.
+ */
+REX_GPU_XENOS_API D3D10DepthBias GetD3D10DepthBias(
+    const xenos::RegisterFile& regs, bool primitive_polygonal,
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool pixel_shader_writes_depth);
 
 inline bool IsCoverageAlphaDependent(xenos::reg::RB_COLORCONTROL rb_colorcontrol) {
   return (rb_colorcontrol.alpha_test_enable &&
@@ -333,6 +351,19 @@ REX_GPU_XENOS_API void GetHostViewport(const XenosSettings& settings,
                                        bool convert_z_to_float24, bool full_float24_in_0_to_1,
                                        bool pixel_shader_writes_depth,
                                        HostViewport& viewport_info_out);
+
+/**
+ * Adds a guest float24 polygon offset to the depth range of a host viewport that stores guest
+ * [0, 1] as [0, 0.5]. The range stays within [0, 1] of the host.
+ *
+ * The guest clamps the sum to 1. The host does so only when the whole range is past it. In a range
+ * partly past it, host render targets store up to 1 plus the offset.
+ *
+ * @param polygon_offset GetFloat24ViewportPolygonOffset of the draw.
+ * @param convert_z_to_float24 True to round the depth bounds to float24.
+ */
+REX_GPU_XENOS_API void OffsetFloat24ViewportDepth(f32 polygon_offset, bool convert_z_to_float24,
+                                                  HostViewport& viewport);
 
 /** Every input GetHostViewport reads. A missing field makes a cached host viewport stale. */
 struct REX_GPU_XENOS_API HostViewportKey {

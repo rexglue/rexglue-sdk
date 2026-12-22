@@ -12,6 +12,7 @@
 #include "rex_test.h"
 
 #include <algorithm>
+#include <bit>
 #include <format>
 #include <memory>
 #include <string>
@@ -21,6 +22,7 @@
 
 #include <rex/bit.h>
 #include <rex/types.h>
+#include <rex/xenos/format.h>
 #include <rex/xenos/register.h>
 #include <rex/xenos/state.h>
 
@@ -118,6 +120,45 @@ REX_TEST_CASE("Rectangles past the near, far and user clip planes are drawn whol
                 Catch::Approx(covered ? std::clamp(test.depth, 0.0f, 1.0f) * 0.5f : kUncovered));
         }
       }
+    }
+  }
+}
+
+REX_TEST_CASE("A positive float24 polygon offset is added to the stored depth", "[gpu]") {
+  using rex::xenos::Register;
+  REQUIRE_WARP(device);
+  auto regs = std::make_unique<RegisterFile>();
+  reg::RB_DEPTH_INFO depth_info{};
+  depth_info.depth_format = rex::xenos::DepthRenderTargetFormat::kD24FS8;
+  Write(*regs, depth_info);
+  reg::PA_SU_SC_MODE_CNTL mode{};
+  mode.poly_offset_front_enable = 1;
+  mode.poly_offset_back_enable = 1;
+  Write(*regs, mode);
+  reg::RB_DEPTHCONTROL depth_control{};
+  depth_control.z_enable = 1;
+  for (const f32 offset : {0.01f, 2.0f}) {
+    (*regs)[Register::PA_SU_POLY_OFFSET_FRONT_OFFSET] = std::bit_cast<u32>(offset);
+    (*regs)[Register::PA_SU_POLY_OFFSET_BACK_OFFSET] = std::bit_cast<u32>(offset);
+    draw_state::HostViewport viewport{};
+    viewport.z_max = 0.5f;
+    draw_state::OffsetFloat24ViewportDepth(
+        draw_state::GetFloat24ViewportPolygonOffset(*regs, true, depth_control, false), false,
+        viewport);
+    for (const f32 depth : {0.02f, 0.3f, 0.45f, 0.6f}) {
+      CAPTURE(offset, depth);
+      WARPDepthDraw draw;
+      draw.vertex_shader = CompileCorners(depth, 0);
+      if (draw.vertex_shader.empty()) {
+        SKIP("No shader compiler");
+      }
+      draw.min_depth = viewport.z_min;
+      draw.max_depth = viewport.z_max;
+      draw.depth_bias = draw_state::GetD3D10DepthBias(*regs, true, depth_control, false).constant;
+      const std::vector<f32> depths = device.RunDepth(draw, kTargetSize, kTargetSize);
+      // The host stores half of the guest depth.
+      CHECK(depths[2 * kTargetSize + 2] * 2.0f ==
+            Catch::Approx(std::min(depth + offset, 1.0f)).epsilon(0.0).margin(0x1p-21));
     }
   }
 }

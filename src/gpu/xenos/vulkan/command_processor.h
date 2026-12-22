@@ -502,8 +502,13 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool EnsureSwapFXAASourceImage(u32 width, u32 height);
   void DestroySwapFXAASourceImage();
 
-  /** @param rasterizer_discard True when the bound guest pipeline discards the primitives. */
-  void UpdateDynamicState(const draw_state::HostViewport& viewport_info, bool primitive_polygonal,
+  /**
+   * @param viewport_has_polygon_offset True when the viewport depth range holds the constant
+   * polygon offset, leaving the slope to the depth bias.
+   * @param rasterizer_discard True when the bound guest pipeline discards the primitives.
+   */
+  void UpdateDynamicState(const draw_state::HostViewport& viewport_info,
+                          bool viewport_has_polygon_offset, bool primitive_polygonal,
                           xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                           u32 normalized_color_mask, bool rasterizer_discard);
   /**

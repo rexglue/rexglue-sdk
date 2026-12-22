@@ -1518,7 +1518,8 @@ bool PipelineCache::GetCurrentStateDescription(
   // the dynamic depth bias, the command processor sets it and the key keeps zero.
   if (!edram_rov_used && !command_processor_.GetD3D12Provider().IsDynamicDepthBiasSupported()) {
     const draw_state::D3D10DepthBias depth_bias =
-        draw_state::GetD3D10DepthBias(regs, primitive_polygonal);
+        draw_state::GetD3D10DepthBias(regs, primitive_polygonal, normalized_depth_control,
+                                      pixel_shader && pixel_shader->GetShader().IsDepthWritten());
     description_out.depth_bias = depth_bias.constant;
     description_out.depth_bias_slope_scaled = depth_bias.slope_scaled;
   }

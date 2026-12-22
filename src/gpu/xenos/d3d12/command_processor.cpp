@@ -2310,6 +2310,12 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
           convert_z_to_float24, host_render_targets_used, ps_writes_depth, viewport_info)) {
     REX_PERF_INC("host_viewport_recomputed");
   }
+  if (host_render_targets_used) {
+    draw_state::OffsetFloat24ViewportDepth(
+        draw_state::GetFloat24ViewportPolygonOffset(regs, primitive_polygonal,
+                                                    normalized_depth_control, ps_writes_depth),
+        convert_z_to_float24, viewport_info);
+  }
 
   draw_state::Scissor scissor;
   draw_state::GetScissor(regs, scissor);
@@ -2319,7 +2325,8 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   scissor.extent[1] *= draw_resolution_scale_y;
 
   UpdateFixedFunctionState(viewport_info, scissor, primitive_polygonal, normalized_depth_control,
-                           normalized_color_mask, bound_depth_and_color_render_target_bits);
+                           normalized_color_mask, bound_depth_and_color_render_target_bits,
+                           ps_writes_depth);
 
   UpdateSystemConstantValues(memexport_used, primitive_polygonal,
                              primitive_processing_result.line_loop_closing_index,
@@ -3369,7 +3376,8 @@ void D3D12CommandProcessor::ClearCommandAllocatorCache() {
 void D3D12CommandProcessor::UpdateFixedFunctionState(
     const draw_state::HostViewport& viewport_info, const draw_state::Scissor& scissor,
     bool primitive_polygonal, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-    u32 normalized_color_mask, u32 bound_depth_and_color_render_target_bits) {
+    u32 normalized_color_mask, u32 bound_depth_and_color_render_target_bits,
+    bool pixel_shader_writes_depth) {
   REX_PROFILE_SCOPE("gpu");
 
   D3D12_VIEWPORT viewport;
@@ -3437,8 +3445,8 @@ void D3D12CommandProcessor::UpdateFixedFunctionState(
 
     // Guest pipelines have the dynamic depth bias flag here, and the pipeline is already bound.
     if (GetD3D12Provider().IsDynamicDepthBiasSupported()) {
-      const draw_state::D3D10DepthBias depth_bias =
-          draw_state::GetD3D10DepthBias(regs, primitive_polygonal);
+      const draw_state::D3D10DepthBias depth_bias = draw_state::GetD3D10DepthBias(
+          regs, primitive_polygonal, normalized_depth_control, pixel_shader_writes_depth);
       const f32 depth_bias_constant = static_cast<f32>(depth_bias.constant);
       // The values the pipeline cache bakes without the dynamic depth bias.
       const f32 depth_bias_slope_scaled =

@@ -3754,20 +3754,30 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   u32 draw_resolution_scale_x = texture_cache_->GetDrawResolutionScaleX();
   u32 draw_resolution_scale_y = texture_cache_->GetDrawResolutionScaleY();
 
+  const bool convert_z_to_float24 =
+      host_render_targets_used && render_target_cache_->IsDepthFloat24ConvertedInPixelShader();
+  const bool pixel_shader_writes_depth = pixel_shader && pixel_shader->IsDepthWritten();
+
   draw_state::HostViewport viewport_info;
   // maxViewportDimensions alone suffices since viewportBoundsRange[1] is at least twice as large.
   if (host_viewport_cache_.Get(
           GetXenosSettings(), regs, draw_resolution_scale_x, draw_resolution_scale_y, false,
           device_properties.maxViewportDimensions[0], device_properties.maxViewportDimensions[1],
-          true, normalized_depth_control,
-          host_render_targets_used && render_target_cache_->IsDepthFloat24ConvertedInPixelShader(),
-          host_render_targets_used, pixel_shader && pixel_shader->IsDepthWritten(),
-          viewport_info)) {
+          true, normalized_depth_control, convert_z_to_float24, host_render_targets_used,
+          pixel_shader_writes_depth, viewport_info)) {
     REX_PERF_INC("host_viewport_recomputed");
   }
+  // The exact force UNORM bias gives the offset at every depth without the viewport.
+  f32 viewport_polygon_offset = 0.0f;
+  if (host_render_targets_used && !device_properties.SupportsExactForceUnormDepthBias()) {
+    viewport_polygon_offset = draw_state::GetFloat24ViewportPolygonOffset(
+        regs, primitive_polygonal, normalized_depth_control, pixel_shader_writes_depth);
+    draw_state::OffsetFloat24ViewportDepth(viewport_polygon_offset, convert_z_to_float24,
+                                           viewport_info);
+  }
 
-  UpdateDynamicState(viewport_info, primitive_polygonal, normalized_depth_control,
-                     normalized_color_mask, pipeline_rasterizer_discard);
+  UpdateDynamicState(viewport_info, viewport_polygon_offset != 0.0f, primitive_polygonal,
+                     normalized_depth_control, normalized_color_mask, pipeline_rasterizer_discard);
 
   auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
 
@@ -5605,9 +5615,9 @@ void VulkanCommandProcessor::DestroySwapFXAASourceImage() {
 }
 
 void VulkanCommandProcessor::UpdateDynamicState(
-    const draw_state::HostViewport& viewport_info, bool primitive_polygonal,
-    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
-    bool rasterizer_discard) {
+    const draw_state::HostViewport& viewport_info, bool viewport_has_polygon_offset,
+    bool primitive_polygonal, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+    u32 normalized_color_mask, bool rasterizer_discard) {
   REX_PROFILE_SCOPE("gpu");
 
   const xenos::RegisterFile& regs = *register_file_;
@@ -5653,6 +5663,9 @@ void VulkanCommandProcessor::UpdateDynamicState(
     f32 depth_bias_constant_factor, depth_bias_slope_factor;
     draw_state::GetPreferredFacePolygonOffset(regs, primitive_polygonal, depth_bias_slope_factor,
                                               depth_bias_constant_factor);
+    if (viewport_has_polygon_offset) {
+      depth_bias_constant_factor = 0.0f;
+    }
     // Host render targets always store guest float24 [0, 1] as [0, 0.5].
     depth_bias_constant_factor *= draw_state::GetD3D10PolygonOffsetFactor(
         regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format, depth_bias_force_unorm, true);

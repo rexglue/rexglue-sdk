@@ -107,9 +107,28 @@ void GetPreferredFacePolygonOffset(const xenos::RegisterFile& regs, bool primiti
   offset_out = offset;
 }
 
-D3D10DepthBias GetD3D10DepthBias(const xenos::RegisterFile& regs, bool primitive_polygonal) {
+f32 GetFloat24ViewportPolygonOffset(const xenos::RegisterFile& regs, bool primitive_polygonal,
+                                    xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                                    bool pixel_shader_writes_depth) {
+  if (pixel_shader_writes_depth || !normalized_depth_control.z_enable ||
+      regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format !=
+          xenos::DepthRenderTargetFormat::kD24FS8) {
+    return 0.0f;
+  }
   f32 scale, offset;
   GetPreferredFacePolygonOffset(regs, primitive_polygonal, scale, offset);
+  return std::isfinite(offset) && offset > 0.0f ? offset : 0.0f;
+}
+
+D3D10DepthBias GetD3D10DepthBias(const xenos::RegisterFile& regs, bool primitive_polygonal,
+                                 xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                                 bool pixel_shader_writes_depth) {
+  f32 scale, offset;
+  GetPreferredFacePolygonOffset(regs, primitive_polygonal, scale, offset);
+  if (GetFloat24ViewportPolygonOffset(regs, primitive_polygonal, normalized_depth_control,
+                                      pixel_shader_writes_depth) != 0.0f) {
+    offset = 0.0f;
+  }
   D3D10DepthBias bias;
   bias.constant =
       GetD3D10IntegerPolygonOffset(regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format, offset);
@@ -311,6 +330,21 @@ void GetHostViewport(const XenosSettings& settings, const xenos::RegisterFile& r
                       draw_resolution_scale_y, origin_bottom_left, x_max, y_max, allow_reverse_z,
                       normalized_depth_control, convert_z_to_float24, full_float24_in_0_to_1,
                       pixel_shader_writes_depth, viewport_info_out);
+}
+
+void OffsetFloat24ViewportDepth(f32 polygon_offset, bool convert_z_to_float24,
+                                HostViewport& viewport) {
+  if (polygon_offset == 0.0f) {
+    return;
+  }
+  const bool past_1 = std::min(viewport.z_min, viewport.z_max) * 2.0f + polygon_offset >= 1.0f;
+  for (f32* const z : {&viewport.z_min, &viewport.z_max}) {
+    f32 guest_z = past_1 ? 1.0f : *z * 2.0f + polygon_offset;
+    if (convert_z_to_float24) {
+      guest_z = xenos::Float20e4To32(xenos::Float32To20e4(guest_z, true));
+    }
+    *z = guest_z * 0.5f;
+  }
 }
 
 HostViewportKey MakeHostViewportKey(bool half_pixel_offset, const xenos::RegisterFile& regs,

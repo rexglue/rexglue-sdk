@@ -631,21 +631,24 @@ REX_TEST_CASE("The D3D10 depth bias rounds the offset and converts the slope to 
     return regs;
   };
 
+  reg::RB_DEPTHCONTROL depth_control{};
+  depth_control.z_enable = 1;
   auto regs = make_regs(DepthRenderTargetFormat::kD24S8, 1e-6f);
-  draw_state::D3D10DepthBias bias = draw_state::GetD3D10DepthBias(*regs, true);
+  draw_state::D3D10DepthBias bias =
+      draw_state::GetD3D10DepthBias(*regs, true, depth_control, false);
   CHECK(bias.constant ==
         draw_state::GetD3D10IntegerPolygonOffset(DepthRenderTargetFormat::kD24S8, 1e-6f));
   CHECK(bias.constant == 17);
   CHECK(bias.slope_scaled == 2.0f);
 
-  regs = make_regs(DepthRenderTargetFormat::kD24FS8, 1e-6f);
-  bias = draw_state::GetD3D10DepthBias(*regs, true);
-  CHECK(bias.constant == 24);
+  regs = make_regs(DepthRenderTargetFormat::kD24FS8, -1e-6f);
+  bias = draw_state::GetD3D10DepthBias(*regs, true, depth_control, false);
+  CHECK(bias.constant == -24);
   CHECK(bias.constant % 8 == 0);
   CHECK(bias.slope_scaled == 2.0f);
 
   regs = make_regs(DepthRenderTargetFormat::kD24S8, -1e-6f);
-  CHECK(draw_state::GetD3D10DepthBias(*regs, true).constant == -17);
+  CHECK(draw_state::GetD3D10DepthBias(*regs, true, depth_control, false).constant == -17);
 
   // A culled front face takes the back registers.
   regs = make_regs(DepthRenderTargetFormat::kD24S8, 1e-6f);
@@ -658,16 +661,82 @@ REX_TEST_CASE("The D3D10 depth bias rounds the offset and converts the slope to 
       std::bit_cast<rex::u32>(16.0f);
   (*regs)[std::to_underlying(Register::PA_SU_POLY_OFFSET_BACK_OFFSET)] =
       std::bit_cast<rex::u32>(2e-6f);
-  bias = draw_state::GetD3D10DepthBias(*regs, true);
+  bias = draw_state::GetD3D10DepthBias(*regs, true, depth_control, false);
   CHECK(bias.constant ==
         draw_state::GetD3D10IntegerPolygonOffset(DepthRenderTargetFormat::kD24S8, 2e-6f));
   CHECK(bias.slope_scaled == 1.0f);
 
   // A non-polygonal draw has no bias without poly_offset_para_enable.
   regs = make_regs(DepthRenderTargetFormat::kD24S8, 1e-6f);
-  bias = draw_state::GetD3D10DepthBias(*regs, false);
+  bias = draw_state::GetD3D10DepthBias(*regs, false, depth_control, false);
   CHECK(bias.constant == 0);
   CHECK(bias.slope_scaled == 0.0f);
+}
+
+REX_TEST_CASE("Positive float24 polygon offsets move the viewport in place of the constant bias",
+              "[gpu][draw_state]") {
+  using rex::xenos::DepthRenderTargetFormat;
+  using rex::xenos::Register;
+  namespace draw_state = rex::gpu::draw_state;
+  auto regs = std::make_unique<RegisterFile>();
+  reg::PA_SU_SC_MODE_CNTL mode{};
+  mode.poly_offset_front_enable = 1;
+  Write(*regs, mode);
+  (*regs)[Register::PA_SU_POLY_OFFSET_FRONT_SCALE] = std::bit_cast<rex::u32>(32.0f);
+  struct Case {
+    float offset;
+    DepthRenderTargetFormat format;
+    bool z_enable;
+    bool pixel_shader_writes_depth;
+    bool in_viewport;
+  };
+  for (const Case& test : {Case{0.01f, DepthRenderTargetFormat::kD24FS8, true, false, true},
+                           Case{-0.01f, DepthRenderTargetFormat::kD24FS8, true, false, false},
+                           Case{0.01f, DepthRenderTargetFormat::kD24S8, true, false, false},
+                           Case{0.01f, DepthRenderTargetFormat::kD24FS8, false, false, false},
+                           Case{0.01f, DepthRenderTargetFormat::kD24FS8, true, true, false}}) {
+    CAPTURE(test.offset, test.format, test.z_enable, test.pixel_shader_writes_depth);
+    (*regs)[Register::PA_SU_POLY_OFFSET_FRONT_OFFSET] = std::bit_cast<rex::u32>(test.offset);
+    reg::RB_DEPTH_INFO depth_info{};
+    depth_info.depth_format = test.format;
+    Write(*regs, depth_info);
+    reg::RB_DEPTHCONTROL depth_control{};
+    depth_control.z_enable = test.z_enable;
+    CHECK(draw_state::GetFloat24ViewportPolygonOffset(*regs, true, depth_control,
+                                                      test.pixel_shader_writes_depth) ==
+          (test.in_viewport ? test.offset : 0.0f));
+    const draw_state::D3D10DepthBias bias =
+        draw_state::GetD3D10DepthBias(*regs, true, depth_control, test.pixel_shader_writes_depth);
+    CHECK(bias.constant ==
+          (test.in_viewport ? 0
+                            : draw_state::GetD3D10IntegerPolygonOffset(test.format, test.offset)));
+    CHECK(bias.slope_scaled == 2.0f);
+  }
+}
+
+REX_TEST_CASE("The float24 polygon offset moves both ends of the viewport depth range",
+              "[gpu][draw_state]") {
+  namespace draw_state = rex::gpu::draw_state;
+  const auto offset_range = [](float z_min, float z_max, float offset, bool convert) {
+    draw_state::HostViewport viewport{};
+    viewport.z_min = z_min;
+    viewport.z_max = z_max;
+    draw_state::OffsetFloat24ViewportDepth(offset, convert, viewport);
+    return std::pair(viewport.z_min, viewport.z_max);
+  };
+  using Range = std::pair<float, float>;
+  CHECK(offset_range(0.0f, 0.5f, 0.0f, false) == Range(0.0f, 0.5f));
+  CHECK(offset_range(0.0f, 0.5f, 0.25f, false) == Range(0.125f, 0.625f));
+  CHECK(offset_range(0.5f, 0.0f, 0.25f, false) == Range(0.625f, 0.125f));
+  CHECK(offset_range(0.25f, 0.25f, 0.25f, false) == Range(0.375f, 0.375f));
+  // The guest stores 1 at every depth.
+  CHECK(offset_range(0.0f, 0.5f, 2.0f, false) == Range(0.5f, 0.5f));
+  CHECK(offset_range(0.4f, 0.5f, 0.25f, false) == Range(0.5f, 0.5f));
+
+  const Range rounded = offset_range(0.0f, 0.5f, 0.01f, true);
+  CHECK(rounded.first * 2.0f == rex::xenos::Float20e4To32(rex::xenos::Float32To20e4(0.01f, true)));
+  CHECK(rounded.second * 2.0f ==
+        rex::xenos::Float20e4To32(rex::xenos::Float32To20e4(1.0f + 0.01f, true)));
 }
 
 namespace {
