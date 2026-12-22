@@ -935,9 +935,10 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
   static const std::vector<LayoutKey> kKeys = [] {
     std::vector<LayoutKey> list;
     list.push_back(StringKey("header",
-                             "The file every emitted shader includes. The command serves the "
-                             "reference header as rexglue_shader.hlsli. A project header includes "
-                             "it or defines the names the emitted files use.",
+                             "The header of the emitted shaders. The default is the reference "
+                             "header, which the command serves as three files. A project header "
+                             "includes the reference header or defines the names the emitted "
+                             "files use.",
                              &ShaderBindingLayout::header));
     list.push_back(BoolKey("exact_arithmetic",
                            "Selects the console arithmetic in both stages. Without it, the emitted "

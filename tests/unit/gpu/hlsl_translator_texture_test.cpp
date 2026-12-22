@@ -102,20 +102,57 @@ REX_TEST_CASE("A sampler with no table entry is named by its fetch slot", "[gpu]
   CHECK_HAS(emitted.text, "s9_Texture2DDescriptorIndex");
 }
 
-REX_TEST_CASE("The instructions that read a 3D, a stacked or a cube texture are refused",
+REX_TEST_CASE("The instructions that read a 3D, a stacked or a cube texture pass three coordinates",
               "[gpu][shader][hlsl]") {
   using rex::xenos::ucode::FetchOpcode;
-  for (const FetchOpcode opcode : {FetchOpcode::kTextureFetch, FetchOpcode::kGetTextureWeights,
-                                   FetchOpcode::kGetTextureComputedLOD}) {
-    for (const u32 dimension : {2u, 3u}) {
-      CAPTURE(GetOpcode(opcode), dimension);
-      TexFetchFields fetch;
-      fetch.opcode = GetOpcode(opcode);
-      fetch.dimension = dimension;
-      const Emitted refused = EmitFetch(fetch);
-      CHECK_FALSE(refused.ok);
-      CHECK(refused.error == "texture fetch of a 3D, stacked or cube texture");
-    }
+  struct Case {
+    u32 dimension;
+    std::string_view function;
+    std::string_view table;
+    std::string_view volume_filters;
+    bool is_cube;
+  };
+  constexpr Case kCases[] = {{2, "3D", "Texture3D", ", uint2(0u, 1u)", false},
+                             {3, "Cube", "TextureCube", "", true}};
+  for (const Case& c : kCases) {
+    CAPTURE(c.dimension);
+    TexFetchFields fetch;
+    fetch.dimension = c.dimension;
+    fetch.destination = 1;
+    fetch.constant = 4;
+    fetch.offset_x = 1;
+    fetch.offset_y = -2;
+    fetch.offset_z = 3;
+    fetch.vol_mag_filter = 0;
+    fetch.vol_min_filter = 1;
+    fetch.register_lod = true;
+    const std::string arguments = std::format(
+        "REX_TEXTURE_FETCH(4), r0.xyz, false, uint3(1u, 4294967294u, 3u), uint4(3u, 3u, 3u, 7u){}, "
+        "true, fetchGradients, true, tfetchLOD, 0u);",
+        c.volume_filters);
+    const std::string quad =
+        std::format("rexGetQuadGradients(asuint(float3(r0.xyz)), iPos.xy, {});", c.is_cube);
+
+    const Emitted texels = EmitFetch(fetch);
+    REQUIRE(texels.ok);
+    CHECK(HasInOrder(texels.text, {quad, std::format("r1.xyzw = tfetch{0}(s4_{1}DescriptorIndex, "
+                                                     "s4_SamplerDescriptorIndex, {2}",
+                                                     c.function, c.table, arguments)}));
+    CHECK_LACKS(texels.text, "_Texture2DDescriptorIndex");
+
+    fetch.opcode = GetOpcode(FetchOpcode::kGetTextureWeights);
+    const Emitted weights = EmitFetch(fetch);
+    REQUIRE(weights.ok);
+    CHECK(HasInOrder(weights.text,
+                     {quad, std::format("r1.xyzw = getWeights{}({}", c.function, arguments)}));
+    CHECK_LACKS(weights.text, "DescriptorIndex");
+
+    fetch.opcode = GetOpcode(FetchOpcode::kGetTextureComputedLOD);
+    const Emitted level = EmitFetch(fetch);
+    REQUIRE(level.ok);
+    CHECK(HasInOrder(
+        level.text,
+        {quad, std::format("getCompTexLOD{}(REX_TEXTURE_FETCH(4), fetchGradients)", c.function)}));
   }
 }
 

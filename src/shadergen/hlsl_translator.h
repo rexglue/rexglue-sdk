@@ -64,23 +64,17 @@ inline constexpr u32 kHLSLTranslatorRevision = 8;
  *   `g_AlphaTestFunction` against `g_AlphaTestReference`.
  * - The macro named by `bool_macro`, which tests a bool by its index in the unified file of 256
  *   bools (vertex 0 to 127, pixel 128 to 255).
- * - The descriptor heaps `g_Texture2DDescriptorHeap`, `g_Texture3DDescriptorHeap`,
- *   `g_TextureCubeDescriptorHeap`, `g_Texture2DArrayDescriptorHeap` and `g_SamplerDescriptorHeap`.
- * - The functions `tfetch2D`, `tfetch3D`, `tfetchCube`, `getWeights2D` and `getWeights3D`. Each
- *   takes the texture and the sampler descriptor index, the `rexTextureFetch` of the fetch
- *   constant that `REX_TEXTURE_FETCH(slot)` loads, the coordinate and the offset of the
- *   instruction in texels. `tfetch3D` and `getWeights3D` read a stacked texture when the data
- *   dimension of the fetch constant is not 3D. The descriptor index of a stacked texture comes
- *   from the 3D table and indexes the 2D array heap, and the layer is the z coordinate times the
- *   layers of the texture plus the z offset, rounded down.
  * - The function `cube`, which returns the console result of the cube operation. The result holds
  *   the T and the S coordinate, twice the major axis and the face. The emitted shaders call the
- *   form with three arguments, which picks the face from the flushed components. `tfetchCube`
- *   takes S plus 1 and T plus 1 over the major axis and the face, as the console fetch does, and
- *   rebuilds the direction from them.
- * - The functions `tfetch2DLod`, `tfetch3DLod` and `tfetchCubeLod`, which sample at an explicit
- *   LOD, and `tfetch2DBias`, `tfetch3DBias` and `tfetchCubeBias`, which add a bias to the computed
- *   LOD. The LOD or the bias is the last argument.
+ *   form with three arguments, which picks the face from the flushed components.
+ * - The functions `tfetch1D`, `tfetch2D`, `tfetch3D` and `tfetchCube`, and `getWeights`,
+ *   `getCompTexLOD` with the same endings, and `getGradients`. They take the `rexTextureFetch` of
+ *   the fetch constant that `REX_TEXTURE_FETCH(slot)` loads and the fields of the instruction as
+ *   literals. A fetch takes the texture and the sampler descriptor index before them. The
+ *   reference header ignores the sampler index. The 3D functions read a stacked texture when the
+ *   data dimension of the fetch constant is not 3D.
+ * - The type `rexGradients` and the functions `rexGetQuadGradients`, which takes the coordinate and
+ *   the position of a pixel, and `rexMakeGradients`, which takes the gradient registers.
  * - The functions `rexMul`, `rexMax`, `rexMin`, `rexMaxNum`, `rexReduceFloatPrecision`, `rexLogc`,
  *   `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc`, `rexRsqf` and `rexAddress`, and `rexAddBits`,
  *   `rexMulBits`, `rexMadBits`, `rexDot2Bits`, `rexDot3Bits`, `rexDot4Bits`,
@@ -114,24 +108,21 @@ inline constexpr u32 kHLSLTranslatorRevision = 8;
  * constant buffer of its stage as one array of 256 registers. A pixel shader with such a read is
  * refused when the vertex and pixel constant buffers have the same register.
  *
- * Texture fetches choose their LOD as Xenia does. A fetch uses the computed LOD when the
- * instruction asks for it and the shader is a pixel shader, adding the instruction's LOD bias.
- * Otherwise it samples at an explicit LOD, which is the LOD register that setTexLOD writes when the
- * instruction uses it, plus the instruction's LOD bias. A vertex shader fetch that asks for the
- * computed LOD leaves the LOD register out. A 1D texture is a 2D texture of height 1,
- * bound in the 2D table and sampled at y = 0.
+ * A texture fetch passes every part of its LOD to the header. A pixel shader fetch with the
+ * computed LOD passes the gradients of its coordinate between the pixels of a quad, computed before
+ * the predicate test of the instruction, or the gradient registers. A vertex shader fetch passes
+ * gradients of 0 or the gradient registers. The LOD and the gradient registers are the locals
+ * `tfetchLOD`, `tfetchGradientH` and `tfetchGradientV`, which hold float bits.
  *
  * The translation refuses a shader that uses memory export, call or return, dynamic
  * register indexing, a write to the edge flag or the kill vertex export, a vertex fetch whose
  * index is not component x of register 0 or that can follow a write to that component, a vertex
  * fetch whose format, sign or integer flag differs from its layout entry, a mini fetch that reads
- * outside the dwords its full fetch reads, a texture fetch with
- * register gradients, unnormalized coordinates or a filter override in the instruction, a texture
- * fetch operation other than tfetch, getWeights and setTexLOD, a vertex element or interpolator
- * the layout lacks or whose usage is not known, or a loop constant with no literal and no loop
- * constant expression. The error
- * names the feature. The texture filters, the anisotropy and the LOD bias of the fetch constant
- * are left to the host samplers.
+ * outside the dwords its full fetch reads, getBCF, getGradients in a vertex shader, getCompTexLOD
+ * without the computed LOD, a texture fetch from a slot past the descriptor tables or the fetch
+ * constants of the layout, a vertex element or interpolator the layout lacks or whose usage is not
+ * known, or a loop constant with no literal and no loop constant expression. The error names the
+ * feature.
  */
 class HLSLShaderTranslator final : public ShaderTranslator {
  public:

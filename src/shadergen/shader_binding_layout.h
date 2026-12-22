@@ -37,7 +37,7 @@ inline constexpr std::string_view kReferenceShaderTextureName = "rexglue_shader_
 
 /**
  * The file name of the HLSL include that `rexglue shadergen` writes from the shared constant
- * table. The reference header includes it.
+ * table. The arithmetic file of the reference header includes it.
  */
 inline constexpr std::string_view kSharedConstantsShaderName = "shared_constants.hlsli";
 
@@ -304,7 +304,7 @@ struct CompareFetchRule {
   u32 register_index = 0;
   /**
    * The HLSL expression of one compare. The text "{texture}" is replaced by the texture
-   * descriptor index of the fetch, "{uv}" by the coordinate of the fetch as a float2 and
+   * descriptor index of the fetch, "{uv}" by the normalized coordinate of the fetch as a float2 and
    * "{ref}" by the component of the other operand. The value is the float result of the compare.
    */
   std::string function;
@@ -362,12 +362,14 @@ struct CompileArguments {
 
 /**
  * Where the generated HLSL finds every input. The translator knows what a shader does and this
- * value names where each input is, so one shader can be built for several hosts. The text of the
- * emitted file includes the header named by `header`, and the names the emitted code expects from
- * it are listed in the Doxygen of HLSLShaderTranslator.
+ * value names where each input is, so one shader can be built for several hosts. The Doxygen of
+ * HLSLShaderTranslator lists the names the emitted code expects from the header.
  */
 struct ShaderBindingLayout {
-  /** The header the emitted file includes. */
+  /**
+   * The header the emitted file includes. With the name of the reference header, a file without
+   * texture instructions includes kReferenceShaderArithmeticName in its place.
+   */
   std::string header = std::string(kReferenceShaderHeaderName);
 
   /**
@@ -400,7 +402,7 @@ struct ShaderBindingLayout {
   /**
    * The size in bytes of one table of descriptor indexes in the shared block. The tables for the
    * 2D, 3D and cube textures and the table for the samplers follow each other from offset 0, each
-   * with one 4 byte slot per fetch constant.
+   * with one 4 byte slot per fetch constant. The reference header reads no sampler index.
    */
   u32 descriptor_table_bytes = 64;
 

@@ -30,12 +30,15 @@ namespace rex::gpu {
  *   which `rexMakeGradients` builds from two gradients.
  * - `rexGetComputedLOD2D` and `rexGetComputedLOD3D` return the result of getCompTexLOD. A cube map
  *   takes the 2D function with the gradients of its face coordinates.
- * - `rexGetTextureLevel2D` returns the mip levels, the filter and the taps of a fetch as a
- *   `rexTextureLevel`. `filters` holds the magnification, the minification, the mip and the
- *   anisotropy filter of the instruction, where 3, 3, 3 and 7 select the fields of the fetch
- *   constant. `registerLOD` is the float bits of the value of setTexLOD. `instructionBias` is the
- *   LOD bias of the instruction in 16ths, in two's complement.
- * - `rexGetWeights2D` returns the result of getWeights. `offset` is the offset of the instruction
+ * - `rexGetTextureLevel` returns the mip levels, the filter and the taps of a fetch as a
+ *   `rexTextureLevel`. The data dimension of the fetch constant selects the axes. `filters` holds
+ * the magnification, the minification, the mip and the anisotropy filter of the instruction, where
+ * 3, 3, 3 and 7 select the fields of the fetch constant. `volumeFilters` holds the magnification
+ * and the minification filter between layers, where 3 selects the field of the fetch constant.
+ * `registerLOD` is the float bits of the value of setTexLOD. `instructionBias` is the LOD bias of
+ * the instruction in 16ths, in two's complement.
+ * - `rexGetWeights2D`, `rexGetWeights3D` and `rexGetWeightsCube` return the result of getWeights.
+ *   `offset` is the offset of the instruction
  *   in halves of a texel, in two's complement.
  *
  * @return The text, inside an include guard of its own. It needs the functions of

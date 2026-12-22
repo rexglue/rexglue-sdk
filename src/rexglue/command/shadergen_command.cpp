@@ -107,8 +107,8 @@ void RegisterShadergen(CLI::App& parent, const CLIContext& ctx, DeferredAction& 
       ->required()
       ->check(CLI::ExistingPath);
   hlsl->add_option("--output", hlsl_options->output,
-                   "The folder that receives one .hlsl file per shader named by hash, "
-                   "rexglue_shader.hlsli and shared_constants.hlsli")
+                   "The folder that receives one .hlsl file per shader named by hash, the files of "
+                   "the reference header and shared_constants.hlsli")
       ->required()
       ->type_name("FOLDER");
   hlsl->add_option("--layout", hlsl_options->layout,
@@ -138,8 +138,8 @@ void RegisterShadergen(CLI::App& parent, const CLIContext& ctx, DeferredAction& 
       ->type_name("FOLDER");
   build
       ->add_option("--emit-hlsl", build_options->emit_hlsl,
-                   "Keep the .hlsl files, rexglue_shader.hlsli and shared_constants.hlsli in this "
-                   "folder")
+                   "Keep the .hlsl files, the files of the reference header and "
+                   "shared_constants.hlsli in this folder")
       ->type_name("FOLDER");
   build
       ->add_option("--layout", build_options->layout,

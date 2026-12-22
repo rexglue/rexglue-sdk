@@ -16,8 +16,8 @@ Every key is optional. A key that is missing keeps its reference value, and a ke
 
 | Key | Default | Meaning |
 |---|---|---|
-| `header` | `rexglue_shader.hlsli` | The file every emitted shader includes. The command serves the reference header as `rexglue_shader.hlsli`. A project header includes it or defines the [names the emitted files use](#names-the-header-provides). |
-| `exact_arithmetic` | `false` | Selects the console arithmetic in both stages. Without it, the emitted arithmetic equals that of the run-time translators. A vertex shader computes sums, products and dot products bit for bit as the console does and reads a denormal compare operand as zero, and a pixel shader computes them with host float operations and compares the host values. With it, a pixel shader computes them bit for bit too and reads a denormal compare operand as zero. Operand absolute value and negation then change the float bits, and the address register, `muls_prev2` and `max4` follow the console rules. |
+| `header` | `rexglue_shader.hlsli` | The header of the emitted shaders. The default is the reference header, which the command serves as [three files](#names-the-header-provides). A project header includes the reference header or defines the names the emitted files use. |
+| `exact_arithmetic` | `false` | Selects the console arithmetic in both stages. Without it, the emitted arithmetic equals that of the run-time translators. A vertex shader computes sums, products and dot products bit for bit as the console does and reads a denormal compare operand as zero, and a pixel shader computes them with host float operations and compares the host values. With it, a pixel shader computes them bit for bit too and reads a denormal compare operand as zero. Operand absolute value and negation then change the float bits, and the address register, `muls_prev2` and `max4` follow the console rules. Texture fetches follow the console rules with both values. |
 | `trim_output` | `true` | Leaves out registers and components nothing reads, constants nothing uses and the temporaries of an instruction that writes one value. The shader computes the same values. `false` emits every instruction as the hardware executes it, for comparing outputs. |
 | `bool_macro` | `BOOL_BIT` | The macro that tests a bool constant by its index in the unified file of 256 bools. Vertex bools are 0 to 127 and pixel bools 128 to 255. |
 | `loop_constant_expression` | empty | The `int4` expression for a loop constant the shader does not define as a literal. `{index}` is replaced by the register index. When empty, a shader that reads such a loop constant is refused. |
@@ -25,7 +25,7 @@ Every key is optional. A key that is missing keeps its reference value, and a ke
 | `half_pixel_offset` | `true` | Adds the half pixel offset at the end of a vertex shader. The offset reads `g_HalfPixelOffset` from the [shared constants](#shared-constants). |
 | `pixel_position_expression` | see `shadergen layout` | The `float4` expression for the register the shader header names for the pixel position. `iPos` and `iFace` are the position and front face inputs. |
 | `shared_push_member`, `shared_block_name`, `shared_cbuffer_register` | `SharedConstants`, `SharedConstants`, `b2, space4` | Where the constants shared by both stages live, which is the push constant member on Vulkan and the block name and register on Direct3D 12. |
-| `descriptor_table_bytes` | `64` | The size in bytes of one table of texture or sampler indexes in the shared block, a multiple of 16 of at least 16. |
+| `descriptor_table_bytes` | `64` | The size in bytes of one table of texture or sampler indexes in the shared block, a multiple of 16 of at least 16. Each fetch constant has one index of 4 bytes in each table. |
 
 The float constants of each stage use a table of three keys:
 
@@ -45,7 +45,7 @@ Each stage has a file of 256 float constants, and the host buffer of each stage 
 
 ## Shared Constants
 
-The shared block holds the values that both stages read. It starts with four tables of texture and sampler indexes, each `descriptor_table_bytes` long. The `[[shared_constant]]` entries place the other values after the tables:
+The shared block holds the values that both stages read. It starts with four tables of `descriptor_table_bytes` each. The first three hold the indexes of the 2D, the 3D and stacked, and the cube [texture views](host-textures.md). The fourth holds sampler indexes for a project header that uses host samplers. The reference header does not read it. The `[[shared_constant]]` entries place the other values after the tables:
 
 ```toml
 [[shared_constant]]
@@ -79,8 +79,11 @@ The reference table holds these values:
 | `g_VertexIndexMin` | `uint` | 312 | single value |
 | `g_VertexIndexMax` | `uint` | 316 | single value |
 | `g_TextureFetchConstants` | `uint4` | 320 | 24 |
+| `g_PointSize` | `uint` | 704 | single value |
+| `g_PointSizeMin` | `uint` | 708 | single value |
+| `g_PointSizeMax` | `uint` | 712 | single value |
 
-A table in the file replaces the whole reference table. The reference header reads `g_BooleansArray`, `g_AlphaTestReference` and `g_AlphaTestFunction`. A vertex shader with `half_pixel_offset` reads `g_HalfPixelOffset`, and a vertex shader that uses r0, fetches a vertex or runs with `trim_output = false` reads the three [vertex index](#vertex-index) values. A shader with a texture fetch reads `g_TextureFetchConstants`, which holds the six words of each texture fetch constant in register order, words 6n to 6n + 5 for fetch constant n. The host copies them from the fetch constant registers of the draw. The command refuses a shader that reads a value the table lacks.
+A table in the file replaces the whole reference table. The reference header reads `g_BooleansArray`, `g_AlphaTestReference` and `g_AlphaTestFunction`. A vertex shader with `half_pixel_offset` reads `g_HalfPixelOffset`, and a vertex shader that uses r0, fetches a vertex or runs with `trim_output = false` reads the three [vertex index](#vertex-index) values. Every vertex shader reads `g_PointSize`, and one that writes a point size reads `g_PointSizeMin` and `g_PointSizeMax`. See [Point Size](#point-size). A shader with a texture instruction that takes a fetch constant reads `g_TextureFetchConstants`, which holds the six words of each texture fetch constant in register order, words 6n to 6n + 5 for fetch constant n. The host copies them from the fetch constant registers of the draw. The command refuses a shader that reads a value the table lacks.
 
 The command refuses a table with an entry that
 
@@ -96,8 +99,8 @@ The message gives the name of the entry.
 
 The command writes two files from the table, one for the shaders and one for the host code:
 
-- `shared_constants.hlsli`, which the reference header includes. `shadergen hlsl` writes it beside the reference header, and `shadergen build` serves it to DXC. On Vulkan it reads each value from the address in `g_PushConstants`. On Direct3D 12 it defines `REX_SHARED_CONSTANT_MEMBERS`, the members that each shader places in its shared constant buffer. When the table holds `g_TextureFetchConstants`, it defines `REX_TEXTURE_FETCH_WORD(slot, word)` on both targets, which reads one word of a texture fetch constant.
-- `shared_constants.h`, which `shadergen build` writes to its output folder. It declares the struct `rex::shader::SharedConstants` with each value at its offset, checked with `static_assert`, and a constant `k<Usage><Index>Location` with the location of each entry of the [`[[vertex_input]]`](#vertex-inputs) table, such as `kPosition0Location`, and the constants of its [host format](#host-attributes). A project includes it by its path from the project folder, such as `generated/shaders/shared_constants.h`.
+- `shared_constants.hlsli`, which the arithmetic file of the reference header includes. `shadergen hlsl` writes it beside the reference header, and `shadergen build` serves it to DXC. On Vulkan it reads each value from the address in `g_PushConstants`. On Direct3D 12 it defines `REX_SHARED_CONSTANT_MEMBERS`, the members that each shader places in its shared constant buffer. When the table holds `g_TextureFetchConstants`, it defines `REX_TEXTURE_FETCH_WORD(slot, word)` on both targets, which reads one word of a texture fetch constant.
+- `shared_constants.h`, which `shadergen build` writes to its output folder. It declares the struct `rex::shader::SharedConstants` with each value at its offset, checked with `static_assert`, and a constant `k<Usage><Index>Location` with the location of each entry of the [`[[vertex_input]]`](#vertex-inputs) table, such as `kPosition0Location`, and the constants of its [host format](#host-attributes). When the table holds `g_TextureFetchConstants`, it declares `kTextureViews`, the [host view of each texture format](host-textures.md#view-formats). A project includes it by its path from the project folder, such as `generated/shaders/shared_constants.h`.
 
 ## Alpha Test
 
@@ -252,6 +255,18 @@ centroid = true
 
 A table in the file replaces the whole reference table.
 
+### Point Size
+
+Every vertex shader has a point size as an output after the interpolators. It is the builtin `PointSize` on Vulkan and the output `PSIZE` on Direct3D 12, in pixels. The host copies three values from the registers of the draw, each in 1/8 pixel:
+
+| Value | Register field |
+|---|---|
+| `g_PointSize` | The width of `PA_SU_POINT_SIZE`. A shader that writes no point size gives this size with no limits. |
+| `g_PointSizeMin` | The minimum of `PA_SU_POINT_MINMAX`. |
+| `g_PointSizeMax` | The maximum of `PA_SU_POINT_MINMAX`. |
+
+A size the shader writes is limited to the range from `g_PointSizeMin` to `g_PointSizeMax`. Direct3D 12 draws every point as one pixel, and the host expands the points of a draw that needs a larger size.
+
 ## Look Rules
 
 A project changes how its shaders look by naming a function in its own HLSL header and telling the layout where to call it. The rules are keys of the layout file. The tool loads no code of the project.
@@ -271,14 +286,14 @@ function = "shadowCompare({texture}, {uv}, {ref})"
 |---|---|---|
 | `shaders` | required | The hashes of the shaders the rule applies to, in hexadecimal as `shadergen info` prints them, with or without `0x`. |
 | `register` | required | The index of the temporary register the texture fetch writes, as `shadergen disasm` prints it, such as 1 for `r1`. |
-| `function` | required | The expression of one compare, with a float result. `{texture}` is the texture descriptor index of the fetch, `{uv}` the coordinate of the fetch as a `float2`, and `{ref}` the component of the other operand. |
+| `function` | required | The expression of one compare, with a float result. `{texture}` is the index of the fetched view in `g_Texture2DDescriptorHeap`, whose texels are [unsigned integers](host-textures.md), `{uv}` the coordinate of the fetch as a `float2`, and `{ref}` the component of the other operand. |
 | `allow_unused` | `false` | Accepts a run in which the rule rewrites nothing. |
 
 Two rules for the same register that list the same shader are an error.
 
 The back end follows the fetches and the compares of one listed shader in program order:
 
-- A 2D fetch stores its coordinate when it writes the register of the rule, is not predicated, has a zero offset and stores the x component of the result in that register. The component of the register now holds a tap.
+- A 2D fetch stores its coordinate when it writes the register of the rule, is not predicated, has a zero offset and a normalized coordinate, and stores the x component of the result in that register. The component of the register now holds a tap.
 - A fetch stores the condition it ran under, which is none for an unconditional exec block, or the bool constant and its polarity for a conditional one. A fetch in a block under the predicate stores no tap, because the predicate changes while the shader runs.
 - Any other write to a component of that register forgets the tap. A label, a jump, a loop start and a loop end forget every tap, because the tap is not stored on every path that reaches the compare.
 - A compare uses a tap when the tap has no condition, or when the block of the compare has the same bool constant and polarity as the block of the fetch. Otherwise the compare is emitted as it is, and the tap stays for a later block.
@@ -291,7 +306,10 @@ A compare of one tap in the fifth sample reads:
 
 ```hlsl
 compareUV0[4] = r0.xy;
-r1.x = tfetch2D(ShadowMap_Texture2DDescriptorIndex, ShadowMap_SamplerDescriptorIndex, REX_TEXTURE_FETCH(0), r0.xy, float2(0.0, 0.0)).x;
+{
+	rexGradients fetchGradients = rexGetQuadGradients(asuint(float3(r0.xy, 0.0)), iPos.xy, false);
+	r1.x = tfetch2D(ShadowMap_Texture2DDescriptorIndex, ShadowMap_SamplerDescriptorIndex, REX_TEXTURE_FETCH(0), r0.xy, false, uint2(0u, 0u), uint4(3u, 3u, 3u, 7u), true, fetchGradients, false, 0u, 0u).x;
+}
 ...
 v = float4(shadowCompare(ShadowMap_Texture2DDescriptorIndex, compareUV0[4], r3.x), 0.0, 0.0, 0.0);
 ```
@@ -376,28 +394,45 @@ The hashes and registers a rule needs come from `shadergen info` and `shadergen 
 
 ## Names the Header Provides
 
-The emitted files rely on these names, and the reference header defines all of them:
+The reference header is three files:
+
+| File | Content |
+|---|---|
+| `rexglue_shader_arithmetic.hlsli` | The constants, the alpha test and the arithmetic functions |
+| `rexglue_shader_texture.hlsli` | The descriptor heaps and the texture functions |
+| `rexglue_shader.hlsli` | Includes the other two |
+
+With the default `header`, a shader without texture instructions includes the arithmetic file alone and compiles faster. A project header can include the arithmetic file and define the names of the texture file itself, to fetch textures with host samplers.
+
+The emitted files rely on these names of the arithmetic file:
 
 - `REX_FLT_MAX`.
 - For Vulkan, `g_PushConstants` with one 64 bit address member for each push member, declared before the header includes `shared_constants.hlsli`.
-- The values of the [shared constants](#shared-constants), through `shared_constants.hlsli`. A project header that replaces the reference header includes that file itself.
+- The values of the [shared constants](#shared-constants), through `shared_constants.hlsli`. A project header that replaces the arithmetic file includes `shared_constants.hlsli` itself.
 - `g_Booleans(word)` and the macro named by `bool_macro`, `BOOL_BIT` in the reference header.
 - `rexAlphaTest(alpha)`, which runs the [alpha test](#alpha-test).
-- The descriptor heaps `g_Texture2DDescriptorHeap`, `g_Texture3DDescriptorHeap`, `g_TextureCubeDescriptorHeap`, `g_Texture2DArrayDescriptorHeap` and `g_SamplerDescriptorHeap`, and the functions `getTexture2DDimensions`, `getTexture3DDimensions`, `getTexture2DArrayDimensions` and `getTextureCubeDimensions`.
-- `REX_TEXTURE_FETCH(slot)`, which loads the six words of a texture fetch constant.
-- `tfetch2D`, `tfetch3D`, `tfetchCube`, `getWeights2D`, `getWeights3D` and `cube`. Each fetch function takes the texture fetch constant that `REX_TEXTURE_FETCH(slot)` loads after the sampler index.
 - `rexAddress`, which limits a rounded value to -256 to 256 and turns it into the address register.
-- The arithmetic functions the emitted shaders call. A project header that replaces the reference header defines them.
+- `rexPointSizeEighths`, which takes the bits of a [point size](#point-size) and its two limits and returns the size in 1/8 pixel.
+- `cube`, which returns the console result, the two face coordinates, twice the major axis and the face index. The emitted shaders call the form `cube(value, compare, twice)`, which picks the face from `compare`, the components after the flush, and takes the coordinates and twice the major axis from `value` and `twice`.
+- The arithmetic functions the emitted shaders call:
   - `rexMul`, `rexMax`, `rexMin` and `rexMaxNum`
   - `rexLogc`, `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc`, `rexRsqf` and `rexReduceFloatPrecision`
   - `rexAddBits`, `rexMulBits`, `rexMadBits`, `rexDot2Bits`, `rexDot3Bits` and `rexDot4Bits`, which take and return the bits of floats as `uint`
   - `rexFloat16DecodeBits`, which turns the bits of a 16 bit float into the bits of a 32 bit float as the console does
   - `rexFlushBits` and `rexFlush`, which turn a denormal into a zero of the same sign as the console does before a compare
-- `tfetch2DLod`, `tfetch3DLod` and `tfetchCubeLod`, which take an explicit LOD as their last argument, and `tfetch2DBias`, `tfetch3DBias` and `tfetchCubeBias`, which take a bias of the computed LOD. See [Texture LOD](#texture-lod).
 
-`cube` returns the console result, the two face coordinates, twice the major axis and the face index, and `tfetchCube` rebuilds the direction from them. The emitted shaders call the form `cube(value, compare, twice)`, which picks the face from `compare`, the components after the flush, and takes the coordinates and twice the major axis from `value` and `twice`. A shader can change the coordinates between the two, as on the console.
+A shader with texture instructions relies on these names too:
 
-A 3D fetch reads a stacked texture unless the dimension field of its texture fetch constant states a 3D texture. It then reads `g_Texture2DArrayDescriptorHeap` at the slot of the 3D table and takes the layer that holds the coordinate, with no blend to the next layer. On Vulkan that heap is binding 1 of set 1, so the shaders use four descriptor sets. The shader applies no wrap mode or border across layers, so the host refuses a stacked texture whose fetch constant asks for one.
+- `REX_TEXTURE_FETCH(slot)`, which loads the six words of a texture fetch constant.
+- `tfetch1D`, `tfetch2D`, `tfetch3D` and `tfetchCube`, which take the texture index, the sampler index, the fetch constant, the coordinate and the fields of the instruction.
+- `getWeights1D`, `getWeights2D`, `getWeights3D` and `getWeightsCube`, which take the same arguments without the two indexes.
+- `getCompTexLOD1D`, `getCompTexLOD2D`, `getCompTexLOD3D` and `getCompTexLODCube`.
+- `getGradients`.
+- The type `rexGradients`, which holds the gradients for a [texture LOD](#texture-lod), and the functions `rexGetQuadGradients` and `rexMakeGradients`, which return one.
+
+The 3D functions read stacked and 3D textures. A fetch whose instruction and fetch constant have different dimensions returns 0. The texture functions sample with integer steps, and no host sampler takes part. [Host Textures](host-textures.md) documents the views they read.
+
+A shader of a project can call the texture functions. The texture index must be the same for every vertex or pixel of a draw.
 
 ## Control Flow
 
@@ -409,18 +444,25 @@ A loop runs the count held in the low byte of its loop constant. The second byte
 
 ## Texture LOD
 
-A texture fetch picks its LOD as Xenia does:
+The shader computes the LOD of a texture fetch in the steps of the console. The LOD is the sum of the parts that the instruction selects:
 
-- A pixel shader fetch that uses the computed LOD calls `tfetch2D`, `tfetch3D` or `tfetchCube`. When the fetch uses the LOD register too or has a LOD bias, it calls the `Bias` form with their sum.
-- Any other fetch, which is every vertex shader fetch and a fetch with `UseComputedLOD=false`, calls the `Lod` form. The LOD is the LOD register when the fetch uses it, plus the LOD bias of the instruction, or 0. A vertex shader fetch with `UseComputedLOD` leaves the LOD register out, as Xenia does.
-- `setTexLOD` writes the LOD register, a float named `tfetchLOD` that starts at 0.
-- The LOD bias of the fetch constant is left to the host sampler.
+| Part | Used by |
+|---|---|
+| The LOD of the coordinate gradients between neighboring pixels | A pixel shader fetch with `UseComputedLOD` and without `UseRegisterGradients` |
+| The LOD of the gradient registers | A fetch with `UseComputedLOD` and `UseRegisterGradients` |
+| The LOD register | A fetch with `UseRegisterLOD` |
+| The LOD bias of the instruction | Every fetch |
+| The LOD bias of the fetch constant | Every fetch |
 
-A 1D texture is a 2D texture of height 1, as Xenia binds it. Its fetch reads the 2D descriptor table at the coordinate `float2(x, 0.0)`, and its weights are along x only.
+The mip level limits of the fetch constant and the level count of the host view then limit the LOD. The clamp modes come from the fetch constant. Each filter and the anisotropy come from the instruction when it sets them, and from the fetch constant otherwise.
+
+- `setTexLOD` writes the LOD register, and `setGradientH` and `setGradientV` write the gradient registers. Each register keeps its value until the end of the vertex or pixel. The LOD register starts at 0 and the gradient registers at 131008.
+- A vertex shader has no neighboring pixels. The gradients of its fetches with `UseComputedLOD` are 0 unless the instruction uses the gradient registers.
+- A pixel shader computes the gradients before the predicate test of the fetch. In a block under a predicate, or in a loop or jump that differs between neighboring pixels, a neighbor can hold another coordinate and the LOD is undefined.
 
 ## Host Requirements
 
-On Vulkan the shaders read the stage constants and the shared block through the 64 bit addresses in `g_PushConstants`, and index the descriptor heaps with indexes from the shared block. The device needs the buffer device address and descriptor indexing features, with runtime descriptor arrays in four descriptor sets. On Direct3D 12 the shaders index the descriptor heaps as unbounded tables in spaces 0 to 4.
+On Vulkan the shaders read the stage constants and the shared block through the 64 bit addresses in `g_PushConstants`, and index the descriptor heaps with indexes from the shared block. The device needs the buffer device address and descriptor indexing features, with runtime descriptor arrays in three descriptor sets. On Direct3D 12 the shaders index the descriptor heaps as unbounded tables in spaces 0, 1, 2 and 4. [Host Textures](host-textures.md#descriptor-tables) lists the tables.
 
 ## What the Back End Does Not Translate
 
@@ -428,19 +470,19 @@ The command refuses a shader that uses
 
 - memory export, call or return
 - dynamic register indexing
-- a texture fetch with register gradients, unnormalized coordinates or a filter in the instruction
-- a fetch operation other than `tfetch`, `getWeights` and `setTexLOD`, or `getWeights` on a cube texture
+- `getBCF`, `getGradients` in a vertex shader, or `getCompTexLOD` without `UseComputedLOD`
 - a texture fetch from a fetch constant past the end of the descriptor tables, 16 and above with the default `descriptor_table_bytes`
 - a texture fetch when the table has no `g_TextureFetchConstants` entry, or from a fetch constant past its rows
 - a loop constant with no literal and no `loop_constant_expression`
 - a write to the edge flag or kill vertex export
+- a mini vertex fetch that reads outside the dwords its full fetch reads
 - a vertex fetch the [vertex index](#vertex-index) rules or the [host attributes](#host-attributes) refuse, or a vertex fetch with no vertex element in the container
 - a vertex element or interpolator with a usage the container does not name
 - an ALU operand from a fetch constant
 - two constants the shader uses that overlap without one holding the other
 - a relative constant read in a pixel shader that the [constant blocks](#keys) do not allow
 
-The refusal names the feature. Texture filters and anisotropy of the fetch constant are left to the host samplers.
+The refusal names the feature.
 
 The emitted shaders have no path for draw state the console applies outside the shader. The host refuses a draw that uses one of these:
 

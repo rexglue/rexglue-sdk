@@ -37,7 +37,7 @@ struct HLSLStageDraw {
   rex::u32 alpha_test_function = 7;
   /** The dwords of fetch constant 0. */
   std::array<rex::u32, 6> fetch_constant = {};
-  /** The descriptor index of the 2D texture of fetch constant 0. */
+  /** The descriptor index of the texture of fetch constant 0 in every texture table. */
   rex::u32 texture = 0;
 };
 
@@ -327,7 +327,11 @@ class HLSLStageRunner {
     shared.Set(rex::xenos::kTextureFetchConstantsName,
                Bits4{words[0], words[1], words[2], words[3]}, 0);
     shared.Set(rex::xenos::kTextureFetchConstantsName, Bits4{words[4], words[5], 0, 0}, 1);
-    shared.SetDescriptorIndex(HLSLDescriptorTable::kTexture2D, 0, draw.texture);
+    for (const HLSLDescriptorTable table :
+         {HLSLDescriptorTable::kTexture2D, HLSLDescriptorTable::kTexture3D,
+          HLSLDescriptorTable::kTextureCube}) {
+      shared.SetDescriptorIndex(table, 0, draw.texture);
+    }
     return shared.GetBytes();
   }
 

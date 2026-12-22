@@ -911,13 +911,16 @@ TexFetchFields GetInstruction(const LODFetch& item) {
   fields.opcode = static_cast<u32>(item.is_weights          ? FetchOpcode::kGetTextureWeights
                                    : item.is_computed_level ? FetchOpcode::kGetTextureComputedLOD
                                                             : FetchOpcode::kTextureFetch);
-  fields.dimension = (item.constant[5] >> 9) & 3;
+  const u32 dimension = (item.constant[5] >> 9) & 3;
+  // The instruction of a stacked texture is the one of a 3D texture.
+  fields.dimension = item.is_3d && dimension == 1 ? 2 : dimension;
   fields.unnormalized = item.is_unnormalized;
   fields.computed_lod = item.has_computed_lod;
   fields.register_lod = item.has_register_lod;
   fields.register_gradients = true;
   fields.offset_x = static_cast<rex::i32>(item.offset[0]);
   fields.offset_y = static_cast<rex::i32>(item.offset[1]);
+  fields.offset_z = static_cast<rex::i32>(item.offset[2]);
   fields.lod_bias = static_cast<rex::i32>(item.lod_bias);
   if (fields.dimension == 0 && !item.is_weights) {
     fields.mag_filter = item.filters[0];
@@ -937,6 +940,8 @@ std::array<u32, 6> GetFetchConstant(const LODFetch& item, const TexFetchFields& 
   }
   constant[3] &= ~(u32{0x1FF} << 19);
   constant[3] |= filters[0] << 19 | filters[1] << 21 | filters[2] << 23 | filters[3] << 25;
+  constant[4] &= ~u32{3};
+  constant[4] |= item.volume_filters[0] | item.volume_filters[1] << 1;
   return constant;
 }
 
@@ -1010,9 +1015,9 @@ void CheckTranslatedBatch(FetchBatch& batch) {
         selectors.fill({kOne, kOne, kOne, kOne});
         selectors[position / 4][position % 4] = 0;
         HLSLStageDraw& draw = draws.emplace_back();
-        draw.constants = {FromBits({item.coordinate[0], item.coordinate[1], 0, 0}),
-                          FromBits({item.horizontal[0], item.horizontal[1], 0, 0}),
-                          FromBits({item.vertical[0], item.vertical[1], 0, 0}),
+        draw.constants = {FromBits({item.coordinate[0], item.coordinate[1], item.coordinate[2], 0}),
+                          FromBits({item.horizontal[0], item.horizontal[1], item.horizontal[2], 0}),
+                          FromBits({item.vertical[0], item.vertical[1], item.vertical[2], 0}),
                           FromBits({item.register_lod, 0, 0, 0}),
                           FromBits(selectors[0]),
                           FromBits(selectors[1])};
@@ -1324,6 +1329,77 @@ REX_TEST_CASE(
   AddFilterFetches(batch, "T-FILTER.32_FLOAT.txt", TextureFormat::k_32_FLOAT,
                    TextureFormat::k_32_FLOAT, textures, first_descriptor);
   CheckTranslatedBatch(batch);
+}
+
+REX_TEST_CASE(
+    "T-CUBEEDGE, T-CUBEFACE and T-LAYERS the cube, stacked and 3D fetches of a translated shader "
+    "equal the console",
+    "[gpu]") {
+  FetchBatch batch;
+  AddCubeFetches(batch);
+  AddCubeWeights(batch);
+  const u32 first_descriptor = AddLayerTextures(batch);
+  AddLayerFetches(batch, "T-LAYERS.txt", first_descriptor);
+  AddLayerFetches(batch, "T-LAYERS-BORDER.txt", first_descriptor);
+  AddUnnormalizedLayerFetches(batch, "T-UNNORM.layers.txt", DataDimension::k2DOrStacked, true);
+  AddLayerWeights(batch);
+  CheckTranslatedBatch(batch);
+}
+
+REX_TEST_CASE(
+    "A translated fetch returns 0 for a fetch constant of another dimension than its instruction",
+    "[gpu]") {
+  using rex::xenos::ucode::FetchOpcode;
+  constexpr u32 kSize = 8;
+  constexpr u32 kOne = std::bit_cast<u32>(1.0f);
+  HLSLStageRunner runner(true);
+  const std::vector<u32> words(size_t{kSize} * kSize, 0xFFFFFFFF);
+  runner.SetTextures({MakeTexture(0, kSize, kSize, 1, {&words, 1})});
+  for (const FetchOpcode opcode : {FetchOpcode::kTextureFetch, FetchOpcode::kGetTextureWeights,
+                                   FetchOpcode::kGetTextureComputedLOD}) {
+    // Dimension 2 of an instruction reads a stacked and a 3D texture.
+    std::vector<std::array<u32, 3>> instructions;
+    std::vector<HLSLStageDraw> draws;
+    std::vector<bool> has_texel;
+    for (u32 dimension = 0; dimension < 4; ++dimension) {
+      TexFetchFields fields;
+      fields.opcode = static_cast<u32>(opcode);
+      fields.dimension = dimension;
+      fields.destination = 4;
+      fields.register_gradients = true;
+      fields.predicated = true;
+      fields.predicate_condition = true;
+      instructions.push_back(shader_test::Encode(fields));
+      for (u32 constant_dimension = 0; constant_dimension < 4; ++constant_dimension) {
+        const bool is_match = dimension == constant_dimension;
+        // The texture is a 2D one.
+        if ((is_match && dimension != 1) || (dimension == 2 && constant_dimension == 1)) {
+          continue;
+        }
+        Bits4 selectors = {kOne, kOne, kOne, kOne};
+        selectors[dimension] = 0;
+        HLSLStageDraw& draw = draws.emplace_back();
+        draw.constants = {Float4{0.3f, 0.3f, 0.3f, 0.0f},
+                          Float4{0.3f, 0.3f, 0.3f, 0.0f},
+                          Float4{0.3f, 0.3f, 0.3f, 0.0f},
+                          Float4{},
+                          FromBits(selectors),
+                          Float4{1.0f, 1.0f, 1.0f, 1.0f}};
+        draw.fetch_constant = MakeLayerConstant(rex::xenos::TextureFormat::k_8_8_8_8,
+                                                static_cast<DataDimension>(constant_dimension),
+                                                {kSize, kSize, 1}, {2, 2, 2});
+        // Linear filters.
+        draw.fetch_constant[3] |= 1 << 19 | 1 << 21;
+        has_texel.push_back(is_match);
+      }
+    }
+    const std::vector<Bits4> pixels = runner.RunPixel(MakeFetchProgram(instructions), draws);
+    REQUIRE(pixels.size() == has_texel.size());
+    for (size_t i = 0; i < pixels.size(); ++i) {
+      CAPTURE(static_cast<u32>(opcode), i);
+      CHECK((pixels[i] != Bits4{}) == has_texel[i]);
+    }
+  }
 }
 
 REX_TEST_CASE(
