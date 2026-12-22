@@ -16,19 +16,25 @@
 #include <format>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_approx.hpp>
 
 #include <rex/bit.h>
+#include <rex/settings_registry.h>
 #include <rex/types.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/register.h>
 #include <rex/xenos/state.h>
+#include <rex/xenos/ucode.h>
 
 #include "d3d12_warp_draw.h"
+#include "dxbc_translate_fixture.h"
 #include "gpu/xenos/d3d12/builtin_geometry_shader.h"
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/xenos_settings.h"
+#include "ucode_corpus.h"
 
 namespace {
 
@@ -48,6 +54,11 @@ namespace reg = rex::xenos::reg;
 constexpr u32 kTargetSize = 8;
 /** The clear value, which no draw stores. */
 constexpr f32 kUncovered = 1.0f;
+
+struct XenosOwner : rex::gpu::XenosSettings {
+  XenosOwner() { REQUIRE(REX_SETTINGS().Register(*this)); }
+  ~XenosOwner() { REX_SETTINGS().Unregister(*this); }
+};
 
 template <typename T>
 void Write(RegisterFile& regs, const T& value) {
@@ -160,5 +171,38 @@ REX_TEST_CASE("A positive float24 polygon offset is added to the stored depth", 
       CHECK(depths[2 * kTargetSize + 2] * 2.0f ==
             Catch::Approx(std::min(depth + offset, 1.0f)).epsilon(0.0).margin(0x1p-21));
     }
+  }
+}
+
+REX_TEST_CASE("DXBC rounds exported float24 depth like the CPU conversion", "[gpu]") {
+  namespace corpus = rex::test::ucode_corpus_detail;
+  namespace ucode = rex::xenos::ucode;
+  using Modification = rex::gpu::DXBCShaderTranslator::Modification;
+  REQUIRE_WARP(device);
+  XenosOwner settings;
+  // max oDepth.x, c0, c0.
+  const std::vector<u32> words = corpus::AssembleExecs({corpus::Alu(
+      ucode::AluVectorOpcode::kMax, std::to_underlying(ucode::ExportRegister::kPSDepth), true,
+      0b0001, {0, false}, {0, false}, {0, true})});
+  WARPDepthDraw draw;
+  draw.vertex_shader = CompileCorners(0.5f, 0);
+  if (draw.vertex_shader.empty()) {
+    SKIP("No shader compiler");
+  }
+  draw.pixel_shader = rex::test::TranslateDXBC(
+      words, rex::xenos::ShaderType::kPixel, false, settings,
+      rex::gpu::GraphicsProvider::GPUVendorID::kNvidia, [](Modification& modification) {
+        modification.pixel.interpolator_mask = 0;
+        modification.pixel.depth_stencil_mode = Modification::DepthStencilMode::kFloat24Rounding;
+      });
+  // Ties above even and odd values, their neighbors, denormal 20e4 values and 1.
+  for (const u32 depth :
+       {0x3F000003u, 0x3F000004u, 0x3F000005u, 0x3F00000Cu, 0x3E028284u, 0x3B008084u, 0x38BC6FE4u,
+        0x37FDE010u, 0x37FDE030u, 0x3F7FFFFCu, 0x3F800000u}) {
+    CAPTURE(depth);
+    draw.constants[0] = {std::bit_cast<f32>(depth), 0.0f, 0.0f, 0.0f};
+    const std::vector<f32> depths = device.RunDepth(draw, kTargetSize, kTargetSize);
+    CHECK(depths[2 * kTargetSize + 2] * 2.0f ==
+          rex::xenos::Float20e4To32(rex::xenos::Float32To20e4(std::bit_cast<f32>(depth), true)));
   }
 }

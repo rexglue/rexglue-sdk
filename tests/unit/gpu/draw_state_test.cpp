@@ -673,6 +673,35 @@ REX_TEST_CASE("The D3D10 depth bias rounds the offset and converts the slope to 
   CHECK(bias.slope_scaled == 0.0f);
 }
 
+REX_TEST_CASE("20e4 depth rounds halfway values up", "[gpu]") {
+  struct Case {
+    rex::u32 depth;
+    rex::u32 rounded;
+    rex::u32 cut;
+  };
+  // Depth that pixel shaders exported on the GPU, with the value it stored.
+  constexpr Case kCases[] = {
+      {0x37FDE010, 0x07EF01, 0x07EF00}, {0x38BC6FE4, 0x178DFD, 0x178DFC},
+      {0x3B008084, 0x601011, 0x601010}, {0x3C1FEDD4, 0x83FDBB, 0x83FDBA},
+      {0x3E028284, 0xC05051, 0xC05050}, {0x3F590E44, 0xEB21C9, 0xEB21C8},
+      {0x3F800000, 0xF00000, 0xF00000}, {0x00800000, 0x000000, 0x000000},
+  };
+  for (const Case& test : kCases) {
+    CAPTURE(test.depth);
+    const float depth = std::bit_cast<float>(test.depth);
+    CHECK(rex::xenos::Float32To20e4(depth, true) == test.rounded);
+    CHECK(rex::xenos::Float32To20e4(depth, false) == test.cut);
+  }
+  // Around a tie, with an odd and an even value below it.
+  for (const rex::u32 base : {0x3F000000u, 0x3F000008u}) {
+    CAPTURE(base);
+    const rex::u32 cut = rex::xenos::Float32To20e4(std::bit_cast<float>(base), true);
+    CHECK(rex::xenos::Float32To20e4(std::bit_cast<float>(base + 3), true) == cut);
+    CHECK(rex::xenos::Float32To20e4(std::bit_cast<float>(base + 4), true) == cut + 1);
+    CHECK(rex::xenos::Float32To20e4(std::bit_cast<float>(base + 5), true) == cut + 1);
+  }
+}
+
 REX_TEST_CASE("Positive float24 polygon offsets move the viewport in place of the constant bias",
               "[gpu][draw_state]") {
   using rex::xenos::DepthRenderTargetFormat;

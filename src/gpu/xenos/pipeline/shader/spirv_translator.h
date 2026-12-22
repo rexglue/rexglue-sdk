@@ -618,16 +618,16 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id Float16x2ExtendedRangeToFloat32x2(spv::Id packed_uint);
   /**
    * Converts a depth value clamped to [0, 2) to 20e4 float with zeros in bits 24:31, rounding to
-   * nearest even or towards zero.
+   * nearest with ties up or towards zero.
    *
    * @param f32_scalar Clamped 32 bit float scalar.
-   * @param round_to_nearest_even True to round to nearest even, false to round towards zero.
+   * @param round_half_up True to round to nearest with ties up, false to round towards zero.
    * @param remap_from_0_to_0_5 True when the input range 0...1 is pre remapped to 0...0.5.
    * @param ext_inst_glsl_std_450 ID of the imported GLSL.std.450 instruction set.
    * @return ID of the 20e4 value as a uint.
    */
   static spv::Id PreClampedDepthTo20e4(SPIRVBuilder& builder, spv::Id f32_scalar,
-                                       bool round_to_nearest_even, bool remap_from_0_to_0_5,
+                                       bool round_half_up, bool remap_from_0_to_0_5,
                                        spv::Id ext_inst_glsl_std_450);
   /**
    * Converts the 20e4 number in bits [f24_shift, f24_shift + 24) to a 32 bit float.

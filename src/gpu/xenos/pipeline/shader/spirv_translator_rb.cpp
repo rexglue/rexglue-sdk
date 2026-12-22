@@ -201,8 +201,7 @@ spv::Id SPIRVShaderTranslator::Float16x2ExtendedRangeToFloat32x2(spv::Id packed_
 }
 
 spv::Id SPIRVShaderTranslator::PreClampedDepthTo20e4(SPIRVBuilder& builder, spv::Id f32_scalar,
-                                                     bool round_to_nearest_even,
-                                                     bool remap_from_0_to_0_5,
+                                                     bool round_half_up, bool remap_from_0_to_0_5,
                                                      spv::Id ext_inst_glsl_std_450) {
   u32 remap_bias = static_cast<u32>(remap_from_0_to_0_5);
 
@@ -257,12 +256,9 @@ spv::Id SPIRVShaderTranslator::PreClampedDepthTo20e4(SPIRVBuilder& builder, spv:
                           builder.makeUintConstant(0x38800000 - (remap_bias << 23))),
       denormal_biased_f32, normal_biased_f32);
 
-  if (round_to_nearest_even) {
-    biased_f32 = builder.createBinOp(
-        spv::OpIAdd, type_uint,
-        builder.createBinOp(spv::OpIAdd, type_uint, biased_f32, builder.makeUintConstant(3)),
-        builder.createTriOp(spv::OpBitFieldUExtract, type_uint, biased_f32,
-                            builder.makeUintConstant(3), builder.makeUintConstant(1)));
+  if (round_half_up) {
+    biased_f32 =
+        builder.createBinOp(spv::OpIAdd, type_uint, biased_f32, builder.makeUintConstant(4));
   }
   return builder.createTriOp(spv::OpBitFieldUExtract, type_uint, biased_f32,
                              builder.makeUintConstant(3), builder.makeUintConstant(24));

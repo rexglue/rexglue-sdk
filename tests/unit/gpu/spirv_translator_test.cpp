@@ -2019,7 +2019,7 @@ bool FragDepthSelectsHalf(const std::vector<u32>& words) {
 
 }  // namespace
 
-REX_TEST_CASE("Host render targets halve an exported float24 depth as the viewport does", "[gpu]") {
+REX_TEST_CASE("Host render targets convert an exported float24 depth", "[gpu]") {
   // max oDepth.x, r0, r0.
   constexpr u32 kDepth = std::to_underlying(rex::xenos::ucode::ExportRegister::kPSDepth);
   std::array<u32, 6> ucode{};
@@ -2028,6 +2028,21 @@ REX_TEST_CASE("Host render targets halve an exported float24 depth as the viewpo
   ucode[3] = kDepth | (1 << 15) | (0b0001 << 16);
   ucode[5] = (kMax << 24) | (u32{0b111} << 29);
   CHECK(FragDepthSelectsHalf(Translate(ucode)));
+
+  // Rounding to the nearest value, ties up, adds half a step before the cut.
+  using Modification = rex::gpu::SPIRVShaderTranslator::Modification;
+  const auto translate = [&ucode](Modification::DepthStencilMode mode) {
+    rex::test::SPIRVTranslateOptions options;
+    options.edit_modification = [mode](Modification& modification) {
+      modification.pixel.depth_stencil_mode = mode;
+    };
+    return rex::test::TranslateSPIRV(ucode, options);
+  };
+  const std::vector<u32> rounding = translate(Modification::DepthStencilMode::kFloat24Rounding);
+  const std::vector<u32> cutting = translate(Modification::DepthStencilMode::kFloat24Truncating);
+  CHECK(CountOpcode(rounding, spv::OpIAdd) == CountOpcode(cutting, spv::OpIAdd) + 1);
+  CHECK(CountOpcode(rounding, spv::OpBitFieldUExtract) ==
+        CountOpcode(cutting, spv::OpBitFieldUExtract));
 }
 
 namespace {

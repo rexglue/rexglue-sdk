@@ -92,8 +92,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
        */
       kFloat24Truncating,
       /**
-       * Like kFloat24Truncating but rounds to nearest even and always writes SV_Depth, since
-       * rounding up gives a bigger value.
+       * Like kFloat24Truncating but rounds to nearest with ties up and always writes SV_Depth,
+       * since rounding up gives a bigger value.
        */
       kFloat24Rounding,
     };
@@ -641,19 +641,19 @@ class DXBCShaderTranslator : public ShaderTranslator {
                            u32 temp1_temp_component, u32 temp2_temp, u32 temp2_temp_component);
   /**
    * Converts a depth externally clamped to [0, 2) to 20e4 floating point in bits 0 to 23, rounding
-   * to nearest even or towards zero.
+   * to nearest with ties up or towards zero.
    *
    * Source and destination may be the same, the temporary must differ from both.
    *
    * @param f24_temp Temporary register receiving the 20e4 value.
    * @param f32_temp Temporary register holding the clamped float32 source.
    * @param temp_temp Scratch temporary register.
-   * @param round_to_nearest_even Whether to round to nearest even instead of towards zero.
+   * @param round_half_up Whether to round to nearest with ties up instead of towards zero.
    * @param remap_from_0_to_0_5 Whether the input has 0...1 pre remapped to 0...0.5.
    */
   static void PreClampedDepthTo20e4(dxbc::Assembler& a, u32 f24_temp, u32 f24_temp_component,
                                     u32 f32_temp, u32 f32_temp_component, u32 temp_temp,
-                                    u32 temp_temp_component, bool round_to_nearest_even,
+                                    u32 temp_temp_component, bool round_half_up,
                                     bool remap_from_0_to_0_5);
   /**
    * Converts the 20e4 number in bits [f24_shift, f24_shift + 24) to a 32 bit float.

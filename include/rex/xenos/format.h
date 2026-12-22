@@ -205,10 +205,11 @@ f32 Float7e3To32(u32 f10);
  * Converts an IEEE 754 32 bit number to Xenos 20e4 depth.
  *
  * @param value Value to convert. Values not above 0 become 0.
- * @param round_to_nearest_even Round to the nearest even value instead of toward 0.
+ * @param round_half_up Round to the nearest value with ties up, as the GPU does, instead of toward
+ * 0.
  * @return 20e4 value in bits 0:23.
  */
-u32 Float32To20e4(f32 value, bool round_to_nearest_even);
+u32 Float32To20e4(f32 value, bool round_half_up);
 
 /**
  * Converts Xenos 20e4 depth to an IEEE 754 32 bit number without clamping.

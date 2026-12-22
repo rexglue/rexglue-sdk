@@ -39,7 +39,7 @@ struct EDRAMDumpShaderDXBCOptions {
   u32 resolution_scale_y = 1;
   /** Whether 2x MSAA is supported, for the guest to host sample index conversion. */
   bool msaa_2x_supported = true;
-  /** Whether 20e4 depth is rounded to the nearest when converted in the shader. */
+  /** Whether 20e4 depth is rounded to the nearest, ties up, when converted in the shader. */
   bool depth_float24_round = false;
   /** Whether the color render target is read through an integer view. */
   bool source_is_uint = false;

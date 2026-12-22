@@ -773,7 +773,7 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
     // Blending is done in linear space in shaders.
     gamma_render_target_as_unorm16_ = false;
 
-    // float24 depth is always rounded to the nearest even.
+    // float24 depth is always rounded to the nearest, ties up.
     depth_float24_round_ = true;
     depth_float24_convert_in_pixel_shader_ = true;
 

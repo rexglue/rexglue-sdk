@@ -1864,9 +1864,11 @@ void DXBCShaderTranslator::Float7e3To32(dxbc::Assembler& a, const dxbc::Dest& f3
   a.OpBFI(f32, dxbc::Src::LU(7), dxbc::Src::LU(23 - 7), mantissa_src, exponent_src);
 }
 
-void DXBCShaderTranslator::PreClampedDepthTo20e4(
-    dxbc::Assembler& a, u32 f24_temp, u32 f24_temp_component, u32 f32_temp, u32 f32_temp_component,
-    u32 temp_temp, u32 temp_temp_component, bool round_to_nearest_even, bool remap_from_0_to_0_5) {
+void DXBCShaderTranslator::PreClampedDepthTo20e4(dxbc::Assembler& a, u32 f24_temp,
+                                                 u32 f24_temp_component, u32 f32_temp,
+                                                 u32 f32_temp_component, u32 temp_temp,
+                                                 u32 temp_temp_component, bool round_half_up,
+                                                 bool remap_from_0_to_0_5) {
   REX_ASSERT(temp_temp != f24_temp || temp_temp_component != f24_temp_component);
   REX_ASSERT(temp_temp != f32_temp || temp_temp_component != f32_temp_component);
   // Source and destination may be the same.
@@ -1893,10 +1895,8 @@ void DXBCShaderTranslator::PreClampedDepthTo20e4(
   a.OpElse();
   { a.OpIAdd(f24_dest, f32_src, dxbc::Src::LU(0xC8000000u + (remap_bias << 23))); }
   a.OpEndIf();
-  if (round_to_nearest_even) {
-    a.OpUBFE(temp_dest, dxbc::Src::LU(1), dxbc::Src::LU(3), f24_src);
-    a.OpIAdd(f24_dest, f24_src, dxbc::Src::LU(3));
-    a.OpIAdd(f24_dest, f24_src, temp_src);
+  if (round_half_up) {
+    a.OpIAdd(f24_dest, f24_src, dxbc::Src::LU(4));
   }
   a.OpUBFE(f24_dest, dxbc::Src::LU(24), dxbc::Src::LU(3), f24_src);
 }
