@@ -860,6 +860,41 @@ REX_TEST_CASE(
   ValidateModules(run, modules);
 }
 
+REX_TEST_CASE("Vertex shaders with and without a point size write compile to DXIL and valid SPIR-V",
+              "[rexglue][shadergen][dxc]") {
+  DxcRun run;
+  const rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  WriteHeaders(run, layout);
+  std::vector<fs::path> modules;
+  for (const bool writes_size : {false, true}) {
+    std::vector<shader_test::Alu> instructions = {MakeOutputInstruction(true, 0, 1)};
+    if (writes_size) {
+      shader_test::Alu size = MakeOutputInstruction(true, 0, 1);
+      size.vector_dest = 63;
+      size.vector_mask = 0b0001;
+      instructions.push_back(size);
+    }
+    const std::string text =
+        TranslateFixture(MakeALUProgram(instructions), MakeStageFixture(true), layout);
+    CHECK(Mentions(text, "rexPointSizeEighths(") == writes_size);
+    const std::string name = writes_size ? "written_size_vertex" : "default_size_vertex";
+    const std::vector<rex::u32> words =
+        CompileForEveryTarget(run, layout, name, ShaderContainerType::kVertex, text);
+    // OpDecorate with the decoration BuiltIn and the value PointSize.
+    constexpr rex::u32 kOpDecorate = 71;
+    constexpr rex::u32 kDecorationBuiltIn = 11;
+    constexpr rex::u32 kBuiltInPointSize = 1;
+    bool is_decorated = false;
+    for (size_t i = 0; i + 3 < words.size(); ++i) {
+      is_decorated |= words[i] == (4u << 16 | kOpDecorate) && words[i + 2] == kDecorationBuiltIn &&
+                      words[i + 3] == kBuiltInPointSize;
+    }
+    CHECK(is_decorated);
+    modules.push_back(run.folder.path / (name + ".obj"));
+  }
+  ValidateModules(run, modules);
+}
+
 namespace {
 
 /** The count of the instructions with an opcode in a SPIR-V module. */

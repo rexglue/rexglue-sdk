@@ -87,6 +87,8 @@ struct HLSLRun {
   /** The samplers by descriptor index. */
   std::vector<D3D12_SAMPLER_DESC> samplers;
   std::vector<HLSLDraw> draws;
+  /** RunVertices captures the output PSIZE of the vertex shader too. */
+  bool capture_point_size = false;
 };
 
 /**
@@ -135,7 +137,8 @@ class HLSLWARPDevice : public WARPDevice {
    *
    * @param run The shader, the vertex inputs, the textures and the draws.
    * @return For every vertex of every draw, in draw order, the position and then every interpolator
-   *     of the layout in layout order.
+   *     of the layout in layout order. A run that captures the point size adds an entry with it in
+   *     component x.
    */
   std::vector<std::vector<Float4>> RunVertices(const HLSLRun& run) {
     using rex::u32;
@@ -149,7 +152,13 @@ class HLSLWARPDevice : public WARPDevice {
       names.emplace_back(semantic);
       entries.push_back({0, names.back().c_str(), signature.usage_index, 0, 4, 0});
     }
-    const UINT stride = static_cast<UINT>(sizeof(Float4) * entries.size());
+    const size_t value_count = entries.size() + (run.capture_point_size ? 1 : 0);
+    if (run.capture_point_size) {
+      // The gap fills the entry to the size of the others.
+      entries.push_back({0, "PSIZE", 0, 0, 1, 0});
+      entries.push_back({0, nullptr, 0, 0, 3, 0});
+    }
+    const UINT stride = static_cast<UINT>(sizeof(Float4) * value_count);
 
     Bound bound;
     D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = MakePipelineDesc(run, bound);
@@ -192,7 +201,7 @@ class HLSLWARPDevice : public WARPDevice {
     REQUIRE(written_size == rex::u64{stride} * vertex_count);
     std::vector<std::vector<Float4>> vertices(vertex_count);
     for (size_t i = 0; i < vertices.size(); ++i) {
-      vertices[i].resize(entries.size());
+      vertices[i].resize(value_count);
       std::memcpy(vertices[i].data(), mapped + kOutputOffset + size_t{stride} * i, stride);
     }
     const D3D12_RANGE written = {};

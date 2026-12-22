@@ -484,6 +484,11 @@ struct ShaderBindingLayout {
  * the draw, and draws with a base vertex of 0 and a first vertex of 0 on Direct3D 12 and on Vulkan.
  * `SV_VertexID` is then the value from the index buffer, or the number of the vertex in a draw
  * without an index buffer, on both.
+ *
+ * The entries `g_PointSize`, `g_PointSizeMin` and `g_PointSizeMax` are point sizes in 1/8 pixel,
+ * which the host copies from the point size registers of the draw. `g_PointSize` is the width field
+ * of PA_SU_POINT_SIZE, the size of a point whose vertex shader writes none. The other two are the
+ * fields of PA_SU_POINT_MINMAX, the limits of a size the shader writes.
  */
 [[nodiscard]] ShaderBindingLayout MakeReferenceLayout();
 

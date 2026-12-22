@@ -348,6 +348,16 @@ std::string_view HLSLShaderTranslator::GetMissingSharedConstant() const {
   if (!is_pixel_ && layout_.half_pixel_offset && !layout_.FindSharedConstant(kHalfPixelOffset)) {
     return kHalfPixelOffset;
   }
+  if (!is_pixel_ && !layout_.FindSharedConstant(kPointSize)) {
+    return kPointSize;
+  }
+  if (writes_point_size_) {
+    for (const std::string_view name : {kPointSizeMin, kPointSizeMax}) {
+      if (!layout_.FindSharedConstant(name)) {
+        return name;
+      }
+    }
+  }
   if (DeclaresVertexIndex() || has_vertex_fetch_) {
     for (const std::string_view name : {kVertexIndexOffset, kVertexIndexMin, kVertexIndexMax}) {
       if (!layout_.FindSharedConstant(name)) {

@@ -729,13 +729,66 @@ REX_TEST_CASE("A vertex shader exports the position and the interpolators", "[gp
   CHECK_HAS(emitted.text, "oPos.xy += g_HalfPixelOffset * oPos.w;");
 }
 
-REX_TEST_CASE("A vertex shader writes the point size", "[gpu][shader][hlsl]") {
+REX_TEST_CASE("A vertex shader limits the point size it writes", "[gpu][shader][hlsl]") {
   Alu size = VectorOp(AluVectorOpcode::kAdd, kExportPointSize, 0b0001);
   size.export_data = true;
   const Emitted emitted = Emit(One(size));
   REQUIRE(emitted.ok);
-  CHECK_HAS(emitted.text, "[[vk::builtin(\"PointSize\")]] out float oPointSize : PSIZE");
-  CHECK_HAS(emitted.text, "oPointSize = v.x;");
+  CHECK(InOrder(emitted.text,
+                {"oPointSize.size = (float)g_PointSize * 0.125;",
+                 "oPointSize.size = (float)rexPointSizeEighths(asuint(v.x), g_PointSizeMin, "
+                 "g_PointSizeMax) * 0.125;"}));
+}
+
+REX_TEST_CASE("A vertex shader limits a constant point size", "[gpu][shader][hlsl]") {
+  // Both write masks of an export component write the constant 1.
+  Alu size = VectorOp(AluVectorOpcode::kAdd, kExportPointSize, 0b0001);
+  size.scalar_mask = 0b0001;
+  size.export_data = true;
+  const Emitted emitted = Emit(One(size));
+  REQUIRE(emitted.ok);
+  CHECK_STATEMENT(emitted.text,
+                  "oPointSize.size = (float)rexPointSizeEighths(asuint(1.0), g_PointSizeMin, "
+                  "g_PointSizeMax) * 0.125;");
+}
+
+REX_TEST_CASE("A vertex shader that writes no point size exports the default",
+              "[gpu][shader][hlsl]") {
+  const Emitted emitted = Emit(One(VectorOp(AluVectorOpcode::kAdd)));
+  REQUIRE(emitted.ok);
+  CHECK_STATEMENT(emitted.text, "oPointSize.size = (float)g_PointSize * 0.125;");
+  CHECK_LACKS(emitted.text, "rexPointSizeEighths");
+  CHECK_STATEMENT(emitted.text, "[[vk::builtin(\"PointSize\")]] float size : PSIZE;");
+  // The output follows the interpolators, which keeps their registers.
+  const size_t output = emitted.text.find("out rexPointSizeOutput oPointSize");
+  REQUIRE(output != std::string::npos);
+  CHECK(output > emitted.text.find(": COLOR1,"));
+
+  const Emitted pixel = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Pixel());
+  REQUIRE(pixel.ok);
+  CHECK_LACKS(pixel.text, "oPointSize");
+}
+
+REX_TEST_CASE("A layout without a point size constant refuses a vertex shader",
+              "[gpu][shader][hlsl]") {
+  Alu size = VectorOp(AluVectorOpcode::kAdd, kExportPointSize, 0b0001);
+  size.export_data = true;
+  for (const std::string_view name :
+       {HLSLShaderTranslator::kPointSize, HLSLShaderTranslator::kPointSizeMin,
+        HLSLShaderTranslator::kPointSizeMax}) {
+    INFO(name);
+    ShaderBindingLayout layout = MakeReferenceLayout();
+    std::erase_if(layout.shared_constants, [name](const rex::xenos::SharedConstant& constant) {
+      return constant.name == name;
+    });
+    const Emitted writes = Emit(One(size), Fixture{}, layout);
+    CHECK_FALSE(writes.ok);
+    CHECK(writes.error == std::format("the layout has no shared constant {}", name));
+    // A shader that writes no size reads no limit.
+    CHECK(Emit(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout).ok ==
+          (name != HLSLShaderTranslator::kPointSize));
+    CHECK(Emit(One(VectorOp(AluVectorOpcode::kAdd)), Pixel(), layout).ok);
+  }
 }
 
 REX_TEST_CASE("A write to the edge flag or the kill vertex export is refused",

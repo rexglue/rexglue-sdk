@@ -21,6 +21,7 @@
 #include <rex/types.h>
 
 #include "shadergen/hlsl_translator.h"
+#include "shadergen/point_size_code.h"
 #include "xenos/shader/alu_flush_code.h"
 #include "xenos/shader/alu_precision_code.h"
 #include "xenos/shader/float16_code.h"
@@ -283,6 +284,8 @@ class HLSLShaderTranslator::ALUCodeEmitter {
  * - `rexFlushBits` takes the float bits of a compare operand, as `uint` or for each component of a
  *   `uint4`, and returns the bits a compare reads, by the steps of alu_flush_code.h. `rexFlush`
  *   does the same for a `float` or a `float4`.
+ * - `rexPointSizeEighths` takes the float bits of a point size and its limits in 1/8 pixel and
+ *   returns the size in 1/8 pixel, by the steps of point_size_code.h.
  * - `rexFloat16DecodeBits` takes a 16 bit float in the low bits of a `uint`, or of each component
  *   of a `uint4`, and returns the float bits of its value by the steps of float16_code.h.
  *
@@ -350,6 +353,9 @@ inline std::string RenderALUFunctions() {
   add_function("uint rexFloat16DecodeBits(uint a)",
                [](Emitter& e) { return float16::DecodeCodeEmitter(e).Decode("a"); });
   add_component_function("rexFloat16DecodeBits", "a");
+
+  add_function("uint rexPointSizeEighths(uint bits, uint minimum, uint maximum)",
+               [](Emitter& e) { return EmitPointSizeEighths(e, "bits", "minimum", "maximum"); });
 
   add_function("uint rexFlushBits(uint a)",
                [](Emitter& e) { return alu::FlushCodeEmitter(e).Flush("a"); });

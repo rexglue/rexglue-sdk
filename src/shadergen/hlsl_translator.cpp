@@ -592,7 +592,7 @@ bool HLSLShaderTranslator::GetResultTarget(const InstructionResult& result, std:
       target = "oPos";
       return true;
     case InstructionStorageTarget::kPointSizeEdgeFlagKillVertex:
-      target = "oPointSize";
+      target = "oPointSize.size";
       is_scalar = true;
       writes_point_size_ = true;
       return true;
@@ -629,13 +629,22 @@ void HLSLShaderTranslator::StoreResult(const InstructionResult& result, const st
     registers_used_.insert(result.storage_index);
   }
   const std::string source = Parenthesize(value);
+  // A written point size is limited. The shader holds it in pixels.
+  const auto limit_point_size = [&result](const std::string& size) {
+    if (result.storage_target != InstructionStorageTarget::kPointSizeEdgeFlagKillVertex) {
+      return size;
+    }
+    return std::format("(float)rexPointSizeEighths(asuint({}), {}, {}) * 0.125", size,
+                       kPointSizeMin, kPointSizeMax);
+  };
   if (is_scalar) {
     if (!(mask & 1)) {
       return;
     }
     const SwizzleSource component = result.components[0];
     if (component == SwizzleSource::k0 || component == SwizzleSource::k1) {
-      Line(std::format("{} = {};", target, component == SwizzleSource::k1 ? "1.0" : "0.0"));
+      const std::string constant = component == SwizzleSource::k1 ? "1.0" : "0.0";
+      Line(std::format("{} = {};", target, limit_point_size(constant)));
       return;
     }
     std::string expression =
@@ -643,7 +652,7 @@ void HLSLShaderTranslator::StoreResult(const InstructionResult& result, const st
     if (result.is_clamped) {
       expression = "saturate(" + expression + ")";
     }
-    Line(std::format("{} = {};", target, expression));
+    Line(std::format("{} = {};", target, limit_point_size(expression)));
     return;
   }
 
@@ -931,11 +940,6 @@ std::string HLSLShaderTranslator::BuildFile() {
   };
 
   if (!is_pixel_) {
-    if (writes_point_size_) {
-      parameters.push_back(
-          "#ifdef __spirv__\n\t[[vk::builtin(\"PointSize\")]] out float oPointSize : "
-          "PSIZE\n#endif");
-    }
     std::vector<const InputUse*> inputs;
     inputs.reserve(inputs_used_.size());
     for (const auto& [key, use] : inputs_used_) {
@@ -958,6 +962,8 @@ std::string HLSLShaderTranslator::BuildFile() {
     }
     parameters.push_back("\tout float4 oPos : SV_Position");
     interpolator_parameters(true);
+    // Direct3D 12 matches the pixel shader inputs register for register, so this output is last.
+    parameters.push_back("\tout rexPointSizeOutput oPointSize");
   } else {
     // The inputs of a pixel shader take registers in declaration order and must match the outputs
     // of the vertex shader register for register. These are the position, then the interpolators
@@ -979,6 +985,15 @@ std::string HLSLShaderTranslator::BuildFile() {
     }
   }
 
+  if (!is_pixel_) {
+    // DXC takes the PointSize builtin on a struct member and refuses it on an out parameter.
+    add("struct rexPointSizeOutput");
+    add("{");
+    add("\t[[vk::builtin(\"PointSize\")]] float size : PSIZE;");
+    add("};");
+    add("");
+  }
+
   add("#ifndef __spirv__");
   add(is_pixel_ ? "[shader(\"pixel\")]" : "[shader(\"vertex\")]");
   add("#endif");
@@ -989,7 +1004,7 @@ std::string HLSLShaderTranslator::BuildFile() {
     const bool last = i + 1 == parameters.size();
     if (!last) {
       if (text.find('#', 1) != std::string::npos) {
-        // The iFace and point size blocks take a comma after each declaration line.
+        // The iFace block takes a comma after each declaration line.
         std::string with_commas;
         size_t start = 0;
         while (start < text.size()) {
@@ -1062,11 +1077,6 @@ std::string HLSLShaderTranslator::BuildFile() {
 
   // Outputs.
   if (!is_pixel_) {
-    add("#ifndef __spirv__");
-    if (writes_point_size_) {
-      add("\tfloat oPointSize = 0.0;");
-    }
-    add("#endif");
     add("\toPos = 0.0;");
     for (const xenos::InterpolatorSignature& signature : layout_.interpolators) {
       std::string_view semantic;
@@ -1074,6 +1084,7 @@ std::string HLSLShaderTranslator::BuildFile() {
       xenos::GetUsageNames(signature.usage, semantic, stem);
       add(std::format("\to{}{} = 0.0;", stem, signature.usage_index));
     }
+    add(std::format("\toPointSize.size = (float){} * 0.125;", kPointSize));
   } else {
     const u32 colors = (container_.GetPixelOutputs() & 0xFu) | color_outputs_;
     for (u32 i = 0; i < 4; ++i) {

@@ -13,6 +13,7 @@
 #include "rex_test.h"
 
 #include <array>
+#include <bit>
 #include <compare>
 #include <cstring>
 #include <format>
@@ -33,10 +34,12 @@
 
 #include "gpu/console_records.h"
 #include "gpu/hlsl_execution.h"
+#include "gpu/point_size_records.h"
 #include "shadergen/shader_binding_layout.h"
 
 namespace {
 
+using rex::f32;
 using rex::i32;
 using rex::u32;
 using rex::u8;
@@ -843,4 +846,109 @@ REX_TEST_CASE(
   }
   CHECK(dxgi_formats.size() == 17);
   CHECK(vulkan_formats.size() == 17);
+}
+
+namespace {
+
+/** The written size and the two size limits of one vertex, the limits in 1/8 pixel. */
+struct PointSizeDraw {
+  u32 bits = 0;
+  u32 minimum = 0;
+  u32 maximum = 0;
+  u32 default_size = 0;
+};
+
+/**
+ * Runs one emitted vertex shader on one vertex for each draw and reads its point size.
+ *
+ * @param writes_size The shader writes the size of float constant 0.
+ * @param draws The constants of each vertex.
+ * @return The point size of each vertex in 1/8 pixel.
+ */
+std::vector<u32> RunPointSizes(bool writes_size, std::span<const PointSizeDraw> draws) {
+  const rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  rex::test::HLSLWARPDevice device(layout);
+  rex::test::HLSLCompiler compiler(layout);
+  // Export register 63 is the point size, and register 1 holds nothing the run reads.
+  const std::array<Alu, 1> instructions = {writes_size ? MakeMove(63, true, 0, false, 0b0001)
+                                                       : MakeMove(1, false, 0, false)};
+  Program program;
+  rex::test::AddEndingExecs(program, instructions);
+  const std::vector<u8> shader =
+      compiler.Compile(rex::test::TranslateHLSL(program, shader_test::Fixture{}, layout),
+                       rex::xenos::ShaderContainerType::kVertex);
+  rex::test::HLSLRun run;
+  run.vertex_shader = shader;
+  run.capture_point_size = true;
+  for (const PointSizeDraw& draw : draws) {
+    rex::test::HLSLSharedConstants shared(layout);
+    shared.Set("g_VertexIndexMax", u32{0xFFFFFF});
+    shared.Set("g_PointSize", draw.default_size);
+    shared.Set("g_PointSizeMin", draw.minimum);
+    shared.Set("g_PointSizeMax", draw.maximum);
+    rex::test::HLSLDraw& entry = run.draws.emplace_back();
+    entry.vertex_constants = {FromBits({draw.bits, 0, 0, 0})};
+    entry.shared_constants = shared.GetBytes();
+  }
+  const std::vector<std::vector<Float4>> vertices = device.RunVertices(run);
+  REQUIRE(vertices.size() == draws.size());
+  std::vector<u32> eighths(draws.size());
+  for (size_t i = 0; i < draws.size(); ++i) {
+    const u32 bits = GetBits(vertices[i].back())[0];
+    const f32 size = std::bit_cast<f32>(bits);
+    eighths[i] = static_cast<u32>(size * 8.0f);
+    // The shader writes a whole number of 1/8 pixel.
+    REQUIRE(std::bit_cast<u32>(static_cast<f32>(eighths[i]) * 0.125f) == bits);
+  }
+  return eighths;
+}
+
+}  // namespace
+
+REX_TEST_CASE("R-POINTSIZE: an emitted vertex shader draws the points the console draws",
+              "[gpu][hlsl][console]") {
+  const ConsoleRecords records = rex::test::ReadConsoleRecords("R-POINTSIZE.txt");
+  REQUIRE(records.column_count == 6);
+  REQUIRE(records.count == 384);
+  std::vector<PointSizeDraw> draws(records.count);
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    draws[i] = {record[2], record[3] & 0xFFFF, record[3] >> 16, 0};
+  }
+  const std::vector<u32> eighths = RunPointSizes(true, draws);
+  u32 matched = 0;
+  for (size_t i = 0; i < records.count; ++i) {
+    matched += rex::test::IsPointRecordLit(records.GetRecord(i), eighths[i]) ? 1u : 0u;
+  }
+  CHECK(matched == records.count);
+}
+
+REX_TEST_CASE("An emitted vertex shader rounds and limits the point size it writes",
+              "[gpu][hlsl]") {
+  std::vector<PointSizeDraw> draws;
+  draws.reserve(rex::test::kPointSizeCases.size());
+  for (const rex::test::PointSizeCase& test : rex::test::kPointSizeCases) {
+    draws.push_back({test.bits, test.minimum, test.maximum, 0});
+  }
+  const std::vector<u32> eighths = RunPointSizes(true, draws);
+  for (size_t i = 0; i < draws.size(); ++i) {
+    const rex::test::PointSizeCase& test = rex::test::kPointSizeCases[i];
+    CAPTURE(i, test.bits, test.minimum, test.maximum);
+    CHECK(eighths[i] == test.eighths);
+  }
+}
+
+REX_TEST_CASE("An emitted vertex shader that writes no point size exports the default unlimited",
+              "[gpu][hlsl]") {
+  const std::array<PointSizeDraw, 4> draws = {{
+      {0x41200000, 16, 32, 0},
+      {0x41200000, 16, 32, 1},
+      {0x41200000, 16, 32, 100},
+      {0x41200000, 16, 32, 0xFFFF},
+  }};
+  const std::vector<u32> eighths = RunPointSizes(false, draws);
+  for (size_t i = 0; i < draws.size(); ++i) {
+    CAPTURE(i);
+    CHECK(eighths[i] == draws[i].default_size);
+  }
 }

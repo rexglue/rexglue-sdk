@@ -36,7 +36,7 @@ namespace rex::gpu {
  * of the stamp of a manifest build, which builds the shader cache again when the stamp holds
  * another number. A change to the emitted text or to the reference header raises it.
  */
-inline constexpr u32 kHLSLTranslatorRevision = 5;
+inline constexpr u32 kHLSLTranslatorRevision = 6;
 
 /**
  * Translates a compiled shader to HLSL text for DXC. The translator knows what the shader does and
@@ -56,7 +56,9 @@ inline constexpr u32 kHLSLTranslatorRevision = 5;
  *   `g_VertexIndexOffset`, `g_VertexIndexMin` and `g_VertexIndexMax`, and a shader with a texture
  *   fetch the entry `g_TextureFetchConstants`. The entry holds the six dwords of each fetch
  *   constant, which a fetch reads through `REX_TEXTURE_FETCH_WORD(slot, word)`. A layout without
- *   the entry refuses the shader, and so does a fetch from a slot past its rows.
+ *   the entry refuses the shader, and so does a fetch from a slot past its rows. A vertex shader
+ *   reads the entry `g_PointSize`, and one that writes a point size the entries `g_PointSizeMin`
+ *   and `g_PointSizeMax`.
  * - The function `rexAlphaTest(alpha)`, which a pixel shader with the alpha test calls with the
  *   alpha of the first color output. It discards the pixel that fails the compare function in
  *   `g_AlphaTestFunction` against `g_AlphaTestReference`.
@@ -82,7 +84,8 @@ inline constexpr u32 kHLSLTranslatorRevision = 5;
  * - The functions `rexMul`, `rexMax`, `rexMin`, `rexMaxNum`, `rexReduceFloatPrecision`, `rexLogc`,
  *   `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc`, `rexRsqf` and `rexAddress`, and `rexAddBits`,
  *   `rexMulBits`, `rexMadBits`, `rexDot2Bits`, `rexDot3Bits`, `rexDot4Bits`,
- *   `rexFloat16DecodeBits` and `rexFlushBits`, which take and return float bits, and `rexFlush`.
+ *   `rexFloat16DecodeBits` and `rexFlushBits`, which take and return float bits, `rexFlush`, and
+ *   `rexPointSizeEighths`, which takes the float bits of a point size and its limits in 1/8 pixel.
  *   The stage, the vertex formats and `exact_arithmetic` select which of them a shader calls.
  *
  * A vertex shader starts with the vertex index of the console in component x of register 0, as a
@@ -91,6 +94,12 @@ inline constexpr u32 kHLSLTranslatorRevision = 5;
  * a first vertex of 0, which makes `SV_VertexID` the same number on both hosts. A vertex fetch
  * reads the host input of its vertex element and takes no index, so the translation accepts only a
  * fetch whose index is component x of register 0 with the vertex index in it.
+ *
+ * Every vertex shader writes a point size in pixels, the builtin PointSize on Vulkan and the
+ * output PSIZE on Direct3D 12. It is the member of the struct `rexPointSizeOutput`, the parameter
+ * after the interpolators. It starts as `g_PointSize`. A size
+ * the shader writes replaces it within `g_PointSizeMin` and `g_PointSizeMax`, by the steps of
+ * point_size_code.h.
  *
  * Control flow is emitted as `if`, `else` and `for` when the jumps and loops of the shader nest.
  * Any other shape runs in a loop over a switch on a program counter, with the same results. A
@@ -157,6 +166,15 @@ class HLSLShaderTranslator final : public ShaderTranslator {
 
   /** The name of the shared constant that holds the highest vertex index, a `uint`. */
   static constexpr std::string_view kVertexIndexMax = "g_VertexIndexMax";
+
+  /** The name of the shared constant that holds the size of a point the shader does not size. */
+  static constexpr std::string_view kPointSize = "g_PointSize";
+
+  /** The name of the shared constant that holds the smallest written point size. */
+  static constexpr std::string_view kPointSizeMin = "g_PointSizeMin";
+
+  /** The name of the shared constant that holds the largest written point size. */
+  static constexpr std::string_view kPointSizeMax = "g_PointSizeMax";
 
   /** The most fetches one `compare_fetch` rule stores in one shader. */
   static constexpr u32 kMaxCompareTaps = 8;

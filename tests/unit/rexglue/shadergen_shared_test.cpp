@@ -47,7 +47,10 @@ REX_TEST_CASE("The HLSL include of the reference layout loads each value on both
                  "    int g_VertexIndexOffset : packoffset(c19.y); \\\n"
                  "    uint g_VertexIndexMin : packoffset(c19.z); \\\n"
                  "    uint g_VertexIndexMax : packoffset(c19.w); \\\n"
-                 "    uint4 g_TextureFetchConstants[24] : packoffset(c20);\n"));
+                 "    uint4 g_TextureFetchConstants[24] : packoffset(c20); \\\n"
+                 "    uint g_PointSize : packoffset(c44.x); \\\n"
+                 "    uint g_PointSizeMin : packoffset(c44.y); \\\n"
+                 "    uint g_PointSizeMax : packoffset(c44.z);\n"));
   CHECK_FALSE(Mentions(*text, "g_StackedTextureMask"));
   CHECK(Mentions(*text,
                  "#define g_TextureFetchConstants(i) vk::RawBufferLoad<uint4>"
@@ -97,6 +100,10 @@ REX_TEST_CASE("The C++ header of the reference layout places each value at its o
                  "  u32 g_VertexIndexMin;\n"
                  "  u32 g_VertexIndexMax;\n"
                  "  u32 g_TextureFetchConstants[24][4];\n"
+                 "  u32 g_PointSize;\n"
+                 "  u32 g_PointSizeMin;\n"
+                 "  u32 g_PointSizeMax;\n"
+                 "  u8 padding_2[4];\n"
                  "};\n"));
   CHECK(Mentions(*text, "static_assert(offsetof(SharedConstants, g_BooleansArray) == 256);\n"));
   CHECK(Mentions(*text, "static_assert(offsetof(SharedConstants, g_AlphaTestFunction) == 300);\n"));
@@ -104,7 +111,7 @@ REX_TEST_CASE("The C++ header of the reference layout places each value at its o
   CHECK(Mentions(*text,
                  "static_assert(offsetof(SharedConstants, g_TextureFetchConstants) == 320);\n"));
   CHECK(Mentions(*text, "static_assert(offsetof(SharedConstants, g_VertexIndexMax) == 316);\n"));
-  CHECK(Mentions(*text, "static_assert(sizeof(SharedConstants) == 704);\n"));
+  CHECK(Mentions(*text, "static_assert(sizeof(SharedConstants) == 720);\n"));
   CHECK(Mentions(*text, "inline constexpr u32 kTextureFetchConstantSlots = 16;\n"));
   CHECK(Mentions(*text, "inline constexpr u32 kPosition0Location = 0;\n"));
   CHECK(Mentions(*text, "inline constexpr u32 kColor1Location = 12;\n"));
@@ -197,7 +204,9 @@ REX_TEST_CASE("A table that is not valid renders nothing", "[rexglue][shadergen]
 REX_TEST_CASE("A layout without rows for the fetch constants gets no word macro and no slot count",
               "[rexglue][shadergen]") {
   rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
-  layout.shared_constants.pop_back();
+  std::erase_if(layout.shared_constants, [](const rex::xenos::SharedConstant& constant) {
+    return constant.name == "g_TextureFetchConstants";
+  });
   REQUIRE(layout.FindSharedConstant("g_TextureFetchConstants") == nullptr);
   auto shader = rexglue::cli::RenderSharedConstantsShader(layout);
   REQUIRE(shader);
@@ -218,6 +227,10 @@ REX_TEST_CASE("A layout without rows for the fetch constants gets no word macro 
 REX_TEST_CASE("The slot count of the fetch constants is the rows that hold six dwords each",
               "[rexglue][shadergen]") {
   rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  // More rows than the reference table holds would reach into the entries after the fetch
+  // constants.
+  std::erase_if(layout.shared_constants,
+                [](const rex::xenos::SharedConstant& constant) { return constant.offset > 320; });
   rex::xenos::SharedConstant& rows = layout.shared_constants.back();
   REQUIRE(rows.name == "g_TextureFetchConstants");
   const rex::u32 counts[][2] = {{1, 0}, {2, 1}, {3, 2}, {6, 4}, {24, 16}, {25, 16}, {27, 18}};
