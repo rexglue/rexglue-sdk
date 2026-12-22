@@ -25,7 +25,7 @@ struct VertexDistanceModes {
 };
 
 /**
- * user_clip_planes is PA_CL_CLIP_CNTL::ucp_ena, or 0 with clip_disable. Vertex kill with AND
+ * user_clip_planes is draw_state::GetUserClipPlanes of the draw. Vertex kill with AND
  * (vtx_kill_or clear) and cull-only user clip planes need cull distances, which hosts without them
  * get from clip distances. Without either, vertex kill falls back to a NaN position, which kills
  * the primitive if any vertex is killed.

@@ -151,6 +151,21 @@ struct WARPPatchDraw {
   std::function<void(rex::gpu::DXBCShaderTranslator::SystemConstants& system)> set;
 };
 
+/** A draw of three vertices to a 32-bit float depth target cleared to 1, with no index buffer. */
+struct WARPDepthDraw {
+  std::vector<rex::u8> vertex_shader;
+  /** Takes the vertices as a triangle, none if empty. */
+  std::vector<rex::u32> geometry_shader;
+  /** Draws depth alone if empty. */
+  std::vector<rex::u8> pixel_shader;
+  /** The float constants of the pixel shader. */
+  std::array<Float4, 8> constants = {};
+  rex::f32 min_depth = 0.0f;
+  rex::f32 max_depth = 1.0f;
+  bool depth_clip = true;
+  rex::i32 depth_bias = 0;
+};
+
 /** The software device, created once for a test. Missing on hosts without its optional module. */
 class WARPDevice {
  public:
@@ -571,6 +586,122 @@ class WARPDevice {
     const D3D12_RANGE written = {};
     readback->Unmap(0, &written);
     return vertices;
+  }
+
+  /** Returns the depth of the pixels of the draw, by Y, then X. */
+  std::vector<rex::f32> RunDepth(const WARPDepthDraw& draw, rex::u32 width, rex::u32 height) {
+    using SystemConstants = rex::gpu::DXBCShaderTranslator::SystemConstants;
+    using rex::u32;
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC pipeline_desc = GraphicsPipelineDesc();
+    pipeline_desc.pRootSignature = root_signature_.Get();
+    pipeline_desc.VS = {draw.vertex_shader.data(), draw.vertex_shader.size()};
+    pipeline_desc.GS = {draw.geometry_shader.data(), sizeof(u32) * draw.geometry_shader.size()};
+    pipeline_desc.PS = {draw.pixel_shader.data(), draw.pixel_shader.size()};
+    pipeline_desc.SampleMask = UINT_MAX;
+    pipeline_desc.RasterizerState.DepthBias = draw.depth_bias;
+    pipeline_desc.RasterizerState.DepthClipEnable = draw.depth_clip;
+    pipeline_desc.DepthStencilState.DepthEnable = TRUE;
+    pipeline_desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+    pipeline_desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+    pipeline_desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    pipeline_desc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+    pipeline_desc.SampleDesc.Count = 1;
+    ComPtr<ID3D12PipelineState> pipeline;
+    REQUIRE(
+        SUCCEEDED(device_->CreateGraphicsPipelineState(&pipeline_desc, IID_PPV_ARGS(&pipeline))));
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    REQUIRE(SUCCEEDED(
+        device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))));
+    REQUIRE(SUCCEEDED(device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(),
+                                                 pipeline.Get(), IID_PPV_ARGS(&list))));
+
+    // The system, float and zeroed bool, loop and fetch constants.
+    constexpr u32 kFloatOffset = 4096;
+    constexpr u32 kZeroOffset = 8192;
+    constexpr u32 kConstantsSize = 12288;
+    static_assert(sizeof(SystemConstants) <= kFloatOffset);
+    ComPtr<ID3D12Resource> constants =
+        CreateBuffer(kConstantsSize, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    rex::u8* mapped = nullptr;
+    REQUIRE(SUCCEEDED(constants->Map(0, nullptr, reinterpret_cast<void**>(&mapped))));
+    std::memset(mapped, 0, kConstantsSize);
+    const SystemConstants system = GetDefaultSystemConstants();
+    std::memcpy(mapped, &system, sizeof(system));
+    std::memcpy(mapped + kFloatOffset, &draw.constants, sizeof(draw.constants));
+    constants->Unmap(0, nullptr);
+
+    D3D12_RESOURCE_DESC target_desc = {};
+    target_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    target_desc.Width = width;
+    target_desc.Height = height;
+    target_desc.DepthOrArraySize = 1;
+    target_desc.MipLevels = 1;
+    target_desc.Format = DXGI_FORMAT_R32_TYPELESS;
+    target_desc.SampleDesc.Count = 1;
+    target_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+    ComPtr<ID3D12Resource> target =
+        CreateResource(target_desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    ComPtr<ID3D12DescriptorHeap> target_views =
+        CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, false);
+    const D3D12_CPU_DESCRIPTOR_HANDLE target_view =
+        target_views->GetCPUDescriptorHandleForHeapStart();
+    D3D12_DEPTH_STENCIL_VIEW_DESC view_desc = {};
+    view_desc.Format = DXGI_FORMAT_D32_FLOAT;
+    view_desc.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+    device_->CreateDepthStencilView(target.Get(), &view_desc, target_view);
+    D3D12_TEXTURE_COPY_LOCATION to = {};
+    to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    rex::u64 size = 0;
+    device_->GetCopyableFootprints(&target_desc, 0, 1, 0, &to.PlacedFootprint, nullptr, nullptr,
+                                   &size);
+    ComPtr<ID3D12Resource> readback =
+        CreateBuffer(size, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+    to.pResource = readback.Get();
+
+    ComPtr<ID3D12DescriptorHeap> views =
+        CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kTextureDescriptor + 1, true);
+    ComPtr<ID3D12DescriptorHeap> samplers = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 1, true);
+    WriteSharedMemoryViews(views.Get());
+    WriteEDRAMView(views.Get(), nullptr, 0);
+    ID3D12DescriptorHeap* const heaps[] = {views.Get(), samplers.Get()};
+    list->SetDescriptorHeaps(2, heaps);
+    list->SetGraphicsRootSignature(root_signature_.Get());
+    const D3D12_GPU_VIRTUAL_ADDRESS address = constants->GetGPUVirtualAddress();
+    for (u32 i = 0; i < 5; ++i) {
+      list->SetGraphicsRootConstantBufferView(
+          i, address + (i == 0 ? 0 : (i == 1 ? kFloatOffset : kZeroOffset)));
+    }
+    list->SetGraphicsRootDescriptorTable(5, views->GetGPUDescriptorHandleForHeapStart());
+    list->SetGraphicsRootDescriptorTable(6, samplers->GetGPUDescriptorHandleForHeapStart());
+    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    const D3D12_VIEWPORT viewport = {
+        0.0f,           0.0f,          static_cast<rex::f32>(width), static_cast<rex::f32>(height),
+        draw.min_depth, draw.max_depth};
+    const D3D12_RECT scissor = {0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
+    list->RSSetViewports(1, &viewport);
+    list->RSSetScissorRects(1, &scissor);
+    list->OMSetRenderTargets(0, nullptr, FALSE, &target_view);
+    list->ClearDepthStencilView(target_view, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+    list->DrawInstanced(3, 1, 0, 0);
+    Transition(list.Get(), target.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE,
+               D3D12_RESOURCE_STATE_COPY_SOURCE);
+    D3D12_TEXTURE_COPY_LOCATION from = {};
+    from.pResource = target.Get();
+    from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    Execute(list.Get());
+
+    std::vector<rex::f32> depths(size_t{width} * height);
+    REQUIRE(SUCCEEDED(readback->Map(0, nullptr, reinterpret_cast<void**>(&mapped))));
+    for (u32 y = 0; y < height; ++y) {
+      std::memcpy(&depths[size_t{width} * y],
+                  mapped + size_t{to.PlacedFootprint.Footprint.RowPitch} * y,
+                  sizeof(rex::f32) * width);
+    }
+    const D3D12_RANGE written = {};
+    readback->Unmap(0, &written);
+    return depths;
   }
 
   /** Runs a compute shader and reads back its buffer. */

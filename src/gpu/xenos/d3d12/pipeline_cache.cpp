@@ -881,7 +881,7 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentVertexShaderModifica
   modification.vertex.interpolator_mask = interpolator_mask;
 
   auto pa_cl_clip_cntl = regs.Get<xenos::reg::PA_CL_CLIP_CNTL>();
-  u32 user_clip_planes = pa_cl_clip_cntl.clip_disable ? 0 : pa_cl_clip_cntl.ucp_ena;
+  const u32 user_clip_planes = draw_state::GetUserClipPlanes(regs);
   modification.vertex.user_clip_plane_count = rex::BitCount(user_clip_planes);
   modification.vertex.user_clip_plane_cull =
       static_cast<u32>(user_clip_planes && pa_cl_clip_cntl.ucp_cull_only_ena);
@@ -1525,7 +1525,7 @@ bool PipelineCache::GetCurrentStateDescription(
   if (tessellated && command_processor_.GetD3D12Settings().tessellation_wireframe.Get()) {
     description_out.fill_mode_wireframe = 1;
   }
-  description_out.depth_clip = !regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().clip_disable;
+  description_out.depth_clip = draw_state::IsClippedByPlanes(regs);
   bool depth_stencil_bound_and_used = false;
   if (!edram_rov_used) {
     // No stencil, an always passing depth test and no depth writes mean depth is disabled.

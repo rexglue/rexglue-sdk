@@ -584,6 +584,33 @@ REX_TEST_CASE("MIN and MAX pre-multiply undoes the 16-bit fixed divide by 32 on 
   CHECK(std::max(host_source, 0.1f / 32.0f) * 32.0f == Catch::Approx(0.4f));
 }
 
+REX_TEST_CASE("Only rectangle lists are drawn whole with clipping on", "[gpu][draw_state]") {
+  using rex::xenos::PrimitiveType;
+  namespace draw_state = rex::gpu::draw_state;
+  auto regs = std::make_unique<RegisterFile>();
+  reg::PA_CL_CLIP_CNTL clip{};
+  clip.ucp_ena = 0b100101;
+  clip.ucp_cull_only_ena = 1;
+  for (const PrimitiveType type :
+       {PrimitiveType::kPointList, PrimitiveType::kLineList, PrimitiveType::kTriangleList,
+        PrimitiveType::kTriangleStrip, PrimitiveType::kRectangleList, PrimitiveType::kQuadList,
+        PrimitiveType::kTrianglePatch}) {
+    CAPTURE(type);
+    reg::VGT_DRAW_INITIATOR initiator{};
+    initiator.prim_type = type;
+    Write(*regs, initiator);
+    const bool rectangles = type == PrimitiveType::kRectangleList;
+    clip.clip_disable = 0;
+    Write(*regs, clip);
+    CHECK(draw_state::IsClippedByPlanes(*regs) == !rectangles);
+    CHECK(draw_state::GetUserClipPlanes(*regs) == (rectangles ? 0 : 0b100101));
+    clip.clip_disable = 1;
+    Write(*regs, clip);
+    CHECK_FALSE(draw_state::IsClippedByPlanes(*regs));
+    CHECK(draw_state::GetUserClipPlanes(*regs) == 0);
+  }
+}
+
 REX_TEST_CASE("The D3D10 depth bias rounds the offset and converts the slope to pixels",
               "[gpu][draw_state]") {
   using rex::xenos::DepthRenderTargetFormat;

@@ -689,12 +689,11 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentVertexShaderM
   }
 
   auto pa_cl_clip_cntl = regs.Get<xenos::reg::PA_CL_CLIP_CNTL>();
-  const VertexDistanceModes distance_modes =
-      GetVertexDistanceModes(pa_cl_clip_cntl.clip_disable ? 0 : pa_cl_clip_cntl.ucp_ena,
-                             pa_cl_clip_cntl.ucp_cull_only_ena != 0,
-                             (shader.GetWritesPointSizeEdgeFlagKillVertex() & 0b100) != 0,
-                             pa_cl_clip_cntl.vtx_kill_or != 0, device_properties.shaderClipDistance,
-                             device_properties.shaderCullDistance);
+  const VertexDistanceModes distance_modes = GetVertexDistanceModes(
+      draw_state::GetUserClipPlanes(regs), pa_cl_clip_cntl.ucp_cull_only_ena != 0,
+      (shader.GetWritesPointSizeEdgeFlagKillVertex() & 0b100) != 0,
+      pa_cl_clip_cntl.vtx_kill_or != 0, device_properties.shaderClipDistance,
+      device_properties.shaderCullDistance);
   modification.vertex.user_clip_plane_cull = static_cast<u32>(distance_modes.user_clip_plane_cull);
   modification.vertex.user_clip_plane_count = rex::BitCount(distance_modes.user_clip_planes);
   modification.vertex.point_ps_ucp_mode = pa_cl_clip_cntl.ps_ucp_mode;
@@ -1244,7 +1243,7 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
       device_properties.SupportsProvokingVertexLastPerPipeline()));
 
   description_out.depth_clamp_enable =
-      device_properties.depthClamp && regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().clip_disable;
+      device_properties.depthClamp && !draw_state::IsClippedByPlanes(regs);
 
   // Tessellated triangles and quads are polygonal even when the major mode is not explicit,
   // isolines are lines.

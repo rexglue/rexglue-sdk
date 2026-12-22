@@ -93,6 +93,21 @@ inline bool IsPrimitivePolygonal(const xenos::RegisterFile& regs) {
 }
 
 /**
+ * True when the near, far and user clip planes clip the draw. Rectangle lists are drawn whole with
+ * their depth clamped, as with PA_CL_CLIP_CNTL::clip_disable.
+ */
+inline bool IsClippedByPlanes(const xenos::RegisterFile& regs) {
+  return !regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().clip_disable &&
+         regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type !=
+             xenos::PrimitiveType::kRectangleList;
+}
+
+/** Returns the PA_CL_CLIP_CNTL::ucp_ena mask of the user clip planes that apply to the draw. */
+inline u32 GetUserClipPlanes(const xenos::RegisterFile& regs) {
+  return IsClippedByPlanes(regs) ? regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().ucp_ena : 0;
+}
+
+/**
  * Returns the vertices of a quad list's quad in the order of a triangle strip that splits it like
  * the GPU, with the vertex that gives the flat color in both triangles: (v0, v1, v2) and
  * (v0, v2, v3), or (v0, v1, v3) and (v1, v2, v3) with PA_SU_SC_MODE_CNTL::provoking_vtx_last.
