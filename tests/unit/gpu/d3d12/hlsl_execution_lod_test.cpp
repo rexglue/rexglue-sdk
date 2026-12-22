@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstring>
 #include <format>
+#include <map>
 #include <span>
 #include <string>
 #include <string_view>
@@ -159,8 +160,8 @@ void AddDraws(HLSLRun& run, std::span<const Bits4> constants, u32 constants_per_
 }
 
 /** Checks the first interpolator of every vertex. */
-void CheckResults(std::string_view name, const std::vector<std::vector<Float4>>& vertices,
-                  const std::vector<Bits4>& expected) {
+void CheckResults(std::string_view name, std::span<const std::vector<Float4>> vertices,
+                  std::span<const Bits4> expected) {
   REQUIRE(vertices.size() == expected.size());
   size_t matched = 0;
   size_t reported = 0;
@@ -214,23 +215,29 @@ void AddFetch(const LODFetch& item, std::vector<Bits4>& constants) {
   constants.push_back({item.horizontal[0], item.horizontal[1], item.vertical[0], item.vertical[1]});
 }
 
-/** Runs fetches with the compiled kFetchShader. */
-void CheckFetches(std::string_view name, HLSLWARPDevice& device, std::span<const u8> shader,
-                  std::vector<HLSLTexture> textures, const std::vector<LODFetch>& fetches) {
-  HLSLRun run;
-  run.vertex_shader = shader;
-  run.textures = std::move(textures);
+/** The fetches of the fixtures, which one run of kFetchShader takes. */
+struct FetchBatch {
+  /** The end of the fetches of a fixture in `expected`. */
+  struct Fixture {
+    std::string_view name;
+    size_t end = 0;
+  };
+
+  std::vector<HLSLTexture> textures;
+  std::vector<Fixture> fixtures;
   std::vector<Bits4> constants;
   std::vector<Bits4> expected;
-  constants.reserve(fetches.size() * 5);
-  expected.reserve(fetches.size());
-  for (const LODFetch& item : fetches) {
-    AddFetch(item, constants);
-    expected.push_back(item.result);
+
+  /** Adds the fetches of a fixture, whose textures start at a descriptor. */
+  void Add(std::string_view name, std::span<const LODFetch> fetches, u32 first_descriptor) {
+    for (LODFetch item : fetches) {
+      item.texture += first_descriptor;
+      AddFetch(item, constants);
+      expected.push_back(item.result);
+    }
+    fixtures.push_back({name, expected.size()});
   }
-  AddDraws(run, constants, 5);
-  CheckResults(name, device.RunVertices(run), expected);
-}
+};
 
 /** The fetches of a T-BLEND fixture as fetches of textures with one mip level. */
 std::vector<LODFetch> GetBlendFetches(const ConsoleRecords& records) {
@@ -259,27 +266,30 @@ std::vector<LODFetch> GetBlendFetches(const ConsoleRecords& records) {
   return fetches;
 }
 
-/** The views of the textures of a T-BLEND fixture. */
-std::vector<HLSLTexture> MakeBlendTextures(const ConsoleRecords& records) {
+/**
+ * Adds the views of the textures of a T-BLEND fixture.
+ *
+ * @return The descriptor of texture 0 of the fixture.
+ */
+u32 AddBlendTextures(const ConsoleRecords& records, std::vector<HLSLTexture>& views) {
   constexpr u32 kSize = rex::test::kBlendTextureSize;
   const std::vector<std::vector<u32>> textures = rex::test::ReadBlendTextures(records);
-  std::vector<HLSLTexture> views;
-  std::vector<bool> has_view(textures.size());
+  const u32 first_descriptor = views.empty() ? 0 : views.back().descriptor_index + 1;
+  std::map<u32, u32> formats;
   for (size_t i = 0; i < records.count; ++i) {
     const rex::test::BlendFetch record = rex::test::GetBlendFetch(records.GetRecord(i));
     REQUIRE(record.texture < textures.size());
-    if (has_view[record.texture]) {
-      continue;
-    }
-    has_view[record.texture] = true;
-    const fetch::TextureFormatRow& row = fetch::kTextureFormatRows[record.format];
+    formats.emplace(record.texture, record.format);
+  }
+  for (const auto& [texture, format] : formats) {
+    const fetch::TextureFormatRow& row = fetch::kTextureFormatRows[format];
     const u32 width = kSize >> row.unit_shift_x;
     const u32 height = kSize >> row.unit_shift_y;
-    const std::vector<u32>& words = textures[record.texture];
-    views.push_back(MakeTexture(record.texture, width, height,
+    const std::vector<u32>& words = textures[texture];
+    views.push_back(MakeTexture(first_descriptor + texture, width, height,
                                 static_cast<u32>(words.size()) / (width * height), {&words, 1}));
   }
-  return views;
+  return first_descriptor;
 }
 
 }  // namespace
@@ -293,21 +303,34 @@ REX_TEST_CASE(
   HLSLCompiler compiler(layout);
   const std::vector<u8> shader = compiler.Compile(kFetchShader, ShaderContainerType::kVertex);
 
-  const std::vector<LODTexture> textures = rex::test::ReadLODTextures();
-  std::vector<HLSLTexture> views;
-  views.reserve(textures.size());
-  for (size_t i = 0; i < textures.size(); ++i) {
-    const LODTexture& texture = textures[i];
-    views.push_back(MakeTexture(static_cast<u32>(i), texture.width, texture.height,
-                                texture.texel_words, texture.levels));
+  // One run takes every fixture. The device compiles the shader again for each run.
+  FetchBatch batch;
+  for (const LODTexture& texture : rex::test::ReadLODTextures()) {
+    batch.textures.push_back(MakeTexture(static_cast<u32>(batch.textures.size()), texture.width,
+                                         texture.height, texture.texel_words, texture.levels));
   }
   for (const char* name : {"T-LOD.level.txt", "T-LOD.sample.txt", "T-LOD.blend.txt",
                            "T-LOD.taps.txt", "T-LOD.weights.txt"}) {
-    CheckFetches(name, device, shader, views, rex::test::ReadLODFetches(name));
+    batch.Add(name, rex::test::ReadLODFetches(name), 0);
   }
   for (const char* issue : {"T-BLEND8", "T-BLEND16", "T-BLEND32", "T-BLENDPACK", "T-BLENDFLOAT"}) {
     const ConsoleRecords records = rex::test::ReadBlendRecords(issue);
-    CheckFetches(issue, device, shader, MakeBlendTextures(records), GetBlendFetches(records));
+    const u32 first_descriptor = AddBlendTextures(records, batch.textures);
+    batch.Add(issue, GetBlendFetches(records), first_descriptor);
+  }
+
+  HLSLRun run;
+  run.vertex_shader = shader;
+  run.textures = std::move(batch.textures);
+  AddDraws(run, batch.constants, 5);
+  const std::vector<std::vector<Float4>> vertices = device.RunVertices(run);
+  REQUIRE(vertices.size() == batch.expected.size());
+  size_t first = 0;
+  for (const FetchBatch::Fixture& fixture : batch.fixtures) {
+    const size_t count = fixture.end - first;
+    CheckResults(fixture.name, std::span(vertices).subspan(first, count),
+                 std::span<const Bits4>(batch.expected).subspan(first, count));
+    first = fixture.end;
   }
 }
 
