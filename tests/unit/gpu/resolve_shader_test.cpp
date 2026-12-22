@@ -37,6 +37,7 @@ namespace shaders {
 #include "gpu/xenos/shaders/bytecode/d3d12_5_1/resolve_full_32bpp_cs.h"
 #include "gpu/xenos/shaders/bytecode/d3d12_5_1/resolve_full_32bpp_scaled_cs.h"
 #include "gpu/xenos/shaders/bytecode/d3d12_5_1/resolve_full_64bpp_cs.h"
+#include "gpu/xenos/shaders/bytecode/d3d12_5_1/resolve_full_64bpp_scaled_cs.h"
 }  // namespace shaders
 
 namespace draw_state = rex::gpu::draw_state;
@@ -72,8 +73,13 @@ struct Resolve {
   i32 exp_bias = 0;
 
   bool IsScaled() const { return scale.x > 1 || scale.y > 1; }
+  bool Is64BPP() const {
+    return !is_depth && xenos::IsColorRenderTargetFormat64bpp(
+                            static_cast<xenos::ColorRenderTargetFormat>(edram_format));
+  }
   u32 GetPitchTiles() const {
-    return ((width << u32{msaa_samples >= xenos::MSAASamples::k4X}) + kTileWidth - 1) / kTileWidth;
+    const u32 dwords_log2 = u32{msaa_samples >= xenos::MSAASamples::k4X} + u32{Is64BPP()};
+    return ((width << dwords_log2) + kTileWidth - 1) / kTileWidth;
   }
   u32 GetEDRAMDwords() const {
     const u32 rows =
@@ -81,10 +87,11 @@ struct Resolve {
     return GetPitchTiles() * rows * kTileWidth * kTileHeight * scale.x * scale.y;
   }
 
-  /** The dword of a sample of a host pixel. */
+  /** The first dword of a sample of a host pixel. */
   u32 GetEDRAMDword(u32 x, u32 y, u32 sample) const {
     x = (x << u32{msaa_samples >= xenos::MSAASamples::k4X}) + (sample >> 1);
     y = (y << u32{msaa_samples >= xenos::MSAASamples::k2X}) + (sample & 1);
+    x <<= u32{Is64BPP()};
     const u32 tile_width = kTileWidth * scale.x;
     const u32 tile_height = kTileHeight * scale.y;
     const u32 tile = y / tile_height * GetPitchTiles() + x / tile_width;
@@ -95,15 +102,18 @@ struct Resolve {
     return (tile * tile_height + y % tile_height) * tile_width + x;
   }
 
-  /** The dword of a host pixel in a texture of 32 bits per pixel. A run of 4 pixels is next to each
-   * other. */
+  /** The first dword of a host pixel in a texture of 32 or 64 bits per pixel. A run of pixels of
+   * 16 bytes is next to each other. */
   u32 GetDestDword(u32 x, u32 y) const {
-    const u32 run = x / 4;
-    const i32 guest_x = static_cast<i32>(run / scale.x * 4);
+    const u32 run_pixels = 4 / dest_dwords_per_pixel;
+    const u32 run = x / run_pixels;
+    const i32 guest_x = static_cast<i32>(run / scale.x * run_pixels);
     const i32 guest_y = static_cast<i32>(y / scale.y);
-    const u32 guest_dword =
-        static_cast<u32>(rex::xenos::GetTiledOffset2D(guest_x, guest_y, width, 2)) / 4;
-    return guest_dword * scale.x * scale.y + (run % scale.x * scale.y + y % scale.y) * 4 + x % 4;
+    const u32 guest_dword = static_cast<u32>(rex::xenos::GetTiledOffset2D(
+                                guest_x, guest_y, width, 1 + dest_dwords_per_pixel)) /
+                            4;
+    return guest_dword * scale.x * scale.y + (run % scale.x * scale.y + y % scale.y) * 4 +
+           x % run_pixels * dest_dwords_per_pixel;
   }
 
   /** Returns the texture after the resolve. */
@@ -115,6 +125,7 @@ struct Resolve {
     edram_info.msaa_samples = msaa_samples;
     edram_info.is_depth = is_depth;
     edram_info.format = edram_format;
+    edram_info.format_is_64bpp = Is64BPP();
     draw_state::ResolveCoordinates& coordinates = constants.dest_relative.coordinate_info;
     coordinates.width_div_8 = width / 8;
     coordinates.draw_resolution_scale_x = scale.x;
@@ -245,6 +256,55 @@ REX_TEST_CASE("A resolve that averages samples cuts the average of 10 bits like 
                                              static_cast<u32>(i / resolve.width))] ==
                 (swap ? SwapRedBlue(average, is_2_10_10_10) : average));
         }
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("A resolve averages the codes of 16_16_16_16_FLOAT samples like the console",
+              "[gpu]") {
+  WARPDevice device;
+  if (!device.IsAvailable()) {
+    SKIP("no software Direct3D 12 device");
+  }
+  const ConsoleRecords records = ReadConsoleRecords("O-RESOLVE-HALF.txt");
+  std::map<std::tuple<u32, u32>, std::vector<std::span<const u32>>> cases;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    cases[{record[0], record[1]}].push_back(record);
+  }
+  CHECK(cases.size() == 6);
+  for (const Scale scale : {Scale{1, 1}, Scale{2, 2}}) {
+    for (const auto& [key, case_records] : cases) {
+      const auto [samples, choice] = key;
+      Resolve resolve;
+      resolve.scale = scale;
+      resolve.msaa_samples = samples == 4 ? xenos::MSAASamples::k4X : xenos::MSAASamples::k2X;
+      resolve.edram_format = static_cast<u32>(xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT);
+      resolve.dest_format = xenos::ColorFormat::k_16_16_16_16_FLOAT;
+      resolve.dest_dwords_per_pixel = 2;
+      resolve.sample_select = draw_state::SanitizeCopySampleSelect(
+          static_cast<xenos::CopySampleSelect>(choice), resolve.msaa_samples, false);
+      REQUIRE(case_records.size() <= size_t{resolve.width} * resolve.height);
+      std::vector<u32> edram(resolve.GetEDRAMDwords());
+      for (size_t i = 0; i < case_records.size(); ++i) {
+        for (u32 sample = 0; sample < samples; ++sample) {
+          const u32 dword = resolve.GetEDRAMDword(static_cast<u32>(i % resolve.width),
+                                                  static_cast<u32>(i / resolve.width), sample);
+          edram[dword] = case_records[i][2 + sample * 2];
+          edram[dword + 1] = case_records[i][3 + sample * 2];
+        }
+      }
+      const std::span<const u8> code = resolve.IsScaled()
+                                           ? GetCode(shaders::kResolveFull64BPPScaledCS)
+                                           : GetCode(shaders::kResolveFull64BPPCS);
+      const std::vector<u32> texture = resolve.Run(device, code, edram, false);
+      for (size_t i = 0; i < case_records.size(); ++i) {
+        const u32 dword = resolve.GetDestDword(static_cast<u32>(i % resolve.width),
+                                               static_cast<u32>(i / resolve.width));
+        CAPTURE(samples, choice, scale.x, i);
+        CHECK(texture[dword] == case_records[i][10]);
+        CHECK(texture[dword + 1] == case_records[i][11]);
       }
     }
   }

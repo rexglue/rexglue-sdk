@@ -140,8 +140,8 @@ XE_RESOLVE_MAIN {
        edram_format == kXenosColorRenderTargetFormat_2_10_10_10_AS_10_10_10_10) &&
       (dest_format == kXenosColorFormat_2_10_10_10 ||
        dest_format == kXenosColorFormat_2_10_10_10_AS_16_16_16_16);
-  bool has_exp_bias = (xe_resolve_dest_info & (63u << 16u)) != 0u;
-  bool is_average = XeResolveSampleSelect() >= kXenosCopySampleSelect_01;
+  bool has_exp_bias = XeResolveHasExpBias();
+  bool is_average = XeResolveIsAverage();
   XE_BRANCH if (is_8_8_8_8 && has_exp_bias && !is_average) {
     pixels = XeResolveLoadDwords(source, XeResolvePixelStride());
     if (XeResolveDestSwap()) {

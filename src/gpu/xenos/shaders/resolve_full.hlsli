@@ -28,7 +28,9 @@
 
 XE_SOURCE_BUFFER(xe_resolve_edram, 0, 0);
 
+bool XeResolveIsAverage() { return XeResolveSampleSelect() >= kXenosCopySampleSelect_01; }
 uint XeResolveDestFormat() { return (xe_resolve_dest_info >> 7u) & 63u; }
+bool XeResolveHasExpBias() { return (xe_resolve_dest_info & (63u << 16u)) != 0u; }
 float XeResolveExpBiasFactor() {
   return asfloat(((int(xe_resolve_dest_info) << 10) >> 26 << 23) + 0x3F800000);
 }
