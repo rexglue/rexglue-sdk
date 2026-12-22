@@ -70,7 +70,10 @@ struct TextureFormatChannel {
   u8 offset;
   /** The bit count of the field, 1 to 32. */
   u8 width;
-  /** The channel width that gives the rounding grid in fraction mode, 0 for a class with none. */
+  /**
+   * The channel width that gives the rounding grid in fraction mode, 0 for a class with none. A
+   * grid above the channel width takes the bits of the channel repeated to the grid width.
+   */
   u8 grid;
 
   bool operator==(const TextureFormatChannel&) const = default;
@@ -195,8 +198,7 @@ constexpr std::array<TextureFormatRow, 64> MakeTextureFormatRows() {
   // The host binds a view of zero bits for the EDRAM formats.
   at(k_16_16_EDRAM) = row_16_16;
   at(k_8_8_8_8_A) = row_8_8_8_8;
-  at(k_4_4_4_4) = MakeTexelRow(kFixed, {MakeGridChannel(0, 4), MakeGridChannel(4, 4),
-                                        MakeGridChannel(8, 4), MakeGridChannel(12, 4)});
+  at(k_4_4_4_4) = MakeTexelRow(kFixed, {{{0, 0, 4, 8}, {0, 4, 4, 8}, {0, 8, 4, 8}, {0, 12, 4, 8}}});
   at(k_10_11_11) =
       MakeTexelRow(kFixedQuotient, Repeat({0, 0, 11, 0}, {0, 11, 11, 0}, {0, 22, 10, 0}));
   at(k_11_11_10) =

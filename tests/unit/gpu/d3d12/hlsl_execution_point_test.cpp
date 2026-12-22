@@ -249,8 +249,8 @@ REX_TEST_CASE(
     "The point fetch of the reference header equals the console for the texel decode issues",
     "[gpu]") {
   constexpr std::string_view kIssues[] = {
-      "T-BIASED", "T-INTEGER",   "T-WIDEGRID", "T-REPEAT", "T-RGRG",  "T-EXPAND",
-      "T-HALF",   "T-SIGNFLOAT", "T-EXPADD",   "T-EXPSWZ", "T-FRAC8", "T-NOHOST",
+      "T-BIASED",    "T-INTEGER", "T-WIDEGRID", "T-REPEAT", "T-RGRG",   "T-EXPAND", "T-HALF",
+      "T-SIGNFLOAT", "T-EXPADD",  "T-EXPSWZ",   "T-FRAC8",  "T-NOHOST", "T-FRAC4",
   };
   CheckIssues(kIssues);
 }

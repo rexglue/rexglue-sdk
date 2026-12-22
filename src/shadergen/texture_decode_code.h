@@ -212,8 +212,11 @@ class TexelDecodeCodeEmitter {
    * - signed and biased, with k = n - 1, s / (2^k - 1) clamped to -1 and rounded half up to a
    *   multiple of 2^-2k
    * - a signed or biased channel of 1 bit reads as the 8 bit channel 0 or 255
+   * - a signed or biased channel of 4 bits reads as the 8 bit value with the 3 magnitude bits
+   *   repeated to 7
    *
-   * The grid width equals n, except for a channel of 2 bits with a grid width of 10.
+   * The grid width equals n, except for a channel of 2 bits with a grid width of 10 and a channel
+   * of 4 bits with a grid width of 8.
    *
    * @param channel The bits of the channel.
    * @param width The bit count n of the channel.
@@ -238,14 +241,18 @@ class TexelDecodeCodeEmitter {
     const Value zero = e_.Constant(0);
     const Value upper = e_.Select(is_upper, one, zero);
     const Value on_own_grid = e_.Int(alu::IntOp::kAdd, scaled, upper);
-    // A channel of 2 bits on another grid. A third of 2^2m is every second bit below bit 2m.
+    // A channel of 2 or 4 bits on another grid. A third of 2^2m is every second bit below bit 2m,
+    // and a fifteenth every fourth bit.
     const Value grid_bits = With(alu::IntOp::kShiftLeft, grid, 1);
     const Value grid_one = e_.Int(alu::IntOp::kShiftLeft, one, grid_bits);
     const Value grid_mask = With(alu::IntOp::kSubtract, grid_one, 1);
-    const Value third = With(alu::IntOp::kAnd, grid_mask, UINT32_C(0x55555555));
-    const Value thirds = e_.MultiplyLow(channel, third);
-    const Value half_channel = With(alu::IntOp::kShiftRight, channel, 1);
-    const Value on_other_grid = e_.Int(alu::IntOp::kAdd, thirds, half_channel);
+    const Value is_four_bits = IsWith(alu::IntCompare::kEqual, width, 4);
+    const Value every_second = e_.Constant(UINT32_C(0x55555555));
+    const Value every_fourth = e_.Constant(UINT32_C(0x11111111));
+    const Value period_bits = e_.Select(is_four_bits, every_fourth, every_second);
+    const Value unit = e_.Int(alu::IntOp::kAnd, grid_mask, period_bits);
+    const Value units = e_.MultiplyLow(channel, unit);
+    const Value on_other_grid = e_.Int(alu::IntOp::kAdd, units, upper);
     const Value has_other_grid = e_.Compare(alu::IntCompare::kNotEqual, width, grid);
     const Value unsigned_number = e_.Select(has_other_grid, on_other_grid, on_own_grid);
     const Value width_bits = With(alu::IntOp::kShiftLeft, width, 1);
@@ -259,11 +266,21 @@ class TexelDecodeCodeEmitter {
     const Value expanded = e_.MultiplyLow(channel, full_byte);
     const Value wide_channel = e_.Select(is_one_bit, expanded, channel);
     const Value seven = e_.Constant(7);
-    const Value value_bits = e_.Select(is_one_bit, seven, width_less_one);
-    const Value wide_top = e_.Int(alu::IntOp::kShiftLeft, one, value_bits);
+    const Value channel_bits = e_.Select(is_one_bit, seven, width_less_one);
+    const Value wide_top = e_.Int(alu::IntOp::kShiftLeft, one, channel_bits);
     const SignValue wide_value = GetSignValue(wide_channel, wide_top, sign);
-    const Value limit = With(alu::IntOp::kSubtract, wide_top, 1);
-    const Value magnitude = e_.Int(alu::IntOp::kMin, wide_value.magnitude, limit);
+    const Value channel_limit = With(alu::IntOp::kSubtract, wide_top, 1);
+    const Value channel_magnitude = e_.Int(alu::IntOp::kMin, wide_value.magnitude, channel_limit);
+    // The 3 magnitude bits of a channel of 4 bits repeat to 7 bits.
+    const Value repeat_4 = With(alu::IntOp::kShiftLeft, channel_magnitude, 4);
+    const Value repeat_1 = With(alu::IntOp::kShiftLeft, channel_magnitude, 1);
+    const Value repeat_low = With(alu::IntOp::kShiftRight, channel_magnitude, 2);
+    const Value repeat_high = e_.Int(alu::IntOp::kOr, repeat_4, repeat_1);
+    const Value repeated = e_.Int(alu::IntOp::kOr, repeat_high, repeat_low);
+    const Value magnitude = e_.Select(is_four_bits, repeated, channel_magnitude);
+    const Value value_bits = e_.Select(is_four_bits, seven, channel_bits);
+    const Value byte_limit = e_.Constant(127);
+    const Value limit = e_.Select(is_four_bits, byte_limit, channel_limit);
     const Value magnitude_shifted = e_.Int(alu::IntOp::kShiftLeft, magnitude, value_bits);
     const Value magnitude_scaled = e_.Int(alu::IntOp::kAdd, magnitude_shifted, magnitude);
     const Value doubled = With(alu::IntOp::kShiftLeft, magnitude, 1);

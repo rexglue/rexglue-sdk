@@ -235,6 +235,15 @@ REX_TEST_CASE("T-FRAC8 the decode steps give the console's fractions on the grid
   }
 }
 
+REX_TEST_CASE("T-FRAC4 the decode steps widen a 4 bit channel to 8 bits in fraction number mode",
+              "[gpu]") {
+  const Score score = ScoreRecords("T-FRAC4.txt", "T-FRAC4");
+  CHECK(score.by_format[static_cast<u32>(TextureFormat::k_4_4_4_4)] == score.records);
+  for (u32 sign = 0; sign < 3; ++sign) {
+    CHECK(score.by_mode[0][sign] != 0);
+  }
+}
+
 REX_TEST_CASE(
     "T-NOHOST the decode steps read the texels that share a word and the formats with no host "
     "format",
