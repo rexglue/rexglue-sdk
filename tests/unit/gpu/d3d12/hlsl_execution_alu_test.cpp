@@ -79,6 +79,7 @@ constexpr Op kOps[] = {
     {"add", OpForm::kVector, AluVectorOpcode::kAdd},
     {"mul", OpForm::kVector, AluVectorOpcode::kMul},
     {"mad", OpForm::kVector, AluVectorOpcode::kMad},
+    {"frc", OpForm::kVector, AluVectorOpcode::kFrc},
     {"max", OpForm::kVector, AluVectorOpcode::kMax},
     {"min", OpForm::kVector, AluVectorOpcode::kMin},
     {"cube", OpForm::kVector, AluVectorOpcode::kCube},
@@ -100,6 +101,7 @@ constexpr Op kOps[] = {
     {"sgts", OpForm::kScalar, AluVectorOpcode::kMax, AluScalarOpcode::kSgts},
     {"sges", OpForm::kScalar, AluVectorOpcode::kMax, AluScalarOpcode::kSges},
     {"snes", OpForm::kScalar, AluVectorOpcode::kMax, AluScalarOpcode::kSnes},
+    {"frcs", OpForm::kScalar, AluVectorOpcode::kMax, AluScalarOpcode::kFrcs},
     {"adds_prev", OpForm::kScalarPrevious, AluVectorOpcode::kMax, AluScalarOpcode::kAddsPrev},
     {"subs_prev", OpForm::kScalarPrevious, AluVectorOpcode::kMax, AluScalarOpcode::kSubsPrev},
     {"muls_prev", OpForm::kScalarPrevious, AluVectorOpcode::kMax, AluScalarOpcode::kMulsPrev},
@@ -400,6 +402,11 @@ REX_TEST_CASE("A-ZERO: an emitted product with a zero or denormal factor is +0 i
 REX_TEST_CASE("A-NAN: emitted sums and products of an infinity or a NaN give the console bits",
               "[gpu][hlsl][console]") {
   CheckEveryRecord("A-NAN.txt");
+}
+
+REX_TEST_CASE("A-FRC: an emitted frc gives the console bits in both stages",
+              "[gpu][hlsl][console]") {
+  CheckEveryRecord("A-FRC.txt");
 }
 
 REX_TEST_CASE("A-PREV2: an emitted muls_prev2 gives the console bits in both stages",

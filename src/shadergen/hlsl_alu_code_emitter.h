@@ -276,6 +276,7 @@ class HLSLShaderTranslator::ALUCodeEmitter {
  * alu_precision_code.h and of this file.
  * - `rexAddBits`, `rexMulBits` and `rexMadBits` take and return float bits, as `uint` or for each
  * component of a `uint4`.
+ * - `rexFrcBits` takes and returns float bits, as `uint` or for each component of a `uint4`.
  * - `rexDot2Bits`, `rexDot3Bits` and `rexDot4Bits` take the bits of two vectors, `rexDot2Bits` an
  * addend too, and return the bits of the sum.
  * - `rexReduceFloatPrecision` rounds a host result to kTranscendentalMantissaBits.
@@ -327,6 +328,9 @@ inline std::string RenderALUFunctions() {
   add_function("uint rexMadBits(uint a, uint b, uint c)",
                [](Emitter& e) { return alu::SumCodeEmitter(e).MultiplyAdd("a", "b", "c"); });
   add_component_function("rexMadBits", "abc");
+  add_function("uint rexFrcBits(uint a)",
+               [](Emitter& e) { return alu::SumCodeEmitter(e).Fraction("a"); });
+  add_component_function("rexFrcBits", "a");
 
   const std::array<Emitter::Value, 4> a = {"a.x", "a.y", "a.z", "a.w"};
   const std::array<Emitter::Value, 4> b = {"b.x", "b.y", "b.z", "b.w"};

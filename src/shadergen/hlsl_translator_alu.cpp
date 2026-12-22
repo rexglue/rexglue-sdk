@@ -411,7 +411,8 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
                        CompareOperand(GetOperand(operands[1], 4))));
       break;
     case AluVectorOpcode::kFrc:
-      Line(std::format("v = frac({});", CompareOperand(GetOperand(operands[0], 4))));
+      Line(is_exact_ ? std::format("v = asfloat(rexFrcBits({}));", GetOperandBits(operands[0], 4))
+                     : std::format("v = frac({});", GetOperand(operands[0], 4)));
       break;
     case AluVectorOpcode::kTrunc:
       Line(std::format("v = trunc({});", GetOperand(operands[0], 4)));
@@ -645,7 +646,8 @@ void HLSLShaderTranslator::EmitScalarOperation(const ParsedALUInstruction& instr
       Line(std::format("s = ({} {} 0.0) ? 1.0 : 0.0;", CompareOperand(first()), op));
       break;
     case AluScalarOpcode::kFrcs:
-      Line(std::format("s = frac({});", CompareOperand(first())));
+      Line(is_exact_ ? std::format("s = asfloat(rexFrcBits({}));", first_bits())
+                     : std::format("s = frac({});", first()));
       break;
     case AluScalarOpcode::kTruncs:
       Line(std::format("s = trunc({});", first()));

@@ -25,6 +25,7 @@
 #include <rex/xenos/register.h>
 #include <rex/xenos/ucode.h>
 
+#include "console_records.h"
 #include "cpu_code_emitter.h"
 #include "fake_title_context.h"
 #include "xenos/shader/alu_precision.h"
@@ -39,7 +40,9 @@ using rex::i32;
 using rex::u32;
 using rex::u64;
 namespace alu = rex::gpu::alu;
+using rex::test::ConsoleRecords;
 using rex::test::CPUCodeEmitter;
+using rex::test::ReadConsoleRecords;
 using Scalar = rex::xenos::ucode::AluScalarOpcode;
 
 enum class Op : rex::u8 { kAdd, kAdds, kSubs, kSubsPrev, kAddsPrev, kMul, kMuls, kMulsPrev, kMad };
@@ -223,6 +226,20 @@ REX_TEST_CASE("The shader code steps of sums and products give the console's res
       CAPTURE(record.count, record.a, record.b);
       CHECK(sums.Dot(std::span<const u32>(record.a).first(record.count),
                      std::span<const u32>(record.b).first(record.count), nullptr) == record.result);
+    }
+    CHECK_FALSE(emitter.IsMisused());
+  }
+}
+
+REX_TEST_CASE("A-FRC: the shader code steps of frc give the console's results", "[gpu]") {
+  const ConsoleRecords records = ReadConsoleRecords("A-FRC.txt");
+  for (const bool zero_highest_bit_32 : {false, true}) {
+    CPUCodeEmitter emitter(zero_highest_bit_32);
+    alu::SumCodeEmitter sums(emitter);
+    for (size_t i = 0; i < records.count; ++i) {
+      const std::span<const u32> record = records.GetRecord(i);
+      CAPTURE(record[1]);
+      CHECK(sums.Fraction(record[1]) == record[2]);
     }
     CHECK_FALSE(emitter.IsMisused());
   }
