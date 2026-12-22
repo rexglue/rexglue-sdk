@@ -222,12 +222,8 @@ REX_TEST_CASE("The reference header holds the blend functions generated from the
         return lanes.Lane32(operands, weights, Value("width"), Value("sign"), Value("integerBits"),
                             Value("numberMode"));
       });
-  {
-    std::string lines;
-    Emitter e(lines);
-    const Value result = fetch::CodeBlendCodeEmitter(e).Blend(operands, weights, 12);
-    check("uint rexBlendCode(uint4 operand, uint4 weight)", lines, result);
-  }
+  check_lanes("uint rexBlendSum(uint4 operand, uint4 weight)",
+              [&](auto& lanes) { return lanes.Sum(operands, weights); });
   {
     std::string lines;
     Emitter e(lines);
@@ -247,9 +243,9 @@ REX_TEST_CASE(
     const std::string component = std::format(
         "uint rexBlendComponent{}(uint4 texel0, uint4 texel1, uint4 texel2, uint4 texel3, uint4 "
         "positionOffset, bool4 isBorder, uint4 weight, uint word, uint offset, uint width, uint "
-        "grid, uint wWidth, uint gammaCurve, uint component, uint source, uint sign, bool "
-        "isSingle, "
-        "uint gammaLanes, uint borderColor, uint fullBorder, uint "
+        "grid, uint gammaCurve, uint component, uint source, uint sign, bool isSingle, "
+        "uint gammaLanes, uint borderColor, uint fullBorder, uint signedBits, uint packedBorder, "
+        "uint "
         "numberMode)",
         suffix);
     const std::string texel = std::format(

@@ -801,6 +801,13 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE(
+    "T-BLENDPACK the bilinear blend steps give the console's fetches of the packed 10 and 11 bit "
+    "channels",
+    "[gpu]") {
+  ScoreBlendRecords("T-BLENDPACK", true);
+}
+
+REX_TEST_CASE(
     "T-BLEND8 and T-BLEND16 the decode steps give the console's point fetches of the block formats "
     "in the gamma sign mode",
     "[gpu]") {
