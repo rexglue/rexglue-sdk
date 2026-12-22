@@ -717,8 +717,9 @@ class ByteBlendCodeEmitter {
  *
  * The byte curve applies to each byte of a stored word of 16 or 32 bits by the sign mode of the
  * component with the number of the byte, whichever component reads the word, and the unit curve of
- * 32_32 and 32_32_FLOAT to each half in the same way. An EXPAND format has no curve, and the gamma
- * sign mode reads as the unsigned one.
+ * 32_32 and 32_32_FLOAT to each half in the same way. An EXPAND format takes its own curve of the
+ * two highest bits of a byte. The curve applies to the bytes of a code that the high byte of the
+ * channel gives.
  *
  * A border tap reads the border color in four byte lanes, component i in lane i. Byte i of a wide
  * operand comes from lane i modulo 4, or modulo 2 of the pair of the component for 16 bits. A lane
@@ -912,7 +913,7 @@ class BilinearBlendCodeEmitter {
                          lanes, number_mode);
       case TextureDecodeClass::kExpand: {
         const std::array<Value, 4> channels = GetChannels(taps, offsets, field);
-        return Expand(taps, channels, source, lanes, number_mode);
+        return Expand(taps, channels, field.word, component, source, lanes, number_mode);
       }
       case TextureDecodeClass::kFixedQuotient:
         return Packed(taps, field, source, lanes, number_mode);
@@ -1413,15 +1414,56 @@ class BilinearBlendCodeEmitter {
   }
 
   /**
-   * The blend of a float16 channel of an EXPAND format as its 32 bit fixed point value. A border
-   * tap reads 1 when every byte lane is 255, and else 0.
+   * The operand of a float16 channel of an EXPAND format when a component is in the gamma sign
+   * mode. The low byte of the channel reads as 0. With U its 32 bit fixed point value, byte 3 of U
+   * above byte 1 of U is a code of 16 bits. A single channel holds the code in both halves of the
+   * operand with the curve in the byte lanes. The other formats hold it in the high half, with the
+   * curve in the byte lanes of the pair of the component.
    */
-  Value Expand(const Taps& taps, std::span<const Value, 4> channels, const Source& source,
-               const Lanes& lanes, Value number_mode) {
+  Value ExpandGamma(Value channel, Value component, const Source& source, const Lanes& lanes) {
+    const Value high_byte = With(alu::IntOp::kAnd, channel, 0xFF00);
+    const Value fixed_point = Decoder(e_).ExpandToFixed(high_byte);
+    const Value third = With(alu::IntOp::kAnd, fixed_point, UINT32_C(0xFF000000));
+    const Value first_at_2 = With(alu::IntOp::kShiftLeft, fixed_point, 8);
+    const Value first = With(alu::IntOp::kAnd, first_at_2, 0xFF0000);
+    const Value high_half = e_.Int(alu::IntOp::kOr, third, first);
+    const Value low_half = With(alu::IntOp::kShiftRight, high_half, 16);
+    const Value both_halves = e_.Int(alu::IntOp::kOr, high_half, low_half);
+    const Value word = e_.Select(source.is_single, both_halves, high_half);
+
+    // The curve reads the two highest bits of a byte. A byte from 0x80 gives 255, and a lower one
+    // from 0x40 gives 27, the linear value of 0x55.
+    const Value top_at_0 = With(alu::IntOp::kShiftRight, word, 7);
+    const Value top = With(alu::IntOp::kAnd, top_at_0, 0x01010101);
+    const Value second_at_0 = With(alu::IntOp::kShiftRight, word, 6);
+    const Value second = With(alu::IntOp::kAnd, second_at_0, 0x01010101);
+    const Value no_top = With(alu::IntOp::kXor, top, 0x01010101);
+    const Value second_only = e_.Int(alu::IntOp::kAnd, second, no_top);
+    const Value full_scale = e_.Constant(255);
+    const Value full = e_.MultiplyLow(top, full_scale);
+    const Value lower_scale = e_.Constant(27);
+    const Value lower = e_.MultiplyLow(second_only, lower_scale);
+    const Value curved = e_.Int(alu::IntOp::kOr, full, lower);
+
+    const Value pair = GetPair(lanes.gamma, component);
+    const Value pair_lanes = With(alu::IntOp::kShiftLeft, pair, 16);
+    const Value gamma_lanes = e_.Select(source.is_single, lanes.gamma, pair_lanes);
+    return SelectBits(word, curved, gamma_lanes);
+  }
+
+  /**
+   * The blend of a float16 channel of an EXPAND format as its 32 bit fixed point value. A border
+   * tap reads 1 when every byte lane is 255, and else 0, except in the gamma sign mode.
+   */
+  Value Expand(const Taps& taps, std::span<const Value, 4> channels, Value word, Value component,
+               const Source& source, const Lanes& lanes, Value number_mode) {
     Decoder decoder(e_);
+    const Value has_gamma = IsWith(alu::IntCompare::kNotEqual, lanes.gamma, 0);
     std::array<Value, 4> operands;
     for (size_t tap = 0; tap < 4; ++tap) {
-      operands[tap] = decoder.ExpandToFixed(channels[tap]);
+      const Value fixed_point = decoder.ExpandToFixed(channels[tap]);
+      const Value curved = ExpandGamma(channels[tap], component, source, lanes);
+      operands[tap] = e_.Select(has_gamma, curved, fixed_point);
     }
     const Value is_full = IsWith(alu::IntCompare::kEqual, lanes.full_border, UINT32_C(0xFFFFFFFF));
     const Value unit = e_.Constant(0x10000);
@@ -1430,13 +1472,15 @@ class BilinearBlendCodeEmitter {
     const Value is_biased = IsWith(alu::IntCompare::kEqual, source.sign, 2);
     const Value middle = e_.Constant(UINT32_C(0x80000000));
     const Value bias = e_.Select(is_biased, middle, zero);
-    const Value border = e_.Int(alu::IntOp::kXor, value, bias);
-    const std::array<Value, 4> selected = SelectBorder(taps, border, operands);
+    const Value border_code = e_.Int(alu::IntOp::kXor, value, bias);
+    const Value linear_border = GetLinearBorder(word, lanes);
     const Value is_gamma = IsWith(alu::IntCompare::kEqual, source.sign, 3);
-    const Value sign = e_.Select(is_gamma, zero, source.sign);
+    const Value border = e_.Select(is_gamma, linear_border, border_code);
+    const std::array<Value, 4> selected = SelectBorder(taps, border, operands);
     const Value width = e_.Constant(32);
-    const Value integer_bits = e_.Constant(16);
-    return BlendEmitter(e_).Lane32(selected, taps.weights, width, sign, integer_bits, number_mode);
+    const Value integer_bits = GetIntegerBits(16, source);
+    return BlendEmitter(e_).Lane32(selected, taps.weights, width, source.sign, integer_bits,
+                                   number_mode);
   }
 
   /** True for the fourth channel of a packed format, for 2_10_10_10 and its float layout. */
