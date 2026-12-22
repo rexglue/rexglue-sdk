@@ -1229,6 +1229,7 @@ bool D3D12TextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture, 
   if (copy_buffer == nullptr) {
     return false;
   }
+  REX_PROFILE_GPU_SCOPE(command_list.GetProfileZones(), "Texture load");
 
   u32 descriptor_count = 1;
   if (texture_resolution_scaled) {

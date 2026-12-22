@@ -547,6 +547,75 @@ constexpr ::tracy::PlotFormatType ToTracyPlotFormat(PlotFormat format) {
       FrameMark;            \
   } while (0)
 
+namespace rex::platform::detail {
+
+/**
+ * Ends a GPU zone at the end of the enclosing scope.
+ *
+ * @tparam Zones The zones of a command list, with Begin and End.
+ */
+template <typename Zones>
+class GPUProfileScope {
+ public:
+  GPUProfileScope(Zones& zones, const ::tracy::SourceLocationData* location)
+      : zones_(zones), zone_(zones.Begin(location)) {}
+  GPUProfileScope(const GPUProfileScope&) = delete;
+  GPUProfileScope& operator=(const GPUProfileScope&) = delete;
+  ~GPUProfileScope() { zones_.End(zone_); }
+
+ private:
+  Zones& zones_;
+  const u32 zone_;
+};
+
+}  // namespace rex::platform::detail
+
+/**
+ * Opens a Tracy GPU zone that lasts until the end of the enclosing scope. It covers the commands
+ * recorded in the scope.
+ *
+ * @param zones The zones of the command list, evaluated once.
+ * @param name The zone name, a string literal.
+ *
+ * @code
+ * REX_PROFILE_GPU_SCOPE(command_list.GetProfileZones(), "Texture load");
+ * @endcode
+ */
+#define REX_PROFILE_GPU_SCOPE(zones, name)                                                \
+  static constexpr ::tracy::SourceLocationData TracyConcat(rex_gpu_location_, TracyLine){ \
+      name, TracyFunction, TracyFile, static_cast<uint32_t>(TracyLine), 0};               \
+  const ::rex::platform::detail::GPUProfileScope TracyConcat(rex_gpu_scope_, TracyLine)(  \
+      zones, &TracyConcat(rex_gpu_location_, TracyLine))
+
+/**
+ * Opens a Tracy GPU zone that lasts until REX_PROFILE_GPU_RUN_END or the end of the submission.
+ * Does nothing while the run is open.
+ *
+ * @param zones The zones of the command list.
+ * @param name The zone name, a string literal.
+ *
+ * @code
+ * REX_PROFILE_GPU_RUN(command_list.GetProfileZones(), "Draws");
+ * @endcode
+ */
+#define REX_PROFILE_GPU_RUN(zones, name)                                      \
+  do {                                                                        \
+    static constexpr ::tracy::SourceLocationData rex_gpu_location{            \
+        name, TracyFunction, TracyFile, static_cast<uint32_t>(TracyLine), 0}; \
+    (zones).BeginRun(&rex_gpu_location);                                      \
+  } while (0)
+
+/**
+ * Ends the zone of REX_PROFILE_GPU_RUN if it is open.
+ *
+ * @param zones The zones of the command list.
+ *
+ * @code
+ * REX_PROFILE_GPU_RUN_END(command_list.GetProfileZones());
+ * @endcode
+ */
+#define REX_PROFILE_GPU_RUN_END(zones) (zones).EndRun()
+
 /**
  * Reports whether a Tracy profiler is connected.
  *
@@ -573,6 +642,7 @@ constexpr ::tracy::PlotFormatType ToTracyPlotFormat(PlotFormat format) {
  * @param size Ignored.
  * @param depth Ignored.
  * @param pool Ignored.
+ * @param zones Ignored.
  *
  * @code
  * REX_PROFILE_SCOPE("CommandProcessor::ExecutePacket");
@@ -596,6 +666,9 @@ constexpr ::tracy::PlotFormatType ToTracyPlotFormat(PlotFormat format) {
 #define REX_PROFILE_FREE_NAMED_STACK(ptr, depth, pool)
 #define REX_PROFILE_SCOPE_DYNAMIC(name)
 #define REX_PROFILE_FRAME()
+#define REX_PROFILE_GPU_SCOPE(zones, name)
+#define REX_PROFILE_GPU_RUN(zones, name)
+#define REX_PROFILE_GPU_RUN_END(zones)
 #define REX_PROFILE_IS_CONNECTED() (false)
 
 #endif  // REXGLUE_ENABLE_PROFILING

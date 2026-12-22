@@ -257,6 +257,7 @@ class VulkanDevice : public rex::NonCopyable {
     bool ext_EXT_provoking_vertex = false;
     // Usable when Properties::deviceFault is set.
     bool ext_EXT_device_fault = false;
+    bool calibrated_timestamps = false;
   };
 
   const Extensions& GetExtensions() const { return extensions_; }
@@ -284,6 +285,7 @@ class VulkanDevice : public rex::NonCopyable {
 #include "gpu/xenos/host/vulkan/functions/device_1_3_khr_dynamic_rendering.inc"
 #include "gpu/xenos/host/vulkan/functions/device_ext_depth_bias_control.inc"
 #include "gpu/xenos/host/vulkan/functions/device_ext_device_fault.inc"
+#include "gpu/xenos/host/vulkan/functions/device_ext_calibrated_timestamps.inc"
 #undef REX_VK_FUNCTION_PROMOTED
 #undef REX_VK_FUNCTION
   };

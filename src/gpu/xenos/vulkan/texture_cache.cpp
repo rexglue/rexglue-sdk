@@ -1093,6 +1093,7 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
   }
 
   DeferredCommandBuffer& command_buffer = command_processor_.GetDeferredCommandBuffer();
+  REX_PROFILE_GPU_SCOPE(command_buffer.GetProfileZones(), "Texture load");
 
   command_processor_.BindExternalComputePipeline(pipeline);
 

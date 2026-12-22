@@ -1504,6 +1504,10 @@ bool D3D12CommandProcessor::SetupContext() {
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   InitializeGPUTiming();
 #endif
+#ifdef REXGLUE_ENABLE_PROFILING
+  gpu_profile_zones_->Initialize("GPU emulation", GetD3D12Provider().GetDevice(),
+                                 GetD3D12Provider().GetDirectQueue());
+#endif
 
   std::memset(&system_constants_, 0, sizeof(system_constants_));
 
@@ -1517,6 +1521,9 @@ void D3D12CommandProcessor::ShutdownContext() {
   ShutdownOcclusionQueryResources();
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   ShutdownGPUTiming();
+#endif
+#ifdef REXGLUE_ENABLE_PROFILING
+  gpu_profile_zones_->Shutdown();
 #endif
 
   gpu::d3d12::objects::ReleaseAndNull(readback_buffer_);
@@ -1806,6 +1813,7 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
     REXGPU_ERROR("IssueSwap: BeginSubmission failed");
     return;
   }
+  REX_PROFILE_GPU_RUN_END(deferred_command_list_.GetProfileZones());
 
   D3D12_SHADER_RESOURCE_VIEW_DESC swap_texture_srv_desc;
   xenos::TextureFormat frontbuffer_format;
@@ -1933,6 +1941,8 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
 
         context.SetIs8bpc(!use_pwl_gamma_ramp && !use_fxaa);
 
+        REX_PROFILE_GPU_SCOPE(deferred_command_list_.GetProfileZones(), "Gamma and FXAA");
+
         // The frame closes after this, so the ramp is written at most once per frame.
         if (!(use_pwl_gamma_ramp ? gamma_ramp_pwl_up_to_date_
                                  : gamma_ramp_256_entry_table_up_to_date_)) {
@@ -2050,6 +2060,7 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
         deferred_command_list_.D3DDispatch(group_count_x, group_count_y, 1);
 
         if (use_fxaa) {
+          REX_PROFILE_GPU_SCOPE(deferred_command_list_.GetProfileZones(), "FXAA");
           gpu::d3d12::objects::DescriptorCPUGPUHandlePair fxaa_descriptors[2];
           if (!RequestOneUseSingleViewDescriptors(static_cast<u32>(rex::CountOf(fxaa_descriptors)),
                                                   fxaa_descriptors)) {
@@ -2245,6 +2256,8 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
                                     normalized_color_mask, *vertex_shader)) {
     return false;
   }
+
+  REX_PROFILE_GPU_RUN(deferred_command_list_.GetProfileZones(), "Draws");
 
   // Translation precedes the pipeline, which needs the used textures and render target formats.
   D3D12Shader::D3D12Translation* vertex_shader_translation =
@@ -2715,6 +2728,8 @@ bool D3D12CommandProcessor::IssueCopy() {
     D3D12CommandProcessor& processor;
     ~DebugMarkerScope() { processor.PopDebugMarker(); }
   };
+  REX_PROFILE_GPU_RUN_END(deferred_command_list_.GetProfileZones());
+  REX_PROFILE_GPU_SCOPE(deferred_command_list_.GetProfileZones(), "Resolve");
   if (debug_markers_enabled_) {
     PushDebugMarker("%s", debug_markers::ResolveLabel(*register_file_).c_str());
   }
@@ -3019,6 +3034,9 @@ void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
     CollectGPUTimestamps(submission_completed_before, submission_completed_);
   }
 #endif
+#ifdef REXGLUE_ENABLE_PROFILING
+  gpu_profile_zones_->CompleteSubmissions(submission_completed_);
+#endif
 
   while (command_allocator_submitted_first_) {
     if (command_allocator_submitted_first_->last_usage_submission > submission_completed_) {
@@ -3157,6 +3175,9 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
     submission_open_ = true;
 
     deferred_command_list_.Reset();
+#ifdef REXGLUE_ENABLE_PROFILING
+    deferred_command_list_.GetProfileZones().BeginSubmission(gpu_profile_zones_->IsConnected());
+#endif
 
     ff_viewport_update_needed_ = true;
     ff_scissor_update_needed_ = true;
@@ -3280,7 +3301,18 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
                               2 * timestamp_slot);
     }
 #endif
+#ifdef REXGLUE_ENABLE_PROFILING
+    static constexpr tracy::SourceLocationData kSubmissionLocation = {
+        "Submission", TracyFunction, TracyFile, static_cast<uint32_t>(TracyLine), 0};
+    deferred_command_list_.GetProfileZones().EndSubmission();
+    gpu_profile_zones_->BeginSubmission(command_list_, submission_current_,
+                                        deferred_command_list_.GetProfileZones().GetZoneCount(),
+                                        &kSubmissionLocation);
+#endif
     deferred_command_list_.Execute(command_list_, command_list_1_);
+#ifdef REXGLUE_ENABLE_PROFILING
+    gpu_profile_zones_->EndSubmission();
+#endif
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
     if (timestamp_slot != GPUTimestampRing::kNoSlot) {
       command_list_->EndQuery(gpu_timestamp_heap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP,

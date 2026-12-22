@@ -17,6 +17,7 @@
 
 #include <rex/math.h>
 #include "gpu/xenos/host/d3d12/d3d12_provider.h"
+#include "gpu/xenos/host/d3d12/d3d12_profile_zones.h"
 #include "gpu/xenos/host/d3d12/d3d12_submission_tracker.h"
 #include "gpu/xenos/host/presenter.h"
 #include "gpu/xenos/host/surface.h"
@@ -240,6 +241,11 @@ class D3D12Presenter final : public Presenter {
    * shuts down the presenter.
    */
   PaintContext paint_context_;
+
+#ifdef REXGLUE_ENABLE_PROFILING
+  /** Profiler zones of the paint submissions, used by the thread that paints. */
+  D3D12ProfileZones profile_zones_;
+#endif
 };
 
 }  // namespace rex::gpu::d3d12

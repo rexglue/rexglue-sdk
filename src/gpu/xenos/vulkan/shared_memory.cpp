@@ -274,6 +274,7 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
                          << GetPageSizeLog2()));
   command_processor_.SubmitBarriers(true);
   DeferredCommandBuffer& command_buffer = command_processor_.GetDeferredCommandBuffer();
+  REX_PROFILE_GPU_SCOPE(command_buffer.GetProfileZones(), "Shared memory upload");
   u64 submission_current = command_processor_.GetCurrentSubmission();
   bool successful = true;
   upload_regions_.clear();

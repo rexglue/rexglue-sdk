@@ -293,6 +293,15 @@ void DeferredCommandList::Execute(ID3D12GraphicsCommandList* command_list,
                                                                sizeof(DebugMarkerHeader));
         command_list->SetMarker(1, label_name, static_cast<UINT>(args.label_length + 1));
       } break;
+#ifdef REXGLUE_ENABLE_PROFILING
+      case Command::kBeginProfileZone: {
+        command_processor_.GetGPUProfileZones().Begin(
+            *reinterpret_cast<const tracy::SourceLocationData* const*>(stream));
+      } break;
+      case Command::kEndProfileZone: {
+        command_processor_.GetGPUProfileZones().End();
+      } break;
+#endif
       default:
         REX_UNHANDLED_CASE(header.command);
         break;

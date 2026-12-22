@@ -26,6 +26,7 @@
 #include <rex/utility.h>
 #include "gpu/xenos/host/vulkan/vulkan_device.h"
 #include "gpu/xenos/host/vulkan/vulkan_instance.h"
+#include "gpu/xenos/host/vulkan/vulkan_profile_zones.h"
 #include "gpu/xenos/host/vulkan/vulkan_submission_tracker.h"
 #include "gpu/xenos/host/vulkan/ui_sampler.h"
 
@@ -435,6 +436,11 @@ class VulkanPresenter final : public Presenter {
 
   /** Touched only by painting, surface connect and disconnect, and presenter init and shutdown. */
   PaintContext paint_context_;
+
+#ifdef REXGLUE_ENABLE_PROFILING
+  /** Profiler zones of the paint submissions, used by the thread that paints. */
+  VulkanProfileZones profile_zones_;
+#endif
 };
 
 }  // namespace vulkan

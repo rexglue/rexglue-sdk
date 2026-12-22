@@ -28,6 +28,21 @@ void ProfilingEnabledMemory([[maybe_unused]] void* block,
   REX_PROFILE_FREE_NAMED_STACK(block, 8, "ProfilingEnabledMemory");
 }
 
+/** Zones of a command list that keep nothing. */
+struct ProfilingEnabledGPUZones {
+  unsigned Begin(const void* /*location*/) { return 0; }
+  void End(unsigned /*zone*/) {}
+  void BeginRun(const void* /*location*/) {}
+  void EndRun() {}
+};
+
+void ProfilingEnabledGPU([[maybe_unused]] ProfilingEnabledGPUZones& zones) {
+  REX_PROFILE_GPU_SCOPE(zones, "ProfilingEnabledGPU");
+  REX_PROFILE_GPU_SCOPE(zones, "ProfilingEnabledGPU Inner");
+  REX_PROFILE_GPU_RUN(zones, "ProfilingEnabledGPU Run");
+  REX_PROFILE_GPU_RUN_END(zones);
+}
+
 bool ProfilingEnabledZones([[maybe_unused]] const std::string& name) {
   REX_PROFILE_SCOPE("ProfilingEnabledZones");
   REX_PROFILE_SCOPE_TEXT("ProfilingEnabledZones Text", "detail");

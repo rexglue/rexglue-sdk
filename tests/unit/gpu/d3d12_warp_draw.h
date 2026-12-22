@@ -219,6 +219,21 @@ class WARPDevice {
 
   bool IsAvailable() const { return device_ != nullptr; }
 
+  ID3D12Device* GetDevice() const { return device_.Get(); }
+  ID3D12CommandQueue* GetQueue() const { return queue_.Get(); }
+
+  /** Runs the commands that record writes to a command list, and waits for them. */
+  void RunCommands(const std::function<void(ID3D12GraphicsCommandList* list)>& record) {
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    REQUIRE(SUCCEEDED(
+        device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))));
+    REQUIRE(SUCCEEDED(device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(),
+                                                 nullptr, IID_PPV_ARGS(&list))));
+    record(list.Get());
+    Execute(list.Get());
+  }
+
   /**
    * Sets the shared memory of the draws from address 0. Reads outside of it are 0.
    *

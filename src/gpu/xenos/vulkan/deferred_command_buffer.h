@@ -21,6 +21,9 @@
 #include <rex/math.h>
 #include "gpu/xenos/host/vulkan/api.h"
 #include "gpu/xenos/host/deferred_stream.h"
+#ifdef REXGLUE_ENABLE_PROFILING
+#include "gpu/xenos/host/profile_zone_recorder.h"
+#endif
 
 namespace rex::gpu::vulkan {
 
@@ -377,6 +380,11 @@ class DeferredCommandBuffer {
     std::memcpy(args_ptr + header_size, viewports, sizeof(VkViewport) * viewport_count);
   }
 
+#ifdef REXGLUE_ENABLE_PROFILING
+  /** Returns the profiler zones of the recorded commands. */
+  auto& GetProfileZones() { return profile_zones_; }
+#endif
+
  private:
   enum class Command : u8 {
     kVkBeginRenderPass,
@@ -411,6 +419,10 @@ class DeferredCommandBuffer {
     kVkBeginDebugUtilsLabel,
     kVkEndDebugUtilsLabel,
     kVkInsertDebugUtilsLabel,
+#ifdef REXGLUE_ENABLE_PROFILING
+    kBeginProfileZone,
+    kEndProfileZone,
+#endif
   };
 
   /** A label's length, followed by its characters and a terminating zero. */
@@ -429,6 +441,10 @@ class DeferredCommandBuffer {
   using Stream = gpu::DeferredStream<Command>;
   using CommandHeader = Stream::Header;
   static constexpr size_t kCommandHeaderSizeElements = Stream::kHeaderSizeElements;
+#ifdef REXGLUE_ENABLE_PROFILING
+  using ProfileZones =
+      gpu::ProfileZoneRecorder<Command, Command::kBeginProfileZone, Command::kEndProfileZone>;
+#endif
 
   struct ArgsVkBeginRenderPass {
     VkRenderPass render_pass;
@@ -627,6 +643,9 @@ class DeferredCommandBuffer {
 
   /** uintmax_t elements give uint64_t and pointer alignment to all structures. */
   Stream command_stream_;
+#ifdef REXGLUE_ENABLE_PROFILING
+  ProfileZones profile_zones_{command_stream_};
+#endif
 };
 
 }  // namespace rex::gpu::vulkan

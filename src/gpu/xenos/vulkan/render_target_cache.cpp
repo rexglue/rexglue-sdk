@@ -1417,6 +1417,9 @@ bool VulkanRenderTargetCache::Update(bool is_rasterization_done,
       last_update_framebuffer_pitch_tiles_at_32bpp_ = pitch_tiles_at_32bpp;
       std::copy_n(depth_and_color_render_targets, std::size(last_update_framebuffer_attachments_),
                   std::begin(last_update_framebuffer_attachments_));
+      if (last_update_framebuffer_ != framebuffer) {
+        REX_PROFILE_GPU_RUN_END(command_processor_.GetDeferredCommandBuffer().GetProfileZones());
+      }
       last_update_framebuffer_ = framebuffer;
 
       for (u32 i = 0; i < 1 + xenos::kMaxColorRenderTargets; ++i) {
@@ -4202,6 +4205,13 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
   DeferredCommandBuffer& command_buffer = command_processor_.GetDeferredCommandBuffer();
 
   bool resolve_clear_needed = render_target_resolve_clear_values && resolve_clear_rectangle;
+  if (!resolve_clear_needed &&
+      std::all_of(render_target_transfers, render_target_transfers + render_target_count,
+                  [](const std::vector<Transfer>& transfers) { return transfers.empty(); })) {
+    return;
+  }
+  REX_PROFILE_GPU_RUN_END(command_buffer.GetProfileZones());
+  REX_PROFILE_GPU_SCOPE(command_buffer.GetProfileZones(), "Render target transfers");
   VkClearRect resolve_clear_rect;
   if (resolve_clear_needed) {
     resolve_clear_rect.rect.offset.x =
@@ -5043,6 +5053,8 @@ bool VulkanRenderTargetCache::DirectResolveRenderTargets(
   if (dump_rectangles_.empty()) {
     return false;
   }
+  REX_PROFILE_GPU_SCOPE(command_processor_.GetDeferredCommandBuffer().GetProfileZones(),
+                        "Direct resolve");
 
   // Every pipeline must exist before anything is recorded, as falling back after the first
   // dispatch would resolve part of the range twice.
@@ -5241,6 +5253,8 @@ bool VulkanRenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_leng
   if (dump_rectangles_.empty()) {
     return true;
   }
+  REX_PROFILE_GPU_SCOPE(command_processor_.GetDeferredCommandBuffer().GetProfileZones(),
+                        "EDRAM dump");
 
   for (const ResolveCopyDumpRectangle& rectangle : dump_rectangles_) {
     static_cast<VulkanRenderTarget*>(rectangle.render_target)->SetTemporarySortIndex(UINT32_MAX);

@@ -356,6 +356,17 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
                                  rex::RoundUpPow2(sizeof(ArgsVkSetViewport), alignof(VkViewport))));
       } break;
 
+#ifdef REXGLUE_ENABLE_PROFILING
+      case Command::kBeginProfileZone: {
+        command_processor_.GetGPUProfileZones().Begin(
+            *reinterpret_cast<const tracy::SourceLocationData* const*>(stream));
+      } break;
+
+      case Command::kEndProfileZone: {
+        command_processor_.GetGPUProfileZones().End();
+      } break;
+#endif
+
       default:
         REX_UNHANDLED_CASE(header.command);
         break;

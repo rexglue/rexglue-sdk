@@ -46,6 +46,7 @@
 #include "gpu/xenos/host/vulkan/vulkan_presenter.h"
 #include "gpu/xenos/host/vulkan/vulkan_provider.h"
 #include "gpu/xenos/host/vulkan/vulkan_upload_buffer_pool.h"
+#include "gpu/xenos/host/vulkan/vulkan_profile_zones.h"
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
 #include "gpu/xenos/xenos_counters.h"
 #endif
@@ -145,6 +146,11 @@ class VulkanCommandProcessor : public CommandProcessor {
 
   bool CompileGLSLToSPIRV(VkShaderStageFlagBits stage, std::string_view source,
                           std::vector<u32>& spirv_out, std::string& error_out) const;
+
+#ifdef REXGLUE_ENABLE_PROFILING
+  /** Returns the profiler zones of the submission that executes. */
+  gpu::vulkan::VulkanProfileZones& GetGPUProfileZones() const { return *gpu_profile_zones_; }
+#endif
 
   /** Returns the deferred drawing command list for the open submission. */
   DeferredCommandBuffer& GetDeferredCommandBuffer() {
@@ -758,6 +764,11 @@ class VulkanCommandProcessor : public CommandProcessor {
   } active_occlusion_query_;
   std::unordered_map<u64, ReadbackBuffer> readback_buffers_;
   std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
+
+#ifdef REXGLUE_ENABLE_PROFILING
+  std::unique_ptr<gpu::vulkan::VulkanProfileZones> gpu_profile_zones_ =
+      std::make_unique<gpu::vulkan::VulkanProfileZones>();
+#endif
 
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   /** perf.gpu_timing state, a begin and an end timestamp per ring slot. */

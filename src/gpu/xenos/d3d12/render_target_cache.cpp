@@ -3395,6 +3395,13 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
   DeferredCommandList& command_list = command_processor_.GetDeferredCommandList();
 
   bool resolve_clear_needed = render_target_resolve_clear_values && resolve_clear_rectangle;
+  if (!resolve_clear_needed &&
+      std::all_of(render_target_transfers, render_target_transfers + render_target_count,
+                  [](const std::vector<Transfer>& transfers) { return transfers.empty(); })) {
+    return;
+  }
+  REX_PROFILE_GPU_RUN_END(command_list.GetProfileZones());
+  REX_PROFILE_GPU_SCOPE(command_list.GetProfileZones(), "Render target transfers");
   D3D12_RECT clear_rect;
   if (resolve_clear_needed) {
     // The rectangle is clamped by the common render target cache setup.
@@ -4242,6 +4249,7 @@ void D3D12RenderTargetCache::SetCommandListRenderTargets(
     are_current_command_list_render_targets_valid_ = false;
   }
   if (!are_current_command_list_render_targets_valid_) {
+    REX_PROFILE_GPU_RUN_END(command_processor_.GetDeferredCommandList().GetProfileZones());
     std::copy_n(depth_and_color_render_targets, std::size(current_command_list_render_targets_),
                 std::begin(current_command_list_render_targets_));
     D3D12_CPU_DESCRIPTOR_HANDLE dsv_handle;
@@ -4333,6 +4341,8 @@ bool D3D12RenderTargetCache::DirectResolveRenderTargets(
       !direct_resolve_root_signature_depth_) {
     return false;
   }
+  REX_PROFILE_GPU_SCOPE(command_processor_.GetDeferredCommandList().GetProfileZones(),
+                        "Direct resolve");
 
   // Every pipeline must exist before anything is recorded, as falling back after the first
   // dispatch would resolve part of the range twice.
@@ -4559,6 +4569,8 @@ bool D3D12RenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_lengt
   if (dump_rectangles_.empty()) {
     return true;
   }
+  REX_PROFILE_GPU_SCOPE(command_processor_.GetDeferredCommandList().GetProfileZones(),
+                        "EDRAM dump");
 
   for (const ResolveCopyDumpRectangle& rectangle : dump_rectangles_) {
     auto& d3d12_rt = *static_cast<D3D12RenderTarget*>(rectangle.render_target);

@@ -43,6 +43,7 @@
 #include "gpu/xenos/host/d3d12/d3d12_settings.h"
 #include "gpu/xenos/host/d3d12/d3d12_upload_buffer_pool.h"
 #include "gpu/xenos/host/d3d12/d3d12_objects.h"
+#include "gpu/xenos/host/d3d12/d3d12_profile_zones.h"
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
 #include "gpu/xenos/xenos_counters.h"
 #endif
@@ -67,6 +68,11 @@ class D3D12CommandProcessor : public CommandProcessor {
   gpu::d3d12::D3D12Provider& GetD3D12Provider() const {
     return *static_cast<gpu::d3d12::D3D12Provider*>(graphics_system_->GetProvider());
   }
+
+#ifdef REXGLUE_ENABLE_PROFILING
+  /** Returns the profiler zones of the submission that executes. */
+  gpu::d3d12::D3D12ProfileZones& GetGPUProfileZones() const { return *gpu_profile_zones_; }
+#endif
 
   DeferredCommandList& GetDeferredCommandList() {
     REX_ASSERT(submission_open_);
@@ -630,6 +636,11 @@ class D3D12CommandProcessor : public CommandProcessor {
     u32 host_index = UINT32_MAX;
     bool valid = false;
   } active_occlusion_query_;
+
+#ifdef REXGLUE_ENABLE_PROFILING
+  std::unique_ptr<gpu::d3d12::D3D12ProfileZones> gpu_profile_zones_ =
+      std::make_unique<gpu::d3d12::D3D12ProfileZones>();
+#endif
 
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   /** perf.gpu_timing state, a begin and an end timestamp per ring slot. */

@@ -79,6 +79,7 @@ add_executable(
   gpu/line_tessellation_test.cpp
   gpu/xenos_counters_test.cpp
   gpu/gpu_timestamp_ring_test.cpp
+  gpu/profile_zones_test.cpp
   gpu/vulkan_texture_descriptor_reuse_test.cpp
   gpu/vulkan_constant_buffer_binding_test.cpp
   gpu/vulkan_shared_memory_descriptor_test.cpp
@@ -419,6 +420,7 @@ if (REXGLUE_GPU_D3D12)
             gpu/dxbc_clip_distances_test.cpp
             gpu/dxbc_depth_test.cpp
             gpu/dxbc_execution_test.cpp
+            gpu/d3d12_gpu_timestamps_test.cpp
             gpu/dxbc_geometry_shader_test.cpp
             gpu/resolve_shader_test.cpp
             gpu/texture_load_test.cpp

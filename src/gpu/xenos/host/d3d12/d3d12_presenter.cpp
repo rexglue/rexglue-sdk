@@ -24,11 +24,10 @@
 #include <rex/utility.h>
 #include <rex/settings_registry.h>
 
+#include <rex/platform/perf.h>
 #include "gpu/xenos/host/present_policy.h"
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
 #include <string>
-
-#include <rex/platform/perf.h>
 #endif
 
 namespace rex::gpu::d3d12 {
@@ -279,6 +278,13 @@ Presenter::PaintResult D3D12Presenter::DriverPaintAndPresent(bool execute_ui_dra
   command_allocator->Reset();
   ID3D12GraphicsCommandList* command_list = paint_context_.command_list.Get();
   command_list->Reset(command_allocator, nullptr);
+#ifdef REXGLUE_ENABLE_PROFILING
+  static constexpr tracy::SourceLocationData kPresentationLocation = {
+      "Presentation", TracyFunction, TracyFile, static_cast<uint32_t>(TracyLine), 0};
+  profile_zones_.CompleteSubmissions(
+      paint_context_.paint_submission_tracker.GetCompletedSubmission());
+  profile_zones_.BeginSubmission(command_list, current_paint_submission, 2, &kPresentationLocation);
+#endif
 
   ID3D12Device* device = provider_.GetDevice();
 
@@ -317,6 +323,7 @@ Presenter::PaintResult D3D12Presenter::DriverPaintAndPresent(bool execute_ui_dra
     }
 
     if (guest_output_flow.has_effect) {
+      REX_PROFILE_GPU_SCOPE(profile_zones_, "Guest output");
       ID3D12DescriptorHeap* view_heap = paint_context_.view_heap.Get();
       D3D12_CPU_DESCRIPTOR_HANDLE view_heap_cpu_start =
           view_heap->GetCPUDescriptorHandleForHeapStart();
@@ -519,6 +526,7 @@ Presenter::PaintResult D3D12Presenter::DriverPaintAndPresent(bool execute_ui_dra
   }
 
   if (execute_ui_drawers) {
+    REX_PROFILE_GPU_SCOPE(profile_zones_, "UI drawing");
     if (!back_buffer_bound) {
       command_list->OMSetRenderTargets(1, &back_buffer_rtv, TRUE, nullptr);
       back_buffer_bound = true;
@@ -539,6 +547,9 @@ Presenter::PaintResult D3D12Presenter::DriverPaintAndPresent(bool execute_ui_dra
   barrier_rtv_to_present.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
   command_list->ResourceBarrier(1, &barrier_rtv_to_present);
 
+#ifdef REXGLUE_ENABLE_PROFILING
+  profile_zones_.EndSubmission();
+#endif
   command_list->Close();
   ID3D12CommandList* execute_command_list = command_list;
   provider_.GetDirectQueue()->ExecuteCommandLists(1, &execute_command_list);
@@ -758,6 +769,10 @@ bool D3D12Presenter::InitializeSurfaceIndependent() {
   if (!ui_submission_tracker_.Initialize(device, direct_queue)) {
     return false;
   }
+
+#ifdef REXGLUE_ENABLE_PROFILING
+  profile_zones_.Initialize("Presentation", device, direct_queue);
+#endif
 
   return InitializeCommonSurfaceIndependent();
 }

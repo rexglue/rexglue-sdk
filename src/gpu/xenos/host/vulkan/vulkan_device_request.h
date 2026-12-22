@@ -51,6 +51,8 @@ struct DeviceRequestInput {
   bool instance_properties2 = false;
   bool with_gpu_emulation = false;
   bool with_swapchain = false;
+  /** Whether a profiler relates GPU timestamps to CPU time. */
+  bool with_calibrated_timestamps = false;
 };
 
 /** Extensions only needed while creating the device, true when enabled or core. */
@@ -128,6 +130,10 @@ inline DeviceRequest ResolveDeviceRequest(const DeviceRequestInput& input,
     REX_VK_STRUCT_EXTENSION(EXT_memory_budget)
     // Driver fault description after VK_ERROR_DEVICE_LOST.
     REX_VK_STRUCT_EXTENSION(EXT_device_fault)
+    if (input.with_calibrated_timestamps) {
+      requested_extensions.emplace("VK_EXT_calibrated_timestamps",
+                                   &request.extensions.calibrated_timestamps);
+    }
   }
   if (api_version >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
     REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_maintenance4, 1, 3)

@@ -303,6 +303,7 @@ bool D3D12SharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& upl
   CommitUAVWritesAndTransitionBuffer(D3D12_RESOURCE_STATE_COPY_DEST);
   command_processor_.SubmitBarriers();
   auto& command_list = command_processor_.GetDeferredCommandList();
+  REX_PROFILE_GPU_SCOPE(command_list.GetProfileZones(), "Shared memory upload");
   for (auto upload_range : upload_page_ranges) {
     u32 upload_range_start = upload_range.first;
     u32 upload_range_length = upload_range.second;

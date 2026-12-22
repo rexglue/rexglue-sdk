@@ -34,10 +34,8 @@
 #include <rex/utility.h>
 #endif
 
-#include "gpu/xenos/host/present_policy.h"
-#ifdef REXGLUE_ENABLE_PERF_COUNTERS
 #include <rex/platform/perf.h>
-#endif
+#include "gpu/xenos/host/present_policy.h"
 
 namespace rex {
 namespace gpu {
@@ -106,6 +104,9 @@ bool VulkanPresenter::PaintContext::Submission::Initialize() {
 
 VulkanPresenter::~VulkanPresenter() {
   paint_context_.DestroySwapchainAndVulkanSurface();
+#ifdef REXGLUE_ENABLE_PROFILING
+  profile_zones_.Shutdown();
+#endif
 
   ui_submission_tracker_.Shutdown();
   guest_output_image_refresher_submission_tracker_.Shutdown();
@@ -1034,6 +1035,15 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
                  "VulkanPresenter: Failed to acquire the swapchain image");
   }
 
+#ifdef REXGLUE_ENABLE_PROFILING
+  static constexpr tracy::SourceLocationData kPresentationLocation = {
+      "Presentation", TracyFunction, TracyFile, static_cast<uint32_t>(TracyLine), 0};
+  profile_zones_.CompleteSubmissions(
+      paint_context_.submission_tracker.UpdateAndGetCompletedSubmission());
+  profile_zones_.BeginSubmission(draw_command_buffer, current_paint_submission_index, 2,
+                                 &kPresentationLocation);
+#endif
+
   // Nonzero extents are needed for the viewport width and the guest output rectangle.
   REX_ASSERT(paint_context_.swapchain_extent.width != 0);
   REX_ASSERT(paint_context_.swapchain_extent.height != 0);
@@ -1088,6 +1098,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
         paint_context_.swapchain_extent.height, max_framebuffer_extent.width,
         max_framebuffer_extent.height, guest_output_paint_config);
     if (guest_output_flow.has_effect) {
+      REX_PROFILE_GPU_SCOPE(profile_zones_, "Guest output");
       size_t guest_output_image_paint_ref_index = SIZE_MAX;
       size_t guest_output_image_paint_ref_new_index = SIZE_MAX;
       for (size_t i = 0; i < paint_context_.guest_output_image_paint_refs.size(); ++i) {
@@ -1321,6 +1332,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
   }
 
   if (execute_ui_drawers) {
+    REX_PROFILE_GPU_SCOPE(profile_zones_, "UI drawing");
     VulkanOverlayDrawContext ui_draw_context(
         *this, paint_context_.swapchain_extent.width, paint_context_.swapchain_extent.height,
         draw_command_buffer, ui_submission_tracker_.GetCurrentSubmission(),
@@ -1331,6 +1343,9 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
 
   dfn.vkCmdEndRenderPass(draw_command_buffer);
 
+#ifdef REXGLUE_ENABLE_PROFILING
+  profile_zones_.EndSubmission();
+#endif
   dfn.vkEndCommandBuffer(draw_command_buffer);
 
   VkPipelineStageFlags acquire_semaphore_wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -1381,6 +1396,9 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
       }
     }
     if (submit_result != VK_SUCCESS) {
+#ifdef REXGLUE_ENABLE_PROFILING
+      profile_zones_.Stop();
+#endif
       REXUI_ERROR("VulkanPresenter: Failed to submit command buffers");
       if (submit_result == VK_ERROR_DEVICE_LOST) {
         vulkan_device_->LogFaultInfo();
@@ -1603,6 +1621,10 @@ bool VulkanPresenter::InitializeSurfaceIndependent() {
                "VulkanPresenter: Failed to allocate the guest output painting "
                "descriptor sets");
   }
+
+#ifdef REXGLUE_ENABLE_PROFILING
+  profile_zones_.Initialize("Presentation", vulkan_device_);
+#endif
 
   return InitializeCommonSurfaceIndependent();
 }
