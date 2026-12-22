@@ -207,12 +207,12 @@ std::array<u32, 4> Fetch(CPUCodeEmitter& e, const LODFetch& item, const LODTextu
   }
   const u32 weight_bits = anisotropic_taps.WeightBits(level.tap_count);
   const u32 is_blended = level.levels.second_weight != 0;
+  const u32 is_sum = is_blended | static_cast<u32>(level.tap_count > 1);
   std::array<std::array<u32, 4>, 4> sums = {};
   for (u32 tap = 0; tap < level.tap_count; ++tap) {
     const std::array<Coordinates::NormalizedCoordinate, 2> places = {
         anisotropic_taps.Tap(lines[0], tap), anisotropic_taps.Tap(lines[1], tap)};
-    std::array<std::array<u32, 4>, 4> bytes = {};
-    std::array<u32, 4> tap_bits = {};
+    const u32 tap_weight = anisotropic_taps.Weight(tap, level.tap_count, weight_bits);
     for (u32 i = 0; i <= is_blended; ++i) {
       const Blender::Taps taps =
           GetTaps(e, item, texture, level.levels.first + i, level.is_linear, places, texels);
@@ -229,31 +229,25 @@ std::array<u32, 4> Fetch(CPUCodeEmitter& e, const LODFetch& item, const LODTextu
             blender.GetSource(component, row.sign_components[component], fields, signs), lanes, 0);
         const std::array<u32, 4> blend =
             levels.Bytes(operands.words, taps.weights, operands.is_signed);
-        bytes[component] = levels.AddLevel(bytes[component], blend, operands.bits,
-                                           {level_weight, is_blended}, {64, 0});
-        tap_bits[component] = operands.bits.tap;
+        sums[component] =
+            levels.AddLevel(sums[component], blend, operands.bits,
+                            {level_weight * tap_weight, weight_bits, is_sum}, {64, 0});
       }
-    }
-    const u32 tap_weight = anisotropic_taps.Weight(tap, level.tap_count, weight_bits);
-    for (u32 component = 0; component < 4; ++component) {
-      sums[component] =
-          levels.AddTap(sums[component], bytes[component], tap_bits[component], tap_weight);
     }
   }
   std::array<u32, 4> result;
   for (u32 component = 0; component < 4; ++component) {
     result[component] = blender.LevelResult(
-        rule, static_cast<u32>(row.decode_class), levels.Total(sums[component], weight_bits),
-        fields[component], gamma_curve,
-        blender.GetSource(component, row.sign_components[component], fields, signs), lanes,
-        is_blended, 0);
+        rule, static_cast<u32>(row.decode_class), sums[component], fields[component], gamma_curve,
+        blender.GetSource(component, row.sign_components[component], fields, signs), lanes, is_sum,
+        0);
   }
   return result;
 }
 
 /** Runs every record of a fixture and checks every result component. */
-void CheckFetches(std::string_view name) {
-  const std::vector<LODTexture> textures = rex::test::ReadLODTextures();
+void CheckFetches(std::string_view name, std::string_view issue = "T-LOD") {
+  const std::vector<LODTexture> textures = rex::test::ReadLODTextures(issue);
   const std::vector<LODFetch> fetches = rex::test::ReadLODFetches(name);
   std::string report;
   size_t matched = 0;
@@ -422,6 +416,10 @@ REX_TEST_CASE("T-LOD the blend steps give the console's blend of two mip levels"
 
 REX_TEST_CASE("T-LOD the anisotropic taps give the console's result", "[gpu]") {
   CheckFetches("T-LOD.taps.txt");
+}
+
+REX_TEST_CASE("T-LODCHAIN the anisotropic taps on a mip chain give the console's result", "[gpu]") {
+  CheckFetches("T-LODCHAIN.txt", "T-LODCHAIN");
 }
 
 REX_TEST_CASE("A texture with no base address reads no mip level 0 when it has another", "[gpu]") {

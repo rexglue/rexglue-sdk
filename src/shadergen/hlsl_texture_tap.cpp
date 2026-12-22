@@ -401,25 +401,25 @@ std::string RenderLevelComponent(const DecodeFunction& function) {
       function.decode_class, taps, channels, kOffsets, field, Value("gammaCurve"),
       Value("component"), source, lanes, Value("numberMode"));
   return std::format(
-      "\nuint4 {}(out bool isSigned, out uint3 laneBits, {}bool4 isBorder, uint word, uint offset, "
+      "\nuint4 {}(out bool isSigned, out uint2 laneBits, {}bool4 isBorder, uint word, uint offset, "
       "uint width, uint grid, uint gammaCurve, uint component, uint source, uint sign, bool "
       "isSingle, uint scaleSign, uint gammaLanes, uint signedBits, uint borderColor, uint "
       "fullBorder, uint packedBorder, uint numberMode)\n"
       "{{\n"
       "{}"
       "\tisSigned = {};\n"
-      "\tlaneBits = uint3({}, {}, {});\n"
+      "\tlaneBits = uint2({}, {});\n"
       "\treturn {};\n"
       "}}\n",
       GetClassFunctionName("rexGetLevelComponent", function),
       function.is_block
           ? "uint4 channel, "
           : "uint4 texel0, uint4 texel1, uint4 texel2, uint4 texel3, uint4 positionOffset, ",
-      lines, operands.is_signed, operands.bits.blended, operands.bits.single, operands.bits.tap,
+      lines, operands.is_signed, operands.bits.blended, operands.bits.single,
       GetVector4("uint4", operands.words));
 }
 
-/** The function that adds a level or a layer to a component of a tap. */
+/** The function that adds a mip level or a layer of a tap to a component. */
 std::string RenderLevelSum() {
   static constexpr std::array<Value, 4> kOperands = {"operand.x", "operand.y", "operand.z",
                                                      "operand.w"};
@@ -429,36 +429,19 @@ std::string RenderLevelSum() {
   Emitter e(lines);
   fetch::LevelBlendCodeEmitter<Emitter> blends(e);
   const std::array<Value, 4> bytes = blends.Bytes(kOperands, kWeights, Value("isSigned"));
-  const fetch::LaneBits<Value> bits = {Value("laneBits.x"), Value("laneBits.y"),
-                                       Value("laneBits.z")};
-  const std::array<Value, 4> sums =
-      blends.AddLevel(kSums, bytes, bits, {Value("levelWeight"), Value("isLevelBlended")},
-                      {Value("layerWeight"), Value("isLayerBlended")});
+  const fetch::LaneBits<Value> bits = {Value("laneBits.x"), Value("laneBits.y")};
+  const std::array<Value, 4> sums = blends.AddLevel(
+      kSums, bytes, bits, {Value("levelWeight"), Value("tapWeightBits"), Value("isLevelBlended")},
+      {Value("layerWeight"), Value("isLayerBlended")});
   return std::format(
-      "\nuint4 rexAddLevel(uint4 sum, uint4 operand, uint4 weight, bool isSigned, uint3 laneBits, "
-      "uint levelWeight, bool isLevelBlended, uint layerWeight, bool isLayerBlended)\n"
+      "\nuint4 rexAddLevel(uint4 sum, uint4 operand, uint4 weight, bool isSigned, uint2 laneBits, "
+      "uint levelWeight, uint tapWeightBits, bool isLevelBlended, uint layerWeight, bool "
+      "isLayerBlended)\n"
       "{{\n"
       "{}"
       "\treturn {};\n"
       "}}\n",
       lines, GetVector4("uint4", sums));
-}
-
-/** The function that adds a tap to the byte blends of a component. */
-std::string RenderTapSum() {
-  static constexpr std::array<Value, 4> kSums = {"sum.x", "sum.y", "sum.z", "sum.w"};
-  static constexpr std::array<Value, 4> kBytes = {"bytes.x", "bytes.y", "bytes.z", "bytes.w"};
-  std::string lines;
-  Emitter e(lines);
-  const std::array<Value, 4> sums = fetch::LevelBlendCodeEmitter<Emitter>(e).AddTap(
-      kSums, kBytes, Value("tapBits"), Value("tapWeight"));
-  return std::format(
-      "\nuint4 rexAddTap(uint4 sum, uint4 bytes, uint tapBits, uint tapWeight)\n"
-      "{{\n"
-      "{}"
-      "\treturn uint4({}, {}, {}, {});\n"
-      "}}\n",
-      lines, sums[0], sums[1], sums[2], sums[3]);
 }
 
 /** The function that converts the byte blends of the decode classes of one rule. */
@@ -472,13 +455,11 @@ std::string RenderLevelResult(const LevelRule& level_rule) {
                                        Value("scaleSign")};
   const LevelBlender::Lanes lanes = {Value("gammaLanes"), Value("0u"), Value("0u"), Value("0u"),
                                      Value("0u")};
-  const std::array<Value, 4> bytes =
-      fetch::LevelBlendCodeEmitter<Emitter>(e).Total(kSums, Value("weightBits"));
-  const Value result = LevelBlender(e).LevelResult(level_rule.rule, Value("decodeClass"), bytes,
+  const Value result = LevelBlender(e).LevelResult(level_rule.rule, Value("decodeClass"), kSums,
                                                    field, Value("gammaCurve"), source, lanes,
                                                    Value("isBlended"), Value("numberMode"));
   return std::format(
-      "\nuint rexConvertLevel{}(uint4 sum, uint weightBits, bool isBlended, uint decodeClass, uint "
+      "\nuint rexConvertLevel{}(uint4 sum, bool isBlended, uint decodeClass, uint "
       "word, uint offset, uint width, uint grid, uint gammaCurve, uint sign, uint scaleSign, uint "
       "gammaLanes, uint numberMode)\n"
       "{{\n"
@@ -844,6 +825,7 @@ std::string RenderFetch() {
       e.Int(alu::IntOp::kSubtract, whole_weight, Value("level.secondWeight"));
   const Value weight_bits = taps.WeightBits(Value("level.tapCount"));
   const Value has_line = e.Compare(alu::IntCompare::kGreater, Value("level.tapCount"), one);
+  const Value is_sum = e.Logical(alu::BoolOp::kOr, is_blended, has_line);
 
   std::deque<std::string> names;
   const auto row_value = [&names, &fields](u32 index) -> Value {
@@ -963,7 +945,8 @@ std::string RenderFetch() {
   // The body of the loop over the mip levels.
   const Value mip_level = e.Int(alu::IntOp::kAdd, Value("level.first"), Value("i"));
   const Value is_first = e.Compare(alu::IntCompare::kEqual, Value("i"), zero);
-  const Value level_weight = e.Select(is_first, first_weight, Value("level.secondWeight"));
+  const Value mip_weight = e.Select(is_first, first_weight, Value("level.secondWeight"));
+  const Value level_weight = e.MultiplyLow(mip_weight, tap_weight);
   std::string level_lines;
   for (size_t axis = 0; axis < 2; ++axis) {
     const Value size = lod.LevelSize(fields.sizes[axis], mip_level);
@@ -1092,22 +1075,21 @@ std::string RenderFetch() {
         "{}"
         "{}"
         "\tbool isSigned;\n"
-        "\tuint3 bits;\n"
+        "\tuint2 bits;\n"
         "\tuint4 operand = {}(isSigned, bits, {}, {}, word, fieldOffset, width, grid, {}, "
         "component, source, sign, {}, scaleSign, {}, {}, {}, {}, {}, {});\n"
-        "\tbytes[component] = rexAddLevel(bytes[component], operand, {}, isSigned, bits, {}, "
-        "{}, {}, isLayerBlended);\n"
-        "\tlaneBits[component] = bits;\n"
+        "\tsums[component] = rexAddLevel(sums[component], operand, {}, isSigned, bits, {}, "
+        "{}, {}, {}, isLayerBlended);\n"
         "\t}}\n"
         "\t\tbreak;\n",
         GetCaseLabels(is_in_case), kComponentLoop, kComponentVariables, operand_lines,
         GetClassFunctionName("rexGetLevelComponent", function), tap_arguments,
         GetVector4("bool4", is_tap_border), gamma_curve, is_single, lanes.gamma, lanes.signed_bits,
         lanes.border, lanes.full_border, lanes.packed_border, fields.number_mode,
-        GetVector4("uint4", texels.weights), level_weight, is_blended, slice_weight);
+        GetVector4("uint4", texels.weights), level_weight, weight_bits, is_sum, slice_weight);
   }
 
-  const Value has_blend = e.Logical(alu::BoolOp::kOr, is_blended, Value("isLayerBlended"));
+  const Value has_blend = e.Logical(alu::BoolOp::kOr, is_sum, Value("isLayerBlended"));
   const std::string blend_lines = lines;
   lines.clear();
   std::string convert_cases;
@@ -1116,20 +1098,19 @@ std::string RenderFetch() {
         "{}"
         "{}"
         "{}"
-        "\tvalue[component] = rexConvertLevel{}(sums[component], {}, {}, {}, word, fieldOffset, "
+        "\tvalue[component] = rexConvertLevel{}(sums[component], {}, {}, word, fieldOffset, "
         "width, grid, {}, sign, scaleSign, {}, {});\n"
         "\t}}\n"
         "\t\tbreak;\n",
         GetCaseLabels([&](fetch::TextureDecodeClass other) {
           return LevelBlender::GetLevelRule(other) == level_rule.rule;
         }),
-        kComponentLoop, kComponentVariables, level_rule.name, weight_bits, has_blend, decode_class,
-        gamma_curve, lanes.gamma, fields.number_mode);
+        kComponentLoop, kComponentVariables, level_rule.name, has_blend, decode_class, gamma_curve,
+        lanes.gamma, fields.number_mode);
   }
 
   // A fetch of one texel returns the border color as it is, and a blend its bits in the format.
-  const Value one_tap_border = e.Select(has_line, zero, one);
-  const Value one_level_border = e.Select(has_blend, zero, one_tap_border);
+  const Value one_level_border = e.Select(has_blend, zero, one);
   const Value point_border = e.Select(Value("level.isLinear"), zero, one_level_border);
   const Value is_point = e.Compare(alu::IntCompare::kNotEqual, point_border, zero);
   const Value is_border = e.Logical(alu::BoolOp::kAnd, is_point, Value("isBorder"));
@@ -1156,8 +1137,6 @@ std::string RenderFetch() {
       "{0}"
       "{1}"
       "\tuint4 sums[4] = {2};\n"
-      "\tuint3 laneBits[4] = {{ uint3(0u, 0u, 0u), uint3(0u, 0u, 0u), uint3(0u, 0u, 0u), uint3(0u, "
-      "0u, 0u) }};\n"
       "\tbool isBorder = false;\n"
       "\tbool isLayerBlended = false;\n"
       "\t[loop] for (uint tap = 0u; tap < level.tapCount; ++tap)\n"
@@ -1165,7 +1144,6 @@ std::string RenderFetch() {
       "{3}"
       "\tuint2 columnTap = rexGetTapCoordinate(columnFirst, columnHalfStep, tap);\n"
       "\tuint2 rowTap = rexGetTapCoordinate(rowFirst, rowHalfStep, tap);\n"
-      "\tuint4 bytes[4] = {2};\n"
       "\t[loop] for (uint i = 0u; i < {4}; ++i)\n"
       "\t{{\n"
       "{5}"
@@ -1182,10 +1160,6 @@ std::string RenderFetch() {
       setup, line_lines, kZeroVectors, tap_lines, level_count, level_lines, layer_count,
       layer_lines, is_tap_border[0], decode_class, level_cases);
   out += std::format(
-      "{}"
-      "\tsums[component] = rexAddTap(sums[component], bytes[component], laneBits[component].z, "
-      "{});\n"
-      "\t}}\n"
       "\t}}\n"
       "{}"
       "\tuint value[4] = {{ 0u, 0u, 0u, 0u }};\n"
@@ -1199,8 +1173,8 @@ std::string RenderFetch() {
       "\tz = {};\n"
       "\tw = {};\n"
       "}}\n",
-      kComponentLoop, tap_weight, blend_lines, decode_class, convert_cases, result_lines, result[0],
-      result[1], result[2], result[3]);
+      blend_lines, decode_class, convert_cases, result_lines, result[0], result[1], result[2],
+      result[3]);
 
   const Value unnormalized = e.Select(Value("isUnnormalized"), one, zero);
   const Value computed_lod = e.Select(Value("hasComputedLOD"), one, zero);
@@ -1271,7 +1245,6 @@ std::string RenderTextureTapFunctions() {
   for (const LevelRule& level_rule : kLevelRules) {
     out += RenderLevelResult(level_rule);
   }
-  out += RenderTapSum();
   out += RenderTapLine();
   out += RenderTapCoordinate();
   out += RenderLevelTaps();

@@ -75,11 +75,15 @@ struct LODFetch {
   std::array<u32, 4> result = {};
 };
 
-/** Reads the textures of the T-LOD fixtures. */
-inline std::vector<LODTexture> ReadLODTextures() {
-  const ConsoleRecords records = ReadConsoleRecords("T-LOD.textures.txt");
+/**
+ * Reads the textures of the fixtures of an issue.
+ *
+ * @param issue T-LOD or T-LODCHAIN.
+ */
+inline std::vector<LODTexture> ReadLODTextures(std::string_view issue) {
+  const ConsoleRecords records = ReadConsoleRecords(std::string(issue) + ".textures.txt");
   REQUIRE(records.columns == "texture,format,width,height,level,kind,word");
-  const ConsoleRecords texels = ReadConsoleRecords("T-LOD.texels.txt");
+  const ConsoleRecords texels = ReadConsoleRecords(std::string(issue) + ".texels.txt");
   std::vector<LODTexture> textures;
   for (size_t i = 0; i < records.count; ++i) {
     const std::span<const u32> record = records.GetRecord(i);
@@ -116,13 +120,12 @@ inline std::vector<LODTexture> ReadLODTextures() {
   return textures;
 }
 
-/** Reads the fetches of a T-LOD fixture. */
+/** Reads the fetches of a fixture of T-LOD or of T-LODCHAIN. */
 inline std::vector<LODFetch> ReadLODFetches(std::string_view name) {
   const ConsoleRecords records = ReadConsoleRecords(name);
-  REQUIRE(records.issue == "T-LOD");
   REQUIRE(records.columns ==
           "texture,fetch0,fetch3,fetch4,fetch5,instruction,u,v,lod,h_x,h_y,v_x,v_y,x,y,z,w");
-  const std::vector<LODTexture> textures = ReadLODTextures();
+  const std::vector<LODTexture> textures = ReadLODTextures(records.issue);
   std::vector<LODFetch> fetches;
   for (size_t i = 0; i < records.count; ++i) {
     const std::span<const u32> record = records.GetRecord(i);

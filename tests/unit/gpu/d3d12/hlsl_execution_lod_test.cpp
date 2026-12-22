@@ -513,9 +513,9 @@ void AddBlockFetches(FetchBatch& batch, bool is_linear) {
   batch.Add(is_linear ? "T-DXT1D linear" : "T-DXT1D", fetches, 0);
 }
 
-/** Adds the textures and the fetches of the T-LOD fixtures. */
+/** Adds the textures and the fetches of T-LOD and of T-LODCHAIN. */
 void AddLODFetches(FetchBatch& batch) {
-  for (const LODTexture& texture : rex::test::ReadLODTextures()) {
+  for (const LODTexture& texture : rex::test::ReadLODTextures("T-LOD")) {
     batch.textures.push_back(MakeTexture(static_cast<u32>(batch.textures.size()), texture.width,
                                          texture.height, texture.texel_words, texture.levels));
   }
@@ -523,6 +523,12 @@ void AddLODFetches(FetchBatch& batch) {
                            "T-LOD.taps.txt", "T-LOD.weights.txt"}) {
     batch.Add(name, rex::test::ReadLODFetches(name), 0);
   }
+  const u32 first_descriptor = static_cast<u32>(batch.textures.size());
+  for (const LODTexture& texture : rex::test::ReadLODTextures("T-LODCHAIN")) {
+    batch.textures.push_back(MakeTexture(static_cast<u32>(batch.textures.size()), texture.width,
+                                         texture.height, texture.texel_words, texture.levels));
+  }
+  batch.Add("T-LODCHAIN", rex::test::ReadLODFetches("T-LODCHAIN.txt"), first_descriptor);
 }
 
 /** Checks the result of every fetch of a batch, by fixture. */
@@ -1302,7 +1308,8 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE(
-    "T-LOD the 2D fetches, getWeights and getCompTexLOD of a translated shader equal the console",
+    "T-LOD, T-LODCHAIN and T-LODSMALL the 2D fetches, getWeights and getCompTexLOD of a translated "
+    "shader equal the console",
     "[gpu]") {
   FetchBatch batch;
   AddLODFetches(batch);

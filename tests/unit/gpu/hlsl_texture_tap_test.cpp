@@ -329,7 +329,7 @@ REX_TEST_CASE(
   }
   // One loop counts the taps, one the mip levels, one the layers and the others the components.
   constexpr std::string_view kLoop = "\t[loop] for (uint ";
-  CHECK(count(kLoop) == 3 + level_class_count + 4 + 1);
+  CHECK(count(kLoop) == 3 + level_class_count + 4);
   for (size_t at = function.find(kLoop); at != std::string::npos; at = function.find(kLoop)) {
     function.erase(at, function.find('\n', at) + 1 - at);
   }

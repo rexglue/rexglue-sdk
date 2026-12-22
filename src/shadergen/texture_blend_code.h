@@ -526,12 +526,10 @@ class LaneBlendCodeEmitter {
  */
 template <typename Value>
 struct LaneBits {
-  /** The bits of a mip level or a layer that blends with another one. */
+  /** The bits of a mip level, a layer or a tap that blends with another one. */
   Value blended;
-  /** The bits of the only mip level and layer of a tap. */
+  /** The bits of the only mip level and layer of a fetch of one tap. */
   Value single;
-  /** The bits of a tap, after the blend of its mip levels and layers. */
-  Value tap;
 };
 
 /** How the byte blends of the mip levels and the anisotropic taps of a component convert. */
@@ -554,11 +552,10 @@ enum class LevelBlendRule : u8 {
  * the channel at its top, and the blend of a byte is a number of 4096ths:
  * - Bytes gives the blend of the texels that a point or a bilinear filter reads in one layer
  *   of one mip level.
- * - AddLevel cuts it to the bits of LaneBits. Of two mip levels or two layers each blend times its
- *   weight is cut to 11 fraction bits, and the two products add. A fetch of two mip levels with two
- *   layers each takes the weight of the mip level first.
- * - AddTap cuts the sum to the bits of a tap and adds it to the other taps, times its weight.
- * - Total divides the sum of the taps by the sum of their weights.
+ * - AddLevel cuts it to the bits of LaneBits and adds it to the blends before it. Of two mip levels
+ *   or several taps each blend times the product of the weights of its mip level and its tap is cut
+ *   to 11 fraction bits. Of two layers each blend times its weight is cut to 11 fraction bits,
+ * after the weight of the mip level and the tap.
  *
  * Every cut is toward minus infinity.
  *
@@ -605,70 +602,47 @@ class LevelBlendCodeEmitter {
     return bytes;
   }
 
-  /** The weight of a texel blend among the mip levels or the layers of a tap. */
-  struct BlendWeight {
+  /** The weight of a mip level of a tap in a fetch. */
+  struct LevelWeight {
+    /** The weight of the mip level in 64ths, 0 to 64, times the weight of the tap, 1 or 2. */
+    Value weight;
+    /** The binary logarithm of the sum of the tap weights, 0 to 4. */
+    Value tap_weight_bits;
+    /** A bool, true when the fetch reads two mip levels or several taps. */
+    Value is_blended;
+  };
+
+  /** The weight of a layer of a stacked or a 3D texture. */
+  struct LayerWeight {
     /** The weight in 64ths, 0 to 64. */
     Value weight;
-    /** A bool, true when the tap reads two of them. */
+    /** A bool, true when a mip level reads two layers. */
     Value is_blended;
   };
 
   /**
-   * Emits the sum of a tap with one more mip level or layer.
+   * Emits the sum of a fetch with one more mip level or layer of a tap.
    *
    * @param sums The sums before this one, 0 for the first.
    * @param bytes The result of Bytes for the level or the layer.
    * @param bits The LaneBits of the operands.
-   * @param level The weight of the mip level.
-   * @param layer The weight of the layer of a stacked or a 3D texture.
+   * @param level The weight of the mip level and the tap.
+   * @param layer The weight of the layer.
    * @return The sums of bytes 0 to 3 in 4096ths.
    */
   std::array<Value, 4> AddLevel(std::span<const Value, 4> sums, std::span<const Value, 4> bytes,
-                                const LaneBits<Value>& bits, const BlendWeight& level,
-                                const BlendWeight& layer) {
+                                const LaneBits<Value>& bits, const LevelWeight& level,
+                                const LayerWeight& layer) {
     const Value layer_bits = e_.Select(layer.is_blended, bits.blended, bits.single);
     const Value lane_bits = e_.Select(level.is_blended, bits.blended, layer_bits);
+    const Value layer_shift = e_.Constant(kTermShift);
+    const Value level_shift = e_.Int(alu::IntOp::kAdd, level.tap_weight_bits, layer_shift);
     std::array<Value, 4> result = {};
     for (u32 byte = 0; byte < 4; ++byte) {
       const Value cut = Cut(bytes[byte], lane_bits, byte);
-      const Value level_term = Weigh(cut, level);
-      const Value term = Weigh(level_term, layer);
+      const Value level_term = Weigh(cut, level.weight, level_shift, level.is_blended);
+      const Value term = Weigh(level_term, layer.weight, layer_shift, layer.is_blended);
       result[byte] = e_.Int(alu::IntOp::kAdd, sums[byte], term);
-    }
-    return result;
-  }
-
-  /**
-   * Emits the sum of the taps with one more tap.
-   *
-   * @param sums The sums of the taps before this one, 0 for the first tap.
-   * @param bytes The result of AddLevel for the last mip level of the tap.
-   * @param tap_bits LaneBits::tap of the operands.
-   * @param tap_weight The weight of the tap, 1 or 2.
-   * @return The sums of bytes 0 to 3.
-   */
-  std::array<Value, 4> AddTap(std::span<const Value, 4> sums, std::span<const Value, 4> bytes,
-                              Value tap_bits, Value tap_weight) {
-    std::array<Value, 4> result = {};
-    for (u32 byte = 0; byte < 4; ++byte) {
-      const Value cut = Cut(bytes[byte], tap_bits, byte);
-      const Value term = e_.MultiplyLow(cut, tap_weight);
-      result[byte] = e_.Int(alu::IntOp::kAdd, sums[byte], term);
-    }
-    return result;
-  }
-
-  /**
-   * Emits the blend of all taps.
-   *
-   * @param sums The result of AddTap for the last tap.
-   * @param weight_bits The binary logarithm of the sum of the tap weights.
-   * @return The blends of bytes 0 to 3 in 4096ths.
-   */
-  std::array<Value, 4> Total(std::span<const Value, 4> sums, Value weight_bits) {
-    std::array<Value, 4> result = {};
-    for (u32 byte = 0; byte < 4; ++byte) {
-      result[byte] = e_.Int(alu::IntOp::kSignedShiftRight, sums[byte], weight_bits);
     }
     return result;
   }
@@ -676,6 +650,8 @@ class LevelBlendCodeEmitter {
  private:
   /** The fraction bits of a weight. */
   static constexpr u32 kWeightBits = 12;
+  /** The shift that cuts the product of 12 fraction bits and a weight in 64ths to 11 of them. */
+  static constexpr u32 kTermShift = 7;
 
   Value With(alu::IntOp op, Value a, u32 b) {
     const Value constant = e_.Constant(b);
@@ -694,12 +670,16 @@ class LevelBlendCodeEmitter {
     return e_.MultiplyLow(value, weight);
   }
 
-  /** A blend times its weight, cut to 11 fraction bits. */
-  Value Weigh(Value blend, const BlendWeight& weight) {
-    const Value product = e_.MultiplyLow(blend, weight.weight);
-    const Value cut_product = With(alu::IntOp::kSignedShiftRight, product, 7);
+  /**
+   * A blend times its weight, cut to 11 fraction bits.
+   *
+   * @param shift The binary logarithm of the sum of the weights, plus 1.
+   */
+  Value Weigh(Value blend, Value weight, Value shift, Value is_blended) {
+    const Value product = e_.MultiplyLow(blend, weight);
+    const Value cut_product = e_.Int(alu::IntOp::kSignedShiftRight, product, shift);
     const Value blended = With(alu::IntOp::kShiftLeft, cut_product, 1);
-    return e_.Select(weight.is_blended, blended, blend);
+    return e_.Select(is_blended, blended, blend);
   }
 
   /** The blend of a byte with the fraction bits that the count of the byte keeps. */
@@ -764,9 +744,9 @@ class LevelBlendCodeEmitter {
  * the fraction number mode gives 0.
  *
  * A fetch takes LevelComponent for each mip level of each anisotropic tap, LevelBlendCodeEmitter
- * for their sums and LevelResult for the conversion. A byte lane is the byte of a stored word, or
- * the component for a channel of up to 8 bits, and the blend of a byte with another mip level keeps
- * 4 fraction bits in lane 0, 8 in lane 1 and 12 in lanes 2 and 3.
+ * for their sum and LevelResult for the conversion. A byte lane is the byte of a stored word, or
+ * the component for a channel of up to 8 bits, and the blend of a byte with another mip level or
+ * tap keeps 4 fraction bits in lane 0, 8 in lane 1 and 12 in lanes 2 and 3.
  *
  * The emitter provides what TexelDecodeCodeEmitter and LaneBlendCodeEmitter take.
  *
@@ -1029,15 +1009,14 @@ class TapBlendCodeEmitter {
         const Value is_signed = HasSign(source.sign);
         const Value blended = e_.Constant(kWordBlendedBits);
         const Value single = e_.Constant(0xCCC4);
-        const Value tap_bits = e_.Constant(0xCCC8);
-        const LaneBits<Value> bits = {blended, single, tap_bits};
+        const LaneBits<Value> bits = {blended, single};
         return {words, is_signed, bits};
       }
       case TextureDecodeClass::kFixedQuotient: {
         const std::array<Value, kTapCount> words = GetPackedWords(taps, lanes);
         const LevelOperands by_byte = GetPackedBytes(words, source);
         const Value blended = e_.Constant(kWordBlendedBits);
-        const LevelOperands by_word = FloatLevel(words, 0, blended, 0x8888);
+        const LevelOperands by_word = FloatLevel(words, 0, blended);
         const Value is_x_gamma = IsXGamma(lanes);
         const Value is_signed = e_.Logical(alu::BoolOp::kAnd, is_x_gamma, by_byte.is_signed);
         return SelectLevel(is_x_gamma, by_byte, by_word, is_signed);
@@ -1046,19 +1025,19 @@ class TapBlendCodeEmitter {
         const std::array<Value, kTapCount> halves = GetFloatBits(
             decode_class, taps, offsets, field, is_unit_curve, component, source, lanes);
         const Value blended = GetPairBits(kWordBlendedBits, component);
-        return FloatLevel(halves, 16, blended, 0x8800);
+        return FloatLevel(halves, 16, blended);
       }
       case TextureDecodeClass::kFloat32:
       case TextureDecodeClass::kDepthFloat: {
         const std::array<Value, kTapCount> words = GetFloatBits(
             decode_class, taps, offsets, field, is_unit_curve, component, source, lanes);
         const Value blended = e_.Constant(kWordBlendedBits);
-        return FloatLevel(words, 0, blended, 0x8888);
+        return FloatLevel(words, 0, blended);
       }
     }
     const Value zero = e_.Constant(0);
     const std::array<Value, kTapCount> words = {};
-    const LaneBits<Value> bits = {zero, zero, zero};
+    const LaneBits<Value> bits = {zero, zero};
     return {words, zero, bits};
   }
 
@@ -1067,12 +1046,13 @@ class TapBlendCodeEmitter {
    *
    * @param rule The rule of the decode class of the format, from GetLevelRule.
    * @param decode_class The value of the TextureDecodeClass, one with that rule.
-   * @param bytes The result of LevelBlendCodeEmitter::Total for the operands of LevelComponent.
+   * @param bytes The last result of LevelBlendCodeEmitter::AddLevel for the operands of
+   *     LevelComponent.
    * @param field The field of the component in the row of the format.
    * @param gamma_curve The TextureGammaCurve of the row of the format.
    * @param source The result of GetSource for the component.
    * @param lanes The result of GetLanes. Only the gamma lanes are read.
-   * @param is_blended A bool, true when a tap reads two mip levels.
+   * @param is_blended A bool, true when the fetch reads two mip levels, two layers or several taps.
    * @param number_mode The number mode of the fetch constant.
    * @return The float32 bits of the component, before the exponent bias and the swizzle.
    */
@@ -1294,8 +1274,7 @@ class TapBlendCodeEmitter {
     const Value single_bits = e_.Constant(0x8884);
     const Value single_at_0 = e_.Int(alu::IntOp::kShiftRight, single_bits, offset);
     const Value single = With(alu::IntOp::kShiftLeft, single_at_0, 12);
-    const Value tap = e_.Constant(0x8000);
-    return {blended, single, tap};
+    return {blended, single};
   }
 
   /** The counts of bytes 0 and 1 for components x and z, and of bytes 2 and 3 for y and w. */
@@ -1319,11 +1298,9 @@ class TapBlendCodeEmitter {
   }
 
   /** The operands of the byte blend at the top of 32 bits. */
-  LevelOperands FloatLevel(std::span<const Value, kTapCount> operands, u32 shift, Value blended,
-                           u32 tap_bits) {
+  LevelOperands FloatLevel(std::span<const Value, kTapCount> operands, u32 shift, Value blended) {
     const Value zero = e_.Constant(0);
-    const Value tap = e_.Constant(tap_bits);
-    const LaneBits<Value> bits = {blended, zero, tap};
+    const LaneBits<Value> bits = {blended, zero};
     return AtTop(operands, shift, zero, bits);
   }
 
@@ -1336,8 +1313,7 @@ class TapBlendCodeEmitter {
     }
     const Value blended = e_.Select(condition, if_true.bits.blended, if_false.bits.blended);
     const Value single = e_.Select(condition, if_true.bits.single, if_false.bits.single);
-    const Value tap_bits = e_.Select(condition, if_true.bits.tap, if_false.bits.tap);
-    const LaneBits<Value> bits = {blended, single, tap_bits};
+    const LaneBits<Value> bits = {blended, single};
     return {words, is_signed, bits};
   }
 
@@ -1435,8 +1411,7 @@ class TapBlendCodeEmitter {
         decode_class, taps, channels, field, is_unit_curve, component, source, lanes, number_mode);
     const Value blended = GetPairBits(kWordBlendedBits, component);
     const Value single = GetPairBits(0xB884, component);
-    const Value tap = e_.Constant(0xC800);
-    const LaneBits<Value> bits = {blended, single, tap};
+    const LaneBits<Value> bits = {blended, single};
     return AtTop(operands, 16, source.sign, bits);
   }
 
