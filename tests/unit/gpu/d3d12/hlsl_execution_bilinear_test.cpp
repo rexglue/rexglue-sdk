@@ -191,10 +191,9 @@ std::vector<Bits4> RunFetches(std::vector<HLSLTexture> textures,
   return results;
 }
 
-/** Runs the fetches through the reference header and checks every component of the masks. */
-void CheckFetches(std::string_view name, std::vector<HLSLTexture> textures,
-                  const std::vector<Fetch>& fetches) {
-  const std::vector<Bits4> results = RunFetches(std::move(textures), fetches);
+/** Checks every component of the masks of the fetches. */
+void CheckResults(std::string_view name, std::span<const Fetch> fetches,
+                  std::span<const Bits4> results) {
   size_t matched = 0;
   size_t components = 0;
   size_t reported = 0;
@@ -224,6 +223,13 @@ void CheckFetches(std::string_view name, std::vector<HLSLTexture> textures,
                    fetches.size()));
   CHECK(components != 0);
   CHECK(matched == components);
+}
+
+/** Runs the fetches through the reference header and checks every component of the masks. */
+void CheckFetches(std::string_view name, std::vector<HLSLTexture> textures,
+                  const std::vector<Fetch>& fetches) {
+  const std::vector<Bits4> results = RunFetches(std::move(textures), fetches);
+  CheckResults(name, fetches, results);
 }
 
 /** The fetches of a T-FILTER record file over the textures of the texel file. */
@@ -269,25 +275,26 @@ u32 GetCoordinate(u32 whole, u32 sixty_fourths) {
   return std::bit_cast<u32>(static_cast<f32>(whole) + static_cast<f32>(sixty_fourths) / 64.0f);
 }
 
-/** Runs the fetches of a T-BLEND fixture through the reference header. */
-void CheckBlendRecords(std::string_view issue) {
+/** Adds the fetches of a T-BLEND fixture and the views of its textures. */
+void AddBlendRecords(std::string_view issue, std::vector<HLSLTexture>& views,
+                     std::vector<Fetch>& fetches) {
   constexpr u32 kSize = rex::test::kBlendTextureSize;
   const ConsoleRecords records = rex::test::ReadBlendRecords(issue);
   const std::vector<std::vector<u32>> textures = rex::test::ReadBlendTextures(records);
-  std::vector<HLSLTexture> views;
-  std::vector<bool> has_view(textures.size());
-  std::vector<Fetch> fetches;
+  std::vector<u32> descriptors(textures.size());
   for (size_t i = 0; i < records.count; ++i) {
     const rex::test::BlendFetch record = rex::test::GetBlendFetch(records.GetRecord(i));
     REQUIRE(record.texture < textures.size());
-    if (!has_view[record.texture]) {
-      has_view[record.texture] = true;
+    // The descriptor of a texture plus 1, or 0 for a texture without a view.
+    u32& descriptor = descriptors[record.texture];
+    if (descriptor == 0) {
       const fetch::TextureFormatRow& row = fetch::kTextureFormatRows[record.format];
       const u32 width = kSize >> row.unit_shift_x;
       const u32 height = kSize >> row.unit_shift_y;
       const std::vector<u32>& words = textures[record.texture];
-      views.push_back(MakeTexture(record.texture, width, height,
+      views.push_back(MakeTexture(static_cast<u32>(views.size()), width, height,
                                   static_cast<u32>(words.size()) / (width * height), words));
+      descriptor = static_cast<u32>(views.size());
     }
     Fetch& item = fetches.emplace_back();
     item.constant =
@@ -298,11 +305,10 @@ void CheckBlendRecords(std::string_view issue) {
     }
     item.x = record.x;
     item.y = record.y;
-    item.texture = record.texture;
+    item.texture = descriptor - 1;
     item.is_point = !record.is_linear;
     item.expected = record.result;
   }
-  CheckFetches(issue, std::move(views), fetches);
 }
 
 }  // namespace
@@ -467,35 +473,26 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE(
-    "T-BLEND8 a fetch of the reference header equals the console for channels of up to 8 bits",
+    "T-BLEND a fetch of the reference header equals the console for fixed point, packed and float "
+    "channels, the EXPAND formats and blocks",
     "[gpu]") {
-  CheckBlendRecords("T-BLEND8");
-}
-
-REX_TEST_CASE(
-    "T-BLEND16 a fetch of the reference header equals the console for channels of up to 16 bits "
-    "and interpolated blocks",
-    "[gpu]") {
-  CheckBlendRecords("T-BLEND16");
-}
-
-REX_TEST_CASE(
-    "T-BLEND32 a fetch of the reference header equals the console for channels of 24 and 32 bits "
-    "and the EXPAND formats",
-    "[gpu]") {
-  CheckBlendRecords("T-BLEND32");
-}
-
-REX_TEST_CASE(
-    "T-BLENDPACK a fetch of the reference header equals the console for the packed 10 and 11 bit "
-    "channels",
-    "[gpu]") {
-  CheckBlendRecords("T-BLENDPACK");
-}
-
-REX_TEST_CASE("T-BLENDFLOAT a fetch of the reference header equals the console for float channels",
-              "[gpu]") {
-  CheckBlendRecords("T-BLENDFLOAT");
+  constexpr std::array<std::string_view, 5> kIssues = {"T-BLEND8", "T-BLEND16", "T-BLEND32",
+                                                       "T-BLENDPACK", "T-BLENDFLOAT"};
+  std::vector<HLSLTexture> views;
+  std::vector<Fetch> fetches;
+  std::array<size_t, kIssues.size()> ends = {};
+  for (size_t i = 0; i < kIssues.size(); ++i) {
+    AddBlendRecords(kIssues[i], views, fetches);
+    ends[i] = fetches.size();
+  }
+  const std::vector<Bits4> results = RunFetches(std::move(views), fetches);
+  size_t first = 0;
+  for (size_t i = 0; i < kIssues.size(); ++i) {
+    const size_t count = ends[i] - first;
+    CheckResults(kIssues[i], std::span<const Fetch>(fetches).subspan(first, count),
+                 std::span<const Bits4>(results).subspan(first, count));
+    first = ends[i];
+  }
 }
 
 REX_TEST_CASE(
