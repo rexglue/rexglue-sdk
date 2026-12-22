@@ -1046,12 +1046,13 @@ void CheckTranslatedBatch(FetchBatch& batch) {
 
 REX_TEST_CASE(
     "T-LOD a 2D fetch of the reference header equals the console at the mip levels, for "
-    "anisotropic taps and for the formats, the sign modes and the borders of T-BLEND",
+    "anisotropic taps and for the formats, the sign modes and the borders of T-BLEND and T-MIX",
     "[gpu]") {
   // One run takes every fixture. The device compiles the shader again for each run.
   FetchBatch batch;
   AddLODFetches(batch);
-  for (const char* issue : {"T-BLEND8", "T-BLEND16", "T-BLEND32", "T-BLENDPACK", "T-BLENDFLOAT"}) {
+  for (const char* issue : {"T-BLEND8", "T-BLEND16", "T-BLEND32", "T-BLENDPACK", "T-BLENDFLOAT",
+                            "T-MIXPACK", "T-MIXEXPAND", "T-MIXBORDER"}) {
     const ConsoleRecords records = rex::test::ReadBlendRecords(issue);
     const u32 first_descriptor = AddBlendTextures(records, batch.textures);
     batch.Add(issue, GetBlendFetches(records), first_descriptor);

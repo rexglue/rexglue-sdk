@@ -732,10 +732,10 @@ class LevelBlendCodeEmitter {
  *   channel.
  * - The blend of each byte of the stored word, cut to a whole number, for 2_10_10_10, 10_11_11,
  *   11_11_10 and the float formats. The point decode of the class reads the blended bits. A signed
- *   channel of a packed format has its top bit flipped before the blend and after it. With
- *   component x of a packed format in the gamma sign mode, channel c blends byte c of the texel by
- *   the rule of the 8 bit path in its own sign mode. The highest bits of the blend, as many as the
- *   channel has, give the fraction.
+ *   channel of a packed format has its top bit flipped before the blend and after it. The flip
+ *   before the blend leaves a byte in the gamma sign mode as it is. With component x of a packed
+ *   format in the gamma sign mode, channel c blends byte c of the same word, less 128 for a channel
+ *   with a sign. The highest bits of the blend, as many as the channel has, give the fraction.
  *
  * The 8 bit path applies the sign mode of the result component, for a component that repeats a
  * channel too. The other paths apply the sign mode of the stored channel. In a format of one or two
@@ -755,8 +755,8 @@ class LevelBlendCodeEmitter {
  *
  * In the gamma sign mode a border tap of a stored word reads the bytes of the lanes, and byte 1 of
  * a word with an odd index in the texel reads y | z. A border tap of the AS_16_16_16_16 formats and
- * of an interpolated value reads the border code of the unsigned sign mode in place of a linear
- * value.
+ * of an interpolated value reads the high byte of the border code of the unsigned sign mode in
+ * place of a linear value.
  *
  * A point fetch takes its border from TexelDecodeCodeEmitter::Result.
  *
@@ -808,7 +808,7 @@ class TapBlendCodeEmitter {
     Value is_single;
     /**
      * The sign mode that selects the scale of the 32 bit path in integer number mode. It is the
-     * sign mode of w for the components that read channel x, and the one of the source for the
+     * sign mode of z for the components that read channel x, and the one of the source for the
      * others.
      */
     Value scale_sign;
@@ -822,7 +822,8 @@ class TapBlendCodeEmitter {
     Value border;
     /** The bytes of the border color that are 255, from EmitBorderBytes. */
     Value full_border;
-    /** The top bit of each channel in the signed sign mode, for a packed format. */
+    /** The top bit of each channel in the signed sign mode, for a packed format. A bit in a byte of
+     * the gamma lanes is 0. */
     Value signed_bits;
     /** The operand of a border tap of a packed format. */
     Value packed_border;
@@ -859,7 +860,7 @@ class TapBlendCodeEmitter {
     const Value index = e_.Constant(sign_component);
     const Value sign = signs[sign_component];
     const Value reads_x = IsSameField(fields[component], fields[0]);
-    const Value scale_sign = e_.Select(reads_x, signs[3], sign);
+    const Value scale_sign = e_.Select(reads_x, signs[2], sign);
     return {index, sign, is_single, scale_sign};
   }
 
@@ -895,12 +896,12 @@ class TapBlendCodeEmitter {
                  std::span<const Value, 4> signs, Value border_color, Value force_alpha) {
     const Value zero = e_.Constant(0);
     const Value gamma = GetGammaLanes(signs);
-    const Value signed_bits =
-        decode_class == TextureDecodeClass::kFixedQuotient ? GetSignedBits(fields, signs) : zero;
     const BorderBytes<Value> border = EmitBorderBytes(e_, border_color, force_alpha);
     if (decode_class != TextureDecodeClass::kFixedQuotient) {
       return {gamma, border.color, border.full, zero, zero};
     }
+    const Value any_signed_bits = GetSignedBits(fields, signs);
+    const Value signed_bits = SelectBits(any_signed_bits, zero, gamma);
     const Value packed_border =
         GetPackedBorder(fields, signs, border_color, force_alpha, border.color, gamma);
     return {gamma, border.color, border.full, signed_bits, packed_border};
@@ -1033,9 +1034,8 @@ class TapBlendCodeEmitter {
         return {words, is_signed, bits};
       }
       case TextureDecodeClass::kFixedQuotient: {
-        const std::array<Value, kTapCount> codes = GetPackedBytes(taps, source, lanes, number_mode);
-        const LevelOperands by_byte = AtTop(codes, 24, source.sign, GetNarrowBits(source.index));
         const std::array<Value, kTapCount> words = GetPackedWords(taps, lanes);
+        const LevelOperands by_byte = GetPackedBytes(words, source);
         const Value blended = e_.Constant(kWordBlendedBits);
         const LevelOperands by_word = FloatLevel(words, 0, blended, 0x8888);
         const Value is_x_gamma = IsXGamma(lanes);
@@ -1525,12 +1525,13 @@ class TapBlendCodeEmitter {
     const Value border_code = GetBorderCode(full, 0x8000, source, lanes);
     const Value border_channel = e_.Int(alu::IntOp::kShiftRight, border_code, shift);
     const Value channel_border = e_.Int(alu::IntOp::kShiftLeft, border_channel, shift);
-    // A linear value of 2 bits repeats to 10 bits.
+    // A linear value of 2 bits repeats to 10 bits, and any other one has 8 bits.
     const Value two_bit_scale = e_.Constant(340 << 6);
     const Value two_bit_border = e_.MultiplyLow(border_channel, two_bit_scale);
     const Value is_two_bits = IsWith(alu::IntCompare::kEqual, field.width, 2);
-    const Value is_two_bit_gamma = e_.Logical(alu::BoolOp::kAnd, is_two_bits, is_gamma);
-    const Value border = e_.Select(is_two_bit_gamma, two_bit_border, channel_border);
+    const Value byte_border = With(alu::IntOp::kAnd, border_code, 0xFF00);
+    const Value linear_border = e_.Select(is_two_bits, two_bit_border, byte_border);
+    const Value border = e_.Select(is_gamma, linear_border, channel_border);
     SelectBorder(taps, border, codes);
     return codes;
   }
@@ -1639,7 +1640,7 @@ class TapBlendCodeEmitter {
                                              const Lanes& lanes) {
     if (decode_class == TextureDecodeClass::kExpand) {
       const std::array<Value, kTapCount> channels = GetChannels(decode_class, taps, offsets, field);
-      return GetExpandWords(taps, channels, field.word, component, source, lanes);
+      return GetExpandWords(taps, channels, component, source, lanes);
     }
     Decoder decoder(e_);
     const bool is_32_bits = decode_class == TextureDecodeClass::kFixed32;
@@ -1700,10 +1701,11 @@ class TapBlendCodeEmitter {
    * The operand of a float16 channel of an EXPAND format when a component is in the gamma sign
    * mode. The low byte of the channel reads as 0. With U its 32 bit fixed point value, byte 3 of U
    * above byte 1 of U is a code of 16 bits. A single channel holds the code in both halves of the
-   * operand with the curve in the byte lanes. The other formats hold it in the high half, with the
-   * curve in the byte lanes of the pair of the component.
+   * operand, and the other formats hold it in the high half with 0 below it. The curve applies in
+   * the byte lanes of the operand, so the sign modes of z and w select it for every channel of the
+   * other formats.
    */
-  Value ExpandGamma(Value channel, Value component, const Source& source, const Lanes& lanes) {
+  Value ExpandGamma(Value channel, const Source& source, const Lanes& lanes) {
     const Value high_byte = With(alu::IntOp::kAnd, channel, 0xFF00);
     const Value fixed_point = Decoder(e_).ExpandToFixed(high_byte);
     const Value third = With(alu::IntOp::kAnd, fixed_point, UINT32_C(0xFF000000));
@@ -1728,37 +1730,39 @@ class TapBlendCodeEmitter {
     const Value lower = e_.MultiplyLow(second_only, lower_scale);
     const Value curved = e_.Int(alu::IntOp::kOr, full, lower);
 
-    const Value pair = GetPair(lanes.gamma, component);
-    const Value pair_lanes = With(alu::IntOp::kShiftLeft, pair, 16);
-    const Value gamma_lanes = e_.Select(source.is_single, lanes.gamma, pair_lanes);
-    return SelectBits(word, curved, gamma_lanes);
+    return SelectBits(word, curved, lanes.gamma);
   }
 
   /**
    * A float16 channel of an EXPAND format of each tap as its 32 bit fixed point value. A border tap
-   * reads 1 when every byte lane is 255, and else 0, except in the gamma sign mode.
+   * reads the bytes of 1 in the full byte lanes and the bytes of 0 in the others. In the unsigned
+   * sign mode the highest bit of the byte of lane w is set too. In the gamma sign mode the border
+   * has the index of the channel in place of the index of its word.
    */
   std::array<Value, kTapCount> GetExpandWords(const Taps& taps,
                                               std::span<const Value, kTapCount> channels,
-                                              Value word, Value component, const Source& source,
+                                              Value component, const Source& source,
                                               const Lanes& lanes) {
     Decoder decoder(e_);
     const Value has_gamma = IsWith(alu::IntCompare::kNotEqual, lanes.gamma, 0);
     std::array<Value, kTapCount> operands;
     for (size_t tap = 0; tap < kTapCount; ++tap) {
       const Value fixed_point = decoder.ExpandToFixed(channels[tap]);
-      const Value curved = ExpandGamma(channels[tap], component, source, lanes);
+      const Value curved = ExpandGamma(channels[tap], source, lanes);
       operands[tap] = e_.Select(has_gamma, curved, fixed_point);
     }
-    const Value is_full = IsWith(alu::IntCompare::kEqual, lanes.full_border, UINT32_C(0xFFFFFFFF));
-    const Value unit = e_.Constant(0x10000);
-    const Value zero = e_.Constant(0);
-    const Value value = e_.Select(is_full, unit, zero);
+    const Value is_signed = IsWith(alu::IntCompare::kEqual, source.sign, 1);
+    const Value signed_one = e_.Constant(0x10000);
+    const Value unsigned_one = e_.Constant(UINT32_C(0x80010000));
+    const Value one = e_.Select(is_signed, signed_one, unsigned_one);
+    const Value value = e_.Int(alu::IntOp::kAnd, lanes.full_border, one);
     const Value is_biased = IsWith(alu::IntCompare::kEqual, source.sign, 2);
     const Value middle = e_.Constant(UINT32_C(0x80000000));
+    const Value zero = e_.Constant(0);
     const Value bias = e_.Select(is_biased, middle, zero);
-    const Value border_code = e_.Int(alu::IntOp::kXor, value, bias);
-    const Value linear_border = GetLinearBorder(word, lanes);
+    const Value border_code = e_.Int(alu::IntOp::kOr, value, bias);
+    const Value index = e_.Select(source.is_single, zero, component);
+    const Value linear_border = GetLinearBorder(index, lanes);
     const Value is_gamma = IsWith(alu::IntCompare::kEqual, source.sign, 3);
     const Value border = e_.Select(is_gamma, linear_border, border_code);
     SelectBorder(taps, border, operands);
@@ -1798,7 +1802,8 @@ class TapBlendCodeEmitter {
   /**
    * The operand of a border tap of a packed format, with the top bit of each signed channel
    * flipped. Each channel holds its border code, then the byte lanes apply without the forced
-   * alpha. The forced alpha sets the channel of 2 bits.
+   * alpha. The forced alpha sets the channel of 2 bits, and the highest byte of every format with
+   * component w in the gamma sign mode.
    */
   Value GetPackedBorder(std::span<const ChannelField, 4> fields, std::span<const Value, 4> signs,
                         Value border_color, Value force_alpha, Value forced_color,
@@ -1833,11 +1838,12 @@ class TapBlendCodeEmitter {
     const Value with_full = SelectBits(word, all_bits, border.full);
     const Value with_gamma = SelectBits(with_full, border.color, gamma_lanes);
     const Value is_forced = IsWith(alu::IntCompare::kNotEqual, force_alpha, 0);
-    const Value has_no_curve = IsWith(alu::IntCompare::kNotEqual, signs[3], 3);
-    const Value is_alpha = e_.Logical(alu::BoolOp::kAnd, has_fourth, has_no_curve);
-    const Value is_forced_alpha = e_.Logical(alu::BoolOp::kAnd, is_forced, is_alpha);
     const Value alpha_bits = e_.Constant(UINT32_C(0xC0000000));
-    const Value forced_bits = e_.Select(is_forced_alpha, alpha_bits, zero);
+    const Value alpha_byte = e_.Constant(UINT32_C(0xFF000000));
+    const Value channel_bits = e_.Select(has_fourth, alpha_bits, zero);
+    const Value has_curve = IsWith(alu::IntCompare::kEqual, signs[3], 3);
+    const Value alpha = e_.Select(has_curve, alpha_byte, channel_bits);
+    const Value forced_bits = e_.Select(is_forced, alpha, zero);
     return e_.Int(alu::IntOp::kOr, with_gamma, forced_bits);
   }
 
@@ -1847,7 +1853,10 @@ class TapBlendCodeEmitter {
     return IsWith(alu::IntCompare::kNotEqual, x_lane, 0);
   }
 
-  /** The stored word of each tap of a packed format with the signed bits flipped. */
+  /**
+   * The stored word of each tap of a packed format, with the curve in the gamma lanes and the
+   * signed bits flipped.
+   */
   std::array<Value, kTapCount> GetPackedWords(const Taps& taps, const Lanes& lanes) {
     Gamma gamma(e_);
     std::array<Value, kTapCount> operands;
@@ -1861,18 +1870,25 @@ class TapBlendCodeEmitter {
     return operands;
   }
 
-  /** The operands of the 8 bit path of the byte that a component of a packed format reads. */
-  std::array<Value, kTapCount> GetPackedBytes(const Taps& taps, const Source& source,
-                                              const Lanes& lanes, Value number_mode) {
-    const Value byte_width = e_.Constant(8);
+  /**
+   * The operands of the byte that a component of a packed format reads. The byte of a channel with
+   * a sign is 128 above its value.
+   *
+   * @param words The result of GetPackedWords.
+   */
+  LevelOperands GetPackedBytes(std::span<const Value, kTapCount> words, const Source& source) {
+    const Value is_signed = HasSign(source.sign);
+    const Value top_bit = e_.Constant(UINT32_C(0x80000000));
+    const Value zero = e_.Constant(0);
+    const Value bias = e_.Select(is_signed, top_bit, zero);
     std::array<Value, kTapCount> operands;
     for (size_t tap = 0; tap < kTapCount; ++tap) {
-      const Value byte = GetByte(taps.texels[tap][0], source.index);
-      operands[tap] = BlendEmitter(e_).Lane8Operand(byte, byte_width, source.sign, number_mode);
+      const Value byte = GetByte(words[tap], source.index);
+      const Value at_top = With(alu::IntOp::kShiftLeft, byte, 24);
+      operands[tap] = e_.Int(alu::IntOp::kXor, at_top, bias);
     }
-    const Value border = GetNarrowBorder(byte_width, source.index, source.sign, lanes, number_mode);
-    SelectBorder(taps, border, operands);
-    return operands;
+    const LaneBits<Value> bits = GetNarrowBits(source.index);
+    return {operands, is_signed, bits};
   }
 
   /**

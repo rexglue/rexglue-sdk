@@ -104,7 +104,7 @@ class RowCodeEmitter {
   }
 };
 
-/** The bit of the sources of a row that marks a component whose scale follows the sign of w. */
+/** The bit of the sources of a row that marks a component whose scale follows the sign of z. */
 constexpr u32 kFirstScaleBit = 8;
 /** The bit of the sources of a row that marks a format of one channel. */
 constexpr u32 kSingleBit = 12;
@@ -129,7 +129,7 @@ u32 GetRowSources(const fetch::TextureFormatRow& row) {
     const Blender::Source source =
         blender.GetSource(i, row.sign_components[i], fields, kComponents);
     sources |= source.index << (i * 2);
-    sources |= static_cast<u32>(source.scale_sign == 3) << (kFirstScaleBit + i);
+    sources |= static_cast<u32>(source.scale_sign == 2) << (kFirstScaleBit + i);
     sources |= source.is_single << kSingleBit;
   }
   return sources;
@@ -791,7 +791,7 @@ std::string RenderComponentArrays(Emitter& e, std::string& lines, const HLSLTexe
     const Value scale_mask = e.Constant(u32{1} << (kFirstScaleBit + component));
     const Value scale_bit = e.Int(alu::IntOp::kAnd, sources, scale_mask);
     const Value has_scale = e.Compare(alu::IntCompare::kNotEqual, scale_bit, zero);
-    const Value scale_sign = e.Select(has_scale, fields.signs[3], sign);
+    const Value scale_sign = e.Select(has_scale, fields.signs[2], sign);
     const LevelBlender::ChannelField& field = channel_fields[component];
     out += lines;
     lines.clear();

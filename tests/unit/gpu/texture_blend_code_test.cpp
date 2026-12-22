@@ -564,6 +564,28 @@ REX_TEST_CASE(
   ScoreBlendRecords("T-BLENDPACK", true);
 }
 
+REX_TEST_CASE(
+    "T-MIXPACK the bilinear blend steps give the console's fetches of the packed 10 and 11 bit "
+    "channels with gamma next to signed components",
+    "[gpu]") {
+  ScoreBlendRecords("T-MIXPACK", true);
+}
+
+REX_TEST_CASE(
+    "T-MIXEXPAND the point and the bilinear fetch steps give the console's fetches of the EXPAND "
+    "formats with gamma components",
+    "[gpu]") {
+  ScoreBlendRecords("T-MIXEXPAND", true);
+  ScoreBlendRecords("T-MIXEXPAND", false);
+}
+
+REX_TEST_CASE(
+    "T-MIXBORDER the bilinear blend steps give the console's borders and integer scales of the "
+    "wide formats",
+    "[gpu]") {
+  ScoreBlendRecords("T-MIXBORDER", true);
+}
+
 REX_TEST_CASE("T-BLENDFLOAT the bilinear blend steps give the console's fetches of float channels",
               "[gpu]") {
   ScoreBlendRecords("T-BLENDFLOAT", true);

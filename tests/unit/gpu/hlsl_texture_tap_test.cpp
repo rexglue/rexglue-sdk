@@ -206,7 +206,7 @@ REX_TEST_CASE("The reference header holds a row of values for each texture forma
     for (rex::u32 i = 0; i < 4; ++i) {
       const auto source = blender.GetSource(i, row.sign_components[i], fields, kSigns);
       sources |= rex::u32{row.sign_components[i]} << (i * 2) |
-                 (source.scale_sign == 3 ? 256u << i : 0u) | (source.is_single != 0 ? 4096u : 0u);
+                 (source.scale_sign == 2 ? 256u << i : 0u) | (source.is_single != 0 ? 4096u : 0u);
     }
     table += std::format(", {}u", sources);
     table += format + 1 < fetch::kTextureFormatRows.size() ? " },\n" : " }\n";
