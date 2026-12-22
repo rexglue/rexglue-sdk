@@ -15,6 +15,7 @@
 
 #include <rex/types.h>
 #include <rex/xenos/state.h>
+#include "gpu/xenos/draw_state.h"
 
 // The same core header configuration as gpu/xenos/host/vulkan/api.h, without the platform headers.
 #ifndef VK_NO_PROTOTYPES
@@ -135,6 +136,39 @@ constexpr VkBlendFactor GetDualSourceBlendFactor(VkBlendFactor factor) {
       return VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA;
     default:
       return factor;
+  }
+}
+
+/**
+ * Changes the guest factors of a render target to the ones for the outputs of the fragment shader.
+ *
+ * @param attachment The blend with the guest factors.
+ * @param rt0_dual_source draw_state::RT0DualSource::kNone for the other render targets.
+ * @param is_alpha_2bit Whether the target is in draw_state::Alpha2BitOutputs::targets.
+ */
+constexpr void SetFragmentShaderOutputFactors(VkPipelineColorBlendAttachmentState& attachment,
+                                              draw_state::RT0DualSource rt0_dual_source,
+                                              bool is_alpha_2bit,
+                                              xenos::ColorRenderTargetFormat format) {
+  const auto get_factor = [](xenos::BlendFactor factor) {
+    return factor == xenos::BlendFactor::kOne ? VK_BLEND_FACTOR_ONE
+                                              : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+  };
+  const draw_state::Alpha2BitBlendFactors alpha_factors = draw_state::GetAlpha2BitBlendFactors(
+      rt0_dual_source, is_alpha_2bit, format,
+      attachment.dstAlphaBlendFactor == VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
+  if (rt0_dual_source != draw_state::RT0DualSource::kNone) {
+    for (VkBlendFactor* factor :
+         {&attachment.srcColorBlendFactor, &attachment.dstColorBlendFactor,
+          &attachment.srcAlphaBlendFactor, &attachment.dstAlphaBlendFactor}) {
+      *factor = GetDualSourceBlendFactor(*factor);
+    }
+  }
+  if (alpha_factors.source) {
+    attachment.srcAlphaBlendFactor = get_factor(*alpha_factors.source);
+  }
+  if (alpha_factors.dest) {
+    attachment.dstAlphaBlendFactor = get_factor(*alpha_factors.dest);
   }
 }
 

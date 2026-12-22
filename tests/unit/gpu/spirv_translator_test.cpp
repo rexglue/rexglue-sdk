@@ -1305,13 +1305,13 @@ REX_TEST_CASE("The FSI view of the pixel modification shares the common fields",
   rex::gpu::SPIRVShaderTranslator::Modification modification;
   modification.pixel.interpolator_mask = 0x8421;
   modification.pixel.interpolators_centroid = 0x0180;
-  modification.pixel.dynamic_addressable_register_count = 0xA5;
+  modification.pixel.dynamic_addressable_register_count = 0x65;
   modification.pixel.param_gen_enable = 1;
   modification.pixel.param_gen_interpolator = 0b1010;
   modification.pixel.param_gen_point = 1;
   CHECK(modification.pixel_interlock.interpolator_mask == 0x8421);
   CHECK(modification.pixel_interlock.interpolators_centroid == 0x0180);
-  CHECK(modification.pixel_interlock.dynamic_addressable_register_count == 0xA5);
+  CHECK(modification.pixel_interlock.dynamic_addressable_register_count == 0x65);
   CHECK(modification.pixel_interlock.param_gen_enable == 1);
   CHECK(modification.pixel_interlock.param_gen_interpolator == 0b1010);
   CHECK(modification.pixel_interlock.param_gen_point == 1);

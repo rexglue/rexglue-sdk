@@ -31,10 +31,6 @@
 
 namespace rex::gpu {
 
-namespace draw_state {
-struct InterlockPixelShaderSpecialization;
-}  // namespace draw_state
-
 class SPIRVShaderTranslator : public ShaderTranslator {
  public:
   union Modification {
@@ -42,7 +38,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * Added to PipelineDescription::kVersion for the pipeline storage version. Only ever increase
      * it, on incompatible layout changes.
      */
-    static constexpr u32 kVersion = 16;
+    static constexpr u32 kVersion = 17;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
     enum class DepthStencilMode : u32 {
@@ -103,7 +99,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       u32 interpolator_mask : xenos::kMaxInterpolators;
       u32 interpolators_centroid : xenos::kMaxInterpolators;
       /** From SQ_PROGRAM_CNTL. */
-      u32 dynamic_addressable_register_count : 8;
+      u32 dynamic_addressable_register_count : 7;
+      /** Host render targets. draw_state::Alpha2BitOutputs::is_cut. */
+      u32 alpha_2bit_is_cut : 1;
       u32 param_gen_enable : 1;
       u32 param_gen_interpolator : 4;
       /** Set for point primitives and clear for others when param_gen_enable is set. */
@@ -123,7 +121,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       /**
        * Host render targets, a bit per render target, from
        * draw_state::GetMinMaxSourceAlphaPremultiplyMasks. The pre-multiply takes 32 times the
-       * source alpha, undoing the 16-bit fixed divide by 32.
+       * source alpha, undoing the 16-bit fixed divide by 32. Without a pre-multiply, the bit is the
+       * one of draw_state::Alpha2BitOutputs::targets.
        */
       u32 premultiply_source_alpha_fixed16_scaled : xenos::kMaxColorRenderTargets;
       /**
@@ -139,7 +138,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     struct PixelShaderInterlockModification {
       u32 interpolator_mask : xenos::kMaxInterpolators;
       u32 interpolators_centroid : xenos::kMaxInterpolators;
-      u32 dynamic_addressable_register_count : 8;
+      u32 dynamic_addressable_register_count : 7;
+      /** draw_state::InterlockPixelShaderSpecialization::alpha_2bit. */
+      u32 alpha_2bit : 1;
       u32 param_gen_enable : 1;
       u32 param_gen_interpolator : 4;
       u32 param_gen_point : 1;
@@ -162,6 +163,22 @@ class SPIRVShaderTranslator : public ShaderTranslator {
 
     explicit Modification(u64 modification_value = 0) : value(modification_value) {
       REX_STATIC_ASSERT_SIZE(*this, sizeof(value));
+    }
+
+    /** On host render targets, draw_state::Alpha2BitOutputs::targets. */
+    u32 GetAlpha2BitTargets() const {
+      return pixel.premultiply_source_alpha_fixed16_scaled &
+             ~(pixel.premultiply_color_by_source_alpha | pixel.premultiply_alpha_by_source_alpha);
+    }
+    /** To be set after the pre-multiply fields and rt0_dual_source. */
+    void SetAlpha2BitOutputs(const draw_state::Alpha2BitOutputs& outputs) {
+      pixel.premultiply_source_alpha_fixed16_scaled |=
+          outputs.targets &
+          ~(pixel.premultiply_color_by_source_alpha | pixel.premultiply_alpha_by_source_alpha);
+      pixel.alpha_2bit_is_cut = static_cast<u32>(outputs.is_cut);
+      if (outputs.rt0_dual_source != draw_state::RT0DualSource::kNone) {
+        pixel.rt0_dual_source = outputs.rt0_dual_source;
+      }
     }
 
     /** Distances that clip: the user clip planes in clip mode. */
@@ -847,8 +864,10 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * host render target path happens before blending, while the Xenos converts after blending.
    */
   void CompleteFragmentShaderInMain();
-  /** Emits draw_state::GetAlphaLerpWeight. */
-  spv::Id EmitAlphaLerpWeight(draw_state::RT0DualSource source, spv::Id alpha);
+  /** Emits draw_state::GetAlpha2Bit. */
+  spv::Id EmitAlpha2Bit(bool is_cut, spv::Id alpha);
+  /** Emits draw_state::GetAlphaSquare2Bit. */
+  spv::Id EmitAlphaSquare2Bit(bool is_cut, spv::Id alpha);
 
   /**
    * Updates the current flow control condition at the start of exec and in jumps, closing the
@@ -1178,6 +1197,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     REX_ASSERT(edram_fragment_shader_interlock_);
     return GetSPIRVShaderModification().pixel_interlock.no_rt_blending != 0;
   }
+  /** Whether the interlock blends and stores the alpha of the format as the console does. */
+  bool FSIIsAlpha2Bit(xenos::ColorRenderTargetFormat format) const {
+    REX_ASSERT(edram_fragment_shader_interlock_);
+    return draw_state::IsAlpha2BitFormat(format) &&
+           GetSPIRVShaderModification().pixel_interlock.alpha_2bit != 0;
+  }
   /** The format built into an interlock pixel shader for a render target it writes, if any. */
   std::optional<xenos::ColorRenderTargetFormat> FSIBakedRTFormat(u32 rt) const {
     if (!edram_fragment_shader_interlock_ || !IsPixelShader() || rt >= 3 ||
@@ -1265,10 +1290,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    *
    * @param format_with_flags Uint ID of the color format with flags.
    * @param format The known format, to emit only its code, or empty to switch on the flags.
+   * @param is_blended Whether the color is the result of a blend.
    */
-  std::array<spv::Id, 2> FSIClampAndPackColor(
-      spv::Id color_float4, spv::Id format_with_flags,
-      std::optional<xenos::ColorRenderTargetFormat> format = std::nullopt);
+  std::array<spv::Id, 2> FSIClampAndPackColor(spv::Id color_float4, spv::Id format_with_flags,
+                                              std::optional<xenos::ColorRenderTargetFormat> format,
+                                              bool is_blended);
   /** As FSIClampAndPackColor, the other way. */
   std::array<spv::Id, 4> FSIUnpackColor(
       std::array<spv::Id, 2> color_packed, spv::Id format_with_flags,

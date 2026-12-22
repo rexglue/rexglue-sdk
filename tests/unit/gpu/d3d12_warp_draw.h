@@ -109,6 +109,26 @@ struct WARPMultisample {
   rex::u32 mask = UINT32_MAX;
 };
 
+/** The render target of draws without ROV that blend over a color, in place of the float one. */
+struct WARPBlendTarget {
+  /** A format of at most 128 bits per pixel. */
+  DXGI_FORMAT format = DXGI_FORMAT_R10G10B10A2_UNORM;
+  D3D12_RENDER_TARGET_BLEND_DESC blend = {
+      .BlendEnable = FALSE,
+      .LogicOpEnable = FALSE,
+      .SrcBlend = D3D12_BLEND_ONE,
+      .DestBlend = D3D12_BLEND_ZERO,
+      .BlendOp = D3D12_BLEND_OP_ADD,
+      .SrcBlendAlpha = D3D12_BLEND_ONE,
+      .DestBlendAlpha = D3D12_BLEND_ZERO,
+      .BlendOpAlpha = D3D12_BLEND_OP_ADD,
+      .LogicOp = D3D12_LOGIC_OP_NOOP,
+      .RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL,
+  };
+  /** The color before each draw. */
+  std::vector<Float4> dest;
+};
+
 /** A compute dispatch with a buffer written and optionally a texture or a buffer read. */
 struct WARPDispatch {
   std::array<rex::u32, 3> groups = {1, 1, 1};
@@ -299,7 +319,9 @@ class WARPDevice {
    * @param vertex_shader Of a triangle covering the target, if the pixel shader has interpolators.
    * @param edram For a translation with ROV, drawing 1 by 1 pixels without depth and MSAA.
    * @param multisample Of a translation without ROV.
-   * @return oC0 of the pixels of every draw, by draw, then Y, then X.
+   * @param blend_target Of a translation without ROV and multisample, drawing 1 by 1 pixels.
+   * @return oC0 of the pixels of every draw, by draw, then Y, then X. With blend_target, the bits
+   * of the pixel in the first components.
    */
   std::vector<std::vector<Float4>> Run(std::span<const rex::u8> pixel_shader,
                                        const rex::gpu::DXBCShader& shader,
@@ -307,15 +329,18 @@ class WARPDevice {
                                        rex::u32 height, const WARPTexture* texture = nullptr,
                                        std::span<const rex::u8> vertex_shader = {},
                                        WARPEDRAM* edram = nullptr,
-                                       const WARPMultisample* multisample = nullptr) {
+                                       const WARPMultisample* multisample = nullptr,
+                                       const WARPBlendTarget* blend_target = nullptr) {
     using SystemConstants = rex::gpu::DXBCShaderTranslator::SystemConstants;
     using rex::u32;
     REQUIRE(width <= 16);
     REQUIRE((!edram || (width == 1 && height == 1 && edram->dwords.size() == draws.size())));
     REQUIRE((!edram || !multisample));
+    REQUIRE((!blend_target || (!edram && !multisample && width == 1 && height == 1 &&
+                               blend_target->dest.size() == draws.size())));
 
     ComPtr<ID3D12PipelineState> pipeline =
-        CreatePipeline(pixel_shader, vertex_shader, edram != nullptr, multisample);
+        CreatePipeline(pixel_shader, vertex_shader, edram != nullptr, multisample, blend_target);
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> list;
     REQUIRE(SUCCEEDED(
@@ -422,7 +447,7 @@ class WARPDevice {
     target_desc.Height = height;
     target_desc.DepthOrArraySize = 1;
     target_desc.MipLevels = 1;
-    target_desc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    target_desc.Format = blend_target ? blend_target->format : DXGI_FORMAT_R32G32B32A32_FLOAT;
     target_desc.SampleDesc.Count = 1;
     target_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
     ComPtr<ID3D12Resource> target =
@@ -471,7 +496,8 @@ class WARPDevice {
       list->SetGraphicsRootConstantBufferView(3, draw + kFetchOffset);
       // The sentinel of a pixel the shader discards.
       constexpr rex::f32 kClear[] = {-12345.0f, -12345.0f, -12345.0f, -12345.0f};
-      list->ClearRenderTargetView(target_view, kClear, 0, nullptr);
+      list->ClearRenderTargetView(target_view, blend_target ? blend_target->dest[i].data() : kClear,
+                                  0, nullptr);
       list->DrawInstanced(3, 1, 0, 0);
       D3D12_RESOURCE_STATES target_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
       if (multisample) {
@@ -1081,7 +1107,8 @@ class WARPDevice {
 
   ComPtr<ID3D12PipelineState> CreatePipeline(std::span<const rex::u8> pixel_shader,
                                              std::span<const rex::u8> vertex_shader, bool rov,
-                                             const WARPMultisample* multisample) {
+                                             const WARPMultisample* multisample,
+                                             const WARPBlendTarget* blend_target) {
     D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = GraphicsPipelineDesc();
     desc.pRootSignature = root_signature_.Get();
     desc.VS = {shaders::kFullscreenCWVS, sizeof(shaders::kFullscreenCWVS)};
@@ -1097,6 +1124,10 @@ class WARPDevice {
     if (!rov) {
       desc.NumRenderTargets = 1;
       desc.RTVFormats[0] = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    }
+    if (blend_target) {
+      desc.BlendState.RenderTarget[0] = blend_target->blend;
+      desc.RTVFormats[0] = blend_target->format;
     }
     desc.SampleDesc.Count = 1;
     if (multisample) {

@@ -340,12 +340,27 @@ spv::Id SPIRVShaderTranslator::Depth20e4To32(SPIRVBuilder& builder, spv::Id f24_
   return f32;
 }
 
-spv::Id SPIRVShaderTranslator::EmitAlphaLerpWeight(draw_state::RT0DualSource source,
-                                                   spv::Id alpha) {
+spv::Id SPIRVShaderTranslator::EmitAlpha2Bit(bool is_cut, spv::Id alpha) {
+  const spv::Id scaled = builder_->CreateNoContractionBinOp(
+      spv::OpFMul, type_float, alpha,
+      builder_->makeFloatConstant(is_cut ? 1023.0f / 256.0f : 3.0f));
+  const spv::Id code = builder_->CreateUnaryBuiltinCall(
+      type_float, ext_inst_glsl_std_450_, GLSLstd450Floor,
+      builder_->CreateNoContractionBinOp(
+          spv::OpFAdd, type_float, scaled,
+          builder_->makeFloatConstant(is_cut ? 0.5f / 256.0f : 0.5f)));
+  return builder_->CreateTriBuiltinCall(
+      type_float, ext_inst_glsl_std_450_, GLSLstd450NClamp,
+      builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, code,
+                                         builder_->makeFloatConstant(1.0f / 3.0f)),
+      builder_->makeFloatConstant(0.0f), builder_->makeFloatConstant(1.0f));
+}
+
+spv::Id SPIRVShaderTranslator::EmitAlphaSquare2Bit(bool is_cut, spv::Id alpha) {
   const spv::Id const_0 = builder_->makeFloatConstant(0.0f);
   const spv::Id const_1 = builder_->makeFloatConstant(1.0f);
   const spv::Id const_1_3 = builder_->makeFloatConstant(1.0f / 3.0f);
-  if (source == draw_state::RT0DualSource::kAlphaLerp10Bit) {
+  if (is_cut) {
     const spv::Id saturated = builder_->CreateTriBuiltinCall(
         type_float, ext_inst_glsl_std_450_, GLSLstd450NClamp, alpha, const_0, const_1);
     const spv::Id square =
@@ -1048,6 +1063,10 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
           spv::Id source_alpha_clamped = FSIFlushNaNAndClampForBlending(
               builder_->createCompositeExtract(color, type_float, 3), rt_alpha_is_fixed_point,
               rt_clamp_alpha_min, rt_clamp_alpha_max);
+          if (rt_baked_format && FSIIsAlpha2Bit(*rt_baked_format) &&
+              !draw_state::IsAlphaCutFrom10Bit(*rt_baked_format)) {
+            source_alpha_clamped = EmitAlpha2Bit(false, source_alpha_clamped);
+          }
 
           std::array<spv::Id, 2> rt_replace_mask;
           for (u32 i = 0; i < 2; ++i) {
@@ -1119,7 +1138,7 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
               builder_->getBuildPoint()->addInstruction(std::move(result_composite_construct_op));
             }
             std::array<spv::Id, 2> result_packed =
-                FSIClampAndPackColor(result_float4, rt_format_with_flags, rt_baked_format);
+                FSIClampAndPackColor(result_float4, rt_format_with_flags, rt_baked_format, true);
             builder_->createStore(
                 builder_->createBinOp(spv::OpBitwiseOr, type_uint,
                                       builder_->createBinOp(spv::OpBitwiseAnd, type_uint,
@@ -1154,7 +1173,7 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
         }
         {
           std::array<spv::Id, 2> color_packed =
-              FSIClampAndPackColor(color, rt_format_with_flags, rt_baked_format);
+              FSIClampAndPackColor(color, rt_format_with_flags, rt_baked_format, false);
 
           spv::Id rt_keep_mask_not_empty = builder_->createBinOp(
               spv::OpLogicalOr, type_bool,
@@ -1299,14 +1318,22 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
 
         const Modification::PixelShaderModification pixel_modification =
             GetSPIRVShaderModification().pixel;
+        const bool alpha_2bit =
+            (GetSPIRVShaderModification().GetAlpha2BitTargets() >> color_target_index) & 1;
+        const bool alpha_2bit_is_cut = pixel_modification.alpha_2bit_is_cut != 0;
+        const auto replace_alpha = [&](spv::Id alpha) {
+          return builder_->createCompositeInsert(alpha, color, type_float4, 3);
+        };
         if (color_target_index == 0 && output_fragment_data_rt0_blend_source_ != spv::NoResult) {
           const draw_state::RT0DualSource dual_source = pixel_modification.rt0_dual_source;
-          if (draw_state::IsAlphaLerp(dual_source)) {
-            builder_->createStore(color, output_fragment_data_rt0_blend_source_);
-            color = builder_->createCompositeInsert(
-                EmitAlphaLerpWeight(dual_source,
-                                    builder_->createCompositeExtract(color, type_float, 3)),
-                color, type_float4, 3);
+          if (draw_state::IsAlphaDualSource(dual_source)) {
+            const spv::Id alpha = builder_->createCompositeExtract(color, type_float, 3);
+            builder_->createStore(
+                alpha_2bit ? replace_alpha(EmitAlpha2Bit(alpha_2bit_is_cut, alpha)) : color,
+                output_fragment_data_rt0_blend_source_);
+            color = replace_alpha(dual_source == draw_state::RT0DualSource::kAlphaOne
+                                      ? EmitAlpha2Bit(alpha_2bit_is_cut, alpha)
+                                      : EmitAlphaSquare2Bit(alpha_2bit_is_cut, alpha));
           } else {
             // The blend factors take the source without the divide by 32 in the exponent bias.
             builder_->createStore(
@@ -1314,6 +1341,9 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
                                                    builder_->makeFloatConstant(32.0f)),
                 output_fragment_data_rt0_blend_source_);
           }
+        } else if (alpha_2bit) {
+          color = replace_alpha(EmitAlpha2Bit(
+              alpha_2bit_is_cut, builder_->createCompositeExtract(color, type_float, 3)));
         }
 
         const bool premultiply_color =
@@ -1436,6 +1466,7 @@ void SPIRVShaderTranslator::SetInterlockPixelModification(
   modification.pixel_interlock.msaa_samples =
       EncodeInterlockMSAASamples(specialization.msaa_samples);
   modification.pixel_interlock.no_rt_blending = static_cast<u32>(specialization.no_blend);
+  modification.pixel_interlock.alpha_2bit = static_cast<u32>(specialization.alpha_2bit);
   const auto& formats = specialization.color_formats;
   modification.pixel_interlock.rt_formats_baked =
       static_cast<u32>(formats[0] || formats[1] || formats[2]);
@@ -2305,7 +2336,10 @@ void SPIRVShaderTranslator::FSIDepthStencilTest(spv::Id msaa_samples,
 
 std::array<spv::Id, 2> SPIRVShaderTranslator::FSIClampAndPackColor(
     spv::Id color_float4, spv::Id format_with_flags,
-    std::optional<xenos::ColorRenderTargetFormat> format) {
+    std::optional<xenos::ColorRenderTargetFormat> format, bool is_blended) {
+  const draw_state::AlphaStoreScale alpha_store =
+      format && FSIIsAlpha2Bit(*format) ? draw_state::GetAlphaStoreScale(*format, is_blended)
+                                        : draw_state::AlphaStoreScale{};
   spv::Id unorm_round_offset_float = builder_->makeFloatConstant(0.5f);
   id_vector_temp_.clear();
   id_vector_temp_.resize(4, unorm_round_offset_float);
@@ -2374,12 +2408,16 @@ std::array<spv::Id, 2> SPIRVShaderTranslator::FSIClampAndPackColor(
                                        color_float4, const_float4_0, const_float4_1);
     id_vector_temp_.clear();
     id_vector_temp_.resize(3, builder_->makeFloatConstant(1023.0f));
-    id_vector_temp_.push_back(builder_->makeFloatConstant(3.0f));
+    id_vector_temp_.push_back(builder_->makeFloatConstant(alpha_store.scale));
     spv::Id color_scaled = builder_->CreateNoContractionBinOp(
         spv::OpFMul, type_float4, color_clamped,
         builder_->makeCompositeConstant(type_float4, id_vector_temp_));
+    id_vector_temp_.clear();
+    id_vector_temp_.resize(3, unorm_round_offset_float);
+    id_vector_temp_.push_back(builder_->makeFloatConstant(alpha_store.offset));
     spv::Id color_offset = builder_->CreateNoContractionBinOp(
-        spv::OpFAdd, type_float4, color_scaled, unorm_round_offset_float4);
+        spv::OpFAdd, type_float4, color_scaled,
+        builder_->makeCompositeConstant(type_float4, id_vector_temp_));
     spv::Id color_uint4 = builder_->createUnaryOp(spv::OpConvertFToU, type_uint4, color_offset);
     spv::Id packed = builder_->createCompositeExtract(color_uint4, type_uint, 0);
     spv::Id rgb_width = builder_->makeUintConstant(10);
@@ -2406,9 +2444,9 @@ std::array<spv::Id, 2> SPIRVShaderTranslator::FSIClampAndPackColor(
             type_float, ext_inst_glsl_std_450_, GLSLstd450NClamp,
             builder_->createCompositeExtract(color_float4, type_float, 3), const_float_0,
             const_float_1),
-        builder_->makeFloatConstant(3.0f));
-    spv::Id alpha_offset = builder_->CreateNoContractionBinOp(spv::OpFAdd, type_float, alpha_scaled,
-                                                              unorm_round_offset_float);
+        builder_->makeFloatConstant(alpha_store.scale));
+    spv::Id alpha_offset = builder_->CreateNoContractionBinOp(
+        spv::OpFAdd, type_float, alpha_scaled, builder_->makeFloatConstant(alpha_store.offset));
     color_components[3] = builder_->createUnaryOp(spv::OpConvertFToU, type_uint, alpha_offset);
     spv::Id packed = color_components[0];
     spv::Id rgb_width = builder_->makeUintConstant(10);

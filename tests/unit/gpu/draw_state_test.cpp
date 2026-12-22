@@ -1120,6 +1120,46 @@ REX_TEST_CASE(
   CHECK_FALSE(SpecializeInterlock(*regs, 0b0001).no_blend);
 }
 
+REX_TEST_CASE("An interlock pixel shader has the 2 bit alpha of the console for its blends",
+              "[gpu]") {
+  using rex::xenos::BlendFactor;
+  using rex::xenos::BlendOp;
+  using rex::xenos::ColorRenderTargetFormat;
+  auto regs = MakeDraw(CompareFunction::kLess, true, false);
+  (*regs)[rex::xenos::Register::RB_COLOR_MASK] = 0xFFFF;
+  const auto set_format = [&](rex::u32 rt, ColorRenderTargetFormat format) {
+    reg::RB_COLOR_INFO color_info{};
+    color_info.color_format = format;
+    (*regs)[reg::RB_COLOR_INFO::kRTRegisterIndices[rt]] = color_info.value;
+  };
+  for (rex::u32 i = 0; i < 4; ++i) {
+    set_format(i, ColorRenderTargetFormat::k_8_8_8_8);
+    SetColorBlend(*regs, i, BlendFactor::kSrcAlpha, BlendFactor::kOneMinusSrcAlpha);
+  }
+  CHECK_FALSE(SpecializeInterlock(*regs, 0b1111).alpha_2bit);
+  set_format(1, ColorRenderTargetFormat::k_2_10_10_10);
+  CHECK(SpecializeInterlock(*regs, 0b0010).alpha_2bit);
+  CHECK(SpecializeInterlock(*regs, 0b0011).alpha_2bit);
+  CHECK_FALSE(SpecializeInterlock(*regs, 0b0001).alpha_2bit);
+
+  // Without blending, only the formats with 10 bit blends store the alpha another way.
+  SetColorBlend(*regs, 1, BlendFactor::kOne, BlendFactor::kZero);
+  CHECK_FALSE(SpecializeInterlock(*regs, 0b0010).alpha_2bit);
+  set_format(1, ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10);
+  CHECK(SpecializeInterlock(*regs, 0b0010).alpha_2bit);
+
+  // A target with another blend keeps every target unchanged.
+  set_format(2, ColorRenderTargetFormat::k_2_10_10_10);
+  SetColorBlend(*regs, 2, BlendFactor::kSrcAlpha, BlendFactor::kOne, BlendOp::kSubtract);
+  CHECK_FALSE(SpecializeInterlock(*regs, 0b0110).alpha_2bit);
+  SetColorBlend(*regs, 2, BlendFactor::kSrcAlpha, BlendFactor::kOne);
+  CHECK(SpecializeInterlock(*regs, 0b0110).alpha_2bit);
+
+  // Render target 3 has no format at translation.
+  set_format(3, ColorRenderTargetFormat::k_2_10_10_10);
+  CHECK_FALSE(SpecializeInterlock(*regs, 0b1000).alpha_2bit);
+}
+
 REX_TEST_CASE("The host viewport key changes whenever an input changes the viewport",
               "[gpu][draw_state]") {
   XenosOwner settings;

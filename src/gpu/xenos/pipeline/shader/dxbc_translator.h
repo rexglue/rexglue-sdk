@@ -73,7 +73,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
      * Layout version in 0xYYYYMMDD form, added to PipelineDescription::kVersion for the pipeline
      * storage version. Only ever increase it, on incompatible layout changes.
      */
-    static constexpr u32 kVersion = 0x20261221;
+    static constexpr u32 kVersion = 0x20261222;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
     enum class DepthStencilMode : u32 {
@@ -128,7 +128,9 @@ class DXBCShaderTranslator : public ShaderTranslator {
        * the point sprite coordinates input and changes the PsParamGen flag bits.
        */
       u32 param_gen_point : 1;
-      u32 dynamic_addressable_register_count : 8;
+      u32 dynamic_addressable_register_count : 7;
+      /** With ROV, draw_state::InterlockPixelShaderSpecialization::alpha_2bit. */
+      u32 rov_alpha_2bit : 1;
       /**
        * Without ROV, a DepthStencilMode. With ROV, 0 for the run-time sample count, else 1 +
        * xenos::MSAASamples, read through GetROVMSAASamples.
@@ -161,7 +163,9 @@ class DXBCShaderTranslator : public ShaderTranslator {
       u32 param_gen_enable : 1;
       u32 param_gen_interpolator : 4;
       u32 param_gen_point : 1;
-      u32 dynamic_addressable_register_count : 8;
+      u32 dynamic_addressable_register_count : 7;
+      /** draw_state::Alpha2BitOutputs::is_cut. */
+      u32 alpha_2bit_is_cut : 1;
       DepthStencilMode depth_stencil_mode : 2;
       /** A bit per render target, from draw_state::GetMinMaxSourceAlphaPremultiplyMasks. */
       u32 premultiply_color_by_source_alpha : xenos::kMaxColorRenderTargets;
@@ -170,15 +174,34 @@ class DXBCShaderTranslator : public ShaderTranslator {
       draw_state::RT0DualSource rt0_dual_source : 2;
       /**
        * A bit per render target, from draw_state::GetMinMaxSourceAlphaPremultiplyMasks. The
-       * pre-multiply takes the source alpha * 32, undoing the 16-bit fixed divide by 32.
+       * pre-multiply takes the source alpha * 32, undoing the 16-bit fixed divide by 32. Without a
+       * pre-multiply, the bit is the one of draw_state::Alpha2BitOutputs::targets.
        */
       u32 premultiply_source_alpha_fixed16_scaled : xenos::kMaxColorRenderTargets;
       u32 interpolators_flat : 1;
       u32 interpolators_smooth_centroid : 1;
     } pixel_rtv;
 
+    /** Without ROV, draw_state::Alpha2BitOutputs::targets. */
+    u32 GetAlpha2BitTargets() const {
+      return pixel_rtv.premultiply_source_alpha_fixed16_scaled &
+             ~(pixel_rtv.premultiply_color_by_source_alpha |
+               pixel_rtv.premultiply_alpha_by_source_alpha);
+    }
+    /** To be set after the pre-multiply fields and rt0_dual_source. */
+    void SetAlpha2BitOutputs(const draw_state::Alpha2BitOutputs& outputs) {
+      pixel_rtv.premultiply_source_alpha_fixed16_scaled |=
+          outputs.targets & ~(pixel_rtv.premultiply_color_by_source_alpha |
+                              pixel_rtv.premultiply_alpha_by_source_alpha);
+      pixel_rtv.alpha_2bit_is_cut = static_cast<u32>(outputs.is_cut);
+      if (outputs.rt0_dual_source != draw_state::RT0DualSource::kNone) {
+        pixel_rtv.rt0_dual_source = outputs.rt0_dual_source;
+      }
+    }
+
     /** Render targets 0 to this count - 1 can have a ROV format fixed at translation. */
-    static constexpr u32 kROVColorFormatRenderTargets = 3;
+    static constexpr u32 kROVColorFormatRenderTargets =
+        draw_state::kInterlockSpecializedRenderTargets;
 
     /** Format 8 is not an enumerator, so the codes of the valid formats are never 0. */
     static constexpr u32 EncodeROVColorFormat(xenos::ColorRenderTargetFormat format) {
@@ -973,6 +996,12 @@ class DXBCShaderTranslator : public ShaderTranslator {
     REX_ASSERT(edram_rov_used_);
     return GetDXBCShaderModification().pixel.rov_no_blend != 0;
   }
+  /** Whether the ROV shader blends and stores the alpha of the format as the console does. */
+  bool IsROVAlpha2Bit(xenos::ColorRenderTargetFormat format) const {
+    REX_ASSERT(edram_rov_used_);
+    return GetDXBCShaderModification().pixel.rov_alpha_2bit != 0 &&
+           draw_state::IsAlpha2BitFormat(format);
+  }
   /** Reports whether the ROV shader may test or write depth and stencil. */
   bool IsROVDepthStencilUsed() const {
     REX_ASSERT(edram_rov_used_);
@@ -1037,10 +1066,11 @@ class DXBCShaderTranslator : public ShaderTranslator {
    * @param packed_temp_components Component of packed_temp where the packed color starts.
    * @param temp1 First scratch VGPR.
    * @param temp2 Second scratch VGPR.
+   * @param is_blended Whether the color is the result of a blend.
    */
   void ROVPackPreClampedColor(u32 rt_index, u32 color_temp, u32 packed_temp,
                               u32 packed_temp_components, u32 temp1, u32 temp1_component, u32 temp2,
-                              u32 temp2_component);
+                              u32 temp2_component, bool is_blended);
   /**
    * Emits `case` labels for color blend factors, generating the factor from src_temp.rgb and
    * dst_temp.rgb into factor_temp.rgb.

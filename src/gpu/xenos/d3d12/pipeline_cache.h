@@ -250,7 +250,7 @@ class PipelineCache {
 
     bool operator==(const PipelineDescription&) const = default;
 
-    static constexpr u32 kVersion = 0x20261221;
+    static constexpr u32 kVersion = 0x20261222;
   });
 
   REX_PACKED_STRUCT(PipelineStoredDescription, {

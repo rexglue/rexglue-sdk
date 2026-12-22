@@ -520,6 +520,73 @@ HostTessellationFactorRange GetHostTessellationFactorRange(const xenos::Register
   return range;
 }
 
+namespace {
+
+/** What a draw needs for a render target with a 2 bit alpha. */
+struct Alpha2BitTarget {
+  /** The alpha of the source as the console has it is needed for a written component. */
+  bool color = false;
+  bool alpha = false;
+  /** The alpha is written without blending. */
+  bool alpha_stored = false;
+  /** SRC_ALPHA and ONE_MINUS_SRC_ALPHA for the alpha. */
+  bool alpha_lerp = false;
+  /** No other operation or factor of the draw depends on the bits of the source alpha. */
+  bool supported = false;
+};
+
+bool IsSourceAlphaPair(xenos::BlendFactor source, xenos::BlendFactor dest) {
+  using enum xenos::BlendFactor;
+  return (source == kSrcAlpha && (dest == kOneMinusSrcAlpha || dest == kZero || dest == kOne)) ||
+         (source == kOne && dest == kOneMinusSrcAlpha);
+}
+
+/** In the alpha slot, the color factors read the alpha. */
+xenos::BlendFactor GetAlphaSlotFactor(xenos::BlendFactor factor) {
+  switch (factor) {
+    case xenos::BlendFactor::kSrcColor:
+      return xenos::BlendFactor::kSrcAlpha;
+    case xenos::BlendFactor::kOneMinusSrcColor:
+      return xenos::BlendFactor::kOneMinusSrcAlpha;
+    default:
+      return factor;
+  }
+}
+
+Alpha2BitTarget GetAlpha2BitTarget(const xenos::RegisterFile& regs, u32 rt_index,
+                                   u32 rt_write_mask) {
+  using enum xenos::BlendFactor;
+  const auto blend_control = regs.Get<xenos::reg::RB_BLENDCONTROL>(
+      xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[rt_index]);
+  Alpha2BitTarget target;
+  bool color_supported = true;
+  if (rt_write_mask & 0b0111) {
+    const auto reads_source_alpha = [](xenos::BlendFactor factor) {
+      return factor == kSrcAlpha || factor == kOneMinusSrcAlpha || factor == kSrcAlphaSaturate;
+    };
+    target.color = blend_control.color_comb_fcn == xenos::BlendOp::kAdd &&
+                   IsSourceAlphaPair(blend_control.color_srcblend, blend_control.color_destblend);
+    color_supported = target.color || (!IsBlendMinMax(blend_control.color_comb_fcn) &&
+                                       !reads_source_alpha(blend_control.color_srcblend) &&
+                                       !reads_source_alpha(blend_control.color_destblend));
+  }
+  bool alpha_supported = true;
+  if (rt_write_mask & 0b1000) {
+    const xenos::BlendFactor source = GetAlphaSlotFactor(blend_control.alpha_srcblend);
+    const xenos::BlendFactor dest = GetAlphaSlotFactor(blend_control.alpha_destblend);
+    const bool is_add = blend_control.alpha_comb_fcn == xenos::BlendOp::kAdd;
+    target.alpha = is_add && IsSourceAlphaPair(source, dest);
+    target.alpha_lerp = target.alpha && source == kSrcAlpha && dest == kOneMinusSrcAlpha;
+    target.alpha_stored = is_add && source == kOne && dest == kZero;
+    alpha_supported = target.alpha || target.alpha_stored ||
+                      (is_add && dest == kOne && (source == kZero || source == kOne));
+  }
+  target.supported = color_supported && alpha_supported;
+  return target;
+}
+
+}  // namespace
+
 InterlockPixelShaderSpecialization GetInterlockPixelShaderSpecialization(
     const xenos::RegisterFile& regs, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
     u32 normalized_color_mask) {
@@ -530,6 +597,7 @@ InterlockPixelShaderSpecialization GetInterlockPixelShaderSpecialization(
   if (msaa_samples <= xenos::MSAASamples::k4X) {
     specialization.msaa_samples = msaa_samples;
   }
+  bool alpha_2bit_supported = true;
   // The shader skips render targets without written components at run time.
   for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
     if (!((normalized_color_mask >> (4 * i)) & 0b1111)) {
@@ -541,11 +609,19 @@ InterlockPixelShaderSpecialization GetInterlockPixelShaderSpecialization(
     if (xenos::IsColorRenderTargetFormatValid(format)) {
       specialization.color_formats[i] = format;
     }
+    if (i < kInterlockSpecializedRenderTargets && IsAlpha2BitFormat(format)) {
+      const Alpha2BitTarget target =
+          GetAlpha2BitTarget(regs, i, (normalized_color_mask >> (4 * i)) & 0b1111);
+      alpha_2bit_supported &= target.supported;
+      specialization.alpha_2bit |=
+          target.alpha || (IsAlphaCutFrom10Bit(format) ? target.alpha_stored : target.color);
+    }
     if ((regs[xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[i]] & kBlendControlFactorsOpsMask) !=
         kBlendControlNoBlend) {
       specialization.no_blend = false;
     }
   }
+  specialization.alpha_2bit &= alpha_2bit_supported;
   return specialization;
 }
 
@@ -660,40 +736,66 @@ bool IsRT0DualSourceBlendNeeded(const xenos::RegisterFile& regs,
            IsSourceBlendFactor(blend_control.alpha_destblend)));
 }
 
-RT0DualSource GetRT0AlphaLerp(const xenos::RegisterFile& regs,
-                              u32 pixel_shader_writes_color_targets) {
-  if (pixel_shader_writes_color_targets != 0b1 ||
-      !(GetNormalizedColorMask(regs, pixel_shader_writes_color_targets) & 0b1000)) {
-    return RT0DualSource::kNone;
+Alpha2BitOutputs GetAlpha2BitOutputs(const xenos::RegisterFile& regs,
+                                     u32 pixel_shader_writes_color_targets,
+                                     bool dual_source_supported) {
+  const u32 color_mask = GetNormalizedColorMask(regs, pixel_shader_writes_color_targets);
+  Alpha2BitOutputs outputs;
+  bool is_cut_known = false;
+  for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+    const u32 rt_write_mask = (color_mask >> (4 * i)) & 0b1111;
+    const xenos::ColorRenderTargetFormat format =
+        regs.Get<xenos::reg::RB_COLOR_INFO>(xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[i])
+            .color_format;
+    if (!rt_write_mask || !IsAlpha2BitFormat(format)) {
+      continue;
+    }
+    const bool is_cut = IsAlphaCutFrom10Bit(format);
+    // The shader has one conversion for every target.
+    if (is_cut_known && is_cut != outputs.is_cut) {
+      continue;
+    }
+    const Alpha2BitTarget target = GetAlpha2BitTarget(regs, i, rt_write_mask);
+    bool is_alpha_2bit = false;
+    RT0DualSource dual_source = RT0DualSource::kNone;
+    if (dual_source_supported && pixel_shader_writes_color_targets == 0b1) {
+      const auto blend_control =
+          regs.Get<xenos::reg::RB_BLENDCONTROL>(xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[i]);
+      // MIN, MAX and the saturate factor have no dual-source variant for the color.
+      if (target.alpha_lerp && !IsBlendMinMax(blend_control.color_comb_fcn) &&
+          blend_control.color_srcblend != xenos::BlendFactor::kSrcAlphaSaturate &&
+          blend_control.color_destblend != xenos::BlendFactor::kSrcAlphaSaturate) {
+        dual_source = RT0DualSource::kAlphaSquare;
+      } else if (is_cut && target.supported) {
+        if (target.alpha) {
+          const xenos::BlendFactor dest = GetAlphaSlotFactor(blend_control.alpha_destblend);
+          if (dest == xenos::BlendFactor::kZero) {
+            dual_source = RT0DualSource::kAlphaSquare;
+          } else if (dest == xenos::BlendFactor::kOneMinusSrcAlpha) {
+            dual_source = RT0DualSource::kAlphaOne;
+          }
+        } else if (target.alpha_stored && target.color) {
+          dual_source = RT0DualSource::kAlphaOne;
+        }
+      }
+    }
+    if (target.supported) {
+      if (is_cut) {
+        is_alpha_2bit = target.alpha_stored && !target.color;
+      } else {
+        is_alpha_2bit =
+            dual_source == RT0DualSource::kNone ? target.color || target.alpha : target.color;
+      }
+    }
+    if (!is_alpha_2bit && dual_source == RT0DualSource::kNone) {
+      continue;
+    }
+    is_cut_known = true;
+    outputs.is_cut = is_cut;
+    outputs.targets |= u32{is_alpha_2bit} << i;
+    outputs.rt0_dual_source = dual_source;
   }
-  RT0DualSource source;
-  switch (regs.Get<xenos::reg::RB_COLOR_INFO>(xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[0])
-              .color_format) {
-    case xenos::ColorRenderTargetFormat::k_2_10_10_10:
-    case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
-      source = RT0DualSource::kAlphaLerp2Bit;
-      break;
-    case xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10:
-    case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16:
-      source = RT0DualSource::kAlphaLerp10Bit;
-      break;
-    default:
-      return RT0DualSource::kNone;
-  }
-  const auto blend_control =
-      regs.Get<xenos::reg::RB_BLENDCONTROL>(xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[0]);
-  // In the alpha slot, SRC_COLOR reads the source alpha, as SRC_ALPHA does.
-  const bool lerp = blend_control.alpha_comb_fcn == xenos::BlendOp::kAdd &&
-                    (blend_control.alpha_srcblend == xenos::BlendFactor::kSrcAlpha ||
-                     blend_control.alpha_srcblend == xenos::BlendFactor::kSrcColor) &&
-                    (blend_control.alpha_destblend == xenos::BlendFactor::kOneMinusSrcAlpha ||
-                     blend_control.alpha_destblend == xenos::BlendFactor::kOneMinusSrcColor);
-  // MIN, MAX and the saturate factor have no dual-source variant for the color.
-  const bool color_supported =
-      !IsBlendMinMax(blend_control.color_comb_fcn) &&
-      blend_control.color_srcblend != xenos::BlendFactor::kSrcAlphaSaturate &&
-      blend_control.color_destblend != xenos::BlendFactor::kSrcAlphaSaturate;
-  return lerp && color_supported ? source : RT0DualSource::kNone;
+  return outputs;
 }
 
 void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,

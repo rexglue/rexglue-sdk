@@ -28,6 +28,7 @@
 #include <rex/settings_registry.h>
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
+#include <rex/xenos/format.h>
 #include <rex/xenos/register.h>
 #include <rex/xenos/state.h>
 #include <rex/xenos/ucode.h>
@@ -37,6 +38,7 @@
 #include "d3d12_warp_draw.h"
 #include "dxbc_translate_fixture.h"
 #include "fake_title_context.h"
+#include "gpu/xenos/d3d12/blend_state.h"
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "xenos/shader/interpreter.h"
@@ -85,7 +87,7 @@ struct Options {
   u32 scale = 1;
   u32 interpolator_mask = 0;
   u32 flat_interpolators = 0;
-  rex::gpu::draw_state::RT0DualSource dual_source = rex::gpu::draw_state::RT0DualSource::kNone;
+  rex::gpu::draw_state::Alpha2BitOutputs alpha_2bit;
   /** Required with interpolators. */
   std::vector<rex::u8> vertex_shader;
 };
@@ -93,7 +95,8 @@ struct Options {
 std::vector<std::vector<Float4>> Draw(WARPDevice& device, const std::vector<u32>& words,
                                       const std::vector<WARPDraw>& draws, u32 width = 1,
                                       u32 height = 1, const WARPTexture* texture = nullptr,
-                                      const Options& options = {}) {
+                                      const Options& options = {},
+                                      const rex::test::WARPBlendTarget* blend_target = nullptr) {
   XenosOwner settings;
   rex::test::PreparedDXBC prepared(
       words, rex::xenos::ShaderType::kPixel, false, settings,
@@ -103,13 +106,13 @@ std::vector<std::vector<Float4>> Draw(WARPDevice& device, const std::vector<u32>
         modification.pixel.param_gen_enable = options.param_gen;
         modification.pixel.param_gen_interpolator = kParamGenRegister;
         modification.SetFlatInterpolators(options.flat_interpolators);
-        modification.pixel_rtv.rt0_dual_source = options.dual_source;
+        modification.SetAlpha2BitOutputs(options.alpha_2bit);
       },
       options.scale);
   REQUIRE(prepared.Translate());
   REQUIRE(prepared.IsValid());
   return device.Run(prepared.Bytes(), prepared.Shader(), draws, width, height, texture,
-                    options.vertex_shader);
+                    options.vertex_shader, nullptr, nullptr, blend_target);
 }
 
 /** mov dest, c<constant>. */
@@ -433,11 +436,8 @@ REX_TEST_CASE("DXBC calls nest up to 4 deep", "[gpu]") {
   CHECK(Draw(device, words, draws)[0][0] == Float4{16.0f, 32.0f, 48.0f, 64.0f});
 }
 
-REX_TEST_CASE("DXBC outputs the weight of the 2 bit alpha blend", "[gpu]") {
-  WARPDevice device;
-  if (!device.IsAvailable()) {
-    SKIP("No software Direct3D 12 device");
-  }
+REX_TEST_CASE("DXBC outputs the alpha of the 2 bit alpha blends", "[gpu]") {
+  REQUIRE_WARP(device);
   std::vector<f32> alphas = {kNaN, -1.0f, 2.0f, kInf, -kInf};
   for (u32 i = 0; i < 256; ++i) {
     alphas.push_back(static_cast<f32>(i) / 255.0f);
@@ -446,18 +446,256 @@ REX_TEST_CASE("DXBC outputs the weight of the 2 bit alpha blend", "[gpu]") {
   for (size_t i = 0; i < alphas.size(); ++i) {
     draws[i].constants[0] = {0.25f, 0.5f, 0.75f, alphas[i]};
   }
+  using rex::gpu::draw_state::Alpha2BitOutputs;
   using rex::gpu::draw_state::RT0DualSource;
-  for (const RT0DualSource source :
-       {RT0DualSource::kAlphaLerp2Bit, RT0DualSource::kAlphaLerp10Bit}) {
+  for (const Alpha2BitOutputs& outputs : {
+           Alpha2BitOutputs{0, false, RT0DualSource::kAlphaSquare},
+           Alpha2BitOutputs{1, false, RT0DualSource::kAlphaSquare},
+           Alpha2BitOutputs{0, true, RT0DualSource::kAlphaSquare},
+           Alpha2BitOutputs{0, true, RT0DualSource::kAlphaOne},
+           Alpha2BitOutputs{1, false, RT0DualSource::kNone},
+           Alpha2BitOutputs{1, true, RT0DualSource::kNone},
+       }) {
     Options options;
-    options.dual_source = source;
+    options.alpha_2bit = outputs;
     const auto results =
         Draw(device, corpus::AssembleExecs({LoadConstant(0, 0), corpus::Export(kColor0, 0)}), draws,
              1, 1, nullptr, options);
     for (size_t i = 0; i < alphas.size(); ++i) {
-      CAPTURE(source, alphas[i]);
-      CHECK(results[i][0] == Float4{0.25f, 0.5f, 0.75f,
-                                    rex::gpu::draw_state::GetAlphaLerpWeight(source, alphas[i])});
+      CAPTURE(outputs.targets, outputs.is_cut, outputs.rt0_dual_source, alphas[i]);
+      const f32 alpha = outputs.rt0_dual_source == RT0DualSource::kAlphaSquare
+                            ? rex::gpu::draw_state::GetAlphaSquare2Bit(outputs.is_cut, alphas[i])
+                            : rex::gpu::draw_state::GetAlpha2Bit(outputs.is_cut, alphas[i]);
+      CHECK(results[i][0] == Float4{0.25f, 0.5f, 0.75f, alpha});
+    }
+  }
+}
+
+namespace {
+
+constexpr f32 kUNorm8 = 1.0f / 255.0f;
+
+/** The records of a format and an RB_BLENDCONTROL in O-BLEND2BIT, by the pair. */
+std::map<std::pair<u32, u32>, std::vector<std::span<const u32>>> GetBlendCases(
+    const rex::test::ConsoleRecords& records) {
+  REQUIRE(records.columns == "format,control,source,dest,texel");
+  std::map<std::pair<u32, u32>, std::vector<std::span<const u32>>> cases;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    cases[{record[0], record[1]}].push_back(record);
+  }
+  CHECK(cases.size() == 16);
+  return cases;
+}
+
+std::vector<WARPDraw> GetBlendDraws(const std::vector<std::span<const u32>>& records) {
+  std::vector<WARPDraw> draws(records.size());
+  for (size_t i = 0; i < records.size(); ++i) {
+    const f32 source = static_cast<f32>(records[i][2]) * kUNorm8;
+    draws[i].constants[0] = {source, 0.7f, 0.3f, source};
+  }
+  return draws;
+}
+
+D3D12_BLEND GetBlend(rex::xenos::BlendFactor factor) {
+  using enum rex::xenos::BlendFactor;
+  switch (factor) {
+    case kZero:
+      return D3D12_BLEND_ZERO;
+    case kOne:
+      return D3D12_BLEND_ONE;
+    case kSrcAlpha:
+      return D3D12_BLEND_SRC_ALPHA;
+    default:
+      REQUIRE(factor == kOneMinusSrcAlpha);
+      return D3D12_BLEND_INV_SRC_ALPHA;
+  }
+}
+
+/** Of a texel of k_2_10_10_10 with one of the console. */
+u32 GetLargestColorDifference(u32 texel, u32 console) {
+  u32 largest = 0;
+  for (u32 shift = 0; shift < 30; shift += 10) {
+    const i32 difference =
+        static_cast<i32>((texel >> shift) & 1023) - static_cast<i32>((console >> shift) & 1023);
+    largest = std::max(largest, static_cast<u32>(std::abs(difference)));
+  }
+  return largest;
+}
+
+rex::gpu::draw_state::Alpha2BitOutputs GetOutputs(ColorRenderTargetFormat format, u32 control,
+                                                  bool dual_source_supported) {
+  auto registers = std::make_unique<rex::xenos::RegisterFile>();
+  rex::xenos::reg::RB_MODECONTROL mode{};
+  mode.edram_mode = rex::xenos::EDRAMMode::kColorDepth;
+  (*registers)[rex::xenos::reg::RB_MODECONTROL::kRegisterIndex] = mode.value;
+  rex::xenos::reg::RB_COLOR_INFO color_info{};
+  color_info.color_format = format;
+  (*registers)[rex::xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[0]] = color_info.value;
+  (*registers)[rex::xenos::Register::RB_COLOR_MASK] = 0xF;
+  (*registers)[rex::xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[0]] = control;
+  return rex::gpu::draw_state::GetAlpha2BitOutputs(*registers, 0b1, dual_source_supported);
+}
+
+}  // namespace
+
+REX_TEST_CASE("Direct3D 12 blends of a 2 bit alpha store the result of the console (O-BLEND2BIT)",
+              "[gpu]") {
+  REQUIRE_WARP(device);
+  const rex::test::ConsoleRecords records = rex::test::ReadConsoleRecords("O-BLEND2BIT.txt");
+  constexpr u32 kLerp = 0x07060706;
+  constexpr u32 kAlphaZero = 0x00060006;
+  constexpr u32 kOneInverse = 0x07010701;
+  for (const auto& [key, case_records] : GetBlendCases(records)) {
+    const auto [format_value, control_value] = key;
+    const auto format = static_cast<ColorRenderTargetFormat>(format_value);
+    const ColorRenderTargetFormat storage_format = rex::xenos::GetStorageColorFormat(format);
+    const bool is_unorm = storage_format == ColorRenderTargetFormat::k_2_10_10_10;
+    const bool is_cut = rex::gpu::draw_state::IsAlphaCutFrom10Bit(format);
+    rex::xenos::reg::RB_BLENDCONTROL control{};
+    control.value = control_value;
+    for (const bool dual_source_supported : {true, false}) {
+      Options options;
+      options.alpha_2bit = GetOutputs(format, control_value, dual_source_supported);
+      rex::test::WARPBlendTarget target;
+      target.format = is_unorm ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R16G16B16A16_FLOAT;
+      target.blend = {.BlendEnable = TRUE,
+                      .LogicOpEnable = FALSE,
+                      .SrcBlend = GetBlend(control.color_srcblend),
+                      .DestBlend = GetBlend(control.color_destblend),
+                      .BlendOp = D3D12_BLEND_OP_ADD,
+                      .SrcBlendAlpha = GetBlend(control.alpha_srcblend),
+                      .DestBlendAlpha = GetBlend(control.alpha_destblend),
+                      .BlendOpAlpha = D3D12_BLEND_OP_ADD,
+                      .LogicOp = D3D12_LOGIC_OP_NOOP,
+                      .RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL};
+      rex::gpu::d3d12::SetPixelShaderOutputFactors(target.blend, options.alpha_2bit.rt0_dual_source,
+                                                   (options.alpha_2bit.targets & 1) != 0,
+                                                   storage_format);
+      for (const std::span<const u32> record : case_records) {
+        const f32 dest = static_cast<f32>(record[3]) * kUNorm8;
+        const f32 dest_color = std::floor(dest * 1023.0f + 0.5f) / 1023.0f;
+        target.dest.push_back(
+            {dest_color, dest_color, dest_color, rex::gpu::draw_state::GetAlpha2Bit(is_cut, dest)});
+      }
+      const auto results =
+          Draw(device, corpus::AssembleExecs({LoadConstant(0, 0), corpus::Export(kColor0, 0)}),
+               GetBlendDraws(case_records), 1, 1, nullptr, options, &target);
+      u32 alpha_mismatches = 0;
+      for (size_t i = 0; i < case_records.size(); ++i) {
+        const u32 console = case_records[i][4];
+        CAPTURE(format, control_value, dual_source_supported, case_records[i][2],
+                case_records[i][3]);
+        u32 alpha = 0;
+        if (is_unorm) {
+          const u32 texel = std::bit_cast<u32>(results[i][0][0]);
+          CHECK(GetLargestColorDifference(texel, console) <= (is_cut ? 2u : 1u));
+          alpha = texel >> 30;
+        } else {
+          const u32 half = std::bit_cast<u32>(results[i][0][1]) >> 16;
+          alpha = static_cast<u32>(std::lround(
+              std::min(rex::xenos::HalfToFloat(static_cast<rex::u16>(half), true), 1.0f) * 3.0f));
+        }
+        CHECK(std::abs(static_cast<i32>(alpha) - static_cast<i32>(console >> 30)) <= 1);
+        alpha_mismatches += alpha != console >> 30;
+      }
+      const bool is_exact = control_value == kAlphaZero
+                                ? dual_source_supported || !is_cut
+                                : !is_cut && ((control_value == kLerp && dual_source_supported) ||
+                                              (control_value == kOneInverse && is_unorm));
+      CAPTURE(format, control_value, dual_source_supported);
+      if (is_exact) {
+        CHECK(alpha_mismatches == 0);
+      } else {
+        CHECK(alpha_mismatches <= 21);
+      }
+    }
+  }
+}
+
+namespace {
+
+/** Draws to a target with ROV and returns the dwords of the EDRAM after the draws. */
+std::vector<u32> DrawROV(WARPDevice& device, const std::vector<WARPDraw>& draws,
+                         std::vector<u32> dest, ColorRenderTargetFormat format, u32 control) {
+  rex::test::WARPEDRAM edram;
+  edram.dwords = std::move(dest);
+  edram.set = [&](rex::gpu::DXBCShaderTranslator::SystemConstants& system, size_t) {
+    system.edram_rt_format_flags[0] = rex::gpu::RenderTargetCache::AddPSIColorFormatFlags(format);
+    const f32 color_max =
+        rex::xenos::GetStorageColorFormat(format) == ColorRenderTargetFormat::k_2_10_10_10
+            ? 1.0f
+            : 31.875f;
+    system.edram_rt_clamp[0][0] = system.edram_rt_clamp[0][1] = 0.0f;
+    system.edram_rt_clamp[0][2] = color_max;
+    system.edram_rt_clamp[0][3] = 1.0f;
+    system.edram_rt_blend_factors_ops[0] =
+        rex::gpu::draw_state::GetInterlockBlendFactorsOps(control);
+  };
+  XenosOwner settings;
+  rex::test::PreparedDXBC prepared(
+      corpus::AssembleExecs({LoadConstant(0, 0), corpus::Export(kColor0, 0)}),
+      rex::xenos::ShaderType::kPixel, true, settings,
+      rex::gpu::GraphicsProvider::GPUVendorID::kNvidia,
+      [&](rex::gpu::DXBCShaderTranslator::Modification& modification) {
+        modification.pixel.interpolator_mask = 0;
+        modification.pixel.rov_depth_stencil_disabled = 1;
+        modification.SetROVMSAASamples(rex::xenos::MSAASamples::k1X);
+        modification.SetROVColorFormat(0, format);
+        modification.pixel.rov_no_blend = control == rex::gpu::draw_state::kBlendControlNoBlend;
+        modification.pixel.rov_alpha_2bit = 1;
+      });
+  REQUIRE(prepared.Translate());
+  REQUIRE(prepared.IsValid());
+  device.Run(prepared.Bytes(), prepared.Shader(), draws, 1, 1, nullptr, {}, &edram);
+  return edram.dwords;
+}
+
+}  // namespace
+
+REX_TEST_CASE("DXBC ROV output of a 2 bit alpha is the one of the console (O-BLEND2BIT)", "[gpu]") {
+  REQUIRE_WARP(device);
+  const rex::test::ConsoleRecords stores = rex::test::ReadConsoleRecords("O-STORE2BIT.txt");
+  REQUIRE(stores.columns == "format,source,texel");
+  // The texel of every color without blending, by the format.
+  std::map<u32, std::vector<u32>> texels;
+  for (size_t i = 0; i < stores.count; ++i) {
+    const std::span<const u32> record = stores.GetRecord(i);
+    REQUIRE(record[1] == texels[record[0]].size());
+    texels[record[0]].push_back(record[2]);
+  }
+  for (const auto& [format_value, console] : texels) {
+    const auto format = static_cast<ColorRenderTargetFormat>(format_value);
+    std::vector<WARPDraw> draws(console.size());
+    for (size_t i = 0; i < draws.size(); ++i) {
+      draws[i].constants[0].fill(static_cast<f32>(i) * kUNorm8);
+    }
+    const std::vector<u32> results = DrawROV(device, draws, std::vector<u32>(draws.size()), format,
+                                             rex::gpu::draw_state::kBlendControlNoBlend);
+    for (size_t i = 0; i < draws.size(); ++i) {
+      CAPTURE(format, i);
+      CHECK(results[i] >> 30 == console[i] >> 30);
+    }
+  }
+
+  const rex::test::ConsoleRecords blends = rex::test::ReadConsoleRecords("O-BLEND2BIT.txt");
+  for (const auto& [key, case_records] : GetBlendCases(blends)) {
+    const auto [format_value, control] = key;
+    const auto format = static_cast<ColorRenderTargetFormat>(format_value);
+    std::vector<u32> dest;
+    for (const std::span<const u32> record : case_records) {
+      dest.push_back(texels.at(format_value)[record[3]]);
+    }
+    const std::vector<u32> results =
+        DrawROV(device, GetBlendDraws(case_records), std::move(dest), format, control);
+    for (size_t i = 0; i < case_records.size(); ++i) {
+      const u32 console = case_records[i][4];
+      CAPTURE(format, control, case_records[i][2], case_records[i][3]);
+      CHECK(results[i] >> 30 == console >> 30);
+      if (rex::xenos::GetStorageColorFormat(format) == ColorRenderTargetFormat::k_2_10_10_10) {
+        CHECK(GetLargestColorDifference(results[i], console) <=
+              (rex::gpu::draw_state::IsAlphaCutFrom10Bit(format) ? 2u : 1u));
+      }
     }
   }
 }

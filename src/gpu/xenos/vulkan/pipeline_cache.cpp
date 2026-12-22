@@ -775,16 +775,17 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
     modification.pixel.premultiply_color_by_source_alpha = premultiply.color;
     modification.pixel.premultiply_alpha_by_source_alpha = premultiply.alpha;
     modification.pixel.premultiply_source_alpha_fixed16_scaled = premultiply.fixed16_scaled;
-    modification.pixel.rt0_dual_source = draw_state::RT0DualSource::kNone;
-    if (command_processor_.GetVulkanDevice()->GetProperties().SupportsDualSourceBlend()) {
-      modification.pixel.rt0_dual_source =
-          draw_state::IsRT0DualSourceBlendNeeded(
-              regs, shader.GetWritesColorTargets(),
-              !render_target_cache_.IsFixedRG16TruncatedToMinus1To1(),
-              !render_target_cache_.IsFixedRGBA16TruncatedToMinus1To1())
-              ? draw_state::RT0DualSource::kTimes32
-              : draw_state::GetRT0AlphaLerp(regs, shader.GetWritesColorTargets());
-    }
+    const bool dual_source_supported =
+        command_processor_.GetVulkanDevice()->GetProperties().SupportsDualSourceBlend();
+    modification.pixel.rt0_dual_source =
+        dual_source_supported && draw_state::IsRT0DualSourceBlendNeeded(
+                                     regs, shader.GetWritesColorTargets(),
+                                     !render_target_cache_.IsFixedRG16TruncatedToMinus1To1(),
+                                     !render_target_cache_.IsFixedRGBA16TruncatedToMinus1To1())
+            ? draw_state::RT0DualSource::kTimes32
+            : draw_state::RT0DualSource::kNone;
+    modification.SetAlpha2BitOutputs(draw_state::GetAlpha2BitOutputs(
+        regs, shader.GetWritesColorTargets(), dual_source_supported));
     modification.pixel.interpolators_flat = static_cast<u32>(interpolators_flat);
   } else {
     modification.pixel_interlock.interpolators_flat = static_cast<u32>(interpolators_flat);
@@ -2039,11 +2040,17 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
       REX_ASSERT(vulkan_device->GetProperties().independentBlend);
       // RT0's source factors read the pixel shader's second output when RT0 is the only bound
       // target. With others bound, the factors stay unchanged and that output goes unused.
+      const SPIRVShaderTranslator::Modification pixel_shader_modification(
+          description.pixel_shader_hash ? description.pixel_shader_modification : 0);
+      const u32 alpha_2bit_targets = pixel_shader_modification.GetAlpha2BitTargets();
       const draw_state::RT0DualSource rt0_dual_source =
-          description.pixel_shader_hash && draw_state::IsRT0DualSourceBlendBindable(color_rts_used)
-              ? SPIRVShaderTranslator::Modification(description.pixel_shader_modification)
-                    .pixel.rt0_dual_source
+          draw_state::IsRT0DualSourceBlendBindable(color_rts_used)
+              ? pixel_shader_modification.pixel.rt0_dual_source
               : draw_state::RT0DualSource::kNone;
+      const auto& render_pass_key = description.render_pass_key;
+      const xenos::ColorRenderTargetFormat color_formats[] = {
+          render_pass_key.color_0_view_format, render_pass_key.color_1_view_format,
+          render_pass_key.color_2_view_format, render_pass_key.color_3_view_format};
       u32 color_rts_remaining = color_rts_used;
       u32 color_rt_index;
       while (rex::bit_scan_forward(color_rts_remaining, &color_rt_index)) {
@@ -2070,18 +2077,10 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
               kBlendFactorMap[static_cast<u32>(color_rt.dst_alpha_blend_factor)];
           color_blend_attachment.alphaBlendOp =
               kBlendOpMap[static_cast<u32>(color_rt.alpha_blend_op)];
-          if (color_rt_index == 0 && rt0_dual_source != draw_state::RT0DualSource::kNone) {
-            for (VkBlendFactor* factor : {&color_blend_attachment.srcColorBlendFactor,
-                                          &color_blend_attachment.dstColorBlendFactor,
-                                          &color_blend_attachment.srcAlphaBlendFactor,
-                                          &color_blend_attachment.dstAlphaBlendFactor}) {
-              *factor = GetDualSourceBlendFactor(*factor);
-            }
-            if (draw_state::IsAlphaLerp(rt0_dual_source)) {
-              color_blend_attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-              color_blend_attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-            }
-          }
+          SetFragmentShaderOutputFactors(
+              color_blend_attachment,
+              color_rt_index == 0 ? rt0_dual_source : draw_state::RT0DualSource::kNone,
+              ((alpha_2bit_targets >> color_rt_index) & 1) != 0, color_formats[color_rt_index]);
         }
         color_blend_attachment.colorWriteMask =
             static_cast<VkColorComponentFlags>(color_rt.color_write_mask);

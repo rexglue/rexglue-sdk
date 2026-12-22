@@ -31,6 +31,7 @@
 #include <rex/assert.h>
 #include <rex/chrono.h>
 #include <rex/platform/perf.h>
+#include "gpu/xenos/d3d12/blend_state.h"
 #include "gpu/xenos/d3d12/command_processor.h"
 #include "gpu/xenos/d3d12/pipeline_cache.h"
 #include "gpu/xenos/d3d12/render_target_cache.h"
@@ -62,22 +63,6 @@ namespace shaders {
 }  // namespace shaders
 
 namespace {
-
-/** Blend reading the pixel shader's o1 in place of one reading the source color or alpha. */
-D3D12_BLEND GetDualSourceBlend(D3D12_BLEND blend) {
-  switch (blend) {
-    case D3D12_BLEND_SRC_COLOR:
-      return D3D12_BLEND_SRC1_COLOR;
-    case D3D12_BLEND_INV_SRC_COLOR:
-      return D3D12_BLEND_INV_SRC1_COLOR;
-    case D3D12_BLEND_SRC_ALPHA:
-      return D3D12_BLEND_SRC1_ALPHA;
-    case D3D12_BLEND_INV_SRC_ALPHA:
-      return D3D12_BLEND_INV_SRC1_ALPHA;
-    default:
-      return blend;
-  }
-}
 
 template <D3D12_PIPELINE_STATE_SUBOBJECT_TYPE Type, typename T>
 struct alignas(void*) PipelineStreamSubobject {
@@ -970,8 +955,9 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
         draw_state::IsRT0DualSourceBlendNeeded(regs, shader.GetWritesColorTargets(),
                                                fixed16_remapped, fixed16_remapped);
     modification.pixel_rtv.rt0_dual_source =
-        times_32 ? draw_state::RT0DualSource::kTimes32
-                 : draw_state::GetRT0AlphaLerp(regs, shader.GetWritesColorTargets());
+        times_32 ? draw_state::RT0DualSource::kTimes32 : draw_state::RT0DualSource::kNone;
+    modification.SetAlpha2BitOutputs(
+        draw_state::GetAlpha2BitOutputs(regs, shader.GetWritesColorTargets(), true));
   } else if (render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock) {
     // The command processor computes the same mask after the modification.
     const draw_state::InterlockPixelShaderSpecialization specialization =
@@ -989,6 +975,7 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
       }
     }
     modification.pixel.rov_no_blend = static_cast<u32>(specialization.no_blend);
+    modification.pixel.rov_alpha_2bit = static_cast<u32>(specialization.alpha_2bit);
   }
 
   return modification;
@@ -1954,12 +1941,14 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
     for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
       bound_color_rts |= static_cast<u32>(description.render_targets[i].used) << i;
     }
+    const bool has_pixel_shader = runtime_description.pixel_shader != nullptr &&
+                                  description.cull_mode != PipelineCullMode::kDisableRasterization;
+    const DXBCShaderTranslator::Modification pixel_shader_modification(
+        has_pixel_shader ? description.pixel_shader_modification : 0);
+    const u32 alpha_2bit_targets = pixel_shader_modification.GetAlpha2BitTargets();
     const draw_state::RT0DualSource rt0_dual_source =
-        runtime_description.pixel_shader != nullptr &&
-                description.cull_mode != PipelineCullMode::kDisableRasterization &&
-                draw_state::IsRT0DualSourceBlendBindable(bound_color_rts)
-            ? DXBCShaderTranslator::Modification(description.pixel_shader_modification)
-                  .pixel_rtv.rt0_dual_source
+        draw_state::IsRT0DualSourceBlendBindable(bound_color_rts)
+            ? pixel_shader_modification.pixel_rtv.rt0_dual_source
             : draw_state::RT0DualSource::kNone;
     for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
       const PipelineRenderTarget& rt = description.render_targets[i];
@@ -1987,16 +1976,9 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
         blend_desc.SrcBlendAlpha = kBlendFactorMap[static_cast<u32>(rt.src_blend_alpha)];
         blend_desc.DestBlendAlpha = kBlendFactorMap[static_cast<u32>(rt.dest_blend_alpha)];
         blend_desc.BlendOpAlpha = kBlendOpMap[static_cast<u32>(rt.blend_op_alpha)];
-        if (i == 0 && rt0_dual_source != draw_state::RT0DualSource::kNone) {
-          for (D3D12_BLEND* blend : {&blend_desc.SrcBlend, &blend_desc.DestBlend,
-                                     &blend_desc.SrcBlendAlpha, &blend_desc.DestBlendAlpha}) {
-            *blend = GetDualSourceBlend(*blend);
-          }
-          if (draw_state::IsAlphaLerp(rt0_dual_source)) {
-            blend_desc.SrcBlendAlpha = D3D12_BLEND_ONE;
-            blend_desc.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
-          }
-        }
+        SetPixelShaderOutputFactors(blend_desc,
+                                    i == 0 ? rt0_dual_source : draw_state::RT0DualSource::kNone,
+                                    ((alpha_2bit_targets >> i) & 1) != 0, rt.format);
       }
       blend_desc.RenderTargetWriteMask = rt.write_mask;
     }
