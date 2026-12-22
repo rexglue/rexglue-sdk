@@ -787,6 +787,28 @@ class TexelDecodeCodeEmitter {
     return e_.Select(is_one_bit, expanded, repeated);
   }
 
+  /**
+   * Emits the 16 bit unit that the unit curve reads for a channel of 2, 8 or 10 bits. The highest
+   * 10 bits of the unit hold the channel in 1020ths, 340 u for 2 bits, 4 u for 8 bits and
+   * u - (u >> 8) for 10 bits.
+   *
+   * @param channel The bits u of the channel.
+   * @param width The bit count of the channel. Widths other than 2, 8 and 10 give an unused value.
+   * @return The 16 bit unit.
+   */
+  Value GetGammaUnit(Value channel, Value width) {
+    const Value quadrupled = With(alu::IntOp::kShiftLeft, channel, 2);
+    const Value carry = With(alu::IntOp::kShiftRight, channel, 8);
+    const Value ten_bit = e_.Int(alu::IntOp::kSubtract, channel, carry);
+    const Value two_bit_scale = e_.Constant(340);
+    const Value two_bit = e_.MultiplyLow(channel, two_bit_scale);
+    const Value is_ten_bits = IsWith(alu::IntCompare::kEqual, width, 10);
+    const Value is_two_bits = IsWith(alu::IntCompare::kEqual, width, 2);
+    const Value wide_input = e_.Select(is_ten_bits, ten_bit, quadrupled);
+    const Value input = e_.Select(is_two_bits, two_bit, wide_input);
+    return With(alu::IntOp::kShiftLeft, input, 6);
+  }
+
   /** The values of the gamma sign mode of one component. */
   struct GammaFlags {
     /** A bool, true for the gamma sign mode. */
@@ -1000,16 +1022,7 @@ class TexelDecodeCodeEmitter {
     const Value low = gamma.Byte(low_code);
     const Value pair_number = gamma.PairFraction(high, low);
 
-    const Value quadrupled = With(alu::IntOp::kShiftLeft, channel, 2);
-    const Value carry = With(alu::IntOp::kShiftRight, channel, 8);
-    const Value ten_bit = e_.Int(alu::IntOp::kSubtract, channel, carry);
-    const Value two_bit_scale = e_.Constant(340);
-    const Value two_bit = e_.MultiplyLow(channel, two_bit_scale);
-    const Value is_ten_bits = IsWith(alu::IntCompare::kEqual, width, 10);
-    const Value is_two_bits = IsWith(alu::IntCompare::kEqual, width, 2);
-    const Value wide_input = e_.Select(is_ten_bits, ten_bit, quadrupled);
-    const Value input = e_.Select(is_two_bits, two_bit, wide_input);
-    const Value unit = With(alu::IntOp::kShiftLeft, input, 6);
+    const Value unit = GetGammaUnit(channel, width);
     const Value unit_linear = gamma.Unit(unit);
     const Value unit_number = gamma.UnitFraction(unit_linear);
 

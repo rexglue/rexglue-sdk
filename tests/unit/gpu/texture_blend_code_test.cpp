@@ -23,6 +23,7 @@
 #include <rex/types.h>
 #include <rex/xenos/format.h>
 
+#include "blend_records.h"
 #include "console_records.h"
 #include "cpu_code_emitter.h"
 #include "filter_records.h"
@@ -36,6 +37,7 @@ namespace {
 
 using rex::u32;
 using rex::u8;
+using rex::test::BlendFetch;
 using rex::test::ConsoleRecords;
 using rex::test::CPUCodeEmitter;
 using rex::test::FilterFetchType;
@@ -229,6 +231,79 @@ auto MakeFormatBlend(rex::xenos::TextureFormat format, rex::xenos::TextureFormat
     return BlendFormat(e, static_cast<u32>(taps.is_wide ? wide_format : format), blend_taps, zero,
                        zero, 0);
   };
+}
+
+/** The result of a T-BLEND fetch by the tap, the decode and the blend steps. */
+std::array<u32, 4> FetchBlendRecord(CPUCodeEmitter& e, const BlendFetch& record,
+                                    std::span<const u32> words) {
+  constexpr u32 kSize = rex::test::kBlendTextureSize;
+  const fetch::TextureFormatRow& row = fetch::kTextureFormatRows[record.format];
+  const u32 units_per_row = kSize >> row.unit_shift_x;
+  const size_t unit_words = words.size() / (size_t{units_per_row} * (kSize >> row.unit_shift_y));
+  REQUIRE(unit_words != 0);
+  REQUIRE(unit_words <= 4);
+  const auto read_unit = [&](u32 column, u32 line) {
+    const size_t unit =
+        size_t{line >> row.unit_shift_y} * units_per_row + (column >> row.unit_shift_x);
+    std::array<u32, 4> texel = {};
+    std::copy_n(words.begin() + static_cast<std::ptrdiff_t>(unit * unit_words), unit_words,
+                texel.begin());
+    return texel;
+  };
+  // The textures have no format whose unit is a row of texels, so the position is the texel in
+  // the block, and 0 in the other formats.
+  const auto get_position = [&row](u32 column, u32 line) {
+    return row.unit_shift_y ? (line & 3) * 4 + (column & 3) : 0;
+  };
+  const auto column = fetch::EmitLinearAxisTaps(e, record.x, kSize, record.clamp_mode, true);
+  const auto line = fetch::EmitLinearAxisTaps(e, record.y, kSize, record.clamp_mode, true);
+  const std::array<u32, 2> column_weights = {column.first_weight, column.second_weight};
+  const std::array<u32, 2> line_weights = {line.first_weight, line.second_weight};
+  const std::array<u32, 2> is_column_border = {column.first.is_border, column.second.is_border};
+  const std::array<u32, 2> is_line_border = {line.first.is_border, line.second.is_border};
+  const std::array columns = {column.first.index, column.second.index};
+  const std::array lines = {line.first.index, line.second.index};
+  Blender::Taps taps;
+  taps.weights = fetch::EmitTapWeights<CPUCodeEmitter>(e, column_weights, line_weights);
+  taps.is_border = fetch::EmitTapBorders<CPUCodeEmitter>(e, is_column_border, is_line_border);
+  std::array<u32, 4> positions;
+  for (size_t tap = 0; tap < 4; ++tap) {
+    taps.texels[tap] = read_unit(columns[tap & 1], lines[tap >> 1]);
+    positions[tap] = get_position(columns[tap & 1], lines[tap >> 1]);
+  }
+  return BlendFormat(e, record.format, taps, positions, record.signs, record.number_mode,
+                     record.border_color, record.force_alpha);
+}
+
+/** Scores the bilinear fetches of a T-BLEND fixture. */
+void ScoreBlendRecords(std::string_view issue) {
+  const ConsoleRecords records = rex::test::ReadBlendRecords(issue);
+  const std::vector<std::vector<u32>> textures = rex::test::ReadBlendTextures(records);
+  CPUCodeEmitter msb_emitter(false);
+  CPUCodeEmitter firstbit_emitter(true);
+  std::array<size_t, 64> matched = {};
+  std::array<size_t, 64> total = {};
+  for (size_t i = 0; i < records.count; ++i) {
+    const BlendFetch record = rex::test::GetBlendFetch(records.GetRecord(i));
+    if (!record.is_linear) {
+      continue;
+    }
+    REQUIRE(record.texture < textures.size());
+    const std::vector<u32>& words = textures[record.texture];
+    const std::array<u32, 4> result = FetchBlendRecord(msb_emitter, record, words);
+    const bool is_match =
+        result == record.result && result == FetchBlendRecord(firstbit_emitter, record, words);
+    if (!is_match) {
+      UNSCOPED_INFO(issue << " record " << i << " format " << record.format << std::hex << " gives "
+                          << result[0] << ' ' << result[1] << ' ' << result[2] << ' ' << result[3]);
+    }
+    matched[record.format] += is_match;
+    ++total[record.format];
+  }
+  CHECK(!msb_emitter.IsMisused());
+  CHECK(!firstbit_emitter.IsMisused());
+  CHECK(std::ranges::count_if(total, [](size_t count) { return count != 0; }) > 1);
+  CHECK(matched == total);
 }
 
 }  // namespace
@@ -677,8 +752,22 @@ REX_TEST_CASE("The bilinear blend steps give the console's fetches of gamma text
 }
 
 REX_TEST_CASE(
-    "The bilinear blend steps give the point decode of every format, sign mode and number mode for "
-    "four taps of one texel and for a tap of the full weight",
+    "T-BLEND8 the bilinear blend steps give the console's fetches of channels of up to 8 bits",
+    "[gpu]") {
+  ScoreBlendRecords("T-BLEND8");
+}
+
+REX_TEST_CASE(
+    "T-BLEND16 the bilinear blend steps give the console's fetches of channels of up to 16 bits "
+    "and of interpolated blocks",
+    "[gpu]") {
+  ScoreBlendRecords("T-BLEND16");
+}
+
+REX_TEST_CASE(
+    "The bilinear blend steps give the point decode for four taps of one texel and for a tap of "
+    "the "
+    "full weight in every mode where the blend and the point decode share a rule",
     "[gpu]") {
   CPUCodeEmitter e;
   u32 state = 0x2545F491;
@@ -708,6 +797,9 @@ REX_TEST_CASE(
     }
     for (u32 sign = 0; sign < 4; ++sign) {
       for (u32 number_mode = 0; number_mode < 2; ++number_mode) {
+        if (rex::test::HasOwnPointRule(row, sign, number_mode)) {
+          continue;
+        }
         for (u32 sample = 0; sample < 32; ++sample) {
           CAPTURE(sign, number_mode, sample);
           const std::array<u32, 4> words = {next(), next(), next(), next()};

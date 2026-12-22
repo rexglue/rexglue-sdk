@@ -120,6 +120,24 @@ bool IsInterpolated(fetch::TextureDecodeClass decode_class) {
          decode_class == fetch::TextureDecodeClass::kCTX1;
 }
 
+/** The gamma curve and the blend conversion as the calls of the reference header. */
+struct GammaCalls {
+  explicit GammaCalls(Emitter& emitter) : e(emitter) {}
+  Value Byte(Value code) {
+    const std::array<Value, 1> arguments = {code};
+    return e.Call("rexGammaByte", arguments);
+  }
+  Emitter& e;
+};
+struct ConversionCalls {
+  explicit ConversionCalls(Emitter& emitter) : e(emitter) {}
+  Value Convert(Value blend, Value fraction_bits, Value width, Value sign, Value number_mode) {
+    const std::array<Value, 5> arguments = {blend, fraction_bits, width, sign, number_mode};
+    return e.Call("rexConvertBlend", arguments);
+  }
+  Emitter& e;
+};
+
 /** The values of a row of rexTextureFormatRows before the fields of the four components. */
 constexpr rex::u32 kRowHeaderValues = 5;
 /** The value of a row of rexTextureFormatRows after the fields, its gamma curve. */
@@ -159,24 +177,44 @@ REX_TEST_CASE("The reference header holds the blend functions generated from the
     CHECK(GetFunction(signature) ==
           std::format("{}\n{{\n{}\treturn {};\n}}\n", signature, lines, result));
   };
-  {
+  const auto check_lanes = [&check](std::string_view signature, const auto& emit) {
     std::string lines;
     Emitter e(lines);
-    const Value result = fetch::Blend8CodeEmitter(e).Lane(
-        operands, weights, 12, Value("fractionBits"), Value("sign"), Value("numberMode"));
-    check(
-        "uint rexBlendLane8(uint4 operand, uint4 weight, uint fractionBits, uint sign, uint "
-        "numberMode)",
-        lines, result);
-  }
-  {
-    std::string lines;
-    Emitter e(lines);
-    const Value result = fetch::Split16CodeEmitter(e).Blend(operands, weights, 12,
-                                                            Value("highBits"), Value("laneBits"));
-    check("uint rexBlendSplit16(uint4 operand, uint4 weight, uint highBits, uint laneBits)", lines,
-          result);
-  }
+    fetch::LaneBlendCodeEmitter<Emitter, GammaCalls, ConversionCalls> lanes(e);
+    const Value result = emit(lanes);
+    check(signature, lines, result);
+  };
+  check_lanes(
+      "uint rexConvertBlend(uint blend, uint fractionBits, uint width, uint sign, uint "
+      "numberMode)",
+      [](auto& lanes) {
+        return lanes.Convert(Value("blend"), Value("fractionBits"), Value("width"), Value("sign"),
+                             Value("numberMode"));
+      });
+  check_lanes("uint rexGetLane8Operand(uint channel, uint width, uint sign, uint numberMode)",
+              [](auto& lanes) {
+                return lanes.Lane8Operand(Value("channel"), Value("width"), Value("sign"),
+                                          Value("numberMode"));
+              });
+  check_lanes(
+      "uint rexBlendLane8(uint4 operand, uint4 weight, uint component, uint width, uint sign, "
+      "uint numberMode)",
+      [&](auto& lanes) {
+        return lanes.Lane8(operands, weights, Value("component"), Value("width"), Value("sign"),
+                           Value("numberMode"));
+      });
+  check_lanes("uint rexGetLane16Operand(uint code, uint width, uint sign, uint numberMode)",
+              [](auto& lanes) {
+                return lanes.Lane16Operand(Value("code"), Value("width"), Value("sign"),
+                                           Value("numberMode"));
+              });
+  check_lanes(
+      "uint rexBlendLane16(uint4 operand, uint4 weight, uint component, uint width, uint sign, "
+      "uint numberMode)",
+      [&](auto& lanes) {
+        return lanes.Lane16(operands, weights, Value("component"), Value("width"), Value("sign"),
+                            Value("numberMode"));
+      });
   {
     std::string lines;
     Emitter e(lines);
@@ -202,7 +240,9 @@ REX_TEST_CASE(
     const std::string component = std::format(
         "uint rexBlendComponent{}(uint4 texel0, uint4 texel1, uint4 texel2, uint4 texel3, uint4 "
         "positionOffset, bool4 isBorder, uint4 weight, uint word, uint offset, uint width, uint "
-        "grid, uint wWidth, uint gammaCurve, uint component, uint border, uint sign, uint "
+        "grid, uint wWidth, uint gammaCurve, uint component, uint source, uint sign, bool "
+        "isSingle, "
+        "uint gammaLanes, uint borderColor, uint fullBorder, uint "
         "numberMode)",
         suffix);
     const std::string texel = std::format(
