@@ -189,43 +189,36 @@ u32 LoadLinearToUNorm16(u32 linear) {
 }
 
 /**
- * The run-time result of a component of a block format in the gamma sign mode. The load shader
- * (texture_load_blocks.hlsli) writes the linear value to a UNORM8 or UNORM16 texture, and the
- * fetch converts the texture value with a field of 8 (GetTextureConversionBits).
+ * The console result of a component of a block format in the gamma sign mode, from the reference
+ * curves above. DXT1, DXT2_3 and DXT4_5 read the 8 bit curve, and the others the linear value L of
+ * the 10 bit code in 16ths, which integer number mode returns exactly. DXT3A_AS_1_1_1_1 reads 0,
+ * and 64 for a set bit in integer number mode.
  */
-u32 RunTimeGamma(TextureFormat format, u32 channel, u32 number_mode) {
+u32 ConsoleGamma(TextureFormat format, u32 channel, u32 number_mode) {
   rex::f32 value;
-  bool is_point_sampled = true;
   switch (format) {
     case TextureFormat::k_DXT1:
     case TextureFormat::k_DXT2_3:
-    case TextureFormat::k_DXT4_5:
-      // XeGammaBytesToLinear.
+    case TextureFormat::k_DXT4_5: {
       value = static_cast<rex::f32>((LoadGammaToLinear10(channel << 2) + 8) >> 4) / 255.0f;
-      break;
+      const rex::f32 result = number_mode ? rex::gpu::ConvertTextureInteger(value, 8, true)
+                                          : rex::gpu::ConvertTextureFraction(value, 8, 7, false);
+      return std::bit_cast<u32>(result);
+    }
     case TextureFormat::k_DXT3A_AS_1_1_1_1:
-      value = static_cast<rex::f32>(channel * 255) / 255.0f;
-      break;
-    case TextureFormat::k_DXT1_AS_16_16_16_16:
-    case TextureFormat::k_DXT2_3_AS_16_16_16_16:
-    case TextureFormat::k_DXT4_5_AS_16_16_16_16:
-      // XeExpandComponent.
-      value =
-          static_cast<rex::f32>(LoadLinearToUNorm16(LoadGammaToLinear10(channel << 2))) / 65535.0f;
-      is_point_sampled = false;
-      break;
+      return std::bit_cast<u32>(number_mode ? static_cast<rex::f32>(channel * 64) : 0.0f);
     default: {
-      // XePackComponent, of a value in 32nds.
-      const u32 interpolated = format == TextureFormat::k_DXT3A ? channel * 32 : channel;
-      value = static_cast<rex::f32>(LoadLinearToUNorm16(LoadGammaToLinear10(interpolated >> 3))) /
-              65535.0f;
-      is_point_sampled = false;
-      break;
+      const bool is_interpolated = format == TextureFormat::k_DXT5A ||
+                                   format == TextureFormat::k_DXN ||
+                                   format == TextureFormat::k_CTX1;
+      const u32 linear = LoadGammaToLinear10(is_interpolated ? channel >> 3 : channel << 2);
+      if (number_mode) {
+        return std::bit_cast<u32>(static_cast<rex::f32>(linear) / 16.0f);
+      }
+      value = static_cast<rex::f32>(LoadLinearToUNorm16(linear)) / 65535.0f;
+      return std::bit_cast<u32>(rex::gpu::ConvertTextureFraction(value, 8, 7, false));
     }
   }
-  const rex::f32 result = number_mode ? rex::gpu::ConvertTextureInteger(value, 8, is_point_sampled)
-                                      : rex::gpu::ConvertTextureFraction(value, 8, 7, false);
-  return std::bit_cast<u32>(result);
 }
 
 }  // namespace
@@ -364,8 +357,8 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE(
-    "The gamma sign mode of a block format follows the load conversion and the fetch conversion of "
-    "the run-time",
+    "The gamma sign mode of a block format gives the linear value of the curve, and a set bit as "
+    "64",
     "[gpu]") {
   constexpr TextureFormat kFormats[] = {
       TextureFormat::k_DXT1,
@@ -410,7 +403,7 @@ REX_TEST_CASE(
               row.decode_class, words, texel, component, row.components[component].width);
           CHECK(!e.IsMisused());
           for (u32 number_mode = 0; number_mode < 2; ++number_mode) {
-            expected[number_mode][component] = RunTimeGamma(format, channel, number_mode);
+            expected[number_mode][component] = ConsoleGamma(format, channel, number_mode);
           }
         }
         for (u32 number_mode = 0; number_mode < 2; ++number_mode) {
@@ -421,7 +414,7 @@ REX_TEST_CASE(
               UNSCOPED_INFO("format "
                             << static_cast<u32>(format) << " texel " << texel << " number mode "
                             << number_mode << std::hex << " gives " << result[0] << " " << result[1]
-                            << " " << result[2] << " " << result[3] << " run-time "
+                            << " " << result[2] << " " << result[3] << " expected "
                             << expected[number_mode][0] << " " << expected[number_mode][1] << " "
                             << expected[number_mode][2] << " " << expected[number_mode][3]);
               ++differences;

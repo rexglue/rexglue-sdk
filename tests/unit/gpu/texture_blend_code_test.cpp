@@ -215,6 +215,20 @@ std::array<u32, 4> BlendFormat(CPUCodeEmitter& e, u32 format, const Blender::Tap
                           force_alpha);
 }
 
+/** The point decode of a texel or of the unit that holds it. */
+std::array<u32, 4> DecodeFormat(CPUCodeEmitter& e, u32 format, const std::array<u32, 4>& words,
+                                u32 position, std::span<const u32, 4> signs, u32 number_mode) {
+  using Decoder = fetch::TexelDecodeCodeEmitter<CPUCodeEmitter>;
+  const fetch::TextureFormatRow& row = fetch::kTextureFormatRows[format];
+  std::array<Decoder::ChannelField, 4> fields;
+  for (size_t component = 0; component < 4; ++component) {
+    const fetch::TextureFormatChannel& channel = row.components[component];
+    fields[component] = {channel.word, channel.offset, channel.width, channel.grid};
+  }
+  return Decoder(e).Decode(row.decode_class, words, fields, static_cast<u32>(row.gamma_curve),
+                           position, signs, number_mode);
+}
+
 /**
  * Returns a function that blends the taps of a T-FILTER record by BilinearBlendCodeEmitter, in
  * sign mode 0, for the format of a texture of 32 bit texels or the one of 64 bit texels.
@@ -255,6 +269,21 @@ std::array<u32, 4> FetchBlendRecord(CPUCodeEmitter& e, const BlendFetch& record,
   const auto get_position = [&row](u32 column, u32 line) {
     return row.unit_shift_y ? (line & 3) * 4 + (column & 3) : 0;
   };
+  if (!record.is_linear) {
+    std::array<u32, 2> indices;
+    const std::array<u32, 2> coordinates = {record.x, record.y};
+    for (size_t axis = 0; axis < 2; ++axis) {
+      fetch::TexelCoordinateCodeEmitter coordinate_emitter(e);
+      const auto coordinate =
+          coordinate_emitter.Coordinate(coordinates[axis], kSize, record.clamp_mode, true);
+      const u32 tap = coordinate_emitter.PointTap(coordinate);
+      const auto texel = fetch::TapIndexCodeEmitter(e).Index(tap, kSize, record.clamp_mode, false);
+      REQUIRE(!texel.is_border);
+      indices[axis] = texel.index;
+    }
+    return DecodeFormat(e, record.format, read_unit(indices[0], indices[1]),
+                        get_position(indices[0], indices[1]), record.signs, record.number_mode);
+  }
   const auto column = fetch::EmitLinearAxisTaps(e, record.x, kSize, record.clamp_mode, true);
   const auto line = fetch::EmitLinearAxisTaps(e, record.y, kSize, record.clamp_mode, true);
   const std::array<u32, 2> column_weights = {column.first_weight, column.second_weight};
@@ -275,8 +304,8 @@ std::array<u32, 4> FetchBlendRecord(CPUCodeEmitter& e, const BlendFetch& record,
                      record.border_color, record.force_alpha);
 }
 
-/** Scores the bilinear fetches of a T-BLEND fixture. */
-void ScoreBlendRecords(std::string_view issue) {
+/** Scores the bilinear or the point fetches of a T-BLEND fixture. */
+void ScoreBlendRecords(std::string_view issue, bool is_linear) {
   const ConsoleRecords records = rex::test::ReadBlendRecords(issue);
   const std::vector<std::vector<u32>> textures = rex::test::ReadBlendTextures(records);
   CPUCodeEmitter msb_emitter(false);
@@ -285,7 +314,7 @@ void ScoreBlendRecords(std::string_view issue) {
   std::array<size_t, 64> total = {};
   for (size_t i = 0; i < records.count; ++i) {
     const BlendFetch record = rex::test::GetBlendFetch(records.GetRecord(i));
-    if (!record.is_linear) {
+    if (record.is_linear != is_linear) {
       continue;
     }
     REQUIRE(record.texture < textures.size());
@@ -754,14 +783,22 @@ REX_TEST_CASE("The bilinear blend steps give the console's fetches of gamma text
 REX_TEST_CASE(
     "T-BLEND8 the bilinear blend steps give the console's fetches of channels of up to 8 bits",
     "[gpu]") {
-  ScoreBlendRecords("T-BLEND8");
+  ScoreBlendRecords("T-BLEND8", true);
 }
 
 REX_TEST_CASE(
     "T-BLEND16 the bilinear blend steps give the console's fetches of channels of up to 16 bits "
     "and of interpolated blocks",
     "[gpu]") {
-  ScoreBlendRecords("T-BLEND16");
+  ScoreBlendRecords("T-BLEND16", true);
+}
+
+REX_TEST_CASE(
+    "T-BLEND8 and T-BLEND16 the decode steps give the console's point fetches of the block formats "
+    "in the gamma sign mode",
+    "[gpu]") {
+  ScoreBlendRecords("T-BLEND8", false);
+  ScoreBlendRecords("T-BLEND16", false);
 }
 
 REX_TEST_CASE(

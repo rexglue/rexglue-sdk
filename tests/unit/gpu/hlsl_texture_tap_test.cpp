@@ -446,12 +446,18 @@ REX_TEST_CASE(
         "uint {}(uint4 texel, uint word, uint offset, uint width, uint grid, uint wWidth, uint "
         "gammaCurve, uint positionOffset, uint sign, uint numberMode)",
         name));
-    // The 8 bit classes read a linear value of the unit curve by the 32nds rule.
-    CHECK(function.find(" = rexDecodeInterpolated(") != std::string::npos);
+    CHECK((function.find(" = rexDecodeInterpolated(") != std::string::npos) ==
+          IsInterpolated(decode.decode_class));
     CHECK((function.find(" = rexDecodeFixed(") != std::string::npos) ==
           !IsInterpolated(decode.decode_class));
-    // The rules find a highest set bit and the block steps find none.
-    CHECK(function.find("firstbithigh") == std::string::npos);
+    // The conversions of the linear value of the unit curve find a highest set bit, one for each
+    // number mode, and the block steps find none.
+    size_t bit_scans = 0;
+    for (size_t at = function.find("firstbithigh"); at != std::string::npos;
+         at = function.find("firstbithigh", at + 1)) {
+      ++bit_scans;
+    }
+    CHECK(bit_scans == 2);
     CHECK(IsGlueFreeOfOperators(function));
   }
 }

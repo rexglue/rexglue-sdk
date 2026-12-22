@@ -1218,11 +1218,11 @@ class TexelDecodeCodeEmitter {
 
   /**
    * The decode of an 8 bit channel of DXT1, DXT2_3, DXT4_5 or DXT3A (TextureDecodeClass::kDXT1,
-   * kDXT3, kDXT5 and kDXT3A) by the 8 bit rule. The gamma sign mode follows the load conversion of
-   * the run-time (texture_load_blocks.hlsli, texture_load.hlsli). With the byte curve the channel,
-   * or a channel of 1 bit as 0 or 255, takes the 8 bit curve and reads as an unsigned 8 bit
-   * channel. With the unit curve the 16 bit unit of the channel at the top takes the unit curve,
-   * and its linear value L in 255ths reads as the unsigned interpolated value 32 L.
+   * kDXT3, kDXT5 and kDXT3A) by the 8 bit rule. In the gamma sign mode:
+   * - With the byte curve the channel takes the 8 bit curve and reads as an unsigned 8 bit channel.
+   * - With the byte curve a channel of 1 bit gives 0 in fraction number mode and 64 for a set bit
+   *   in integer number mode.
+   * - With the unit curve the channel at the top of a 16 bit unit reads by UnitLinear.
    *
    * @param channel The 8 bit channel value, or the bit of a component of 1 bit.
    * @param field The field of the component in the row of the format.
@@ -1234,14 +1234,15 @@ class TexelDecodeCodeEmitter {
   Value BlockFixed(Value channel, const ChannelField& field, Value sign, Value number_mode,
                    const GammaFlags& flags) {
     Gamma gamma(e_);
-    const Value full_byte = e_.Constant(255);
-    const Value expanded = e_.MultiplyLow(channel, full_byte);
+    const Value byte_linear = gamma.Byte(channel);
+    const Value zero = e_.Constant(0);
+    const Value bit_scale = e_.Constant(64);
+    const Value bit_integer = e_.MultiplyLow(channel, bit_scale);
+    const Value bit_linear = e_.Select(flags.is_integer, bit_integer, zero);
     const Value is_one_bit = IsWith(alu::IntCompare::kEqual, field.width, 1);
-    const Value code = e_.Select(is_one_bit, expanded, channel);
-    const Value linear = gamma.Byte(code);
+    const Value linear = e_.Select(is_one_bit, bit_linear, byte_linear);
     const Value is_byte_gamma = e_.Logical(alu::BoolOp::kAnd, flags.has_gamma, flags.is_byte_curve);
     const Value byte_width = e_.Constant(8);
-    const Value zero = e_.Constant(0);
     const Value fixed_channel = e_.Select(is_byte_gamma, linear, channel);
     const Value fixed_width = e_.Select(is_byte_gamma, byte_width, field.width);
     const Value fixed_grid = e_.Select(is_byte_gamma, byte_width, field.grid);
@@ -1249,19 +1250,15 @@ class TexelDecodeCodeEmitter {
     const Value fixed = FixedRule(fixed_channel, fixed_width, fixed_grid, fixed_sign, number_mode);
 
     const Value unit = With(alu::IntOp::kShiftLeft, channel, 8);
-    const Value unit_linear = gamma.Unit(unit);
-    const Value unit_value = With(alu::IntOp::kShiftLeft, unit_linear, 1);
-    const Value interpolated = InterpolatedRule(unit_value, zero, number_mode);
+    const Value unit_value = UnitLinear(unit, flags.is_integer);
     const Value is_unit_gamma = e_.Logical(alu::BoolOp::kAnd, flags.has_gamma, flags.is_unit_curve);
-    return e_.Select(is_unit_gamma, interpolated, fixed);
+    return e_.Select(is_unit_gamma, unit_value, fixed);
   }
 
   /**
    * The decode of an interpolated channel of DXN, DXT5A or CTX1 (TextureDecodeClass::kDXN,
-   * kDXT5A and kCTX1) by the 32nds rule. The gamma sign mode follows the load conversion of the
-   * run-time (XePackComponent in texture_load_blocks.hlsli). The value v in 32nds as the 16 bit
-   * unit 8 v takes the unit curve, which reads its highest 10 bits v / 8, and the linear value L in
-   * 255ths reads as the unsigned interpolated value 32 L.
+   * kDXT5A and kCTX1) by the 32nds rule. In the gamma sign mode the value v in 32nds reads as the
+   * 16 bit unit 8 v by UnitLinear.
    *
    * @param value The channel value v in 32nds, 0 to 8160.
    * @param sign The sign mode of the component.
@@ -1271,12 +1268,28 @@ class TexelDecodeCodeEmitter {
    */
   Value BlockInterpolated(Value value, Value sign, Value number_mode, const GammaFlags& flags) {
     const Value unit = With(alu::IntOp::kShiftLeft, value, 3);
-    const Value linear = Gamma(e_).Unit(unit);
-    const Value linear_value = With(alu::IntOp::kShiftLeft, linear, 1);
-    const Value zero = e_.Constant(0);
-    const Value rule_value = e_.Select(flags.has_gamma, linear_value, value);
-    const Value rule_sign = e_.Select(flags.has_gamma, zero, sign);
-    return InterpolatedRule(rule_value, rule_sign, number_mode);
+    const Value linear = UnitLinear(unit, flags.is_integer);
+    const Value normal = InterpolatedRule(value, sign, number_mode);
+    return e_.Select(flags.has_gamma, linear, normal);
+  }
+
+  /**
+   * The decode of a 16 bit unit by the unit curve. Fraction number mode gives the fraction of the
+   * linear value L in 255ths, and integer number mode gives L.
+   *
+   * @param unit The 16 bit unit.
+   * @param is_integer A bool, true for the integer number mode.
+   * @return The float32 bits of the component.
+   */
+  Value UnitLinear(Value unit, Value is_integer) {
+    Gamma gamma(e_);
+    const Value linear = gamma.Unit(unit);
+    const Value number = gamma.UnitFraction(linear);
+    const Value fraction_base = e_.Constant(kUnitExponentBase - 16);
+    const Value fraction = Truncate(number, fraction_base);
+    const Value integer_base = e_.Constant(kUnitExponentBase - 4);
+    const Value integer = Truncate(linear, integer_base);
+    return e_.Select(is_integer, integer, fraction);
   }
 
   /**
@@ -1476,13 +1489,7 @@ class TexelDecodeCodeEmitter {
     const Value low_code = With(alu::IntOp::kAnd, channel, 0xFF);
     const Value low = gamma.Byte(low_code);
     const Value pair = Pair(high, low, flags.is_integer);
-    const Value unit_linear = gamma.Unit(channel);
-    const Value unit_number = gamma.UnitFraction(unit_linear);
-    const Value fraction_base = e_.Constant(kUnitExponentBase - 16);
-    const Value unit_fraction = Truncate(unit_number, fraction_base);
-    const Value integer_base = e_.Constant(kUnitExponentBase - 4);
-    const Value unit_integer = Truncate(unit_linear, integer_base);
-    const Value unit = e_.Select(flags.is_integer, unit_integer, unit_fraction);
+    const Value unit = UnitLinear(channel, flags.is_integer);
     const Value gamma_value = e_.Select(flags.is_unit_curve, unit, pair);
     return e_.Select(flags.has_gamma, gamma_value, normal);
   }

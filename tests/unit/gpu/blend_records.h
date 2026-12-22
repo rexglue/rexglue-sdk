@@ -130,12 +130,7 @@ inline bool HasOwnPointRule(const gpu::fetch::TextureFormatRow& row, u32 sign, u
     case TextureDecodeClass::kDXN:
     case TextureDecodeClass::kDXT5A:
     case TextureDecodeClass::kCTX1:
-      return is_gamma || number_mode || sign == 2;
-    case TextureDecodeClass::kDXT1:
-    case TextureDecodeClass::kDXT3:
-    case TextureDecodeClass::kDXT5:
-    case TextureDecodeClass::kDXT3A:
-      return is_gamma && row.gamma_curve != gpu::fetch::TextureGammaCurve::kNone;
+      return !is_gamma && (number_mode || sign == 2);
     default:
       return false;
   }
