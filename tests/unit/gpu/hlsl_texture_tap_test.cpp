@@ -36,6 +36,7 @@ namespace {
 namespace fetch = rex::gpu::fetch;
 using Emitter = rex::gpu::HLSLShaderTranslator::ALUCodeEmitter;
 using Value = Emitter::Value;
+using Blender = fetch::TapBlendCodeEmitter<Emitter>;
 
 /** The text of the function of the reference header with a signature, to its closing brace. */
 std::string GetFunction(std::string_view signature) {
@@ -518,11 +519,17 @@ REX_TEST_CASE(
   for (const DecodeFunction& decode : kDecodeFunctions) {
     CAPTURE(decode.name);
     const std::string_view suffix = decode.name.substr(std::string_view("rexDecodeTexel").size());
-    const rex::u32 decode_class = static_cast<rex::u32>(decode.decode_class);
-    CHECK(count(std::format("\tcase {}u:\n\t\trexAddLevelTexel{}(bytes, ", decode_class, suffix)) ==
-          1);
-    CHECK(count(std::format("\tcase {}u:\n\t\tvalue = rexConvertLevelTexel{}(sums, ", decode_class,
-                            suffix)) == 1);
+    // Two switches select the operands and the conversion, and one the channels of a block class.
+    CHECK(count(std::format("\tcase {}u:\n", static_cast<rex::u32>(decode.decode_class))) ==
+          (decode.is_block ? 3 : 2));
+    CHECK(count(std::format("\t\trexGetLevelChannels{}(channels, ", suffix)) == decode.is_block);
+    CHECK(count(std::format("\t\trexGetLevelTexel{}(texel, ", suffix)) ==
+          (Blender::GetLevelClass(decode.decode_class) == decode.decode_class));
+  }
+  CHECK(count(" = rexAddLevel(") == 4);
+  for (const std::string_view rule : {"Lane", "Word", "Float", "Packed"}) {
+    CAPTURE(rule);
+    CHECK(count(std::format("\t\tvalue = rexConvertLevelTexel{}(sums, ", rule)) == 1);
   }
   // The two loops count taps and mip levels.
   constexpr std::string_view kLoop = "\t[loop] for (uint ";

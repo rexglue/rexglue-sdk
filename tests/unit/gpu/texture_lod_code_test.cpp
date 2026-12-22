@@ -191,8 +191,10 @@ std::array<u32, 4> Fetch(CPUCodeEmitter& e, const LODFetch& item, const LODTextu
     signs[i] = GetField(e, item, fetch::kTextureSignFields[i]);
     fields[i] = {channel.word, channel.offset, channel.width, channel.grid};
   }
-  const auto lanes = blender.GetLanes(row.decode_class, fields, signs, 0, 0);
-  const auto point_lanes = point.GetLanes(row.decode_class, fields, signs, 0, 0);
+  const fetch::TextureDecodeClass level_class = Blender::GetLevelClass(row.decode_class);
+  const fetch::LevelBlendRule rule = Blender::GetLevelRule(row.decode_class);
+  const auto lanes = blender.GetLanes(level_class, fields, signs, 0, 0);
+  const auto point_lanes = point.GetLanes(level_class, fields, signs, 0, 0);
 
   const std::array<u32, 2>& gradient = level.is_horizontal ? item.horizontal : item.vertical;
   std::array<AnisotropicTaps::TapLine, 2> lines;
@@ -218,9 +220,13 @@ std::array<u32, 4> Fetch(CPUCodeEmitter& e, const LODFetch& item, const LODTextu
       for (u32 component = 0; component < 4; ++component) {
         std::array<u32, 4> offsets;
         offsets.fill(decoder.GetComponentOffset(row.decode_class, component, 0));
+        std::array<u32, 4> channels = {};
+        if (rule == fetch::LevelBlendRule::kLane) {
+          channels = blender.GetChannels(row.decode_class, taps, offsets, fields[component]);
+        }
         const auto operands = blender.LevelComponent(
-            row.decode_class, taps, offsets, fields[component], gamma_curve, component,
-            blender.GetSource(row.decode_class, component, fields, signs), lanes, 0);
+            level_class, taps, channels, offsets, fields[component], gamma_curve, component,
+            blender.GetSource(level_class, component, fields, signs), lanes, 0);
         const std::array<u32, 4> blend =
             levels.Bytes(operands.words, taps.weights, operands.is_signed);
         bytes[component] =
@@ -237,9 +243,9 @@ std::array<u32, 4> Fetch(CPUCodeEmitter& e, const LODFetch& item, const LODTextu
   std::array<u32, 4> result;
   for (u32 component = 0; component < 4; ++component) {
     result[component] = point.LevelResult(
-        row.decode_class, levels.Total(sums[component], weight_bits), fields[component],
-        gamma_curve, point.GetSource(row.decode_class, component, fields, signs), point_lanes,
-        is_blended, 0);
+        rule, static_cast<u32>(row.decode_class), levels.Total(sums[component], weight_bits),
+        fields[component], gamma_curve, point.GetSource(level_class, component, fields, signs),
+        point_lanes, is_blended, 0);
   }
   return result;
 }

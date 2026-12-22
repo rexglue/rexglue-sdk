@@ -758,6 +758,18 @@ struct LaneBits {
   Value tap;
 };
 
+/** How the byte blends of the mip levels and the anisotropic taps of a component convert. */
+enum class LevelBlendRule : u8 {
+  /** As a channel of the 8 bit or the 16 bit path. */
+  kLane,
+  /** As a fixed point word of 32 bits. */
+  kWord,
+  /** As the bits of a float. */
+  kFloat,
+  /** As a channel of a packed format. */
+  kPacked,
+};
+
 /**
  * Emits the blend of the two mip levels and of the anisotropic taps of a fetch, in integers, so
  * the result doesn't depend on the host sampler.
@@ -1055,6 +1067,24 @@ class TapBlendCodeEmitter {
   }
 
   /**
+   * Emits Lanes::gamma, the same for every decode class.
+   *
+   * @param signs The sign modes of components x to w.
+   * @return The gamma lanes.
+   */
+  Value GetGammaLanes(std::span<const Value, 4> signs) {
+    const Value zero = e_.Constant(0);
+    Value gamma = zero;
+    for (u32 component = 0; component < 4; ++component) {
+      const Value is_gamma = IsWith(alu::IntCompare::kEqual, signs[component], 3);
+      const Value lane = e_.Constant(u32{0xFF} << (component * 8));
+      const Value lane_or_zero = e_.Select(is_gamma, lane, zero);
+      gamma = e_.Int(alu::IntOp::kOr, gamma, lane_or_zero);
+    }
+    return gamma;
+  }
+
+  /**
    * Emits the lanes of a fetch.
    *
    * @param decode_class The decode class of the format.
@@ -1067,13 +1097,7 @@ class TapBlendCodeEmitter {
   Lanes GetLanes(TextureDecodeClass decode_class, std::span<const ChannelField, 4> fields,
                  std::span<const Value, 4> signs, Value border_color, Value force_alpha) {
     const Value zero = e_.Constant(0);
-    Value gamma = zero;
-    for (u32 component = 0; component < 4; ++component) {
-      const Value is_gamma = IsWith(alu::IntCompare::kEqual, signs[component], 3);
-      const Value lane = e_.Constant(u32{0xFF} << (component * 8));
-      const Value lane_or_zero = e_.Select(is_gamma, lane, zero);
-      gamma = e_.Int(alu::IntOp::kOr, gamma, lane_or_zero);
-    }
+    const Value gamma = GetGammaLanes(signs);
     const Value signed_bits =
         decode_class == TextureDecodeClass::kFixedQuotient ? GetSignedBits(fields, signs) : zero;
     if constexpr (!kHasBorder) {
@@ -1144,7 +1168,8 @@ class TapBlendCodeEmitter {
         const std::array<Value, TapCount> operands = GetFixedWords(
             decode_class, taps, offsets, field, is_unit_curve, component, source, lanes);
         const Value width = GetFixedWidth(decode_class);
-        const Value integer_bits = GetIntegerBits(decode_class, source);
+        const Value channel_bits = e_.Constant(GetChannelIntegerBits(decode_class));
+        const Value integer_bits = GetIntegerBits(channel_bits, source);
         return BlendEmitter(e_).Lane32(operands, taps.weights, width, source.sign, integer_bits,
                                        number_mode);
       }
@@ -1162,12 +1187,73 @@ class TapBlendCodeEmitter {
     return e_.Constant(0);
   }
 
+  /** The rule that LevelResult takes for a decode class. */
+  static constexpr LevelBlendRule GetLevelRule(TextureDecodeClass decode_class) {
+    switch (decode_class) {
+      case TextureDecodeClass::kFixed24:
+      case TextureDecodeClass::kFixed32:
+      case TextureDecodeClass::kExpand:
+        return LevelBlendRule::kWord;
+      case TextureDecodeClass::kFloat16:
+      case TextureDecodeClass::kFloat32:
+      case TextureDecodeClass::kDepthFloat:
+        return LevelBlendRule::kFloat;
+      case TextureDecodeClass::kFixedQuotient:
+        return LevelBlendRule::kPacked;
+      default:
+        return LevelBlendRule::kLane;
+    }
+  }
+
+  /**
+   * The class whose GetSource, GetLanes and LevelComponent have the steps of a decode class. The
+   * block classes differ in GetChannels.
+   */
+  static constexpr TextureDecodeClass GetLevelClass(TextureDecodeClass decode_class) {
+    switch (decode_class) {
+      case TextureDecodeClass::kDXT3:
+      case TextureDecodeClass::kDXT5:
+        return TextureDecodeClass::kDXT1;
+      case TextureDecodeClass::kDXT5A:
+      case TextureDecodeClass::kCTX1:
+        return TextureDecodeClass::kDXN;
+      default:
+        return decode_class;
+    }
+  }
+
+  /**
+   * Emits the channel of a component of each tap, or the channel value of a block class.
+   *
+   * @param decode_class The decode class of the format.
+   * @param taps The taps of the fetch.
+   * @param offsets The result of TexelDecodeCodeEmitter::GetComponentOffset for each tap.
+   * @param field The field of the component in the row of the format.
+   * @return The channel of each tap.
+   */
+  std::array<Value, TapCount> GetChannels(TextureDecodeClass decode_class, const Taps& taps,
+                                          std::span<const Value, TapCount> offsets,
+                                          const ChannelField& field) {
+    Decoder decoder(e_);
+    std::array<Value, TapCount> channels;
+    for (size_t tap = 0; tap < TapCount; ++tap) {
+      channels[tap] =
+          Decoder::IsBlockClass(decode_class)
+              ? decoder.BlockChannel(decode_class, taps.texels[tap], field, offsets[tap])
+              : decoder.Channel(taps.texels[tap], field, offsets[tap]);
+    }
+    return channels;
+  }
+
   /**
    * Emits the operands of one component of one mip level for LevelBlendCodeEmitter.
    *
    * @param decode_class The decode class of the format.
    * @param taps The taps of the mip level. Their weights are for LevelBlendCodeEmitter::Bytes.
-   * @param offsets The result of TexelDecodeCodeEmitter::GetComponentOffset for each tap.
+   * @param channels The result of GetChannels for a class of LevelBlendRule::kLane. Unused for the
+   *     others.
+   * @param offsets The result of TexelDecodeCodeEmitter::GetComponentOffset for each tap. Unused
+   * for a class of LevelBlendRule::kLane.
    * @param field The field of the component in the row of the format.
    * @param gamma_curve The TextureGammaCurve of the row of the format.
    * @param component The component, 0 to 3 for x to w.
@@ -1177,6 +1263,7 @@ class TapBlendCodeEmitter {
    * @return The operands and the fraction bits of their bytes.
    */
   LevelOperands LevelComponent(TextureDecodeClass decode_class, const Taps& taps,
+                               std::span<const Value, TapCount> channels,
                                std::span<const Value, TapCount> offsets, const ChannelField& field,
                                Value gamma_curve, Value component, const Source& source,
                                const Lanes& lanes, Value number_mode) {
@@ -1188,8 +1275,6 @@ class TapBlendCodeEmitter {
       case TextureDecodeClass::kDXT3:
       case TextureDecodeClass::kDXT5:
       case TextureDecodeClass::kDXT3A: {
-        const std::array<Value, TapCount> channels =
-            GetChannels(decode_class, taps, offsets, field);
         const LevelOperands narrow =
             NarrowLevel(decode_class, taps, channels, field, component, source, lanes, number_mode);
         const LevelOperands wide = WideLevel(decode_class, taps, channels, field, is_unit_curve,
@@ -1198,8 +1283,6 @@ class TapBlendCodeEmitter {
         return SelectLevel(is_wide, wide, narrow, narrow.is_signed);
       }
       case TextureDecodeClass::kVideo: {
-        const std::array<Value, TapCount> channels =
-            GetChannels(decode_class, taps, offsets, field);
         return NarrowLevel(decode_class, taps, channels, field, component, source, lanes,
                            number_mode);
       }
@@ -1208,8 +1291,6 @@ class TapBlendCodeEmitter {
       case TextureDecodeClass::kCTX1:
       case TextureDecodeClass::kFixed16:
       case TextureDecodeClass::kMPEG: {
-        const std::array<Value, TapCount> channels =
-            GetChannels(decode_class, taps, offsets, field);
         return WideLevel(decode_class, taps, channels, field, is_unit_curve, component, source,
                          lanes, number_mode);
       }
@@ -1265,7 +1346,8 @@ class TapBlendCodeEmitter {
   /**
    * Emits one result component from the blend of its bytes.
    *
-   * @param decode_class The decode class of the format.
+   * @param rule The rule of the decode class of the format, from GetLevelRule.
+   * @param decode_class The value of the TextureDecodeClass, one with that rule.
    * @param bytes The result of LevelBlendCodeEmitter::Total for the operands of LevelComponent.
    * @param field The field of the component in the row of the format.
    * @param gamma_curve The TextureGammaCurve of the row of the format.
@@ -1275,35 +1357,25 @@ class TapBlendCodeEmitter {
    * @param number_mode The number mode of the fetch constant.
    * @return The float32 bits of the component, before the exponent bias and the swizzle.
    */
-  Value LevelResult(TextureDecodeClass decode_class, std::span<const Value, 4> bytes,
+  Value LevelResult(LevelBlendRule rule, Value decode_class, std::span<const Value, 4> bytes,
                     const ChannelField& field, Value gamma_curve, const Source& source,
                     const Lanes& lanes, Value is_blended, Value number_mode) {
-    const Value is_unit_curve =
-        IsWith(alu::IntCompare::kEqual, gamma_curve, static_cast<u32>(TextureGammaCurve::kUnit16));
-    switch (decode_class) {
-      case TextureDecodeClass::kFixed:
-      case TextureDecodeClass::kDXT1:
-      case TextureDecodeClass::kDXT3:
-      case TextureDecodeClass::kDXT5:
-      case TextureDecodeClass::kDXT3A: {
-        const Value narrow = NarrowResult(decode_class, bytes, field, source, number_mode);
-        const Value wide = WideResult(decode_class, bytes, field, source, number_mode);
-        const Value is_wide = IsWide(decode_class, field, is_unit_curve);
-        return e_.Select(is_wide, wide, narrow);
-      }
-      case TextureDecodeClass::kVideo:
-        return NarrowResult(decode_class, bytes, field, source, number_mode);
-      case TextureDecodeClass::kDXN:
-      case TextureDecodeClass::kDXT5A:
-      case TextureDecodeClass::kCTX1:
-      case TextureDecodeClass::kFixed16:
-      case TextureDecodeClass::kMPEG:
-        return WideResult(decode_class, bytes, field, source, number_mode);
-      case TextureDecodeClass::kFixed24:
-      case TextureDecodeClass::kFixed32:
-      case TextureDecodeClass::kExpand:
+    switch (rule) {
+      case LevelBlendRule::kLane:
+        return LaneResult(decode_class, bytes, field, gamma_curve, source, number_mode);
+      case LevelBlendRule::kWord:
         return FixedWordResult(decode_class, bytes, source, is_blended, number_mode);
-      case TextureDecodeClass::kFixedQuotient: {
+      case LevelBlendRule::kFloat: {
+        const Value word = GetWord(bytes);
+        const Value half = With(alu::IntOp::kShiftRight, word, 16);
+        const Value half_value = DecodeFloat(TextureDecodeClass::kFloat16, half);
+        const Value depth_value = DecodeFloat(TextureDecodeClass::kDepthFloat, word);
+        const Value is_half = IsClass(decode_class, TextureDecodeClass::kFloat16);
+        const Value is_depth = IsClass(decode_class, TextureDecodeClass::kDepthFloat);
+        const Value depth_or_word = e_.Select(is_depth, depth_value, word);
+        return e_.Select(is_half, half_value, depth_or_word);
+      }
+      case LevelBlendRule::kPacked: {
         const Value blend = With(alu::IntOp::kSignedShiftRight, bytes[3], 4);
         const Value lane_bits = e_.Constant(8);
         const Value by_byte = PackedBytesResult(blend, lane_bits, field.width, source, number_mode);
@@ -1311,16 +1383,6 @@ class TapBlendCodeEmitter {
         const Value code = PackedCode(word, field, source.sign, number_mode);
         const Value is_x_gamma = IsXGamma(lanes);
         return e_.Select(is_x_gamma, by_byte, code);
-      }
-      case TextureDecodeClass::kFloat16: {
-        const Value word = GetWord(bytes);
-        const Value half = With(alu::IntOp::kShiftRight, word, 16);
-        return DecodeFloat(decode_class, half);
-      }
-      case TextureDecodeClass::kFloat32:
-      case TextureDecodeClass::kDepthFloat: {
-        const Value word = GetWord(bytes);
-        return DecodeFloat(decode_class, word);
       }
     }
     return e_.Constant(0);
@@ -1384,6 +1446,11 @@ class TapBlendCodeEmitter {
   Value IsWith(alu::IntCompare op, Value a, u32 b) {
     const Value constant = e_.Constant(b);
     return e_.Compare(op, a, constant);
+  }
+
+  /** True when the value of a decode class is one class. */
+  Value IsClass(Value decode_class, TextureDecodeClass expected) {
+    return IsWith(alu::IntCompare::kEqual, decode_class, static_cast<u32>(expected));
   }
 
   /** True for the signed and the biased sign mode. */
@@ -1513,21 +1580,6 @@ class TapBlendCodeEmitter {
     }
   }
 
-  /** The channel of a component of each tap, or the channel value of a block class. */
-  std::array<Value, TapCount> GetChannels(TextureDecodeClass decode_class, const Taps& taps,
-                                          std::span<const Value, TapCount> offsets,
-                                          const ChannelField& field) {
-    Decoder decoder(e_);
-    std::array<Value, TapCount> channels;
-    for (size_t tap = 0; tap < TapCount; ++tap) {
-      channels[tap] =
-          Decoder::IsBlockClass(decode_class)
-              ? decoder.BlockChannel(decode_class, taps.texels[tap], field, offsets[tap])
-              : decoder.Channel(taps.texels[tap], field, offsets[tap]);
-    }
-    return channels;
-  }
-
   /** True for a component that takes the 16 bit path in place of the 8 bit path. */
   Value IsWide(TextureDecodeClass decode_class, const ChannelField& field, Value is_unit_curve) {
     if (decode_class != TextureDecodeClass::kFixed) {
@@ -1637,10 +1689,15 @@ class TapBlendCodeEmitter {
       return value;
     }
     const Value zero = e_.Constant(0);
+    const Value is_gamma_fraction = IsGammaFraction(source, number_mode);
+    return e_.Select(is_gamma_fraction, zero, value);
+  }
+
+  /** True for fraction number mode in the gamma sign mode. */
+  Value IsGammaFraction(const Source& source, Value number_mode) {
     const Value is_gamma = IsWith(alu::IntCompare::kEqual, source.sign, 3);
     const Value is_fraction = IsWith(alu::IntCompare::kEqual, number_mode, 0);
-    const Value is_gamma_fraction = e_.Logical(alu::BoolOp::kAnd, is_gamma, is_fraction);
-    return e_.Select(is_gamma_fraction, zero, value);
+    return e_.Logical(alu::BoolOp::kAnd, is_gamma, is_fraction);
   }
 
   /** The blend of a channel of 1 to 8 bits. */
@@ -1719,13 +1776,48 @@ class TapBlendCodeEmitter {
     return AtTop(operands, 24, source.sign, GetNarrowBits(component));
   }
 
-  Value NarrowResult(TextureDecodeClass decode_class, std::span<const Value, 4> bytes,
-                     const ChannelField& field, const Source& source, Value number_mode) {
-    const Value blend = With(alu::IntOp::kSignedShiftRight, bytes[3], kWeightBits - 8);
+  /** The result of a class of LevelBlendRule::kLane. Lane8 and Lane16 give the two paths. */
+  Value LaneResult(Value decode_class, std::span<const Value, 4> bytes, const ChannelField& field,
+                   Value gamma_curve, const Source& source, Value number_mode) {
+    BlendEmitter blends(e_);
     const Value lane_bits = e_.Constant(8);
-    const Value value =
-        BlendEmitter(e_).Lane8Result(blend, lane_bits, field.width, source.sign, number_mode);
-    return FinishNarrow(decode_class, value, source, number_mode);
+    const Value is_fixed = IsClass(decode_class, TextureDecodeClass::kFixed);
+    const Value is_fixed_16 = IsClass(decode_class, TextureDecodeClass::kFixed16);
+    const Value is_mpeg = IsClass(decode_class, TextureDecodeClass::kMPEG);
+    const Value is_word = e_.Logical(alu::BoolOp::kOr, is_fixed_16, is_mpeg);
+    const Value byte_width = e_.Constant(8);
+    // The shifts of the 8 bit path are below 32 only for the width of its channels.
+    const Value narrow_width = e_.Select(is_word, byte_width, field.width);
+    const Value blend = With(alu::IntOp::kSignedShiftRight, bytes[3], kWeightBits - 8);
+    const Value any_narrow =
+        blends.Lane8Result(blend, lane_bits, narrow_width, source.sign, number_mode);
+    const Value is_bits = IsClass(decode_class, TextureDecodeClass::kDXT3A);
+    const Value is_gamma_fraction = IsGammaFraction(source, number_mode);
+    const Value is_zero = e_.Logical(alu::BoolOp::kAnd, is_bits, is_gamma_fraction);
+    const Value zero = e_.Constant(0);
+    const Value narrow = e_.Select(is_zero, zero, any_narrow);
+
+    const Value word_width = e_.Constant(16);
+    const Value byte_or_word = e_.Select(is_word, word_width, byte_width);
+    const Value width = e_.Select(is_fixed, field.width, byte_or_word);
+    const Value high = With(alu::IntOp::kShiftLeft, bytes[3], 8);
+    const Value sum = e_.Int(alu::IntOp::kAdd, high, bytes[2]);
+    const Value wide = blends.Lane16Result(sum, lane_bits, width, source.sign, number_mode);
+
+    // The classes with one path, and the ones where the curve or the grid of the format selects.
+    const Value is_dxn = IsClass(decode_class, TextureDecodeClass::kDXN);
+    const Value is_dxt5a = IsClass(decode_class, TextureDecodeClass::kDXT5A);
+    const Value is_ctx1 = IsClass(decode_class, TextureDecodeClass::kCTX1);
+    const Value is_dxt5a_or_ctx1 = e_.Logical(alu::BoolOp::kOr, is_dxt5a, is_ctx1);
+    const Value is_interpolated = e_.Logical(alu::BoolOp::kOr, is_dxn, is_dxt5a_or_ctx1);
+    const Value is_wide_class = e_.Logical(alu::BoolOp::kOr, is_word, is_interpolated);
+    const Value is_unit_curve =
+        IsWith(alu::IntCompare::kEqual, gamma_curve, static_cast<u32>(TextureGammaCurve::kUnit16));
+    const Value has_wide_grid = IsWith(alu::IntCompare::kGreater, field.grid, 8);
+    const Value is_wide_fixed = e_.Logical(alu::BoolOp::kAnd, is_fixed, has_wide_grid);
+    const Value is_wide_format = e_.Logical(alu::BoolOp::kOr, is_unit_curve, is_wide_fixed);
+    const Value is_wide = e_.Logical(alu::BoolOp::kOr, is_wide_class, is_wide_format);
+    return e_.Select(is_wide, wide, narrow);
   }
 
   /** The bit count of the channel of a component of the 16 bit path. */
@@ -1784,15 +1876,6 @@ class TapBlendCodeEmitter {
     const Value tap = e_.Constant(0xC800);
     const LaneBits<Value> bits = {blended, single, tap};
     return AtTop(operands, 16, source.sign, bits);
-  }
-
-  Value WideResult(TextureDecodeClass decode_class, std::span<const Value, 4> bytes,
-                   const ChannelField& field, const Source& source, Value number_mode) {
-    const Value high = With(alu::IntOp::kShiftLeft, bytes[3], 8);
-    const Value sum = e_.Int(alu::IntOp::kAdd, high, bytes[2]);
-    const Value lane_bits = e_.Constant(8);
-    const Value width = GetWideWidth(decode_class, field);
-    return BlendEmitter(e_).Lane16Result(sum, lane_bits, width, source.sign, number_mode);
   }
 
   /** The 16 bit code of each tap for the 16 bit path. */
@@ -1978,18 +2061,19 @@ class TapBlendCodeEmitter {
     return e_.Constant(decode_class == TextureDecodeClass::kFixed24 ? 24 : 32);
   }
 
-  /** The fraction bits of Lane32 in integer number mode, 24 for the scale of a linear value. */
-  Value GetIntegerBits(TextureDecodeClass decode_class, const Source& source) {
-    u32 channel_bits = 0;
+  /** The fraction bits of Lane32 in integer number mode of a class. */
+  static constexpr u32 GetChannelIntegerBits(TextureDecodeClass decode_class) {
     if (decode_class == TextureDecodeClass::kFixed24) {
-      channel_bits = 8;
-    } else if (decode_class == TextureDecodeClass::kExpand) {
-      channel_bits = 16;
+      return 8;
     }
+    return decode_class == TextureDecodeClass::kExpand ? 16 : 0;
+  }
+
+  /** The fraction bits of Lane32 in integer number mode, 24 for the scale of a linear value. */
+  Value GetIntegerBits(Value channel_bits, const Source& source) {
     const Value linear_bits = e_.Constant(24);
-    const Value bits = e_.Constant(channel_bits);
     const Value is_gamma = IsWith(alu::IntCompare::kEqual, source.scale_sign, 3);
-    return e_.Select(is_gamma, linear_bits, bits);
+    return e_.Select(is_gamma, linear_bits, channel_bits);
   }
 
   /** The operands of Lane32 of a channel of 24 or 32 bits or of an EXPAND format. */
@@ -2028,8 +2112,8 @@ class TapBlendCodeEmitter {
   }
 
   /** The result of Lane32 from the blend of the bytes of the words. */
-  Value FixedWordResult(TextureDecodeClass decode_class, std::span<const Value, 4> bytes,
-                        const Source& source, Value is_blended, Value number_mode) {
+  Value FixedWordResult(Value decode_class, std::span<const Value, 4> bytes, const Source& source,
+                        Value is_blended, Value number_mode) {
     const Value third = With(alu::IntOp::kShiftLeft, bytes[3], 24 - kWeightBits);
     const Value second = With(alu::IntOp::kShiftLeft, bytes[2], 16 - kWeightBits);
     const Value first = With(alu::IntOp::kShiftRight, bytes[1], kWeightBits - 8);
@@ -2045,8 +2129,16 @@ class TapBlendCodeEmitter {
     const Value whole = e_.Int(alu::IntOp::kAdd, high, low_whole);
     const Value low_cut = With(alu::IntOp::kShiftRight, low, kWeightBits - 4);
     const Value sixteenths = With(alu::IntOp::kAnd, low_cut, 15);
-    const Value width = GetFixedWidth(decode_class);
-    const Value integer_bits = GetIntegerBits(decode_class, source);
+    const Value is_24_bits = IsClass(decode_class, TextureDecodeClass::kFixed24);
+    const Value is_expand = IsClass(decode_class, TextureDecodeClass::kExpand);
+    const Value width_24 = GetFixedWidth(TextureDecodeClass::kFixed24);
+    const Value width_32 = GetFixedWidth(TextureDecodeClass::kFixed32);
+    const Value width = e_.Select(is_24_bits, width_24, width_32);
+    const Value bits_24 = e_.Constant(GetChannelIntegerBits(TextureDecodeClass::kFixed24));
+    const Value bits_expand = e_.Constant(GetChannelIntegerBits(TextureDecodeClass::kExpand));
+    const Value expand_or_zero = e_.Select(is_expand, bits_expand, zero);
+    const Value channel_bits = e_.Select(is_24_bits, bits_24, expand_or_zero);
+    const Value integer_bits = GetIntegerBits(channel_bits, source);
     return BlendEmitter(e_).Lane32Result(whole, sixteenths, width, source.sign, integer_bits,
                                          number_mode);
   }
