@@ -628,7 +628,8 @@ void HLSLShaderTranslator::StoreResult(const InstructionResult& result, const st
   if (result.storage_target == InstructionStorageTarget::kRegister) {
     registers_used_.insert(result.storage_index);
   }
-  const std::string source = Parenthesize(value);
+  const bool clamps_source = result.is_clamped && is_exact_;
+  const std::string source = clamps_source ? "rexSaturate(" + value + ")" : Parenthesize(value);
   // A written point size is limited. The shader holds it in pixels.
   const auto limit_point_size = [&result](const std::string& size) {
     if (result.storage_target != InstructionStorageTarget::kPointSizeEdgeFlagKillVertex) {
@@ -647,9 +648,10 @@ void HLSLShaderTranslator::StoreResult(const InstructionResult& result, const st
       Line(std::format("{} = {};", target, limit_point_size(constant)));
       return;
     }
-    std::string expression =
-        value_is_scalar ? value : std::format("{}.{}", source, GetComponentLetter(component));
-    if (result.is_clamped) {
+    std::string expression = value_is_scalar
+                                 ? (clamps_source ? source : value)
+                                 : std::format("{}.{}", source, GetComponentLetter(component));
+    if (result.is_clamped && !clamps_source) {
       expression = "saturate(" + expression + ")";
     }
     Line(std::format("{} = {};", target, limit_point_size(expression)));
@@ -677,9 +679,9 @@ void HLSLShaderTranslator::StoreResult(const InstructionResult& result, const st
   if (!destination_mask.empty()) {
     std::string expression =
         (value_is_scalar || (destination_mask == "xyzw" && source_swizzle == "xyzw"))
-            ? value
+            ? (clamps_source ? source : value)
             : std::format("{}.{}", source, source_swizzle);
-    if (result.is_clamped) {
+    if (result.is_clamped && !clamps_source) {
       expression = "saturate(" + expression + ")";
     }
     Line(std::format("{}.{} = {};", target, destination_mask, expression));

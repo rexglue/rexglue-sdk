@@ -370,6 +370,13 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   // ALU, in hlsl_translator_alu.cpp.
   void EmitVectorOperation(const ParsedALUInstruction& instr, std::vector<std::string>& commit);
   void EmitScalarOperation(const ParsedALUInstruction& instr, std::vector<std::string>& commit);
+  /**
+   * Emits an instruction whose scalar operation is predicated or saturated, for a shader that reads
+   * the previous scalar.
+   */
+  void EmitWithPreviousScalar(const ParsedALUInstruction& instr, bool vector_active);
+  /** Emits the changes of the predicate, the address register and the pixel. */
+  void EmitCommit(const std::vector<std::string>& commit);
   /** The float bits of an operand as `uint`, with its modifiers applied to the bits. */
   [[nodiscard]] std::string GetOperandBits(const InstructionOperand& operand, u32 component_count);
   [[nodiscard]] std::string GetOperandComponentBits(const InstructionOperand& operand, u32 index);
@@ -430,6 +437,8 @@ class HLSLShaderTranslator final : public ShaderTranslator {
                                        i32 exp_adjust);
   void ForgetCompareTaps(u32 register_index, u32 component_mask);
   void ForgetAllCompareTaps();
+  /** Forgets the taps of the registers that an ALU instruction writes. */
+  void ForgetWrittenCompareTaps(const ParsedALUInstruction& instr);
   /** Emits the compare as calls of the rule function, or returns false to emit it as it is. */
   [[nodiscard]] bool TryEmitCompareFetch(const ParsedALUInstruction& instr);
 

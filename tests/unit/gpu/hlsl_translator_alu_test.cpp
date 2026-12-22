@@ -92,7 +92,10 @@ REX_TEST_CASE("Saturation clamps the stored components only", "[gpu][shader][hls
   alu.vector_clamp = true;
   const Emitted emitted = Emit(One(alu));
   REQUIRE(emitted.ok);
-  CHECK_HAS(emitted.text, "r2.xyzw = saturate(v);");
+  CHECK_HAS(emitted.text, "r2.xyzw = rexSaturate(v);");
+  const Emitted pixel = Emit(One(alu), Pixel());
+  REQUIRE(pixel.ok);
+  CHECK_HAS(pixel.text, "r2.xyzw = saturate(v);");
 }
 
 REX_TEST_CASE("The plain vector operations of a pixel shader take the run-time forms",
@@ -649,7 +652,40 @@ REX_TEST_CASE("A clamped scalar result saturates the value once", "[gpu][shader]
   alu.scalar_clamp = true;
   const Emitted emitted = Emit(One(alu));
   REQUIRE(emitted.ok);
-  CHECK_STATEMENT(emitted.text, "r2.yz = saturate(s);");
+  CHECK(InOrder(emitted.text, {"s = rexSaturate(s);", "r2.yz = s;", "ps = s;"}));
+  const Emitted pixel = Emit(One(alu), Pixel());
+  REQUIRE(pixel.ok);
+  CHECK(InOrder(pixel.text, {"s = saturate(s);", "r2.yz = s;", "ps = s;"}));
+  // Nothing reads the previous scalar, so the store saturates.
+  alu.export_data = true;
+  const Emitted trimmed = EmitTrimmed(One(alu), Pixel());
+  REQUIRE(trimmed.ok);
+  CHECK_STATEMENT(trimmed.text, "oC0.yz = saturate(s);");
+}
+
+REX_TEST_CASE("A predicated scalar operation writes the previous scalar outside its predicate",
+              "[gpu][shader][hlsl]") {
+  Alu alu = ScalarOp(AluScalarOpcode::kSetpGt);
+  alu.vector_opcode = AluVectorOpcode::kMul;
+  alu.vector_dest = 3;
+  alu.src2_register = 1;
+  alu.vector_mask = 0b1111;
+  alu.predicated = true;
+  alu.predicate_condition = true;
+  const Emitted emitted = Emit(One(alu));
+  REQUIRE(emitted.ok);
+  CHECK(InOrder(emitted.text, {"float s;", "s = sp ? 0.0 : 1.0;", "if (p0)", "{",
+                               "v = asfloat(rexMulBits(asuint(r0), asuint(r1)));", "r3.xyzw = v;",
+                               "r2.x = s;", "p0 = sp;", "}", "ps = s;", "}"}));
+}
+
+REX_TEST_CASE("A saturated retain_prev saturates the previous scalar", "[gpu][shader][hlsl]") {
+  Alu alu;
+  alu.scalar_opcode = AluScalarOpcode::kRetainPrev;
+  alu.scalar_clamp = true;
+  const Emitted emitted = Emit(One(alu));
+  REQUIRE(emitted.ok);
+  CHECK(InOrder(emitted.text, {"s = ps;", "s = rexSaturate(s);", "ps = s;"}));
 }
 
 REX_TEST_CASE("The retained previous scalar stores in any component", "[gpu][shader][hlsl]") {

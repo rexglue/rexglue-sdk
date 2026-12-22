@@ -33,6 +33,7 @@ using rex::test::Bits4;
 using rex::test::ConsoleRecords;
 using rex::test::Float4;
 using rex::test::FromBits;
+using rex::test::GetBits;
 using rex::test::HLSLStageDraw;
 using rex::test::HLSLStageRunner;
 using rex::test::MakeConstantScalar;
@@ -124,7 +125,8 @@ Program MakeProgram(std::span<const Alu> instructions) {
   return program;
 }
 
-Program MakeOpProgram(const Op& op) {
+/** The program of one operation, with the saturate bit of its result set or clear. */
+Program MakeOpProgram(const Op& op, bool is_saturated = false) {
   std::vector<Alu> instructions;
   switch (op.form) {
     case OpForm::kVector:
@@ -146,6 +148,11 @@ Program MakeOpProgram(const Op& op) {
             ToExportComponent(MakeConstantScalar(op.scalar_opcode, k, kX, kY), k));
       }
       break;
+  }
+  for (Alu& alu : instructions) {
+    // The move into the previous scalar writes a register.
+    alu.vector_clamp = is_saturated && alu.export_data && alu.vector_mask;
+    alu.scalar_clamp = is_saturated && alu.export_data && alu.scalar_mask;
   }
   return MakeProgram(instructions);
 }
@@ -205,9 +212,10 @@ std::vector<Bits4> RunStage(HLSLStageRunner& runner, Stage stage, const Program&
 
 /** Runs one operation over records and returns the result of each. */
 std::vector<u32> RunOp(HLSLStageRunner& runner, Stage stage, const Op& op,
-                       std::span<const OpInputs> records) {
+                       std::span<const OpInputs> records, bool is_saturated = false) {
   const std::vector<HLSLStageDraw> draws = MakeOpDraws(op.form, records);
-  const std::vector<Bits4> outputs = RunStage(runner, stage, MakeOpProgram(op), draws);
+  const std::vector<Bits4> outputs =
+      RunStage(runner, stage, MakeOpProgram(op, is_saturated), draws);
   REQUIRE(outputs.size() == draws.size());
   std::vector<u32> results(records.size());
   for (size_t i = 0; i < records.size(); ++i) {
@@ -241,7 +249,7 @@ constexpr const char* GetStageName(Stage stage) {
  * vectors of a dot product and the result. A file without an operation column holds one operation.
  */
 Score ScoreOpRecords(HLSLStageRunner& runner, Stage stage, const ConsoleRecords& records,
-                     std::string_view single_op = {}) {
+                     std::string_view single_op = {}, bool is_saturated = false) {
   Score score;
   const size_t first_input = single_op.empty() ? 1 : 0;
   const size_t input_count = records.column_count - first_input - 1;
@@ -263,7 +271,7 @@ Score ScoreOpRecords(HLSLStageRunner& runner, Stage stage, const ConsoleRecords&
     if (inputs.empty()) {
       continue;
     }
-    const std::vector<u32> actual = RunOp(runner, stage, op, inputs);
+    const std::vector<u32> actual = RunOp(runner, stage, op, inputs, is_saturated);
     for (size_t i = 0; i < inputs.size(); ++i) {
       score.Add(actual[i] == expected[i],
                 std::format("{} {} a {:08X} b {:08X} c {:08X} console {:08X} emitted {:08X}",
@@ -275,11 +283,12 @@ Score ScoreOpRecords(HLSLStageRunner& runner, Stage stage, const ConsoleRecords&
 }
 
 /** Checks that every record of an issue ran in both stages with the bits of the console. */
-void CheckEveryRecord(std::string_view file, std::string_view single_op = {}) {
+void CheckEveryRecord(std::string_view file, std::string_view single_op = {},
+                      bool is_saturated = false) {
   HLSLStageRunner runner(true);
   const ConsoleRecords records = rex::test::ReadConsoleRecords(file);
   for (const Stage stage : {Stage::kVertex, Stage::kPixel}) {
-    const Score score = ScoreOpRecords(runner, stage, records, single_op);
+    const Score score = ScoreOpRecords(runner, stage, records, single_op, is_saturated);
     INFO(score.misses);
     CHECK(score.total == records.count);
     CHECK(score.matched == score.total);
@@ -407,6 +416,113 @@ REX_TEST_CASE("A-NAN: emitted sums and products of an infinity or a NaN give the
 REX_TEST_CASE("A-FRC: an emitted frc gives the console bits in both stages",
               "[gpu][hlsl][console]") {
   CheckEveryRecord("A-FRC.txt");
+}
+
+REX_TEST_CASE("A-SAT: the saturate modifier of an emitted operation gives the console bits",
+              "[gpu][hlsl][console]") {
+  CheckEveryRecord("A-SAT.txt", {}, true);
+}
+
+namespace {
+
+/** The program of a case of A-PS on the components of c0, which exports the previous scalar. */
+Program MakePreviousScalarProgram(std::string_view name) {
+  const auto scalar = [](AluScalarOpcode opcode, u32 a, u32 b) {
+    return ToRegister(MakeConstantScalar(opcode, 0, a, b), 3);
+  };
+  const auto saturated = [](Alu alu) {
+    alu.scalar_clamp = true;
+    return alu;
+  };
+  const auto predicated = [](Alu alu, bool condition) {
+    alu.predicated = true;
+    alu.predicate_condition = condition;
+    return alu;
+  };
+  const Alu adds = scalar(AluScalarOpcode::kAdds, kX, kY);
+  const Alu subs = scalar(AluScalarOpcode::kSubs, kX, kY);
+  const Alu muls = scalar(AluScalarOpcode::kMuls, kX, kY);
+  const Alu set_predicate = scalar(AluScalarOpcode::kSetpGt, kW, kW);
+  Alu previous;
+  previous.scalar_opcode = AluScalarOpcode::kRetainPrev;
+  const Alu read = ToExportComponent(previous, 0);
+  if (name == "next_clause") {
+    Program program;
+    program.Add(shader_test::Exec(0, 1, 0));
+    program.Add(shader_test::Exec(1, 1, 0, true));
+    program.AddBody(adds);
+    program.AddBody(read);
+    return program;
+  }
+  std::vector<Alu> instructions;
+  if (name == "saturated_adds") {
+    instructions = {saturated(adds)};
+  } else if (name == "saturated_muls") {
+    instructions = {saturated(muls)};
+  } else if (name == "saturated_maxs") {
+    instructions = {saturated(scalar(AluScalarOpcode::kMaxs, kX, kY))};
+  } else if (name == "adds_under_p0") {
+    instructions = {set_predicate, predicated(adds, true)};
+  } else if (name == "subs_under_not_p0") {
+    instructions = {set_predicate, predicated(subs, false)};
+  } else if (name == "saturated_subs_under_p0") {
+    instructions = {set_predicate, predicated(saturated(subs), true)};
+  } else if (name == "saturated_muls_under_not_p0") {
+    instructions = {set_predicate, predicated(saturated(muls), false)};
+  } else if (name == "saturated_retain_prev") {
+    instructions = {adds, saturated(ToRegister(previous, 3))};
+  } else if (name == "muls_with_an_empty_mask") {
+    Alu unmasked = muls;
+    unmasked.scalar_mask = 0;
+    instructions = {scalar(AluScalarOpcode::kMaxs, kZ, kZ), unmasked};
+  } else if (name == "vector_mul_between" || name == "push_between") {
+    const bool is_push = name == "push_between";
+    Alu between = MakeMove(4, false, 0, false);
+    between.vector_opcode = is_push ? AluVectorOpcode::kSetpGtPush : AluVectorOpcode::kMul;
+    between.src2_swizzle = is_push ? AluSwizzle(kY, kX, kW, kZ) : shader_test::kIdentitySwizzle;
+    instructions = {is_push ? subs : adds, between};
+  } else {
+    FAIL("no program for the case " << name);
+  }
+  instructions.push_back(read);
+  return MakeProgram(instructions);
+}
+
+}  // namespace
+
+REX_TEST_CASE("A-PS: the previous scalar of an emitted shader has the console bits",
+              "[gpu][hlsl][console]") {
+  HLSLStageRunner runner(true);
+  const ConsoleRecords records = rex::test::ReadConsoleRecords("A-PS.txt");
+  for (const Stage stage : {Stage::kVertex, Stage::kPixel}) {
+    Score score;
+    for (size_t op_index = 0; op_index < records.ops.size(); ++op_index) {
+      std::vector<HLSLStageDraw> draws;
+      std::vector<u32> expected;
+      for (size_t i = 0; i < records.count; ++i) {
+        const std::span<const u32> record = records.GetRecord(i);
+        if (record[0] == op_index) {
+          draws.emplace_back().constants.push_back(
+              FromBits({record[1], record[2], record[3], record[4]}));
+          expected.push_back(record[5]);
+        }
+      }
+      REQUIRE(!draws.empty());
+      const std::vector<Bits4> outputs =
+          RunStage(runner, stage, MakePreviousScalarProgram(records.ops[op_index]), draws);
+      for (size_t i = 0; i < draws.size(); ++i) {
+        const Bits4 input = GetBits(draws[i].constants[0]);
+        score.Add(outputs[i][0] == expected[i],
+                  std::format("{} {} x {:08X} y {:08X} z {:08X} w {:08X} console {:08X} emitted "
+                              "{:08X}",
+                              GetStageName(stage), records.ops[op_index], input[0], input[1],
+                              input[2], input[3], expected[i], outputs[i][0]));
+      }
+    }
+    INFO(score.misses);
+    CHECK(score.total == records.count);
+    CHECK(score.matched == score.total);
+  }
 }
 
 REX_TEST_CASE("A-PREV2: an emitted muls_prev2 gives the console bits in both stages",

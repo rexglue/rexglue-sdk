@@ -219,6 +219,15 @@ bool HasHostArithmetic(AluScalarOpcode opcode, bool is_exact) {
   }
 }
 
+/** Removes the predicate writes from the statements of the scalar operation, which start at first.
+ */
+void RemovePredicateWrites(std::vector<std::string>& commit, std::ptrdiff_t first) {
+  const auto removed =
+      std::remove_if(commit.begin() + first, commit.end(),
+                     [](const std::string& statement) { return statement.starts_with("p0 = "); });
+  commit.erase(removed, commit.end());
+}
+
 /** The expression of a line that reads `<name> = <expression>;`, or empty. */
 std::string GetAssignedExpression(const std::string& text, std::string_view name) {
   const std::string prefix = std::string(name) + " = ";
@@ -236,7 +245,12 @@ void HLSLShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& ins
   ++instruction_address_;
   TrackVertexIndexWrite(instr.vector_and_constant_result);
   TrackVertexIndexWrite(instr.scalar_result);
-  if (instr.IsNop()) {
+  const bool keeps_previous_scalar =
+      !layout_.trim_output || !hints_ || hints_->reads_previous_scalar;
+  // A saturated retain_prev saturates the previous scalar, with an empty write mask too.
+  const bool saturates_previous_scalar = instr.scalar_opcode == AluScalarOpcode::kRetainPrev &&
+                                         instr.scalar_result.is_clamped && keeps_previous_scalar;
+  if (instr.IsNop() && !saturates_previous_scalar) {
     return;
   }
 
@@ -248,13 +262,19 @@ void HLSLShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& ins
   const InstructionResult& scalar_result = instr.scalar_result;
   const u32 vector_live = trim ? GetLiveMask(vector_result) : vector_result.GetUsedWriteMask();
   const u32 scalar_live = trim ? GetLiveMask(scalar_result) : scalar_result.GetUsedWriteMask();
-  const bool keeps_previous_scalar = !trim || !hints_ || hints_->reads_previous_scalar;
   const bool vector_active =
       HasSourceComponent(vector_result, vector_live) ||
       !!xenos::ucode::GetAluVectorOpcodeTraits(instr.vector_opcode).changed_state;
-  const bool scalar_active = instr.scalar_opcode != AluScalarOpcode::kRetainPrev &&
-                             (!trim || HasSourceComponent(scalar_result, scalar_live) ||
-                              HasScalarSideEffect(instr.scalar_opcode) || keeps_previous_scalar);
+  const bool scalar_active = saturates_previous_scalar ||
+                             (instr.scalar_opcode != AluScalarOpcode::kRetainPrev &&
+                              (!trim || HasSourceComponent(scalar_result, scalar_live) ||
+                               HasScalarSideEffect(instr.scalar_opcode) || keeps_previous_scalar));
+
+  if (scalar_active && keeps_previous_scalar && (instr.is_predicated || scalar_result.is_clamped)) {
+    EmitWithPreviousScalar(instr, vector_active);
+    ForgetWrittenCompareTaps(instr);
+    return;
+  }
 
   BeginInstructionPredicate(instr.is_predicated, instr.predicate_condition);
 
@@ -268,10 +288,7 @@ void HLSLShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& ins
     EmitScalarOperation(instr, commit);
   }
   if (instr.BothOperationsWritePredicate()) {
-    const auto removed =
-        std::remove_if(commit.begin() + vector_commit_count, commit.end(),
-                       [](const std::string& statement) { return statement.starts_with("p0 = "); });
-    commit.erase(removed, commit.end());
+    RemovePredicateWrites(commit, vector_commit_count);
   }
 
   // One half that writes one value through a temporary the result takes straight from the
@@ -281,8 +298,10 @@ void HLSLShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& ins
   std::string direct_scalar;
   const bool is_precise = vector_active ? HasHostArithmetic(instr.vector_opcode, is_exact_)
                                         : HasHostArithmetic(instr.scalar_opcode, is_exact_);
+  // A literal has no one overload of rexSaturate, so a clamped exact scalar keeps its temporary.
+  const bool clamps_scalar = is_exact_ && scalar_result.is_clamped;
   const bool direct = trim && !is_precise && commit.empty() && vector_active != scalar_active &&
-                      lines.size() == first_line + 2;
+                      !clamps_scalar && lines.size() == first_line + 2;
   if (direct && vector_active) {
     direct_vector = GetAssignedExpression(lines[first_line + 1].text, "v");
   } else if (direct && scalar_active) {
@@ -330,25 +349,64 @@ void HLSLShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& ins
         NotePreviousScalarRead();
       }
     }
-    for (const std::string& statement : commit) {
-      Line(statement);
-    }
+    EmitCommit(commit);
     if (block) {
       --indent_;
       Line("}");
     }
   }
+
+  EndInstructionPredicate(instr.is_predicated);
+  ForgetWrittenCompareTaps(instr);
+}
+
+void HLSLShaderTranslator::EmitWithPreviousScalar(const ParsedALUInstruction& instr,
+                                                  bool vector_active) {
+  // The previous scalar takes the saturated result, under a predicate that fails too. The scalar
+  // operation runs outside the predicate, and the stores and the state changes inside.
+  uses_previous_scalar_ = true;
+  Line("{");
+  ++indent_;
+  std::vector<std::string> scalar_commit;
+  EmitScalarOperation(instr, scalar_commit);
+  InstructionResult scalar_result = instr.scalar_result;
+  if (scalar_result.is_clamped) {
+    Line(is_exact_ ? "s = rexSaturate(s);" : "s = saturate(s);");
+    scalar_result.is_clamped = false;
+  }
+  BeginInstructionPredicate(instr.is_predicated, instr.predicate_condition);
+  std::vector<std::string> commit;
+  if (vector_active) {
+    EmitVectorOperation(instr, commit);
+  }
+  const auto vector_commit_count = static_cast<std::ptrdiff_t>(commit.size());
+  commit.insert(commit.end(), scalar_commit.begin(), scalar_commit.end());
+  if (instr.BothOperationsWritePredicate()) {
+    RemovePredicateWrites(commit, vector_commit_count);
+  }
+  StoreResult(instr.vector_and_constant_result, vector_active ? "v" : "");
+  StoreResult(scalar_result, "s", true);
+  EmitCommit(commit);
+  EndInstructionPredicate(instr.is_predicated);
+  Line("ps = s;");
+  --indent_;
+  Line("}");
+}
+
+void HLSLShaderTranslator::EmitCommit(const std::vector<std::string>& commit) {
   for (const std::string& statement : commit) {
-    if (statement.rfind("p0 = ", 0) == 0) {
+    Line(statement);
+    if (statement.starts_with("p0 = ")) {
       uses_predicate_ = true;
-    } else if (statement.rfind("a0 = ", 0) == 0) {
+    } else if (statement.starts_with("a0 = ")) {
       uses_address_ = true;
     }
   }
+}
 
-  EndInstructionPredicate(instr.is_predicated);
-
-  for (const InstructionResult* result : {&vector_result, &scalar_result}) {
+void HLSLShaderTranslator::ForgetWrittenCompareTaps(const ParsedALUInstruction& instr) {
+  for (const InstructionResult* result :
+       {&instr.vector_and_constant_result, &instr.scalar_result}) {
     if (result->storage_target == InstructionStorageTarget::kRegister) {
       ForgetCompareTaps(result->storage_index, result->GetUsedWriteMask());
     }
@@ -574,6 +632,7 @@ void HLSLShaderTranslator::EmitScalarOperation(const ParsedALUInstruction& instr
     case AluScalarOpcode::kSubsPrev:
     case AluScalarOpcode::kMulsPrev:
     case AluScalarOpcode::kMulsPrev2:
+    case AluScalarOpcode::kRetainPrev:
       NotePreviousScalarRead();
       break;
     default:
@@ -743,6 +802,9 @@ void HLSLShaderTranslator::EmitScalarOperation(const ParsedALUInstruction& instr
       Line(is_exact_ ? sum(first_bits(), NegateBits(constant_bits()))
                      : std::format("s = {} - {};", GetOperandComponent(operands[0], 0),
                                    GetOperandComponent(operands[1], 0)));
+      break;
+    case AluScalarOpcode::kRetainPrev:
+      Line("s = ps;");
       break;
     case AluScalarOpcode::kSin:
       Line(std::format("s = sin({});", first()));

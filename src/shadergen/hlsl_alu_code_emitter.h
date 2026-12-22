@@ -24,6 +24,7 @@
 #include "shadergen/point_size_code.h"
 #include "xenos/shader/alu_flush_code.h"
 #include "xenos/shader/alu_precision_code.h"
+#include "xenos/shader/alu_saturate_code.h"
 #include "xenos/shader/float16_code.h"
 #include "xenos/shader/shader.h"
 
@@ -285,6 +286,9 @@ class HLSLShaderTranslator::ALUCodeEmitter {
  * - `rexFlushBits` takes the float bits of a compare operand, as `uint` or for each component of a
  *   `uint4`, and returns the bits a compare reads, by the steps of alu_flush_code.h. `rexFlush`
  *   does the same for a `float` or a `float4`.
+ * - `rexSaturateBits` takes and returns the float bits of a result, as `uint` or for each component
+ *   of a `uint4`, by the steps of alu_saturate_code.h. `rexSaturate` does the same for a `float` or
+ *   a `float4`.
  * - `rexPointSizeEighths` takes the float bits of a point size and its limits in 1/8 pixel and
  *   returns the size in 1/8 pixel, by the steps of point_size_code.h.
  * - `rexFloat16DecodeBits` takes a 16 bit float in the low bits of a `uint`, or of each component
@@ -364,6 +368,9 @@ inline std::string RenderALUFunctions() {
   add_function("uint rexFlushBits(uint a)",
                [](Emitter& e) { return alu::FlushCodeEmitter(e).Flush("a"); });
   add_component_function("rexFlushBits", "a");
+  add_function("uint rexSaturateBits(uint a)",
+               [](Emitter& e) { return alu::SaturateCodeEmitter(e).Saturate("a"); });
+  add_component_function("rexSaturateBits", "a");
 
   out +=
       "\nfloat rexFlush(float a)\n"
@@ -373,6 +380,14 @@ inline std::string RenderALUFunctions() {
       "\nfloat4 rexFlush(float4 a)\n"
       "{\n"
       "\treturn asfloat(rexFlushBits(asuint(a)));\n"
+      "}\n"
+      "\nfloat rexSaturate(float a)\n"
+      "{\n"
+      "\treturn asfloat(rexSaturateBits(asuint(a)));\n"
+      "}\n"
+      "\nfloat4 rexSaturate(float4 a)\n"
+      "{\n"
+      "\treturn asfloat(rexSaturateBits(asuint(a)));\n"
       "}\n"
       "\nfloat rexReduceFloatPrecision(float a)\n"
       "{\n"
