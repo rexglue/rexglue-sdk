@@ -136,12 +136,14 @@ std::array<u32, 6> MakeFetchConstant(u32 format, u32 width, u32 height, u32 clam
           border_color | force_alpha << 2 | 1 << 9};
 }
 
-/** A texture of 32 or 64 bit view elements, row by row. */
+/** A texture of 32, 64 or 128 bit view elements, row by row. */
 HLSLTexture MakeTexture(u32 descriptor, u32 width, u32 height, u32 element_words,
                         std::span<const u32> words) {
   HLSLTexture texture;
   texture.descriptor_index = descriptor;
-  texture.format = element_words == 2 ? DXGI_FORMAT_R32G32_UINT : DXGI_FORMAT_R32_UINT;
+  texture.format = element_words == 4   ? DXGI_FORMAT_R32G32B32A32_UINT
+                   : element_words == 2 ? DXGI_FORMAT_R32G32_UINT
+                                        : DXGI_FORMAT_R32_UINT;
   texture.width = width;
   texture.height = height;
   REQUIRE(words.size() == size_t{width} * height * element_words);
@@ -265,6 +267,42 @@ constexpr std::array<ViewFormat, 5> kViewFormats = {{
 /** The float32 bits of an unnormalized coordinate, a whole number plus a fraction in 64ths. */
 u32 GetCoordinate(u32 whole, u32 sixty_fourths) {
   return std::bit_cast<u32>(static_cast<f32>(whole) + static_cast<f32>(sixty_fourths) / 64.0f);
+}
+
+/** Runs the fetches of a T-BLEND fixture through the reference header. */
+void CheckBlendRecords(std::string_view issue) {
+  constexpr u32 kSize = rex::test::kBlendTextureSize;
+  const ConsoleRecords records = rex::test::ReadBlendRecords(issue);
+  const std::vector<std::vector<u32>> textures = rex::test::ReadBlendTextures(records);
+  std::vector<HLSLTexture> views;
+  std::vector<bool> has_view(textures.size());
+  std::vector<Fetch> fetches;
+  for (size_t i = 0; i < records.count; ++i) {
+    const rex::test::BlendFetch record = rex::test::GetBlendFetch(records.GetRecord(i));
+    REQUIRE(record.texture < textures.size());
+    if (!has_view[record.texture]) {
+      has_view[record.texture] = true;
+      const fetch::TextureFormatRow& row = fetch::kTextureFormatRows[record.format];
+      const u32 width = kSize >> row.unit_shift_x;
+      const u32 height = kSize >> row.unit_shift_y;
+      const std::vector<u32>& words = textures[record.texture];
+      views.push_back(MakeTexture(record.texture, width, height,
+                                  static_cast<u32>(words.size()) / (width * height), words));
+    }
+    Fetch& item = fetches.emplace_back();
+    item.constant =
+        MakeFetchConstant(record.format, kSize, kSize, record.clamp_mode, 0, record.number_mode,
+                          rex::test::kIdentitySwizzleWord, record.border_color, record.force_alpha);
+    for (u32 component = 0; component < 4; ++component) {
+      item.constant[0] |= record.signs[component] << (2 + component * 2);
+    }
+    item.x = record.x;
+    item.y = record.y;
+    item.texture = record.texture;
+    item.is_point = !record.is_linear;
+    item.expected = record.result;
+  }
+  CheckFetches(issue, std::move(views), fetches);
 }
 
 }  // namespace
@@ -426,6 +464,38 @@ REX_TEST_CASE(
     }
   }
   CheckFetches("T-FILTERSWZ and T-BORDERW", std::move(views), fetches);
+}
+
+REX_TEST_CASE(
+    "T-BLEND8 a fetch of the reference header equals the console for channels of up to 8 bits",
+    "[gpu]") {
+  CheckBlendRecords("T-BLEND8");
+}
+
+REX_TEST_CASE(
+    "T-BLEND16 a fetch of the reference header equals the console for channels of up to 16 bits "
+    "and interpolated blocks",
+    "[gpu]") {
+  CheckBlendRecords("T-BLEND16");
+}
+
+REX_TEST_CASE(
+    "T-BLEND32 a fetch of the reference header equals the console for channels of 24 and 32 bits "
+    "and the EXPAND formats",
+    "[gpu]") {
+  CheckBlendRecords("T-BLEND32");
+}
+
+REX_TEST_CASE(
+    "T-BLENDPACK a fetch of the reference header equals the console for the packed 10 and 11 bit "
+    "channels",
+    "[gpu]") {
+  CheckBlendRecords("T-BLENDPACK");
+}
+
+REX_TEST_CASE("T-BLENDFLOAT a fetch of the reference header equals the console for float channels",
+              "[gpu]") {
+  CheckBlendRecords("T-BLENDFLOAT");
 }
 
 REX_TEST_CASE(
