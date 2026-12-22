@@ -264,6 +264,13 @@ REX_TEST_CASE("T-GAMMA1010 the decode steps read the bytes of a 2_10_10_10 texel
   CHECK(score.by_mode[1][3] != 0);
 }
 
+REX_TEST_CASE("T-DEPTHFLOAT the decode steps read a 24_8_FLOAT texel in every sign mode", "[gpu]") {
+  const Score score = ScoreRecords("T-DEPTHFLOAT.txt", "T-DEPTHFLOAT");
+  CHECK(score.by_format[static_cast<u32>(TextureFormat::k_24_8_FLOAT)] == score.records);
+  CHECK(score.by_mode[0][3] != 0);
+  CHECK(score.by_mode[1][3] != 0);
+}
+
 REX_TEST_CASE("T-GAMMA16 the decode steps give the console's gamma of 16 bit channels", "[gpu]") {
   const Score score = ScoreRecords("T-GAMMA16.txt", "T-GAMMA16");
   CHECK(CountFormats(score) == 2);

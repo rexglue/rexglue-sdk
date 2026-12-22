@@ -260,10 +260,12 @@ REX_TEST_CASE(
   CheckIssues(kIssues);
 }
 
-REX_TEST_CASE("The point fetch of the reference header equals the console for the gamma issues",
-              "[gpu]") {
+REX_TEST_CASE(
+    "The point fetch of the reference header equals the console for the gamma and "
+    "depth issues",
+    "[gpu]") {
   constexpr std::string_view kIssues[] = {
-      "T-GAMMA8", "T-GAMMA1010", "T-GAMMA16", "T-GAMMA64", "T-GAMMAFLOAT",
+      "T-GAMMA8", "T-GAMMA1010", "T-GAMMA16", "T-GAMMA64", "T-GAMMAFLOAT", "T-DEPTHFLOAT",
   };
   CheckIssues(kIssues);
 }
