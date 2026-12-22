@@ -1117,6 +1117,42 @@ REX_TEST_CASE("The level functions of the reference shader header compile to DXI
   CheckLevelShader(kLevelFunctions, ShaderTarget::kSPIRV);
 }
 
+REX_TEST_CASE(
+    "The quad gradients of the reference shader header compile to DXIL and valid SPIR-V with no "
+    "group operation",
+    "[rexglue][shadergen][dxc]") {
+  DxcRun run;
+  const rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  WriteHeaders(run, layout);
+  const std::string text =
+      "#include \"" + std::string(rex::xenos::kReferenceShaderHeaderName) +
+      "\"\n"
+      "float4 main(float4 iPos : SV_Position, float4 a : TEXCOORD0) : SV_Target0\n"
+      "{\n"
+      "\trexGradients gradients = rexGetQuadGradients(asuint(a.xyz), iPos.xy, a.w > 0.0);\n"
+      "\treturn float4(asfloat(gradients.horizontal ^ gradients.vertical), 1.0);\n"
+      "}\n";
+  const std::vector<rex::u32> words =
+      CompileForEveryTarget(run, layout, "quad_pixel", ShaderContainerType::kPixel, text);
+  ValidateModules(run, {run.folder.path / "quad_pixel.obj"});
+
+  constexpr rex::u32 kCapabilityInstruction = 17;
+  constexpr rex::u32 kDerivativeControl = 51;
+  constexpr rex::u32 kFirstGroupCapability = 61;
+  constexpr rex::u32 kLastGroupCapability = 68;
+  std::vector<rex::u32> capabilities;
+  constexpr size_t kHeaderWords = 5;
+  for (size_t at = kHeaderWords;
+       at + 1 < words.size() && (words[at] & 0xFFFF) == kCapabilityInstruction;
+       at += words[at] >> 16) {
+    capabilities.push_back(words[at + 1]);
+  }
+  CHECK(std::ranges::find(capabilities, kDerivativeControl) != capabilities.end());
+  CHECK(std::ranges::none_of(capabilities, [](rex::u32 capability) {
+    return capability >= kFirstGroupCapability && capability <= kLastGroupCapability;
+  }));
+}
+
 REX_TEST_CASE("Shaders with kill operations compile to DXIL and valid SPIR-V",
               "[rexglue][shadergen][dxc]") {
   DxcRun run;

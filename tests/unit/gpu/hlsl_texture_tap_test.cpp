@@ -494,6 +494,9 @@ REX_TEST_CASE(
        {"float rexGetComputedLOD2D(rexTextureFetch fetch, uint2 gradientH, uint2 gradientV)",
         "float rexGetComputedLOD3D(rexTextureFetch fetch, uint3 gradientH, uint3 gradientV)",
         "uint4 rexGetGradients(uint2 topLeft, uint2 topRight, uint2 bottomLeft, bool isCube)",
+        "void rexReadQuad(uint3 bits, float2 pixel, out uint3 topLeft, out uint3 topRight, out "
+        "uint3 bottomLeft)",
+        "rexGradients rexGetQuadGradients(uint3 coordinate, float2 pixel, bool isCube)",
         "rexTextureLevel rexGetTextureLevel2D(rexTextureFetch fetch, uint levelCount, uint4 "
         "filters, bool hasComputedLOD, uint2 gradientH, uint2 gradientV, bool hasRegisterLOD, uint "
         "registerLOD, uint instructionBias)",

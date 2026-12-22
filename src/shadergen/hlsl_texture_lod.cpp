@@ -1,6 +1,7 @@
 #include "shadergen/hlsl_texture_lod.h"
 
 #include <array>
+#include <deque>
 #include <format>
 #include <span>
 #include <string>
@@ -126,6 +127,130 @@ std::string RenderGradients() {
       "\treturn uint4({}, {}, {}, {});\n"
       "}}\n",
       lines, results[0], results[1], results[2], results[3]);
+}
+
+/**
+ * The function that reads the coordinates of three pixels of the quad of a pixel shader. The casts
+ * and the derivatives are its only float operations.
+ */
+std::string RenderQuadRead() {
+  using QuadRead = fetch::QuadReadCodeEmitter<Emitter>;
+  static constexpr std::array<std::string_view, 3> kBits = {"bits.x", "bits.y", "bits.z"};
+  static constexpr std::array<std::string_view, 2> kHalves = {"low", "high"};
+  static constexpr std::string_view kAxes = "xyz";
+  std::string lines;
+  Emitter e(lines);
+  QuadRead read(e);
+  const auto get_vector = [](std::span<const Value, 3> values) {
+    return std::format("uint3({}, {}, {})", values[0], values[1], values[2]);
+  };
+
+  std::array<std::array<Value, 3>, 2> halves;
+  for (size_t axis = 0; axis < 3; ++axis) {
+    const std::array<Value, 2> pair = read.Halves(kBits[axis]);
+    halves[0][axis] = pair[0];
+    halves[1][axis] = pair[1];
+  }
+  const Value one = e.Constant(1);
+  const Value parity_x = e.Int(alu::IntOp::kAnd, Value("position.x"), one);
+  const Value parity_y = e.Int(alu::IntOp::kAnd, Value("position.y"), one);
+  std::string text = "\tuint2 position = uint2(pixel);\n" + lines;
+  lines.clear();
+  text += std::format(
+      "\tuint columnDerivative = asuint(int(ddx_fine(float({}))));\n"
+      "\tuint rowDerivative = asuint(int(ddy_fine(float({}))));\n",
+      parity_x, parity_y);
+  const Value is_left = read.IsFirst(parity_x, Value("columnDerivative"));
+  const Value is_upper = read.IsFirst(parity_y, Value("rowDerivative"));
+
+  // The corners in the order top left, top right and bottom left, with the halves of each axis.
+  std::array<std::array<std::array<Value, 3>, 2>, 3> corners;
+  std::deque<std::string> names;
+  for (size_t half = 0; half < 2; ++half) {
+    const std::string_view name = kHalves[half];
+    const auto component = [&](std::string_view suffix, size_t axis) -> Value {
+      return names.emplace_back(std::format("{}{}.{}", name, suffix, kAxes[axis]));
+    };
+    text += lines;
+    lines.clear();
+    text += std::format(
+        "\tuint3 {0} = {1};\n"
+        "\tuint3 {0}X = asuint(int3(ddx_fine(float3({0}))));\n"
+        "\tuint3 {0}Y = asuint(int3(ddy_fine(float3({0}))));\n",
+        name, get_vector(halves[half]));
+    std::array<QuadRead::Pixels, 3> pixels;
+    std::array<Value, 3> rows;
+    for (size_t axis = 0; axis < 3; ++axis) {
+      pixels[axis].own = component("", axis);
+      rows[axis] = read.Other(pixels[axis].own, component("X", axis), is_left);
+      pixels[axis].column = read.Other(pixels[axis].own, component("Y", axis), is_upper);
+    }
+    text += lines;
+    lines.clear();
+    text += std::format(
+        "\tuint3 {0}Row = {1};\n"
+        "\tuint3 {0}RowY = asuint(int3(ddy_fine(float3({0}Row))));\n",
+        name, get_vector(rows));
+    for (size_t axis = 0; axis < 3; ++axis) {
+      pixels[axis].row = component("Row", axis);
+      pixels[axis].diagonal = read.Other(pixels[axis].row, component("RowY", axis), is_upper);
+      corners[0][half][axis] = read.Corner(pixels[axis], is_left, is_upper, false, false);
+      corners[1][half][axis] = read.Corner(pixels[axis], is_left, is_upper, true, false);
+      corners[2][half][axis] = read.Corner(pixels[axis], is_left, is_upper, false, true);
+    }
+  }
+  std::array<std::string, 3> results;
+  for (size_t corner = 0; corner < 3; ++corner) {
+    std::array<Value, 3> bits;
+    for (size_t axis = 0; axis < 3; ++axis) {
+      bits[axis] = read.Join(corners[corner][0][axis], corners[corner][1][axis]);
+    }
+    results[corner] = get_vector(bits);
+  }
+  return std::format(
+      "\nvoid rexReadQuad(uint3 bits, float2 pixel, out uint3 topLeft, out uint3 topRight, out "
+      "uint3 bottomLeft)\n"
+      "{{\n"
+      "{}"
+      "{}"
+      "\ttopLeft = {};\n"
+      "\ttopRight = {};\n"
+      "\tbottomLeft = {};\n"
+      "}}\n",
+      text, lines, results[0], results[1], results[2]);
+}
+
+/** The gradients of a fetch and the function that takes them from the quad of a pixel shader. */
+std::string RenderQuadGradients() {
+  std::string lines;
+  Emitter e(lines);
+  fetch::QuadGradientCodeEmitter<Emitter> gradients(e);
+  const Value horizontal = gradients.Difference(Value("topRight.z"), Value("topLeft.z"));
+  const Value vertical = gradients.Difference(Value("bottomLeft.z"), Value("topLeft.z"));
+  return std::format(
+      "\nstruct rexGradients\n"
+      "{{\n"
+      "    uint3 horizontal;\n"
+      "    uint3 vertical;\n"
+      "}};\n"
+      "\nrexGradients rexMakeGradients(uint3 horizontal, uint3 vertical)\n"
+      "{{\n"
+      "\trexGradients gradients;\n"
+      "\tgradients.horizontal = horizontal;\n"
+      "\tgradients.vertical = vertical;\n"
+      "\treturn gradients;\n"
+      "}}\n"
+      "\nrexGradients rexGetQuadGradients(uint3 coordinate, float2 pixel, bool isCube)\n"
+      "{{\n"
+      "\tuint3 topLeft;\n"
+      "\tuint3 topRight;\n"
+      "\tuint3 bottomLeft;\n"
+      "\trexReadQuad(coordinate, pixel, topLeft, topRight, bottomLeft);\n"
+      "\tuint4 face = rexGetGradients(topLeft.xy, topRight.xy, bottomLeft.xy, isCube);\n"
+      "{}"
+      "\treturn rexMakeGradients(uint3(face.xz, {}), uint3(face.yw, {}));\n"
+      "}}\n",
+      lines, horizontal, vertical);
 }
 
 /** The function of the ratio of the footprint of two gradients. */
@@ -376,6 +501,8 @@ std::string RenderTextureLODFunctions() {
   out += RenderComputedLOD("rexGetComputedLOD3D", "rexGetComputedLevel3D",
                            fetch::kTextureSize3DFields);
   out += RenderGradients();
+  out += RenderQuadRead();
+  out += RenderQuadGradients();
   out += RenderAnisotropyRatio();
   out += RenderTextureLevel();
   out += RenderCoordinate();

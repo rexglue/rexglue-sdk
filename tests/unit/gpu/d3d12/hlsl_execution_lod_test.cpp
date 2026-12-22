@@ -138,6 +138,88 @@ void main(
 }
 )";
 
+/** One triangle that covers the render target. */
+constexpr const char* kTriangleShader = R"(
+void main(uint id : SV_VertexID, out float4 oPos : SV_Position)
+{
+    oPos = float4(id == 1u ? 3.0 : -1.0, id == 2u ? 3.0 : -1.0, 0.0, 1.0);
+}
+)";
+
+/**
+ * Reads the quad of every pixel. The coordinates are the hash of the pixel position plus the start
+ * in constant 0, so an odd start gives a quad whose first position is odd. The result holds the
+ * count of components that differ from the hash at the position of each corner, the count of
+ * gradients that differ from the ones of these corners, and the bits of coordinate x in two
+ * halves.
+ */
+constexpr const char* kQuadShader = R"(
+#include "rexglue_shader.hlsli"
+cbuffer PixelShaderConstants : register(b1, space4)
+{
+    uint4 g_Start;
+};
+static const uint patterns[8] = { 0x7F800001u, 0xFFC12345u, 0x7F800000u, 0xFF800000u, 0x00000001u,
+                                  0x807FFFFFu, 0x00000000u, 0x80000000u };
+uint getBits(uint2 position, uint component)
+{
+    uint hash = (position.x * 0x9E3779B1u) ^ (position.y * 0x85EBCA77u) ^ (component * 0xC2B2AE3Du);
+    hash = (hash ^ (hash >> 15u)) * 0x2C1B3C6Du;
+    hash = (hash ^ (hash >> 12u)) * 0x297A2D39u;
+    hash = hash ^ (hash >> 15u);
+    return (hash & 3u) == 0u ? patterns[(hash >> 2u) & 7u] : hash;
+}
+uint3 getCoordinate(uint2 position)
+{
+    return uint3(getBits(position, 0u), getBits(position, 1u), getBits(position, 2u));
+}
+uint countDifferences(uint3 a, uint3 b)
+{
+    return (a.x != b.x ? 1u : 0u) + (a.y != b.y ? 1u : 0u) + (a.z != b.z ? 1u : 0u);
+}
+void main(float4 iPos : SV_Position, out float4 oC0 : SV_Target0)
+{
+    uint2 pixel = uint2(iPos.xy);
+    uint2 position = pixel + g_Start.xy;
+    uint2 first = (pixel & 0xFFFFFFFEu) + g_Start.xy;
+    uint3 own = getCoordinate(position);
+    uint3 expectedTopLeft = getCoordinate(first);
+    uint3 expectedTopRight = getCoordinate(first + uint2(1u, 0u));
+    uint3 expectedBottomLeft = getCoordinate(first + uint2(0u, 1u));
+    float2 center = iPos.xy + float2(g_Start.xy);
+
+    uint3 topLeft;
+    uint3 topRight;
+    uint3 bottomLeft;
+    rexReadQuad(own, center, topLeft, topRight, bottomLeft);
+    uint cornerCount = countDifferences(topLeft, expectedTopLeft) +
+                       countDifferences(topRight, expectedTopRight) +
+                       countDifferences(bottomLeft, expectedBottomLeft);
+
+    bool isCube = g_Start.z != 0u;
+    rexGradients gradients = rexGetQuadGradients(own, center, isCube);
+    uint4 face = rexGetGradients(expectedTopLeft.xy, expectedTopRight.xy, expectedBottomLeft.xy,
+                                 isCube);
+    uint4 depth = rexGetGradients(expectedTopLeft.zz, expectedTopRight.zz, expectedBottomLeft.zz,
+                                  false);
+    uint gradientCount = countDifferences(gradients.horizontal, uint3(face.xz, depth.x)) +
+                         countDifferences(gradients.vertical, uint3(face.yw, depth.y));
+    oC0 = float4(float(cornerCount), float(gradientCount), float(own.x & 0xFFFFu),
+                 float(own.x >> 16u));
+}
+)";
+
+/** Coordinate x of a pixel of kQuadShader. */
+u32 GetQuadBits(u32 x, u32 y) {
+  constexpr std::array<u32, 8> kPatterns = {0x7F800001, 0xFFC12345, 0x7F800000, 0xFF800000,
+                                            0x00000001, 0x807FFFFF, 0x00000000, 0x80000000};
+  u32 hash = (x * UINT32_C(0x9E3779B1)) ^ (y * UINT32_C(0x85EBCA77));
+  hash = (hash ^ (hash >> 15)) * UINT32_C(0x2C1B3C6D);
+  hash = (hash ^ (hash >> 12)) * UINT32_C(0x297A2D39);
+  hash ^= hash >> 15;
+  return (hash & 3) == 0 ? kPatterns[(hash >> 2) & 7] : hash;
+}
+
 /** The reference layout with one interpolator. */
 ShaderBindingLayout MakeLayout() {
   ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
@@ -367,4 +449,47 @@ REX_TEST_CASE(
   run.vertex_shader = shader;
   AddDraws(run, constants, 3);
   CheckResults("T-LOD", device.RunVertices(run), expected);
+}
+
+REX_TEST_CASE(
+    "A pixel shader reads the coordinate bits of its quad from fine derivatives with no difference",
+    "[gpu]") {
+  constexpr u32 kSize = 32;
+  ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  layout.interpolators.clear();
+  HLSLWARPDevice device(layout);
+  HLSLCompiler compiler(layout);
+  const std::vector<u8> vertex_shader =
+      compiler.Compile(kTriangleShader, ShaderContainerType::kVertex);
+  const std::vector<u8> pixel_shader = compiler.Compile(kQuadShader, ShaderContainerType::kPixel);
+  // Even and odd first positions along each axis.
+  for (u32 start = 0; start < 8; ++start) {
+    const std::array<u32, 2> first = {start & 1, (start >> 1) & 1};
+    const u32 is_cube = start >> 2;
+    HLSLRun run;
+    run.vertex_shader = vertex_shader;
+    run.pixel_shader = pixel_shader;
+    run.topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+    HLSLDraw& draw = run.draws.emplace_back();
+    draw.vertex_count = 3;
+    draw.pixel_constants = {FromBits({first[0], first[1], is_cube, 0})};
+    const std::vector<Float4> pixels = device.RunPixels(run, kSize, kSize);
+    size_t corner_differences = 0;
+    size_t gradient_differences = 0;
+    size_t matched = 0;
+    for (u32 y = 0; y < kSize; ++y) {
+      for (u32 x = 0; x < kSize; ++x) {
+        const Float4& pixel = pixels[size_t{y} * kSize + x];
+        corner_differences += static_cast<size_t>(pixel[0] != 0.0f);
+        gradient_differences += static_cast<size_t>(pixel[1] != 0.0f);
+        const u32 bits = GetQuadBits(x + first[0], y + first[1]);
+        matched += static_cast<size_t>(pixel[2] == static_cast<rex::f32>(bits & 0xFFFF) &&
+                                       pixel[3] == static_cast<rex::f32>(bits >> 16));
+      }
+    }
+    CAPTURE(first[0], first[1], is_cube);
+    CHECK(corner_differences == 0);
+    CHECK(gradient_differences == 0);
+    CHECK(matched == pixels.size());
+  }
 }

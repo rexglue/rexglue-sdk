@@ -329,6 +329,69 @@ REX_TEST_CASE("T-LOD the gradient steps give the console's getGradients result",
   CHECK(!is_misused);
 }
 
+REX_TEST_CASE("The quad read steps give the corners of a quad from the differences of its pixels",
+              "[gpu]") {
+  using QuadRead = fetch::QuadReadCodeEmitter<CPUCodeEmitter>;
+  constexpr std::array<u32, 12> kPatterns = {
+      0x7F800001, 0xFFFFFFFF, 0x7FC12345, 0x7F800000, 0xFF800000, 0x00000001,
+      0x807FFFFF, 0x00000000, 0x80000000, 0x3F800000, 0xBF7FFFFF, 0x0000FFFF,
+  };
+  // The difference as a fine derivative gives it, a float32 of whole numbers.
+  const auto derive = [](u32 first, u32 second) {
+    return static_cast<u32>(
+        static_cast<rex::i32>(static_cast<rex::f32>(second) - static_cast<rex::f32>(first)));
+  };
+  size_t matched = 0;
+  size_t count = 0;
+  bool is_misused = false;
+  for (u32 quad = 0; quad < 12 * 12 * 12; ++quad) {
+    // The pixels in the order top left, top right, bottom left and bottom right.
+    const std::array<u32, 4> bits = {kPatterns[quad % 12], kPatterns[quad / 12 % 12],
+                                     kPatterns[quad / 144], kPatterns[(quad * 5 + 7) % 12]};
+    for (u32 start = 0; start < 4; ++start) {
+      for (u32 own = 0; own < 4; ++own) {
+        CPUCodeEmitter e;
+        QuadRead read(e);
+        const std::array<u32, 2> starts = {start & 1, start >> 1};
+        const u32 is_left = read.IsFirst(starts[0] ^ (own & 1), derive(starts[0], starts[0] ^ 1));
+        const u32 is_upper = read.IsFirst(starts[1] ^ (own >> 1), derive(starts[1], starts[1] ^ 1));
+        std::array<std::array<u32, 2>, 3> corners = {};
+        for (size_t half = 0; half < 2; ++half) {
+          std::array<u32, 4> values = {};
+          for (size_t pixel = 0; pixel < 4; ++pixel) {
+            values[pixel] = read.Halves(bits[pixel])[half];
+          }
+          const u32 row_start = own & 2;
+          const u32 column_start = own & 1;
+          // The value of the other pixel in the row, as the two pixels of this column find it.
+          const auto get_row = [&](u32 pixel) {
+            const u32 first = pixel & 2;
+            return read.Other(values[pixel], derive(values[first], values[first + 1]), is_left);
+          };
+          QuadRead::Pixels pixels = {};
+          pixels.own = values[own];
+          pixels.row = get_row(own);
+          pixels.column = read.Other(
+              pixels.own, derive(values[column_start], values[column_start + 2]), is_upper);
+          pixels.diagonal = read.Other(
+              pixels.row, derive(get_row(column_start), get_row(column_start + 2)), is_upper);
+          CHECK(pixels.row == values[row_start + (column_start ^ 1)]);
+          corners[0][half] = read.Corner(pixels, is_left, is_upper, false, false);
+          corners[1][half] = read.Corner(pixels, is_left, is_upper, true, false);
+          corners[2][half] = read.Corner(pixels, is_left, is_upper, false, true);
+        }
+        for (size_t corner = 0; corner < 3; ++corner) {
+          matched += read.Join(corners[corner][0], corners[corner][1]) == bits[corner];
+          ++count;
+        }
+        is_misused |= e.IsMisused();
+      }
+    }
+  }
+  CHECK(matched == count);
+  CHECK(!is_misused);
+}
+
 REX_TEST_CASE("T-LOD the level steps give the console's getWeights result at a mip level",
               "[gpu]") {
   CheckFetches("T-LOD.weights.txt");

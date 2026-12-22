@@ -684,4 +684,125 @@ class QuadGradientCodeEmitter {
   Emitter& e_;
 };
 
+/**
+ * Emits the read of the coordinates that the pixels of a quad hold, from fine derivatives of whole
+ * numbers. A derivative of two whole numbers below 65536 is their exact difference, so the read
+ * keeps the bits of every float32, a NaN and a denormal too.
+ *
+ * The caller takes the fine derivatives of the results of Halves and of the lowest bits of the
+ * pixel position, and the vertical fine derivative of the result of Other for the row. The steps
+ * give the same corners for a quad that starts at an even or an odd pixel position.
+ *
+ * The emitter provides `Value Constant(u32)`, `Value Int(alu::IntOp, Value, Value)`,
+ * `Value Compare(alu::IntCompare, Value, Value)`, a bool, and
+ * `Value Select(Value condition, Value if_true, Value if_false)`. No step is a float operation.
+ *
+ * @tparam Emitter The emitter of a shader translator, or one that calculates on the CPU.
+ */
+template <typename Emitter>
+class QuadReadCodeEmitter {
+ public:
+  using Value = Emitter::Value;
+
+  /** The values of the four pixels of a quad, as one of the pixels reads them. */
+  struct Pixels {
+    Value own;
+    /** The value of the other pixel in the row. */
+    Value row;
+    /** The value of the other pixel in the column. */
+    Value column;
+    Value diagonal;
+  };
+
+  /**
+   * Creates the read steps for an emitter.
+   *
+   * @param emitter Receives the steps. It outlives this object.
+   */
+  explicit QuadReadCodeEmitter(Emitter& emitter) : e_(emitter) {}
+
+  /**
+   * Emits the halves of the bits of a float32.
+   *
+   * @param bits The bits.
+   * @return The low and the high 16 bits.
+   */
+  std::array<Value, 2> Halves(Value bits) {
+    const Value low = With(alu::IntOp::kAnd, bits, 0xFFFF);
+    const Value high = With(alu::IntOp::kShiftRight, bits, 16);
+    return {low, high};
+  }
+
+  /**
+   * Emits the test for the left pixel of a row or the upper pixel of a column, the one that a
+   * derivative subtracts.
+   *
+   * @param parity The lowest bit of the position of this pixel along the axis.
+   * @param derivative The fine derivative of the parity along the axis, in two's complement.
+   * @return A bool.
+   */
+  Value IsFirst(Value parity, Value derivative) {
+    const Value doubled = With(alu::IntOp::kShiftLeft, parity, 1);
+    const Value one = e_.Constant(1);
+    const Value first_derivative = e_.Int(alu::IntOp::kSubtract, one, doubled);
+    return e_.Compare(alu::IntCompare::kEqual, derivative, first_derivative);
+  }
+
+  /**
+   * Emits the value of the other pixel of a row or a column.
+   *
+   * @param own The value of this pixel, a whole number below 65536.
+   * @param derivative The fine derivative of the value along the axis, in two's complement.
+   * @param is_first The result of IsFirst for the axis.
+   * @return The value of the other pixel.
+   */
+  Value Other(Value own, Value derivative, Value is_first) {
+    const Value sum = e_.Int(alu::IntOp::kAdd, own, derivative);
+    const Value difference = e_.Int(alu::IntOp::kSubtract, own, derivative);
+    return e_.Select(is_first, sum, difference);
+  }
+
+  /**
+   * Emits the value of the pixel at one corner of the quad.
+   *
+   * @param pixels The values of the pixels.
+   * @param is_left The result of IsFirst for the row.
+   * @param is_upper The result of IsFirst for the column.
+   * @param is_right_corner True for a corner on the right.
+   * @param is_lower_corner True for a corner at the bottom.
+   * @return The value.
+   */
+  Value Corner(const Pixels& pixels, Value is_left, Value is_upper, bool is_right_corner,
+               bool is_lower_corner) {
+    const Value own_row = Pick(is_left, pixels.own, pixels.row, is_right_corner);
+    const Value other_row = Pick(is_left, pixels.column, pixels.diagonal, is_right_corner);
+    return Pick(is_upper, own_row, other_row, is_lower_corner);
+  }
+
+  /**
+   * Emits the bits of a float32 from its halves.
+   *
+   * @param low The low 16 bits.
+   * @param high The high 16 bits.
+   * @return The bits.
+   */
+  Value Join(Value low, Value high) {
+    const Value placed = With(alu::IntOp::kShiftLeft, high, 16);
+    return e_.Int(alu::IntOp::kOr, low, placed);
+  }
+
+ private:
+  Value With(alu::IntOp op, Value a, u32 b) {
+    const Value constant = e_.Constant(b);
+    return e_.Int(op, a, constant);
+  }
+
+  /** The value of the first or the second pixel of a pair. */
+  Value Pick(Value is_first, Value own, Value other, bool is_second) {
+    return is_second ? e_.Select(is_first, other, own) : e_.Select(is_first, own, other);
+  }
+
+  Emitter& e_;
+};
+
 }  // namespace rex::gpu::fetch
