@@ -726,6 +726,7 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
           shader_type_ == xenos::ShaderType::kVertex ? scalar_operand : scalar_operands[i];
     }
   }
+  const bool vector_predicate = state_.predicate;
   switch (scalar_opcode) {
     case xenos::ucode::AluScalarOpcode::kAdds:
     case xenos::ucode::AluScalarOpcode::kAddsc0:
@@ -926,6 +927,11 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
     default: {
       REX_UNHANDLED_CASE(scalar_opcode);
     }
+  }
+  // The predicate of the vector operation stays when both operations write one.
+  if (vector_opcode_info.changed_state & scalar_opcode_info.changed_state &
+      xenos::ucode::kAluOpChangedStatePredicate) {
+    state_.predicate = vector_predicate;
   }
 
   if (instr.IsVectorClamped()) {

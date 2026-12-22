@@ -25,8 +25,10 @@
 #include <rex/xenos/ucode.h>
 
 #include "xenos/shader/interpreter.h"
+#include "console_records.h"
 #include "fake_title_context.h"
 #include "test_memory.h"
+#include "ucode_corpus.h"
 
 namespace {
 
@@ -576,4 +578,37 @@ REX_TEST_CASE("cube doubles the major axis like mul", "[gpu]") {
   // A NaN keeps its bits.
   CHECK(std::bit_cast<rex::u32>(ShaderInterpreter::CubeMajorAxisTimes2(
             std::bit_cast<f32>(0x7FC12345u))) == 0x7FC12345u);
+}
+
+REX_TEST_CASE("The interpreter keeps the predicate of the vector operation as the console does",
+              "[gpu]") {
+  namespace corpus = rex::test::ucode_corpus_detail;
+  using Scalar = rex::xenos::ucode::AluScalarOpcode;
+  using Vector = rex::xenos::ucode::AluVectorOpcode;
+  constexpr u32 kPredicatedOnTrue = 0b11u << 27;
+  const rex::test::ConsoleRecords records = rex::test::ReadConsoleRecords("A-PREDPAIR.txt");
+  REQUIRE(records.columns == "vector_opcode,scalar_opcode,a,b,c,predicate");
+  auto registers = std::make_unique<rex::xenos::RegisterFile>();
+  rex::test::FakeTitleContext title(rex::test::GetTestMemory());
+  corpus::Instruction predicated =
+      corpus::Alu(Vector::kMax, 5, false, 0b1111, {6, true}, {6, true}, {6, true});
+  predicated.words[1] |= kPredicatedOnTrue;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    const std::vector<u32> ucode = corpus::AssembleExecs(
+        {corpus::Alu(static_cast<Vector>(record[0]), 3, false, 0b1111, {0, true}, {1, true},
+                     {2, true}, static_cast<Scalar>(record[1]), 4, 0b0001),
+         predicated});
+    rex::gpu::ShaderInterpreter interpreter(*registers, title);
+    f32* const temps = interpreter.GetTempRegisters();
+    for (size_t source = 0; source < 3; ++source) {
+      std::fill_n(temps + source * 4, 4, std::bit_cast<f32>(record[2 + source]));
+    }
+    std::fill_n(temps + size_t{5} * 4, 4, 0.0f);
+    std::fill_n(temps + size_t{6} * 4, 4, 1.0f);
+    interpreter.SetShader(rex::xenos::ShaderType::kVertex, ucode.data());
+    interpreter.Execute();
+    CAPTURE(i, record[0], record[1]);
+    CHECK(temps[size_t{5} * 4] == static_cast<f32>(record[5]));
+  }
 }
