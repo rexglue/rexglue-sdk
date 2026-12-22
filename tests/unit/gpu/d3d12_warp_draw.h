@@ -138,11 +138,14 @@ struct WARPDispatch {
   DXGI_FORMAT dest_texture_format = DXGI_FORMAT_UNKNOWN;
 };
 
-/** A tessellated draw of a translated domain shader. */
+/** A tessellated draw of a translated domain shader, or a draw with a geometry shader. */
 struct WARPPatchDraw {
   D3D12_SHADER_BYTECODE vertex_shader = {};
   D3D12_SHADER_BYTECODE hull_shader = {};
+  /** For a draw without a hull shader and a domain shader. */
+  D3D12_SHADER_BYTECODE geometry_shader = {};
   D3D_PRIMITIVE_TOPOLOGY topology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
+  D3D12_PRIMITIVE_TOPOLOGY_TYPE topology_type = D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH;
   std::vector<rex::u32> indices;
   std::array<Float4, 8> constants = {};
   std::function<void(rex::gpu::DXBCShaderTranslator::SystemConstants& system)> set;
@@ -469,9 +472,11 @@ class WARPDevice {
   }
 
   /**
-   * Draws patches with a translated domain shader, capturing what the tessellator makes of them.
+   * Draws patches with a translated domain shader, or primitives with a geometry shader, and
+   * captures the vertices of the resulting primitives.
    *
-   * @param interpolator_count Of the domain shader.
+   * @param domain_shader Empty with a geometry shader.
+   * @param interpolator_count Of the domain shader or the geometry shader.
    * @return The position and the interpolators of every vertex, by primitive.
    */
   std::vector<std::vector<Float4>> RunPatches(std::span<const rex::u8> domain_shader,
@@ -500,7 +505,9 @@ class WARPDevice {
     REQUIRE(SUCCEEDED(constants->Map(0, nullptr, reinterpret_cast<void**>(&mapped))));
     std::memset(mapped, 0, kIndexOffset);
     SystemConstants system = GetDefaultSystemConstants();
-    draw.set(system);
+    if (draw.set) {
+      draw.set(system);
+    }
     std::memcpy(mapped, &system, sizeof(system));
     std::memcpy(mapped + kFloatOffset, &draw.constants, sizeof(draw.constants));
     std::memcpy(mapped + kIndexOffset, draw.indices.data(), index_size);
@@ -972,7 +979,7 @@ class WARPDevice {
         .Flags = D3D12_PIPELINE_STATE_FLAG_NONE};
   }
 
-  /** A pipeline that writes the vertices of the domain shader to stream output 0. */
+  /** A pipeline that writes the vertices of the last shader to stream output 0. */
   ComPtr<ID3D12PipelineState> CreatePatchPipeline(std::span<const rex::u8> domain_shader,
                                                   rex::u32 interpolator_count,
                                                   const WARPPatchDraw& draw) {
@@ -985,13 +992,14 @@ class WARPDevice {
     desc.pRootSignature = root_signature_.Get();
     desc.VS = draw.vertex_shader;
     desc.HS = draw.hull_shader;
+    desc.GS = draw.geometry_shader;
     desc.DS = {domain_shader.data(), domain_shader.size()};
     desc.StreamOutput = {entries.data(), static_cast<UINT>(entries.size()), &stride, 1,
                          D3D12_SO_NO_RASTERIZED_STREAM};
     desc.SampleMask = UINT_MAX;
     desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
     desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-    desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH;
+    desc.PrimitiveTopologyType = draw.topology_type;
     desc.SampleDesc.Count = 1;
     ComPtr<ID3D12PipelineState> pipeline;
     REQUIRE(SUCCEEDED(device_->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipeline))));

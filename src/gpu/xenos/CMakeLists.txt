@@ -59,6 +59,7 @@ if (REXGLUE_GPU_D3D12)
   )
 
   set(REXGPU_XENOS_D3D12_SOURCES
+      d3d12/builtin_geometry_shader.cpp
       d3d12/d3d12_xenos_graphics_driver.cpp
       d3d12/d3d12_xenos_provider.cpp
       d3d12/command_processor.cpp
