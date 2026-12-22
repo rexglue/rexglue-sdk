@@ -54,7 +54,7 @@ enum class TextureDecodeClass : u8 {
 
 /** The curve that the stored bits of a format take in the gamma sign mode. */
 enum class TextureGammaCurve : u8 {
-  /** No curve. The gamma sign mode reads as the unsigned sign mode. */
+  /** Neither curve. The decode class gives the rule of the gamma sign mode. */
   kNone,
   /** The 8 bit curve on each byte. */
   kByte,

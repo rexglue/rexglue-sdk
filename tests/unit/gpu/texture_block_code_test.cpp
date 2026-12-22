@@ -15,7 +15,6 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cmath>
 #include <cstddef>
 #include <ios>
 #include <string_view>
@@ -26,6 +25,7 @@
 
 #include "cpu_code_emitter.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
+#include "shadergen/texture_blend_code.h"
 #include "shadergen/texture_block_code.h"
 #include "shadergen/texture_decode_code.h"
 #include "shadergen/texture_tap_code.h"
@@ -42,6 +42,8 @@ using rex::test::TexelFetchRecord;
 using rex::xenos::TextureFormat;
 namespace fetch = rex::gpu::fetch;
 using Decoder = fetch::TexelDecodeCodeEmitter<CPUCodeEmitter>;
+/** The steps of a point fetch, the blend of one tap. */
+using PointFetch = fetch::TapBlendCodeEmitter<CPUCodeEmitter, 1>;
 
 /** The result of the fetch of a texel of a block by the steps, from its fetch constant fields. */
 std::array<u32, 4> Fetch(CPUCodeEmitter& e, const TexelFetchRecord& record) {
@@ -65,9 +67,11 @@ std::array<u32, 4> Fetch(CPUCodeEmitter& e, const TexelFetchRecord& record) {
   }
   const u32 position_offset = decoder.PositionOffset(texel, row.position_shift, row.position_flip);
   const std::array<u32, 4> signs = read_all(fetch::kTextureSignFields);
-  const std::array<u32, 4> decoded =
-      decoder.Decode(row.decode_class, record.words, fields, static_cast<u32>(row.gamma_curve),
-                     position_offset, signs, read(fetch::kTextureNumberModeField));
+  const PointFetch::Taps taps = {{record.words}, {0}, {4096}};
+  const std::array<u32, 1> positions = {position_offset};
+  const std::array<u32, 4> decoded = PointFetch(e).Blend(
+      row.decode_class, taps, positions, fields, static_cast<u32>(row.gamma_curve), signs,
+      read(fetch::kTextureNumberModeField), 0, 0);
   const std::array<u32, 4> swizzle = read_all(fetch::kTextureSwizzleFields);
   return decoder.Result(decoded, false, read(fetch::kTextureBorderFields[0]),
                         read(fetch::kTextureBorderFields[1]),
@@ -252,6 +256,18 @@ REX_TEST_CASE(
   CHECK(HasFirstTwoRows(score));
 }
 
+REX_TEST_CASE(
+    "T-POINTBLOCK the block steps give the console's DXN, DXT5A and CTX1 channels in the biased "
+    "sign mode and in integer number mode",
+    "[gpu]") {
+  const Score score = ScoreRecords("T-POINTBLOCK.txt", "T-POINTBLOCK");
+  CHECK(CountFormats(score) == 3);
+  for (u32 sign = 0; sign < 3; ++sign) {
+    CHECK(score.by_sign[sign] != 0);
+  }
+  CHECK(HasFirstTwoRows(score));
+}
+
 REX_TEST_CASE("Every texel of a block reads the index or value of its own field", "[gpu]") {
   struct Layout {
     TextureFormat format;
@@ -291,69 +307,6 @@ REX_TEST_CASE("Every texel of a block reads the index or value of its own field"
       }
     }
   }
-}
-
-REX_TEST_CASE(
-    "Integer mode of an interpolated channel reads the UNORM16 or SNORM16 value of its fraction "
-    "times 255 or 127",
-    "[gpu]") {
-  CPUCodeEmitter msb_emitter(false);
-  CPUCodeEmitter firstbit_emitter(true);
-  size_t differences = 0;
-  for (u32 value = 0; value <= 255 * 32; ++value) {
-    const u32 unsigned_fraction = Decoder(msb_emitter).Interpolated(value, 0, 0);
-    const u32 unsigned_number =
-        static_cast<u32>(std::bit_cast<rex::f32>(unsigned_fraction) * 65536.0f);
-    const u32 unorm = unsigned_number - (unsigned_number > 32768 ? 1 : 0);
-    const rex::f32 unorm_value = static_cast<rex::f32>(unorm) / 65535.0f;
-    const u32 unsigned_expected = std::bit_cast<u32>(unorm_value * 255.0f);
-
-    const rex::f32 signed_fraction =
-        std::bit_cast<rex::f32>(Decoder(msb_emitter).Interpolated(value, 1, 0));
-    const u32 signed_number =
-        std::min(static_cast<u32>(std::abs(signed_fraction) * 16384.0f), u32{16384});
-    const u32 snorm_magnitude = 2 * signed_number - (signed_number > 8192 ? 1 : 0);
-    const rex::f32 snorm = static_cast<rex::f32>(snorm_magnitude) / 32767.0f;
-    const rex::f32 snorm_value = std::max(signed_fraction < 0 ? -snorm : snorm, -1.0f);
-    const rex::f32 signed_product = snorm_value * 127.0f;
-    const u32 signed_expected = std::bit_cast<u32>(signed_product);
-
-    for (CPUCodeEmitter* e : {&msb_emitter, &firstbit_emitter}) {
-      differences += Decoder(*e).Interpolated(value, 0, 1) != unsigned_expected;
-      differences += Decoder(*e).Interpolated(value, 3, 1) != unsigned_expected;
-      differences += Decoder(*e).Interpolated(value, 1, 1) != signed_expected;
-    }
-  }
-  CHECK(differences == 0);
-  CHECK(!msb_emitter.IsMisused());
-  CHECK(!firstbit_emitter.IsMisused());
-}
-
-REX_TEST_CASE(
-    "The biased sign mode of an interpolated channel reads its UNORM16 value as the run-time "
-    "conversion does",
-    "[gpu]") {
-  CPUCodeEmitter msb_emitter(false);
-  CPUCodeEmitter firstbit_emitter(true);
-  size_t differences = 0;
-  for (u32 value = 0; value <= 255 * 32; ++value) {
-    const u32 unsigned_fraction = Decoder(msb_emitter).Interpolated(value, 0, 0);
-    const u32 unsigned_number =
-        static_cast<u32>(std::bit_cast<rex::f32>(unsigned_fraction) * 65536.0f);
-    const u32 unorm = unsigned_number - (unsigned_number > 32768 ? 1 : 0);
-    const rex::f32 unorm_value = static_cast<rex::f32>(unorm) / 65535.0f;
-    const rex::f32 fraction = rex::gpu::ConvertTextureFraction(
-        rex::gpu::DecodeTextureUnsignedBiased(unorm_value, 7, true, true), 7, 7, false);
-    const rex::f32 integer = rex::gpu::ConvertTextureInteger(
-        rex::gpu::DecodeTextureUnsignedBiased(unorm_value, 7, false, true), 7, false);
-    for (CPUCodeEmitter* e : {&msb_emitter, &firstbit_emitter}) {
-      differences += Decoder(*e).Interpolated(value, 2, 0) != std::bit_cast<u32>(fraction);
-      differences += Decoder(*e).Interpolated(value, 2, 1) != std::bit_cast<u32>(integer);
-    }
-  }
-  CHECK(differences == 0);
-  CHECK(!msb_emitter.IsMisused());
-  CHECK(!firstbit_emitter.IsMisused());
 }
 
 REX_TEST_CASE(

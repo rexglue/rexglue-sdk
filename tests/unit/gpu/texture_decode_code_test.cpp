@@ -23,6 +23,7 @@
 #include <rex/xenos/format.h>
 
 #include "cpu_code_emitter.h"
+#include "shadergen/texture_blend_code.h"
 #include "shadergen/texture_decode_code.h"
 #include "shadergen/texture_tap_code.h"
 #include "texel_fetch_records.h"
@@ -38,6 +39,8 @@ using rex::test::TexelFetchRecord;
 using rex::xenos::TextureFormat;
 namespace fetch = rex::gpu::fetch;
 using Decoder = fetch::TexelDecodeCodeEmitter<CPUCodeEmitter>;
+/** The steps of a point fetch, the blend of one tap. */
+using PointFetch = fetch::TapBlendCodeEmitter<CPUCodeEmitter, 1>;
 
 /** The texel count along x of the texture that a record is fetched from. */
 constexpr u32 kWidth = 64;
@@ -68,9 +71,11 @@ std::array<u32, 4> Fetch(CPUCodeEmitter& e, const TexelFetchRecord& record) {
   const u32 position_offset =
       decoder.PositionOffset(unit.position, row.position_shift, row.position_flip);
   const std::array<u32, 4> signs = read_all(fetch::kTextureSignFields);
-  const std::array<u32, 4> decoded =
-      decoder.Decode(row.decode_class, record.words, fields, static_cast<u32>(row.gamma_curve),
-                     position_offset, signs, read(fetch::kTextureNumberModeField));
+  const PointFetch::Taps taps = {{record.words}, {0}, {4096}};
+  const std::array<u32, 1> positions = {position_offset};
+  const std::array<u32, 4> decoded = PointFetch(e).Blend(
+      row.decode_class, taps, positions, fields, static_cast<u32>(row.gamma_curve), signs,
+      read(fetch::kTextureNumberModeField), 0, 0);
   const std::array<u32, 4> swizzle = read_all(fetch::kTextureSwizzleFields);
   return decoder.Result(decoded, tap.is_border, read(fetch::kTextureBorderFields[0]),
                         read(fetch::kTextureBorderFields[1]),
@@ -332,7 +337,7 @@ REX_TEST_CASE("The 24 bit float decode steps give Float20e4To32 for every expone
   CHECK(differences == 0);
   CHECK(!msb_emitter.IsMisused());
   CHECK(!firstbit_emitter.IsMisused());
-  for (u32 sign = 0; sign < 4; ++sign) {
+  for (u32 sign = 0; sign < 3; ++sign) {
     for (u32 number_mode = 0; number_mode < 2; ++number_mode) {
       CAPTURE(sign, number_mode);
       CHECK(DecodeX(TextureFormat::k_24_8_FLOAT, 0x123456FF, sign, number_mode) ==
@@ -382,18 +387,6 @@ REX_TEST_CASE("k_32_32_32_FLOAT reads x y z z and never the fourth word", "[gpu]
   CHECK(!e.IsMisused());
 }
 
-REX_TEST_CASE("The gamma sign mode reads as the unsigned sign mode in a format with no curve",
-              "[gpu]") {
-  for (const TextureFormat format :
-       {TextureFormat::k_16_EXPAND, TextureFormat::k_16_16_EXPAND, TextureFormat::k_24_8_FLOAT}) {
-    for (u32 number_mode = 0; number_mode < 2; ++number_mode) {
-      CAPTURE(format, number_mode);
-      CHECK(DecodeX(format, 0x9C3A71E5, 3, number_mode) ==
-            DecodeX(format, 0x9C3A71E5, 0, number_mode));
-    }
-  }
-}
-
 REX_TEST_CASE("The swizzle steps pick a component, 0 for selector 4 and 1 for selector 5",
               "[gpu]") {
   CPUCodeEmitter e;
@@ -439,50 +432,11 @@ REX_TEST_CASE("A border tap of a point fetch reads the border color with the exp
   CHECK(!e.IsMisused());
 }
 
-REX_TEST_CASE(
-    "The gamma sign mode of a format with no console record follows the load conversion of the "
-    "run-time",
-    "[gpu]") {
-  const auto decode = [](TextureFormat format, u32 word, u32 number_mode) {
-    CPUCodeEmitter e;
-    TexelFetchRecord record;
-    record.fetch[0] = 0xFF << 2 | rex::test::kClampToEdgeWord;
-    record.fetch[1] = static_cast<u32>(format);
-    record.fetch[3] = rex::test::kIdentitySwizzleWord | number_mode;
-    record.words[0] = word;
-    const std::array<u32, 4> result = Fetch(e, record);
-    CHECK(!e.IsMisused());
-    return result;
-  };
-  // A 5 bit channel expands to a byte and takes the 8 bit curve.
-  CHECK(decode(TextureFormat::k_5_6_5, 0x13, 0)[0] == 0x3EB8B800);
-  CHECK(decode(TextureFormat::k_5_6_5, 0x13, 1)[0] == 0x42B80000);
-  CHECK(decode(TextureFormat::k_4_4_4_4, 0xA, 0)[0] == 0x3ED4D400);
-  // The AS_16_16_16_16 formats keep 16 bits of the linear value.
-  CHECK(decode(TextureFormat::k_8_8_8_8_AS_16_16_16_16, 0xC3, 0)[0] == 0x3F078800);
-  const std::array<u32, 4> wide =
-      decode(TextureFormat::k_2_10_10_10_AS_16_16_16_16, 0x2F1 | UINT32_C(2) << 30, 0);
-  CHECK(wide[0] == 0x3EF8F800);
-  CHECK(wide[3] == 0x3ED55400);
-  CHECK(decode(TextureFormat::k_10_11_11_AS_16_16_16_16, 0x5A3, 0)[0] == 0x3EE92800);
-  // Bytes 1 to 3 of a 24 or 32 bit channel, or both halves of a 32_32 channel, give the result.
-  for (const TextureFormat format : {TextureFormat::k_24_8, TextureFormat::k_32}) {
-    CAPTURE(format);
-    CHECK(decode(format, 0x9C3A71E5, 0)[0] == 0x3EB8D600);
-    CHECK(decode(format, 0x9C3A71E5, 1)[0] == 0x42B81D2A);
-  }
-  CHECK(decode(TextureFormat::k_32_32, 0x9C3A71E5, 0)[0] == 0x3EB93800);
-  CHECK(decode(TextureFormat::k_32_32, 0x9C3A71E5, 1)[0] == 0x42B87EC8);
-  // Integer number mode of an AS_16_16_16_16 format reads the UNORM16 value times 255.
-  CHECK(decode(TextureFormat::k_8_8_8_8_AS_16_16_16_16, 0xC3, 1)[0] == 0x43070000);
-  CHECK(decode(TextureFormat::k_10_11_11_AS_16_16_16_16, 0x5A3, 1)[0] == 0x42E83FC0);
-  // A field of 10_11_11 or 11_11_10 reads the byte that holds its lowest bit after the curve.
-  CHECK(decode(TextureFormat::k_10_11_11, 0x9C3A71E5, 0) ==
-        std::array<u32, 4>{0x3F4B1963, 0x3E441883, 0x3D703C0F, 0x3F4B1963});
-  CHECK(decode(TextureFormat::k_10_11_11, 0x9C3A71E5, 1) ==
-        std::array<u32, 4>{0x434B0000, 0x42440000, 0x41700000, 0x434B0000});
-  CHECK(decode(TextureFormat::k_11_11_10, 0x9C3A71E5, 0) ==
-        std::array<u32, 4>{0x3F4B32CD, 0x3E441883, 0x3D701E04, 0x3F4B32CD});
-  CHECK(decode(TextureFormat::k_11_11_10, 0x9C3A71E5, 1) ==
-        std::array<u32, 4>{0x434B0000, 0x42440000, 0x41700000, 0x434B0000});
+REX_TEST_CASE("T-POINT the point fetch steps give the console's modes of the wide data paths",
+              "[gpu]") {
+  const Score score = ScoreRecords("T-POINT.txt", "T-POINT");
+  CHECK(CountFormats(score) == 14);
+  CHECK(score.by_mode[0][2] != 0);
+  CHECK(score.by_mode[0][3] != 0);
+  CHECK(score.by_mode[1][3] != 0);
 }

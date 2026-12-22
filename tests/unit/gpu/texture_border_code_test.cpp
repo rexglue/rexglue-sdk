@@ -30,7 +30,7 @@ namespace fetch = rex::gpu::fetch;
 
 /** The blend of four taps of 8_8_8_8 texels that all read the border. */
 std::array<u32, 4> BlendBorder(CPUCodeEmitter& e, u32 color, u32 force_alpha) {
-  using Blender = fetch::BilinearBlendCodeEmitter<CPUCodeEmitter>;
+  using Blender = fetch::TapBlendCodeEmitter<CPUCodeEmitter>;
   const fetch::TextureFormatRow& row =
       fetch::kTextureFormatRows[static_cast<u32>(rex::xenos::TextureFormat::k_8_8_8_8)];
   std::array<Blender::ChannelField, 4> fields;

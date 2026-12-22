@@ -24,11 +24,11 @@ namespace rex::gpu {
  * - `rexGetBilinearTaps` and `rexGetBilinearTapsUnnormalized` take the float bits of the
  *   coordinate of one axis, the texel count and the clamp mode of the axis, and return the texel,
  *   the border mark and the weight in 64ths of each of the two taps.
- * - `rexBlendBilinear8888` takes the stored words of the four taps of an 8_8_8_8 texture, their
- *   border marks and weights and the border fields, and returns the float bits of the result.
- * - `rexFetchBilinear2D8888` fetches mip level 0 of a 2D 8_8_8_8 texture with unsigned fraction
- *   channels. The texture view holds one 32 bit word for each texel in its x component, with x of
- *   the texel in bits 0 to 7.
+ * - `rexGetPointTap` and `rexGetPointTapUnnormalized` do the same for the one tap of a point
+ *   fetch.
+ * - `rexFetchPoint2D` and `rexFetchBilinear2D` fetch mip level 0 of a 2D texture of any format. The
+ *   texture view holds the stored bits of a texel, or of the unit that holds it, as unsigned
+ *   integers. A point fetch takes the steps of a bilinear fetch for one tap.
  *
  * @return The text, inside an include guard of its own. It needs the functions of
  *     RenderTextureFetchFunctions before it.

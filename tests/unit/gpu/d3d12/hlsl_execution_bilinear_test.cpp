@@ -500,8 +500,7 @@ REX_TEST_CASE("T-BLENDFLOAT a fetch of the reference header equals the console f
 
 REX_TEST_CASE(
     "A bilinear fetch of the reference header at a texel center equals the point fetch in every "
-    "mode "
-    "where the blend and the point decode share a rule",
+    "format, sign mode and number mode",
     "[gpu]") {
   // Each format has a texture of 8 by 8 view elements of random bits. A fetch at the center of a
   // texel gives the first tap of each axis the full weight.
@@ -540,9 +539,6 @@ REX_TEST_CASE(
     const u32 height = kUnits << row.unit_shift_y;
     for (u32 sign = 0; sign < 4; ++sign) {
       for (u32 number_mode = 0; number_mode < 2; ++number_mode) {
-        if (rex::test::HasOwnPointRule(row, sign, number_mode)) {
-          continue;
-        }
         for (u32 texel = 0; texel < kTexelsPerMode; ++texel) {
           const u32 x = GetCoordinate(next() % width, 32);
           const u32 y = GetCoordinate(next() % height, 32);
@@ -574,6 +570,6 @@ REX_TEST_CASE(
     }
   }
   INFO(report);
-  CHECK(fetches.size() > size_t{2} * 50 * 6 * kTexelsPerMode);
+  CHECK(fetches.size() > size_t{2} * 50 * 8 * kTexelsPerMode);
   CHECK(matched * 2 == fetches.size());
 }

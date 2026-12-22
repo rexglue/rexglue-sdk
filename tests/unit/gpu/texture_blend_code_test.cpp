@@ -140,19 +140,26 @@ void ScoreRecords(std::string_view name, std::string_view columns, size_t result
   }
 }
 
-using Blender = fetch::BilinearBlendCodeEmitter<CPUCodeEmitter>;
+using Blender = fetch::TapBlendCodeEmitter<CPUCodeEmitter>;
+/** The steps of a point fetch, the blend of one tap. */
+using PointFetch = fetch::TapBlendCodeEmitter<CPUCodeEmitter, 1>;
 
-/** The blend of a bilinear fetch of a format by BilinearBlendCodeEmitter. */
-std::array<u32, 4> BlendFormat(CPUCodeEmitter& e, u32 format, const Blender::Taps& taps,
-                               std::span<const u32, 4> positions, std::span<const u32, 4> signs,
-                               u32 number_mode, u32 border_color = 0, u32 force_alpha = 0) {
-  const fetch::TextureFormatRow& row = fetch::kTextureFormatRows[format];
+/** The fields of components x to w of a row. */
+std::array<Blender::ChannelField, 4> GetFields(const fetch::TextureFormatRow& row) {
   std::array<Blender::ChannelField, 4> fields;
   for (size_t component = 0; component < 4; ++component) {
     const fetch::TextureFormatChannel& channel = row.components[component];
     fields[component] = {channel.word, channel.offset, channel.width, channel.grid};
   }
-  return Blender(e).Blend(row.decode_class, taps, positions, fields,
+  return fields;
+}
+
+/** The blend of a bilinear fetch of a format by TapBlendCodeEmitter. */
+std::array<u32, 4> BlendFormat(CPUCodeEmitter& e, u32 format, const Blender::Taps& taps,
+                               std::span<const u32, 4> positions, std::span<const u32, 4> signs,
+                               u32 number_mode, u32 border_color = 0, u32 force_alpha = 0) {
+  const fetch::TextureFormatRow& row = fetch::kTextureFormatRows[format];
+  return Blender(e).Blend(row.decode_class, taps, positions, GetFields(row),
                           static_cast<u32>(row.gamma_curve), signs, number_mode, border_color,
                           force_alpha);
 }
@@ -187,6 +194,16 @@ std::array<u32, 4> FetchBilinear8x8(CPUCodeEmitter& e, std::span<const u32> texe
                      border_color, force_alpha);
 }
 
+/** The point fetch of a texel or of the unit that holds it. */
+std::array<u32, 4> DecodeFormat(CPUCodeEmitter& e, u32 format, const std::array<u32, 4>& words,
+                                u32 position, std::span<const u32, 4> signs, u32 number_mode) {
+  const fetch::TextureFormatRow& row = fetch::kTextureFormatRows[format];
+  const PointFetch::Taps taps = {{words}, {0}, {4096}};
+  const std::array<u32, 1> positions = {position};
+  return PointFetch(e).Blend(row.decode_class, taps, positions, GetFields(row),
+                             static_cast<u32>(row.gamma_curve), signs, number_mode, 0, 0);
+}
+
 /** The point fetch of an 8 by 8 8_8_8_8 texture at unnormalized coordinates, with no swizzle. */
 std::array<u32, 4> FetchPoint8x8(CPUCodeEmitter& e, std::span<const u32> texels, u32 x, u32 y,
                                  u32 clamp_mode, u32 border_color, u32 force_alpha) {
@@ -201,40 +218,18 @@ std::array<u32, 4> FetchPoint8x8(CPUCodeEmitter& e, std::span<const u32> texels,
     indices[axis] = texel.index;
     is_borders[axis] = texel.is_border;
   }
-  const fetch::TextureFormatRow& row =
-      fetch::kTextureFormatRows[static_cast<u32>(rex::xenos::TextureFormat::k_8_8_8_8)];
-  using Decoder = fetch::TexelDecodeCodeEmitter<CPUCodeEmitter>;
-  std::array<Decoder::ChannelField, 4> fields;
-  for (size_t component = 0; component < 4; ++component) {
-    const fetch::TextureFormatChannel& channel = row.components[component];
-    fields[component] = {channel.word, channel.offset, channel.width, channel.grid};
-  }
   const std::array<u32, 4> words = {texels[size_t{indices[1]} * 8 + indices[0]], 0, 0, 0};
   const std::array<u32, 4> signs = {0, 0, 0, 0};
-  Decoder decoder(e);
-  const std::array<u32, 4> decoded = decoder.Decode(row.decode_class, words, fields,
-                                                    static_cast<u32>(row.gamma_curve), 0, signs, 0);
+  const std::array<u32, 4> decoded =
+      DecodeFormat(e, static_cast<u32>(rex::xenos::TextureFormat::k_8_8_8_8), words, 0, signs, 0);
   const u32 is_border = e.Logical(rex::gpu::alu::BoolOp::kOr, is_borders[0], is_borders[1]);
   const std::array<u32, 4> swizzle = {0, 1, 2, 3};
-  return decoder.Result(decoded, is_border, border_color, force_alpha, 0, swizzle);
-}
-
-/** The point decode of a texel or of the unit that holds it. */
-std::array<u32, 4> DecodeFormat(CPUCodeEmitter& e, u32 format, const std::array<u32, 4>& words,
-                                u32 position, std::span<const u32, 4> signs, u32 number_mode) {
-  using Decoder = fetch::TexelDecodeCodeEmitter<CPUCodeEmitter>;
-  const fetch::TextureFormatRow& row = fetch::kTextureFormatRows[format];
-  std::array<Decoder::ChannelField, 4> fields;
-  for (size_t component = 0; component < 4; ++component) {
-    const fetch::TextureFormatChannel& channel = row.components[component];
-    fields[component] = {channel.word, channel.offset, channel.width, channel.grid};
-  }
-  return Decoder(e).Decode(row.decode_class, words, fields, static_cast<u32>(row.gamma_curve),
-                           position, signs, number_mode);
+  return fetch::TexelDecodeCodeEmitter(e).Result(decoded, is_border, border_color, force_alpha, 0,
+                                                 swizzle);
 }
 
 /**
- * Returns a function that blends the taps of a T-FILTER record by BilinearBlendCodeEmitter, in
+ * Returns a function that blends the taps of a T-FILTER record by TapBlendCodeEmitter, in
  * sign mode 0, for the format of a texture of 32 bit texels or the one of 64 bit texels.
  */
 auto MakeFormatBlend(rex::xenos::TextureFormat format, rex::xenos::TextureFormat wide_format) {
@@ -400,61 +395,12 @@ REX_TEST_CASE(
                });
 }
 
-REX_TEST_CASE(
-    "The 8 bit lane blend steps give the point decode of channels of 1 to 8 bits for equal taps "
-    "and for a tap of the full weight",
-    "[gpu]") {
+REX_TEST_CASE("The 8 bit lane blend steps keep the fraction of a blend below 0", "[gpu]") {
+  // -128 and 127 at half weight each is -1/2, which reads -65/16384.
   CPUCodeEmitter e;
-  const std::array<u32, 4> weights = {1000, 1500, 96, 1500};
-  const std::array<u32, 4> full_weight = {4096, 0, 0, 0};
-  fetch::LaneBlendCodeEmitter lanes(e);
-  for (const u32 width : {1u, 4u, 5u, 6u, 8u}) {
-    const u32 grid = width == 4 ? 8 : width;
-    for (u32 sign = 0; sign < 3; ++sign) {
-      for (u32 number_mode = 0; number_mode < 2; ++number_mode) {
-        for (u32 code = 0; code < u32{1} << width; ++code) {
-          CAPTURE(width, sign, number_mode, code);
-          const u32 operand = lanes.Lane8Operand(code, width, sign, number_mode);
-          const u32 other = lanes.Lane8Operand(0, width, sign, number_mode);
-          const std::array<u32, 4> equal = {operand, operand, operand, operand};
-          const std::array<u32, 4> first = {operand, other, other, other};
-          const u32 point =
-              fetch::TexelDecodeCodeEmitter(e).Fixed(code, width, grid, sign, number_mode);
-          for (u32 component = 0; component < 2; ++component) {
-            CHECK(lanes.Lane8(equal, weights, component, width, sign, number_mode) == point);
-            CHECK(lanes.Lane8(first, full_weight, component, width, sign, number_mode) == point);
-          }
-        }
-      }
-    }
-  }
-  // A blend below 0. -128 and 127 at half weight each is -1/2, which reads -65/16384.
   const std::array<u32, 2> taps = {UINT32_C(0xFFFFFF80), 127};
   const std::array<u32, 2> halves = {2048, 2048};
-  CHECK(lanes.Lane8(taps, halves, 0, 8, 1, 0) == UINT32_C(0xBB820000));
-  CHECK(!e.IsMisused());
-}
-
-REX_TEST_CASE("The 16 bit lane blend steps give the point decode of 16 bit channels for equal taps",
-              "[gpu]") {
-  CPUCodeEmitter e;
-  const std::array<u32, 4> weights = {1000, 1500, 96, 1500};
-  fetch::LaneBlendCodeEmitter lanes(e);
-  for (u32 high = 0; high < 0x10000; high += 0x100) {
-    for (const u32 low : {0u, 1u, 0x7Fu, 0x80u, 0xFFu}) {
-      const u32 code = high | low;
-      for (u32 sign = 0; sign < 3; ++sign) {
-        for (u32 number_mode = 0; number_mode < 2; ++number_mode) {
-          CAPTURE(code, sign, number_mode);
-          const u32 operand = lanes.Lane16Operand(code, 16, sign, number_mode);
-          const std::array<u32, 4> equal = {operand, operand, operand, operand};
-          const u32 point = fetch::TexelDecodeCodeEmitter(e).FixedWide(code, 16, sign, number_mode);
-          CHECK(lanes.Lane16(equal, weights, 0, 16, sign, number_mode) == point);
-          CHECK(lanes.Lane16(equal, weights, 1, 16, sign, number_mode) == point);
-        }
-      }
-    }
-  }
+  CHECK(fetch::LaneBlendCodeEmitter(e).Lane8(taps, halves, 0, 8, 1, 0) == UINT32_C(0xBB820000));
   CHECK(!e.IsMisused());
 }
 
@@ -704,7 +650,7 @@ REX_TEST_CASE("T-BLENDFLOAT the bilinear blend steps give the console's fetches 
 }
 
 REX_TEST_CASE(
-    "T-BLEND8 and T-BLEND16 the decode steps give the console's point fetches of the block formats "
+    "T-BLEND8 and T-BLEND16 the point fetch steps give the console's fetches of the block formats "
     "in the gamma sign mode",
     "[gpu]") {
   ScoreBlendRecords("T-BLEND8", false);
@@ -712,9 +658,8 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE(
-    "The bilinear blend steps give the point decode for four taps of one texel and for a tap of "
-    "the "
-    "full weight in every mode where the blend and the point decode share a rule",
+    "The bilinear blend steps give the point fetch for four taps of one texel and for a tap of the "
+    "full weight",
     "[gpu]") {
   CPUCodeEmitter e;
   u32 state = 0x2545F491;
@@ -737,16 +682,9 @@ REX_TEST_CASE(
     const bool is_block = decode_class == kDXT1 || decode_class == kDXT3 || decode_class == kDXT5 ||
                           decode_class == kDXN || decode_class == kDXT3A ||
                           decode_class == kDXT5A || decode_class == kCTX1;
-    std::array<Blender::ChannelField, 4> fields;
-    for (size_t component = 0; component < 4; ++component) {
-      const fetch::TextureFormatChannel& channel = row.components[component];
-      fields[component] = {channel.word, channel.offset, channel.width, channel.grid};
-    }
-    for (u32 sign = 0; sign < 4; ++sign) {
+    // The last pass gives each component a sign mode of its own.
+    for (u32 sign = 0; sign < 5; ++sign) {
       for (u32 number_mode = 0; number_mode < 2; ++number_mode) {
-        if (rex::test::HasOwnPointRule(row, sign, number_mode)) {
-          continue;
-        }
         for (u32 sample = 0; sample < 32; ++sample) {
           CAPTURE(sign, number_mode, sample);
           const std::array<u32, 4> words = {next(), next(), next(), next()};
@@ -754,10 +692,14 @@ REX_TEST_CASE(
                                         : fetch::TexelDecodeCodeEmitter(e).PositionOffset(
                                               next() & ((u32{1} << row.unit_shift_x) - 1),
                                               row.position_shift, row.position_flip);
-          const std::array<u32, 4> signs = {sign, sign, sign, sign};
-          const std::array<u32, 4> point = fetch::TexelDecodeCodeEmitter(e).Decode(
-              decode_class, words, fields, static_cast<u32>(row.gamma_curve), position, signs,
-              number_mode);
+          std::array<u32, 4> signs = {sign, sign, sign, sign};
+          if (sign == 4) {
+            for (u32& component_sign : signs) {
+              component_sign = next() & 3;
+            }
+          }
+          const std::array<u32, 4> point =
+              DecodeFormat(e, format, words, position, signs, number_mode);
           const std::array<u32, 4> positions = {position, position, position, position};
 
           Blender::Taps equal;

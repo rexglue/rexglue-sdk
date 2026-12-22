@@ -26,7 +26,6 @@
 #include <rex/types.h>
 
 #include "console_records.h"
-#include "xenos/shader/texture_format_row.h"
 
 namespace rex::test {
 
@@ -113,36 +112,6 @@ inline std::vector<std::vector<u32>> ReadBlendTextures(const ConsoleRecords& rec
   }
   REQUIRE(!textures.empty());
   return textures;
-}
-
-/**
- * True for a mode where a bilinear fetch of four equal texels differs from the point fetch of the
- * texel, because the blend and the point decode have different rules.
- */
-inline bool HasOwnPointRule(const gpu::fetch::TextureFormatRow& row, u32 sign, u32 number_mode) {
-  using gpu::fetch::TextureDecodeClass;
-  const bool is_gamma = sign == 3;
-  switch (row.decode_class) {
-    case TextureDecodeClass::kFixed:
-      return is_gamma && number_mode &&
-             (row.components[0].grid > 8 ||
-              row.gamma_curve == gpu::fetch::TextureGammaCurve::kUnit16);
-    case TextureDecodeClass::kDXN:
-    case TextureDecodeClass::kDXT5A:
-    case TextureDecodeClass::kCTX1:
-      return !is_gamma && (number_mode || sign == 2);
-    case TextureDecodeClass::kFixed24:
-    case TextureDecodeClass::kFixed32:
-      return is_gamma;
-    case TextureDecodeClass::kExpand:
-      return is_gamma || !number_mode;
-    case TextureDecodeClass::kFixedQuotient:
-      return is_gamma && !number_mode;
-    case TextureDecodeClass::kDepthFloat:
-      return is_gamma;
-    default:
-      return false;
-  }
 }
 
 }  // namespace rex::test

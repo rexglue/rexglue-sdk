@@ -1,5 +1,6 @@
 #include "shadergen/hlsl_texture_tap.h"
 
+#include <algorithm>
 #include <array>
 #include <deque>
 #include <format>
@@ -153,24 +154,6 @@ class GammaCalls {
   Emitter& e_;
 };
 
-/** The 8 bit rule and the 32nds rule as calls of the functions RenderRuleFunctions writes. */
-class RuleCalls {
- public:
-  explicit RuleCalls(Emitter& emitter) : e_(emitter) {}
-
-  Value Fixed(Value channel, Value width, Value grid, Value sign, Value number_mode) {
-    const std::array<Value, 5> arguments = {channel, width, grid, sign, number_mode};
-    return e_.Call("rexDecodeFixed", arguments);
-  }
-  Value Interpolated(Value value, Value sign, Value number_mode) {
-    const std::array<Value, 3> arguments = {value, sign, number_mode};
-    return e_.Call("rexDecodeInterpolated", arguments);
-  }
-
- private:
-  Emitter& e_;
-};
-
 /** The function of one gamma curve of TextureGammaCodeEmitter. */
 template <typename Emit>
 std::string RenderGammaFunction(std::string_view signature, const Emit& emit) {
@@ -204,97 +187,302 @@ std::string RenderGammaFunctions() {
   return out;
 }
 
-/** The functions of the 8 bit rule and the 32nds rule that the component functions of the block
- * classes call. */
-std::string RenderRuleFunctions() {
-  using Decoder = fetch::TexelDecodeCodeEmitter<Emitter>;
-  std::string fixed_lines;
-  Emitter fixed_emitter(fixed_lines);
-  const Value fixed_result = Decoder(fixed_emitter)
-                                 .Fixed(Value("channel"), Value("width"), Value("grid"),
-                                        Value("sign"), Value("numberMode"));
-  std::string interpolated_lines;
-  Emitter interpolated_emitter(interpolated_lines);
-  const Value interpolated_result =
-      Decoder(interpolated_emitter)
-          .Interpolated(Value("value"), Value("sign"), Value("numberMode"));
-  return std::format(
-      "\nuint rexDecodeFixed(uint channel, uint width, uint grid, uint sign, uint numberMode)\n"
-      "{{\n"
-      "{}"
-      "\treturn {};\n"
-      "}}\n"
-      "\nuint rexDecodeInterpolated(uint value, uint sign, uint numberMode)\n"
-      "{{\n"
-      "{}"
-      "\treturn {};\n"
-      "}}\n",
-      fixed_lines, fixed_result, interpolated_lines, interpolated_result);
-}
+/** The blends of TapBlendCodeEmitter as calls of the functions RenderBlendFunctions writes. */
+class BlendCalls {
+ public:
+  explicit BlendCalls(Emitter& emitter) : e_(emitter) {}
 
-/** The name of the component function of a decode class, rexDecodeComponent and the class. */
-std::string GetComponentFunctionName(const DecodeFunction& function) {
-  constexpr std::string_view kTexelPrefix = "rexDecodeTexel";
-  return std::format("rexDecodeComponent{}", function.name.substr(kTexelPrefix.size()));
-}
+  Value Lane8Operand(Value channel, Value width, Value sign, Value number_mode) {
+    const std::array<Value, 4> arguments = {channel, width, sign, number_mode};
+    return e_.Call("rexGetLane8Operand", arguments);
+  }
+  Value Lane8(std::span<const Value> operands, std::span<const Value> weights, Value component,
+              Value width, Value sign, Value number_mode) {
+    const std::string operand = GetVector(operands);
+    const std::string weight = GetVector(weights);
+    const std::array<Value, 6> arguments = {operand, weight, component, width, sign, number_mode};
+    return e_.Call("rexBlendLane8", arguments);
+  }
+  Value Lane16Operand(Value code, Value width, Value sign, Value number_mode) {
+    const std::array<Value, 4> arguments = {code, width, sign, number_mode};
+    return e_.Call("rexGetLane16Operand", arguments);
+  }
+  Value Lane16(std::span<const Value> operands, std::span<const Value> weights, Value component,
+               Value width, Value sign, Value number_mode) {
+    const std::string operand = GetVector(operands);
+    const std::string weight = GetVector(weights);
+    const std::array<Value, 6> arguments = {operand, weight, component, width, sign, number_mode};
+    return e_.Call("rexBlendLane16", arguments);
+  }
+  Value Lane32(std::span<const Value> operands, std::span<const Value> weights, Value width,
+               Value sign, Value integer_bits, Value number_mode) {
+    const std::string operand = GetVector(operands);
+    const std::string weight = GetVector(weights);
+    const std::array<Value, 6> arguments = {operand, weight,       width,
+                                            sign,    integer_bits, number_mode};
+    return e_.Call("rexBlendLane32", arguments);
+  }
+  Value Sum(std::span<const Value> operands, std::span<const Value> weights) {
+    const std::string operand = GetVector(operands);
+    const std::string weight = GetVector(weights);
+    const std::array<Value, 2> arguments = {operand, weight};
+    return e_.Call("rexBlendSum", arguments);
+  }
+  Value Bytes(std::span<const Value> words, std::span<const Value> weights) {
+    const std::string word = GetVector(words);
+    const std::string weight = GetVector(weights);
+    const std::array<Value, 2> arguments = {word, weight};
+    return e_.Call("rexBlendBytes", arguments);
+  }
 
-/** The function that decodes one component of a texel of a format of a decode class. */
-std::string RenderDecodeComponent(const DecodeFunction& function) {
+ private:
+  /** A uint4 of the values, with 0 for the taps that a point fetch has not. */
+  static std::string GetVector(std::span<const Value> values) {
+    std::array<Value, 4> components = {"0u", "0u", "0u", "0u"};
+    std::ranges::copy(values, components.begin());
+    return std::format("uint4({}, {}, {}, {})", components[0], components[1], components[2],
+                       components[3]);
+  }
+
+  Emitter& e_;
+};
+
+/** The conversion of a blend as a call of the function RenderBlendFunctions writes. */
+class ConversionCalls {
+ public:
+  explicit ConversionCalls(Emitter& emitter) : e_(emitter) {}
+
+  Value Convert(Value blend, Value fraction_bits, Value width, Value sign, Value number_mode) {
+    const std::array<Value, 5> arguments = {blend, fraction_bits, width, sign, number_mode};
+    return e_.Call("rexConvertBlend", arguments);
+  }
+
+ private:
+  Emitter& e_;
+};
+
+/** The function of one blend of TapBlendCodeEmitter. */
+template <typename Emit>
+std::string RenderBlendFunction(std::string_view signature, const Emit& emit) {
   std::string lines;
   Emitter e(lines);
-  using Decoder = fetch::TexelDecodeCodeEmitter<Emitter, GammaCalls, RuleCalls>;
-  const std::array<Value, 4> words = {"texel.x", "texel.y", "texel.z", "texel.w"};
-  const Decoder::ChannelField field = {Value("word"), Value("offset"), Value("width"),
-                                       Value("grid")};
-  const Value result = Decoder(e).DecodeComponent(
-      function.decode_class, words, field, Value("wWidth"), Value("gammaCurve"),
-      Value("positionOffset"), Value("sign"), Value("numberMode"));
+  const Value result = emit(e);
+  return std::format("\n{}\n{{\n{}\treturn {};\n}}\n", signature, lines, result);
+}
+
+/** The functions of the blends that the blend functions of the decode classes call. */
+std::string RenderBlendFunctions() {
+  static constexpr std::array<Value, 4> kOperands = {"operand.x", "operand.y", "operand.z",
+                                                     "operand.w"};
+  static constexpr std::array<Value, 4> kWords = {"word.x", "word.y", "word.z", "word.w"};
+  static constexpr std::array<Value, 4> kWeights = {"weight.x", "weight.y", "weight.z", "weight.w"};
+  static constexpr u32 kWeightBits = 12;
+  using Lanes = fetch::LaneBlendCodeEmitter<Emitter, GammaCalls, ConversionCalls>;
+  std::string out;
+  out += RenderBlendFunction(
+      "uint rexConvertBlend(uint blend, uint fractionBits, uint width, uint sign, uint "
+      "numberMode)",
+      [](Emitter& e) {
+        return Lanes(e).Convert(Value("blend"), Value("fractionBits"), Value("width"),
+                                Value("sign"), Value("numberMode"));
+      });
+  out += RenderBlendFunction(
+      "uint rexGetLane8Operand(uint channel, uint width, uint sign, uint numberMode)",
+      [](Emitter& e) {
+        return Lanes(e).Lane8Operand(Value("channel"), Value("width"), Value("sign"),
+                                     Value("numberMode"));
+      });
+  out += RenderBlendFunction(
+      "uint rexBlendLane8(uint4 operand, uint4 weight, uint component, uint width, uint sign, "
+      "uint numberMode)",
+      [](Emitter& e) {
+        return Lanes(e).Lane8(kOperands, kWeights, Value("component"), Value("width"),
+                              Value("sign"), Value("numberMode"));
+      });
+  out += RenderBlendFunction(
+      "uint rexGetLane16Operand(uint code, uint width, uint sign, uint numberMode)",
+      [](Emitter& e) {
+        return Lanes(e).Lane16Operand(Value("code"), Value("width"), Value("sign"),
+                                      Value("numberMode"));
+      });
+  out += RenderBlendFunction(
+      "uint rexBlendLane16(uint4 operand, uint4 weight, uint component, uint width, uint sign, "
+      "uint numberMode)",
+      [](Emitter& e) {
+        return Lanes(e).Lane16(kOperands, kWeights, Value("component"), Value("width"),
+                               Value("sign"), Value("numberMode"));
+      });
+  out += RenderBlendFunction(
+      "uint rexBlendLane32(uint4 operand, uint4 weight, uint width, uint sign, uint integerBits, "
+      "uint numberMode)",
+      [](Emitter& e) {
+        return Lanes(e).Lane32(kOperands, kWeights, Value("width"), Value("sign"),
+                               Value("integerBits"), Value("numberMode"));
+      });
+  out += RenderBlendFunction("uint rexBlendSum(uint4 operand, uint4 weight)",
+                             [](Emitter& e) { return Lanes(e).Sum(kOperands, kWeights); });
+  out += RenderBlendFunction("uint rexBlendBytes(uint4 word, uint4 weight)", [](Emitter& e) {
+    return fetch::ByteBlendCodeEmitter(e).Blend(kWords, kWeights, kWeightBits);
+  });
+  return out;
+}
+
+/** The name of a function of a decode class, a prefix and the class. */
+std::string GetClassFunctionName(std::string_view prefix, const DecodeFunction& function) {
+  constexpr std::string_view kTexelPrefix = "rexDecodeTexel";
+  return std::format("{}{}", prefix, function.name.substr(kTexelPrefix.size()));
+}
+
+/** The emitter of the functions of a decode class for a number of taps. */
+template <size_t TapCount>
+using TapBlender = fetch::TapBlendCodeEmitter<Emitter, TapCount, GammaCalls, BlendCalls>;
+
+/** The prefix of the function of one component of a decode class. */
+template <size_t TapCount>
+constexpr std::string_view kComponentPrefix =
+    TapCount == 1 ? "rexDecodeComponent" : "rexBlendComponent";
+
+/** The function that gives one component of the taps of a format of a decode class. */
+template <size_t TapCount>
+std::string RenderComponent(const DecodeFunction& function) {
+  std::string lines;
+  Emitter e(lines);
+  using Blender = TapBlender<TapCount>;
+  typename Blender::Taps taps;
+  std::array<Value, TapCount> offsets;
+  typename Blender::Lanes lanes = {.gamma = Value("gammaLanes"),
+                                   .border = Value("0u"),
+                                   .full_border = Value("0u"),
+                                   .signed_bits = Value("signedBits"),
+                                   .packed_border = Value("0u")};
+  std::string_view tap_parameters;
+  std::string_view border_parameters;
+  if constexpr (TapCount == 1) {
+    taps.texels[0] = {"texel.x", "texel.y", "texel.z", "texel.w"};
+    taps.is_border = {"false"};
+    taps.weights = {"4096u"};
+    offsets = {"positionOffset"};
+    tap_parameters = "uint4 texel, uint positionOffset, ";
+  } else {
+    static constexpr std::array<std::array<std::string_view, 4>, 4> kTexels = {{
+        {"texel0.x", "texel0.y", "texel0.z", "texel0.w"},
+        {"texel1.x", "texel1.y", "texel1.z", "texel1.w"},
+        {"texel2.x", "texel2.y", "texel2.z", "texel2.w"},
+        {"texel3.x", "texel3.y", "texel3.z", "texel3.w"},
+    }};
+    for (size_t tap = 0; tap < 4; ++tap) {
+      taps.texels[tap] = kTexels[tap];
+    }
+    taps.is_border = {"isBorder.x", "isBorder.y", "isBorder.z", "isBorder.w"};
+    taps.weights = {"weight.x", "weight.y", "weight.z", "weight.w"};
+    offsets = {"positionOffset.x", "positionOffset.y", "positionOffset.z", "positionOffset.w"};
+    lanes.border = Value("borderColor");
+    lanes.full_border = Value("fullBorder");
+    lanes.packed_border = Value("packedBorder");
+    tap_parameters =
+        "uint4 texel0, uint4 texel1, uint4 texel2, uint4 texel3, uint4 positionOffset, bool4 "
+        "isBorder, uint4 weight, ";
+    border_parameters = "uint borderColor, uint fullBorder, uint packedBorder, ";
+  }
+  const typename Blender::ChannelField field = {Value("word"), Value("offset"), Value("width"),
+                                                Value("grid")};
+  const typename Blender::Source source = {Value("source"), Value("sign"), Value("isSingle"),
+                                           Value("scaleSign")};
+  const Value result =
+      Blender(e).Component(function.decode_class, taps, offsets, field, Value("gammaCurve"),
+                           Value("component"), source, lanes, Value("numberMode"));
   return std::format(
-      "\nuint {}(uint4 texel, uint word, uint offset, uint width, uint grid, uint wWidth, uint "
-      "gammaCurve, uint positionOffset, uint sign, uint numberMode)\n"
+      "\nuint {}({}uint word, uint offset, uint width, uint grid, uint gammaCurve, uint component, "
+      "uint source, uint sign, bool isSingle, uint scaleSign, uint gammaLanes, uint signedBits, "
+      "{}uint numberMode)\n"
       "{{\n"
       "{}"
       "\treturn {};\n"
       "}}\n",
-      GetComponentFunctionName(function), lines, result);
+      GetClassFunctionName(kComponentPrefix<TapCount>, function), tap_parameters, border_parameters,
+      lines, result);
 }
 
 /**
- * The function that decodes one texel of a format of a decode class. It calls the component
- * function of the class for each component.
+ * The function that gives the four components of the taps of a format of a decode class. It calls
+ * the component function of the class for each component.
  */
-std::string RenderDecodeTexel(const DecodeFunction& function) {
+template <size_t TapCount>
+std::string RenderTexel(const DecodeFunction& function) {
   std::string lines;
   Emitter e(lines);
   std::deque<std::string> names;
   const auto row_value = [&names](u32 index) -> Value {
     return names.emplace_back(std::format("rexTextureFormatRows[format][{}]", index));
   };
-  using Decoder = fetch::TexelDecodeCodeEmitter<Emitter, GammaCalls>;
-  Decoder decoder(e);
-  const Value position_offset = decoder.PositionOffset(
-      Value("position"), row_value(kRowPositionShift), row_value(kRowPositionFlip));
-  const std::string component_function = GetComponentFunctionName(function);
+  fetch::TexelDecodeCodeEmitter decoder(e);
+  std::array<Value, TapCount> positions;
+  if constexpr (TapCount == 1) {
+    positions = {"position"};
+  } else {
+    positions = {"position.x", "position.y", "position.z", "position.w"};
+  }
+  if (!function.is_block) {
+    for (Value& position : positions) {
+      position = decoder.PositionOffset(position, row_value(kRowPositionShift),
+                                        row_value(kRowPositionFlip));
+    }
+  }
+  const std::string component_function = GetClassFunctionName(kComponentPrefix<TapCount>, function);
   constexpr std::array<std::string_view, 4> kSigns = {"sign.x", "sign.y", "sign.z", "sign.w"};
-  const Value w_width = row_value(kRowComponents + 3 * 4 + 2);
   const Value gamma_curve = row_value(kRowGammaCurve);
-  std::array<std::string, 4> calls;
+  using Blender = TapBlender<TapCount>;
+  Blender blender(e);
+  std::array<Value, 4> signs;
+  std::array<typename Blender::ChannelField, 4> fields;
   for (u32 component = 0; component < 4; ++component) {
     const u32 first = kRowComponents + component * 4;
-    const Value offset =
-        decoder.GetComponentOffset(function.decode_class, component, position_offset);
-    calls[component] =
-        std::format("{}(texel, {}, {}, {}, {}, {}, {}, {}, {}, numberMode)", component_function,
-                    row_value(first), row_value(first + 1), row_value(first + 2),
-                    row_value(first + 3), w_width, gamma_curve, offset, kSigns[component]);
+    signs[component] = kSigns[component];
+    fields[component] = {row_value(first), row_value(first + 1), row_value(first + 2),
+                         row_value(first + 3)};
   }
+  const typename Blender::Lanes lanes = blender.GetLanes(function.decode_class, fields, signs,
+                                                         Value("borderColor"), Value("forceAlpha"));
+  std::array<std::string, 4> calls;
+  for (u32 component = 0; component < 4; ++component) {
+    std::array<Value, TapCount> offsets;
+    for (size_t tap = 0; tap < TapCount; ++tap) {
+      offsets[tap] = decoder.GetComponentOffset(function.decode_class, component, positions[tap]);
+    }
+    std::string tap_arguments;
+    std::string border_arguments;
+    if constexpr (TapCount == 1) {
+      tap_arguments = std::format("texel, {}", offsets[0]);
+    } else {
+      tap_arguments =
+          std::format("texel0, texel1, texel2, texel3, uint4({}, {}, {}, {}), isBorder, weight",
+                      offsets[0], offsets[1], offsets[2], offsets[3]);
+      border_arguments =
+          std::format("{}, {}, {}, ", lanes.border, lanes.full_border, lanes.packed_border);
+    }
+    const typename Blender::Source source =
+        blender.GetSource(function.decode_class, component, fields, signs);
+    const typename Blender::ChannelField& field = fields[component];
+    calls[component] =
+        std::format("{}({}, {}, {}, {}, {}, {}, {}u, {}, {}, {}, {}, {}, {}, {}numberMode)",
+                    component_function, tap_arguments, field.word, field.offset, field.width,
+                    field.grid, gamma_curve, component, source.index, source.sign, source.is_single,
+                    source.scale_sign, lanes.gamma, lanes.signed_bits, border_arguments);
+  }
+  constexpr std::string_view kSignature =
+      TapCount == 1
+          ? "(uint4 texel, uint format, uint position, uint4 sign, uint numberMode)"
+          : "(uint4 texel0, uint4 texel1, uint4 texel2, uint4 texel3, uint format, uint4 position, "
+            "bool4 isBorder, uint4 weight, uint4 sign, uint numberMode, uint borderColor, uint "
+            "forceAlpha)";
   return std::format(
-      "\nuint4 {}(uint4 texel, uint format, uint position, uint4 sign, uint numberMode)\n"
+      "\nuint4 {}{}\n"
       "{{\n"
       "{}"
       "\treturn uint4({}, {}, {}, {});\n"
       "}}\n",
-      function.name, lines, calls[0], calls[1], calls[2], calls[3]);
+      GetClassFunctionName(TapCount == 1 ? "rexDecodeTexel" : "rexBlendTexel", function),
+      kSignature, lines, calls[0], calls[1], calls[2], calls[3]);
 }
 
 std::string RenderFetchPoint2D() {
@@ -394,255 +582,6 @@ std::string RenderFetchPoint2D() {
       field_lines, taps("rexGetPointTapUnnormalized"), taps("rexGetPointTap"), unit_lines,
       column_unit.index, row_unit.index, row_value(kRowDecodeClass), cases, lines, result[0],
       result[1], result[2], result[3]);
-}
-
-/** The blends of BilinearBlendCodeEmitter as calls of the functions RenderBlendFunctions writes. */
-class BlendCalls {
- public:
-  explicit BlendCalls(Emitter& emitter) : e_(emitter) {}
-
-  Value Lane8Operand(Value channel, Value width, Value sign, Value number_mode) {
-    const std::array<Value, 4> arguments = {channel, width, sign, number_mode};
-    return e_.Call("rexGetLane8Operand", arguments);
-  }
-  Value Lane8(std::span<const Value, 4> operands, std::span<const Value, 4> weights,
-              Value component, Value width, Value sign, Value number_mode) {
-    const std::string operand = GetVector(operands);
-    const std::string weight = GetVector(weights);
-    const std::array<Value, 6> arguments = {operand, weight, component, width, sign, number_mode};
-    return e_.Call("rexBlendLane8", arguments);
-  }
-  Value Lane16Operand(Value code, Value width, Value sign, Value number_mode) {
-    const std::array<Value, 4> arguments = {code, width, sign, number_mode};
-    return e_.Call("rexGetLane16Operand", arguments);
-  }
-  Value Lane16(std::span<const Value, 4> operands, std::span<const Value, 4> weights,
-               Value component, Value width, Value sign, Value number_mode) {
-    const std::string operand = GetVector(operands);
-    const std::string weight = GetVector(weights);
-    const std::array<Value, 6> arguments = {operand, weight, component, width, sign, number_mode};
-    return e_.Call("rexBlendLane16", arguments);
-  }
-  Value Lane32(std::span<const Value, 4> operands, std::span<const Value, 4> weights, Value width,
-               Value sign, Value integer_bits, Value number_mode) {
-    const std::string operand = GetVector(operands);
-    const std::string weight = GetVector(weights);
-    const std::array<Value, 6> arguments = {operand, weight,       width,
-                                            sign,    integer_bits, number_mode};
-    return e_.Call("rexBlendLane32", arguments);
-  }
-  Value Sum(std::span<const Value, 4> operands, std::span<const Value, 4> weights) {
-    const std::string operand = GetVector(operands);
-    const std::string weight = GetVector(weights);
-    const std::array<Value, 2> arguments = {operand, weight};
-    return e_.Call("rexBlendSum", arguments);
-  }
-  Value Bytes(std::span<const Value, 4> words, std::span<const Value, 4> weights) {
-    const std::string word = GetVector(words);
-    const std::string weight = GetVector(weights);
-    const std::array<Value, 2> arguments = {word, weight};
-    return e_.Call("rexBlendBytes", arguments);
-  }
-
- private:
-  static std::string GetVector(std::span<const Value, 4> values) {
-    return std::format("uint4({}, {}, {}, {})", values[0], values[1], values[2], values[3]);
-  }
-
-  Emitter& e_;
-};
-
-/** The conversion of a blend as a call of the function RenderBlendFunctions writes. */
-class ConversionCalls {
- public:
-  explicit ConversionCalls(Emitter& emitter) : e_(emitter) {}
-
-  Value Convert(Value blend, Value fraction_bits, Value width, Value sign, Value number_mode) {
-    const std::array<Value, 5> arguments = {blend, fraction_bits, width, sign, number_mode};
-    return e_.Call("rexConvertBlend", arguments);
-  }
-
- private:
-  Emitter& e_;
-};
-
-/** The function of one blend of BilinearBlendCodeEmitter. */
-template <typename Emit>
-std::string RenderBlendFunction(std::string_view signature, const Emit& emit) {
-  std::string lines;
-  Emitter e(lines);
-  const Value result = emit(e);
-  return std::format("\n{}\n{{\n{}\treturn {};\n}}\n", signature, lines, result);
-}
-
-/** The functions of the blends that the blend functions of the decode classes call. */
-std::string RenderBlendFunctions() {
-  static constexpr std::array<Value, 4> kOperands = {"operand.x", "operand.y", "operand.z",
-                                                     "operand.w"};
-  static constexpr std::array<Value, 4> kWords = {"word.x", "word.y", "word.z", "word.w"};
-  static constexpr std::array<Value, 4> kWeights = {"weight.x", "weight.y", "weight.z", "weight.w"};
-  static constexpr u32 kWeightBits = 12;
-  using Lanes = fetch::LaneBlendCodeEmitter<Emitter, GammaCalls, ConversionCalls>;
-  std::string out;
-  out += RenderBlendFunction(
-      "uint rexConvertBlend(uint blend, uint fractionBits, uint width, uint sign, uint "
-      "numberMode)",
-      [](Emitter& e) {
-        return Lanes(e).Convert(Value("blend"), Value("fractionBits"), Value("width"),
-                                Value("sign"), Value("numberMode"));
-      });
-  out += RenderBlendFunction(
-      "uint rexGetLane8Operand(uint channel, uint width, uint sign, uint numberMode)",
-      [](Emitter& e) {
-        return Lanes(e).Lane8Operand(Value("channel"), Value("width"), Value("sign"),
-                                     Value("numberMode"));
-      });
-  out += RenderBlendFunction(
-      "uint rexBlendLane8(uint4 operand, uint4 weight, uint component, uint width, uint sign, "
-      "uint numberMode)",
-      [](Emitter& e) {
-        return Lanes(e).Lane8(kOperands, kWeights, Value("component"), Value("width"),
-                              Value("sign"), Value("numberMode"));
-      });
-  out += RenderBlendFunction(
-      "uint rexGetLane16Operand(uint code, uint width, uint sign, uint numberMode)",
-      [](Emitter& e) {
-        return Lanes(e).Lane16Operand(Value("code"), Value("width"), Value("sign"),
-                                      Value("numberMode"));
-      });
-  out += RenderBlendFunction(
-      "uint rexBlendLane16(uint4 operand, uint4 weight, uint component, uint width, uint sign, "
-      "uint numberMode)",
-      [](Emitter& e) {
-        return Lanes(e).Lane16(kOperands, kWeights, Value("component"), Value("width"),
-                               Value("sign"), Value("numberMode"));
-      });
-  out += RenderBlendFunction(
-      "uint rexBlendLane32(uint4 operand, uint4 weight, uint width, uint sign, uint integerBits, "
-      "uint numberMode)",
-      [](Emitter& e) {
-        return Lanes(e).Lane32(kOperands, kWeights, Value("width"), Value("sign"),
-                               Value("integerBits"), Value("numberMode"));
-      });
-  out += RenderBlendFunction("uint rexBlendSum(uint4 operand, uint4 weight)",
-                             [](Emitter& e) { return Lanes(e).Sum(kOperands, kWeights); });
-  out += RenderBlendFunction("uint rexBlendBytes(uint4 word, uint4 weight)", [](Emitter& e) {
-    return fetch::ByteBlendCodeEmitter(e).Blend(kWords, kWeights, kWeightBits);
-  });
-  return out;
-}
-
-/** The name of a function of a decode class, a prefix and the class. */
-std::string GetClassFunctionName(std::string_view prefix, const DecodeFunction& function) {
-  constexpr std::string_view kTexelPrefix = "rexDecodeTexel";
-  return std::format("{}{}", prefix, function.name.substr(kTexelPrefix.size()));
-}
-
-/** The function that blends one component of the taps of a format of a decode class. */
-std::string RenderBlendComponent(const DecodeFunction& function) {
-  std::string lines;
-  Emitter e(lines);
-  using Blender = fetch::BilinearBlendCodeEmitter<Emitter, GammaCalls, BlendCalls>;
-  Blender::Taps taps;
-  static constexpr std::array<std::array<std::string_view, 4>, 4> kTexels = {{
-      {"texel0.x", "texel0.y", "texel0.z", "texel0.w"},
-      {"texel1.x", "texel1.y", "texel1.z", "texel1.w"},
-      {"texel2.x", "texel2.y", "texel2.z", "texel2.w"},
-      {"texel3.x", "texel3.y", "texel3.z", "texel3.w"},
-  }};
-  for (size_t tap = 0; tap < 4; ++tap) {
-    taps.texels[tap] = kTexels[tap];
-  }
-  taps.is_border = {"isBorder.x", "isBorder.y", "isBorder.z", "isBorder.w"};
-  taps.weights = {"weight.x", "weight.y", "weight.z", "weight.w"};
-  const std::array<Value, 4> offsets = {"positionOffset.x", "positionOffset.y", "positionOffset.z",
-                                        "positionOffset.w"};
-  const Blender::ChannelField field = {Value("word"), Value("offset"), Value("width"),
-                                       Value("grid")};
-  const Blender::Source source = {Value("source"), Value("sign"), Value("isSingle"),
-                                  Value("scaleSign")};
-  const Blender::Lanes lanes = {Value("gammaLanes"), Value("borderColor"), Value("fullBorder"),
-                                Value("signedBits"), Value("packedBorder")};
-  const Value result =
-      Blender(e).Component(function.decode_class, taps, offsets, field, Value("gammaCurve"),
-                           Value("component"), source, lanes, Value("numberMode"));
-  return std::format(
-      "\nuint {}(uint4 texel0, uint4 texel1, uint4 texel2, uint4 texel3, uint4 positionOffset, "
-      "bool4 isBorder, uint4 weight, uint word, uint offset, uint width, uint grid, uint "
-      "gammaCurve, uint component, uint source, uint sign, bool isSingle, uint scaleSign, uint "
-      "gammaLanes, uint borderColor, uint fullBorder, uint signedBits, uint packedBorder, uint "
-      "numberMode)\n"
-      "{{\n"
-      "{}"
-      "\treturn {};\n"
-      "}}\n",
-      GetClassFunctionName("rexBlendComponent", function), lines, result);
-}
-
-/**
- * The function that blends the taps of a format of a decode class. It calls the component
- * function of the class for each component.
- */
-std::string RenderBlendTexel(const DecodeFunction& function) {
-  std::string lines;
-  Emitter e(lines);
-  std::deque<std::string> names;
-  const auto row_value = [&names](u32 index) -> Value {
-    return names.emplace_back(std::format("rexTextureFormatRows[format][{}]", index));
-  };
-  using Decoder = fetch::TexelDecodeCodeEmitter<Emitter, GammaCalls>;
-  Decoder decoder(e);
-  static constexpr std::array<std::string_view, 4> kPositions = {"position.x", "position.y",
-                                                                 "position.z", "position.w"};
-  std::array<Value, 4> positions;
-  for (size_t tap = 0; tap < 4; ++tap) {
-    positions[tap] = function.is_block
-                         ? Value(kPositions[tap])
-                         : decoder.PositionOffset(kPositions[tap], row_value(kRowPositionShift),
-                                                  row_value(kRowPositionFlip));
-  }
-  const std::string component_function = GetClassFunctionName("rexBlendComponent", function);
-  constexpr std::array<std::string_view, 4> kSigns = {"sign.x", "sign.y", "sign.z", "sign.w"};
-  const Value gamma_curve = row_value(kRowGammaCurve);
-  using Blender = fetch::BilinearBlendCodeEmitter<Emitter, GammaCalls, BlendCalls>;
-  Blender blender(e);
-  std::array<Value, 4> signs;
-  std::array<Blender::ChannelField, 4> fields;
-  for (u32 component = 0; component < 4; ++component) {
-    const u32 first = kRowComponents + component * 4;
-    signs[component] = kSigns[component];
-    fields[component] = {row_value(first), row_value(first + 1), row_value(first + 2),
-                         row_value(first + 3)};
-  }
-  const Blender::Lanes lanes = blender.GetLanes(function.decode_class, fields, signs,
-                                                Value("borderColor"), Value("forceAlpha"));
-  std::array<std::string, 4> calls;
-  for (u32 component = 0; component < 4; ++component) {
-    std::array<Value, 4> offsets;
-    for (size_t tap = 0; tap < 4; ++tap) {
-      offsets[tap] = decoder.GetComponentOffset(function.decode_class, component, positions[tap]);
-    }
-    const Blender::Source source =
-        blender.GetSource(function.decode_class, component, fields, signs);
-    const Blender::ChannelField& field = fields[component];
-    calls[component] = std::format(
-        "{}(texel0, texel1, texel2, texel3, uint4({}, {}, {}, {}), isBorder, weight, {}, {}, {}, "
-        "{}, {}, {}u, {}, {}, {}, {}, {}, {}, {}, {}, {}, numberMode)",
-        component_function, offsets[0], offsets[1], offsets[2], offsets[3], field.word,
-        field.offset, field.width, field.grid, gamma_curve, component, source.index, source.sign,
-        source.is_single, source.scale_sign, lanes.gamma, lanes.border, lanes.full_border,
-        lanes.signed_bits, lanes.packed_border);
-  }
-  return std::format(
-      "\nuint4 {}(uint4 texel0, uint4 texel1, uint4 texel2, uint4 texel3, uint format, uint4 "
-      "position, bool4 isBorder, uint4 weight, uint4 sign, uint numberMode, uint borderColor, uint "
-      "forceAlpha)\n"
-      "{{\n"
-      "{}"
-      "\treturn uint4({}, {}, {}, {});\n"
-      "}}\n",
-      GetClassFunctionName("rexBlendTexel", function), lines, calls[0], calls[1], calls[2],
-      calls[3]);
 }
 
 std::string RenderFetchBilinear2D() {
@@ -780,16 +719,15 @@ std::string RenderTextureTapFunctions() {
   out += RenderPointTap("rexGetPointTap", false);
   out += RenderPointTap("rexGetPointTapUnnormalized", true);
   out += RenderGammaFunctions();
-  out += RenderRuleFunctions();
-  for (const DecodeFunction& function : kDecodeFunctions) {
-    out += RenderDecodeComponent(function);
-    out += RenderDecodeTexel(function);
-  }
-  out += RenderFetchPoint2D();
   out += RenderBlendFunctions();
   for (const DecodeFunction& function : kDecodeFunctions) {
-    out += RenderBlendComponent(function);
-    out += RenderBlendTexel(function);
+    out += RenderComponent<1>(function);
+    out += RenderTexel<1>(function);
+  }
+  out += RenderFetchPoint2D();
+  for (const DecodeFunction& function : kDecodeFunctions) {
+    out += RenderComponent<4>(function);
+    out += RenderTexel<4>(function);
   }
   out += RenderFetchBilinear2D();
   out += "\n#endif\n";

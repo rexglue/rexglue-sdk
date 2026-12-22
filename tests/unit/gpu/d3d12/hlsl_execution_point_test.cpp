@@ -250,7 +250,7 @@ REX_TEST_CASE(
     "[gpu]") {
   constexpr std::string_view kIssues[] = {
       "T-BIASED",    "T-INTEGER", "T-WIDEGRID", "T-REPEAT", "T-RGRG",   "T-EXPAND", "T-HALF",
-      "T-SIGNFLOAT", "T-EXPADD",  "T-EXPSWZ",   "T-FRAC8",  "T-NOHOST", "T-FRAC4",
+      "T-SIGNFLOAT", "T-EXPADD",  "T-EXPSWZ",   "T-FRAC8",  "T-NOHOST", "T-FRAC4",  "T-POINT",
   };
   CheckIssues(kIssues);
 }
@@ -272,6 +272,6 @@ REX_TEST_CASE(
 
 REX_TEST_CASE("The point fetch of the reference header equals the console for the block issues",
               "[gpu]") {
-  constexpr std::string_view kIssues[] = {"T-DXT1", "T-DXT3A", "T-DXT5A", "T-DXN"};
+  constexpr std::string_view kIssues[] = {"T-DXT1", "T-DXT3A", "T-DXT5A", "T-DXN", "T-POINTBLOCK"};
   CheckIssues(kIssues);
 }
