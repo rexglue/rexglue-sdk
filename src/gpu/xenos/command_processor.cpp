@@ -1052,8 +1052,6 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
   if (graphics_system_) {
     graphics_system_->NotifySwap();
   }
-
-  ++counter_;
   return true;
 }
 
@@ -1286,7 +1284,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_SHD(memory::RingBuffer* re
   WriteRegister(std::to_underlying(xenos::Register::VGT_EVENT_INITIATOR), initiator & 0x3F);
   u32 data_value;
   if ((initiator >> 31) & 0x1) {
-    data_value = counter_;
+    data_value = static_cast<u32>(Clock::QueryGuestTickCount() * kGPUClocksPerGuestTick);
   } else {
     data_value = value;
   }

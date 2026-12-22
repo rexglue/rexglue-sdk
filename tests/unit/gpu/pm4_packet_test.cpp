@@ -16,6 +16,8 @@
 #include <thread>
 #include <vector>
 
+#include <rex/chrono.h>
+#include <rex/utility.h>
 #include <rex/xenos/packet.h>
 
 #include "fake_driver_context.h"
@@ -184,4 +186,45 @@ REX_TEST_CASE_METHOD(Fixture, "A stop during WAIT_REG_MEM runs no later packet",
   CHECK(GetNative(memory, after_wait) != kAfter);
   CHECK(GetNative(memory, after_indirect) != kAfter);
   driver.Shutdown();
+}
+
+REX_TEST_CASE_METHOD(Fixture, "EVENT_WRITE_SHD stores the GPU clock for the counter bit", "[gpu]") {
+  // GPUINITIATOR_CACHE_FLUSH_AND_INV_EVENT with the counter bit.
+  constexpr rex::u32 kInitiator = 22 | 0x80000000;
+  const rex::u64 frequency = rex::Clock::GetGuestTickFrequency();
+  const rex::f64 scalar = rex::Clock::GetGuestTimeScalar();
+  const rex::ScopeGuard restore_clock([frequency, scalar] {
+    rex::Clock::SetGuestTickFrequency(frequency);
+    rex::Clock::SetGuestTimeScalar(scalar);
+  });
+  rex::Clock::SetGuestTickFrequency(50000000);
+
+  for (const rex::f64 speed : {1.0, 4.0}) {
+    CAPTURE(speed);
+    rex::Clock::SetGuestTimeScalar(speed);
+    auto& memory = rex::test::GetTestMemory();
+    rex::test::FakeTitleContext title(memory);
+    rex::test::FakeDriverContext context;
+    rex::gpu::null::NullXenosGraphicsDriver driver;
+    REQUIRE(driver.Initialize(context));
+    REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
+
+    const rex::u32 block = memory.SystemHeapAlloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
+    REQUIRE(block != 0);
+    const rex::u32 ring = memory.GetPhysicalAddress(block);
+    const rex::u32 area = ring + 0x2000;
+    const rex::u32 done = ring + 0x3000;
+
+    const rex::u64 before = rex::Clock::QueryGuestTickCount();
+    REQUIRE(RunRing(driver, memory, ring,
+                    {rex::xenos::BuildPacketType3(rex::xenos::PM4_EVENT_WRITE_SHD, 3), kInitiator,
+                     area, 0x12345678},
+                    done));
+    const rex::u64 after = rex::Clock::QueryGuestTickCount();
+    // 10 GPU clocks a tick, with 32 bits stored.
+    const rex::u32 elapsed = GetNative(memory, area) - static_cast<rex::u32>(before * 10);
+    CHECK(elapsed <= (after - before) * 10);
+    driver.DetachTitle();
+    driver.Shutdown();
+  }
 }

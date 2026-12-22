@@ -89,11 +89,6 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
 
   virtual ~CommandProcessor();
 
-  u32 GetCounter() const { return counter_; }
-  void IncrementCounter() {
-    CallInThread([this] { counter_++; });
-  }
-
   Shader* GetActiveVertexShader() const { return active_vertex_shader_; }
   Shader* GetActivePixelShader() const { return active_pixel_shader_; }
 
@@ -152,6 +147,9 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
  protected:
   /** Value in an occlusion query result that marks it finished. */
   static constexpr u32 kQueryFinished = std::byteswap(0xFFFFFEEDu);
+
+  /** The GPU clock, which event writes with the counter bit report, over the guest time base. */
+  static constexpr u32 kGPUClocksPerGuestTick = 10;
 
   static constexpr u32 kReadbackBufferSizeIncrement = 16 * 1024 * 1024;
   static constexpr size_t kMaxReadbackBuffers = 256;
@@ -433,8 +431,6 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
 
   std::vector<u32> me_bin_;
   std::vector<u32> immediate_indices_;
-
-  u32 counter_ = 0;
 
   u32 primary_buffer_ptr_ = 0;
   u32 primary_buffer_size_ = 0;
