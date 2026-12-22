@@ -13,6 +13,8 @@
 
 #include <catch2/catch_approx.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -33,6 +35,7 @@
 namespace {
 
 using rex::u32;
+using rex::gpu::draw_state::RT0DualSource;
 using rex::xenos::BlendFactor;
 using rex::xenos::BlendOp;
 using rex::xenos::ColorRenderTargetFormat;
@@ -74,6 +77,12 @@ bool Needed(const Rt0Draw& draw, u32 writes = 0b1, bool rg16_remapped = true,
             bool rgba16_remapped = true) {
   return rex::gpu::draw_state::IsRT0DualSourceBlendNeeded(*MakeRegs(draw), writes, rg16_remapped,
                                                           rgba16_remapped);
+}
+
+/** The 2 bit alpha after a blend of GetRT0AlphaLerp over a 2 bit alpha. */
+u32 BlendAlphaCode(float weight, u32 dest) {
+  const float blended = weight + static_cast<float>(dest) / 3.0f * (1.0f - weight);
+  return static_cast<u32>(std::lround(blended * 3.0f));
 }
 
 /** A pixel shader exporting r0 to oC0, and to oC1 with rt1. */
@@ -129,11 +138,11 @@ std::vector<SPIRVOutput> SPIRVOutputs(const std::vector<u32>& words) {
   return decorations;
 }
 
-std::vector<SPIRVOutput> TranslateSPIRVOutputs(bool rt1, bool dual_source_blend) {
+std::vector<SPIRVOutput> TranslateSPIRVOutputs(bool rt1, RT0DualSource dual_source) {
   rex::test::SPIRVTranslateOptions options;
   options.edit_modification =
-      [dual_source_blend](rex::gpu::SPIRVShaderTranslator::Modification& modification) {
-        modification.pixel.rt0_dual_source_blend = dual_source_blend;
+      [dual_source](rex::gpu::SPIRVShaderTranslator::Modification& modification) {
+        modification.pixel.rt0_dual_source = dual_source;
       };
   return SPIRVOutputs(rex::test::TranslateSPIRV(PixelUcode(rt1), options));
 }
@@ -172,6 +181,107 @@ REX_TEST_CASE("RT0 dual-source blending is needed for source factors of a divide
     Rt0Draw draw;
     draw.format = format;
     CHECK_FALSE(Needed(draw));
+  }
+}
+
+REX_TEST_CASE("The 2 bit alpha blend stores what the console stores", "[gpu]") {
+  using rex::gpu::draw_state::GetAlphaLerpWeight;
+  // The stored alpha by the 2 bit source alpha and the 2 bit alpha before the blend, from the
+  // captures of every pair of 8 bit alphas.
+  static constexpr u32 kConsole[4][4] = {{0, 1, 2, 3}, {0, 1, 2, 3}, {1, 2, 2, 3}, {3, 3, 3, 3}};
+  for (u32 source = 0; source < 256; ++source) {
+    // The console changes its result at 128 and 213 of 255, and 43 selects the same result as 0.
+    const u32 source_code = source >= 213 ? 3 : (source >= 128 ? 2 : (source >= 43 ? 1 : 0));
+    const float weight =
+        GetAlphaLerpWeight(RT0DualSource::kAlphaLerp2Bit, static_cast<float>(source) / 255.0f);
+    for (u32 dest = 0; dest < 4; ++dest) {
+      CAPTURE(source, dest);
+      CHECK(BlendAlphaCode(weight, dest) == kConsole[source_code][dest]);
+    }
+  }
+}
+
+REX_TEST_CASE("The 10 bit alpha blend is within a step of what the console stores", "[gpu]") {
+  using rex::gpu::draw_state::GetAlphaLerpWeight;
+  u32 mismatches[4] = {};
+  for (u32 source = 0; source < 1024; ++source) {
+    const float weight =
+        GetAlphaLerpWeight(RT0DualSource::kAlphaLerp10Bit, static_cast<float>(source) / 1023.0f);
+    // The console multiplies 10 bit values and keeps the top 2 bits of the sum.
+    const u32 factor = source + (source >> 9);
+    for (u32 dest = 0; dest < 4; ++dest) {
+      CAPTURE(source, dest);
+      const u32 console =
+          std::min((source * factor + dest * 341 * (1024 - factor)) >> 10, u32{1023}) >> 8;
+      const u32 host = BlendAlphaCode(weight, dest);
+      CHECK(std::max(host, console) - std::min(host, console) <= 1);
+      mismatches[dest] += host != console;
+    }
+  }
+  CHECK(mismatches[0] == 0);
+  CHECK(mismatches[1] < 150);
+  CHECK(mismatches[2] < 75);
+  CHECK(mismatches[3] < 60);
+}
+
+REX_TEST_CASE("The alpha blend of the 2 bit alpha formats holds an alpha of 1", "[gpu]") {
+  // Render targets with more alpha bits do not round between the blends.
+  for (const RT0DualSource source :
+       {RT0DualSource::kAlphaLerp2Bit, RT0DualSource::kAlphaLerp10Bit}) {
+    for (u32 i = 0; i < 256; ++i) {
+      CAPTURE(source, i);
+      const float weight =
+          rex::gpu::draw_state::GetAlphaLerpWeight(source, static_cast<float>(i) / 255.0f);
+      float alpha = 1.0f;
+      for (u32 blend = 0; blend < 64; ++blend) {
+        alpha = weight + alpha * (1.0f - weight);
+      }
+      CHECK(alpha == Catch::Approx(1.0f));
+    }
+  }
+}
+
+REX_TEST_CASE("The 2 bit alpha blend is for the source alpha interpolation of RT0", "[gpu]") {
+  using rex::gpu::draw_state::GetRT0AlphaLerp;
+  Rt0Draw lerp;
+  lerp.format = ColorRenderTargetFormat::k_2_10_10_10_FLOAT;
+  lerp.alpha_src = BlendFactor::kSrcAlpha;
+  lerp.alpha_dest = BlendFactor::kOneMinusSrcAlpha;
+  const std::pair<ColorRenderTargetFormat, RT0DualSource> formats[] = {
+      {ColorRenderTargetFormat::k_2_10_10_10, RT0DualSource::kAlphaLerp2Bit},
+      {ColorRenderTargetFormat::k_2_10_10_10_FLOAT, RT0DualSource::kAlphaLerp2Bit},
+      {ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10, RT0DualSource::kAlphaLerp10Bit},
+      {ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16, RT0DualSource::kAlphaLerp10Bit},
+      {ColorRenderTargetFormat::k_8_8_8_8, RT0DualSource::kNone},
+      {ColorRenderTargetFormat::k_16_16_16_16, RT0DualSource::kNone},
+      {ColorRenderTargetFormat::k_16_16_16_16_FLOAT, RT0DualSource::kNone},
+  };
+  for (const auto& [format, expected] : formats) {
+    CAPTURE(format);
+    Rt0Draw draw = lerp;
+    draw.format = format;
+    CHECK(GetRT0AlphaLerp(*MakeRegs(draw), 0b1) == expected);
+  }
+  // In the alpha slot, the color factors read the alpha.
+  Rt0Draw color_factors = lerp;
+  color_factors.alpha_src = BlendFactor::kSrcColor;
+  color_factors.alpha_dest = BlendFactor::kOneMinusSrcColor;
+  CHECK(GetRT0AlphaLerp(*MakeRegs(color_factors), 0b1) == RT0DualSource::kAlphaLerp2Bit);
+
+  CHECK(GetRT0AlphaLerp(*MakeRegs(lerp), 0b11) == RT0DualSource::kNone);
+  CHECK(GetRT0AlphaLerp(*MakeRegs(lerp), 0b10) == RT0DualSource::kNone);
+  Rt0Draw no_alpha = lerp;
+  no_alpha.color_mask = 0b0111;
+  Rt0Draw additive = lerp;
+  additive.alpha_dest = BlendFactor::kOne;
+  Rt0Draw subtract = lerp;
+  subtract.alpha_op = BlendOp::kSubtract;
+  Rt0Draw color_max = lerp;
+  color_max.color_op = BlendOp::kMax;
+  Rt0Draw saturate = lerp;
+  saturate.color_src = BlendFactor::kSrcAlphaSaturate;
+  for (const Rt0Draw& draw : {no_alpha, additive, subtract, color_max, saturate}) {
+    CHECK(GetRT0AlphaLerp(*MakeRegs(draw), 0b1) == RT0DualSource::kNone);
   }
 }
 
@@ -274,22 +384,26 @@ REX_TEST_CASE("Vulkan dual-source factors replace only the source factors", "[gp
 
 REX_TEST_CASE("SPIR-V RT0 has a location 0 index 1 output only with dual-source blending",
               "[gpu]") {
-  const std::vector<SPIRVOutput> plain = TranslateSPIRVOutputs(false, false);
+  const std::vector<SPIRVOutput> plain = TranslateSPIRVOutputs(false, RT0DualSource::kNone);
   REQUIRE(plain.size() == 1);
   CHECK(plain[0].location == 0);
   CHECK(plain[0].index == 0);
 
-  const std::vector<SPIRVOutput> dual = TranslateSPIRVOutputs(false, true);
-  REQUIRE(dual.size() == 2);
-  u32 index_1_count = 0;
-  for (const SPIRVOutput& output : dual) {
-    CHECK(output.location == 0);
-    index_1_count += output.index == 1;
+  for (const RT0DualSource source :
+       {RT0DualSource::kTimes32, RT0DualSource::kAlphaLerp2Bit, RT0DualSource::kAlphaLerp10Bit}) {
+    CAPTURE(source);
+    const std::vector<SPIRVOutput> dual = TranslateSPIRVOutputs(false, source);
+    REQUIRE(dual.size() == 2);
+    u32 index_1_count = 0;
+    for (const SPIRVOutput& output : dual) {
+      CHECK(output.location == 0);
+      index_1_count += output.index == 1;
+    }
+    CHECK(index_1_count == 1);
   }
-  CHECK(index_1_count == 1);
 
   // A shader writing another target never gets the second output.
-  const std::vector<SPIRVOutput> two_targets = TranslateSPIRVOutputs(true, true);
+  const std::vector<SPIRVOutput> two_targets = TranslateSPIRVOutputs(true, RT0DualSource::kTimes32);
   REQUIRE(two_targets.size() == 2);
   for (const SPIRVOutput& output : two_targets) {
     CHECK(output.index == 0);

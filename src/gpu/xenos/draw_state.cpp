@@ -626,6 +626,42 @@ bool IsRT0DualSourceBlendNeeded(const xenos::RegisterFile& regs,
            IsSourceBlendFactor(blend_control.alpha_destblend)));
 }
 
+RT0DualSource GetRT0AlphaLerp(const xenos::RegisterFile& regs,
+                              u32 pixel_shader_writes_color_targets) {
+  if (pixel_shader_writes_color_targets != 0b1 ||
+      !(GetNormalizedColorMask(regs, pixel_shader_writes_color_targets) & 0b1000)) {
+    return RT0DualSource::kNone;
+  }
+  RT0DualSource source;
+  switch (regs.Get<xenos::reg::RB_COLOR_INFO>(xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[0])
+              .color_format) {
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10:
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
+      source = RT0DualSource::kAlphaLerp2Bit;
+      break;
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10:
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16:
+      source = RT0DualSource::kAlphaLerp10Bit;
+      break;
+    default:
+      return RT0DualSource::kNone;
+  }
+  const auto blend_control =
+      regs.Get<xenos::reg::RB_BLENDCONTROL>(xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[0]);
+  // In the alpha slot, SRC_COLOR reads the source alpha, as SRC_ALPHA does.
+  const bool lerp = blend_control.alpha_comb_fcn == xenos::BlendOp::kAdd &&
+                    (blend_control.alpha_srcblend == xenos::BlendFactor::kSrcAlpha ||
+                     blend_control.alpha_srcblend == xenos::BlendFactor::kSrcColor) &&
+                    (blend_control.alpha_destblend == xenos::BlendFactor::kOneMinusSrcAlpha ||
+                     blend_control.alpha_destblend == xenos::BlendFactor::kOneMinusSrcColor);
+  // MIN, MAX and the saturate factor have no dual-source variant for the color.
+  const bool color_supported =
+      !IsBlendMinMax(blend_control.color_comb_fcn) &&
+      blend_control.color_srcblend != xenos::BlendFactor::kSrcAlphaSaturate &&
+      blend_control.color_destblend != xenos::BlendFactor::kSrcAlphaSaturate;
+  return lerp && color_supported ? source : RT0DualSource::kNone;
+}
+
 void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,
                         std::vector<MemExportRange>& ranges_out) {
   if (!shader.GetMemExportEMWritten()) {

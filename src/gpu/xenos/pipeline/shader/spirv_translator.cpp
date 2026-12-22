@@ -3071,7 +3071,7 @@ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
         main_interface_.push_back(output_fragment_data_rt);
       }
       // The second input of RT0's blend, at location 0 index 1, allows no other target.
-      if (GetSPIRVShaderModification().pixel.rt0_dual_source_blend &&
+      if (GetSPIRVShaderModification().pixel.rt0_dual_source != draw_state::RT0DualSource::kNone &&
           GetCurrentShader().GetWritesColorTargets() == 0b1) {
         output_fragment_data_rt0_blend_source_ =
             builder_->createVariable(spv::NoPrecision, spv::StorageClassOutput, type_float4,

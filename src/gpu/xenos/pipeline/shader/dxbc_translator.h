@@ -18,6 +18,7 @@
 #include <vector>
 
 #include <rex/assert.h>
+#include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/format/dxbc.h"
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
@@ -72,7 +73,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
      * Layout version in 0xYYYYMMDD form, added to PipelineDescription::kVersion for the pipeline
      * storage version. Only ever increase it, on incompatible layout changes.
      */
-    static constexpr u32 kVersion = 0x20261209;
+    static constexpr u32 kVersion = 0x20261221;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
     enum class DepthStencilMode : u32 {
@@ -165,17 +166,13 @@ class DXBCShaderTranslator : public ShaderTranslator {
       /** A bit per render target, from draw_state::GetMinMaxSourceAlphaPremultiplyMasks. */
       u32 premultiply_color_by_source_alpha : xenos::kMaxColorRenderTargets;
       u32 premultiply_alpha_by_source_alpha : xenos::kMaxColorRenderTargets;
-      /**
-       * From draw_state::IsRT0DualSourceBlendNeeded. RT0 also outputs its source without the
-       * 16-bit fixed divide by 32 to o1 for SRC1 blend factors.
-       */
-      u32 rt0_dual_source_blend : 1;
+      /** RT0 outputs the source of its blend factors to o1 unless this is kNone. */
+      draw_state::RT0DualSource rt0_dual_source : 2;
       /**
        * A bit per render target, from draw_state::GetMinMaxSourceAlphaPremultiplyMasks. The
        * pre-multiply takes the source alpha * 32, undoing the 16-bit fixed divide by 32.
        */
       u32 premultiply_source_alpha_fixed16_scaled : xenos::kMaxColorRenderTargets;
-      u32 : 1;
       u32 interpolators_flat : 1;
       u32 interpolators_smooth_centroid : 1;
     } pixel_rtv;
@@ -962,7 +959,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
   /** Without ROV, whether o1 is the second input of RT0's blend (dual-source blending). */
   bool IsRT0DualSourceBlendOutput() const {
     return !edram_rov_used_ && IsPixelShader() && !is_depth_only_pixel_shader_ &&
-           GetDXBCShaderModification().pixel_rtv.rt0_dual_source_blend &&
+           GetDXBCShaderModification().pixel_rtv.rt0_dual_source !=
+               draw_state::RT0DualSource::kNone &&
            GetCurrentShader().GetWritesColorTargets() == 0b1;
   }
   /** Without ROV, the color outputs of the pixel shader, with o1 for dual-source blending. */

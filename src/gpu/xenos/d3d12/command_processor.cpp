@@ -2235,7 +2235,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
       pixel_shader ? draw_state::GetNormalizedColorMask(regs, pixel_shader->GetWritesColorTargets())
                    : 0;
   if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
-      pixel_shader_modification.pixel_rtv.rt0_dual_source_blend) {
+      pixel_shader_modification.pixel_rtv.rt0_dual_source != draw_state::RT0DualSource::kNone) {
     // Dual-source blending allows RT0 alone, not the targets kept bound from earlier draws.
     render_target_cache_->UnbindRenderTargetsAfterRT0();
   }

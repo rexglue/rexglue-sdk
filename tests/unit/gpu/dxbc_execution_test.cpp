@@ -36,6 +36,7 @@
 #include "d3d12_warp_draw.h"
 #include "dxbc_translate_fixture.h"
 #include "fake_title_context.h"
+#include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "xenos/shader/interpreter.h"
 #include "xenos/shader/texture_border_code.h"
@@ -83,6 +84,7 @@ struct Options {
   u32 scale = 1;
   u32 interpolator_mask = 0;
   u32 flat_interpolators = 0;
+  rex::gpu::draw_state::RT0DualSource dual_source = rex::gpu::draw_state::RT0DualSource::kNone;
   /** Required with interpolators. */
   std::vector<rex::u8> vertex_shader;
 };
@@ -100,6 +102,7 @@ std::vector<std::vector<Float4>> Draw(WARPDevice& device, const std::vector<u32>
         modification.pixel.param_gen_enable = options.param_gen;
         modification.pixel.param_gen_interpolator = kParamGenRegister;
         modification.SetFlatInterpolators(options.flat_interpolators);
+        modification.pixel_rtv.rt0_dual_source = options.dual_source;
       },
       options.scale);
   REQUIRE(prepared.Translate());
@@ -383,6 +386,35 @@ REX_TEST_CASE("DXBC calls nest up to 4 deep", "[gpu]") {
   std::vector<WARPDraw> draws(1);
   draws[0].constants[0] = {1.0f, 2.0f, 3.0f, 4.0f};
   CHECK(Draw(device, words, draws)[0][0] == Float4{16.0f, 32.0f, 48.0f, 64.0f});
+}
+
+REX_TEST_CASE("DXBC outputs the weight of the 2 bit alpha blend", "[gpu]") {
+  WARPDevice device;
+  if (!device.IsAvailable()) {
+    SKIP("No software Direct3D 12 device");
+  }
+  std::vector<f32> alphas = {kNaN, -1.0f, 2.0f, kInf, -kInf};
+  for (u32 i = 0; i < 256; ++i) {
+    alphas.push_back(static_cast<f32>(i) / 255.0f);
+  }
+  std::vector<WARPDraw> draws(alphas.size());
+  for (size_t i = 0; i < alphas.size(); ++i) {
+    draws[i].constants[0] = {0.25f, 0.5f, 0.75f, alphas[i]};
+  }
+  using rex::gpu::draw_state::RT0DualSource;
+  for (const RT0DualSource source :
+       {RT0DualSource::kAlphaLerp2Bit, RT0DualSource::kAlphaLerp10Bit}) {
+    Options options;
+    options.dual_source = source;
+    const auto results =
+        Draw(device, corpus::AssembleExecs({LoadConstant(0, 0), corpus::Export(kColor0, 0)}), draws,
+             1, 1, nullptr, options);
+    for (size_t i = 0; i < alphas.size(); ++i) {
+      CAPTURE(source, alphas[i]);
+      CHECK(results[i][0] == Float4{0.25f, 0.5f, 0.75f,
+                                    rex::gpu::draw_state::GetAlphaLerpWeight(source, alphas[i])});
+    }
+  }
 }
 
 REX_TEST_CASE("DXBC scales the gradients of each axis by its exponent bias", "[gpu]") {

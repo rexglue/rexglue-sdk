@@ -344,6 +344,35 @@ spv::Id SPIRVShaderTranslator::Depth20e4To32(SPIRVBuilder& builder, spv::Id f24_
   return f32;
 }
 
+spv::Id SPIRVShaderTranslator::EmitAlphaLerpWeight(draw_state::RT0DualSource source,
+                                                   spv::Id alpha) {
+  const spv::Id const_0 = builder_->makeFloatConstant(0.0f);
+  const spv::Id const_1 = builder_->makeFloatConstant(1.0f);
+  const spv::Id const_1_3 = builder_->makeFloatConstant(1.0f / 3.0f);
+  if (source == draw_state::RT0DualSource::kAlphaLerp10Bit) {
+    const spv::Id saturated = builder_->CreateTriBuiltinCall(
+        type_float, ext_inst_glsl_std_450_, GLSLstd450NClamp, alpha, const_0, const_1);
+    const spv::Id square =
+        builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, saturated, saturated);
+    const spv::Id scaled = builder_->CreateNoContractionBinOp(
+        spv::OpFMul, type_float, square, builder_->makeFloatConstant(1023.0f / 256.0f));
+    const spv::Id code = builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
+                                                          GLSLstd450Floor, scaled);
+    return builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, code, const_1_3);
+  }
+  const spv::Id scaled = builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, alpha,
+                                                            builder_->makeFloatConstant(3.0f));
+  const spv::Id code = builder_->CreateNoContractionBinOp(spv::OpFAdd, type_float, scaled,
+                                                          builder_->makeFloatConstant(0.5f));
+  const spv::Id is_2 = builder_->createBinOp(spv::OpFOrdGreaterThanEqual, type_bool, code,
+                                             builder_->makeFloatConstant(2.0f));
+  const spv::Id is_3 = builder_->createBinOp(spv::OpFOrdGreaterThanEqual, type_bool, code,
+                                             builder_->makeFloatConstant(3.0f));
+  const spv::Id weight_below_3 =
+      builder_->createTriOp(spv::OpSelect, type_float, is_2, const_1_3, const_0);
+  return builder_->createTriOp(spv::OpSelect, type_float, is_3, const_1, weight_below_3);
+}
+
 void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
   spv::Id msaa_samples = spv::NoResult;
 
@@ -1272,16 +1301,25 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
           builder_->getBuildPoint()->addInstruction(std::move(color_rgba_shuffle_op));
         }
 
-        if (color_target_index == 0 && output_fragment_data_rt0_blend_source_ != spv::NoResult) {
-          // The blend factors take the source without the divide by 32 in the exponent bias.
-          builder_->createStore(
-              builder_->CreateNoContractionBinOp(spv::OpVectorTimesScalar, type_float4, color,
-                                                 builder_->makeFloatConstant(32.0f)),
-              output_fragment_data_rt0_blend_source_);
-        }
-
         const Modification::PixelShaderModification pixel_modification =
             GetSPIRVShaderModification().pixel;
+        if (color_target_index == 0 && output_fragment_data_rt0_blend_source_ != spv::NoResult) {
+          const draw_state::RT0DualSource dual_source = pixel_modification.rt0_dual_source;
+          if (draw_state::IsAlphaLerp(dual_source)) {
+            builder_->createStore(color, output_fragment_data_rt0_blend_source_);
+            color = builder_->createCompositeInsert(
+                EmitAlphaLerpWeight(dual_source,
+                                    builder_->createCompositeExtract(color, type_float, 3)),
+                color, type_float4, 3);
+          } else {
+            // The blend factors take the source without the divide by 32 in the exponent bias.
+            builder_->createStore(
+                builder_->CreateNoContractionBinOp(spv::OpVectorTimesScalar, type_float4, color,
+                                                   builder_->makeFloatConstant(32.0f)),
+                output_fragment_data_rt0_blend_source_);
+          }
+        }
+
         const bool premultiply_color =
             (pixel_modification.premultiply_color_by_source_alpha >> color_target_index) & 1;
         const bool premultiply_alpha =

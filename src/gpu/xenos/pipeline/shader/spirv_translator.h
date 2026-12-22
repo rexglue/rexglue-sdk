@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/shader/spirv_builder.h"
 #include "xenos/shader/translator.h"
 #include <rex/xenos/fetch.h>
@@ -41,7 +42,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * Added to PipelineDescription::kVersion for the pipeline storage version. Only ever increase
      * it, on incompatible layout changes.
      */
-    static constexpr u32 kVersion = 15;
+    static constexpr u32 kVersion = 16;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
     enum class DepthStencilMode : u32 {
@@ -115,10 +116,10 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       u32 premultiply_color_by_source_alpha : xenos::kMaxColorRenderTargets;
       u32 premultiply_alpha_by_source_alpha : xenos::kMaxColorRenderTargets;
       /**
-       * Host render targets, from draw_state::IsRT0DualSourceBlendNeeded. RT0 also outputs its
-       * source without the 16-bit fixed divide by 32 at index 1 for SRC1 blend factors.
+       * Host render targets. RT0 outputs the source of its blend factors at index 1 unless this is
+       * kNone.
        */
-      u32 rt0_dual_source_blend : 1;
+      draw_state::RT0DualSource rt0_dual_source : 2;
       /**
        * Host render targets, a bit per render target, from
        * draw_state::GetMinMaxSourceAlphaPremultiplyMasks. The pre-multiply takes 32 times the
@@ -846,6 +847,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * host render target path happens before blending, while the Xenos converts after blending.
    */
   void CompleteFragmentShaderInMain();
+  /** Emits draw_state::GetAlphaLerpWeight. */
+  spv::Id EmitAlphaLerpWeight(draw_state::RT0DualSource source, spv::Id alpha);
 
   /**
    * Updates the current flow control condition at the start of exec and in jumps, closing the

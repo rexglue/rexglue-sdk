@@ -472,6 +472,53 @@ REX_GPU_XENOS_API bool IsRT0DualSourceBlendNeeded(const xenos::RegisterFile& reg
                                                   u32 pixel_shader_writes_color_targets,
                                                   bool rg16_remapped, bool rgba16_remapped);
 
+/** What the pixel shader outputs for RT0 with dual-source blending. */
+// NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
+enum class RT0DualSource : u32 {
+  /** No second output. */
+  kNone,
+  /** The source times 32 at the second output, from IsRT0DualSourceBlendNeeded. */
+  kTimes32,
+  /** From GetRT0AlphaLerp, for k_2_10_10_10 and k_2_10_10_10_FLOAT. */
+  kAlphaLerp2Bit,
+  /**
+   * From GetRT0AlphaLerp, for k_2_10_10_10_AS_10_10_10_10 and k_2_10_10_10_FLOAT_AS_16_16_16_16.
+   */
+  kAlphaLerp10Bit,
+};
+
+constexpr bool IsAlphaLerp(RT0DualSource source) {
+  return source == RT0DualSource::kAlphaLerp2Bit || source == RT0DualSource::kAlphaLerp10Bit;
+}
+
+/**
+ * Returns an alpha interpolation if RT0's blend interpolates the 2 bit alpha of a 2_10_10_10 format
+ * by the source alpha, or kNone. The console computes the alpha with a few bits, and an alpha of 1
+ * in the render target stays 1 where a host blend lowers it. The pixel shader outputs
+ * GetAlphaLerpWeight as the alpha, which blends with ONE and INV_SRC_ALPHA, and the source at the
+ * second output (dual-source blending) for the color factors. Only RT0 may be written.
+ */
+REX_GPU_XENOS_API RT0DualSource GetRT0AlphaLerp(const xenos::RegisterFile& regs,
+                                                u32 pixel_shader_writes_color_targets);
+
+/**
+ * The weight and the value of the source in the blend of GetRT0AlphaLerp.
+ *
+ * With kAlphaLerp2Bit, weight + dest * (1 - weight) rounds to the 2 bit alpha the console stores.
+ * With kAlphaLerp10Bit it does for a stored 0. The console cuts the other results from 10 bits, and
+ * 5 to 14 percent of the source alphas give the next 2 bit alpha.
+ */
+constexpr f32 GetAlphaLerpWeight(RT0DualSource source, f32 source_alpha) {
+  if (source == RT0DualSource::kAlphaLerp10Bit) {
+    const f32 alpha = source_alpha > 0.0f ? std::min(source_alpha, 1.0f) : 0.0f;
+    // The 2 highest bits of a 10 bit product.
+    const u32 code = static_cast<u32>(alpha * alpha * (1023.0f / 256.0f));
+    return static_cast<f32>(code) * (1.0f / 3.0f);
+  }
+  const f32 code = source_alpha * 3.0f + 0.5f;
+  return code >= 3.0f ? 1.0f : (code >= 2.0f ? 1.0f / 3.0f : 0.0f);
+}
+
 /**
  * Whether RT0's blend may take dual-source factors with these color render targets bound on the
  * host (bit i for RT i). Dual-source blending allows RT0 alone, while the host keeps targets of

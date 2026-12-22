@@ -957,12 +957,34 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToRTVs() {
       }
       a_.OpEndIf();
     }
-    if (i == 0 && IsRT0DualSourceBlendOutput()) {
-      // The blend factors take the source without the divide by 32 in the exponent bias.
-      a_.OpMul(dxbc::Dest::O(1), dxbc::Src::R(system_temp_color), dxbc::Src::LF(32.0f));
-    }
     const Modification::PixelShaderRTVModification pixel_modification =
         GetDXBCShaderModification().pixel_rtv;
+    if (i == 0 && IsRT0DualSourceBlendOutput()) {
+      const draw_state::RT0DualSource dual_source = pixel_modification.rt0_dual_source;
+      if (draw_state::IsAlphaLerp(dual_source)) {
+        a_.OpMov(dxbc::Dest::O(1), dxbc::Src::R(system_temp_color));
+        // draw_state::GetAlphaLerpWeight.
+        const dxbc::Dest alpha_dest = dxbc::Dest::R(system_temp_color, 0b1000);
+        const dxbc::Src alpha = dxbc::Src::R(system_temp_color, dxbc::Src::kWWWW);
+        if (dual_source == draw_state::RT0DualSource::kAlphaLerp10Bit) {
+          a_.OpMov(alpha_dest, alpha, true);
+          a_.OpMul(alpha_dest, alpha, alpha);
+          a_.OpMul(alpha_dest, alpha, dxbc::Src::LF(1023.0f / 256.0f));
+          a_.OpRoundNI(alpha_dest, alpha);
+          a_.OpMul(alpha_dest, alpha, dxbc::Src::LF(1.0f / 3.0f));
+        } else {
+          a_.OpMAd(alpha_dest, alpha, dxbc::Src::LF(3.0f), dxbc::Src::LF(0.5f));
+          a_.OpGE(dxbc::Dest::R(gamma_temp, 0b0011), alpha, dxbc::Src::LF(3.0f, 2.0f, 0.0f, 0.0f));
+          a_.OpAnd(alpha_dest, dxbc::Src::R(gamma_temp, dxbc::Src::kYYYY),
+                   dxbc::Src::LF(1.0f / 3.0f));
+          a_.OpMovC(alpha_dest, dxbc::Src::R(gamma_temp, dxbc::Src::kXXXX), dxbc::Src::LF(1.0f),
+                    alpha);
+        }
+      } else {
+        // The blend factors take the source without the divide by 32 in the exponent bias.
+        a_.OpMul(dxbc::Dest::O(1), dxbc::Src::R(system_temp_color), dxbc::Src::LF(32.0f));
+      }
+    }
     const bool premultiply_color = (pixel_modification.premultiply_color_by_source_alpha >> i) & 1;
     const bool premultiply_alpha = (pixel_modification.premultiply_alpha_by_source_alpha >> i) & 1;
     dxbc::Src source_alpha = dxbc::Src::R(system_temp_color, dxbc::Src::kWWWW);
