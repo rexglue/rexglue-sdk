@@ -282,10 +282,9 @@ void CheckFetches(std::string_view name) {
   CHECK(!is_misused);
 }
 
-}  // namespace
-
-REX_TEST_CASE("T-LOD the level steps give the console's getCompTexLOD result", "[gpu]") {
-  const ConsoleRecords records = ReadConsoleRecords("T-LOD.computed.txt");
+/** Checks the level of every getCompTexLOD of a fixture. */
+void CheckComputedLevels(std::string_view name) {
+  const ConsoleRecords records = ReadConsoleRecords(name);
   REQUIRE(records.columns == "width,height,depth,h_x,h_y,h_z,v_x,v_y,v_z,level");
   size_t matched = 0;
   bool is_misused = false;
@@ -303,6 +302,16 @@ REX_TEST_CASE("T-LOD the level steps give the console's getCompTexLOD result", "
   CHECK(records.count != 0);
   CHECK(matched == records.count);
   CHECK(!is_misused);
+}
+
+}  // namespace
+
+REX_TEST_CASE("T-LOD the level steps give the console's getCompTexLOD result", "[gpu]") {
+  CheckComputedLevels("T-LOD.computed.txt");
+}
+
+REX_TEST_CASE("T-LODSMALL the level steps give the console's level of small gradients", "[gpu]") {
+  CheckComputedLevels("T-LODSMALL.txt");
 }
 
 REX_TEST_CASE("T-LOD the gradient steps give the console's getGradients result", "[gpu]") {

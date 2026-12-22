@@ -888,9 +888,9 @@ void AddWeightFetches(FetchBatch& batch, bool is_1d) {
   batch.Add(is_1d ? "T-GETWEIGHTS 1D" : "T-GETWEIGHTS 2D", weights, 0);
 }
 
-/** Adds the getCompTexLOD of the 2D textures of T-LOD. */
-void AddComputedLevels(FetchBatch& batch) {
-  const ConsoleRecords records = ReadConsoleRecords("T-LOD.computed.txt");
+/** Adds the getCompTexLOD of the 2D textures of T-LOD.computed or of T-LODSMALL. */
+void AddComputedLevels(FetchBatch& batch, std::string_view name) {
+  const ConsoleRecords records = ReadConsoleRecords(name);
   std::vector<LODFetch> fetches;
   for (size_t i = 0; i < records.count; ++i) {
     const std::span<const u32> record = records.GetRecord(i);
@@ -905,7 +905,7 @@ void AddComputedLevels(FetchBatch& batch) {
     item.vertical = {record[6], record[7]};
     item.result = {record[9], 0, 0, 0};
   }
-  batch.Add("T-LOD.computed", fetches, 0);
+  batch.Add(name, fetches, 0);
 }
 
 /**
@@ -1306,7 +1306,8 @@ REX_TEST_CASE(
     "[gpu]") {
   FetchBatch batch;
   AddLODFetches(batch);
-  AddComputedLevels(batch);
+  AddComputedLevels(batch, "T-LOD.computed.txt");
+  AddComputedLevels(batch, "T-LODSMALL.txt");
   CheckTranslatedBatch(batch);
 }
 

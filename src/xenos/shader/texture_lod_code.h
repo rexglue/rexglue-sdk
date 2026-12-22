@@ -62,7 +62,7 @@ inline constexpr std::array<std::array<u32, 2>, 3> kLogOffsetBits = MakeLogOffse
  *   f. The logarithm of a gradient component in texels is the sum of the logarithms of the
  *   component and of the size of the axis.
  * - A gradient component is a number under every exponent, with a magnitude of at most 131008. A
- *   magnitude below 2^-125 is 0.
+ *   magnitude below 2^-46 is 0.
  * - The computed level is the logarithm of the longer of the two gradients, -256 levels for two
  *   gradients of 0.
  * - An anisotropy filter takes the logarithm of the length ratio of the footprint off the level.
@@ -445,7 +445,7 @@ class TextureLODCodeEmitter {
   /** The float32 bits of 131008, the largest gradient. */
   static constexpr u32 kLargestGradient = 0x47FFE000;
   /** The exponent field of the smallest gradient that is not 0. */
-  static constexpr u32 kLowestExponent = 2;
+  static constexpr u32 kLowestExponent = 127 - 46;
   /** The bits of the products of AreaLog below the exponent. */
   static constexpr u32 kAreaBits = 10;
 
