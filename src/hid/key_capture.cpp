@@ -9,22 +9,22 @@ namespace {
 using VK = VirtualKey;
 
 constexpr auto kBindableKeys = std::to_array<VK>({
-    VK::kLButton, VK::kRButton,  VK::kMButton,  VK::kXButton1,  VK::kXButton2, VK::kBack,
-    VK::kTab,     VK::kReturn,   VK::kCapital,  VK::kEscape,    VK::kSpace,    VK::kPrior,
-    VK::kNext,    VK::kEnd,      VK::kHome,     VK::kLeft,      VK::kUp,       VK::kRight,
-    VK::kDown,    VK::kInsert,   VK::kDelete,   VK::k0,         VK::k1,        VK::k2,
-    VK::k3,       VK::k4,        VK::k5,        VK::k6,         VK::k7,        VK::k8,
-    VK::k9,       VK::kA,        VK::kB,        VK::kC,         VK::kD,        VK::kE,
-    VK::kF,       VK::kG,        VK::kH,        VK::kI,         VK::kJ,        VK::kK,
-    VK::kL,       VK::kM,        VK::kN,        VK::kO,         VK::kP,        VK::kQ,
-    VK::kR,       VK::kS,        VK::kT,        VK::kU,         VK::kV,        VK::kW,
-    VK::kX,       VK::kY,        VK::kZ,        VK::kNumpad0,   VK::kNumpad1,  VK::kNumpad2,
-    VK::kNumpad3, VK::kNumpad4,  VK::kNumpad5,  VK::kNumpad6,   VK::kNumpad7,  VK::kNumpad8,
-    VK::kNumpad9, VK::kMultiply, VK::kAdd,      VK::kSubtract,  VK::kDivide,   VK::kF1,
-    VK::kF2,      VK::kF3,       VK::kF4,       VK::kF5,        VK::kF6,       VK::kF7,
-    VK::kF8,      VK::kF9,       VK::kF10,      VK::kF11,       VK::kF12,      VK::kOem1,
-    VK::kOemPlus, VK::kOemComma, VK::kOemMinus, VK::kOemPeriod, VK::kOem2,     VK::kOem3,
-    VK::kOem4,    VK::kOem5,     VK::kOem6,     VK::kOem7,
+    VK::kLButton, VK::kRButton,  VK::kMButton,  VK::kXButton1, VK::kXButton2,  VK::kBack,
+    VK::kTab,     VK::kReturn,   VK::kCapital,  VK::kEscape,   VK::kSpace,     VK::kPrior,
+    VK::kNext,    VK::kEnd,      VK::kHome,     VK::kLeft,     VK::kUp,        VK::kRight,
+    VK::kDown,    VK::kInsert,   VK::kDelete,   VK::k0,        VK::k1,         VK::k2,
+    VK::k3,       VK::k4,        VK::k5,        VK::k6,        VK::k7,         VK::k8,
+    VK::k9,       VK::kA,        VK::kB,        VK::kC,        VK::kD,         VK::kE,
+    VK::kF,       VK::kG,        VK::kH,        VK::kI,        VK::kJ,         VK::kK,
+    VK::kL,       VK::kM,        VK::kN,        VK::kO,        VK::kP,         VK::kQ,
+    VK::kR,       VK::kS,        VK::kT,        VK::kU,        VK::kV,         VK::kW,
+    VK::kX,       VK::kY,        VK::kZ,        VK::kNumpad0,  VK::kNumpad1,   VK::kNumpad2,
+    VK::kNumpad3, VK::kNumpad4,  VK::kNumpad5,  VK::kNumpad6,  VK::kNumpad7,   VK::kNumpad8,
+    VK::kNumpad9, VK::kMultiply, VK::kAdd,      VK::kSubtract, VK::kDecimal,   VK::kDivide,
+    VK::kF1,      VK::kF2,       VK::kF3,       VK::kF4,       VK::kF5,        VK::kF6,
+    VK::kF7,      VK::kF8,       VK::kF9,       VK::kF10,      VK::kF11,       VK::kF12,
+    VK::kOem1,    VK::kOemPlus,  VK::kOemComma, VK::kOemMinus, VK::kOemPeriod, VK::kOem2,
+    VK::kOem3,    VK::kOem4,     VK::kOem5,     VK::kOem6,     VK::kOem7,
 });
 
 constexpr size_t kKeySlotCount = kBindableKeys.size();

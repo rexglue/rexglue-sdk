@@ -31,16 +31,56 @@ constexpr f64 kMouseBaseScale = 200.0;
 
 KeyModifiers HeldModifiers(const bool (&key_down)[256]) {
   KeyModifiers mods = KeyModifiers::kNone;
-  if (key_down[std::to_underlying(VirtualKey::kShift)]) {
+  if (key_down[std::to_underlying(VirtualKey::kShift)] ||
+      key_down[std::to_underlying(VirtualKey::kLShift)] ||
+      key_down[std::to_underlying(VirtualKey::kRShift)]) {
     mods |= KeyModifiers::kShift;
   }
-  if (key_down[std::to_underlying(VirtualKey::kControl)]) {
+  if (key_down[std::to_underlying(VirtualKey::kControl)] ||
+      key_down[std::to_underlying(VirtualKey::kLControl)] ||
+      key_down[std::to_underlying(VirtualKey::kRControl)]) {
     mods |= KeyModifiers::kCtrl;
   }
-  if (key_down[std::to_underlying(VirtualKey::kMenu)]) {
+  if (key_down[std::to_underlying(VirtualKey::kMenu)] ||
+      key_down[std::to_underlying(VirtualKey::kLMenu)] ||
+      key_down[std::to_underlying(VirtualKey::kRMenu)]) {
     mods |= KeyModifiers::kAlt;
   }
   return mods;
+}
+
+bool IsKeyDown(const bool (&key_down)[256], VirtualKey key) {
+  const auto down = [&](VirtualKey vk) {
+    const u16 index = static_cast<u16>(vk);
+    return index < 256 && key_down[index];
+  };
+  switch (key) {
+    case VirtualKey::kShift:
+      return down(VirtualKey::kShift) || down(VirtualKey::kLShift) || down(VirtualKey::kRShift);
+    case VirtualKey::kControl:
+      return down(VirtualKey::kControl) || down(VirtualKey::kLControl) ||
+             down(VirtualKey::kRControl);
+    case VirtualKey::kMenu:
+      return down(VirtualKey::kMenu) || down(VirtualKey::kLMenu) || down(VirtualKey::kRMenu);
+    default:
+      return down(key);
+  }
+}
+
+bool MatchesKey(VirtualKey bound, VirtualKey pressed) {
+  if (bound == pressed) {
+    return true;
+  }
+  switch (bound) {
+    case VirtualKey::kShift:
+      return pressed == VirtualKey::kLShift || pressed == VirtualKey::kRShift;
+    case VirtualKey::kControl:
+      return pressed == VirtualKey::kLControl || pressed == VirtualKey::kRControl;
+    case VirtualKey::kMenu:
+      return pressed == VirtualKey::kLMenu || pressed == VirtualKey::kRMenu;
+    default:
+      return false;
+  }
 }
 
 using BindChords = std::array<std::vector<KeyChord>, kBindCount>;
@@ -69,8 +109,7 @@ bool IsBindPressed(const bool (&key_down)[256], const BindChords& binds, size_t 
                    KeyModifiers plain) {
   const KeyModifiers held = HeldModifiers(key_down);
   return std::ranges::any_of(binds[bind], [&](const KeyChord& chord) {
-    const u16 index = static_cast<u16>(chord.key);
-    return index < 256 && key_down[index] && ChordFires(chord, held, plain, binds);
+    return IsKeyDown(key_down, chord.key) && ChordFires(chord, held, plain, binds);
   });
 }
 
@@ -433,9 +472,10 @@ void KeyboardMousePad::SetKeyState(u16 key, bool down) {
 
 void KeyboardMousePad::LatchPresses(u16 key) {
   const KeyModifiers held = HeldModifiers(key_down_);
+  const auto pressed = static_cast<VirtualKey>(key);
   for (const auto& [index, bit] : kButtonBinds) {
     if (std::ranges::any_of(binds_[index], [&](const KeyChord& chord) {
-          return static_cast<u16>(chord.key) == key &&
+          return MatchesKey(chord.key, pressed) &&
                  ChordFires(chord, held, plain_modifiers_, binds_);
         })) {
       pressed_ = static_cast<u16>(pressed_ | bit);

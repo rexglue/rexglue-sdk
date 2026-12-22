@@ -740,3 +740,44 @@ REX_TEST_CASE("a keyboard tap between two reads is a pad press", "[hid]") {
   CHECK(*input.TakePadPresses(0) == 0);
   app.Shutdown();
 }
+
+REX_TEST_CASE("left and right modifier bindings stay distinct while generic bindings match either",
+              "[hid][keybind]") {
+  rex::test_ui::UIApp app;
+  app.input_drivers = "none";
+  REQUIRE(app.Start());
+  rex::hid::IInputSystem& input = app.GetInput();
+  REQUIRE(input.GetSettings().mnk_mode.Set(true));
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.keybind_x", "LShift"));
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.keybind_y", "RShift"));
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.keybind_b", "Control"));
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.keybind_a", "NumpadPeriod"));
+  REQUIRE(input.TakePadPresses(0).has_value());
+
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kLShift);
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kW);
+  app.Pump();
+  CHECK(input.IsKeyDown(rex::VirtualKey::kLShift));
+  CHECK_FALSE(input.IsKeyDown(rex::VirtualKey::kRShift));
+  CHECK(input.IsKeyDown(rex::VirtualKey::kShift));
+  CHECK(input.GetModifiers() == rex::KeyModifiers::kShift);
+  auto reading = input.GetState(0);
+  REQUIRE(reading.has_value());
+  CHECK((reading->state.buttons & rex::hid::kPadX) != 0);
+  CHECK((reading->state.buttons & rex::hid::kPadY) == 0);
+  CHECK(reading->state.thumb_ly == INT16_MAX);
+  CHECK(*input.TakePadPresses(0) == rex::hid::kPadX);
+
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyUp, rex::VirtualKey::kLShift);
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyUp, rex::VirtualKey::kW);
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kRControl);
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kDecimal);
+  app.Pump();
+  CHECK(input.GetModifiers() == rex::KeyModifiers::kCtrl);
+  reading = input.GetState(0);
+  REQUIRE(reading.has_value());
+  CHECK((reading->state.buttons & (rex::hid::kPadA | rex::hid::kPadB)) ==
+        (rex::hid::kPadA | rex::hid::kPadB));
+  CHECK(*input.TakePadPresses(0) == (rex::hid::kPadA | rex::hid::kPadB));
+  app.Shutdown();
+}

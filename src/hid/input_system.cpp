@@ -717,11 +717,26 @@ void InputSystem::SetInputCaptured(bool captured) {
 }
 
 bool InputSystem::IsKeyDown(VirtualKey key) const {
-  const auto index = static_cast<u16>(key);
-  if (index >= 256) {
-    return false;
+  const auto bit_down = [this](VirtualKey vk) {
+    const auto index = static_cast<u16>(vk);
+    if (index >= 256) {
+      return false;
+    }
+    return ((state_->keys[index >> 6].load(std::memory_order_relaxed) >> (index & 63)) & 1) != 0;
+  };
+  switch (key) {
+    case VirtualKey::kShift:
+      return bit_down(VirtualKey::kShift) || bit_down(VirtualKey::kLShift) ||
+             bit_down(VirtualKey::kRShift);
+    case VirtualKey::kControl:
+      return bit_down(VirtualKey::kControl) || bit_down(VirtualKey::kLControl) ||
+             bit_down(VirtualKey::kRControl);
+    case VirtualKey::kMenu:
+      return bit_down(VirtualKey::kMenu) || bit_down(VirtualKey::kLMenu) ||
+             bit_down(VirtualKey::kRMenu);
+    default:
+      return bit_down(key);
   }
-  return (state_->keys[index >> 6].load(std::memory_order_relaxed) >> (index & 63)) & 1;
 }
 
 bool InputSystem::IsAnyKeyDown() const {

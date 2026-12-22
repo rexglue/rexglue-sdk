@@ -28,10 +28,16 @@ constexpr auto kModifierPrefixes = std::to_array<ModifierPrefix>({
 KeyModifiers GetKeyModifier(VirtualKey key) {
   switch (key) {
     case VirtualKey::kShift:
+    case VirtualKey::kLShift:
+    case VirtualKey::kRShift:
       return KeyModifiers::kShift;
     case VirtualKey::kControl:
+    case VirtualKey::kLControl:
+    case VirtualKey::kRControl:
       return KeyModifiers::kCtrl;
     case VirtualKey::kMenu:
+    case VirtualKey::kLMenu:
+    case VirtualKey::kRMenu:
       return KeyModifiers::kAlt;
     default:
       return KeyModifiers::kNone;

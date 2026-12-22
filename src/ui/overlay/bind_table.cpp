@@ -14,6 +14,22 @@ std::string BindLeaf(std::string_view name) {
   return std::string(name.starts_with("bind_") ? name.substr(5) : name);
 }
 
+bool MatchesKey(VirtualKey bound, VirtualKey pressed) {
+  if (bound == pressed) {
+    return true;
+  }
+  switch (bound) {
+    case VirtualKey::kShift:
+      return pressed == VirtualKey::kLShift || pressed == VirtualKey::kRShift;
+    case VirtualKey::kControl:
+      return pressed == VirtualKey::kLControl || pressed == VirtualKey::kRControl;
+    case VirtualKey::kMenu:
+      return pressed == VirtualKey::kLMenu || pressed == VirtualKey::kRMenu;
+    default:
+      return false;
+  }
+}
+
 }  // namespace
 
 BindTable::~BindTable() {
@@ -117,8 +133,8 @@ bool BindTable::Process(const InputEvent& e) {
   {
     std::lock_guard lock(mutex_);
     for (const Entry& entry : entries_) {
-      if (entry.callback && entry.chord.key != VirtualKey::kNone && entry.chord.key == e.key &&
-          ChordModifiersMatch(entry.chord, e.modifiers)) {
+      if (entry.callback && entry.chord.key != VirtualKey::kNone &&
+          MatchesKey(entry.chord.key, e.key) && ChordModifiersMatch(entry.chord, e.modifiers)) {
         callback = entry.callback;
         break;
       }

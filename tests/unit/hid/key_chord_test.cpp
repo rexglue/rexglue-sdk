@@ -106,16 +106,27 @@ REX_TEST_CASE("Unknown names and malformed shapes are config errors naming the t
 
 REX_TEST_CASE("A modifier key alone is a key", "[hid][key_chord]") {
   CHECK(*ParseKeyChord("Shift") == KeyChord{VirtualKey::kShift, KeyModifiers::kNone});
+  CHECK(*ParseKeyChord("LShift") == KeyChord{VirtualKey::kLShift, KeyModifiers::kNone});
+  CHECK(*ParseKeyChord("RShift") == KeyChord{VirtualKey::kRShift, KeyModifiers::kNone});
   CHECK(*ParseKeyChord("Control") == KeyChord{VirtualKey::kControl, KeyModifiers::kNone});
+  CHECK(*ParseKeyChord("LCtrl") == KeyChord{VirtualKey::kLControl, KeyModifiers::kNone});
+  CHECK(*ParseKeyChord("RCtrl") == KeyChord{VirtualKey::kRControl, KeyModifiers::kNone});
   CHECK(*ParseKeyChord("Alt") == KeyChord{VirtualKey::kMenu, KeyModifiers::kNone});
+  CHECK(*ParseKeyChord("LAlt") == KeyChord{VirtualKey::kLMenu, KeyModifiers::kNone});
+  CHECK(*ParseKeyChord("RAlt") == KeyChord{VirtualKey::kRMenu, KeyModifiers::kNone});
   CHECK(*ParseKeyChord("Ctrl+Alt") == KeyChord{VirtualKey::kMenu, KeyModifiers::kCtrl});
+  CHECK(*ParseKeyChord("Ctrl+LAlt") == KeyChord{VirtualKey::kLMenu, KeyModifiers::kCtrl});
   CHECK(*ParseKeyChord("Ctrl") == KeyChord{VirtualKey::kControl, KeyModifiers::kNone});
   CHECK(KeyChordToString({VirtualKey::kShift, KeyModifiers::kNone}) == "Shift");
+  CHECK(KeyChordToString({VirtualKey::kLShift, KeyModifiers::kNone}) == "LShift");
+  CHECK(KeyChordToString({VirtualKey::kRControl, KeyModifiers::kNone}) == "RCtrl");
+  CHECK(KeyChordToString({VirtualKey::kLMenu, KeyModifiers::kCtrl}) == "Ctrl+LAlt");
 }
 
 REX_TEST_CASE("A modifier named as a prefix and as the key is an error", "[hid][key_chord]") {
-  constexpr std::array<std::string_view, 4> kTwice = {"Shift+Shift", "Ctrl+Control", "Ctrl+Ctrl",
-                                                      "Alt+Alt"};
+  constexpr std::array<std::string_view, 10> kTwice = {
+      "Shift+Shift", "Shift+LShift", "Shift+RShift", "Ctrl+Control", "Ctrl+Ctrl",
+      "Ctrl+LCtrl",  "Ctrl+RCtrl",   "Alt+Alt",      "Alt+LAlt",     "Alt+RAlt"};
   for (const auto text : kTwice) {
     INFO(text);
     auto chord = ParseKeyChord(text);
@@ -126,9 +137,15 @@ REX_TEST_CASE("A modifier named as a prefix and as the key is an error", "[hid][
 
 REX_TEST_CASE("A modifier key does not count itself as held", "[hid][key_chord]") {
   CHECK(ChordModifiersMatch({VirtualKey::kShift, KeyModifiers::kNone}, KeyModifiers::kShift));
+  CHECK(ChordModifiersMatch({VirtualKey::kLShift, KeyModifiers::kNone}, KeyModifiers::kShift));
+  CHECK(ChordModifiersMatch({VirtualKey::kRShift, KeyModifiers::kNone}, KeyModifiers::kShift));
   CHECK(ChordModifiersMatch({VirtualKey::kMenu, KeyModifiers::kCtrl},
                             KeyModifiers::kCtrl | KeyModifiers::kAlt));
+  CHECK(ChordModifiersMatch({VirtualKey::kLMenu, KeyModifiers::kCtrl},
+                            KeyModifiers::kCtrl | KeyModifiers::kAlt));
   CHECK_FALSE(ChordModifiersMatch({VirtualKey::kShift, KeyModifiers::kNone},
+                                  KeyModifiers::kShift | KeyModifiers::kCtrl));
+  CHECK_FALSE(ChordModifiersMatch({VirtualKey::kLShift, KeyModifiers::kNone},
                                   KeyModifiers::kShift | KeyModifiers::kCtrl));
   CHECK_FALSE(ChordModifiersMatch({VirtualKey::kK, KeyModifiers::kNone}, KeyModifiers::kShift));
   CHECK(ChordModifiersMatch({VirtualKey::kK, KeyModifiers::kShift}, KeyModifiers::kShift));
@@ -143,9 +160,9 @@ REX_TEST_CASE("Chords format with modifiers in the order Shift, Ctrl, Alt", "[hi
 }
 
 REX_TEST_CASE("Chord text round trips", "[hid][key_chord]") {
-  constexpr std::array<std::string_view, 9> kTexts = {
-      "F3",  "Backtick",         "Shift+Up", "Ctrl+K",  "Alt+F4",
-      "LMB", "Shift+Ctrl+Alt+Z", "Ctrl+MMB", "PageDown"};
+  constexpr std::array<std::string_view, 12> kTexts = {
+      "F3",       "Backtick", "Shift+Up",     "Ctrl+K", "Alt+F4", "LMB", "Shift+Ctrl+Alt+Z",
+      "Ctrl+MMB", "PageDown", "NumpadPeriod", "LShift", "RAlt"};
   for (const auto text : kTexts) {
     INFO(text);
     auto chord = ParseKeyChord(text);
