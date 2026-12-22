@@ -420,6 +420,7 @@ if (REXGLUE_GPU_D3D12)
             gpu/dxbc_depth_test.cpp
             gpu/dxbc_execution_test.cpp
             gpu/dxbc_geometry_shader_test.cpp
+            gpu/resolve_shader_test.cpp
             gpu/texture_load_test.cpp
             gpu/dxbc_tessellation_test.cpp
             gpu/dxbc_dual_source_blend_test.cpp

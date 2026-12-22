@@ -47,12 +47,8 @@ float XeResolveExpBiasFactor() {
 #define XE_EQUAL(a, b) ((a) == (b))
 #endif
 
-// The lowest 16_16 and 16_16_16_16 value.
-#ifdef XESL_LANGUAGE_GLSL
+// The lowest 16_16 and 16_16_16_16 value. The range of the console is -32 to 32.
 #define XE_FIXED_16_MIN -32.0
-#else
-#define XE_FIXED_16_MIN -1.0
-#endif
 
 float4 XeUnpackUNorm8888(uint value) {
   return float4((uint4(value, value, value, value) >> uint4(0u, 8u, 16u, 24u)) & 255u) *
