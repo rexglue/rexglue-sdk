@@ -42,7 +42,7 @@ struct LODTexture {
   u32 GetHeight(u32 level) const { return std::max(height >> level, u32{1}); }
 };
 
-/** One getWeights, tfetch or getCompTexLOD of a T-LOD fixture. */
+/** One getWeights, tfetch or getCompTexLOD. */
 struct LODFetch {
   /** The index of the texture in ReadLODTextures. */
   u32 texture = 0;
@@ -51,22 +51,26 @@ struct LODFetch {
   bool is_weights = false;
   /** True for getCompTexLOD, with the level in component x of the result. */
   bool is_computed_level = false;
+  /** True for the instructions that read three coordinates. */
+  bool is_3d = false;
   bool is_unnormalized = false;
   bool has_computed_lod = false;
   bool has_register_lod = false;
   /** The magnification, the minification, the mip and the anisotropy filter. */
   std::array<u32, 4> filters = {};
-  /** The offsets of x and y in halves of a texel, in two's complement. */
-  std::array<u32, 2> offset = {};
+  /** The magnification and the minification filter across layers. */
+  std::array<u32, 2> volume_filters = {};
+  /** The offsets of x to z in halves of a texel, in two's complement. */
+  std::array<u32, 3> offset = {};
   /** The LOD bias in 16ths, in two's complement. */
   u32 lod_bias = 0;
   /** The float32 bits of the coordinates. */
-  std::array<u32, 2> coordinate = {};
+  std::array<u32, 3> coordinate = {};
   /** The float32 bits of the value of setTexLOD. */
   u32 register_lod = 0;
   /** The float32 bits of the register gradients. */
-  std::array<u32, 2> horizontal = {};
-  std::array<u32, 2> vertical = {};
+  std::array<u32, 3> horizontal = {};
+  std::array<u32, 3> vertical = {};
   /** The float32 bits of components x to w that the console returned. */
   std::array<u32, 4> result = {};
 };

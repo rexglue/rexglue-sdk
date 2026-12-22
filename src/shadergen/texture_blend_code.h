@@ -526,11 +526,11 @@ class LaneBlendCodeEmitter {
  */
 template <typename Value>
 struct LaneBits {
-  /** The bits of a mip level that blends with another one. */
+  /** The bits of a mip level or a layer that blends with another one. */
   Value blended;
-  /** The bits of the only mip level of a tap. */
+  /** The bits of the only mip level and layer of a tap. */
   Value single;
-  /** The bits of a tap, after the blend of its mip levels. */
+  /** The bits of a tap, after the blend of its mip levels and layers. */
   Value tap;
 };
 
@@ -547,14 +547,16 @@ enum class LevelBlendRule : u8 {
 };
 
 /**
- * Emits the blend of the two mip levels and of the anisotropic taps of a fetch, in integers, so
- * the result doesn't depend on the host sampler.
+ * Emits the blend of the two mip levels, of the two layers of a stacked or a 3D texture and of the
+ * anisotropic taps of a fetch, in integers, so the result doesn't depend on the host sampler.
  *
  * Every data path blends the bytes of its channel one by one. An operand is a word of 32 bits with
  * the channel at its top, and the blend of a byte is a number of 4096ths:
- * - Bytes gives the blend of the texels that a point or a bilinear filter reads in one mip level.
- * - AddLevel cuts it to the bits of LaneBits. Of two mip levels each blend times its weight is cut
- *   to 11 fraction bits, and the two products add.
+ * - Bytes gives the blend of the texels that a point or a bilinear filter reads in one layer
+ *   of one mip level.
+ * - AddLevel cuts it to the bits of LaneBits. Of two mip levels or two layers each blend times its
+ *   weight is cut to 11 fraction bits, and the two products add. A fetch of two mip levels with two
+ *   layers each takes the weight of the mip level first.
  * - AddTap cuts the sum to the bits of a tap and adds it to the other taps, times its weight.
  * - Total divides the sum of the taps by the sum of their weights.
  *
@@ -603,26 +605,34 @@ class LevelBlendCodeEmitter {
     return bytes;
   }
 
+  /** The weight of a texel blend among the mip levels or the layers of a tap. */
+  struct BlendWeight {
+    /** The weight in 64ths, 0 to 64. */
+    Value weight;
+    /** A bool, true when the tap reads two of them. */
+    Value is_blended;
+  };
+
   /**
-   * Emits the sum of a tap with one more mip level.
+   * Emits the sum of a tap with one more mip level or layer.
    *
-   * @param sums The sums of the mip levels before this one, 0 for the first level.
-   * @param bytes The result of Bytes for the level.
+   * @param sums The sums before this one, 0 for the first.
+   * @param bytes The result of Bytes for the level or the layer.
    * @param bits The LaneBits of the operands.
-   * @param level_weight The weight of the level in 64ths, 0 to 64.
-   * @param is_blended A bool, true when the tap reads two mip levels.
+   * @param level The weight of the mip level.
+   * @param layer The weight of the layer of a stacked or a 3D texture.
    * @return The sums of bytes 0 to 3 in 4096ths.
    */
   std::array<Value, 4> AddLevel(std::span<const Value, 4> sums, std::span<const Value, 4> bytes,
-                                const LaneBits<Value>& bits, Value level_weight, Value is_blended) {
-    const Value lane_bits = e_.Select(is_blended, bits.blended, bits.single);
+                                const LaneBits<Value>& bits, const BlendWeight& level,
+                                const BlendWeight& layer) {
+    const Value layer_bits = e_.Select(layer.is_blended, bits.blended, bits.single);
+    const Value lane_bits = e_.Select(level.is_blended, bits.blended, layer_bits);
     std::array<Value, 4> result = {};
     for (u32 byte = 0; byte < 4; ++byte) {
       const Value cut = Cut(bytes[byte], lane_bits, byte);
-      const Value product = e_.MultiplyLow(cut, level_weight);
-      const Value cut_product = With(alu::IntOp::kSignedShiftRight, product, 7);
-      const Value blended = With(alu::IntOp::kShiftLeft, cut_product, 1);
-      const Value term = e_.Select(is_blended, blended, cut);
+      const Value level_term = Weigh(cut, level);
+      const Value term = Weigh(level_term, layer);
       result[byte] = e_.Int(alu::IntOp::kAdd, sums[byte], term);
     }
     return result;
@@ -682,6 +692,14 @@ class LevelBlendCodeEmitter {
     const Value signed_code = With(alu::IntOp::kSignedShiftRight, operand, 24);
     const Value value = e_.Select(is_signed, signed_code, code);
     return e_.MultiplyLow(value, weight);
+  }
+
+  /** A blend times its weight, cut to 11 fraction bits. */
+  Value Weigh(Value blend, const BlendWeight& weight) {
+    const Value product = e_.MultiplyLow(blend, weight.weight);
+    const Value cut_product = With(alu::IntOp::kSignedShiftRight, product, 7);
+    const Value blended = With(alu::IntOp::kShiftLeft, cut_product, 1);
+    return e_.Select(weight.is_blended, blended, blend);
   }
 
   /** The blend of a byte with the fraction bits that the count of the byte keeps. */

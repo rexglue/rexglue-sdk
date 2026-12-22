@@ -45,6 +45,7 @@ using rex::test::HLSLWARPDevice;
 using rex::test::LODFetch;
 using rex::test::LODTexture;
 using rex::test::ReadConsoleRecords;
+using rex::xenos::DataDimension;
 using rex::xenos::ShaderBindingLayout;
 using rex::xenos::ShaderContainerType;
 using rex::xenos::ShaderUsage;
@@ -58,10 +59,13 @@ using shader_test::TexFetchFields;
 
 /** The constants of the vertex stage. */
 constexpr u32 kConstantCount = 256;
+/** The constants of one vertex of kFetchShader. */
+constexpr u32 kConstantsPerFetch = 6;
 
 /**
- * One vertex for each fetch. Its five constants hold the fetch constant and the coordinates, the
- * texture, the marks, the register LOD and the LOD bias, the filters, and the gradients.
+ * One vertex for each fetch. Its six constants hold the fetch constant and the coordinates, the
+ * texture, the marks, the register LOD and the LOD bias, the filters, the gradients, and the third
+ * coordinate with its gradients and its filters.
  */
 constexpr const char* kFetchShader = R"(
 #include "rexglue_shader.hlsli"
@@ -78,11 +82,12 @@ void main(
     out float4 oPos : SV_Position,
     out float4 o0 : TEXCOORD0)
 {
-    uint4 first = g_Records[id * 5u];
-    uint4 second = g_Records[id * 5u + 1u];
-    uint4 third = g_Records[id * 5u + 2u];
-    uint4 filters = g_Records[id * 5u + 3u];
-    uint4 gradients = g_Records[id * 5u + 4u];
+    uint4 first = g_Records[id * 6u];
+    uint4 second = g_Records[id * 6u + 1u];
+    uint4 third = g_Records[id * 6u + 2u];
+    uint4 filters = g_Records[id * 6u + 3u];
+    uint4 gradients = g_Records[id * 6u + 4u];
+    uint4 last = g_Records[id * 6u + 5u];
     rexTextureFetch fetch;
     fetch.words[0] = first.x;
     fetch.words[1] = first.y;
@@ -91,13 +96,42 @@ void main(
     fetch.words[4] = second.x;
     fetch.words[5] = second.y;
     uint marks = third.y;
-    uint2 offset = uint2((int2(marks << 11u, marks << 6u)) >> 27);
+    uint3 offset3 = uint3((int3(marks << 11u, marks << 6u, marks << 1u)) >> 27);
+    uint2 offset = offset3.xy;
     uint bias = third.w;
     bool isUnnormalized = (marks & 1u) != 0u;
     bool hasComputedLOD = (marks & 2u) != 0u;
     bool hasRegisterLOD = (marks & 4u) != 0u;
     oPos = float4(0.0, 0.0, 0.0, 1.0);
-    if ((marks & 8u) != 0u)
+    if ((marks & 16u) != 0u)
+    {
+        float3 texCoord = float3(asfloat(second.zw), asfloat(last.x));
+        uint2 volumeFilters = uint2(last.w & 3u, last.w >> 2u);
+        rexGradients all = rexMakeGradients(uint3(gradients.xy, last.y),
+                                            uint3(gradients.zw, last.z));
+        bool isCube = rexGetTextureDimension(fetch) == 3u;
+        if ((marks & 8u) == 0u && isCube)
+        {
+            o0 = tfetchCube(third.x, 0u, fetch, texCoord, isUnnormalized, offset3, filters,
+                            hasComputedLOD, all, hasRegisterLOD, third.z, bias);
+        }
+        else if ((marks & 8u) == 0u)
+        {
+            o0 = tfetch3D(third.x, 0u, fetch, texCoord, isUnnormalized, offset3, filters,
+                          volumeFilters, hasComputedLOD, all, hasRegisterLOD, third.z, bias);
+        }
+        else if (isCube)
+        {
+            o0 = getWeightsCube(fetch, texCoord, isUnnormalized, offset3, filters, hasComputedLOD,
+                                all, hasRegisterLOD, third.z, bias);
+        }
+        else
+        {
+            o0 = getWeights3D(fetch, texCoord, isUnnormalized, offset3, filters, volumeFilters,
+                              hasComputedLOD, all, hasRegisterLOD, third.z, bias);
+        }
+    }
+    else if ((marks & 8u) != 0u)
     {
         o0 = rexGetWeights2D(fetch, asfloat(second.zw), isUnnormalized, offset, filters,
                              hasComputedLOD, gradients.xy, gradients.zw, hasRegisterLOD, third.z,
@@ -311,13 +345,16 @@ void AddFetch(const LODFetch& item, std::vector<Bits4>& constants) {
   const u32 marks =
       static_cast<u32>(item.is_unnormalized) | static_cast<u32>(item.has_computed_lod) << 1 |
       static_cast<u32>(item.has_register_lod) << 2 | static_cast<u32>(item.is_weights) << 3 |
-      (item.offset[0] & 31) << 16 | (item.offset[1] & 31) << 21;
+      static_cast<u32>(item.is_3d) << 4 | (item.offset[0] & 31) << 16 |
+      (item.offset[1] & 31) << 21 | (item.offset[2] & 31) << 26;
   const std::array<u32, 6>& words = item.constant;
   constants.push_back({words[0], words[1], words[2], words[3]});
   constants.push_back({words[4], words[5], item.coordinate[0], item.coordinate[1]});
   constants.push_back({item.texture, marks, item.register_lod, item.lod_bias});
   constants.push_back(item.filters);
   constants.push_back({item.horizontal[0], item.horizontal[1], item.vertical[0], item.vertical[1]});
+  constants.push_back({item.coordinate[2], item.horizontal[2], item.vertical[2],
+                       item.volume_filters[0] | item.volume_filters[1] << 2});
 }
 
 /** The fetches of the fixtures, which one run of kFetchShader takes. */
@@ -504,8 +541,8 @@ void CheckFixtures(const FetchBatch& batch, std::span<const Bits4> results) {
   }
 }
 
-/** Runs a batch in one run and checks every fixture of it. */
-void CheckBatch(FetchBatch& batch) {
+/** Runs a batch in one run and returns the result of each fetch. */
+std::vector<Bits4> RunBatch(FetchBatch& batch) {
   const ShaderBindingLayout layout = MakeLayout();
   HLSLWARPDevice device(layout);
   HLSLCompiler compiler(layout);
@@ -517,8 +554,13 @@ void CheckBatch(FetchBatch& batch) {
   for (const LODFetch& item : batch.fetches) {
     AddFetch(item, constants);
   }
-  AddDraws(run, constants, 5);
-  CheckFixtures(batch, GetFirstInterpolators(device.RunVertices(run)));
+  AddDraws(run, constants, kConstantsPerFetch);
+  return GetFirstInterpolators(device.RunVertices(run));
+}
+
+/** Runs a batch in one run and checks every fixture of it. */
+void CheckBatch(FetchBatch& batch) {
+  CheckFixtures(batch, RunBatch(batch));
 }
 
 /** Adds the 2D fetches of a T-FILTER fixture, whose textures start at a descriptor. */
@@ -546,6 +588,272 @@ void AddFilterFetches(FetchBatch& batch, std::string_view name, rex::xenos::Text
     fetches.push_back(item);
   }
   batch.Add(name, fetches, first_descriptor);
+}
+
+/** The fetch constant of a texture with layers or of a cube map. */
+std::array<u32, 6> MakeLayerConstant(rex::xenos::TextureFormat format, DataDimension dimension,
+                                     std::array<u32, 3> sizes, std::array<u32, 3> clamp_modes) {
+  constexpr u32 kIdentitySwizzle = 0xD10;
+  const bool is_volume = dimension == DataDimension::k3D;
+  const u32 stacked = dimension == DataDimension::k2DOrStacked ? 1 : 0;
+  return {clamp_modes[0] << 10 | clamp_modes[1] << 13 | clamp_modes[2] << 16,
+          static_cast<u32>(format) | stacked << 10 | 1 << 12,
+          is_volume ? (sizes[0] - 1) | (sizes[1] - 1) << 11 | (sizes[2] - 1) << 22
+                    : (sizes[0] - 1) | (sizes[1] - 1) << 13 | (sizes[2] - 1) << 26,
+          kIdentitySwizzle,
+          0,
+          static_cast<u32>(dimension) << 9};
+}
+
+/**
+ * A view of the stored words of a texture with layers or of a cube map.
+ *
+ * @param levels The words of each mip level, layer by layer.
+ */
+HLSLTexture MakeLayerTexture(u32 descriptor, DataDimension dimension, std::array<u32, 3> sizes,
+                             u32 element_words, std::span<const std::vector<u32>> levels) {
+  HLSLTexture texture = MakeTexture(descriptor, sizes[0], sizes[1], element_words, levels);
+  texture.depth_or_array_size = sizes[2];
+  if (dimension == DataDimension::k3D) {
+    texture.dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+    texture.view_dimension = D3D12_SRV_DIMENSION_TEXTURE3D;
+    return texture;
+  }
+  texture.view_dimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+  const std::vector<std::vector<u8>> level_bytes = std::move(texture.subresources);
+  texture.subresources.clear();
+  for (u32 layer = 0; layer < sizes[2]; ++layer) {
+    for (const std::vector<u8>& bytes : level_bytes) {
+      const size_t size = bytes.size() / sizes[2];
+      const auto first = bytes.begin() + static_cast<std::ptrdiff_t>(layer * size);
+      texture.subresources.emplace_back(first, first + static_cast<std::ptrdiff_t>(size));
+    }
+  }
+  return texture;
+}
+
+/** The descriptor of the next texture of a batch. */
+u32 GetNextDescriptor(const FetchBatch& batch) {
+  return batch.textures.empty() ? 0 : batch.textures.back().descriptor_index + 1;
+}
+
+/** Adds the views of T-LAYERS.textures and returns the descriptor of the first one. */
+u32 AddLayerTextures(FetchBatch& batch) {
+  constexpr u32 kTexelsPerLayer = 64;
+  const ConsoleRecords textures = ReadConsoleRecords("T-LAYERS.textures.txt");
+  REQUIRE(textures.columns == "texture,stacked,depth");
+  const ConsoleRecords texels = ReadConsoleRecords("T-LAYERS.texels.txt");
+  const u32 first_descriptor = GetNextDescriptor(batch);
+  size_t first = 0;
+  for (size_t i = 0; i < textures.count; ++i) {
+    const std::span<const u32> record = textures.GetRecord(i);
+    const size_t count = size_t{record[2]} * kTexelsPerLayer;
+    REQUIRE(first + count <= texels.words.size());
+    const auto start = texels.words.begin() + static_cast<std::ptrdiff_t>(first);
+    const std::vector<u32> words(start, start + static_cast<std::ptrdiff_t>(count));
+    first += count;
+    batch.textures.push_back(
+        MakeLayerTexture(first_descriptor + record[0],
+                         record[1] != 0 ? DataDimension::k2DOrStacked : DataDimension::k3D,
+                         {8, 8, record[2]}, 1, {&words, 1}));
+  }
+  return first_descriptor;
+}
+
+/** Adds the fetches of a T-LAYERS fixture. */
+void AddLayerFetches(FetchBatch& batch, std::string_view name, u32 first_descriptor) {
+  const ConsoleRecords textures = ReadConsoleRecords("T-LAYERS.textures.txt");
+  const ConsoleRecords records = ReadConsoleRecords(name);
+  REQUIRE(records.columns ==
+          "texture,unnormalized,zmode,xymode,xyfilter,zfilter,color,x,y,z,rx,ry,rz,rw");
+  std::vector<LODFetch> fetches;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    const std::span<const u32> texture = textures.GetRecord(record[0]);
+    LODFetch& item = fetches.emplace_back();
+    item.texture = record[0];
+    item.constant =
+        MakeLayerConstant(rex::xenos::TextureFormat::k_8_8_8_8,
+                          texture[1] != 0 ? DataDimension::k2DOrStacked : DataDimension::k3D,
+                          {8, 8, texture[2]}, {record[3], record[3], record[2]});
+    item.constant[5] |= record[6];
+    item.is_3d = true;
+    item.is_unnormalized = record[1] != 0;
+    item.filters = {record[4], record[4], 2, 0};
+    item.volume_filters = {record[5], record[5]};
+    std::copy_n(record.begin() + 7, 3, item.coordinate.begin());
+    std::copy_n(record.begin() + 10, 4, item.result.begin());
+  }
+  batch.Add(name, fetches, first_descriptor);
+}
+
+/** Adds the fetches of T-UNNORM along the depth of a 3D texture or the layers of a stacked one. */
+void AddUnnormalizedLayerFetches(FetchBatch& batch, std::string_view name, DataDimension dimension,
+                                 bool is_linear) {
+  // The step of the texels along z in the 3D textures of the capture.
+  constexpr u32 kLayerStep = 1024;
+  constexpr u32 kHalf = std::bit_cast<u32>(0.5f);
+  const ConsoleRecords records = ReadConsoleRecords(name);
+  REQUIRE(records.columns == "unnorm,mode,x,size,first,step,value");
+  std::map<u32, u32> textures;
+  std::vector<LODFetch> fetches;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    if (record[5] != kLayerStep) {
+      continue;
+    }
+    const u32 size = record[3];
+    const auto [entry, is_new] = textures.try_emplace(size, GetNextDescriptor(batch));
+    if (is_new) {
+      std::vector<u32> words(size);
+      for (u32 layer = 0; layer < size; ++layer) {
+        words[layer] = std::bit_cast<u32>(static_cast<f32>(record[4] + layer * kLayerStep));
+      }
+      batch.textures.push_back(
+          MakeLayerTexture(entry->second, dimension, {1, 1, size}, 1, {&words, 1}));
+    }
+    LODFetch& item = fetches.emplace_back();
+    item.texture = entry->second;
+    item.constant = MakeLayerConstant(rex::xenos::TextureFormat::k_32_FLOAT, dimension,
+                                      {1, 1, size}, {2, 2, record[1]});
+    item.is_3d = true;
+    item.is_unnormalized = record[0] != 0;
+    item.filters = {0, 0, 2, 0};
+    item.volume_filters.fill(is_linear ? 1 : 0);
+    item.coordinate = {kHalf, kHalf, record[2]};
+    item.result.fill(record[6]);
+  }
+  batch.Add(name, fetches, 0);
+}
+
+/** Adds the cube map of T-CUBEEDGE with a face size and an offset, and returns its descriptor. */
+u32 AddCubeTexture(FetchBatch& batch, u32 size, u32 offset) {
+  constexpr u32 kFaceCount = 6;
+  std::vector<u32> words;
+  for (u32 face = 0; face < kFaceCount; ++face) {
+    for (u32 row = 0; row < size; ++row) {
+      for (u32 column = 0; column < size; ++column) {
+        words.push_back((40 * face + 20) | (256 / size * column + offset) << 8 |
+                        (256 / size * row + offset) << 16 | u32{255} << 24);
+      }
+    }
+  }
+  const u32 descriptor = GetNextDescriptor(batch);
+  batch.textures.push_back(
+      MakeLayerTexture(descriptor, DataDimension::kCube, {size, size, kFaceCount}, 1, {&words, 1}));
+  return descriptor;
+}
+
+/** A fetch of a cube map of 8_8_8_8. */
+LODFetch MakeCubeFetch(u32 texture, u32 size, std::array<u32, 2> clamp_modes, bool is_linear,
+                       std::array<u32, 3> coordinate) {
+  LODFetch item;
+  item.texture = texture;
+  item.constant = MakeLayerConstant(rex::xenos::TextureFormat::k_8_8_8_8, DataDimension::kCube,
+                                    {size, size, 6}, {clamp_modes[0], clamp_modes[1], 0});
+  item.is_3d = true;
+  const u32 filter = is_linear ? 1 : 0;
+  item.filters = {filter, filter, 2, 0};
+  item.coordinate = coordinate;
+  return item;
+}
+
+/** Adds the fetches of T-CUBEEDGE and of T-CUBEFACE. */
+void AddCubeFetches(FetchBatch& batch) {
+  const ConsoleRecords edges = ReadConsoleRecords("T-CUBEEDGE.txt");
+  REQUIRE(edges.columns == "linear,face,s,t,size,offset,mode_x,mode_y,x,y,z,w");
+  std::map<std::array<u32, 2>, u32> textures;
+  std::vector<LODFetch> fetches;
+  for (size_t i = 0; i < edges.count; ++i) {
+    const std::span<const u32> record = edges.GetRecord(i);
+    const auto [entry, is_new] = textures.try_emplace({record[4], record[5]});
+    if (is_new) {
+      entry->second = AddCubeTexture(batch, record[4], record[5]);
+    }
+    const u32 face = std::bit_cast<u32>(static_cast<f32>(record[1]));
+    LODFetch& item =
+        fetches.emplace_back(MakeCubeFetch(entry->second, record[4], {record[6], record[7]},
+                                           record[0] != 0, {record[2], record[3], face}));
+    std::copy_n(record.begin() + 8, 4, item.result.begin());
+  }
+  batch.Add("T-CUBEEDGE", fetches, 0);
+
+  // The fixture holds component x alone. The swizzle gives it in every component.
+  constexpr u32 kSwizzleX = 0;
+  const ConsoleRecords faces = ReadConsoleRecords("T-CUBEFACE.txt");
+  REQUIRE(faces.columns == "linear,s,t,z,x");
+  const u32 texture = AddCubeTexture(batch, 8, 0);
+  fetches.clear();
+  for (size_t i = 0; i < faces.count; ++i) {
+    const std::span<const u32> record = faces.GetRecord(i);
+    LODFetch& item = fetches.emplace_back(
+        MakeCubeFetch(texture, 8, {2, 2}, record[0] != 0, {record[1], record[2], record[3]}));
+    item.constant[3] = kSwizzleX;
+    item.result.fill(record[4]);
+  }
+  batch.Add("T-CUBEFACE", fetches, 0);
+}
+
+/** Adds the getWeights of cube maps of T-WEIGHTCUBE. */
+void AddCubeWeights(FetchBatch& batch) {
+  const ConsoleRecords records = ReadConsoleRecords("T-WEIGHTCUBE.txt");
+  REQUIRE(records.columns == "size,linear,mode,s,t,wx,wy,wz");
+  std::vector<LODFetch> weights;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    LODFetch& item = weights.emplace_back(MakeCubeFetch(0, record[0], {record[2], record[2]},
+                                                        record[1] != 0, {record[3], record[4], 0}));
+    item.is_weights = true;
+    item.result = {record[5], record[6], record[7], 0};
+  }
+  batch.Add("T-WEIGHTCUBE", weights, 0);
+}
+
+/** Adds the getWeights of T-WEIGHTOFFSET on the 2D texture and on the stacked texture. */
+void AddOffsetWeights(FetchBatch& batch) {
+  const ConsoleRecords records = ReadConsoleRecords("T-WEIGHTOFFSET.txt");
+  REQUIRE(records.columns ==
+          "width,height,depth,mode,layer_mode,offset_x,offset_y,offset_z,x,y,z,wx,wy,wz");
+  std::vector<LODFetch> weights;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    const bool has_layers = record[2] != 0;
+    LODFetch& item = weights.emplace_back();
+    item.constant = MakeLayerConstant(
+        rex::xenos::TextureFormat::k_8_8_8_8, DataDimension::k2DOrStacked,
+        {record[0], record[1], has_layers ? record[2] : 1}, {record[3], record[3], record[4]});
+    item.is_3d = has_layers;
+    item.is_weights = true;
+    item.filters = {1, 1, 2, 0};
+    item.volume_filters = {1, 1};
+    std::copy_n(record.begin() + 5, 3, item.offset.begin());
+    std::copy_n(record.begin() + 8, 3, item.coordinate.begin());
+    item.result = {record[11], record[12], record[13], 0};
+  }
+  batch.Add("T-WEIGHTOFFSET", weights, 0);
+}
+
+/** Adds the getWeights of T-GETWEIGHTS on the stacked texture. */
+void AddLayerWeights(FetchBatch& batch) {
+  const ConsoleRecords records = ReadConsoleRecords("T-GETWEIGHTS.txt");
+  std::vector<LODFetch> weights;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    if (record[2] == 0) {
+      continue;
+    }
+    LODFetch& item = weights.emplace_back();
+    item.constant =
+        MakeLayerConstant(rex::xenos::TextureFormat::k_8_8_8_8, DataDimension::k2DOrStacked,
+                          {record[0], record[1], record[2]}, {0, 0, record[5]});
+    item.is_3d = true;
+    item.is_weights = true;
+    item.filters = {record[3], record[3], 2, 0};
+    item.volume_filters = {record[4], record[4]};
+    std::copy_n(record.begin() + 6, 3, item.coordinate.begin());
+    item.result = {record[9], record[10], record[11], 0};
+  }
+  batch.Add("T-GETWEIGHTS stack", weights, 0);
 }
 
 /** Adds the getWeights of T-GETWEIGHTS on the 1D or on the 2D texture. */
@@ -754,6 +1062,116 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE(
+    "T-CUBEEDGE, T-CUBEFACE, T-LAYERS and T-UNNORM a fetch of a cube map, a stacked or a 3D "
+    "texture "
+    "of the reference header equals the console",
+    "[gpu]") {
+  FetchBatch batch;
+  AddCubeFetches(batch);
+  AddCubeWeights(batch);
+  const u32 first_descriptor = AddLayerTextures(batch);
+  AddLayerFetches(batch, "T-LAYERS.txt", first_descriptor);
+  AddLayerFetches(batch, "T-LAYERS-BORDER.txt", first_descriptor);
+  AddUnnormalizedLayerFetches(batch, "T-UNNORM.point.txt", DataDimension::k3D, false);
+  AddUnnormalizedLayerFetches(batch, "T-UNNORM.linear.txt", DataDimension::k3D, true);
+  AddUnnormalizedLayerFetches(batch, "T-UNNORM.layers.txt", DataDimension::k2DOrStacked, true);
+  AddLayerWeights(batch);
+  AddOffsetWeights(batch);
+  CheckBatch(batch);
+}
+
+REX_TEST_CASE(
+    "A fetch of the reference header reads the layers and the faces of a mip level, and two equal "
+    "layers give the texel of one",
+    "[gpu]") {
+  // Layer k of level n holds the texel k + 16 n. A 3D texture has half the layers in each level.
+  constexpr u32 kSize = 8;
+  constexpr u32 kLevelCount = 3;
+  FetchBatch batch;
+  std::vector<LODFetch> fetches;
+  for (const DataDimension dimension :
+       {DataDimension::k2DOrStacked, DataDimension::k3D, DataDimension::kCube}) {
+    const bool is_cube = dimension == DataDimension::kCube;
+    const bool is_volume = dimension == DataDimension::k3D;
+    const u32 depth = is_cube ? 6 : 8;
+    const u32 descriptor = GetNextDescriptor(batch);
+    std::vector<std::vector<u32>> levels;
+    for (u32 level = 0; level < kLevelCount; ++level) {
+      const u32 layer_count = is_volume ? depth >> level : depth;
+      const size_t texel_count = size_t{kSize >> level} * (kSize >> level);
+      std::vector<u32>& words = levels.emplace_back();
+      for (u32 layer = 0; layer < layer_count; ++layer) {
+        words.insert(words.end(), texel_count, (layer + 16 * level) * 0x01010101);
+        LODFetch& item = fetches.emplace_back();
+        item.texture = descriptor;
+        item.constant = MakeLayerConstant(rex::xenos::TextureFormat::k_8_8_8_8, dimension,
+                                          {kSize, kSize, depth}, {2, 2, 2});
+        // The integer number mode and the highest mip level.
+        item.constant[3] |= 1;
+        item.constant[4] = (kLevelCount - 1) << 6;
+        item.is_3d = true;
+        item.has_register_lod = true;
+        item.register_lod = std::bit_cast<u32>(static_cast<f32>(level));
+        const f32 center = (static_cast<f32>(layer) + 0.5f) / static_cast<f32>(layer_count);
+        item.coordinate = {std::bit_cast<u32>(is_cube ? 1.5f : 0.5f),
+                           std::bit_cast<u32>(is_cube ? 1.5f : 0.5f),
+                           std::bit_cast<u32>(is_cube ? static_cast<f32>(layer) : center)};
+        item.volume_filters = {1, 1};
+        item.result.fill(std::bit_cast<u32>(static_cast<f32>(layer + 16 * level)));
+      }
+    }
+    batch.textures.push_back(
+        MakeLayerTexture(descriptor, dimension, {kSize, kSize, depth}, 1, levels));
+  }
+  batch.Add("levels", fetches, 0);
+  CheckBatch(batch);
+
+  // The same block or texel in both layers of formats with other data paths.
+  struct Format {
+    rex::xenos::TextureFormat format;
+    std::array<u32, 4> words;
+    u32 element_words;
+  };
+  constexpr std::array<Format, 5> kFormats = {{
+      {rex::xenos::TextureFormat::k_16_16, {0x7FFF1234}, 1},
+      {rex::xenos::TextureFormat::k_2_10_10_10, {0x9A3C5E71}, 1},
+      {rex::xenos::TextureFormat::k_32_FLOAT, {0x40490FDB}, 1},
+      {rex::xenos::TextureFormat::k_16_16_16_16_FLOAT, {0x3C003555, 0xB8004200}, 2},
+      {rex::xenos::TextureFormat::k_DXT1, {0x1234F81F, 0xE4E4E4E4}, 2},
+  }};
+  FetchBatch equal;
+  for (const Format& format : kFormats) {
+    constexpr u32 kDepth = 4;
+    const u32 unit =
+        rex::gpu::fetch::kTextureFormatRows[static_cast<u32>(format.format)].unit_shift_x;
+    const u32 width = kSize >> unit;
+    std::vector<u32> words;
+    for (u32 element = 0; element < width * width * kDepth; ++element) {
+      words.insert(words.end(), format.words.begin(), format.words.begin() + format.element_words);
+    }
+    const u32 descriptor = GetNextDescriptor(equal);
+    equal.textures.push_back(MakeLayerTexture(
+        descriptor, DataDimension::k3D, {width, width, kDepth}, format.element_words, {&words, 1}));
+    std::vector<LODFetch> pair(2);
+    for (LODFetch& item : pair) {
+      item.texture = descriptor;
+      item.constant =
+          MakeLayerConstant(format.format, DataDimension::k3D, {kSize, kSize, kDepth}, {2, 2, 2});
+      item.is_3d = true;
+      item.coordinate.fill(std::bit_cast<u32>(0.45f));
+    }
+    pair[1].volume_filters = {1, 1};
+    equal.Add("equal layers", pair, 0);
+  }
+  const std::vector<Bits4> results = RunBatch(equal);
+  for (size_t i = 0; i < results.size(); i += 2) {
+    CAPTURE(i);
+    CHECK(results[i] == results[i + 1]);
+    CHECK(results[i] != Bits4{});
+  }
+}
+
+REX_TEST_CASE(
     "The gradients of a coordinate that counts texels give the level of the normalized gradients",
     "[gpu]") {
   // Weight w of getWeights is the weight of the second mip level.
@@ -780,7 +1198,7 @@ REX_TEST_CASE(
   HLSLRun run;
   const std::vector<u8> shader = compiler.Compile(kFetchShader, ShaderContainerType::kVertex);
   run.vertex_shader = shader;
-  AddDraws(run, constants, 5);
+  AddDraws(run, constants, kConstantsPerFetch);
   const std::vector<std::vector<Float4>> vertices = device.RunVertices(run);
   REQUIRE(vertices.size() == 16);
   size_t weighted = 0;

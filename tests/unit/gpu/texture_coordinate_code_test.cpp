@@ -15,6 +15,7 @@
 #include <bit>
 #include <cstddef>
 #include <ios>
+#include <limits>
 #include <map>
 #include <span>
 
@@ -132,6 +133,81 @@ REX_TEST_CASE("The taps of a fetch are the texels around the texel coordinate", 
     CHECK(linear.second_weight == c.second_weight);
     CHECK(coordinates.LinearWeight(coordinate, 8, c.clamp_mode) == c.second_weight);
   }
+  CHECK(!e.IsMisused());
+}
+
+REX_TEST_CASE("The layer steps give the console's blends of a stacked texture (T-UNNORM)",
+              "[gpu]") {
+  const rex::test::ConsoleRecords records = rex::test::ReadConsoleRecords("T-UNNORM.layers.txt");
+  REQUIRE(records.columns == "unnorm,mode,x,size,first,step,value");
+  CPUCodeEmitter e;
+  fetch::TexelCoordinateCodeEmitter coordinates(e);
+  fetch::TapIndexCodeEmitter taps(e);
+  size_t matched = 0;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    const u32 mode = record[1];
+    const u32 size = record[3];
+    const auto coordinate = coordinates.Coordinate(record[2], size, mode, record[0] != 0);
+    const auto layers = coordinates.StackLayerTaps(coordinate, size, mode);
+    // The console blends each byte of the two floats.
+    const std::array<u32, 2> weights = {layers.first_weight, layers.second_weight};
+    std::array<u32, 4> sums = {};
+    for (size_t tap = 0; tap < 2; ++tap) {
+      const auto texel = taps.Index(tap ? layers.second : layers.first, size, mode, true);
+      const f32 value = static_cast<f32>(record[4] + texel.index * record[5]);
+      const u32 word = texel.is_border != 0 ? 0 : std::bit_cast<u32>(value);
+      for (u32 byte = 0; byte < 4; ++byte) {
+        sums[byte] += (word >> (byte * 8) & 0xFF) * weights[tap];
+      }
+    }
+    u32 blend = 0;
+    for (u32 byte = 0; byte < 4; ++byte) {
+      blend |= sums[byte] / 64 << (byte * 8);
+    }
+    if (blend != record[6]) {
+      UNSCOPED_INFO("record " << i);
+    }
+    matched += blend == record[6];
+    CHECK((layers.second_weight & 1) == 0);
+  }
+  CHECK(matched == records.count);
+  CHECK(!e.IsMisused());
+}
+
+REX_TEST_CASE("The face steps give the face of a z coordinate and limit x and y to it", "[gpu]") {
+  constexpr u32 kSize = 8;
+  constexpr u32 kFaceClampMode = 4;
+  CPUCodeEmitter e;
+  fetch::TexelCoordinateCodeEmitter coordinates(e);
+  const auto get_face = [&coordinates](f32 z) { return coordinates.Face(std::bit_cast<u32>(z)); };
+  for (u32 face = 0; face < 6; ++face) {
+    CHECK(get_face(static_cast<f32>(face)) == face);
+    CHECK(get_face(static_cast<f32>(face) + 0.75f) == face);
+    CHECK(get_face(-static_cast<f32>(face)) == face);
+  }
+  for (const f32 z : {6.0f, 7.5f, 100.0f, 1e30f, std::numeric_limits<f32>::infinity(),
+                      std::numeric_limits<f32>::quiet_NaN()}) {
+    CHECK(get_face(z) == 0);
+    CHECK(get_face(-z) == 0);
+  }
+  const auto get_texels = [&](f32 coordinate, bool is_unnormalized) {
+    const auto normalized = is_unnormalized
+                                ? decltype(coordinates)::NormalizedCoordinate{0, 0}
+                                : coordinates.Normalized(std::bit_cast<u32>(coordinate));
+    const u32 texels = is_unnormalized ? coordinates.TexelCount(std::bit_cast<u32>(coordinate)) : 0;
+    const auto at_level =
+        coordinates.AtLevel(coordinates.FromFaceStart(normalized), texels, kSize, kFaceClampMode);
+    return coordinates.LimitToFace(at_level, kSize);
+  };
+  CHECK(get_texels(1.0f, false) == 0);
+  CHECK(get_texels(0.5f, false) == 0);
+  CHECK(get_texels(-3.0f, false) == 0);
+  CHECK(get_texels(1.5f, false) == 4 * 64);
+  CHECK(get_texels(1.875f, false) == 7 * 64);
+  CHECK(get_texels(2.0f, false) == 8 * 64);
+  CHECK(get_texels(1e30f, false) == 8 * 64);
+  CHECK(get_texels(11.5f, true) == 3 * 64 + 32);
   CHECK(!e.IsMisused());
 }
 

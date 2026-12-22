@@ -267,28 +267,38 @@ REX_TEST_CASE(
         "void rexReadQuad(uint3 bits, float2 pixel, out uint3 topLeft, out uint3 topRight, out "
         "uint3 bottomLeft)",
         "rexGradients rexGetQuadGradients(uint3 coordinate, float2 pixel, bool isCube)",
-        "rexTextureLevel rexGetTextureLevel2D(rexTextureFetch fetch, uint levelCount, bool "
-        "isUnnormalized, uint4 filters, bool hasComputedLOD, uint2 gradientH, uint2 gradientV, "
-        "bool "
-        "hasRegisterLOD, uint registerLOD, uint instructionBias)",
+        "rexTextureLevel rexGetTextureLevel(rexTextureFetch fetch, uint levelCount, bool "
+        "isUnnormalized, uint4 filters, uint2 volumeFilters, bool hasComputedLOD, uint3 gradientH, "
+        "uint3 gradientV, bool hasRegisterLOD, uint registerLOD, uint instructionBias)",
         "float4 rexGetWeights2D(rexTextureFetch fetch, float2 texCoord, bool isUnnormalized, uint2 "
         "offset, uint4 filters, bool hasComputedLOD, uint2 gradientH, uint2 gradientV, bool "
-        "hasRegisterLOD, uint registerLOD, uint instructionBias)"}) {
+        "hasRegisterLOD, uint registerLOD, uint instructionBias)",
+        "float4 rexGetWeights3D(rexTextureFetch fetch, float3 texCoord, bool isUnnormalized, uint3 "
+        "offset, uint4 filters, uint2 volumeFilters, bool hasComputedLOD, uint3 gradientH, uint3 "
+        "gradientV, bool hasRegisterLOD, uint registerLOD, uint instructionBias)",
+        "float4 rexGetWeightsCube(rexTextureFetch fetch, float2 texCoord, bool isUnnormalized, "
+        "uint2 offset, uint4 filters, bool hasComputedLOD, uint2 gradientH, uint2 gradientV, bool "
+        "hasRegisterLOD, uint registerLOD, uint instructionBias)",
+        "float4 rexFetch2D(uint textureIndex, rexTextureFetch fetch, float2 texCoord, bool "
+        "isUnnormalized, uint2 offset, uint4 filters, bool hasComputedLOD, uint2 gradientH, uint2 "
+        "gradientV, bool hasRegisterLOD, uint registerLOD, uint instructionBias)",
+        "float4 rexFetch3D(uint textureIndex, rexTextureFetch fetch, float3 texCoord, bool "
+        "isUnnormalized, uint3 offset, uint4 filters, uint2 volumeFilters, bool hasComputedLOD, "
+        "uint3 gradientH, uint3 gradientV, bool hasRegisterLOD, uint registerLOD, uint "
+        "instructionBias)"}) {
     CAPTURE(signature);
     CHECK(IsGlueFreeOfOperators(GetFunction(signature)));
   }
-  CHECK(IsGlueFreeOfOperators(GetFunction(
-      "float4 rexFetch2D(uint textureIndex, rexTextureFetch fetch, float2 texCoord, bool "
-      "isUnnormalized, uint2 offset, uint4 filters, bool hasComputedLOD, uint2 gradientH, uint2 "
-      "gradientV, bool hasRegisterLOD, uint registerLOD, uint instructionBias)")));
   std::string function = GetFunction(
       "[noinline]\n"
-      "void rexFetch2DBits(uint textureIndex, uint word0, uint word1, uint word2, uint word3, uint "
-      "word4, uint word5, uint texCoordX, uint texCoordY, uint unnormalized, uint offsetX, uint "
-      "offsetY, uint magFilter, uint minFilter, uint mipFilter, uint anisoFilter, uint "
-      "computedLOD, uint gradientHX, uint gradientHY, uint gradientVX, uint gradientVY, uint "
-      "usesRegisterLOD, uint registerLOD, uint instructionBias, out uint x, out uint y, out uint "
-      "z, out uint w)");
+      "void rexFetchBits(uint view, uint textureIndex, uint word0, uint word1, uint word2, uint "
+      "word3, uint word4, uint word5, uint texCoordX, uint texCoordY, uint texCoordZ, uint "
+      "unnormalized, uint offsetX, uint offsetY, uint offsetZ, uint magFilter, uint minFilter, "
+      "uint mipFilter, uint anisoFilter, uint volumeMagFilter, uint volumeMinFilter, uint "
+      "computedLOD, uint gradientHX, uint gradientHY, uint gradientHZ, uint gradientVX, uint "
+      "gradientVY, uint gradientVZ, uint usesRegisterLOD, uint registerLOD, uint instructionBias, "
+      "out uint x, out "
+      "uint y, out uint z, out uint w)");
   const auto count = [&function](std::string_view text) {
     size_t found = 0;
     for (size_t at = function.find(text); at != std::string::npos;
@@ -297,7 +307,7 @@ REX_TEST_CASE(
     }
     return found;
   };
-  CHECK(count(".Load(") == 4);
+  CHECK(count(" = rexLoadUnit(view, textureIndex, ") == 4);
   size_t level_class_count = 0;
   for (const DecodeFunction& decode : kDecodeFunctions) {
     CAPTURE(decode.name);
@@ -317,9 +327,9 @@ REX_TEST_CASE(
     CHECK(count(std::format("\tvalue[component] = rexConvertLevel{}(sums[component], ", rule)) ==
           1);
   }
-  // One loop counts the taps, one the mip levels and the others the components.
+  // One loop counts the taps, one the mip levels, one the layers and the others the components.
   constexpr std::string_view kLoop = "\t[loop] for (uint ";
-  CHECK(count(kLoop) == 2 + level_class_count + 4 + 1);
+  CHECK(count(kLoop) == 3 + level_class_count + 4 + 1);
   for (size_t at = function.find(kLoop); at != std::string::npos; at = function.find(kLoop)) {
     function.erase(at, function.find('\n', at) + 1 - at);
   }

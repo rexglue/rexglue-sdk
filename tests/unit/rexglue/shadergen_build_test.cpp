@@ -1136,7 +1136,7 @@ void CheckFetchShader(ShaderTarget target) {
   if (target == ShaderTarget::kSPIRV) {
     std::vector<rex::u32> words(output.object.size() / sizeof(rex::u32));
     std::memcpy(words.data(), output.object.data(), words.size() * sizeof(rex::u32));
-    const std::set<std::pair<rex::u32, rex::u32>> expected = {{0, 0}};
+    const std::set<std::pair<rex::u32, rex::u32>> expected = {{0, 0}, {1, 0}, {1, 1}, {2, 0}};
     CHECK(GetDescriptorBindings(words) == expected);
     ValidateModules(run, {run.folder.path / "fetch_pixel.obj"});
   }

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include <rex/types.h>
+#include <rex/xenos/fetch.h>
 
 #include "shadergen/hlsl_alu_code_emitter.h"
 #include "shadergen/hlsl_texture_fetch.h"
@@ -85,8 +86,8 @@ std::string RenderComputedLOD(std::string_view name, std::string_view level_func
       sizes.push_back(EmitHLSLFetchSize(e, field));
     }
   } else {
-    const std::array<Value, 2> sizes_2d = EmitHLSLFetchSizes2D(e);
-    sizes.assign(sizes_2d.begin(), sizes_2d.end());
+    const std::array<Value, 3> fetch_sizes = EmitHLSLFetchSizes(e);
+    sizes.assign(fetch_sizes.begin(), fetch_sizes.begin() + 2);
   }
   std::string logs;
   for (const Value size : sizes) {
@@ -293,10 +294,25 @@ std::string RenderTextureLevel() {
     const Value is_field = e.Compare(alu::IntCompare::kEqual, kFilters[i], use_field);
     filters[i] = e.Select(is_field, field, kFilters[i]);
   }
-  const std::array<Value, 2> sizes = EmitHLSLFetchSizes2D(e);
+  static constexpr std::array<std::string_view, 2> kVolumeFilters = {"volumeFilters.x",
+                                                                     "volumeFilters.y"};
+  std::array<Value, 2> volume_filters;
+  for (size_t i = 0; i < 2; ++i) {
+    const Value field = EmitHLSLFetchField(e, fetch::kTextureVolumeFilterFields[i]);
+    const Value use_field = e.Constant(3);
+    const Value is_field = e.Compare(alu::IntCompare::kEqual, kVolumeFilters[i], use_field);
+    volume_filters[i] = e.Select(is_field, field, kVolumeFilters[i]);
+  }
+  const std::array<Value, 3> fetch_sizes = EmitHLSLFetchSizes(e);
   const Value zero = e.Constant(0);
-  std::array<Value, 2> size_logs;
-  for (size_t axis = 0; axis < 2; ++axis) {
+  const Value dimension = EmitHLSLFetchField(e, fetch::kTextureDimensionField);
+  const Value dimension_3d = e.Constant(static_cast<u32>(xenos::DataDimension::k3D));
+  const Value is_3d = e.Compare(alu::IntCompare::kEqual, dimension, dimension_3d);
+  // The layers of a stacked texture have no part in the level.
+  const Value depth = e.Select(is_3d, fetch_sizes[2], zero);
+  const std::array<Value, 3> sizes = {fetch_sizes[0], fetch_sizes[1], depth};
+  std::array<Value, 3> size_logs;
+  for (size_t axis = 0; axis < 3; ++axis) {
     // The gradient of a coordinate that counts texels counts them too.
     const Value clamp_mode = EmitHLSLFetchField(e, fetch::kTextureClampModeFields[axis]);
     const Value counts_texels = Coordinates(e).CountsTexels(clamp_mode);
@@ -333,6 +349,8 @@ std::string RenderTextureLevel() {
   const Value filter = e.Select(is_minified, filters[1], filters[0]);
   const Value linear = e.Constant(1);
   const Value is_linear = e.Compare(alu::IntCompare::kEqual, filter, linear);
+  const Value volume_filter = e.Select(is_minified, volume_filters[1], volume_filters[0]);
+  const Value is_layer_linear = e.Compare(alu::IntCompare::kEqual, volume_filter, linear);
   const Value magnified_walk = EmitHLSLFetchField(e, fetch::kTextureAnisoWalkFields[0]);
   const Value minified_walk = EmitHLSLFetchField(e, fetch::kTextureAnisoWalkFields[1]);
   const Value walk = e.Select(is_minified, minified_walk, magnified_walk);
@@ -347,6 +365,8 @@ std::string RenderTextureLevel() {
       "    // The weight of the mip level after it in 64ths, 0 for a fetch of one level.\n"
       "    uint secondWeight;\n"
       "    bool isLinear;\n"
+      "    // True for a blend of two layers of a stacked or a 3D texture.\n"
+      "    bool isLayerLinear;\n"
       "    // The anisotropic taps, 1 for none.\n"
       "    uint tapCount;\n"
       "    // The logarithm of the length ratio of the footprint in 64ths.\n"
@@ -354,10 +374,9 @@ std::string RenderTextureLevel() {
       "    // True when the horizontal gradient is the longer one.\n"
       "    bool isHorizontal;\n"
       "}};\n"
-      "\nrexTextureLevel rexGetTextureLevel2D(rexTextureFetch fetch, uint levelCount, bool "
-      "isUnnormalized, uint4 filters, bool hasComputedLOD, uint2 gradientH, uint2 gradientV, bool "
-      "hasRegisterLOD, uint "
-      "registerLOD, uint instructionBias)\n"
+      "\nrexTextureLevel rexGetTextureLevel(rexTextureFetch fetch, uint levelCount, bool "
+      "isUnnormalized, uint4 filters, uint2 volumeFilters, bool hasComputedLOD, uint3 gradientH, "
+      "uint3 gradientV, bool hasRegisterLOD, uint registerLOD, uint instructionBias)\n"
       "{{\n"
       "{0}"
       "\tuint computed = 0u;\n"
@@ -365,32 +384,43 @@ std::string RenderTextureLevel() {
       "\tbool isHorizontal = true;\n"
       "\tif (hasComputedLOD)\n"
       "\t{{\n"
-      "\t\tuint2 sizeLog = uint2({1}, {2});\n"
-      "\t\tcomputed = rexGetComputedLevel2D(gradientH, gradientV, sizeLog, isHorizontal);\n"
-      "\t\tif ({3})\n"
+      "\t\tuint3 sizeLog = uint3({1}, {2}, {3});\n"
+      "\t\tif ({4})\n"
       "\t\t{{\n"
-      "\t\t\tratio = rexGetAnisotropyRatio(gradientH, gradientV, sizeLog, computed, {4});\n"
+      "\t\t\tcomputed = rexGetComputedLevel3D(gradientH, gradientV, sizeLog, isHorizontal);\n"
       "\t\t}}\n"
-      "{5}"
-      "\tcomputed = {6};\n"
-      "\t}}\n"
-      "\tif (hasRegisterLOD)\n"
-      "\t{{\n"
+      "\t\telse\n"
+      "\t\t{{\n"
+      "\t\t\tcomputed = rexGetComputedLevel2D(gradientH.xy, gradientV.xy, sizeLog.xy, "
+      "isHorizontal);\n"
+      "\t\t\tif ({5})\n"
+      "\t\t\t{{\n"
+      "\t\t\t\tratio = rexGetAnisotropyRatio(gradientH.xy, gradientV.xy, sizeLog.xy, computed, "
+      "{6});\n"
+      "\t\t\t}}\n"
+      "\t\t}}\n"
       "{7}"
       "\tcomputed = {8};\n"
       "\t}}\n"
+      "\tif (hasRegisterLOD)\n"
+      "\t{{\n"
       "{9}"
+      "\tcomputed = {10};\n"
+      "\t}}\n"
+      "{11}"
       "\trexTextureLevel level;\n"
-      "\tlevel.first = {10};\n"
-      "\tlevel.secondWeight = {11};\n"
-      "\tlevel.isLinear = {12};\n"
-      "\tlevel.tapCount = {13};\n"
+      "\tlevel.first = {12};\n"
+      "\tlevel.secondWeight = {13};\n"
+      "\tlevel.isLinear = {14};\n"
+      "\tlevel.isLayerLinear = {15};\n"
+      "\tlevel.tapCount = {16};\n"
       "\tlevel.ratio = ratio;\n"
       "\tlevel.isHorizontal = isHorizontal;\n"
       "\treturn level;\n"
       "}}\n",
-      field_lines, size_logs[0], size_logs[1], has_ratio, aniso_bias, computed_lines, anisotropic,
-      register_lines, sum, lines, levels.first, levels.second_weight, is_linear, tap_count);
+      field_lines, size_logs[0], size_logs[1], size_logs[2], is_3d, has_ratio, aniso_bias,
+      computed_lines, anisotropic, register_lines, sum, lines, levels.first, levels.second_weight,
+      is_linear, is_layer_linear, tap_count);
 }
 
 /** The function that reads the coordinate of one axis for the functions of a mip level. */
@@ -441,65 +471,98 @@ std::string RenderLevelCoordinate() {
       lines, coordinate.is_negative, coordinate.magnitude);
 }
 
-/** The function of getWeights for a 1D or a 2D texture. */
-std::string RenderWeights() {
-  static constexpr std::array<std::string_view, 2> kAxes = {"x", "y"};
+/** The coordinate that a getWeights function takes. */
+enum class WeightForm : u8 {
+  /** A 1D or a 2D texture. */
+  k2D,
+  /** A stacked or a 3D texture. */
+  k3D,
+  /** The face coordinates of a cube map. */
+  kCube,
+};
+
+/** The function of getWeights for one form of the coordinate. */
+std::string RenderWeights(std::string_view name, WeightForm form) {
+  static constexpr std::string_view kAxes = "xyz";
+  // A fetch of a cube map limits the coordinate to the face under every clamp mode.
+  constexpr u32 kFaceClampMode = 4;
+  const size_t axis_count = form == WeightForm::k3D ? 3 : 2;
   std::string lines;
   Emitter e(lines);
   LOD lod(e);
   Coordinates coordinates(e);
   // The mip level fields and the size limit the level.
   const Value level_count = e.Constant(16);
-  const std::array<Value, 2> sizes = EmitHLSLFetchSizes2D(e);
-  std::array<Value, 2> clamp_modes;
-  for (size_t axis = 0; axis < 2; ++axis) {
+  const std::array<Value, 3> sizes = EmitHLSLFetchSizes(e);
+  std::array<Value, 3> clamp_modes;
+  for (size_t axis = 0; axis < axis_count; ++axis) {
     clamp_modes[axis] = EmitHLSLFetchField(e, fetch::kTextureClampModeFields[axis]);
   }
+  const Value dimension = EmitHLSLFetchField(e, fetch::kTextureDimensionField);
+  const Value dimension_3d = e.Constant(static_cast<u32>(xenos::DataDimension::k3D));
+  const Value is_3d = e.Compare(alu::IntCompare::kEqual, dimension, dimension_3d);
   const std::string field_lines = lines;
   lines.clear();
 
   const Value zero = e.Constant(0);
   std::string axes;
-  std::array<Value, 2> weights;
-  for (size_t axis = 0; axis < 2; ++axis) {
-    const Value size = lod.LevelSize(sizes[axis], Value("level.first"));
+  std::array<Value, 3> weights = {zero, zero, zero};
+  std::deque<std::string> names;
+  for (size_t axis = 0; axis < axis_count; ++axis) {
+    const Value level_size = lod.LevelSize(sizes[axis], Value("level.first"));
+    const Value size = axis == 2 ? e.Select(is_3d, level_size, sizes[axis]) : level_size;
     axes += lines;
+    lines.clear();
     axes += std::format(
         "\tuint2 normalized{0};\n"
         "\tuint texelCount{0};\n"
         "\trexGetNormalizedCoordinate(asuint(texCoord.{1}), {2}, isUnnormalized, normalized{0}, "
-        "texelCount{0});\n"
+        "texelCount{0});\n",
+        axis, kAxes[axis], clamp_modes[axis]);
+    Value clamp_mode = clamp_modes[axis];
+    if (form == WeightForm::kCube) {
+      const Coordinates::NormalizedCoordinate any_normalized = {
+          names.emplace_back(std::format("normalized{}.x", axis)),
+          names.emplace_back(std::format("normalized{}.y", axis))};
+      const auto normalized = coordinates.FromFaceStart(any_normalized);
+      axes += std::format("{}\tnormalized{}.x = {};\n", lines, axis, normalized.whole);
+      lines.clear();
+      clamp_mode = e.Constant(kFaceClampMode);
+    }
+    axes += std::format(
         "\tbool isNegative{0};\n"
         "\tuint coordinate{0} = rexGetLevelCoordinate(normalized{0}, texelCount{0}, offset.{1}, "
-        "{3}, "
-        "{2}, isNegative{0});\n",
-        axis, kAxes[axis], clamp_modes[axis], size);
-    lines.clear();
-    static constexpr std::array<std::array<std::string_view, 2>, 2> kCoordinates = {
-        {{"coordinate0", "isNegative0"}, {"coordinate1", "isNegative1"}}};
-    const Coordinates::TexelCoordinate coordinate = {kCoordinates[axis][0], kCoordinates[axis][1]};
-    const Value any_weight = coordinates.LinearWeight(coordinate, size, clamp_modes[axis]);
-    const Value weight = e.Select(Value("level.isLinear"), any_weight, zero);
+        "{2}, {3}, isNegative{0});\n",
+        axis, kAxes[axis], size, clamp_mode);
+    const Coordinates::TexelCoordinate coordinate = {
+        names.emplace_back(std::format("coordinate{}", axis)),
+        names.emplace_back(std::format("isNegative{}", axis))};
+    const Value any_weight = coordinates.LinearWeight(coordinate, size, clamp_mode);
+    const Value is_linear = axis == 2 ? Value("level.isLayerLinear") : Value("level.isLinear");
+    const Value weight = e.Select(is_linear, any_weight, zero);
     weights[axis] = CallOne(e, "rexGetLevelBits", weight);
     axes += lines;
     lines.clear();
   }
   const Value level_weight = CallOne(e, "rexGetLevelBits", Value("level.secondWeight"));
+  const bool is_3d_form = form == WeightForm::k3D;
   return std::format(
-      "\nfloat4 rexGetWeights2D(rexTextureFetch fetch, float2 texCoord, bool isUnnormalized, uint2 "
-      "offset, uint4 filters, bool hasComputedLOD, uint2 gradientH, uint2 gradientV, bool "
+      "\nfloat4 {0}(rexTextureFetch fetch, float{1} texCoord, bool isUnnormalized, uint{1} offset, "
+      "uint4 filters, {2}bool hasComputedLOD, uint{1} gradientH, uint{1} gradientV, bool "
       "hasRegisterLOD, uint registerLOD, uint instructionBias)\n"
       "{{\n"
-      "{}"
-      "\trexTextureLevel level = rexGetTextureLevel2D(fetch, {}, isUnnormalized, filters, "
-      "hasComputedLOD, "
-      "gradientH, "
-      "gradientV, hasRegisterLOD, registerLOD, instructionBias);\n"
-      "{}"
-      "{}"
-      "\treturn asfloat(uint4({}, {}, 0u, {}));\n"
+      "{3}"
+      "\trexTextureLevel level = rexGetTextureLevel(fetch, {4}, isUnnormalized, filters, {5}, "
+      "hasComputedLOD, {6}, {7}, hasRegisterLOD, registerLOD, instructionBias);\n"
+      "{8}"
+      "{9}"
+      "\treturn asfloat(uint4({10}, {11}, {12}, {13}));\n"
       "}}\n",
-      field_lines, level_count, axes, lines, weights[0], weights[1], level_weight);
+      name, axis_count, is_3d_form ? "uint2 volumeFilters, " : "", field_lines, level_count,
+      is_3d_form ? "volumeFilters" : "uint2(0u, 0u)",
+      is_3d_form ? "gradientH" : "uint3(gradientH, 0u)",
+      is_3d_form ? "gradientV" : "uint3(gradientV, 0u)", axes, lines, weights[0], weights[1],
+      weights[2], level_weight);
 }
 
 }  // namespace
@@ -523,7 +586,9 @@ std::string RenderTextureLODFunctions() {
   out += RenderTextureLevel();
   out += RenderCoordinate();
   out += RenderLevelCoordinate();
-  out += RenderWeights();
+  out += RenderWeights("rexGetWeights2D", WeightForm::k2D);
+  out += RenderWeights("rexGetWeights3D", WeightForm::k3D);
+  out += RenderWeights("rexGetWeightsCube", WeightForm::kCube);
   out += "\n#endif\n";
   return out;
 }

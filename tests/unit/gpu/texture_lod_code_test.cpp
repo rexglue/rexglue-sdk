@@ -67,10 +67,12 @@ Level GetLevel(CPUCodeEmitter& e, const LODFetch& item, const LODTexture& textur
   u32 level = 0;
   const u32 aniso_filter = item.filters[3];
   if (item.has_computed_lod) {
+    const std::span<const u32, 2> horizontal = std::span(item.horizontal).first<2>();
+    const std::span<const u32, 2> vertical = std::span(item.vertical).first<2>();
     const auto computed =
-        lod.ComputedLevel(GetLength(e, item.horizontal, sizes), GetLength(e, item.vertical, sizes));
+        lod.ComputedLevel(GetLength(e, horizontal, sizes), GetLength(e, vertical, sizes));
     const u32 size_log = lod.WholeLog(sizes[0]) + lod.WholeLog(sizes[1]);
-    const u32 area_log = lod.AreaLog(item.horizontal, item.vertical, size_log);
+    const u32 area_log = lod.AreaLog(horizontal, vertical, size_log);
     result.ratio =
         lod.Ratio(computed.level, area_log, GetField(e, item, fetch::kTextureAnisoBiasField));
     result.is_horizontal = computed.is_horizontal != 0;
@@ -194,7 +196,7 @@ std::array<u32, 4> Fetch(CPUCodeEmitter& e, const LODFetch& item, const LODTextu
   const fetch::LevelBlendRule rule = Blender::GetLevelRule(row.decode_class);
   const auto lanes = blender.GetLanes(level_class, fields, signs, 0, 0);
 
-  const std::array<u32, 2>& gradient = level.is_horizontal ? item.horizontal : item.vertical;
+  const std::array<u32, 3>& gradient = level.is_horizontal ? item.horizontal : item.vertical;
   std::array<AnisotropicTaps::TapLine, 2> lines;
   std::array<u32, 2> texels = {};
   for (size_t axis = 0; axis < 2; ++axis) {
@@ -227,8 +229,8 @@ std::array<u32, 4> Fetch(CPUCodeEmitter& e, const LODFetch& item, const LODTextu
             blender.GetSource(level_class, component, fields, signs), lanes, 0);
         const std::array<u32, 4> blend =
             levels.Bytes(operands.words, taps.weights, operands.is_signed);
-        bytes[component] =
-            levels.AddLevel(bytes[component], blend, operands.bits, level_weight, is_blended);
+        bytes[component] = levels.AddLevel(bytes[component], blend, operands.bits,
+                                           {level_weight, is_blended}, {64, 0});
         tap_bits[component] = operands.bits.tap;
       }
     }

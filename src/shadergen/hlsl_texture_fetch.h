@@ -36,13 +36,13 @@ namespace rex::gpu {
  */
 std::string RenderTextureFetchFunctions();
 
-/** The fields that a fetch of a 1D or a 2D texture reads for its texels and its result. */
+/** The fields that a fetch reads for its texels and its result. */
 struct HLSLTexelFields {
   using Value = HLSLShaderTranslator::ALUCodeEmitter::Value;
 
-  /** The texel counts of mip level 0. */
-  std::array<Value, 2> sizes;
-  std::array<Value, 2> clamp_modes;
+  /** The result of EmitHLSLFetchSizes. */
+  std::array<Value, 3> sizes;
+  std::array<Value, 3> clamp_modes;
   Value format;
   std::array<Value, 4> signs;
   Value number_mode;
@@ -73,18 +73,18 @@ HLSLShaderTranslator::ALUCodeEmitter::Value EmitHLSLFetchSize(
     HLSLShaderTranslator::ALUCodeEmitter& e, const fetch::TextureFetchField& field);
 
 /**
- * Writes the reads of the texel counts of a 1D or a 2D texture from the `rexTextureFetch` parameter
- * `fetch`.
+ * Writes the reads of the texel counts of a texture from the `rexTextureFetch` parameter `fetch`.
  *
  * @param e The emitter of the function.
- * @return The width and the height of mip level 0. The height of a 1D texture is 1.
+ * @return The width and the height of mip level 0, and the depth of a 3D texture or the layer count
+ *     of a stacked texture. The height of a 1D texture is 1, and so is the third count of a 1D, a
+ *     2D and a cube texture.
  */
-std::array<HLSLShaderTranslator::ALUCodeEmitter::Value, 2> EmitHLSLFetchSizes2D(
+std::array<HLSLShaderTranslator::ALUCodeEmitter::Value, 3> EmitHLSLFetchSizes(
     HLSLShaderTranslator::ALUCodeEmitter& e);
 
 /**
- * Writes the reads of the fields that a fetch of a 1D or a 2D texture takes from the
- * `rexTextureFetch` parameter `fetch`.
+ * Writes the reads of the fields that a fetch takes from the `rexTextureFetch` parameter `fetch`.
  *
  * @param e The emitter of the function.
  * @return The fields.

@@ -1,0 +1,24 @@
+# issue=T-LAYERS
+# columns=texture,stacked,depth
+# count=11
+# full_count=11
+# subset=every texture
+# pack=xg09-filter
+# group=L15.layers
+# crc=EDFBED29
+# group=L15.holdout9
+# crc=BE052900
+# texture=8 x 8 texels of 8_8_8_8 in each layer, whose words are in T-LAYERS.texels.txt
+# stacked=1 for a stacked texture and 0 for a 3D texture
+# depth=the layer count
+00000000 00000000 00000008
+00000001 00000001 00000008
+00000002 00000000 00000009
+00000003 00000000 0000000E
+00000004 00000001 00000008
+00000005 00000001 0000000B
+00000006 00000000 00000006
+00000007 00000001 00000006
+00000008 00000000 00000007
+00000009 00000000 00000005
+0000000A 00000001 00000006

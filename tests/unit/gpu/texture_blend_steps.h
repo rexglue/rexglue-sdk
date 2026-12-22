@@ -87,7 +87,7 @@ inline std::array<u32, 4> BlendTaps(CPUCodeEmitter& e, const gpu::fetch::Texture
                                component, source, lanes, number_mode);
     const std::array<u32, 4> zero = {};
     const std::array<u32, 4> bytes = levels.Bytes(operands.words, taps.weights, operands.is_signed);
-    const std::array<u32, 4> level = levels.AddLevel(zero, bytes, operands.bits, 64, 0);
+    const std::array<u32, 4> level = levels.AddLevel(zero, bytes, operands.bits, {64, 0}, {64, 0});
     const std::array<u32, 4> sums = levels.AddTap(zero, level, operands.bits.tap, 1);
     result[component] =
         blender.LevelResult(rule, static_cast<u32>(row.decode_class), levels.Total(sums, 0),

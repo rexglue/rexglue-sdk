@@ -189,26 +189,39 @@ HLSLShaderTranslator::ALUCodeEmitter::Value EmitHLSLFetchSize(
   return fetch::EmitTextureFetchSize(e, kWords[field.word], field);
 }
 
-std::array<HLSLShaderTranslator::ALUCodeEmitter::Value, 2> EmitHLSLFetchSizes2D(
+std::array<HLSLShaderTranslator::ALUCodeEmitter::Value, 3> EmitHLSLFetchSizes(
     HLSLShaderTranslator::ALUCodeEmitter& e) {
   using Value = HLSLShaderTranslator::ALUCodeEmitter::Value;
   const Value dimension = EmitHLSLFetchField(e, fetch::kTextureDimensionField);
-  const Value dimension_1d = e.Constant(static_cast<u32>(xenos::DataDimension::k1D));
-  const Value is_1d = e.Compare(alu::IntCompare::kEqual, dimension, dimension_1d);
-  const Value width_1d = EmitHLSLFetchSize(e, fetch::kTextureSize1DField);
-  const Value width_2d = EmitHLSLFetchSize(e, fetch::kTextureSize2DFields[0]);
-  const Value height_2d = EmitHLSLFetchSize(e, fetch::kTextureSize2DFields[1]);
+  const auto is_dimension = [&e, &dimension](xenos::DataDimension expected) {
+    const Value expected_value = e.Constant(static_cast<u32>(expected));
+    return e.Compare(alu::IntCompare::kEqual, dimension, expected_value);
+  };
+  const Value is_1d = is_dimension(xenos::DataDimension::k1D);
+  const Value is_2d = is_dimension(xenos::DataDimension::k2DOrStacked);
+  const Value is_3d = is_dimension(xenos::DataDimension::k3D);
+  const Value stacked = EmitHLSLFetchField(e, fetch::kTextureStackedField);
+  const Value zero = e.Constant(0);
   const Value one = e.Constant(1);
-  const Value width = e.Select(is_1d, width_1d, width_2d);
-  const Value height = e.Select(is_1d, one, height_2d);
-  return {width, height};
+  const Value has_layers = e.Compare(alu::IntCompare::kNotEqual, stacked, zero);
+  const Value is_stack = e.Logical(alu::BoolOp::kAnd, is_2d, has_layers);
+  const Value width_1d = EmitHLSLFetchSize(e, fetch::kTextureSize1DField);
+  std::array<Value, 3> sizes;
+  for (size_t axis = 0; axis < 3; ++axis) {
+    const Value size_2d = EmitHLSLFetchSize(e, fetch::kTextureSize2DFields[axis]);
+    const Value size_3d = EmitHLSLFetchSize(e, fetch::kTextureSize3DFields[axis]);
+    const Value flat_size = axis < 2 ? e.Select(is_1d, axis ? one : width_1d, size_2d)
+                                     : e.Select(is_stack, size_2d, one);
+    sizes[axis] = e.Select(is_3d, size_3d, flat_size);
+  }
+  return sizes;
 }
 
 HLSLTexelFields EmitHLSLTexelFields(HLSLShaderTranslator::ALUCodeEmitter& e) {
   // One step for each statement, so every compiler emits the steps in the same order.
   HLSLTexelFields fields;
-  fields.sizes = EmitHLSLFetchSizes2D(e);
-  for (size_t axis = 0; axis < 2; ++axis) {
+  fields.sizes = EmitHLSLFetchSizes(e);
+  for (size_t axis = 0; axis < 3; ++axis) {
     fields.clamp_modes[axis] = EmitHLSLFetchField(e, fetch::kTextureClampModeFields[axis]);
   }
   fields.format = EmitHLSLFetchField(e, fetch::kTextureFormatField);
