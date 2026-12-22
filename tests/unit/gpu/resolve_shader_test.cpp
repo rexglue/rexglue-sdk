@@ -13,6 +13,7 @@
 #include "d3d12_warp_draw.h"
 #include "rex_test.h"
 
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -31,6 +32,8 @@
 namespace {
 
 namespace shaders {
+#include "gpu/xenos/shaders/bytecode/d3d12_5_1/resolve_fast_32bpp_4xmsaa_cs.h"
+#include "gpu/xenos/shaders/bytecode/d3d12_5_1/resolve_fast_32bpp_4xmsaa_scaled_cs.h"
 #include "gpu/xenos/shaders/bytecode/d3d12_5_1/resolve_full_32bpp_cs.h"
 #include "gpu/xenos/shaders/bytecode/d3d12_5_1/resolve_full_32bpp_scaled_cs.h"
 #include "gpu/xenos/shaders/bytecode/d3d12_5_1/resolve_full_64bpp_cs.h"
@@ -237,6 +240,76 @@ REX_TEST_CASE("A resolve that averages samples cuts the average of 10 bits like 
                                              static_cast<u32>(i / resolve.width))] ==
                 (swap ? SwapRedBlue(average, is_2_10_10_10) : average));
         }
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("A resolve of 4x depth reads the samples that the console reads", "[gpu]") {
+  WARPDevice device;
+  if (!device.IsAvailable()) {
+    SKIP("no software Direct3D 12 device");
+  }
+  const ConsoleRecords records = ReadConsoleRecords("E-DEPTH4X.txt");
+  Resolve resolve;
+  resolve.is_depth = true;
+  resolve.dest_format = static_cast<xenos::ColorFormat>(xenos::TextureFormat::k_24_8);
+  std::vector<u32> edram(resolve.GetEDRAMDwords());
+  for (u32 sample = 0; sample < 4; ++sample) {
+    for (u32 i = 0; i < resolve.width * resolve.height; ++i) {
+      const rex::u64 depth = i + sample * 2048 + 1;
+      edram[resolve.GetEDRAMDword(i % resolve.width, i / resolve.width, sample)] =
+          (static_cast<u32>((depth * 0xFFFFFF + 0x8000) >> 16) << 8) | (0x41 + sample);
+    }
+  }
+  std::array<std::vector<u32>, 4> textures;
+  for (u32 sample = 0; sample < 4; ++sample) {
+    resolve.sample_select = static_cast<xenos::CopySampleSelect>(sample);
+    textures[sample] =
+        resolve.Run(device, GetCode(shaders::kResolveFast32BPP4xMSAACS), edram, true);
+  }
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    CAPTURE(record[0], record[1], record[2]);
+    CHECK(textures[record[0]][resolve.GetDestDword(record[1], record[2])] == record[3]);
+  }
+}
+
+REX_TEST_CASE("A resolve of 4x samples reads its own sample at every resolution scale", "[gpu]") {
+  WARPDevice device;
+  if (!device.IsAvailable()) {
+    SKIP("no software Direct3D 12 device");
+  }
+  for (const Scale scale : {Scale{1, 1}, Scale{2, 1}, Scale{3, 1}, Scale{3, 2}, Scale{5, 1},
+                            Scale{1, 3}, Scale{7, 1}}) {
+    for (const bool is_depth : {false, true}) {
+      Resolve resolve;
+      resolve.width = 160;
+      resolve.scale = scale;
+      resolve.is_depth = is_depth;
+      if (is_depth) {
+        resolve.dest_format = static_cast<xenos::ColorFormat>(xenos::TextureFormat::k_24_8);
+      }
+      const u32 width = resolve.width * scale.x;
+      const u32 height = resolve.height * scale.y;
+      std::vector<u32> edram(resolve.GetEDRAMDwords());
+      for (u32 sample = 0; sample < 4; ++sample) {
+        for (u32 i = 0; i < width * height; ++i) {
+          edram[resolve.GetEDRAMDword(i % width, i / width, sample)] = (sample << 28) | i;
+        }
+      }
+      const std::span<const u8> code = resolve.IsScaled()
+                                           ? GetCode(shaders::kResolveFast32BPP4xMSAAScaledCS)
+                                           : GetCode(shaders::kResolveFast32BPP4xMSAACS);
+      for (u32 sample = 0; sample < 4; ++sample) {
+        resolve.sample_select = static_cast<xenos::CopySampleSelect>(sample);
+        const std::vector<u32> texture = resolve.Run(device, code, edram, true);
+        u32 wrong = 0;
+        for (u32 i = 0; i < width * height; ++i) {
+          wrong += texture[resolve.GetDestDword(i % width, i / width)] != ((sample << 28) | i);
+        }
+        CAPTURE(scale.x, scale.y, is_depth, sample);
+        CHECK(wrong == 0);
       }
     }
   }

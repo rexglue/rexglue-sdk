@@ -52,6 +52,12 @@ XE_RESOLVE_MAIN {
   uint source =
       XeResolveSourceDword(pixel, kXenosMSAASamples_4X, XeResolveIsDepth(), 0u) >> 2u;
   uint source_4567 = source + 2u;
+  // The halves of a depth tile are swapped. The next pixels of a thread that ends at the end of a
+  // row of the tile are at its start.
+  uint row = 20u * XeResolveScale().x;
+  if (source_4567 % row == 0u) {
+    source_4567 -= row;
+  }
   uint4 samples_01 = XE_RESOLVE_AT(xe_resolve_edram, source);
   uint4 samples_23 = XE_RESOLVE_AT(xe_resolve_edram, source + 1u);
   uint4 samples_45 = XE_RESOLVE_AT(xe_resolve_edram, source_4567);
