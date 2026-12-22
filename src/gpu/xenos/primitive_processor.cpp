@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstring>
 #include <functional>
+#include <span>
 #include <utility>
 
 #include <rex/assert.h>
@@ -154,7 +155,8 @@ void PrimitiveProcessor::ClearPerFrameCache() {
   std::memset(cache_buckets_non_empty_l2_, 0, sizeof(cache_buckets_non_empty_l2_));
 }
 
-bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
+bool PrimitiveProcessor::Process(ProcessingResult& result_out,
+                                 std::span<const u32> immediate_indices) {
   REX_PROFILE_SCOPE("gpu");
 
   const xenos::RegisterFile& regs = register_file_;
@@ -330,6 +332,22 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
         guest_draw_vertex_count, static_cast<u32>(vgt_dma_size.num_words));
     guest_draw_vertex_count = vgt_dma_size.num_words;
   }
+  const bool is_immediate = vgt_draw_initiator.source_select == xenos::SourceSelect::kImmediate;
+  if (is_immediate) {
+    const u32 needed_dwords = vgt_draw_initiator.index_size == xenos::IndexFormat::kInt16
+                                  ? (guest_draw_vertex_count + 1) / 2
+                                  : guest_draw_vertex_count;
+    if (immediate_indices.size() < needed_dwords) {
+      REXGPU_FAIL(false,
+                  "Primitive processor: {} immediate indices take {} dwords, but the draw packet "
+                  "holds {}",
+                  guest_draw_vertex_count, needed_dwords, immediate_indices.size());
+    }
+    if (!guest_draw_vertex_count) {
+      result_out = {};
+      return true;
+    }
+  }
   u32 line_loop_closing_index = 0;
   u32 guest_index_base = 0, guest_index_buffer_needed_bytes = 0;
   CachedResult cacheable;
@@ -350,6 +368,12 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
     if (vgt_draw_initiator.source_select == xenos::SourceSelect::kAutoIndex) {
       cacheable.index_buffer_type = ProcessedIndexBufferType::kHostBuiltinForAuto;
       cacheable.host_shader_index_endian = xenos::Endian::kNone;
+    } else if (is_immediate) {
+      REXGPU_FAIL(false,
+                  "Primitive processor: Immediate indices of primitive type {} are unsupported on "
+                  "hosts where the vertex shader expands the primitive, as it loads the indices "
+                  "from guest memory",
+                  static_cast<u32>(guest_primitive_type));
     } else {
       REX_ASSERT(vgt_draw_initiator.source_select == xenos::SourceSelect::kDMA);
       if (vgt_draw_initiator.source_select != xenos::SourceSelect::kDMA) {
@@ -548,8 +572,8 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
       }
     }
   } else {
-    REX_ASSERT(vgt_draw_initiator.source_select == xenos::SourceSelect::kDMA);
-    if (vgt_draw_initiator.source_select != xenos::SourceSelect::kDMA) {
+    REX_ASSERT(is_immediate || vgt_draw_initiator.source_select == xenos::SourceSelect::kDMA);
+    if (!is_immediate && vgt_draw_initiator.source_select != xenos::SourceSelect::kDMA) {
       REXGPU_FAIL(false,
                   "Primitive processor: Unsupported vertex index source {}. Report the "
                   "title to ReXGlue developers!",
@@ -557,7 +581,8 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
     }
     xenos::IndexFormat guest_index_format = vgt_draw_initiator.index_size;
     cacheable.host_index_format = guest_index_format;
-    xenos::Endian guest_index_endian = vgt_dma_size.swap_mode;
+    // Immediate indices are in host endian.
+    xenos::Endian guest_index_endian = is_immediate ? xenos::Endian::kNone : vgt_dma_size.swap_mode;
     if (guest_index_format == xenos::IndexFormat::kInt16 &&
         (guest_index_endian != xenos::Endian::kNone &&
          guest_index_endian != xenos::Endian::k8in16)) {
@@ -611,10 +636,13 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
     }
 
     u32 index_size_log2 = guest_index_format == xenos::IndexFormat::kInt16 ? 1 : 2;
-    // The base is aligned, masked here for safety. Mirrors above 512 MB are physical memory too.
-    guest_index_base = ToPhysicalAddress(regs[std::to_underlying(xenos::Register::VGT_DMA_BASE)]) &
-                       ~static_cast<u32>((1 << index_size_log2) - 1);
     guest_index_buffer_needed_bytes = guest_draw_vertex_count << index_size_log2;
+    // The base is aligned, masked here for safety. Mirrors above 512 MB are physical memory too.
+    if (!is_immediate) {
+      guest_index_base =
+          ToPhysicalAddress(regs[std::to_underlying(xenos::Register::VGT_DMA_BASE)]) &
+          ~static_cast<u32>((1 << index_size_log2) - 1);
+    }
     if (guest_index_base > SharedMemory::kBufferSize ||
         SharedMemory::kBufferSize - guest_index_base < guest_index_buffer_needed_bytes) {
       REXGPU_ERROR(
@@ -625,6 +653,19 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
       return false;
     }
 
+    const auto get_guest_indices = [&]() -> const void* {
+      if (is_immediate) {
+        return immediate_indices.data();
+      }
+      return GetPhysicalForRead(physical_memory_, guest_index_base,
+                                guest_index_buffer_needed_bytes);
+    };
+    const u32 coalignment_address =
+        is_immediate ? static_cast<u32>(reinterpret_cast<uintptr_t>(immediate_indices.data()))
+                     : guest_index_base;
+    // A count of 0 leaves the cache, which is keyed by the guest address, unused.
+    const u32 cached_index_count = is_immediate ? 0 : guest_draw_vertex_count;
+
     cacheable.host_index_format = guest_index_format;
     cacheable.host_shader_index_endian = guest_index_endian;
     u32 guest_index_mask_guest_endian = guest_index_format == xenos::IndexFormat::kInt16
@@ -634,15 +675,13 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
       // Reset and swap happen in conversion, as indirection only reads shared memory.
       CacheTransaction cache_transaction(
           *this,
-          CacheKey(guest_index_base, guest_draw_vertex_count, guest_index_format,
-                   guest_index_endian, guest_primitive_reset_enabled, conversion_primitive_type,
-                   false, false, host_primitive_type == xenos::PrimitiveType::kQuadList,
-                   provoking_vertex_last));
+          CacheKey(guest_index_base, cached_index_count, guest_index_format, guest_index_endian,
+                   guest_primitive_reset_enabled, conversion_primitive_type, false, false,
+                   host_primitive_type == xenos::PrimitiveType::kQuadList, provoking_vertex_last));
       if (cache_transaction.GetFoundResult()) {
         cacheable = *cache_transaction.GetFoundResult();
       } else {
-        const void* guest_indices_ptr =
-            GetPhysicalForRead(physical_memory_, guest_index_base, guest_index_buffer_needed_bytes);
+        const void* guest_indices_ptr = get_guest_indices();
         if (!guest_indices_ptr) {
           return false;
         }
@@ -772,13 +811,12 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
           if (guest_primitive_reset_index_guest_endian != UINT16_MAX) {
             // The cache key omits the primitive type, as only the reset index is replaced.
             CacheTransaction cache_transaction(
-                *this, CacheKey(guest_index_base, guest_draw_vertex_count, guest_index_format,
+                *this, CacheKey(guest_index_base, cached_index_count, guest_index_format,
                                 guest_index_endian, guest_primitive_reset_enabled));
             if (cache_transaction.GetFoundResult()) {
               cacheable = *cache_transaction.GetFoundResult();
             } else {
-              auto guest_indices = GetPhysicalForRead<u16>(physical_memory_, guest_index_base,
-                                                           guest_index_buffer_needed_bytes);
+              auto guest_indices = static_cast<const u16*>(get_guest_indices());
               if (!guest_indices) {
                 return false;
               }
@@ -792,7 +830,7 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
                                                   ? xenos::IndexFormat::kInt32
                                                   : xenos::IndexFormat::kInt16;
                 void* host_indices_ptr = RequestHostConvertedIndexBufferForCurrentFrame(
-                    cacheable.host_index_format, guest_draw_vertex_count, true, guest_index_base,
+                    cacheable.host_index_format, guest_draw_vertex_count, true, coalignment_address,
                     cacheable.host_index_buffer_handle);
                 if (!host_indices_ptr) {
                   return false;
@@ -814,13 +852,12 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
         } else {
           // The cache key omits the primitive type, as only the reset index is replaced.
           CacheTransaction cache_transaction(
-              *this, CacheKey(guest_index_base, guest_draw_vertex_count, guest_index_format,
+              *this, CacheKey(guest_index_base, cached_index_count, guest_index_format,
                               guest_index_endian, guest_primitive_reset_enabled));
           if (cache_transaction.GetFoundResult()) {
             cacheable = *cache_transaction.GetFoundResult();
           } else {
-            auto guest_indices = GetPhysicalForRead<u32>(physical_memory_, guest_index_base,
-                                                         guest_index_buffer_needed_bytes);
+            auto guest_indices = static_cast<const u32*>(get_guest_indices());
             if (!guest_indices) {
               return false;
             }
@@ -830,8 +867,8 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
               cacheable.index_buffer_type = ProcessedIndexBufferType::kHostConverted;
               auto host_indices =
                   reinterpret_cast<u32*>(RequestHostConvertedIndexBufferForCurrentFrame(
-                      xenos::IndexFormat::kInt32, guest_draw_vertex_count, true, guest_index_base,
-                      cacheable.host_index_buffer_handle));
+                      xenos::IndexFormat::kInt32, guest_draw_vertex_count, true,
+                      coalignment_address, cacheable.host_index_buffer_handle));
               if (!host_indices) {
                 return false;
               }
@@ -869,19 +906,18 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
           guest_index_format == xenos::IndexFormat::kInt32 && !full_32bit_vertex_indices_used_ &&
           host_vertex_shader_type != Shader::HostVertexShaderType::kVertex) {
         CacheTransaction cache_transaction(
-            *this, CacheKey(guest_index_base, guest_draw_vertex_count, guest_index_format,
+            *this, CacheKey(guest_index_base, cached_index_count, guest_index_format,
                             guest_index_endian, guest_primitive_reset_enabled,
                             xenos::PrimitiveType::kNone, true, adaptive_tessellation));
         if (cache_transaction.GetFoundResult()) {
           cacheable = *cache_transaction.GetFoundResult();
         } else {
-          auto guest_indices = GetPhysicalForRead<u32>(physical_memory_, guest_index_base,
-                                                       guest_index_buffer_needed_bytes);
+          auto guest_indices = static_cast<const u32*>(get_guest_indices());
           if (!guest_indices) {
             return false;
           }
           auto host_indices = reinterpret_cast<u32*>(RequestHostConvertedIndexBufferForCurrentFrame(
-              xenos::IndexFormat::kInt32, guest_draw_vertex_count, true, guest_index_base,
+              xenos::IndexFormat::kInt32, guest_draw_vertex_count, true, coalignment_address,
               cacheable.host_index_buffer_handle));
           if (!host_indices) {
             return false;
@@ -903,6 +939,24 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
           cache_transaction.SetNewResult(cacheable);
           cache_transaction.Commit();
         }
+      }
+
+      if (is_immediate && cacheable.index_buffer_type == ProcessedIndexBufferType::kGuestDMA) {
+        void* host_indices_ptr = RequestHostConvertedIndexBufferForCurrentFrame(
+            guest_index_format, guest_draw_vertex_count, false, 0,
+            cacheable.host_index_buffer_handle);
+        if (!host_indices_ptr) {
+          return false;
+        }
+        if (guest_index_format == xenos::IndexFormat::kInt16 || adaptive_tessellation) {
+          std::memcpy(host_indices_ptr, immediate_indices.data(), guest_index_buffer_needed_bytes);
+        } else {
+          auto host_indices = static_cast<u32*>(host_indices_ptr);
+          for (u32 i = 0; i < guest_draw_vertex_count; ++i) {
+            host_indices[i] = immediate_indices[i] & xenos::kVertexIndexMask;
+          }
+        }
+        cacheable.index_buffer_type = ProcessedIndexBufferType::kHostConverted;
       }
     }
   }

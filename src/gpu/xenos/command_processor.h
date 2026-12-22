@@ -17,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <queue>
+#include <span>
 #include <thread>
 #include <string>
 #include <unordered_map>
@@ -213,6 +214,8 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
     u32 count = 0;
     u32 guest_base = 0;
     size_t length = 0;
+    /** The packet dwords that hold the indices of SourceSelect::kImmediate, in host endian. */
+    std::span<const u32> immediate_indices;
   };
 
   void WorkerThreadMain();
@@ -429,6 +432,7 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   std::queue<rex::MoveOnlyFunction<void()>> pending_fns_;
 
   std::vector<u32> me_bin_;
+  std::vector<u32> immediate_indices_;
 
   u32 counter_ = 0;
 

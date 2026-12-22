@@ -122,9 +122,10 @@ class RecordingPrimitiveProcessor final : public rex::gpu::PrimitiveProcessor {
       : PrimitiveProcessor(registers, settings, title, title, shared) {}
 
   bool Init(bool triangle_fans_supported, bool full_32bit_vertex_indices_supported = true,
-            bool line_tessellation_supported = false) {
+            bool line_tessellation_supported = false, bool points_and_rectangles_supported = true) {
     return InitializeCommon(full_32bit_vertex_indices_supported, triangle_fans_supported, true,
-                            true, true, true, line_tessellation_supported);
+                            true, points_and_rectangles_supported, points_and_rectangles_supported,
+                            line_tessellation_supported);
   }
 
   std::vector<rex::u16> ReadIndices(const ProcessingResult& result) const {

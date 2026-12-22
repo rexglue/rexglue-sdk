@@ -59,7 +59,7 @@ struct Draw {
   SourceSelect source = SourceSelect::kDMA;
   IndexFormat format = IndexFormat::kInt16;
   Endian endian = Endian::kNone;
-  /** Host values of DMA indices, swapped by endian in guest memory. */
+  /** Host values of DMA indices, swapped by endian in guest memory, or of immediate indices. */
   // NOLINTNEXTLINE(readability-redundant-member-init): designated initializers leave it out
   std::vector<u32> indices = {};
   /** Auto indexed vertex count. */
@@ -75,6 +75,10 @@ struct Draw {
   TessellationMode mode = TessellationMode::kDiscrete;
   /** Whether the host tessellates lines. */
   bool line_tessellation = false;
+  /** Whether the vertex shader expands points and rectangles. */
+  bool expand_in_vertex_shader = false;
+  /** Immediate index dwords the packet lacks. */
+  u32 missing_dwords = 0;
 };
 
 struct Outcome {
@@ -111,8 +115,12 @@ std::vector<u32> ReadHostIndices(const RecordingPrimitiveProcessor& processor,
       break;
     case PrimitiveProcessor::kHostConverted:
       if (result.host_index_format == IndexFormat::kInt32) {
+        const bool factors = result.IsTessellated() &&
+                             result.tessellation_mode == TessellationMode::kAdaptive &&
+                             !result.host_tessellation_factors_24bit;
         for (const u32 index : processor.ReadConvertedIndices32(result)) {
-          indices.push_back(rex::xenos::GPUSwap(index, result.host_shader_index_endian) & 0xFFFFFF);
+          indices.push_back(rex::xenos::GPUSwap(index, result.host_shader_index_endian) &
+                            (factors ? UINT32_MAX : 0xFFFFFF));
         }
         break;
       }
@@ -124,6 +132,19 @@ std::vector<u32> ReadHostIndices(const RecordingPrimitiveProcessor& processor,
       break;
   }
   return indices;
+}
+
+/** The dwords of immediate indices after byte swapping the packet. */
+std::vector<u32> PackImmediateIndices(const Draw& draw) {
+  std::vector<u32> dwords = draw.indices;
+  if (draw.format == IndexFormat::kInt16) {
+    dwords.assign((draw.indices.size() + 1) / 2, 0);
+    for (size_t i = 0; i < draw.indices.size(); ++i) {
+      dwords[i / 2] |= draw.indices[i] << (i % 2 * 16);
+    }
+  }
+  dwords.resize(dwords.size() - draw.missing_dwords);
+  return dwords;
 }
 
 /** Processes each draw in order with one processor, so later draws may reuse cached indices. */
@@ -138,11 +159,14 @@ std::vector<Outcome> ProcessDraws(const std::vector<Draw>& draws, size_t* conver
   RecordingPrimitiveProcessor processor(*registers, settings, title, shared);
   processor.allow_32bit_conversions = true;
   REQUIRE(processor.Init(draws.front().fans_supported, draws.front().full_32bit_indices,
-                         draws.front().line_tessellation));
+                         draws.front().line_tessellation, !draws.front().expand_in_vertex_shader));
 
   std::vector<Outcome> outcomes;
   for (const Draw& draw : draws) {
-    if (draw.format == IndexFormat::kInt16) {
+    if (draw.source == SourceSelect::kImmediate) {
+      // Draws with immediate indices leave guest memory unread.
+      std::memset(memory.TranslatePhysical<u8*>(kIndexBase), 0xA5, 0x1000);
+    } else if (draw.format == IndexFormat::kInt16) {
       auto* guest = memory.TranslatePhysical<u16*>(kIndexBase);
       for (size_t i = 0; i < draw.indices.size(); ++i) {
         guest[i] = rex::xenos::GPUSwap(static_cast<u16>(draw.indices[i]), draw.endian);
@@ -153,8 +177,9 @@ std::vector<Outcome> ProcessDraws(const std::vector<Draw>& draws, size_t* conver
         guest[i] = rex::xenos::GPUSwap(draw.indices[i], draw.endian);
       }
     }
-    const u32 count =
-        draw.source == SourceSelect::kDMA ? static_cast<u32>(draw.indices.size()) : draw.count;
+    const u32 count = draw.source == SourceSelect::kAutoIndex
+                          ? draw.count
+                          : static_cast<u32>(draw.indices.size());
     rex::xenos::reg::VGT_DRAW_INITIATOR initiator{};
     initiator.prim_type = draw.type;
     initiator.source_select = draw.source;
@@ -183,7 +208,9 @@ std::vector<Outcome> ProcessDraws(const std::vector<Draw>& draws, size_t* conver
     (*registers)[rex::xenos::Register::VGT_HOS_CNTL] = hos.value;
 
     Outcome& outcome = outcomes.emplace_back();
-    outcome.processed = processor.Process(outcome.result);
+    outcome.processed = draw.source == SourceSelect::kImmediate
+                            ? processor.Process(outcome.result, PackImmediateIndices(draw))
+                            : processor.Process(outcome.result);
     if (outcome.processed) {
       outcome.indices = ReadHostIndices(processor, outcome.result, memory);
     }
@@ -663,5 +690,105 @@ REX_TEST_CASE_METHOD(MemoryFixture, "Converted triangles have the vertex of the 
       REQUIRE(indexed.processed);
       CHECK(indexed.indices == (last ? c.last : c.first));
     }
+  }
+}
+
+REX_TEST_CASE_METHOD(MemoryFixture, "Immediate indices draw like the same indices in memory",
+                     "[gpu]") {
+  const std::vector<std::vector<u32>> lists = {
+      {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11},
+      {0, 1, 2, 3, 0xFFFF, 4, 5, 6, 7},
+      {3, 2, 1, 7, 6, 5, 4, 5, 6, 7, 8, 9, 0xFFFF, 1, 2, 3, 4, 7, 9, 8, 2},
+      {5},
+      {}};
+  for (const PrimitiveType type :
+       {PrimitiveType::kPointList, PrimitiveType::kLineList, PrimitiveType::kLineStrip,
+        PrimitiveType::kTriangleList, PrimitiveType::kTriangleFan, PrimitiveType::kTriangleStrip,
+        PrimitiveType::kRectangleList, PrimitiveType::kLineLoop, PrimitiveType::kQuadList,
+        PrimitiveType::kQuadStrip, PrimitiveType::kPolygon}) {
+    for (const IndexFormat format : {IndexFormat::kInt16, IndexFormat::kInt32}) {
+      for (const u32 reset_index : {0xFFFFu, 7u}) {
+        for (const bool full_32bit_indices : {true, false}) {
+          for (const std::vector<u32>& indices : lists) {
+            CAPTURE(static_cast<u32>(type), static_cast<u32>(format), reset_index,
+                    full_32bit_indices, indices);
+            Draw draw = {.type = type,
+                         .format = format,
+                         .indices = indices,
+                         .reset = true,
+                         .reset_index = reset_index,
+                         .convert_quad_lists = true,
+                         .full_32bit_indices = full_32bit_indices};
+            const Outcome dma = ProcessDraw(draw);
+            draw.source = SourceSelect::kImmediate;
+            // The endian of an earlier DMA draw stays in the register.
+            draw.endian = Endian::k8in32;
+            const Outcome immediate = ProcessDraw(draw);
+            REQUIRE(dma.processed);
+            REQUIRE(immediate.processed);
+            CHECK(immediate.indices == dma.indices);
+            CHECK(immediate.result.host_draw_vertex_count == dma.result.host_draw_vertex_count);
+            if (immediate.result.host_draw_vertex_count) {
+              CHECK(immediate.result.host_primitive_type == dma.result.host_primitive_type);
+              CHECK(immediate.result.index_buffer_type == PrimitiveProcessor::kHostConverted);
+              CHECK(immediate.result.host_shader_index_endian == Endian::kNone);
+              CHECK(immediate.result.host_primitive_reset_enabled ==
+                    dma.result.host_primitive_reset_enabled);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+REX_TEST_CASE_METHOD(MemoryFixture, "Immediate indices are read for every draw", "[gpu]") {
+  Draw draw = {.type = PrimitiveType::kTriangleFan, .source = SourceSelect::kImmediate};
+  draw.indices.resize(4096, 1);
+  Draw other = draw;
+  other.indices.assign(4096, 2);
+  const std::vector<Outcome> outcomes = ProcessDraws({draw, other});
+  REQUIRE(outcomes[0].processed);
+  REQUIRE(outcomes[1].processed);
+  CHECK(outcomes[0].indices == std::vector<u32>(size_t{4094} * 3, 1));
+  CHECK(outcomes[1].indices == std::vector<u32>(size_t{4094} * 3, 2));
+}
+
+REX_TEST_CASE_METHOD(MemoryFixture, "Immediate edge factors keep their bits", "[gpu]") {
+  const std::vector<u32> factors = {0x3F800000, 0x40400000, 0x40E00000};
+  for (const bool full_32bit_indices : {true, false}) {
+    CAPTURE(full_32bit_indices);
+    const Outcome adaptive = ProcessDraw({.type = PrimitiveType::kTrianglePatch,
+                                          .source = SourceSelect::kImmediate,
+                                          .format = IndexFormat::kInt32,
+                                          .indices = factors,
+                                          .full_32bit_indices = full_32bit_indices,
+                                          .tessellated = true,
+                                          .mode = TessellationMode::kAdaptive});
+    REQUIRE(adaptive.processed);
+    CHECK(adaptive.indices ==
+          (full_32bit_indices ? factors : std::vector<u32>{0x3F8000, 0x404000, 0x40E000}));
+  }
+}
+
+REX_TEST_CASE_METHOD(MemoryFixture, "Immediate indices that cannot be drawn are refused", "[gpu]") {
+  // The packet holds fewer indices than the draw.
+  for (const IndexFormat format : {IndexFormat::kInt16, IndexFormat::kInt32}) {
+    CAPTURE(static_cast<u32>(format));
+    CHECK_FALSE(ProcessDraw({.type = PrimitiveType::kTriangleList,
+                             .source = SourceSelect::kImmediate,
+                             .format = format,
+                             .indices = {0, 1, 2},
+                             .missing_dwords = 1})
+                    .processed);
+  }
+  // The vertex shader loads the indices of expanded primitives from guest memory.
+  for (const PrimitiveType type : {PrimitiveType::kPointList, PrimitiveType::kRectangleList}) {
+    CAPTURE(static_cast<u32>(type));
+    CHECK_FALSE(ProcessDraw({.type = type,
+                             .source = SourceSelect::kImmediate,
+                             .indices = {0, 1, 2},
+                             .expand_in_vertex_shader = true})
+                    .processed);
   }
 }

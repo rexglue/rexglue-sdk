@@ -2144,7 +2144,7 @@ Shader* D3D12CommandProcessor::LoadShader(xenos::ShaderType shader_type,
 
 bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
                                       [[maybe_unused]] u32 index_count,
-                                      [[maybe_unused]] IndexBuffer* index_buffer_info,
+                                      IndexBuffer* index_buffer_info,
                                       [[maybe_unused]] bool major_mode_explicit) {
   REX_PROFILE_SCOPE("gpu");
 
@@ -2205,7 +2205,9 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   }
 
   PrimitiveProcessor::ProcessingResult primitive_processing_result;
-  if (!primitive_processor_->Process(primitive_processing_result)) {
+  if (!primitive_processor_->Process(
+          primitive_processing_result,
+          index_buffer_info ? index_buffer_info->immediate_indices : std::span<const u32>{})) {
     return false;
   }
   if (!primitive_processing_result.host_draw_vertex_count) {

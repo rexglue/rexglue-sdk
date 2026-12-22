@@ -1395,12 +1395,15 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,
       index_buffer_info.count = vgt_draw_initiator.num_indices;
     } break;
     case xenos::SourceSelect::kImmediate: {
-      REXGPU_ERROR(
-          "{}: Using immediate vertex indices, which are not supported yet. "
-          "Report the title to ReXGlue developers!",
-          opcode_name, static_cast<u32>(vgt_draw_initiator.source_select));
-      draw_succeeded = false;
-      REX_ASSERT_ALWAYS();
+      is_indexed = true;
+      immediate_indices_.resize(count_remaining);
+      for (u32& index_dword : immediate_indices_) {
+        index_dword = reader->ReadAndSwap<u32>();
+      }
+      count_remaining = 0;
+      index_buffer_info.format = vgt_draw_initiator.index_size;
+      index_buffer_info.count = vgt_draw_initiator.num_indices;
+      index_buffer_info.immediate_indices = immediate_indices_;
     } break;
     case xenos::SourceSelect::kAutoIndex: {
       index_buffer_info.guest_base = 0;
