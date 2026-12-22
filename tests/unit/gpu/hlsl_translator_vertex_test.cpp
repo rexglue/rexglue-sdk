@@ -1064,6 +1064,75 @@ REX_TEST_CASE("A layout swizzle that reorders is refused on a vertex fetch that 
                   .ok);
 }
 
+REX_TEST_CASE("A mini fetch reads inside the dwords its full fetch reads", "[gpu][shader][hlsl]") {
+  using rex::xenos::VertexFormat;
+  struct Case {
+    const char* name;
+    VertexFormat full_format;
+    u32 prefetch_count;
+    /** The offset of the mini fetch. The full fetch is at offset 4. */
+    i32 offset;
+    bool is_inside;
+  };
+  const Case cases[] = {
+      {"inside the format", VertexFormat::k_32_32_32_32_FLOAT, 0, 5, true},
+      {"inside the prefetch count only", VertexFormat::k_32_FLOAT, 4, 6, true},
+      {"ends at the last dword", VertexFormat::k_32_FLOAT, 4, 7, true},
+      {"one dword past the last", VertexFormat::k_32_FLOAT, 4, 8, false},
+      {"below the full fetch offset", VertexFormat::k_32_32_32_32_FLOAT, 0, 3, false},
+  };
+  for (const Case& test : cases) {
+    INFO(test.name);
+    Fixture fixture;
+    fixture.elements = {{ShaderUsage::kPosition, 0, 1}, {ShaderUsage::kTexCoord, 1, 2}};
+    ShaderBindingLayout layout = MakeReferenceLayout();
+    for (rex::xenos::VertexInputBinding& input : layout.vertex_inputs) {
+      if (input.usage == ShaderUsage::kPosition && input.usage_index == 0) {
+        input.format = test.full_format;
+        input.swizzle = test.full_format == VertexFormat::k_32_FLOAT ? "x000" : "xyzw";
+      } else if (input.usage == ShaderUsage::kTexCoord && input.usage_index == 1) {
+        input.format = VertexFormat::k_32_32_FLOAT;
+        input.swizzle = "xy00";
+      }
+    }
+    VtxFetchFields full;
+    full.destination = 1;
+    full.format = static_cast<u32>(test.full_format);
+    full.offset = 4;
+    full.prefetch_count = test.prefetch_count;
+    VtxFetchFields mini;
+    mini.destination = 2;
+    mini.mini = true;
+    mini.format = static_cast<u32>(VertexFormat::k_32_32_FLOAT);
+    mini.offset = test.offset;
+    Program program;
+    program.Add(Exec(0, 2, Sequence({true, true}), true));
+    program.AddBody(full);
+    program.AddBody(mini);
+    const Emitted emitted = Emit(program, fixture, layout);
+    CHECK(emitted.ok == test.is_inside);
+    if (!test.is_inside) {
+      CHECK(emitted.error ==
+            "the mini fetch at instruction 2 reads outside the dwords its full fetch reads");
+    }
+  }
+}
+
+REX_TEST_CASE("A mini fetch bound to no declaration has no span to check", "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.elements = {{ShaderUsage::kPosition, 0, 1}, {ShaderUsage::kTexCoord, 1, 2}};
+  VtxFetchFields full;
+  full.destination = 1;
+  VtxFetchFields mini;
+  mini.destination = 2;
+  mini.mini = true;
+  Program program;
+  program.Add(Exec(0, 2, Sequence({true, true}), true));
+  program.AddBody(full);
+  program.AddBody(mini);
+  CHECK(Emit(program, fixture).ok);
+}
+
 REX_TEST_CASE("A mini fetch reads the host input of its own vertex element",
               "[gpu][shader][hlsl]") {
   Fixture fixture;

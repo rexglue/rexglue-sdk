@@ -29,6 +29,11 @@ std::string FormatFloatBits(f32 value) {
   return std::format("asfloat(0x{:08X}u)", std::bit_cast<u32>(value));
 }
 
+/** The dwords of one element of a vertex format. */
+u32 GetElementDwordCount(xenos::VertexFormat format) {
+  return static_cast<u32>(std::popcount(xenos::GetVertexFormatNeededWords(format, 0b1111)));
+}
+
 /** The bits of each component of a fixed point vertex format, in component order. */
 std::array<u32, 4> GetElementComponentWidths(const xenos::VertexInputBinding& binding) {
   switch (binding.format) {
@@ -118,6 +123,14 @@ void HLSLShaderTranslator::ProcessVertexFetchInstruction(
   if (!instr.is_mini_fetch) {
     fetch_follows_index_write_ = vertex_index_written_;
     full_fetch_node_ = static_cast<u32>(nodes_.size() - 1);
+    full_fetch_ = {};
+    if (instr.attributes.has_data_format) {
+      full_fetch_.is_bound = true;
+      full_fetch_.offset = instr.attributes.offset;
+      // The prefetch count field is 1 less than the count of dwords.
+      full_fetch_.dword_count = std::max(GetElementDwordCount(instr.attributes.data_format),
+                                         instr.attributes.prefetch_count + 1);
+    }
   }
   TrackVertexIndexWrite(instr.result);
   // A fetch whose result nothing reads is not emitted.
@@ -134,6 +147,18 @@ void HLSLShaderTranslator::ProcessVertexFetchInstruction(
   if (fetch_follows_index_write_) {
     Refuse("a vertex fetch after a write to r0.x");
     return;
+  }
+  // Outside the dwords of its full fetch the console reads a mini fetch from its vertex cache. A
+  // fetch that is not bound to a declaration carries no offset to check.
+  if (instr.is_mini_fetch && instr.attributes.has_data_format && full_fetch_.is_bound) {
+    const i32 first = instr.attributes.offset - full_fetch_.offset;
+    const u32 count = GetElementDwordCount(instr.attributes.data_format);
+    if (first < 0 || static_cast<u32>(first) + count > full_fetch_.dword_count) {
+      Refuse(std::format(
+          "the mini fetch at instruction {} reads outside the dwords its full fetch reads",
+          address));
+      return;
+    }
   }
   vertex_fetch_nodes_.insert(full_fetch_node_);
   std::string_view semantic;

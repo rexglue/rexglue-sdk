@@ -244,6 +244,10 @@ struct VtxFetchFields {
   bool predicated = false;
   bool predicate_condition = false;
   u32 stride = 0;
+  /** The offset in dwords. */
+  i32 offset = 0;
+  /** The prefetch count field, 1 less than the count. */
+  u32 prefetch_count = 0;
   i32 exp_adjust = 0;
   /** The signed_rf_mode bit, 1 for the mode without a zero. */
   u32 signed_rf_mode = 0;
@@ -252,12 +256,13 @@ struct VtxFetchFields {
 inline std::array<u32, 3> Encode(const VtxFetchFields& f) {
   std::array<u32, 3> w{};
   w[0] = 0 | (f.source << 5) | (f.destination << 12) | (1u << 19) | (f.constant_group << 20) |
-         (f.source_swizzle << 30);
+         (f.prefetch_count << 27) | (f.source_swizzle << 30);
   w[1] = f.destination_swizzle | ((f.is_signed ? 1u : 0u) << 12) |
          ((f.is_integer ? 1u : 0u) << 13) | (f.signed_rf_mode << 14) | (f.format << 16) |
          ((static_cast<u32>(f.exp_adjust) & 0x3F) << 24) | ((f.mini ? 1u : 0u) << 30) |
          ((f.predicated ? 1u : 0u) << 31);
-  w[2] = f.stride | ((f.predicate_condition ? 1u : 0u) << 31);
+  w[2] = f.stride | ((static_cast<u32>(f.offset) & 0x7FFFFF) << 8) |
+         ((f.predicate_condition ? 1u : 0u) << 31);
   return w;
 }
 

@@ -124,7 +124,8 @@ inline constexpr u32 kHLSLTranslatorRevision = 6;
  * The translation refuses a shader that uses memory export, call or return, dynamic
  * register indexing, a write to the edge flag or the kill vertex export, a vertex fetch whose
  * index is not component x of register 0 or that can follow a write to that component, a vertex
- * fetch whose format, sign or integer flag differs from its layout entry, a texture fetch with
+ * fetch whose format, sign or integer flag differs from its layout entry, a mini fetch that reads
+ * outside the dwords its full fetch reads, a texture fetch with
  * register gradients, unnormalized coordinates or a filter override in the instruction, a texture
  * fetch operation other than tfetch, getWeights and setTexLOD, a vertex element or interpolator
  * the layout lacks or whose usage is not known, or a loop constant with no literal and no loop
@@ -231,6 +232,16 @@ class HLSLShaderTranslator final : public ShaderTranslator {
                              u8 memexport_em_potentially_written_before) override;
 
  private:
+  /** The fields of a full vertex fetch that limit the mini fetches after it. */
+  struct FullFetch {
+    /** The fetch is bound to a declaration and carries these fields. */
+    bool is_bound = false;
+    /** The offset in dwords. */
+    i32 offset = 0;
+    /** The dwords the fetch reads, the larger of its format and its prefetch count. */
+    u32 dword_count = 0;
+  };
+
   /** A float constant table entry that the shader reads. */
   struct ConstantUse {
     const xenos::ShaderConstant* constant = nullptr;
@@ -494,6 +505,8 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   bool vertex_index_written_ = false;
   /** The last full vertex fetch follows a write to component x of register 0. */
   bool fetch_follows_index_write_ = false;
+  /** The last full vertex fetch. */
+  FullFetch full_fetch_;
   /** The control flow instruction of the last full vertex fetch. */
   u32 full_fetch_node_ = 0;
   /** The control flow instructions with a vertex fetch that is emitted. */
