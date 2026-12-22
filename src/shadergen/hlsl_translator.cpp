@@ -109,8 +109,8 @@ std::string Group(const std::string& text) {
 
 HLSLShaderTranslator::HLSLShaderTranslator(const xenos::ShaderContainer& container,
                                            const xenos::ShaderBindingLayout& layout,
-                                           const Usage* hints)
-    : container_(container), layout_(layout), hints_(hints) {
+                                           const Usage* hints, bool omits_late_kills)
+    : container_(container), layout_(layout), hints_(hints), omits_late_kills_(omits_late_kills) {
   SetLogErrors(false);
   report_.compare_fetch.assign(layout.compare_fetch.size(), 0);
   report_.compare_fetch_skipped.assign(layout.compare_fetch.size(), 0);
@@ -125,7 +125,8 @@ Result<std::string> HLSLShaderTranslator::Translate(const xenos::ShaderContainer
                                                     const xenos::ShaderBindingLayout& layout,
                                                     RuleReport* report) {
   const auto microcode = container.GetMicrocode();
-  const auto run = [&](const Usage* hints, Usage* collected) -> Result<std::string> {
+  const auto run = [&](const Usage* hints, bool omits_late_kills,
+                       Usage* collected) -> Result<std::string> {
     Shader shader(container.GetType() == ShaderContainerType::kVertex ? xenos::ShaderType::kVertex
                                                                       : xenos::ShaderType::kPixel,
                   container.GetHash(), microcode.data(), microcode.size());
@@ -133,7 +134,7 @@ Result<std::string> HLSLShaderTranslator::Translate(const xenos::ShaderContainer
     shader.AnalyzeUcode(disassembly_buffer, std::string());
 
     Shader::Translation* translation = shader.GetOrCreateTranslation(0);
-    HLSLShaderTranslator translator(container, layout, hints);
+    HLSLShaderTranslator translator(container, layout, hints, omits_late_kills);
     if (!translator.TranslateAnalyzedShader(*translation)) {
       std::string message = "the shader cannot be translated";
       for (const Shader::Error& error : translation->GetErrors()) {
@@ -161,18 +162,22 @@ Result<std::string> HLSLShaderTranslator::Translate(const xenos::ShaderContainer
     return std::string(bytes.begin(), bytes.end());
   };
 
-  if (!layout.trim_output) {
-    return run(nullptr, nullptr);
-  }
-  // The first translation finds what the shader reads. Each later one leaves out what nothing read
-  // in the one before, which can leave more unread. It stops when a translation reads what the
-  // hints name, or after a few rounds. The output of any round is correct, because the hints only
-  // ever name more than the shader reads.
+  // The first translation finds what the shader reads and in which order it writes its color.
   Usage hints;
-  Result<std::string> result = run(nullptr, &hints);
+  Result<std::string> result = run(nullptr, false, &hints);
+  if (!result) {
+    return result;
+  }
+  const bool omits_late_kills = !hints.rewrites_color;
+  if (!layout.trim_output) {
+    return run(nullptr, omits_late_kills, nullptr);
+  }
+  // Each later translation leaves out what nothing read in the one before, which can leave more
+  // unread. It stops when a translation reads what the hints name, or after a few rounds. The
+  // output of any round is correct, because the hints only ever name more than the shader reads.
   for (u32 round = 0; result && round < kMaxTrimRounds; ++round) {
     Usage read;
-    result = run(&hints, &read);
+    result = run(&hints, omits_late_kills, &read);
     if (read == hints) {
       break;
     }

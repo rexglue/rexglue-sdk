@@ -155,6 +155,8 @@ void HLSLShaderTranslator::ProcessControlFlowInstructionBegin(u32 /*cf_index*/) 
   if (label_pending_) {
     ForgetAllCompareTaps();
   }
+  exported_color_mask_ |= exec_color_mask_;
+  exec_color_mask_ = 0;
   nodes_.emplace_back();
   nodes_.back().is_label = label_pending_;
   label_pending_ = false;
@@ -292,6 +294,32 @@ bool HLSLShaderTranslator::Structure(StructurePlan& plan) const {
   }
   Structurer structurer(summary, loop_end_for, plan.close_before, plan.else_at);
   return structurer.Region(0, count, count);
+}
+
+void HLSLShaderTranslator::TrackColorExport(const ParsedALUInstruction& instr) {
+  u32 mask = 0;
+  for (const InstructionResult* result :
+       {&instr.vector_and_constant_result, &instr.scalar_result}) {
+    if (result->storage_target == InstructionStorageTarget::kColor && result->storage_index == 0) {
+      mask |= result->GetUsedWriteMask();
+    }
+  }
+  usage_.rewrites_color |= mask != 0 && exported_color_mask_ == 0b1111;
+  if (!is_pixel_ || instr.is_predicated || exec_condition_.is_bool || exec_is_predicated_) {
+    return;
+  }
+  const bool can_skip = std::ranges::any_of(nodes_, [](const CfNode& node) {
+    return node.kind != CfNode::Kind::kNone && node.kind != CfNode::Kind::kExec;
+  });
+  if (!can_skip) {
+    exec_color_mask_ |= mask;
+  }
+}
+
+bool HLSLShaderTranslator::IsColorExported() const {
+  const Shader& shader = GetCurrentShader();
+  return omits_late_kills_ && exported_color_mask_ == 0b1111 &&
+         shader.GetWritesColorTargets() == 0b0001 && !shader.IsDepthWritten();
 }
 
 bool HLSLShaderTranslator::HasAlphaTest() const {

@@ -717,6 +717,110 @@ REX_TEST_CASE("A-ESTIMATE: an emitted estimate gives the console bits or keeps t
   }
 }
 
+REX_TEST_CASE("F-KILL: an emitted kill of a pixel gives the console result and pixels",
+              "[gpu][hlsl][console]") {
+  constexpr std::pair<std::string_view, AluScalarOpcode> kScalarKills[] = {
+      {"kills_eq", AluScalarOpcode::kKillsEq},
+      {"kills_gt", AluScalarOpcode::kKillsGt},
+      {"kills_ge", AluScalarOpcode::kKillsGe},
+      {"kills_ne", AluScalarOpcode::kKillsNe},
+      {"kills_one", AluScalarOpcode::kKillsOne}};
+  constexpr std::pair<std::string_view, AluVectorOpcode> kVectorKills[] = {
+      {"kill_eq", AluVectorOpcode::kKillEq},
+      {"kill_gt", AluVectorOpcode::kKillGt},
+      {"kill_ge", AluVectorOpcode::kKillGe},
+      {"kill_ne", AluVectorOpcode::kKillNe}};
+  constexpr u32 kKilledWord = 0xDEADBEEF;
+  constexpr u32 kResultRegister = 1;
+  HLSLStageRunner runner(true);
+  const ConsoleRecords records = rex::test::ReadConsoleRecords("F-KILL.txt");
+  const auto name = [](const auto& row) { return row.first; };
+  Score score;
+  u32 killed_count = 0;
+  for (u32 op = 0; op < records.ops.size(); ++op) {
+    Alu kill;
+    const auto* scalar = std::ranges::find(kScalarKills, records.ops[op], name);
+    const auto* vector = std::ranges::find(kVectorKills, records.ops[op], name);
+    if (scalar != std::end(kScalarKills)) {
+      kill = ToRegister(MakeConstantScalar(scalar->second, 0, kX, kX), kResultRegister);
+    } else {
+      REQUIRE(vector != std::end(kVectorKills));
+      kill = MakeConstantVector(vector->second);
+      kill.export_data = false;
+      kill.vector_dest = kResultRegister;
+    }
+    const Alu instructions[] = {MakeMove(kResultRegister, false, 2, false), kill,
+                                MakeMove(0, true, kResultRegister, true)};
+    std::vector<HLSLStageDraw> draws;
+    std::vector<std::span<const u32>> scored;
+    for (size_t i = 0; i < records.count; ++i) {
+      const std::span<const u32> record = records.GetRecord(i);
+      if (record[0] == op) {
+        draws.emplace_back().constants = {FromBits({record[1], record[2], record[3], record[4]}),
+                                          FromBits({record[5], record[6], record[7], record[8]}),
+                                          {1.0f, 1.0f, 1.0f, 1.0f}};
+        scored.push_back(record);
+      }
+    }
+    REQUIRE(!draws.empty());
+    std::vector<rex::u8> is_written;
+    const std::vector<Bits4> outputs =
+        runner.RunPixel(MakeProgram(instructions), draws, &is_written);
+    for (size_t i = 0; i < draws.size(); ++i) {
+      const std::span<const u32> record = scored[i];
+      const bool is_killed = record[9] == kKilledWord;
+      killed_count += is_killed;
+      score.Add(is_killed ? !is_written[i]
+                          : (is_written[i] && std::ranges::equal(outputs[i], record.subspan(9))),
+                std::format("{} a.x {:08X} b.x {:08X} console {:08X} emitted {:08X} written {}",
+                            records.ops[op], record[1], record[5], record[9], outputs[i][0],
+                            is_written[i]));
+    }
+  }
+  INFO(score.misses);
+  CHECK(score.total == records.count);
+  CHECK(score.matched == score.total);
+  CHECK(killed_count != 0);
+  CHECK(killed_count != records.count);
+}
+
+REX_TEST_CASE("F-KILL-LATE: a kill after the color of an emitted pixel shader keeps the pixel",
+              "[gpu][hlsl][console]") {
+  HLSLStageRunner runner(true);
+  const ConsoleRecords records = rex::test::ReadConsoleRecords("F-KILL-LATE.txt");
+  const Alu kill = ToRegister(MakeConstantScalar(AluScalarOpcode::kKillsGt, 0, kX, kX), 1);
+  const Alu color = MakeMove(0, true, 1, false);
+  Score score;
+  for (u32 op = 0; op < records.ops.size(); ++op) {
+    const bool is_late = records.ops[op] == "color_then_kill";
+    Program program;
+    program.Add(shader_test::Exec(0, 1, 0));
+    program.Add(shader_test::Exec(1, 1, 0, true));
+    program.AddBody(is_late ? color : kill);
+    program.AddBody(is_late ? kill : color);
+    std::vector<HLSLStageDraw> draws;
+    std::vector<std::span<const u32>> scored;
+    for (size_t i = 0; i < records.count; ++i) {
+      const std::span<const u32> record = records.GetRecord(i);
+      if (record[0] == op) {
+        draws.emplace_back().constants = {FromBits({record[1], 0, 0, 0}), {1.0f, 1.0f, 1.0f, 1.0f}};
+        scored.push_back(record);
+      }
+    }
+    REQUIRE(!draws.empty());
+    std::vector<rex::u8> is_written;
+    runner.RunPixel(program, draws, &is_written);
+    for (size_t i = 0; i < draws.size(); ++i) {
+      score.Add((is_written[i] != 0) == (scored[i][2] != 0),
+                std::format("{} {:08X} console {:08X} written {}", records.ops[op], scored[i][1],
+                            scored[i][2], is_written[i]));
+    }
+  }
+  INFO(score.misses);
+  CHECK(score.total == records.count);
+  CHECK(score.matched == score.total);
+}
+
 REX_TEST_CASE("A-MAX4: an emitted max4 gives the console bits in both stages",
               "[gpu][hlsl][console]") {
   HLSLStageRunner runner(true);

@@ -369,6 +369,54 @@ REX_TEST_CASE("A killed pixel is discarded at an end in the middle of the shader
   CHECK_LACKS(emitted.text, "switch (pc)");
 }
 
+REX_TEST_CASE("A kill after the exec that wrote the color of a pixel discards nothing",
+              "[gpu][shader][hlsl]") {
+  enum class Case : rex::u8 {
+    kLate,
+    kSameExec,
+    kPartial,
+    kPredicated,
+    kConditional,
+    kAfterJump,
+    kSecondColor,
+    kRewritten
+  };
+  for (const Case test :
+       {Case::kLate, Case::kSameExec, Case::kPartial, Case::kPredicated, Case::kConditional,
+        Case::kAfterJump, Case::kSecondColor, Case::kRewritten}) {
+    CAPTURE(static_cast<u32>(test));
+    Alu color = VectorOp(AluVectorOpcode::kMax, 0);
+    color.export_data = true;
+    color.vector_mask = test == Case::kPartial ? 0b0111 : 0b1111;
+    color.predicated = test == Case::kPredicated;
+    Program program;
+    if (test == Case::kSameExec) {
+      program.Add(Exec(0, 2, 0, true));
+    } else {
+      if (test == Case::kAfterJump) {
+        program.Add(Jump(2, false, false, 5, true));
+      }
+      program.Add(test == Case::kConditional ? CondExec(5, true, 0, 1, Sequence({false}))
+                                             : Exec(0, 1, 0));
+      const bool writes_twice = test == Case::kSecondColor || test == Case::kRewritten;
+      program.Add(Exec(1, writes_twice ? 2 : 1, 0, true));
+    }
+    program.AddBody(color);
+    program.AddBody(ScalarOp(AluScalarOpcode::kKillsGt));
+    if (test == Case::kSecondColor || test == Case::kRewritten) {
+      color.vector_dest = test == Case::kSecondColor ? 1 : 0;
+      program.AddBody(color);
+    }
+    for (const bool trims : {true, false}) {
+      CAPTURE(trims);
+      const Emitted emitted = trims ? EmitTrimmed(program, Pixel()) : Emit(program, Pixel());
+      REQUIRE(emitted.ok);
+      CHECK_HAS(emitted.text, "bool sk = ");
+      CHECK(Has(emitted.text, "discard;") == (test != Case::kLate));
+    }
+  }
+}
+
 REX_TEST_CASE("A kill in a vertex shader computes its result and discards nothing",
               "[gpu][shader][hlsl]") {
   const Emitted vector = Emit(One(VectorOp(AluVectorOpcode::kKillGt)));

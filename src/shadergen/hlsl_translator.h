@@ -79,10 +79,11 @@ inline constexpr u32 kHLSLTranslatorRevision = 9;
  *   `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc`, `rexRsqf` and `rexAddress`, and `rexAddBits`,
  *   `rexMulBits`, `rexMadBits`, `rexFrcBits`, `rexDot2Bits`, `rexDot3Bits`, `rexDot4Bits`,
  *   `rexFloat16DecodeBits`, `rexFlushBits`, `rexSaturateBits`, `rexRcpBits`, `rexRsqBits`,
- * `rexSqrtBits`, `rexLogBits`, `rexExpBits`, `rexLimitInfinityBits`, `rexLimitNegativeInfinityBits`
- * and `rexZeroInfinityBits`, which take and return float bits, `rexFlush`, `rexSaturate`, and
- *   `rexPointSizeEighths`, which takes the float bits of a point size and its limits in 1/8 pixel.
- *   The stage, the vertex formats and `exact_arithmetic` select which of them a shader calls.
+ *   `rexSqrtBits`, `rexLogBits`, `rexExpBits`, `rexLimitInfinityBits`,
+ *   `rexLimitNegativeInfinityBits` and `rexZeroInfinityBits`, which take and return float bits,
+ *   `rexFlush`, `rexSaturate`, and `rexPointSizeEighths`, which takes the float bits of a point
+ *   size and its limits in 1/8 pixel. The stage, the vertex formats and `exact_arithmetic` select
+ *   which of them a shader calls.
  *
  * A vertex shader starts with the vertex index of the console in component x of register 0, as a
  * float. The index is `SV_VertexID` plus `g_VertexIndexOffset`, cut to 24 bits and limited to the
@@ -135,6 +136,8 @@ class HLSLShaderTranslator final : public ShaderTranslator {
     std::map<u32, u32> register_reads;
     /** The previous scalar result is read. */
     bool reads_previous_scalar = false;
+    /** A pixel shader writes color 0 after an earlier exec wrote all of it. */
+    bool rewrites_color = false;
 
     bool operator==(const Usage& other) const = default;
   };
@@ -189,7 +192,8 @@ class HLSLShaderTranslator final : public ShaderTranslator {
    * kept.
    */
   HLSLShaderTranslator(const xenos::ShaderContainer& container,
-                       const xenos::ShaderBindingLayout& layout, const Usage* hints = nullptr);
+                       const xenos::ShaderBindingLayout& layout, const Usage* hints = nullptr,
+                       bool omits_late_kills = false);
 
   /**
    * Analyzes and translates one container.
@@ -381,6 +385,17 @@ class HLSLShaderTranslator final : public ShaderTranslator {
    * the previous scalar.
    */
   void EmitWithPreviousScalar(const ParsedALUInstruction& instr, bool vector_active);
+  /**
+   * Adds the components of color 0 that an instruction writes on every path of a pixel shader to
+   * exec_color_mask_, and finds a write after the color is complete.
+   */
+  void TrackColorExport(const ParsedALUInstruction& instr);
+  /**
+   * True when an earlier exec of the pixel shader wrote every component of color 0, the only output
+   * of the shader, and no later instruction writes it. The console writes that pixel, and a later
+   * kill has no effect on it.
+   */
+  bool IsColorExported() const;
   /** Emits the changes of the predicate, the address register and the pixel. */
   void EmitCommit(const std::vector<std::string>& commit);
   /** The float bits of an operand as `uint`, with its modifiers applied to the bits. */
@@ -540,6 +555,8 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   /** A pixel shader has a kill operation and declares `pixelKilled` on Vulkan. */
   bool kills_pixel_ = false;
   const Usage* hints_ = nullptr;
+  /** An earlier translation found no write to color 0 after the color is complete. */
+  bool omits_late_kills_ = false;
   /** What this translation read and declared. */
   Usage usage_;
   /** What the layout rules rewrote in this translation. */
@@ -551,6 +568,10 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   bool writes_point_size_ = false;
   bool writes_depth_ = false;
   u32 color_outputs_ = 0;
+  /** The components of color 0 that the earlier execs wrote on every path. */
+  u32 exported_color_mask_ = 0;
+  /** The components of color 0 that the current exec writes on every path. */
+  u32 exec_color_mask_ = 0;
 };
 
 }  // namespace rex::gpu

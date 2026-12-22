@@ -17,7 +17,7 @@ Every key is optional. A key that is missing keeps its reference value, and a ke
 | Key | Default | Meaning |
 |---|---|---|
 | `header` | `rexglue_shader.hlsli` | The header of the emitted shaders. The default is the reference header, which the command serves as [three files](#names-the-header-provides). A project header includes the reference header or defines the names the emitted files use. |
-| `exact_arithmetic` | `false` | Selects the console arithmetic in both stages. Without it, the emitted arithmetic equals that of the run-time translators. A vertex shader computes sums, products and dot products bit for bit as the console does and reads a denormal compare operand as zero, and a pixel shader computes them with host float operations and compares the host values. With it, a pixel shader computes them bit for bit too and reads a denormal compare operand as zero. Operand absolute value and negation then change the float bits, and the address register, `muls_prev2` and `max4` follow the console rules. Texture fetches follow the console rules with both values. |
+| `exact_arithmetic` | `false` | Selects the [console arithmetic](#arithmetic) in pixel shaders. Without it, a pixel shader computes with host float operations, which take fewer instructions. Vertex shaders and texture fetches use the console arithmetic with both values. |
 | `trim_output` | `true` | Leaves out registers and components nothing reads, constants nothing uses and the temporaries of an instruction that writes one value. The shader computes the same values. `false` emits every instruction as the hardware executes it, for comparing outputs. |
 | `bool_macro` | `BOOL_BIT` | The macro that tests a bool constant by its index in the unified file of 256 bools. Vertex bools are 0 to 127 and pixel bools 128 to 255. |
 | `loop_constant_expression` | empty | The `int4` expression for a loop constant the shader does not define as a literal. `{index}` is replaced by the register index. When empty, a shader that reads such a loop constant is refused. |
@@ -415,11 +415,14 @@ The emitted files rely on these names of the arithmetic file:
 - `rexPointSizeEighths`, which takes the bits of a [point size](#point-size) and its two limits and returns the size in 1/8 pixel.
 - `cube`, which returns the console result, the two face coordinates, twice the major axis and the face index. The emitted shaders call the form `cube(value, compare, twice)`, which picks the face from `compare`, the components after the flush, and takes the coordinates and twice the major axis from `value` and `twice`.
 - The arithmetic functions the emitted shaders call:
-  - `rexMul`, `rexMax`, `rexMin` and `rexMaxNum`
+  - `rexMul`, `rexMax` and `rexMin`
   - `rexLogc`, `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc`, `rexRsqf` and `rexReduceFloatPrecision`
-  - `rexAddBits`, `rexMulBits`, `rexMadBits`, `rexDot2Bits`, `rexDot3Bits` and `rexDot4Bits`, which take and return the bits of floats as `uint`
+  - `rexAddBits`, `rexMulBits`, `rexMadBits`, `rexFrcBits`, `rexDot2Bits`, `rexDot3Bits` and `rexDot4Bits`, which take and return the bits of floats as `uint`
   - `rexFloat16DecodeBits`, which turns the bits of a 16 bit float into the bits of a 32 bit float as the console does
   - `rexFlushBits` and `rexFlush`, which turn a denormal into a zero of the same sign as the console does before a compare
+  - `rexSaturateBits` and `rexSaturate`, which limit a result to the range from 0 to 1
+  - `rexRcpBits`, `rexRsqBits`, `rexSqrtBits`, `rexLogBits` and `rexExpBits`, which take the bits of the operand and of the host result and return the bits of the console result
+  - `rexLimitInfinityBits`, `rexLimitNegativeInfinityBits` and `rexZeroInfinityBits`, which replace an infinity for the `c` and `f` forms of `rcp`, `rsq` and `log`
 
 A shader with texture instructions relies on these names too:
 
@@ -434,11 +437,26 @@ The 3D functions read stacked and 3D textures. A fetch whose instruction and fet
 
 A shader of a project can call the texture functions. The texture index must be the same for every vertex or pixel of a draw.
 
+## Arithmetic
+
+Every vertex shader computes as the console does, and so does a pixel shader with `exact_arithmetic`:
+
+- Sums, products, dot products, `frc`, `dst` and the set predicate operations give the result of the console bit for bit.
+- Compares, `max`, `min` and `max4` read a denormal operand as zero. `max4` with a NaN operand selects the component that the console selects.
+- Absolute value and negation of an operand change its sign bit alone.
+- A saturated NaN stays a NaN.
+- `rcp`, `rsq`, `sqrt`, `log` and `exp` give the result of the console for zeros, infinities, NaNs and powers of two. Other results come from the host and can differ in the last bits.
+
+A pixel shader without the key uses the host operations of the run-time translators. The following rules apply with both values:
+
+- A scalar operation under a predicate that fails writes the previous scalar, and a saturated scalar operation writes the saturated value to it.
+- `mulsc`, `addsc` and `subsc` read the register for both operands when the constant and the register use the same component.
+
 ## Control Flow
 
 The back end emits `if`, `else` and `for` when the jumps and loops of a shader nest, as with forward jumps over a then block, a then block that ends in a jump over an else block, and loop starts paired with loop ends. A shader with any other shape, such as a jump backwards, runs in a `while` loop over a `switch` on a program counter, with the same results.
 
-A kill instruction discards the pixel. On Direct3D 12 the shader discards at the kill, and the pixel keeps running for the derivatives of its neighbors. On Vulkan the shader marks the pixel and discards it at the end, for the same reason. A kill in a vertex shader does nothing, as Xenia does.
+A kill instruction discards the pixel. On Direct3D 12 the shader discards at the kill, and the pixel keeps running for the derivatives of its neighbors. On Vulkan the shader marks the pixel and discards it at the end, for the same reason. A kill has no effect on a pixel whose color an earlier control flow instruction wrote in full, when the shader has no other output and no later color write. A kill in a vertex shader does nothing.
 
 A loop runs the count held in the low byte of its loop constant. The second byte is the start address and the third the step, and a read of the loop address inside the loop gets the start plus the step times the iteration.
 

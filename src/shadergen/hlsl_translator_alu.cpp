@@ -103,7 +103,7 @@ std::string HLSLShaderTranslator::GetOperandComponentBits(const InstructionOpera
 }
 
 void HLSLShaderTranslator::AddKill(const char* condition, std::vector<std::string>& lines) {
-  if (!is_pixel_) {
+  if (!is_pixel_ || IsColorExported()) {
     return;
   }
   kills_pixel_ = true;
@@ -247,6 +247,7 @@ void HLSLShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& ins
   ++instruction_address_;
   TrackVertexIndexWrite(instr.vector_and_constant_result);
   TrackVertexIndexWrite(instr.scalar_result);
+  TrackColorExport(instr);
   ParsedALUInstruction selected = instr;
   selected.SelectScalarOperands(is_pixel_ ? xenos::ShaderType::kPixel : xenos::ShaderType::kVertex);
   EmitALUInstruction(selected);
