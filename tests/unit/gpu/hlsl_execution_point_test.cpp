@@ -1,5 +1,5 @@
 /**
- * @file        tests/unit/gpu/d3d12/hlsl_execution_point_test.cpp
+ * @file        tests/unit/gpu/hlsl_execution_point_test.cpp
  * @brief       The point fetch of the reference header against console records.
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
@@ -24,7 +24,7 @@
 #include <rex/types.h>
 #include <rex/xenos/texture.h>
 
-#include "gpu/hlsl_warp_run.h"
+#include "gpu/hlsl_device.h"
 #include "gpu/texel_fetch_records.h"
 #include "xenos/shader/texture_fetch_field.h"
 #include "xenos/shader/texture_format_row.h"
@@ -39,10 +39,10 @@ using rex::test::CountDrawRecords;
 using rex::test::Float4;
 using rex::test::GetBits;
 using rex::test::HLSLCompiler;
+using rex::test::HLSLDevice;
 using rex::test::HLSLDraw;
 using rex::test::HLSLRun;
 using rex::test::HLSLTexture;
-using rex::test::HLSLWARPDevice;
 using rex::test::TexelFetchRecord;
 using rex::xenos::ShaderBindingLayout;
 using rex::xenos::ShaderContainerType;
@@ -123,7 +123,7 @@ struct Score {
  * Runs every record of a fixture through rexFetch2D. The texel or block of each record is one
  * element of the texture of its view format.
  */
-Score RunRecords(HLSLWARPDevice& device, std::span<const u8> vertex_shader, std::string_view name,
+Score RunRecords(HLSLDevice& device, std::span<const u8> vertex_shader, std::string_view name,
                  std::string_view issue) {
   const std::vector<TexelFetchRecord> records = rex::test::ReadTexelFetchRecords(name, issue);
   std::array<std::vector<u8>, kViewFormats.size()> texels;
@@ -227,7 +227,7 @@ Score RunRecords(HLSLWARPDevice& device, std::span<const u8> vertex_shader, std:
 void CheckIssues(std::span<const std::string_view> issues) {
   ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
   layout.interpolators = {{ShaderUsage::kTexCoord, 0, false}};
-  HLSLWARPDevice device(layout);
+  HLSLDevice device(layout);
   HLSLCompiler compiler(layout);
   const std::vector<u8> vertex_shader =
       compiler.Compile(kFetchShader, ShaderContainerType::kVertex);
@@ -245,7 +245,7 @@ void CheckIssues(std::span<const std::string_view> issues) {
 
 REX_TEST_CASE(
     "The point fetch of the reference header equals the console for the texel decode issues",
-    "[gpu]") {
+    "[gpu][hlsl][dxc]") {
   constexpr std::string_view kIssues[] = {
       "T-BIASED",    "T-INTEGER", "T-WIDEGRID", "T-REPEAT", "T-RGRG",   "T-EXPAND", "T-HALF",
       "T-SIGNFLOAT", "T-EXPADD",  "T-EXPSWZ",   "T-FRAC8",  "T-NOHOST", "T-FRAC4",  "T-POINT",
@@ -256,7 +256,7 @@ REX_TEST_CASE(
 REX_TEST_CASE(
     "The point fetch of the reference header equals the console for the gamma and "
     "depth issues",
-    "[gpu]") {
+    "[gpu][hlsl][dxc]") {
   constexpr std::string_view kIssues[] = {
       "T-GAMMA8", "T-GAMMA1010", "T-GAMMA16", "T-GAMMA64", "T-GAMMAFLOAT", "T-DEPTHFLOAT",
   };
@@ -265,13 +265,13 @@ REX_TEST_CASE(
 
 REX_TEST_CASE(
     "The point fetch of the reference header equals the console for the video and MPEG issues",
-    "[gpu]") {
+    "[gpu][hlsl][dxc]") {
   constexpr std::string_view kIssues[] = {"T-VIDEO", "T-MPEG"};
   CheckIssues(kIssues);
 }
 
 REX_TEST_CASE("The point fetch of the reference header equals the console for the block issues",
-              "[gpu]") {
+              "[gpu][hlsl][dxc]") {
   constexpr std::string_view kIssues[] = {"T-DXT1", "T-DXT3A", "T-DXT5A", "T-DXN", "T-POINTBLOCK"};
   CheckIssues(kIssues);
 }

@@ -1,5 +1,5 @@
 /**
- * @file        tests/unit/gpu/d3d12/hlsl_execution_tap_test.cpp
+ * @file        tests/unit/gpu/hlsl_execution_tap_test.cpp
  * @brief       The bilinear fetch of 8_8_8_8 textures by the reference header against console
  * records.
  *
@@ -26,7 +26,7 @@
 
 #include "gpu/console_records.h"
 #include "gpu/filter_records.h"
-#include "gpu/hlsl_warp_run.h"
+#include "gpu/hlsl_device.h"
 
 namespace {
 
@@ -39,11 +39,11 @@ using rex::test::FilterTexture;
 using rex::test::Float4;
 using rex::test::GetBits;
 using rex::test::HLSLCompiler;
+using rex::test::HLSLDevice;
 using rex::test::HLSLDraw;
 using rex::test::HLSLRun;
 using rex::test::HLSLSharedConstants;
 using rex::test::HLSLTexture;
-using rex::test::HLSLWARPDevice;
 using rex::xenos::ShaderBindingLayout;
 using rex::xenos::ShaderContainerType;
 using rex::xenos::ShaderUsage;
@@ -103,14 +103,14 @@ std::array<u32, 6> MakeFetchConstant(const FilterTexture& texture) {
 }  // namespace
 
 REX_TEST_CASE("T-FILTER a bilinear 8_8_8_8 fetch of the reference header equals the console",
-              "[gpu]") {
+              "[gpu][hlsl][dxc]") {
   const ConsoleRecords records = rex::test::ReadConsoleRecords("T-FILTER.8888.txt");
   REQUIRE(records.columns == "kind,texture,x,y,result_x,result_y,result_z,result_w");
   const std::vector<FilterTexture> textures = rex::test::ReadFilterTextures();
 
   ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
   layout.interpolators = {{ShaderUsage::kTexCoord, 0, false}};
-  HLSLWARPDevice device(layout);
+  HLSLDevice device(layout);
   HLSLCompiler compiler(layout);
   const std::vector<u8> vertex_shader =
       compiler.Compile(kFetchShader, ShaderContainerType::kVertex);
