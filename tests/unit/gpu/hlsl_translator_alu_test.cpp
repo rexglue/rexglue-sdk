@@ -102,7 +102,7 @@ REX_TEST_CASE("A vertex shader with fast math takes the run-time forms", "[gpu][
       {AluVectorOpcode::kSeq, "v = float4(r0 == r1);"},
       {AluVectorOpcode::kDst, "v = float4(1.0, rexMul(va.y, vb.y), va.z, vb.w);"},
       {AluVectorOpcode::kSetpGtPush, "v = (vx + 1.0).xxxx;"},
-      {AluVectorOpcode::kMaxA, "a0 = rexAddress(floor(va.w + 0.5));"},
+      {AluVectorOpcode::kMaxA, "a0 = rexAddress(floor(vh));"},
   };
   for (const Case& test : cases) {
     INFO(test.expected);
@@ -118,17 +118,40 @@ REX_TEST_CASE("A vertex shader with fast math takes the run-time forms", "[gpu][
   CHECK_HAS(saturated.text, "r2.xyzw = saturate(v);");
 }
 
-REX_TEST_CASE("The position output is precise in a fast vertex shader alone",
+REX_TEST_CASE("The position output of a vertex shader is precise with both values",
               "[gpu][shader][hlsl]") {
   const Program program = One(VectorOp(AluVectorOpcode::kDp4));
   const Emitted exact = Emit(program);
   REQUIRE(exact.ok);
-  CHECK_HAS(exact.text, "out float4 oPos : SV_Position");
-  CHECK_LACKS(exact.text, "precise");
+  CHECK_HAS(exact.text, "out precise float4 oPos : SV_Position");
   ShaderBindingLayout layout = MakeReferenceLayout();
   const Emitted fast = Emit(program, Fixture{}, layout);
   REQUIRE(fast.ok);
   CHECK_HAS(fast.text, "out precise float4 oPos : SV_Position");
+}
+
+REX_TEST_CASE("A vertex shader with fast math declares its floats precise", "[gpu][shader][hlsl]") {
+  const Program program = One(VectorOp(AluVectorOpcode::kAdd));
+  const ShaderBindingLayout layout = MakeReferenceLayout();
+  const Emitted fast = Emit(program, Fixture{}, layout);
+  REQUIRE(fast.ok);
+  CHECK_STATEMENT(fast.text, "precise float4 r0 = 0.0;");
+  CHECK_STATEMENT(fast.text, "precise float4 v;");
+  const Emitted address = Emit(One(VectorOp(AluVectorOpcode::kMaxA)), Fixture{}, layout);
+  REQUIRE(address.ok);
+  CHECK_STATEMENT(address.text, "precise float vh = va.w + 0.5;");
+  CHECK_HAS(fast.text, "out precise rexPointSizeOutput oPointSize");
+  const Emitted exact = Emit(program);
+  REQUIRE(exact.ok);
+  CHECK_STATEMENT(exact.text, "float4 v;");
+  // Host arithmetic of a pixel shader has a precise temporary, and its registers are not precise.
+  const Emitted pixel = Emit(program, Pixel(), layout);
+  REQUIRE(pixel.ok);
+  CHECK_STATEMENT(pixel.text, "precise float4 v;");
+  for (const Emitted& other : {exact, pixel}) {
+    CHECK_LACKS(other.text, "precise float4 r0");
+    CHECK_LACKS(other.text, "out precise rexPointSizeOutput");
+  }
 }
 
 REX_TEST_CASE("Saturation clamps the stored components only", "[gpu][shader][hlsl]") {
@@ -214,7 +237,7 @@ REX_TEST_CASE("Sums and products are the integer functions in a vertex shader an
       REQUIRE(emitted.ok);
       CHECK_STATEMENT(emitted.text, test.expected);
       CHECK_STATEMENT(emitted.text, "float4 v;");
-      CHECK_LACKS(emitted.text, "precise");
+      CHECK_LACKS(emitted.text, "precise float4 v;");
     }
   }
 }
@@ -624,7 +647,7 @@ REX_TEST_CASE(
       const Emitted emitted = Emit(One(ScalarOp(test.opcode)), fixture, layout);
       REQUIRE(emitted.ok);
       CHECK_STATEMENT(emitted.text, test.expected);
-      CHECK_LACKS(emitted.text, "precise");
+      CHECK_LACKS(emitted.text, "precise float s;");
     }
     const Emitted previous = Emit(One(ScalarOp(AluScalarOpcode::kMulsPrev2)), fixture, layout);
     REQUIRE(previous.ok);
@@ -640,7 +663,8 @@ REX_TEST_CASE(
     "[gpu][shader][hlsl]") {
   const std::string& header = rex::test::GetReferenceShaderText();
   CHECK_HAS(header,
-            "select(min(asuint(a) & 0x7F800000u, asuint(b) & 0x7F800000u) == 0u, (T)0.0, a * b)");
+            "precise T r = select(min(asuint(a) & 0x7F800000u, asuint(b) & 0x7F800000u) == 0u, "
+            "(T)0.0, a * b);\n    return r;");
   CHECK_LACKS(header, "min(abs(a), abs(b))");
   CHECK_LACKS(header, "rsqrt");
   CHECK_HAS(header,

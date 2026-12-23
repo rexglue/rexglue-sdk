@@ -108,7 +108,8 @@ inline constexpr u32 kHLSLTranslatorRevision = 14;
  * range from `g_VertexIndexMin` to `g_VertexIndexMax`. The host draws with a base vertex of 0 and
  * a first vertex of 0, which makes `SV_VertexID` the same number on both hosts. A vertex fetch
  * reads the host input of its vertex element and takes no index, so the translation accepts only a
- * fetch whose index is component x of register 0 with the vertex index in it.
+ * fetch whose index is component x of register 0 with the vertex index in it. A vertex shader with
+ * fast vertex math declares its float registers, its float locals and its outputs precise.
  *
  * Every vertex shader writes a point size in pixels, the builtin PointSize on Vulkan and the
  * output PSIZE on Direct3D 12. It is the member of the struct `rexPointSizeOutput`, the parameter
@@ -454,7 +455,8 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   /** The float bits of an operand as `uint`, with its modifiers applied to the bits. */
   [[nodiscard]] std::string GetOperandBits(const InstructionOperand& operand, u32 component_count);
   [[nodiscard]] std::string GetOperandComponentBits(const InstructionOperand& operand, u32 index);
-  [[nodiscard]] std::string AddressFrom(const std::string& value, bool add_half) const;
+  [[nodiscard]] std::string AddressFrom(const std::string& value, bool add_half,
+                                        std::string_view sum_local);
   /** The operand a compare reads, with the denormal flush where the shader flushes compares. */
   [[nodiscard]] std::string CompareOperand(const std::string& value) const;
   /**
@@ -589,6 +591,8 @@ class HLSLShaderTranslator final : public ShaderTranslator {
    * selects for the stage. Any other shader takes the run-time forms.
    */
   bool is_exact_ = false;
+  /** A vertex shader with fast math, which declares its floats precise. */
+  bool declares_precise_floats_ = false;
   u64 hash_ = 0;
 
   std::string body_;

@@ -69,24 +69,25 @@ std::array<u32, 4> GetPackedComponentOffsets(xenos::VertexFormat format) {
  * @param out Receives the statements, in a block of their own.
  * @param raw The `uint` expression of the component, sign extended when signed.
  * @param result The `float` variable that receives the value.
+ * @param precise The qualifier of the local that holds the value.
  * @param width The bits of the component with its sign.
  * @param is_signed The component is signed.
  * @param is_normalized The component is a fraction of its largest value.
  */
 void AppendFixedToFloat(std::string& out, const std::string& raw, const std::string& result,
-                        u32 width, bool is_signed, bool is_normalized) {
+                        u32 width, bool is_signed, bool is_normalized, std::string_view precise) {
   out += "\t{\n";
   out += std::format("\t\tuint magnitude = {};\n",
                      is_signed ? std::format("(int){0} < 0 ? 0u - {0} : {0}", raw) : raw);
   if (width == 32) {
-    out += "\t\tfloat value = (float)(magnitude & ~(magnitude >> 24u));\n";
+    out += std::format("\t\t{}float value = (float)(magnitude & ~(magnitude >> 24u));\n", precise);
     if (is_normalized) {
       out += std::format("\t\tvalue = magnitude >= 0x{:08X}u ? 1.0 : value * {};\n",
                          is_signed ? UINT32_C(0x7FFFFFFF) : UINT32_C(0xFFFFFFFF),
                          FormatFloatBits(is_signed ? 0x1.0p-31f : 0x1.0p-32f));
     }
   } else {
-    out += "\t\tfloat value = (float)magnitude;\n";
+    out += std::format("\t\t{}float value = (float)magnitude;\n", precise);
     if (is_normalized) {
       const fetch::NormConstants constants = fetch::GetNormConstants(width - (is_signed ? 1 : 0));
       std::string quotient = std::format("value * {}", FormatFloatBits(constants.scale));
@@ -283,8 +284,9 @@ std::string HLSLShaderTranslator::AddVertexElementFunction(const xenos::VertexIn
     }
     for (u32 i = 0; i < count; ++i) {
       const std::string result(1, kElementComponents[i]);
-      body += std::format("\tfloat {};\n", result);
-      AppendFixedToFloat(body, component(i), result, widths[i], is_signed, is_normalized);
+      const std::string_view precise = declares_precise_floats_ ? "precise " : "";
+      body += std::format("\t{}float {};\n", precise, result);
+      AppendFixedToFloat(body, component(i), result, widths[i], is_signed, is_normalized, precise);
       if (exp_adjust) {
         body += std::format("\t{} *= {};\n", result, FormatFloatBits(std::ldexp(1.0f, exp_adjust)));
       }

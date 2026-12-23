@@ -872,7 +872,7 @@ REX_TEST_CASE("Shaders with every fast arithmetic operation compile to DXIL and 
     CHECK(Mentions(text, is_exact ? "asfloat(rexDot4Bits(" : "precise float4 p = rexMul("));
     CHECK(Mentions(text, is_exact ? "rexRsqBits(" : "rexRsqf("));
     CHECK(Mentions(text, "rexFrcBits(") == is_exact);
-    CHECK(Mentions(text, "out precise float4 oPos") == (mode.vertex && !is_exact));
+    CHECK(Mentions(text, "out precise float4 oPos") == mode.vertex);
     CompileForEveryTarget(run, layout, mode.name,
                           mode.vertex ? ShaderContainerType::kVertex : ShaderContainerType::kPixel,
                           text);
@@ -984,6 +984,46 @@ rex::u32 CountInstructions(const std::vector<rex::u32>& words, rex::u32 opcode) 
   return count;
 }
 
+/** The float additions and products of a SPIR-V module, those without NoContraction. */
+struct ContractionCount {
+  rex::u32 total = 0;
+  rex::u32 open = 0;
+};
+
+ContractionCount CountContractions(const std::vector<rex::u32>& words) {
+  constexpr rex::u32 kOpDecorate = 71;
+  constexpr rex::u32 kDecorationNoContraction = 42;
+  constexpr rex::u32 kOpFAdd = 129;
+  constexpr rex::u32 kOpFSub = 131;
+  constexpr rex::u32 kOpFMul = 133;
+  constexpr rex::u32 kOpVectorTimesScalar = 142;
+  constexpr rex::u32 kOpDot = 148;
+  std::set<rex::u32> decorated;
+  std::vector<rex::u32> results;
+  size_t position = 5;
+  while (position < words.size()) {
+    const rex::u32 length = words[position] >> 16;
+    if (length == 0 || position + length > words.size()) {
+      break;
+    }
+    const rex::u32 opcode = words[position] & 0xFFFF;
+    if (opcode == kOpDecorate && length == 3 && words[position + 2] == kDecorationNoContraction) {
+      decorated.insert(words[position + 1]);
+    }
+    if (opcode == kOpFAdd || opcode == kOpFSub || opcode == kOpFMul ||
+        opcode == kOpVectorTimesScalar || opcode == kOpDot) {
+      results.push_back(words[position + 2]);
+    }
+    position += length;
+  }
+  ContractionCount count;
+  count.total = static_cast<rex::u32>(results.size());
+  for (const rex::u32 result : results) {
+    count.open += static_cast<rex::u32>(!decorated.contains(result));
+  }
+  return count;
+}
+
 /** The descriptor set and binding of each resource variable of a SPIR-V module. */
 std::set<std::pair<rex::u32, rex::u32>> GetDescriptorBindings(const std::vector<rex::u32>& words) {
   constexpr rex::u32 kOpDecorate = 71;
@@ -1056,6 +1096,65 @@ constexpr rex::u32 kSpirvOpTerminateInvocation = 4416;
 constexpr rex::u32 kSpirvOpDemoteToHelperInvocation = 5380;
 
 }  // namespace
+
+REX_TEST_CASE("A fast vertex shader has NoContraction on every float addition and product",
+              "[rexglue][shadergen][dxc]") {
+  DxcRun run;
+  rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  for (rex::xenos::VertexInputBinding& input : layout.vertex_inputs) {
+    if (input.usage == rex::xenos::ShaderUsage::kNormal) {
+      input.format = rex::xenos::VertexFormat::k_10_11_11;
+      input.is_signed = true;
+      input.swizzle = "xyz1";
+    }
+  }
+  WriteHeaders(run, layout);
+
+  // The fetches follow the one control flow pair.
+  shader_test::Fixture fixture = MakeStageFixture(true);
+  fixture.elements = {{rex::xenos::ShaderUsage::kPosition, 0, 1},
+                      {rex::xenos::ShaderUsage::kNormal, 0, 2}};
+  fixture.constants = {{"g_Bones", rex::xenos::ConstantRegisterSet::kFloat, 10, 4}};
+  shader_test::VtxFetchFields position;
+  position.destination = 1;
+  shader_test::VtxFetchFields normal;
+  normal.destination = 2;
+  normal.exp_adjust = 1;
+  shader_test::Alu address;
+  address.vector_opcode = shader_test::AluVectorOpcode::kMaxA;
+  address.vector_dest = 3;
+  address.vector_mask = 0b1111;
+  address.src1_register = 1;
+  address.src2_register = 1;
+  shader_test::Alu skinned;
+  skinned.vector_opcode = shader_test::AluVectorOpcode::kMad;
+  skinned.vector_dest = 4;
+  skinned.vector_mask = 0b1111;
+  skinned.src1_register = 1;
+  skinned.src2_register = 10;
+  skinned.src2_temp = false;
+  skinned.const_0_relative = true;
+  skinned.const_address_register_relative = true;
+  skinned.src3_register = 2;
+  shader_test::Alu dot = MakeOutputInstruction(true, 4, 3);
+  dot.vector_opcode = shader_test::AluVectorOpcode::kDp4;
+  shader_test::Program program;
+  program.Add(
+      shader_test::Exec(0, 5, shader_test::Sequence({true, true, false, false, false}), true));
+  program.AddBody(position);
+  program.AddBody(normal);
+  program.AddBody(address);
+  program.AddBody(skinned);
+  program.AddBody(dot);
+
+  const std::string text = TranslateFixture(program, fixture, layout);
+  CHECK(Mentions(text, "rexVertexElement2("));
+  CHECK(Mentions(text, "rexAddress(floor(vh))"));
+  const ContractionCount count = CountContractions(
+      CompileForEveryTarget(run, layout, "contraction_vertex", ShaderContainerType::kVertex, text));
+  CHECK(count.total > 0);
+  CHECK(count.open == 0);
+}
 
 REX_TEST_CASE("The reference arguments make DXC end a discarded pixel with OpKill",
               "[rexglue][shadergen][dxc]") {

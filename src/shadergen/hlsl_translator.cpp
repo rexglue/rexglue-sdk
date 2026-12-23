@@ -107,6 +107,17 @@ std::string Group(const std::string& text) {
   return NeedsParentheses(text) ? "(" + text + ")" : text;
 }
 
+/** The statement, with precise on the float local that it declares. */
+std::string MakeDeclarationPrecise(const std::string& text) {
+  if (text.starts_with("float")) {
+    return "precise " + text;
+  }
+  if (text.starts_with("const float")) {
+    return "const precise " + text.substr(std::string_view("const ").size());
+  }
+  return text;
+}
+
 }  // namespace
 
 HLSLShaderTranslator::HLSLShaderTranslator(const xenos::ShaderContainer& container,
@@ -196,7 +207,8 @@ Result<std::string> HLSLShaderTranslator::Translate(const xenos::ShaderContainer
 
 void HLSLShaderTranslator::Line(const std::string& text) {
   if (!nodes_.empty()) {
-    nodes_.back().lines.push_back({indent_, text});
+    nodes_.back().lines.push_back(
+        {indent_, declares_precise_floats_ ? MakeDeclarationPrecise(text) : text});
   }
 }
 
@@ -723,6 +735,7 @@ void HLSLShaderTranslator::StartTranslation() {
   is_pixel_ = IsPixelShader();
   is_exact_ = (is_pixel_ ? layout_.accuracy.pixel_math : layout_.accuracy.vertex_math) ==
               xenos::Accuracy::kExact;
+  declares_precise_floats_ = !is_pixel_ && !is_exact_;
   hash_ = container_.GetHash();
 
   const auto lists_shader = [this](const std::vector<u64>& shaders) {
@@ -979,13 +992,15 @@ std::string HLSLShaderTranslator::BuildFile() {
   }
 
   // Signature.
+  const std::string_view precise = declares_precise_floats_ ? "precise " : "";
   std::vector<std::string> parameters;
   const auto interpolator_parameters = [&](bool is_output) {
     for (const xenos::InterpolatorSignature& signature : layout_.interpolators) {
       std::string_view semantic;
       std::string_view stem;
       xenos::GetUsageNames(signature.usage, semantic, stem);
-      parameters.push_back(std::format("\t{}{} float4 {}{}{} : {}{}", is_output ? "out" : "in",
+      parameters.push_back(std::format("\t{}{}{} float4 {}{}{} : {}{}", is_output ? "out" : "in",
+                                       is_output && declares_precise_floats_ ? " precise" : "",
                                        (!is_output && signature.centroid) ? " centroid" : "",
                                        is_output ? 'o' : 'i', stem, signature.usage_index, semantic,
                                        signature.usage_index));
@@ -1013,13 +1028,13 @@ std::string HLSLShaderTranslator::BuildFile() {
     if (DeclaresVertexIndex()) {
       parameters.push_back("\tin uint iVertexIndex : SV_VertexID");
     }
-    // Precise on the position reaches every operation that feeds it. Two passes with the same
-    // steps then give the same position.
-    parameters.push_back(
-        std::format("\tout {}float4 oPos : SV_Position", is_exact_ ? "" : "precise "));
+    // Two passes with the same steps give the same position. In SPIR-V precise on the position does
+    // not reach every operation that feeds it, and fast vertex math declares its floats precise
+    // too.
+    parameters.push_back("\tout precise float4 oPos : SV_Position");
     interpolator_parameters(true);
     // Direct3D 12 matches the pixel shader inputs register for register, so this output is last.
-    parameters.push_back("\tout rexPointSizeOutput oPointSize");
+    parameters.push_back(std::format("\tout {}rexPointSizeOutput oPointSize", precise));
   } else {
     // The inputs of a pixel shader take registers in declaration order and must match the outputs
     // of the vertex shader register for register. These are the position, then the interpolators
@@ -1200,7 +1215,7 @@ std::string HLSLShaderTranslator::BuildFile() {
     if (is_pixel_ && i == container_.GetPixelPositionRegister()) {
       add(std::format("\tfloat4 r{} = {};", i, layout_.pixel_position_expression));
     } else {
-      add(std::format("\tfloat4 r{} = 0.0;", i));
+      add(std::format("\t{}float4 r{} = 0.0;", precise, i));
     }
   }
   if (DeclaresVertexIndex()) {
@@ -1230,7 +1245,7 @@ std::string HLSLShaderTranslator::BuildFile() {
     add("\tbool p0 = false;");
   }
   if (!layout_.trim_output || uses_previous_scalar_) {
-    add("\tfloat ps = 0.0;");
+    add(std::format("\t{}float ps = 0.0;", precise));
   }
   if (kills_pixel_) {
     add("#ifdef __spirv__");

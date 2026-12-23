@@ -722,7 +722,7 @@ REX_TEST_CASE("A vertex shader exports the position and the interpolators", "[gp
   program.AddBody(interpolator);
   const Emitted emitted = Emit(program, fixture);
   REQUIRE(emitted.ok);
-  CHECK_HAS(emitted.text, "out float4 oPos : SV_Position");
+  CHECK_HAS(emitted.text, "out precise float4 oPos : SV_Position");
   CHECK_HAS(emitted.text, "out float4 oTexCoord3 : TEXCOORD3");
   CHECK_HAS(emitted.text, "oPos.xyzw = v;");
   CHECK_HAS(emitted.text, "oColor1.xy = v.xy;");

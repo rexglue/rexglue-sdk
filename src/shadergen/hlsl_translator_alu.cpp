@@ -126,12 +126,18 @@ std::string HLSLShaderTranslator::CompareOperand(const std::string& value) const
   return is_exact_ ? std::format("rexFlush({})", value) : value;
 }
 
-std::string HLSLShaderTranslator::AddressFrom(const std::string& value, bool add_half) const {
+std::string HLSLShaderTranslator::AddressFrom(const std::string& value, bool add_half,
+                                              std::string_view sum_local) {
   if (!add_half) {
     return std::format("rexAddress(floor({}))", value);
   }
   if (is_exact_) {
     return std::format("rexAddress(floor(asfloat(rexAddBits(asuint({}), 0x3F000000u))))", value);
+  }
+  // Precise on a declaration does not reach the arguments of a call. The sum takes a local.
+  if (declares_precise_floats_) {
+    Line(std::format("float {} = {} + 0.5;", sum_local, value));
+    return std::format("rexAddress(floor({}))", sum_local);
   }
   return std::format("rexAddress(floor({} + 0.5))", value);
 }
@@ -672,7 +678,7 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
       Line(std::format("float4 va = {};", GetOperand(operands[0], 4)));
       Line(std::format("float4 vb = {};", GetOperand(operands[1], 4)));
       Line(is_exact_ ? "v = select(rexFlush(va) >= rexFlush(vb), va, vb);" : "v = rexMax(va, vb);");
-      commit.push_back("a0 = " + AddressFrom("va.w", true) + ";");
+      commit.push_back("a0 = " + AddressFrom("va.w", true, "vh") + ";");
       break;
     default:
       Refuse("an unknown ALU vector operation");
@@ -770,8 +776,8 @@ void HLSLShaderTranslator::EmitScalarOperation(const ParsedALUInstruction& instr
       } else {
         Line(std::format("s = rexMax(sa, {});", second()));
       }
-      commit.push_back("a0 = " + AddressFrom(adds_half ? "sa" : CompareOperand("sa"), adds_half) +
-                       ";");
+      commit.push_back(
+          "a0 = " + AddressFrom(adds_half ? "sa" : CompareOperand("sa"), adds_half, "sh") + ";");
       break;
     }
     case AluScalarOpcode::kSeqs:

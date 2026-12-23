@@ -99,7 +99,8 @@ float4 cube(float4 value)
 
 template<typename T> T rexMul(T a, T b)
 {
-    return select(min(asuint(a) & 0x7F800000u, asuint(b) & 0x7F800000u) == 0u, (T)0.0, a * b);
+    precise T r = select(min(asuint(a) & 0x7F800000u, asuint(b) & 0x7F800000u) == 0u, (T)0.0, a * b);
+    return r;
 }
 
 template<typename T> T rexMax(T a, T b)
