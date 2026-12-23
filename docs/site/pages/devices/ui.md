@@ -86,6 +86,7 @@ Code outside the input system receives window events through a listener. Impleme
 
 - `OnUIEvent` receives the window events, such as resize, focus and close, as `UIEvent`.
 - `OnInputEvent` receives the keyboard and mouse events as `InputEvent`.
+- A press of Shift, Ctrl or Alt has the key of its side in `InputEvent::key`, such as `VirtualKey::kLShift`. `MatchesKey(VirtualKey::kShift, event.key)` is true for both sides.
 - To consume a key press or a character, set `handled` on the event. The overlay hotkeys and the input system then do not receive it. A key release always reaches the input system, whatever `handled` holds.
 - Wheel events carry fractional wheel steps in `scroll_x` and `scroll_y`.
 

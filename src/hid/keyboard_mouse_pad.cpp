@@ -29,15 +29,33 @@ constexpr rex::hid::PadDeviceID kKeyboardMouseDevice = rex::hid::PadDeviceID{0x4
 constexpr size_t kMaxQueuedKeystrokes = 256;
 constexpr f64 kMouseBaseScale = 200.0;
 
+bool IsKeyDown(const bool (&key_down)[256], VirtualKey key) {
+  const auto down = [&](VirtualKey vk) {
+    const u16 index = static_cast<u16>(vk);
+    return index < 256 && key_down[index];
+  };
+  switch (key) {
+    case VirtualKey::kShift:
+      return down(VirtualKey::kShift) || down(VirtualKey::kLShift) || down(VirtualKey::kRShift);
+    case VirtualKey::kControl:
+      return down(VirtualKey::kControl) || down(VirtualKey::kLControl) ||
+             down(VirtualKey::kRControl);
+    case VirtualKey::kMenu:
+      return down(VirtualKey::kMenu) || down(VirtualKey::kLMenu) || down(VirtualKey::kRMenu);
+    default:
+      return down(key);
+  }
+}
+
 KeyModifiers HeldModifiers(const bool (&key_down)[256]) {
   KeyModifiers mods = KeyModifiers::kNone;
-  if (key_down[std::to_underlying(VirtualKey::kShift)]) {
+  if (IsKeyDown(key_down, VirtualKey::kShift)) {
     mods |= KeyModifiers::kShift;
   }
-  if (key_down[std::to_underlying(VirtualKey::kControl)]) {
+  if (IsKeyDown(key_down, VirtualKey::kControl)) {
     mods |= KeyModifiers::kCtrl;
   }
-  if (key_down[std::to_underlying(VirtualKey::kMenu)]) {
+  if (IsKeyDown(key_down, VirtualKey::kMenu)) {
     mods |= KeyModifiers::kAlt;
   }
   return mods;
@@ -69,9 +87,22 @@ bool IsBindPressed(const bool (&key_down)[256], const BindChords& binds, size_t 
                    KeyModifiers plain) {
   const KeyModifiers held = HeldModifiers(key_down);
   return std::ranges::any_of(binds[bind], [&](const KeyChord& chord) {
-    const u16 index = static_cast<u16>(chord.key);
-    return index < 256 && key_down[index] && ChordFires(chord, held, plain, binds);
+    return IsKeyDown(key_down, chord.key) && ChordFires(chord, held, plain, binds);
   });
+}
+
+/** Returns the key of a keystroke, which has one key for both sides of Shift, Ctrl and Alt. */
+VirtualKey ToKeystrokeKey(VirtualKey key) {
+  switch (GetKeyModifier(key)) {
+    case KeyModifiers::kShift:
+      return VirtualKey::kShift;
+    case KeyModifiers::kCtrl:
+      return VirtualKey::kControl;
+    case KeyModifiers::kAlt:
+      return VirtualKey::kMenu;
+    default:
+      return key;
+  }
 }
 
 u8 VirtualKeyToHIDUsage(VirtualKey vk_enum) {
@@ -91,9 +122,6 @@ u8 VirtualKeyToHIDUsage(VirtualKey vk_enum) {
   if (vk >= static_cast<u32>(VirtualKey::kNumpad1) &&
       vk <= static_cast<u32>(VirtualKey::kNumpad9)) {
     return static_cast<u8>(vk - static_cast<u32>(VirtualKey::kNumpad1) + 0x59);
-  }
-  if (vk >= static_cast<u32>(VirtualKey::kLShift) && vk <= static_cast<u32>(VirtualKey::kLMenu)) {
-    return static_cast<u8>(vk - static_cast<u32>(VirtualKey::kLShift) + 0xE1);
   }
   switch (vk_enum) {
     case VirtualKey::k0:
@@ -174,6 +202,18 @@ u8 VirtualKeyToHIDUsage(VirtualKey vk_enum) {
       return 0x63;
     case VirtualKey::kApps:
       return 0x65;
+    case VirtualKey::kLControl:
+      return 0xE0;
+    case VirtualKey::kLShift:
+      return 0xE1;
+    case VirtualKey::kLMenu:
+      return 0xE2;
+    case VirtualKey::kRControl:
+      return 0xE4;
+    case VirtualKey::kRShift:
+      return 0xE5;
+    case VirtualKey::kRMenu:
+      return 0xE6;
     default:
       return 0x00;
   }
@@ -433,9 +473,10 @@ void KeyboardMousePad::SetKeyState(u16 key, bool down) {
 
 void KeyboardMousePad::LatchPresses(u16 key) {
   const KeyModifiers held = HeldModifiers(key_down_);
+  const auto pressed = static_cast<VirtualKey>(key);
   for (const auto& [index, bit] : kButtonBinds) {
     if (std::ranges::any_of(binds_[index], [&](const KeyChord& chord) {
-          return static_cast<u16>(chord.key) == key &&
+          return MatchesKey(chord.key, pressed) &&
                  ChordFires(chord, held, plain_modifiers_, binds_);
         })) {
       pressed_ = static_cast<u16>(pressed_ | bit);
@@ -450,7 +491,7 @@ void KeyboardMousePad::OnKey(const InputEvent& event, bool down) {
   std::lock_guard lock(mutex_);
   if (IsPassthrough()) {
     rex::hid::PadKeystroke keystroke;
-    keystroke.virtual_key = static_cast<u16>(event.key);
+    keystroke.virtual_key = std::to_underlying(ToKeystrokeKey(event.key));
     keystroke.hid_code = VirtualKeyToHIDUsage(event.key);
     u16 flags = down ? kKeystrokeKeyDown : kKeystrokeKeyUp;
     if (down && event.repeat) {

@@ -51,9 +51,9 @@ enum class VirtualKey : u16 {
   kWheelUp = 0x0E,
   kWheelDown = 0x0F,
 
-  kShift = 0x10, /**< Either Shift key. */
-  kControl = 0x11,
-  kMenu = 0x12, /**< Alt. */
+  kShift = 0x10,   /**< Either Shift key. */
+  kControl = 0x11, /**< Either Ctrl key. */
+  kMenu = 0x12,    /**< Either Alt key. */
   kPause = 0x13,
   kCapital = 0x14, /**< Caps Lock. */
 
@@ -205,16 +205,15 @@ enum class VirtualKey : u16 {
   kOemFjLOya = 0x95,    /**< 'Left OYAYUBI' key. */
   kOemFjROya = 0x96,    /**< 'Right OYAYUBI' key. */
 
-  /**
-   * Left and right Alt, Ctrl and Shift. Windows uses them only as parameters to
-   * GetAsyncKeyState and GetKeyState.
-   */
+  /** @name Left and right Shift, Ctrl and Alt, as the keyboard reports them. */
+  /** @{ */
   kLShift = 0xA0,
   kRShift = 0xA1,
   kLControl = 0xA2,
   kRControl = 0xA3,
   kLMenu = 0xA4,
   kRMenu = 0xA5,
+  /** @} */
 
   kBrowserBack = 0xA6,
   kBrowserForward = 0xA7,
@@ -429,7 +428,10 @@ struct InputEvent {
   };
 
   Type type = Type::kKeyDown;
-  /** The key of KeyDown and KeyUp. */
+  /**
+   * The key of KeyDown and KeyUp. The keyboard reports Shift, Ctrl and Alt as the left or right
+   * key, such as kLShift. Compare with MatchesKey to accept either side.
+   */
   VirtualKey key = VirtualKey::kNone;
   /** The modifiers held for KeyDown and KeyUp. */
   KeyModifiers modifiers = KeyModifiers::kNone;
@@ -574,6 +576,14 @@ struct KeyChord {
  *         Alt.
  */
 [[nodiscard]] REX_API KeyModifiers GetKeyModifier(VirtualKey key);
+
+/**
+ * @param bound The key a binding names.
+ * @param pressed The key the keyboard reports.
+ * @return True when the keys are equal, or when bound is kShift, kControl or kMenu and pressed is
+ *         the left or right key of it.
+ */
+[[nodiscard]] REX_API bool MatchesKey(VirtualKey bound, VirtualKey pressed);
 
 /**
  * Reports whether held modifiers fit a chord. The chord's own key does not count as a held
