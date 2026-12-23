@@ -13,6 +13,8 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
+#include <span>
 #include <utility>
 
 #include <rex/types.h>
@@ -91,6 +93,76 @@ inline constexpr TextureFetchField kTextureTrilinearThresholdField = {5, 3, 2};
 inline constexpr TextureFetchField kTextureAnisoBiasField = {5, 5, 4};
 /** The data dimension. 0 is 1D, 1 is 2D or stacked, 2 is 3D and 3 is a cube. */
 inline constexpr TextureFetchField kTextureDimensionField = {5, 9, 2};
+
+namespace detail {
+
+/** The bits of the fields of a group in each dword of a texture fetch constant. */
+constexpr std::array<u32, 6> GetFieldMasks(
+    std::span<const std::span<const TextureFetchField>> groups) {
+  std::array<u32, 6> masks = {};
+  for (const std::span<const TextureFetchField> fields : groups) {
+    for (const TextureFetchField& field : fields) {
+      masks[field.word] |= ((u32{1} << field.width) - 1) << field.offset;
+    }
+  }
+  return masks;
+}
+
+inline constexpr std::array<std::span<const TextureFetchField>, 13> kTextureClassFields = {{
+    kTextureSignFields,
+    kTextureClampModeFields,
+    {&kTextureFormatField, 1},
+    {&kTextureStackedField, 1},
+    {&kTextureNumberModeField, 1},
+    kTextureSwizzleFields,
+    kTextureFilterFields,
+    {&kTextureBorderSizeField, 1},
+    kTextureVolumeFilterFields,
+    kTextureAnisoWalkFields,
+    {&kTextureTrilinearThresholdField, 1},
+    {&kTextureAnisoBiasField, 1},
+    {&kTextureDimensionField, 1},
+}};
+
+inline constexpr std::array<std::span<const TextureFetchField>, 9> kTextureDataFields = {{
+    {&kTextureBasePageField, 1},
+    {&kTextureSize1DField, 1},
+    kTextureSize2DFields,
+    kTextureSize3DFields,
+    {&kTextureExponentBiasField, 1},
+    kTextureMipLimitFields,
+    {&kTextureLODBiasField, 1},
+    kTextureGradientBiasFields,
+    kTextureBorderFields,
+}};
+
+}  // namespace detail
+
+/**
+ * The bits of each dword of a texture fetch constant that make up its class. The class selects the
+ * steps of a fetch, and textures of one class differ in their data bits alone.
+ */
+inline constexpr std::array<u32, 6> kTextureClassMasks =
+    detail::GetFieldMasks(detail::kTextureClassFields);
+/** The bits of each dword that a fetch reads as data, which are in no class. */
+inline constexpr std::array<u32, 6> kTextureDataMasks =
+    detail::GetFieldMasks(detail::kTextureDataFields);
+
+static_assert(
+    [] {
+      for (size_t word = 0; word < kTextureClassMasks.size(); ++word) {
+        if ((kTextureClassMasks[word] & kTextureDataMasks[word]) != 0) {
+          return false;
+        }
+      }
+      return true;
+    }(),
+    "a field is in the class or in the data");
+
+/** True when a field is a part of the class of a texture. */
+constexpr bool IsTextureClassField(const TextureFetchField& field) {
+  return ((kTextureClassMasks[field.word] >> field.offset) & 1) != 0;
+}
 
 /**
  * Returns the bits of dword 0 of a texture fetch constant of which at least one is set when a clamp

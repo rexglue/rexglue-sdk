@@ -149,3 +149,15 @@ REX_TEST_CASE("The translators read the fields of a fetch constant at the positi
   }
   CHECK(CountExtracts(words, fetch::kTextureBorderFields[0]) > 0);
 }
+
+REX_TEST_CASE("The class masks of a texture fetch constant hold the fields that select code",
+              "[gpu][hlsl]") {
+  CHECK(fetch::kTextureClassMasks ==
+        std::array<u32, 6>{0x7FFFC, 0x43F, 0, 0x8FF81FFF, 0xC03, 0x7F8});
+  CHECK(fetch::IsTextureClassField(fetch::kTextureSwizzleFields[0]));
+  CHECK(fetch::IsTextureClassField(fetch::kTextureClampModeFields[0]));
+  CHECK_FALSE(fetch::IsTextureClassField(fetch::kTextureSize2DFields[0]));
+  CHECK_FALSE(fetch::IsTextureClassField(fetch::kTextureBasePageField));
+  CHECK_FALSE(fetch::IsTextureClassField(fetch::kTextureLODBiasField));
+  CHECK_FALSE(fetch::IsTextureClassField(fetch::kTextureBorderFields[0]));
+}
