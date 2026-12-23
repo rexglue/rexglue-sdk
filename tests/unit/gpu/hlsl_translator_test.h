@@ -22,7 +22,7 @@
 #include <utility>
 #include <vector>
 
-#include "gpu/exact_texture_layout.h"
+#include "gpu/test_layout.h"
 #include "gpu/microcode_builder.h"
 #include "gpu/shader_container_builder.h"
 #include "shadergen/hlsl_alu_code_emitter.h"
@@ -83,20 +83,20 @@ inline Emitted EmitRules(const Program& program, Fixture fixture, ShaderBindingL
 }
 
 inline Emitted Emit(const Program& program, Fixture fixture = Fixture{}) {
-  return Emit(program, std::move(fixture), MakeExactTextureLayout());
+  return Emit(program, std::move(fixture), MakeTestLayout());
 }
 
 /** Emits with what the shader does not need left out. */
 inline Emitted EmitTrimmed(const Program& program, Fixture fixture = Fixture{},
                            bool exact = false) {
-  ShaderBindingLayout layout = MakeExactTextureLayout();
-  layout.exact_arithmetic = exact;
+  ShaderBindingLayout layout = MakeTestLayout();
+  layout.accuracy.pixel_math = exact ? rex::xenos::Accuracy::kExact : rex::xenos::Accuracy::kFast;
   return EmitWith(program, std::move(fixture), layout);
 }
 
 inline Emitted EmitExact(const Program& program, Fixture fixture = Fixture{}) {
-  ShaderBindingLayout layout = MakeExactTextureLayout();
-  layout.exact_arithmetic = true;
+  ShaderBindingLayout layout = MakeTestLayout();
+  layout.accuracy.pixel_math = rex::xenos::Accuracy::kExact;
   return Emit(program, std::move(fixture), layout);
 }
 

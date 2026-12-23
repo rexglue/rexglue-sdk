@@ -352,9 +352,11 @@ REX_TEST_CASE("The summary of a run counts the fetches of each texture class",
   RunFolder files;
   const rex::u64 tap_hash = files.Add("tap.bin", MakeTapProgram(), MakeShadowFixture());
   const rex::u64 add_hash = files.Add("add.bin", MakeAddProgram(), MakeShadowFixture());
-  // Two classes with a function, and one of a format without a function.
+  // Two classes with a function, and one of a format without a function. A class applies to an
+  // exact slot alone.
   const std::string layout =
       "texture_class_limit = 1\n"
+      "[accuracy]\ntextures = \"exact\"\n"
       "[[texture_class]]\nwords = [0, 6, 0, 0xA80D10, 0, 0x200]\n"
       "[[texture_class]]\nwords = [0x800, 6, 0, 0xA80D10, 0, 0x200]\n"
       "[[texture_class]]\nwords = [0, 18, 0, 0xA80D10, 0, 0x200]\n";

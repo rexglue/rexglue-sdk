@@ -25,7 +25,7 @@ REX_TEST_CASE("A usage outside the usage table has no names and refuses the shad
   CHECK(semantic.empty());
   CHECK(stem.empty());
 
-  ShaderBindingLayout layout = MakeReferenceLayout();
+  ShaderBindingLayout layout = MakeTestLayout();
   layout.interpolators.push_back({unknown, 0, false});
   const Emitted emitted = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout);
   CHECK_FALSE(emitted.ok);
@@ -44,7 +44,7 @@ REX_TEST_CASE("A vertex fetch reads the host input the layout names for its usag
   program.AddBody(fetch);
   const Emitted emitted = Emit(program, fixture);
   REQUIRE(emitted.ok);
-  const ShaderBindingLayout layout = MakeReferenceLayout();
+  const ShaderBindingLayout layout = MakeTestLayout();
   const auto* binding = layout.FindVertexInput(0, ShaderUsage::kTexCoord, 1);
   REQUIRE(binding != nullptr);
   CHECK_HAS(emitted.text, "[[vk::location(" + std::to_string(binding->location) +
@@ -67,7 +67,7 @@ REX_TEST_CASE("A shader override replaces the vertex input for one hash only",
   auto container = rex::xenos::ShaderContainer::Parse(built.bytes);
   REQUIRE(container.has_value());
 
-  ShaderBindingLayout layout = MakeReferenceLayout();
+  ShaderBindingLayout layout = MakeTestLayout();
   rex::xenos::VertexInputOverride override_entry;
   override_entry.shader_hash = container->GetHash();
   rex::xenos::VertexInputBinding input;
@@ -100,7 +100,7 @@ namespace {
 Emitted EmitVertexElement(const rex::xenos::VertexInputBinding& element, VtxFetchFields fetch) {
   Fixture fixture;
   fixture.elements = {{ShaderUsage::kNormal, 0, 1}};
-  ShaderBindingLayout layout = MakeReferenceLayout();
+  ShaderBindingLayout layout = MakeTestLayout();
   for (auto& input : layout.vertex_inputs) {
     if (input.usage == ShaderUsage::kNormal) {
       const u32 location = input.location;
@@ -638,7 +638,7 @@ REX_TEST_CASE("The pixel shader inputs equal the vertex shader outputs in order"
   const std::vector<std::string> outputs = Semantics(vertex.text, "out");
   std::vector<std::string> inputs = Semantics(pixel.text, "in");
   std::erase(inputs, "SV_IsFrontFace");
-  CHECK(outputs.size() == MakeReferenceLayout().interpolators.size() + 1);
+  CHECK(outputs.size() == MakeTestLayout().interpolators.size() + 1);
   CHECK(inputs == outputs);
 }
 
@@ -686,7 +686,7 @@ REX_TEST_CASE("A pixel shader writes the color outputs of its output mask and th
 
 REX_TEST_CASE("A layout without the half pixel offset constant refuses a vertex shader",
               "[gpu][shader][hlsl]") {
-  ShaderBindingLayout layout = MakeReferenceLayout();
+  ShaderBindingLayout layout = MakeTestLayout();
   std::erase_if(layout.shared_constants, [](const rex::xenos::SharedConstant& constant) {
     return constant.name == HLSLShaderTranslator::kHalfPixelOffset;
   });
@@ -702,7 +702,7 @@ REX_TEST_CASE("A layout without the half pixel offset constant refuses a vertex 
 REX_TEST_CASE("The layout can turn the alpha test off", "[gpu][shader][hlsl]") {
   Alu colour = VectorOp(AluVectorOpcode::kAdd, 0);
   colour.export_data = true;
-  ShaderBindingLayout layout = MakeReferenceLayout();
+  ShaderBindingLayout layout = MakeTestLayout();
   layout.alpha_test = false;
   const Emitted emitted = Emit(One(colour), Pixel(), layout);
   REQUIRE(emitted.ok);
@@ -777,7 +777,7 @@ REX_TEST_CASE("A layout without a point size constant refuses a vertex shader",
        {HLSLShaderTranslator::kPointSize, HLSLShaderTranslator::kPointSizeMin,
         HLSLShaderTranslator::kPointSizeMax}) {
     INFO(name);
-    ShaderBindingLayout layout = MakeReferenceLayout();
+    ShaderBindingLayout layout = MakeTestLayout();
     std::erase_if(layout.shared_constants, [name](const rex::xenos::SharedConstant& constant) {
       return constant.name == name;
     });
@@ -816,7 +816,7 @@ REX_TEST_CASE("A write to the edge flag or the kill vertex export is refused",
 REX_TEST_CASE("An interpolator the layout lacks is refused", "[gpu][shader][hlsl]") {
   Fixture fixture;
   fixture.interpolators = {{ShaderUsage::kTexCoord, 0, 0}};
-  ShaderBindingLayout layout = MakeReferenceLayout();
+  ShaderBindingLayout layout = MakeTestLayout();
   layout.interpolators.clear();
   const Emitted emitted = Emit(One(VectorOp(AluVectorOpcode::kAdd)), fixture, layout);
   CHECK_FALSE(emitted.ok);
@@ -887,7 +887,7 @@ REX_TEST_CASE("A layout without a vertex index constant refuses a vertex shader"
        {HLSLShaderTranslator::kVertexIndexOffset, HLSLShaderTranslator::kVertexIndexMin,
         HLSLShaderTranslator::kVertexIndexMax}) {
     INFO(name);
-    ShaderBindingLayout layout = MakeReferenceLayout();
+    ShaderBindingLayout layout = MakeTestLayout();
     std::erase_if(layout.shared_constants, [name](const rex::xenos::SharedConstant& constant) {
       return constant.name == name;
     });
@@ -1101,7 +1101,7 @@ REX_TEST_CASE("A mini fetch reads inside the dwords its full fetch reads", "[gpu
     INFO(test.name);
     Fixture fixture;
     fixture.elements = {{ShaderUsage::kPosition, 0, 1}, {ShaderUsage::kTexCoord, 1, 2}};
-    ShaderBindingLayout layout = MakeReferenceLayout();
+    ShaderBindingLayout layout = MakeTestLayout();
     for (rex::xenos::VertexInputBinding& input : layout.vertex_inputs) {
       if (input.usage == ShaderUsage::kPosition && input.usage_index == 0) {
         input.format = test.full_format;

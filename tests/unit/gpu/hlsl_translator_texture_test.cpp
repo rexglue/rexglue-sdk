@@ -186,7 +186,7 @@ REX_TEST_CASE("A layout without the fetch constants refuses a shader with a text
 
 REX_TEST_CASE("A fetch from a slot past the rows of the fetch constants is refused",
               "[gpu][shader][hlsl]") {
-  ShaderBindingLayout layout = MakeExactTextureLayout();
+  ShaderBindingLayout layout = MakeTestLayout();
   layout.descriptor_table_bytes = 128;
   TexFetchFields fetch;
   Program program;
@@ -482,7 +482,7 @@ Fixture MakeShadowFixture() {
 /** A layout with one compare rule for the program on each of the registers. */
 ShaderBindingLayout MakeShadowLayout(const Program& program,
                                      const std::vector<u32>& registers = {1}) {
-  ShaderBindingLayout layout = MakeExactTextureLayout();
+  ShaderBindingLayout layout = MakeTestLayout();
   const u64 hash = GetShaderHashOf(program, MakeShadowFixture());
   for (const u32 register_index : registers) {
     layout.compare_fetch.push_back({{hash}, register_index, kShadowFunction, false});
@@ -774,7 +774,7 @@ std::array<u32, 6> MakeClassWords(u32 clamp_mode) {
 
 /** A layout with one texture class for each clamp mode. */
 ShaderBindingLayout MakeTextureClassLayout(std::initializer_list<u32> clamp_modes) {
-  ShaderBindingLayout layout = MakeExactTextureLayout();
+  ShaderBindingLayout layout = MakeTestLayout();
   for (const u32 clamp_mode : clamp_modes) {
     layout.texture_classes.push_back({MakeClassWords(clamp_mode), {}, {}, false});
   }
@@ -1042,7 +1042,7 @@ REX_TEST_CASE("A fetch that a compare rule takes calls no function of a texture 
   CHECK_STATEMENT(emitted.text, "r2.x = asfloat(uint4(fetchX, fetchY, fetchZ, fetchW)).x;");
 }
 
-REX_TEST_CASE("Only the slots of the exact texture rules are exact without exact_textures",
+REX_TEST_CASE("Only the slots of the exact texture rules are exact with fast textures",
               "[gpu][shader][hlsl]") {
   TexFetchFields fetch;
   fetch.constant = 3;
@@ -1070,7 +1070,7 @@ REX_TEST_CASE("A layout without the exact texture indexes refuses a shader with 
   TexFetchFields fetch;
   fetch.destination = 1;
   const Program program = MakeFetchProgram({fetch});
-  ShaderBindingLayout layout = MakeExactTextureLayout();
+  ShaderBindingLayout layout = MakeTestLayout();
   std::erase_if(layout.shared_constants, [](const rex::xenos::SharedConstant& constant) {
     return constant.name == rex::xenos::kExactTextureIndexesName;
   });

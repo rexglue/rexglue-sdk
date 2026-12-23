@@ -8,7 +8,7 @@
  * @license     BSD 3-Clause License
  *              See LICENSE file in the project root for full license text.
  *
- * @remarks     Exact mode follows the console rules and plain mode the DXBC run-time rules, in
+ * @remarks     Exact mode follows the console rules and fast mode the DXBC run-time rules, in
  *              each stage. Parts of this file derive from XenosRecomp
  *              (hedge-dev and contributors, 2025, MIT license).
  */
@@ -437,7 +437,7 @@ void HLSLShaderTranslator::EmitEstimate(AluScalarOpcode opcode, const std::strin
     /** The infinity rule of the c and f forms. */
     std::string_view limit;
     /** The run-time form. */
-    std::string_view plain;
+    std::string_view fast;
   };
   static constexpr std::string_view kRsqHost = "1.0 / sq";
   static constexpr Estimate kEstimates[] = {
@@ -456,7 +456,7 @@ void HLSLShaderTranslator::EmitEstimate(AluScalarOpcode opcode, const std::strin
   const auto* estimate = std::ranges::find(kEstimates, opcode, &Estimate::opcode);
   REX_ASSERT(estimate != std::end(kEstimates));
   if (!is_exact_) {
-    Line(std::format("s = {};", std::vformat(estimate->plain, std::make_format_args(operand))));
+    Line(std::format("s = {};", std::vformat(estimate->fast, std::make_format_args(operand))));
     return;
   }
   // The console results are within a few steps of the true result, closer than the 21 mantissa bits

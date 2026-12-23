@@ -334,7 +334,7 @@ rexglue shadergen hlsl <path> --output FOLDER [--layout FILE]
 | `--output FOLDER` | Writes the results to this folder. Required. |
 | `--layout FILE` | Reads the shader binding layout from this TOML file. Without it the command uses the reference layout. See [Shader Binding Layout](shader-layout.md). |
 
-The command writes one `.hlsl` file per shader, named by its hash, and beside them the [three files of the reference header](shader-layout.md#names-the-header-provides) and the [shared constants](shader-layout.md#shared-constants) file `shared_constants.hlsli`. Each `.hlsl` file includes the header that the `header` key of the layout names, or the arithmetic file of the reference header when it needs no more. Files that are not shader containers are skipped.
+The command writes one `.hlsl` file per shader, named by its hash, and beside them the [files of the reference header](shader-layout.md#names-the-header-provides) and the [shared constants](shader-layout.md#shared-constants) file `shared_constants.hlsli`. Each `.hlsl` file includes the header that the `header` key of the layout names, or the arithmetic file of the reference header when it needs no more. Files that are not shader containers are skipped.
 
 A shader that uses a feature the back end does not translate is refused, and the command prints one line with the hash, the path and the feature. A folder can hold one shader in several files. The command translates and writes a shader once for each hash, and the files that repeat it are skipped. When two files have the same hash and a different content, the command names both files and fails. After the run the command prints a summary with the number of files read, the number of files that repeat a shader, the number of distinct shaders written, the number refused and a count for each feature. The exit code is nonzero when a shader is refused or a file cannot be parsed or written.
 
@@ -403,7 +403,7 @@ rexglue shadergen layout --output FILE [--force]
 | `--output FILE` | The layout file to write. Required. |
 | `--force` | Overwrites the file if it exists. Without it an existing file is an error and the command leaves it as it is. |
 
-The file holds every key the layout accepts at its reference value, so it gives the reference layout as it is. Each key has a one line comment above it on what it does and which placeholders its expression takes. The tables that are empty by default (`[[compare_fetch]]`, `[[literal_rule]]`, `[[texture_class]]` and `[[vertex_input_override]]`) are examples in comments, and so is the reference `[[vertex_input]]` table, because a table in the file is [checked](shader-layout.md#rule-checks) against the shaders of a run. A project edits the file and deletes the keys it does not change. See [Shader Binding Layout](shader-layout.md).
+The file holds every key the layout accepts at its reference value, so it gives the reference layout as it is. Each key has a one line comment above it on what it does and which placeholders its expression takes. The tables that are empty by default (`[[compare_fetch]]`, `[[literal_rule]]`, `[[exact_texture]]`, `[[texture_class]]` and `[[vertex_input_override]]`) are examples in comments, and so is the reference `[[vertex_input]]` table, because a table in the file is [checked](shader-layout.md#rule-checks) against the shaders of a run. A project edits the file and deletes the keys it does not change. See [Shader Binding Layout](shader-layout.md).
 
 ## `vfs dump`
 

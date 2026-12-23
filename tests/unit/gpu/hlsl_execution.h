@@ -21,7 +21,7 @@
 
 #include <rex/types.h>
 
-#include "exact_texture_layout.h"
+#include "test_layout.h"
 #include "hlsl_device.h"
 
 namespace rex::test {
@@ -128,7 +128,7 @@ class HLSLStageRunner {
   static constexpr size_t kVertexOutputCount = 3;
   using VertexOutputs = std::array<Bits4, kVertexOutputCount>;
 
-  /** @param is_exact The `exact_arithmetic` of the layout of the emitted HLSL. */
+  /** @param is_exact True for exact `accuracy.pixel_math` in the layout of the emitted HLSL. */
   explicit HLSLStageRunner(bool is_exact)
       : layout_(MakeLayout(is_exact)), device_(layout_), compiler_(layout_) {}
 
@@ -264,8 +264,9 @@ class HLSLStageRunner {
 
   /** The reference layout with the loop constants of a draw in the shared block. */
   static rex::xenos::ShaderBindingLayout MakeLayout(bool is_exact) {
-    rex::xenos::ShaderBindingLayout layout = shader_test::MakeExactTextureLayout();
-    layout.exact_arithmetic = is_exact;
+    rex::xenos::ShaderBindingLayout layout = shader_test::MakeTestLayout();
+    layout.accuracy.pixel_math =
+        is_exact ? rex::xenos::Accuracy::kExact : rex::xenos::Accuracy::kFast;
     rex::u32 offset = 4 * layout.descriptor_table_bytes;
     for (const rex::xenos::SharedConstant& constant : layout.shared_constants) {
       offset = std::max(offset, constant.offset + rex::xenos::GetSharedConstantSize(constant));

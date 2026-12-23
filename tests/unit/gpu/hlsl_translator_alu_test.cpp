@@ -53,9 +53,9 @@ REX_TEST_CASE("The exact mode applies the operand modifiers to the float bits in
   const Emitted absolute = EmitExact(One(alu), Pixel());
   REQUIRE(absolute.ok);
   CHECK_HAS(absolute.text, "asfloat(asuint(r3.wzyx) & 0x7FFFFFFFu)");
-  const Emitted plain = Emit(One(alu), Pixel());
-  REQUIRE(plain.ok);
-  CHECK_STATEMENT(plain.text, "v = rexMax(abs(r3.wzyx), -r1);");
+  const Emitted fast = Emit(One(alu), Pixel());
+  REQUIRE(fast.ok);
+  CHECK_STATEMENT(fast.text, "v = rexMax(abs(r3.wzyx), -r1);");
 }
 
 REX_TEST_CASE("A vertex shader has the same code with and without exact arithmetic",
@@ -87,10 +87,8 @@ REX_TEST_CASE("A vertex shader has the same code with and without exact arithmet
   }
 }
 
-REX_TEST_CASE("A vertex shader without exact arithmetic takes the run-time forms",
-              "[gpu][shader][hlsl]") {
+REX_TEST_CASE("A vertex shader with fast math takes the run-time forms", "[gpu][shader][hlsl]") {
   ShaderBindingLayout layout = MakeReferenceLayout();
-  layout.exact_vertex_arithmetic = false;
   struct Case {
     AluVectorOpcode opcode;
     const char* expected;
@@ -120,7 +118,7 @@ REX_TEST_CASE("A vertex shader without exact arithmetic takes the run-time forms
   CHECK_HAS(saturated.text, "r2.xyzw = saturate(v);");
 }
 
-REX_TEST_CASE("The position output is precise in a plain vertex shader alone",
+REX_TEST_CASE("The position output is precise in a fast vertex shader alone",
               "[gpu][shader][hlsl]") {
   const Program program = One(VectorOp(AluVectorOpcode::kDp4));
   const Emitted exact = Emit(program);
@@ -128,10 +126,9 @@ REX_TEST_CASE("The position output is precise in a plain vertex shader alone",
   CHECK_HAS(exact.text, "out float4 oPos : SV_Position");
   CHECK_LACKS(exact.text, "precise");
   ShaderBindingLayout layout = MakeReferenceLayout();
-  layout.exact_vertex_arithmetic = false;
-  const Emitted plain = Emit(program, Fixture{}, layout);
-  REQUIRE(plain.ok);
-  CHECK_HAS(plain.text, "out precise float4 oPos : SV_Position");
+  const Emitted fast = Emit(program, Fixture{}, layout);
+  REQUIRE(fast.ok);
+  CHECK_HAS(fast.text, "out precise float4 oPos : SV_Position");
 }
 
 REX_TEST_CASE("Saturation clamps the stored components only", "[gpu][shader][hlsl]") {
@@ -145,7 +142,7 @@ REX_TEST_CASE("Saturation clamps the stored components only", "[gpu][shader][hls
   CHECK_HAS(pixel.text, "r2.xyzw = saturate(v);");
 }
 
-REX_TEST_CASE("The plain vector operations of a pixel shader take the run-time forms",
+REX_TEST_CASE("The fast vector operations of a pixel shader take the run-time forms",
               "[gpu][shader][hlsl]") {
   struct Case {
     AluVectorOpcode opcode;
@@ -210,8 +207,8 @@ REX_TEST_CASE("Sums and products are the integer functions in a vertex shader an
   for (const Mode mode : {Mode{false, false}, Mode{true, false}, Mode{true, true}}) {
     for (const Case& test : cases) {
       INFO(test.expected);
-      ShaderBindingLayout layout = MakeReferenceLayout();
-      layout.exact_arithmetic = mode.is_exact;
+      ShaderBindingLayout layout = MakeTestLayout();
+      layout.accuracy.pixel_math = mode.is_exact ? Accuracy::kExact : Accuracy::kFast;
       const Emitted emitted =
           Emit(One(VectorOp(test.opcode)), mode.is_pixel ? Pixel() : Fixture{}, layout);
       REQUIRE(emitted.ok);
@@ -302,8 +299,8 @@ REX_TEST_CASE("The address register is limited to -256 and 256 and is -256 for a
   CHECK_LACKS(header, "255.0");
   for (const bool exact : {false, true}) {
     for (const bool pixel : {false, true}) {
-      ShaderBindingLayout layout = MakeReferenceLayout();
-      layout.exact_arithmetic = exact;
+      ShaderBindingLayout layout = MakeTestLayout();
+      layout.accuracy.pixel_math = exact ? Accuracy::kExact : Accuracy::kFast;
       const Emitted emitted =
           Emit(One(ScalarOp(AluScalarOpcode::kMaxAsf)), pixel ? Pixel() : Fixture{}, layout);
       REQUIRE(emitted.ok);
@@ -482,7 +479,7 @@ REX_TEST_CASE("A kill in a vertex shader computes its result and discards nothin
   CHECK_LACKS(scalar.text, "pixelKilled");
 }
 
-REX_TEST_CASE("The plain scalar operations of a pixel shader take the run-time forms",
+REX_TEST_CASE("The fast scalar operations of a pixel shader take the run-time forms",
               "[gpu][shader][hlsl]") {
   struct Case {
     AluScalarOpcode opcode;
@@ -585,8 +582,8 @@ REX_TEST_CASE("The sine and the cosine take the host functions in both modes and
   for (const bool pixel : {false, true}) {
     const Fixture fixture = pixel ? Pixel() : Fixture{};
     for (const bool exact : {false, true}) {
-      ShaderBindingLayout layout = MakeReferenceLayout();
-      layout.exact_arithmetic = exact;
+      ShaderBindingLayout layout = MakeTestLayout();
+      layout.accuracy.pixel_math = exact ? Accuracy::kExact : Accuracy::kFast;
       const Emitted sine = Emit(One(ScalarOp(AluScalarOpcode::kSin)), fixture, layout);
       REQUIRE(sine.ok);
       CHECK_STATEMENT(sine.text, "s = sin(r1.x);");
@@ -619,8 +616,8 @@ REX_TEST_CASE(
     bool is_pixel;
   };
   for (const Mode mode : {Mode{false, false}, Mode{true, false}, Mode{true, true}}) {
-    ShaderBindingLayout layout = MakeReferenceLayout();
-    layout.exact_arithmetic = mode.is_exact;
+    ShaderBindingLayout layout = MakeTestLayout();
+    layout.accuracy.pixel_math = mode.is_exact ? Accuracy::kExact : Accuracy::kFast;
     const Fixture fixture = mode.is_pixel ? Pixel() : Fixture{};
     for (const Case& test : cases) {
       INFO(test.expected);
@@ -1021,8 +1018,8 @@ constexpr FlushMode kFlushModes[] = {
 };
 
 Emitted EmitInMode(const Program& program, const FlushMode& mode) {
-  ShaderBindingLayout layout = MakeReferenceLayout();
-  layout.exact_arithmetic = mode.is_exact;
+  ShaderBindingLayout layout = MakeTestLayout();
+  layout.accuracy.pixel_math = mode.is_exact ? Accuracy::kExact : Accuracy::kFast;
   return Emit(program, mode.is_pixel ? Pixel() : Fixture{}, layout);
 }
 

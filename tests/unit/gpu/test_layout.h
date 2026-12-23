@@ -1,6 +1,6 @@
 /**
- * @file        tests/unit/gpu/exact_texture_layout.h
- * @brief       The reference layout with exact texture reads, for the tests of the exact functions.
+ * @file        tests/unit/gpu/test_layout.h
+ * @brief       The reference layout that the tests of the console results start from.
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.
@@ -15,10 +15,11 @@
 
 namespace shader_test {
 
-/** Returns the reference layout with every texture slot exact. */
-inline rex::xenos::ShaderBindingLayout MakeExactTextureLayout() {
+/** Returns the reference layout with exact vertex math and every texture slot exact. */
+inline rex::xenos::ShaderBindingLayout MakeTestLayout() {
   rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
-  layout.exact_textures = true;
+  layout.accuracy.vertex_math = rex::xenos::Accuracy::kExact;
+  layout.accuracy.textures = rex::xenos::Accuracy::kExact;
   return layout;
 }
 

@@ -500,7 +500,7 @@ REX_TEST_CASE("A loop constant with no literal comes from the layout expression"
   const Emitted refused = Emit(program);
   CHECK_FALSE(refused.ok);
   CHECK_HAS(refused.error, "loop constant 5 has no literal");
-  ShaderBindingLayout layout = MakeReferenceLayout();
+  ShaderBindingLayout layout = MakeTestLayout();
   layout.loop_constant_expression = "g_LoopConstants[{index}]";
   const Emitted emitted = Emit(program, Fixture{}, layout);
   REQUIRE(emitted.ok);

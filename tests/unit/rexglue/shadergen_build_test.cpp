@@ -28,7 +28,7 @@
 #include <rex/xenos/shader_cache.h>
 
 #include "file_text.h"
-#include "gpu/exact_texture_layout.h"
+#include "gpu/test_layout.h"
 #include "gpu/hlsl_view_read.h"
 #include "gpu/microcode_builder.h"
 #include "gpu/shader_container_builder.h"
@@ -537,7 +537,7 @@ fs::path FindSpirvVal(const fs::path& dxc) {
 /** Translates a fixture shader with a layout into HLSL. */
 std::string TranslateFixture(
     const shader_test::Program& program, shader_test::Fixture fixture,
-    const rex::xenos::ShaderBindingLayout& layout = shader_test::MakeExactTextureLayout()) {
+    const rex::xenos::ShaderBindingLayout& layout = shader_test::MakeTestLayout()) {
   fixture.microcode = program.Words();
   const shader_test::Built built = shader_test::Build(fixture);
   auto container = rex::xenos::ShaderContainer::Parse(built.bytes);
@@ -827,7 +827,8 @@ REX_TEST_CASE("Shaders with every exact arithmetic operation compile to DXIL and
               "[rexglue][shadergen][dxc]") {
   DxcRun run;
   rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
-  layout.exact_arithmetic = true;
+  layout.accuracy.vertex_math = rex::xenos::Accuracy::kExact;
+  layout.accuracy.pixel_math = rex::xenos::Accuracy::kExact;
   layout.trim_output = false;
   WriteHeaders(run, layout);
   std::vector<fs::path> modules;
@@ -846,7 +847,7 @@ REX_TEST_CASE("Shaders with every exact arithmetic operation compile to DXIL and
   ValidateModules(run, modules);
 }
 
-REX_TEST_CASE("Shaders with every plain arithmetic operation compile to DXIL and valid SPIR-V",
+REX_TEST_CASE("Shaders with every fast arithmetic operation compile to DXIL and valid SPIR-V",
               "[rexglue][shadergen][dxc]") {
   DxcRun run;
   rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
@@ -856,13 +857,15 @@ REX_TEST_CASE("Shaders with every plain arithmetic operation compile to DXIL and
   struct Mode {
     const char* name;
     bool vertex;
-    bool is_exact_vertex;
+    rex::xenos::Accuracy vertex_math;
   };
-  for (const Mode mode : {Mode{"exact_default_vertex", true, true},
-                          Mode{"plain_vertex", true, false}, Mode{"plain_pixel", false, true}}) {
+  using rex::xenos::Accuracy;
+  for (const Mode mode :
+       {Mode{"console_vertex", true, Accuracy::kExact}, Mode{"fast_vertex", true, Accuracy::kFast},
+        Mode{"fast_pixel", false, Accuracy::kFast}}) {
     INFO(mode.name);
-    layout.exact_vertex_arithmetic = mode.is_exact_vertex;
-    const bool is_exact = mode.vertex && mode.is_exact_vertex;
+    layout.accuracy.vertex_math = mode.vertex_math;
+    const bool is_exact = mode.vertex && mode.vertex_math == Accuracy::kExact;
     const std::string text =
         TranslateFixture(MakeALUProgram(MakeArithmeticInstructions(mode.vertex)),
                          MakeStageFixture(mode.vertex), layout);

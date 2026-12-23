@@ -820,11 +820,11 @@ REX_TEST_CASE("An emitted cube of normal numbers gives the same bits in every mo
       }
     }
   }
-  HLSLStageRunner plain(false);
-  const std::vector<u32> reference = RunOp(plain, Stage::kPixel, FindOp("cube"), records);
+  HLSLStageRunner fast(false);
+  const std::vector<u32> reference = RunOp(fast, Stage::kPixel, FindOp("cube"), records);
   HLSLStageRunner exact(true);
   for (const bool is_exact : {false, true}) {
-    HLSLStageRunner& runner = is_exact ? exact : plain;
+    HLSLStageRunner& runner = is_exact ? exact : fast;
     for (const Stage stage : {Stage::kVertex, Stage::kPixel}) {
       const std::vector<u32> actual = RunOp(runner, stage, FindOp("cube"), records);
       REQUIRE(actual.size() == reference.size());
@@ -832,7 +832,7 @@ REX_TEST_CASE("An emitted cube of normal numbers gives the same bits in every mo
       for (size_t i = 0; i < actual.size(); ++i) {
         different += actual[i] != reference[i];
       }
-      INFO(GetStageName(stage) << (is_exact ? " exact" : " plain"));
+      INFO(GetStageName(stage) << (is_exact ? " exact" : " fast"));
       CHECK(different == 0);
     }
   }

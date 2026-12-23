@@ -1,30 +1,105 @@
 # Host Textures
 
-Shaders of [`shadergen`](cli.md#shadergen-build) that use the reference header read textures as unsigned integers and compute the texel, the filters and the mip level as the console does. The host gives each texture as a view of its stored bits. It converts no colors and creates no samplers.
+This page lists what the host provides for the textures of [`shadergen`](cli.md#shadergen-build) shaders that use the reference header.
 
-For each texture of a draw the host does the following:
+A slot is one of the texture fetch constants of a shader. The [layout](shader-layout.md#accuracy) selects how a shader reads each slot:
 
-1. Copies the six words of the fetch constant to [`g_TextureFetchConstants`](shader-layout.md#shared-constants).
-2. Creates a texture with the [view format](#view-formats) of the console format.
-3. Fills it with the [untiled and byte swapped data](#texture-data) of each [mip level](#mip-levels), and with the [border](#textures-with-a-border) if the texture stores one.
-4. Writes the index of the view into the [table](#descriptor-tables) of its dimension.
+| Slot | What the shader reads | Results |
+|---|---|---|
+| Fast, the default | A view with float results through a sampler of the host | Close to the console, with [these differences](#differences-of-fast-slots) |
+| Exact | A view of the stored bits as unsigned integers, without a sampler | The texel, the filters and the mip level of the console |
 
-## Descriptor Tables
+A fetch from an exact slot has many more instructions than one from a fast slot.
+
+For every texture of a draw, the host copies the six words of the fetch constant to [`g_TextureFetchConstants`](shader-layout.md#shared-constants). The other steps depend on the slot. A texture that shaders read from both a fast and an exact slot needs both views.
+
+## Fast Slots
+
+For each texture of a fast slot the host does the following:
+
+1. Creates a texture with a host format that gives the values of the console format, and fills it with the untiled data.
+2. Creates a [view](#views-of-fast-slots) and a [sampler](#samplers-of-fast-slots).
+3. Writes the index of the view into the [table](shader-layout.md#shared-constants) of its dimension, and the index of the sampler into the fourth table.
+
+### Heaps of Fast Slots
 
 | Dimension of the instruction | Heap | View | Direct3D 12 | Vulkan |
 |---|---|---|---|---|
 | 1D and 2D | `g_Texture2DDescriptorHeap` | 2D | `t0, space0` | set 0, binding 0 |
 | 3D, for a 3D texture | `g_Texture3DDescriptorHeap` | 3D | `t0, space1` | set 1, binding 0 |
 | 3D, for a stacked texture | `g_Texture2DArrayDescriptorHeap` | 2D array | `t0, space4` | set 1, binding 1 |
-| Cube | `g_TextureCubeDescriptorHeap` | 2D array of six faces | `t0, space2` | set 2, binding 0 |
+| Cube | `g_TextureCubeDescriptorHeap` | Cube | `t0, space2` | set 2, binding 0 |
+| All, the samplers | `g_SamplerDescriptorHeap` | | `s0, space3` | set 3, binding 0 |
 
-The shared block holds one table of indexes for 1D and 2D, one for 3D and stacked, and one for cube textures. Slot n of each table belongs to fetch constant n. A shader with any texture fetch references all four heaps, so the host binds all of them for it.
+### Views of Fast Slots
+
+- The format gives unsigned components from 0 to 1 and signed components from -1 to 1. A component with the biased or the gamma sign mode takes the unsigned format, and the shader converts the filtered value.
+- The view returns the components in the order of the swizzle of the fetch constant, with its constants 0 and 1.
+- The view starts at level 0 and ends at the highest mip level limit of the fetch constant.
+- The shader applies the exponent bias.
+
+### Samplers of Fast Slots
+
+| Sampler state | Value |
+|---|---|
+| Clamp modes 0, 1, 2, 3 and 6 | Repeat, mirrored repeat, clamp to edge, mirror clamp to edge and border |
+| Clamp modes 4, 5 and 7 | Border. The shader limits the coordinate. |
+| Filters and anisotropy | The ones of the fetch constant |
+| Border color | The one of the fetch constant |
+| Lowest level (`MinLOD`, `minLod`) | The lowest mip level limit of the fetch constant |
+| Highest level (`MaxLOD`, `maxLod`) | The highest mip level limit of the fetch constant |
+| LOD bias | 0. The shader adds the biases of the fetch constant and of the instruction. |
+
+Each slot has one sampler, so the command refuses a shader in which an instruction sets a filter or the anisotropy for a fast slot. The message gives the slot to list in [`[[exact_texture]]`](shader-layout.md#accuracy).
+
+### Differences of Fast Slots
+
+These results differ from the console:
+
+- The weights of a filter have the precision of the host GPU.
+- The gamma curve applies after the filter. The console applies it to each texel and rounds the result.
+- The LOD of an implicit gradient and the anisotropic filter are the ones of the host.
+- A cube map filter blends across the edges of the faces.
+- A stacked texture has no filter between its layers.
+- A 3D texture has one filter for all three axes.
+- A texel offset counts texels of level 0 at every mip level.
+- With clamp modes 5 and 7, a negative coordinate at the edge of a texel can select the neighboring texel.
+
+A fast slot does not support the following textures. List their slots in `[[exact_texture]]`, or refuse the draw:
+
+- textures with signed and unsigned components together
+- textures with the integer number format
+- textures that store a border
+- `16_16_16_16_FLOAT`, `16_16_FLOAT` and `16_FLOAT` textures with values above 65504, which the console reads as finite. A host can convert them to 32 bit floats instead.
+
+## Exact Slots
+
+For each texture of an exact slot the host does the following:
+
+1. Creates a texture with the [view format](#view-formats) of the console format.
+2. Fills it with the [untiled and byte swapped data](#texture-data) of each [mip level](#mip-levels), and with the [border](#textures-with-a-border) if the texture stores one.
+3. Writes the index of the view into [`g_ExactTextureIndexes`](shader-layout.md#shared-constants).
+
+### Heaps of Exact Slots
+
+| Dimension of the instruction | Heap | View | Direct3D 12 | Vulkan |
+|---|---|---|---|---|
+| 1D and 2D | `g_ExactTexture2DDescriptorHeap` | 2D | `t0, space5` | set 0, binding 1 |
+| 3D, for a 3D texture | `g_ExactTexture3DDescriptorHeap` | 3D | `t0, space6` | set 1, binding 2 |
+| 3D, for a stacked texture | `g_ExactTexture2DArrayDescriptorHeap` | 2D array | `t0, space8` | set 1, binding 3 |
+| Cube | `g_ExactTextureCubeDescriptorHeap` | 2D array of six faces | `t0, space7` | set 2, binding 1 |
+
+`g_ExactTextureIndexes` holds three tables of indexes, for 1D and 2D, for 3D and stacked, and for cube textures. Each table has one index for each fetch constant. A shader with an exact slot references all four heaps, and the host binds all of them for it.
+
+## Dimensions
 
 - A 1D texture is a 2D view of height 1. The host refuses a draw with a 1D texture wider than its 2D limit.
 - A stacked texture has one array layer for each layer of the stack. A 2D instruction can read it through a 2D view of layer 0.
 - The faces of a cube follow the face index that `cube` returns.
 
 ## View Formats
+
+This section and the next three are for exact slots.
 
 The array `kTextureViews` in [`shared_constants.h`](shader-layout.md#shared-constants) holds the view of each console format. Its index is the format number of the fetch constant.
 
@@ -97,11 +172,11 @@ The sizes of the levels of a view halve from level to level, so a small level ha
 ## Draw State
 
 - Variable rate shading and sample rate shading change which pixels are neighbors, and the [LOD](shader-layout.md#texture-lod) of an implicit gradient is wrong with them.
-- A pixel at the edge of a primitive computes its gradient with the coordinate that the host extends past the edge.
+- In an exact slot, a pixel at the edge of a primitive computes its gradient with the coordinate that the host extends past the edge.
 
 ## Results Not Confirmed on the Console
 
-The shaders follow the rules of the console where tests on it have confirmed them. The following cases use the same rules without such a test:
+Fetches from exact slots follow the rules of the console where tests on it have confirmed them. The following cases use the same rules without such a test:
 
 - cube textures with more than one mip level, anisotropy, texel offsets, unnormalized coordinates or a border color other than 0
 - blends between layers, for formats other than `8_8_8_8` and `32_FLOAT`

@@ -152,8 +152,8 @@ std::vector<State> MakeStates() {
 }
 
 ShaderBindingLayout MakeLayout() {
-  ShaderBindingLayout layout = shader_test::MakeExactTextureLayout();
-  layout.exact_arithmetic = true;
+  ShaderBindingLayout layout = shader_test::MakeTestLayout();
+  layout.accuracy.pixel_math = rex::xenos::Accuracy::kExact;
   layout.interpolators = {{ShaderUsage::kTexCoord, 0, false}};
   return layout;
 }

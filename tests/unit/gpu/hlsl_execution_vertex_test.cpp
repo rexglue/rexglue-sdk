@@ -30,6 +30,7 @@
 #include <rex/xenos/texture.h>
 
 #include "gpu/console_records.h"
+#include "gpu/test_layout.h"
 #include "gpu/hlsl_execution.h"
 #include "gpu/point_size_records.h"
 #include "shadergen/shader_binding_layout.h"
@@ -354,8 +355,8 @@ class VertexFetchRunner {
 
   /** @return The reference layout with the bit keeping moves of the console arithmetic. */
   static rex::xenos::ShaderBindingLayout MakeLayout() {
-    rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
-    layout.exact_arithmetic = true;
+    rex::xenos::ShaderBindingLayout layout = shader_test::MakeTestLayout();
+    layout.accuracy.pixel_math = rex::xenos::Accuracy::kExact;
     layout.interpolators.clear();
     for (u8 i = 0; i < kFetchCount; ++i) {
       layout.interpolators.push_back({ShaderUsage::kTexCoord, i, false});
@@ -847,7 +848,7 @@ struct PointSizeDraw {
  * @return The point size of each vertex in 1/8 pixel.
  */
 std::vector<u32> RunPointSizes(bool writes_size, std::span<const PointSizeDraw> draws) {
-  const rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  const rex::xenos::ShaderBindingLayout layout = shader_test::MakeTestLayout();
   rex::test::HLSLDevice device(layout);
   rex::test::HLSLCompiler compiler(layout);
   // Export register 63 is the point size, and register 1 holds nothing the run reads.

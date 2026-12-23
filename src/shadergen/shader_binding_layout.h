@@ -403,6 +403,26 @@ struct CompileArguments {
   bool operator==(const CompileArguments&) const = default;
 };
 
+/** The accuracy of one group of operations of the emitted shaders. */
+enum class Accuracy : u8 {
+  kFast,  /**< Host operations and host samplers, results can differ from the console. */
+  kExact, /**< The results of the console. */
+};
+
+/** TOML table `[accuracy]`, each key "fast" or "exact", default fast. */
+struct AccuracyConfig {
+  /** Fast computes with host float operations and gives a precise position output. */
+  Accuracy vertex_math = Accuracy::kFast;
+  Accuracy pixel_math = Accuracy::kFast;
+  /**
+   * Fast reads with a host sampler, except for the slots of `exact_texture_rules`. Exact reads
+   * integer views of the stored bits with no host sampler.
+   */
+  Accuracy textures = Accuracy::kFast;
+
+  bool operator==(const AccuracyConfig&) const = default;
+};
+
 /**
  * Where the generated HLSL finds every input. The translator knows what a shader does and this
  * value names where each input is, so one shader can be built for several hosts. The Doxygen of
@@ -416,24 +436,8 @@ struct ShaderBindingLayout {
    */
   std::string header = std::string(kReferenceShaderHeaderName);
 
-  /**
-   * Selects the console arithmetic in pixel shaders. Off, a pixel shader computes with the host
-   * float operations of the run-time translators. On, it computes as the console does, with sums,
-   * products and dot products in integers, and operand absolute value and negation change the float
-   * bits.
-   */
-  bool exact_arithmetic = false;
-  /**
-   * Selects the console arithmetic in vertex shaders, as `exact_arithmetic` does in pixel shaders.
-   * Off, the position output is `precise`.
-   */
-  bool exact_vertex_arithmetic = true;
-  /**
-   * Selects exact texture reads for every fetch constant of every shader. Off, only the slots of
-   * `exact_texture_rules` are exact, and every other slot is read with a host sampler. An exact
-   * slot reads integer views of the stored bits with no host sampler.
-   */
-  bool exact_textures = false;
+  /** The accuracy of the emitted shaders, the TOML table `[accuracy]`. */
+  AccuracyConfig accuracy;
   /**
    * Leaves out what the shader does not need, which is registers and components nothing reads,
    * constants nothing uses, and the temporaries of an instruction that writes one value. The
@@ -502,7 +506,7 @@ struct ShaderBindingLayout {
   /** The rules that rewrite float literals, in the order they are tried. */
   std::vector<LiteralRule> literal_rules;
 
-  /** The slots with exact texture reads when `exact_textures` is off. */
+  /** The slots with exact texture reads when `accuracy.textures` is kFast. */
   std::vector<ExactTextureRule> exact_texture_rules;
 
   /**

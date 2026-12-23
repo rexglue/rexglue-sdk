@@ -37,6 +37,7 @@ using rex::Result;
 using rex::u32;
 using rex::u64;
 using rex::u8;
+using rex::xenos::Accuracy;
 using rex::xenos::CompareFetchRule;
 using rex::xenos::CompileArguments;
 using rex::xenos::ExactTextureRule;
@@ -68,6 +69,21 @@ struct SubKey {
 };
 
 using SubKeys = std::vector<SubKey>;
+
+const SubKeys& GetAccuracyKeys() {
+  static const SubKeys kKeys = {
+      {"vertex_math",
+       "The math of vertex shaders. \"fast\" computes with host float operations, \"exact\" "
+       "computes as the console does."},
+      {"pixel_math",
+       "The math of pixel shaders. \"fast\" computes with host float operations, \"exact\" "
+       "computes as the console does."},
+      {"textures",
+       "The texture reads. \"fast\" reads with a host sampler, except for the slots of the "
+       "exact_texture table. \"exact\" reads integer views of the stored bits."},
+  };
+  return kKeys;
+}
 
 const SubKeys& GetConstantBlockKeys() {
   static const SubKeys kKeys = {
@@ -321,6 +337,23 @@ Result<void> ReadBool(const toml::table& table, std::string_view key, const std:
   return {};
 }
 
+Result<void> ReadAccuracy(const toml::table& table, std::string_view key,
+                          const std::string& context, Accuracy& out) {
+  const toml::node* node = table.get(key);
+  if (!node) {
+    return {};
+  }
+  const auto value = node->value<std::string>();
+  if (value == "fast") {
+    out = Accuracy::kFast;
+  } else if (value == "exact") {
+    out = Accuracy::kExact;
+  } else {
+    return Fail(std::format("{}'{}' must be \"fast\" or \"exact\"", context, key));
+  }
+  return {};
+}
+
 Result<void> ReadU32(const toml::table& table, std::string_view key, const std::string& context,
                      u32& out) {
   const toml::node* node = table.get(key);
@@ -392,6 +425,23 @@ Result<void> ReadConstantBlock(const toml::table& root, std::string_view key,
   REX_TRY_VOID(ReadString(*table, "push_member", context, block.push_member));
   REX_TRY_VOID(ReadString(*table, "block_name", context, block.block_name));
   REX_TRY_VOID(ReadString(*table, "cbuffer_register", context, block.cbuffer_register));
+  return {};
+}
+
+Result<void> ReadAccuracyTable(const toml::table& root, ShaderBindingLayout& layout) {
+  const toml::node* node = root.get("accuracy");
+  if (!node) {
+    return {};
+  }
+  const toml::table* table = node->as_table();
+  if (!table) {
+    return Fail("'accuracy' must be a table");
+  }
+  const std::string context = "[accuracy] ";
+  REX_TRY_VOID(CheckKeys(*table, context, GetAccuracyKeys()));
+  REX_TRY_VOID(ReadAccuracy(*table, "vertex_math", context, layout.accuracy.vertex_math));
+  REX_TRY_VOID(ReadAccuracy(*table, "pixel_math", context, layout.accuracy.pixel_math));
+  REX_TRY_VOID(ReadAccuracy(*table, "textures", context, layout.accuracy.textures));
   return {};
 }
 
@@ -1083,17 +1133,6 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
                              "includes the reference header or defines the names the emitted "
                              "files use.",
                              &ShaderBindingLayout::header));
-    list.push_back(BoolKey("exact_arithmetic",
-                           "Selects the console arithmetic in pixel shaders. Without it, a pixel "
-                           "shader computes with host float operations, which take fewer "
-                           "instructions. Texture fetches use the console arithmetic with both "
-                           "values.",
-                           &ShaderBindingLayout::exact_arithmetic));
-    list.push_back(BoolKey("exact_vertex_arithmetic",
-                           "Selects the console arithmetic in vertex shaders. Without it, a vertex "
-                           "shader computes with host float operations, which take fewer "
-                           "instructions, and its position output is precise.",
-                           &ShaderBindingLayout::exact_vertex_arithmetic));
     list.push_back(BoolKey("trim_output",
                            "Leaves out registers, components and constants nothing reads. False "
                            "emits every instruction as the hardware executes it.",
@@ -1136,11 +1175,6 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
         U32Key("descriptor_table_bytes",
                "The size in bytes of one table of texture or sampler indexes in the shared block.",
                &ShaderBindingLayout::descriptor_table_bytes));
-    list.push_back(
-        BoolKey("exact_textures",
-                "Selects exact texture reads for every fetch constant. Off, only the slots of the "
-                "exact_texture table are exact, and every other slot is read with a host sampler.",
-                &ShaderBindingLayout::exact_textures));
     list.push_back(U32Key("texture_class_limit",
                           "The highest number of texture classes that one fetch constant of one "
                           "shader gets functions for, in the order of the file.",
@@ -1150,6 +1184,25 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
                              &ShaderBindingLayout::vertex_profile));
     list.push_back(StringKey("pixel_profile", "The DXC profile of a pixel shader.",
                              &ShaderBindingLayout::pixel_profile));
+
+    LayoutKey accuracy;
+    accuracy.name = "accuracy";
+    accuracy.comment = "The accuracy of the emitted shaders. Each key is \"fast\" or \"exact\".";
+    accuracy.is_table = true;
+    accuracy.read = ReadAccuracyTable;
+    accuracy.render = [comment = accuracy.comment](const ShaderBindingLayout& reference,
+                                                   std::string& out) {
+      const auto value = [](Accuracy mode) {
+        return Quote(mode == Accuracy::kExact ? "exact" : "fast");
+      };
+      AddComment(out, comment);
+      AddEntry(out, "[accuracy]", GetAccuracyKeys(),
+               {value(reference.accuracy.vertex_math), value(reference.accuracy.pixel_math),
+                value(reference.accuracy.textures)},
+               true);
+      out += '\n';
+    };
+    list.push_back(std::move(accuracy));
 
     list.push_back(ConstantBlockKey("vertex_constants", "The float constants of the vertex stage.",
                                     &ShaderBindingLayout::vertex_constants));
@@ -1299,7 +1352,7 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
     LayoutKey exact_texture;
     exact_texture.name = "exact_texture";
     exact_texture.comment =
-        "Selects exact texture reads for fetch constants of shaders when exact_textures is off.";
+        "Selects exact texture reads for fetch constants of shaders when textures is \"fast\".";
     exact_texture.is_table = true;
     exact_texture.read = ReadExactTextureRules;
     exact_texture.render = [comment = exact_texture.comment](const ShaderBindingLayout&,

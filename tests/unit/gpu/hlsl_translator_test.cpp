@@ -27,15 +27,15 @@ REX_TEST_CASE("The shader file names its type, its hash and the arithmetic mode"
   REQUIRE(pixel.ok);
   CHECK_HAS(pixel.text, "// pixel shader hash=0x");
   CHECK_HAS(pixel.text, "arithmetic=exact");
-  ShaderBindingLayout layout = MakeReferenceLayout();
-  layout.exact_vertex_arithmetic = false;
-  const Emitted plain = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout);
-  REQUIRE(plain.ok);
-  CHECK_HAS(plain.text, "arithmetic=plain");
+  ShaderBindingLayout layout = MakeTestLayout();
+  layout.accuracy.vertex_math = rex::xenos::Accuracy::kFast;
+  const Emitted fast = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout);
+  REQUIRE(fast.ok);
+  CHECK_HAS(fast.text, "arithmetic=fast");
 }
 
 REX_TEST_CASE("The layout names the header the file includes", "[gpu][shader][hlsl]") {
-  ShaderBindingLayout layout = MakeReferenceLayout();
+  ShaderBindingLayout layout = MakeTestLayout();
   layout.header = "title_shader.hlsli";
   const Emitted emitted = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout);
   REQUIRE(emitted.ok);
@@ -45,7 +45,7 @@ REX_TEST_CASE("The layout names the header the file includes", "[gpu][shader][hl
 REX_TEST_CASE("The reference header defines every name the translator documents",
               "[gpu][shader][hlsl]") {
   const std::string& header = rex::test::GetReferenceShaderText();
-  const ShaderBindingLayout layout = MakeReferenceLayout();
+  const ShaderBindingLayout layout = MakeTestLayout();
   for (const char* name : {"REX_FLT_MAX",
                            "g_PushConstants",
                            "g_Booleans",
@@ -274,7 +274,7 @@ REX_TEST_CASE(
   alu.src1_temp = false;
   alu.const_0_relative = true;
   alu.const_address_register_relative = true;
-  ShaderBindingLayout layout = MakeReferenceLayout();
+  ShaderBindingLayout layout = MakeTestLayout();
   layout.pixel_constants.cbuffer_register = " B0,space4 ";
   const Emitted refused = Emit(One(alu), Pixel(), layout);
   CHECK_FALSE(refused.ok);
@@ -294,7 +294,7 @@ REX_TEST_CASE(
   CHECK(same_register.error ==
         "a relative constant read in a pixel shader needs the vertex block VertexShaderConstants "
         "and the pixel block PixelShaderConstants at different registers");
-  layout = MakeReferenceLayout();
+  layout = MakeTestLayout();
   layout.pixel_constants.block_name = layout.vertex_constants.block_name;
   const Emitted same_name = Emit(One(alu), Pixel(), layout);
   CHECK_FALSE(same_name.ok);
@@ -917,7 +917,7 @@ Alu ReadLiteral() {
 
 /** A layout with a rule for component x and one for component y of register 7. */
 ShaderBindingLayout MakeLiteralLayout(const Program& program) {
-  ShaderBindingLayout layout = MakeReferenceLayout();
+  ShaderBindingLayout layout = MakeTestLayout();
   const u64 hash = GetShaderHashOf(program, MakeLiteralFixture());
   layout.literal_rules.push_back({{hash}, 7, 0, "({value} * g_Scale)", false});
   layout.literal_rules.push_back({{hash}, 7, 1, "({value} + g_Scale)", false});
@@ -951,7 +951,7 @@ REX_TEST_CASE("A literal rule leaves the other registers and components alone",
   program.Add(Exec(0, 2, Sequence({false, false}), true));
   program.AddBody(ReadLiteral());
   program.AddBody(other);
-  ShaderBindingLayout layout = MakeReferenceLayout();
+  ShaderBindingLayout layout = MakeTestLayout();
   layout.literal_rules.push_back(
       {{GetShaderHashOf(program, fixture)}, 7, 2, "({value} * 2.0)", false});
   HLSLShaderTranslator::RuleReport report;

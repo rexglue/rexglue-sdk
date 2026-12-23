@@ -1,6 +1,6 @@
 /**
  * @file        tests/unit/gpu/d3d12/hlsl_execution_run_time_test.cpp
- * @brief       The plain arithmetic of emitted HLSL against the run-time DXBC translator, on the
+ * @brief       The fast arithmetic of emitted HLSL against the run-time DXBC translator, on the
  *              software Direct3D 12 device
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
@@ -91,11 +91,11 @@ bool IsNaN(u32 bits) {
 }
 
 /**
- * Compares the plain HLSL of a program with the run-time DXBC translator in the pixel stage.
+ * Compares the fast HLSL of a program with the run-time DXBC translator in the pixel stage.
  *
  * Two classes of results are not compared bit for bit.
  * - The color output of the run-time multiplies every color by the exponent bias, which quiets a
- *   signaling NaN and flushes a denormal on the software device. A component whose plain HLSL
+ *   signaling NaN and flushes a denormal on the software device. A component whose fast HLSL
  *   result is one of the two is counted in `excluded`.
  * - A host product or sum of two NaN operands returns the payload of one of them. The software
  *   device picks another one for the emitted code than for the run-time in mul, mad, the dot
@@ -152,7 +152,7 @@ void CompareProgram(HLSLStageRunner& runner, const Program& program,
 
 }  // namespace
 
-REX_TEST_CASE("The plain vector operations of an emitted pixel shader equal the run-time",
+REX_TEST_CASE("The fast vector operations of an emitted pixel shader equal the run-time",
               "[gpu][hlsl][dxc]") {
   HLSLStageRunner runner(false);
   const std::vector<OpInputs> records = MakeValueRecords();
@@ -221,7 +221,7 @@ void CompareScalarOps(HLSLStageRunner& runner, std::span<const OpInputs> records
 
 }  // namespace
 
-REX_TEST_CASE("The plain scalar arithmetic of an emitted pixel shader equals the run-time",
+REX_TEST_CASE("The fast scalar arithmetic of an emitted pixel shader equals the run-time",
               "[gpu][hlsl][dxc]") {
   HLSLStageRunner runner(false);
   const std::vector<OpInputs> records = MakeValueRecords();
@@ -275,7 +275,7 @@ REX_TEST_CASE("The plain scalar arithmetic of an emitted pixel shader equals the
 }
 
 REX_TEST_CASE(
-    "The plain scalar functions and predicate operations of an emitted pixel shader equal the "
+    "The fast scalar functions and predicate operations of an emitted pixel shader equal the "
     "run-time",
     "[gpu][hlsl][dxc]") {
   HLSLStageRunner runner(false);
@@ -313,7 +313,7 @@ REX_TEST_CASE(
   CHECK(comparison.excluded != 0);
 }
 
-REX_TEST_CASE("The plain address register of an emitted pixel shader equals the run-time",
+REX_TEST_CASE("The fast address register of an emitted pixel shader equals the run-time",
               "[gpu][hlsl][dxc]") {
   HLSLStageRunner runner(false);
   // Values around the constants 0 to 7 that the read reaches, the halves between them, and values

@@ -38,8 +38,9 @@ REX_TEST_CASE("An empty layout file gives the reference layout", "[rexglue][shad
   REQUIRE(layout);
   const auto reference = rex::xenos::MakeReferenceLayout();
   CHECK(layout->header == reference.header);
-  CHECK_FALSE(layout->exact_arithmetic);
-  CHECK(layout->exact_vertex_arithmetic);
+  CHECK(layout->accuracy.vertex_math == rex::xenos::Accuracy::kFast);
+  CHECK(layout->accuracy.pixel_math == rex::xenos::Accuracy::kFast);
+  CHECK(layout->accuracy.textures == rex::xenos::Accuracy::kFast);
   CHECK(layout->trim_output);
   CHECK(layout->vertex_inputs.size() == reference.vertex_inputs.size());
   CHECK(layout->interpolators.size() == reference.interpolators.size());
@@ -48,12 +49,15 @@ REX_TEST_CASE("An empty layout file gives the reference layout", "[rexglue][shad
 REX_TEST_CASE("The keys of a layout file replace the fields they name", "[rexglue][shadergen]") {
   auto layout = rexglue::cli::ParseShaderBindingLayout(R"toml(
 header = "title.hlsli"
-exact_arithmetic = true
-exact_vertex_arithmetic = false
 trim_output = false
 alpha_test = false
 loop_constant_expression = "g_Loops[{index}]"
 descriptor_table_bytes = 32
+
+[accuracy]
+vertex_math = "exact"
+pixel_math = "exact"
+textures = "exact"
 
 [vertex_constants]
 push_member = "VertexBlock"
@@ -62,8 +66,9 @@ cbuffer_register = "b3, space1"
 )toml");
   REQUIRE(layout);
   CHECK(layout->header == "title.hlsli");
-  CHECK(layout->exact_arithmetic);
-  CHECK_FALSE(layout->exact_vertex_arithmetic);
+  CHECK(layout->accuracy.vertex_math == rex::xenos::Accuracy::kExact);
+  CHECK(layout->accuracy.pixel_math == rex::xenos::Accuracy::kExact);
+  CHECK(layout->accuracy.textures == rex::xenos::Accuracy::kExact);
   CHECK_FALSE(layout->trim_output);
   CHECK_FALSE(layout->alpha_test);
   CHECK(layout->loop_constant_expression == "g_Loops[{index}]");
@@ -207,13 +212,20 @@ REX_TEST_CASE("A key the layout does not have is an error that names it", "[rexg
 }
 
 REX_TEST_CASE("A value of the wrong type is an error that names the key", "[rexglue][shadergen]") {
-  auto layout = rexglue::cli::ParseShaderBindingLayout("exact_arithmetic = \"yes\"\n");
-  REQUIRE_FALSE(layout);
-  CHECK(Mentions(layout.error().message, "exact_arithmetic"));
+  for (const char* key : {"vertex_math", "pixel_math", "textures"}) {
+    for (const char* value : {"\"precise\"", "true"}) {
+      INFO(key << " = " << value);
+      auto layout = rexglue::cli::ParseShaderBindingLayout(std::string("[accuracy]\n") + key +
+                                                           " = " + value + "\n");
+      REQUIRE_FALSE(layout);
+      CHECK(Mentions(layout.error().message, key));
+      CHECK(Mentions(layout.error().message, "\"fast\" or \"exact\""));
+    }
+  }
 
-  auto vertex = rexglue::cli::ParseShaderBindingLayout("exact_vertex_arithmetic = \"yes\"\n");
-  REQUIRE_FALSE(vertex);
-  CHECK(Mentions(vertex.error().message, "exact_vertex_arithmetic"));
+  auto unknown = rexglue::cli::ParseShaderBindingLayout("[accuracy]\nmath = \"fast\"\n");
+  REQUIRE_FALSE(unknown);
+  CHECK(Mentions(unknown.error().message, "vertex_math, pixel_math, textures"));
 
   auto number = rexglue::cli::ParseShaderBindingLayout("descriptor_table_bytes = -4\n");
   REQUIRE_FALSE(number);
@@ -955,10 +967,10 @@ REX_TEST_CASE("Writing the layout template refuses to overwrite a file unless fo
 
 REX_TEST_CASE("The layout reads the exact texture key and rules", "[rexglue][shadergen]") {
   auto layout = rexglue::cli::ParseShaderBindingLayout(
-      "exact_textures = true\n[[exact_texture]]\n"
+      "[accuracy]\ntextures = \"exact\"\n[[exact_texture]]\n"
       "[[exact_texture]]\nshaders = [\"5\"]\nslots = [0, 31]\nallow_unused = true\n");
   REQUIRE(layout);
-  CHECK(layout->exact_textures);
+  CHECK(layout->accuracy.textures == rex::xenos::Accuracy::kExact);
   REQUIRE(layout->exact_texture_rules.size() == 2);
   CHECK(layout->exact_texture_rules[0] == rex::xenos::ExactTextureRule{});
   CHECK(layout->exact_texture_rules[1] == rex::xenos::ExactTextureRule{{5}, {0, 31}, true});

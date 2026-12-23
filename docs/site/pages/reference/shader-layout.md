@@ -16,8 +16,7 @@ Every key is optional. A key that is missing keeps its reference value, and a ke
 
 | Key | Default | Meaning |
 |---|---|---|
-| `header` | `rexglue_shader.hlsli` | The header of the emitted shaders. The default is the reference header, which the command serves as [three files](#names-the-header-provides). A project header includes the reference header or defines the names the emitted files use. |
-| `exact_arithmetic` | `false` | Selects the [console arithmetic](#arithmetic) in pixel shaders. Without it, a pixel shader computes with host float operations, which take fewer instructions. Vertex shaders and texture fetches use the console arithmetic with both values. |
+| `header` | `rexglue_shader.hlsli` | The header of the emitted shaders. The default is the reference header, which the command serves as [several files](#names-the-header-provides). A project header includes the reference header or defines the names the emitted files use. |
 | `trim_output` | `true` | Leaves out registers and components nothing reads, constants nothing uses and the temporaries of an instruction that writes one value. The shader computes the same values. `false` emits every instruction as the hardware executes it, for comparing outputs. |
 | `bool_macro` | `BOOL_BIT` | The macro that tests a bool constant by its index in the unified file of 256 bools. Vertex bools are 0 to 127 and pixel bools 128 to 255. |
 | `loop_constant_expression` | empty | The `int4` expression for a loop constant the shader does not define as a literal. `{index}` is replaced by the register index. When empty, a shader that reads such a loop constant is refused. [Shared Constants](#shared-constants) states how an expression reads an array of the shared block. |
@@ -27,6 +26,41 @@ Every key is optional. A key that is missing keeps its reference value, and a ke
 | `shared_push_member`, `shared_block_name`, `shared_cbuffer_register` | `SharedConstants`, `SharedConstants`, `b2, space4` | Where the constants shared by both stages live, which is the push constant member on Vulkan and the block name and register on Direct3D 12. |
 | `descriptor_table_bytes` | `64` | The size in bytes of one table of texture or sampler indexes in the shared block, a multiple of 16 of at least 16. Each fetch constant has one index of 4 bytes in each table. |
 | `texture_class_limit` | `4` | The highest number of [texture classes](#texture-classes) that one fetch constant of one shader gets functions for. |
+
+### Accuracy
+
+The `[accuracy]` table selects between fast shaders and shaders with the results of the console. Each key takes `"fast"`, the default, or `"exact"`. Any other value is an error.
+
+```toml
+[accuracy]
+vertex_math = "fast"
+pixel_math = "fast"
+textures = "fast"
+```
+
+| Key | Meaning |
+|---|---|
+| `vertex_math` | The [arithmetic](#arithmetic) of vertex shaders. |
+| `pixel_math` | The [arithmetic](#arithmetic) of pixel shaders. |
+| `textures` | How the shaders read textures. With `"fast"`, they use samplers of the host. With `"exact"`, they compute the texel, the filters and the mip level as the console does. See [Host Textures](host-textures.md). |
+
+Exact shaders have many more instructions than fast ones. Changing a value translates and compiles the shaders again.
+
+An `[[exact_texture]]` table makes the listed slots exact while `textures` is `"fast"`:
+
+```toml
+[[exact_texture]]
+shaders = ["0x00112233AABBCCDD"]
+slots = [0, 3]
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `shaders` | every shader | The hashes of the shaders the rule applies to, as for [`[[compare_fetch]]`](#compare-fetch). |
+| `slots` | every fetch constant | The fetch constants the rule applies to, from 0 to 31. |
+| `allow_unused` | `false` | Accepts a run in which no shader reads a texture of the rule. |
+
+### Constants of Each Stage
 
 The float constants of each stage use a table of three keys:
 
@@ -46,7 +80,7 @@ Each stage has a file of 256 float constants, and the host buffer of each stage 
 
 ## Shared Constants
 
-The shared block holds the values that both stages read. It starts with four tables of `descriptor_table_bytes` each. The first three hold the indexes of the 2D, the 3D and stacked, and the cube [texture views](host-textures.md). The fourth holds sampler indexes for a project header that uses host samplers. The reference header does not read it. The `[[shared_constant]]` entries place the other values after the tables:
+The shared block holds the values that both stages read. It starts with four tables of `descriptor_table_bytes` each. The first three hold the indexes of the 2D, the 3D and stacked, and the cube [texture views](host-textures.md). The fourth holds the indexes of the [samplers](host-textures.md#samplers-of-fast-slots). An exact slot reads its view index from `g_ExactTextureIndexes` instead. The `[[shared_constant]]` entries place the other values after the tables:
 
 ```toml
 [[shared_constant]]
@@ -83,8 +117,9 @@ The reference table holds these values:
 | `g_PointSize` | `uint` | 704 | single value |
 | `g_PointSizeMin` | `uint` | 708 | single value |
 | `g_PointSizeMax` | `uint` | 712 | single value |
+| `g_ExactTextureIndexes` | `uint4` | 720 | 12 |
 
-A table in the file replaces the whole reference table. The reference header reads `g_BooleansArray`, `g_AlphaTestReference` and `g_AlphaTestFunction`. A vertex shader with `half_pixel_offset` reads `g_HalfPixelOffset`, and a vertex shader that uses r0, fetches a vertex or runs with `trim_output = false` reads the three [vertex index](#vertex-index) values. Every vertex shader reads `g_PointSize`, and one that writes a point size reads `g_PointSizeMin` and `g_PointSizeMax`. See [Point Size](#point-size). A shader with a texture instruction that takes a fetch constant reads `g_TextureFetchConstants`, which holds the six words of each texture fetch constant in register order, words 6n to 6n + 5 for fetch constant n. The host copies them from the fetch constant registers of the draw. The command refuses a shader that reads a value the table lacks.
+A table in the file replaces the whole reference table. The reference header reads `g_BooleansArray`, `g_AlphaTestReference` and `g_AlphaTestFunction`. A vertex shader with `half_pixel_offset` reads `g_HalfPixelOffset`, and a vertex shader that uses r0, fetches a vertex or runs with `trim_output = false` reads the three [vertex index](#vertex-index) values. Every vertex shader reads `g_PointSize`, and one that writes a point size reads `g_PointSizeMin` and `g_PointSizeMax`. See [Point Size](#point-size). A shader with a texture instruction that takes a fetch constant reads `g_TextureFetchConstants`, which holds the six words of each texture fetch constant in register order, words 6n to 6n + 5 for fetch constant n. The host copies them from the fetch constant registers of the draw. A shader with an [exact slot](#accuracy) reads `g_ExactTextureIndexes`. The command refuses a shader that reads a value the table lacks.
 
 The command refuses a table with an entry that
 
@@ -289,7 +324,7 @@ function = "shadowCompare({texture}, {uv}, {ref})"
 |---|---|---|
 | `shaders` | required | The hashes of the shaders the rule applies to, in hexadecimal as `shadergen info` prints them, with or without `0x`. |
 | `register` | required | The index of the temporary register the texture fetch writes, as `shadergen disasm` prints it, such as 1 for `r1`. |
-| `function` | required | The expression of one compare, with a float result. `{texture}` is the index of the fetched view in `g_Texture2DDescriptorHeap`, whose texels are [unsigned integers](host-textures.md), `{uv}` the coordinate of the fetch as a `float2`, and `{ref}` the component of the other operand. |
+| `function` | required | The expression of one compare, with a float result. `{texture}` is the index of the fetched view in `g_Texture2DDescriptorHeap`, or in `g_ExactTexture2DDescriptorHeap` for an [exact slot](host-textures.md#exact-slots), `{uv}` the coordinate of the fetch as a `float2`, and `{ref}` the component of the other operand. |
 | `allow_unused` | `false` | Accepts a run in which the rule rewrites nothing. |
 
 Two rules for the same register that list the same shader are an error.
@@ -310,7 +345,7 @@ A compare of one tap in the fifth sample reads:
 ```hlsl
 compareUV0[4] = r0.xy;
 {
-	rexGradients fetchGradients = rexGetQuadGradients(asuint(float3(r0.xy, 0.0)), iPos.xy, false);
+	rexGradients fetchGradients = rexGetHostGradients(float3(r0.xy, 0.0));
 	r1.x = tfetch2D(ShadowMap_Texture2DDescriptorIndex, ShadowMap_SamplerDescriptorIndex, REX_TEXTURE_FETCH(0), r0.xy, false, uint2(0u, 0u), uint4(3u, 3u, 3u, 7u), true, fetchGradients, false, 0u, 0u).x;
 }
 ...
@@ -398,7 +433,7 @@ The hashes and registers a rule needs come from `shadergen info` and `shadergen 
 
 ## Texture Classes
 
-A texture fetch reads its format, filters and clamp modes from the fetch constant while the shader runs. A `[[texture_class]]` table adds a function for one set of these properties to the shaders. A texture with the properties is fetched with that function, which takes fewer instructions. Every other texture uses the general function. The results are the same bit for bit.
+Texture classes apply to [exact slots](#accuracy) alone. A fetch from such a slot reads its format, filters and clamp modes from the fetch constant while the shader runs. A `[[texture_class]]` table adds a function for one set of these properties to the shaders. A texture with the properties is fetched with that function, which takes fewer instructions. Every other texture uses the general function. The results are the same bit for bit.
 
 ```toml
 texture_class_limit = 4
@@ -441,15 +476,16 @@ A shader compares the classes of a fetch constant in the order of the file. Each
 
 ## Names the Header Provides
 
-The reference header is three files:
+The reference header has these files:
 
 | File | Content |
 |---|---|
 | `rexglue_shader_arithmetic.hlsli` | The constants, the alpha test and the arithmetic functions |
-| `rexglue_shader_texture.hlsli` | The descriptor heaps and the texture functions |
-| `rexglue_shader.hlsli` | Includes the other two |
+| `rexglue_shader_texture.hlsli` | The descriptor heaps and the texture functions of fast slots, and the functions that read no texture |
+| `rexglue_shader_exact_texture.hlsli` | The descriptor heaps and the texture functions of exact slots |
+| `rexglue_shader.hlsli` | Includes the others |
 
-With the default `header`, a shader without texture instructions includes the arithmetic file alone and compiles faster. A project header can include the arithmetic file and define the names of the texture file itself, to fetch textures with host samplers.
+With the default `header`, a shader includes only the files it needs. A project header can include the arithmetic file and define the names of the texture files itself.
 
 The emitted files rely on these names of the arithmetic file:
 
@@ -474,21 +510,23 @@ The emitted files rely on these names of the arithmetic file:
 A shader with texture instructions relies on these names too:
 
 - `REX_TEXTURE_FETCH(slot)`, which loads the six words of a texture fetch constant.
-- `tfetch1D`, `tfetch2D`, `tfetch3D` and `tfetchCube`, which take the texture index, the sampler index, the fetch constant, the coordinate and the fields of the instruction.
+- `tfetch1D`, `tfetch2D`, `tfetch3D` and `tfetchCube` for fast slots, which take the texture index, the sampler index, the fetch constant, the coordinate and the fields of the instruction.
+- `tfetch1DExact`, `tfetch2DExact`, `tfetch3DExact` and `tfetchCubeExact` for exact slots, which take the same arguments.
 - `getWeights1D`, `getWeights2D`, `getWeights3D` and `getWeightsCube`, which take the same arguments without the two indexes.
-- `getCompTexLOD1D`, `getCompTexLOD2D`, `getCompTexLOD3D` and `getCompTexLODCube`.
+- `getCompTexLOD1D`, `getCompTexLOD2D`, `getCompTexLOD3D` and `getCompTexLODCube` for fast slots, and the same names with `Exact` at the end for exact slots.
+- `rexGetHostWeightsCoordinate1D`, `rexGetHostWeightsCoordinate2D`, `rexGetHostWeightsCoordinate3D` and `rexGetHostWeightsCoordinateCube`, which return the coordinate that `getWeights` takes for a fast slot.
 - `getGradients`.
-- The type `rexGradients`, which holds the gradients for a [texture LOD](#texture-lod), and the functions `rexGetQuadGradients` and `rexMakeGradients`, which return one.
+- The type `rexGradients`, which holds the gradients for a [texture LOD](#texture-lod), and the functions `rexGetQuadGradients`, `rexGetHostGradients`, `rexGetHostCubeGradients` and `rexMakeGradients`, which return one.
 
-A header that defines the macro `REX_TEXTURE_CLASSES` and the function `rexFetchAnyClass`, as the reference header does, turns the [texture classes](#texture-classes) on. With a header without the macro every fetch calls `tfetch2D`.
+A header that defines the macro `REX_TEXTURE_CLASSES` and the function `rexFetchAnyClass`, as the reference header does, turns the [texture classes](#texture-classes) on. With a header without the macro every 2D fetch from an exact slot calls `tfetch2DExact`.
 
-The 3D functions read stacked and 3D textures. A fetch whose instruction and fetch constant have different dimensions returns 0. The texture functions sample with integer steps, and no host sampler takes part. [Host Textures](host-textures.md) documents the views they read.
+The 3D functions read stacked and 3D textures. A fetch whose instruction and fetch constant have different dimensions returns 0. [Host Textures](host-textures.md) documents the views and the samplers they read.
 
 A shader of a project can call the texture functions. The texture index must be the same for every vertex or pixel of a draw.
 
 ## Arithmetic
 
-Every vertex shader computes as the console does, and so does a pixel shader with `exact_arithmetic`:
+The [`vertex_math` and `pixel_math`](#accuracy) keys select the arithmetic of each stage. With `"exact"`, a shader computes as the console does:
 
 - Sums, products, dot products, `frc`, `dst` and the set predicate operations give the result of the console bit for bit.
 - Compares, `max`, `min` and `max4` read a denormal operand as zero. `max4` with a NaN operand selects the component that the console selects.
@@ -496,7 +534,11 @@ Every vertex shader computes as the console does, and so does a pixel shader wit
 - A saturated NaN stays a NaN.
 - `rcp`, `rsq`, `sqrt`, `log` and `exp` give the result of the console for zeros, infinities, NaNs and powers of two. Other results come from the host and can differ in the last bits.
 
-A pixel shader without the key uses the host operations of the run-time translators. The following rules apply with both values:
+With `"fast"`, a shader computes with the float operations of the host, and its results differ from the console in rounding and for denormals. Two vertex shaders that compute the position in the same steps give the same position, which a second pass over a surface needs for its depth test. The position of a vertex shader that reads a texture for it can differ between shaders.
+
+The following rules apply with both values:
+
+- A product with a factor of zero is zero, for an infinity and a NaN too.
 
 - A scalar operation under a predicate that fails writes the previous scalar, and a saturated scalar operation writes the saturated value to it.
 - `mulsc`, `addsc` and `subsc` read the register for both operands when the constant and the register use the same component.
@@ -513,7 +555,7 @@ A loop runs the count held in the low byte of its loop constant. The second byte
 
 ## Texture LOD
 
-The shader computes the LOD of a texture fetch in the steps of the console. The LOD is the sum of the parts that the instruction selects:
+A fetch from an [exact slot](#accuracy) computes its LOD in the steps of the console. A fetch from a fast slot uses the same parts, and the host computes the LOD of the gradients. The LOD is the sum of the parts that the instruction selects:
 
 | Part | Used by |
 |---|---|
@@ -523,7 +565,7 @@ The shader computes the LOD of a texture fetch in the steps of the console. The 
 | The LOD bias of the instruction | Every fetch |
 | The LOD bias of the fetch constant | Every fetch |
 
-The mip level limits of the fetch constant and the level count of the host view then limit the LOD. The clamp modes come from the fetch constant. Each filter and the anisotropy come from the instruction when it sets them, and from the fetch constant otherwise.
+The mip level limits of the fetch constant and the level count of the host view then limit the LOD. For an exact slot, each filter and the anisotropy come from the instruction when it sets them, and from the fetch constant otherwise. For a fast slot they come from the [sampler](host-textures.md#samplers-of-fast-slots).
 
 - `setTexLOD` writes the LOD register, and `setGradientH` and `setGradientV` write the gradient registers. Each register keeps its value until the end of the vertex or pixel. The LOD register starts at 0 and the gradient registers at 131008.
 - A vertex shader has no neighboring pixels. The gradients of its fetches with `UseComputedLOD` are 0 unless the instruction uses the gradient registers.
@@ -531,7 +573,7 @@ The mip level limits of the fetch constant and the level count of the host view 
 
 ## Host Requirements
 
-On Vulkan the shaders read the stage constants and the shared block through the 64 bit addresses in `g_PushConstants`, and index the descriptor heaps with indexes from the shared block. The device needs the buffer device address, descriptor indexing and 64 bit shader integer (`shaderInt64`) features, with runtime descriptor arrays in three descriptor sets. On Direct3D 12 the shaders index the descriptor heaps as unbounded tables in spaces 0, 1, 2 and 4. [Host Textures](host-textures.md#descriptor-tables) lists the tables.
+On Vulkan the shaders read the stage constants and the shared block through the 64 bit addresses in `g_PushConstants`, and index the descriptor heaps with indexes from the shared block. The device needs the buffer device address, descriptor indexing and 64 bit shader integer (`shaderInt64`) features, with runtime descriptor arrays. On Direct3D 12 the shaders index the descriptor heaps as unbounded tables. [Host Textures](host-textures.md) lists the heaps of fast and exact slots with their sets and spaces.
 
 ## What the Back End Does Not Translate
 
@@ -542,6 +584,9 @@ The command refuses a shader that uses
 - `getBCF`, `getGradients` in a vertex shader, or `getCompTexLOD` without `UseComputedLOD`
 - a texture fetch from a fetch constant past the end of the descriptor tables, 16 and above with the default `descriptor_table_bytes`
 - a texture fetch when the table has no `g_TextureFetchConstants` entry, or from a fetch constant past its rows
+- a filter or an anisotropy that an instruction sets for a [fast slot](host-textures.md#samplers-of-fast-slots)
+- `getCompTexLOD` from a fast slot in a vertex shader or with `UseRegisterGradients`
+- a texture fetch from an exact slot when the table has no `g_ExactTextureIndexes` entry, or from a fetch constant past its rows
 - a loop constant with no literal and no `loop_constant_expression`
 - a write to the edge flag or kill vertex export
 - a mini vertex fetch that reads outside the dwords its full fetch reads

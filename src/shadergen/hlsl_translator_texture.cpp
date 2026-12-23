@@ -397,7 +397,7 @@ bool HLSLShaderTranslator::AppliesToSlot(std::span<const u64> shaders, std::span
 }
 
 bool HLSLShaderTranslator::IsExactSlot(u32 slot) const {
-  return layout_.exact_textures ||
+  return layout_.accuracy.textures == xenos::Accuracy::kExact ||
          std::ranges::any_of(layout_.exact_texture_rules, [&](const xenos::ExactTextureRule& rule) {
            return AppliesToSlot(rule.shaders, rule.slots, slot);
          });

@@ -21,6 +21,7 @@
 #include <rex/platform.h>
 #include <rex/types.h>
 
+#include "gpu/test_layout.h"
 #include "gpu/hlsl_device.h"
 #include "gpu/hlsl_view_read.h"
 
@@ -53,8 +54,8 @@ ShaderBindingLayout MakeShortLayout() {
 
 /** The reference layout with the arithmetic in which a mov is a select. */
 ShaderBindingLayout MakeExactLayout() {
-  ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
-  layout.exact_arithmetic = true;
+  ShaderBindingLayout layout = shader_test::MakeTestLayout();
+  layout.accuracy.pixel_math = rex::xenos::Accuracy::kExact;
   return layout;
 }
 

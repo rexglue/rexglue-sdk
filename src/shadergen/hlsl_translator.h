@@ -39,7 +39,7 @@ namespace rex::gpu {
  * of the stamp of a manifest build, which builds the shader cache again when the stamp holds
  * another number. A change to the emitted text or to the reference header raises it.
  */
-inline constexpr u32 kHLSLTranslatorRevision = 13;
+inline constexpr u32 kHLSLTranslatorRevision = 14;
 
 /**
  * Translates a compiled shader to HLSL text for DXC. The translator knows what the shader does and
@@ -81,7 +81,9 @@ inline constexpr u32 kHLSLTranslatorRevision = 13;
  *   the texture and the sampler descriptor index, the fetch constant, the coordinate and whether it
  *   counts texels. A shader calls `rexGetHostGradients` or `rexGetHostCubeGradients` for the
  *   gradients of a fetch, and `rexGetHostWeightsCoordinate1D`, `2D`, `3D` or `Cube` for the
- *   coordinate of getWeights.
+ *   coordinate of getWeights. The host view of such a slot starts at level 0, and its host sampler
+ *   holds the lowest mip limit of the fetch constant as its MinLOD and the highest as its MaxLOD.
+ *   The functions pass a level without these limits.
  * - The functions `getWeights1D`, `getWeights2D`, `getWeights3D`, `getWeightsCube` and
  *   `getGradients`. All these functions take the `rexTextureFetch` of the fetch constant that
  *   `REX_TEXTURE_FETCH(slot)` loads and the fields of the instruction as literals. The 3D
@@ -98,8 +100,8 @@ inline constexpr u32 kHLSLTranslatorRevision = 13;
  *   `rexSqrtBits`, `rexLogBits`, `rexExpBits`, `rexLimitInfinityBits`,
  *   `rexLimitNegativeInfinityBits` and `rexZeroInfinityBits`, which take and return float bits,
  *   `rexFlush`, `rexSaturate`, and `rexPointSizeEighths`, which takes the float bits of a point
- *   size and its limits in 1/8 pixel. The stage, the vertex formats, `exact_arithmetic` and
- *   `exact_vertex_arithmetic` select which of them a shader calls.
+ *   size and its limits in 1/8 pixel. The stage, the vertex formats and the `accuracy` of the
+ *   layout select which of them a shader calls.
  *
  * A vertex shader starts with the vertex index of the console in component x of register 0, as a
  * float. The index is `SV_VertexID` plus `g_VertexIndexOffset`, cut to 24 bits and limited to the
@@ -127,9 +129,9 @@ inline constexpr u32 kHLSLTranslatorRevision = 13;
  * constant buffer of its stage as one array of 256 registers. A pixel shader with such a read is
  * refused when the vertex and pixel constant buffers have the same register.
  *
- * The slots of `exact_texture_rules` are exact, and every slot is exact with `exact_textures`. A
- * slot that is not exact is read with a host sampler, and a shader is refused when an instruction
- * of such a slot sets a filter or the anisotropy.
+ * The slots of `exact_texture_rules` are exact, and every slot is exact with exact
+ * `accuracy.textures`. A slot that is not exact is read with a host sampler, and a shader is
+ * refused when an instruction of such a slot sets a filter or the anisotropy.
  *
  * A texture fetch passes every part of its LOD to the header. A pixel shader fetch with the
  * computed LOD passes the gradients of its coordinate between the pixels of a quad, computed before
@@ -583,8 +585,8 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   const xenos::ShaderBindingLayout& layout_;
   bool is_pixel_ = false;
   /**
-   * The arithmetic is the one of the console, in a pixel shader with `exact_arithmetic` and in a
-   * vertex shader with `exact_vertex_arithmetic`. Any other shader takes the run-time forms.
+   * The arithmetic is the one of the console, as `accuracy.pixel_math` or `accuracy.vertex_math`
+   * selects for the stage. Any other shader takes the run-time forms.
    */
   bool is_exact_ = false;
   u64 hash_ = 0;

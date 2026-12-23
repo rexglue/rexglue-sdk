@@ -721,7 +721,8 @@ void HLSLShaderTranslator::EndInstructionPredicate(bool is_predicated) {
 
 void HLSLShaderTranslator::StartTranslation() {
   is_pixel_ = IsPixelShader();
-  is_exact_ = is_pixel_ ? layout_.exact_arithmetic : layout_.exact_vertex_arithmetic;
+  is_exact_ = (is_pixel_ ? layout_.accuracy.pixel_math : layout_.accuracy.vertex_math) ==
+              xenos::Accuracy::kExact;
   hash_ = container_.GetHash();
 
   const auto lists_shader = [this](const std::vector<u64>& shaders) {
@@ -809,7 +810,7 @@ std::string HLSLShaderTranslator::BuildFile() {
   };
 
   add(std::format("// {} shader hash=0x{:016X} arithmetic={}", is_pixel_ ? "pixel" : "vertex",
-                  hash_, is_exact_ ? "exact" : "plain"));
+                  hash_, is_exact_ ? "exact" : "fast"));
   // A shader with no call of a texture function reads nothing of the texture files, and one with
   // no exact slot reads nothing of the exact file, the largest one.
   std::string_view header = layout_.header;

@@ -141,7 +141,7 @@ std::string FormatBits(const Bits4& bits) {
 }
 
 /**
- * Runs a program as plain emitted HLSL. On Direct3D 12 it runs the program through the run-time
+ * Runs a program as fast emitted HLSL. On Direct3D 12 it runs the program through the run-time
  * translator too and checks that the results are equal.
  */
 std::vector<Bits4> RunFlow(HLSLStageRunner& runner, const Program& program,
