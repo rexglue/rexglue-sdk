@@ -244,6 +244,7 @@ Leave these at the default. Change one only to test whether it removes a renderi
 | `gpu.xenos.exact_write_invalidation` | `bool` | `false` | requires restart | Invalidate only the pages a CPU write touches, instead of widening up to the nearest GPU written pages within 64 pages. Fewer texture reloads and uploads, more write faults. |
 | `gpu.xenos.occlusion_query_enable` | `bool` | `true` |  | Handle occlusion queries on the host. |
 | `gpu.xenos.native_2x_msaa` | `bool` | `true` |  | Use native 2x MSAA. |
+| `gpu.xenos.vertex_math` | `string` | `"fast"` | requires restart | How vertex shaders calculate sums, products and compares, `fast` or `exact`. With `fast`, results differ from the console in rounding. With `exact`, they match the console, and vertex shaders have many more instructions. Applies to both drivers. |
 | `gpu.xenos.depth_float24_round` | `bool` | `false` |  | Round float24 depth values. |
 | `gpu.xenos.depth_float24_convert_in_pixel_shader` | `bool` | `false` |  | Convert float24 depth in the pixel shader. |
 | `gpu.xenos.depth_transfer_not_equal_test` | `bool` | `true` |  | Use the not equal test for depth transfer. |

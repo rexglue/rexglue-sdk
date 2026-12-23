@@ -167,6 +167,7 @@ DXBCOptions PipelineCache::GetDXBCOptions() const {
   options.fuzzy_alpha_epsilon = settings.use_fuzzy_alpha_epsilon.Get();
   options.scaled_texture_offsets =
       command_processor_.GetXenosSettings().draw_resolution_scaled_texture_offsets.Get();
+  options.vertex_math = ParseMathAccuracy(command_processor_.GetXenosSettings().vertex_math.Get());
   return options;
 }
 
@@ -347,7 +348,8 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
   // 'DXRO' or 'DXRT'.
   const u32 pipeline_storage_magic_api = edram_rov_used ? 0x4F525844 : 0x54525844;
   const u32 pipeline_storage_version = pipeline_storage::CombineVersions(
-      PipelineDescription::kVersion, DXBCShaderTranslator::Modification::kVersion);
+      PipelineDescription::kVersion, DXBCShaderTranslator::Modification::kVersion,
+      ParseMathAccuracy(command_processor_.GetXenosSettings().vertex_math.Get()));
   struct {
     u32 magic;
     u32 magic_api;

@@ -43,7 +43,7 @@ void DXBCShaderTranslator::KillPixel(bool condition, const dxbc::Src& condition_
 
 void DXBCShaderTranslator::EmitALUAdd(const dxbc::Dest& dest, const dxbc::Src& a,
                                       const dxbc::Src& b) {
-  if (!IsVertexShader()) {
+  if (!UsesExactVertexMath()) {
     a_.OpAdd(dest, a, b);
     return;
   }
@@ -53,7 +53,7 @@ void DXBCShaderTranslator::EmitALUAdd(const dxbc::Dest& dest, const dxbc::Src& a
 
 void DXBCShaderTranslator::EmitALUMultiply(const dxbc::Dest& dest, const dxbc::Src& a,
                                            const dxbc::Src& b) {
-  if (!IsVertexShader()) {
+  if (!UsesExactVertexMath()) {
     a_.OpMul(dest, a, b);
     return;
   }
@@ -63,7 +63,7 @@ void DXBCShaderTranslator::EmitALUMultiply(const dxbc::Dest& dest, const dxbc::S
 
 dxbc::Src DXBCShaderTranslator::ALUFlushCompareOperand(ALUCodeEmitter& emitter,
                                                        const dxbc::Src& operand) {
-  if (!FlushCompareOperands() || operand.type == dxbc::OperandType::kImmediate32) {
+  if (!UsesExactVertexMath() || operand.type == dxbc::OperandType::kImmediate32) {
     return operand;
   }
   return alu::FlushCodeEmitter(emitter).Flush(emitter.Bits(operand));
@@ -112,7 +112,7 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
       break;
     case AluVectorOpcode::kMul:
     case AluVectorOpcode::kMad: {
-      if (IsVertexShader() && instr.vector_opcode == AluVectorOpcode::kMad) {
+      if (UsesExactVertexMath() && instr.vector_opcode == AluVectorOpcode::kMad) {
         ALUCodeEmitter emitter(*this, used_result_components);
         a_.OpMov(per_component_dest, alu::SumCodeEmitter(emitter).MultiplyAdd(
                                          emitter.Bits(operands[0]), emitter.Bits(operands[1]),
@@ -238,7 +238,7 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
         component_count = 4;
       }
       result_swizzle = dxbc::Src::kXXXX;
-      if (IsVertexShader()) {
+      if (UsesExactVertexMath()) {
         ALUCodeEmitter emitter(*this, 0);
         std::array<dxbc::Src, 4> operand_bits[2] = {
             {dxbc::Src::LU(0), dxbc::Src::LU(0), dxbc::Src::LU(0), dxbc::Src::LU(0)},

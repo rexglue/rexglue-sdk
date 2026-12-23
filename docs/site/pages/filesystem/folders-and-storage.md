@@ -102,7 +102,7 @@ When the game opens a content package, XAM mounts it in the filesystem and links
 
 ## Shader Cache
 
-The Xenos graphics drivers store the guest shaders and the pipeline descriptions that a game used under `app.cache_root`, one set of files per title ID. At the next start the driver translates them again from these files. With an empty `app.cache_root`, or with `gpu.xenos.store_shaders` off, nothing is stored.
+The Xenos graphics drivers store the guest shaders and the pipeline descriptions that a game used under `app.cache_root`, one set of files per title ID. At the next start the driver translates them again from these files. The first start after a change of [`gpu.xenos.vertex_math`](../reference/cvars.md#gpuxenos) removes the stored pipeline descriptions of a game, and the driver stores new ones. With an empty `app.cache_root`, or with `gpu.xenos.store_shaders` off, nothing is stored.
 
 | Item | Path under `app.cache_root` |
 |---|---|

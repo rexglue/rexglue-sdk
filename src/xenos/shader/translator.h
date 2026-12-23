@@ -14,6 +14,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <rex/types.h>
@@ -26,6 +27,17 @@
 #include <rex/string/text.h>
 
 namespace rex::gpu {
+
+/** How translated shaders compute what host math and samplers round unlike the console. */
+enum class MathAccuracy : u8 {
+  kFast,  /**< The host's math, with fewer instructions. */
+  kExact, /**< The console's results. */
+};
+
+/** Returns the value of a "fast" or "exact" setting, kExact for "exact" alone. */
+constexpr MathAccuracy ParseMathAccuracy(std::string_view value) {
+  return value == "exact" ? MathAccuracy::kExact : MathAccuracy::kFast;
+}
 
 class ShaderTranslator : public rex::NonCopyable {
  public:

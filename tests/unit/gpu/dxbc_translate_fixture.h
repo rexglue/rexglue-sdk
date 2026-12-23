@@ -41,6 +41,13 @@ namespace rex::test {
 /** Changes the default modification before the translation. */
 using DXBCModificationEdit = std::function<void(rex::gpu::DXBCShaderTranslator::Modification&)>;
 
+/** The default options with the console's results, which the tests expect. */
+inline rex::gpu::DXBCOptions ConsoleDXBCOptions() {
+  rex::gpu::DXBCOptions options;
+  options.vertex_math = rex::gpu::MathAccuracy::kExact;
+  return options;
+}
+
 /**
  * A DXBC translator with bindless resources, an analyzed shader and its translation with the
  * default modification, optionally edited, built once and translated many times.
@@ -52,7 +59,7 @@ class PreparedDXBC {
                rex::gpu::GraphicsProvider::GPUVendorID vendor =
                    rex::gpu::GraphicsProvider::GPUVendorID::kNvidia,
                const DXBCModificationEdit& edit = {}, rex::u32 draw_resolution_scale = 1)
-      : translator_(settings, rex::gpu::DXBCOptions{}, vendor, true, rov, false, true,
+      : translator_(settings, ConsoleDXBCOptions(), vendor, true, rov, false, true,
                     draw_resolution_scale, draw_resolution_scale),
         shader_(type, 1, ucode.data(), ucode.size(), std::endian::native) {
     rex::string::StringBuffer disassembly;

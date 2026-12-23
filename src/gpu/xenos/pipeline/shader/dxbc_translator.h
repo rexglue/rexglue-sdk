@@ -55,6 +55,7 @@ struct DXBCOptions {
   bool use_switch = true;
   bool fuzzy_alpha_epsilon = false;
   bool scaled_texture_offsets = true;
+  MathAccuracy vertex_math = MathAccuracy::kFast;
 };
 
 class DXBCShaderTranslator : public ShaderTranslator {
@@ -1276,15 +1277,17 @@ class DXBCShaderTranslator : public ShaderTranslator {
   /** Emits the shared ALU code steps into new system temps, see alu_precision_code.h. */
   class ALUCodeEmitter;
   /**
-   * Writes a guest ALU sum or product to dest. In vertex shaders it is cut toward zero as the
-   * console does, with the steps of alu_precision_code.h, and in pixel shaders it is the host's.
+   * Writes a guest ALU sum or product to dest. Where UsesExactVertexMath is true, it is cut toward
+   * zero as the console does, with the steps of alu_precision_code.h, else it is the host's.
    */
   void EmitALUAdd(const dxbc::Dest& dest, const dxbc::Src& a, const dxbc::Src& b);
   void EmitALUMultiply(const dxbc::Dest& dest, const dxbc::Src& a, const dxbc::Src& b);
-  /** True in vertex shaders. Pixel shaders keep the host compare. */
-  bool FlushCompareOperands() const { return IsVertexShader(); }
+  /** True in vertex shaders with the exact vertex_math option. */
+  bool UsesExactVertexMath() const {
+    return options_.vertex_math == MathAccuracy::kExact && IsVertexShader();
+  }
   /**
-   * Returns the value a compare reads for an operand. Where FlushCompareOperands is true, a
+   * Returns the value a compare reads for an operand. Where UsesExactVertexMath is true, a
    * denormal reads as a zero of its sign, as on the console, with the steps of alu_flush_code.h in
    * temps of the emitter. An immediate is returned unchanged.
    */

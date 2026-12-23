@@ -528,6 +528,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    */
   void SetScaledTextureOffsets(bool enabled) { scaled_texture_offsets_ = enabled; }
   bool IsScaledTextureOffsets() const { return scaled_texture_offsets_; }
+  /**
+   * With kExact, vertex shaders compute sums, products and compare operands as the console does,
+   * else as pixel shaders do. kFast by default.
+   */
+  void SetVertexMath(MathAccuracy accuracy) { vertex_math_ = accuracy; }
   static constexpr u32 GetSharedMemoryStorageBufferCountLog2(u32 max_storage_buffer_range) {
     if (max_storage_buffer_range >= 512 * 1024 * 1024) {
       return 0;
@@ -959,19 +964,21 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   /** Emits the shared ALU code steps, see alu_precision_code.h. */
   class ALUCodeEmitter;
   /**
-   * Guest ALU sums and products of floats or float vectors. In vertex shaders they are cut toward
-   * zero as the console does, with the steps of alu_precision_code.h, and in pixel shaders they are
-   * the host's.
+   * Guest ALU sums and products of floats or float vectors. Where UsesExactVertexMath is true,
+   * they are cut toward zero as the console does, with the steps of alu_precision_code.h, else they
+   * are the host's.
    */
   spv::Id ALUAdd(spv::Id a, spv::Id b);
   spv::Id ALUSubtract(spv::Id a, spv::Id b);
   spv::Id ALUMultiply(spv::Id a, spv::Id b);
-  /** Only in vertex shaders. */
+  /** Only where UsesExactVertexMath is true. */
   spv::Id ALUMultiplyAdd(spv::Id a, spv::Id b, spv::Id c);
-  /** True in vertex shaders. Pixel shaders keep the host compare. */
-  bool FlushCompareOperands() const { return IsVertexShader(); }
+  /** True in vertex shaders with SetVertexMath at kExact. */
+  bool UsesExactVertexMath() const {
+    return vertex_math_ == MathAccuracy::kExact && IsVertexShader();
+  }
   /**
-   * Returns the value a compare reads for a float or a float vector. Where FlushCompareOperands is
+   * Returns the value a compare reads for a float or a float vector. Where UsesExactVertexMath is
    * true, a denormal reads as a zero of its sign, as on the console, with the steps of
    * alu_flush_code.h. A constant is returned unchanged.
    */
@@ -1581,6 +1588,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id var_main_registers_;
   /** Set by SetScaledTextureOffsets. */
   bool scaled_texture_offsets_ = true;
+  /** Set by SetVertexMath. */
+  MathAccuracy vertex_math_ = MathAccuracy::kFast;
   spv::Id var_main_memexport_address_;
   spv::Id var_main_memexport_data_[xenos::ucode::kMaxMemExportElementCount];
   /** uint bit field of the eM# elements written by the invocation since the last memory write. */

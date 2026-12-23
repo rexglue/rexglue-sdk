@@ -25,6 +25,7 @@
 namespace {
 
 constexpr std::array<u32, 3> kHeader = {0x53504558, 1, 14};
+constexpr rex::gpu::MathAccuracy kExact = rex::gpu::MathAccuracy::kExact;
 
 /** Writes the header and the descriptions to a new storage file. */
 void WriteStorage(std::fstream& file, const std::filesystem::path& path,
@@ -75,26 +76,35 @@ REX_TEST_CASE("Rewriting pipeline storage with no descriptions leaves only the h
 
 REX_TEST_CASE("A shader modification bump changes the pipeline storage version", "[gpu]") {
   using rex::gpu::pipeline_storage::CombineVersions;
-  CHECK(CombineVersions(0x20261208, 15) != CombineVersions(0x20261208, 14));
+  CHECK(CombineVersions(0x20261208, 15, kExact) != CombineVersions(0x20261208, 14, kExact));
   constexpr u32 kModification = rex::gpu::SPIRVShaderTranslator::Modification::kVersion;
-  CHECK(CombineVersions(0x20261208, kModification + 1) !=
-        CombineVersions(0x20261208, kModification));
+  CHECK(CombineVersions(0x20261208, kModification + 1, kExact) !=
+        CombineVersions(0x20261208, kModification, kExact));
 }
 
 REX_TEST_CASE("A description bump up to the modification date changes the pipeline storage version",
               "[gpu]") {
   using rex::gpu::pipeline_storage::CombineVersions;
-  CHECK(CombineVersions(0x20261208, 0x20261208) != CombineVersions(0x20261207, 0x20261208));
+  CHECK(CombineVersions(0x20261208, 0x20261208, kExact) !=
+        CombineVersions(0x20261207, 0x20261208, kExact));
 }
 
 REX_TEST_CASE("A modification bump up to the description date changes the pipeline storage version",
               "[gpu]") {
   using rex::gpu::pipeline_storage::CombineVersions;
-  CHECK(CombineVersions(0x20261207, 0x20261207) != CombineVersions(0x20261207, 0x20261127));
+  CHECK(CombineVersions(0x20261207, 0x20261207, kExact) !=
+        CombineVersions(0x20261207, 0x20261127, kExact));
+}
+
+REX_TEST_CASE("Fast vertex math has its own pipeline storage version", "[gpu]") {
+  using rex::gpu::pipeline_storage::CombineVersions;
+  CHECK(CombineVersions(0x20261207, 0x20261208, kExact) == 0x404C240F);
+  CHECK(CombineVersions(0x20261207, 0x20261208, rex::gpu::MathAccuracy::kFast) == 0xC04C240F);
 }
 
 REX_TEST_CASE("Two dated pipeline storage versions do not wrap", "[gpu]") {
-  constexpr u32 kVersion = rex::gpu::pipeline_storage::CombineVersions(0x20261207, 0x20261208);
+  constexpr u32 kVersion =
+      rex::gpu::pipeline_storage::CombineVersions(0x20261207, 0x20261208, kExact);
   CHECK(kVersion == 0x404C240F);
   CHECK(kVersion > 0x20261207);
   CHECK(kVersion > 0x20261208);

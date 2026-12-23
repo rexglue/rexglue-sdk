@@ -89,12 +89,7 @@ std::vector<u32> CompareUcode(rex::xenos::ShaderType type) {
  * Counts the flushes of compare operands. A flush is an and with the exponent mask, its compare
  * with 0, an and with the sign bit and the select between the sign and the value.
  */
-u32 CountCompareFlushes(rex::xenos::ShaderType type) {
-  XenosOwner settings;
-  const rex::test::DXBCShaderStats stats = rex::test::WalkDXBCShader(
-      rex::test::TranslateDXBC(CompareUcode(type), type, false, settings));
-  REQUIRE(stats.found);
-  REQUIRE(stats.walked_dwords == stats.length_dwords);
+u32 CountCompareFlushes(const rex::test::DXBCShaderStats& stats) {
   const auto is = [&](size_t index, dxbc::Opcode opcode) {
     return stats.sequence[index] == u32{std::to_underlying(opcode)};
   };
@@ -110,11 +105,85 @@ u32 CountCompareFlushes(rex::xenos::ShaderType type) {
   return count;
 }
 
+u32 CountCompareFlushes(rex::xenos::ShaderType type) {
+  XenosOwner settings;
+  const rex::test::DXBCShaderStats stats = rex::test::WalkDXBCShader(
+      rex::test::TranslateDXBC(CompareUcode(type), type, false, settings));
+  REQUIRE(stats.found);
+  REQUIRE(stats.walked_dwords == stats.length_dwords);
+  return CountCompareFlushes(stats);
+}
+
 REX_TEST_CASE("DXBC vertex shader compares read flushed operands, pixel shader ones do not",
               "[gpu]") {
   // Both operands of sge and of max, and the operand of setp_eq.
   CHECK(CountCompareFlushes(rex::xenos::ShaderType::kVertex) == 5);
   CHECK(CountCompareFlushes(rex::xenos::ShaderType::kPixel) == 0);
+}
+
+constexpr rex::gpu::MathAccuracy kFast = rex::gpu::MathAccuracy::kFast;
+constexpr rex::gpu::MathAccuracy kExact = rex::gpu::MathAccuracy::kExact;
+
+/** 4 dp4 of r0 with c0 to c3 into r2, or max of r0 alone without the dp4, then to the position. */
+std::vector<u32> TransformUcode(bool dp4) {
+  return corpus::AssembleExecs({
+      corpus::Alu(dp4 ? Vector::kDp4 : Vector::kMax, 2, false, 0b0001, {0, true}, {0, !dp4},
+                  {0, true}),
+      corpus::Alu(dp4 ? Vector::kDp4 : Vector::kMax, 2, false, 0b0010, {0, true},
+                  {dp4 ? 1u : 0u, !dp4}, {0, true}),
+      corpus::Alu(dp4 ? Vector::kDp4 : Vector::kMax, 2, false, 0b0100, {0, true},
+                  {dp4 ? 2u : 0u, !dp4}, {0, true}),
+      corpus::Alu(dp4 ? Vector::kDp4 : Vector::kMax, 2, false, 0b1000, {0, true},
+                  {dp4 ? 3u : 0u, !dp4}, {0, true}),
+      corpus::Export(kPosition, 2),
+  });
+}
+
+rex::test::DXBCShaderStats TranslateVertex(const std::vector<u32>& ucode,
+                                           rex::gpu::MathAccuracy vertex_math) {
+  XenosOwner settings;
+  rex::test::PreparedDXBC prepared(ucode, rex::xenos::ShaderType::kVertex, false, settings);
+  rex::gpu::DXBCOptions options;
+  options.vertex_math = vertex_math;
+  prepared.Translator().SetOptions(options);
+  REQUIRE(prepared.Translate());
+  REQUIRE(prepared.IsValid());
+  rex::test::DXBCShaderStats stats = rex::test::WalkDXBCShader(prepared.Bytes());
+  REQUIRE(stats.found);
+  REQUIRE(stats.walked_dwords == stats.length_dwords);
+  return stats;
+}
+
+REX_TEST_CASE("The vertex_math setting is fast by default", "[gpu]") {
+  XenosOwner settings;
+  CHECK(settings.vertex_math.Get() == "fast");
+  CHECK(rex::gpu::DXBCOptions{}.vertex_math == kFast);
+}
+
+REX_TEST_CASE("DXBC 4 dp4 transform with fast vertex math is host float math", "[gpu]") {
+  const rex::test::DXBCShaderStats base = TranslateVertex(TransformUcode(false), kFast);
+  const rex::test::DXBCShaderStats off = TranslateVertex(TransformUcode(true), kFast);
+  const rex::test::DXBCShaderStats on = TranslateVertex(TransformUcode(true), kExact);
+  const auto added = [&base](const rex::test::DXBCShaderStats& stats, dxbc::Opcode opcode) {
+    return rex::test::CountOpcode(stats, opcode) - rex::test::CountOpcode(base, opcode);
+  };
+  // Per dp4, 4 products with a zero operand test each, and 3 sums.
+  CHECK(added(off, dxbc::Opcode::kMul) == 16);
+  CHECK(added(off, dxbc::Opcode::kAdd) == 12);
+  CHECK(added(off, dxbc::Opcode::kMin) == 16);
+  CHECK(added(off, dxbc::Opcode::kEq) == 16);
+  CHECK(added(off, dxbc::Opcode::kMovC) == 16);
+  CHECK(added(off, dxbc::Opcode::kUMul) == 0);
+  CHECK(added(on, dxbc::Opcode::kUMul) >= 16);
+  INFO("instructions, exact " << on.instruction_count << ", host " << off.instruction_count);
+  CHECK(on.instruction_count > off.instruction_count + 4 * 72);
+}
+
+REX_TEST_CASE("DXBC vertex shader compares read operands as they are with fast vertex math",
+              "[gpu]") {
+  const rex::test::DXBCShaderStats off =
+      TranslateVertex(CompareUcode(rex::xenos::ShaderType::kVertex), kFast);
+  CHECK(CountCompareFlushes(off) == 0);
 }
 
 }  // namespace

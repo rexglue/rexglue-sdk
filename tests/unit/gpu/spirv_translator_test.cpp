@@ -63,6 +63,7 @@ std::vector<u32> Translate(const rex::gpu::SPIRVShaderTranslator::Features& feat
   const bool native_2x = !edram_fragment_shader_interlock;
   rex::gpu::SPIRVShaderTranslator translator(features, native_2x, native_2x,
                                              edram_fragment_shader_interlock);
+  rex::test::SetMathAccuracy(translator);
   rex::gpu::SPIRVShader shader(type, 1, ucode.data(), ucode.size(), std::endian::native);
   rex::string::StringBuffer disassembly;
   shader.AnalyzeUcode(disassembly, "");

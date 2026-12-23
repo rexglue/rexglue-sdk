@@ -17,14 +17,19 @@
 #include <rex/platform/file.h>
 #include <rex/types.h>
 
+#include "xenos/shader/translator.h"
+
 namespace rex::gpu::pipeline_storage {
 
 /**
- * Storage file version from the pipeline description and shader modification versions. Both only
- * increase, so a bump of either changes the sum; two 0xYYYYMMDD dates cannot wrap.
+ * Storage file version from the pipeline description and shader modification versions and the
+ * gpu.xenos.vertex_math value. Both versions only increase, so a bump of either changes the sum.
+ * Two 0xYYYYMMDD dates cannot wrap or reach the top bit, which is set for kFast.
  */
-constexpr u32 CombineVersions(u32 description_version, u32 modification_version) {
-  return description_version + modification_version;
+constexpr u32 CombineVersions(u32 description_version, u32 modification_version,
+                              MathAccuracy vertex_math) {
+  return (description_version + modification_version) |
+         (vertex_math == MathAccuracy::kFast ? UINT32_C(0x80000000) : 0);
 }
 
 /**
