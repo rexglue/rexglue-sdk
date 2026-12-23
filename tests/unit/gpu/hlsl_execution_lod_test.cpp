@@ -1290,8 +1290,11 @@ void CheckClassShader(HLSLDevice& device, HLSLCompiler& compiler,
  * Fetches without a class function are left out.
  *
  * @param fetch_count The fetches of the batch with a class function.
+ * @param part The part of the classes to check, below `part_count`.
+ * @param part_count The parts that the test cases of the batch split its classes into.
  */
-void CheckClassFunctions(const FetchBatch& batch, size_t fetch_count) {
+void CheckClassFunctions(const FetchBatch& batch, size_t fetch_count, size_t part = 0,
+                         size_t part_count = 1) {
   constexpr size_t kFunctionsPerShader = 16;
   std::map<std::array<u32, 16>, std::vector<LODFetch>> by_class;
   size_t count = 0;
@@ -1303,6 +1306,8 @@ void CheckClassFunctions(const FetchBatch& batch, size_t fetch_count) {
     }
   }
   CHECK(count == fetch_count);
+  size_t index = 0;
+  std::erase_if(by_class, [&](const auto&) { return index++ % part_count != part; });
   ShaderBindingLayout layout = MakeLayout();
   layout.interpolators.push_back({ShaderUsage::kTexCoord, 1, false});
   HLSLDevice device(layout);
@@ -1980,15 +1985,44 @@ void main(uint id : SV_VertexID, out float4 oPos : SV_Position, out float4 oTexC
   CHECK(level_counts.size() > 3);
 }
 
-REX_TEST_CASE(
-    "T-LOD, T-BORDERSIZE and T-GAMMAFILT the class functions of the fetches equal the general "
-    "function",
-    "[gpu][hlsl][dxc]") {
+REX_TEST_CASE("T-LOD the class functions of the fetches equal the general function",
+              "[gpu][hlsl][dxc]") {
   FetchBatch batch;
   AddLODFetches(batch);
+  CheckClassFunctions(batch, 227);
+}
+
+namespace {
+
+/** Checks one of three parts of the classes of T-BORDERSIZE and T-GAMMAFILT. */
+void CheckBorderSizeAndGammaClasses(size_t part) {
+  FetchBatch batch;
   AddBorderSizeFetches(batch);
   AddGammaFetches(batch);
-  CheckClassFunctions(batch, 531);
+  CheckClassFunctions(batch, 304, part, 3);
+}
+
+}  // namespace
+
+REX_TEST_CASE(
+    "T-BORDERSIZE and T-GAMMAFILT the class functions of the fetches equal the general function in "
+    "the first part of the classes",
+    "[gpu][hlsl][dxc]") {
+  CheckBorderSizeAndGammaClasses(0);
+}
+
+REX_TEST_CASE(
+    "T-BORDERSIZE and T-GAMMAFILT the class functions of the fetches equal the general function in "
+    "the second part of the classes",
+    "[gpu][hlsl][dxc]") {
+  CheckBorderSizeAndGammaClasses(1);
+}
+
+REX_TEST_CASE(
+    "T-BORDERSIZE and T-GAMMAFILT the class functions of the fetches equal the general function in "
+    "the third part of the classes",
+    "[gpu][hlsl][dxc]") {
+  CheckBorderSizeAndGammaClasses(2);
 }
 
 REX_TEST_CASE(

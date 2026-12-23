@@ -66,7 +66,7 @@ void main(uint id : SV_VertexID, out float4 oPos : SV_Position)
 /**
  * The start of both pixel shaders. Constants 0 to 4 hold the fetch constant, the texture, the
  * register LOD, the class, the marks and the filters of the instruction. The constants from 5 on
- * hold the coordinates of the pixels of the tile.
+ * hold the coordinates of the pixels of the tile, and the last one the gradient registers.
  */
 constexpr const char* kPixelStart = R"(
 void main(float4 iPos : SV_Position, out float4 oC0 : SV_Target0)
@@ -79,6 +79,7 @@ void main(float4 iPos : SV_Position, out float4 oC0 : SV_Target0)
     uint pixel = (uint(iPos.y) & 7u) * 8u + (uint(iPos.x) & 7u);
     uint4 pair = readPixelConstant(5u + (pixel >> 1u));
     uint2 texCoord = (pixel & 1u) != 0u ? pair.zw : pair.xy;
+    uint4 gradientBits = readPixelConstant(37u);
     uint4 result = uint4(0u, 0u, 0u, 0u);
 )";
 
@@ -88,7 +89,7 @@ constexpr rex::test::TextureClassArguments kPixelArguments = {
     {"first.x", "first.y", "first.z", "first.w", "second.x", "second.y"},
     {"texCoord.x", "texCoord.y"},
     {"iPos.x", "iPos.y"},
-    {},
+    {"gradientBits.x", "gradientBits.y", "gradientBits.z", "gradientBits.w"},
     "second.w",
     "result"};
 
@@ -108,6 +109,10 @@ constexpr const char* kGeneralEnd = R"(
     bool hasComputedLOD = (third.y & 2u) != 0u;
     bool hasRegisterLOD = (third.y & 4u) != 0u;
     rexGradients gradients = rexGetQuadGradients(uint3(texCoord, 0u), iPos.xy, false);
+    if ((third.y & 8u) != 0u)
+    {
+        gradients = rexMakeGradients(uint3(gradientBits.xy, 0u), uint3(gradientBits.zw, 0u));
+    }
     if (last.z != 0u)
     {
         rexTextureLevel level = rexGetTextureLevel(
@@ -206,6 +211,25 @@ std::vector<ClassState> MakeClassStates() {
   return states;
 }
 
+/** The states of fetches with the gradients of registers. */
+std::vector<ClassState> MakeRegisterGradientStates() {
+  std::vector<ClassState> states = {
+      {.clamp_modes = {0, 0}, .form = {}},
+      {.clamp_modes = {2, 6}, .signs = {1, 0, 2, 3}, .trilinear_threshold = 1, .form = {}},
+      {.clamp_modes = {2, 2}, .mip_filter = 0, .form = {}},
+      {.clamp_modes = {1, 0}, .mip_filter = 2, .form = {}},
+      {.clamp_modes = {2, 2}, .swizzle = {2, 1, 0, 3}, .form = {}},
+  };
+  for (ClassState& state : states) {
+    state.form.has_register_gradients = true;
+  }
+  states[1].form.has_register_lod = true;
+  states[1].form.lod_bias = static_cast<u32>(-7);
+  states[2].form.is_unnormalized = true;
+  states[2].form.offset = {static_cast<u32>(-2), 3};
+  return states;
+}
+
 /** Sets the class fields of a state in a fetch constant. */
 void SetClassFields(std::array<u32, 6>& words, const ClassState& state) {
   SetFields(words, Fields(fetch::kTextureClampModeFields).first(2), state.clamp_modes);
@@ -266,6 +290,8 @@ struct Tile {
   u32 texture = 0;
   std::array<u32, 6> words = {};
   u32 register_lod = 0;
+  /** The float bits of the horizontal gradient of x and y, then of the vertical one. */
+  std::array<u32, 4> gradients = {};
   std::array<std::array<u32, 2>, kTilePixels> coordinates = {};
 };
 
@@ -313,6 +339,22 @@ void SetCoordinates(Tile& tile, u32 type, const std::array<u32, 2>& size, bool i
   }
 }
 
+/** The gradient registers of a tile, from a 64th of a texel to 32 texels and other numbers. */
+void SetGradients(Tile& tile, const std::array<u32, 2>& size, bool is_unnormalized,
+                  Random& random) {
+  constexpr std::array<u32, 6> kPatterns = {0x7F800000, 0xFFC00000, 0x00000001,
+                                            0x80000000, 0x47FFE000, 0x7F7FFFFF};
+  for (size_t i = 0; i < tile.gradients.size(); ++i) {
+    const f32 texels = static_cast<f32>(u32{1} << random.Below(12)) / 64.0f;
+    const f32 value = (random.Fraction() * 2.0f - 1.0f) * texels;
+    tile.gradients[i] =
+        std::bit_cast<u32>(is_unnormalized ? value : value / static_cast<f32>(size[i % 2]));
+    if (random.Below(16) == 0) {
+      tile.gradients[i] = kPatterns[random.Below(kPatterns.size())];
+    }
+  }
+}
+
 /** Tiles of every class with other data fields and coordinates in each. */
 std::vector<Tile> MakeTiles(std::span<const ClassState> states, Random& random) {
   constexpr u32 kTilesPerClass = 64;
@@ -346,6 +388,7 @@ std::vector<Tile> MakeTiles(std::span<const ClassState> states, Random& random) 
       }
       tile.register_lod = std::bit_cast<u32>(random.Fraction() * 8.0f - 2.0f);
       SetCoordinates(tile, (i / 2) % 4, size, states[class_index].form.is_unnormalized, random);
+      SetGradients(tile, size, states[class_index].form.is_unnormalized, random);
     }
   }
   return tiles;
@@ -378,7 +421,8 @@ std::vector<Bits4> RunTiles(HLSLDevice& device, std::span<const u8> vertex_shade
                               1.0f - static_cast<f32>(row) * kTile, kTile, 0.0f}};
     const u32 marks = static_cast<u32>(form.is_unnormalized) |
                       static_cast<u32>(form.has_computed_lod) << 1 |
-                      static_cast<u32>(form.has_register_lod) << 2;
+                      static_cast<u32>(form.has_register_lod) << 2 |
+                      static_cast<u32>(form.has_register_gradients) << 3;
     const std::array<u32, 6>& words = tile.words;
     draw.pixel_constants = {
         FromBits({words[0], words[1], words[2], words[3]}),
@@ -390,6 +434,7 @@ std::vector<Bits4> RunTiles(HLSLDevice& device, std::span<const u8> vertex_shade
       const std::array<u32, 2>& right = tile.coordinates[pixel + 1];
       draw.pixel_constants.push_back(FromBits({left[0], left[1], right[0], right[1]}));
     }
+    draw.pixel_constants.push_back(FromBits(tile.gradients));
   }
   const std::vector<Float4> target = device.RunPixels(run, kTargetSize, kTargetSize);
   std::vector<Bits4> pixels;
@@ -421,11 +466,8 @@ struct ClassCounts {
   size_t constant_tiles = 0;
 };
 
-}  // namespace
-
-REX_TEST_CASE("The class functions give the bits of the general function for generated states",
-              "[gpu][hlsl][dxc]") {
-  const std::vector<ClassState> states = MakeClassStates();
+/** Checks that the class functions of the states give the bits of the general function. */
+void CheckClassStates(const std::vector<ClassState>& states) {
   std::vector<TextureClass> classes;
   for (const ClassState& state : states) {
     TextureClass& texture_class = classes.emplace_back();
@@ -505,4 +547,16 @@ REX_TEST_CASE("The class functions give the bits of the general function for gen
     // The base map filter selects one level.
     CHECK((counts[i].computed_levels.size() > 3 || states[i].mip_filter == 2));
   }
+}
+
+}  // namespace
+
+REX_TEST_CASE("The class functions give the bits of the general function for generated states",
+              "[gpu][hlsl][dxc]") {
+  CheckClassStates(MakeClassStates());
+}
+
+REX_TEST_CASE("The class functions give the bits of the general function for register gradients",
+              "[gpu][hlsl][dxc]") {
+  CheckClassStates(MakeRegisterGradientStates());
 }

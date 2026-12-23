@@ -45,10 +45,15 @@ struct TextureClassArguments {
   std::string_view result;
 };
 
-/** Writes the statement that calls `rexFetchClass<index>`. */
+/**
+ * Writes the block that calls `rexFetchClass<index>`. The function writes to scalar variables,
+ * because SPIR-V takes no component of a vector as an out parameter.
+ */
 inline std::string RenderTextureClassCall(u32 index, const gpu::TextureFetchForm& form,
                                           const TextureClassArguments& arguments) {
-  std::string text = std::format("rexFetchClass{}({}", index, arguments.texture_index);
+  std::string text =
+      std::format("{{ uint classX = 0u, classY = 0u, classZ = 0u, classW = 0u; rexFetchClass{}({}",
+                  index, arguments.texture_index);
   const auto add = [&text](std::span<const std::string_view> values) {
     for (const std::string_view value : values) {
       text.append(", ").append(value);
@@ -68,10 +73,8 @@ inline std::string RenderTextureClassCall(u32 index, const gpu::TextureFetchForm
   if (form.has_register_lod) {
     add({&arguments.register_lod, 1});
   }
-  for (const char* component : {"x", "y", "z", "w"}) {
-    text += std::format(", {}.{}", arguments.result, component);
-  }
-  return text + ");";
+  text += ", classX, classY, classZ, classW";
+  return text + std::format("); {} = uint4(classX, classY, classZ, classW); }}", arguments.result);
 }
 
 /** Writes the functions `rexFetchClass0`, `rexFetchClass1` and the following ones of a list of
