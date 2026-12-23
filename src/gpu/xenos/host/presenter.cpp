@@ -21,7 +21,10 @@
 #include <rex/platform/perf.h>
 #include <rex/platform/thread.h>
 #if REX_PLATFORM_WIN32
+#include <chrono>
+
 #include <rex/utility.h>
+#include "gpu/xenos/host/ui_tick_pacing.h"
 #endif
 #include "gpu/xenos/host/present_policy.h"
 #include "gpu/xenos/host/presenter.h"
@@ -823,6 +826,7 @@ Microsoft::WRL::ComPtr<IDXGIOutput> Presenter::GetDXGIOutputForMonitor(IDXGIFact
 }
 
 void Presenter::DXGIUITickThread() {
+  UITickPacer pacer;
   std::unique_lock<std::mutex> dxgi_ui_tick_lock(dxgi_ui_tick_mutex_);
   while (true) {
     if (dxgi_ui_tick_thread_shutdown_) {
@@ -834,10 +838,13 @@ void Presenter::DXGIUITickThread() {
     }
     // Wait unlocked while holding an output reference, so subscribers can early out.
     bool wait_succeeded;
+    std::chrono::steady_clock::duration waited;
     {
       Microsoft::WRL::ComPtr<IDXGIOutput> dxgi_output = dxgi_ui_tick_output_;
       dxgi_ui_tick_lock.unlock();
+      const auto wait_start = std::chrono::steady_clock::now();
       wait_succeeded = SUCCEEDED(dxgi_output->WaitForVBlank());
+      waited = std::chrono::steady_clock::now() - wait_start;
     }
     dxgi_ui_tick_lock.lock();
     if (wait_succeeded) {
@@ -846,6 +853,13 @@ void Presenter::DXGIUITickThread() {
       dxgi_ui_tick_output_.Reset();
     }
     dxgi_ui_tick_signal_condition_.notify_all();
+    if (wait_succeeded) {
+      const auto sleep = pacer.OnWait(waited);
+      if (sleep > UITickPacer::Duration::zero()) {
+        dxgi_ui_tick_control_condition_.wait_for(
+            dxgi_ui_tick_lock, sleep, [&] { return !IsDXGIUITickWaitable(dxgi_ui_tick_lock); });
+      }
+    }
   }
 }
 #endif  // REX_PLATFORM_WIN32
