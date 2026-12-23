@@ -10,6 +10,7 @@
 #include <format>
 #include <iterator>
 #include <map>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -25,6 +26,9 @@
 #include "gpu/filter_records.h"
 #include "gpu/hlsl_execution.h"
 #include "gpu/lod_records.h"
+#include "gpu/texture_class_call.h"
+#include "shadergen/hlsl_texture_class.h"
+#include "xenos/shader/texture_fetch_field.h"
 #include "xenos/shader/texture_format_row.h"
 
 namespace {
@@ -1161,6 +1165,250 @@ void CheckTranslatedLODGroup(LODGroup group, size_t fetch_count) {
   CheckTranslatedBatch(batch);
 }
 
+/** The first part of the shader of CheckClassFunctions, after the class functions. */
+constexpr const char* kClassShaderStart = R"(
+void main(
+    uint id : SV_VertexID,
+    out float4 oPos : SV_Position,
+    out float4 o0 : TEXCOORD0,
+    out float4 o1 : TEXCOORD1)
+{
+    uint4 first = readVertexConstant(id * 6u);
+    uint4 second = readVertexConstant(id * 6u + 1u);
+    uint4 third = readVertexConstant(id * 6u + 2u);
+    uint4 filters = readVertexConstant(id * 6u + 3u);
+    uint4 gradients = readVertexConstant(id * 6u + 4u);
+    uint marks = third.y;
+    uint2 offset = uint2((int2(marks << 11u, marks << 6u)) >> 27);
+    rexTextureFetch fetch;
+    fetch.words[0] = first.x;
+    fetch.words[1] = first.y;
+    fetch.words[2] = first.z;
+    fetch.words[3] = first.w;
+    fetch.words[4] = second.x;
+    fetch.words[5] = second.y;
+    uint4 result = uint4(0u, 0u, 0u, 0u);
+)";
+
+/** The last part of the shader of CheckClassFunctions, after the switch over the functions. */
+constexpr const char* kClassShaderEnd = R"(
+    oPos = float4(0.0, 0.0, 0.0, 1.0);
+    o0 = asfloat(result);
+    o1 = rexFetch2D(third.x, fetch, asfloat(second.zw), (marks & 1u) != 0u, offset, filters,
+                    (marks & 2u) != 0u, gradients.xy, gradients.zw, (marks & 4u) != 0u, third.z,
+                    third.w);
+}
+)";
+
+/** The bit of the index of the class function in the marks of a fetch. */
+constexpr u32 kClassIndexShift = 8;
+
+/** The arguments of a class function in the shader of CheckClassFunctions. */
+constexpr rex::test::TextureClassArguments kVertexClassArguments = {
+    "third.x",
+    {"first.x", "first.y", "first.z", "first.w", "second.x", "second.y"},
+    {"second.z", "second.w"},
+    {},
+    {"gradients.x", "gradients.y", "gradients.z", "gradients.w"},
+    "third.z",
+    "result"};
+
+/** The instruction of a fetch with the gradients of registers. */
+rex::gpu::TextureFetchForm GetFetchForm(const LODFetch& item) {
+  return {item.is_unnormalized,
+          {item.offset[0], item.offset[1]},
+          item.filters,
+          item.has_computed_lod,
+          true,
+          item.has_register_lod,
+          item.lod_bias};
+}
+
+/** The numbers that are equal for two fetches of one class function. */
+std::array<u32, 16> GetClassKey(const LODFetch& item) {
+  std::array<u32, 16> key = {};
+  for (size_t word = 0; word < item.constant.size(); ++word) {
+    key[word] = item.constant[word] & fetch::kTextureClassMasks[word];
+  }
+  std::copy_n(item.filters.begin(), 4, key.begin() + 6);
+  key[10] = item.offset[0];
+  key[11] = item.offset[1];
+  key[12] = item.lod_bias;
+  key[13] = static_cast<u32>(item.is_unnormalized);
+  key[14] = static_cast<u32>(item.has_computed_lod);
+  key[15] = static_cast<u32>(item.has_register_lod);
+  return key;
+}
+
+/** Runs the class functions of one shader and the general function for the fetches of each. */
+void CheckClassShader(HLSLDevice& device, HLSLCompiler& compiler,
+                      std::span<const HLSLTexture> textures,
+                      std::span<const rex::test::TextureClass> classes,
+                      std::span<const std::pair<u32, LODFetch>> items) {
+  const std::string text =
+      "#include \"rexglue_shader.hlsli\"\n#include \"stage_constants.hlsli\"\n" +
+      rex::test::RenderTextureClassFunctions(classes) + kClassShaderStart +
+      rex::test::RenderTextureClassSwitch(std::format("(marks >> {}u) & 0xFFu", kClassIndexShift),
+                                          classes, kVertexClassArguments) +
+      kClassShaderEnd;
+  const std::vector<u8> shader = compiler.Compile(text, ShaderContainerType::kVertex);
+  HLSLRun run;
+  run.vertex_shader = shader;
+  std::set<u32> used;
+  for (const auto& [index, item] : items) {
+    used.insert(item.texture);
+  }
+  std::copy_if(
+      textures.begin(), textures.end(), std::back_inserter(run.textures),
+      [&used](const HLSLTexture& texture) { return used.contains(texture.descriptor_index); });
+  size_t count = 0;
+  for (size_t first = 0; first < items.size(); first += count) {
+    count = CountDrawRecords(first, items.size(), kConstantCount / kConstantsPerFetch,
+                             [&items](size_t i) { return items[i].second.texture; });
+    std::vector<Bits4> constants;
+    for (size_t i = first; i < first + count; ++i) {
+      const size_t start = constants.size();
+      AddFetch(items[i].second, constants);
+      constants[start + 2][1] |= items[i].first << kClassIndexShift;
+    }
+    AddDraws(run, constants, kConstantsPerFetch);
+  }
+  const std::vector<std::vector<Float4>> vertices = device.RunVertices(run);
+  REQUIRE(vertices.size() == items.size());
+  std::vector<Bits4> results;
+  std::vector<Bits4> expected;
+  for (const std::vector<Float4>& vertex : vertices) {
+    results.push_back(GetBits(vertex[1]));
+    expected.push_back(GetBits(vertex[2]));
+  }
+  CheckResults("class function", results, expected);
+  CHECK(std::set<Bits4>(expected.begin(), expected.end()).size() > 1);
+}
+
+/**
+ * Checks that the class functions of the fetches of a batch give the bits of the general function.
+ * Fetches without a class function are left out.
+ *
+ * @param fetch_count The fetches of the batch with a class function.
+ */
+void CheckClassFunctions(const FetchBatch& batch, size_t fetch_count) {
+  constexpr size_t kFunctionsPerShader = 16;
+  std::map<std::array<u32, 16>, std::vector<LODFetch>> by_class;
+  size_t count = 0;
+  for (const LODFetch& item : batch.fetches) {
+    if (!item.is_weights && !item.is_3d &&
+        rex::gpu::HasTextureClassFunction(item.constant, GetFetchForm(item))) {
+      by_class[GetClassKey(item)].push_back(item);
+      ++count;
+    }
+  }
+  CHECK(count == fetch_count);
+  ShaderBindingLayout layout = MakeLayout();
+  layout.interpolators.push_back({ShaderUsage::kTexCoord, 1, false});
+  HLSLDevice device(layout);
+  HLSLCompiler compiler(layout);
+  auto next = by_class.begin();
+  while (next != by_class.end()) {
+    std::vector<rex::test::TextureClass> classes;
+    std::vector<std::pair<u32, LODFetch>> items;
+    for (; next != by_class.end() && classes.size() < kFunctionsPerShader; ++next) {
+      for (const LODFetch& item : next->second) {
+        items.emplace_back(static_cast<u32>(classes.size()), item);
+      }
+      classes.push_back({next->second.front().constant, GetFetchForm(next->second.front())});
+    }
+    CheckClassShader(device, compiler, batch.textures, classes, items);
+  }
+}
+
+/** Adds the texture of a T-FILTERSWZ or a T-BORDERW fixture and returns a fetch of it. */
+LODFetch AddTexture8x8(FetchBatch& batch, const ConsoleRecords& records, u32 clamp_mode) {
+  const std::vector<u32> texels = rex::test::ReadFilterTexture8x8(records);
+  LODFetch item;
+  item.texture = GetNextDescriptor(batch);
+  item.constant = {clamp_mode << 10 | clamp_mode << 13,
+                   static_cast<u32>(rex::xenos::TextureFormat::k_8_8_8_8),
+                   7 | 7 << 13,
+                   0xD10,
+                   0,
+                   1 << 9};
+  item.is_unnormalized = true;
+  item.filters = {1, 1, 2, 0};
+  batch.textures.push_back(MakeTexture(item.texture, 8, 8, 1, {&texels, 1}));
+  return item;
+}
+
+/** Adds the fetches of T-FILTERSWZ and the bilinear ones of T-BORDERW. */
+void AddSwizzleAndBorderFetches(FetchBatch& batch) {
+  std::vector<LODFetch> fetches;
+  const ConsoleRecords swizzles = ReadConsoleRecords("T-FILTERSWZ.txt");
+  REQUIRE(swizzles.columns == "fetch3,x,y,result_x,result_y,result_z,result_w");
+  LODFetch item = AddTexture8x8(batch, swizzles, 2);
+  for (size_t i = 0; i < swizzles.count; ++i) {
+    const std::span<const u32> record = swizzles.GetRecord(i);
+    item.constant[3] = record[0];
+    item.coordinate = {record[1], record[2]};
+    fetches.push_back(item);
+  }
+  batch.Add("T-FILTERSWZ", fetches, 0);
+  fetches.clear();
+  const ConsoleRecords borders = ReadConsoleRecords("T-BORDERW.txt");
+  REQUIRE(borders.columns == "color,bcw,linear,x,y,result_x,result_y,result_z,result_w");
+  item = AddTexture8x8(batch, borders, 6);
+  for (size_t i = 0; i < borders.count; ++i) {
+    const std::span<const u32> record = borders.GetRecord(i);
+    if (record[2] == 0) {
+      continue;
+    }
+    item.constant[5] = record[0] | record[1] << 2 | 1 << 9;
+    item.coordinate = {record[3], record[4]};
+    fetches.push_back(item);
+  }
+  batch.Add("T-BORDERW", fetches, 0);
+}
+
+/** Adds the 8_8_8_8 fetches of T-GAMMAFILT, each at four texels of its own. */
+void AddGammaFetches(FetchBatch& batch) {
+  constexpr u32 kFormat = static_cast<u32>(rex::xenos::TextureFormat::k_8_8_8_8);
+  const ConsoleRecords records = ReadConsoleRecords("T-GAMMAFILT.txt");
+  REQUIRE(records.column_count == 9);
+  std::vector<LODFetch> fetches;
+  std::array<std::vector<u32>, 2> rows;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    if ((record[0] & 0xFF) != kFormat) {
+      continue;
+    }
+    const auto get_coordinate = [](size_t texel, u32 fraction) {
+      return std::bit_cast<u32>(static_cast<f32>(texel) +
+                                (32.0f + static_cast<f32>(fraction)) / 64.0f);
+    };
+    LODFetch& item = fetches.emplace_back();
+    item.coordinate = {get_coordinate(rows[0].size(), (record[0] >> 8) & 0xFF),
+                       get_coordinate(0, (record[0] >> 16) & 0xFF)};
+    rows[0].insert(rows[0].end(), {record[1], record[2]});
+    rows[1].insert(rows[1].end(), {record[3], record[4]});
+  }
+  REQUIRE(!fetches.empty());
+  const u32 descriptor = GetNextDescriptor(batch);
+  const u32 width = static_cast<u32>(rows[0].size());
+  for (LODFetch& item : fetches) {
+    item.texture = descriptor;
+    item.constant = {3 << 2 | 3 << 4 | 3 << 6 | 3 << 8 | 2 << 10 | 2 << 13,
+                     kFormat,
+                     (width - 1) | 1 << 13,
+                     0xD10,
+                     0,
+                     1 << 9};
+    item.is_unnormalized = true;
+    item.filters = {1, 1, 2, 0};
+  }
+  std::vector<u32> texels = rows[0];
+  texels.insert(texels.end(), rows[1].begin(), rows[1].end());
+  batch.textures.push_back(MakeTexture(descriptor, width, 2, 1, {&texels, 1}));
+  batch.Add("T-GAMMAFILT", fetches, 0);
+}
+
 }  // namespace
 
 REX_TEST_CASE(
@@ -1730,4 +1978,36 @@ void main(uint id : SV_VertexID, out float4 oPos : SV_Position, out float4 oTexC
   CHECK(equal == pixels.size());
   CHECK(computed == pixels.size());
   CHECK(level_counts.size() > 3);
+}
+
+REX_TEST_CASE(
+    "T-LOD, T-BORDERSIZE and T-GAMMAFILT the class functions of the fetches equal the general "
+    "function",
+    "[gpu][hlsl][dxc]") {
+  FetchBatch batch;
+  AddLODFetches(batch);
+  AddBorderSizeFetches(batch);
+  AddGammaFetches(batch);
+  CheckClassFunctions(batch, 531);
+}
+
+REX_TEST_CASE(
+    "T-BLEND8, T-FILTER, T-FILTERSWZ and T-BORDERW the class functions of the fetches equal the "
+    "general function",
+    "[gpu][hlsl][dxc]") {
+  using rex::xenos::TextureFormat;
+  FetchBatch batch;
+  const std::vector<rex::test::FilterTexture> textures = rex::test::ReadFilterTextures();
+  for (const rex::test::FilterTexture& texture : textures) {
+    batch.textures.push_back(MakeTexture(static_cast<u32>(batch.textures.size()), texture.width,
+                                         texture.height, texture.texel_words,
+                                         {&texture.texels, 1}));
+  }
+  AddFilterFetches(batch, "T-FILTER.8888.txt", TextureFormat::k_8_8_8_8, TextureFormat::k_8_8_8_8,
+                   textures, 0);
+  const ConsoleRecords blends = rex::test::ReadBlendRecords("T-BLEND8");
+  const u32 first_descriptor = AddBlendTextures(blends, batch.textures);
+  batch.Add("T-BLEND8", GetBlendFetches(blends), first_descriptor);
+  AddSwizzleAndBorderFetches(batch);
+  CheckClassFunctions(batch, 1968);
 }

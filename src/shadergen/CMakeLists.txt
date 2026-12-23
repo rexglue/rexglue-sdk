@@ -2,6 +2,7 @@
 # build and cache
 
 set(SHADERGEN_SOURCES
+    hlsl_texture_class.cpp
     hlsl_texture_fetch.cpp
     hlsl_texture_lod.cpp
     hlsl_texture_tap.cpp
