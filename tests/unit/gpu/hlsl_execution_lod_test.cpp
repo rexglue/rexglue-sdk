@@ -262,7 +262,7 @@ u32 GetQuadBits(u32 x, u32 y) {
 
 /** The reference layout with one interpolator. */
 ShaderBindingLayout MakeLayout() {
-  ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  ShaderBindingLayout layout = shader_test::MakeExactTextureLayout();
   layout.interpolators = {{ShaderUsage::kTexCoord, 0, false}};
   return layout;
 }

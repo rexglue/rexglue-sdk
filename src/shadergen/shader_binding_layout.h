@@ -428,7 +428,7 @@ struct ShaderBindingLayout {
    * `exact_texture_rules` are exact, and every other slot is read with a host sampler. An exact
    * slot reads integer views of the stored bits with no host sampler.
    */
-  bool exact_textures = true;
+  bool exact_textures = false;
   /**
    * Leaves out what the shader does not need, which is registers and components nothing reads,
    * constants nothing uses, and the temporaries of an instruction that writes one value. The

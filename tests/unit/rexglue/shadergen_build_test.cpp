@@ -28,6 +28,7 @@
 #include <rex/xenos/shader_cache.h>
 
 #include "file_text.h"
+#include "gpu/exact_texture_layout.h"
 #include "gpu/hlsl_view_read.h"
 #include "gpu/microcode_builder.h"
 #include "gpu/shader_container_builder.h"
@@ -536,7 +537,7 @@ fs::path FindSpirvVal(const fs::path& dxc) {
 /** Translates a fixture shader with a layout into HLSL. */
 std::string TranslateFixture(
     const shader_test::Program& program, shader_test::Fixture fixture,
-    const rex::xenos::ShaderBindingLayout& layout = rex::xenos::MakeReferenceLayout()) {
+    const rex::xenos::ShaderBindingLayout& layout = shader_test::MakeExactTextureLayout()) {
   fixture.microcode = program.Words();
   const shader_test::Built built = shader_test::Build(fixture);
   auto container = rex::xenos::ShaderContainer::Parse(built.bytes);

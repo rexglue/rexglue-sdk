@@ -21,6 +21,7 @@
 
 #include <rex/types.h>
 
+#include "exact_texture_layout.h"
 #include "hlsl_device.h"
 
 namespace rex::test {
@@ -263,7 +264,7 @@ class HLSLStageRunner {
 
   /** The reference layout with the loop constants of a draw in the shared block. */
   static rex::xenos::ShaderBindingLayout MakeLayout(bool is_exact) {
-    rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+    rex::xenos::ShaderBindingLayout layout = shader_test::MakeExactTextureLayout();
     layout.exact_arithmetic = is_exact;
     rex::u32 offset = 4 * layout.descriptor_table_bytes;
     for (const rex::xenos::SharedConstant& constant : layout.shared_constants) {

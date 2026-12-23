@@ -948,10 +948,10 @@ REX_TEST_CASE("Writing the layout template refuses to overwrite a file unless fo
 
 REX_TEST_CASE("The layout reads the exact texture key and rules", "[rexglue][shadergen]") {
   auto layout = rexglue::cli::ParseShaderBindingLayout(
-      "exact_textures = false\n[[exact_texture]]\n"
+      "exact_textures = true\n[[exact_texture]]\n"
       "[[exact_texture]]\nshaders = [\"5\"]\nslots = [0, 31]\nallow_unused = true\n");
   REQUIRE(layout);
-  CHECK_FALSE(layout->exact_textures);
+  CHECK(layout->exact_textures);
   REQUIRE(layout->exact_texture_rules.size() == 2);
   CHECK(layout->exact_texture_rules[0] == rex::xenos::ExactTextureRule{});
   CHECK(layout->exact_texture_rules[1] == rex::xenos::ExactTextureRule{{5}, {0, 31}, true});
