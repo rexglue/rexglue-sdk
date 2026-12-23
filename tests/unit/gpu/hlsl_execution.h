@@ -170,6 +170,11 @@ class HLSLStageRunner {
     return outputs;
   }
 
+  /** Sets the float literals of the pixel shaders of the later runs, at indexes from 256. */
+  void SetPixelLiterals(std::vector<shader_test::FixtureFloat> literals) {
+    literals_ = std::move(literals);
+  }
+
   /** Sets the textures that the pixel shaders of the later runs read. */
   void SetTextures(std::vector<HLSLTexture> textures) { textures_ = std::move(textures); }
 
@@ -207,6 +212,7 @@ class HLSLStageRunner {
     shader_test::Fixture fixture;
     fixture.vertex = false;
     fixture.pixel_outputs = rex::xenos::kPixelOutputColor0;
+    fixture.floats = literals_;
     const std::vector<rex::u8> shader = compiler_.Compile(TranslateHLSL(program, fixture, layout_),
                                                           rex::xenos::ShaderContainerType::kPixel);
 
@@ -315,6 +321,7 @@ class HLSLStageRunner {
   HLSLDevice device_;
   HLSLCompiler compiler_;
   std::vector<rex::u8> position_shader_;
+  std::vector<shader_test::FixtureFloat> literals_;
   std::vector<HLSLTexture> textures_;
 };
 

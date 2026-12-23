@@ -313,6 +313,41 @@ REX_TEST_CASE(
   CHECK(comparison.excluded != 0);
 }
 
+REX_TEST_CASE("The shorter forms of a fast product equal the run-time", "[gpu][hlsl][dxc]") {
+  HLSLStageRunner runner(false);
+  const std::vector<OpInputs> records = MakeValueRecords();
+  // c1 is a literal of the emitted shader. The run-time reads the same bits from the draw.
+  constexpr Bits4 kLiteral = {0x00800000, 0xBF800000, 0x7F7FFFFF, 0x3F000000};
+  std::vector<HLSLStageDraw> draws = MakeOpDraws(OpForm::kVector, records);
+  for (HLSLStageDraw& draw : draws) {
+    draw.constants[1] = FromBits(kLiteral);
+  }
+  runner.SetPixelLiterals({{256 + 1, {kLiteral.begin(), kLiteral.end()}}});
+  struct Case {
+    AluVectorOpcode opcode;
+    u32 first;
+    u32 second;
+    const char* name;
+  };
+  const Case cases[] = {
+      {AluVectorOpcode::kMul, 0, 0, "mul square"},  {AluVectorOpcode::kMad, 0, 0, "mad square"},
+      {AluVectorOpcode::kDp4, 0, 0, "dp4 square"},  {AluVectorOpcode::kMul, 0, 1, "mul literal"},
+      {AluVectorOpcode::kMul, 1, 0, "literal mul"}, {AluVectorOpcode::kMad, 0, 1, "mad literal"},
+      {AluVectorOpcode::kDp4, 0, 1, "dp4 literal"},
+  };
+  RunTimeComparison comparison;
+  for (const Case& test : cases) {
+    Alu alu = MakeConstantVector(test.opcode);
+    alu.src1_register = test.first;
+    alu.src2_register = test.second;
+    const Alu instructions[] = {alu};
+    CompareProgram(runner, MakeProgram(instructions), draws, 0b1111, test.name, comparison);
+  }
+  INFO(comparison.misses);
+  CHECK(comparison.different == 0);
+  CHECK(comparison.compared + comparison.excluded == 4 * draws.size() * std::size(cases));
+}
+
 REX_TEST_CASE("The fast address register of an emitted pixel shader equals the run-time",
               "[gpu][hlsl][dxc]") {
   HLSLStageRunner runner(false);

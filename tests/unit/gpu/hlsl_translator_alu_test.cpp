@@ -502,6 +502,52 @@ REX_TEST_CASE("A kill in a vertex shader computes its result and discards nothin
   CHECK_LACKS(scalar.text, "pixelKilled");
 }
 
+REX_TEST_CASE("A fast product of an operand with itself is a plain product",
+              "[gpu][shader][hlsl]") {
+  Alu alu = VectorOp(AluVectorOpcode::kMul);
+  alu.src2_register = 0;
+  const Emitted square = Emit(One(alu), Pixel());
+  REQUIRE(square.ok);
+  CHECK_STATEMENT(square.text, "v = r0 * r0;");
+
+  alu.src2_swizzle = AluSwizzle(kX, kZ, kY, kW);
+  const Emitted mixed = Emit(One(alu), Pixel());
+  REQUIRE(mixed.ok);
+  CHECK_STATEMENT(mixed.text, "v.xw = r0.xw * r0.xzyw.xw;");
+  CHECK_STATEMENT(mixed.text, "v.yz = rexMul(r0.yz, r0.xzyw.yz);");
+
+  alu.src2_swizzle = AluSwizzle(kX, kY, kZ, kW);
+  alu.src2_negate = true;
+  const Emitted negated = Emit(One(alu), Pixel());
+  REQUIRE(negated.ok);
+  CHECK_STATEMENT(negated.text, "v = rexMul(r0, -r0);");
+
+  Alu scalar = ScalarOp(AluScalarOpcode::kMuls);
+  scalar.src3_swizzle = ScalarSwizzle(kX, kX);
+  const Emitted squared = Emit(One(scalar), Pixel());
+  REQUIRE(squared.ok);
+  CHECK_STATEMENT(squared.text, "s = r1.x * r1.x;");
+}
+
+REX_TEST_CASE("A fast product with a normal literal tests the other operand alone",
+              "[gpu][shader][hlsl]") {
+  Alu alu = VectorOp(AluVectorOpcode::kMul);
+  alu.src2_register = 7;
+  alu.src2_temp = false;
+  Fixture fixture = Pixel();
+  fixture.floats = {{256 + 7, {0x40000000, 0x3F000000, 0xC0000000, 0x00800000}}};
+  const Emitted normal = Emit(One(alu), fixture);
+  REQUIRE(normal.ok);
+  CHECK_STATEMENT(normal.text, "v = rexMulK(r0, c7);");
+
+  // A zero and a denormal component keep the rule.
+  fixture.floats = {{256 + 7, {0x40000000, 0x00000000, 0x007FFFFF, 0x3F000000}}};
+  const Emitted mixed = Emit(One(alu), fixture);
+  REQUIRE(mixed.ok);
+  CHECK_STATEMENT(mixed.text, "v.xw = rexMulK(r0.xw, c7.xw);");
+  CHECK_STATEMENT(mixed.text, "v.yz = rexMul(r0.yz, c7.yz);");
+}
+
 REX_TEST_CASE("The fast scalar operations of a pixel shader take the run-time forms",
               "[gpu][shader][hlsl]") {
   struct Case {
@@ -662,10 +708,11 @@ REX_TEST_CASE(
     "logarithm code",
     "[gpu][shader][hlsl]") {
   const std::string& header = rex::test::GetReferenceShaderText();
-  CHECK_HAS(header,
-            "precise T r = select(min(asuint(a) & 0x7F800000u, asuint(b) & 0x7F800000u) == 0u, "
-            "(T)0.0, a * b);\n    return r;");
-  CHECK_LACKS(header, "min(abs(a), abs(b))");
+  CHECK_HAS(header, "#define REX_FLT_MIN asfloat(0x00800000u)");
+  CHECK_HAS(
+      header,
+      "precise T r = select(min(abs(a), abs(b)) < REX_FLT_MIN, (T)0.0, a * b);\n    return r;");
+  CHECK_HAS(header, "precise T r = select(abs(a) < REX_FLT_MIN, (T)0.0, a * k);\n    return r;");
   CHECK_LACKS(header, "rsqrt");
   CHECK_HAS(header,
             "float rexRsq(float a)\n{\n\tprecise float root = sqrt(a);\n\tprecise float result = "
@@ -769,18 +816,14 @@ REX_TEST_CASE("A constant form with equal components reads the register for both
   alu.scalar_mask = 0b0001;
   alu.src3_register = 5;
   alu.src3_temp = false;
-  // The constant component is the W slot and the register component the X slot. The register is 1.
-  constexpr u32 kRegister1 = 1u << 2;
-  alu.src3_swizzle = AluSwizzle(kY, kY, kZ, kY) | kRegister1;
+  // The constant component is the W slot and the register component the X slot. Bit 2 of the
+  // swizzle field and the low bit of the opcode select register 5.
+  constexpr u32 kRegisterBit2 = 1u << 2;
+  alu.src3_swizzle = AluSwizzle(kY, kY, kZ, kY) | kRegisterBit2;
   const Emitted equal = Emit(One(alu), Pixel());
   REQUIRE(equal.ok);
-  const size_t first = equal.text.find("rexMul(");
-  REQUIRE(first != std::string::npos);
-  const std::string call = equal.text.substr(first, equal.text.find(';', first) - first);
-  INFO(call);
-  CHECK(call.find("c5") == std::string::npos);
-  CHECK(call.find(".y, ") != std::string::npos);
-  alu.src3_swizzle = AluSwizzle(kX, kY, kZ, kY) | kRegister1;
+  CHECK_HAS(equal.text, "s = r5.y * r5.y;");
+  alu.src3_swizzle = AluSwizzle(kX, kY, kZ, kY) | kRegisterBit2;
   const Emitted other = Emit(One(alu), Pixel());
   REQUIRE(other.ok);
   CHECK_HAS(other.text, "rexMul(c5.y, ");

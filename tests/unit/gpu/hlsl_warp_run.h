@@ -563,7 +563,7 @@ class HLSLWARPDevice : public WARPDevice {
  *
  * @param device The device, which an HLSLWARPDevice is too.
  * @param ucode The microcode words, as shader_test::Program::Words returns them.
- * @param draws The guest state of each draw.
+ * @param draws The guest state of each draw, with the float constants by register.
  * @return The first color output of each draw.
  */
 inline std::vector<Float4> RunDXBCPixels(WARPDevice& device, std::span<const rex::u32> ucode,
@@ -581,8 +581,19 @@ inline std::vector<Float4> RunDXBCPixels(WARPDevice& device, std::span<const rex
                         });
   REQUIRE(prepared.Translate());
   REQUIRE(prepared.IsValid());
+  // The translated shader reads a buffer that holds only the constants of its register map.
+  const rex::gpu::Shader::ConstantRegisterMap& map = prepared.Shader().GetConstantRegisterMap();
+  std::vector<WARPDraw> packed_draws(draws.begin(), draws.end());
+  for (size_t i = 0; i < draws.size(); ++i) {
+    for (rex::u32 index = 0; index < draws[i].constants.size(); ++index) {
+      const rex::u32 packed_index = map.GetPackedFloatConstantIndex(index);
+      if (packed_index != UINT32_MAX) {
+        packed_draws[i].constants[packed_index] = draws[i].constants[index];
+      }
+    }
+  }
   const std::vector<std::vector<Float4>> results =
-      device.Run(prepared.Bytes(), prepared.Shader(), draws, 1, 1);
+      device.Run(prepared.Bytes(), prepared.Shader(), packed_draws, 1, 1);
   std::vector<Float4> colors;
   colors.reserve(results.size());
   for (const std::vector<Float4>& pixels : results) {

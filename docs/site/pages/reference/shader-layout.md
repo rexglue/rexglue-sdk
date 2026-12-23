@@ -498,7 +498,7 @@ The emitted files rely on these names of the arithmetic file:
 - `rexPointSizeEighths`, which takes the bits of a [point size](#point-size) and its two limits and returns the size in 1/8 pixel.
 - `cube`, which returns the console result, the two face coordinates, twice the major axis and the face index. The emitted shaders call the form `cube(value, compare, twice)`, which picks the face from `compare`, the components after the flush, and takes the coordinates and twice the major axis from `value` and `twice`.
 - The arithmetic functions the emitted shaders call:
-  - `rexMul`, `rexMax` and `rexMin`
+  - `rexMul`, `rexMax` and `rexMin`, and `rexMulK`, whose second factor is a constant other than zero or a denormal
   - `rexLogc`, `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc`, `rexRsqf` and `rexReduceFloatPrecision`
   - `rexAddBits`, `rexMulBits`, `rexMadBits`, `rexFrcBits`, `rexDot2Bits`, `rexDot3Bits` and `rexDot4Bits`, which take and return the bits of floats as `uint`
   - `rexFloat16DecodeBits`, which turns the bits of a 16 bit float into the bits of a 32 bit float as the console does
