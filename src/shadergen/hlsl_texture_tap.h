@@ -31,8 +31,9 @@ namespace rex::gpu {
  *   border texel, except for the layers of a stacked texture and the faces of a cube map.
  *   `offset` is the offset of the instruction in halves of a texel. The offset, the instruction
  *   bias and the gradients are integers or float bits, as RenderTextureLODFunctions gives them.
- * - `rexFetchBits` holds the steps of both, with the float32 bits of the result in `x` to `w`. It
- * is not inlined, so the size of a shader does not grow with the count of its fetches.
+ * - `rexGetFetchBits` holds the steps of both and returns the float32 bits of the result.
+ * - `rexFetchBits` is `rexGetFetchBits` as a function that is not inlined, so the size of a shader
+ *   does not grow with the count of its fetches. Its result is in `x` to `w`.
  *
  * @return The text, inside an include guard of its own. It needs the functions of
  *     RenderTextureFetchFunctions and RenderTextureLODFunctions before it.

@@ -290,15 +290,15 @@ REX_TEST_CASE(
     CHECK(IsGlueFreeOfOperators(GetFunction(signature)));
   }
   std::string function = GetFunction(
-      "[noinline]\n"
-      "void rexFetchBits(uint view, uint textureIndex, uint word0, uint word1, uint word2, uint "
-      "word3, uint word4, uint word5, uint texCoordX, uint texCoordY, uint texCoordZ, uint "
+      "uint4 rexGetFetchBits(uint view, uint textureIndex, uint word0, uint word1, uint word2, "
+      "uint word3, uint word4, uint word5, uint texCoordX, uint texCoordY, uint texCoordZ, uint "
       "unnormalized, uint offsetX, uint offsetY, uint offsetZ, uint magFilter, uint minFilter, "
       "uint mipFilter, uint anisoFilter, uint volumeMagFilter, uint volumeMinFilter, uint "
       "computedLOD, uint gradientHX, uint gradientHY, uint gradientHZ, uint gradientVX, uint "
-      "gradientVY, uint gradientVZ, uint usesRegisterLOD, uint registerLOD, uint instructionBias, "
-      "out uint x, out "
-      "uint y, out uint z, out uint w)");
+      "gradientVY, uint gradientVZ, uint usesRegisterLOD, uint registerLOD, uint "
+      "instructionBias)");
+  CHECK(rex::test::GetReferenceShaderText().find("[noinline]\nvoid rexFetchBits(") !=
+        std::string_view::npos);
   const auto count = [&function](std::string_view text) {
     size_t found = 0;
     for (size_t at = function.find(text); at != std::string::npos;

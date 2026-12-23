@@ -734,8 +734,8 @@ std::string RenderComponentArrays(Emitter& e, std::string& lines,
 
 /**
  * The functions that fetch a texture with every step from the gradients to the result.
- * rexFetchBits holds the steps, and rexFetch2D and rexFetch3D pass it the scalars of their
- * parameters.
+ * rexGetFetchBits holds the steps. rexFetchBits is the one copy of them that rexFetch2D and
+ * rexFetch3D call with the scalars of their parameters.
  */
 std::string RenderFetch() {
   static constexpr std::array<std::string_view, 3> kNames = {"column", "row", "layer"};
@@ -1065,19 +1065,15 @@ std::string RenderFetch() {
                      fields.exponent_bias, fields.swizzle);
   const std::string result_lines = lines;
   lines.clear();
-  std::string out = std::format(
-      "\n// DXC compiles this function once for all its calls. Its parameters are scalars because "
-      "a\n"
-      "// call in DXIL takes no vector and no struct.\n"
-      "[noinline]\n"
-      "void rexFetchBits(uint view, uint textureIndex, uint word0, uint word1, uint word2, uint "
-      "word3, uint word4, uint word5, uint texCoordX, uint texCoordY, uint texCoordZ, uint "
-      "unnormalized, uint offsetX, uint offsetY, uint offsetZ, uint magFilter, uint minFilter, "
-      "uint mipFilter, uint anisoFilter, uint volumeMagFilter, uint volumeMinFilter, uint "
-      "computedLOD, uint gradientHX, uint gradientHY, uint gradientHZ, uint gradientVX, uint "
-      "gradientVY, uint gradientVZ, uint usesRegisterLOD, uint registerLOD, uint instructionBias, "
-      "out uint x, out "
-      "uint y, out uint z, out uint w)\n"
+  constexpr std::string_view kParameters =
+      "uint view, uint textureIndex, uint word0, uint word1, uint word2, uint word3, uint word4, "
+      "uint word5, uint texCoordX, uint texCoordY, uint texCoordZ, uint unnormalized, uint "
+      "offsetX, uint offsetY, uint offsetZ, uint magFilter, uint minFilter, uint mipFilter, uint "
+      "anisoFilter, uint volumeMagFilter, uint volumeMinFilter, uint computedLOD, uint "
+      "gradientHX, uint gradientHY, uint gradientHZ, uint gradientVX, uint gradientVY, uint "
+      "gradientVZ, uint usesRegisterLOD, uint registerLOD, uint instructionBias";
+  std::string out = std::format("\nuint4 rexGetFetchBits({})\n", kParameters);
+  out += std::format(
       "{{\n"
       "{0}"
       "{1}"
@@ -1113,13 +1109,27 @@ std::string RenderFetch() {
       "{}"
       "\t}}\n"
       "{}"
-      "\tx = {};\n"
-      "\ty = {};\n"
-      "\tz = {};\n"
-      "\tw = {};\n"
+      "\treturn {};\n"
       "}}\n",
-      blend_lines, decode_class, convert_cases, result_lines, result[0], result[1], result[2],
-      result[3]);
+      blend_lines, decode_class, convert_cases, result_lines, GetVector4("uint4", result));
+  out += std::format(
+      "\n// DXC compiles this function once for all its calls. Its parameters are scalars because "
+      "a\n"
+      "// call in DXIL takes no vector and no struct.\n"
+      "[noinline]\n"
+      "void rexFetchBits({}, out uint x, out uint y, out uint z, out uint w)\n"
+      "{{\n"
+      "\tuint4 result = rexGetFetchBits(view, textureIndex, word0, word1, word2, word3, word4, "
+      "word5, texCoordX, texCoordY, texCoordZ, unnormalized, offsetX, offsetY, offsetZ, "
+      "magFilter, minFilter, mipFilter, anisoFilter, volumeMagFilter, volumeMinFilter, "
+      "computedLOD, gradientHX, gradientHY, gradientHZ, gradientVX, gradientVY, gradientVZ, "
+      "usesRegisterLOD, registerLOD, instructionBias);\n"
+      "\tx = result.x;\n"
+      "\ty = result.y;\n"
+      "\tz = result.z;\n"
+      "\tw = result.w;\n"
+      "}}\n",
+      kParameters);
 
   const Value unnormalized = e.Select(Value("isUnnormalized"), one, zero);
   const Value computed_lod = e.Select(Value("hasComputedLOD"), one, zero);
