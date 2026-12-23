@@ -279,11 +279,11 @@ class HLSLWARPDevice : public WARPDevice {
 
   /**
    * Creates the root signature of the layout. It holds the constant buffers of the two stages and
-   * the shared block, and one table for each texture heap of the reference header (spaces 0, 1, 2
-   * and 4), all on one descriptor heap.
+   * the shared block, and one table for each texture heap of the reference header (spaces 5 to 8),
+   * all on one descriptor heap.
    */
   void CreateLayoutRootSignature() {
-    constexpr UINT kTextureSpaces[kTextureTableCount] = {0, 1, 2, 4};
+    constexpr UINT kTextureSpaces[kTextureTableCount] = {5, 6, 7, 8};
     D3D12_DESCRIPTOR_RANGE ranges[kTextureTableCount] = {};
     D3D12_ROOT_PARAMETER parameters[kRootParameterCount] = {};
     const std::string_view registers[] = {layout_.vertex_constants.cbuffer_register,

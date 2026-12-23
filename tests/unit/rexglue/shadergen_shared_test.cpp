@@ -52,7 +52,8 @@ REX_TEST_CASE("The HLSL include of the reference layout loads each value on both
                  "    uint4 g_TextureFetchConstants[24] : packoffset(c20); \\\n"
                  "    uint g_PointSize : packoffset(c44.x); \\\n"
                  "    uint g_PointSizeMin : packoffset(c44.y); \\\n"
-                 "    uint g_PointSizeMax : packoffset(c44.z);\n"));
+                 "    uint g_PointSizeMax : packoffset(c44.z); \\\n"
+                 "    uint4 g_ExactTextureIndexes[12] : packoffset(c45);\n"));
   CHECK_FALSE(Mentions(*text, "g_StackedTextureMask"));
   CHECK(Mentions(*text,
                  "#define g_TextureFetchConstants(i) vk::RawBufferLoad<uint4>"
@@ -106,6 +107,7 @@ REX_TEST_CASE("The C++ header of the reference layout places each value at its o
                  "  u32 g_PointSizeMin;\n"
                  "  u32 g_PointSizeMax;\n"
                  "  u8 padding_2[4];\n"
+                 "  u32 g_ExactTextureIndexes[12][4];\n"
                  "};\n"));
   CHECK(Mentions(*text, "static_assert(offsetof(SharedConstants, g_BooleansArray) == 256);\n"));
   CHECK(Mentions(*text, "static_assert(offsetof(SharedConstants, g_AlphaTestFunction) == 300);\n"));
@@ -113,7 +115,9 @@ REX_TEST_CASE("The C++ header of the reference layout places each value at its o
   CHECK(Mentions(*text,
                  "static_assert(offsetof(SharedConstants, g_TextureFetchConstants) == 320);\n"));
   CHECK(Mentions(*text, "static_assert(offsetof(SharedConstants, g_VertexIndexMax) == 316);\n"));
-  CHECK(Mentions(*text, "static_assert(sizeof(SharedConstants) == 720);\n"));
+  CHECK(
+      Mentions(*text, "static_assert(offsetof(SharedConstants, g_ExactTextureIndexes) == 720);\n"));
+  CHECK(Mentions(*text, "static_assert(sizeof(SharedConstants) == 912);\n"));
   CHECK(Mentions(*text, "inline constexpr u32 kTextureFetchConstantSlots = 16;\n"));
   CHECK(Mentions(*text, "inline constexpr u32 kPosition0Location = 0;\n"));
   CHECK(Mentions(*text, "inline constexpr u32 kColor1Location = 12;\n"));

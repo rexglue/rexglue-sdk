@@ -397,6 +397,9 @@ std::string_view HLSLShaderTranslator::GetMissingSharedConstant() const {
       !layout_.FindSharedConstant(xenos::kTextureFetchConstantsName)) {
     return xenos::kTextureFetchConstantsName;
   }
+  if (uses_exact_textures_ && !layout_.FindSharedConstant(xenos::kExactTextureIndexesName)) {
+    return xenos::kExactTextureIndexesName;
+  }
   return {};
 }
 

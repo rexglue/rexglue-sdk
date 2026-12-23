@@ -357,7 +357,7 @@ REX_TEST_CASE("A shared constant table in the file replaces the reference table"
               "[rexglue][shadergen]") {
   auto reference = rexglue::cli::ParseShaderBindingLayout("");
   REQUIRE(reference);
-  REQUIRE(reference->shared_constants.size() == 11);
+  REQUIRE(reference->shared_constants.size() == 12);
   CHECK(reference->shared_constants[0].name == "g_BooleansArray");
   CHECK(reference->shared_constants[0].type == rex::xenos::SharedConstantType::kUint4);
   CHECK(reference->shared_constants[0].offset == 256);
@@ -389,6 +389,11 @@ REX_TEST_CASE("A shared constant table in the file replaces the reference table"
     CHECK(reference->FindSharedConstant(name)->type == rex::xenos::SharedConstantType::kUint);
     CHECK(reference->FindSharedConstant(name)->offset == offset);
   }
+  REQUIRE(reference->FindSharedConstant("g_ExactTextureIndexes") != nullptr);
+  CHECK(reference->FindSharedConstant("g_ExactTextureIndexes")->type ==
+        rex::xenos::SharedConstantType::kUint4);
+  CHECK(reference->FindSharedConstant("g_ExactTextureIndexes")->offset == 720);
+  CHECK(reference->FindSharedConstant("g_ExactTextureIndexes")->count == 12);
 
   auto layout = rexglue::cli::ParseShaderBindingLayout(R"toml(
 [[shared_constant]]
@@ -900,6 +905,7 @@ REX_TEST_CASE("The tables that are empty by default appear as examples that pars
   REQUIRE(layout);
   CHECK(layout->compare_fetch.size() == 1);
   CHECK(layout->literal_rules.size() == 2);
+  CHECK(layout->exact_texture_rules.size() == 1);
   CHECK(layout->texture_classes.size() == 1);
   CHECK(layout->vertex_input_overrides.size() == 1);
   CHECK(layout->literal_rules[0].component == 0);
@@ -938,4 +944,20 @@ REX_TEST_CASE("Writing the layout template refuses to overwrite a file unless fo
   auto replaced = rexglue::cli::LoadShaderBindingLayout(file);
   REQUIRE(replaced);
   fs::remove_all(folder);
+}
+
+REX_TEST_CASE("The layout reads the exact texture key and rules", "[rexglue][shadergen]") {
+  auto layout = rexglue::cli::ParseShaderBindingLayout(
+      "exact_textures = false\n[[exact_texture]]\n"
+      "[[exact_texture]]\nshaders = [\"5\"]\nslots = [0, 31]\nallow_unused = true\n");
+  REQUIRE(layout);
+  CHECK_FALSE(layout->exact_textures);
+  REQUIRE(layout->exact_texture_rules.size() == 2);
+  CHECK(layout->exact_texture_rules[0] == rex::xenos::ExactTextureRule{});
+  CHECK(layout->exact_texture_rules[1] == rex::xenos::ExactTextureRule{{5}, {0, 31}, true});
+
+  auto wrong = rexglue::cli::ParseShaderBindingLayout("[[exact_texture]]\nwords = []\n");
+  REQUIRE_FALSE(wrong);
+  CHECK(Mentions(wrong.error().message, "[[exact_texture]] number 1"));
+  CHECK(Mentions(wrong.error().message, "shaders, slots, allow_unused"));
 }

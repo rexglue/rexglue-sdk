@@ -114,12 +114,12 @@ void main(
         bool isCube = rexGetTextureDimension(fetch) == 3u;
         if ((marks & 8u) == 0u && isCube)
         {
-            o0 = tfetchCube(third.x, 0u, fetch, texCoord, isUnnormalized, offset3, filters,
+            o0 = tfetchCubeExact(third.x, 0u, fetch, texCoord, isUnnormalized, offset3, filters,
                             hasComputedLOD, all, hasRegisterLOD, third.z, bias);
         }
         else if ((marks & 8u) == 0u)
         {
-            o0 = tfetch3D(third.x, 0u, fetch, texCoord, isUnnormalized, offset3, filters,
+            o0 = tfetch3DExact(third.x, 0u, fetch, texCoord, isUnnormalized, offset3, filters,
                           volumeFilters, hasComputedLOD, all, hasRegisterLOD, third.z, bias);
         }
         else if (isCube)

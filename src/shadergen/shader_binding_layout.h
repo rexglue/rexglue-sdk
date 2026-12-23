@@ -33,8 +33,11 @@ inline constexpr std::string_view kReferenceShaderHeaderName = "rexglue_shader.h
 /** The name of the file of the arithmetic, the fetch constants and the shared constants. */
 inline constexpr std::string_view kReferenceShaderArithmeticName =
     "rexglue_shader_arithmetic.hlsli";
-/** The name of the file of the descriptor heaps and the texture functions. */
+/** The name of the file of the texture functions that read no view. */
 inline constexpr std::string_view kReferenceShaderTextureName = "rexglue_shader_texture.hlsli";
+/** The name of the file of the descriptor heaps and the exact texture functions. */
+inline constexpr std::string_view kReferenceShaderExactTextureName =
+    "rexglue_shader_exact_texture.hlsli";
 
 /**
  * The file name of the HLSL include that `rexglue shadergen` writes from the shared constant
@@ -48,6 +51,13 @@ inline constexpr std::string_view kSharedConstantsShaderName = "shared_constants
  * order, as one copy of the fetch constant registers of the console.
  */
 inline constexpr std::string_view kTextureFetchConstantsName = "g_TextureFetchConstants";
+
+/**
+ * The name of the shared constant that holds the view indexes of the exact texture slots. It is an
+ * array of `uint4` rows with three tables of one index for each slot, for the 2D, the 3D and the
+ * cube textures in this order. A table has `descriptor_table_bytes / 4` slots.
+ */
+inline constexpr std::string_view kExactTextureIndexesName = "g_ExactTextureIndexes";
 
 /** The type of one value of the shared block. */
 enum class SharedConstantType : u8 {
@@ -354,6 +364,21 @@ struct TextureClassRule {
   bool operator==(const TextureClassRule&) const = default;
 };
 
+/**
+ * A rule that selects exact texture reads for fetch constants of shaders. Every texture
+ * instruction of such a slot in such a shader is exact.
+ */
+struct ExactTextureRule {
+  /** The container hashes of the shaders the rule applies to, or empty for every shader. */
+  std::vector<u64> shaders;
+  /** The fetch constants the rule applies to, or empty for every fetch constant. */
+  std::vector<u32> slots;
+  /** Accepts a run in which no shader reads a texture of a slot of the rule. */
+  bool allow_unused = false;
+
+  bool operator==(const ExactTextureRule&) const = default;
+};
+
 /** Where one stage finds its float constants. */
 struct StageConstantBlock {
   /** The member of the push constant struct that holds the address of the block (Vulkan). */
@@ -386,7 +411,8 @@ struct CompileArguments {
 struct ShaderBindingLayout {
   /**
    * The header the emitted file includes. With the name of the reference header, a file without
-   * texture instructions includes kReferenceShaderArithmeticName in its place.
+   * texture instructions includes kReferenceShaderArithmeticName in its place, and a file without
+   * an exact texture slot includes kReferenceShaderTextureName.
    */
   std::string header = std::string(kReferenceShaderHeaderName);
 
@@ -397,6 +423,12 @@ struct ShaderBindingLayout {
    * bits. A vertex shader computes as the console does with both values.
    */
   bool exact_arithmetic = false;
+  /**
+   * Selects exact texture reads for every fetch constant of every shader. Off, only the slots of
+   * `exact_texture_rules` are exact, and a shader that reads another slot is refused. An exact
+   * slot reads integer views of the stored bits with no host sampler.
+   */
+  bool exact_textures = true;
   /**
    * Leaves out what the shader does not need, which is registers and components nothing reads,
    * constants nothing uses, and the temporaries of an instruction that writes one value. The
@@ -419,7 +451,8 @@ struct ShaderBindingLayout {
   /**
    * The size in bytes of one table of descriptor indexes in the shared block. The tables for the
    * 2D, 3D and cube textures and the table for the samplers follow each other from offset 0, each
-   * with one 4 byte slot per fetch constant. The reference header reads no sampler index.
+   * with one 4 byte slot per fetch constant. The reference header reads no sampler index. An exact
+   * slot reads its texture indexes from `g_ExactTextureIndexes` in place of the first three tables.
    */
   u32 descriptor_table_bytes = 64;
 
@@ -463,7 +496,13 @@ struct ShaderBindingLayout {
   /** The rules that rewrite float literals, in the order they are tried. */
   std::vector<LiteralRule> literal_rules;
 
-  /** The texture classes with a function of their own, in the order the shader compares them. */
+  /** The slots with exact texture reads when `exact_textures` is off. */
+  std::vector<ExactTextureRule> exact_texture_rules;
+
+  /**
+   * The texture classes with a function of their own, in the order the shader compares them. They
+   * apply to exact slots.
+   */
   std::vector<TextureClassRule> texture_classes;
   /** The highest number of classes that one fetch constant of one shader gets functions for. */
   u32 texture_class_limit = 4;
@@ -535,13 +574,13 @@ struct ShaderBindingLayout {
  * Returns the layout that reproduces the shape of the XenosRecomp output.
  *
  * The shared constant table holds the entries the emitted code reads by name. The entry
- * `g_TextureFetchConstants` holds the fetch constants of 16 slots, which texture fetches read. A
- * vertex shader computes the vertex index of the console as `SV_VertexID` plus
- * `g_VertexIndexOffset`, cut to 24 bits and limited to the range from `g_VertexIndexMin` to
- * `g_VertexIndexMax`. The host sets the three entries from the index offset and the index limits of
- * the draw, and draws with a base vertex of 0 and a first vertex of 0 on Direct3D 12 and on Vulkan.
- * `SV_VertexID` is then the value from the index buffer, or the number of the vertex in a draw
- * without an index buffer, on both.
+ * `g_TextureFetchConstants` holds the fetch constants of 16 slots, which texture fetches read, and
+ * `g_ExactTextureIndexes` the view indexes of 16 exact slots. A vertex shader computes the vertex
+ * index of the console as `SV_VertexID` plus `g_VertexIndexOffset`, cut to 24 bits and limited to
+ * the range from `g_VertexIndexMin` to `g_VertexIndexMax`. The host sets the three entries from the
+ * index offset and the index limits of the draw, and draws with a base vertex of 0 and a first
+ * vertex of 0 on Direct3D 12 and on Vulkan. `SV_VertexID` is then the value from the index buffer,
+ * or the number of the vertex in a draw without an index buffer, on both.
  *
  * The entries `g_PointSize`, `g_PointSizeMin` and `g_PointSizeMax` are point sizes in 1/8 pixel,
  * which the host copies from the point size registers of the draw. `g_PointSize` is the width field
@@ -559,8 +598,8 @@ struct ReferenceShaderFile {
 
 /**
  * Returns the files of the reference shader header. The file named kReferenceShaderHeaderName
- * includes the other two. The arithmetic file needs no other file than the shared constants, and
- * the texture file needs the arithmetic file before it.
+ * includes the other three. The arithmetic file needs no other file than the shared constants, the
+ * texture file includes the arithmetic file and the exact texture file includes the texture file.
  */
 [[nodiscard]] std::span<const ReferenceShaderFile> GetReferenceShaderFiles();
 

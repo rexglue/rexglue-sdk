@@ -1071,20 +1071,21 @@ REX_TEST_CASE(
   DxcRun run;
   const rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
   WriteHeaders(run, layout);
-  const std::string text = "#include \"" + std::string(rex::xenos::kReferenceShaderHeaderName) +
-                           "\"\n"
-                           "float4 main(float4 uv : TEXCOORD0) : SV_Target0\n"
-                           "{\n"
-                           "\tconst uint index = 0;\n"
-                           "\tint4 texel = int4(uv);\n"
-                           "\treturn float4(g_Texture2DDescriptorHeap[index].Load(texel.xyz) +\n"
-                           "\t\tg_Texture3DDescriptorHeap[index].Load(texel) +\n"
-                           "\t\tg_TextureCubeDescriptorHeap[index].Load(texel) +\n"
-                           "\t\tg_Texture2DArrayDescriptorHeap[index].Load(texel));\n"
-                           "}\n";
+  const std::string text =
+      "#include \"" + std::string(rex::xenos::kReferenceShaderHeaderName) +
+      "\"\n"
+      "float4 main(float4 uv : TEXCOORD0) : SV_Target0\n"
+      "{\n"
+      "\tconst uint index = 0;\n"
+      "\tint4 texel = int4(uv);\n"
+      "\treturn float4(g_ExactTexture2DDescriptorHeap[index].Load(texel.xyz) +\n"
+      "\t\tg_ExactTexture3DDescriptorHeap[index].Load(texel) +\n"
+      "\t\tg_ExactTextureCubeDescriptorHeap[index].Load(texel) +\n"
+      "\t\tg_ExactTexture2DArrayDescriptorHeap[index].Load(texel));\n"
+      "}\n";
   const std::vector<rex::u32> words =
       CompileForEveryTarget(run, layout, "heap_pixel", ShaderContainerType::kPixel, text);
-  const std::set<std::pair<rex::u32, rex::u32>> expected = {{0, 0}, {1, 0}, {1, 1}, {2, 0}};
+  const std::set<std::pair<rex::u32, rex::u32>> expected = {{0, 1}, {1, 2}, {1, 3}, {2, 1}};
   const std::set<std::pair<rex::u32, rex::u32>> bindings = GetDescriptorBindings(words);
   for (const auto& [set, binding] : bindings) {
     UNSCOPED_INFO("set " << set << " binding " << binding);
@@ -1141,7 +1142,7 @@ void CheckFetchShader(ShaderTarget target) {
   if (target == ShaderTarget::kSPIRV) {
     std::vector<rex::u32> words(output.object.size() / sizeof(rex::u32));
     std::memcpy(words.data(), output.object.data(), words.size() * sizeof(rex::u32));
-    const std::set<std::pair<rex::u32, rex::u32>> expected = {{0, 0}, {1, 0}, {1, 1}, {2, 0}};
+    const std::set<std::pair<rex::u32, rex::u32>> expected = {{0, 1}, {1, 2}, {1, 3}, {2, 1}};
     CHECK(GetDescriptorBindings(words) == expected);
     // The module holds the entry point and one function that every tfetch calls.
     CHECK(CountInstructions(words, kSpirvOpFunction) == 2);

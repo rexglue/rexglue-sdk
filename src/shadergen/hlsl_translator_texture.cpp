@@ -137,7 +137,27 @@ void HLSLShaderTranslator::ProcessTextureFetchInstruction(
     return;
   }
 
+  if (!IsExactSlot(fetch_constant)) {
+    Refuse(std::format(
+        "texture fetch from fetch constant {}, which is not exact, and only exact texture reads "
+        "are available. Set exact_textures or list the slot in [[exact_texture]]",
+        fetch_constant));
+    return;
+  }
   uses_texture_functions_ = true;
+  uses_exact_textures_ = true;
+  CountExactInstruction(fetch_constant);
+  const xenos::SharedConstant* indexes =
+      layout_.FindSharedConstant(xenos::kExactTextureIndexesName);
+  const u32 index_element = form.table * slot_count + fetch_constant;
+  if (is_fetch && indexes &&
+      (indexes->type != xenos::SharedConstantType::kUint4 || index_element >= indexes->count * 4)) {
+    Refuse(std::format(
+        "texture fetch from fetch constant {}, the shared constant {} needs uint4 rows that hold "
+        "the index {}",
+        fetch_constant, xenos::kExactTextureIndexesName, index_element));
+    return;
+  }
   const std::string coordinate = GetOperand(instr.operands[0], form.axis_count);
   std::string gradients = "rexMakeGradients(uint3(0u, 0u, 0u), uint3(0u, 0u, 0u))";
   std::string quad_gradients;
@@ -154,14 +174,14 @@ void HLSLShaderTranslator::ProcessTextureFetchInstruction(
   std::string resource;
   std::string expression;
   if (instr.opcode == FetchOpcode::kGetTextureComputedLOD) {
-    expression = std::format("getCompTexLOD{}({}, {})", form.function, fetch, gradients);
+    expression = std::format("getCompTexLOD{}Exact({}, {})", form.function, fetch, gradients);
   } else {
     const std::string arguments = GetFetchArguments(instr, fetch, coordinate, gradients);
     if (is_fetch) {
       const std::string name = GetSamplerName(fetch_constant);
       samplers_used_[fetch_constant].dimensions[form.table] = true;
       resource = std::format("{}_{}", name, form.index_name);
-      expression = std::format("tfetch{}({}, {}_SamplerDescriptorIndex, {})", form.function,
+      expression = std::format("tfetch{}Exact({}, {}_SamplerDescriptorIndex, {})", form.function,
                                resource, name, arguments);
     } else {
       expression = std::format("getWeights{}({})", form.function, arguments);
@@ -290,12 +310,26 @@ TextureFetchForm HLSLShaderTranslator::GetClassFetchForm(
   return form;
 }
 
-bool HLSLShaderTranslator::AppliesToSlot(const xenos::TextureClassRule& texture_class,
+bool HLSLShaderTranslator::AppliesToSlot(std::span<const u64> shaders, std::span<const u32> slots,
                                          u32 slot) const {
-  return (texture_class.shaders.empty() ||
-          std::ranges::find(texture_class.shaders, hash_) != texture_class.shaders.end()) &&
-         (texture_class.slots.empty() ||
-          std::ranges::find(texture_class.slots, slot) != texture_class.slots.end());
+  return (shaders.empty() || std::ranges::find(shaders, hash_) != shaders.end()) &&
+         (slots.empty() || std::ranges::find(slots, slot) != slots.end());
+}
+
+bool HLSLShaderTranslator::IsExactSlot(u32 slot) const {
+  return layout_.exact_textures ||
+         std::ranges::any_of(layout_.exact_texture_rules, [&](const xenos::ExactTextureRule& rule) {
+           return AppliesToSlot(rule.shaders, rule.slots, slot);
+         });
+}
+
+void HLSLShaderTranslator::CountExactInstruction(u32 slot) {
+  for (size_t i = 0; i < layout_.exact_texture_rules.size(); ++i) {
+    const xenos::ExactTextureRule& rule = layout_.exact_texture_rules[i];
+    if (AppliesToSlot(rule.shaders, rule.slots, slot)) {
+      ++report_.exact_texture[i];
+    }
+  }
 }
 
 void HLSLShaderTranslator::SelectTextureClasses() {
@@ -311,7 +345,8 @@ void HLSLShaderTranslator::SelectTextureClasses() {
     const TextureFetchForm form = GetClassFetchForm(binding.fetch_instr);
     for (u32 i = 0; i < layout_.texture_classes.size(); ++i) {
       const xenos::TextureClassRule& texture_class = layout_.texture_classes[i];
-      if (AppliesToSlot(texture_class, binding.fetch_constant) &&
+      if (IsExactSlot(binding.fetch_constant) &&
+          AppliesToSlot(texture_class.shaders, texture_class.slots, binding.fetch_constant) &&
           HasTextureClassFunction(texture_class.words, form)) {
         classes[binding.fetch_constant].insert(i);
       }
@@ -367,14 +402,14 @@ u32 HLSLShaderTranslator::GetReadMask(const InstructionResult& result) const {
 std::vector<u32> HLSLShaderTranslator::CountClassFetch(const ParsedTextureFetchInstruction& instr,
                                                        u32 slot) {
   std::vector<u32> places;
-  if (layout_.texture_classes.empty() || !IsClassFetch(instr)) {
+  if (layout_.texture_classes.empty() || !IsClassFetch(instr) || !IsExactSlot(slot)) {
     return places;
   }
   const TextureFetchForm form = GetClassFetchForm(instr);
   const std::vector<u32>& selected = slot_classes_[slot];
   for (u32 i = 0; i < layout_.texture_classes.size(); ++i) {
     const xenos::TextureClassRule& texture_class = layout_.texture_classes[i];
-    if (!AppliesToSlot(texture_class, slot)) {
+    if (!AppliesToSlot(texture_class.shaders, texture_class.slots, slot)) {
       continue;
     }
     if (!HasTextureClassFunction(texture_class.words, form)) {

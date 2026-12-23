@@ -474,11 +474,14 @@ REX_TEST_CASE("HLSL textures reach a shader through integer views with their bit
   const std::vector<u8> pixel_shader = compiler.Compile(
       R"(
 #include "stage_constants.hlsli"
-Texture2D<uint4> g_Textures[] : register(t0, space0);
 #ifdef __spirv__
-[[vk::binding(1, 1)]]
+[[vk::binding(1, 0)]]
 #endif
-Texture2DArray<uint4> g_Arrays[] : register(t0, space4);
+Texture2D<uint4> g_Textures[] : register(t0, space5);
+#ifdef __spirv__
+[[vk::binding(3, 1)]]
+#endif
+Texture2DArray<uint4> g_Arrays[] : register(t0, space8);
 void main(
     in float4 iPos : SV_Position,
     in float4 iTexCoord0 : TEXCOORD0,

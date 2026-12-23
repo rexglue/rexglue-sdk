@@ -846,12 +846,14 @@ class HLSLVulkanDevice {
   }
 
   /**
-   * Creates the descriptor sets of the reference header. Set 0 holds the 2D textures, set 1 the 3D
-   * and the stacked textures and set 2 the cubes.
+   * Creates the descriptor sets of the reference header. Set 0 holds the 2D textures at binding 1,
+   * set 1 the 3D textures at binding 2 and the stacked textures at binding 3 and set 2 the cubes at
+   * binding 1.
    */
   void CreateBindings(const HLSLRun& run, Bound& bound) {
     using rex::u32;
     constexpr std::array<u32, kDescriptorSetCount> kBindingCounts = {1, 2, 1};
+    constexpr std::array<u32, kDescriptorSetCount> kFirstBindings = {1, 2, 1};
     constexpr u32 kTableCount = 4;
     u32 view_count = 1;
     for (const HLSLTexture& texture : run.textures) {
@@ -862,7 +864,8 @@ class HLSLVulkanDevice {
       std::array<VkDescriptorSetLayoutBinding, 2> bindings = {};
       std::array<VkDescriptorBindingFlags, 2> flags = {};
       for (u32 i = 0; i < kBindingCounts[set]; ++i) {
-        bindings[i] = {i, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, view_count, kStages, nullptr};
+        bindings[i] = {kFirstBindings[set] + i, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, view_count,
+                       kStages, nullptr};
         flags[i] = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
       }
       VkDescriptorSetLayoutBindingFlagsCreateInfo flags_info = {};
@@ -1129,15 +1132,15 @@ class HLSLVulkanDevice {
     std::vector<std::pair<u32, u32>> tables;
     switch (texture.view_dimension) {
       case HLSLViewDimension::k2D:
-        tables = {{0, 0}};
+        tables = {{0, 1}};
         break;
       case HLSLViewDimension::k3D:
         view_type = VK_IMAGE_VIEW_TYPE_3D;
-        tables = {{1, 0}};
+        tables = {{1, 2}};
         break;
       case HLSLViewDimension::k2DArray:
         view_type = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
-        tables = {{1, 1}, {2, 0}};
+        tables = {{1, 3}, {2, 1}};
         break;
     }
     VkDescriptorImageInfo descriptor = {};

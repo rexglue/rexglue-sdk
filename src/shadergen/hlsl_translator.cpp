@@ -118,6 +118,7 @@ HLSLShaderTranslator::HLSLShaderTranslator(const xenos::ShaderContainer& contain
   report_.compare_fetch_skipped.assign(layout.compare_fetch.size(), 0);
   compare_tap_counts_.assign(layout.compare_fetch.size(), 0);
   report_.literal_rule.assign(layout.literal_rules.size(), 0);
+  report_.exact_texture.assign(layout.exact_texture_rules.size(), 0);
   literal_rule_active_.assign(layout.literal_rules.size(), false);
   compare_rule_active_.assign(layout.compare_fetch.size(), false);
   literal_rewritten_.resize(layout.literal_rules.size());
@@ -809,11 +810,17 @@ std::string HLSLShaderTranslator::BuildFile() {
 
   add(std::format("// {} shader hash=0x{:016X} arithmetic={}", is_pixel_ ? "pixel" : "vertex",
                   hash_, layout_.exact_arithmetic ? "exact" : "plain"));
-  // A shader with no call of a texture function reads nothing of the texture file, the largest one.
-  const bool needs_only_arithmetic =
-      !uses_texture_functions_ && layout_.header == xenos::kReferenceShaderHeaderName;
-  add(std::format("#include \"{}\"", needs_only_arithmetic ? xenos::kReferenceShaderArithmeticName
-                                                           : std::string_view(layout_.header)));
+  // A shader with no call of a texture function reads nothing of the texture files, and one with
+  // no exact slot reads nothing of the exact file, the largest one.
+  std::string_view header = layout_.header;
+  if (header == xenos::kReferenceShaderHeaderName) {
+    if (!uses_texture_functions_) {
+      header = xenos::kReferenceShaderArithmeticName;
+    } else if (!uses_exact_textures_) {
+      header = xenos::kReferenceShaderTextureName;
+    }
+  }
+  add(std::format("#include \"{}\"", header));
   add("");
 
   // Stage float constants.
@@ -912,15 +919,25 @@ std::string HLSLShaderTranslator::BuildFile() {
   static constexpr const char* kTableNames[4] = {
       "Texture2DDescriptorIndex", "Texture3DDescriptorIndex", "TextureCubeDescriptorIndex",
       "SamplerDescriptorIndex"};
+  // The texture indexes of an exact slot come from the shared constant of the exact indexes.
+  const xenos::SharedConstant* exact_indexes =
+      layout_.FindSharedConstant(xenos::kExactTextureIndexesName);
+  const u32 table_slot_count = layout_.descriptor_table_bytes / 4;
+  const auto is_exact_index = [&](u32 table, u32 fetch_constant) {
+    return table < 3 && exact_indexes && IsExactSlot(fetch_constant);
+  };
   add("#ifdef __spirv__");
   for (const auto& [fetch_constant, use] : samplers_used_) {
     for (u32 table = 0; table < 4; ++table) {
       if (table < 3 && !use.dimensions[table]) {
         continue;
       }
+      const u32 offset =
+          is_exact_index(table, fetch_constant)
+              ? exact_indexes->offset + (table * table_slot_count + fetch_constant) * 4
+              : table * layout_.descriptor_table_bytes + fetch_constant * 4;
       add(std::format("#define {}_{} vk::RawBufferLoad<uint>(g_PushConstants.{} + {})", use.name,
-                      kTableNames[table], layout_.shared_push_member,
-                      table * layout_.descriptor_table_bytes + fetch_constant * 4));
+                      kTableNames[table], layout_.shared_push_member, offset));
     }
   }
   add("#else");
@@ -929,7 +946,7 @@ std::string HLSLShaderTranslator::BuildFile() {
   add("{");
   for (const auto& [fetch_constant, use] : samplers_used_) {
     for (u32 table = 0; table < 4; ++table) {
-      if (table < 3 && !use.dimensions[table]) {
+      if ((table < 3 && !use.dimensions[table]) || is_exact_index(table, fetch_constant)) {
         continue;
       }
       const u32 offset = table * layout_.descriptor_table_bytes + fetch_constant * 4;
@@ -939,6 +956,15 @@ std::string HLSLShaderTranslator::BuildFile() {
   }
   add("\tREX_SHARED_CONSTANT_MEMBERS");
   add("};");
+  for (const auto& [fetch_constant, use] : samplers_used_) {
+    for (u32 table = 0; table < 3; ++table) {
+      if (use.dimensions[table] && is_exact_index(table, fetch_constant)) {
+        const u32 element = table * table_slot_count + fetch_constant;
+        add(std::format("#define {}_{} {}[{}][{}]", use.name, kTableNames[table],
+                        xenos::kExactTextureIndexesName, element / 4, element % 4));
+      }
+    }
+  }
   add("#endif");
   add("");
   out += vertex_functions_;

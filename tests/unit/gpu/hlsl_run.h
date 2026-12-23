@@ -270,13 +270,24 @@ class HLSLSharedConstants {
     std::memcpy(bytes_.data() + constant->offset + size_t{16} * row, &value, size);
   }
 
-  /** Writes the descriptor index of one fetch constant into one table. */
+  /**
+   * Writes the descriptor index of one fetch constant into one table. A texture table is written
+   * for the exact slots too, when the layout has their shared constant.
+   */
   void SetDescriptorIndex(HLSLDescriptorTable table, rex::u32 fetch_constant, rex::u32 index) {
     REQUIRE(fetch_constant * 4 < layout_->descriptor_table_bytes);
     std::memcpy(bytes_.data() +
                     size_t{std::to_underlying(table)} * layout_->descriptor_table_bytes +
                     size_t{fetch_constant} * 4,
                 &index, sizeof(index));
+    const rex::xenos::SharedConstant* exact =
+        layout_->FindSharedConstant(rex::xenos::kExactTextureIndexesName);
+    if (table != HLSLDescriptorTable::kSampler && exact != nullptr) {
+      const rex::u32 element =
+          std::to_underlying(table) * (layout_->descriptor_table_bytes / 4) + fetch_constant;
+      REQUIRE(element < exact->count * 4);
+      std::memcpy(bytes_.data() + exact->offset + size_t{element} * 4, &index, sizeof(index));
+    }
   }
 
   const std::vector<rex::u8>& GetBytes() const { return bytes_; }

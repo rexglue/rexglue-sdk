@@ -50,16 +50,16 @@ REX_TEST_CASE("The reference header defines every name the translator documents"
                            "g_AlphaTestReference",
                            "shared_constants.hlsli",
                            "BOOL_BIT",
-                           "g_Texture2DDescriptorHeap",
-                           "g_Texture3DDescriptorHeap",
-                           "g_TextureCubeDescriptorHeap",
-                           "g_Texture2DArrayDescriptorHeap",
-                           "float4 tfetch1D(",
-                           "float4 tfetch2D(",
+                           "g_ExactTexture2DDescriptorHeap",
+                           "g_ExactTexture3DDescriptorHeap",
+                           "g_ExactTextureCubeDescriptorHeap",
+                           "g_ExactTexture2DArrayDescriptorHeap",
+                           "float4 tfetch1DExact(",
+                           "float4 tfetch2DExact(",
                            "float4 getWeights1D(",
                            "float4 getWeights2D(",
-                           "float4 getCompTexLOD1D(",
-                           "float4 getCompTexLOD2D(",
+                           "float4 getCompTexLOD1DExact(",
+                           "float4 getCompTexLOD2DExact(",
                            "float4 getGradients(",
                            "cube(",
                            "rexMul",
@@ -606,7 +606,7 @@ REX_TEST_CASE("A fetch nothing reads is not emitted and its sampler is not decla
   dead.AddBody(fetch);
   const Emitted unused = EmitTrimmed(dead, fixture);
   REQUIRE(unused.ok);
-  CHECK_LACKS(unused.text, "tfetch2D");
+  CHECK_LACKS(unused.text, "tfetch2DExact");
   CHECK_LACKS(unused.text, "STex");
 
   Program live;
@@ -618,7 +618,7 @@ REX_TEST_CASE("A fetch nothing reads is not emitted and its sampler is not decla
   live.AddBody(out);
   const Emitted used = EmitTrimmed(live, fixture);
   REQUIRE(used.ok);
-  CHECK_HAS(used.text, "r1.xyzw = tfetch2D(STex_Texture2DDescriptorIndex");
+  CHECK_HAS(used.text, "r1.xyzw = tfetch2DExact(STex_Texture2DDescriptorIndex");
 }
 
 REX_TEST_CASE("One half that writes one value assigns it", "[gpu][shader][hlsl][trim]") {

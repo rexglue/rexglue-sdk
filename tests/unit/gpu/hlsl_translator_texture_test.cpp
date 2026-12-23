@@ -72,23 +72,24 @@ REX_TEST_CASE("A 2D texture fetch names its descriptors and applies the offsets"
   REQUIRE(emitted.ok);
   CHECK_HAS(
       emitted.text,
-      "r1.xyzw = tfetch2D(STex_Texture2DDescriptorIndex, STex_SamplerDescriptorIndex, "
+      "r1.xyzw = tfetch2DExact(STex_Texture2DDescriptorIndex, STex_SamplerDescriptorIndex, "
       "REX_TEXTURE_FETCH(0), r0.xy, false, uint2(1u, 4294967294u), uint4(3u, 3u, 3u, 7u), true, "
       "fetchGradients, false, 0u, 0u);");
   CHECK_HAS(
       emitted.text,
-      "r2.xyzw = tfetch2D(Mask_Texture2DDescriptorIndex, Mask_SamplerDescriptorIndex, "
+      "r2.xyzw = tfetch2DExact(Mask_Texture2DDescriptorIndex, Mask_SamplerDescriptorIndex, "
       "REX_TEXTURE_FETCH(3), r0.xy, false, uint2(1u, 4294967294u), uint4(3u, 3u, 3u, 7u), true, "
       "fetchGradients, false, 0u, 0u);");
   CHECK_HAS(emitted.text,
             "#define STex_Texture2DDescriptorIndex vk::RawBufferLoad<uint>"
-            "(g_PushConstants.SharedConstants + 0)");
+            "(g_PushConstants.SharedConstants + 720)");
   CHECK_HAS(emitted.text,
             "#define STex_SamplerDescriptorIndex vk::RawBufferLoad<uint>"
             "(g_PushConstants.SharedConstants + 192)");
   CHECK_HAS(emitted.text,
             "#define Mask_Texture2DDescriptorIndex vk::RawBufferLoad<uint>"
-            "(g_PushConstants.SharedConstants + 12)");
+            "(g_PushConstants.SharedConstants + 732)");
+  CHECK_HAS(emitted.text, "#define Mask_Texture2DDescriptorIndex g_ExactTextureIndexes[0][3]");
   CHECK_HAS(emitted.text, "uint Mask_SamplerDescriptorIndex : packoffset(c12.w);");
   CHECK_HAS(emitted.text, "REX_SHARED_CONSTANT_MEMBERS");
 }
@@ -137,9 +138,10 @@ REX_TEST_CASE("The instructions that read a 3D, a stacked or a cube texture pass
 
     const Emitted texels = EmitFetch(fetch);
     REQUIRE(texels.ok);
-    CHECK(HasInOrder(texels.text, {quad, std::format("r1.xyzw = tfetch{0}(s4_{1}DescriptorIndex, "
-                                                     "s4_SamplerDescriptorIndex, {2}",
-                                                     c.function, c.table, arguments)}));
+    CHECK(HasInOrder(texels.text,
+                     {quad, std::format("r1.xyzw = tfetch{0}Exact(s4_{1}DescriptorIndex, "
+                                        "s4_SamplerDescriptorIndex, {2}",
+                                        c.function, c.table, arguments)}));
     CHECK_LACKS(texels.text, "_Texture2DDescriptorIndex");
 
     fetch.opcode = GetOpcode(FetchOpcode::kGetTextureWeights);
@@ -153,8 +155,8 @@ REX_TEST_CASE("The instructions that read a 3D, a stacked or a cube texture pass
     const Emitted level = EmitFetch(fetch);
     REQUIRE(level.ok);
     CHECK(HasInOrder(
-        level.text,
-        {quad, std::format("getCompTexLOD{}(REX_TEXTURE_FETCH(4), fetchGradients)", c.function)}));
+        level.text, {quad, std::format("getCompTexLOD{}Exact(REX_TEXTURE_FETCH(4), fetchGradients)",
+                                       c.function)}));
   }
 }
 
@@ -241,7 +243,7 @@ REX_TEST_CASE("getCompTexLOD passes the fetch constant and the gradients", "[gpu
   CHECK(HasInOrder(quad.text,
                    {"rexGradients fetchGradients = rexGetQuadGradients(asuint(float3(r0.xy, 0.0)), "
                     "iPos.xy, false);",
-                    "r1.x = getCompTexLOD2D(REX_TEXTURE_FETCH(2), fetchGradients).x;"}));
+                    "r1.x = getCompTexLOD2DExact(REX_TEXTURE_FETCH(2), fetchGradients).x;"}));
   CHECK_LACKS(quad.text, "DescriptorIndex");
 
   fetch.dimension = 0;
@@ -249,7 +251,7 @@ REX_TEST_CASE("getCompTexLOD passes the fetch constant and the gradients", "[gpu
   const Emitted registers = EmitFetch(fetch, false);
   REQUIRE(registers.ok);
   CHECK_HAS(registers.text,
-            "r1.x = getCompTexLOD1D(REX_TEXTURE_FETCH(2), rexMakeGradients(tfetchGradientH, "
+            "r1.x = getCompTexLOD1DExact(REX_TEXTURE_FETCH(2), rexMakeGradients(tfetchGradientH, "
             "tfetchGradientV)).x;");
 
   fetch.computed_lod = false;
@@ -289,7 +291,7 @@ REX_TEST_CASE("A texture fetch result swizzle writes constants and keeps compone
   program.AddBody(fetch);
   const Emitted emitted = Emit(program, Pixel());
   REQUIRE(emitted.ok);
-  CHECK_HAS(emitted.text, "r1.x = tfetch2D(s0_Texture2DDescriptorIndex");
+  CHECK_HAS(emitted.text, "r1.x = tfetch2DExact(s0_Texture2DDescriptorIndex");
   CHECK_HAS(emitted.text, ").w;");
   CHECK_HAS(emitted.text, "r1.z = 0.0;");
   CHECK_HAS(emitted.text, "r1.w = 1.0;");
@@ -307,7 +309,7 @@ REX_TEST_CASE("The gradients of the quad are read before the predicate of a text
   CHECK(HasInOrder(emitted.text,
                    {"rexGradients fetchGradients = rexGetQuadGradients(asuint(float3(r0.xy, 0.0)), "
                     "iPos.xy, false);",
-                    "if (p0)", "r1.xyzw = tfetch2D(s0_Texture2DDescriptorIndex"}));
+                    "if (p0)", "r1.xyzw = tfetch2DExact(s0_Texture2DDescriptorIndex"}));
 }
 
 REX_TEST_CASE("setTexLOD writes the LOD register inside its predicate", "[gpu][shader][hlsl]") {
@@ -327,7 +329,7 @@ REX_TEST_CASE("setTexLOD writes the LOD register inside its predicate", "[gpu][s
   const Emitted emitted = Emit(program, Pixel());
   REQUIRE(emitted.ok);
   CHECK(HasInOrder(emitted.text, {"uint tfetchLOD = 0u;", "if (!p0)", "tfetchLOD = asuint(r2.w);",
-                                  "r1.xyzw = tfetch2D("}));
+                                  "r1.xyzw = tfetch2DExact("}));
   CHECK_HAS(emitted.text, std::format("false, {}, true, tfetchLOD, 0u);", kZeroGradients));
 }
 
@@ -357,7 +359,7 @@ REX_TEST_CASE("The gradient registers start with the largest gradient and hold t
                      {"uint3 tfetchGradientH = uint3(0x47FFE000u, 0x47FFE000u, 0x47FFE000u);",
                       "uint3 tfetchGradientV = uint3(0x47FFE000u, 0x47FFE000u, 0x47FFE000u);",
                       "tfetchGradientH = asuint(r2.xyz);", "if (p0)",
-                      "tfetchGradientV = asuint(r3.xyz);", "r1.xyzw = tfetch2D("}));
+                      "tfetchGradientV = asuint(r3.xyz);", "r1.xyzw = tfetch2DExact("}));
     CHECK_HAS(emitted.text,
               "true, rexMakeGradients(tfetchGradientH, tfetchGradientV), false, 0u, 0u);");
     CHECK_LACKS(emitted.text, "rexGetQuadGradients");
@@ -386,7 +388,7 @@ REX_TEST_CASE("A texture fetch passes the level sources and the bias of its inst
           const bool uses_quad = is_pixel && computed_lod;
           CHECK_HAS(
               emitted.text,
-              std::format("r1.xyzw = tfetch2D(s0_Texture2DDescriptorIndex, "
+              std::format("r1.xyzw = tfetch2DExact(s0_Texture2DDescriptorIndex, "
                           "s0_SamplerDescriptorIndex, REX_TEXTURE_FETCH(0), r0.xy, false, "
                           "uint2(0u, 0u), uint4(3u, 3u, 3u, 7u), {}, {}, {}, {}, {}u);",
                           computed_lod, uses_quad ? "fetchGradients" : kZeroGradients, register_lod,
@@ -429,12 +431,13 @@ REX_TEST_CASE("A 1D texture fetch passes one coordinate and one offset", "[gpu][
   program.AddBody(weights);
   const Emitted emitted = Emit(program, Pixel());
   REQUIRE(emitted.ok);
-  CHECK(HasInOrder(emitted.text,
-                   {"rexGetQuadGradients(asuint(float3(r0.w, 0.0, 0.0)), iPos.xy, false);",
-                    "r1.xyzw = tfetch1D(s0_Texture2DDescriptorIndex, s0_SamplerDescriptorIndex, "
-                    "REX_TEXTURE_FETCH(0), r0.w, false, 4294967295u, uint4(3u, 3u, 3u, 7u), true, "
-                    "fetchGradients, false, 0u, 0u);",
-                    "r2.xyzw = getWeights1D(REX_TEXTURE_FETCH(0), r0.w, false, 4294967295u, "}));
+  CHECK(
+      HasInOrder(emitted.text,
+                 {"rexGetQuadGradients(asuint(float3(r0.w, 0.0, 0.0)), iPos.xy, false);",
+                  "r1.xyzw = tfetch1DExact(s0_Texture2DDescriptorIndex, s0_SamplerDescriptorIndex, "
+                  "REX_TEXTURE_FETCH(0), r0.w, false, 4294967295u, uint4(3u, 3u, 3u, 7u), true, "
+                  "fetchGradients, false, 0u, 0u);",
+                  "r2.xyzw = getWeights1D(REX_TEXTURE_FETCH(0), r0.w, false, 4294967295u, "}));
 }
 
 REX_TEST_CASE("The border color fetch is refused", "[gpu][shader][hlsl]") {
@@ -538,7 +541,7 @@ REX_TEST_CASE("The coordinate is saved before the fetch that overwrites its regi
       EmitRules(program, MakeShadowFixture(), MakeShadowLayout(program, {0}), report);
   REQUIRE(emitted.ok);
   const size_t save = emitted.text.find("compareUV0[0] = r0.xy;");
-  const size_t fetch = emitted.text.find("r0.x = tfetch2D(ShadowMap_Texture2DDescriptorIndex");
+  const size_t fetch = emitted.text.find("r0.x = tfetch2DExact(ShadowMap_Texture2DDescriptorIndex");
   REQUIRE(save != std::string::npos);
   REQUIRE(fetch != std::string::npos);
   CHECK(save < fetch);
@@ -1037,4 +1040,46 @@ REX_TEST_CASE("A fetch that a compare rule takes calls no function of a texture 
   CHECK(report.texture_class == std::vector<u32>{1});
   CHECK(CountText(emitted.text, "\trexFetchByClass(") == 1);
   CHECK_STATEMENT(emitted.text, "r2.x = asfloat(uint4(fetchX, fetchY, fetchZ, fetchW)).x;");
+}
+
+REX_TEST_CASE("Only the slots of the exact texture rules translate without exact_textures",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.constant = 3;
+  fetch.destination = 1;
+  const Program program = MakeFetchProgram({fetch});
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  layout.exact_textures = false;
+  HLSLShaderTranslator::RuleReport report;
+  const Emitted refused = EmitRules(program, Pixel(), layout, report);
+  CHECK_FALSE(refused.ok);
+  CHECK_HAS(refused.error, "texture fetch from fetch constant 3, which is not exact");
+
+  layout.exact_texture_rules.push_back({{}, {3}, false});
+  layout.exact_texture_rules.push_back({{}, {4}, true});
+  const Emitted emitted = EmitRules(program, Pixel(), layout, report);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "r1.xyzw = tfetch2DExact(s3_Texture2DDescriptorIndex, ");
+  CHECK_HAS(emitted.text, "#define s3_Texture2DDescriptorIndex g_ExactTextureIndexes[0][3]");
+  CHECK(report.exact_texture == std::vector<u32>{1, 0});
+}
+
+REX_TEST_CASE("A layout without the exact texture indexes refuses a shader with an exact slot",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.destination = 1;
+  const Program program = MakeFetchProgram({fetch});
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  std::erase_if(layout.shared_constants, [](const rex::xenos::SharedConstant& constant) {
+    return constant.name == rex::xenos::kExactTextureIndexesName;
+  });
+  const Emitted missing = Emit(program, Pixel(), layout);
+  CHECK_FALSE(missing.ok);
+  CHECK_HAS(missing.error, "the layout has no shared constant g_ExactTextureIndexes");
+
+  layout.shared_constants.push_back({std::string(rex::xenos::kExactTextureIndexesName),
+                                     rex::xenos::SharedConstantType::kUint, 720, 12});
+  const Emitted wrong = Emit(program, Pixel(), layout);
+  CHECK_FALSE(wrong.ok);
+  CHECK_HAS(wrong.error, "g_ExactTextureIndexes needs uint4 rows that hold the index 0");
 }

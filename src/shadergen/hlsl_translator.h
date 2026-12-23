@@ -39,7 +39,7 @@ namespace rex::gpu {
  * of the stamp of a manifest build, which builds the shader cache again when the stamp holds
  * another number. A change to the emitted text or to the reference header raises it.
  */
-inline constexpr u32 kHLSLTranslatorRevision = 11;
+inline constexpr u32 kHLSLTranslatorRevision = 12;
 
 /**
  * Translates a compiled shader to HLSL text for DXC. The translator knows what the shader does and
@@ -70,17 +70,20 @@ inline constexpr u32 kHLSLTranslatorRevision = 11;
  * - The function `cube`, which returns the console result of the cube operation. The result holds
  *   the T and the S coordinate, twice the major axis and the face. The emitted shaders call the
  *   form with three arguments, which picks the face from the flushed components.
- * - The functions `tfetch1D`, `tfetch2D`, `tfetch3D` and `tfetchCube`, and `getWeights`,
- *   `getCompTexLOD` with the same endings, and `getGradients`. They take the `rexTextureFetch` of
- *   the fetch constant that `REX_TEXTURE_FETCH(slot)` loads and the fields of the instruction as
- *   literals. A fetch takes the texture and the sampler descriptor index before them. The
- *   reference header ignores the sampler index. The 3D functions read a stacked texture when the
- *   data dimension of the fetch constant is not 3D.
+ * - For exact texture slots, the functions `tfetch1DExact`, `tfetch2DExact`, `tfetch3DExact` and
+ *   `tfetchCubeExact`, and `getCompTexLOD` with the same endings and `Exact`. A shader with such a
+ *   slot reads the shared constant `g_ExactTextureIndexes` and is refused when the layout lacks
+ *   it. A fetch takes the texture and the sampler descriptor index before the other arguments, and
+ *   the reference header ignores the sampler index.
+ * - The functions `getWeights1D`, `getWeights2D`, `getWeights3D`, `getWeightsCube` and
+ *   `getGradients`. All these functions take the `rexTextureFetch` of the fetch constant that
+ *   `REX_TEXTURE_FETCH(slot)` loads and the fields of the instruction as literals. The 3D
+ *   functions read a stacked texture when the data dimension of the fetch constant is not 3D.
  * - The type `rexGradients` and the functions `rexGetQuadGradients`, which takes the coordinate and
  *   the position of a pixel, and `rexMakeGradients`, which takes the gradient registers.
  * - For the texture classes of a layout, the macro `REX_TEXTURE_CLASSES` and the function
- *   `rexFetchAnyClass`, which gives the bits of `tfetch2D`. A header without the macro gets the
- *   calls of a layout without classes.
+ *   `rexFetchAnyClass`, which gives the bits of `tfetch2DExact`. A header without the macro gets
+ * the calls of a layout without classes.
  * - The functions `rexMul`, `rexMax`, `rexMin`, `rexReduceFloatPrecision`, `rexLogc`,
  *   `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc`, `rexRsqf` and `rexAddress`, and `rexAddBits`,
  *   `rexMulBits`, `rexMadBits`, `rexFrcBits`, `rexDot2Bits`, `rexDot3Bits`, `rexDot4Bits`,
@@ -117,6 +120,9 @@ inline constexpr u32 kHLSLTranslatorRevision = 11;
  * constant buffer of its stage as one array of 256 registers. A pixel shader with such a read is
  * refused when the vertex and pixel constant buffers have the same register.
  *
+ * The slots of `exact_texture_rules` are exact, and every slot is exact with `exact_textures`. A
+ * shader that reads a slot that is not exact is refused.
+ *
  * A texture fetch passes every part of its LOD to the header. A pixel shader fetch with the
  * computed LOD passes the gradients of its coordinate between the pixels of a quad, computed before
  * the predicate test of the instruction, or the gradient registers. A vertex shader fetch passes
@@ -137,10 +143,11 @@ inline constexpr u32 kHLSLTranslatorRevision = 11;
  * index is not component x of register 0 or that can follow a write to that component, a vertex
  * fetch whose format, sign or integer flag differs from its layout entry, a mini fetch that reads
  * outside the dwords its full fetch reads, getBCF, getGradients in a vertex shader, getCompTexLOD
- * without the computed LOD, a texture fetch from a slot past the descriptor tables or the fetch
- * constants of the layout, a vertex element or interpolator the layout lacks or whose usage is not
- * known, or a loop constant with no literal and no loop constant expression. The error names the
- * feature.
+ * without the computed LOD, a texture instruction of a slot that is not exact, a texture fetch
+ * from a slot past the exact texture indexes, a texture fetch from a slot past the descriptor
+ * tables or the fetch constants of the layout, a vertex element or interpolator the layout lacks or
+ * whose usage is not known, or a loop constant with no literal and no loop constant expression. The
+ * error names the feature.
  */
 class HLSLShaderTranslator final : public ShaderTranslator {
  public:
@@ -165,6 +172,8 @@ class HLSLShaderTranslator final : public ShaderTranslator {
     std::vector<u32> compare_fetch_skipped;
     /** For each `literal_rule`, the literal components it rewrote. */
     std::vector<u32> literal_rule;
+    /** For each `exact_texture` rule, the texture instructions of its slots. */
+    std::vector<u32> exact_texture;
     /** For each texture class, the fetches that call its function. */
     std::vector<u32> texture_class;
     /** For each texture class, the fetches left to other classes because it has no function. */
@@ -463,8 +472,13 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   /** The parts of a fetch that the function of a texture class holds as literals. */
   [[nodiscard]] static TextureFetchForm GetClassFetchForm(
       const ParsedTextureFetchInstruction& instr);
-  /** True when a texture class of the layout applies to a slot of this shader. */
-  [[nodiscard]] bool AppliesToSlot(const xenos::TextureClassRule& texture_class, u32 slot) const;
+  /** True when a rule with these shaders and slots applies to a slot of this shader. */
+  [[nodiscard]] bool AppliesToSlot(std::span<const u64> shaders, std::span<const u32> slots,
+                                   u32 slot) const;
+  /** True when this shader reads the texture of a slot with the exact functions. */
+  [[nodiscard]] bool IsExactSlot(u32 slot) const;
+  /** Counts a texture instruction of an exact slot for the `exact_texture` rules of the slot. */
+  void CountExactInstruction(u32 slot);
   /** Selects the texture classes of each slot, in the order of the layout up to its limit. */
   void SelectTextureClasses();
   /** True when a predicate can end or skip a part of the shader for some pixels of a quad. */
@@ -611,6 +625,8 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   bool reads_loop_address_ = false;
   /** A constant operand with a relative index reads the whole constant file of the stage. */
   bool reads_constant_file_ = false;
+  /** A texture instruction reads an exact slot. */
+  bool uses_exact_textures_ = false;
   /** A texture fetch reads the fetch constants of the shared block. */
   bool reads_texture_fetch_constants_ = false;
   /** The shader has a vertex fetch. */

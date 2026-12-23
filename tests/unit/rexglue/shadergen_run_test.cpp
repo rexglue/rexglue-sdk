@@ -392,6 +392,29 @@ REX_TEST_CASE("The summary of a run counts the fetches of each texture class",
   CHECK_FALSE(Mentions(listed.text, "the shader " + FormatHash(tap_hash) + " fetches no"));
 }
 
+REX_TEST_CASE("The summary of a run counts the instructions of each exact texture rule",
+              "[rexglue][shadergen]") {
+  RunFolder files;
+  const rex::u64 add_hash = files.Add("add.bin", MakeAddProgram(), MakeShadowFixture());
+  files.Add("tap.bin", MakeTapProgram(), MakeShadowFixture());
+  const std::string layout = "[[exact_texture]]\n";
+  const RunResult run = files.Run(ShaderRunMode::kHLSL, layout);
+  INFO(run.text);
+  CHECK(run.result);
+  CHECK(Mentions(run.text, "  rule [[exact_texture]] number 1: 1 shaders, "));
+
+  const RunResult unused = files.Run(ShaderRunMode::kHLSL, layout + "slots = [31]\n");
+  REQUIRE_FALSE(unused.result);
+  CHECK(Mentions(unused.text,
+                 "error: [[exact_texture]] number 1: the rule rewrote nothing in the run"));
+
+  const RunResult listed = files.Run(
+      ShaderRunMode::kHLSL, layout + std::format("shaders = [\"{}\"]\n", FormatHash(add_hash)));
+  REQUIRE_FALSE(listed.result);
+  CHECK(Mentions(listed.text, "error: [[exact_texture]] number 1: the shader " +
+                                  FormatHash(add_hash) + " reads no texture from a slot"));
+}
+
 REX_TEST_CASE("A disasm run prints the microcode and writes it to a file", "[rexglue][shadergen]") {
   const RunFolder folder;
   const rex::u64 hash = folder.Add("tap.pso", MakeTapProgram(), MakeShadowFixture());

@@ -619,10 +619,10 @@ struct ViewTable {
 
 /** The table of each value of the parameter `view`, which is the data dimension of the fetch. */
 constexpr std::array<ViewTable, 4> kViewTables = {{
-    {"g_Texture2DDescriptorHeap", "width, height", false},
-    {"g_Texture2DArrayDescriptorHeap", "width, height, depth"},
-    {"g_Texture3DDescriptorHeap", "width, height, depth"},
-    {"g_TextureCubeDescriptorHeap", "width, height, depth"},
+    {"g_ExactTexture2DDescriptorHeap", "width, height", false},
+    {"g_ExactTexture2DArrayDescriptorHeap", "width, height, depth"},
+    {"g_ExactTexture3DDescriptorHeap", "width, height, depth"},
+    {"g_ExactTextureCubeDescriptorHeap", "width, height, depth"},
 }};
 
 /** The functions that read a view of any table. */

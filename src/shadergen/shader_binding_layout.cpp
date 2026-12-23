@@ -96,26 +96,39 @@ constexpr std::string_view kReferenceShaderArithmetic =
     ;
 
 /**
- * The descriptor heaps of the reference header, integer views of the stored bits. A cube is an
+ * The descriptor heaps of the exact texture file, integer views of the stored bits. A cube is an
  * array of its six faces.
  */
-constexpr std::string_view kTextureHeaps = R"(
-#ifndef REXGLUE_SHADER_TEXTURE_HEAPS
-#define REXGLUE_SHADER_TEXTURE_HEAPS
+constexpr std::string_view kExactTextureHeaps = R"(
+#ifndef REXGLUE_SHADER_EXACT_TEXTURE_HEAPS
+#define REXGLUE_SHADER_EXACT_TEXTURE_HEAPS
 
-Texture2D<uint4> g_Texture2DDescriptorHeap[] : register(t0, space0);
-Texture3D<uint4> g_Texture3DDescriptorHeap[] : register(t0, space1);
-Texture2DArray<uint4> g_TextureCubeDescriptorHeap[] : register(t0, space2);
 #ifdef __spirv__
-[[vk::binding(1, 1)]]
+[[vk::binding(1, 0)]]
 #endif
-Texture2DArray<uint4> g_Texture2DArrayDescriptorHeap[] : register(t0, space4);
+Texture2D<uint4> g_ExactTexture2DDescriptorHeap[] : register(t0, space5);
+#ifdef __spirv__
+[[vk::binding(2, 1)]]
+#endif
+Texture3D<uint4> g_ExactTexture3DDescriptorHeap[] : register(t0, space6);
+#ifdef __spirv__
+[[vk::binding(1, 2)]]
+#endif
+Texture2DArray<uint4> g_ExactTextureCubeDescriptorHeap[] : register(t0, space7);
+#ifdef __spirv__
+[[vk::binding(3, 1)]]
+#endif
+Texture2DArray<uint4> g_ExactTexture2DArrayDescriptorHeap[] : register(t0, space8);
 
 #endif
 )";
 
 constexpr std::string_view kReferenceShaderTexture =
 #include "reference_shader_texture.inc"
+    ;
+
+constexpr std::string_view kReferenceShaderExactTexture =
+#include "reference_shader_exact_texture.inc"
     ;
 
 /** The DXGI_FORMAT and the VkFormat value of one host format. */
@@ -511,6 +524,7 @@ ShaderBindingLayout MakeReferenceLayout() {
       {"g_PointSize", SharedConstantType::kUint, 704, 0},
       {"g_PointSizeMin", SharedConstantType::kUint, 708, 0},
       {"g_PointSizeMax", SharedConstantType::kUint, 712, 0},
+      {std::string(kExactTextureIndexesName), SharedConstantType::kUint4, 720, 12},
   };
 
   u32 location = 0;
@@ -536,19 +550,24 @@ ShaderBindingLayout MakeReferenceLayout() {
 }
 
 std::span<const ReferenceShaderFile> GetReferenceShaderFiles() {
-  static const std::string kHeader =
-      std::format("#include \"{}\"\n#include \"{}\"\n", kReferenceShaderArithmeticName,
-                  kReferenceShaderTextureName);
+  static const std::string kHeader = std::format(
+      "#include \"{}\"\n#include \"{}\"\n#include \"{}\"\n", kReferenceShaderArithmeticName,
+      kReferenceShaderTextureName, kReferenceShaderExactTextureName);
   static const std::string kArithmetic = std::string(kReferenceShaderArithmetic) +
                                          gpu::RenderALUFunctions() +
                                          gpu::RenderTextureFetchFunctions();
   static const std::string kTexture =
-      std::string(kTextureHeaps) + gpu::RenderTextureLODFunctions() +
-      gpu::RenderTextureTapFunctions() + std::string(kReferenceShaderTexture);
-  static const std::array<ReferenceShaderFile, 3> kFiles = {{
+      std::format("#include \"{}\"\n", kReferenceShaderArithmeticName) +
+      gpu::RenderTextureLODFunctions() + std::string(kReferenceShaderTexture);
+  static const std::string kExactTexture =
+      std::format("#include \"{}\"\n", kReferenceShaderTextureName) +
+      std::string(kExactTextureHeaps) + gpu::RenderTextureTapFunctions() +
+      std::string(kReferenceShaderExactTexture);
+  static const std::array<ReferenceShaderFile, 4> kFiles = {{
       {kReferenceShaderHeaderName, kHeader},
       {kReferenceShaderArithmeticName, kArithmetic},
       {kReferenceShaderTextureName, kTexture},
+      {kReferenceShaderExactTextureName, kExactTexture},
   }};
   return kFiles;
 }

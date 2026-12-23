@@ -39,6 +39,7 @@ using rex::u64;
 using rex::u8;
 using rex::xenos::CompareFetchRule;
 using rex::xenos::CompileArguments;
+using rex::xenos::ExactTextureRule;
 using rex::xenos::GetSharedConstantTypeName;
 using rex::xenos::InterpolatorSignature;
 using rex::xenos::LiteralRule;
@@ -159,6 +160,17 @@ const SubKeys& GetLiteralRuleKeys() {
       {"component", "The component of the register, x, y, z or w."},
       {"expression", "The HLSL expression that replaces the literal.", {"value"}},
       {"allow_unused", "Accepts a run in which the rule rewrites nothing."},
+  };
+  return kKeys;
+}
+
+const SubKeys& GetExactTextureKeys() {
+  static const SubKeys kKeys = {
+      {"shaders",
+       "The hashes of the shaders the rule applies to, in hexadecimal, as shadergen info prints "
+       "them. Leave out for every shader."},
+      {"slots", "The fetch constants the rule applies to. Leave out for every fetch constant."},
+      {"allow_unused", "Accepts a run in which no shader reads a texture of the rule."},
   };
   return kKeys;
 }
@@ -769,7 +781,7 @@ Result<void> ReadClassWords(const toml::table& table, const std::string& context
   return {};
 }
 
-/** Reads the list of fetch constants of a texture class, which is empty when it is left out. */
+/** Reads the list of fetch constants of a rule, which is empty when it is left out. */
 Result<void> ReadSlots(const toml::table& table, const std::string& context,
                        std::vector<u32>& out) {
   constexpr u32 kFetchConstantCount = 32;
@@ -797,6 +809,30 @@ Result<void> ReadSlots(const toml::table& table, const std::string& context,
 template <typename T>
 bool Overlaps(const std::vector<T>& a, const std::vector<T>& b) {
   return a.empty() || b.empty() || std::ranges::find_first_of(a, b) != a.end();
+}
+
+Result<void> ReadExactTextureRules(const toml::table& root, ShaderBindingLayout& layout) {
+  const toml::array* array = nullptr;
+  REX_TRY_VOID(GetTableArray(root, "exact_texture", array));
+  if (!array) {
+    return {};
+  }
+  for (size_t i = 0; i < array->size(); ++i) {
+    const toml::table* table = array->get(i)->as_table();
+    const std::string context = std::format("[[exact_texture]] number {}: ", i + 1);
+    if (!table) {
+      return Fail(std::format("{}it must be a table", context));
+    }
+    REX_TRY_VOID(CheckKeys(*table, context, GetExactTextureKeys()));
+    ExactTextureRule rule;
+    if (table->contains("shaders")) {
+      REX_TRY_VOID(ReadShaderHashes(*table, context, rule.shaders));
+    }
+    REX_TRY_VOID(ReadSlots(*table, context, rule.slots));
+    REX_TRY_VOID(ReadBool(*table, "allow_unused", context, rule.allow_unused));
+    layout.exact_texture_rules.push_back(std::move(rule));
+  }
+  return {};
 }
 
 Result<void> ReadTextureClasses(const toml::table& root, ShaderBindingLayout& layout) {
@@ -1095,6 +1131,11 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
         U32Key("descriptor_table_bytes",
                "The size in bytes of one table of texture or sampler indexes in the shared block.",
                &ShaderBindingLayout::descriptor_table_bytes));
+    list.push_back(
+        BoolKey("exact_textures",
+                "Selects exact texture reads for every fetch constant. Off, only the slots of the "
+                "exact_texture table are exact, and a shader that reads another slot is refused.",
+                &ShaderBindingLayout::exact_textures));
     list.push_back(U32Key("texture_class_limit",
                           "The highest number of texture classes that one fetch constant of one "
                           "shader gets functions for, in the order of the file.",
@@ -1249,6 +1290,23 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
       out += '\n';
     };
     list.push_back(std::move(literal));
+
+    LayoutKey exact_texture;
+    exact_texture.name = "exact_texture";
+    exact_texture.comment =
+        "Selects exact texture reads for fetch constants of shaders when exact_textures is off.";
+    exact_texture.is_table = true;
+    exact_texture.read = ReadExactTextureRules;
+    exact_texture.render = [comment = exact_texture.comment](const ShaderBindingLayout&,
+                                                             std::string& out) {
+      AddComment(out, comment);
+      AddExample(out, GetExactTextureKeys(), "[[exact_texture]]",
+                 {{"shaders", "[\"0x00112233AABBCCDD\"]"},
+                  {"slots", "[0, 3]"},
+                  {"allow_unused", "false"}});
+      out += '\n';
+    };
+    list.push_back(std::move(exact_texture));
 
     LayoutKey texture_class;
     texture_class.name = "texture_class";
