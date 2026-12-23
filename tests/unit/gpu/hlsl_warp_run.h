@@ -63,6 +63,12 @@ class HLSLWARPDevice : public WARPDevice {
    */
   rex::u32 GetShaderModel() const { return shader_model_; }
 
+  /** @return The device and its shader model in one line. */
+  std::string GetDescription() const {
+    return std::format("software Direct3D 12 device with shader model {}.{}", shader_model_ >> 4,
+                       shader_model_ & 0xF);
+  }
+
   /** @return True when the 16 bytes after the tag of a shader container hold a hash. */
   static bool HasContainerHash(std::span<const rex::u8> shader) {
     return shader.size() >= 20 &&

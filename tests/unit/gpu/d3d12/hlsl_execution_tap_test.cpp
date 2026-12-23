@@ -69,24 +69,17 @@ constexpr u32 kRecordsPerDraw = kConstantCount - 1;
  */
 constexpr const char* kFetchShader = R"(
 #include "rexglue_shader.hlsli"
-cbuffer VertexShaderConstants : register(b0, space4)
-{
-    uint4 g_Records[256];
-};
-cbuffer SharedConstants : register(b2, space4)
-{
-    REX_SHARED_CONSTANT_MEMBERS
-};
+#include "stage_constants.hlsli"
 void main(
     uint id : SV_VertexID,
     out float4 oPos : SV_Position,
     out float4 o0 : TEXCOORD0)
 {
-    uint4 record = g_Records[id];
+    uint4 record = readVertexConstant(id);
     oPos = float4(0.0, 0.0, 0.0, 1.0);
     uint2 zero = uint2(0u, 0u);
-    o0 = rexFetch2D(g_Records[255].x, REX_TEXTURE_FETCH(0u), asfloat(record.xy), record.z != 0u,
-                    zero, uint4(1u, 1u, 2u, 0u), false, zero, zero, false, 0u, 0u);
+    o0 = rexFetch2D(readVertexConstant(255u).x, REX_TEXTURE_FETCH(0u), asfloat(record.xy),
+                    record.z != 0u, zero, uint4(1u, 1u, 2u, 0u), false, zero, zero, false, 0u, 0u);
 }
 )";
 

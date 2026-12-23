@@ -1,5 +1,5 @@
 /**
- * @file        tests/unit/gpu/d3d12/hlsl_warp_fetch_test.cpp
+ * @file        tests/unit/gpu/hlsl_fetch_constant_test.cpp
  * @brief       The fetch constant accessors of the reference header read what xenos::TextureFetch
  *              reads.
  *
@@ -20,7 +20,7 @@
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
 
-#include "gpu/hlsl_warp_run.h"
+#include "gpu/hlsl_device.h"
 
 namespace {
 
@@ -30,10 +30,10 @@ using rex::test::Bits4;
 using rex::test::Float4;
 using rex::test::GetBits;
 using rex::test::HLSLCompiler;
+using rex::test::HLSLDevice;
 using rex::test::HLSLDraw;
 using rex::test::HLSLRun;
 using rex::test::HLSLSharedConstants;
-using rex::test::HLSLWARPDevice;
 using rex::xenos::ShaderBindingLayout;
 using rex::xenos::ShaderContainerType;
 using rex::xenos::ShaderUsage;
@@ -55,10 +55,7 @@ u32 GetNextWord(u32& state) {
 /** One vertex for each slot reads every field of its fetch constant through the accessors. */
 constexpr const char* kAccessorShader = R"(
 #include "rexglue_shader.hlsli"
-cbuffer SharedConstants : register(b2, space4)
-{
-    REX_SHARED_CONSTANT_MEMBERS
-};
+#include "stage_constants.hlsli"
 void main(
     uint id : SV_VertexID,
     out float4 oPos : SV_Position,
@@ -137,13 +134,13 @@ std::vector<Bits4> GetExpectedOutputs(const TextureFetch& fetch) {
 
 REX_TEST_CASE(
     "The fetch constant accessors of the reference header read the fields of TextureFetch",
-    "[gpu]") {
+    "[gpu][hlsl][dxc]") {
   ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
   layout.interpolators.clear();
   for (u32 i = 0; i < kOutputCount; ++i) {
     layout.interpolators.push_back({ShaderUsage::kTexCoord, static_cast<rex::u8>(i), false});
   }
-  HLSLWARPDevice device(layout);
+  HLSLDevice device(layout);
   HLSLCompiler compiler(layout);
   const std::vector<rex::u8> vertex_shader =
       compiler.Compile(kAccessorShader, ShaderContainerType::kVertex);

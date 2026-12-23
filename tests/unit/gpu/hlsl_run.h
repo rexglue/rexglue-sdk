@@ -27,6 +27,7 @@
 #include <utility>
 #include <vector>
 
+#include <rex/platform.h>
 #include <rex/types.h>
 
 #include "file_text.h"
@@ -45,6 +46,60 @@ namespace rex::test {
 
 using Float4 = std::array<rex::f32, 4>;
 using Bits4 = std::array<rex::u32, 4>;
+
+/** The object format of the device of the platform. */
+inline constexpr rexglue::cli::ShaderTarget kHLSLRunTarget =
+    REX_PLATFORM_WIN32 ? rexglue::cli::ShaderTarget::kDXIL : rexglue::cli::ShaderTarget::kSPIRV;
+
+/** The file name of kStageConstantsShader in the folder of an HLSLCompiler. */
+inline constexpr const char* kStageConstantsShaderName = "stage_constants.hlsli";
+
+/**
+ * Two functions that read one constant of a stage where the emitted code reads it, for a shader
+ * that a test writes. On Direct3D 12 the file declares the three constant buffers too.
+ */
+inline constexpr const char* kStageConstantsShader = R"(
+#include "rexglue_shader_arithmetic.hlsli"
+
+#ifdef __spirv__
+
+uint4 readVertexConstant(uint index)
+{
+    return vk::RawBufferLoad<uint4>(g_PushConstants.VertexShaderConstants + index * 16u, 0x10);
+}
+
+uint4 readPixelConstant(uint index)
+{
+    return vk::RawBufferLoad<uint4>(g_PushConstants.PixelShaderConstants + index * 16u, 0x10);
+}
+
+#else
+
+cbuffer VertexShaderConstants : register(b0, space4)
+{
+    uint4 g_VertexConstants[256];
+};
+cbuffer PixelShaderConstants : register(b1, space4)
+{
+    uint4 g_PixelConstants[256];
+};
+cbuffer SharedConstants : register(b2, space4)
+{
+    REX_SHARED_CONSTANT_MEMBERS
+};
+
+uint4 readVertexConstant(uint index)
+{
+    return g_VertexConstants[index];
+}
+
+uint4 readPixelConstant(uint index)
+{
+    return g_PixelConstants[index];
+}
+
+#endif
+)";
 
 /**
  * Float bit patterns that a path must keep. They are signaling NaNs, quiet NaNs, denormals, both
@@ -104,8 +159,8 @@ inline std::string TranslateHLSL(const shader_test::Program& program, shader_tes
 
 /**
  * Compiles HLSL text with the dxc executable of the machine, in a temporary folder that holds the
- * reference header and the shared constant include of a layout. A machine without dxc fails the
- * test.
+ * reference header, the shared constant include of a layout and the stage constant include. A
+ * machine without dxc fails the test.
  */
 class HLSLCompiler {
  public:
@@ -120,6 +175,7 @@ class HLSLCompiler {
     auto shared = rexglue::cli::RenderSharedConstantsShader(layout);
     REQUIRE(shared);
     WriteText(folder_.path / rex::xenos::kSharedConstantsShaderName, *shared);
+    WriteText(folder_.path / kStageConstantsShaderName, kStageConstantsShader);
   }
 
   /**
@@ -130,9 +186,8 @@ class HLSLCompiler {
    * @param target The object format.
    * @return The object. A failed compile fails the test with the text and the output of dxc.
    */
-  std::vector<rex::u8> Compile(
-      const std::string& text, rex::xenos::ShaderContainerType type,
-      rexglue::cli::ShaderTarget target = rexglue::cli::ShaderTarget::kDXIL) {
+  std::vector<rex::u8> Compile(const std::string& text, rex::xenos::ShaderContainerType type,
+                               rexglue::cli::ShaderTarget target = kHLSLRunTarget) {
     const std::string name = std::format("shader{}", count_++);
     rexglue::cli::DxcRequest request;
     request.source = folder_.path / (name + ".hlsl");

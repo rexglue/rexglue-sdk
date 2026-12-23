@@ -26,6 +26,9 @@ namespace rex::test {
 /** The value of every component of a render target pixel that no draw wrote. */
 inline constexpr rex::f32 kHLSLClearValue = -12345.0f;
 
+/** The point size of one pixel in the unit of `g_PointSize`. Vulkan draws points in their size. */
+inline constexpr rex::u32 kOnePixelPointSize = 8;
+
 /** The DXGI_FORMAT and the VkFormat value of one format. */
 struct HLSLHostFormat {
   rex::u32 dxgi = 0;

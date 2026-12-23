@@ -61,22 +61,15 @@ constexpr u32 kUnitsPerRow = 64;
  */
 constexpr const char* kFetchShader = R"(
 #include "rexglue_shader.hlsli"
-cbuffer VertexShaderConstants : register(b0, space4)
-{
-    uint4 g_Records[256];
-};
-cbuffer SharedConstants : register(b2, space4)
-{
-    REX_SHARED_CONSTANT_MEMBERS
-};
+#include "stage_constants.hlsli"
 void main(
     uint id : SV_VertexID,
     out float4 oPos : SV_Position,
     out float4 o0 : TEXCOORD0)
 {
-    uint4 first = g_Records[id * 3u];
-    uint4 second = g_Records[id * 3u + 1u];
-    uint4 third = g_Records[id * 3u + 2u];
+    uint4 first = readVertexConstant(id * 3u);
+    uint4 second = readVertexConstant(id * 3u + 1u);
+    uint4 third = readVertexConstant(id * 3u + 2u);
     rexTextureFetch fetch;
     fetch.words[0] = first.x;
     fetch.words[1] = first.y;

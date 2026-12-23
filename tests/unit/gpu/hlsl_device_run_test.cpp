@@ -1,5 +1,5 @@
 /**
- * @file        tests/unit/gpu/d3d12/hlsl_warp_run_test.cpp
+ * @file        tests/unit/gpu/hlsl_device_run_test.cpp
  * @brief       The paths of the shadergen HLSL harness keep the bits of their inputs.
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
@@ -18,10 +18,11 @@
 #include <string>
 #include <vector>
 
+#include <rex/platform.h>
 #include <rex/types.h>
 
+#include "gpu/hlsl_device.h"
 #include "gpu/hlsl_view_read.h"
-#include "gpu/hlsl_warp_run.h"
 
 namespace {
 
@@ -33,11 +34,11 @@ using rex::test::Float4;
 using rex::test::FromBits;
 using rex::test::GetBits;
 using rex::test::HLSLCompiler;
+using rex::test::HLSLDevice;
 using rex::test::HLSLDraw;
 using rex::test::HLSLRun;
 using rex::test::HLSLSharedConstants;
 using rex::test::HLSLTexture;
-using rex::test::HLSLWARPDevice;
 using rex::test::MakeBitPatternRecords;
 using rex::xenos::ShaderBindingLayout;
 using rex::xenos::ShaderContainerType;
@@ -82,11 +83,14 @@ std::vector<u8> MakePixelPositions(size_t count) {
   return ToBytes(positions);
 }
 
-/** A vertex shader that passes its position and its first texture coordinate on. */
+/**
+ * A vertex shader that passes its position and its first texture coordinate on. The inputs have the
+ * locations of the reference layout.
+ */
 constexpr const char* kPassVertexShader = R"(
 void main(
-    in float4 iPosition0 : POSITION0,
-    in float4 iTexCoord0 : TEXCOORD0,
+    [[vk::location(0)]] in float4 iPosition0 : POSITION0,
+    [[vk::location(7)]] in float4 iTexCoord0 : TEXCOORD0,
     out float4 oPos : SV_Position,
     out float4 oTexCoord0 : TEXCOORD0,
     out float4 oTexCoord1 : TEXCOORD1)
@@ -147,37 +151,36 @@ u32 CheckOtherBits(const Bits4& expected, const Float4& actual, size_t record,
   return checked;
 }
 
-/** A shared block that passes every pixel and limits no vertex index. */
+/** A shared block that passes every pixel, limits no vertex index and draws points of a pixel. */
 std::vector<u8> MakeSharedConstants(const ShaderBindingLayout& layout) {
   HLSLSharedConstants shared(layout);
   shared.Set("g_AlphaTestFunction", u32{7});
   shared.Set("g_VertexIndexMax", u32{0xFFFFFF});
+  shared.Set("g_PointSize", rex::test::kOnePixelPointSize);
   return shared.GetBytes();
 }
 
 }  // namespace
 
-REX_TEST_CASE("HLSL stage constants reach the stream output and the render target with their bits",
-              "[gpu]") {
+REX_TEST_CASE("HLSL stage constants reach the vertex capture and the render target with their bits",
+              "[gpu][hlsl][dxc]") {
   const ShaderBindingLayout layout = MakeShortLayout();
-  HLSLWARPDevice device(layout);
+  HLSLDevice device(layout);
+  WARN(device.GetDescription());
   HLSLCompiler compiler(layout);
   const std::vector<Bits4> records = MakeBitPatternRecords();
 
   const std::vector<u8> constant_vertex_shader = compiler.Compile(
       R"(
-cbuffer VertexShaderConstants : register(b0, space4)
-{
-    uint4 values[3];
-};
+#include "stage_constants.hlsli"
 void main(
     out float4 oPos : SV_Position,
     out float4 oTexCoord0 : TEXCOORD0,
     out float4 oTexCoord1 : TEXCOORD1)
 {
-    oPos = asfloat(values[0]);
-    oTexCoord0 = asfloat(values[1]);
-    oTexCoord1 = asfloat(values[2]);
+    oPos = asfloat(readVertexConstant(0u));
+    oTexCoord0 = asfloat(readVertexConstant(1u));
+    oTexCoord1 = asfloat(readVertexConstant(2u));
 }
 )",
       ShaderContainerType::kVertex);
@@ -201,17 +204,14 @@ void main(
       compiler.Compile(kPassVertexShader, ShaderContainerType::kVertex);
   const std::vector<u8> constant_pixel_shader = compiler.Compile(
       R"(
-cbuffer PixelShaderConstants : register(b1, space4)
-{
-    uint4 value;
-};
+#include "stage_constants.hlsli"
 void main(
     in float4 iPos : SV_Position,
     in float4 iTexCoord0 : TEXCOORD0,
     in float4 iTexCoord1 : TEXCOORD1,
     out float4 oC0 : SV_Target0)
 {
-    oC0 = asfloat(value);
+    oC0 = asfloat(readPixelConstant(0u));
 }
 )",
       ShaderContainerType::kPixel);
@@ -233,10 +233,10 @@ void main(
 }
 
 REX_TEST_CASE("The HLSL shared block reaches a shader at the offsets of the generated struct",
-              "[gpu]") {
+              "[gpu][hlsl][dxc]") {
   ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
   layout.interpolators.resize(5);
-  HLSLWARPDevice device(layout);
+  HLSLDevice device(layout);
   HLSLCompiler compiler(layout);
 
   HLSLSharedConstants shared(layout);
@@ -271,7 +271,15 @@ REX_TEST_CASE("The HLSL shared block reaches a shader at the offsets of the gene
 
   const std::vector<u8> vertex_shader = compiler.Compile(
       R"(
-#include "shared_constants.hlsli"
+#include "rexglue_shader_arithmetic.hlsli"
+#ifdef __spirv__
+#define ROW(name, row) name(row)
+#define texture2DIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 4)
+#define texture3DIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 64)
+#define textureCubeIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 136)
+#define samplerIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 204)
+#else
+#define ROW(name, row) name[row]
 cbuffer SharedConstants : register(b2, space4)
 {
     uint texture2DIndex : packoffset(c0.y);
@@ -280,6 +288,7 @@ cbuffer SharedConstants : register(b2, space4)
     uint samplerIndex : packoffset(c12.w);
     REX_SHARED_CONSTANT_MEMBERS
 };
+#endif
 void main(
     out float4 oPos : SV_Position,
     out float4 oTexCoord0 : TEXCOORD0,
@@ -288,13 +297,13 @@ void main(
     out float4 oTexCoord3 : TEXCOORD3,
     out float4 oTexCoord4 : TEXCOORD4)
 {
-    oPos = asfloat(g_BooleansArray[0]);
-    oTexCoord0 = asfloat(g_BooleansArray[1]);
+    oPos = asfloat(ROW(g_BooleansArray, 0));
+    oTexCoord0 = asfloat(ROW(g_BooleansArray, 1));
     oTexCoord1 = float4(g_HalfPixelOffset, g_AlphaTestReference, asfloat(g_AlphaTestFunction));
     oTexCoord2 = asfloat(uint4(g_AlphaTestFunction, asuint(g_VertexIndexOffset),
                                g_VertexIndexMin, g_VertexIndexMax));
     oTexCoord3 = asfloat(uint4(texture2DIndex, texture3DIndex, textureCubeIndex, samplerIndex));
-    oTexCoord4 = asfloat(g_TextureFetchConstants[23]);
+    oTexCoord4 = asfloat(ROW(g_TextureFetchConstants, 23));
 }
 )",
       ShaderContainerType::kVertex);
@@ -311,9 +320,10 @@ void main(
   CheckBits(fetch_row, vertices[0][5], 5);
 }
 
-REX_TEST_CASE("An HLSL float vertex attribute reaches the stream output with its bits", "[gpu]") {
+REX_TEST_CASE("An HLSL float vertex attribute reaches the vertex capture with its bits",
+              "[gpu][hlsl][dxc]") {
   const ShaderBindingLayout layout = MakeShortLayout();
-  HLSLWARPDevice device(layout);
+  HLSLDevice device(layout);
   HLSLCompiler compiler(layout);
   const std::vector<Bits4> records = MakeBitPatternRecords();
   std::vector<Bits4> shifted(records.size());
@@ -344,9 +354,9 @@ REX_TEST_CASE("An HLSL float vertex attribute reaches the stream output with its
 REX_TEST_CASE(
     "An HLSL interpolator reaches the render target with the bits of a normal number, "
     "an infinity and a quiet NaN",
-    "[gpu]") {
+    "[gpu][hlsl][dxc]") {
   const ShaderBindingLayout layout = MakeShortLayout();
-  HLSLWARPDevice device(layout);
+  HLSLDevice device(layout);
   HLSLCompiler compiler(layout);
   const std::vector<Bits4> records = MakeBitPatternRecords();
 
@@ -378,17 +388,18 @@ void main(
   CHECK(checked == 4 * 11);
 }
 
-REX_TEST_CASE("An HLSL flat interpolator reaches the render target with its bits", "[gpu]") {
+REX_TEST_CASE("An HLSL flat interpolator reaches the render target with its bits",
+              "[gpu][hlsl][dxc]") {
   const ShaderBindingLayout layout = MakeShortLayout();
-  HLSLWARPDevice device(layout);
+  HLSLDevice device(layout);
   HLSLCompiler compiler(layout);
   const std::vector<Bits4> records = MakeBitPatternRecords();
 
   const std::vector<u8> vertex_shader = compiler.Compile(
       R"(
 void main(
-    in float4 iPosition0 : POSITION0,
-    in float4 iTexCoord0 : TEXCOORD0,
+    [[vk::location(0)]] in float4 iPosition0 : POSITION0,
+    [[vk::location(7)]] in float4 iTexCoord0 : TEXCOORD0,
     out float4 oPos : SV_Position,
     out nointerpolation float4 oTexCoord0 : TEXCOORD0,
     out float4 oTexCoord1 : TEXCOORD1)
@@ -423,9 +434,10 @@ void main(
   }
 }
 
-REX_TEST_CASE("HLSL textures reach a shader through integer views with their bits", "[gpu]") {
+REX_TEST_CASE("HLSL textures reach a shader through integer views with their bits",
+              "[gpu][hlsl][dxc]") {
   const ShaderBindingLayout layout = MakeShortLayout();
-  HLSLWARPDevice device(layout);
+  HLSLDevice device(layout);
   HLSLCompiler compiler(layout);
 
   HLSLTexture bytes_texture;
@@ -461,20 +473,20 @@ REX_TEST_CASE("HLSL textures reach a shader through integer views with their bit
       compiler.Compile(kPassVertexShader, ShaderContainerType::kVertex);
   const std::vector<u8> pixel_shader = compiler.Compile(
       R"(
+#include "stage_constants.hlsli"
 Texture2D<uint4> g_Textures[] : register(t0, space0);
+#ifdef __spirv__
+[[vk::binding(1, 1)]]
+#endif
 Texture2DArray<uint4> g_Arrays[] : register(t0, space4);
-cbuffer PixelShaderConstants : register(b1, space4)
-{
-    uint4 texel;
-    uint4 source;
-};
 void main(
     in float4 iPos : SV_Position,
     in float4 iTexCoord0 : TEXCOORD0,
     in float4 iTexCoord1 : TEXCOORD1,
     out float4 oC0 : SV_Target0)
 {
-    if (source.x == 0u)
+    uint4 texel = readPixelConstant(0u);
+    if (readPixelConstant(1u).x == 0u)
     {
         oC0 = float4(g_Textures[0].Load(int3(texel.xy, texel.w)));
     }
@@ -534,7 +546,7 @@ void main(
 }
 
 REX_TEST_CASE("One uint4 texture table reads integer views of one, two and four components",
-              "[gpu]") {
+              "[gpu][hlsl][dxc]") {
   struct View {
     rex::test::HLSLHostFormat format;
     u32 component_count;
@@ -552,7 +564,7 @@ REX_TEST_CASE("One uint4 texture table reads integer views of one, two and four 
 
   ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
   layout.interpolators = {{ShaderUsage::kTexCoord, 0, false}};
-  HLSLWARPDevice device(layout);
+  HLSLDevice device(layout);
   HLSLCompiler compiler(layout);
   const std::vector<u8> vertex_shader =
       compiler.Compile(rex::test::kViewReadVertexShader, ShaderContainerType::kVertex);
@@ -626,9 +638,10 @@ Alu MakeExportMov(u32 destination, u32 source, bool is_register) {
 
 }  // namespace
 
-REX_TEST_CASE("An emitted HLSL mov keeps the bits of a constant in both stages", "[gpu]") {
+REX_TEST_CASE("An emitted HLSL mov keeps the bits of a constant in both stages",
+              "[gpu][hlsl][dxc]") {
   const ShaderBindingLayout layout = MakeExactLayout();
-  HLSLWARPDevice device(layout);
+  HLSLDevice device(layout);
   HLSLCompiler compiler(layout);
   const std::vector<Bits4> records = MakeBitPatternRecords();
   const std::vector<u8> shared = MakeSharedConstants(layout);
@@ -691,6 +704,7 @@ REX_TEST_CASE("An emitted HLSL mov keeps the bits of a constant in both stages",
     CheckBits(records[i], pixels[i], i);
   }
 
+#if REX_PLATFORM_WIN32
   std::vector<rex::test::WARPDraw> dxbc_draws(records.size());
   for (size_t i = 0; i < records.size(); ++i) {
     dxbc_draws[i].constants[0] = FromBits(records[i]);
@@ -703,4 +717,5 @@ REX_TEST_CASE("An emitted HLSL mov keeps the bits of a constant in both stages",
     checked += CheckOtherBits(records[i], dxbc_pixels[i], i, IsHostOperationDependent);
   }
   CHECK(checked == 4 * 12);
+#endif
 }

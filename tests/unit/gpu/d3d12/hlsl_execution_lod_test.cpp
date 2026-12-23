@@ -71,25 +71,18 @@ constexpr u32 kConstantsPerFetch = 6;
  */
 constexpr const char* kFetchShader = R"(
 #include "rexglue_shader.hlsli"
-cbuffer VertexShaderConstants : register(b0, space4)
-{
-    uint4 g_Records[256];
-};
-cbuffer SharedConstants : register(b2, space4)
-{
-    REX_SHARED_CONSTANT_MEMBERS
-};
+#include "stage_constants.hlsli"
 void main(
     uint id : SV_VertexID,
     out float4 oPos : SV_Position,
     out float4 o0 : TEXCOORD0)
 {
-    uint4 first = g_Records[id * 6u];
-    uint4 second = g_Records[id * 6u + 1u];
-    uint4 third = g_Records[id * 6u + 2u];
-    uint4 filters = g_Records[id * 6u + 3u];
-    uint4 gradients = g_Records[id * 6u + 4u];
-    uint4 last = g_Records[id * 6u + 5u];
+    uint4 first = readVertexConstant(id * 6u);
+    uint4 second = readVertexConstant(id * 6u + 1u);
+    uint4 third = readVertexConstant(id * 6u + 2u);
+    uint4 filters = readVertexConstant(id * 6u + 3u);
+    uint4 gradients = readVertexConstant(id * 6u + 4u);
+    uint4 last = readVertexConstant(id * 6u + 5u);
     rexTextureFetch fetch;
     fetch.words[0] = first.x;
     fetch.words[1] = first.y;
@@ -154,22 +147,15 @@ void main(
  */
 constexpr const char* kLevelShader = R"(
 #include "rexglue_shader.hlsli"
-cbuffer VertexShaderConstants : register(b0, space4)
-{
-    uint4 g_Records[256];
-};
-cbuffer SharedConstants : register(b2, space4)
-{
-    REX_SHARED_CONSTANT_MEMBERS
-};
+#include "stage_constants.hlsli"
 void main(
     uint id : SV_VertexID,
     out float4 oPos : SV_Position,
     out float4 o0 : TEXCOORD0)
 {
-    uint4 first = g_Records[id * 3u];
-    uint4 second = g_Records[id * 3u + 1u];
-    uint4 third = g_Records[id * 3u + 2u];
+    uint4 first = readVertexConstant(id * 3u);
+    uint4 second = readVertexConstant(id * 3u + 1u);
+    uint4 third = readVertexConstant(id * 3u + 2u);
     rexTextureFetch fetch = rexMakeTextureFetch(0u, 0u, first.y, 0u, 0u, (first.x - 1u) << 9);
     oPos = float4(0.0, 0.0, 0.0, 1.0);
     if (first.x == 0u)
@@ -204,10 +190,7 @@ void main(uint id : SV_VertexID, out float4 oPos : SV_Position)
  */
 constexpr const char* kQuadShader = R"(
 #include "rexglue_shader.hlsli"
-cbuffer PixelShaderConstants : register(b1, space4)
-{
-    uint4 g_Start;
-};
+#include "stage_constants.hlsli"
 static const uint patterns[8] = { 0x7F800001u, 0xFFC12345u, 0x7F800000u, 0xFF800000u, 0x00000001u,
                                   0x807FFFFFu, 0x00000000u, 0x80000000u };
 uint getBits(uint2 position, uint component)
@@ -228,14 +211,15 @@ uint countDifferences(uint3 a, uint3 b)
 }
 void main(float4 iPos : SV_Position, out float4 oC0 : SV_Target0)
 {
+    uint4 start = readPixelConstant(0u);
     uint2 pixel = uint2(iPos.xy);
-    uint2 position = pixel + g_Start.xy;
-    uint2 first = (pixel & 0xFFFFFFFEu) + g_Start.xy;
+    uint2 position = pixel + start.xy;
+    uint2 first = (pixel & 0xFFFFFFFEu) + start.xy;
     uint3 own = getCoordinate(position);
     uint3 expectedTopLeft = getCoordinate(first);
     uint3 expectedTopRight = getCoordinate(first + uint2(1u, 0u));
     uint3 expectedBottomLeft = getCoordinate(first + uint2(0u, 1u));
-    float2 center = iPos.xy + float2(g_Start.xy);
+    float2 center = iPos.xy + float2(start.xy);
 
     uint3 topLeft;
     uint3 topRight;
@@ -245,7 +229,7 @@ void main(float4 iPos : SV_Position, out float4 oC0 : SV_Target0)
                        countDifferences(topRight, expectedTopRight) +
                        countDifferences(bottomLeft, expectedBottomLeft);
 
-    bool isCube = g_Start.z != 0u;
+    bool isCube = start.z != 0u;
     rexGradients gradients = rexGetQuadGradients(own, center, isCube);
     uint4 face = rexGetGradients(expectedTopLeft.xy, expectedTopRight.xy, expectedBottomLeft.xy,
                                  isCube);

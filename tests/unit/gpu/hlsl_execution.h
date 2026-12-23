@@ -315,6 +315,7 @@ class HLSLStageRunner {
     shared.Set("g_AlphaTestReference", draw.alpha_test_reference);
     shared.Set("g_AlphaTestFunction", draw.alpha_test_function);
     shared.Set("g_VertexIndexMax", rex::u32{0xFFFFFF});
+    shared.Set("g_PointSize", kOnePixelPointSize);
     for (rex::u32 i = 0; i < draw.loop_constants.size(); ++i) {
       // The emitted code reads each byte as a signed number, as it does for a literal.
       const std::array<rex::u8, 3>& loop = draw.loop_constants[i];
