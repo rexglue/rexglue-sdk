@@ -18,24 +18,11 @@
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/texture.h>
 
+#include "xenos/shader/texture_host_coordinate_code.h"
+#include "xenos/shader/texture_host_value_code.h"
+
 namespace rex::gpu {
 
-/** Texel fraction added to fetch coordinates so the host picks the texel the console truncates to.
- */
-constexpr f32 kTextureCoordinateRoundingOffset = 1.5f / 1024.0f;
-
-/**
- * The console truncates texture coordinates toward zero to this fraction of a texel of the base
- * level before it picks the texels and the weights of linear filtering.
- */
-constexpr f32 kTextureCoordinateFractions = 64.0f;
-/**
- * Error of the host's interpolation in a normalized coordinate, added to its magnitude before the
- * truncation so coordinates at texel centers don't blend 1/64 of the previous texel.
- */
-constexpr f32 kTextureCoordinateInterpolationError = 1.0f / static_cast<f32>(1 << 21);
-/** Texel coordinates are clamped to it with their sign. NaN becomes it with the sign of the NaN. */
-constexpr f32 kTextureCoordinateMax = static_cast<f32>(1 << 24);
 /** In the packed conversion, set for a fixed-point format fetched with a fraction num_format. */
 constexpr u32 kTextureConversionFractionBit = UINT32_C(1) << 24;
 /**
@@ -257,22 +244,22 @@ inline f32 RoundTextureConversionEven(f32 value) {
  */
 inline f32 DecodeTextureUnsignedBiased(f32 unsigned_value, u32 width_minus_1, bool normalized,
                                        bool point_sampled) {
+  fetch::CPUValueCodeEmitter emitter;
+  fetch::HostValueCodeEmitter steps(emitter);
   if (!width_minus_1) {
-    const f32 doubled = unsigned_value * 2.0f;
-    return doubled + -1.0f;
+    return steps.BiasedUnit(unsigned_value);
   }
   const f32 half = static_cast<f32>(UINT32_C(1) << width_minus_1);
-  const f32 scaled = unsigned_value * (half * 2.0f - 1.0f);
+  const f32 scaled = steps.BiasedStored(unsigned_value, half);
   const f32 stored = point_sampled ? RoundTextureConversionEven(scaled) : scaled;
-  const f32 offset_binary = stored - half;
-  const f32 value = offset_binary / (half - 1.0f);
+  const f32 value = steps.BiasedOffsetBinary(stored, half);
   if (!normalized) {
     return value;
   }
   if (width_minus_1 != 7) {
-    return std::max(value, -1.0f);
+    return steps.BiasedLimit(value);
   }
-  return std::floor(std::max(value, -1.0f) * 16384.0f + 0.5f) * (1.0f / 16384.0f);
+  return steps.BiasedRound(steps.BiasedLimit(value));
 }
 
 /**
@@ -280,18 +267,13 @@ inline f32 DecodeTextureUnsignedBiased(f32 unsigned_value, u32 width_minus_1, bo
  * 255ths, whole ones for a single texel.
  */
 inline f32 ConvertTextureGamma(f32 value, bool point_sampled) {
-  const f32 stored = value * 255.0f;
-  // Hosts may not decode the first value of a piece exactly, and the pieces do not meet at 192.
-  const f32 piece = stored + 1.0f / 256.0f;
-  const f32 scale =
-      piece >= 96.0f ? (piece >= 192.0f ? 2.0f : 1.0f) : (piece >= 64.0f ? 0.5f : 0.25f);
-  const f32 offset =
-      piece >= 96.0f ? (piece >= 192.0f ? -255.0f : -64.0f) : (piece >= 64.0f ? -16.0f : 0.0f);
-  f32 linear = stored * scale + offset;
+  fetch::CPUValueCodeEmitter emitter;
+  fetch::HostValueCodeEmitter steps(emitter);
+  f32 linear = steps.GammaLinear(value);
   if (point_sampled) {
-    linear = std::floor(linear + (0.5f + 1.0f / 256.0f));
+    linear = steps.GammaRound(linear);
   }
-  return linear / 255.0f;
+  return steps.GammaUnit(linear);
 }
 
 /**
