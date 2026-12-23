@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <rex/types.h>
+#include <rex/xenos/fetch.h>
 
 #include "hlsl_run.h"
 #include "xenos/shader/shader_container.h"
@@ -45,12 +46,21 @@ inline constexpr HLSLHostFormat kHLSLR32G32B32A32Uint = {3, 107};
 inline constexpr HLSLHostFormat kHLSLR8G8B8A8Uint = {30, 41};
 /** The format without a type, which Vulkan does not have. */
 inline constexpr HLSLHostFormat kHLSLR8G8B8A8Typeless = {27, 41};
+inline constexpr HLSLHostFormat kHLSLR8G8B8A8Unorm = {28, 37};
+inline constexpr HLSLHostFormat kHLSLR8G8B8A8Snorm = {31, 38};
+inline constexpr HLSLHostFormat kHLSLB5G6R5Unorm = {85, 4};
+inline constexpr HLSLHostFormat kHLSLR16G16B16A16Float = {10, 97};
+inline constexpr HLSLHostFormat kHLSLR32Float = {41, 100};
 
-/** The dimension of a texture view. A cube of the reference header is an array of its faces. */
+/**
+ * The dimension of a texture view. A cube of the integer heaps is an array of its faces, and a cube
+ * of the float heaps is kCube.
+ */
 enum class HLSLViewDimension : rex::u8 {
   k2D,
   k2DArray,
   k3D,
+  kCube,
 };
 
 enum class HLSLTopology : rex::u8 {
@@ -76,6 +86,15 @@ struct HLSLTexture {
   /** The format of the view, or the default value for the format of the texture. */
   HLSLHostFormat view_format;
   HLSLViewDimension view_dimension = HLSLViewDimension::k2D;
+  /**
+   * The view goes to the float heaps, which a sampler reads, and its descriptor index counts in
+   * those heaps. Otherwise the view goes to the integer heaps of the exact texture file.
+   */
+  bool is_float = false;
+  /** The component mapping of the view, 3 bits for each of x, y, z and w as in a fetch constant. */
+  rex::u32 swizzle = rex::xenos::REXGPU_SWIZZLE_RGBA;
+  /** The mips of the view from mip 0, or 0 for every mip. */
+  rex::u32 view_mip_count = 0;
   rex::u32 width = 1;
   rex::u32 height = 1;
   rex::u32 depth_or_array_size = 1;
@@ -85,6 +104,32 @@ struct HLSLTexture {
    * holds its rows without padding, slice after slice for a 3D texture.
    */
   std::vector<std::vector<rex::u8>> subresources;
+
+  rex::u32 GetViewMipCount() const { return view_mip_count ? view_mip_count : mip_count; }
+};
+
+/**
+ * One sampler and the index that selects it. The fields are those of the sampler parameters of the
+ * run-time texture caches, after their clamp and filter rules. The least LOD is 0, the first mip of
+ * the view.
+ */
+struct HLSLSampler {
+  rex::u32 descriptor_index = 0;
+  /** A repeat, mirror, clamp to edge, mirror clamp to edge or clamp to border mode. */
+  rex::xenos::ClampMode clamp_x = rex::xenos::ClampMode::kClampToEdge;
+  rex::xenos::ClampMode clamp_y = rex::xenos::ClampMode::kClampToEdge;
+  rex::xenos::ClampMode clamp_z = rex::xenos::ClampMode::kClampToEdge;
+  bool mag_linear = false;
+  bool min_linear = false;
+  bool mip_linear = false;
+  /** kDisabled or kMax11 to kMax161. */
+  rex::xenos::AnisoFilter aniso_filter = rex::xenos::AnisoFilter::kDisabled;
+  /** The mip filter reads the base map only. */
+  bool is_base_map = false;
+  /** The lowest mip level that a sample reads. */
+  rex::u32 mip_min_level = 0;
+  rex::xenos::BorderColor border_color = rex::xenos::BorderColor::k_ABGR_Black;
+  bool force_w_to_max = false;
 };
 
 /** The constants and the vertices of one draw. */
@@ -108,6 +153,7 @@ struct HLSLRun {
   HLSLTopology topology = HLSLTopology::kPointList;
   std::vector<HLSLVertexInput> vertex_inputs;
   std::vector<HLSLTexture> textures;
+  std::vector<HLSLSampler> samplers;
   std::vector<HLSLDraw> draws;
   /** RunVertices captures the output PSIZE of the vertex shader too. */
   bool capture_point_size = false;

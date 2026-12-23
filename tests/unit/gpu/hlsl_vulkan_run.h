@@ -41,6 +41,7 @@
 #include <rex/types.h>
 
 #include "gpu/xenos/host/library_name.h"
+#include "gpu/xenos/texture_border_color.h"
 #include "hlsl_device_run.h"
 #include "shadergen/shader_binding_layout.h"
 
@@ -107,6 +108,7 @@ namespace rex::test {
   X(vkCreateImage)                          \
   X(vkCreateImageView)                      \
   X(vkCreatePipelineLayout)                 \
+  X(vkCreateSampler)                        \
   X(vkCreateShaderModule)                   \
   X(vkDestroyBuffer)                        \
   X(vkDestroyCommandPool)                   \
@@ -118,6 +120,7 @@ namespace rex::test {
   X(vkDestroyImageView)                     \
   X(vkDestroyPipeline)                      \
   X(vkDestroyPipelineLayout)                \
+  X(vkDestroySampler)                       \
   X(vkDestroyShaderModule)                  \
   X(vkEndCommandBuffer)                     \
   X(vkFreeMemory)                           \
@@ -148,8 +151,17 @@ class HLSLVulkanDevice {
   HLSLVulkanDevice(const HLSLVulkanDevice&) = delete;
   HLSLVulkanDevice& operator=(const HLSLVulkanDevice&) = delete;
 
-  /** @return The name, the versions, the float properties and the validation state in one line. */
+  /**
+   * @return The name, the versions, the float properties, the filter precision and the validation
+   *     state in one line.
+   */
   const std::string& GetDescription() const { return description_; }
+
+  /** @return The fraction bits of a texel coordinate that the device reports. */
+  rex::u32 GetSubtexelPrecisionBits() const { return subtexel_precision_bits_; }
+
+  /** @return The fraction bits of a LOD that the device reports. */
+  rex::u32 GetMipPrecisionBits() const { return mip_precision_bits_; }
 
   /**
    * Draws with a vertex shader and no rasterizer, and captures what the shader writes through
@@ -271,7 +283,8 @@ class HLSLVulkanDevice {
   static constexpr rex::u32 kStageConstantsSize = 4096;
   static constexpr rex::u32 kSharedConstantsSize = 4096;
   static constexpr rex::u32 kDrawConstantsSize = 2 * kStageConstantsSize + kSharedConstantsSize;
-  static constexpr rex::u32 kDescriptorSetCount = 3;
+  static constexpr rex::u32 kDescriptorSetCount = 4;
+  static constexpr rex::u32 kSamplerSet = 3;
   static constexpr VkShaderStageFlags kStages =
       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
@@ -486,13 +499,18 @@ class HLSLVulkanDevice {
       return std::format("{}.{}.{}", VK_API_VERSION_MAJOR(version), VK_API_VERSION_MINOR(version),
                          VK_API_VERSION_PATCH(version));
     };
+    subtexel_precision_bits_ = properties.properties.limits.subTexelPrecisionBits;
+    mip_precision_bits_ = properties.properties.limits.mipmapPrecisionBits;
+    max_anisotropy_ = properties.properties.limits.maxSamplerAnisotropy;
     description_ = std::format(
         "{} with Vulkan {}, driver {} {}, validation layer {}, float32 denormals preserved {} and "
-        "flushed {}, signed zero, infinity and NaN preserved {}",
+        "flushed {}, signed zero, infinity and NaN preserved {}, subtexel precision bits {} and "
+        "mip precision bits {}",
         properties.properties.deviceName, format_version(properties.properties.apiVersion),
         driver.driverName, driver.driverInfo, has_validation_ ? "present" : "missing",
         floats.shaderDenormPreserveFloat32 != 0, floats.shaderDenormFlushToZeroFloat32 != 0,
-        floats.shaderSignedZeroInfNanPreserveFloat32 != 0);
+        floats.shaderSignedZeroInfNanPreserveFloat32 != 0, subtexel_precision_bits_,
+        mip_precision_bits_);
     if (properties.properties.apiVersion < VK_API_VERSION_1_3) {
       SKIP(description_ << " is older than version 1.3");
     }
@@ -519,8 +537,20 @@ class HLSLVulkanDevice {
     if (has_feedback) {
       extensions.push_back(VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME);
       *next = &feedback;
+      next = &feedback.pNext;
+    }
+    VkPhysicalDeviceCustomBorderColorFeaturesEXT border = {};
+    border.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT;
+    const bool has_border_extension = has_extension(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
+    if (has_border_extension) {
+      extensions.push_back(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
+      *next = &border;
     }
     vk_.vkGetPhysicalDeviceFeatures2(physical_device_, &features);
+    has_anisotropy_ = features.features.samplerAnisotropy;
+    has_mirror_clamp_ = features_12.samplerMirrorClampToEdge;
+    has_custom_border_ = border.customBorderColors;
+    has_formatless_border_ = border.customBorderColorWithoutFormat;
 
     // The first six are for the shaders, the others for the captures of the tests.
     const std::pair<const char*, VkBool32> needed[] = {
@@ -562,6 +592,7 @@ class HLSLVulkanDevice {
     enabled_12.runtimeDescriptorArray = VK_TRUE;
     enabled_12.descriptorBindingPartiallyBound = VK_TRUE;
     enabled_12.bufferDeviceAddress = VK_TRUE;
+    enabled_12.samplerMirrorClampToEdge = features_12.samplerMirrorClampToEdge;
     VkPhysicalDeviceVulkan13Features enabled_13 = {};
     enabled_13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
     enabled_13.dynamicRendering = VK_TRUE;
@@ -569,7 +600,10 @@ class HLSLVulkanDevice {
     enabled.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
     enabled.features.shaderInt64 = VK_TRUE;
     enabled.features.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
-    maintenance_5.pNext = nullptr;
+    enabled.features.samplerAnisotropy = features.features.samplerAnisotropy;
+    enabled.features.textureCompressionBC = features.features.textureCompressionBC;
+    border.pNext = nullptr;
+    maintenance_5.pNext = has_border_extension ? &border : nullptr;
     feedback.pNext = &maintenance_5;
     feedback.geometryStreams = VK_FALSE;
     enabled_13.pNext = &feedback;
@@ -775,11 +809,12 @@ class HLSLVulkanDevice {
   }
 
   VkImage CreateImage(VkImageType type, VkFormat format, VkExtent3D extent, rex::u32 mip_count,
-                      rex::u32 layer_count, VkImageUsageFlags usage, Bound& bound) {
+                      rex::u32 layer_count, VkImageUsageFlags usage, Bound& bound,
+                      VkImageCreateFlags flags = 0) {
     VkImageCreateInfo info;
     info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     info.pNext = nullptr;
-    info.flags = 0;
+    info.flags = flags;
     info.imageType = type;
     info.format = format;
     info.extent = extent;
@@ -803,13 +838,25 @@ class HLSLVulkanDevice {
   }
 
   VkImageView CreateView(VkImage image, VkImageViewType type, VkFormat format, rex::u32 mip_count,
-                         rex::u32 layer_count, Bound& bound) {
+                         rex::u32 layer_count, Bound& bound,
+                         rex::u32 swizzle = rex::xenos::REXGPU_SWIZZLE_RGBA) {
     VkImageViewCreateInfo info = {};
     info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     info.image = image;
     info.viewType = type;
     info.format = format;
     info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mip_count, 0, layer_count};
+    // By the 3 bits of a component of a host swizzle.
+    static constexpr VkComponentSwizzle kSwizzles[] = {
+        VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G,    VK_COMPONENT_SWIZZLE_B,
+        VK_COMPONENT_SWIZZLE_A, VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ONE};
+    VkComponentSwizzle* const components[] = {&info.components.r, &info.components.g,
+                                              &info.components.b, &info.components.a};
+    for (rex::u32 i = 0; i < 4; ++i) {
+      const rex::u32 component = swizzle >> (3 * i) & 0b111;
+      REQUIRE(component < std::size(kSwizzles));
+      *components[i] = kSwizzles[component];
+    }
     VkImageView view = VK_NULL_HANDLE;
     Check(vk_.vkCreateImageView(device_, &info, nullptr, &view), "vkCreateImageView");
     bound.cleanup.Add([this, view] { vk_.vkDestroyImageView(device_, view, nullptr); });
@@ -846,26 +893,34 @@ class HLSLVulkanDevice {
   }
 
   /**
-   * Creates the descriptor sets of the reference header. Set 0 holds the 2D textures at binding 1,
-   * set 1 the 3D textures at binding 2 and the stacked textures at binding 3 and set 2 the cubes at
-   * binding 1.
+   * Creates the descriptor sets of the shaders. The bindings of each set are, in order
+   * - set 0, the float 2D textures and the integer 2D textures
+   * - set 1, the float 3D textures, the float stacked textures, the integer 3D textures and the
+   *   integer stacked textures
+   * - set 2, the float cubes and the integer cubes
+   * - set 3, the samplers
    */
   void CreateBindings(const HLSLRun& run, Bound& bound) {
     using rex::u32;
-    constexpr std::array<u32, kDescriptorSetCount> kBindingCounts = {1, 2, 1};
-    constexpr std::array<u32, kDescriptorSetCount> kFirstBindings = {1, 2, 1};
-    constexpr u32 kTableCount = 4;
+    constexpr std::array<u32, kDescriptorSetCount> kBindingCounts = {2, 4, 2, 1};
+    constexpr u32 kSampledImageBindingCount = 8;
     u32 view_count = 1;
     for (const HLSLTexture& texture : run.textures) {
       view_count = std::max(view_count, texture.descriptor_index + 1);
     }
+    u32 sampler_count = 1;
+    for (const HLSLSampler& sampler : run.samplers) {
+      sampler_count = std::max(sampler_count, sampler.descriptor_index + 1);
+    }
     std::array<VkDescriptorSetLayout, kDescriptorSetCount> layouts = {};
     for (u32 set = 0; set < kDescriptorSetCount; ++set) {
-      std::array<VkDescriptorSetLayoutBinding, 2> bindings = {};
-      std::array<VkDescriptorBindingFlags, 2> flags = {};
+      std::array<VkDescriptorSetLayoutBinding, 4> bindings = {};
+      std::array<VkDescriptorBindingFlags, 4> flags = {};
       for (u32 i = 0; i < kBindingCounts[set]; ++i) {
-        bindings[i] = {kFirstBindings[set] + i, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, view_count,
-                       kStages, nullptr};
+        const bool is_sampler = set == kSamplerSet;
+        bindings[i] = {i,
+                       is_sampler ? VK_DESCRIPTOR_TYPE_SAMPLER : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                       is_sampler ? sampler_count : view_count, kStages, nullptr};
         flags[i] = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
       }
       VkDescriptorSetLayoutBindingFlagsCreateInfo flags_info = {};
@@ -896,12 +951,14 @@ class HLSLVulkanDevice {
       vk_.vkDestroyPipelineLayout(device_, layout, nullptr);
     });
 
-    const VkDescriptorPoolSize size = {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kTableCount * view_count};
+    const std::array<VkDescriptorPoolSize, 2> sizes = {
+        {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kSampledImageBindingCount * view_count},
+         {VK_DESCRIPTOR_TYPE_SAMPLER, sampler_count}}};
     VkDescriptorPoolCreateInfo pool_info = {};
     pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     pool_info.maxSets = kDescriptorSetCount;
-    pool_info.poolSizeCount = 1;
-    pool_info.pPoolSizes = &size;
+    pool_info.poolSizeCount = static_cast<u32>(sizes.size());
+    pool_info.pPoolSizes = sizes.data();
     VkDescriptorPool pool = VK_NULL_HANDLE;
     Check(vk_.vkCreateDescriptorPool(device_, &pool_info, nullptr, &pool),
           "vkCreateDescriptorPool");
@@ -913,6 +970,89 @@ class HLSLVulkanDevice {
     set_info.pSetLayouts = layouts.data();
     Check(vk_.vkAllocateDescriptorSets(device_, &set_info, bound.sets.data()),
           "vkAllocateDescriptorSets");
+  }
+
+  /** Writes one descriptor of a set of a run. */
+  void WriteDescriptor(VkDescriptorSet set, rex::u32 binding, rex::u32 index, VkDescriptorType type,
+                       const VkDescriptorImageInfo& descriptor) const {
+    VkWriteDescriptorSet write = {};
+    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write.dstSet = set;
+    write.dstBinding = binding;
+    write.dstArrayElement = index;
+    write.descriptorCount = 1;
+    write.descriptorType = type;
+    write.pImageInfo = &descriptor;
+    vk_.vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+  }
+
+  /**
+   * Creates a sampler with the create info of the Vulkan texture cache for the parameters, and
+   * writes it to the sampler set. A device without a feature the sampler needs fails the test.
+   */
+  void CreateSampler(const HLSLSampler& sampler, Bound& bound) {
+    using rex::u32;
+    VkSamplerCreateInfo info = {};
+    info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    info.magFilter = sampler.mag_linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    info.minFilter = sampler.min_linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    info.mipmapMode =
+        sampler.mip_linear ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    // By ClampMode. The halfway modes and mirror clamp to border are the border mode in the cache.
+    static constexpr VkSamplerAddressMode kAddressModes[] = {
+        VK_SAMPLER_ADDRESS_MODE_REPEAT,          VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT,
+        VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,   VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE,
+        VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,   VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE,
+        VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER};
+    const auto get_address_mode = [this](rex::xenos::ClampMode mode) {
+      if (mode == rex::xenos::ClampMode::kMirrorClampToEdge && !has_mirror_clamp_) {
+        return VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
+      }
+      return kAddressModes[static_cast<u32>(mode)];
+    };
+    info.addressModeU = get_address_mode(sampler.clamp_x);
+    info.addressModeV = get_address_mode(sampler.clamp_y);
+    info.addressModeW = get_address_mode(sampler.clamp_z);
+    if (sampler.aniso_filter != rex::xenos::AnisoFilter::kDisabled) {
+      REQUIRE(has_anisotropy_);
+      const u32 ratio = 1u << (static_cast<u32>(sampler.aniso_filter) -
+                               static_cast<u32>(rex::xenos::AnisoFilter::kMax11));
+      info.anisotropyEnable = VK_TRUE;
+      info.maxAnisotropy = std::min(static_cast<rex::f32>(ratio), max_anisotropy_);
+    }
+    info.minLod = static_cast<rex::f32>(sampler.mip_min_level);
+    info.maxLod = sampler.is_base_map ? info.minLod + 0.25f : VK_LOD_CLAMP_NONE;
+    VkSamplerCustomBorderColorCreateInfoEXT custom = {};
+    switch (rex::gpu::GetBuiltinTextureBorderColor(sampler.border_color, sampler.force_w_to_max)) {
+      case rex::gpu::BuiltinTextureBorderColor::kTransparentBlack:
+        info.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+        break;
+      case rex::gpu::BuiltinTextureBorderColor::kOpaqueBlack:
+        info.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
+        break;
+      case rex::gpu::BuiltinTextureBorderColor::kOpaqueWhite:
+        info.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+        break;
+      case rex::gpu::BuiltinTextureBorderColor::kNone: {
+        REQUIRE(has_custom_border_);
+        const std::array<rex::f32, 4> color =
+            rex::gpu::GetTextureBorderColor(sampler.border_color, sampler.force_w_to_max);
+        info.borderColor = VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
+        custom.sType = VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT;
+        std::memcpy(custom.customBorderColor.float32, color.data(), sizeof(color));
+        custom.format =
+            has_formatless_border_ ? VK_FORMAT_UNDEFINED : VK_FORMAT_R32G32B32A32_SFLOAT;
+        info.pNext = &custom;
+        break;
+      }
+    }
+    VkSampler handle = VK_NULL_HANDLE;
+    Check(vk_.vkCreateSampler(device_, &info, nullptr, &handle), "vkCreateSampler");
+    bound.cleanup.Add([this, handle] { vk_.vkDestroySampler(device_, handle, nullptr); });
+    VkDescriptorImageInfo descriptor = {};
+    descriptor.sampler = handle;
+    WriteDescriptor(bound.sets[kSamplerSet], 0, sampler.descriptor_index,
+                    VK_DESCRIPTOR_TYPE_SAMPLER, descriptor);
   }
 
   /** The addresses that `g_PushConstants` of the reference header holds. */
@@ -1069,11 +1209,16 @@ class HLSLVulkanDevice {
       case VK_FORMAT_R8_UINT:
         return 1;
       case VK_FORMAT_R16_UINT:
+      case VK_FORMAT_R5G6B5_UNORM_PACK16:
         return 2;
       case VK_FORMAT_R8G8B8A8_UINT:
+      case VK_FORMAT_R8G8B8A8_UNORM:
+      case VK_FORMAT_R8G8B8A8_SNORM:
       case VK_FORMAT_R32_UINT:
+      case VK_FORMAT_R32_SFLOAT:
         return 4;
       case VK_FORMAT_R32G32_UINT:
+      case VK_FORMAT_R16G16B16A16_SFLOAT:
         return 8;
       case VK_FORMAT_R32G32B32A32_UINT:
         return 16;
@@ -1083,7 +1228,7 @@ class HLSLVulkanDevice {
     }
   }
 
-  /** Creates a texture, uploads its subresources and writes its view to the tables that read it. */
+  /** Creates a texture, uploads its subresources and writes its view to the bindings it is in. */
   void CreateTexture(const HLSLTexture& texture, Bound& bound) {
     using rex::u32;
     const auto format = static_cast<VkFormat>(texture.format.vulkan);
@@ -1091,6 +1236,16 @@ class HLSLVulkanDevice {
                                  ? format
                                  : static_cast<VkFormat>(texture.view_format.vulkan);
     REQUIRE(view_format == format);
+    if (texture.is_float) {
+      VkFormatProperties properties = {};
+      vk_.vkGetPhysicalDeviceFormatProperties(physical_device_, format, &properties);
+      constexpr VkFormatFeatureFlags kNeeded =
+          VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+      INFO("texture format " << static_cast<int>(format));
+      REQUIRE((properties.optimalTilingFeatures & kNeeded) == kNeeded);
+    }
+    const bool is_cube = texture.view_dimension == HLSLViewDimension::kCube;
+    REQUIRE((!is_cube || (texture.is_float && texture.depth_or_array_size == 6)));
     const bool is_3d = texture.view_dimension == HLSLViewDimension::k3D;
     const u32 depth = is_3d ? texture.depth_or_array_size : 1;
     const u32 layer_count = is_3d ? 1 : texture.depth_or_array_size;
@@ -1098,7 +1253,8 @@ class HLSLVulkanDevice {
     const VkImage image =
         CreateImage(is_3d ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D, format,
                     {texture.width, texture.height, depth}, texture.mip_count, layer_count,
-                    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, bound);
+                    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, bound,
+                    is_cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0);
 
     std::vector<VkBufferImageCopy> copies;
     VkDeviceSize size = 0;
@@ -1132,32 +1288,33 @@ class HLSLVulkanDevice {
     std::vector<std::pair<u32, u32>> tables;
     switch (texture.view_dimension) {
       case HLSLViewDimension::k2D:
-        tables = {{0, 1}};
+        tables = {{0, texture.is_float ? 0 : 1}};
         break;
       case HLSLViewDimension::k3D:
         view_type = VK_IMAGE_VIEW_TYPE_3D;
-        tables = {{1, 2}};
+        tables = {{1, texture.is_float ? 0 : 2}};
         break;
       case HLSLViewDimension::k2DArray:
         view_type = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
-        tables = {{1, 3}, {2, 1}};
+        if (texture.is_float) {
+          tables = {{1, 1}};
+        } else {
+          tables = {{1, 3}, {2, 1}};
+        }
+        break;
+      case HLSLViewDimension::kCube:
+        view_type = VK_IMAGE_VIEW_TYPE_CUBE;
+        tables = {{2, 0}};
         break;
     }
     VkDescriptorImageInfo descriptor = {};
-    descriptor.imageView =
-        CreateView(image, view_type, view_format, texture.mip_count,
-                   is_3d || view_type == VK_IMAGE_VIEW_TYPE_2D ? 1 : layer_count, bound);
+    descriptor.imageView = CreateView(image, view_type, view_format, texture.GetViewMipCount(),
+                                      is_3d || view_type == VK_IMAGE_VIEW_TYPE_2D ? 1 : layer_count,
+                                      bound, texture.swizzle);
     descriptor.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     for (const auto& [set, binding] : tables) {
-      VkWriteDescriptorSet write = {};
-      write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-      write.dstSet = bound.sets[set];
-      write.dstBinding = binding;
-      write.dstArrayElement = texture.descriptor_index;
-      write.descriptorCount = 1;
-      write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-      write.pImageInfo = &descriptor;
-      vk_.vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+      WriteDescriptor(bound.sets[set], binding, texture.descriptor_index,
+                      VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, descriptor);
     }
   }
 
@@ -1192,6 +1349,9 @@ class HLSLVulkanDevice {
     Check(vk_.vkBeginCommandBuffer(bound.list, &begin_info), "vkBeginCommandBuffer");
     for (const HLSLTexture& texture : run.textures) {
       CreateTexture(texture, bound);
+    }
+    for (const HLSLSampler& sampler : run.samplers) {
+      CreateSampler(sampler, bound);
     }
     vk_.vkCmdBindPipeline(bound.list, VK_PIPELINE_BIND_POINT_GRAPHICS, bound.pipeline);
     vk_.vkCmdBindDescriptorSets(bound.list, VK_PIPELINE_BIND_POINT_GRAPHICS, bound.pipeline_layout,
@@ -1248,6 +1408,13 @@ class HLSLVulkanDevice {
   Functions vk_;
   ValidationErrors errors_;
   bool has_validation_ = false;
+  bool has_anisotropy_ = false;
+  bool has_mirror_clamp_ = false;
+  bool has_custom_border_ = false;
+  bool has_formatless_border_ = false;
+  rex::f32 max_anisotropy_ = 1.0f;
+  rex::u32 subtexel_precision_bits_ = 0;
+  rex::u32 mip_precision_bits_ = 0;
   VkInstance instance_ = VK_NULL_HANDLE;
   VkPhysicalDevice physical_device_ = VK_NULL_HANDLE;
   VkDevice device_ = VK_NULL_HANDLE;
