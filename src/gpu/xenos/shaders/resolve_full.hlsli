@@ -254,6 +254,26 @@ XeResolveColors XeResolveLoadColors(uint source) {
   return colors;
 }
 
+// The average of 16 bit float samples in their own format, one dword of each of 4 pixels. The
+// console averages the codes as signed integers and cuts the averages of samples in a row.
+uint4 XeAverageHalves(uint4 a, uint4 b, int rounding) {
+  int4 low = ((int4(a << 16u) >> 16) + (int4(b << 16u) >> 16) + rounding) >> 1;
+  int4 high = ((int4(a) >> 16) + (int4(b) >> 16) + rounding) >> 1;
+  return (uint4(low) & 0xFFFFu) | (uint4(high) << 16u);
+}
+uint4 XeResolveAverageHalves(uint source) {
+  uint stride = XeResolvePixelStride();
+  uint next_row = source + XeResolveSampleRowStride();
+  uint4 top = XeResolveLoadDwords(source, stride);
+  uint4 bottom = XeResolveLoadDwords(next_row, stride);
+  XE_BRANCH if (XeResolveSampleSelect() >= kXenosCopySampleSelect_0123) {
+    uint sample_stride = XeResolveSampleStride();
+    top = XeAverageHalves(top, XeResolveLoadDwords(source + sample_stride, stride), 0);
+    bottom = XeAverageHalves(bottom, XeResolveLoadDwords(next_row + sample_stride, stride), 0);
+  }
+  return XeAverageHalves(top, bottom, 1);
+}
+
 // Each component of a color rounded to an integer after a scale.
 uint4 XeToUNorm(float4 color, float4 scale) { return uint4(saturate(color) * scale + 0.5); }
 uint XePackUNorm8888(float4 color) {

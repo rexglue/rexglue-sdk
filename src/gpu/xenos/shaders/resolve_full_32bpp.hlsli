@@ -215,6 +215,9 @@ XE_RESOLVE_MAIN {
   bool is_gamma = edram_format == kXenosColorRenderTargetFormat_8_8_8_8_GAMMA && !has_exp_bias &&
                   (XeResolveIsConvert() ? is_dest_8_8_8_8 || is_dest_2_10_10_10
                                         : is_dest_8_8_8_8 && !XeResolveDestSwap());
+  // The swap of the console clears green, which the average of the codes does not cover.
+  bool is_16_16_float = edram_format == kXenosColorRenderTargetFormat_16_16_FLOAT &&
+                        dest_format == kXenosColorFormat_16_16_FLOAT && !XeResolveDestSwap();
   bool is_average = XeResolveIsAverage();
   XE_BRANCH if (is_8_8_8_8 && has_exp_bias && !is_average) {
     pixels = XeResolveLoadDwords(source, XeResolvePixelStride());
@@ -227,6 +230,8 @@ XE_RESOLVE_MAIN {
     if (has_exp_bias) {
       pixels = XeResolveBiasUNorm8888(pixels);
     }
+  } else if (is_average && is_16_16_float && !has_exp_bias) {
+    pixels = XeResolveAverageHalves(source);
   } else if (is_gamma) {
     pixels = XeResolveGamma(source, is_dest_2_10_10_10);
   } else {

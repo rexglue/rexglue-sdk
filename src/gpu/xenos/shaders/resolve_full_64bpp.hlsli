@@ -34,26 +34,6 @@ void XeResolveConvert(uint source, out uint4 pixels_01, out uint4 pixels_23) {
   }
 }
 
-// The average of 16 bit float samples in their own format, one dword of each of 4 pixels. The
-// console averages the codes as signed integers and cuts the averages of samples in a row.
-uint4 XeAverageHalves(uint4 a, uint4 b, int rounding) {
-  int4 low = ((int4(a << 16u) >> 16) + (int4(b << 16u) >> 16) + rounding) >> 1;
-  int4 high = ((int4(a) >> 16) + (int4(b) >> 16) + rounding) >> 1;
-  return (uint4(low) & 0xFFFFu) | (uint4(high) << 16u);
-}
-uint4 XeResolveAverageHalves(uint source) {
-  uint stride = XeResolvePixelStride();
-  uint next_row = source + XeResolveSampleRowStride();
-  uint4 top = XeResolveLoadDwords(source, stride);
-  uint4 bottom = XeResolveLoadDwords(next_row, stride);
-  XE_BRANCH if (XeResolveSampleSelect() >= kXenosCopySampleSelect_0123) {
-    uint sample_stride = XeResolveSampleStride();
-    top = XeAverageHalves(top, XeResolveLoadDwords(source + sample_stride, stride), 0);
-    bottom = XeAverageHalves(bottom, XeResolveLoadDwords(next_row + sample_stride, stride), 0);
-  }
-  return XeAverageHalves(top, bottom, 1);
-}
-
 // The average of 16_16_16_16_FLOAT samples in their own format.
 void XeResolveAverageFloat16161616(uint source, out uint4 pixels_01, out uint4 pixels_23) {
   uint4 red_green = XeResolveAverageHalves(source);
