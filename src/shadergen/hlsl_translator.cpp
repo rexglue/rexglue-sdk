@@ -131,7 +131,7 @@ Result<std::string> HLSLShaderTranslator::Translate(const xenos::ShaderContainer
                                                                       : xenos::ShaderType::kPixel,
                   container.GetHash(), microcode.data(), microcode.size());
     string::StringBuffer disassembly_buffer;
-    shader.AnalyzeUcode(disassembly_buffer, std::string());
+    shader.AnalyzeUcode(disassembly_buffer, std::string(), false);
 
     Shader::Translation* translation = shader.GetOrCreateTranslation(0);
     HLSLShaderTranslator translator(container, layout, hints, omits_late_kills);

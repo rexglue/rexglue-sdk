@@ -332,7 +332,7 @@ Analysis Analyze(const ShaderContainer& container) {
                         : rex::xenos::ShaderType::kPixel,
                     container.GetHash(), microcode.data(), microcode.size());
   rex::string::StringBuffer disassembly_buffer;
-  shader.AnalyzeUcode(disassembly_buffer, std::string());
+  shader.AnalyzeUcode(disassembly_buffer, std::string(), true);
   analysis.disassembly = shader.GetUcodeDisassembly();
 
   FeatureTranslator translator;

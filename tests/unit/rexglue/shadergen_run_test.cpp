@@ -347,6 +347,23 @@ REX_TEST_CASE("A shadergen run over one file skips the checks of the whole run",
   CHECK_FALSE(Mentions(listed.text, "in the run"));
 }
 
+REX_TEST_CASE("A disasm run prints the microcode and writes it to a file", "[rexglue][shadergen]") {
+  const RunFolder folder;
+  const rex::u64 hash = folder.Add("tap.pso", MakeTapProgram(), MakeShadowFixture());
+
+  ShaderRunOptions options;
+  options.path = (folder.folder.path / "in" / "tap.pso").generic_string();
+  std::string printed;
+  REQUIRE(RunShadergen(ShaderRunMode::kDisasm, options, [&printed](std::string_view text) {
+            printed += text;
+          }).has_value());
+  CHECK(Mentions(printed, "tfetch2D r1"));
+
+  REQUIRE(folder.Run(ShaderRunMode::kDisasm, "").result.has_value());
+  CHECK(Mentions(rex::test::ReadText(folder.GetOutput() / (FormatHash(hash) + ".txt")),
+                 "tfetch2D r1"));
+}
+
 REX_TEST_CASE("A run that fails a check or refuses a shader writes no cache files",
               "[rexglue][shadergen]") {
   const auto has_cache_files = [](const RunFolder& files) {
