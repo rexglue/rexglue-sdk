@@ -87,6 +87,53 @@ REX_TEST_CASE("A vertex shader has the same code with and without exact arithmet
   }
 }
 
+REX_TEST_CASE("A vertex shader without exact arithmetic takes the run-time forms",
+              "[gpu][shader][hlsl]") {
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  layout.exact_vertex_arithmetic = false;
+  struct Case {
+    AluVectorOpcode opcode;
+    const char* expected;
+  };
+  const Case cases[] = {
+      {AluVectorOpcode::kAdd, "v = r0 + r1;"},
+      {AluVectorOpcode::kMul, "v = rexMul(r0, r1);"},
+      {AluVectorOpcode::kMad, "precise float4 m = rexMul(r0, r1);"},
+      {AluVectorOpcode::kDp4, "precise float4 p = rexMul(r0, r1);"},
+      {AluVectorOpcode::kFrc, "v = frac(r0);"},
+      {AluVectorOpcode::kSeq, "v = float4(r0 == r1);"},
+      {AluVectorOpcode::kDst, "v = float4(1.0, rexMul(va.y, vb.y), va.z, vb.w);"},
+      {AluVectorOpcode::kSetpGtPush, "v = (vx + 1.0).xxxx;"},
+      {AluVectorOpcode::kMaxA, "a0 = rexAddress(floor(va.w + 0.5));"},
+  };
+  for (const Case& test : cases) {
+    INFO(test.expected);
+    const Emitted emitted = Emit(One(VectorOp(test.opcode)), Fixture{}, layout);
+    REQUIRE(emitted.ok);
+    CHECK_STATEMENT(emitted.text, test.expected);
+    CHECK_LACKS(emitted.text, "Bits(");
+  }
+  Alu clamped = VectorOp(AluVectorOpcode::kAdd);
+  clamped.vector_clamp = true;
+  const Emitted saturated = Emit(One(clamped), Fixture{}, layout);
+  REQUIRE(saturated.ok);
+  CHECK_HAS(saturated.text, "r2.xyzw = saturate(v);");
+}
+
+REX_TEST_CASE("The position output is precise in a plain vertex shader alone",
+              "[gpu][shader][hlsl]") {
+  const Program program = One(VectorOp(AluVectorOpcode::kDp4));
+  const Emitted exact = Emit(program);
+  REQUIRE(exact.ok);
+  CHECK_HAS(exact.text, "out float4 oPos : SV_Position");
+  CHECK_LACKS(exact.text, "precise");
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  layout.exact_vertex_arithmetic = false;
+  const Emitted plain = Emit(program, Fixture{}, layout);
+  REQUIRE(plain.ok);
+  CHECK_HAS(plain.text, "out precise float4 oPos : SV_Position");
+}
+
 REX_TEST_CASE("Saturation clamps the stored components only", "[gpu][shader][hlsl]") {
   Alu alu = VectorOp(AluVectorOpcode::kAdd);
   alu.vector_clamp = true;

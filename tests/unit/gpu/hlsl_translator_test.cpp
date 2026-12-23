@@ -20,13 +20,18 @@ REX_TEST_CASE("The shader file names its type, its hash and the arithmetic mode"
   const Emitted vertex = Emit(One(VectorOp(AluVectorOpcode::kAdd)));
   REQUIRE(vertex.ok);
   CHECK_HAS(vertex.text, "// vertex shader hash=0x");
-  CHECK_HAS(vertex.text, "arithmetic=plain");
+  CHECK_HAS(vertex.text, "arithmetic=exact");
   // A shader without a texture instruction takes no texture function.
   CHECK_HAS(vertex.text, "#include \"rexglue_shader_arithmetic.hlsli\"");
   const Emitted pixel = EmitExact(One(VectorOp(AluVectorOpcode::kAdd)), Pixel());
   REQUIRE(pixel.ok);
   CHECK_HAS(pixel.text, "// pixel shader hash=0x");
   CHECK_HAS(pixel.text, "arithmetic=exact");
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  layout.exact_vertex_arithmetic = false;
+  const Emitted plain = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout);
+  REQUIRE(plain.ok);
+  CHECK_HAS(plain.text, "arithmetic=plain");
 }
 
 REX_TEST_CASE("The layout names the header the file includes", "[gpu][shader][hlsl]") {

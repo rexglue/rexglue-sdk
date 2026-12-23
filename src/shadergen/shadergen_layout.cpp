@@ -1086,9 +1086,14 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
     list.push_back(BoolKey("exact_arithmetic",
                            "Selects the console arithmetic in pixel shaders. Without it, a pixel "
                            "shader computes with host float operations, which take fewer "
-                           "instructions. Vertex shaders and texture fetches use the console "
-                           "arithmetic with both values.",
+                           "instructions. Texture fetches use the console arithmetic with both "
+                           "values.",
                            &ShaderBindingLayout::exact_arithmetic));
+    list.push_back(BoolKey("exact_vertex_arithmetic",
+                           "Selects the console arithmetic in vertex shaders. Without it, a vertex "
+                           "shader computes with host float operations, which take fewer "
+                           "instructions, and its position output is precise.",
+                           &ShaderBindingLayout::exact_vertex_arithmetic));
     list.push_back(BoolKey("trim_output",
                            "Leaves out registers, components and constants nothing reads. False "
                            "emits every instruction as the hardware executes it.",

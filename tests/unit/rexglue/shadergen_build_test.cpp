@@ -853,17 +853,27 @@ REX_TEST_CASE("Shaders with every plain arithmetic operation compile to DXIL and
   layout.trim_output = false;
   WriteHeaders(run, layout);
   std::vector<fs::path> modules;
-  for (const bool vertex : {true, false}) {
-    const std::string text = TranslateFixture(MakeALUProgram(MakeArithmeticInstructions(vertex)),
-                                              MakeStageFixture(vertex), layout);
-    CHECK(Mentions(text, vertex ? "asfloat(rexDot4Bits(" : "precise float4 p = rexMul("));
-    CHECK(Mentions(text, vertex ? "rexRsqBits(" : "rexRsqf("));
-    CHECK(Mentions(text, "rexFrcBits(") == vertex);
-    const std::string name = vertex ? "plain_vertex" : "plain_pixel";
-    CompileForEveryTarget(run, layout, name,
-                          vertex ? ShaderContainerType::kVertex : ShaderContainerType::kPixel,
+  struct Mode {
+    const char* name;
+    bool vertex;
+    bool is_exact_vertex;
+  };
+  for (const Mode mode : {Mode{"exact_default_vertex", true, true},
+                          Mode{"plain_vertex", true, false}, Mode{"plain_pixel", false, true}}) {
+    INFO(mode.name);
+    layout.exact_vertex_arithmetic = mode.is_exact_vertex;
+    const bool is_exact = mode.vertex && mode.is_exact_vertex;
+    const std::string text =
+        TranslateFixture(MakeALUProgram(MakeArithmeticInstructions(mode.vertex)),
+                         MakeStageFixture(mode.vertex), layout);
+    CHECK(Mentions(text, is_exact ? "asfloat(rexDot4Bits(" : "precise float4 p = rexMul("));
+    CHECK(Mentions(text, is_exact ? "rexRsqBits(" : "rexRsqf("));
+    CHECK(Mentions(text, "rexFrcBits(") == is_exact);
+    CHECK(Mentions(text, "out precise float4 oPos") == (mode.vertex && !is_exact));
+    CompileForEveryTarget(run, layout, mode.name,
+                          mode.vertex ? ShaderContainerType::kVertex : ShaderContainerType::kPixel,
                           text);
-    modules.push_back(run.folder.path / (name + ".obj"));
+    modules.push_back(run.folder.path / (std::string(mode.name) + ".obj"));
   }
   ValidateModules(run, modules);
 }

@@ -721,7 +721,7 @@ void HLSLShaderTranslator::EndInstructionPredicate(bool is_predicated) {
 
 void HLSLShaderTranslator::StartTranslation() {
   is_pixel_ = IsPixelShader();
-  is_exact_ = layout_.exact_arithmetic || !is_pixel_;
+  is_exact_ = is_pixel_ ? layout_.exact_arithmetic : layout_.exact_vertex_arithmetic;
   hash_ = container_.GetHash();
 
   const auto lists_shader = [this](const std::vector<u64>& shaders) {
@@ -809,7 +809,7 @@ std::string HLSLShaderTranslator::BuildFile() {
   };
 
   add(std::format("// {} shader hash=0x{:016X} arithmetic={}", is_pixel_ ? "pixel" : "vertex",
-                  hash_, layout_.exact_arithmetic ? "exact" : "plain"));
+                  hash_, is_exact_ ? "exact" : "plain"));
   // A shader with no call of a texture function reads nothing of the texture files, and one with
   // no exact slot reads nothing of the exact file, the largest one.
   std::string_view header = layout_.header;
@@ -1012,7 +1012,10 @@ std::string HLSLShaderTranslator::BuildFile() {
     if (DeclaresVertexIndex()) {
       parameters.push_back("\tin uint iVertexIndex : SV_VertexID");
     }
-    parameters.push_back("\tout float4 oPos : SV_Position");
+    // Precise on the position reaches every operation that feeds it. Two passes with the same
+    // steps then give the same position.
+    parameters.push_back(
+        std::format("\tout {}float4 oPos : SV_Position", is_exact_ ? "" : "precise "));
     interpolator_parameters(true);
     // Direct3D 12 matches the pixel shader inputs register for register, so this output is last.
     parameters.push_back("\tout rexPointSizeOutput oPointSize");

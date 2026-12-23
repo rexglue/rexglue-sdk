@@ -420,9 +420,14 @@ struct ShaderBindingLayout {
    * Selects the console arithmetic in pixel shaders. Off, a pixel shader computes with the host
    * float operations of the run-time translators. On, it computes as the console does, with sums,
    * products and dot products in integers, and operand absolute value and negation change the float
-   * bits. A vertex shader computes as the console does with both values.
+   * bits.
    */
   bool exact_arithmetic = false;
+  /**
+   * Selects the console arithmetic in vertex shaders, as `exact_arithmetic` does in pixel shaders.
+   * Off, the position output is `precise`.
+   */
+  bool exact_vertex_arithmetic = true;
   /**
    * Selects exact texture reads for every fetch constant of every shader. Off, only the slots of
    * `exact_texture_rules` are exact, and every other slot is read with a host sampler. An exact

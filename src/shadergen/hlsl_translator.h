@@ -98,8 +98,8 @@ inline constexpr u32 kHLSLTranslatorRevision = 13;
  *   `rexSqrtBits`, `rexLogBits`, `rexExpBits`, `rexLimitInfinityBits`,
  *   `rexLimitNegativeInfinityBits` and `rexZeroInfinityBits`, which take and return float bits,
  *   `rexFlush`, `rexSaturate`, and `rexPointSizeEighths`, which takes the float bits of a point
- *   size and its limits in 1/8 pixel. The stage, the vertex formats and `exact_arithmetic` select
- *   which of them a shader calls.
+ *   size and its limits in 1/8 pixel. The stage, the vertex formats, `exact_arithmetic` and
+ *   `exact_vertex_arithmetic` select which of them a shader calls.
  *
  * A vertex shader starts with the vertex index of the console in component x of register 0, as a
  * float. The index is `SV_VertexID` plus `g_VertexIndexOffset`, cut to 24 bits and limited to the
@@ -583,8 +583,8 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   const xenos::ShaderBindingLayout& layout_;
   bool is_pixel_ = false;
   /**
-   * The arithmetic is the one of the console, in a vertex shader and in a pixel shader with
-   * `exact_arithmetic`. Any other pixel shader takes the run-time forms.
+   * The arithmetic is the one of the console, in a pixel shader with `exact_arithmetic` and in a
+   * vertex shader with `exact_vertex_arithmetic`. Any other shader takes the run-time forms.
    */
   bool is_exact_ = false;
   u64 hash_ = 0;

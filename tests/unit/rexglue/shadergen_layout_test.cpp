@@ -39,6 +39,7 @@ REX_TEST_CASE("An empty layout file gives the reference layout", "[rexglue][shad
   const auto reference = rex::xenos::MakeReferenceLayout();
   CHECK(layout->header == reference.header);
   CHECK_FALSE(layout->exact_arithmetic);
+  CHECK(layout->exact_vertex_arithmetic);
   CHECK(layout->trim_output);
   CHECK(layout->vertex_inputs.size() == reference.vertex_inputs.size());
   CHECK(layout->interpolators.size() == reference.interpolators.size());
@@ -48,6 +49,7 @@ REX_TEST_CASE("The keys of a layout file replace the fields they name", "[rexglu
   auto layout = rexglue::cli::ParseShaderBindingLayout(R"toml(
 header = "title.hlsli"
 exact_arithmetic = true
+exact_vertex_arithmetic = false
 trim_output = false
 alpha_test = false
 loop_constant_expression = "g_Loops[{index}]"
@@ -61,6 +63,7 @@ cbuffer_register = "b3, space1"
   REQUIRE(layout);
   CHECK(layout->header == "title.hlsli");
   CHECK(layout->exact_arithmetic);
+  CHECK_FALSE(layout->exact_vertex_arithmetic);
   CHECK_FALSE(layout->trim_output);
   CHECK_FALSE(layout->alpha_test);
   CHECK(layout->loop_constant_expression == "g_Loops[{index}]");
@@ -207,6 +210,10 @@ REX_TEST_CASE("A value of the wrong type is an error that names the key", "[rexg
   auto layout = rexglue::cli::ParseShaderBindingLayout("exact_arithmetic = \"yes\"\n");
   REQUIRE_FALSE(layout);
   CHECK(Mentions(layout.error().message, "exact_arithmetic"));
+
+  auto vertex = rexglue::cli::ParseShaderBindingLayout("exact_vertex_arithmetic = \"yes\"\n");
+  REQUIRE_FALSE(vertex);
+  CHECK(Mentions(vertex.error().message, "exact_vertex_arithmetic"));
 
   auto number = rexglue::cli::ParseShaderBindingLayout("descriptor_table_bytes = -4\n");
   REQUIRE_FALSE(number);

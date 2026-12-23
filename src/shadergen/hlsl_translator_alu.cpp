@@ -8,8 +8,8 @@
  * @license     BSD 3-Clause License
  *              See LICENSE file in the project root for full license text.
  *
- * @remarks     A vertex shader and exact mode follow the console rules. A plain pixel shader
- *              follows the DXBC run-time rules. Parts of this file derive from XenosRecomp
+ * @remarks     Exact mode follows the console rules and plain mode the DXBC run-time rules, in
+ *              each stage. Parts of this file derive from XenosRecomp
  *              (hedge-dev and contributors, 2025, MIT license).
  */
 
