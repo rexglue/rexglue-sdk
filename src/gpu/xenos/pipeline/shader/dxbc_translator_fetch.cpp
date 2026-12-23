@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <memory>
 #include <sstream>
@@ -2471,6 +2472,11 @@ void DXBCShaderTranslator::ClampTextureCoordinatesToBorder(
   dxbc::Src clamped_src(dxbc::Src::R(clamped_temp));
   dxbc::Dest texel_dest(dxbc::Dest::R(texel_temp, axes));
   dxbc::Src texel_src(dxbc::Src::R(texel_temp));
+  // Uniform, so branching.
+  a_.OpAnd(dxbc::Dest::R(mode_temp, 0b0001),
+           RequestTextureFetchConstantWord(instr.operands[1].storage_index, 0),
+           dxbc::Src::LU(fetch::GetTextureCoordinateClampBits(std::popcount(axes))));
+  a_.OpIf(true, dxbc::Src::R(mode_temp, dxbc::Src::kXXXX));
   // The clamp modes of the axes in bits 10:12, 13:15 and 16:18 of word 0.
   a_.OpUBFE(mode_dest, dxbc::Src::LU(fetch::kTextureClampModeFields[0].width),
             dxbc::Src::LU(fetch::kTextureClampModeFields[0].offset,
@@ -2498,6 +2504,7 @@ void DXBCShaderTranslator::ClampTextureCoordinatesToBorder(
   a_.OpMin(clamped_dest, coord_src, texel_src);
   a_.OpMax(clamped_dest, clamped_src, dxbc::Src::LF(0.0f));
   a_.OpMovC(coord_dest, condition_src, clamped_src, coord_src);
+  a_.OpEndIf();
   PopSystemTemp(4);
 }
 

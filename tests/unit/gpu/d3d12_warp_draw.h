@@ -87,6 +87,7 @@ struct WARPTexture {
   /** The border is transparent black. */
   D3D12_TEXTURE_ADDRESS_MODE address_u = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
   D3D12_TEXTURE_ADDRESS_MODE address_v = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+  D3D12_TEXTURE_ADDRESS_MODE address_w = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
   std::function<Float4(rex::u32 mip, rex::u32 x, rex::u32 y)> texel;
   /** The layers of the array, or the depth of the 3D texture, which take slice_texel above 1. */
   rex::u32 depth_or_array_size = 1;
@@ -1333,7 +1334,7 @@ class WARPDevice {
         .Filter = texture.linear ? D3D12_FILTER_MIN_MAG_MIP_LINEAR : D3D12_FILTER_MIN_MAG_MIP_POINT,
         .AddressU = texture.address_u,
         .AddressV = texture.address_v,
-        .AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+        .AddressW = texture.address_w,
         .MipLODBias = 0.0f,
         .MaxAnisotropy = 1,
         .ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER,

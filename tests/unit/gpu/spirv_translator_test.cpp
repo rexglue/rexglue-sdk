@@ -2456,6 +2456,18 @@ std::set<u32> AndsWith(const SPIRVValueGraph& graph, u32 bits) {
   });
 }
 
+/** The first operand of each OpBitwiseAnd with a constant second operand of the bits. */
+std::multiset<u32> ValuesAndedWith(const SPIRVValueGraph& graph, u32 bits) {
+  std::multiset<u32> values;
+  graph.Results(spv::Op::OpBitwiseAnd, [&](const u32* op) {
+    if (graph.ConstantBits(op[4]) == bits) {
+      values.insert(op[3]);
+    }
+    return false;
+  });
+  return values;
+}
+
 /** The count of instructions of the opcode. */
 u32 CountOps(const std::vector<u32>& words, spv::Op op) {
   u32 count = 0;
@@ -2801,6 +2813,34 @@ REX_TEST_CASE("The coordinate truncation takes the texels of resolution scaled t
   REQUIRE(fractions.size() == 2);
   for (const u32 fraction : fractions) {
     CHECK(graph.DependsOn(fraction, size_host));
+  }
+}
+
+REX_TEST_CASE("Fetches clamp coordinates to the border only for the clamp modes that need it",
+              "[gpu]") {
+  using rex::xenos::FetchOpDimension;
+  for (const auto& [dimension, axis_count] :
+       {std::pair(FetchOpDimension::k1D, 1u), std::pair(FetchOpDimension::k2D, 2u),
+        std::pair(FetchOpDimension::k3DOrStacked, 3u), std::pair(FetchOpDimension::kCube, 2u)}) {
+    CAPTURE(static_cast<int>(dimension));
+    const std::vector<u32> words = TranslateDimensionFetch(dimension);
+    const SPIRVValueGraph graph(words);
+    // Bit 2 of the clamp mode of each axis, which every mode with a coordinate clamp has.
+    constexpr u32 kModeBits[] = {UINT32_C(1) << 12, UINT32_C(1) << 15, UINT32_C(1) << 18};
+    u32 bits = 0;
+    for (u32 i = 0; i < axis_count; ++i) {
+      bits |= kModeBits[i];
+    }
+    // Fetch constant word 0, as the mode tests of the first axis read it. The swizzle tests of
+    // word 3 share the value of bit 12.
+    const std::multiset<u32> mode_words = ValuesAndedWith(graph, UINT32_C(0b101) << 10);
+    REQUIRE(mode_words.size() == 1);
+    CHECK(ValuesAndedWith(graph, bits).count(*mode_words.begin()) == 1);
+    for (u32 i = 0; i < 3; ++i) {
+      CAPTURE(i);
+      // kMirrorClampToHalfway and kMirrorClampToBorder.
+      CHECK(AndsWith(graph, UINT32_C(0b101) << (10 + 3 * i)).size() == (i < axis_count));
+    }
   }
 }
 

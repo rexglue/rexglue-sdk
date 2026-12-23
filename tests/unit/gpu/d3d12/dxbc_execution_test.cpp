@@ -964,43 +964,64 @@ REX_TEST_CASE("DXBC cube map fetches don't blend across the edges of their faces
   }
 }
 
+namespace {
+
+/** The host address modes for the clamp modes, the border ones for every mode with a border. */
+constexpr D3D12_TEXTURE_ADDRESS_MODE kClampAddressModes[] = {
+    D3D12_TEXTURE_ADDRESS_MODE_WRAP,   D3D12_TEXTURE_ADDRESS_MODE_MIRROR,
+    D3D12_TEXTURE_ADDRESS_MODE_CLAMP,  D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE,
+    D3D12_TEXTURE_ADDRESS_MODE_BORDER, D3D12_TEXTURE_ADDRESS_MODE_BORDER,
+    D3D12_TEXTURE_ADDRESS_MODE_BORDER, D3D12_TEXTURE_ADDRESS_MODE_BORDER};
+
+/** 1 plus the index of the texel that a clamp mode reads along an axis, or 0 for the border. */
+f32 ClampModeTexel(ClampMode mode, i32 texel, i32 size) {
+  const auto modulo = [](i32 value, i32 divisor) {
+    return ((value % divisor) + divisor) % divisor;
+  };
+  switch (mode) {
+    case ClampMode::kRepeat:
+      texel = modulo(texel, size);
+      break;
+    case ClampMode::kMirroredRepeat:
+      texel = modulo(texel, 2 * size);
+      texel = std::min(texel, 2 * size - 1 - texel);
+      break;
+    case ClampMode::kMirrorClampToEdge:
+    case ClampMode::kMirrorClampToHalfway:
+    case ClampMode::kMirrorClampToBorder:
+      texel = std::max(texel, -1 - texel);
+      break;
+    default:
+      break;
+  }
+  if (std::to_underlying(mode) >= std::to_underlying(ClampMode::kClampToHalfway) &&
+      (texel < 0 || texel >= size)) {
+    return 0.0f;
+  }
+  return static_cast<f32>(1 + std::clamp(texel, 0, size - 1));
+}
+
+/** The linear sample along an axis at a coordinate, after the coordinate clamp of the mode. */
+f32 ClampModeSample(ClampMode mode, f32 coordinate, i32 size, bool is_cube_face) {
+  if (is_cube_face || mode == ClampMode::kClampToHalfway) {
+    coordinate = std::clamp(coordinate, 0.0f, 1.0f);
+  } else if (mode == ClampMode::kMirrorClampToHalfway) {
+    coordinate = std::min(std::abs(coordinate), 1.0f);
+  }
+  const f32 position = coordinate * static_cast<f32>(size) - 0.5f;
+  const f32 first = std::floor(position);
+  const f32 weight = position - first;
+  return (1.0f - weight) * ClampModeTexel(mode, static_cast<i32>(first), size) +
+         weight * ClampModeTexel(mode, static_cast<i32>(first) + 1, size);
+}
+
+}  // namespace
+
 REX_TEST_CASE("DXBC fetches take the edge, the border or the other side as the clamp mode says",
               "[gpu]") {
   REQUIRE_WARP(device);
   constexpr i32 kSize = 8;
   // The modes with a border of the console are clamped and mirrored by the shader.
-  constexpr D3D12_TEXTURE_ADDRESS_MODE kAddressModes[] = {
-      D3D12_TEXTURE_ADDRESS_MODE_WRAP,   D3D12_TEXTURE_ADDRESS_MODE_MIRROR,
-      D3D12_TEXTURE_ADDRESS_MODE_CLAMP,  D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE,
-      D3D12_TEXTURE_ADDRESS_MODE_BORDER, D3D12_TEXTURE_ADDRESS_MODE_BORDER,
-      D3D12_TEXTURE_ADDRESS_MODE_BORDER, D3D12_TEXTURE_ADDRESS_MODE_BORDER};
-  const auto texel_value = [](ClampMode mode, i32 texel) {
-    const auto modulo = [](i32 value, i32 divisor) {
-      return ((value % divisor) + divisor) % divisor;
-    };
-    switch (mode) {
-      case ClampMode::kRepeat:
-        texel = modulo(texel, kSize);
-        break;
-      case ClampMode::kMirroredRepeat:
-        texel = modulo(texel, 2 * kSize);
-        texel = std::min(texel, 2 * kSize - 1 - texel);
-        break;
-      case ClampMode::kMirrorClampToEdge:
-      case ClampMode::kMirrorClampToHalfway:
-      case ClampMode::kMirrorClampToBorder:
-        texel = std::max(texel, -1 - texel);
-        break;
-      default:
-        break;
-    }
-    // The border is 0.
-    if (std::to_underlying(mode) >= std::to_underlying(ClampMode::kClampToHalfway) &&
-        (texel < 0 || texel >= kSize)) {
-      return 0.0f;
-    }
-    return static_cast<f32>(1 + std::clamp(texel, 0, kSize - 1));
-  };
   for (bool is_cube : {false, true}) {
     for (u32 mode = 0; mode < 8; ++mode) {
       const auto clamp_mode = static_cast<ClampMode>(mode);
@@ -1009,7 +1030,7 @@ REX_TEST_CASE("DXBC fetches take the edge, the border or the other side as the c
       texture.height = kSize;
       texture.depth_or_array_size = is_cube ? 6 : 1;
       texture.linear = true;
-      texture.address_u = texture.address_v = kAddressModes[mode];
+      texture.address_u = texture.address_v = kClampAddressModes[mode];
       texture.slice_texel = [](u32, u32 x, u32 y, u32 z) {
         return Float4{static_cast<f32>(1 + x), static_cast<f32>(1 + y), static_cast<f32>(z), 1.0f};
       };
@@ -1019,8 +1040,7 @@ REX_TEST_CASE("DXBC fetches take the edge, the border or the other side as the c
       std::vector<WARPDraw> draws;
       std::vector<f32> expected;
       for (i32 i = -8; i <= 24; ++i) {
-        // Faces clamp the coordinate, and the halfway modes do so with both sides.
-        f32 coordinate = static_cast<f32>(i) / 16.0f;
+        const f32 coordinate = static_cast<f32>(i) / 16.0f;
         WARPDraw draw;
         draw.fetch = MakeFetch(kSize, kSize);
         draw.fetch.clamp_x = draw.fetch.clamp_y = clamp_mode;
@@ -1030,16 +1050,7 @@ REX_TEST_CASE("DXBC fetches take the edge, the border or the other side as the c
         const f32 base = is_cube ? 1.0f : 0.0f;
         draw.constants[0] = {base + coordinate, base + 2.5f / kSize, 2.0f, 0.0f};
         draws.push_back(draw);
-        if (is_cube || clamp_mode == ClampMode::kClampToHalfway) {
-          coordinate = std::clamp(coordinate, 0.0f, 1.0f);
-        } else if (clamp_mode == ClampMode::kMirrorClampToHalfway) {
-          coordinate = std::min(std::abs(coordinate), 1.0f);
-        }
-        const f32 position = coordinate * static_cast<f32>(kSize) - 0.5f;
-        const f32 first = std::floor(position);
-        const f32 weight = position - first;
-        expected.push_back((1.0f - weight) * texel_value(clamp_mode, static_cast<i32>(first)) +
-                           weight * texel_value(clamp_mode, static_cast<i32>(first) + 1));
+        expected.push_back(ClampModeSample(clamp_mode, coordinate, kSize, is_cube));
       }
       FetchOptions fetch;
       fetch.dimension = is_cube ? FetchOpDimension::kCube : FetchOpDimension::k2D;
@@ -1071,6 +1082,87 @@ REX_TEST_CASE("DXBC fetches take the edge, the border or the other side as the c
         }
         CHECK(point_results[static_cast<size_t>(i + 8)][0][0] ==
               static_cast<f32>(1 + std::clamp(texel, 0, kSize - 1)));
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("DXBC fetches clamp each axis by its own clamp mode", "[gpu]") {
+  REQUIRE_WARP(device);
+  constexpr i32 kSize = 8;
+  struct Shape {
+    FetchOpDimension dimension;
+    u32 axis_count;
+  };
+  for (const Shape shape :
+       {Shape{FetchOpDimension::k1D, 1}, Shape{FetchOpDimension::k2D, 2},
+        Shape{FetchOpDimension::k3DOrStacked, 3}, Shape{FetchOpDimension::kCube, 2}}) {
+    const bool is_cube = shape.dimension == FetchOpDimension::kCube;
+    const bool is_3d = shape.dimension == FetchOpDimension::k3DOrStacked;
+    for (u32 axis = 0; axis < shape.axis_count; ++axis) {
+      for (u32 mode = 0; mode < 8; ++mode) {
+        const auto clamp_mode = static_cast<ClampMode>(mode);
+        WARPTexture texture;
+        texture.width = kSize;
+        texture.height = shape.axis_count > 1 ? kSize : 1;
+        texture.depth_or_array_size = is_3d ? kSize : is_cube ? 6 : 1;
+        texture.is_3d = is_3d;
+        texture.linear = true;
+        // The other axes wrap, so only the clamp mode of the tested one changes a result.
+        D3D12_TEXTURE_ADDRESS_MODE address_modes[3] = {D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+                                                       D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+                                                       D3D12_TEXTURE_ADDRESS_MODE_WRAP};
+        address_modes[axis] = kClampAddressModes[mode];
+        texture.address_u = address_modes[0];
+        texture.address_v = address_modes[1];
+        texture.address_w = address_modes[2];
+        texture.slice_texel = [](u32, u32 x, u32 y, u32 z) {
+          return Float4{static_cast<f32>(1 + x), static_cast<f32>(1 + y), static_cast<f32>(1 + z),
+                        1.0f};
+        };
+        std::vector<WARPDraw> draws;
+        std::vector<f32> expected;
+        for (i32 i = -8; i <= 24; ++i) {
+          const f32 coordinate = static_cast<f32>(i) / 16.0f;
+          WARPDraw draw;
+          draw.fetch = MakeFetch(kSize, kSize);
+          if (shape.dimension == FetchOpDimension::k1D) {
+            draw.fetch.dimension = DataDimension::k1D;
+            draw.fetch.size_1d.width = kSize - 1;
+          } else if (is_3d) {
+            draw.fetch.dimension = DataDimension::k3D;
+            draw.fetch.size_3d.width = kSize - 1;
+            draw.fetch.size_3d.height = kSize - 1;
+            draw.fetch.size_3d.depth = kSize - 1;
+            draw.fetch.vol_mag_filter = draw.fetch.vol_min_filter = 1;
+          } else if (is_cube) {
+            draw.fetch.dimension = DataDimension::kCube;
+          }
+          draw.fetch.clamp_x = axis == 0 ? clamp_mode : ClampMode::kRepeat;
+          draw.fetch.clamp_y = axis == 1 ? clamp_mode : ClampMode::kRepeat;
+          draw.fetch.clamp_z = axis == 2 ? clamp_mode : ClampMode::kRepeat;
+          // The other axes read the center of texel 2.
+          Float4 coordinates = {2.5f / kSize, 2.5f / kSize, is_cube ? 2.0f : 2.5f / kSize, 0.0f};
+          coordinates[axis] = coordinate;
+          if (is_cube) {
+            coordinates[0] += 1.0f;
+            coordinates[1] += 1.0f;
+          }
+          draw.constants[0] = coordinates;
+          draws.push_back(draw);
+          expected.push_back(ClampModeSample(clamp_mode, coordinate, kSize, is_cube));
+        }
+        FetchOptions fetch;
+        fetch.dimension = shape.dimension;
+        const auto results = Draw(
+            device,
+            corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
+            draws, 1, 1, &texture, Options());
+        for (size_t i = 0; i < draws.size(); ++i) {
+          CAPTURE(static_cast<int>(shape.dimension), axis, mode, i);
+          // The shader adds 1.5 / 1024 of a texel.
+          CHECK(std::abs(results[i][0][axis] - expected[i]) <= 1.0f / 32.0f);
+        }
       }
     }
   }

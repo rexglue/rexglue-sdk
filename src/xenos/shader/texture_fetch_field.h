@@ -13,8 +13,10 @@
 #pragma once
 
 #include <array>
+#include <utility>
 
 #include <rex/types.h>
+#include <rex/xenos/fetch.h>
 
 #include "xenos/shader/alu_precision_code.h"
 
@@ -75,6 +77,23 @@ inline constexpr std::array<TextureFetchField, 2> kTextureGradientBiasFields = {
 inline constexpr std::array<TextureFetchField, 2> kTextureBorderFields = {{{5, 0, 2}, {5, 2, 1}}};
 /** The data dimension. 0 is 1D, 1 is 2D or stacked, 2 is 3D and 3 is a cube. */
 inline constexpr TextureFetchField kTextureDimensionField = {5, 9, 2};
+
+/**
+ * Returns the bits of dword 0 of a texture fetch constant of which at least one is set when a clamp
+ * mode of the axes changes the coordinates before the sample: kClampToHalfway,
+ * kMirrorClampToHalfway and kMirrorClampToBorder.
+ *
+ * @param axis_count The count of axes from x, 1 to 3.
+ * @return The highest bit of the clamp mode field of each axis.
+ */
+constexpr u32 GetTextureCoordinateClampBits(u32 axis_count) {
+  u32 bits = 0;
+  for (u32 i = 0; i < axis_count; ++i) {
+    bits |= static_cast<u32>(std::to_underlying(xenos::ClampMode::kClampToHalfway))
+            << kTextureClampModeFields[i].offset;
+  }
+  return bits;
+}
 
 /**
  * Emits the read of one field of a texture fetch constant.

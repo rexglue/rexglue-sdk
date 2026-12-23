@@ -1497,6 +1497,25 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
               spv::NoPrecision);
           const u32 clamped_axis_count =
               is_cube ? 2 : xenos::GetFetchOpDimensionComponentCount(instr.dimension);
+          if (is_cube) {
+            // The clamp modes apply to what the filter takes past an edge of the face.
+            for (u32 i = 0; i < clamped_axis_count; ++i) {
+              coordinates[i] = builder_->CreateTriBuiltinCall(type_float, ext_inst_glsl_std_450_,
+                                                              GLSLstd450NClamp, coordinates[i],
+                                                              const_float_0, const_float_1);
+            }
+          }
+          // Uniform, so branching.
+          SPIRVBuilder::IfBuilder if_clamped(
+              builder_->createBinOp(
+                  spv::Op::OpINotEqual, type_bool,
+                  builder_->createBinOp(
+                      spv::Op::OpBitwiseAnd, type_uint, fetch_constant_word_0,
+                      builder_->makeUintConstant(
+                          fetch::GetTextureCoordinateClampBits(clamped_axis_count))),
+                  const_uint_0_),
+              spv::SelectionControlMask::DontFlatten, *builder_);
+          spv::Id clamped[3] = {};
           for (u32 i = 0; i < clamped_axis_count; ++i) {
             REX_ASSERT(size[i] != spv::NoResult);
             // Clamp modes are 3 bits per axis from bit 10.
@@ -1512,15 +1531,9 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                                                     data_is_3d)
                             : is_equal;
             };
-            if (is_cube) {
-              // The clamp modes apply to what the filter takes past an edge of the face.
-              coordinates[i] = builder_->CreateTriBuiltinCall(type_float, ext_inst_glsl_std_450_,
-                                                              GLSLstd450NClamp, coordinates[i],
-                                                              const_float_0, const_float_1);
-            }
             // kMirrorClampToHalfway and kMirrorClampToBorder. Nothing before the center of the
             // first texel, where the filter would take the border.
-            coordinates[i] = builder_->createTriOp(
+            clamped[i] = builder_->createTriOp(
                 spv::Op::OpSelect, type_float, clamp_mode_bits_equal(0b101, 0b101),
                 builder_->CreateBinBuiltinCall(
                     type_float, ext_inst_glsl_std_450_, GLSLstd450NMax,
@@ -1530,18 +1543,21 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                                                        builder_->makeFloatConstant(0.5f), size[i])),
                 coordinates[i]);
             // kClampToHalfway and kMirrorClampToHalfway. Point sampling takes the last texel.
-            coordinates[i] = builder_->createTriOp(
+            clamped[i] = builder_->createTriOp(
                 spv::Op::OpSelect, type_float, clamp_mode_bits_equal(0b110, 0b100),
                 builder_->CreateTriBuiltinCall(
-                    type_float, ext_inst_glsl_std_450_, GLSLstd450NClamp, coordinates[i],
-                    const_float_0,
+                    type_float, ext_inst_glsl_std_450_, GLSLstd450NClamp, clamped[i], const_float_0,
                     builder_->CreateNoContractionBinOp(
                         spv::Op::OpFSub, type_float, const_float_1,
                         builder_->CreateNoContractionBinOp(
                             spv::Op::OpFDiv, type_float,
                             builder_->makeFloatConstant(kTextureCoordinateRoundingOffset),
                             size[i]))),
-                coordinates[i]);
+                clamped[i]);
+          }
+          if_clamped.MakeEndIf();
+          for (u32 i = 0; i < clamped_axis_count; ++i) {
+            coordinates[i] = if_clamped.CreateMergePhi(clamped[i], coordinates[i]);
           }
         }
 
