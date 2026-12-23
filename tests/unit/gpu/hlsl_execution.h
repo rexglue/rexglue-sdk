@@ -234,8 +234,8 @@ class HLSLStageRunner {
       entry.first_vertex = i;
     }
     const std::vector<Float4> pixels = device_.RunPixels(run, kTargetWidth, height);
-    constexpr Float4 kNotWritten = {HLSLWARPDevice::kClearValue, HLSLWARPDevice::kClearValue,
-                                    HLSLWARPDevice::kClearValue, HLSLWARPDevice::kClearValue};
+    constexpr Float4 kNotWritten = {kHLSLClearValue, kHLSLClearValue, kHLSLClearValue,
+                                    kHLSLClearValue};
     std::vector<Bits4> outputs(count);
     rex::u32 written = 0;
     if (is_written) {

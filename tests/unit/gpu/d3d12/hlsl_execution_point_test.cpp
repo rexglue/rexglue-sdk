@@ -93,16 +93,16 @@ void main(
 
 /** The view formats of the stored bits, by the 32 bit words of a view element. */
 struct ViewFormat {
-  DXGI_FORMAT format;
+  rex::test::HLSLHostFormat format;
   u32 bytes;
 };
 
 constexpr std::array<ViewFormat, 5> kViewFormats = {{
-    {DXGI_FORMAT_R8_UINT, 1},
-    {DXGI_FORMAT_R16_UINT, 2},
-    {DXGI_FORMAT_R32_UINT, 4},
-    {DXGI_FORMAT_R32G32_UINT, 8},
-    {DXGI_FORMAT_R32G32B32A32_UINT, 16},
+    {rex::test::kHLSLR8Uint, 1},
+    {rex::test::kHLSLR16Uint, 2},
+    {rex::test::kHLSLR32Uint, 4},
+    {rex::test::kHLSLR32G32Uint, 8},
+    {rex::test::kHLSLR32G32B32A32Uint, 16},
 }};
 
 /** The view format that holds a unit of a texture format. */

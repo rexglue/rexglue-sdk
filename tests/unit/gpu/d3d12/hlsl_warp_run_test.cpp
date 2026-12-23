@@ -229,7 +229,7 @@ void main(
   for (size_t i = 0; i < records.size(); ++i) {
     CheckBits(records[i], pixels[i], i);
   }
-  CHECK(pixels[records.size()][0] == HLSLWARPDevice::kClearValue);
+  CHECK(pixels[records.size()][0] == rex::test::kHLSLClearValue);
 }
 
 REX_TEST_CASE("The HLSL shared block reaches a shader at the offsets of the generated struct",
@@ -430,8 +430,8 @@ REX_TEST_CASE("HLSL textures reach a shader through integer views with their bit
 
   HLSLTexture bytes_texture;
   bytes_texture.descriptor_index = 0;
-  bytes_texture.format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
-  bytes_texture.view_format = DXGI_FORMAT_R8G8B8A8_UINT;
+  bytes_texture.format = rex::test::kHLSLR8G8B8A8Typeless;
+  bytes_texture.view_format = rex::test::kHLSLR8G8B8A8Uint;
   bytes_texture.width = 4;
   bytes_texture.height = 2;
   bytes_texture.mip_count = 2;
@@ -444,8 +444,8 @@ REX_TEST_CASE("HLSL textures reach a shader through integer views with their bit
   }
   HLSLTexture array_texture;
   array_texture.descriptor_index = 1;
-  array_texture.format = DXGI_FORMAT_R32_UINT;
-  array_texture.view_dimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+  array_texture.format = rex::test::kHLSLR32Uint;
+  array_texture.view_dimension = rex::test::HLSLViewDimension::k2DArray;
   array_texture.width = 2;
   array_texture.height = 2;
   array_texture.depth_or_array_size = 3;
@@ -536,16 +536,16 @@ void main(
 REX_TEST_CASE("One uint4 texture table reads integer views of one, two and four components",
               "[gpu]") {
   struct View {
-    DXGI_FORMAT format;
+    rex::test::HLSLHostFormat format;
     u32 component_count;
     u32 component_bits;
   };
   constexpr View kViews[] = {
-      {DXGI_FORMAT_R8_UINT, 1, 8},
-      {DXGI_FORMAT_R16_UINT, 1, 16},
-      {DXGI_FORMAT_R32_UINT, 1, 32},
-      {DXGI_FORMAT_R32G32_UINT, 2, 32},
-      {DXGI_FORMAT_R32G32B32A32_UINT, 4, 32},
+      {rex::test::kHLSLR8Uint, 1, 8},
+      {rex::test::kHLSLR16Uint, 1, 16},
+      {rex::test::kHLSLR32Uint, 1, 32},
+      {rex::test::kHLSLR32G32Uint, 2, 32},
+      {rex::test::kHLSLR32G32B32A32Uint, 4, 32},
   };
   constexpr Bits4 kMissingComponents = {0, 0, 0, 1};
   constexpr u32 kTexelCount = rex::test::kViewReadWidth * rex::test::kViewReadHeight;

@@ -127,7 +127,8 @@ REX_TEST_CASE("T-FILTER a bilinear 8_8_8_8 fetch of the reference header equals 
   for (size_t i = 0; i < textures.size(); ++i) {
     HLSLTexture& texture = run.textures.emplace_back();
     texture.descriptor_index = static_cast<u32>(i);
-    texture.format = textures[i].texel_words == 2 ? DXGI_FORMAT_R32G32_UINT : DXGI_FORMAT_R32_UINT;
+    texture.format =
+        textures[i].texel_words == 2 ? rex::test::kHLSLR32G32Uint : rex::test::kHLSLR32Uint;
     texture.width = textures[i].width;
     texture.height = textures[i].height;
     std::vector<u8>& bytes = texture.subresources.emplace_back(textures[i].texels.size() * 4);

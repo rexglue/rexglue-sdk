@@ -21,7 +21,7 @@
 #include <rex/xenos/format.h>
 #include <rex/xenos/texture.h>
 
-#include "hlsl_warp_run.h"
+#include "hlsl_device_run.h"
 #include "shadergen/shader_binding_layout.h"
 
 namespace rex::test {
@@ -89,7 +89,7 @@ inline HLSLTexture MakeConsoleView(u32 descriptor, const ConsoleTexture& texture
   const auto get_units = [](u32 texels, u32 unit) { return (texels + unit - 1) / unit; };
   HLSLTexture result;
   result.descriptor_index = descriptor;
-  result.format = static_cast<DXGI_FORMAT>(view.dxgi_format);
+  result.format = {view.dxgi_format, view.vulkan_format};
   result.width = get_units(texture.width, view.unit_width);
   result.height = get_units(texture.height, view.unit_height);
   result.mip_count = texture.highest_level + 1;

@@ -27,90 +27,10 @@
 
 #include "dxbc_translate_fixture.h"
 #include "gpu/xenos/xenos_settings.h"
-#include "hlsl_run.h"
+#include "hlsl_device_run.h"
 #include "shadergen/shader_binding_layout.h"
 
 namespace rex::test {
-
-/** The elements of one vertex input of the layout, for every vertex of a run. */
-struct HLSLVertexInput {
-  rex::xenos::ShaderUsage usage = rex::xenos::ShaderUsage::kPosition;
-  rex::u8 usage_index = 0;
-  /** The size of one element in bytes. */
-  rex::u32 stride = 16;
-  /** The elements in the host format of the layout entry, one after the other. */
-  std::vector<rex::u8> bytes;
-};
-
-/** One texture and the view a descriptor index selects. */
-struct HLSLTexture {
-  /** The index in the descriptor heap that every texture table of the header reads. */
-  rex::u32 descriptor_index = 0;
-  D3D12_RESOURCE_DIMENSION dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-  DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UINT;
-  /** The format of the view, or DXGI_FORMAT_UNKNOWN for the format of the texture. */
-  DXGI_FORMAT view_format = DXGI_FORMAT_UNKNOWN;
-  /** One of the 2D, 2D array, 3D and cube view dimensions. */
-  D3D12_SRV_DIMENSION view_dimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-  rex::u32 width = 1;
-  rex::u32 height = 1;
-  rex::u32 depth_or_array_size = 1;
-  rex::u32 mip_count = 1;
-  /**
-   * The bytes of every subresource in Direct3D 12 order, which is every mip of layer 0, then every
-   * mip of layer 1. Each holds its rows without padding, slice after slice for a 3D texture.
-   */
-  std::vector<std::vector<rex::u8>> subresources;
-};
-
-/** The constants and the vertices of one draw. */
-struct HLSLDraw {
-  /** The float constants of the vertex stage from register 0. */
-  std::vector<Float4> vertex_constants;
-  /** The float constants of the pixel stage from register 0. */
-  std::vector<Float4> pixel_constants;
-  /** The shared block, as HLSLSharedConstants builds it. */
-  std::vector<rex::u8> shared_constants;
-  /** The first vertex of the draw in the vertex inputs. `SV_VertexID` starts at 0 for it. */
-  rex::u32 first_vertex = 0;
-  rex::u32 vertex_count = 1;
-};
-
-/** The shaders, the resources and the draws of one run. */
-struct HLSLRun {
-  std::span<const rex::u8> vertex_shader;
-  /** Empty for a run that captures the vertex stage. */
-  std::span<const rex::u8> pixel_shader;
-  D3D_PRIMITIVE_TOPOLOGY topology = D3D_PRIMITIVE_TOPOLOGY_POINTLIST;
-  std::vector<HLSLVertexInput> vertex_inputs;
-  std::vector<HLSLTexture> textures;
-  std::vector<HLSLDraw> draws;
-  /** RunVertices captures the output PSIZE of the vertex shader too. */
-  bool capture_point_size = false;
-};
-
-/**
- * Counts the records of a draw with one vertex for each record. Every vertex of a draw reads one
- * descriptor, as in a translated shader. In a draw with several descriptors GetDimensions of the
- * software device returns the level count of the first of four vertices for all four, with
- * NonUniformResourceIndex as well.
- *
- * @param first The first record of the draw.
- * @param record_count The records of the run.
- * @param highest_count The records that fit the constants of a draw.
- * @param get_texture Returns the descriptor index of a record.
- * @return The records from the first one that read its texture, at most highest_count.
- */
-template <typename GetTexture>
-size_t CountDrawRecords(size_t first, size_t record_count, size_t highest_count,
-                        GetTexture get_texture) {
-  const size_t end = std::min(record_count, first + highest_count);
-  size_t last = first + 1;
-  while (last < end && get_texture(last) == get_texture(first)) {
-    ++last;
-  }
-  return last - first;
-}
 
 /**
  * The software device with the root signature of a shader binding layout. A machine without the
@@ -118,9 +38,6 @@ size_t CountDrawRecords(size_t first, size_t record_count, size_t highest_count,
  */
 class HLSLWARPDevice : public WARPDevice {
  public:
-  /** The value of a render target pixel that no draw wrote. */
-  static constexpr rex::f32 kClearValue = -12345.0f;
-
   /** @param layout The layout of every shader the device draws. It must outlive the device. */
   explicit HLSLWARPDevice(const rex::xenos::ShaderBindingLayout& layout) : layout_(layout) {
     if (!IsAvailable()) {
@@ -235,7 +152,7 @@ class HLSLWARPDevice : public WARPDevice {
    *
    * @param run The shaders, the vertex inputs, the textures and the draws.
    * @return The first color output of every pixel, by y and then x. A pixel no draw wrote holds
-   *     kClearValue.
+   *     kHLSLClearValue.
    */
   std::vector<Float4> RunPixels(const HLSLRun& run, rex::u32 width, rex::u32 height) {
     using rex::u32;
@@ -278,7 +195,8 @@ class HLSLWARPDevice : public WARPDevice {
     list->RSSetViewports(1, &viewport);
     list->RSSetScissorRects(1, &scissor);
     list->OMSetRenderTargets(1, &target_view, TRUE, nullptr);
-    constexpr rex::f32 kClear[] = {kClearValue, kClearValue, kClearValue, kClearValue};
+    constexpr rex::f32 kClear[] = {kHLSLClearValue, kHLSLClearValue, kHLSLClearValue,
+                                   kHLSLClearValue};
     list->ClearRenderTargetView(target_view, kClear, 0, nullptr);
     Draw(run, bound);
     Transition(list, target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
@@ -415,18 +333,9 @@ class HLSLWARPDevice : public WARPDevice {
     desc.VS = {run.vertex_shader.data(), run.vertex_shader.size()};
     desc.SampleMask = UINT_MAX;
     desc.InputLayout = {bound.elements.data(), static_cast<UINT>(bound.elements.size())};
-    switch (run.topology) {
-      case D3D_PRIMITIVE_TOPOLOGY_POINTLIST:
-        desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT;
-        break;
-      case D3D_PRIMITIVE_TOPOLOGY_LINELIST:
-      case D3D_PRIMITIVE_TOPOLOGY_LINESTRIP:
-        desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE;
-        break;
-      default:
-        desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-        break;
-    }
+    desc.PrimitiveTopologyType = run.topology == HLSLTopology::kPointList
+                                     ? D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT
+                                     : D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     desc.SampleDesc.Count = 1;
     return desc;
   }
@@ -530,7 +439,9 @@ class HLSLWARPDevice : public WARPDevice {
       list->SetGraphicsRootDescriptorTable(kFirstTextureTable + i,
                                            bound.views->GetGPUDescriptorHandleForHeapStart());
     }
-    list->IASetPrimitiveTopology(run.topology);
+    list->IASetPrimitiveTopology(run.topology == HLSLTopology::kPointList
+                                     ? D3D_PRIMITIVE_TOPOLOGY_POINTLIST
+                                     : D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   }
 
   /** Binds the constants and the vertices of every draw and draws it. */
@@ -562,17 +473,18 @@ class HLSLWARPDevice : public WARPDevice {
   void CreateTextureView(const HLSLTexture& texture, ID3D12GraphicsCommandList* list,
                          D3D12_CPU_DESCRIPTOR_HANDLE view_handle, Bound& bound) {
     using rex::u32;
+    const bool is_3d = texture.view_dimension == HLSLViewDimension::k3D;
     D3D12_RESOURCE_DESC desc = {};
-    desc.Dimension = texture.dimension;
+    desc.Dimension =
+        is_3d ? D3D12_RESOURCE_DIMENSION_TEXTURE3D : D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     desc.Width = texture.width;
     desc.Height = texture.height;
     desc.DepthOrArraySize = static_cast<UINT16>(texture.depth_or_array_size);
     desc.MipLevels = static_cast<UINT16>(texture.mip_count);
-    desc.Format = texture.format;
+    desc.Format = static_cast<DXGI_FORMAT>(texture.format.dxgi);
     desc.SampleDesc.Count = 1;
     ComPtr<ID3D12Resource> resource =
         CreateResource(desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
-    const bool is_3d = texture.dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
     const u32 layer_count = is_3d ? 1 : texture.depth_or_array_size;
     const u32 subresource_count = texture.mip_count * layer_count;
     REQUIRE(texture.subresources.size() == subresource_count);
@@ -611,25 +523,23 @@ class HLSLWARPDevice : public WARPDevice {
                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 
     D3D12_SHADER_RESOURCE_VIEW_DESC view = {};
-    view.Format = texture.view_format == DXGI_FORMAT_UNKNOWN ? texture.format : texture.view_format;
-    view.ViewDimension = texture.view_dimension;
+    view.Format = static_cast<DXGI_FORMAT>(
+        texture.view_format == HLSLHostFormat{} ? texture.format.dxgi : texture.view_format.dxgi);
     view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     switch (texture.view_dimension) {
-      case D3D12_SRV_DIMENSION_TEXTURE2D:
+      case HLSLViewDimension::k2D:
+        view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
         view.Texture2D.MipLevels = texture.mip_count;
         break;
-      case D3D12_SRV_DIMENSION_TEXTURE2DARRAY:
+      case HLSLViewDimension::k2DArray:
+        view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
         view.Texture2DArray.MipLevels = texture.mip_count;
         view.Texture2DArray.ArraySize = layer_count;
         break;
-      case D3D12_SRV_DIMENSION_TEXTURE3D:
+      case HLSLViewDimension::k3D:
+        view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
         view.Texture3D.MipLevels = texture.mip_count;
         break;
-      case D3D12_SRV_DIMENSION_TEXTURECUBE:
-        view.TextureCube.MipLevels = texture.mip_count;
-        break;
-      default:
-        FAIL("the view dimension of a texture is not 2D, 2D array, 3D or cube");
     }
     device_->CreateShaderResourceView(resource.Get(), &view, view_handle);
     bound.textures.push_back(std::move(resource));

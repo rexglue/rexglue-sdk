@@ -135,9 +135,9 @@ HLSLTexture MakeTexture(u32 descriptor, u32 width, u32 height, u32 element_words
                         std::span<const u32> words) {
   HLSLTexture texture;
   texture.descriptor_index = descriptor;
-  texture.format = element_words == 4   ? DXGI_FORMAT_R32G32B32A32_UINT
-                   : element_words == 2 ? DXGI_FORMAT_R32G32_UINT
-                                        : DXGI_FORMAT_R32_UINT;
+  texture.format = element_words == 4   ? rex::test::kHLSLR32G32B32A32Uint
+                   : element_words == 2 ? rex::test::kHLSLR32G32Uint
+                                        : rex::test::kHLSLR32Uint;
   texture.width = width;
   texture.height = height;
   REQUIRE(words.size() == size_t{width} * height * element_words);
@@ -254,16 +254,16 @@ void AddFilterFetches(std::string_view name, std::span<const FilterTexture> text
 
 /** The view formats of the stored bits, by the 32 bit words of a view element. */
 struct ViewFormat {
-  DXGI_FORMAT format;
+  rex::test::HLSLHostFormat format;
   u32 bytes;
 };
 
 constexpr std::array<ViewFormat, 5> kViewFormats = {{
-    {DXGI_FORMAT_R8_UINT, 1},
-    {DXGI_FORMAT_R16_UINT, 2},
-    {DXGI_FORMAT_R32_UINT, 4},
-    {DXGI_FORMAT_R32G32_UINT, 8},
-    {DXGI_FORMAT_R32G32B32A32_UINT, 16},
+    {rex::test::kHLSLR8Uint, 1},
+    {rex::test::kHLSLR16Uint, 2},
+    {rex::test::kHLSLR32Uint, 4},
+    {rex::test::kHLSLR32G32Uint, 8},
+    {rex::test::kHLSLR32G32B32A32Uint, 16},
 }};
 
 /** The float32 bits of an unnormalized coordinate, a whole number plus a fraction in 64ths. */

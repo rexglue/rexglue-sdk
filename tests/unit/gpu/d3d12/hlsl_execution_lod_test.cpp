@@ -329,9 +329,9 @@ HLSLTexture MakeTexture(u32 descriptor, u32 width, u32 height, u32 element_words
                         std::span<const std::vector<u32>> levels) {
   HLSLTexture texture;
   texture.descriptor_index = descriptor;
-  texture.format = element_words == 4   ? DXGI_FORMAT_R32G32B32A32_UINT
-                   : element_words == 2 ? DXGI_FORMAT_R32G32_UINT
-                                        : DXGI_FORMAT_R32_UINT;
+  texture.format = element_words == 4   ? rex::test::kHLSLR32G32B32A32Uint
+                   : element_words == 2 ? rex::test::kHLSLR32G32Uint
+                                        : rex::test::kHLSLR32Uint;
   texture.width = width;
   texture.height = height;
   texture.mip_count = static_cast<u32>(levels.size());
@@ -629,11 +629,10 @@ HLSLTexture MakeLayerTexture(u32 descriptor, DataDimension dimension, std::array
   HLSLTexture texture = MakeTexture(descriptor, sizes[0], sizes[1], element_words, levels);
   texture.depth_or_array_size = sizes[2];
   if (dimension == DataDimension::k3D) {
-    texture.dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
-    texture.view_dimension = D3D12_SRV_DIMENSION_TEXTURE3D;
+    texture.view_dimension = rex::test::HLSLViewDimension::k3D;
     return texture;
   }
-  texture.view_dimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+  texture.view_dimension = rex::test::HLSLViewDimension::k2DArray;
   const std::vector<std::vector<u8>> level_bytes = std::move(texture.subresources);
   texture.subresources.clear();
   for (u32 layer = 0; layer < sizes[2]; ++layer) {
@@ -1347,7 +1346,7 @@ REX_TEST_CASE(
     HLSLRun run;
     run.vertex_shader = vertex_shader;
     run.pixel_shader = pixel_shader;
-    run.topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+    run.topology = rex::test::HLSLTopology::kTriangleList;
     HLSLDraw& draw = run.draws.emplace_back();
     draw.vertex_count = 3;
     draw.pixel_constants = {FromBits({first[0], first[1], is_cube, 0})};
@@ -1576,7 +1575,7 @@ void main(uint id : SV_VertexID, out float4 oPos : SV_Position, out float4 oTexC
   HLSLRun run;
   run.vertex_shader = vertex_shader;
   run.pixel_shader = pixel_shader;
-  run.topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+  run.topology = rex::test::HLSLTopology::kTriangleList;
   run.textures.push_back(MakeTexture(5, kTextureSize, kTextureSize, 1, levels));
   LODFetch item =
       Make1DFetch(0, rex::xenos::TextureFormat::k_8_8_8_8, kTextureSize, 0, 0, false, true);
