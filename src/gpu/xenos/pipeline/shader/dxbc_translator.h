@@ -56,6 +56,11 @@ struct DXBCOptions {
   bool fuzzy_alpha_epsilon = false;
   bool scaled_texture_offsets = true;
   MathAccuracy vertex_math = MathAccuracy::kFast;
+  /**
+   * A tfetch on a fetch constant that a getWeights of the shader reads keeps the coordinate cut
+   * with both values.
+   */
+  MathAccuracy texture_fetch = MathAccuracy::kFast;
 };
 
 class DXBCShaderTranslator : public ShaderTranslator {
@@ -867,7 +872,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
   void ConvertTextureGammaComponent(u32 tfetch_index, u32 component, bool point_sampling_possible);
   /**
    * Converts the fetch result in place, after the signs, as ConvertTextureFraction and
-   * ConvertTextureInteger.
+   * ConvertTextureInteger. With a fast texture_fetch a fraction is clamped to -1 and not rounded.
    */
   void ConvertTextureFixedPoint(u32 tfetch_index, bool point_sampling_possible,
                                 u32 result_components);

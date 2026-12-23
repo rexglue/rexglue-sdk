@@ -647,6 +647,14 @@ void ShaderTranslator::Reset() {
   previous_vfetch_full_ = {};
 }
 
+bool ShaderTranslator::IsReadByGetWeights(u32 fetch_constant) const {
+  return std::ranges::any_of(
+      GetCurrentShader().GetTextureBindings(), [=](const Shader::TextureBinding& binding) {
+        return binding.fetch_constant == fetch_constant &&
+               binding.fetch_instr.opcode == xenos::ucode::FetchOpcode::kGetTextureWeights;
+      });
+}
+
 bool ShaderTranslator::TranslateAnalyzedShader(Shader::Translation& translation) {
   const Shader& shader = translation.GetShader();
   REX_ASSERT(shader.IsUcodeAnalyzed());

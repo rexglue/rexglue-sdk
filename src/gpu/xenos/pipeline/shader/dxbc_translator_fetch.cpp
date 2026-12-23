@@ -692,17 +692,24 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
   }
 
   // The coordinates are truncated after their gradients are taken.
-  const bool coordinate_snap = instr.opcode == FetchOpcode::kTextureFetch;
+  const bool coordinate_snap = instr.opcode == FetchOpcode::kTextureFetch &&
+                               (options_.texture_fetch == MathAccuracy::kExact ||
+                                IsReadByGetWeights(instr.operands[1].storage_index));
 
   // Offsets apply at LOD 0 as their 0.5 granularity prevents passing them as AOffImmI to `sample`.
   f32 offsets[3] = {};
   // getCompTexLOD takes no offsets, and LoadTextureWeights adds those of getWeights.
   if (instr.opcode == FetchOpcode::kTextureFetch) {
-    offsets[0] = instr.attributes.offset_x;
+    // Without the truncation the coordinates take the rounding offset. The face of a cube map
+    // takes none.
+    const f32 rounding_offset = coordinate_snap ? 0.0f : kTextureCoordinateRoundingOffset;
+    offsets[0] = instr.attributes.offset_x + rounding_offset;
     if (instr.dimension != xenos::FetchOpDimension::k1D) {
-      offsets[1] = instr.attributes.offset_y;
+      offsets[1] = instr.attributes.offset_y + rounding_offset;
     }
-    if (xenos::GetFetchOpDimensionComponentCount(instr.dimension) == 3) {
+    if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
+      offsets[2] = instr.attributes.offset_z + rounding_offset;
+    } else if (instr.dimension == xenos::FetchOpDimension::kCube) {
       offsets[2] = instr.attributes.offset_z;
     }
   }
@@ -1856,67 +1863,69 @@ void DXBCShaderTranslator::ConvertTextureFixedPoint(u32 tfetch_index, bool point
   if_any_bits(kTextureConversionFractionBit);
   {
     // As ConvertTextureFraction.
-    const auto load_min_field = [&]() {
-      a_.OpUShR(dxbc::Dest::R(scale_temp, 0b0001), packed,
-                dxbc::Src::LU(kTextureConversionMinFieldShift));
-    };
-    const dxbc::Src min_field_src(dxbc::Src::R(scale_temp, dxbc::Src::kXXXX));
-    if (point_sampling_possible) {
-      // A snap with a least field of up to kTextureConversionFilteredMinField rounds the stored
-      // value s of the field k as s / (2^k - 1) on the grid of 2^-2k, with no divide.
-      a_.OpAnd(dxbc::Dest::R(scale_temp, 0b0001), packed,
-               dxbc::Src::LU(kTextureConversionSnapBit | kTextureConversionHighMinFieldMask));
-      a_.OpIEq(dxbc::Dest::R(scale_temp, 0b0001), min_field_src,
-               dxbc::Src::LU(kTextureConversionSnapBit));
-      a_.OpIf(true, min_field_src);
+    if (options_.texture_fetch == MathAccuracy::kExact) {
+      const auto load_min_field = [&]() {
+        a_.OpUShR(dxbc::Dest::R(scale_temp, 0b0001), packed,
+                  dxbc::Src::LU(kTextureConversionMinFieldShift));
+      };
+      const dxbc::Src min_field_src(dxbc::Src::R(scale_temp, dxbc::Src::kXXXX));
+      if (point_sampling_possible) {
+        // A snap with a least field of up to kTextureConversionFilteredMinField rounds the stored
+        // value s of the field k as s / (2^k - 1) on the grid of 2^-2k, with no divide.
+        a_.OpAnd(dxbc::Dest::R(scale_temp, 0b0001), packed,
+                 dxbc::Src::LU(kTextureConversionSnapBit | kTextureConversionHighMinFieldMask));
+        a_.OpIEq(dxbc::Dest::R(scale_temp, 0b0001), min_field_src,
+                 dxbc::Src::LU(kTextureConversionSnapBit));
+        a_.OpIf(true, min_field_src);
+        load_min_field();
+        a_.OpUMax(dxbc::Dest::R(scale_temp, 0b0001), min_field_src, dxbc::Src::LU(1));
+        // k.
+        a_.OpUMax(field_dest, field_src, min_field_src);
+        a_.OpIShL(field_dest, field_src, dxbc::Src::LU(23));
+        // 2^k - 1, then the stored value s.
+        a_.OpIAdd(scale_dest, field_src, bits_1);
+        a_.OpAdd(scale_dest, scale_src, dxbc::Src::LF(-1.0f));
+        a_.OpMul(result_dest, result_src, scale_src);
+        a_.OpRoundNE(result_dest, result_src);
+        // s + c, with c = trunc(s * 2^(1-k)).
+        a_.OpIAdd(scale_dest, dxbc::Src::LU(0x40000000), -field_src);
+        a_.OpMul(scale_dest, result_src, scale_src);
+        a_.OpRoundZ(scale_dest, scale_src);
+        a_.OpAdd(scale_dest, scale_src, result_src);
+        // ((s + c) * 2^-k + s) * 2^-k.
+        a_.OpIAdd(field_dest, bits_1, -field_src);
+        a_.OpMAd(scale_dest, scale_src, field_src, result_src);
+        a_.OpMul(result_dest, scale_src, field_src);
+        a_.OpElse();
+        if_any_bits(kTextureConversionSnapBit);
+        load_min_field();
+        a_.OpUMin(dxbc::Dest::R(scale_temp, 0b0001), min_field_src,
+                  dxbc::Src::LU(kTextureConversionFilteredMinField));
+        a_.OpUMax(scale_dest, field_src, min_field_src);
+        a_.OpIShL(scale_dest, scale_src, dxbc::Src::LU(23));
+        a_.OpIAdd(scale_dest, scale_src, bits_1);
+        a_.OpAdd(scale_dest, scale_src, dxbc::Src::LF(-1.0f));
+        a_.OpMax(scale_dest, scale_src, dxbc::Src::LF(1.0f));
+        a_.OpMul(result_dest, result_src, scale_src);
+        a_.OpRoundNE(result_dest, result_src);
+        a_.OpDiv(result_dest, result_src, scale_src);
+        a_.OpEndIf();
+      }
       load_min_field();
-      a_.OpUMax(dxbc::Dest::R(scale_temp, 0b0001), min_field_src, dxbc::Src::LU(1));
-      // k.
+      if (!point_sampling_possible) {
+        a_.OpUMax(dxbc::Dest::R(scale_temp, 0b0001), min_field_src,
+                  dxbc::Src::LU(kTextureConversionFilteredMinField));
+      }
       a_.OpUMax(field_dest, field_src, min_field_src);
-      a_.OpIShL(field_dest, field_src, dxbc::Src::LU(23));
-      // 2^k - 1, then the stored value s.
+      a_.OpIShL(field_dest, field_src, dxbc::Src::LU(24));
       a_.OpIAdd(scale_dest, field_src, bits_1);
-      a_.OpAdd(scale_dest, scale_src, dxbc::Src::LF(-1.0f));
       a_.OpMul(result_dest, result_src, scale_src);
       a_.OpRoundNE(result_dest, result_src);
-      // s + c, with c = trunc(s * 2^(1-k)).
-      a_.OpIAdd(scale_dest, dxbc::Src::LU(0x40000000), -field_src);
-      a_.OpMul(scale_dest, result_src, scale_src);
-      a_.OpRoundZ(scale_dest, scale_src);
-      a_.OpAdd(scale_dest, scale_src, result_src);
-      // ((s + c) * 2^-k + s) * 2^-k.
-      a_.OpIAdd(field_dest, bits_1, -field_src);
-      a_.OpMAd(scale_dest, scale_src, field_src, result_src);
-      a_.OpMul(result_dest, scale_src, field_src);
-      a_.OpElse();
-      if_any_bits(kTextureConversionSnapBit);
-      load_min_field();
-      a_.OpUMin(dxbc::Dest::R(scale_temp, 0b0001), min_field_src,
-                dxbc::Src::LU(kTextureConversionFilteredMinField));
-      a_.OpUMax(scale_dest, field_src, min_field_src);
-      a_.OpIShL(scale_dest, scale_src, dxbc::Src::LU(23));
-      a_.OpIAdd(scale_dest, scale_src, bits_1);
-      a_.OpAdd(scale_dest, scale_src, dxbc::Src::LF(-1.0f));
-      a_.OpMax(scale_dest, scale_src, dxbc::Src::LF(1.0f));
+      a_.OpIAdd(scale_dest, bits_1, -field_src);
       a_.OpMul(result_dest, result_src, scale_src);
-      a_.OpRoundNE(result_dest, result_src);
-      a_.OpDiv(result_dest, result_src, scale_src);
-      a_.OpEndIf();
-    }
-    load_min_field();
-    if (!point_sampling_possible) {
-      a_.OpUMax(dxbc::Dest::R(scale_temp, 0b0001), min_field_src,
-                dxbc::Src::LU(kTextureConversionFilteredMinField));
-    }
-    a_.OpUMax(field_dest, field_src, min_field_src);
-    a_.OpIShL(field_dest, field_src, dxbc::Src::LU(24));
-    a_.OpIAdd(scale_dest, field_src, bits_1);
-    a_.OpMul(result_dest, result_src, scale_src);
-    a_.OpRoundNE(result_dest, result_src);
-    a_.OpIAdd(scale_dest, bits_1, -field_src);
-    a_.OpMul(result_dest, result_src, scale_src);
-    if (point_sampling_possible) {
-      a_.OpEndIf();
+      if (point_sampling_possible) {
+        a_.OpEndIf();
+      }
     }
     a_.OpMax(result_dest, result_src, dxbc::Src::LF(-1.0f));
   }

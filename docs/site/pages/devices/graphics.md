@@ -33,6 +33,7 @@ These settings change the picture and the frame rate. See [gpu](../reference/cva
 - `gpu.vsync` makes each present wait for the vertical blank of the display.
 - `gpu.frame_limit` limits the presents per second.
 - `gpu.vblank_rate` sets the rate of the vblank that the game sees. It has no effect while `gpu.vsync` is off (see [Threads](#threads)).
+- `gpu.xenos.vertex_math` and `gpu.xenos.texture_fetch` select between fast shaders and results that match the console.
 - `gpu.xenos.present_aspect` sets the aspect ratio of the presented image in place of that of the video mode. A change applies on the next frame.
 
 `gpu.xenos.present_aspect` is for a game whose picture changes shape while it runs. A game that renders wider than 16:9 and plays 16:9 movies can set it to `16:9` at run time while a movie is on screen, and to empty afterwards. With `gpu.xenos.present_letterbox` on, the bars keep this ratio. With it off, the image fills the window, and the ratio only changes how much `gpu.xenos.present_allow_overscan_cutoff` cuts off.

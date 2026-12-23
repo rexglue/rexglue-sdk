@@ -79,6 +79,9 @@ class ShaderTranslator : public rex::NonCopyable {
   bool IsVertexShader() const { return GetCurrentShader().GetType() == xenos::ShaderType::kVertex; }
   bool IsPixelShader() const { return GetCurrentShader().GetType() == xenos::ShaderType::kPixel; }
 
+  /** True when a getWeights of the current shader reads the fetch constant. */
+  bool IsReadByGetWeights(u32 fetch_constant) const;
+
   /** Temporary register count, accessible via static and dynamic addressing. */
   u32 GetRegisterCount() const { return register_count_; }
 

@@ -12,6 +12,7 @@
 #include "rex_test.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstdint>
 #include <cstring>
@@ -427,4 +428,77 @@ REX_TEST_CASE("The DXBC translator reports the fetch constants that a fetch filt
   CHECK(prepared.Shader().GetUsedTextureMaskAfterTranslation() == 0xFF);
   CHECK(prepared.Shader().GetForcedFilteringTextureMaskAfterTranslation() ==
         rex::test::kForcedFilteringFetchMask);
+}
+
+namespace {
+
+/** Translates a pixel shader with the console's vertex math and the given texture_fetch. */
+rex::test::DXBCShaderStats TranslateTextureFetches(const std::vector<u32>& ucode,
+                                                   const XenosOwner& settings,
+                                                   rex::gpu::MathAccuracy texture_fetch) {
+  rex::test::PreparedDXBC prepared(ucode, rex::xenos::ShaderType::kPixel, false, settings);
+  rex::gpu::DXBCOptions options = rex::test::ConsoleDXBCOptions();
+  options.texture_fetch = texture_fetch;
+  prepared.Translator().SetOptions(options);
+  REQUIRE(prepared.Translate());
+  REQUIRE(prepared.IsValid());
+  const rex::test::DXBCShaderStats stats = rex::test::WalkDXBCShader(prepared.Bytes());
+  REQUIRE(stats.found);
+  REQUIRE(stats.walked_dwords == stats.length_dwords);
+  return stats;
+}
+
+}  // namespace
+
+REX_TEST_CASE("DXBC fast texture fetches leave the coordinates and fractions to the host sampler",
+              "[gpu]") {
+  namespace detail = rex::test::ucode_corpus_detail;
+  XenosOwner settings;
+  CHECK(settings.texture_fetch.Get() == "fast");
+  CHECK(rex::gpu::DXBCOptions{}.texture_fetch == rex::gpu::MathAccuracy::kFast);
+  // A bilinear 2D fetch, linear mag and min filters in the instruction.
+  detail::Instruction fetch = detail::TextureFetch2D(1, 0, 0);
+  constexpr u32 kLinear = std::to_underlying(rex::xenos::TextureFilter::kLinear);
+  fetch.words[1] = (fetch.words[1] & ~(u32{0b1111} << 12)) | (kLinear << 12) | (kLinear << 14);
+  const std::vector<u32> ucode = detail::AssembleExecs(
+      {fetch, detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 1)});
+  const auto translate = [&](rex::gpu::MathAccuracy texture_fetch) {
+    return TranslateTextureFetches(ucode, settings, texture_fetch);
+  };
+  const rex::test::DXBCShaderStats fast = translate(rex::gpu::MathAccuracy::kFast);
+  const rex::test::DXBCShaderStats exact = translate(rex::gpu::MathAccuracy::kExact);
+  using Opcode = rex::gpu::dxbc::Opcode;
+  CHECK(rex::test::CountOpcode(exact, Opcode::kRoundNE) ==
+        rex::test::CountOpcode(fast, Opcode::kRoundNE) + 1);
+  CHECK(rex::test::CountOpcode(exact, Opcode::kRoundZ) ==
+        rex::test::CountOpcode(fast, Opcode::kRoundZ) + 1);
+  INFO("instructions, exact " << exact.instruction_count << ", fast " << fast.instruction_count);
+  CHECK(exact.instruction_count > fast.instruction_count + 16);
+}
+
+REX_TEST_CASE("DXBC fast texture fetches keep the cut on constants that getWeights reads",
+              "[gpu]") {
+  namespace detail = rex::test::ucode_corpus_detail;
+  XenosOwner settings;
+  constexpr u32 kLinear = std::to_underlying(rex::xenos::TextureFilter::kLinear);
+  // getWeights of the constant, then bilinear tfetch2D of tf0 and of tf1.
+  const auto cuts = [&](u32 weights_constant, rex::gpu::MathAccuracy texture_fetch) {
+    detail::Instruction weights = detail::TextureFetch2D(3, 0, weights_constant);
+    weights.words[0] = (weights.words[0] & ~u32{0b11111}) |
+                       std::to_underlying(rex::xenos::ucode::FetchOpcode::kGetTextureWeights);
+    std::array<detail::Instruction, 2> fetches = {detail::TextureFetch2D(1, 0, 0),
+                                                  detail::TextureFetch2D(2, 0, 1)};
+    for (detail::Instruction& fetch : fetches) {
+      fetch.words[1] = (fetch.words[1] & ~(u32{0b1111} << 12)) | (kLinear << 12) | (kLinear << 14);
+    }
+    const std::vector<u32> ucode = detail::AssembleExecs(
+        {weights, fetches[0], fetches[1],
+         detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 1)});
+    return rex::test::CountOpcode(TranslateTextureFetches(ucode, settings, texture_fetch),
+                                  rex::gpu::dxbc::Opcode::kRoundZ);
+  };
+  const u32 none_shared = cuts(2, rex::gpu::MathAccuracy::kFast);
+  CHECK(cuts(0, rex::gpu::MathAccuracy::kFast) == none_shared + 1);
+  CHECK(cuts(1, rex::gpu::MathAccuracy::kFast) == none_shared + 1);
+  CHECK(cuts(0, rex::gpu::MathAccuracy::kExact) == none_shared + 2);
 }

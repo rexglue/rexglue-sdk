@@ -533,6 +533,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * else as pixel shaders do. kFast by default.
    */
   void SetVertexMath(MathAccuracy accuracy) { vertex_math_ = accuracy; }
+  /**
+   * With kExact, tfetch cuts its coordinates and rounds fraction results as the console does, else
+   * it leaves both to the host sampler. A tfetch on a fetch constant that a getWeights of the
+   * shader reads keeps the coordinate cut with both values. kFast by default.
+   */
+  void SetTextureFetch(MathAccuracy accuracy) { texture_fetch_ = accuracy; }
   static constexpr u32 GetSharedMemoryStorageBufferCountLog2(u32 max_storage_buffer_range) {
     if (max_storage_buffer_range >= 512 * 1024 * 1024) {
       return 0;
@@ -1176,7 +1182,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id ConvertTextureGamma(spv::Id value, spv::Id is_point_sampled);
   /**
    * Converts the result components of a fetch after the signs, as ConvertTextureFraction and
-   * ConvertTextureInteger.
+   * ConvertTextureInteger. With a fast texture_fetch a fraction is clamped to -1 and not rounded.
    *
    * @param conversion_bits The fetch constant's GetTextureConversionBits.
    * @param result_components The components of result to replace.
@@ -1590,6 +1596,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool scaled_texture_offsets_ = true;
   /** Set by SetVertexMath. */
   MathAccuracy vertex_math_ = MathAccuracy::kFast;
+  /** Set by SetTextureFetch. */
+  MathAccuracy texture_fetch_ = MathAccuracy::kFast;
   spv::Id var_main_memexport_address_;
   spv::Id var_main_memexport_data_[xenos::ucode::kMaxMemExportElementCount];
   /** uint bit field of the eM# elements written by the invocation since the last memory write. */

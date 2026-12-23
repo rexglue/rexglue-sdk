@@ -570,7 +570,9 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
       return;
     }
     // The coordinates are truncated after their gradients are taken.
-    bool coordinate_snap = instr.opcode == xenos::ucode::FetchOpcode::kTextureFetch;
+    bool coordinate_snap = instr.opcode == xenos::ucode::FetchOpcode::kTextureFetch &&
+                           (texture_fetch_ == MathAccuracy::kExact ||
+                            IsReadByGetWeights(instr.operands[1].storage_index));
 
     u32 fetch_constant_index = instr.operands[1].storage_index;
     u32 fetch_constant_word_0_index = 6 * fetch_constant_index;
@@ -638,11 +640,16 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
 
     f32 offset_values[3] = {};
     if (instr.opcode == xenos::ucode::FetchOpcode::kTextureFetch) {
-      offset_values[0] = instr.attributes.offset_x;
+      // Without the truncation the coordinates take the rounding offset. The face of a cube map
+      // takes none.
+      const f32 rounding_offset = coordinate_snap ? 0.0f : kTextureCoordinateRoundingOffset;
+      offset_values[0] = instr.attributes.offset_x + rounding_offset;
       if (instr.dimension != xenos::FetchOpDimension::k1D) {
-        offset_values[1] = instr.attributes.offset_y;
+        offset_values[1] = instr.attributes.offset_y + rounding_offset;
       }
-      if (xenos::GetFetchOpDimensionComponentCount(instr.dimension) == 3) {
+      if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
+        offset_values[2] = instr.attributes.offset_z + rounding_offset;
+      } else if (instr.dimension == xenos::FetchOpDimension::kCube) {
         offset_values[2] = instr.attributes.offset_z;
       }
     }
@@ -2845,109 +2852,113 @@ void SPIRVShaderTranslator::ConvertTextureFixedPoint(spv::Id conversion_bits,
     spv::Id fraction;
     {
       // As ConvertTextureFraction.
-      spv::Id min_field =
-          builder_->createBinOp(spv::Op::OpShiftRightLogical, type_uint, conversion_bits,
-                                builder_->makeUintConstant(kTextureConversionMinFieldShift));
-      if (!point_sampling_possible) {
-        min_field = builder_->CreateBinBuiltinCall(
-            type_uint, ext_inst_glsl_std_450_, GLSLstd450UMax, min_field,
-            builder_->makeUintConstant(kTextureConversionFilteredMinField));
-      }
-      spv::Id fraction_fields = builder_->CreateBinBuiltinCall(
-          type_uint4, ext_inst_glsl_std_450_, GLSLstd450UMax, fields,
-          builder_->smearScalar(spv::NoPrecision, min_field, type_uint4));
-      // The value rounded on the grid of 2^(-2 * fraction_fields).
-      const auto round_to_grid = [&](spv::Id value) {
-        spv::Id exponents = shift_left(fraction_fields, 24);
-        spv::Id scale = bitcast_float(
-            builder_->createBinOp(spv::Op::OpIAdd, type_uint4, const_uint4_bits_1, exponents));
-        spv::Id inverse_scale = bitcast_float(
-            builder_->createBinOp(spv::Op::OpISub, type_uint4, const_uint4_bits_1, exponents));
-        return builder_->CreateNoContractionBinOp(spv::Op::OpFMul, type_float4,
-                                                  round_even(builder_->CreateNoContractionBinOp(
-                                                      spv::Op::OpFMul, type_float4, value, scale)),
-                                                  inverse_scale);
-      };
-      spv::Id rounded;
-      if (point_sampling_possible) {
-        // A snap with a least field of up to kTextureConversionFilteredMinField rounds the stored
-        // value s of the field k as s / (2^k - 1) on the grid of 2^-2k, with no divide.
-        SPIRVBuilder::IfBuilder if_exact(
-            builder_->createBinOp(
-                spv::Op::OpIEqual, type_bool,
-                builder_->createBinOp(
-                    spv::Op::OpBitwiseAnd, type_uint, conversion_bits,
-                    builder_->makeUintConstant(kTextureConversionSnapBit |
-                                               kTextureConversionHighMinFieldMask)),
-                builder_->makeUintConstant(kTextureConversionSnapBit)),
-            spv::SelectionControlMask::DontFlatten, *builder_);
-        spv::Id exact;
-        {
-          // k, in the place of the float exponent.
-          spv::Id exponents = shift_left(
-              builder_->CreateBinBuiltinCall(type_uint4, ext_inst_glsl_std_450_, GLSLstd450UMax,
-                                             fraction_fields, smear_uint(1)),
-              23);
-          spv::Id steps = builder_->CreateNoContractionBinOp(
-              spv::Op::OpFSub, type_float4,
-              bitcast_float(builder_->createBinOp(spv::Op::OpIAdd, type_uint4, const_uint4_bits_1,
-                                                  exponents)),
-              const_float4_1);
-          spv::Id stored = round_even(
-              builder_->CreateNoContractionBinOp(spv::Op::OpFMul, type_float4, unconverted, steps));
-          // trunc(s * 2^(1-k)).
-          spv::Id carry = builder_->CreateUnaryBuiltinCall(
-              type_float4, ext_inst_glsl_std_450_, GLSLstd450Trunc,
-              builder_->CreateNoContractionBinOp(
-                  spv::Op::OpFMul, type_float4, stored,
-                  bitcast_float(builder_->createBinOp(spv::Op::OpISub, type_uint4,
-                                                      smear_uint(0x40000000), exponents))));
-          spv::Id inverse = bitcast_float(
-              builder_->createBinOp(spv::Op::OpISub, type_uint4, const_uint4_bits_1, exponents));
-          // ((s + c) * 2^-k + s) * 2^-k.
-          exact = builder_->CreateNoContractionBinOp(
-              spv::Op::OpFMul, type_float4,
-              builder_->CreateNoContractionBinOp(
-                  spv::Op::OpFAdd, type_float4,
-                  builder_->CreateNoContractionBinOp(
-                      spv::Op::OpFMul, type_float4,
-                      builder_->CreateNoContractionBinOp(spv::Op::OpFAdd, type_float4, stored,
-                                                         carry),
-                      inverse),
-                  stored),
-              inverse);
+      spv::Id rounded = unconverted;
+      if (texture_fetch_ == MathAccuracy::kExact) {
+        spv::Id min_field =
+            builder_->createBinOp(spv::Op::OpShiftRightLogical, type_uint, conversion_bits,
+                                  builder_->makeUintConstant(kTextureConversionMinFieldShift));
+        if (!point_sampling_possible) {
+          min_field = builder_->CreateBinBuiltinCall(
+              type_uint, ext_inst_glsl_std_450_, GLSLstd450UMax, min_field,
+              builder_->makeUintConstant(kTextureConversionFilteredMinField));
         }
-        if_exact.MakeBeginElse();
-        SPIRVBuilder::IfBuilder if_snap(has_bits(kTextureConversionSnapBit),
-                                        spv::SelectionControlMask::DontFlatten, *builder_);
-        spv::Id snap_fields = builder_->CreateBinBuiltinCall(
+        spv::Id fraction_fields = builder_->CreateBinBuiltinCall(
             type_uint4, ext_inst_glsl_std_450_, GLSLstd450UMax, fields,
-            builder_->smearScalar(
-                spv::NoPrecision,
-                builder_->CreateBinBuiltinCall(
-                    type_uint, ext_inst_glsl_std_450_, GLSLstd450UMin, min_field,
-                    builder_->makeUintConstant(kTextureConversionFilteredMinField)),
-                type_uint4));
-        spv::Id steps = builder_->CreateBinBuiltinCall(
-            type_float4, ext_inst_glsl_std_450_, GLSLstd450FMax,
-            builder_->CreateNoContractionBinOp(
+            builder_->smearScalar(spv::NoPrecision, min_field, type_uint4));
+        // The value rounded on the grid of 2^(-2 * fraction_fields).
+        const auto round_to_grid = [&](spv::Id value) {
+          spv::Id exponents = shift_left(fraction_fields, 24);
+          spv::Id scale = bitcast_float(
+              builder_->createBinOp(spv::Op::OpIAdd, type_uint4, const_uint4_bits_1, exponents));
+          spv::Id inverse_scale = bitcast_float(
+              builder_->createBinOp(spv::Op::OpISub, type_uint4, const_uint4_bits_1, exponents));
+          return builder_->CreateNoContractionBinOp(
+              spv::Op::OpFMul, type_float4,
+              round_even(
+                  builder_->CreateNoContractionBinOp(spv::Op::OpFMul, type_float4, value, scale)),
+              inverse_scale);
+        };
+        if (point_sampling_possible) {
+          // A snap with a least field of up to kTextureConversionFilteredMinField rounds the stored
+          // value s of the field k as s / (2^k - 1) on the grid of 2^-2k, with no divide.
+          SPIRVBuilder::IfBuilder if_exact(
+              builder_->createBinOp(
+                  spv::Op::OpIEqual, type_bool,
+                  builder_->createBinOp(
+                      spv::Op::OpBitwiseAnd, type_uint, conversion_bits,
+                      builder_->makeUintConstant(kTextureConversionSnapBit |
+                                                 kTextureConversionHighMinFieldMask)),
+                  builder_->makeUintConstant(kTextureConversionSnapBit)),
+              spv::SelectionControlMask::DontFlatten, *builder_);
+          spv::Id exact;
+          {
+            // k, in the place of the float exponent.
+            spv::Id exponents = shift_left(
+                builder_->CreateBinBuiltinCall(type_uint4, ext_inst_glsl_std_450_, GLSLstd450UMax,
+                                               fraction_fields, smear_uint(1)),
+                23);
+            spv::Id steps = builder_->CreateNoContractionBinOp(
                 spv::Op::OpFSub, type_float4,
                 bitcast_float(builder_->createBinOp(spv::Op::OpIAdd, type_uint4, const_uint4_bits_1,
-                                                    shift_left(snap_fields, 23))),
-                const_float4_1),
-            const_float4_1);
-        spv::Id snapped = builder_->CreateNoContractionBinOp(
-            spv::Op::OpFDiv, type_float4,
-            round_even(builder_->CreateNoContractionBinOp(spv::Op::OpFMul, type_float4, unconverted,
-                                                          steps)),
-            steps);
-        if_snap.MakeEndIf();
-        snapped = if_snap.CreateMergePhi(snapped, unconverted);
-        rounded = round_to_grid(snapped);
-        if_exact.MakeEndIf();
-        rounded = if_exact.CreateMergePhi(exact, rounded);
-      } else {
-        rounded = round_to_grid(unconverted);
+                                                    exponents)),
+                const_float4_1);
+            spv::Id stored = round_even(builder_->CreateNoContractionBinOp(
+                spv::Op::OpFMul, type_float4, unconverted, steps));
+            // trunc(s * 2^(1-k)).
+            spv::Id carry = builder_->CreateUnaryBuiltinCall(
+                type_float4, ext_inst_glsl_std_450_, GLSLstd450Trunc,
+                builder_->CreateNoContractionBinOp(
+                    spv::Op::OpFMul, type_float4, stored,
+                    bitcast_float(builder_->createBinOp(spv::Op::OpISub, type_uint4,
+                                                        smear_uint(0x40000000), exponents))));
+            spv::Id inverse = bitcast_float(
+                builder_->createBinOp(spv::Op::OpISub, type_uint4, const_uint4_bits_1, exponents));
+            // ((s + c) * 2^-k + s) * 2^-k.
+            exact = builder_->CreateNoContractionBinOp(
+                spv::Op::OpFMul, type_float4,
+                builder_->CreateNoContractionBinOp(
+                    spv::Op::OpFAdd, type_float4,
+                    builder_->CreateNoContractionBinOp(
+                        spv::Op::OpFMul, type_float4,
+                        builder_->CreateNoContractionBinOp(spv::Op::OpFAdd, type_float4, stored,
+                                                           carry),
+                        inverse),
+                    stored),
+                inverse);
+          }
+          if_exact.MakeBeginElse();
+          SPIRVBuilder::IfBuilder if_snap(has_bits(kTextureConversionSnapBit),
+                                          spv::SelectionControlMask::DontFlatten, *builder_);
+          spv::Id snap_fields = builder_->CreateBinBuiltinCall(
+              type_uint4, ext_inst_glsl_std_450_, GLSLstd450UMax, fields,
+              builder_->smearScalar(
+                  spv::NoPrecision,
+                  builder_->CreateBinBuiltinCall(
+                      type_uint, ext_inst_glsl_std_450_, GLSLstd450UMin, min_field,
+                      builder_->makeUintConstant(kTextureConversionFilteredMinField)),
+                  type_uint4));
+          spv::Id steps = builder_->CreateBinBuiltinCall(
+              type_float4, ext_inst_glsl_std_450_, GLSLstd450FMax,
+              builder_->CreateNoContractionBinOp(
+                  spv::Op::OpFSub, type_float4,
+                  bitcast_float(builder_->createBinOp(spv::Op::OpIAdd, type_uint4,
+                                                      const_uint4_bits_1,
+                                                      shift_left(snap_fields, 23))),
+                  const_float4_1),
+              const_float4_1);
+          spv::Id snapped = builder_->CreateNoContractionBinOp(
+              spv::Op::OpFDiv, type_float4,
+              round_even(builder_->CreateNoContractionBinOp(spv::Op::OpFMul, type_float4,
+                                                            unconverted, steps)),
+              steps);
+          if_snap.MakeEndIf();
+          snapped = if_snap.CreateMergePhi(snapped, unconverted);
+          rounded = round_to_grid(snapped);
+          if_exact.MakeEndIf();
+          rounded = if_exact.CreateMergePhi(exact, rounded);
+        } else {
+          rounded = round_to_grid(unconverted);
+        }
       }
       fraction = builder_->CreateBinBuiltinCall(type_float4, ext_inst_glsl_std_450_, GLSLstd450FMax,
                                                 rounded, smear_float(-1.0f));

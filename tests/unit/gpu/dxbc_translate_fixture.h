@@ -45,6 +45,7 @@ using DXBCModificationEdit = std::function<void(rex::gpu::DXBCShaderTranslator::
 inline rex::gpu::DXBCOptions ConsoleDXBCOptions() {
   rex::gpu::DXBCOptions options;
   options.vertex_math = rex::gpu::MathAccuracy::kExact;
+  options.texture_fetch = rex::gpu::MathAccuracy::kExact;
   return options;
 }
 

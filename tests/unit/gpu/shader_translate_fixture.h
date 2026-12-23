@@ -48,12 +48,14 @@ struct SPIRVTranslateOptions {
   bool scaled_texture_offsets = true;
   /** The console's results by default, which the tests expect. */
   rex::gpu::MathAccuracy vertex_math = rex::gpu::MathAccuracy::kExact;
+  rex::gpu::MathAccuracy texture_fetch = rex::gpu::MathAccuracy::kExact;
 };
 
 /** Selects the math of the options, for a test that builds its translator. */
 inline void SetMathAccuracy(rex::gpu::SPIRVShaderTranslator& translator,
                             const SPIRVTranslateOptions& options = {}) {
   translator.SetVertexMath(options.vertex_math);
+  translator.SetTextureFetch(options.texture_fetch);
 }
 
 /** A translator, an analyzed shader and its translation, built once and translated many times. */

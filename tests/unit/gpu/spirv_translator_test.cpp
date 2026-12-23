@@ -39,6 +39,7 @@
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
+#include "gpu/xenos/texture_fixed_conversion.h"
 #include "gpu/xenos/xenos_settings.h"
 #include "shader_translate_fixture.h"
 #include "ucode_corpus.h"
@@ -2674,6 +2675,59 @@ REX_TEST_CASE("Texture fetches truncate the coordinates to 1/64 of a texel", "[g
     CHECK(CountGLSL(words, GLSLstd450Trunc) >= axis_count);
     CHECK(ConstantMultiples(SPIRVValueGraph(words), 64.0f).size() == axis_count);
   }
+}
+
+REX_TEST_CASE("Fast texture fetches leave the coordinates and fractions to the host sampler",
+              "[gpu]") {
+  using rex::xenos::TextureFilter;
+  // A bilinear 2D fetch.
+  const std::vector<u32> ucode =
+      BuildFixedConversionUcode(TextureFilter::kLinear, TextureFilter::kLinear);
+  rex::test::SPIRVTranslateOptions options;
+  options.texture_fetch = rex::gpu::MathAccuracy::kFast;
+  const std::vector<u32> fast = rex::test::TranslateSPIRV(ucode, options);
+  const std::vector<u32> exact = rex::test::TranslateSPIRV(ucode);
+  CHECK(ConstantMultiples(SPIRVValueGraph(fast), 64.0f).empty());
+  CHECK(ConstantMultiples(SPIRVValueGraph(exact), 64.0f).size() == 2);
+  CHECK(CountGLSL(fast, GLSLstd450RoundEven) == 0);
+  CHECK(CountGLSL(exact, GLSLstd450RoundEven) == 1);
+  // The rounding offset over the size of each axis, besides the divisions of the halfway border.
+  const auto offset_divisions = [](const std::vector<u32>& words) {
+    const SPIRVValueGraph graph(words);
+    return graph
+        .Results(spv::Op::OpFDiv,
+                 [&](const u32* op) {
+                   return graph.ConstantBits(op[3]) ==
+                          std::bit_cast<u32>(rex::gpu::kTextureCoordinateRoundingOffset);
+                 })
+        .size();
+  };
+  CHECK(offset_divisions(fast) == offset_divisions(exact) + 2);
+}
+
+REX_TEST_CASE("Fast texture fetches keep the cut on constants that getWeights reads", "[gpu]") {
+  namespace detail = rex::test::ucode_corpus_detail;
+  // getWeights of the constant, then tfetch2D of tf0 and of tf1.
+  const auto translate = [](u32 weights_constant, rex::gpu::MathAccuracy texture_fetch) {
+    detail::Instruction weights = detail::TextureFetch2D(3, 0, weights_constant);
+    weights.words[0] = (weights.words[0] & ~u32{0b11111}) |
+                       std::to_underlying(rex::xenos::ucode::FetchOpcode::kGetTextureWeights);
+    rex::test::SPIRVTranslateOptions options;
+    options.texture_fetch = texture_fetch;
+    return rex::test::TranslateSPIRV(
+        detail::AssembleExecs(
+            {weights, detail::TextureFetch2D(1, 0, 0), detail::TextureFetch2D(2, 0, 1),
+             detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 1)}),
+        options);
+  };
+  const auto cut_axes = [&](u32 weights_constant, rex::gpu::MathAccuracy texture_fetch) {
+    return ConstantMultiples(SPIRVValueGraph(translate(weights_constant, texture_fetch)), 64.0f)
+        .size();
+  };
+  CHECK(cut_axes(0, rex::gpu::MathAccuracy::kFast) == 2);
+  CHECK(cut_axes(1, rex::gpu::MathAccuracy::kFast) == 2);
+  CHECK(cut_axes(2, rex::gpu::MathAccuracy::kFast) == 0);
+  CHECK(cut_axes(0, rex::gpu::MathAccuracy::kExact) == 4);
 }
 
 namespace {

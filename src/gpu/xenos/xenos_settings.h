@@ -97,6 +97,11 @@ class XenosSettings : public SettingOwner {
               "How vertex shaders compute sums, products and compares. \"fast\" uses the host's "
               "float math. \"exact\" gives the console's results, with more instructions",
               Allowed("fast", "exact"), kRequiresRestart);
+  REX_SETTING(std::string, texture_fetch, "fast",
+              "How texture fetches place their coordinates and round their results. \"fast\" uses "
+              "the host sampler's precision. \"exact\" cuts and rounds as the console does, with "
+              "more instructions",
+              Allowed("fast", "exact"), kRequiresRestart);
   REX_SETTING(bool, depth_float24_round, false, "Round float24 depth values");
   REX_SETTING(bool, depth_float24_convert_in_pixel_shader, false,
               "Convert float24 depth in pixel shader");
