@@ -34,6 +34,9 @@ constexpr u32 kBaseMapFilter = static_cast<u32>(xenos::TextureFilter::kBaseMap);
 constexpr std::array<std::string_view, 6> kWordNames = {"word0", "word1", "word2",
                                                         "word3", "word4", "word5"};
 
+/** The names of the parameters that take the result. */
+constexpr std::array<std::string_view, 4> kResultNames = {"x", "y", "z", "w"};
+
 /** The names of the four words of a texel that a tap loads. */
 constexpr std::array<std::array<std::string_view, 4>, 4> kTexelNames = {{
     {"texel0.x", "texel0.y", "texel0.z", "texel0.w"},
@@ -120,10 +123,11 @@ class ClassFunction {
     const std::array<Value, 4> result = fetch::TexelDecodeCodeEmitter<Emitter>(e_).Result(
         decoded, is_border, fields_.border_color, fields_.force_alpha, fields_.exponent_bias,
         fields_.swizzle);
-    static constexpr std::array<std::string_view, 4> kResults = {"x", "y", "z", "w"};
     for (size_t component = 0; component < 4; ++component) {
-      e_.Write(std::format("\t{} = {};\n", kResults[component], result[component].text),
-               {result[component]});
+      if (form_.result_mask & (1u << component)) {
+        e_.Write(std::format("\t{} = {};\n", kResultNames[component], result[component].text),
+                 {result[component]});
+      }
     }
     return e_.GetText();
   }
@@ -339,9 +343,14 @@ std::string RenderTextureClassFunction(u32 index, const std::array<u32, 6>& word
   if (form.has_register_lod) {
     parameters += ", uint registerLOD";
   }
+  for (size_t component = 0; component < 4; ++component) {
+    if (form.result_mask & (1u << component)) {
+      parameters += std::format(", out uint {}", kResultNames[component]);
+    }
+  }
   return std::format(
       "\n[noinline]\n"
-      "void rexFetchClass{}({}, out uint x, out uint y, out uint z, out uint w)\n"
+      "void rexFetchClass{}({})\n"
       "{{\n"
       "{}"
       "}}\n",

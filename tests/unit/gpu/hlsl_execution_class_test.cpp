@@ -211,22 +211,29 @@ std::vector<ClassState> MakeClassStates() {
   return states;
 }
 
-/** The states of fetches with the gradients of registers. */
-std::vector<ClassState> MakeRegisterGradientStates() {
+/** The states of fetches with the gradients of registers and of fetches that read a part of the
+ * result. */
+std::vector<ClassState> MakeGradientAndMaskStates() {
   std::vector<ClassState> states = {
       {.clamp_modes = {0, 0}, .form = {}},
       {.clamp_modes = {2, 6}, .signs = {1, 0, 2, 3}, .trilinear_threshold = 1, .form = {}},
       {.clamp_modes = {2, 2}, .mip_filter = 0, .form = {}},
       {.clamp_modes = {1, 0}, .mip_filter = 2, .form = {}},
+      {.clamp_modes = {0, 0}, .form = {}},
+      {.clamp_modes = {6, 6}, .signs = {3, 1, 0, 2}, .swizzle = {3, 1, 5, 0}, .form = {}},
       {.clamp_modes = {2, 2}, .swizzle = {2, 1, 0, 3}, .form = {}},
   };
-  for (ClassState& state : states) {
-    state.form.has_register_gradients = true;
+  for (size_t i = 0; i < 4; ++i) {
+    states[i].form.has_register_gradients = true;
   }
   states[1].form.has_register_lod = true;
   states[1].form.lod_bias = static_cast<u32>(-7);
   states[2].form.is_unnormalized = true;
   states[2].form.offset = {static_cast<u32>(-2), 3};
+  states[4].form.result_mask = 0b0001;
+  states[5].form.result_mask = 0b1010;
+  states[6].form.result_mask = 0b0111;
+  states[6].form.has_register_gradients = true;
   return states;
 }
 
@@ -499,8 +506,18 @@ void CheckClassStates(const std::vector<ClassState>& states) {
     return RunTiles(device, vertex_shader, shader, textures, states, tiles, has_levels);
   };
   const std::vector<Bits4> results = run(class_shader, false);
-  const std::vector<Bits4> expected = run(general_shader, false);
+  std::vector<Bits4> expected = run(general_shader, false);
   const std::vector<Bits4> levels = run(general_shader, true);
+
+  // The class shader leaves 0 in the components that its function does not write.
+  for (size_t i = 0; i < expected.size(); ++i) {
+    const u32 result_mask = states[tiles[i / kTilePixels].class_index].form.result_mask;
+    for (u32 component = 0; component < 4; ++component) {
+      if (!(result_mask & (1u << component))) {
+        expected[i][component] = 0;
+      }
+    }
+  }
 
   size_t matched = 0;
   size_t reported = 0;
@@ -556,7 +573,9 @@ REX_TEST_CASE("The class functions give the bits of the general function for gen
   CheckClassStates(MakeClassStates());
 }
 
-REX_TEST_CASE("The class functions give the bits of the general function for register gradients",
-              "[gpu][hlsl][dxc]") {
-  CheckClassStates(MakeRegisterGradientStates());
+REX_TEST_CASE(
+    "The class functions give the bits of the general function for register gradients and read "
+    "masks",
+    "[gpu][hlsl][dxc]") {
+  CheckClassStates(MakeGradientAndMaskStates());
 }

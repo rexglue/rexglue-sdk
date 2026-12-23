@@ -36,6 +36,10 @@ struct TextureFetchForm {
   bool has_register_lod = false;
   /** The LOD bias in 16ths, in two's complement. */
   u32 lod_bias = 0;
+  /** The components of the result that the shader reads, bit 0 for x to bit 3 for w. */
+  u32 result_mask = 0b1111;
+
+  bool operator==(const TextureFetchForm&) const = default;
 };
 
 /**
@@ -72,8 +76,9 @@ bool HasTextureClassFunction(const std::array<u32, 6>& words, const TextureFetch
  *   gradients `uint gradientHX`, `uint gradientHY`, `uint gradientVX` and `uint gradientVY`, their
  *   float32 bits
  * - for a register LOD `uint registerLOD`, the float32 bits of the value of setTexLOD
- * - `out uint x` to `out uint w`, the float32 bits of the result
+ * - `out uint x` to `out uint w`, the float32 bits of the components in the result mask
  *
+ * SPIR-V needs a scalar variable for each `out` argument, and a component of a vector is invalid.
  * The call of a function with a pixel position is in control flow that is the same for the whole
  * quad.
  *

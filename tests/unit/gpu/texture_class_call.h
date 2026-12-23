@@ -73,7 +73,11 @@ inline std::string RenderTextureClassCall(u32 index, const gpu::TextureFetchForm
   if (form.has_register_lod) {
     add({&arguments.register_lod, 1});
   }
-  text += ", classX, classY, classZ, classW";
+  for (u32 component = 0; component < 4; ++component) {
+    if (form.result_mask & (1u << component)) {
+      text += std::format(", class{}", "XYZW"[component]);
+    }
+  }
   return text + std::format("); {} = uint4(classX, classY, classZ, classW); }}", arguments.result);
 }
 

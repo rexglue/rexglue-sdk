@@ -125,6 +125,28 @@ REX_TEST_CASE("A class function has the same text for every texture of the class
   CHECK(RenderTextureClassFunction(1, words, form).find("rexFetchClass1(") != std::string::npos);
 }
 
+REX_TEST_CASE("A class function computes only the components in the result mask", "[gpu][hlsl]") {
+  std::array<u32, 6> words = MakeBilinearWords();
+  for (u32 component = 0; component < 4; ++component) {
+    const fetch::TextureFetchField& field = fetch::kTextureSwizzleFields[component];
+    words[field.word] |= component << field.offset;
+  }
+  TextureFetchForm form;
+  const std::string all = RenderTextureClassFunction(0, words, form);
+  CHECK(all.find("out uint x, out uint y, out uint z, out uint w)") != std::string::npos);
+  form.result_mask = 0b0100;
+  const std::string one = RenderTextureClassFunction(0, words, form);
+  CAPTURE(one);
+  CHECK(one.find(", out uint z)") != std::string::npos);
+  CHECK(CountText(one, "out uint ") == 1);
+  CHECK(CountText(one, " = ") < CountText(all, " = "));
+  for (const char* sum : {"sumX", "sumY", "sumW"}) {
+    CHECK(all.find(sum) != std::string::npos);
+    CHECK(one.find(sum) == std::string::npos);
+  }
+  CHECK(one.find("sumZ") != std::string::npos);
+}
+
 REX_TEST_CASE("A class function computes a level only for a texture with several mip levels",
               "[gpu][hlsl]") {
   constexpr u32 kBaseMap = 2;
