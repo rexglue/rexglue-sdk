@@ -460,6 +460,8 @@ The back end emits `if`, `else` and `for` when the jumps and loops of a shader n
 
 A kill instruction discards the pixel. On Direct3D 12 the shader discards at the kill, and the pixel keeps running for the derivatives of its neighbors. On Vulkan the shader marks the pixel and discards it at the end, for the same reason. A kill has no effect on a pixel whose color an earlier control flow instruction wrote in full, when the shader has no other output and no later color write. A kill in a vertex shader does nothing.
 
+The console decides a conditional exec block, jump or loop exit once for a group of 64 vertices. A block runs when the condition holds for any vertex of the group, and a jump or loop exit is taken when it holds for every vertex. The emitted vertex shader decides for each vertex alone. The results differ when the vertices of a group disagree and the instructions of the block have no predicate of their own.
+
 A loop runs the count held in the low byte of its loop constant. The second byte is the start address and the third the step, and a read of the loop address inside the loop gets the start plus the step times the iteration.
 
 ## Texture LOD
@@ -508,5 +510,6 @@ The emitted shaders have no path for draw state the console applies outside the 
 
 - a position format other than the viewport transform, such as `1 / w` or a position divided by w before the export
 - user clip planes
-- the point and line parameters of the pixel parameter register
+- the point and line parameters of the pixel parameter register, or its z and w, which hold two vertex weights of a triangle on the console and 0 in the emitted shader
+- the vertex serial number in r2, which the `gen_index_vtx` field of `SQ_PROGRAM_CNTL` turns on
 - flat shading and alpha to mask
