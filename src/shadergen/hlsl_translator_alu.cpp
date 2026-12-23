@@ -67,6 +67,11 @@ const char* GetCompareOperator(AluScalarOpcode opcode) {
   }
 }
 
+/** Writes a compare. DXC compiles != of floats to a SPIR-V compare that is false for a NaN. */
+std::string Compare(std::string_view a, std::string_view op, std::string_view b) {
+  return op == "!=" ? std::format("!({} == {})", a, b) : std::format("{} {} {}", a, op, b);
+}
+
 /** The float bits of an operand with its absolute value and negation applied to the bits. */
 std::string WithBitModifiers(std::string bits, const InstructionOperand& operand) {
   if (operand.is_absolute_value) {
@@ -519,8 +524,8 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
       [[fallthrough]];
     case AluVectorOpcode::kSeq:
     case AluVectorOpcode::kSne:
-      Line(std::format("v = float4({} {} {});", CompareOperand(GetOperand(operands[0], 4)), op,
-                       CompareOperand(GetOperand(operands[1], 4))));
+      Line(std::format("v = float4({});", Compare(CompareOperand(GetOperand(operands[0], 4)), op,
+                                                  CompareOperand(GetOperand(operands[1], 4)))));
       break;
     case AluVectorOpcode::kFrc:
       Line(is_exact_ ? std::format("v = asfloat(rexFrcBits({}));", GetOperandBits(operands[0], 4))
@@ -638,10 +643,10 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
     case AluVectorOpcode::kSetpGePush: {
       Line(std::format("float4 va = {};", GetOperand(operands[0], 4)));
       Line(std::format("float4 vb = {};", GetOperand(operands[1], 4)));
-      Line(std::format("bool vp = {} == 0.0 && {} {} 0.0;", CompareOperand("va.w"),
-                       CompareOperand("vb.w"), op));
-      Line(std::format("float vx = ({} == 0.0 && {} {} 0.0) ? -1.0 : va.x;", CompareOperand("va.x"),
-                       CompareOperand("vb.x"), op));
+      Line(std::format("bool vp = {} == 0.0 && {};", CompareOperand("va.w"),
+                       Compare(CompareOperand("vb.w"), op, "0.0")));
+      Line(std::format("float vx = ({} == 0.0 && {}) ? -1.0 : va.x;", CompareOperand("va.x"),
+                       Compare(CompareOperand("vb.x"), op, "0.0")));
       Line(is_exact_ ? "v = asfloat(rexAddBits(asuint(vx), 0x3F800000u)).xxxx;"
                      : "v = (vx + 1.0).xxxx;");
       commit.push_back("p0 = vp;");
@@ -651,8 +656,8 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
     case AluVectorOpcode::kKillGt:
     case AluVectorOpcode::kKillGe:
     case AluVectorOpcode::kKillNe:
-      Line(std::format("bool vk = any({} {} {});", CompareOperand(GetOperand(operands[0], 4)), op,
-                       CompareOperand(GetOperand(operands[1], 4))));
+      Line(std::format("bool vk = any({});", Compare(CompareOperand(GetOperand(operands[0], 4)), op,
+                                                     CompareOperand(GetOperand(operands[1], 4)))));
       Line("v = (vk ? 1.0 : 0.0).xxxx;");
       AddKill("vk", commit);
       break;
@@ -773,7 +778,7 @@ void HLSLShaderTranslator::EmitScalarOperation(const ParsedALUInstruction& instr
     case AluScalarOpcode::kSgts:
     case AluScalarOpcode::kSges:
     case AluScalarOpcode::kSnes:
-      Line(std::format("s = ({} {} 0.0) ? 1.0 : 0.0;", CompareOperand(first()), op));
+      Line(std::format("s = ({}) ? 1.0 : 0.0;", Compare(CompareOperand(first()), op, "0.0")));
       break;
     case AluScalarOpcode::kFrcs:
       Line(is_exact_ ? std::format("s = asfloat(rexFrcBits({}));", first_bits())
@@ -801,7 +806,7 @@ void HLSLShaderTranslator::EmitScalarOperation(const ParsedALUInstruction& instr
     case AluScalarOpcode::kSetpNe:
     case AluScalarOpcode::kSetpGt:
     case AluScalarOpcode::kSetpGe:
-      Line(std::format("bool sp = {} {} 0.0;", CompareOperand(first()), op));
+      Line(std::format("bool sp = {};", Compare(CompareOperand(first()), op, "0.0")));
       Line("s = sp ? 0.0 : 1.0;");
       commit.push_back("p0 = sp;");
       break;
@@ -833,9 +838,9 @@ void HLSLShaderTranslator::EmitScalarOperation(const ParsedALUInstruction& instr
     case AluScalarOpcode::kKillsGe:
     case AluScalarOpcode::kKillsNe:
     case AluScalarOpcode::kKillsOne:
-      Line(std::format("bool sk = {} {} {};", CompareOperand(first()),
-                       instr.scalar_opcode == AluScalarOpcode::kKillsOne ? "==" : op,
-                       instr.scalar_opcode == AluScalarOpcode::kKillsOne ? "1.0" : "0.0"));
+      Line(std::format("bool sk = {};", instr.scalar_opcode == AluScalarOpcode::kKillsOne
+                                            ? Compare(CompareOperand(first()), "==", "1.0")
+                                            : Compare(CompareOperand(first()), op, "0.0")));
       Line("s = sk ? 1.0 : 0.0;");
       AddKill("sk", commit);
       break;
