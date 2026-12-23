@@ -505,6 +505,10 @@ void SDL3InputDriver::Shutdown() {
     }
   });
   if (!ran) {
+    if (state->events_up) {
+      SDL_RemoveEventWatch(&State::EventWatch, state.get());
+      state->events_up = false;
+    }
     REXHID_WARN("SDL input was not stopped, {}", ran.error().message);
   }
 }
