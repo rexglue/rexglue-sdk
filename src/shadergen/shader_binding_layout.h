@@ -425,7 +425,7 @@ struct ShaderBindingLayout {
   bool exact_arithmetic = false;
   /**
    * Selects exact texture reads for every fetch constant of every shader. Off, only the slots of
-   * `exact_texture_rules` are exact, and a shader that reads another slot is refused. An exact
+   * `exact_texture_rules` are exact, and every other slot is read with a host sampler. An exact
    * slot reads integer views of the stored bits with no host sampler.
    */
   bool exact_textures = true;
@@ -451,8 +451,9 @@ struct ShaderBindingLayout {
   /**
    * The size in bytes of one table of descriptor indexes in the shared block. The tables for the
    * 2D, 3D and cube textures and the table for the samplers follow each other from offset 0, each
-   * with one 4 byte slot per fetch constant. The reference header reads no sampler index. An exact
-   * slot reads its texture indexes from `g_ExactTextureIndexes` in place of the first three tables.
+   * with one 4 byte slot per fetch constant. An exact slot reads its texture indexes from
+   * `g_ExactTextureIndexes` in place of the first three tables, and the reference header reads no
+   * sampler index for it.
    */
   u32 descriptor_table_bytes = 64;
 

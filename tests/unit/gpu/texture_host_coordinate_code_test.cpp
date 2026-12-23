@@ -74,8 +74,9 @@ f32 GetRecordCut(HostSteps& host, ConsoleSteps& console, std::span<const u32> re
   const f32 size_float = static_cast<f32>(size);
   f32 coordinate = std::bit_cast<f32>(record[2]);
   if (record[0]) {
-    coordinate =
-        host.UnnormalizedCoordinate(coordinate, size_float, 0.0f, console.CountsTexels(record[1]));
+    const f32 texels =
+        host.UnnormalizedTexels(coordinate, size_float, console.CountsTexels(record[1]));
+    coordinate = texels / size_float;
   }
   return host.Cut(coordinate, size_float);
 }

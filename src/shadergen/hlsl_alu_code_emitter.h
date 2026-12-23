@@ -12,6 +12,7 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <deque>
 #include <format>
 #include <span>
@@ -171,6 +172,8 @@ Emitter::Value EmitZeroInfinity(Emitter& e, const typename Emitter::Value& bits)
 class HLSLShaderTranslator::ALUCodeEmitter {
  public:
   using Value = std::string_view;
+  /** The name of a `float` temporary, a parameter or a literal. */
+  using Float = std::string_view;
 
   /**
    * Creates an emitter.
@@ -259,6 +262,51 @@ class HLSLShaderTranslator::ALUCodeEmitter {
         return Declare("bool", std::format("{} || {}", a, b));
     }
     return {};
+  }
+
+  /**
+   * The float steps of the host sampler reads. Every temporary is precise, so that dxc keeps the
+   * order of the operations.
+   */
+  Float FloatConstant(f32 value) {
+    return values_.emplace_back(std::format("asfloat(0x{:08X}u)", std::bit_cast<u32>(value)));
+  }
+  Float FloatAdd(const Float& a, const Float& b) {
+    return Declare("precise float", std::format("{} + {}", a, b));
+  }
+  Float FloatSubtract(const Float& a, const Float& b) {
+    return Declare("precise float", std::format("{} - {}", a, b));
+  }
+  Float FloatMultiply(const Float& a, const Float& b) {
+    return Declare("precise float", std::format("{} * {}", a, b));
+  }
+  Float FloatDivide(const Float& a, const Float& b) {
+    return Declare("precise float", std::format("{} / {}", a, b));
+  }
+  Float FloatMin(const Float& a, const Float& b) {
+    return Declare("precise float", std::format("min({}, {})", a, b));
+  }
+  Float FloatMax(const Float& a, const Float& b) {
+    return Declare("precise float", std::format("max({}, {})", a, b));
+  }
+  Float FloatAbs(const Float& a) { return Declare("precise float", std::format("abs({})", a)); }
+  Float FloatFloor(const Float& a) { return Declare("precise float", std::format("floor({})", a)); }
+  Float FloatTruncate(const Float& a) {
+    return Declare("precise float", std::format("trunc({})", a));
+  }
+  Float CopySign(const Float& magnitude, const Float& sign) {
+    return Declare("precise float",
+                   std::format("asfloat((asuint({}) & 0x7FFFFFFFu) | (asuint({}) & 0x80000000u))",
+                               magnitude, sign));
+  }
+  Value FloatLess(const Float& a, const Float& b) {
+    return Declare("bool", std::format("{} < {}", a, b));
+  }
+  Value FloatGreaterEqual(const Float& a, const Float& b) {
+    return Declare("bool", std::format("{} >= {}", a, b));
+  }
+  Float FloatSelect(const Value& condition, const Float& if_true, const Float& if_false) {
+    return Declare("precise float", std::format("{} ? {} : {}", condition, if_true, if_false));
   }
 
  private:

@@ -39,7 +39,7 @@ namespace rex::gpu {
  * of the stamp of a manifest build, which builds the shader cache again when the stamp holds
  * another number. A change to the emitted text or to the reference header raises it.
  */
-inline constexpr u32 kHLSLTranslatorRevision = 12;
+inline constexpr u32 kHLSLTranslatorRevision = 13;
 
 /**
  * Translates a compiled shader to HLSL text for DXC. The translator knows what the shader does and
@@ -75,6 +75,13 @@ inline constexpr u32 kHLSLTranslatorRevision = 12;
  *   slot reads the shared constant `g_ExactTextureIndexes` and is refused when the layout lacks
  *   it. A fetch takes the texture and the sampler descriptor index before the other arguments, and
  *   the reference header ignores the sampler index.
+ * - For the other slots, which read a float view with a host sampler, the functions `tfetch1D`,
+ *   `tfetch2D`, `tfetch3D` and `tfetchCube` with the arguments of the exact ones, and
+ *   `getCompTexLOD1D`, `getCompTexLOD2D`, `getCompTexLOD3D` and `getCompTexLODCube`, which take
+ *   the texture and the sampler descriptor index, the fetch constant, the coordinate and whether it
+ *   counts texels. A shader calls `rexGetHostGradients` or `rexGetHostCubeGradients` for the
+ *   gradients of a fetch, and `rexGetHostWeightsCoordinate1D`, `2D`, `3D` or `Cube` for the
+ *   coordinate of getWeights.
  * - The functions `getWeights1D`, `getWeights2D`, `getWeights3D`, `getWeightsCube` and
  *   `getGradients`. All these functions take the `rexTextureFetch` of the fetch constant that
  *   `REX_TEXTURE_FETCH(slot)` loads and the fields of the instruction as literals. The 3D
@@ -121,7 +128,8 @@ inline constexpr u32 kHLSLTranslatorRevision = 12;
  * refused when the vertex and pixel constant buffers have the same register.
  *
  * The slots of `exact_texture_rules` are exact, and every slot is exact with `exact_textures`. A
- * shader that reads a slot that is not exact is refused.
+ * slot that is not exact is read with a host sampler, and a shader is refused when an instruction
+ * of such a slot sets a filter or the anisotropy.
  *
  * A texture fetch passes every part of its LOD to the header. A pixel shader fetch with the
  * computed LOD passes the gradients of its coordinate between the pixels of a quad, computed before
@@ -143,11 +151,12 @@ inline constexpr u32 kHLSLTranslatorRevision = 12;
  * index is not component x of register 0 or that can follow a write to that component, a vertex
  * fetch whose format, sign or integer flag differs from its layout entry, a mini fetch that reads
  * outside the dwords its full fetch reads, getBCF, getGradients in a vertex shader, getCompTexLOD
- * without the computed LOD, a texture instruction of a slot that is not exact, a texture fetch
- * from a slot past the exact texture indexes, a texture fetch from a slot past the descriptor
- * tables or the fetch constants of the layout, a vertex element or interpolator the layout lacks or
- * whose usage is not known, or a loop constant with no literal and no loop constant expression. The
- * error names the feature.
+ * without the computed LOD, a texture instruction of a slot that is not exact with a filter or an
+ * anisotropy that the instruction sets, getCompTexLOD of such a slot in a vertex shader or with
+ * register gradients, a texture fetch from a slot past the exact texture indexes, a texture fetch
+ * from a slot past the descriptor tables or the fetch constants of the layout, a vertex element or
+ * interpolator the layout lacks or whose usage is not known, or a loop constant with no literal and
+ * no loop constant expression. The error names the feature.
  */
 class HLSLShaderTranslator final : public ShaderTranslator {
  public:
@@ -457,16 +466,21 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   /**
    * The arguments that tfetch and getWeights share.
    *
-   * @param instr The instruction, a fetch of a 1D or a 2D texture.
+   * @param instr The instruction.
    * @param fetch The expression of the fetch constant.
    * @param coordinate The expression of the coordinate.
+   * @param is_unnormalized Whether the coordinate counts texels.
+   * @param offset The literal of the offsets, in halves of a texel.
+   * @param has_computed_lod Whether the call takes the computed LOD.
    * @param gradients The expression of the `rexGradients`.
+   * @param has_register_lod Whether the call takes the register LOD.
    * @return The arguments from the fetch constant to the LOD bias of the instruction.
    */
   [[nodiscard]] std::string GetFetchArguments(const ParsedTextureFetchInstruction& instr,
                                               const std::string& fetch,
-                                              const std::string& coordinate,
-                                              const std::string& gradients);
+                                              const std::string& coordinate, bool is_unnormalized,
+                                              const std::string& offset, bool has_computed_lod,
+                                              const std::string& gradients, bool has_register_lod);
   /** True for a fetch of a 2D texture, which the texture classes apply to. */
   [[nodiscard]] static bool IsClassFetch(const ParsedTextureFetchInstruction& instr);
   /** The parts of a fetch that the function of a texture class holds as literals. */

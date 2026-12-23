@@ -86,6 +86,17 @@ class HostCoordinateCodeEmitter {
    */
   Float Cut(Float coordinate, Float size) {
     const Float texels = e_.FloatMultiply(coordinate, size);
+    return CutTexels(texels, size);
+  }
+
+  /**
+   * Emits Cut for a coordinate that counts texels, as the layer of a stacked texture does.
+   *
+   * @param texels The coordinate in texels.
+   * @param size The texel count of the axis.
+   * @return The result of Cut.
+   */
+  Float CutTexels(Float texels, Float size) {
     const Float magnitude = e_.FloatAbs(texels);
     const Float highest = e_.FloatConstant(kTextureCoordinateMax);
     const Float limited_magnitude = e_.FloatMin(magnitude, highest);
@@ -134,19 +145,17 @@ class HostCoordinateCodeEmitter {
   }
 
   /**
-   * Emits the normalized coordinate of an unnormalized one.
+   * Emits the texel coordinate of an unnormalized coordinate, before the offset of the fetch
+   * instruction.
    *
    * @param coordinate The coordinate of the axis.
    * @param size The texel count of the axis.
-   * @param offset The offset of the fetch instruction in texels.
    * @param counts_texels A bool, true when the clamp mode takes the coordinate in texels.
    */
-  Float UnnormalizedCoordinate(Float coordinate, Float size, Float offset, Value counts_texels) {
+  Float UnnormalizedTexels(Float coordinate, Float size, Value counts_texels) {
     const Float one = e_.FloatConstant(1.0f);
     const Float scale = e_.FloatSelect(counts_texels, one, size);
-    const Float texels = e_.FloatMultiply(coordinate, scale);
-    const Float raised = e_.FloatAdd(texels, offset);
-    return e_.FloatDivide(raised, size);
+    return e_.FloatMultiply(coordinate, scale);
   }
 
   /**

@@ -1094,6 +1094,65 @@ REX_TEST_CASE(
   ValidateModules(run, {run.folder.path / "heap_pixel.obj"});
 }
 
+REX_TEST_CASE("Every texture function of a slot that is not exact compiles to DXIL and SPIR-V",
+              "[rexglue][shadergen][dxc]") {
+  DxcRun run;
+  const rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  WriteHeaders(run, layout);
+  std::string body;
+  struct Dimension {
+    std::string_view name;
+    std::string_view coordinate;
+    std::string_view offset;
+    std::string_view volume_filters;
+    std::string_view gradients;
+  };
+  constexpr Dimension kDimensions[] = {
+      {"1D", "uv.x", "1u", "", "rexGetHostGradients(float3(uv.x, 0.0, 0.0))"},
+      {"2D", "uv.xy", "uint2(1u, 2u)", "", "rexGetHostGradients(float3(uv.xy, 0.0))"},
+      {"3D", "uv.xyz", "uint3(1u, 2u, 1u)", ", uint2(3u, 3u)", "rexGetHostGradients(uv.xyz)"},
+      {"Cube", "uv.xyz", "uint3(1u, 2u, 1u)", "",
+       "rexGetHostCubeGradients(REX_TEXTURE_FETCH(0), uv.xyz, unnormalized, uint3(1u, 2u, 1u))"}};
+  for (const Dimension& d : kDimensions) {
+    body += std::format(
+        "\t{{\n"
+        "\t\trexGradients gradients = {4};\n"
+        "\t\tfor (uint computed = 0u; computed < 2u; ++computed)\n"
+        "\t\t{{\n"
+        "\t\t\tresult += tfetch{0}(index, index, REX_TEXTURE_FETCH(0), {1}, unnormalized, {2}, "
+        "uint4(3u, 3u, 3u, 7u){3}, computed != 0u, gradients, true, asuint(uv.w), 8u);\n"
+        "\t\t}}\n"
+        "\t\tresult += getCompTexLOD{0}(index, index, REX_TEXTURE_FETCH(0), {1}, unnormalized);\n"
+        "\t\tresult += getWeights{0}(REX_TEXTURE_FETCH(0), "
+        "rexGetHostWeightsCoordinate{0}(REX_TEXTURE_FETCH(0), {1}, unnormalized, {2}), false, {2}, "
+        "uint4(3u, 3u, 3u, 7u){3}, false, gradients, false, 0u, 0u);\n"
+        "\t}}\n",
+        d.name, d.coordinate, d.offset, d.volume_filters, d.gradients);
+  }
+  // On Direct3D 12 a shader declares the shared constant buffer of the layout.
+  const std::string text = "#include \"" + std::string(rex::xenos::kReferenceShaderHeaderName) +
+                           "\"\n#ifndef __spirv__\ncbuffer " + layout.shared_block_name +
+                           " : register(" + layout.shared_cbuffer_register +
+                           ")\n{\n\tREX_SHARED_CONSTANT_MEMBERS\n};\n#endif\n"
+                           "float4 main(float4 uv : TEXCOORD0) : SV_Target0\n"
+                           "{\n"
+                           "\tconst uint index = 0;\n"
+                           "\tbool unnormalized = uv.w > 0.5;\n"
+                           "\tfloat4 result = 0.0;\n" +
+                           body +
+                           "\treturn result;\n"
+                           "}\n";
+  const std::vector<rex::u32> words =
+      CompileForEveryTarget(run, layout, "host_pixel", ShaderContainerType::kPixel, text);
+  const std::set<std::pair<rex::u32, rex::u32>> expected = {{0, 0}, {1, 0}, {1, 1}, {2, 0}, {3, 0}};
+  const std::set<std::pair<rex::u32, rex::u32>> bindings = GetDescriptorBindings(words);
+  for (const auto& [set, binding] : bindings) {
+    UNSCOPED_INFO("set " << set << " binding " << binding);
+  }
+  CHECK(bindings == expected);
+  ValidateModules(run, {run.folder.path / "host_pixel.obj"});
+}
+
 namespace {
 
 /** Compiles a translated pixel shader with eight texture fetches, and validates a SPIR-V module. */

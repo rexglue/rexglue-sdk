@@ -20,6 +20,7 @@
 
 #include "shadergen/hlsl_alu_code_emitter.h"
 #include "shadergen/hlsl_texture_fetch.h"
+#include "shadergen/hlsl_texture_host.h"
 #include "shadergen/hlsl_texture_lod.h"
 #include "shadergen/hlsl_texture_tap.h"
 #include "xenos/shader/texture_format_row.h"
@@ -558,7 +559,8 @@ std::span<const ReferenceShaderFile> GetReferenceShaderFiles() {
                                          gpu::RenderTextureFetchFunctions();
   static const std::string kTexture =
       std::format("#include \"{}\"\n", kReferenceShaderArithmeticName) +
-      gpu::RenderTextureLODFunctions() + std::string(kReferenceShaderTexture);
+      gpu::RenderTextureLODFunctions() + gpu::RenderTextureHostFunctions() +
+      std::string(kReferenceShaderTexture);
   static const std::string kExactTexture =
       std::format("#include \"{}\"\n", kReferenceShaderTextureName) +
       std::string(kExactTextureHeaps) + gpu::RenderTextureTapFunctions() +

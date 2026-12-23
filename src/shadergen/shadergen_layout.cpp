@@ -1134,7 +1134,7 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
     list.push_back(
         BoolKey("exact_textures",
                 "Selects exact texture reads for every fetch constant. Off, only the slots of the "
-                "exact_texture table are exact, and a shader that reads another slot is refused.",
+                "exact_texture table are exact, and every other slot is read with a host sampler.",
                 &ShaderBindingLayout::exact_textures));
     list.push_back(U32Key("texture_class_limit",
                           "The highest number of texture classes that one fetch constant of one "

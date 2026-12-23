@@ -1042,25 +1042,27 @@ REX_TEST_CASE("A fetch that a compare rule takes calls no function of a texture 
   CHECK_STATEMENT(emitted.text, "r2.x = asfloat(uint4(fetchX, fetchY, fetchZ, fetchW)).x;");
 }
 
-REX_TEST_CASE("Only the slots of the exact texture rules translate without exact_textures",
+REX_TEST_CASE("Only the slots of the exact texture rules are exact without exact_textures",
               "[gpu][shader][hlsl]") {
   TexFetchFields fetch;
   fetch.constant = 3;
   fetch.destination = 1;
-  const Program program = MakeFetchProgram({fetch});
+  TexFetchFields other = fetch;
+  other.constant = 2;
+  other.destination = 2;
+  const Program program = MakeFetchProgram({fetch, other});
   ShaderBindingLayout layout = MakeReferenceLayout();
   layout.exact_textures = false;
-  HLSLShaderTranslator::RuleReport report;
-  const Emitted refused = EmitRules(program, Pixel(), layout, report);
-  CHECK_FALSE(refused.ok);
-  CHECK_HAS(refused.error, "texture fetch from fetch constant 3, which is not exact");
-
   layout.exact_texture_rules.push_back({{}, {3}, false});
   layout.exact_texture_rules.push_back({{}, {4}, true});
+  HLSLShaderTranslator::RuleReport report;
   const Emitted emitted = EmitRules(program, Pixel(), layout, report);
   REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "#include \"rexglue_shader.hlsli\"");
   CHECK_HAS(emitted.text, "r1.xyzw = tfetch2DExact(s3_Texture2DDescriptorIndex, ");
+  CHECK_HAS(emitted.text, "r2.xyzw = tfetch2D(s2_Texture2DDescriptorIndex, ");
   CHECK_HAS(emitted.text, "#define s3_Texture2DDescriptorIndex g_ExactTextureIndexes[0][3]");
+  CHECK_HAS(emitted.text, "uint s2_Texture2DDescriptorIndex : packoffset(c0.z);");
   CHECK(report.exact_texture == std::vector<u32>{1, 0});
 }
 
@@ -1082,4 +1084,149 @@ REX_TEST_CASE("A layout without the exact texture indexes refuses a shader with 
   const Emitted wrong = Emit(program, Pixel(), layout);
   CHECK_FALSE(wrong.ok);
   CHECK_HAS(wrong.error, "g_ExactTextureIndexes needs uint4 rows that hold the index 0");
+}
+
+namespace {
+
+/** Emits a shader with one texture instruction of a slot that is not exact. */
+Emitted EmitHostFetch(const TexFetchFields& fetch, bool is_pixel = true) {
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true}), true));
+  program.AddBody(fetch);
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  layout.exact_textures = false;
+  return Emit(program, is_pixel ? Pixel() : Fixture{}, layout);
+}
+
+}  // namespace
+
+REX_TEST_CASE("A fetch of a slot that is not exact calls the functions with host samplers",
+              "[gpu][shader][hlsl]") {
+  struct Case {
+    u32 dimension;
+    std::string_view function;
+    std::string_view table;
+    std::string_view coordinate;
+    std::string_view offset;
+    std::string_view volume_filters;
+    std::string_view gradients;
+  };
+  constexpr Case kCases[] = {
+      {0, "1D", "Texture2D", "r0.x", "0u", "", "rexGetHostGradients(float3(r0.x, 0.0, 0.0));"},
+      {1, "2D", "Texture2D", "r0.xy", "uint2(0u, 0u)", "",
+       "rexGetHostGradients(float3(r0.xy, 0.0));"},
+      {2, "3D", "Texture3D", "r0.xyz", "uint3(0u, 0u, 0u)", ", uint2(3u, 3u)",
+       "rexGetHostGradients(float3(r0.xyz));"},
+      {3, "Cube", "TextureCube", "r0.xyz", "uint3(0u, 0u, 0u)", "",
+       "rexGetHostCubeGradients(REX_TEXTURE_FETCH(0), r0.xyz, false, uint3(0u, 0u, 0u));"}};
+  for (const Case& c : kCases) {
+    CAPTURE(c.dimension);
+    TexFetchFields fetch;
+    fetch.dimension = c.dimension;
+    fetch.destination = 1;
+    const Emitted emitted = EmitHostFetch(fetch);
+    REQUIRE(emitted.ok);
+    CHECK_HAS(emitted.text, "#include \"rexglue_shader_texture.hlsli\"");
+    CHECK_LACKS(emitted.text, "g_ExactTextureIndexes");
+    CHECK_LACKS(emitted.text, "rexGetQuadGradients");
+    CHECK(HasInOrder(
+        emitted.text,
+        {std::format("rexGradients fetchGradients = {}", c.gradients),
+         std::format("r1.xyzw = tfetch{}(s0_{}DescriptorIndex, s0_SamplerDescriptorIndex, "
+                     "REX_TEXTURE_FETCH(0), {}, false, {}, uint4(3u, 3u, 3u, 7u){}, true, "
+                     "fetchGradients, false, 0u, 0u);",
+                     c.function, c.table, c.coordinate, c.offset, c.volume_filters)}));
+  }
+}
+
+REX_TEST_CASE("getCompTexLOD of a slot that is not exact reads the coordinate before the predicate",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.opcode = GetOpcode(rex::xenos::ucode::FetchOpcode::kGetTextureComputedLOD);
+  fetch.destination = 1;
+  fetch.predicated = true;
+  fetch.predicate_condition = true;
+  const Emitted emitted = EmitHostFetch(fetch);
+  REQUIRE(emitted.ok);
+  CHECK(HasInOrder(emitted.text, {"float4 fetchLOD = getCompTexLOD2D(s0_Texture2DDescriptorIndex, "
+                                  "s0_SamplerDescriptorIndex, REX_TEXTURE_FETCH(0), r0.xy, false);",
+                                  "if (p0)", "r1.xyzw = fetchLOD"}));
+}
+
+REX_TEST_CASE("A predicated fetch of a slot that is not exact takes the gradients of every pixel",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.destination = 1;
+  fetch.predicated = true;
+  fetch.predicate_condition = true;
+  const Emitted emitted = EmitHostFetch(fetch);
+  REQUIRE(emitted.ok);
+  CHECK(HasInOrder(emitted.text,
+                   {"rexGetHostGradients(float3(r0.xy, 0.0));", "if (p0)", "r1.xyzw = tfetch2D("}));
+}
+
+REX_TEST_CASE("A fetch of a slot that is not exact takes the LOD that the console applies",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.destination = 1;
+  fetch.register_lod = true;
+  fetch.lod_bias = 8;
+  const Emitted pixel = EmitHostFetch(fetch);
+  REQUIRE(pixel.ok);
+  CHECK_HAS(pixel.text, "true, fetchGradients, true, tfetchLOD, 8u);");
+  // A vertex shader without register gradients has no computed and no register LOD.
+  const Emitted vertex = EmitHostFetch(fetch, false);
+  REQUIRE(vertex.ok);
+  CHECK_HAS(vertex.text, std::format("false, {}, false, 0u, 8u);", kZeroGradients));
+
+  fetch.register_gradients = true;
+  const Emitted registers = EmitHostFetch(fetch, false);
+  REQUIRE(registers.ok);
+  CHECK_HAS(registers.text,
+            "true, rexMakeGradients(tfetchGradientH, tfetchGradientV), true, tfetchLOD, 8u);");
+  CHECK_LACKS(registers.text, "rexGetHostGradients");
+}
+
+REX_TEST_CASE("getWeights of a slot that is not exact reads the coordinate that its fetch cuts",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields weights;
+  weights.opcode = GetOpcode(rex::xenos::ucode::FetchOpcode::kGetTextureWeights);
+  weights.destination = 1;
+  weights.unnormalized = true;
+  weights.offset_x = 1;
+  const Emitted emitted = EmitHostFetch(weights);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(
+      emitted.text,
+      "getWeights2D(REX_TEXTURE_FETCH(0), rexGetHostWeightsCoordinate2D(REX_TEXTURE_FETCH(0), "
+      "r0.xy, true, uint2(1u, 0u)), false, uint2(0u, 0u), ");
+  CHECK_HAS(emitted.text, "rexGetQuadGradients(asuint(float3(r0.xy, 0.0)), iPos.xy, false);");
+}
+
+REX_TEST_CASE("A slot that is not exact refuses what a host sampler takes from the instruction",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields base_map;
+  base_map.destination = 1;
+  base_map.mip_filter = 2;
+  const Emitted accepted = EmitHostFetch(base_map);
+  REQUIRE(accepted.ok);
+  CHECK_HAS(accepted.text, "uint4(3u, 3u, 2u, 7u)");
+
+  std::array<TexFetchFields, 4> refused_fetches;
+  refused_fetches[0].mag_filter = 0;
+  refused_fetches[1].min_filter = 1;
+  refused_fetches[2].mip_filter = 1;
+  refused_fetches[3].aniso_filter = 1;
+  for (const TexFetchFields& fetch : refused_fetches) {
+    const Emitted refused = EmitHostFetch(fetch);
+    CHECK_FALSE(refused.ok);
+    CHECK_HAS(refused.error, "with a filter or an anisotropy that the instruction sets");
+    CHECK_HAS(refused.error, "[[exact_texture]]");
+  }
+
+  TexFetchFields level;
+  level.opcode = GetOpcode(rex::xenos::ucode::FetchOpcode::kGetTextureComputedLOD);
+  const Emitted vertex = EmitHostFetch(level, false);
+  CHECK_FALSE(vertex.ok);
+  CHECK_HAS(vertex.error, "in a vertex shader or with register gradients");
 }
