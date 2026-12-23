@@ -121,8 +121,32 @@ REX_TEST_CASE("A class function has the same text for every texture of the class
     other[word] |= ~fetch::kTextureClassMasks[word];
   }
   CHECK(text == RenderTextureClassFunction(0, other, form));
-  CHECK(text.starts_with("\n[noinline]\nvoid rexFetchClass0(uint textureIndex, uint word1, "));
+  CHECK(text.starts_with("\nvoid rexFetchClass0(uint textureIndex, uint word1, "));
   CHECK(RenderTextureClassFunction(1, words, form).find("rexFetchClass1(") != std::string::npos);
+}
+
+REX_TEST_CASE("The switch of the class functions calls each with its parameters", "[gpu][hlsl]") {
+  std::array<rex::gpu::TextureClassFunction, 2> functions;
+  for (rex::gpu::TextureClassFunction& function : functions) {
+    function.words = MakeBilinearWords();
+  }
+  functions[1].form.has_register_gradients = true;
+  functions[1].form.has_register_lod = true;
+  functions[1].form.result_mask = 0b1001;
+  const std::string text = rex::gpu::RenderTextureClassSwitch(functions);
+  CAPTURE(text);
+  CHECK(
+      text.starts_with("\n[noinline]\nvoid rexFetchByClass(uint classNumber, uint textureIndex, "));
+  CHECK(text.find("out uint w)\n{\n\tw = rexGetLevelCount(0u, textureIndex);\n") !=
+        std::string::npos);
+  CHECK(text.find("\tcase 1u:\n\t\trexFetchClass0(textureIndex, word1, word2, word3, word4, word5, "
+                  "texCoordX, texCoordY, pixelX, pixelY, x, y, z, w);\n\t\tbreak;\n") !=
+        std::string::npos);
+  CHECK(text.find("\tcase 2u:\n\t\trexFetchClass1(textureIndex, word1, word2, word3, word4, word5, "
+                  "texCoordX, texCoordY, gradientHX, gradientHY, gradientVX, gradientVY, "
+                  "registerLOD, x, w);\n\t\tbreak;\n") != std::string::npos);
+  CHECK(text.find("\tdefault:\n\t\trexFetchAnyClass(textureIndex, word0, word1, ") !=
+        std::string::npos);
 }
 
 REX_TEST_CASE("A class function computes only the components in the result mask", "[gpu][hlsl]") {

@@ -10,6 +10,7 @@
 
 #include "rex_test.h"
 
+#include <array>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -750,6 +751,85 @@ expression = "{value} + 1.0"
   CHECK(Mentions(layout.error().message, "number 1"));
 }
 
+REX_TEST_CASE("A texture class is read with its words, shaders and slots", "[rexglue][shadergen]") {
+  auto layout = rexglue::cli::ParseShaderBindingLayout(R"toml(
+texture_class_limit = 3
+
+[[texture_class]]
+words = [0x800, 0x6, 0, 0xA80D10, 0, 0x200]
+
+[[texture_class]]
+words = [0x800, 0x6, 0, 0x280D10, 0, 0x200]
+shaders = ["0x00112233AABBCCDD", "5"]
+slots = [0, 31]
+allow_unused = true
+)toml");
+  REQUIRE(layout);
+  CHECK(layout->texture_class_limit == 3);
+  REQUIRE(layout->texture_classes.size() == 2);
+  const auto& first = layout->texture_classes[0];
+  CHECK(first.words == std::array<rex::u32, 6>{0x800, 6, 0, 0xA80D10, 0, 0x200});
+  CHECK(first.shaders.empty());
+  CHECK(first.slots.empty());
+  CHECK_FALSE(first.allow_unused);
+  const auto& second = layout->texture_classes[1];
+  CHECK(second.shaders == std::vector<rex::u64>{0x00112233AABBCCDD, 5});
+  CHECK(second.slots == std::vector<rex::u32>{0, 31});
+  CHECK(second.allow_unused);
+}
+
+REX_TEST_CASE("A texture class with a wrong key or value is an error", "[rexglue][shadergen]") {
+  const auto get_error = [](const std::string& keys) {
+    auto layout = rexglue::cli::ParseShaderBindingLayout("[[texture_class]]\n" + keys);
+    INFO(keys);
+    REQUIRE_FALSE(layout);
+    CHECK(Mentions(layout.error().message, "[[texture_class]] number 1"));
+    return layout.error().message;
+  };
+  const std::string words = "words = [0, 6, 0, 0, 0, 0]\n";
+  CHECK(Mentions(get_error(words + "slot = [1]\n"), "words, shaders, slots, allow_unused"));
+  for (const char* wrong : {"", "words = 6\n", "words = [0, 6]\n"}) {
+    CHECK(Mentions(get_error(wrong), "'words' must be a list of six whole numbers"));
+  }
+  for (const char* wrong : {"words = [0, -1, 0, 0, 0, 0]\n", "words = [0, 6, 0, 0, 0, \"1\"]\n",
+                            "words = [0x100000000, 6, 0, 0, 0, 0]\n"}) {
+    CHECK(Mentions(get_error(wrong), "'words' must hold whole numbers from 0 to 4294967295"));
+  }
+  // The size, and the exponent bias beside a filter.
+  const std::string size = get_error("words = [0, 6, 0x1F, 0, 0, 0]\n");
+  CHECK(Mentions(size, "word 2 of 'words' has the bits 0x0000001F"));
+  CHECK(Mentions(size, "the class bits of the word are 0x00000000"));
+  CHECK(Mentions(get_error("words = [0, 6, 0, 0x82000, 0, 0]\n"),
+                 "word 3 of 'words' has the bits 0x00002000"));
+  CHECK(Mentions(get_error(words + "shaders = []\n"), "'shaders' must be a list of hashes"));
+  CHECK(Mentions(get_error(words + "slots = []\n"), "'slots' must be a list of fetch constants"));
+  CHECK(Mentions(get_error(words + "slots = [32]\n"),
+                 "'slots' must hold whole numbers from 0 to 31"));
+}
+
+REX_TEST_CASE("A texture class that repeats for one shader and slot is an error",
+              "[rexglue][shadergen]") {
+  const auto parse = [](const std::string& first, const std::string& second) {
+    const std::string words = "[[texture_class]]\nwords = [0, 6, 0, 0, 0, 0]\n";
+    return rexglue::cli::ParseShaderBindingLayout(words + first + words + second);
+  };
+  const std::pair<const char*, const char*> repeats[] = {
+      {"", ""},
+      {"", "shaders = [\"1\"]\nslots = [2]\n"},
+      {"shaders = [\"1\", \"2\"]\n", "shaders = [\"2\"]\n"},
+      {"slots = [1, 2]\n", "slots = [2]\nshaders = [\"1\"]\n"},
+  };
+  for (const auto& [first, second] : repeats) {
+    INFO(first << second);
+    auto layout = parse(first, second);
+    REQUIRE_FALSE(layout);
+    CHECK(
+        Mentions(layout.error().message, "[[texture_class]] number 2: the class repeats number 1"));
+  }
+  CHECK(parse("shaders = [\"1\"]\n", "shaders = [\"2\"]\n"));
+  CHECK(parse("shaders = [\"1\"]\nslots = [1]\n", "shaders = [\"1\"]\nslots = [2]\n"));
+}
+
 namespace {
 
 std::vector<std::string> SplitLines(const std::string& text) {
@@ -820,6 +900,7 @@ REX_TEST_CASE("The tables that are empty by default appear as examples that pars
   REQUIRE(layout);
   CHECK(layout->compare_fetch.size() == 1);
   CHECK(layout->literal_rules.size() == 2);
+  CHECK(layout->texture_classes.size() == 1);
   CHECK(layout->vertex_input_overrides.size() == 1);
   CHECK(layout->literal_rules[0].component == 0);
   CHECK(layout->literal_rules[1].component == 1);

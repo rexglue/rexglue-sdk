@@ -25,18 +25,12 @@
 
 namespace rex::test {
 
-/** A class of textures and an instruction that fetches them. */
-struct TextureClass {
-  /** A fetch constant of the class. */
-  std::array<u32, 6> words = {};
-  gpu::TextureFetchForm form;
-};
-
 /** The HLSL expressions that a call of a class function takes. */
 struct TextureClassArguments {
   std::string_view texture_index;
   std::array<std::string_view, 6> words;
   std::array<std::string_view, 2> coordinate;
+  std::array<std::string_view, 2> offset;
   std::array<std::string_view, 2> pixel;
   /** The horizontal gradient of x and of y, then the vertical one. */
   std::array<std::string_view, 4> gradients;
@@ -45,66 +39,87 @@ struct TextureClassArguments {
   std::string_view result;
 };
 
+/** Writes the call of `rexFetchClass<index>` with the parameters of `fetchTextureClass`. */
+inline std::string RenderTextureClassCall(u32 index, const gpu::TextureFetchForm& form) {
+  std::string text = std::format("rexFetchClass{}(textureIndex", index);
+  for (size_t word = 0; word < 6; ++word) {
+    if (gpu::fetch::kTextureDataMasks[word] != 0) {
+      text += std::format(", word{}", word);
+    }
+  }
+  text += ", texCoordX, texCoordY";
+  if (form.has_offset) {
+    text += ", offsetX, offsetY";
+  }
+  if (form.has_computed_lod) {
+    text += form.has_register_gradients ? ", gradientHX, gradientHY, gradientVX, gradientVY"
+                                        : ", pixelX, pixelY";
+  }
+  if (form.has_register_lod) {
+    text += ", registerLOD";
+  }
+  for (u32 component = 0; component < 4; ++component) {
+    if (form.result_mask & (1u << component)) {
+      text += std::format(", {}", "xyzw"[component]);
+    }
+  }
+  return text + ");";
+}
+
 /**
- * Writes the block that calls `rexFetchClass<index>`. The function writes to scalar variables,
- * because SPIR-V takes no component of a vector as an out parameter.
+ * Writes the functions `rexFetchClass0`, `rexFetchClass1` and the following ones of a list of
+ * classes, and the function `fetchTextureClass` that selects one of them. It is not inlined, as the
+ * function of a translated shader that holds them.
  */
-inline std::string RenderTextureClassCall(u32 index, const gpu::TextureFetchForm& form,
-                                          const TextureClassArguments& arguments) {
+inline std::string RenderTextureClassFunctions(std::span<const gpu::TextureClassFunction> classes) {
+  std::string text;
+  std::string cases;
+  for (u32 i = 0; i < classes.size(); ++i) {
+    text += gpu::RenderTextureClassFunction(i, classes[i].words, classes[i].form);
+    cases += std::format("    case {}u:\n        {}\n        break;\n", i,
+                         RenderTextureClassCall(i, classes[i].form));
+  }
+  return text + R"(
+[noinline]
+void fetchTextureClass(uint index, uint textureIndex, uint word0, uint word1, uint word2,
+                       uint word3, uint word4, uint word5, uint texCoordX, uint texCoordY,
+                       uint offsetX, uint offsetY, float pixelX, float pixelY, uint gradientHX, uint gradientHY,
+                       uint gradientVX, uint gradientVY, uint registerLOD, out uint x, out uint y,
+                       out uint z, out uint w)
+{
+    x = 0u;
+    y = 0u;
+    z = 0u;
+    w = 0u;
+    switch (index)
+    {
+)" + cases +
+         "    default:\n        break;\n    }\n}\n";
+}
+
+/**
+ * Writes the block that calls `fetchTextureClass`. The function writes to scalar variables, because
+ * SPIR-V takes no component of a vector as an out parameter.
+ *
+ * @param selector The HLSL expression of the index of the class.
+ */
+inline std::string RenderTextureClassFetch(std::string_view selector,
+                                           const TextureClassArguments& arguments) {
   std::string text =
-      std::format("{{ uint classX = 0u, classY = 0u, classZ = 0u, classW = 0u; rexFetchClass{}({}",
-                  index, arguments.texture_index);
+      std::format("    {{\n        uint x, y, z, w;\n        fetchTextureClass({}, {}", selector,
+                  arguments.texture_index);
   const auto add = [&text](std::span<const std::string_view> values) {
     for (const std::string_view value : values) {
       text.append(", ").append(value);
     }
   };
-  for (size_t word = 0; word < arguments.words.size(); ++word) {
-    if (gpu::fetch::kTextureDataMasks[word] != 0) {
-      add({&arguments.words[word], 1});
-    }
-  }
+  add(arguments.words);
   add(arguments.coordinate);
-  if (form.has_computed_lod && form.has_register_gradients) {
-    add(arguments.gradients);
-  } else if (form.has_computed_lod) {
-    add(arguments.pixel);
-  }
-  if (form.has_register_lod) {
-    add({&arguments.register_lod, 1});
-  }
-  for (u32 component = 0; component < 4; ++component) {
-    if (form.result_mask & (1u << component)) {
-      text += std::format(", class{}", "XYZW"[component]);
-    }
-  }
-  return text + std::format("); {} = uint4(classX, classY, classZ, classW); }}", arguments.result);
-}
-
-/** Writes the functions `rexFetchClass0`, `rexFetchClass1` and the following ones of a list of
- * classes. */
-inline std::string RenderTextureClassFunctions(std::span<const TextureClass> classes) {
-  std::string text;
-  for (u32 i = 0; i < classes.size(); ++i) {
-    text += gpu::RenderTextureClassFunction(i, classes[i].words, classes[i].form);
-  }
-  return text;
-}
-
-/**
- * Writes a switch over the functions of a list of classes.
- *
- * @param selector The HLSL expression of the index of the class.
- */
-inline std::string RenderTextureClassSwitch(std::string_view selector,
-                                            std::span<const TextureClass> classes,
-                                            const TextureClassArguments& arguments) {
-  std::string text = std::format("    switch ({})\n    {{\n", selector);
-  for (u32 i = 0; i < classes.size(); ++i) {
-    text += std::format("    case {}u:\n        {}\n        break;\n", i,
-                        RenderTextureClassCall(i, classes[i].form, arguments));
-  }
-  return text + "    default:\n        break;\n    }\n";
+  add(arguments.offset);
+  add(arguments.pixel);
+  add(arguments.gradients);
+  return text + std::format(", {}, x, y, z, w);\n        {} = uint4(x, y, z, w);\n    }}\n",
+                            arguments.register_lod, arguments.result);
 }
 
 }  // namespace rex::test

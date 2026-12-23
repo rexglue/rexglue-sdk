@@ -9,11 +9,15 @@
  *              See LICENSE file in the project root for full license text.
  */
 
+#include <algorithm>
 #include <array>
 #include <format>
+#include <set>
 #include <utility>
 
+#include "shadergen/hlsl_texture_class.h"
 #include "shadergen/hlsl_translator.h"
+#include "xenos/shader/texture_fetch_field.h"
 
 namespace rex::gpu {
 
@@ -43,6 +47,11 @@ FetchForm GetFetchForm(xenos::FetchOpDimension dimension) {
       return {"Cube", 2, "TextureCubeDescriptorIndex", 3, ""};
   }
   return {};
+}
+
+/** The bits of a field of an instruction that counts steps of `1 / scale`. */
+u32 GetInstructionField(f32 value, f32 scale) {
+  return static_cast<u32>(static_cast<i32>(value * scale));
 }
 
 }  // namespace
@@ -189,6 +198,17 @@ void HLSLShaderTranslator::ProcessTextureFetchInstruction(
     }
   }
 
+  std::vector<u32> classes;
+  if (is_fetch && !is_tap && GetReadMask(instr.result) != 0) {
+    classes = CountClassFetch(instr, fetch_constant);
+  }
+  if (!classes.empty()) {
+    Line("#ifdef REX_TEXTURE_CLASSES");
+    EmitClassFetch(instr, {fetch_constant, resource, coordinate, gradients, quad_gradients},
+                   classes);
+    Line("#else");
+  }
+
   // Every pixel of the quad runs the derivatives, whatever its predicate is.
   if (!quad_gradients.empty()) {
     Line("{");
@@ -200,6 +220,9 @@ void HLSLShaderTranslator::ProcessTextureFetchInstruction(
   EndInstructionPredicate(instr.is_predicated);
   if (!quad_gradients.empty()) {
     CloseBlock();
+  }
+  if (!classes.empty()) {
+    Line("#endif");
   }
 
   if (instr.result.storage_target == InstructionStorageTarget::kRegister) {
@@ -222,19 +245,16 @@ std::string HLSLShaderTranslator::GetFetchArguments(const ParsedTextureFetchInst
                                                     const std::string& coordinate,
                                                     const std::string& gradients) {
   const auto& attributes = instr.attributes;
-  // The fields of the instruction as it holds them, in halves of a texel and in 16ths of a level.
-  const auto get_field = [](f32 value, f32 scale) {
-    return static_cast<u32>(static_cast<i32>(value * scale));
-  };
-  const u32 offset_x = get_field(attributes.offset_x, 2.0f);
-  const u32 offset_y = get_field(attributes.offset_y, 2.0f);
+  // The offsets are in halves of a texel and the LOD bias is in 16ths of a level.
+  const u32 offset_x = GetInstructionField(attributes.offset_x, 2.0f);
+  const u32 offset_y = GetInstructionField(attributes.offset_y, 2.0f);
   std::string offset = std::format("{}u", offset_x);
   std::string volume_filters;
   if (instr.dimension == xenos::FetchOpDimension::k2D) {
     offset = std::format("uint2({}u, {}u)", offset_x, offset_y);
   } else if (instr.dimension != xenos::FetchOpDimension::k1D) {
     offset = std::format("uint3({}u, {}u, {}u)", offset_x, offset_y,
-                         get_field(attributes.offset_z, 2.0f));
+                         GetInstructionField(attributes.offset_z, 2.0f));
   }
   if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
     volume_filters = std::format(", uint2({}u, {}u)", static_cast<u32>(attributes.vol_mag_filter),
@@ -247,7 +267,217 @@ std::string HLSLShaderTranslator::GetFetchArguments(const ParsedTextureFetchInst
       static_cast<u32>(attributes.min_filter), static_cast<u32>(attributes.mip_filter),
       static_cast<u32>(attributes.aniso_filter), volume_filters, attributes.use_computed_lod,
       gradients, attributes.use_register_lod, attributes.use_register_lod ? "tfetchLOD" : "0u",
-      get_field(attributes.lod_bias, 16.0f));
+      GetInstructionField(attributes.lod_bias, 16.0f));
+}
+
+bool HLSLShaderTranslator::IsClassFetch(const ParsedTextureFetchInstruction& instr) {
+  return instr.opcode == xenos::ucode::FetchOpcode::kTextureFetch &&
+         instr.dimension == xenos::FetchOpDimension::k2D;
+}
+
+TextureFetchForm HLSLShaderTranslator::GetClassFetchForm(
+    const ParsedTextureFetchInstruction& instr) {
+  const auto& attributes = instr.attributes;
+  TextureFetchForm form;
+  form.is_unnormalized = attributes.unnormalized_coordinates;
+  form.has_offset = attributes.offset_x != 0.0f || attributes.offset_y != 0.0f;
+  form.filters = {static_cast<u32>(attributes.mag_filter), static_cast<u32>(attributes.min_filter),
+                  static_cast<u32>(attributes.mip_filter),
+                  static_cast<u32>(attributes.aniso_filter)};
+  form.has_computed_lod = attributes.use_computed_lod;
+  form.has_register_lod = attributes.use_register_lod;
+  form.lod_bias = GetInstructionField(attributes.lod_bias, 16.0f);
+  return form;
+}
+
+bool HLSLShaderTranslator::AppliesToSlot(const xenos::TextureClassRule& texture_class,
+                                         u32 slot) const {
+  return (texture_class.shaders.empty() ||
+          std::ranges::find(texture_class.shaders, hash_) != texture_class.shaders.end()) &&
+         (texture_class.slots.empty() ||
+          std::ranges::find(texture_class.slots, slot) != texture_class.slots.end());
+}
+
+void HLSLShaderTranslator::SelectTextureClasses() {
+  if (layout_.texture_classes.empty()) {
+    return;
+  }
+  has_predicated_flow_ = HasPredicatedFlow();
+  std::map<u32, std::set<u32>> classes;
+  for (const Shader::TextureBinding& binding : GetCurrentShader().GetTextureBindings()) {
+    if (!IsClassFetch(binding.fetch_instr)) {
+      continue;
+    }
+    const TextureFetchForm form = GetClassFetchForm(binding.fetch_instr);
+    for (u32 i = 0; i < layout_.texture_classes.size(); ++i) {
+      const xenos::TextureClassRule& texture_class = layout_.texture_classes[i];
+      if (AppliesToSlot(texture_class, binding.fetch_constant) &&
+          HasTextureClassFunction(texture_class.words, form)) {
+        classes[binding.fetch_constant].insert(i);
+      }
+    }
+  }
+  for (const auto& [slot, indexes] : classes) {
+    std::vector<u32>& selected = slot_classes_[slot];
+    selected.assign(indexes.begin(), indexes.end());
+    selected.resize(std::min<size_t>(selected.size(), layout_.texture_class_limit));
+  }
+}
+
+bool HLSLShaderTranslator::HasPredicatedFlow() const {
+  using xenos::ucode::ControlFlowOpcode;
+  const Shader& shader = GetCurrentShader();
+  for (u32 pair = 0; pair < shader.GetCFPairIndexBound(); ++pair) {
+    std::array<xenos::ucode::ControlFlowInstruction, 2> instructions;
+    xenos::ucode::UnpackControlFlowInstructions(shader.GetUcodeData().data() + size_t{pair} * 3,
+                                                instructions.data());
+    for (const xenos::ucode::ControlFlowInstruction& instruction : instructions) {
+      switch (instruction.GetOpcode()) {
+        case ControlFlowOpcode::kCondExecPredEnd:
+          return true;
+        case ControlFlowOpcode::kLoopEnd:
+          if (instruction.loop_end.IsPredicatedBreak()) {
+            return true;
+          }
+          break;
+        case ControlFlowOpcode::kCondJmp:
+          if (!instruction.cond_jmp.IsUnconditional() && instruction.cond_jmp.IsPredicated()) {
+            return true;
+          }
+          break;
+        default:
+          break;
+      }
+    }
+  }
+  return false;
+}
+
+u32 HLSLShaderTranslator::GetReadMask(const InstructionResult& result) const {
+  const u32 live_mask = GetLiveMask(result);
+  u32 mask = 0;
+  for (u32 i = 0; i < 4; ++i) {
+    if ((live_mask & (1u << i)) && result.components[i] <= SwizzleSource::kW) {
+      mask |= 1u << static_cast<u32>(result.components[i]);
+    }
+  }
+  return mask;
+}
+
+std::vector<u32> HLSLShaderTranslator::CountClassFetch(const ParsedTextureFetchInstruction& instr,
+                                                       u32 slot) {
+  std::vector<u32> places;
+  if (layout_.texture_classes.empty() || !IsClassFetch(instr)) {
+    return places;
+  }
+  const TextureFetchForm form = GetClassFetchForm(instr);
+  const std::vector<u32>& selected = slot_classes_[slot];
+  for (u32 i = 0; i < layout_.texture_classes.size(); ++i) {
+    const xenos::TextureClassRule& texture_class = layout_.texture_classes[i];
+    if (!AppliesToSlot(texture_class, slot)) {
+      continue;
+    }
+    if (!HasTextureClassFunction(texture_class.words, form)) {
+      ++report_.texture_class_without_function[i];
+      continue;
+    }
+    const auto found = std::ranges::find(selected, i);
+    if (found == selected.end()) {
+      ++report_.texture_class_over_limit[i];
+      continue;
+    }
+    ++report_.texture_class[i];
+    places.push_back(static_cast<u32>(found - selected.begin()));
+  }
+  return places;
+}
+
+u32 HLSLShaderTranslator::AddClassFunction(const TextureClassFunction& function) {
+  const auto found = std::ranges::find(class_functions_, function);
+  const u32 index = static_cast<u32>(found - class_functions_.begin());
+  if (found == class_functions_.end()) {
+    class_functions_.push_back(function);
+  }
+  return index;
+}
+
+std::string HLSLShaderTranslator::GetClassTestName(u32 slot, u32 place) {
+  return std::format("slot{}Class{}", slot, place);
+}
+
+std::string HLSLShaderTranslator::GetClassWordName(u32 slot, size_t word) {
+  return std::format("slot{}Word{}", slot, word);
+}
+
+std::string HLSLShaderTranslator::GetClassTextureName(u32 slot) {
+  return std::format("slot{}Texture", slot);
+}
+
+std::string HLSLShaderTranslator::GetClassTest(u32 slot, u32 place) const {
+  const std::array<u32, 6>& words = layout_.texture_classes[slot_classes_.at(slot)[place]].words;
+  std::string test;
+  for (size_t word = 0; word < words.size(); ++word) {
+    if (fetch::kTextureClassMasks[word] != 0) {
+      test +=
+          std::format("{}({} & 0x{:08X}u) == 0x{:08X}u", test.empty() ? "" : " && ",
+                      GetClassWordName(slot, word), fetch::kTextureClassMasks[word], words[word]);
+    }
+  }
+  return std::format("bool {} = {};", GetClassTestName(slot, place), test);
+}
+
+void HLSLShaderTranslator::EmitClassFetch(const ParsedTextureFetchInstruction& instr,
+                                          const ClassFetch& fetch, std::span<const u32> classes) {
+  const auto& attributes = instr.attributes;
+  TextureFetchForm form = GetClassFetchForm(instr);
+  // The pixels of a quad share a derivative only where all of them run it.
+  const bool uses_quad = !fetch.quad_gradients.empty() && !instr.is_predicated &&
+                         !exec_is_predicated_ && !has_predicated_flow_;
+  form.has_register_gradients = form.has_computed_lod && !uses_quad;
+  form.result_mask = GetReadMask(instr.result);
+
+  Line("{");
+  ++indent_;
+  std::string gradients = "0u, 0u, 0u, 0u";
+  if (form.has_register_gradients) {
+    Line(fetch.quad_gradients.empty()
+             ? std::format("rexGradients fetchGradients = {};", fetch.gradients)
+             : fetch.quad_gradients);
+    gradients =
+        "fetchGradients.horizontal.x, fetchGradients.horizontal.y, fetchGradients.vertical.x, "
+        "fetchGradients.vertical.y";
+  }
+  const std::string_view pixel = uses_quad ? "iPos.x, iPos.y" : "0.0, 0.0";
+  BeginInstructionPredicate(instr.is_predicated, instr.predicate_condition);
+  Line(std::format("uint2 fetchCoord = asuint({});", fetch.coordinate));
+  Line("uint fetchX, fetchY, fetchZ, fetchW;");
+  const std::string_view register_lod = form.has_register_lod ? "tfetchLOD" : "0u";
+
+  class_resources_[fetch.slot] = fetch.resource;
+  const std::string resource = GetClassTextureName(fetch.slot);
+  std::string class_number;
+  for (const u32 place : classes) {
+    class_tests_.insert({fetch.slot, place});
+    const u32 function = AddClassFunction(
+        {layout_.texture_classes[slot_classes_.at(fetch.slot)[place]].words, form});
+    class_number += std::format("{} ? {}u : ", GetClassTestName(fetch.slot, place), function + 1);
+  }
+  std::string words;
+  for (size_t word = 0; word < fetch::kTextureClassMasks.size(); ++word) {
+    words += GetClassWordName(fetch.slot, word) + ", ";
+  }
+  Line(std::format(
+      "rexFetchByClass({}0u, {}, {}fetchCoord.x, fetchCoord.y, {}u, {}u, {}u, {}u, {}u, {}u, {}u, "
+      "{}u, {}u, {}, {}, {}u, {}, {}u, fetchX, fetchY, fetchZ, fetchW);",
+      class_number, resource, words, static_cast<u32>(form.is_unnormalized),
+      GetInstructionField(attributes.offset_x, 2.0f),
+      GetInstructionField(attributes.offset_y, 2.0f), form.filters[0], form.filters[1],
+      form.filters[2], form.filters[3], static_cast<u32>(form.has_computed_lod),
+      static_cast<u32>(uses_quad), pixel, gradients, static_cast<u32>(form.has_register_lod),
+      register_lod, form.lod_bias));
+  StoreResult(instr.result, "asfloat(uint4(fetchX, fetchY, fetchZ, fetchW))");
+  EndInstructionPredicate(instr.is_predicated);
+  CloseBlock();
 }
 
 void HLSLShaderTranslator::EmitTextureGradients(const ParsedTextureFetchInstruction& instr) {

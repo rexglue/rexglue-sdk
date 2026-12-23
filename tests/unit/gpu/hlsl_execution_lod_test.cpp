@@ -1208,7 +1208,8 @@ constexpr rex::test::TextureClassArguments kVertexClassArguments = {
     "third.x",
     {"first.x", "first.y", "first.z", "first.w", "second.x", "second.y"},
     {"second.z", "second.w"},
-    {},
+    {"offset.x", "offset.y"},
+    {"0.0", "0.0"},
     {"gradients.x", "gradients.y", "gradients.z", "gradients.w"},
     "third.z",
     "result"};
@@ -1216,7 +1217,7 @@ constexpr rex::test::TextureClassArguments kVertexClassArguments = {
 /** The instruction of a fetch with the gradients of registers. */
 rex::gpu::TextureFetchForm GetFetchForm(const LODFetch& item) {
   return {item.is_unnormalized,
-          {item.offset[0], item.offset[1]},
+          item.offset[0] != 0 || item.offset[1] != 0,
           item.filters,
           item.has_computed_lod,
           true,
@@ -1225,31 +1226,30 @@ rex::gpu::TextureFetchForm GetFetchForm(const LODFetch& item) {
 }
 
 /** The numbers that are equal for two fetches of one class function. */
-std::array<u32, 16> GetClassKey(const LODFetch& item) {
-  std::array<u32, 16> key = {};
+std::array<u32, 15> GetClassKey(const LODFetch& item) {
+  std::array<u32, 15> key = {};
   for (size_t word = 0; word < item.constant.size(); ++word) {
     key[word] = item.constant[word] & fetch::kTextureClassMasks[word];
   }
   std::copy_n(item.filters.begin(), 4, key.begin() + 6);
-  key[10] = item.offset[0];
-  key[11] = item.offset[1];
-  key[12] = item.lod_bias;
-  key[13] = static_cast<u32>(item.is_unnormalized);
-  key[14] = static_cast<u32>(item.has_computed_lod);
-  key[15] = static_cast<u32>(item.has_register_lod);
+  key[10] = static_cast<u32>(item.offset[0] != 0 || item.offset[1] != 0);
+  key[11] = item.lod_bias;
+  key[12] = static_cast<u32>(item.is_unnormalized);
+  key[13] = static_cast<u32>(item.has_computed_lod);
+  key[14] = static_cast<u32>(item.has_register_lod);
   return key;
 }
 
 /** Runs the class functions of one shader and the general function for the fetches of each. */
 void CheckClassShader(HLSLDevice& device, HLSLCompiler& compiler,
                       std::span<const HLSLTexture> textures,
-                      std::span<const rex::test::TextureClass> classes,
+                      std::span<const rex::gpu::TextureClassFunction> classes,
                       std::span<const std::pair<u32, LODFetch>> items) {
   const std::string text =
       "#include \"rexglue_shader.hlsli\"\n#include \"stage_constants.hlsli\"\n" +
       rex::test::RenderTextureClassFunctions(classes) + kClassShaderStart +
-      rex::test::RenderTextureClassSwitch(std::format("(marks >> {}u) & 0xFFu", kClassIndexShift),
-                                          classes, kVertexClassArguments) +
+      rex::test::RenderTextureClassFetch(std::format("(marks >> {}u) & 0xFFu", kClassIndexShift),
+                                         kVertexClassArguments) +
       kClassShaderEnd;
   const std::vector<u8> shader = compiler.Compile(text, ShaderContainerType::kVertex);
   HLSLRun run;
@@ -1296,7 +1296,7 @@ void CheckClassShader(HLSLDevice& device, HLSLCompiler& compiler,
 void CheckClassFunctions(const FetchBatch& batch, size_t fetch_count, size_t part = 0,
                          size_t part_count = 1) {
   constexpr size_t kFunctionsPerShader = 16;
-  std::map<std::array<u32, 16>, std::vector<LODFetch>> by_class;
+  std::map<std::array<u32, 15>, std::vector<LODFetch>> by_class;
   size_t count = 0;
   for (const LODFetch& item : batch.fetches) {
     if (!item.is_weights && !item.is_3d &&
@@ -1314,7 +1314,7 @@ void CheckClassFunctions(const FetchBatch& batch, size_t fetch_count, size_t par
   HLSLCompiler compiler(layout);
   auto next = by_class.begin();
   while (next != by_class.end()) {
-    std::vector<rex::test::TextureClass> classes;
+    std::vector<rex::gpu::TextureClassFunction> classes;
     std::vector<std::pair<u32, LODFetch>> items;
     for (; next != by_class.end() && classes.size() < kFunctionsPerShader; ++next) {
       for (const LODFetch& item : next->second) {

@@ -26,6 +26,7 @@ Every key is optional. A key that is missing keeps its reference value, and a ke
 | `pixel_position_expression` | see `shadergen layout` | The `float4` expression for the register the shader header names for the pixel position. `iPos` and `iFace` are the position and front face inputs. |
 | `shared_push_member`, `shared_block_name`, `shared_cbuffer_register` | `SharedConstants`, `SharedConstants`, `b2, space4` | Where the constants shared by both stages live, which is the push constant member on Vulkan and the block name and register on Direct3D 12. |
 | `descriptor_table_bytes` | `64` | The size in bytes of one table of texture or sampler indexes in the shared block, a multiple of 16 of at least 16. Each fetch constant has one index of 4 bytes in each table. |
+| `texture_class_limit` | `4` | The highest number of [texture classes](#texture-classes) that one fetch constant of one shader gets functions for. |
 
 The float constants of each stage use a table of three keys:
 
@@ -386,6 +387,7 @@ The command checks every rule to catch a wrong hash or register:
 - A rule that lists a shader of the run and rewrites nothing in it is an error, unless the rule sets `allow_unused`.
 - On a folder, a rule that matched nothing in the whole run is marked `unused` in the summary, and the command exits with an error. A rule that is meant to match nothing in some runs sets `allow_unused = true`.
 - A compare rule that meets more than eight fetches in one shader is an error, with or without `allow_unused`.
+- A `[[texture_class]]` that no fetch of the run can use is unused. It is an error when it lists a shader that fetches no 2D texture from its slots. A fetch that has no function for the class or is past the limit counts as a use.
 - A `[[vertex_input_override]]` that lists an input its shader never fetches is an error, and on a folder so is one whose hash no file holds.
 - On a folder, an entry of a `[[vertex_input]]` table in the layout file that no shader of the run fetches is an error.
 - The summary prints one line for each rule with the number of shaders it applied to and the number of rewrites it made, as in the example above.
@@ -393,6 +395,49 @@ The command checks every rule to catch a wrong hash or register:
 The command prints one `error:` line for each problem and then fails, and a run with a refused shader prints the rule errors too. `shadergen hlsl` writes each HLSL file as it translates the shader. `shadergen build` and codegen write the cache files only when no shader is refused, every check passes and every shader compiles.
 
 The hashes and registers a rule needs come from `shadergen info` and `shadergen disasm`. `info` prints the hash of every shader and each float literal with its value and its 32 bit pattern in hexadecimal, four floats to a register in the order x, y, z, w from the first register of the entry.
+
+## Texture Classes
+
+A texture fetch reads its format, filters and clamp modes from the fetch constant while the shader runs. A `[[texture_class]]` table adds a function for one set of these properties to the shaders. A texture with the properties is fetched with that function, which takes fewer instructions. Every other texture uses the general function. The results are the same bit for bit.
+
+```toml
+texture_class_limit = 4
+
+[[texture_class]]
+words = [0x0, 0x6, 0x0, 0x00A80D10, 0x0, 0x200]
+slots = [0, 3]
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `words` | required | The six words of a fetch constant with the class bits alone. Every other bit is 0. |
+| `shaders` | every shader | The hashes of the shaders the class applies to, as for `[[compare_fetch]]`. |
+| `slots` | every fetch constant | The fetch constants the class applies to, from 0 to 31. |
+| `allow_unused` | `false` | Accepts a run in which no shader fetches a 2D texture from a slot of the class. |
+
+To get the words of a class, read the fetch constant of a texture in the running title and combine each word with its class bits:
+
+| Word | Class bits |
+|---|---|
+| 0 | `0x0007FFFC` |
+| 1 | `0x0000043F` |
+| 2 | `0x00000000` |
+| 3 | `0x8FF81FFF` |
+| 4 | `0x00000C03` |
+| 5 | `0x000007F8` |
+
+Every other bit, such as the ones of the addresses, the pitch, the size, the exponent bias, the LOD bias, the mip limits, the gradient bias and the border color, is not part of a class. A word with such a bit is an error, and so are two tables with the same words that share a shader and a slot.
+
+A class has a function for a 2D fetch when all of these hold:
+
+- the format is `8_8_8_8`
+- the texture has no layers
+- the magnification and the minification filter are linear
+- the anisotropy filter is off
+
+The filters come from the instruction when it sets them, and from the class otherwise. A fetch without a function for the class uses the general function, and the summary of the run counts it. Fetches that a [compare rule](#compare-fetch) replaces use no class.
+
+A shader compares the classes of a fetch constant in the order of the file. Each class makes the shader larger and its compile longer. `texture_class_limit` is the highest number of classes with a function that one fetch constant of one shader compares. The summary counts the fetches past the limit.
 
 ## Names the Header Provides
 
@@ -434,6 +479,8 @@ A shader with texture instructions relies on these names too:
 - `getCompTexLOD1D`, `getCompTexLOD2D`, `getCompTexLOD3D` and `getCompTexLODCube`.
 - `getGradients`.
 - The type `rexGradients`, which holds the gradients for a [texture LOD](#texture-lod), and the functions `rexGetQuadGradients` and `rexMakeGradients`, which return one.
+
+A header that defines the macro `REX_TEXTURE_CLASSES` and the function `rexFetchAnyClass`, as the reference header does, turns the [texture classes](#texture-classes) on. With a header without the macro every fetch calls `tfetch2D`.
 
 The 3D functions read stacked and 3D textures. A fetch whose instruction and fetch constant have different dimensions returns 0. The texture functions sample with integer steps, and no host sampler takes part. [Host Textures](host-textures.md) documents the views they read.
 

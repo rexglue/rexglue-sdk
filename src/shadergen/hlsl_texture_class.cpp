@@ -2,8 +2,10 @@
 
 #include <array>
 #include <format>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <rex/assert.h>
 #include <rex/types.h>
@@ -33,6 +35,9 @@ constexpr u32 kBaseMapFilter = static_cast<u32>(xenos::TextureFilter::kBaseMap);
 
 constexpr std::array<std::string_view, 6> kWordNames = {"word0", "word1", "word2",
                                                         "word3", "word4", "word5"};
+
+/** The names of the parameters with the offset of the instruction. */
+constexpr std::array<std::string_view, 2> kOffsetNames = {"offsetX", "offsetY"};
 
 /** The names of the parameters that take the result. */
 constexpr std::array<std::string_view, 4> kResultNames = {"x", "y", "z", "w"};
@@ -231,8 +236,9 @@ class ClassFunction {
       const Value& clamp_mode = fields_.clamp_modes[axis];
       const Value size =
           fetch::TextureLODCodeEmitter<Emitter>(e_).LevelSize(fields_.sizes[axis], level.mip);
-      const auto coordinate = fetch::EmitLevelCoordinate(
-          e_, coordinates_[axis], e_.Constant(form_.offset[axis]), size, clamp_mode);
+      const Value offset = form_.has_offset ? Value(kOffsetNames[axis]) : zero;
+      const auto coordinate =
+          fetch::EmitLevelCoordinate(e_, coordinates_[axis], offset, size, clamp_mode);
       taps[axis] = fetch::EmitLinearAxisTaps(e_, coordinate, size, clamp_mode, fields_.border_size);
     }
     const auto texels = fetch::EmitBilinearTexels(
@@ -295,6 +301,43 @@ class ClassFunction {
   std::array<fetch::AxisCoordinate<Emitter>, 2> coordinates_;
 };
 
+/** A parameter of the function of a class. */
+struct Parameter {
+  std::string_view type;
+  std::string_view name;
+};
+
+std::vector<Parameter> GetParameters(const TextureFetchForm& form) {
+  std::vector<Parameter> parameters = {{"uint", "textureIndex"}};
+  for (size_t word = 0; word < kWordNames.size(); ++word) {
+    if (fetch::kTextureDataMasks[word] != 0) {
+      parameters.push_back({"uint", kWordNames[word]});
+    }
+  }
+  parameters.insert(parameters.end(), {{"uint", "texCoordX"}, {"uint", "texCoordY"}});
+  if (form.has_offset) {
+    for (const std::string_view name : kOffsetNames) {
+      parameters.push_back({"uint", name});
+    }
+  }
+  if (form.has_computed_lod && form.has_register_gradients) {
+    for (const std::string_view name : {"gradientHX", "gradientHY", "gradientVX", "gradientVY"}) {
+      parameters.push_back({"uint", name});
+    }
+  } else if (form.has_computed_lod) {
+    parameters.insert(parameters.end(), {{"float", "pixelX"}, {"float", "pixelY"}});
+  }
+  if (form.has_register_lod) {
+    parameters.push_back({"uint", "registerLOD"});
+  }
+  for (size_t component = 0; component < kResultNames.size(); ++component) {
+    if (form.result_mask & (1u << component)) {
+      parameters.push_back({"out uint", kResultNames[component]});
+    }
+  }
+  return parameters;
+}
+
 }  // namespace
 
 bool IsLODForMipLevels(const std::array<u32, 6>& words, const std::array<u32, 4>& filters,
@@ -328,33 +371,56 @@ bool HasTextureClassFunction(const std::array<u32, 6>& words, const TextureFetch
 std::string RenderTextureClassFunction(u32 index, const std::array<u32, 6>& words,
                                        const TextureFetchForm& form) {
   REX_ASSERT(HasTextureClassFunction(words, form));
-  std::string parameters = "uint textureIndex";
-  for (size_t word = 0; word < words.size(); ++word) {
-    if (fetch::kTextureDataMasks[word] != 0) {
-      parameters += std::format(", uint {}", kWordNames[word]);
-    }
-  }
-  parameters += ", uint texCoordX, uint texCoordY";
-  if (form.has_computed_lod) {
-    parameters += form.has_register_gradients
-                      ? ", uint gradientHX, uint gradientHY, uint gradientVX, uint gradientVY"
-                      : ", float pixelX, float pixelY";
-  }
-  if (form.has_register_lod) {
-    parameters += ", uint registerLOD";
-  }
-  for (size_t component = 0; component < 4; ++component) {
-    if (form.result_mask & (1u << component)) {
-      parameters += std::format(", out uint {}", kResultNames[component]);
-    }
+  std::string parameters;
+  for (const Parameter& parameter : GetParameters(form)) {
+    parameters +=
+        std::format("{}{} {}", parameters.empty() ? "" : ", ", parameter.type, parameter.name);
   }
   return std::format(
-      "\n[noinline]\n"
-      "void rexFetchClass{}({})\n"
+      "\nvoid rexFetchClass{}({})\n"
       "{{\n"
       "{}"
       "}}\n",
       index, parameters, ClassFunction(words, form).Render());
+}
+
+std::string RenderTextureClassSwitch(std::span<const TextureClassFunction> functions) {
+  std::string cases;
+  for (size_t i = 0; i < functions.size(); ++i) {
+    std::string arguments;
+    for (const Parameter& parameter : GetParameters(functions[i].form)) {
+      arguments += std::format("{}{}", arguments.empty() ? "" : ", ", parameter.name);
+    }
+    cases +=
+        std::format("\tcase {}u:\n\t\trexFetchClass{}({});\n\t\tbreak;\n", i + 1, i, arguments);
+  }
+  // The first line creates the texture handle in the entry block. The software Direct3D 12 renderer
+  // removes the device when it is created inside a condition and the call is under a predicate.
+  return std::format(
+      "\n[noinline]\n"
+      "void rexFetchByClass(uint classNumber, uint textureIndex, uint word0, uint word1, uint "
+      "word2, uint word3, uint word4, uint word5, uint texCoordX, uint texCoordY, uint "
+      "unnormalized, uint offsetX, uint offsetY, uint magFilter, uint minFilter, uint mipFilter, "
+      "uint anisoFilter, uint computedLOD, uint usesQuadGradients, float pixelX, float pixelY, "
+      "uint gradientHX, uint gradientHY, uint gradientVX, uint gradientVY, uint usesRegisterLOD, "
+      "uint registerLOD, uint instructionBias, out uint x, out uint y, out uint z, out uint w)\n"
+      "{{\n"
+      "\tw = rexGetLevelCount(0u, textureIndex);\n"
+      "\tx = 0u;\n"
+      "\ty = 0u;\n"
+      "\tz = 0u;\n"
+      "\tswitch (classNumber)\n"
+      "\t{{\n"
+      "{}"
+      "\tdefault:\n"
+      "\t\trexFetchAnyClass(textureIndex, word0, word1, word2, word3, word4, word5, texCoordX, "
+      "texCoordY, unnormalized, offsetX, offsetY, magFilter, minFilter, mipFilter, anisoFilter, "
+      "computedLOD, usesQuadGradients, pixelX, pixelY, gradientHX, gradientHY, gradientVX, "
+      "gradientVY, usesRegisterLOD, registerLOD, instructionBias, x, y, z, w);\n"
+      "\t\tbreak;\n"
+      "\t}}\n"
+      "}}\n",
+      cases);
 }
 
 }  // namespace rex::gpu

@@ -522,12 +522,18 @@ struct RuleCount {
   u32 rewrites = 0;
   /** Fetches the rule left as they were because a limit was reached. */
   u32 skipped = 0;
+  /** Fetches of a texture class that has no function for them. */
+  u32 without_function = 0;
+  /** Fetches of a texture class past the limit of their slot. */
+  u32 over_limit = 0;
 
   void Add(u32 count) {
     shaders += count ? 1 : 0;
     rewrites += count;
   }
-  [[nodiscard]] bool IsUnused() const { return rewrites == 0; }
+  [[nodiscard]] bool IsUnused() const {
+    return rewrites == 0 && without_function == 0 && over_limit == 0;
+  }
 };
 
 /** What the hlsl verb wrote and what it refused. */
@@ -544,6 +550,8 @@ struct HLSLSummary {
   std::vector<RuleCount> compare_fetch;
   /** One entry for each `literal_rule` of the layout. */
   std::vector<RuleCount> literal_rules;
+  /** One entry for each `texture_class` of the layout. */
+  std::vector<RuleCount> texture_classes;
   /** The hashes of every shader the run parsed. */
   std::set<u64> hashes;
   /** The vertex elements of every shader the run parsed, by hash, as keys from GetElementKey. */
@@ -554,7 +562,7 @@ struct HLSLSummary {
   /** Lines of an error for each rule without `allow_unused` that rewrote nothing in the run. */
   [[nodiscard]] std::vector<std::string> GetUnusedRules() const {
     std::vector<std::string> lines;
-    for (const auto* group : {&compare_fetch, &literal_rules}) {
+    for (const auto* group : {&compare_fetch, &literal_rules, &texture_classes}) {
       for (const RuleCount& rule : *group) {
         if (rule.IsUnused() && !rule.allow_unused) {
           lines.push_back(std::format(
@@ -571,7 +579,7 @@ struct HLSLSummary {
    * an error. */
   [[nodiscard]] std::vector<std::string> GetUnknownShaders() const {
     std::vector<std::string> lines;
-    for (const auto* group : {&compare_fetch, &literal_rules}) {
+    for (const auto* group : {&compare_fetch, &literal_rules, &texture_classes}) {
       for (const RuleCount& rule : *group) {
         if (rule.allow_unused) {
           continue;
@@ -661,6 +669,13 @@ void PrintRuleCount(std::string& text, const RuleCount& rule) {
         "were\n",
         rule.skipped, rex::gpu::HLSLShaderTranslator::kMaxCompareTaps);
   }
+  if (rule.without_function) {
+    text += std::format("    {} fetches have no function for this class\n", rule.without_function);
+  }
+  if (rule.over_limit) {
+    text += std::format("    {} fetches are past the texture_class_limit of their slot\n",
+                        rule.over_limit);
+  }
 }
 
 void PrintHLSLSummary(const HLSLSummary& summary, const ShaderRunPrinter& print) {
@@ -676,6 +691,9 @@ void PrintHLSLSummary(const HLSLSummary& summary, const ShaderRunPrinter& print)
     PrintRuleCount(text, rule);
   }
   for (const RuleCount& rule : summary.literal_rules) {
+    PrintRuleCount(text, rule);
+  }
+  for (const RuleCount& rule : summary.texture_classes) {
     PrintRuleCount(text, rule);
   }
   print(text);
@@ -750,6 +768,16 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
                               literal.register_index, "xyzw"[literal.component & 3]);
       rule.listed = literal.shaders;
       rule.allow_unused = literal.allow_unused;
+    }
+    for (size_t i = 0; i < layout.texture_classes.size(); ++i) {
+      const rex::xenos::TextureClassRule& texture_class = layout.texture_classes[i];
+      RuleCount& rule = hlsl_summary.texture_classes.emplace_back();
+      rule.position = std::format("[[texture_class]] number {}", i + 1);
+      const std::array<u32, 6>& words = texture_class.words;
+      rule.name = std::format("{} (words {:08X} {:08X} {:08X} {:08X} {:08X} {:08X})", rule.position,
+                              words[0], words[1], words[2], words[3], words[4], words[5]);
+      rule.listed = texture_class.shaders;
+      rule.allow_unused = texture_class.allow_unused;
     }
     std::error_code error;
     fs::create_directories(output, error);
@@ -873,6 +901,20 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
           if (!report.literal_rule[i] && !rule.allow_unused && ListsShader(rule, container)) {
             hlsl_summary.shader_errors.push_back(
                 std::format("{}: the rule rewrote nothing in the shader {}", rule.position, hash));
+          }
+        }
+        for (size_t i = 0; i < hlsl_summary.texture_classes.size(); ++i) {
+          RuleCount& rule = hlsl_summary.texture_classes[i];
+          const u32 without_function = report.texture_class_without_function[i];
+          const u32 over_limit = report.texture_class_over_limit[i];
+          rule.Add(report.texture_class[i]);
+          rule.without_function += without_function;
+          rule.over_limit += over_limit;
+          if (!report.texture_class[i] && !without_function && !over_limit && !rule.allow_unused &&
+              ListsShader(rule, container)) {
+            hlsl_summary.shader_errors.push_back(
+                std::format("{}: the shader {} fetches no 2D texture from a slot of the class",
+                            rule.position, hash));
           }
         }
       }

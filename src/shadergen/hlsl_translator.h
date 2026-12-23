@@ -17,14 +17,17 @@
 #include <cstddef>
 #include <map>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <rex/result.h>
 #include <rex/types.h>
 
 #include "xenos/shader/shader.h"
+#include "shadergen/hlsl_texture_class.h"
 #include "shadergen/shader_binding_layout.h"
 #include "xenos/shader/shader_container.h"
 #include "xenos/shader/translator.h"
@@ -36,7 +39,7 @@ namespace rex::gpu {
  * of the stamp of a manifest build, which builds the shader cache again when the stamp holds
  * another number. A change to the emitted text or to the reference header raises it.
  */
-inline constexpr u32 kHLSLTranslatorRevision = 10;
+inline constexpr u32 kHLSLTranslatorRevision = 11;
 
 /**
  * Translates a compiled shader to HLSL text for DXC. The translator knows what the shader does and
@@ -75,6 +78,9 @@ inline constexpr u32 kHLSLTranslatorRevision = 10;
  *   data dimension of the fetch constant is not 3D.
  * - The type `rexGradients` and the functions `rexGetQuadGradients`, which takes the coordinate and
  *   the position of a pixel, and `rexMakeGradients`, which takes the gradient registers.
+ * - For the texture classes of a layout, the macro `REX_TEXTURE_CLASSES` and the function
+ *   `rexFetchAnyClass`, which gives the bits of `tfetch2D`. A header without the macro gets the
+ *   calls of a layout without classes.
  * - The functions `rexMul`, `rexMax`, `rexMin`, `rexReduceFloatPrecision`, `rexLogc`,
  *   `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc`, `rexRsqf` and `rexAddress`, and `rexAddBits`,
  *   `rexMulBits`, `rexMadBits`, `rexFrcBits`, `rexDot2Bits`, `rexDot3Bits`, `rexDot4Bits`,
@@ -117,6 +123,15 @@ inline constexpr u32 kHLSLTranslatorRevision = 10;
  * gradients of 0 or the gradient registers. The LOD and the gradient registers are the locals
  * `tfetchLOD`, `tfetchGradientH` and `tfetchGradientV`, which hold float bits.
  *
+ * A layout with texture classes adds a function of RenderTextureClassFunction to the file for each
+ * class, instruction form and set of read components of its 2D fetches, and the function
+ * `rexFetchByClass` that selects one of them by its number. The shader compares the class of each
+ * slot once, on locals that hold the fetch constant, and a fetch calls `rexFetchByClass` with the
+ * number of the function of the class that matches, or with 0 for `rexFetchAnyClass`. The function
+ * computes the gradients of the quad where every pixel of the quad runs the fetch. Where a
+ * predicate can differ between the pixels, the shader computes the gradients before the predicate
+ * of the instruction and passes them. A fetch that a compare rule takes has no class.
+ *
  * The translation refuses a shader that uses memory export, call or return, dynamic
  * register indexing, a write to the edge flag or the kill vertex export, a vertex fetch whose
  * index is not component x of register 0 or that can follow a write to that component, a vertex
@@ -150,6 +165,12 @@ class HLSLShaderTranslator final : public ShaderTranslator {
     std::vector<u32> compare_fetch_skipped;
     /** For each `literal_rule`, the literal components it rewrote. */
     std::vector<u32> literal_rule;
+    /** For each texture class, the fetches that call its function. */
+    std::vector<u32> texture_class;
+    /** For each texture class, the fetches left to other classes because it has no function. */
+    std::vector<u32> texture_class_without_function;
+    /** For each texture class, the fetches left to other classes by `texture_class_limit`. */
+    std::vector<u32> texture_class_over_limit;
   };
 
   /** The name of the shared constant a vertex shader reads for the half pixel offset. */
@@ -265,6 +286,18 @@ class HLSLShaderTranslator final : public ShaderTranslator {
     std::string texture;
     /** The condition the fetch ran under. A compare under the same condition can use the tap. */
     ExecCondition condition;
+  };
+
+  /** What a fetch passes to the functions of the texture classes, as HLSL expressions. */
+  struct ClassFetch {
+    u32 slot = 0;
+    /** The descriptor index of the texture. */
+    std::string resource;
+    std::string coordinate;
+    /** The `rexGradients` of the fetch. */
+    std::string gradients;
+    /** The declaration of the gradients of the quad, or empty for a fetch without them. */
+    std::string quad_gradients;
   };
 
   /** A vertex input the shader reads. */
@@ -425,6 +458,39 @@ class HLSLShaderTranslator final : public ShaderTranslator {
                                               const std::string& fetch,
                                               const std::string& coordinate,
                                               const std::string& gradients);
+  /** True for a fetch of a 2D texture, which the texture classes apply to. */
+  [[nodiscard]] static bool IsClassFetch(const ParsedTextureFetchInstruction& instr);
+  /** The parts of a fetch that the function of a texture class holds as literals. */
+  [[nodiscard]] static TextureFetchForm GetClassFetchForm(
+      const ParsedTextureFetchInstruction& instr);
+  /** True when a texture class of the layout applies to a slot of this shader. */
+  [[nodiscard]] bool AppliesToSlot(const xenos::TextureClassRule& texture_class, u32 slot) const;
+  /** Selects the texture classes of each slot, in the order of the layout up to its limit. */
+  void SelectTextureClasses();
+  /** True when a predicate can end or skip a part of the shader for some pixels of a quad. */
+  [[nodiscard]] bool HasPredicatedFlow() const;
+  /** The components of a fetched value that its live results take. */
+  [[nodiscard]] u32 GetReadMask(const InstructionResult& result) const;
+  /** Counts a fetch for the classes of its slot and returns the places of those it calls. */
+  [[nodiscard]] std::vector<u32> CountClassFetch(const ParsedTextureFetchInstruction& instr,
+                                                 u32 slot);
+  /** Returns the number of the function of a class and a form, which it adds when it is new. */
+  [[nodiscard]] u32 AddClassFunction(const TextureClassFunction& function);
+  /**
+   * Emits a fetch as a call of `rexFetchByClass`.
+   *
+   * @param classes The result of CountClassFetch.
+   */
+  void EmitClassFetch(const ParsedTextureFetchInstruction& instr, const ClassFetch& fetch,
+                      std::span<const u32> classes);
+  /** The name of the bool that is true for a texture of a class. */
+  [[nodiscard]] static std::string GetClassTestName(u32 slot, u32 place);
+  /** The name of the local that holds a dword of the fetch constant of a slot. */
+  [[nodiscard]] static std::string GetClassWordName(u32 slot, size_t word);
+  /** The name of the local that holds the descriptor index of the texture of a slot. */
+  [[nodiscard]] static std::string GetClassTextureName(u32 slot);
+  /** The statement that compares the class of a slot. */
+  [[nodiscard]] std::string GetClassTest(u32 slot, u32 place) const;
   /** Emits a getGradients. */
   void EmitTextureGradients(const ParsedTextureFetchInstruction& instr);
 
@@ -529,6 +595,15 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   /** For each literal rule, the literal components it rewrote, as register times four plus index.
    */
   std::vector<std::set<u32>> literal_rewritten_;
+  /** For each slot, the indexes of the texture classes that its fetches compare. */
+  std::map<u32, std::vector<u32>> slot_classes_;
+  /** The slots and the places in slot_classes_ of the classes that a fetch calls. */
+  std::set<std::pair<u32, u32>> class_tests_;
+  /** The descriptor index of the texture of each slot in class_tests_. */
+  std::map<u32, std::string> class_resources_;
+  std::vector<TextureClassFunction> class_functions_;
+  /** The result of HasPredicatedFlow for a shader with texture classes. */
+  bool has_predicated_flow_ = false;
   bool uses_register_lod_ = false;
   bool uses_register_gradients_ = false;
   /** The shader calls a function of the texture file of the reference header. */

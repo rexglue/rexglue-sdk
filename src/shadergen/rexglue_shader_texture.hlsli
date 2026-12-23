@@ -24,6 +24,32 @@ float4 tfetch2D(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, flo
     return rexFetch2D(textureIndex, fetch, texCoord, isUnnormalized, offset, filters, hasComputedLOD, gradients.horizontal.xy, gradients.vertical.xy, hasRegisterLOD, registerLOD, instructionBias);
 }
 
+// The function rexFetchByClass of a shader with texture classes runs these steps for a texture that
+// no class matches. The bits of the result are the ones of tfetch2D. With usesQuadGradients, which
+// only a pixel shader sets, the gradients are the ones of the coordinate between the pixels of the
+// quad, and every pixel of the quad runs the steps.
+#define REX_TEXTURE_CLASSES
+
+void rexFetchAnyClass(uint textureIndex, uint word0, uint word1, uint word2, uint word3, uint word4, uint word5, uint texCoordX, uint texCoordY, uint unnormalized, uint offsetX, uint offsetY, uint magFilter, uint minFilter, uint mipFilter, uint anisoFilter, uint computedLOD, uint usesQuadGradients, float pixelX, float pixelY, uint gradientHX, uint gradientHY, uint gradientVX, uint gradientVY, uint usesRegisterLOD, uint registerLOD, uint instructionBias, out uint x, out uint y, out uint z, out uint w)
+{
+    rexGradients gradients = rexMakeGradients(uint3(gradientHX, gradientHY, 0u), uint3(gradientVX, gradientVY, 0u));
+#if __SHADER_TARGET_STAGE == __SHADER_STAGE_PIXEL
+    if (usesQuadGradients != 0u)
+    {
+        gradients = rexGetQuadGradients(uint3(texCoordX, texCoordY, 0u), float2(pixelX, pixelY), false);
+    }
+#endif
+    uint4 result = uint4(0u, 0u, 0u, 0u);
+    if (rexGetTextureDimension(rexMakeTextureFetch(word0, word1, word2, word3, word4, word5)) == 1u)
+    {
+        result = rexGetFetchBits(0u, textureIndex, word0, word1, word2, word3, word4, word5, texCoordX, texCoordY, 0u, unnormalized, offsetX, offsetY, 0u, magFilter, minFilter, mipFilter, anisoFilter, 0u, 0u, computedLOD, gradients.horizontal.x, gradients.horizontal.y, 0u, gradients.vertical.x, gradients.vertical.y, 0u, usesRegisterLOD, registerLOD, instructionBias);
+    }
+    x = result.x;
+    y = result.y;
+    z = result.z;
+    w = result.w;
+}
+
 float4 tfetch3D(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, float3 texCoord, bool isUnnormalized, uint3 offset, uint4 filters, uint2 volumeFilters, bool hasComputedLOD, rexGradients gradients, bool hasRegisterLOD, uint registerLOD, uint instructionBias)
 {
     if (rexGetTextureDimension(fetch) != 1u && rexGetTextureDimension(fetch) != 2u)

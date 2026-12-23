@@ -11,6 +11,7 @@
 #include "shadergen_layout.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <charconv>
 #include <format>
@@ -23,6 +24,8 @@
 #include <vector>
 
 #include <toml++/toml.hpp>
+
+#include "xenos/shader/texture_fetch_field.h"
 
 namespace rexglue::cli {
 
@@ -43,6 +46,7 @@ using rex::xenos::ShaderBindingLayout;
 using rex::xenos::ShaderUsage;
 using rex::xenos::SharedConstant;
 using rex::xenos::StageConstantBlock;
+using rex::xenos::TextureClassRule;
 using rex::xenos::VertexInputBinding;
 using rex::xenos::VertexInputOverride;
 
@@ -155,6 +159,21 @@ const SubKeys& GetLiteralRuleKeys() {
       {"component", "The component of the register, x, y, z or w."},
       {"expression", "The HLSL expression that replaces the literal.", {"value"}},
       {"allow_unused", "Accepts a run in which the rule rewrites nothing."},
+  };
+  return kKeys;
+}
+
+const SubKeys& GetTextureClassKeys() {
+  static const SubKeys kKeys = {
+      {"words",
+       "The six dwords of a texture fetch constant of the class, with 0 in every bit of the "
+       "addresses, the size, the exponent bias, the LOD bias, the mip limits, the gradient bias "
+       "and the border color."},
+      {"shaders",
+       "The hashes of the shaders the class applies to, in hexadecimal, as shadergen info prints "
+       "them. Leave out for every shader."},
+      {"slots", "The fetch constants the class applies to. Leave out for every fetch constant."},
+      {"allow_unused", "Accepts a run in which no shader fetches a texture of the class."},
   };
   return kKeys;
 }
@@ -725,6 +744,94 @@ Result<void> ReadLiteralRules(const toml::table& root, ShaderBindingLayout& layo
   return {};
 }
 
+/** Reads the six dwords of a texture class, which hold no bit outside the class. */
+Result<void> ReadClassWords(const toml::table& table, const std::string& context,
+                            std::array<u32, 6>& out) {
+  const toml::node* node = table.get("words");
+  const toml::array* array = node ? node->as_array() : nullptr;
+  if (!array || array->size() != out.size()) {
+    return Fail(std::format("{}'words' must be a list of six whole numbers", context));
+  }
+  for (size_t i = 0; i < out.size(); ++i) {
+    const auto value = array->get(i)->value<int64_t>();
+    if (!value || *value < 0 || *value > 0xFFFFFFFFll) {
+      return Fail(std::format("{}'words' must hold whole numbers from 0 to 4294967295", context));
+    }
+    out[i] = static_cast<u32>(*value);
+    const u32 mask = rex::gpu::fetch::kTextureClassMasks[i];
+    if (out[i] & ~mask) {
+      return Fail(
+          std::format("{}word {} of 'words' has the bits 0x{:08X}, which are not part of a class; "
+                      "the class bits of the word are 0x{:08X}",
+                      context, i, out[i] & ~mask, mask));
+    }
+  }
+  return {};
+}
+
+/** Reads the list of fetch constants of a texture class, which is empty when it is left out. */
+Result<void> ReadSlots(const toml::table& table, const std::string& context,
+                       std::vector<u32>& out) {
+  constexpr u32 kFetchConstantCount = 32;
+  const toml::node* node = table.get("slots");
+  if (!node) {
+    return {};
+  }
+  const toml::array* array = node->as_array();
+  if (!array || array->empty()) {
+    return Fail(
+        std::format("{}'slots' must be a list of fetch constants with at least one", context));
+  }
+  for (const toml::node& element : *array) {
+    const auto value = element.value<int64_t>();
+    if (!value || *value < 0 || *value >= kFetchConstantCount) {
+      return Fail(std::format("{}'slots' must hold whole numbers from 0 to {}", context,
+                              kFetchConstantCount - 1));
+    }
+    out.push_back(static_cast<u32>(*value));
+  }
+  return {};
+}
+
+/** True when two lists share an entry. An empty list holds every entry. */
+template <typename T>
+bool Overlaps(const std::vector<T>& a, const std::vector<T>& b) {
+  return a.empty() || b.empty() || std::ranges::find_first_of(a, b) != a.end();
+}
+
+Result<void> ReadTextureClasses(const toml::table& root, ShaderBindingLayout& layout) {
+  const toml::array* array = nullptr;
+  REX_TRY_VOID(GetTableArray(root, "texture_class", array));
+  if (!array) {
+    return {};
+  }
+  for (size_t i = 0; i < array->size(); ++i) {
+    const toml::table* table = array->get(i)->as_table();
+    const std::string context = std::format("[[texture_class]] number {}: ", i + 1);
+    if (!table) {
+      return Fail(std::format("{}it must be a table", context));
+    }
+    REX_TRY_VOID(CheckKeys(*table, context, GetTextureClassKeys()));
+    TextureClassRule rule;
+    REX_TRY_VOID(ReadClassWords(*table, context, rule.words));
+    if (table->contains("shaders")) {
+      REX_TRY_VOID(ReadShaderHashes(*table, context, rule.shaders));
+    }
+    REX_TRY_VOID(ReadSlots(*table, context, rule.slots));
+    REX_TRY_VOID(ReadBool(*table, "allow_unused", context, rule.allow_unused));
+    for (size_t j = 0; j < layout.texture_classes.size(); ++j) {
+      const TextureClassRule& earlier = layout.texture_classes[j];
+      if (earlier.words == rule.words && Overlaps(earlier.shaders, rule.shaders) &&
+          Overlaps(earlier.slots, rule.slots)) {
+        return Fail(std::format("{}the class repeats number {} for the same shader and slot",
+                                context, j + 1));
+      }
+    }
+    layout.texture_classes.push_back(std::move(rule));
+  }
+  return {};
+}
+
 Result<void> ReadInterpolators(const toml::table& root, ShaderBindingLayout& layout) {
   const toml::array* array = nullptr;
   REX_TRY_VOID(GetTableArray(root, "interpolator", array));
@@ -988,6 +1095,10 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
         U32Key("descriptor_table_bytes",
                "The size in bytes of one table of texture or sampler indexes in the shared block.",
                &ShaderBindingLayout::descriptor_table_bytes));
+    list.push_back(U32Key("texture_class_limit",
+                          "The highest number of texture classes that one fetch constant of one "
+                          "shader gets functions for, in the order of the file.",
+                          &ShaderBindingLayout::texture_class_limit));
 
     list.push_back(StringKey("vertex_profile", "The DXC profile of a vertex shader.",
                              &ShaderBindingLayout::vertex_profile));
@@ -1138,6 +1249,25 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
       out += '\n';
     };
     list.push_back(std::move(literal));
+
+    LayoutKey texture_class;
+    texture_class.name = "texture_class";
+    texture_class.comment =
+        "Adds functions for the textures of one class to the shaders that fetch them. The results "
+        "are the same.";
+    texture_class.is_table = true;
+    texture_class.read = ReadTextureClasses;
+    texture_class.render = [comment = texture_class.comment](const ShaderBindingLayout&,
+                                                             std::string& out) {
+      AddComment(out, comment);
+      AddExample(out, GetTextureClassKeys(), "[[texture_class]]",
+                 {{"words", "[0x0, 0x6, 0x0, 0x00A80D10, 0x0, 0x200]"},
+                  {"shaders", "[\"0x00112233AABBCCDD\"]"},
+                  {"slots", "[0, 3]"},
+                  {"allow_unused", "false"}});
+      out += '\n';
+    };
+    list.push_back(std::move(texture_class));
 
     LayoutKey compile;
     compile.name = "compile";

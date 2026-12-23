@@ -347,6 +347,51 @@ REX_TEST_CASE("A shadergen run over one file skips the checks of the whole run",
   CHECK_FALSE(Mentions(listed.text, "in the run"));
 }
 
+REX_TEST_CASE("The summary of a run counts the fetches of each texture class",
+              "[rexglue][shadergen]") {
+  RunFolder files;
+  const rex::u64 tap_hash = files.Add("tap.bin", MakeTapProgram(), MakeShadowFixture());
+  const rex::u64 add_hash = files.Add("add.bin", MakeAddProgram(), MakeShadowFixture());
+  // Two classes with a function, and one of a format without a function.
+  const std::string layout =
+      "texture_class_limit = 1\n"
+      "[[texture_class]]\nwords = [0, 6, 0, 0xA80D10, 0, 0x200]\n"
+      "[[texture_class]]\nwords = [0x800, 6, 0, 0xA80D10, 0, 0x200]\n"
+      "[[texture_class]]\nwords = [0, 18, 0, 0xA80D10, 0, 0x200]\n";
+  const RunResult run = files.Run(ShaderRunMode::kHLSL, layout);
+  INFO(run.text);
+  CHECK(run.result);
+  CHECK(Mentions(run.text,
+                 "  rule [[texture_class]] number 1 (words 00000000 00000006 00000000 00A80D10 "
+                 "00000000 00000200): 1 shaders, 1 rewrites\n"));
+  CHECK(Mentions(run.text,
+                 "00000200): 0 shaders, 0 rewrites\n"
+                 "    1 fetches are past the texture_class_limit of their slot\n"));
+  CHECK(Mentions(run.text,
+                 "00000200): 0 shaders, 0 rewrites\n"
+                 "    1 fetches have no function for this class\n"));
+
+  const std::string other_slot = layout + "slots = [7]\n";
+  const RunResult unused = files.Run(ShaderRunMode::kHLSL, other_slot);
+  REQUIRE_FALSE(unused.result);
+  CHECK(Mentions(unused.text, "0 rewrites, unused\n"));
+  CHECK(Mentions(unused.text,
+                 "error: [[texture_class]] number 3: the rule rewrote nothing in the run"));
+  CHECK(files.Run(ShaderRunMode::kHLSL, other_slot + "allow_unused = true\n").result);
+
+  const RunResult listed =
+      files.Run(ShaderRunMode::kHLSL,
+                layout + std::format("shaders = [\"{}\", \"{}\", \"{}\"]\n", FormatHash(tap_hash),
+                                     FormatHash(add_hash), FormatHash(tap_hash ^ 1)));
+  REQUIRE_FALSE(listed.result);
+  CHECK(Mentions(listed.text, "error: [[texture_class]] number 3: the shader " +
+                                  FormatHash(add_hash) +
+                                  " fetches no 2D texture from a slot of the class"));
+  CHECK(Mentions(listed.text, "error: [[texture_class]] number 3: the shader " +
+                                  FormatHash(tap_hash ^ 1) + " is in no file of the run"));
+  CHECK_FALSE(Mentions(listed.text, "the shader " + FormatHash(tap_hash) + " fetches no"));
+}
+
 REX_TEST_CASE("A disasm run prints the microcode and writes it to a file", "[rexglue][shadergen]") {
   const RunFolder folder;
   const rex::u64 hash = folder.Add("tap.pso", MakeTapProgram(), MakeShadowFixture());

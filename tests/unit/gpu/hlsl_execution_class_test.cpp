@@ -28,6 +28,7 @@ using rex::i32;
 using rex::u32;
 using rex::u64;
 using rex::u8;
+using rex::gpu::TextureClassFunction;
 using rex::gpu::TextureFetchForm;
 using rex::test::Bits4;
 using rex::test::Float4;
@@ -38,7 +39,6 @@ using rex::test::HLSLDevice;
 using rex::test::HLSLDraw;
 using rex::test::HLSLRun;
 using rex::test::HLSLTexture;
-using rex::test::TextureClass;
 using rex::xenos::ShaderBindingLayout;
 using rex::xenos::ShaderContainerType;
 
@@ -88,6 +88,7 @@ constexpr rex::test::TextureClassArguments kPixelArguments = {
     "second.z",
     {"first.x", "first.y", "first.z", "first.w", "second.x", "second.y"},
     {"texCoord.x", "texCoord.y"},
+    {"last.x", "last.y"},
     {"iPos.x", "iPos.y"},
     {"gradientBits.x", "gradientBits.y", "gradientBits.z", "gradientBits.w"},
     "second.w",
@@ -173,6 +174,8 @@ struct ClassState {
   u32 mip_filter = 1;
   u32 trilinear_threshold = 0;
   u32 border_size = 0;
+  /** The offsets of x and y in halves of a texel, in two's complement. */
+  std::array<u32, 2> offset = {};
   TextureFetchForm form;
 };
 
@@ -199,13 +202,15 @@ std::vector<ClassState> MakeClassStates() {
   };
   states[9].form.is_unnormalized = true;
   states[9].form.lod_bias = 8;
-  states[9].form.offset = {1, static_cast<u32>(-3)};
+  states[9].offset = {1, static_cast<u32>(-3)};
+  states[9].form.has_offset = true;
   states[10].form.is_unnormalized = true;
   states[10].form.has_register_lod = true;
   states[11].form.has_computed_lod = false;
   states[11].form.has_register_lod = true;
   states[13].form.lod_bias = static_cast<u32>(-5);
-  states[13].form.offset = {static_cast<u32>(-1), 2};
+  states[13].offset = {static_cast<u32>(-1), 2};
+  states[13].form.has_offset = true;
   // The filters of the instruction in place of the ones of the fetch constant.
   states[13].form.filters = {1, 1, 1, 0};
   return states;
@@ -229,7 +234,8 @@ std::vector<ClassState> MakeGradientAndMaskStates() {
   states[1].form.has_register_lod = true;
   states[1].form.lod_bias = static_cast<u32>(-7);
   states[2].form.is_unnormalized = true;
-  states[2].form.offset = {static_cast<u32>(-2), 3};
+  states[2].offset = {static_cast<u32>(-2), 3};
+  states[2].form.has_offset = true;
   states[4].form.result_mask = 0b0001;
   states[5].form.result_mask = 0b1010;
   states[6].form.result_mask = 0b0111;
@@ -419,7 +425,8 @@ std::vector<Bits4> RunTiles(HLSLDevice& device, std::span<const u8> vertex_shade
   run.textures = textures;
   for (u32 i = 0; i < tiles.size(); ++i) {
     const Tile& tile = tiles[i];
-    const TextureFetchForm& form = states[tile.class_index].form;
+    const ClassState& state = states[tile.class_index];
+    const TextureFetchForm& form = state.form;
     const u32 row = i / kTilesPerRow;
     HLSLDraw& draw = run.draws.emplace_back();
     draw.vertex_count = 6;
@@ -435,7 +442,7 @@ std::vector<Bits4> RunTiles(HLSLDevice& device, std::span<const u8> vertex_shade
         FromBits({words[0], words[1], words[2], words[3]}),
         FromBits({words[4], words[5], tile.texture, tile.register_lod}),
         FromBits({tile.class_index, marks, form.lod_bias, 0}), FromBits(form.filters),
-        FromBits({form.offset[0], form.offset[1], static_cast<u32>(has_levels), 0})};
+        FromBits({state.offset[0], state.offset[1], static_cast<u32>(has_levels), 0})};
     for (u32 pixel = 0; pixel < kTilePixels; pixel += 2) {
       const std::array<u32, 2>& left = tile.coordinates[pixel];
       const std::array<u32, 2>& right = tile.coordinates[pixel + 1];
@@ -457,10 +464,10 @@ std::vector<Bits4> RunTiles(HLSLDevice& device, std::span<const u8> vertex_shade
 }
 
 /** The text of the pixel shader that runs the function of the class of a tile. */
-std::string RenderClassShader(std::span<const TextureClass> classes) {
+std::string RenderClassShader(std::span<const TextureClassFunction> classes) {
   return "#include \"rexglue_shader.hlsli\"\n#include \"stage_constants.hlsli\"\n" +
          rex::test::RenderTextureClassFunctions(classes) + kPixelStart +
-         rex::test::RenderTextureClassSwitch("third.x", classes, kPixelArguments) +
+         rex::test::RenderTextureClassFetch("third.x", kPixelArguments) +
          "    oC0 = asfloat(result);\n}\n";
 }
 
@@ -474,10 +481,10 @@ struct ClassCounts {
 };
 
 /** Checks that the class functions of the states give the bits of the general function. */
-void CheckClassStates(const std::vector<ClassState>& states) {
-  std::vector<TextureClass> classes;
+void CheckClassStates(std::span<const ClassState> states) {
+  std::vector<TextureClassFunction> classes;
   for (const ClassState& state : states) {
-    TextureClass& texture_class = classes.emplace_back();
+    TextureClassFunction& texture_class = classes.emplace_back();
     SetClassFields(texture_class.words, state);
     texture_class.form = state.form;
     CAPTURE(classes.size());
@@ -568,9 +575,20 @@ void CheckClassStates(const std::vector<ClassState>& states) {
 
 }  // namespace
 
-REX_TEST_CASE("The class functions give the bits of the general function for generated states",
-              "[gpu][hlsl][dxc]") {
-  CheckClassStates(MakeClassStates());
+REX_TEST_CASE(
+    "The class functions give the bits of the general function for generated states of the first "
+    "classes",
+    "[gpu][hlsl][dxc]") {
+  const std::vector<ClassState> states = MakeClassStates();
+  CheckClassStates(std::span(states).first(states.size() / 2));
+}
+
+REX_TEST_CASE(
+    "The class functions give the bits of the general function for generated states of the last "
+    "classes",
+    "[gpu][hlsl][dxc]") {
+  const std::vector<ClassState> states = MakeClassStates();
+  CheckClassStates(std::span(states).subspan(states.size() / 2));
 }
 
 REX_TEST_CASE(

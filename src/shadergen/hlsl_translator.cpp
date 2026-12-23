@@ -20,6 +20,8 @@
 
 #include <rex/string/text.h>
 
+#include "xenos/shader/texture_fetch_field.h"
+
 namespace rex::gpu {
 
 namespace {
@@ -119,6 +121,11 @@ HLSLShaderTranslator::HLSLShaderTranslator(const xenos::ShaderContainer& contain
   literal_rule_active_.assign(layout.literal_rules.size(), false);
   compare_rule_active_.assign(layout.compare_fetch.size(), false);
   literal_rewritten_.resize(layout.literal_rules.size());
+  for (std::vector<u32>* const counts :
+       {&report_.texture_class, &report_.texture_class_without_function,
+        &report_.texture_class_over_limit}) {
+    counts->assign(layout.texture_classes.size(), 0);
+  }
 }
 
 Result<std::string> HLSLShaderTranslator::Translate(const xenos::ShaderContainer& container,
@@ -726,6 +733,8 @@ void HLSLShaderTranslator::StartTranslation() {
     compare_rule_active_[i] = lists_shader(layout_.compare_fetch[i].shaders);
   }
 
+  SelectTextureClasses();
+
   if (GetCurrentShader().HasRegisterDynamicAddressing()) {
     Refuse("dynamic register indexing");
   }
@@ -933,6 +942,14 @@ std::string HLSLShaderTranslator::BuildFile() {
   add("#endif");
   add("");
   out += vertex_functions_;
+  if (!class_functions_.empty()) {
+    add("#ifdef REX_TEXTURE_CLASSES");
+    for (u32 i = 0; i < class_functions_.size(); ++i) {
+      out += RenderTextureClassFunction(i, class_functions_[i].words, class_functions_[i].form);
+    }
+    out += RenderTextureClassSwitch(class_functions_);
+    add("#endif");
+  }
 
   // Signature.
   std::vector<std::string> parameters;
@@ -1203,6 +1220,20 @@ std::string HLSLShaderTranslator::BuildFile() {
       add(std::format("\tfloat2 compareUV{}[{}] = (float2[{}])0;", rule, kMaxCompareTaps,
                       kMaxCompareTaps));
     }
+  }
+  if (!class_tests_.empty()) {
+    add("#ifdef REX_TEXTURE_CLASSES");
+    for (const auto& [slot, resource] : class_resources_) {
+      add(std::format("\tuint {} = {};", GetClassTextureName(slot), resource));
+      for (size_t word = 0; word < fetch::kTextureClassMasks.size(); ++word) {
+        add(std::format("\tuint {} = REX_TEXTURE_FETCH_WORD({}, {}u);",
+                        GetClassWordName(slot, word), slot, word));
+      }
+    }
+    for (const auto& [slot, place] : class_tests_) {
+      add("\t" + GetClassTest(slot, place));
+    }
+    add("#endif");
   }
   add("");
 

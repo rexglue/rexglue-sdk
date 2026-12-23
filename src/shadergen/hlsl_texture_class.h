@@ -13,17 +13,18 @@
 #pragma once
 
 #include <array>
+#include <span>
 #include <string>
 
 #include <rex/types.h>
 
 namespace rex::gpu {
 
-/** The parts of a 2D tfetch instruction that the text of a shader holds as literals. */
+/** The parts of a 2D tfetch instruction that the text of a class function depends on. */
 struct TextureFetchForm {
   bool is_unnormalized = false;
-  /** The offsets of x and y in halves of a texel, in two's complement. */
-  std::array<u32, 2> offset = {};
+  /** True when the function takes the offset of the instruction, false for an offset of 0. */
+  bool has_offset = false;
   /**
    * The magnification, the minification, the mip and the anisotropy filter. 3, 3, 3 and 7 select
    * the fields of the fetch constant.
@@ -66,19 +67,19 @@ bool HasTextureClassFunction(const std::array<u32, 6>& words, const TextureFetch
 
 /**
  * Writes the HLSL function `rexFetchClass<index>`, which gives the bits of `rexFetch2D` for the
- * textures of one class. The function is not inlined.
+ * textures of one class.
  *
  * Its parameters are scalars in this order:
  * - `uint textureIndex`
  * - `uint word1` to `uint word5`, dwords of the fetch constant, which are read for their data bits
  * - `uint texCoordX` and `uint texCoordY`, the float32 bits of the coordinates
+ * - with an offset `uint offsetX` and `uint offsetY`, in halves of a texel in two's complement
  * - for a computed LOD `float pixelX` and `float pixelY`, the pixel position, or with register
  *   gradients `uint gradientHX`, `uint gradientHY`, `uint gradientVX` and `uint gradientVY`, their
  *   float32 bits
  * - for a register LOD `uint registerLOD`, the float32 bits of the value of setTexLOD
  * - `out uint x` to `out uint w`, the float32 bits of the components in the result mask
  *
- * SPIR-V needs a scalar variable for each `out` argument, and a component of a vector is invalid.
  * The call of a function with a pixel position is in control flow that is the same for the whole
  * quad.
  *
@@ -89,5 +90,30 @@ bool HasTextureClassFunction(const std::array<u32, 6>& words, const TextureFetch
  */
 std::string RenderTextureClassFunction(u32 index, const std::array<u32, 6>& words,
                                        const TextureFetchForm& form);
+
+/** A class of textures and an instruction that fetches them. */
+struct TextureClassFunction {
+  /** A fetch constant of the class. */
+  std::array<u32, 6> words = {};
+  TextureFetchForm form;
+
+  bool operator==(const TextureClassFunction&) const = default;
+};
+
+/**
+ * Writes the HLSL function `rexFetchByClass`, the one function of a shader that its fetches with
+ * texture classes call. It takes `uint classNumber` and then the parameters of `rexFetchAnyClass`.
+ * With the number i + 1 it runs `rexFetchClass<i>` of RenderTextureClassFunction, which writes the
+ * components in the result mask of its instruction. The other components are not results. With
+ * every other number it runs `rexFetchAnyClass`.
+ *
+ * The function is not inlined. Its first line reads the level count of the texture, which creates
+ * the texture handle in the entry block of the function. The software Direct3D 12 renderer removes
+ * the device when the handle is created inside a condition and the call is under a predicate.
+ * SPIR-V needs a scalar variable for each `out` argument, and a component of a vector is invalid.
+ *
+ * @param functions The functions 0, 1 and the following ones of the shader.
+ */
+std::string RenderTextureClassSwitch(std::span<const TextureClassFunction> functions);
 
 }  // namespace rex::gpu

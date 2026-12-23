@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include <array>
 #include <span>
 #include <string>
 #include <string_view>
@@ -336,6 +337,23 @@ struct LiteralRule {
   bool operator==(const LiteralRule&) const = default;
 };
 
+/**
+ * A class of textures that a shader fetches with a function of its own. The class is the part of a
+ * fetch constant in gpu::fetch::kTextureClassMasks.
+ */
+struct TextureClassRule {
+  /** The class bits of the six dwords of the fetch constant. Every other bit is 0. */
+  std::array<u32, 6> words = {};
+  /** The container hashes of the shaders the class applies to, or empty for every shader. */
+  std::vector<u64> shaders;
+  /** The fetch constants the class applies to, or empty for every fetch constant. */
+  std::vector<u32> slots;
+  /** Accepts a run in which no shader fetches from a slot of the class. */
+  bool allow_unused = false;
+
+  bool operator==(const TextureClassRule&) const = default;
+};
+
 /** Where one stage finds its float constants. */
 struct StageConstantBlock {
   /** The member of the push constant struct that holds the address of the block (Vulkan). */
@@ -444,6 +462,11 @@ struct ShaderBindingLayout {
 
   /** The rules that rewrite float literals, in the order they are tried. */
   std::vector<LiteralRule> literal_rules;
+
+  /** The texture classes with a function of their own, in the order the shader compares them. */
+  std::vector<TextureClassRule> texture_classes;
+  /** The highest number of classes that one fetch constant of one shader gets functions for. */
+  u32 texture_class_limit = 4;
 
   /** The vertex declaration all shaders share, from usage and usage index to host attribute. */
   std::vector<VertexInputBinding> vertex_inputs;

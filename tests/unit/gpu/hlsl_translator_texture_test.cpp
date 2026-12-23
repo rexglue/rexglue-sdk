@@ -11,10 +11,12 @@
 
 #include "gpu/hlsl_translator_test.h"
 
+#include <array>
 #include <format>
 #include <initializer_list>
 #include <string>
 #include <string_view>
+#include <vector>
 
 using namespace hlsl_translator_test;
 
@@ -758,4 +760,281 @@ REX_TEST_CASE("A trimmed shader keeps the fetch whose value a compare rewrite re
   CHECK_HAS(emitted.text, "compareUV0[0] = r0.xy;");
   CHECK_HAS(emitted.text, "shadowCompare(ShadowMap_Texture2DDescriptorIndex, compareUV0[0], r3.x)");
   CHECK(report.compare_fetch[0] == 1);
+}
+
+namespace {
+
+/** The dwords of the class of an 8_8_8_8 texture with linear filters and a clamp mode for x. */
+std::array<u32, 6> MakeClassWords(u32 clamp_mode) {
+  return {clamp_mode << 10, 6, 0, 0x00A80D10, 0, 0x200};
+}
+
+/** A layout with one texture class for each clamp mode. */
+ShaderBindingLayout MakeTextureClassLayout(std::initializer_list<u32> clamp_modes) {
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  for (const u32 clamp_mode : clamp_modes) {
+    layout.texture_classes.push_back({MakeClassWords(clamp_mode), {}, {}, false});
+  }
+  return layout;
+}
+
+/** A pixel shader that writes the result of each fetch to a color, with nothing trimmed. */
+Program MakeFetchProgram(const std::vector<TexFetchFields>& fetches) {
+  Program program;
+  const u32 count = static_cast<u32>(fetches.size());
+  REQUIRE(count <= 6);
+  program.Add(Exec(0, count, (1u << (count * 2)) / 3, true));
+  for (const TexFetchFields& fetch : fetches) {
+    program.AddBody(fetch);
+  }
+  return program;
+}
+
+size_t CountText(const std::string& text, std::string_view part) {
+  size_t count = 0;
+  for (size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + 1)) {
+    ++count;
+  }
+  return count;
+}
+
+/** The text without the lines between `#ifdef REX_TEXTURE_CLASSES` and its `#else` or `#endif`. */
+std::string RemoveTextureClasses(const std::string& text) {
+  enum class Part : rex::u8 { kNone, kClasses, kGeneral };
+  Part part = Part::kNone;
+  std::string out;
+  size_t start = 0;
+  while (start < text.size()) {
+    const size_t end = text.find('\n', start) + 1;
+    const std::string line = text.substr(start, end - start);
+    const std::string_view content = std::string_view(line).substr(line.find_first_not_of('\t'));
+    start = end;
+    if (part == Part::kNone && content == "#ifdef REX_TEXTURE_CLASSES\n") {
+      part = Part::kClasses;
+    } else if (part == Part::kClasses && content == "#else\n") {
+      part = Part::kGeneral;
+    } else if (part != Part::kNone && content == "#endif\n") {
+      part = Part::kNone;
+    } else if (part != Part::kClasses) {
+      out += line;
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+REX_TEST_CASE(
+    "A fetch from a slot with texture classes calls the function of the class that matches",
+    "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.constant = 3;
+  fetch.destination = 1;
+  fetch.offset_x = 1;
+  const Program program = MakeFetchProgram({fetch});
+  HLSLShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitRules(program, Pixel(), MakeTextureClassLayout({0, 2}), report);
+  REQUIRE(emitted.ok);
+  CHECK(report.texture_class == std::vector<u32>{1, 1});
+  CHECK_STATEMENT(
+      emitted.text,
+      "bool slot3Class1 = (slot3Word0 & 0x0007FFFCu) == 0x00000800u && (slot3Word1 & 0x0000043Fu) "
+      "== 0x00000006u && (slot3Word3 & 0x8FF81FFFu) == 0x00A80D10u && (slot3Word4 & 0x00000C03u) "
+      "== 0x00000000u && (slot3Word5 & 0x000007F8u) == 0x00000200u;");
+  const std::string call =
+      "rexFetchByClass(slot3Class0 ? 1u : slot3Class1 ? 2u : 0u, slot3Texture, slot3Word0, "
+      "slot3Word1, slot3Word2, slot3Word3, slot3Word4, "
+      "slot3Word5, fetchCoord.x, fetchCoord.y, 0u, 1u, 0u, 3u, 3u, 3u, 7u, 1u, 1u, iPos.x, "
+      "iPos.y, 0u, 0u, 0u, 0u, 0u, 0u, 0u, fetchX, fetchY, fetchZ, fetchW);";
+  CHECK(InOrder(
+      emitted.text,
+      {"#ifdef REX_TEXTURE_CLASSES", "[noinline]", "#endif", "void main(",
+       "#ifdef REX_TEXTURE_CLASSES", "uint slot3Texture = s3_Texture2DDescriptorIndex;",
+       "uint slot3Word0 = REX_TEXTURE_FETCH_WORD(3, 0u);",
+       "uint slot3Word5 = REX_TEXTURE_FETCH_WORD(3, 5u);", "#endif", "#ifdef REX_TEXTURE_CLASSES",
+       "{", "uint2 fetchCoord = asuint(r0.xy);", "uint fetchX, fetchY, fetchZ, fetchW;", call,
+       "r1.xyzw = asfloat(uint4(fetchX, fetchY, fetchZ, fetchW));", "}", "#else", "#endif"}));
+  // A header without the macro gets the shader of a layout without classes.
+  CHECK(RemoveTextureClasses(emitted.text) == Emit(program, Pixel()).text);
+}
+
+REX_TEST_CASE(
+    "The fetches of a shader share the functions of a class with the same instruction form",
+    "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.destination = 1;
+  TexFetchFields other_slot = fetch;
+  other_slot.constant = 5;
+  TexFetchFields biased = fetch;
+  biased.lod_bias = 4;
+  TexFetchFields one_component = fetch;
+  one_component.destination_swizzle = FetchSwizzle(kZ, kFetchKeep, kFetchKeep, kFetchKeep);
+  const Program program = MakeFetchProgram({fetch, other_slot, biased, one_component, fetch});
+  HLSLShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitRules(program, Pixel(), MakeTextureClassLayout({0}), report);
+  REQUIRE(emitted.ok);
+  CHECK(report.texture_class == std::vector<u32>{5});
+  CHECK(CountText(emitted.text, "[noinline]") == 1);
+  CHECK(CountText(emitted.text, "void rexFetchClass") == 3);
+  CHECK(CountText(emitted.text, "void rexFetchClass2(") == 1);
+  CHECK(CountText(emitted.text, "bool slot0Class0 = ") == 1);
+  CHECK(CountText(emitted.text, "bool slot5Class0 = ") == 1);
+  CHECK_HAS(emitted.text, "rexFetchByClass(slot5Class0 ? 1u : 0u, slot5Texture, ");
+  CHECK_HAS(emitted.text, "rexFetchByClass(slot0Class0 ? 3u : 0u, slot0Texture, ");
+  CHECK_HAS(emitted.text, "pixelX, float pixelY, out uint z)");
+  CHECK_STATEMENT(emitted.text, "r1.x = asfloat(uint4(fetchX, fetchY, fetchZ, fetchW)).z;");
+}
+
+REX_TEST_CASE("The fetches of a shader with different offsets share one function of a class",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.destination = 1;
+  TexFetchFields first = fetch;
+  first.offset_x = -3;
+  TexFetchFields second = fetch;
+  second.offset_y = 2;
+  const Program program = MakeFetchProgram({fetch, first, second});
+  HLSLShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitRules(program, Pixel(), MakeTextureClassLayout({0}), report);
+  REQUIRE(emitted.ok);
+  CHECK(report.texture_class == std::vector<u32>{3});
+  CHECK(CountText(emitted.text, "void rexFetchClass") == 2);
+  CHECK(CountText(emitted.text, "uint texCoordY, uint offsetX, uint offsetY, ") == 1);
+  CHECK_HAS(emitted.text, "fetchCoord.x, fetchCoord.y, 0u, 4294967293u, 0u, ");
+  CHECK_HAS(emitted.text, "fetchCoord.x, fetchCoord.y, 0u, 0u, 2u, ");
+}
+
+REX_TEST_CASE(
+    "A fetch that a predicate can skip passes its gradients to the functions of the classes",
+    "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.destination = 1;
+  constexpr std::string_view kQuad =
+      "rexGradients fetchGradients = rexGetQuadGradients(asuint(float3(r0.xy, 0.0)), iPos.xy, "
+      "false);";
+  const std::string gradients =
+      "1u, 0u, 0.0, 0.0, fetchGradients.horizontal.x, fetchGradients.horizontal.y, "
+      "fetchGradients.vertical.x, fetchGradients.vertical.y, 0u, 0u, 0u, fetchX";
+  const auto emit = [](const Program& program, const Fixture& fixture) {
+    HLSLShaderTranslator::RuleReport report;
+    const Emitted emitted = EmitRules(program, fixture, MakeTextureClassLayout({0}), report);
+    REQUIRE(emitted.ok);
+    CHECK(report.texture_class == std::vector<u32>{1});
+    return emitted.text;
+  };
+
+  TexFetchFields predicated = fetch;
+  predicated.predicated = true;
+  predicated.predicate_condition = true;
+  const std::string instruction = emit(MakeFetchProgram({predicated}), Pixel());
+  CHECK(InOrder(instruction, {"#ifdef REX_TEXTURE_CLASSES", "{", kQuad, "if (p0)", "{",
+                              "uint2 fetchCoord = asuint(r0.xy);"}));
+  CHECK_HAS(instruction, gradients);
+
+  Program exec;
+  exec.Add(PredExec(true, 0, 1, Sequence({true})));
+  exec.Add(Exec(1, 0, 0, true));
+  exec.AddBody(fetch);
+  CHECK_HAS(emit(exec, Pixel()), gradients);
+
+  // The jump skips the fetch for the pixels with the predicate.
+  Program jump;
+  jump.Add(Jump(2, false, true, 0, true));
+  jump.Add(Exec(0, 1, Sequence({true})));
+  jump.Add(Exec(1, 0, 0, true));
+  jump.AddBody(fetch);
+  CHECK_HAS(emit(jump, Pixel()), gradients);
+
+  // A bool constant is the same for every pixel.
+  Program conditional;
+  conditional.Add(CondExec(130, true, 0, 1, Sequence({true})));
+  conditional.Add(Exec(1, 0, 0, true));
+  conditional.AddBody(fetch);
+  CHECK_HAS(emit(conditional, Pixel()),
+            "1u, 1u, iPos.x, iPos.y, 0u, 0u, 0u, 0u, 0u, 0u, 0u, fetchX");
+
+  // A vertex shader has no quad.
+  const std::string vertex = emit(MakeFetchProgram({fetch}), Fixture{});
+  CHECK_LACKS(vertex, "iPos");
+  CHECK_HAS(vertex, "rexGradients fetchGradients = rexMakeGradients(uint3(0u, 0u, 0u), ");
+}
+
+REX_TEST_CASE("The limit of texture classes counts the classes of a slot with a function",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.destination = 1;
+  TexFetchFields point = fetch;
+  point.mag_filter = 0;
+  point.min_filter = 0;
+  const Program program = MakeFetchProgram({fetch, point});
+  ShaderBindingLayout layout = MakeTextureClassLayout({0, 1, 2, 3});
+  layout.texture_class_limit = 2;
+  // The first class holds a format without a function.
+  layout.texture_classes[0].words[1] = 7;
+  layout.texture_classes[2].slots = {4};
+  HLSLShaderTranslator::RuleReport report;
+  Emitted emitted = EmitRules(program, Pixel(), layout, report);
+  REQUIRE(emitted.ok);
+  CHECK(report.texture_class == std::vector<u32>{0, 1, 0, 1});
+  CHECK(report.texture_class_without_function == std::vector<u32>{2, 1, 0, 1});
+  CHECK(report.texture_class_over_limit == std::vector<u32>{0, 0, 0, 0});
+  CHECK(CountText(emitted.text, "\trexFetchByClass(") == 1);
+
+  layout.texture_class_limit = 1;
+  emitted = EmitRules(program, Pixel(), layout, report);
+  REQUIRE(emitted.ok);
+  CHECK(report.texture_class == std::vector<u32>{0, 1, 0, 0});
+  CHECK(report.texture_class_over_limit == std::vector<u32>{0, 0, 0, 1});
+  CHECK_LACKS(emitted.text, "slot0Class1");
+}
+
+REX_TEST_CASE("A shader that no texture class applies to has the text of a layout without classes",
+              "[gpu][shader][hlsl]") {
+  using rex::xenos::ucode::FetchOpcode;
+  TexFetchFields fetch;
+  fetch.destination = 1;
+  TexFetchFields cube = fetch;
+  cube.dimension = 3;
+  cube.constant = 1;
+  TexFetchFields weights = fetch;
+  weights.opcode = GetOpcode(FetchOpcode::kGetTextureWeights);
+  weights.constant = 1;
+  TexFetchFields level = weights;
+  level.opcode = GetOpcode(FetchOpcode::kGetTextureComputedLOD);
+  const Program program = MakeFetchProgram({fetch, cube, weights, level});
+  const std::string general = Emit(program, Pixel()).text;
+  const u64 hash = GetShaderHashOf(program, Pixel());
+
+  ShaderBindingLayout layout = MakeTextureClassLayout({0});
+  layout.texture_classes[0].slots = {1};
+  HLSLShaderTranslator::RuleReport report;
+  CHECK(EmitRules(program, Pixel(), layout, report).text == general);
+  CHECK(report.texture_class == std::vector<u32>{0});
+
+  layout.texture_classes[0].slots.clear();
+  layout.texture_classes[0].shaders = {hash ^ 1};
+  CHECK(EmitRules(program, Pixel(), layout, report).text == general);
+
+  layout.texture_classes[0].shaders = {hash ^ 1, hash};
+  CHECK(EmitRules(program, Pixel(), layout, report).text != general);
+  CHECK(report.texture_class == std::vector<u32>{1});
+}
+
+REX_TEST_CASE("A fetch that a compare rule takes calls no function of a texture class",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.destination = 1;
+  fetch.destination_swizzle = FetchSwizzle(kX, kFetchKeep, kFetchKeep, kFetchKeep);
+  TexFetchFields other = fetch;
+  other.destination = 2;
+  const Program program = MakeFetchProgram({fetch, other});
+  ShaderBindingLayout layout = MakeTextureClassLayout({0});
+  layout.compare_fetch.push_back(
+      {{GetShaderHashOf(program, Pixel())}, 1, "f({texture}, {uv}, {ref})", true});
+  HLSLShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitRules(program, Pixel(), layout, report);
+  REQUIRE(emitted.ok);
+  CHECK(report.texture_class == std::vector<u32>{1});
+  CHECK(CountText(emitted.text, "\trexFetchByClass(") == 1);
+  CHECK_STATEMENT(emitted.text, "r2.x = asfloat(uint4(fetchX, fetchY, fetchZ, fetchW)).x;");
 }

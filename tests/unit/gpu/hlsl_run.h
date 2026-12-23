@@ -28,6 +28,7 @@
 #include <vector>
 
 #include <rex/platform.h>
+#include <rex/string/text.h>
 #include <rex/types.h>
 
 #include "file_text.h"
@@ -184,15 +185,18 @@ class HLSLCompiler {
    * @param text The HLSL text, emitted or written by a test.
    * @param type The stage.
    * @param target The object format.
+   * @param more_arguments Arguments after the ones of the build.
    * @return The object. A failed compile fails the test with the text and the output of dxc.
    */
   std::vector<rex::u8> Compile(const std::string& text, rex::xenos::ShaderContainerType type,
-                               rexglue::cli::ShaderTarget target = kHLSLRunTarget) {
+                               rexglue::cli::ShaderTarget target = kHLSLRunTarget,
+                               const std::vector<std::string>& more_arguments = {}) {
     const std::string name = std::format("shader{}", count_++);
     rexglue::cli::DxcRequest request;
     request.source = folder_.path / (name + ".hlsl");
     WriteText(request.source, text);
     request.arguments = rexglue::cli::MakeCompileArguments(layout_, target, type, {folder_.path});
+    request.arguments.insert(request.arguments.end(), more_arguments.begin(), more_arguments.end());
     request.object = folder_.path / (name + ".obj");
     request.dependencies = folder_.path / (name + ".d");
     rexglue::cli::DxcOutput output = rexglue::cli::RunDxc(tool_, request, std::chrono::minutes(5));
@@ -201,6 +205,14 @@ class HLSLCompiler {
       FAIL("dxc failed, " << output.diagnostics << "\n" << text);
     }
     return std::move(output.object);
+  }
+
+  /** Compiles one shader to DXIL and returns its text form. */
+  std::string Disassemble(const std::string& text, rex::xenos::ShaderContainerType type) {
+    const std::filesystem::path assembly = folder_.path / std::format("shader{}.txt", count_);
+    Compile(text, type, rexglue::cli::ShaderTarget::kDXIL,
+            {"-Fc", rex::string::PathToUTF8(assembly)});
+    return ReadText(assembly);
   }
 
   const rexglue::cli::DxcTool& GetTool() const { return tool_; }
