@@ -1,7 +1,7 @@
 /**
  * @file        tests/unit/gpu/hlsl_execution.h
- * @brief       Runs one microcode program as emitted HLSL in either stage and through the run-time
- *              DXBC translator, on the software Direct3D 12 device.
+ * @brief       Runs one microcode program as emitted HLSL in either stage on the device of the
+ *              platform.
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.
@@ -21,7 +21,7 @@
 
 #include <rex/types.h>
 
-#include "hlsl_warp_run.h"
+#include "hlsl_device.h"
 
 namespace rex::test {
 
@@ -116,10 +116,10 @@ inline shader_test::Alu MakeMove(rex::u32 destination, bool is_export, rex::u32 
 }
 
 /**
- * Runs microcode on the software device, one vertex or one pixel for each draw. A program reads
- * its inputs from the float constants and the loop constants of the draw and writes its results
- * to export registers 0 to 2, which are texture coordinates 0 to 2 of a vertex shader and color 0
- * of a pixel shader.
+ * Runs microcode on the device of the platform, one vertex or one pixel for each draw. A program
+ * reads its inputs from the float constants and the loop constants of the draw and writes its
+ * results to export registers 0 to 2, which are texture coordinates 0 to 2 of a vertex shader and
+ * color 0 of a pixel shader.
  */
 class HLSLStageRunner {
  public:
@@ -133,8 +133,10 @@ class HLSLStageRunner {
 
   const rex::xenos::ShaderBindingLayout& GetLayout() const { return layout_; }
 
+  HLSLDevice& GetDevice() { return device_; }
+
   /**
-   * Runs a program as an emitted vertex shader and captures its interpolators with stream output.
+   * Runs a program as an emitted vertex shader and captures its interpolators.
    *
    * @param program The microcode.
    * @param draws The guest state of each vertex.
@@ -255,38 +257,6 @@ class HLSLStageRunner {
     return outputs;
   }
 
-  /**
-   * Runs a program as a pixel shader of the run-time DXBC translator, one draw for each entry.
-   * The draws hold at most eight float constants and the same loop constants.
-   *
-   * @param program The microcode.
-   * @param draws The guest state of each pixel.
-   * @return The bits of color 0 of each pixel.
-   */
-  std::vector<Bits4> RunDXBCPixel(const shader_test::Program& program,
-                                  std::span<const HLSLStageDraw> draws) {
-    REQUIRE(!draws.empty());
-    std::array<rex::u32, 4> loop_constants = {};
-    for (size_t i = 0; i < loop_constants.size(); ++i) {
-      const std::array<rex::u8, 3>& loop = draws[0].loop_constants[i];
-      loop_constants[i] = rex::u32{loop[0]} | (rex::u32{loop[1]} << 8) | (rex::u32{loop[2]} << 16);
-    }
-    std::vector<WARPDraw> dxbc_draws(draws.size());
-    for (size_t i = 0; i < draws.size(); ++i) {
-      REQUIRE(draws[i].constants.size() <= dxbc_draws[i].constants.size());
-      REQUIRE(draws[i].loop_constants == draws[0].loop_constants);
-      std::ranges::copy(draws[i].constants, dxbc_draws[i].constants.begin());
-    }
-    device_.SetLoopConstants(loop_constants);
-    const std::vector<Float4> colors = RunDXBCPixels(device_, program.Words(), dxbc_draws);
-    REQUIRE(colors.size() == draws.size());
-    std::vector<Bits4> outputs(draws.size());
-    for (size_t i = 0; i < draws.size(); ++i) {
-      outputs[i] = GetBits(colors[i]);
-    }
-    return outputs;
-  }
-
  private:
   static constexpr rex::u32 kTargetWidth = 64;
   static constexpr const char* kLoopConstantsName = "g_LoopConstants";
@@ -302,7 +272,10 @@ class HLSLStageRunner {
     offset = (offset + 15) / 16 * 16;
     layout.shared_constants.push_back(
         {kLoopConstantsName, rex::xenos::SharedConstantType::kInt4, offset, 4});
-    layout.loop_constant_expression = std::string(kLoopConstantsName) + "[{index}]";
+    // An array of the shared block is a macro with an argument for SPIR-V.
+    layout.loop_constant_expression =
+        std::string(kLoopConstantsName) +
+        (kHLSLRunTarget == rexglue::cli::ShaderTarget::kSPIRV ? "({index})" : "[{index}]");
     return layout;
   }
 
@@ -337,7 +310,7 @@ class HLSLStageRunner {
   }
 
   rex::xenos::ShaderBindingLayout layout_;
-  HLSLWARPDevice device_;
+  HLSLDevice device_;
   HLSLCompiler compiler_;
   std::vector<rex::u8> position_shader_;
   std::vector<HLSLTexture> textures_;

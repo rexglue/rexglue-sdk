@@ -1,7 +1,7 @@
 /**
- * @file        tests/unit/gpu/d3d12/hlsl_execution_flow_test.cpp
- * @brief       The control flow of emitted HLSL against the run-time DXBC translator, on the
- *              software Direct3D 12 device.
+ * @file        tests/unit/gpu/hlsl_execution_flow_test.cpp
+ * @brief       The control flow of emitted HLSL against known results, and against the run-time
+ * DXBC translator on Direct3D 12
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.
@@ -16,10 +16,13 @@
 #include <format>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
+#include <rex/platform.h>
 #include <rex/types.h>
 
+#include "gpu/hlsl_dxbc_run.h"
 #include "gpu/hlsl_execution.h"
 
 namespace {
@@ -137,18 +140,23 @@ std::string FormatBits(const Bits4& bits) {
   return std::format("{:08X} {:08X} {:08X} {:08X}", bits[0], bits[1], bits[2], bits[3]);
 }
 
-/** Runs a program as plain emitted HLSL and through the run-time, and checks that the results are
- * equal. */
-std::vector<Bits4> RunBoth(HLSLStageRunner& runner, const Program& program,
+/**
+ * Runs a program as plain emitted HLSL. On Direct3D 12 it runs the program through the run-time
+ * translator too and checks that the results are equal.
+ */
+std::vector<Bits4> RunFlow(HLSLStageRunner& runner, const Program& program,
                            std::span<const HLSLStageDraw> draws, std::string_view name) {
+  INFO(name);
   const std::vector<Bits4> emitted = runner.RunPixel(program, draws);
-  const std::vector<Bits4> run_time = runner.RunDXBCPixel(program, draws);
+#if REX_PLATFORM_WIN32
+  const std::vector<Bits4> run_time = rex::test::RunDXBCPixel(runner.GetDevice(), program, draws);
   REQUIRE(emitted.size() == run_time.size());
   for (size_t i = 0; i < emitted.size(); ++i) {
-    INFO(std::format("{} draw {} emitted {} run-time {}", name, i, FormatBits(emitted[i]),
+    INFO(std::format("draw {} emitted {} run-time {}", i, FormatBits(emitted[i]),
                      FormatBits(run_time[i])));
     CHECK(emitted[i] == run_time[i]);
   }
+#endif
   return emitted;
 }
 
@@ -212,7 +220,7 @@ constexpr const char* GetFormName(bool is_switch_form) {
 }  // namespace
 
 REX_TEST_CASE("An emitted loop with a count of 0 runs nothing and keeps the loop address",
-              "[gpu][hlsl]") {
+              "[gpu][hlsl][dxc]") {
   HLSLStageRunner runner(false);
   // The start address of the loop is 2, which a skipped loop must not leave in the loop address.
   constexpr u8 kStart = 2;
@@ -223,7 +231,7 @@ REX_TEST_CASE("An emitted loop with a count of 0 runs nothing and keeps the loop
       draw.loop_constants[0] = {count, kStart, 0};
       const std::string name = std::format("{} count {}", GetFormName(is_switch_form), count);
       const std::vector<Bits4> outputs =
-          RunBoth(runner, MakeLoopProgram(is_switch_form), std::span(&draw, 1), name);
+          RunFlow(runner, MakeLoopProgram(is_switch_form), std::span(&draw, 1), name);
       // The read after the loop takes c[0 + 4].
       CheckValue(outputs[0], {1.0f, static_cast<f32>(count), 1.0f, 1.0f}, name);
     }
@@ -231,7 +239,7 @@ REX_TEST_CASE("An emitted loop with a count of 0 runs nothing and keeps the loop
 }
 
 REX_TEST_CASE("An emitted loop with a count of 0 inside a loop leaves the outer loop its count",
-              "[gpu][hlsl]") {
+              "[gpu][hlsl][dxc]") {
   HLSLStageRunner runner(false);
   struct Case {
     u8 outer;
@@ -247,7 +255,7 @@ REX_TEST_CASE("An emitted loop with a count of 0 inside a loop leaves the outer 
       const std::string name = std::format("{} outer {} inner {}", GetFormName(is_switch_form),
                                            counts.outer, counts.inner);
       const std::vector<Bits4> outputs =
-          RunBoth(runner, MakeNestedLoopProgram(is_switch_form), std::span(&draw, 1), name);
+          RunFlow(runner, MakeNestedLoopProgram(is_switch_form), std::span(&draw, 1), name);
       // Iteration i of the outer loop reads c[i + 4], and the read after it takes c[0 + 4].
       const f32 outer = static_cast<f32>(counts.outer);
       CheckValue(outputs[0],
@@ -258,7 +266,8 @@ REX_TEST_CASE("An emitted loop with a count of 0 inside a loop leaves the outer 
   }
 }
 
-REX_TEST_CASE("Emitted structured control flow runs the blocks the run-time runs", "[gpu][hlsl]") {
+REX_TEST_CASE("Emitted structured control flow runs the blocks the run-time runs",
+              "[gpu][hlsl][dxc]") {
   HLSLStageRunner runner(false);
   std::vector<HLSLStageDraw> draws;
   for (const f32 input : {-1.0f, 0.0f, 2.0f}) {
@@ -275,7 +284,7 @@ REX_TEST_CASE("Emitted structured control flow runs the blocks the run-time runs
   branches.AddBody(AddMark(1));
   branches.AddBody(AddMark(2));
   branches.AddBody(ExportSum());
-  const std::vector<Bits4> branch_outputs = RunBoth(runner, branches, draws, "branches");
+  const std::vector<Bits4> branch_outputs = RunFlow(runner, branches, draws, "branches");
   CheckValue(branch_outputs[0], {0.0f, 1.0f, 0.0f, 0.0f}, "branches, predicate clear");
   CheckValue(branch_outputs[2], {1.0f, 0.0f, 0.0f, 0.0f}, "branches, predicate set");
 
@@ -289,7 +298,7 @@ REX_TEST_CASE("Emitted structured control flow runs the blocks the run-time runs
   skip.AddBody(AddMark(1));
   skip.AddBody(AddMark(2));
   skip.AddBody(ExportSum());
-  const std::vector<Bits4> skip_outputs = RunBoth(runner, skip, draws, "jump over a block");
+  const std::vector<Bits4> skip_outputs = RunFlow(runner, skip, draws, "jump over a block");
   CheckValue(skip_outputs[0], {1.0f, 1.0f, 0.0f, 0.0f}, "jump not taken");
   CheckValue(skip_outputs[2], {0.0f, 1.0f, 0.0f, 0.0f}, "jump taken");
 
@@ -308,14 +317,14 @@ REX_TEST_CASE("Emitted structured control flow runs the blocks the run-time runs
   for (HLSLStageDraw& draw : draws) {
     draw.loop_constants[0] = {3, 1, 1};
   }
-  const std::vector<Bits4> loop_outputs = RunBoth(runner, loop, draws, "loop with a branch");
+  const std::vector<Bits4> loop_outputs = RunFlow(runner, loop, draws, "loop with a branch");
   // The loop reads c5, c6 and c7.
   CheckValue(loop_outputs[0], {0.0f, 0.0f, 0.0f, 14.0f}, "loop, predicate clear");
   CheckValue(loop_outputs[2], {0.0f, 3.0f, 0.0f, 14.0f}, "loop, predicate set");
 }
 
 REX_TEST_CASE("Emitted switch form control flow repeats a block as the run-time does",
-              "[gpu][hlsl]") {
+              "[gpu][hlsl][dxc]") {
   HLSLStageRunner runner(false);
   // The block runs again while c0.x is above the counter. It runs once, twice and four times.
   std::vector<HLSLStageDraw> draws;
@@ -333,13 +342,13 @@ REX_TEST_CASE("Emitted switch form control flow repeats a block as the run-time 
   program.AddBody(SetPredicateFromDifference());
   program.AddBody(AddMark(2));
   program.AddBody(ExportSum());
-  const std::vector<Bits4> outputs = RunBoth(runner, program, draws, "jump back");
+  const std::vector<Bits4> outputs = RunFlow(runner, program, draws, "jump back");
   CheckValue(outputs[0], {0.0f, 1.0f, 0.0f, 0.0f}, "one pass");
   CheckValue(outputs[1], {0.0f, 2.0f, 0.0f, 0.0f}, "two passes");
   CheckValue(outputs[2], {0.0f, 4.0f, 0.0f, 0.0f}, "four passes");
 }
 
-REX_TEST_CASE("An emitted shader ends at an early end as the run-time does", "[gpu][hlsl]") {
+REX_TEST_CASE("An emitted shader ends at an early end as the run-time does", "[gpu][hlsl][dxc]") {
   HLSLStageRunner runner(false);
   std::vector<HLSLStageDraw> draws;
   for (const f32 input : {-1.0f, 2.0f}) {
@@ -357,7 +366,7 @@ REX_TEST_CASE("An emitted shader ends at an early end as the run-time does", "[g
   early.AddBody(ExportSum());
   early.AddBody(AddMark(3));
   early.AddBody(ExportSum());
-  const std::vector<Bits4> early_outputs = RunBoth(runner, early, draws, "early end");
+  const std::vector<Bits4> early_outputs = RunFlow(runner, early, draws, "early end");
   CheckValue(early_outputs[0], {1.0f, 0.0f, 1.0f, 0.0f}, "end not taken");
   CheckValue(early_outputs[1], {1.0f, 1.0f, 0.0f, 0.0f}, "end taken");
 
@@ -390,7 +399,7 @@ REX_TEST_CASE("An emitted shader ends at an early end as the run-time does", "[g
     program.AddBody(AddMark(3));
     program.AddBody(ExportSum());
     const std::string name = std::format("early end in a loop, {}", GetFormName(is_switch_form));
-    const std::vector<Bits4> outputs = RunBoth(runner, program, loop_draws, name);
+    const std::vector<Bits4> outputs = RunFlow(runner, program, loop_draws, name);
     CheckValue(outputs[0], {0.0f, 2.0f, 0.0f, 0.0f}, name + ", end in the second iteration");
     CheckValue(outputs[1], {0.0f, 4.0f, 1.0f, 0.0f}, name + ", end never taken");
   }

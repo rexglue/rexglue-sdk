@@ -1,7 +1,6 @@
 /**
- * @file        tests/unit/gpu/d3d12/hlsl_execution_alu_test.cpp
- * @brief       The arithmetic of emitted HLSL against console results and against the run-time
- *              DXBC translator, on the software Direct3D 12 device.
+ * @file        tests/unit/gpu/hlsl_execution_alu_test.cpp
+ * @brief       The arithmetic of emitted HLSL against console results
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.
@@ -27,6 +26,7 @@
 #include <rex/types.h>
 
 #include "gpu/console_records.h"
+#include "gpu/hlsl_alu_program.h"
 #include "gpu/hlsl_execution.h"
 
 namespace {
@@ -37,14 +37,23 @@ using rex::i64;
 using rex::u32;
 using rex::test::Bits4;
 using rex::test::ConsoleRecords;
+using rex::test::FindOp;
 using rex::test::Float4;
 using rex::test::FromBits;
 using rex::test::GetBits;
 using rex::test::HLSLStageDraw;
 using rex::test::HLSLStageRunner;
+using rex::test::kRecordsPerDraw;
+using rex::test::MakeAddressedRead;
 using rex::test::MakeConstantScalar;
 using rex::test::MakeConstantVector;
 using rex::test::MakeMove;
+using rex::test::MakeOpDraws;
+using rex::test::MakeOpProgram;
+using rex::test::MakeProgram;
+using rex::test::Op;
+using rex::test::OpForm;
+using rex::test::OpInputs;
 using rex::test::ToExportComponent;
 using rex::test::ToRegister;
 using shader_test::Alu;
@@ -58,144 +67,7 @@ using shader_test::kZ;
 using shader_test::Program;
 
 /** Where a program runs. */
-enum class Stage : rex::u8 { kVertex, kPixel, kDXBCPixel };
-
-/** The records of one draw. Record k of a draw writes component k of export register 0. */
-constexpr size_t kRecordsPerDraw = 4;
-
-/** How the records of an operation reach the instruction as float constants. */
-enum class OpForm : rex::u8 {
-  /** One vector instruction. Record k is component k of c0, c1 and c2. */
-  kVector,
-  /** Four scalar instructions. Record k is a, b in c[k].xy. */
-  kScalar,
-  /** As kScalar, after a scalar move of c[k].z into the previous scalar. */
-  kScalarPrevious,
-  /** Four dot products. Record k is the vectors c[2k] and c[2k + 1]. */
-  kDot,
-};
-
-struct Op {
-  std::string_view name;
-  OpForm form;
-  AluVectorOpcode vector_opcode = AluVectorOpcode::kMax;
-  AluScalarOpcode scalar_opcode = AluScalarOpcode::kRetainPrev;
-};
-
-constexpr Op kOps[] = {
-    {"add", OpForm::kVector, AluVectorOpcode::kAdd},
-    {"mul", OpForm::kVector, AluVectorOpcode::kMul},
-    {"mad", OpForm::kVector, AluVectorOpcode::kMad},
-    {"frc", OpForm::kVector, AluVectorOpcode::kFrc},
-    {"max", OpForm::kVector, AluVectorOpcode::kMax},
-    {"min", OpForm::kVector, AluVectorOpcode::kMin},
-    {"cube", OpForm::kVector, AluVectorOpcode::kCube},
-    {"seq", OpForm::kVector, AluVectorOpcode::kSeq},
-    {"sgt", OpForm::kVector, AluVectorOpcode::kSgt},
-    {"sge", OpForm::kVector, AluVectorOpcode::kSge},
-    {"sne", OpForm::kVector, AluVectorOpcode::kSne},
-    {"cndeq", OpForm::kVector, AluVectorOpcode::kCndEq},
-    {"cndge", OpForm::kVector, AluVectorOpcode::kCndGe},
-    {"cndgt", OpForm::kVector, AluVectorOpcode::kCndGt},
-    {"dp4", OpForm::kDot, AluVectorOpcode::kDp4},
-    {"dp3", OpForm::kDot, AluVectorOpcode::kDp3},
-    {"adds", OpForm::kScalar, AluVectorOpcode::kMax, AluScalarOpcode::kAdds},
-    {"subs", OpForm::kScalar, AluVectorOpcode::kMax, AluScalarOpcode::kSubs},
-    {"muls", OpForm::kScalar, AluVectorOpcode::kMax, AluScalarOpcode::kMuls},
-    {"maxs", OpForm::kScalar, AluVectorOpcode::kMax, AluScalarOpcode::kMaxs},
-    {"mins", OpForm::kScalar, AluVectorOpcode::kMax, AluScalarOpcode::kMins},
-    {"seqs", OpForm::kScalar, AluVectorOpcode::kMax, AluScalarOpcode::kSeqs},
-    {"sgts", OpForm::kScalar, AluVectorOpcode::kMax, AluScalarOpcode::kSgts},
-    {"sges", OpForm::kScalar, AluVectorOpcode::kMax, AluScalarOpcode::kSges},
-    {"snes", OpForm::kScalar, AluVectorOpcode::kMax, AluScalarOpcode::kSnes},
-    {"frcs", OpForm::kScalar, AluVectorOpcode::kMax, AluScalarOpcode::kFrcs},
-    {"adds_prev", OpForm::kScalarPrevious, AluVectorOpcode::kMax, AluScalarOpcode::kAddsPrev},
-    {"subs_prev", OpForm::kScalarPrevious, AluVectorOpcode::kMax, AluScalarOpcode::kSubsPrev},
-    {"muls_prev", OpForm::kScalarPrevious, AluVectorOpcode::kMax, AluScalarOpcode::kMulsPrev},
-    {"muls_prev2", OpForm::kScalarPrevious, AluVectorOpcode::kMax, AluScalarOpcode::kMulsPrev2},
-};
-
-const Op& FindOp(std::string_view name) {
-  for (const Op& op : kOps) {
-    if (op.name == name) {
-      return op;
-    }
-  }
-  FAIL("no program for the operation " << name);
-  return kOps[0];
-}
-
-Program MakeProgram(std::span<const Alu> instructions) {
-  Program program;
-  rex::test::AddEndingExecs(program, instructions);
-  return program;
-}
-
-/** The program of one operation, with the saturate bit of its result set or clear. */
-Program MakeOpProgram(const Op& op, bool is_saturated = false) {
-  std::vector<Alu> instructions;
-  switch (op.form) {
-    case OpForm::kVector:
-      instructions.push_back(MakeConstantVector(op.vector_opcode));
-      break;
-    case OpForm::kDot:
-      for (u32 k = 0; k < kRecordsPerDraw; ++k) {
-        instructions.push_back(MakeConstantVector(op.vector_opcode, 1u << k, 2 * k));
-      }
-      break;
-    case OpForm::kScalar:
-    case OpForm::kScalarPrevious:
-      for (u32 k = 0; k < kRecordsPerDraw; ++k) {
-        if (op.form == OpForm::kScalarPrevious) {
-          instructions.push_back(
-              ToRegister(MakeConstantScalar(AluScalarOpcode::kMaxs, k, kZ, kZ), 1));
-        }
-        instructions.push_back(
-            ToExportComponent(MakeConstantScalar(op.scalar_opcode, k, kX, kY), k));
-      }
-      break;
-  }
-  for (Alu& alu : instructions) {
-    // The move into the previous scalar writes a register.
-    alu.vector_clamp = is_saturated && alu.export_data && alu.vector_mask;
-    alu.scalar_clamp = is_saturated && alu.export_data && alu.scalar_mask;
-  }
-  return MakeProgram(instructions);
-}
-
-/** The inputs of one result. A dot product holds two vectors, any other operation a, b and c. */
-using OpInputs = std::array<u32, 8>;
-
-std::vector<HLSLStageDraw> MakeOpDraws(OpForm form, std::span<const OpInputs> records) {
-  std::vector<HLSLStageDraw> draws((records.size() + kRecordsPerDraw - 1) / kRecordsPerDraw);
-  for (size_t i = 0; i < draws.size(); ++i) {
-    std::array<Bits4, 8> constants = {};
-    for (size_t k = 0; k < kRecordsPerDraw && i * kRecordsPerDraw + k < records.size(); ++k) {
-      const OpInputs& inputs = records[i * kRecordsPerDraw + k];
-      switch (form) {
-        case OpForm::kVector:
-          for (size_t j = 0; j < 3; ++j) {
-            constants[j][k] = inputs[j];
-          }
-          break;
-        case OpForm::kScalar:
-        case OpForm::kScalarPrevious:
-          constants[k] = {inputs[0], inputs[1], inputs[2], 0};
-          break;
-        case OpForm::kDot:
-          for (size_t j = 0; j < 4; ++j) {
-            constants[2 * k][j] = inputs[j];
-            constants[2 * k + 1][j] = inputs[4 + j];
-          }
-          break;
-      }
-    }
-    for (const Bits4& constant : constants) {
-      draws[i].constants.push_back(FromBits(constant));
-    }
-  }
-  return draws;
-}
+enum class Stage : rex::u8 { kVertex, kPixel };
 
 /** Runs a program in a stage and returns export register 0 of each draw. */
 std::vector<Bits4> RunStage(HLSLStageRunner& runner, Stage stage, const Program& program,
@@ -210,8 +82,6 @@ std::vector<Bits4> RunStage(HLSLStageRunner& runner, Stage stage, const Program&
     }
     case Stage::kPixel:
       return runner.RunPixel(program, draws);
-    case Stage::kDXBCPixel:
-      return runner.RunDXBCPixel(program, draws);
   }
   return {};
 }
@@ -247,7 +117,7 @@ struct Score {
 };
 
 constexpr const char* GetStageName(Stage stage) {
-  return stage == Stage::kVertex ? "vertex" : (stage == Stage::kPixel ? "pixel" : "DXBC pixel");
+  return stage == Stage::kVertex ? "vertex" : "pixel";
 }
 
 /**
@@ -303,98 +173,6 @@ void CheckEveryRecord(std::string_view file, std::string_view single_op = {},
 
 bool IsDenormal(u32 bits) {
   return (bits & 0x7F800000) == 0 && (bits & 0x007FFFFF) != 0;
-}
-
-/** True for a signaling NaN and a denormal, which the color output of the run-time changes. */
-bool IsChangedByColorOutput(u32 bits) {
-  const u32 exponent = bits & 0x7F800000;
-  const u32 mantissa = bits & 0x007FFFFF;
-  return (exponent == 0x7F800000 && mantissa != 0 && !(mantissa & 0x00400000)) || IsDenormal(bits);
-}
-
-/** Float bit patterns for the comparison with the run-time, special values and normal numbers. */
-constexpr u32 kValues[] = {
-    0x7F800001, 0xFF800001, 0x7FA00000, 0x7FC00000, 0xFFC00000, 0x7FC12345, 0x00000001, 0x80000001,
-    0x00400000, 0x807FFFFF, 0x80000000, 0x00000000, 0x00800000, 0x80800000, 0x3F800000, 0xBF800000,
-    0x7F800000, 0xFF800000, 0x7F7FFFFF, 0xFF7FFFFF, 0x3F000000, 0xBF000000, 0x3EFFFFFF, 0x40490FDB,
-    0xC0200000, 0x41200000, 0x3DCCCCCD, 0x437F8000, 0xC3808000, 0x4B800000, 0x5F000000, 0x1E3CE508,
-};
-constexpr size_t kValueCount = std::size(kValues);
-
-/** Records in which every pair of kValues meets as a and b, with a third value as c. */
-std::vector<OpInputs> MakeValueRecords() {
-  std::vector<OpInputs> records;
-  for (size_t offset = 0; offset < kValueCount; ++offset) {
-    for (size_t i = 0; i < kValueCount; ++i) {
-      records.push_back({kValues[i], kValues[(i + offset) % kValueCount],
-                         kValues[(i + 2 * offset + 5) % kValueCount]});
-    }
-  }
-  return records;
-}
-
-bool IsNaN(u32 bits) {
-  return (bits & 0x7FFFFFFF) > 0x7F800000;
-}
-
-/**
- * Compares the plain HLSL of a program with the run-time DXBC translator in the pixel stage.
- *
- * Two classes of results are not compared bit for bit.
- * - The color output of the run-time multiplies every color by the exponent bias, which quiets a
- *   signaling NaN and flushes a denormal on the software device. A component whose plain HLSL
- *   result is one of the two is counted in `excluded`.
- * - A host product or sum of two NaN operands returns the payload of one of them. The software
- *   device picks another one for the emitted code than for the run-time in mul, mad, the dot
- *   products, mulsc and addsc. Two results that are both a NaN count as equal. `other_nan` counts
- *   those with other bits for the message of a failure.
- */
-struct RunTimeComparison {
-  u32 compared = 0;
-  u32 excluded = 0;
-  u32 other_nan = 0;
-  u32 different = 0;
-  std::string misses;
-
-  void Add(u32 emitted, u32 run_time, const std::string& what) {
-    if (IsChangedByColorOutput(emitted)) {
-      ++excluded;
-      return;
-    }
-    ++compared;
-    if (emitted == run_time) {
-      return;
-    }
-    if (IsNaN(emitted) && IsNaN(run_time)) {
-      ++other_nan;
-    } else if (different++ < 24) {
-      misses += std::format("{} emitted {:08X} run-time {:08X}\n", what, emitted, run_time);
-    }
-  }
-};
-
-void CompareProgram(HLSLStageRunner& runner, const Program& program,
-                    std::span<const HLSLStageDraw> draws, u32 component_mask, std::string_view name,
-                    RunTimeComparison& comparison) {
-  const std::vector<Bits4> emitted = runner.RunPixel(program, draws);
-  const std::vector<Bits4> run_time = runner.RunDXBCPixel(program, draws);
-  REQUIRE(emitted.size() == run_time.size());
-  const u32 different_before = comparison.different;
-  const u32 other_nan_before = comparison.other_nan;
-  for (size_t i = 0; i < emitted.size(); ++i) {
-    for (u32 k = 0; k < 4; ++k) {
-      if (component_mask & (1u << k)) {
-        comparison.Add(emitted[i][k], run_time[i][k],
-                       std::format("{} draw {} component {}", name, i, k));
-      }
-    }
-  }
-  if (comparison.different != different_before || comparison.other_nan != other_nan_before) {
-    comparison.misses += std::format(
-        "{} has {} different results and {} NaN results with other "
-        "bits\n",
-        name, comparison.different - different_before, comparison.other_nan - other_nan_before);
-  }
 }
 
 }  // namespace
@@ -949,8 +727,7 @@ REX_TEST_CASE("A-DENORM: emitted sums and products flush denormals as the consol
   CheckEveryRecord("A-DENORM.txt");
 }
 
-REX_TEST_CASE("A-COMPARE: emitted compares against the console records on the software device",
-              "[gpu][hlsl][console]") {
+REX_TEST_CASE("A-COMPARE: emitted compares against the console records", "[gpu][hlsl][console]") {
   // The compares read their operands through rexFlush, so a denormal is a zero on every host. The
   // records with a denormal compare operand count how many of them test that.
   constexpr u32 kMatched = 2155;
@@ -976,8 +753,7 @@ REX_TEST_CASE("A-COMPARE: emitted compares against the console records on the so
   }
 }
 
-REX_TEST_CASE("A-MAXMIN: emitted max and min against the console records on the software device",
-              "[gpu][hlsl][console]") {
+REX_TEST_CASE("A-MAXMIN: emitted max and min against the console records", "[gpu][hlsl][console]") {
   // As A-COMPARE. The compare reads the flushed operands and the result is a select of the
   // unflushed operand bits.
   constexpr u32 kMatched = 1733;
@@ -1033,7 +809,7 @@ REX_TEST_CASE("An emitted max and min return the unflushed operand bits of a den
 }
 
 REX_TEST_CASE("An emitted cube of normal numbers gives the same bits in every mode and stage",
-              "[gpu][hlsl]") {
+              "[gpu][hlsl][dxc]") {
   constexpr u32 kNormals[] = {0x3F800000, 0xBF800000, 0x3F000000, 0xBE800000,
                               0x40400000, 0xC0E00000, 0x3FC00000, 0xBFA00000};
   std::vector<OpInputs> records;
@@ -1112,17 +888,6 @@ std::vector<Float4> MakeNumberedConstants(Make make) {
     constants[n] = make(n);
   }
   return constants;
-}
-
-/** A read of component x of c[a0 + offset] into the components of `mask`. */
-Alu MakeAddressedRead(u32 destination, bool is_export, u32 offset, u32 mask) {
-  Alu alu = MakeMove(destination, is_export, offset, false, mask);
-  alu.src1_swizzle = AluSwizzle(kX, kX, kX, kX);
-  alu.src2_swizzle = AluSwizzle(kX, kX, kX, kX);
-  alu.const_0_relative = true;
-  alu.const_1_relative = true;
-  alu.const_address_register_relative = true;
-  return alu;
 }
 
 }  // namespace
@@ -1387,211 +1152,4 @@ REX_TEST_CASE("F-REPEAT: an emitted loop counts and addresses its constants as t
     CHECK(score.total == records.count);
     CHECK(score.matched == score.total);
   }
-}
-
-REX_TEST_CASE("The plain vector operations of an emitted pixel shader equal the run-time",
-              "[gpu][hlsl]") {
-  HLSLStageRunner runner(false);
-  const std::vector<OpInputs> records = MakeValueRecords();
-  const std::vector<HLSLStageDraw> draws = MakeOpDraws(OpForm::kVector, records);
-  struct Case {
-    AluVectorOpcode opcode;
-    const char* name;
-  };
-  // The kill operations are left out. A killed pixel has no color to compare.
-  const Case cases[] = {
-      {AluVectorOpcode::kAdd, "add"},
-      {AluVectorOpcode::kMul, "mul"},
-      {AluVectorOpcode::kMax, "max"},
-      {AluVectorOpcode::kMin, "min"},
-      {AluVectorOpcode::kSeq, "seq"},
-      {AluVectorOpcode::kSgt, "sgt"},
-      {AluVectorOpcode::kSge, "sge"},
-      {AluVectorOpcode::kSne, "sne"},
-      {AluVectorOpcode::kFrc, "frc"},
-      {AluVectorOpcode::kTrunc, "trunc"},
-      {AluVectorOpcode::kFloor, "floor"},
-      {AluVectorOpcode::kMad, "mad"},
-      {AluVectorOpcode::kCndEq, "cndeq"},
-      {AluVectorOpcode::kCndGe, "cndge"},
-      {AluVectorOpcode::kCndGt, "cndgt"},
-      {AluVectorOpcode::kDp4, "dp4"},
-      {AluVectorOpcode::kDp3, "dp3"},
-      {AluVectorOpcode::kDp2Add, "dp2add"},
-      {AluVectorOpcode::kCube, "cube"},
-      {AluVectorOpcode::kMax4, "max4"},
-      {AluVectorOpcode::kSetpEqPush, "setp_eq_push"},
-      {AluVectorOpcode::kSetpNePush, "setp_ne_push"},
-      {AluVectorOpcode::kSetpGtPush, "setp_gt_push"},
-      {AluVectorOpcode::kSetpGePush, "setp_ge_push"},
-      {AluVectorOpcode::kDst, "dst"},
-      {AluVectorOpcode::kMaxA, "maxa"},
-  };
-  RunTimeComparison comparison;
-  for (const Case& test : cases) {
-    const Alu instructions[] = {MakeConstantVector(test.opcode)};
-    CompareProgram(runner, MakeProgram(instructions), draws, 0b1111, test.name, comparison);
-  }
-  INFO(comparison.misses);
-  CHECK(comparison.different == 0);
-  CHECK(comparison.compared + comparison.excluded == 4 * draws.size() * std::size(cases));
-  CHECK(comparison.excluded != 0);
-}
-
-namespace {
-
-struct ScalarCase {
-  AluScalarOpcode opcode;
-  const char* name;
-};
-
-/** Compares scalar operations, each in a pixel shader of its own, with the run-time translator. */
-void CompareScalarOps(HLSLStageRunner& runner, std::span<const OpInputs> records,
-                      std::span<const ScalarCase> cases, RunTimeComparison& comparison) {
-  const std::vector<HLSLStageDraw> draws = MakeOpDraws(OpForm::kScalarPrevious, records);
-  for (const ScalarCase& test : cases) {
-    const Op op = {test.name, OpForm::kScalarPrevious, AluVectorOpcode::kMax, test.opcode};
-    CompareProgram(runner, MakeOpProgram(op), draws, 0b1111, test.name, comparison);
-  }
-  CHECK(comparison.compared + comparison.excluded == 4 * draws.size() * cases.size());
-}
-
-}  // namespace
-
-REX_TEST_CASE("The plain scalar arithmetic of an emitted pixel shader equals the run-time",
-              "[gpu][hlsl]") {
-  HLSLStageRunner runner(false);
-  const std::vector<OpInputs> records = MakeValueRecords();
-  const ScalarCase cases[] = {
-      {AluScalarOpcode::kAdds, "adds"},
-      {AluScalarOpcode::kAddsPrev, "adds_prev"},
-      {AluScalarOpcode::kMuls, "muls"},
-      {AluScalarOpcode::kMulsPrev, "muls_prev"},
-      {AluScalarOpcode::kMulsPrev2, "muls_prev2"},
-      {AluScalarOpcode::kMaxs, "maxs"},
-      {AluScalarOpcode::kMins, "mins"},
-      {AluScalarOpcode::kSeqs, "seqs"},
-      {AluScalarOpcode::kSgts, "sgts"},
-      {AluScalarOpcode::kSges, "sges"},
-      {AluScalarOpcode::kSnes, "snes"},
-      {AluScalarOpcode::kMaxAs, "maxas"},
-      {AluScalarOpcode::kMaxAsf, "maxasf"},
-      {AluScalarOpcode::kSubs, "subs"},
-      {AluScalarOpcode::kSubsPrev, "subs_prev"},
-  };
-  RunTimeComparison comparison;
-  CompareScalarOps(runner, records, cases, comparison);
-
-  // The forms with a constant take a from c0 and b from r1, which holds c1.
-  const std::vector<HLSLStageDraw> vector_draws = MakeOpDraws(OpForm::kVector, records);
-  const ScalarCase constant_cases[] = {
-      {AluScalarOpcode::kMulsc1, "mulsc"},
-      {AluScalarOpcode::kAddsc1, "addsc"},
-      {AluScalarOpcode::kSubsc1, "subsc"},
-  };
-  for (const ScalarCase& test : constant_cases) {
-    std::vector<Alu> instructions = {MakeMove(1, false, 1, false)};
-    for (u32 k = 0; k < kRecordsPerDraw; ++k) {
-      Alu alu;
-      alu.scalar_opcode = test.opcode;
-      alu.src3_register = 0;
-      alu.src3_temp = false;
-      // The constant component is the w selector and the register component the x selector. The
-      // two selectors between them are part of the register number and stay 0. The run-time reads
-      // the constant for equal components too, where the console and the emitted code read the
-      // register.
-      const u32 constant_component = (k + 1) & 3;
-      alu.src3_swizzle = k | (((constant_component - kW) & 3) << 6);
-      instructions.push_back(ToExportComponent(alu, k));
-    }
-    CompareProgram(runner, MakeProgram(instructions), vector_draws, 0b1111, test.name, comparison);
-  }
-  INFO(comparison.misses);
-  CHECK(comparison.different == 0);
-  CHECK(comparison.excluded != 0);
-}
-
-REX_TEST_CASE(
-    "The plain scalar functions and predicate operations of an emitted pixel shader equal the "
-    "run-time",
-    "[gpu][hlsl]") {
-  HLSLStageRunner runner(false);
-  const std::vector<OpInputs> records = MakeValueRecords();
-  // The kill operations are left out. A killed pixel has no color to compare.
-  const ScalarCase cases[] = {
-      {AluScalarOpcode::kFrcs, "frcs"},
-      {AluScalarOpcode::kTruncs, "truncs"},
-      {AluScalarOpcode::kFloors, "floors"},
-      {AluScalarOpcode::kExp, "exp"},
-      {AluScalarOpcode::kLogc, "logc"},
-      {AluScalarOpcode::kLog, "log"},
-      {AluScalarOpcode::kRcpc, "rcpc"},
-      {AluScalarOpcode::kRcpf, "rcpf"},
-      {AluScalarOpcode::kRcp, "rcp"},
-      {AluScalarOpcode::kRsqc, "rsqc"},
-      {AluScalarOpcode::kRsqf, "rsqf"},
-      {AluScalarOpcode::kRsq, "rsq"},
-      {AluScalarOpcode::kSqrt, "sqrt"},
-      {AluScalarOpcode::kSin, "sin"},
-      {AluScalarOpcode::kCos, "cos"},
-      {AluScalarOpcode::kSetpEq, "setp_eq"},
-      {AluScalarOpcode::kSetpNe, "setp_ne"},
-      {AluScalarOpcode::kSetpGt, "setp_gt"},
-      {AluScalarOpcode::kSetpGe, "setp_ge"},
-      {AluScalarOpcode::kSetpInv, "setp_inv"},
-      {AluScalarOpcode::kSetpPop, "setp_pop"},
-      {AluScalarOpcode::kSetpClr, "setp_clr"},
-      {AluScalarOpcode::kSetpRstr, "setp_rstr"},
-  };
-  RunTimeComparison comparison;
-  CompareScalarOps(runner, records, cases, comparison);
-  INFO(comparison.misses);
-  CHECK(comparison.different == 0);
-  CHECK(comparison.excluded != 0);
-}
-
-REX_TEST_CASE("The plain address register of an emitted pixel shader equals the run-time",
-              "[gpu][hlsl]") {
-  HLSLStageRunner runner(false);
-  // Values around the constants 0 to 7 that the read reaches, the halves between them, and values
-  // that the limits of the address register cut.
-  constexpr u32 kAddressValues[] = {
-      0x00000000, 0x80000000, 0x3EFFFFFF, 0x3F000000, 0xBEFFFFFF, 0xBF000000, 0xBF000001,
-      0x3F800000, 0x3FC00000, 0x40000000, 0x40200000, 0x40400000, 0xBF800000, 0xBFC00000,
-      0xC0000000, 0xC0200000, 0xC0400000, 0xC0800000, 0xC0900000, 0x40600000, 0x00000001,
-      0x80000001, 0x807FFFFF, 0x7F800000, 0xFF800000, 0x7FC00000, 0x7F800001, 0x43800000,
-      0xC3800000, 0x4B800000, 0xCB800000, 0x437F8000,
-  };
-  constexpr u32 kOffset = 4;
-  std::vector<HLSLStageDraw> draws;
-  for (const u32 value : kAddressValues) {
-    HLSLStageDraw& draw = draws.emplace_back();
-    draw.constants.resize(8);
-    for (u32 n = 0; n < 8; ++n) {
-      draw.constants[n] = {static_cast<rex::f32>(n + 10), 0.0f, 0.0f, 0.0f};
-    }
-    // The value is the operand of the scalar forms in x and of maxa in w.
-    draw.constants[0] = FromBits({value, 0x41200000, 0, value});
-  }
-  RunTimeComparison comparison;
-  for (const u32 kind : {0u, 1u, 2u}) {
-    Alu set_address;
-    if (kind == 2) {
-      set_address = MakeConstantVector(AluVectorOpcode::kMaxA);
-      set_address.src2_register = 0;
-      set_address.export_data = false;
-      set_address.vector_dest = 1;
-    } else {
-      set_address =
-          ToRegister(MakeConstantScalar(
-                         kind == 0 ? AluScalarOpcode::kMaxAs : AluScalarOpcode::kMaxAsf, 0, kX, kX),
-                     1);
-    }
-    const Alu instructions[] = {set_address, MakeAddressedRead(0, true, kOffset, 0b1111)};
-    CompareProgram(runner, MakeProgram(instructions), draws, 0b0001,
-                   kind == 0 ? "maxas" : (kind == 1 ? "maxasf" : "maxa"), comparison);
-  }
-  INFO(comparison.misses);
-  CHECK(comparison.different == 0);
-  CHECK(comparison.compared == 3 * draws.size());
 }
