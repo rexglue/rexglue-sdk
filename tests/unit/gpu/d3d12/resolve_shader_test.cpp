@@ -32,6 +32,8 @@
 namespace {
 
 namespace shaders {
+#include "gpu/xenos/shaders/bytecode/d3d12_5_1/resolve_fast_32bpp_1x2xmsaa_cs.h"
+#include "gpu/xenos/shaders/bytecode/d3d12_5_1/resolve_fast_32bpp_1x2xmsaa_scaled_cs.h"
 #include "gpu/xenos/shaders/bytecode/d3d12_5_1/resolve_fast_32bpp_4xmsaa_cs.h"
 #include "gpu/xenos/shaders/bytecode/d3d12_5_1/resolve_fast_32bpp_4xmsaa_scaled_cs.h"
 #include "gpu/xenos/shaders/bytecode/d3d12_5_1/resolve_full_32bpp_cs.h"
@@ -69,6 +71,7 @@ struct Resolve {
   xenos::ColorFormat dest_format = xenos::ColorFormat::k_8_8_8_8;
   xenos::CopySampleSelect sample_select = xenos::CopySampleSelect::k0;
   u32 dest_dwords_per_pixel = 1;
+  bool is_convert = false;
   bool swap = false;
   i32 exp_bias = 0;
 
@@ -137,6 +140,7 @@ struct Resolve {
     dest.pitch_aligned_div_32 = width / 32;
     dest.height_aligned_div_32 = 1;
     dest.copy_sample_select = sample_select;
+    dest.is_copy_command_convert = is_convert;
 
     const u32 pixels_per_group_x = is_fast ? 64 : 32;
     WARPDispatch dispatch;
@@ -256,6 +260,65 @@ REX_TEST_CASE("A resolve that averages samples cuts the average of 10 bits like 
                                              static_cast<u32>(i / resolve.width))] ==
                 (swap ? SwapRedBlue(average, is_2_10_10_10) : average));
         }
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("A resolve converts and averages gamma samples like the console", "[gpu]") {
+  WARPDevice device;
+  if (!device.IsAvailable()) {
+    SKIP("no software Direct3D 12 device");
+  }
+  const ConsoleRecords records = ReadConsoleRecords("O-RESOLVE-GAMMA.txt");
+  std::map<u32, std::vector<std::span<const u32>>> cases;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    cases[record[0]].push_back(record);
+  }
+  CHECK(cases.size() == 16);
+  for (const Scale scale : {Scale{1, 1}, Scale{2, 2}}) {
+    for (const auto& [key, case_records] : cases) {
+      const u32 samples = key >> 20;
+      Resolve resolve;
+      resolve.scale = scale;
+      resolve.msaa_samples =
+          samples == 4 ? xenos::MSAASamples::k4X
+                       : (samples == 2 ? xenos::MSAASamples::k2X : xenos::MSAASamples::k1X);
+      resolve.edram_format = static_cast<u32>(xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA);
+      resolve.sample_select = draw_state::SanitizeCopySampleSelect(
+          static_cast<xenos::CopySampleSelect>((key >> 16) & 0xF), resolve.msaa_samples, false);
+      resolve.is_convert = ((key >> 12) & 0xF) != 0;
+      resolve.swap = ((key >> 8) & 0xF) != 0;
+      resolve.dest_format = static_cast<xenos::ColorFormat>(key & 0xFF);
+      REQUIRE(case_records.size() <= size_t{resolve.width} * resolve.height);
+      std::vector<u32> edram(resolve.GetEDRAMDwords());
+      for (size_t i = 0; i < case_records.size(); ++i) {
+        for (u32 sample = 0; sample < samples; ++sample) {
+          edram[resolve.GetEDRAMDword(static_cast<u32>(i % resolve.width),
+                                      static_cast<u32>(i / resolve.width), sample)] =
+              case_records[i][1 + sample];
+        }
+      }
+      const bool is_fast =
+          !resolve.is_convert && xenos::IsSingleCopySampleSelected(resolve.sample_select);
+      std::span<const u8> code = resolve.IsScaled() ? GetCode(shaders::kResolveFull32BPPScaledCS)
+                                                    : GetCode(shaders::kResolveFull32BPPCS);
+      if (is_fast && samples == 4) {
+        code = resolve.IsScaled() ? GetCode(shaders::kResolveFast32BPP4xMSAAScaledCS)
+                                  : GetCode(shaders::kResolveFast32BPP4xMSAACS);
+      } else if (is_fast) {
+        code = resolve.IsScaled() ? GetCode(shaders::kResolveFast32BPP1x2xMSAAScaledCS)
+                                  : GetCode(shaders::kResolveFast32BPP1x2xMSAACS);
+      }
+      // The alpha of 2_10_10_10 does not follow the console.
+      const u32 mask = resolve.dest_format == xenos::ColorFormat::k_2_10_10_10 ? 0x3FFFFFFF : ~0u;
+      const std::vector<u32> texture = resolve.Run(device, code, edram, is_fast);
+      for (size_t i = 0; i < case_records.size(); ++i) {
+        CAPTURE(key, scale.x, i);
+        CHECK((texture[resolve.GetDestDword(static_cast<u32>(i % resolve.width),
+                                            static_cast<u32>(i / resolve.width))] &
+               mask) == (case_records[i][5] & mask));
       }
     }
   }

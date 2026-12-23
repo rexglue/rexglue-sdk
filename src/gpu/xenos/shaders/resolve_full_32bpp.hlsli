@@ -101,6 +101,76 @@ uint4 XeResolveAverageUNorm(uint source, bool is_2_10_10_10) {
   return red_blue | (((green_alpha >> (samples_log2 + 2u)) & 0x00FF00FFu) << 8u);
 }
 
+// 8 bit gamma codes to 10 bit linear values and back.
+uint4 XeGammaToLinear(uint4 codes) {
+  uint4 values = codes;
+  values = XE_SELECT(XE_GREATER_EQUAL(codes, uint4(64u, 64u, 64u, 64u)), (codes - 32u) << 1u,
+                     values);
+  values = XE_SELECT(XE_GREATER_EQUAL(codes, uint4(96u, 96u, 96u, 96u)),
+                     ((codes - 64u) << 2u) + ((codes - 64u) >> 6u), values);
+  return XE_SELECT(XE_GREATER_EQUAL(codes, uint4(192u, 192u, 192u, 192u)),
+                   ((codes - 128u) << 3u) + ((codes - 128u) >> 4u), values);
+}
+uint4 XeLinearToGamma(uint4 values) {
+  uint4 codes = values;
+  codes = XE_SELECT(XE_GREATER_EQUAL(values, uint4(64u, 64u, 64u, 64u)), (values >> 1u) + 32u,
+                    codes);
+  codes = XE_SELECT(XE_GREATER_EQUAL(values, uint4(128u, 128u, 128u, 128u)), (values >> 2u) + 64u,
+                    codes);
+  return XE_SELECT(XE_GREATER_EQUAL(values, uint4(512u, 512u, 512u, 512u)), (values >> 3u) + 128u,
+                   codes);
+}
+
+// One sample or the average of 8_8_8_8_GAMMA samples. The console averages linear colors and cuts
+// the average to a gamma code. The convert command turns the code into a linear value.
+uint4 XeResolveGamma(uint source, bool is_dest_2_10_10_10) {
+  uint stride = XeResolvePixelStride();
+  uint next_row = source + XeResolveSampleRowStride();
+  uint4 samples_0 = XeResolveLoadDwords(source, stride);
+  uint4 samples_1 = uint4(0u, 0u, 0u, 0u);
+  uint4 samples_2 = uint4(0u, 0u, 0u, 0u);
+  uint4 samples_3 = uint4(0u, 0u, 0u, 0u);
+  uint samples_log2 = 0u;
+  XE_BRANCH if (XeResolveIsAverage()) {
+    samples_log2 = 1u;
+    samples_1 = XeResolveLoadDwords(next_row, stride);
+    XE_BRANCH if (XeResolveSampleSelect() >= kXenosCopySampleSelect_0123) {
+      samples_log2 = 2u;
+      samples_2 = XeResolveLoadDwords(source + 1u, stride);
+      samples_3 = XeResolveLoadDwords(next_row + 1u, stride);
+    }
+  }
+  uint4 color = uint4(0u, 0u, 0u, 0u);
+  for (uint component = 0u; component < 3u; ++component) {
+    uint shift = component * 8u;
+    uint4 values = XeGammaToLinear((samples_0 >> shift) & 255u) +
+                   XeGammaToLinear((samples_1 >> shift) & 255u) +
+                   XeGammaToLinear((samples_2 >> shift) & 255u) +
+                   XeGammaToLinear((samples_3 >> shift) & 255u);
+    values = XeLinearToGamma(values >> samples_log2);
+    if (XeResolveIsConvert()) {
+      values = XeGammaToLinear(values);
+      if (!is_dest_2_10_10_10) {
+        // Rounds 255 / 1023 of each 10 bit value.
+        values = (values * 1021u + 2048u) >> 12u;
+      }
+    }
+    uint dest_component = XeResolveDestSwap() ? 2u - component : component;
+    color |= values << (dest_component * (is_dest_2_10_10_10 ? 10u : 8u));
+  }
+  if (is_dest_2_10_10_10) {
+    float4 alpha_sum = float4(samples_0 >> 24u) * (1.0 / 255.0) +
+                       float4(samples_1 >> 24u) * (1.0 / 255.0) +
+                       float4(samples_2 >> 24u) * (1.0 / 255.0) +
+                       float4(samples_3 >> 24u) * (1.0 / 255.0);
+    float4 average = alpha_sum * (samples_log2 == 2u ? 0.25 : (samples_log2 == 1u ? 0.5 : 1.0));
+    return color | (XeToUNorm(average, float4(3.0, 3.0, 3.0, 3.0)) << 30u);
+  }
+  uint4 alpha = XeWiden8To10(samples_0 >> 24u) + XeWiden8To10(samples_1 >> 24u) +
+                XeWiden8To10(samples_2 >> 24u) + XeWiden8To10(samples_3 >> 24u);
+  return color | ((alpha >> (samples_log2 + 2u)) << 24u);
+}
+
 // 8_8_8_8 pixels times the exponent bias. The console rounds to the nearest value and exact halves
 // down, and 255 is 256 in a shift to the right.
 uint4 XeResolveBiasUNorm8888(uint4 pixels) {
@@ -131,16 +201,20 @@ XE_RESOLVE_MAIN {
   uint4 pixels;
   uint edram_format = XeResolveEDRAMFormat();
   uint dest_format = XeResolveDestFormat();
-  bool is_8_8_8_8 = edram_format == kXenosColorRenderTargetFormat_8_8_8_8 &&
-                    (dest_format == kXenosColorFormat_8_8_8_8 ||
-                     dest_format == kXenosColorFormat_8_8_8_8_A ||
-                     dest_format == kXenosColorFormat_8_8_8_8_AS_16_16_16_16);
+  bool is_dest_8_8_8_8 = dest_format == kXenosColorFormat_8_8_8_8 ||
+                         dest_format == kXenosColorFormat_8_8_8_8_A ||
+                         dest_format == kXenosColorFormat_8_8_8_8_AS_16_16_16_16;
+  bool is_dest_2_10_10_10 = dest_format == kXenosColorFormat_2_10_10_10 ||
+                            dest_format == kXenosColorFormat_2_10_10_10_AS_16_16_16_16;
+  bool is_8_8_8_8 = is_dest_8_8_8_8 && edram_format == kXenosColorRenderTargetFormat_8_8_8_8;
   bool is_2_10_10_10 =
+      is_dest_2_10_10_10 &&
       (edram_format == kXenosColorRenderTargetFormat_2_10_10_10 ||
-       edram_format == kXenosColorRenderTargetFormat_2_10_10_10_AS_10_10_10_10) &&
-      (dest_format == kXenosColorFormat_2_10_10_10 ||
-       dest_format == kXenosColorFormat_2_10_10_10_AS_16_16_16_16);
+       edram_format == kXenosColorRenderTargetFormat_2_10_10_10_AS_10_10_10_10);
   bool has_exp_bias = XeResolveHasExpBias();
+  bool is_gamma = edram_format == kXenosColorRenderTargetFormat_8_8_8_8_GAMMA && !has_exp_bias &&
+                  (XeResolveIsConvert() ? is_dest_8_8_8_8 || is_dest_2_10_10_10
+                                        : is_dest_8_8_8_8 && !XeResolveDestSwap());
   bool is_average = XeResolveIsAverage();
   XE_BRANCH if (is_8_8_8_8 && has_exp_bias && !is_average) {
     pixels = XeResolveLoadDwords(source, XeResolvePixelStride());
@@ -153,6 +227,8 @@ XE_RESOLVE_MAIN {
     if (has_exp_bias) {
       pixels = XeResolveBiasUNorm8888(pixels);
     }
+  } else if (is_gamma) {
+    pixels = XeResolveGamma(source, is_dest_2_10_10_10);
   } else {
     pixels = XeResolveConvert(source);
   }

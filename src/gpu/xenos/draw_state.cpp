@@ -1059,6 +1059,8 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
         static_cast<u32>(rb_copy_control.copy_sample_select), static_cast<u32>(sample_select));
   }
   info_out.copy_dest_coordinate_info.copy_sample_select = sample_select;
+  info_out.copy_dest_coordinate_info.is_copy_command_convert =
+      rb_copy_control.copy_command == xenos::CopyCommand::kConvert;
   auto rb_copy_dest_info = regs.Get<xenos::reg::RB_COPY_DEST_INFO>();
   xenos::TextureFormat dest_format;
   auto rb_depth_info = regs.Get<xenos::reg::RB_DEPTH_INFO>();
@@ -1243,8 +1245,11 @@ ResolveCopyShaderIndex ResolveRequest::GetCopyShader(u32 draw_resolution_scale_x
   bool is_depth = IsCopyingDepth();
   ResolveEDRAMLayout edram_info = is_depth ? depth_edram_info : color_edram_info;
   bool source_is_64bpp = !is_depth && color_edram_info.format_is_64bpp != 0;
+  bool is_gamma_to_linear = static_cast<xenos::ColorRenderTargetFormat>(color_edram_info.format) ==
+                                xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA &&
+                            copy_dest_coordinate_info.is_copy_command_convert;
   if (is_depth ||
-      (!copy_dest_info.copy_dest_exp_bias &&
+      (!copy_dest_info.copy_dest_exp_bias && !is_gamma_to_linear &&
        xenos::IsSingleCopySampleSelected(copy_dest_coordinate_info.copy_sample_select) &&
        xenos::IsColorResolveFormatBitwiseEquivalent(
            static_cast<xenos::ColorRenderTargetFormat>(color_edram_info.format),

@@ -1009,6 +1009,8 @@ union ResolveCopyDestCoordinates {
     u32 offset_y_div_8 : 7 - xenos::kResolveAlignmentPixelsLog2;
 
     xenos::CopySampleSelect copy_sample_select : 3;
+    /** True for xenos::CopyCommand::kConvert. */
+    u32 is_copy_command_convert : 1;
   };
   ResolveCopyDestCoordinates() : packed(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(packed)); }
 };

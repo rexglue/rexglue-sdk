@@ -99,7 +99,10 @@ constexpr rex::u32 kCopyDestBase = 0x200000;
 
 rex::gpu::draw_state::ResolveRequest Resolve(
     rex::xenos::TextureFormat format, rex::u32 x0, rex::u32 dest_base,
-    rex::xenos::FetchConstantType type = rex::xenos::FetchConstantType::kVertex) {
+    rex::xenos::FetchConstantType type = rex::xenos::FetchConstantType::kVertex,
+    rex::xenos::CopyCommand command = rex::xenos::CopyCommand::kRaw,
+    rex::xenos::ColorRenderTargetFormat source_format =
+        rex::xenos::ColorRenderTargetFormat::k_8_8_8_8) {
   XenosOwner settings;
   rex::test::FakeTitleContext memory(rex::test::GetTestMemory());
   const std::array<float, 6> vertices{float(x0), 0.0f, float(x0 + 32), 0.0f, float(x0 + 32), 32.0f};
@@ -127,6 +130,12 @@ rex::gpu::draw_state::ResolveRequest Resolve(
   screen_br.br_x = 1280;
   screen_br.br_y = 720;
   Write(*regs, screen_br);
+  reg::RB_COPY_CONTROL copy_control{};
+  copy_control.copy_command = command;
+  Write(*regs, copy_control);
+  reg::RB_COLOR_INFO color_info{};
+  color_info.color_format = source_format;
+  Write(*regs, color_info);
   reg::RB_COPY_DEST_INFO dest_info{};
   dest_info.copy_dest_format = static_cast<rex::xenos::ColorFormat>(format);
   Write(*regs, dest_info);
@@ -180,6 +189,33 @@ REX_TEST_CASE("A resolve reads its rectangle through a fetch constant of every t
     CHECK(info.copy_dest_coordinate_info.packed == expected.copy_dest_coordinate_info.packed);
     CHECK(info.coordinate_info.packed == expected.coordinate_info.packed);
     CHECK(info.height_div_8 == expected.height_div_8);
+  }
+}
+
+REX_TEST_CASE("A resolve of one gamma sample copies the bits only without the convert command",
+              "[gpu]") {
+  using rex::gpu::draw_state::ResolveCopyShaderIndex;
+  using rex::xenos::ColorRenderTargetFormat;
+  using rex::xenos::CopyCommand;
+  for (const CopyCommand command : {CopyCommand::kRaw, CopyCommand::kConvert}) {
+    for (const ColorRenderTargetFormat format :
+         {ColorRenderTargetFormat::k_8_8_8_8, ColorRenderTargetFormat::k_8_8_8_8_GAMMA}) {
+      const bool is_convert = command == CopyCommand::kConvert;
+      CAPTURE(is_convert, static_cast<rex::u32>(format));
+      const rex::gpu::draw_state::ResolveRequest info =
+          Resolve(rex::xenos::TextureFormat::k_8_8_8_8, 0, kCopyDestBase,
+                  rex::xenos::FetchConstantType::kVertex, command, format);
+      rex::gpu::draw_state::ResolveCopyShaderConstants constants;
+      rex::u32 group_count_x = 0;
+      rex::u32 group_count_y = 0;
+      const ResolveCopyShaderIndex shader =
+          info.GetCopyShader(1, 1, constants, group_count_x, group_count_y);
+      CHECK(shader == (is_convert && format == ColorRenderTargetFormat::k_8_8_8_8_GAMMA
+                           ? ResolveCopyShaderIndex::kFull32bpp
+                           : ResolveCopyShaderIndex::kFast32bpp1x2xMSAA));
+      CHECK((constants.dest_relative.dest_coordinate_info.is_copy_command_convert != 0) ==
+            is_convert);
+    }
   }
 }
 

@@ -122,6 +122,7 @@ uint XeEDRAMOffset(uint2 pixel, uint msaa_samples, bool is_depth, uint is_64bpp,
 uint XeResolveDestEndian() { return xe_resolve_dest_info & 7u; }
 bool XeResolveDestSwap() { return (xe_resolve_dest_info & (1u << 24u)) != 0u; }
 uint XeResolveSampleSelect() { return (xe_resolve_dest_coordinate_info >> 28u) & 7u; }
+bool XeResolveIsConvert() { return (xe_resolve_dest_coordinate_info & (1u << 31u)) != 0u; }
 
 // The first sample of a pixel that is read.
 uint XeResolveFirstSample() {
