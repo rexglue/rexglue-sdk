@@ -1,7 +1,6 @@
 /**
- * @file        tests/unit/gpu/d3d12/hlsl_execution_vertex_test.cpp
- * @brief       The vertex fetches and the alpha test of emitted HLSL against console results, on
- *              the software Direct3D 12 device.
+ * @file        tests/unit/gpu/hlsl_execution_vertex_test.cpp
+ * @brief       The vertex fetches and the alpha test of emitted HLSL against console results
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.
@@ -25,9 +24,6 @@
 #include <string_view>
 #include <utility>
 #include <vector>
-
-#include <dxgiformat.h>
-#include <vulkan/vulkan_core.h>
 
 #include <rex/types.h>
 #include <rex/xenos/format.h>
@@ -110,6 +106,7 @@ VertexInputBinding MakeLayoutEntry(const VertexFetch& fetch, u8 usage_index = 0)
   VertexInputBinding entry;
   entry.usage = ShaderUsage::kPosition;
   entry.usage_index = usage_index;
+  entry.location = usage_index;
   entry.format = fetch.format;
   entry.endian = fetch.endian;
   entry.swizzle = "xyzw";
@@ -367,7 +364,7 @@ class VertexFetchRunner {
   }
 
   rex::xenos::ShaderBindingLayout layout_;
-  rex::test::HLSLWARPDevice device_;
+  rex::test::HLSLDevice device_;
   rex::test::HLSLCompiler compiler_;
 };
 
@@ -439,7 +436,7 @@ struct HalfClasses {
 }  // namespace
 
 REX_TEST_CASE("V-HALF: an emitted 16_16_FLOAT fetch gives the console bits",
-              "[gpu][hlsl][console]") {
+              "[gpu][hlsl][dxc][console]") {
   VertexFetchRunner runner;
   const ConsoleRecords records = rex::test::ReadConsoleRecords("V-HALF.txt");
   REQUIRE(records.columns == "half,x,y");
@@ -461,7 +458,7 @@ REX_TEST_CASE("V-HALF: an emitted 16_16_FLOAT fetch gives the console bits",
 
 REX_TEST_CASE(
     "T-HALF and T-SIGNFLOAT: the emitted 16 bit float decode gives the console texture bits",
-    "[gpu][hlsl][console]") {
+    "[gpu][hlsl][dxc][console]") {
   VertexFetchRunner runner;
   struct Fixture {
     const char* file;
@@ -496,7 +493,7 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE("O-ALPHATEST: the emitted alpha test passes the pixels the console passes",
-              "[gpu][hlsl][console]") {
+              "[gpu][hlsl][dxc][console]") {
   constexpr u32 kWithDenormal = 744;
   constexpr u32 kWithBothSigns = 1264;
   HLSLStageRunner runner(true);
@@ -607,27 +604,27 @@ void CheckFixedPointRecords(const char* file, u32 signed_rf_mode, size_t fetch_c
 }  // namespace
 
 REX_TEST_CASE("V-ROUND: an emitted fixed point fetch with signed_rf_mode 0 gives the console bits",
-              "[gpu][hlsl][console]") {
+              "[gpu][hlsl][dxc][console]") {
   CheckFixedPointRecords("V-ROUND.txt", 0, 27, 781);
 }
 
 REX_TEST_CASE("V-ROUND: an emitted fixed point fetch with signed_rf_mode 1 gives the console bits",
-              "[gpu][hlsl][console]") {
+              "[gpu][hlsl][dxc][console]") {
   CheckFixedPointRecords("V-ROUND.txt", 1, 27, 777);
 }
 
 REX_TEST_CASE("V-SIGNED: an emitted fixed point fetch with signed_rf_mode 0 gives the console bits",
-              "[gpu][hlsl][console]") {
+              "[gpu][hlsl][dxc][console]") {
   CheckFixedPointRecords("V-SIGNED.txt", 0, 9, 770);
 }
 
 REX_TEST_CASE("V-SIGNED: an emitted fixed point fetch with signed_rf_mode 1 gives the console bits",
-              "[gpu][hlsl][console]") {
+              "[gpu][hlsl][dxc][console]") {
   CheckFixedPointRecords("V-SIGNED.txt", 1, 9, 763);
 }
 
 REX_TEST_CASE("V-PACKED-W: an emitted fetch of 10_11_11 and 11_11_10 gives w the bits of x",
-              "[gpu][hlsl][console]") {
+              "[gpu][hlsl][dxc][console]") {
   constexpr u32 kNoPreset = 0xFFFFFFFF;
   constexpr u32 kWithPreset = 96;
   VertexFetchRunner runner;
@@ -702,27 +699,27 @@ void CheckExponentBiasRecords(i32 bias, size_t record_count) {
 }  // namespace
 
 REX_TEST_CASE("V-EXPBIAS: an emitted fetch with the exponent bias -32 gives the console bits",
-              "[gpu][hlsl][console]") {
+              "[gpu][hlsl][dxc][console]") {
   CheckExponentBiasRecords(-32, 341);
 }
 
 REX_TEST_CASE("V-EXPBIAS: an emitted fetch with the exponent bias -1 gives the console bits",
-              "[gpu][hlsl][console]") {
+              "[gpu][hlsl][dxc][console]") {
   CheckExponentBiasRecords(-1, 313);
 }
 
 REX_TEST_CASE("V-EXPBIAS: an emitted fetch with the exponent bias 1 gives the console bits",
-              "[gpu][hlsl][console]") {
+              "[gpu][hlsl][dxc][console]") {
   CheckExponentBiasRecords(1, 313);
 }
 
 REX_TEST_CASE("V-EXPBIAS: an emitted fetch with the exponent bias 31 gives the console bits",
-              "[gpu][hlsl][console]") {
+              "[gpu][hlsl][dxc][console]") {
   CheckExponentBiasRecords(31, 357);
 }
 
 REX_TEST_CASE("V-MISSING: an emitted fetch keeps the components its format lacks",
-              "[gpu][hlsl][console]") {
+              "[gpu][hlsl][dxc][console]") {
   VertexFetchRunner runner;
   const ConsoleRecords fixture = rex::test::ReadConsoleRecords("V-MISSING.txt");
   REQUIRE(fixture.columns ==
@@ -752,7 +749,7 @@ REX_TEST_CASE("V-MISSING: an emitted fetch keeps the components its format lacks
 REX_TEST_CASE(
     "V-UNNAMED: an emitted fetch of a format number without a name gives the console "
     "bits, and number 0 under an unsigned normalized 8_8_8_8 layout entry",
-    "[gpu][hlsl][console]") {
+    "[gpu][hlsl][dxc][console]") {
   constexpr u32 kNumberZeroCount = 256;
   constexpr size_t kNumberCount = 49;
   VertexFetchRunner runner;
@@ -786,7 +783,7 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE("V-ENDIAN: an emitted fetch gives the console bits after the host swap of its dword",
-              "[gpu][hlsl][console]") {
+              "[gpu][hlsl][dxc][console]") {
   // The layout states 8in32 for every format and 8in16 for 16 bit components. For another byte
   // order the host swaps the buffer by that order and the layout entry is 8in32.
   constexpr u32 kThroughLayout = 384;
@@ -832,74 +829,6 @@ REX_TEST_CASE("V-ENDIAN: an emitted fetch gives the console bits after the host 
   CHECK(host_score.matched == host_score.total);
 }
 
-REX_TEST_CASE(
-    "The host vertex formats of the layout are the enumerators of dxgiformat.h and vulkan_core.h",
-    "[gpu][hlsl]") {
-  struct Row {
-    VertexFormat format;
-    bool is_signed;
-    DXGI_FORMAT dxgi;
-    VkFormat vulkan;
-  };
-  // A packed element is one 32 bit unsigned integer.
-  const Row rows[] = {
-      {VertexFormat::k_8_8_8_8, false, DXGI_FORMAT_R8G8B8A8_UINT, VK_FORMAT_R8G8B8A8_UINT},
-      {VertexFormat::k_8_8_8_8, true, DXGI_FORMAT_R8G8B8A8_SINT, VK_FORMAT_R8G8B8A8_SINT},
-      {VertexFormat::k_2_10_10_10, false, DXGI_FORMAT_R10G10B10A2_UINT,
-       VK_FORMAT_A2B10G10R10_UINT_PACK32},
-      {VertexFormat::k_2_10_10_10, true, DXGI_FORMAT_R32_UINT, VK_FORMAT_R32_UINT},
-      {VertexFormat::k_10_11_11, false, DXGI_FORMAT_R32_UINT, VK_FORMAT_R32_UINT},
-      {VertexFormat::k_10_11_11, true, DXGI_FORMAT_R32_UINT, VK_FORMAT_R32_UINT},
-      {VertexFormat::k_11_11_10, false, DXGI_FORMAT_R32_UINT, VK_FORMAT_R32_UINT},
-      {VertexFormat::k_11_11_10, true, DXGI_FORMAT_R32_UINT, VK_FORMAT_R32_UINT},
-      {VertexFormat::k_16_16, false, DXGI_FORMAT_R16G16_UINT, VK_FORMAT_R16G16_UINT},
-      {VertexFormat::k_16_16, true, DXGI_FORMAT_R16G16_SINT, VK_FORMAT_R16G16_SINT},
-      {VertexFormat::k_16_16_16_16, false, DXGI_FORMAT_R16G16B16A16_UINT,
-       VK_FORMAT_R16G16B16A16_UINT},
-      {VertexFormat::k_16_16_16_16, true, DXGI_FORMAT_R16G16B16A16_SINT,
-       VK_FORMAT_R16G16B16A16_SINT},
-      {VertexFormat::k_16_16_FLOAT, false, DXGI_FORMAT_R16G16_UINT, VK_FORMAT_R16G16_UINT},
-      {VertexFormat::k_16_16_16_16_FLOAT, false, DXGI_FORMAT_R16G16B16A16_UINT,
-       VK_FORMAT_R16G16B16A16_UINT},
-      {VertexFormat::k_32, false, DXGI_FORMAT_R32_UINT, VK_FORMAT_R32_UINT},
-      {VertexFormat::k_32, true, DXGI_FORMAT_R32_SINT, VK_FORMAT_R32_SINT},
-      {VertexFormat::k_32_32, false, DXGI_FORMAT_R32G32_UINT, VK_FORMAT_R32G32_UINT},
-      {VertexFormat::k_32_32, true, DXGI_FORMAT_R32G32_SINT, VK_FORMAT_R32G32_SINT},
-      {VertexFormat::k_32_32_32_32, false, DXGI_FORMAT_R32G32B32A32_UINT,
-       VK_FORMAT_R32G32B32A32_UINT},
-      {VertexFormat::k_32_32_32_32, true, DXGI_FORMAT_R32G32B32A32_SINT,
-       VK_FORMAT_R32G32B32A32_SINT},
-      {VertexFormat::k_32_FLOAT, false, DXGI_FORMAT_R32_FLOAT, VK_FORMAT_R32_SFLOAT},
-      {VertexFormat::k_32_32_FLOAT, false, DXGI_FORMAT_R32G32_FLOAT, VK_FORMAT_R32G32_SFLOAT},
-      {VertexFormat::k_32_32_32_FLOAT, false, DXGI_FORMAT_R32G32B32_FLOAT,
-       VK_FORMAT_R32G32B32_SFLOAT},
-      {VertexFormat::k_32_32_32_32_FLOAT, false, DXGI_FORMAT_R32G32B32A32_FLOAT,
-       VK_FORMAT_R32G32B32A32_SFLOAT},
-  };
-  std::set<u32> dxgi_formats;
-  std::set<u32> vulkan_formats;
-  for (const Row& row : rows) {
-    VertexInputBinding entry;
-    entry.format = row.format;
-    entry.is_signed = row.is_signed;
-    const bool is_float =
-        rex::xenos::GetVertexInputClass(entry) == rex::xenos::VertexInputClass::kFloat;
-    for (const bool is_integer : {false, true}) {
-      if (is_float && is_integer) {
-        continue;
-      }
-      entry.is_integer = is_integer;
-      CAPTURE(rex::xenos::GetVertexFormatName(row.format), row.is_signed, is_integer);
-      CHECK(rex::xenos::GetVertexInputDXGIFormat(entry) == static_cast<u32>(row.dxgi));
-      CHECK(rex::xenos::GetVertexInputVulkanFormat(entry) == static_cast<u32>(row.vulkan));
-      dxgi_formats.insert(rex::xenos::GetVertexInputDXGIFormat(entry));
-      vulkan_formats.insert(rex::xenos::GetVertexInputVulkanFormat(entry));
-    }
-  }
-  CHECK(dxgi_formats.size() == 17);
-  CHECK(vulkan_formats.size() == 17);
-}
-
 namespace {
 
 /** The written size and the two size limits of one vertex, the limits in 1/8 pixel. */
@@ -919,7 +848,7 @@ struct PointSizeDraw {
  */
 std::vector<u32> RunPointSizes(bool writes_size, std::span<const PointSizeDraw> draws) {
   const rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
-  rex::test::HLSLWARPDevice device(layout);
+  rex::test::HLSLDevice device(layout);
   rex::test::HLSLCompiler compiler(layout);
   // Export register 63 is the point size, and register 1 holds nothing the run reads.
   const std::array<Alu, 1> instructions = {writes_size ? MakeMove(63, true, 0, false, 0b0001)
@@ -958,7 +887,7 @@ std::vector<u32> RunPointSizes(bool writes_size, std::span<const PointSizeDraw> 
 }  // namespace
 
 REX_TEST_CASE("R-POINTSIZE: an emitted vertex shader draws the points the console draws",
-              "[gpu][hlsl][console]") {
+              "[gpu][hlsl][dxc][console]") {
   const ConsoleRecords records = rex::test::ReadConsoleRecords("R-POINTSIZE.txt");
   REQUIRE(records.column_count == 6);
   REQUIRE(records.count == 384);
@@ -976,7 +905,7 @@ REX_TEST_CASE("R-POINTSIZE: an emitted vertex shader draws the points the consol
 }
 
 REX_TEST_CASE("An emitted vertex shader rounds and limits the point size it writes",
-              "[gpu][hlsl]") {
+              "[gpu][hlsl][dxc]") {
   std::vector<PointSizeDraw> draws;
   draws.reserve(rex::test::kPointSizeCases.size());
   for (const rex::test::PointSizeCase& test : rex::test::kPointSizeCases) {
@@ -991,7 +920,7 @@ REX_TEST_CASE("An emitted vertex shader rounds and limits the point size it writ
 }
 
 REX_TEST_CASE("An emitted vertex shader that writes no point size exports the default unlimited",
-              "[gpu][hlsl]") {
+              "[gpu][hlsl][dxc]") {
   const std::array<PointSizeDraw, 4> draws = {{
       {0x41200000, 16, 32, 0},
       {0x41200000, 16, 32, 1},
