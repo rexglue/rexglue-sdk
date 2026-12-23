@@ -195,6 +195,8 @@ class HostCodeEmitter {
     }
     return 0;
   }
+  /** The low 32 bits of the unsigned product. */
+  Value MultiplyLow(Value a, Value b) const { return a * b; }
   Value Compare(alu::IntCompare op, Value a, Value b) const {
     switch (op) {
       case alu::IntCompare::kEqual:
@@ -214,6 +216,9 @@ class HostCodeEmitter {
     return condition ? if_true : if_false;
   }
   Value HighestBit(Value value) const { return static_cast<u32>(31 - std::countl_zero(value)); }
+  Value Logical(alu::BoolOp op, Value a, Value b) const {
+    return op == alu::BoolOp::kAnd ? a & b : a | b;
+  }
 };
 
 }  // namespace rex::gpu::fetch

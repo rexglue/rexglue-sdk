@@ -52,10 +52,6 @@ class HostALUCodeEmitter : public rex::gpu::fetch::HostCodeEmitter {
     }
     return rex::gpu::fetch::HostCodeEmitter::Int(op, a, b);
   }
-  Value MultiplyLow(Value a, Value b) const { return a * b; }
-  Value Logical(alu::BoolOp op, Value a, Value b) const {
-    return op == alu::BoolOp::kAnd ? (a & b) : (a | b);
-  }
 };
 
 /**

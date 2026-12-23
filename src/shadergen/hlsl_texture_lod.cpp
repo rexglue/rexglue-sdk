@@ -13,7 +13,7 @@
 
 #include "shadergen/hlsl_alu_code_emitter.h"
 #include "shadergen/hlsl_texture_fetch.h"
-#include "shadergen/texture_anisotropy_code.h"
+#include "shadergen/texture_fetch_code.h"
 #include "xenos/shader/texture_coordinate_code.h"
 #include "xenos/shader/texture_fetch_field.h"
 #include "xenos/shader/texture_lod_code.h"
@@ -47,24 +47,13 @@ Value CallOne(Emitter& e, std::string_view function, Value argument) {
   return e.Call(function, arguments);
 }
 
-/** The logarithm of the length of a gradient of `axis_count` components in texels. */
-Value EmitGradientLength(Emitter& e, std::span<const std::string_view, 3> gradient,
-                         size_t axis_count) {
-  std::array<Value, 3> logs;
-  for (size_t axis = 0; axis < axis_count; ++axis) {
-    const Value log = CallOne(e, "rexGetGradientLog", gradient[axis]);
-    logs[axis] = e.Int(alu::IntOp::kAdd, log, kSizeLogs[axis]);
-  }
-  return LOD(e).Length(std::span<const Value>(logs).first(axis_count));
-}
-
 /** The function of the level of two gradients, without a bias and a limit. */
 std::string RenderComputedLevel(std::string_view name, size_t axis_count) {
   std::string lines;
   Emitter e(lines);
-  const Value horizontal = EmitGradientLength(e, kGradientsH, axis_count);
-  const Value vertical = EmitGradientLength(e, kGradientsV, axis_count);
-  const auto level = LOD(e).ComputedLevel(horizontal, vertical);
+  const auto level = fetch::EmitGradientLevel(e, std::span(kGradientsH).first(axis_count),
+                                              std::span(kGradientsV).first(axis_count),
+                                              std::span(kSizeLogs).first(axis_count));
   return std::format(
       "\nuint {0}(uint{1} gradientH, uint{1} gradientV, uint{1} sizeLog, out bool isHorizontal)\n"
       "{{\n"
@@ -86,7 +75,7 @@ std::string RenderComputedLOD(std::string_view name, std::string_view level_func
       sizes.push_back(EmitHLSLFetchSize(e, field));
     }
   } else {
-    const std::array<Value, 3> fetch_sizes = EmitHLSLFetchSizes(e);
+    const std::array<Value, 3> fetch_sizes = fetch::EmitTextureSizes(e, kHLSLTextureFetch);
     sizes.assign(fetch_sizes.begin(), fetch_sizes.begin() + 2);
   }
   std::string logs;
@@ -284,78 +273,30 @@ std::string RenderTextureLevel() {
   Emitter e(lines);
   LOD lod(e);
 
-  // A filter of the instruction, or the field of the fetch constant that its last value selects.
   static constexpr std::array<std::string_view, 4> kFilters = {"filters.x", "filters.y",
                                                                "filters.z", "filters.w"};
-  std::array<Value, 4> filters;
-  for (size_t i = 0; i < 4; ++i) {
-    const Value field = EmitHLSLFetchField(e, fetch::kTextureFilterFields[i]);
-    const Value use_field = e.Constant(i < 3 ? 3 : 7);
-    const Value is_field = e.Compare(alu::IntCompare::kEqual, kFilters[i], use_field);
-    filters[i] = e.Select(is_field, field, kFilters[i]);
-  }
   static constexpr std::array<std::string_view, 2> kVolumeFilters = {"volumeFilters.x",
                                                                      "volumeFilters.y"};
-  std::array<Value, 2> volume_filters;
-  for (size_t i = 0; i < 2; ++i) {
-    const Value field = EmitHLSLFetchField(e, fetch::kTextureVolumeFilterFields[i]);
-    const Value use_field = e.Constant(3);
-    const Value is_field = e.Compare(alu::IntCompare::kEqual, kVolumeFilters[i], use_field);
-    volume_filters[i] = e.Select(is_field, field, kVolumeFilters[i]);
-  }
-  const std::array<Value, 3> fetch_sizes = EmitHLSLFetchSizes(e);
-  const Value zero = e.Constant(0);
-  const Value dimension = EmitHLSLFetchField(e, fetch::kTextureDimensionField);
-  const Value dimension_3d = e.Constant(static_cast<u32>(xenos::DataDimension::k3D));
-  const Value is_3d = e.Compare(alu::IntCompare::kEqual, dimension, dimension_3d);
-  // The layers of a stacked texture have no part in the level.
-  const Value depth = e.Select(is_3d, fetch_sizes[2], zero);
-  const std::array<Value, 3> sizes = {fetch_sizes[0], fetch_sizes[1], depth};
-  std::array<Value, 3> size_logs;
-  for (size_t axis = 0; axis < 3; ++axis) {
-    // The gradient of a coordinate that counts texels counts them too.
-    const Value clamp_mode = EmitHLSLFetchField(e, fetch::kTextureClampModeFields[axis]);
-    const Value counts_texels = Coordinates(e).CountsTexels(clamp_mode);
-    const Value is_texels = e.Logical(alu::BoolOp::kAnd, Value("isUnnormalized"), counts_texels);
-    const Value size_log = CallOne(e, "rexGetWholeLog", sizes[axis]);
-    size_logs[axis] = e.Select(is_texels, zero, size_log);
-  }
+  const fetch::LevelFields<Value> fields = fetch::EmitLevelFields(
+      e, kHLSLTextureFetch, kFilters, kVolumeFilters, Value("isUnnormalized"));
   const Value aniso_bias = EmitHLSLFetchField(e, fetch::kTextureAnisoBiasField);
   const Value one = e.Constant(1);
-  const Value has_ratio = e.Compare(alu::IntCompare::kGreater, filters[3], one);
+  const Value has_ratio = e.Compare(alu::IntCompare::kGreater, fields.filters[3], one);
   const std::string field_lines = lines;
   lines.clear();
 
-  const Value anisotropic = lod.AnisotropicLevel(Value("computed"), Value("ratio"), filters[3]);
+  const Value anisotropic =
+      lod.AnisotropicLevel(Value("computed"), Value("ratio"), fields.filters[3]);
   const std::string computed_lines = lines;
   lines.clear();
 
-  const Value register_level = lod.RegisterLevel(Value("registerLOD"));
-  const Value sum = e.Int(alu::IntOp::kAdd, Value("computed"), register_level);
+  const Value sum = fetch::EmitRegisterSum(e, Value("computed"), Value("registerLOD"));
   const std::string register_lines = lines;
   lines.clear();
 
-  const Value constant_bias = EmitHLSLFetchField(e, fetch::kTextureLODBiasField);
-  const Value biased = lod.BiasedLevel(Value("computed"), constant_bias, Value("instructionBias"));
-  const Value is_minified = lod.IsMinified(biased);
-  const Value lowest = EmitHLSLFetchField(e, fetch::kTextureMipLimitFields[0]);
-  const Value highest = EmitHLSLFetchField(e, fetch::kTextureMipLimitFields[1]);
-  const Value base_page = EmitHLSLFetchField(e, fetch::kTextureBasePageField);
-  const Value has_base = e.Compare(alu::IntCompare::kNotEqual, base_page, zero);
-  const Value limited =
-      lod.LimitedLevel(biased, lowest, highest, sizes, Value("levelCount"), has_base);
-  const Value threshold = EmitHLSLFetchField(e, fetch::kTextureTrilinearThresholdField);
-  const auto levels = lod.MipLevels(limited, filters[2], threshold);
-  const Value filter = e.Select(is_minified, filters[1], filters[0]);
-  const Value linear = e.Constant(1);
-  const Value is_linear = e.Compare(alu::IntCompare::kEqual, filter, linear);
-  const Value volume_filter = e.Select(is_minified, volume_filters[1], volume_filters[0]);
-  const Value is_layer_linear = e.Compare(alu::IntCompare::kEqual, volume_filter, linear);
-  const Value magnified_walk = EmitHLSLFetchField(e, fetch::kTextureAnisoWalkFields[0]);
-  const Value minified_walk = EmitHLSLFetchField(e, fetch::kTextureAnisoWalkFields[1]);
-  const Value walk = e.Select(is_minified, minified_walk, magnified_walk);
-  const Value tap_count =
-      fetch::AnisotropicTapCodeEmitter<Emitter>(e).Count(Value("ratio"), filters[3], walk);
+  const fetch::SelectedLevel<Value> level =
+      fetch::EmitSelectedLevel(e, kHLSLTextureFetch, fields, Value("computed"), Value("ratio"),
+                               Value("instructionBias"), Value("levelCount"));
 
   return std::format(
       "\nstruct rexTextureLevel\n"
@@ -418,24 +359,17 @@ std::string RenderTextureLevel() {
       "\tlevel.isHorizontal = isHorizontal;\n"
       "\treturn level;\n"
       "}}\n",
-      field_lines, size_logs[0], size_logs[1], size_logs[2], is_3d, has_ratio, aniso_bias,
-      computed_lines, anisotropic, register_lines, sum, lines, levels.first, levels.second_weight,
-      is_linear, is_layer_linear, tap_count);
+      field_lines, fields.size_logs[0], fields.size_logs[1], fields.size_logs[2], fields.is_3d,
+      has_ratio, aniso_bias, computed_lines, anisotropic, register_lines, sum, lines, level.first,
+      level.second_weight, level.is_linear, level.is_layer_linear, level.tap_count);
 }
 
 /** The function that reads the coordinate of one axis for the functions of a mip level. */
 std::string RenderCoordinate() {
   std::string lines;
   Emitter e(lines);
-  Coordinates coordinates(e);
-  const Value counts_texels = coordinates.CountsTexels(Value("clampMode"));
-  const Value is_texels = e.Logical(alu::BoolOp::kAnd, Value("isUnnormalized"), counts_texels);
-  const auto normalized = coordinates.Normalized(Value("coordinate"));
-  const Value any_texels = coordinates.TexelCount(Value("coordinate"));
-  const Value zero = e.Constant(0);
-  const Value whole = e.Select(is_texels, zero, normalized.whole);
-  const Value fraction = e.Select(is_texels, zero, normalized.fraction);
-  const Value texels = e.Select(is_texels, any_texels, zero);
+  const auto coordinate = fetch::EmitAxisCoordinate(e, Value("coordinate"), Value("clampMode"),
+                                                    Value("isUnnormalized"));
   return std::format(
       "\nvoid rexGetNormalizedCoordinate(uint coordinate, uint clampMode, bool isUnnormalized, out "
       "uint2 normalized, out uint texelCount)\n"
@@ -444,21 +378,17 @@ std::string RenderCoordinate() {
       "\tnormalized = uint2({}, {});\n"
       "\ttexelCount = {};\n"
       "}}\n",
-      lines, whole, fraction, texels);
+      lines, coordinate.normalized.whole, coordinate.normalized.fraction, coordinate.texels);
 }
 
 /** The function of the texel coordinate of one axis of a mip level. */
 std::string RenderLevelCoordinate() {
   std::string lines;
   Emitter e(lines);
-  Coordinates coordinates(e);
-  const Value texel_offset =
-      coordinates.TexelOffset(Value("offset"), Value("size"), Value("clampMode"));
-  const Value texels = e.Int(alu::IntOp::kAdd, Value("texelCount"), texel_offset);
-  const Coordinates::NormalizedCoordinate normalized = {Value("normalized.x"),
-                                                        Value("normalized.y")};
+  const fetch::AxisCoordinate<Emitter> axis = {{Value("normalized.x"), Value("normalized.y")},
+                                               Value("texelCount")};
   const auto coordinate =
-      coordinates.AtLevel(normalized, texels, Value("size"), Value("clampMode"));
+      fetch::EmitLevelCoordinate(e, axis, Value("offset"), Value("size"), Value("clampMode"));
   return std::format(
       "\nuint rexGetLevelCoordinate(uint2 normalized, uint texelCount, uint offset, uint size, "
       "uint "
@@ -493,7 +423,7 @@ std::string RenderWeights(std::string_view name, WeightForm form) {
   Coordinates coordinates(e);
   // The mip level fields and the size limit the level.
   const Value level_count = e.Constant(16);
-  const std::array<Value, 3> sizes = EmitHLSLFetchSizes(e);
+  const std::array<Value, 3> sizes = fetch::EmitTextureSizes(e, kHLSLTextureFetch);
   std::array<Value, 3> clamp_modes;
   for (size_t axis = 0; axis < axis_count; ++axis) {
     clamp_modes[axis] = EmitHLSLFetchField(e, fetch::kTextureClampModeFields[axis]);

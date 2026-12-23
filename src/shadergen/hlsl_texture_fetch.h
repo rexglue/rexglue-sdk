@@ -15,6 +15,7 @@
 #include <string>
 
 #include "shadergen/hlsl_alu_code_emitter.h"
+#include "shadergen/texture_fetch_code.h"
 #include "xenos/shader/texture_fetch_field.h"
 
 namespace rex::gpu {
@@ -36,23 +37,14 @@ namespace rex::gpu {
  */
 std::string RenderTextureFetchFunctions();
 
-/** The fields that a fetch reads for its texels and its result. */
-struct HLSLTexelFields {
-  using Value = HLSLShaderTranslator::ALUCodeEmitter::Value;
+/** The dwords of the `rexTextureFetch` parameter `fetch` of a function. */
+inline constexpr std::array<HLSLShaderTranslator::ALUCodeEmitter::Value, 6> kHLSLFetchWords = {
+    "fetch.words[0]", "fetch.words[1]", "fetch.words[2]",
+    "fetch.words[3]", "fetch.words[4]", "fetch.words[5]"};
 
-  /** The result of EmitHLSLFetchSizes. */
-  std::array<Value, 3> sizes;
-  std::array<Value, 3> clamp_modes;
-  Value format;
-  std::array<Value, 4> signs;
-  Value number_mode;
-  std::array<Value, 4> swizzle;
-  Value exponent_bias;
-  Value border_color;
-  Value force_alpha;
-  /** 1 for a texture that holds a border of one texel, else 0. */
-  Value border_size;
-};
+/** kHLSLFetchWords for the steps of texture_fetch_code.h. */
+inline constexpr fetch::TextureFetchWords<HLSLShaderTranslator::ALUCodeEmitter::Value>
+    kHLSLTextureFetch = {kHLSLFetchWords, kHLSLFetchWords};
 
 /**
  * Writes the read of one field of the `rexTextureFetch` parameter `fetch`.
@@ -73,24 +65,5 @@ HLSLShaderTranslator::ALUCodeEmitter::Value EmitHLSLFetchField(
  */
 HLSLShaderTranslator::ALUCodeEmitter::Value EmitHLSLFetchSize(
     HLSLShaderTranslator::ALUCodeEmitter& e, const fetch::TextureFetchField& field);
-
-/**
- * Writes the reads of the texel counts of a texture from the `rexTextureFetch` parameter `fetch`.
- *
- * @param e The emitter of the function.
- * @return The width and the height of mip level 0, and the depth of a 3D texture or the layer count
- *     of a stacked texture. The height of a 1D texture is 1, and so is the third count of a 1D, a
- *     2D and a cube texture.
- */
-std::array<HLSLShaderTranslator::ALUCodeEmitter::Value, 3> EmitHLSLFetchSizes(
-    HLSLShaderTranslator::ALUCodeEmitter& e);
-
-/**
- * Writes the reads of the fields that a fetch takes from the `rexTextureFetch` parameter `fetch`.
- *
- * @param e The emitter of the function.
- * @return The fields.
- */
-HLSLTexelFields EmitHLSLTexelFields(HLSLShaderTranslator::ALUCodeEmitter& e);
 
 }  // namespace rex::gpu

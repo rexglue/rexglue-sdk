@@ -11,7 +11,6 @@
 
 #include "shadergen/hlsl_texture_fetch.h"
 
-#include <array>
 #include <format>
 #include <span>
 #include <string>
@@ -27,11 +26,7 @@ namespace rex::gpu {
 namespace {
 
 constexpr u32 kWordCount = sizeof(xenos::TextureFetch) / sizeof(u32);
-
-/** The dwords of the `rexTextureFetch` parameter of a function. */
-constexpr std::array<std::string_view, kWordCount> kWords = {"fetch.words[0]", "fetch.words[1]",
-                                                             "fetch.words[2]", "fetch.words[3]",
-                                                             "fetch.words[4]", "fetch.words[5]"};
+static_assert(kHLSLFetchWords.size() == kWordCount);
 
 /** One function of the header. The function reads one of its fields, or the one that `index`
  * selects. */
@@ -181,62 +176,12 @@ std::string RenderTextureFetchFunctions() {
 
 HLSLShaderTranslator::ALUCodeEmitter::Value EmitHLSLFetchField(
     HLSLShaderTranslator::ALUCodeEmitter& e, const fetch::TextureFetchField& field) {
-  return fetch::EmitTextureFetchField(e, kWords[field.word], field);
+  return fetch::EmitTextureFetchField(e, kHLSLFetchWords[field.word], field);
 }
 
 HLSLShaderTranslator::ALUCodeEmitter::Value EmitHLSLFetchSize(
     HLSLShaderTranslator::ALUCodeEmitter& e, const fetch::TextureFetchField& field) {
-  return fetch::EmitTextureFetchSize(e, kWords[field.word], field);
-}
-
-std::array<HLSLShaderTranslator::ALUCodeEmitter::Value, 3> EmitHLSLFetchSizes(
-    HLSLShaderTranslator::ALUCodeEmitter& e) {
-  using Value = HLSLShaderTranslator::ALUCodeEmitter::Value;
-  const Value dimension = EmitHLSLFetchField(e, fetch::kTextureDimensionField);
-  const auto is_dimension = [&e, &dimension](xenos::DataDimension expected) {
-    const Value expected_value = e.Constant(static_cast<u32>(expected));
-    return e.Compare(alu::IntCompare::kEqual, dimension, expected_value);
-  };
-  const Value is_1d = is_dimension(xenos::DataDimension::k1D);
-  const Value is_2d = is_dimension(xenos::DataDimension::k2DOrStacked);
-  const Value is_3d = is_dimension(xenos::DataDimension::k3D);
-  const Value stacked = EmitHLSLFetchField(e, fetch::kTextureStackedField);
-  const Value zero = e.Constant(0);
-  const Value one = e.Constant(1);
-  const Value has_layers = e.Compare(alu::IntCompare::kNotEqual, stacked, zero);
-  const Value is_stack = e.Logical(alu::BoolOp::kAnd, is_2d, has_layers);
-  const Value width_1d = EmitHLSLFetchSize(e, fetch::kTextureSize1DField);
-  std::array<Value, 3> sizes;
-  for (size_t axis = 0; axis < 3; ++axis) {
-    const Value size_2d = EmitHLSLFetchSize(e, fetch::kTextureSize2DFields[axis]);
-    const Value size_3d = EmitHLSLFetchSize(e, fetch::kTextureSize3DFields[axis]);
-    const Value flat_size = axis < 2 ? e.Select(is_1d, axis ? one : width_1d, size_2d)
-                                     : e.Select(is_stack, size_2d, one);
-    sizes[axis] = e.Select(is_3d, size_3d, flat_size);
-  }
-  return sizes;
-}
-
-HLSLTexelFields EmitHLSLTexelFields(HLSLShaderTranslator::ALUCodeEmitter& e) {
-  // One step for each statement, so every compiler emits the steps in the same order.
-  HLSLTexelFields fields;
-  fields.sizes = EmitHLSLFetchSizes(e);
-  for (size_t axis = 0; axis < 3; ++axis) {
-    fields.clamp_modes[axis] = EmitHLSLFetchField(e, fetch::kTextureClampModeFields[axis]);
-  }
-  fields.format = EmitHLSLFetchField(e, fetch::kTextureFormatField);
-  for (size_t component = 0; component < 4; ++component) {
-    fields.signs[component] = EmitHLSLFetchField(e, fetch::kTextureSignFields[component]);
-  }
-  fields.number_mode = EmitHLSLFetchField(e, fetch::kTextureNumberModeField);
-  for (size_t component = 0; component < 4; ++component) {
-    fields.swizzle[component] = EmitHLSLFetchField(e, fetch::kTextureSwizzleFields[component]);
-  }
-  fields.exponent_bias = EmitHLSLFetchField(e, fetch::kTextureExponentBiasField);
-  fields.border_color = EmitHLSLFetchField(e, fetch::kTextureBorderFields[0]);
-  fields.force_alpha = EmitHLSLFetchField(e, fetch::kTextureBorderFields[1]);
-  fields.border_size = EmitHLSLFetchField(e, fetch::kTextureBorderSizeField);
-  return fields;
+  return fetch::EmitTextureFetchSize(e, kHLSLFetchWords[field.word], field);
 }
 
 }  // namespace rex::gpu
