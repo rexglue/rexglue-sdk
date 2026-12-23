@@ -1125,3 +1125,18 @@ REX_TEST_CASE("The cube operation flushes the compare components and not the res
     }
   }
 }
+
+REX_TEST_CASE("An ALU operation with no known opcode is refused", "[gpu][shader][hlsl]") {
+  for (const u32 opcode : {30u, 31u}) {
+    INFO(opcode);
+    const Emitted vector = Emit(One(VectorOp(static_cast<AluVectorOpcode>(opcode))));
+    CHECK_FALSE(vector.ok);
+    CHECK(vector.error == "an unknown ALU vector operation");
+  }
+  for (const u32 opcode : {41u, 51u, 63u}) {
+    INFO(opcode);
+    const Emitted scalar = Emit(One(ScalarOp(static_cast<AluScalarOpcode>(opcode))));
+    CHECK_FALSE(scalar.ok);
+    CHECK(scalar.error == "an unknown ALU scalar operation");
+  }
+}

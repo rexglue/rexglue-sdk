@@ -823,12 +823,28 @@ REX_TEST_CASE("An interpolator the layout lacks is refused", "[gpu][shader][hlsl
   CHECK_HAS(emitted.error, "the layout has no interpolator TexCoord0");
 }
 
+REX_TEST_CASE("An export to an interpolator the container lacks is refused",
+              "[gpu][shader][hlsl]") {
+  Alu write = VectorOp(AluVectorOpcode::kAdd, 0);
+  write.export_data = true;
+  const Emitted emitted = Emit(One(write));
+  CHECK_FALSE(emitted.ok);
+  CHECK(emitted.error == "interpolator 0 is missing from the container");
+}
+
 REX_TEST_CASE("Memory export is refused", "[gpu][shader][hlsl]") {
   Alu address = VectorOp(AluVectorOpcode::kAdd, kExportAddress);
   address.export_data = true;
   const Emitted emitted = Emit(One(address));
   CHECK_FALSE(emitted.ok);
   CHECK(emitted.error == "memory export");
+
+  // eM0 follows the export address register.
+  Alu data = VectorOp(AluVectorOpcode::kAdd, kExportAddress + 1);
+  data.export_data = true;
+  const Emitted written = Emit(One(data));
+  CHECK_FALSE(written.ok);
+  CHECK(written.error == "memory export");
 }
 
 REX_TEST_CASE("A vertex shader starts with the vertex index in r0.x", "[gpu][shader][hlsl]") {
