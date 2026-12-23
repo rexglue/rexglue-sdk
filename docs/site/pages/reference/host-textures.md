@@ -109,7 +109,7 @@ The shaders follow the rules of the console where tests on it have confirmed the
 - 1D textures with more than one mip level, and with bilinear filters for formats other than `8_8_8_8`
 - blends of two mip levels for signed, gamma, packed, 32 bit fixed point and block formats
 - anisotropy together with a blend of two mip levels, for formats other than unsigned `8_8_8_8`
-- textures with a border, for formats other than `8_8_8_8`, for cube textures and for the distance between slices
+- textures with a border, for formats other than `8_8_8_8` and for cube textures
 - the 1 bit formats and `32_32_32_FLOAT`
 - formats 13, 21, 62 and 63, whose results on the console differ between runs
 - tiled textures and mip levels of the interlaced formats
