@@ -20,7 +20,7 @@ Every key is optional. A key that is missing keeps its reference value, and a ke
 | `exact_arithmetic` | `false` | Selects the [console arithmetic](#arithmetic) in pixel shaders. Without it, a pixel shader computes with host float operations, which take fewer instructions. Vertex shaders and texture fetches use the console arithmetic with both values. |
 | `trim_output` | `true` | Leaves out registers and components nothing reads, constants nothing uses and the temporaries of an instruction that writes one value. The shader computes the same values. `false` emits every instruction as the hardware executes it, for comparing outputs. |
 | `bool_macro` | `BOOL_BIT` | The macro that tests a bool constant by its index in the unified file of 256 bools. Vertex bools are 0 to 127 and pixel bools 128 to 255. |
-| `loop_constant_expression` | empty | The `int4` expression for a loop constant the shader does not define as a literal. `{index}` is replaced by the register index. When empty, a shader that reads such a loop constant is refused. |
+| `loop_constant_expression` | empty | The `int4` expression for a loop constant the shader does not define as a literal. `{index}` is replaced by the register index. When empty, a shader that reads such a loop constant is refused. [Shared Constants](#shared-constants) states how an expression reads an array of the shared block. |
 | `alpha_test` | `true` | Adds the [alpha test](#alpha-test) at the end of a pixel shader that writes the first color output. |
 | `half_pixel_offset` | `true` | Adds the half pixel offset at the end of a vertex shader. The offset reads `g_HalfPixelOffset` from the [shared constants](#shared-constants). |
 | `pixel_position_expression` | see `shadergen layout` | The `float4` expression for the register the shader header names for the pixel position. `iPos` and `iFace` are the position and front face inputs. |
@@ -99,7 +99,7 @@ The message gives the name of the entry.
 
 The command writes two files from the table, one for the shaders and one for the host code:
 
-- `shared_constants.hlsli`, which the arithmetic file of the reference header includes. `shadergen hlsl` writes it beside the reference header, and `shadergen build` serves it to DXC. On Vulkan it reads each value from the address in `g_PushConstants`. On Direct3D 12 it defines `REX_SHARED_CONSTANT_MEMBERS`, the members that each shader places in its shared constant buffer. When the table holds `g_TextureFetchConstants`, it defines `REX_TEXTURE_FETCH_WORD(slot, word)` on both targets, which reads one word of a texture fetch constant.
+- `shared_constants.hlsli`, which the arithmetic file of the reference header includes. `shadergen hlsl` writes it beside the reference header, and `shadergen build` serves it to DXC. On Vulkan it reads each value from the address in `g_PushConstants`. On Direct3D 12 it defines `REX_SHARED_CONSTANT_MEMBERS`, the members that each shader places in its shared constant buffer. A shader reads row `i` of an array as `name[i]` on Direct3D 12 and as `name(i)` on Vulkan. A layout expression that reads an array for both targets needs a macro from a project header. When the table holds `g_TextureFetchConstants`, it defines `REX_TEXTURE_FETCH_WORD(slot, word)` on both targets, which reads one word of a texture fetch constant.
 - `shared_constants.h`, which `shadergen build` writes to its output folder. It declares the struct `rex::shader::SharedConstants` with each value at its offset, checked with `static_assert`, and a constant `k<Usage><Index>Location` with the location of each entry of the [`[[vertex_input]]`](#vertex-inputs) table, such as `kPosition0Location`, and the constants of its [host format](#host-attributes). When the table holds `g_TextureFetchConstants`, it declares `kTextureViews`, the [host view of each texture format](host-textures.md#view-formats). A project includes it by its path from the project folder, such as `generated/shaders/shared_constants.h`.
 
 ## Alpha Test
@@ -145,6 +145,8 @@ vertex_arguments = ["-fvk-invert-y"]
 | `arguments` | Passed for every shader of the target. |
 | `vertex_arguments` | Passed after `arguments` for vertex shaders. |
 | `pixel_arguments` | Passed after `arguments` for pixel shaders. |
+
+The y axis of clip space points up on Direct3D 12 and down on Vulkan. `-fvk-invert-y` negates the y position of a vertex shader for Vulkan. A host that leaves it out sets a viewport with a negative height.
 
 The command fixes only these arguments. They are `-E main`, the profile with `-T`, one `-I` for each include directory, `-spirv` for the SPIR-V target, and the output arguments `-Fo` and `-MF` that [`shadergen build`](cli.md#shadergen-build) documents. Everything else comes from the lists, in the order of the file.
 
@@ -480,7 +482,7 @@ The mip level limits of the fetch constant and the level count of the host view 
 
 ## Host Requirements
 
-On Vulkan the shaders read the stage constants and the shared block through the 64 bit addresses in `g_PushConstants`, and index the descriptor heaps with indexes from the shared block. The device needs the buffer device address and descriptor indexing features, with runtime descriptor arrays in three descriptor sets. On Direct3D 12 the shaders index the descriptor heaps as unbounded tables in spaces 0, 1, 2 and 4. [Host Textures](host-textures.md#descriptor-tables) lists the tables.
+On Vulkan the shaders read the stage constants and the shared block through the 64 bit addresses in `g_PushConstants`, and index the descriptor heaps with indexes from the shared block. The device needs the buffer device address, descriptor indexing and 64 bit shader integer (`shaderInt64`) features, with runtime descriptor arrays in three descriptor sets. On Direct3D 12 the shaders index the descriptor heaps as unbounded tables in spaces 0, 1, 2 and 4. [Host Textures](host-textures.md#descriptor-tables) lists the tables.
 
 ## What the Back End Does Not Translate
 
