@@ -1,5 +1,5 @@
 /**
- * @file        tests/unit/gpu/dxbc_translation_benchmark_test.cpp
+ * @file        tests/unit/gpu/d3d12/dxbc_translation_benchmark_test.cpp
  * @brief       DXBC translation benchmarks of synthetic shaders, RTV and ROV.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
@@ -23,11 +23,11 @@
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
 
-#include "dxbc_translate_fixture.h"
+#include "gpu/dxbc_translate_fixture.h"
 #include "gpu/xenos/host/graphics_provider.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include "gpu/xenos/xenos_settings.h"
-#include "ucode_corpus.h"
+#include "gpu/ucode_corpus.h"
 
 namespace {
 

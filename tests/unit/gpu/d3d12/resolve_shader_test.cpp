@@ -1,5 +1,5 @@
 /**
- * @file        tests/unit/gpu/resolve_shader_test.cpp
+ * @file        tests/unit/gpu/d3d12/resolve_shader_test.cpp
  * @brief       The resolve shaders run on the software Direct3D 12 device.
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
@@ -9,8 +9,8 @@
  *              See LICENSE file in the project root for full license text.
  */
 
-#include "console_records.h"
-#include "d3d12_warp_draw.h"
+#include "gpu/console_records.h"
+#include "gpu/d3d12_warp_draw.h"
 #include "rex_test.h"
 
 #include <array>

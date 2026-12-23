@@ -1,5 +1,5 @@
 /**
- * @file        tests/unit/kernel/cross_module_import_test.cpp
+ * @file        tests/unit/kernel/cross_module/cross_module_import_test.cpp
  * @brief       A module imports functions and variables by ordinal from another user module
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>

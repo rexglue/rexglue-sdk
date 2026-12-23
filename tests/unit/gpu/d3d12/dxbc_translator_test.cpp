@@ -1,5 +1,5 @@
 /**
- * @file        tests/unit/gpu/dxbc_translator_test.cpp
+ * @file        tests/unit/gpu/d3d12/dxbc_translator_test.cpp
  * @brief       The DXBC translator builds in unit_tests and its shader code walks whole.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
@@ -24,10 +24,10 @@
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/state.h>
 
-#include "dxbc_translate_fixture.h"
+#include "gpu/dxbc_translate_fixture.h"
 #include "gpu/xenos/format/dxbc.h"
 #include "gpu/xenos/xenos_settings.h"
-#include "ucode_corpus.h"
+#include "gpu/ucode_corpus.h"
 
 namespace {
 

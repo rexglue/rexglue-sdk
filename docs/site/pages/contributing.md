@@ -81,6 +81,13 @@ Pull requests target the `development` branch of rexglue/rexglue-sdk and merge i
 
 An interface is an abstract class declared with `REX_DECLARE_INTERFACE(Name, version)` that an [SDK module](reference/glossary.md#sdk-module) serves to other modules (see [Declaring an Interface](app/modules.md#declaring-an-interface)). When you change a function of an interface, the order of its functions or a type passed through it, raise the version number in the same commit. Never lower or reuse a number. The SDK serves only the newest version. A program built against the old version stops at startup with a message that gives both versions (see [Finding an Interface](app/modules.md#finding-an-interface)). A reviewer checks the interface headers of every pull request for such a change.
 
+## Adding a Unit Test
+
+The unit tests are the files under `tests/unit` whose names end in `_test.cpp`. The build finds them by name, and a new file needs no entry in a CMake file. Two folders hold tests that need more than the common build:
+
+- `tests/unit/gpu/d3d12` holds the tests that use Direct3D 12. They build only where the Direct3D 12 driver builds.
+- `tests/unit/kernel/cross_module` holds the tests of the `cross_module_tests` program, which links the kernel module as a program does. Add a new file to its list in `tests/unit/CMakeLists.txt`.
+
 ## Benchmarks
 
 Run tests and benchmarks with a native SDK build on a supported platform. Wine and Proton change behavior and performance. Maintainers decline results taken under either, and compatibility fixes for Wine or Proton are out of scope.

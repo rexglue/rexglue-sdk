@@ -1,5 +1,5 @@
 /**
- * @file        tests/unit/gpu/dxbc_shader_bindings_test.cpp
+ * @file        tests/unit/gpu/d3d12/dxbc_shader_bindings_test.cpp
  * @brief       DXBC shader bindings are published once, before any valid translation returns.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
@@ -28,7 +28,7 @@
 #include "gpu/xenos/pipeline/shader/dxbc.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include "gpu/xenos/xenos_settings.h"
-#include "ucode_corpus.h"
+#include "gpu/ucode_corpus.h"
 
 namespace {
 

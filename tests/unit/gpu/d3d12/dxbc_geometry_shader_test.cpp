@@ -1,5 +1,5 @@
 /**
- * @file        tests/unit/gpu/dxbc_geometry_shader_test.cpp
+ * @file        tests/unit/gpu/d3d12/dxbc_geometry_shader_test.cpp
  * @brief       Vertices emitted by the built-in Direct3D 12 geometry shaders.
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
@@ -17,7 +17,7 @@
 
 #include <rex/types.h>
 
-#include "d3d12_warp_draw.h"
+#include "gpu/d3d12_warp_draw.h"
 #include "gpu/xenos/d3d12/builtin_geometry_shader.h"
 
 namespace {

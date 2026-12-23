@@ -1,5 +1,5 @@
 /**
- * @file        tests/unit/gpu/d3d12_gpu_timestamps_test.cpp
+ * @file        tests/unit/gpu/d3d12/d3d12_gpu_timestamps_test.cpp
  * @brief       Timestamps of nested zones on the software Direct3D 12 device.
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
@@ -9,7 +9,7 @@
  *              See LICENSE file in the project root for full license text.
  */
 
-#include "d3d12_warp_draw.h"
+#include "gpu/d3d12_warp_draw.h"
 #include "rex_test.h"
 
 #include <algorithm>

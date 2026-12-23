@@ -1,5 +1,5 @@
 /**
- * @file        tests/unit/gpu/dxbc_relative_index_test.cpp
+ * @file        tests/unit/gpu/d3d12/dxbc_relative_index_test.cpp
  * @brief       Relative register and float constant indices are bounded before they index in DXBC.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
@@ -23,7 +23,7 @@
 #include <rex/xenos/state.h>
 #include <rex/xenos/ucode.h>
 
-#include "dxbc_translate_fixture.h"
+#include "gpu/dxbc_translate_fixture.h"
 #include "gpu/xenos/format/dxbc.h"
 #include "gpu/xenos/xenos_settings.h"
 

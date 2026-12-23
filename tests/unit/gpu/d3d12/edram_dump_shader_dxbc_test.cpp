@@ -1,5 +1,5 @@
 /**
- * @file        tests/unit/gpu/edram_dump_shader_dxbc_test.cpp
+ * @file        tests/unit/gpu/d3d12/edram_dump_shader_dxbc_test.cpp
  * @brief       DXBC containers of the EDRAM dump and direct resolve compute shaders.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
@@ -20,7 +20,7 @@
 #include <rex/types.h>
 #include <rex/xenos/format.h>
 
-#include "dxbc_translate_fixture.h"
+#include "gpu/dxbc_translate_fixture.h"
 #include "gpu/xenos/format/dxbc.h"
 #include "gpu/xenos/pipeline/render_target/edram_dump_shader.h"
 #include "gpu/xenos/pipeline/render_target/edram_dump_shader_dxbc.h"

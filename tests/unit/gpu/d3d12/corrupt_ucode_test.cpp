@@ -1,5 +1,5 @@
 /**
- * @file        tests/unit/gpu/corrupt_ucode_test.cpp
+ * @file        tests/unit/gpu/d3d12/corrupt_ucode_test.cpp
  * @brief       Analysis and translation of shaders that a title has overwritten.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
@@ -18,8 +18,8 @@
 #include <rex/types.h>
 #include <rex/xenos/state.h>
 
-#include "dxbc_translate_fixture.h"
-#include "shader_translate_fixture.h"
+#include "gpu/dxbc_translate_fixture.h"
+#include "gpu/shader_translate_fixture.h"
 
 namespace {
 

@@ -1,5 +1,5 @@
 /**
- * @file        tests/unit/gpu/dxbc_pwl_gamma_test.cpp
+ * @file        tests/unit/gpu/d3d12/dxbc_pwl_gamma_test.cpp
  * @brief       The DXBC gamma byte decode, run on the CPU against the CPU reference.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>

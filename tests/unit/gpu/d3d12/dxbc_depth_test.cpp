@@ -1,5 +1,5 @@
 /**
- * @file        tests/unit/gpu/dxbc_depth_test.cpp
+ * @file        tests/unit/gpu/d3d12/dxbc_depth_test.cpp
  * @brief       Depth that Direct3D 12 draws with the state of the guest registers store.
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
@@ -29,12 +29,12 @@
 #include <rex/xenos/state.h>
 #include <rex/xenos/ucode.h>
 
-#include "d3d12_warp_draw.h"
-#include "dxbc_translate_fixture.h"
+#include "gpu/d3d12_warp_draw.h"
+#include "gpu/dxbc_translate_fixture.h"
 #include "gpu/xenos/d3d12/builtin_geometry_shader.h"
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/xenos_settings.h"
-#include "ucode_corpus.h"
+#include "gpu/ucode_corpus.h"
 
 namespace {
 

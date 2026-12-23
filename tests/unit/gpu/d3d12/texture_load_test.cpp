@@ -1,5 +1,5 @@
 /**
- * @file        tests/unit/gpu/texture_load_test.cpp
+ * @file        tests/unit/gpu/d3d12/texture_load_test.cpp
  * @brief       A texture load shader run on the software Direct3D 12 device.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
@@ -9,7 +9,7 @@
  *              See LICENSE file in the project root for full license text.
  */
 
-#include "d3d12_warp_draw.h"
+#include "gpu/d3d12_warp_draw.h"
 #include "rex_test.h"
 
 #include <algorithm>

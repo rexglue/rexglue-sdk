@@ -1,5 +1,5 @@
 /**
- * @file        tests/unit/gpu/float16_extended_range_dxbc_test.cpp
+ * @file        tests/unit/gpu/d3d12/float16_extended_range_dxbc_test.cpp
  * @brief       Xenos float16 with the extended range in DXBC vertex fetches.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
@@ -19,10 +19,10 @@
 #include <rex/types.h>
 #include <rex/xenos/ucode.h>
 
-#include "dxbc_translate_fixture.h"
+#include "gpu/dxbc_translate_fixture.h"
 #include "gpu/xenos/format/dxbc.h"
 #include "gpu/xenos/xenos_settings.h"
-#include "ucode_corpus.h"
+#include "gpu/ucode_corpus.h"
 
 namespace {
 

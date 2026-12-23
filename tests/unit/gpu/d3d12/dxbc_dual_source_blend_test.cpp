@@ -1,5 +1,5 @@
 /**
- * @file        tests/unit/gpu/dxbc_dual_source_blend_test.cpp
+ * @file        tests/unit/gpu/d3d12/dxbc_dual_source_blend_test.cpp
  * @brief       DXBC side of RT0 dual-source blending, built only with the Direct3D 12 translator.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
@@ -21,11 +21,11 @@
 #include <rex/types.h>
 #include <rex/xenos/ucode.h>
 
-#include "dxbc_translate_fixture.h"
+#include "gpu/dxbc_translate_fixture.h"
 #include "gpu/xenos/format/dxbc.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include "gpu/xenos/xenos_settings.h"
-#include "ucode_corpus.h"
+#include "gpu/ucode_corpus.h"
 
 namespace {
 

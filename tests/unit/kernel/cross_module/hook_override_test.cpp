@@ -1,5 +1,5 @@
 /**
- * @file        tests/unit/kernel/hook_override_test.cpp
+ * @file        tests/unit/kernel/cross_module/hook_override_test.cpp
  * @brief       A hook the executable defines replaces an export of the kernel or of XAM
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>

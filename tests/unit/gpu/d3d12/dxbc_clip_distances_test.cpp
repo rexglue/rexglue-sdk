@@ -1,5 +1,5 @@
 /**
- * @file        tests/unit/gpu/dxbc_clip_distances_test.cpp
+ * @file        tests/unit/gpu/d3d12/dxbc_clip_distances_test.cpp
  * @brief       Clip and cull distance outputs of DXBC vertex shaders.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
@@ -20,11 +20,11 @@
 #include <rex/settings_registry.h>
 #include <rex/types.h>
 
-#include "dxbc_translate_fixture.h"
+#include "gpu/dxbc_translate_fixture.h"
 #include "gpu/xenos/format/dxbc.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include "gpu/xenos/xenos_settings.h"
-#include "ucode_corpus.h"
+#include "gpu/ucode_corpus.h"
 
 namespace {
 

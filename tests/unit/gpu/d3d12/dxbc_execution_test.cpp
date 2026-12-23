@@ -1,5 +1,5 @@
 /**
- * @file        tests/unit/gpu/dxbc_execution_test.cpp
+ * @file        tests/unit/gpu/d3d12/dxbc_execution_test.cpp
  * @brief       Results of translated DXBC pixel shaders on the software Direct3D 12 device.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
@@ -33,11 +33,11 @@
 #include <rex/xenos/state.h>
 #include <rex/xenos/ucode.h>
 
-#include "console_records.h"
-#include "cpu_code_emitter.h"
-#include "d3d12_warp_draw.h"
-#include "dxbc_translate_fixture.h"
-#include "fake_title_context.h"
+#include "gpu/console_records.h"
+#include "gpu/cpu_code_emitter.h"
+#include "gpu/d3d12_warp_draw.h"
+#include "gpu/dxbc_translate_fixture.h"
+#include "gpu/fake_title_context.h"
 #include "gpu/xenos/d3d12/blend_state.h"
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
@@ -48,7 +48,7 @@
 #include "gpu/xenos/texture_fixed_conversion.h"
 #include "gpu/xenos/xenos_settings.h"
 #include "test_memory.h"
-#include "ucode_corpus.h"
+#include "gpu/ucode_corpus.h"
 
 namespace {
 
