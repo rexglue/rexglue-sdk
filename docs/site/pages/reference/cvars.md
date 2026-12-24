@@ -241,7 +241,7 @@ Leave these at the default. Change one only to test whether it removes a renderi
 | `gpu.xenos.execute_unclipped_draw_vs_on_cpu` | `bool` | `true` |  | Run the vertex shader of an unclipped draw on the CPU. |
 | `gpu.xenos.execute_unclipped_draw_vs_on_cpu_with_scissor` | `bool` | `false` |  | Run the vertex shader of an unclipped draw on the CPU, with the scissor applied. |
 | `gpu.xenos.clear_memory_page_state` | `bool` | `true` |  | Refresh page valid state from GPU written memory each frame. Turning it off can break coherency. |
-| `gpu.xenos.exact_write_invalidation` | `bool` | `false` | requires restart | Invalidate only the pages a CPU write touches. When off, a write also invalidates pages around it, within a block of 64 pages, up to the nearest page the GPU wrote or the nearest loaded texture of 16 pages or more. Fewer texture reloads and uploads, more write faults. |
+| `gpu.xenos.exact_write_invalidation` | `bool` | `false` | requires restart | Invalidate only the pages a CPU write touches, which gives fewer texture reloads and uploads but more write faults. When off, a write also invalidates pages around it, within a block of 64 pages, up to the nearest page the GPU wrote or the nearest loaded texture of 16 pages or more. |
 | `gpu.xenos.occlusion_query_enable` | `bool` | `true` |  | Handle occlusion queries on the host. |
 | `gpu.xenos.native_2x_msaa` | `bool` | `true` |  | Use native 2x MSAA. |
 | `gpu.xenos.vertex_math` | `string` | `"fast"` | requires restart | How vertex shaders calculate sums, products and compares, `fast` or `exact`. With `fast`, results differ from the console in rounding. With `exact`, they match the console, and vertex shaders have many more instructions. Applies to both drivers. |

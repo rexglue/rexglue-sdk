@@ -79,10 +79,10 @@ class XenosSettings : public SettingOwner {
               "lowers CPU cost but may break memory coherency");
   REX_SETTING(
       bool, exact_write_invalidation, false,
-      "Invalidate only the pages a CPU write touches. When off, a write also invalidates "
+      "Invalidate only the pages a CPU write touches, which gives fewer texture reloads and "
+      "uploads but more write faults. When off, a write also invalidates "
       "pages around it, within a block of 64 pages, up to the nearest page the GPU wrote or "
-      "the nearest loaded texture of 16 pages or more. Fewer texture reloads and uploads, "
-      "more write faults",
+      "the nearest loaded texture of 16 pages or more",
       kRequiresRestart);
   REX_SETTING(bool, occlusion_query_enable, true, "Enable host occlusion query handling");
   REX_SETTING(bool, readback_resolve_half_pixel_offset, false,
