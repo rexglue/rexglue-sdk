@@ -999,6 +999,7 @@ bool D3D12RenderTargetCache::Update(bool is_rasterization_done,
   switch (GetPath()) {
     case Path::kHostRenderTargets: {
       RenderTarget* const* depth_and_color_render_targets = GetLastUpdateAccumulatedRenderTargets();
+      PerformStencilRestores();
       PerformTransfersAndResolveClears(1 + xenos::kMaxColorRenderTargets,
                                        depth_and_color_render_targets, GetLastUpdateTransfers());
       std::array<RenderTarget*, 1 + xenos::kMaxColorRenderTargets> bound_render_targets;
@@ -1134,6 +1135,8 @@ bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory&
         u32 dump_rows;
         u32 dump_pitch;
         resolve_info.GetCopyEDRAMTileSpan(dump_base, dump_row_length_used, dump_rows, dump_pitch);
+        PrepareResolveCopyStencilRestores(dump_base, dump_row_length_used, dump_rows, dump_pitch);
+        PerformStencilRestores();
         // Read the render targets straight into shared memory where the copy would not convert
         // anything, otherwise dump the ones owning the source to edram_buffer_ for the copy.
         if (command_processor_.GetXenosSettings().direct_host_resolve.Get()) {
@@ -1272,6 +1275,7 @@ bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory&
           u64 clear_values[2];
           clear_values[0] = resolve_info.rb_depth_clear;
           clear_values[1] = resolve_info.GetColorClearValue();
+          PerformStencilRestores();
           PerformTransfersAndResolveClears(2, clear_render_targets, clear_transfers_, clear_values,
                                            &clear_rectangle);
         }
@@ -3380,6 +3384,14 @@ ID3D12PipelineState* const* D3D12RenderTargetCache::GetOrCreateTransferPipelines
   return pipelines;
 }
 
+void D3D12RenderTargetCache::PerformStencilRestores() {
+  const std::vector<std::vector<Transfer>>& transfers = GetStencilRestoreTransfers();
+  if (!transfers.empty()) {
+    PerformTransfersAndResolveClears(static_cast<u32>(transfers.size()),
+                                     GetStencilRestoreRenderTargets(), transfers.data());
+  }
+}
+
 void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
     u32 render_target_count, RenderTarget* const* render_targets,
     const std::vector<Transfer>* render_target_transfers,
@@ -3478,9 +3490,9 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
         host_depth_store_set_up = true;
       }
       Transfer::Rectangle transfer_rectangles[Transfer::kMaxRectanglesWithCutout];
-      u32 transfer_rectangle_count = transfer.GetRectangles(
-          dest_rt_key.base_tiles, dest_rt_key.pitch_tiles_at_32bpp, dest_rt_key.msaa_samples, false,
-          transfer_rectangles, resolve_clear_rectangle);
+      u32 transfer_rectangle_count =
+          transfer.GetRectangles(dest_rt_key.base_tiles, dest_rt_key.pitch_tiles_at_32bpp,
+                                 dest_rt_key.msaa_samples, false, transfer_rectangles);
       REX_ASSERT(transfer_rectangle_count != 0);
       HostDepthStoreRectangleConstant host_depth_store_rectangle_constant;
       for (u32 j = 0; j < transfer_rectangle_count; ++j) {
@@ -3707,6 +3719,9 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
       for (u32 j = 0; j <= static_cast<u32>(need_stencil_bit_draws); ++j) {
         // j == 1 writes stencil bits, with their own root signature and no host depth source.
         for (const Transfer& transfer : current_transfers) {
+          if (!transfer.HasPart(j != 0)) {
+            continue;
+          }
           auto* host_depth_source_d3d12_rt =
               static_cast<D3D12RenderTarget*>(transfer.host_depth_source);
           if (host_depth_source_d3d12_rt) {
@@ -3717,6 +3732,9 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
           source_d3d12_rt.SetTemporarySortIndex(UINT32_MAX);
         }
         for (const Transfer& transfer : current_transfers) {
+          if (!transfer.HasPart(j != 0)) {
+            continue;
+          }
           REX_ASSERT(transfer.source != nullptr);
           auto& source_d3d12_rt = *static_cast<D3D12RenderTarget*>(transfer.source);
           D3D12RenderTarget* host_depth_source_d3d12_rt =
@@ -3742,9 +3760,9 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
             new_transfer_shader_key.mode = source_rt_key.is_depth
                                                ? TransferMode::kDepthToStencilBit
                                                : TransferMode::kColorToStencilBit;
-            stencil_clear_rectangle_count += transfer.GetRectangles(
-                dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
-                nullptr, resolve_clear_rectangle);
+            stencil_clear_rectangle_count +=
+                transfer.GetRectangles(dest_rt_key.base_tiles, dest_pitch_tiles,
+                                       dest_rt_key.msaa_samples, dest_is_64bpp, nullptr, true);
           } else {
             if (dest_rt_key.is_depth) {
               if (host_depth_source_d3d12_rt) {
@@ -3776,10 +3794,13 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
             stencil_clear_rectangle_count);
         REX_ASSERT(stencil_clear_rect_write_ptr != nullptr);
         for (const Transfer& transfer : current_transfers) {
+          if (!transfer.has_stencil) {
+            continue;
+          }
           Transfer::Rectangle transfer_stencil_clear_rectangles[Transfer::kMaxRectanglesWithCutout];
           u32 transfer_stencil_clear_rectangle_count = transfer.GetRectangles(
               dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
-              transfer_stencil_clear_rectangles, resolve_clear_rectangle);
+              transfer_stencil_clear_rectangles, true);
           for (u32 j = 0; j < transfer_stencil_clear_rectangle_count; ++j) {
             const Transfer::Rectangle& stencil_clear_rectangle =
                 transfer_stencil_clear_rectangles[j];
@@ -3825,9 +3846,12 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
            it != current_transfer_invocations_.cend(); ++it) {
         const TransferInvocation& transfer_invocation_first = *it;
         auto it_merged_first = it, it_merged_last = it;
+        const bool is_stencil_part =
+            transfer_invocation_first.shader_key.mode == TransferMode::kColorToStencilBit ||
+            transfer_invocation_first.shader_key.mode == TransferMode::kDepthToStencilBit;
         u32 transfer_rectangle_count = transfer_invocation_first.transfer.GetRectangles(
             dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
-            nullptr, resolve_clear_rectangle);
+            nullptr, is_stencil_part);
         for (auto it_merge = std::next(it_merged_first);
              it_merge != current_transfer_invocations_.cend(); ++it_merge) {
           if (!transfer_invocation_first.CanBeMergedIntoOneDraw(*it_merge)) {
@@ -3835,7 +3859,7 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
           }
           transfer_rectangle_count += it_merge->transfer.GetRectangles(
               dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
-              nullptr, resolve_clear_rectangle);
+              nullptr, is_stencil_part);
           it_merged_last = it_merge;
         }
         REX_ASSERT(transfer_rectangle_count != 0);
@@ -3889,7 +3913,7 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
           Transfer::Rectangle transfer_invocation_rectangles[Transfer::kMaxRectanglesWithCutout];
           u32 transfer_invocation_rectangle_count = it_merged->transfer.GetRectangles(
               dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
-              transfer_invocation_rectangles, resolve_clear_rectangle);
+              transfer_invocation_rectangles, is_stencil_part);
           REX_ASSERT(transfer_invocation_rectangle_count != 0);
           for (u32 j = 0; j < transfer_invocation_rectangle_count; ++j) {
             const Transfer::Rectangle& transfer_rectangle = transfer_invocation_rectangles[j];

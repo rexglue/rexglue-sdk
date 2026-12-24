@@ -143,7 +143,7 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
                       const Shader* pixel_shader);
 
   /**
-   * True when the last Update gave a range no transfer as the draw overwrites it in full. Such a
+   * True when the last Update left part of a transfer out as the draw overwrites that area. Such a
    * draw has to run.
    */
   bool IsLastUpdateTransferSkipped() const { return last_update_transfer_skipped_; }
@@ -268,13 +268,18 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   };
 
   /**
-   * Range of EDRAM 80x16 sample tiles whose ownership moves between host render targets.
+   * Range of EDRAM 80x16 sample tiles whose contents move between host render targets. A transfer
+   * writes the depth or color part, the stencil of a depth render target, or both.
    */
   struct REX_GPU_XENOS_API Transfer {
     u32 start_tiles;
     u32 end_tiles;
     RenderTarget* source;
     RenderTarget* host_depth_source;
+    /** True when the transfer writes the depth or the color. */
+    bool has_depth_or_color = true;
+    /** True when the transfer writes the stencil of a depth render target. */
+    bool has_stencil = false;
     Transfer(u32 start_tiles, u32 end_tiles, RenderTarget* source, RenderTarget* host_depth_source)
         : start_tiles(start_tiles),
           end_tiles(end_tiles),
@@ -288,13 +293,17 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
       u32 width_pixels;
       u32 height_pixels;
     };
+    /** Area the caller of the transfer overwrites in the depth or color, empty when none. */
+    Rectangle cutout{};
+    /** Area the caller of the transfer overwrites in the stencil, empty when none. */
+    Rectangle stencil_cutout{};
     static constexpr u32 kMaxRectanglesWithoutCutout = 3;
     static constexpr u32 kMaxCutoutBorderRectangles = 4;
     static constexpr u32 kMaxRectanglesWithCutout =
         kMaxRectanglesWithoutCutout * kMaxCutoutBorderRectangles;
     /**
      * Returns the rectangles covering a tile range, skipping the optional cutout, the area a
-     * resolve clear sets to a single value. The result is the number of rectangles written.
+     * draw or a resolve clear overwrites. The result is the number of rectangles written.
      *
      * @param start_tiles First tile of the range.
      * @param end_tiles Tile after the last one of the range.
@@ -308,12 +317,17 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     static u32 GetRangeRectangles(u32 start_tiles, u32 end_tiles, u32 base_tiles, u32 pitch_tiles,
                                   xenos::MSAASamples msaa_samples, bool is_64bpp,
                                   Rectangle* rectangles_out, const Rectangle* cutout = nullptr);
+    /**
+     * Returns the rectangles of one part of the transfer, outside the cutout of that part.
+     *
+     * @param is_stencil True for the stencil part, false for the depth or color part.
+     */
     u32 GetRectangles(u32 base_tiles, u32 pitch_tiles, xenos::MSAASamples msaa_samples,
-                      bool is_64bpp, Rectangle* rectangles_out,
-                      const Rectangle* cutout = nullptr) const {
+                      bool is_64bpp, Rectangle* rectangles_out, bool is_stencil = false) const {
       return GetRangeRectangles(start_tiles, end_tiles, base_tiles, pitch_tiles, msaa_samples,
-                                is_64bpp, rectangles_out, cutout);
+                                is_64bpp, rectangles_out, is_stencil ? &stencil_cutout : &cutout);
     }
+    bool HasPart(bool is_stencil) const { return is_stencil ? has_stencil : has_depth_or_color; }
     bool AreSourcesSame(const Transfer& other_transfer) const {
       return source == other_transfer.source &&
              host_depth_source == other_transfer.host_depth_source;
@@ -468,6 +482,31 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    */
   virtual bool IsHostDepthEncodingDifferent(xenos::DepthRenderTargetFormat format) const = 0;
 
+  /**
+   * True when the host render target transfers write stencil one bit per draw, apart from depth,
+   * and a depth draw leaves stencil unchanged. The stencil of a range then stays in the render
+   * target holding it until a draw or a resolve reads it.
+   */
+  virtual bool IsStencilTransferredByBitDraws() const { return false; }
+
+  /**
+   * Collects the stencil transfers into the depth render targets owning the source of a resolve
+   * copy, to be performed before the source is read. The tile span is the one of
+   * ResolveRequest::GetCopyEDRAMTileSpan.
+   */
+  void PrepareResolveCopyStencilRestores(u32 base, u32 row_length, u32 rows, u32 pitch);
+  /**
+   * Render targets that need stencil before the transfers or the reads that follow the last
+   * Update, PrepareResolveCopyStencilRestores or PrepareHostRenderTargetsResolveClear, one for
+   * each element of GetStencilRestoreTransfers.
+   */
+  RenderTarget* const* GetStencilRestoreRenderTargets() const {
+    return stencil_restore_render_targets_.data();
+  }
+  const std::vector<std::vector<Transfer>>& GetStencilRestoreTransfers() const {
+    return stencil_restore_transfers_;
+  }
+
   void ResetAccumulatedRenderTargets() { are_accumulated_render_targets_valid_ = false; }
   RenderTarget* const* GetLastUpdateAccumulatedRenderTargets() const {
     REX_ASSERT(GetPath() == Path::kHostRenderTargets);
@@ -523,7 +562,7 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
 
   /**
    * Prepares the render targets and transfers for clearing in a resolve. resolve_info comes from
-   * draw_state::GetResolveInfo.
+   * draw_state::GetResolveInfo. The stencil restores it collects precede the returned transfers.
    *
    * @param resolve_info Resolve whose clear flags, EDRAM formats, bases and extent are read.
    * @param clear_rectangle_out Receives the area to clear.
@@ -564,6 +603,11 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
      */
     RenderTargetKey host_depth_render_target_unorm24;
     RenderTargetKey host_depth_render_target_float24;
+    /**
+     * Depth render target whose host texture holds the stencil of the range. Equal to
+     * render_target for a depth owner unless the stencil transfer was deferred, empty otherwise.
+     */
+    RenderTargetKey stencil_render_target;
     OwnershipRange(u32 end_tiles, RenderTargetKey render_target,
                    RenderTargetKey host_depth_render_target_unorm24,
                    RenderTargetKey host_depth_render_target_float24)
@@ -584,8 +628,12 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
       return const_cast<RenderTargetKey&>(
           const_cast<const OwnershipRange*>(this)->GetHostDepthRenderTarget(resource_format));
     }
-    bool IsOwnedBy(RenderTargetKey key, bool host_depth_encoding_different) const {
+    bool IsOwnedBy(RenderTargetKey key, bool host_depth_encoding_different,
+                   bool stencil_used) const {
       if (render_target != key) {
+        return false;
+      }
+      if (stencil_used && key.is_depth && stencil_render_target != key) {
         return false;
       }
       if (host_depth_encoding_different && key.is_depth &&
@@ -597,9 +645,11 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     bool AreOwnersSame(const OwnershipRange& other_range) const {
       return render_target == other_range.render_target &&
              host_depth_render_target_unorm24 == other_range.host_depth_render_target_unorm24 &&
-             host_depth_render_target_float24 == other_range.host_depth_render_target_float24;
+             host_depth_render_target_float24 == other_range.host_depth_render_target_float24 &&
+             stencil_render_target == other_range.stencil_render_target;
     }
   };
+  using OwnershipRanges = std::map<u32, OwnershipRange>;
 
   xenos::ColorRenderTargetFormat GetColorResourceFormat(
       xenos::ColorRenderTargetFormat format) const {
@@ -613,7 +663,8 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   RenderTarget* GetOrCreateRenderTarget(RenderTargetKey key);
   /**
    * Gives a missing key the render target of the same size and format that has been unused the
-   * longest, if it is unused for kRenderTargetReuseUnusedFrames, unbound and owns no EDRAM.
+   * longest, if it is unused for kRenderTargetReuseUnusedFrames, unbound, owns no EDRAM and
+   * holds no stencil of it.
    *
    * @return The render target, or null when none can be reused.
    */
@@ -626,9 +677,10 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    * @param dest Render target taking ownership.
    * @param start_tiles_base_relative First tile, relative to the base.
    * @param length_tiles Tile count of the range.
+   * @param stencil_used True when the stencil of a depth dest is read or written.
    */
   bool WouldOwnershipChangeRequireTransfers(RenderTargetKey dest, u32 start_tiles_base_relative,
-                                            u32 length_tiles) const;
+                                            u32 length_tiles, bool stencil_used) const;
   /**
    * Updates ownership_ranges_ and adds the transfers needed for the change to transfers_append_out
    * when it is not null.
@@ -637,17 +689,39 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    * @param start_tiles_base_relative First tile, relative to the base.
    * @param length_tiles Tile count of the range.
    * @param transfers_append_out Receives the transfers, may be null.
-   * @param overwritten_area Area the caller writes in full. A range inside it gets no transfer,
-   *                         may be null.
-   * @return True when a range inside overwritten_area got no transfer.
+   * @param stencil_used True when the stencil of a depth dest is read or written. When false, the
+   *                     stencil of a range may stay in the render target holding it.
+   * @param overwritten_area Depth or color area the caller writes in full, may be null.
+   * @param overwritten_stencil_area Stencil area the caller writes in full, may be null.
+   * @return True when an overwritten area removed part of a transfer.
    */
   bool ChangeOwnership(RenderTargetKey dest, u32 start_tiles_base_relative, u32 length_tiles,
-                       std::vector<Transfer>* transfers_append_out,
-                       const Transfer::Rectangle* overwritten_area = nullptr);
+                       std::vector<Transfer>* transfers_append_out, bool stencil_used = false,
+                       const Transfer::Rectangle* overwritten_area = nullptr,
+                       const Transfer::Rectangle* overwritten_stencil_area = nullptr);
+  bool IsStencilDeferred() const {
+    return GetPath() == Path::kHostRenderTargets && IsStencilTransferredByBitDraws();
+  }
+  void ResetStencilRestores() {
+    stencil_restore_render_targets_.clear();
+    stencil_restore_transfers_.clear();
+  }
+  /**
+   * Adds the stencil restores for the depth owners of a tile span whose stencil is held by another
+   * render target, and makes each owner the holder.
+   *
+   * @param start_tiles First tile of the span, which may wrap past the end of EDRAM.
+   * @param length_tiles Tile count of the span.
+   * @param render_target Restricts the restores to ranges owned or held by it unless empty.
+   */
+  void CollectStencilRestores(u32 start_tiles, u32 length_tiles,
+                              RenderTargetKey render_target = RenderTargetKey());
+  /** Joins a range with the neighbors of the same owners, and returns the range after them. */
+  OwnershipRanges::iterator MergeOwnershipRange(const OwnershipRanges::iterator& it);
 
   /**
    * Calls function(RenderTargetKey) for each render target of each ownership range, host depth
-   * ones included. A key owning several ranges is passed once for each of them.
+   * and stencil ones included. A key owning several ranges is passed once for each of them.
    */
   template <typename Function>
   void ForEachEDRAMOwner(Function function) const {
@@ -661,6 +735,9 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
       }
       if (!ownership_range.host_depth_render_target_float24.IsEmpty()) {
         function(ownership_range.host_depth_render_target_float24);
+      }
+      if (!ownership_range.stencil_render_target.IsEmpty()) {
+        function(ownership_range.stencil_render_target);
       }
     }
   }
@@ -677,7 +754,7 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    * Host render targets holding the most up to date tile data. Has no gaps, unused parts are
    * represented by empty render target keys.
    */
-  std::map<u32, OwnershipRange> ownership_ranges_;
+  OwnershipRanges ownership_ranges_;
 
   /**
    * Render targets of the last successful update draw. Index 0 is depth, colors start from 1.
@@ -696,6 +773,8 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   /** Transfer sources for each render target after an update, grouped by source. */
   std::vector<Transfer> last_update_transfers_[1 + xenos::kMaxColorRenderTargets];
   bool last_update_transfer_skipped_ = false;
+  std::vector<RenderTarget*> stencil_restore_render_targets_;
+  std::vector<std::vector<Transfer>> stencil_restore_transfers_;
 };
 
 }  // namespace rex::gpu

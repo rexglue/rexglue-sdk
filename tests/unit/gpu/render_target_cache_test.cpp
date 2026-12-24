@@ -84,6 +84,10 @@ class TestRenderTargetCache final : public rex::gpu::RenderTargetCache {
   using RenderTargetCache::GetLastUpdateAccumulatedRenderTargets;
   using RenderTargetCache::GetLastUpdateTransfers;
   using RenderTargetCache::GetRenderTargetsHostMemoryUsage;
+  using RenderTargetCache::GetStencilRestoreRenderTargets;
+  using RenderTargetCache::GetStencilRestoreTransfers;
+  using RenderTargetCache::PrepareHostRenderTargetsResolveClear;
+  using RenderTargetCache::PrepareResolveCopyStencilRestores;
   using RenderTargetCache::RenderTarget;
   using RenderTargetCache::ResolveCopyDumpRectangle;
   using RenderTargetCache::Transfer;
@@ -94,6 +98,8 @@ class TestRenderTargetCache final : public rex::gpu::RenderTargetCache {
   u32 live = 0;
   /** Makes depth ownership track a host depth source. */
   bool host_depth_differs = false;
+  /** Makes the driver transfer stencil by bit draws, which lets it be deferred. */
+  bool stencil_bit_draws = false;
   /** When false, the frame is left to the base class, which does not track it. */
   bool track_frames = true;
   u64 frame = 1;
@@ -113,6 +119,7 @@ class TestRenderTargetCache final : public rex::gpu::RenderTargetCache {
   bool IsHostDepthEncodingDifferent(rex::xenos::DepthRenderTargetFormat) const override {
     return host_depth_differs;
   }
+  bool IsStencilTransferredByBitDraws() const override { return stencil_bit_draws; }
   u64 GetRenderTargetUseFrame() const override {
     return track_frames ? frame : RenderTargetCache::GetRenderTargetUseFrame();
   }
@@ -536,10 +543,10 @@ struct OverwriteFixture : CacheFixture {
     (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[0]] = blend.value;
   }
 
-  /** A rectangle from the origin. */
-  void SetRectangle(rex::f32 right, rex::f32 bottom) {
-    const std::array<rex::f32, 12> vertices{0.0f, 0.0f, 0.0f, 1.0f,   right, 0.0f,
-                                            0.0f, 1.0f, 0.0f, bottom, 0.0f,  1.0f};
+  /** A rectangle, from the origin unless a top left corner is given. */
+  void SetRectangle(rex::f32 right, rex::f32 bottom, rex::f32 left = 0.0f, rex::f32 top = 0.0f) {
+    const std::array<rex::f32, 12> vertices{left, top,  0.0f, 1.0f,   right, top,
+                                            0.0f, 1.0f, left, bottom, 0.0f,  1.0f};
     std::ranges::copy(
         vertices, rex::test::GetTestMemory().TranslatePhysical<rex::f32*>(kRectangleVertexBase));
     rex::xenos::VertexFetch fetch{};
@@ -611,11 +618,19 @@ REX_TEST_CASE("A draw that overwrites a whole range takes it without a transfer"
   CHECK_FALSE(fixture.cache.IsLastUpdateTransferSkipped());
 }
 
-REX_TEST_CASE("A draw that overwrites part of a range transfers it whole", "[gpu][render_target]") {
+REX_TEST_CASE("A draw that overwrites part of a range transfers the rest", "[gpu][render_target]") {
   OverwriteFixture fixture;
   fixture.SetRectangle(1280.0f, 712.0f);
-  CHECK(fixture.OverwriteColor() == 1);
-  CHECK_FALSE(fixture.cache.IsLastUpdateTransferSkipped());
+  REQUIRE(fixture.OverwriteColor() == 1);
+  CHECK(fixture.cache.IsLastUpdateTransferSkipped());
+  std::array<TestRenderTargetCache::Transfer::Rectangle,
+             TestRenderTargetCache::Transfer::kMaxRectanglesWithCutout>
+      rectangles{};
+  REQUIRE(fixture.ColorTransfers()[0].GetRectangles(0, 16, rex::xenos::MSAASamples::k1X, false,
+                                                    rectangles.data()) == 1);
+  CHECK(rectangles[0].y_pixels == 712);
+  CHECK(rectangles[0].width_pixels == 1280);
+  CHECK(rectangles[0].height_pixels == 8);
 }
 
 REX_TEST_CASE("Color that depends on the old contents is transferred", "[gpu][render_target]") {
@@ -735,4 +750,396 @@ REX_TEST_CASE("A depth overwrite without a transfer becomes the host depth sourc
   const auto& transfers = fixture.cache.GetLastUpdateTransfers()[0];
   REQUIRE(!transfers.empty());
   CHECK(transfers[0].host_depth_source == depth_target);
+}
+
+REX_TEST_CASE("The area cut from a transfer shrinks to whole 8x8 pixel blocks",
+              "[gpu][render_target]") {
+  OverwriteFixture fixture;
+  fixture.cache.host_depth_differs = true;
+  fixture.OwnAsColor();
+  fixture.color_mask = 0;
+  fixture.pixel_shader = nullptr;
+  fixture.SetDepthOverwrite();
+  REQUIRE(fixture.DrawRectangle());
+  auto* depth_target = fixture.cache.GetLastUpdateAccumulatedRenderTargets()[0];
+
+  // Color takes the tiles, and the depth target takes them back as its own host depth source.
+  fixture.color_mask = 0xF;
+  fixture.depth_control = {};
+  REQUIRE(fixture.DrawColor(0, ColorRenderTargetFormat::k_8_8_8_8, 720));
+  fixture.color_mask = 0;
+  fixture.SetDepthOverwrite();
+  fixture.SetRectangle(1279.0f, 719.0f, 1.0f, 1.0f);
+  REQUIRE(fixture.DrawRectangle());
+  const auto& transfers = fixture.cache.GetLastUpdateTransfers()[0];
+  REQUIRE(transfers.size() == 1);
+  CHECK(transfers[0].host_depth_source == depth_target);
+  CHECK(transfers[0].cutout.x_pixels == 8);
+  CHECK(transfers[0].cutout.y_pixels == 8);
+  CHECK(transfers[0].cutout.width_pixels == 1264);
+  CHECK(transfers[0].cutout.height_pixels == 704);
+}
+
+namespace {
+
+/**
+ * Draws of 1280 pixel wide depth and color surfaces to EDRAM base 0 with a driver that transfers
+ * stencil by bit draws. A 4x depth target and a 1x one share the base.
+ */
+struct StencilFixture : OverwriteFixture {
+  using Transfer = TestRenderTargetCache::Transfer;
+  using RenderTarget = TestRenderTargetCache::RenderTarget;
+
+  StencilFixture() {
+    cache.stencil_bit_draws = true;
+    color_mask = 0;
+    pixel_shader = nullptr;
+  }
+
+  void SetSamples(rex::xenos::MSAASamples samples) {
+    reg::RB_SURFACE_INFO surface{};
+    surface.surface_pitch = 1280;
+    surface.msaa_samples = samples;
+    Write(*regs, surface);
+  }
+
+  /** Writes depth with every test passing and stencil off, as a depth clear does. */
+  RenderTarget* ClearDepth(rex::xenos::MSAASamples samples, rex::f32 right = 1280.0f) {
+    SetSamples(samples);
+    SetRectangle(right, 720.0f);
+    color_mask = 0;
+    pixel_shader = nullptr;
+    depth_control = {};
+    depth_control.z_enable = 1;
+    depth_control.z_write_enable = 1;
+    depth_control.zfunc = rex::xenos::CompareFunction::kAlways;
+    REQUIRE(DrawRectangle());
+    return cache.GetLastUpdateAccumulatedRenderTargets()[0];
+  }
+
+  /** Draws depth with a test, so nothing is overwritten. */
+  RenderTarget* DrawDepth(rex::xenos::MSAASamples samples, bool stencil) {
+    SetSamples(samples);
+    SetRectangle(1280.0f, 720.0f);
+    color_mask = 0;
+    pixel_shader = nullptr;
+    depth_control = {};
+    depth_control.z_enable = 1;
+    depth_control.zfunc = rex::xenos::CompareFunction::kLessEqual;
+    depth_control.stencil_enable = stencil;
+    depth_control.stencilfunc = rex::xenos::CompareFunction::kEqual;
+    REQUIRE(DrawRectangle());
+    return cache.GetLastUpdateAccumulatedRenderTargets()[0];
+  }
+
+  /** Draws 1x depth at depth_base beside color 0 at base 1024, over height rows. */
+  void DrawBesideColor(u32 depth_base, u32 height, bool stencil) {
+    SetSamples(rex::xenos::MSAASamples::k1X);
+    SetRectangle(1280.0f, 720.0f);
+    reg::PA_SC_WINDOW_SCISSOR_BR window_br{};
+    window_br.br_x = 1280;
+    window_br.br_y = height;
+    Write(*regs, window_br);
+    reg::RB_DEPTH_INFO depth_info{};
+    depth_info.depth_base = depth_base;
+    Write(*regs, depth_info);
+    SetColor(*regs, 0, 1024, ColorRenderTargetFormat::k_8_8_8_8);
+    color_mask = 0xF;
+    pixel_shader = nullptr;
+    depth_control = {};
+    depth_control.z_enable = 1;
+    depth_control.zfunc = rex::xenos::CompareFunction::kLessEqual;
+    depth_control.stencil_enable = stencil;
+    depth_control.stencilfunc = rex::xenos::CompareFunction::kEqual;
+    REQUIRE(DrawRectangle());
+  }
+
+  const std::vector<Transfer>& DepthTransfers() const { return cache.GetLastUpdateTransfers()[0]; }
+
+  bool HasStencilPart() const {
+    return std::ranges::any_of(DepthTransfers(),
+                               [](const Transfer& transfer) { return transfer.has_stencil; });
+  }
+
+  /** The source of the stencil-only restore into dest, null when there is none. */
+  RenderTarget* RestoreSource(const RenderTarget* dest) const {
+    for (size_t i = 0; i < cache.GetStencilRestoreTransfers().size(); ++i) {
+      if (cache.GetStencilRestoreRenderTargets()[i] == dest) {
+        const Transfer& transfer = cache.GetStencilRestoreTransfers()[i].front();
+        CHECK(transfer.has_stencil);
+        CHECK_FALSE(transfer.has_depth_or_color);
+        return transfer.source;
+      }
+    }
+    return nullptr;
+  }
+
+  /** Makes color the first owner, then clears 4x and draws 1x depth without stencil. */
+  std::pair<RenderTarget*, RenderTarget*> Defer() {
+    OwnAsColor();
+    RenderTarget* holder = ClearDepth(rex::xenos::MSAASamples::k4X);
+    RenderTarget* owner = DrawDepth(rex::xenos::MSAASamples::k1X, false);
+    REQUIRE(holder != owner);
+    REQUIRE(!HasStencilPart());
+    return {holder, owner};
+  }
+};
+
+}  // namespace
+
+REX_TEST_CASE("Depth passed between two targets without stencil leaves the stencil where it is",
+              "[gpu][render_target]") {
+  StencilFixture fixture;
+  fixture.OwnAsColor();
+  auto* holder = fixture.ClearDepth(rex::xenos::MSAASamples::k4X);
+  // The first draw takes depth and stencil from color.
+  REQUIRE(!fixture.DepthTransfers().empty());
+  CHECK(fixture.HasStencilPart());
+  for (u32 cycle = 0; cycle < 2; ++cycle) {
+    fixture.DrawDepth(rex::xenos::MSAASamples::k1X, false);
+    REQUIRE(!fixture.DepthTransfers().empty());
+    CHECK_FALSE(fixture.HasStencilPart());
+    fixture.ClearDepth(rex::xenos::MSAASamples::k4X);
+    CHECK_FALSE(fixture.HasStencilPart());
+  }
+  // The 1x target gets the stencil from the holder.
+  fixture.DrawDepth(rex::xenos::MSAASamples::k1X, true);
+  REQUIRE(fixture.HasStencilPart());
+  for (const auto& transfer : fixture.DepthTransfers()) {
+    if (transfer.has_stencil) {
+      CHECK(transfer.source == holder);
+    }
+  }
+}
+
+REX_TEST_CASE("Turning stencil on transfers the deferred stencil alone", "[gpu][render_target]") {
+  StencilFixture fixture;
+  const auto [holder, owner] = fixture.Defer();
+  CHECK(fixture.DrawDepth(rex::xenos::MSAASamples::k1X, true) == owner);
+  REQUIRE(fixture.DepthTransfers().size() == 1);
+  CHECK(fixture.DepthTransfers()[0].source == holder);
+  CHECK(fixture.DepthTransfers()[0].has_stencil);
+  CHECK_FALSE(fixture.DepthTransfers()[0].has_depth_or_color);
+  fixture.DrawDepth(rex::xenos::MSAASamples::k1X, true);
+  CHECK(fixture.DepthTransfers().empty());
+}
+
+REX_TEST_CASE("Stencil used by the taking draw moves with the depth or from the holder",
+              "[gpu][render_target]") {
+  StencilFixture fixture;
+  fixture.OwnAsColor();
+  auto* four = fixture.ClearDepth(rex::xenos::MSAASamples::k4X);
+  auto* one = fixture.DrawDepth(rex::xenos::MSAASamples::k1X, true);
+  // The drawn target holds the stencil of the first 720 tiles from here on.
+  fixture.ClearDepth(rex::xenos::MSAASamples::k4X);
+  CHECK_FALSE(fixture.HasStencilPart());
+  CHECK(fixture.DrawDepth(rex::xenos::MSAASamples::k1X, true) == one);
+  REQUIRE(!fixture.DepthTransfers().empty());
+  CHECK_FALSE(fixture.HasStencilPart());
+  fixture.ClearDepth(rex::xenos::MSAASamples::k4X);
+
+  // A 2x target takes 1440 tiles, the first 720 with the stencil held apart.
+  fixture.DrawDepth(rex::xenos::MSAASamples::k2X, true);
+  REQUIRE(fixture.DepthTransfers().size() == 3);
+  for (const auto& transfer : fixture.DepthTransfers()) {
+    if (!transfer.has_depth_or_color) {
+      CHECK(transfer.source == one);
+      CHECK(transfer.end_tiles == 720);
+    } else {
+      CHECK(transfer.source == four);
+      CHECK(transfer.has_stencil == (transfer.start_tiles == 720));
+    }
+  }
+}
+
+REX_TEST_CASE("Color taking a range with deferred stencil restores it first",
+              "[gpu][render_target]") {
+  StencilFixture fixture;
+  const auto [holder, owner] = fixture.Defer();
+  fixture.SetSamples(rex::xenos::MSAASamples::k1X);
+  REQUIRE(fixture.DrawColor(0, ColorRenderTargetFormat::k_8_8_8_8, 720));
+  CHECK(fixture.RestoreSource(owner) == holder);
+  REQUIRE(!fixture.ColorTransfers().empty());
+  CHECK(fixture.ColorTransfers()[0].source == owner);
+}
+
+REX_TEST_CASE("A resolve copy of a range with deferred stencil restores it",
+              "[gpu][render_target]") {
+  StencilFixture fixture;
+  const auto [holder, owner] = fixture.Defer();
+  fixture.cache.PrepareResolveCopyStencilRestores(0, 16, 45, 16);
+  CHECK(fixture.RestoreSource(owner) == holder);
+  fixture.cache.PrepareResolveCopyStencilRestores(0, 16, 45, 16);
+  CHECK(fixture.cache.GetStencilRestoreTransfers().empty());
+}
+
+REX_TEST_CASE("A depth target bound at a base shared with color gets its stencil restored",
+              "[gpu][render_target]") {
+  StencilFixture fixture;
+  const auto [holder, owner] = fixture.Defer();
+  fixture.DrawBesideColor(0, 720, false);
+  fixture.DrawBesideColor(1024, 720, true);
+  CHECK(fixture.cache.GetLastUpdateAccumulatedRenderTargets()[0] == owner);
+  CHECK(fixture.RestoreSource(owner) == holder);
+}
+
+REX_TEST_CASE("Stencil held by a depth target bound at a shared base moves to the owner first",
+              "[gpu][render_target]") {
+  StencilFixture fixture;
+  fixture.OwnAsColor();
+  auto* bound = fixture.DrawDepth(rex::xenos::MSAASamples::k1X, true);
+  auto* owner = fixture.ClearDepth(rex::xenos::MSAASamples::k4X);
+  // Only the first 16 rows go back to the 1x target. It holds the stencil of the others.
+  fixture.DrawBesideColor(0, 16, false);
+  fixture.DrawBesideColor(1024, 720, true);
+  CHECK(fixture.cache.GetLastUpdateAccumulatedRenderTargets()[0] == bound);
+  CHECK(fixture.RestoreSource(owner) == bound);
+  CHECK(fixture.RestoreSource(bound) == nullptr);
+  fixture.DrawBesideColor(1024, 720, true);
+  CHECK(fixture.cache.GetStencilRestoreTransfers().empty());
+}
+
+REX_TEST_CASE("A resolve clear moves the stencil outside the cleared area",
+              "[gpu][render_target]") {
+  StencilFixture fixture;
+  const auto [holder, owner] = fixture.Defer();
+  rex::gpu::draw_state::ResolveRequest request{};
+  request.depth_edram_info.pitch_tiles = 16;
+  request.depth_edram_info.msaa_samples = rex::xenos::MSAASamples::k1X;
+  request.depth_edram_info.format = static_cast<u32>(rex::xenos::DepthRenderTargetFormat::kD24S8);
+  request.coordinate_info.width_div_8 = 80;
+  request.height_div_8 = 90;
+  request.depth_original_base = 0;
+  request.rb_copy_control.depth_clear_enable = 1;
+  TestRenderTargetCache::Transfer::Rectangle clear_rectangle;
+  TestRenderTargetCache::RenderTarget* depth = nullptr;
+  TestRenderTargetCache::RenderTarget* color = nullptr;
+  std::vector<TestRenderTargetCache::Transfer> depth_transfers;
+  std::vector<TestRenderTargetCache::Transfer> color_transfers;
+  REQUIRE(fixture.cache.PrepareHostRenderTargetsResolveClear(
+      request, clear_rectangle, depth, depth_transfers, color, color_transfers));
+  CHECK(depth == owner);
+  REQUIRE(depth_transfers.size() == 1);
+  CHECK(depth_transfers[0].source == holder);
+  CHECK_FALSE(depth_transfers[0].has_depth_or_color);
+  CHECK(depth_transfers[0].stencil_cutout.width_pixels == 640);
+}
+
+REX_TEST_CASE("A color resolve clear restores the deferred stencil first", "[gpu][render_target]") {
+  StencilFixture fixture;
+  const auto [holder, owner] = fixture.Defer();
+  rex::gpu::draw_state::ResolveRequest request{};
+  request.color_edram_info.pitch_tiles = 16;
+  request.color_edram_info.msaa_samples = rex::xenos::MSAASamples::k1X;
+  request.color_edram_info.format = static_cast<u32>(ColorRenderTargetFormat::k_8_8_8_8);
+  request.coordinate_info.width_div_8 = 80;
+  request.height_div_8 = 90;
+  request.color_original_base = 0;
+  request.rb_copy_control.color_clear_enable = 1;
+  TestRenderTargetCache::Transfer::Rectangle clear_rectangle;
+  TestRenderTargetCache::RenderTarget* depth = nullptr;
+  TestRenderTargetCache::RenderTarget* color = nullptr;
+  std::vector<TestRenderTargetCache::Transfer> depth_transfers;
+  std::vector<TestRenderTargetCache::Transfer> color_transfers;
+  REQUIRE(fixture.cache.PrepareHostRenderTargetsResolveClear(
+      request, clear_rectangle, depth, depth_transfers, color, color_transfers));
+  CHECK(depth == nullptr);
+  CHECK(fixture.RestoreSource(owner) == holder);
+  REQUIRE(fixture.cache.GetStencilRestoreTransfers().size() == 1);
+  REQUIRE(fixture.cache.GetStencilRestoreTransfers()[0].size() == 1);
+  // The clear reaches tile 7 of the last of 45 rows.
+  CHECK(fixture.cache.GetStencilRestoreTransfers()[0][0].end_tiles == 712);
+  REQUIRE(color_transfers.size() == 1);
+  CHECK(color_transfers[0].source == owner);
+  CHECK(color_transfers[0].cutout.width_pixels == 640);
+}
+
+REX_TEST_CASE("Ranges with different stencil holders keep their own", "[gpu][render_target]") {
+  StencilFixture fixture;
+  fixture.OwnAsColor();
+  auto* first = fixture.ClearDepth(rex::xenos::MSAASamples::k4X);
+  auto* owner = fixture.DrawDepth(rex::xenos::MSAASamples::k1X, false);
+  // Stencil over the upper half only, so the lower half keeps the first holder.
+  reg::PA_SC_WINDOW_SCISSOR_BR window_br{};
+  window_br.br_x = 1280;
+  window_br.br_y = 360;
+  Write(*fixture.regs, window_br);
+  fixture.DrawDepth(rex::xenos::MSAASamples::k1X, true);
+  window_br.br_y = 720;
+  Write(*fixture.regs, window_br);
+  CHECK(fixture.DrawDepth(rex::xenos::MSAASamples::k1X, true) == owner);
+  REQUIRE(fixture.DepthTransfers().size() == 1);
+  CHECK(fixture.DepthTransfers()[0].source == first);
+  CHECK(fixture.DepthTransfers()[0].start_tiles > 0);
+}
+
+REX_TEST_CASE("A render target holding stencil is not reused or destroyed",
+              "[gpu][render_target]") {
+  StencilFixture fixture;
+  TestRenderTargetCache& cache = fixture.cache;
+  fixture.OwnAsColor();
+  // The 4x target takes 704 tiles, all of which the 1x one takes over.
+  reg::PA_SC_WINDOW_SCISSOR_BR window_br{};
+  window_br.br_x = 1280;
+  window_br.br_y = 176;
+  Write(*fixture.regs, window_br);
+  auto* holder = fixture.ClearDepth(rex::xenos::MSAASamples::k4X);
+  window_br.br_y = 720;
+  Write(*fixture.regs, window_br);
+  fixture.DrawDepth(rex::xenos::MSAASamples::k1X, false);
+  const u32 live = cache.live;
+  cache.ClearCache();
+  // The color target owns nothing.
+  CHECK(cache.live == live - 1);
+
+  // A 4x depth target at another base finds the holder idle and unbound.
+  cache.frame = 20;
+  reg::RB_DEPTH_INFO depth_info{};
+  depth_info.depth_base = 1024;
+  Write(*fixture.regs, depth_info);
+  window_br.br_y = 176;
+  Write(*fixture.regs, window_br);
+  CHECK(fixture.ClearDepth(rex::xenos::MSAASamples::k4X) != holder);
+  CHECK(cache.reused.empty());
+  window_br.br_y = 720;
+  Write(*fixture.regs, window_br);
+
+  depth_info.depth_base = 0;
+  Write(*fixture.regs, depth_info);
+  fixture.DrawDepth(rex::xenos::MSAASamples::k1X, true);
+  REQUIRE(fixture.DepthTransfers().size() == 1);
+  CHECK(fixture.DepthTransfers()[0].source == holder);
+}
+
+REX_TEST_CASE("A driver with stencil reference output does not defer stencil",
+              "[gpu][render_target]") {
+  StencilFixture fixture;
+  fixture.cache.stencil_bit_draws = false;
+  fixture.OwnAsColor();
+  fixture.ClearDepth(rex::xenos::MSAASamples::k4X);
+  fixture.DrawDepth(rex::xenos::MSAASamples::k1X, false);
+  REQUIRE(!fixture.DepthTransfers().empty());
+  for (const auto& transfer : fixture.DepthTransfers()) {
+    CHECK(transfer.has_stencil);
+  }
+  // A clear without stencil overwrites depth alone, which the draw cannot use.
+  fixture.ClearDepth(rex::xenos::MSAASamples::k4X);
+  REQUIRE(!fixture.DepthTransfers().empty());
+  CHECK_FALSE(fixture.cache.IsLastUpdateTransferSkipped());
+}
+
+REX_TEST_CASE("A partly covering depth clear cuts the depth and keeps the strip",
+              "[gpu][render_target]") {
+  StencilFixture fixture;
+  fixture.OwnAsColor();
+  fixture.ClearDepth(rex::xenos::MSAASamples::k4X);
+  fixture.DrawDepth(rex::xenos::MSAASamples::k1X, false);
+  CHECK_FALSE(fixture.cache.IsLastUpdateTransferSkipped());
+  fixture.ClearDepth(rex::xenos::MSAASamples::k4X, 1200.0f);
+  CHECK(fixture.cache.IsLastUpdateTransferSkipped());
+  REQUIRE(fixture.DepthTransfers().size() == 1);
+  CHECK(fixture.DepthTransfers()[0].has_depth_or_color);
+  CHECK_FALSE(fixture.DepthTransfers()[0].has_stencil);
+  CHECK(fixture.DepthTransfers()[0].cutout.width_pixels == 1200);
+  CHECK(fixture.DepthTransfers()[0].cutout.height_pixels == 720);
 }

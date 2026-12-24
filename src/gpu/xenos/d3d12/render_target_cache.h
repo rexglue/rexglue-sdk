@@ -125,6 +125,8 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
 
   bool IsHostDepthEncodingDifferent(xenos::DepthRenderTargetFormat format) const override;
 
+  bool IsStencilTransferredByBitDraws() const override { return !use_stencil_reference_output_; }
+
   bool IsGammaFormatHostStorageSeparate() const override;
 
   void RequestPixelShaderInterlockBarrier() override;
@@ -538,6 +540,9 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
    */
   ID3D12PipelineState* const* GetOrCreateTransferPipelines(TransferShaderKey key);
 
+  /** Performs the stencil restores the cache collected, before anything reads their targets. */
+  void PerformStencilRestores();
+
   /**
    * Performs ownership transfers for render targets. Each render target or vector may be null or
    * empty when there is nothing to do for it. Barriers are inserted in one place where possible,
@@ -545,8 +550,8 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
    * destination state is chosen if its use precedes the source use, otherwise the source state,
    * matching the transfer order and avoiding a switch back and forth.
    *
-   * @param resolve_clear_rectangle The rectangle from PrepareHostRenderTargetsResolveClear, may be
-   * null.
+   * @param resolve_clear_rectangle The rectangle from PrepareHostRenderTargetsResolveClear, the
+   * area of the clear, may be null.
    */
   void PerformTransfersAndResolveClears(
       u32 render_target_count, RenderTarget* const* render_targets,

@@ -197,6 +197,8 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
 
   bool IsHostDepthEncodingDifferent(xenos::DepthRenderTargetFormat format) const override;
 
+  bool IsStencilTransferredByBitDraws() const override;
+
   bool IsGammaFormatHostStorageSeparate() const override;
 
   void RequestPixelShaderInterlockBarrier() override;
@@ -688,6 +690,9 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
    * @return Pointer to the pipelines, or null if failed to create a pipeline.
    */
   VkPipeline const* GetTransferPipelines(TransferPipelineKey key);
+
+  /** Performs the stencil restores the cache collected, before anything reads their targets. */
+  void PerformStencilRestores();
 
   /**
    * Performs ownership transfers for render targets. Each render target and vector may be null
