@@ -42,6 +42,7 @@
 #include <rex/gpu/graphics_system.h>
 #include <rex/hid/input_system.h>
 #include <rex/overlay_renderer.h>
+#include <rex/ui/ui_control.h>
 #include <rex/ui/ui_system.h>
 #include <rex/app/title_app.h>
 #include <rex/kernel/title_exit.h>
@@ -55,7 +56,6 @@
 #include "kernel/title_fakes.h"
 #include "kernel/title_fixture.h"
 #include "kernel/title_image.h"
-#include "ui/ui_control.h"
 #include "kernel/settings_access.h"
 #include "kernel/title_state.h"
 #include "temp_folder.h"

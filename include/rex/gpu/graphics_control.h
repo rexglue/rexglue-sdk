@@ -1,6 +1,6 @@
 /**
  * @file        gpu/graphics_control.h
- * @brief       The calls the title runtime and the UI system make on the graphics system
+ * @brief       The calls the title runtime and the app make on the graphics system
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.
@@ -24,7 +24,11 @@
 
 namespace rex::gpu {
 
-/** The graphics calls of the title runtime and the app. Not part of the public API. */
+/**
+ * The graphics calls of the title runtime and the app. The kernel attaches and detaches the title
+ * and forwards the GPU calls of the guest. The app forwards window changes. A module can serve it.
+ * Only the app and the kernel find it.
+ */
 REX_DECLARE_PRIVATE_INTERFACE(IGraphicsControl, 3)
 /**
  * @return Ok, or the error that stops the launch.

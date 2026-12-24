@@ -1,5 +1,6 @@
 #include <rex/app/app.h>
 #include <rex/exit_code.h>
+#include <rex/gpu/graphics_control.h>
 #include <rex/path_settings.h>
 
 #include <algorithm>
@@ -17,7 +18,6 @@
 #include <string>
 #include <thread>
 
-#include "gpu/graphics_control.h"
 #include "kernel/kernel_control.h"
 #include <rex/platform/file.h>
 #include <rex/platform/perf.h>
@@ -33,11 +33,11 @@
 #include <rex/init.h>
 #include <rex/gpu/graphics_system.h>
 #include <rex/hid/input_system.h>
+#include <rex/ui/ui_control.h>
 #include <rex/ui/ui_system.h>
 #include <rex/string/text.h>
 #include <rex/utility.h>
 
-#include "ui/ui_control.h"
 #include <rex/version.h>
 
 #include "app/lifecycle.h"

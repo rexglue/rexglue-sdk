@@ -14,14 +14,13 @@
 #include <chrono>
 #include <memory>
 
+#include <rex/gpu/graphics_control.h>
 #include <rex/overlay_renderer.h>
 #include <rex/gpu/graphics_driver.h>
 #include <rex/gpu/graphics_system.h>
 #include <rex/utility.h>
 
 #include <rex/logging/log_category.h>
-
-#include "gpu/graphics_control.h"
 
 REXLOG_TABLE(kGraphicsLog, gpu)
 

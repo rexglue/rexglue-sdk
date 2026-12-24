@@ -23,11 +23,11 @@
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/title_paths.h>
 #include <rex/kernel/title_exit.h>
+#include <rex/ui/ui_control.h>
 #include <rex/ui/ui_system.h>
 
 #include "app/lifecycle.h"
 #include "base/module_loader.h"
-#include "ui/ui_control.h"
 
 #if REX_PLATFORM_WIN32
 #include <objbase.h>

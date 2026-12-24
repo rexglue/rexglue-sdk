@@ -22,6 +22,7 @@
 
 #include <rex/platform/thread.h>
 #include <rex/apu/audio_system.h>
+#include <rex/ui/ui_control.h>
 #include <rex/ui/ui_system.h>
 #include <rex/platform/timer.h>
 #include <rex/kernel/function_dispatcher.h>
@@ -34,7 +35,6 @@
 #include "temp_folder.h"
 #include "codegen/tool_runtime.h"
 #include "kernel/title_fixture.h"
-#include "ui/ui_control.h"
 #include "kernel/test_access.h"
 
 namespace rex::test {
