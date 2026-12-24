@@ -18,6 +18,8 @@
 #include <string>
 #include <vector>
 
+#include <rex/string/text.h>
+
 #include "shadergen/manifest_shaders.h"
 #include "shadergen/shadergen_cache.h"
 #include "shadergen/shadergen_shared.h"
@@ -128,6 +130,23 @@ REX_TEST_CASE("The job holds the paths of the manifest and the inputs are listed
   CHECK(Has(result->inputs, project.folder.path / "assets" / "b.bin"));
   CHECK(Has(result->inputs, project.folder.path / "layout.toml"));
   CHECK(Has(result->inputs, project.folder.path / "common.hlsli"));
+}
+
+REX_TEST_CASE("A file named outside the code page of the host is hashed and stamped",
+              "[rexglue][shadergen][manifest]") {
+  Project project;
+  const fs::path shader = project.folder.path / "assets" / rex::string::to_path("\xE6\x97\xA5.bin");
+  const fs::path header = project.folder.path / rex::string::to_path("\xE6\x9C\xAC.hlsli");
+  rex::test::WriteText(shader, "shader c");
+  rex::test::WriteText(header, "// first");
+  project.includes_to_report = {header};
+  REQUIRE(project.Run());
+
+  auto second = project.Run();
+  REQUIRE(second);
+  CHECK_FALSE(second->built);
+  CHECK(Has(second->inputs, shader));
+  CHECK(Has(second->inputs, header));
 }
 
 REX_TEST_CASE("Every folder under the shader input is listed for the depfile",

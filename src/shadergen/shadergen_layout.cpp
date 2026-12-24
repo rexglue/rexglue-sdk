@@ -25,11 +25,14 @@
 
 #include <toml++/toml.hpp>
 
+#include "codegen/file_io.h"
 #include "xenos/shader/texture_fetch_field.h"
 
 namespace rexglue::cli {
 
 namespace {
+
+using rex::codegen::PathToGenericUTF8;
 
 using rex::Err;
 using rex::ErrorCategory;
@@ -1571,14 +1574,15 @@ Result<ShaderBindingLayout> LoadShaderBindingLayout(const std::filesystem::path&
   std::ifstream in(path, std::ios::binary);
   if (!in) {
     return Err<ShaderBindingLayout>(
-        ErrorCategory::kIO, std::format("shader layout {} cannot be read", path.generic_string()));
+        ErrorCategory::kIO,
+        std::format("shader layout {} cannot be read", PathToGenericUTF8(path)));
   }
   const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   auto layout = ParseShaderBindingLayout(text);
   if (!layout) {
     return Err<ShaderBindingLayout>(
         layout.error().category,
-        std::format("{} in {}", layout.error().message, path.generic_string()));
+        std::format("{} in {}", layout.error().message, PathToGenericUTF8(path)));
   }
   return layout;
 }
@@ -1588,14 +1592,14 @@ Result<void> WriteShaderBindingLayoutTemplate(const std::filesystem::path& path,
   if (!force && std::filesystem::exists(path, error)) {
     return Err<void>(
         ErrorCategory::kIO,
-        std::format("the file {} exists; pass --force to overwrite it", path.generic_string()));
+        std::format("the file {} exists; pass --force to overwrite it", PathToGenericUTF8(path)));
   }
   std::ofstream out(path, std::ios::binary | std::ios::trunc);
   const std::string text = MakeShaderBindingLayoutTemplate();
   out.write(text.data(), static_cast<std::streamsize>(text.size()));
   if (!out) {
     return Err<void>(ErrorCategory::kIO,
-                     std::format("the file {} cannot be written", path.generic_string()));
+                     std::format("the file {} cannot be written", PathToGenericUTF8(path)));
   }
   return {};
 }

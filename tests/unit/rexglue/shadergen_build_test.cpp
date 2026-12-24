@@ -25,6 +25,7 @@
 #include <vector>
 
 #include <rex/platform/process.h>
+#include <rex/string/text.h>
 #include <rex/xenos/shader_cache.h>
 
 #include "file_text.h"
@@ -33,6 +34,7 @@
 #include "gpu/microcode_builder.h"
 #include "gpu/shader_container_builder.h"
 #include "reference_shader.h"
+#include "codegen/file_io.h"
 #include "shadergen/dxc_tool.h"
 #include "shadergen/run_process.h"
 #include "shadergen/shadergen_build.h"
@@ -214,6 +216,46 @@ REX_TEST_CASE("The dependency file lists the files after the target", "[rexglue]
 }
 
 #ifndef _WIN32
+
+REX_TEST_CASE("The paths of a dependency file are UTF-8", "[rexglue][shadergen]") {
+  const auto files = rexglue::cli::ParseDependencies(
+      "a.dxil: C:/\xE6\x97\xA5\xE6\x9C\xAC/a.hlsl \\\n  C:/Jos\xC3\xA9/common.hlsli\n");
+  REQUIRE(files.size() == 2);
+  CHECK(files[0] == rex::string::to_path("C:/\xE6\x97\xA5\xE6\x9C\xAC/a.hlsl"));
+  CHECK(files[1] == rex::string::to_path("C:/Jos\xC3\xA9/common.hlsli"));
+  CHECK(rex::codegen::PathToGenericUTF8(files[1]) == "C:/Jos\xC3\xA9/common.hlsli");
+}
+
+REX_TEST_CASE("A relative work folder records no file of its own", "[rexglue][shadergen][dxc]") {
+  rex::test::TempFolder work;
+  rex::test::TempFolder includes;
+  rex::test::WriteText(includes.path / "title.hlsli",
+                       "#include \"rexglue_shader.hlsli\"\n#define TITLE_ALPHA 1.0\n");
+  rexglue::cli::BuildInput input;
+  input.targets = {ShaderTarget::kDXIL};
+  input.work_directory = "cache";
+  input.layout.header = "title.hlsli";
+  input.include_directories = {includes.path};
+  rexglue::cli::BuildShader shader;
+  shader.hash = 0x52;
+  shader.name = "0000000000000052";
+  shader.type = ShaderContainerType::kPixel;
+  shader.text =
+      "#include \"title.hlsli\"\n"
+      "float4 main() : SV_Target0 { return float4(1, 0, 0, TITLE_ALPHA); }\n";
+  input.shaders.push_back(shader);
+
+  const std::filesystem::path previous = std::filesystem::current_path();
+  std::filesystem::current_path(work.path);
+  rexglue::cli::BuildOutput output;
+  auto status = rexglue::cli::CompileShaders(input, output);
+  std::filesystem::current_path(previous);
+  INFO((status ? std::string() : status.error().message));
+  REQUIRE(status);
+  CHECK(output.failures.empty());
+  REQUIRE(output.includes.size() == 1);
+  CHECK(output.includes.begin()->filename() == "title.hlsli");
+}
 
 REX_TEST_CASE("A process gives its output, its status and how it ended", "[rexglue][shadergen]") {
   const auto run = [](const char* script, std::chrono::milliseconds timeout) {

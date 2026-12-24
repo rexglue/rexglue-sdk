@@ -15,7 +15,10 @@
 #include <fstream>
 #include <sstream>
 
+#include <rex/string/text.h>
+
 #include "codegen/output_stamp.h"
+#include "codegen/file_io.h"
 #include "shadergen_cache.h"
 #include "shadergen_shared.h"
 
@@ -24,6 +27,7 @@ namespace rexglue::cli {
 namespace {
 
 namespace fs = std::filesystem;
+using rex::codegen::PathToGenericUTF8;
 
 /** What the last build stored. */
 struct Stamp {
@@ -43,7 +47,7 @@ std::optional<Stamp> LoadStamp(const fs::path& path) {
   std::string line;
   while (std::getline(in, line)) {
     if (!line.empty()) {
-      stamp.includes.emplace_back(line);
+      stamp.includes.push_back(rex::string::to_path(line));
     }
   }
   return stamp;
@@ -53,7 +57,7 @@ bool SaveStamp(const fs::path& path, const Stamp& stamp) {
   std::ofstream out(path, std::ios::binary);
   out << stamp.fingerprint << '\n';
   for (const fs::path& include : stamp.includes) {
-    out << include.generic_string() << '\n';
+    out << PathToGenericUTF8(include) << '\n';
   }
   return static_cast<bool>(out);
 }
@@ -111,29 +115,29 @@ rex::Result<ManifestShadersResult> BuildManifestShaders(const rex::codegen::Shad
                                                         rex::u32 translator_revision,
                                                         const ShaderBuildHooks& hooks, bool force) {
   ShaderBuildJob job;
-  job.input = manifest_dir / config.input;
-  job.output = manifest_dir / config.out_directory_path;
+  job.input = manifest_dir / rex::string::to_path(config.input);
+  job.output = manifest_dir / rex::string::to_path(config.out_directory_path);
   if (!config.layout.empty()) {
-    job.layout = manifest_dir / config.layout;
+    job.layout = manifest_dir / rex::string::to_path(config.layout);
   }
   for (const std::string& directory : config.include_directories) {
-    job.include_directories.push_back(manifest_dir / directory);
+    job.include_directories.push_back(manifest_dir / rex::string::to_path(directory));
   }
   job.targets = config.targets;
   if (!config.dxc_directory.empty()) {
-    job.dxc_directory = manifest_dir / config.dxc_directory;
+    job.dxc_directory = manifest_dir / rex::string::to_path(config.dxc_directory);
   }
 
   std::error_code error;
   if (!fs::exists(job.input, error)) {
     return rex::Err<ManifestShadersResult>(
         rex::ErrorCategory::kConfig,
-        std::format("[shaders].input '{}' does not exist", job.input.generic_string()));
+        std::format("[shaders].input '{}' does not exist", PathToGenericUTF8(job.input)));
   }
   if (!config.layout.empty() && !fs::is_regular_file(job.layout, error)) {
     return rex::Err<ManifestShadersResult>(
         rex::ErrorCategory::kConfig,
-        std::format("[shaders].layout '{}' is not a file", job.layout.generic_string()));
+        std::format("[shaders].layout '{}' is not a file", PathToGenericUTF8(job.layout)));
   }
 
   auto dxc_version = hooks.get_dxc_version(job.dxc_directory);
@@ -145,7 +149,7 @@ rex::Result<ManifestShadersResult> BuildManifestShaders(const rex::codegen::Shad
                                     std::format("translator revision {}", translator_revision),
                                     *dxc_version, Join(job.targets)};
   for (const fs::path& directory : job.include_directories) {
-    flags.push_back(directory.generic_string());
+    flags.push_back(PathToGenericUTF8(directory));
   }
 
   std::vector<fs::path> inputs = ListShaderFiles(job.input);
@@ -188,14 +192,14 @@ rex::Result<ManifestShadersResult> BuildManifestShaders(const rex::codegen::Shad
   if (error) {
     return rex::Err<ManifestShadersResult>(
         rex::ErrorCategory::kIO,
-        std::format("the folder {} cannot be created", job.output.generic_string()));
+        std::format("the folder {} cannot be created", PathToGenericUTF8(job.output)));
   }
   // A build that stops part way leaves files that an old stamp can match.
   fs::remove(stamp_path, error);
   if (error) {
     return rex::Err<ManifestShadersResult>(
         rex::ErrorCategory::kIO,
-        std::format("the stamp {} cannot be removed", stamp_path.generic_string()));
+        std::format("the stamp {} cannot be removed", PathToGenericUTF8(stamp_path)));
   }
   const std::string before_build = fingerprint_of({});
   ShaderBuildReport report;
@@ -210,7 +214,7 @@ rex::Result<ManifestShadersResult> BuildManifestShaders(const rex::codegen::Shad
   if (fingerprint_of({}) == before_build && !SaveStamp(stamp_path, stamp)) {
     return rex::Err<ManifestShadersResult>(
         rex::ErrorCategory::kIO,
-        std::format("the stamp cannot be written to {}", stamp_path.generic_string()));
+        std::format("the stamp cannot be written to {}", PathToGenericUTF8(stamp_path)));
   }
 
   result.built = true;
@@ -230,12 +234,12 @@ std::string RenderShadersCMake(const std::optional<fs::path>& cache_source) {
   if (cache_source) {
     const fs::path folder = cache_source->parent_path();
     text += std::format("set(REXGLUE_SHADER_CACHE_SOURCE \"${{CMAKE_CURRENT_LIST_DIR}}/{}\")\n",
-                        cache_source->generic_string());
+                        PathToGenericUTF8(*cache_source));
     text += "set(_rexglue_shader_cache_files";
     for (const char* name :
          {kShaderCacheDXILFileName, kShaderCacheSPIRVFileName, kSharedConstantsHeaderFileName}) {
       text +=
-          std::format("\n    \"${{CMAKE_CURRENT_LIST_DIR}}/{}\"", (folder / name).generic_string());
+          std::format("\n    \"${{CMAKE_CURRENT_LIST_DIR}}/{}\"", PathToGenericUTF8(folder / name));
     }
     text += "\n)\n";
   } else {

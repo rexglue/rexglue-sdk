@@ -32,6 +32,7 @@ namespace rexglue::cli {
 namespace {
 
 namespace fs = std::filesystem;
+using rex::codegen::PathToGenericUTF8;
 
 void EmitManualReview(std::span<const SourceWarning> warnings, std::string_view header) {
   if (warnings.empty())
@@ -40,7 +41,7 @@ void EmitManualReview(std::span<const SourceWarning> warnings, std::string_view 
   rows.reserve(warnings.size());
   for (const auto& w : warnings) {
     rows.push_back(
-        {std::format("{}:{}", w.file.generic_string(), w.line_number), w.detail, w.hint});
+        {std::format("{}:{}", PathToGenericUTF8(w.file), w.line_number), w.detail, w.hint});
   }
   ui::ManualReviewList(std::string(header), rows);
 }
@@ -124,7 +125,7 @@ struct ManifestSummary {
 
 void EmitProjectHeader(const fs::path& manifest_path, const ManifestSummary& summary) {
   std::vector<ui::KeyValueRow> rows;
-  rows.push_back({"Manifest", manifest_path.generic_string()});
+  rows.push_back({"Manifest", PathToGenericUTF8(manifest_path)});
   if (!summary.project_name.empty()) {
     rows.push_back({"Project", summary.project_name});
   }
@@ -169,7 +170,7 @@ Result<std::string> DiscoverManifestInCwd() {
       continue;
     if (entry.path().extension() != ".toml")
       continue;
-    auto stem = entry.path().stem().string();
+    auto stem = rex::string::PathToUTF8(entry.path().stem());
     if (stem.size() >= 9 && std::string_view{stem}.substr(stem.size() - 9) == "_manifest") {
       manifests.push_back(entry.path());
     } else {
@@ -178,21 +179,21 @@ Result<std::string> DiscoverManifestInCwd() {
   }
 
   if (manifests.size() == 1)
-    return rex::Ok(manifests.front().string());
+    return rex::Ok(PathToGenericUTF8(manifests.front()));
   if (manifests.size() > 1) {
-    return Err<std::string>(
-        rex::ErrorCategory::kConfig,
-        std::format("Multiple *_manifest.toml files in {}. Pass one explicitly", cwd.string()));
+    return Err<std::string>(rex::ErrorCategory::kConfig,
+                            std::format("Multiple *_manifest.toml files in {}. Pass one explicitly",
+                                        PathToGenericUTF8(cwd)));
   }
   if (other_tomls.size() == 1)
-    return rex::Ok(other_tomls.front().string());
+    return rex::Ok(PathToGenericUTF8(other_tomls.front()));
   if (other_tomls.size() > 1) {
-    return Err<std::string>(
-        rex::ErrorCategory::kConfig,
-        std::format("Multiple .toml files in {}. Pass the manifest explicitly", cwd.string()));
+    return Err<std::string>(rex::ErrorCategory::kConfig,
+                            std::format("Multiple .toml files in {}. Pass the manifest explicitly",
+                                        PathToGenericUTF8(cwd)));
   }
   return Err<std::string>(rex::ErrorCategory::kConfig,
-                          std::format("No manifest .toml found in {}", cwd.string()));
+                          std::format("No manifest .toml found in {}", PathToGenericUTF8(cwd)));
 }
 
 Result<void> CodegenFromConfig(const std::string& config_path, const CLIContext& ctx,
@@ -201,7 +202,7 @@ Result<void> CodegenFromConfig(const std::string& config_path, const CLIContext&
                                u32 threads) {
   REXGLUE_TRACE("Generating code with config: {}", config_path);
 
-  fs::path manifest_path = config_path;
+  fs::path manifest_path = rex::string::to_path(config_path);
   if (!rex::codegen::ManifestConfig::IsManifest(manifest_path)) {
     return Err<void>(
         rex::ErrorCategory::kConfig,
@@ -233,8 +234,8 @@ Result<void> CodegenFromConfig(const std::string& config_path, const CLIContext&
       std::error_code error;
       const auto size = fs::file_size(tool->executable, error);
       const auto time = fs::last_write_time(tool->executable, error).time_since_epoch().count();
-      return std::format("{} ({}, {} bytes, {})", tool->version, tool->executable.generic_string(),
-                         size, time);
+      return std::format("{} ({}, {} bytes, {})", tool->version,
+                         PathToGenericUTF8(tool->executable), size, time);
     };
     hooks.build = [tools = ctx.tools](const ShaderBuildJob& job,
                                       ShaderBuildReport& report) -> Result<void> {
@@ -250,7 +251,7 @@ Result<void> CodegenFromConfig(const std::string& config_path, const CLIContext&
     }
     shader_inputs = std::move(shaders->inputs);
     if (!shaders->built) {
-      REXGLUE_INFO("Shader cache up to date: {}", shaders->cache_source.generic_string());
+      REXGLUE_INFO("Shader cache up to date: {}", PathToGenericUTF8(shaders->cache_source));
     }
     cache_source = shaders->cache_source.lexically_normal().lexically_relative(
         (manifest_dir / summary.entrypoint_out_dir).lexically_normal());
@@ -266,7 +267,7 @@ Result<void> CodegenFromConfig(const std::string& config_path, const CLIContext&
   if (rex::codegen::WriteIfChanged(shaders_cmake, RenderShadersCMake(cache_source)) ==
       rex::codegen::WriteOutcome::kFailed) {
     return Err<void>(rex::ErrorCategory::kIO,
-                     std::format("Failed to write {}", shaders_cmake.generic_string()));
+                     std::format("Failed to write {}", PathToGenericUTF8(shaders_cmake)));
   }
 
   if (!rex::codegen::ManifestConfig::WriteSDKVersionStamp(manifest_path, current_version)) {
@@ -327,7 +328,8 @@ void RegisterCodegen(CLI::App& parent, const CLIContext& ctx, DeferredAction& pe
 
   sub->callback([args, &ctx, &pending]() {
     pending = [args, &ctx]() -> Result<void> {
-      std::string path = args->config_path;
+      // The arguments of main are in the code page of the host.
+      std::string path = PathToGenericUTF8(fs::path(args->config_path));
       if (path.empty()) {
         auto discovered = DiscoverManifestInCwd();
         if (!discovered)

@@ -1,6 +1,6 @@
 /**
  * @file        codegen/file_io.h
- * @brief       Output writing that skips unchanged files, shared by the codegen writers
+ * @brief       Output writing that skips unchanged files, and the text form of a path
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.
@@ -11,10 +11,13 @@
 
 #pragma once
 
+#include <algorithm>
 #include <filesystem>
+#include <string>
 #include <string_view>
 
 #include <rex/platform/file.h>
+#include <rex/string/text.h>
 #include <rex/types.h>
 
 namespace rex::codegen {
@@ -35,6 +38,17 @@ inline WriteOutcome WriteIfChanged(const std::filesystem::path& path, std::strin
   }
   return rex::platform::WriteHostFile(path, content) ? WriteOutcome::kWritten
                                                      : WriteOutcome::kFailed;
+}
+
+/**
+ * Converts a host path to UTF-8 with forward slashes.
+ *
+ * @return The path as UTF-8 text.
+ */
+inline std::string PathToGenericUTF8(const std::filesystem::path& path) {
+  std::string text = rex::string::PathToUTF8(path);
+  std::ranges::replace(text, static_cast<char>(std::filesystem::path::preferred_separator), '/');
+  return text;
 }
 
 }  // namespace rex::codegen

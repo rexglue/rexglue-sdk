@@ -19,6 +19,7 @@
 #include <vector>
 
 #include <rex/filesystem/file_system_factory.h>
+#include <rex/string/text.h>
 
 #include "base/xex_builder.h"
 #include "codegen/tool_runtime.h"
@@ -772,4 +773,16 @@ REX_TEST_CASE("A disasm run of a XEX writes a file for each shader into a folder
   CHECK(Mentions(rex::test::ReadText(files.GetOutput() / (FormatHash(HashShader(tap)) + ".txt")),
                  "tfetch2D r1"));
   CHECK(fs::exists(files.GetOutput() / (FormatHash(HashShader(add)) + ".txt")));
+}
+
+REX_TEST_CASE("A folder with a file named outside the code page of the host is read",
+              "[rexglue][shadergen]") {
+  const RunFolder folder;
+  folder.Add("shader.pso", MakeAddProgram(), MakeShadowFixture());
+  const fs::path name = rex::string::to_path("\xE6\x97\xA5.txt");
+  rex::test::WriteText(folder.folder.path / "in" / name, "no shader");
+
+  const RunResult run = folder.Run(ShaderRunMode::kInfo, "");
+  REQUIRE(run.result);
+  CHECK(Mentions(run.text, "skipped files: 1"));
 }

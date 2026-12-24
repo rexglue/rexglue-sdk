@@ -34,7 +34,7 @@ enum class ShaderRunMode : rex::u8 {
   kBuild,
 };
 
-/** The paths and settings of one run. */
+/** The paths and settings of one run. The paths are UTF-8. */
 struct ShaderRunOptions {
   /** A file that holds shaders, or a folder searched recursively for such files. */
   std::string path;

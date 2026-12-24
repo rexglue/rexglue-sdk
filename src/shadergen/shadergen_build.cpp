@@ -18,6 +18,7 @@
 #include <string_view>
 #include <thread>
 
+#include "codegen/file_io.h"
 #include "dxc_tool.h"
 #include "shadergen_shared.h"
 
@@ -26,12 +27,8 @@ namespace rexglue::cli {
 namespace {
 
 namespace fs = std::filesystem;
+using rex::codegen::PathToGenericUTF8;
 using rex::xenos::ShaderContainerType;
-
-std::string PathToUTF8(const fs::path& path) {
-  const auto text = path.generic_u8string();
-  return std::string(text.begin(), text.end());
-}
 
 /** One compile of a shader for a target. */
 struct Job {
@@ -81,7 +78,7 @@ std::vector<std::string> MakeCompileArguments(const rex::xenos::ShaderBindingLay
                                         vertex ? layout.vertex_profile : layout.pixel_profile};
   for (const fs::path& directory : include_directories) {
     arguments.push_back("-I");
-    arguments.push_back(PathToUTF8(directory));
+    arguments.push_back(PathToGenericUTF8(directory));
   }
   if (target == ShaderTarget::kSPIRV) {
     arguments.push_back("-spirv");
@@ -105,8 +102,9 @@ class WorkFolder {
   explicit WorkFolder(const fs::path& parent) {
     static std::atomic<unsigned> counter{0};
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    path_ = parent / std::format("dxc.{:x}.{}", static_cast<unsigned long long>(stamp),
-                                 counter.fetch_add(1));
+    path_ =
+        fs::absolute(parent) /
+        std::format("dxc.{:x}.{}", static_cast<unsigned long long>(stamp), counter.fetch_add(1));
     std::error_code error;
     fs::create_directories(path_, error);
     created_ = !error && fs::is_directory(path_, error);
@@ -178,7 +176,7 @@ rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
   const WorkFolder work(input.work_directory);
   if (!work.IsCreated()) {
     return rex::Err<void>(rex::ErrorCategory::kIO, std::format("the folder {} cannot be created",
-                                                               work.GetPath().generic_string()));
+                                                               PathToGenericUTF8(work.GetPath())));
   }
   // The shaders are in one folder and the reference header in another, which comes last in the
   // include search. A file of an include directory wins over the header of the tool, and dxc does
@@ -196,7 +194,7 @@ rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
     if (!WriteFile(header_folder / std::string(file.name), file.text)) {
       return rex::Err<void>(
           rex::ErrorCategory::kIO,
-          std::format("the header cannot be written to {}", header_folder.generic_string()));
+          std::format("the header cannot be written to {}", PathToGenericUTF8(header_folder)));
     }
   }
   auto shared = RenderSharedConstantsShader(input.layout);
@@ -205,14 +203,14 @@ rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
   }
   if (!WriteFile(header_folder / std::string(rex::xenos::kSharedConstantsShaderName), *shared)) {
     return rex::Err<void>(rex::ErrorCategory::kIO, std::format("the header cannot be written to {}",
-                                                               header_folder.generic_string()));
+                                                               PathToGenericUTF8(header_folder)));
   }
   for (const BuildShader& shader : input.shaders) {
     const fs::path file = source_folder / (shader.name + ".hlsl");
     if (!WriteFile(file, shader.text)) {
-      return rex::Err<void>(
-          rex::ErrorCategory::kIO,
-          std::format("the shader {} cannot be written to {}", shader.name, file.generic_string()));
+      return rex::Err<void>(rex::ErrorCategory::kIO,
+                            std::format("the shader {} cannot be written to {}", shader.name,
+                                        PathToGenericUTF8(file)));
     }
   }
 
@@ -238,7 +236,7 @@ rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
       request.arguments =
           MakeCompileArguments(input.layout, job.target, shader.type, input.include_directories);
       request.arguments.push_back("-I");
-      request.arguments.push_back(PathToUTF8(header_folder));
+      request.arguments.push_back(PathToGenericUTF8(header_folder));
       const std::string stem = std::format("{}.{}", shader.name, GetShaderTargetName(job.target));
       request.object = object_folder / (stem + ".obj");
       request.dependencies = object_folder / (stem + ".d");

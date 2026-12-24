@@ -20,6 +20,7 @@
 #include <rex/memory/endian.h>
 #include <rex/string/text.h>
 
+#include "codegen/file_io.h"
 #include "shadergen/hlsl_translator.h"
 #include "shadergen/shader_binding_layout.h"
 #include "shadergen/shadergen_build.h"
@@ -39,6 +40,7 @@ using rex::i32;
 using rex::u32;
 using rex::u64;
 using rex::u8;
+using rex::codegen::PathToGenericUTF8;
 using rex::gpu::InstructionOperand;
 using rex::gpu::InstructionStorageAddressingMode;
 using rex::xenos::ConstantRegisterSet;
@@ -864,7 +866,7 @@ void PrintHLSLSummary(const HLSLSummary& summary, const ShaderRunPrinter& print)
 
 rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& options,
                                const ShaderRunPrinter& print, ShaderBuildReport* build_report) {
-  const fs::path root(options.path);
+  const fs::path root = rex::string::to_path(options.path);
   const bool is_folder = fs::is_directory(root);
   bool is_whole_run = is_folder;
 
@@ -884,8 +886,8 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
   const bool writes_hlsl =
       mode == ShaderRunMode::kHLSL || (mode == ShaderRunMode::kBuild && !options.emit_hlsl.empty());
   const fs::path hlsl_folder =
-      mode == ShaderRunMode::kHLSL ? fs::path(options.output) : fs::path(options.emit_hlsl);
-  const fs::path output(options.output);
+      rex::string::to_path(mode == ShaderRunMode::kHLSL ? options.output : options.emit_hlsl);
+  const fs::path output = rex::string::to_path(options.output);
 
   rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
   HLSLSummary hlsl_summary;
@@ -897,13 +899,13 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
     }
     build_input.targets = std::move(*targets);
     for (const std::string& directory : options.include_directories) {
-      build_input.include_directories.emplace_back(directory);
+      build_input.include_directories.push_back(rex::string::to_path(directory));
     }
-    build_input.dxc_directory = options.dxc_directory;
+    build_input.dxc_directory = rex::string::to_path(options.dxc_directory);
     build_input.work_directory = output;
   }
   if (translates && !options.layout.empty()) {
-    auto loaded = LoadShaderBindingLayout(options.layout);
+    auto loaded = LoadShaderBindingLayout(rex::string::to_path(options.layout));
     if (!loaded) {
       return rex::Err<void>(loaded.error());
     }
@@ -947,14 +949,14 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
     fs::create_directories(output, error);
     if (error) {
       return rex::Err<void>(rex::ErrorCategory::kIO, std::format("the folder {} cannot be created",
-                                                                 output.generic_string()));
+                                                                 PathToGenericUTF8(output)));
     }
     if (writes_hlsl) {
       fs::create_directories(hlsl_folder, error);
       if (error) {
         return rex::Err<void>(
             rex::ErrorCategory::kIO,
-            std::format("the folder {} cannot be created", hlsl_folder.generic_string()));
+            std::format("the folder {} cannot be created", PathToGenericUTF8(hlsl_folder)));
       }
     }
     if (writes_hlsl) {
@@ -963,7 +965,7 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
         if (!WriteTextFile(header_path, std::string(file.text))) {
           return rex::Err<void>(
               rex::ErrorCategory::kIO,
-              std::format("the header cannot be written to {}", header_path.generic_string()));
+              std::format("the header cannot be written to {}", PathToGenericUTF8(header_path)));
         }
       }
       auto shared = RenderSharedConstantsShader(layout);
@@ -975,7 +977,7 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
       if (!WriteTextFile(shared_path, *shared)) {
         return rex::Err<void>(rex::ErrorCategory::kIO,
                               std::format("the shared constants cannot be written to {}",
-                                          shared_path.generic_string()));
+                                          PathToGenericUTF8(shared_path)));
       }
     }
     build_input.layout = layout;
@@ -1012,7 +1014,7 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
         ++hlsl_summary.refusals[text.error().message];
       } else if (writes_hlsl && !WriteTextFile(hlsl_folder / (hash + ".hlsl"), *text)) {
         print(std::format("failed {}: the shader cannot be written to {}\n", display,
-                          (hlsl_folder / (hash + ".hlsl")).generic_string()));
+                          PathToGenericUTF8(hlsl_folder / (hash + ".hlsl"))));
         ++summary.failed;
       } else {
         if (mode == ShaderRunMode::kBuild) {
@@ -1104,15 +1106,15 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
       fs::create_directories(target.parent_path(), error);
       if (!WriteTextFile(target, analysis.disassembly)) {
         print(std::format("failed {}: the disassembly cannot be written to {}\n", display,
-                          target.generic_string()));
+                          PathToGenericUTF8(target)));
         ++summary.failed;
       }
     }
   };
 
   for (const fs::path& file : files) {
-    const std::string display =
-        is_folder ? fs::relative(file, root).generic_string() : file.filename().generic_string();
+    const std::string display = is_folder ? PathToGenericUTF8(fs::relative(file, root))
+                                          : PathToGenericUTF8(file.filename());
     const auto data = ReadShaderData(file);
     if (!data) {
       print(std::format("failed {}: {}\n", display, data.error().message));
@@ -1191,7 +1193,7 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
   }
   std::string text = "compile:\n";
   text += std::format("  dxc: {}\n  dxc path: {}\n", build_output.dxc_version,
-                      build_output.dxc_path.generic_string());
+                      PathToGenericUTF8(build_output.dxc_path));
   std::string target_names;
   for (ShaderTarget target : build_input.targets) {
     target_names += (target_names.empty() ? "" : ", ");
@@ -1249,7 +1251,7 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
     if (!WriteTextFile(path, std::string(bytes))) {
       return rex::Err<void>(
           rex::ErrorCategory::kIO,
-          std::format("the shader cache cannot be written to {}", path.generic_string()));
+          std::format("the shader cache cannot be written to {}", PathToGenericUTF8(path)));
     }
   }
   return {};

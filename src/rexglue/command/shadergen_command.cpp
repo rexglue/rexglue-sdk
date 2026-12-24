@@ -8,6 +8,7 @@
 
 #include <CLI/CLI.hpp>
 
+#include "codegen/file_io.h"
 #include "codegen/tool_runtime.h"
 #include "shadergen/shadergen_layout.h"
 #include "shadergen/shadergen_run.h"
@@ -15,6 +16,8 @@
 namespace rexglue::cli {
 
 namespace {
+
+using rex::codegen::PathToGenericUTF8;
 
 struct LayoutOptions {
   std::string output;
@@ -25,25 +28,41 @@ void Print(std::string_view text) {
   std::fwrite(text.data(), 1, text.size(), stdout);
 }
 
+/** The options of the command line, whose paths are in the code page of the host, in UTF-8. */
+ShaderRunOptions ToUTF8Options(ShaderRunOptions options) {
+  const auto convert = [](std::string& text) {
+    text = PathToGenericUTF8(std::filesystem::path(text));
+  };
+  convert(options.path);
+  convert(options.output);
+  convert(options.layout);
+  convert(options.dxc_directory);
+  convert(options.emit_hlsl);
+  for (std::string& directory : options.include_directories) {
+    convert(directory);
+  }
+  return options;
+}
+
 /** Runs a verb with the modules started, which reading a XEX needs. */
 rex::Result<void> RunWithModules(rex::codegen::ToolApp& tools, ShaderRunMode mode,
                                  const ShaderRunOptions& options) {
   REX_TRY_VOID(tools.Start());
-  return RunShadergen(mode, options, Print);
+  return RunShadergen(mode, ToUTF8Options(options), Print);
 }
 
 }  // namespace
 
 rex::Result<void> BuildShaderCache(const ShaderBuildJob& job, ShaderBuildReport& report) {
   ShaderRunOptions options;
-  options.path = job.input.generic_string();
-  options.output = job.output.generic_string();
-  options.layout = job.layout.generic_string();
+  options.path = PathToGenericUTF8(job.input);
+  options.output = PathToGenericUTF8(job.output);
+  options.layout = PathToGenericUTF8(job.layout);
   for (const std::filesystem::path& directory : job.include_directories) {
-    options.include_directories.push_back(directory.generic_string());
+    options.include_directories.push_back(PathToGenericUTF8(directory));
   }
   options.targets = job.targets;
-  options.dxc_directory = job.dxc_directory.generic_string();
+  options.dxc_directory = PathToGenericUTF8(job.dxc_directory);
   return RunShadergen(ShaderRunMode::kBuild, options, Print, &report);
 }
 

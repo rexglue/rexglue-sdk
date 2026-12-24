@@ -16,7 +16,9 @@
 #include <iterator>
 
 #include <rex/platform/process.h>
+#include <rex/string/text.h>
 
+#include "codegen/file_io.h"
 #include "run_process.h"
 
 namespace rexglue::cli {
@@ -24,6 +26,7 @@ namespace rexglue::cli {
 namespace {
 
 namespace fs = std::filesystem;
+using rex::codegen::PathToGenericUTF8;
 
 #ifdef _WIN32
 constexpr const char* kExecutableName = "dxc.exe";
@@ -36,11 +39,6 @@ constexpr char kPathSeparator = ':';
 #endif
 
 constexpr std::chrono::seconds kVersionTimeout{30};
-
-std::string PathToUTF8(const fs::path& path) {
-  const auto text = path.generic_u8string();
-  return std::string(text.begin(), text.end());
-}
 
 std::string Trim(std::string text) {
   const auto is_space = [](unsigned char c) { return std::isspace(c) != 0; };
@@ -63,12 +61,12 @@ rex::Result<DxcTool> FindDxc(const fs::path& directory) {
   };
   std::vector<Place> places;
   if (!directory.empty()) {
-    places.push_back({std::format("the directory given ({})", PathToUTF8(directory)),
+    places.push_back({std::format("the directory given ({})", PathToGenericUTF8(directory)),
                       directory / kExecutableName});
   }
   if (const auto sdk = rex::platform::GetEnvironmentValue("VULKAN_SDK"); sdk && !sdk->empty()) {
-    places.push_back(
-        {std::format("VULKAN_SDK ({})", *sdk), fs::path(*sdk) / kSdkFolder / kExecutableName});
+    places.push_back({std::format("VULKAN_SDK ({})", *sdk),
+                      rex::string::to_path(*sdk) / kSdkFolder / kExecutableName});
   } else {
     places.push_back({"VULKAN_SDK (not set)", fs::path()});
   }
@@ -80,7 +78,7 @@ rex::Result<DxcTool> FindDxc(const fs::path& directory) {
           path->substr(start, end == std::string::npos ? std::string::npos : end - start);
       if (!folder.empty()) {
         places.push_back(
-            {std::format("the path ({})", folder), fs::path(folder) / kExecutableName});
+            {std::format("the path ({})", folder), rex::string::to_path(folder) / kExecutableName});
       }
       if (end == std::string::npos) {
         break;
@@ -99,7 +97,8 @@ rex::Result<DxcTool> FindDxc(const fs::path& directory) {
     }
     std::error_code error;
     if (!fs::is_regular_file(place.file, error)) {
-      searched += std::format("  {}: {} is not there\n", place.description, PathToUTF8(place.file));
+      searched +=
+          std::format("  {}: {} is not there\n", place.description, PathToGenericUTF8(place.file));
       continue;
     }
     const ProcessResult run = RunProcess(place.file, {"--version"}, kVersionTimeout);
@@ -109,7 +108,7 @@ rex::Result<DxcTool> FindDxc(const fs::path& directory) {
     }
     if (run.timed_out || run.crashed || run.status != 0) {
       searched += std::format("  {}: {} did not report its version\n", place.description,
-                              PathToUTF8(place.file));
+                              PathToGenericUTF8(place.file));
       continue;
     }
     DxcTool tool;
@@ -138,7 +137,7 @@ std::vector<fs::path> ParseDependencies(std::string_view text) {
   std::string current;
   const auto flush = [&] {
     if (!current.empty()) {
-      files.emplace_back(current);
+      files.push_back(rex::string::to_path(current));
       current.clear();
     }
   };
@@ -196,14 +195,14 @@ DxcOutput RunDxc(const DxcTool& tool, const DxcRequest& request,
                  std::chrono::milliseconds timeout) {
   DxcOutput output;
   std::vector<std::string> arguments;
-  arguments.push_back(PathToUTF8(request.source));
+  arguments.push_back(PathToGenericUTF8(request.source));
   arguments.insert(arguments.end(), request.arguments.begin(), request.arguments.end());
 
   // dxc writes only the dependency file when -MF is given, so the object and the included files
   // come from two runs of the same command line.
   std::vector<std::string> compile = arguments;
   compile.push_back("-Fo");
-  compile.push_back(PathToUTF8(request.object));
+  compile.push_back(PathToGenericUTF8(request.object));
   const ProcessResult compiled = RunProcess(tool.executable, compile, timeout);
   output.diagnostics = DescribeFailure(compiled, timeout);
   if (!output.diagnostics.empty()) {
@@ -219,7 +218,7 @@ DxcOutput RunDxc(const DxcTool& tool, const DxcRequest& request,
 
   std::vector<std::string> depend = arguments;
   depend.push_back("-MF");
-  depend.push_back(PathToUTF8(request.dependencies));
+  depend.push_back(PathToGenericUTF8(request.dependencies));
   const ProcessResult listed = RunProcess(tool.executable, depend, timeout);
   output.diagnostics = DescribeFailure(listed, timeout);
   if (!output.diagnostics.empty()) {
