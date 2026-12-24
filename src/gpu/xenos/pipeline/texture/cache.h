@@ -343,10 +343,12 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     kLoadShaderIndexDepthFloat,
     kLoadShaderIndex1bppToR8,
     kLoadShaderIndex1bppReversedToR8,
-    // texture_load_convert, which can also convert the gamma components of
-    // TextureKey::linear_components to linear.
     kLoadShaderIndex8bpb,
     kLoadShaderIndex16bpb,
+    // texture_load_convert, which can also convert the gamma components of
+    // TextureKey::linear_components to linear.
+    kLoadShaderIndexR8Gamma,
+    kLoadShaderIndexRG8Gamma,
     kLoadShaderIndexR5G5B5A1ToB5G5R5A1,
     kLoadShaderIndexR5G6B5ToB5G6R5,
     kLoadShaderIndexR5G5B6ToB5G6R5WithRBGASwizzle,
@@ -569,8 +571,27 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
         return false;
     }
   }
+  /**
+   * The texture_load_convert shaders, each with the conversions of one or more kinds compiled in.
+   */
+  enum class LoadConvertGroup : u8 {
+    kBytes,
+    kWords,
+    kFloat,
+    kMPEGExpand,
+    kTo8,
+    kReorder,
+    kCount,
+  };
+  /**
+   * Returns the shader that a load shader index of texture_load_convert runs.
+   *
+   * @param load_shader_index An index that IsConvertLoadShader is true for.
+   * @return The group of the kind of the index.
+   */
+  static LoadConvertGroup GetLoadConvertGroup(LoadShaderIndex load_shader_index);
   static constexpr bool IsConvertLoadShader(LoadShaderIndex load_shader_index) {
-    return load_shader_index >= kLoadShaderIndex8bpb &&
+    return load_shader_index >= kLoadShaderIndexR8Gamma &&
            load_shader_index <= kLoadShaderIndexRGBA16SNormToFloat;
   }
   static constexpr bool IsPackedLoadShader(LoadShaderIndex load_shader_index) {

@@ -22,8 +22,13 @@ cbuffer TextureLoadConstants : register(b0) {
 };
 
 #ifdef XE_TEXTURE_LOAD_VECTORS
-XE_DEST_VECTORS(uint4, xe_texture_load_dest, 0);
-XE_SOURCE_VECTORS(uint4, xe_texture_load_source, 1);
+#ifdef XE_TEXTURE_LOAD_HALF_VECTORS
+#define XE_TEXTURE_LOAD_VECTOR uint2
+#else
+#define XE_TEXTURE_LOAD_VECTOR uint4
+#endif
+XE_DEST_VECTORS(XE_TEXTURE_LOAD_VECTOR, xe_texture_load_dest, 0);
+XE_SOURCE_VECTORS(XE_TEXTURE_LOAD_VECTOR, xe_texture_load_source, 1);
 #else
 XE_DEST_BUFFER(xe_texture_load_dest, 0, 0);
 XE_SOURCE_BUFFER(xe_texture_load_source, 1, 0);

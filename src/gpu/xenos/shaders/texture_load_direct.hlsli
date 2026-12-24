@@ -6,9 +6,9 @@
 // src/xenia/gpu/shaders/pixel_formats.xesli
 // Copyright 2022 Ben Vanik, BSD license in LICENSE
 
-// Loads blocks of 32, 64 and 128 bits, two vectors of 4 dwords per thread. The shaders that include
-// this define
+// Loads blocks of 8 to 128 bits, two vectors per thread. The shaders that include this define
 // - XE_BYTES_PER_BLOCK_LOG2 of the guest
+// - XE_TEXTURE_LOAD_HALF_VECTORS for blocks of 8 bits, whose vectors are of 2 dwords and not of 4
 // - XE_CONVERT for 16 bytes of the guest that stay 16 bytes, or XE_CONVERT_TO_64BPP for 2 texels of
 //   32 bits that become 64
 
@@ -18,6 +18,12 @@
 #define XE_TEXTURE_LOAD_ALWAYS_TILED
 #endif
 #include "texture_load.hlsli"
+
+#ifdef XE_TEXTURE_LOAD_HALF_VECTORS
+#define XE_VECTOR_BYTES_LOG2 3u
+#else
+#define XE_VECTOR_BYTES_LOG2 4u
+#endif
 
 // The depth of 20e4 in the highest 24 bits to float32.
 uint4 XeDepthFloatToFloat32(uint4 texels) {
@@ -55,25 +61,35 @@ uint4 XeBGRGToRGBB(uint2 texels) {
   return red_blue.xxyy | green;
 }
 
-uint4 XeLoadBlocks(uint source) {
+XE_TEXTURE_LOAD_VECTOR XeLoadBlocks(uint source) {
+#ifdef XE_TEXTURE_LOAD_HALF_VECTORS
+  uint4 blocks = uint4(XE_AT(xe_texture_load_source, source), 0u, 0u);
+  return XeEndianSwap32(blocks, XeTextureLoadEndian()).xy;
+#else
   return XeEndianSwap32(XE_AT(xe_texture_load_source, source), XeTextureLoadEndian());
+#endif
 }
 
 // A thread loads 2 vectors.
 XE_TEXTURE_LOAD_MAIN {
-  uint3 block = uint3(XE_TEXTURE_LOAD_THREAD.x << (5u - XE_BYTES_PER_BLOCK_LOG2),
+  uint3 block = uint3(XE_TEXTURE_LOAD_THREAD.x << min(4u, 5u - XE_BYTES_PER_BLOCK_LOG2),
                       XE_TEXTURE_LOAD_THREAD.yz);
   XE_BRANCH if (!XeTextureLoadIsInBounds(block)) {
     return;
   }
-  uint source = XeTextureLoadSourceDword(block, XE_BYTES_PER_BLOCK_LOG2) >> 2u;
+  uint source =
+      XeTextureLoadSourceDword(block, XE_BYTES_PER_BLOCK_LOG2) >> (XE_VECTOR_BYTES_LOG2 - 2u);
 #if XE_TEXTURE_LOAD_SCALED
-  uint next = XeTiledNextRun(block.x, XE_BYTES_PER_BLOCK_LOG2, XeTextureLoadScale()) >> 4u;
+  uint next = XeTiledNextRun(block.x, XE_BYTES_PER_BLOCK_LOG2, XeTextureLoadScale()) >>
+              XE_VECTOR_BYTES_LOG2;
 #else
-  uint next = XeTextureLoadIsTiled() ? 2u : 1u;
+  uint next = XeTextureLoadIsTiled()
+                  ? XeTiledNextRun(0u, XE_BYTES_PER_BLOCK_LOG2, uint2(1u, 1u)) >>
+                        XE_VECTOR_BYTES_LOG2
+                  : 1u;
 #endif
-  uint4 blocks_0 = XeLoadBlocks(source);
-  uint4 blocks_1 = XeLoadBlocks(source + next);
+  XE_TEXTURE_LOAD_VECTOR blocks_0 = XeLoadBlocks(source);
+  XE_TEXTURE_LOAD_VECTOR blocks_1 = XeLoadBlocks(source + next);
 #ifdef XE_CONVERT_TO_64BPP
   uint dest = XeTextureLoadDestDword(block, 2u << XE_BYTES_PER_BLOCK_LOG2,
                                      xe_texture_load_size_blocks.y) >> 2u;
@@ -83,7 +99,8 @@ XE_TEXTURE_LOAD_MAIN {
   XE_AT(xe_texture_load_dest, dest + 3u) = XE_CONVERT_TO_64BPP(blocks_1.zw);
 #else
   uint dest = XeTextureLoadDestDword(block, 1u << XE_BYTES_PER_BLOCK_LOG2,
-                                     xe_texture_load_size_blocks.y) >> 2u;
+                                     xe_texture_load_size_blocks.y) >>
+              (XE_VECTOR_BYTES_LOG2 - 2u);
   XE_AT(xe_texture_load_dest, dest) = XE_CONVERT(blocks_0);
   XE_AT(xe_texture_load_dest, dest + 1u) = XE_CONVERT(blocks_1);
 #endif

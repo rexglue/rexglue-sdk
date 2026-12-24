@@ -203,6 +203,8 @@ const TextureCache::LoadShaderInfo TextureCache::kLoadShaderInfo[kLoadShaderCoun
     {4, 4, 4, 3},
     {4, 4, 1, 0, GetLoadBitConversion(false), true},
     {4, 4, 1, 0, GetLoadBitConversion(true), true},
+    {3, 3, 1, 4},
+    {4, 4, 2, 4},
     // texture_load_convert.
     {4, 4, 1, 3, GetLoadConvertConversion(LoadConvertKind::k8, 0), true},
     {4, 4, 2, 3, GetLoadConvertConversion(LoadConvertKind::k8, 1), true},
@@ -1026,9 +1028,9 @@ TextureCache::LoadShaderIndex TextureCache::GetLinearLoadShader(xenos::TextureFo
   switch (format) {
     case xenos::TextureFormat::k_8:
     case xenos::TextureFormat::k_8_INTERLACED:
-      return kLoadShaderIndex8bpb;
+      return kLoadShaderIndexR8Gamma;
     case xenos::TextureFormat::k_8_8:
-      return kLoadShaderIndex16bpb;
+      return kLoadShaderIndexRG8Gamma;
     case xenos::TextureFormat::k_8_8_8_8:
       return kLoadShaderIndexRGBA8Gamma;
     case xenos::TextureFormat::k_8_8_8_8_AS_16_16_16_16:
@@ -1110,6 +1112,31 @@ TextureCache::LoadShaderIndex TextureCache::GetLinearLoadShader(xenos::TextureFo
       return kLoadShaderIndexCTX1ToRG8;
     default:
       return kLoadShaderIndexUnknown;
+  }
+}
+
+TextureCache::LoadConvertGroup TextureCache::GetLoadConvertGroup(
+    LoadShaderIndex load_shader_index) {
+  REX_ASSERT(IsConvertLoadShader(load_shader_index));
+  switch (static_cast<LoadConvertKind>(GetLoadShaderInfo(load_shader_index).conversion & 31)) {
+    case LoadConvertKind::k8:
+    case LoadConvertKind::k_2_10_10_10:
+      return LoadConvertGroup::kBytes;
+    case LoadConvertKind::k16:
+    case LoadConvertKind::k_16_16_16_16:
+      return LoadConvertGroup::kWords;
+    case LoadConvertKind::k16Float:
+      return LoadConvertGroup::kFloat;
+    case LoadConvertKind::k16Mpeg:
+    case LoadConvertKind::k16Expand:
+      return LoadConvertGroup::kMPEGExpand;
+    case LoadConvertKind::k_1_5_5_5To8:
+    case LoadConvertKind::k_5_6_5To8:
+    case LoadConvertKind::k_6_5_5To8:
+    case LoadConvertKind::k_4_4_4_4To8:
+      return LoadConvertGroup::kTo8;
+    default:
+      return LoadConvertGroup::kReorder;
   }
 }
 
