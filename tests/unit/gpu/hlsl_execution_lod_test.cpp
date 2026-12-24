@@ -135,8 +135,8 @@ void main(
     }
     else if ((marks & 8u) != 0u)
     {
-        o0 = rexGetWeights2D(fetch, asfloat(second.zw), isUnnormalized, offset, filters,
-                             hasComputedLOD, gradients.xy, gradients.zw, hasRegisterLOD, third.z,
+        o0 = rexGetWeights2D(fetch, asfloat(second.zw), isUnnormalized, isUnnormalized, offset,
+                             filters, hasComputedLOD, gradients.xy, gradients.zw, hasRegisterLOD, third.z,
                              bias);
     }
     else
@@ -1601,6 +1601,81 @@ REX_TEST_CASE(
     CAPTURE(i);
     CHECK(GetBits(vertices[i][1]) == GetBits(vertices[i + 1][1]));
     weighted += vertices[i][1][3] != 0.0f;
+  }
+  CHECK(weighted > 4);
+}
+
+REX_TEST_CASE(
+    "getWeights of a slot that is not exact gives texel gradients the mip weight of an exact slot",
+    "[gpu][hlsl][dxc]") {
+  using rex::xenos::ucode::FetchOpcode;
+  constexpr u32 kSize = 32;
+  ShaderBindingLayout layout = MakeLayout();
+  layout.interpolators.push_back({ShaderUsage::kTexCoord, 1, false});
+  layout.accuracy.textures = rex::xenos::Accuracy::kFast;
+  layout.exact_texture_rules.push_back({{}, {1}, false});
+
+  // Registers 0 to 2 hold the coordinate and the gradients, all in texels.
+  TexFetchFields horizontal;
+  horizontal.opcode = static_cast<u32>(FetchOpcode::kSetTextureGradientsHorz);
+  horizontal.source = 1;
+  TexFetchFields vertical = horizontal;
+  vertical.opcode = static_cast<u32>(FetchOpcode::kSetTextureGradientsVert);
+  vertical.source = 2;
+  TexFetchFields fast;
+  fast.opcode = static_cast<u32>(FetchOpcode::kGetTextureWeights);
+  fast.destination = 3;
+  fast.unnormalized = true;
+  fast.register_gradients = true;
+  TexFetchFields exact = fast;
+  exact.destination = 4;
+  exact.constant = 1;
+  Program program;
+  program.Add(Exec(0, 3, 0));
+  program.Add(Exec(3, 4, Sequence({true, true, true, true})));
+  program.Add(Exec(7, 2, 0, true));
+  for (u32 i = 0; i < 3; ++i) {
+    program.AddBody(rex::test::MakeMove(i, false, i, false));
+  }
+  program.AddBody(horizontal);
+  program.AddBody(vertical);
+  program.AddBody(fast);
+  program.AddBody(exact);
+  program.AddBody(rex::test::MakeMove(0, true, 3, true));
+  program.AddBody(rex::test::MakeMove(1, true, 4, true));
+  shader_test::Fixture fixture;
+  fixture.interpolators = {{ShaderUsage::kTexCoord, 0, 0}, {ShaderUsage::kTexCoord, 1, 1}};
+
+  HLSLDevice device(layout);
+  HLSLCompiler compiler(layout);
+  const std::vector<u8> shader = compiler.Compile(
+      rex::test::TranslateHLSL(program, fixture, layout), ShaderContainerType::kVertex);
+  HLSLRun run;
+  run.vertex_shader = shader;
+  // A 2D texture of 32 by 32 texels with six mip levels, clamped to its edges, with a linear mip
+  // filter.
+  const std::array<u32, 6> words = {2 << 10 | 2 << 13, 1 << 12, (kSize - 1) | (kSize - 1) << 13,
+                                    1 << 23,           5 << 6,  1 << 9};
+  rex::test::HLSLSharedConstants shared(layout);
+  shared.Set("g_VertexIndexMax", u32{0xFFFFFF});
+  shared.Set(rex::xenos::kTextureFetchConstantsName, Bits4{words[0], words[1], words[2], words[3]});
+  shared.Set(rex::xenos::kTextureFetchConstantsName, Bits4{words[4], words[5], words[0], words[1]},
+             1);
+  shared.Set(rex::xenos::kTextureFetchConstantsName, Bits4{words[2], words[3], words[4], words[5]},
+             2);
+  for (const f32 gradient : {1.0f, 1.28f, 1.6f, 2.24f, 3.2f, 4.8f, 7.04f, 12.8f}) {
+    HLSLDraw& draw = run.draws.emplace_back();
+    draw.vertex_constants = {Float4{4.25f, 7.5f, 0.0f, 0.0f}, Float4{gradient, 0.0f, 0.0f, 0.0f},
+                             Float4{0.0f, gradient * 0.5f, 0.0f, 0.0f}};
+    draw.shared_constants = shared.GetBytes();
+  }
+  const std::vector<std::vector<Float4>> vertices = device.RunVertices(run);
+  REQUIRE(vertices.size() == 8);
+  size_t weighted = 0;
+  for (size_t i = 0; i < vertices.size(); ++i) {
+    CAPTURE(i);
+    CHECK(GetBits(vertices[i][1])[3] == GetBits(vertices[i][2])[3]);
+    weighted += vertices[i][2][3] != 0.0f;
   }
   CHECK(weighted > 4);
 }

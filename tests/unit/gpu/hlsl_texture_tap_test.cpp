@@ -270,13 +270,16 @@ REX_TEST_CASE(
         "rexTextureLevel rexGetTextureLevel(rexTextureFetch fetch, uint levelCount, bool "
         "isUnnormalized, uint4 filters, uint2 volumeFilters, bool hasComputedLOD, uint3 gradientH, "
         "uint3 gradientV, bool hasRegisterLOD, uint registerLOD, uint instructionBias)",
-        "float4 rexGetWeights2D(rexTextureFetch fetch, float2 texCoord, bool isUnnormalized, uint2 "
+        "float4 rexGetWeights2D(rexTextureFetch fetch, float2 texCoord, bool isUnnormalized, bool "
+        "hasTexelGradients, uint2 "
         "offset, uint4 filters, bool hasComputedLOD, uint2 gradientH, uint2 gradientV, bool "
         "hasRegisterLOD, uint registerLOD, uint instructionBias)",
-        "float4 rexGetWeights3D(rexTextureFetch fetch, float3 texCoord, bool isUnnormalized, uint3 "
+        "float4 rexGetWeights3D(rexTextureFetch fetch, float3 texCoord, bool isUnnormalized, bool "
+        "hasTexelGradients, uint3 "
         "offset, uint4 filters, uint2 volumeFilters, bool hasComputedLOD, uint3 gradientH, uint3 "
         "gradientV, bool hasRegisterLOD, uint registerLOD, uint instructionBias)",
         "float4 rexGetWeightsCube(rexTextureFetch fetch, float2 texCoord, bool isUnnormalized, "
+        "bool hasTexelGradients, "
         "uint2 offset, uint4 filters, bool hasComputedLOD, uint2 gradientH, uint2 gradientV, bool "
         "hasRegisterLOD, uint registerLOD, uint instructionBias)",
         "float4 rexFetch2D(uint textureIndex, rexTextureFetch fetch, float2 texCoord, bool "

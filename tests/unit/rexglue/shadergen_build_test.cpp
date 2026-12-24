@@ -1386,8 +1386,8 @@ void CheckLevelShader(const std::string& statements, ShaderTarget target) {
 }
 
 constexpr const char* kLevelFunctions =
-    "\tcolor += rexGetWeights2D(fetch, a.xy, y.x != 0u, x.zw, y, true, gradients.xz, gradients.yw, "
-    "true, y.z, 0u);\n"
+    "\tcolor += rexGetWeights2D(fetch, a.xy, y.x != 0u, y.w != 0u, x.zw, y, true, gradients.xz, "
+    "gradients.yw, true, y.z, 0u);\n"
     "\tcolor.x += rexGetComputedLOD2D(fetch, gradients.xz, gradients.yw);\n"
     "\tcolor.y += rexGetComputedLOD3D(fetch, gradients.xzy, gradients.ywx);\n";
 

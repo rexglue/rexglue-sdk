@@ -27,7 +27,8 @@ namespace rex::gpu {
  *   gives the bits that three pixels of the quad hold. A pixel shader calls it outside of control
  *   flow that differs between the pixels of a quad, and so does `rexGetQuadGradients`.
  * - `rexGetQuadGradients` returns the gradients of the coordinate of a pixel as a `rexGradients`,
- *   which `rexMakeGradients` builds from two gradients.
+ *   which `rexMakeGradients` builds from two gradients. `rexMakeTexelGradients` marks gradients
+ *   that count texels beside a coordinate that does not.
  * - `rexGetComputedLOD2D` and `rexGetComputedLOD3D` return the result of getCompTexLOD. A cube map
  *   takes the 2D function with the gradients of its face coordinates.
  * - `rexGetTextureLevel` returns the mip levels, the filter and the taps of a fetch as a

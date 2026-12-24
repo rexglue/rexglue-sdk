@@ -90,6 +90,7 @@ inline constexpr u32 kHLSLTranslatorRevision = 19;
  *   functions read a stacked texture when the data dimension of the fetch constant is not 3D.
  * - The type `rexGradients` and the functions `rexGetQuadGradients`, which takes the coordinate and
  *   the position of a pixel, and `rexMakeGradients`, which takes the gradient registers.
+ *   `rexMakeTexelGradients` marks gradients that count texels beside a coordinate that does not.
  * - For the texture classes of a layout, the macro `REX_TEXTURE_CLASSES` and the function
  *   `rexFetchAnyClass`, which gives the bits of `tfetch2DExact`. A header without the macro gets
  * the calls of a layout without classes.

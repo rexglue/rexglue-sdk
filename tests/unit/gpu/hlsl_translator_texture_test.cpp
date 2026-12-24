@@ -1241,6 +1241,38 @@ REX_TEST_CASE("getWeights of a slot that is not exact reads the coordinate that 
   CHECK_HAS(emitted.text, "rexGetQuadGradients(asuint(float3(r0.xy, 0.0)), iPos.xy, false);");
 }
 
+REX_TEST_CASE("getWeights of a slot that is not exact keeps the gradients in texels",
+              "[gpu][shader][hlsl]") {
+  for (const u32 dimension : {0u, 1u, 2u, 3u}) {
+    CAPTURE(dimension);
+    TexFetchFields weights;
+    weights.opcode = GetOpcode(rex::xenos::ucode::FetchOpcode::kGetTextureWeights);
+    weights.destination = 1;
+    weights.dimension = dimension;
+    weights.unnormalized = true;
+    const Emitted quad = EmitHostFetch(weights);
+    REQUIRE(quad.ok);
+    CHECK_HAS(quad.text, "true, rexMakeTexelGradients(fetchGradients), false, 0u, 0u);");
+    weights.register_gradients = true;
+    const Emitted registers = EmitHostFetch(weights, false);
+    REQUIRE(registers.ok);
+    CHECK_HAS(registers.text,
+              "true, rexMakeTexelGradients(rexMakeGradients(tfetchGradientH, tfetchGradientV)), ");
+
+    weights.unnormalized = false;
+    const Emitted normalized = EmitHostFetch(weights);
+    REQUIRE(normalized.ok);
+    CHECK_LACKS(normalized.text, "rexMakeTexelGradients");
+    weights.unnormalized = true;
+    Program program;
+    program.Add(Exec(0, 1, Sequence({true}), true));
+    program.AddBody(weights);
+    const Emitted exact = Emit(program, Pixel(), MakeTestLayout());
+    REQUIRE(exact.ok);
+    CHECK_LACKS(exact.text, "rexMakeTexelGradients");
+  }
+}
+
 REX_TEST_CASE("A slot that is not exact refuses what a host sampler takes from the instruction",
               "[gpu][shader][hlsl]") {
   TexFetchFields base_map;

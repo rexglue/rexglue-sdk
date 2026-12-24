@@ -260,8 +260,12 @@ void HLSLShaderTranslator::ProcessTextureFetchInstruction(
     bool is_unnormalized = attributes.unnormalized_coordinates;
     std::string offset = GetOffsetLiteral(instr);
     // getWeights of a slot that is not exact reads the coordinate that the fetch of the slot cuts,
-    // which holds the offset.
+    // which holds the offset. Its level comes from the gradients of the instruction, which count
+    // texels where its coordinate does.
     if (!is_exact && is_weights) {
+      if (is_unnormalized && has_computed_lod) {
+        gradients = std::format("rexMakeTexelGradients({})", gradients);
+      }
       weights_coordinate = std::format("rexGetHostWeightsCoordinate{}({}, {}, {}, {})",
                                        form.function, fetch, coordinate, is_unnormalized, offset);
       is_unnormalized = false;
