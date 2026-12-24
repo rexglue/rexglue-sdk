@@ -72,6 +72,7 @@ class FakeTitleContext final : public IPhysicalMemory,
     return ScopeGuard([this] { watch_mutex_.unlock(); });
   }
   Result<void> RaiseGraphicsInterrupt(u32, u32) override { return {}; }
+  Result<void> RunInterruptRoutine(u32, std::span<const u64>, u32) override { return {}; }
   Result<ScopeGuard> StartHostThread(std::string_view,
                                      MoveOnlyFunction<void(std::stop_token)> fn) override {
     auto thread = std::make_shared<std::jthread>(std::move(fn));

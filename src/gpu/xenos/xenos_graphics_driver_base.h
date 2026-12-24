@@ -46,7 +46,7 @@ class GraphicsSettings;
  * Shared base of the Xenos drivers. A host API derives from it and supplies the provider, the
  * command processor and the presentation.
  *
- * AttachTitle starts the command processor and the vblank thread. DetachTitle stops them.
+ * AttachTitle starts the command processor and DetachTitle stops it.
  */
 class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
                                                   public XenosSettings {
@@ -158,8 +158,6 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
 
   virtual std::unique_ptr<CommandProcessor> CreateCommandProcessor() = 0;
 
-  void MarkVblank();
-
   TitleInfo title_info_;
   IPhysicalMemory* physical_memory_ = nullptr;
   IPhysicalWriteWatch* write_watch_ = nullptr;
@@ -169,8 +167,6 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
   ISettingsRegistry* settings_ = nullptr;
   GraphicsSettings* graphics_settings_ = nullptr;
   static inline GraphicsSettings* provided_settings = nullptr;
-  std::atomic<bool> vsync_worker_running_;
-  ScopeGuard vsync_worker_thread_;
 
   xenos::RegisterFile register_file_;
   rex::log::OncePerKey<xenos::RegisterFile::kRegisterCount> unknown_read_once_;

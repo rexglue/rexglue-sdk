@@ -1,5 +1,5 @@
 /**
- * @file        gpu/xenos/vblank_pacing.h
+ * @file        gpu/vblank_pacing.h
  * @brief       Catch up on the vertical blanks that are due without running behind forever
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>

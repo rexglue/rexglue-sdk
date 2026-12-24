@@ -27,7 +27,7 @@ struct Fixture {
 
 }  // namespace
 
-REX_TEST_CASE_METHOD(Fixture, "Shutdown stops vblanks before the command processor goes away",
+REX_TEST_CASE_METHOD(Fixture, "The null driver attaches and detaches a title over and over",
                      "[gpu]") {
   for (rex::u32 cycle = 0; cycle < 10; ++cycle) {
     rex::test::FakeTitleContext title(rex::test::GetTestMemory());

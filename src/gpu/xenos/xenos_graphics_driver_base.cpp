@@ -23,9 +23,7 @@
 
 #include <rex/string/text.h>
 #include "gpu/xenos/command_processor.h"
-#include "gpu/xenos/vblank_pacing.h"
 #include <rex/assert.h>
-#include <rex/chrono.h>
 #include <rex/logging/log_category.h>
 #include <rex/logging/logger.h>
 #include <rex/gpu/graphics_driver.h>
@@ -54,7 +52,7 @@ rex::gpu::CommandProcessor::SwapPostEffect ParseSwapPostEffect(const std::string
 
 namespace rex::gpu {
 
-XenosGraphicsDriverBase::XenosGraphicsDriverBase() : vsync_worker_running_(false) {}
+XenosGraphicsDriverBase::XenosGraphicsDriverBase() = default;
 
 XenosGraphicsDriverBase::~XenosGraphicsDriverBase() {}
 
@@ -158,43 +156,6 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
   }
   command_processor_->SetDesiredSwapPostEffect(ParseSwapPostEffect(swap_post_effect.Get()));
 
-  vsync_worker_running_ = true;
-  auto thread = guest_interrupts_->StartHostThread("GPU VSync", [this](const std::stop_token&) {
-    f64 refresh_rate_hz = std::max(1.0, static_cast<f64>(title_info_.video_mode.refresh_rate));
-    u64 guest_tick_frequency = Clock::GetGuestTickFrequency();
-    u64 no_vsync_interval_ticks = std::max(static_cast<u64>(1), guest_tick_frequency / 1000);
-    const f64 nanoseconds_per_tick = 1e9 / static_cast<f64>(guest_tick_frequency);
-    constexpr std::chrono::milliseconds kLongestSleep{50};
-    u64 last_frame_time = Clock::QueryGuestTickCount();
-    u64 scheduled_interval = 0;
-    while (vsync_worker_running_) {
-      const u64 interval_ticks =
-          IsVSyncEnabled()
-              ? GetVblankIntervalTicks(
-                    graphics_settings_ != nullptr ? graphics_settings_->vblank_rate.Get() : 0.0,
-                    refresh_rate_hz, guest_tick_frequency)
-              : no_vsync_interval_ticks;
-      ApplyVblankInterval(Clock::QueryGuestTickCount(), last_frame_time, scheduled_interval,
-                          interval_ticks);
-      DeliverVblanks(
-          Clock::QueryGuestTickCount(), last_frame_time, interval_ticks, kMaxVblankCatchUp,
-          [this] { MarkVblank(); }, [this] { return vsync_worker_running_.load(); });
-      const u64 current_time = Clock::QueryGuestTickCount();
-      const u64 next_time = last_frame_time + interval_ticks;
-      const u64 remaining_ticks = next_time > current_time ? next_time - current_time : 0;
-      rex::platform::SleepFor(std::min<std::chrono::nanoseconds>(
-          std::chrono::nanoseconds(
-              static_cast<i64>(static_cast<f64>(remaining_ticks) * nanoseconds_per_tick)),
-          kLongestSleep));
-    }
-  });
-  if (!thread) {
-    vsync_worker_running_ = false;
-    return Err(ErrorCategory::kRuntime,
-               std::format("Unable to start the vsync thread, {}", thread.error().message));
-  }
-  vsync_worker_thread_ = std::move(*thread);
-
   if (const std::filesystem::path cache_root = REX_PATHS().cache_root.Get(); !cache_root.empty()) {
     REX_TRY_VOID(InitializeShaderStorage(cache_root, title_info_.title_id, false));
   }
@@ -203,9 +164,6 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
 }
 
 void XenosGraphicsDriverBase::DetachTitle() {
-  vsync_worker_running_ = false;
-  vsync_worker_thread_ = ScopeGuard();
-
   if (command_processor_) {
     command_processor_->Shutdown();
     command_processor_.reset();
@@ -302,10 +260,6 @@ void XenosGraphicsDriverBase::DispatchInterruptCallback(u32 source, u32 cpu) {
   if (auto raised = guest_interrupts_->RaiseGraphicsInterrupt(source, cpu); !raised) {
     REXGPU_ERROR("Graphics interrupt refused, {}", raised.error().message);
   }
-}
-
-void XenosGraphicsDriverBase::MarkVblank() {
-  DispatchInterruptCallback(0, 2);
 }
 
 void XenosGraphicsDriverBase::ClearCaches() {

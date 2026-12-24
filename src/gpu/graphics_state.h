@@ -39,6 +39,8 @@ struct GraphicsSystem::State {
 
   void PresentLoop(const std::stop_token& stop);
 
+  void VblankLoop(const std::stop_token& stop);
+
   /** Warns once that a Vd call arrived with no Xenos driver. */
   void WarnNoXenos(const char* what);
 
@@ -72,6 +74,7 @@ struct GraphicsSystem::State {
   IPhysicalMemory* memory = nullptr;
   IPhysicalWriteWatch* watch = nullptr;
   IGuestInterrupts* interrupts = nullptr;
+  ScopeGuard vblank_thread;
   /** The address and size log2 of the ring buffer. */
   std::optional<std::pair<u32, u32>> ring_buffer;
   u32 writeback_block_log2 = 0;

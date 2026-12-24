@@ -10,7 +10,7 @@ These are the threads of a running ReXGlue program, by the name that a debugger 
 | `Title Monitor` | Reports a normal exit when the main thread returns. | Starts in `TitleRuntime::Launch` and stops in `TitleRuntime::Unload`. |
 | `Kernel Dispatch` | Runs deferred overlapped completions and queued DPCs. | Starts when `TitleRuntime::Load` loads the executable and stops when the game unloads. |
 | `GPU Commands` | Runs the command processor, which reads the commands the game writes for the GPU. | Starts when `TitleRuntime::Launch` attaches the game to a Xenos graphics driver and stops when the game detaches. |
-| `GPU VSync` | Raises the vertical blank interrupt of the emulated GPU, at the rate that `gpu.vblank_rate` and `gpu.vsync` set (see [Threads](../devices/graphics.md#threads)). | The same as `GPU Commands`. |
+| `GPU VSync` | Raises the vertical blank interrupt of the emulated GPU, at the rate that `gpu.vblank_rate` and `gpu.vsync` set (see [Threads](../devices/graphics.md#threads)). | Starts when `TitleRuntime::Launch` attaches the game to a graphics driver and stops when the game detaches. |
 | `D3D12 Pipelines`, `Vulkan Pipelines` | Build pipelines in the background. The count comes from `gpu.d3d12.pipeline_creation_threads` or `gpu.vulkan.pipeline_creation_threads`. | The same as `GPU Commands`. |
 | `Shader Translation` | Translates the shaders that the Direct3D 12 or Vulkan driver reads from the shader cache. | Runs while the driver loads the shader cache of a game. |
 | `D3D12 Storage writer`, `Vulkan Storage writer` | Write shaders and pipeline descriptions to the shader cache. | Start when the driver opens the shader cache of a game and stop when it closes the cache. |

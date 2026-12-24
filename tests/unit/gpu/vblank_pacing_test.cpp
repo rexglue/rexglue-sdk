@@ -12,7 +12,7 @@
 
 #include <limits>
 
-#include "gpu/xenos/vblank_pacing.h"
+#include "gpu/vblank_pacing.h"
 
 using namespace rex::gpu;
 
