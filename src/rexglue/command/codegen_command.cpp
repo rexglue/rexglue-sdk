@@ -22,6 +22,7 @@
 #include "shadergen/shadergen_cache.h"
 #include "shadergen_command.h"
 #include "codegen/project_recompiler.h"
+#include "codegen/tool_runtime.h"
 #include <rex/logging/log_category.h>
 #include "rexglue/log_categories.h"
 #include <rex/version.h>
@@ -235,7 +236,11 @@ Result<void> CodegenFromConfig(const std::string& config_path, const CLIContext&
       return std::format("{} ({}, {} bytes, {})", tool->version, tool->executable.generic_string(),
                          size, time);
     };
-    hooks.build = &BuildShaderCache;
+    hooks.build = [tools = ctx.tools](const ShaderBuildJob& job,
+                                      ShaderBuildReport& report) -> Result<void> {
+      REX_TRY_VOID(tools->Start());
+      return BuildShaderCache(job, report);
+    };
     auto shaders = BuildManifestShaders(
         *summary.shaders, manifest_dir, REXGLUE_VERSION_FLOOR "-" REXGLUE_VERSION_CHANNEL,
         rex::xenos::kShaderCacheFormat, rex::gpu::kHLSLTranslatorRevision, hooks,

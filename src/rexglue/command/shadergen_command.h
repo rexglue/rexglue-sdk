@@ -22,8 +22,8 @@ class App;
 namespace rexglue::cli {
 
 /**
- * Registers the shadergen command, which reads compiled shader files, prints what they hold and
- * the microcode disassembly, and translates them to HLSL.
+ * Registers the shadergen command, which reads compiled shaders, prints what they hold and the
+ * microcode disassembly, and translates them to HLSL.
  *
  * @param parent The application the command joins.
  * @param ctx The context shared by the commands.

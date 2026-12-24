@@ -420,12 +420,12 @@ expression = "({value} * g_ShadowScale)"
 
 To write the rules, run `shadergen info` and `shadergen disasm` on the shaders. The listing of each shadow shader gives its hash and the literal `0.0009765625 (0x3A800000)` as the first float of register 7, and the disassembly shows the fetch from the shadow map that writes `r1`. The header of the project defines `shadowCompare` and `g_ShadowScale`.
 
-A run over a folder then prints one line for each rule:
+A run then prints one line for each rule:
 
 ```
 summary:
-  files read: 120
-  files repeating a shader: 0
+  shaders read: 120
+  repeated shaders: 0
   shaders written: 120
   shaders refused: 0
   rule [[compare_fetch]] number 1 (register r1): 2 shaders, 8 rewrites
@@ -437,17 +437,17 @@ summary:
 The command checks every rule to catch a wrong hash or register:
 
 - A key the layout does not have, a placeholder an expression does not take and a brace that never closes are errors. The message names the key, the position of the rule in the file and the set that is allowed.
-- On a folder, a rule that lists a hash that no file of the run holds is an error, unless the rule sets `allow_unused`. The message gives the position of the rule and the hash.
-- A rule that lists a shader of the run and rewrites nothing in it is an error, unless the rule sets `allow_unused`.
+- In a run over a folder or a file with several shaders, a rule that lists a hash that no file of the run holds is an error, unless the rule sets `allow_unused`. The message gives the position of the rule and the hash.
+- A rule that lists a shader of the run and rewrites nothing in it is an error, unless the rule sets `allow_unused`. A listed shader that is refused gives only the warning of the refusal.
 - A literal rule that rewrites nothing for one of its components in a listed shader is an error that names the component, unless the rule sets `allow_unused`.
-- On a folder, a rule that matched nothing in the whole run is marked `unused` in the summary, and the command exits with an error. A rule that is meant to match nothing in some runs sets `allow_unused = true`.
+- In a run over a folder or a file with several shaders, a rule that matched nothing in the whole run is marked `unused` in the summary, and the command exits with an error. A rule that is meant to match nothing in some runs sets `allow_unused = true`.
 - A compare rule that meets more than eight fetches in one shader is an error, with or without `allow_unused`.
 - A `[[texture_class]]` that no fetch of the run can use is unused. It is an error when it lists a shader that fetches no 2D texture from its slots. A fetch that has no function for the class or is past the limit counts as a use.
-- A `[[vertex_input_override]]` that lists an input its shader never fetches is an error, and on a folder so is one whose hash no file holds.
-- On a folder, an entry of a `[[vertex_input]]` table in the layout file that no shader of the run fetches is an error.
+- A `[[vertex_input_override]]` that lists an input its shader never fetches is an error. In a run over a folder or a file with several shaders, so is one whose hash no file holds.
+- In a run over a folder or a file with several shaders, an entry of a `[[vertex_input]]` table in the layout file that no shader of the run fetches is an error.
 - The summary prints one line for each rule with the number of shaders it applied to and the number of rewrites it made, as in the example above.
 
-The command prints one `error:` line for each problem and then fails, and a run with a refused shader prints the rule errors too. `shadergen hlsl` writes each HLSL file as it translates the shader. `shadergen build` and codegen write the cache files only when no shader is refused, every check passes and every shader compiles.
+The command prints one `error:` line for each problem and then fails, and a run with a refused shader prints the rule errors too. `shadergen hlsl` writes each HLSL file as it translates the shader. `shadergen build` and codegen write the cache files only when every check passes and every translated shader compiles.
 
 The hashes and registers a rule needs come from `shadergen info` and `shadergen disasm`. `info` prints the hash of every shader and each float literal with its value and its 32 bit pattern in hexadecimal, four floats to a register in the order x, y, z, w from the first register of the entry.
 
@@ -616,7 +616,7 @@ The command refuses a shader that uses
 - two constants the shader uses that overlap without one holding the other
 - a relative constant read in a pixel shader that the [constant blocks](#keys) do not allow
 
-The refusal names the feature.
+The command prints a warning that names the feature, and goes on without the shader.
 
 The emitted shaders have no path for draw state the console applies outside the shader. The host refuses a draw that uses one of these:
 

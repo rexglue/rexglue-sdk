@@ -62,7 +62,7 @@ struct VariantConfig {
 
 /** The `[shaders]` section for compiled shaders that codegen builds into a shader cache. */
 struct ShadersConfig {
-  std::string input;  /**< File or folder of compiled shaders. */
+  std::string input;  /**< A file that holds shaders, or a folder searched recursively. */
   std::string layout; /**< Shader binding layout file, empty for the reference. */
   std::vector<std::string> include_directories; /**< Folders DXC searches for `#include`. */
   std::string out_directory_path;               /**< Folder that receives the generated files. */

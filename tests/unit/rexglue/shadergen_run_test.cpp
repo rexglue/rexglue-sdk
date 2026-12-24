@@ -10,15 +10,22 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <format>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
+#include <rex/filesystem/file_system_factory.h>
+
+#include "base/xex_builder.h"
+#include "codegen/tool_runtime.h"
 #include "file_text.h"
 #include "gpu/microcode_builder.h"
 #include "gpu/shader_container_builder.h"
+#include "object_app.h"
 #include "shadergen/dxc_tool.h"
 #include "shadergen/hlsl_translator.h"
 #include "shadergen/shadergen_cache.h"
@@ -62,11 +69,15 @@ struct RunFolder {
     const Built built = Build(fixture);
     auto container = rex::xenos::ShaderContainer::Parse(built.bytes);
     REQUIRE(container.has_value());
+    Write(name, built.bytes);
+    return container->GetHash();
+  }
+
+  void Write(const char* name, const std::vector<rex::u8>& bytes) const {
     const fs::path path = folder.path / "in" / name;
     fs::create_directories(path.parent_path());
-    rex::test::WriteText(path, std::string_view(reinterpret_cast<const char*>(built.bytes.data()),
-                                                built.bytes.size()));
-    return container->GetHash();
+    rex::test::WriteText(
+        path, std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
   }
 
   [[nodiscard]] fs::path GetOutput() const { return folder.path / "out"; }
@@ -346,7 +357,7 @@ REX_TEST_CASE("A shadergen run checks a declared vertex input table equal to the
   CHECK_FALSE(Mentions(run.text, "[[vertex_input]] number 1:"));
 }
 
-REX_TEST_CASE("A shadergen run over one file skips the checks of the whole run",
+REX_TEST_CASE("A shadergen run over a file with one shader skips the checks of the whole run",
               "[rexglue][shadergen]") {
   RunFolder files;
   const rex::u64 tap_hash = files.Add("tap.bin", MakeTapProgram(), MakeShadowFixture());
@@ -376,6 +387,17 @@ REX_TEST_CASE("A shadergen run over one file skips the checks of the whole run",
     CHECK(one.result);
     CHECK_FALSE(Mentions(one.text, "error:"));
   }
+
+  std::vector<rex::u8> pack = rex::test::ReadBytes(files.folder.path / "in" / "tap.bin");
+  const std::vector<rex::u8> add = rex::test::ReadBytes(files.folder.path / "in" / "add.bin");
+  pack.resize((pack.size() + 3) / 4 * 4);
+  pack.insert(pack.end(), add.begin(), add.end());
+  RunFolder packed;
+  packed.Write("pack.bin", pack);
+  const RunResult several = packed.Run(ShaderRunMode::kHLSL, layout, "pack.bin");
+  REQUIRE_FALSE(several.result);
+  CHECK(Mentions(several.text, "error: [[compare_fetch]] number 2: the shader " +
+                                   FormatHash(tap_hash ^ 1) + " is in no file of the run"));
 
   // The checks of one shader stay.
   const RunResult listed = files.Run(ShaderRunMode::kHLSL, MakeCompareRule({add_hash}), "add.bin");
@@ -474,8 +496,7 @@ REX_TEST_CASE("A disasm run prints the microcode and writes it to a file", "[rex
                  "tfetch2D r1"));
 }
 
-REX_TEST_CASE("A run that fails a check or refuses a shader writes no cache files",
-              "[rexglue][shadergen]") {
+REX_TEST_CASE("A run that fails a check writes no cache files", "[rexglue][shadergen]") {
   const auto has_cache_files = [](const RunFolder& files) {
     const fs::path out = files.GetOutput();
     return fs::exists(out / rexglue::cli::kShaderCacheFileName) ||
@@ -492,14 +513,6 @@ REX_TEST_CASE("A run that fails a check or refuses a shader writes no cache file
   CHECK(Mentions(failed_check.text, "is in no file of the run"));
   CHECK(fs::is_directory(unknown.GetOutput()));
   CHECK_FALSE(has_cache_files(unknown));
-
-  RunFolder refused;
-  refused.Add("v.bin", MakeVertexProgram(), Fixture{});
-  const RunResult run = refused.Run(ShaderRunMode::kBuild, "");
-  REQUIRE_FALSE(run.result);
-  CHECK(run.result.error().category == rex::ErrorCategory::kFormat);
-  CHECK(Mentions(run.text, "refused "));
-  CHECK_FALSE(has_cache_files(refused));
 }
 
 REX_TEST_CASE("A build run that succeeds writes the cache files and the shared constants header",
@@ -530,8 +543,233 @@ REX_TEST_CASE("A refused shader does not hide the errors of the layout rules",
   const rex::u64 hash = files.Add("v.bin", MakeVertexProgram(), Fixture{});
   const RunResult run = files.Run(ShaderRunMode::kHLSL, MakeCompareRule({hash ^ 1}));
   REQUIRE_FALSE(run.result);
-  CHECK(run.result.error().category == rex::ErrorCategory::kFormat);
-  CHECK(Mentions(run.text, "refused "));
+  CHECK(run.result.error().category == rex::ErrorCategory::kConfig);
+  CHECK(Mentions(run.text, "warning: refused "));
   CHECK(Mentions(run.text, "error: [[compare_fetch]] number 1: the shader " + FormatHash(hash ^ 1) +
                                " is in no file of the run"));
+}
+
+namespace {
+
+/** The modules that a run over a XEX reads it with. */
+struct XEXModules {
+  rex::test::TempFolder root{"rexglue_shadergen_tool_"};
+  rex::test::ObjectApp<rex::codegen::ToolApp> tools{"shadergen_test", root.path};
+};
+
+std::vector<rex::u8> BuildShader(const Program& program, Fixture fixture) {
+  fixture.microcode = program.Words();
+  return Build(fixture).bytes;
+}
+
+rex::u64 HashShader(const std::vector<rex::u8>& bytes) {
+  const auto container = rex::xenos::ShaderContainer::Parse(bytes);
+  REQUIRE(container.has_value());
+  return container->GetHash();
+}
+
+/** An image that starts as a PE image does and holds zeros. */
+std::vector<rex::u8> MakeImage() {
+  std::vector<rex::u8> image(0x2000, 0);
+  image[0] = 0x4D;
+  image[1] = 0x5A;
+  image[2] = 0x90;
+  return image;
+}
+
+void Place(std::vector<rex::u8>& image, size_t offset, const std::vector<rex::u8>& bytes) {
+  REQUIRE(offset + bytes.size() <= image.size());
+  std::copy(bytes.begin(), bytes.end(), image.begin() + static_cast<std::ptrdiff_t>(offset));
+}
+
+/** An encrypted and compressed XEX with the image at 0x82000000. */
+std::vector<rex::u8> PackXEX(std::vector<rex::u8> image) {
+  rex::test::XEXSpec spec;
+  spec.compression = rex::kernel::kXEXCompressionNormal;
+  spec.encrypted = true;
+  spec.image = std::move(image);
+  return rex::test::BuildXEX(spec);
+}
+
+}  // namespace
+
+REX_TEST_CASE("A run finds the shaders inside an encrypted and compressed XEX",
+              "[rexglue][shadergen]") {
+  XEXModules modules;
+  REQUIRE(modules.tools.Start());
+  const std::vector<rex::u8> tap = BuildShader(MakeTapProgram(), MakeShadowFixture());
+  const std::vector<rex::u8> add = BuildShader(MakeAddProgram(), MakeShadowFixture());
+  std::vector<rex::u8> image = MakeImage();
+  Place(image, 0x100, tap);
+  Place(image, 0x400, add);
+  Place(image, 0x700, tap);
+  const RunFolder files;
+  files.Write("game.xex", PackXEX(image));
+
+  const RunResult info = files.Run(ShaderRunMode::kInfo, "", "game.xex");
+  INFO(info.text);
+  CHECK(info.result);
+  CHECK(Mentions(info.text, "game.xex: 3 shaders\n"));
+  CHECK(Mentions(info.text, FormatHash(HashShader(tap)) + " pixel game.xex@0x82000100\n"));
+  CHECK(Mentions(info.text, FormatHash(HashShader(add)) + " pixel game.xex@0x82000400\n"));
+  CHECK(Mentions(info.text, FormatHash(HashShader(tap)) + " pixel game.xex@0x82000700\n"));
+
+  const RunResult hlsl = files.Run(ShaderRunMode::kHLSL, "", "game.xex");
+  INFO(hlsl.text);
+  CHECK(hlsl.result);
+  CHECK(Mentions(hlsl.text, "  repeated shaders: 1\n  shaders written: 2\n"));
+  CHECK(fs::exists(files.GetOutput() / (FormatHash(HashShader(tap)) + ".hlsl")));
+  CHECK(fs::exists(files.GetOutput() / (FormatHash(HashShader(add)) + ".hlsl")));
+}
+
+REX_TEST_CASE("The container magic is a shader only when a shader follows it",
+              "[rexglue][shadergen]") {
+  XEXModules modules;
+  REQUIRE(modules.tools.Start());
+  std::vector<rex::u8> image = MakeImage();
+  // The magic and data that is no header.
+  rex::test::PutBE32(image, 0x100, 0x102A1100);
+  for (size_t i = 0x104; i < 0x180; ++i) {
+    image[i] = static_cast<rex::u8>(i * 37 + 11);
+  }
+  // A header that the parser accepts, with no microcode.
+  rex::test::PutBE32(image, 0x200, 0x102A1100);
+  rex::test::PutBE32(image, 0x204, 0x100);
+  rex::test::PutBE32(image, 0x218, 0x24);
+  // A shader that is not at a multiple of 4.
+  Place(image, 0x402, BuildShader(MakeAddProgram(), MakeShadowFixture()));
+  const RunFolder files;
+  files.Write("game.xex", PackXEX(image));
+
+  files.Write("game.bin", image);
+
+  for (const auto& [name, base] : {std::pair{"game.xex", 0x82000000U}, std::pair{"game.bin", 0U}}) {
+    const RunResult run = files.Run(ShaderRunMode::kInfo, "", name);
+    INFO(run.text);
+    CHECK_FALSE(run.result);
+    CHECK(Mentions(run.text, std::format("warning: {}@0x{:08X} ", name, base + 0x100)));
+    CHECK(Mentions(run.text, std::format("warning: {}@0x{:08X} ", name, base + 0x200)));
+    CHECK(Mentions(run.text, std::format("failed {}: the file holds no shader\n", name)));
+  }
+  const RunResult folder = files.Run(ShaderRunMode::kInfo, "");
+  INFO(folder.text);
+  CHECK(folder.result);
+  CHECK(Mentions(folder.text, "  skipped files: 2\n"));
+}
+
+REX_TEST_CASE("Shaders run alike from a shader file, an archive and a XEX",
+              "[rexglue][shadergen]") {
+  XEXModules modules;
+  REQUIRE(modules.tools.Start());
+  const std::vector<rex::u8> add = BuildShader(MakeAddProgram(), MakeShadowFixture());
+  const std::vector<rex::u8> refused = BuildShader(MakeVertexProgram(), Fixture{});
+  std::vector<rex::u8> image = MakeImage();
+  Place(image, 0x100, add);
+  Place(image, 0x400, refused);
+
+  const RunFolder shaders;
+  shaders.Write("add.bin", add);
+  shaders.Write("refused.bin", refused);
+  const RunFolder archive;
+  archive.Write("pack.bin", image);
+  const RunFolder xex;
+  xex.Write("game.xex", PackXEX(image));
+
+  const std::string file = FormatHash(HashShader(add)) + ".hlsl";
+  const std::string warning = "warning: refused " + FormatHash(HashShader(refused)) + " ";
+  std::vector<std::string> outputs;
+  for (const auto& [folder, place] :
+       {std::pair{&shaders, "refused.bin: "}, std::pair{&archive, "pack.bin@0x00000400: "},
+        std::pair{&xex, "game.xex@0x82000400: "}}) {
+    const RunResult run = folder->Run(ShaderRunMode::kHLSL, "");
+    INFO(run.text);
+    CHECK(run.result);
+    CHECK(Mentions(run.text, warning + place));
+    CHECK(Mentions(run.text,
+                   "  shaders read: 2\n  repeated shaders: 0\n  shaders written: 1\n"
+                   "  shaders refused: 1\n"));
+    outputs.push_back(rex::test::ReadText(folder->GetOutput() / file));
+  }
+  CHECK_FALSE(outputs[0].empty());
+  CHECK(outputs[0] == outputs[1]);
+  CHECK(outputs[0] == outputs[2]);
+}
+
+REX_TEST_CASE("A shader file and a XEX that holds the same shader give one output",
+              "[rexglue][shadergen]") {
+  XEXModules modules;
+  REQUIRE(modules.tools.Start());
+  const RunFolder files;
+  const rex::u64 hash = files.Add("add.bin", MakeAddProgram(), MakeShadowFixture());
+  std::vector<rex::u8> image = MakeImage();
+  Place(image, 0x100, BuildShader(MakeAddProgram(), MakeShadowFixture()));
+  files.Write("game.xex", PackXEX(image));
+
+  const RunResult run = files.Run(ShaderRunMode::kHLSL, "");
+  INFO(run.text);
+  CHECK(run.result);
+  CHECK(Mentions(run.text, "  repeated shaders: 1\n  shaders written: 1\n"));
+  CHECK(fs::exists(files.GetOutput() / (FormatHash(hash) + ".hlsl")));
+}
+
+REX_TEST_CASE("A damaged XEX fails a run and a patch in a folder is skipped",
+              "[rexglue][shadergen]") {
+  XEXModules modules;
+  REQUIRE(modules.tools.Start());
+  std::vector<rex::u8> image = MakeImage();
+  Place(image, 0x100, BuildShader(MakeAddProgram(), MakeShadowFixture()));
+  const std::vector<rex::u8> xex = PackXEX(image);
+
+  rex::filesystem::IFileSystemFactory* factory = REX_FILES();
+  REQUIRE(factory);
+  const auto base = factory->ParseXEX(xex);
+  REQUIRE(base);
+  rex::test::XEXSpec patch_spec;
+  patch_spec.module_flags = rex::kernel::kXEXModulePatchDelta;
+  patch_spec.compression = rex::kernel::kXEXCompressionDelta;
+  patch_spec.patch_descriptor = rex::test::BuildPatchDescriptor(**base);
+  patch_spec.patch_body = rex::test::BuildPatchBody();
+
+  const RunFolder patched;
+  patched.Add("add.bin", MakeAddProgram(), MakeShadowFixture());
+  patched.Write("game.xexp", rex::test::BuildXEX(patch_spec));
+  const RunResult folder = patched.Run(ShaderRunMode::kInfo, "");
+  INFO(folder.text);
+  CHECK(folder.result);
+  CHECK(Mentions(folder.text, "  skipped files: 1\n"));
+  CHECK_FALSE(patched.Run(ShaderRunMode::kInfo, "", "game.xexp").result);
+
+  std::vector<rex::u8> undecodable = xex;
+  undecodable[undecodable.size() - 0x100] ^= 0xFF;
+  const std::vector<rex::u8> truncated(xex.begin(), xex.begin() + 0x20);
+  for (const std::vector<rex::u8>& damaged : {undecodable, truncated}) {
+    const RunFolder files;
+    files.Write("game.xex", damaged);
+    for (const char* file : {static_cast<const char*>(nullptr), "game.xex"}) {
+      const RunResult run = files.Run(ShaderRunMode::kInfo, "", file);
+      INFO(run.text);
+      CHECK_FALSE(run.result);
+      CHECK(Mentions(run.text, "failed game.xex: "));
+    }
+  }
+}
+
+REX_TEST_CASE("A disasm run of a XEX writes a file for each shader into a folder",
+              "[rexglue][shadergen]") {
+  XEXModules modules;
+  REQUIRE(modules.tools.Start());
+  const std::vector<rex::u8> tap = BuildShader(MakeTapProgram(), MakeShadowFixture());
+  const std::vector<rex::u8> add = BuildShader(MakeAddProgram(), MakeShadowFixture());
+  std::vector<rex::u8> image = MakeImage();
+  Place(image, 0x100, tap);
+  Place(image, 0x400, add);
+  const RunFolder files;
+  files.Write("game.xex", PackXEX(image));
+
+  const RunResult run = files.Run(ShaderRunMode::kDisasm, "", "game.xex");
+  INFO(run.text);
+  CHECK(run.result);
+  CHECK(Mentions(rex::test::ReadText(files.GetOutput() / (FormatHash(HashShader(tap)) + ".txt")),
+                 "tfetch2D r1"));
+  CHECK(fs::exists(files.GetOutput() / (FormatHash(HashShader(add)) + ".txt")));
 }

@@ -13,10 +13,10 @@ rexglue [global options] <command> [options]
 | [`init module`](#init-module) | Adds a DLL module to a project. |
 | [`init achievements`](#init-achievements) | Writes the achievements of a XEX to a TOML file. |
 | [`list shim`](#list-shim) | Lists the routines that the `[shim]` table accepts. |
-| [`shadergen info`](#shadergen-info) | Prints what compiled shader files hold and what their microcode uses. |
-| [`shadergen disasm`](#shadergen-disasm) | Prints the microcode disassembly of compiled shader files. |
-| [`shadergen hlsl`](#shadergen-hlsl) | Translates compiled shader files to HLSL. |
-| [`shadergen build`](#shadergen-build) | Translates compiled shader files to HLSL and compiles them with DXC. |
+| [`shadergen info`](#shadergen-info) | Prints what compiled shaders hold and what their microcode uses. |
+| [`shadergen disasm`](#shadergen-disasm) | Prints the microcode disassembly of compiled shaders. |
+| [`shadergen hlsl`](#shadergen-hlsl) | Translates compiled shaders to HLSL. |
+| [`shadergen build`](#shadergen-build) | Translates compiled shaders to HLSL and compiles them with DXC. |
 | [`shadergen layout`](#shadergen-layout) | Writes a commented shader layout file that holds every key at its reference value. |
 | [`vfs dump`](#vfs-dump) | Extracts a container file to a folder. |
 | [`recompile-tests`](../contributing.md#recompile-tests) | Writes recompiler tests from PowerPC test programs. Used only to develop the SDK. |
@@ -274,7 +274,7 @@ rexglue list shim [--group NAME] [--json]
 
 ## `shadergen info`
 
-Reads compiled Xbox 360 shader files and prints what each one holds. A compiled shader file is a container that carries the microcode, a constant table, literal definitions and the vertex and interpolator lists.
+Reads compiled Xbox 360 shaders and prints what each one holds. A compiled shader is a container that carries the microcode, a constant table, literal definitions and the vertex and interpolator lists.
 
 ```
 rexglue shadergen info <path>
@@ -282,7 +282,7 @@ rexglue shadergen info <path>
 
 | Argument | Meaning |
 |---|---|
-| `path` | Points to a shader file, or to a folder that is searched recursively. |
+| `path` | Points to a file that holds compiled shaders, or to a folder that is searched recursively. See [Shader Input](#shader-input). |
 
 For each shader the command prints the hash, the type (vertex or pixel) and the container tables. It then prints what the analysis of the microcode found:
 
@@ -301,13 +301,30 @@ The layout of the bool literal list is not verified, so the command prints only 
 
 The hash is the XXH3 64 hash of the container bytes, from the first byte for the virtual size plus the physical size from the header. A project computes the same hash with [`GetShaderHash`](#shader-cache).
 
-Files in a folder that are not shader containers are skipped and counted. After a folder the command prints a summary with the number of shaders, the number that use each feature above, and the totals of the two cross checks. Files are read in path order and the output has a fixed order, so two runs can be compared with a diff.
+After a folder or a file with several shaders the command prints a summary with the number of shaders, the number that use each feature above, and the totals of the two cross checks. Files are read in path order and the output has a fixed order, so two runs can be compared with a diff.
 
-A file that cannot be parsed is reported with its path and the error, and the run continues. The exit code is nonzero when any file failed.
+A file that cannot be read is reported with its path and the error, and the run continues. The exit code is nonzero when any file failed.
+
+### Shader Input
+
+The commands that read shaders, and the [`[shaders]`](manifest.md#shaders) section of the manifest, search every input file for compiled shaders. A file can hold one shader or many, such as a file with a single shader, an archive of the game or a XEX file. All of them follow the same rules.
+
+- The search finds a shader that is stored whole and uncompressed at a multiple of 4 bytes. Extract the shaders of a compressed archive to files first.
+- A XEX file is decrypted and unpacked before the search. It is recognized by its content, with any file extension. A XEX file that cannot be decoded is an error. A XEX patch holds no image and no shaders.
+- A file that holds no shader is skipped and counted in a folder, and is an error as the `path`.
+- A place that starts as a compiled shader does and cannot be read as one gives a warning.
+
+For a file with several shaders the command prints a line with their number:
+
+```
+shaders.pkg: 12 shaders
+```
+
+In the output, a shader that starts its file and is the only one in it has the name of the file. Any other shader has the name of the file and its position, such as `shaders.pkg@0x000000A8`. The position in a XEX file is the guest address, such as `default.xex@0x82001000`.
 
 ## `shadergen disasm`
 
-Prints the microcode disassembly of compiled shader files.
+Prints the microcode disassembly of compiled shaders.
 
 ```
 rexglue shadergen disasm <path> [--output PATH]
@@ -315,14 +332,14 @@ rexglue shadergen disasm <path> [--output PATH]
 
 | Argument | Meaning |
 |---|---|
-| `path` | Points to a shader file, or to a folder that is searched recursively. |
-| `--output PATH` | Writes the disassembly to this file for one shader, or to this folder for a folder, with one text file per shader named by its hash. Without it the disassembly goes to the terminal. |
+| `path` | Points to a file that holds compiled shaders, or to a folder that is searched recursively. See [Shader Input](#shader-input). |
+| `--output PATH` | For a file with one shader, writes the disassembly to this file. For a file with several shaders or a folder, writes one text file per shader, named by its hash, to this folder. Without it the disassembly goes to the terminal. |
 
-Files that are not shader containers are skipped, and parse failures are reported as for `shadergen info`.
+A file that cannot be read is reported as for `shadergen info`.
 
 ## `shadergen hlsl`
 
-Translates compiled shader files to HLSL text that DXC builds for Direct3D 12 and for Vulkan.
+Translates compiled shaders to HLSL text that DXC builds for Direct3D 12 and for Vulkan.
 
 ```
 rexglue shadergen hlsl <path> --output FOLDER [--layout FILE]
@@ -330,19 +347,19 @@ rexglue shadergen hlsl <path> --output FOLDER [--layout FILE]
 
 | Argument | Meaning |
 |---|---|
-| `path` | Points to a shader file, or to a folder that is searched recursively. |
+| `path` | Points to a file that holds compiled shaders, or to a folder that is searched recursively. See [Shader Input](#shader-input). |
 | `--output FOLDER` | Writes the results to this folder. Required. |
 | `--layout FILE` | Reads the shader binding layout from this TOML file. Without it the command uses the reference layout. See [Shader Binding Layout](shader-layout.md). |
 
-The command writes one `.hlsl` file per shader, named by its hash, and beside them the [files of the reference header](shader-layout.md#names-the-header-provides) and the [shared constants](shader-layout.md#shared-constants) file `shared_constants.hlsli`. Each `.hlsl` file includes the header that the `header` key of the layout names, or the arithmetic file of the reference header when it needs no more. Files that are not shader containers are skipped.
+The command writes one `.hlsl` file per shader, named by its hash, and beside them the [files of the reference header](shader-layout.md#names-the-header-provides) and the [shared constants](shader-layout.md#shared-constants) file `shared_constants.hlsli`. Each `.hlsl` file includes the header that the `header` key of the layout names, or the arithmetic file of the reference header when it needs no more.
 
-A shader that uses a feature the back end does not translate is refused, and the command prints one line with the hash, the path and the feature. A folder can hold one shader in several files. The command translates and writes a shader once for each hash, and the files that repeat it are skipped. When two files have the same hash and a different content, the command names both files and fails. After the run the command prints a summary with the number of files read, the number of files that repeat a shader, the number of distinct shaders written, the number refused and a count for each feature. The exit code is nonzero when a shader is refused or a file cannot be parsed or written.
+A shader that uses a feature the back end does not translate is refused. The command prints a warning with the hash, the place and the feature, and goes on without the shader. See [What the Back End Does Not Translate](shader-layout.md#what-the-back-end-does-not-translate). A run can find the same shader in several places. The command translates and writes a shader once for each hash and skips the repeats. When two shaders have the same hash and a different content, the command names both and fails. After the run the command prints a summary with the number of shaders read, the number of repeated shaders, the number of distinct shaders written, the number refused and a count for each feature. The exit code is nonzero when a file cannot be read or written.
 
 The summary has one line for each rule of the layout with the number of shaders it applied to and the number of rewrites it made. A rule that matched nothing is marked `unused`. A [texture class](shader-layout.md#texture-classes) has a line of the same form, with a line below it for the fetches that have no function for the class and one for the fetches past the limit. A rule that fails a check makes the exit code nonzero. See [Rule Checks](shader-layout.md#rule-checks).
 
 ## `shadergen build`
 
-Translates compiled shader files to HLSL as `shadergen hlsl` does, then compiles the HLSL with DXC.
+Translates compiled shaders to HLSL as `shadergen hlsl` does, then compiles the HLSL with DXC.
 
 ```
 rexglue shadergen build <path> --output FOLDER [--layout FILE] [--include-directory DIR]... [--target TARGET]... [--dxc-directory DIR] [--emit-hlsl FOLDER]
@@ -350,7 +367,7 @@ rexglue shadergen build <path> --output FOLDER [--layout FILE] [--include-direct
 
 | Argument | Meaning |
 |---|---|
-| `path` | Points to a shader file, or to a folder that is searched recursively. |
+| `path` | Points to a file that holds compiled shaders, or to a folder that is searched recursively. See [Shader Input](#shader-input). |
 | `--output FOLDER` | Receives `shader_cache.cpp`, the C++ file of the [shader cache](#shader-cache), its two binary files and `shared_constants.h`, the C++ header of the [shared constants](shader-layout.md#shared-constants). Required. |
 | `--layout FILE` | Reads the shader binding layout from this TOML file. Without it the command uses the reference layout. The `[compile]` tables of the layout set the profiles and the DXC arguments. See [Compile](shader-layout.md#compile). |
 | `--include-directory DIR` | A folder DXC searches for `#include` files. Repeat the option for more folders. |
@@ -364,7 +381,7 @@ The command runs the `dxc` executable as a separate process, as many at a time a
 
 Each process gets the translated HLSL as a file in a temporary folder inside the output folder, and the command removes the folder at the end. The object comes back through `-Fo`. DXC writes only the list of included files when it is given `-MF`, so each shader and target runs `dxc` twice, one after the other, once for the object and once for the list. A process that crashes, runs longer than ten minutes or exits with an error fails that shader, and the message names the hash, the target and the exit status or the output of `dxc`.
 
-The command prints the text of `dxc --version`, the path of the `dxc` that ran, the targets, the number of shaders compiled and the hash and stage of each shader. The cache holds one entry for each hash, and the summary counts the files read and the distinct shaders separately. A shader that DXC refuses is reported with its hash, the target and the diagnostics of DXC, and the command goes on with the others. The exit code is nonzero when a shader is refused by the translation or by DXC.
+The command prints the text of `dxc --version`, the path of the `dxc` that ran, the targets, the number of shaders compiled and the hash and stage of each shader. The cache holds one entry for each hash, and the summary counts the shaders read and the distinct shaders separately. A shader that DXC refuses is reported with its hash, the target and the diagnostics of DXC, and the command goes on with the others. The exit code is nonzero when DXC refuses a shader. The cache has no entry for a shader that the translation refuses.
 
 ### Shader Cache
 

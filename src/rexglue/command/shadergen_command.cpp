@@ -8,6 +8,7 @@
 
 #include <CLI/CLI.hpp>
 
+#include "codegen/tool_runtime.h"
 #include "shadergen/shadergen_layout.h"
 #include "shadergen/shadergen_run.h"
 
@@ -22,6 +23,13 @@ struct LayoutOptions {
 
 void Print(std::string_view text) {
   std::fwrite(text.data(), 1, text.size(), stdout);
+}
+
+/** Runs a verb with the modules started, which reading a XEX needs. */
+rex::Result<void> RunWithModules(rex::codegen::ToolApp& tools, ShaderRunMode mode,
+                                 const ShaderRunOptions& options) {
+  REX_TRY_VOID(tools.Start());
+  return RunShadergen(mode, options, Print);
 }
 
 }  // namespace
@@ -40,42 +48,49 @@ rex::Result<void> BuildShaderCache(const ShaderBuildJob& job, ShaderBuildReport&
 }
 
 void RegisterShadergen(CLI::App& parent, const CLIContext& ctx, DeferredAction& pending) {
-  (void)ctx;
   auto* shadergen =
-      parent.add_subcommand("shadergen", "Inspect and translate compiled shader files")
-          ->fallthrough();
+      parent.add_subcommand("shadergen", "Inspect and translate compiled shaders")->fallthrough();
   shadergen->require_subcommand(1);
 
   auto info_options = std::make_shared<ShaderRunOptions>();
-  auto* info = shadergen
-                   ->add_subcommand("info",
-                                    "Print what the compiled shaders in a file or folder "
-                                    "hold and what their microcode uses")
-                   ->fallthrough();
-  info->add_option("path", info_options->path, "A shader file or a folder searched recursively")
+  auto* info =
+      shadergen
+          ->add_subcommand("info",
+                           "Print what the compiled shaders in a file or a folder hold and what "
+                           "their microcode uses")
+          ->fallthrough();
+  info->add_option(
+          "path", info_options->path,
+          "A file that holds compiled shaders, or a folder searched recursively for such files")
       ->required()
       ->check(CLI::ExistingPath);
-  info->callback([info_options, &pending]() {
-    pending = [info_options]() { return RunShadergen(ShaderRunMode::kInfo, *info_options, Print); };
+  info->callback([info_options, &pending, tools = ctx.tools]() {
+    pending = [info_options, tools]() {
+      return RunWithModules(*tools, ShaderRunMode::kInfo, *info_options);
+    };
   });
 
   auto disasm_options = std::make_shared<ShaderRunOptions>();
   auto* disasm = shadergen
                      ->add_subcommand("disasm",
                                       "Print the microcode disassembly of the compiled shaders in "
-                                      "a file or folder")
+                                      "a file or a folder")
                      ->fallthrough();
-  disasm->add_option("path", disasm_options->path, "A shader file or a folder searched recursively")
+  disasm
+      ->add_option(
+          "path", disasm_options->path,
+          "A file that holds compiled shaders, or a folder searched recursively for such files")
       ->required()
       ->check(CLI::ExistingPath);
   disasm
-      ->add_option("--output", disasm_options->output,
-                   "Write the disassembly here. A file receives one shader and a folder receives "
-                   "one text file per shader named by hash")
+      ->add_option(
+          "--output", disasm_options->output,
+          "Write the disassembly here. For a file with one shader it is one file. Otherwise it "
+          "is a folder with one text file per shader named by hash")
       ->type_name("PATH");
-  disasm->callback([disasm_options, &pending]() {
-    pending = [disasm_options]() {
-      return RunShadergen(ShaderRunMode::kDisasm, *disasm_options, Print);
+  disasm->callback([disasm_options, &pending, tools = ctx.tools]() {
+    pending = [disasm_options, tools]() {
+      return RunWithModules(*tools, ShaderRunMode::kDisasm, *disasm_options);
     };
   });
 
@@ -101,9 +116,11 @@ void RegisterShadergen(CLI::App& parent, const CLIContext& ctx, DeferredAction& 
   auto hlsl_options = std::make_shared<ShaderRunOptions>();
   auto* hlsl =
       shadergen
-          ->add_subcommand("hlsl", "Translate the compiled shaders in a file or folder to HLSL")
+          ->add_subcommand("hlsl", "Translate the compiled shaders in a file or a folder to HLSL")
           ->fallthrough();
-  hlsl->add_option("path", hlsl_options->path, "A shader file or a folder searched recursively")
+  hlsl->add_option(
+          "path", hlsl_options->path,
+          "A file that holds compiled shaders, or a folder searched recursively for such files")
       ->required()
       ->check(CLI::ExistingPath);
   hlsl->add_option("--output", hlsl_options->output,
@@ -116,18 +133,23 @@ void RegisterShadergen(CLI::App& parent, const CLIContext& ctx, DeferredAction& 
                    "reference layout is used")
       ->check(CLI::ExistingFile)
       ->type_name("FILE");
-  hlsl->callback([hlsl_options, &pending]() {
-    pending = [hlsl_options]() { return RunShadergen(ShaderRunMode::kHLSL, *hlsl_options, Print); };
+  hlsl->callback([hlsl_options, &pending, tools = ctx.tools]() {
+    pending = [hlsl_options, tools]() {
+      return RunWithModules(*tools, ShaderRunMode::kHLSL, *hlsl_options);
+    };
   });
 
   auto build_options = std::make_shared<ShaderRunOptions>();
   auto* build =
       shadergen
           ->add_subcommand("build",
-                           "Translate the compiled shaders in a file or folder to HLSL and compile "
-                           "them with DXC")
+                           "Translate the compiled shaders in a file or a folder to HLSL and "
+                           "compile them with DXC")
           ->fallthrough();
-  build->add_option("path", build_options->path, "A shader file or a folder searched recursively")
+  build
+      ->add_option(
+          "path", build_options->path,
+          "A file that holds compiled shaders, or a folder searched recursively for such files")
       ->required()
       ->check(CLI::ExistingPath);
   build
@@ -160,9 +182,9 @@ void RegisterShadergen(CLI::App& parent, const CLIContext& ctx, DeferredAction& 
       ->add_option("--dxc-directory", build_options->dxc_directory,
                    "The folder searched first for the dxc executable")
       ->type_name("DIR");
-  build->callback([build_options, &pending]() {
-    pending = [build_options]() {
-      return RunShadergen(ShaderRunMode::kBuild, *build_options, Print);
+  build->callback([build_options, &pending, tools = ctx.tools]() {
+    pending = [build_options, tools]() {
+      return RunWithModules(*tools, ShaderRunMode::kBuild, *build_options);
     };
   });
 }

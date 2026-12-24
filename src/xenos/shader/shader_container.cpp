@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstring>
 #include <format>
+#include <limits>
 #include <string>
 
 #include <rex/hash.h>
@@ -116,7 +117,8 @@ Result<u64> ShaderContainer::GetDeclaredSize(std::span<const u8> bytes) {
   const u64 virtual_size = header_reader.ReadU32(4);
   const u64 physical_size = header_reader.ReadU32(8);
   const u64 data_size = virtual_size + physical_size;
-  if (data_size < kHeaderSize || data_size > bytes.size()) {
+  if (data_size < kHeaderSize || data_size > bytes.size() ||
+      data_size > std::numeric_limits<u32>::max()) {
     return Err<u64>(MakeError(
         std::format("the virtual size {} and physical size {} do not fit the {} data bytes",
                     virtual_size, physical_size, bytes.size())));

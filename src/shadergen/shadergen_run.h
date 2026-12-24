@@ -36,7 +36,7 @@ enum class ShaderRunMode : rex::u8 {
 
 /** The paths and settings of one run. */
 struct ShaderRunOptions {
-  /** A shader file or a folder searched recursively. */
+  /** A file that holds shaders, or a folder searched recursively for such files. */
   std::string path;
   /** The disassembly target for kDisasm, the HLSL folder for kHLSL, the cache folder for kBuild. */
   std::string output;
@@ -61,8 +61,9 @@ using ShaderRunPrinter = std::function<void(std::string_view text)>;
  * @param print Receives the text the run prints.
  * @param build_report Receives the version of DXC and the files it included during kBuild. May be
  * null.
- * @return An error when a file fails, a shader is refused or fails to compile, or a file cannot be
- * written.
+ * @return An error when a file fails, a file at `options.path` holds no shader, a rule of the
+ * layout fails its check, a shader fails to compile, or a file cannot be written. A shader that the
+ * translator refuses is a warning.
  */
 [[nodiscard]] rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& options,
                                              const ShaderRunPrinter& print,

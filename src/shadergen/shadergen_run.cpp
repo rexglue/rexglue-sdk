@@ -14,6 +14,10 @@
 #include <utility>
 #include <vector>
 
+#include <rex/filesystem/file_system_factory.h>
+#include <rex/filesystem/xex.h>
+#include <rex/kernel/types/xex.h>
+#include <rex/memory/endian.h>
 #include <rex/string/text.h>
 
 #include "shadergen/hlsl_translator.h"
@@ -481,6 +485,138 @@ struct Summary {
   return static_cast<bool>(in) || size == 0;
 }
 
+/** True when the bytes start with the magic of an XEX1 or XEX2 file. */
+bool HasXEXMagic(std::span<const u8> bytes) {
+  if (bytes.size() < 4) {
+    return false;
+  }
+  const std::string_view magic(reinterpret_cast<const char*>(bytes.data()), 4);
+  return magic == "XEX1" || magic == "XEX2";
+}
+
+/** The largest XEX image a run decodes, the size of the guest address range that holds images. */
+constexpr size_t kMaxXEXImageSize = 0x20000000;
+
+/**
+ * Decodes the image of a XEX that is not a patch, with the size checks of the XEX loader.
+ *
+ * @param xex The parsed XEX.
+ * @param file The whole file the XEX was parsed from.
+ * @return The bytes of the image, or the error of a header or of the decode.
+ */
+[[nodiscard]] rex::Result<std::vector<u8>> DecodeXEXImage(rex::filesystem::IXEXImage& xex,
+                                                          std::span<const u8> file) {
+  const auto* format =
+      xex.GetOptHeader<rex::kernel::XEXOptFileFormatInfo>(rex::kernel::kXEXHeaderFileFormatInfo);
+  if (!format) {
+    return rex::Err<std::vector<u8>>(rex::ErrorCategory::kFormat, "XEX has no file format header");
+  }
+  const size_t image_size = xex.GetImageSize();
+  const size_t decoded_size =
+      static_cast<u16>(format->compression_type) == rex::kernel::kXEXCompressionNone
+          ? file.size() - xex.GetHeaderBytes().size()
+          : image_size;
+  if (image_size > kMaxXEXImageSize || decoded_size > kMaxXEXImageSize) {
+    return rex::Err<std::vector<u8>>(
+        rex::ErrorCategory::kFormat,
+        std::format("the XEX image of {} bytes is too large", std::max(image_size, decoded_size)));
+  }
+  std::vector<u8> image(decoded_size);
+  if (auto decoded = xex.Decode(file, image); !decoded) {
+    return rex::Err<std::vector<u8>>(decoded.error());
+  }
+  image.resize(std::min(decoded_size, image_size));
+  return image;
+}
+
+/** The data of an input file that a run searches for shaders. */
+struct ShaderData {
+  std::vector<u8> bytes;
+  /** The address of the first byte, 0 for a file that is not a XEX. */
+  u32 base = 0;
+};
+
+/**
+ * Reads an input file. The data of a XEX is its decoded image, and a XEX patch has none.
+ *
+ * @param path The file to read.
+ * @return The data, or the reason the file cannot be read.
+ */
+[[nodiscard]] rex::Result<ShaderData> ReadShaderData(const fs::path& path) {
+  ShaderData data;
+  if (!ReadFileBytes(path, data.bytes)) {
+    return rex::Err<ShaderData>(rex::ErrorCategory::kIO, "the file cannot be read");
+  }
+  if (!HasXEXMagic(data.bytes)) {
+    return data;
+  }
+  rex::filesystem::IFileSystemFactory* factory = REX_FILES();
+  if (!factory) {
+    return rex::Err<ShaderData>(rex::ErrorCategory::kModule,
+                                "the file system module is not running");
+  }
+  auto xex = factory->ParseXEX(data.bytes);
+  if (!xex) {
+    return rex::Err<ShaderData>(xex.error());
+  }
+  if ((*xex)->IsPatch()) {
+    return ShaderData{};
+  }
+  auto image = DecodeXEXImage(**xex, data.bytes);
+  if (!image) {
+    return rex::Err<ShaderData>(image.error());
+  }
+  const u32 base = (*xex)
+                       ->GetOptHeaderValue(rex::kernel::kXEXHeaderImageBaseAddress)
+                       .value_or((*xex)->GetSecurity().load_address);
+  return ShaderData{std::move(*image), base};
+}
+
+/** A shader container in the data of an input file. */
+struct FoundShader {
+  size_t offset = 0;
+  /** Views the data the shader was found in. */
+  ShaderContainer container;
+};
+
+/** A place that holds the container magic and no shader. */
+struct RejectedPlace {
+  size_t offset = 0;
+  std::string reason;
+};
+
+/**
+ * Finds the shader containers in the data of a file at 4 byte alignment.
+ *
+ * @param bytes The data to search.
+ * @param rejected Receives the places that hold the container magic and no shader.
+ * @return The shaders in the order of the data.
+ */
+std::vector<FoundShader> FindShaders(std::span<const u8> bytes,
+                                     std::vector<RejectedPlace>& rejected) {
+  constexpr size_t kShaderOffsetAt = 0x18;
+  std::vector<FoundShader> shaders;
+  size_t offset = 0;
+  while (offset + sizeof(u32) <= bytes.size()) {
+    const std::span<const u8> rest = bytes.subspan(offset);
+    if (!ShaderContainer::HasContainerFlags(rest)) {
+      offset += 4;
+      continue;
+    }
+    auto parsed = ShaderContainer::Parse(rest);
+    if (!parsed || parsed->GetMicrocode().empty() ||
+        rex::memory::load_and_swap<u32>(rest.data() + kShaderOffsetAt) == 0) {
+      rejected.push_back({offset, parsed ? "it holds no microcode" : parsed.error().message});
+      offset += 4;
+      continue;
+    }
+    const size_t size = (size_t{parsed->GetSize()} + 3) & ~size_t{3};
+    shaders.push_back({offset, std::move(*parsed)});
+    offset += size;
+  }
+  return shaders;
+}
+
 [[nodiscard]] bool WriteTextFile(const fs::path& path, const std::string& text) {
   std::ofstream out(path, std::ios::binary);
   out.write(text.data(), static_cast<std::streamsize>(text.size()));
@@ -557,9 +693,9 @@ struct RuleCount {
 
 /** What the hlsl verb wrote and what it refused. */
 struct HLSLSummary {
-  /** The shader files parsed, with the repeats of a shader counted. */
+  /** The shaders parsed, with the repeats of a shader counted. */
   u32 read = 0;
-  /** The parsed files that hold a shader an earlier file held. */
+  /** The parsed shaders that an earlier one of the run held. */
   u32 repeated = 0;
   /** The distinct shaders written. */
   u32 written = 0;
@@ -634,14 +770,14 @@ u32 GetElementKey(ShaderUsage usage, u32 usage_index) {
  *
  * @param summary The shaders the run parsed.
  * @param layout The layout of the run.
- * @param is_folder True when the run reads a folder. Only such a run checks that a file of the run
- * holds the shader of each override and that a shader fetches each entry of a declared
- * `vertex_input` table.
+ * @param is_whole_run True when the run reads a folder or a file with several shaders. Only such a
+ * run checks that the run holds the shader of each override and that a shader fetches each entry of
+ * a declared `vertex_input` table.
  * @return Lines of an error, one for each problem.
  */
 std::vector<std::string> GetVertexInputErrors(const HLSLSummary& summary,
                                               const rex::xenos::ShaderBindingLayout& layout,
-                                              bool is_folder) {
+                                              bool is_whole_run) {
   std::vector<std::string> lines;
   const auto name = [](const rex::xenos::VertexInputBinding& input) {
     return std::format("{}{}", GetUsageName(input.usage), input.usage_index);
@@ -651,7 +787,7 @@ std::vector<std::string> GetVertexInputErrors(const HLSLSummary& summary,
     const std::string position = std::format("[[vertex_input_override]] number {}", i + 1);
     const auto shader = summary.vertex_elements.find(entry.shader_hash);
     if (shader == summary.vertex_elements.end()) {
-      if (!is_folder) {
+      if (!is_whole_run) {
         continue;
       }
       lines.push_back(std::format("{}: the shader {} is in no file of the run", position,
@@ -665,7 +801,7 @@ std::vector<std::string> GetVertexInputErrors(const HLSLSummary& summary,
       }
     }
   }
-  if (is_folder && layout.declares_vertex_inputs) {
+  if (is_whole_run && layout.declares_vertex_inputs) {
     for (size_t i = 0; i < layout.vertex_inputs.size(); ++i) {
       const rex::xenos::VertexInputBinding& input = layout.vertex_inputs[i];
       const u32 key = GetElementKey(input.usage, input.usage_index);
@@ -702,8 +838,8 @@ void PrintRuleCount(std::string& text, const RuleCount& rule) {
 
 void PrintHLSLSummary(const HLSLSummary& summary, const ShaderRunPrinter& print) {
   std::string text = "summary:\n";
-  text += std::format("  files read: {}\n", summary.read);
-  text += std::format("  files repeating a shader: {}\n", summary.repeated);
+  text += std::format("  shaders read: {}\n", summary.read);
+  text += std::format("  repeated shaders: {}\n", summary.repeated);
   text += std::format("  shaders written: {}\n", summary.written);
   text += std::format("  shaders refused: {}\n", summary.refused);
   for (const auto& [feature, count] : summary.refusals) {
@@ -730,6 +866,7 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
                                const ShaderRunPrinter& print, ShaderBuildReport* build_report) {
   const fs::path root(options.path);
   const bool is_folder = fs::is_directory(root);
+  bool is_whole_run = is_folder;
 
   std::vector<fs::path> files;
   if (is_folder) {
@@ -749,10 +886,6 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
   const fs::path hlsl_folder =
       mode == ShaderRunMode::kHLSL ? fs::path(options.output) : fs::path(options.emit_hlsl);
   const fs::path output(options.output);
-  if (mode == ShaderRunMode::kDisasm && !options.output.empty()) {
-    std::error_code error;
-    fs::create_directories(is_folder ? output : output.parent_path(), error);
-  }
 
   rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
   HLSLSummary hlsl_summary;
@@ -850,31 +983,7 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
 
   Summary summary;
   ShaderInputs inputs;
-  for (const fs::path& file : files) {
-    const std::string display =
-        is_folder ? fs::relative(file, root).generic_string() : file.filename().generic_string();
-    std::vector<u8> bytes;
-    if (!ReadFileBytes(file, bytes)) {
-      print(std::format("failed {}: the file cannot be read\n", display));
-      ++summary.failed;
-      continue;
-    }
-    if (!ShaderContainer::HasContainerFlags(bytes)) {
-      if (is_folder) {
-        ++summary.skipped;
-      } else {
-        print(std::format("failed {}: the file is not a shader container\n", display));
-        ++summary.failed;
-      }
-      continue;
-    }
-    auto parsed = ShaderContainer::Parse(bytes);
-    if (!parsed) {
-      print(std::format("failed {}: {}\n", display, parsed.error().message));
-      ++summary.failed;
-      continue;
-    }
-    const ShaderContainer& container = *parsed;
+  const auto run_shader = [&](const ShaderContainer& container, const std::string& display) {
     const std::string hash = FormatHash(container.GetHash());
     const std::string label = GetShaderLabel(layout, container.GetHash());
     if (translates) {
@@ -891,14 +1000,14 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
       if (!added) {
         print(std::format("failed {}: {}\n", display, added.error().message));
         ++summary.failed;
-        continue;
+        return;
       }
       if (!*added) {
         ++hlsl_summary.repeated;
-        continue;
+        return;
       }
       if (!text) {
-        print(std::format("refused {} {}: {}\n", hash, display, text.error().message));
+        print(std::format("warning: refused {} {}: {}\n", hash, display, text.error().message));
         ++hlsl_summary.refused;
         ++hlsl_summary.refusals[text.error().message];
       } else if (writes_hlsl && !WriteTextFile(hlsl_folder / (hash + ".hlsl"), *text)) {
@@ -967,7 +1076,7 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
           }
         }
       }
-      continue;
+      return;
     }
     const Analysis analysis = Analyze(container);
 
@@ -990,16 +1099,55 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
     } else if (options.output.empty()) {
       print(std::format("// shader {} {}\n{}\n", hash, display, analysis.disassembly));
     } else {
-      const fs::path target = is_folder ? output / (hash + ".txt") : output;
+      const fs::path target = is_whole_run ? output / (hash + ".txt") : output;
+      std::error_code error;
+      fs::create_directories(target.parent_path(), error);
       if (!WriteTextFile(target, analysis.disassembly)) {
         print(std::format("failed {}: the disassembly cannot be written to {}\n", display,
                           target.generic_string()));
         ++summary.failed;
       }
     }
+  };
+
+  for (const fs::path& file : files) {
+    const std::string display =
+        is_folder ? fs::relative(file, root).generic_string() : file.filename().generic_string();
+    const auto data = ReadShaderData(file);
+    if (!data) {
+      print(std::format("failed {}: {}\n", display, data.error().message));
+      ++summary.failed;
+      continue;
+    }
+    const auto get_place = [&](size_t offset) {
+      return std::format("{}@0x{:08X}", display, data->base + offset);
+    };
+    std::vector<RejectedPlace> rejected;
+    const std::vector<FoundShader> shaders = FindShaders(data->bytes, rejected);
+    for (const RejectedPlace& place : rejected) {
+      print(std::format("warning: {} starts as a shader does and cannot be read: {}\n",
+                        get_place(place.offset), place.reason));
+    }
+    if (shaders.empty()) {
+      if (is_folder) {
+        ++summary.skipped;
+      } else {
+        print(std::format("failed {}: the file holds no shader\n", display));
+        ++summary.failed;
+      }
+      continue;
+    }
+    if (shaders.size() > 1) {
+      is_whole_run = true;
+      print(std::format("{}: {} shaders\n", display, shaders.size()));
+    }
+    const bool is_shader_file = shaders.size() == 1 && shaders.front().offset == 0;
+    for (const FoundShader& shader : shaders) {
+      run_shader(shader.container, is_shader_file ? display : get_place(shader.offset));
+    }
   }
 
-  if (mode == ShaderRunMode::kInfo && is_folder) {
+  if (mode == ShaderRunMode::kInfo && is_whole_run) {
     PrintSummary(summary, print);
   }
   if (translates) {
@@ -1011,11 +1159,11 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
     const auto append = [&problems](const std::vector<std::string>& lines) {
       problems.insert(problems.end(), lines.begin(), lines.end());
     };
-    if (is_folder) {
+    if (is_whole_run) {
       append(hlsl_summary.GetUnknownShaders(layout));
       append(hlsl_summary.GetUnusedRules());
     }
-    append(GetVertexInputErrors(hlsl_summary, layout, is_folder));
+    append(GetVertexInputErrors(hlsl_summary, layout, is_whole_run));
     if (!problems.empty()) {
       std::string text;
       for (const std::string& line : problems) {
@@ -1024,10 +1172,9 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
       print(text);
     }
   }
-  if (summary.failed || hlsl_summary.refused) {
+  if (summary.failed) {
     return rex::Err<void>(rex::ErrorCategory::kFormat,
-                          std::format("{} of {} files failed or were refused",
-                                      summary.failed + hlsl_summary.refused, files.size()));
+                          std::format("{} files or shaders failed", summary.failed));
   }
   if (!problems.empty()) {
     return rex::Err<void>(rex::ErrorCategory::kConfig,

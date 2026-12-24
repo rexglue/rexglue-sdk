@@ -117,7 +117,7 @@ dxc_directory = ""
 
 | Key | Type | Meaning |
 |---|---|---|
-| `input` | string | Required. A shader file, or a folder searched recursively for shader files. Files that are not shaders are skipped. |
+| `input` | string | Required. A file that holds compiled shaders, such as an archive of the game or its XEX file, or a folder searched recursively. See [Shader Input](cli.md#shader-input). |
 | `out_directory_path` | string | Required. The folder that receives the [shader cache](cli.md#shader-cache) files, the C++ header of the [shared constants](shader-layout.md#shared-constants) and `shader_cache.stamp`. |
 | `layout` | string | The [shader binding layout](shader-layout.md) file. Without it the reference layout is used. |
 | `include_directories` | array of strings | The folders DXC searches for `#include` files. |
@@ -126,9 +126,9 @@ dxc_directory = ""
 
 An unknown key fails the load, and the error lists the allowed keys.
 
-Codegen builds the shaders before it analyzes the binaries, with the same translation, rule checks and summary as [`shadergen build`](cli.md#shadergen-build). A shader that is refused or fails to compile fails the run. The build is skipped when nothing changed since the last run. The stamp in `shader_cache.stamp` covers:
+Codegen builds the shaders before it analyzes the binaries, with the same translation, rule checks and summary as [`shadergen build`](cli.md#shadergen-build). A shader that the translation refuses gives a warning and is not in the cache. A shader that fails to compile fails the run. The build is skipped when nothing changed since the last run. The stamp in `shader_cache.stamp` covers:
 
-- the contents of the shader files, the layout and every file DXC included
+- the contents of the input files, the layout and every file DXC included
 - the targets and the include folders
 - the version of the tool and the format of the cache files
 - the revision of the translator, which a new SDK raises when the translated shaders change
