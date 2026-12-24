@@ -461,9 +461,10 @@ REX_TEST_CASE("A memexporting shader selects synchronous pipeline creation", "[g
   REQUIRE(export_pixel->GetMemExportEMWritten());
 
   // Either stage exporting creates the pipeline at the draw.
-  CHECK(draw_state::IsAsyncPipelineCreationAllowed(*plain_vertex, plain_pixel.get()));
-  CHECK(draw_state::IsAsyncPipelineCreationAllowed(*plain_vertex, nullptr));
-  CHECK_FALSE(draw_state::IsAsyncPipelineCreationAllowed(*export_vertex, plain_pixel.get()));
-  CHECK_FALSE(draw_state::IsAsyncPipelineCreationAllowed(*export_vertex, nullptr));
-  CHECK_FALSE(draw_state::IsAsyncPipelineCreationAllowed(*plain_vertex, export_pixel.get()));
+  CHECK(draw_state::IsAsyncPipelineCreationAllowed(*plain_vertex, plain_pixel.get(), false));
+  CHECK(draw_state::IsAsyncPipelineCreationAllowed(*plain_vertex, nullptr, false));
+  CHECK_FALSE(draw_state::IsAsyncPipelineCreationAllowed(*export_vertex, plain_pixel.get(), false));
+  CHECK_FALSE(draw_state::IsAsyncPipelineCreationAllowed(*export_vertex, nullptr, false));
+  CHECK_FALSE(draw_state::IsAsyncPipelineCreationAllowed(*plain_vertex, export_pixel.get(), false));
+  CHECK_FALSE(draw_state::IsAsyncPipelineCreationAllowed(*plain_vertex, plain_pixel.get(), true));
 }

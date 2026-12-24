@@ -153,6 +153,16 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
    */
   bool IsRangeValid(const ScopeGuard& lock, u32 start, u32 length) const;
 
+  /**
+   * Returns true when the host copy of a page of the range may differ from guest memory, after a
+   * GPU write or with a command processor store not applied. Also true for a range out of bounds.
+   * Runs on the GPU thread and takes the memory watch lock.
+   *
+   * @param start The first byte of the range.
+   * @param length The range length in bytes.
+   */
+  bool MayRangeDifferFromGuestMemory(u32 start, u32 length) const;
+
  protected:
   SharedMemory(IPhysicalMemory& memory, IPhysicalWriteWatch& watch);
   /** Implementations call it from their initialization. */

@@ -990,9 +990,10 @@ void D3D12RenderTargetCache::BeginSubmission() {
 
 bool D3D12RenderTargetCache::Update(bool is_rasterization_done,
                                     xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-                                    u32 normalized_color_mask, const Shader& vertex_shader) {
+                                    u32 normalized_color_mask, const Shader& vertex_shader,
+                                    const Shader* pixel_shader) {
   if (!RenderTargetCache::Update(is_rasterization_done, normalized_depth_control,
-                                 normalized_color_mask, vertex_shader)) {
+                                 normalized_color_mask, vertex_shader, pixel_shader)) {
     return false;
   }
   switch (GetPath()) {

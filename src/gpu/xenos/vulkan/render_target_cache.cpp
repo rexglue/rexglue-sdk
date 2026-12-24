@@ -165,13 +165,11 @@ const VulkanRenderTargetCache::TransferModeInfo
         {TransferOutput::kDepth, TransferPipelineLayoutIndex::kDepthAndHostDepthBuffer},
 };
 
-VulkanRenderTargetCache::VulkanRenderTargetCache(const xenos::RegisterFile& register_file,
-                                                 const XenosSettings& settings,
-                                                 IPhysicalMemory& memory,
-                                                 u32 draw_resolution_scale_x,
-                                                 u32 draw_resolution_scale_y,
-                                                 VulkanCommandProcessor& command_processor)
-    : RenderTargetCache(register_file, settings, memory, draw_resolution_scale_x,
+VulkanRenderTargetCache::VulkanRenderTargetCache(
+    const xenos::RegisterFile& register_file, const XenosSettings& settings,
+    IPhysicalMemory& memory, const SharedMemory& shared_memory, u32 draw_resolution_scale_x,
+    u32 draw_resolution_scale_y, VulkanCommandProcessor& command_processor)
+    : RenderTargetCache(register_file, settings, memory, shared_memory, draw_resolution_scale_x,
                         draw_resolution_scale_y),
       command_processor_(command_processor) {}
 
@@ -1334,9 +1332,10 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
 
 bool VulkanRenderTargetCache::Update(bool is_rasterization_done,
                                      xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-                                     u32 normalized_color_mask, const Shader& vertex_shader) {
+                                     u32 normalized_color_mask, const Shader& vertex_shader,
+                                     const Shader* pixel_shader) {
   if (!RenderTargetCache::Update(is_rasterization_done, normalized_depth_control,
-                                 normalized_color_mask, vertex_shader)) {
+                                 normalized_color_mask, vertex_shader, pixel_shader)) {
     return false;
   }
 

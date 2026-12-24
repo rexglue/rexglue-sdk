@@ -104,14 +104,18 @@ class VulkanPipelineCache {
 
   bool TranslateShaders(VulkanShader::VulkanTranslation* vertex_shader,
                         VulkanShader::VulkanTranslation* pixel_shader);
-  /** rasterizer_discard_out: the pipeline discards the primitives before rasterization. */
+  /**
+   * rasterizer_discard_out: the pipeline discards the primitives before rasterization.
+   * transfer_skipped: a render target transfer of the draw was skipped, which creates the pipeline
+   * before returning.
+   */
   bool ConfigurePipeline(
       VulkanShader::VulkanTranslation* vertex_shader, VulkanShader::VulkanTranslation* pixel_shader,
       const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
       xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
       VulkanRenderTargetCache::RenderPassKey render_pass_key, VkPipeline& pipeline_out,
-      const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out = nullptr,
-      bool* rasterizer_discard_out = nullptr);
+      const IPipelineLayoutProvider*& pipeline_layout_out, bool transfer_skipped,
+      void** pipeline_handle_out = nullptr, bool* rasterizer_discard_out = nullptr);
   /** Waits until the creation threads have created every queued pipeline. */
   void AwaitPipelineCreation();
   void GetPipelineAndLayoutByHandle(void* handle, VkPipeline& pipeline_out,

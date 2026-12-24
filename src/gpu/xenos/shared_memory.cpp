@@ -341,6 +341,29 @@ bool SharedMemory::IsRangeValid(const ScopeGuard&, u32 start, u32 length) const 
   return true;
 }
 
+bool SharedMemory::MayRangeDifferFromGuestMemory(u32 start, u32 length) const {
+  if (!length) {
+    return false;
+  }
+  if (start >= kBufferSize || length > kBufferSize - start) {
+    return true;
+  }
+  const u32 page_first = start >> page_size_log2_;
+  const u32 page_last = (start + length - 1) >> page_size_log2_;
+  if (std::ranges::any_of(command_processor_writes_, [&](const std::pair<u32, u32>& pages) {
+        return page_first <= pages.second && page_last >= pages.first;
+      })) {
+    return true;
+  }
+  auto lock = AcquireLock();
+  for (u32 page = page_first; page <= page_last; ++page) {
+    if (system_page_flags_valid_and_gpu_written_[page >> 6] & (u64{1} << (page & 63))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool SharedMemory::AreAllPagesValidUnlocked(u32 start, u32 length) {
   u32 page_first = start >> page_size_log2_;
   u32 page_last = (start + length - 1) >> page_size_log2_;

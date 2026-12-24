@@ -841,8 +841,8 @@ bool VulkanPipelineCache::ConfigurePipeline(
     const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
     xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
     VulkanRenderTargetCache::RenderPassKey render_pass_key, VkPipeline& pipeline_out,
-    const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out,
-    bool* rasterizer_discard_out) {
+    const IPipelineLayoutProvider*& pipeline_layout_out, bool transfer_skipped,
+    void** pipeline_handle_out, bool* rasterizer_discard_out) {
   if (!TranslateShaders(vertex_shader, pixel_shader)) {
     return false;
   }
@@ -889,8 +889,16 @@ bool VulkanPipelineCache::ConfigurePipeline(
   }
   const XenosSettings& xenos_settings = command_processor_.GetXenosSettings();
   bool async_allowed = draw_state::IsAsyncPipelineCreationAllowed(
-      vertex_shader->GetShader(), pixel_shader ? &pixel_shader->GetShader() : nullptr);
+      vertex_shader->GetShader(), pixel_shader ? &pixel_shader->GetShader() : nullptr,
+      transfer_skipped);
+  // A pipeline queued before must not skip a draw that needs it now.
+  auto await_if_queued = [&](const Pipeline& queued) {
+    if (!async_allowed && queued.is_placeholder.load(std::memory_order_acquire)) {
+      AwaitPipelineCreation();
+    }
+  };
   if (last_pipeline_ && last_pipeline_->first == description) {
+    await_if_queued(last_pipeline_->second);
     bool last_pending = last_pipeline_->second.is_placeholder.load(std::memory_order_acquire);
     VkPipeline last_pipeline = last_pipeline_->second.pipeline.load(std::memory_order_acquire);
     const IPipelineLayoutProvider* last_pipeline_layout =
@@ -922,6 +930,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
   auto it = pipelines_.find(description);
   if (it != pipelines_.end()) {
     REX_PERF_INC("pipeline_cache_hits");
+    await_if_queued(it->second);
     // A pending pipeline is being created on a creation thread, and its draws are skipped.
     bool pending = it->second.is_placeholder.load(std::memory_order_acquire);
     VkPipeline found_pipeline = it->second.pipeline.load(std::memory_order_acquire);

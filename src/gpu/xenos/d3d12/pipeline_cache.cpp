@@ -992,14 +992,15 @@ bool PipelineCache::ConfigurePipeline(
     xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
     u32 bound_depth_and_color_render_target_bits,
     const u32* bound_depth_and_color_render_target_formats, void** pipeline_handle_out,
-    ID3D12RootSignature** root_signature_out) {
+    ID3D12RootSignature** root_signature_out, bool transfer_skipped) {
   REX_ASSERT(pipeline_handle_out != nullptr);
   REX_ASSERT(root_signature_out != nullptr);
 
   const XenosSettings& xenos_settings = command_processor_.GetXenosSettings();
   // The command processor analyzed the ucode of both shaders for their memexport use.
   bool async_allowed = draw_state::IsAsyncPipelineCreationAllowed(
-      vertex_shader->GetShader(), pixel_shader ? &pixel_shader->GetShader() : nullptr);
+      vertex_shader->GetShader(), pixel_shader ? &pixel_shader->GetShader() : nullptr,
+      transfer_skipped);
   // A draw that cannot be skipped translates its shaders and creates its pipeline now.
   bool use_async = xenos_settings.async_shader_compilation.Get() && !creation_threads_.empty() &&
                    pixel_shader != nullptr && async_allowed;

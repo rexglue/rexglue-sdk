@@ -285,6 +285,61 @@ u32 RenderTargetCache::Transfer::AddRectangle(const Rectangle& rectangle, Rectan
   return rectangle_count;
 }
 
+namespace {
+
+/**
+ * Returns the render targets, bit 0 for depth and stencil and bits 1 and up for color, for which
+ * every pixel the draw covers gets new contents independent of the old ones.
+ */
+u32 GetOverwrittenRenderTargets(const xenos::RegisterFile& regs,
+                                xenos::reg::RB_DEPTHCONTROL depth_control,
+                                u32 normalized_color_mask, const Shader* pixel_shader) {
+  auto viz_query = regs.Get<xenos::reg::PA_SC_VIZ_QUERY>();
+  if (viz_query.viz_query_ena && viz_query.kill_pix_post_hi_z) {
+    return 0;
+  }
+  if (pixel_shader &&
+      (pixel_shader->DoesKillPixels() || pixel_shader->IsDepthWritten() ||
+       draw_state::IsCoverageAlphaDependent(regs.Get<xenos::reg::RB_COLORCONTROL>()))) {
+    return 0;
+  }
+  const bool stencil_always =
+      !depth_control.stencil_enable || depth_control.stencilfunc == xenos::CompareFunction::kAlways;
+  const bool depth_always =
+      !depth_control.z_enable || depth_control.zfunc == xenos::CompareFunction::kAlways;
+  if (!stencil_always || !depth_always) {
+    return 0;
+  }
+
+  u32 overwritten = 0;
+  // Only the front face state applies, as rectangles have no back faces.
+  if (depth_control.z_enable && depth_control.z_write_enable && depth_control.stencil_enable &&
+      (depth_control.stencilzpass == xenos::StencilOp::kReplace ||
+       depth_control.stencilzpass == xenos::StencilOp::kZero) &&
+      regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK)
+              .stencilwritemask == 0xFF) {
+    overwritten |= 1;
+  }
+  for (u32 i = 0; pixel_shader && i < xenos::kMaxColorRenderTargets; ++i) {
+    if (((normalized_color_mask >> (4 * i)) & 0b1111) != 0b1111) {
+      continue;
+    }
+    auto blend =
+        regs.Get<xenos::reg::RB_BLENDCONTROL>(xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[i]);
+    if (blend.color_srcblend == xenos::BlendFactor::kOne &&
+        blend.color_destblend == xenos::BlendFactor::kZero &&
+        blend.color_comb_fcn == xenos::BlendOp::kAdd &&
+        blend.alpha_srcblend == xenos::BlendFactor::kOne &&
+        blend.alpha_destblend == xenos::BlendFactor::kZero &&
+        blend.alpha_comb_fcn == xenos::BlendOp::kAdd) {
+      overwritten |= UINT32_C(1) << (1 + i);
+    }
+  }
+  return overwritten;
+}
+
+}  // namespace
+
 RenderTargetCache::~RenderTargetCache() {
   ShutdownCommon();
 }
@@ -338,9 +393,11 @@ void RenderTargetCache::BeginFrame() {
 
 bool RenderTargetCache::Update(bool is_rasterization_done,
                                xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-                               u32 normalized_color_mask, const Shader& vertex_shader) {
+                               u32 normalized_color_mask, const Shader& vertex_shader,
+                               const Shader* pixel_shader) {
   const xenos::RegisterFile& regs = GetRegisterFile();
   bool interlock_barrier_only = GetPath() == Path::kPixelShaderInterlock;
+  last_update_transfer_skipped_ = false;
 
   auto rb_surface_info = regs.Get<xenos::reg::RB_SURFACE_INFO>();
   xenos::MSAASamples msaa_samples = rb_surface_info.msaa_samples;
@@ -550,11 +607,36 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
 
   // Transfers are assumed to succeed from here on, even if the implementation fails them.
 
+  const u32 overwritten_rts =
+      interlock_barrier_only ? 0
+                             : GetOverwrittenRenderTargets(regs, normalized_depth_control,
+                                                           normalized_color_mask, pixel_shader);
+  std::optional<Transfer::Rectangle> overwritten_area;
+  bool is_area_estimated = false;
+
   for (u32 i = 0; i < edram_bases_sorted_count; ++i) {
     const std::pair<u32, u32>& rt_base_index = edram_bases_sorted[i];
     u32 rt_bit_index = rt_base_index.second;
-    ChangeOwnership(rt_keys[rt_bit_index], 0, rt_lengths_tiles[i],
-                    interlock_barrier_only ? nullptr : &last_update_transfers_[rt_bit_index]);
+    const Transfer::Rectangle* cutout = nullptr;
+    if (((overwritten_rts >> rt_bit_index) & 1) &&
+        WouldOwnershipChangeRequireTransfers(rt_keys[rt_bit_index], 0, rt_lengths_tiles[i])) {
+      if (!is_area_estimated) {
+        is_area_estimated = true;
+        if (const auto covered = draw_extent_estimator_.EstimateCoveredRectangle(
+                vertex_shader, IsDrawResolutionScaled(), shared_memory_)) {
+          overwritten_area = Transfer::Rectangle{.x_pixels = covered->x,
+                                                 .y_pixels = covered->y,
+                                                 .width_pixels = covered->width,
+                                                 .height_pixels = covered->height};
+        }
+      }
+      if (overwritten_area) {
+        cutout = &*overwritten_area;
+      }
+    }
+    last_update_transfer_skipped_ |= ChangeOwnership(
+        rt_keys[rt_bit_index], 0, rt_lengths_tiles[i],
+        interlock_barrier_only ? nullptr : &last_update_transfers_[rt_bit_index], cutout);
   }
 
   if (interlock_barrier_only) {
@@ -1130,17 +1212,18 @@ bool RenderTargetCache::WouldOwnershipChangeRequireTransfers(RenderTargetKey des
   return false;
 }
 
-void RenderTargetCache::ChangeOwnership(RenderTargetKey dest, u32 start_tiles_base_relative,
+bool RenderTargetCache::ChangeOwnership(RenderTargetKey dest, u32 start_tiles_base_relative,
                                         u32 length_tiles,
                                         std::vector<Transfer>* transfers_append_out,
-                                        const Transfer::Rectangle* resolve_clear_cutout) {
+                                        const Transfer::Rectangle* overwritten_area) {
   // xenos::kEDRAMTileCount with length 0 is valid when both start and end are clamped to it.
   REX_ASSERT(start_tiles_base_relative <=
              (xenos::kEDRAMTileCount - static_cast<u32>(length_tiles != 0)));
   REX_ASSERT(length_tiles <= xenos::kEDRAMTileCount);
   if (length_tiles == 0) {
-    return;
+    return false;
   }
+  bool transfer_skipped = false;
   u32 dest_pitch_tiles = dest.GetPitchTiles();
   bool dest_is_64bpp = dest.Is64bpp();
   bool host_depth_encoding_different = dest.is_depth && GetPath() == Path::kHostRenderTargets &&
@@ -1172,10 +1255,10 @@ void RenderTargetCache::ChangeOwnership(RenderTargetKey dest, u32 start_tiles_ba
         RenderTargetKey transfer_source = it->second.render_target;
         if (!transfer_source.IsEmpty() && transfer_source != dest) {
           u32 transfer_end_tiles = std::min(it->second.end_tiles, extent_end);
-          if (!resolve_clear_cutout ||
+          if (!overwritten_area ||
               Transfer::GetRangeRectangles(it->first, transfer_end_tiles, dest.base_tiles,
                                            dest_pitch_tiles, dest.msaa_samples, dest_is_64bpp,
-                                           nullptr, resolve_clear_cutout)) {
+                                           nullptr, overwritten_area)) {
             RenderTargetKey transfer_host_depth_source =
                 host_depth_encoding_different
                     ? it->second.GetHostDepthRenderTarget(dest.GetDepthFormat())
@@ -1212,6 +1295,8 @@ void RenderTargetCache::ChangeOwnership(RenderTargetKey dest, u32 start_tiles_ba
                 }
               }
             }
+          } else {
+            transfer_skipped = true;
           }
         }
       }
@@ -1249,6 +1334,7 @@ void RenderTargetCache::ChangeOwnership(RenderTargetKey dest, u32 start_tiles_ba
   if (end_tiles > xenos::kEDRAMTileCount) {
     change_ownership_in_extent(0, std::min(end_tiles & (xenos::kEDRAMTileCount - 1), start_tiles));
   }
+  return transfer_skipped;
 }
 
 }  // namespace rex::gpu

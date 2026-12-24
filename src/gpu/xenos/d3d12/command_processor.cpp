@@ -882,8 +882,8 @@ bool D3D12CommandProcessor::SetupContext() {
 
   // The render target cache comes first, as the bindless root signature depends on ROV use.
   render_target_cache_ = std::make_unique<D3D12RenderTargetCache>(
-      *register_file_, GetXenosSettings(), physical_memory_, draw_resolution_scale_x,
-      draw_resolution_scale_y, *this, bindless_resources_used_);
+      *register_file_, GetXenosSettings(), physical_memory_, *shared_memory_,
+      draw_resolution_scale_x, draw_resolution_scale_y, *this, bindless_resources_used_);
   if (!render_target_cache_->Initialize()) {
     REXGPU_FAIL(false, "Failed to initialize the render target cache");
   }
@@ -2252,7 +2252,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
     render_target_cache_->UnbindRenderTargetsAfterRT0();
   }
   if (!render_target_cache_->Update(is_rasterization_done, normalized_depth_control,
-                                    normalized_color_mask, *vertex_shader)) {
+                                    normalized_color_mask, *vertex_shader, pixel_shader)) {
     return false;
   }
 
@@ -2282,7 +2282,8 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   if (!pipeline_cache_->ConfigurePipeline(
           vertex_shader_translation, pixel_shader_translation, primitive_processing_result,
           normalized_depth_control, normalized_color_mask, bound_depth_and_color_render_target_bits,
-          bound_depth_and_color_render_target_formats, &pipeline_handle, &root_signature)) {
+          bound_depth_and_color_render_target_formats, &pipeline_handle, &root_signature,
+          render_target_cache_->IsLastUpdateTransferSkipped())) {
     return false;
   }
   if (pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) == nullptr) {

@@ -37,6 +37,8 @@
 
 namespace rex::gpu {
 
+class SharedMemory;
+
 class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
  public:
   /** Output merger emulation path. */
@@ -132,11 +134,19 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    * @param normalized_depth_control Depth control with the register normalization applied.
    * @param normalized_color_mask Color write mask, 4 bits per render target.
    * @param vertex_shader Vertex shader of the draw, used to estimate the extent.
+   * @param pixel_shader Pixel shader of the draw, or null.
    * @return False when a required render target could not be created or the surface is unsupported.
    */
   virtual bool Update(bool is_rasterization_done,
                       xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-                      u32 normalized_color_mask, const Shader& vertex_shader);
+                      u32 normalized_color_mask, const Shader& vertex_shader,
+                      const Shader* pixel_shader);
+
+  /**
+   * True when the last Update gave a range no transfer as the draw overwrites it in full. Such a
+   * draw has to run.
+   */
+  bool IsLastUpdateTransferSkipped() const { return last_update_transfer_skipped_; }
 
   /**
    * Returns a mask where bit 0 is set when a depth render target is bound on the host and bits 1
@@ -154,10 +164,11 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
 
  protected:
   RenderTargetCache(const xenos::RegisterFile& register_file, const XenosSettings& settings,
-                    IPhysicalMemory& memory, u32 draw_resolution_scale_x,
-                    u32 draw_resolution_scale_y)
+                    IPhysicalMemory& memory, const SharedMemory& shared_memory,
+                    u32 draw_resolution_scale_x, u32 draw_resolution_scale_y)
       : register_file_(register_file),
         settings_(settings),
+        shared_memory_(shared_memory),
         draw_resolution_scale_x_(draw_resolution_scale_x),
         draw_resolution_scale_y_(draw_resolution_scale_y),
         draw_extent_estimator_(register_file, settings, memory) {
@@ -537,6 +548,7 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
  private:
   const xenos::RegisterFile& register_file_;
   const XenosSettings& settings_;
+  const SharedMemory& shared_memory_;
   u32 draw_resolution_scale_x_;
   u32 draw_resolution_scale_y_;
 
@@ -625,11 +637,13 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    * @param start_tiles_base_relative First tile, relative to the base.
    * @param length_tiles Tile count of the range.
    * @param transfers_append_out Receives the transfers, may be null.
-   * @param resolve_clear_cutout Area excluded from transfers, may be null.
+   * @param overwritten_area Area the caller writes in full. A range inside it gets no transfer,
+   *                         may be null.
+   * @return True when a range inside overwritten_area got no transfer.
    */
-  void ChangeOwnership(RenderTargetKey dest, u32 start_tiles_base_relative, u32 length_tiles,
+  bool ChangeOwnership(RenderTargetKey dest, u32 start_tiles_base_relative, u32 length_tiles,
                        std::vector<Transfer>* transfers_append_out,
-                       const Transfer::Rectangle* resolve_clear_cutout = nullptr);
+                       const Transfer::Rectangle* overwritten_area = nullptr);
 
   /**
    * Calls function(RenderTargetKey) for each render target of each ownership range, host depth
@@ -681,6 +695,7 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   bool are_accumulated_render_targets_valid_ = false;
   /** Transfer sources for each render target after an update, grouped by source. */
   std::vector<Transfer> last_update_transfers_[1 + xenos::kMaxColorRenderTargets];
+  bool last_update_transfer_skipped_ = false;
 };
 
 }  // namespace rex::gpu

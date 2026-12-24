@@ -593,8 +593,8 @@ bool VulkanCommandProcessor::SetupContext() {
 
   // Requires the transient descriptor set layouts.
   render_target_cache_ = std::make_unique<VulkanRenderTargetCache>(
-      *register_file_, GetXenosSettings(), physical_memory_, draw_resolution_scale_x,
-      draw_resolution_scale_y, *this);
+      *register_file_, GetXenosSettings(), physical_memory_, *shared_memory_,
+      draw_resolution_scale_x, draw_resolution_scale_y, *this);
   if (!render_target_cache_->Initialize(shared_memory_binding_count)) {
     REXGPU_FAIL(false, "Failed to initialize the render target cache");
   }
@@ -3374,7 +3374,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     render_target_cache_->UnbindRenderTargetsAfterRT0();
   }
   if (!render_target_cache_->Update(is_rasterization_done, normalized_depth_control,
-                                    normalized_color_mask, *vertex_shader)) {
+                                    normalized_color_mask, *vertex_shader, pixel_shader)) {
     return draw_fail("render_target_update");
   }
   REX_PROFILE_GPU_RUN(deferred_command_buffer_.GetProfileZones(), "Draws");
@@ -3387,7 +3387,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
           vertex_shader_translation, pixel_shader_translation, primitive_processing_result,
           normalized_depth_control, normalized_color_mask,
           render_target_cache_->GetLastUpdateRenderPassKey(), pipeline, pipeline_layout_provider,
-          &pipeline_handle, &pipeline_rasterizer_discard)) {
+          render_target_cache_->IsLastUpdateTransferSkipped(), &pipeline_handle,
+          &pipeline_rasterizer_discard)) {
     return draw_fail("configure_pipeline");
   }
   bool pipeline_is_placeholder = false;
