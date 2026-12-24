@@ -380,6 +380,8 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   // Naming and lookups, in hlsl_translator.cpp.
   void Refuse(const std::string& feature);
   [[nodiscard]] static std::string ConstantName(std::string_view name, u32 register_index);
+  /** The name of a float constant, c and its register for a name that another declaration has. */
+  [[nodiscard]] std::string FloatConstantName(const xenos::ShaderConstant& constant) const;
   [[nodiscard]] const xenos::ShaderConstant* FindFloatConstant(u32 register_index) const;
   [[nodiscard]] const xenos::ShaderFloatLiteral* FindFloatLiteral(u32 register_index) const;
   [[nodiscard]] std::string GetSamplerName(u32 fetch_constant);

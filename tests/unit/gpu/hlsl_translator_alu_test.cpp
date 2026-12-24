@@ -811,6 +811,55 @@ REX_TEST_CASE("A scalar operation with a constant takes the constant as its left
   CHECK_HAS(exact.text, "s = asfloat(rexMulBits(asuint(g_Scale.x), asuint(r");
 }
 
+REX_TEST_CASE("A constant with the name of a local takes the name of its register",
+              "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.constants = {{"s", ConstantRegisterSet::kFloat, 4, 1}};
+  Alu scalar = ScalarOp(AluScalarOpcode::kMulsc0);
+  scalar.src3_register = 4;
+  scalar.src3_temp = false;
+  scalar.src3_swizzle = 4u | kY | (((kX - 3) & 3u) << 6);
+  const Emitted multiply = Emit(One(scalar), fixture);
+  REQUIRE(multiply.ok);
+  CHECK_HAS(multiply.text, "s = asfloat(rexMulBits(asuint(c4.x), asuint(r");
+  CHECK_STATEMENT(multiply.text, "float4 c4 : packoffset(c4);");
+  CHECK_LACKS(multiply.text, "float4 s :");
+
+  fixture.constants = {{"v", ConstantRegisterSet::kFloat, 6, 1}};
+  Alu vector = VectorOp(AluVectorOpcode::kAdd);
+  vector.src1_register = 6;
+  vector.src1_temp = false;
+  const Emitted add = Emit(One(vector), fixture);
+  REQUIRE(add.ok);
+  CHECK_HAS(add.text, "v = asfloat(rexAddBits(asuint(c6), ");
+  CHECK_STATEMENT(add.text, "float4 c6 : packoffset(c6);");
+  CHECK_LACKS(add.text, "float4 v :");
+}
+
+REX_TEST_CASE("Constant names that the emitted code or HLSL holds take the register",
+              "[gpu][shader][hlsl]") {
+  Alu vector = VectorOp(AluVectorOpcode::kAdd);
+  vector.src1_register = 9;
+  vector.src1_temp = false;
+  for (const char* name : {"c4", "r0", "float4", "register", "saturate", "oTexCoord1", "rexMul",
+                           "element2", "g_PushConstants", "x", "xyz", "value", "textureIndex"}) {
+    CAPTURE(name);
+    Fixture fixture;
+    fixture.constants = {{name, ConstantRegisterSet::kFloat, 9, 1}};
+    const Emitted emitted = Emit(One(vector), fixture);
+    REQUIRE(emitted.ok);
+    CHECK_STATEMENT(emitted.text, "float4 c9 : packoffset(c9);");
+  }
+  for (const char* name : {"c9", "g_Scale", "vs", "float5", "iTexCoord"}) {
+    CAPTURE(name);
+    Fixture fixture;
+    fixture.constants = {{name, ConstantRegisterSet::kFloat, 9, 1}};
+    const Emitted emitted = Emit(One(vector), fixture);
+    REQUIRE(emitted.ok);
+    CHECK_STATEMENT(emitted.text, std::format("float4 {} : packoffset(c9);", name));
+  }
+}
+
 REX_TEST_CASE("A constant form with equal components reads the register for both operands",
               "[gpu][shader][hlsl]") {
   Alu alu;

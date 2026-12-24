@@ -11,6 +11,7 @@
 #include "shadergen/hlsl_translator.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <charconv>
 #include <cctype>
@@ -60,6 +61,118 @@ char GetComponentLetter(SwizzleSource source) {
 bool IsIdentifier(const std::string& text) {
   return !text.empty() &&
          std::all_of(text.begin(), text.end(), [](char c) { return std::isalnum(c) || c == '_'; });
+}
+
+/**
+ * The names that the emitted code declares in main and in the blocks of its instructions, with the
+ * functions that it calls.
+ */
+// clang-format off
+constexpr auto kDeclaredNames = std::to_array<std::string_view>({
+    "main", "s", "v", "m", "p", "va", "vb", "vh", "vm", "vp", "vx", "vk", "sa", "sb", "sf", "sh",
+    "sk", "sp", "sq", "sr", "st", "ps", "p0", "a0", "pc", "count", "breakLoop", "loopConstant",
+    "loopAddress", "loopCount", "pixelKilled", "fetchLOD", "fetchCoord", "fetchX", "fetchY",
+    "fetchZ", "fetchW", "fetchGradients", "iPos", "iFace", "iVertexIndex", "oPos", "oDepth",
+    "oPointSize", "size", kConstantFile, kVertexConstant0, "g_PushConstants", "abs", "any",
+    "asfloat", "asuint", "cube", "exp2", "firstbithigh", "floor", "frac", "getGradients",
+    "isfinite", "log2", "max", "min", "saturate", "select", "sqrt", "trunc"});
+// clang-format on
+
+/**
+ * The parameters and the locals of the functions that follow the constants, which are the vertex
+ * element functions, rexReadConstantFile and the class fetch functions.
+ */
+// clang-format off
+constexpr auto kFunctionNames = std::to_array<std::string_view>({
+    "input", "raw", "value", "magnitude", "index", "entry", "classNumber", "textureIndex", "word0",
+    "word1", "word2", "word3", "word4", "word5", "texCoordX", "texCoordY", "unnormalized",
+    "offsetX", "offsetY", "magFilter", "minFilter", "mipFilter", "anisoFilter", "computedLOD",
+    "usesQuadGradients", "pixelX", "pixelY", "gradientHX", "gradientHY", "gradientVX",
+    "gradientVY", "usesRegisterLOD", "registerLOD", "instructionBias"});
+// clang-format on
+
+/** The starts of the names that the emitted code declares or calls with a number after them. */
+constexpr auto kNumberedNames = std::to_array<std::string_view>(
+    {"r", "c", "i", "element", "compareUV", "loopBase", "loopAddress", "loopIndex", "oC"});
+
+/** The starts of the names of the variables and the functions of the shader header. */
+constexpr auto kDeclaredPrefixes =
+    std::to_array<std::string_view>({"rex", "REX_", "tfetch", "getWeights", "getCompTexLOD"});
+
+// clang-format off
+constexpr auto kHLSLKeywords = std::to_array<std::string_view>({
+    "asm", "auto", "bool", "break", "case", "catch", "cbuffer", "centroid", "char", "class",
+    "column_major", "compile", "const", "const_cast", "continue", "default", "delete", "discard",
+    "do", "dynamic_cast", "else", "enum", "explicit", "export", "extern", "false", "for", "friend",
+    "goto", "groupshared", "if", "in", "inline", "inout", "interface", "line", "lineadj", "linear",
+    "long", "matrix", "mutable", "namespace", "new", "nointerpolation", "noperspective", "operator",
+    "out", "packoffset", "pass", "point", "precise", "private", "protected", "public", "register",
+    "reinterpret_cast", "return", "row_major", "sample", "sampler", "shared", "short", "signed",
+    "sizeof", "snorm", "static", "static_cast", "string", "struct", "switch", "tbuffer",
+    "technique", "template", "texture", "this", "throw", "triangle", "triangleadj", "true", "try",
+    "typedef", "typename", "uniform", "union", "unorm", "unsigned", "using", "vector", "virtual",
+    "void", "volatile", "while"});
+// clang-format on
+
+/** The scalar types, each also the start of its vector and matrix types. */
+constexpr auto kHLSLScalarTypes = std::to_array<std::string_view>(
+    {"bool",       "int",        "uint",     "dword",     "half",      "float",    "double",
+     "min10float", "min16float", "min12int", "min16int",  "min16uint", "int16_t",  "uint16_t",
+     "float16_t",  "int32_t",    "uint32_t", "float32_t", "int64_t",   "uint64_t", "float64_t"});
+
+/** True for a scalar, a vector or a matrix type of HLSL. */
+bool IsHLSLTypeName(std::string_view name) {
+  const auto is_count = [](char c) { return c >= '1' && c <= '4'; };
+  return std::ranges::any_of(kHLSLScalarTypes, [&](std::string_view type) {
+    if (!name.starts_with(type)) {
+      return false;
+    }
+    const std::string_view shape = name.substr(type.size());
+    return shape.empty() || (shape.size() == 1 && is_count(shape[0])) ||
+           (shape.size() == 3 && is_count(shape[0]) && shape[1] == 'x' && is_count(shape[2]));
+  });
+}
+
+/** True when the name is the start and a number. */
+bool IsNumberedName(std::string_view name, std::string_view start) {
+  return name.size() > start.size() && name.starts_with(start) &&
+         std::ranges::all_of(name.substr(start.size()),
+                             [](char c) { return c >= '0' && c <= '9'; });
+}
+
+/** True for a name that HLSL or the emitted code holds, which no constant can take. */
+bool IsReservedName(std::string_view name) {
+  if (std::ranges::find(kDeclaredNames, name) != kDeclaredNames.end() ||
+      std::ranges::find(kFunctionNames, name) != kFunctionNames.end() ||
+      std::ranges::find(kHLSLKeywords, name) != kHLSLKeywords.end() || IsHLSLTypeName(name)) {
+    return true;
+  }
+  if (std::ranges::any_of(kDeclaredPrefixes,
+                          [&](std::string_view start) { return name.starts_with(start); }) ||
+      std::ranges::any_of(kNumberedNames,
+                          [&](std::string_view start) { return IsNumberedName(name, start); })) {
+    return true;
+  }
+  // A macro of this name would replace a swizzle of the emitted code.
+  if (!name.empty() && name.size() <= 4 && name.find_first_not_of("xyzw") == name.npos) {
+    return true;
+  }
+  // The names of the class fetches of a slot.
+  if (name.size() > 4 && name.starts_with("slot") && name[4] >= '0' && name[4] <= '9') {
+    return true;
+  }
+  // The interpolators and the vertex inputs of main.
+  if (name.starts_with('i') || name.starts_with('o')) {
+    for (u32 usage = 0; usage <= static_cast<u32>(xenos::ShaderUsage::kSample); ++usage) {
+      std::string_view semantic;
+      std::string_view stem;
+      xenos::GetUsageNames(static_cast<xenos::ShaderUsage>(usage), semantic, stem);
+      if (!stem.empty() && IsNumberedName(name.substr(1), stem)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /** Reports whether a swizzle needs parentheses around the expression. */
@@ -243,6 +356,13 @@ std::string HLSLShaderTranslator::ConstantName(std::string_view name, u32 regist
   return text;
 }
 
+std::string HLSLShaderTranslator::FloatConstantName(const xenos::ShaderConstant& constant) const {
+  if (IsReservedName(constant.name) || layout_.FindSharedConstant(constant.name)) {
+    return std::format("c{}", constant.register_index);
+  }
+  return ConstantName(constant.name, constant.register_index);
+}
+
 const xenos::ShaderConstant* HLSLShaderTranslator::FindFloatConstant(u32 register_index) const {
   // Entries can alias, as a single entry inside an array does. The widest entry wins, the first one
   // on a tie, so every register resolves to one name and the narrower alias is never declared.
@@ -269,14 +389,13 @@ HLSLShaderTranslator::ConstantUse* HLSLShaderTranslator::UseFloatConstant(
     const u32 other_end = other_first + other.constant->register_count;
     if (first < other_end && other_first < end) {
       Refuse(std::format("the constants {} and {} overlap without one holding the other",
-                         ConstantName(constant->name, first),
-                         ConstantName(other.constant->name, other_first)));
+                         FloatConstantName(*constant), FloatConstantName(*other.constant)));
       return nullptr;
     }
   }
   ConstantUse& use = constants_used_[first];
   use.constant = constant;
-  use.name = ConstantName(constant->name, first);
+  use.name = FloatConstantName(*constant);
   return &use;
 }
 
