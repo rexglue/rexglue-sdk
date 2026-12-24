@@ -838,6 +838,41 @@ REX_TEST_CASE("An emitted cube of normal numbers gives the same bits in every mo
   }
 }
 
+REX_TEST_CASE(
+    "T-CUBETIE: an emitted cube of coordinates with equal magnitudes gives the console bits in "
+    "both stages",
+    "[gpu][hlsl][console]") {
+  HLSLStageRunner runner(true);
+  const ConsoleRecords records = rex::test::ReadConsoleRecords("T-CUBETIE.txt");
+  REQUIRE(records.columns == "x,y,z,tc,sc,major,face");
+  Alu cube = MakeConstantVector(AluVectorOpcode::kCube);
+  cube.src2_register = cube.src1_register;
+  cube.src1_swizzle = AluSwizzle(kZ, kZ, kX, kY);
+  cube.src2_swizzle = AluSwizzle(kY, kX, kZ, kZ);
+  const Alu instructions[] = {cube};
+  std::vector<HLSLStageDraw> draws(records.count);
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    draws[i].constants = {FromBits({record[0], record[1], record[2], 0})};
+  }
+  for (const Stage stage : {Stage::kVertex, Stage::kPixel}) {
+    Score score;
+    const std::vector<Bits4> outputs = RunStage(runner, stage, MakeProgram(instructions), draws);
+    for (size_t i = 0; i < records.count; ++i) {
+      const std::span<const u32> record = records.GetRecord(i);
+      score.Add(std::ranges::equal(outputs[i], record.subspan(3)),
+                std::format("{} x {:08X} y {:08X} z {:08X} console {:08X} {:08X} {:08X} {:08X} "
+                            "emitted {:08X} {:08X} {:08X} {:08X}",
+                            GetStageName(stage), record[0], record[1], record[2], record[3],
+                            record[4], record[5], record[6], outputs[i][0], outputs[i][1],
+                            outputs[i][2], outputs[i][3]));
+    }
+    INFO(score.misses);
+    CHECK(score.total == records.count);
+    CHECK(score.matched == score.total);
+  }
+}
+
 REX_TEST_CASE("A-MOV: an emitted move keeps the console bits in both stages",
               "[gpu][hlsl][console]") {
   HLSLStageRunner runner(true);
