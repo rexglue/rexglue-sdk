@@ -6,6 +6,7 @@ add_library(rexxbdm-objects OBJECT ${REXXBDM_SOURCES})
 add_library(rexxbdm SHARED module_entry.cpp $<TARGET_OBJECTS:rexxbdm-objects>)
 add_library(rex::xbdm ALIAS rexxbdm)
 rexglue_link_host_allocator(rexxbdm)
+rex_target_headers(rexxbdm DIRS xbdm)
 set_target_properties(rexxbdm PROPERTIES EXPORT_NAME xbdm)
 
 foreach (xbdm_target rexxbdm-objects rexxbdm)

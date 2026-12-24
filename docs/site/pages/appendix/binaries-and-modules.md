@@ -57,5 +57,6 @@ See [Modules and Interfaces](../app/modules.md#selecting-drivers) for how a syst
 
 - `IUIControl`, `IGraphicsControl`, `IXAMExports`, `IXBDMExports`, `IKernelControl` and `ICoreUnload` are private interfaces. Any module can serve one, and only the app and the kernel can find it.
 - A module that replaces `rexui` or `rexgpu` serves every interface in the row of that library. `rex/ui/ui_control.h` and `rex/gpu/graphics_control.h` declare the private ones.
+- `rex/xam/xam_exports.h` and `rex/xbdm/xbdm_exports.h` declare `IXAMExports` and `IXBDMExports`.
 - The headers of `IKernelControl` and `ICoreUnload` are not installed.
 - The app serves `IAppInfo` itself, from a module that is compiled into the program. A `TitleApp` adds its recompiled module, which serves `IRecompiledImage`, at the first `Load`.
