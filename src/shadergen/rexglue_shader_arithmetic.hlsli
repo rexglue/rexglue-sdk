@@ -53,7 +53,7 @@ void rexAlphaTestCompare(uint function, float reference, float alpha)
 
 #define rexAlphaTest(alpha) rexAlphaTestCompare(g_AlphaTestFunction, g_AlphaTestReference, (alpha))
 
-float4 cube(float4 value, float4 compare, float3 twice)
+float4 cube(float4 value, float4 negated, float4 compare, float3 twice)
 {
     float x = value.x;
     float y = value.y;
@@ -65,15 +65,15 @@ float4 cube(float4 value, float4 compare, float3 twice)
     float face;
     if (abs(compare.z) >= abs(compare.x) && abs(compare.z) >= abs(compare.y))
     {
-        t = -y;
-        s = compare.z < 0.0 ? -x : x;
+        t = negated.y;
+        s = compare.z < 0.0 ? negated.x : x;
         major = z;
         doubled = twice.z;
         face = compare.z < 0.0 ? 5.0 : 4.0;
     }
     else if (abs(compare.y) >= abs(compare.x))
     {
-        t = compare.y < 0.0 ? -z : z;
+        t = compare.y < 0.0 ? negated.z : z;
         s = x;
         major = y;
         doubled = twice.y;
@@ -81,8 +81,8 @@ float4 cube(float4 value, float4 compare, float3 twice)
     }
     else
     {
-        t = -y;
-        s = compare.x < 0.0 ? z : -z;
+        t = negated.y;
+        s = compare.x < 0.0 ? z : negated.z;
         major = x;
         doubled = twice.x;
         face = compare.x < 0.0 ? 1.0 : 0.0;
@@ -95,7 +95,7 @@ float4 cube(float4 value, float4 compare, float3 twice)
 
 float4 cube(float4 value)
 {
-    return cube(value, value, value.xyz * 2.0);
+    return cube(value, -value, value, value.xyz * 2.0);
 }
 
 template<typename T> T rexMul(T a, T b)

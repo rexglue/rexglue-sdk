@@ -351,12 +351,14 @@ REX_TEST_CASE("A cube operation calls the cube function with the direction",
   REQUIRE(vertex.ok);
   CHECK_HAS(vertex.text, "float4 va = float4((r0.zzxy).zwx, 0.0);");
   CHECK_HAS(vertex.text,
-            "v = cube(va, rexFlush(va), asfloat(rexMulBits(asuint(va), asuint((2.0).xxxx))).xyz);");
+            "v = cube(va, asfloat(asuint(va) ^ 0x80000000u), rexFlush(va), "
+            "asfloat(rexMulBits(asuint(va), asuint((2.0).xxxx))).xyz);");
   const Emitted exact = EmitExact(program, Pixel());
   REQUIRE(exact.ok);
   CHECK_HAS(exact.text, "float4 va = float4((r0.zzxy).zwx, 0.0);");
   CHECK_HAS(exact.text,
-            "v = cube(va, rexFlush(va), asfloat(rexMulBits(asuint(va), asuint((2.0).xxxx))).xyz);");
+            "v = cube(va, asfloat(asuint(va) ^ 0x80000000u), rexFlush(va), "
+            "asfloat(rexMulBits(asuint(va), asuint((2.0).xxxx))).xyz);");
   CHECK_LACKS(emitted.text, "cubeMapData");
   CHECK_LACKS(emitted.text, "CubeMapData");
   CHECK_LACKS(emitted.text, "REX_MAX_CUBE_MAP_DIRECTIONS");
@@ -368,26 +370,27 @@ REX_TEST_CASE(
   const std::string& header = rex::test::GetReferenceShaderText();
   CHECK_LACKS(header, "CubeMapData");
   CHECK_LACKS(header, "REX_MAX_CUBE_MAP_DIRECTIONS");
-  CHECK_HAS(header, "float4 cube(float4 value, float4 compare, float3 twice)\n{\n");
-  CHECK_HAS(header,
-            "float4 cube(float4 value)\n{\n    return cube(value, value, value.xyz * 2.0);");
+  CHECK_HAS(header, "float4 cube(float4 value, float4 negated, float4 compare, float3 twice)\n{\n");
+  CHECK_HAS(
+      header,
+      "float4 cube(float4 value)\n{\n    return cube(value, -value, value, value.xyz * 2.0);");
   CHECK(InOrder(header,
                 {
                     "if (abs(compare.z) >= abs(compare.x) && abs(compare.z) >= abs(compare.y))",
-                    "t = -y;",
-                    "s = compare.z < 0.0 ? -x : x;",
+                    "t = negated.y;",
+                    "s = compare.z < 0.0 ? negated.x : x;",
                     "major = z;",
                     "doubled = twice.z;",
                     "face = compare.z < 0.0 ? 5.0 : 4.0;",
                     "else if (abs(compare.y) >= abs(compare.x))",
-                    "t = compare.y < 0.0 ? -z : z;",
+                    "t = compare.y < 0.0 ? negated.z : z;",
                     "s = x;",
                     "major = y;",
                     "doubled = twice.y;",
                     "face = compare.y < 0.0 ? 3.0 : 2.0;",
                     "else",
-                    "t = -y;",
-                    "s = compare.x < 0.0 ? z : -z;",
+                    "t = negated.y;",
+                    "s = compare.x < 0.0 ? z : negated.z;",
                     "major = x;",
                     "doubled = twice.x;",
                     "face = compare.x < 0.0 ? 1.0 : 0.0;",
@@ -1231,9 +1234,9 @@ REX_TEST_CASE("The cube operation flushes the compare components and not the res
     if (!mode.flushes) {
       CHECK_STATEMENT(emitted.text, "v = cube(float4((r0).zwx, 0.0));");
     } else {
-      CHECK_STATEMENT(
-          emitted.text,
-          "v = cube(va, rexFlush(va), asfloat(rexMulBits(asuint(va), asuint((2.0).xxxx))).xyz);");
+      CHECK_STATEMENT(emitted.text,
+                      "v = cube(va, asfloat(asuint(va) ^ 0x80000000u), rexFlush(va), "
+                      "asfloat(rexMulBits(asuint(va), asuint((2.0).xxxx))).xyz);");
     }
   }
 }

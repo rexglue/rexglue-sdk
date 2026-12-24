@@ -705,8 +705,8 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
         // The compares read the flushed components and the results the components as they are.
         Line(std::format("float4 va = float4(({}).zwx, 0.0);", GetOperand(operands[0], 4)));
         Line(
-            "v = cube(va, rexFlush(va), asfloat(rexMulBits(asuint(va), "
-            "asuint((2.0).xxxx))).xyz);");
+            "v = cube(va, asfloat(asuint(va) ^ 0x80000000u), rexFlush(va), "
+            "asfloat(rexMulBits(asuint(va), asuint((2.0).xxxx))).xyz);");
         break;
       }
       Line(std::format("v = cube(float4(({}).zwx, 0.0));", GetOperand(operands[0], 4)));
