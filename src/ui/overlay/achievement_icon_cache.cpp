@@ -17,13 +17,17 @@ AchievementIconCache::AchievementIconCache(IAchievementRegistry* achievements)
     : achievements_(achievements) {}
 
 AchievementIconCache::~AchievementIconCache() {
-  if (ImGui::GetCurrentContext()) {
-    for (auto& entry : cache_) {
-      if (entry.second) {
-        ImGui::UnregisterUserTexture(entry.second.get());
-      }
+  if (!context_) {
+    return;
+  }
+  ImGuiContext* caller_context = ImGui::GetCurrentContext();
+  ImGui::SetCurrentContext(context_);
+  for (auto& entry : cache_) {
+    if (entry.second) {
+      ImGui::UnregisterUserTexture(entry.second.get());
     }
   }
+  ImGui::SetCurrentContext(caller_context);
 }
 
 ImTextureData* AchievementIconCache::GetIcon(const Achievement& achievement) {
@@ -56,6 +60,7 @@ std::unique_ptr<ImTextureData> AchievementIconCache::CreateTextureFromBytes(cons
   texture->Create(ImTextureFormat_RGBA32, width, height);
   std::memcpy(texture->GetPixels(), rgba.data(), rgba.size());
   texture->UseColors = true;
+  context_ = ImGui::GetCurrentContext();
   ImGui::RegisterUserTexture(texture.get());
   return texture;
 }
