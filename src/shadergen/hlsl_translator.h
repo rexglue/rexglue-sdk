@@ -572,6 +572,8 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   void ForgetWrittenCompareTaps(const ParsedALUInstruction& instr);
   /** Emits the compare as calls of the rule function, or returns false to emit it as it is. */
   [[nodiscard]] bool TryEmitCompareFetch(const ParsedALUInstruction& instr);
+  /** Returns the mean coordinate of the stored fetches of the texture of a tap. */
+  [[nodiscard]] std::string GetCompareCenter(const CompareTap& tap) const;
 
   // Instruction predicate, shared by ALU and fetch.
   void BeginInstructionPredicate(bool is_predicated, bool condition);
@@ -628,6 +630,8 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   std::set<u32> loop_constants_used_;
   /** The fetches whose values a compare can take from a coordinate, by register component. */
   std::map<u32, CompareTap> compare_taps_;
+  /** Every fetch that stored a coordinate since the last label, jump or loop boundary. */
+  std::vector<CompareTap> compare_kernel_;
   /** For each `compare_fetch` rule, how many coordinates it has stored. */
   std::vector<u32> compare_tap_counts_;
   /** The bool constant test of the exec block being translated. */

@@ -315,8 +315,10 @@ struct CompareFetchRule {
   u32 register_index = 0;
   /**
    * The HLSL expression of one compare. The text "{texture}" is replaced by the texture
-   * descriptor index of the fetch, "{uv}" by the normalized coordinate of the fetch as a float2 and
-   * "{ref}" by the component of the other operand. The value is the float result of the compare.
+   * descriptor index of the fetch, "{uv}" by the normalized coordinate of the fetch as a float2,
+   * "{ref}" by the component of the other operand and "{center}" by the mean coordinate of the
+   * fetches of the same texture that the rules of the shader stored before the compare. The value
+   * is the float result of the compare.
    */
   std::string function;
   /** Accepts a run in which the rule rewrites nothing. */

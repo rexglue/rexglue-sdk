@@ -104,6 +104,7 @@ void HLSLShaderTranslator::ForgetCompareTaps(u32 register_index, u32 component_m
 
 void HLSLShaderTranslator::ForgetAllCompareTaps() {
   compare_taps_.clear();
+  compare_kernel_.clear();
 }
 
 void HLSLShaderTranslator::ProcessTextureFetchInstruction(
@@ -337,13 +338,15 @@ void HLSLShaderTranslator::ProcessTextureFetchInstruction(
   if (instr.result.storage_target == InstructionStorageTarget::kRegister) {
     ForgetCompareTaps(instr.result.storage_index, instr.result.GetUsedWriteMask());
     if (is_tap) {
+      const CompareTap tap = {rule_index, compare_tap_counts_[rule_index], resource,
+                              exec_condition_};
       for (u32 i = 0; i < 4; ++i) {
         if ((instr.result.GetUsedWriteMask() & (1u << i)) &&
             instr.result.components[i] == SwizzleSource::kX) {
-          compare_taps_[instr.result.storage_index * 4 + i] = {
-              rule_index, compare_tap_counts_[rule_index], resource, exec_condition_};
+          compare_taps_[instr.result.storage_index * 4 + i] = tap;
         }
       }
+      compare_kernel_.push_back(tap);
       ++compare_tap_counts_[rule_index];
     }
   }
@@ -619,6 +622,20 @@ void HLSLShaderTranslator::EmitTextureGradients(const ParsedTextureFetchInstruct
   }
 }
 
+std::string HLSLShaderTranslator::GetCompareCenter(const CompareTap& tap) const {
+  std::string sum;
+  u32 count = 0;
+  for (const CompareTap& other : compare_kernel_) {
+    if (other.texture != tap.texture ||
+        (other.condition.is_bool && !(other.condition == exec_condition_))) {
+      continue;
+    }
+    sum += std::format("{}compareUV{}[{}]", count ? " + " : "", other.rule, other.index);
+    ++count;
+  }
+  return std::format("(({}) / {}.0)", sum, count);
+}
+
 bool HLSLShaderTranslator::TryEmitCompareFetch(const ParsedALUInstruction& instr) {
   if (compare_taps_.empty()) {
     return false;
@@ -692,6 +709,7 @@ bool HLSLShaderTranslator::TryEmitCompareFetch(const ParsedALUInstruction& instr
     std::string call = ReplaceAll(rule.function, "{texture}", taps[c]->texture);
     call = ReplaceAll(call, "{uv}", std::format("compareUV{}[{}]", rule_index, taps[c]->index));
     call = ReplaceAll(call, "{ref}", GetOperandComponent(ref_operand, c));
+    call = ReplaceAll(call, "{center}", GetCompareCenter(*taps[c]));
     components[c] = std::move(call);
     ++report_.compare_fetch[rule_index];
   }

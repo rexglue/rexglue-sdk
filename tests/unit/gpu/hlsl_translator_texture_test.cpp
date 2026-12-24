@@ -548,6 +548,47 @@ REX_TEST_CASE("The coordinate is saved before the fetch that overwrites its regi
   CHECK(report.compare_fetch[0] == 1);
 }
 
+REX_TEST_CASE("The center of a compare rule is the mean of the taps of every rule of the shader",
+              "[gpu][shader][hlsl]") {
+  Program program;
+  program.Add(Exec(0, 6, Sequence({true, true, true, true, false, false}), true));
+  program.AddBody(TapFetch(1));
+  program.AddBody(TapFetch(4));
+  program.AddBody(TapFetch(5, 1));
+  program.AddBody(TapFetch(1));
+  program.AddBody(TapCompare(2, 1, 3));
+  program.AddBody(TapCompare(6, 5, 3));
+  ShaderBindingLayout layout = MakeShadowLayout(program, {1, 4, 5});
+  for (auto& rule : layout.compare_fetch) {
+    rule.function = "f({uv}, {center})";
+  }
+  HLSLShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitRules(program, MakeShadowFixture(), layout, report);
+  REQUIRE(emitted.ok);
+  CHECK_STATEMENT(emitted.text,
+                  "v = float4(f(compareUV0[1], ((compareUV0[0] + compareUV1[0] + compareUV0[1]) / "
+                  "3.0)), 0.0, 0.0, 0.0);");
+  CHECK_STATEMENT(emitted.text,
+                  "v = float4(f(compareUV2[0], ((compareUV2[0]) / 1.0)), 0.0, 0.0, 0.0);");
+}
+
+REX_TEST_CASE("The center of a compare rule holds no tap of another bool constant",
+              "[gpu][shader][hlsl]") {
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true})));
+  program.Add(CondExec(3, true, 1, 1, Sequence({true})));
+  program.Add(Exec(2, 1, Sequence({false}), true));
+  program.AddBody(TapFetch(1));
+  program.AddBody(TapFetch(4));
+  program.AddBody(TapCompare(2, 1, 3));
+  ShaderBindingLayout layout = MakeShadowLayout(program, {1, 4});
+  layout.compare_fetch[0].function = "f({center})";
+  HLSLShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitRules(program, MakeShadowFixture(), layout, report);
+  REQUIRE(emitted.ok);
+  CHECK_STATEMENT(emitted.text, "v = float4(f(((compareUV0[0]) / 1.0)), 0.0, 0.0, 0.0);");
+}
+
 REX_TEST_CASE("A write to the tap register forgets the tap", "[gpu][shader][hlsl]") {
   Program program;
   program.Add(Exec(0, 3, Sequence({true, false, false}), true));

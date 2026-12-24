@@ -161,7 +161,9 @@ const SubKeys& GetCompareFetchKeys() {
        "The hashes of the shaders the rule applies to, in hexadecimal, as shadergen info prints "
        "them."},
       {"register", "The index of the register the texture fetch stores its result in."},
-      {"function", "The expression of one compare, with a float result.", {"texture", "uv", "ref"}},
+      {"function",
+       "The expression of one compare, with a float result.",
+       {"texture", "uv", "ref", "center"}},
       {"allow_unused", "Accepts a run in which the rule rewrites nothing."},
   };
   return kKeys;

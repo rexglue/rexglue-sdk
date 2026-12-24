@@ -324,7 +324,7 @@ function = "shadowCompare({texture}, {uv}, {ref})"
 |---|---|---|
 | `shaders` | required | The hashes of the shaders the rule applies to, in hexadecimal as `shadergen info` prints them, with or without `0x`. |
 | `register` | required | The index of the temporary register the texture fetch writes, as `shadergen disasm` prints it, such as 1 for `r1`. |
-| `function` | required | The expression of one compare, with a float result. `{texture}` is the index of the fetched view in `g_Texture2DDescriptorHeap`, or in `g_ExactTexture2DDescriptorHeap` for an [exact slot](host-textures.md#exact-slots), `{uv}` the coordinate of the fetch as a `float2`, and `{ref}` the component of the other operand. |
+| `function` | required | The expression of one compare, with a float result. `{texture}` is the index of the fetched view in `g_Texture2DDescriptorHeap`, or in `g_ExactTexture2DDescriptorHeap` for an [exact slot](host-textures.md#exact-slots), `{uv}` the coordinate of the fetch as a `float2`, `{ref}` the component of the other operand, and `{center}` the mean coordinate of the taps, as a `float2`. |
 | `allow_unused` | `false` | Accepts a run in which the rule rewrites nothing. |
 
 Two rules for the same register that list the same shader are an error.
@@ -337,6 +337,7 @@ The back end follows the fetches and the compares of one listed shader in progra
 - A compare uses a tap when the tap has no condition, or when the block of the compare has the same bool constant and polarity as the block of the fetch. Otherwise the compare is emitted as it is, and the tap stays for a later block.
 - A vector greater-than or greater-or-equal compare whose first operand is a register that holds a tap in every component the result needs is emitted for each of those components as a call of the function. The result register must differ from both operand registers, and the first operand has no negation or absolute value.
 - Any other compare is emitted as it is, and so is a fetch that a tap does not cover.
+- `{center}` is the mean over all taps of the same texture that come before the compare, from every rule that lists the shader. A tap counts when it has no condition or the condition of the compare. A label, a jump, a loop start and a loop end start a new mean.
 
 One rule stores at most eight fetches in one shader, and the saved coordinates live in an array of eight `float2` values in the shader. A shader with a ninth fetch for one rule fails the run. See [Rule Checks](#rule-checks).
 
