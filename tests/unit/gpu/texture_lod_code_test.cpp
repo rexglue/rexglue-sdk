@@ -211,7 +211,8 @@ std::array<u32, 4> Fetch(CPUCodeEmitter& e, const LODFetch& item, const LODTextu
   std::array<std::array<u32, 4>, 4> sums = {};
   for (u32 tap = 0; tap < level.tap_count; ++tap) {
     const std::array<Coordinates::NormalizedCoordinate, 2> places = {
-        anisotropic_taps.Tap(lines[0], tap), anisotropic_taps.Tap(lines[1], tap)};
+        anisotropic_taps.Tap(lines[0], tap, level.tap_count),
+        anisotropic_taps.Tap(lines[1], tap, level.tap_count)};
     const u32 tap_weight = anisotropic_taps.Weight(tap, level.tap_count, weight_bits);
     for (u32 i = 0; i <= is_blended; ++i) {
       const Blender::Taps taps =
@@ -416,6 +417,11 @@ REX_TEST_CASE("T-LOD the blend steps give the console's blend of two mip levels"
 
 REX_TEST_CASE("T-LOD the anisotropic taps give the console's result", "[gpu]") {
   CheckFetches("T-LOD.taps.txt");
+}
+
+REX_TEST_CASE("T-LOD the distances of the anisotropic taps are cut as the console cuts them",
+              "[gpu]") {
+  CheckFetches("T-LOD.tapcut.txt");
 }
 
 REX_TEST_CASE("T-LODCHAIN the anisotropic taps on a mip chain give the console's result", "[gpu]") {

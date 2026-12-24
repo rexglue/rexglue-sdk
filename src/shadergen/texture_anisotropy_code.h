@@ -31,8 +31,9 @@ namespace rex::gpu::fetch {
  *   the ratio that the anisotropy filter allows. A ratio of 0 or less, an anisotropy filter that is
  *   off or a walk bit of 0 gives one tap.
  * - Tap i is (2 i - (n - 1)) h from the coordinate, with h the gradient over 2 n. The gradient, the
- *   reciprocal of 2 n and their product keep 10 mantissa bits each, and a product below 2^-14
- *   is 0. For a ratio below half an octave a power of two makes h smaller.
+ *   reciprocal of 2 n and their product keep 10 mantissa bits each. For a ratio below half an
+ *   octave a power of two makes h smaller. An h below 2^-15 is 0.
+ * - The distance of a tap from the coordinate is cut toward zero to a multiple of 2^-24.
  * - With W the smallest power of two not below n, the middle W - n taps have the weight 2 / W and
  *   the others 1 / W.
  *
@@ -145,12 +146,31 @@ class AnisotropicTapCodeEmitter {
    * Emits the normalized coordinate of one tap along one axis.
    *
    * @param line The result of Line.
-   * @param tap The tap, 0 to 15.
+   * @param tap The tap, 0 to count - 1.
+   * @param count The result of Count.
    * @return The coordinate.
    */
-  NormalizedCoordinate Tap(const TapLine& line, Value tap) {
+  NormalizedCoordinate Tap(const TapLine& line, Value tap, Value count) {
     const Value half_steps = With(alu::IntOp::kShiftLeft, tap, 1);
-    return TexelCoordinateCodeEmitter<Emitter>(e_).Add(line.first, line.half_step, half_steps);
+    const NormalizedCoordinate place =
+        TexelCoordinateCodeEmitter<Emitter>(e_).Add(line.first, line.half_step, half_steps);
+    // The coordinate of the fetch is a multiple of 2^-24, so the cut of the distance toward zero
+    // rounds the sum up for a tap below the coordinate and down for one above it.
+    const Value last = With(alu::IntOp::kSubtract, count, 1);
+    const Value lowest_fraction = e_.Constant(0xFF);
+    const Value zero = e_.Constant(0);
+    const Value is_reversed = IsWith(alu::IntCompare::kGreater, line.half_step.whole, 0x7FFFFFFF);
+    const Value is_first_half = e_.Compare(alu::IntCompare::kLess, half_steps, last);
+    const Value is_second_half = e_.Compare(alu::IntCompare::kGreater, half_steps, last);
+    const Value is_below = e_.Select(is_reversed, is_second_half, is_first_half);
+    const Value rounding = e_.Select(is_below, lowest_fraction, zero);
+    const Value raised_fraction = e_.Int(alu::IntOp::kAdd, place.fraction, rounding);
+    const Value is_carried = e_.Compare(alu::IntCompare::kLess, raised_fraction, rounding);
+    const Value one = e_.Constant(1);
+    const Value carry = e_.Select(is_carried, one, zero);
+    const Value whole = e_.Int(alu::IntOp::kAdd, place.whole, carry);
+    const Value fraction = With(alu::IntOp::kAnd, raised_fraction, 0xFFFFFF00);
+    return {whole, fraction};
   }
 
  private:
@@ -203,11 +223,6 @@ class AnisotropicTapCodeEmitter {
     const Value any_number = e_.Int(alu::IntOp::kShiftRight, product, cut_count);
     const Value lowered_exponent = e_.Int(alu::IntOp::kSubtract, exponent, octave);
     const Value product_exponent = e_.Int(alu::IntOp::kAdd, lowered_exponent, carry);
-    const Value lowest_exponent = e_.Constant(127 - 14);
-    const Value is_nonzero =
-        e_.Compare(alu::IntCompare::kSignedGreaterEqual, product_exponent, lowest_exponent);
-    const Value zero = e_.Constant(0);
-    const Value number = e_.Select(is_nonzero, any_number, zero);
 
     // A ratio of 32 and more leaves the step, and one below 4 divides it by 32.
     const Value positive_ratio = With(alu::IntOp::kSignedMax, ratio, 1);
@@ -217,10 +232,15 @@ class AnisotropicTapCodeEmitter {
     const Value any_fade = e_.Int(alu::IntOp::kSubtract, five, ratio_bit);
     const Value is_low = IsWith(alu::IntCompare::kLess, limited_ratio, 4);
     const Value fade = e_.Select(is_low, five, any_fade);
+    const Value step_exponent = e_.Int(alu::IntOp::kSubtract, product_exponent, fade);
+    const Value lowest_exponent = e_.Constant(127 - 15);
+    const Value is_nonzero =
+        e_.Compare(alu::IntCompare::kSignedGreaterEqual, step_exponent, lowest_exponent);
+    const Value zero = e_.Constant(0);
+    const Value number = e_.Select(is_nonzero, any_number, zero);
 
-    // The number counts 2^(exponent - 127 - 10 - fade), which is 3 or more bits above 2^-32.
-    const Value unit = With(alu::IntOp::kSubtract, product_exponent, 127 + 10 - 32);
-    const Value shift = e_.Int(alu::IntOp::kSubtract, unit, fade);
+    // The number counts 2^(step_exponent - 127 - 10), which is 7 or more bits above 2^-32.
+    const Value shift = With(alu::IntOp::kSubtract, step_exponent, 127 + 10 - 32);
     const Value is_above_fraction = IsWith(alu::IntCompare::kGreater, shift, 31);
     const Value fraction_count = With(alu::IntOp::kAnd, shift, 31);
     const Value shifted = e_.Int(alu::IntOp::kShiftLeft, number, fraction_count);

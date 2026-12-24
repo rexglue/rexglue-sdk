@@ -466,9 +466,9 @@ std::string RenderTapCoordinate() {
   using Taps = fetch::AnisotropicTapCodeEmitter<Emitter>;
   const Taps::TapLine line = {{Value("first.x"), Value("first.y")},
                               {Value("halfStep.x"), Value("halfStep.y")}};
-  const auto coordinate = Taps(e).Tap(line, Value("tap"));
+  const auto coordinate = Taps(e).Tap(line, Value("tap"), Value("tapCount"));
   return std::format(
-      "\nuint2 rexGetTapCoordinate(uint2 first, uint2 halfStep, uint tap)\n"
+      "\nuint2 rexGetTapCoordinate(uint2 first, uint2 halfStep, uint tap, uint tapCount)\n"
       "{{\n"
       "{}"
       "\treturn uint2({}, {});\n"
@@ -1083,8 +1083,8 @@ std::string RenderFetch() {
       "\t[loop] for (uint tap = 0u; tap < level.tapCount; ++tap)\n"
       "\t{{\n"
       "{3}"
-      "\tuint2 columnTap = rexGetTapCoordinate(columnFirst, columnHalfStep, tap);\n"
-      "\tuint2 rowTap = rexGetTapCoordinate(rowFirst, rowHalfStep, tap);\n"
+      "\tuint2 columnTap = rexGetTapCoordinate(columnFirst, columnHalfStep, tap, level.tapCount);\n"
+      "\tuint2 rowTap = rexGetTapCoordinate(rowFirst, rowHalfStep, tap, level.tapCount);\n"
       "\t[loop] for (uint i = 0u; i < {4}; ++i)\n"
       "\t{{\n"
       "{5}"

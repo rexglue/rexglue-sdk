@@ -512,7 +512,7 @@ void AddLODFetches(FetchBatch& batch) {
                                          texture.height, texture.texel_words, texture.levels));
   }
   for (const char* name : {"T-LOD.level.txt", "T-LOD.sample.txt", "T-LOD.blend.txt",
-                           "T-LOD.taps.txt", "T-LOD.weights.txt"}) {
+                           "T-LOD.taps.txt", "T-LOD.tapcut.txt", "T-LOD.weights.txt"}) {
     batch.Add(name, rex::test::ReadLODFetches(name), 0);
   }
   const u32 first_descriptor = static_cast<u32>(batch.textures.size());
