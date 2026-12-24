@@ -1,21 +1,38 @@
+# _rexglue_record_generated_list(<file>)
+# Adds the hash of a generated list to the record of the current project. Call it before the list is
+# included, so that a list codegen writes during the configure differs from the record.
+function (_rexglue_record_generated_list list)
+  get_property(_record GLOBAL PROPERTY REXGLUE_GENERATED_LISTS_RECORD)
+  set(_hash missing)
+  if (EXISTS "${list}")
+    file(SHA256 "${list}" _hash)
+  endif ()
+  file(APPEND "${_record}" "_rexglue_check_generated_list([==[${list}]==] ${_hash})\n")
+endfunction ()
+
 # rexglue_add_codegen(<target>
 #                     MANIFEST <manifest>
 #                     OUTPUT_DIR <folder>
 #                     WORKING_DIRECTORY <folder>
 #                     TOOL <command...>
 #                     [MAX_FILE_SIZE <bytes>]
-#                     [SOURCES <files...>])
+#                     [SOURCES <files...>]
+#                     [LISTS_RECORD <file>])
 # Runs the codegen tool as a build step. The tool writes the depfile into the build folder, and the
 # step reruns when a listed input of the depfile changes or when MAX_FILE_SIZE changes. SOURCES are
 # the generated files the step is ordered before. The step writes sources.cmake, which
 # rexglue_project creates empty at configure when it is missing. The file is a configure
 # dependency, so a run that changes the list of sources regenerates the build files before anything
 # compiles them. dll_targets.cmake is a configure dependency too, and it lists the sources.cmake of
-# each DLL module as one. Stops the configure when generated/rexglue.cmake calls it, which is the
-# file an earlier SDK wrote into a project.
+# each DLL module as one. LISTS_RECORD is the record of the lists the configure read. A step after
+# codegen compares it with the lists and regenerates the build files when they differ, which the
+# file times miss when the codegen of another build folder writes a list during the configure. Stops
+# the configure when generated/rexglue.cmake calls it, which is the file an earlier SDK wrote into a
+# project.
 function (rexglue_add_codegen target_name)
   cmake_parse_arguments(
-    PARSE_ARGV 1 ARG "" "MANIFEST;OUTPUT_DIR;WORKING_DIRECTORY;MAX_FILE_SIZE" "TOOL;SOURCES"
+    PARSE_ARGV 1 ARG "" "MANIFEST;OUTPUT_DIR;WORKING_DIRECTORY;MAX_FILE_SIZE;LISTS_RECORD"
+    "TOOL;SOURCES"
   )
   # In a function, CMAKE_CURRENT_LIST_FILE is the file of the caller. rexglue_project calls this
   # function from the project's CMakeLists.txt, and only the earlier file calls it from a file
@@ -65,10 +82,30 @@ function (rexglue_add_codegen target_name)
     COMMENT "Generating recompiled code for ${target_name}"
     VERBATIM
   )
+  set(lists_stamp "")
+  if (ARG_LISTS_RECORD)
+    set(lists_stamp "${CMAKE_CURRENT_BINARY_DIR}/${target_name}.lists.stamp")
+    if (NOT EXISTS "${lists_stamp}")
+      file(TOUCH "${lists_stamp}")
+    endif ()
+    add_custom_command(
+      OUTPUT "${lists_stamp}"
+      COMMAND ${CMAKE_COMMAND} "-DRECORD=${ARG_LISTS_RECORD}" "-DSTAMP=${lists_stamp}" -P
+              "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/rexglue_codegen_check.cmake"
+      DEPENDS "${stamp}" "${source_list}" "${ARG_LISTS_RECORD}"
+      COMMENT "Checking the generated source lists for ${target_name}"
+      VERBATIM
+    )
+    set_property(
+      DIRECTORY
+      APPEND
+      PROPERTY CMAKE_CONFIGURE_DEPENDS "${lists_stamp}"
+    )
+  endif ()
   add_custom_target(
     ${target_name}
     COMMENT "Checking recompiled code for ${target_name}"
-    DEPENDS "${stamp}"
+    DEPENDS "${stamp}" ${lists_stamp}
   )
   # The step lists only sources.cmake as an output, so a change of dll_targets.cmake or of a DLL
   # module's sources.cmake regenerates the build files on the next ninja invocation.

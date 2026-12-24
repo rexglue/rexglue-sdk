@@ -74,6 +74,10 @@ macro (rexglue_project name)
          "set(GENERATED_SOURCES)\nset(GENERATED_PREFIX \"${name}\")\n"
     )
   endif ()
+  set(_rexglue_project_lists "${CMAKE_CURRENT_BINARY_DIR}/${name}_codegen.lists.cmake")
+  file(WRITE "${_rexglue_project_lists}" "")
+  set_property(GLOBAL PROPERTY REXGLUE_GENERATED_LISTS_RECORD "${_rexglue_project_lists}")
+  _rexglue_record_generated_list("${_rexglue_project_sources}")
   include("${_rexglue_project_sources}")
   unset(_rexglue_project_sources)
   set(REXGLUE_ENTRYPOINT_GENERATED_SOURCES ${GENERATED_SOURCES})
@@ -101,13 +105,18 @@ macro (rexglue_project name)
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     TOOL $<TARGET_FILE:rex::rexglue> ${_rexglue_codegen_max_file_size}
     SOURCES ${REXGLUE_ENTRYPOINT_GENERATED_SOURCES}
+    LISTS_RECORD "${_rexglue_project_lists}"
   )
+  unset(_rexglue_project_lists)
   # An Android build of the SDK source tree builds rex::rexglue in the target rexglue-host. The
   # imported tool carries no dependency on it.
   if (TARGET rexglue-host)
     add_dependencies(${name}_codegen rexglue-host)
   endif ()
 
+  _rexglue_record_generated_list(
+    "${CMAKE_CURRENT_SOURCE_DIR}/${_rexglue_project_OUTPUT_DIR}/dll_targets.cmake"
+  )
   # Include DLL module shared library targets if codegen has generated them
   if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_rexglue_project_OUTPUT_DIR}/dll_targets.cmake")
     include("${CMAKE_CURRENT_SOURCE_DIR}/${_rexglue_project_OUTPUT_DIR}/dll_targets.cmake")

@@ -242,13 +242,15 @@ Applies the compile settings and the host allocator to the shared library of a D
 
 ```
 rexglue_add_codegen(<target> MANIFEST <file> OUTPUT_DIR <folder> WORKING_DIRECTORY <folder>
-                    TOOL <command...> [MAX_FILE_SIZE <bytes>] [SOURCES <file>...])
+                    TOOL <command...> [MAX_FILE_SIZE <bytes>] [SOURCES <file>...]
+                    [LISTS_RECORD <file>])
 ```
 
 Defines a custom target that runs `rexglue codegen`. `rexglue_project` calls it to create `foobar_codegen`.
 
 - The target reruns when an input in its dependency file, `<target>.d` in the build folder, or `MAX_FILE_SIZE` changes.
 - The target writes `sources.cmake`, a configure dependency. A changed source list regenerates the build files.
+- With `LISTS_RECORD`, a step after codegen compares the generated lists with the ones the last configure read, and regenerates the build files when they differ. This covers a list that a build in another build folder writes during the configure.
 
 | Argument | Meaning |
 |---|---|
@@ -259,6 +261,7 @@ Defines a custom target that runs `rexglue codegen`. `rexglue_project` calls it 
 | `TOOL` | Gives the command that runs the tool, such as `$<TARGET_FILE:rex::rexglue>`. |
 | `MAX_FILE_SIZE` | Passed as `--max_file_size_bytes`. |
 | `SOURCES` | Lists the generated files as outputs of the step. |
+| `LISTS_RECORD` | Points to the record of the generated lists, which `rexglue_project` writes to `<target>.lists.cmake` in the build folder. |
 
 ### `rexglue_embed_metadata`
 
