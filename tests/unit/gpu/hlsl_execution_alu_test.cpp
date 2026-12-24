@@ -14,9 +14,11 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <charconv>
 #include <cmath>
 #include <format>
 #include <map>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -990,6 +992,84 @@ REX_TEST_CASE("A-A0: an emitted address register reads the constant the console 
     CHECK(score.total == kMatched + kDifferent);
     CHECK(score.matched == kMatched);
   }
+}
+
+namespace {
+
+/** The four words of a header field, 8 hex digits each with one space between them. */
+Bits4 GetHeaderWords(const ConsoleRecords& records, std::string_view key) {
+  const std::string_view field = rex::test::GetHeaderField(records, key);
+  Bits4 words = {};
+  REQUIRE(field.size() == words.size() * 9 - 1);
+  for (size_t i = 0; i < words.size(); ++i) {
+    const std::string_view word = field.substr(i * 9, 8);
+    REQUIRE(rex::test::IsConsoleRecordWord(word));
+    std::from_chars(word.data(), word.data() + word.size(), words[i], 16);
+  }
+  return words;
+}
+
+}  // namespace
+
+REX_TEST_CASE(
+    "A-CONSTEND: an emitted read past either end of the pixel constants gives the console constant",
+    "[gpu][hlsl][console]") {
+  HLSLStageRunner runner(true);
+  const ConsoleRecords records = rex::test::ReadConsoleRecords("A-CONSTEND.txt");
+  REQUIRE(records.columns == "offset,a0,x,y,z,w");
+  const Float4 vertex_constant = FromBits(GetHeaderWords(records, "vertex_constant_0"));
+  // The offset and the register of the input constant with a0 select the program.
+  std::map<std::pair<u32, u32>, std::vector<size_t>> programs;
+  std::set<rex::i32> indexes;
+  std::vector<HLSLStageDraw> all_draws(records.count);
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    const rex::i32 index =
+        static_cast<rex::i32>(std::bit_cast<f32>(record[1])) + static_cast<rex::i32>(record[0]);
+    const u32 input = index == 1 ? 2 : 1;
+    HLSLStageDraw& draw = all_draws[i];
+    draw.vertex_constants = {vertex_constant};
+    for (u32 n = 0; n < kConstantFileSize; ++n) {
+      const f32 value = static_cast<f32>(n);
+      draw.constants.push_back({value + 0.25f, value + 0.5f, value + 0.75f, value + 0.125f});
+    }
+    if (index >= 0 && index < static_cast<rex::i32>(kConstantFileSize)) {
+      draw.constants[index] = FromBits({record[2], record[3], record[4], record[5]});
+    }
+    draw.constants[input] = FromBits({record[1], 0, 0, 0});
+    indexes.insert(index);
+    programs[{record[0], input}].push_back(i);
+  }
+  CHECK(indexes.contains(-1));
+  CHECK(indexes.contains(0));
+  CHECK(indexes.contains(255));
+  CHECK(indexes.contains(256));
+  Score score;
+  for (const auto& [key, scored] : programs) {
+    const auto [offset, input] = key;
+    Alu read = MakeMove(0, true, offset, false);
+    read.const_0_relative = true;
+    read.const_1_relative = true;
+    read.const_address_register_relative = true;
+    const Alu instructions[] = {
+        ToRegister(MakeConstantScalar(AluScalarOpcode::kMaxAs, input, kX, kX), 1), read};
+    std::vector<HLSLStageDraw> draws;
+    for (const size_t i : scored) {
+      draws.push_back(all_draws[i]);
+    }
+    const std::vector<Bits4> outputs = runner.RunPixel(MakeProgram(instructions), draws);
+    for (size_t i = 0; i < draws.size(); ++i) {
+      const std::span<const u32> record = records.GetRecord(scored[i]);
+      score.Add(std::ranges::equal(outputs[i], record.subspan(2)),
+                std::format("offset {} a0 {:08X} console {:08X} {:08X} {:08X} {:08X} emitted "
+                            "{:08X} {:08X} {:08X} {:08X}",
+                            record[0], record[1], record[2], record[3], record[4], record[5],
+                            outputs[i][0], outputs[i][1], outputs[i][2], outputs[i][3]));
+    }
+  }
+  INFO(score.misses);
+  CHECK(score.total == records.count);
+  CHECK(score.matched == score.total);
 }
 
 REX_TEST_CASE("A-LATE: the scalar half beside an emitted maxa reads with the earlier address",

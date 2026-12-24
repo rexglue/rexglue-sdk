@@ -30,6 +30,8 @@ namespace rex::test {
 struct HLSLStageDraw {
   /** The float constants of the stage from register 0. */
   std::vector<Float4> constants;
+  /** The float constants of the vertex stage from register 0, for a pixel run. */
+  std::vector<Float4> vertex_constants;
   /** Loop constants 0 to 3, each as the count, the start address and the step. */
   std::array<std::array<rex::u8, 3>, 4> loop_constants = {};
   /** The float bits of the alpha test reference of a pixel. */
@@ -238,6 +240,7 @@ class HLSLStageRunner {
     run.vertex_inputs.push_back(std::move(input));
     for (rex::u32 i = 0; i < count; ++i) {
       HLSLDraw& entry = run.draws.emplace_back();
+      entry.vertex_constants = draws[i].vertex_constants;
       entry.pixel_constants = draws[i].constants;
       entry.shared_constants = MakeSharedConstants(draws[i]);
       entry.first_vertex = i;
