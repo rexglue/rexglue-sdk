@@ -14,7 +14,25 @@ struct PushConstants
     uint64_t SharedConstants;
 };
 
-[[vk::push_constant]] ConstantBuffer<PushConstants> g_PushConstants;
+struct PushConstantWords
+{
+    uint2 VertexShaderConstants;
+    uint2 PixelShaderConstants;
+    uint2 SharedConstants;
+};
+
+[[vk::push_constant]] ConstantBuffer<PushConstantWords> g_PushConstantWords;
+
+uint64_t rexMakeAddress(uint2 words)
+{
+    return (uint64_t(words.y) << 32) | uint64_t(words.x);
+}
+
+static const PushConstants g_PushConstants = {
+    rexMakeAddress(g_PushConstantWords.VertexShaderConstants),
+    rexMakeAddress(g_PushConstantWords.PixelShaderConstants),
+    rexMakeAddress(g_PushConstantWords.SharedConstants)
+};
 
 #endif
 
