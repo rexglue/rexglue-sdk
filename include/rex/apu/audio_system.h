@@ -36,9 +36,9 @@ struct AudioStats {
   u32 latency_us = 0; /**< Time from Submit to the device, averaged over the last second. */
 };
 
-class REX_APU_API AudioSettings final : public SettingOwner {
+class AudioSettings final : public SettingOwner {
  public:
-  AudioSettings();
+  AudioSettings() : SettingOwner("apu") {}
 
   REX_SETTING(std::string, driver, "sdl3",
               "Audio driver, none for silence in an app that does not require audio", kInitOnly);

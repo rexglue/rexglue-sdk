@@ -416,7 +416,7 @@ class Setting final : public SettingBase {
    */
   template <typename... Traits>
   Setting(SettingOwner* owner, std::string_view name, const T& default_value, std::string_view help,
-          Traits... traits);
+          const Traits&... traits);
 
   /** Returns the value. A path comes back with its {scope.name} references resolved. */
   T Get() const;
@@ -750,7 +750,7 @@ template <typename T>
 template <typename T>
 template <typename... Traits>
 Setting<T>::Setting(SettingOwner* owner, std::string_view name, const T& default_value,
-                    std::string_view help, Traits... traits)
+                    std::string_view help, const Traits&... traits)
     : SettingBase(*owner, name, detail::TypeOf<T>(), help),
       default_(default_value),
       staged_(default_value),

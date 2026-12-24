@@ -116,9 +116,9 @@ struct OverlayConfig {
   std::unique_ptr<ui::IDialog> (*create)(IUISystem& ui);
 };
 
-class REX_UI_API UISettings final : public SettingOwner {
+class UISettings final : public SettingOwner {
  public:
-  UISettings();
+  UISettings() : SettingOwner("ui") {}
 
   REX_SETTING(std::string, driver, "sdl3",
               "UI driver, none for headless in an app that does not require a UI", kInitOnly);

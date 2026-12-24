@@ -63,8 +63,6 @@ UISystem::State::State(UISystem& owner_system) : owner(owner_system) {}
 
 UISystem::State::~State() = default;
 
-rex::ui::UISettings::UISettings() : SettingOwner("ui") {}
-
 UISystem::UISystem() : state_(std::make_unique<State>(*this)) {}
 
 UISystem::~UISystem() {

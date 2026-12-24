@@ -11,7 +11,6 @@ foreach (apu_target rexapu-objects rexapu)
                VISIBILITY_INLINES_HIDDEN ON
                POSITION_INDEPENDENT_CODE ON
   )
-  target_compile_definitions(${apu_target} PRIVATE REX_BUILDING_APU)
   target_include_directories(
     ${apu_target} PRIVATE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/src
                           ${PROJECT_SOURCE_DIR}/thirdparty
