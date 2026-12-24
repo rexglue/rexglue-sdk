@@ -2550,6 +2550,39 @@ REX_TEST_CASE("Only fetches that may point sample snap narrow components and rou
         CountGLSL(TranslateFixedConversion(), GLSLstd450RoundEven) + 4);
 }
 
+REX_TEST_CASE("Fast fetches test for a fraction before the other fixed-point conversions",
+              "[gpu]") {
+  // The positions of the last test of the fraction bit, which the conversion makes, and of the
+  // test of any fixed-point field.
+  const auto tests = [](const std::vector<u32>& words) {
+    const SPIRVValueGraph graph(words);
+    const std::set<u32> fraction = AndsWith(graph, u32{1} << 24);
+    const std::set<u32> fixed = AndsWith(graph, (u32{1} << 26) - 1);
+    REQUIRE(fixed.size() == 1);
+    std::pair<size_t, size_t> positions = {};
+    for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+      if (static_cast<spv::Op>(words[i] & 0xFFFF) != spv::Op::OpBitwiseAnd) {
+        continue;
+      }
+      if (fraction.contains(words[i + 2])) {
+        positions.first = i;
+      } else if (fixed.contains(words[i + 2])) {
+        positions.second = i;
+      }
+    }
+    return positions;
+  };
+  rex::test::SPIRVTranslateOptions options;
+  options.texture_fetch = rex::gpu::MathAccuracy::kFast;
+  const auto fast = tests(rex::test::TranslateSPIRV(
+      BuildFixedConversionUcode(rex::xenos::TextureFilter::kUseFetchConst,
+                                rex::xenos::TextureFilter::kUseFetchConst),
+      options));
+  CHECK(fast.first < fast.second);
+  const auto exact = tests(TranslateFixedConversion());
+  CHECK(exact.first > exact.second);
+}
+
 REX_TEST_CASE("Unsigned-biased fetches round 8 bit components to multiples of 2^-14", "[gpu]") {
   const std::vector<u32> words = TranslateFixedConversion();
   const SPIRVValueGraph graph(words);

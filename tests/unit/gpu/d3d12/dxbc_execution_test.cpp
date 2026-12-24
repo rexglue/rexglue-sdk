@@ -90,6 +90,7 @@ struct Options {
   rex::gpu::draw_state::Alpha2BitOutputs alpha_2bit;
   /** Required with interpolators. */
   std::vector<rex::u8> vertex_shader;
+  rex::gpu::MathAccuracy texture_fetch = rex::gpu::MathAccuracy::kExact;
 };
 
 std::vector<std::vector<Float4>> Draw(WARPDevice& device, const std::vector<u32>& words,
@@ -109,6 +110,9 @@ std::vector<std::vector<Float4>> Draw(WARPDevice& device, const std::vector<u32>
         modification.SetAlpha2BitOutputs(options.alpha_2bit);
       },
       options.scale);
+  rex::gpu::DXBCOptions translator_options = rex::test::ConsoleDXBCOptions();
+  translator_options.texture_fetch = options.texture_fetch;
+  prepared.Translator().SetOptions(translator_options);
   REQUIRE(prepared.Translate());
   REQUIRE(prepared.IsValid());
   return device.Run(prepared.Bytes(), prepared.Shader(), draws, width, height, texture,
@@ -1806,87 +1810,174 @@ REX_TEST_CASE("DXBC converts fixed point fetches like the CPU model", "[gpu]") {
                                  Format::k_32_32_32_32, Format::k_32_32_32_32_FLOAT};
   constexpr u32 kSize = 16;
   for (TextureFilter mag_filter : {TextureFilter::kUseFetchConst, TextureFilter::kLinear}) {
-    std::vector<WARPDraw> draws;
-    std::vector<Float4> expected;
-    for (Format format : kFormats) {
-      for (u32 num_format : {0u, 1u}) {
-        for (bool point_sampled : {false, true}) {
-          for (Sign sign : {Sign::kUnsigned, Sign::kSigned, Sign::kUnsignedBiased, Sign::kGamma}) {
-            for (u32 texel = 0; texel < kSize * kSize; texel += 5) {
-              WARPDraw draw;
-              draw.fetch = MakeFetch(kSize, kSize);
-              TextureFetch guest = draw.fetch;
-              guest.format = format;
-              guest.num_format = num_format;
-              guest.mip_filter = TextureFilter::kBaseMap;
-              guest.mag_filter = guest.min_filter =
-                  point_sampled ? TextureFilter::kPoint : TextureFilter::kLinear;
-              draw.texture_swizzled_signs = static_cast<u8>(std::to_underlying(sign) * 0b01010101);
-              draw.texture_conversion_bits =
-                  rex::gpu::GetTextureConversionBits(guest, draw.texture_swizzled_signs);
-              const u32 column = texel % kSize;
-              const u32 row = texel / kSize;
-              draw.constants[0] = {(static_cast<f32>(column) + 0.5f) / kSize,
-                                   (static_cast<f32>(row) + 0.5f) / kSize, 0.0f, 0.0f};
-              Float4 value;
-              for (u32 i = 0; i < 4; ++i) {
-                const u32 field = (draw.texture_conversion_bits >> (i * 6)) & 0x3F;
-                value[i] = (static_cast<f32>(texel) + 0.25f * static_cast<f32>(i)) / 256.0f;
-                const u32 fixed_bits = rex::gpu::kTextureConversionPointSampledBit - 1;
-                const bool point_sampling_possible = mag_filter != TextureFilter::kLinear;
-                if (sign == Sign::kUnsignedBiased) {
-                  // The instruction takes no point filters, so the sample is not rounded.
-                  value[i] = rex::gpu::DecodeTextureUnsignedBiased(
-                      value[i], field,
-                      (draw.texture_conversion_bits & rex::gpu::kTextureConversionFractionBit) != 0,
-                      false);
-                } else if (sign == Sign::kGamma) {
-                  value[i] = rex::gpu::ConvertTextureGamma(
-                      value[i], point_sampling_possible && point_sampled);
+    for (const rex::gpu::MathAccuracy texture_fetch :
+         {rex::gpu::MathAccuracy::kExact, rex::gpu::MathAccuracy::kFast}) {
+      std::vector<WARPDraw> draws;
+      std::vector<Float4> expected;
+      for (Format format : kFormats) {
+        for (u32 num_format : {0u, 1u}) {
+          for (bool point_sampled : {false, true}) {
+            for (Sign sign :
+                 {Sign::kUnsigned, Sign::kSigned, Sign::kUnsignedBiased, Sign::kGamma}) {
+              for (u32 texel = 0; texel < kSize * kSize; texel += 5) {
+                WARPDraw draw;
+                draw.fetch = MakeFetch(kSize, kSize);
+                TextureFetch guest = draw.fetch;
+                guest.format = format;
+                guest.num_format = num_format;
+                guest.mip_filter = TextureFilter::kBaseMap;
+                guest.mag_filter = guest.min_filter =
+                    point_sampled ? TextureFilter::kPoint : TextureFilter::kLinear;
+                draw.texture_swizzled_signs =
+                    static_cast<u8>(std::to_underlying(sign) * 0b01010101);
+                draw.texture_conversion_bits =
+                    rex::gpu::GetTextureConversionBits(guest, draw.texture_swizzled_signs);
+                const u32 column = texel % kSize;
+                const u32 row = texel / kSize;
+                draw.constants[0] = {(static_cast<f32>(column) + 0.5f) / kSize,
+                                     (static_cast<f32>(row) + 0.5f) / kSize, 0.0f, 0.0f};
+                Float4 value;
+                for (u32 i = 0; i < 4; ++i) {
+                  const u32 field = (draw.texture_conversion_bits >> (i * 6)) & 0x3F;
+                  value[i] = (static_cast<f32>(texel) + 0.25f * static_cast<f32>(i)) / 256.0f;
+                  const u32 fixed_bits = rex::gpu::kTextureConversionPointSampledBit - 1;
+                  const bool point_sampling_possible = mag_filter != TextureFilter::kLinear;
+                  if (sign == Sign::kUnsignedBiased) {
+                    // The instruction takes no point filters, so the sample is not rounded.
+                    value[i] = rex::gpu::DecodeTextureUnsignedBiased(
+                        value[i], field,
+                        (draw.texture_conversion_bits & rex::gpu::kTextureConversionFractionBit) !=
+                            0,
+                        false);
+                  } else if (sign == Sign::kGamma) {
+                    value[i] = rex::gpu::ConvertTextureGamma(
+                        value[i], point_sampling_possible && point_sampled);
+                  }
+                  if (draw.texture_conversion_bits & rex::gpu::kTextureConversionFractionBit) {
+                    const u32 min_field =
+                        draw.texture_conversion_bits >> rex::gpu::kTextureConversionMinFieldShift;
+                    value[i] =
+                        texture_fetch == rex::gpu::MathAccuracy::kFast
+                            ? std::max(value[i], -1.0f)
+                            : rex::gpu::ConvertTextureFraction(
+                                  value[i], field,
+                                  point_sampling_possible
+                                      ? min_field
+                                      : std::max(min_field,
+                                                 rex::gpu::kTextureConversionFilteredMinField),
+                                  point_sampling_possible && (draw.texture_conversion_bits &
+                                                              rex::gpu::kTextureConversionSnapBit));
+                  } else if (draw.texture_conversion_bits & fixed_bits) {
+                    value[i] = rex::gpu::ConvertTextureInteger(
+                        value[i], field, point_sampling_possible && point_sampled);
+                  }
                 }
-                if (draw.texture_conversion_bits & rex::gpu::kTextureConversionFractionBit) {
-                  const u32 min_field =
-                      draw.texture_conversion_bits >> rex::gpu::kTextureConversionMinFieldShift;
-                  value[i] = rex::gpu::ConvertTextureFraction(
-                      value[i], field,
-                      point_sampling_possible
-                          ? min_field
-                          : std::max(min_field, rex::gpu::kTextureConversionFilteredMinField),
-                      point_sampling_possible &&
-                          (draw.texture_conversion_bits & rex::gpu::kTextureConversionSnapBit));
-                } else if (draw.texture_conversion_bits & fixed_bits) {
-                  value[i] = rex::gpu::ConvertTextureInteger(
-                      value[i], field, point_sampling_possible && point_sampled);
-                }
+                draws.push_back(draw);
+                expected.push_back(value);
               }
-              draws.push_back(draw);
-              expected.push_back(value);
             }
           }
         }
       }
+      WARPTexture texture;
+      texture.width = kSize;
+      texture.height = kSize;
+      texture.texel = [](u32, u32 x, u32 y) {
+        const f32 value = static_cast<f32>(y * kSize + x);
+        return Float4{value / 256.0f, (value + 0.25f) / 256.0f, (value + 0.5f) / 256.0f,
+                      (value + 0.75f) / 256.0f};
+      };
+      FetchOptions fetch;
+      fetch.mag_filter = mag_filter;
+      Options options;
+      options.texture_fetch = texture_fetch;
+      const auto results = Draw(
+          device,
+          corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
+          draws, 1, 1, &texture, options);
+      for (size_t i = 0; i < draws.size(); ++i) {
+        CAPTURE(static_cast<int>(mag_filter), static_cast<int>(texture_fetch), i,
+                draws[i].texture_conversion_bits, draws[i].texture_swizzled_signs,
+                draws[i].constants[0]);
+        for (u32 component = 0; component < 4; ++component) {
+          const f32 tolerance = std::max(std::abs(expected[i][component]), 1.0f) * 0x1p-22f;
+          CHECK(std::abs(results[i][0][component] - expected[i][component]) <= tolerance);
+        }
+      }
     }
-    WARPTexture texture;
-    texture.width = kSize;
-    texture.height = kSize;
-    texture.texel = [](u32, u32 x, u32 y) {
-      const f32 value = static_cast<f32>(y * kSize + x);
-      return Float4{value / 256.0f, (value + 0.25f) / 256.0f, (value + 0.5f) / 256.0f,
-                    (value + 0.75f) / 256.0f};
-    };
-    FetchOptions fetch;
-    fetch.mag_filter = mag_filter;
-    Options options;
-    const auto results =
-        Draw(device,
-             corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
-             draws, 1, 1, &texture, options);
-    for (size_t i = 0; i < draws.size(); ++i) {
-      CAPTURE(static_cast<int>(mag_filter), i, draws[i].texture_conversion_bits,
-              draws[i].texture_swizzled_signs, draws[i].constants[0]);
-      for (u32 component = 0; component < 4; ++component) {
-        const f32 tolerance = std::max(std::abs(expected[i][component]), 1.0f) * 0x1p-22f;
-        CHECK(std::abs(results[i][0][component] - expected[i][component]) <= tolerance);
+  }
+}
+
+REX_TEST_CASE("DXBC fetches clamp only fractions to -1", "[gpu]") {
+  REQUIRE_WARP(device);
+  using Format = rex::xenos::TextureFormat;
+  using Sign = rex::xenos::TextureSign;
+  constexpr f32 kValues[] = {-2.0f, -1.5f, -1.0078125f, -1.0f, -0.75f, 0.3f, 1.0f, 2.5f};
+  WARPTexture texture;
+  texture.width = static_cast<u32>(std::size(kValues));
+  texture.texel = [&](u32, u32 x, u32) {
+    return Float4{kValues[x], kValues[x], kValues[x], kValues[x]};
+  };
+  /** A fraction, an integer and a float, which has no conversion. */
+  struct Class {
+    Format format;
+    u32 num_format;
+    Sign sign;
+  };
+  for (const Class texture_class :
+       {Class{Format::k_8_8_8_8, 0, Sign::kSigned}, Class{Format::k_8_8_8_8, 1, Sign::kSigned},
+        Class{Format::k_32_32_32_32_FLOAT, 0, Sign::kUnsigned}}) {
+    for (const rex::gpu::MathAccuracy texture_fetch :
+         {rex::gpu::MathAccuracy::kExact, rex::gpu::MathAccuracy::kFast}) {
+      for (bool point_sampled : {false, true}) {
+        std::vector<WARPDraw> draws;
+        std::vector<f32> expected;
+        for (u32 x = 0; x < texture.width; ++x) {
+          WARPDraw draw;
+          draw.fetch = MakeFetch(texture.width, 1);
+          TextureFetch guest = draw.fetch;
+          guest.format = texture_class.format;
+          guest.num_format = texture_class.num_format;
+          guest.mip_filter = TextureFilter::kBaseMap;
+          guest.mag_filter = guest.min_filter =
+              point_sampled ? TextureFilter::kPoint : TextureFilter::kLinear;
+          draw.texture_swizzled_signs =
+              static_cast<u8>(std::to_underlying(texture_class.sign) * 0b01010101);
+          draw.texture_conversion_bits =
+              rex::gpu::GetTextureConversionBits(guest, draw.texture_swizzled_signs);
+          draw.constants[0] = {(static_cast<f32>(x) + 0.5f) / static_cast<f32>(texture.width), 0.5f,
+                               0.0f, 0.0f};
+          draws.push_back(draw);
+          const u32 field = draw.texture_conversion_bits & rex::gpu::kTextureConversionFieldMask;
+          f32 value = kValues[x];
+          if (draw.texture_conversion_bits & rex::gpu::kTextureConversionFractionBit) {
+            value =
+                texture_fetch == rex::gpu::MathAccuracy::kFast
+                    ? std::max(value, -1.0f)
+                    : rex::gpu::ConvertTextureFraction(
+                          value, field,
+                          draw.texture_conversion_bits >> rex::gpu::kTextureConversionMinFieldShift,
+                          draw.texture_conversion_bits & rex::gpu::kTextureConversionSnapBit);
+          } else if (draw.texture_conversion_bits &
+                     (rex::gpu::kTextureConversionPointSampledBit - 1)) {
+            value = rex::gpu::ConvertTextureInteger(value, field, point_sampled);
+          }
+          expected.push_back(value);
+        }
+        Options options;
+        options.texture_fetch = texture_fetch;
+        const auto results = Draw(device,
+                                  corpus::AssembleExecs({LoadConstant(0, 0), Fetch(FetchOptions{}),
+                                                         corpus::Export(kColor0, 1)}),
+                                  draws, 1, 1, &texture, options);
+        for (size_t i = 0; i < draws.size(); ++i) {
+          CAPTURE(std::to_underlying(texture_class.format), texture_class.num_format,
+                  static_cast<int>(texture_fetch), point_sampled, kValues[i], expected[i]);
+          for (u32 component = 0; component < 4; ++component) {
+            const f32 tolerance = std::max(std::abs(expected[i]), 1.0f) * 0x1p-22f;
+            CHECK(std::abs(results[i][0][component] - expected[i]) <= tolerance);
+          }
+        }
       }
     }
   }
@@ -1955,16 +2046,22 @@ REX_TEST_CASE("DXBC multiplies the integers of loaded gamma components by the fi
     };
     FetchOptions fetch;
     fetch.mag_filter = mag_filter;
-    const auto results =
-        Draw(device,
-             corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
-             draws, 1, 1, &texture, Options());
-    for (size_t i = 0; i < draws.size(); ++i) {
-      CAPTURE(static_cast<int>(mag_filter), i, draws[i].texture_conversion_bits,
-              draws[i].texture_swizzled_signs, draws[i].constants[0]);
-      for (u32 component = 0; component < 4; ++component) {
-        const f32 tolerance = std::max(std::abs(expected[i][component]), 1.0f) * 0x1p-22f;
-        CHECK(std::abs(results[i][0][component] - expected[i][component]) <= tolerance);
+    for (const rex::gpu::MathAccuracy texture_fetch :
+         {rex::gpu::MathAccuracy::kExact, rex::gpu::MathAccuracy::kFast}) {
+      Options options;
+      options.texture_fetch = texture_fetch;
+      const auto results = Draw(
+          device,
+          corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
+          draws, 1, 1, &texture, options);
+      for (size_t i = 0; i < draws.size(); ++i) {
+        CAPTURE(static_cast<int>(mag_filter), static_cast<int>(texture_fetch), i,
+                draws[i].texture_conversion_bits, draws[i].texture_swizzled_signs,
+                draws[i].constants[0]);
+        for (u32 component = 0; component < 4; ++component) {
+          const f32 tolerance = std::max(std::abs(expected[i][component]), 1.0f) * 0x1p-22f;
+          CHECK(std::abs(results[i][0][component] - expected[i][component]) <= tolerance);
+        }
       }
     }
   }
@@ -2047,16 +2144,22 @@ REX_TEST_CASE("DXBC subtracts the range from the integers of unsigned codes read
       }
       return value;
     };
-    const auto results = Draw(device,
-                              corpus::AssembleExecs({LoadConstant(0, 0), Fetch(FetchOptions{}),
-                                                     corpus::Export(kColor0, 1)}),
-                              draws, 1, 1, &texture, Options());
-    for (size_t i = 0; i < draws.size(); ++i) {
-      CAPTURE(std::to_underlying(format), i, draws[i].texture_conversion_bits,
-              draws[i].texture_swizzled_signs, draws[i].constants[0]);
-      for (u32 component = 0; component < 4; ++component) {
-        const f32 tolerance = std::max(std::abs(expected[i][component]), 1.0f) * 0x1p-22f;
-        CHECK(std::abs(results[i][0][component] - expected[i][component]) <= tolerance);
+    for (const rex::gpu::MathAccuracy texture_fetch :
+         {rex::gpu::MathAccuracy::kExact, rex::gpu::MathAccuracy::kFast}) {
+      Options options;
+      options.texture_fetch = texture_fetch;
+      const auto results = Draw(device,
+                                corpus::AssembleExecs({LoadConstant(0, 0), Fetch(FetchOptions{}),
+                                                       corpus::Export(kColor0, 1)}),
+                                draws, 1, 1, &texture, options);
+      for (size_t i = 0; i < draws.size(); ++i) {
+        CAPTURE(std::to_underlying(format), static_cast<int>(texture_fetch), i,
+                draws[i].texture_conversion_bits, draws[i].texture_swizzled_signs,
+                draws[i].constants[0]);
+        for (u32 component = 0; component < 4; ++component) {
+          const f32 tolerance = std::max(std::abs(expected[i][component]), 1.0f) * 0x1p-22f;
+          CHECK(std::abs(results[i][0][component] - expected[i][component]) <= tolerance);
+        }
       }
     }
   }
