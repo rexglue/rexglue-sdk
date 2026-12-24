@@ -26,9 +26,9 @@ struct FrameStats {
   u64 frame_count = 0; /**< Title frames since launch. */
 };
 
-class REX_GPU_API GraphicsSettings final : public SettingOwner {
+class GraphicsSettings final : public SettingOwner {
  public:
-  GraphicsSettings();
+  GraphicsSettings() : SettingOwner("gpu") {}
 
   REX_SETTING(
       std::string, driver, "any",

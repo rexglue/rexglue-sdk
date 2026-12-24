@@ -81,8 +81,6 @@ struct AudioSystem::State {
   Clock::time_point latency_window = Clock::now();
 };
 
-rex::apu::AudioSettings::AudioSettings() : SettingOwner("apu") {}
-
 AudioSystem::AudioSystem() : state_(std::make_unique<State>()) {}
 
 AudioSystem::~AudioSystem() {

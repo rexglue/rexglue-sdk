@@ -28,9 +28,9 @@
 
 namespace rex::hid {
 
-class REX_HID_API InputSettings final : public SettingOwner {
+class InputSettings final : public SettingOwner {
  public:
-  InputSettings();
+  InputSettings() : SettingOwner("hid") {}
 
   REX_SETTING(std::string, drivers, "sdl3", "Input drivers in priority order, comma separated",
               kInitOnly);

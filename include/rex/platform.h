@@ -191,27 +191,10 @@
 #endif
 
 /**
- * Marks a declaration that rexapu exports.
- *
- * @code
- * REX_APU_API class AudioSettings;
- * @endcode
- */
-#if REX_PLATFORM_WIN32
-#if defined(REX_BUILDING_APU)
-#define REX_APU_API __declspec(dllexport)
-#else
-#define REX_APU_API __declspec(dllimport)
-#endif
-#else
-#define REX_APU_API __attribute__((visibility("default")))
-#endif
-
-/**
  * Marks a declaration that rexhid exports.
  *
  * @code
- * REX_HID_API class InputSettings;
+ * REX_HID_API std::span<const VirtualKey> GetBindableKeys();
  * @endcode
  */
 #if REX_PLATFORM_WIN32
@@ -225,27 +208,11 @@
 #endif
 
 /**
- * Marks a declaration that rexgpu exports.
- *
- * @code
- * REX_GPU_API class GraphicsSettings;
- * @endcode
- */
-#if REX_PLATFORM_WIN32
-#if defined(REX_BUILDING_GPU)
-#define REX_GPU_API __declspec(dllexport)
-#else
-#define REX_GPU_API __declspec(dllimport)
-#endif
-#else
-#define REX_GPU_API __attribute__((visibility("default")))
-#endif
-
-/**
  * Marks a declaration that rexui exports.
  *
  * @code
- * REX_UI_API class UISettings;
+ * REX_UI_API void ApplyDefaultStyle(ImGuiStyle& imgui_style, const Palette& palette,
+ *                                  const Metrics& metrics);
  * @endcode
  */
 #if REX_PLATFORM_WIN32

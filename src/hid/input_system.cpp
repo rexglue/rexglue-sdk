@@ -320,8 +320,6 @@ void InputSystem::State::Fire(const std::vector<ConnectionEvent>& events) const 
   }
 }
 
-rex::hid::InputSettings::InputSettings() : SettingOwner("hid") {}
-
 InputSystem::InputSystem() : state_(std::make_unique<State>(*this)) {}
 
 InputSystem::~InputSystem() = default;

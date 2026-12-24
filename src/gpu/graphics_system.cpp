@@ -23,8 +23,6 @@ constexpr auto kStatsWindow = std::chrono::seconds(1);
 
 }  // namespace
 
-rex::gpu::GraphicsSettings::GraphicsSettings() : SettingOwner("gpu") {}
-
 GraphicsSystem::GraphicsSystem() : state_(std::make_unique<State>(*this)) {}
 
 GraphicsSystem::~GraphicsSystem() {
