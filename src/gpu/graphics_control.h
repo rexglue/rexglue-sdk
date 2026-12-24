@@ -65,20 +65,21 @@ REX_DECLARE_PRIVATE_INTERFACE(IGraphicsControl, 3)
 
   /**
    * Notifies the present thread that the window changed size. The driver resizes before the next
-   * BeginPresent.
+   * BeginPresent, and the system keeps the size for a later driver.
    */
   virtual void OnSurfaceResized(u32 width, u32 height) = 0;
 
   /**
    * Notifies the present thread that the native window changed. The driver receives it through
-   * SetSurface before the next BeginPresent.
+   * SetSurface before the next BeginPresent, and the system keeps it for a later driver.
    *
    * @param window The new window, of type kNone while the window has no surface.
    */
   virtual void OnNativeWindowChanged(const NativeWindow& window) = 0;
 
   /**
-   * Sets the function that runs posted UI work while Stop waits for the present thread.
+   * Sets the function that runs posted UI work while the system waits for the present thread to
+   * end.
    *
    * @param serve Waits up to the given time for UI work, runs it, and returns false once the UI
    *        has ended. An empty function serves nothing.

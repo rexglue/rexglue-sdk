@@ -89,7 +89,7 @@ flowchart TD
     L -- no --> W
 ```
 
-The graphics system calls `SetSurface` again, on the present thread, each time the native window of the program changes. An Android app gets a new native window when it returns from the background. While it has none, the driver receives a window of type `NativeWindow::Type::kNone`, which has no surface. When the call returns an error, the graphics system logs a warning and the loop continues. See [Native Window](ui.md#native-window) for the window types.
+The graphics system calls `SetSurface` again, on the present thread, each time the native window of the program changes. An Android app gets a new native window when it returns from the background. While it has none, the driver receives a window of type `NativeWindow::Type::kNone`, which has no surface. The driver receives a window of the same type when it detaches, and releases the window then. When a call from the present thread returns an error, the graphics system logs a warning and the loop continues. See [Native Window](ui.md#native-window) for the window types.
 
 `BeginPresent` returns false while the window is minimized, has no surface or the surface is lost, and the loop then waits 5 ms before it tries again. The UI overlays are the UI system's debug, settings, achievements and console windows, which it draws on top of the frame.
 

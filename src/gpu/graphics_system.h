@@ -27,7 +27,7 @@ REXLOG_TABLE(kGraphicsLog, gpu)
 
 namespace rex::gpu {
 
-/** Runs the graphics driver and routes the Vd calls. The app starts and stops it. */
+/** Runs the graphics driver and routes the Vd calls. The graphics module attaches the driver. */
 class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsControl {
  public:
   GraphicsSystem();
@@ -52,14 +52,21 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsC
   void SetUIPump(MoveOnlyFunction<bool(std::chrono::milliseconds)> serve) override;
 
   /**
-   * Starts the present thread.
+   * Gives a driver the window, then the loaded title and its ring buffer and write back values, and
+   * starts the vblank thread and the present thread. An attached driver is detached first. No title
+   * thread may be in a graphics call.
    *
-   * @param graphics_driver The driver, or null to run without one.
-   * @return Success, or the reason the system cannot start.
+   * @param driver An initialized driver, which must outlive the attachment.
+   * @return Success, or the reason the driver cannot run. The system then has no driver.
    */
-  [[nodiscard]] Result<void> Start(rex::gpu::IGraphicsDriver* graphics_driver);
+  [[nodiscard]] Result<void> AttachDriver(rex::gpu::IGraphicsDriver& driver);
 
-  void Stop();
+  /**
+   * Joins the present thread and the vblank thread, detaches the title from the driver, takes the
+   * window back from the driver and releases the driver. The system keeps the title values, and the
+   * GPU registers come from its own register file. No title thread may be in a graphics call.
+   */
+  void DetachDriver();
 
   /**
    * Sets what draws the overlays in each present.

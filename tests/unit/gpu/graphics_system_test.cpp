@@ -333,13 +333,14 @@ REX_TEST_CASE("a new native window reaches the driver before the next begin", "[
   for (size_t i = 0; i < events.size(); ++i) {
     if (events[i].starts_with("surface")) {
       surfaces.push_back(events[i]);
-      if (events[i] != "surface 1234") {
-        REQUIRE(i + 1 < events.size());
+      if (events[i] != "surface 1234" && i + 1 < events.size()) {
         CHECK(events[i + 1] == "begin");
       }
     }
   }
-  CHECK(surfaces == std::vector<std::string>{"surface 1234", "surface 0", "surface 5678"});
+  CHECK(surfaces ==
+        std::vector<std::string>{"surface 1234", "surface 0", "surface 5678", "surface 0"});
+  CHECK(events.back() == "surface 0");
 }
 
 REX_TEST_CASE("frame limit paces presents", "[gpu]") {

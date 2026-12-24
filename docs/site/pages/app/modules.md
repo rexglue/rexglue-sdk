@@ -128,7 +128,7 @@ A driver implements `IDriver`. The system of its type calls `IDriver::Initialize
 - `RunOnUIThread` runs a function on the UI thread and waits for it.
 - `PostToUIThread` queues a function for the UI thread and returns immediately.
 
-A graphics driver receives the window to present to through `IGraphicsDriver::SetSurface`, at the start and each time the native window changes (see [Presenting](../devices/graphics.md#presenting)), and the running game through `AttachTitle`. See [Writing a Driver](../devices/driver-context.md) for what the driver receives at attach. The other driver types never see the game.
+A graphics driver receives the window to present to through `IGraphicsDriver::SetSurface`, at the start, each time the native window changes and when the driver detaches (see [Presenting](../devices/graphics.md#presenting)), and the running game through `AttachTitle`. See [Writing a Driver](../devices/driver-context.md) for what the driver receives at attach. The other driver types never see the game.
 
 ## Lifecycle
 

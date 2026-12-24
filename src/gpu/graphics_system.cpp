@@ -28,7 +28,7 @@ rex::gpu::GraphicsSettings::GraphicsSettings() : SettingOwner("gpu") {}
 GraphicsSystem::GraphicsSystem() : state_(std::make_unique<State>(*this)) {}
 
 GraphicsSystem::~GraphicsSystem() {
-  Stop();
+  DetachDriver();
 }
 
 bool GraphicsSystem::HasDriver() const {
@@ -127,6 +127,16 @@ void GraphicsSystem::State::WriteNullRegister(u32 index, u32 value) {
   }
 }
 
+void GraphicsSystem::State::ReleaseWindow() {
+  if (!window_given) {
+    return;
+  }
+  window_given = false;
+  if (auto released = driver->SetSurface(NativeWindow{}); !released) {
+    REXGPU_WARN("the graphics driver did not release the window, {}", released.error().message);
+  }
+}
+
 void GraphicsSystem::State::ClearTitle() {
   title_info = {};
   memory = nullptr;
@@ -173,15 +183,56 @@ void GraphicsSystem::SetUIPump(MoveOnlyFunction<bool(std::chrono::milliseconds)>
   state_->serve_ui = std::move(serve);
 }
 
-Result<void> GraphicsSystem::Start(rex::gpu::IGraphicsDriver* graphics_driver) {
-  Stop();
-  State& state = *state_;
-  state.driver = graphics_driver;
-  if (graphics_driver == nullptr) {
-    state.xenos = nullptr;
-    return {};
+Result<void> GraphicsSystem::State::AttachTitleToDriver() {
+  if (auto attached = driver->AttachTitle(title_info, *memory, *watch, *interrupts); !attached) {
+    driver->DetachTitle();
+    return attached;
   }
-  state.xenos = graphics_driver->AsXenos();
+  if (xenos != nullptr) {
+    if (ring_buffer) {
+      xenos->InitializeRingBuffer(ring_buffer->first, ring_buffer->second);
+    }
+    if (const u32 writeback = null_writeback.load(std::memory_order_acquire); writeback != 0) {
+      xenos->EnableReadPointerWriteBack(writeback, writeback_block_log2);
+    }
+  }
+  auto thread = interrupts->StartHostThread(
+      "GPU VSync", [this](const std::stop_token& stop) { VblankLoop(stop); });
+  if (!thread) {
+    driver->DetachTitle();
+    return Err(ErrorCategory::kRuntime,
+               std::format("Unable to start the vsync thread, {}", thread.error().message));
+  }
+  vblank_thread = std::move(*thread);
+  return {};
+}
+
+Result<void> GraphicsSystem::AttachDriver(rex::gpu::IGraphicsDriver& driver) {
+  DetachDriver();
+  State& state = *state_;
+  std::optional<NativeWindow> window;
+  {
+    std::lock_guard lock(state.resize_mutex);
+    window = state.window;
+    state.window_changed = false;
+    state.resize_pending = state.has_size;
+  }
+  if (window) {
+    if (auto surface = driver.SetSurface(*window); !surface) {
+      return surface;
+    }
+    state.window_given = true;
+  }
+  state.driver = &driver;
+  state.xenos = driver.AsXenos();
+  if (state.memory != nullptr) {
+    if (auto attached = state.AttachTitleToDriver(); !attached) {
+      state.ReleaseWindow();
+      state.driver = nullptr;
+      state.xenos = nullptr;
+      return attached;
+    }
+  }
   state.present_finished = false;
   state.present_thread = std::jthread([&state](const std::stop_token& stop) {
     state.PresentLoop(stop);
@@ -190,14 +241,20 @@ Result<void> GraphicsSystem::Start(rex::gpu::IGraphicsDriver* graphics_driver) {
   return {};
 }
 
-void GraphicsSystem::Stop() {
+void GraphicsSystem::DetachDriver() {
   State& state = *state_;
-  state.vblank_thread.Reset();
   if (state.present_thread.joinable()) {
     state.present_thread.request_stop();
     while (!state.present_finished.load() && state.serve_ui &&
            state.serve_ui(std::chrono::milliseconds{2})) {}
     state.present_thread.join();
+  }
+  state.vblank_thread.Reset();
+  if (state.driver != nullptr) {
+    if (state.memory != nullptr) {
+      state.driver->DetachTitle();
+    }
+    state.ReleaseWindow();
   }
   state.driver = nullptr;
   state.xenos = nullptr;
@@ -213,19 +270,10 @@ Result<void> GraphicsSystem::AttachTitle(const TitleInfo& info, IPhysicalMemory&
   if (state.driver == nullptr) {
     return {};
   }
-  if (auto attached = state.driver->AttachTitle(info, memory, watch, interrupts); !attached) {
+  if (auto attached = state.AttachTitleToDriver(); !attached) {
     state.ClearTitle();
     return attached;
   }
-  auto thread = interrupts.StartHostThread(
-      "GPU VSync", [&state](const std::stop_token& stop) { state.VblankLoop(stop); });
-  if (!thread) {
-    state.driver->DetachTitle();
-    state.ClearTitle();
-    return Err(ErrorCategory::kRuntime,
-               std::format("Unable to start the vsync thread, {}", thread.error().message));
-  }
-  state.vblank_thread = std::move(*thread);
   return {};
 }
 
@@ -246,12 +294,14 @@ void GraphicsSystem::OnSurfaceResized(u32 width, u32 height) {
   std::lock_guard lock(state_->resize_mutex);
   state_->width = width;
   state_->height = height;
+  state_->has_size = true;
   state_->resize_pending = true;
 }
 
 void GraphicsSystem::OnNativeWindowChanged(const NativeWindow& window) {
   std::lock_guard lock(state_->resize_mutex);
-  state_->window_pending = window;
+  state_->window = window;
+  state_->window_changed = true;
 }
 
 void GraphicsSystem::InitializeRingBuffer(u32 address, u32 size_log2) {

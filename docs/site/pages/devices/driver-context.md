@@ -31,6 +31,8 @@ Each system receives only what it uses:
 - The UI system receives `TitleInfo` and `IAchievementRegistry`, for the achievements overlay.
 - The audio and input systems receive nothing. The kernel calls them through their public interfaces.
 
+`IGraphicsDriver::DetachTitle` is the last point at which a graphics driver can use the interfaces of the game. A driver that the hooks of a project call from guest threads refuses new calls there, and waits for the running ones before it returns.
+
 Several calls on these interfaces return a `ScopeGuard`, an object from `rex/utility.h` that runs a cleanup function once when it is destroyed. Destroying the guard undoes the call.
 
 ## Physical Memory

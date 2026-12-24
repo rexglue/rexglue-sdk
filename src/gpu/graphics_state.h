@@ -48,7 +48,12 @@ struct GraphicsSystem::State {
 
   void WriteNullRegister(u32 index, u32 value);
 
+  void ReleaseWindow();
+
   void ClearTitle();
+
+  /** Gives the driver the stored title and starts the vblank thread. */
+  [[nodiscard]] Result<void> AttachTitleToDriver();
 
   GraphicsSystem& owner;
   rex::gpu::IGraphicsDriver* driver = nullptr;
@@ -66,9 +71,12 @@ struct GraphicsSystem::State {
 
   std::mutex resize_mutex;
   bool resize_pending = false;
+  bool has_size = false;
   u32 width = 0;
   u32 height = 0;
-  std::optional<NativeWindow> window_pending;
+  std::optional<NativeWindow> window;
+  bool window_changed = false;
+  bool window_given = false;
 
   TitleInfo title_info;
   IPhysicalMemory* memory = nullptr;

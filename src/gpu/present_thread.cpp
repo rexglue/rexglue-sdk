@@ -56,9 +56,13 @@ void GraphicsSystem::State::PresentLoop(const std::stop_token& stop) {
       new_width = width;
       new_height = height;
       resize_pending = false;
-      new_window.swap(window_pending);
+      if (window_changed) {
+        new_window = window;
+        window_changed = false;
+      }
     }
     if (new_window) {
+      window_given = true;
       if (auto replaced = driver->SetSurface(*new_window); !replaced) {
         REXGPU_WARN("the graphics driver did not take the new window, {}",
                     replaced.error().message);
