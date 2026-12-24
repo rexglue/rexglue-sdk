@@ -68,16 +68,12 @@ Result<void> GraphicsModule::Init() {
   driver_ = std::move(selected->front());
   auto* driver = static_cast<rex::gpu::IGraphicsDriver*>(driver_.get());
   if (auto window = ui->GetNativeWindow()) {
-    if (auto surface = driver->SetSurface(*window); !surface) {
-      driver_->Shutdown();
-      driver_.reset();
-      return surface;
-    }
+    system_->OnNativeWindowChanged(*window);
   }
-  if (auto started = system_->Start(driver); !started) {
+  if (auto attached = system_->AttachDriver(*driver); !attached) {
     driver_->Shutdown();
     driver_.reset();
-    return std::unexpected(started.error());
+    return attached;
   }
   system_->SetOverlayHook([ui](IOverlayRenderer& renderer) { ui->DrawOverlays(renderer); });
   return Ok();
@@ -85,7 +81,7 @@ Result<void> GraphicsModule::Init() {
 
 void GraphicsModule::Shutdown() {
   if (system_) {
-    system_->Stop();
+    system_->DetachDriver();
   }
   if (driver_) {
     driver_->Shutdown();

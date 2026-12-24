@@ -46,10 +46,13 @@ class IGraphicsDriver : public IDriver, public IOverlayRenderer {
   virtual IXenosGraphicsDriver* AsXenos() { return nullptr; }
 
   /**
-   * Gives the driver the window to present to. Called after Initialize and before the first
-   * present, only when the app has a window. Called again on the present thread when the native
-   * window changes, as when an Android app returns from the background. A window of type kNone
-   * has no surface, and BeginPresent returns false until a window with a surface arrives.
+   * Gives the driver the window to present to. Called after Initialize, before AttachTitle and the
+   * first present, only when the app has a window. Called again on the present thread when the
+   * native window changes, as when an Android app returns from the background. A window of type
+   * kNone has no surface, and BeginPresent returns false until a window with a surface arrives.
+   * Also called with a window of type kNone when the driver detaches, and the driver then holds
+   * nothing of the window. That call comes on the thread that detaches the driver, after the last
+   * present.
    *
    * @return Ok, or the failure of the provider or presenter, which stops the graphics start.
    */
@@ -59,9 +62,12 @@ class IGraphicsDriver : public IDriver, public IOverlayRenderer {
   }
 
   /**
-   * Called when a title launches. The driver takes what it uses from the title here.
+   * Called when a title launches, and when the driver attaches while a title is loaded. The driver
+   * takes what it uses from the title here. It can be called again after DetachTitle. After an
+   * error the system calls DetachTitle. No title thread is in a graphics call when the driver
+   * attaches to a loaded title.
    *
-   * @return Ok, or an error that stops the launch.
+   * @return Ok, or an error that stops the launch or the attach.
    */
   [[nodiscard]] virtual Result<void> AttachTitle(const TitleInfo& info, IPhysicalMemory& memory,
                                                  IPhysicalWriteWatch& watch,
@@ -74,7 +80,10 @@ class IGraphicsDriver : public IDriver, public IOverlayRenderer {
   }
 
   /**
-   * The title is stopping. On return the driver holds no memory spans, listeners or threads.
+   * Called when the title stops and when the driver detaches from a loaded title. On return the
+   * driver holds no memory spans, listeners, threads or guards from AttachTitle. It can be called
+   * more than once. A driver that guest threads call through hooks refuses new calls and waits
+   * for the running ones before it returns.
    */
   virtual void DetachTitle() {}
 

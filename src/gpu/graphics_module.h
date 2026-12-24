@@ -32,8 +32,8 @@
 namespace rex::gpu {
 
 /**
- * Serves the system and its control interface, selects the drivers at Init and stops them at
- * Shutdown.
+ * Serves the system and its control interface, selects and attaches the driver at Init, and
+ * detaches and stops it at Shutdown.
  */
 class GraphicsModule final : public Module {
  public:
