@@ -254,6 +254,35 @@ REX_TEST_CASE("A jump backwards has no structured form and runs in the program c
                                "r2.xyzw = v;", "if (BOOL_BIT(1))", "pc = 0u;", "continue;"}));
 }
 
+REX_TEST_CASE("An exec of the program counter loop keeps its declarations in a scope of its own",
+              "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  // Two control flow pairs come before the vertex fetch.
+  fixture.elements = {{ShaderUsage::kTexCoord, 1, 2}};
+  ShaderBindingLayout layout = MakeTestLayout();
+  for (auto& input : layout.vertex_inputs) {
+    if (input.usage == ShaderUsage::kTexCoord && input.usage_index == 1) {
+      input.format = rex::xenos::VertexFormat::k_32_32_FLOAT;
+      input.swizzle = "xy01";
+    }
+  }
+  VtxFetchFields fetch;
+  fetch.destination = 3;
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true})));
+  program.Add(Exec(1, 1, Sequence({false})));
+  program.Add(Jump(1, false, false, 1, true));
+  program.Add(Exec(2, 1, Sequence({false}), true));
+  program.AddBody(fetch);
+  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
+  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 4));
+  const Emitted emitted = Emit(program, fixture, layout);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "\t\tcase 0:\n\t\t\t{\n\t\t\t\tconst float2 element2 = iTexCoord1;\n");
+  CHECK_HAS(emitted.text, "\t\t\t}\n\t\tcase 1:\n\t\t\t{\n");
+  CHECK_HAS(emitted.text, "\t\t\t\tbreak;\n\t\t\t}\n");
+}
+
 REX_TEST_CASE("A jump over code that is not an if has no structured form", "[gpu][shader][hlsl]") {
   Program program;
   program.Add(Exec(0, 1, Sequence({false})));

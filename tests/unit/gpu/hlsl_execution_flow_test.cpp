@@ -422,6 +422,38 @@ REX_TEST_CASE("F-YIELD-PREV: an emitted shader keeps its previous scalar over a 
   CHECK(score.matched == score.total);
 }
 
+REX_TEST_CASE("An element fetch before a label of the program counter loop compiles",
+              "[gpu][hlsl][dxc]") {
+  rex::xenos::ShaderBindingLayout layout = shader_test::MakeTestLayout();
+  for (auto& input : layout.vertex_inputs) {
+    if (input.usage == rex::xenos::ShaderUsage::kTexCoord && input.usage_index == 1) {
+      input.format = rex::xenos::VertexFormat::k_32_32_FLOAT;
+      input.swizzle = "xy01";
+    }
+  }
+  shader_test::Fixture fixture;
+  // Two control flow pairs come before the vertex fetch.
+  fixture.elements = {{rex::xenos::ShaderUsage::kTexCoord, 1, 2}};
+  fixture.interpolators = {{rex::xenos::ShaderUsage::kTexCoord, 0, 0}};
+  VtxFetchFields fetch;
+  fetch.destination = 3;
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true})));
+  program.Add(Exec(1, 1, Sequence({false})));
+  program.Add(Jump(1, false, false, 1, true));
+  program.Add(Exec(2, 1, Sequence({false}), true));
+  program.AddBody(fetch);
+  program.AddBody(MakeMove(2, false, 3, true));
+  program.AddBody(MakeMove(0, true, 2, true));
+  const std::string text = rex::test::TranslateHLSL(program, fixture, layout);
+  REQUIRE(text.find("switch (pc)") != std::string::npos);
+  rex::test::HLSLCompiler compiler(layout);
+  for (const auto target :
+       {rexglue::cli::ShaderTarget::kDXIL, rexglue::cli::ShaderTarget::kSPIRV}) {
+    CHECK_FALSE(compiler.Compile(text, rex::xenos::ShaderContainerType::kVertex, target).empty());
+  }
+}
+
 REX_TEST_CASE("An emitted loop with a count of 0 runs nothing and keeps the loop address",
               "[gpu][hlsl][dxc]") {
   HLSLStageRunner runner(false);

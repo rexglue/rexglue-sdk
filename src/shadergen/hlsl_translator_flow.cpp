@@ -569,15 +569,21 @@ std::string HLSLShaderTranslator::RenderSwitch() const {
       case CfNode::Kind::kNone:
         break;
       case CfNode::Kind::kExec:
+        if (node.lines.empty() && !node.is_end) {
+          break;
+        }
+        // A later case label cannot jump past a declaration of the same scope.
+        emit(3, "{");
         for (size_t i = 0; i < node.lines.size(); ++i) {
           if (node.is_end && i == node.end_at) {
-            emit(3 + node.end_indent, "break;");
+            emit(4 + node.end_indent, "break;");
           }
-          emit(3 + node.lines[i].indent, node.lines[i].text);
+          emit(4 + node.lines[i].indent, node.lines[i].text);
         }
         if (node.is_end && node.end_at >= node.lines.size()) {
-          emit(3 + node.end_indent, "break;");
+          emit(4 + node.end_indent, "break;");
         }
+        emit(3, "}");
         break;
       case CfNode::Kind::kJump:
         if (node.taken.empty()) {
