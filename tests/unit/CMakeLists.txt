@@ -281,6 +281,7 @@ add_dependencies(
   unit_tests
   rexmod-test-nomodule
   rexmod-test-alloc
+  rexmod-test-graphics
   rexapu-sdl3
   rexhid-sdl3
   rexui-sdl3
@@ -360,6 +361,7 @@ if (ANDROID)
               rexmod-test-nomodule
               rexmod-test-alloc
               rexmod-test-unwind
+              rexmod-test-graphics
               rexmod-test-recompiled-a
               rexmod-test-recompiled-b
               rexmodule-test-good

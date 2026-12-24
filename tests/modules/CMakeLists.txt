@@ -67,6 +67,8 @@ rex_add_test_module(rexmod-test-alloc SOURCES alloc/alloc_module.cpp LIBS rexbas
 
 rex_add_test_module(rexmod-test-unwind SOURCES unwind/unwind_module.cpp LIBS rexbase)
 
+rex_add_test_module(rexmod-test-graphics SOURCES graphics_module.cpp LIBS rexbase)
+
 rex_add_test_module(rexmodule-test-good SOURCES good_module.cpp LIBS rexbase)
 rex_add_test_module(rexmodule-test-dyninit SOURCES dyninit_module.cpp LIBS rexbase)
 rex_add_test_module(rexmodule-test-reload SOURCES reload_module.cpp LIBS rexbase)
