@@ -36,8 +36,8 @@ REX_DECLARE_PRIVATE_INTERFACE(IGraphicsControl, 2)
   virtual void DetachTitle() = 0;
 
   /**
-   * Sets up the command processor ring buffer. Without a Xenos driver it warns once and does
-   * nothing.
+   * Sets up the command processor ring buffer. The system keeps the values until DetachTitle. With
+   * a driver that is not Xenos it warns once and does nothing else.
    *
    * @param address Guest physical address of the ring buffer.
    * @param size_log2 Log2 of the ring buffer size.
@@ -45,7 +45,8 @@ REX_DECLARE_PRIVATE_INTERFACE(IGraphicsControl, 2)
   virtual void InitializeRingBuffer(u32 address, u32 size_log2) = 0;
 
   /**
-   * Turns on the read pointer write back. Without a Xenos driver it warns once and does nothing.
+   * Turns on the read pointer write back. The system keeps the values until DetachTitle. Without a
+   * Xenos driver the system writes the read pointer back when the guest writes it.
    *
    * @param address Guest physical address the read pointer is written to.
    * @param block_size_log2 Log2 of the write back block size.
