@@ -17,28 +17,12 @@
 #include <string_view>
 
 #include <rex/logging/log_category.h>
-#include <rex/module.h>
 #include <rex/ppc/context.h>
 #include <rex/ppc/hook.h>
 #include <rex/ppc/recompiled_code.h>
+#include <rex/xbdm/xbdm_exports.h>
 
 namespace rex::xbdm {
-
-/** One XBDM export body. */
-struct XBDMBody {
-  std::string_view name; /**< The export symbol, such as __imp__DmGo. */
-  PPCFunc* function;     /**< The body the kernel symbol forwards to. */
-};
-
-/** The bodies of the XBDM exports. Only the private factory finds it. */
-REX_DECLARE_PRIVATE_INTERFACE(IXBDMExports, 1)
-  virtual ~IXBDMExports() = default;
-
-  /**
-   * Lists every export body.
-   */
-  [[nodiscard]] virtual std::span<const XBDMBody> GetBodies() const = 0;
-};
 
 /** The bodies REX_XBDM_BODY registered, served as IXBDMExports. */
 class XBDMExports final : public IXBDMExports {
