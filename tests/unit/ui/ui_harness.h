@@ -33,13 +33,12 @@
 #include <rex/platform/native_window.h>
 #include <rex/cli.h>
 #include <rex/hid/input_system.h>
+#include <rex/ui/ui_control.h>
 #include <rex/ui/ui_driver.h>
 #include <rex/ui/dialog.h>
 #include <rex/ui/window.h>
 #include <rex/ui/ui_event.h>
 #include <rex/ui/ui_system.h>
-
-#include "ui/ui_control.h"
 
 #include "../hid/input_harness.h"
 #include "temp_folder.h"

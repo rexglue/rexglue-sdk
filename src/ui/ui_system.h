@@ -13,13 +13,12 @@
 #include <chrono>
 #include <memory>
 
+#include <rex/ui/ui_control.h>
 #include <rex/ui/ui_system.h>
 
 #include <rex/logging/log_category.h>
 #include <rex/ui_thread.h>
 #include <rex/overlay_renderer.h>
-
-#include "ui/ui_control.h"
 
 REXLOG_TABLE(kUILog, ui, console)
 

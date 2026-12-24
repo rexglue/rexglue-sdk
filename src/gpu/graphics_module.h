@@ -20,6 +20,7 @@
 #include <rex/driver.h>
 #include <rex/driver_context.h>
 #include <rex/app_info.h>
+#include <rex/gpu/graphics_control.h>
 #include <rex/logging/log_category.h>
 #include <rex/logging/logger.h>
 #include <rex/module.h>
@@ -27,7 +28,6 @@
 #include <rex/ui/ui_system.h>
 
 #include "gpu/graphics_system.h"
-#include "gpu/graphics_control.h"
 
 namespace rex::gpu {
 

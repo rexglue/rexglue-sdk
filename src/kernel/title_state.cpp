@@ -7,13 +7,14 @@
 #include <rex/chrono.h>
 #include <rex/filesystem/mount.h>
 #include <rex/filesystem/file_system.h>
-#include "gpu/graphics_control.h"
+#include <rex/gpu/graphics_control.h>
 #include <rex/kernel/types/thread.h>
 #include <rex/ppc/mmio.h>
 #include <rex/logging/log_category.h>
 #include <rex/ppc/context.h>
 #include <rex/ppc/seh.h>
 #include <rex/kernel/function_dispatcher.h>
+#include <rex/ui/ui_control.h>
 #include <rex/xam/achievement_manager.h>
 #include <rex/xam/content_manager.h>
 #include <rex/xam/language.h>
@@ -41,7 +42,6 @@
 #include <rex/apu/audio_system.h>
 #include <rex/kernel/thread_registry.h>
 #include "base/settings/settings_control.h"
-#include "ui/ui_control.h"
 #include "kernel/thread_wait.h"
 #include "kernel/kernel_init.h"
 #include "kernel/shim/heap.h"

@@ -28,10 +28,10 @@
 #include <imgui.h>
 
 #include <rex/cli.h>
+#include <rex/gpu/graphics_control.h>
 #include <rex/gpu/graphics_driver.h>
 #include <rex/gpu/xenos_graphics_driver.h>
 #include <rex/gpu/graphics_system.h>
-#include "gpu/graphics_control.h"
 #include <rex/logging/logger.h>
 #include <rex/ppc/context.h>
 #include <rex/ppc/mmio.h>

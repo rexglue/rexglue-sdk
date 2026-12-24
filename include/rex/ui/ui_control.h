@@ -24,7 +24,11 @@ class IAchievementRegistry;
 
 namespace rex::ui {
 
-/** The UI calls of the title runtime and the app. Not part of the public API. */
+/**
+ * The UI calls of the title runtime and the app. The kernel attaches and detaches the title. The
+ * app runs the frame loop and sets the window handlers. A module can serve it. Only the app and
+ * the kernel find it.
+ */
 REX_DECLARE_PRIVATE_INTERFACE(IUIControl, 3)
 /**
  * @param achievements The achievements the overlays show.
@@ -49,7 +53,7 @@ REX_DECLARE_PRIVATE_INTERFACE(IUIControl, 3)
   virtual void EndFrameLoop() = 0;
 
   /**
-   * Sets the function the UI calls when the player closes the window or the driver ends. The app
+   * Sets the function the UI calls when the user closes the window or the driver ends. The app
    * turns it into a shutdown request.
    *
    * @param handler The function, or an empty one for none. Set and cleared on the UI thread.
