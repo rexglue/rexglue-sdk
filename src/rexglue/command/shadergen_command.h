@@ -36,8 +36,8 @@ void RegisterShadergen(CLI::App& parent, const CLIContext& ctx, DeferredAction& 
  *
  * @param job The input, the output folder, the layout and the DXC settings.
  * @param report Receives the version of DXC and the files it included.
- * @return An error when a shader is refused or fails to compile, or when the cache cannot be
- * written.
+ * @return An error when a file or a shader fails or the cache cannot be written. A shader that the
+ * translator refuses is a warning and is not in the cache.
  */
 [[nodiscard]] rex::Result<void> BuildShaderCache(const ShaderBuildJob& job,
                                                  ShaderBuildReport& report);

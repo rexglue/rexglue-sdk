@@ -1597,6 +1597,7 @@ Result<void> WriteShaderBindingLayoutTemplate(const std::filesystem::path& path,
   std::ofstream out(path, std::ios::binary | std::ios::trunc);
   const std::string text = MakeShaderBindingLayoutTemplate();
   out.write(text.data(), static_cast<std::streamsize>(text.size()));
+  out.close();
   if (!out) {
     return Err<void>(ErrorCategory::kIO,
                      std::format("the file {} cannot be written", PathToGenericUTF8(path)));
