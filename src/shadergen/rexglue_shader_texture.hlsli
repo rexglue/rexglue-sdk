@@ -341,6 +341,19 @@ rexGradients rexGetHostCubeGradients(rexTextureFetch fetch, float3 texCoord, boo
     return rexGetHostGradients(rexHostCubeDirection(face.x, face.y, (uint)face.z));
 }
 
+// The gradient registers of a cube fetch are those of the two face coordinates in x and y. The host
+// takes the gradients of the direction, which is affine in the coordinates of one face.
+rexGradients rexGetHostCubeRegisterGradients(rexTextureFetch fetch, float3 texCoord, bool isUnnormalized, uint3 gradientH, uint3 gradientV)
+{
+    float2 size = (float2)rexGetTextureSize(fetch).xy;
+    uint face = rexHostCubeFace(asuint(texCoord.z));
+    float2 scale = float2(rexHostGradientScale(size.x, isUnnormalized, rexGetTextureClampMode(fetch, 0u)), rexHostGradientScale(size.y, isUnnormalized, rexGetTextureClampMode(fetch, 1u)));
+    float2 h = asfloat(gradientH.xy) * scale;
+    float2 v = asfloat(gradientV.xy) * scale;
+    float3 origin = rexHostCubeDirection(0.0, 0.0, face);
+    return rexMakeGradients(asuint(rexHostCubeDirection(h.x, h.y, face) - origin), asuint(rexHostCubeDirection(v.x, v.y, face) - origin));
+}
+
 float4 getCompTexLOD1D(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, float texCoord, bool isUnnormalized)
 {
     if (rexGetTextureDimension(fetch) != 0u)

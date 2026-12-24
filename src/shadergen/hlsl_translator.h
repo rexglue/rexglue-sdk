@@ -80,7 +80,8 @@ inline constexpr u32 kHLSLTranslatorRevision = 19;
  *   `getCompTexLOD1D`, `getCompTexLOD2D`, `getCompTexLOD3D` and `getCompTexLODCube`, which take
  *   the texture and the sampler descriptor index, the fetch constant, the coordinate and whether it
  *   counts texels. A shader calls `rexGetHostGradients` or `rexGetHostCubeGradients` for the
- *   gradients of a fetch, and `rexGetHostWeightsCoordinate1D`, `2D`, `3D` or `Cube` for the
+ *   gradients of a fetch, `rexGetHostCubeRegisterGradients` for the gradient registers of a cube
+ *   fetch, and `rexGetHostWeightsCoordinate1D`, `2D`, `3D` or `Cube` for the
  *   coordinate of getWeights. The host view of such a slot starts at level 0, and its host sampler
  *   holds the lowest mip limit of the fetch constant as its MinLOD and the highest as its MaxLOD.
  *   The functions pass a level without these limits.

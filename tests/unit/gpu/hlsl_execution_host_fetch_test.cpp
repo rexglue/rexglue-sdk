@@ -1115,6 +1115,37 @@ void main(
 }
 )";
 
+/** A tfetchCube with a host sampler at the level of its gradient registers. */
+constexpr const char* kCubeGradientShader = R"(
+#include "rexglue_shader.hlsli"
+#include "stage_constants.hlsli"
+void main(
+    uint id : SV_VertexID,
+    out float4 oPos : SV_Position,
+    out float4 o0 : TEXCOORD0,
+    out float4 o1 : TEXCOORD1)
+{
+    uint4 first = readVertexConstant(id * 4u);
+    uint4 second = readVertexConstant(id * 4u + 1u);
+    uint4 third = readVertexConstant(id * 4u + 2u);
+    uint4 fourth = readVertexConstant(id * 4u + 3u);
+    rexTextureFetch fetch;
+    fetch.words[0] = first.x;
+    fetch.words[1] = first.y;
+    fetch.words[2] = first.z;
+    fetch.words[3] = first.w;
+    fetch.words[4] = second.x;
+    fetch.words[5] = second.y;
+    float3 coordinate = float3(1.5, 1.5, asfloat(second.z));
+    rexGradients gradients =
+        rexGetHostCubeRegisterGradients(fetch, coordinate, false, third.xyz, fourth.xyz);
+    oPos = float4(0.0, 0.0, 0.0, 1.0);
+    o0 = tfetchCube(0u, 0u, fetch, coordinate, false, uint3(0u, 0u, 0u), uint4(0u, 0u, 0u, 0u),
+                    true, gradients, false, 0u, 0u);
+    o1 = float4(0.0, 0.0, 0.0, 0.0);
+}
+)";
+
 /** The stored red of each face of the cube map of kCubeOffsetShader. */
 u8 GetFaceRed(u32 face) {
   return static_cast<u8>(20 + 30 * face);
@@ -1168,6 +1199,82 @@ REX_TEST_CASE("The z offset of a cube fetch with a host sampler has no effect on
     const u32 face = i / static_cast<u32>(kOffsets.size());
     CAPTURE(face, kOffsets[i % kOffsets.size()]);
     CHECK(std::abs(vertices[i][1][0] - static_cast<f32>(GetFaceRed(face)) / 255.0f) <= 1.0e-6f);
+  }
+}
+
+REX_TEST_CASE("The gradient registers of a cube fetch with a host sampler give the face level",
+              "[gpu][hlsl][dxc]") {
+  constexpr u32 kSize = 32;
+  constexpr u32 kFaceCount = 6;
+  constexpr u32 kLevelCount = 4;
+  // The gradients along x and along y, and the level that they select.
+  struct Setup {
+    std::array<f32, 3> horizontal;
+    std::array<f32, 3> vertical;
+    u32 level;
+  };
+  constexpr f32 kTwoTexels = 2.0f / kSize;
+  constexpr f32 kFourTexels = 4.0f / kSize;
+  constexpr std::array<Setup, 5> kSetups = {{
+      {{kTwoTexels, 0.0f, 0.0f}, {}, 1},
+      {{0.0f, kFourTexels, 0.0f}, {}, 2},
+      {{}, {kFourTexels, 0.0f, 0.0f}, 2},
+      {{}, {0.0f, kTwoTexels, 0.0f}, 1},
+      {{0.0f, 0.0f, kFourTexels}, {0.0f, 0.0f, kFourTexels}, 0},
+  }};
+  const auto get_green = [](u32 level) { return static_cast<u8>(10 + 60 * level); };
+  const rex::xenos::ShaderBindingLayout layout = MakeLayout();
+  HLSLDevice device(layout);
+  HLSLCompiler compiler(layout);
+  const std::vector<u8> shader =
+      compiler.Compile(kCubeGradientShader, ShaderContainerType::kVertex);
+  HLSLRun run;
+  run.vertex_shader = shader;
+  run.samplers = {HLSLSampler{}};
+  HLSLTexture& cube = run.textures.emplace_back();
+  cube.is_float = true;
+  cube.format = rex::test::kHLSLR8G8B8A8Unorm;
+  cube.view_dimension = rex::test::HLSLViewDimension::kCube;
+  cube.width = kSize;
+  cube.height = kSize;
+  cube.depth_or_array_size = kFaceCount;
+  cube.mip_count = kLevelCount;
+  for (u32 face = 0; face < kFaceCount; ++face) {
+    for (u32 level = 0; level < kLevelCount; ++level) {
+      std::vector<u8>& bytes = cube.subresources.emplace_back();
+      for (u32 texel = 0; texel < (kSize >> level) * (kSize >> level); ++texel) {
+        bytes.insert(bytes.end(), {GetFaceRed(face), get_green(level), 0, 255});
+      }
+    }
+  }
+  TextureFetch fetch = std::bit_cast<TextureFetch>(MakeConstant(
+      TextureFormat::k_8_8_8_8, kSize, kSize, ClampMode::kClampToEdge, TextureSign::kUnsigned));
+  fetch.dimension = rex::xenos::DataDimension::kCube;
+  fetch.size_2d.stack_depth = kFaceCount - 1;
+  const auto words = std::bit_cast<std::array<u32, 6>>(fetch);
+  const auto to_bits = [](const std::array<f32, 3>& value) {
+    return std::bit_cast<Float4>(std::array<f32, 4>{value[0], value[1], value[2], 0.0f});
+  };
+  for (u32 face = 0; face < kFaceCount; ++face) {
+    for (const Setup& setup : kSetups) {
+      HLSLDraw& draw = run.draws.emplace_back();
+      draw.vertex_constants = {
+          std::bit_cast<Float4>(Bits4{words[0], words[1], words[2], words[3]}),
+          std::bit_cast<Float4>(
+              Bits4{words[4], words[5], std::bit_cast<u32>(static_cast<f32>(face)), 0}),
+          to_bits(setup.horizontal), to_bits(setup.vertical)};
+      draw.shared_constants = rex::test::HLSLSharedConstants(layout).GetBytes();
+    }
+  }
+  const std::vector<std::vector<Float4>> vertices = device.RunVertices(run);
+  REQUIRE(vertices.size() == kFaceCount * kSetups.size());
+  for (u32 i = 0; i < vertices.size(); ++i) {
+    const u32 face = i / static_cast<u32>(kSetups.size());
+    const u32 setup = i % static_cast<u32>(kSetups.size());
+    CAPTURE(face, setup);
+    CHECK(std::abs(vertices[i][1][0] - static_cast<f32>(GetFaceRed(face)) / 255.0f) <= 1.0e-6f);
+    CHECK(std::abs(vertices[i][1][1] -
+                   static_cast<f32>(get_green(kSetups[setup].level)) / 255.0f) <= 1.0e-6f);
   }
 }
 

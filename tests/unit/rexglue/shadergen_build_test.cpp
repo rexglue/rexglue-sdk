@@ -1284,6 +1284,11 @@ REX_TEST_CASE("Every texture function of a slot that is not exact compiles to DX
         "\t}}\n",
         d.name, d.coordinate, d.offset, d.volume_filters, d.gradients);
   }
+  body +=
+      "\tresult += tfetchCube(index, index, REX_TEXTURE_FETCH(0), uv.xyz, unnormalized, "
+      "uint3(0u, 0u, 0u), uint4(3u, 3u, 3u, 7u), true, rexGetHostCubeRegisterGradients("
+      "REX_TEXTURE_FETCH(0), uv.xyz, unnormalized, asuint(uv.xyz), asuint(uv.yzw)), false, 0u, "
+      "0u);\n";
   // On Direct3D 12 a shader declares the shared constant buffer of the layout.
   const std::string text = "#include \"" + std::string(rex::xenos::kReferenceShaderHeaderName) +
                            "\"\n#ifndef __spirv__\ncbuffer " + layout.shared_block_name +

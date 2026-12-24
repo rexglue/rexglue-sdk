@@ -233,7 +233,15 @@ void HLSLShaderTranslator::ProcessTextureFetchInstruction(
                     resource, sampler, fetch, coordinate, attributes.unnormalized_coordinates);
   } else if (has_computed_lod && attributes.use_register_gradients) {
     uses_register_gradients_ = true;
-    gradients = "rexMakeGradients(tfetchGradientH, tfetchGradientV)";
+    // The registers of a cube fetch hold face gradients, and a host sampler takes direction
+    // gradients.
+    if (takes_host_gradients && instr.dimension == xenos::FetchOpDimension::kCube) {
+      gradients = std::format(
+          "rexGetHostCubeRegisterGradients({}, {}, {}, tfetchGradientH, tfetchGradientV)", fetch,
+          coordinate, attributes.unnormalized_coordinates);
+    } else {
+      gradients = "rexMakeGradients(tfetchGradientH, tfetchGradientV)";
+    }
   } else if (has_computed_lod && is_pixel_) {
     gradients = "fetchGradients";
     if (!takes_host_gradients) {

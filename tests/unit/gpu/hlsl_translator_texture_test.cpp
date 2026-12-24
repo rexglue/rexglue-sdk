@@ -1241,6 +1241,43 @@ REX_TEST_CASE("getWeights of a slot that is not exact reads the coordinate that 
   CHECK_HAS(emitted.text, "rexGetQuadGradients(asuint(float3(r0.xy, 0.0)), iPos.xy, false);");
 }
 
+REX_TEST_CASE("The gradient registers of a cube fetch are face gradients for every slot",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.destination = 1;
+  fetch.dimension = 3;
+  fetch.register_gradients = true;
+  for (const bool is_pixel : {false, true}) {
+    CAPTURE(is_pixel);
+    const Emitted host = EmitHostFetch(fetch, is_pixel);
+    REQUIRE(host.ok);
+    CHECK_HAS(host.text,
+              "rexGetHostCubeRegisterGradients(REX_TEXTURE_FETCH(0), r0.xyz, false, "
+              "tfetchGradientH, tfetchGradientV)");
+    CHECK_LACKS(host.text, "rexMakeGradients(tfetchGradientH, tfetchGradientV)");
+  }
+
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true}), true));
+  program.AddBody(fetch);
+  const Emitted exact = Emit(program, Pixel(), MakeTestLayout());
+  REQUIRE(exact.ok);
+  CHECK_HAS(exact.text, "rexMakeGradients(tfetchGradientH, tfetchGradientV)");
+  CHECK_LACKS(exact.text, "rexGetHostCubeRegisterGradients");
+
+  TexFetchFields weights = fetch;
+  weights.opcode = GetOpcode(rex::xenos::ucode::FetchOpcode::kGetTextureWeights);
+  const Emitted registers = EmitHostFetch(weights, false);
+  REQUIRE(registers.ok);
+  CHECK_HAS(registers.text, "rexMakeGradients(tfetchGradientH, tfetchGradientV)");
+  CHECK_LACKS(registers.text, "rexGetHostCubeRegisterGradients");
+  weights.register_gradients = false;
+  const Emitted quad = EmitHostFetch(weights);
+  REQUIRE(quad.ok);
+  CHECK_HAS(quad.text, "rexGetQuadGradients(asuint(float3(r0.xyz)), iPos.xy, true)");
+  CHECK_LACKS(quad.text, "rexGetHostCubeGradients");
+}
+
 REX_TEST_CASE("getWeights of a slot that is not exact keeps the gradients in texels",
               "[gpu][shader][hlsl]") {
   for (const u32 dimension : {0u, 1u, 2u, 3u}) {

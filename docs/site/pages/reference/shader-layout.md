@@ -536,7 +536,7 @@ A shader with texture instructions relies on these names too:
 - `getCompTexLOD1D`, `getCompTexLOD2D`, `getCompTexLOD3D` and `getCompTexLODCube` for fast slots, and the same names with `Exact` at the end for exact slots.
 - `rexGetHostWeightsCoordinate1D`, `rexGetHostWeightsCoordinate2D`, `rexGetHostWeightsCoordinate3D` and `rexGetHostWeightsCoordinateCube`, which return the coordinate that `getWeights` takes for a fast slot.
 - `getGradients`.
-- The type `rexGradients`, which holds the gradients for a [texture LOD](#texture-lod), and the functions `rexGetQuadGradients`, `rexGetHostGradients`, `rexGetHostCubeGradients` and `rexMakeGradients`, which return one.
+- The type `rexGradients`, which holds the gradients for a [texture LOD](#texture-lod), and the functions `rexGetQuadGradients`, `rexGetHostGradients`, `rexGetHostCubeGradients`, `rexGetHostCubeRegisterGradients`, `rexMakeGradients` and `rexMakeTexelGradients`, which return one.
 
 A header that defines the macro `REX_TEXTURE_CLASSES` and the function `rexFetchAnyClass`, as the reference header does, turns the [texture classes](#texture-classes) on. With a header without the macro every 2D fetch from an exact slot calls `tfetch2DExact`.
 

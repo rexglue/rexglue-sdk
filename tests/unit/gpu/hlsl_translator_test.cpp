@@ -76,6 +76,7 @@ REX_TEST_CASE("The reference header defines every name the translator documents"
                            "float4 getCompTexLODCube(",
                            "rexGradients rexGetHostGradients(",
                            "rexGradients rexGetHostCubeGradients(",
+                           "rexGradients rexGetHostCubeRegisterGradients(",
                            "float rexGetHostWeightsCoordinate1D(",
                            "float2 rexGetHostWeightsCoordinate2D(",
                            "float3 rexGetHostWeightsCoordinate3D(",
