@@ -508,6 +508,25 @@ void PrintSummary(const Summary& summary, const ShaderRunPrinter& print) {
   print(text);
 }
 
+/** The hash of a shader, with the name the layout file gives it. */
+std::string GetShaderLabel(const rex::xenos::ShaderBindingLayout& layout, u64 hash) {
+  const auto name = layout.shader_names.find(hash);
+  return name == layout.shader_names.end() ? FormatHash(hash)
+                                           : std::format("{} ({})", FormatHash(hash), name->second);
+}
+
+/** The literals of a rule as the layout file writes them, such as c7.xy. */
+std::string FormatLiterals(const std::vector<rex::xenos::LiteralComponent>& literals) {
+  std::string text;
+  for (size_t i = 0; i < literals.size(); ++i) {
+    if (i == 0 || literals[i].register_index != literals[i - 1].register_index) {
+      text += std::format("{}c{}.", i ? ", " : "", literals[i].register_index);
+    }
+    text += "xyzw"[literals[i].component & 3];
+  }
+  return text;
+}
+
 /** How many shaders one rule of the layout applied to and how many rewrites it made. */
 struct RuleCount {
   /** How the summary names the rule. */
@@ -579,7 +598,8 @@ struct HLSLSummary {
 
   /** The listed hashes of rules without `allow_unused` that no shader of the run has, as lines of
    * an error. */
-  [[nodiscard]] std::vector<std::string> GetUnknownShaders() const {
+  [[nodiscard]] std::vector<std::string> GetUnknownShaders(
+      const rex::xenos::ShaderBindingLayout& layout) const {
     std::vector<std::string> lines;
     for (const auto* group : {&compare_fetch, &literal_rules, &exact_textures, &texture_classes}) {
       for (const RuleCount& rule : *group) {
@@ -589,7 +609,7 @@ struct HLSLSummary {
         for (const u64 hash : rule.listed) {
           if (!hashes.count(hash)) {
             lines.push_back(std::format("{}: the shader {} is in no file of the run", rule.position,
-                                        FormatHash(hash)));
+                                        GetShaderLabel(layout, hash)));
           }
         }
       }
@@ -635,13 +655,13 @@ std::vector<std::string> GetVertexInputErrors(const HLSLSummary& summary,
         continue;
       }
       lines.push_back(std::format("{}: the shader {} is in no file of the run", position,
-                                  FormatHash(entry.shader_hash)));
+                                  GetShaderLabel(layout, entry.shader_hash)));
       continue;
     }
     for (const rex::xenos::VertexInputBinding& input : entry.inputs) {
       if (!shader->second.count(GetElementKey(input.usage, input.usage_index))) {
         lines.push_back(std::format("{}: the shader {} never fetches the input {}", position,
-                                    FormatHash(entry.shader_hash), name(input)));
+                                    GetShaderLabel(layout, entry.shader_hash), name(input)));
       }
     }
   }
@@ -769,8 +789,7 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
       const rex::xenos::LiteralRule& literal = layout.literal_rules[i];
       RuleCount& rule = hlsl_summary.literal_rules.emplace_back();
       rule.position = std::format("[[literal_rule]] number {}", i + 1);
-      rule.name = std::format("{} (register c{}, component {})", rule.position,
-                              literal.register_index, "xyzw"[literal.component & 3]);
+      rule.name = std::format("{} ({})", rule.position, FormatLiterals(literal.literals));
       rule.listed = literal.shaders;
       rule.allow_unused = literal.allow_unused;
     }
@@ -857,6 +876,7 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
     }
     const ShaderContainer& container = *parsed;
     const std::string hash = FormatHash(container.GetHash());
+    const std::string label = GetShaderLabel(layout, container.GetHash());
     if (translates) {
       hlsl_summary.hashes.insert(container.GetHash());
       for (const auto& element : container.GetVertexElements()) {
@@ -899,28 +919,37 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
             hlsl_summary.shader_errors.push_back(std::format(
                 "{}: the shader {} has {} fetches beyond the limit of {} for one rule in one "
                 "shader",
-                rule.position, hash, report.compare_fetch_skipped[i],
+                rule.position, label, report.compare_fetch_skipped[i],
                 rex::gpu::HLSLShaderTranslator::kMaxCompareTaps));
           }
           if (!report.compare_fetch[i] && !rule.allow_unused && ListsShader(rule, container)) {
             hlsl_summary.shader_errors.push_back(
-                std::format("{}: the rule rewrote nothing in the shader {}", rule.position, hash));
+                std::format("{}: the rule rewrote nothing in the shader {}", rule.position, label));
           }
         }
         for (size_t i = 0; i < hlsl_summary.literal_rules.size(); ++i) {
           RuleCount& rule = hlsl_summary.literal_rules[i];
-          rule.Add(report.literal_rule[i]);
-          if (!report.literal_rule[i] && !rule.allow_unused && ListsShader(rule, container)) {
+          rule.Add(static_cast<u32>(report.literal_rule[i].size()));
+          if (rule.allow_unused || !ListsShader(rule, container)) {
+            continue;
+          }
+          std::vector<rex::xenos::LiteralComponent> unused = layout.literal_rules[i].literals;
+          std::erase_if(unused, [&](const rex::xenos::LiteralComponent& literal) {
+            return report.literal_rule[i].contains(literal.register_index * 4 + literal.component);
+          });
+          if (!unused.empty()) {
             hlsl_summary.shader_errors.push_back(
-                std::format("{}: the rule rewrote nothing in the shader {}", rule.position, hash));
+                std::format("{}: the rule rewrote no literal {} in the shader {}", rule.position,
+                            FormatLiterals(unused), label));
           }
         }
         for (size_t i = 0; i < hlsl_summary.exact_textures.size(); ++i) {
           RuleCount& rule = hlsl_summary.exact_textures[i];
           rule.Add(report.exact_texture[i]);
           if (!report.exact_texture[i] && !rule.allow_unused && ListsShader(rule, container)) {
-            hlsl_summary.shader_errors.push_back(std::format(
-                "{}: the shader {} reads no texture from a slot of the rule", rule.position, hash));
+            hlsl_summary.shader_errors.push_back(
+                std::format("{}: the shader {} reads no texture from a slot of the rule",
+                            rule.position, label));
           }
         }
         for (size_t i = 0; i < hlsl_summary.texture_classes.size(); ++i) {
@@ -934,7 +963,7 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
               ListsShader(rule, container)) {
             hlsl_summary.shader_errors.push_back(
                 std::format("{}: the shader {} fetches no 2D texture from a slot of the class",
-                            rule.position, hash));
+                            rule.position, label));
           }
         }
       }
@@ -983,7 +1012,7 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
       problems.insert(problems.end(), lines.begin(), lines.end());
     };
     if (is_folder) {
-      append(hlsl_summary.GetUnknownShaders());
+      append(hlsl_summary.GetUnknownShaders(layout));
       append(hlsl_summary.GetUnusedRules());
     }
     append(GetVertexInputErrors(hlsl_summary, layout, is_folder));

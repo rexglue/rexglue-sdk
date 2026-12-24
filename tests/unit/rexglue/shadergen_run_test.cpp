@@ -234,6 +234,46 @@ REX_TEST_CASE("A rule that lists a shader it rewrote nothing in fails the run",
   CHECK(allowed.result);
 }
 
+REX_TEST_CASE("A literal rule fails the run for a listed literal that the shader does not have",
+              "[rexglue][shadergen]") {
+  Alu alu;
+  alu.vector_opcode = AluVectorOpcode::kAdd;
+  alu.vector_dest = 0;
+  alu.vector_mask = 0b1111;
+  alu.export_data = true;
+  alu.src1_register = 7;
+  alu.src1_temp = false;
+  alu.src2_register = 1;
+  Program program;
+  program.Add(Exec(0, 1, Sequence({false}), true));
+  program.AddBody(alu);
+  Fixture fixture = MakeShadowFixture();
+  fixture.floats = {{256 + 7, {0x3A800000, 0x3F004000, 0x3F000000, 0x40000000}}};
+  RunFolder files;
+  const rex::u64 hash = files.Add("literal.bin", program, fixture);
+  const auto make_layout = [&](const char* literals, const char* key = "") {
+    return std::format(
+        "[shader_names]\nground = \"0x{}\"\n\n[[literal_rule]]\nshaders = [\"ground\"]\n"
+        "literals = [{}]\nexpression = \"({{value}} * 2.0)\"\n{}\n",
+        FormatHash(hash), literals, key);
+  };
+
+  const RunResult run = files.Run(ShaderRunMode::kHLSL, make_layout(R"("c7.xz", "c7.w")"));
+  CHECK(run.result);
+  CHECK(Mentions(run.text, "rule [[literal_rule]] number 1 (c7.xzw): 1 shaders, 3 rewrites"));
+
+  const RunResult unread = files.Run(ShaderRunMode::kHLSL, make_layout(R"("c7.x", "c9.xy")"));
+  REQUIRE_FALSE(unread.result);
+  CHECK(unread.result.error().category == rex::ErrorCategory::kConfig);
+  CHECK(Mentions(unread.text,
+                 "error: [[literal_rule]] number 1: the rule rewrote no literal c9.xy in "
+                 "the shader " +
+                     FormatHash(hash) + " (ground)"));
+
+  CHECK(files.Run(ShaderRunMode::kHLSL, make_layout(R"("c7.x", "c9.xy")", "allow_unused = true"))
+            .result);
+}
+
 REX_TEST_CASE("A vertex input override fails the run for an absent shader or an unfetched input",
               "[rexglue][shadergen]") {
   RunFolder files;

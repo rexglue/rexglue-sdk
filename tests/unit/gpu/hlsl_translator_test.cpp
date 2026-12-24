@@ -11,6 +11,8 @@
 
 #include "gpu/hlsl_translator_test.h"
 
+#include <set>
+
 #include "reference_shader.h"
 
 using namespace hlsl_translator_test;
@@ -920,8 +922,8 @@ Alu ReadLiteral() {
 ShaderBindingLayout MakeLiteralLayout(const Program& program) {
   ShaderBindingLayout layout = MakeTestLayout();
   const u64 hash = GetShaderHashOf(program, MakeLiteralFixture());
-  layout.literal_rules.push_back({{hash}, 7, 0, "({value} * g_Scale)", false});
-  layout.literal_rules.push_back({{hash}, 7, 1, "({value} + g_Scale)", false});
+  layout.literal_rules.push_back({{hash}, {{7, 0}}, "({value} * g_Scale)", false});
+  layout.literal_rules.push_back({{hash}, {{7, 1}}, "({value} + g_Scale)", false});
   return layout;
 }
 
@@ -938,11 +940,11 @@ REX_TEST_CASE("A literal rule rewrites the component of the register it names",
                   "float4 c7 = float4((asfloat(0x3A800000u) * g_Scale), (asfloat(0x3F004000u) + "
                   "g_Scale), asfloat(0x3F000000u), asfloat(0x40000000u));");
   REQUIRE(report.literal_rule.size() == 2);
-  CHECK(report.literal_rule[0] == 1);
-  CHECK(report.literal_rule[1] == 1);
+  CHECK(report.literal_rule[0].size() == 1);
+  CHECK(report.literal_rule[1].size() == 1);
 }
 
-REX_TEST_CASE("A literal rule leaves the other registers and components alone",
+REX_TEST_CASE("A literal rule rewrites each literal it lists and leaves the others alone",
               "[gpu][shader][hlsl]") {
   Fixture fixture = MakeLiteralFixture();
   fixture.floats.push_back({256 + 8, {kKernelStride, kNearHalf, kHalf, kTwo}});
@@ -954,17 +956,17 @@ REX_TEST_CASE("A literal rule leaves the other registers and components alone",
   program.AddBody(other);
   ShaderBindingLayout layout = MakeTestLayout();
   layout.literal_rules.push_back(
-      {{GetShaderHashOf(program, fixture)}, 7, 2, "({value} * 2.0)", false});
+      {{GetShaderHashOf(program, fixture)}, {{7, 2}, {8, 0}, {9, 0}}, "({value} * 2.0)", false});
   HLSLShaderTranslator::RuleReport report;
   const Emitted emitted = EmitRules(program, fixture, layout, report);
   REQUIRE(emitted.ok);
   CHECK_STATEMENT(emitted.text,
                   "float4 c7 = float4(asfloat(0x3A800000u), asfloat(0x3F004000u), "
                   "(asfloat(0x3F000000u) * 2.0), asfloat(0x40000000u));");
-  CHECK_STATEMENT(
-      emitted.text,
-      "float4 c8 = asfloat(uint4(0x3A800000u, 0x3F004000u, 0x3F000000u, 0x40000000u));");
-  CHECK(report.literal_rule[0] == 1);
+  CHECK_STATEMENT(emitted.text,
+                  "float4 c8 = float4((asfloat(0x3A800000u) * 2.0), asfloat(0x3F004000u), "
+                  "asfloat(0x3F000000u), asfloat(0x40000000u));");
+  CHECK(report.literal_rule[0] == std::set<u32>{7 * 4 + 2, 8 * 4});
 }
 
 REX_TEST_CASE("A trimmed shader rewrites the literal where it is folded into the code",
@@ -977,8 +979,8 @@ REX_TEST_CASE("A trimmed shader rewrites the literal where it is folded into the
   CHECK_HAS(emitted.text, "(asfloat(0x3A800000u) * g_Scale)");
   CHECK_HAS(emitted.text, "(asfloat(0x3F004000u) + g_Scale)");
   CHECK_HAS(emitted.text, "0.5f");
-  CHECK(report.literal_rule[0] == 1);
-  CHECK(report.literal_rule[1] == 1);
+  CHECK(report.literal_rule[0].size() == 1);
+  CHECK(report.literal_rule[1].size() == 1);
 }
 
 REX_TEST_CASE("A rewritten literal keeps the negation of the operand", "[gpu][shader][hlsl]") {
@@ -1005,8 +1007,8 @@ REX_TEST_CASE("A literal read twice counts once for each component", "[gpu][shad
   const Emitted emitted =
       EmitWith(program, MakeLiteralFixture(), MakeLiteralLayout(program), &report);
   REQUIRE(emitted.ok);
-  CHECK(report.literal_rule[0] == 1);
-  CHECK(report.literal_rule[1] == 1);
+  CHECK(report.literal_rule[0].size() == 1);
+  CHECK(report.literal_rule[1].size() == 1);
 }
 
 REX_TEST_CASE("A literal rule applies only to the shaders it lists", "[gpu][shader][hlsl]") {
@@ -1019,6 +1021,6 @@ REX_TEST_CASE("A literal rule applies only to the shaders it lists", "[gpu][shad
   const Emitted emitted = EmitRules(program, MakeLiteralFixture(), layout, report);
   REQUIRE(emitted.ok);
   CHECK_LACKS(emitted.text, "g_Scale");
-  CHECK(report.literal_rule[0] == 0);
-  CHECK(report.literal_rule[1] == 0);
+  CHECK(report.literal_rule[0].empty());
+  CHECK(report.literal_rule[1].empty());
 }

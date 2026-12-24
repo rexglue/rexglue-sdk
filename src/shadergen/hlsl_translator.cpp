@@ -128,11 +128,10 @@ HLSLShaderTranslator::HLSLShaderTranslator(const xenos::ShaderContainer& contain
   report_.compare_fetch.assign(layout.compare_fetch.size(), 0);
   report_.compare_fetch_skipped.assign(layout.compare_fetch.size(), 0);
   compare_tap_counts_.assign(layout.compare_fetch.size(), 0);
-  report_.literal_rule.assign(layout.literal_rules.size(), 0);
+  report_.literal_rule.resize(layout.literal_rules.size());
   report_.exact_texture.assign(layout.exact_texture_rules.size(), 0);
   literal_rule_active_.assign(layout.literal_rules.size(), false);
   compare_rule_active_.assign(layout.compare_fetch.size(), false);
-  literal_rewritten_.resize(layout.literal_rules.size());
   for (std::vector<u32>* const counts :
        {&report_.texture_class, &report_.texture_class_without_function,
         &report_.texture_class_over_limit}) {
@@ -441,13 +440,12 @@ bool HLSLShaderTranslator::GetLiteralComponent(u32 register_index, u32 component
 std::string HLSLShaderTranslator::RewriteLiteral(u32 register_index, u32 component, u32 bits) {
   for (size_t i = 0; i < layout_.literal_rules.size(); ++i) {
     const xenos::LiteralRule& rule = layout_.literal_rules[i];
-    if (!literal_rule_active_[i] || rule.register_index != register_index ||
-        rule.component != component) {
+    if (!literal_rule_active_[i] ||
+        std::find(rule.literals.begin(), rule.literals.end(),
+                  xenos::LiteralComponent{register_index, component}) == rule.literals.end()) {
       continue;
     }
-    if (literal_rewritten_[i].insert(register_index * 4 + component).second) {
-      ++report_.literal_rule[i];
-    }
+    report_.literal_rule[i].insert(register_index * 4 + component);
     return ReplaceAll(rule.expression, "{value}", std::format("asfloat(0x{:X}u)", bits));
   }
   return {};

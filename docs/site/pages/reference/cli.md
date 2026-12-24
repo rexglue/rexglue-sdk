@@ -295,7 +295,7 @@ For each shader the command prints the hash, the type (vertex or pixel) and the 
 - Whether the shader uses mini fetch, memory export, kill, depth write, point size write, call or return, loops, predicated exec, predicated break or dynamic register indexing.
 - Two cross checks against the container. They count the float registers the microcode reads that have no constant table entry and no literal, and the vertex fetches whose address has no vertex element.
 
-Each float literal prints its register, its value and its 32 bit pattern in hexadecimal. A [layout rule](shader-layout.md#look-rules) names a shader by its hash and a literal by its register and component.
+Each float literal prints its register, its value and its 32 bit pattern in hexadecimal. A [layout rule](shader-layout.md#look-rules) selects a shader by its hash or its [name](shader-layout.md#shader-names), and a literal by its register and component, such as `c7.x`.
 
 The layout of the bool literal list is not verified, so the command prints only its entry count.
 
@@ -403,7 +403,7 @@ rexglue shadergen layout --output FILE [--force]
 | `--output FILE` | The layout file to write. Required. |
 | `--force` | Overwrites the file if it exists. Without it an existing file is an error and the command leaves it as it is. |
 
-The file holds every key the layout accepts at its reference value, so it gives the reference layout as it is. Each key has a one line comment above it on what it does and which placeholders its expression takes. The tables that are empty by default (`[[compare_fetch]]`, `[[literal_rule]]`, `[[exact_texture]]`, `[[texture_class]]` and `[[vertex_input_override]]`) are examples in comments, and so is the reference `[[vertex_input]]` table, because a table in the file is [checked](shader-layout.md#rule-checks) against the shaders of a run. A project edits the file and deletes the keys it does not change. See [Shader Binding Layout](shader-layout.md).
+The file holds every key the layout accepts at its reference value, so it gives the reference layout as it is. Each key has a one line comment above it on what it does and which placeholders its expression takes. The tables that are empty by default (`[shader_names]`, `[[compare_fetch]]`, `[[literal_rule]]`, `[[exact_texture]]`, `[[texture_class]]` and `[[vertex_input_override]]`) are examples in comments, and so is the reference `[[vertex_input]]` table, because a table in the file is [checked](shader-layout.md#rule-checks) against the shaders of a run. A project edits the file and deletes the keys it does not change. See [Shader Binding Layout](shader-layout.md).
 
 ## `vfs dump`
 

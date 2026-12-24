@@ -27,6 +27,27 @@ Every key is optional. A key that is missing keeps its reference value, and a ke
 | `descriptor_table_bytes` | `64` | The size in bytes of one table of texture or sampler indexes in the shared block, a multiple of 16 of at least 16. Each fetch constant has one index of 4 bytes in each table. |
 | `texture_class_limit` | `4` | The highest number of [texture classes](#texture-classes) that one fetch constant of one shader gets functions for. |
 
+### Shader Names
+
+The `[shader_names]` table gives shaders names, which is optional. Every key that takes the hash of a shader takes its name too, and one list can hold both:
+
+```toml
+[shader_names]
+ground = "0x00112233AABBCCDD"
+
+[[exact_texture]]
+shaders = ["ground", "0x8899AABBCCDDEEFF"]
+slots = [0, 3]
+```
+
+Quote a name that has other characters than letters, digits, `_` and `-`. These are errors:
+
+- a name that reads as a hexadecimal number, such as `face`
+- two names for one shader
+- a name in a rule that the table does not have
+
+An error about a rule prints the name after the hash of the shader.
+
 ### Accuracy
 
 The `[accuracy]` table selects between fast shaders and shaders with the results of the console. Each key takes `"fast"`, the default, or `"exact"`. Any other value is an error.
@@ -56,7 +77,7 @@ slots = [0, 3]
 
 | Key | Default | Meaning |
 |---|---|---|
-| `shaders` | every shader | The hashes of the shaders the rule applies to, as for [`[[compare_fetch]]`](#compare-fetch). |
+| `shaders` | every shader | The shaders the rule applies to, as for [`[[compare_fetch]]`](#compare-fetch). |
 | `slots` | every fetch constant | The fetch constants the rule applies to, from 0 to 31. |
 | `allow_unused` | `false` | Accepts a run in which no shader reads a texture of the rule. |
 
@@ -261,7 +282,7 @@ A vertex fetch reads the host attribute of the vertex the host draws, so the hos
 
 ### Per Shader Override
 
-A shader that declares an element differently from the rest of the title takes an override keyed by its hash. The override wins for that shader only, and the title table answers for every element the override does not list.
+A shader that declares an element differently from the rest of the title takes an override keyed by its hash or its [name](#shader-names). The override wins for that shader only, and the title table answers for every element the override does not list.
 
 ```toml
 [[vertex_input_override]]
@@ -274,7 +295,7 @@ signed = true
 location = 4
 ```
 
-`shader` is the hash that `shadergen info` prints, in hexadecimal.
+`shader` is the hash that `shadergen info` prints, in hexadecimal, or a [shader name](#shader-names).
 
 ## Interpolators
 
@@ -322,7 +343,7 @@ function = "shadowCompare({texture}, {uv}, {ref})"
 
 | Key | Default | Meaning |
 |---|---|---|
-| `shaders` | required | The hashes of the shaders the rule applies to, in hexadecimal as `shadergen info` prints them, with or without `0x`. |
+| `shaders` | required | The shaders the rule applies to. Each is a hash in hexadecimal as `shadergen info` prints it, with or without `0x`, or a [shader name](#shader-names). |
 | `register` | required | The index of the temporary register the texture fetch writes, as `shadergen disasm` prints it, such as 1 for `r1`. |
 | `function` | required | The expression of one compare, with a float result. `{texture}` is the index of the fetched view in `g_Texture2DDescriptorHeap`, or in `g_ExactTexture2DDescriptorHeap` for an [exact slot](host-textures.md#exact-slots), `{uv}` the coordinate of the fetch as a `float2`, `{ref}` the component of the other operand, and `{center}` the mean coordinate of the taps, as a `float2`. |
 | `allow_unused` | `false` | Accepts a run in which the rule rewrites nothing. |
@@ -357,25 +378,23 @@ The coordinate is saved before the fetch, because the shader can write the fetch
 
 ### Literal Rules
 
-A shader keeps constants in its own literal table, and a look change sometimes needs one of them to depend on a value of the project. A `[[literal_rule]]` replaces one component of a literal register with an expression in the shaders the rule lists:
+A shader keeps constants in its own literal table, and a look change sometimes needs one of them to depend on a value of the project. A `[[literal_rule]]` replaces literals with an expression in the shaders the rule lists:
 
 ```toml
 [[literal_rule]]
 shaders = ["0x00112233AABBCCDD"]
-register = 7
-component = "x"
+literals = ["c7.x", "c8.zw"]
 expression = "({value} * g_ShadowScale)"
 ```
 
 | Key | Default | Meaning |
 |---|---|---|
-| `shaders` | required | The hashes of the shaders the rule applies to, as for `[[compare_fetch]]`. |
-| `register` | required | The index of the float constant register that holds the literal. |
-| `component` | required | The component of the register, `"x"`, `"y"`, `"z"` or `"w"`. |
-| `expression` | required | The HLSL expression that takes the place of the literal. `{value}` is the literal as an exact float, written `asfloat(0x...u)`. |
+| `shaders` | required | The shaders the rule applies to, as for `[[compare_fetch]]`. |
+| `literals` | required | The literals the rule replaces. Each is a float constant register from `c0` to `c255` with one or more of its components, such as `"c7.x"` or `"c7.xyz"`. |
+| `expression` | required | The HLSL expression that takes the place of each component. `{value}` is the literal as an exact float, written `asfloat(0x...u)`. |
 | `allow_unused` | `false` | Accepts a run in which the rule rewrites nothing. |
 
-Two rules for the same register and component that list the same shader are an error.
+A component that one rule lists twice is an error, and so are two rules with the same component for the same shader.
 
 The rewrite applies to the literal wherever the shader reads it, with the negation or absolute value of the operand kept outside the expression. A shader that reads the same component many times counts one rewrite. A literal table entry with a rewritten component is declared as a `float4` of expressions:
 
@@ -395,8 +414,7 @@ function = "shadowCompare({texture}, {uv}, {ref})"
 
 [[literal_rule]]
 shaders = ["0x00112233AABBCCDD", "0x8899AABBCCDDEEFF"]
-register = 7
-component = "x"
+literals = ["c7.x"]
 expression = "({value} * g_ShadowScale)"
 ```
 
@@ -411,7 +429,7 @@ summary:
   shaders written: 120
   shaders refused: 0
   rule [[compare_fetch]] number 1 (register r1): 2 shaders, 8 rewrites
-  rule [[literal_rule]] number 1 (register c7, component x): 2 shaders, 2 rewrites
+  rule [[literal_rule]] number 1 (c7.x): 2 shaders, 2 rewrites
 ```
 
 ### Rule Checks
@@ -421,6 +439,7 @@ The command checks every rule to catch a wrong hash or register:
 - A key the layout does not have, a placeholder an expression does not take and a brace that never closes are errors. The message names the key, the position of the rule in the file and the set that is allowed.
 - On a folder, a rule that lists a hash that no file of the run holds is an error, unless the rule sets `allow_unused`. The message gives the position of the rule and the hash.
 - A rule that lists a shader of the run and rewrites nothing in it is an error, unless the rule sets `allow_unused`.
+- A literal rule that rewrites nothing for one of its components in a listed shader is an error that names the component, unless the rule sets `allow_unused`.
 - On a folder, a rule that matched nothing in the whole run is marked `unused` in the summary, and the command exits with an error. A rule that is meant to match nothing in some runs sets `allow_unused = true`.
 - A compare rule that meets more than eight fetches in one shader is an error, with or without `allow_unused`.
 - A `[[texture_class]]` that no fetch of the run can use is unused. It is an error when it lists a shader that fetches no 2D texture from its slots. A fetch that has no function for the class or is past the limit counts as a use.
@@ -447,7 +466,7 @@ slots = [0, 3]
 | Key | Default | Meaning |
 |---|---|---|
 | `words` | required | The six words of a fetch constant with the class bits alone. Every other bit is 0. |
-| `shaders` | every shader | The hashes of the shaders the class applies to, as for `[[compare_fetch]]`. |
+| `shaders` | every shader | The shaders the class applies to, as for `[[compare_fetch]]`. |
 | `slots` | every fetch constant | The fetch constants the class applies to, from 0 to 31. |
 | `allow_unused` | `false` | Accepts a run in which no shader fetches a 2D texture from a slot of the class. |
 

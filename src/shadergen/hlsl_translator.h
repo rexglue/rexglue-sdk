@@ -182,8 +182,8 @@ class HLSLShaderTranslator final : public ShaderTranslator {
     std::vector<u32> compare_fetch;
     /** For each `compare_fetch` rule, the fetches left as they were beyond `kMaxCompareTaps`. */
     std::vector<u32> compare_fetch_skipped;
-    /** For each `literal_rule`, the literal components it rewrote. */
-    std::vector<u32> literal_rule;
+    /** For each `literal_rule`, the components it rewrote, as register times four plus index. */
+    std::vector<std::set<u32>> literal_rule;
     /** For each `exact_texture` rule, the texture instructions of its slots. */
     std::vector<u32> exact_texture;
     /** For each texture class, the fetches that call its function. */
@@ -642,9 +642,6 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   std::vector<bool> literal_rule_active_;
   /** For each compare rule, whether it applies to this shader. */
   std::vector<bool> compare_rule_active_;
-  /** For each literal rule, the literal components it rewrote, as register times four plus index.
-   */
-  std::vector<std::set<u32>> literal_rewritten_;
   /** For each slot, the indexes of the texture classes that its fetches compare. */
   std::map<u32, std::vector<u32>> slot_classes_;
   /** The slots and the places in slot_classes_ of the classes that a fetch calls. */

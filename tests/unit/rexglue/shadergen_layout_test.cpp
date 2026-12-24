@@ -15,6 +15,7 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <regex>
 #include <string>
 #include <utility>
@@ -27,7 +28,7 @@ namespace {
 
 using rex::xenos::ShaderUsage;
 
-bool Mentions(const std::string& text, const char* needle) {
+bool Mentions(const std::string& text, const std::string& needle) {
   return text.find(needle) != std::string::npos;
 }
 
@@ -463,7 +464,7 @@ REX_TEST_CASE("A shared constant the generated code reads must have the type it 
     const std::string expected = std::string("shared constant '") + test.name +
                                  "' is read by the generated code as " + test.expected + ", not " +
                                  test.given;
-    CHECK(Mentions(layout.error().message, expected.c_str()));
+    CHECK(Mentions(layout.error().message, expected));
   }
 }
 
@@ -512,7 +513,7 @@ REX_TEST_CASE("A descriptor table size that is 0 or not a multiple of 16 is an e
     REQUIRE_FALSE(layout);
     const std::string expected =
         std::string("descriptor_table_bytes must be at least 16 and a multiple of 16, not ") + size;
-    CHECK(Mentions(layout.error().message, expected.c_str()));
+    CHECK(Mentions(layout.error().message, expected));
   }
 }
 
@@ -591,7 +592,8 @@ register = 1
 function = "f({uv})"
 )toml");
   REQUIRE_FALSE(bad_hash);
-  CHECK(Mentions(bad_hash.error().message, "'shaders' must be a hexadecimal hash"));
+  CHECK(Mentions(bad_hash.error().message,
+                 "'shaders' has \"xyz\", which is neither a hexadecimal hash"));
 
   auto no_register = rexglue::cli::ParseShaderBindingLayout(R"toml(
 [[compare_fetch]]
@@ -655,77 +657,82 @@ function = "g({uv})"
   CHECK(other_register);
 }
 
-REX_TEST_CASE("A literal rule is read with its shaders, register, component and expression",
+REX_TEST_CASE("A literal rule is read with its shaders, literals and expression",
               "[rexglue][shadergen]") {
   auto layout = rexglue::cli::ParseShaderBindingLayout(R"toml(
 [[literal_rule]]
 shaders = ["0x00112233AABBCCDD"]
-register = 7
-component = "x"
+literals = ["c7.x"]
 expression = "({value} * g_Scale)"
 
 [[literal_rule]]
 shaders = ["0x00112233AABBCCDD", "5"]
-register = 7
-component = "w"
+literals = ["c7.wy", "c255.z"]
 expression = "({value} + g_Scale)"
 allow_unused = true
 )toml");
   REQUIRE(layout);
   REQUIRE(layout->literal_rules.size() == 2);
+  using Literals = std::vector<rex::xenos::LiteralComponent>;
   const auto& first = layout->literal_rules[0];
   CHECK(first.shaders == std::vector<rex::u64>{0x00112233AABBCCDD});
-  CHECK(first.register_index == 7);
-  CHECK(first.component == 0);
+  CHECK(first.literals == Literals{{7, 0}});
   CHECK(first.expression == "({value} * g_Scale)");
   CHECK_FALSE(first.allow_unused);
   const auto& second = layout->literal_rules[1];
   CHECK(second.shaders.size() == 2);
-  CHECK(second.component == 3);
+  CHECK(second.literals == Literals{{7, 3}, {7, 1}, {255, 2}});
   CHECK(second.allow_unused);
 }
 
-REX_TEST_CASE("A literal rule needs its shaders, register, component and expression",
-              "[rexglue][shadergen]") {
-  auto no_component = rexglue::cli::ParseShaderBindingLayout(R"toml(
+REX_TEST_CASE("A literal rule needs its shaders, literals and expression", "[rexglue][shadergen]") {
+  auto no_literals = rexglue::cli::ParseShaderBindingLayout(R"toml(
 [[literal_rule]]
 shaders = ["1"]
-register = 1
 expression = "{value}"
 )toml");
-  REQUIRE_FALSE(no_component);
-  CHECK(Mentions(no_component.error().message, "[[literal_rule]] number 1"));
-  CHECK(Mentions(no_component.error().message, "'component' is required"));
-  CHECK(Mentions(no_component.error().message,
-                 "shaders, register, component, expression, allow_unused"));
-
-  auto wrong_component = rexglue::cli::ParseShaderBindingLayout(R"toml(
-[[literal_rule]]
-shaders = ["1"]
-register = 1
-component = "v"
-expression = "{value}"
-)toml");
-  REQUIRE_FALSE(wrong_component);
-  CHECK(Mentions(wrong_component.error().message, "'component' must be"));
+  REQUIRE_FALSE(no_literals);
+  CHECK(Mentions(no_literals.error().message, "[[literal_rule]] number 1"));
+  CHECK(Mentions(no_literals.error().message, "'literals' must be a list"));
 
   auto no_expression = rexglue::cli::ParseShaderBindingLayout(R"toml(
 [[literal_rule]]
 shaders = ["1"]
-register = 1
-component = "x"
+literals = ["c1.x"]
 )toml");
   REQUIRE_FALSE(no_expression);
   CHECK(Mentions(no_expression.error().message, "'expression' is required"));
 
   auto no_shaders = rexglue::cli::ParseShaderBindingLayout(R"toml(
 [[literal_rule]]
-register = 1
-component = "x"
+literals = ["c1.x"]
 expression = "{value}"
 )toml");
   REQUIRE_FALSE(no_shaders);
   CHECK(Mentions(no_shaders.error().message, "'shaders' must be a list of hashes"));
+}
+
+REX_TEST_CASE("A literal that is no register with components is an error", "[rexglue][shadergen]") {
+  const auto parse = [](const std::string& literals) {
+    return rexglue::cli::ParseShaderBindingLayout(
+        "[[literal_rule]]\nshaders = [\"1\"]\nexpression = \"{value}\"\nliterals = " + literals);
+  };
+  for (const char* const text : {"", "c1", "c1.", "c.x", ".x", "1.x", "r1.x", "c1.v", "c1.x ",
+                                 "c-1.x", "c256.x", "c1.x.y"}) {
+    INFO(text);
+    auto layout = parse(std::format("[\"{}\"]", text));
+    REQUIRE_FALSE(layout);
+    CHECK(Mentions(layout.error().message, std::format("'literals' has \"{}\"", text)));
+  }
+  CHECK_FALSE(parse("[]"));
+  CHECK_FALSE(parse("[7]"));
+  CHECK_FALSE(parse("\"c1.x\""));
+  for (const char* const list : {R"(["c1.xx"])", R"(["c1.xy", "c1.x"])"}) {
+    INFO(list);
+    auto layout = parse(list);
+    REQUIRE_FALSE(layout);
+    CHECK(Mentions(layout.error().message, "'literals' has c1.x more than once"));
+  }
 }
 
 REX_TEST_CASE(
@@ -735,8 +742,7 @@ REX_TEST_CASE(
   auto misspelt = rexglue::cli::ParseShaderBindingLayout(R"toml(
 [[literal_rule]]
 shaders = ["1"]
-register = 1
-component = "x"
+literals = ["c1.x"]
 expression = "{anchor} + {valu}"
 )toml");
   REQUIRE_FALSE(misspelt);
@@ -746,8 +752,7 @@ expression = "{anchor} + {valu}"
   auto key = rexglue::cli::ParseShaderBindingLayout(R"toml(
 [[literal_rule]]
 shaders = ["1"]
-register = 1
-component = "x"
+literals = ["c1.x"]
 expresion = "{value}"
 )toml");
   REQUIRE_FALSE(key);
@@ -755,24 +760,94 @@ expresion = "{value}"
   CHECK(Mentions(key.error().message, "the allowed keys are"));
 }
 
-REX_TEST_CASE("Two literal rules for one shader, register and component are an error",
-              "[rexglue][shadergen]") {
-  auto layout = rexglue::cli::ParseShaderBindingLayout(R"toml(
+REX_TEST_CASE("Two literal rules for one shader and literal are an error", "[rexglue][shadergen]") {
+  const auto parse = [](const char* shader, const char* literal) {
+    return rexglue::cli::ParseShaderBindingLayout(std::format(R"toml(
 [[literal_rule]]
 shaders = ["1"]
-register = 2
-component = "y"
-expression = "{value}"
+literals = ["c2.xy"]
+expression = "{{value}}"
 
 [[literal_rule]]
-shaders = ["1", "9"]
-register = 2
-component = "y"
-expression = "{value} + 1.0"
-)toml");
+shaders = ["{}", "9"]
+literals = ["c3.y", "{}"]
+expression = "{{value}} + 1.0"
+)toml",
+                                                              shader, literal));
+  };
+  auto layout = parse("1", "c2.zy");
   REQUIRE_FALSE(layout);
   CHECK(Mentions(layout.error().message, "[[literal_rule]] number 2"));
-  CHECK(Mentions(layout.error().message, "number 1"));
+  CHECK(Mentions(layout.error().message, "the literal c2.y has the rule number 1"));
+  CHECK(parse("1", "c2.z"));
+  CHECK(parse("2", "c2.y"));
+}
+
+REX_TEST_CASE("A shader name takes the place of the hash in every key", "[rexglue][shadergen]") {
+  auto layout = rexglue::cli::ParseShaderBindingLayout(R"toml(
+[[compare_fetch]]
+shaders = ["ground", "0x5"]
+register = 1
+function = "f({uv})"
+
+[[literal_rule]]
+shaders = ["ground"]
+literals = ["c1.x"]
+expression = "{value}"
+
+[[exact_texture]]
+shaders = ["sky dome"]
+slots = [0]
+
+[[texture_class]]
+words = [0x800, 0x6, 0, 0xA80D10, 0, 0x200]
+shaders = ["ground"]
+
+[[vertex_input_override]]
+shader = "sky dome"
+
+[[vertex_input_override.input]]
+usage = "Position"
+location = 4
+
+[shader_names]
+ground = "0x00112233AABBCCDD"
+"sky dome" = "7"
+)toml");
+  REQUIRE(layout);
+  constexpr rex::u64 kGround = 0x00112233AABBCCDD;
+  CHECK(layout->shader_names ==
+        std::map<rex::u64, std::string>{{kGround, "ground"}, {7, "sky dome"}});
+  CHECK(layout->compare_fetch[0].shaders == std::vector<rex::u64>{kGround, 5});
+  CHECK(layout->literal_rules[0].shaders == std::vector<rex::u64>{kGround});
+  CHECK(layout->exact_texture_rules[0].shaders == std::vector<rex::u64>{7});
+  CHECK(layout->texture_classes[0].shaders == std::vector<rex::u64>{kGround});
+  CHECK(layout->vertex_input_overrides[0].shader_hash == 7);
+}
+
+REX_TEST_CASE("A shader name that is not known or not usable is an error", "[rexglue][shadergen]") {
+  auto unknown = rexglue::cli::ParseShaderBindingLayout(R"toml(
+[shader_names]
+ground = "0x1"
+
+[[literal_rule]]
+shaders = ["grond"]
+literals = ["c1.x"]
+expression = "{value}"
+)toml");
+  REQUIRE_FALSE(unknown);
+  CHECK(Mentions(unknown.error().message, "[[literal_rule]] number 1"));
+  CHECK(Mentions(unknown.error().message, "'shaders' has \"grond\""));
+
+  for (const char* const names :
+       {"face = \"0x1\"", "0x12 = \"0x1\"", "\"\" = \"0x1\"", "ground = \"sky\"", "ground = 1",
+        "ground = \"0x1\"\nsky = \"1\""}) {
+    INFO(names);
+    auto layout = rexglue::cli::ParseShaderBindingLayout(std::string("[shader_names]\n") + names);
+    REQUIRE_FALSE(layout);
+    CHECK(Mentions(layout.error().message, "[shader_names]"));
+  }
+  CHECK_FALSE(rexglue::cli::ParseShaderBindingLayout("shader_names = 1"));
 }
 
 REX_TEST_CASE("A texture class is read with its words, shaders and slots", "[rexglue][shadergen]") {
@@ -890,7 +965,8 @@ REX_TEST_CASE("The layout template holds every key of the table with a comment l
     for (size_t i = 0; i < lines.size(); ++i) {
       const std::string& line = lines[i];
       if (line.rfind(name + " = ", 0) == 0 || line == "[" + name + "]" ||
-          line == "[[" + name + "]]" || line == "# [[" + name + "]]") {
+          line == "[[" + name + "]]" || line == "# [[" + name + "]]" ||
+          line == "# [" + name + "]") {
         at = i;
         break;
       }
@@ -927,8 +1003,9 @@ REX_TEST_CASE("The tables that are empty by default appear as examples that pars
   CHECK(layout->exact_texture_rules.size() == 1);
   CHECK(layout->texture_classes.size() == 1);
   CHECK(layout->vertex_input_overrides.size() == 1);
-  CHECK(layout->literal_rules[0].component == 0);
-  CHECK(layout->literal_rules[1].component == 1);
+  CHECK(layout->literal_rules[0].literals.size() == 3);
+  CHECK(layout->literal_rules[1].literals.size() == 1);
+  CHECK(layout->shader_names.size() == 1);
   CHECK(layout->declares_vertex_inputs);
   CHECK(layout->vertex_inputs == rex::xenos::MakeReferenceLayout().vertex_inputs);
 }

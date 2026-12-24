@@ -15,6 +15,7 @@
 #pragma once
 
 #include <array>
+#include <map>
 #include <span>
 #include <string>
 #include <string_view>
@@ -327,17 +328,25 @@ struct CompareFetchRule {
   bool operator==(const CompareFetchRule&) const = default;
 };
 
-/**
- * A rule that rewrites one float literal component of the listed shaders. The expression takes
- * the place of the literal in the emitted code.
- */
-struct LiteralRule {
-  /** The container hashes of the shaders the rule applies to, ShaderContainer::GetHash. */
-  std::vector<u64> shaders;
+/** One component of a float literal. */
+struct LiteralComponent {
   /** The index of the float constant register that holds the literal. */
   u32 register_index = 0;
   /** The component of the register, 0 for x to 3 for w. */
   u32 component = 0;
+
+  bool operator==(const LiteralComponent&) const = default;
+};
+
+/**
+ * A rule that rewrites float literal components of the listed shaders. The expression takes the
+ * place of each literal in the emitted code.
+ */
+struct LiteralRule {
+  /** The container hashes of the shaders the rule applies to, ShaderContainer::GetHash. */
+  std::vector<u64> shaders;
+  /** The components the rule rewrites. */
+  std::vector<LiteralComponent> literals;
   /**
    * The HLSL expression that replaces the literal. The text "{value}" is replaced by the literal as
    * an exact float.
@@ -501,6 +510,9 @@ struct ShaderBindingLayout {
    * writes an HLSL include and a C++ header from this table.
    */
   std::vector<SharedConstant> shared_constants;
+
+  /** The names the layout file gives shaders, by container hash. */
+  std::map<u64, std::string> shader_names;
 
   /** The rules that rewrite a fetch that feeds a compare, in the order they are tried. */
   std::vector<CompareFetchRule> compare_fetch;

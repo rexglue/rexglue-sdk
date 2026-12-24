@@ -43,6 +43,7 @@ using rex::xenos::CompileArguments;
 using rex::xenos::ExactTextureRule;
 using rex::xenos::GetSharedConstantTypeName;
 using rex::xenos::InterpolatorSignature;
+using rex::xenos::LiteralComponent;
 using rex::xenos::LiteralRule;
 using rex::xenos::ShaderBindingLayout;
 using rex::xenos::ShaderUsage;
@@ -137,8 +138,8 @@ const SubKeys& GetSharedConstantKeys() {
 const SubKeys& GetOverrideKeys() {
   static const SubKeys kKeys = {
       {"shader",
-       "The hash of the one shader the override applies to, in hexadecimal, as shadergen info "
-       "prints it."},
+       "The one shader the override applies to, as the hash that shadergen info prints or a name "
+       "from the shader_names table."},
       {"input",
        "The vertex inputs that replace the entries of the table with the same usage and index, as "
        "[[vertex_input_override.input]] tables."},
@@ -158,8 +159,8 @@ const SubKeys& GetInterpolatorKeys() {
 const SubKeys& GetCompareFetchKeys() {
   static const SubKeys kKeys = {
       {"shaders",
-       "The hashes of the shaders the rule applies to, in hexadecimal, as shadergen info prints "
-       "them."},
+       "The shaders the rule applies to, as the hashes that shadergen info prints or names from "
+       "the shader_names table."},
       {"register", "The index of the register the texture fetch stores its result in."},
       {"function",
        "The expression of one compare, with a float result.",
@@ -172,11 +173,12 @@ const SubKeys& GetCompareFetchKeys() {
 const SubKeys& GetLiteralRuleKeys() {
   static const SubKeys kKeys = {
       {"shaders",
-       "The hashes of the shaders the rule applies to, in hexadecimal, as shadergen info prints "
-       "them."},
-      {"register", "The index of the float constant register that holds the literal."},
-      {"component", "The component of the register, x, y, z or w."},
-      {"expression", "The HLSL expression that replaces the literal.", {"value"}},
+       "The shaders the rule applies to, as the hashes that shadergen info prints or names from "
+       "the shader_names table."},
+      {"literals",
+       "The literals the rule rewrites, each a float constant register with one or more "
+       "components, such as c7.x or c7.xyz."},
+      {"expression", "The HLSL expression that replaces each literal.", {"value"}},
       {"allow_unused", "Accepts a run in which the rule rewrites nothing."},
   };
   return kKeys;
@@ -185,8 +187,8 @@ const SubKeys& GetLiteralRuleKeys() {
 const SubKeys& GetExactTextureKeys() {
   static const SubKeys kKeys = {
       {"shaders",
-       "The hashes of the shaders the rule applies to, in hexadecimal, as shadergen info prints "
-       "them. Leave out for every shader."},
+       "The shaders the rule applies to, as the hashes that shadergen info prints or names from "
+       "the shader_names table. Leave out for every shader."},
       {"slots", "The fetch constants the rule applies to. Leave out for every fetch constant."},
       {"allow_unused", "Accepts a run in which no shader reads a texture of the rule."},
   };
@@ -200,8 +202,8 @@ const SubKeys& GetTextureClassKeys() {
        "addresses, the size, the exponent bias, the LOD bias, the mip limits, the gradient bias "
        "and the border color."},
       {"shaders",
-       "The hashes of the shaders the class applies to, in hexadecimal, as shadergen info prints "
-       "them. Leave out for every shader."},
+       "The shaders the class applies to, as the hashes that shadergen info prints or names from "
+       "the shader_names table. Leave out for every shader."},
       {"slots", "The fetch constants the class applies to. Leave out for every fetch constant."},
       {"allow_unused", "Accepts a run in which no shader fetches a texture of the class."},
   };
@@ -534,8 +536,7 @@ Result<void> ReadVertexInput(const toml::table& table, const std::string& contex
   return {};
 }
 
-Result<u64> ParseHash(const std::string& text, const std::string& context,
-                      std::string_view key = "shader") {
+std::optional<u64> ParseHash(std::string_view text) {
   std::string_view digits = text;
   if (digits.size() > 2 && digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X')) {
     digits.remove_prefix(2);
@@ -543,10 +544,55 @@ Result<u64> ParseHash(const std::string& text, const std::string& context,
   u64 value = 0;
   const auto result = std::from_chars(digits.data(), digits.data() + digits.size(), value, 16);
   if (digits.empty() || result.ec != std::errc() || result.ptr != digits.data() + digits.size()) {
-    return Err<u64>(ErrorCategory::kConfig,
-                    std::format("shader layout: {}'{}' must be a hexadecimal hash", context, key));
+    return std::nullopt;
   }
   return value;
+}
+
+/** Reads a shader of a rule, which is a hash or a name from the shader_names table. */
+Result<u64> ReadShader(const std::string& text, const std::string& context, std::string_view key,
+                       const ShaderBindingLayout& layout) {
+  for (const auto& [hash, name] : layout.shader_names) {
+    if (name == text) {
+      return hash;
+    }
+  }
+  const auto hash = ParseHash(text);
+  if (!hash) {
+    return Err<u64>(ErrorCategory::kConfig,
+                    std::format("shader layout: {}'{}' has \"{}\", which is neither a hexadecimal "
+                                "hash nor a name from [shader_names]",
+                                context, key, text));
+  }
+  return *hash;
+}
+
+Result<void> ReadShaderNames(const toml::table& root, ShaderBindingLayout& layout) {
+  const toml::node* node = root.get("shader_names");
+  if (!node) {
+    return {};
+  }
+  const toml::table* table = node->as_table();
+  if (!table) {
+    return Fail("'shader_names' must be a table");
+  }
+  for (const auto& [key, value] : *table) {
+    const std::string name(key.str());
+    if (name.empty() || ParseHash(name)) {
+      return Fail(std::format("[shader_names]: the name \"{}\" is empty or reads as a hash", name));
+    }
+    const auto text = value.value<std::string>();
+    const auto hash = text ? ParseHash(*text) : std::nullopt;
+    if (!hash) {
+      return Fail(std::format("[shader_names]: '{}' must be a hexadecimal hash", name));
+    }
+    const auto [entry, is_new] = layout.shader_names.emplace(*hash, name);
+    if (!is_new) {
+      return Fail(
+          std::format("[shader_names]: '{}' and '{}' name the same shader", entry->second, name));
+    }
+  }
+  return {};
 }
 
 /** Gets the array of tables a key holds, or null when the key is missing, or fails. */
@@ -668,7 +714,7 @@ Result<void> ReadVertexInputOverrides(const toml::table& root, ShaderBindingLayo
     if (hash_text.empty()) {
       return Fail(std::format("{}'shader' is required", context));
     }
-    auto hash = ParseHash(hash_text, context);
+    auto hash = ReadShader(hash_text, context, "shader", layout);
     if (!hash) {
       return std::unexpected(hash.error());
     }
@@ -693,20 +739,21 @@ Result<void> ReadVertexInputOverrides(const toml::table& root, ShaderBindingLayo
   return {};
 }
 
-/** Reads the list of shader hashes of a rule, which is required and not empty. */
+/** Reads the list of shaders of a rule, which is required and not empty. */
 Result<void> ReadShaderHashes(const toml::table& table, const std::string& context,
-                              std::vector<u64>& out) {
+                              const ShaderBindingLayout& layout, std::vector<u64>& out) {
   const toml::node* node = table.get("shaders");
   const toml::array* array = node ? node->as_array() : nullptr;
   if (!array || array->empty()) {
-    return Fail(std::format("{}'shaders' must be a list of hashes with at least one", context));
+    return Fail(
+        std::format("{}'shaders' must be a list of hashes or names with at least one", context));
   }
   for (const toml::node& element : *array) {
     const auto text = element.value<std::string>();
     if (!text) {
       return Fail(std::format("{}'shaders' must be a list of strings", context));
     }
-    auto hash = ParseHash(*text, context, "shaders");
+    auto hash = ReadShader(*text, context, "shaders", layout);
     if (!hash) {
       return std::unexpected(hash.error());
     }
@@ -743,7 +790,7 @@ Result<void> ReadCompareFetchRules(const toml::table& root, ShaderBindingLayout&
     }
     REX_TRY_VOID(CheckKeys(*table, context, keys));
     CompareFetchRule rule;
-    REX_TRY_VOID(ReadShaderHashes(*table, context, rule.shaders));
+    REX_TRY_VOID(ReadShaderHashes(*table, context, layout, rule.shaders));
     REX_TRY_VOID(ReadRegister(*table, context, rule.register_index));
     REX_TRY_VOID(RequireString(*table, "function", context, keys, rule.function));
     REX_TRY_VOID(CheckPlaceholders(rule.function, context, "function",
@@ -763,6 +810,49 @@ Result<void> ReadCompareFetchRules(const toml::table& root, ShaderBindingLayout&
   return {};
 }
 
+/** Reads the literals of a rule, each a register and its components, such as "c7.xy". */
+Result<void> ReadLiterals(const toml::table& table, const std::string& context,
+                          std::vector<LiteralComponent>& out) {
+  constexpr u32 kFloatConstantCount = 256;
+  const toml::node* node = table.get("literals");
+  const toml::array* array = node ? node->as_array() : nullptr;
+  if (!array || array->empty()) {
+    return Fail(std::format("{}'literals' must be a list with at least one literal", context));
+  }
+  for (const toml::node& element : *array) {
+    const auto text = element.value<std::string>();
+    if (!text) {
+      return Fail(std::format("{}'literals' must be a list of strings", context));
+    }
+    const size_t dot = text->find('.');
+    u32 register_index = 0;
+    bool is_valid = text->starts_with('c') && dot != std::string::npos && dot + 1 < text->size();
+    if (is_valid) {
+      const char* const end = text->data() + dot;
+      const auto result = std::from_chars(text->data() + 1, end, register_index);
+      is_valid = result.ec == std::errc() && result.ptr == end &&
+                 register_index < kFloatConstantCount &&
+                 text->find_first_not_of("xyzw", dot + 1) == std::string::npos;
+    }
+    if (!is_valid) {
+      return Fail(
+          std::format("{}'literals' has \"{}\", which is not a register from c0 to c255 with "
+                      "components from x, y, z and w, such as \"c7.xy\"",
+                      context, *text));
+    }
+    for (const char name : std::string_view(*text).substr(dot + 1)) {
+      const LiteralComponent literal = {register_index,
+                                        static_cast<u32>(std::string_view("xyzw").find(name))};
+      if (std::find(out.begin(), out.end(), literal) != out.end()) {
+        return Fail(
+            std::format("{}'literals' has c{}.{} more than once", context, register_index, name));
+      }
+      out.push_back(literal);
+    }
+  }
+  return {};
+}
+
 Result<void> ReadLiteralRules(const toml::table& root, ShaderBindingLayout& layout) {
   const toml::array* array = nullptr;
   REX_TRY_VOID(GetTableArray(root, "literal_rule", array));
@@ -778,29 +868,20 @@ Result<void> ReadLiteralRules(const toml::table& root, ShaderBindingLayout& layo
     }
     REX_TRY_VOID(CheckKeys(*table, context, keys));
     LiteralRule rule;
-    REX_TRY_VOID(ReadShaderHashes(*table, context, rule.shaders));
-    REX_TRY_VOID(ReadRegister(*table, context, rule.register_index));
-    std::string component;
-    REX_TRY_VOID(RequireString(*table, "component", context, keys, component));
-    const size_t found = component.size() == 1 ? std::string_view("xyzw").find(component[0])
-                                               : std::string_view::npos;
-    if (found == std::string_view::npos) {
-      return Fail(std::format("{}'component' must be \"x\", \"y\", \"z\" or \"w\", not \"{}\"",
-                              context, component));
-    }
-    rule.component = static_cast<u32>(found);
+    REX_TRY_VOID(ReadShaderHashes(*table, context, layout, rule.shaders));
+    REX_TRY_VOID(ReadLiterals(*table, context, rule.literals));
     REX_TRY_VOID(RequireString(*table, "expression", context, keys, rule.expression));
     REX_TRY_VOID(CheckPlaceholders(rule.expression, context, "expression",
                                    FindSubKey(keys, "expression").placeholders));
     REX_TRY_VOID(ReadBool(*table, "allow_unused", context, rule.allow_unused));
     for (size_t j = 0; j < layout.literal_rules.size(); ++j) {
-      if (layout.literal_rules[j].register_index == rule.register_index &&
-          layout.literal_rules[j].component == rule.component &&
-          ListsSameShader(layout.literal_rules[j].shaders, rule.shaders)) {
+      const LiteralRule& earlier = layout.literal_rules[j];
+      const auto shared = std::find_first_of(rule.literals.begin(), rule.literals.end(),
+                                             earlier.literals.begin(), earlier.literals.end());
+      if (shared != rule.literals.end() && ListsSameShader(earlier.shaders, rule.shaders)) {
         return Fail(
-            std::format("{}the register c{} component {} has the rule number {} for a "
-                        "shader this rule lists",
-                        context, rule.register_index, component, j + 1));
+            std::format("{}the literal c{}.{} has the rule number {} for a shader this rule lists",
+                        context, shared->register_index, "xyzw"[shared->component], j + 1));
       }
     }
     layout.literal_rules.push_back(std::move(rule));
@@ -878,7 +959,7 @@ Result<void> ReadExactTextureRules(const toml::table& root, ShaderBindingLayout&
     REX_TRY_VOID(CheckKeys(*table, context, GetExactTextureKeys()));
     ExactTextureRule rule;
     if (table->contains("shaders")) {
-      REX_TRY_VOID(ReadShaderHashes(*table, context, rule.shaders));
+      REX_TRY_VOID(ReadShaderHashes(*table, context, layout, rule.shaders));
     }
     REX_TRY_VOID(ReadSlots(*table, context, rule.slots));
     REX_TRY_VOID(ReadBool(*table, "allow_unused", context, rule.allow_unused));
@@ -903,7 +984,7 @@ Result<void> ReadTextureClasses(const toml::table& root, ShaderBindingLayout& la
     TextureClassRule rule;
     REX_TRY_VOID(ReadClassWords(*table, context, rule.words));
     if (table->contains("shaders")) {
-      REX_TRY_VOID(ReadShaderHashes(*table, context, rule.shaders));
+      REX_TRY_VOID(ReadShaderHashes(*table, context, layout, rule.shaders));
     }
     REX_TRY_VOID(ReadSlots(*table, context, rule.slots));
     REX_TRY_VOID(ReadBool(*table, "allow_unused", context, rule.allow_unused));
@@ -1187,6 +1268,19 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
     list.push_back(StringKey("pixel_profile", "The DXC profile of a pixel shader.",
                              &ShaderBindingLayout::pixel_profile));
 
+    LayoutKey shader_names;
+    shader_names.name = "shader_names";
+    shader_names.comment =
+        "Names for shaders. A key that takes the hash of a shader takes its name too.";
+    shader_names.is_table = true;
+    shader_names.read = ReadShaderNames;
+    shader_names.render = [comment = shader_names.comment](const ShaderBindingLayout&,
+                                                           std::string& out) {
+      AddComment(out, comment);
+      out += std::format("# [shader_names]\n# sun_shadow = {}\n\n", Quote("0x00112233AABBCCDD"));
+    };
+    list.push_back(std::move(shader_names));
+
     LayoutKey accuracy;
     accuracy.name = "accuracy";
     accuracy.comment = "The accuracy of the emitted shaders. Each key is \"fast\" or \"exact\".";
@@ -1329,23 +1423,20 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
 
     LayoutKey literal;
     literal.name = "literal_rule";
-    literal.comment =
-        "Rewrites one float literal component of listed shaders through an expression.";
+    literal.comment = "Rewrites float literals of listed shaders through an expression.";
     literal.is_table = true;
     literal.read = ReadLiteralRules;
     literal.render = [comment = literal.comment](const ShaderBindingLayout&, std::string& out) {
       AddComment(out, comment);
       AddExample(out, GetLiteralRuleKeys(), "[[literal_rule]]",
                  {{"shaders", "[\"0x00112233AABBCCDD\", \"0x44556677CCDDEEFF\"]"},
-                  {"register", "7"},
-                  {"component", Quote("x")},
+                  {"literals", "[\"c7.x\", \"c8.zw\"]"},
                   {"expression", Quote("({value} * g_ShadowScale)")},
                   {"allow_unused", "false"}});
       out += '\n';
       AddExample(out, GetLiteralRuleKeys(), "[[literal_rule]]",
                  {{"shaders", "[\"0x00112233AABBCCDD\"]"},
-                  {"register", "7"},
-                  {"component", Quote("y")},
+                  {"literals", "[\"c7.y\"]"},
                   {"expression", Quote("({value} + g_ShadowScale)")}});
       out += '\n';
     };
