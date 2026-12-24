@@ -349,6 +349,8 @@ class VulkanTextureCache final : public TextureCache {
   HostFormatPair host_formats_[64];
   /** For block compressed formats whose blocks the load shader decompresses. */
   HostFormatPair host_formats_decompressed_[64];
+  /** For keys that IsSampledBlockCompressed is true for. */
+  HostFormatPair host_formats_block_compressed_[64];
   /** For keys with linear_components of formats without blocks. */
   HostFormatPair host_formats_linear_[64];
 

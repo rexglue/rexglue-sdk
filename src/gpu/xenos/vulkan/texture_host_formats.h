@@ -13,6 +13,8 @@
 
 #pragma once
 
+#include <array>
+
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
 #include "gpu/xenos/host/vulkan/api.h"
@@ -335,6 +337,51 @@ inline constexpr VulkanTextureHostFormatPair kBestHostFormats[64] = {
     // k_2_10_10_10_FLOAT_EDRAM, not usable as a texture.
     {{kLoadShaderIndexUnknown}, {kLoadShaderIndexUnknown}, xenos::REXGPU_SWIZZLE_RGBA},
 };
+
+/**
+ * Returns the host formats of a block compressed format that
+ * TextureCache::IsSampledBlockCompressed is true for. Signed data is decompressed into a separate
+ * texture.
+ *
+ * @param checked The host formats of the texture format after the device support checks.
+ * @param decompressed The host formats that decompress the blocks.
+ * @return Formats of VK_FORMAT_UNDEFINED when the unsigned one of the checked formats does not have
+ * blocks.
+ */
+constexpr VulkanTextureHostFormatPair GetBlockCompressedHostFormatPair(
+    const VulkanTextureHostFormatPair& checked, const VulkanTextureHostFormatPair& decompressed) {
+  if (!checked.format_unsigned.block_compressed) {
+    return {{kLoadShaderIndexUnknown}, {kLoadShaderIndexUnknown}};
+  }
+  return {checked.format_unsigned, decompressed.format_signed, checked.swizzle, false};
+}
+
+/**
+ * Returns the formats of the images of a texture, the one an image is created with and the other
+ * one of its views.
+ *
+ * @param pair The host formats of the texture.
+ * @param is_signed_version_separate True when signed data has a texture of its own.
+ * @param is_signed_texture True when the texture is the signed one of a separate pair.
+ * @return The second format is VK_FORMAT_UNDEFINED unless the views have 2 formats, which needs a
+ * mutable image.
+ */
+constexpr std::array<VkFormat, 2> GetImageFormats(const VulkanTextureHostFormatPair& pair,
+                                                  bool is_signed_version_separate,
+                                                  bool is_signed_texture) {
+  const VkFormat format_unsigned = pair.format_unsigned.format;
+  const VkFormat format_signed = pair.format_signed.format;
+  if (format_signed == VK_FORMAT_UNDEFINED) {
+    return {format_unsigned, VK_FORMAT_UNDEFINED};
+  }
+  if (format_unsigned == VK_FORMAT_UNDEFINED) {
+    return {format_signed, VK_FORMAT_UNDEFINED};
+  }
+  if (is_signed_version_separate) {
+    return {is_signed_texture ? format_signed : format_unsigned, VK_FORMAT_UNDEFINED};
+  }
+  return {format_unsigned, format_signed != format_unsigned ? format_signed : VK_FORMAT_UNDEFINED};
+}
 
 }  // namespace texture_host_formats
 

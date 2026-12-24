@@ -350,9 +350,10 @@ class D3D12TextureCache final : public TextureCache {
   bool Initialize();
 
   /**
-   * The format for a key. DXT, DXN and CTX1 textures are always decompressed, and the 2x1 block
-   * formats for the sizes that Direct3D cannot create them with. For keys with linear_components,
-   * the load shader is in GetLoadShaderIndex.
+   * The format for a key. DXT, DXN and CTX1 textures are decompressed unless
+   * IsSampledBlockCompressed is true for the key, and the 2x1 block formats for the sizes that
+   * Direct3D cannot create them with. For keys with linear_components, the load shader is in
+   * GetLoadShaderIndex.
    */
   const HostFormat& GetHostFormat(TextureKey key) const;
   DXGI_FORMAT GetDXGIResourceFormat(TextureKey key) const;

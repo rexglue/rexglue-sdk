@@ -281,6 +281,53 @@ constexpr const D3D12TextureHostFormat* GetDecompressedHostFormat(xenos::Texture
   }
 }
 
+/**
+ * Returns the host format with blocks of a format that TextureCache::IsSampledBlockCompressed is
+ * true for, nullptr for other formats. Signed data is decompressed into a separate texture.
+ *
+ * @param format The format of the texture.
+ * @return The host format, or nullptr.
+ */
+constexpr const D3D12TextureHostFormat* GetBlockCompressedHostFormat(xenos::TextureFormat format) {
+  static constexpr D3D12TextureHostFormat kDXT1 = {
+      DXGI_FORMAT_BC1_UNORM,      DXGI_FORMAT_BC1_UNORM,       kLoadShaderIndex64bpb,
+      DXGI_FORMAT_R8G8B8A8_SNORM, kLoadShaderIndexDXT1ToRGBA8, true,
+      xenos::REXGPU_SWIZZLE_RGBA};
+  static constexpr D3D12TextureHostFormat kDXT23 = {
+      DXGI_FORMAT_BC2_UNORM,      DXGI_FORMAT_BC2_UNORM,       kLoadShaderIndex128bpb,
+      DXGI_FORMAT_R8G8B8A8_SNORM, kLoadShaderIndexDXT3ToRGBA8, true,
+      xenos::REXGPU_SWIZZLE_RGBA};
+  static constexpr D3D12TextureHostFormat kDXT45 = {
+      DXGI_FORMAT_BC3_UNORM,      DXGI_FORMAT_BC3_UNORM,       kLoadShaderIndex128bpb,
+      DXGI_FORMAT_R8G8B8A8_SNORM, kLoadShaderIndexDXT5ToRGBA8, true,
+      xenos::REXGPU_SWIZZLE_RGBA};
+  static constexpr D3D12TextureHostFormat kDXN = {
+      DXGI_FORMAT_BC5_UNORM,     DXGI_FORMAT_BC5_UNORM,          kLoadShaderIndex128bpb,
+      DXGI_FORMAT_R16G16_SNORM,  kLoadShaderIndexDXNToRG16SNorm, true,
+      xenos::REXGPU_SWIZZLE_RGGG};
+  static constexpr D3D12TextureHostFormat kDXT5A = {
+      DXGI_FORMAT_BC4_UNORM,     DXGI_FORMAT_BC4_UNORM,           kLoadShaderIndex64bpb,
+      DXGI_FORMAT_R16_SNORM,     kLoadShaderIndexDXT5AToR16SNorm, true,
+      xenos::REXGPU_SWIZZLE_RRRR};
+  switch (format) {
+    case xenos::TextureFormat::k_DXT1:
+    case xenos::TextureFormat::k_DXT1_AS_16_16_16_16:
+      return &kDXT1;
+    case xenos::TextureFormat::k_DXT2_3:
+    case xenos::TextureFormat::k_DXT2_3_AS_16_16_16_16:
+      return &kDXT23;
+    case xenos::TextureFormat::k_DXT4_5:
+    case xenos::TextureFormat::k_DXT4_5_AS_16_16_16_16:
+      return &kDXT45;
+    case xenos::TextureFormat::k_DXN:
+      return &kDXN;
+    case xenos::TextureFormat::k_DXT5A:
+      return &kDXT5A;
+    default:
+      return nullptr;
+  }
+}
+
 }  // namespace texture_host_formats
 
 }  // namespace rex::gpu::d3d12

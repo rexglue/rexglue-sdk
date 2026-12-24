@@ -34,6 +34,7 @@
 #include <rex/platform/lock_order.h>
 #include <rex/types.h>
 #include "gpu/xenos/xenos_export.h"
+#include "xenos/shader/translator.h"
 
 namespace rex::gpu {
 
@@ -511,6 +512,17 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    */
   virtual bool IsSignedVersionSeparateForFormat(TextureKey /*key*/) const { return false; }
   /**
+   * True when IsSampledBlockCompressed is true for a key with the texture_fetch setting of this
+   * cache.
+   *
+   * @param key The key of the texture.
+   * @return The result of IsSampledBlockCompressed for the key.
+   */
+  bool IsKeySampledBlockCompressed(TextureKey key) const {
+    return IsSampledBlockCompressed(key.format, key.GetWidth(), key.GetHeight(),
+                                    key.linear_components != 0, texture_fetch_);
+  }
+  /**
    * Reports whether the format supports scaled resolve. Tiling and dimensions are checked by the
    * caller, so implementations consider only format related fields.
    */
@@ -590,6 +602,38 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    * @return The group of the kind of the index.
    */
   static LoadConvertGroup GetLoadConvertGroup(LoadShaderIndex load_shader_index);
+  /**
+   * True when the unsigned data of a texture is sampled from a BC1 to BC5 host texture, not
+   * decompressed. Signed data and hosts without the block compressed format are up to the caller.
+   *
+   * @param format The guest format of the texture.
+   * @param width The width of the base level in texels.
+   * @param height The height of the base level in texels.
+   * @param has_linear_components True when gamma components are converted to linear on load.
+   * @param texture_fetch The accuracy of the texture_fetch setting.
+   * @return True when the host texture of the unsigned data is block compressed.
+   */
+  static constexpr bool IsSampledBlockCompressed(xenos::TextureFormat format, u32 width, u32 height,
+                                                 bool has_linear_components,
+                                                 MathAccuracy texture_fetch) {
+    // Direct3D 12 creates block compressed textures with whole blocks only.
+    if (texture_fetch != MathAccuracy::kFast || has_linear_components || ((width | height) & 3)) {
+      return false;
+    }
+    switch (format) {
+      case xenos::TextureFormat::k_DXT1:
+      case xenos::TextureFormat::k_DXT2_3:
+      case xenos::TextureFormat::k_DXT4_5:
+      case xenos::TextureFormat::k_DXT1_AS_16_16_16_16:
+      case xenos::TextureFormat::k_DXT2_3_AS_16_16_16_16:
+      case xenos::TextureFormat::k_DXT4_5_AS_16_16_16_16:
+      case xenos::TextureFormat::k_DXN:
+      case xenos::TextureFormat::k_DXT5A:
+        return true;
+      default:
+        return false;
+    }
+  }
   static constexpr bool IsConvertLoadShader(LoadShaderIndex load_shader_index) {
     return load_shader_index >= kLoadShaderIndexR8Gamma &&
            load_shader_index <= kLoadShaderIndexRGBA16SNormToFloat;
@@ -697,6 +741,7 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
   const xenos::RegisterFile& register_file_;
   const XenosSettings& settings_;
+  const MathAccuracy texture_fetch_;
   SharedMemory& shared_memory_;
   u32 draw_resolution_scale_x_;
   u32 draw_resolution_scale_y_;

@@ -697,7 +697,8 @@ bool VulkanTextureCache::IsSignedVersionSeparateForFormat(TextureKey key) const 
 }
 
 bool VulkanTextureCache::IsScaledResolveSupportedForFormat(TextureKey key) const {
-  if (!IsDrawResolutionScaled()) {
+  // Block compressed textures are not loaded from scaled resolves.
+  if (!IsDrawResolutionScaled() || IsKeySampledBlockCompressed(key)) {
     return false;
   }
   const HostFormatPair& host_format_pair = GetHostFormatPair(key);
@@ -755,24 +756,10 @@ u32 VulkanTextureCache::GetMaxHostTextureDepthOrArraySize(xenos::DataDimension d
 
 std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(TextureKey key) {
   REX_PROFILE_SCOPE("Texture creation");
-  VkFormat formats[] = {VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED};
   const HostFormatPair& host_format = GetHostFormatPair(key);
-  if (host_format.format_signed.format == VK_FORMAT_UNDEFINED) {
-    formats[0] = host_format.format_unsigned.format;
-  } else if (host_format.format_unsigned.format == VK_FORMAT_UNDEFINED) {
-    formats[0] = host_format.format_signed.format;
-  } else {
-    if (IsSignedVersionSeparateForFormat(key)) {
-      formats[0] = key.signed_separate ? host_format.format_signed.format
-                                       : host_format.format_unsigned.format;
-    } else {
-      formats[0] = host_format.format_unsigned.format;
-      if (host_format.format_signed.format != host_format.format_unsigned.format) {
-        REX_ASSERT(host_format.unsigned_signed_compatible != 0);
-        formats[1] = host_format.format_signed.format;
-      }
-    }
-  }
+  std::array<VkFormat, 2> formats = texture_host_formats::GetImageFormats(
+      host_format, IsSignedVersionSeparateForFormat(key), key.signed_separate != 0);
+  REX_ASSERT(formats[1] == VK_FORMAT_UNDEFINED || host_format.unsigned_signed_compatible);
   if (formats[0] == VK_FORMAT_UNDEFINED) {
     unsupported_format_features_used_[static_cast<u32>(key.format)] |= kUnsupportedResourceBit;
     return nullptr;
@@ -817,7 +804,7 @@ std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(Texture
     image_format_list_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO;
     image_format_list_create_info.pNext = nullptr;
     image_format_list_create_info.viewFormatCount = 2;
-    image_format_list_create_info.pViewFormats = formats;
+    image_format_list_create_info.pViewFormats = formats.data();
   }
 
   VmaAllocationCreateInfo allocation_create_info = {};
@@ -1462,11 +1449,10 @@ VkImageView VulkanTextureCache::VulkanTexture::GetOrCreate3DAs2DImageView(bool i
 
   if (!texture_3d_as_2d_) {
     const HostFormatPair& host_format_pair = vulkan_texture_cache.GetHostFormatPair(GetKey());
-    VkFormat texture_3d_as_2d_format = host_format_pair.format_unsigned.format;
-    if (texture_3d_as_2d_format == VK_FORMAT_UNDEFINED) {
-      texture_3d_as_2d_format = host_format_pair.format_signed.format;
-    }
-    if (texture_3d_as_2d_format == VK_FORMAT_UNDEFINED) {
+    const std::array<VkFormat, 2> formats = texture_host_formats::GetImageFormats(
+        host_format_pair, vulkan_texture_cache.IsSignedVersionSeparateForFormat(GetKey()),
+        GetKey().signed_separate != 0);
+    if (formats[0] == VK_FORMAT_UNDEFINED) {
       return VK_NULL_HANDLE;
     }
 
@@ -1475,9 +1461,11 @@ VkImageView VulkanTextureCache::VulkanTexture::GetOrCreate3DAs2DImageView(bool i
     const VkImageCreateInfo image_create_info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .pNext = nullptr,
-        .flags = 0,
+        .flags = formats[1] != VK_FORMAT_UNDEFINED
+                     ? VkImageCreateFlags(VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT)
+                     : VkImageCreateFlags(0),
         .imageType = VK_IMAGE_TYPE_2D,
-        .format = texture_3d_as_2d_format,
+        .format = formats[0],
         .extent = {.width = host_extent.width, .height = host_extent.height, .depth = 1},
         .mipLevels = 1,
         .arrayLayers = 1,
@@ -2354,6 +2342,11 @@ bool VulkanTextureCache::Initialize() {
     }
   }
 
+  for (size_t i = 0; i < std::size(host_formats_); ++i) {
+    host_formats_block_compressed_[i] = texture_host_formats::GetBlockCompressedHostFormatPair(
+        host_formats_[i], host_formats_decompressed_[i]);
+  }
+
   const std::pair<const u32*, size_t> convert_code[] = {
       {shaders::kTextureLoadConvertBytesCS, sizeof(shaders::kTextureLoadConvertBytesCS)},
       {shaders::kTextureLoadConvertWordsCS, sizeof(shaders::kTextureLoadConvertWordsCS)},
@@ -2731,7 +2724,12 @@ const VulkanTextureCache::HostFormatPair& VulkanTextureCache::GetHostFormatPair(
     return host_format_pair;
   }
   if (format_info->block_width == 4 && format_info->block_height == 4) {
-    return decompressed;
+    const HostFormatPair& block_compressed =
+        host_formats_block_compressed_[static_cast<u32>(key.format)];
+    return IsKeySampledBlockCompressed(key) &&
+                   block_compressed.format_unsigned.format != VK_FORMAT_UNDEFINED
+               ? block_compressed
+               : decompressed;
   }
   // Block compressed images only have aligned sizes.
   return (host_format_pair.format_unsigned.block_compressed ||

@@ -98,8 +98,9 @@ class XenosSettings : public SettingOwner {
               "float math. \"exact\" gives the console's results, with more instructions",
               Allowed("fast", "exact"), kRequiresRestart);
   REX_SETTING(std::string, texture_fetch, "fast",
-              "How texture fetches place their coordinates and round their results. \"fast\" uses "
-              "the host sampler's precision. \"exact\" cuts and rounds as the console does, with "
+              "How texture fetches place their coordinates and round their results, and how DXT1, "
+              "DXT2_3, DXT4_5, DXN and DXT5A textures are decoded. \"fast\" uses the host's "
+              "sampler and decoder. \"exact\" cuts, rounds and decodes as the console does, with "
               "more instructions",
               Allowed("fast", "exact"), kRequiresRestart);
   REX_SETTING(bool, depth_float24_round, false, "Round float24 depth values");

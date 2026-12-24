@@ -1022,6 +1022,9 @@ D3D12TextureCache::D3D12Texture::~D3D12Texture() {
 }
 
 const D3D12TextureCache::HostFormat& D3D12TextureCache::GetHostFormat(TextureKey key) const {
+  if (IsKeySampledBlockCompressed(key)) {
+    return *texture_host_formats::GetBlockCompressedHostFormat(key.format);
+  }
   const HostFormat& host_format = kHostFormats[static_cast<u32>(key.format)];
   const HostFormat* decompressed = texture_host_formats::GetDecompressedHostFormat(key.format);
   if (!decompressed || !host_format.is_block_compressed) {
@@ -1068,6 +1071,10 @@ bool D3D12TextureCache::IsSignedVersionSeparateForFormat(TextureKey key) const {
 }
 
 bool D3D12TextureCache::IsScaledResolveSupportedForFormat(TextureKey key) const {
+  // Block compressed textures are not loaded from scaled resolves.
+  if (IsKeySampledBlockCompressed(key)) {
+    return false;
+  }
   LoadShaderIndex load_shader = GetLoadShaderIndex(key);
   return load_shader != kLoadShaderIndexUnknown && load_pipelines_scaled_[load_shader] != nullptr;
 }

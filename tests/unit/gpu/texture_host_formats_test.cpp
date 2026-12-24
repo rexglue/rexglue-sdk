@@ -11,6 +11,10 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
+#include <array>
+#include <iterator>
+
 #include <rex/platform.h>
 #include <rex/types.h>
 #include <rex/xenos/format.h>
@@ -51,6 +55,7 @@ struct LoadInfo : rex::gpu::TextureCache {
   using TextureCache::GetLinearLoadShader;
   using TextureCache::GetLoadShaderInfo;
   using TextureCache::IsBlockLoadShader;
+  using TextureCache::IsSampledBlockCompressed;
   using TextureCache::LoadShaderInfo;
 };
 
@@ -88,7 +93,75 @@ rex::u32 HostBlockBytes(VkFormat format) {
   }
 }
 
+constexpr TextureFormat kBlockCompressedFormats[] = {TextureFormat::k_DXT1,
+                                                     TextureFormat::k_DXT2_3,
+                                                     TextureFormat::k_DXT4_5,
+                                                     TextureFormat::k_DXT1_AS_16_16_16_16,
+                                                     TextureFormat::k_DXT2_3_AS_16_16_16_16,
+                                                     TextureFormat::k_DXT4_5_AS_16_16_16_16,
+                                                     TextureFormat::k_DXN,
+                                                     TextureFormat::k_DXT5A};
+
+constexpr bool HasBlockCompressedFormat(TextureFormat format) {
+  return std::ranges::find(kBlockCompressedFormats, format) !=
+         std::ranges::end(kBlockCompressedFormats);
+}
+
 }  // namespace
+
+REX_TEST_CASE("Only fast texture fetch samples block compressed textures", "[gpu]") {
+  using rex::gpu::MathAccuracy;
+  for (rex::u32 i = 0; i < 64; ++i) {
+    CAPTURE(i);
+    const auto format = static_cast<TextureFormat>(i);
+    CHECK(LoadInfo::IsSampledBlockCompressed(format, 64, 32, false, MathAccuracy::kFast) ==
+          HasBlockCompressedFormat(format));
+    CHECK_FALSE(LoadInfo::IsSampledBlockCompressed(format, 64, 32, false, MathAccuracy::kExact));
+  }
+}
+
+REX_TEST_CASE("Gamma converted on load and partial blocks are decompressed", "[gpu]") {
+  using rex::gpu::MathAccuracy;
+  for (TextureFormat format : kBlockCompressedFormats) {
+    CAPTURE(format);
+    CHECK_FALSE(LoadInfo::IsSampledBlockCompressed(format, 64, 32, true, MathAccuracy::kFast));
+    for (rex::u32 size : {1u, 2u, 3u, 5u, 62u}) {
+      CAPTURE(size);
+      CHECK_FALSE(LoadInfo::IsSampledBlockCompressed(format, size, 32, false, MathAccuracy::kFast));
+      CHECK_FALSE(LoadInfo::IsSampledBlockCompressed(format, 64, size, false, MathAccuracy::kFast));
+    }
+    CHECK(LoadInfo::IsSampledBlockCompressed(format, 4, 4, false, MathAccuracy::kFast));
+  }
+}
+
+REX_TEST_CASE("Vulkan block compressed formats decompress signed data", "[gpu]") {
+  using rex::gpu::vulkan::texture_host_formats::GetBlockCompressedHostFormatPair;
+  using rex::gpu::vulkan::texture_host_formats::kBestHostFormats;
+  // The signed format of a pair that decompresses.
+  constexpr auto kDecompressed = kBestHostFormats[Index(TextureFormat::k_8_8_8_8)];
+  for (TextureFormat format : kBlockCompressedFormats) {
+    CAPTURE(format);
+    const auto& checked = kBestHostFormats[Index(format)];
+    const auto pair = GetBlockCompressedHostFormatPair(checked, kDecompressed);
+    CHECK(pair.format_unsigned.block_compressed);
+    CHECK(pair.format_unsigned == checked.format_unsigned);
+    CHECK(pair.format_signed == kDecompressed.format_signed);
+    CHECK(pair.swizzle == checked.swizzle);
+    CHECK_FALSE(pair.unsigned_signed_compatible);
+    CHECK(LoadInfo::GetLoadShaderInfo(pair.format_unsigned.load_shader).bytes_per_host_block ==
+          HostBlockBytes(pair.format_unsigned.format));
+  }
+}
+
+REX_TEST_CASE("Vulkan has no block compressed formats without device support", "[gpu]") {
+  using rex::gpu::vulkan::texture_host_formats::GetBlockCompressedHostFormatPair;
+  using rex::gpu::vulkan::texture_host_formats::kBestHostFormats;
+  // A format without blocks, as a device without BC1 leaves DXT1.
+  constexpr auto kNoBlocks = kBestHostFormats[Index(TextureFormat::k_8_8_8_8)];
+  const auto pair = GetBlockCompressedHostFormatPair(kNoBlocks, kNoBlocks);
+  CHECK(pair.format_unsigned.format == VK_FORMAT_UNDEFINED);
+  CHECK(pair.format_signed.format == VK_FORMAT_UNDEFINED);
+}
 
 REX_TEST_CASE("Vulkan samples the 8-bit alias formats like the formats they alias", "[gpu]") {
   using rex::gpu::vulkan::texture_host_formats::kBestHostFormats;
@@ -186,6 +259,25 @@ REX_TEST_CASE("Every format with gamma has a load shader converting it", "[gpu]"
         TextureCache::kLoadShaderIndexUnknown);
 }
 
+REX_TEST_CASE("Vulkan creates each image of a texture with the formats of its views", "[gpu]") {
+  using rex::gpu::vulkan::VulkanTextureHostFormatPair;
+  using rex::gpu::vulkan::texture_host_formats::GetImageFormats;
+  using Formats = std::array<VkFormat, 2>;
+  VulkanTextureHostFormatPair pair = {};
+  pair.format_unsigned.format = VK_FORMAT_BC3_UNORM_BLOCK;
+  pair.format_signed.format = VK_FORMAT_R8G8B8A8_SNORM;
+  CHECK(GetImageFormats(pair, true, false) ==
+        Formats{VK_FORMAT_BC3_UNORM_BLOCK, VK_FORMAT_UNDEFINED});
+  CHECK(GetImageFormats(pair, true, true) ==
+        Formats{VK_FORMAT_R8G8B8A8_SNORM, VK_FORMAT_UNDEFINED});
+  pair.format_unsigned.format = VK_FORMAT_R8G8B8A8_UNORM;
+  CHECK(GetImageFormats(pair, false, false) ==
+        Formats{VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SNORM});
+  pair.format_signed.format = VK_FORMAT_UNDEFINED;
+  CHECK(GetImageFormats(pair, false, false) ==
+        Formats{VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_UNDEFINED});
+}
+
 #if REX_PLATFORM_WIN32
 REX_TEST_CASE("Direct3D 12 samples the 8-bit alias formats like the formats they alias", "[gpu]") {
   using rex::gpu::d3d12::texture_host_formats::kHostFormats;
@@ -211,6 +303,27 @@ REX_TEST_CASE("Every Direct3D 12 host format has a load shader", "[gpu]") {
     if (kHostFormats[i].load_shader_signed != TextureCache::kLoadShaderIndexUnknown) {
       CHECK(kHostFormats[i].dxgi_format_signed != DXGI_FORMAT_UNKNOWN);
     }
+  }
+}
+
+REX_TEST_CASE("Both drivers sample the same block compressed formats", "[gpu]") {
+  using rex::gpu::d3d12::texture_host_formats::GetBlockCompressedHostFormat;
+  using rex::gpu::d3d12::texture_host_formats::kHostFormats;
+  using rex::gpu::vulkan::texture_host_formats::kBestHostFormats;
+  for (rex::u32 i = 0; i < 64; ++i) {
+    CAPTURE(i);
+    const auto format = static_cast<TextureFormat>(i);
+    const auto* host_format = GetBlockCompressedHostFormat(format);
+    REQUIRE((host_format != nullptr) == HasBlockCompressedFormat(format));
+    if (!host_format) {
+      continue;
+    }
+    CHECK(host_format->is_block_compressed);
+    CHECK(host_format->load_shader == kBestHostFormats[i].format_unsigned.load_shader);
+    CHECK(host_format->load_shader_signed == kBestHostFormats[i].format_signed.load_shader);
+    CHECK(host_format->swizzle == kBestHostFormats[i].swizzle);
+    CHECK(host_format->swizzle == kHostFormats[i].swizzle);
+    CHECK_FALSE(kHostFormats[i].is_block_compressed);
   }
 }
 

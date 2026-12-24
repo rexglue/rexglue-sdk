@@ -297,6 +297,7 @@ TextureCache::TextureCache(const xenos::RegisterFile& register_file, const Xenos
                            u32 draw_resolution_scale_y)
     : register_file_(register_file),
       settings_(settings),
+      texture_fetch_(ParseMathAccuracy(settings.texture_fetch.Get())),
       shared_memory_(shared_memory),
       draw_resolution_scale_x_(draw_resolution_scale_x),
       draw_resolution_scale_y_(draw_resolution_scale_y) {
