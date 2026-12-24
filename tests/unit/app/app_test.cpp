@@ -27,6 +27,7 @@
 #include <rex/app/app.h>
 #include <rex/path_settings.h>
 #include <rex/cli.h>
+#include <rex/gpu/graphics_system.h>
 #include <rex/init.h>
 #include <rex/logging/logger.h>
 #include <rex/platform/file.h>
@@ -276,6 +277,14 @@ std::vector<std::string> Warnings(const std::vector<rex::log::CapturedMessage>& 
   }
   return warnings;
 }
+
+class OtherGraphicsApp final : public TestApp {
+ protected:
+  void OnModules(std::vector<std::string>& modules) override {
+    TestApp::OnModules(modules);
+    std::ranges::replace(modules, "rexgpu", "rexmod-test-graphics");
+  }
+};
 
 rex::CLIArgList Args(std::vector<std::string> args = {}) {
   return rex::CLIArgList::Parse(args);
@@ -691,6 +700,16 @@ REX_TEST_CASE_METHOD(Fixture, "Shutdown leaves app.config_file unchanged after a
   REQUIRE(app.owner.depth.SetText(rex::SettingLayer::kRuntime, "6"));
   REQUIRE(app.Shutdown() == 0);
   CHECK(ReadText(file) == text);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "an app runs with a graphics system module of another library",
+                     "[app][app]") {
+  OtherGraphicsApp app;
+  REQUIRE(app.Init(Args()));
+  CHECK(app.GetGraphics().GetDriverName() == "test");
+  CHECK(app.GetGraphics().GetSettings().driver.GetName() == "gpu.driver");
+  CHECK_FALSE(REX_SETTINGS().Enumerate("gpu").empty());
+  CHECK(app.Shutdown() == 0);
 }
 
 REX_TEST_CASE("SaveSettings with no running app returns an error", "[app][app]") {
