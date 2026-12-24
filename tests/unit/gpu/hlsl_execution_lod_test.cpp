@@ -949,9 +949,10 @@ void AddWeightFetches(FetchBatch& batch, bool is_1d) {
   batch.Add(is_1d ? "T-GETWEIGHTS 1D" : "T-GETWEIGHTS 2D", weights, 0);
 }
 
-/** Adds the getCompTexLOD of the 2D textures of T-LOD.computed or of T-LODSMALL. */
+/** Adds the getCompTexLOD of the 2D textures of T-LOD.computed, T-LODSMALL or T-LOD-PIXEL. */
 void AddComputedLevels(FetchBatch& batch, std::string_view name) {
   const ConsoleRecords records = ReadConsoleRecords(name);
+  REQUIRE(records.columns == "width,height,depth,h_x,h_y,h_z,v_x,v_y,v_z,level");
   std::vector<LODFetch> fetches;
   for (size_t i = 0; i < records.count; ++i) {
     const std::span<const u32> record = records.GetRecord(i);
@@ -1118,7 +1119,7 @@ enum class LODGroup : u8 {
   kPositiveOffset,
 };
 
-/** @return The one group of a fetch of the T-LOD, T-LODCHAIN and T-LODSMALL fixtures. */
+/** @return The one group of a fetch of the fixtures with mip levels. */
 LODGroup GetLODGroup(const LODFetch& item) {
   constexpr i32 kLargeBias = 32;
   const i32 bias = static_cast<i32>(item.lod_bias);
@@ -1147,6 +1148,7 @@ void CheckTranslatedLODGroup(LODGroup group, size_t fetch_count) {
   AddLODFetches(all);
   AddComputedLevels(all, "T-LOD.computed.txt");
   AddComputedLevels(all, "T-LODSMALL.txt");
+  AddComputedLevels(all, "T-LOD-PIXEL.txt");
   FetchBatch batch;
   batch.textures = std::move(all.textures);
   size_t first = 0;
@@ -1604,8 +1606,8 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE(
-    "T-LOD the gradients and the computed LOD of the reference header equal the console's "
-    "getGradients and getCompTexLOD results",
+    "T-LOD and T-LOD-PIXEL the gradients and the computed LOD of the reference header equal the "
+    "console's getGradients and getCompTexLOD results",
     "[gpu][hlsl][dxc]") {
   std::vector<Bits4> constants;
   std::vector<Bits4> expected;
@@ -1617,16 +1619,19 @@ REX_TEST_CASE(
     constants.push_back({record[5], record[6], 0, 0});
     expected.push_back({record[7], record[8], record[9], record[10]});
   }
-  const ConsoleRecords levels = ReadConsoleRecords("T-LOD.computed.txt");
-  for (size_t i = 0; i < levels.count; ++i) {
-    const std::span<const u32> record = levels.GetRecord(i);
-    const bool is_volume = record[2] != 0;
-    const u32 size = is_volume ? (record[0] - 1) | (record[1] - 1) << 11 | (record[2] - 1) << 22
-                               : (record[0] - 1) | (record[1] - 1) << 13;
-    constants.push_back({is_volume ? 3u : 2u, size, 0, 0});
-    constants.push_back({record[3], record[4], record[5], 0});
-    constants.push_back({record[6], record[7], record[8], 0});
-    expected.push_back({record[9], 0, 0, 0});
+  for (const char* name : {"T-LOD.computed.txt", "T-LOD-PIXEL.txt"}) {
+    const ConsoleRecords levels = ReadConsoleRecords(name);
+    REQUIRE(levels.columns == "width,height,depth,h_x,h_y,h_z,v_x,v_y,v_z,level");
+    for (size_t i = 0; i < levels.count; ++i) {
+      const std::span<const u32> record = levels.GetRecord(i);
+      const bool is_volume = record[2] != 0;
+      const u32 size = is_volume ? (record[0] - 1) | (record[1] - 1) << 11 | (record[2] - 1) << 22
+                                 : (record[0] - 1) | (record[1] - 1) << 13;
+      constants.push_back({is_volume ? 3u : 2u, size, 0, 0});
+      constants.push_back({record[3], record[4], record[5], 0});
+      constants.push_back({record[6], record[7], record[8], 0});
+      expected.push_back({record[9], 0, 0, 0});
+    }
   }
   const ShaderBindingLayout layout = MakeLayout();
   HLSLDevice device(layout);
@@ -1687,9 +1692,10 @@ REX_TEST_CASE("T-LOD and T-LODCHAIN the 2D fetches of a translated shader equal 
 }
 
 REX_TEST_CASE(
-    "T-LOD and T-LODSMALL getWeights and getCompTexLOD of a translated shader equal the console",
+    "T-LOD, T-LODSMALL and T-LOD-PIXEL getWeights and getCompTexLOD of a translated shader equal "
+    "the console",
     "[gpu][hlsl][dxc]") {
-  CheckTranslatedLODGroup(LODGroup::kWeightsAndLevels, 1574);
+  CheckTranslatedLODGroup(LODGroup::kWeightsAndLevels, 2097);
 }
 
 REX_TEST_CASE("T-LOD the fetches of a translated shader with a large LOD bias equal the console",

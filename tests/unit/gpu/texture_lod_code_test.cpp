@@ -309,6 +309,10 @@ REX_TEST_CASE("T-LODSMALL the level steps give the console's level of small grad
   CheckComputedLevels("T-LODSMALL.txt");
 }
 
+REX_TEST_CASE("T-LOD-PIXEL the level steps give the console's level of a pixel fetch", "[gpu]") {
+  CheckComputedLevels("T-LOD-PIXEL.txt");
+}
+
 REX_TEST_CASE("T-LOD the gradient steps give the console's getGradients result", "[gpu]") {
   const ConsoleRecords records = ReadConsoleRecords("T-LOD.gradients.txt");
   REQUIRE(records.columns ==
