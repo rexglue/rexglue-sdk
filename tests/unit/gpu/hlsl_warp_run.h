@@ -485,7 +485,22 @@ class HLSLWARPDevice : public WARPDevice {
 
   /** The sampler desc of the Direct3D 12 texture cache for the parameters of a sampler. */
   static D3D12_SAMPLER_DESC MakeSamplerDesc(const HLSLSampler& sampler) {
-    D3D12_SAMPLER_DESC desc = {};
+    // By ClampMode. The halfway modes and mirror clamp to border are the border mode in the caches.
+    static constexpr D3D12_TEXTURE_ADDRESS_MODE kAddressModes[] = {
+        D3D12_TEXTURE_ADDRESS_MODE_WRAP,   D3D12_TEXTURE_ADDRESS_MODE_MIRROR,
+        D3D12_TEXTURE_ADDRESS_MODE_CLAMP,  D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE,
+        D3D12_TEXTURE_ADDRESS_MODE_CLAMP,  D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE,
+        D3D12_TEXTURE_ADDRESS_MODE_BORDER, D3D12_TEXTURE_ADDRESS_MODE_BORDER};
+    D3D12_SAMPLER_DESC desc = {.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT,
+                               .AddressU = kAddressModes[static_cast<rex::u32>(sampler.clamp_x)],
+                               .AddressV = kAddressModes[static_cast<rex::u32>(sampler.clamp_y)],
+                               .AddressW = kAddressModes[static_cast<rex::u32>(sampler.clamp_z)],
+                               .MipLODBias = 0.0f,
+                               .MaxAnisotropy = 1,
+                               .ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER,
+                               .BorderColor = {},
+                               .MinLOD = static_cast<rex::f32>(sampler.mip_min_level),
+                               .MaxLOD = FLT_MAX};
     if (sampler.aniso_filter != rex::xenos::AnisoFilter::kDisabled) {
       desc.Filter = D3D12_FILTER_ANISOTROPIC;
       desc.MaxAnisotropy = 1u << (static_cast<rex::u32>(sampler.aniso_filter) - 1);
@@ -496,23 +511,10 @@ class HLSLWARPDevice : public WARPDevice {
       desc.Filter = D3D12_ENCODE_BASIC_FILTER(
           get_type(sampler.min_linear), get_type(sampler.mag_linear), get_type(sampler.mip_linear),
           D3D12_FILTER_REDUCTION_TYPE_STANDARD);
-      desc.MaxAnisotropy = 1;
     }
-    // By ClampMode. The halfway modes and mirror clamp to border are the border mode in the caches.
-    static constexpr D3D12_TEXTURE_ADDRESS_MODE kAddressModes[] = {
-        D3D12_TEXTURE_ADDRESS_MODE_WRAP,   D3D12_TEXTURE_ADDRESS_MODE_MIRROR,
-        D3D12_TEXTURE_ADDRESS_MODE_CLAMP,  D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE,
-        D3D12_TEXTURE_ADDRESS_MODE_CLAMP,  D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE,
-        D3D12_TEXTURE_ADDRESS_MODE_BORDER, D3D12_TEXTURE_ADDRESS_MODE_BORDER};
-    desc.AddressU = kAddressModes[static_cast<rex::u32>(sampler.clamp_x)];
-    desc.AddressV = kAddressModes[static_cast<rex::u32>(sampler.clamp_y)];
-    desc.AddressW = kAddressModes[static_cast<rex::u32>(sampler.clamp_z)];
-    desc.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
     const std::array<rex::f32, 4> border_color =
         rex::gpu::GetTextureBorderColor(sampler.border_color, sampler.force_w_to_max);
     std::memcpy(desc.BorderColor, border_color.data(), sizeof(desc.BorderColor));
-    desc.MinLOD = static_cast<rex::f32>(sampler.mip_min_level);
-    desc.MaxLOD = FLT_MAX;
     if (sampler.is_base_map) {
       desc.MaxLOD = desc.MinLOD;
       if (sampler.aniso_filter == rex::xenos::AnisoFilter::kDisabled) {
