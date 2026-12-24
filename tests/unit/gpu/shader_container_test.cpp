@@ -304,6 +304,32 @@ REX_TEST_CASE("A pixel float literal stored at 256 plus n covers register n", "[
   CHECK_FALSE(c.CoversFloatRegister(264));
 }
 
+REX_TEST_CASE("A float literal ends at the last register of its stage", "[gpu][shader]") {
+  struct Case {
+    bool vertex;
+    u16 register_index;
+    size_t float_count;
+    bool is_accepted;
+  };
+  const Case cases[] = {
+      {true, 0, 1024, true},       {true, 255, 4, true},         {true, 0, 1028, false},
+      {true, 255, 8, false},       {true, 256, 4, false},        {false, 256, 1024, true},
+      {false, 256 + 255, 4, true}, {false, 256 + 255, 8, false}, {false, 512, 4, false},
+  };
+  for (const Case& test : cases) {
+    CAPTURE(test.vertex, test.register_index, test.float_count);
+    Fixture f;
+    f.vertex = test.vertex;
+    f.floats = {{test.register_index, std::vector<u32>(test.float_count, 0)}};
+    const Built built = Build(f);
+    if (test.is_accepted) {
+      CHECK(ShaderContainer::Parse(built.bytes).has_value());
+    } else {
+      ExpectFailure(built.bytes, "float registers");
+    }
+  }
+}
+
 REX_TEST_CASE("Constant table entries cover registers without a base in either shader type",
               "[gpu][shader]") {
   for (const Fixture& f : {FullVertex(), FullPixel()}) {

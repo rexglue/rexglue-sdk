@@ -27,6 +27,8 @@ constexpr u64 kDefinitionTableHeaderSize = 20;
 constexpr u64 kVertexShaderHeaderSize = 0x24;
 constexpr u64 kPixelShaderHeaderSize = 0x20;
 constexpr u32 kMaxUsage = static_cast<u32>(ShaderUsage::kSample);
+/** The float4 registers of one stage. */
+constexpr i64 kStageFloatRegisters = 256;
 
 /** Reads big endian words of a byte range that the caller checked. */
 class Reader {
@@ -215,6 +217,13 @@ Result<ShaderContainer> ShaderContainer::Parse(std::span<const u8> bytes) {
       literal.register_index = static_cast<u16>(head >> 16);
       literal.float_count = static_cast<u16>(head & 0xFFFF);
       const u64 register_count = (u64{literal.float_count} + 3) / 4;
+      // A stage has 256 float registers, which also bounds the memory of one entry.
+      if (literal.float_count > kStageFloatRegisters * 4 ||
+          i64{container.GetFloatLiteralRegister(literal)} + static_cast<i64>(register_count) >
+              kStageFloatRegisters) {
+        return fail(
+            std::format("the float literal at offset {} runs past the float registers", position));
+      }
       const u64 values_offset = virtual_size + reader.ReadU32(position + 4);
       if (!reader.CanRead(values_offset, register_count * 16)) {
         return fail(std::format("the values of the float literal at offset {} run past the data",
