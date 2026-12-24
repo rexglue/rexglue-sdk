@@ -998,7 +998,7 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
       auto text = rex::gpu::HLSLShaderTranslator::Translate(container, layout, &report);
       ++hlsl_summary.read;
       auto added = inputs.Add(container.GetHash(), display,
-                              text ? *text : "refused: " + text.error().message);
+                              text ? text->text : "refused: " + text.error().message);
       if (!added) {
         print(std::format("failed {}: {}\n", display, added.error().message));
         ++summary.failed;
@@ -1012,14 +1012,14 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
         print(std::format("warning: refused {} {}: {}\n", hash, display, text.error().message));
         ++hlsl_summary.refused;
         ++hlsl_summary.refusals[text.error().message];
-      } else if (writes_hlsl && !WriteTextFile(hlsl_folder / (hash + ".hlsl"), *text)) {
+      } else if (writes_hlsl && !WriteTextFile(hlsl_folder / (hash + ".hlsl"), text->text)) {
         print(std::format("failed {}: the shader cannot be written to {}\n", display,
                           PathToGenericUTF8(hlsl_folder / (hash + ".hlsl"))));
         ++summary.failed;
       } else {
         if (mode == ShaderRunMode::kBuild) {
-          build_input.shaders.push_back(
-              {container.GetHash(), hash, container.GetType(), std::move(*text)});
+          build_input.shaders.push_back({container.GetHash(), hash, container.GetType(),
+                                         std::move(text->text), text->vertex_buffer_inputs});
         }
         ++hlsl_summary.written;
         for (size_t i = 0; i < hlsl_summary.compare_fetch.size(); ++i) {

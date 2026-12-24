@@ -39,7 +39,7 @@ namespace rex::gpu {
  * of the stamp of a manifest build, which builds the shader cache again when the stamp holds
  * another number. A change to the emitted text or to the reference header raises it.
  */
-inline constexpr u32 kHLSLTranslatorRevision = 19;
+inline constexpr u32 kHLSLTranslatorRevision = 20;
 
 /**
  * Translates a compiled shader to HLSL text for DXC. The translator knows what the shader does and
@@ -61,7 +61,8 @@ inline constexpr u32 kHLSLTranslatorRevision = 19;
  *   constant, which a fetch reads through `REX_TEXTURE_FETCH_WORD(slot, word)`. A layout without
  *   the entry refuses the shader, and so does a fetch from a slot past its rows. A vertex shader
  *   reads the entry `g_PointSize`, and one that writes a point size the entries `g_PointSizeMin`
- *   and `g_PointSizeMax`.
+ *   and `g_PointSizeMax`. A shader with a vertex fetch that reads a vertex buffer reads the entry
+ *   `g_VertexElements`, which holds a row for each location of such an input.
  * - The function `rexAlphaTest(alpha)`, which a pixel shader with the alpha test calls with the
  *   alpha of the first color output. It discards the pixel that fails the compare function in
  *   `g_AlphaTestFunction` against `g_AlphaTestReference`.
@@ -108,10 +109,22 @@ inline constexpr u32 kHLSLTranslatorRevision = 19;
  * A vertex shader starts with the vertex index of the console in component x of register 0, as a
  * float. The index is `SV_VertexID` plus `g_VertexIndexOffset`, cut to 24 bits and limited to the
  * range from `g_VertexIndexMin` to `g_VertexIndexMax`. The host draws with a base vertex of 0 and
- * a first vertex of 0, which makes `SV_VertexID` the same number on both hosts. A vertex fetch
- * reads the host input of its vertex element and takes no index, so the translation accepts only a
- * fetch whose index is component x of register 0 with the vertex index in it. A vertex shader with
- * fast vertex math declares its float registers, its float locals and its outputs precise.
+ * a first vertex of 0, which makes `SV_VertexID` the same number on both hosts. A vertex shader
+ * with fast vertex math declares its float registers, its float locals and its outputs precise.
+ *
+ * A vertex fetch whose index is component x of register 0 with the vertex index in it reads the
+ * host input of its vertex element. A fetch with another index, a fetch after a write to that
+ * component and a fetch in a loop that writes it read the vertex buffer in the shader, through the
+ * row of `g_VertexElements` at the location of the input. Component x and y of the row are the
+ * index of a raw buffer view and the byte offset of vertex 0 in it, a multiple of 4, on Direct3D
+ * 12, and the low and the high 32 bits of the address of vertex 0 on Vulkan. Component z is dword
+ * 1 of the vertex fetch constant. Component w holds the stride in dwords in bits 0 to 15 and the
+ * offset of the element in dwords in bits 16 to 31. The buffer holds the bytes that a host input
+ * reads. The index is the component of the operand rounded down, after adding 0.5 for a rounded
+ * index, and a negative index or a NaN gives 0. A dword past the size of the fetch constant reads
+ * the last dword, or 0 when bit 26 of component z is set or the size is 0. Bit 30 of component z
+ * has no effect. A mini fetch reads at the index of its full fetch, in the same way as that fetch.
+ * Such a shader declares the views as `g_VertexBufferDescriptorHeap` at `t0, space9`.
  *
  * Every vertex shader writes a point size in pixels, the builtin PointSize on Vulkan and the
  * output PSIZE on Direct3D 12. It is the member of the struct `rexPointSizeOutput`, the parameter
@@ -152,8 +165,8 @@ inline constexpr u32 kHLSLTranslatorRevision = 19;
  * of the instruction and passes them. A fetch that a compare rule takes has no class.
  *
  * The translation refuses a shader that uses memory export, call or return, dynamic
- * register indexing, a write to the edge flag or the kill vertex export, a vertex fetch whose
- * index is not component x of register 0 or that can follow a write to that component, a vertex
+ * register indexing, a write to the edge flag or the kill vertex export, a vertex fetch that reads
+ * a buffer for an input whose location has no row in `g_VertexElements`, a vertex
  * fetch whose format, sign or integer flag differs from its layout entry, a mini fetch that reads
  * outside the dwords its full fetch reads, getBCF, getGradients in a vertex shader, getCompTexLOD
  * without the computed LOD, a texture instruction of a slot that is not exact with a filter or an
@@ -176,6 +189,13 @@ class HLSLShaderTranslator final : public ShaderTranslator {
     bool rewrites_color = false;
 
     bool operator==(const Usage& other) const = default;
+  };
+
+  /** The emitted shader of one translation. */
+  struct HLSLSource {
+    std::string text;
+    /** Bit n is set when the shader reads the vertex input at location n from its buffer. */
+    u32 vertex_buffer_inputs = 0;
   };
 
   /** What a translation reports besides the text. */
@@ -217,6 +237,9 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   /** The name of the shared constant that holds the largest written point size. */
   static constexpr std::string_view kPointSizeMax = "g_PointSizeMax";
 
+  /** The heap of the raw vertex buffer views on Direct3D 12. */
+  static constexpr std::string_view kVertexBufferHeap = "g_VertexBufferDescriptorHeap";
+
   /** The most fetches one `compare_fetch` rule stores in one shader. */
   static constexpr u32 kMaxCompareTaps = 8;
 
@@ -234,10 +257,13 @@ class HLSLShaderTranslator final : public ShaderTranslator {
    * @param layout Where the emitted code finds its inputs. It must outlive the translator.
    * @param hints What an earlier translation of the same shader read. With none, every result is
    * kept.
+   * @param omits_late_kills Leaves out the kills after the color of a pixel is complete.
+   * @param looped_fetches The addresses of the full vertex fetches that read a vertex buffer
+   * because a loop writes their index.
    */
   HLSLShaderTranslator(const xenos::ShaderContainer& container,
                        const xenos::ShaderBindingLayout& layout, const Usage* hints = nullptr,
-                       bool omits_late_kills = false);
+                       bool omits_late_kills = false, std::set<u32> looped_fetches = {});
 
   /**
    * Analyzes and translates one container.
@@ -245,12 +271,12 @@ class HLSLShaderTranslator final : public ShaderTranslator {
    * @param container The container to translate.
    * @param layout Where the emitted code finds its inputs.
    * @param report Receives how often each rule of the layout rewrote the shader, or null.
-   * @return The HLSL text, or an error that names the feature the shader needs that the back end
-   * refuses.
+   * @return The HLSL text and the inputs it reads from vertex buffers, or an error that names the
+   * feature the shader needs that the back end refuses.
    */
-  [[nodiscard]] static Result<std::string> Translate(const xenos::ShaderContainer& container,
-                                                     const xenos::ShaderBindingLayout& layout,
-                                                     RuleReport* report = nullptr);
+  [[nodiscard]] static Result<HLSLSource> Translate(const xenos::ShaderContainer& container,
+                                                    const xenos::ShaderBindingLayout& layout,
+                                                    RuleReport* report = nullptr);
 
  protected:
   void StartTranslation() override;
@@ -273,7 +299,7 @@ class HLSLShaderTranslator final : public ShaderTranslator {
                              u8 memexport_em_potentially_written_before) override;
 
  private:
-  /** The fields of a full vertex fetch that limit the mini fetches after it. */
+  /** The last full vertex fetch, which the mini fetches after it follow. */
   struct FullFetch {
     /** The fetch is bound to a declaration and carries these fields. */
     bool is_bound = false;
@@ -281,6 +307,19 @@ class HLSLShaderTranslator final : public ShaderTranslator {
     i32 offset = 0;
     /** The dwords the fetch reads, the larger of its format and its prefetch count. */
     u32 dword_count = 0;
+    /** The address of the instruction, which names the local of its vertex index. */
+    u32 address = 0;
+    /** The control flow instruction that holds it. */
+    u32 node = 0;
+    /** The fetch and its mini fetches read the vertex buffer. */
+    bool reads_buffer = false;
+    /** The place in the lines of its node and the indent of the store of the vertex index. */
+    size_t line = 0;
+    u32 indent = 0;
+    bool is_predicated = false;
+    bool predicate_condition = false;
+    /** The store of the vertex index is emitted. */
+    bool stores_index = false;
   };
 
   /** A float constant table entry that the shader reads. */
@@ -434,12 +473,13 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   /** Marks a result that writes component x of register 0, which holds the vertex index. */
   void TrackVertexIndexWrite(const InstructionResult& result);
   /**
-   * Refuses the shader when a write to component x of register 0 shares a loop or a backward jump
-   * with a vertex fetch, which lets the write run before the fetch. A loop end and a backward jump
-   * each repeat the instructions from their target to themselves, and ranges that overlap count as
-   * one. A mini fetch counts at the place of its full fetch, whose index it reads.
+   * Collects in found_looped_fetches_ the fetches of host inputs that share a loop or a backward
+   * jump with a write to component x of register 0, which lets the write run before the fetch. A
+   * loop end and a backward jump each repeat the instructions from their target to themselves, and
+   * ranges that overlap count as one. A mini fetch counts at the place of its full fetch, whose
+   * index it reads.
    */
-  void CheckVertexFetchLoops();
+  void FindLoopedVertexFetches();
   /** The first shared constant the shader needs that the layout lacks, or empty. */
   [[nodiscard]] std::string_view GetMissingSharedConstant() const;
 
@@ -570,6 +610,23 @@ class HLSLShaderTranslator final : public ShaderTranslator {
    */
   std::string AddVertexElementFunction(const xenos::VertexInputBinding& binding, u32 address,
                                        i32 exp_adjust);
+  /**
+   * Adds a function to the emitted file that reads the dwords of a vertex element from the vertex
+   * buffer of its row and returns them as the value of the host input, with the functions that all
+   * of them call when it is the first.
+   *
+   * @param binding The layout entry of the element.
+   * @param address The address of the vertex fetch, which names the function.
+   * @return The name of the function, which takes the vertex index.
+   */
+  std::string AddVertexBufferFunction(const xenos::VertexInputBinding& binding, u32 address);
+  /**
+   * Emits the store of the vertex index of the last full fetch at the place of that fetch, under
+   * its predicate, unless it is emitted.
+   *
+   * @param instr The full fetch or a mini fetch of it, which carries its index operand.
+   */
+  void StoreVertexIndex(const ParsedVertexFetchInstruction& instr);
   void ForgetCompareTaps(u32 register_index, u32 component_mask);
   void ForgetAllCompareTaps();
   /** Forgets the taps of the registers that an ALU instruction writes. */
@@ -631,6 +688,18 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   std::map<u32, InputUse> inputs_used_;
   /** The functions of the emitted file that convert vertex elements. */
   std::string vertex_functions_;
+  /** The functions of the emitted file that read vertex buffers. */
+  std::string vertex_buffer_functions_;
+  /** Bit n is set when the shader reads the input at location n from its buffer. */
+  u32 vertex_buffer_inputs_ = 0;
+  /** A vertex fetch reads a vertex buffer, which needs `g_VertexElements`. */
+  bool reads_vertex_buffers_ = false;
+  /** The addresses of the full fetches whose vertex index main holds in a local. */
+  std::set<u32> vertex_index_locals_;
+  /** The full fetches that an earlier translation found in a loop that writes their index. */
+  std::set<u32> looped_fetches_;
+  /** The full fetches this translation found in such a loop. */
+  std::set<u32> found_looped_fetches_;
   std::set<u32> loop_constants_used_;
   /** The fetches whose values a compare can take from a coordinate, by register component. */
   std::map<u32, CompareTap> compare_taps_;
@@ -670,14 +739,10 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   bool has_vertex_fetch_ = false;
   /** An instruction before the one being translated writes component x of register 0. */
   bool vertex_index_written_ = false;
-  /** The last full vertex fetch follows a write to component x of register 0. */
-  bool fetch_follows_index_write_ = false;
   /** The last full vertex fetch. */
   FullFetch full_fetch_;
-  /** The control flow instruction of the last full vertex fetch. */
-  u32 full_fetch_node_ = 0;
-  /** The control flow instructions with a vertex fetch that is emitted. */
-  std::set<u32> vertex_fetch_nodes_;
+  /** For each full fetch of host inputs that is emitted, its control flow instruction. */
+  std::map<u32, u32> input_fetch_nodes_;
   /** The control flow instructions with a write to component x of register 0. */
   std::set<u32> vertex_index_write_nodes_;
   /** A pixel shader has a kill operation and declares `pixelKilled` on Vulkan. */

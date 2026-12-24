@@ -526,6 +526,7 @@ ShaderBindingLayout MakeReferenceLayout() {
       {"g_PointSizeMin", SharedConstantType::kUint, 708, 0},
       {"g_PointSizeMax", SharedConstantType::kUint, 712, 0},
       {std::string(kExactTextureIndexesName), SharedConstantType::kUint4, 720, 12},
+      {std::string(kVertexElementsName), SharedConstantType::kUint4, 912, 16},
   };
 
   u32 location = 0;

@@ -262,6 +262,7 @@ class HLSLWARPDevice : public WARPDevice {
     kFirstTextureTable,
     kFirstFloatTable = kFirstTextureTable + kTextureTableCount,
     kSamplerTable = kFirstFloatTable + kTextureTableCount,
+    kVertexBufferTable,
     kRootParameterCount,
   };
 
@@ -299,8 +300,8 @@ class HLSLWARPDevice : public WARPDevice {
   /**
    * Creates the root signature of the layout. It holds the constant buffers of the two stages and
    * the shared block, one table for each integer texture heap of the reference header (spaces 5 to
-   * 8), one for each float texture heap (spaces 0, 1, 2 and 4) and one for the sampler heap (space
-   * 3).
+   * 8), one for each float texture heap (spaces 0, 1, 2 and 4), one for the sampler heap (space
+   * 3) and one for the heap of the raw vertex buffer views (space 9).
    */
   void CreateLayoutRootSignature() {
     constexpr UINT kTextureSpaces[2 * kTextureTableCount] = {5, 6, 7, 8, 0, 1, 2, 4};
@@ -322,6 +323,10 @@ class HLSLWARPDevice : public WARPDevice {
                                                   3, 0};
     parameters[kSamplerTable].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[kSamplerTable].DescriptorTable = {1, &sampler_range};
+    const D3D12_DESCRIPTOR_RANGE buffer_range = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, 0, 9,
+                                                 0};
+    parameters[kVertexBufferTable].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    parameters[kVertexBufferTable].DescriptorTable = {1, &buffer_range};
     D3D12_ROOT_SIGNATURE_DESC desc = {};
     desc.NumParameters = kRootParameterCount;
     desc.pParameters = parameters;
@@ -414,6 +419,10 @@ class HLSLWARPDevice : public WARPDevice {
                   sizeof(Float4) * draw.pixel_constants.size());
       std::memcpy(block + 2 * size_t{kStageConstantsSize}, draw.shared_constants.data(),
                   draw.shared_constants.size());
+      for (u32 j = 0; j < run.vertex_buffers.size(); ++j) {
+        WriteVertexElementRow(layout_, run.vertex_buffers[j], {j, run.vertex_buffers[j].offset},
+                              block + 2 * size_t{kStageConstantsSize});
+      }
     }
     bound.constants->Unmap(0, nullptr);
 
@@ -444,7 +453,9 @@ class HLSLWARPDevice : public WARPDevice {
       u32& count = texture.is_float ? float_count : integer_count;
       count = std::max(count, texture.descriptor_index + 1);
     }
-    const u32 view_count = integer_count + float_count;
+    const u32 first_buffer_view = integer_count + float_count;
+    const u32 buffer_view_count = std::max<u32>(static_cast<u32>(run.vertex_buffers.size()), 1);
+    const u32 view_count = first_buffer_view + buffer_view_count;
     bound.views = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, view_count, true);
     const u32 view_increment =
         device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -454,7 +465,7 @@ class HLSLWARPDevice : public WARPDevice {
     null_view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
     null_view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     null_view.Texture2D.MipLevels = 1;
-    for (u32 i = 0; i < view_count; ++i) {
+    for (u32 i = 0; i < first_buffer_view; ++i) {
       null_view.Format = i < integer_count ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R8G8B8A8_UNORM;
       device_->CreateShaderResourceView(nullptr, &null_view,
                                         {views_start.ptr + SIZE_T{view_increment} * i});
@@ -462,6 +473,11 @@ class HLSLWARPDevice : public WARPDevice {
     for (const HLSLTexture& texture : run.textures) {
       const u32 index = texture.descriptor_index + (texture.is_float ? integer_count : 0);
       CreateTextureView(texture, list, {views_start.ptr + SIZE_T{view_increment} * index}, bound);
+    }
+    for (u32 i = 0; i < buffer_view_count; ++i) {
+      const D3D12_CPU_DESCRIPTOR_HANDLE handle = {views_start.ptr +
+                                                  SIZE_T{view_increment} * (first_buffer_view + i)};
+      CreateVertexBufferView(run, i, handle, bound);
     }
     CreateSamplers(run, bound);
 
@@ -478,9 +494,38 @@ class HLSLWARPDevice : public WARPDevice {
     }
     list->SetGraphicsRootDescriptorTable(kSamplerTable,
                                          bound.samplers->GetGPUDescriptorHandleForHeapStart());
+    list->SetGraphicsRootDescriptorTable(
+        kVertexBufferTable, {integer_table.ptr + rex::u64{view_increment} * first_buffer_view});
     list->IASetPrimitiveTopology(run.topology == HLSLTopology::kPointList
                                      ? D3D_PRIMITIVE_TOPOLOGY_POINTLIST
                                      : D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  }
+
+  /** Creates a raw view of a vertex buffer of a run, or a null view past the last one. */
+  void CreateVertexBufferView(const HLSLRun& run, rex::u32 index,
+                              D3D12_CPU_DESCRIPTOR_HANDLE view_handle, Bound& bound) {
+    D3D12_SHADER_RESOURCE_VIEW_DESC view = {};
+    view.Format = DXGI_FORMAT_R32_TYPELESS;
+    view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+    view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    view.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+    if (index >= run.vertex_buffers.size()) {
+      view.Buffer.NumElements = 1;
+      device_->CreateShaderResourceView(nullptr, &view, view_handle);
+      return;
+    }
+    const std::vector<rex::u32>& words = run.vertex_buffers[index].words;
+    REQUIRE(!words.empty());
+    const size_t size = sizeof(rex::u32) * words.size();
+    ComPtr<ID3D12Resource> buffer =
+        CreateBuffer(size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    void* mapped = nullptr;
+    REQUIRE(SUCCEEDED(buffer->Map(0, nullptr, &mapped)));
+    std::memcpy(mapped, words.data(), size);
+    buffer->Unmap(0, nullptr);
+    view.Buffer.NumElements = static_cast<UINT>(words.size());
+    device_->CreateShaderResourceView(buffer.Get(), &view, view_handle);
+    bound.uploads.push_back(std::move(buffer));
   }
 
   /** The sampler desc of the Direct3D 12 texture cache for the parameters of a sampler. */

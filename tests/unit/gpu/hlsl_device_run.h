@@ -132,6 +132,42 @@ struct HLSLSampler {
   bool force_w_to_max = false;
 };
 
+/**
+ * One vertex buffer that a shader reads itself and the row of `g_VertexElements` that describes it.
+ * The device writes the first two words of the row, which differ between the hosts.
+ */
+struct HLSLVertexBuffer {
+  /** The location of the vertex input, which is the row. */
+  rex::u32 location = 0;
+  /** The words of the buffer from the start of its view. */
+  std::vector<rex::u32> words;
+  /** The byte offset of vertex 0 from the start of the view, a multiple of 4. */
+  rex::u32 offset = 0;
+  /** Dword 1 of the vertex fetch constant. */
+  rex::u32 fetch_word = 0;
+  /** The stride and the offset of the element in dwords, as component w of the row holds them. */
+  rex::u32 element = 0;
+};
+
+/**
+ * Writes the row of one vertex buffer into the bytes of a shared block.
+ *
+ * @param layout The layout with `g_VertexElements`.
+ * @param buffer The buffer.
+ * @param first The components x and y of the row on the host.
+ * @param block The shared block.
+ */
+inline void WriteVertexElementRow(const rex::xenos::ShaderBindingLayout& layout,
+                                  const HLSLVertexBuffer& buffer,
+                                  const std::array<rex::u32, 2>& first, rex::u8* block) {
+  const rex::xenos::SharedConstant* rows =
+      layout.FindSharedConstant(rex::xenos::kVertexElementsName);
+  REQUIRE(rows != nullptr);
+  REQUIRE(buffer.location < rows->count);
+  const Bits4 row = {first[0], first[1], buffer.fetch_word, buffer.element};
+  std::memcpy(block + rows->offset + size_t{16} * buffer.location, row.data(), sizeof(row));
+}
+
 /** The constants and the vertices of one draw. */
 struct HLSLDraw {
   /** The float constants of the vertex stage from register 0. */
@@ -152,6 +188,8 @@ struct HLSLRun {
   std::span<const rex::u8> pixel_shader;
   HLSLTopology topology = HLSLTopology::kPointList;
   std::vector<HLSLVertexInput> vertex_inputs;
+  /** The vertex buffers of every draw. */
+  std::vector<HLSLVertexBuffer> vertex_buffers;
   std::vector<HLSLTexture> textures;
   std::vector<HLSLSampler> samplers;
   std::vector<HLSLDraw> draws;

@@ -300,6 +300,7 @@ rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
     CompiledShader compiled;
     compiled.hash = input.shaders[shader_index].hash;
     compiled.type = input.shaders[shader_index].type;
+    compiled.vertex_buffer_inputs = input.shaders[shader_index].vertex_buffer_inputs;
     for (size_t i = 0; i < jobs.size(); ++i) {
       if (jobs[i].shader != shader_index) {
         continue;

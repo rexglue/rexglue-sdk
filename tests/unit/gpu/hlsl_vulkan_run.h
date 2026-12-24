@@ -1181,6 +1181,19 @@ class HLSLVulkanDevice {
                         reinterpret_cast<std::byte*>(block + kStageConstantsSize));
       std::ranges::copy(draw.shared_constants, block + 2 * size_t{kStageConstantsSize});
     }
+    for (const HLSLVertexBuffer& buffer : run.vertex_buffers) {
+      REQUIRE(!buffer.words.empty());
+      const Buffer words = CreateBuffer(sizeof(rex::u32) * buffer.words.size(),
+                                        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, bound);
+      std::memcpy(words.mapped, buffer.words.data(), sizeof(rex::u32) * buffer.words.size());
+      const VkDeviceAddress address = words.address + buffer.offset;
+      for (size_t i = 0; i < run.draws.size(); ++i) {
+        WriteVertexElementRow(
+            layout_, buffer, {static_cast<rex::u32>(address), static_cast<rex::u32>(address >> 32)},
+            bound.constants.mapped + size_t{kDrawConstantsSize} * i +
+                2 * size_t{kStageConstantsSize});
+      }
+    }
   }
 
   void UploadVertices(const HLSLRun& run, Bound& bound) {

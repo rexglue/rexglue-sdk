@@ -62,6 +62,8 @@ struct BuildShader {
   rex::xenos::ShaderContainerType type = rex::xenos::ShaderContainerType::kVertex;
   /** The translated HLSL. */
   std::string text;
+  /** The vertex inputs the shader reads from their buffers, bit n for location n. */
+  rex::u32 vertex_buffer_inputs = 0;
 };
 
 /** What a build compiles. */
@@ -85,6 +87,8 @@ struct CompiledShader {
   rex::xenos::ShaderContainerType type = rex::xenos::ShaderContainerType::kVertex;
   std::vector<rex::u8> dxil;
   std::vector<rex::u8> spirv;
+  /** The vertex inputs the shader reads from their buffers, bit n for location n. */
+  rex::u32 vertex_buffer_inputs = 0;
 };
 
 /** What a build produced. */

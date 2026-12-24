@@ -60,6 +60,13 @@ inline constexpr std::string_view kTextureFetchConstantsName = "g_TextureFetchCo
  */
 inline constexpr std::string_view kExactTextureIndexesName = "g_ExactTextureIndexes";
 
+/**
+ * The name of the shared constant that describes the vertex buffers a shader reads itself. It is
+ * an array of `uint4` rows with one row for each location of a vertex input. The Doxygen of
+ * HLSLShaderTranslator lists what a row holds.
+ */
+inline constexpr std::string_view kVertexElementsName = "g_VertexElements";
+
 /** The type of one value of the shared block. */
 enum class SharedConstantType : u8 {
   kFloat,
@@ -599,7 +606,8 @@ struct ShaderBindingLayout {
  *
  * The shared constant table holds the entries the emitted code reads by name. The entry
  * `g_TextureFetchConstants` holds the fetch constants of 16 slots, which texture fetches read, and
- * `g_ExactTextureIndexes` the view indexes of 16 exact slots. A vertex shader computes the vertex
+ * `g_ExactTextureIndexes` the view indexes of 16 exact slots. The entry `g_VertexElements` has
+ * the rows of locations 0 to 15. A vertex shader computes the vertex
  * index of the console as `SV_VertexID` plus `g_VertexIndexOffset`, cut to 24 bits and limited to
  * the range from `g_VertexIndexMin` to `g_VertexIndexMax`. The host sets the three entries from the
  * index offset and the index limits of the draw, and draws with a base vertex of 0 and a first

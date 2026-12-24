@@ -192,10 +192,10 @@ std::string RenderSource(const ShaderCacheFiles& files) {
     out += std::format("constexpr rex::xenos::ShaderCacheEntry kEntries[{}] = {{\n",
                        files.entries.size());
     for (const rex::xenos::ShaderCacheEntry& entry : files.entries) {
-      out += std::format("    {{0x{:016X}, rex::xenos::ShaderType::{}, {}, {}, {}, {}}},\n",
-                         entry.hash,
-                         entry.type == rex::xenos::ShaderType::kVertex ? "kVertex" : "kPixel",
-                         entry.dxil_offset, entry.dxil_size, entry.spirv_offset, entry.spirv_size);
+      out += std::format(
+          "    {{0x{:016X}, rex::xenos::ShaderType::{}, {}, {}, {}, {}, {}}},\n", entry.hash,
+          entry.type == rex::xenos::ShaderType::kVertex ? "kVertex" : "kPixel", entry.dxil_offset,
+          entry.dxil_size, entry.spirv_offset, entry.spirv_size, entry.vertex_buffer_inputs);
     }
     out += "};\n\n";
   }
@@ -271,11 +271,12 @@ rex::Result<ShaderCacheFiles> RenderShaderCache(const std::vector<CompiledShader
     const CompiledShader& shader = *sorted[i];
     const Layout dxil_object = dxil->objects.empty() ? Layout{} : dxil->objects[i];
     const Layout spirv_object = spirv->objects.empty() ? Layout{} : spirv->objects[i];
-    files.entries.push_back(
-        {shader.hash,
-         shader.type == ShaderContainerType::kVertex ? rex::xenos::ShaderType::kVertex
-                                                     : rex::xenos::ShaderType::kPixel,
-         dxil_object.offset, dxil_object.size, spirv_object.offset, spirv_object.size});
+    files.entries.push_back({shader.hash,
+                             shader.type == ShaderContainerType::kVertex
+                                 ? rex::xenos::ShaderType::kVertex
+                                 : rex::xenos::ShaderType::kPixel,
+                             dxil_object.offset, dxil_object.size, spirv_object.offset,
+                             spirv_object.size, shader.vertex_buffer_inputs});
   }
   files.source = RenderSource(files);
   return files;

@@ -139,8 +139,9 @@ The reference table holds these values:
 | `g_PointSizeMin` | `uint` | 708 | single value |
 | `g_PointSizeMax` | `uint` | 712 | single value |
 | `g_ExactTextureIndexes` | `uint4` | 720 | 12 |
+| `g_VertexElements` | `uint4` | 912 | 16 |
 
-A table in the file replaces the whole reference table. The reference header reads `g_BooleansArray`, `g_AlphaTestReference` and `g_AlphaTestFunction`. A vertex shader with `half_pixel_offset` reads `g_HalfPixelOffset`, and a vertex shader that uses r0, fetches a vertex or runs with `trim_output = false` reads the three [vertex index](#vertex-index) values. Every vertex shader reads `g_PointSize`, and one that writes a point size reads `g_PointSizeMin` and `g_PointSizeMax`. See [Point Size](#point-size). A shader with a texture instruction that takes a fetch constant reads `g_TextureFetchConstants`, which holds the six words of each texture fetch constant in register order, words 6n to 6n + 5 for fetch constant n. The host copies them from the fetch constant registers of the draw. A shader with an [exact slot](#accuracy) reads `g_ExactTextureIndexes`. The command refuses a shader that reads a value the table lacks.
+A table in the file replaces the whole reference table. The reference header reads `g_BooleansArray`, `g_AlphaTestReference` and `g_AlphaTestFunction`. A vertex shader with `half_pixel_offset` reads `g_HalfPixelOffset`, and a vertex shader that uses r0, fetches a vertex or runs with `trim_output = false` reads the three [vertex index](#vertex-index) values. Every vertex shader reads `g_PointSize`, and one that writes a point size reads `g_PointSizeMin` and `g_PointSizeMax`. See [Point Size](#point-size). A shader with a texture instruction that takes a fetch constant reads `g_TextureFetchConstants`, which holds the six words of each texture fetch constant in register order, words 6n to 6n + 5 for fetch constant n. The host copies them from the fetch constant registers of the draw. A shader with an [exact slot](#accuracy) reads `g_ExactTextureIndexes`, and one that [reads a vertex buffer](#vertex-buffer-reads) reads `g_VertexElements`. The command refuses a shader that reads a value the table lacks.
 
 The command refuses a table with an entry that
 
@@ -237,7 +238,7 @@ location = 7
 | `integer` | `false` | The element is an integer. A format that is not floating point is otherwise a normalized fraction. |
 | `swizzle` | `xyzw` | Four selectors from `x`, `y`, `z`, `w`, `0` and `1` that pick what the shader reads for each component, for a fetch that holds format 0 and takes its format from this entry. |
 | `endian` | `8in32` | The byte order of the element, `8in32` or `8in16`. |
-| `location` | `0` | The input location of the host attribute. Each entry of the table has a location of its own. |
+| `location` | `0` | The input location of the host attribute, and the row of the input in `g_VertexElements` for a [vertex buffer read](#vertex-buffer-reads). Each entry of the table has a location of its own. |
 | `wrapper` | empty | An expression that turns the converted element, a `float4`, into the value the shader reads. `{value}` is the converted element and `{index}` the usage index. |
 
 A table in the file replaces the whole reference table. The reference table gives every entry the format `32_32_32_32_FLOAT` and a location of its own, and `shadergen layout` writes it as comment lines. A shader that fetches an element the table lacks is refused.
@@ -278,7 +279,32 @@ The command refuses an entry with
 
 A vertex shader starts with the console vertex index in r0.x. The shader adds `g_VertexIndexOffset` to `SV_VertexID`, keeps the low 24 bits and limits the result to the range from `g_VertexIndexMin` to `g_VertexIndexMax`, as the console does. The three values are [shared constants](#shared-constants). The host sets the three values from the index offset and the index limits of the draw, and draws with a base vertex of 0 and a first vertex of 0. A host that leaves the shared block at zero gives every vertex the index 0.
 
-A vertex fetch reads the host attribute of the vertex the host draws, so the host starts each vertex buffer at the element of the index offset, and the fetch reads the element the console reads at r0.x. The limits are not applied to the attributes. The command refuses a vertex fetch whose index is a register other than r0.x or a component other than x, a fetch that follows a write to r0.x in the program, on any branch, and a fetch in a loop that writes r0.x.
+A vertex fetch at r0.x reads the host attribute of the vertex the host draws. The host starts each vertex buffer at the element of the index offset, and the fetch reads the element the console reads at r0.x. The limits are not applied to the attributes. A fetch at another index reads the vertex buffer in the shader.
+
+### Vertex Buffer Reads
+
+A shader can compute the index of a vertex fetch, for example to draw one element of a buffer as the four vertices of a quad. A host attribute holds only the element of the vertex the host draws. These fetches read the vertex buffer in the shader instead:
+
+- a fetch whose index is a register other than r0.x or a component other than x
+- a fetch that follows a write to r0.x in the program, on any branch
+- a fetch in a loop that writes r0.x
+
+A mini fetch reads in the same way as its full fetch. The other fetches of the shader read host attributes. Both take the format and the conversion of the element from its `[[vertex_input]]` entry. An input that only vertex buffer reads use has no host attribute.
+
+`vertex_buffer_inputs` in the [shader cache](cli.md#shader-cache) entry of a shader lists the inputs it reads this way, with bit n set for the input at location n. For each of them the host sets the row of `g_VertexElements` with the number of that location:
+
+| Component | Direct3D 12 | Vulkan |
+|---|---|---|
+| `x` | The index of a raw buffer view | The low 32 bits of the address of vertex 0 |
+| `y` | The offset of vertex 0 from the start of the view in bytes, a multiple of 4 | The high 32 bits of the address of vertex 0 |
+| `z` | The second dword of the vertex fetch constant | The same |
+| `w` | The stride in dwords in bits 0 to 15, and the offset of the element in its vertex in dwords in bits 16 to 31 | The same |
+
+Vertex 0 is the element at the address in the fetch constant. The host does not add the index offset of the draw to it, as r0.x includes the offset. The buffer holds the same bytes as for a [host attribute](#host-attributes), swapped by 32 bit word.
+
+On Direct3D 12 the views are in the heap `g_VertexBufferDescriptorHeap` at `t0, space9`. Direct3D 12 places the start of a raw view at a multiple of 16 bytes, and `y` holds the rest of the offset. On Vulkan the buffer has the usage `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`.
+
+The index is rounded down, and a negative index reads vertex 0. The shader compares each dword it reads with the size in `z`. A read past the size gives the last dword of the buffer, or 0 when bit 26 of `z` is set or the size is 0. The host refuses a draw with bit 30 of `z` set, as for a host attribute.
 
 ### Per Shader Override
 
@@ -593,7 +619,7 @@ The mip level limits of the fetch constant and the level count of the host view 
 
 ## Host Requirements
 
-On Vulkan the shaders read the stage constants and the shared block through the 64 bit addresses in `g_PushConstants`, and index the descriptor heaps with indexes from the shared block. The device needs the buffer device address, descriptor indexing and 64 bit shader integer (`shaderInt64`) features, with runtime descriptor arrays. On Direct3D 12 the shaders index the descriptor heaps as unbounded tables. [Host Textures](host-textures.md) lists the heaps of fast and exact slots with their sets and spaces.
+On Vulkan the shaders read the stage constants and the shared block through the 64 bit addresses in `g_PushConstants`, and index the descriptor heaps with indexes from the shared block. The device needs the buffer device address, descriptor indexing and 64 bit shader integer (`shaderInt64`) features, with runtime descriptor arrays. On Direct3D 12 the shaders index the descriptor heaps as unbounded tables. [Host Textures](host-textures.md) lists the heaps of fast and exact slots with their sets and spaces, and [Vertex Buffer Reads](#vertex-buffer-reads) has the heap of the vertex buffers.
 
 ## What the Back End Does Not Translate
 
@@ -610,7 +636,8 @@ The command refuses a shader that uses
 - a loop constant with no literal and no `loop_constant_expression`
 - a write to the edge flag or kill vertex export
 - a mini vertex fetch that reads outside the dwords its full fetch reads
-- a vertex fetch the [vertex index](#vertex-index) rules or the [host attributes](#host-attributes) refuse, or a vertex fetch with no vertex element in the container
+- a vertex fetch the [host attributes](#host-attributes) rules refuse, or a vertex fetch with no vertex element in the container
+- a [vertex buffer read](#vertex-buffer-reads) when the table has no `g_VertexElements` entry, or of an input whose location is past its rows or above 31
 - a vertex element or interpolator with a usage the container does not name
 - an ALU operand from a fetch constant
 - two constants the shader uses that overlap without one holding the other

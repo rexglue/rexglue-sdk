@@ -377,7 +377,7 @@ REX_TEST_CASE("A shared constant table in the file replaces the reference table"
               "[rexglue][shadergen]") {
   auto reference = rexglue::cli::ParseShaderBindingLayout("");
   REQUIRE(reference);
-  REQUIRE(reference->shared_constants.size() == 12);
+  REQUIRE(reference->shared_constants.size() == 13);
   CHECK(reference->shared_constants[0].name == "g_BooleansArray");
   CHECK(reference->shared_constants[0].type == rex::xenos::SharedConstantType::kUint4);
   CHECK(reference->shared_constants[0].offset == 256);
@@ -414,6 +414,11 @@ REX_TEST_CASE("A shared constant table in the file replaces the reference table"
         rex::xenos::SharedConstantType::kUint4);
   CHECK(reference->FindSharedConstant("g_ExactTextureIndexes")->offset == 720);
   CHECK(reference->FindSharedConstant("g_ExactTextureIndexes")->count == 12);
+  REQUIRE(reference->FindSharedConstant("g_VertexElements") != nullptr);
+  CHECK(reference->FindSharedConstant("g_VertexElements")->type ==
+        rex::xenos::SharedConstantType::kUint4);
+  CHECK(reference->FindSharedConstant("g_VertexElements")->offset == 912);
+  CHECK(reference->FindSharedConstant("g_VertexElements")->count == 16);
 
   auto layout = rexglue::cli::ParseShaderBindingLayout(R"toml(
 [[shared_constant]]

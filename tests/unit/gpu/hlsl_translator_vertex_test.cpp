@@ -898,28 +898,98 @@ REX_TEST_CASE("A layout without a vertex index constant refuses a vertex shader"
   }
 }
 
-REX_TEST_CASE("A vertex fetch with an index other than r0.x is refused", "[gpu][shader][hlsl]") {
+namespace {
+
+/** Position0 is at location 0 of the reference layout. */
+constexpr u32 kPositionBit = 1;
+
+/** A program with one exec that ends the shader and holds one vertex fetch of Position0. */
+Program OneFetch(const VtxFetchFields& fetch) {
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true}), true));
+  program.AddBody(fetch);
+  return program;
+}
+
+Fixture PositionFixture(rex::u16 address = 1) {
   Fixture fixture;
-  fixture.elements = {{ShaderUsage::kPosition, 0, 1}};
+  fixture.elements = {{ShaderUsage::kPosition, 0, address}};
+  return fixture;
+}
+
+}  // namespace
+
+REX_TEST_CASE("A vertex fetch with an index other than r0.x reads the vertex buffer",
+              "[gpu][shader][hlsl]") {
   VtxFetchFields other_register;
   other_register.source = 1;
   other_register.destination = 2;
   VtxFetchFields other_component;
   other_component.source_swizzle = kY;
   other_component.destination = 2;
-  for (const VtxFetchFields& fetch : {other_register, other_component}) {
-    Program program;
-    program.Add(Exec(0, 1, Sequence({true}), true));
-    program.AddBody(fetch);
-    const Emitted emitted = Emit(program, fixture);
-    CHECK_FALSE(emitted.ok);
-    CHECK(emitted.error == "a vertex fetch with an index other than r0.x");
+  const std::pair<VtxFetchFields, std::string_view> cases[] = {
+      {other_register, "vertexIndex1 = rexVertexIndex(r1.x);"},
+      {other_component, "vertexIndex1 = rexVertexIndex(r0.y);"}};
+  for (const auto& [fetch, store] : cases) {
+    const Emitted emitted = Emit(OneFetch(fetch), PositionFixture());
+    REQUIRE(emitted.ok);
+    CHECK(emitted.vertex_buffer_inputs == kPositionBit);
+    CHECK_LACKS(emitted.text, "iPosition0");
+    CHECK(InOrder(emitted.text, {"uint vertexIndex1 = 0u;", store,
+                                 "r2.xyzw = rexVertexBufferElement1(vertexIndex1);"}));
+    CHECK_HAS(emitted.text,
+              "#ifndef __spirv__\nByteAddressBuffer g_VertexBufferDescriptorHeap[] : "
+              "register(t0, space9);\n#endif\n");
+    CHECK_HAS(emitted.text,
+              "float4 rexVertexBufferElement1(uint index)\n{\n#ifdef __spirv__\n"
+              "\tconst uint4 row = g_VertexElements(0);\n#else\n"
+              "\tconst uint4 row = g_VertexElements[0];\n#endif\n"
+              "\tconst uint offset = index * (row.w & 0xFFFFu) + (row.w >> 16u);\n"
+              "\tconst uint word0 = rexLoadVertexDword(row, offset);\n"
+              "\tconst uint word1 = rexLoadVertexDword(row, offset + 1u);\n"
+              "\tconst uint word2 = rexLoadVertexDword(row, offset + 2u);\n"
+              "\tconst uint word3 = rexLoadVertexDword(row, offset + 3u);\n"
+              "\treturn asfloat(uint4(word0, word1, word2, word3));\n}\n");
   }
 }
 
-REX_TEST_CASE("A vertex fetch after a write to r0.x is refused", "[gpu][shader][hlsl]") {
+REX_TEST_CASE("A vertex fetch at r0.x reads the host input and no vertex buffer",
+              "[gpu][shader][hlsl]") {
+  VtxFetchFields fetch;
+  fetch.destination = 2;
+  const Emitted emitted = Emit(OneFetch(fetch), PositionFixture());
+  REQUIRE(emitted.ok);
+  CHECK(emitted.vertex_buffer_inputs == 0);
+  CHECK_LACKS(emitted.text, "rexVertexIndex");
+  CHECK_LACKS(emitted.text, "g_VertexBufferDescriptorHeap");
+  CHECK_LACKS(emitted.text, "g_VertexElements(");
+}
+
+REX_TEST_CASE("A shader has host inputs and vertex buffer reads side by side",
+              "[gpu][shader][hlsl]") {
   Fixture fixture;
-  fixture.elements = {{ShaderUsage::kPosition, 0, 2}};
+  fixture.elements = {{ShaderUsage::kPosition, 0, 1}, {ShaderUsage::kTexCoord, 1, 2}};
+  VtxFetchFields attribute;
+  attribute.destination = 2;
+  VtxFetchFields buffer;
+  buffer.source = 1;
+  buffer.destination = 3;
+  Program program;
+  program.Add(Exec(0, 2, Sequence({true, true}), true));
+  program.AddBody(attribute);
+  program.AddBody(buffer);
+  const Emitted emitted = Emit(program, fixture);
+  REQUIRE(emitted.ok);
+  CHECK(emitted.vertex_buffer_inputs == 1u << 8);
+  CHECK_HAS(emitted.text, "in float4 iPosition0 : POSITION0");
+  CHECK_LACKS(emitted.text, "iTexCoord1");
+  CHECK_HAS(emitted.text, "r2.xyzw = iPosition0;");
+  CHECK_HAS(emitted.text, "r3.xyzw = rexVertexBufferElement2(vertexIndex2);");
+  CHECK_HAS(emitted.text, "const uint4 row = g_VertexElements[8];");
+}
+
+REX_TEST_CASE("A vertex fetch after a write to r0.x reads the vertex buffer",
+              "[gpu][shader][hlsl]") {
   VtxFetchFields fetch;
   fetch.destination = 2;
   const auto emit = [&](u32 mask) {
@@ -927,12 +997,251 @@ REX_TEST_CASE("A vertex fetch after a write to r0.x is refused", "[gpu][shader][
     program.Add(Exec(0, 2, Sequence({false, true}), true));
     program.AddBody(VectorOp(AluVectorOpcode::kAdd, 0, mask));
     program.AddBody(fetch);
-    return Emit(program, fixture);
+    return Emit(program, PositionFixture(2));
   };
   const Emitted written = emit(0b0001);
-  CHECK_FALSE(written.ok);
-  CHECK(written.error == "a vertex fetch after a write to r0.x");
-  CHECK(emit(0b1110).ok);
+  REQUIRE(written.ok);
+  CHECK(written.vertex_buffer_inputs == kPositionBit);
+  CHECK_HAS(written.text, "vertexIndex2 = rexVertexIndex(r0.x);");
+  const Emitted other = emit(0b1110);
+  REQUIRE(other.ok);
+  CHECK(other.vertex_buffer_inputs == 0);
+}
+
+REX_TEST_CASE("A rounded vertex index adds a half before the floor", "[gpu][shader][hlsl]") {
+  auto words = Encode([] {
+    VtxFetchFields fetch;
+    fetch.source = 1;
+    fetch.destination = 2;
+    return fetch;
+  }());
+  words[1] |= 1u << 15;
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true}), true));
+  program.AddBody(words);
+  const Emitted emitted = Emit(program, PositionFixture());
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "vertexIndex1 = rexVertexIndex(r1.x + 0.5);");
+}
+
+REX_TEST_CASE("A predicated vertex buffer fetch stores its index under the predicate",
+              "[gpu][shader][hlsl]") {
+  VtxFetchFields fetch;
+  fetch.source = 1;
+  fetch.destination = 2;
+  fetch.predicated = true;
+  fetch.predicate_condition = true;
+  const Emitted emitted = Emit(OneFetch(fetch), PositionFixture());
+  REQUIRE(emitted.ok);
+  CHECK(
+      InOrder(emitted.text, {"if (p0)", "{", "vertexIndex1 = rexVertexIndex(r1.x);", "}", "if (p0)",
+                             "{", "r2.xyzw = rexVertexBufferElement1(vertexIndex1);", "}"}));
+}
+
+REX_TEST_CASE("A mini fetch of a vertex buffer fetch reads at its index with a row of its own",
+              "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.elements = {{ShaderUsage::kPosition, 0, 1}, {ShaderUsage::kTexCoord, 1, 2}};
+  VtxFetchFields full;
+  full.source = 1;
+  full.destination = 2;
+  VtxFetchFields mini;
+  mini.destination = 3;
+  mini.mini = true;
+  Program program;
+  program.Add(Exec(0, 2, Sequence({true, true}), true));
+  program.AddBody(full);
+  program.AddBody(mini);
+  const Emitted emitted = Emit(program, fixture);
+  REQUIRE(emitted.ok);
+  CHECK(emitted.vertex_buffer_inputs == (kPositionBit | 1u << 8));
+  CHECK(InOrder(emitted.text, {"vertexIndex1 = rexVertexIndex(r1.x);",
+                               "r2.xyzw = rexVertexBufferElement1(vertexIndex1);",
+                               "r3.xyzw = rexVertexBufferElement2(vertexIndex1);"}));
+  CHECK_LACKS(emitted.text, "vertexIndex2");
+}
+
+REX_TEST_CASE("Trimming keeps the instruction that computes a vertex index",
+              "[gpu][shader][hlsl][trim]") {
+  Alu index = VectorOp(AluVectorOpcode::kAdd, 1, 0b0001);
+  index.src1_register = 0;
+  index.src2_register = 0;
+  VtxFetchFields fetch;
+  fetch.source = 1;
+  fetch.destination = 2;
+  Alu read = VectorOp(AluVectorOpcode::kAdd, kExportPosition);
+  read.export_data = true;
+  read.src1_register = 2;
+  read.src2_register = 2;
+  Program program;
+  program.Add(Exec(0, 3, Sequence({false, true, false}), true));
+  program.AddBody(index);
+  program.AddBody(fetch);
+  program.AddBody(read);
+  for (const bool trim : {true, false}) {
+    CAPTURE(trim);
+    const Emitted emitted =
+        trim ? EmitTrimmed(program, PositionFixture(2)) : Emit(program, PositionFixture(2));
+    REQUIRE(emitted.ok);
+    CHECK(emitted.vertex_buffer_inputs == kPositionBit);
+    CHECK_HAS(emitted.text, "r1.x = ");
+    CHECK_HAS(emitted.text, "vertexIndex2 = rexVertexIndex(r1.x);");
+    CHECK_HAS(emitted.text, "in uint iVertexIndex : SV_VertexID");
+  }
+}
+
+REX_TEST_CASE("A vertex buffer fetch that nothing reads reads no index",
+              "[gpu][shader][hlsl][trim]") {
+  Alu index = VectorOp(AluVectorOpcode::kAdd, 1, 0b0001);
+  index.src1_register = 3;
+  index.src2_register = 3;
+  VtxFetchFields fetch;
+  fetch.source = 1;
+  fetch.destination = 2;
+  Program program;
+  program.Add(Exec(0, 2, Sequence({false, true}), true));
+  program.AddBody(index);
+  program.AddBody(fetch);
+  const Emitted emitted = EmitTrimmed(program, PositionFixture(2));
+  REQUIRE(emitted.ok);
+  CHECK(emitted.vertex_buffer_inputs == 0);
+  CHECK_LACKS(emitted.text, "vertexIndex");
+  CHECK_LACKS(emitted.text, "r1.x = ");
+}
+
+REX_TEST_CASE("A trimmed full fetch leaves its index to a mini fetch that is read",
+              "[gpu][shader][hlsl][trim]") {
+  Fixture fixture;
+  fixture.elements = {{ShaderUsage::kPosition, 0, 1}, {ShaderUsage::kTexCoord, 1, 2}};
+  VtxFetchFields full;
+  full.source = 1;
+  full.destination = 2;
+  full.predicated = true;
+  full.predicate_condition = true;
+  VtxFetchFields mini;
+  mini.destination = 3;
+  mini.mini = true;
+  Alu read = VectorOp(AluVectorOpcode::kAdd, kExportPosition);
+  read.export_data = true;
+  read.src1_register = 3;
+  read.src2_register = 3;
+  Program program;
+  program.Add(Exec(0, 3, Sequence({true, true, false}), true));
+  program.AddBody(full);
+  program.AddBody(mini);
+  program.AddBody(read);
+  const Emitted emitted = EmitTrimmed(program, fixture);
+  REQUIRE(emitted.ok);
+  CHECK(emitted.vertex_buffer_inputs == 1u << 8);
+  CHECK_LACKS(emitted.text, "rexVertexBufferElement1");
+  CHECK(InOrder(emitted.text, {"if (p0)", "{", "vertexIndex1 = rexVertexIndex(r1.x);", "}"}));
+  CHECK_HAS(emitted.text, "rexVertexBufferElement2(vertexIndex1)");
+}
+
+REX_TEST_CASE("A vertex fetch in a loop that writes r0.x reads the vertex buffer",
+              "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.ints = {{8992 + 7 * 4, {0x00030204}}};
+  fixture.elements = {{ShaderUsage::kPosition, 0, 2}};
+  VtxFetchFields fetch;
+  fetch.destination = 2;
+  const Alu write = VectorOp(AluVectorOpcode::kAdd, 0, 0b0001);
+  Alu other = VectorOp(AluVectorOpcode::kAdd, kExportPosition);
+  other.export_data = true;
+  other.src1_register = 2;
+  other.src2_register = 2;
+
+  Program looped;
+  looped.Add(LoopStart(7, 3));
+  looped.Add(Exec(0, 2, Sequence({true, false})));
+  looped.Add(LoopEnd(7, 1));
+  looped.Add(Exec(2, 1, Sequence({false}), true));
+  looped.AddBody(fetch);
+  looped.AddBody(write);
+  looped.AddBody(other);
+  for (const bool trim : {true, false}) {
+    CAPTURE(trim);
+    const Emitted emitted = trim ? EmitTrimmed(looped, fixture) : Emit(looped, fixture);
+    REQUIRE(emitted.ok);
+    CHECK(emitted.vertex_buffer_inputs == kPositionBit);
+    CHECK_HAS(emitted.text, "vertexIndex2 = rexVertexIndex(r0.x);");
+    CHECK_LACKS(emitted.text, "iPosition0");
+  }
+
+  Program after;
+  after.Add(LoopStart(7, 3));
+  after.Add(Exec(0, 2, Sequence({true, false})));
+  after.Add(LoopEnd(7, 1));
+  after.Add(Exec(2, 1, Sequence({false}), true));
+  after.AddBody(fetch);
+  after.AddBody(other);
+  after.AddBody(write);
+  const Emitted unchanged = Emit(after, fixture);
+  REQUIRE(unchanged.ok);
+  CHECK(unchanged.vertex_buffer_inputs == 0);
+
+  Program before;
+  before.Add(Exec(0, 1, Sequence({true})));
+  before.Add(LoopStart(7, 4));
+  before.Add(Exec(1, 1, Sequence({false})));
+  before.Add(LoopEnd(7, 2));
+  before.Add(Exec(2, 1, Sequence({false}), true));
+  before.AddBody(fetch);
+  before.AddBody(write);
+  before.AddBody(other);
+  fixture.elements = {{ShaderUsage::kPosition, 0, 3}};
+  const Emitted first = Emit(before, fixture);
+  REQUIRE(first.ok);
+  CHECK(first.vertex_buffer_inputs == 0);
+}
+
+REX_TEST_CASE("A layout without the vertex element rows refuses a vertex buffer fetch",
+              "[gpu][shader][hlsl]") {
+  ShaderBindingLayout layout = MakeTestLayout();
+  std::erase_if(layout.shared_constants, [](const rex::xenos::SharedConstant& constant) {
+    return constant.name == rex::xenos::kVertexElementsName;
+  });
+  VtxFetchFields fetch;
+  fetch.source = 1;
+  fetch.destination = 2;
+  const Emitted refused = Emit(OneFetch(fetch), PositionFixture(), layout);
+  CHECK_FALSE(refused.ok);
+  CHECK(refused.error == "the layout has no shared constant g_VertexElements");
+  fetch.source = 0;
+  CHECK(Emit(OneFetch(fetch), PositionFixture(), layout).ok);
+}
+
+REX_TEST_CASE("A vertex buffer fetch at a location without a row is refused",
+              "[gpu][shader][hlsl]") {
+  struct Case {
+    u32 rows;
+    u32 location;
+    u32 named_rows;
+  };
+  const Case cases[] = {{16, 16, 16}, {4, 9, 4}, {40, 32, 32}};
+  for (const Case& test : cases) {
+    CAPTURE(test.rows, test.location);
+    ShaderBindingLayout layout = MakeTestLayout();
+    for (rex::xenos::SharedConstant& constant : layout.shared_constants) {
+      if (constant.name == rex::xenos::kVertexElementsName) {
+        constant.count = test.rows;
+      }
+    }
+    for (rex::xenos::VertexInputBinding& input : layout.vertex_inputs) {
+      if (input.usage == ShaderUsage::kPosition && input.usage_index == 0) {
+        input.location = test.location;
+      }
+    }
+    VtxFetchFields fetch;
+    fetch.source = 1;
+    fetch.destination = 2;
+    const Emitted refused = Emit(OneFetch(fetch), PositionFixture(), layout);
+    CHECK_FALSE(refused.ok);
+    CHECK(refused.error ==
+          std::format("the vertex input Position0 at location {} is past the {} rows of "
+                      "g_VertexElements",
+                      test.location, test.named_rows));
+  }
 }
 
 REX_TEST_CASE("A mini fetch after a write to r0.x reads at the index of its full fetch",
@@ -952,50 +1261,6 @@ REX_TEST_CASE("A mini fetch after a write to r0.x reads at the index of its full
   const Emitted emitted = Emit(program, fixture);
   REQUIRE(emitted.ok);
   CHECK_HAS(emitted.text, "r2.xyzw = iTexCoord1;");
-}
-
-REX_TEST_CASE("A vertex fetch in a loop that writes r0.x is refused", "[gpu][shader][hlsl]") {
-  Fixture fixture;
-  fixture.ints = {{8992 + 7 * 4, {0x00030204}}};
-  fixture.elements = {{ShaderUsage::kPosition, 0, 2}};
-  VtxFetchFields fetch;
-  fetch.destination = 2;
-  const Alu write = VectorOp(AluVectorOpcode::kAdd, 0, 0b0001);
-  const Alu other = VectorOp(AluVectorOpcode::kAdd, 3);
-
-  Program looped;
-  looped.Add(LoopStart(7, 3));
-  looped.Add(Exec(0, 2, Sequence({true, false})));
-  looped.Add(LoopEnd(7, 1));
-  looped.Add(Exec(2, 1, Sequence({false}), true));
-  looped.AddBody(fetch);
-  looped.AddBody(write);
-  looped.AddBody(other);
-  const Emitted refused = Emit(looped, fixture);
-  CHECK_FALSE(refused.ok);
-  CHECK(refused.error == "a vertex fetch in a loop that writes r0.x");
-
-  Program after;
-  after.Add(LoopStart(7, 3));
-  after.Add(Exec(0, 2, Sequence({true, false})));
-  after.Add(LoopEnd(7, 1));
-  after.Add(Exec(2, 1, Sequence({false}), true));
-  after.AddBody(fetch);
-  after.AddBody(other);
-  after.AddBody(write);
-  CHECK(Emit(after, fixture).ok);
-
-  Program before;
-  before.Add(Exec(0, 1, Sequence({true})));
-  before.Add(LoopStart(7, 4));
-  before.Add(Exec(1, 1, Sequence({false})));
-  before.Add(LoopEnd(7, 2));
-  before.Add(Exec(2, 1, Sequence({false}), true));
-  before.AddBody(fetch);
-  before.AddBody(write);
-  before.AddBody(other);
-  fixture.elements = {{ShaderUsage::kPosition, 0, 3}};
-  CHECK(Emit(before, fixture).ok);
 }
 
 REX_TEST_CASE("A bound vertex fetch that differs from its layout entry is refused",

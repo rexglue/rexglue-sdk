@@ -842,7 +842,8 @@ REX_TEST_CASE("Constant names that the emitted code or HLSL holds take the regis
   vector.src1_register = 9;
   vector.src1_temp = false;
   for (const char* name : {"c4", "r0", "float4", "register", "saturate", "oTexCoord1", "rexMul",
-                           "element2", "g_PushConstants", "x", "xyz", "value", "textureIndex"}) {
+                           "element2", "g_PushConstants", "x", "xyz", "value", "textureIndex",
+                           "vertexIndex3", "g_VertexElements", "row"}) {
     CAPTURE(name);
     Fixture fixture;
     fixture.constants = {{name, ConstantRegisterSet::kFloat, 9, 1}};

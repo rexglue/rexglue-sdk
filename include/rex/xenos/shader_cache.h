@@ -27,7 +27,7 @@ namespace rex::xenos {
  * builds the cache again when the stamp holds another number. The generated cache source asserts
  * that it was written for this number.
  */
-inline constexpr u32 kShaderCacheFormat = 4;
+inline constexpr u32 kShaderCacheFormat = 5;
 
 /** One shader of a ShaderCache. An object that was not built for a target has size 0. */
 struct ShaderCacheEntry {
@@ -43,6 +43,11 @@ struct ShaderCacheEntry {
   u32 spirv_offset = 0;
   /** The size of the decoded SPIR-V object. */
   u32 spirv_size = 0;
+  /**
+   * The locations of the vertex inputs the shader reads from their buffers, bit n for location n.
+   * The host sets a row of `g_VertexElements` for each.
+   */
+  u32 vertex_buffer_inputs = 0;
 };
 
 /**

@@ -155,7 +155,7 @@ inline std::string TranslateHLSL(const shader_test::Program& program, shader_tes
   if (!text) {
     FAIL("the HLSL translator refused the shader, " << text.error().message);
   }
-  return *text;
+  return std::move(text->text);
 }
 
 /**

@@ -73,7 +73,8 @@ constexpr auto kDeclaredNames = std::to_array<std::string_view>({
     "sk", "sp", "sq", "sr", "st", "ps", "p0", "a0", "pc", "count", "breakLoop", "loopConstant",
     "loopAddress", "loopCount", "pixelKilled", "fetchLOD", "fetchCoord", "fetchX", "fetchY",
     "fetchZ", "fetchW", "fetchGradients", "iPos", "iFace", "iVertexIndex", "oPos", "oDepth",
-    "oPointSize", "size", kConstantFile, kVertexConstant0, "g_PushConstants", "abs", "any",
+    "oPointSize", "size", kConstantFile, kVertexConstant0, "g_PushConstants", "g_VertexElements",
+    "g_VertexBufferDescriptorHeap", "abs", "any",
     "asfloat", "asuint", "cube", "exp2", "firstbithigh", "floor", "frac", "getGradients",
     "isfinite", "log2", "max", "min", "saturate", "select", "sqrt", "trunc"});
 // clang-format on
@@ -88,12 +89,14 @@ constexpr auto kFunctionNames = std::to_array<std::string_view>({
     "word1", "word2", "word3", "word4", "word5", "texCoordX", "texCoordY", "unnormalized",
     "offsetX", "offsetY", "magFilter", "minFilter", "mipFilter", "anisoFilter", "computedLOD",
     "usesQuadGradients", "pixelX", "pixelY", "gradientHX", "gradientHY", "gradientVX",
-    "gradientVY", "usesRegisterLOD", "registerLOD", "instructionBias"});
+    "gradientVY", "usesRegisterLOD", "registerLOD", "instructionBias", "row", "offset", "last",
+    "base"});
 // clang-format on
 
 /** The starts of the names that the emitted code declares or calls with a number after them. */
-constexpr auto kNumberedNames = std::to_array<std::string_view>(
-    {"r", "c", "i", "element", "compareUV", "loopBase", "loopAddress", "loopIndex", "oC"});
+constexpr auto kNumberedNames =
+    std::to_array<std::string_view>({"r", "c", "i", "element", "vertexIndex", "compareUV",
+                                     "loopBase", "loopAddress", "loopIndex", "oC"});
 
 /** The starts of the names of the variables and the functions of the shader header. */
 constexpr auto kDeclaredPrefixes =
@@ -235,8 +238,13 @@ std::string MakeDeclarationPrecise(const std::string& text) {
 
 HLSLShaderTranslator::HLSLShaderTranslator(const xenos::ShaderContainer& container,
                                            const xenos::ShaderBindingLayout& layout,
-                                           const Usage* hints, bool omits_late_kills)
-    : container_(container), layout_(layout), hints_(hints), omits_late_kills_(omits_late_kills) {
+                                           const Usage* hints, bool omits_late_kills,
+                                           std::set<u32> looped_fetches)
+    : container_(container),
+      layout_(layout),
+      looped_fetches_(std::move(looped_fetches)),
+      hints_(hints),
+      omits_late_kills_(omits_late_kills) {
   SetLogErrors(false);
   report_.compare_fetch.assign(layout.compare_fetch.size(), 0);
   report_.compare_fetch_skipped.assign(layout.compare_fetch.size(), 0);
@@ -252,12 +260,14 @@ HLSLShaderTranslator::HLSLShaderTranslator(const xenos::ShaderContainer& contain
   }
 }
 
-Result<std::string> HLSLShaderTranslator::Translate(const xenos::ShaderContainer& container,
-                                                    const xenos::ShaderBindingLayout& layout,
-                                                    RuleReport* report) {
+Result<HLSLShaderTranslator::HLSLSource> HLSLShaderTranslator::Translate(
+    const xenos::ShaderContainer& container, const xenos::ShaderBindingLayout& layout,
+    RuleReport* report) {
   const auto microcode = container.GetMicrocode();
+  std::set<u32> looped_fetches;
+  std::set<u32> found_looped_fetches;
   const auto run = [&](const Usage* hints, bool omits_late_kills,
-                       Usage* collected) -> Result<std::string> {
+                       Usage* collected) -> Result<HLSLSource> {
     Shader shader(container.GetType() == ShaderContainerType::kVertex ? xenos::ShaderType::kVertex
                                                                       : xenos::ShaderType::kPixel,
                   container.GetHash(), microcode.data(), microcode.size());
@@ -265,7 +275,7 @@ Result<std::string> HLSLShaderTranslator::Translate(const xenos::ShaderContainer
     shader.AnalyzeUcode(disassembly_buffer, std::string(), false);
 
     Shader::Translation* translation = shader.GetOrCreateTranslation(0);
-    HLSLShaderTranslator translator(container, layout, hints, omits_late_kills);
+    HLSLShaderTranslator translator(container, layout, hints, omits_late_kills, looped_fetches);
     if (!translator.TranslateAnalyzedShader(*translation)) {
       std::string message = "the shader cannot be translated";
       for (const Shader::Error& error : translation->GetErrors()) {
@@ -274,14 +284,14 @@ Result<std::string> HLSLShaderTranslator::Translate(const xenos::ShaderContainer
           break;
         }
       }
-      return Err<std::string>(ErrorCategory::kNotImplemented, message);
+      return Err<HLSLSource>(ErrorCategory::kNotImplemented, message);
     }
     if (translator.refused_) {
-      return Err<std::string>(ErrorCategory::kNotImplemented, translator.refusal_);
+      return Err<HLSLSource>(ErrorCategory::kNotImplemented, translator.refusal_);
     }
     if (const std::string_view missing = translator.GetMissingSharedConstant(); !missing.empty()) {
-      return Err<std::string>(ErrorCategory::kNotImplemented,
-                              std::format("the layout has no shared constant {}", missing));
+      return Err<HLSLSource>(ErrorCategory::kNotImplemented,
+                             std::format("the layout has no shared constant {}", missing));
     }
     if (collected) {
       *collected = translator.usage_;
@@ -289,13 +299,19 @@ Result<std::string> HLSLShaderTranslator::Translate(const xenos::ShaderContainer
     if (report) {
       *report = translator.report_;
     }
+    found_looped_fetches = std::move(translator.found_looped_fetches_);
     const std::vector<u8>& bytes = translation->GetTranslatedBinary();
-    return std::string(bytes.begin(), bytes.end());
+    return HLSLSource{std::string(bytes.begin(), bytes.end()), translator.vertex_buffer_inputs_};
   };
 
-  // The first translation finds what the shader reads and in which order it writes its color.
+  // The first translation finds what the shader reads, in which order it writes its color and
+  // which vertex fetches a loop gives another index.
   Usage hints;
-  Result<std::string> result = run(nullptr, false, &hints);
+  Result<HLSLSource> result = run(nullptr, false, &hints);
+  if (result && !found_looped_fetches.empty()) {
+    looped_fetches = found_looped_fetches;
+    result = run(nullptr, false, &hints);
+  }
   if (!result) {
     return result;
   }
@@ -917,7 +933,7 @@ void HLSLShaderTranslator::StartTranslation() {
 }
 
 std::vector<u8> HLSLShaderTranslator::CompleteTranslation() {
-  CheckVertexFetchLoops();
+  FindLoopedVertexFetches();
   StructurePlan plan;
   if (Structure(plan)) {
     body_ = RenderStructured(plan);
@@ -1098,6 +1114,7 @@ std::string HLSLShaderTranslator::BuildFile() {
   }
   add("#endif");
   add("");
+  out += vertex_buffer_functions_;
   out += vertex_functions_;
   if (!class_functions_.empty()) {
     add("#ifdef REX_TEXTURE_CLASSES");
@@ -1334,6 +1351,9 @@ std::string HLSLShaderTranslator::BuildFile() {
     } else {
       add(std::format("\t{}float4 r{} = 0.0;", precise, i));
     }
+  }
+  for (const u32 address : vertex_index_locals_) {
+    add(std::format("\tuint vertexIndex{} = 0u;", address));
   }
   if (DeclaresVertexIndex()) {
     add(std::format("\tr0.x = (float)min(max((uint)((int)iVertexIndex + {}) & 0x{:08X}u, {}), {});",

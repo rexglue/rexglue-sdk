@@ -14,9 +14,11 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <compare>
 #include <cstring>
 #include <format>
+#include <limits>
 #include <map>
 #include <set>
 #include <span>
@@ -192,7 +194,12 @@ struct FetchRecord {
  */
 class VertexFetchRunner {
  public:
-  VertexFetchRunner() : layout_(MakeLayout()), device_(layout_), compiler_(layout_) {}
+  /**
+   * @param from_buffer The fetches take their index from a copy of r0.x, so the shader reads the
+   *     elements from vertex buffers in place of the host inputs.
+   */
+  explicit VertexFetchRunner(bool from_buffer = false)
+      : from_buffer_(from_buffer), layout_(MakeLayout()), device_(layout_), compiler_(layout_) {}
 
   /**
    * Runs every record and compares the components of its mask with the console words.
@@ -201,6 +208,19 @@ class VertexFetchRunner {
    * @return The matched and the total records.
    */
   Score ScoreRecords(std::span<const FetchRecord> records) {
+    const std::vector<Bits4> outputs = RunRecords(records);
+    Score score;
+    for (size_t i = 0; i < records.size(); ++i) {
+      AddRecord(records[i], outputs[i], score);
+    }
+    return score;
+  }
+
+  /**
+   * @param records The vertices, in any order of fetches.
+   * @return The destination register of each record after its fetch.
+   */
+  std::vector<Bits4> RunRecords(std::span<const FetchRecord> records) {
     std::map<VertexFetch, std::map<Bits4, std::vector<size_t>>> by_fetch;
     for (size_t i = 0; i < records.size(); ++i) {
       by_fetch[records[i].fetch][records[i].preload].push_back(i);
@@ -210,125 +230,12 @@ class VertexFetchRunner {
     for (const auto& [fetch, by_preload] : by_fetch) {
       groups.push_back({fetch, {by_preload.begin(), by_preload.end()}});
     }
-    Score score;
+    std::vector<Bits4> outputs(records.size());
     for (size_t first = 0; first < groups.size(); first += kFetchCount) {
       const size_t count = std::min(kFetchCount, groups.size() - first);
-      RunGroups(records, std::span<const FetchGroup>(groups).subspan(first, count), score);
+      RunGroups(records, std::span<const FetchGroup>(groups).subspan(first, count), outputs);
     }
-    return score;
-  }
-
- private:
-  /** The fetches of one shader. */
-  static constexpr size_t kFetchCount = 8;
-
-  /** The records of one fetch. */
-  struct FetchGroup {
-    VertexFetch fetch;
-    /** The register before the fetch and the indexes of the records with it, one draw for each. */
-    std::vector<std::pair<Bits4, std::vector<size_t>>> draws;
-  };
-
-  /** Compiles a shader with one fetch for each group. */
-  std::vector<u8> CompileFetches(std::span<const FetchGroup> groups) {
-    constexpr u32 kExecSize = 4;
-    const u32 count = static_cast<u32>(groups.size());
-    const u32 instruction_count = 3 * count;
-    const u32 exec_count = (instruction_count + kExecSize - 1) / kExecSize;
-    // Two control flow instructions have the size of one instruction of the body.
-    const u32 body_address = (exec_count + 1) / 2;
-    shader_test::Fixture fixture;
-    Program program;
-    layout_.vertex_inputs.clear();
-    for (u32 i = 0; i < count; ++i) {
-      program.AddBody(MakeMove(1 + i, false, i, false));
-    }
-    for (u32 i = 0; i < count; ++i) {
-      const VertexFetch& fetch = groups[i].fetch;
-      layout_.vertex_inputs.push_back(MakeLayoutEntry(fetch, static_cast<u8>(i)));
-      fixture.elements.push_back(
-          {ShaderUsage::kPosition, static_cast<u8>(i), static_cast<u16>(body_address + count + i)});
-      fixture.interpolators.push_back(
-          {ShaderUsage::kTexCoord, static_cast<u8>(i), static_cast<u8>(i)});
-      VtxFetchFields fields;
-      fields.destination = 1 + i;
-      fields.format = fetch.format_number;
-      fields.is_signed = fetch.is_signed;
-      fields.is_integer = fetch.is_integer;
-      fields.exp_adjust = fetch.exp_adjust;
-      fields.signed_rf_mode = fetch.signed_rf_mode;
-      fields.destination_swizzle = fetch.destination_swizzle;
-      program.AddBody(fields);
-    }
-    for (u32 i = 0; i < count; ++i) {
-      program.AddBody(MakeMove(i, true, 1 + i, true));
-    }
-    for (u32 first = 0; first < instruction_count; first += kExecSize) {
-      const u32 size = std::min(kExecSize, instruction_count - first);
-      u32 sequence = 0;
-      for (u32 i = 0; i < size; ++i) {
-        const bool is_fetch = first + i >= count && first + i < 2 * count;
-        sequence |= static_cast<u32>(is_fetch) << (2 * i);
-      }
-      program.Add(shader_test::Exec(first, size, sequence, first + size == instruction_count));
-    }
-    return compiler_.Compile(rex::test::TranslateHLSL(program, fixture, layout_),
-                             rex::xenos::ShaderContainerType::kVertex);
-  }
-
-  /** Runs the fetches of up to kFetchCount groups and scores their records. */
-  void RunGroups(std::span<const FetchRecord> records, std::span<const FetchGroup> groups,
-                 Score& score) {
-    const std::vector<u8> shader = CompileFetches(groups);
-    rex::test::HLSLSharedConstants shared(layout_);
-    shared.Set("g_AlphaTestFunction", u32{7});
-    shared.Set("g_VertexIndexMax", u32{0xFFFFFF});
-    rex::test::HLSLRun run;
-    run.vertex_shader = shader;
-    size_t draw_count = 0;
-    for (const FetchGroup& group : groups) {
-      draw_count = std::max(draw_count, group.draws.size());
-    }
-    u32 vertex_count = 0;
-    for (size_t i = 0; i < draw_count; ++i) {
-      rex::test::HLSLDraw& draw = run.draws.emplace_back();
-      draw.shared_constants = shared.GetBytes();
-      draw.first_vertex = vertex_count;
-      size_t size = 0;
-      for (const FetchGroup& group : groups) {
-        const bool has_draw = i < group.draws.size();
-        draw.vertex_constants.push_back(FromBits(has_draw ? group.draws[i].first : Bits4{}));
-        size = std::max(size, has_draw ? group.draws[i].second.size() : 0);
-      }
-      draw.vertex_count = static_cast<u32>(size);
-      vertex_count += draw.vertex_count;
-    }
-    // A fetch with fewer records than another one reads zeros in the rest of the vertices.
-    for (size_t i = 0; i < groups.size(); ++i) {
-      rex::test::HLSLVertexInput& input = run.vertex_inputs.emplace_back();
-      input.usage = ShaderUsage::kPosition;
-      input.usage_index = static_cast<u8>(i);
-      input.stride = 4 * GetElementDwordCount(groups[i].fetch.format);
-      input.bytes.resize(size_t{input.stride} * vertex_count);
-      for (size_t j = 0; j < groups[i].draws.size(); ++j) {
-        size_t vertex = run.draws[j].first_vertex;
-        for (const size_t index : groups[i].draws[j].second) {
-          std::memcpy(input.bytes.data() + size_t{input.stride} * vertex++,
-                      records[index].element.data(), input.stride);
-        }
-      }
-    }
-    const std::vector<std::vector<Float4>> vertices = device_.RunVertices(run);
-    REQUIRE(vertices.size() == vertex_count);
-    for (size_t i = 0; i < groups.size(); ++i) {
-      for (size_t j = 0; j < groups[i].draws.size(); ++j) {
-        size_t vertex = run.draws[j].first_vertex;
-        for (const size_t index : groups[i].draws[j].second) {
-          // Entry 0 of a captured vertex is the position.
-          AddRecord(records[index], GetBits(vertices[vertex++][1 + i]), score);
-        }
-      }
-    }
+    return outputs;
   }
 
   /** Compares the components of the mask of a record with the console words. */
@@ -353,6 +260,138 @@ class VertexFetchRunner {
             output[0], output[1], output[2], output[3]));
   }
 
+ private:
+  /** The fetches of one shader. */
+  static constexpr size_t kFetchCount = 8;
+  /** The register that holds the copy of r0.x for fetches from vertex buffers. */
+  static constexpr u32 kIndexRegister = 1 + kFetchCount;
+
+  /** The records of one fetch. */
+  struct FetchGroup {
+    VertexFetch fetch;
+    /** The register before the fetch and the indexes of the records with it, one draw for each. */
+    std::vector<std::pair<Bits4, std::vector<size_t>>> draws;
+  };
+
+  /** Compiles a shader with one fetch for each group. */
+  std::vector<u8> CompileFetches(std::span<const FetchGroup> groups) {
+    constexpr u32 kExecSize = 4;
+    const u32 count = static_cast<u32>(groups.size());
+    const u32 index_moves = from_buffer_ ? 1 : 0;
+    const u32 instruction_count = 3 * count + index_moves;
+    const u32 exec_count = (instruction_count + kExecSize - 1) / kExecSize;
+    // Two control flow instructions have the size of one instruction of the body.
+    const u32 body_address = (exec_count + 1) / 2;
+    shader_test::Fixture fixture;
+    Program program;
+    layout_.vertex_inputs.clear();
+    for (u32 i = 0; i < count; ++i) {
+      program.AddBody(MakeMove(1 + i, false, i, false));
+    }
+    if (from_buffer_) {
+      program.AddBody(MakeMove(kIndexRegister, false, 0, true));
+    }
+    for (u32 i = 0; i < count; ++i) {
+      const VertexFetch& fetch = groups[i].fetch;
+      layout_.vertex_inputs.push_back(MakeLayoutEntry(fetch, static_cast<u8>(i)));
+      fixture.elements.push_back({ShaderUsage::kPosition, static_cast<u8>(i),
+                                  static_cast<u16>(body_address + count + index_moves + i)});
+      fixture.interpolators.push_back(
+          {ShaderUsage::kTexCoord, static_cast<u8>(i), static_cast<u8>(i)});
+      VtxFetchFields fields;
+      fields.source = from_buffer_ ? kIndexRegister : 0;
+      fields.destination = 1 + i;
+      fields.format = fetch.format_number;
+      fields.is_signed = fetch.is_signed;
+      fields.is_integer = fetch.is_integer;
+      fields.exp_adjust = fetch.exp_adjust;
+      fields.signed_rf_mode = fetch.signed_rf_mode;
+      fields.destination_swizzle = fetch.destination_swizzle;
+      program.AddBody(fields);
+    }
+    for (u32 i = 0; i < count; ++i) {
+      program.AddBody(MakeMove(i, true, 1 + i, true));
+    }
+    for (u32 first = 0; first < instruction_count; first += kExecSize) {
+      const u32 size = std::min(kExecSize, instruction_count - first);
+      u32 sequence = 0;
+      for (u32 i = 0; i < size; ++i) {
+        const bool is_fetch =
+            first + i >= count + index_moves && first + i < 2 * count + index_moves;
+        sequence |= static_cast<u32>(is_fetch) << (2 * i);
+      }
+      program.Add(shader_test::Exec(first, size, sequence, first + size == instruction_count));
+    }
+    return compiler_.Compile(rex::test::TranslateHLSL(program, fixture, layout_),
+                             rex::xenos::ShaderContainerType::kVertex);
+  }
+
+  /** Runs the fetches of up to kFetchCount groups and stores the outputs of their records. */
+  void RunGroups(std::span<const FetchRecord> records, std::span<const FetchGroup> groups,
+                 std::vector<Bits4>& outputs) {
+    const std::vector<u8> shader = CompileFetches(groups);
+    rex::test::HLSLSharedConstants shared(layout_);
+    shared.Set("g_AlphaTestFunction", u32{7});
+    shared.Set("g_VertexIndexMax", u32{0xFFFFFF});
+    rex::test::HLSLRun run;
+    run.vertex_shader = shader;
+    size_t draw_count = 0;
+    for (const FetchGroup& group : groups) {
+      draw_count = std::max(draw_count, group.draws.size());
+    }
+    u32 vertex_count = 0;
+    for (size_t i = 0; i < draw_count; ++i) {
+      rex::test::HLSLDraw& draw = run.draws.emplace_back();
+      shared.Set("g_VertexIndexOffset", static_cast<i32>(from_buffer_ ? vertex_count : 0));
+      draw.shared_constants = shared.GetBytes();
+      draw.first_vertex = vertex_count;
+      size_t size = 0;
+      for (const FetchGroup& group : groups) {
+        const bool has_draw = i < group.draws.size();
+        draw.vertex_constants.push_back(FromBits(has_draw ? group.draws[i].first : Bits4{}));
+        size = std::max(size, has_draw ? group.draws[i].second.size() : 0);
+      }
+      draw.vertex_count = static_cast<u32>(size);
+      vertex_count += draw.vertex_count;
+    }
+    // A fetch with fewer records than another one reads zeros in the rest of the vertices.
+    for (size_t i = 0; i < groups.size(); ++i) {
+      rex::test::HLSLVertexInput input;
+      input.usage = ShaderUsage::kPosition;
+      input.usage_index = static_cast<u8>(i);
+      input.stride = 4 * GetElementDwordCount(groups[i].fetch.format);
+      input.bytes.resize(size_t{input.stride} * vertex_count);
+      for (size_t j = 0; j < groups[i].draws.size(); ++j) {
+        size_t vertex = run.draws[j].first_vertex;
+        for (const size_t index : groups[i].draws[j].second) {
+          std::memcpy(input.bytes.data() + size_t{input.stride} * vertex++,
+                      records[index].element.data(), input.stride);
+        }
+      }
+      if (from_buffer_) {
+        rex::test::HLSLVertexBuffer& buffer = run.vertex_buffers.emplace_back();
+        buffer.location = static_cast<u32>(i);
+        buffer.words.resize(input.bytes.size() / 4);
+        std::memcpy(buffer.words.data(), input.bytes.data(), input.bytes.size());
+        buffer.fetch_word = static_cast<u32>(buffer.words.size()) << 2;
+        buffer.element = input.stride / 4;
+      } else {
+        run.vertex_inputs.push_back(std::move(input));
+      }
+    }
+    const std::vector<std::vector<Float4>> vertices = device_.RunVertices(run);
+    REQUIRE(vertices.size() == vertex_count);
+    for (size_t i = 0; i < groups.size(); ++i) {
+      for (size_t j = 0; j < groups[i].draws.size(); ++j) {
+        size_t vertex = run.draws[j].first_vertex;
+        for (const size_t index : groups[i].draws[j].second) {
+          // Entry 0 of a captured vertex is the position.
+          outputs[index] = GetBits(vertices[vertex++][1 + i]);
+        }
+      }
+    }
+  }
+
   /** @return The reference layout with the bit keeping moves of the console arithmetic. */
   static rex::xenos::ShaderBindingLayout MakeLayout() {
     rex::xenos::ShaderBindingLayout layout = shader_test::MakeTestLayout();
@@ -364,6 +403,7 @@ class VertexFetchRunner {
     return layout;
   }
 
+  bool from_buffer_ = false;
   rex::xenos::ShaderBindingLayout layout_;
   rex::test::HLSLDevice device_;
   rex::test::HLSLCompiler compiler_;
@@ -932,5 +972,298 @@ REX_TEST_CASE("An emitted vertex shader that writes no point size exports the de
   for (size_t i = 0; i < draws.size(); ++i) {
     CAPTURE(i);
     CHECK(eighths[i] == draws[i].default_size);
+  }
+}
+
+namespace {
+
+/** The bit of the second word of a vertex fetch that rounds the index. */
+constexpr u32 kIndexRoundedBit = 1u << 15;
+
+/** The bit of dword 1 of a vertex fetch constant that makes a read past the size give 0. */
+constexpr u32 kOutsideReadsZeroBit = 1u << 26;
+
+/** The bit of dword 1 of a vertex fetch constant that turns the size check of the console off. */
+constexpr u32 kSizeIgnoredBit = 1u << 30;
+
+/** The address and bounds rules of a vertex fetch that reads a buffer. */
+struct FetchAddress {
+  u32 stride = 0;
+  u32 element = 0;
+  u32 size = 0;
+  bool outside_reads_zero = false;
+
+  /**
+   * @param words The dwords of the buffer from vertex 0.
+   * @param index The value of the index operand.
+   * @param rounded The fetch rounds the index.
+   * @param dword The dword of the element.
+   * @return The dword the fetch reads.
+   */
+  u32 Read(std::span<const u32> words, f32 index, bool rounded, u32 dword) const {
+    const f32 floored = std::floor(index + (rounded ? 0.5f : 0.0f));
+    const u32 vertex = floored > 0.0f ? static_cast<u32>(floored) : 0;
+    u32 offset = vertex * stride + element + dword;
+    const u32 last = std::max(size, u32{1}) - 1;
+    if (offset > last) {
+      if (!size || outside_reads_zero) {
+        return 0;
+      }
+      offset = last;
+    }
+    return words[offset];
+  }
+};
+
+/** @return `count` words that are distinct normal floats. */
+std::vector<u32> MakeBufferWords(u32 count) {
+  std::vector<u32> words(count);
+  for (u32 i = 0; i < count; ++i) {
+    words[i] = std::bit_cast<u32>(static_cast<f32>(i + 1));
+  }
+  return words;
+}
+
+}  // namespace
+
+REX_TEST_CASE("A vertex buffer fetch of every format gives the bits of the host input",
+              "[gpu][hlsl][dxc]") {
+  constexpr VertexFormat kFormats[] = {
+      VertexFormat::k_8_8_8_8,
+      VertexFormat::k_2_10_10_10,
+      VertexFormat::k_10_11_11,
+      VertexFormat::k_11_11_10,
+      VertexFormat::k_16_16,
+      VertexFormat::k_16_16_16_16,
+      VertexFormat::k_16_16_FLOAT,
+      VertexFormat::k_16_16_16_16_FLOAT,
+      VertexFormat::k_32,
+      VertexFormat::k_32_32,
+      VertexFormat::k_32_32_32_32,
+      VertexFormat::k_32_FLOAT,
+      VertexFormat::k_32_32_FLOAT,
+      VertexFormat::k_32_32_32_FLOAT,
+      VertexFormat::k_32_32_32_32_FLOAT,
+  };
+  const std::vector<Bits4> patterns = rex::test::MakeBitPatternRecords();
+  std::vector<FetchRecord> records;
+  for (const VertexFormat format : kFormats) {
+    VertexInputBinding entry;
+    entry.format = format;
+    const bool is_float =
+        rex::xenos::GetVertexInputClass(entry) == rex::xenos::VertexInputClass::kFloat;
+    for (u32 flags = 0; flags < (is_float ? 1u : 4u); ++flags) {
+      const VertexFetch fetch =
+          MakeNamedFetch(static_cast<u32>(format), (flags & 1) != 0, (flags & 2) != 0);
+      for (const Bits4& pattern : patterns) {
+        FetchRecord& record = records.emplace_back();
+        record.fetch = fetch;
+        record.element = pattern;
+      }
+    }
+  }
+  VertexFetchRunner inputs;
+  VertexFetchRunner buffers(true);
+  const std::vector<Bits4> expected = inputs.RunRecords(records);
+  const std::vector<Bits4> outputs = buffers.RunRecords(records);
+  Score score;
+  for (size_t i = 0; i < records.size(); ++i) {
+    records[i].expected = expected[i];
+    VertexFetchRunner::AddRecord(records[i], outputs[i], score);
+  }
+  INFO(score.misses);
+  CHECK(score.matched == score.total);
+}
+
+REX_TEST_CASE("A vertex buffer fetch reads at the address and the bounds of the console",
+              "[gpu][hlsl][dxc]") {
+  constexpr f32 kIndices[] = {-3.0f, -0.25f, 0.0f,   0.25f,
+                              0.5f,  0.75f,  1.0f,   1.75f,
+                              2.0f,  3.0f,   100.0f, std::numeric_limits<f32>::quiet_NaN()};
+  constexpr u32 kStride = 3;
+  constexpr u32 kElement = 1;
+
+  VtxFetchFields floored;
+  floored.source = 1;
+  floored.destination = 2;
+  VtxFetchFields rounded = floored;
+  rounded.destination = 3;
+  auto rounded_words = shader_test::Encode(rounded);
+  rounded_words[1] |= kIndexRoundedBit;
+  Program program;
+  program.Add(
+      shader_test::Exec(0, 5, shader_test::Sequence({false, true, true, false, false}), true));
+  program.AddBody(MakeMove(1, false, 0, false));
+  program.AddBody(floored);
+  program.AddBody(rounded_words);
+  program.AddBody(MakeMove(0, true, 2, true));
+  program.AddBody(MakeMove(1, true, 3, true));
+  const rex::xenos::ShaderVertexElement elements[] = {{ShaderUsage::kPosition, 0, 2},
+                                                      {ShaderUsage::kPosition, 1, 3}};
+
+  std::vector<HLSLStageDraw> draws;
+  for (const f32 index : kIndices) {
+    draws.emplace_back().constants = {Float4{index, 0.0f, 0.0f, 0.0f}};
+  }
+
+  struct Case {
+    u32 size;
+    u32 flags;
+    u32 offset;
+  };
+  const Case cases[] = {
+      {8, 0, 0},  {8, 0, 20}, {8, kOutsideReadsZeroBit, 20}, {8, kSizeIgnoredBit, 4},
+      {11, 0, 4}, {0, 0, 4},  {0, kOutsideReadsZeroBit, 4},
+  };
+  HLSLStageRunner runner(true);
+  for (const Case& test : cases) {
+    CAPTURE(test.size, test.flags, test.offset);
+    const std::vector<u32> words = MakeBufferWords(64);
+    std::vector<rex::test::HLSLVertexBuffer> buffers;
+    buffers.reserve(2);
+    for (u32 location = 0; location < 2; ++location) {
+      buffers.push_back({location, words, test.offset, (test.size << 2) | test.flags,
+                         kStride | (kElement << 16)});
+    }
+    runner.SetVertexBuffers(buffers);
+    const auto outputs = runner.RunVertex(program, draws, elements);
+    const FetchAddress address = {kStride, kElement, test.size,
+                                  (test.flags & kOutsideReadsZeroBit) != 0};
+    const std::span<const u32> vertices = std::span<const u32>(words).subspan(test.offset / 4);
+    for (size_t i = 0; i < draws.size(); ++i) {
+      CAPTURE(kIndices[i]);
+      for (u32 dword = 0; dword < 4; ++dword) {
+        CHECK(outputs[i][0][dword] == address.Read(vertices, kIndices[i], false, dword));
+        CHECK(outputs[i][1][dword] == address.Read(vertices, kIndices[i], true, dword));
+      }
+    }
+  }
+}
+
+namespace {
+
+/**
+ * Compiles a vertex program of one fetch element, runs it once with vertex_count vertices and
+ * returns the captured vertices.
+ */
+std::vector<std::vector<Float4>> RunBufferDraw(const Program& program,
+                                               const shader_test::Fixture& fixture,
+                                               const std::vector<Float4>& constants,
+                                               const std::vector<u32>& words, u32 vertex_count) {
+  rex::xenos::ShaderBindingLayout layout = shader_test::MakeTestLayout();
+  layout.interpolators = {{ShaderUsage::kTexCoord, 0, false}, {ShaderUsage::kTexCoord, 1, false}};
+  rex::test::HLSLDevice device(layout);
+  rex::test::HLSLCompiler compiler(layout);
+  const std::vector<u8> shader = compiler.Compile(
+      rex::test::TranslateHLSL(program, fixture, layout), rex::xenos::ShaderContainerType::kVertex);
+  rex::test::HLSLSharedConstants shared(layout);
+  shared.Set("g_VertexIndexMax", u32{0xFFFFFF});
+  rex::test::HLSLRun run;
+  run.vertex_shader = shader;
+  run.vertex_buffers.push_back({0, words, 0, static_cast<u32>(words.size()) << 2, 4});
+  rex::test::HLSLDraw& draw = run.draws.emplace_back();
+  draw.vertex_constants = constants;
+  draw.shared_constants = shared.GetBytes();
+  draw.vertex_count = vertex_count;
+  return device.RunVertices(run);
+}
+
+}  // namespace
+
+REX_TEST_CASE("A quad expansion reads one element of a vertex buffer for four vertices",
+              "[gpu][hlsl][dxc]") {
+  constexpr u32 kQuads = 3;
+  Alu quad;
+  quad.vector_opcode = shader_test::AluVectorOpcode::kMul;
+  quad.vector_dest = 1;
+  quad.vector_mask = 0b1111;
+  quad.src1_register = 0;
+  quad.src2_register = 0;
+  quad.src2_temp = false;
+  Alu whole;
+  whole.vector_opcode = shader_test::AluVectorOpcode::kTrunc;
+  whole.vector_dest = 2;
+  whole.vector_mask = 0b1111;
+  whole.src1_register = 1;
+  Alu corner;
+  corner.vector_opcode = shader_test::AluVectorOpcode::kMad;
+  corner.vector_dest = 3;
+  corner.vector_mask = 0b1111;
+  corner.src1_register = 2;
+  corner.src2_register = 1;
+  corner.src2_temp = false;
+  corner.src3_register = 0;
+  VtxFetchFields fetch;
+  fetch.source = 1;
+  fetch.destination = 4;
+  Program program;
+  program.Add(shader_test::Exec(
+      0, 6, shader_test::Sequence({false, false, false, true, false, false}), true));
+  program.AddBody(quad);
+  program.AddBody(whole);
+  program.AddBody(corner);
+  program.AddBody(fetch);
+  program.AddBody(MakeMove(0, true, 4, true));
+  program.AddBody(MakeMove(1, true, 3, true));
+  shader_test::Fixture fixture;
+  fixture.elements = {{ShaderUsage::kPosition, 0, 4}};
+  fixture.interpolators = {{ShaderUsage::kTexCoord, 0, 0}, {ShaderUsage::kTexCoord, 1, 1}};
+
+  const std::vector<u32> words = MakeBufferWords(4 * kQuads);
+  const std::vector<std::vector<Float4>> vertices =
+      RunBufferDraw(program, fixture, {{0.25f, 0.25f, 0.25f, 0.25f}, {-4.0f, -4.0f, -4.0f, -4.0f}},
+                    words, 4 * kQuads);
+  REQUIRE(vertices.size() == size_t{4} * kQuads);
+  for (u32 i = 0; i < vertices.size(); ++i) {
+    CAPTURE(i);
+    for (u32 component = 0; component < 4; ++component) {
+      CHECK(GetBits(vertices[i][1])[component] == words[4 * (i / 4) + component]);
+    }
+    CHECK(vertices[i][2][0] == static_cast<f32>(i % 4));
+  }
+}
+
+REX_TEST_CASE("A vertex fetch in a loop that adds to r0.x reads the next element each time",
+              "[gpu][hlsl][dxc]") {
+  constexpr u32 kIterations = 3;
+  VtxFetchFields fetch;
+  fetch.destination = 2;
+  Alu sum;
+  sum.vector_opcode = shader_test::AluVectorOpcode::kAdd;
+  sum.vector_dest = 3;
+  sum.vector_mask = 0b1111;
+  sum.src1_register = 3;
+  sum.src2_register = 2;
+  Alu next;
+  next.vector_opcode = shader_test::AluVectorOpcode::kAdd;
+  next.vector_dest = 0;
+  next.vector_mask = 0b0001;
+  next.src1_register = 0;
+  next.src2_register = 0;
+  next.src2_temp = false;
+  Program program;
+  program.Add(shader_test::LoopStart(7, 3));
+  program.Add(shader_test::Exec(0, 3, shader_test::Sequence({true, false, false})));
+  program.Add(shader_test::LoopEnd(7, 1));
+  program.Add(shader_test::Exec(3, 1, shader_test::Sequence({false}), true));
+  program.AddBody(fetch);
+  program.AddBody(sum);
+  program.AddBody(next);
+  program.AddBody(MakeMove(0, true, 3, true));
+  shader_test::Fixture fixture;
+  fixture.ints = {{8992 + 7 * 4, {kIterations}}};
+  fixture.elements = {{ShaderUsage::kPosition, 0, 2}};
+  fixture.interpolators = {{ShaderUsage::kTexCoord, 0, 0}, {ShaderUsage::kTexCoord, 1, 1}};
+
+  const std::vector<u32> words = MakeBufferWords(4 * kIterations);
+  const std::vector<std::vector<Float4>> vertices =
+      RunBufferDraw(program, fixture, {{1.0f, 1.0f, 1.0f, 1.0f}}, words, 1);
+  REQUIRE(vertices.size() == 1);
+  for (u32 component = 0; component < 4; ++component) {
+    f32 expected = 0.0f;
+    for (u32 i = 0; i < kIterations; ++i) {
+      expected += std::bit_cast<f32>(words[4 * i + component]);
+    }
+    CHECK(vertices[0][1][component] == expected);
   }
 }

@@ -341,8 +341,8 @@ void HLSLShaderTranslator::TrackVertexIndexWrite(const InstructionResult& result
   vertex_index_write_nodes_.insert(static_cast<u32>(nodes_.size() - 1));
 }
 
-void HLSLShaderTranslator::CheckVertexFetchLoops() {
-  if (vertex_fetch_nodes_.empty() || vertex_index_write_nodes_.empty()) {
+void HLSLShaderTranslator::FindLoopedVertexFetches() {
+  if (input_fetch_nodes_.empty() || vertex_index_write_nodes_.empty()) {
     return;
   }
   std::vector<std::pair<u32, u32>> ranges;
@@ -364,10 +364,14 @@ void HLSLShaderTranslator::CheckVertexFetchLoops() {
   }
   for (const auto& [first, last] : merged) {
     const auto in_range = [&](u32 node) { return node >= first && node <= last; };
-    if (std::any_of(vertex_fetch_nodes_.begin(), vertex_fetch_nodes_.end(), in_range) &&
-        std::any_of(vertex_index_write_nodes_.begin(), vertex_index_write_nodes_.end(), in_range)) {
-      Refuse("a vertex fetch in a loop that writes r0.x");
-      return;
+    if (!std::any_of(vertex_index_write_nodes_.begin(), vertex_index_write_nodes_.end(),
+                     in_range)) {
+      continue;
+    }
+    for (const auto& [address, node] : input_fetch_nodes_) {
+      if (in_range(node)) {
+        found_looped_fetches_.insert(address);
+      }
     }
   }
 }
@@ -399,6 +403,9 @@ std::string_view HLSLShaderTranslator::GetMissingSharedConstant() const {
   }
   if (uses_exact_textures_ && !layout_.FindSharedConstant(xenos::kExactTextureIndexesName)) {
     return xenos::kExactTextureIndexesName;
+  }
+  if (reads_vertex_buffers_ && !layout_.FindSharedConstant(xenos::kVertexElementsName)) {
+    return xenos::kVertexElementsName;
   }
   return {};
 }

@@ -82,8 +82,9 @@ std::vector<u8> MakeNamedModule(u32 variant, u32 count) {
 }
 
 CompiledShader MakeShader(rex::u64 hash, ShaderContainerType type, std::vector<u8> dxil,
-                          std::vector<u8> spirv) {
+                          std::vector<u8> spirv, u32 vertex_buffer_inputs = 0) {
   CompiledShader shader;
+  shader.vertex_buffer_inputs = vertex_buffer_inputs;
   shader.hash = hash;
   shader.type = type;
   shader.dxil = std::move(dxil);
@@ -96,7 +97,7 @@ std::vector<CompiledShader> MakeShaders() {
       MakeShader(0x30, ShaderContainerType::kPixel, {1, 2, 3, 4, 5, 6},
                  MakeModule(3, {kCapabilityShader})),
       MakeShader(0x10, ShaderContainerType::kVertex, {0xAA, 0xBB, 0xCC, 0xDD},
-                 MakeModule(1, {kCapabilityShader})),
+                 MakeModule(1, {kCapabilityShader}), 0x8001),
       MakeShader(0x20, ShaderContainerType::kPixel, {0x11},
                  MakeModule(2, {kCapabilityShader, kCapabilityGeometry})),
   };
@@ -201,13 +202,13 @@ REX_TEST_CASE("The cache sorts the entries by hash and aligns the decoded object
 
   // The DXIL objects are 4, 1 and 6 bytes in hash order, each starting at a multiple of 4.
   CHECK(Mentions(text, std::format("{{0x0000000000000010, rex::xenos::ShaderType::kVertex, 0, "
-                                   "4, 0, {}}},",
+                                   "4, 0, {}, 32769}},",
                                    module_10)));
   CHECK(Mentions(text, std::format("{{0x0000000000000020, rex::xenos::ShaderType::kPixel, 4, "
-                                   "1, {}, {}}},",
+                                   "1, {}, {}, 0}},",
                                    module_10, module_20)));
   CHECK(Mentions(text, std::format("{{0x0000000000000030, rex::xenos::ShaderType::kPixel, 8, "
-                                   "6, {}, {}}},",
+                                   "6, {}, {}, 0}},",
                                    module_10 + module_20, module_30)));
   CHECK(text.find("0000000000000010") < text.find("0000000000000020"));
   CHECK(text.find("0000000000000020") < text.find("0000000000000030"));
@@ -324,8 +325,8 @@ REX_TEST_CASE("A shader with no SPIR-V module reads back empty from a built SPIR
 REX_TEST_CASE("A target that was not built has an empty file and loads empty",
               "[rexglue][shadergen][cache]") {
   const ShaderCacheFiles files = Render(MakeShaders(), {ShaderTarget::kDXIL});
-  CHECK(
-      Mentions(files.source, "{0x0000000000000010, rex::xenos::ShaderType::kVertex, 0, 4, 0, 0},"));
+  CHECK(Mentions(files.source,
+                 "{0x0000000000000010, rex::xenos::ShaderType::kVertex, 0, 4, 0, 0, 32769},"));
   CHECK(Mentions(files.source, "constexpr u8 kSPIRV[1] = {0};"));
   CHECK_FALSE(Mentions(files.source, "shader_cache_spirv.bin"));
   CHECK(files.spirv.empty());

@@ -47,6 +47,7 @@ struct Emitted {
   bool ok = false;
   std::string text;
   std::string error;
+  u32 vertex_buffer_inputs = 0;
 };
 
 inline Emitted EmitWith(const Program& program, Fixture fixture, const ShaderBindingLayout& layout,
@@ -59,7 +60,8 @@ inline Emitted EmitWith(const Program& program, Fixture fixture, const ShaderBin
   Emitted emitted;
   emitted.ok = result.has_value();
   if (result) {
-    emitted.text = *result;
+    emitted.text = result->text;
+    emitted.vertex_buffer_inputs = result->vertex_buffer_inputs;
   } else {
     emitted.error = result.error().message;
   }

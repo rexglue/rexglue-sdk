@@ -385,7 +385,7 @@ The command prints the text of `dxc --version`, the path of the `dxc` that ran, 
 
 ### Shader Cache
 
-`shader_cache.cpp` defines the shader cache declared in `rex/xenos/shader_cache.h`. It holds one entry for each shader that compiled. An entry holds the hash, the stage and the offset and size of each decoded object. The entries are sorted by hash, and each decoded object starts at a multiple of 4 bytes.
+`shader_cache.cpp` defines the shader cache declared in `rex/xenos/shader_cache.h`. It holds one entry for each shader that compiled. An entry holds the hash, the stage, the offset and size of each decoded object, and the vertex inputs the shader [reads from their buffers](shader-layout.md#vertex-buffer-reads). The entries are sorted by hash, and each decoded object starts at a multiple of 4 bytes.
 
 The objects themselves are in two binary files beside it, `shader_cache_dxil.bin` and `shader_cache_spirv.bin`. The source pulls them in with `#embed`. Each file is compressed with zstd, and the SPIR-V objects are encoded with smol-v before that (see [Third Party](../appendix/third-party.md)). The build decodes each encoded SPIR-V object, and fails when the result differs from the output of DXC. A target that was not built has an empty file. The compiler lists both files as dependencies of the source, so a build recompiles the cache when they change. One version of `rexglue` gives the same three files for the same shaders, and a project keeps them together. The source checks the cache format of the SDK it compiles against, and a source from a `rexglue` with another format fails to compile with a message to run codegen again.
 

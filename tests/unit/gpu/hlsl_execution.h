@@ -143,8 +143,8 @@ class HLSLStageRunner {
    *
    * @param program The microcode.
    * @param draws The guest state of each vertex.
-   * @param elements The vertex elements of the program. With elements, each draw has a float4
-   *     position of zeros of its own.
+   * @param elements The vertex elements of the program. With elements and no vertex buffers, each
+   *     draw has a float4 position of zeros of its own.
    * @return The bits of texture coordinates 0 to 2 of each vertex.
    */
   std::vector<VertexOutputs> RunVertex(
@@ -159,12 +159,13 @@ class HLSLStageRunner {
                                                           rex::xenos::ShaderContainerType::kVertex);
     HLSLRun run;
     run.vertex_shader = shader;
+    run.vertex_buffers = vertex_buffers_;
     for (const HLSLStageDraw& draw : draws) {
       HLSLDraw& entry = run.draws.emplace_back();
       entry.vertex_constants = draw.constants;
       entry.shared_constants = MakeSharedConstants(draw);
     }
-    if (!elements.empty()) {
+    if (!elements.empty() && vertex_buffers_.empty()) {
       for (rex::u32 i = 0; i < run.draws.size(); ++i) {
         run.draws[i].first_vertex = i;
       }
@@ -191,6 +192,11 @@ class HLSLStageRunner {
 
   /** Sets the textures that the pixel shaders of the later runs read. */
   void SetTextures(std::vector<HLSLTexture> textures) { textures_ = std::move(textures); }
+
+  /** Sets the vertex buffers that the vertex shaders of the later runs read. */
+  void SetVertexBuffers(std::vector<HLSLVertexBuffer> buffers) {
+    vertex_buffers_ = std::move(buffers);
+  }
 
   /**
    * Runs a program as an emitted pixel shader, each draw on a pixel of its own.
@@ -338,6 +344,7 @@ class HLSLStageRunner {
   std::vector<rex::u8> position_shader_;
   std::vector<shader_test::FixtureFloat> literals_;
   std::vector<HLSLTexture> textures_;
+  std::vector<HLSLVertexBuffer> vertex_buffers_;
 };
 
 }  // namespace rex::test

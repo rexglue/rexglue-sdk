@@ -122,9 +122,19 @@ void HLSLShaderTranslator::ProcessVertexFetchInstruction(
   }
   has_vertex_fetch_ = true;
   if (!instr.is_mini_fetch) {
-    fetch_follows_index_write_ = vertex_index_written_;
-    full_fetch_node_ = static_cast<u32>(nodes_.size() - 1);
     full_fetch_ = {};
+    full_fetch_.address = address;
+    full_fetch_.node = static_cast<u32>(nodes_.size() - 1);
+    const InstructionOperand& index = instr.operands[0];
+    full_fetch_.reads_buffer =
+        index.storage_index != 0 ||
+        index.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute ||
+        index.components[0] != SwizzleSource::kX || vertex_index_written_ ||
+        looped_fetches_.contains(address);
+    full_fetch_.line = nodes_.back().lines.size();
+    full_fetch_.indent = indent_;
+    full_fetch_.is_predicated = instr.is_predicated;
+    full_fetch_.predicate_condition = instr.predicate_condition;
     if (instr.attributes.has_data_format) {
       full_fetch_.is_bound = true;
       full_fetch_.offset = instr.attributes.offset;
@@ -136,17 +146,6 @@ void HLSLShaderTranslator::ProcessVertexFetchInstruction(
   TrackVertexIndexWrite(instr.result);
   // A fetch whose result nothing reads is not emitted.
   if (layout_.trim_output && !GetLiveMask(instr.result)) {
-    return;
-  }
-  const InstructionOperand& index = instr.operands[0];
-  if (index.storage_index != 0 ||
-      index.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute ||
-      index.components[0] != SwizzleSource::kX) {
-    Refuse("a vertex fetch with an index other than r0.x");
-    return;
-  }
-  if (fetch_follows_index_write_) {
-    Refuse("a vertex fetch after a write to r0.x");
     return;
   }
   // Outside the dwords of its full fetch the console reads a mini fetch from its vertex cache. A
@@ -161,7 +160,6 @@ void HLSLShaderTranslator::ProcessVertexFetchInstruction(
       return;
     }
   }
-  vertex_fetch_nodes_.insert(full_fetch_node_);
   std::string_view semantic;
   std::string_view stem;
   xenos::GetUsageNames(element->usage, semantic, stem);
@@ -210,13 +208,34 @@ void HLSLShaderTranslator::ProcessVertexFetchInstruction(
     }
   }
 
-  const u32 key = (static_cast<u32>(element->usage) << 8) | element->usage_index;
-  InputUse& use = inputs_used_[key];
-  use.binding = binding;
-  use.name = std::format("i{}{}", stem, element->usage_index);
+  std::string input;
+  if (full_fetch_.reads_buffer) {
+    reads_vertex_buffers_ = true;
+    if (const xenos::SharedConstant* elements_constant =
+            layout_.FindSharedConstant(xenos::kVertexElementsName)) {
+      const u32 rows = std::min(elements_constant->count, u32{32});
+      if (binding->location >= rows) {
+        Refuse(std::format("the vertex input {}{} at location {} is past the {} rows of {}", stem,
+                           element->usage_index, binding->location, rows,
+                           xenos::kVertexElementsName));
+        return;
+      }
+      vertex_buffer_inputs_ |= u32{1} << binding->location;
+    }
+    StoreVertexIndex(instr);
+    input = std::format("{}(vertexIndex{})", AddVertexBufferFunction(*binding, address),
+                        full_fetch_.address);
+  } else {
+    input_fetch_nodes_.emplace(full_fetch_.address, full_fetch_.node);
+    const u32 key = (static_cast<u32>(element->usage) << 8) | element->usage_index;
+    InputUse& use = inputs_used_[key];
+    use.binding = binding;
+    use.name = std::format("i{}{}", stem, element->usage_index);
+    input = use.name;
+  }
 
   BeginInstructionPredicate(instr.is_predicated, instr.predicate_condition);
-  std::string value = GetVertexElementValue(*binding, use.name, address, instr.attributes);
+  std::string value = GetVertexElementValue(*binding, input, address, instr.attributes);
   if (!binding->wrapper.empty()) {
     value = ReplaceAll(ReplaceAll(binding->wrapper, "{value}", value), "{index}",
                        std::to_string(element->usage_index));
@@ -226,6 +245,125 @@ void HLSLShaderTranslator::ProcessVertexFetchInstruction(
   if (instr.result.storage_target == InstructionStorageTarget::kRegister) {
     ForgetCompareTaps(instr.result.storage_index, instr.result.GetUsedWriteMask());
   }
+}
+
+void HLSLShaderTranslator::StoreVertexIndex(const ParsedVertexFetchInstruction& instr) {
+  if (full_fetch_.stores_index) {
+    return;
+  }
+  full_fetch_.stores_index = true;
+  vertex_index_locals_.insert(full_fetch_.address);
+  std::string index = GetOperandComponent(instr.operands[0], 0);
+  if (instr.attributes.is_index_rounded) {
+    index += " + 0.5";
+  }
+  const std::string store =
+      std::format("vertexIndex{} = rexVertexIndex({});", full_fetch_.address, index);
+  const u32 indent = full_fetch_.indent;
+  std::vector<OutputLine> lines;
+  if (full_fetch_.is_predicated) {
+    lines = {{indent, std::format("if ({})", GetPredicateTest(full_fetch_.predicate_condition))},
+             {indent, "{"},
+             {indent + 1, store},
+             {indent, "}"}};
+  } else {
+    lines = {{indent, store}};
+  }
+  CfNode& node = nodes_[full_fetch_.node];
+  node.lines.insert(node.lines.begin() + static_cast<std::ptrdiff_t>(full_fetch_.line),
+                    lines.begin(), lines.end());
+  if (node.is_end && node.end_at >= full_fetch_.line) {
+    node.end_at += lines.size();
+  }
+}
+
+std::string HLSLShaderTranslator::AddVertexBufferFunction(const xenos::VertexInputBinding& binding,
+                                                          u32 address) {
+  if (vertex_buffer_functions_.empty()) {
+    vertex_buffer_functions_ +=
+        std::format("#ifndef __spirv__\nByteAddressBuffer {}[] : register(t0, space9);\n#endif\n\n",
+                    kVertexBufferHeap);
+    vertex_buffer_functions_ +=
+        "uint rexVertexIndex(float value)\n"
+        "{\n"
+        "\tconst float index = floor(value);\n"
+        "\treturn index > 0.0 ? (uint)min(index, 4294967040.0) : 0u;\n"
+        "}\n\n";
+    vertex_buffer_functions_ += std::format(
+        "uint rexLoadVertexDword(uint4 row, uint offset)\n"
+        "{{\n"
+        "\tconst uint size = (row.z >> 2u) & 0x00FFFFFFu;\n"
+        "\tconst uint last = max(size, 1u) - 1u;\n"
+        "\tif (offset > last)\n"
+        "\t{{\n"
+        "\t\tif (size == 0u || (row.z & 0x04000000u) != 0u)\n"
+        "\t\t{{\n"
+        "\t\t\treturn 0u;\n"
+        "\t\t}}\n"
+        "\t\toffset = last;\n"
+        "\t}}\n"
+        "#ifdef __spirv__\n"
+        "\tconst uint64_t base = (uint64_t(row.y) << 32) | uint64_t(row.x);\n"
+        "\treturn vk::RawBufferLoad<uint>(base + uint64_t(offset) * 4, 4);\n"
+        "#else\n"
+        "\treturn {}[row.x].Load(row.y + offset * 4u);\n"
+        "#endif\n"
+        "}}\n\n",
+        kVertexBufferHeap);
+  }
+
+  const u32 count = xenos::GetVertexInputComponentCount(binding);
+  const xenos::VertexInputClass type = xenos::GetVertexInputClass(binding);
+  const std::string value_type = xenos::GetVertexInputType(binding);
+  const std::string name = std::format("rexVertexBufferElement{}", address);
+  std::string body = std::format(
+      "#ifdef __spirv__\n"
+      "\tconst uint4 row = {0}({1});\n"
+      "#else\n"
+      "\tconst uint4 row = {0}[{1}];\n"
+      "#endif\n"
+      "\tconst uint offset = index * (row.w & 0xFFFFu) + (row.w >> 16u);\n",
+      xenos::kVertexElementsName, binding.location);
+  for (u32 i = 0; i < GetElementDwordCount(binding.format); ++i) {
+    body += std::format("\tconst uint word{} = rexLoadVertexDword(row, offset{});\n", i,
+                        i ? std::format(" + {}u", i) : std::string());
+  }
+
+  std::string value = "word0";
+  if (!xenos::IsVertexInputPacked(binding)) {
+    const bool is_signed = type == xenos::VertexInputClass::kSignedInteger ||
+                           type == xenos::VertexInputClass::kSignedNormalized;
+    const bool is_float_32 = type == xenos::VertexInputClass::kFloat &&
+                             xenos::GetVertexInputComponentBits(binding) == 32;
+    const std::array<u32, 4> widths = GetElementComponentWidths(binding);
+    const std::array<u32, 4> packed_offsets = GetPackedComponentOffsets(binding.format);
+    std::string components;
+    for (u32 i = 0; i < count; ++i) {
+      const u32 width = widths[i];
+      const u32 offset =
+          xenos::GetVertexInputComponentBits(binding) ? i * width : packed_offsets[i];
+      const std::string word = std::format("word{}", offset / 32);
+      const u32 shift = offset % 32;
+      components += i ? ", " : "";
+      if (width == 32) {
+        components += is_signed ? std::format("asint({})", word) : word;
+      } else if (is_signed) {
+        components += std::format("(int)({} << {}u) >> {}", word, 32 - shift - width, 32 - width);
+      } else {
+        components += std::format("({} >> {}u) & 0x{:08X}u", word, shift, (u32{1} << width) - 1);
+      }
+    }
+    if (is_float_32) {
+      value = std::format("asfloat({})",
+                          count == 1 ? components : std::format("uint{}({})", count, components));
+    } else {
+      value = count == 1 ? components : std::format("{}({})", value_type, components);
+    }
+  }
+  body += std::format("\treturn {};\n", value);
+  vertex_buffer_functions_ +=
+      std::format("{} {}(uint index)\n{{\n{}}}\n\n", value_type, name, body);
+  return name;
 }
 
 std::string HLSLShaderTranslator::AddVertexElementFunction(const xenos::VertexInputBinding& binding,
