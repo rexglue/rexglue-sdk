@@ -98,8 +98,9 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
 
   /**
    * Marks the range as modified by the CPU and invalidates GPU written pages inside it. Unless
-   * exact_range or exact write invalidation is set, the range widens to the nearest GPU written
-   * pages within its 64-page block. Called with the memory watch lock held.
+   * exact_range or exact write invalidation is set, the range widens within its 64-page block to
+   * the nearest GPU written page or watched range of at least kMinPagesLimitingWidening pages.
+   * Called with the memory watch lock held.
    *
    * @param exact_range True to invalidate only the pages in the range.
    * @return The invalidated range as start address and length.
@@ -310,6 +311,7 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
   /** Pool sizes for WatchRanges and WatchNodes. */
   static constexpr u32 kWatchRangePoolSize = 8192;
   static constexpr u32 kWatchNodePoolSize = 8192;
+  static constexpr u32 kMinPagesLimitingWidening = 16;
   std::vector<std::unique_ptr<WatchRange[]>> watch_range_pools_;
   std::vector<std::unique_ptr<WatchNode[]>> watch_node_pools_;
   u32 watch_range_current_pool_allocated_ = 0;

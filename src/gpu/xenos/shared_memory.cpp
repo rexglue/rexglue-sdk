@@ -652,6 +652,8 @@ PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_rang
   u32 block_last = page_last >> 6;
 
   if (!exact_range && !exact_write_invalidation_) {
+    const u32 written_page_first = page_first;
+    const u32 written_page_last = page_last;
     if (page_first & 63) {
       u64 gpu_written_start = system_page_flags_valid_and_gpu_written_[block_first];
       gpu_written_start &= (static_cast<u64>(1) << (page_first & 63)) - 1;
@@ -662,6 +664,21 @@ PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_rang
       gpu_written_end &= ~((static_cast<u64>(1) << ((page_last & 63) + 1)) - 1);
       page_last = (page_last & ~static_cast<u32>(63)) +
                   (std::max(rex::tzcnt(gpu_written_end), static_cast<u8>(1)) - 1);
+    }
+    const u32 bucket_first = page_first << page_size_log2_ >> kWatchBucketSizeLog2;
+    const u32 bucket_last = page_last << page_size_log2_ >> kWatchBucketSizeLog2;
+    for (u32 i = bucket_first; i <= bucket_last; ++i) {
+      for (const WatchNode* node = watch_buckets_[i]; node; node = node->bucket_node_next) {
+        const WatchRange& watched = *node->range;
+        if (watched.page_last - watched.page_first + 1 < kMinPagesLimitingWidening) {
+          continue;
+        }
+        if (watched.page_last < written_page_first) {
+          page_first = std::max(page_first, watched.page_last + 1);
+        } else if (watched.page_first > written_page_last) {
+          page_last = std::min(page_last, watched.page_first - 1);
+        }
+      }
     }
   }
 
