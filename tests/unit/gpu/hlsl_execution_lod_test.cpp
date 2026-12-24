@@ -1683,7 +1683,7 @@ REX_TEST_CASE(
 
 REX_TEST_CASE("T-LOD and T-LODCHAIN the 2D fetches of a translated shader equal the console",
               "[gpu][hlsl][dxc]") {
-  CheckTranslatedLODGroup(LODGroup::kPlain, 1644);
+  CheckTranslatedLODGroup(LODGroup::kPlain, 2054);
 }
 
 REX_TEST_CASE(
