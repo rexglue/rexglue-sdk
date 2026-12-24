@@ -35,7 +35,6 @@
 *[DLL module]: A XEX of the game other than the entrypoint, such as a DLL that the game loads while it runs. Codegen recompiles it as its own binary, named by its DLL file name without the extension. Not an SDK module.
 *[function table]: The table in guest memory that maps a guest address to its recompiled host function.
 *[game root]: The folder that holds the entrypoint and the DLLs of a game, or a package or disc image file that holds them. [project].game_root sets it for codegen, and title.game_root sets it for the running program.
-*[graphics family]: The type of graphics driver a program requires, kXenos or kNone.
 *[idle pad]: A virtual gamepad on user 0 that never presses anything, so a game that waits for a controller starts without one.
 *[jump table]: The branch targets of a bctr instruction, which codegen recompiles as a switch.
 *[kernel export]: A host function that takes the place of a function that a game imports from xboxkrnl, XAM or XBDM.

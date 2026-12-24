@@ -86,6 +86,7 @@ struct UISystem::State {
   rex::hid::IInputSystem* input = nullptr;
   rex::apu::IAudioSystem* audio = nullptr;
   rex::gpu::IGraphicsSystem* graphics = nullptr;
+  IInterfaceFactory* drivers = nullptr;
   MoveOnlyFunction<void(u32, u32)> resize_handler;
   MoveOnlyFunction<void(const NativeWindow&)> window_handler;
   /** The native window the window handler last received, or the one at the window opening. */

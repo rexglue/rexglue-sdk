@@ -1045,9 +1045,9 @@ class OrderProvider final : public rex::Module, public rex::IDriverModule {
 
  private:
   static constexpr std::array<rex::DriverRegistration, 3> kDrivers = {
-      rex::DriverRegistration{rex::DriverType::kInput, "order_input", {}, &CreateInput},
-      rex::DriverRegistration{rex::DriverType::kAudio, "order_audio", {}, &CreateAudio},
-      rex::DriverRegistration{rex::DriverType::kUI, "order_ui", {}, &CreateUI}};
+      rex::DriverRegistration{rex::DriverType::kInput, "order_input", &CreateInput},
+      rex::DriverRegistration{rex::DriverType::kAudio, "order_audio", &CreateAudio},
+      rex::DriverRegistration{rex::DriverType::kUI, "order_ui", &CreateUI}};
 };
 
 class OrderApp final : public rex::test::ObjectApp<rex::app::App> {

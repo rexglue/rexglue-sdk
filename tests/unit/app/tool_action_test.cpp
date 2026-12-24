@@ -76,8 +76,7 @@ std::string ToolName(const rex::CLIActionHit* hit) {
 }
 
 bool HasNoRequirements(const rex::AppSysRequirements& needs) {
-  return needs.graphics_family == rex::GraphicsFamily::kNone && !needs.audio && !needs.input &&
-         !needs.ui;
+  return !needs.graphics && !needs.audio && !needs.input && !needs.ui;
 }
 
 std::vector<std::filesystem::path> LogFiles(const std::filesystem::path& root) {

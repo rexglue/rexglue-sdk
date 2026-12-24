@@ -26,7 +26,7 @@ void SDLCALL OnPull(void* userdata, SDL_AudioStream* stream, int additional_amou
 }
 
 constexpr std::array<DriverRegistration, 1> kDrivers = {
-    DriverRegistration{DriverType::kAudio, "sdl3", {}, &CreateDriver}};
+    DriverRegistration{DriverType::kAudio, "sdl3", &CreateDriver}};
 
 }  // namespace
 

@@ -99,7 +99,7 @@ struct WindowFixture {
     REQUIRE(group.Connect().has_value());
     ui = Create<rex::ui::IUIDriver>(rex::DriverType::kUI, "sdl3");
     REQUIRE(ui);
-    gpu = Create<rex::gpu::IGraphicsDriver>(rex::DriverType::kGraphics, "vulkan");
+    gpu = Create<rex::gpu::IGraphicsDriver>(rex::DriverType::kGraphics, "xenos-vulkan");
     REQUIRE(gpu);
   }
 

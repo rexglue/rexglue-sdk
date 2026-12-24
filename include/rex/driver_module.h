@@ -27,9 +27,9 @@ class IDriverContext;
 
 /**
  * A module that provides drivers to the runtime. The app opens only the modules named
- * rexapu-<name>, rexhid-<name>, rexui-<name> and rexgpu-<family>-<name> for the selected drivers.
+ * rexapu-<name>, rexhid-<name>, rexui-<name> and rexgpu-<name> for the selected drivers.
  */
-REX_DECLARE_INTERFACE(IDriverModule, 1)
+REX_DECLARE_INTERFACE(IDriverModule, 2)
   virtual std::span<const DriverRegistration> GetDrivers() const = 0;
 };
 
@@ -37,13 +37,21 @@ REX_DECLARE_INTERFACE(IDriverModule, 1)
  * Names the modules that serve the drivers of a type, in list order.
  *
  * @param names Driver names separated by commas. Empty names, "none" and repeats are skipped.
- * @param family The family of a graphics driver, kNone for the other types.
  * @param connected Connected modules. Their registered names are skipped. Null skips none.
  * @return The module names in list order.
  */
 [[nodiscard]] REX_API std::vector<std::string> GetDriverModules(
-    DriverType type, std::string_view names, GraphicsFamily family = GraphicsFamily::kNone,
-    IInterfaceFactory* connected = nullptr);
+    DriverType type, std::string_view names, IInterfaceFactory* connected = nullptr);
+
+/**
+ * Finds the registration of a driver among the connected modules.
+ *
+ * @param factory The factory that finds the connected modules.
+ * @return The registration, or null when no connected module registers the type and name. The
+ * pointer is valid while the module is connected.
+ */
+[[nodiscard]] REX_API const DriverRegistration* FindDriver(IInterfaceFactory& factory,
+                                                           DriverType type, std::string_view name);
 
 /**
  * Creates and initializes the drivers of a type, in list order.

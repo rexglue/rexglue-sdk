@@ -21,15 +21,6 @@ namespace rex {
 
 class IDriverContext;
 
-/** The graphics family a title needs. It names the modules rexgpu-<family>-<name>. */
-enum class GraphicsFamily : u8 {
-  kNone,
-  kXenos,
-};
-
-/** Returns the module name text of a graphics family, empty for kNone. */
-[[nodiscard]] REX_API std::string_view GetGraphicsFamilyName(GraphicsFamily family);
-
 enum class DriverType : u8 {
   kGraphics, /**< rex::gpu::IGraphicsDriver, run by GraphicsSystem. */
   kAudio,    /**< rex::apu::IAudioDriver, run by AudioSystem. */
@@ -43,7 +34,7 @@ class IDriver {
   virtual ~IDriver() = default;
 
   /**
-   * Returns the name players select it by, such as "sdl3" or "xenos".
+   * Returns the name it is selected by, such as "sdl3" or "xenos-vulkan".
    */
   virtual std::string_view GetName() const = 0;
 

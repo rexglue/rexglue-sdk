@@ -31,7 +31,7 @@ class D3D12XenosGraphicsDriver : public XenosGraphicsDriverBase {
 
   const D3D12Settings& GetD3D12Settings() const { return d3d12_settings_; }
 
-  std::string_view GetName() const override { return "d3d12"; }
+  std::string_view GetName() const override { return "xenos-d3d12"; }
 
  protected:
   void CreateProvider(bool with_presentation) override;

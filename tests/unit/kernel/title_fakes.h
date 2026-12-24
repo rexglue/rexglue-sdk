@@ -145,11 +145,10 @@ class CountingProvider final : public rex::Module, public rex::IDriverModule {
 
  private:
   static constexpr std::array<rex::DriverRegistration, 4> kDrivers = {
-      rex::DriverRegistration{rex::DriverType::kUI, "count", {}, &CreateUI},
-      rex::DriverRegistration{rex::DriverType::kInput, "count", {}, &CreateInput},
-      rex::DriverRegistration{rex::DriverType::kAudio, "count", {}, &CreateAudio},
-      rex::DriverRegistration{rex::DriverType::kGraphics, "count", rex::GraphicsFamily::kXenos,
-                              &CreateGraphics}};
+      rex::DriverRegistration{rex::DriverType::kUI, "count", &CreateUI},
+      rex::DriverRegistration{rex::DriverType::kInput, "count", &CreateInput},
+      rex::DriverRegistration{rex::DriverType::kAudio, "count", &CreateAudio},
+      rex::DriverRegistration{rex::DriverType::kGraphics, "count", &CreateGraphics}};
 };
 
 inline bool WaitFor(const std::function<bool()>& done) {

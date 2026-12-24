@@ -31,7 +31,7 @@ std::unique_ptr<IDriver> CreateDriver() {
 }
 
 constexpr std::array<DriverRegistration, 1> kDrivers = {
-    DriverRegistration{DriverType::kGraphics, "null", GraphicsFamily::kXenos, &CreateDriver}};
+    DriverRegistration{DriverType::kGraphics, "xenos-null", &CreateDriver}};
 
 }  // namespace
 

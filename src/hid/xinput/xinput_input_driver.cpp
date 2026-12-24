@@ -204,7 +204,7 @@ std::unique_ptr<IDriver> CreateXInput() {
 }
 
 constexpr std::array<DriverRegistration, 1> kDrivers = {
-    DriverRegistration{DriverType::kInput, "xinput", {}, &CreateXInput}};
+    DriverRegistration{DriverType::kInput, "xinput", &CreateXInput}};
 
 }  // namespace
 

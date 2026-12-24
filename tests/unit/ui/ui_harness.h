@@ -208,7 +208,7 @@ class FakeUIProvider final : public Module, public IDriverModule {
 
  private:
   static constexpr std::array<DriverRegistration, 1> kDrivers = {
-      DriverRegistration{DriverType::kUI, "fake", {}, &CreateFakeUI}};
+      DriverRegistration{DriverType::kUI, "fake", &CreateFakeUI}};
 };
 
 inline void Deliver(std::function<void(rex::ui::IUIEventListener&)> step) {

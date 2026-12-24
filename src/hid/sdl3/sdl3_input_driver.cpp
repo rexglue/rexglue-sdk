@@ -649,7 +649,7 @@ std::unique_ptr<IDriver> CreateSDL3() {
 }
 
 constexpr std::array<DriverRegistration, 1> kDrivers = {
-    DriverRegistration{DriverType::kInput, "sdl3", {}, &CreateSDL3}};
+    DriverRegistration{DriverType::kInput, "sdl3", &CreateSDL3}};
 
 }  // namespace
 

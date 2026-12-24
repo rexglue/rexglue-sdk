@@ -104,8 +104,8 @@ class FakeProvider final : public rex::Module, public rex::IDriverModule {
 
  private:
   static constexpr std::array<rex::DriverRegistration, 2> kDrivers = {
-      rex::DriverRegistration{rex::DriverType::kInput, "fake_a", {}, &Create<0>},
-      rex::DriverRegistration{rex::DriverType::kInput, "fake_b", {}, &Create<1>}};
+      rex::DriverRegistration{rex::DriverType::kInput, "fake_a", &Create<0>},
+      rex::DriverRegistration{rex::DriverType::kInput, "fake_b", &Create<1>}};
 };
 
 class InputApp final : public rex::test::ObjectApp<rex::app::App> {

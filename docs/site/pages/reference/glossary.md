@@ -190,10 +190,6 @@ The table in guest memory that maps a guest address to its recompiled host funct
 
 The folder that holds the entrypoint and the DLLs of a game, or a package or disc image file that holds them. `[project].game_root` sets it for codegen, and `title.game_root` sets it for the running program.
 
-### Graphics Family
-
-The type of graphics driver a program requires, `kXenos` or `kNone`.
-
 ### Guest
 
 The Xbox 360 side, which is the recompiled code with its memory, threads and paths.

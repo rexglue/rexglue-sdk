@@ -60,20 +60,20 @@ const rex::DriverRegistration* FindGraphics(rex::ModuleGroup& group, std::string
 
 }  // namespace
 
-REX_TEST_CASE("each provider registers its driver in family xenos", "[gpu][xenos]") {
-  std::vector<std::string_view> names = {"null", "vulkan"};
+REX_TEST_CASE("each Xenos provider registers its driver by its full name", "[gpu][xenos]") {
+  std::vector<std::string_view> names = {"xenos-null", "xenos-vulkan"};
 #if REX_PLATFORM_WIN32
-  names.push_back("d3d12");
+  names.push_back("xenos-d3d12");
 #endif
   for (const std::string_view name : names) {
     INFO(name);
     GraphicsGroup graphics;
     rex::ModuleGroup& group = graphics.group;
-    REQUIRE(group.Load(std::format("rexgpu-xenos-{}", name)).has_value());
+    REQUIRE(group.Load(std::format("rexgpu-{}", name)).has_value());
     REQUIRE(group.Connect().has_value());
     const rex::DriverRegistration* registration = FindGraphics(group, name);
     REQUIRE(registration != nullptr);
-    CHECK(registration->family == rex::GraphicsFamily::kXenos);
+    CHECK(registration->vulkan_surface == (name == "xenos-vulkan"));
     CHECK(registration->type == rex::DriverType::kGraphics);
   }
 }

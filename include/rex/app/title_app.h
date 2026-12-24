@@ -82,7 +82,7 @@ class REX_APP_API TitleApp : public App {
 
  protected:
   /**
-   * Requires the Xenos graphics family, audio, input and UI.
+   * Requires a graphics driver, audio, input and UI.
    */
   AppSysRequirements GetRequirements() const override;
 
