@@ -25,7 +25,7 @@
 namespace rex::gpu {
 
 /** The graphics calls of the title runtime and the app. Not part of the public API. */
-REX_DECLARE_PRIVATE_INTERFACE(IGraphicsControl, 2)
+REX_DECLARE_PRIVATE_INTERFACE(IGraphicsControl, 3)
 /**
  * @return Ok, or the error that stops the launch.
  */

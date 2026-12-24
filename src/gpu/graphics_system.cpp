@@ -1,14 +1,19 @@
 #include "gpu/graphics_system.h"
 
 #include <algorithm>
+#include <chrono>
+#include <format>
 
+#include <rex/chrono.h>
 #include <rex/logging/log_category.h>
 #include <rex/platform.h>
+#include <rex/platform/thread.h>
 #include <rex/gpu/graphics_driver.h>
 #include <rex/xenos/register.h>
 #include <rex/utility.h>
 
 #include "gpu/graphics_state.h"
+#include "gpu/vblank_pacing.h"
 
 namespace rex::gpu {
 
@@ -135,6 +140,35 @@ void GraphicsSystem::State::ClearTitle() {
   }
 }
 
+void GraphicsSystem::State::VblankLoop(const std::stop_token& stop) {
+  const rex::gpu::GraphicsSettings& settings = owner.GetSettings();
+  const f64 refresh_rate_hz = std::max(1.0, static_cast<f64>(title_info.video_mode.refresh_rate));
+  const u64 guest_tick_frequency = Clock::GetGuestTickFrequency();
+  const u64 no_vsync_interval_ticks = std::max(static_cast<u64>(1), guest_tick_frequency / 1000);
+  const f64 nanoseconds_per_tick = 1e9 / static_cast<f64>(guest_tick_frequency);
+  constexpr std::chrono::milliseconds kLongestSleep{50};
+  u64 last_frame_time = Clock::QueryGuestTickCount();
+  u64 scheduled_interval = 0;
+  while (!stop.stop_requested()) {
+    const u64 interval_ticks = settings.vsync.Get()
+                                   ? GetVblankIntervalTicks(settings.vblank_rate.Get(),
+                                                            refresh_rate_hz, guest_tick_frequency)
+                                   : no_vsync_interval_ticks;
+    ApplyVblankInterval(Clock::QueryGuestTickCount(), last_frame_time, scheduled_interval,
+                        interval_ticks);
+    DeliverVblanks(
+        Clock::QueryGuestTickCount(), last_frame_time, interval_ticks, kMaxVblankCatchUp,
+        [this] { driver->OnVBlank(*interrupts); }, [&stop] { return !stop.stop_requested(); });
+    const u64 current_time = Clock::QueryGuestTickCount();
+    const u64 next_time = last_frame_time + interval_ticks;
+    const u64 remaining_ticks = next_time > current_time ? next_time - current_time : 0;
+    rex::platform::SleepFor(std::min<std::chrono::nanoseconds>(
+        std::chrono::nanoseconds(
+            static_cast<i64>(static_cast<f64>(remaining_ticks) * nanoseconds_per_tick)),
+        kLongestSleep));
+  }
+}
+
 void GraphicsSystem::SetUIPump(MoveOnlyFunction<bool(std::chrono::milliseconds)> serve) {
   state_->serve_ui = std::move(serve);
 }
@@ -158,6 +192,7 @@ Result<void> GraphicsSystem::Start(rex::gpu::IGraphicsDriver* graphics_driver) {
 
 void GraphicsSystem::Stop() {
   State& state = *state_;
+  state.vblank_thread.Reset();
   if (state.present_thread.joinable()) {
     state.present_thread.request_stop();
     while (!state.present_finished.load() && state.serve_ui &&
@@ -182,10 +217,20 @@ Result<void> GraphicsSystem::AttachTitle(const TitleInfo& info, IPhysicalMemory&
     state.ClearTitle();
     return attached;
   }
+  auto thread = interrupts.StartHostThread(
+      "GPU VSync", [&state](const std::stop_token& stop) { state.VblankLoop(stop); });
+  if (!thread) {
+    state.driver->DetachTitle();
+    state.ClearTitle();
+    return Err(ErrorCategory::kRuntime,
+               std::format("Unable to start the vsync thread, {}", thread.error().message));
+  }
+  state.vblank_thread = std::move(*thread);
   return {};
 }
 
 void GraphicsSystem::DetachTitle() {
+  state_->vblank_thread.Reset();
   if (state_->driver != nullptr) {
     state_->driver->DetachTitle();
   }

@@ -22,7 +22,7 @@ Some host libraries, such as SDL, must run on the thread that created the window
 | `TitleInfo` | `rex/title.h` | Holds the title ID and the `VideoMode`. |
 | `IPhysicalMemory` | `rex/guest.h` | Reads and writes guest physical memory. |
 | `IPhysicalWriteWatch` | `rex/guest.h` | Reports writes to watched physical pages. |
-| `IGuestInterrupts` | `rex/guest.h` | Starts host threads that can call into the game, and raises the graphics interrupt. |
+| `IGuestInterrupts` | `rex/guest.h` | Starts host threads that can call into the game, raises the graphics interrupt and runs functions of the game as interrupts. |
 | `IAchievementRegistry` | `rex/title.h` | Lists the achievements and their icons, and reports unlocks. |
 
 Each system receives only what it uses:
@@ -129,6 +129,8 @@ The game registers a graphics interrupt callback, which the GPU calls at each vb
 - On a thread that `StartHostThread` did not start, it returns a `kRuntime` error.
 - It does nothing before the game sets a callback, and nothing while the game is terminating.
 - A `cpu` of `0xFFFFFFFF` runs the callback as CPU 2.
+
+`RunInterruptRoutine(address, arguments, cpu)` runs a guest function in the same way, for a game whose hooks replace the code that registers its interrupt callback. It takes at most five arguments and returns a `kRuntime` error when the address is not a function of the game or `cpu` is not a guest CPU. A driver can call it from `IGraphicsDriver::OnVBlank`, which runs on a thread from `StartHostThread`.
 
 ## Achievements
 

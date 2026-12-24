@@ -139,6 +139,21 @@ class IGuestInterrupts {
   [[nodiscard]] virtual Result<void> RaiseGraphicsInterrupt(u32 source, u32 cpu) = 0;
 
   /**
+   * Runs a guest function as an interrupt on the calling thread. It does nothing while the title
+   * terminates.
+   *
+   * @param address The guest address of the function, not 0.
+   * @param arguments The values of the argument registers, at most 5.
+   * @param cpu The target guest CPU, 0xFFFFFFFF for CPU 2.
+   * @return Ok, or an error for an address of 0 or one that is no function of the title, more
+   * than 5 arguments, a CPU above 5 other than 0xFFFFFFFF or a calling thread that did not come
+   * from StartHostThread.
+   */
+  [[nodiscard]] virtual Result<void> RunInterruptRoutine(u32 address,
+                                                         std::span<const u64> arguments,
+                                                         u32 cpu) = 0;
+
+  /**
    * Starts a host thread that may call into the title, such as RaiseGraphicsInterrupt.
    *
    * @param fn The thread body, which returns when the stop token is requested.

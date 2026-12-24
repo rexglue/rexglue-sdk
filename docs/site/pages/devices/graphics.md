@@ -19,7 +19,7 @@ The driver is selected in two steps:
 
 In a program that requires graphics, startup fails when the selection finds no driver. [`rexglue_configure_target`](../reference/cmake.md#runtime-files) copies every built graphics driver module next to the executable, so each value of `gpu.driver` can load.
 
-A project can provide its own graphics driver, for example one that draws the game from [hooks](../codegen/hooks.md) and does not run the Xenos command stream. Register the driver in a module (see [Driver Interfaces](../app/modules.md#driver-interfaces)) and set `gpu.driver` to its name. A game that still writes Xenos commands needs a Xenos driver (see [Without a Xenos Driver](#without-a-xenos-driver)).
+A project can provide its own graphics driver, for example one that draws the game from [hooks](../codegen/hooks.md) and does not run the Xenos command stream. Register the driver in a module (see [Driver Interfaces](../app/modules.md#driver-interfaces)) and set `gpu.driver` to its name. A game that writes Xenos commands needs a Xenos driver (see [Without a Xenos Driver](#without-a-xenos-driver)).
 
 `gpu.d3d12.adapter` and `gpu.vulkan.device` choose the host GPU by its index when the machine has more than one. The default of both, -1, lets the driver choose. `gpu.d3d12.adapter = -2` selects WARP, the software adapter of Direct3D. Both are read once, when the driver starts.
 
@@ -43,11 +43,10 @@ The three Xenos drivers, for Direct3D 12, Vulkan and no GPU, derive from `XenosG
 
 - The current values of the GPU registers.
 - The command processor, which reads the ring buffer and runs the PM4 packets on the `GPU Commands` thread.
-- The `GPU VSync` thread.
 - The `gpu.xenos.*` settings.
 - The shader cache.
 
-When a game attaches, the driver starts the `GPU Commands` and `GPU VSync` threads, and when it detaches, the driver stops them. The shader cache opens at attach for the [title](../reference/glossary.md#title) ID, under `app.cache_root`, when that setting is not empty and `gpu.xenos.store_shaders` is on. See [Shader Cache](../filesystem/folders-and-storage.md#shader-cache) for its files.
+When a game attaches, the driver starts the `GPU Commands` thread, and when it detaches, the driver stops the thread. The shader cache opens at attach for the [title](../reference/glossary.md#title) ID, under `app.cache_root`, when that setting is not empty and `gpu.xenos.store_shaders` is on. See [Shader Cache](../filesystem/folders-and-storage.md#shader-cache) for its files.
 
 ### Null Xenos Driver
 
@@ -98,13 +97,13 @@ The graphics system calls `SetSurface` again, on the present thread, each time t
 
 ## MMIO Block
 
-Recompiled code reaches the GPU registers through the MMIO block at `0x7FC80000`. `TitleRuntime::Launch` routes the block (`MMIOBlock::kGPU`) to the graphics system after the graphics system has attached the game. The graphics system passes each access to the driver. See [MMIO Blocks](../runtime/memory.md#mmio-blocks).
+Recompiled code reaches the GPU registers through the MMIO block at `0x7FC80000`. `TitleRuntime::Launch` routes the block (`MMIOBlock::kGPU`) to the graphics system after the graphics system has attached the game. The graphics system passes each access to a Xenos driver, and handles it without one (see [Without a Xenos Driver](#without-a-xenos-driver)). See [MMIO Blocks](../runtime/memory.md#mmio-blocks).
 
 ## Threads
 
-The graphics system makes the present calls and draws the UI overlays on the present thread. A Xenos driver runs the PM4 command stream on `GPU Commands` and raises the vblank of the emulated GPU on `GPU VSync`, both from attach to detach. See [Thread List](../appendix/thread-list.md) for every thread.
+The graphics system makes the present calls and draws the UI overlays on the present thread. With any graphics driver, it raises the vblank of the emulated GPU on `GPU VSync` while a game is attached. A Xenos driver runs the PM4 command stream on `GPU Commands`, from attach to detach. See [Thread List](../appendix/thread-list.md) for every thread.
 
-The vblank rate is `gpu.vblank_rate`, or the refresh rate of the video mode when that setting is 0. With `gpu.vsync` off, `GPU VSync` raises a vblank every millisecond. It calls into the game because the game registers a graphics interrupt callback that runs at each vblank. See [Host Threads](driver-context.md#host-threads) for how a driver thread raises it, and [Startup Order](../app/app-lifecycle.md#startup-order) for when the graphics system starts.
+The vblank rate is `gpu.vblank_rate`, or the refresh rate of the video mode when that setting is 0. With `gpu.vsync` off, a vblank comes every millisecond. Each vblank calls `IGraphicsDriver::OnVBlank`, which raises the graphics interrupt of the game. A driver overrides `OnVBlank` to do something else at each vblank. See [Host Threads](driver-context.md#host-threads) for the calls it can make into the game, and [Startup Order](../app/app-lifecycle.md#startup-order) for when the graphics system starts.
 
 ## Xenos Helpers
 

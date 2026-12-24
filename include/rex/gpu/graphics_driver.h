@@ -10,6 +10,8 @@
 
 #pragma once
 
+#include <tuple>
+
 #include <rex/driver.h>
 #include <rex/platform/native_window.h>
 #include <rex/overlay_renderer.h>
@@ -31,8 +33,8 @@ struct FrameStatus {
 class IXenosGraphicsDriver;
 
 /**
- * A GPU that presents to the window. GraphicsSystem makes every call on its present thread. A
- * present is WaitForFrame, BeginPresent, the overlays through IOverlayRenderer, then EndPresent.
+ * A GPU that presents to the window. GraphicsSystem makes the present calls on its present thread.
+ * A present is WaitForFrame, BeginPresent, the overlays through IOverlayRenderer, then EndPresent.
  */
 class IGraphicsDriver : public IDriver, public IOverlayRenderer {
  public:
@@ -75,6 +77,16 @@ class IGraphicsDriver : public IDriver, public IOverlayRenderer {
    * The title is stopping. On return the driver holds no memory spans, listeners or threads.
    */
   virtual void DetachTitle() {}
+
+  /**
+   * Called at each guest vertical blank from AttachTitle to DetachTitle, on the vblank thread. The
+   * default raises the graphics interrupt of the vertical blank.
+   *
+   * @param interrupts Runs title code on the calling thread.
+   */
+  virtual void OnVBlank(IGuestInterrupts& interrupts) {
+    std::ignore = interrupts.RaiseGraphicsInterrupt(0, 2);
+  }
 
   /** Waits until the title finishes a frame or the time runs out. */
   virtual FrameStatus WaitForFrame(u32 timeout_ms) = 0;
