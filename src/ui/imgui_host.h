@@ -61,6 +61,7 @@ class ImGuiHost final {
   bool HandleEvent(UIEvent& event);
   void HandleEvent(InputEvent& event);
   ImDrawData* BuildFrame();
+  void ResetTextures();
   bool NeedsContinuousPaint() const;
 
  private:

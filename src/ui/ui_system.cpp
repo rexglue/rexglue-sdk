@@ -566,6 +566,9 @@ void UISystem::DrawOverlays(IOverlayRenderer& renderer) {
           s.applied_style = s.style;
         }
         s.imgui->SetDisplay(s.window_width, s.window_height, s.content_scale);
+        if (s.reset_textures.exchange(false)) {
+          s.imgui->ResetTextures();
+        }
         data = s.imgui->BuildFrame();
         s.SyncOverlayBlock();
       },
@@ -573,6 +576,10 @@ void UISystem::DrawOverlays(IOverlayRenderer& renderer) {
   if (data) {
     renderer.RenderOverlays(*data);
   }
+}
+
+void UISystem::ResetOverlayTextures() {
+  state_->reset_textures = true;
 }
 
 void UISystem::ShowMessage(MessageType type, std::string_view heading, std::string_view body) {
