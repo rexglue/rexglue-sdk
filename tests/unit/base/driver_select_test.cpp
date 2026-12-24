@@ -98,6 +98,15 @@ REX_TEST_CASE_METHOD(Fixture, "selected drivers keep the order of the list",
   CHECK(g_events == expected);
 }
 
+REX_TEST_CASE_METHOD(Fixture, "a registration is found by its type and name",
+                     "[base][driver_select]") {
+  const rex::DriverRegistration* found = rex::FindDriver(group, rex::DriverType::kInput, "b");
+  REQUIRE(found != nullptr);
+  CHECK(found->name == "b");
+  CHECK(rex::FindDriver(group, rex::DriverType::kInput, "nope") == nullptr);
+  CHECK(rex::FindDriver(group, rex::DriverType::kAudio, "b") == nullptr);
+}
+
 REX_TEST_CASE_METHOD(Fixture, "none and an empty list select no drivers", "[base][driver_select]") {
   for (std::string_view names : {"none", "", " "}) {
     auto drivers = rex::SelectDrivers(group, rex::DriverType::kInput, names, context);

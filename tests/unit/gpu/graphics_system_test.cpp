@@ -22,6 +22,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <imgui.h>
@@ -32,7 +33,11 @@
 #include <rex/gpu/graphics_system.h>
 #include "gpu/graphics_control.h"
 #include <rex/logging/logger.h>
+#include <rex/ppc/context.h>
 #include <rex/ppc/mmio.h>
+#include <rex/xenos/register.h>
+#include <rex/kernel/function_dispatcher.h>
+#include <rex/kernel/heap.h>
 #include <rex/driver.h>
 #include <rex/driver_context.h>
 #include <rex/driver_registration.h>
@@ -43,6 +48,10 @@
 #include <rex/title.h>
 
 #include "codegen/tool_runtime.h"
+#include "fake_title_context.h"
+#include "gpu/graphics_system.h"
+#include "kernel/kernel_fixture.h"
+#include "kernel/title_context.h"
 #include "kernel/title_state.h"
 #include "kernel/title_fixture.h"
 #include "temp_folder.h"
@@ -62,6 +71,7 @@ struct FakeData {
   std::atomic<bool> every_wait_is_new_frame{true};
   std::atomic<rex::u32> new_frames{0};
   std::atomic<rex::u32> presents{0};
+  std::atomic<rex::u32> plain_presents{0};
   std::atomic<rex::u32> ring_calls{0};
   std::atomic<rex::u32> write_back_calls{0};
   std::atomic<rex::u32> last_write_index{0};
@@ -87,6 +97,7 @@ struct FakeData {
     every_wait_is_new_frame = true;
     new_frames = 0;
     presents = 0;
+    plain_presents = 0;
     ring_calls = 0;
     write_back_calls = 0;
     last_write_index = 0;
@@ -106,8 +117,8 @@ class PlainDriver final : public rex::gpu::IGraphicsDriver {
     return {};
   }
   void ResizeSurface(rex::u32, rex::u32) override {}
-  bool BeginPresent() override { return false; }
-  void EndPresent() override {}
+  bool BeginPresent() override { return true; }
+  void EndPresent() override { ++g_fake.plain_presents; }
   void RenderOverlays(ImDrawData&) override {}
 };
 
@@ -429,6 +440,69 @@ REX_TEST_CASE("vd calls and registers reach a xenos driver", "[gpu]") {
   CHECK(g_fake.last_write_value.load() == 0x55);
 }
 
+REX_TEST_CASE("an app presents with a driver that is not Xenos", "[gpu]") {
+  GraphicsApp app("plain");
+  REQUIRE(app.StartApp());
+  CHECK(app.GetGraphics().HasDriver());
+  REQUIRE(WaitFor([] { return g_fake.plain_presents.load() >= 1; }));
+  app.Shutdown();
+}
+
+REX_TEST_CASE("registers and the write back work with a driver that is not Xenos", "[gpu]") {
+  GraphicsApp app("plain");
+  auto tool = app.OpenTitle();
+  REQUIRE(tool);
+  auto& state = StateOf(tool->GetRuntime());
+  REQUIRE(state.AttachSystems(app.GetGraphicsControl(), nullptr, nullptr, nullptr, nullptr,
+                              rex::VideoMode{}));
+  auto& memory = *state.GetAddressSpace();
+  const rex::u32 block = memory.SystemHeapAlloc(0x1000, 0x1000, rex::kernel::kSystemHeapPhysical);
+  REQUIRE(block != 0);
+  const rex::u32 writeback = memory.GetPhysicalAddress(block);
+  state.EnableGPUReadPointerWriteBack(writeback, 6);
+  rex::ppc::MMIOStore32(kRegisterBase + 0x20 * 4, 0x55);
+  CHECK(rex::ppc::MMIOLoad32(kRegisterBase + 0x20 * 4) == 0x55);
+  rex::ppc::MMIOStore32(kRegisterBase + static_cast<rex::u32>(rex::xenos::Register::CP_RB_WPTR) * 4,
+                        9);
+  CHECK(memory.TranslatePhysical<const rex::be_u32*>(writeback)->Load(std::memory_order_acquire) ==
+        9);
+}
+
+REX_TEST_CASE("gpu.driver selects between the drivers of one program", "[gpu]") {
+  for (const std::string_view name : {"fake", "plain"}) {
+    CAPTURE(name);
+    GraphicsApp app{std::string(name)};
+    REQUIRE(app.StartApp());
+    CHECK(app.GetGraphics().GetDriverName() == name);
+    const bool fake = name == "fake";
+    REQUIRE(
+        WaitFor([fake] { return (fake ? g_fake.presents : g_fake.plain_presents).load() >= 1; }));
+    CHECK((fake ? g_fake.plain_presents : g_fake.presents).load() == 0);
+    app.Shutdown();
+  }
+}
+
+REX_TEST_CASE("full gpu.driver values and any give the Xenos module names", "[gpu]") {
+#if REX_PLATFORM_WIN32
+  constexpr std::string_view kAny = "rexgpu-xenos-d3d12";
+#else
+  constexpr std::string_view kAny = "rexgpu-xenos-vulkan";
+#endif
+  const std::vector<std::pair<std::string_view, std::string_view>> cases = {
+      {"xenos-d3d12", "rexgpu-xenos-d3d12"},
+      {"xenos-vulkan", "rexgpu-xenos-vulkan"},
+      {"xenos-null", "rexgpu-xenos-null"},
+      {"any", kAny}};
+  for (const auto& [value, expected] : cases) {
+    CAPTURE(value);
+    GraphicsApp app(std::string(value), false, {}, rex::AppSysRequirements{});
+    REQUIRE(app.StartApp());
+    CHECK(rex::GetDriverModules(rex::DriverType::kGraphics, app.GetGraphics().GetDriverName()) ==
+          std::vector<std::string>{std::string(expected)});
+    app.Shutdown();
+  }
+}
+
 REX_TEST_CASE("GetProcessRuntime is the loaded runtime and null after Unload", "[gpu][runtime]") {
   rex::test::LoadedTitle loaded;
   CHECK(REX_RUNTIME() == &loaded.runtime);
@@ -497,3 +571,301 @@ REX_TEST_CASE("loading a provider adds its scope and unloading removes it", "[gp
 }
 
 }  // namespace settings_scope_tests
+
+namespace driver_exchange_tests {
+
+namespace {
+
+struct Journal {
+  void Add(std::string entry) {
+    std::lock_guard lock(mutex);
+    entries.push_back(std::move(entry));
+  }
+
+  std::vector<std::string> Take() {
+    std::lock_guard lock(mutex);
+    return std::exchange(entries, {});
+  }
+
+  std::mutex mutex;
+  std::vector<std::string> entries;
+};
+
+class RecordingDriver final : public rex::gpu::IXenosGraphicsDriver {
+ public:
+  RecordingDriver(Journal& journal, std::string tag) : journal_(journal), tag_(std::move(tag)) {}
+
+  std::string_view GetName() const override { return tag_; }
+  rex::Result<void> Initialize(rex::IDriverContext&) override { return {}; }
+  void Shutdown() override {}
+  rex::Result<void> SetSurface(const rex::NativeWindow& window) override {
+    Record(window.type == rex::NativeWindow::Type::kNone ? "release" : "surface");
+    return {};
+  }
+  rex::Result<void> AttachTitle(const rex::TitleInfo&, rex::IPhysicalMemory&,
+                                rex::IPhysicalWriteWatch&, rex::IGuestInterrupts&) override {
+    Record("attach");
+    if (fail_attach) {
+      return rex::Err(rex::ErrorCategory::kRuntime, "no device");
+    }
+    return {};
+  }
+  void DetachTitle() override { Record("detach"); }
+  void OnVBlank(rex::IGuestInterrupts&) override { ++calls; }
+  rex::gpu::FrameStatus WaitForFrame(rex::u32) override {
+    ++calls;
+    std::this_thread::sleep_for(1ms);
+    return {};
+  }
+  void ResizeSurface(rex::u32, rex::u32) override { ++calls; }
+  bool BeginPresent() override {
+    ++calls;
+    return true;
+  }
+  void EndPresent() override {
+    ++calls;
+    ++presents;
+  }
+  void RenderOverlays(ImDrawData&) override { ++calls; }
+  void InitializeRingBuffer(rex::u32 address, rex::u32 size_log2) override {
+    Record(std::format("ring {:x} {}", address, size_log2));
+  }
+  void EnableReadPointerWriteBack(rex::u32 address, rex::u32 block_size_log2) override {
+    Record(std::format("writeback {:x} {}", address, block_size_log2));
+  }
+  rex::u32 ReadRegister(rex::u32) override {
+    ++calls;
+    return 7;
+  }
+  void WriteRegister(rex::u32, rex::u32) override { ++calls; }
+
+  std::atomic<rex::u32> calls{0};
+  std::atomic<rex::u32> presents{0};
+  bool fail_attach = false;
+
+ private:
+  void Record(std::string_view what) {
+    ++calls;
+    journal_.Add(std::format("{} {}", tag_, what));
+  }
+
+  Journal& journal_;
+  std::string tag_;
+};
+
+std::vector<std::string> AttachOf(std::string_view tag) {
+  return {std::format("{} surface", tag), std::format("{} attach", tag),
+          std::format("{} ring 1000 9", tag), std::format("{} writeback 2000 6", tag)};
+}
+
+rex::NativeWindow FakeWindow() {
+  static int handle = 0;
+  rex::NativeWindow window;
+  window.type = rex::NativeWindow::Type::kWin32;
+  window.window = &handle;
+  return window;
+}
+
+std::atomic<rex::u64> g_routine_first{0};
+std::atomic<rex::u64> g_routine_second{0};
+std::atomic<rex::u32> g_routine_runs{0};
+
+void InterruptRoutine(PPCContext& ctx, rex::u8*) {
+  g_routine_first = ctx.r3.u64;
+  g_routine_second = ctx.r4.u64;
+  ++g_routine_runs;
+  ctx.r3.u64 = 0;
+}
+
+class VblankDriver final : public rex::gpu::IGraphicsDriver {
+ public:
+  explicit VblankDriver(rex::u32 routine) : routine_(routine) {}
+
+  std::string_view GetName() const override { return "vblank"; }
+  rex::Result<void> Initialize(rex::IDriverContext&) override { return {}; }
+  void Shutdown() override {}
+  void OnVBlank(rex::IGuestInterrupts& interrupts) override {
+    if (std::this_thread::get_id() == creator_) {
+      ++wrong_thread;
+    }
+    const std::array<rex::u64, 2> arguments = {11, 22};
+    const std::array<rex::u64, 6> too_many{};
+    if (!interrupts.RunInterruptRoutine(routine_, arguments, 2)) {
+      ++failed;
+    }
+    if (interrupts.RunInterruptRoutine(0, arguments, 2) ||
+        interrupts.RunInterruptRoutine(routine_, too_many, 2) ||
+        interrupts.RunInterruptRoutine(routine_, arguments, 6) ||
+        interrupts.RunInterruptRoutine(4, arguments, 2)) {
+      ++accepted;
+    }
+    ++vblanks;
+  }
+  rex::gpu::FrameStatus WaitForFrame(rex::u32) override {
+    std::this_thread::sleep_for(1ms);
+    return {};
+  }
+  void ResizeSurface(rex::u32, rex::u32) override {}
+  bool BeginPresent() override { return false; }
+  void EndPresent() override {}
+  void RenderOverlays(ImDrawData&) override {}
+
+  std::atomic<rex::u32> vblanks{0};
+  std::atomic<rex::u32> wrong_thread{0};
+  std::atomic<rex::u32> failed{0};
+  std::atomic<rex::u32> accepted{0};
+
+ private:
+  rex::u32 routine_;
+  std::thread::id creator_ = std::this_thread::get_id();
+};
+
+class DetachOrderDriver final : public rex::gpu::IGraphicsDriver {
+ public:
+  std::string_view GetName() const override { return "detach order"; }
+  rex::Result<void> Initialize(rex::IDriverContext&) override { return {}; }
+  void Shutdown() override {}
+  rex::Result<void> AttachTitle(const rex::TitleInfo&, rex::IPhysicalMemory&,
+                                rex::IPhysicalWriteWatch&, rex::IGuestInterrupts&) override {
+    detaching_ = false;
+    return {};
+  }
+  void DetachTitle() override {
+    detaching_ = true;
+    std::this_thread::sleep_for(20ms);
+  }
+  void OnVBlank(rex::IGuestInterrupts&) override {
+    if (detaching_) {
+      ++late;
+    } else {
+      ++vblanks;
+    }
+  }
+  rex::gpu::FrameStatus WaitForFrame(rex::u32) override {
+    std::this_thread::sleep_for(1ms);
+    return {};
+  }
+  void ResizeSurface(rex::u32, rex::u32) override {}
+  bool BeginPresent() override { return false; }
+  void EndPresent() override {}
+  void RenderOverlays(ImDrawData&) override {}
+
+  std::atomic<rex::u32> vblanks{0};
+  std::atomic<rex::u32> late{0};
+
+ private:
+  std::atomic<bool> detaching_{false};
+};
+
+}  // namespace
+
+REX_TEST_CASE("a graphics driver is exchanged under a loaded title", "[gpu]") {
+  rex::test::ReleaseTestMemory();
+  rex::test::FakeTitleContext title(rex::test::GetTestMemory());
+  Journal journal;
+  RecordingDriver first(journal, "a");
+  RecordingDriver second(journal, "b");
+  rex::gpu::GraphicsSystem graphics;
+  graphics.OnNativeWindowChanged(FakeWindow());
+  REQUIRE(graphics.AttachDriver(first));
+  REQUIRE(graphics.AttachTitle(rex::TitleInfo{}, title, title, title));
+  graphics.InitializeRingBuffer(0x1000, 9);
+  graphics.EnableReadPointerWriteBack(0x2000, 6);
+  REQUIRE(WaitFor([&] { return first.presents.load() >= 1; }));
+  CHECK(journal.Take() == AttachOf("a"));
+
+  graphics.DetachDriver();
+  CHECK(journal.Take() == std::vector<std::string>{"a detach", "a release"});
+  CHECK_FALSE(graphics.HasDriver());
+  const rex::u32 calls = first.calls.load();
+  graphics.WriteRegister(0x20, 0x55);
+  CHECK(graphics.ReadRegister(0x20) == 0x55);
+
+  REQUIRE(graphics.AttachDriver(second));
+  REQUIRE(WaitFor([&] { return second.presents.load() >= 1; }));
+  CHECK(journal.Take() == AttachOf("b"));
+  CHECK(first.calls.load() == calls);
+
+  REQUIRE(graphics.AttachDriver(first));
+  CHECK(journal.Take() == std::vector<std::string>{"b detach", "b release", "a surface", "a attach",
+                                                   "a ring 1000 9", "a writeback 2000 6"});
+
+  second.fail_attach = true;
+  CHECK_FALSE(graphics.AttachDriver(second));
+  CHECK(journal.Take() == std::vector<std::string>{"a detach", "a release", "b surface", "b attach",
+                                                   "b detach", "b release"});
+  CHECK_FALSE(graphics.HasDriver());
+  const rex::u32 after_failure = second.calls.load();
+
+  const rex::u32 presented = first.presents.load();
+  REQUIRE(graphics.AttachDriver(first));
+  REQUIRE(WaitFor([&] { return first.presents.load() > presented; }));
+  CHECK(journal.Take() == AttachOf("a"));
+  CHECK(second.calls.load() == after_failure);
+  graphics.DetachTitle();
+  graphics.DetachDriver();
+}
+
+REX_TEST_CASE("no vblank reaches a driver once its title detach began", "[gpu]") {
+  rex::test::ReleaseTestMemory();
+  rex::test::FakeTitleContext title(rex::test::GetTestMemory());
+  DetachOrderDriver driver;
+  rex::gpu::GraphicsSystem graphics;
+  REQUIRE(graphics.GetSettings().vblank_rate.Set(1000.0));
+  REQUIRE(graphics.AttachTitle(rex::TitleInfo{}, title, title, title));
+  REQUIRE(graphics.AttachDriver(driver));
+  REQUIRE(WaitFor([&] { return driver.vblanks.load() >= 2; }));
+  graphics.DetachDriver();
+  CHECK(driver.late.load() == 0);
+
+  REQUIRE(graphics.AttachDriver(driver));
+  const rex::u32 vblanks = driver.vblanks.load();
+  REQUIRE(WaitFor([&] { return driver.vblanks.load() >= vblanks + 2; }));
+  graphics.DetachTitle();
+  CHECK(driver.late.load() == 0);
+  graphics.DetachDriver();
+}
+
+REX_TEST_CASE("a title does not read the registers of the one before it", "[gpu]") {
+  rex::test::ReleaseTestMemory();
+  rex::test::FakeTitleContext first(rex::test::GetTestMemory());
+  rex::test::FakeTitleContext second(rex::test::GetTestMemory());
+  rex::gpu::GraphicsSystem graphics;
+  REQUIRE(graphics.AttachTitle(rex::TitleInfo{}, first, first, first));
+  graphics.WriteRegister(0x20, 0x55);
+  CHECK(graphics.ReadRegister(0x20) == 0x55);
+  graphics.DetachTitle();
+
+  REQUIRE(graphics.AttachTitle(rex::TitleInfo{}, second, second, second));
+  CHECK(graphics.ReadRegister(0x20) == 0);
+  graphics.DetachTitle();
+}
+
+REX_TEST_CASE("the vblank thread runs a guest function until the driver detaches", "[gpu]") {
+  g_routine_runs = 0;
+  rex::test::KernelFixture fixture;
+  rex::kernel::TitleRuntime& runtime = fixture.GetRuntime();
+  const rex::u32 routine =
+      StateOf(runtime).GetFunctionDispatcher()->AllocateThunk(&InterruptRoutine, 0);
+  REQUIRE(routine != 0);
+  rex::kernel::TitleContext context(runtime);
+  VblankDriver driver(routine);
+  rex::gpu::GraphicsSystem graphics;
+  REQUIRE(graphics.AttachTitle(rex::TitleInfo{}, context, context, context));
+  REQUIRE(graphics.AttachDriver(driver));
+  REQUIRE(WaitFor([&] { return driver.vblanks.load() >= 2; }));
+  graphics.DetachDriver();
+
+  const rex::u32 vblanks = driver.vblanks.load();
+  std::this_thread::sleep_for(100ms);
+  CHECK(driver.vblanks.load() == vblanks);
+  CHECK(g_routine_runs.load() == vblanks);
+  CHECK(g_routine_first.load() == 11);
+  CHECK(g_routine_second.load() == 22);
+  CHECK(driver.wrong_thread.load() == 0);
+  CHECK(driver.failed.load() == 0);
+  CHECK(driver.accepted.load() == 0);
+  graphics.DetachTitle();
+}
+
+}  // namespace driver_exchange_tests

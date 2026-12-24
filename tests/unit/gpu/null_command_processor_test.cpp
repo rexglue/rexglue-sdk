@@ -15,6 +15,7 @@
 
 #include "fake_driver_context.h"
 #include "fake_title_context.h"
+#include "gpu/graphics_system.h"
 #include "gpu/xenos/null/null_xenos_graphics_driver.h"
 #include "test_memory.h"
 
@@ -27,16 +28,20 @@ struct Fixture {
 
 }  // namespace
 
-REX_TEST_CASE_METHOD(Fixture, "The null driver attaches and detaches a title over and over",
+REX_TEST_CASE_METHOD(Fixture, "Shutdown stops vblanks before the command processor goes away",
                      "[gpu]") {
   for (rex::u32 cycle = 0; cycle < 10; ++cycle) {
     rex::test::FakeTitleContext title(rex::test::GetTestMemory());
     rex::test::FakeDriverContext context;
     rex::gpu::null::NullXenosGraphicsDriver driver;
     REQUIRE(driver.Initialize(context));
-    REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
+    rex::gpu::GraphicsSystem graphics;
+    REQUIRE(graphics.GetSettings().vblank_rate.Set(1000.0));
+    REQUIRE(graphics.AttachDriver(driver));
+    REQUIRE(graphics.AttachTitle(rex::TitleInfo{}, title, title, title));
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    driver.DetachTitle();
+    graphics.DetachTitle();
+    graphics.DetachDriver();
     driver.Shutdown();
   }
 }
