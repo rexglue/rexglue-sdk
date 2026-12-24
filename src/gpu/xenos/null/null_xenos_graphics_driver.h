@@ -23,7 +23,7 @@ class NullXenosGraphicsDriver final : public XenosGraphicsDriverBase {
   NullXenosGraphicsDriver();
   ~NullXenosGraphicsDriver() override;
 
-  std::string_view GetName() const override { return "null"; }
+  std::string_view GetName() const override { return "xenos-null"; }
 
   /** Accepts the window and builds no presenter, so the driver presents nothing. */
   [[nodiscard]] Result<void> SetSurface(const NativeWindow& window) override;

@@ -90,7 +90,7 @@ class CaptureProvider final : public rex::Module, public rex::IDriverModule {
 
  private:
   static constexpr std::array<rex::DriverRegistration, 1> kDrivers = {
-      rex::DriverRegistration{rex::DriverType::kAudio, "capture", {}, &CreateCapture}};
+      rex::DriverRegistration{rex::DriverType::kAudio, "capture", &CreateCapture}};
 };
 
 bool WaitFor(const std::function<bool()>& condition, int milliseconds = 3000) {

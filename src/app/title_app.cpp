@@ -199,7 +199,7 @@ rex::kernel::TitleRuntime& TitleApp::GetTitleRuntime() {
 
 AppSysRequirements TitleApp::GetRequirements() const {
   AppSysRequirements needs;
-  needs.graphics_family = GraphicsFamily::kXenos;
+  needs.graphics = true;
   needs.audio = true;
   needs.input = true;
   needs.ui = true;

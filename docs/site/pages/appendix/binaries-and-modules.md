@@ -36,9 +36,9 @@ See [Modules and Interfaces](../app/modules.md#selecting-drivers) for how a syst
 | `rexhid-sdl3` | `sdl3` | Reads input devices through SDL3, on every platform. |
 | `rexhid-xinput` | `xinput` | Reads controllers through XInput. Windows only. |
 | `rexapu-sdl3` | `sdl3` | Plays audio through SDL3. |
-| `rexgpu-xenos-d3d12` | `d3d12`, family `xenos` | Renders graphics through Direct3D 12. Windows only. |
-| `rexgpu-xenos-vulkan` | `vulkan`, family `xenos` | Renders graphics through Vulkan. |
-| `rexgpu-xenos-null` | `null`, family `xenos` | Processes the GPU commands of the game and draws nothing, so a game runs without a host GPU. |
+| `rexgpu-xenos-d3d12` | `xenos-d3d12` | Renders graphics through Direct3D 12. Windows only. |
+| `rexgpu-xenos-vulkan` | `xenos-vulkan` | Renders graphics through Vulkan. |
+| `rexgpu-xenos-null` | `xenos-null` | Processes the GPU commands of the game and draws nothing, so a game runs without a host GPU. |
 
 ## Interfaces of the System Libraries {#system-libraries}
 

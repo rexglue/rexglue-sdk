@@ -486,11 +486,10 @@ class SyncProvider final : public rex::Module, public rex::IDriverModule {
 
  private:
   static constexpr std::array<rex::DriverRegistration, 4> kDrivers = {
-      rex::DriverRegistration{rex::DriverType::kUI, "count", {}, &rex::test::CreateUI},
-      rex::DriverRegistration{rex::DriverType::kInput, "count", {}, &rex::test::CreateInput},
-      rex::DriverRegistration{rex::DriverType::kAudio, "count", {}, &rex::test::CreateAudio},
-      rex::DriverRegistration{rex::DriverType::kGraphics, "count", rex::GraphicsFamily::kXenos,
-                              &CreateSyncGraphics}};
+      rex::DriverRegistration{rex::DriverType::kUI, "count", &rex::test::CreateUI},
+      rex::DriverRegistration{rex::DriverType::kInput, "count", &rex::test::CreateInput},
+      rex::DriverRegistration{rex::DriverType::kAudio, "count", &rex::test::CreateAudio},
+      rex::DriverRegistration{rex::DriverType::kGraphics, "count", &CreateSyncGraphics}};
 };
 
 class SyncApp final : public rex::test::ObjectApp<rex::app::App> {
@@ -502,7 +501,7 @@ class SyncApp final : public rex::test::ObjectApp<rex::app::App> {
  protected:
   rex::AppSysRequirements GetRequirements() const override {
     rex::AppSysRequirements needs;
-    needs.graphics_family = rex::GraphicsFamily::kXenos;
+    needs.graphics = true;
     needs.ui = true;
     needs.audio = true;
     return needs;

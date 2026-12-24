@@ -73,7 +73,7 @@ At startup `App::Init` calls `rex::Init`, which works in three steps.
     | `rexgpu` | `IGraphicsSystem`, for graphics |
 
 2. It connects the eight as [SDK modules](reference/glossary.md#sdk-module). An SDK module serves interfaces that other code looks up by name (see [Modules](app/modules.md)).
-3. It loads the driver modules that the settings select, such as `rexgpu-xenos-vulkan` when `gpu.driver` is `vulkan`. `apu.driver`, `hid.drivers`, `ui.driver` and `gpu.driver` each select the drivers of one system.
+3. It loads the driver modules that the settings select, such as `rexgpu-xenos-vulkan` when `gpu.driver` is `xenos-vulkan`. `apu.driver`, `hid.drivers`, `ui.driver` and `gpu.driver` each select the drivers of one system.
 
 The systems call the drivers, and the drivers call host APIs such as Direct3D 12, Vulkan, SDL3 and XInput.
 

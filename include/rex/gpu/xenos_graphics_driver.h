@@ -17,7 +17,7 @@ namespace rex::gpu {
 
 /**
  * A Xenos GPU. It adds what the guest kernel needs beyond presenting. GraphicsSystem routes the
- * kernel's calls here only when the title requires the Xenos family.
+ * kernel's calls to a driver of this type.
  */
 class IXenosGraphicsDriver : public IGraphicsDriver {
  public:

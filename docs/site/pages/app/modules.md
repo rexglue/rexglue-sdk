@@ -119,8 +119,8 @@ A driver module also serves `IDriverModule`. Its `GetDrivers` call returns one `
 |---|---|
 | `type` | The driver type, which is `kGraphics`, `kAudio`, `kInput` or `kUI`. |
 | `name` | The name that a setting selects the driver by, such as `sdl3`. |
-| `family` | `kXenos` for a Xenos graphics driver, `kNone` for the other types. |
 | `create` | The function that creates the driver. It runs only for a selected driver. |
+| `vulkan_surface` | True for a graphics driver that presents through a Vulkan surface. The UI system opens the window for Vulkan when the selected driver sets it. |
 
 A driver implements `IDriver`. The system of its type calls `IDriver::Initialize` with an `IDriverContext`, which is the only way a driver reaches the rest of the SDK:
 
@@ -319,7 +319,7 @@ Each system has a setting that lists its drivers. The app turns the names into d
 
 | Driver type | Setting | Driver module loads | When no driver starts |
 |---|---|---|---|
-| Graphics | `gpu.driver` | When the app requires a graphics family | `App::Init` fails. |
+| Graphics | `gpu.driver` | When the app requires graphics | `App::Init` fails. |
 | Audio | `apu.driver` | When the app requires audio | The audio system logs a warning with the cause, and `App::Init` fails with "no audio driver is available". An app that does not require audio starts no audio driver. |
 | Input | `hid.drivers` | Always, when `rexhid` is in the module list | Each name that fails logs a warning. `App::Init` fails with "no input driver started, and the app needs input" when none started and the app requires input. |
 | UI | `ui.driver` | When the app requires a UI | The UI system logs a warning with the cause, and `App::Init` fails with "no UI driver is available". An app that does not require a UI starts no UI driver. |
@@ -330,16 +330,16 @@ Each system has a setting that lists its drivers. The app turns the names into d
 
 | Field | Purpose |
 |---|---|
-| `graphics_family` | `kXenos` requires a Xenos graphics driver. `kNone` starts no graphics driver. |
+| `graphics` | Requires a graphics driver. Without it, no graphics driver starts. |
 | `audio` | Requires an audio driver. |
 | `input` | Requires at least one input driver. |
 | `ui` | Requires a UI driver with a display and an open window. |
 
-`App` requires nothing. `TitleApp` requires the Xenos family, audio, input and the UI.
+`App` requires nothing. `TitleApp` requires graphics, audio, input and the UI.
 
 ### Module Names
 
-The app finds a driver module from the name of the driver. The module name is the name of the system library, a hyphen and the driver name, such as `rexapu-sdl3` for the `sdl3` audio driver and `rexhid-xinput` for the `xinput` input driver. A graphics driver module adds its family before the driver name, such as `rexgpu-xenos-vulkan`. A graphics driver with no family can only come from a code module. See [Binaries and Modules](../appendix/binaries-and-modules.md#driver-modules) for every driver module the SDK builds.
+The app finds a driver module from the name of the driver. The module name is the name of the system library, a hyphen and the driver name, such as `rexapu-sdl3` for the `sdl3` audio driver and `rexgpu-xenos-vulkan` for the `xenos-vulkan` graphics driver. See [Binaries and Modules](../appendix/binaries-and-modules.md#driver-modules) for every driver module the SDK builds.
 
 ## Where Modules Load From
 

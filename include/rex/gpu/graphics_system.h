@@ -32,9 +32,9 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
 
   REX_SETTING(
       std::string, driver, "any",
-      "Graphics driver within the title's family. Values are d3d12, vulkan, null, none for no "
-      "driver in an app that does not require one, or any for d3d12 on Windows and vulkan "
-      "elsewhere",
+      "Graphics driver. Values are xenos-d3d12, xenos-vulkan, xenos-null, the name of a driver "
+      "the program provides, none for no driver in an app that does not require one, or any for "
+      "xenos-d3d12 on Windows and xenos-vulkan elsewhere",
       kInitOnly);
   REX_SETTING(bool, vsync, true, "Wait for vertical blank when presenting");
   REX_SETTING(f64, frame_limit, 0.0, "Most presents per second, 0 for no limit",
@@ -60,7 +60,9 @@ REX_DECLARE_INTERFACE(IGraphicsSystem, 4)
 
   virtual bool HasDriver() const = 0;
 
-  /** Returns the name of the selected driver, with any resolved to d3d12 or vulkan, or none. */
+  /**
+   * Returns the full name of the selected driver, or none. Any is resolved to the full name.
+   */
   virtual std::string GetDriverName() const = 0;
 
   /**

@@ -8,19 +8,18 @@ The SDK's graphics system runs those commands on a host graphics API and present
 
 The graphics system does not draw. A graphics driver, an `IGraphicsDriver` in a separate driver module, does the work on the host GPU. A driver for the Xenos command stream is an `IXenosGraphicsDriver`, which adds the calls for the ring buffer and the GPU registers.
 
-Each driver belongs to a graphics family, the GPU command set it runs. The SDK has one family, `xenos`. A program states the family it requires in `AppSysRequirements::graphics_family`:
+A graphics driver starts only in a program that sets `AppSysRequirements::graphics`. `TitleApp` sets it, and `App` does not.
 
-- `TitleApp` requires `GraphicsFamily::kXenos`, because recompiled code writes Xenos commands.
-- `App` requires `GraphicsFamily::kNone` by default, and then no graphics driver starts.
-
-The `gpu.driver` setting selects the driver. The value `any` selects `d3d12` on Windows and `vulkan` elsewhere. See [gpu](../reference/cvars.md#gpu) in the Settings Reference for every value and [Driver Modules](../appendix/binaries-and-modules.md#driver-modules) for the modules.
+The `gpu.driver` setting selects the driver by its name. See [gpu](../reference/cvars.md#gpu) in the Settings Reference for every value and [Driver Modules](../appendix/binaries-and-modules.md#driver-modules) for the modules.
 
 The driver is selected in two steps:
 
-1. Before the systems start, the app loads the driver module of the family and the driver name, such as `rexgpu-xenos-vulkan` for `gpu.driver = vulkan`.
+1. Before the systems start, the app loads the driver module of the selected driver, such as `rexgpu-xenos-vulkan` for `gpu.driver = xenos-vulkan`. It loads no library for a driver that the program provides.
 2. When the graphics system starts, it creates the driver of that name from the loaded driver modules.
 
-In a program that requires `xenos`, startup fails when the selection finds no driver, or finds a driver that is not a Xenos driver. [`rexglue_configure_target`](../reference/cmake.md#runtime-files) copies every built graphics driver module next to the executable, so each value of `gpu.driver` can load.
+In a program that requires graphics, startup fails when the selection finds no driver. [`rexglue_configure_target`](../reference/cmake.md#runtime-files) copies every built graphics driver module next to the executable, so each value of `gpu.driver` can load.
+
+A project can provide its own graphics driver, for example one that draws the game from [hooks](../codegen/hooks.md) and does not run the Xenos command stream. Register the driver in a module (see [Driver Interfaces](../app/modules.md#driver-interfaces)) and set `gpu.driver` to its name. A game that still writes Xenos commands needs a Xenos driver (see [Without a Xenos Driver](#without-a-xenos-driver)).
 
 `gpu.d3d12.adapter` and `gpu.vulkan.device` choose the host GPU by its index when the machine has more than one. The default of both, -1, lets the driver choose. `gpu.d3d12.adapter = -2` selects WARP, the software adapter of Direct3D. Both are read once, when the driver starts.
 
@@ -52,13 +51,13 @@ When a game attaches, the driver starts the `GPU Commands` and `GPU VSync` threa
 
 ### Null Xenos Driver
 
-`NullXenosGraphicsDriver`, selected with `gpu.driver = null`, runs the command stream with no host GPU. It executes fences, memory writes, register writes and interrupts, and skips draws, copies and swaps. It draws nothing, even when a window is open.
+`NullXenosGraphicsDriver`, selected with `gpu.driver = xenos-null`, runs the command stream with no host GPU. It executes fences, memory writes, register writes and interrupts, and skips draws, copies and swaps. It draws nothing, even when a window is open.
 
 Use the null driver to run a game on a machine without a usable GPU. A `TitleApp` needs a window even then. Only a program that requires no UI can run with `ui.driver = none` as well.
 
-## Without a Driver
+## Without a Xenos Driver
 
-In a program that requires no graphics family, the graphics system starts no driver. If such a program launches a game, the graphics system handles the GPU register accesses of the game:
+A program can launch a game with a graphics driver that is not a Xenos driver, or with none. The graphics system then handles the GPU register accesses of the game:
 
 - A few registers return fixed values, and the video mode registers return the size of the current video mode. Any other register returns the last value written to it.
 - Read pointer write back is a GPU feature through which the game sees how far the GPU has read the ring buffer. The GPU copies its read position to a guest address that the game chose. After `EnableReadPointerWriteBack`, each write to the ring buffer write pointer is copied to that address, as if the GPU had read every command immediately.

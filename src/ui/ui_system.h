@@ -24,6 +24,7 @@
 REXLOG_TABLE(kUILog, ui, console)
 
 namespace rex {
+class IInterfaceFactory;
 class ILogger;
 class ISettingsRegistry;
 }  // namespace rex
@@ -103,14 +104,15 @@ class UISystem final : public rex::ui::IUISystem, public IUIControl, public IUIT
    *
    * @param ui_driver The driver, or null to run headless.
    * @param input The input system, or null for none.
+   * @param drivers Finds the connected driver modules. It must outlive the system.
    * @param settings The settings registry the console and the overlays use.
    * @param logger The logger the log capture attaches to.
    * @return Success, or the reason the system cannot start.
    */
   [[nodiscard]] Result<void> Start(rex::ui::IUIDriver* ui_driver, rex::hid::IInputSystem* input,
                                    rex::apu::IAudioSystem& audio,
-                                   rex::gpu::IGraphicsSystem& graphics, ISettingsRegistry& settings,
-                                   ILogger& logger);
+                                   rex::gpu::IGraphicsSystem& graphics, IInterfaceFactory& drivers,
+                                   ISettingsRegistry& settings, ILogger& logger);
 
   void BeginStop() override;
 

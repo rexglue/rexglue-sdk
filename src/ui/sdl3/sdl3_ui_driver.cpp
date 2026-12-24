@@ -51,7 +51,7 @@ std::unique_ptr<IDriver> CreateDriver() {
 }
 
 constexpr std::array<DriverRegistration, 1> kDrivers = {
-    DriverRegistration{DriverType::kUI, "sdl3", {}, &CreateDriver}};
+    DriverRegistration{DriverType::kUI, "sdl3", &CreateDriver}};
 
 /** Wheel units per detent that the pointer reports, matching the Windows WHEEL_DELTA. */
 constexpr i32 kScrollPerDetent = 120;

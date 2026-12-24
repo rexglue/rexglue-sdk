@@ -69,9 +69,9 @@ class TestModule final : public rex::Module, public rex::IDriverModule {
 
  private:
   static constexpr std::array<rex::DriverRegistration, 3> kDrivers = {
-      rex::DriverRegistration{rex::DriverType::kInput, "a", {}, &Create<'a'>},
-      rex::DriverRegistration{rex::DriverType::kInput, "b", {}, &Create<'b'>},
-      rex::DriverRegistration{rex::DriverType::kInput, "bad", {}, &CreateFailing}};
+      rex::DriverRegistration{rex::DriverType::kInput, "a", &Create<'a'>},
+      rex::DriverRegistration{rex::DriverType::kInput, "b", &Create<'b'>},
+      rex::DriverRegistration{rex::DriverType::kInput, "bad", &CreateFailing}};
 };
 
 struct Fixture {
@@ -131,8 +131,7 @@ REX_TEST_CASE_METHOD(Fixture, "a name no connected module provides is not loaded
   CHECK(group.FindAll<rex::IDriverModule>().size() == 1);
 }
 
-REX_TEST_CASE("driver module names follow the driver type and the family",
-              "[base][driver_select]") {
+REX_TEST_CASE("driver module names follow the driver type and name", "[base][driver_select]") {
   using rex::DriverType;
   const std::vector<std::string> audio = {"rexapu-sdl3", "rexapu-b"};
   CHECK(rex::GetDriverModules(DriverType::kAudio, " sdl3, none,,sdl3 ,b") == audio);
@@ -141,8 +140,8 @@ REX_TEST_CASE("driver module names follow the driver type and the family",
   const std::vector<std::string> ui = {"rexui-sdl3"};
   CHECK(rex::GetDriverModules(DriverType::kUI, "sdl3") == ui);
   const std::vector<std::string> gpu = {"rexgpu-xenos-vulkan"};
-  CHECK(rex::GetDriverModules(DriverType::kGraphics, "vulkan", rex::GraphicsFamily::kXenos) == gpu);
-  CHECK(rex::GetDriverModules(DriverType::kGraphics, "vulkan").empty());
+  CHECK(rex::GetDriverModules(DriverType::kGraphics, "xenos-vulkan") == gpu);
+  CHECK(rex::GetDriverModules(DriverType::kGraphics, "none").empty());
   CHECK(rex::GetDriverModules(DriverType::kAudio, "none").empty());
 }
 

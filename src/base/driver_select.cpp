@@ -37,7 +37,7 @@ std::vector<std::string> SplitNames(std::string_view names) {
   return wanted;
 }
 
-std::string GetModuleName(DriverType type, std::string_view name, GraphicsFamily family) {
+std::string GetModuleName(DriverType type, std::string_view name) {
   switch (type) {
     case DriverType::kAudio:
       return std::format("rexapu-{}", name);
@@ -46,23 +46,9 @@ std::string GetModuleName(DriverType type, std::string_view name, GraphicsFamily
     case DriverType::kUI:
       return std::format("rexui-{}", name);
     case DriverType::kGraphics:
-      return family == GraphicsFamily::kNone
-                 ? std::string()
-                 : std::format("rexgpu-{}-{}", GetGraphicsFamilyName(family), name);
+      return std::format("rexgpu-{}", name);
   }
   return {};
-}
-
-const DriverRegistration* FindRegistration(IInterfaceFactory& factory, DriverType type,
-                                           std::string_view name) {
-  for (IDriverModule* module : factory.FindAll<IDriverModule>()) {
-    for (const DriverRegistration& registration : module->GetDrivers()) {
-      if (registration.type == type && registration.name == name) {
-        return &registration;
-      }
-    }
-  }
-  return nullptr;
 }
 
 void ShutdownAll(std::vector<std::unique_ptr<IDriver>>& drivers) {
@@ -74,24 +60,26 @@ void ShutdownAll(std::vector<std::unique_ptr<IDriver>>& drivers) {
 
 }  // namespace
 
-std::string_view GetGraphicsFamilyName(GraphicsFamily family) {
-  switch (family) {
-    case GraphicsFamily::kNone:
-      return {};
-    case GraphicsFamily::kXenos:
-      return "xenos";
+const DriverRegistration* FindDriver(IInterfaceFactory& factory, DriverType type,
+                                     std::string_view name) {
+  for (IDriverModule* module : factory.FindAll<IDriverModule>()) {
+    for (const DriverRegistration& registration : module->GetDrivers()) {
+      if (registration.type == type && registration.name == name) {
+        return &registration;
+      }
+    }
   }
-  return {};
+  return nullptr;
 }
 
 std::vector<std::string> GetDriverModules(DriverType type, std::string_view names,
-                                          GraphicsFamily family, IInterfaceFactory* connected) {
+                                          IInterfaceFactory* connected) {
   std::vector<std::string> modules;
   for (const std::string& name : SplitNames(names)) {
-    if (connected && FindRegistration(*connected, type, name)) {
+    if (connected && FindDriver(*connected, type, name)) {
       continue;
     }
-    std::string module = GetModuleName(type, name, family);
+    std::string module = GetModuleName(type, name);
     if (!module.empty()) {
       modules.push_back(std::move(module));
     }
@@ -104,7 +92,7 @@ Result<std::vector<std::unique_ptr<IDriver>>> SelectDrivers(IInterfaceFactory& f
                                                             IDriverContext& context) {
   std::vector<std::unique_ptr<IDriver>> drivers;
   for (const std::string& name : SplitNames(names)) {
-    const DriverRegistration* registration = FindRegistration(factory, type, name);
+    const DriverRegistration* registration = FindDriver(factory, type, name);
     if (!registration) {
       ShutdownAll(drivers);
       return Err<std::vector<std::unique_ptr<IDriver>>>(

@@ -70,7 +70,7 @@ class HeadlessApp final : public rex::test::ObjectApp<rex::app::App> {
  protected:
   rex::AppSysRequirements GetRequirements() const override {
     rex::AppSysRequirements needs;
-    needs.graphics_family = rex::GraphicsFamily::kXenos;
+    needs.graphics = true;
     return needs;
   }
 
@@ -110,7 +110,7 @@ struct Fixture {
 }  // namespace
 
 REX_TEST_CASE_METHOD(Fixture, "headless xenos title runs to first swap", "[gpu][headless]") {
-  HeadlessApp app("null");
+  HeadlessApp app("xenos-null");
   app.body = [](HeadlessApp& self) {
     rex::gpu::IGraphicsSystem& graphics = self.GetGraphics();
     rex::kernel::RecompiledModule runtime_code(
@@ -159,12 +159,12 @@ REX_TEST_CASE_METHOD(Fixture, "headless xenos title runs to first swap", "[gpu][
   CHECK(app.Finish() == 0);
 }
 
-REX_TEST_CASE_METHOD(Fixture, "an app that needs xenos refuses gpu.driver none",
+REX_TEST_CASE_METHOD(Fixture, "an app that requires graphics refuses gpu.driver none",
                      "[gpu][headless]") {
   HeadlessApp app("none");
   const auto started = app.Start();
   REQUIRE_FALSE(started);
-  CHECK(started.error().message.find("xenos family") != std::string::npos);
+  CHECK(started.error().message.find("the app needs one") != std::string::npos);
   app.Finish();
 }
 
@@ -173,7 +173,7 @@ REX_TEST_CASE_METHOD(Fixture, "required graphics missing stops the app with its 
   HeadlessApp app("nosuch");
   const auto started = app.Start();
   REQUIRE_FALSE(started);
-  CHECK(started.error().message.find("rexgpu-xenos-nosuch") != std::string::npos);
+  CHECK(started.error().message.find("rexgpu-nosuch") != std::string::npos);
   app.Finish();
 }
 

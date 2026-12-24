@@ -34,9 +34,9 @@ std::string GraphicsSystem::GetDriverName() const {
   std::string name = settings_.driver.Get();
   if (name == "any") {
 #if REX_PLATFORM_WIN32
-    return "d3d12";
+    return "xenos-d3d12";
 #else
-    return "vulkan";
+    return "xenos-vulkan";
 #endif
   }
   return name;

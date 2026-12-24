@@ -120,7 +120,7 @@ class FakeProvider final : public rex::Module, public rex::IDriverModule {
 
  private:
   static constexpr std::array<rex::DriverRegistration, 1> kDrivers = {
-      rex::DriverRegistration{rex::DriverType::kAudio, "fake", {}, &CreateFake}};
+      rex::DriverRegistration{rex::DriverType::kAudio, "fake", &CreateFake}};
 };
 
 /** Looks the audio system up when the modules after it have disconnected, with the factory still

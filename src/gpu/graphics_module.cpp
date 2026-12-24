@@ -45,7 +45,7 @@ void GraphicsModule::Disconnect() {
 }
 
 Result<void> GraphicsModule::Init() {
-  if (needs_->graphics_family == GraphicsFamily::kNone) {
+  if (!needs_->graphics) {
     return Ok();
   }
   rex::ui::IUISystem* ui = factory_->Get<rex::ui::IUISystem>();
@@ -53,29 +53,20 @@ Result<void> GraphicsModule::Init() {
     return Err(ErrorCategory::kModule, "the graphics module finds no UI system");
   }
   const std::string driver_name = system_->GetDriverName();
+  const std::string setting = system_->GetSettings().driver.Get();
   auto selected = SelectDrivers(*factory_, DriverType::kGraphics, driver_name, *context_);
   if (!selected) {
-    return std::unexpected(selected.error());
+    return Err(selected.error().category,
+               std::format("gpu.driver '{}': {}", setting, selected.error().message),
+               selected.error().code);
   }
   if (selected->empty()) {
-    if (needs_->graphics_family == GraphicsFamily::kXenos) {
-      return Err(ErrorCategory::kConfig,
-                 std::format("gpu.driver '{}' selects no graphics driver, and the app needs the "
-                             "xenos family",
-                             driver_name));
-    }
-    return Ok();
+    return Err(
+        ErrorCategory::kConfig,
+        std::format("gpu.driver '{}' selects no graphics driver, and the app needs one", setting));
   }
   driver_ = std::move(selected->front());
   auto* driver = static_cast<rex::gpu::IGraphicsDriver*>(driver_.get());
-  if (needs_->graphics_family == GraphicsFamily::kXenos && driver->AsXenos() == nullptr) {
-    driver_->Shutdown();
-    driver_.reset();
-    return Err(ErrorCategory::kConfig,
-               std::format("the graphics driver '{}' is not a Xenos driver, and the app needs "
-                           "the xenos family",
-                           driver_name));
-  }
   if (auto window = ui->GetNativeWindow()) {
     if (auto surface = driver->SetSurface(*window); !surface) {
       driver_->Shutdown();
