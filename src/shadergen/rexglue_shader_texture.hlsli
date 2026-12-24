@@ -288,12 +288,7 @@ float3 rexHostFaceCoordinates(rexTextureFetch fetch, float3 texCoord, bool isUnn
     float2 size = (float2)rexGetTextureSize(fetch).xy;
     precise float s = rexHostNormalized(texCoord.x, size.x, isUnnormalized, offset.x, rexGetTextureClampMode(fetch, 0u)) - 1.0;
     precise float t = rexHostNormalized(texCoord.y, size.y, isUnnormalized, offset.y, rexGetTextureClampMode(fetch, 1u)) - 1.0;
-    float z = texCoord.z;
-    if (offset.z != 0u)
-    {
-        z += (float)(int)offset.z * 0.5;
-    }
-    return float3(s, t, (float)rexHostCubeFace(asuint(z)));
+    return float3(s, t, (float)rexHostCubeFace(asuint(texCoord.z)));
 }
 
 float4 tfetchCube(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, float3 texCoord, bool isUnnormalized, uint3 offset, uint4 filters, bool hasComputedLOD, rexGradients gradients, bool hasRegisterLOD, uint registerLOD, uint instructionBias)

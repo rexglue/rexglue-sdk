@@ -1087,7 +1087,89 @@ void main(
 }
 )";
 
+/** A tfetchCube with a host sampler at the center of a face, for one face and one z offset. */
+constexpr const char* kCubeOffsetShader = R"(
+#include "rexglue_shader.hlsli"
+#include "stage_constants.hlsli"
+void main(
+    uint id : SV_VertexID,
+    out float4 oPos : SV_Position,
+    out float4 o0 : TEXCOORD0,
+    out float4 o1 : TEXCOORD1)
+{
+    uint4 first = readVertexConstant(id * 2u);
+    uint4 second = readVertexConstant(id * 2u + 1u);
+    rexTextureFetch fetch;
+    fetch.words[0] = first.x;
+    fetch.words[1] = first.y;
+    fetch.words[2] = first.z;
+    fetch.words[3] = first.w;
+    fetch.words[4] = second.x;
+    fetch.words[5] = second.y;
+    rexGradients gradients = rexMakeGradients(uint3(0u, 0u, 0u), uint3(0u, 0u, 0u));
+    oPos = float4(0.0, 0.0, 0.0, 1.0);
+    o0 = tfetchCube(0u, 0u, fetch, float3(1.5, 1.5, asfloat(second.z)), false,
+                    uint3(0u, 0u, second.w), uint4(0u, 0u, 2u, 0u), false, gradients, false, 0u,
+                    0u);
+    o1 = float4(0.0, 0.0, 0.0, 0.0);
+}
+)";
+
+/** The stored red of each face of the cube map of kCubeOffsetShader. */
+u8 GetFaceRed(u32 face) {
+  return static_cast<u8>(20 + 30 * face);
+}
+
 }  // namespace
+
+REX_TEST_CASE("The z offset of a cube fetch with a host sampler has no effect on any face",
+              "[gpu][hlsl][dxc]") {
+  constexpr u32 kSize = 8;
+  constexpr u32 kFaceCount = 6;
+  constexpr std::array<rex::i32, 3> kOffsets = {0, 3, -16};
+  const rex::xenos::ShaderBindingLayout layout = MakeLayout();
+  HLSLDevice device(layout);
+  HLSLCompiler compiler(layout);
+  const std::vector<u8> shader = compiler.Compile(kCubeOffsetShader, ShaderContainerType::kVertex);
+  HLSLRun run;
+  run.vertex_shader = shader;
+  run.samplers = {HLSLSampler{}};
+  HLSLTexture& cube = run.textures.emplace_back();
+  cube.is_float = true;
+  cube.format = rex::test::kHLSLR8G8B8A8Unorm;
+  cube.view_dimension = rex::test::HLSLViewDimension::kCube;
+  cube.width = kSize;
+  cube.height = kSize;
+  cube.depth_or_array_size = kFaceCount;
+  for (u32 face = 0; face < kFaceCount; ++face) {
+    std::vector<u8>& bytes = cube.subresources.emplace_back();
+    for (u32 texel = 0; texel < kSize * kSize; ++texel) {
+      bytes.insert(bytes.end(), {GetFaceRed(face), 0, 0, 255});
+    }
+  }
+  TextureFetch fetch = std::bit_cast<TextureFetch>(MakeConstant(
+      TextureFormat::k_8_8_8_8, kSize, kSize, ClampMode::kClampToEdge, TextureSign::kUnsigned));
+  fetch.dimension = rex::xenos::DataDimension::kCube;
+  fetch.size_2d.stack_depth = kFaceCount - 1;
+  const auto words = std::bit_cast<std::array<u32, 6>>(fetch);
+  for (u32 face = 0; face < kFaceCount; ++face) {
+    for (const rex::i32 offset : kOffsets) {
+      HLSLDraw& draw = run.draws.emplace_back();
+      draw.vertex_constants = {std::bit_cast<Float4>(Bits4{words[0], words[1], words[2], words[3]}),
+                               std::bit_cast<Float4>(Bits4{
+                                   words[4], words[5], std::bit_cast<u32>(static_cast<f32>(face)),
+                                   static_cast<u32>(offset)})};
+      draw.shared_constants = rex::test::HLSLSharedConstants(layout).GetBytes();
+    }
+  }
+  const std::vector<std::vector<Float4>> vertices = device.RunVertices(run);
+  REQUIRE(vertices.size() == kFaceCount * kOffsets.size());
+  for (u32 i = 0; i < vertices.size(); ++i) {
+    const u32 face = i / static_cast<u32>(kOffsets.size());
+    CAPTURE(face, kOffsets[i % kOffsets.size()]);
+    CHECK(std::abs(vertices[i][1][0] - static_cast<f32>(GetFaceRed(face)) / 255.0f) <= 1.0e-6f);
+  }
+}
 
 REX_TEST_CASE("The layer border of a stacked texture takes the swizzle of the fetch constant",
               "[gpu][hlsl][dxc]") {
