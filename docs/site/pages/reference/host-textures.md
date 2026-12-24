@@ -47,7 +47,7 @@ For each texture of a fast slot the host does the following:
 | Filters and anisotropy | The ones of the fetch constant |
 | Border color | The one of the fetch constant |
 | Lowest level (`MinLOD`, `minLod`) | The lowest mip level limit of the fetch constant |
-| Highest level (`MaxLOD`, `maxLod`) | The highest mip level limit of the fetch constant |
+| Highest level (`MaxLOD`, `maxLod`) | The highest mip level limit of the fetch constant. With the mip filter base map (2) it is the lowest level, plus 0.25 when the sampler has no anisotropic filter. |
 | LOD bias | 0. The shader adds the biases of the fetch constant and of the instruction. |
 
 Each slot has one sampler, so the command refuses a shader in which an instruction sets a filter or the anisotropy for a fast slot. The message gives the slot to list in [`[[exact_texture]]`](shader-layout.md#accuracy).
