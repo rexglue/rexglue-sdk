@@ -76,7 +76,8 @@ struct ManifestShadersResult {
  * The step skips the build when the stamp in the output folder matches the contents of the shader
  * files, the layout, every file DXC included in the last build, the targets, the include folders,
  * the version of the tool, the format of the cache files, the revision of the translator and the
- * version of DXC, and the cache file exists.
+ * version of DXC, and the cache file exists. A build writes no stamp when a shader file or the
+ * layout changes while it runs.
  *
  * @param config The `[shaders]` section. Its paths are relative to `manifest_dir`.
  * @param manifest_dir The folder of the manifest.

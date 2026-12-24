@@ -190,17 +190,24 @@ rex::Result<ManifestShadersResult> BuildManifestShaders(const rex::codegen::Shad
         rex::ErrorCategory::kIO,
         std::format("the folder {} cannot be created", job.output.generic_string()));
   }
+  // A build that stops part way leaves files that an old stamp can match.
+  fs::remove(stamp_path, error);
+  if (error) {
+    return rex::Err<ManifestShadersResult>(
+        rex::ErrorCategory::kIO,
+        std::format("the stamp {} cannot be removed", stamp_path.generic_string()));
+  }
+  const std::string before_build = fingerprint_of({});
   ShaderBuildReport report;
   if (auto built = hooks.build(job, report); !built) {
-    // A failed build leaves no stamp that claims the cache is current.
-    fs::remove(stamp_path, error);
     return rex::Err<ManifestShadersResult>(built.error());
   }
 
   Stamp stamp;
   stamp.includes.assign(report.includes.begin(), report.includes.end());
   stamp.fingerprint = fingerprint_of(stamp.includes);
-  if (!SaveStamp(stamp_path, stamp)) {
+  // The cache can hold the old content of an input that changed, so it gets no stamp.
+  if (fingerprint_of({}) == before_build && !SaveStamp(stamp_path, stamp)) {
     return rex::Err<ManifestShadersResult>(
         rex::ErrorCategory::kIO,
         std::format("the stamp cannot be written to {}", stamp_path.generic_string()));

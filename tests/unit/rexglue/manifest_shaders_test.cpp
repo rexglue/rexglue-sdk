@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -38,6 +39,7 @@ struct Project {
   rex::u32 translator_revision = 1;
   std::vector<fs::path> includes_to_report;
   bool fail = false;
+  std::function<void()> during_build;
   int builds = 0;
   ShaderBuildJob last_job;
 
@@ -63,6 +65,9 @@ struct Project {
                          ShaderBuildReport& report) -> rex::Result<void> {
       ++builds;
       last_job = job;
+      if (during_build) {
+        during_build();
+      }
       if (fail) {
         return rex::Err<void>(rex::ErrorCategory::kFormat, "a shader failed");
       }
@@ -275,6 +280,41 @@ REX_TEST_CASE("A failed build is reported and the next run builds again",
   REQUIRE(fixed);
   CHECK(fixed->built);
   CHECK(project.builds == 3);
+}
+
+REX_TEST_CASE("The stamp of the last build is gone while a build runs",
+              "[rexglue][shadergen][manifest]") {
+  Project project;
+  REQUIRE(project.Run());
+  const fs::path stamp = project.folder.path / "out" / rexglue::cli::kShaderCacheStampFileName;
+  REQUIRE(fs::exists(stamp));
+
+  bool was_there = true;
+  project.during_build = [&] { was_there = fs::exists(stamp); };
+  REQUIRE(project.Run(true));
+  CHECK_FALSE(was_there);
+  CHECK(fs::exists(stamp));
+}
+
+REX_TEST_CASE("A shader file or layout that changes during a build leaves no stamp",
+              "[rexglue][shadergen][manifest]") {
+  for (const char* name : {"assets/a.bin", "layout.toml"}) {
+    CAPTURE(name);
+    Project project;
+    project.during_build = [&] { rex::test::WriteText(project.folder.path / name, "# edited"); };
+    auto first = project.Run();
+    REQUIRE(first);
+    CHECK(first->built);
+    CHECK_FALSE(fs::exists(project.folder.path / "out" / rexglue::cli::kShaderCacheStampFileName));
+
+    project.during_build = nullptr;
+    auto second = project.Run();
+    REQUIRE(second);
+    CHECK(second->built);
+    CHECK(project.builds == 2);
+    REQUIRE(project.Run());
+    CHECK(project.builds == 2);
+  }
 }
 
 REX_TEST_CASE("A missing input or layout is an error that names the path",
