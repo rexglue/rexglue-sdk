@@ -33,6 +33,8 @@ target_sources(
           ${PROJECT_SOURCE_DIR}/tests/code_image.cpp
           ${PROJECT_SOURCE_DIR}/tests/variant_project.cpp
           ${PROJECT_SOURCE_DIR}/tests/object_app.cpp
+          ${PROJECT_SOURCE_DIR}/src/gpu/graphics_system.cpp
+          ${PROJECT_SOURCE_DIR}/src/gpu/present_thread.cpp
           ${PROJECT_SOURCE_DIR}/src/gpu/xenos/null/null_xenos_graphics_driver.cpp
           ${PROJECT_SOURCE_DIR}/src/gpu/xenos/vulkan/builtin_geometry_shader.cpp
           ${PROJECT_SOURCE_DIR}/src/gpu/xenos/vulkan/tessellation_glsl.cpp
@@ -126,8 +128,14 @@ target_link_libraries(
           rexmod-test-unwind
 )
 target_compile_definitions(
-  unit_tests PRIVATE REX_BUILDING_KERNEL REX_BUILDING_XAM REX_BUILDING_APP REX_BUILDING_HID
-                     REX_BUILDING_UI REX_BUILDING_APU
+  unit_tests
+  PRIVATE REX_BUILDING_KERNEL
+          REX_BUILDING_XAM
+          REX_BUILDING_APP
+          REX_BUILDING_HID
+          REX_BUILDING_UI
+          REX_BUILDING_APU
+          REX_BUILDING_GPU
 )
 if (WIN32)
   target_link_libraries(unit_tests PRIVATE ws2_32 winmm)
