@@ -14,6 +14,7 @@
 
 #include <array>
 #include <format>
+#include <map>
 #include <span>
 #include <string>
 #include <string_view>
@@ -22,6 +23,8 @@
 #include <rex/platform.h>
 #include <rex/types.h>
 
+#include "gpu/console_records.h"
+#include "gpu/hlsl_alu_program.h"
 #include "gpu/hlsl_dxbc_run.h"
 #include "gpu/hlsl_execution.h"
 
@@ -31,10 +34,13 @@ using rex::f32;
 using rex::u32;
 using rex::u8;
 using rex::test::Bits4;
+using rex::test::ConsoleRecords;
 using rex::test::Float4;
+using rex::test::FromBits;
 using rex::test::GetBits;
 using rex::test::HLSLStageDraw;
 using rex::test::HLSLStageRunner;
+using rex::test::MakeAddressedRead;
 using rex::test::MakeConstantScalar;
 using rex::test::MakeMove;
 using rex::test::ToRegister;
@@ -44,6 +50,7 @@ using shader_test::AluSwizzle;
 using shader_test::AluVectorOpcode;
 using shader_test::Exec;
 using shader_test::Jump;
+using shader_test::kW;
 using shader_test::kX;
 using shader_test::kY;
 using shader_test::kZ;
@@ -51,6 +58,8 @@ using shader_test::LoopEnd;
 using shader_test::LoopStart;
 using shader_test::PredExec;
 using shader_test::Program;
+using shader_test::Sequence;
+using shader_test::VtxFetchFields;
 
 /** The register that every flow program sums its marks in and exports at its end. */
 constexpr u32 kSumRegister = 2;
@@ -217,7 +226,201 @@ constexpr const char* GetFormName(bool is_switch_form) {
   return is_switch_form ? "switch form" : "structured form";
 }
 
+/**
+ * The address of the vertex fetch of a program of MakeYieldProgram, 5 body instructions after the 3
+ * slots of its control flow.
+ */
+constexpr rex::u16 kYieldFetchAddress = 8;
+
+/**
+ * The program of F-YIELD and F-YIELD-PREV in 5 clauses. The first loads r4 and r1. The second sets
+ * the predicate, the address register and the previous scalar. The third runs before the fourth,
+ * which reads all three, and the last exports.
+ *
+ * @param place The clause with the yield bit, 1 for the second, 2 for the third, 3 for the fourth,
+ *     4 for these three and 0 for none.
+ * @param is_fetch True for a third clause with a vertex fetch.
+ * @param exports The instructions of the last clause.
+ */
+Program MakeYieldProgram(u32 place, bool is_fetch, std::span<const Alu> exports) {
+  const auto scalar = [](AluScalarOpcode opcode, u32 a, u32 b) {
+    Alu alu = MakeConstantScalar(opcode, 1, a, b);
+    alu.src3_temp = true;
+    return alu;
+  };
+  Alu address = MakeMove(5, false, 1, true);
+  address.vector_opcode = AluVectorOpcode::kMaxA;
+  address.src1_swizzle = AluSwizzle(kY, kY, kY, kY);
+  address.src2_swizzle = address.src1_swizzle;
+  Alu product = scalar(AluScalarOpcode::kMuls, kY, kW);
+  product.scalar_dest = 8;
+  product.scalar_mask = 0b0100;
+  Alu sum = scalar(AluScalarOpcode::kAddsPrev, kZ, kZ);
+  sum.scalar_dest = 4;
+  sum.scalar_mask = 0b0010;
+  Alu set = MakeMove(4, false, 3, false, 0b0100);
+  set.src1_swizzle = AluSwizzle(kY, kY, kY, kY);
+  set.src2_swizzle = set.src1_swizzle;
+  set.predicated = true;
+  set.predicate_condition = true;
+  Alu clear = set;
+  clear.src1_swizzle = AluSwizzle(kZ, kZ, kZ, kZ);
+  clear.src2_swizzle = clear.src1_swizzle;
+  clear.predicate_condition = false;
+
+  Program program;
+  const auto add_clause = [&](std::span<const Alu> instructions, u32 clause) {
+    u32 first = 0;
+    for (size_t i = 0; i < instructions.size(); ++i) {
+      const u32 index = program.AddBody(instructions[i]);
+      first = i ? first : index;
+    }
+    const bool is_yield = clause != 0 && (place == clause || place == 4);
+    program.Add(Exec(first, static_cast<u32>(instructions.size()), 0, false, is_yield));
+  };
+  const Alu load[] = {MakeMove(4, false, 4, false), MakeMove(1, false, 0, false)};
+  add_clause(load, 0);
+  const Alu state[] = {ToRegister(scalar(AluScalarOpcode::kSetpGt, kX, kX), 8), address, product};
+  add_clause(state, 1);
+  if (is_fetch) {
+    VtxFetchFields fetch;
+    fetch.destination = 7;
+    Alu twice = MakeMove(7, false, 7, true);
+    twice.vector_opcode = AluVectorOpcode::kAdd;
+    const u32 first = program.AddBody(fetch);
+    program.AddBody(twice);
+    program.Add(Exec(first, 2, Sequence({true, false}), false, place == 2 || place == 4));
+  } else {
+    Alu twice = MakeMove(7, false, 1, true);
+    twice.vector_opcode = AluVectorOpcode::kAdd;
+    add_clause(std::span(&twice, 1), 2);
+  }
+  const Alu read[] = {sum, MakeAddressedRead(4, false, 16, 0b0001), set, clear};
+  add_clause(read, 3);
+  u32 first = 0;
+  for (size_t i = 0; i < exports.size(); ++i) {
+    const u32 index = program.AddBody(exports[i]);
+    first = i ? first : index;
+  }
+  program.Add(Exec(first, static_cast<u32>(exports.size()), 0, true));
+  return program;
+}
+
+/**
+ * Runs the program of each record of a yield fixture in the stage of the record.
+ *
+ * @param records Records that start with the stage, then the fetch flag when they have one, then
+ *     the place, p, a, s and level.
+ * @param has_fetch True for records with a fetch flag.
+ * @return r4 of each record.
+ */
+std::vector<Bits4> RunYieldRecords(const ConsoleRecords& records, bool has_fetch) {
+  const size_t place_column = has_fetch ? 2 : 1;
+  // The stage, the fetch flag and the place select the program.
+  std::map<std::array<u32, 3>, std::vector<size_t>> programs;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    programs[{record[0], has_fetch ? record[1] : 0, record[place_column]}].push_back(i);
+  }
+  HLSLStageRunner runner(true);
+  std::vector<Bits4> results(records.count);
+  for (const auto& [key, indices] : programs) {
+    const auto [stage, is_fetch, place] = key;
+    const bool is_pixel = stage != 0;
+    std::vector<HLSLStageDraw> draws;
+    for (const size_t index : indices) {
+      const std::span<const u32> input = records.GetRecord(index).subspan(place_column + 1, 4);
+      HLSLStageDraw& draw = draws.emplace_back();
+      draw.constants.resize(32);
+      draw.constants[0] = FromBits({input[0], input[1], input[2], input[3]});
+      draw.constants[3] = {0.0f, 1.0f, 2.0f, 0.0f};
+      for (u32 k = 0; k < 16; ++k) {
+        draw.constants[16 + k] = {static_cast<f32>(100 + k), 1.0f, 0.0f, 0.0f};
+      }
+    }
+    std::vector<Bits4> outputs;
+    if (is_pixel) {
+      REQUIRE(!is_fetch);
+      const Alu exports[] = {MakeMove(0, true, 4, true)};
+      outputs = runner.RunPixel(MakeYieldProgram(place, false, exports), draws);
+    } else {
+      const Alu exports[] = {MakeMove(0, true, 4, true), MakeMove(1, true, 7, true)};
+      std::vector<rex::xenos::ShaderVertexElement> elements;
+      if (is_fetch) {
+        elements.push_back({rex::xenos::ShaderUsage::kPosition, 0, kYieldFetchAddress});
+      }
+      for (const HLSLStageRunner::VertexOutputs& vertex :
+           runner.RunVertex(MakeYieldProgram(place, is_fetch != 0, exports), draws, elements)) {
+        outputs.push_back(vertex[0]);
+      }
+    }
+    REQUIRE(outputs.size() == indices.size());
+    for (size_t i = 0; i < indices.size(); ++i) {
+      results[indices[i]] = outputs[i];
+    }
+  }
+  return results;
+}
+
+/** Counts the records whose result has the bits of the console, and keeps the first misses. */
+struct Score {
+  u32 matched = 0;
+  u32 total = 0;
+  std::string misses;
+
+  void Add(bool is_match, const std::string& record) {
+    ++total;
+    if (is_match) {
+      ++matched;
+    } else if (total - matched <= 8) {
+      misses += record + "\n";
+    }
+  }
+};
+
 }  // namespace
+
+REX_TEST_CASE(
+    "F-YIELD: an emitted shader keeps its predicate over a yield, and its address over an ALU "
+    "clause",
+    "[gpu][hlsl][console]") {
+  const ConsoleRecords records = rex::test::ReadConsoleRecords("F-YIELD.txt");
+  REQUIRE(records.columns == "stage,fetch,place,p,a,s,level,x,z,w");
+  const std::vector<Bits4> results = RunYieldRecords(records, true);
+  Score score;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    const bool is_fetch = record[1] != 0;
+    const bool is_address_match = is_fetch || results[i][0] == record[7];
+    score.Add(is_address_match && results[i][2] == record[8] && results[i][3] == record[9],
+              std::format("stage {} fetch {} place {} p {:08X} a {:08X} console {:08X} {:08X} "
+                          "{:08X} emitted {}",
+                          record[0], record[1], record[2], record[3], record[4], record[7],
+                          record[8], record[9], FormatBits(results[i])));
+  }
+  INFO(score.misses);
+  CHECK(score.total == records.count);
+  CHECK(score.matched == score.total);
+}
+
+REX_TEST_CASE("F-YIELD-PREV: an emitted shader keeps its previous scalar over a yield",
+              "[gpu][hlsl][console]") {
+  const ConsoleRecords records = rex::test::ReadConsoleRecords("F-YIELD-PREV.txt");
+  REQUIRE(records.columns == "stage,place,p,a,s,level,y");
+  const std::vector<Bits4> results = RunYieldRecords(records, false);
+  Score score;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    score.Add(results[i][1] == record[6],
+              std::format("stage {} place {} a {:08X} s {:08X} level {:08X} console {:08X} "
+                          "emitted {:08X}",
+                          record[0], record[1], record[3], record[4], record[5], record[6],
+                          results[i][1]));
+  }
+  INFO(score.misses);
+  CHECK(score.total == records.count);
+  CHECK(score.matched == score.total);
+}
 
 REX_TEST_CASE("An emitted loop with a count of 0 runs nothing and keeps the loop address",
               "[gpu][hlsl][dxc]") {

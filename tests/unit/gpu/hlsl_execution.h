@@ -143,11 +143,15 @@ class HLSLStageRunner {
    *
    * @param program The microcode.
    * @param draws The guest state of each vertex.
+   * @param elements The vertex elements of the program. With elements, each draw has a float4
+   *     position of zeros of its own.
    * @return The bits of texture coordinates 0 to 2 of each vertex.
    */
-  std::vector<VertexOutputs> RunVertex(const shader_test::Program& program,
-                                       std::span<const HLSLStageDraw> draws) {
+  std::vector<VertexOutputs> RunVertex(
+      const shader_test::Program& program, std::span<const HLSLStageDraw> draws,
+      std::span<const rex::xenos::ShaderVertexElement> elements = {}) {
     shader_test::Fixture fixture;
+    fixture.elements.assign(elements.begin(), elements.end());
     for (rex::u8 i = 0; i < kVertexOutputCount; ++i) {
       fixture.interpolators.push_back({rex::xenos::ShaderUsage::kTexCoord, i, i});
     }
@@ -159,6 +163,14 @@ class HLSLStageRunner {
       HLSLDraw& entry = run.draws.emplace_back();
       entry.vertex_constants = draw.constants;
       entry.shared_constants = MakeSharedConstants(draw);
+    }
+    if (!elements.empty()) {
+      for (rex::u32 i = 0; i < run.draws.size(); ++i) {
+        run.draws[i].first_vertex = i;
+      }
+      HLSLVertexInput input;
+      input.bytes.resize(sizeof(Float4) * draws.size());
+      run.vertex_inputs.push_back(std::move(input));
     }
     const std::vector<std::vector<Float4>> vertices = device_.RunVertices(run);
     REQUIRE(vertices.size() == draws.size());

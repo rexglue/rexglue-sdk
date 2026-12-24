@@ -51,11 +51,11 @@ inline u32 Sequence(std::initializer_list<bool> is_fetch) {
   return sequence;
 }
 
-inline Cf Exec(u32 body_index, u32 count, u32 sequence, bool end = false) {
+inline Cf Exec(u32 body_index, u32 count, u32 sequence, bool end = false, bool is_yield = false) {
   Cf cf;
   cf.is_exec = true;
   cf.body_index = body_index;
-  cf.d0 = (count << 12) | (sequence << 16);
+  cf.d0 = (count << 12) | ((is_yield ? 1u : 0u) << 15) | (sequence << 16);
   cf.d1 = (1u << 9) | ((end ? 2u : 1u) << 12);
   return cf;
 }
