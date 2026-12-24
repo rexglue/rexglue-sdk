@@ -18,6 +18,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <imgui.h>
@@ -104,6 +105,22 @@ class NullRenderer final : public rex::IOverlayRenderer {
       }
     }
   }
+};
+
+class TextureRenderer final : public rex::IOverlayRenderer {
+ public:
+  void RenderOverlays(ImDrawData& draw_data) override {
+    received.clear();
+    for (const ImTextureData* texture : *draw_data.Textures) {
+      received.emplace_back(texture->Status, texture->TexID);
+    }
+    uploader_.RenderOverlays(draw_data);
+  }
+
+  std::vector<std::pair<ImTextureStatus, ImTextureID>> received;
+
+ private:
+  NullRenderer uploader_;
 };
 
 void Frames(UIApp& app, rex::ui::IUISystem& ui, NullRenderer& renderer, int count) {
@@ -802,6 +819,32 @@ REX_TEST_CASE("Shutdown joins a worker that waits on the UI thread with a dialog
   };
   app.Shutdown();
   CHECK_FALSE(worker.joinable());
+}
+
+REX_TEST_CASE("another renderer receives the overlay textures again after a reset", "[ui]") {
+  UIApp app;
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  NullRenderer first;
+  ui.ShowPrompt({.title = "Prompt", .body = "Body"}, [](const rex::ui::PromptResult&) {});
+  Frames(app, ui, first, 3);
+  REQUIRE(ui.HasDialogs());
+  TextureRenderer second;
+  ui.DrawOverlays(second);
+  REQUIRE_FALSE(second.received.empty());
+  for (const auto& [status, id] : second.received) {
+    CHECK(status == ImTextureStatus_OK);
+    CHECK(id != ImTextureID_Invalid);
+  }
+
+  ui.ResetOverlayTextures();
+  ui.DrawOverlays(second);
+  REQUIRE_FALSE(second.received.empty());
+  for (const auto& [status, id] : second.received) {
+    CHECK(status == ImTextureStatus_WantCreate);
+    CHECK(id == ImTextureID_Invalid);
+  }
+  app.Shutdown();
 }
 
 REX_TEST_CASE("DrawOverlays returns while a title unloads and builds frames again after", "[ui]") {

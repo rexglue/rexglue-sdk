@@ -153,7 +153,7 @@ class REX_UI_API UISettings final : public SettingOwner {
  * Window, ImGui, overlay and dialog calls belong on the UI thread. Calls marked "any thread" are
  * safe everywhere.
  */
-REX_DECLARE_INTERFACE(IUISystem, 6)
+REX_DECLARE_INTERFACE(IUISystem, 7)
 /** Returns the player's UI settings. */
   virtual UISettings& GetSettings() = 0;
 
@@ -285,6 +285,13 @@ REX_DECLARE_INTERFACE(IUISystem, 6)
    * Called once per presented frame. Any thread. Builds no frame while a title unloads.
    */
   virtual void DrawOverlays(IOverlayRenderer& renderer) = 0;
+
+  /**
+   * Makes the next DrawOverlays give the renderer every texture as a new one. Call it after the
+   * last DrawOverlays with a renderer and before the first with another renderer or a new device.
+   * Any thread.
+   */
+  virtual void ResetOverlayTextures() = 0;
 
   /**
    * Logs a message and shows it in a message box until the player closes it. With a window the

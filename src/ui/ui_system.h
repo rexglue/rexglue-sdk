@@ -79,6 +79,7 @@ class UISystem final : public rex::ui::IUISystem, public IUIControl, public IUIT
   void AddDialog(std::unique_ptr<ui::IDialog> dialog) override;
   bool HasDialogs() const override;
   void DrawOverlays(IOverlayRenderer& renderer) override;
+  void ResetOverlayTextures() override;
   void ShowMessage(MessageType type, std::string_view heading, std::string_view body) override;
   [[nodiscard]] Result<u32> ShowChoice(const ui::ChoiceConfig& config) override;
   [[nodiscard]] Result<std::vector<std::filesystem::path>> ShowFileDialog(

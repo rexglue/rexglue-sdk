@@ -75,7 +75,8 @@ Result<void> GraphicsModule::Init() {
     driver_.reset();
     return attached;
   }
-  system_->SetOverlayHook([ui](IOverlayRenderer& renderer) { ui->DrawOverlays(renderer); });
+  system_->SetOverlayHook([ui](IOverlayRenderer& renderer) { ui->DrawOverlays(renderer); },
+                          [ui] { ui->ResetOverlayTextures(); });
   return Ok();
 }
 

@@ -31,6 +31,7 @@
 #include "ui/imgui_host.h"
 
 #include <imgui.h>
+#include <imgui_internal.h>
 
 namespace rex {
 namespace ui {
@@ -362,6 +363,22 @@ void ImGuiHost::SetDisplay(u32 physical_width, u32 physical_height, f32 content_
   display_width_ = physical_width;
   display_height_ = physical_height;
   content_scale_ = content_scale > 0.0f ? content_scale : 1.0f;
+}
+
+void ImGuiHost::ResetTextures() {
+  const auto reset = [](ImTextureData& texture) {
+    texture.SetTexID(ImTextureID_Invalid);
+    texture.BackendUserData = nullptr;
+    texture.SetStatus(ImTextureStatus_Destroyed);
+  };
+  for (ImFontAtlas* atlas : context_->FontAtlases) {
+    for (ImTextureData* texture : atlas->TexList) {
+      reset(*texture);
+    }
+  }
+  for (ImTextureData* texture : context_->UserTextures) {
+    reset(*texture);
+  }
 }
 
 bool ImGuiHost::NeedsContinuousPaint() const {

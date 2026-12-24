@@ -101,6 +101,7 @@ struct UISystem::State {
   /** Set while a title unloads. DrawOverlays builds no frame while set. */
   std::atomic<bool> title_stopping{false};
   std::atomic<bool> stopped{false};
+  std::atomic<bool> reset_textures{false};
   std::atomic<bool> quit{false};
   std::atomic<u32> dialog_count{0};
   std::atomic<u32> overlay_visible_count{0};

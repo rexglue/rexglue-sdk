@@ -68,6 +68,7 @@ struct GraphicsSystem::State {
 
   std::mutex hook_mutex;
   MoveOnlyFunction<void(IOverlayRenderer&)> overlay_hook;
+  MoveOnlyFunction<void()> overlay_reset;
 
   std::mutex resize_mutex;
   bool resize_pending = false;

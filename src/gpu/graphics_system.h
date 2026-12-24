@@ -72,8 +72,10 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsC
    * Sets what draws the overlays in each present.
    *
    * @param hook Called on the present thread between BeginPresent and EndPresent.
+   * @param reset Called by DetachDriver after the last call of the hook with the driver.
    */
-  void SetOverlayHook(MoveOnlyFunction<void(IOverlayRenderer&)> hook);
+  void SetOverlayHook(MoveOnlyFunction<void(IOverlayRenderer&)> hook,
+                      MoveOnlyFunction<void()> reset);
 
   /** Reports whether the driver is a Xenos driver that receives the Vd calls. */
   bool HasXenos() const;

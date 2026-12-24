@@ -249,6 +249,12 @@ void GraphicsSystem::DetachDriver() {
            state.serve_ui(std::chrono::milliseconds{2})) {}
     state.present_thread.join();
   }
+  if (state.driver != nullptr) {
+    std::lock_guard lock(state.hook_mutex);
+    if (state.overlay_reset) {
+      state.overlay_reset();
+    }
+  }
   state.vblank_thread.Reset();
   if (state.driver != nullptr) {
     if (state.memory != nullptr) {
@@ -285,9 +291,11 @@ void GraphicsSystem::DetachTitle() {
   state_->ClearTitle();
 }
 
-void GraphicsSystem::SetOverlayHook(MoveOnlyFunction<void(IOverlayRenderer&)> hook) {
+void GraphicsSystem::SetOverlayHook(MoveOnlyFunction<void(IOverlayRenderer&)> hook,
+                                    MoveOnlyFunction<void()> reset) {
   std::lock_guard lock(state_->hook_mutex);
   state_->overlay_hook = std::move(hook);
+  state_->overlay_reset = std::move(reset);
 }
 
 void GraphicsSystem::OnSurfaceResized(u32 width, u32 height) {
