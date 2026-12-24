@@ -19,6 +19,7 @@
 #include <optional>
 #include <stop_token>
 #include <thread>
+#include <utility>
 
 #include <rex/gpu/graphics_driver.h>
 #include <rex/gpu/xenos_graphics_driver.h>
@@ -45,6 +46,8 @@ struct GraphicsSystem::State {
 
   void WriteNullRegister(u32 index, u32 value);
 
+  void ClearTitle();
+
   GraphicsSystem& owner;
   rex::gpu::IGraphicsDriver* driver = nullptr;
   MoveOnlyFunction<bool(std::chrono::milliseconds)> serve_ui;
@@ -67,6 +70,11 @@ struct GraphicsSystem::State {
 
   TitleInfo title_info;
   IPhysicalMemory* memory = nullptr;
+  IPhysicalWriteWatch* watch = nullptr;
+  IGuestInterrupts* interrupts = nullptr;
+  /** The address and size log2 of the ring buffer. */
+  std::optional<std::pair<u32, u32>> ring_buffer;
+  u32 writeback_block_log2 = 0;
   std::atomic<u32> null_writeback{0};
   std::array<std::atomic<u32>, rex::ppc::kMMIOBlockSize / 4> null_registers{};
 

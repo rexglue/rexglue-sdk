@@ -115,9 +115,23 @@ void GraphicsSystem::State::WriteNullRegister(u32 index, u32 value) {
   if (writeback != 0) {
     if (auto stored = memory->StoreRelease32(writeback & 0x1FFFFFFF, value); !stored) {
       static log::OncePerKey<1> write_back_failed_once;
-      REXGPU_WARN_ONCE(write_back_failed_once, 0, "null graphics: write back to {:08X} failed, {}",
-                       writeback & 0x1FFFFFFF, stored.error().message);
+      REXGPU_WARN_ONCE(write_back_failed_once, 0,
+                       "the read pointer write back to {:08X} failed, {}", writeback & 0x1FFFFFFF,
+                       stored.error().message);
     }
+  }
+}
+
+void GraphicsSystem::State::ClearTitle() {
+  title_info = {};
+  memory = nullptr;
+  watch = nullptr;
+  interrupts = nullptr;
+  ring_buffer.reset();
+  writeback_block_log2 = 0;
+  null_writeback.store(0, std::memory_order_release);
+  for (std::atomic<u32>& value : null_registers) {
+    value.store(0, std::memory_order_relaxed);
   }
 }
 
@@ -156,20 +170,26 @@ void GraphicsSystem::Stop() {
 
 Result<void> GraphicsSystem::AttachTitle(const TitleInfo& info, IPhysicalMemory& memory,
                                          IPhysicalWriteWatch& watch, IGuestInterrupts& interrupts) {
-  if (state_->driver == nullptr) {
-    state_->title_info = info;
-    state_->memory = &memory;
+  State& state = *state_;
+  state.title_info = info;
+  state.memory = &memory;
+  state.watch = &watch;
+  state.interrupts = &interrupts;
+  if (state.driver == nullptr) {
     return {};
   }
-  return state_->driver->AttachTitle(info, memory, watch, interrupts);
+  if (auto attached = state.driver->AttachTitle(info, memory, watch, interrupts); !attached) {
+    state.ClearTitle();
+    return attached;
+  }
+  return {};
 }
 
 void GraphicsSystem::DetachTitle() {
   if (state_->driver != nullptr) {
     state_->driver->DetachTitle();
-  } else {
-    state_->memory = nullptr;
   }
+  state_->ClearTitle();
 }
 
 void GraphicsSystem::SetOverlayHook(MoveOnlyFunction<void(IOverlayRenderer&)> hook) {
@@ -190,6 +210,7 @@ void GraphicsSystem::OnNativeWindowChanged(const NativeWindow& window) {
 }
 
 void GraphicsSystem::InitializeRingBuffer(u32 address, u32 size_log2) {
+  state_->ring_buffer = {address, size_log2};
   if (state_->xenos == nullptr) {
     if (state_->driver != nullptr) {
       state_->WarnNoXenos("VdInitializeRingBuffer");
@@ -200,28 +221,24 @@ void GraphicsSystem::InitializeRingBuffer(u32 address, u32 size_log2) {
 }
 
 void GraphicsSystem::EnableReadPointerWriteBack(u32 address, u32 block_size_log2) {
-  if (state_->xenos == nullptr) {
-    if (state_->driver != nullptr) {
-      state_->WarnNoXenos("VdEnableRingBufferRPtrWriteBack");
-    } else {
-      state_->null_writeback.store(address, std::memory_order_release);
-    }
-    return;
+  state_->writeback_block_log2 = block_size_log2;
+  state_->null_writeback.store(address, std::memory_order_release);
+  if (state_->xenos != nullptr) {
+    state_->xenos->EnableReadPointerWriteBack(address, block_size_log2);
   }
-  state_->xenos->EnableReadPointerWriteBack(address, block_size_log2);
 }
 
 u32 GraphicsSystem::ReadRegister(u32 index) {
   if (state_->xenos != nullptr) {
     return state_->xenos->ReadRegister(index);
   }
-  return state_->driver == nullptr ? state_->ReadNullRegister(index) : 0;
+  return state_->ReadNullRegister(index);
 }
 
 void GraphicsSystem::WriteRegister(u32 index, u32 value) {
   if (state_->xenos != nullptr) {
     state_->xenos->WriteRegister(index, value);
-  } else if (state_->driver == nullptr) {
+  } else {
     state_->WriteNullRegister(index, value);
   }
 }
