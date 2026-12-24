@@ -1060,7 +1060,80 @@ rex::xenos::ShaderBindingLayout MakeLayout() {
   return layout;
 }
 
+/** A tfetch3D with a host sampler of a layer past the end of a stack, for one fetch constant. */
+constexpr const char* kLayerBorderShader = R"(
+#include "rexglue_shader.hlsli"
+#include "stage_constants.hlsli"
+void main(
+    uint id : SV_VertexID,
+    out float4 oPos : SV_Position,
+    out float4 o0 : TEXCOORD0,
+    out float4 o1 : TEXCOORD1)
+{
+    uint4 first = readVertexConstant(id * 2u);
+    uint4 second = readVertexConstant(id * 2u + 1u);
+    rexTextureFetch fetch;
+    fetch.words[0] = first.x;
+    fetch.words[1] = first.y;
+    fetch.words[2] = first.z;
+    fetch.words[3] = first.w;
+    fetch.words[4] = second.x;
+    fetch.words[5] = second.y;
+    rexGradients gradients = rexMakeGradients(uint3(0u, 0u, 0u), uint3(0u, 0u, 0u));
+    oPos = float4(0.0, 0.0, 0.0, 1.0);
+    o0 = tfetch3D(0u, 0u, fetch, float3(0.5, 0.5, 2.0), false, uint3(0u, 0u, 0u),
+                  uint4(0u, 0u, 2u, 0u), uint2(0u, 0u), false, gradients, false, 0u, 0u);
+    o1 = float4(0.0, 0.0, 0.0, 0.0);
+}
+)";
+
 }  // namespace
+
+REX_TEST_CASE("The layer border of a stacked texture takes the swizzle of the fetch constant",
+              "[gpu][hlsl][dxc]") {
+  struct Setup {
+    u32 swizzle;
+    rex::xenos::BorderColor border;
+  };
+  // Each selector takes 3 bits. 4 is the constant 0 and 5 the constant 1.
+  constexpr std::array<Setup, 4> kSetups = {{
+      {kIdentitySwizzle, rex::xenos::BorderColor{0}},
+      {0 | 1 << 3 | 2 << 6 | 5 << 9, rex::xenos::BorderColor{0}},
+      {2 | 1 << 3 | 0 << 6 | 3 << 9, rex::xenos::BorderColor{2}},
+      {5 | 4 << 3 | 1 << 6 | 0 << 9, rex::xenos::BorderColor{2}},
+  }};
+  const rex::xenos::ShaderBindingLayout layout = MakeLayout();
+  HLSLDevice device(layout);
+  HLSLCompiler compiler(layout);
+  const std::vector<u8> shader = compiler.Compile(kLayerBorderShader, ShaderContainerType::kVertex);
+  HLSLRun run;
+  run.vertex_shader = shader;
+  for (const Setup& setup : kSetups) {
+    TextureFetch fetch = std::bit_cast<TextureFetch>(MakeConstant(
+        TextureFormat::k_8_8_8_8, 4, 4, ClampMode::kClampToEdge, TextureSign::kUnsigned));
+    fetch.clamp_z = ClampMode::kClampToBorder;
+    fetch.stacked = 1;
+    fetch.size_2d.stack_depth = 1;
+    fetch.swizzle = setup.swizzle;
+    fetch.border_color = setup.border;
+    const auto words = std::bit_cast<std::array<u32, 6>>(fetch);
+    HLSLDraw& draw = run.draws.emplace_back();
+    draw.vertex_constants = {std::bit_cast<Float4>(Bits4{words[0], words[1], words[2], words[3]}),
+                             std::bit_cast<Float4>(Bits4{words[4], words[5], 0, 0})};
+    draw.shared_constants = rex::test::HLSLSharedConstants(layout).GetBytes();
+  }
+  const std::vector<std::vector<Float4>> vertices = device.RunVertices(run);
+  REQUIRE(vertices.size() == kSetups.size());
+  for (size_t i = 0; i < kSetups.size(); ++i) {
+    const Float4 border = rex::gpu::GetTextureBorderColor(kSetups[i].border, false);
+    for (u32 component = 0; component < 4; ++component) {
+      CAPTURE(i, component);
+      const u32 source = (kSetups[i].swizzle >> (3 * component)) & 7;
+      const f32 expected = source < 4 ? border[source] : (source == 5 ? 1.0f : 0.0f);
+      CHECK(std::abs(vertices[i][1][component] - expected) <= 1.0e-6f);
+    }
+  }
+}
 
 REX_TEST_CASE("A point fetch with a host sampler at texel centers equals the exact fetch",
               "[gpu][hlsl][dxc]") {

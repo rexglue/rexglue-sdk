@@ -131,6 +131,17 @@ float4 rexHostResult(float4 value, rexTextureFetch fetch)
     return value;
 }
 
+// The component of a border color that the swizzle of the fetch constant selects, or its constant.
+float rexHostSwizzled(float4 color, rexTextureFetch fetch, uint component)
+{
+    uint source = rexGetTextureSwizzle(fetch, component);
+    if (source < 4u)
+    {
+        return color[source];
+    }
+    return source == 5u ? 1.0 : 0.0;
+}
+
 float4 rexHostSample2D(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, float2 coordinate, float2 gradientH, float2 gradientV, uint mipFilter, bool hasComputedLOD, bool hasRegisterLOD, uint registerLOD, uint instructionBias)
 {
     float4 value;
@@ -255,7 +266,8 @@ float4 tfetch3D(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, flo
         float3 location = float3(uv, (float)index);
         if (isBorder)
         {
-            value = rexHostBorderColor(rexGetTextureBorder(fetch, 0u), rexGetTextureBorder(fetch, 1u));
+            float4 border = rexHostBorderColor(rexGetTextureBorder(fetch, 0u), rexGetTextureBorder(fetch, 1u));
+            value = float4(rexHostSwizzled(border, fetch, 0u), rexHostSwizzled(border, fetch, 1u), rexHostSwizzled(border, fetch, 2u), rexHostSwizzled(border, fetch, 3u));
         }
         else if (hasComputedLOD && filters.z != 2u)
         {
