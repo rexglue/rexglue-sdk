@@ -504,6 +504,16 @@ REX_TEST_CASE("A shared constant table that cannot be laid out is an error that 
   CHECK(Mentions(tables.error().message, "overlaps the descriptor tables"));
 }
 
+REX_TEST_CASE("Two entries for one interpolator are an error", "[rexglue][shadergen]") {
+  auto layout = rexglue::cli::ParseShaderBindingLayout(
+      "[[interpolator]]\nusage = \"TexCoord\"\nindex = 0\n"
+      "[[interpolator]]\nusage = \"TexCoord\"\nindex = 1\n"
+      "[[interpolator]]\nusage = \"TexCoord\"\nindex = 0\ncentroid = true\n");
+  REQUIRE_FALSE(layout);
+  CHECK(Mentions(layout.error().message,
+                 "[[interpolator]] number 3: the usage TEXCOORD with index 0 repeats number 1"));
+}
+
 REX_TEST_CASE("A descriptor table size that is 0 or not a multiple of 16 is an error",
               "[rexglue][shadergen]") {
   for (const char* size : {"0", "8", "24"}) {

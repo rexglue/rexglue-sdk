@@ -1018,6 +1018,16 @@ Result<void> ReadInterpolators(const toml::table& root, ShaderBindingLayout& lay
     InterpolatorSignature signature;
     REX_TRY_VOID(ReadUsageAndIndex(*table, context, signature.usage, signature.usage_index));
     REX_TRY_VOID(ReadBool(*table, "centroid", context, signature.centroid));
+    for (size_t j = 0; j < layout.interpolators.size(); ++j) {
+      if (layout.interpolators[j].usage == signature.usage &&
+          layout.interpolators[j].usage_index == signature.usage_index) {
+        std::string_view semantic;
+        std::string_view stem;
+        rex::xenos::GetUsageNames(signature.usage, semantic, stem);
+        return Fail(std::format("{}the usage {} with index {} repeats number {}", context, semantic,
+                                signature.usage_index, j + 1));
+      }
+    }
     layout.interpolators.push_back(signature);
   }
   return {};
