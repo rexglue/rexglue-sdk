@@ -282,6 +282,7 @@ Result<InputSystem::PadReading> InputSystem::State::ReadUserLocked(u32 user) {
     consumed[user] &= state.buttons;
     state.buttons = static_cast<u16>(state.buttons & ~consumed[user]);
   }
+  state.buttons = detail::CancelOppositeDirections(state.buttons);
   u64 signature = 0xCBF29CE484222325ull;
   for (const detail::DeviceKey& key : users[user]) {
     signature =

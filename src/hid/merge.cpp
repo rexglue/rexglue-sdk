@@ -57,6 +57,19 @@ void MergeInto(rex::hid::PadState& dst, const rex::hid::PadState& src) {
   dst.thumb_ry = LargerMagnitude(dst.thumb_ry, src.thumb_ry);
 }
 
+u16 OppositeDirections(u16 buttons) {
+  u16 opposite = 0;
+  opposite |= (buttons & kPadDPadUp) ? kPadDPadDown : 0;
+  opposite |= (buttons & kPadDPadDown) ? kPadDPadUp : 0;
+  opposite |= (buttons & kPadDPadLeft) ? kPadDPadRight : 0;
+  opposite |= (buttons & kPadDPadRight) ? kPadDPadLeft : 0;
+  return opposite;
+}
+
+u16 CancelOppositeDirections(u16 buttons) {
+  return static_cast<u16>(buttons & ~OppositeDirections(buttons));
+}
+
 bool IsNeutral(const rex::hid::PadState& state) {
   if (state.buttons != 0) {
     return false;
