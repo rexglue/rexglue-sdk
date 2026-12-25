@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <future>
 #include <string_view>
 #include <thread>
 #include <vector>
@@ -731,6 +732,62 @@ REX_TEST_CASE("files: XamContentCreate fails when the content header cannot be w
     CHECK(c.XAM("XamContentCreateInternal", {root, data, 1, 0, 0, 0, 0, 0}) != 0);
     CHECK_FALSE(c.GetRuntime().GetContentManager().IsContentOpen(*host));
     CHECK_FALSE(std::filesystem::exists(package_path));
+  });
+}
+
+REX_TEST_CASE("files: an overlapped XamContentCreate mounts the root name passed to the call",
+              "[kernel][files][content]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&fixture](Caller& c) {
+    constexpr u32 kTitleId = 0x52455831;
+    const u64 xuid = rex::xam::CurrentXAM().GetUserProfile().GetXUID();
+    auto* memory = StateOf(c.GetRuntime()).GetAddressSpace();
+
+    using rex::kernel::XCONTENT_AGGREGATE_DATA;
+    const u32 data = c.Alloc(sizeof(XCONTENT_AGGREGATE_DATA));
+    auto* host = memory->TranslateVirtual<XCONTENT_AGGREGATE_DATA*>(data);
+    std::memset(static_cast<void*>(host), 0, sizeof(XCONTENT_AGGREGATE_DATA));
+    host->device_id = 1;
+    host->content_type = rex::kernel::XContentType::kSavedGame;
+    std::memcpy(host->file_name_raw, "rexsave", 7);
+    host->xuid = xuid;
+    host->title_id = kTitleId;
+    const u32 root = c.AllocString("save");
+
+    using rex::kernel::XOVERLAPPED;
+    const u32 blocker = c.Alloc(sizeof(XOVERLAPPED));
+    const u32 overlapped = c.Alloc(sizeof(XOVERLAPPED));
+    std::promise<void> overwritten;
+    StateOf(c.GetRuntime())
+        .GetOverlappedDispatcher()
+        .CompleteDeferred(blocker, [released = overwritten.get_future()] {
+          released.wait();
+          return rex::kernel::CompletionOptions{.result = rex::kernel::X_ERROR_SUCCESS};
+        });
+
+    CHECK(c.XAM("XamContentCreateInternal", {root, data, 1, 0, 0, 0, 0, overlapped}) ==
+          rex::kernel::X_ERROR_IO_PENDING);
+    std::memcpy(memory->TranslateVirtual<char*>(root), "gone", 4);
+    overwritten.set_value();
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (c.LoadAcquire32(overlapped + offsetof(XOVERLAPPED, result)) ==
+               rex::kernel::X_ERROR_IO_PENDING &&
+           std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    REQUIRE(c.LoadAcquire32(overlapped + offsetof(XOVERLAPPED, result)) ==
+            rex::kernel::X_ERROR_SUCCESS);
+
+    const u32 handle_ptr = c.Alloc(4);
+    const u32 status_block = c.Alloc(8);
+    REQUIRE(
+        c.Kernel("NtCreateFile", {handle_ptr, kReadWriteAccess, c.AllocAttributes("save:\\a.bin"),
+                                  status_block, 0, 0, 3, 2, 0x20}) == 0);
+    CHECK(c.Kernel("NtClose", {c.Load32(handle_ptr)}) == 0);
+    CHECK(std::filesystem::exists(fixture.GetRoot() / std::format("{:016X}", xuid) /
+                                  std::format("{:08X}", kTitleId) / std::format("{:08X}", 1u) /
+                                  "rexsave" / "a.bin"));
   });
 }
 
