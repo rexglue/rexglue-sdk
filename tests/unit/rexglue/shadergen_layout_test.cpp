@@ -81,6 +81,24 @@ cbuffer_register = "b3, space1"
   CHECK(layout->pixel_constants.push_member == "PixelShaderConstants");
 }
 
+REX_TEST_CASE("The alpha test variants are off by default and need the alpha test",
+              "[rexglue][shadergen]") {
+  auto reference = rexglue::cli::ParseShaderBindingLayout("");
+  REQUIRE(reference);
+  CHECK_FALSE(reference->alpha_test_variants);
+
+  auto variants = rexglue::cli::ParseShaderBindingLayout("alpha_test_variants = true\n");
+  REQUIRE(variants);
+  CHECK(variants->alpha_test_variants);
+  CHECK(variants->alpha_test);
+
+  auto refused =
+      rexglue::cli::ParseShaderBindingLayout("alpha_test = false\nalpha_test_variants = true\n");
+  REQUIRE_FALSE(refused);
+  CHECK(refused.error().category == rex::ErrorCategory::kConfig);
+  CHECK(Mentions(refused.error().message, "alpha_test_variants needs alpha_test"));
+}
+
 REX_TEST_CASE("Two vertex inputs with one usage and index are an error that names both",
               "[rexglue][shadergen]") {
   auto layout = rexglue::cli::ParseShaderBindingLayout(

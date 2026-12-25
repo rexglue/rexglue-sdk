@@ -538,6 +538,28 @@ REX_TEST_CASE("A build run that succeeds writes the cache files and the shared c
   }
 }
 
+REX_TEST_CASE("A build run counts the objects with and without the alpha test",
+              "[rexglue][shadergen][dxc]") {
+  auto dxc = rexglue::cli::FindDxc({});
+  INFO((dxc ? std::string() : dxc.error().message));
+  REQUIRE(dxc);
+
+  RunFolder files;
+  files.Add("a.bin", MakeAddProgram(), MakeShadowFixture());
+  const RunResult one = files.Run(ShaderRunMode::kBuild, "");
+  INFO(one.text);
+  REQUIRE(one.result);
+  CHECK(Mentions(one.text, "  shaders compiled: 1 of 1\n  objects per target: 1\n"));
+  CHECK_FALSE(Mentions(one.text, "shaders with and without the alpha test"));
+
+  const RunResult two = files.Run(ShaderRunMode::kBuild, "alpha_test_variants = true\n");
+  INFO(two.text);
+  REQUIRE(two.result);
+  CHECK(Mentions(two.text,
+                 "  shaders compiled: 1 of 1\n  objects per target: 2\n"
+                 "  shaders with and without the alpha test: 1\n"));
+}
+
 REX_TEST_CASE("A refused shader does not hide the errors of the layout rules",
               "[rexglue][shadergen]") {
   RunFolder files;

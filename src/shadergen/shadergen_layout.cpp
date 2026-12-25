@@ -1246,6 +1246,10 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
         "Adds the alpha test at the end of a pixel shader, as a call of rexAlphaTest with the "
         "alpha of the first color output.",
         &ShaderBindingLayout::alpha_test));
+    list.push_back(BoolKey("alpha_test_variants",
+                           "Builds each pixel shader with the alpha test a second time without "
+                           "it. The shader cache then holds both objects.",
+                           &ShaderBindingLayout::alpha_test_variants));
     list.push_back(BoolKey(
         "half_pixel_offset",
         "Adds the half pixel offset at the end of a vertex shader. The offset reads the shared "
@@ -1562,6 +1566,10 @@ Result<ShaderBindingLayout> ParseShaderBindingLayout(std::string_view text) {
     if (auto status = key.read(root, layout); !status) {
       return Err<ShaderBindingLayout>(status.error());
     }
+  }
+  if (layout.alpha_test_variants && !layout.alpha_test) {
+    return Err<ShaderBindingLayout>(ErrorCategory::kConfig,
+                                    "shader layout: alpha_test_variants needs alpha_test");
   }
   if (auto status = rex::xenos::CheckSharedConstants(layout); !status) {
     return Err<ShaderBindingLayout>(status.error().category,

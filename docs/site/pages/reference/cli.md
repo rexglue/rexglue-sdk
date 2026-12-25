@@ -379,13 +379,13 @@ The command serves each file of the reference header unless an include directory
 
 The command runs the `dxc` executable as a separate process, as many at a time as the machine has hardware threads. The SDK includes no DXC. A project needs a `dxc`, from the Vulkan SDK or of its own. The command looks in the folder given with `--dxc-directory`, then in the `Bin` folder of the Vulkan SDK that `VULKAN_SDK` names (`bin` on Linux and macOS), then in the folders of the path. When none has it, the error lists the places searched.
 
-Each process gets the translated HLSL as a file in a temporary folder inside the output folder, and the command removes the folder at the end. The object comes back through `-Fo`. DXC writes only the list of included files when it is given `-MF`, so each shader and target runs `dxc` twice, one after the other, once for the object and once for the list. A process that crashes, runs longer than ten minutes or exits with an error fails that shader, and the message names the hash, the target and the exit status or the output of `dxc`.
+Each process gets the translated HLSL as a file in a temporary folder inside the output folder, and the command removes the folder at the end. The object comes back through `-Fo`. DXC writes only the list of included files when it is given `-MF`, so the command runs `dxc` twice for each object, first for the object and then for the list. A process that crashes, runs longer than ten minutes or exits with an error fails that shader, and the message names the hash, the target and the exit status or the output of `dxc`.
 
-The command prints the text of `dxc --version`, the path of the `dxc` that ran, the targets, the number of shaders compiled and the hash and stage of each shader. The cache holds one entry for each hash, and the summary counts the shaders read and the distinct shaders separately. A shader that DXC refuses is reported with its hash, the target and the diagnostics of DXC, and the command goes on with the others. The exit code is nonzero when DXC refuses a shader. The cache has no entry for a shader that the translation refuses.
+The command prints the text of `dxc --version`, the path of the `dxc` that ran, the targets, the number of shaders compiled, the number of objects for each target and the hash and stage of each shader. With [`alpha_test_variants`](shader-layout.md#shaders-without-the-alpha-test) in the layout, it prints the number of shaders that have two objects. The cache holds one entry for each hash, and the summary counts the shaders read and the distinct shaders separately. A shader that DXC refuses is reported with its hash, the target and the diagnostics of DXC, and the command goes on with the others. The exit code is nonzero when DXC refuses a shader. The cache has no entry for a shader that the translation refuses.
 
 ### Shader Cache
 
-`shader_cache.cpp` defines the shader cache declared in `rex/xenos/shader_cache.h`. It holds one entry for each shader that compiled. An entry holds the hash, the stage, the offset and size of each decoded object, and the vertex inputs the shader [reads from their buffers](shader-layout.md#vertex-buffer-reads). The entries are sorted by hash, and each decoded object starts at a multiple of 4 bytes.
+`shader_cache.cpp` defines the shader cache declared in `rex/xenos/shader_cache.h`. It holds one entry for each shader that compiled. An entry holds the hash, the stage, the offset and size of each decoded object, and the vertex inputs the shader [reads from their buffers](shader-layout.md#vertex-buffer-reads). The entries are sorted by hash, and each decoded object starts at a multiple of 4 bytes. A pixel shader with the alpha test has two objects for each target when the layout sets [`alpha_test_variants`](shader-layout.md#shaders-without-the-alpha-test).
 
 The objects themselves are in two binary files beside it, `shader_cache_dxil.bin` and `shader_cache_spirv.bin`. The source pulls them in with `#embed`. Each file is compressed with zstd, and the SPIR-V objects are encoded with smol-v before that (see [Third Party](../appendix/third-party.md)). The build decodes each encoded SPIR-V object, and fails when the result differs from the output of DXC. A target that was not built has an empty file. The compiler lists both files as dependencies of the source, so a build recompiles the cache when they change. One version of `rexglue` gives the same three files for the same shaders, and a project keeps them together. The source checks the cache format of the SDK it compiles against, and a source from a `rexglue` with another format fails to compile with a message to run codegen again.
 
@@ -404,6 +404,12 @@ if (objects) {
 ```
 
 `LoadSPIRV` and `LoadDXIL` decode every object of one target and return them as a `ShaderObjects`. A load returns an error when the embedded bytes are damaged or do not match the entries. Each call decodes the target again, and the bytes that `Get` returns are valid until the `ShaderObjects` is destroyed. A project loads a target once and keeps the result while it uses the objects.
+
+For a shader with two objects, `Get(entry)` returns the object with the alpha test and `Get(entry, false)` the object without it. For a shader with one object, both return that object. A host calls the second form for the draws that have the alpha test off:
+
+```cpp
+std::span<const rex::u8> spirv = objects->Get(*entry, alpha_test_enabled);
+```
 
 `rex::xenos::GetShaderHash` returns the hash of a compiled shader file, the value `FindEntry` takes. It reads the size from the file header, so data after the shader in the same buffer does not change the hash. `FindEntry` returns null for a hash the cache lacks. `Get` returns an empty span for an object of a target that was not built. A project that builds no shaders does not link the file, and must not use the macro.
 

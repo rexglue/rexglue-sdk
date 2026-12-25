@@ -577,6 +577,15 @@ REX_TEST_CASE("O-ALPHATEST: the emitted alpha test passes the pixels the console
   CHECK(passed[0] == 0);
   CHECK(passed[1] != 0);
   CHECK(passed[4] != 0);
+
+  // Every function on the object without the alpha test against function 7 on the one with it.
+  std::vector<HLSLStageDraw> always = draws;
+  for (HLSLStageDraw& draw : always) {
+    draw.alpha_test_function = 7;
+  }
+  const std::vector<Bits4> with_test = runner.RunPixel(program, always);
+  runner.SetPixelArguments({"-D", "REX_NO_ALPHA_TEST"});
+  CHECK(runner.RunPixel(program, draws) == with_test);
 }
 
 namespace {

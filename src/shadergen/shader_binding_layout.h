@@ -500,6 +500,12 @@ struct ShaderBindingLayout {
   bool alpha_test = true;
 
   /**
+   * Builds each pixel shader with the alpha test a second time without it. The shader cache then
+   * holds both objects. It needs alpha_test.
+   */
+  bool alpha_test_variants = false;
+
+  /**
    * Adds the half pixel offset at the end of a vertex shader. The offset reads the shared constant
    * `g_HalfPixelOffset`.
    */

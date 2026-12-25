@@ -40,6 +40,8 @@ struct Layout {
 /** Where each object of one target starts among the decoded objects, and their decoded size. */
 struct Section {
   std::vector<Layout> objects;
+  /** The objects without the alpha test, at offset 0 with size 0 for a shader with none. */
+  std::vector<Layout> no_alpha_test;
   u32 size = 0;
 };
 
@@ -51,21 +53,41 @@ const std::vector<u8>& GetObject(const CompiledShader& shader, ShaderTarget targ
   return target == ShaderTarget::kDXIL ? shader.dxil : shader.spirv;
 }
 
+const std::vector<u8>& GetNoAlphaTestObject(const CompiledShader& shader, ShaderTarget target) {
+  return target == ShaderTarget::kDXIL ? shader.dxil_no_alpha_test : shader.spirv_no_alpha_test;
+}
+
 rex::Result<Section> MakeSection(const std::vector<const CompiledShader*>& shaders,
                                  ShaderTarget target) {
   Section section;
   u64 end = 0;
-  for (const CompiledShader* shader : shaders) {
-    const std::vector<u8>& object = GetObject(*shader, target);
+  const auto place = [&](const CompiledShader& shader,
+                         const std::vector<u8>& object) -> rex::Result<Layout> {
     const u64 offset = (end + kObjectAlignment - 1) & ~(kObjectAlignment - 1);
     const u64 object_end = offset + object.size();
     if (object_end > std::numeric_limits<u32>::max()) {
-      return rex::Err<Section>(MakeShaderError(
-          shader->hash, std::format("the decoded {} objects pass 4 GiB",
-                                    target == ShaderTarget::kDXIL ? "DXIL" : "SPIR-V")));
+      return rex::Err<Layout>(MakeShaderError(
+          shader.hash, std::format("the decoded {} objects pass 4 GiB",
+                                   target == ShaderTarget::kDXIL ? "DXIL" : "SPIR-V")));
     }
-    section.objects.push_back({static_cast<u32>(offset), static_cast<u32>(object.size())});
     end = object_end;
+    return Layout{static_cast<u32>(offset), static_cast<u32>(object.size())};
+  };
+  for (const CompiledShader* shader : shaders) {
+    const rex::Result<Layout> first = place(*shader, GetObject(*shader, target));
+    if (!first) {
+      return rex::Err<Section>(first.error());
+    }
+    section.objects.push_back(*first);
+    Layout second;
+    if (const std::vector<u8>& object = GetNoAlphaTestObject(*shader, target); !object.empty()) {
+      const rex::Result<Layout> placed = place(*shader, object);
+      if (!placed) {
+        return rex::Err<Section>(placed.error());
+      }
+      second = *placed;
+    }
+    section.no_alpha_test.push_back(second);
   }
   section.size = static_cast<u32>(end);
   return section;
@@ -77,6 +99,8 @@ std::vector<u8> MakeDXILContent(const std::vector<const CompiledShader*>& shader
   for (size_t i = 0; i < shaders.size(); ++i) {
     std::copy(shaders[i]->dxil.begin(), shaders[i]->dxil.end(),
               content.begin() + section.objects[i].offset);
+    std::copy(shaders[i]->dxil_no_alpha_test.begin(), shaders[i]->dxil_no_alpha_test.end(),
+              content.begin() + section.no_alpha_test[i].offset);
   }
   return content;
 }
@@ -96,28 +120,44 @@ bool DecodesTo(const smolv::ByteArray& encoded, const std::vector<u8>& module) {
          decoded == module;
 }
 
+/**
+ * Adds the size of the encoding of a module, the encoding and the padding to the stream. A shader
+ * without the module adds the size 0.
+ */
+rex::Result<void> AppendModule(std::vector<u8>& content, u64 hash, const std::vector<u8>& module,
+                               std::string_view variant) {
+  if (module.empty()) {
+    AppendLittleEndian32(content, 0);
+    return {};
+  }
+  smolv::ByteArray encoded;
+  if (!smolv::Encode(module.data(), module.size(), encoded, smolv::kEncodeFlagNone) ||
+      !DecodesTo(encoded, module)) {
+    return rex::Err<void>(
+        MakeShaderError(hash, std::format("smol-v cannot encode the SPIR-V module{}", variant)));
+  }
+  if (encoded.size() > std::numeric_limits<u32>::max()) {
+    return rex::Err<void>(
+        MakeShaderError(hash, std::format("the smol-v module{} passes 4 GiB", variant)));
+  }
+  AppendLittleEndian32(content, static_cast<u32>(encoded.size()));
+  content.insert(content.end(), encoded.begin(), encoded.end());
+  while (content.size() % kObjectAlignment != 0) {
+    content.push_back(0);
+  }
+  return {};
+}
+
 rex::Result<std::vector<u8>> MakeSPIRVContent(const std::vector<const CompiledShader*>& shaders) {
   std::vector<u8> content;
   for (const CompiledShader* shader : shaders) {
-    if (shader->spirv.empty()) {
-      AppendLittleEndian32(content, 0);
-      continue;
+    rex::Result<void> added = AppendModule(content, shader->hash, shader->spirv, "");
+    if (added) {
+      added = AppendModule(content, shader->hash, shader->spirv_no_alpha_test,
+                           " without the alpha test");
     }
-    smolv::ByteArray encoded;
-    if (!smolv::Encode(shader->spirv.data(), shader->spirv.size(), encoded,
-                       smolv::kEncodeFlagNone) ||
-        !DecodesTo(encoded, shader->spirv)) {
-      return rex::Err<std::vector<u8>>(
-          MakeShaderError(shader->hash, "smol-v cannot encode the SPIR-V module"));
-    }
-    if (encoded.size() > std::numeric_limits<u32>::max()) {
-      return rex::Err<std::vector<u8>>(
-          MakeShaderError(shader->hash, "the smol-v module passes 4 GiB"));
-    }
-    AppendLittleEndian32(content, static_cast<u32>(encoded.size()));
-    content.insert(content.end(), encoded.begin(), encoded.end());
-    while (content.size() % kObjectAlignment != 0) {
-      content.push_back(0);
+    if (!added) {
+      return rex::Err<std::vector<u8>>(added.error());
     }
   }
   return content;
@@ -193,9 +233,12 @@ std::string RenderSource(const ShaderCacheFiles& files) {
                        files.entries.size());
     for (const rex::xenos::ShaderCacheEntry& entry : files.entries) {
       out += std::format(
-          "    {{0x{:016X}, rex::xenos::ShaderType::{}, {}, {}, {}, {}, {}}},\n", entry.hash,
-          entry.type == rex::xenos::ShaderType::kVertex ? "kVertex" : "kPixel", entry.dxil_offset,
-          entry.dxil_size, entry.spirv_offset, entry.spirv_size, entry.vertex_buffer_inputs);
+          "    {{0x{:016X}, rex::xenos::ShaderType::{}, {}, {}, {}, {}, {}, {}, {}, {}, {}}},\n",
+          entry.hash, entry.type == rex::xenos::ShaderType::kVertex ? "kVertex" : "kPixel",
+          entry.dxil_offset, entry.dxil_size, entry.spirv_offset, entry.spirv_size,
+          entry.vertex_buffer_inputs, entry.dxil_no_alpha_test_offset,
+          entry.dxil_no_alpha_test_size, entry.spirv_no_alpha_test_offset,
+          entry.spirv_no_alpha_test_size);
     }
     out += "};\n\n";
   }
@@ -271,12 +314,15 @@ rex::Result<ShaderCacheFiles> RenderShaderCache(const std::vector<CompiledShader
     const CompiledShader& shader = *sorted[i];
     const Layout dxil_object = dxil->objects.empty() ? Layout{} : dxil->objects[i];
     const Layout spirv_object = spirv->objects.empty() ? Layout{} : spirv->objects[i];
+    const Layout dxil_second = dxil->objects.empty() ? Layout{} : dxil->no_alpha_test[i];
+    const Layout spirv_second = spirv->objects.empty() ? Layout{} : spirv->no_alpha_test[i];
     files.entries.push_back({shader.hash,
                              shader.type == ShaderContainerType::kVertex
                                  ? rex::xenos::ShaderType::kVertex
                                  : rex::xenos::ShaderType::kPixel,
                              dxil_object.offset, dxil_object.size, spirv_object.offset,
-                             spirv_object.size, shader.vertex_buffer_inputs});
+                             spirv_object.size, shader.vertex_buffer_inputs, dxil_second.offset,
+                             dxil_second.size, spirv_second.offset, spirv_second.size});
   }
   files.source = RenderSource(files);
   return files;

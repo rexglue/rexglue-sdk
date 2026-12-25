@@ -49,12 +49,14 @@ struct ShaderCacheFiles {
  * pulls the file of each target in from beside it with `#embed`.
  *
  * The entries are sorted by hash, and the decoded objects of a target follow each other in that
- * order, each at an offset that is a multiple of 4. The file of a target is one zstd frame that
- * holds a checksum and the decoded size.
+ * order, each at an offset that is a multiple of 4. The object of a shader without the alpha test
+ * follows its other object. The file of a target is one zstd frame that holds a checksum and the
+ * decoded size.
  * - The DXIL frame holds the objects at their offsets.
- * - The SPIR-V frame holds, for each entry in order, the size of the smol-v encoding of its module
- *   as 4 little endian bytes, then the encoding, padded with zeros to a multiple of 4 bytes. An
- *   entry with no SPIR-V object has the size 0 and no encoding.
+ * - The SPIR-V frame holds two modules for each entry in order, the second without the alpha test.
+ *   Each is the size of its smol-v encoding as 4 little endian bytes, then the encoding, padded
+ *   with zeros to a multiple of 4 bytes. A module the entry does not have is the size 0 and no
+ *   encoding.
  *
  * The DXIL file is empty when no shader has a DXIL object. The SPIR-V file is empty when the
  * target has no shaders. When every shader of a built SPIR-V target lacks a module, the SPIR-V file

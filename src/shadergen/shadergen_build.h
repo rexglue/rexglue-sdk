@@ -64,6 +64,8 @@ struct BuildShader {
   std::string text;
   /** The vertex inputs the shader reads from their buffers, bit n for location n. */
   rex::u32 vertex_buffer_inputs = 0;
+  /** True for a pixel shader that is compiled with the alpha test and again without it. */
+  bool alpha_test_variants = false;
 };
 
 /** What a build compiles. */
@@ -81,12 +83,19 @@ struct BuildInput {
   std::filesystem::path work_directory;
 };
 
-/** The objects of one shader. A target that was not built has an empty object. */
+/**
+ * The objects of one shader. A target that was not built has empty objects. A shader with the alpha
+ * test variants has an object without the alpha test beside the other one for each target.
+ */
 struct CompiledShader {
   rex::u64 hash = 0;
   rex::xenos::ShaderContainerType type = rex::xenos::ShaderContainerType::kVertex;
   std::vector<rex::u8> dxil;
   std::vector<rex::u8> spirv;
+  /** The DXIL object without the alpha test, empty for a shader with one object. */
+  std::vector<rex::u8> dxil_no_alpha_test;
+  /** The SPIR-V object without the alpha test, empty for a shader with one object. */
+  std::vector<rex::u8> spirv_no_alpha_test;
   /** The vertex inputs the shader reads from their buffers, bit n for location n. */
   rex::u32 vertex_buffer_inputs = 0;
 };
@@ -99,16 +108,17 @@ struct BuildOutput {
   std::filesystem::path dxc_path;
   /** The shaders that compiled for every target, sorted by hash. */
   std::vector<CompiledShader> shaders;
-  /** One message for each shader and target that failed, sorted by hash. */
+  /** One message for each object that failed, sorted by hash. */
   std::vector<std::string> failures;
   /** The files dxc read through #include. */
   std::set<std::filesystem::path> includes;
 };
 
 /**
- * Compiles every shader for every target by running dxc, two processes for each shader and target,
- * in parallel across the shaders. The count of processes at one time is the count of hardware
- * threads.
+ * Compiles every shader for every target by running dxc, two processes for each object, in
+ * parallel across the objects. A shader with the alpha test variants has two objects for each
+ * target, the second compiled with REX_NO_ALPHA_TEST defined. The count of processes at one time
+ * is the count of hardware threads.
  *
  * @param input What to compile.
  * @param output Receives the objects, the failures and the files included.

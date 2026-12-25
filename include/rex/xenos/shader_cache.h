@@ -27,19 +27,28 @@ namespace rex::xenos {
  * builds the cache again when the stamp holds another number. The generated cache source asserts
  * that it was written for this number.
  */
-inline constexpr u32 kShaderCacheFormat = 5;
+inline constexpr u32 kShaderCacheFormat = 6;
 
-/** One shader of a ShaderCache. An object that was not built for a target has size 0. */
+/**
+ * One shader of a ShaderCache. A pixel shader can have two objects for a target, one with the alpha
+ * test and one without it. An object that the cache does not hold has size 0.
+ */
 struct ShaderCacheEntry {
   /** The hash of the compiled shader file, as `shadergen info` prints it. */
   u64 hash = 0;
   /** The stage of the shader. */
   ShaderType type = ShaderType::kVertex;
-  /** The offset of the DXIL object in the decoded DXIL objects. */
+  /**
+   * The offset of the DXIL object in the decoded DXIL objects. It is the object with the alpha test
+   * when the shader has two.
+   */
   u32 dxil_offset = 0;
   /** The size of the decoded DXIL object. */
   u32 dxil_size = 0;
-  /** The offset of the SPIR-V object in the decoded SPIR-V objects. */
+  /**
+   * The offset of the SPIR-V object in the decoded SPIR-V objects. It is the object with the alpha
+   * test when the shader has two.
+   */
   u32 spirv_offset = 0;
   /** The size of the decoded SPIR-V object. */
   u32 spirv_size = 0;
@@ -48,6 +57,14 @@ struct ShaderCacheEntry {
    * The host sets a row of `g_VertexElements` for each.
    */
   u32 vertex_buffer_inputs = 0;
+  /** The offset of the DXIL object without the alpha test in the decoded DXIL objects. */
+  u32 dxil_no_alpha_test_offset = 0;
+  /** The size of the DXIL object without the alpha test, 0 when the shader has no second one. */
+  u32 dxil_no_alpha_test_size = 0;
+  /** The offset of the SPIR-V object without the alpha test in the decoded SPIR-V objects. */
+  u32 spirv_no_alpha_test_offset = 0;
+  /** The size of the SPIR-V object without the alpha test, 0 when the shader has no second one. */
+  u32 spirv_no_alpha_test_size = 0;
 };
 
 /**
@@ -98,7 +115,8 @@ class ShaderObjects {
   }
 
   /**
-   * Returns the object of a shader. The bytes stay valid until this value is destroyed.
+   * Returns the object of a shader. It is the object with the alpha test when the shader has two.
+   * The bytes stay valid until this value is destroyed.
    *
    * @param entry An entry of the cache that this value was loaded from.
    * @return The object, empty when it was not built for the target or when the offset and size of
@@ -106,11 +124,27 @@ class ShaderObjects {
    */
   [[nodiscard]] std::span<const u8> Get(const ShaderCacheEntry& entry) const noexcept;
 
+  /**
+   * Returns the object of a shader with or without the alpha test. The bytes stay valid until this
+   * value is destroyed.
+   *
+   * @param entry An entry of the cache that this value was loaded from.
+   * @param alpha_test True for the object that Get(entry) returns, false for the object without the
+   *     alpha test.
+   * @return The object. A shader with no second object for the target gives what Get(entry)
+   *     returns. Empty when the object was not built for the target or when its offset and size
+   *     reach past the decoded objects.
+   */
+  [[nodiscard]] std::span<const u8> Get(const ShaderCacheEntry& entry,
+                                        bool alpha_test) const noexcept;
+
  private:
   friend class ShaderCache;
 
   ShaderObjects(bool spirv, std::unique_ptr<u32[]> words, u32 size) noexcept
       : spirv_(spirv), words_(std::move(words)), size_(size) {}
+
+  [[nodiscard]] std::span<const u8> GetRange(u32 offset, u32 size) const noexcept;
 
   bool spirv_ = false;
   std::unique_ptr<u32[]> words_;
@@ -121,7 +155,8 @@ class ShaderObjects {
  * A view of the compiled shaders of a project. `rexglue shadergen build` and the `[shaders]`
  * section of the manifest generate one instance. The entries are sorted by hash. The objects of
  * each target are compressed, and LoadDXIL and LoadSPIRV decode them. The decoded objects of all
- * entries are stored one after another, each starting at a multiple of 4 bytes.
+ * entries are stored one after another, each starting at a multiple of 4 bytes. The object of an
+ * entry without the alpha test follows its other object.
  */
 class ShaderCache {
  public:
@@ -166,7 +201,8 @@ class ShaderCache {
   /**
    * Decodes the SPIR-V objects of all entries. Each call decodes them again into new memory. A
    * frame whose header gives a decoded size above the limit for the number of entries and the size
-   * the cache holds for SPIR-V fails before memory is allocated.
+   * the cache holds for SPIR-V fails before memory is allocated. The limit covers two modules for
+   * each entry.
    *
    * @return The decoded objects, with no objects when SPIR-V was not built, or a kFormat error when
    *         the compressed bytes are damaged or do not decode to the offsets and sizes of the

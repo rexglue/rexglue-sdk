@@ -301,7 +301,8 @@ Result<HLSLShaderTranslator::HLSLSource> HLSLShaderTranslator::Translate(
     }
     found_looped_fetches = std::move(translator.found_looped_fetches_);
     const std::vector<u8>& bytes = translation->GetTranslatedBinary();
-    return HLSLSource{std::string(bytes.begin(), bytes.end()), translator.vertex_buffer_inputs_};
+    return HLSLSource{std::string(bytes.begin(), bytes.end()), translator.vertex_buffer_inputs_,
+                      layout.alpha_test_variants && translator.HasAlphaTest()};
   };
 
   // The first translation finds what the shader reads, in which order it writes its color and

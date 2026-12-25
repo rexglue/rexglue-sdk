@@ -1019,7 +1019,8 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
       } else {
         if (mode == ShaderRunMode::kBuild) {
           build_input.shaders.push_back({container.GetHash(), hash, container.GetType(),
-                                         std::move(text->text), text->vertex_buffer_inputs});
+                                         std::move(text->text), text->vertex_buffer_inputs,
+                                         text->alpha_test_variants});
         }
         ++hlsl_summary.written;
         for (size_t i = 0; i < hlsl_summary.compare_fetch.size(); ++i) {
@@ -1202,6 +1203,14 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
   text += std::format("  targets: {}\n", target_names);
   text += std::format("  shaders compiled: {} of {}\n", build_output.shaders.size(),
                       build_input.shaders.size());
+  const auto variants = static_cast<size_t>(
+      std::ranges::count_if(build_output.shaders, [](const CompiledShader& shader) {
+        return !shader.dxil_no_alpha_test.empty() || !shader.spirv_no_alpha_test.empty();
+      }));
+  text += std::format("  objects per target: {}\n", build_output.shaders.size() + variants);
+  if (build_input.layout.alpha_test_variants) {
+    text += std::format("  shaders with and without the alpha test: {}\n", variants);
+  }
   std::vector<const BuildShader*> by_hash;
   by_hash.reserve(build_input.shaders.size());
   for (const BuildShader& shader : build_input.shaders) {
@@ -1222,9 +1231,8 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
     build_report->includes = build_output.includes;
   }
   if (!build_output.failures.empty()) {
-    return rex::Err<void>(
-        rex::ErrorCategory::kFormat,
-        std::format("{} shaders failed to compile for a target", build_output.failures.size()));
+    return rex::Err<void>(rex::ErrorCategory::kFormat, std::format("{} objects failed to compile",
+                                                                   build_output.failures.size()));
   }
 
   const rex::Result<ShaderCacheFiles> cache =
