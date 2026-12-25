@@ -184,3 +184,23 @@ REX_TEST_CASE("a keystroke query without the gamepad bit still returns a keyboar
   CHECK(user == 0);
   app.Shutdown();
 }
+
+REX_TEST_CASE("TakeInputKeystroke does not consume a latched short press",
+              "[kernel][xam][input][tap]") {
+  using namespace rex::test_input;
+  using rex::hid::kPadA;
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(0);
+    REQUIRE(input.GetState(0)->state.buttons == 0);
+
+    g_fake[0].presses[1] = kPadA;
+    u32 user = 0;
+    rex::xam::X_INPUT_KEYSTROKE out{};
+    CHECK(rex::xam::TakeInputKeystroke(input, user, rex::xam::kXInputFlagGamepad, out) ==
+          rex::kernel::X_ERROR_EMPTY);
+
+    CHECK(input.GetState(0)->state.buttons == kPadA);
+    CHECK(input.GetState(0)->state.buttons == 0);
+  });
+}

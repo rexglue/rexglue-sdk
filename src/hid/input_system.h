@@ -33,6 +33,7 @@ class InputSystem final : public rex::hid::IInputSystem {
 
   rex::hid::InputSettings& GetSettings() override { return settings_; }
   [[nodiscard]] Result<PadReading> GetState(u32 user) override;
+  [[nodiscard]] Result<PadReading> PeekState(u32 user) override;
   [[nodiscard]] Result<u16> TakePadPresses(u32 user) override;
   [[nodiscard]] Result<rex::hid::PadCapabilities> GetCapabilities(u32 user) override;
   [[nodiscard]] Result<void> SetVibration(u32 user, const rex::hid::PadVibration& motors) override;
@@ -87,6 +88,8 @@ class InputSystem final : public rex::hid::IInputSystem {
   void Stop();
 
  private:
+  [[nodiscard]] Result<PadReading> Read(u32 user, bool take_taps);
+
   rex::hid::InputSettings settings_;
   struct State;
   std::unique_ptr<State> state_;

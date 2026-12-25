@@ -815,3 +815,64 @@ REX_TEST_CASE("left and right modifier bindings stay distinct while generic bind
   CHECK(*input.TakePadPresses(0) == (rex::hid::kPadA | rex::hid::kPadB));
   app.Shutdown();
 }
+
+REX_TEST_CASE("a brief press between two GetState reads is reported once and PeekState leaves it",
+              "[hid][tap]") {
+  using namespace rex::hid;
+  Run("fake_a", [](IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(0);
+
+    // First read registers the calling thread.
+    auto first = input.GetState(0);
+    REQUIRE(first.has_value());
+    CHECK(first->state.buttons == 0);
+
+    // Button pressed and released between reads: driver reports it via TakeDevicePresses.
+    g_fake[0].presses[1] = kPadA;
+
+    // PeekState and TakePadPresses leave the latched tap for GetState.
+    auto peeked = input.PeekState(0);
+    REQUIRE(peeked.has_value());
+    CHECK(peeked->state.buttons == 0);
+    CHECK(*input.TakePadPresses(0) == kPadA);
+
+    auto next = input.GetState(0);
+    REQUIRE(next.has_value());
+    CHECK(next->state.buttons == kPadA);
+
+    // Reported only once.
+    auto after = input.GetState(0);
+    REQUIRE(after.has_value());
+    CHECK(after->state.buttons == 0);
+  });
+}
+
+REX_TEST_CASE("a UI block drops latched taps and separate threads do not consume each other's taps",
+              "[hid][tap]") {
+  using namespace rex::hid;
+  Run("fake_a", [](IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(0);
+    REQUIRE(input.GetState(0).has_value());
+
+    // UI block clears any pending tap.
+    g_fake[0].presses[1] = kPadB;
+    input.AcquireUIBlock();
+    CHECK(input.GetState(0)->state.buttons == 0);
+    input.ReleaseUIBlock();
+    CHECK(input.GetState(0)->state.buttons == 0);
+
+    // Another thread registering and reading does not steal this thread's tap.
+    u16 other_buttons = 0;
+    std::thread worker([&] {
+      REQUIRE(input.GetState(0).has_value());
+      g_fake[0].presses[1] = kPadX;
+      other_buttons = input.GetState(0)->state.buttons;
+    });
+    worker.join();
+    CHECK(other_buttons == kPadX);
+    CHECK(input.GetState(0)->state.buttons == kPadX);
+    CHECK(input.GetState(0)->state.buttons == 0);
+  });
+}

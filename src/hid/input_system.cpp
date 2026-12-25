@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <thread>
 #include <utility>
 
 #include <rex/chrono.h>
@@ -14,6 +15,7 @@
 #include "hid/binding_set.h"
 #include "hid/input_internal.h"
 #include "hid/key_capture.h"
+#include "hid/tap_latch.h"
 
 namespace rex::hid {
 
@@ -77,6 +79,8 @@ struct InputSystem::State {
   std::array<bool, detail::kMaxUsers> connected{};
   std::array<u16, detail::kMaxUsers> consumed{};
   std::array<u16, detail::kMaxUsers> presses{};
+  std::array<detail::TapLatch, detail::kMaxUsers> taps;
+  std::array<std::atomic<bool>, detail::kMaxUsers> drop_taps{};
   std::array<u32, detail::kMaxUsers> packet{};
   std::array<rex::hid::PadState, detail::kMaxUsers> last_state{};
   std::array<u64, detail::kMaxUsers> last_signature{};
@@ -113,11 +117,17 @@ struct InputSystem::State {
     return focused.load(std::memory_order_relaxed) && captured.load(std::memory_order_relaxed);
   }
 
+  void DropTaps() {
+    for (std::atomic<bool>& flag : drop_taps) {
+      flag.store(true, std::memory_order_release);
+    }
+  }
+
   void RefreshDevicesLocked(std::vector<ConnectionEvent>& events);
   const detail::Device* FindDeviceLocked(const detail::DeviceKey& key) const;
   bool ChooseDeviceLocked(u32 user, detail::DeviceKey& out) const;
   Result<rex::hid::PadState> ReadRawLocked(u32 user);
-  Result<InputSystem::PadReading> ReadUserLocked(u32 user);
+  Result<InputSystem::PadReading> ReadUserLocked(u32 user, bool take_taps);
   void UpdateConnectionsLocked(std::vector<ConnectionEvent>& events);
   void Fire(const std::vector<ConnectionEvent>& events) const;
 };
@@ -203,6 +213,7 @@ void InputSystem::State::UpdateConnectionsLocked(std::vector<ConnectionEvent>& e
       REXHID_INFO("Controller disconnected from user {}.", user);
       consumed[user] = 0;
       presses[user] = 0;
+      taps[user].Drop();
     }
     events.push_back({user, now});
   }
@@ -225,6 +236,9 @@ bool InputSystem::State::ChooseDeviceLocked(u32 user, detail::DeviceKey& out) co
 Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
   if (user >= detail::kMaxUsers || users[user].empty()) {
     return std::unexpected(NotFound("no pad is assigned to the user"));
+  }
+  if (drop_taps[user].exchange(false, std::memory_order_acq_rel)) {
+    taps[user].Drop();
   }
   rex::hid::PadState merged;
   bool any = false;
@@ -251,6 +265,9 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
     }
     if (ui_blocks.load() == 0 && !neutral) {
       presses[user] |= pressed;
+      if (pressed != 0) {
+        taps[user].Note(pressed);
+      }
     }
     if (!any) {
       merged = *state;
@@ -270,17 +287,34 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
   return merged;
 }
 
-Result<InputSystem::PadReading> InputSystem::State::ReadUserLocked(u32 user) {
+Result<InputSystem::PadReading> InputSystem::State::ReadUserLocked(u32 user, bool take_taps) {
   auto raw = ReadRawLocked(user);
   if (!raw) {
     return std::unexpected(raw.error());
   }
   rex::hid::PadState state = *raw;
+  u16 tapped = take_taps ? taps[user].Take(std::this_thread::get_id(), raw->buttons,
+                                           detail::TapLatch::Clock::now())
+                         : u16{0};
   if (ui_blocks.load() > 0) {
+    taps[user].Drop();
     state = {};
-  } else if (consumed[user] != 0) {
-    consumed[user] &= state.buttons;
-    state.buttons = static_cast<u16>(state.buttons & ~consumed[user]);
+  } else {
+    if (consumed[user] != 0) {
+      consumed[user] &= state.buttons;
+      state.buttons = static_cast<u16>(state.buttons & ~consumed[user]);
+    }
+    if (!owner.GetSettings().guide_button.Get()) {
+      tapped = static_cast<u16>(tapped & ~rex::hid::kPadGuide);
+    }
+    // A direction currently held takes precedence over a latched tap of its opposite.
+    u16 opposite = 0;
+    opposite |= (state.buttons & rex::hid::kPadDPadUp) ? rex::hid::kPadDPadDown : 0;
+    opposite |= (state.buttons & rex::hid::kPadDPadDown) ? rex::hid::kPadDPadUp : 0;
+    opposite |= (state.buttons & rex::hid::kPadDPadLeft) ? rex::hid::kPadDPadRight : 0;
+    opposite |= (state.buttons & rex::hid::kPadDPadRight) ? rex::hid::kPadDPadLeft : 0;
+    tapped = static_cast<u16>(tapped & ~opposite);
+    state.buttons = static_cast<u16>(state.buttons | tapped);
   }
   u64 signature = 0xCBF29CE484222325ull;
   for (const detail::DeviceKey& key : users[user]) {
@@ -397,10 +431,22 @@ void InputSystem::Stop() {
   state.users = {};
   state.revisions.clear();
   state.connected = {};
+  for (detail::TapLatch& tap : state.taps) {
+    tap.Drop();
+  }
+  state.DropTaps();
   state.started = false;
 }
 
 Result<InputSystem::PadReading> InputSystem::GetState(u32 user) {
+  return Read(user, true);
+}
+
+Result<InputSystem::PadReading> InputSystem::PeekState(u32 user) {
+  return Read(user, false);
+}
+
+Result<InputSystem::PadReading> InputSystem::Read(u32 user, bool take_taps) {
   State& state = *state_;
   std::vector<ConnectionEvent> events;
   Result<PadReading> result = std::unexpected(NotFound("input is not started"));
@@ -408,7 +454,7 @@ Result<InputSystem::PadReading> InputSystem::GetState(u32 user) {
     std::lock_guard lock(state.mutex);
     if (state.started) {
       state.RefreshDevicesLocked(events);
-      result = state.ReadUserLocked(user);
+      result = state.ReadUserLocked(user, take_taps);
     }
   }
   state.Fire(events);
@@ -531,7 +577,7 @@ Result<rex::hid::PadKeystroke> InputSystem::GetKeystroke(u32 user, KeystrokeSour
           result = state.keyboard_mouse->TakeKeystroke();
         }
         if (!result && HasFlags(sources, KeystrokeSource::kPad)) {
-          auto reading = state.ReadUserLocked(candidate);
+          auto reading = state.ReadUserLocked(candidate, false);
           if (reading) {
             result = state.synth[candidate].Next(reading->state, Clock::GetGuestUptimeMillis());
           }
@@ -599,6 +645,7 @@ ScopeGuard InputSystem::OnConnectionChange(MoveOnlyFunction<void(u32 user, bool 
 
 void InputSystem::AcquireUIBlock() {
   state_->ui_blocks.fetch_add(1);
+  state_->DropTaps();
   state_->NotifyPointerListener();
 }
 
@@ -615,6 +662,7 @@ void InputSystem::ReleaseUIBlock() {
         }
       }
     }
+    state.DropTaps();
     state.ui_blocks.fetch_sub(1);
   }
   state.Fire(events);
@@ -701,6 +749,7 @@ void InputSystem::OnInputEvent(InputEvent& event) {
       state.wheel_taken.store(0, std::memory_order_relaxed);
       state.moved.store(false, std::memory_order_relaxed);
       state.has_position.store(false, std::memory_order_relaxed);
+      state.DropTaps();
       break;
     case Type::kResize:
       state.width.store(event.width, std::memory_order_relaxed);
