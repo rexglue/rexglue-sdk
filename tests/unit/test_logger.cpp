@@ -53,6 +53,7 @@ class TestLoggerListener : public Catch::EventListenerBase {
   }
 
   void testCaseStarting(const Catch::TestCaseInfo&) override {
+    InstallCrashReports();
     TurnConsoleOff();
     report_.Clear();
   }
@@ -66,6 +67,13 @@ class TestLoggerListener : public Catch::EventListenerBase {
   }
 
  private:
+  /** Reports the faulting thread. Catch2 passes a fatal signal on to the handler it replaced. */
+  static void InstallCrashReports() {
+    if (auto installed = rex::platform::InstallCrashReporter({}); !installed) {
+      std::fprintf(stderr, "no crash reports, %s\n", installed.error().message.c_str());
+    }
+  }
+
   void TurnConsoleOff() const {
     if (!variable_set_) {
       return;
