@@ -740,8 +740,6 @@ std::string RenderComponentArrays(Emitter& e, std::string& lines,
 std::string RenderFetch() {
   static constexpr std::array<std::string_view, 3> kNames = {"column", "row", "layer"};
   static constexpr std::array<std::string_view, 3> kAxes = {"X", "Y", "Z"};
-  // A fetch of a cube map limits the coordinate to the face under every clamp mode.
-  constexpr u32 kFaceClampMode = 4;
   std::string lines;
   Emitter e(lines);
   fetch::TextureLODCodeEmitter<Emitter> lod(e);
@@ -802,11 +800,6 @@ std::string RenderFetch() {
   const Value is_volume = is_view(xenos::DataDimension::k3D);
   const Value is_stack = is_view(xenos::DataDimension::k2DOrStacked);
   const Value has_layers = e.Logical(alu::BoolOp::kOr, is_volume, is_stack);
-  const Value face_clamp_mode = e.Constant(kFaceClampMode);
-  std::array<Value, 3> coordinate_modes = fields.clamp_modes;
-  for (size_t axis = 0; axis < 2; ++axis) {
-    coordinate_modes[axis] = e.Select(is_cube, face_clamp_mode, fields.clamp_modes[axis]);
-  }
   const auto is_class = [&e, &decode_class](fetch::TextureDecodeClass expected) {
     const Value class_value = e.Constant(static_cast<u32>(expected));
     return e.Compare(alu::IntCompare::kEqual, decode_class, class_value);
@@ -841,6 +834,7 @@ std::string RenderFetch() {
 
   fetch::TexelCoordinateCodeEmitter<Emitter> coordinates(e);
   std::string face_lines;
+  std::array<Value, 2> is_counted_face = {zero, zero};
   for (size_t axis = 0; axis < 3; ++axis) {
     setup += std::format(
         "\tuint2 {0}First;\n"
@@ -851,8 +845,17 @@ std::string RenderFetch() {
       setup += std::format("\tuint2 {0}HalfStep = uint2(0u, 0u);\n", kNames[axis]);
       const std::string whole = std::format("{}First.x", kNames[axis]);
       const std::string fraction = std::format("{}First.y", kNames[axis]);
+      const Value counts_texels = coordinates.CountsTexels(fields.clamp_modes[axis]);
+      const Value is_texels = e.Logical(alu::BoolOp::kAnd, is_unnormalized, counts_texels);
+      is_counted_face[axis] = e.Logical(alu::BoolOp::kAnd, is_cube, is_texels);
+      setup += lines;
+      lines.clear();
       const auto from_start = coordinates.FromFaceStart({Value(whole), Value(fraction)});
-      face_lines += std::format("{}\t{} = {};\n", lines, whole, from_start.whole);
+      const auto limited = coordinates.LimitCenterToFace(from_start);
+      const Value face_whole = e.Select(is_texels, from_start.whole, limited.whole);
+      const Value face_fraction = e.Select(is_texels, from_start.fraction, limited.fraction);
+      face_lines += std::format("{}\t{} = {};\n\t{} = {};\n", lines, whole, face_whole, fraction,
+                                face_fraction);
       lines.clear();
     }
   }
@@ -904,10 +907,10 @@ std::string RenderFetch() {
         "\tuint2 {1};\n"
         "\tbool2 is{0}Border;\n"
         "\tuint2 {1}Weight;\n"
-        "\trexGetLevelTaps({1}Coordinate, is{0}Negative, {3}, {5}, {7}, level.isLinear, {6}, {1}, "
+        "\trexGetLevelTaps({1}Coordinate, is{0}Negative, {3}, {4}, {6}, level.isLinear, {5}, {1}, "
         "is{0}Border, {1}Weight);\n",
-        axis ? "Row" : "Column", kNames[axis], kAxes[axis], size, coordinate_modes[axis],
-        fields.clamp_modes[axis], is_cube, border_sizes[axis]);
+        axis ? "Row" : "Column", kNames[axis], kAxes[axis], size, fields.clamp_modes[axis],
+        is_counted_face[axis], border_sizes[axis]);
   }
   const Value depth_border = e.Select(is_volume, fields.border_size, zero);
   const Value level_depth = lod.LevelSize(fields.sizes[2], weighted_level.mip);
@@ -926,7 +929,7 @@ std::string RenderFetch() {
       "{4}, "
       "layer, isLayerBorder, layerWeight, isLayerBlended);\n"
       "\t}}\n",
-      has_layers, lines, depth, coordinate_modes[2], is_volume, depth_border);
+      has_layers, lines, depth, fields.clamp_modes[2], is_volume, depth_border);
   lines.clear();
   const Value layer_count = e.Select(Value("isLayerBlended"), two, one);
   const auto texels = fetch::EmitBilinearTexels(e, kColumnTaps, kRowTaps, row_value(kRowUnitShiftX),

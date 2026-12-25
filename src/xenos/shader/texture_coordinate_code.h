@@ -41,7 +41,9 @@ namespace rex::gpu::fetch {
  *   clamp mode 5. The offset of the instruction adds to the texel coordinate after the cut to 1/64
  *   and before the clamp.
  * - getWeights of a cube map takes 1 to 2 as the range of the face on both axes, and clamps the
- *   texel coordinate to 0 and the size under every clamp mode, and so does a fetch.
+ *   texel coordinate to 0 and the size under every clamp mode. A fetch of a cube map limits the
+ *   coordinate to the face before the offset and the taps of an anisotropy filter, which can both
+ *   move it past the face.
  *
  * A texel coordinate is a magnitude in 64ths of a texel and a sign, so an axis of 2^24 texels
  * stays inside 32 bits. Under clamp mode 0 the whole part of a normalized coordinate is left out,
@@ -353,7 +355,7 @@ class TexelCoordinateCodeEmitter {
 
   /**
    * Emits the distance of a coordinate from the start of the face of a cube map. AtLevel takes it
-   * with clamp mode 4, and LimitToFace takes the result.
+   * with clamp mode 4.
    *
    * @param coordinate The normalized coordinate, 0 for a coordinate that counts texels.
    * @return The coordinate less 1.
@@ -364,8 +366,26 @@ class TexelCoordinateCodeEmitter {
   }
 
   /**
-   * Emits the limit of a texel coordinate to the face of a cube map, which a tfetchCube applies
-   * under every clamp mode.
+   * Emits the limit of the coordinate of a fetch to the face of a cube map, which a tfetchCube
+   * applies before the offset and the taps of an anisotropy filter.
+   *
+   * @param coordinate The result of FromFaceStart.
+   * @return The coordinate limited to 0 to 1.
+   */
+  NormalizedCoordinate LimitCenterToFace(const NormalizedCoordinate& coordinate) {
+    const Value is_outside = IsWith(alu::IntCompare::kGreater, coordinate.whole, 0);
+    const Value is_below = IsWith(alu::IntCompare::kGreater, coordinate.whole, 0x7FFFFFFF);
+    const Value zero = e_.Constant(0);
+    const Value one = e_.Constant(1);
+    const Value end = e_.Select(is_below, zero, one);
+    const Value whole = e_.Select(is_outside, end, coordinate.whole);
+    const Value fraction = e_.Select(is_outside, zero, coordinate.fraction);
+    return {whole, fraction};
+  }
+
+  /**
+   * Emits the limit of a texel coordinate to the face of a cube map, which a tfetchCube applies to
+   * an axis that counts texels after the offset.
    *
    * @param coordinate The texel coordinate from the start of the face.
    * @param size The texel count of the axis, 1 to 2^24.
