@@ -82,6 +82,15 @@ function (rexglue_add_codegen target_name)
   set(source_list "${ARG_OUTPUT_DIR}/sources.cmake")
   set(shader_list "${ARG_OUTPUT_DIR}/shaders.cmake")
   set(dll_list "${ARG_OUTPUT_DIR}/dll_targets.cmake")
+  if (REXGLUE_SKIP_CODEGEN)
+    add_custom_target(${target_name})
+    set_property(
+      DIRECTORY
+      APPEND
+      PROPERTY CMAKE_CONFIGURE_DEPENDS "${source_list}" "${shader_list}" "${dll_list}"
+    )
+    return()
+  endif ()
   set(depfile "${CMAKE_CURRENT_BINARY_DIR}/${target_name}.d")
   set(size_option "")
   if (ARG_MAX_FILE_SIZE)
