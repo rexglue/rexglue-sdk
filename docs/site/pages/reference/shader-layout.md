@@ -64,17 +64,29 @@ textures = "fast"
 |---|---|
 | `vertex_math` | The [arithmetic](#arithmetic) of vertex shaders. |
 | `pixel_math` | The [arithmetic](#arithmetic) of pixel shaders. |
-| `textures` | How the shaders read textures. With `"fast"`, they use samplers of the host. With `"exact"`, they compute the texel, the filters and the mip level as the console does. See [Host Textures](host-textures.md). |
+| `textures` | How the shaders read textures. With `"fast"`, they use samplers of the host, except for the slots of the tables below. With `"exact"`, they compute the texel, the filters and the mip level as the console does. See [Host Textures](host-textures.md). |
 
 Exact shaders have many more instructions than fast ones. Changing a value translates and compiles the shaders again.
 
-An `[[exact_texture]]` table makes the listed slots exact while `textures` is `"fast"`:
+Two tables select another way to read single slots while `textures` is `"fast"`:
+
+| Table | How the shaders read the listed slots |
+|---|---|
+| `[[exact_texture]]` | As with `textures = "exact"`. |
+| `[[fetch_constant_texture]]` | With a sampler of the host. The shader applies the sign modes, the exponent bias, the LOD bias and the clamp modes of the fetch constant. See [Fast and Fetch Constant Slots](host-textures.md#fast-and-fetch-constant-slots). |
 
 ```toml
 [[exact_texture]]
 shaders = ["0x00112233AABBCCDD"]
 slots = [0, 3]
+
+[[fetch_constant_texture]]
+slots = [5]
 ```
+
+A slot in both tables is exact. When a shader uses `getWeights` on a fast slot, the slot is a fetch constant slot in that shader, without a table.
+
+Both tables have the same keys:
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -102,7 +114,7 @@ Each stage has a file of 256 float constants, and the host buffer of each stage 
 
 ## Shared Constants
 
-The shared block holds the values that both stages read. It starts with four tables of `descriptor_table_bytes` each. The first three hold the indexes of the 2D, the 3D and stacked, and the cube [texture views](host-textures.md). The fourth holds the indexes of the [samplers](host-textures.md#samplers-of-fast-slots). An exact slot reads its view index from `g_ExactTextureIndexes` instead. The `[[shared_constant]]` entries place the other values after the tables:
+The shared block holds the values that both stages read. It starts with four tables of `descriptor_table_bytes` each. The first three hold the indexes of the 2D, the 3D and stacked, and the cube [texture views](host-textures.md). The fourth holds the indexes of the [samplers](host-textures.md#samplers-of-fast-and-fetch-constant-slots). An exact slot reads its view index from `g_ExactTextureIndexes` instead. The `[[shared_constant]]` entries place the other values after the tables:
 
 ```toml
 [[shared_constant]]
@@ -142,7 +154,7 @@ The reference table holds these values:
 | `g_ExactTextureIndexes` | `uint4` | 720 | 12 |
 | `g_VertexElements` | `uint4` | 912 | 16 |
 
-A table in the file replaces the whole reference table. The reference header reads `g_BooleansArray`, `g_AlphaTestReference` and `g_AlphaTestFunction`. A vertex shader with `half_pixel_offset` reads `g_HalfPixelOffset`, and a vertex shader that uses r0, fetches a vertex or runs with `trim_output = false` reads the three [vertex index](#vertex-index) values. Every vertex shader reads `g_PointSize`, and one that writes a point size reads `g_PointSizeMin` and `g_PointSizeMax`. See [Point Size](#point-size). A shader with a texture instruction that takes a fetch constant reads `g_TextureFetchConstants`, which holds the six words of each texture fetch constant in register order, words 6n to 6n + 5 for fetch constant n. The host copies them from the fetch constant registers of the draw. A shader with an [exact slot](#accuracy) reads `g_ExactTextureIndexes`, and one that [reads a vertex buffer](#vertex-buffer-reads) reads `g_VertexElements`. The command refuses a shader that reads a value the table lacks.
+A table in the file replaces the whole reference table. The reference header reads `g_BooleansArray`, `g_AlphaTestReference` and `g_AlphaTestFunction`. A vertex shader with `half_pixel_offset` reads `g_HalfPixelOffset`, and a vertex shader that uses r0, fetches a vertex or runs with `trim_output = false` reads the three [vertex index](#vertex-index) values. Every vertex shader reads `g_PointSize`, and one that writes a point size reads `g_PointSizeMin` and `g_PointSizeMax`. See [Point Size](#point-size). A shader with a texture instruction that [reads a fetch constant](#fetch-constant-reads) reads `g_TextureFetchConstants`, which holds the six words of each texture fetch constant in register order, words 6n to 6n + 5 for fetch constant n. The host copies them from the fetch constant registers of the draw. A shader with an [exact slot](#accuracy) reads `g_ExactTextureIndexes`, and one that [reads a vertex buffer](#vertex-buffer-reads) reads `g_VertexElements`. The command refuses a shader that reads a value the table lacks.
 
 The command refuses a table with an entry that
 
@@ -405,10 +417,7 @@ A compare of one tap in the fifth sample reads:
 
 ```hlsl
 compareUV0[4] = r0.xy;
-{
-	rexGradients fetchGradients = rexGetHostGradients(float3(r0.xy, 0.0));
-	r1.x = tfetch2D(ShadowMap_Texture2DDescriptorIndex, ShadowMap_SamplerDescriptorIndex, REX_TEXTURE_FETCH(0), r0.xy, false, uint2(0u, 0u), uint4(3u, 3u, 3u, 7u), true, fetchGradients, false, 0u, 0u).x;
-}
+r1.x = tfetch2D(ShadowMap_Texture2DDescriptorIndex, ShadowMap_SamplerDescriptorIndex, r0.xy).x;
 ...
 v = float4(shadowCompare(ShadowMap_Texture2DDescriptorIndex, compareUV0[4], r3.x), 0.0, 0.0, 0.0);
 ```
@@ -540,7 +549,7 @@ The reference header has these files:
 | File | Content |
 |---|---|
 | `rexglue_shader_arithmetic.hlsli` | The constants, the alpha test and the arithmetic functions |
-| `rexglue_shader_texture.hlsli` | The descriptor heaps and the texture functions of fast slots, and the functions that read no texture |
+| `rexglue_shader_texture.hlsli` | The descriptor heaps and the texture functions of fast and fetch constant slots, and the functions that read no texture |
 | `rexglue_shader_exact_texture.hlsli` | The descriptor heaps and the texture functions of exact slots |
 | `rexglue_shader.hlsli` | Includes the others |
 
@@ -569,19 +578,32 @@ The emitted files rely on these names of the arithmetic file:
 A shader with texture instructions relies on these names too:
 
 - `REX_TEXTURE_FETCH(slot)`, which loads the six words of a texture fetch constant.
-- `tfetch1D`, `tfetch2D`, `tfetch3D` and `tfetchCube` for fast slots, which take the texture index, the sampler index, the fetch constant, the coordinate and the fields of the instruction.
-- `tfetch1DExact`, `tfetch2DExact`, `tfetch3DExact` and `tfetchCubeExact` for exact slots, which take the same arguments.
+- `tfetch1D`, `tfetch2D`, `tfetch3D` and `tfetchCube` for fast slots, and the same names with `Bias`, `Level` and `Grad` at the end. They take the texture index, the sampler index, the normalized coordinate and, for the longer names, the LOD bias, the level or the gradients. The 3D functions take the fetch constant before the coordinate.
+- `tfetch1DFetchConstant`, `tfetch2DFetchConstant`, `tfetch3DFetchConstant` and `tfetchCubeFetchConstant` for fetch constant slots, which take the texture index, the sampler index, the fetch constant, the coordinate and the fields of the instruction.
+- `tfetch1DExact`, `tfetch2DExact`, `tfetch3DExact` and `tfetchCubeExact` for exact slots, which take the arguments of the functions for fetch constant slots.
 - `getWeights1D`, `getWeights2D`, `getWeights3D` and `getWeightsCube`, which take the same arguments without the two indexes.
-- `getCompTexLOD1D`, `getCompTexLOD2D`, `getCompTexLOD3D` and `getCompTexLODCube` for fast slots, and the same names with `Exact` at the end for exact slots.
-- `rexGetHostWeightsCoordinate1D`, `rexGetHostWeightsCoordinate2D`, `rexGetHostWeightsCoordinate3D` and `rexGetHostWeightsCoordinateCube`, which return the coordinate that `getWeights` takes for a fast slot.
+- `rexGetHostCoordinate1D`, `rexGetHostCoordinate2D`, `rexGetHostCoordinate3D` and `rexGetHostCoordinateCube`, which return the normalized coordinate of a fast fetch with a texel offset or an unnormalized coordinate.
+- `getCompTexLOD1D`, `getCompTexLOD2D`, `getCompTexLOD3D` and `getCompTexLODCube` for fast and fetch constant slots, and the same names with `Exact` at the end for exact slots.
+- `rexGetHostWeightsCoordinate1D`, `rexGetHostWeightsCoordinate2D`, `rexGetHostWeightsCoordinate3D` and `rexGetHostWeightsCoordinateCube`, which return the coordinate that `getWeights` takes for a fetch constant slot.
 - `getGradients`.
-- The type `rexGradients`, which holds the gradients for a [texture LOD](#texture-lod), and the functions `rexGetQuadGradients`, `rexGetHostGradients`, `rexGetHostCubeGradients`, `rexGetHostCubeRegisterGradients`, `rexMakeGradients` and `rexMakeTexelGradients`, which return one.
+- The type `rexGradients`, which holds the gradients for a [texture LOD](#texture-lod), and the functions `rexGetQuadGradients`, `rexGetHostGradients`, `rexGetHostCubeGradients`, `rexGetHostCubeRegisterGradients`, `rexGetHostTexelGradients1D`, `rexGetHostTexelGradients2D`, `rexGetHostTexelGradients3D`, `rexScaleHostGradients`, `rexMakeGradients` and `rexMakeTexelGradients`, which return one.
 
 A header that defines the macro `REX_TEXTURE_CLASSES` and the function `rexFetchAnyClass`, as the reference header does, turns the [texture classes](#texture-classes) on. With a header without the macro every 2D fetch from an exact slot calls `tfetch2DExact`.
 
-The 3D functions read stacked and 3D textures. A fetch whose instruction and fetch constant have different dimensions returns 0. [Host Textures](host-textures.md) documents the views and the samplers they read.
+The 3D functions read stacked and 3D textures. When the instruction and the fetch constant have different dimensions, a fetch from an exact or a fetch constant slot returns 0, and a fetch from a fast slot reads the view for the dimension of the instruction. [Host Textures](host-textures.md) documents the views and the samplers they read.
 
 A shader of a project can call the texture functions. The texture index must be the same for every vertex or pixel of a draw.
+
+### Fetch Constant Reads
+
+Every texture instruction of an exact or a fetch constant slot reads the fetch constant of the slot, and so does `getCompTexLOD`. A fetch from a fast slot reads it in these cases:
+
+- a 3D instruction, whose fetch constant selects between the 3D and the stacked view
+- a coordinate with a texel offset
+- an unnormalized coordinate
+- a cube instruction with `UseRegisterGradients`
+
+A layout without `g_TextureFetchConstants` works for shaders without such an instruction.
 
 ## Arithmetic
 
@@ -622,7 +644,7 @@ A loop runs the count held in the low byte of its loop constant. The second byte
 
 ## Texture LOD
 
-A fetch from an [exact slot](#accuracy) computes its LOD in the steps of the console. A fetch from a fast slot uses the same parts, and the host computes the LOD of the gradients. The LOD is the sum of the parts that the instruction selects:
+A fetch from an [exact slot](#accuracy) computes its LOD in the steps of the console. For the other slots the host computes the LOD of the gradients. The LOD is the sum of the parts that the instruction selects:
 
 | Part | Used by |
 |---|---|
@@ -630,13 +652,13 @@ A fetch from an [exact slot](#accuracy) computes its LOD in the steps of the con
 | The LOD of the gradient registers | A fetch with `UseComputedLOD` and `UseRegisterGradients` |
 | The LOD register | A fetch with `UseRegisterLOD` |
 | The LOD bias of the instruction | Every fetch |
-| The LOD bias of the fetch constant | Every fetch |
+| The LOD bias of the fetch constant | Every fetch. The [sampler](host-textures.md#samplers-of-fast-and-fetch-constant-slots) of a fast slot holds it. |
 
-The mip level limits of the fetch constant and the level count of the host view then limit the LOD. For an exact slot, each filter and the anisotropy come from the instruction when it sets them, and from the fetch constant otherwise. For a fast slot they come from the [sampler](host-textures.md#samplers-of-fast-slots).
+The mip level limits of the fetch constant and the level count of the host view then limit the LOD. For an exact slot, each filter and the anisotropy come from the instruction when it sets them, and from the fetch constant otherwise. For the other slots they come from the [sampler](host-textures.md#samplers-of-fast-and-fetch-constant-slots).
 
 - `setTexLOD` writes the LOD register, and `setGradientH` and `setGradientV` write the gradient registers. Each register keeps its value until the end of the vertex or pixel. The LOD register starts at 0 and the gradient registers at 131008.
 - A vertex shader has no neighboring pixels. The gradients of its fetches with `UseComputedLOD` are 0 unless the instruction uses the gradient registers.
-- A pixel shader computes the gradients before the predicate test of the fetch. In a block under a predicate, or in a loop or jump that differs between neighboring pixels, a neighbor can hold another coordinate and the LOD is undefined.
+- A pixel shader computes the gradients before the predicate test of the fetch. A cube fetch from a fast slot reads the texture before the test, even for a pixel whose predicate fails. In a block under a predicate, or in a loop or jump that differs between neighboring pixels, a neighbor can hold another coordinate and the LOD is undefined.
 
 ## Host Requirements
 
@@ -650,9 +672,9 @@ The command refuses a shader that uses
 - dynamic register indexing
 - `getBCF`, `getGradients` in a vertex shader, or `getCompTexLOD` without `UseComputedLOD`
 - a texture fetch from a fetch constant past the end of the descriptor tables, 16 and above with the default `descriptor_table_bytes`
-- a texture fetch when the table has no `g_TextureFetchConstants` entry, or from a fetch constant past its rows
-- a filter or an anisotropy that an instruction sets for a [fast slot](host-textures.md#samplers-of-fast-slots)
-- `getCompTexLOD` from a fast slot in a vertex shader or with `UseRegisterGradients`
+- a texture instruction that [reads a fetch constant](#fetch-constant-reads) when the table has no `g_TextureFetchConstants` entry, or a fetch constant past its rows
+- a filter or an anisotropy that an instruction sets for a [fast or fetch constant slot](host-textures.md#samplers-of-fast-and-fetch-constant-slots)
+- `getCompTexLOD` from a fast or a fetch constant slot in a vertex shader or with `UseRegisterGradients`
 - a texture fetch from an exact slot when the table has no `g_ExactTextureIndexes` entry, or from a fetch constant past its rows
 - a loop constant with no literal and no `loop_constant_expression`
 - a write to the edge flag or kill vertex export

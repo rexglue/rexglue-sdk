@@ -426,7 +426,7 @@ rexglue shadergen layout --output FILE [--force]
 | `--output FILE` | The layout file to write. Required. |
 | `--force` | Overwrites the file if it exists. Without it an existing file is an error and the command leaves it as it is. |
 
-The file holds every key the layout accepts at its reference value, so it gives the reference layout as it is. Each key has a one line comment above it on what it does and which placeholders its expression takes. The tables that are empty by default (`[shader_names]`, `[[compare_fetch]]`, `[[literal_rule]]`, `[[exact_texture]]`, `[[texture_class]]` and `[[vertex_input_override]]`) are examples in comments, and so is the reference `[[vertex_input]]` table, because a table in the file is [checked](shader-layout.md#rule-checks) against the shaders of a run. A project edits the file and deletes the keys it does not change. See [Shader Binding Layout](shader-layout.md).
+The file holds every key the layout accepts at its reference value, so it gives the reference layout as it is. Each key has a one line comment above it on what it does and which placeholders its expression takes. The tables that are empty by default (`[shader_names]`, `[[compare_fetch]]`, `[[literal_rule]]`, `[[exact_texture]]`, `[[fetch_constant_texture]]`, `[[texture_class]]` and `[[vertex_input_override]]`) are examples in comments, and so is the reference `[[vertex_input]]` table, because a table in the file is [checked](shader-layout.md#rule-checks) against the shaders of a run. A project edits the file and deletes the keys it does not change. See [Shader Binding Layout](shader-layout.md).
 
 ## `vfs dump`
 

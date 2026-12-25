@@ -2066,6 +2066,95 @@ void main(uint id : SV_VertexID, out float4 oPos : SV_Position, out float4 oTexC
   CHECK(level_counts.size() > 3);
 }
 
+REX_TEST_CASE("A predicated translated cube fetch of a fast slot equals the unpredicated fetch",
+              "[gpu][hlsl][dxc]") {
+  constexpr u32 kSize = 16;
+  constexpr u32 kFaceSize = 64;
+  constexpr u32 kFaceCount = 6;
+  constexpr u32 kLevelCount = 7;
+  constexpr u32 kLevelStep = 32;
+  constexpr u32 kColumns = 5;
+  ShaderBindingLayout layout = MakeLayout();
+  layout.accuracy.textures = rex::xenos::Accuracy::kFast;
+  HLSLDevice device(layout);
+  HLSLCompiler compiler(layout);
+  const std::vector<u8> vertex_shader = compiler.Compile(std::format(R"(
+void main(uint id : SV_VertexID, out float4 oPos : SV_Position, out float4 oTexCoord0 : TEXCOORD0)
+{{
+    float2 corner = float2(id == 1u ? 2.0 : 0.0, id == 2u ? 2.0 : 0.0);
+    oPos = float4(corner * 2.0 - 1.0, 0.0, 1.0);
+    oTexCoord0 = float4(1.0 + corner, 0.0, {}.0 / {}.0 - corner.x);
+}}
+)",
+                                                                     kColumns, kSize),
+                                                         ShaderContainerType::kVertex);
+
+  HLSLRun run;
+  run.vertex_shader = vertex_shader;
+  run.topology = rex::test::HLSLTopology::kTriangleList;
+  run.samplers = {rex::test::HLSLSampler{}};
+  HLSLTexture& cube = run.textures.emplace_back();
+  cube.is_float = true;
+  cube.format = rex::test::kHLSLR8G8B8A8Unorm;
+  cube.view_dimension = rex::test::HLSLViewDimension::kCube;
+  cube.width = kFaceSize;
+  cube.height = kFaceSize;
+  cube.depth_or_array_size = kFaceCount;
+  cube.mip_count = kLevelCount;
+  for (u32 face = 0; face < kFaceCount; ++face) {
+    for (u32 i = 0; i < kLevelCount; ++i) {
+      const size_t size = kFaceSize >> i;
+      cube.subresources.emplace_back(size * size * 4, static_cast<u8>(kLevelStep * i));
+    }
+  }
+  rex::test::HLSLSharedConstants shared(layout);
+  shared.Set("g_AlphaTestFunction", u32{7});
+  shared.SetDescriptorIndex(rex::test::HLSLDescriptorTable::kTextureCube, 0, 0);
+  shared.SetDescriptorIndex(rex::test::HLSLDescriptorTable::kSampler, 0, 0);
+  HLSLDraw& draw = run.draws.emplace_back();
+  draw.vertex_count = 3;
+  draw.shared_constants = shared.GetBytes();
+
+  const auto render = [&](const TexFetchFields* fetch) {
+    Alu set_predicate;
+    set_predicate.scalar_opcode = AluScalarOpcode::kSetpGt;
+    set_predicate.src3_register = 0;
+    set_predicate.src3_swizzle =
+        shader_test::AluSwizzle(shader_test::kZ, shader_test::kY, shader_test::kZ, shader_test::kW);
+    Program program;
+    program.Add(Exec(0, fetch ? 4 : 3, Sequence({false, false, fetch != nullptr, false}), true));
+    program.AddBody(set_predicate);
+    program.AddBody(rex::test::MakeMove(1, false, 0, true));
+    if (fetch) {
+      program.AddBody(*fetch);
+    }
+    program.AddBody(rex::test::MakeMove(0, true, 1, true));
+    shader_test::Fixture fixture;
+    fixture.vertex = false;
+    fixture.interpolators = {{ShaderUsage::kTexCoord, 0, 0}};
+    fixture.pixel_outputs = rex::xenos::kPixelOutputColor0;
+    const std::vector<u8> pixel_shader = compiler.Compile(
+        rex::test::TranslateHLSL(program, fixture, layout), ShaderContainerType::kPixel);
+    run.pixel_shader = pixel_shader;
+    return device.RunPixels(run, kSize, kSize);
+  };
+  TexFetchFields fetch;
+  fetch.dimension = 3;
+  fetch.destination = 1;
+  const std::vector<Float4> unpredicated = render(&fetch);
+  fetch.predicated = true;
+  fetch.predicate_condition = true;
+  const std::vector<Float4> predicated = render(&fetch);
+  const std::vector<Float4> kept = render(nullptr);
+
+  for (u32 i = 0; i < predicated.size(); ++i) {
+    CAPTURE(i);
+    CHECK(unpredicated[i][0] > 0.0f);
+    const std::vector<Float4>& expected = i % kSize < kColumns ? unpredicated : kept;
+    CHECK(GetBits(predicated[i]) == GetBits(expected[i]));
+  }
+}
+
 REX_TEST_CASE("T-LOD the class functions of the fetches equal the general function",
               "[gpu][hlsl][dxc]") {
   FetchBatch batch;

@@ -163,6 +163,7 @@ REX_TEST_CASE("The instructions that read a 3D, a stacked or a cube texture pass
 REX_TEST_CASE("A layout without the fetch constants refuses a shader with a texture fetch",
               "[gpu][shader][hlsl]") {
   ShaderBindingLayout layout = MakeReferenceLayout();
+  layout.fetch_constant_texture_rules.push_back({});
   std::erase_if(layout.shared_constants, [](const rex::xenos::SharedConstant& constant) {
     return constant.name == rex::xenos::kTextureFetchConstantsName;
   });
@@ -1128,17 +1129,35 @@ REX_TEST_CASE("A layout without the exact texture indexes refuses a shader with 
 
 namespace {
 
-/** Emits a shader with one texture instruction of a slot that is not exact. */
-Emitted EmitHostFetch(const TexFetchFields& fetch, bool is_pixel = true) {
+/** A reference layout with only fetch constant slots. */
+ShaderBindingLayout MakeFetchConstantLayout() {
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  layout.fetch_constant_texture_rules.push_back({});
+  return layout;
+}
+
+/** Emits a shader with one texture instruction of a layout. */
+Emitted EmitWithLayout(const TexFetchFields& fetch, bool is_pixel,
+                       const ShaderBindingLayout& layout) {
   Program program;
   program.Add(Exec(0, 1, Sequence({true}), true));
   program.AddBody(fetch);
-  return Emit(program, is_pixel ? Pixel() : Fixture{}, MakeReferenceLayout());
+  return Emit(program, is_pixel ? Pixel() : Fixture{}, layout);
+}
+
+/** Emits a shader with one texture instruction of a fetch constant slot. */
+Emitted EmitFetchConstantSlot(const TexFetchFields& fetch, bool is_pixel = true) {
+  return EmitWithLayout(fetch, is_pixel, MakeFetchConstantLayout());
+}
+
+/** Emits a shader with one texture instruction of a fast slot. */
+Emitted EmitFastFetch(const TexFetchFields& fetch, bool is_pixel = true) {
+  return EmitWithLayout(fetch, is_pixel, MakeReferenceLayout());
 }
 
 }  // namespace
 
-REX_TEST_CASE("A fetch of a slot that is not exact calls the functions with host samplers",
+REX_TEST_CASE("A fetch of a fetch constant slot calls the functions that apply it",
               "[gpu][shader][hlsl]") {
   struct Case {
     u32 dimension;
@@ -1162,7 +1181,7 @@ REX_TEST_CASE("A fetch of a slot that is not exact calls the functions with host
     TexFetchFields fetch;
     fetch.dimension = c.dimension;
     fetch.destination = 1;
-    const Emitted emitted = EmitHostFetch(fetch);
+    const Emitted emitted = EmitFetchConstantSlot(fetch);
     REQUIRE(emitted.ok);
     CHECK_HAS(emitted.text, "#include \"rexglue_shader_texture.hlsli\"");
     CHECK_LACKS(emitted.text, "g_ExactTextureIndexes");
@@ -1170,69 +1189,70 @@ REX_TEST_CASE("A fetch of a slot that is not exact calls the functions with host
     CHECK(HasInOrder(
         emitted.text,
         {std::format("rexGradients fetchGradients = {}", c.gradients),
-         std::format("r1.xyzw = tfetch{}(s0_{}DescriptorIndex, s0_SamplerDescriptorIndex, "
-                     "REX_TEXTURE_FETCH(0), {}, false, {}, uint4(3u, 3u, 3u, 7u){}, true, "
-                     "fetchGradients, false, 0u, 0u);",
-                     c.function, c.table, c.coordinate, c.offset, c.volume_filters)}));
+         std::format(
+             "r1.xyzw = tfetch{}FetchConstant(s0_{}DescriptorIndex, s0_SamplerDescriptorIndex, "
+             "REX_TEXTURE_FETCH(0), {}, false, {}, uint4(3u, 3u, 3u, 7u){}, true, "
+             "fetchGradients, false, 0u, 0u);",
+             c.function, c.table, c.coordinate, c.offset, c.volume_filters)}));
   }
 }
 
-REX_TEST_CASE("getCompTexLOD of a slot that is not exact reads the coordinate before the predicate",
+REX_TEST_CASE("getCompTexLOD of a fetch constant slot reads the coordinate before the predicate",
               "[gpu][shader][hlsl]") {
   TexFetchFields fetch;
   fetch.opcode = GetOpcode(rex::xenos::ucode::FetchOpcode::kGetTextureComputedLOD);
   fetch.destination = 1;
   fetch.predicated = true;
   fetch.predicate_condition = true;
-  const Emitted emitted = EmitHostFetch(fetch);
+  const Emitted emitted = EmitFetchConstantSlot(fetch);
   REQUIRE(emitted.ok);
   CHECK(HasInOrder(emitted.text, {"float4 fetchLOD = getCompTexLOD2D(s0_Texture2DDescriptorIndex, "
                                   "s0_SamplerDescriptorIndex, REX_TEXTURE_FETCH(0), r0.xy, false);",
                                   "if (p0)", "r1.xyzw = fetchLOD"}));
 }
 
-REX_TEST_CASE("A predicated fetch of a slot that is not exact takes the gradients of every pixel",
+REX_TEST_CASE("A predicated fetch of a fetch constant slot takes the gradients of every pixel",
               "[gpu][shader][hlsl]") {
   TexFetchFields fetch;
   fetch.destination = 1;
   fetch.predicated = true;
   fetch.predicate_condition = true;
-  const Emitted emitted = EmitHostFetch(fetch);
+  const Emitted emitted = EmitFetchConstantSlot(fetch);
   REQUIRE(emitted.ok);
-  CHECK(HasInOrder(emitted.text,
-                   {"rexGetHostGradients(float3(r0.xy, 0.0));", "if (p0)", "r1.xyzw = tfetch2D("}));
+  CHECK(HasInOrder(emitted.text, {"rexGetHostGradients(float3(r0.xy, 0.0));", "if (p0)",
+                                  "r1.xyzw = tfetch2DFetchConstant("}));
 }
 
-REX_TEST_CASE("A fetch of a slot that is not exact takes the LOD that the console applies",
+REX_TEST_CASE("A fetch of a fetch constant slot takes the LOD that the console applies",
               "[gpu][shader][hlsl]") {
   TexFetchFields fetch;
   fetch.destination = 1;
   fetch.register_lod = true;
   fetch.lod_bias = 8;
-  const Emitted pixel = EmitHostFetch(fetch);
+  const Emitted pixel = EmitFetchConstantSlot(fetch);
   REQUIRE(pixel.ok);
   CHECK_HAS(pixel.text, "true, fetchGradients, true, tfetchLOD, 8u);");
   // A vertex shader without register gradients has no computed and no register LOD.
-  const Emitted vertex = EmitHostFetch(fetch, false);
+  const Emitted vertex = EmitFetchConstantSlot(fetch, false);
   REQUIRE(vertex.ok);
   CHECK_HAS(vertex.text, std::format("false, {}, false, 0u, 8u);", kZeroGradients));
 
   fetch.register_gradients = true;
-  const Emitted registers = EmitHostFetch(fetch, false);
+  const Emitted registers = EmitFetchConstantSlot(fetch, false);
   REQUIRE(registers.ok);
   CHECK_HAS(registers.text,
             "true, rexMakeGradients(tfetchGradientH, tfetchGradientV), true, tfetchLOD, 8u);");
   CHECK_LACKS(registers.text, "rexGetHostGradients");
 }
 
-REX_TEST_CASE("getWeights of a slot that is not exact reads the coordinate that its fetch cuts",
+REX_TEST_CASE("getWeights of a fetch constant slot reads the coordinate that its fetch cuts",
               "[gpu][shader][hlsl]") {
   TexFetchFields weights;
   weights.opcode = GetOpcode(rex::xenos::ucode::FetchOpcode::kGetTextureWeights);
   weights.destination = 1;
   weights.unnormalized = true;
   weights.offset_x = 1;
-  const Emitted emitted = EmitHostFetch(weights);
+  const Emitted emitted = EmitFetchConstantSlot(weights);
   REQUIRE(emitted.ok);
   CHECK_HAS(
       emitted.text,
@@ -1249,7 +1269,7 @@ REX_TEST_CASE("The gradient registers of a cube fetch are face gradients for eve
   fetch.register_gradients = true;
   for (const bool is_pixel : {false, true}) {
     CAPTURE(is_pixel);
-    const Emitted host = EmitHostFetch(fetch, is_pixel);
+    const Emitted host = EmitFetchConstantSlot(fetch, is_pixel);
     REQUIRE(host.ok);
     CHECK_HAS(host.text,
               "rexGetHostCubeRegisterGradients(REX_TEXTURE_FETCH(0), r0.xyz, false, "
@@ -1267,18 +1287,18 @@ REX_TEST_CASE("The gradient registers of a cube fetch are face gradients for eve
 
   TexFetchFields weights = fetch;
   weights.opcode = GetOpcode(rex::xenos::ucode::FetchOpcode::kGetTextureWeights);
-  const Emitted registers = EmitHostFetch(weights, false);
+  const Emitted registers = EmitFetchConstantSlot(weights, false);
   REQUIRE(registers.ok);
   CHECK_HAS(registers.text, "rexMakeGradients(tfetchGradientH, tfetchGradientV)");
   CHECK_LACKS(registers.text, "rexGetHostCubeRegisterGradients");
   weights.register_gradients = false;
-  const Emitted quad = EmitHostFetch(weights);
+  const Emitted quad = EmitFetchConstantSlot(weights);
   REQUIRE(quad.ok);
   CHECK_HAS(quad.text, "rexGetQuadGradients(asuint(float3(r0.xyz)), iPos.xy, true)");
   CHECK_LACKS(quad.text, "rexGetHostCubeGradients");
 }
 
-REX_TEST_CASE("getWeights of a slot that is not exact keeps the gradients in texels",
+REX_TEST_CASE("getWeights of a fetch constant slot keeps the gradients in texels",
               "[gpu][shader][hlsl]") {
   for (const u32 dimension : {0u, 1u, 2u, 3u}) {
     CAPTURE(dimension);
@@ -1287,17 +1307,17 @@ REX_TEST_CASE("getWeights of a slot that is not exact keeps the gradients in tex
     weights.destination = 1;
     weights.dimension = dimension;
     weights.unnormalized = true;
-    const Emitted quad = EmitHostFetch(weights);
+    const Emitted quad = EmitFetchConstantSlot(weights);
     REQUIRE(quad.ok);
     CHECK_HAS(quad.text, "true, rexMakeTexelGradients(fetchGradients), false, 0u, 0u);");
     weights.register_gradients = true;
-    const Emitted registers = EmitHostFetch(weights, false);
+    const Emitted registers = EmitFetchConstantSlot(weights, false);
     REQUIRE(registers.ok);
     CHECK_HAS(registers.text,
               "true, rexMakeTexelGradients(rexMakeGradients(tfetchGradientH, tfetchGradientV)), ");
 
     weights.unnormalized = false;
-    const Emitted normalized = EmitHostFetch(weights);
+    const Emitted normalized = EmitFetchConstantSlot(weights);
     REQUIRE(normalized.ok);
     CHECK_LACKS(normalized.text, "rexMakeTexelGradients");
     weights.unnormalized = true;
@@ -1315,7 +1335,7 @@ REX_TEST_CASE("A slot that is not exact refuses what a host sampler takes from t
   TexFetchFields base_map;
   base_map.destination = 1;
   base_map.mip_filter = 2;
-  const Emitted accepted = EmitHostFetch(base_map);
+  const Emitted accepted = EmitFetchConstantSlot(base_map);
   REQUIRE(accepted.ok);
   CHECK_HAS(accepted.text, "uint4(3u, 3u, 2u, 7u)");
 
@@ -1325,7 +1345,7 @@ REX_TEST_CASE("A slot that is not exact refuses what a host sampler takes from t
   refused_fetches[2].mip_filter = 1;
   refused_fetches[3].aniso_filter = 1;
   for (const TexFetchFields& fetch : refused_fetches) {
-    const Emitted refused = EmitHostFetch(fetch);
+    const Emitted refused = EmitFetchConstantSlot(fetch);
     CHECK_FALSE(refused.ok);
     CHECK_HAS(refused.error, "with a filter or an anisotropy that the instruction sets");
     CHECK_HAS(refused.error, "[[exact_texture]]");
@@ -1333,7 +1353,251 @@ REX_TEST_CASE("A slot that is not exact refuses what a host sampler takes from t
 
   TexFetchFields level;
   level.opcode = GetOpcode(rex::xenos::ucode::FetchOpcode::kGetTextureComputedLOD);
-  const Emitted vertex = EmitHostFetch(level, false);
+  const Emitted vertex = EmitFetchConstantSlot(level, false);
   CHECK_FALSE(vertex.ok);
   CHECK_HAS(vertex.error, "in a vertex shader or with register gradients");
+}
+
+REX_TEST_CASE("A fetch of a fast slot is one host sample", "[gpu][shader][hlsl]") {
+  struct Case {
+    u32 dimension;
+    std::string_view function;
+    std::string_view table;
+    std::string_view arguments;
+    std::string_view quad_coordinate;
+  };
+  constexpr Case kCases[] = {
+      {0, "1D", "Texture2D", "r0.x", "float3(r0.x, 0.0, 0.0)"},
+      {1, "2D", "Texture2D", "r0.xy", "float3(r0.xy, 0.0)"},
+      {2, "3D", "Texture3D", "REX_TEXTURE_FETCH(0), r0.xyz", "float3(r0.xyz)"},
+      {3, "Cube", "TextureCube", "r0.xyz", ""}};
+  for (const Case& c : kCases) {
+    CAPTURE(c.dimension);
+    const auto call = [&c](std::string_view ending, std::string_view argument) {
+      return std::format(
+          "r1.xyzw = tfetch{}{}(s0_{}DescriptorIndex, s0_SamplerDescriptorIndex, "
+          "{}{});",
+          c.function, ending, c.table, c.arguments, argument);
+    };
+    TexFetchFields fetch;
+    fetch.dimension = c.dimension;
+    fetch.destination = 1;
+    const Emitted computed = EmitFastFetch(fetch);
+    REQUIRE(computed.ok);
+    CHECK_HAS(computed.text, "#include \"rexglue_shader_texture.hlsli\"");
+    CHECK_STATEMENT(computed.text, call("", ""));
+    CHECK_LACKS(computed.text, "fetchGradients");
+
+    fetch.lod_bias = 8;
+    const Emitted biased = EmitFastFetch(fetch);
+    REQUIRE(biased.ok);
+    CHECK_STATEMENT(biased.text, call("Bias", ", 0.5"));
+    fetch.register_lod = true;
+    const Emitted register_level = EmitFastFetch(fetch);
+    REQUIRE(register_level.ok);
+    CHECK_STATEMENT(register_level.text, call("Bias", ", 0.5 + asfloat(tfetchLOD)"));
+    // A vertex shader without register gradients has no computed and no register LOD.
+    const Emitted vertex = EmitFastFetch(fetch, false);
+    REQUIRE(vertex.ok);
+    CHECK_STATEMENT(vertex.text, call("Level", ", 0.5"));
+    fetch.computed_lod = false;
+    const Emitted level = EmitFastFetch(fetch);
+    REQUIRE(level.ok);
+    CHECK_STATEMENT(level.text, call("Level", ", 0.5 + asfloat(tfetchLOD)"));
+
+    fetch.computed_lod = true;
+    fetch.register_lod = false;
+    fetch.predicated = true;
+    fetch.predicate_condition = true;
+    const Emitted predicated = EmitFastFetch(fetch);
+    REQUIRE(predicated.ok);
+    if (c.dimension == 3) {
+      CHECK(HasInOrder(predicated.text,
+                       {"float4 fetchSample = tfetchCubeBias(s0_TextureCubeDescriptorIndex, "
+                        "s0_SamplerDescriptorIndex, r0.xyz, 0.5);",
+                        "if (p0)", "r1.xyzw = fetchSample;"}));
+      CHECK_LACKS(predicated.text, "fetchGradients");
+      CHECK_LACKS(predicated.text, "Grad(");
+    } else {
+      CHECK(HasInOrder(
+          predicated.text,
+          {std::format("rexGradients fetchGradients = rexGetHostGradients({});", c.quad_coordinate),
+           "if (p0)", call("Grad", ", rexScaleHostGradients(fetchGradients, 0.5)")}));
+    }
+
+    fetch.predicated = false;
+    fetch.lod_bias = 0;
+    fetch.register_gradients = true;
+    const std::string_view registers =
+        c.dimension == 3 ? ", rexGetHostCubeRegisterGradients(REX_TEXTURE_FETCH(0), r0.xyz, false, "
+                           "tfetchGradientH, tfetchGradientV)"
+                         : ", rexMakeGradients(tfetchGradientH, tfetchGradientV)";
+    for (const bool is_pixel : {false, true}) {
+      const Emitted gradients = EmitFastFetch(fetch, is_pixel);
+      REQUIRE(gradients.ok);
+      CHECK_STATEMENT(gradients.text, call("Grad", registers));
+    }
+
+    fetch.register_gradients = false;
+    fetch.mip_filter = 2;
+    const Emitted base_map = EmitFastFetch(fetch);
+    REQUIRE(base_map.ok);
+    CHECK_STATEMENT(base_map.text, call("Level", ", 0.0"));
+  }
+}
+
+REX_TEST_CASE("A predicated cube fetch of a fast slot samples before the predicate test",
+              "[gpu][shader][hlsl]") {
+  struct Case {
+    u32 destination;
+    bool register_lod;
+    bool unnormalized;
+    int offset_x;
+    std::string_view function;
+    std::string_view arguments;
+  };
+  constexpr Case kCases[] = {
+      {1, false, false, 0, "tfetchCube", "r0.xyz"},
+      {1, true, false, 0, "tfetchCubeBias", "r0.xyz, asfloat(tfetchLOD)"},
+      {1, false, false, 1, "tfetchCube",
+       "rexGetHostCoordinateCube(REX_TEXTURE_FETCH(0), r0.xyz, false, uint3(1u, 0u, 0u))"},
+      {1, false, true, 0, "tfetchCube",
+       "rexGetHostCoordinateCube(REX_TEXTURE_FETCH(0), r0.xyz, true, uint3(0u, 0u, 0u))"},
+      {0, false, false, 0, "tfetchCube", "r0.xyz"}};
+  for (const Case& c : kCases) {
+    CAPTURE(c.destination, c.register_lod, c.unnormalized, c.offset_x);
+    TexFetchFields fetch;
+    fetch.dimension = 3;
+    fetch.destination = c.destination;
+    fetch.register_lod = c.register_lod;
+    fetch.unnormalized = c.unnormalized;
+    fetch.offset_x = c.offset_x;
+    fetch.predicated = true;
+    fetch.predicate_condition = true;
+    const Emitted emitted = EmitFastFetch(fetch);
+    REQUIRE(emitted.ok);
+    CHECK(HasInOrder(emitted.text,
+                     {std::format("float4 fetchSample = {}(s0_TextureCubeDescriptorIndex, "
+                                  "s0_SamplerDescriptorIndex, {});",
+                                  c.function, c.arguments),
+                      "if (p0)", std::format("r{}.xyzw = fetchSample;", c.destination)}));
+    CHECK_LACKS(emitted.text, "fetchGradients");
+    CHECK_LACKS(emitted.text, "Grad(");
+  }
+
+  TexFetchFields constants;
+  constants.dimension = 3;
+  constants.destination = 1;
+  constants.destination_swizzle = FetchSwizzle(4, 5, 4, 5);
+  constants.predicated = true;
+  constants.predicate_condition = true;
+  const Emitted emitted = EmitFastFetch(constants);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "if (p0)");
+  CHECK_LACKS(emitted.text, "tfetchCube");
+  CHECK_LACKS(emitted.text, "fetchSample");
+}
+
+REX_TEST_CASE("A fetch of a fast slot normalizes a coordinate with an offset or in texels",
+              "[gpu][shader][hlsl]") {
+  struct Case {
+    u32 dimension;
+    std::string_view function;
+    std::string_view coordinate;
+    std::string_view offset;
+  };
+  constexpr Case kCases[] = {{0, "1D", "r0.x", "1u"},
+                             {1, "2D", "r0.xy", "uint2(1u, 0u)"},
+                             {2, "3D", "r0.xyz", "uint3(1u, 0u, 0u)"},
+                             {3, "Cube", "r0.xyz", "uint3(1u, 0u, 0u)"}};
+  for (const Case& c : kCases) {
+    CAPTURE(c.dimension);
+    TexFetchFields fetch;
+    fetch.dimension = c.dimension;
+    fetch.destination = 1;
+    fetch.offset_x = 1;
+    const Emitted offset = EmitFastFetch(fetch);
+    REQUIRE(offset.ok);
+    CHECK_HAS(offset.text,
+              std::format("rexGetHostCoordinate{}(REX_TEXTURE_FETCH(0), {}, false, {}))",
+                          c.function, c.coordinate, c.offset));
+
+    fetch.offset_x = 0;
+    fetch.unnormalized = true;
+    fetch.register_gradients = true;
+    const Emitted texels = EmitFastFetch(fetch);
+    REQUIRE(texels.ok);
+    CHECK_HAS(texels.text, std::format("rexGetHostCoordinate{}(REX_TEXTURE_FETCH(0), {}, true, ",
+                                       c.function, c.coordinate));
+    CHECK_HAS(
+        texels.text,
+        c.dimension == 3
+            ? std::string("rexGetHostCubeRegisterGradients(REX_TEXTURE_FETCH(0), r0.xyz, true, ")
+            : std::format("rexGetHostTexelGradients{}(REX_TEXTURE_FETCH(0), tfetchGradientH, "
+                          "tfetchGradientV)",
+                          c.function));
+  }
+}
+
+REX_TEST_CASE("A fetch of a fast slot needs no fetch constants", "[gpu][shader][hlsl]") {
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  std::erase_if(layout.shared_constants, [](const rex::xenos::SharedConstant& constant) {
+    return constant.name == rex::xenos::kTextureFetchConstantsName;
+  });
+  TexFetchFields fetch;
+  fetch.destination = 1;
+  for (const u32 dimension : {0u, 1u, 3u}) {
+    CAPTURE(dimension);
+    fetch.dimension = dimension;
+    const Emitted emitted = EmitWithLayout(fetch, true, layout);
+    REQUIRE(emitted.ok);
+    CHECK_LACKS(emitted.text, "REX_TEXTURE_FETCH");
+  }
+  fetch.dimension = 2;
+  const Emitted volume = EmitWithLayout(fetch, true, layout);
+  CHECK_FALSE(volume.ok);
+  CHECK_HAS(volume.error, "the layout has no shared constant g_TextureFetchConstants");
+}
+
+REX_TEST_CASE("A slot that the shader reads with getWeights is a fetch constant slot",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.constant = 3;
+  fetch.destination = 1;
+  TexFetchFields other = fetch;
+  other.constant = 2;
+  other.destination = 2;
+  TexFetchFields weights = fetch;
+  weights.opcode = GetOpcode(rex::xenos::ucode::FetchOpcode::kGetTextureWeights);
+  weights.destination = 3;
+  const Program program = MakeFetchProgram({fetch, other, weights});
+  const Emitted emitted = Emit(program, Pixel(), MakeReferenceLayout());
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "r1.xyzw = tfetch2DFetchConstant(s3_Texture2DDescriptorIndex, ");
+  CHECK_HAS(emitted.text, "r2.xyzw = tfetch2D(s2_Texture2DDescriptorIndex, ");
+}
+
+REX_TEST_CASE("The slots of the fetch constant texture rules apply the fetch constant",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.constant = 3;
+  fetch.destination = 1;
+  TexFetchFields other = fetch;
+  other.constant = 2;
+  other.destination = 2;
+  const Program program = MakeFetchProgram({fetch, other});
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  layout.fetch_constant_texture_rules.push_back({{}, {3}, false});
+  layout.fetch_constant_texture_rules.push_back({{}, {4}, true});
+  HLSLShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitRules(program, Pixel(), layout, report);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "r1.xyzw = tfetch2DFetchConstant(s3_Texture2DDescriptorIndex, ");
+  CHECK_HAS(emitted.text, "r2.xyzw = tfetch2D(s2_Texture2DDescriptorIndex, ");
+  CHECK(report.fetch_constant_texture == std::vector<u32>{1, 0});
+
+  layout.exact_texture_rules.push_back({{}, {3}, false});
+  const Emitted exact = EmitRules(program, Pixel(), layout, report);
+  REQUIRE(exact.ok);
+  CHECK_HAS(exact.text, "r1.xyzw = tfetch2DExact(s3_Texture2DDescriptorIndex, ");
 }

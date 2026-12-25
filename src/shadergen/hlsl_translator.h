@@ -39,7 +39,7 @@ namespace rex::gpu {
  * of the stamp of a manifest build, which builds the shader cache again when the stamp holds
  * another number. A change to the emitted text or to the reference header raises it.
  */
-inline constexpr u32 kHLSLTranslatorRevision = 21;
+inline constexpr u32 kHLSLTranslatorRevision = 22;
 
 /**
  * Translates a compiled shader to HLSL text for DXC. The translator knows what the shader does and
@@ -57,11 +57,12 @@ inline constexpr u32 kHLSLTranslatorRevision = 21;
  *   shader places in its shared constant buffer. A vertex shader reads the entry
  *   `g_HalfPixelOffset`, a vertex shader that uses register 0 or has a vertex fetch the entries
  *   `g_VertexIndexOffset`, `g_VertexIndexMin` and `g_VertexIndexMax`, and a shader with a texture
- *   fetch the entry `g_TextureFetchConstants`. The entry holds the six dwords of each fetch
- *   constant, which a fetch reads through `REX_TEXTURE_FETCH_WORD(slot, word)`. A layout without
- *   the entry refuses the shader, and so does a fetch from a slot past its rows. A vertex shader
- *   reads the entry `g_PointSize`, and one that writes a point size the entries `g_PointSizeMin`
- *   and `g_PointSizeMax`. A shader with a vertex fetch that reads a vertex buffer reads the entry
+ *   instruction that reads a fetch constant the entry `g_TextureFetchConstants`. The entry holds
+ *   the six dwords of each fetch constant, which the instruction reads through
+ *   `REX_TEXTURE_FETCH_WORD(slot, word)`. A layout without the entry refuses the shader, and so
+ *   does such an instruction of a slot past its rows. A vertex shader reads the entry
+ *   `g_PointSize`, and one that writes a point size the entries `g_PointSizeMin` and
+ *   `g_PointSizeMax`. A shader with a vertex fetch that reads a vertex buffer reads the entry
  *   `g_VertexElements`, which holds a row for each location of such an input.
  * - The function `rexAlphaTest(alpha)`, which a pixel shader with the alpha test calls with the
  *   alpha of the first color output. It discards the pixel that fails the compare function in
@@ -76,16 +77,26 @@ inline constexpr u32 kHLSLTranslatorRevision = 21;
  *   slot reads the shared constant `g_ExactTextureIndexes` and is refused when the layout lacks
  *   it. A fetch takes the texture and the sampler descriptor index before the other arguments, and
  *   the reference header ignores the sampler index.
- * - For the other slots, which read a float view with a host sampler, the functions `tfetch1D`,
- *   `tfetch2D`, `tfetch3D` and `tfetchCube` with the arguments of the exact ones, and
- *   `getCompTexLOD1D`, `getCompTexLOD2D`, `getCompTexLOD3D` and `getCompTexLODCube`, which take
- *   the texture and the sampler descriptor index, the fetch constant, the coordinate and whether it
- *   counts texels. A shader calls `rexGetHostGradients` or `rexGetHostCubeGradients` for the
- *   gradients of a fetch, `rexGetHostCubeRegisterGradients` for the gradient registers of a cube
- *   fetch, and `rexGetHostWeightsCoordinate1D`, `2D`, `3D` or `Cube` for the
- *   coordinate of getWeights. The host view of such a slot starts at level 0, and its host sampler
- *   holds the lowest mip limit of the fetch constant as its MinLOD and the highest as its MaxLOD.
- *   The functions pass a level without these limits.
+ * - For fetch constant slots, which read a float view with a host sampler and apply the fetch
+ *   constant in shader code, the functions `tfetch1DFetchConstant`, `tfetch2DFetchConstant`,
+ *   `tfetch3DFetchConstant` and `tfetchCubeFetchConstant` with the arguments of the exact ones. A
+ * shader calls `rexGetHostGradients` or `rexGetHostCubeGradients` for the gradients of a fetch,
+ *   `rexGetHostCubeRegisterGradients` for the gradient registers of a cube fetch, and
+ *   `rexGetHostWeightsCoordinate1D`, `2D`, `3D` or `Cube` for the coordinate of getWeights.
+ * - For fast texture slots, the functions `tfetch1D`, `tfetch2D`, `tfetch3D` and `tfetchCube`,
+ *   each one host sample, and each with the endings `Bias`, `Level` and `Grad`. They take the
+ *   texture and the sampler descriptor index, then the fetch constant for the 3D ones, then the
+ *   normalized coordinate, then the LOD bias, the level or the `rexGradients`. A cube coordinate is
+ *   the one the cube instruction gives. A shader calls `rexGetHostCoordinate1D`, `2D`, `3D` or
+ *   `Cube` for a coordinate with an offset or an unnormalized one, `rexGetHostGradients` for the
+ *   gradients of a predicated 1D, 2D or 3D fetch, `rexScaleHostGradients` for the LOD bias of
+ *   gradients, and `rexGetHostTexelGradients1D`, `2D` or `3D` for gradient registers beside an
+ *   unnormalized coordinate.
+ * - For the slots that are not exact, `getCompTexLOD1D`, `getCompTexLOD2D`, `getCompTexLOD3D` and
+ *   `getCompTexLODCube`, which take the texture and the sampler descriptor index, the fetch
+ *   constant, the coordinate and whether it counts texels. The host view of such a slot starts at
+ *   level 0, and its host sampler holds the lowest mip limit of the fetch constant as its MinLOD
+ *   and the highest as its MaxLOD. The functions pass a level without these limits.
  * - The functions `getWeights1D`, `getWeights2D`, `getWeights3D`, `getWeightsCube` and
  *   `getGradients`. All these functions take the `rexTextureFetch` of the fetch constant that
  *   `REX_TEXTURE_FETCH(slot)` loads and the fields of the instruction as literals. The 3D
@@ -146,14 +157,24 @@ inline constexpr u32 kHLSLTranslatorRevision = 21;
  * refused when the vertex and pixel constant buffers have the same register.
  *
  * The slots of `exact_texture_rules` are exact, and every slot is exact with exact
- * `accuracy.textures`. A slot that is not exact is read with a host sampler, and a shader is
- * refused when an instruction of such a slot sets a filter or the anisotropy.
+ * `accuracy.textures`. Of the other slots, those of `fetch_constant_texture_rules` and those that
+ * the shader reads with getWeights are fetch constant slots, and the rest are fast. A slot that is
+ * not exact is read with a host sampler, and a shader is refused when an instruction of such a slot
+ * sets a filter or the anisotropy.
  *
- * A texture fetch passes every part of its LOD to the header. A pixel shader fetch with the
- * computed LOD passes the gradients of its coordinate between the pixels of a quad, computed before
- * the predicate test of the instruction, or the gradient registers. A vertex shader fetch passes
- * gradients of 0 or the gradient registers. The LOD and the gradient registers are the locals
- * `tfetchLOD`, `tfetchGradientH` and `tfetchGradientV`, which hold float bits.
+ * A texture fetch of an exact or a fetch constant slot passes every part of its LOD to the header.
+ * A pixel shader fetch with the computed LOD passes the gradients of its coordinate between the
+ * pixels of a quad, computed before the predicate test of the instruction, or the gradient
+ * registers. A vertex shader fetch passes gradients of 0 or the gradient registers. The LOD and the
+ * gradient registers are the locals `tfetchLOD`, `tfetchGradientH` and `tfetchGradientV`, which
+ * hold float bits.
+ *
+ * A fetch of a fast slot takes the LOD bias of the instruction and the register LOD, and no bias of
+ * the fetch constant. A pixel shader fetch with the computed LOD samples with the derivatives of
+ * the host. With the predicate of the instruction a cube fetch samples before the predicate test
+ * and stores the sample inside it, and a 1D, 2D or 3D fetch samples with gradients computed before
+ * the test. With gradient registers a fetch samples with those. Any other fetch samples a level. A
+ * fetch with a base map mip filter samples level 0.
  *
  * A layout with texture classes adds a function of RenderTextureClassFunction to the file for each
  * class, instruction form and set of read components of its 2D fetches, and the function
@@ -172,7 +193,8 @@ inline constexpr u32 kHLSLTranslatorRevision = 21;
  * without the computed LOD, a texture instruction of a slot that is not exact with a filter or an
  * anisotropy that the instruction sets, getCompTexLOD of such a slot in a vertex shader or with
  * register gradients, a texture fetch from a slot past the exact texture indexes, a texture fetch
- * from a slot past the descriptor tables or the fetch constants of the layout, a vertex element or
+ * from a slot past the descriptor tables of the layout, a texture instruction that reads a fetch
+ * constant past the rows of the layout, a vertex element or
  * interpolator the layout lacks or whose usage is not known, or a loop constant with no literal and
  * no loop constant expression. The error names the feature.
  */
@@ -213,6 +235,8 @@ class HLSLShaderTranslator final : public ShaderTranslator {
     std::vector<std::set<u32>> literal_rule;
     /** For each `exact_texture` rule, the texture instructions of its slots. */
     std::vector<u32> exact_texture;
+    /** For each `fetch_constant_texture` rule, the texture instructions of its slots. */
+    std::vector<u32> fetch_constant_texture;
     /** For each texture class, the fetches that call its function. */
     std::vector<u32> texture_class;
     /** For each texture class, the fetches left to other classes because it has no function. */
@@ -549,6 +573,30 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   [[nodiscard]] bool IsExactSlot(u32 slot) const;
   /** Counts a texture instruction of an exact slot for the `exact_texture` rules of the slot. */
   void CountExactInstruction(u32 slot);
+  /** True for a slot that is a fetch constant slot when it is not exact. */
+  [[nodiscard]] bool IsFetchConstantSlot(u32 slot) const;
+  /** Counts a texture instruction for the `fetch_constant_texture` rules of its slot. */
+  void CountFetchConstantInstruction(u32 slot);
+  /** Selects the slots that the shader reads with getWeights, which are fetch constant slots. */
+  void SelectWeightsSlots();
+
+  /** The expressions that a fetch of a fast slot reads. */
+  struct FastFetchOperands {
+    const std::string& fetch;
+    const std::string& resource;
+    const std::string& sampler;
+    const std::string& coordinate;
+  };
+  /**
+   * Returns the call of a fetch of a fast slot, one host sample instruction.
+   *
+   * @param quad_statement Receives what every pixel of the quad runs before the predicate.
+   * @param reads_fetch Set when the call or the statement reads the fetch constant.
+   */
+  [[nodiscard]] std::string GetFastFetch(const ParsedTextureFetchInstruction& instr,
+                                         const FastFetchOperands& operands, bool has_computed_lod,
+                                         bool has_register_lod, std::string& quad_statement,
+                                         bool& reads_fetch);
   /** Selects the texture classes of each slot, in the order of the layout up to its limit. */
   void SelectTextureClasses();
   /** True when a predicate can end or skip a part of the shader for some pixels of a quad. */
@@ -731,6 +779,8 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   bool uses_exact_textures_ = false;
   /** A texture fetch reads the fetch constants of the shared block. */
   bool reads_texture_fetch_constants_ = false;
+  /** The fetch constants that the shader reads with getWeights. */
+  std::set<u32> weights_slots_;
   /** The shader has a vertex fetch. */
   bool has_vertex_fetch_ = false;
   /** An instruction before the one being translated writes component x of register 0. */

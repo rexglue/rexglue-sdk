@@ -709,6 +709,8 @@ struct HLSLSummary {
   std::vector<RuleCount> literal_rules;
   /** One entry for each `exact_texture` of the layout. */
   std::vector<RuleCount> exact_textures;
+  /** One entry for each `fetch_constant_texture` of the layout. */
+  std::vector<RuleCount> fetch_constant_textures;
   /** One entry for each `texture_class` of the layout. */
   std::vector<RuleCount> texture_classes;
   /** The hashes of every shader the run parsed. */
@@ -721,7 +723,8 @@ struct HLSLSummary {
   /** Lines of an error for each rule without `allow_unused` that rewrote nothing in the run. */
   [[nodiscard]] std::vector<std::string> GetUnusedRules() const {
     std::vector<std::string> lines;
-    for (const auto* group : {&compare_fetch, &literal_rules, &exact_textures, &texture_classes}) {
+    for (const auto* group : {&compare_fetch, &literal_rules, &exact_textures,
+                              &fetch_constant_textures, &texture_classes}) {
       for (const RuleCount& rule : *group) {
         if (rule.IsUnused() && !rule.allow_unused) {
           lines.push_back(std::format(
@@ -739,7 +742,8 @@ struct HLSLSummary {
   [[nodiscard]] std::vector<std::string> GetUnknownShaders(
       const rex::xenos::ShaderBindingLayout& layout) const {
     std::vector<std::string> lines;
-    for (const auto* group : {&compare_fetch, &literal_rules, &exact_textures, &texture_classes}) {
+    for (const auto* group : {&compare_fetch, &literal_rules, &exact_textures,
+                              &fetch_constant_textures, &texture_classes}) {
       for (const RuleCount& rule : *group) {
         if (rule.allow_unused) {
           continue;
@@ -755,6 +759,19 @@ struct HLSLSummary {
     return lines;
   }
 };
+
+/** Adds the count of each rule of an array of rules that select texture reads. */
+template <typename Rule>
+void AddTextureRuleCounts(std::vector<RuleCount>& counts, std::string_view key,
+                          const std::vector<Rule>& rules) {
+  for (size_t i = 0; i < rules.size(); ++i) {
+    RuleCount& count = counts.emplace_back();
+    count.position = std::format("[[{}]] number {}", key, i + 1);
+    count.name = count.position;
+    count.listed = rules[i].shaders;
+    count.allow_unused = rules[i].allow_unused;
+  }
+}
 
 /** True when the rule lists the shader of the container. */
 bool ListsShader(const RuleCount& rule, const ShaderContainer& container) {
@@ -856,6 +873,9 @@ void PrintHLSLSummary(const HLSLSummary& summary, const ShaderRunPrinter& print)
   for (const RuleCount& rule : summary.exact_textures) {
     PrintRuleCount(text, rule);
   }
+  for (const RuleCount& rule : summary.fetch_constant_textures) {
+    PrintRuleCount(text, rule);
+  }
   for (const RuleCount& rule : summary.texture_classes) {
     PrintRuleCount(text, rule);
   }
@@ -928,13 +948,9 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
       rule.listed = literal.shaders;
       rule.allow_unused = literal.allow_unused;
     }
-    for (size_t i = 0; i < layout.exact_texture_rules.size(); ++i) {
-      RuleCount& rule = hlsl_summary.exact_textures.emplace_back();
-      rule.position = std::format("[[exact_texture]] number {}", i + 1);
-      rule.name = rule.position;
-      rule.listed = layout.exact_texture_rules[i].shaders;
-      rule.allow_unused = layout.exact_texture_rules[i].allow_unused;
-    }
+    AddTextureRuleCounts(hlsl_summary.exact_textures, "exact_texture", layout.exact_texture_rules);
+    AddTextureRuleCounts(hlsl_summary.fetch_constant_textures, "fetch_constant_texture",
+                         layout.fetch_constant_texture_rules);
     for (size_t i = 0; i < layout.texture_classes.size(); ++i) {
       const rex::xenos::TextureClassRule& texture_class = layout.texture_classes[i];
       RuleCount& rule = hlsl_summary.texture_classes.emplace_back();
@@ -1055,15 +1071,20 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
                             FormatLiterals(unused), label));
           }
         }
-        for (size_t i = 0; i < hlsl_summary.exact_textures.size(); ++i) {
-          RuleCount& rule = hlsl_summary.exact_textures[i];
-          rule.Add(report.exact_texture[i]);
-          if (!report.exact_texture[i] && !rule.allow_unused && ListsShader(rule, container)) {
-            hlsl_summary.shader_errors.push_back(
-                std::format("{}: the shader {} reads no texture from a slot of the rule",
-                            rule.position, label));
+        const auto count_texture_rules = [&](std::vector<RuleCount>& rules,
+                                             const std::vector<u32>& counts) {
+          for (size_t i = 0; i < rules.size(); ++i) {
+            RuleCount& rule = rules[i];
+            rule.Add(counts[i]);
+            if (!counts[i] && !rule.allow_unused && ListsShader(rule, container)) {
+              hlsl_summary.shader_errors.push_back(
+                  std::format("{}: the shader {} reads no texture from a slot of the rule",
+                              rule.position, label));
+            }
           }
-        }
+        };
+        count_texture_rules(hlsl_summary.exact_textures, report.exact_texture);
+        count_texture_rules(hlsl_summary.fetch_constant_textures, report.fetch_constant_texture);
         for (size_t i = 0; i < hlsl_summary.texture_classes.size(); ++i) {
           RuleCount& rule = hlsl_summary.texture_classes[i];
           const u32 without_function = report.texture_class_without_function[i];
