@@ -862,6 +862,48 @@ void AddCubeFetches(FetchBatch& batch) {
   batch.Add("T-CUBEFACE", fetches, 0);
 }
 
+/**
+ * Adds the fetches of T-CUBEOFFSET, offsets past the edges of the faces of a cube map, whose x
+ * offset is in a range of half texels.
+ */
+void AddCubeOffsetFetches(FetchBatch& batch, i32 first_offset_x = -16, i32 last_offset_x = 15) {
+  constexpr u32 kSize = 4;
+  constexpr u32 kFaceCount = 6;
+  const ConsoleRecords texels = ReadConsoleRecords("T-CUBEOFFSET.texels.txt");
+  REQUIRE(texels.columns == "word");
+  REQUIRE(texels.words.size() == size_t{kSize * kSize + kSize * kSize / 4} * kFaceCount);
+  const auto level_1 = texels.words.begin() + std::ptrdiff_t{kSize} * kSize * kFaceCount;
+  const std::array<std::vector<u32>, 2> levels = {std::vector<u32>(texels.words.begin(), level_1),
+                                                  std::vector<u32>(level_1, texels.words.end())};
+  const u32 texture = GetNextDescriptor(batch);
+  batch.textures.push_back(
+      MakeLayerTexture(texture, DataDimension::kCube, {kSize, kSize, kFaceCount}, 1, levels));
+
+  const ConsoleRecords records = ReadConsoleRecords("T-CUBEOFFSET.txt");
+  REQUIRE(records.columns == "linear,mode_x,mode_y,offset_x,offset_y,lod,s,t,face,x,y,z,w");
+  std::vector<LODFetch> fetches;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    const i32 offset_x = static_cast<i32>(record[3]);
+    if (offset_x < first_offset_x || offset_x > last_offset_x) {
+      continue;
+    }
+    const u32 filter = record[0];
+    LODFetch& item = fetches.emplace_back(MakeCubeFetch(
+        texture, kSize, {record[1], record[2]}, filter != 0, {record[6], record[7], record[8]}));
+    // Mip levels 0 and 1, the second one at a mip address.
+    item.constant[4] = 1 << 6;
+    item.constant[5] |= 1 << 12;
+    item.filters = {filter, filter, filter, 0};
+    item.offset = {record[3], record[4]};
+    item.has_register_lod = true;
+    item.register_lod = record[5];
+    std::copy_n(record.begin() + 9, 4, item.result.begin());
+  }
+  REQUIRE_FALSE(fetches.empty());
+  batch.Add("T-CUBEOFFSET", fetches, 0);
+}
+
 /** Adds the getWeights of cube maps of T-WEIGHTCUBE. */
 void AddCubeWeights(FetchBatch& batch) {
   const ConsoleRecords records = ReadConsoleRecords("T-WEIGHTCUBE.txt");
@@ -1449,11 +1491,13 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE(
-    "T-CUBEEDGE, T-CUBEFACE, T-LAYERS, T-UNNORM and T-BORDERSIZE a fetch of a cube map, a stacked "
-    "or a 3D texture or of a texture with a border of the reference header equals the console",
+    "T-CUBEEDGE, T-CUBEFACE, T-CUBEOFFSET, T-LAYERS, T-UNNORM and T-BORDERSIZE a fetch of a cube "
+    "map, a stacked or a 3D texture or of a texture with a border of the reference header equals "
+    "the console",
     "[gpu][hlsl][dxc]") {
   FetchBatch batch;
   AddCubeFetches(batch);
+  AddCubeOffsetFetches(batch);
   AddCubeWeights(batch);
   const u32 first_descriptor = AddLayerTextures(batch);
   AddLayerFetches(batch, "T-LAYERS.txt", first_descriptor);
@@ -1840,6 +1884,42 @@ REX_TEST_CASE(
   FetchBatch batch;
   AddCubeFetches(batch);
   AddCubeWeights(batch);
+  CheckTranslatedBatch(batch);
+}
+
+REX_TEST_CASE(
+    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of -8 to -4.5 texels "
+    "equal the console",
+    "[gpu][hlsl][dxc]") {
+  FetchBatch batch;
+  AddCubeOffsetFetches(batch, -16, -9);
+  CheckTranslatedBatch(batch);
+}
+
+REX_TEST_CASE(
+    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of -4 to -0.5 texels "
+    "equal the console",
+    "[gpu][hlsl][dxc]") {
+  FetchBatch batch;
+  AddCubeOffsetFetches(batch, -8, -1);
+  CheckTranslatedBatch(batch);
+}
+
+REX_TEST_CASE(
+    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of 0 to 3.5 texels "
+    "equal the console",
+    "[gpu][hlsl][dxc]") {
+  FetchBatch batch;
+  AddCubeOffsetFetches(batch, 0, 7);
+  CheckTranslatedBatch(batch);
+}
+
+REX_TEST_CASE(
+    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of 4 to 7.5 texels "
+    "equal the console",
+    "[gpu][hlsl][dxc]") {
+  FetchBatch batch;
+  AddCubeOffsetFetches(batch, 8, 15);
   CheckTranslatedBatch(batch);
 }
 

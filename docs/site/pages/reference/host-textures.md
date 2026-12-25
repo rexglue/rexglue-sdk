@@ -199,7 +199,8 @@ The sizes of the levels of a view halve from level to level, so a small level ha
 
 Fetches from exact slots follow the rules of the console where tests on it have confirmed them. The following cases use the same rules without such a test:
 
-- cube textures with more than one mip level, anisotropy, texel offsets, unnormalized coordinates or a border color other than 0
+- cube textures with unnormalized coordinates or a border color other than 0
+- anisotropy in a vertex shader fetch without `UseComputedLOD`
 - blends between layers, for formats other than `8_8_8_8` and `32_FLOAT`
 - stacked and 3D textures with more than one mip level or with anisotropy
 - 1D textures with more than one mip level, and with bilinear filters for formats other than `8_8_8_8`
