@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <format>
+#include <string_view>
 
 #include <SDL3/SDL.h>
 
@@ -64,6 +65,15 @@ void SDL3AudioDriver::Shutdown() {
 Result<u32> SDL3AudioDriver::OpenDevice(u32 channels, AudioFill fill) {
   CloseDevice();
   fill_ = std::move(fill);
+  if (channels > 2) {
+    const char* current = SDL_GetCurrentAudioDriver();
+    SDL_AudioSpec playback = {};
+    if (current && std::string_view(current) == "coreaudio" &&
+        SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &playback, nullptr) &&
+        playback.channels <= 2) {
+      channels = 2;
+    }
+  }
   SDL_AudioSpec spec = {};
   spec.freq = static_cast<int>(kAudioSampleRate);
   spec.format = SDL_AUDIO_F32;
