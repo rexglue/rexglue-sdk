@@ -299,22 +299,9 @@ void CheckComputedLevels(std::string_view name) {
   CHECK(!is_misused);
 }
 
-}  // namespace
-
-REX_TEST_CASE("T-LOD the level steps give the console's getCompTexLOD result", "[gpu]") {
-  CheckComputedLevels("T-LOD.computed.txt");
-}
-
-REX_TEST_CASE("T-LODSMALL the level steps give the console's level of small gradients", "[gpu]") {
-  CheckComputedLevels("T-LODSMALL.txt");
-}
-
-REX_TEST_CASE("T-LOD-PIXEL the level steps give the console's level of a pixel fetch", "[gpu]") {
-  CheckComputedLevels("T-LOD-PIXEL.txt");
-}
-
-REX_TEST_CASE("T-LOD the gradient steps give the console's getGradients result", "[gpu]") {
-  const ConsoleRecords records = ReadConsoleRecords("T-LOD.gradients.txt");
+/** Checks every gradient component of every quad of a fixture. */
+void CheckGradients(std::string_view name) {
+  const ConsoleRecords records = ReadConsoleRecords(name);
   REQUIRE(records.columns ==
           "cube,left_x,left_y,right_x,right_y,below_x,below_y,dudx,dudy,dvdx,dvdy");
   size_t matched = 0;
@@ -336,6 +323,29 @@ REX_TEST_CASE("T-LOD the gradient steps give the console's getGradients result",
   CHECK(records.count != 0);
   CHECK(matched == records.count);
   CHECK(!is_misused);
+}
+
+}  // namespace
+
+REX_TEST_CASE("T-LOD the level steps give the console's getCompTexLOD result", "[gpu]") {
+  CheckComputedLevels("T-LOD.computed.txt");
+}
+
+REX_TEST_CASE("T-LODSMALL the level steps give the console's level of small gradients", "[gpu]") {
+  CheckComputedLevels("T-LODSMALL.txt");
+}
+
+REX_TEST_CASE("T-LOD-PIXEL the level steps give the console's level of a pixel fetch", "[gpu]") {
+  CheckComputedLevels("T-LOD-PIXEL.txt");
+}
+
+REX_TEST_CASE("T-LOD the gradient steps give the console's getGradients result", "[gpu]") {
+  CheckGradients("T-LOD.gradients.txt");
+}
+
+REX_TEST_CASE("T-QUADCUT both coordinates of a gradient are cut to the bits of the larger one",
+              "[gpu]") {
+  CheckGradients("T-QUADCUT.txt");
 }
 
 REX_TEST_CASE("The quad read steps give the corners of a quad from the differences of its pixels",
