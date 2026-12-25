@@ -285,9 +285,13 @@ struct Fixture {
   Fixture() {
     g_events.clear();
     g_relaunched.clear();
+    rex::app::detail::ResetAppState();
     rex::app::detail::SetRelaunchForTest(&FakeRelaunch, true);
   }
-  ~Fixture() { rex::app::detail::SetRelaunchForTest(nullptr, true); }
+  ~Fixture() {
+    rex::app::detail::SetRelaunchForTest(nullptr, true);
+    rex::app::detail::ResetAppState();
+  }
 };
 
 }  // namespace
