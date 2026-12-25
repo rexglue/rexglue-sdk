@@ -423,7 +423,13 @@ std::vector<std::string> HLSLShaderTranslator::GetEpilogue(u32 indent) const {
       lines.push_back("#endif");
     }
     if (HasAlphaTest()) {
+      if (layout_.alpha_test_variants) {
+        lines.push_back(std::format("#ifndef {}", kNoAlphaTestDefine));
+      }
       lines.push_back(tabs + "rexAlphaTest(oC0.w);");
+      if (layout_.alpha_test_variants) {
+        lines.push_back("#endif");
+      }
     }
   } else {
     if (layout_.half_pixel_offset) {

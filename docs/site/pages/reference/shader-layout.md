@@ -21,6 +21,7 @@ Every key is optional. A key that is missing keeps its reference value, and a ke
 | `bool_macro` | `BOOL_BIT` | The macro that tests a bool constant by its index in the unified file of 256 bools. Vertex bools are 0 to 127 and pixel bools 128 to 255. |
 | `loop_constant_expression` | empty | The `int4` expression for a loop constant the shader does not define as a literal. `{index}` is replaced by the register index. When empty, a shader that reads such a loop constant is refused. [Shared Constants](#shared-constants) states how an expression reads an array of the shared block. |
 | `alpha_test` | `true` | Adds the [alpha test](#alpha-test) at the end of a pixel shader that writes the first color output. |
+| `alpha_test_variants` | `false` | Builds each pixel shader with the alpha test a second time without it. The shader cache then holds both objects. The key needs `alpha_test`. See [Shaders Without the Alpha Test](#shaders-without-the-alpha-test). |
 | `half_pixel_offset` | `true` | Adds the half pixel offset at the end of a vertex shader. The offset reads `g_HalfPixelOffset` from the [shared constants](#shared-constants). |
 | `pixel_position_expression` | see `shadergen layout` | The `float4` expression for the register the shader header names for the pixel position. `iPos` and `iFace` are the position and front face inputs. |
 | `shared_push_member`, `shared_block_name`, `shared_cbuffer_register` | `SharedConstants`, `SharedConstants`, `b2, space4` | Where the constants shared by both stages live, which is the push constant member on Vulkan and the block name and register on Direct3D 12. |
@@ -177,6 +178,18 @@ A pixel shader that writes the first color output calls `rexAlphaTest` at the en
 
 The compare reads the alpha and the reference as the console does. Denormals keep their values, +0 equals -0, and a NaN passes only functions 5 and 7. When both values are negative and differ, the console reads the alpha as less than the reference whichever is lower, so function 1 passes an alpha of -0.498 against a reference of -0.5. A host with the alpha test off writes 7. A host that leaves the shared block at zero gets every pixel of these shaders discarded.
 
+### Shaders Without the Alpha Test
+
+A pixel shader with the alpha test can discard a pixel, and the compiled shader keeps that instruction when the host writes 7. A GPU can reject hidden pixels earlier for a shader that never discards. With `alpha_test_variants`, a host selects a shader without the alpha test for the draws that have the test off:
+
+```toml
+alpha_test_variants = true
+```
+
+[`shadergen build`](cli.md#shadergen-build) then compiles each pixel shader with the alpha test twice, and the [shader cache](cli.md#shader-cache) holds both objects. The second object is the one that a layout with `alpha_test = false` gives, and it reads neither `g_AlphaTestFunction` nor `g_AlphaTestReference`. Vertex shaders and pixel shaders that do not write the first color output keep one object. The second objects make the cache larger, and a host that loads a target holds both objects in memory.
+
+The two objects of a shader come from one HLSL file. The file leaves out the call of `rexAlphaTest` when the macro `REX_NO_ALPHA_TEST` is defined. A layout with `alpha_test_variants = true` and `alpha_test = false` is an error.
+
 ## Compile
 
 `shadergen build` compiles the HLSL with DXC. The profiles and the DXC arguments are keys of the layout.
@@ -206,7 +219,7 @@ vertex_arguments = ["-fvk-invert-y"]
 
 The y axis of clip space points up on Direct3D 12 and down on Vulkan. `-fvk-invert-y` negates the y position of a vertex shader for Vulkan. A host that leaves it out sets a viewport with a negative height.
 
-The command fixes only these arguments. They are `-E main`, the profile with `-T`, one `-I` for each include directory, `-spirv` for the SPIR-V target, and the output arguments `-Fo` and `-MF` that [`shadergen build`](cli.md#shadergen-build) documents. Everything else comes from the lists, in the order of the file.
+The command fixes only these arguments. They are `-E main`, the profile with `-T`, one `-I` for each include directory, `-spirv` for the SPIR-V target, `-D REX_NO_ALPHA_TEST` for an object [without the alpha test](#shaders-without-the-alpha-test), and the output arguments `-Fo` and `-MF` that [`shadergen build`](cli.md#shadergen-build) documents. Everything else comes from the lists, in the order of the file.
 
 ## Vertex Inputs
 

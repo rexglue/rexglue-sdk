@@ -709,6 +709,43 @@ REX_TEST_CASE("The layout can turn the alpha test off", "[gpu][shader][hlsl]") {
   CHECK_LACKS(emitted.text, "rexAlphaTest");
 }
 
+REX_TEST_CASE("The alpha test variants put the alpha test under a macro and change nothing else",
+              "[gpu][shader][hlsl]") {
+  Alu color = VectorOp(AluVectorOpcode::kAdd, 0);
+  color.export_data = true;
+  ShaderBindingLayout layout = MakeTestLayout();
+  layout.alpha_test_variants = true;
+
+  const Emitted with_key = Emit(One(color), Pixel(), layout);
+  REQUIRE(with_key.ok);
+  CHECK_HAS(with_key.text, "#ifndef REX_NO_ALPHA_TEST\n\trexAlphaTest(oC0.w);\n#endif\n");
+
+  const Emitted without_key = Emit(One(color), Pixel());
+  REQUIRE(without_key.ok);
+  CHECK_LACKS(without_key.text, "REX_NO_ALPHA_TEST");
+  std::string stripped = with_key.text;
+  for (const std::string_view line : {"#ifndef REX_NO_ALPHA_TEST\n", "#endif\n"}) {
+    const size_t at = stripped.rfind(line);
+    REQUIRE(at != std::string::npos);
+    stripped.erase(at, line.size());
+  }
+  CHECK(stripped == without_key.text);
+
+  Fixture depth_only = Pixel();
+  depth_only.pixel_outputs = kPixelOutputDepth;
+  Alu depth = VectorOp(AluVectorOpcode::kAdd, kExportDepth, 0b0001);
+  depth.export_data = true;
+  const Emitted no_color = Emit(One(depth), depth_only, layout);
+  REQUIRE(no_color.ok);
+  CHECK_LACKS(no_color.text, "rexAlphaTest");
+  CHECK_LACKS(no_color.text, "REX_NO_ALPHA_TEST");
+
+  const Emitted vertex = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout);
+  REQUIRE(vertex.ok);
+  CHECK_LACKS(vertex.text, "rexAlphaTest");
+  CHECK_LACKS(vertex.text, "REX_NO_ALPHA_TEST");
+}
+
 REX_TEST_CASE("A vertex shader exports the position and the interpolators", "[gpu][shader][hlsl]") {
   Fixture fixture;
   fixture.interpolators = {{ShaderUsage::kTexCoord, 3, 0}, {ShaderUsage::kColor, 1, 1}};

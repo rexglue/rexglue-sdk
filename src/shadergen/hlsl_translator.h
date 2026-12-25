@@ -196,6 +196,11 @@ class HLSLShaderTranslator final : public ShaderTranslator {
     std::string text;
     /** Bit n is set when the shader reads the vertex input at location n from its buffer. */
     u32 vertex_buffer_inputs = 0;
+    /**
+     * True when the shader builds into two objects, with the alpha test and, with
+     * kNoAlphaTestDefine defined, without it.
+     */
+    bool alpha_test_variants = false;
   };
 
   /** What a translation reports besides the text. */
@@ -215,6 +220,9 @@ class HLSLShaderTranslator final : public ShaderTranslator {
     /** For each texture class, the fetches left to other classes by `texture_class_limit`. */
     std::vector<u32> texture_class_over_limit;
   };
+
+  /** The macro that leaves out the alpha test of a shader that builds into two objects. */
+  static constexpr std::string_view kNoAlphaTestDefine = "REX_NO_ALPHA_TEST";
 
   /** The name of the shared constant a vertex shader reads for the half pixel offset. */
   static constexpr std::string_view kHalfPixelOffset = "g_HalfPixelOffset";

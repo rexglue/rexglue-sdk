@@ -1225,6 +1225,57 @@ REX_TEST_CASE("The reference arguments make DXC end a discarded pixel with OpKil
   CHECK(CountInstructions(words, kSpirvOpTerminateInvocation) == 0);
 }
 
+REX_TEST_CASE("A pixel shader with the alpha test variants builds with and without the alpha test",
+              "[rexglue][shadergen][dxc]") {
+  rex::test::TempFolder work;
+  const shader_test::Program program = MakeALUProgram({MakeOutputInstruction(false, 1, 2)});
+  const auto build = [&](bool alpha_test, bool variants) {
+    rexglue::cli::BuildInput input;
+    input.targets = {ShaderTarget::kDXIL, ShaderTarget::kSPIRV};
+    input.work_directory = work.path;
+    input.layout = rex::xenos::MakeReferenceLayout();
+    input.layout.alpha_test = alpha_test;
+    input.layout.alpha_test_variants = variants;
+    rexglue::cli::BuildShader shader;
+    shader.hash = 0x60;
+    shader.name = "0000000000000060";
+    shader.type = ShaderContainerType::kPixel;
+    shader.text = TranslateFixture(program, MakeStageFixture(false), input.layout);
+    shader.alpha_test_variants = variants;
+    input.shaders.push_back(shader);
+    rexglue::cli::BuildOutput output;
+    auto status = rexglue::cli::CompileShaders(input, output);
+    INFO((status ? std::string() : status.error().message));
+    REQUIRE(status);
+    INFO((output.failures.empty() ? std::string() : output.failures[0]));
+    REQUIRE(output.failures.empty());
+    REQUIRE(output.shaders.size() == 1);
+    return std::move(output.shaders[0]);
+  };
+  const auto count_discards = [](const std::vector<rex::u8>& object) {
+    std::vector<rex::u32> words(object.size() / sizeof(rex::u32));
+    std::memcpy(words.data(), object.data(), words.size() * sizeof(rex::u32));
+    return CountInstructions(words, kSpirvOpKill) +
+           CountInstructions(words, kSpirvOpTerminateInvocation) +
+           CountInstructions(words, kSpirvOpDemoteToHelperInvocation);
+  };
+
+  const rexglue::cli::CompiledShader both = build(true, true);
+  const rexglue::cli::CompiledShader with_test = build(true, false);
+  const rexglue::cli::CompiledShader without_test = build(false, false);
+  CHECK(with_test.dxil_no_alpha_test.empty());
+  CHECK(with_test.spirv_no_alpha_test.empty());
+  REQUIRE_FALSE(both.dxil_no_alpha_test.empty());
+  REQUIRE_FALSE(both.spirv_no_alpha_test.empty());
+  CHECK(both.dxil == with_test.dxil);
+  CHECK(both.spirv == with_test.spirv);
+  CHECK(both.dxil_no_alpha_test == without_test.dxil);
+  CHECK(both.spirv_no_alpha_test == without_test.spirv);
+  CHECK(both.dxil != both.dxil_no_alpha_test);
+  CHECK(count_discards(both.spirv) > 0);
+  CHECK(count_discards(both.spirv_no_alpha_test) == 0);
+}
+
 REX_TEST_CASE(
     "The descriptor heaps of the reference shader header use Vulkan descriptor sets 0 to 2",
     "[rexglue][shadergen][dxc]") {

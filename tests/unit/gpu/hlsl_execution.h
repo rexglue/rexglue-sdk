@@ -190,6 +190,11 @@ class HLSLStageRunner {
     literals_ = std::move(literals);
   }
 
+  /** Sets arguments of the pixel shader compiles of the later runs, after the ones of the build. */
+  void SetPixelArguments(std::vector<std::string> arguments) {
+    pixel_arguments_ = std::move(arguments);
+  }
+
   /** Sets the textures that the pixel shaders of the later runs read. */
   void SetTextures(std::vector<HLSLTexture> textures) { textures_ = std::move(textures); }
 
@@ -234,7 +239,8 @@ class HLSLStageRunner {
     fixture.pixel_outputs = rex::xenos::kPixelOutputColor0;
     fixture.floats = literals_;
     const std::vector<rex::u8> shader = compiler_.Compile(TranslateHLSL(program, fixture, layout_),
-                                                          rex::xenos::ShaderContainerType::kPixel);
+                                                          rex::xenos::ShaderContainerType::kPixel,
+                                                          kHLSLRunTarget, pixel_arguments_);
 
     const rex::u32 count = static_cast<rex::u32>(draws.size());
     const rex::u32 height = (count + kTargetWidth - 1) / kTargetWidth;
@@ -292,6 +298,7 @@ class HLSLStageRunner {
   /** The reference layout with the loop constants of a draw in the shared block. */
   static rex::xenos::ShaderBindingLayout MakeLayout(bool is_exact) {
     rex::xenos::ShaderBindingLayout layout = shader_test::MakeTestLayout();
+    layout.alpha_test_variants = true;
     layout.accuracy.pixel_math =
         is_exact ? rex::xenos::Accuracy::kExact : rex::xenos::Accuracy::kFast;
     rex::u32 offset = 4 * layout.descriptor_table_bytes;
@@ -342,6 +349,7 @@ class HLSLStageRunner {
   HLSLDevice device_;
   HLSLCompiler compiler_;
   std::vector<rex::u8> position_shader_;
+  std::vector<std::string> pixel_arguments_;
   std::vector<shader_test::FixtureFloat> literals_;
   std::vector<HLSLTexture> textures_;
   std::vector<HLSLVertexBuffer> vertex_buffers_;

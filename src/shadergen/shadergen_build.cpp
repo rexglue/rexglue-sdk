@@ -20,6 +20,7 @@
 
 #include "codegen/file_io.h"
 #include "dxc_tool.h"
+#include "hlsl_translator.h"
 #include "shadergen_shared.h"
 
 namespace rexglue::cli {
@@ -34,6 +35,7 @@ using rex::xenos::ShaderContainerType;
 struct Job {
   size_t shader = 0;
   ShaderTarget target = ShaderTarget::kDXIL;
+  bool no_alpha_test = false;
 };
 
 }  // namespace
@@ -167,7 +169,10 @@ rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
   std::vector<Job> jobs;
   for (size_t i = 0; i < input.shaders.size(); ++i) {
     for (ShaderTarget target : input.targets) {
-      jobs.push_back({i, target});
+      jobs.push_back({i, target, false});
+      if (input.shaders[i].alpha_test_variants) {
+        jobs.push_back({i, target, true});
+      }
     }
   }
 
@@ -237,7 +242,12 @@ rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
           MakeCompileArguments(input.layout, job.target, shader.type, input.include_directories);
       request.arguments.push_back("-I");
       request.arguments.push_back(PathToGenericUTF8(header_folder));
-      const std::string stem = std::format("{}.{}", shader.name, GetShaderTargetName(job.target));
+      if (job.no_alpha_test) {
+        request.arguments.push_back("-D");
+        request.arguments.emplace_back(rex::gpu::HLSLShaderTranslator::kNoAlphaTestDefine);
+      }
+      const std::string stem = std::format("{}.{}{}", shader.name, GetShaderTargetName(job.target),
+                                           job.no_alpha_test ? ".no_alpha_test" : "");
       request.object = object_folder / (stem + ".obj");
       request.dependencies = object_folder / (stem + ".d");
       DxcOutput result = RunDxc(tool, request, kCompileTimeout);
@@ -251,7 +261,8 @@ rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
         }
       }
       if (!result.ok) {
-        slot.message = std::format("{} {}: {}", shader.name, GetShaderTargetName(job.target),
+        slot.message = std::format("{} {}{}: {}", shader.name, GetShaderTargetName(job.target),
+                                   job.no_alpha_test ? " without the alpha test" : "",
                                    result.diagnostics.empty()
                                        ? std::string("dxc reported a failure without a message")
                                        : result.diagnostics);
@@ -305,8 +316,13 @@ rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
       if (jobs[i].shader != shader_index) {
         continue;
       }
-      (jobs[i].target == ShaderTarget::kDXIL ? compiled.dxil : compiled.spirv) =
-          std::move(slots[i].object);
+      const bool dxil = jobs[i].target == ShaderTarget::kDXIL;
+      if (jobs[i].no_alpha_test) {
+        (dxil ? compiled.dxil_no_alpha_test : compiled.spirv_no_alpha_test) =
+            std::move(slots[i].object);
+      } else {
+        (dxil ? compiled.dxil : compiled.spirv) = std::move(slots[i].object);
+      }
     }
     output.shaders.push_back(std::move(compiled));
   }
