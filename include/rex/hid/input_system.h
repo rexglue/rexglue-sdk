@@ -37,6 +37,9 @@ class InputSettings final : public SettingOwner {
   REX_SETTING(bool, shared_pads, false, "Every pad feeds user 0", kInitOnly);
   REX_SETTING(bool, vibration, true, "Allow vibration");
   REX_SETTING(bool, guide_button, false, "Pass the guide button to the title");
+  REX_SETTING(bool, keep_short_presses, true,
+              "Keep a button press that ends before the title reads the pad, and report it in the "
+              "next read");
   REX_SETTING(bool, background_input, false,
               "Pads deliver input while the window does not have focus");
   REX_SETTING(f64, left_stick_deadzone, 0.0, "Left stick deadzone", Range{0.0, 0.99});
@@ -54,14 +57,15 @@ class InputSettings final : public SettingOwner {
  * reads neutral. Without focus the pads read neutral unless background_input is on.
  * AcquireUIBlock makes every user neutral. Any thread.
  */
-REX_DECLARE_INTERFACE(IInputSystem, 9)
+REX_DECLARE_INTERFACE(IInputSystem, 10)
   static constexpr u32 kMaxUsers = 4;
 
   /** The user value for GetKeystroke that takes a keystroke from any user. */
   static constexpr u32 kAnyUser = 0xFF;
 
   struct PadReading {
-    u32 packet = 0; /**< Increases whenever the state changes. */
+    /** Increases whenever the state changes, and on a reading that reports a kept press. */
+    u32 packet = 0;
     /**
      * After deadzone and guide masking. Neutral during a UI block, for a pad without focus unless
      * background_input is on, and for the keyboard and mouse source without focus or capture.
@@ -73,12 +77,26 @@ REX_DECLARE_INTERFACE(IInputSystem, 9)
   virtual InputSettings& GetSettings() = 0;
 
   /**
-   * Reads a user's pad.
+   * Reads a user's pad. With keep_short_presses on, a button pressed and released since the last
+   * GetState call of the same thread reads pressed once, unless more than 100 ms passed between the
+   * two calls, a UI block was active, or the window focus, the pads of the user or
+   * keep_short_presses changed. A held D-pad direction wins over a kept press of its opposite.
+   * Presses are kept for the four threads that called GetState most recently. With
+   * keep_short_presses off, the reading is that of PeekState.
    *
    * @param user Slot 0 to 3.
    * @return The reading, or kNotFound when no pad is assigned to the user.
    */
   [[nodiscard]] virtual Result<PadReading> GetState(u32 user) = 0;
+
+  /**
+   * Reads a user's pad as it is at the call. A button pressed and released since the last GetState
+   * call does not read pressed, and the call leaves it for the next GetState call.
+   *
+   * @param user Slot 0 to 3.
+   * @return The reading, or kNotFound when no pad is assigned to the user.
+   */
+  [[nodiscard]] virtual Result<PadReading> PeekState(u32 user) = 0;
 
   /**
    * Returns the pad buttons that went down since the last call, and clears them. A press and

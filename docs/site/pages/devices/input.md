@@ -54,6 +54,18 @@ When several devices share a user, the input system merges their state:
 
 A worn stick reports small values when it rests at the center. `hid.left_stick_deadzone` and `hid.right_stick_deadzone` set a radial deadzone for each stick, as a fraction of the full stick range. The deadzone is a circle around the center. While the stick is inside the circle, both axes read 0. Values outside pass unchanged, without rescaling. The value 0 leaves the stick unchanged. The SDK applies no other deadzone to the stick values.
 
+### Short Presses
+
+A game reads a gamepad at intervals. A button that is pressed and released between two reads is up in both, and the game misses the press. With `hid.keep_short_presses` on, the second read reports the button as pressed, once. The press is discarded in these cases:
+
+- More than 100 ms pass between the two reads.
+- The window gets or loses focus before the second read.
+- [UI blocks the game input](#blocking-game-input-while-ui-is-open) before the second read.
+- A device of the user connects or disconnects before the second read.
+- The opposite D pad direction is held at the second read.
+
+The setting applies to the buttons in the state of a gamepad. A trigger, a stick direction or a [keystroke](../appendix/xam-input-exports.md#keystrokes) of a gamepad is not kept.
+
 ## Keyboard and Mouse
 
 The keyboard and mouse can stand in for a gamepad, or reach the game as a keyboard:
@@ -132,6 +144,8 @@ Each calls `IInputSystem::AcquireUIBlock`. Blocks nest, and the game gets input 
 Host code that is not part of the game, such as an overlay or a tool, reads input from `IInputSystem`.
 
 - `IsKeyDown` returns the state of one key.
+- `GetState` returns the state of a user's gamepad, with the [short presses](#short-presses) since the last call. Each thread that calls it gets a short press once.
+- `PeekState` returns the state of a user's gamepad without the short presses, and leaves them for `GetState`.
 - `TakePadPresses` returns the pad buttons pressed since the last call. A press and release between two calls is reported too. It applies the same guide masking, shared pads setting and UI block as `GetState`. Presses made during a UI block are discarded.
 - `GetPointer` returns the pointer position, and `TakeMotion` and `TakeWheel` return the motion and wheel turns since the last call. The wheel counts whole steps (notches) and carries the remaining fraction to the next turn. While the window has no focus, a pointer move leaves the position and the moved flag unchanged and a wheel turn is not counted.
 - `ParseVirtualKey`, `VirtualKeyToString`, `ParseInputSource`, `InputSourceToString`, `ParseKeyChord` and `FormatKeyChord` convert keys, inputs and chords to and from text.

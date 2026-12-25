@@ -126,6 +126,7 @@ Every program has these settings. Declared by [`InputSettings`](../devices/input
 | `hid.shared_pads` | `bool` | `false` | init only | Every input device goes to user 0. |
 | `hid.vibration` | `bool` | `true` |  | Allow vibration. |
 | `hid.guide_button` | `bool` | `false` |  | Pass the guide button to the game. |
+| `hid.keep_short_presses` | `bool` | `true` |  | Keep a button press that ends before the game reads the gamepad, and report it in the next read. See [Short Presses](../devices/input.md#short-presses). |
 | `hid.background_input` | `bool` | `false` |  | Gamepads deliver input while the window does not have focus. When off, every gamepad reads neutral without focus and its presses are discarded. The keyboard and mouse gamepad reads neutral without focus at either value. |
 | `hid.left_stick_deadzone` | `f64` | `0.0` |  | Stick movement inside this fraction of full travel is ignored. 0.0 to 0.99. |
 | `hid.right_stick_deadzone` | `f64` | `0.0` |  | Stick movement inside this fraction of full travel is ignored. 0.0 to 0.99. |
