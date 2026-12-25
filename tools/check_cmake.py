@@ -24,6 +24,7 @@ PLAIN_VALUES = {
     "names.upper_case": "REXAPP",
     "project": "rexproj",
     "sdk_version": "1.0.0",
+    "library_folder": "rexlib",
     "entrypoint_out_dir": "rexgen",
     "mod.project": "rexmodproject",
     "mod.target_name": "rexmodtarget",

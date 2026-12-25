@@ -27,3 +27,15 @@ target_link_libraries(rex-sample-title-main PRIVATE rexapp)
 set_target_properties(
   rex-sample-title-main PROPERTIES RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:rexkernel>
 )
+
+# Runs from a folder of its own with every library in the lib folder there
+if (NOT ANDROID)
+  add_executable(rex-sample-library-folder library_folder_app.cpp)
+  target_link_libraries(rex-sample-library-folder PRIVATE rexapp)
+  set_target_properties(
+    rex-sample-library-folder PROPERTIES RUNTIME_OUTPUT_DIRECTORY
+                                         "${CMAKE_CURRENT_BINARY_DIR}/library_folder/$<CONFIG>"
+  )
+  rexglue_configure_target(rex-sample-library-folder LIBRARY_FOLDER lib)
+  add_test(NAME library_folder_runs COMMAND rex-sample-library-folder)
+endif ()

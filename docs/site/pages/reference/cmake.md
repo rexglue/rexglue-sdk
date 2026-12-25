@@ -121,10 +121,10 @@ Applies the SDK settings, the include paths and the codegen dependency to a libr
 ### `rexglue_setup_target`
 
 ```
-rexglue_setup_target(<target> [NO_COPY] [EXCLUDE <name>...])
+rexglue_setup_target(<target> [NO_COPY] [LIBRARY_FOLDER <name>] [EXCLUDE <name>...])
 ```
 
-Makes an executable the host executable of the project. It adds the generated sources of the entrypoint to the target, links `rex::sdk`, and calls [`rexglue_configure_target`](#rexglue_configure_target) with the `NO_COPY` and `EXCLUDE` arguments. Call [`rexglue_project`](#rexglue_project) first.
+Makes an executable the host executable of the project. It adds the generated sources of the entrypoint to the target, links `rex::sdk`, and calls [`rexglue_configure_target`](#rexglue_configure_target) with the `NO_COPY`, `LIBRARY_FOLDER` and `EXCLUDE` arguments. Call [`rexglue_project`](#rexglue_project) first.
 
 ```mermaid
 flowchart TD
@@ -148,15 +148,16 @@ flowchart TD
 ### `rexglue_configure_target`
 
 ```
-rexglue_configure_target(<target> [NO_COPY] [EXCLUDE <name>...])
+rexglue_configure_target(<target> [NO_COPY] [LIBRARY_FOLDER <name>] [EXCLUDE <name>...])
 ```
 
-Makes an executable a host executable. It applies the compile settings, links the host allocator, and after each build copies the runtime files next to the executable. The runtime files are the SDK libraries, SDK modules and third party libraries that the program loads, listed under [Runtime Files](#runtime-files).
+Makes an executable a host executable. It applies the compile settings, links the host allocator, and after each build copies the runtime files next to the executable, or into the `LIBRARY_FOLDER` beside it. The runtime files are the SDK libraries, SDK modules and third party libraries that the program loads, listed under [Runtime Files](#runtime-files).
 
 | Argument | Meaning |
 |---|---|
 | `<target>` | The host executable target. |
-| `NO_COPY` | Copies no runtime files. Cannot be combined with `EXCLUDE`. |
+| `NO_COPY` | Copies no runtime files. Cannot be combined with `LIBRARY_FOLDER` or `EXCLUDE`. |
+| `LIBRARY_FOLDER` | Copies the [runtime files](#runtime-files) into this folder beside the executable. See [Library Folder](#library-folder). |
 | `EXCLUDE` | Leaves the listed [runtime files](#runtime-files) out of the copy. A name is an SDK module or driver module target such as `rexhid-xinput`, a linked SDK library such as `rexbase`, or `SDL3`. |
 
 For example, a project that uses neither XInput nor the null graphics driver leaves both out of its output folder:
@@ -168,9 +169,35 @@ rexglue_setup_target(foobar EXCLUDE rexhid-xinput rexgpu-xenos-null)
 Exclude a driver module only when no setting of the program selects it.
 
 - Defines `REXGLUE_BUILD_CONFIG` as the build configuration.
-- On Linux and macOS, the run path is the executable folder and the install library folder.
+- On Linux and macOS, the run path is the `LIBRARY_FOLDER` if set, the executable folder and the install library folder.
 - On Windows, exports the symbols that select the discrete GPU on hybrid graphics systems.
 - Any other argument is a configure error.
+
+#### Library Folder
+
+`LIBRARY_FOLDER` keeps the libraries out of the folder of the executable:
+
+```cmake
+rexglue_setup_target(foobar LIBRARY_FOLDER lib)
+```
+
+```
+foobar.exe
+lib/
+  rexbase.dll
+  rexkernel.dll
+  SDL3.dll
+  ...
+```
+
+- The folder holds every `.dll`, `.so` or `.dylib` of the [runtime files](#runtime-files), the `vulkan` folder on macOS, the PDB files on Windows, and the libraries that codegen builds from the DLL modules of the title.
+- The name starts with a letter or a digit and holds letters, digits, `_` and `-`. It cannot be the name of the executable.
+- On Linux and macOS the executable finds the folder through its run path.
+- On Windows the folder is a private side-by-side assembly. The manifest in the executable names the folder, and `lib/lib.manifest` lists the DLLs in it. Ship the manifest with the DLLs and keep the name of the folder, since the program does not start without them. Each build lists the DLLs that are in the folder.
+- Android ignores the argument, since an APK has one library folder.
+- A build folder that was built without the argument keeps the old copies next to the executable. Delete them, or build in a clean folder.
+
+`rexglue init --library-folder lib` writes the argument for a new project.
 
 #### Runtime Files
 
@@ -190,7 +217,7 @@ See [Binaries and Modules](../appendix/binaries-and-modules.md) for what each li
 rexglue_get_runtime_files(<host_target> <out_var>)
 ```
 
-Sets `out_var` to the libraries, SDK modules and SDL3 that `rexglue_configure_target` copies, as absolute paths in the folder of the host executable. Call it after `rexglue_configure_target`.
+Sets `out_var` to the libraries, SDK modules and SDL3 that `rexglue_configure_target` copies, as absolute paths in the folder of the host executable or its [library folder](#library-folder). With a library folder on Windows, its manifest is in the list too. Call it after `rexglue_configure_target`.
 
 - Leaves out the Windows runtime DLLs and PDBs, the macOS `vulkan` folder and libraries the host links on its own.
 - Entries can be generator expressions. Use the list only where CMake accepts them, such as `install(FILES)` and `file(GENERATE)`.
@@ -200,6 +227,8 @@ rexglue_configure_target(mygame)
 rexglue_get_runtime_files(mygame mygame_runtime_files)
 install(FILES ${mygame_runtime_files} TYPE BIN)
 ```
+
+With a library folder, install the files into a folder of the same name beside the executable, such as `install(FILES ${mygame_runtime_files} DESTINATION ${CMAKE_INSTALL_BINDIR}/lib)`.
 
 ## Cache Variables
 
@@ -308,10 +337,10 @@ Makes the `operator new` and `operator delete` of the target call the shared hos
 ### `rexglue_set_rpath`
 
 ```
-rexglue_set_rpath(<target> <origin>)
+rexglue_set_rpath(<target> <origin> [<folder>])
 ```
 
-Sets the run path to the target's folder and the install library folder. `<origin>` is `$ORIGIN` on Linux and `@executable_path` on macOS.
+Sets the run path to the target's folder and the install library folder. `<origin>` is `$ORIGIN` on Linux and `@executable_path` on macOS. `<folder>` is a folder in the target's folder, which is searched first.
 
 ### `rexglue_recomp_options`
 

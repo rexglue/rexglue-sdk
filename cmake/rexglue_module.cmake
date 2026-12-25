@@ -6,18 +6,19 @@ include(${CMAKE_CURRENT_LIST_DIR}/rexglue_target.cmake)
 
 # rexglue_configure_module_target(<target> [HOST <host_target>])
 #   - Title DLL module
-# Output is colocated with HOST (or CMAKE_RUNTIME_OUTPUT_DIRECTORY) so the
-# host's LoadUserModule finds it. The host is wired to depend on the module
-# so a top-level build of the host pulls in all title DLLs. No runtime DLL
-# staging here. The host's POST_BUILD copy covers shared dependencies.
+# Output goes where the runtime files of HOST are staged (or to CMAKE_RUNTIME_OUTPUT_DIRECTORY) so
+# the host's LoadUserModule finds it. The host is wired to depend on the module so a top-level
+# build of the host pulls in all title DLLs. No runtime DLL staging here. The host's POST_BUILD
+# copy covers shared dependencies.
 function (rexglue_configure_module_target target_name)
   cmake_parse_arguments(ARG "" "HOST" "" ${ARGN})
 
   if (ARG_HOST)
+    _rexglue_get_stage_dir(${ARG_HOST} stage_dir)
     set_target_properties(
       ${target_name}
-      PROPERTIES LIBRARY_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:${ARG_HOST}>
-                 RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:${ARG_HOST}>
+      PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${stage_dir}
+                 RUNTIME_OUTPUT_DIRECTORY ${stage_dir}
                  ARCHIVE_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:${ARG_HOST}>
     )
     # Defer add_dependencies so the host target may be declared after
