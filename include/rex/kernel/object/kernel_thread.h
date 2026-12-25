@@ -159,7 +159,10 @@ class REX_KERNEL_API KernelThread : public ICallingThread, public rex::NonCopyab
     return GetAddressSpace()->TranslateVirtual<T*>(guest_object_ptr_);
   }
 
-  const std::string& GetName() const { return thread_name_; }
+  std::string GetName() const {
+    std::lock_guard lock(thread_lock_);
+    return thread_name_;
+  }
 
   /**
    * Returns the thread name without allocating or locking, for a crash report, cut to 63
@@ -339,7 +342,7 @@ class REX_KERNEL_API KernelThread : public ICallingThread, public rex::NonCopyab
   /** True when Suspend could not stop the thread, which suspends itself at its next CheckStop. */
   std::atomic<bool> suspend_deferred_{false};
 
-  std::mutex thread_lock_; /**< Guards thread_name_, crash_name_ and the host thread name. */
+  mutable std::mutex thread_lock_; /**< Guards thread_name_, crash_name_ and the host name. */
 
   std::unique_ptr<rex::platform::Thread> thread_ = nullptr;
   rex::platform::Fiber* main_fiber_ = nullptr;
