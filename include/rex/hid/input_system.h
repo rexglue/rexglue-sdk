@@ -65,6 +65,7 @@ REX_DECLARE_INTERFACE(IInputSystem, 9)
     /**
      * After deadzone and guide masking. Neutral during a UI block, for a pad without focus unless
      * background_input is on, and for the keyboard and mouse source without focus or capture.
+     * Opposite D-pad directions cancel each other.
      */
     PadState state;
   };
