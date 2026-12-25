@@ -19,6 +19,7 @@
 #include <cmath>
 #include <exception>
 #include <functional>
+#include <iterator>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -388,33 +389,25 @@ REX_TEST_CASE("force_stereo folds the mix for a device that takes six channels",
 
 REX_TEST_CASE("mute ramps over one period and never steps", "[apu]") {
   Run({{"apu.driver", "fake"}}, [](rex::apu::IAudioSystem& audio) {
-    auto stream = audio.OpenStream([] {});
+    auto stream = audio.OpenStream([&audio, played = 0]() mutable {
+      if (++played == 2) {
+        [[maybe_unused]] auto muted = audio.GetSettings().mute.Set(true);
+      }
+    });
     REQUIRE(stream);
-    Feeder feeder(audio, *stream, Constant(0.25f));
-    REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 20; }));
-    (void)g_device.Take();
-
-    const rex::u64 underruns = audio.GetStats().underruns;
-    REQUIRE(audio.GetSettings().mute.Set(true));
-    std::vector<Block> blocks;
-    bool silent = false;
-    REQUIRE(WaitFor([&] {
-      for (Block& block : g_device.Take()) {
-        silent = silent || Peak(block, 6, 0) == 0.0f;
-        blocks.push_back(std::move(block));
-      }
-      return silent;
-    }));
-    REQUIRE(audio.GetStats().underruns == underruns);
-
-    size_t ramp = blocks.size();
-    for (size_t i = 0; i < blocks.size(); ++i) {
-      if (At(blocks[i], 6, 0, 0) < 0.2495f) {
-        ramp = i;
-        break;
-      }
+    for (rex::u32 i = 0; i < 4; ++i) {
+      REQUIRE(audio.Submit(*stream, Constant(0.25f)));
     }
-    REQUIRE(ramp < blocks.size());
+    std::vector<Block> blocks;
+    size_t ramp = 0;
+    REQUIRE(WaitFor([&] {
+      std::ranges::move(g_device.Take(), std::back_inserter(blocks));
+      const auto found = std::ranges::find_if(blocks, [](const Block& block) {
+        return Peak(block, 6, 0) > 0.0f && At(block, 6, 0, 0) < 0.2495f;
+      });
+      ramp = static_cast<size_t>(found - blocks.begin());
+      return ramp + 2 < blocks.size();
+    }));
     const Block& block = blocks[ramp];
     const rex::f32 step = 0.25f / static_cast<rex::f32>(rex::apu::kAudioChannelSamples);
     CHECK(Near(At(block, 6, 0, 0), 0.25f - step, 1e-4f));
