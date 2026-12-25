@@ -10,7 +10,16 @@
 
 #include "rex_test.h"
 
+#include <rex/kernel/heap.h>
+#include <rex/kernel/thread_state.h>
 #include <rex/kernel/types/status.h>
+#include <rex/platform.h>
+
+#include <cstdint>
+
+#if REX_PLATFORM_LINUX
+#include <sys/mman.h>
+#endif
 
 #include "kernel_fixture.h"
 
@@ -314,3 +323,32 @@ REX_TEST_CASE("memory: NtProtectVirtualMemory reports the old protection as page
     CHECK(c.Kernel("NtFreeVirtualMemory", {base_ptr, size_ptr, kMemRelease, 0}) == 0);
   });
 }
+
+#if REX_PLATFORM_LINUX
+REX_TEST_CASE("memory: a host mapping at 4 GB survives guest memory init", "[kernel][memory]") {
+  // NOLINTNEXTLINE(performance-no-int-to-ptr): mmap takes the address hint as a pointer
+  auto* const four_gb = reinterpret_cast<void*>(uintptr_t{1} << 32);
+  void* page = mmap(four_gb, 4096, PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+  if (page != four_gb) {
+    if (page != MAP_FAILED) {
+      munmap(page, 4096);
+    }
+    SKIP("the host has a mapping at 4 GB already");
+  }
+  static_cast<u8*>(page)[0] = 0x5A;
+
+  u8* guest_base = nullptr;
+  {
+    KernelFixture fixture;
+    fixture.RunOnGuestThread([&](Caller&) {
+      guest_base = rex::kernel::ThreadState::Get()->GetAddressSpace()->GetVirtualMembase();
+    });
+    CHECK(static_cast<u8*>(page)[0] == 0x5A);
+  }
+  munmap(page, 4096);
+
+  CHECK(guest_base != nullptr);
+  CHECK(guest_base != four_gb);
+}
+#endif

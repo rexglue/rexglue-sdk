@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <utility>
 #include <vector>
 
@@ -20,44 +21,30 @@
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
 
+#include "xenos/physical_memory.h"
+
 namespace rex::gpu {
 
-enum class VertexFetchGatherError : u8 {
-  kNone,
-  /** The constant has the invalid vertex type and invalid constants are not allowed. */
-  kInvalidType,
-  /** The constant is not a vertex fetch constant. */
-  kNotVertex,
-};
-
-struct VertexFetchGatherResult {
-  VertexFetchGatherError error = VertexFetchGatherError::kNone;
-  /** The index of the constant that failed. */
-  u32 index = 0;
-  /** The constant that failed. */
-  xenos::VertexFetch fetch = {};
-};
-
 /**
- * Appends the byte ranges of the vertex fetch constants in the bitmap that are not in sync, without
- * requesting them. Stops at the first constant with a bad type.
+ * Appends the byte ranges of the vertex fetch constants in the bitmaps that are not in sync,
+ * without requesting them. A constant is read as a vertex constant whatever its type. A range is
+ * limited to the end of physical memory.
  *
- * @param bitmap The vertex fetch constants the shader reads, 32 per word.
+ * @param bitmap The vertex fetch constants the vertex shader reads, 32 per word.
+ * @param pixel_bitmap The vertex fetch constants the pixel shader reads, 32 per word.
  * @param in_sync The constants whose ranges are already requested, 64 per word.
- * @param allow_invalid True to gather constants with the invalid vertex type.
  * @param get_fetch Returns the vertex fetch constant of an index.
  * @param ranges_out The ranges as start and length pairs in bytes, appended to.
  * @param gathered_out The constants whose ranges were appended, 64 per word.
  */
 template <typename GetFetch>
-VertexFetchGatherResult GatherVertexFetchRanges(const u32 (&bitmap)[3], const u64 (&in_sync)[2],
-                                                bool allow_invalid, GetFetch&& get_fetch,
-                                                std::vector<std::pair<u32, u32>>& ranges_out,
-                                                u64 (&gathered_out)[2]) {
+void GatherVertexFetchRanges(const u32 (&bitmap)[3], const u32 (&pixel_bitmap)[3],
+                             const u64 (&in_sync)[2], GetFetch&& get_fetch,
+                             std::vector<std::pair<u32, u32>>& ranges_out, u64 (&gathered_out)[2]) {
   gathered_out[0] = 0;
   gathered_out[1] = 0;
   for (u32 i = 0; i < 3; ++i) {
-    u32 bits_remaining = bitmap[i];
+    u32 bits_remaining = bitmap[i] | pixel_bitmap[i];
     u32 j;
     while (rex::bit_scan_forward(bits_remaining, &j)) {
       bits_remaining &= ~(static_cast<u32>(1) << j);
@@ -67,24 +54,43 @@ VertexFetchGatherResult GatherVertexFetchRanges(const u32 (&bitmap)[3], const u6
         continue;
       }
       xenos::VertexFetch fetch = get_fetch(index);
-      switch (fetch.type) {
-        case xenos::FetchConstantType::kVertex:
-          break;
-        case xenos::FetchConstantType::kInvalidVertex:
-          if (allow_invalid) {
-            break;
-          }
-          return {VertexFetchGatherError::kInvalidType, index, fetch};
-        default:
-          return {VertexFetchGatherError::kNotVertex, index, fetch};
-      }
-      u32 address = fetch.address;
-      u32 size = fetch.size;
-      ranges_out.emplace_back(address << 2, size << 2);
+      // The shaders mask the address too.
+      const u32 address = ToPhysicalAddressDwords(fetch.address) << 2;
+      const u32 size = std::min(u32{fetch.size} << 2, kPhysicalAddressMask + 1 - address);
+      ranges_out.emplace_back(address, size);
       gathered_out[index >> 6] |= bit;
     }
   }
-  return {};
+}
+
+/** GatherVertexFetchRanges for a draw whose pixel shader fetches no vertices. */
+template <typename GetFetch>
+void GatherVertexFetchRanges(const u32 (&bitmap)[3], const u64 (&in_sync)[2], GetFetch&& get_fetch,
+                             std::vector<std::pair<u32, u32>>& ranges_out, u64 (&gathered_out)[2]) {
+  constexpr u32 kNoPixelFetches[3] = {};
+  GatherVertexFetchRanges(bitmap, kNoPixelFetches, in_sync, std::forward<GetFetch>(get_fetch),
+                          ranges_out, gathered_out);
+}
+
+/**
+ * Clears the in sync bits when guest memory was invalidated since they were set, so the next gather
+ * requests the ranges again. A CPU write under a vertex buffer whose fetch constant is not
+ * rewritten otherwise leaves stale data on the host until the frame ends.
+ *
+ * @param in_sync The constants whose ranges are already requested, 64 per word.
+ * @param synced_generation The invalidation generation the bits were set under, updated.
+ * @param generation The current invalidation generation of the shared memory, read before the
+ *     ranges of the draw are requested.
+ * @return True when the bits were cleared.
+ */
+inline bool RevalidateVertexFetchSync(u64 (&in_sync)[2], u64& synced_generation, u64 generation) {
+  if (synced_generation == generation) {
+    return false;
+  }
+  synced_generation = generation;
+  in_sync[0] = 0;
+  in_sync[1] = 0;
+  return true;
 }
 
 }  // namespace rex::gpu

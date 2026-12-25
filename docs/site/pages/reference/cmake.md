@@ -18,7 +18,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if (REXSDK_DIR)
   add_subdirectory("${REXSDK_DIR}" rexglue-sdk)
 else ()
-  find_package(rexglue 0.15.0 REQUIRED CONFIG)
+  find_package(rexglue 0.16.0 REQUIRED CONFIG)
 endif ()
 rexglue_project(foobar OUTPUT_DIR generated/default)
 
@@ -102,6 +102,7 @@ The call does these steps:
 - Declares the `REXGLUE_RECOMP_MAX_FILE_SIZE` cache variable and stops when it is not a byte count.
 - Calls `rexglue_recomp_options`, which sets `REXGLUE_RECOMP_OPTIONS` and `REXGLUE_RECOMP_OPTIMIZED`.
 - Includes `sources.cmake` from the output folder, and writes an empty one first when codegen has not run. It then sets `REXGLUE_ENTRYPOINT_GENERATED_SOURCES`, `REXGLUE_ENTRYPOINT_PREFIX` and `REXGLUE_ENTRYPOINT_INCLUDE_DIR`, and puts the compiler options for the recompiled code on the generated sources.
+- Includes `shaders.cmake` from the output folder, and creates it empty when codegen has not written it. It sets `REXGLUE_SHADER_CACHE_SOURCE` to the generated `shader_cache.cpp` of the [`[shaders]`](manifest.md#shaders) manifest section, or to nothing. The source is an output of the codegen step, and `rexglue_setup_target` compiles it into the host target. The two binary files and `shared_constants.h` beside it are byproducts of the step, so the build reruns codegen when one of them is missing.
 - Calls `rexglue_add_codegen` for `foobar_codegen`.
 - Includes `dll_targets.cmake` when codegen has written it.
 
@@ -242,23 +243,27 @@ Applies the compile settings and the host allocator to the shared library of a D
 
 ```
 rexglue_add_codegen(<target> MANIFEST <file> OUTPUT_DIR <folder> WORKING_DIRECTORY <folder>
-                    TOOL <command...> [MAX_FILE_SIZE <bytes>] [SOURCES <file>...])
+                    TOOL <command...> [MAX_FILE_SIZE <bytes>] [SOURCES <file>...]
+                    [BYPRODUCTS <file>...] [LISTS_RECORD <file>])
 ```
 
 Defines a custom target that runs `rexglue codegen`. `rexglue_project` calls it to create `foobar_codegen`.
 
 - The target reruns when an input in its dependency file, `<target>.d` in the build folder, or `MAX_FILE_SIZE` changes.
-- The target writes `sources.cmake`, a configure dependency. A changed source list regenerates the build files.
+- The target writes `sources.cmake` and `shaders.cmake`. Both are configure dependencies. A change to either file regenerates the build files.
+- With `LISTS_RECORD`, a step after codegen compares the generated lists with the ones the last configure read, and regenerates the build files when they differ. This covers a list that a build in another build folder writes during the configure.
 
 | Argument | Meaning |
 |---|---|
 | `<target>` | The custom target. |
 | `MANIFEST` | Points to the [project manifest](manifest.md). |
-| `OUTPUT_DIR` | Points to the output folder that [`rexglue_project`](#rexglue_project) documents. It contains `codegen.build.stamp` and `sources.cmake`. |
+| `OUTPUT_DIR` | Points to the output folder that [`rexglue_project`](#rexglue_project) documents. It contains `codegen.build.stamp`, `sources.cmake` and `shaders.cmake`. |
 | `WORKING_DIRECTORY` | Sets the folder the tool runs in. |
 | `TOOL` | Gives the command that runs the tool, such as `$<TARGET_FILE:rex::rexglue>`. |
 | `MAX_FILE_SIZE` | Passed as `--max_file_size_bytes`. |
 | `SOURCES` | Lists the generated files as outputs of the step. |
+| `BYPRODUCTS` | Lists the files the step writes that no target compiles. The step reruns when one of them is missing. |
+| `LISTS_RECORD` | Points to the record of the generated lists, which `rexglue_project` writes to `<target>.lists.cmake` in the build folder. |
 
 ### `rexglue_embed_metadata`
 
@@ -332,9 +337,40 @@ rexglue_apply_recomp_settings(<target> <pch_header>)
 
 Applies the precompiled header and the compiler options for the recompiled code to a target. Call [`rexglue_project`](#rexglue_project) first.
 
+## Android App
+
+### `rexglue_add_android_apk`
+
+```
+rexglue_add_android_apk(<name>
+  TARGET <library>
+  PACKAGE <id>
+  LABEL <text>
+  [LIBRARIES <target or file>...])
+```
+
+Adds the target `<name>`, which builds the signed Android app `<name>.apk` in `<name>/<config>` under the build folder of the calling `CMakeLists.txt`. Only an SDK package built for Android has this function, and `find_package(rexglue)` defines it. See [Android](../android.md) for the whole build.
+
+| Argument | Meaning |
+|---|---|
+| `TARGET` | The shared library with the program, which the app loads first. Create it with `add_library(<library> SHARED ...)`. |
+| `PACKAGE` | The Android package name of the app, such as `com.example.foobar`. |
+| `LABEL` | The name that the device shows for the app. |
+| `LIBRARIES` | More shared libraries for the APK, as targets or file paths. |
+
+The APK holds these libraries for the ABI of the build:
+
+- the `TARGET` library
+- SDL3
+- `libc++_shared.so` of the NDK
+- every file that [`rexglue_get_runtime_files`](#rexglue_get_runtime_files) lists for `TARGET`
+- every `LIBRARIES` entry
+
+The function fails the configure when the build does not target Android, when an argument is missing, or when a tool it needs is missing. See [Troubleshooting](../android.md#troubleshooting) for the messages.
+
 ## Presets
 
-`CMakePresets.json` in the SDK root defines these configure presets. Each one builds into `out/build` and installs into `out/install`, in a folder named after the preset, such as `out/install/linux-amd64`. A preset is available only on its host system. The project presets that `rexglue init` writes have the same names, except `linux-amd64-tsan`.
+`CMakePresets.json` in the SDK root defines these configure presets. Each one builds into `out/build` and installs into `out/install`, in a folder named after the preset, such as `out/install/linux-amd64`. A Windows, Linux or macOS preset is available only on its host system. The project presets that `rexglue init` writes have the same names, except `linux-amd64-tsan` and `android-arm64`.
 
 | Configure preset | Host | Build presets |
 |---|---|---|
@@ -343,11 +379,13 @@ Applies the precompiled header and the compiler options for the recompiled code 
 | `linux-amd64` | Linux | `linux-amd64-debug`, `linux-amd64-release`, `linux-amd64-relwithdebinfo` |
 | `linux-amd64-tsan` | Linux | `linux-amd64-tsan` (Debug only) |
 | `linux-arm64` | Linux | `linux-arm64-debug`, `linux-arm64-release`, `linux-arm64-relwithdebinfo` |
+| `android-arm64` | Linux or macOS, with the Android NDK | `android-arm64-debug`, `android-arm64-release` |
 | `mac-amd64` | macOS | `mac-amd64-debug`, `mac-amd64-release`, `mac-amd64-relwithdebinfo` |
 | `mac-arm64` | macOS | `mac-arm64-debug`, `mac-arm64-release`, `mac-arm64-relwithdebinfo` |
 
 - `linux-amd64-tsan` is `linux-amd64` with `REXGLUE_ENABLE_TSAN` on.
-- Each build preset has a test preset with the same name.
+- `android-arm64` builds the SDK for Android devices. See [Android](../android.md) for what it needs.
+- Each build preset has a test preset with the same name, except the `android-arm64` build presets.
 
 ## SDK Build Options
 
@@ -382,7 +420,7 @@ A project made with an earlier SDK includes `generated/rexglue.cmake`. The SDK n
     if (REXSDK_DIR)
       add_subdirectory("${REXSDK_DIR}" rexglue-sdk)
     else ()
-      find_package(rexglue 0.15.0 REQUIRED CONFIG)
+      find_package(rexglue 0.16.0 REQUIRED CONFIG)
     endif ()
     rexglue_project(foobar OUTPUT_DIR generated/default)
     ```

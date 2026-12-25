@@ -488,6 +488,10 @@ Result<void> App::Init(const CLIArgList& args) {
     state.ui_control->SetResizeHandler([graphics = state.graphics_control](u32 width, u32 height) {
       graphics->OnSurfaceResized(width, height);
     });
+    state.ui_control->SetWindowHandler(
+        [graphics = state.graphics_control](const NativeWindow& window) {
+          graphics->OnNativeWindowChanged(window);
+        });
     state.graphics_control->SetUIPump([ui = state.ui_control](std::chrono::milliseconds timeout) {
       return ui->ServePosts(timeout);
     });
@@ -732,6 +736,7 @@ int App::Shutdown() {
   if (state.ui_control) {
     state.ui_control->SetCloseHandler({});
     state.ui_control->SetResizeHandler({});
+    state.ui_control->SetWindowHandler({});
     state.ui_control->BeginStop();
   }
   bool reload = detail::DecideReload(!state.failed && !state.tool && !state.ended_early);

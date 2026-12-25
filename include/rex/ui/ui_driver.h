@@ -107,7 +107,8 @@ class IUIDriver : public IDriver {
 
   /**
    * Returns the window's native handles, which GraphicsSystem presents to, or kNotFound when the
-   * window is not open.
+   * window is not open. An Android driver returns the type kNone while the app has no window
+   * surface, and the current ANativeWindow otherwise.
    */
   [[nodiscard]] virtual Result<NativeWindow> GetNativeWindow() const = 0;
 

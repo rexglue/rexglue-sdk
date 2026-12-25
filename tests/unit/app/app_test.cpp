@@ -266,6 +266,17 @@ std::filesystem::path LogFile(const std::filesystem::path& root) {
   return {};
 }
 
+/** Returns the category and text of each captured message at warning level or above. */
+std::vector<std::string> Warnings(const std::vector<rex::log::CapturedMessage>& entries) {
+  std::vector<std::string> warnings;
+  for (const rex::log::CapturedMessage& entry : entries) {
+    if (entry.level >= rex::log::Level::kWarn) {
+      warnings.push_back(entry.category + " " + entry.text);
+    }
+  }
+  return warnings;
+}
+
 rex::CLIArgList Args(std::vector<std::string> args = {}) {
   return rex::CLIArgList::Parse(args);
 }
@@ -580,6 +591,7 @@ REX_TEST_CASE_METHOD(Fixture,
                      "[app][app][restart]") {
   rex::log::LogCaptureSink sink;
   auto sink_guard = REX_LOGGER().AddSink(sink);
+  const rex::u64 start = sink.GetLatestSequence();
   RestartApp app(RequestIn::kConfigure);
   REQUIRE(app.Init(Args()));
   CHECK(rex::app::IsShutdownRequested());
@@ -587,10 +599,10 @@ REX_TEST_CASE_METHOD(Fixture,
   REQUIRE(app.Shutdown() == 0);
   sink_guard.Reset();
   std::vector<rex::log::CapturedMessage> entries;
-  sink.CopySince(0, entries);
-  CHECK(std::ranges::none_of(entries, [](const rex::log::CapturedMessage& entry) {
-    return entry.level >= rex::log::Level::kWarn;
-  }));
+  sink.CopySince(start, entries);
+  const std::vector<std::string> warnings = Warnings(entries);
+  CAPTURE(warnings);
+  CHECK(warnings.empty());
   std::ifstream in(LogFile(app.folder.path));
   const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
   CHECK(text.find("update installed in OnConfigure") != std::string::npos);
@@ -603,6 +615,7 @@ REX_TEST_CASE_METHOD(Fixture,
                      "[app][app][restart]") {
   rex::log::LogCaptureSink sink;
   auto sink_guard = REX_LOGGER().AddSink(sink);
+  const rex::u64 start = sink.GetLatestSequence();
   RestartApp app(RequestIn::kAction);
   REQUIRE(app.Init(Args({"--repair"})));
   CHECK(rex::app::IsShutdownRequested());
@@ -610,10 +623,10 @@ REX_TEST_CASE_METHOD(Fixture,
   REQUIRE(app.Shutdown() == 0);
   sink_guard.Reset();
   std::vector<rex::log::CapturedMessage> entries;
-  sink.CopySince(0, entries);
-  CHECK(std::ranges::none_of(entries, [](const rex::log::CapturedMessage& entry) {
-    return entry.level >= rex::log::Level::kWarn;
-  }));
+  sink.CopySince(start, entries);
+  const std::vector<std::string> warnings = Warnings(entries);
+  CAPTURE(warnings);
+  CHECK(warnings.empty());
   std::ifstream in(LogFile(app.folder.path));
   const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
   CHECK(text.find("update installed in OnConfigure") != std::string::npos);

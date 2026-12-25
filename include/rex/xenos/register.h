@@ -160,6 +160,7 @@ REX_STATIC_ASSERT_SIZE(SQ_CONTEXT_MISC, sizeof(u32));
 union alignas(u32) SQ_INTERPOLATOR_CNTL {
   u32 value;
   struct {
+    /** A clear bit flat shades the interpolator with the value of the provoking vertex. */
     u32 param_shade : 16;
     /** SampleLocation bits, used when SQ_CONTEXT_MISC::sc_sample_cntl is kCentroidsAndCenters. */
     u32 sampling_pattern : 16;
@@ -331,6 +332,7 @@ union alignas(u32) PA_SU_SC_MODE_CNTL {
     /** Adds PA_SC_WINDOW_OFFSET to vertex positions. */
     u32 vtx_window_offset_enable : 1;
     u32 pad_17 : 2;
+    /** Flat shading takes the last vertex of a primitive rather than the first, as in OpenGL. */
     u32 provoking_vtx_last : 1;
     u32 persp_corr_dis : 1;
     u32 multi_prim_ib_ena : 1; /**< Enables the primitive reset index. */

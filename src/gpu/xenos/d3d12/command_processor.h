@@ -16,6 +16,7 @@
 #include <atomic>
 #include <deque>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -42,6 +43,7 @@
 #include "gpu/xenos/host/d3d12/d3d12_settings.h"
 #include "gpu/xenos/host/d3d12/d3d12_upload_buffer_pool.h"
 #include "gpu/xenos/host/d3d12/d3d12_objects.h"
+#include "gpu/xenos/host/d3d12/d3d12_profile_zones.h"
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
 #include "gpu/xenos/xenos_counters.h"
 #endif
@@ -66,6 +68,11 @@ class D3D12CommandProcessor : public CommandProcessor {
   gpu::d3d12::D3D12Provider& GetD3D12Provider() const {
     return *static_cast<gpu::d3d12::D3D12Provider*>(graphics_system_->GetProvider());
   }
+
+#ifdef REXGLUE_ENABLE_PROFILING
+  /** Returns the profiler zones of the submission that executes. */
+  gpu::d3d12::D3D12ProfileZones& GetGPUProfileZones() const { return *gpu_profile_zones_; }
+#endif
 
   DeferredCommandList& GetDeferredCommandList() {
     REX_ASSERT(submission_open_);
@@ -98,7 +105,8 @@ class D3D12CommandProcessor : public CommandProcessor {
   void SubmitBarriers();
 
   /**
-   * Finds or creates the root signature for a pipeline.
+   * Finds or creates the root signature for a pipeline. Thread safe. A shader whose bindings are
+   * not published yet counts as having none.
    *
    * @param pixel_shader Pixel shader of the pipeline, may be null.
    */
@@ -169,7 +177,6 @@ class D3D12CommandProcessor : public CommandProcessor {
     kUnboundedSRVsStart,
     kNullTexture2DArray = kUnboundedSRVsStart,
     kNullTexture3D,
-    kNullTextureCube,
 
     kCount,
   };
@@ -233,6 +240,8 @@ class D3D12CommandProcessor : public CommandProcessor {
   void IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width, u32 frontbuffer_height) override;
 
   void OnPrimaryBufferEnd() override;
+  void OnPacketMemoryWrite(u32 address, u32 length) override;
+  void OnFetchCacheInvalidate() override;
 
   Shader* LoadShader(xenos::ShaderType shader_type, u32 guest_address, const u32* host_address,
                      u32 dword_count) override;
@@ -379,7 +388,8 @@ class D3D12CommandProcessor : public CommandProcessor {
                                 const draw_state::Scissor& scissor, bool primitive_polygonal,
                                 xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                                 u32 normalized_color_mask,
-                                u32 bound_depth_and_color_render_target_bits);
+                                u32 bound_depth_and_color_render_target_bits,
+                                bool pixel_shader_writes_depth);
   void UpdateSystemConstantValues(bool shared_memory_is_uav, bool primitive_polygonal,
                                   u32 line_loop_closing_index, xenos::Endian index_endian,
                                   const draw_state::HostViewport& host_viewport,
@@ -403,7 +413,9 @@ class D3D12CommandProcessor : public CommandProcessor {
     u32 current_index = 0;
     u64 last_used_frame = 0;
   };
-  void EvictOldReadbackBuffers(std::unordered_map<u64, ReadbackBuffer>& buffer_map) const;
+  /** Unmaps a slot and releases its buffer now or after its last write completes. */
+  void RetireReadbackSlot(ReadbackBuffer& readback, u32 index);
+  void EvictOldReadbackBuffers(std::unordered_map<u64, ReadbackBuffer>& buffer_map);
 
   bool InitializeOcclusionQueryResources();
   void ShutdownOcclusionQueryResources();
@@ -514,6 +526,7 @@ class D3D12CommandProcessor : public CommandProcessor {
   /** Maps D3D12TextureCache::SamplerParameters::value to indices in the current bindless heap. */
   std::unordered_map<u32, u32> texture_cache_bindless_sampler_map_;
 
+  std::mutex root_signatures_bindful_mutex_;
   std::unordered_map<u32, ID3D12RootSignature*> root_signatures_bindful_;
   ID3D12RootSignature* root_signature_bindless_vs_ = nullptr;
   ID3D12RootSignature* root_signature_bindless_ds_ = nullptr;
@@ -623,6 +636,11 @@ class D3D12CommandProcessor : public CommandProcessor {
     u32 host_index = UINT32_MAX;
     bool valid = false;
   } active_occlusion_query_;
+
+#ifdef REXGLUE_ENABLE_PROFILING
+  std::unique_ptr<gpu::d3d12::D3D12ProfileZones> gpu_profile_zones_ =
+      std::make_unique<gpu::d3d12::D3D12ProfileZones>();
+#endif
 
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   /** perf.gpu_timing state, a begin and an end timestamp per ring slot. */

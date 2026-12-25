@@ -12,6 +12,10 @@
 #include <rex/string/text.h>
 
 #include "base/platform/host_file_sync.h"
+#include "base/platform/program_name.h"
+#if REX_PLATFORM_ANDROID
+#include "base/platform/document_android.h"
+#endif
 
 namespace rex::platform {
 
@@ -26,6 +30,30 @@ Error IOError(std::string_view what, const std::filesystem::path& path) {
 std::filesystem::path GetExecutableFolder() {
   return GetExecutablePath().parent_path();
 }
+
+namespace detail {
+
+std::string GetProgramName() {
+#if REX_PLATFORM_ANDROID
+  if (IsPackagedApp()) {
+    // The zygote writes the package name over the first argument of an app process.
+    std::string name;
+    std::getline(std::ifstream("/proc/self/cmdline", std::ios::binary), name, '\0');
+    name = name.substr(0, name.find(':'));
+    if (!name.empty()) {
+      return name;
+    }
+  }
+#endif
+  return string::PathToUTF8(GetExecutablePath().stem());
+}
+
+std::filesystem::path GetProgramRoot() {
+  std::filesystem::path root = GetAppRoot(GetProgramName());
+  return root.empty() ? GetExecutableFolder() : root;
+}
+
+}  // namespace detail
 
 std::filesystem::path GetAppRoot(std::string_view app_name) {
   std::filesystem::path folder = GetExecutableFolder();
@@ -72,7 +100,42 @@ std::string SanitizeFolderName(std::string_view name, std::string_view fallback)
   return out;
 }
 
+bool IsContentURI([[maybe_unused]] const std::filesystem::path& path) {
+#if REX_PLATFORM_ANDROID
+  return path.native().starts_with("content://");
+#else
+  return false;
+#endif
+}
+
+Result<HostFileInfo> GetHostFileInfo(const std::filesystem::path& path) {
+#if REX_PLATFORM_ANDROID
+  if (IsContentURI(path)) {
+    return detail::GetDocumentInfo(path);
+  }
+#endif
+  std::error_code ec;
+  const std::filesystem::file_status status = std::filesystem::status(path, ec);
+  if (!std::filesystem::exists(status)) {
+    return Err<HostFileInfo>(IOError("cannot find", path));
+  }
+  HostFileInfo info{.name = string::PathToUTF8(path.filename()),
+                    .directory = std::filesystem::is_directory(status)};
+  if (!info.directory) {
+    info.size = std::filesystem::file_size(path, ec);
+    if (ec) {
+      return Err<HostFileInfo>(IOError("cannot size", path));
+    }
+  }
+  return info;
+}
+
 Result<std::vector<u8>> ReadHostFile(const std::filesystem::path& path, u64 offset, u64 length) {
+#if REX_PLATFORM_ANDROID
+  if (IsContentURI(path)) {
+    return detail::ReadDocument(path, offset, length);
+  }
+#endif
   std::ifstream stream(path, std::ios::binary | std::ios::ate);
   if (!stream) {
     return Err<std::vector<u8>>(IOError("cannot open", path));
@@ -102,6 +165,11 @@ namespace {
 
 Result<void> ReplaceWithData(const std::filesystem::path& path, std::span<const u8> data,
                              bool to_disk) {
+#if REX_PLATFORM_ANDROID
+  if (IsContentURI(path)) {
+    return detail::WriteDocument(path, data);
+  }
+#endif
   std::error_code ec;
   if (path.has_parent_path()) {
     std::filesystem::create_directories(path.parent_path(), ec);

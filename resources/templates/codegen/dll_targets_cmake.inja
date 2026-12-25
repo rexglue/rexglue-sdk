@@ -8,6 +8,9 @@ set_property(
   APPEND
   PROPERTY CMAKE_CONFIGURE_DEPENDS "{{ cmake_var("CMAKE_CURRENT_SOURCE_DIR") }}/{{ mod.output_dir }}/sources.cmake"
 )
+if (COMMAND _rexglue_record_generated_list)
+  _rexglue_record_generated_list("{{ cmake_var("CMAKE_CURRENT_SOURCE_DIR") }}/{{ mod.output_dir }}/sources.cmake")
+endif ()
 if (EXISTS "{{ cmake_var("CMAKE_CURRENT_SOURCE_DIR") }}/{{ mod.output_dir }}/sources.cmake")
   set(_rexglue_restore_generated_sources FALSE)
   if (DEFINED GENERATED_SOURCES)

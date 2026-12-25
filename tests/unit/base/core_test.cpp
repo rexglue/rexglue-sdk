@@ -130,16 +130,22 @@ REX_TEST_CASE("A callback queued to an exited thread is dropped quietly", "[base
         std::weak_ptr<int> alive = token;
         rex::log::LogCaptureSink sink;
         auto sink_guard = logger.AddSink(sink);
+        const rex::u64 start = sink.GetLatestSequence();
         thread->QueueUserCallback([ran, token = std::move(token)] { ran->store(true); });
         std::vector<rex::log::CapturedMessage> messages;
-        sink.CopySince(0, messages);
+        sink.CopySince(start, messages);
         sink_guard.Reset();
 
         CHECK(alive.expired());
         CHECK_FALSE(ran->load());
-        CHECK(std::ranges::none_of(messages, [](const rex::log::CapturedMessage& message) {
-          return message.level >= rex::log::Level::kWarn;
-        }));
+        std::vector<std::string> warnings;
+        for (const rex::log::CapturedMessage& message : messages) {
+          if (message.level >= rex::log::Level::kWarn) {
+            warnings.push_back(message.category + " " + message.text);
+          }
+        }
+        CAPTURE(warnings);
+        CHECK(warnings.empty());
         thread.reset();
       },
       {"--hid.drivers=none"});

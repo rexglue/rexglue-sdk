@@ -271,6 +271,78 @@ REX_TEST_CASE_METHOD(Fixture,
 }
 
 REX_TEST_CASE_METHOD(Fixture,
+                     "A CPU write fault does not widen into a watched range of 16 pages or more",
+                     "[gpu][xenos][shared_memory]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  // The shutdown of shared memory fires the watches left, so the counter outlives it.
+  int fired = 0;
+  const rex::gpu::SharedMemory::WatchCallback callback = [](void* context, void*, rex::u64, bool) {
+    ++*static_cast<int*>(context);
+  };
+  TestSharedMemory shared(title);
+  const rex::u32 page = rex::u32{1} << shared.PageSizeLog2();
+  constexpr rex::u32 kBlock = 0x04000000;
+  REQUIRE(shared.RequestRange(kBlock, 64 * page));
+
+  const auto watch = [&](rex::u32 first_page, rex::u32 page_count) {
+    auto lock = shared.AcquireLock();
+    REQUIRE(shared.WatchMemoryRange(lock, kBlock + first_page * page, page_count * page, callback,
+                                    &fired, nullptr, 0));
+  };
+  const auto write = [&](rex::u32 written_page) {
+    auto lock = shared.AcquireLock();
+    return shared.OnPhysicalWrite({kBlock + written_page * page + 8, 4}, false);
+  };
+  // Checks the returned range and that only its pages lost their valid state.
+  const auto check_invalidated = [&](rex::PhysicalRange invalidated, rex::u32 first_page,
+                                     rex::u32 page_count) {
+    CHECK(invalidated.address == kBlock + first_page * page);
+    CHECK(invalidated.length == page_count * page);
+    const rex::u64 pages_before = shared.pages;
+    REQUIRE(shared.RequestRange(kBlock, 64 * page));
+    CHECK(shared.pages - pages_before == page_count);
+  };
+
+  SECTION("a write before a watched range leaves it watched and valid") {
+    watch(40, 256);
+    check_invalidated(write(6), 0, 40);
+    CHECK(fired == 0);
+    write(40);
+    CHECK(fired == 1);
+  }
+  SECTION("a write after a watched range leaves it watched and valid") {
+    watch(8, 16);
+    check_invalidated(write(40), 24, 40);
+    CHECK(fired == 0);
+    write(23);
+    CHECK(fired == 1);
+  }
+  SECTION("a write between two watched ranges") {
+    watch(0, 16);
+    watch(48, 16);
+    check_invalidated(write(32), 16, 32);
+    CHECK(fired == 0);
+  }
+  SECTION("a write inside a watched range fires it and still widens") {
+    watch(16, 16);
+    check_invalidated(write(20), 0, 64);
+    CHECK(fired == 1);
+  }
+  SECTION("a watched range under 16 pages is no limit") {
+    watch(40, 15);
+    check_invalidated(write(1), 0, 64);
+    CHECK(fired == 1);
+  }
+  SECTION("exact invalidation") {
+    shared.SetExactWriteInvalidation(true);
+    watch(40, 16);
+    check_invalidated(write(1), 1, 1);
+    CHECK(fired == 0);
+  }
+}
+
+REX_TEST_CASE_METHOD(Fixture,
                      "GPU written data in a read only range stays valid until a CPU write after a "
                      "protect to read write",
                      "[gpu][xenos][shared_memory]") {
@@ -462,6 +534,31 @@ REX_TEST_CASE_METHOD(Fixture, "One invalid page uploads only that page",
   CHECK(shared.pages == 17);
   REQUIRE(shared.recorded.size() == 2);
   CHECK(shared.recorded[1] == std::pair<rex::u32, rex::u32>((kStart >> page_size_log2) + 5, 1));
+}
+
+REX_TEST_CASE_METHOD(Fixture, "Disjoint ranges sharing pages upload each page once", "[gpu]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  shared.record = true;
+  const rex::u32 page_size_log2 = shared.PageSizeLog2();
+  const rex::u32 page_size = rex::u32{1} << page_size_log2;
+  constexpr rex::u32 kStart = 0x100000;
+  // Three ranges in page 0, one crossing into page 1, one more in page 1 and one in page 4.
+  const std::vector<std::pair<rex::u32, rex::u32>> ranges = {
+      {kStart + 0x10, 0x10},
+      {kStart + 0x100, 0x10},
+      {kStart + 0x200, 0x10},
+      {kStart + page_size - 0x10, 0x20},
+      {kStart + page_size + 0x100, 0x10},
+      {kStart + 4 * page_size, 0x10},
+  };
+  REQUIRE(shared.RequestRanges(ranges.data(), ranges.size()));
+  const rex::u32 first_page = kStart >> page_size_log2;
+  CHECK(shared.recorded ==
+        std::vector<std::pair<rex::u32, rex::u32>>{{first_page, 2}, {first_page + 4, 1}});
+  CHECK(shared.uploads == 1);
+  CHECK(shared.pages == 3);
 }
 
 REX_TEST_CASE_METHOD(Fixture,

@@ -13,8 +13,8 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -25,7 +25,7 @@
 #include <rex/types.h>
 #include <rex/assert.h>
 #include "gpu/xenos/xenos_export.h"
-#include "gpu/xenos/pipeline/shader/shader.h"
+#include "xenos/shader/shader.h"
 #include "gpu/xenos/xenos_settings.h"
 #include <rex/xenos/register.h>
 #include <rex/xenos/fetch.h>
@@ -92,6 +92,94 @@ inline bool IsPrimitivePolygonal(const xenos::RegisterFile& regs) {
                               regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type);
 }
 
+/**
+ * True when the near, far and user clip planes clip the draw. Rectangle lists are drawn whole with
+ * their depth clamped, as with PA_CL_CLIP_CNTL::clip_disable.
+ */
+inline bool IsClippedByPlanes(const xenos::RegisterFile& regs) {
+  return !regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().clip_disable &&
+         regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type !=
+             xenos::PrimitiveType::kRectangleList;
+}
+
+/** Returns the PA_CL_CLIP_CNTL::ucp_ena mask of the user clip planes that apply to the draw. */
+inline u32 GetUserClipPlanes(const xenos::RegisterFile& regs) {
+  return IsClippedByPlanes(regs) ? regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().ucp_ena : 0;
+}
+
+/**
+ * Returns the vertices of a quad list's quad in the order of a triangle strip that splits it like
+ * the GPU, with the vertex that gives the flat color in both triangles: (v0, v1, v2) and
+ * (v0, v2, v3), or (v0, v1, v3) and (v1, v2, v3) with PA_SU_SC_MODE_CNTL::provoking_vtx_last.
+ */
+constexpr std::array<u32, 4> GetQuadStripOrder(bool provoking_vertex_last) {
+  return provoking_vertex_last ? std::array<u32, 4>{0, 1, 3, 2} : std::array<u32, 4>{1, 2, 0, 3};
+}
+
+/**
+ * Returns the interpolators of interpolator_mask with a clear SQ_INTERPOLATOR_CNTL::param_shade
+ * bit, or 0 for points, whose host vertices share the interpolators.
+ */
+inline u32 GetFlatInterpolators(const xenos::RegisterFile& regs, u32 interpolator_mask) {
+  if (regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type == xenos::PrimitiveType::kPointList) {
+    return 0;
+  }
+  return interpolator_mask &
+         ~static_cast<u32>(regs.Get<xenos::reg::SQ_INTERPOLATOR_CNTL>().param_shade);
+}
+
+/**
+ * Whether flat interpolators are taken from the last vertex of each host primitive, for
+ * PA_SU_SC_MODE_CNTL::provoking_vtx_last, rather than from the first. Triangle fans, polygons and
+ * quad strips are converted with that vertex first.
+ *
+ * @param geometry_shader A built-in geometry shader takes them.
+ * @param host_provoking_vertex_last Whether the host can take them without one.
+ */
+inline bool IsHostProvokingVertexLast(const xenos::RegisterFile& regs, bool interpolators_flat,
+                                      bool geometry_shader, bool host_provoking_vertex_last) {
+  if (!regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().provoking_vtx_last) {
+    return false;
+  }
+  const xenos::PrimitiveType type = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type;
+  if (type == xenos::PrimitiveType::kQuadList) {
+    // Also for the split of the quads.
+    return geometry_shader;
+  }
+  if (!interpolators_flat || !(geometry_shader || host_provoking_vertex_last)) {
+    return false;
+  }
+  switch (type) {
+    case xenos::PrimitiveType::kTriangleFan:
+    case xenos::PrimitiveType::kPolygon:
+    case xenos::PrimitiveType::kQuadStrip:
+      return false;
+    case xenos::PrimitiveType::kRectangleList:
+      return geometry_shader;
+    default:
+      return true;
+  }
+}
+
+/**
+ * Whether the vertex shader writes the serial number of SQ_PROGRAM_CNTL::gen_index_vtx to r2.x.
+ * Domain shaders have no vertex index and keep r2.x at 0.
+ */
+inline bool IsVertexGenIndexWritten(const xenos::RegisterFile& regs,
+                                    Shader::HostVertexShaderType host_vertex_shader_type) {
+  return regs.Get<xenos::reg::SQ_PROGRAM_CNTL>().gen_index_vtx &&
+         !Shader::IsHostVertexShaderTypeDomain(host_vertex_shader_type);
+}
+
+/**
+ * Whether the vertex shader divides its position by |W| for PA_SU_SC_MODE_CNTL::persp_corr_dis,
+ * which only changes draws with interpolators.
+ */
+inline bool IsPerspectiveCorrectionDisabled(const xenos::RegisterFile& regs,
+                                            u32 interpolator_mask) {
+  return interpolator_mask && regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().persp_corr_dis;
+}
+
 /** Reports whether any samples to rasterize can be generated with the current state. */
 REX_GPU_XENOS_API bool IsRasterizationPotentiallyDone(const xenos::RegisterFile& regs,
                                                       bool primitive_polygonal);
@@ -127,6 +215,25 @@ constexpr f32 kD3D10PolygonOffsetFactorUnorm24 = static_cast<f32>((UINT32_C(1) <
  * a host floating point depth buffer.
  */
 constexpr f32 kD3D10PolygonOffsetFactorFloat24 = static_cast<f32>(UINT32_C(1) << (21 + 3));
+
+/**
+ * Returns the factor converting the guest absolute polygon offset to the host constant factor.
+ *
+ * The float24 factor assumes the float32 bias unit of [0.5, 1), which shrinks at lower depths, and
+ * there the [0, 0.5] host range for guest [0, 1] lowers the exponent by itself. With a constant
+ * 2^-24 unit (VK_EXT_depth_bias_control force UNORM, exact), that halving must be applied here.
+ *
+ * @param constant_unit True when the host bias unit is 2^-24 at every depth.
+ * @param full_float24_in_0_to_1 True when host depth stores guest float24 [0, 1] as [0, 0.5].
+ */
+constexpr f32 GetD3D10PolygonOffsetFactor(xenos::DepthRenderTargetFormat depth_format,
+                                          bool constant_unit, bool full_float24_in_0_to_1) {
+  if (depth_format != xenos::DepthRenderTargetFormat::kD24FS8) {
+    return kD3D10PolygonOffsetFactorUnorm24;
+  }
+  return constant_unit && full_float24_in_0_to_1 ? kD3D10PolygonOffsetFactorFloat24 * 0.5f
+                                                 : kD3D10PolygonOffsetFactorFloat24;
+}
 
 /**
  * Converts the guest absolute polygon offset to the host integer polygon offset.
@@ -170,9 +277,27 @@ struct D3D10DepthBias {
   f32 slope_scaled = 0.0f;
 };
 
-/** Returns the depth bias of a draw from its preferred face polygon offset. */
-REX_GPU_XENOS_API D3D10DepthBias GetD3D10DepthBias(const xenos::RegisterFile& regs,
-                                                   bool primitive_polygonal);
+/**
+ * Returns the polygon offset that moves the host viewport depth range with
+ * OffsetFloat24ViewportDepth instead of the constant depth bias of the host, or 0.
+ *
+ * The bias unit of a float32 depth buffer shrinks with the depth, and the guest offset does not.
+ * Negative offsets keep the host bias, as the range can't go below 0.
+ *
+ * @param normalized_depth_control Normalized RB_DEPTHCONTROL.
+ * @param pixel_shader_writes_depth True when the pixel shader writes depth, which has no offset.
+ */
+REX_GPU_XENOS_API f32 GetFloat24ViewportPolygonOffset(
+    const xenos::RegisterFile& regs, bool primitive_polygonal,
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool pixel_shader_writes_depth);
+
+/**
+ * Returns the depth bias of a draw from its preferred face polygon offset, without the constant
+ * part when GetFloat24ViewportPolygonOffset returns it.
+ */
+REX_GPU_XENOS_API D3D10DepthBias GetD3D10DepthBias(
+    const xenos::RegisterFile& regs, bool primitive_polygonal,
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool pixel_shader_writes_depth);
 
 inline bool IsCoverageAlphaDependent(xenos::reg::RB_COLORCONTROL rb_colorcontrol) {
   return (rb_colorcontrol.alpha_test_enable &&
@@ -226,6 +351,19 @@ REX_GPU_XENOS_API void GetHostViewport(const XenosSettings& settings,
                                        bool convert_z_to_float24, bool full_float24_in_0_to_1,
                                        bool pixel_shader_writes_depth,
                                        HostViewport& viewport_info_out);
+
+/**
+ * Adds a guest float24 polygon offset to the depth range of a host viewport that stores guest
+ * [0, 1] as [0, 0.5]. The range stays within [0, 1] of the host.
+ *
+ * The guest clamps the sum to 1. The host does so only when the whole range is past it. In a range
+ * partly past it, host render targets store up to 1 plus the offset.
+ *
+ * @param polygon_offset GetFloat24ViewportPolygonOffset of the draw.
+ * @param convert_z_to_float24 True to round the depth bounds to float24.
+ */
+REX_GPU_XENOS_API void OffsetFloat24ViewportDepth(f32 polygon_offset, bool convert_z_to_float24,
+                                                  HostViewport& viewport);
 
 /** Every input GetHostViewport reads. A missing field makes a cached host viewport stale. */
 struct REX_GPU_XENOS_API HostViewportKey {
@@ -317,19 +455,205 @@ REX_GPU_XENOS_API void GetScissor(const xenos::RegisterFile& regs, Scissor& scis
 REX_GPU_XENOS_API u32 GetNormalizedColorMask(const xenos::RegisterFile& regs,
                                              u32 pixel_shader_writes_color_targets);
 
-/** RT0 color and alpha that a host render target pixel shader multiplies by the source alpha. */
+/** A render target's color and alpha that a host render target pixel shader multiplies by alpha. */
 struct MinMaxSourceAlphaPremultiply {
   bool color = false;
   bool alpha = false;
 };
 
 /**
- * Returns what RT0's pixel shader output must be multiplied by the source alpha for, so that a MIN
- * or MAX blend with a SRC_ALPHA source and a ONE destination factor applies its source factor on
- * hosts whose MIN and MAX ignore the factors.
+ * Returns what a render target's pixel shader output must be multiplied by the source alpha for, so
+ * that a MIN or MAX blend with a SRC_ALPHA source and a ONE destination factor applies its source
+ * factor on hosts whose MIN and MAX ignore the factors. In the alpha slot, SRC_COLOR counts as
+ * SRC_ALPHA.
  */
 REX_GPU_XENOS_API MinMaxSourceAlphaPremultiply
-GetMinMaxSourceAlphaPremultiply(const xenos::RegisterFile& regs);
+GetMinMaxSourceAlphaPremultiply(const xenos::RegisterFile& regs, u32 rt_index);
+
+/** GetMinMaxSourceAlphaPremultiply of every render target as a bit per render target. */
+struct MinMaxSourceAlphaPremultiplyMasks {
+  u32 color = 0;
+  u32 alpha = 0;
+  /**
+   * Render targets of color or alpha whose source alpha reaches the pre-multiply divided by 32,
+   * as a 16-bit fixed host render target stores it, so it is multiplied by alpha * 32.
+   */
+  u32 fixed16_scaled = 0;
+};
+
+/**
+ * Returns GetMinMaxSourceAlphaPremultiply of the render targets the draw writes, with a bit only
+ * where the color or the alpha is written.
+ *
+ * @param normalized_color_mask The draw's color mask from GetNormalizedColorMask.
+ * @param rg16_remapped Whether k_16_16 host render targets take the divide by 32.
+ * @param rgba16_remapped Whether k_16_16_16_16 host render targets take the divide by 32.
+ */
+REX_GPU_XENOS_API MinMaxSourceAlphaPremultiplyMasks
+GetMinMaxSourceAlphaPremultiplyMasks(const xenos::RegisterFile& regs, u32 normalized_color_mask,
+                                     bool rg16_remapped = false, bool rgba16_remapped = false);
+
+/** Whether a blend factor reads the source color or alpha, which has a dual-source variant. */
+constexpr bool IsSourceBlendFactor(xenos::BlendFactor factor) {
+  return factor == xenos::BlendFactor::kSrcColor ||
+         factor == xenos::BlendFactor::kOneMinusSrcColor ||
+         factor == xenos::BlendFactor::kSrcAlpha || factor == xenos::BlendFactor::kOneMinusSrcAlpha;
+}
+
+/** Whether a blend operation ignores its factors on the host. */
+constexpr bool IsBlendMinMax(xenos::BlendOp op) {
+  return op == xenos::BlendOp::kMin || op == xenos::BlendOp::kMax;
+}
+
+/**
+ * Returns whether RT0's blend should take its source factors from a second pixel shader output
+ * (dual-source blending). Host render targets store 16-bit fixed colors divided by 32 (the -32 to
+ * 32 range in a -1 to 1 one), which also divides the source the blend factors read. Only RT0 may
+ * be written, as dual-source blending allows one render target.
+ *
+ * @param rg16_remapped Whether k_16_16 host render targets take the divide by 32.
+ * @param rgba16_remapped Whether k_16_16_16_16 host render targets take the divide by 32.
+ */
+REX_GPU_XENOS_API bool IsRT0DualSourceBlendNeeded(const xenos::RegisterFile& regs,
+                                                  u32 pixel_shader_writes_color_targets,
+                                                  bool rg16_remapped, bool rgba16_remapped);
+
+/** What the pixel shader outputs for RT0 with dual-source blending. */
+// NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
+enum class RT0DualSource : u32 {
+  /** No second output. */
+  kNone,
+  /** The source times 32 at the second output, from IsRT0DualSourceBlendNeeded. */
+  kTimes32,
+  /**
+   * From GetAlpha2BitOutputs. The alpha is GetAlphaSquare2Bit, a source with its SRC_ALPHA factor,
+   * and the second output has the source for the color factors.
+   */
+  kAlphaSquare,
+  /** From GetAlpha2BitOutputs. As kAlphaSquare, with GetAlpha2Bit for a factor of ONE. */
+  kAlphaOne,
+};
+
+/** Whether the first output has the alpha with its source factor. */
+constexpr bool IsAlphaDualSource(RT0DualSource source) {
+  return source == RT0DualSource::kAlphaSquare || source == RT0DualSource::kAlphaOne;
+}
+
+/**
+ * The formats with a 2 bit alpha. k_2_10_10_10 and k_2_10_10_10_FLOAT blend with the source alpha
+ * rounded to 2 bits. The others blend with 10 bits.
+ */
+constexpr bool IsAlpha2BitFormat(xenos::ColorRenderTargetFormat format) {
+  return format == xenos::ColorRenderTargetFormat::k_2_10_10_10 ||
+         format == xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT ||
+         format == xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10 ||
+         format == xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16;
+}
+
+/** Whether the console cuts the alpha of the format from 10 bits to 2 when it stores it. */
+constexpr bool IsAlphaCutFrom10Bit(xenos::ColorRenderTargetFormat format) {
+  return format == xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10 ||
+         format == xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16;
+}
+
+/** The outputs of the pixel shader for host render targets with a 2 bit alpha. */
+struct Alpha2BitOutputs {
+  /**
+   * Render targets (bit i for RT i) with GetAlpha2Bit in place of the source alpha, in the second
+   * output with RT0DualSource::kAlphaSquare.
+   */
+  u32 targets = 0;
+  /** Whether the outputs are for IsAlphaCutFrom10Bit formats. */
+  bool is_cut = false;
+  RT0DualSource rt0_dual_source = RT0DualSource::kNone;
+};
+
+/**
+ * Returns the outputs for the blends of 2_10_10_10 formats that read the source alpha with ADD, as
+ * SRC_ALPHA with ONE_MINUS_SRC_ALPHA, ZERO or ONE, or ONE with ONE_MINUS_SRC_ALPHA, and for the
+ * alpha the IsAlphaCutFrom10Bit formats store without blending. Draws with other operations or
+ * factors that read the source alpha of these formats have unchanged outputs.
+ *
+ * @param pixel_shader_writes_color_targets Bit mask of color targets written by the pixel shader.
+ * @param dual_source_supported Whether the host has dual-source blending.
+ */
+REX_GPU_XENOS_API Alpha2BitOutputs GetAlpha2BitOutputs(const xenos::RegisterFile& regs,
+                                                       u32 pixel_shader_writes_color_targets,
+                                                       bool dual_source_supported);
+
+/** The source alpha with the 2 bits the console has for it. */
+constexpr f32 GetAlpha2Bit(bool is_cut, f32 source_alpha) {
+  const f32 alpha = source_alpha > 0.0f ? std::min(source_alpha, 1.0f) : 0.0f;
+  const u32 code =
+      static_cast<u32>(is_cut ? alpha * (1023.0f / 256.0f) + (0.5f / 256.0f) : alpha * 3.0f + 0.5f);
+  return static_cast<f32>(code) * (1.0f / 3.0f);
+}
+
+/**
+ * The 2 bit source alpha multiplied by itself, the weight and the value of the source in a blend
+ * with SRC_ALPHA and ONE_MINUS_SRC_ALPHA.
+ *
+ * For the formats that are not cut, weight + dest * (1 - weight) rounds to the 2 bit alpha the
+ * console stores. For the others it does for a stored 0. The console cuts the other results from 10
+ * bits, and 5 to 14 percent of the source alphas give the next 2 bit alpha.
+ */
+constexpr f32 GetAlphaSquare2Bit(bool is_cut, f32 source_alpha) {
+  if (is_cut) {
+    const f32 alpha = source_alpha > 0.0f ? std::min(source_alpha, 1.0f) : 0.0f;
+    // The 2 highest bits of a 10 bit product.
+    const u32 code = static_cast<u32>(alpha * alpha * (1023.0f / 256.0f));
+    return static_cast<f32>(code) * (1.0f / 3.0f);
+  }
+  const f32 code = source_alpha * 3.0f + 0.5f;
+  return code >= 3.0f ? 1.0f : (code >= 2.0f ? 1.0f / 3.0f : 0.0f);
+}
+
+/** The factors of a host alpha blend for the outputs of GetAlpha2BitOutputs. */
+struct Alpha2BitBlendFactors {
+  /** The factor of the guest if not set, as in dest. */
+  std::optional<xenos::BlendFactor> source;
+  /** ONE_MINUS_SRC_ALPHA reads the first output. */
+  std::optional<xenos::BlendFactor> dest;
+};
+
+/**
+ * Returns the alpha factors to replace for a render target.
+ *
+ * @param rt0_dual_source RT0DualSource::kNone for the other render targets.
+ * @param is_alpha_2bit Whether the target is in Alpha2BitOutputs::targets.
+ * @param format The guest format or the storage format of the target.
+ * @param dest_inverse_source_alpha Whether the guest factor is ONE_MINUS_SRC_ALPHA.
+ */
+constexpr Alpha2BitBlendFactors GetAlpha2BitBlendFactors(RT0DualSource rt0_dual_source,
+                                                         bool is_alpha_2bit,
+                                                         xenos::ColorRenderTargetFormat format,
+                                                         bool dest_inverse_source_alpha) {
+  Alpha2BitBlendFactors factors;
+  // The host clamps the sum to 1 in this format alone. The float formats have a host alpha of 16
+  // bits that a sum with ONE takes above 1.
+  const bool is_clamped =
+      xenos::GetStorageColorFormat(format) == xenos::ColorRenderTargetFormat::k_2_10_10_10;
+  if (IsAlphaDualSource(rt0_dual_source)) {
+    factors.source = xenos::BlendFactor::kOne;
+    if (dest_inverse_source_alpha) {
+      factors.dest = rt0_dual_source == RT0DualSource::kAlphaOne && is_clamped
+                         ? xenos::BlendFactor::kOne
+                         : xenos::BlendFactor::kOneMinusSrcAlpha;
+    }
+  } else if (is_alpha_2bit && dest_inverse_source_alpha && is_clamped) {
+    factors.dest = xenos::BlendFactor::kOne;
+  }
+  return factors;
+}
+
+/**
+ * Whether RT0's blend may take dual-source factors with these color render targets bound on the
+ * host (bit i for RT i). Dual-source blending allows RT0 alone, while the host keeps targets of
+ * earlier draws bound that the current one does not write.
+ */
+constexpr bool IsRT0DualSourceBlendBindable(u32 bound_color_rts) {
+  return !(bound_color_rts & ~UINT32_C(0b1));
+}
 
 /**
  * Returns whether the host constant blend color should be the guest's constant alpha in all four
@@ -342,11 +666,73 @@ REX_GPU_XENOS_API bool IsBlendConstantAlphaReplicated(const xenos::RegisterFile&
                                                       u32 normalized_color_mask,
                                                       u32 bound_depth_and_color_render_target_bits);
 
+/**
+ * Writes the host constant blend color: RB_BLEND_RED..ALPHA, or the alpha in all four channels
+ * where the host maps constant alpha color factors to constant color and
+ * IsBlendConstantAlphaReplicated holds.
+ *
+ * @param constant_alpha_color_factors Whether the host has constant alpha color factors.
+ */
+REX_GPU_XENOS_API void GetHostBlendConstant(const xenos::RegisterFile& regs,
+                                            u32 normalized_color_mask,
+                                            u32 bound_depth_and_color_render_target_bits,
+                                            bool constant_alpha_color_factors, f32 constant_out[4]);
+
+/** Host tessellation factor range (segments per edge) for the guest levels. */
+struct HostTessellationFactorRange {
+  f32 min;
+  f32 max;
+};
+
+/** Returns the host factor range from VGT_HOS_MIN/MAX_TESS_LEVEL, offset by 1.0. */
+REX_GPU_XENOS_API HostTessellationFactorRange
+GetHostTessellationFactorRange(const xenos::RegisterFile& regs);
+
 /** The RB_BLENDCONTROL bits of the blend factors and operations. */
 constexpr u32 kBlendControlFactorsOpsMask = 0x1FFF1FFF;
 /** The RB_BLENDCONTROL factors and operations of no blending: ONE, ZERO, ADD for color and alpha.
  */
 constexpr u32 kBlendControlNoBlend = 0x00010001;
+
+/**
+ * Returns the RB_BLENDCONTROL factors and operations for the interlock blending, with the invalid
+ * operations 5 to 7 replaced by ADD as host blending and the FSI switch treat them.
+ */
+constexpr u32 GetInterlockBlendFactorsOps(u32 rb_blendcontrol) {
+  u32 value = rb_blendcontrol & kBlendControlFactorsOpsMask;
+  for (u32 shift = 5; shift <= 21; shift += 16) {
+    if (((value >> shift) & 0b111) > u32{std::to_underlying(xenos::BlendOp::kRevSubtract)}) {
+      value &= ~(u32{0b111} << shift);
+    }
+  }
+  return value;
+}
+
+/** The multiplier and the offset of an alpha before a cut to the 2 bits of the render target. */
+struct AlphaStoreScale {
+  f32 scale = 3.0f;
+  f32 offset = 0.5f;
+};
+
+/**
+ * Returns the scale for an interlock store of a 2 bit alpha with
+ * InterlockPixelShaderSpecialization::alpha_2bit. The console adds 10 bit products and cuts the sum
+ * in a blend.
+ */
+constexpr AlphaStoreScale GetAlphaStoreScale(xenos::ColorRenderTargetFormat format,
+                                             bool is_blended) {
+  if (!is_blended) {
+    return IsAlphaCutFrom10Bit(format) ? AlphaStoreScale{1023.0f / 256.0f, 0.5f / 256.0f}
+                                       : AlphaStoreScale{};
+  }
+  // This format has 1024 steps to 1. The scale is below 4 to hold the 2 bits.
+  return format == xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16
+             ? AlphaStoreScale{3.9995f, 0.0004f}
+             : AlphaStoreScale{1023.0f / 256.0f, 0.0f};
+}
+
+/** Render targets 0 to this count - 1 can have a format fixed at translation. */
+constexpr u32 kInterlockSpecializedRenderTargets = 3;
 
 /** Fixed function state that an interlock (ROV or FSI) pixel shader can be specialized for. */
 struct InterlockPixelShaderSpecialization {
@@ -359,6 +745,11 @@ struct InterlockPixelShaderSpecialization {
       color_formats;
   /** No render target the draw writes blends, also true when it writes none. */
   bool no_blend = true;
+  /**
+   * The render targets of color_formats with a 2 bit alpha blend and store it as the console does,
+   * for the draws of GetAlpha2BitOutputs. Render target 3 is not specialized and does not count.
+   */
+  bool alpha_2bit = false;
 };
 
 /**
@@ -395,17 +786,147 @@ struct REX_GPU_XENOS_API MemExportRange {
 };
 
 /**
+ * The first float constant the host shaders of the stage read: both drivers upload vertex
+ * constants from c0 and pixel constants from c256 whatever SQ_VS_CONST and SQ_PS_CONST say.
+ */
+constexpr u32 GetHostFloatConstantBase(xenos::ShaderType type) {
+  return type == xenos::ShaderType::kVertex ? 0 : 256;
+}
+
+/**
+ * Whether the host shaders write through a memory export stream constant. They check the marker
+ * bits of X, Z and W (Y holds the run time index), and write nothing for a zero index count or a
+ * format that is not resolvable.
+ */
+REX_GPU_XENOS_API bool IsMemExportStreamWritten(const xenos::MemExportStream& stream);
+
+/**
  * Gathers the memory ranges involved in memexports of the shader using the float constants from
- * the registers.
+ * the registers, in the bank the host shaders read (GetHostFloatConstantBase).
  *
  * Stream constants that are not set up are skipped, as the export may not be on the control flow
  * path taken by the shader.
  *
  * @param shader Shader with analyzed ucode.
- * @param ranges_out Receives the ranges, extended in place when the base address repeats.
+ * @param ranges_out Receives the ranges, extended in place when the base address repeats, with the
+ *                   bases masked to physical memory.
  */
 REX_GPU_XENOS_API void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,
                                           std::vector<MemExportRange>& ranges_out);
+
+/**
+ * Whether AddMemExportRanges sees every stream the host shader may write through. The host checks
+ * the final eA, which is r# * multiplier + c#, while the CPU checks only c#. That is the same when
+ * every c# stream constant passes the checks, or when every multiplier is zero in the components
+ * that reach eA X, Z and W, as the expected const0100 is.
+ *
+ * @param shader Shader with analyzed ucode.
+ */
+REX_GPU_XENOS_API bool AreMemExportRangesComplete(const xenos::RegisterFile& regs,
+                                                  const Shader& shader);
+
+/** Where the memory exports of a draw may write. */
+enum class MemExportDestinations : u8 {
+  kNone,  /**< No stream the host shaders write through. */
+  kKnown, /**< Only the ranges from AddMemExportRanges. */
+  /**
+   * Anywhere, through an eA that is not a stream constant plus an offset, or a stream the CPU
+   * skipped that the host may still write through.
+   */
+  kUnknown,
+};
+
+/**
+ * Classifies the destinations of a memexporting draw.
+ *
+ * @param unknown_stream_written Whether a memexporting shader of the draw has an eA write without
+ * a c# addend and the translator stores such writes.
+ * @param range_count Number of ranges from AddMemExportRanges.
+ * @param ranges_complete Whether AreMemExportRangesComplete holds for each memexporting shader.
+ */
+inline MemExportDestinations ClassifyMemExportDestinations(bool unknown_stream_written,
+                                                           size_t range_count,
+                                                           bool ranges_complete) {
+  if (unknown_stream_written || !ranges_complete) {
+    return MemExportDestinations::kUnknown;
+  }
+  return range_count ? MemExportDestinations::kKnown : MemExportDestinations::kNone;
+}
+
+/**
+ * Whether a memexporting draw requests and invalidates all of shared memory. With no stream that
+ * the host shaders write through they write nothing, so only unknown destinations need it.
+ */
+inline bool IsMemExportWholeMemory(MemExportDestinations destinations) {
+  return destinations == MemExportDestinations::kUnknown;
+}
+
+/**
+ * Whether a pipeline may be created on a background thread, its draws skipped until then. A
+ * skipped memexport draw loses guest memory writes that are not redone, so the pipeline of a
+ * memexporting shader is created at the draw. So is the pipeline of a draw with a skipped render
+ * target transfer, to prevent stale contents in the target. Needs analyzed ucode.
+ *
+ * @param vertex_shader The vertex shader of the pipeline.
+ * @param pixel_shader The pixel shader of the pipeline, or null.
+ * @param transfer_skipped True when the draw has to run as a render target transfer was skipped.
+ * @return True when no shader of the pipeline writes eM and no transfer was skipped.
+ */
+inline bool IsAsyncPipelineCreationAllowed(const Shader& vertex_shader, const Shader* pixel_shader,
+                                           bool transfer_skipped) {
+  return !transfer_skipped && !vertex_shader.GetMemExportEMWritten() &&
+         !(pixel_shader && pixel_shader->GetMemExportEMWritten());
+}
+
+/**
+ * Whether two byte ranges of a buffer may overlap, with addresses wrapping at the buffer size.
+ *
+ * @param buffer_size Power of two size the addresses wrap at.
+ */
+constexpr bool DoWrappedByteRangesOverlap(u32 a_base, u32 a_size, u32 b_base, u32 b_size,
+                                          u32 buffer_size) {
+  if (!a_size || !b_size) {
+    return false;
+  }
+  if (a_size >= buffer_size || b_size >= buffer_size) {
+    return true;
+  }
+  const u32 mask = buffer_size - 1;
+  const u64 a_start = a_base & mask, a_end = a_start + a_size;
+  const u64 b_start = b_base & mask, b_end = b_start + b_size;
+  // A range may wrap once, so the other is also checked shifted up by the buffer size.
+  const auto intersect = [](u64 start_0, u64 end_0, u64 start_1, u64 end_1) {
+    return start_0 < end_1 && start_1 < end_0;
+  };
+  return intersect(a_start, a_end, b_start, b_end) ||
+         intersect(a_start + buffer_size, a_end + buffer_size, b_start, b_end) ||
+         intersect(a_start, a_end, b_start + buffer_size, b_end + buffer_size);
+}
+
+/**
+ * Whether a memexporting draw that reads its guest DMA indices from shared memory must read a
+ * copy of them instead, because an export of the draw may write the indices while they are read.
+ *
+ * @param whole_memory Whether the exports may write anywhere (IsMemExportWholeMemory).
+ * @param ranges The ranges from AddMemExportRanges of the memexporting shaders.
+ * @param buffer_size Shared memory size, which the export and index addresses wrap at.
+ */
+inline bool IsMemExportIndexSnapshotNeeded(u32 index_base_bytes, u32 index_size_bytes,
+                                           bool whole_memory,
+                                           std::span<const MemExportRange> ranges,
+                                           u32 buffer_size) {
+  if (!index_size_bytes) {
+    return false;
+  }
+  if (whole_memory) {
+    return true;
+  }
+  return std::ranges::any_of(ranges, [&](const MemExportRange& range) {
+    return DoWrappedByteRangesOverlap(index_base_bytes, index_size_bytes,
+                                      range.base_address_dwords << 2, range.size_bytes,
+                                      buffer_size);
+  });
+}
 
 /**
  * Clamps a copy sample selection to values the shader understands, even though Direct3D 9 should
@@ -490,6 +1011,8 @@ union ResolveCopyDestCoordinates {
     u32 offset_y_div_8 : 7 - xenos::kResolveAlignmentPixelsLog2;
 
     xenos::CopySampleSelect copy_sample_select : 3;
+    /** True for xenos::CopyCommand::kConvert. */
+    u32 is_copy_command_convert : 1;
   };
   ResolveCopyDestCoordinates() : packed(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(packed)); }
 };
@@ -705,5 +1228,15 @@ REX_GPU_XENOS_API bool GetResolveInfo(const XenosSettings& settings,
                                       bool fixed_rg16_truncated_to_minus_1_to_1,
                                       bool fixed_rgba16_truncated_to_minus_1_to_1,
                                       ResolveRequest& info_out);
+
+/**
+ * Copies the float constants of a shader in the bitmap to its constant buffer, tightly packed, with
+ * what reads out of the range of the file give after a whole file.
+ *
+ * @param destination Space for Shader::ConstantRegisterMap::float_count constants.
+ */
+REX_GPU_XENOS_API void CopyFloatConstants(const xenos::RegisterFile& regs,
+                                          xenos::ShaderType shader_type,
+                                          const u64 (&float_bitmap)[4], void* destination);
 
 }  // namespace rex::gpu::draw_state

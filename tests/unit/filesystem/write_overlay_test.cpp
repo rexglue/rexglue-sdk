@@ -16,6 +16,8 @@
 #include <string_view>
 #include <vector>
 
+#include <rex/logging/logger.h>
+
 #include "rex_test.h"
 
 #include "filesystem/fixture.h"
@@ -272,6 +274,32 @@ REX_TEST_CASE_METHOD(Fixture, "A renamed image folder moves its files",
   REQUIRE_FALSE(old_child);
   CHECK(CodeOf(old_child.error()) == FileSystemError::kPathNotFound);
   CHECK(Names(*this, "game:\\") == std::vector<std::string>{"a.txt", "big.bin", "moved"});
+}
+
+REX_TEST_CASE_METHOD(Fixture, "A renamed image folder logs no filesystem warning",
+                     "[filesystem][write_overlay]") {
+  rex::log::LogCaptureSink sink;
+  auto sink_guard = REX_LOGGER().AddSink(sink);
+  const rex::u64 start = sink.GetLatestSequence();
+  REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = Image(),
+                                                   .provider = {},
+                                                   .vfs_overlays = {},
+                                                   .vfs_write_overlay = GetTemp() / "writes",
+                                                   .scratch_root = {},
+                                                   .update_root = {},
+                                                   .game_flags = MountFlags::kNone}));
+  REQUIRE(GetFileSystem().Rename("game:\\folder", "game:\\moved", false));
+  sink_guard.Reset();
+  std::vector<rex::log::CapturedMessage> entries;
+  sink.CopySince(start, entries);
+  std::vector<std::string> warnings;
+  for (const rex::log::CapturedMessage& entry : entries) {
+    if (entry.category == "filesystem" && entry.level >= rex::log::Level::kWarn) {
+      warnings.push_back(entry.text);
+    }
+  }
+  CAPTURE(warnings);
+  CHECK(warnings.empty());
 }
 
 REX_TEST_CASE_METHOD(Fixture, "Deletes persist in a write overlay folder",

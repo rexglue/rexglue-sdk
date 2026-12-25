@@ -15,8 +15,8 @@
 #include <optional>
 #include <vector>
 
-#include "gpu/xenos/pipeline/shader/interpreter.h"
-#include "gpu/xenos/pipeline/shader/shader.h"
+#include "xenos/shader/interpreter.h"
+#include "xenos/shader/shader.h"
 #include "gpu/xenos/xenos_settings.h"
 #include <rex/xenos/register.h>
 #include <rex/memory.h>
@@ -24,8 +24,18 @@
 
 namespace rex::gpu {
 
+class SharedMemory;
+
 class DrawExtentEstimator {
  public:
+  /** A rectangle of guest pixels. */
+  struct PixelRectangle {
+    u32 x;
+    u32 y;
+    u32 width;
+    u32 height;
+  };
+
   DrawExtentEstimator(const xenos::RegisterFile& register_file, const XenosSettings& settings,
                       IPhysicalMemory& memory)
       : register_file_(register_file),
@@ -49,27 +59,42 @@ class DrawExtentEstimator {
    */
   u32 EstimateMaxY(bool try_to_estimate_vertex_max_y, const Shader& vertex_shader);
 
+  /**
+   * Returns the pixels the current draw covers in full on the host, rounded inward and limited by
+   * the viewport and the scissors. Nothing unless the draw is an unclipped axis aligned rectangle
+   * list of one rectangle whose vertices the CPU reads as the host does.
+   *
+   * @param vertex_shader Vertex shader with analyzed ucode.
+   * @param resolution_scaled True when a draw resolution scale above 1 is in use.
+   * @param shared_memory Shared memory holding the vertices and indices of the draw.
+   */
+  std::optional<PixelRectangle> EstimateCoveredRectangle(const Shader& vertex_shader,
+                                                         bool resolution_scaled,
+                                                         const SharedMemory& shared_memory);
+
  private:
-  class PositionYExportSink : public ShaderInterpreter::ExportSink {
+  class PositionExportSink : public ShaderInterpreter::ExportSink {
    public:
     void Export(xenos::ucode::ExportRegister export_register, const f32* value,
                 u32 value_mask) override;
 
     void Reset() {
-      position_y_.reset();
-      position_w_.reset();
+      for (std::optional<f32>& component : position_) {
+        component.reset();
+      }
       point_size_.reset();
       vertex_kill_.reset();
     }
 
-    const std::optional<f32>& GetPositionY() const { return position_y_; }
-    const std::optional<f32>& GetPositionW() const { return position_w_; }
+    const std::optional<f32>& GetPositionX() const { return position_[0]; }
+    const std::optional<f32>& GetPositionY() const { return position_[1]; }
+    const std::optional<f32>& GetPositionZ() const { return position_[2]; }
+    const std::optional<f32>& GetPositionW() const { return position_[3]; }
     const std::optional<f32>& GetPointSize() const { return point_size_; }
     const std::optional<u32>& GetVertexKill() const { return vertex_kill_; }
 
    private:
-    std::optional<f32> position_y_;
-    std::optional<f32> position_w_;
+    std::optional<f32> position_[4];
     std::optional<f32> point_size_;
     std::optional<u32> vertex_kill_;
   };

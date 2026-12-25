@@ -27,6 +27,8 @@
 #include <vector>
 
 #include <rex/assert.h>
+#include "gpu/xenos/async_pipeline_creation.h"
+#include "gpu/xenos/d3d12/builtin_geometry_shader.h"
 #include "gpu/xenos/d3d12/render_target_cache.h"
 #include "gpu/xenos/d3d12/shader.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
@@ -42,6 +44,7 @@
 #include <rex/platform/sync.h>
 #include "gpu/xenos/host/d3d12/d3d12_api.h"
 #include "gpu/xenos/host/shader_storage.h"
+#include "gpu/xenos/pipeline_creation_failure.h"
 
 namespace rex::gpu::d3d12 {
 
@@ -90,6 +93,8 @@ class PipelineCache {
    * @param normalized_depth_control Normalized RB_DEPTHCONTROL.
    * @param pipeline_handle_out Receives the pipeline handle.
    * @param root_signature_out Receives the root signature.
+   * @param transfer_skipped True when a render target transfer of the draw was skipped, which
+   *                         creates the pipeline before returning.
    * @return True when the pipeline was configured.
    */
   bool ConfigurePipeline(D3D12Shader::D3D12Translation* vertex_shader,
@@ -98,7 +103,8 @@ class PipelineCache {
                          xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                          u32 normalized_color_mask, u32 bound_depth_and_color_render_target_bits,
                          const u32* bound_depth_and_color_render_target_formats,
-                         void** pipeline_handle_out, ID3D12RootSignature** root_signature_out);
+                         void** pipeline_handle_out, ID3D12RootSignature** root_signature_out,
+                         bool transfer_skipped);
 
   /**
    * Returns a pipeline by its handle, waiting for deferred creation, or null when creation failed.
@@ -107,6 +113,14 @@ class PipelineCache {
    */
   ID3D12PipelineState* GetD3D12PipelineByHandle(void* handle) const {
     return reinterpret_cast<const Pipeline*>(handle)->state.load(std::memory_order_acquire);
+  }
+  /**
+   * The root signature of the pipeline. Async creation replaces it before publishing the state, so
+   * read it again after GetD3D12PipelineByHandle returns non-null.
+   */
+  ID3D12RootSignature* GetRootSignatureByHandle(void* handle) const {
+    return reinterpret_cast<const Pipeline*>(handle)->root_signature.load(
+        std::memory_order_acquire);
   }
 
  private:
@@ -145,14 +159,6 @@ class PipelineCache {
     kPoint,
     kLine,
     kTriangle,
-  };
-
-  // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
-  enum class PipelineGeometryShader : u32 {
-    kNone,
-    kPointList,
-    kRectangleList,
-    kQuadList,
   };
 
   // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
@@ -216,6 +222,8 @@ class PipelineCache {
     u32 primitive_topology_type_or_tessellation_mode : 2;
     /** 0 for non kVertex host_vertex_shader_type. */
     PipelineGeometryShader geometry_shader : 2;
+    /** PA_SU_SC_MODE_CNTL::provoking_vtx_last with a geometry shader that uses it. */
+    u32 provoking_vertex_last : 1;
     u32 fill_mode_wireframe : 1;
     PipelineCullMode cull_mode : 2;
     u32 front_counter_clockwise : 1;
@@ -237,11 +245,15 @@ class PipelineCache {
     xenos::StencilOp stencil_back_pass_op : 3;
     xenos::CompareFunction stencil_back_func : 3;
 
+    /** The front masks without support for separate ones. */
+    u32 stencil_back_read_mask : 8;
+    u32 stencil_back_write_mask : 8;
+
     PipelineRenderTarget render_targets[xenos::kMaxColorRenderTargets];
 
     bool operator==(const PipelineDescription&) const = default;
 
-    static constexpr u32 kVersion = 0x20261207;
+    static constexpr u32 kVersion = 0x20261222;
   });
 
   REX_PACKED_STRUCT(PipelineStoredDescription, {
@@ -258,27 +270,6 @@ class PipelineCache {
   };
 
   struct Pipeline;
-
-  union GeometryShaderKey {
-    u32 key;
-    struct {
-      PipelineGeometryShader type : 2;
-      u32 interpolator_count : 5;
-      u32 user_clip_plane_count : 3;
-      u32 user_clip_plane_cull : 1;
-      u32 has_vertex_kill_and : 1;
-      u32 has_point_size : 1;
-      u32 has_point_coordinates : 1;
-      /** PA_CL_CLIP_CNTL::ps_ucp_mode for point primitives. */
-      u32 point_ps_ucp_mode : 2;
-    };
-
-    GeometryShaderKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
-
-    using Hasher = rex::KeyHasher<GeometryShaderKey>;
-    bool operator==(const GeometryShaderKey& other_key) const { return key == other_key.key; }
-    bool operator!=(const GeometryShaderKey& other_key) const { return !(*this == other_key); }
-  };
 
   DXBCOptions GetDXBCOptions() const;
 
@@ -318,21 +309,20 @@ class PipelineCache {
       PipelineRuntimeDescription& runtime_description_out, bool for_placeholder = false);
 
   static bool GetGeometryShaderKey(PipelineGeometryShader geometry_shader_type,
+                                   bool provoking_vertex_last,
                                    DXBCShaderTranslator::Modification vertex_shader_modification,
                                    DXBCShaderTranslator::Modification pixel_shader_modification,
                                    GeometryShaderKey& key_out);
-  /**
-   * Builds a DXBC geometry shader container for the key.
-   *
-   * @param shader_out Receives the container dwords.
-   */
-  static void CreateDXBCGeometryShader(GeometryShaderKey key, std::vector<u32>& shader_out);
   const std::vector<u32>& GetGeometryShader(GeometryShaderKey key);
 
   /** Creates the pipeline state object, or returns null on failure. */
   ID3D12PipelineState* CreateD3D12Pipeline(const PipelineRuntimeDescription& runtime_description);
   bool PrepareRuntimeDescriptionForQueuedCreation(Pipeline* pipeline,
                                                   PipelineRuntimeDescription& runtime_description);
+  /** Translates and creates a queued pipeline and stores its state or null. */
+  ID3D12PipelineState* CreateQueuedPipeline(Pipeline* pipeline);
+  /** Creates a pipeline still queued on this thread, or waits for the creation thread. */
+  void AwaitPendingPipeline(Pipeline* pipeline);
 
   D3D12CommandProcessor& command_processor_;
   const xenos::RegisterFile& register_file_;
@@ -381,7 +371,10 @@ class PipelineCache {
     PipelineRuntimeDescription description;
     D3D12Shader::D3D12Translation* pending_vertex_shader = nullptr;
     D3D12Shader::D3D12Translation* pending_pixel_shader = nullptr;
+    /** Set when creation failed, so draws stop retrying it. */
+    PipelineCreationFailure failure;
     u8 priority = 0;
+    AsyncPipelineCreation creation;
   };
   struct PipelineCreationPriorityComparator {
     bool operator()(const Pipeline* a, const Pipeline* b) const {
@@ -396,6 +389,9 @@ class PipelineCache {
 
   void StorageWriteThread();
   gpu::ShaderStorage<Shader, PipelineStoredDescription> storage_;
+
+  /** Whether a draw should create a failed stored pipeline again. Clears its failure if so. */
+  static bool TakeFailedPipelineRebuild(Pipeline& pipeline);
 
   void CreationThread(size_t thread_index);
   /**
@@ -414,6 +410,8 @@ class PipelineCache {
    * not trigger before this is 0. Protected with creation_request_lock_.
    */
   size_t creation_threads_busy_ = 0;
+  /** Notified with creation_request_lock_ when a pipeline's creation is done. */
+  std::condition_variable creation_done_cond_;
   /** Manual reset event set by the thread creating the last queued pipeline. */
   std::unique_ptr<rex::platform::Event> creation_completion_event_;
   /**

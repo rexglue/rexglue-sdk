@@ -52,6 +52,18 @@ inline u32 GetPackedMipLevel(u32 width, u32 height) {
   return log2_size > 4 ? log2_size - 4 : 0;
 }
 
+/** Whether the format is another one whose components the console filters with 16 bits. */
+constexpr bool IsExpandedTo16Format(xenos::TextureFormat format) {
+  return format >= xenos::TextureFormat::k_8_8_8_8_AS_16_16_16_16 &&
+         format <= xenos::TextureFormat::k_11_11_10_AS_16_16_16_16;
+}
+
+/** Whether linear textures of the format have every second row of memory only, as one field. */
+constexpr bool IsInterlacedFormat(xenos::TextureFormat format) {
+  return format >= xenos::TextureFormat::k_8_INTERLACED &&
+         format <= xenos::TextureFormat::k_16_16_MPEG_INTERLACED;
+}
+
 /**
  * Finds the offset of a mip level within the packed mip tail.
  *
@@ -185,6 +197,16 @@ u32 GetTiledAddressUpperBound3D(u32 right, u32 bottom, u32 back, u32 pitch, u32 
                                 u32 bytes_per_block_log2);
 
 /**
+ * Returns the sign that a component before the swizzle is read with. In some formats a component
+ * takes the sign field of another one.
+ *
+ * @param fetch Fetch constant of the texture.
+ * @param component Component from 0 to 3 for X to W.
+ * @return Sign of the component. A floating point format ignores it.
+ */
+xenos::TextureSign GetComponentSign(const xenos::TextureFetch& fetch, u32 component);
+
+/**
  * Packs the TextureSign of each component after the swizzle. Constant 0 and 1 count as unsigned
  * unless every other component is signed.
  *
@@ -227,18 +249,34 @@ void GetClampModesForDimension(const xenos::TextureFetch& fetch, xenos::ClampMod
 namespace rex::xenos {
 
 /**
- * Maps a resampling or gamma control variant to its base format.
+ * Maps k_8_A and k_8_B to k_8 and k_8_8_8_8_A to k_8_8_8_8, which they alias in fetches,
+ * resolves and memexports.
+ *
+ * @return The aliased format, or texture_format when it is not an alias.
+ */
+constexpr xenos::TextureFormat GetAliasBaseFormat(xenos::TextureFormat texture_format) {
+  switch (texture_format) {
+    case xenos::TextureFormat::k_8_A:
+    case xenos::TextureFormat::k_8_B:
+      return xenos::TextureFormat::k_8;
+    case xenos::TextureFormat::k_8_8_8_8_A:
+      return xenos::TextureFormat::k_8_8_8_8;
+    default:
+      return texture_format;
+  }
+}
+
+/**
+ * Maps an alias, resampling or gamma control variant to its base format.
  *
  * @return The base format, or texture_format when it has no base variant.
  */
 inline xenos::TextureFormat GetBaseFormat(xenos::TextureFormat texture_format) {
   switch (texture_format) {
-    case xenos::TextureFormat::k_16_EXPAND:
-      return xenos::TextureFormat::k_16_FLOAT;
-    case xenos::TextureFormat::k_16_16_EXPAND:
-      return xenos::TextureFormat::k_16_16_FLOAT;
-    case xenos::TextureFormat::k_16_16_16_16_EXPAND:
-      return xenos::TextureFormat::k_16_16_16_16_FLOAT;
+    case xenos::TextureFormat::k_8_A:
+    case xenos::TextureFormat::k_8_B:
+    case xenos::TextureFormat::k_8_8_8_8_A:
+      return GetAliasBaseFormat(texture_format);
     case xenos::TextureFormat::k_8_8_8_8_AS_16_16_16_16:
       return xenos::TextureFormat::k_8_8_8_8;
     case xenos::TextureFormat::k_DXT1_AS_16_16_16_16:
@@ -331,7 +369,7 @@ struct FormatInfo {
   u32 block_width;
   u32 block_height;
   u32 bits_per_pixel;
-  u8 component_bits[4]; /**< Width of each fixed-point component, 0 if not fixed-point. */
+  u8 component_bits[4]; /**< Width of each fixed-point component, 0 if not stored. */
   bool fixed;           /**< Whether the components are fixed-point. */
 
   u32 GetBytesPerBlock() const { return block_width * block_height * bits_per_pixel / 8; }

@@ -81,6 +81,13 @@ Pull requests target the `development` branch of rexglue/rexglue-sdk and merge i
 
 An interface is an abstract class declared with `REX_DECLARE_INTERFACE(Name, version)` that an [SDK module](reference/glossary.md#sdk-module) serves to other modules (see [Declaring an Interface](app/modules.md#declaring-an-interface)). When you change a function of an interface, the order of its functions or a type passed through it, raise the version number in the same commit. Never lower or reuse a number. The SDK serves only the newest version. A program built against the old version stops at startup with a message that gives both versions (see [Finding an Interface](app/modules.md#finding-an-interface)). A reviewer checks the interface headers of every pull request for such a change.
 
+## Adding a Unit Test
+
+The unit tests are the files under `tests/unit` whose names end in `_test.cpp`. The build finds them by name, and a new file needs no entry in a CMake file. Two folders hold tests that need more than the common build:
+
+- `tests/unit/gpu/d3d12` holds the tests that use Direct3D 12. They build only where the Direct3D 12 driver builds.
+- `tests/unit/kernel/cross_module` holds the tests of the `cross_module_tests` program, which links the kernel module as a program does. Add a new file to its list in `tests/unit/CMakeLists.txt`.
+
 ## Benchmarks
 
 Run tests and benchmarks with a native SDK build on a supported platform. Wine and Proton change behavior and performance. Maintainers decline results taken under either, and compatibility fixes for Wine or Proton are out of scope.
@@ -123,6 +130,17 @@ The command processor of the Xenos graphics drivers is complex and costly to mai
 
 For a rendering optimization for one title, start with the [Xenos Helpers](devices/graphics.md#xenos-helpers) and the [API reference](reference/api.md). Use [function hooks and detours](codegen/hooks.md) to replace the rendering functions of the game with a renderer written for that title. That work stays in the project of the title and needs no change to the command processor.
 
+### Shaders of the Drivers
+
+The build compiles the shaders of the Xenos graphics drivers from their sources in `src/gpu/xenos/shaders` and `src/gpu/xenos/host/shaders`. The compiled headers are in `generated` in the build folder and are not checked in.
+
+- Each shader has one `.hlsl` file. The build compiles it as HLSL for Direct3D 12 and as GLSL for Vulkan. Shaders share code through `.hlsli` files.
+- `hlsl_glsl.hlsli` defines macros for the types and functions that the two languages name differently. Put other code for one language inside `#ifdef XESL_LANGUAGE_GLSL`, which is defined for Vulkan only.
+- The first lines of a file from another project give the project, the path of the original file and its copyright.
+- The name of a file ends with its stage, for example `resolve_downscale.cs.hlsl`. The stages are `vs`, `hs`, `ps` and `cs`.
+- To add a shader, add its file and a line to a list in `src/gpu/xenos/CMakeLists.txt`. The lists are `REXGPU_XENOS_SHADERS` for both drivers, `REXGPU_XENOS_D3D12_SHADERS` and `REXGPU_XENOS_VULKAN_SHADERS`. The line gives the file without its extension and the name of the array in the header, for example `shaders/resolve_downscale.cs=kResolveDownscaleCS`.
+- After a change to a shader or an `.hlsli` file, the next build compiles the shaders that use it. A shader with an error fails the build and prints the file and the line.
+
 ## Pull Request Checks
 
 A maintainer starts the pull request checks by hand, in one of two ways:
@@ -140,4 +158,5 @@ The checks need no secrets and run for pull requests from forks.
 To run the clang-tidy check yourself:
 
 1. Configure the build folder with `-DREXGLUE_VERIFY_HEADERS=ON`. The option creates the targets that compile each public header alone.
-2. Run `python tools/lint.py <build dir> --since development` to check the files your branch changes, or `python tools/lint.py <build dir> --all` to check the whole tree.
+2. Build the SDK once. The check needs the headers of the compiled shaders.
+3. Run `python tools/lint.py <build dir> --since development` to check the files your branch changes, or `python tools/lint.py <build dir> --all` to check the whole tree.

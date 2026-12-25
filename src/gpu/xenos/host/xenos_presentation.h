@@ -62,9 +62,17 @@ class REX_GPU_XENOS_API XenosPresentation final : public IPresentationHost, publ
   /**
    * Connects the presenter to the window once.
    *
-   * @return True when the presenter can paint.
+   * @return True when the presenter can paint, false while the window has no surface.
    */
   bool ConnectToWindow();
+
+  /**
+   * Replaces the window. The presenter disconnects from the old window, and the next
+   * ConnectToWindow connects it to the new one.
+   *
+   * @param window The new window, of type kNone while the window has no surface.
+   */
+  void SetWindow(const NativeWindow& window);
 
   /**
    * Uploads the overlay textures and keeps the frame for the next paint.

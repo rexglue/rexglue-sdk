@@ -40,6 +40,8 @@ class AchievementIconCache {
   std::unique_ptr<ImTextureData> LoadTexture(u32 image_id);
 
   IAchievementRegistry* achievements_ = nullptr;
+  /** The context that holds the textures, null before the first one. */
+  ImGuiContext* context_ = nullptr;
   std::unordered_map<std::string, std::unique_ptr<ImTextureData>> cache_;
 };
 

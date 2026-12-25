@@ -11,3 +11,6 @@
 REX_VK_FUNCTION(vkCreateDebugUtilsMessengerEXT)
 REX_VK_FUNCTION(vkDestroyDebugUtilsMessengerEXT)
 REX_VK_FUNCTION(vkSetDebugUtilsObjectNameEXT)
+REX_VK_FUNCTION(vkCmdBeginDebugUtilsLabelEXT)
+REX_VK_FUNCTION(vkCmdEndDebugUtilsLabelEXT)
+REX_VK_FUNCTION(vkCmdInsertDebugUtilsLabelEXT)

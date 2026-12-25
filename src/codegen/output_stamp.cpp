@@ -75,12 +75,12 @@ std::string ComputeInputFingerprint(std::span<const std::filesystem::path> input
       digest = rex::HashFile(path);
       if (digest.empty()) {
         // A constant would report a locked input as unchanged and skip the module forever.
-        REXCG_WARN("Could not read {} for fingerprinting", path.string());
+        REXCG_WARN("Could not read {} for fingerprinting", PathToGenericUTF8(path));
         digest = std::format("<unreadable:{}:{}>", std::filesystem::file_size(path, ec),
                              std::filesystem::last_write_time(path, ec).time_since_epoch().count());
       }
     }
-    accumulator += std::format("file={} {}\n", path.filename().string(), digest);
+    accumulator += std::format("file={} {}\n", rex::string::PathToUTF8(path.filename()), digest);
   }
 
   return rex::HashBytes(accumulator);
@@ -89,7 +89,7 @@ std::string ComputeInputFingerprint(std::span<const std::filesystem::path> input
 namespace {
 
 std::string EscapeDepfilePath(const std::filesystem::path& path) {
-  std::string source = std::filesystem::absolute(path).generic_string();
+  std::string source = PathToGenericUTF8(std::filesystem::absolute(path));
   std::string escaped;
   escaped.reserve(source.size() + 8);
   for (char c : source) {

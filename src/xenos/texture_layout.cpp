@@ -17,6 +17,8 @@
 #include <rex/math.h>
 #include <rex/bit.h>
 
+#include "xenos/shader/texture_format_row.h"
+
 namespace rex::xenos {
 
 void GetSubresourcesFromFetchConstant(const xenos::TextureFetch& fetch, u32* width_minus_1_out,
@@ -28,9 +30,6 @@ void GetSubresourcesFromFetchConstant(const xenos::TextureFetch& fetch, u32* wid
   u32 depth_or_array_size_minus_1 = 0;
   switch (fetch.dimension) {
     case xenos::DataDimension::k1D:
-      REX_ASSERT(!fetch.stacked);
-      REX_ASSERT(!fetch.tiled);
-      REX_ASSERT(!fetch.packed_mips);
       width_minus_1 = fetch.size_1d.width;
       break;
     case xenos::DataDimension::k2DOrStacked:
@@ -39,14 +38,11 @@ void GetSubresourcesFromFetchConstant(const xenos::TextureFetch& fetch, u32* wid
       depth_or_array_size_minus_1 = fetch.stacked ? fetch.size_2d.stack_depth : 0;
       break;
     case xenos::DataDimension::k3D:
-      REX_ASSERT(!fetch.stacked);
       width_minus_1 = fetch.size_3d.width;
       height_minus_1 = fetch.size_3d.height;
       depth_or_array_size_minus_1 = fetch.size_3d.depth;
       break;
     case xenos::DataDimension::kCube:
-      REX_ASSERT(!fetch.stacked);
-      REX_ASSERT(fetch.size_2d.stack_depth == 5);
       width_minus_1 = fetch.size_2d.width;
       height_minus_1 = fetch.size_2d.height;
       depth_or_array_size_minus_1 = 5;
@@ -70,6 +66,12 @@ void GetSubresourcesFromFetchConstant(const xenos::TextureFetch& fetch, u32* wid
 
   u32 base_page = fetch.base_address & 0x1FFFF;
   u32 mip_page = fetch.mip_address & 0x1FFFF;
+
+  // A packed level 0 holds the whole tail at the base address, whatever mip_address says.
+  if (base_page != 0 && fetch.packed_mips && fetch.dimension != xenos::DataDimension::k1D &&
+      GetPackedMipLevel(width_minus_1 + 1, height_minus_1 + 1) == 0) {
+    mip_page = base_page;
+  }
 
   u32 mip_min_level, mip_max_level;
   // Shader fetches may override mip_filter, so kBaseMap does not limit mip_max_level.
@@ -112,6 +114,8 @@ bool GetPackedMipOffset(u32 width, u32 height, u32 depth, xenos::TextureFormat f
 
   u32 log2_width = rex::log2_ceil(width);
   u32 log2_height = rex::log2_ceil(height);
+  // The GPU reads the tail of a 2x1 texture along X, unlike other wide ones.
+  bool is_wide = log2_width > std::max(log2_height, u32(1));
   u32 log2_size = std::min(log2_width, log2_height);
   if (log2_size > 4 + mip) {
     x_blocks = 0;
@@ -123,7 +127,7 @@ bool GetPackedMipOffset(u32 width, u32 height, u32 depth, xenos::TextureFormat f
   u32 packed_mip = mip - packed_mip_base;
 
   if (packed_mip < 3) {
-    if (log2_width > log2_height) {
+    if (is_wide) {
       x_blocks = 0;
       y_blocks = 16 >> packed_mip;
     } else {
@@ -133,7 +137,7 @@ bool GetPackedMipOffset(u32 width, u32 height, u32 depth, xenos::TextureFormat f
     z_blocks = 0;
   } else {
     u32 offset;
-    if (log2_width > log2_height) {
+    if (is_wide) {
       offset = (1 << (log2_width - packed_mip_base)) >> (packed_mip - 2);
       x_blocks = offset;
       y_blocks = 0;
@@ -236,9 +240,12 @@ GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
     GuestTextureLayout::Level& level_layout = is_base ? layout.base : layout.mips[level];
 
     // Mip strides use power of 2 sizes aligned to 32x32x4 blocks, linear rows align to 256 bytes.
+    // The tail of a texture packed from level 0 is at the base address with the base strides, also
+    // when the fetch skips level 0.
+    bool base_strides = is_base || layout.packed_level == 0;
     u32 row_pitch_texels_unaligned;
     u32 z_layer_stride_texel_rows_unaligned;
-    if (is_base) {
+    if (base_strides) {
       row_pitch_texels_unaligned = base_pitch_texels_div_32 << 5;
       z_layer_stride_texel_rows_unaligned = height_texels;
     } else {
@@ -252,9 +259,12 @@ GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
                              format_info->block_width,
                          xenos::kTextureTileWidthHeight);
     level_layout.row_pitch_bytes = row_pitch_blocks_tile_aligned * bytes_per_block;
-    if (!is_tiled && !is_base) {
+    if (!is_tiled && !base_strides) {
       level_layout.row_pitch_bytes =
           rex::RoundUpPow2(level_layout.row_pitch_bytes, xenos::kTextureLinearRowAlignmentBytes);
+    }
+    if (!is_tiled && IsInterlacedFormat(format)) {
+      level_layout.row_pitch_bytes *= 2;
     }
     level_layout.z_layer_stride_block_rows =
         dimension != xenos::DataDimension::k1D
@@ -426,7 +436,33 @@ u32 GetTiledAddressUpperBound3D(u32 right, u32 bottom, u32 back, u32 pitch, u32 
   return upper_bound;
 }
 
+/** The console reads the components of these formats as they are with any sign. */
+static bool AreSignsIgnored(TextureFormat format) {
+  switch (format) {
+    case TextureFormat::k_24_8_FLOAT:
+    case TextureFormat::k_16_FLOAT:
+    case TextureFormat::k_16_16_FLOAT:
+    case TextureFormat::k_16_16_16_16_FLOAT:
+    case TextureFormat::k_32_FLOAT:
+    case TextureFormat::k_32_32_FLOAT:
+    case TextureFormat::k_32_32_32_32_FLOAT:
+    case TextureFormat::k_32_32_32_FLOAT:
+      return true;
+    default:
+      return false;
+  }
+}
+
+xenos::TextureSign GetComponentSign(const xenos::TextureFetch& fetch, u32 component) {
+  const u32 field =
+      gpu::fetch::kTextureFormatRows[std::to_underlying(fetch.format)].sign_components[component];
+  return static_cast<xenos::TextureSign>((fetch.dword_0 >> (2 + field * 2)) & 0b11);
+}
+
 u8 SwizzleSigns(const xenos::TextureFetch& fetch) {
+  if (AreSignsIgnored(fetch.format)) {
+    return std::to_underlying(xenos::TextureSign::kUnsigned) * 0b01010101;
+  }
   u8 signs = 0;
   bool any_not_signed = false, any_signed = false;
   u8 constant_mask = 0b00000000;
@@ -435,8 +471,7 @@ u8 SwizzleSigns(const xenos::TextureFetch& fetch) {
     if (swizzle & 0b100) {
       constant_mask |= static_cast<u8>(1) << (i * 2);
     } else {
-      xenos::TextureSign sign =
-          static_cast<xenos::TextureSign>((fetch.dword_0 >> (2 + swizzle * 2)) & 0b11);
+      const xenos::TextureSign sign = GetComponentSign(fetch, swizzle);
       signs |= static_cast<u8>(sign) << (i * 2);
       if (sign == xenos::TextureSign::kSigned) {
         any_signed = true;
@@ -471,12 +506,12 @@ void GetClampModesForDimension(const xenos::TextureFetch& fetch, xenos::ClampMod
       clamp_z_out = fetch.clamp_z;
       [[fallthrough]];
     case xenos::DataDimension::k2DOrStacked:
+    case xenos::DataDimension::kCube:
+      // Cube maps are filtered within a face, and the clamp mode of the faces has no effect.
       clamp_y_out = fetch.clamp_y;
       [[fallthrough]];
     case xenos::DataDimension::k1D:
       clamp_x_out = fetch.clamp_x;
-      break;
-    default:
       break;
   }
 }

@@ -47,6 +47,7 @@ target_sources(
           utf8.cpp
           utility.cpp
           virtual_key.cpp
+          zstd.cpp
           ${PROJECT_BINARY_DIR}/generated/base/build_stamp.cpp
 )
 
@@ -66,6 +67,9 @@ rex_target_headers(
 )
 rexglue_link_host_allocator(rexbase)
 set_target_properties(rexbase PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+if (UNIX AND NOT APPLE)
+  target_link_options(rexbase PRIVATE "LINKER:--exclude-libs,ALL")
+endif ()
 target_compile_definitions(rexbase PRIVATE REX_BUILDING_BASE)
 target_compile_definitions(
   rexbase PUBLIC REX_PHYSICAL_OFFSET_IN_CODE=${REX_PHYSICAL_OFFSET_IN_CODE_VALUE}
@@ -114,7 +118,6 @@ elseif (UNIX)
             dynlib_posix.cpp
             crash_posix.cpp
             exception_handler_posix.cpp
-            fiber_posix.cpp
             instance_lock_posix.cpp
             log_sink_posix.cpp
             mapped_memory_posix.cpp
@@ -129,6 +132,15 @@ elseif (UNIX)
             threading_posix.cpp
             utf8_posix.cpp
   )
+  # Bionic lacks getcontext and swapcontext. Android fibers use their own switch routine.
+  if (ANDROID)
+    enable_language(ASM)
+    target_sources(
+      rexbase PRIVATE fiber_android.cpp fiber_switch_arm64.S platform/document_android.cpp
+    )
+  else ()
+    target_sources(rexbase PRIVATE fiber_posix.cpp)
+  endif ()
   if (APPLE)
     target_sources(rexbase PRIVATE platform/locale_mac.cpp)
     target_link_libraries(rexbase PRIVATE "-framework CoreFoundation")
@@ -159,6 +171,13 @@ set_source_files_properties(${REXGLUE_IMGUI_SOURCES} PROPERTIES COMPILE_OPTIONS 
 target_compile_definitions(rexbase PUBLIC "IMGUI_USER_CONFIG=\"rex/ui/imgui_config.h\"")
 target_include_directories(rexbase PUBLIC $<BUILD_INTERFACE:${REXGLUE_IMGUI_DIR}>)
 target_include_directories(rexbase SYSTEM PRIVATE ${REXGLUE_ROOT}/thirdparty/stb)
+target_sources(rexbase PRIVATE $<TARGET_OBJECTS:zstd-decompress>)
+target_include_directories(
+  rexbase SYSTEM PRIVATE $<TARGET_PROPERTY:zstd-decompress,INTERFACE_INCLUDE_DIRECTORIES>
+)
+target_compile_definitions(
+  rexbase PRIVATE $<TARGET_PROPERTY:zstd-decompress,INTERFACE_COMPILE_DEFINITIONS>
+)
 
 target_include_directories(
   rexbase PRIVATE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/thirdparty
@@ -166,6 +185,8 @@ target_include_directories(
 
 if (APPLE)
   target_link_libraries(rexbase PRIVATE pthread)
+elseif (ANDROID)
+  target_link_libraries(rexbase PRIVATE dl log android)
 elseif (UNIX)
   target_link_libraries(rexbase PRIVATE pthread rt dl)
 endif ()

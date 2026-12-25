@@ -101,6 +101,9 @@ bool IsPackagedApp() {
   }
 #if defined(__APPLE__)
   return IsMacAppBundle();
+#elif defined(__ANDROID__)
+  // Every Android app process is started by the zygote from app_process.
+  return GetExecutablePath().filename().string().starts_with("app_process");
 #else
   return false;
 #endif

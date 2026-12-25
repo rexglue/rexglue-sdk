@@ -185,6 +185,16 @@ f32 PWLGammaToLinear(f32 gamma);
 f32 LinearToPWLGamma(f32 linear);
 
 /**
+ * Converts an 8 bit piecewise linear gamma value to linear like PWLGammaToLinear, raised by 1/8 of
+ * a 10 bit linear step so LinearToPWLGamma still encodes it back to the same value after storage
+ * with less precision than float32, such as UNORM16.
+ *
+ * @param gamma Gamma value in bits 0:7.
+ * @return Value from 0 to 1 on the linear scale.
+ */
+f32 PWLGammaByteToRoundTripLinear(u32 gamma);
+
+/**
  * Converts a Xenos 7e3 color value to an IEEE 754 32 bit number without clamping.
  *
  * @param f10 Value in bits 0:9.
@@ -195,10 +205,11 @@ f32 Float7e3To32(u32 f10);
  * Converts an IEEE 754 32 bit number to Xenos 20e4 depth.
  *
  * @param value Value to convert. Values not above 0 become 0.
- * @param round_to_nearest_even Round to the nearest even value instead of toward 0.
+ * @param round_half_up Round to the nearest value with ties up, as the GPU does, instead of toward
+ * 0.
  * @return 20e4 value in bits 0:23.
  */
-u32 Float32To20e4(f32 value, bool round_to_nearest_even);
+u32 Float32To20e4(f32 value, bool round_half_up);
 
 /**
  * Converts Xenos 20e4 depth to an IEEE 754 32 bit number without clamping.
@@ -230,13 +241,13 @@ enum class TextureFormat : u32 {
   k_6_5_5 = 5,
   k_8_8_8_8 = 6,
   k_2_10_10_10 = 7,
-  k_8_A = 8, /**< Sampled as k_8, may hold alpha in resolves. */
-  k_8_B = 9, /**< Sampled as k_8, may hold blue in resolves. */
+  k_8_A = 8, /**< Alias of k_8. */
+  k_8_B = 9, /**< Alias of k_8. */
   k_8_8 = 10,
   k_Cr_Y1_Cb_Y0_REP = 11, /**< Packed unorm YCbCr, Cr Y1 Cb Y0 order. */
   k_Y1_Cr_Y0_Cb_REP = 12, /**< Packed unorm YCbCr, Y1 Cr Y0 Cb order. */
   k_16_16_EDRAM = 13,
-  k_8_8_8_8_A = 14, /**< Resolved and memexported as k_8_8_8_8. */
+  k_8_8_8_8_A = 14, /**< Alias of k_8_8_8_8. */
   k_4_4_4_4 = 15,
   k_10_11_11 = 16,
   k_11_11_10 = 17,
@@ -370,6 +381,75 @@ enum class VertexFormat : u32 {
   k_32_32_32_32_FLOAT = 38,
   k_32_32_32_FLOAT = 57,
 };
+
+/** Returns the format that a fetch reads a format number as. Every number without a name has one.
+ */
+constexpr VertexFormat GetVertexFormatReadAs(VertexFormat format) {
+  switch (static_cast<u32>(format)) {
+    case 0:
+    case 2:
+    case 4:
+    case 8:
+    case 9:
+    case 10:
+    case 11:
+    case 12:
+    case 13:
+    case 14:
+    case 15:
+      return VertexFormat::k_8_8_8_8;
+    case 1:
+    case 3:
+    case 5:
+      return VertexFormat::k_2_10_10_10;
+    case 18:
+    case 20:
+    case 22:
+      return VertexFormat::k_10_11_11;
+    case 19:
+    case 21:
+    case 23:
+      return VertexFormat::k_11_11_10;
+    case 24:
+    case 27:
+      return VertexFormat::k_16_16;
+    case 28:
+    case 29:
+    case 30:
+    case 40:
+      return VertexFormat::k_16_16_FLOAT;
+    case 39:
+    case 44:
+    case 45:
+    case 47:
+      return VertexFormat::k_32_FLOAT;
+    case 41:
+    case 42:
+      return VertexFormat::k_32;
+    case 43:
+      return VertexFormat::k_32_32_32_32;
+    case 46:
+    case 51:
+    case 54:
+    case 59:
+    case 62:
+      return VertexFormat::k_32_32_32_32_FLOAT;
+    case 48:
+    case 49:
+    case 50:
+    case 52:
+    case 53:
+    case 55:
+    case 56:
+    case 58:
+    case 60:
+    case 61:
+    case 63:
+      return VertexFormat::k_32_32_32_FLOAT;
+    default:
+      return format;
+  }
+}
 
 /**
  * @return 1 to 4, or 0 for an unknown format.
@@ -549,15 +629,13 @@ inline f32 HalfToFloat(u16 value, bool preserve_denormal = false) {
   u32 mantissa = value & 0x3FFu;
   u32 exponent = (value >> 10u) & 0x1Fu;
   if (!exponent) {
-    if (!preserve_denormal) {
+    if (!mantissa || !preserve_denormal) {
       mantissa = 0;
-    } else if (mantissa) {
+      exponent = static_cast<u32>(-112);
+    } else {
       u32 mantissa_lzcnt = static_cast<u32>(std::countl_zero(mantissa)) - (32u - 11u);
       exponent = static_cast<u32>(1 - static_cast<i32>(mantissa_lzcnt));
       mantissa = (mantissa << mantissa_lzcnt) & 0x3FFu;
-    }
-    if (!mantissa) {
-      exponent = static_cast<u32>(-112);
     }
   }
   u32 result =

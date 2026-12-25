@@ -65,7 +65,7 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
   void Shutdown() override;
   /**
    * Builds the provider, the presenter and the drawer for the window. A driver without a window
-   * creates its provider at AttachTitle.
+   * creates its provider at AttachTitle. A later call replaces the window the presenter paints to.
    *
    * @return Ok, or the failure of the provider or presenter.
    */

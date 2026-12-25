@@ -24,14 +24,17 @@
 #include <rex/utility.h>
 #include <rex/xenos/texture.h>
 #include <rex/xenos/register.h>
+#include "gpu/xenos/pipeline/texture/host_extent.h"
 #include "gpu/xenos/shared_memory.h"
 #include "gpu/xenos/xenos_settings.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/hash.h>
+#include <rex/logging/log_category.h>
 #include <rex/platform/lock_order.h>
 #include <rex/types.h>
 #include "gpu/xenos/xenos_export.h"
+#include "xenos/shader/translator.h"
 
 namespace rex::gpu {
 
@@ -104,7 +107,37 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     texture_bindings_in_sync_ &= ~mask;
   }
 
-  virtual void RequestTextures(u32 used_texture_mask);
+  /**
+   * Updates the bindings of the fetch constants a draw uses.
+   *
+   * @param used_texture_mask Mask of the used texture fetch constants.
+   * @param forced_filtering_texture_mask Mask of the fetch constants that a texture fetch of a used
+   *     shader filters even where the constant has point filters. Integer fetches of signed
+   *     components read the two's complement code through the unsigned texture only where they do
+   *     not filter.
+   */
+  virtual void RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask = 0);
+
+  /**
+   * Logs textures that a shader of the draw fetches with instructions of another dimension than the
+   * one of the fetch constant, once for each pair of dimensions. The host texture is the one of the
+   * instruction, and the console takes the dimension of the fetch constant.
+   *
+   * @param used_texture_mask The used_texture_mask of the latest RequestTextures call.
+   * @param masks_by_dimension Shader::GetTextureMasksByDimension of the shader.
+   */
+  void LogDimensionMismatches(u32 used_texture_mask, const std::array<u32, 4>& masks_by_dimension) {
+    u32 mismatched = 0;
+    u32 bound = 0;
+    for (size_t i = 0; i < masks_by_dimension.size(); ++i) {
+      mismatched |= masks_by_dimension[i] & ~texture_bindings_by_dimension_[i];
+      bound |= texture_bindings_by_dimension_[i];
+    }
+    mismatched &= bound & used_texture_mask;
+    if (mismatched) [[unlikely]] {
+      WriteDimensionMismatches(mismatched, masks_by_dimension);
+    }
+  }
 
   // Active textures are those of the latest RequestTextures call.
 
@@ -116,9 +149,9 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
     return binding ? binding->swizzled_signs : kSwizzledSignsUnsigned;
   }
-  u32 GetActiveIntegerScaleBits(u32 fetch_constant_index) const {
+  u32 GetActiveTextureConversionBits(u32 fetch_constant_index) const {
     const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
-    return binding ? binding->integer_scale_bits : 0;
+    return binding ? binding->conversion_bits : 0;
   }
   bool IsActiveTextureResolutionScaled(u32 fetch_constant_index) const {
     const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
@@ -152,7 +185,9 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
     u32 scaled_resolve : 1;
     u32 is_valid : 1;
-    u32 padding : 30;
+    /** Components converted from gamma to linear when loading. */
+    u32 linear_components : 4;
+    u32 padding : 26;
 
     TextureKey() { Invalidate(); }
     void Invalidate() {
@@ -188,6 +223,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     TextureCache& GetTextureCache() const { return texture_cache_; }
 
     const TextureKey& GetKey() const { return key_; }
+    /** Unique within the cache for its lifetime, never 0. */
+    u64 GetUid() const { return uid_; }
 
     const xenos::GuestTextureLayout& GetGuestLayout() const { return guest_layout_; }
     u32 GetGuestBaseSize() const { return GetGuestLayout().base.level_data_extent_bytes; }
@@ -231,6 +268,7 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     TextureCache& texture_cache_;
 
     TextureKey key_;
+    u64 uid_;
 
     xenos::GuestTextureLayout guest_layout_;
 
@@ -285,54 +323,114 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
     u32 host_pitch;
     u32 height_texels;
+    u32 conversion; /**< LoadShaderInfo::conversion, for the shaders that have one. */
   };
 
   static constexpr u32 kLoadGuestXThreadsPerGroupLog2 = 2;
   static constexpr u32 kLoadGuestYBlocksPerGroupLog2 = 5;
 
+ public:
+  /** Public so the host format tables can live in headers. */
   enum LoadShaderIndex : u8 {
-    kLoadShaderIndex8bpb,
-    kLoadShaderIndex16bpb,
     kLoadShaderIndex32bpb,
     kLoadShaderIndex64bpb,
     kLoadShaderIndex128bpb,
-    kLoadShaderIndexR5G5B5A1ToB5G5R5A1,
-    kLoadShaderIndexR5G6B5ToB5G6R5,
-    kLoadShaderIndexR5G6B5ToRGBA8,
-    kLoadShaderIndexR5G5B6ToB5G6R5WithRBGASwizzle,
-    kLoadShaderIndexRGBA4ToBGRA4,
-    kLoadShaderIndexRGBA4ToARGB4,
-    kLoadShaderIndexRGBA4ToRGBA8,
+    kLoadShaderIndex32As8,  /**< The 32bpb shader, for blocks of 4 host texels. */
+    kLoadShaderIndex32As88, /**< The 32bpb shader, for blocks of 2 host texels. */
     kLoadShaderIndexGBGR8ToGRGB8,
     kLoadShaderIndexGBGR8ToRGB8,
     kLoadShaderIndexBGRG8ToRGBG8,
     kLoadShaderIndexBGRG8ToRGB8,
-    kLoadShaderIndexR10G11B11ToRGBA16,
-    kLoadShaderIndexR10G11B11ToRGBA16SNorm,
-    kLoadShaderIndexR11G11B10ToRGBA16,
-    kLoadShaderIndexR11G11B10ToRGBA16SNorm,
+    kLoadShaderIndexDepthFloat,
+    kLoadShaderIndex1bppToR8,
+    kLoadShaderIndex1bppReversedToR8,
+    kLoadShaderIndex8bpb,
+    kLoadShaderIndex16bpb,
+    // texture_load_convert, which can also convert the gamma components of
+    // TextureKey::linear_components to linear.
+    kLoadShaderIndexR8Gamma,
+    kLoadShaderIndexRG8Gamma,
+    kLoadShaderIndexR5G5B5A1ToB5G5R5A1,
+    kLoadShaderIndexR5G6B5ToB5G6R5,
+    kLoadShaderIndexR5G5B6ToB5G6R5WithRBGASwizzle,
+    kLoadShaderIndexRGBA4ToBGRA4,
+    kLoadShaderIndexRGBA4ToARGB4,
+    kLoadShaderIndexR5G5B5A1ToRGBA8,
+    kLoadShaderIndexR5G6B5ToRGBA8,
+    kLoadShaderIndexR5G5B6ToRGBA8,
+    kLoadShaderIndexRGBA4ToRGBA8,
+    kLoadShaderIndexRGBA8Gamma,
+    kLoadShaderIndexRGB10A2Gamma,
+    kLoadShaderIndexR16Gamma,
+    kLoadShaderIndexRG16Gamma,
+    kLoadShaderIndexRGBA16Gamma,
+    kLoadShaderIndexR16Mpeg,
+    kLoadShaderIndexRG16Mpeg,
+    kLoadShaderIndexR16Float,
+    kLoadShaderIndexRG16Float,
+    kLoadShaderIndexRGBA16Float,
+    kLoadShaderIndexR16Expand,
+    kLoadShaderIndexRG16Expand,
+    kLoadShaderIndexRGBA16Expand,
     kLoadShaderIndexR16UNormToFloat,
     kLoadShaderIndexR16SNormToFloat,
     kLoadShaderIndexRG16UNormToFloat,
     kLoadShaderIndexRG16SNormToFloat,
     kLoadShaderIndexRGBA16UNormToFloat,
     kLoadShaderIndexRGBA16SNormToFloat,
+    // texture_load_packed, the first ones with gamma conversion too.
+    kLoadShaderIndexR10G11B11ToRGBA16,
+    kLoadShaderIndexR11G11B10ToRGBA16,
+    kLoadShaderIndexRGBA8AsRGBA16,
+    kLoadShaderIndexRGB10A2AsRGBA16,
+    kLoadShaderIndexR10G11B11AsRGBA16,
+    kLoadShaderIndexR11G11B10AsRGBA16,
+    kLoadShaderIndexR10G11B11ToRGBA16SNorm,
+    kLoadShaderIndexR11G11B10ToRGBA16SNorm,
+    kLoadShaderIndexR5G5B5A1ToRGBA16SNorm,
+    kLoadShaderIndexR5G6B5ToRGBA16SNorm,
+    kLoadShaderIndexR5G5B6ToRGBA16SNormWithRBGASwizzle,
+    kLoadShaderIndexRGBA4ToRGBA16SNorm,
+    kLoadShaderIndexRGB10A2ToRGBA16SNorm,
+    // texture_load_32_float, with gamma conversion for those that are not signed.
+    kLoadShaderIndexDepthSNorm,
+    kLoadShaderIndexDepthUnorm,
+    kLoadShaderIndexR32UNormToFloat,
+    kLoadShaderIndexR32SNormToFloat,
+    kLoadShaderIndexRG32UNormToFloat,
+    kLoadShaderIndexRG32SNormToFloat,
+    kLoadShaderIndexRGBA32UNormToFloat,
+    kLoadShaderIndexRGBA32SNormToFloat,
+    kLoadShaderIndexRGB32FloatToRGBA32Float,
+    kLoadShaderIndexR32FloatGamma,
+    kLoadShaderIndexRG32FloatGamma,
+    kLoadShaderIndexRGBA32FloatGamma,
+    // texture_load_blocks, with gamma conversion for those that are not signed. 8 bits per
+    // component are the same for signed components.
     kLoadShaderIndexDXT1ToRGBA8,
     kLoadShaderIndexDXT3ToRGBA8,
     kLoadShaderIndexDXT5ToRGBA8,
-    kLoadShaderIndexDXNToRG8,
-    kLoadShaderIndexDXT3A,
-    kLoadShaderIndexDXT3AAs1111ToBGRA4,
-    kLoadShaderIndexDXT3AAs1111ToARGB4,
+    kLoadShaderIndexDXT3AAs1111ToRGBA8,
+    kLoadShaderIndexDXT3AToR8,
     kLoadShaderIndexDXT5AToR8,
-    kLoadShaderIndexCTX1,
-    kLoadShaderIndexDepthUnorm,
-    kLoadShaderIndexDepthFloat,
+    kLoadShaderIndexDXNToRG8,
+    kLoadShaderIndexCTX1ToRG8,
+    kLoadShaderIndexDXT1AsRGBA16,
+    kLoadShaderIndexDXT3AsRGBA16,
+    kLoadShaderIndexDXT5AsRGBA16,
+    kLoadShaderIndexDXT3AToR16,
+    kLoadShaderIndexDXT5AToR16,
+    kLoadShaderIndexDXT5AToR16SNorm,
+    kLoadShaderIndexDXNToRG16,
+    kLoadShaderIndexDXNToRG16SNorm,
+    kLoadShaderIndexCTX1ToRG16,
+    kLoadShaderIndexCTX1ToRG16SNorm,
 
     kLoadShaderCount,
     kLoadShaderIndexUnknown = kLoadShaderCount,
   };
 
+ protected:
   struct LoadShaderInfo {
     u32 source_bpe_log2; /**< Log2 of the element size in bytes of the source (guest) binding. */
     u32 dest_bpe_log2; /**< Log2 of the element size in bytes of the destination (host) binding. */
@@ -343,6 +441,10 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     u32 bytes_per_host_block;
     /** Log2 of the guest resolution scaled blocks along X loaded per thread. */
     u32 guest_x_blocks_per_thread_log2;
+    /** For LoadConstants::conversion, see the shader sources. */
+    u32 conversion = 0;
+    /** The shader takes the buffers as byte address buffers, not as typed ones, in Direct3D. */
+    bool raw_buffers = false;
 
     u32 GetGuestXBlocksPerGroupLog2() const {
       return kLoadGuestXThreadsPerGroupLog2 + guest_x_blocks_per_thread_log2;
@@ -354,9 +456,11 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
   struct TextureBinding {
     TextureKey key;
-    /** Packed integer num_format scale, 5 bits per component (see GetIntegerScaleBits). */
-    u32 integer_scale_bits;
+    /** GetTextureConversionBits. */
+    u32 conversion_bits;
     u32 host_swizzle;
+    /** Differs from host_swizzle for keys with linear_components. */
+    u32 host_swizzle_signed;
     /** Packed TextureSign values, 2 bits per component, after the fetch constant swizzle. */
     u8 swizzled_signs;
     Texture* texture;        /**< Unsigned version, or signed if the data is identical. */
@@ -367,10 +471,29 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     void Reset() {
       std::memset(this, 0, sizeof(*this));
       host_swizzle = xenos::REXGPU_SWIZZLE_0000;
+      host_swizzle_signed = xenos::REXGPU_SWIZZLE_0000;
       swizzled_signs = kSwizzledSignsUnsigned;
     }
   };
 
+ public:
+  /**
+   * What a host view of an active binding depends on. The texture uids are included because a
+   * scaled resolve, or destroying and recreating a texture, can switch the texture without changing
+   * the guest key. Uids are never reused, unlike texture addresses. 0 means no texture.
+   */
+  struct ActiveTextureBindingKey {
+    TextureKey key;
+    u32 host_swizzle;
+    u8 swizzled_signs;
+    u64 texture_uid;
+    u64 texture_signed_uid;
+  };
+  void GetActiveTextureBindingKey(u32 fetch_constant_index, ActiveTextureBindingKey& key_out) const;
+  bool IsActiveTextureBindingKeyUpToDate(u32 fetch_constant_index,
+                                         const ActiveTextureBindingKey& key) const;
+
+ protected:
   explicit TextureCache(const xenos::RegisterFile& register_file, const XenosSettings& settings,
                         SharedMemory& shared_memory, u32 draw_resolution_scale_x,
                         u32 draw_resolution_scale_y);
@@ -388,6 +511,17 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    * unsigned one, such as a fixed point texture emulated with a larger host pixel format.
    */
   virtual bool IsSignedVersionSeparateForFormat(TextureKey /*key*/) const { return false; }
+  /**
+   * True when IsSampledBlockCompressed is true for a key with the texture_fetch setting of this
+   * cache.
+   *
+   * @param key The key of the texture.
+   * @return The result of IsSampledBlockCompressed for the key.
+   */
+  bool IsKeySampledBlockCompressed(TextureKey key) const {
+    return IsSampledBlockCompressed(key.format, key.GetWidth(), key.GetHeight(),
+                                    key.linear_components != 0, texture_fetch_);
+  }
   /**
    * Reports whether the format supports scaled resolve. Tiling and dimensions are checked by the
    * caller, so implementations consider only format related fields.
@@ -419,17 +553,114 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    * @return Texture, or null if the key is unsupported or creation failed.
    */
   Texture* FindOrCreateTexture(TextureKey key);
+  /** The host size of a texture, larger by the draw resolution scale for a scaled resolve. */
+  TextureHostExtent GetHostExtent(const TextureKey& key) const {
+    return GetTextureHostExtent(key.GetWidth(), key.GetHeight(), key.GetDepthOrArraySize(),
+                                key.scaled_resolve != 0, draw_resolution_scale_x_,
+                                draw_resolution_scale_y_);
+  }
+
+  /** Set in LoadConstants::conversion to write float16 instead of normalized components. */
+  static constexpr u32 kLoadPackedToFloat16 = UINT32_C(1) << 18;
+  /** Position of TextureKey::linear_components in LoadConstants::conversion. */
+  static constexpr u32 kLoadLinearComponentsShift = 20;
+  /**
+   * Returns the load shader that converts the gamma components of a format to linear, or
+   * kLoadShaderIndexUnknown for formats whose gamma components are only converted when fetching.
+   */
+  static LoadShaderIndex GetLinearLoadShader(xenos::TextureFormat format);
+  /** Whether the gamma components of a format are requested as TextureKey::linear_components. */
+  bool IsGammaConvertedOnLoad(xenos::TextureFormat format, bool point_sampled) const;
+  /** Whether GetLinearLoadShader writes 8 bits per component for a format of 16 bits. */
+  static constexpr bool IsLinearRGBA8Format(xenos::TextureFormat format) {
+    switch (format) {
+      case xenos::TextureFormat::k_1_5_5_5:
+      case xenos::TextureFormat::k_5_6_5:
+      case xenos::TextureFormat::k_6_5_5:
+      case xenos::TextureFormat::k_4_4_4_4:
+        return true;
+      default:
+        return false;
+    }
+  }
+  /**
+   * The texture_load_convert shaders, each with the conversions of one or more kinds compiled in.
+   */
+  enum class LoadConvertGroup : u8 {
+    kBytes,
+    kWords,
+    kFloat,
+    kMPEGExpand,
+    kTo8,
+    kReorder,
+    kCount,
+  };
+  /**
+   * Returns the shader that a load shader index of texture_load_convert runs.
+   *
+   * @param load_shader_index An index that IsConvertLoadShader is true for.
+   * @return The group of the kind of the index.
+   */
+  static LoadConvertGroup GetLoadConvertGroup(LoadShaderIndex load_shader_index);
+  /**
+   * True when the unsigned data of a texture is sampled from a BC1 to BC5 host texture, not
+   * decompressed. Signed data and hosts without the block compressed format are up to the caller.
+   *
+   * @param format The guest format of the texture.
+   * @param width The width of the base level in texels.
+   * @param height The height of the base level in texels.
+   * @param has_linear_components True when gamma components are converted to linear on load.
+   * @param texture_fetch The accuracy of the texture_fetch setting.
+   * @return True when the host texture of the unsigned data is block compressed.
+   */
+  static constexpr bool IsSampledBlockCompressed(xenos::TextureFormat format, u32 width, u32 height,
+                                                 bool has_linear_components,
+                                                 MathAccuracy texture_fetch) {
+    // Direct3D 12 creates block compressed textures with whole blocks only.
+    if (texture_fetch != MathAccuracy::kFast || has_linear_components || ((width | height) & 3)) {
+      return false;
+    }
+    switch (format) {
+      case xenos::TextureFormat::k_DXT1:
+      case xenos::TextureFormat::k_DXT2_3:
+      case xenos::TextureFormat::k_DXT4_5:
+      case xenos::TextureFormat::k_DXT1_AS_16_16_16_16:
+      case xenos::TextureFormat::k_DXT2_3_AS_16_16_16_16:
+      case xenos::TextureFormat::k_DXT4_5_AS_16_16_16_16:
+      case xenos::TextureFormat::k_DXN:
+      case xenos::TextureFormat::k_DXT5A:
+        return true;
+      default:
+        return false;
+    }
+  }
+  static constexpr bool IsConvertLoadShader(LoadShaderIndex load_shader_index) {
+    return load_shader_index >= kLoadShaderIndexR8Gamma &&
+           load_shader_index <= kLoadShaderIndexRGBA16SNormToFloat;
+  }
+  static constexpr bool IsPackedLoadShader(LoadShaderIndex load_shader_index) {
+    return load_shader_index >= kLoadShaderIndexR10G11B11ToRGBA16 &&
+           load_shader_index <= kLoadShaderIndexRGB10A2ToRGBA16SNorm;
+  }
+  static constexpr bool Is32FloatLoadShader(LoadShaderIndex load_shader_index) {
+    return load_shader_index >= kLoadShaderIndexDepthSNorm &&
+           load_shader_index <= kLoadShaderIndexRGBA32FloatGamma;
+  }
+  static constexpr bool IsBlockLoadShader(LoadShaderIndex load_shader_index) {
+    return load_shader_index >= kLoadShaderIndexDXT1ToRGBA8 &&
+           load_shader_index <= kLoadShaderIndexCTX1ToRG16SNorm;
+  }
+  /** Whether a load shader writes float16 with kLoadPackedToFloat16. */
+  static constexpr bool CanLoadToFloat16(LoadShaderIndex load_shader_index) {
+    return IsPackedLoadShader(load_shader_index) ||
+           (load_shader_index >= kLoadShaderIndexDXT1AsRGBA16 &&
+            load_shader_index <= kLoadShaderIndexCTX1ToRG16SNorm);
+  }
 
   static const LoadShaderInfo& GetLoadShaderInfo(LoadShaderIndex load_shader_index) {
     REX_ASSERT(load_shader_index < kLoadShaderCount);
     return kLoadShaderInfo[load_shader_index];
   }
-  /**
-   * Packs the scale the fetch shader applies to turn normalized host samples of a
-   * fixed-point texture with an integer num_format back into guest integer units.
-   */
-  static u32 GetIntegerScaleBits(xenos::TextureFormat guest_format, u32 num_format,
-                                 u32 host_swizzle, u8 swizzled_signs);
   bool LoadTextureData(Texture& texture);
   /**
    * Loads the base level, the mips or both from the shared memory or the scaled resolve memory.
@@ -464,6 +695,10 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   virtual void UpdateHostTextureBindings(u32 /*fetch_constant_mask*/) {}
 
  private:
+  /** Writes the lines of LogDimensionMismatches for the fetch constants of the mask. */
+  void WriteDimensionMismatches(u32 mismatched_texture_mask,
+                                const std::array<u32, 4>& masks_by_dimension);
+
   // Trivial, so the request arrays are not cleared on each call.
   struct PendingTextureLoad {
     Texture* texture;
@@ -506,6 +741,7 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
   const xenos::RegisterFile& register_file_;
   const XenosSettings& settings_;
+  const MathAccuracy texture_fetch_;
   SharedMemory& shared_memory_;
   u32 draw_resolution_scale_x_;
   u32 draw_resolution_scale_y_;
@@ -528,6 +764,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   u64 current_submission_index_ = 0;
   u64 current_submission_time_ = 0;
 
+  u64 texture_uid_last_ = 0;
+
   std::unordered_map<TextureKey, std::unique_ptr<Texture>, TextureKey::Hasher> textures_;
 
   u64 textures_total_host_memory_usage_ = 0;
@@ -542,6 +780,17 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   u32 texture_bindings_in_sync_ = 0;
   /** Bindings to check for outdated textures at their next use. */
   u32 texture_bindings_outdated_check_ = 0;
+  /** The forced_filtering_texture_mask of RequestTextures that each binding was built with. */
+  u32 texture_bindings_forced_filtering_ = 0;
+  /** Bindings that read signed components through the unsigned texture without forced filtering. */
+  u32 texture_bindings_twos_complement_ = 0;
+  /**
+   * Valid bindings by the xenos::FetchOpDimension of the instructions that match the fetch
+   * constant.
+   */
+  std::array<u32, 4> texture_bindings_by_dimension_ = {};
+  /** By the dimension of the instruction times 4 plus the one that matches the fetch constant. */
+  rex::log::OncePerKey<16> dimension_mismatch_once_;
 };
 
 }  // namespace rex::gpu

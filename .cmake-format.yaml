@@ -25,6 +25,18 @@ lint:
 
 parse:
   additional_commands:
+    rexglue_add_android_apk:
+      pargs: 1
+      kwargs:
+        TARGET: 1
+        PACKAGE: 1
+        LABEL: 1
+        LIBRARIES: "*"
+    rexglue_add_shaders:
+      pargs: 1
+      kwargs:
+        FORMAT: 1
+        SHADERS: "*"
     rexglue_add_codegen:
       pargs: 1
       kwargs:
@@ -34,3 +46,5 @@ parse:
         TOOL: 1
         MAX_FILE_SIZE: 1
         SOURCES: "*"
+        BYPRODUCTS: "*"
+        LISTS_RECORD: 1

@@ -19,12 +19,13 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <unordered_map>
 #include <utility>
 
 #include <rex/hash.h>
 #include <rex/assert.h>
-#include "gpu/xenos/pipeline/shader/shader.h"
+#include "xenos/shader/shader.h"
 #include <rex/types.h>
 #include <rex/utility.h>
 #include <rex/xenos/register.h>
@@ -51,6 +52,10 @@ namespace rex::gpu {
  * - Quads are not reproducible with line lists with adjacency without geometry shaders on some
  *   Vulkan implementations and are hard to debug in PIX due to "catastrophic failures", so they
  *   convert to triangle lists.
+ * - 2D line and triangle strips are drawn as 3D strips.
+ * - Quad strips and polygons convert to triangle lists, polygons as triangle fans. Tessellated quad
+ *   strips convert to quad lists.
+ * - Tessellated line strips, drawn only when the host tessellates lines, convert to line lists.
  * - Vulkan requires a 0xFFFF primitive restart index for 16 bit indices and 0xFFFFFFFF for 32 bit.
  *   Direct3D 12 allows 0xFFFF for 32 bit, which is of no use as guest indices are usually big
  *   endian. The guest uses only the low 24 bits of the vertex index, so the upper 8 bits are masked
@@ -120,24 +125,50 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
      * kHostConverted, kHostBuiltinForAuto and kHostBuiltinForDMA.
      */
     size_t host_index_buffer_handle;
+    /**
+     * kAdaptive without full 32 bit indices only: the host indices hold the edge factors encoded
+     * by TessellationFactorTo24Bit, already endian swapped.
+     */
+    bool host_tessellation_factors_24bit;
     bool IsTessellated() const {
       return Shader::IsHostVertexShaderTypeDomain(host_vertex_shader_type);
     }
   };
+
+  /**
+   * Shift that fits a float edge factor into a 24 bit index, keeping the sign, the exponent and
+   * the top 15 mantissa bits.
+   */
+  static constexpr u32 kTessellationFactor24BitShift = 8;
+
+  /**
+   * Encodes the endian swapped bits of a float edge factor for hosts with 24 bit indices. The
+   * shader shifts the value back left. NaN stays NaN.
+   */
+  static constexpr u32 TessellationFactorTo24Bit(u32 factor_bits) {
+    u32 encoded = factor_bits >> kTessellationFactor24BitShift;
+    if ((factor_bits & 0x7F800000u) == 0x7F800000u && (factor_bits & 0x007FFFFFu)) {
+      encoded |= 0x00400000u >> kTessellationFactor24BitShift;
+    }
+    return encoded;
+  }
 
   virtual ~PrimitiveProcessor();
 
   /**
    * Processes the primitives of the current draw. Submission must be open, as the index buffer in
    * the shared memory may be requested.
+   *
+   * @param immediate_indices The host endian dwords after the draw initiator, for
+   *     SourceSelect::kImmediate. 16 bit indices are packed in pairs, the first in the low half.
    */
-  bool Process(ProcessingResult& result_out);
+  bool Process(ProcessingResult& result_out, std::span<const u32> immediate_indices = {});
 
   /**
    * Invalidates the cache within the range.
    *
    * @param exact_range True to invalidate only the range, false to invalidate whole buckets.
-   * @return The invalidated range.
+   * @return The invalidated range, which for an inexact range is its whole buckets.
    */
   PhysicalRange OnPhysicalWrite(PhysicalRange range, bool exact_range) override;
 
@@ -155,6 +186,10 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
    *   primitive, adding a vertex, so the absolute limit is UINT16_MAX + 1, or 0x10000.
    * - Quad lists to triangle lists process vertices in groups of four, each converted to six
    *   vertices, so the limit is 1.5 * 0xFFFC, or 0x17FFA.
+   * - Quad strips to triangle lists convert every two vertices from the third to six, so the limit
+   *   is 6 * ((UINT16_MAX - 2) / 2), or 0x2FFF4.
+   * - Line strips to line lists convert every vertex from the second to two, so the limit is
+   *   2 * (UINT16_MAX - 1), or 0x1FFFC.
    *
    * The maximum vertex count is therefore set by triangle fan to list conversion. It also includes
    * padding for coalignment of the source and the destination for SIMD.
@@ -181,12 +216,15 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
    * @param quad_lists_supported True when the host draws quad lists without list conversion.
    * @param point_sprites_supported_without_vs_expansion True when point sprites need no expansion.
    * @param rectangle_lists_supported_without_vs_expansion True when rectangle lists need none.
+   * @param line_tessellation_supported True when the host tessellates line lists, line strips and
+   *     line patches as isolines.
    * @return True when initialization succeeded.
    */
   bool InitializeCommon(bool full_32bit_vertex_indices_supported, bool triangle_fans_supported,
                         bool line_loops_supported, bool quad_lists_supported,
                         bool point_sprites_supported_without_vs_expansion,
-                        bool rectangle_lists_supported_without_vs_expansion);
+                        bool rectangle_lists_supported_without_vs_expansion,
+                        bool line_tessellation_supported = false);
   /**
    * Sets up the driver index buffer for primitive type remapping, when any conversion is needed
    * for auto indexed draws. Called from InitializeCommon, so once per lifetime. The driver
@@ -262,16 +300,53 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
     return 4 * strip_count + (std::max(strip_count, UINT32_C(1)) - 1);
   }
 
-  /**
-   * Returns the index count of a triangle fan as a triangle list, ordered as (v1, v2, v0),
-   * (v2, v3, v0) in Direct3D.
-   */
+  /** The vertex of each triangle of a fan that comes first, which gives the flat color. */
+  enum class FanFirstVertex : u8 {
+    /** (v1, v2, v0), (v2, v3, v0), the first vertex of the triangle as in Direct3D. */
+    kPrevious,
+    /** (v2, v0, v1), (v3, v0, v2), the last vertex of the triangle. */
+    kCurrent,
+    /** (v0, v1, v2), (v0, v2, v3), the first vertex of a polygon. */
+    kCenter,
+  };
+  static constexpr FanFirstVertex GetFanFirstVertex(xenos::PrimitiveType type,
+                                                    bool provoking_vertex_last) {
+    if (type == xenos::PrimitiveType::kPolygon) {
+      return FanFirstVertex::kCenter;
+    }
+    return provoking_vertex_last ? FanFirstVertex::kCurrent : FanFirstVertex::kPrevious;
+  }
+  template <typename Index>
+  static Index* WriteFanTriangle(Index* dest, Index center, Index previous, Index current,
+                                 FanFirstVertex first_vertex) {
+    switch (first_vertex) {
+      case FanFirstVertex::kPrevious:
+        *(dest++) = previous;
+        *(dest++) = current;
+        *(dest++) = center;
+        break;
+      case FanFirstVertex::kCurrent:
+        *(dest++) = current;
+        *(dest++) = center;
+        *(dest++) = previous;
+        break;
+      case FanFirstVertex::kCenter:
+        *(dest++) = center;
+        *(dest++) = previous;
+        *(dest++) = current;
+        break;
+    }
+    return dest;
+  }
+
+  /** Returns the index count of a triangle fan as a triangle list. */
   static constexpr u32 GetTriangleFanListIndexCount(u32 fan_index_count) {
     return fan_index_count > 2 ? (fan_index_count - 2) * 3 : 0;
   }
   template <typename Index, typename IndexTransform>
   static void TriangleFanToList(Index* dest, const Index* source, u32 source_index_count,
-                                const IndexTransform& index_transform) {
+                                const IndexTransform& index_transform,
+                                FanFirstVertex first_vertex) {
     if (source_index_count <= 2) {
       // To match GetTriangleFanListIndexCount.
       return;
@@ -280,9 +355,7 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
     Index index_previous = index_transform(source[1]);
     for (u32 i = 2; i < source_index_count; ++i) {
       Index index_current = index_transform(source[i]);
-      *(dest++) = index_previous;
-      *(dest++) = index_current;
-      *(dest++) = index_first;
+      dest = WriteFanTriangle(dest, index_first, index_previous, index_current, first_vertex);
       index_previous = index_current;
     }
   }
@@ -335,22 +408,130 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
   static void LineLoopToStrip(u32* dest, const u32* source, u32 source_index_count,
                               const PassthroughIndexTransform& index_transform);
 
+  /** Returns the index count of a line strip as a line list of (vi, vi+1). */
+  static constexpr u32 GetLineStripListIndexCount(u32 strip_index_count) {
+    return strip_index_count > 1 ? (strip_index_count - 1) * 2 : 0;
+  }
+  template <typename Index, typename IndexTransform>
+  static void LineStripToList(Index* dest, const Index* source, u32 source_index_count,
+                              const IndexTransform& index_transform) {
+    if (source_index_count <= 1) {
+      // To match GetLineStripListIndexCount.
+      return;
+    }
+    Index index_previous = index_transform(source[0]);
+    for (u32 i = 1; i < source_index_count; ++i) {
+      Index index_current = index_transform(source[i]);
+      *(dest++) = index_previous;
+      *(dest++) = index_current;
+      index_previous = index_current;
+    }
+  }
+
+  /**
+   * Writes the triangles of a quad list's quad, split as GetQuadStripOrder, with the vertex that
+   * gives the flat color first.
+   */
+  template <typename Index>
+  static Index* WriteQuadListTriangles(Index* dest, Index index_0, Index index_1, Index index_2,
+                                       Index index_3, bool provoking_vertex_last) {
+    *(dest++) = provoking_vertex_last ? index_3 : index_0;
+    *(dest++) = provoking_vertex_last ? index_0 : index_1;
+    *(dest++) = provoking_vertex_last ? index_1 : index_2;
+    *(dest++) = provoking_vertex_last ? index_3 : index_0;
+    *(dest++) = provoking_vertex_last ? index_1 : index_2;
+    *(dest++) = provoking_vertex_last ? index_2 : index_3;
+    return dest;
+  }
   static constexpr u32 GetQuadListTriangleListIndexCount(u32 quad_list_index_count) {
     return (quad_list_index_count / 4) * 6;
   }
   template <typename Index, typename IndexTransform>
   static void QuadListToTriangleList(Index* dest, const Index* source, u32 source_index_count,
-                                     const IndexTransform& index_transform) {
+                                     const IndexTransform& index_transform,
+                                     bool provoking_vertex_last) {
     u32 quad_count = source_index_count / 4;
     for (u32 i = 0; i < quad_count; ++i) {
-      Index common_index_0 = index_transform(*(source++));
-      *(dest++) = common_index_0;
-      *(dest++) = index_transform(*(source++));
-      Index common_index_2 = index_transform(*(source++));
-      *(dest++) = common_index_2;
-      *(dest++) = common_index_0;
-      *(dest++) = common_index_2;
-      *(dest++) = index_transform(*(source++));
+      dest = WriteQuadListTriangles(dest, index_transform(source[size_t{4} * i]),
+                                    index_transform(source[4 * i + 1]),
+                                    index_transform(source[4 * i + 2]),
+                                    index_transform(source[4 * i + 3]), provoking_vertex_last);
+    }
+  }
+
+  /** Writes the triangles of a quad strip's quad, the vertex that gives the flat color first. */
+  template <typename Index>
+  static Index* WriteQuadStripTriangles(Index* dest, Index index_0, Index index_1, Index index_2,
+                                        Index index_3, bool provoking_vertex_last) {
+    if (provoking_vertex_last) {
+      *(dest++) = index_3;
+      *(dest++) = index_0;
+      *(dest++) = index_1;
+      *(dest++) = index_3;
+      *(dest++) = index_2;
+      *(dest++) = index_0;
+      return dest;
+    }
+    *(dest++) = index_0;
+    *(dest++) = index_1;
+    *(dest++) = index_3;
+    *(dest++) = index_0;
+    *(dest++) = index_3;
+    *(dest++) = index_2;
+    return dest;
+  }
+
+  /**
+   * Returns the index count of a quad strip as a triangle list. Quad i is (v2i, v2i+1, v2i+3,
+   * v2i+2), split between v2i and v2i+3, and a trailing odd vertex is ignored.
+   */
+  static constexpr u32 GetQuadStripTriangleListIndexCount(u32 quad_strip_index_count) {
+    return quad_strip_index_count >= 4 ? (quad_strip_index_count - 2) / 2 * 6 : 0;
+  }
+  template <typename Index, typename IndexTransform>
+  static void QuadStripToTriangleList(Index* dest, const Index* source, u32 source_index_count,
+                                      const IndexTransform& index_transform,
+                                      bool provoking_vertex_last) {
+    if (source_index_count < 4) {
+      // To match GetQuadStripTriangleListIndexCount.
+      return;
+    }
+    u32 quad_count = (source_index_count - 2) / 2;
+    Index index_0 = index_transform(source[0]);
+    Index index_1 = index_transform(source[1]);
+    for (u32 i = 0; i < quad_count; ++i) {
+      Index index_2 = index_transform(source[2 * i + 2]);
+      Index index_3 = index_transform(source[2 * i + 3]);
+      dest =
+          WriteQuadStripTriangles(dest, index_0, index_1, index_2, index_3, provoking_vertex_last);
+      index_0 = index_2;
+      index_1 = index_3;
+    }
+  }
+
+  /** Returns the index count of a quad strip as a quad list of (v2i, v2i+1, v2i+3, v2i+2). */
+  static constexpr u32 GetQuadStripQuadListIndexCount(u32 quad_strip_index_count) {
+    return quad_strip_index_count >= 4 ? (quad_strip_index_count - 2) / 2 * 4 : 0;
+  }
+  template <typename Index, typename IndexTransform>
+  static void QuadStripToQuadList(Index* dest, const Index* source, u32 source_index_count,
+                                  const IndexTransform& index_transform) {
+    if (source_index_count < 4) {
+      // To match GetQuadStripQuadListIndexCount.
+      return;
+    }
+    u32 quad_count = (source_index_count - 2) / 2;
+    Index index_0 = index_transform(source[0]);
+    Index index_1 = index_transform(source[1]);
+    for (u32 i = 0; i < quad_count; ++i) {
+      Index index_2 = index_transform(source[2 * i + 2]);
+      Index index_3 = index_transform(source[2 * i + 3]);
+      *(dest++) = index_0;
+      *(dest++) = index_1;
+      *(dest++) = index_3;
+      *(dest++) = index_2;
+      index_0 = index_2;
+      index_1 = index_3;
     }
   }
 
@@ -380,16 +561,20 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
   template <typename Index, typename IndexTransform, typename PrimitiveRangeIterator>
   static void ConvertSinglePrimitiveRanges(Index* dest, const Index* source,
                                            xenos::PrimitiveType source_primitive_type,
+                                           xenos::PrimitiveType host_primitive_type,
+                                           bool provoking_vertex_last,
                                            const IndexTransform& index_transform,
                                            const PrimitiveRangeIterator& ranges_beginning,
                                            const PrimitiveRangeIterator& ranges_end) {
     Index* dest_write_ptr = dest;
     switch (source_primitive_type) {
       case xenos::PrimitiveType::kTriangleFan:
+      case xenos::PrimitiveType::kPolygon:
         for (PrimitiveRangeIterator range_it = ranges_beginning; range_it != ranges_end;
              ++range_it) {
           TriangleFanToList(dest_write_ptr, source + range_it->guest_offset,
-                            range_it->guest_index_count, index_transform);
+                            range_it->guest_index_count, index_transform,
+                            GetFanFirstVertex(source_primitive_type, provoking_vertex_last));
           dest_write_ptr += range_it->host_index_count;
         }
         break;
@@ -409,11 +594,34 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
           dest_write_ptr += range_it->host_index_count;
         }
         break;
+      case xenos::PrimitiveType::kLineStrip:
+        for (PrimitiveRangeIterator range_it = ranges_beginning; range_it != ranges_end;
+             ++range_it) {
+          LineStripToList(dest_write_ptr, source + range_it->guest_offset,
+                          range_it->guest_index_count, index_transform);
+          dest_write_ptr += range_it->host_index_count;
+        }
+        break;
       case xenos::PrimitiveType::kQuadList:
         for (PrimitiveRangeIterator range_it = ranges_beginning; range_it != ranges_end;
              ++range_it) {
           QuadListToTriangleList(dest_write_ptr, source + range_it->guest_offset,
-                                 range_it->guest_index_count, index_transform);
+                                 range_it->guest_index_count, index_transform,
+                                 provoking_vertex_last);
+          dest_write_ptr += range_it->host_index_count;
+        }
+        break;
+      case xenos::PrimitiveType::kQuadStrip:
+        for (PrimitiveRangeIterator range_it = ranges_beginning; range_it != ranges_end;
+             ++range_it) {
+          if (host_primitive_type == xenos::PrimitiveType::kQuadList) {
+            QuadStripToQuadList(dest_write_ptr, source + range_it->guest_offset,
+                                range_it->guest_index_count, index_transform);
+          } else {
+            QuadStripToTriangleList(dest_write_ptr, source + range_it->guest_offset,
+                                    range_it->guest_index_count, index_transform,
+                                    provoking_vertex_last);
+          }
           dest_write_ptr += range_it->host_index_count;
         }
         break;
@@ -434,9 +642,11 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
   bool convert_quad_lists_to_triangle_lists_ = false;
   bool expand_point_sprites_in_vs_ = false;
   bool expand_rectangle_lists_in_vs_ = false;
+  bool line_tessellation_used_ = false;
 
   /** Byte offsets, used as handles. */
   size_t builtin_ib_offset_two_triangle_strips_ = SIZE_MAX;
+  /** 0, then FanFirstVertex::kPrevious triangles, so it has kCenter ones from the 0. */
   size_t builtin_ib_offset_triangle_fans_to_lists_ = SIZE_MAX;
   size_t builtin_ib_offset_quad_lists_to_triangle_lists_ = SIZE_MAX;
 
@@ -467,13 +677,20 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
        * vertex shader types on drivers without full 32 bit index fetch in this path.
        */
       u32 non_vertex_32bit_dma_to_24bit : 1;
+      /** With non_vertex_32bit_dma_to_24bit, the indices are adaptive tessellation factors. */
+      u32 tessellation_factors_24bit : 1;
+      /** With conversion_guest_primitive_type, the conversion is to a quad list. */
+      u32 conversion_to_quad_list : 1;
+      /** With conversion_guest_primitive_type, for PA_SU_SC_MODE_CNTL::provoking_vtx_last. */
+      u32 is_provoking_vertex_last : 1;
     };
 
     CacheKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
     CacheKey(u32 base, u32 count, xenos::IndexFormat format, xenos::Endian endian,
              bool is_reset_enabled,
              xenos::PrimitiveType conversion_guest_primitive_type = xenos::PrimitiveType::kNone,
-             bool non_vertex_32bit_dma_to_24bit = false) {
+             bool non_vertex_32bit_dma_to_24bit = false, bool tessellation_factors_24bit = false,
+             bool conversion_to_quad_list = false, bool is_provoking_vertex_last = false) {
       // An initializer list would skip key = 0 and cannot init aliasing union members.
       key = 0;
       this->base = base;
@@ -483,6 +700,9 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
       this->is_reset_enabled = is_reset_enabled;
       this->conversion_guest_primitive_type = conversion_guest_primitive_type;
       this->non_vertex_32bit_dma_to_24bit = non_vertex_32bit_dma_to_24bit;
+      this->tessellation_factors_24bit = tessellation_factors_24bit;
+      this->conversion_to_quad_list = conversion_to_quad_list;
+      this->is_provoking_vertex_last = is_provoking_vertex_last;
     }
 
     using Hasher = rex::KeyHasher<CacheKey>;
@@ -589,7 +809,10 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
    * processor, read by the invalidation callback.
    */
   u32 cache_pending_base_ = 0;
-  /** 0 outside a cache transaction, or while the transaction has an existing entry. */
+  /**
+   * 0 outside a cache transaction, while the transaction has an existing entry, or after a write
+   * overlapped it.
+   */
   u32 cache_pending_size_bytes_ = 0;
   // Modified by both the processor and the invalidation callback.
   size_t cache_bucket_free_first_entry_ = SIZE_MAX;

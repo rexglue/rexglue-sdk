@@ -128,6 +128,21 @@ jobs:
           sudo ./llvm.sh 22
           sudo apt-get install -y clang-tidy-22
 
+      - name: Install DXC and spirv-val of the Vulkan SDK
+        env:
+          VULKAN_SDK_VERSION: 1.4.363.1
+          VULKAN_SDK_SHA256: b7867d8ca658563813af666f34b93db87f1b1c7d9d69d97e924c210c7ba33eb8
+        run: |
+          archive="$RUNNER_TEMP/vulkan_sdk.tar.xz"
+          curl -fsSL --retry 3 -o "$archive" "https://sdk.lunarg.com/sdk/download/$VULKAN_SDK_VERSION/linux/vulkan_sdk.tar.xz"
+          echo "$VULKAN_SDK_SHA256  $archive" | sha256sum -c -
+          sdk="$VULKAN_SDK_VERSION/x86_64"
+          tar -xJf "$archive" -C "$RUNNER_TEMP" "$sdk/bin/dxc" "$sdk/bin/dxc-3.7" "$sdk/bin/spirv-val" "$sdk/lib/libdxcompiler.so"
+          rm "$archive"
+          "$RUNNER_TEMP/$sdk/bin/dxc" --version
+          "$RUNNER_TEMP/$sdk/bin/spirv-val" --version
+          echo "$RUNNER_TEMP/$sdk/bin" >> "$GITHUB_PATH"
+
       - name: Set up sccache
         uses: hendrikmuhs/ccache-action@v1.2.24
         with:

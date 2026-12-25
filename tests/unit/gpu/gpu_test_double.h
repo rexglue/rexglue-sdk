@@ -121,8 +121,11 @@ class RecordingPrimitiveProcessor final : public rex::gpu::PrimitiveProcessor {
                               rex::test::FakeTitleContext& title, rex::gpu::SharedMemory& shared)
       : PrimitiveProcessor(registers, settings, title, title, shared) {}
 
-  bool Init(bool triangle_fans_supported) {
-    return InitializeCommon(true, triangle_fans_supported, true, true, true, true);
+  bool Init(bool triangle_fans_supported, bool full_32bit_vertex_indices_supported = true,
+            bool line_tessellation_supported = false, bool points_and_rectangles_supported = true) {
+    return InitializeCommon(full_32bit_vertex_indices_supported, triangle_fans_supported, true,
+                            true, points_and_rectangles_supported, points_and_rectangles_supported,
+                            line_tessellation_supported);
   }
 
   std::vector<rex::u16> ReadIndices(const ProcessingResult& result) const {
@@ -137,6 +140,22 @@ class RecordingPrimitiveProcessor final : public rex::gpu::PrimitiveProcessor {
     return indices;
   }
 
+  /** The 32 bit indices of a converted index buffer. */
+  std::vector<rex::u32> ReadConvertedIndices32(const ProcessingResult& result) const {
+    std::vector<rex::u32> indices(result.host_draw_vertex_count);
+    std::memcpy(indices.data(), converted_[result.host_index_buffer_handle].data(),
+                indices.size() * sizeof(rex::u32));
+    return indices;
+  }
+
+  /** Index buffers converted so far. */
+  size_t Conversions() const { return converted_.size(); }
+
+  /** Called when a converted index buffer is requested, before the conversion writes it. */
+  std::function<void()> on_convert;
+  /** Accepts 32 bit converted index buffers, read with ReadConvertedIndices32. */
+  bool allow_32bit_conversions = false;
+
  protected:
   bool InitializeBuiltinIndexBuffer(size_t size_bytes,
                                     std::function<void(void*)> fill_callback) override {
@@ -147,8 +166,14 @@ class RecordingPrimitiveProcessor final : public rex::gpu::PrimitiveProcessor {
   void* RequestHostConvertedIndexBufferForCurrentFrame(rex::xenos::IndexFormat format,
                                                        rex::u32 index_count, bool, rex::u32,
                                                        size_t& driver_handle_out) override {
-    REQUIRE(format == rex::xenos::IndexFormat::kInt16);
-    converted_.emplace_back(index_count * sizeof(rex::u16) + 16);
+    REQUIRE((format == rex::xenos::IndexFormat::kInt16 || allow_32bit_conversions));
+    if (on_convert) {
+      on_convert();
+    }
+    converted_.emplace_back(index_count * (format == rex::xenos::IndexFormat::kInt32
+                                               ? sizeof(rex::u32)
+                                               : sizeof(rex::u16)) +
+                            16);
     driver_handle_out = converted_.size() - 1;
     return converted_.back().data();
   }
@@ -167,7 +192,9 @@ class TestTextureCache final : public rex::gpu::TextureCache {
       : TextureCache(register_file, settings, shared_memory, draw_resolution_scale_x,
                      draw_resolution_scale_y) {}
 
+  using TextureCache::GetHostExtent;
   using TextureCache::GetTextureKeyFromFetchConstant;
+  using TextureCache::LoadTextureData;
   using TextureCache::Texture;
   using TextureCache::TextureKey;
 
@@ -179,10 +206,15 @@ class TestTextureCache final : public rex::gpu::TextureCache {
   /** False stops binding_masks from growing, for benchmarks. */
   bool record_binding_masks = true;
   bool scaled_resolve_supported = false;
+  /** The swizzle from the host format's components to the guest format's. */
+  rex::u32 host_format_swizzle = rex::xenos::REXGPU_SWIZZLE_RGBA;
   /** Calls of CreateTexture, failed ones included. */
   rex::u32 creates = 0;
   /** True makes CreateTexture fail. */
   bool fail_creation = false;
+  /** True gives every format a separate signed texture, as formats with their own host data have.
+   */
+  bool signed_separate = false;
 
   /** The texture bound to the fetch constant by the latest request, or null. */
   const Texture* BoundTexture(rex::u32 index) const {
@@ -190,22 +222,37 @@ class TestTextureCache final : public rex::gpu::TextureCache {
     return binding ? binding->texture : nullptr;
   }
 
+  /** The signed version bound to the fetch constant by the latest request, or null. */
+  const Texture* BoundSignedTexture(rex::u32 index) const {
+    const TextureBinding* binding = GetValidTextureBinding(index);
+    return binding ? binding->texture_signed : nullptr;
+  }
+
   bool CommitScaledResolveMemory(rex::u32, rex::u32, rex::u32) override { return true; }
 
  protected:
   class TestTexture final : public Texture {
    public:
-    TestTexture(TextureCache& texture_cache, const TextureKey& key) : Texture(texture_cache, key) {
+    TestTexture(TextureCache& texture_cache, const TextureKey& key, bool track_usage = true)
+        : Texture(texture_cache, key, track_usage) {
       SetHostMemoryUsage(0);
     }
   };
 
+ public:
+  /** A texture the cache does not own, like a backend's 3D as 2D wrapper. */
+  std::unique_ptr<Texture> CreateUntrackedTexture(const TextureKey& key) {
+    return std::make_unique<TestTexture>(*this, key, false);
+  }
+
+ protected:
   bool IsScaledResolveSupportedForFormat(TextureKey) const override {
     return scaled_resolve_supported;
   }
-  rex::u32 GetHostFormatSwizzle(TextureKey) const override {
-    return rex::xenos::REXGPU_SWIZZLE_RGBA;
+  bool IsSignedVersionSeparateForFormat(TextureKey key) const override {
+    return signed_separate || key.linear_components != 0;
   }
+  rex::u32 GetHostFormatSwizzle(TextureKey) const override { return host_format_swizzle; }
   /** The largest guest limits, so no guest texture is reduced. */
   rex::u32 GetMaxHostTextureWidthHeight(rex::xenos::DataDimension) const override {
     return rex::xenos::kTexture2DCubeMaxWidthHeight;

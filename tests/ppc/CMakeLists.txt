@@ -43,9 +43,10 @@ list(LENGTH PPC_CASE_SOURCES PPC_CASE_FILES)
 # Generate Catch2 test code from recompiled binaries
 add_custom_command(
   OUTPUT ${PPC_GEN_DIR}/ppc_test_functions.cpp ${PPC_CASE_SOURCES} ${PPC_GEN_DIR}/ppc_test_decls.h
-  COMMAND $<TARGET_FILE:rexglue> recompile-tests --output=${PPC_GEN_DIR} --bin-dir=${PPC_BIN_DIR}
-          --asm-dir=${CMAKE_CURRENT_SOURCE_DIR}/asm --case-files=${PPC_CASE_FILES}
-  DEPENDS ${TEST_BINS} ${TEST_MAPS} ${ASM_FILES} rexglue
+  COMMAND
+    $<TARGET_FILE:rex::rexglue> recompile-tests --output=${PPC_GEN_DIR} --bin-dir=${PPC_BIN_DIR}
+    --asm-dir=${CMAKE_CURRENT_SOURCE_DIR}/asm --case-files=${PPC_CASE_FILES}
+  DEPENDS ${TEST_BINS} ${TEST_MAPS} ${ASM_FILES} rex::rexglue
   COMMENT "Generating Catch2 test code with rexglue"
   VERBATIM
 )

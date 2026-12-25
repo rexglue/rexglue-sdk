@@ -46,6 +46,7 @@
 #include "gpu/xenos/host/vulkan/vulkan_presenter.h"
 #include "gpu/xenos/host/vulkan/vulkan_provider.h"
 #include "gpu/xenos/host/vulkan/vulkan_upload_buffer_pool.h"
+#include "gpu/xenos/host/vulkan/vulkan_profile_zones.h"
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
 #include "gpu/xenos/xenos_counters.h"
 #endif
@@ -145,6 +146,11 @@ class VulkanCommandProcessor : public CommandProcessor {
 
   bool CompileGLSLToSPIRV(VkShaderStageFlagBits stage, std::string_view source,
                           std::vector<u32>& spirv_out, std::string& error_out) const;
+
+#ifdef REXGLUE_ENABLE_PROFILING
+  /** Returns the profiler zones of the submission that executes. */
+  gpu::vulkan::VulkanProfileZones& GetGPUProfileZones() const { return *gpu_profile_zones_; }
+#endif
 
   /** Returns the deferred drawing command list for the open submission. */
   DeferredCommandBuffer& GetDeferredCommandBuffer() {
@@ -283,6 +289,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   void OnGammaRamp256EntryTableValueWritten() override;
   void OnGammaRampPWLValueWritten() override;
   void OnPrimaryBufferEnd() override;
+  void OnPacketMemoryWrite(u32 address, u32 length) override;
+  void OnFetchCacheInvalidate() override;
 
   void IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width, u32 frontbuffer_height) override;
 
@@ -484,7 +492,11 @@ class VulkanCommandProcessor : public CommandProcessor {
     u32 current_index = 0;
     u64 last_used_frame = 0;
   };
-  void EvictOldReadbackBuffers(std::unordered_map<u64, ReadbackBuffer>& buffer_map) const;
+  /** Orders a new copy into a slot after the slot's previous copy. */
+  void OrderReadbackSlotWrite(const ReadbackBuffer& readback, u32 index);
+  /** Unmaps a slot and destroys its buffer now or after its last write completes. */
+  void RetireReadbackSlot(ReadbackBuffer& readback, u32 index);
+  void EvictOldReadbackBuffers(std::unordered_map<u64, ReadbackBuffer>& buffer_map);
   struct ResolveDownscaleConstants {
     u32 scale_x;
     u32 scale_y;
@@ -496,8 +508,15 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool EnsureSwapFXAASourceImage(u32 width, u32 height);
   void DestroySwapFXAASourceImage();
 
-  void UpdateDynamicState(const draw_state::HostViewport& viewport_info, bool primitive_polygonal,
-                          xenos::reg::RB_DEPTHCONTROL normalized_depth_control);
+  /**
+   * @param viewport_has_polygon_offset True when the viewport depth range holds the constant
+   * polygon offset, leaving the slope to the depth bias.
+   * @param rasterizer_discard True when the bound guest pipeline discards the primitives.
+   */
+  void UpdateDynamicState(const draw_state::HostViewport& viewport_info,
+                          bool viewport_has_polygon_offset, bool primitive_polygonal,
+                          xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                          u32 normalized_color_mask, bool rasterizer_discard);
   /**
    * Updates the system constants. W0 division follows PA_CL_VTE_CNTL. Bit 8 VTX_XY_FMT true
    * means incoming XY are already multiplied by 1/W0, false means multiply. Bit 9 VTX_Z_FMT is
@@ -552,6 +571,15 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool frame_open_ = false;
   bool frame_used_async_placeholder_pipeline_ = false;
   u64 frame_current_ = 1;
+
+  /**
+   * Command buffer labels for frame capture tools, under RenderDoc when the instance has
+   * VK_EXT_debug_utils.
+   */
+  bool debug_markers_enabled_ = false;
+  void PushDebugMarker(std::string_view label);
+  void PopDebugMarker();
+  void InsertDebugMarker(std::string_view label);
   u64 frame_completed_ = 0;
   u64 closed_frame_submissions_[kMaxFramesInFlight] = {};
 
@@ -737,6 +765,11 @@ class VulkanCommandProcessor : public CommandProcessor {
   std::unordered_map<u64, ReadbackBuffer> readback_buffers_;
   std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
 
+#ifdef REXGLUE_ENABLE_PROFILING
+  std::unique_ptr<gpu::vulkan::VulkanProfileZones> gpu_profile_zones_ =
+      std::make_unique<gpu::vulkan::VulkanProfileZones>();
+#endif
+
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   /** perf.gpu_timing state, a begin and an end timestamp per ring slot. */
   bool gpu_timing_ = false;
@@ -750,6 +783,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   VkRect2D dynamic_scissor_;
   f32 dynamic_depth_bias_constant_factor_;
   f32 dynamic_depth_bias_slope_factor_;
+  /** Whether the last depth bias used vkCmdSetDepthBias2EXT with force UNORM. */
+  bool dynamic_depth_bias_force_unorm_ = false;
   f32 dynamic_blend_constants_[4];
   /**
    * Front and back stencil values start equal, for portability subset hosts.

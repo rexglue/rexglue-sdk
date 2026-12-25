@@ -184,6 +184,11 @@ void GraphicsSystem::OnSurfaceResized(u32 width, u32 height) {
   state_->resize_pending = true;
 }
 
+void GraphicsSystem::OnNativeWindowChanged(const NativeWindow& window) {
+  std::lock_guard lock(state_->resize_mutex);
+  state_->window_pending = window;
+}
+
 void GraphicsSystem::InitializeRingBuffer(u32 address, u32 size_log2) {
   if (state_->xenos == nullptr) {
     if (state_->driver != nullptr) {

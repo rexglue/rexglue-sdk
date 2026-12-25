@@ -15,7 +15,7 @@ The license file of a part is in its folder under `thirdparty`. Where the Licens
 | Name | Source | Upstream and version | License | Included in | Obligation |
 |---|---|---|---|---|---|
 | libmspack | submodule | [kyz/libmspack](https://github.com/kyz/libmspack) v1.11 | LGPL-2.1-only | `rexfilesystem` | license text, library source, relinking allowed |
-| glslang | submodule | [KhronosGroup/glslang](https://github.com/KhronosGroup/glslang) `f4f1d8a` | BSD-3-Clause and others | `rexgpu-xenos-vulkan` | attribution |
+| glslang | submodule | [KhronosGroup/glslang](https://github.com/KhronosGroup/glslang) 16.6.0 | BSD-3-Clause and others | `rexgpu-xenos-vulkan` | attribution |
 | FFmpeg | submodule | [wmarti/FFmpeg](https://github.com/wmarti/FFmpeg) n4.4-22-g0604b464c7 | LGPL-2.1-or-later | `rexkernel` | license text, library source, relinking allowed |
 | ffmpeg-overlay | vendored | the codec, parser and filter lists of the FFmpeg configure | LGPL-2.1-or-later | `rexkernel` | as FFmpeg |
 | tomlplusplus | submodule | [marzer/tomlplusplus](https://github.com/marzer/tomlplusplus) v3.4.0 | MIT | SDK libraries, `rexglue` tool | attribution |
@@ -33,6 +33,8 @@ The license file of a part is in its folder under `thirdparty`. Where the Licens
 | tlsf | submodule | [mattconte/tlsf](https://github.com/mattconte/tlsf) `deff9ab` | BSD-3-Clause, text in `docs/licenses` | `rexkernel`, installed library | attribution |
 | VulkanMemoryAllocator | submodule | [GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) `0f1a757` | MIT | `rexgpu-xenos-vulkan` | attribution |
 | Vulkan-Headers | submodule | [KhronosGroup/Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) v1.4.367 | Apache-2.0 AND MIT | `rexgpu-xenos-vulkan` | license text |
+| zstd | submodule | [facebook/zstd](https://github.com/facebook/zstd) v1.6.0 | BSD-3-Clause OR GPL-2.0-only | `rexbase` (the decoder only), `rexglue` tool | attribution |
+| smol-v | submodule | [aras-p/smol-v](https://github.com/aras-p/smol-v) `6303e97` | MIT OR Unlicense | `rexxenos`, `rexglue` tool | none under the Unlicense |
 | disasm | vendored | the PowerPC disassembler of [GNU binutils](https://sourceware.org/binutils/), copyright years up to 2007 | GPL-2.0-or-later, text in `docs/licenses` | `rexglue` tool only | GPL source of the tool |
 | dxbc | vendored | [GPUOpen-Archive/common-src-ShaderUtils](https://github.com/GPUOpen-Archive/common-src-ShaderUtils) `545195d`, `DX10/DXBCChecksum.cpp` | MIT AND RSA-MD, text in `docs/licenses` | `rexgpu-xenos-d3d12`, Windows | attribution, MD5 identification |
 | dxc | vendored | [microsoft/DirectXShaderCompiler](https://github.com/microsoft/DirectXShaderCompiler) `6b6f402`, two headers | NCSA, text in `docs/licenses` | `rexgpu-xenos-d3d12`, Windows | attribution |
@@ -45,6 +47,7 @@ The license file of a part is in its folder under `thirdparty`. Where the Licens
 | Name | Upstream and version | License | License files | Included in | Obligation |
 |---|---|---|---|---|---|
 | Xenia | [xenia-project/xenia](https://github.com/xenia-project/xenia) | BSD-3-Clause | `LICENSE` of the SDK | SDK libraries, shaders | attribution |
+| XenosRecomp | [hedge-dev/XenosRecomp](https://github.com/hedge-dev/XenosRecomp) | MIT | `docs/licenses/XenosRecomp/LICENSE` | `rexxenos`, `rexglue` tool | attribution |
 | ProggyTiny | [bluescan/proggyfonts](https://github.com/bluescan/proggyfonts) `139ec08` | MIT | `docs/licenses/ProggyFonts/LICENSE` | `rexui` | attribution |
 | GNU binutils | GNU binutils 2.24 with the VMX128 patch of [Xenia](https://github.com/xenia-project/xenia/tree/master/third_party/binutils), the `powerpc-none-elf` tools in `tools/binutils`, with the Cygwin 1.7.25 DLLs on Windows | GPL-3.0 | `tools/binutils/LICENSE` | build only, the PowerPC tests, not installed | GPL source |
 
@@ -65,6 +68,7 @@ The license file of a part is in its folder under `thirdparty`. Where the Licens
 ## License Text Inside a Source File
 
 - tlsf, renderdoc and stb hold their license text in `tlsf.h`, `renderdoc_app.h` and at the end of `stb_image.h`. The files in `docs/licenses` are those lines, unchanged.
+- `fxaa.hlsli` in `src/gpu/xenos/shaders` is a changed copy of NVIDIA FXAA 3.11 with its BSD-3-Clause license text. `rexgpu-xenos-d3d12` includes the compiled shaders, and the text is in `docs/licenses/fxaa`.
 - `DXBCChecksum.cpp` contains the RSA Data Security, Inc. MD5 Message Digest Algorithm, and its RSA notice stays in the file.
 - pe carries only the Microsoft copyright line of `pe_image.h`, with no terms.
 
@@ -74,10 +78,10 @@ The `rexglue` tool is distributed under GPL 2.0 or later, because it includes th
 
 - A game built with the SDK does not link this code. The SDK libraries and the runtime stay under the SDK license.
 - The configure fails when a target other than the codegen library, the `rexglue` tool and the test executables links the disassembler or the codegen library, directly or through other targets.
-- The install puts the license text in `bin/rexglue-COPYING.txt` and `licenses/disasm/COPYING`, and the notice in `bin/rexglue-NOTICE.txt`.
+- The install puts the license text in `bin/rexglue-COPYING.txt` and `licenses/disasm/COPYING`, and the notice in `bin/rexglue-NOTICE.txt`. An [Android package](../android.md#package-layout) has the tool in `host/bin`, and the two `rexglue-` files are in that folder.
 - The corresponding source is the public repository [rexglue/rexglue-sdk](https://github.com/rexglue/rexglue-sdk) at the release tag.
 
 ## Other Remarks
 
 - dxc holds two headers of DirectXShaderCompiler. Its README gives the commit and the license.
-- On macOS the install copies the Vulkan loader and MoltenVK from the Vulkan SDK, with their license texts. On other platforms the Vulkan SDK is a build requirement only.
+- On macOS the install copies the Vulkan loader and MoltenVK from the Vulkan SDK, with their license texts. A build on another platform does not need the Vulkan SDK.

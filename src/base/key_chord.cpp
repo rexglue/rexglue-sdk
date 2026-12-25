@@ -28,13 +28,35 @@ constexpr auto kModifierPrefixes = std::to_array<ModifierPrefix>({
 KeyModifiers GetKeyModifier(VirtualKey key) {
   switch (key) {
     case VirtualKey::kShift:
+    case VirtualKey::kLShift:
+    case VirtualKey::kRShift:
       return KeyModifiers::kShift;
     case VirtualKey::kControl:
+    case VirtualKey::kLControl:
+    case VirtualKey::kRControl:
       return KeyModifiers::kCtrl;
     case VirtualKey::kMenu:
+    case VirtualKey::kLMenu:
+    case VirtualKey::kRMenu:
       return KeyModifiers::kAlt;
     default:
       return KeyModifiers::kNone;
+  }
+}
+
+bool MatchesKey(VirtualKey bound, VirtualKey pressed) {
+  if (bound == pressed) {
+    return true;
+  }
+  switch (bound) {
+    case VirtualKey::kShift:
+      return pressed == VirtualKey::kLShift || pressed == VirtualKey::kRShift;
+    case VirtualKey::kControl:
+      return pressed == VirtualKey::kLControl || pressed == VirtualKey::kRControl;
+    case VirtualKey::kMenu:
+      return pressed == VirtualKey::kLMenu || pressed == VirtualKey::kRMenu;
+    default:
+      return false;
   }
 }
 

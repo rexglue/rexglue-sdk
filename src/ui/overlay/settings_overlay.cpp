@@ -120,14 +120,17 @@ static rex::VirtualKey ImGuiKeyToVirtualKey(ImGuiKey key) {
     case ImGuiKey_DownArrow:
       return VK::kDown;
     case ImGuiKey_LeftShift:
+      return VK::kLShift;
     case ImGuiKey_RightShift:
-      return VK::kShift;
+      return VK::kRShift;
     case ImGuiKey_LeftCtrl:
+      return VK::kLControl;
     case ImGuiKey_RightCtrl:
-      return VK::kControl;
+      return VK::kRControl;
     case ImGuiKey_LeftAlt:
+      return VK::kLMenu;
     case ImGuiKey_RightAlt:
-      return VK::kMenu;
+      return VK::kRMenu;
     case ImGuiKey_CapsLock:
       return VK::kCapital;
     case ImGuiKey_NumLock:
@@ -368,8 +371,7 @@ bool SettingsOverlayDialog::Draw(ImGuiIO& io) {
               continue;
             if (ImGui::IsKeyPressed(imgui_key)) {
               const auto vk = ImGuiKeyToVirtualKey(imgui_key);
-              if (vk == rex::VirtualKey::kShift || vk == rex::VirtualKey::kControl ||
-                  vk == rex::VirtualKey::kMenu) {
+              if (rex::GetKeyModifier(vk) != rex::KeyModifiers::kNone) {
                 continue;
               }
               const std::string text = input_->FormatKeyChord({vk, held});

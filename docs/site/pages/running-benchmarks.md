@@ -66,7 +66,7 @@ The GPU cases time code of the graphics drivers on the CPU alone, with no GPU an
 | `Shared memory requests of valid ranges and one invalid page` | `RequestRange` of valid ranges and of ranges with one invalid page that uploads, in one batch and one by one |
 | `Shared memory write invalidations with watched pages` | CPU writes that invalidate pages, with and without watches, and with exact invalidation |
 | `Shared memory requests while other threads take write faults` | Range requests on one thread while three other threads take write faults |
-| `SPIR-V translation of the synthetic corpus` | Translation of a vertex shader, of a pixel shader for host render targets and for fragment shader interlock (FSI), of a loop pixel shader for FSI, and of a corpus of 64 shaders on one thread and on N threads, with a baseline that releases and joins N idle threads |
+| `SPIR-V translation of the synthetic corpus` | Translation of a vertex shader, of a pixel shader for host render targets and for fragment shader interlock (FSI), of a loop pixel shader for FSI, and of a corpus of shaders on one thread and on N threads, with a baseline that releases and joins N idle threads |
 | `DXBC translation of the synthetic corpus` | Translation of a vertex shader, of a pixel shader for render target views (RTV) and rasterizer ordered views (ROV), and of a loop pixel shader for ROV, and of a ROV pixel shader specialized for no depth, 1x MSAA, an 8_8_8_8 RT0 and no blending against one with depth, 4x MSAA, a 16_16_16_16_FLOAT RT0 and blending |
 | `Choosing whether to analyze a shader that is already analyzed` | The check on the draw path that skips the analysis of an analyzed shader |
 | `Vulkan texture descriptor reuse check` | The check of 16 image infos against the kept texture descriptor set when all match and when the last info differs, and keeping 16 infos |
@@ -163,6 +163,7 @@ A counter counts what happened in one frame, unless the table marks it as a gaug
 | `pipelines_created_on_gpu_thread` | GPU, both drivers | Pipelines created on the command processor thread while it waits for them. Pipelines loaded from the pipeline storage at startup are not counted |
 | `gpu_submissions` | GPU, both drivers | Submissions to the GPU queue |
 | `render_passes_begun` | GPU, Vulkan | Render passes begun |
+| `render_target_changes` | GPU, both drivers | Changes of the host render targets between draws. 0 on the render paths that use pixel shader interlock |
 | `render_targets_created` | GPU, both drivers | Host render targets created |
 | `render_targets_reused` | GPU, both drivers | Idle host render targets given to a surface at another EDRAM base instead of creating one |
 | `render_targets_live` | GPU, both drivers | Gauge. Host render targets that exist |
@@ -182,6 +183,12 @@ A counter counts what happened in one frame, unless the table marks it as a gaug
 | `pm4_read_ptr_writebacks` | GPU, both drivers | Stores of the ring buffer read pointer to the title's write-back address, including the store when the title enables write-back |
 | `pm4_burst_dwords` | GPU, both drivers | Dwords the command processor read from the primary ring buffer, not counting indirect buffers |
 | `host_viewport_recomputed` | GPU, both drivers | Draws that computed the host viewport instead of reusing the one of an earlier draw |
+| `zpd_events` | GPU, both drivers | Z pass done events (`PM4_EVENT_WRITE_ZPD`), which begin or end an occlusion query |
+| `zpd_host_results` | GPU, both drivers | Occlusion query results the host GPU counted and wrote to the guest, instead of the fake sample count |
+| `viz_query_events` | GPU, both drivers | Visibility query begin and end packets (`PM4_VIZ_QUERY`) |
+| `extent_events` | GPU, both drivers | Screen extent events (`PM4_EVENT_WRITE_EXT`) |
+| `memexport_whole_memory_draws` | GPU, both drivers | Memory exporting draws that marked all of guest memory as written, because an export may write through an address that is not a stream constant, or a stream constant failed the address checks while the eA multiplier is not const0100, so the shader may still write through it |
+| `memexport_index_snapshots` | GPU, Vulkan | Memory exporting draws with guest indices that copied the indices first, because an export of the draw may write them. Direct3D 12 copies the indices of every such draw |
 | `xma_frames_decoded` | kernel | XMA audio decode passes that did work |
 | `functions_dispatched` | kernel | Guest functions the host called |
 | `interrupt_dispatches` | kernel | Guest interrupt callbacks run |
@@ -215,4 +222,4 @@ The benchmarks above time parts of the SDK on the CPU. To measure a change to th
 
 - Compare runs taken on one machine, with the same graphics driver and render path. The `.info` file of each run holds its setup.
 - `--perf.gpu_timing=true` adds the GPU busy time. Give it the same value in every run.
-- Leave the Tracy profiler off. A running Tracy changes the frame times.
+- Leave the [Tracy profiler](profiling-with-tracy.md) off. A running Tracy changes the frame times.

@@ -513,6 +513,7 @@ static const std::unordered_map<int, Builder>& GetDispatchTable() {
       {PPC_INST_VSRW128, Build<PPC_INST_VSRW>},
       {PPC_INST_VSRO, Build<PPC_INST_VSRO>},
       {PPC_INST_VSRO128, Build<PPC_INST_VSRO>},
+      {PPC_INST_VRLB, Build<PPC_INST_VRLB>},
       {PPC_INST_VRLH, Build<PPC_INST_VRLH>},
       {PPC_INST_VRLW, Build<PPC_INST_VRLW>},
       {PPC_INST_VRLW128, Build<PPC_INST_VRLW>},

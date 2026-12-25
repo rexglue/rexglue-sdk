@@ -30,48 +30,53 @@
 #include "gpu/xenos/pipeline/texture/cache.h"
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/pipeline/render_target/edram_dump_shader.h"
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/render_target_cache.h"
+#include "gpu/xenos/vulkan/render_target_formats.h"
+#include "gpu/xenos/vulkan/rendering_attachments.h"
 #include "gpu/xenos/vulkan/shared_memory_descriptor.h"
+#include "gpu/xenos/vulkan/transfer_component16.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
 #include <rex/logging/log_category.h>
 #include <rex/math.h>
 #include <rex/bit.h>
+#include "gpu/xenos/host/vulkan/vulkan_device_request.h"
 #include "gpu/xenos/host/vulkan/vulkan_objects.h"
 #include <rex/platform/perf.h>
 
 namespace rex::gpu::vulkan {
 
 namespace shaders {
-#include "../shaders/vulkan_spirv/host_depth_store_1xmsaa_cs.h"
-#include "../shaders/vulkan_spirv/host_depth_store_2xmsaa_cs.h"
-#include "../shaders/vulkan_spirv/host_depth_store_4xmsaa_cs.h"
-#include "../shaders/vulkan_spirv/passthrough_position_xy_vs.h"
-#include "../shaders/vulkan_spirv/resolve_clear_32bpp_cs.h"
-#include "../shaders/vulkan_spirv/resolve_clear_32bpp_scaled_cs.h"
-#include "../shaders/vulkan_spirv/resolve_clear_64bpp_cs.h"
-#include "../shaders/vulkan_spirv/resolve_clear_64bpp_scaled_cs.h"
-#include "../shaders/vulkan_spirv/resolve_fast_32bpp_1x2xmsaa_cs.h"
-#include "../shaders/vulkan_spirv/resolve_fast_32bpp_1x2xmsaa_scaled_cs.h"
-#include "../shaders/vulkan_spirv/resolve_fast_32bpp_4xmsaa_cs.h"
-#include "../shaders/vulkan_spirv/resolve_fast_32bpp_4xmsaa_scaled_cs.h"
-#include "../shaders/vulkan_spirv/resolve_fast_64bpp_1x2xmsaa_cs.h"
-#include "../shaders/vulkan_spirv/resolve_fast_64bpp_1x2xmsaa_scaled_cs.h"
-#include "../shaders/vulkan_spirv/resolve_fast_64bpp_4xmsaa_cs.h"
-#include "../shaders/vulkan_spirv/resolve_fast_64bpp_4xmsaa_scaled_cs.h"
-#include "../shaders/vulkan_spirv/resolve_full_128bpp_cs.h"
-#include "../shaders/vulkan_spirv/resolve_full_128bpp_scaled_cs.h"
-#include "../shaders/vulkan_spirv/resolve_full_16bpp_cs.h"
-#include "../shaders/vulkan_spirv/resolve_full_16bpp_scaled_cs.h"
-#include "../shaders/vulkan_spirv/resolve_full_32bpp_cs.h"
-#include "../shaders/vulkan_spirv/resolve_full_32bpp_scaled_cs.h"
-#include "../shaders/vulkan_spirv/resolve_full_64bpp_cs.h"
-#include "../shaders/vulkan_spirv/resolve_full_64bpp_scaled_cs.h"
-#include "../shaders/vulkan_spirv/resolve_full_8bpp_cs.h"
-#include "../shaders/vulkan_spirv/resolve_full_8bpp_scaled_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/host_depth_store_1xmsaa_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/host_depth_store_2xmsaa_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/host_depth_store_4xmsaa_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/passthrough_position_xy_vs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/resolve_clear_32bpp_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/resolve_clear_32bpp_scaled_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/resolve_clear_64bpp_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/resolve_clear_64bpp_scaled_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/resolve_fast_32bpp_1x2xmsaa_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/resolve_fast_32bpp_1x2xmsaa_scaled_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/resolve_fast_32bpp_4xmsaa_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/resolve_fast_32bpp_4xmsaa_scaled_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/resolve_fast_64bpp_1x2xmsaa_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/resolve_fast_64bpp_1x2xmsaa_scaled_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/resolve_fast_64bpp_4xmsaa_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/resolve_fast_64bpp_4xmsaa_scaled_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/resolve_full_128bpp_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/resolve_full_128bpp_scaled_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/resolve_full_16bpp_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/resolve_full_16bpp_scaled_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/resolve_full_32bpp_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/resolve_full_32bpp_scaled_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/resolve_full_64bpp_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/resolve_full_64bpp_scaled_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/resolve_full_8bpp_cs.h"
+#include "gpu/xenos/shaders/vulkan_spirv/resolve_full_8bpp_scaled_cs.h"
 }  // namespace shaders
 
 const VulkanRenderTargetCache::ResolveCopyShaderCode
@@ -160,13 +165,11 @@ const VulkanRenderTargetCache::TransferModeInfo
         {TransferOutput::kDepth, TransferPipelineLayoutIndex::kDepthAndHostDepthBuffer},
 };
 
-VulkanRenderTargetCache::VulkanRenderTargetCache(const xenos::RegisterFile& register_file,
-                                                 const XenosSettings& settings,
-                                                 IPhysicalMemory& memory,
-                                                 u32 draw_resolution_scale_x,
-                                                 u32 draw_resolution_scale_y,
-                                                 VulkanCommandProcessor& command_processor)
-    : RenderTargetCache(register_file, settings, memory, draw_resolution_scale_x,
+VulkanRenderTargetCache::VulkanRenderTargetCache(
+    const xenos::RegisterFile& register_file, const XenosSettings& settings,
+    IPhysicalMemory& memory, const SharedMemory& shared_memory, u32 draw_resolution_scale_x,
+    u32 draw_resolution_scale_y, VulkanCommandProcessor& command_processor)
+    : RenderTargetCache(register_file, settings, memory, shared_memory, draw_resolution_scale_x,
                         draw_resolution_scale_y),
       command_processor_(command_processor) {}
 
@@ -542,7 +545,7 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
     VkPushConstantRange push_constant_range;
     push_constant_range.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     push_constant_range.offset = 0;
-    push_constant_range.size = sizeof(DirectResolvePushConstants);
+    push_constant_range.size = sizeof(u32) * kEDRAMDumpShaderPushConstantCount;
     VkPipelineLayoutCreateInfo pipeline_layout_create_info;
     pipeline_layout_create_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     pipeline_layout_create_info.pNext = nullptr;
@@ -731,7 +734,7 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
     VkPushConstantRange dump_pipeline_layout_push_constant_range;
     dump_pipeline_layout_push_constant_range.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     dump_pipeline_layout_push_constant_range.offset = 0;
-    dump_pipeline_layout_push_constant_range.size = sizeof(u32) * kDumpPushConstantCount;
+    dump_pipeline_layout_push_constant_range.size = sizeof(u32) * kEDRAMDumpShaderPushConstantCount;
     VkPipelineLayoutCreateInfo dump_pipeline_layout_create_info;
     dump_pipeline_layout_create_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     dump_pipeline_layout_create_info.pNext = nullptr;
@@ -768,7 +771,7 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
     // Blending is done in linear space in shaders.
     gamma_render_target_as_unorm16_ = false;
 
-    // float24 depth is always rounded to the nearest even.
+    // float24 depth is always rounded to the nearest, ties up.
     depth_float24_round_ = true;
     depth_float24_convert_in_pixel_shader_ = true;
 
@@ -847,20 +850,11 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
     fsi_render_pass_create_info.dependencyCount =
         static_cast<u32>(rex::CountOf(fsi_subpass_dependencies));
     fsi_render_pass_create_info.pDependencies = fsi_subpass_dependencies;
-    if (dfn.vkCreateRenderPass(device, &fsi_render_pass_create_info, nullptr, &fsi_render_pass_) !=
-        VK_SUCCESS) {
-      REXGPU_ERROR(
-          "VulkanRenderTargetCache: Failed to create the fragment shader "
-          "interlock render backend render pass");
-      Shutdown();
-      return false;
-    }
 
     VkFramebufferCreateInfo fsi_framebuffer_create_info;
     fsi_framebuffer_create_info.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
     fsi_framebuffer_create_info.pNext = nullptr;
     fsi_framebuffer_create_info.flags = 0;
-    fsi_framebuffer_create_info.renderPass = fsi_render_pass_;
     fsi_framebuffer_create_info.attachmentCount = 0;
     fsi_framebuffer_create_info.pAttachments = nullptr;
     fsi_framebuffer_create_info.width =
@@ -870,16 +864,42 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
         std::min(xenos::kTexture2DCubeMaxWidthHeight * GetDrawResolutionScaleY(),
                  device_properties.maxFramebufferHeight);
     fsi_framebuffer_create_info.layers = 1;
-    if (dfn.vkCreateFramebuffer(device, &fsi_framebuffer_create_info, nullptr,
-                                &fsi_framebuffer_.framebuffer) != VK_SUCCESS) {
-      REXGPU_ERROR(
-          "VulkanRenderTargetCache: Failed to create the fragment shader "
-          "interlock render backend framebuffer");
-      Shutdown();
-      return false;
+
+    fsi_variable_multisample_rate_ = device_properties.variableMultisampleRate;
+    fsi_quad_swaps_ = false;
+    if (!gpu::vulkan::AreFineDerivativesPerPixel(device_properties.driverID)) {
+      fsi_quad_swaps_ = gpu::vulkan::AreFragmentQuadSwapsSupported(
+          device_properties.subgroupSupportedStages, device_properties.subgroupSupportedOperations);
+      if (!fsi_quad_swaps_) {
+        REXGPU_WARN(
+            "VulkanRenderTargetCache: Fragment shader quad swaps are unsupported, textures at "
+            "triangle edges may be sampled at the wrong mip on the fragment shader interlock path");
+      }
     }
-    fsi_framebuffer_.host_extent.width = fsi_framebuffer_create_info.width;
-    fsi_framebuffer_.host_extent.height = fsi_framebuffer_create_info.height;
+    const u32 fsi_pass_count =
+        gpu::vulkan::GetInterlockRenderPassCount(fsi_variable_multisample_rate_);
+    for (u32 i = 0; i < fsi_pass_count; ++i) {
+      if (dfn.vkCreateRenderPass(device, &fsi_render_pass_create_info, nullptr,
+                                 &fsi_render_passes_[i]) != VK_SUCCESS) {
+        REXGPU_ERROR(
+            "VulkanRenderTargetCache: Failed to create the fragment shader "
+            "interlock render backend render pass");
+        Shutdown();
+        return false;
+      }
+      fsi_framebuffer_create_info.renderPass = fsi_render_passes_[i];
+      Framebuffer& fsi_framebuffer = fsi_framebuffers_[i];
+      if (dfn.vkCreateFramebuffer(device, &fsi_framebuffer_create_info, nullptr,
+                                  &fsi_framebuffer.framebuffer) != VK_SUCCESS) {
+        REXGPU_ERROR(
+            "VulkanRenderTargetCache: Failed to create the fragment shader "
+            "interlock render backend framebuffer");
+        Shutdown();
+        return false;
+      }
+      fsi_framebuffer.host_extent.width = fsi_framebuffer_create_info.width;
+      fsi_framebuffer.host_extent.height = fsi_framebuffer_create_info.height;
+    }
   } else {
     REX_UNHANDLED_CASE(path_);
     Shutdown();
@@ -915,9 +935,12 @@ void VulkanRenderTargetCache::Shutdown(bool from_destructor) {
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipelineLayout, device,
                                              resolve_fsi_clear_pipeline_layout_);
 
-  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyFramebuffer, device,
-                                             fsi_framebuffer_.framebuffer);
-  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyRenderPass, device, fsi_render_pass_);
+  for (size_t i = 0; i < fsi_render_passes_.size(); ++i) {
+    gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyFramebuffer, device,
+                                               fsi_framebuffers_[i].framebuffer);
+    gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyRenderPass, device,
+                                               fsi_render_passes_[i]);
+  }
 
   for (const auto& dump_pipeline_pair : dump_pipelines_) {
     if (dump_pipeline_pair.second != VK_NULL_HANDLE) {
@@ -925,19 +948,6 @@ void VulkanRenderTargetCache::Shutdown(bool from_destructor) {
     }
   }
   dump_pipelines_.clear();
-  for (const auto& direct_resolve_pipeline_pair : direct_resolve_pipelines_) {
-    bool aliased_resolve_copy_pipeline = false;
-    for (VkPipeline resolve_copy_pipeline : resolve_copy_pipelines_) {
-      if (direct_resolve_pipeline_pair.second == resolve_copy_pipeline) {
-        aliased_resolve_copy_pipeline = true;
-        break;
-      }
-    }
-    if (direct_resolve_pipeline_pair.second != VK_NULL_HANDLE && !aliased_resolve_copy_pipeline) {
-      dfn.vkDestroyPipeline(device, direct_resolve_pipeline_pair.second, nullptr);
-    }
-  }
-  direct_resolve_pipelines_.clear();
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipelineLayout, device,
                                              direct_resolve_pipeline_layout_depth_);
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipelineLayout, device,
@@ -1069,7 +1079,6 @@ void VulkanRenderTargetCache::EndSubmission() {
 bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemory& shared_memory,
                                       VulkanTextureCache& texture_cache, u32& written_address_out,
                                       u32& written_length_out) {
-  REX_PROFILE_SCOPE("gpu");
   written_address_out = 0;
   written_length_out = 0;
 
@@ -1105,128 +1114,144 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
           draw_state::kResolveCopyShaderInfo[static_cast<size_t>(copy_shader)];
       bool direct_resolved = false;
       if (GetPath() == Path::kHostRenderTargets) {
+        u32 dump_base;
+        u32 dump_row_length_used;
+        u32 dump_rows;
+        u32 dump_pitch;
+        resolve_info.GetCopyEDRAMTileSpan(dump_base, dump_row_length_used, dump_rows, dump_pitch);
+        PrepareResolveCopyStencilRestores(dump_base, dump_row_length_used, dump_rows, dump_pitch);
+        PerformStencilRestores();
+        // Read the render targets straight into shared memory where the copy would not convert
+        // anything, otherwise dump the ones owning the source to edram_buffer_ for the copy.
         if (command_processor_.GetXenosSettings().direct_host_resolve.Get()) {
-          direct_resolved = TryDirectResolve(resolve_info, copy_shader, draw_resolution_scaled);
-          if (direct_resolved) {
-            ++direct_resolve_success_count_;
-          } else {
-            ++direct_resolve_fallback_count_;
+          if (GetDirectResolveEligibility(resolve_info, copy_shader, dump_rectangles_) ==
+              DirectResolveEligibility::kEligible) {
+            direct_resolved = DirectResolveRenderTargets(resolve_info, copy_shader_constants,
+                                                         dump_base, dump_row_length_used,
+                                                         dump_pitch, shared_memory, texture_cache);
           }
         }
-        if (!direct_resolved) {
-          u32 dump_base;
-          u32 dump_row_length_used;
-          u32 dump_rows;
-          u32 dump_pitch;
-          resolve_info.GetCopyEDRAMTileSpan(dump_base, dump_row_length_used, dump_rows, dump_pitch);
-          if (!DumpRenderTargets(dump_base, dump_row_length_used, dump_rows, dump_pitch)) {
-            REXGPU_FAIL(false,
-                        "VulkanRenderTargetCache: Failed to dump host render targets for resolve");
-          }
-        }
-      }
-
-      u32 copy_dest_range_unscaled = resolve_info.copy_dest_extent_start -
-                                     resolve_info.copy_dest_base +
-                                     resolve_info.copy_dest_extent_length;
-      u64 copy_dest_base = resolve_info.copy_dest_base;
-      u64 copy_dest_range_length = copy_dest_range_unscaled;
-      u64 copy_dest_use_start = resolve_info.copy_dest_extent_start;
-      u64 copy_dest_use_length = resolve_info.copy_dest_extent_length;
-      if (draw_resolution_scaled) {
-        if (!texture_cache.GetScaledResolveRange(
-                resolve_info.copy_dest_base, copy_dest_range_unscaled,
-                copy_shader_info.dest_bpe_log2, copy_dest_base, copy_dest_range_length) ||
-            !texture_cache.GetScaledResolveRange(
-                resolve_info.copy_dest_extent_start, resolve_info.copy_dest_extent_length,
-                copy_shader_info.dest_bpe_log2, copy_dest_use_start, copy_dest_use_length)) {
+        if (!direct_resolved &&
+            !DumpRenderTargets(dump_base, dump_row_length_used, dump_rows, dump_pitch)) {
           REXGPU_FAIL(false,
-                      "VulkanRenderTargetCache: Failed to map scaled resolve "
-                      "destination range (base={:08X}, length={:08X})",
-                      resolve_info.copy_dest_base, copy_dest_range_unscaled);
+                      "VulkanRenderTargetCache: Failed to dump host render targets for resolve");
         }
       }
 
-      bool copy_dest_committed;
-      if (draw_resolution_scaled) {
-        copy_dest_committed = texture_cache.CommitScaledResolveRange(
-            resolve_info.copy_dest_base, copy_dest_range_unscaled, copy_shader_info.dest_bpe_log2);
+      if (direct_resolved) {
+        // The direct shaders only write the unscaled layout.
+        texture_cache.MarkRangeAsResolved(resolve_info.copy_dest_extent_start,
+                                          resolve_info.copy_dest_extent_length);
+        written_address_out = resolve_info.copy_dest_extent_start;
+        written_length_out = resolve_info.copy_dest_extent_length;
+        copied = true;
       } else {
-        copy_dest_committed = shared_memory.RequestRange(resolve_info.copy_dest_extent_start,
-                                                         resolve_info.copy_dest_extent_length);
-      }
-      if (!copy_dest_committed) {
-        REXGPU_ERROR(
-            "VulkanRenderTargetCache: Failed to obtain the resolve destination "
-            "memory region");
-      } else {
-        bool dest_whole_shared_memory = UseWholeSharedMemoryDescriptor(
-            draw_resolution_scaled, texture_cache.GetSharedMemoryDescriptorSet() != VK_NULL_HANDLE);
-        VkDescriptorSet descriptor_set_dest =
-            dest_whole_shared_memory
-                ? texture_cache.GetSharedMemoryDescriptorSet()
-                : command_processor_.AllocateSingleTransientDescriptor(
-                      VulkanCommandProcessor::SingleTransientDescriptorLayout ::
-                          kStorageBufferCompute);
-        if (descriptor_set_dest != VK_NULL_HANDLE) {
-          if (!dest_whole_shared_memory) {
-            VkDescriptorBufferInfo write_descriptor_set_dest_buffer_info;
-            write_descriptor_set_dest_buffer_info.buffer =
-                draw_resolution_scaled ? texture_cache.GetScaledResolveBuffer()
-                                       : shared_memory.GetBuffer();
-            write_descriptor_set_dest_buffer_info.offset = copy_dest_base;
-            write_descriptor_set_dest_buffer_info.range = copy_dest_range_length;
-            VkWriteDescriptorSet write_descriptor_set_dest;
-            write_descriptor_set_dest.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            write_descriptor_set_dest.pNext = nullptr;
-            write_descriptor_set_dest.dstSet = descriptor_set_dest;
-            write_descriptor_set_dest.dstBinding = 0;
-            write_descriptor_set_dest.dstArrayElement = 0;
-            write_descriptor_set_dest.descriptorCount = 1;
-            write_descriptor_set_dest.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            write_descriptor_set_dest.pImageInfo = nullptr;
-            write_descriptor_set_dest.pBufferInfo = &write_descriptor_set_dest_buffer_info;
-            write_descriptor_set_dest.pTexelBufferView = nullptr;
-            dfn.vkUpdateDescriptorSets(device, 1, &write_descriptor_set_dest, 0, nullptr);
+        u32 copy_dest_range_unscaled = resolve_info.copy_dest_extent_start -
+                                       resolve_info.copy_dest_base +
+                                       resolve_info.copy_dest_extent_length;
+        u64 copy_dest_base = resolve_info.copy_dest_base;
+        u64 copy_dest_range_length = copy_dest_range_unscaled;
+        u64 copy_dest_use_start = resolve_info.copy_dest_extent_start;
+        u64 copy_dest_use_length = resolve_info.copy_dest_extent_length;
+        if (draw_resolution_scaled) {
+          if (!texture_cache.GetScaledResolveRange(
+                  resolve_info.copy_dest_base, copy_dest_range_unscaled,
+                  copy_shader_info.dest_bpe_log2, copy_dest_base, copy_dest_range_length) ||
+              !texture_cache.GetScaledResolveRange(
+                  resolve_info.copy_dest_extent_start, resolve_info.copy_dest_extent_length,
+                  copy_shader_info.dest_bpe_log2, copy_dest_use_start, copy_dest_use_length)) {
+            REXGPU_FAIL(false,
+                        "VulkanRenderTargetCache: Failed to map scaled resolve "
+                        "destination range (base={:08X}, length={:08X})",
+                        resolve_info.copy_dest_base, copy_dest_range_unscaled);
           }
+        }
 
-          if (draw_resolution_scaled) {
-            texture_cache.UseScaledResolveBufferForWrite(copy_dest_use_start, copy_dest_use_length);
-          } else {
-            shared_memory.Use(VulkanSharedMemory::Usage::kComputeWrite,
-                              std::pair<u32, u32>(static_cast<u32>(copy_dest_use_start),
-                                                  static_cast<u32>(copy_dest_use_length)));
-          }
-          UseEDRAMBuffer(EDRAMBufferUsage::kComputeRead);
-          command_processor_.BindExternalComputePipeline(
-              resolve_copy_pipelines_[static_cast<size_t>(copy_shader)]);
-          VkDescriptorSet descriptor_sets[kResolveCopyDescriptorSetCount] = {};
-          descriptor_sets[kResolveCopyDescriptorSetEDRAM] = edram_storage_buffer_descriptor_set_;
-          descriptor_sets[kResolveCopyDescriptorSetDest] = descriptor_set_dest;
-          command_buffer.CmdVkBindDescriptorSets(
-              VK_PIPELINE_BIND_POINT_COMPUTE, resolve_copy_pipeline_layout_, 0,
-              static_cast<u32>(rex::CountOf(descriptor_sets)), descriptor_sets, 0, nullptr);
-          if (draw_resolution_scaled) {
-            command_buffer.CmdVkPushConstants(
-                resolve_copy_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0,
-                sizeof(copy_shader_constants.dest_relative), &copy_shader_constants.dest_relative);
-          } else {
-            // dest_base stays absolute with the whole buffer bound.
+        bool copy_dest_committed;
+        if (draw_resolution_scaled) {
+          copy_dest_committed = texture_cache.CommitScaledResolveRange(
+              resolve_info.copy_dest_base, copy_dest_range_unscaled,
+              copy_shader_info.dest_bpe_log2);
+        } else {
+          copy_dest_committed = shared_memory.RequestRange(resolve_info.copy_dest_extent_start,
+                                                           resolve_info.copy_dest_extent_length);
+        }
+        if (!copy_dest_committed) {
+          REXGPU_ERROR(
+              "VulkanRenderTargetCache: Failed to obtain the resolve destination "
+              "memory region");
+        } else {
+          bool dest_whole_shared_memory = UseWholeSharedMemoryDescriptor(
+              draw_resolution_scaled,
+              texture_cache.GetSharedMemoryDescriptorSet() != VK_NULL_HANDLE);
+          VkDescriptorSet descriptor_set_dest =
+              dest_whole_shared_memory
+                  ? texture_cache.GetSharedMemoryDescriptorSet()
+                  : command_processor_.AllocateSingleTransientDescriptor(
+                        VulkanCommandProcessor::SingleTransientDescriptorLayout ::
+                            kStorageBufferCompute);
+          if (descriptor_set_dest != VK_NULL_HANDLE) {
             if (!dest_whole_shared_memory) {
-              copy_shader_constants.dest_base -= static_cast<u32>(copy_dest_base);
+              VkDescriptorBufferInfo write_descriptor_set_dest_buffer_info;
+              write_descriptor_set_dest_buffer_info.buffer =
+                  draw_resolution_scaled ? texture_cache.GetScaledResolveBuffer()
+                                         : shared_memory.GetBuffer();
+              write_descriptor_set_dest_buffer_info.offset = copy_dest_base;
+              write_descriptor_set_dest_buffer_info.range = copy_dest_range_length;
+              VkWriteDescriptorSet write_descriptor_set_dest;
+              write_descriptor_set_dest.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+              write_descriptor_set_dest.pNext = nullptr;
+              write_descriptor_set_dest.dstSet = descriptor_set_dest;
+              write_descriptor_set_dest.dstBinding = 0;
+              write_descriptor_set_dest.dstArrayElement = 0;
+              write_descriptor_set_dest.descriptorCount = 1;
+              write_descriptor_set_dest.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+              write_descriptor_set_dest.pImageInfo = nullptr;
+              write_descriptor_set_dest.pBufferInfo = &write_descriptor_set_dest_buffer_info;
+              write_descriptor_set_dest.pTexelBufferView = nullptr;
+              dfn.vkUpdateDescriptorSets(device, 1, &write_descriptor_set_dest, 0, nullptr);
             }
-            command_buffer.CmdVkPushConstants(
-                resolve_copy_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0,
-                sizeof(copy_shader_constants), &copy_shader_constants);
-          }
-          command_processor_.SubmitBarriers(true);
-          command_buffer.CmdVkDispatch(copy_group_count_x, copy_group_count_y, 1);
 
-          texture_cache.MarkRangeAsResolved(resolve_info.copy_dest_extent_start,
-                                            resolve_info.copy_dest_extent_length);
-          written_address_out = resolve_info.copy_dest_extent_start;
-          written_length_out = resolve_info.copy_dest_extent_length;
-          copied = true;
+            if (draw_resolution_scaled) {
+              texture_cache.UseScaledResolveBufferForWrite(copy_dest_use_start,
+                                                           copy_dest_use_length);
+            } else {
+              shared_memory.Use(VulkanSharedMemory::Usage::kComputeWrite,
+                                std::pair<u32, u32>(static_cast<u32>(copy_dest_use_start),
+                                                    static_cast<u32>(copy_dest_use_length)));
+            }
+            UseEDRAMBuffer(EDRAMBufferUsage::kComputeRead);
+            command_processor_.BindExternalComputePipeline(
+                resolve_copy_pipelines_[static_cast<size_t>(copy_shader)]);
+            VkDescriptorSet descriptor_sets[kResolveCopyDescriptorSetCount] = {};
+            descriptor_sets[kResolveCopyDescriptorSetEDRAM] = edram_storage_buffer_descriptor_set_;
+            descriptor_sets[kResolveCopyDescriptorSetDest] = descriptor_set_dest;
+            command_buffer.CmdVkBindDescriptorSets(
+                VK_PIPELINE_BIND_POINT_COMPUTE, resolve_copy_pipeline_layout_, 0,
+                static_cast<u32>(rex::CountOf(descriptor_sets)), descriptor_sets, 0, nullptr);
+            if (draw_resolution_scaled) {
+              command_buffer.CmdVkPushConstants(resolve_copy_pipeline_layout_,
+                                                VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                                                sizeof(copy_shader_constants.dest_relative),
+                                                &copy_shader_constants.dest_relative);
+            } else {
+              // dest_base stays absolute with the whole buffer bound.
+              if (!dest_whole_shared_memory) {
+                copy_shader_constants.dest_base -= static_cast<u32>(copy_dest_base);
+              }
+              command_buffer.CmdVkPushConstants(
+                  resolve_copy_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                  sizeof(copy_shader_constants), &copy_shader_constants);
+            }
+            command_processor_.SubmitBarriers(true);
+            command_buffer.CmdVkDispatch(copy_group_count_x, copy_group_count_y, 1);
+
+            texture_cache.MarkRangeAsResolved(resolve_info.copy_dest_extent_start,
+                                              resolve_info.copy_dest_extent_length);
+            written_address_out = resolve_info.copy_dest_extent_start;
+            written_length_out = resolve_info.copy_dest_extent_length;
+            copied = true;
+          }
         }
       }
     }
@@ -1249,6 +1274,7 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
           u64 clear_values[2];
           clear_values[0] = resolve_info.rb_depth_clear;
           clear_values[1] = resolve_info.GetColorClearValue();
+          PerformStencilRestores();
           PerformTransfersAndResolveClears(2, clear_render_targets, clear_transfers_, clear_values,
                                            &clear_rectangle);
         }
@@ -1309,10 +1335,10 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
 
 bool VulkanRenderTargetCache::Update(bool is_rasterization_done,
                                      xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-                                     u32 normalized_color_mask, const Shader& vertex_shader) {
-  REX_PROFILE_SCOPE("gpu");
+                                     u32 normalized_color_mask, const Shader& vertex_shader,
+                                     const Shader* pixel_shader) {
   if (!RenderTargetCache::Update(is_rasterization_done, normalized_depth_control,
-                                 normalized_color_mask, vertex_shader)) {
+                                 normalized_color_mask, vertex_shader, pixel_shader)) {
     return false;
   }
 
@@ -1326,6 +1352,7 @@ bool VulkanRenderTargetCache::Update(bool is_rasterization_done,
     case Path::kHostRenderTargets: {
       RenderTarget* const* depth_and_color_render_targets = GetLastUpdateAccumulatedRenderTargets();
 
+      PerformStencilRestores();
       PerformTransfersAndResolveClears(1 + xenos::kMaxColorRenderTargets,
                                        depth_and_color_render_targets, GetLastUpdateTransfers());
 
@@ -1391,6 +1418,10 @@ bool VulkanRenderTargetCache::Update(bool is_rasterization_done,
       last_update_framebuffer_pitch_tiles_at_32bpp_ = pitch_tiles_at_32bpp;
       std::copy_n(depth_and_color_render_targets, std::size(last_update_framebuffer_attachments_),
                   std::begin(last_update_framebuffer_attachments_));
+      if (last_update_framebuffer_ != framebuffer) {
+        REX_PERF_INC("render_target_changes");
+        REX_PROFILE_GPU_RUN_END(command_processor_.GetDeferredCommandBuffer().GetProfileZones());
+      }
       last_update_framebuffer_ = framebuffer;
 
       for (u32 i = 0; i < 1 + xenos::kMaxColorRenderTargets; ++i) {
@@ -1421,8 +1452,10 @@ bool VulkanRenderTargetCache::Update(bool is_rasterization_done,
       CommitEDRAMBufferShaderWrites(EDRAMBufferModificationStatus::kViaUnordered);
       MarkEDRAMBufferModified(EDRAMBufferModificationStatus::kViaFragmentShaderInterlock);
       last_update_render_pass_key_ = render_pass_key;
-      last_update_render_pass_ = fsi_render_pass_;
-      last_update_framebuffer_ = &fsi_framebuffer_;
+      const u32 fsi_pass_index = gpu::vulkan::GetInterlockRenderPassIndex(
+          fsi_variable_multisample_rate_, render_pass_key.msaa_samples);
+      last_update_render_pass_ = fsi_render_passes_[fsi_pass_index];
+      last_update_framebuffer_ = &fsi_framebuffers_[fsi_pass_index];
     } break;
 
     default:
@@ -1437,47 +1470,20 @@ void VulkanRenderTargetCache::GetLastUpdateRenderingAttachments(
     VkRenderingAttachmentInfo* color_attachments, u32* color_attachment_count_out,
     VkRenderingAttachmentInfo* depth_attachment,
     VkRenderingAttachmentInfo* stencil_attachment) const {
-  RenderPassKey key = last_update_render_pass_key_;
   RenderTarget* const* rts = GetLastUpdateAccumulatedRenderTargets();
-
-  *depth_attachment = {};
-  *stencil_attachment = {};
-
-  if ((key.depth_and_color_used & 0b1) && rts[0]) {
-    const auto* vulkan_rt = static_cast<const VulkanRenderTarget*>(rts[0]);
-    depth_attachment->sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-    depth_attachment->pNext = nullptr;
-    depth_attachment->imageView = vulkan_rt->GetViewDepthStencil();
-    depth_attachment->imageLayout = VulkanRenderTarget::kDepthDrawLayout;
-    depth_attachment->resolveMode = VK_RESOLVE_MODE_NONE;
-    depth_attachment->resolveImageView = VK_NULL_HANDLE;
-    depth_attachment->resolveImageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    depth_attachment->loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-    depth_attachment->storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    depth_attachment->clearValue = {};
-    *stencil_attachment = *depth_attachment;
+  RenderingAttachmentViews views;
+  if (rts[0]) {
+    views.depth_stencil = static_cast<const VulkanRenderTarget*>(rts[0])->GetViewDepthStencil();
   }
-
-  u32 color_attachment_count = 0;
   for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-    VkRenderingAttachmentInfo& color_attachment = color_attachments[i];
-    color_attachment = {};
-    if ((key.depth_and_color_used & (1 << (1 + i))) && rts[1 + i]) {
-      const auto* vulkan_rt = static_cast<const VulkanRenderTarget*>(rts[1 + i]);
-      color_attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-      color_attachment.pNext = nullptr;
-      color_attachment.imageView = vulkan_rt->GetViewDepthColor();
-      color_attachment.imageLayout = VulkanRenderTarget::kColorDrawLayout;
-      color_attachment.resolveMode = VK_RESOLVE_MODE_NONE;
-      color_attachment.resolveImageView = VK_NULL_HANDLE;
-      color_attachment.resolveImageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-      color_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-      color_attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-      color_attachment.clearValue = {};
-      color_attachment_count = i + 1;
+    if (rts[1 + i]) {
+      views.color[i] = static_cast<const VulkanRenderTarget*>(rts[1 + i])->GetViewDepthColor();
     }
   }
-  *color_attachment_count_out = color_attachment_count;
+  *color_attachment_count_out = BuildRenderingAttachments(
+      last_update_render_pass_key_.depth_and_color_used, views,
+      VulkanRenderTarget::kDepthDrawLayout, VulkanRenderTarget::kColorDrawLayout, color_attachments,
+      depth_attachment, stencil_attachment);
 }
 
 VkRenderPass VulkanRenderTargetCache::GetHostRenderTargetsRenderPass(RenderPassKey key) {
@@ -1643,36 +1649,13 @@ bool VulkanRenderTargetCache::IsColor16FormatFloatLike(
 
 VkFormat VulkanRenderTargetCache::GetColorVulkanFormat(
     xenos::ColorRenderTargetFormat format) const {
-  switch (format) {
-    case xenos::ColorRenderTargetFormat::k_8_8_8_8:
-      return VK_FORMAT_R8G8B8A8_UNORM;
-    case xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA:
-      return gamma_render_target_as_unorm16_ ? VK_FORMAT_R16G16B16A16_UNORM
-                                             : VK_FORMAT_R8G8B8A8_UNORM;
-    case xenos::ColorRenderTargetFormat::k_2_10_10_10:
-    case xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10:
-      return VK_FORMAT_A8B8G8R8_UNORM_PACK32;
-    case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
-    case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16:
-      return VK_FORMAT_R16G16B16A16_SFLOAT;
-    case xenos::ColorRenderTargetFormat::k_16_16:
-      return color_rg16_draw_format_fallback_to_float_ ? VK_FORMAT_R16G16_SFLOAT
-                                                       : VK_FORMAT_R16G16_SNORM;
-    case xenos::ColorRenderTargetFormat::k_16_16_16_16:
-      return color_rgba16_draw_format_fallback_to_float_ ? VK_FORMAT_R16G16B16A16_SFLOAT
-                                                         : VK_FORMAT_R16G16B16A16_SNORM;
-    case xenos::ColorRenderTargetFormat::k_16_16_FLOAT:
-      return VK_FORMAT_R16G16_SFLOAT;
-    case xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT:
-      return VK_FORMAT_R16G16B16A16_SFLOAT;
-    case xenos::ColorRenderTargetFormat::k_32_FLOAT:
-      return VK_FORMAT_R32_SFLOAT;
-    case xenos::ColorRenderTargetFormat::k_32_32_FLOAT:
-      return VK_FORMAT_R32G32_SFLOAT;
-    default:
-      REX_UNHANDLED_CASE(format);
-      return VK_FORMAT_UNDEFINED;
+  VkFormat vulkan_format = GetColorRenderTargetVulkanFormat(
+      format, {gamma_render_target_as_unorm16_, color_rg16_draw_format_fallback_to_float_,
+               color_rgba16_draw_format_fallback_to_float_});
+  if (vulkan_format == VK_FORMAT_UNDEFINED) {
+    REX_UNHANDLED_CASE(format);
   }
+  return vulkan_format;
 }
 
 VkFormat VulkanRenderTargetCache::GetColorOwnershipTransferVulkanFormat(
@@ -1775,7 +1758,7 @@ u32 VulkanRenderTargetCache::GetMaxRenderTargetHeight() const {
 
 std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::CreateRenderTarget(
     RenderTargetKey key) {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Render target creation");
   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
@@ -2238,9 +2221,9 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
 
   SPIRVBuilder builder(spv::Spv_1_0, (SPIRVShaderTranslator::kSPIRVMagicToolID << 16) | 1, nullptr);
   spv::Id ext_inst_glsl_std_450 = builder.import("GLSL.std.450");
-  builder.addCapability(spv::CapabilityShader);
-  builder.setMemoryModel(spv::AddressingModelLogical, spv::MemoryModelGLSL450);
-  builder.setSource(spv::SourceLanguageUnknown, 0);
+  builder.addCapability(spv::Capability::Shader);
+  builder.setMemoryModel(spv::AddressingModel::Logical, spv::MemoryModel::GLSL450);
+  builder.setSource(spv::SourceLanguage::Unknown, 0);
 
   spv::Id type_void = builder.makeVoidType();
   spv::Id type_bool = builder.makeBoolType();
@@ -2330,23 +2313,25 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
                                        static_cast<int>(dest_color_component_count))
               : type_fragment_data_component;
       output_fragment_data =
-          builder.createVariable(spv::NoPrecision, spv::StorageClassOutput, type_fragment_data,
+          builder.createVariable(spv::NoPrecision, spv::StorageClass::Output, type_fragment_data,
                                  "xe_transfer_fragment_data");
-      builder.addDecoration(output_fragment_data, spv::DecorationLocation, key.dest_color_rt_index);
+      builder.addDecoration(output_fragment_data, spv::Decoration::Location,
+                            key.dest_color_rt_index);
       main_interface.push_back(output_fragment_data);
       break;
     case TransferOutput::kDepth:
-      output_fragment_depth = builder.createVariable(spv::NoPrecision, spv::StorageClassOutput,
+      output_fragment_depth = builder.createVariable(spv::NoPrecision, spv::StorageClass::Output,
                                                      type_float, "gl_FragDepth");
-      builder.addDecoration(output_fragment_depth, spv::DecorationBuiltIn, spv::BuiltInFragDepth);
+      builder.addDecoration(output_fragment_depth, spv::Decoration::BuiltIn,
+                            static_cast<int>(spv::BuiltIn::FragDepth));
       main_interface.push_back(output_fragment_depth);
       if (shader_uses_stencil_reference_output) {
         builder.addExtension("SPV_EXT_shader_stencil_export");
-        builder.addCapability(spv::CapabilityStencilExportEXT);
+        builder.addCapability(spv::Capability::StencilExportEXT);
         output_fragment_stencil_ref = builder.createVariable(
-            spv::NoPrecision, spv::StorageClassOutput, type_int, "gl_FragStencilRefARB");
-        builder.addDecoration(output_fragment_stencil_ref, spv::DecorationBuiltIn,
-                              spv::BuiltInFragStencilRefEXT);
+            spv::NoPrecision, spv::StorageClass::Output, type_int, "gl_FragStencilRefARB");
+        builder.addDecoration(output_fragment_stencil_ref, spv::Decoration::BuiltIn,
+                              static_cast<int>(spv::BuiltIn::FragStencilRefEXT));
         main_interface.push_back(output_fragment_stencil_ref);
       }
       break;
@@ -2359,15 +2344,15 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
   spv::Id source_color_texture = spv::NoResult;
   if (pipeline_layout_info.used_descriptor_sets & kTransferUsedDescriptorSetColorTextureBit) {
     source_color_texture = builder.createVariable(
-        spv::NoPrecision, spv::StorageClassUniformConstant,
-        builder.makeImageType(source_color_component_type, spv::Dim2D, false, false,
-                              source_is_multisampled, 1, spv::ImageFormatUnknown),
+        spv::NoPrecision, spv::StorageClass::UniformConstant,
+        builder.makeImageType(source_color_component_type, spv::Dim::Dim2D, false, false,
+                              source_is_multisampled, 1, spv::ImageFormat::Unknown, ""),
         "xe_transfer_color");
     builder.addDecoration(
-        source_color_texture, spv::DecorationDescriptorSet,
+        source_color_texture, spv::Decoration::DescriptorSet,
         static_cast<int>(rex::BitCount(pipeline_layout_info.used_descriptor_sets &
                                        (kTransferUsedDescriptorSetColorTextureBit - 1))));
-    builder.addDecoration(source_color_texture, spv::DecorationBinding, 0);
+    builder.addDecoration(source_color_texture, spv::Decoration::Binding, 0);
   }
   spv::Id source_depth_texture = spv::NoResult;
   spv::Id source_stencil_texture = spv::NoResult;
@@ -2379,23 +2364,23 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
     // depth is false in makeImageType, as other values cause driver issues.
     if (mode.output != TransferOutput::kStencilBit) {
       source_depth_texture = builder.createVariable(
-          spv::NoPrecision, spv::StorageClassUniformConstant,
-          builder.makeImageType(type_float, spv::Dim2D, false, false, source_is_multisampled, 1,
-                                spv::ImageFormatUnknown),
+          spv::NoPrecision, spv::StorageClass::UniformConstant,
+          builder.makeImageType(type_float, spv::Dim::Dim2D, false, false, source_is_multisampled,
+                                1, spv::ImageFormat::Unknown, ""),
           "xe_transfer_depth");
-      builder.addDecoration(source_depth_texture, spv::DecorationDescriptorSet,
+      builder.addDecoration(source_depth_texture, spv::Decoration::DescriptorSet,
                             static_cast<int>(source_depth_stencil_descriptor_set));
-      builder.addDecoration(source_depth_texture, spv::DecorationBinding, 0);
+      builder.addDecoration(source_depth_texture, spv::Decoration::Binding, 0);
     }
     if (mode.output != TransferOutput::kDepth || shader_uses_stencil_reference_output) {
       source_stencil_texture = builder.createVariable(
-          spv::NoPrecision, spv::StorageClassUniformConstant,
-          builder.makeImageType(type_uint, spv::Dim2D, false, false, source_is_multisampled, 1,
-                                spv::ImageFormatUnknown),
+          spv::NoPrecision, spv::StorageClass::UniformConstant,
+          builder.makeImageType(type_uint, spv::Dim::Dim2D, false, false, source_is_multisampled, 1,
+                                spv::ImageFormat::Unknown, ""),
           "xe_transfer_stencil");
-      builder.addDecoration(source_stencil_texture, spv::DecorationDescriptorSet,
+      builder.addDecoration(source_stencil_texture, spv::Decoration::DescriptorSet,
                             static_cast<int>(source_depth_stencil_descriptor_set));
-      builder.addDecoration(source_stencil_texture, spv::DecorationBinding, 1);
+      builder.addDecoration(source_stencil_texture, spv::Decoration::Binding, 1);
     }
   }
   spv::Id host_depth_source_buffer = spv::NoResult;
@@ -2403,39 +2388,39 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
     id_vector_temp.clear();
     id_vector_temp.push_back(builder.makeRuntimeArray(type_uint));
     // Storage buffers use std430 packing, so there is no vec4 padding.
-    builder.addDecoration(id_vector_temp.back(), spv::DecorationArrayStride, sizeof(u32));
+    builder.addDecoration(id_vector_temp.back(), spv::Decoration::ArrayStride, sizeof(u32));
     spv::Id type_host_depth_source_buffer =
-        builder.makeStructType(id_vector_temp, "XeTransferHostDepthBuffer");
+        builder.makeStructType(id_vector_temp, {}, "XeTransferHostDepthBuffer");
     builder.addMemberName(type_host_depth_source_buffer, 0, "host_depth");
-    builder.addMemberDecoration(type_host_depth_source_buffer, 0, spv::DecorationNonWritable);
-    builder.addMemberDecoration(type_host_depth_source_buffer, 0, spv::DecorationOffset, 0);
+    builder.addMemberDecoration(type_host_depth_source_buffer, 0, spv::Decoration::NonWritable);
+    builder.addMemberDecoration(type_host_depth_source_buffer, 0, spv::Decoration::Offset, 0);
     // BufferBlock rather than Block, as SPIR-V 1.0 is generated.
-    builder.addDecoration(type_host_depth_source_buffer, spv::DecorationBufferBlock);
+    builder.addDecoration(type_host_depth_source_buffer, spv::Decoration::BufferBlock);
     // Uniform rather than StorageBuffer, as SPIR-V 1.0 is generated.
     host_depth_source_buffer =
-        builder.createVariable(spv::NoPrecision, spv::StorageClassUniform,
+        builder.createVariable(spv::NoPrecision, spv::StorageClass::Uniform,
                                type_host_depth_source_buffer, "xe_transfer_host_depth_buffer");
     builder.addDecoration(
-        host_depth_source_buffer, spv::DecorationDescriptorSet,
+        host_depth_source_buffer, spv::Decoration::DescriptorSet,
         static_cast<int>(rex::BitCount(pipeline_layout_info.used_descriptor_sets &
                                        (kTransferUsedDescriptorSetHostDepthBufferBit - 1))));
-    builder.addDecoration(host_depth_source_buffer, spv::DecorationBinding, 0);
+    builder.addDecoration(host_depth_source_buffer, spv::Decoration::Binding, 0);
   }
   // The depth and stencil descriptor set is reused here, without stencil.
   spv::Id host_depth_source_texture = spv::NoResult;
   if (pipeline_layout_info.used_descriptor_sets &
       kTransferUsedDescriptorSetHostDepthStencilTexturesBit) {
     host_depth_source_texture = builder.createVariable(
-        spv::NoPrecision, spv::StorageClassUniformConstant,
-        builder.makeImageType(type_float, spv::Dim2D, false, false,
+        spv::NoPrecision, spv::StorageClass::UniformConstant,
+        builder.makeImageType(type_float, spv::Dim::Dim2D, false, false,
                               key.host_depth_source_msaa_samples != xenos::MSAASamples::k1X, 1,
-                              spv::ImageFormatUnknown),
+                              spv::ImageFormat::Unknown, ""),
         "xe_transfer_host_depth");
-    builder.addDecoration(host_depth_source_texture, spv::DecorationDescriptorSet,
+    builder.addDecoration(host_depth_source_texture, spv::Decoration::DescriptorSet,
                           static_cast<int>(rex::BitCount(
                               pipeline_layout_info.used_descriptor_sets &
                               (kTransferUsedDescriptorSetHostDepthStencilTexturesBit - 1))));
-    builder.addDecoration(host_depth_source_texture, spv::DecorationBinding, 0);
+    builder.addDecoration(host_depth_source_texture, spv::Decoration::Binding, 0);
   }
   id_vector_temp.clear();
   u32 push_constants_member_host_depth_address = UINT32_MAX;
@@ -2457,7 +2442,8 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
   }
   spv::Id push_constants = spv::NoResult;
   if (!id_vector_temp.empty()) {
-    spv::Id type_push_constants = builder.makeStructType(id_vector_temp, "XeTransferPushConstants");
+    spv::Id type_push_constants =
+        builder.makeStructType(id_vector_temp, {}, "XeTransferPushConstants");
     if (pipeline_layout_info.used_push_constant_dwords &
         kTransferUsedPushConstantDwordHostDepthAddressBit) {
       REX_ASSERT(push_constants_member_host_depth_address != UINT32_MAX);
@@ -2465,7 +2451,7 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
                             static_cast<int>(push_constants_member_host_depth_address),
                             "host_depth_address");
       builder.addMemberDecoration(
-          type_push_constants, push_constants_member_host_depth_address, spv::DecorationOffset,
+          type_push_constants, push_constants_member_host_depth_address, spv::Decoration::Offset,
           static_cast<int>(sizeof(u32) *
                            rex::BitCount(pipeline_layout_info.used_push_constant_dwords &
                                          (kTransferUsedPushConstantDwordHostDepthAddressBit - 1))));
@@ -2475,7 +2461,7 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
       builder.addMemberName(type_push_constants, static_cast<int>(push_constants_member_address),
                             "address");
       builder.addMemberDecoration(
-          type_push_constants, push_constants_member_address, spv::DecorationOffset,
+          type_push_constants, push_constants_member_address, spv::Decoration::Offset,
           static_cast<int>(sizeof(u32) *
                            rex::BitCount(pipeline_layout_info.used_push_constant_dwords &
                                          (kTransferUsedPushConstantDwordAddressBit - 1))));
@@ -2486,44 +2472,47 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
       builder.addMemberName(type_push_constants,
                             static_cast<int>(push_constants_member_stencil_mask), "stencil_mask");
       builder.addMemberDecoration(
-          type_push_constants, push_constants_member_stencil_mask, spv::DecorationOffset,
+          type_push_constants, push_constants_member_stencil_mask, spv::Decoration::Offset,
           static_cast<int>(sizeof(u32) *
                            rex::BitCount(pipeline_layout_info.used_push_constant_dwords &
                                          (kTransferUsedPushConstantDwordStencilMaskBit - 1))));
     }
-    builder.addDecoration(type_push_constants, spv::DecorationBlock);
-    push_constants = builder.createVariable(spv::NoPrecision, spv::StorageClassPushConstant,
+    builder.addDecoration(type_push_constants, spv::Decoration::Block);
+    push_constants = builder.createVariable(spv::NoPrecision, spv::StorageClass::PushConstant,
                                             type_push_constants, "xe_transfer_push_constants");
   }
 
-  spv::Id input_fragment_coord =
-      builder.createVariable(spv::NoPrecision, spv::StorageClassInput, type_float4, "gl_FragCoord");
-  builder.addDecoration(input_fragment_coord, spv::DecorationBuiltIn, spv::BuiltInFragCoord);
+  spv::Id input_fragment_coord = builder.createVariable(spv::NoPrecision, spv::StorageClass::Input,
+                                                        type_float4, "gl_FragCoord");
+  builder.addDecoration(input_fragment_coord, spv::Decoration::BuiltIn,
+                        static_cast<int>(spv::BuiltIn::FragCoord));
   main_interface.push_back(input_fragment_coord);
   spv::Id input_sample_id = spv::NoResult;
   spv::Id spec_const_sample_id = spv::NoResult;
   if (key.dest_msaa_samples != xenos::MSAASamples::k1X) {
     if (device_properties.sampleRateShading) {
       // One draw for all samples.
-      builder.addCapability(spv::CapabilitySampleRateShading);
-      input_sample_id =
-          builder.createVariable(spv::NoPrecision, spv::StorageClassInput, type_int, "gl_SampleID");
-      builder.addDecoration(input_sample_id, spv::DecorationFlat);
-      builder.addDecoration(input_sample_id, spv::DecorationBuiltIn, spv::BuiltInSampleId);
+      builder.addCapability(spv::Capability::SampleRateShading);
+      input_sample_id = builder.createVariable(spv::NoPrecision, spv::StorageClass::Input, type_int,
+                                               "gl_SampleID");
+      builder.addDecoration(input_sample_id, spv::Decoration::Flat);
+      builder.addDecoration(input_sample_id, spv::Decoration::BuiltIn,
+                            static_cast<int>(spv::BuiltIn::SampleId));
       main_interface.push_back(input_sample_id);
     } else {
       // One sample per draw, with different sample masks.
       spec_const_sample_id = builder.makeUintConstant(0, true);
       builder.addName(spec_const_sample_id, "xe_transfer_sample_id");
-      builder.addDecoration(spec_const_sample_id, spv::DecorationSpecId, 0);
+      builder.addDecoration(spec_const_sample_id, spv::Decoration::SpecId, 0);
     }
   }
 
   std::vector<spv::Id> main_param_types;
   std::vector<std::vector<spv::Decoration>> main_precisions;
   spv::Block* main_entry;
-  spv::Function* main_function = builder.makeFunctionEntry(
-      spv::NoPrecision, type_void, "main", main_param_types, main_precisions, &main_entry);
+  spv::Function* main_function =
+      builder.makeFunctionEntry(spv::NoPrecision, type_void, "main", spv::LinkageType::Max,
+                                main_param_types, main_precisions, &main_entry);
 
   // Unsigned numbers are used throughout, with bitcasting to signed at texture fetch.
 
@@ -2534,7 +2523,7 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
   uint_vector_temp.push_back(0);
   uint_vector_temp.push_back(1);
   spv::Id dest_pixel_coord = builder.createUnaryOp(
-      spv::OpConvertFToU, type_uint2,
+      spv::Op::OpConvertFToU, type_uint2,
       builder.createRvalueSwizzle(spv::NoPrecision, type_float2,
                                   builder.createLoad(input_fragment_coord, spv::NoPrecision),
                                   uint_vector_temp));
@@ -2543,30 +2532,30 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
       tile_width_samples >> (static_cast<u32>(dest_is_64bpp) +
                              static_cast<u32>(key.dest_msaa_samples >= xenos::MSAASamples::k4X)));
   spv::Id dest_tile_index_x =
-      builder.createBinOp(spv::OpUDiv, type_uint, dest_pixel_x, const_dest_tile_width_pixels);
+      builder.createBinOp(spv::Op::OpUDiv, type_uint, dest_pixel_x, const_dest_tile_width_pixels);
   spv::Id dest_tile_pixel_x =
-      builder.createBinOp(spv::OpUMod, type_uint, dest_pixel_x, const_dest_tile_width_pixels);
+      builder.createBinOp(spv::Op::OpUMod, type_uint, dest_pixel_x, const_dest_tile_width_pixels);
   spv::Id dest_pixel_y = builder.createCompositeExtract(dest_pixel_coord, type_uint, 1);
   spv::Id const_dest_tile_height_pixels = builder.makeUintConstant(
       tile_height_samples >> static_cast<u32>(key.dest_msaa_samples >= xenos::MSAASamples::k2X));
   spv::Id dest_tile_index_y =
-      builder.createBinOp(spv::OpUDiv, type_uint, dest_pixel_y, const_dest_tile_height_pixels);
+      builder.createBinOp(spv::Op::OpUDiv, type_uint, dest_pixel_y, const_dest_tile_height_pixels);
   spv::Id dest_tile_pixel_y =
-      builder.createBinOp(spv::OpUMod, type_uint, dest_pixel_y, const_dest_tile_height_pixels);
+      builder.createBinOp(spv::Op::OpUMod, type_uint, dest_pixel_y, const_dest_tile_height_pixels);
 
   REX_ASSERT(push_constants_member_address != UINT32_MAX);
   id_vector_temp.clear();
   id_vector_temp.push_back(
       builder.makeIntConstant(static_cast<i32>(push_constants_member_address)));
   spv::Id address_constant = builder.createLoad(
-      builder.createAccessChain(spv::StorageClassPushConstant, push_constants, id_vector_temp),
+      builder.CreateAccessChain(spv::StorageClass::PushConstant, push_constants, id_vector_temp),
       spv::NoPrecision);
 
   spv::Id dest_tile_index = builder.createBinOp(
-      spv::OpIAdd, type_uint,
+      spv::Op::OpIAdd, type_uint,
       builder.createBinOp(
-          spv::OpIMul, type_uint,
-          builder.createTriOp(spv::OpBitFieldUExtract, type_uint, address_constant,
+          spv::Op::OpIMul, type_uint,
+          builder.createTriOp(spv::Op::OpBitFieldUExtract, type_uint, address_constant,
                               builder.makeUintConstant(0),
                               builder.makeUintConstant(xenos::kEDRAMPitchTilesBits)),
           dest_tile_index_y),
@@ -2576,7 +2565,7 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
   if (key.dest_msaa_samples != xenos::MSAASamples::k1X) {
     if (device_properties.sampleRateShading) {
       REX_ASSERT(input_sample_id != spv::NoResult);
-      dest_sample_id = builder.createUnaryOp(spv::OpBitcast, type_uint,
+      dest_sample_id = builder.createUnaryOp(spv::Op::OpBitcast, type_uint,
                                              builder.createLoad(input_sample_id, spv::NoPrecision));
     } else {
       REX_ASSERT(spec_const_sample_id != spv::NoResult);
@@ -2591,84 +2580,84 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
   if (!source_is_64bpp && dest_is_64bpp) {
     if (key.source_msaa_samples >= xenos::MSAASamples::k4X) {
       if (key.dest_msaa_samples >= xenos::MSAASamples::k4X) {
-        source_sample_id = builder.createBinOp(spv::OpBitwiseAnd, type_uint, dest_sample_id,
+        source_sample_id = builder.createBinOp(spv::Op::OpBitwiseAnd, type_uint, dest_sample_id,
                                                builder.makeUintConstant(1 << 1));
-        source_tile_pixel_x = builder.CreateQuadOp(spv::OpBitFieldInsert, type_uint, dest_sample_id,
-                                                   dest_tile_pixel_x, builder.makeUintConstant(1),
-                                                   builder.makeUintConstant(31));
+        source_tile_pixel_x = builder.CreateQuadOp(
+            spv::Op::OpBitFieldInsert, type_uint, dest_sample_id, dest_tile_pixel_x,
+            builder.makeUintConstant(1), builder.makeUintConstant(31));
       } else if (key.dest_msaa_samples == xenos::MSAASamples::k2X) {
         if (msaa_2x_attachments_supported_) {
           source_sample_id =
-              builder.createBinOp(spv::OpShiftLeftLogical, type_uint,
-                                  builder.createBinOp(spv::OpBitwiseXor, type_uint, dest_sample_id,
-                                                      builder.makeUintConstant(1)),
+              builder.createBinOp(spv::Op::OpShiftLeftLogical, type_uint,
+                                  builder.createBinOp(spv::Op::OpBitwiseXor, type_uint,
+                                                      dest_sample_id, builder.makeUintConstant(1)),
                                   builder.makeUintConstant(1));
         } else {
-          source_sample_id = builder.createBinOp(spv::OpBitwiseAnd, type_uint, dest_sample_id,
+          source_sample_id = builder.createBinOp(spv::Op::OpBitwiseAnd, type_uint, dest_sample_id,
                                                  builder.makeUintConstant(1 << 1));
         }
       } else {
         source_sample_id = builder.CreateQuadOp(
-            spv::OpBitFieldInsert, type_uint, builder.makeUintConstant(0), dest_tile_pixel_y,
+            spv::Op::OpBitFieldInsert, type_uint, builder.makeUintConstant(0), dest_tile_pixel_y,
             builder.makeUintConstant(1), builder.makeUintConstant(1));
-        source_tile_pixel_y = builder.createBinOp(spv::OpShiftRightLogical, type_uint,
+        source_tile_pixel_y = builder.createBinOp(spv::Op::OpShiftRightLogical, type_uint,
                                                   dest_tile_pixel_y, builder.makeUintConstant(1));
       }
     } else {
       if (key.dest_msaa_samples >= xenos::MSAASamples::k4X) {
         source_tile_pixel_x = builder.CreateQuadOp(
-            spv::OpBitFieldInsert, type_uint,
-            builder.createBinOp(spv::OpShiftLeftLogical, type_uint, dest_tile_pixel_x,
+            spv::Op::OpBitFieldInsert, type_uint,
+            builder.createBinOp(spv::Op::OpShiftLeftLogical, type_uint, dest_tile_pixel_x,
                                 builder.makeUintConstant(2)),
             dest_sample_id, builder.makeUintConstant(1), builder.makeUintConstant(1));
       } else {
-        source_tile_pixel_x = builder.createBinOp(spv::OpShiftLeftLogical, type_uint,
+        source_tile_pixel_x = builder.createBinOp(spv::Op::OpShiftLeftLogical, type_uint,
                                                   dest_tile_pixel_x, builder.makeUintConstant(1));
       }
     }
   } else if (source_is_64bpp && !dest_is_64bpp) {
     if (key.dest_msaa_samples >= xenos::MSAASamples::k4X) {
       if (key.source_msaa_samples >= xenos::MSAASamples::k4X) {
-        source_sample_id = builder.CreateQuadOp(spv::OpBitFieldInsert, type_uint, dest_sample_id,
-                                                dest_tile_pixel_x, builder.makeUintConstant(0),
-                                                builder.makeUintConstant(1));
-        source_tile_pixel_x = builder.createBinOp(spv::OpShiftRightLogical, type_uint,
+        source_sample_id = builder.CreateQuadOp(
+            spv::Op::OpBitFieldInsert, type_uint, dest_sample_id, dest_tile_pixel_x,
+            builder.makeUintConstant(0), builder.makeUintConstant(1));
+        source_tile_pixel_x = builder.createBinOp(spv::Op::OpShiftRightLogical, type_uint,
                                                   dest_tile_pixel_x, builder.makeUintConstant(1));
       } else {
       }
-      source_color_half = builder.createBinOp(spv::OpBitwiseAnd, type_uint, dest_sample_id,
+      source_color_half = builder.createBinOp(spv::Op::OpBitwiseAnd, type_uint, dest_sample_id,
                                               builder.makeUintConstant(1));
     } else {
       if (key.source_msaa_samples >= xenos::MSAASamples::k4X) {
         source_sample_id =
-            builder.createTriOp(spv::OpBitFieldUExtract, type_uint, dest_tile_pixel_x,
+            builder.createTriOp(spv::Op::OpBitFieldUExtract, type_uint, dest_tile_pixel_x,
                                 builder.makeUintConstant(1), builder.makeUintConstant(1));
         if (key.dest_msaa_samples == xenos::MSAASamples::k2X) {
           if (msaa_2x_attachments_supported_) {
             source_sample_id = builder.CreateQuadOp(
-                spv::OpBitFieldInsert, type_uint, source_sample_id,
-                builder.createBinOp(spv::OpBitwiseXor, type_uint, dest_sample_id,
+                spv::Op::OpBitFieldInsert, type_uint, source_sample_id,
+                builder.createBinOp(spv::Op::OpBitwiseXor, type_uint, dest_sample_id,
                                     builder.makeUintConstant(1)),
                 builder.makeUintConstant(1), builder.makeUintConstant(1));
           } else {
             source_sample_id = builder.CreateQuadOp(
-                spv::OpBitFieldInsert, type_uint, dest_sample_id, source_sample_id,
+                spv::Op::OpBitFieldInsert, type_uint, dest_sample_id, source_sample_id,
                 builder.makeUintConstant(0), builder.makeUintConstant(1));
           }
         } else {
           source_sample_id = builder.CreateQuadOp(
-              spv::OpBitFieldInsert, type_uint, source_sample_id, source_tile_pixel_y,
+              spv::Op::OpBitFieldInsert, type_uint, source_sample_id, source_tile_pixel_y,
               builder.makeUintConstant(1), builder.makeUintConstant(1));
-          source_tile_pixel_y = builder.createBinOp(spv::OpShiftRightLogical, type_uint,
+          source_tile_pixel_y = builder.createBinOp(spv::Op::OpShiftRightLogical, type_uint,
                                                     dest_tile_pixel_y, builder.makeUintConstant(1));
         }
-        source_tile_pixel_x = builder.createBinOp(spv::OpShiftRightLogical, type_uint,
+        source_tile_pixel_x = builder.createBinOp(spv::Op::OpShiftRightLogical, type_uint,
                                                   dest_tile_pixel_x, builder.makeUintConstant(2));
       } else {
-        source_tile_pixel_x = builder.createBinOp(spv::OpShiftRightLogical, type_uint,
+        source_tile_pixel_x = builder.createBinOp(spv::Op::OpShiftRightLogical, type_uint,
                                                   dest_tile_pixel_x, builder.makeUintConstant(1));
       }
-      source_color_half = builder.createBinOp(spv::OpBitwiseAnd, type_uint, dest_tile_pixel_x,
+      source_color_half = builder.createBinOp(spv::Op::OpBitwiseAnd, type_uint, dest_tile_pixel_x,
                                               builder.makeUintConstant(1));
     }
     REX_ASSERT(source_color_half != spv::NoResult);
@@ -2678,32 +2667,32 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
         if (key.dest_msaa_samples == xenos::MSAASamples::k2X) {
           if (msaa_2x_attachments_supported_) {
             source_sample_id = builder.CreateQuadOp(
-                spv::OpBitFieldInsert, type_uint, dest_tile_pixel_x,
-                builder.createBinOp(spv::OpBitwiseXor, type_uint, dest_sample_id,
+                spv::Op::OpBitFieldInsert, type_uint, dest_tile_pixel_x,
+                builder.createBinOp(spv::Op::OpBitwiseXor, type_uint, dest_sample_id,
                                     builder.makeUintConstant(1)),
                 builder.makeUintConstant(1), builder.makeUintConstant(31));
           } else {
             source_sample_id = builder.CreateQuadOp(
-                spv::OpBitFieldInsert, type_uint, dest_sample_id, dest_tile_pixel_x,
+                spv::Op::OpBitFieldInsert, type_uint, dest_sample_id, dest_tile_pixel_x,
                 builder.makeUintConstant(0), builder.makeUintConstant(1));
           }
-          source_tile_pixel_x = builder.createBinOp(spv::OpShiftRightLogical, type_uint,
+          source_tile_pixel_x = builder.createBinOp(spv::Op::OpShiftRightLogical, type_uint,
                                                     dest_tile_pixel_x, builder.makeUintConstant(1));
         } else {
           source_sample_id = builder.CreateQuadOp(
-              spv::OpBitFieldInsert, type_uint,
-              builder.createBinOp(spv::OpBitwiseAnd, type_uint, dest_tile_pixel_x,
+              spv::Op::OpBitFieldInsert, type_uint,
+              builder.createBinOp(spv::Op::OpBitwiseAnd, type_uint, dest_tile_pixel_x,
                                   builder.makeUintConstant(1)),
               dest_tile_pixel_y, builder.makeUintConstant(1), builder.makeUintConstant(1));
-          source_tile_pixel_x = builder.createBinOp(spv::OpShiftRightLogical, type_uint,
+          source_tile_pixel_x = builder.createBinOp(spv::Op::OpShiftRightLogical, type_uint,
                                                     dest_tile_pixel_x, builder.makeUintConstant(1));
-          source_tile_pixel_y = builder.createBinOp(spv::OpShiftRightLogical, type_uint,
+          source_tile_pixel_y = builder.createBinOp(spv::Op::OpShiftRightLogical, type_uint,
                                                     dest_tile_pixel_y, builder.makeUintConstant(1));
         }
       } else {
         if (key.dest_msaa_samples >= xenos::MSAASamples::k4X) {
           source_tile_pixel_x = builder.CreateQuadOp(
-              spv::OpBitFieldInsert, type_uint, dest_sample_id, dest_tile_pixel_x,
+              spv::Op::OpBitFieldInsert, type_uint, dest_sample_id, dest_tile_pixel_x,
               builder.makeUintConstant(1), builder.makeUintConstant(31));
         }
       }
@@ -2713,48 +2702,48 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
       key.source_msaa_samples != key.dest_msaa_samples) {
     if (key.dest_msaa_samples >= xenos::MSAASamples::k4X) {
       if (key.source_msaa_samples == xenos::MSAASamples::k2X) {
-        source_sample_id = builder.createBinOp(spv::OpShiftRightLogical, type_uint, dest_sample_id,
-                                               builder.makeUintConstant(1));
+        source_sample_id = builder.createBinOp(spv::Op::OpShiftRightLogical, type_uint,
+                                               dest_sample_id, builder.makeUintConstant(1));
         if (msaa_2x_attachments_supported_) {
-          source_sample_id = builder.createBinOp(spv::OpBitwiseXor, type_uint, source_sample_id,
+          source_sample_id = builder.createBinOp(spv::Op::OpBitwiseXor, type_uint, source_sample_id,
                                                  builder.makeUintConstant(1));
         } else {
           source_sample_id = builder.CreateQuadOp(
-              spv::OpBitFieldInsert, type_uint, source_sample_id, source_sample_id,
+              spv::Op::OpBitFieldInsert, type_uint, source_sample_id, source_sample_id,
               builder.makeUintConstant(1), builder.makeUintConstant(1));
         }
       } else {
         source_tile_pixel_y = builder.CreateQuadOp(
-            spv::OpBitFieldInsert, type_uint,
-            builder.createBinOp(spv::OpShiftRightLogical, type_uint, dest_sample_id,
+            spv::Op::OpBitFieldInsert, type_uint,
+            builder.createBinOp(spv::Op::OpShiftRightLogical, type_uint, dest_sample_id,
                                 builder.makeUintConstant(1)),
             dest_tile_pixel_y, builder.makeUintConstant(1), builder.makeUintConstant(31));
       }
     } else {
       if (key.source_msaa_samples == xenos::MSAASamples::k2X) {
-        source_sample_id = builder.createBinOp(spv::OpBitwiseAnd, type_uint, dest_tile_pixel_y,
+        source_sample_id = builder.createBinOp(spv::Op::OpBitwiseAnd, type_uint, dest_tile_pixel_y,
                                                builder.makeUintConstant(1));
         if (msaa_2x_attachments_supported_) {
-          source_sample_id = builder.createBinOp(spv::OpBitwiseXor, type_uint, source_sample_id,
+          source_sample_id = builder.createBinOp(spv::Op::OpBitwiseXor, type_uint, source_sample_id,
                                                  builder.makeUintConstant(1));
         } else {
           source_sample_id = builder.CreateQuadOp(
-              spv::OpBitFieldInsert, type_uint, source_sample_id, source_sample_id,
+              spv::Op::OpBitFieldInsert, type_uint, source_sample_id, source_sample_id,
               builder.makeUintConstant(1), builder.makeUintConstant(1));
         }
-        source_tile_pixel_y = builder.createBinOp(spv::OpShiftRightLogical, type_uint,
+        source_tile_pixel_y = builder.createBinOp(spv::Op::OpShiftRightLogical, type_uint,
                                                   dest_tile_pixel_y, builder.makeUintConstant(1));
       } else {
         if (msaa_2x_attachments_supported_) {
           source_tile_pixel_y = builder.CreateQuadOp(
-              spv::OpBitFieldInsert, type_uint,
-              builder.createBinOp(spv::OpBitwiseXor, type_uint, dest_sample_id,
+              spv::Op::OpBitFieldInsert, type_uint,
+              builder.createBinOp(spv::Op::OpBitwiseXor, type_uint, dest_sample_id,
                                   builder.makeUintConstant(1)),
               dest_tile_pixel_y, builder.makeUintConstant(1), builder.makeUintConstant(31));
         } else {
           source_tile_pixel_y = builder.CreateQuadOp(
-              spv::OpBitFieldInsert, type_uint,
-              builder.createBinOp(spv::OpShiftRightLogical, type_uint, dest_sample_id,
+              spv::Op::OpBitFieldInsert, type_uint,
+              builder.createBinOp(spv::Op::OpShiftRightLogical, type_uint, dest_sample_id,
                                   builder.makeUintConstant(1)),
               dest_tile_pixel_y, builder.makeUintConstant(1), builder.makeUintConstant(31));
         }
@@ -2770,52 +2759,54 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
     // Color and depth or stencil swap 40 sample columns within the source 32bpp tile.
     u32 source_32bpp_tile_half_pixels = tile_width_samples >> (1 + source_pixel_width_dwords_log2);
     source_tile_pixel_x = builder.createUnaryOp(
-        spv::OpBitcast, type_uint,
+        spv::Op::OpBitcast, type_uint,
         builder.createBinOp(
-            spv::OpIAdd, type_int,
-            builder.createUnaryOp(spv::OpBitcast, type_int, source_tile_pixel_x),
+            spv::Op::OpIAdd, type_int,
+            builder.createUnaryOp(spv::Op::OpBitcast, type_int, source_tile_pixel_x),
             builder.createTriOp(
-                spv::OpSelect, type_int,
-                builder.createBinOp(spv::OpULessThan, builder.makeBoolType(), source_tile_pixel_x,
+                spv::Op::OpSelect, type_int,
+                builder.createBinOp(spv::Op::OpULessThan, builder.makeBoolType(),
+                                    source_tile_pixel_x,
                                     builder.makeUintConstant(source_32bpp_tile_half_pixels)),
                 builder.makeIntConstant(static_cast<i32>(source_32bpp_tile_half_pixels)),
                 builder.makeIntConstant(-static_cast<i32>(source_32bpp_tile_half_pixels)))));
   }
 
   spv::Id source_tile_index = builder.createBinOp(
-      spv::OpBitwiseAnd, type_uint,
+      spv::Op::OpBitwiseAnd, type_uint,
       builder.createUnaryOp(
-          spv::OpBitcast, type_uint,
+          spv::Op::OpBitcast, type_uint,
           builder.createBinOp(
-              spv::OpIAdd, type_int,
-              builder.createUnaryOp(spv::OpBitcast, type_int, dest_tile_index),
-              builder.createTriOp(spv::OpBitFieldSExtract, type_int,
-                                  builder.createUnaryOp(spv::OpBitcast, type_int, address_constant),
-                                  builder.makeUintConstant(xenos::kEDRAMPitchTilesBits * 2),
-                                  builder.makeUintConstant(xenos::kEDRAMBaseTilesBits + 1)))),
+              spv::Op::OpIAdd, type_int,
+              builder.createUnaryOp(spv::Op::OpBitcast, type_int, dest_tile_index),
+              builder.createTriOp(
+                  spv::Op::OpBitFieldSExtract, type_int,
+                  builder.createUnaryOp(spv::Op::OpBitcast, type_int, address_constant),
+                  builder.makeUintConstant(xenos::kEDRAMPitchTilesBits * 2),
+                  builder.makeUintConstant(xenos::kEDRAMBaseTilesBits + 1)))),
       builder.makeUintConstant(xenos::kEDRAMTileCount - 1));
   spv::Id source_pitch_tiles =
-      builder.createTriOp(spv::OpBitFieldUExtract, type_uint, address_constant,
+      builder.createTriOp(spv::Op::OpBitFieldUExtract, type_uint, address_constant,
                           builder.makeUintConstant(xenos::kEDRAMPitchTilesBits),
                           builder.makeUintConstant(xenos::kEDRAMPitchTilesBits));
   spv::Id source_tile_index_y =
-      builder.createBinOp(spv::OpUDiv, type_uint, source_tile_index, source_pitch_tiles);
+      builder.createBinOp(spv::Op::OpUDiv, type_uint, source_tile_index, source_pitch_tiles);
   spv::Id source_tile_index_x =
-      builder.createBinOp(spv::OpUMod, type_uint, source_tile_index, source_pitch_tiles);
+      builder.createBinOp(spv::Op::OpUMod, type_uint, source_tile_index, source_pitch_tiles);
   spv::Id source_pixel_x_int = builder.createUnaryOp(
-      spv::OpBitcast, type_int,
+      spv::Op::OpBitcast, type_int,
       builder.createBinOp(
-          spv::OpIAdd, type_uint,
+          spv::Op::OpIAdd, type_uint,
           builder.createBinOp(
-              spv::OpIMul, type_uint,
+              spv::Op::OpIMul, type_uint,
               builder.makeUintConstant(tile_width_samples >> source_pixel_width_dwords_log2),
               source_tile_index_x),
           source_tile_pixel_x));
   spv::Id source_pixel_y_int = builder.createUnaryOp(
-      spv::OpBitcast, type_int,
+      spv::Op::OpBitcast, type_int,
       builder.createBinOp(
-          spv::OpIAdd, type_uint,
-          builder.createBinOp(spv::OpIMul, type_uint,
+          spv::Op::OpIAdd, type_uint,
+          builder.createBinOp(spv::Op::OpIMul, type_uint,
                               builder.makeUintConstant(tile_height_samples >>
                                                        static_cast<u32>(key.source_msaa_samples >=
                                                                         xenos::MSAASamples::k2X)),
@@ -2831,7 +2822,8 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
   };
   spv::Id source_sample_ids_int[2] = {};
   if (key.source_msaa_samples != xenos::MSAASamples::k1X) {
-    source_sample_ids_int[0] = builder.createUnaryOp(spv::OpBitcast, type_int, source_sample_id);
+    source_sample_ids_int[0] =
+        builder.createUnaryOp(spv::Op::OpBitcast, type_int, source_sample_id);
   } else {
     source_texture_parameters.lod = builder.makeIntConstant(0);
   }
@@ -2840,11 +2832,11 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
     if (key.source_msaa_samples >= xenos::MSAASamples::k4X) {
       source_coordinates[1] = source_coordinates[0];
       source_sample_ids_int[1] = builder.createBinOp(
-          spv::OpBitwiseOr, type_int, source_sample_ids_int[0], builder.makeIntConstant(1));
+          spv::Op::OpBitwiseOr, type_int, source_sample_ids_int[0], builder.makeIntConstant(1));
     } else {
       id_vector_temp.clear();
-      id_vector_temp.push_back(builder.createBinOp(spv::OpBitwiseOr, type_int, source_pixel_x_int,
-                                                   builder.makeIntConstant(1)));
+      id_vector_temp.push_back(builder.createBinOp(spv::Op::OpBitwiseOr, type_int,
+                                                   source_pixel_x_int, builder.makeIntConstant(1)));
       id_vector_temp.push_back(source_pixel_y_int);
       source_coordinates[1] = builder.createCompositeConstruct(type_int2, id_vector_temp);
       source_sample_ids_int[1] = source_sample_ids_int[0];
@@ -2860,7 +2852,7 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
       source_texture_parameters.sample = source_sample_ids_int[i];
       spv::Id source_color_vec4 = builder.createTextureCall(
           spv::NoPrecision, source_color_vec4_type, false, true, false, false, false,
-          source_texture_parameters, spv::ImageOperandsMaskNone);
+          source_texture_parameters, spv::ImageOperandsMask::MaskNone);
       u32 source_color_components_remaining = source_color_texture_component_mask;
       u32 source_color_component_index;
       while (
@@ -2879,7 +2871,7 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
       source_texture_parameters.sample = source_sample_ids_int[i];
       source_depth_float[i] = builder.createCompositeExtract(
           builder.createTextureCall(spv::NoPrecision, type_float4, false, true, false, false, false,
-                                    source_texture_parameters, spv::ImageOperandsMaskNone),
+                                    source_texture_parameters, spv::ImageOperandsMask::MaskNone),
           type_float, 0);
     }
   }
@@ -2892,7 +2884,7 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
       source_texture_parameters.sample = source_sample_ids_int[i];
       source_stencil[i] = builder.createCompositeExtract(
           builder.createTextureCall(spv::NoPrecision, type_uint4, false, true, false, false, false,
-                                    source_texture_parameters, spv::ImageOperandsMaskNone),
+                                    source_texture_parameters, spv::ImageOperandsMask::MaskNone),
           type_uint, 0);
     }
   }
@@ -2901,15 +2893,15 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
     u32 source_color_half_component_count = source_color_format_component_count >> 1;
     REX_ASSERT(source_color_half != spv::NoResult);
     spv::Id source_color_is_second_half = builder.createBinOp(
-        spv::OpINotEqual, type_bool, source_color_half, builder.makeUintConstant(0));
+        spv::Op::OpINotEqual, type_bool, source_color_half, builder.makeUintConstant(0));
     if (mode.output == TransferOutput::kStencilBit) {
       source_color[0][0] = builder.createTriOp(
-          spv::OpSelect, source_color_component_type, source_color_is_second_half,
+          spv::Op::OpSelect, source_color_component_type, source_color_is_second_half,
           source_color[0][source_color_half_component_count], source_color[0][0]);
     } else {
       for (u32 i = 0; i < source_color_half_component_count; ++i) {
         source_color[0][i] = builder.createTriOp(
-            spv::OpSelect, source_color_component_type, source_color_is_second_half,
+            spv::Op::OpSelect, source_color_component_type, source_color_is_second_half,
             source_color[0][source_color_half_component_count + i], source_color[0][i]);
       }
     }
@@ -2917,7 +2909,7 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
 
   if (output_fragment_stencil_ref != spv::NoResult && source_stencil[0] != spv::NoResult) {
     REX_ASSERT(mode.output == TransferOutput::kDepth);
-    builder.createStore(builder.createUnaryOp(spv::OpBitcast, type_int, source_stencil[0]),
+    builder.createStore(builder.createUnaryOp(spv::Op::OpBitcast, type_int, source_stencil[0]),
                         output_fragment_stencil_ref);
   }
 
@@ -2929,46 +2921,50 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
   spv::Id const_float_1 = builder.makeFloatConstant(1.0f);
   spv::Id const_float_minus_1 = builder.makeFloatConstant(-1.0f);
   spv::Id const_float_32767 = builder.makeFloatConstant(32767.0f);
-  spv::Id const_float_inv_32767 = builder.makeFloatConstant(1.0f / 32767.0f);
-  auto pwl_gamma_to_linear = [&](spv::Id gamma, bool gamma_pre_saturated) -> spv::Id {
-    if (!gamma_pre_saturated) {
-      gamma = builder.CreateTriBuiltinCall(type_float, ext_inst_glsl_std_450, GLSLstd450NClamp,
-                                           gamma, const_float_0, const_float_1);
-    }
-    spv::Id is_piece_at_least_3 = builder.createBinOp(spv::OpFOrdGreaterThanEqual, type_bool, gamma,
-                                                      builder.makeFloatConstant(192.0f / 255.0f));
-    spv::Id scale_3_or_2 = builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_3,
-                                               builder.makeFloatConstant(8.0f / 1024.0f),
-                                               builder.makeFloatConstant(4.0f / 1024.0f));
-    spv::Id offset_3_or_2 = builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_3,
+  // Decodes a gamma byte to linear, raised by 1/8 of a 10 bit step so UNORM16 storage encodes back
+  // to the same byte, as in xenos::PWLGammaByteToRoundTripLinear.
+  auto gamma_byte_to_round_trip_linear = [&](spv::Id gamma_byte) -> spv::Id {
+    spv::Id is_piece_at_least_3 = builder.createBinOp(spv::Op::OpUGreaterThanEqual, type_bool,
+                                                      gamma_byte, builder.makeUintConstant(192));
+    spv::Id scale_3_or_2 =
+        builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_3,
+                            builder.makeFloatConstant(8.0f), builder.makeFloatConstant(4.0f));
+    spv::Id offset_3_or_2 = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_3,
                                                 builder.makeFloatConstant(-1024.0f),
                                                 builder.makeFloatConstant(-256.0f));
-    spv::Id is_piece_at_least_1 = builder.createBinOp(spv::OpFOrdGreaterThanEqual, type_bool, gamma,
-                                                      builder.makeFloatConstant(64.0f / 255.0f));
-    spv::Id scale_1_or_0 = builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_1,
-                                               builder.makeFloatConstant(2.0f / 1024.0f),
-                                               builder.makeFloatConstant(1.0f / 1024.0f));
-    spv::Id offset_1_or_0 = builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_1,
+    spv::Id is_piece_at_least_1 = builder.createBinOp(spv::Op::OpUGreaterThanEqual, type_bool,
+                                                      gamma_byte, builder.makeUintConstant(64));
+    spv::Id scale_1_or_0 = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_1,
+                                               builder.makeFloatConstant(2.0f), const_float_1);
+    spv::Id offset_1_or_0 = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_1,
                                                 builder.makeFloatConstant(-64.0f), const_float_0);
-    spv::Id is_piece_at_least_2 = builder.createBinOp(spv::OpFOrdGreaterThanEqual, type_bool, gamma,
-                                                      builder.makeFloatConstant(96.0f / 255.0f));
-    spv::Id scale = builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_2,
+    spv::Id is_piece_at_least_2 = builder.createBinOp(spv::Op::OpUGreaterThanEqual, type_bool,
+                                                      gamma_byte, builder.makeUintConstant(96));
+    spv::Id scale = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_2,
                                         scale_3_or_2, scale_1_or_0);
-    spv::Id offset = builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_2,
+    spv::Id offset = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_2,
                                          offset_3_or_2, offset_1_or_0);
+    // Exact in 10 bit units until the final multiplication.
     spv::Id linear = builder.createBinOp(
-        spv::OpFAdd, type_float,
-        builder.createBinOp(spv::OpFMul, type_float,
-                            builder.createBinOp(spv::OpFMul, type_float, gamma,
-                                                builder.makeFloatConstant(255.0f * 1024.0f)),
+        spv::Op::OpFAdd, type_float,
+        builder.createBinOp(spv::Op::OpFMul, type_float,
+                            builder.createUnaryOp(spv::Op::OpConvertUToF, type_float, gamma_byte),
                             scale),
         offset);
-    linear = builder.createBinOp(spv::OpFAdd, type_float, linear,
-                                 builder.CreateUnaryBuiltinCall(
-                                     type_float, ext_inst_glsl_std_450, GLSLstd450Trunc,
-                                     builder.createBinOp(spv::OpFMul, type_float, linear, scale)));
-    return builder.createBinOp(spv::OpFMul, type_float, linear,
-                               builder.makeFloatConstant(1.0f / 1023.0f));
+    linear = builder.createBinOp(
+        spv::Op::OpFAdd, type_float, linear,
+        builder.CreateUnaryBuiltinCall(
+            type_float, ext_inst_glsl_std_450, GLSLstd450Trunc,
+            builder.createBinOp(spv::Op::OpFMul, type_float,
+                                builder.createBinOp(spv::Op::OpFMul, type_float, linear, scale),
+                                builder.makeFloatConstant(1.0f / 1024.0f))));
+    return builder.CreateBinBuiltinCall(
+        type_float, ext_inst_glsl_std_450, GLSLstd450FMin,
+        builder.createBinOp(spv::Op::OpFMul, type_float,
+                            builder.createBinOp(spv::Op::OpFAdd, type_float, linear,
+                                                builder.makeFloatConstant(0.125f)),
+                            builder.makeFloatConstant(1.0f / 1023.0f)),
+        const_float_1);
   };
   auto linear_to_pwl_gamma = [&](spv::Id linear, bool linear_pre_saturated) -> spv::Id {
     if (!linear_pre_saturated) {
@@ -2976,35 +2972,36 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
                                             linear, const_float_0, const_float_1);
     }
     spv::Id is_piece_at_least_3 =
-        builder.createBinOp(spv::OpFOrdGreaterThanEqual, type_bool, linear,
+        builder.createBinOp(spv::Op::OpFOrdGreaterThanEqual, type_bool, linear,
                             builder.makeFloatConstant(512.0f / 1023.0f));
-    spv::Id scale_3_or_2 = builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_3,
+    spv::Id scale_3_or_2 = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_3,
                                                builder.makeFloatConstant(1023.0f / 8.0f),
                                                builder.makeFloatConstant(1023.0f / 4.0f));
-    spv::Id offset_3_or_2 = builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_3,
+    spv::Id offset_3_or_2 = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_3,
                                                 builder.makeFloatConstant(128.0f / 255.0f),
                                                 builder.makeFloatConstant(64.0f / 255.0f));
-    spv::Id is_piece_at_least_1 = builder.createBinOp(
-        spv::OpFOrdGreaterThanEqual, type_bool, linear, builder.makeFloatConstant(64.0f / 1023.0f));
-    spv::Id scale_1_or_0 = builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_1,
+    spv::Id is_piece_at_least_1 =
+        builder.createBinOp(spv::Op::OpFOrdGreaterThanEqual, type_bool, linear,
+                            builder.makeFloatConstant(64.0f / 1023.0f));
+    spv::Id scale_1_or_0 = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_1,
                                                builder.makeFloatConstant(1023.0f / 2.0f),
                                                builder.makeFloatConstant(1023.0f));
     spv::Id offset_1_or_0 =
-        builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_1,
+        builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_1,
                             builder.makeFloatConstant(32.0f / 255.0f), const_float_0);
     spv::Id is_piece_at_least_2 =
-        builder.createBinOp(spv::OpFOrdGreaterThanEqual, type_bool, linear,
+        builder.createBinOp(spv::Op::OpFOrdGreaterThanEqual, type_bool, linear,
                             builder.makeFloatConstant(128.0f / 1023.0f));
-    spv::Id scale = builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_2,
+    spv::Id scale = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_2,
                                         scale_3_or_2, scale_1_or_0);
-    spv::Id offset = builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_2,
+    spv::Id offset = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_2,
                                          offset_3_or_2, offset_1_or_0);
     return builder.createBinOp(
-        spv::OpFAdd, type_float,
-        builder.createBinOp(spv::OpFMul, type_float,
+        spv::Op::OpFAdd, type_float,
+        builder.createBinOp(spv::Op::OpFMul, type_float,
                             builder.CreateUnaryBuiltinCall(
                                 type_float, ext_inst_glsl_std_450, GLSLstd450Trunc,
-                                builder.createBinOp(spv::OpFMul, type_float, linear, scale)),
+                                builder.createBinOp(spv::Op::OpFMul, type_float, linear, scale)),
                             builder.makeFloatConstant(1.0f / 255.0f)),
         offset);
   };
@@ -3019,7 +3016,7 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
       spv::Id packed_half = builder.CreateUnaryBuiltinCall(
           type_uint, ext_inst_glsl_std_450, GLSLstd450PackHalf2x16,
           builder.createCompositeConstruct(type_float2, id_vector_temp));
-      return builder.createTriOp(spv::OpBitFieldUExtract, type_uint, packed_half, const_uint_0,
+      return builder.createTriOp(spv::Op::OpBitFieldUExtract, type_uint, packed_half, const_uint_0,
                                  const_uint_16);
     }
     spv::Id component_clamped =
@@ -3027,38 +3024,24 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
                                      const_float_minus_1, const_float_1);
     spv::Id component_rounded = builder.CreateUnaryBuiltinCall(
         type_float, ext_inst_glsl_std_450, GLSLstd450RoundEven,
-        builder.createBinOp(spv::OpFMul, type_float, component_clamped, const_float_32767));
+        builder.createBinOp(spv::Op::OpFMul, type_float, component_clamped, const_float_32767));
     spv::Id component_snorm =
-        builder.createUnaryOp(spv::OpConvertFToS, type_int, component_rounded);
-    return builder.createTriOp(spv::OpBitFieldUExtract, type_uint,
-                               builder.createUnaryOp(spv::OpBitcast, type_uint, component_snorm),
-                               const_uint_0, const_uint_16);
+        builder.createUnaryOp(spv::Op::OpConvertFToS, type_int, component_rounded);
+    return builder.createTriOp(
+        spv::Op::OpBitFieldUExtract, type_uint,
+        builder.createUnaryOp(spv::Op::OpBitcast, type_uint, component_snorm), const_uint_0,
+        const_uint_16);
   };
   auto pack_source16_pair_to_uint32 = [&](spv::Id component_0, spv::Id component_1) -> spv::Id {
     return builder.CreateQuadOp(
-        spv::OpBitFieldInsert, type_uint, pack_source16_component_to_uint(component_0),
+        spv::Op::OpBitFieldInsert, type_uint, pack_source16_component_to_uint(component_0),
         pack_source16_component_to_uint(component_1), const_uint_16, const_uint_16);
   };
   auto unpack_dest16_component_from_uint32 = [&](spv::Id packed_word,
                                                  u32 component_index) -> spv::Id {
-    spv::Id component_offset = component_index & 1 ? const_uint_16 : const_uint_0;
-    if (dest_color_is_uint) {
-      return builder.createTriOp(spv::OpBitFieldUExtract, type_uint, packed_word, component_offset,
-                                 const_uint_16);
-    }
-    if (dest_color_16_is_float) {
-      spv::Id component_pair = builder.CreateUnaryBuiltinCall(
-          type_float2, ext_inst_glsl_std_450, GLSLstd450UnpackHalf2x16, packed_word);
-      return builder.createCompositeExtract(component_pair, type_float, component_index & 1);
-    }
-    spv::Id component_snorm = builder.createTriOp(spv::OpBitFieldSExtract, type_int, packed_word,
-                                                  component_offset, const_uint_16);
-    spv::Id component_float =
-        builder.createBinOp(spv::OpFMul, type_float,
-                            builder.createUnaryOp(spv::OpConvertSToF, type_float, component_snorm),
-                            const_float_inv_32767);
-    return builder.CreateTriBuiltinCall(type_float, ext_inst_glsl_std_450, GLSLstd450NClamp,
-                                        component_float, const_float_minus_1, const_float_1);
+    return UnpackTransferDest16Component(builder, ext_inst_glsl_std_450, packed_word,
+                                         component_index, dest_color_is_uint,
+                                         dest_color_16_is_float);
   };
 
   if (dest_is_64bpp) {
@@ -3083,18 +3066,18 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
           spv::Id component_width = builder.makeUintConstant(8);
           for (u32 i = 0; i < 2; ++i) {
             packed[i] = builder.createUnaryOp(
-                spv::OpConvertFToU, type_uint,
-                builder.createBinOp(
-                    spv::OpFAdd, type_float,
-                    builder.createBinOp(spv::OpFMul, type_float, source_color[i][0], unorm_scale),
-                    unorm_round_offset));
+                spv::Op::OpConvertFToU, type_uint,
+                builder.createBinOp(spv::Op::OpFAdd, type_float,
+                                    builder.createBinOp(spv::Op::OpFMul, type_float,
+                                                        source_color[i][0], unorm_scale),
+                                    unorm_round_offset));
             for (u32 j = 1; j < 4; ++j) {
               packed[i] = builder.CreateQuadOp(
-                  spv::OpBitFieldInsert, type_uint, packed[i],
+                  spv::Op::OpBitFieldInsert, type_uint, packed[i],
                   builder.createUnaryOp(
-                      spv::OpConvertFToU, type_uint,
-                      builder.createBinOp(spv::OpFAdd, type_float,
-                                          builder.createBinOp(spv::OpFMul, type_float,
+                      spv::Op::OpConvertFToU, type_uint,
+                      builder.createBinOp(spv::Op::OpFAdd, type_float,
+                                          builder.createBinOp(spv::Op::OpFMul, type_float,
                                                               source_color[i][j], unorm_scale),
                                           unorm_round_offset)),
                   builder.makeUintConstant(8 * j), component_width);
@@ -3110,19 +3093,19 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
           spv::Id width_a = builder.makeUintConstant(2);
           for (u32 i = 0; i < 2; ++i) {
             packed[i] = builder.createUnaryOp(
-                spv::OpConvertFToU, type_uint,
-                builder.createBinOp(spv::OpFAdd, type_float,
-                                    builder.createBinOp(spv::OpFMul, type_float, source_color[i][0],
-                                                        unorm_scale_rgb),
+                spv::Op::OpConvertFToU, type_uint,
+                builder.createBinOp(spv::Op::OpFAdd, type_float,
+                                    builder.createBinOp(spv::Op::OpFMul, type_float,
+                                                        source_color[i][0], unorm_scale_rgb),
                                     unorm_round_offset));
             for (u32 j = 1; j < 4; ++j) {
               packed[i] = builder.CreateQuadOp(
-                  spv::OpBitFieldInsert, type_uint, packed[i],
+                  spv::Op::OpBitFieldInsert, type_uint, packed[i],
                   builder.createUnaryOp(
-                      spv::OpConvertFToU, type_uint,
+                      spv::Op::OpConvertFToU, type_uint,
                       builder.createBinOp(
-                          spv::OpFAdd, type_float,
-                          builder.createBinOp(spv::OpFMul, type_float, source_color[i][j],
+                          spv::Op::OpFAdd, type_float,
+                          builder.createBinOp(spv::Op::OpFMul, type_float, source_color[i][j],
                                               j == 3 ? unorm_scale_a : unorm_scale_rgb),
                           unorm_round_offset)),
                   builder.makeUintConstant(10 * j), j == 3 ? width_a : width_rgb);
@@ -3144,7 +3127,7 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
                                                                      ext_inst_glsl_std_450);
             for (u32 j = 1; j < 3; ++j) {
               packed[i] =
-                  builder.CreateQuadOp(spv::OpBitFieldInsert, type_uint, packed[i],
+                  builder.CreateQuadOp(spv::Op::OpBitFieldInsert, type_uint, packed[i],
                                        SPIRVShaderTranslator::UnclampedFloat32To7e3(
                                            builder, source_color[i][j], ext_inst_glsl_std_450),
                                        builder.makeUintConstant(10 * j), width_rgb);
@@ -3153,11 +3136,11 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
                 builder.CreateTriBuiltinCall(type_float, ext_inst_glsl_std_450, GLSLstd450NClamp,
                                              source_color[i][3], float_0, float_1);
             packed[i] = builder.CreateQuadOp(
-                spv::OpBitFieldInsert, type_uint, packed[i],
+                spv::Op::OpBitFieldInsert, type_uint, packed[i],
                 builder.createUnaryOp(
-                    spv::OpConvertFToU, type_uint,
-                    builder.createBinOp(spv::OpFAdd, type_float,
-                                        builder.createBinOp(spv::OpFMul, type_float,
+                    spv::Op::OpConvertFToU, type_uint,
+                    builder.createBinOp(spv::Op::OpFAdd, type_float,
+                                        builder.createBinOp(spv::Op::OpFMul, type_float,
                                                             alpha_saturated, unorm_scale_a),
                                         unorm_round_offset)),
                 offset_a, width_a);
@@ -3182,7 +3165,7 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
           for (u32 i = 0; i < 2; ++i) {
             packed[i] = source_color[i][0];
             if (!source_color_is_uint) {
-              packed[i] = builder.createUnaryOp(spv::OpBitcast, type_uint, packed[i]);
+              packed[i] = builder.createUnaryOp(spv::Op::OpBitcast, type_uint, packed[i]);
             }
           }
         } break;
@@ -3190,7 +3173,7 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
           for (u32 i = 0; i < 2; ++i) {
             packed[i] = source_color[0][i];
             if (!source_color_is_uint) {
-              packed[i] = builder.createUnaryOp(spv::OpBitcast, type_uint, packed[i]);
+              packed[i] = builder.createUnaryOp(spv::Op::OpBitcast, type_uint, packed[i]);
             }
           }
         } break;
@@ -3206,10 +3189,10 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
           case xenos::DepthRenderTargetFormat::kD24S8: {
             // Nearest even rounding, as +0.5 with truncation makes black red in a clear shader.
             depth24 = builder.createUnaryOp(
-                spv::OpConvertFToU, type_uint,
+                spv::Op::OpConvertFToU, type_uint,
                 builder.CreateUnaryBuiltinCall(
                     type_float, ext_inst_glsl_std_450, GLSLstd450RoundEven,
-                    builder.createBinOp(spv::OpFMul, type_float, source_depth_float[i],
+                    builder.createBinOp(spv::Op::OpFMul, type_float, source_depth_float[i],
                                         builder.makeFloatConstant(static_cast<f32>(0xFFFFFF)))));
           } break;
           case xenos::DepthRenderTargetFormat::kD24FS8: {
@@ -3218,7 +3201,7 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
                                                                    ext_inst_glsl_std_450);
           } break;
         }
-        packed[i] = builder.CreateQuadOp(spv::OpBitFieldInsert, type_uint, source_stencil[i],
+        packed[i] = builder.CreateQuadOp(spv::Op::OpBitFieldInsert, type_uint, source_stencil[i],
                                          depth24, depth_offset, depth_width);
       }
     }
@@ -3231,7 +3214,7 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
         // Without integer transfer formats for this sample count, raw bits go via float bitcasts.
         if (!dest_color_is_uint) {
           for (spv::Id& float32 : id_vector_temp) {
-            float32 = builder.createUnaryOp(spv::OpBitcast, type_float, float32);
+            float32 = builder.createUnaryOp(spv::Op::OpBitcast, type_float, float32);
           }
         }
         builder.createStore(builder.createCompositeConstruct(type_fragment_data, id_vector_temp),
@@ -3259,11 +3242,12 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
               source_color[0][0] = linear_to_pwl_gamma(source_color[0][0], true);
             }
             packed = builder.createUnaryOp(
-                spv::OpConvertFToU, type_uint,
-                builder.createBinOp(spv::OpFAdd, type_float,
-                                    builder.createBinOp(spv::OpFMul, type_float, source_color[0][0],
-                                                        builder.makeFloatConstant(255.0f)),
-                                    builder.makeFloatConstant(0.5f)));
+                spv::Op::OpConvertFToU, type_uint,
+                builder.createBinOp(
+                    spv::Op::OpFAdd, type_float,
+                    builder.createBinOp(spv::Op::OpFMul, type_float, source_color[0][0],
+                                        builder.makeFloatConstant(255.0f)),
+                    builder.makeFloatConstant(0.5f)));
           } else if (dest_is_color &&
                      (dest_color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 ||
                       dest_color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA)) {
@@ -3274,7 +3258,13 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
                 }
               } else {
                 for (u32 i = 0; i < 3; ++i) {
-                  source_color[0][i] = pwl_gamma_to_linear(source_color[0][i], true);
+                  source_color[0][i] = gamma_byte_to_round_trip_linear(builder.createUnaryOp(
+                      spv::Op::OpConvertFToU, type_uint,
+                      builder.createBinOp(
+                          spv::Op::OpFAdd, type_float,
+                          builder.createBinOp(spv::Op::OpFMul, type_float, source_color[0][i],
+                                              builder.makeFloatConstant(255.0f)),
+                          builder.makeFloatConstant(0.5f))));
                 }
               }
             }
@@ -3296,32 +3286,33 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
             if (output_fragment_stencil_ref != spv::NoResult) {
               builder.createStore(
                   builder.createUnaryOp(
-                      spv::OpBitcast, type_int,
+                      spv::Op::OpBitcast, type_int,
                       builder.createUnaryOp(
-                          spv::OpConvertFToU, type_uint,
+                          spv::Op::OpConvertFToU, type_uint,
                           builder.createBinOp(
-                              spv::OpFAdd, type_float,
-                              builder.createBinOp(spv::OpFMul, type_float, source_color[0][0],
+                              spv::Op::OpFAdd, type_float,
+                              builder.createBinOp(spv::Op::OpFMul, type_float, source_color[0][0],
                                                   builder.makeFloatConstant(255.0f)),
                               builder.makeFloatConstant(0.5f)))),
                   output_fragment_stencil_ref);
             }
             // Depth goes in bits 0 to 23.
             packed = builder.createUnaryOp(
-                spv::OpConvertFToU, type_uint,
-                builder.createBinOp(spv::OpFAdd, type_float,
-                                    builder.createBinOp(spv::OpFMul, type_float, source_color[0][1],
-                                                        builder.makeFloatConstant(255.0f)),
-                                    builder.makeFloatConstant(0.5f)));
+                spv::Op::OpConvertFToU, type_uint,
+                builder.createBinOp(
+                    spv::Op::OpFAdd, type_float,
+                    builder.createBinOp(spv::Op::OpFMul, type_float, source_color[0][1],
+                                        builder.makeFloatConstant(255.0f)),
+                    builder.makeFloatConstant(0.5f)));
             spv::Id component_width = builder.makeUintConstant(8);
             for (u32 i = 2; i < 4; ++i) {
               packed = builder.CreateQuadOp(
-                  spv::OpBitFieldInsert, type_uint, packed,
+                  spv::Op::OpBitFieldInsert, type_uint, packed,
                   builder.createUnaryOp(
-                      spv::OpConvertFToU, type_uint,
+                      spv::Op::OpConvertFToU, type_uint,
                       builder.createBinOp(
-                          spv::OpFAdd, type_float,
-                          builder.createBinOp(spv::OpFMul, type_float, source_color[0][i],
+                          spv::Op::OpFAdd, type_float,
+                          builder.createBinOp(spv::Op::OpFMul, type_float, source_color[0][i],
                                               builder.makeFloatConstant(255.0f)),
                           builder.makeFloatConstant(0.5f))),
                   builder.makeUintConstant(8 * (i - 1)), component_width);
@@ -3334,20 +3325,21 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
               }
             }
             packed = builder.createUnaryOp(
-                spv::OpConvertFToU, type_uint,
-                builder.createBinOp(spv::OpFAdd, type_float,
-                                    builder.createBinOp(spv::OpFMul, type_float, source_color[0][0],
-                                                        builder.makeFloatConstant(255.0f)),
-                                    builder.makeFloatConstant(0.5f)));
+                spv::Op::OpConvertFToU, type_uint,
+                builder.createBinOp(
+                    spv::Op::OpFAdd, type_float,
+                    builder.createBinOp(spv::Op::OpFMul, type_float, source_color[0][0],
+                                        builder.makeFloatConstant(255.0f)),
+                    builder.makeFloatConstant(0.5f)));
             spv::Id component_width = builder.makeUintConstant(8);
             for (u32 i = 1; i < 4; ++i) {
               packed = builder.CreateQuadOp(
-                  spv::OpBitFieldInsert, type_uint, packed,
+                  spv::Op::OpBitFieldInsert, type_uint, packed,
                   builder.createUnaryOp(
-                      spv::OpConvertFToU, type_uint,
+                      spv::Op::OpConvertFToU, type_uint,
                       builder.createBinOp(
-                          spv::OpFAdd, type_float,
-                          builder.createBinOp(spv::OpFMul, type_float, source_color[0][i],
+                          spv::Op::OpFAdd, type_float,
+                          builder.createBinOp(spv::Op::OpFMul, type_float, source_color[0][i],
                                               builder.makeFloatConstant(255.0f)),
                           builder.makeFloatConstant(0.5f))),
                   builder.makeUintConstant(8 * i), component_width);
@@ -3370,10 +3362,10 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
             spv::Id unorm_round_offset = builder.makeFloatConstant(0.5f);
             spv::Id unorm_scale_rgb = builder.makeFloatConstant(1023.0f);
             packed = builder.createUnaryOp(
-                spv::OpConvertFToU, type_uint,
-                builder.createBinOp(spv::OpFAdd, type_float,
-                                    builder.createBinOp(spv::OpFMul, type_float, source_color[0][0],
-                                                        unorm_scale_rgb),
+                spv::Op::OpConvertFToU, type_uint,
+                builder.createBinOp(spv::Op::OpFAdd, type_float,
+                                    builder.createBinOp(spv::Op::OpFMul, type_float,
+                                                        source_color[0][0], unorm_scale_rgb),
                                     unorm_round_offset));
             if (mode.output != TransferOutput::kStencilBit) {
               spv::Id width_rgb = builder.makeUintConstant(10);
@@ -3381,12 +3373,12 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
               spv::Id width_a = builder.makeUintConstant(2);
               for (u32 i = 1; i < 4; ++i) {
                 packed = builder.CreateQuadOp(
-                    spv::OpBitFieldInsert, type_uint, packed,
+                    spv::Op::OpBitFieldInsert, type_uint, packed,
                     builder.createUnaryOp(
-                        spv::OpConvertFToU, type_uint,
+                        spv::Op::OpConvertFToU, type_uint,
                         builder.createBinOp(
-                            spv::OpFAdd, type_float,
-                            builder.createBinOp(spv::OpFMul, type_float, source_color[0][i],
+                            spv::Op::OpFAdd, type_float,
+                            builder.createBinOp(spv::Op::OpFMul, type_float, source_color[0][i],
                                                 i == 3 ? unorm_scale_a : unorm_scale_rgb),
                             unorm_round_offset)),
                     builder.makeUintConstant(10 * i), i == 3 ? width_a : width_rgb);
@@ -3415,7 +3407,7 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
               spv::Id width_rgb = builder.makeUintConstant(10);
               for (u32 i = 1; i < 3; ++i) {
                 packed =
-                    builder.CreateQuadOp(spv::OpBitFieldInsert, type_uint, packed,
+                    builder.CreateQuadOp(spv::Op::OpBitFieldInsert, type_uint, packed,
                                          SPIRVShaderTranslator::UnclampedFloat32To7e3(
                                              builder, source_color[0][i], ext_inst_glsl_std_450),
                                          builder.makeUintConstant(10 * i), width_rgb);
@@ -3424,12 +3416,12 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
                   type_float, ext_inst_glsl_std_450, GLSLstd450NClamp, source_color[0][3],
                   builder.makeFloatConstant(0.0f), builder.makeFloatConstant(1.0f));
               packed = builder.CreateQuadOp(
-                  spv::OpBitFieldInsert, type_uint, packed,
+                  spv::Op::OpBitFieldInsert, type_uint, packed,
                   builder.createUnaryOp(
-                      spv::OpConvertFToU, type_uint,
+                      spv::Op::OpConvertFToU, type_uint,
                       builder.createBinOp(
-                          spv::OpFAdd, type_float,
-                          builder.createBinOp(spv::OpFMul, type_float, alpha_saturated,
+                          spv::Op::OpFAdd, type_float,
+                          builder.createBinOp(spv::Op::OpFMul, type_float, alpha_saturated,
                                               builder.makeFloatConstant(3.0f)),
                           builder.makeFloatConstant(0.5f))),
                   builder.makeUintConstant(30), builder.makeUintConstant(2));
@@ -3443,7 +3435,7 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
           // Packing through uint32 reconstructs the destination transfer type (integer or float).
           packed = pack_source16_component_to_uint(source_color[0][0]);
           if (mode.output != TransferOutput::kStencilBit) {
-            packed = builder.CreateQuadOp(spv::OpBitFieldInsert, type_uint, packed,
+            packed = builder.CreateQuadOp(spv::Op::OpBitFieldInsert, type_uint, packed,
                                           pack_source16_component_to_uint(source_color[0][1]),
                                           const_uint_16, const_uint_16);
           }
@@ -3453,7 +3445,7 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
         case xenos::ColorRenderTargetFormat::k_32_32_FLOAT: {
           packed = source_color[0][0];
           if (!source_color_is_uint) {
-            packed = builder.createUnaryOp(spv::OpBitcast, type_uint, packed);
+            packed = builder.createUnaryOp(spv::Op::OpBitcast, type_uint, packed);
           }
         } break;
       }
@@ -3465,10 +3457,10 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
           case xenos::DepthRenderTargetFormat::kD24S8: {
             // Nearest even rounding, as +0.5 with truncation makes black red in a clear shader.
             packed = builder.createUnaryOp(
-                spv::OpConvertFToU, type_uint,
+                spv::Op::OpConvertFToU, type_uint,
                 builder.CreateUnaryBuiltinCall(
                     type_float, ext_inst_glsl_std_450, GLSLstd450RoundEven,
-                    builder.createBinOp(spv::OpFMul, type_float, source_depth_float[0],
+                    builder.createBinOp(spv::Op::OpFMul, type_float, source_depth_float[0],
                                         builder.makeFloatConstant(static_cast<f32>(0xFFFFFF)))));
           } break;
           case xenos::DepthRenderTargetFormat::kD24FS8: {
@@ -3480,8 +3472,9 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
         if (mode.output == TransferOutput::kDepth) {
           packed_only_depth = true;
         } else {
-          packed = builder.CreateQuadOp(spv::OpBitFieldInsert, type_uint, source_stencil[0], packed,
-                                        builder.makeUintConstant(8), builder.makeUintConstant(24));
+          packed =
+              builder.CreateQuadOp(spv::Op::OpBitFieldInsert, type_uint, source_stencil[0], packed,
+                                   builder.makeUintConstant(8), builder.makeUintConstant(24));
         }
       }
     }
@@ -3500,21 +3493,21 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
               spv::Id component_width = builder.makeUintConstant(8);
               spv::Id unorm_scale = builder.makeFloatConstant(1.0f / 255.0f);
               id_vector_temp.clear();
+              // 8_8_8_8_GAMMA is stored as linear in R16G16B16A16_UNORM.
+              bool dest_is_linear_gamma =
+                  dest_color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA &&
+                  gamma_render_target_as_unorm16_;
               for (u32 i = 0; i < 4; ++i) {
-                id_vector_temp.push_back(builder.createBinOp(
-                    spv::OpFMul, type_float,
-                    builder.createUnaryOp(
-                        spv::OpConvertUToF, type_float,
-                        builder.createTriOp(spv::OpBitFieldUExtract, type_uint, packed,
-                                            builder.makeUintConstant(8 * i), component_width)),
-                    unorm_scale));
-              }
-              if (dest_color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA &&
-                  gamma_render_target_as_unorm16_) {
-                // 8_8_8_8_GAMMA is stored as linear in R16G16B16A16_UNORM.
-                for (u32 i = 0; i < 3; ++i) {
-                  id_vector_temp[i] = pwl_gamma_to_linear(id_vector_temp[i], true);
-                }
+                spv::Id component =
+                    builder.createTriOp(spv::Op::OpBitFieldUExtract, type_uint, packed,
+                                        builder.makeUintConstant(8 * i), component_width);
+                id_vector_temp.push_back(
+                    dest_is_linear_gamma && i < 3
+                        ? gamma_byte_to_round_trip_linear(component)
+                        : builder.createBinOp(
+                              spv::Op::OpFMul, type_float,
+                              builder.createUnaryOp(spv::Op::OpConvertUToF, type_float, component),
+                              unorm_scale));
               }
               builder.createStore(
                   builder.createCompositeConstruct(type_fragment_data, id_vector_temp),
@@ -3529,10 +3522,10 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
               id_vector_temp.clear();
               for (u32 i = 0; i < 4; ++i) {
                 id_vector_temp.push_back(builder.createBinOp(
-                    spv::OpFMul, type_float,
+                    spv::Op::OpFMul, type_float,
                     builder.createUnaryOp(
-                        spv::OpConvertUToF, type_float,
-                        builder.createTriOp(spv::OpBitFieldUExtract, type_uint, packed,
+                        spv::Op::OpConvertUToF, type_float,
+                        builder.createTriOp(spv::Op::OpBitFieldUExtract, type_uint, packed,
                                             builder.makeUintConstant(10 * i),
                                             i == 3 ? width_a : width_rgb)),
                     i == 3 ? unorm_scale_a : unorm_scale_rgb));
@@ -3549,9 +3542,9 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
                     builder, packed, 10 * i, false, ext_inst_glsl_std_450));
               }
               id_vector_temp.push_back(builder.createBinOp(
-                  spv::OpFMul, type_float,
-                  builder.createUnaryOp(spv::OpConvertUToF, type_float,
-                                        builder.createTriOp(spv::OpBitFieldUExtract, type_uint,
+                  spv::Op::OpFMul, type_float,
+                  builder.createUnaryOp(spv::Op::OpConvertUToF, type_float,
+                                        builder.createTriOp(spv::Op::OpBitFieldUExtract, type_uint,
                                                             packed, builder.makeUintConstant(30),
                                                             builder.makeUintConstant(2))),
                   builder.makeFloatConstant(1.0f / 3.0f)));
@@ -3573,7 +3566,7 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
               // uint32 keeps NaN encodings, bitcast when the transfer format is float.
               spv::Id float32 = packed;
               if (!dest_color_is_uint) {
-                float32 = builder.createUnaryOp(spv::OpBitcast, type_float, float32);
+                float32 = builder.createUnaryOp(spv::Op::OpBitcast, type_float, float32);
               }
               builder.createStore(float32, output_fragment_data);
             } break;
@@ -3587,8 +3580,8 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
         if (packed) {
           spv::Id guest_depth24 = packed;
           if (!packed_only_depth) {
-            guest_depth24 = builder.createBinOp(spv::OpShiftRightLogical, type_uint, guest_depth24,
-                                                builder.makeUintConstant(8));
+            guest_depth24 = builder.createBinOp(spv::Op::OpShiftRightLogical, type_uint,
+                                                guest_depth24, builder.makeUintConstant(8));
           }
           spv::Id host_depth32 = spv::NoResult;
           if (host_depth_source_texture != spv::NoResult) {
@@ -3600,35 +3593,35 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
                 if (key.dest_msaa_samples == xenos::MSAASamples::k2X) {
                   if (msaa_2x_attachments_supported_) {
                     host_depth_source_sample_id = builder.CreateQuadOp(
-                        spv::OpBitFieldInsert, type_uint, dest_tile_pixel_x,
-                        builder.createBinOp(spv::OpBitwiseXor, type_uint, dest_sample_id,
+                        spv::Op::OpBitFieldInsert, type_uint, dest_tile_pixel_x,
+                        builder.createBinOp(spv::Op::OpBitwiseXor, type_uint, dest_sample_id,
                                             builder.makeUintConstant(1)),
                         builder.makeUintConstant(1), builder.makeUintConstant(31));
                   } else {
                     host_depth_source_sample_id = builder.CreateQuadOp(
-                        spv::OpBitFieldInsert, type_uint, dest_sample_id, dest_tile_pixel_x,
+                        spv::Op::OpBitFieldInsert, type_uint, dest_sample_id, dest_tile_pixel_x,
                         builder.makeUintConstant(0), builder.makeUintConstant(1));
                   }
                   host_depth_source_tile_pixel_x =
-                      builder.createBinOp(spv::OpShiftRightLogical, type_uint, dest_tile_pixel_x,
-                                          builder.makeUintConstant(1));
+                      builder.createBinOp(spv::Op::OpShiftRightLogical, type_uint,
+                                          dest_tile_pixel_x, builder.makeUintConstant(1));
                 } else {
                   host_depth_source_sample_id = builder.CreateQuadOp(
-                      spv::OpBitFieldInsert, type_uint,
-                      builder.createBinOp(spv::OpBitwiseAnd, type_uint, dest_tile_pixel_x,
+                      spv::Op::OpBitFieldInsert, type_uint,
+                      builder.createBinOp(spv::Op::OpBitwiseAnd, type_uint, dest_tile_pixel_x,
                                           builder.makeUintConstant(1)),
                       dest_tile_pixel_y, builder.makeUintConstant(1), builder.makeUintConstant(1));
                   host_depth_source_tile_pixel_x =
-                      builder.createBinOp(spv::OpShiftRightLogical, type_uint, dest_tile_pixel_x,
-                                          builder.makeUintConstant(1));
+                      builder.createBinOp(spv::Op::OpShiftRightLogical, type_uint,
+                                          dest_tile_pixel_x, builder.makeUintConstant(1));
                   host_depth_source_tile_pixel_y =
-                      builder.createBinOp(spv::OpShiftRightLogical, type_uint, dest_tile_pixel_y,
-                                          builder.makeUintConstant(1));
+                      builder.createBinOp(spv::Op::OpShiftRightLogical, type_uint,
+                                          dest_tile_pixel_y, builder.makeUintConstant(1));
                 }
               } else {
                 if (key.dest_msaa_samples >= xenos::MSAASamples::k4X) {
                   host_depth_source_tile_pixel_x = builder.CreateQuadOp(
-                      spv::OpBitFieldInsert, type_uint, dest_sample_id, dest_tile_pixel_x,
+                      spv::Op::OpBitFieldInsert, type_uint, dest_sample_id, dest_tile_pixel_x,
                       builder.makeUintConstant(1), builder.makeUintConstant(31));
                 }
               }
@@ -3636,22 +3629,22 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
                 if (key.dest_msaa_samples >= xenos::MSAASamples::k4X) {
                   if (key.host_depth_source_msaa_samples == xenos::MSAASamples::k2X) {
                     host_depth_source_sample_id =
-                        builder.createBinOp(spv::OpShiftRightLogical, type_uint, dest_sample_id,
+                        builder.createBinOp(spv::Op::OpShiftRightLogical, type_uint, dest_sample_id,
                                             builder.makeUintConstant(1));
                     if (msaa_2x_attachments_supported_) {
                       host_depth_source_sample_id = builder.createBinOp(
-                          spv::OpBitwiseXor, type_uint, host_depth_source_sample_id,
+                          spv::Op::OpBitwiseXor, type_uint, host_depth_source_sample_id,
                           builder.makeUintConstant(1));
                     } else {
                       host_depth_source_sample_id = builder.CreateQuadOp(
-                          spv::OpBitFieldInsert, type_uint, host_depth_source_sample_id,
+                          spv::Op::OpBitFieldInsert, type_uint, host_depth_source_sample_id,
                           host_depth_source_sample_id, builder.makeUintConstant(1),
                           builder.makeUintConstant(1));
                     }
                   } else {
                     host_depth_source_tile_pixel_y = builder.CreateQuadOp(
-                        spv::OpBitFieldInsert, type_uint,
-                        builder.createBinOp(spv::OpShiftRightLogical, type_uint, dest_sample_id,
+                        spv::Op::OpBitFieldInsert, type_uint,
+                        builder.createBinOp(spv::Op::OpShiftRightLogical, type_uint, dest_sample_id,
                                             builder.makeUintConstant(1)),
                         dest_tile_pixel_y, builder.makeUintConstant(1),
                         builder.makeUintConstant(31));
@@ -3659,34 +3652,34 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
                 } else {
                   if (key.host_depth_source_msaa_samples == xenos::MSAASamples::k2X) {
                     host_depth_source_sample_id =
-                        builder.createBinOp(spv::OpBitwiseAnd, type_uint, dest_tile_pixel_y,
+                        builder.createBinOp(spv::Op::OpBitwiseAnd, type_uint, dest_tile_pixel_y,
                                             builder.makeUintConstant(1));
                     if (msaa_2x_attachments_supported_) {
                       host_depth_source_sample_id = builder.createBinOp(
-                          spv::OpBitwiseXor, type_uint, host_depth_source_sample_id,
+                          spv::Op::OpBitwiseXor, type_uint, host_depth_source_sample_id,
                           builder.makeUintConstant(1));
                     } else {
                       host_depth_source_sample_id = builder.CreateQuadOp(
-                          spv::OpBitFieldInsert, type_uint, host_depth_source_sample_id,
+                          spv::Op::OpBitFieldInsert, type_uint, host_depth_source_sample_id,
                           host_depth_source_sample_id, builder.makeUintConstant(1),
                           builder.makeUintConstant(1));
                     }
                     host_depth_source_tile_pixel_y =
-                        builder.createBinOp(spv::OpShiftRightLogical, type_uint, dest_tile_pixel_y,
-                                            builder.makeUintConstant(1));
+                        builder.createBinOp(spv::Op::OpShiftRightLogical, type_uint,
+                                            dest_tile_pixel_y, builder.makeUintConstant(1));
                   } else {
                     if (msaa_2x_attachments_supported_) {
                       host_depth_source_tile_pixel_y = builder.CreateQuadOp(
-                          spv::OpBitFieldInsert, type_uint,
-                          builder.createBinOp(spv::OpBitwiseXor, type_uint, dest_sample_id,
+                          spv::Op::OpBitFieldInsert, type_uint,
+                          builder.createBinOp(spv::Op::OpBitwiseXor, type_uint, dest_sample_id,
                                               builder.makeUintConstant(1)),
                           dest_tile_pixel_y, builder.makeUintConstant(1),
                           builder.makeUintConstant(31));
                     } else {
                       host_depth_source_tile_pixel_y = builder.CreateQuadOp(
-                          spv::OpBitFieldInsert, type_uint,
-                          builder.createBinOp(spv::OpShiftRightLogical, type_uint, dest_sample_id,
-                                              builder.makeUintConstant(1)),
+                          spv::Op::OpBitFieldInsert, type_uint,
+                          builder.createBinOp(spv::Op::OpShiftRightLogical, type_uint,
+                                              dest_sample_id, builder.makeUintConstant(1)),
                           dest_tile_pixel_y, builder.makeUintConstant(1),
                           builder.makeUintConstant(31));
                     }
@@ -3699,54 +3692,54 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
             id_vector_temp.push_back(builder.makeIntConstant(
                 static_cast<i32>(push_constants_member_host_depth_address)));
             spv::Id host_depth_address_constant =
-                builder.createLoad(builder.createAccessChain(spv::StorageClassPushConstant,
+                builder.createLoad(builder.CreateAccessChain(spv::StorageClass::PushConstant,
                                                              push_constants, id_vector_temp),
                                    spv::NoPrecision);
             spv::Id host_depth_source_tile_index = builder.createBinOp(
-                spv::OpBitwiseAnd, type_uint,
+                spv::Op::OpBitwiseAnd, type_uint,
                 builder.createUnaryOp(
-                    spv::OpBitcast, type_uint,
+                    spv::Op::OpBitcast, type_uint,
                     builder.createBinOp(
-                        spv::OpIAdd, type_int,
-                        builder.createUnaryOp(spv::OpBitcast, type_int, dest_tile_index),
+                        spv::Op::OpIAdd, type_int,
+                        builder.createUnaryOp(spv::Op::OpBitcast, type_int, dest_tile_index),
                         builder.createTriOp(
-                            spv::OpBitFieldSExtract, type_int,
-                            builder.createUnaryOp(spv::OpBitcast, type_int,
+                            spv::Op::OpBitFieldSExtract, type_int,
+                            builder.createUnaryOp(spv::Op::OpBitcast, type_int,
                                                   host_depth_address_constant),
                             builder.makeUintConstant(xenos::kEDRAMPitchTilesBits * 2),
                             builder.makeUintConstant(xenos::kEDRAMBaseTilesBits + 1)))),
                 builder.makeUintConstant(xenos::kEDRAMTileCount - 1));
-            spv::Id host_depth_source_pitch_tiles =
-                builder.createTriOp(spv::OpBitFieldUExtract, type_uint, host_depth_address_constant,
-                                    builder.makeUintConstant(xenos::kEDRAMPitchTilesBits),
-                                    builder.makeUintConstant(xenos::kEDRAMPitchTilesBits));
+            spv::Id host_depth_source_pitch_tiles = builder.createTriOp(
+                spv::Op::OpBitFieldUExtract, type_uint, host_depth_address_constant,
+                builder.makeUintConstant(xenos::kEDRAMPitchTilesBits),
+                builder.makeUintConstant(xenos::kEDRAMPitchTilesBits));
             spv::Id host_depth_source_tile_index_y =
-                builder.createBinOp(spv::OpUDiv, type_uint, host_depth_source_tile_index,
+                builder.createBinOp(spv::Op::OpUDiv, type_uint, host_depth_source_tile_index,
                                     host_depth_source_pitch_tiles);
             spv::Id host_depth_source_tile_index_x =
-                builder.createBinOp(spv::OpUMod, type_uint, host_depth_source_tile_index,
+                builder.createBinOp(spv::Op::OpUMod, type_uint, host_depth_source_tile_index,
                                     host_depth_source_pitch_tiles);
             spv::Id host_depth_source_pixel_x_int = builder.createUnaryOp(
-                spv::OpBitcast, type_int,
+                spv::Op::OpBitcast, type_int,
                 builder.createBinOp(
-                    spv::OpIAdd, type_uint,
-                    builder.createBinOp(
-                        spv::OpIMul, type_uint,
-                        builder.makeUintConstant(
-                            tile_width_samples >>
-                            static_cast<u32>(key.source_msaa_samples >= xenos::MSAASamples::k4X)),
-                        host_depth_source_tile_index_x),
+                    spv::Op::OpIAdd, type_uint,
+                    builder.createBinOp(spv::Op::OpIMul, type_uint,
+                                        builder.makeUintConstant(
+                                            tile_width_samples >>
+                                            static_cast<u32>(key.host_depth_source_msaa_samples >=
+                                                             xenos::MSAASamples::k4X)),
+                                        host_depth_source_tile_index_x),
                     host_depth_source_tile_pixel_x));
             spv::Id host_depth_source_pixel_y_int = builder.createUnaryOp(
-                spv::OpBitcast, type_int,
+                spv::Op::OpBitcast, type_int,
                 builder.createBinOp(
-                    spv::OpIAdd, type_uint,
-                    builder.createBinOp(
-                        spv::OpIMul, type_uint,
-                        builder.makeUintConstant(
-                            tile_height_samples >>
-                            static_cast<u32>(key.source_msaa_samples >= xenos::MSAASamples::k2X)),
-                        host_depth_source_tile_index_y),
+                    spv::Op::OpIAdd, type_uint,
+                    builder.createBinOp(spv::Op::OpIMul, type_uint,
+                                        builder.makeUintConstant(
+                                            tile_height_samples >>
+                                            static_cast<u32>(key.host_depth_source_msaa_samples >=
+                                                             xenos::MSAASamples::k2X)),
+                                        host_depth_source_tile_index_y),
                     host_depth_source_tile_pixel_y));
             spv::Builder::TextureParameters host_depth_source_texture_parameters = {};
             host_depth_source_texture_parameters.sampler =
@@ -3758,14 +3751,14 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
                 builder.createCompositeConstruct(type_int2, id_vector_temp);
             if (key.host_depth_source_msaa_samples != xenos::MSAASamples::k1X) {
               host_depth_source_texture_parameters.sample =
-                  builder.createUnaryOp(spv::OpBitcast, type_int, host_depth_source_sample_id);
+                  builder.createUnaryOp(spv::Op::OpBitcast, type_int, host_depth_source_sample_id);
             } else {
               host_depth_source_texture_parameters.lod = builder.makeIntConstant(0);
             }
             host_depth32 = builder.createCompositeExtract(
                 builder.createTextureCall(spv::NoPrecision, type_float4, false, true, false, false,
                                           false, host_depth_source_texture_parameters,
-                                          spv::ImageOperandsMaskNone),
+                                          spv::ImageOperandsMask::MaskNone),
                 type_float, 0);
           } else if (host_depth_source_buffer != spv::NoResult) {
             REX_ASSERT(key.host_depth_source_msaa_samples == xenos::MSAASamples::k1X);
@@ -3775,28 +3768,28 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
               if (key.dest_msaa_samples >= xenos::MSAASamples::k4X) {
                 // Horizontal sample index in bit 0.
                 dest_tile_sample_x = builder.CreateQuadOp(
-                    spv::OpBitFieldInsert, type_uint, dest_sample_id, dest_tile_pixel_x,
+                    spv::Op::OpBitFieldInsert, type_uint, dest_sample_id, dest_tile_pixel_x,
                     builder.makeUintConstant(1), builder.makeUintConstant(31));
               }
               // Vertical sample is in bit 0 (1 or 0) for native 2x, else in bit 1 (0 or 1).
               dest_tile_sample_y = builder.CreateQuadOp(
-                  spv::OpBitFieldInsert, type_uint,
+                  spv::Op::OpBitFieldInsert, type_uint,
                   builder.createBinOp((key.dest_msaa_samples == xenos::MSAASamples::k2X &&
                                        msaa_2x_attachments_supported_)
-                                          ? spv::OpBitwiseXor
-                                          : spv::OpShiftRightLogical,
+                                          ? spv::Op::OpBitwiseXor
+                                          : spv::Op::OpShiftRightLogical,
                                       type_uint, dest_sample_id, builder.makeUintConstant(1)),
                   dest_tile_pixel_y, builder.makeUintConstant(1), builder.makeUintConstant(31));
             }
             spv::Id host_depth_offset = builder.createBinOp(
-                spv::OpIAdd, type_uint,
+                spv::Op::OpIAdd, type_uint,
                 builder.createBinOp(
-                    spv::OpIMul, type_uint,
+                    spv::Op::OpIMul, type_uint,
                     builder.makeUintConstant(tile_width_samples * tile_height_samples),
                     dest_tile_index),
                 builder.createBinOp(
-                    spv::OpIAdd, type_uint,
-                    builder.createBinOp(spv::OpIMul, type_uint,
+                    spv::Op::OpIAdd, type_uint,
+                    builder.createBinOp(spv::Op::OpIMul, type_uint,
                                         builder.makeUintConstant(tile_width_samples),
                                         dest_tile_sample_y),
                     dest_tile_sample_x));
@@ -3804,12 +3797,12 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
             // The only SSBO structure member.
             id_vector_temp.push_back(builder.makeIntConstant(0));
             id_vector_temp.push_back(
-                builder.createUnaryOp(spv::OpBitcast, type_int, host_depth_offset));
+                builder.createUnaryOp(spv::Op::OpBitcast, type_int, host_depth_offset));
             // Uniform rather than StorageBuffer, as SPIR-V 1.0 is generated.
             host_depth32 = builder.createUnaryOp(
-                spv::OpBitcast, type_float,
+                spv::Op::OpBitcast, type_float,
                 builder.createLoad(
-                    builder.createAccessChain(spv::StorageClassUniform, host_depth_source_buffer,
+                    builder.CreateAccessChain(spv::StorageClass::Uniform, host_depth_source_buffer,
                                               id_vector_temp),
                     spv::NoPrecision));
           }
@@ -3821,11 +3814,11 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
               case xenos::DepthRenderTargetFormat::kD24S8: {
                 // Nearest even rounding, as +0.5 with truncation makes black red in a clear shader.
                 host_depth24 = builder.createUnaryOp(
-                    spv::OpConvertFToU, type_uint,
+                    spv::Op::OpConvertFToU, type_uint,
                     builder.CreateUnaryBuiltinCall(
                         type_float, ext_inst_glsl_std_450, GLSLstd450RoundEven,
                         builder.createBinOp(
-                            spv::OpFMul, type_float, host_depth32,
+                            spv::Op::OpFMul, type_float, host_depth32,
                             builder.makeFloatConstant(static_cast<f32>(0xFFFFFF)))));
               } break;
               case xenos::DepthRenderTargetFormat::kD24FS8: {
@@ -3837,13 +3830,14 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
             // The conversion may branch, so refresh the header block pointer.
             depth24_to_depth32_header = builder.getBuildPoint();
             spv::Id host_depth_outdated =
-                builder.createBinOp(spv::OpINotEqual, type_bool, guest_depth24, host_depth24);
+                builder.createBinOp(spv::Op::OpINotEqual, type_bool, guest_depth24, host_depth24);
             spv::Block& depth24_to_depth32_convert_entry = builder.makeNewBlock();
             {
               spv::Block& depth24_to_depth32_merge_block = builder.makeNewBlock();
               depth24_to_depth32_merge = &depth24_to_depth32_merge_block;
             }
-            builder.createSelectionMerge(depth24_to_depth32_merge, spv::SelectionControlMaskNone);
+            builder.createSelectionMerge(depth24_to_depth32_merge,
+                                         spv::SelectionControlMask::MaskNone);
             builder.createConditionalBranch(host_depth_outdated, &depth24_to_depth32_convert_entry,
                                             depth24_to_depth32_merge);
             builder.setBuildPoint(&depth24_to_depth32_convert_entry);
@@ -3853,13 +3847,13 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
           switch (dest_depth_format) {
             case xenos::DepthRenderTargetFormat::kD24S8: {
               guest_depth32 = builder.createBinOp(
-                  spv::OpFMul, type_float,
+                  spv::Op::OpFMul, type_float,
                   builder.createUnaryOp(
-                      spv::OpConvertUToF, type_float,
+                      spv::Op::OpConvertUToF, type_float,
                       builder.createBinOp(
-                          spv::OpIAdd, type_uint, guest_depth24,
-                          builder.createBinOp(spv::OpShiftRightLogical, type_uint, guest_depth24,
-                                              builder.makeUintConstant(23)))),
+                          spv::Op::OpIAdd, type_uint, guest_depth24,
+                          builder.createBinOp(spv::Op::OpShiftRightLogical, type_uint,
+                                              guest_depth24, builder.makeUintConstant(23)))),
                   builder.makeFloatConstant(1.0f / static_cast<f32>(1 << 24)));
             } break;
             case xenos::DepthRenderTargetFormat::kD24FS8: {
@@ -3872,20 +3866,20 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
           if (host_depth32 != spv::NoResult) {
             REX_ASSERT(depth24_to_depth32_merge != nullptr);
             spv::Id depth24_to_depth32_result_block_id = builder.getBuildPoint()->getId();
-            builder.createBranch(depth24_to_depth32_merge);
+            builder.createBranch(false, depth24_to_depth32_merge);
             builder.setBuildPoint(depth24_to_depth32_merge);
             id_vector_temp.clear();
             id_vector_temp.push_back(guest_depth32);
             id_vector_temp.push_back(depth24_to_depth32_result_block_id);
             id_vector_temp.push_back(host_depth32);
             id_vector_temp.push_back(depth24_to_depth32_header->getId());
-            fragment_depth32 = builder.createOp(spv::OpPhi, type_float, id_vector_temp);
+            fragment_depth32 = builder.createOp(spv::Op::OpPhi, type_float, id_vector_temp);
           }
           builder.createStore(fragment_depth32, output_fragment_depth);
           if (!packed_only_depth && output_fragment_stencil_ref != spv::NoResult) {
             builder.createStore(
-                builder.createUnaryOp(spv::OpBitcast, type_int,
-                                      builder.createBinOp(spv::OpBitwiseAnd, type_uint, packed,
+                builder.createUnaryOp(spv::Op::OpBitcast, type_int,
+                                      builder.createBinOp(spv::Op::OpBitwiseAnd, type_uint, packed,
                                                           builder.makeUintConstant(UINT8_MAX))),
                 output_fragment_stencil_ref);
           }
@@ -3898,16 +3892,16 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
           id_vector_temp.push_back(
               builder.makeIntConstant(static_cast<i32>(push_constants_member_stencil_mask)));
           spv::Id stencil_mask_constant =
-              builder.createLoad(builder.createAccessChain(spv::StorageClassPushConstant,
+              builder.createLoad(builder.CreateAccessChain(spv::StorageClass::PushConstant,
                                                            push_constants, id_vector_temp),
                                  spv::NoPrecision);
           SPIRVBuilder::IfBuilder stencil_kill_if(
-              builder.createBinOp(
-                  spv::OpIEqual, type_bool,
-                  builder.createBinOp(spv::OpBitwiseAnd, type_uint, packed, stencil_mask_constant),
-                  builder.makeUintConstant(0)),
-              spv::SelectionControlMaskNone, builder);
-          builder.createNoResultOp(spv::OpKill);
+              builder.createBinOp(spv::Op::OpIEqual, type_bool,
+                                  builder.createBinOp(spv::Op::OpBitwiseAnd, type_uint, packed,
+                                                      stencil_mask_constant),
+                                  builder.makeUintConstant(0)),
+              spv::SelectionControlMask::MaskNone, builder);
+          builder.createNoResultOp(spv::Op::OpKill);
           // OpKill terminates the block.
           stencil_kill_if.MakeEndIf(false);
         }
@@ -3916,15 +3910,15 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
   }
 
   builder.leaveFunction();
-  builder.addExecutionMode(main_function, spv::ExecutionModeOriginUpperLeft);
+  builder.addExecutionMode(main_function, spv::ExecutionMode::OriginUpperLeft);
   if (output_fragment_depth != spv::NoResult) {
-    builder.addExecutionMode(main_function, spv::ExecutionModeDepthReplacing);
+    builder.addExecutionMode(main_function, spv::ExecutionMode::DepthReplacing);
   }
   if (output_fragment_stencil_ref != spv::NoResult) {
-    builder.addExecutionMode(main_function, spv::ExecutionModeStencilRefReplacingEXT);
+    builder.addExecutionMode(main_function, spv::ExecutionMode::StencilRefReplacingEXT);
   }
   spv::Instruction* entry_point =
-      builder.addEntryPoint(spv::ExecutionModelFragment, main_function, "main");
+      builder.addEntryPoint(spv::ExecutionModel::Fragment, main_function, "main");
   for (spv::Id interface_id : main_interface) {
     entry_point->addIdOperand(interface_id);
   }
@@ -4216,12 +4210,19 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(TransferPipeline
   return transfer_pipelines_.emplace(key, pipelines).first->second.data();
 }
 
+void VulkanRenderTargetCache::PerformStencilRestores() {
+  const std::vector<std::vector<Transfer>>& transfers = GetStencilRestoreTransfers();
+  if (!transfers.empty()) {
+    PerformTransfersAndResolveClears(static_cast<u32>(transfers.size()),
+                                     GetStencilRestoreRenderTargets(), transfers.data());
+  }
+}
+
 void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
     u32 render_target_count, RenderTarget* const* render_targets,
     const std::vector<Transfer>* render_target_transfers,
     const u64* render_target_resolve_clear_values,
     const Transfer::Rectangle* resolve_clear_rectangle) {
-  REX_PROFILE_SCOPE("gpu");
   REX_ASSERT(GetPath() == Path::kHostRenderTargets);
 
   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
@@ -4229,6 +4230,14 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
   DeferredCommandBuffer& command_buffer = command_processor_.GetDeferredCommandBuffer();
 
   bool resolve_clear_needed = render_target_resolve_clear_values && resolve_clear_rectangle;
+  if (!resolve_clear_needed &&
+      std::all_of(render_target_transfers, render_target_transfers + render_target_count,
+                  [](const std::vector<Transfer>& transfers) { return transfers.empty(); })) {
+    return;
+  }
+  REX_PROFILE_GPU_RUN_END(command_buffer.GetProfileZones());
+  REX_PROFILE_SCOPE("Render target transfers");
+  REX_PROFILE_GPU_SCOPE(command_buffer.GetProfileZones(), "Render target transfers");
   VkClearRect resolve_clear_rect;
   if (resolve_clear_needed) {
     resolve_clear_rect.rect.offset.x =
@@ -4294,9 +4303,9 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
         host_depth_store_set_up = true;
       }
       Transfer::Rectangle transfer_rectangles[Transfer::kMaxRectanglesWithCutout];
-      u32 transfer_rectangle_count = transfer.GetRectangles(
-          dest_rt_key.base_tiles, dest_rt_key.pitch_tiles_at_32bpp, dest_rt_key.msaa_samples, false,
-          transfer_rectangles, resolve_clear_rectangle);
+      u32 transfer_rectangle_count =
+          transfer.GetRectangles(dest_rt_key.base_tiles, dest_rt_key.pitch_tiles_at_32bpp,
+                                 dest_rt_key.msaa_samples, false, transfer_rectangles);
       REX_ASSERT(transfer_rectangle_count != 0);
       HostDepthStoreRectangleConstant host_depth_store_rectangle_constant;
       for (u32 j = 0; j < transfer_rectangle_count; ++j) {
@@ -4488,6 +4497,9 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
       for (u32 j = 0; j <= static_cast<u32>(need_stencil_bit_draws); ++j) {
         // j is 0 for color or depth and 1 for stencil bits (own pipeline layout, no host depth).
         for (const Transfer& transfer : current_transfers) {
+          if (!transfer.HasPart(j != 0)) {
+            continue;
+          }
           auto host_depth_source_vulkan_rt =
               static_cast<VulkanRenderTarget*>(transfer.host_depth_source);
           if (host_depth_source_vulkan_rt) {
@@ -4498,6 +4510,9 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
           source_vulkan_rt.SetTemporarySortIndex(UINT32_MAX);
         }
         for (const Transfer& transfer : current_transfers) {
+          if (!transfer.HasPart(j != 0)) {
+            continue;
+          }
           REX_ASSERT(transfer.source != nullptr);
           auto& source_vulkan_rt = *static_cast<VulkanRenderTarget*>(transfer.source);
           VulkanRenderTarget* host_depth_source_vulkan_rt =
@@ -4522,9 +4537,9 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
             new_transfer_shader_key.mode = source_rt_key.is_depth
                                                ? TransferMode::kDepthToStencilBit
                                                : TransferMode::kColorToStencilBit;
-            stencil_clear_rectangle_count += transfer.GetRectangles(
-                dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
-                nullptr, resolve_clear_rectangle);
+            stencil_clear_rectangle_count +=
+                transfer.GetRectangles(dest_rt_key.base_tiles, dest_pitch_tiles,
+                                       dest_rt_key.msaa_samples, dest_is_64bpp, nullptr, true);
           } else {
             if (dest_rt_key.is_depth) {
               if (host_depth_source_vulkan_rt) {
@@ -4603,10 +4618,13 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
         stencil_clear_attachment->clearValue.depthStencil.depth = 0.0f;
         stencil_clear_attachment->clearValue.depthStencil.stencil = 0;
         for (const Transfer& transfer : current_transfers) {
+          if (!transfer.has_stencil) {
+            continue;
+          }
           Transfer::Rectangle transfer_stencil_clear_rectangles[Transfer::kMaxRectanglesWithCutout];
           u32 transfer_stencil_clear_rectangle_count = transfer.GetRectangles(
               dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
-              transfer_stencil_clear_rectangles, resolve_clear_rectangle);
+              transfer_stencil_clear_rectangles, true);
           for (u32 j = 0; j < transfer_stencil_clear_rectangle_count; ++j) {
             const Transfer::Rectangle& stencil_clear_rectangle =
                 transfer_stencil_clear_rectangles[j];
@@ -4652,9 +4670,12 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
            it != current_transfer_invocations_.cend(); ++it) {
         const TransferInvocation& transfer_invocation_first = *it;
         auto it_merged_first = it, it_merged_last = it;
+        const bool is_stencil_part =
+            transfer_invocation_first.shader_key.mode == TransferMode::kColorToStencilBit ||
+            transfer_invocation_first.shader_key.mode == TransferMode::kDepthToStencilBit;
         u32 transfer_rectangle_count = transfer_invocation_first.transfer.GetRectangles(
             dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
-            nullptr, resolve_clear_rectangle);
+            nullptr, is_stencil_part);
         for (auto it_merge = std::next(it_merged_first);
              it_merge != current_transfer_invocations_.cend(); ++it_merge) {
           if (!transfer_invocation_first.CanBeMergedIntoOneDraw(*it_merge)) {
@@ -4662,7 +4683,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
           }
           transfer_rectangle_count += it_merge->transfer.GetRectangles(
               dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
-              nullptr, resolve_clear_rectangle);
+              nullptr, is_stencil_part);
           it_merged_last = it_merge;
         }
         REX_ASSERT(transfer_rectangle_count != 0);
@@ -4700,7 +4721,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
           Transfer::Rectangle transfer_invocation_rectangles[Transfer::kMaxRectanglesWithCutout];
           u32 transfer_invocation_rectangle_count = it_merged->transfer.GetRectangles(
               dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
-              transfer_invocation_rectangles, resolve_clear_rectangle);
+              transfer_invocation_rectangles, is_stencil_part);
           REX_ASSERT(transfer_invocation_rectangle_count != 0);
           for (u32 j = 0; j < transfer_invocation_rectangle_count; ++j) {
             const Transfer::Rectangle& transfer_rectangle = transfer_invocation_rectangles[j];
@@ -4922,7 +4943,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
               // 8_8_8_8_GAMMA is stored as linear in R16G16B16A16_UNORM.
               for (u32 j = 0; j < 3; ++j) {
                 resolve_clear_attachment.clearValue.color.float32[j] =
-                    xenos::PWLGammaToLinear(resolve_clear_attachment.clearValue.color.float32[j]);
+                    xenos::PWLGammaByteToRoundTripLinear(static_cast<u32>(clear_value >> (j * 8)));
               }
             }
           } break;
@@ -5006,505 +5027,52 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
   }
 }
 
-VkPipeline VulkanRenderTargetCache::GetDumpPipeline(DumpPipelineKey key) {
+VkPipeline VulkanRenderTargetCache::GetDumpPipeline(EDRAMDumpShaderKey key) {
   auto pipeline_it = dump_pipelines_.find(key);
   if (pipeline_it != dump_pipelines_.end()) {
     return pipeline_it->second;
   }
 
-  std::vector<spv::Id> id_vector_temp;
-
-  SPIRVBuilder builder(spv::Spv_1_0, (SPIRVShaderTranslator::kSPIRVMagicToolID << 16) | 1, nullptr);
-  spv::Id ext_inst_glsl_std_450 = builder.import("GLSL.std.450");
-  builder.addCapability(spv::CapabilityShader);
-  builder.setMemoryModel(spv::AddressingModelLogical, spv::MemoryModelGLSL450);
-  builder.setSource(spv::SourceLanguageUnknown, 0);
-
-  spv::Id type_void = builder.makeVoidType();
-  spv::Id type_int = builder.makeIntType(32);
-  spv::Id type_int2 = builder.makeVectorType(type_int, 2);
-  spv::Id type_uint = builder.makeUintType(32);
-  spv::Id type_uint2 = builder.makeVectorType(type_uint, 2);
-  spv::Id type_uint3 = builder.makeVectorType(type_uint, 3);
-  spv::Id type_float = builder.makeFloatType(32);
-
-  bool format_is_64bpp =
-      !key.is_depth && xenos::IsColorRenderTargetFormat64bpp(key.GetColorFormat());
-  id_vector_temp.clear();
-  id_vector_temp.push_back(builder.makeRuntimeArray(format_is_64bpp ? type_uint2 : type_uint));
-  // Storage buffers use std430 packing, so there is no vec4 padding.
-  builder.addDecoration(id_vector_temp.back(), spv::DecorationArrayStride,
-                        static_cast<int>(sizeof(u32) << static_cast<u32>(format_is_64bpp)));
-  spv::Id type_edram = builder.makeStructType(id_vector_temp, "XeEdram");
-  builder.addMemberName(type_edram, 0, "edram");
-  builder.addMemberDecoration(type_edram, 0, spv::DecorationNonReadable);
-  builder.addMemberDecoration(type_edram, 0, spv::DecorationOffset, 0);
-  // BufferBlock rather than Block, as SPIR-V 1.0 is generated.
-  builder.addDecoration(type_edram, spv::DecorationBufferBlock);
-  // Uniform rather than StorageBuffer, as SPIR-V 1.0 is generated.
-  spv::Id edram_buffer =
-      builder.createVariable(spv::NoPrecision, spv::StorageClassUniform, type_edram, "xe_edram");
-  builder.addDecoration(edram_buffer, spv::DecorationDescriptorSet, kDumpDescriptorSetEDRAM);
-  builder.addDecoration(edram_buffer, spv::DecorationBinding, 0);
-  bool source_is_multisampled = key.msaa_samples != xenos::MSAASamples::k1X;
-  bool source_is_uint;
-  if (key.is_depth) {
-    source_is_uint = false;
-  } else {
-    GetColorOwnershipTransferVulkanFormat(key.GetColorFormat(), key.msaa_samples, &source_is_uint);
+  EDRAMDumpShaderOptions shader_options;
+  // The direct resolve layouts bind shared memory where the dumps bind the EDRAM buffer.
+  shader_options.descriptor_set_dest = kDumpDescriptorSetEDRAM;
+  shader_options.descriptor_set_source = kDumpDescriptorSetSource;
+  shader_options.resolution_scale_x = GetDrawResolutionScaleX();
+  shader_options.resolution_scale_y = GetDrawResolutionScaleY();
+  shader_options.msaa_2x_attachments_supported = msaa_2x_attachments_supported_;
+  if (!key.is_depth) {
+    GetColorOwnershipTransferVulkanFormat(key.GetColorFormat(), key.msaa_samples,
+                                          &shader_options.source_is_uint);
+    shader_options.source_16_is_float = IsColor16FormatFloatLike(key.GetColorFormat());
   }
-  spv::Id source_component_type = source_is_uint ? type_uint : type_float;
-  spv::Id source_texture = builder.createVariable(
-      spv::NoPrecision, spv::StorageClassUniformConstant,
-      builder.makeImageType(source_component_type, spv::Dim2D, false, false, source_is_multisampled,
-                            1, spv::ImageFormatUnknown),
-      "xe_edram_dump_source");
-  builder.addDecoration(source_texture, spv::DecorationDescriptorSet, kDumpDescriptorSetSource);
-  builder.addDecoration(source_texture, spv::DecorationBinding, 0);
-  spv::Id source_stencil_texture = spv::NoResult;
-  if (key.is_depth) {
-    source_stencil_texture = builder.createVariable(
-        spv::NoPrecision, spv::StorageClassUniformConstant,
-        builder.makeImageType(type_uint, spv::Dim2D, false, false, source_is_multisampled, 1,
-                              spv::ImageFormatUnknown),
-        "xe_edram_dump_stencil");
-    builder.addDecoration(source_stencil_texture, spv::DecorationDescriptorSet,
-                          kDumpDescriptorSetSource);
-    builder.addDecoration(source_stencil_texture, spv::DecorationBinding, 1);
-  }
-  id_vector_temp.clear();
-  id_vector_temp.reserve(kDumpPushConstantCount);
-  for (u32 i = 0; i < kDumpPushConstantCount; ++i) {
-    id_vector_temp.push_back(type_uint);
-  }
-  spv::Id type_push_constants = builder.makeStructType(id_vector_temp, "XeEdramDumpPushConstants");
-  builder.addMemberName(type_push_constants, kDumpPushConstantPitches, "pitches");
-  builder.addMemberDecoration(type_push_constants, kDumpPushConstantPitches, spv::DecorationOffset,
-                              static_cast<int>(sizeof(u32) * kDumpPushConstantPitches));
-  builder.addMemberName(type_push_constants, kDumpPushConstantOffsets, "offsets");
-  builder.addMemberDecoration(type_push_constants, kDumpPushConstantOffsets, spv::DecorationOffset,
-                              static_cast<int>(sizeof(u32) * kDumpPushConstantOffsets));
-  builder.addDecoration(type_push_constants, spv::DecorationBlock);
-  spv::Id push_constants =
-      builder.createVariable(spv::NoPrecision, spv::StorageClassPushConstant, type_push_constants,
-                             "xe_edram_dump_push_constants");
-
-  spv::Id input_global_invocation_id = builder.createVariable(
-      spv::NoPrecision, spv::StorageClassInput, type_uint3, "gl_GlobalInvocationID");
-  builder.addDecoration(input_global_invocation_id, spv::DecorationBuiltIn,
-                        spv::BuiltInGlobalInvocationId);
-
-  std::vector<spv::Id> main_param_types;
-  std::vector<std::vector<spv::Decoration>> main_precisions;
-  spv::Block* main_entry;
-  spv::Function* main_function = builder.makeFunctionEntry(
-      spv::NoPrecision, type_void, "main", main_param_types, main_precisions, &main_entry);
-
-  spv::Id global_invocation_id = builder.createLoad(input_global_invocation_id, spv::NoPrecision);
-  spv::Id rectangle_sample_x = builder.createCompositeExtract(global_invocation_id, type_uint, 0);
-  u32 tile_width = (xenos::kEDRAMTileWidthSamples >> static_cast<u32>(format_is_64bpp)) *
-                   GetDrawResolutionScaleX();
-  spv::Id const_tile_width = builder.makeUintConstant(tile_width);
-  spv::Id rectangle_tile_index_x =
-      builder.createBinOp(spv::OpUDiv, type_uint, rectangle_sample_x, const_tile_width);
-  spv::Id tile_sample_x =
-      builder.createBinOp(spv::OpUMod, type_uint, rectangle_sample_x, const_tile_width);
-  spv::Id rectangle_sample_y = builder.createCompositeExtract(global_invocation_id, type_uint, 1);
-  u32 tile_height = xenos::kEDRAMTileHeightSamples * GetDrawResolutionScaleY();
-  spv::Id const_tile_height = builder.makeUintConstant(tile_height);
-  spv::Id rectangle_tile_index_y =
-      builder.createBinOp(spv::OpUDiv, type_uint, rectangle_sample_y, const_tile_height);
-  spv::Id tile_sample_y =
-      builder.createBinOp(spv::OpUMod, type_uint, rectangle_sample_y, const_tile_height);
-
-  id_vector_temp.clear();
-  id_vector_temp.push_back(builder.makeIntConstant(kDumpPushConstantPitches));
-  spv::Id pitches_constant = builder.createLoad(
-      builder.createAccessChain(spv::StorageClassPushConstant, push_constants, id_vector_temp),
-      spv::NoPrecision);
-  spv::Id const_uint_0 = builder.makeUintConstant(0);
-  spv::Id const_edram_pitch_tiles_bits = builder.makeUintConstant(xenos::kEDRAMPitchTilesBits);
-  spv::Id rectangle_tile_index = builder.createBinOp(
-      spv::OpIAdd, type_uint,
-      builder.createBinOp(spv::OpIMul, type_uint,
-                          builder.createTriOp(spv::OpBitFieldUExtract, type_uint, pitches_constant,
-                                              const_uint_0, const_edram_pitch_tiles_bits),
-                          rectangle_tile_index_y),
-      rectangle_tile_index_x);
-  // Not wrapped yet, so the address relative to the base stays non negative after subtraction.
-  id_vector_temp.clear();
-  id_vector_temp.push_back(builder.makeIntConstant(kDumpPushConstantOffsets));
-  spv::Id offsets_constant = builder.createLoad(
-      builder.createAccessChain(spv::StorageClassPushConstant, push_constants, id_vector_temp),
-      spv::NoPrecision);
-  spv::Id const_edram_base_tiles_bits_plus_1 =
-      builder.makeUintConstant(xenos::kEDRAMBaseTilesBits + 1);
-  spv::Id edram_tile_index_non_wrapped =
-      builder.createBinOp(spv::OpIAdd, type_uint,
-                          builder.createTriOp(spv::OpBitFieldUExtract, type_uint, offsets_constant,
-                                              const_uint_0, const_edram_base_tiles_bits_plus_1),
-                          rectangle_tile_index);
-
-  spv::Id edram_sample_address = builder.createBinOp(
-      spv::OpIAdd, type_uint,
-      builder.createBinOp(
-          spv::OpIMul, type_uint, builder.makeUintConstant(tile_width * tile_height),
-          builder.createBinOp(spv::OpBitwiseAnd, type_uint, edram_tile_index_non_wrapped,
-                              builder.makeUintConstant(xenos::kEDRAMTileCount - 1))),
-      builder.createBinOp(
-          spv::OpIAdd, type_uint,
-          builder.createBinOp(spv::OpIMul, type_uint, const_tile_width, tile_sample_y),
-          tile_sample_x));
-  if (key.is_depth) {
-    // Depth buffers swap 40 sample columns in the destination address.
-    u32 tile_width_half = tile_width >> 1;
-    edram_sample_address = builder.createUnaryOp(
-        spv::OpBitcast, type_uint,
-        builder.createBinOp(
-            spv::OpIAdd, type_int,
-            builder.createUnaryOp(spv::OpBitcast, type_int, edram_sample_address),
-            builder.createTriOp(
-                spv::OpSelect, type_int,
-                builder.createBinOp(spv::OpULessThan, builder.makeBoolType(), tile_sample_x,
-                                    builder.makeUintConstant(tile_width_half)),
-                builder.makeIntConstant(static_cast<i32>(tile_width_half)),
-                builder.makeIntConstant(-static_cast<i32>(tile_width_half)))));
-  }
-
-  spv::Id source_tile_index = builder.createBinOp(
-      spv::OpISub, type_uint, edram_tile_index_non_wrapped,
-      builder.createTriOp(spv::OpBitFieldUExtract, type_uint, offsets_constant,
-                          const_edram_base_tiles_bits_plus_1,
-                          builder.makeUintConstant(xenos::kEDRAMBaseTilesBits)));
-  spv::Id source_pitch_tiles =
-      builder.createTriOp(spv::OpBitFieldUExtract, type_uint, pitches_constant,
-                          const_edram_pitch_tiles_bits, const_edram_pitch_tiles_bits);
-  spv::Id source_tile_index_y =
-      builder.createBinOp(spv::OpUDiv, type_uint, source_tile_index, source_pitch_tiles);
-  spv::Id source_tile_index_x =
-      builder.createBinOp(spv::OpUMod, type_uint, source_tile_index, source_pitch_tiles);
-  spv::Id source_sample_x = builder.createBinOp(
-      spv::OpIAdd, type_uint,
-      builder.createBinOp(spv::OpIMul, type_uint, const_tile_width, source_tile_index_x),
-      tile_sample_x);
-  spv::Id source_sample_y = builder.createBinOp(
-      spv::OpIAdd, type_uint,
-      builder.createBinOp(spv::OpIMul, type_uint, const_tile_height, source_tile_index_y),
-      tile_sample_y);
-  spv::Id source_pixel_x = source_sample_x, source_pixel_y = source_sample_y;
-  spv::Id source_sample_id = spv::NoResult;
-  if (source_is_multisampled) {
-    spv::Id const_uint_1 = builder.makeUintConstant(1);
-    source_pixel_y =
-        builder.createBinOp(spv::OpShiftRightLogical, type_uint, source_sample_y, const_uint_1);
-    if (key.msaa_samples >= xenos::MSAASamples::k4X) {
-      source_pixel_x =
-          builder.createBinOp(spv::OpShiftRightLogical, type_uint, source_sample_x, const_uint_1);
-      // The 4x sample index has the horizontal sample in bit 0 and the vertical one in bit 1.
-      source_sample_id = builder.CreateQuadOp(
-          spv::OpBitFieldInsert, type_uint,
-          builder.createBinOp(spv::OpBitwiseAnd, type_uint, source_sample_x, const_uint_1),
-          source_sample_y, const_uint_1, const_uint_1);
-    } else {
-      // The 2x sample index is converted from the guest to Vulkan standard sample locations.
-      source_sample_id = builder.createTriOp(
-          spv::OpSelect, type_uint,
-          builder.createBinOp(
-              spv::OpINotEqual, builder.makeBoolType(),
-              builder.createBinOp(spv::OpBitwiseAnd, type_uint, source_sample_y, const_uint_1),
-              const_uint_0),
-          builder.makeUintConstant(
-              draw_state::GetD3D10SampleIndexForGuest2xMSAA(1, msaa_2x_attachments_supported_)),
-          builder.makeUintConstant(
-              draw_state::GetD3D10SampleIndexForGuest2xMSAA(0, msaa_2x_attachments_supported_)));
-    }
-  }
-
-  spv::Id packed[2] = {};
-  spv::Builder::TextureParameters source_texture_parameters = {};
-  source_texture_parameters.sampler = builder.createLoad(source_texture, spv::NoPrecision);
-  id_vector_temp.clear();
-  id_vector_temp.push_back(builder.createUnaryOp(spv::OpBitcast, type_int, source_pixel_x));
-  id_vector_temp.push_back(builder.createUnaryOp(spv::OpBitcast, type_int, source_pixel_y));
-  source_texture_parameters.coords = builder.createCompositeConstruct(type_int2, id_vector_temp);
-  if (source_is_multisampled) {
-    source_texture_parameters.sample =
-        builder.createUnaryOp(spv::OpBitcast, type_int, source_sample_id);
-  } else {
-    source_texture_parameters.lod = builder.makeIntConstant(0);
-  }
-  spv::Id source_vec4 = builder.createTextureCall(
-      spv::NoPrecision, builder.makeVectorType(source_component_type, 4), false, true, false, false,
-      false, source_texture_parameters, spv::ImageOperandsMaskNone);
-  const bool source_color_16_is_float =
-      !key.is_depth && IsColor16FormatFloatLike(key.GetColorFormat());
-  spv::Id const_uint_16 = builder.makeUintConstant(16);
-  spv::Id const_float_0 = builder.makeFloatConstant(0.0f);
-  spv::Id const_float_1 = builder.makeFloatConstant(1.0f);
-  spv::Id const_float_minus_1 = builder.makeFloatConstant(-1.0f);
-  spv::Id const_float_32767 = builder.makeFloatConstant(32767.0f);
-  auto linear_to_pwl_gamma = [&](spv::Id linear, bool linear_pre_saturated) -> spv::Id {
-    if (!linear_pre_saturated) {
-      linear = builder.CreateTriBuiltinCall(type_float, ext_inst_glsl_std_450, GLSLstd450NClamp,
-                                            linear, const_float_0, const_float_1);
-    }
-    spv::Id is_piece_at_least_3 =
-        builder.createBinOp(spv::OpFOrdGreaterThanEqual, builder.makeBoolType(), linear,
-                            builder.makeFloatConstant(512.0f / 1023.0f));
-    spv::Id scale_3_or_2 = builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_3,
-                                               builder.makeFloatConstant(1023.0f / 8.0f),
-                                               builder.makeFloatConstant(1023.0f / 4.0f));
-    spv::Id offset_3_or_2 = builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_3,
-                                                builder.makeFloatConstant(128.0f / 255.0f),
-                                                builder.makeFloatConstant(64.0f / 255.0f));
-    spv::Id is_piece_at_least_1 =
-        builder.createBinOp(spv::OpFOrdGreaterThanEqual, builder.makeBoolType(), linear,
-                            builder.makeFloatConstant(64.0f / 1023.0f));
-    spv::Id scale_1_or_0 = builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_1,
-                                               builder.makeFloatConstant(1023.0f / 2.0f),
-                                               builder.makeFloatConstant(1023.0f));
-    spv::Id offset_1_or_0 =
-        builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_1,
-                            builder.makeFloatConstant(32.0f / 255.0f), const_float_0);
-    spv::Id is_piece_at_least_2 =
-        builder.createBinOp(spv::OpFOrdGreaterThanEqual, builder.makeBoolType(), linear,
-                            builder.makeFloatConstant(128.0f / 1023.0f));
-    spv::Id scale = builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_2,
-                                        scale_3_or_2, scale_1_or_0);
-    spv::Id offset = builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_2,
-                                         offset_3_or_2, offset_1_or_0);
-    return builder.createBinOp(
-        spv::OpFAdd, type_float,
-        builder.createBinOp(spv::OpFMul, type_float,
-                            builder.CreateUnaryBuiltinCall(
-                                type_float, ext_inst_glsl_std_450, GLSLstd450Trunc,
-                                builder.createBinOp(spv::OpFMul, type_float, linear, scale)),
-                            builder.makeFloatConstant(1.0f / 255.0f)),
-        offset);
-  };
-  auto pack_dump_source16_component_to_uint = [&](spv::Id component) -> spv::Id {
-    if (source_is_uint) {
-      return component;
-    }
-    if (source_color_16_is_float) {
-      id_vector_temp.clear();
-      id_vector_temp.push_back(component);
-      id_vector_temp.push_back(const_float_0);
-      spv::Id packed_half = builder.CreateUnaryBuiltinCall(
-          type_uint, ext_inst_glsl_std_450, GLSLstd450PackHalf2x16,
-          builder.createCompositeConstruct(builder.makeVectorType(type_float, 2), id_vector_temp));
-      return builder.createTriOp(spv::OpBitFieldUExtract, type_uint, packed_half, const_uint_0,
-                                 const_uint_16);
-    }
-    spv::Id component_clamped =
-        builder.CreateTriBuiltinCall(type_float, ext_inst_glsl_std_450, GLSLstd450NClamp, component,
-                                     const_float_minus_1, const_float_1);
-    spv::Id component_rounded = builder.CreateUnaryBuiltinCall(
-        type_float, ext_inst_glsl_std_450, GLSLstd450RoundEven,
-        builder.createBinOp(spv::OpFMul, type_float, component_clamped, const_float_32767));
-    spv::Id component_snorm =
-        builder.createUnaryOp(spv::OpConvertFToS, type_int, component_rounded);
-    return builder.createTriOp(spv::OpBitFieldUExtract, type_uint,
-                               builder.createUnaryOp(spv::OpBitcast, type_uint, component_snorm),
-                               const_uint_0, const_uint_16);
-  };
-  auto pack_dump_source16_pair_to_uint32 = [&](spv::Id component_0,
-                                               spv::Id component_1) -> spv::Id {
-    return builder.CreateQuadOp(
-        spv::OpBitFieldInsert, type_uint, pack_dump_source16_component_to_uint(component_0),
-        pack_dump_source16_component_to_uint(component_1), const_uint_16, const_uint_16);
-  };
-  if (key.is_depth) {
-    source_texture_parameters.sampler =
-        builder.createLoad(source_stencil_texture, spv::NoPrecision);
-    spv::Id source_stencil = builder.createCompositeExtract(
-        builder.createTextureCall(spv::NoPrecision, builder.makeVectorType(type_uint, 4), false,
-                                  true, false, false, false, source_texture_parameters,
-                                  spv::ImageOperandsMaskNone),
-        type_uint, 0);
-    spv::Id source_depth32 = builder.createCompositeExtract(source_vec4, type_float, 0);
-    switch (key.GetDepthFormat()) {
-      case xenos::DepthRenderTargetFormat::kD24S8: {
-        // Nearest even rounding, as +0.5 with truncation makes black red in a clear shader.
-        packed[0] = builder.createUnaryOp(
-            spv::OpConvertFToU, type_uint,
-            builder.CreateUnaryBuiltinCall(
-                type_float, ext_inst_glsl_std_450, GLSLstd450RoundEven,
-                builder.createBinOp(spv::OpFMul, type_float, source_depth32,
-                                    builder.makeFloatConstant(static_cast<f32>(0xFFFFFF)))));
-      } break;
-      case xenos::DepthRenderTargetFormat::kD24FS8: {
-        packed[0] = SPIRVShaderTranslator::PreClampedDepthTo20e4(
-            builder, source_depth32, IsDepthFloat24Rounded(), true, ext_inst_glsl_std_450);
-      } break;
-    }
-    packed[0] = builder.CreateQuadOp(spv::OpBitFieldInsert, type_uint, source_stencil, packed[0],
-                                     builder.makeUintConstant(8), builder.makeUintConstant(24));
-  } else {
-    switch (key.GetColorFormat()) {
-      case xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA: {
-        if (gamma_render_target_as_unorm16_) {
-          // 8_8_8_8_GAMMA is stored as linear in R16G16B16A16_UNORM.
-          id_vector_temp.clear();
-          for (u32 i = 0; i < 3; ++i) {
-            id_vector_temp.push_back(linear_to_pwl_gamma(
-                builder.createCompositeExtract(source_vec4, type_float, i), true));
-          }
-        }
-      }
-        [[fallthrough]];
-      case xenos::ColorRenderTargetFormat::k_8_8_8_8: {
-        spv::Id unorm_round_offset = builder.makeFloatConstant(0.5f);
-        spv::Id unorm_scale = builder.makeFloatConstant(255.0f);
-        spv::Id color_0 = builder.createCompositeExtract(source_vec4, type_float, 0);
-        if (key.GetColorFormat() == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA &&
-            gamma_render_target_as_unorm16_) {
-          color_0 = id_vector_temp[0];
-        }
-        packed[0] = builder.createUnaryOp(
-            spv::OpConvertFToU, type_uint,
-            builder.createBinOp(spv::OpFAdd, type_float,
-                                builder.createBinOp(spv::OpFMul, type_float, color_0, unorm_scale),
-                                unorm_round_offset));
-        spv::Id component_width = builder.makeUintConstant(8);
-        for (u32 i = 1; i < 4; ++i) {
-          spv::Id color_i = builder.createCompositeExtract(source_vec4, type_float, i);
-          if (key.GetColorFormat() == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA &&
-              gamma_render_target_as_unorm16_ && i < 3) {
-            color_i = id_vector_temp[i];
-          }
-          packed[0] = builder.CreateQuadOp(
-              spv::OpBitFieldInsert, type_uint, packed[0],
-              builder.createUnaryOp(spv::OpConvertFToU, type_uint,
-                                    builder.createBinOp(spv::OpFAdd, type_float,
-                                                        builder.createBinOp(spv::OpFMul, type_float,
-                                                                            color_i, unorm_scale),
-                                                        unorm_round_offset)),
-              builder.makeUintConstant(8 * i), component_width);
-        }
-      } break;
-      case xenos::ColorRenderTargetFormat::k_2_10_10_10:
-      case xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10: {
-        spv::Id unorm_round_offset = builder.makeFloatConstant(0.5f);
-        spv::Id unorm_scale_rgb = builder.makeFloatConstant(1023.0f);
-        packed[0] = builder.createUnaryOp(
-            spv::OpConvertFToU, type_uint,
-            builder.createBinOp(
-                spv::OpFAdd, type_float,
-                builder.createBinOp(spv::OpFMul, type_float,
-                                    builder.createCompositeExtract(source_vec4, type_float, 0),
-                                    unorm_scale_rgb),
-                unorm_round_offset));
-        spv::Id width_rgb = builder.makeUintConstant(10);
-        spv::Id unorm_scale_a = builder.makeFloatConstant(3.0f);
-        spv::Id width_a = builder.makeUintConstant(2);
-        for (u32 i = 1; i < 4; ++i) {
-          packed[0] = builder.CreateQuadOp(
-              spv::OpBitFieldInsert, type_uint, packed[0],
-              builder.createUnaryOp(
-                  spv::OpConvertFToU, type_uint,
-                  builder.createBinOp(spv::OpFAdd, type_float,
-                                      builder.createBinOp(spv::OpFMul, type_float,
-                                                          builder.createCompositeExtract(
-                                                              source_vec4, type_float, i),
-                                                          i == 3 ? unorm_scale_a : unorm_scale_rgb),
-                                      unorm_round_offset)),
-              builder.makeUintConstant(10 * i), i == 3 ? width_a : width_rgb);
-        }
-      } break;
-      case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
-      case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16: {
-        // Float16 has a wider range for color and alpha, and NaNs, so clamp and convert.
-        packed[0] = SPIRVShaderTranslator::UnclampedFloat32To7e3(
-            builder, builder.createCompositeExtract(source_vec4, type_float, 0),
-            ext_inst_glsl_std_450);
-        spv::Id width_rgb = builder.makeUintConstant(10);
-        for (u32 i = 1; i < 3; ++i) {
-          packed[0] = builder.CreateQuadOp(
-              spv::OpBitFieldInsert, type_uint, packed[0],
-              SPIRVShaderTranslator::UnclampedFloat32To7e3(
-                  builder, builder.createCompositeExtract(source_vec4, type_float, i),
-                  ext_inst_glsl_std_450),
-              builder.makeUintConstant(10 * i), width_rgb);
-        }
-        spv::Id alpha_saturated = builder.CreateTriBuiltinCall(
-            type_float, ext_inst_glsl_std_450, GLSLstd450NClamp,
-            builder.createCompositeExtract(source_vec4, type_float, 3),
-            builder.makeFloatConstant(0.0f), builder.makeFloatConstant(1.0f));
-        packed[0] = builder.CreateQuadOp(
-            spv::OpBitFieldInsert, type_uint, packed[0],
-            builder.createUnaryOp(
-                spv::OpConvertFToU, type_uint,
-                builder.createBinOp(spv::OpFAdd, type_float,
-                                    builder.createBinOp(spv::OpFMul, type_float, alpha_saturated,
-                                                        builder.makeFloatConstant(3.0f)),
-                                    builder.makeFloatConstant(0.5f))),
-            builder.makeUintConstant(30), builder.makeUintConstant(2));
-      } break;
-      case xenos::ColorRenderTargetFormat::k_16_16:
-      case xenos::ColorRenderTargetFormat::k_16_16_16_16:
-      case xenos::ColorRenderTargetFormat::k_16_16_FLOAT:
-      case xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT: {
-        for (u32 i = 0; i <= static_cast<u32>(format_is_64bpp); ++i) {
-          packed[i] = pack_dump_source16_pair_to_uint32(
-              builder.createCompositeExtract(source_vec4, source_component_type, 2 * i),
-              builder.createCompositeExtract(source_vec4, source_component_type, 2 * i + 1));
-        }
-      } break;
-      // Float32 goes as uint32 to keep NaN encodings, though integer MSAA images are optional.
-      case xenos::ColorRenderTargetFormat::k_32_FLOAT:
-      case xenos::ColorRenderTargetFormat::k_32_32_FLOAT: {
-        for (u32 i = 0; i <= static_cast<u32>(format_is_64bpp); ++i) {
-          spv::Id& packed_ref = packed[i];
-          packed_ref = builder.createCompositeExtract(source_vec4, source_component_type, i);
-          if (!source_is_uint) {
-            packed_ref = builder.createUnaryOp(spv::OpBitcast, type_uint, packed_ref);
-          }
-        }
-      } break;
-    }
-  }
-
-  spv::Id store_value = packed[0];
-  if (format_is_64bpp) {
-    id_vector_temp.clear();
-    id_vector_temp.push_back(packed[0]);
-    id_vector_temp.push_back(packed[1]);
-    store_value = builder.createCompositeConstruct(type_uint2, id_vector_temp);
-  }
-  id_vector_temp.clear();
-  // The only SSBO structure member.
-  id_vector_temp.push_back(builder.makeIntConstant(0));
-  id_vector_temp.push_back(builder.createUnaryOp(spv::OpBitcast, type_int, edram_sample_address));
-  // Uniform rather than StorageBuffer, as SPIR-V 1.0 is generated.
-  builder.createStore(store_value, builder.createAccessChain(spv::StorageClassUniform, edram_buffer,
-                                                             id_vector_temp));
-
-  builder.leaveFunction();
-  builder.addExecutionMode(main_function, spv::ExecutionModeLocalSize, kDumpSamplesPerGroupX,
-                           kDumpSamplesPerGroupY, 1);
-  spv::Instruction* entry_point =
-      builder.addEntryPoint(spv::ExecutionModelGLCompute, main_function, "main");
-  // SPIR-V 1.0 needs only inputs and outputs in the entry point interface, not bindings.
-  entry_point->addIdOperand(input_global_invocation_id);
-
-  std::vector<unsigned int> shader_code;
-  builder.dump(shader_code);
+  shader_options.gamma_as_unorm16 = gamma_render_target_as_unorm16_;
+  shader_options.depth_float24_round = IsDepthFloat24Rounded();
+  std::vector<u32> shader_code = BuildEDRAMDumpShaderSPIRV(key, shader_options);
   if (const std::string dump_path = command_processor_.GetXenosSettings().dump_shaders.Get();
-      !dump_path.empty()) {
+      !dump_path.empty() && !shader_code.empty()) {
     gpu::vulkan::objects::DumpShader(dump_path, std::format("edram_dump_{:08X}", key.key),
                                      shader_code);
   }
 
   // The handle is stored even on failure, so creation is not retried.
-  VkPipeline pipeline = gpu::vulkan::objects::CreateComputePipeline(
-      command_processor_.GetVulkanDevice(),
-      key.is_depth ? dump_pipeline_layout_depth_ : dump_pipeline_layout_color_,
-      reinterpret_cast<const u32*>(shader_code.data()), sizeof(u32) * shader_code.size());
+  VkPipeline pipeline = VK_NULL_HANDLE;
+  if (!shader_code.empty()) {
+    VkPipelineLayout pipeline_layout =
+        key.direct_resolve
+            ? (key.is_depth ? direct_resolve_pipeline_layout_depth_
+                            : direct_resolve_pipeline_layout_color_)
+            : (key.is_depth ? dump_pipeline_layout_depth_ : dump_pipeline_layout_color_);
+    if (pipeline_layout != VK_NULL_HANDLE) {
+      pipeline = gpu::vulkan::objects::CreateComputePipeline(command_processor_.GetVulkanDevice(),
+                                                             pipeline_layout, shader_code.data(),
+                                                             sizeof(u32) * shader_code.size());
+    }
+  }
   if (pipeline == VK_NULL_HANDLE) {
     REXGPU_ERROR(
-        "VulkanRenderTargetCache: Failed to create a render target dumping "
+        "VulkanRenderTargetCache: Failed to create a render target {} "
         "pipeline for {}-sample render targets with format {}",
+        key.direct_resolve ? "direct resolve" : "dumping",
         UINT32_C(1) << static_cast<u32>(key.msaa_samples),
         key.is_depth ? xenos::GetDepthRenderTargetFormatName(key.GetDepthFormat())
                      : xenos::GetColorRenderTargetFormatName(key.GetColorFormat()));
@@ -5513,69 +5081,208 @@ VkPipeline VulkanRenderTargetCache::GetDumpPipeline(DumpPipelineKey key) {
   return pipeline;
 }
 
-VkPipeline VulkanRenderTargetCache::GetDirectResolvePipeline(DirectResolvePipelineKey key) {
-  auto pipeline_it = direct_resolve_pipelines_.find(key);
-  if (pipeline_it != direct_resolve_pipelines_.end()) {
-    return pipeline_it->second;
+bool VulkanRenderTargetCache::DirectResolveRenderTargets(
+    const draw_state::ResolveRequest& resolve_info,
+    const draw_state::ResolveCopyShaderConstants& copy_shader_constants, u32 dump_base,
+    u32 dump_row_length_used, u32 dump_pitch, VulkanSharedMemory& shared_memory,
+    VulkanTextureCache& texture_cache) {
+  REX_ASSERT(GetPath() == Path::kHostRenderTargets);
+  if (dump_rectangles_.empty()) {
+    return false;
   }
-  VkPipeline pipeline = VK_NULL_HANDLE;
-  // Reuses the resolve copy pipelines, as no dedicated direct resolve shaders exist.
-  size_t copy_shader_index = static_cast<size_t>(key.copy_shader);
-  if (copy_shader_index < static_cast<size_t>(draw_state::ResolveCopyShaderIndex::kCount)) {
-    pipeline = resolve_copy_pipelines_[copy_shader_index];
-  }
-  direct_resolve_pipelines_.emplace(key, pipeline);
-  return pipeline;
-}
+  REX_PROFILE_SCOPE("Direct resolve");
+  REX_PROFILE_GPU_SCOPE(command_processor_.GetDeferredCommandBuffer().GetProfileZones(),
+                        "Direct resolve");
 
-bool VulkanRenderTargetCache::TryDirectResolve(const draw_state::ResolveRequest& resolve_info,
-                                               draw_state::ResolveCopyShaderIndex copy_shader,
-                                               bool draw_resolution_scaled) {
-  ++direct_resolve_attempt_count_;
-  if (direct_resolve_pipeline_layout_color_ == VK_NULL_HANDLE ||
-      direct_resolve_pipeline_layout_depth_ == VK_NULL_HANDLE) {
+  // Every pipeline must exist before anything is recorded, as falling back after the first
+  // dispatch would resolve part of the range twice.
+  dump_invocations_.clear();
+  dump_invocations_.reserve(dump_rectangles_.size());
+  for (const ResolveCopyDumpRectangle& rectangle : dump_rectangles_) {
+    RenderTargetKey rt_key = static_cast<VulkanRenderTarget*>(rectangle.render_target)->GetKey();
+    EDRAMDumpShaderKey pipeline_key;
+    pipeline_key.msaa_samples = rt_key.msaa_samples;
+    pipeline_key.resource_format = rt_key.resource_format;
+    pipeline_key.is_depth = rt_key.is_depth;
+    pipeline_key.direct_resolve = 1;
+    if (GetDumpPipeline(pipeline_key) == VK_NULL_HANDLE) {
+      return false;
+    }
+    dump_invocations_.emplace_back(rectangle, pipeline_key);
+  }
+
+  if (!shared_memory.RequestRange(resolve_info.copy_dest_extent_start,
+                                  resolve_info.copy_dest_extent_length)) {
+    REXGPU_ERROR(
+        "VulkanRenderTargetCache: Failed to obtain the direct resolve destination memory region");
     return false;
   }
 
-  u32 dump_base;
-  u32 dump_row_length_used;
-  u32 dump_rows;
-  u32 dump_pitch;
-  resolve_info.GetCopyEDRAMTileSpan(dump_base, dump_row_length_used, dump_rows, dump_pitch);
-  GetResolveCopyDispatchesToDump(dump_base, dump_row_length_used, dump_rows, dump_pitch,
-                                 dump_rectangles_, direct_resolve_dispatches_);
-  if (direct_resolve_dispatches_.empty()) {
+  // As in the copy, the whole buffer keeps dest_base absolute, otherwise the descriptor starts at
+  // the destination base.
+  u32 dest_base = copy_shader_constants.dest_base;
+  bool dest_whole_shared_memory = UseWholeSharedMemoryDescriptor(
+      false, texture_cache.GetSharedMemoryDescriptorSet() != VK_NULL_HANDLE);
+  VkDescriptorSet descriptor_set_dest =
+      dest_whole_shared_memory
+          ? texture_cache.GetSharedMemoryDescriptorSet()
+          : command_processor_.AllocateSingleTransientDescriptor(
+                VulkanCommandProcessor::SingleTransientDescriptorLayout::kStorageBufferCompute);
+  if (descriptor_set_dest == VK_NULL_HANDLE) {
     return false;
   }
+  if (!dest_whole_shared_memory) {
+    const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
+    VkDescriptorBufferInfo write_descriptor_set_dest_buffer_info;
+    write_descriptor_set_dest_buffer_info.buffer = shared_memory.GetBuffer();
+    write_descriptor_set_dest_buffer_info.offset = resolve_info.copy_dest_base;
+    write_descriptor_set_dest_buffer_info.range = resolve_info.copy_dest_extent_start -
+                                                  resolve_info.copy_dest_base +
+                                                  resolve_info.copy_dest_extent_length;
+    VkWriteDescriptorSet write_descriptor_set_dest;
+    write_descriptor_set_dest.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write_descriptor_set_dest.pNext = nullptr;
+    write_descriptor_set_dest.dstSet = descriptor_set_dest;
+    write_descriptor_set_dest.dstBinding = 0;
+    write_descriptor_set_dest.dstArrayElement = 0;
+    write_descriptor_set_dest.descriptorCount = 1;
+    write_descriptor_set_dest.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    write_descriptor_set_dest.pImageInfo = nullptr;
+    write_descriptor_set_dest.pBufferInfo = &write_descriptor_set_dest_buffer_info;
+    write_descriptor_set_dest.pTexelBufferView = nullptr;
+    vulkan_device->GetFunctions().vkUpdateDescriptorSets(vulkan_device->GetDevice(), 1,
+                                                         &write_descriptor_set_dest, 0, nullptr);
+    dest_base -= resolve_info.copy_dest_base;
+  }
+
+  shared_memory.Use(VulkanSharedMemory::Usage::kComputeWrite,
+                    std::pair<u32, u32>(resolve_info.copy_dest_extent_start,
+                                        resolve_info.copy_dest_extent_length));
 
   for (const ResolveCopyDumpRectangle& rectangle : dump_rectangles_) {
-    const auto* render_target = static_cast<const VulkanRenderTarget*>(rectangle.render_target);
-    if (render_target == nullptr) {
-      return false;
-    }
-    DumpPipelineKey dump_pipeline_key;
-    dump_pipeline_key.msaa_samples = render_target->GetKey().msaa_samples;
-    dump_pipeline_key.resource_format = render_target->GetKey().resource_format;
-    dump_pipeline_key.is_depth = render_target->GetKey().is_depth;
-    if (GetDumpPipeline(dump_pipeline_key) == VK_NULL_HANDLE) {
-      return false;
-    }
-    DirectResolvePipelineKey direct_pipeline_key;
-    direct_pipeline_key.dump_pipeline_key = dump_pipeline_key;
-    direct_pipeline_key.copy_shader = copy_shader;
-    direct_pipeline_key.draw_resolution_scaled = draw_resolution_scaled;
-    if (GetDirectResolvePipeline(direct_pipeline_key) == VK_NULL_HANDLE) {
-      return false;
+    static_cast<VulkanRenderTarget*>(rectangle.render_target)->SetTemporarySortIndex(UINT32_MAX);
+  }
+  u32 rt_sort_index = 0;
+  for (const ResolveCopyDumpRectangle& rectangle : dump_rectangles_) {
+    auto& vulkan_rt = *static_cast<VulkanRenderTarget*>(rectangle.render_target);
+    RenderTargetKey rt_key = vulkan_rt.GetKey();
+    command_processor_.PushImageMemoryBarrier(
+        vulkan_rt.GetImage(),
+        gpu::vulkan::objects::BuildSubresourceRange(
+            rt_key.is_depth ? (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)
+                            : VK_IMAGE_ASPECT_COLOR_BIT),
+        vulkan_rt.GetCurrentStageMask(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        vulkan_rt.GetCurrentAccessMask(), VK_ACCESS_SHADER_READ_BIT, vulkan_rt.GetCurrentLayout(),
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    vulkan_rt.SetUsage(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT,
+                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if (vulkan_rt.GetTemporarySortIndex() == UINT32_MAX) {
+      vulkan_rt.SetTemporarySortIndex(rt_sort_index++);
     }
   }
 
-  // Falls back to the dump path, as no source image direct shaders exist.
-  return DumpRenderTargets(dump_base, dump_row_length_used, dump_rows, dump_pitch);
+  std::sort(dump_invocations_.begin(), dump_invocations_.end());
+
+  // One destination and one rectangle for every invocation of the resolve.
+  u32 resolve_constants[kEDRAMDumpShaderPushConstantCount] = {};
+  resolve_constants[kEDRAMDumpShaderPushConstantResolveEDRAMInfo] =
+      copy_shader_constants.dest_relative.edram_info.packed;
+  resolve_constants[kEDRAMDumpShaderPushConstantResolveCoordinateInfo] =
+      copy_shader_constants.dest_relative.coordinate_info.packed;
+  resolve_constants[kEDRAMDumpShaderPushConstantResolveDestInfo] =
+      copy_shader_constants.dest_relative.dest_info.value;
+  resolve_constants[kEDRAMDumpShaderPushConstantResolveDestCoordinateInfo] =
+      copy_shader_constants.dest_relative.dest_coordinate_info.packed;
+  resolve_constants[kEDRAMDumpShaderPushConstantResolveDestBase] = dest_base;
+  resolve_constants[kEDRAMDumpShaderPushConstantResolveHeightDiv8] = resolve_info.height_div_8;
+  constexpr u32 kResolveConstantsFirst = kEDRAMDumpShaderPushConstantResolveEDRAMInfo;
+  constexpr u32 kResolveConstantsCount =
+      kEDRAMDumpShaderPushConstantResolveHeightDiv8 + 1 - kResolveConstantsFirst;
+
+  DeferredCommandBuffer& command_buffer = command_processor_.GetDeferredCommandBuffer();
+  VkPipelineLayout last_pipeline_layout = VK_NULL_HANDLE;
+  VkDescriptorSet last_source_descriptor_set = VK_NULL_HANDLE;
+  EDRAMDumpPitches last_pitches;
+  EDRAMDumpOffsets last_offsets;
+  bool pitches_bound = false, offsets_bound = false;
+  for (const DumpInvocation& invocation : dump_invocations_) {
+    const ResolveCopyDumpRectangle& rectangle = invocation.rectangle;
+    auto& vulkan_rt = *static_cast<VulkanRenderTarget*>(rectangle.render_target);
+    RenderTargetKey rt_key = vulkan_rt.GetKey();
+    command_processor_.BindExternalComputePipeline(GetDumpPipeline(invocation.pipeline_key));
+
+    VkPipelineLayout pipeline_layout = rt_key.is_depth ? direct_resolve_pipeline_layout_depth_
+                                                       : direct_resolve_pipeline_layout_color_;
+    if (last_pipeline_layout != pipeline_layout) {
+      last_pipeline_layout = pipeline_layout;
+      command_buffer.CmdVkBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout,
+                                             kDumpDescriptorSetEDRAM, 1, &descriptor_set_dest, 0,
+                                             nullptr);
+      command_buffer.CmdVkPushConstants(
+          pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, sizeof(u32) * kResolveConstantsFirst,
+          sizeof(u32) * kResolveConstantsCount, &resolve_constants[kResolveConstantsFirst]);
+      last_source_descriptor_set = VK_NULL_HANDLE;
+      pitches_bound = false;
+      offsets_bound = false;
+    }
+
+    VkDescriptorSet source_descriptor_set = vulkan_rt.GetDescriptorSetTransferSource();
+    if (last_source_descriptor_set != source_descriptor_set) {
+      last_source_descriptor_set = source_descriptor_set;
+      command_buffer.CmdVkBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout,
+                                             kDumpDescriptorSetSource, 1, &source_descriptor_set, 0,
+                                             nullptr);
+    }
+
+    EDRAMDumpPitches pitches;
+    pitches.dest_pitch = dump_pitch;
+    pitches.source_pitch = rt_key.GetPitchTiles();
+    if (last_pitches != pitches) {
+      last_pitches = pitches;
+      pitches_bound = false;
+    }
+    if (!pitches_bound) {
+      pitches_bound = true;
+      command_buffer.CmdVkPushConstants(pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                                        sizeof(u32) * kEDRAMDumpShaderPushConstantPitches,
+                                        sizeof(last_pitches), &last_pitches);
+    }
+
+    EDRAMDumpOffsets offsets;
+    offsets.source_base_tiles = rt_key.base_tiles;
+    ResolveCopyDumpRectangle::Dispatch dispatches[ResolveCopyDumpRectangle::kMaxDispatches];
+    u32 dispatch_count = rectangle.GetDispatches(dump_pitch, dump_row_length_used, dispatches);
+    for (u32 i = 0; i < dispatch_count; ++i) {
+      const ResolveCopyDumpRectangle::Dispatch& dispatch = dispatches[i];
+      offsets.dispatch_first_tile = dump_base + dispatch.offset;
+      if (last_offsets != offsets) {
+        last_offsets = offsets;
+        offsets_bound = false;
+      }
+      if (!offsets_bound) {
+        offsets_bound = true;
+        command_buffer.CmdVkPushConstants(pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                                          sizeof(u32) * kEDRAMDumpShaderPushConstantOffsets,
+                                          sizeof(last_offsets), &last_offsets);
+      }
+      EDRAMDumpShaderResolveDispatchTile dispatch_tile = GetDirectResolveDispatchTile(
+          offsets.dispatch_first_tile, dispatch.width_tiles,
+          copy_shader_constants.dest_relative.edram_info.base_tiles, dump_pitch);
+      command_buffer.CmdVkPushConstants(
+          pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+          sizeof(u32) * kEDRAMDumpShaderPushConstantResolveDispatchTile, sizeof(dispatch_tile),
+          &dispatch_tile);
+      command_processor_.SubmitBarriers(true);
+      auto [group_count_x, group_count_y] = GetDirectResolveGroupCount(
+          dispatch.width_tiles, dispatch.height_tiles, rt_key.Is64bpp(), rt_key.msaa_samples);
+      command_buffer.CmdVkDispatch(group_count_x, group_count_y, 1);
+    }
+  }
+  return true;
 }
 
 bool VulkanRenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_length_used,
                                                 u32 dump_rows, u32 dump_pitch) {
-  REX_PROFILE_SCOPE("gpu");
   REX_ASSERT(GetPath() == Path::kHostRenderTargets);
 
   GetResolveCopyRectanglesToDump(dump_base, dump_row_length_used, dump_rows, dump_pitch,
@@ -5583,6 +5290,9 @@ bool VulkanRenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_leng
   if (dump_rectangles_.empty()) {
     return true;
   }
+  REX_PROFILE_SCOPE("EDRAM dump");
+  REX_PROFILE_GPU_SCOPE(command_processor_.GetDeferredCommandBuffer().GetProfileZones(),
+                        "EDRAM dump");
 
   for (const ResolveCopyDumpRectangle& rectangle : dump_rectangles_) {
     static_cast<VulkanRenderTarget*>(rectangle.render_target)->SetTemporarySortIndex(UINT32_MAX);
@@ -5607,7 +5317,7 @@ bool VulkanRenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_leng
     if (vulkan_rt.GetTemporarySortIndex() == UINT32_MAX) {
       vulkan_rt.SetTemporarySortIndex(rt_sort_index++);
     }
-    DumpPipelineKey pipeline_key;
+    EDRAMDumpShaderKey pipeline_key;
     pipeline_key.msaa_samples = rt_key.msaa_samples;
     pipeline_key.resource_format = rt_key.resource_format;
     pipeline_key.is_depth = rt_key.is_depth;
@@ -5619,15 +5329,15 @@ bool VulkanRenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_leng
   DeferredCommandBuffer& command_buffer = command_processor_.GetDeferredCommandBuffer();
   bool edram_buffer_bound = false;
   VkDescriptorSet last_source_descriptor_set = VK_NULL_HANDLE;
-  DumpPitches last_pitches;
-  DumpOffsets last_offsets;
+  EDRAMDumpPitches last_pitches;
+  EDRAMDumpOffsets last_offsets;
   bool pitches_bound = false, offsets_bound = false;
   bool all_pipelines_available = true;
   for (const DumpInvocation& invocation : dump_invocations_) {
     const ResolveCopyDumpRectangle& rectangle = invocation.rectangle;
     auto& vulkan_rt = *static_cast<VulkanRenderTarget*>(rectangle.render_target);
     RenderTargetKey rt_key = vulkan_rt.GetKey();
-    DumpPipelineKey pipeline_key = invocation.pipeline_key;
+    EDRAMDumpShaderKey pipeline_key = invocation.pipeline_key;
     VkPipeline pipeline = GetDumpPipeline(pipeline_key);
     if (!pipeline) {
       all_pipelines_available = false;
@@ -5654,7 +5364,7 @@ bool VulkanRenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_leng
                                              nullptr);
     }
 
-    DumpPitches pitches;
+    EDRAMDumpPitches pitches;
     pitches.dest_pitch = dump_pitch;
     pitches.source_pitch = rt_key.GetPitchTiles();
     if (last_pitches != pitches) {
@@ -5664,11 +5374,11 @@ bool VulkanRenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_leng
     if (!pitches_bound) {
       pitches_bound = true;
       command_buffer.CmdVkPushConstants(pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
-                                        sizeof(u32) * kDumpPushConstantPitches,
+                                        sizeof(u32) * kEDRAMDumpShaderPushConstantPitches,
                                         sizeof(last_pitches), &last_pitches);
     }
 
-    DumpOffsets offsets;
+    EDRAMDumpOffsets offsets;
     offsets.source_base_tiles = rt_key.base_tiles;
     ResolveCopyDumpRectangle::Dispatch dispatches[ResolveCopyDumpRectangle::kMaxDispatches];
     u32 dispatch_count = rectangle.GetDispatches(dump_pitch, dump_row_length_used, dispatches);
@@ -5682,7 +5392,7 @@ bool VulkanRenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_leng
       if (!offsets_bound) {
         offsets_bound = true;
         command_buffer.CmdVkPushConstants(pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
-                                          sizeof(u32) * kDumpPushConstantOffsets,
+                                          sizeof(u32) * kEDRAMDumpShaderPushConstantOffsets,
                                           sizeof(last_offsets), &last_offsets);
       }
       command_processor_.SubmitBarriers(true);
@@ -5690,16 +5400,20 @@ bool VulkanRenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_leng
           (GetDrawResolutionScaleX() *
                (xenos::kEDRAMTileWidthSamples >> static_cast<u32>(rt_key.Is64bpp())) *
                dispatch.width_tiles +
-           (kDumpSamplesPerGroupX - 1)) /
-              kDumpSamplesPerGroupX,
+           (kEDRAMDumpShaderSamplesPerGroupX - 1)) /
+              kEDRAMDumpShaderSamplesPerGroupX,
           (GetDrawResolutionScaleY() * xenos::kEDRAMTileHeightSamples * dispatch.height_tiles +
-           (kDumpSamplesPerGroupY - 1)) /
-              kDumpSamplesPerGroupY,
+           (kEDRAMDumpShaderSamplesPerGroupY - 1)) /
+              kEDRAMDumpShaderSamplesPerGroupY,
           1);
     }
     MarkEDRAMBufferModified();
   }
   return all_pipelines_available;
+}
+
+bool VulkanRenderTargetCache::IsStencilTransferredByBitDraws() const {
+  return !command_processor_.GetVulkanDevice()->GetExtensions().ext_EXT_shader_stencil_export;
 }
 
 bool VulkanRenderTargetCache::IsFixedRG16TruncatedToMinus1To1() const {

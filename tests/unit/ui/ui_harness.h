@@ -14,6 +14,7 @@
 #include <array>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -54,6 +55,8 @@ struct FakeUIData {
   bool woken = false;
   u32 width = 1280;
   u32 height = 720;
+  /** The X11 window id GetNativeWindow reports, 0 for a window without a surface. */
+  std::uintptr_t native_window = 0x1234;
   f32 scale = 1.0f;
   bool fullscreen = true;
   bool exclusive = false;
@@ -147,8 +150,11 @@ class FakeUIDriver : public rex::ui::IUIDriver {
       return Err<rex::NativeWindow>(ErrorCategory::kNotFound, "closed");
     }
     rex::NativeWindow window;
-    window.type = rex::NativeWindow::Type::kX11;
-    window.window = reinterpret_cast<void*>(0x1234);
+    if (g_ui.native_window != 0) {
+      window.type = rex::NativeWindow::Type::kX11;
+      // NOLINTNEXTLINE(performance-no-int-to-ptr): the fake window id is not an address
+      window.window = reinterpret_cast<void*>(g_ui.native_window);
+    }
     return window;
   }
   bool WaitEvents(rex::ui::IUIEventListener& listener, u32 timeout_ms) override {

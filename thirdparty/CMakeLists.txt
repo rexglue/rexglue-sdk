@@ -43,6 +43,8 @@ set(REQUIRED_SUBMODULES
     spdlog
     imgui
     sdl3
+    zstd
+    smol-v
 )
 
 list(APPEND REQUIRED_SUBMODULES glslang)
@@ -151,6 +153,69 @@ target_include_directories(
 )
 target_compile_options(tlsf PRIVATE -w)
 
+# zstd - the shader cache frames (git submodule, built from the source lists below). The encoder is
+# for the rexglue tool.
+set(ZSTD_LIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/zstd/lib")
+add_library(
+  zstd-compress OBJECT
+  ${ZSTD_LIB_DIR}/common/debug.c
+  ${ZSTD_LIB_DIR}/common/entropy_common.c
+  ${ZSTD_LIB_DIR}/common/error_private.c
+  ${ZSTD_LIB_DIR}/common/fse_decompress.c
+  ${ZSTD_LIB_DIR}/common/xxhash.c
+  ${ZSTD_LIB_DIR}/common/zstd_common.c
+  ${ZSTD_LIB_DIR}/compress/fse_compress.c
+  ${ZSTD_LIB_DIR}/compress/hist.c
+  ${ZSTD_LIB_DIR}/compress/huf_compress.c
+  ${ZSTD_LIB_DIR}/compress/zstd_compress.c
+  ${ZSTD_LIB_DIR}/compress/zstd_compress_literals.c
+  ${ZSTD_LIB_DIR}/compress/zstd_compress_sequences.c
+  ${ZSTD_LIB_DIR}/compress/zstd_compress_superblock.c
+  ${ZSTD_LIB_DIR}/compress/zstd_double_fast.c
+  ${ZSTD_LIB_DIR}/compress/zstd_fast.c
+  ${ZSTD_LIB_DIR}/compress/zstd_lazy.c
+  ${ZSTD_LIB_DIR}/compress/zstd_ldm.c
+  ${ZSTD_LIB_DIR}/compress/zstd_opt.c
+  ${ZSTD_LIB_DIR}/compress/zstd_preSplit.c
+)
+target_include_directories(zstd-compress SYSTEM INTERFACE $<BUILD_INTERFACE:${ZSTD_LIB_DIR}>)
+target_compile_definitions(
+  zstd-compress PUBLIC ZSTD_DISABLE_ASM ZSTD_LEGACY_SUPPORT=0 ZSTD_TRACE=0 ZSTDLIB_VISIBILITY=
+                       ZSTDERRORLIB_VISIBILITY=
+)
+target_compile_options(zstd-compress PRIVATE -w)
+set_target_properties(zstd-compress PROPERTIES C_VISIBILITY_PRESET hidden)
+
+# The zstd decoder, which rexbase compiles in with hidden visibility.
+add_library(
+  zstd-decompress OBJECT
+  ${ZSTD_LIB_DIR}/common/debug.c
+  ${ZSTD_LIB_DIR}/common/entropy_common.c
+  ${ZSTD_LIB_DIR}/common/error_private.c
+  ${ZSTD_LIB_DIR}/common/fse_decompress.c
+  ${ZSTD_LIB_DIR}/common/xxhash.c
+  ${ZSTD_LIB_DIR}/common/zstd_common.c
+  ${ZSTD_LIB_DIR}/decompress/huf_decompress.c
+  ${ZSTD_LIB_DIR}/decompress/zstd_ddict.c
+  ${ZSTD_LIB_DIR}/decompress/zstd_decompress.c
+  ${ZSTD_LIB_DIR}/decompress/zstd_decompress_block.c
+)
+target_include_directories(zstd-decompress SYSTEM INTERFACE $<BUILD_INTERFACE:${ZSTD_LIB_DIR}>)
+target_compile_definitions(
+  zstd-decompress PUBLIC ZSTD_DISABLE_ASM ZSTD_LEGACY_SUPPORT=0 ZSTD_TRACE=0 ZSTDLIB_VISIBILITY=
+                         ZSTDERRORLIB_VISIBILITY=
+)
+target_compile_options(zstd-decompress PRIVATE -w)
+set_target_properties(zstd-decompress PROPERTIES C_VISIBILITY_PRESET hidden)
+
+# smol-v - the SPIR-V encoding inside the shader cache frames (git submodule), for the rexglue
+# tool. rexxenos compiles smolv.cpp into its own source file.
+set(SMOLV_DIR "${CMAKE_CURRENT_SOURCE_DIR}/smol-v/source")
+add_library(smolv OBJECT ${SMOLV_DIR}/smolv.cpp)
+target_include_directories(smolv SYSTEM INTERFACE $<BUILD_INTERFACE:${SMOLV_DIR}>)
+target_compile_options(smolv PRIVATE -w)
+set_target_properties(smolv PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+
 # xxHash - extremely fast non-cryptographic hash (git submodule)
 set(XXHASH_BUILD_XXHSUM OFF)
 set(XXHASH_BUNDLED_MODE ON)
@@ -172,6 +237,7 @@ set(SPDLOG_INSTALL OFF)
 set(SPDLOG_SYSTEM_INCLUDES ON)
 add_subdirectory(spdlog)
 target_compile_options(spdlog PRIVATE -w)
+set_target_properties(spdlog PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 
 # disasm - PowerPC disassembler (existing local library)
 add_subdirectory(disasm)
@@ -261,7 +327,7 @@ set(SDL_DUMMYVIDEO ON)
 
 # Linux video and audio backends. Both video drivers are always built so the
 # one in use stays a runtime choice.
-if (UNIX AND NOT APPLE)
+if (UNIX AND NOT APPLE AND NOT ANDROID)
   set(SDL_X11 ON)
   set(SDL_WAYLAND ON)
   set(SDL_ALSA ON)
@@ -270,6 +336,11 @@ if (UNIX AND NOT APPLE)
   set(SDL_PULSEAUDIO_SHARED ON)
   set(SDL_PIPEWIRE ON)
   set(SDL_PIPEWIRE_SHARED ON)
+endif ()
+
+# The Java classes of SDL that an Android app runs, packaged by rexglue_add_android_apk.
+if (ANDROID)
+  set(SDL_ANDROID_JAR ON)
 endif ()
 
 add_subdirectory(sdl3)
@@ -294,24 +365,14 @@ endif ()
 #=============================================================================
 # glslang/SPIRV - SPIR-V code generation for shader translation
 set(ENABLE_GLSLANG_BINARIES OFF)
-set(ENABLE_SPVREMAPPER OFF)
 set(ENABLE_HLSL OFF)
 set(ENABLE_OPT OFF)
-set(BUILD_TESTING OFF)
-set(SKIP_GLSLANG_INSTALL ON)
 # Enable RTTI for spv::Builder inheritance in SpirvBuilder
 set(ENABLE_RTTI ON)
 
-# Older glslang versions declare an outdated cmake_minimum_required
-block()
-set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
-# glslang sets CMAKE_INSTALL_PREFIX to the relative folder "install" in the cache on Windows when
-# the prefix is the default. In a project that builds the SDK from source that changes the
-# project's own cache, so the next configure sees a relative prefix.
-set(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT OFF)
 add_subdirectory(glslang)
-endblock()
-foreach (glslang_target glslang MachineIndependent GenericCodeGen OSDependent SPIRV)
+foreach (glslang_target glslang MachineIndependent GenericCodeGen OSDependent SPIRV
+                        glslang-default-resource-limits)
   if (TARGET ${glslang_target})
     target_compile_options(${glslang_target} PRIVATE -w)
     set_target_properties(${glslang_target} PROPERTIES SYSTEM ON)
@@ -319,10 +380,6 @@ foreach (glslang_target glslang MachineIndependent GenericCodeGen OSDependent SP
 endforeach ()
 # glslang sets the FOLDER of its targets itself, which replaces the folder set above
 rexglue_set_folder_recursive(${CMAKE_CURRENT_SOURCE_DIR}/glslang "thirdparty/glslang")
-# Create alias for older glslang versions that don't provide it
-if (NOT TARGET glslang::SPIRV)
-  add_library(glslang::SPIRV ALIAS SPIRV)
-endif ()
 
 #=============================================================================
 # Catch2 - Test framework (only when tests are enabled, not part of SDK install)
@@ -372,7 +429,9 @@ if (REXGLUE_ENABLE_TRACY)
 
   target_compile_options(TracyClient PRIVATE -w)
 
-  if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # Tracy defines dlclose as a function that returns 0 and unloads nothing. The version script makes
+  # it local to TracyClient.
+  if (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID)
     target_link_options(
       TracyClient PRIVATE
       "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/../cmake/tracy_client.map"

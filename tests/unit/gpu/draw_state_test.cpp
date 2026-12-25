@@ -10,8 +10,12 @@
 
 #include "rex_test.h"
 
+#include <catch2/catch_approx.hpp>
+
+#include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -93,7 +97,12 @@ rex::gpu::draw_state::HostViewport ViewportWithWindowOffset(rex::i32 window_x_of
 constexpr rex::u32 kResolveVerticesAddress = 0x1000;
 constexpr rex::u32 kCopyDestBase = 0x200000;
 
-auto ResolveDest(rex::xenos::TextureFormat format, rex::u32 x0, rex::u32 dest_base) {
+rex::gpu::draw_state::ResolveRequest Resolve(
+    rex::xenos::TextureFormat format, rex::u32 x0, rex::u32 dest_base,
+    rex::xenos::FetchConstantType type = rex::xenos::FetchConstantType::kVertex,
+    rex::xenos::CopyCommand command = rex::xenos::CopyCommand::kRaw,
+    rex::xenos::ColorRenderTargetFormat source_format =
+        rex::xenos::ColorRenderTargetFormat::k_8_8_8_8) {
   XenosOwner settings;
   rex::test::FakeTitleContext memory(rex::test::GetTestMemory());
   const std::array<float, 6> vertices{float(x0), 0.0f, float(x0 + 32), 0.0f, float(x0 + 32), 32.0f};
@@ -102,7 +111,7 @@ auto ResolveDest(rex::xenos::TextureFormat format, rex::u32 x0, rex::u32 dest_ba
 
   auto regs = std::make_unique<RegisterFile>();
   rex::xenos::VertexFetch fetch{};
-  fetch.type = rex::xenos::FetchConstantType::kVertex;
+  fetch.type = type;
   fetch.address = kResolveVerticesAddress >> 2;
   fetch.size = 6;
   (*regs)[std::to_underlying(rex::xenos::Register::SHADER_CONSTANT_FETCH_00_0)] = fetch.dword_0;
@@ -121,6 +130,12 @@ auto ResolveDest(rex::xenos::TextureFormat format, rex::u32 x0, rex::u32 dest_ba
   screen_br.br_x = 1280;
   screen_br.br_y = 720;
   Write(*regs, screen_br);
+  reg::RB_COPY_CONTROL copy_control{};
+  copy_control.copy_command = command;
+  Write(*regs, copy_control);
+  reg::RB_COLOR_INFO color_info{};
+  color_info.color_format = source_format;
+  Write(*regs, color_info);
   reg::RB_COPY_DEST_INFO dest_info{};
   dest_info.copy_dest_format = static_cast<rex::xenos::ColorFormat>(format);
   Write(*regs, dest_info);
@@ -132,6 +147,11 @@ auto ResolveDest(rex::xenos::TextureFormat format, rex::u32 x0, rex::u32 dest_ba
 
   rex::gpu::draw_state::ResolveRequest info;
   REQUIRE(rex::gpu::draw_state::GetResolveInfo(settings, *regs, memory, 1, 1, false, false, info));
+  return info;
+}
+
+auto ResolveDest(rex::xenos::TextureFormat format, rex::u32 x0, rex::u32 dest_base) {
+  const rex::gpu::draw_state::ResolveRequest info = Resolve(format, x0, dest_base);
   return std::array<rex::u32, 5>{info.copy_dest_base, info.copy_dest_coordinate_info.offset_x_div_8,
                                  info.copy_dest_coordinate_info.offset_y_div_8,
                                  info.copy_dest_extent_start, info.copy_dest_extent_length};
@@ -151,6 +171,78 @@ REX_TEST_CASE("A resolve below 32 bpp takes the x offset left in the base's low 
               ResolveDest(format, x0 + phase * 32, kCopyDestBase));
       }
     }
+  }
+}
+
+REX_TEST_CASE("A resolve reads its rectangle through a fetch constant of every type", "[gpu]") {
+  using rex::xenos::FetchConstantType;
+  using rex::xenos::TextureFormat;
+  const rex::gpu::draw_state::ResolveRequest expected =
+      Resolve(TextureFormat::k_8_8_8_8, 96, kCopyDestBase);
+  for (const FetchConstantType type :
+       {FetchConstantType::kInvalidTexture, FetchConstantType::kInvalidVertex,
+        FetchConstantType::kTexture}) {
+    CAPTURE(static_cast<rex::u32>(type));
+    const rex::gpu::draw_state::ResolveRequest info =
+        Resolve(TextureFormat::k_8_8_8_8, 96, kCopyDestBase, type);
+    CHECK(info.copy_dest_base == expected.copy_dest_base);
+    CHECK(info.copy_dest_coordinate_info.packed == expected.copy_dest_coordinate_info.packed);
+    CHECK(info.coordinate_info.packed == expected.coordinate_info.packed);
+    CHECK(info.height_div_8 == expected.height_div_8);
+  }
+}
+
+REX_TEST_CASE("A resolve of one gamma sample copies the bits only without the convert command",
+              "[gpu]") {
+  using rex::gpu::draw_state::ResolveCopyShaderIndex;
+  using rex::xenos::ColorRenderTargetFormat;
+  using rex::xenos::CopyCommand;
+  for (const CopyCommand command : {CopyCommand::kRaw, CopyCommand::kConvert}) {
+    for (const ColorRenderTargetFormat format :
+         {ColorRenderTargetFormat::k_8_8_8_8, ColorRenderTargetFormat::k_8_8_8_8_GAMMA}) {
+      const bool is_convert = command == CopyCommand::kConvert;
+      CAPTURE(is_convert, static_cast<rex::u32>(format));
+      const rex::gpu::draw_state::ResolveRequest info =
+          Resolve(rex::xenos::TextureFormat::k_8_8_8_8, 0, kCopyDestBase,
+                  rex::xenos::FetchConstantType::kVertex, command, format);
+      rex::gpu::draw_state::ResolveCopyShaderConstants constants;
+      rex::u32 group_count_x = 0;
+      rex::u32 group_count_y = 0;
+      const ResolveCopyShaderIndex shader =
+          info.GetCopyShader(1, 1, constants, group_count_x, group_count_y);
+      CHECK(shader == (is_convert && format == ColorRenderTargetFormat::k_8_8_8_8_GAMMA
+                           ? ResolveCopyShaderIndex::kFull32bpp
+                           : ResolveCopyShaderIndex::kFast32bpp1x2xMSAA));
+      CHECK((constants.dest_relative.dest_coordinate_info.is_copy_command_convert != 0) ==
+            is_convert);
+    }
+  }
+}
+
+REX_TEST_CASE("A resolve of 2x color averages both samples for every choice above 1",
+              "[gpu][draw_state]") {
+  using enum rex::xenos::CopySampleSelect;
+  using rex::gpu::draw_state::SanitizeCopySampleSelect;
+  constexpr auto k2X = rex::xenos::MSAASamples::k2X;
+  CHECK(SanitizeCopySampleSelect(k0, k2X, false) == k0);
+  CHECK(SanitizeCopySampleSelect(k1, k2X, false) == k1);
+  for (const auto choice : {k2, k3, k01, k23, k0123}) {
+    CAPTURE(static_cast<rex::u32>(choice));
+    CHECK(SanitizeCopySampleSelect(choice, k2X, false) == k01);
+  }
+}
+
+REX_TEST_CASE("A resolve of 2x depth reads one sample for every choice", "[gpu][draw_state]") {
+  using enum rex::xenos::CopySampleSelect;
+  using rex::gpu::draw_state::SanitizeCopySampleSelect;
+  constexpr auto k2X = rex::xenos::MSAASamples::k2X;
+  for (const auto choice : {k0, k2, k01, k23, k0123}) {
+    CAPTURE(static_cast<rex::u32>(choice));
+    CHECK(SanitizeCopySampleSelect(choice, k2X, true) == k0);
+  }
+  for (const auto choice : {k1, k3}) {
+    CAPTURE(static_cast<rex::u32>(choice));
+    CHECK(SanitizeCopySampleSelect(choice, k2X, true) == k1);
   }
 }
 
@@ -223,6 +315,31 @@ REX_TEST_CASE("A tile at a negative window offset keeps the viewport's size and 
   CHECK(tile_1.ndc_offset[0] == tile_0.ndc_offset[0]);
 }
 
+REX_TEST_CASE("With clipping off a viewport as wide as the host maps to the identity", "[gpu]") {
+  XenosOwner settings;
+  // 41 is one of the widths where dividing once and multiplying rounds the scale away from 1.
+  for (const rex::u32 width : {41u, 1280u}) {
+    auto regs = std::make_unique<RegisterFile>();
+    reg::PA_CL_VTE_CNTL vte{};
+    vte.vport_x_scale_ena = 1;
+    vte.vport_x_offset_ena = 1;
+    Write(*regs, vte);
+    reg::PA_CL_CLIP_CNTL clip_cntl{};
+    clip_cntl.clip_disable = 1;
+    Write(*regs, clip_cntl);
+    (*regs)[rex::xenos::Register::PA_CL_VPORT_XSCALE] =
+        std::bit_cast<rex::u32>(static_cast<rex::f32>(width) * 0.5f);
+    (*regs)[rex::xenos::Register::PA_CL_VPORT_XOFFSET] =
+        std::bit_cast<rex::u32>(static_cast<rex::f32>(width) * 0.5f);
+    rex::gpu::draw_state::HostViewport viewport{};
+    rex::gpu::draw_state::GetHostViewport(settings, *regs, 1, 1, false, width, 8192, true,
+                                          reg::RB_DEPTHCONTROL{}, false, false, false, viewport);
+    CAPTURE(width);
+    CHECK(viewport.xy_extent[0] == width);
+    CHECK(viewport.ndc_scale[0] == 1.0f);
+  }
+}
+
 REX_TEST_CASE("A 64bpp color clear value has RB_COLOR_CLEAR_LO as its low half",
               "[gpu][draw_state]") {
   rex::gpu::draw_state::ResolveRequest request{};
@@ -287,13 +404,45 @@ REX_TEST_CASE("Constant alpha blending alone replicates the constant alpha", "[g
   CHECK_FALSE(IsBlendConstantAlphaReplicated(*regs, 0x0F, kRT0Bound));
 }
 
+REX_TEST_CASE("The host blend constant replicates the alpha only without constant alpha factors",
+              "[gpu]") {
+  using rex::f32;
+  using rex::gpu::draw_state::GetHostBlendConstant;
+  using rex::xenos::BlendFactor;
+  constexpr rex::u32 kRT0Bound = 0b10;
+  constexpr rex::u32 kRT01Bound = 0b110;
+  auto regs = std::make_unique<RegisterFile>();
+  (*regs)[rex::xenos::Register::RB_BLEND_RED] = std::bit_cast<rex::u32>(0.25f);
+  (*regs)[rex::xenos::Register::RB_BLEND_GREEN] = std::bit_cast<rex::u32>(0.5f);
+  (*regs)[rex::xenos::Register::RB_BLEND_BLUE] = std::bit_cast<rex::u32>(0.75f);
+  (*regs)[rex::xenos::Register::RB_BLEND_ALPHA] = std::bit_cast<rex::u32>(0.125f);
+  SetColorBlend(*regs, 0, BlendFactor::kOneMinusConstantAlpha, BlendFactor::kConstantAlpha);
+  const std::array<f32, 4> guest = {0.25f, 0.5f, 0.75f, 0.125f};
+  const std::array<f32, 4> replicated = {0.125f, 0.125f, 0.125f, 0.125f};
+  std::array<f32, 4> constant{};
+  // A host with constant alpha color factors always gets the guest's constant.
+  GetHostBlendConstant(*regs, 0xF, kRT0Bound, true, constant.data());
+  CHECK(constant == guest);
+  GetHostBlendConstant(*regs, 0xF, kRT0Bound, false, constant.data());
+  CHECK(constant == replicated);
+  // Unbound or color-masked targets keep the guest's constant.
+  GetHostBlendConstant(*regs, 0xF, 0, false, constant.data());
+  CHECK(constant == guest);
+  GetHostBlendConstant(*regs, 0b1000, kRT0Bound, false, constant.data());
+  CHECK(constant == guest);
+  // Constant color on another written target keeps the color.
+  SetColorBlend(*regs, 1, BlendFactor::kZero, BlendFactor::kOneMinusConstantColor);
+  GetHostBlendConstant(*regs, 0xFF, kRT01Bound, false, constant.data());
+  CHECK(constant == guest);
+  GetHostBlendConstant(*regs, 0x0F, kRT01Bound, false, constant.data());
+  CHECK(constant == replicated);
+}
+
 namespace {
 
-rex::gpu::draw_state::MinMaxSourceAlphaPremultiply PremultiplyFor(
-    rex::xenos::BlendOp color_op, rex::xenos::BlendFactor color_src,
-    rex::xenos::BlendFactor color_dest, rex::xenos::BlendOp alpha_op,
-    rex::xenos::BlendFactor alpha_src, rex::xenos::BlendFactor alpha_dest) {
-  auto regs = std::make_unique<RegisterFile>();
+rex::u32 MinMaxBlendControl(rex::xenos::BlendOp color_op, rex::xenos::BlendFactor color_src,
+                            rex::xenos::BlendFactor color_dest, rex::xenos::BlendOp alpha_op,
+                            rex::xenos::BlendFactor alpha_src, rex::xenos::BlendFactor alpha_dest) {
   reg::RB_BLENDCONTROL blend{};
   blend.color_comb_fcn = color_op;
   blend.color_srcblend = color_src;
@@ -301,8 +450,17 @@ rex::gpu::draw_state::MinMaxSourceAlphaPremultiply PremultiplyFor(
   blend.alpha_comb_fcn = alpha_op;
   blend.alpha_srcblend = alpha_src;
   blend.alpha_destblend = alpha_dest;
-  (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[0]] = blend.value;
-  return rex::gpu::draw_state::GetMinMaxSourceAlphaPremultiply(*regs);
+  return blend.value;
+}
+
+rex::gpu::draw_state::MinMaxSourceAlphaPremultiply PremultiplyFor(
+    rex::xenos::BlendOp color_op, rex::xenos::BlendFactor color_src,
+    rex::xenos::BlendFactor color_dest, rex::xenos::BlendOp alpha_op,
+    rex::xenos::BlendFactor alpha_src, rex::xenos::BlendFactor alpha_dest) {
+  auto regs = std::make_unique<RegisterFile>();
+  (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[0]] =
+      MinMaxBlendControl(color_op, color_src, color_dest, alpha_op, alpha_src, alpha_dest);
+  return rex::gpu::draw_state::GetMinMaxSourceAlphaPremultiply(*regs, 0);
 }
 
 }  // namespace
@@ -332,6 +490,190 @@ REX_TEST_CASE("MIN and MAX with a source alpha factor and a ONE destination pre-
   CHECK_FALSE(squared.alpha);
 }
 
+REX_TEST_CASE("MIN and MAX pre-multiply RT0 alpha for a source color factor in the alpha slot",
+              "[gpu]") {
+  using rex::xenos::BlendFactor;
+  using rex::xenos::BlendOp;
+  // SRC_COLOR in the alpha slot reads the source alpha, as the FSI blend does.
+  for (BlendOp op : {BlendOp::kMin, BlendOp::kMax}) {
+    auto alpha = PremultiplyFor(op, BlendFactor::kSrcColor, BlendFactor::kOne, op,
+                                BlendFactor::kSrcColor, BlendFactor::kOne);
+    CHECK_FALSE(alpha.color);
+    CHECK(alpha.alpha);
+  }
+  // With an ADD color blend reading only the source color, the alpha output is free to change.
+  auto add_color = PremultiplyFor(BlendOp::kAdd, BlendFactor::kSrcColor, BlendFactor::kOne,
+                                  BlendOp::kMax, BlendFactor::kSrcColor, BlendFactor::kOne);
+  CHECK_FALSE(add_color.color);
+  CHECK(add_color.alpha);
+  // Still not for a color blend that reads the source alpha, or another destination factor.
+  auto reads_alpha =
+      PremultiplyFor(BlendOp::kAdd, BlendFactor::kSrcAlphaSaturate, BlendFactor::kOne,
+                     BlendOp::kMax, BlendFactor::kSrcColor, BlendFactor::kOne);
+  CHECK_FALSE(reads_alpha.alpha);
+  auto zero_dest = PremultiplyFor(BlendOp::kMax, BlendFactor::kSrcAlpha, BlendFactor::kOne,
+                                  BlendOp::kMax, BlendFactor::kSrcColor, BlendFactor::kZero);
+  CHECK(zero_dest.color);
+  CHECK_FALSE(zero_dest.alpha);
+  // The inverse and the destination color stay unemulated.
+  for (BlendFactor factor : {BlendFactor::kOneMinusSrcColor, BlendFactor::kDstColor}) {
+    CHECK_FALSE(PremultiplyFor(BlendOp::kMax, BlendFactor::kOne, BlendFactor::kOne, BlendOp::kMax,
+                               factor, BlendFactor::kOne)
+                    .alpha);
+  }
+}
+
+REX_TEST_CASE("MIN and MAX pre-multiply each written render target by its own blend control",
+              "[gpu]") {
+  using rex::xenos::BlendFactor;
+  using rex::xenos::BlendOp;
+  namespace draw_state = rex::gpu::draw_state;
+  auto regs = std::make_unique<RegisterFile>();
+  // RT0 does not pre-multiply, RT1 the color, RT2 both, RT3 the alpha only.
+  (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[0]] =
+      MinMaxBlendControl(BlendOp::kAdd, BlendFactor::kOne, BlendFactor::kZero, BlendOp::kAdd,
+                         BlendFactor::kOne, BlendFactor::kZero);
+  (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[1]] =
+      MinMaxBlendControl(BlendOp::kMax, BlendFactor::kSrcAlpha, BlendFactor::kOne, BlendOp::kMax,
+                         BlendFactor::kOne, BlendFactor::kOne);
+  (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[2]] =
+      MinMaxBlendControl(BlendOp::kMin, BlendFactor::kSrcAlpha, BlendFactor::kOne, BlendOp::kMin,
+                         BlendFactor::kSrcAlpha, BlendFactor::kOne);
+  (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[3]] =
+      MinMaxBlendControl(BlendOp::kMax, BlendFactor::kOne, BlendFactor::kOne, BlendOp::kMax,
+                         BlendFactor::kSrcColor, BlendFactor::kOne);
+  CHECK_FALSE(draw_state::GetMinMaxSourceAlphaPremultiply(*regs, 0).color);
+  CHECK(draw_state::GetMinMaxSourceAlphaPremultiply(*regs, 1).color);
+  CHECK_FALSE(draw_state::GetMinMaxSourceAlphaPremultiply(*regs, 1).alpha);
+  CHECK(draw_state::GetMinMaxSourceAlphaPremultiply(*regs, 2).color);
+  CHECK(draw_state::GetMinMaxSourceAlphaPremultiply(*regs, 2).alpha);
+  CHECK_FALSE(draw_state::GetMinMaxSourceAlphaPremultiply(*regs, 3).color);
+  CHECK(draw_state::GetMinMaxSourceAlphaPremultiply(*regs, 3).alpha);
+
+  draw_state::MinMaxSourceAlphaPremultiplyMasks all =
+      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0xFFFF);
+  CHECK(all.color == 0b0110);
+  CHECK(all.alpha == 0b1100);
+  // Render targets the draw does not write stay clear.
+  draw_state::MinMaxSourceAlphaPremultiplyMasks some =
+      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0xF00F);
+  CHECK(some.color == 0);
+  CHECK(some.alpha == 0b1000);
+  CHECK(draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0).color == 0);
+  CHECK(draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0).alpha == 0);
+  // Only the written components of a render target count.
+  draw_state::MinMaxSourceAlphaPremultiplyMasks partial =
+      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0x8710);
+  CHECK(partial.color == 0b0110);
+  CHECK(partial.alpha == 0b1000);
+}
+
+REX_TEST_CASE("MIN and MAX pre-multiply only render targets the color mask leaves written",
+              "[gpu]") {
+  using rex::xenos::BlendFactor;
+  using rex::xenos::BlendOp;
+  namespace draw_state = rex::gpu::draw_state;
+  auto regs = std::make_unique<RegisterFile>();
+  for (u32 i = 0; i < 4; ++i) {
+    (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[i]] =
+        MinMaxBlendControl(BlendOp::kMax, BlendFactor::kSrcAlpha, BlendFactor::kOne, BlendOp::kMax,
+                           BlendFactor::kSrcAlpha, BlendFactor::kOne);
+    reg::RB_COLOR_INFO color_info{};
+    color_info.color_format = rex::xenos::ColorRenderTargetFormat::k_8_8_8_8;
+    (*regs)[reg::RB_COLOR_INFO::kRTRegisterIndices[i]] = color_info.value;
+  }
+  reg::RB_MODECONTROL mode{};
+  mode.edram_mode = EDRAMMode::kColorDepth;
+  Write(*regs, mode);
+  // The shader writes all four, the color mask leaves RT0 only.
+  (*regs)[rex::xenos::Register::RB_COLOR_MASK] = 0x000F;
+  draw_state::MinMaxSourceAlphaPremultiplyMasks masks =
+      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(
+          *regs, draw_state::GetNormalizedColorMask(*regs, 0b1111));
+  CHECK(masks.color == 0b0001);
+  CHECK(masks.alpha == 0b0001);
+  // Without color writes, nothing is pre-multiplied.
+  mode.edram_mode = EDRAMMode::kDepthOnly;
+  Write(*regs, mode);
+  masks = draw_state::GetMinMaxSourceAlphaPremultiplyMasks(
+      *regs, draw_state::GetNormalizedColorMask(*regs, 0b1111));
+  CHECK(masks.color == 0);
+  CHECK(masks.alpha == 0);
+}
+
+REX_TEST_CASE("MIN and MAX pre-multiply undoes the 16-bit fixed divide by 32 on its alpha",
+              "[gpu]") {
+  using rex::xenos::BlendFactor;
+  using rex::xenos::BlendOp;
+  using rex::xenos::ColorRenderTargetFormat;
+  namespace draw_state = rex::gpu::draw_state;
+  auto regs = std::make_unique<RegisterFile>();
+  const ColorRenderTargetFormat formats[] = {
+      ColorRenderTargetFormat::k_16_16_16_16, ColorRenderTargetFormat::k_16_16,
+      ColorRenderTargetFormat::k_8_8_8_8, ColorRenderTargetFormat::k_16_16_16_16};
+  for (u32 i = 0; i < 4; ++i) {
+    reg::RB_COLOR_INFO color_info{};
+    color_info.color_format = formats[i];
+    (*regs)[reg::RB_COLOR_INFO::kRTRegisterIndices[i]] = color_info.value;
+  }
+  // RT0 to RT2 pre-multiply, RT3 does not.
+  for (u32 i = 0; i < 3; ++i) {
+    (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[i]] =
+        MinMaxBlendControl(BlendOp::kMax, BlendFactor::kSrcAlpha, BlendFactor::kOne, BlendOp::kMax,
+                           BlendFactor::kSrcAlpha, BlendFactor::kOne);
+  }
+  (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[3]] =
+      MinMaxBlendControl(BlendOp::kMax, BlendFactor::kOne, BlendFactor::kOne, BlendOp::kMax,
+                         BlendFactor::kOne, BlendFactor::kOne);
+  CHECK(
+      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0xFFFF, true, true).fixed16_scaled ==
+      0b0011);
+  CHECK(
+      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0xFFFF, true, false).fixed16_scaled ==
+      0b0010);
+  CHECK(
+      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0xFFFF, false, true).fixed16_scaled ==
+      0b0001);
+  CHECK(draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0xFFFF).fixed16_scaled == 0);
+  // Unwritten render targets stay clear.
+  CHECK(
+      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0xFF00, true, true).fixed16_scaled ==
+      0);
+
+  // MAX(SRC_ALPHA * src, ONE * dst) with rgb 0.8, alpha 0.5, dst 0.1 is 0.4 on the guest. The host
+  // target holds everything divided by 32, so the shader must use alpha * 32 for the factor.
+  const float host_alpha = 0.5f / 32.0f;
+  const float host_source = 0.8f / 32.0f * (host_alpha * 32.0f);
+  CHECK(std::max(host_source, 0.1f / 32.0f) * 32.0f == Catch::Approx(0.4f));
+}
+
+REX_TEST_CASE("Only rectangle lists are drawn whole with clipping on", "[gpu][draw_state]") {
+  using rex::xenos::PrimitiveType;
+  namespace draw_state = rex::gpu::draw_state;
+  auto regs = std::make_unique<RegisterFile>();
+  reg::PA_CL_CLIP_CNTL clip{};
+  clip.ucp_ena = 0b100101;
+  clip.ucp_cull_only_ena = 1;
+  for (const PrimitiveType type :
+       {PrimitiveType::kPointList, PrimitiveType::kLineList, PrimitiveType::kTriangleList,
+        PrimitiveType::kTriangleStrip, PrimitiveType::kRectangleList, PrimitiveType::kQuadList,
+        PrimitiveType::kTrianglePatch}) {
+    CAPTURE(type);
+    reg::VGT_DRAW_INITIATOR initiator{};
+    initiator.prim_type = type;
+    Write(*regs, initiator);
+    const bool rectangles = type == PrimitiveType::kRectangleList;
+    clip.clip_disable = 0;
+    Write(*regs, clip);
+    CHECK(draw_state::IsClippedByPlanes(*regs) == !rectangles);
+    CHECK(draw_state::GetUserClipPlanes(*regs) == (rectangles ? 0 : 0b100101));
+    clip.clip_disable = 1;
+    Write(*regs, clip);
+    CHECK_FALSE(draw_state::IsClippedByPlanes(*regs));
+    CHECK(draw_state::GetUserClipPlanes(*regs) == 0);
+  }
+}
+
 REX_TEST_CASE("The D3D10 depth bias rounds the offset and converts the slope to pixels",
               "[gpu][draw_state]") {
   using rex::xenos::DepthRenderTargetFormat;
@@ -352,21 +694,24 @@ REX_TEST_CASE("The D3D10 depth bias rounds the offset and converts the slope to 
     return regs;
   };
 
+  reg::RB_DEPTHCONTROL depth_control{};
+  depth_control.z_enable = 1;
   auto regs = make_regs(DepthRenderTargetFormat::kD24S8, 1e-6f);
-  draw_state::D3D10DepthBias bias = draw_state::GetD3D10DepthBias(*regs, true);
+  draw_state::D3D10DepthBias bias =
+      draw_state::GetD3D10DepthBias(*regs, true, depth_control, false);
   CHECK(bias.constant ==
         draw_state::GetD3D10IntegerPolygonOffset(DepthRenderTargetFormat::kD24S8, 1e-6f));
   CHECK(bias.constant == 17);
   CHECK(bias.slope_scaled == 2.0f);
 
-  regs = make_regs(DepthRenderTargetFormat::kD24FS8, 1e-6f);
-  bias = draw_state::GetD3D10DepthBias(*regs, true);
-  CHECK(bias.constant == 24);
+  regs = make_regs(DepthRenderTargetFormat::kD24FS8, -1e-6f);
+  bias = draw_state::GetD3D10DepthBias(*regs, true, depth_control, false);
+  CHECK(bias.constant == -24);
   CHECK(bias.constant % 8 == 0);
   CHECK(bias.slope_scaled == 2.0f);
 
   regs = make_regs(DepthRenderTargetFormat::kD24S8, -1e-6f);
-  CHECK(draw_state::GetD3D10DepthBias(*regs, true).constant == -17);
+  CHECK(draw_state::GetD3D10DepthBias(*regs, true, depth_control, false).constant == -17);
 
   // A culled front face takes the back registers.
   regs = make_regs(DepthRenderTargetFormat::kD24S8, 1e-6f);
@@ -379,16 +724,111 @@ REX_TEST_CASE("The D3D10 depth bias rounds the offset and converts the slope to 
       std::bit_cast<rex::u32>(16.0f);
   (*regs)[std::to_underlying(Register::PA_SU_POLY_OFFSET_BACK_OFFSET)] =
       std::bit_cast<rex::u32>(2e-6f);
-  bias = draw_state::GetD3D10DepthBias(*regs, true);
+  bias = draw_state::GetD3D10DepthBias(*regs, true, depth_control, false);
   CHECK(bias.constant ==
         draw_state::GetD3D10IntegerPolygonOffset(DepthRenderTargetFormat::kD24S8, 2e-6f));
   CHECK(bias.slope_scaled == 1.0f);
 
   // A non-polygonal draw has no bias without poly_offset_para_enable.
   regs = make_regs(DepthRenderTargetFormat::kD24S8, 1e-6f);
-  bias = draw_state::GetD3D10DepthBias(*regs, false);
+  bias = draw_state::GetD3D10DepthBias(*regs, false, depth_control, false);
   CHECK(bias.constant == 0);
   CHECK(bias.slope_scaled == 0.0f);
+}
+
+REX_TEST_CASE("20e4 depth rounds halfway values up", "[gpu]") {
+  struct Case {
+    rex::u32 depth;
+    rex::u32 rounded;
+    rex::u32 cut;
+  };
+  // Depth that pixel shaders exported on the GPU, with the value it stored.
+  constexpr Case kCases[] = {
+      {0x37FDE010, 0x07EF01, 0x07EF00}, {0x38BC6FE4, 0x178DFD, 0x178DFC},
+      {0x3B008084, 0x601011, 0x601010}, {0x3C1FEDD4, 0x83FDBB, 0x83FDBA},
+      {0x3E028284, 0xC05051, 0xC05050}, {0x3F590E44, 0xEB21C9, 0xEB21C8},
+      {0x3F800000, 0xF00000, 0xF00000}, {0x00800000, 0x000000, 0x000000},
+  };
+  for (const Case& test : kCases) {
+    CAPTURE(test.depth);
+    const float depth = std::bit_cast<float>(test.depth);
+    CHECK(rex::xenos::Float32To20e4(depth, true) == test.rounded);
+    CHECK(rex::xenos::Float32To20e4(depth, false) == test.cut);
+  }
+  // Around a tie, with an odd and an even value below it.
+  for (const rex::u32 base : {0x3F000000u, 0x3F000008u}) {
+    CAPTURE(base);
+    const rex::u32 cut = rex::xenos::Float32To20e4(std::bit_cast<float>(base), true);
+    CHECK(rex::xenos::Float32To20e4(std::bit_cast<float>(base + 3), true) == cut);
+    CHECK(rex::xenos::Float32To20e4(std::bit_cast<float>(base + 4), true) == cut + 1);
+    CHECK(rex::xenos::Float32To20e4(std::bit_cast<float>(base + 5), true) == cut + 1);
+  }
+}
+
+REX_TEST_CASE("Positive float24 polygon offsets move the viewport in place of the constant bias",
+              "[gpu][draw_state]") {
+  using rex::xenos::DepthRenderTargetFormat;
+  using rex::xenos::Register;
+  namespace draw_state = rex::gpu::draw_state;
+  auto regs = std::make_unique<RegisterFile>();
+  reg::PA_SU_SC_MODE_CNTL mode{};
+  mode.poly_offset_front_enable = 1;
+  Write(*regs, mode);
+  (*regs)[Register::PA_SU_POLY_OFFSET_FRONT_SCALE] = std::bit_cast<rex::u32>(32.0f);
+  struct Case {
+    float offset;
+    DepthRenderTargetFormat format;
+    bool z_enable;
+    bool pixel_shader_writes_depth;
+    bool in_viewport;
+  };
+  for (const Case& test : {Case{0.01f, DepthRenderTargetFormat::kD24FS8, true, false, true},
+                           Case{-0.01f, DepthRenderTargetFormat::kD24FS8, true, false, false},
+                           Case{0.01f, DepthRenderTargetFormat::kD24S8, true, false, false},
+                           Case{0.01f, DepthRenderTargetFormat::kD24FS8, false, false, false},
+                           Case{0.01f, DepthRenderTargetFormat::kD24FS8, true, true, false}}) {
+    CAPTURE(test.offset, test.format, test.z_enable, test.pixel_shader_writes_depth);
+    (*regs)[Register::PA_SU_POLY_OFFSET_FRONT_OFFSET] = std::bit_cast<rex::u32>(test.offset);
+    reg::RB_DEPTH_INFO depth_info{};
+    depth_info.depth_format = test.format;
+    Write(*regs, depth_info);
+    reg::RB_DEPTHCONTROL depth_control{};
+    depth_control.z_enable = test.z_enable;
+    CHECK(draw_state::GetFloat24ViewportPolygonOffset(*regs, true, depth_control,
+                                                      test.pixel_shader_writes_depth) ==
+          (test.in_viewport ? test.offset : 0.0f));
+    const draw_state::D3D10DepthBias bias =
+        draw_state::GetD3D10DepthBias(*regs, true, depth_control, test.pixel_shader_writes_depth);
+    CHECK(bias.constant ==
+          (test.in_viewport ? 0
+                            : draw_state::GetD3D10IntegerPolygonOffset(test.format, test.offset)));
+    CHECK(bias.slope_scaled == 2.0f);
+  }
+}
+
+REX_TEST_CASE("The float24 polygon offset moves both ends of the viewport depth range",
+              "[gpu][draw_state]") {
+  namespace draw_state = rex::gpu::draw_state;
+  const auto offset_range = [](float z_min, float z_max, float offset, bool convert) {
+    draw_state::HostViewport viewport{};
+    viewport.z_min = z_min;
+    viewport.z_max = z_max;
+    draw_state::OffsetFloat24ViewportDepth(offset, convert, viewport);
+    return std::pair(viewport.z_min, viewport.z_max);
+  };
+  using Range = std::pair<float, float>;
+  CHECK(offset_range(0.0f, 0.5f, 0.0f, false) == Range(0.0f, 0.5f));
+  CHECK(offset_range(0.0f, 0.5f, 0.25f, false) == Range(0.125f, 0.625f));
+  CHECK(offset_range(0.5f, 0.0f, 0.25f, false) == Range(0.625f, 0.125f));
+  CHECK(offset_range(0.25f, 0.25f, 0.25f, false) == Range(0.375f, 0.375f));
+  // The guest stores 1 at every depth.
+  CHECK(offset_range(0.0f, 0.5f, 2.0f, false) == Range(0.5f, 0.5f));
+  CHECK(offset_range(0.4f, 0.5f, 0.25f, false) == Range(0.5f, 0.5f));
+
+  const Range rounded = offset_range(0.0f, 0.5f, 0.01f, true);
+  CHECK(rounded.first * 2.0f == rex::xenos::Float20e4To32(rex::xenos::Float32To20e4(0.01f, true)));
+  CHECK(rounded.second * 2.0f ==
+        rex::xenos::Float20e4To32(rex::xenos::Float32To20e4(1.0f + 0.01f, true)));
 }
 
 namespace {
@@ -743,6 +1183,46 @@ REX_TEST_CASE(
   CHECK_FALSE(SpecializeInterlock(*regs, 0b0001).no_blend);
 }
 
+REX_TEST_CASE("An interlock pixel shader has the 2 bit alpha of the console for its blends",
+              "[gpu]") {
+  using rex::xenos::BlendFactor;
+  using rex::xenos::BlendOp;
+  using rex::xenos::ColorRenderTargetFormat;
+  auto regs = MakeDraw(CompareFunction::kLess, true, false);
+  (*regs)[rex::xenos::Register::RB_COLOR_MASK] = 0xFFFF;
+  const auto set_format = [&](rex::u32 rt, ColorRenderTargetFormat format) {
+    reg::RB_COLOR_INFO color_info{};
+    color_info.color_format = format;
+    (*regs)[reg::RB_COLOR_INFO::kRTRegisterIndices[rt]] = color_info.value;
+  };
+  for (rex::u32 i = 0; i < 4; ++i) {
+    set_format(i, ColorRenderTargetFormat::k_8_8_8_8);
+    SetColorBlend(*regs, i, BlendFactor::kSrcAlpha, BlendFactor::kOneMinusSrcAlpha);
+  }
+  CHECK_FALSE(SpecializeInterlock(*regs, 0b1111).alpha_2bit);
+  set_format(1, ColorRenderTargetFormat::k_2_10_10_10);
+  CHECK(SpecializeInterlock(*regs, 0b0010).alpha_2bit);
+  CHECK(SpecializeInterlock(*regs, 0b0011).alpha_2bit);
+  CHECK_FALSE(SpecializeInterlock(*regs, 0b0001).alpha_2bit);
+
+  // Without blending, only the formats with 10 bit blends store the alpha another way.
+  SetColorBlend(*regs, 1, BlendFactor::kOne, BlendFactor::kZero);
+  CHECK_FALSE(SpecializeInterlock(*regs, 0b0010).alpha_2bit);
+  set_format(1, ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10);
+  CHECK(SpecializeInterlock(*regs, 0b0010).alpha_2bit);
+
+  // A target with another blend keeps every target unchanged.
+  set_format(2, ColorRenderTargetFormat::k_2_10_10_10);
+  SetColorBlend(*regs, 2, BlendFactor::kSrcAlpha, BlendFactor::kOne, BlendOp::kSubtract);
+  CHECK_FALSE(SpecializeInterlock(*regs, 0b0110).alpha_2bit);
+  SetColorBlend(*regs, 2, BlendFactor::kSrcAlpha, BlendFactor::kOne);
+  CHECK(SpecializeInterlock(*regs, 0b0110).alpha_2bit);
+
+  // Render target 3 has no format at translation.
+  set_format(3, ColorRenderTargetFormat::k_2_10_10_10);
+  CHECK_FALSE(SpecializeInterlock(*regs, 0b1000).alpha_2bit);
+}
+
 REX_TEST_CASE("The host viewport key changes whenever an input changes the viewport",
               "[gpu][draw_state]") {
   XenosOwner settings;
@@ -951,4 +1431,143 @@ REX_TEST_CASE("Invalidating the host viewport cache computes the viewport again"
   CHECK(get(third));
   CHECK(SameViewport(first, second));
   CHECK(SameViewport(first, third));
+}
+
+REX_TEST_CASE("A resolve to an 8-bit alias format resolves to the format it aliases", "[gpu]") {
+  using rex::xenos::TextureFormat;
+  for (auto [alias, base] : {std::pair(TextureFormat::k_8_A, TextureFormat::k_8),
+                             std::pair(TextureFormat::k_8_B, TextureFormat::k_8),
+                             std::pair(TextureFormat::k_8_8_8_8_A, TextureFormat::k_8_8_8_8)}) {
+    CAPTURE(alias);
+    const auto from_alias = Resolve(alias, 96, kCopyDestBase);
+    const auto from_base = Resolve(base, 96, kCopyDestBase);
+    CHECK(TextureFormat(from_alias.copy_dest_info.copy_dest_format) == base);
+    CHECK(from_alias.copy_dest_info.value == from_base.copy_dest_info.value);
+    CHECK(from_alias.copy_dest_extent_start == from_base.copy_dest_extent_start);
+    CHECK(from_alias.copy_dest_extent_length == from_base.copy_dest_extent_length);
+  }
+}
+
+REX_TEST_CASE("Interlock blending treats the invalid blend operations as ADD", "[gpu]") {
+  using rex::gpu::draw_state::GetInterlockBlendFactorsOps;
+  using rex::xenos::BlendFactor;
+  using rex::xenos::BlendOp;
+  for (rex::u32 color_op = 0; color_op < 8; ++color_op) {
+    for (rex::u32 alpha_op = 0; alpha_op < 8; ++alpha_op) {
+      CAPTURE(color_op, alpha_op);
+      reg::RB_BLENDCONTROL blend{};
+      blend.color_srcblend = BlendFactor::kSrcAlpha;
+      blend.color_comb_fcn = static_cast<BlendOp>(color_op);
+      blend.color_destblend = BlendFactor::kOneMinusSrcAlpha;
+      blend.alpha_srcblend = BlendFactor::kOne;
+      blend.alpha_comb_fcn = static_cast<BlendOp>(alpha_op);
+      blend.alpha_destblend = BlendFactor::kDstAlpha;
+      blend.pad_13 = 0b111;
+      blend.pad_29 = 0b111;
+      reg::RB_BLENDCONTROL result{};
+      result.value = GetInterlockBlendFactorsOps(blend.value);
+      CHECK(rex::u32(result.color_comb_fcn) == (color_op <= 4 ? color_op : 0));
+      CHECK(rex::u32(result.alpha_comb_fcn) == (alpha_op <= 4 ? alpha_op : 0));
+      // The factors are kept and the padding is dropped.
+      CHECK(result.color_srcblend == BlendFactor::kSrcAlpha);
+      CHECK(result.color_destblend == BlendFactor::kOneMinusSrcAlpha);
+      CHECK(result.alpha_srcblend == BlendFactor::kOne);
+      CHECK(result.alpha_destblend == BlendFactor::kDstAlpha);
+      CHECK(result.pad_13 == 0);
+      CHECK(result.pad_29 == 0);
+    }
+  }
+  // An invalid operation with ONE and ZERO becomes no blending.
+  CHECK(GetInterlockBlendFactorsOps(0x00010001 | (6 << 5) | (7 << 21)) ==
+        rex::gpu::draw_state::kBlendControlNoBlend);
+}
+
+namespace {
+
+std::unique_ptr<RegisterFile> MakeTessellationRegisters(rex::xenos::TessellationMode mode,
+                                                        float min_level, float max_level) {
+  auto regs = std::make_unique<RegisterFile>();
+  reg::VGT_HOS_CNTL hos_cntl = {};
+  hos_cntl.tess_mode = mode;
+  Write(*regs, hos_cntl);
+  (*regs)[rex::xenos::Register::VGT_HOS_MIN_TESS_LEVEL] = std::bit_cast<rex::u32>(min_level);
+  (*regs)[rex::xenos::Register::VGT_HOS_MAX_TESS_LEVEL] = std::bit_cast<rex::u32>(max_level);
+  return regs;
+}
+
+}  // namespace
+
+REX_TEST_CASE("the host tessellation factor range is the guest level range plus one", "[gpu]") {
+  for (rex::xenos::TessellationMode mode :
+       {rex::xenos::TessellationMode::kContinuous, rex::xenos::TessellationMode::kAdaptive}) {
+    CAPTURE(static_cast<int>(mode));
+    auto regs = MakeTessellationRegisters(mode, 2.25f, 7.5f);
+    const auto range = rex::gpu::draw_state::GetHostTessellationFactorRange(*regs);
+    CHECK(range.min == 3.25f);
+    CHECK(range.max == 8.5f);
+  }
+}
+
+namespace {
+
+// Host segment counts: fractional even partitioning rounds up to even.
+float FractionalEvenSegments(float factor) {
+  return 2.0f * std::ceil(std::max(factor, 2.0f) / 2.0f);
+}
+
+}  // namespace
+
+REX_TEST_CASE("continuous tessellation adds segments only after odd levels", "[gpu]") {
+  auto segments = [](float level) {
+    auto regs = MakeTessellationRegisters(rex::xenos::TessellationMode::kContinuous, 1.0f, level);
+    return FractionalEvenSegments(rex::gpu::draw_state::GetHostTessellationFactorRange(*regs).max);
+  };
+  // 3 points give 4 segments, (3, 5] gives 6, 5 is 6 equal segments.
+  CHECK(segments(1.0f) == 2.0f);
+  CHECK(segments(3.0f) == 4.0f);
+  CHECK(segments(3.1f) == 6.0f);
+  CHECK(segments(4.5f) == 6.0f);
+  CHECK(segments(5.0f) == 6.0f);
+  CHECK(segments(5.25f) == 8.0f);
+  CHECK(segments(15.0f) == 16.0f);
+  // The fractional level is kept for the fractional partitioning.
+  auto regs = MakeTessellationRegisters(rex::xenos::TessellationMode::kContinuous, 1.0f, 3.5f);
+  CHECK(rex::gpu::draw_state::GetHostTessellationFactorRange(*regs).max == 4.5f);
+}
+
+REX_TEST_CASE("Float constants are packed, and a whole file is followed by the first constant",
+              "[gpu]") {
+  auto regs = std::make_unique<RegisterFile>();
+  for (u32 i = 0; i < 2048; ++i) {
+    (*regs)[std::to_underlying(Register::SHADER_CONSTANT_000_X) + i] = i;
+  }
+  using Map = rex::gpu::Shader::ConstantRegisterMap;
+  for (const auto shader_type : {rex::xenos::ShaderType::kVertex, rex::xenos::ShaderType::kPixel}) {
+    const u32 base = shader_type == rex::xenos::ShaderType::kVertex ? 0 : 1024;
+    std::array<u32, size_t{258} * 4> constants{};
+    constexpr u64 kSome[4] = {UINT64_C(1) << 63 | 2, 0, 1, UINT64_C(1) << 63};
+    CHECK_FALSE(Map::HasOutOfRangeFloatConstant(kSome));
+    rex::gpu::draw_state::CopyFloatConstants(*regs, shader_type, kSome, constants.data());
+    u32 position = 0;
+    for (const u32 index : {1u, 63u, 128u, 255u}) {
+      for (u32 i = 0; i < 4; ++i) {
+        CHECK(constants[position++] == base + index * 4 + i);
+      }
+    }
+    CHECK(constants[position] == 0);
+
+    constexpr u64 kAll[4] = {UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX};
+    CHECK(Map::HasOutOfRangeFloatConstant(kAll));
+    constants.fill(UINT32_MAX);
+    rex::gpu::draw_state::CopyFloatConstants(*regs, shader_type, kAll, constants.data());
+    u32 mismatches = 0;
+    for (u32 i = 0; i < 1024; ++i) {
+      mismatches += constants[i] != base + i;
+    }
+    CHECK(mismatches == 0);
+    for (u32 i = 0; i < 4; ++i) {
+      CHECK(constants[Map::kOutOfRangeFloatConstant * 4 + i] == i);
+      CHECK(constants[257 * 4 + i] == UINT32_MAX);
+    }
+  }
 }

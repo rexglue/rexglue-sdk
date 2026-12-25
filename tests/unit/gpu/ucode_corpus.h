@@ -221,6 +221,54 @@ inline std::vector<rex::u32> BuildPixelUcode(rex::u32 tfetch_count, rex::u32 alu
   return detail::AssembleExecs(instructions);
 }
 
+/** The fetch constants of BuildForcedFilteringPixelUcode whose fetch filters a point constant. */
+constexpr rex::u32 kForcedFilteringFetchMask = 0b1000'1110;
+
+/**
+ * A pixel shader that fetches tf0 to tf7 and exports r1 to oC0. The fetches of tf1 (mag filter),
+ * tf2 (mip filter), tf3 (volume mag filter of a 3D or stacked fetch) and tf7 (anisotropy) filter
+ * where the fetch constant has point filters. The fetches of the other constants do not: tf0 has
+ * the filters of the fetch constant, tf4 a point volume filter, tf5 the volume filters of the
+ * fetch constant, tf6 a linear volume filter of a 2D fetch.
+ */
+inline std::vector<rex::u32> BuildForcedFilteringPixelUcode() {
+  namespace detail = ucode_corpus_detail;
+  using rex::xenos::AnisoFilter;
+  using rex::xenos::FetchOpDimension;
+  using rex::xenos::TextureFilter;
+  const auto fetch = [](rex::u32 index, FetchOpDimension dimension, TextureFilter mag,
+                        TextureFilter mip, TextureFilter volume_mag, AnisoFilter aniso) {
+    detail::Instruction instruction = detail::TextureFetch2D(1, 0, index);
+    constexpr rex::u32 kFilters = (rex::u32{0b11} << 12) | (rex::u32{0b11} << 16) |
+                                  (rex::u32{0b111} << 18) | (rex::u32{0b11} << 24);
+    instruction.words[1] = (instruction.words[1] & ~kFilters) | (std::to_underlying(mag) << 12) |
+                           (std::to_underlying(mip) << 16) | (std::to_underlying(aniso) << 18) |
+                           (std::to_underlying(volume_mag) << 24);
+    instruction.words[2] =
+        (instruction.words[2] & ~(rex::u32{0b11} << 14)) | (std::to_underlying(dimension) << 14);
+    return instruction;
+  };
+  constexpr auto kUseConstant = TextureFilter::kUseFetchConst;
+  constexpr auto kAnisoConstant = AnisoFilter::kUseFetchConst;
+  return detail::AssembleExecs(
+      {fetch(0, FetchOpDimension::k2D, kUseConstant, kUseConstant, kUseConstant, kAnisoConstant),
+       fetch(1, FetchOpDimension::k2D, TextureFilter::kLinear, kUseConstant, kUseConstant,
+             kAnisoConstant),
+       fetch(2, FetchOpDimension::k2D, kUseConstant, TextureFilter::kLinear, kUseConstant,
+             kAnisoConstant),
+       fetch(3, FetchOpDimension::k3DOrStacked, kUseConstant, kUseConstant, TextureFilter::kLinear,
+             kAnisoConstant),
+       fetch(4, FetchOpDimension::k3DOrStacked, kUseConstant, kUseConstant, TextureFilter::kPoint,
+             kAnisoConstant),
+       fetch(5, FetchOpDimension::k3DOrStacked, TextureFilter::kPoint, kUseConstant, kUseConstant,
+             kAnisoConstant),
+       fetch(6, FetchOpDimension::k2D, kUseConstant, kUseConstant, TextureFilter::kLinear,
+             kAnisoConstant),
+       fetch(7, FetchOpDimension::k2D, kUseConstant, kUseConstant, kUseConstant,
+             AnisoFilter::kMax21),
+       detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 1)});
+}
+
 /** A pixel shader of one exec_end that exports r0 to oC0. */
 inline std::vector<rex::u32> BuildTrivialPixelUcode() {
   namespace detail = ucode_corpus_detail;
@@ -253,6 +301,145 @@ inline std::vector<rex::u32> BuildLoopPixelUcode() {
   for (size_t i = 0; i < std::size(instructions); ++i) {
     std::copy(instructions[i].words.begin(), instructions[i].words.end(),
               ucode.begin() + static_cast<std::ptrdiff_t>(2 + i) * 3);
+  }
+  return ucode;
+}
+
+/**
+ * Builds a pixel shader that calls a subroutine: add r1, r0, r0, then call L3, then an exec_end
+ * exporting r1 to oC0, and at L3 add r1, r1, r1 followed by ret.
+ */
+inline std::vector<rex::u32> BuildCallPixelUcode() {
+  namespace detail = ucode_corpus_detail;
+  using rex::u32;
+  constexpr u32 kCondCall = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kCondCall);
+  constexpr u32 kReturn = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kReturn);
+  // 6 control flow instructions in 3 pairs, then the instructions from address 3.
+  std::vector<u32> ucode(size_t{3 + 3} * 3);
+  detail::WriteExec(ucode, 0, false, 3, 1, 0b00);
+  // Unconditional call to control flow instruction 3.
+  detail::WriteControlFlow(ucode, 1, 3 | (u32{1} << 13), kCondCall << 12);
+  detail::WriteExec(ucode, 2, true, 4, 1, 0b00);
+  detail::WriteExec(ucode, 3, false, 5, 1, 0b00);
+  detail::WriteControlFlow(ucode, 4, 0, kReturn << 12);
+  const detail::Instruction instructions[] = {
+      detail::Alu(rex::xenos::ucode::AluVectorOpcode::kAdd, 1, false, 0b1111, {0, true}, {0, true},
+                  {0, true}),
+      detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 1),
+      detail::Alu(rex::xenos::ucode::AluVectorOpcode::kAdd, 1, false, 0b1111, {1, true}, {1, true},
+                  {0, true}),
+  };
+  for (size_t i = 0; i < std::size(instructions); ++i) {
+    std::copy(instructions[i].words.begin(), instructions[i].words.end(),
+              ucode.begin() + static_cast<std::ptrdiff_t>(3 + i) * 3);
+  }
+  return ucode;
+}
+
+/** How the second eA write of BuildMemExportVertexUcode gets its stream. */
+enum class SecondMemExportStream : rex::u8 {
+  kConstant,        /**< mad eA, r0, c0, c6. */
+  kAddressRelative, /**< mad eA, r0, c0, c[6+a0]. */
+  kTemp,            /**< mad eA, r0, c0, r2. */
+  kTempMultiplier,  /**< mad eA, r0, r3, c6. */
+  kVectorXYZ,       /**< mad eA.xyz, r0, c0, c6, leaving W. */
+  kScalarW,         /**< mad eA.xyz, r0, c0, c6 with retain_prev eA.w. */
+};
+
+/**
+ * Builds a vertex shader of two memory exports of r1 to eM0, the first through
+ * mad eA, r0, c0, c5 and the second as second says, then a position export of r0, or with pixel
+ * a pixel shader ending with an oC0 export of r0.
+ */
+inline std::vector<rex::u32> BuildMemExportVertexUcode(SecondMemExportStream second,
+                                                       bool pixel = false) {
+  namespace detail = ucode_corpus_detail;
+  using rex::u32;
+  using Opcode = rex::xenos::ucode::ControlFlowOpcode;
+  using Vector = rex::xenos::ucode::AluVectorOpcode;
+  using Export = rex::xenos::ucode::ExportRegister;
+  using Scalar = rex::xenos::ucode::AluScalarOpcode;
+  constexpr u32 kAlloc = std::to_underlying(Opcode::kAlloc) << 12;
+  constexpr u32 kAllocPosition = 1 << 9;
+  constexpr u32 kAllocMemory = 3 << 9;
+  constexpr u32 kFirst = 3;
+  constexpr u32 kEA = std::to_underlying(Export::kExportAddress);
+  constexpr u32 kEM0 = std::to_underlying(Export::kExportData0);
+  // 6 control flow instructions in 3 pairs, then the instructions from address 3.
+  std::vector<u32> ucode(size_t{kFirst + 5} * 3);
+  detail::WriteControlFlow(ucode, 0, 0, kAllocMemory | kAlloc);
+  detail::WriteExec(ucode, 1, false, kFirst, 2, 0);
+  detail::WriteControlFlow(ucode, 2, 0, kAllocMemory | kAlloc);
+  detail::WriteExec(ucode, 3, false, kFirst + 2, 2, 0);
+  detail::WriteControlFlow(ucode, 4, 0, kAllocPosition | kAlloc);
+  detail::WriteExec(ucode, 5, true, kFirst + 4, 1, 0);
+  detail::Instruction second_ea =
+      detail::Alu(Vector::kMad, kEA, true, 0b1111, {0, true}, {0, false}, {6, false});
+  switch (second) {
+    case SecondMemExportStream::kTemp:
+      second_ea = detail::Alu(Vector::kMad, kEA, true, 0b1111, {0, true}, {0, false}, {2, true});
+      break;
+    case SecondMemExportStream::kTempMultiplier:
+      second_ea = detail::Alu(Vector::kMad, kEA, true, 0b1111, {0, true}, {3, true}, {6, false});
+      break;
+    case SecondMemExportStream::kVectorXYZ:
+      second_ea = detail::Alu(Vector::kMad, kEA, true, 0b0111, {0, true}, {0, false}, {6, false});
+      break;
+    case SecondMemExportStream::kScalarW:
+      second_ea = detail::Alu(Vector::kMad, kEA, true, 0b0111, {0, true}, {0, false}, {6, false},
+                              Scalar::kRetainPrev, 0, 0b1000);
+      break;
+    default:
+      break;
+  }
+  if (second == SecondMemExportStream::kAddressRelative) {
+    // const_1_rel_abs and const_address_register_relative: the second constant is c[6+a0].
+    second_ea.words[1] |= (u32{1} << 30) | (u32{1} << 29);
+  }
+  const detail::Instruction instructions[] = {
+      detail::Alu(Vector::kMad, kEA, true, 0b1111, {0, true}, {0, false}, {5, false}),
+      detail::Export(kEM0, 1),
+      second_ea,
+      detail::Export(kEM0, 1),
+      detail::Export(std::to_underlying(pixel ? Export::kPSColor0 : Export::kVSPosition), 0),
+  };
+  for (size_t i = 0; i < std::size(instructions); ++i) {
+    std::copy(instructions[i].words.begin(), instructions[i].words.end(),
+              ucode.begin() + static_cast<std::ptrdiff_t>(kFirst + i) * 3);
+  }
+  return ucode;
+}
+
+/**
+ * Builds a vertex shader of one memory export of r1 to eM0 and r2 to eM1 through
+ * mad eA, r0, c0, c5, then a position export of r0.
+ */
+inline std::vector<rex::u32> BuildMemExportTwoElementVertexUcode() {
+  namespace detail = ucode_corpus_detail;
+  using rex::u32;
+  using Opcode = rex::xenos::ucode::ControlFlowOpcode;
+  using Vector = rex::xenos::ucode::AluVectorOpcode;
+  using Export = rex::xenos::ucode::ExportRegister;
+  constexpr u32 kAlloc = std::to_underlying(Opcode::kAlloc) << 12;
+  constexpr u32 kAllocPosition = 1 << 9;
+  constexpr u32 kAllocMemory = 3 << 9;
+  constexpr u32 kFirst = 2;
+  // 4 control flow instructions in 2 pairs, then the instructions from address 2.
+  std::vector<u32> ucode(size_t{kFirst + 4} * 3);
+  detail::WriteControlFlow(ucode, 0, 0, kAllocMemory | kAlloc);
+  detail::WriteExec(ucode, 1, false, kFirst, 3, 0);
+  detail::WriteControlFlow(ucode, 2, 0, kAllocPosition | kAlloc);
+  detail::WriteExec(ucode, 3, true, kFirst + 3, 1, 0);
+  const detail::Instruction instructions[] = {
+      detail::Alu(Vector::kMad, std::to_underlying(Export::kExportAddress), true, 0b1111, {0, true},
+                  {0, false}, {5, false}),
+      detail::Export(std::to_underlying(Export::kExportData0), 1),
+      detail::Export(std::to_underlying(Export::kExportData1), 2),
+      detail::Export(std::to_underlying(Export::kVSPosition), 0),
+  };
+  for (size_t i = 0; i < std::size(instructions); ++i) {
+    std::copy(instructions[i].words.begin(), instructions[i].words.end(),
+              ucode.begin() + static_cast<std::ptrdiff_t>(kFirst + i) * 3);
   }
   return ucode;
 }

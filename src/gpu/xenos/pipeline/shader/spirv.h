@@ -14,7 +14,7 @@
 #include <atomic>
 #include <vector>
 
-#include "gpu/xenos/pipeline/shader/shader.h"
+#include "xenos/shader/shader.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/state.h>
@@ -43,6 +43,10 @@ class SPIRVShader : public Shader {
     return translated_texture_bindings_;
   }
   u32 GetUsedTextureMaskAfterTranslation() const { return used_texture_mask_; }
+  /** The fetch constants that a texture fetch of the shader filters, see IsFilteringForced. */
+  u32 GetForcedFilteringTextureMaskAfterTranslation() const {
+    return forced_filtering_texture_mask_;
+  }
 
   struct SamplerBinding {
     u32 fetch_constant : 5;
@@ -65,6 +69,7 @@ class SPIRVShader : public Shader {
   std::vector<TranslatedTextureBinding> translated_texture_bindings_;
   std::vector<SamplerBinding> sampler_bindings_;
   u32 used_texture_mask_ = 0;
+  u32 forced_filtering_texture_mask_ = 0;
 };
 
 }  // namespace rex::gpu

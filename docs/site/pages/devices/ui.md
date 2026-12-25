@@ -47,6 +47,12 @@ A write of the value that a setting holds is not a change and does not resize th
 
 `IUISystem::GetDisplays` lists the displays as `rex::ui::Monitor` values. `x`, `y`, `width` and `height` give the bounds of a display in desktop coordinates. `usable_x`, `usable_y`, `usable_width` and `usable_height` give the area a window can cover, without the taskbar or a dock. When the driver cannot read that area, they equal the bounds.
 
+### Native Window
+
+`IUISystem::GetNativeWindow` returns the native handles of the window as a `rex::NativeWindow`, for a project that presents with its own renderer. The call fails with `kNotFound` when the window is not open. The `type` field gives the host window system, and the comments of `rex/platform/native_window.h` give what the other fields hold for each type.
+
+On Android the native window changes while the program runs. The app loses its window surface when it goes to the background and gets a new `ANativeWindow` when it returns. While the app has no surface, the call succeeds with the type `kNone` and a null `window`. A project with its own renderer calls `GetNativeWindow` again after each `kMinimized` and `kRestored` [event](#events), and creates its surface again when the window differs from the one it has. A graphics driver receives each new window through [`SetSurface`](graphics.md#presenting).
+
 ### Headless
 
 The UI system runs headless when no display is available. That happens in three cases:
@@ -80,6 +86,7 @@ Code outside the input system receives window events through a listener. Impleme
 
 - `OnUIEvent` receives the window events, such as resize, focus and close, as `UIEvent`.
 - `OnInputEvent` receives the keyboard and mouse events as `InputEvent`.
+- A press of Shift, Ctrl or Alt has the key of its side in `InputEvent::key`, such as `VirtualKey::kLShift`. `MatchesKey(VirtualKey::kShift, event.key)` is true for both sides.
 - To consume a key press or a character, set `handled` on the event. The overlay hotkeys and the input system then do not receive it. A key release always reaches the input system, whatever `handled` holds.
 - Wheel events carry fractional wheel steps in `scroll_x` and `scroll_y`.
 

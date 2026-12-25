@@ -52,6 +52,15 @@ constexpr bool ClampModeUsesBorder(ClampMode clamp_mode) {
   return clamp_mode == ClampMode::kClampToBorder || clamp_mode == ClampMode::kMirrorClampToBorder;
 }
 
+/**
+ * Bits of the clamp modes that take unnormalized coordinates in texels. The repeating and mirroring
+ * modes take them as normalized.
+ */
+constexpr u32 kUnnormalizedCoordinateClampModes =
+    (UINT32_C(1) << static_cast<u32>(ClampMode::kClampToEdge)) |
+    (UINT32_C(1) << static_cast<u32>(ClampMode::kClampToHalfway)) |
+    (UINT32_C(1) << static_cast<u32>(ClampMode::kClampToBorder));
+
 /** Texture component signedness (TEX_FORMAT_COMP, GPUSIGN on Xenos). */
 // NOLINTNEXTLINE(performance-enum-size): Xenos bit field, MSVC packs per type
 enum class TextureSign : u32 {
@@ -84,8 +93,8 @@ enum class AnisoFilter : u32 {
 enum class BorderColor : u32 {
   k_ABGR_Black = 0,
   k_ABGR_White = 1,
-  k_ACBYCR_Black = 2, /**< Host border (0.5, 0, 0.5) in unsigned (Cr, Y, Cb). */
-  k_ACBCRY_Black = 3, /**< Host border (0, 0.5, 0.5) in unsigned (Y, Cr, Cb). */
+  k_ACBYCR_Black = 2, /**< Video black (128, 16, 128) / 255 in unsigned (Cr, Y, Cb). */
+  k_ACBCRY_Black = 3, /**< Video black (16, 128, 128) / 255 in unsigned (Y, Cr, Cb). */
 };
 
 /** Dimension of the tfetch instruction. Stacked textures are accessed with tfetch3D. */
@@ -183,7 +192,12 @@ union alignas(u32) VertexFetch {
 
     Endian endian : 2;
     u32 size : 24; /**< Size in words. */
-    u32 pad_26 : 6;
+    /** Outside of the buffer, 0 reads the last dword and 1 reads zero. */
+    u32 outside_reads_zero : 1;
+    u32 pad_27 : 3;
+    /** Reads outside of the buffer are not limited. */
+    u32 is_size_ignored : 1;
+    u32 pad_31 : 1;
   };
 };
 REX_STATIC_ASSERT_SIZE(VertexFetch, sizeof(u32) * 2);
@@ -381,5 +395,14 @@ union alignas(u32) MemExportStream {
   };
 };
 REX_STATIC_ASSERT_SIZE(MemExportStream, sizeof(u32) * 4);
+
+/**
+ * The eA checks the host shaders make before a memory export: each component shifted right by
+ * the shift must equal the value. X, Z and W are the markers of GPU_MEMEXPORT_STREAM_CONSTANT (Z
+ * takes all 12 bits of 0x4B0), and Y with the index the shader adds must keep the sign and the
+ * exponent of 2^23.
+ */
+inline constexpr u32 kMemExportAddressCheckShifts[4] = {30, 23, 20, 23};
+inline constexpr u32 kMemExportAddressCheckValues[4] = {0x1, 0x96, 0x4B0, 0x96};
 
 }  // namespace rex::xenos

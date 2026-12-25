@@ -38,11 +38,13 @@
 #include <rex/hash.h>
 #include <rex/platform.h>
 #include "gpu/xenos/host/shader_storage.h"
+#include "gpu/xenos/pipeline_creation_failure.h"
 #include <rex/platform/thread.h>
 #include <rex/platform/sync.h>
 #include "gpu/xenos/primitive_processor.h"
 #include <rex/xenos/register.h>
 #include "gpu/xenos/vulkan/blend_factor_map.h"
+#include "gpu/xenos/vulkan/builtin_geometry_shader.h"
 #include "gpu/xenos/vulkan/render_target_cache.h"
 #include "gpu/xenos/vulkan/shader.h"
 #include <rex/xenos/packet.h>
@@ -85,22 +87,35 @@ class VulkanPipelineCache {
   // Analyze shader microcode on the translator thread.
   void AnalyzeShaderUCode(Shader& shader);
 
+  /**
+   * Returns the interpolators of interpolator_mask the draw flat shades from their Flat copies, 0
+   * for none. Draws with any pass true to the shader
+   * modifications.
+   */
+  u32 GetCurrentFlatInterpolators(u32 interpolator_mask) const;
+
   // The shader must have microcode analyzed.
   SPIRVShaderTranslator::Modification GetCurrentVertexShaderModification(
       const Shader& shader, Shader::HostVertexShaderType host_vertex_shader_type,
-      u32 interpolator_mask, bool ps_param_gen_used) const;
+      u32 interpolator_mask, bool ps_param_gen_used, bool flat_interpolator_copies) const;
   SPIRVShaderTranslator::Modification GetCurrentPixelShaderModification(
       const Shader& shader, u32 interpolator_mask, u32 param_gen_pos,
-      xenos::reg::RB_DEPTHCONTROL normalized_depth_control) const;
+      xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool interpolators_flat) const;
 
   bool TranslateShaders(VulkanShader::VulkanTranslation* vertex_shader,
                         VulkanShader::VulkanTranslation* pixel_shader);
+  /**
+   * rasterizer_discard_out: the pipeline discards the primitives before rasterization.
+   * transfer_skipped: a render target transfer of the draw was skipped, which creates the pipeline
+   * before returning.
+   */
   bool ConfigurePipeline(
       VulkanShader::VulkanTranslation* vertex_shader, VulkanShader::VulkanTranslation* pixel_shader,
       const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
       xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
       VulkanRenderTargetCache::RenderPassKey render_pass_key, VkPipeline& pipeline_out,
-      const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out = nullptr);
+      const IPipelineLayoutProvider*& pipeline_layout_out, bool transfer_skipped,
+      void** pipeline_handle_out = nullptr, bool* rasterizer_discard_out = nullptr);
   /** Waits until the creation threads have created every queued pipeline. */
   void AwaitPipelineCreation();
   void GetPipelineAndLayoutByHandle(void* handle, VkPipeline& pipeline_out,
@@ -116,14 +131,6 @@ class VulkanPipelineCache {
 
     static constexpr u32 kVersion = 0x20261017;
   });
-
-  // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
-  enum class PipelineGeometryShader : u32 {
-    kNone,
-    kPointList,
-    kRectangleList,
-    kQuadList,
-  };
 
   // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
   enum class PipelinePrimitiveTopology : u32 {
@@ -189,12 +196,17 @@ class VulkanPipelineCache {
     xenos::StencilOp stencil_back_depth_fail_op : 3;
     xenos::CompareFunction stencil_back_compare_op : 3;
     u32 sample_rate_shading : 1;
-    u32 padding : 19;
+    /**
+     * Flat interpolators take the last vertex of each primitive, from the geometry shader or
+     * VK_EXT_provoking_vertex.
+     */
+    u32 provoking_vertex_last : 1;
+    u32 padding : 18;
 
     /** Filled only for the attachments present in the render pass object. */
     PipelineRenderTarget render_targets[xenos::kMaxColorRenderTargets];
 
-    static constexpr u32 kVersion = 0x20261208;
+    static constexpr u32 kVersion = 0x20261214;
     PipelineDescription() {
       Reset();
     }
@@ -227,13 +239,16 @@ class VulkanPipelineCache {
     /** Owned by VulkanCommandProcessor, which must keep it alive while the cache is active. */
     std::atomic<const IPipelineLayoutProvider*> pipeline_layout{nullptr};
     std::atomic<bool> is_placeholder{false};
+    /** Set when creation failed, so draws stop retrying it. */
+    PipelineCreationFailure failure;
     Pipeline() = default;
     Pipeline(const IPipelineLayoutProvider* pipeline_layout_provider)
         : pipeline_layout(pipeline_layout_provider) {}
     Pipeline(const Pipeline& other)
         : pipeline(other.pipeline.load(std::memory_order_acquire)),
           pipeline_layout(other.pipeline_layout.load(std::memory_order_acquire)),
-          is_placeholder(other.is_placeholder.load(std::memory_order_acquire)) {}
+          is_placeholder(other.is_placeholder.load(std::memory_order_acquire)),
+          failure(other.failure) {}
     Pipeline& operator=(const Pipeline& other) {
       if (this == &other) {
         return *this;
@@ -243,6 +258,7 @@ class VulkanPipelineCache {
                             std::memory_order_release);
       is_placeholder.store(other.is_placeholder.load(std::memory_order_acquire),
                            std::memory_order_release);
+      failure = other.failure;
       return *this;
     }
   };
@@ -282,27 +298,6 @@ class VulkanPipelineCache {
     }
   };
 
-  union GeometryShaderKey {
-    u32 key;
-    struct {
-      PipelineGeometryShader type : 2;
-      u32 interpolator_count : 5;
-      u32 user_clip_plane_count : 3;
-      u32 user_clip_plane_cull : 1;
-      u32 has_vertex_kill_and : 1;
-      u32 has_point_size : 1;
-      u32 has_point_coordinates : 1;
-      /** PA_CL_CLIP_CNTL::ps_ucp_mode for point primitives. */
-      u32 point_ps_ucp_mode : 2;
-    };
-
-    GeometryShaderKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
-
-    using Hasher = rex::KeyHasher<GeometryShaderKey>;
-    bool operator==(const GeometryShaderKey& other_key) const { return key == other_key.key; }
-    bool operator!=(const GeometryShaderKey& other_key) const { return !(*this == other_key); }
-  };
-
   VulkanShader* LoadShader(xenos::ShaderType shader_type, const u32* host_address, u32 dword_count,
                            u64 data_hash);
 
@@ -325,14 +320,14 @@ class VulkanPipelineCache {
       PipelineDescription& description_out) const;
 
   bool IsPipelineSupported(const PipelineDescription& description) const;
-
+  static bool IsGeometryShaderUsed(const PipelineDescription& description) {
+    return description.geometry_shader != PipelineGeometryShader::kNone;
+  }
   static bool GetGeometryShaderKey(PipelineGeometryShader geometry_shader_type,
+                                   bool provoking_vertex_last,
                                    SPIRVShaderTranslator::Modification vertex_shader_modification,
                                    SPIRVShaderTranslator::Modification pixel_shader_modification,
                                    GeometryShaderKey& key_out);
-  static u32 GetTessellationPatchControlPointCount(
-      Shader::HostVertexShaderType host_vertex_shader_type,
-      xenos::TessellationMode tessellation_mode);
   VkShaderModule GetTessellationVertexShader(bool adaptive);
   VkShaderModule GetTessellationControlShader(Shader::HostVertexShaderType host_vertex_shader_type,
                                               xenos::TessellationMode tessellation_mode);
@@ -355,6 +350,9 @@ class VulkanPipelineCache {
   const xenos::RegisterFile& register_file_;
   VulkanRenderTargetCache& render_target_cache_;
   VkShaderStageFlags guest_shader_vertex_stages_;
+  bool scaled_texture_offsets_;
+  MathAccuracy vertex_math_;
+  MathAccuracy texture_fetch_;
 
   string::StringBuffer ucode_disasm_buffer_;
   std::unique_ptr<SPIRVShaderTranslator> shader_translator_;

@@ -15,7 +15,9 @@
 #include <cstdint>
 #include <cmath>
 #include <cstring>
+#include <format>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -34,19 +36,17 @@
 #include <rex/utility.h>
 #endif
 
-#include "gpu/xenos/host/present_policy.h"
-#ifdef REXGLUE_ENABLE_PERF_COUNTERS
 #include <rex/platform/perf.h>
-#endif
+#include "gpu/xenos/host/present_policy.h"
 
 namespace rex {
 namespace gpu {
 namespace vulkan {
 
 namespace shaders {
-#include "../shaders/vulkan_spirv/guest_output_bilinear_dither_ps.h"
-#include "../shaders/vulkan_spirv/guest_output_bilinear_ps.h"
-#include "../shaders/vulkan_spirv/guest_output_triangle_strip_rect_vs.h"
+#include "gpu/xenos/host/shaders/vulkan_spirv/guest_output_bilinear_dither_ps.h"
+#include "gpu/xenos/host/shaders/vulkan_spirv/guest_output_bilinear_ps.h"
+#include "gpu/xenos/host/shaders/vulkan_spirv/guest_output_triangle_strip_rect_vs.h"
 }  // namespace shaders
 
 VulkanPresenter::PaintContext::Submission::~Submission() {
@@ -106,6 +106,9 @@ bool VulkanPresenter::PaintContext::Submission::Initialize() {
 
 VulkanPresenter::~VulkanPresenter() {
   paint_context_.DestroySwapchainAndVulkanSurface();
+#ifdef REXGLUE_ENABLE_PROFILING
+  profile_zones_.Shutdown();
+#endif
 
   ui_submission_tracker_.Shutdown();
   guest_output_image_refresher_submission_tracker_.Shutdown();
@@ -163,6 +166,11 @@ gpu::Surface::TypeFlags VulkanPresenter::GetSurfaceTypesSupportedByInstance(
 #if REX_PLATFORM_MAC
   if (instance_extensions.ext_EXT_metal_surface) {
     type_flags |= gpu::Surface::kTypeFlagCAMetalLayer;
+  }
+#endif
+#if REX_PLATFORM_ANDROID
+  if (instance_extensions.ext_KHR_android_surface) {
+    type_flags |= gpu::Surface::kTypeFlagAndroidNativeWindow;
   }
 #endif
   return type_flags;
@@ -335,6 +343,18 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
         surface_create_info.flags = 0;
         surface_create_info.pLayer = metal_surface.GetLayer();
         vulkan_surface_create_result = ifn.vkCreateMetalSurfaceEXT(
+            instance, &surface_create_info, nullptr, &paint_context_.vulkan_surface);
+      } break;
+#endif
+#if REX_PLATFORM_ANDROID
+      case gpu::Surface::kTypeIndexAndroidNativeWindow: {
+        auto& android_surface = static_cast<const gpu::NativeSurface&>(new_surface);
+        VkAndroidSurfaceCreateInfoKHR surface_create_info;
+        surface_create_info.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
+        surface_create_info.pNext = nullptr;
+        surface_create_info.flags = 0;
+        surface_create_info.window = static_cast<ANativeWindow*>(android_surface.GetHWND());
+        vulkan_surface_create_result = ifn.vkCreateAndroidSurfaceKHR(
             instance, &surface_create_info, nullptr, &paint_context_.vulkan_surface);
       } break;
 #endif
@@ -754,6 +774,24 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
     // FIFO is required everywhere, so assume it alone on error.
     present_modes.clear();
   }
+  std::string offered_formats;
+  for (const VkSurfaceFormatKHR& surface_format : surface_formats) {
+    offered_formats += std::format("{}{}/{}", offered_formats.empty() ? "" : " ",
+                                   static_cast<u32>(surface_format.format),
+                                   static_cast<u32>(surface_format.colorSpace));
+  }
+  std::string offered_present_modes;
+  for (const VkPresentModeKHR present_mode : present_modes) {
+    offered_present_modes += std::format("{}{}", offered_present_modes.empty() ? "" : " ",
+                                         static_cast<u32>(present_mode));
+  }
+  REXUI_INFO(
+      "VulkanPresenter: The surface offers the formats {} as format/color space, the presentation "
+      "modes {}, and the transforms {:#x} with the current transform {:#x}",
+      offered_formats.empty() ? "none" : offered_formats,
+      offered_present_modes.empty() ? "none" : offered_present_modes,
+      static_cast<u32>(surface_capabilities.supportedTransforms),
+      static_cast<u32>(surface_capabilities.currentTransform));
 
   VkSwapchainCreateInfoKHR swapchain_create_info;
   swapchain_create_info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
@@ -1017,6 +1055,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
     case VK_SUBOPTIMAL_KHR:
       break;
     case VK_ERROR_DEVICE_LOST:
+      vulkan_device_->LogFaultInfo();
       REXUI_FAIL(PaintResult::kGPULostResponsible,
                  "VulkanPresenter: Failed to acquire the swapchain image as the "
                  "device has been lost");
@@ -1032,6 +1071,15 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
       REXUI_FAIL(PaintResult::kNotPresented,
                  "VulkanPresenter: Failed to acquire the swapchain image");
   }
+
+#ifdef REXGLUE_ENABLE_PROFILING
+  static constexpr tracy::SourceLocationData kPresentationLocation = {
+      "Presentation", TracyFunction, TracyFile, static_cast<uint32_t>(TracyLine), 0};
+  profile_zones_.CompleteSubmissions(
+      paint_context_.submission_tracker.UpdateAndGetCompletedSubmission());
+  profile_zones_.BeginSubmission(draw_command_buffer, current_paint_submission_index, 2,
+                                 &kPresentationLocation);
+#endif
 
   // Nonzero extents are needed for the viewport width and the guest output rectangle.
   REX_ASSERT(paint_context_.swapchain_extent.width != 0);
@@ -1087,6 +1135,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
         paint_context_.swapchain_extent.height, max_framebuffer_extent.width,
         max_framebuffer_extent.height, guest_output_paint_config);
     if (guest_output_flow.has_effect) {
+      REX_PROFILE_GPU_SCOPE(profile_zones_, "Guest output");
       size_t guest_output_image_paint_ref_index = SIZE_MAX;
       size_t guest_output_image_paint_ref_new_index = SIZE_MAX;
       for (size_t i = 0; i < paint_context_.guest_output_image_paint_refs.size(); ++i) {
@@ -1320,6 +1369,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
   }
 
   if (execute_ui_drawers) {
+    REX_PROFILE_GPU_SCOPE(profile_zones_, "UI drawing");
     VulkanOverlayDrawContext ui_draw_context(
         *this, paint_context_.swapchain_extent.width, paint_context_.swapchain_extent.height,
         draw_command_buffer, ui_submission_tracker_.GetCurrentSubmission(),
@@ -1330,6 +1380,9 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
 
   dfn.vkCmdEndRenderPass(draw_command_buffer);
 
+#ifdef REXGLUE_ENABLE_PROFILING
+  profile_zones_.EndSubmission();
+#endif
   dfn.vkEndCommandBuffer(draw_command_buffer);
 
   VkPipelineStageFlags acquire_semaphore_wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -1380,7 +1433,13 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
       }
     }
     if (submit_result != VK_SUCCESS) {
+#ifdef REXGLUE_ENABLE_PROFILING
+      profile_zones_.Stop();
+#endif
       REXUI_ERROR("VulkanPresenter: Failed to submit command buffers");
+      if (submit_result == VK_ERROR_DEVICE_LOST) {
+        vulkan_device_->LogFaultInfo();
+      }
       fence_acquisition.SubmissionFailedOrDiscarded();
       ui_fence_acquisition.SubmissionFailedOrDiscarded();
       if (ui_setup_command_buffer_index != SIZE_MAX) {
@@ -1414,6 +1473,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
     case VK_SUBOPTIMAL_KHR:
       return PaintResult::kPresentedSuboptimal;
     case VK_ERROR_DEVICE_LOST:
+      vulkan_device_->LogFaultInfo();
       REXUI_FAIL(PaintResult::kGPULostResponsible,
                  "VulkanPresenter: Failed to present the swapchain image as the "
                  "device has been lost");
@@ -1598,6 +1658,10 @@ bool VulkanPresenter::InitializeSurfaceIndependent() {
                "VulkanPresenter: Failed to allocate the guest output painting "
                "descriptor sets");
   }
+
+#ifdef REXGLUE_ENABLE_PROFILING
+  profile_zones_.Initialize("Presentation", vulkan_device_);
+#endif
 
   return InitializeCommonSurfaceIndependent();
 }

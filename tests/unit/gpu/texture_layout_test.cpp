@@ -10,6 +10,10 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
+#include <array>
+#include <utility>
+
 #include <rex/types.h>
 #include <rex/xenos/texture.h>
 #include <rex/xenos/fetch.h>
@@ -46,4 +50,131 @@ REX_TEST_CASE("The 3D lower bound moves to the next tile at the tile depth", "[g
   constexpr rex::u32 kBankSwizzleBytes = 0x880;
   CHECK(first == 0);
   CHECK(next == kSlabBytes + kBankSwizzleBytes);
+}
+
+namespace {
+
+// 2D tiled fetch, D3D packs level 0 when the shorter side is 16 or less.
+rex::xenos::TextureFetch MakePackedFetch(rex::u32 width, rex::u32 height, rex::u32 base_page,
+                                         rex::u32 mip_page, bool packed_mips) {
+  rex::xenos::TextureFetch fetch = {};
+  fetch.dimension = rex::xenos::DataDimension::k2DOrStacked;
+  fetch.format = rex::xenos::TextureFormat::k_8_8_8_8;
+  fetch.tiled = 1;
+  fetch.pitch = (width + 31) >> 5;
+  fetch.size_2d.width = width - 1;
+  fetch.size_2d.height = height - 1;
+  fetch.base_address = base_page;
+  fetch.mip_address = mip_page;
+  fetch.packed_mips = packed_mips ? 1 : 0;
+  fetch.mip_min_level = 0;
+  fetch.mip_max_level = 15;
+  return fetch;
+}
+
+struct FetchSubresources {
+  rex::u32 base_page;
+  rex::u32 mip_page;
+  rex::u32 mip_min_level;
+  rex::u32 mip_max_level;
+};
+
+FetchSubresources GetFetchSubresources(const rex::xenos::TextureFetch& fetch) {
+  FetchSubresources result;
+  rex::xenos::GetSubresourcesFromFetchConstant(fetch, nullptr, nullptr, nullptr, &result.base_page,
+                                               &result.mip_page, &result.mip_min_level,
+                                               &result.mip_max_level);
+  return result;
+}
+
+}  // namespace
+
+REX_TEST_CASE("A packed level 0 takes its mips from the base address without a mip address",
+              "[gpu]") {
+  const FetchSubresources sub = GetFetchSubresources(MakePackedFetch(16, 16, 0x10, 0, true));
+  CHECK(sub.base_page == 0x10);
+  CHECK(sub.mip_page == 0x10);
+  CHECK(sub.mip_min_level == 0);
+  CHECK(sub.mip_max_level == 4);
+}
+
+REX_TEST_CASE("A packed level 0 takes its mips from the base address over a mip address", "[gpu]") {
+  const FetchSubresources sub = GetFetchSubresources(MakePackedFetch(32, 8, 0x10, 0x20, true));
+  CHECK(sub.base_page == 0x10);
+  CHECK(sub.mip_page == 0x10);
+  CHECK(sub.mip_max_level == 5);
+}
+
+REX_TEST_CASE("The tail of a packed level 0 has the pitch and layer stride of the base", "[gpu]") {
+  using rex::xenos::DataDimension;
+  using rex::xenos::TextureFormat;
+  // A 64 texel pitch, wider than the 32 texel pitch of a 16 texel wide mip.
+  for (bool tiled : {true, false}) {
+    CAPTURE(tiled);
+    const rex::xenos::GuestTextureLayout layout = rex::xenos::GetGuestTextureLayout(
+        DataDimension::k2DOrStacked, 2, 16, 72, 2, tiled, TextureFormat::k_8_8_8_8, true, true, 4);
+    REQUIRE(layout.packed_level == 0);
+    CHECK(layout.base.row_pitch_bytes == 64 * 4);
+    CHECK(layout.mips[0].row_pitch_bytes == layout.base.row_pitch_bytes);
+    // 72 rows padded to 96, not to the power of two 128.
+    CHECK(layout.base.z_layer_stride_block_rows == 96);
+    CHECK(layout.mips[0].z_layer_stride_block_rows == layout.base.z_layer_stride_block_rows);
+    CHECK(layout.mips[0].array_layer_stride_bytes == layout.base.array_layer_stride_bytes);
+  }
+  // A fetch from level 1 up reads the tail at the base address with the same strides.
+  const rex::xenos::GuestTextureLayout no_base = rex::xenos::GetGuestTextureLayout(
+      DataDimension::k2DOrStacked, 2, 16, 72, 2, true, TextureFormat::k_8_8_8_8, true, false, 4);
+  CHECK(no_base.mips[0].row_pitch_bytes == 64 * 4);
+  CHECK(no_base.mips[0].z_layer_stride_block_rows == 96);
+}
+
+REX_TEST_CASE("Mips of a texture without a packed level 0 stay at the mip address", "[gpu]") {
+  const FetchSubresources packed_later =
+      GetFetchSubresources(MakePackedFetch(64, 64, 0x10, 0x20, true));
+  CHECK(packed_later.mip_page == 0x20);
+  const FetchSubresources unpacked = GetFetchSubresources(MakePackedFetch(16, 16, 0x10, 0, false));
+  CHECK(unpacked.mip_page == 0);
+  CHECK(unpacked.mip_max_level == 0);
+  const FetchSubresources no_base = GetFetchSubresources(MakePackedFetch(16, 16, 0, 0x20, true));
+  CHECK(no_base.base_page == 0);
+  CHECK(no_base.mip_page == 0x20);
+}
+
+REX_TEST_CASE("The tail levels of a 2x1 texture go along X", "[gpu]") {
+  using rex::xenos::TextureFormat;
+  rex::u32 x = 0;
+  rex::u32 y = 0;
+  rex::u32 z = 0;
+  REQUIRE(rex::xenos::GetPackedMipOffset(2, 1, 1, TextureFormat::k_8_8_8_8, 0, x, y, z));
+  CHECK(x == 16);
+  CHECK(y == 0);
+  REQUIRE(rex::xenos::GetPackedMipOffset(2, 1, 1, TextureFormat::k_8_8_8_8, 1, x, y, z));
+  CHECK(x == 8);
+  CHECK(y == 0);
+  // Other wide textures, the one whose level 1 is 2x1 included, have it along Y.
+  REQUIRE(rex::xenos::GetPackedMipOffset(4, 1, 1, TextureFormat::k_8_8_8_8, 1, x, y, z));
+  CHECK(x == 0);
+  CHECK(y == 8);
+}
+
+REX_TEST_CASE("CopySwapBlock writes only the block in every endian mode", "[gpu]") {
+  using rex::xenos::Endian;
+  // Eight bytes of input, then guard bytes the copy must not change.
+  const std::array<rex::u8, 8> input = {0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77};
+  for (const auto& [endian, expected] :
+       {std::pair{Endian::kNone,
+                  std::array<rex::u8, 8>{0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77}},
+        std::pair{Endian::k8in16,
+                  std::array<rex::u8, 8>{0x11, 0x00, 0x33, 0x22, 0x55, 0x44, 0x77, 0x66}},
+        std::pair{Endian::k8in32,
+                  std::array<rex::u8, 8>{0x33, 0x22, 0x11, 0x00, 0x77, 0x66, 0x55, 0x44}},
+        std::pair{Endian::k16in32,
+                  std::array<rex::u8, 8>{0x22, 0x33, 0x00, 0x11, 0x66, 0x77, 0x44, 0x55}}}) {
+    CAPTURE(std::to_underlying(endian));
+    std::array<rex::u8, 32> output;
+    output.fill(0xCD);
+    rex::xenos::CopySwapBlock(endian, output.data(), input.data(), input.size());
+    CHECK(std::equal(expected.begin(), expected.end(), output.begin()));
+    CHECK(std::all_of(output.begin() + 8, output.end(), [](rex::u8 byte) { return byte == 0xCD; }));
+  }
 }

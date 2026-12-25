@@ -53,6 +53,22 @@ constexpr size_t kModuleNameSize = 96;
 
 std::array<bool, kReporterSignals.size()> g_owned{};
 
+#if REX_PLATFORM_ANDROID
+// Bionic installs the system crash dumper for these signals in every process. The reporter writes
+// its report first and then hands the signal to the saved action, which writes the tombstone.
+std::array<struct sigaction, kReporterSignals.size()> g_system_actions{};
+std::array<bool, kReporterSignals.size()> g_has_system_action{};
+
+const struct sigaction* FindSystemAction(int signal_number) {
+  for (size_t i = 0; i < kReporterSignals.size(); ++i) {
+    if (kReporterSignals[i] == signal_number && g_has_system_action[i]) {
+      return &g_system_actions[i];
+    }
+  }
+  return nullptr;
+}
+#endif
+
 struct MappedModule {
   u64 start = 0;
   u64 end = 0;
@@ -230,6 +246,11 @@ u64 SignalPC(void* signal_context) {
   struct sigaction default_action{};
   default_action.sa_handler = SIG_DFL;
   sigemptyset(&default_action.sa_mask);
+#if REX_PLATFORM_ANDROID
+  if (const struct sigaction* system_action = FindSystemAction(signal_number)) {
+    default_action = *system_action;
+  }
+#endif
   sigaction(signal_number, &default_action, nullptr);
   sigset_t unblock;
   sigemptyset(&unblock);
@@ -372,7 +393,12 @@ void LogBacktrace() {
       return Err(ErrorCategory::kPlatform, "signal action could not be read");
     }
     if (current.sa_handler != SIG_DFL) {
+#if REX_PLATFORM_ANDROID
+      g_system_actions[i] = current;
+      g_has_system_action[i] = true;
+#else
       continue;
+#endif
     }
     struct sigaction action{};
     action.sa_sigaction = ReporterSignalHandler;
@@ -397,9 +423,17 @@ void UninstallPlatform() {
       struct sigaction default_action{};
       default_action.sa_handler = SIG_DFL;
       sigemptyset(&default_action.sa_mask);
+#if REX_PLATFORM_ANDROID
+      if (g_has_system_action[i]) {
+        default_action = g_system_actions[i];
+      }
+#endif
       sigaction(kReporterSignals[i], &default_action, nullptr);
     }
     g_owned[i] = false;
+#if REX_PLATFORM_ANDROID
+    g_has_system_action[i] = false;
+#endif
   }
 }
 

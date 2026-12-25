@@ -25,8 +25,8 @@
 namespace rex::gpu::d3d12 {
 
 namespace shaders {
-#include "../shaders/bytecode/d3d12_5_1/immediate_ps.h"
-#include "../shaders/bytecode/d3d12_5_1/immediate_vs.h"
+#include "gpu/xenos/host/shaders/bytecode/d3d12_5_1/immediate_ps.h"
+#include "gpu/xenos/host/shaders/bytecode/d3d12_5_1/immediate_vs.h"
 }  // namespace shaders
 
 D3D12ImmediateDrawer::D3D12OverlayTexture::D3D12OverlayTexture(

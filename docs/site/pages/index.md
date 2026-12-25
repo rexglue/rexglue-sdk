@@ -5,7 +5,7 @@ ReXGlue is an experimental toolset for studying Xbox 360 software and hardware. 
 !!! note "Purpose"
     ReXGlue is for education and research. It is not a tool for porting, cloning or redistributing existing games. The SDK contains no game code or data. Use it only with executables you have the right to use.
 
-The SDK has build presets for Windows, Linux and macOS, each for x86-64 and ARM64. Graphics run on Direct3D 12 (Windows) or Vulkan.
+The SDK has build presets for Windows, Linux and macOS, each for x86-64 and ARM64, and one for Android on ARM64 (see [Android](android.md)). Graphics run on Direct3D 12 (Windows) or Vulkan.
 
 The diagram shows the two stages, the build and the run. The [Glossary](reference/glossary.md) explains guest, host, title and the other SDK terms.
 
@@ -54,7 +54,7 @@ The program links the SDK through the `rex::sdk` CMake target. These are the lin
 
 - `rexbase` provides settings, logging and the host platform code (threads, files, timers, sockets and dynamic libraries). It holds `rex::Init`, which loads the system libraries and the driver modules at startup.
 - `rexppc` provides `PPCContext`, the guest register state that every recompiled function receives, and the routing of hardware register accesses.
-- `rexxenos` holds the register, format and texture layout definitions of the Xenos GPU. It is a static library.
+- `rexxenos` holds the register, format and texture layout definitions of the Xenos GPU, and the shader front end that parses, analyzes and disassembles microcode. It is a static library.
 - `rexkernel` provides the exports of `xboxkrnl`, the kernel of the console. It holds guest memory, the 32 bit address space of the console mapped into the host process, and `TitleRuntime`, which loads and runs the game.
 - `rexxam` provides the exports of XAM, the part of the console's system software for profiles, UI and input.
 - `rexxbdm` provides the exports of XBDM, the console's debug monitor.

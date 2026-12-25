@@ -27,6 +27,7 @@
 #include <rex/assert.h>
 #include <rex/chrono.h>
 #include <rex/logging/log_category.h>
+#include <rex/logging/logger.h>
 #include <rex/gpu/graphics_driver.h>
 #include <rex/gpu/graphics_system.h>
 #include <rex/path_settings.h>
@@ -75,6 +76,10 @@ Result<void> XenosGraphicsDriverBase::Initialize(IDriverContext& context) {
 }
 
 Result<void> XenosGraphicsDriverBase::SetSurface(const NativeWindow& window) {
+  if (presentation_) {
+    presentation_->SetWindow(window);
+    return Ok();
+  }
   CreateProvider(true);
   if (!provider_) {
     return Err(ErrorCategory::kRuntime, "Unable to create graphics provider");
@@ -289,6 +294,7 @@ void XenosGraphicsDriverBase::NotifySwap() {
     std::lock_guard lock(frame_mutex_);
     ++swap_count_;
   }
+  log::AdvanceFrameNumber();
   frame_signal_.notify_all();
 }
 
@@ -299,10 +305,6 @@ void XenosGraphicsDriverBase::DispatchInterruptCallback(u32 source, u32 cpu) {
 }
 
 void XenosGraphicsDriverBase::MarkVblank() {
-  if (command_processor_) {
-    command_processor_->IncrementCounter();
-  }
-
   DispatchInterruptCallback(0, 2);
 }
 

@@ -42,14 +42,31 @@ struct SPIRVTranslateOptions {
   std::optional<rex::gpu::SPIRVShaderTranslator::Features> features;
   /** Changes the chosen modification when set. */
   std::function<void(rex::gpu::SPIRVShaderTranslator::Modification&)> edit_modification;
+  /** Draw resolution scale on both axes. */
+  rex::u32 draw_resolution_scale = 1;
+  /** Texture offsets and getWeights in host texels for resolution scaled textures. */
+  bool scaled_texture_offsets = true;
+  /** The console's results by default, which the tests expect. */
+  rex::gpu::MathAccuracy vertex_math = rex::gpu::MathAccuracy::kExact;
+  rex::gpu::MathAccuracy texture_fetch = rex::gpu::MathAccuracy::kExact;
 };
+
+/** Selects the math of the options, for a test that builds its translator. */
+inline void SetMathAccuracy(rex::gpu::SPIRVShaderTranslator& translator,
+                            const SPIRVTranslateOptions& options = {}) {
+  translator.SetVertexMath(options.vertex_math);
+  translator.SetTextureFetch(options.texture_fetch);
+}
 
 /** A translator, an analyzed shader and its translation, built once and translated many times. */
 class PreparedSPIRV {
  public:
   explicit PreparedSPIRV(std::span<const rex::u32> ucode, const SPIRVTranslateOptions& options = {})
-      : translator_(MakeFeatures(options), !options.fsi, !options.fsi, options.fsi),
+      : translator_(MakeFeatures(options), !options.fsi, !options.fsi, options.fsi,
+                    options.draw_resolution_scale, options.draw_resolution_scale),
         shader_(options.type, 1, ucode.data(), ucode.size(), std::endian::native) {
+    translator_.SetScaledTextureOffsets(options.scaled_texture_offsets);
+    SetMathAccuracy(translator_, options);
     rex::string::StringBuffer disassembly;
     shader_.AnalyzeUcode(disassembly, "");
     const rex::u32 register_count = shader_.GetDynamicAddressableRegisterCount(2);
@@ -79,8 +96,12 @@ class PreparedSPIRV {
   /** Builds a translator with the options of a PreparedSPIRV. */
   static std::unique_ptr<rex::gpu::SPIRVShaderTranslator> MakeTranslator(
       const SPIRVTranslateOptions& options) {
-    return std::make_unique<rex::gpu::SPIRVShaderTranslator>(MakeFeatures(options), !options.fsi,
-                                                             !options.fsi, options.fsi);
+    auto translator = std::make_unique<rex::gpu::SPIRVShaderTranslator>(
+        MakeFeatures(options), !options.fsi, !options.fsi, options.fsi,
+        options.draw_resolution_scale, options.draw_resolution_scale);
+    translator->SetScaledTextureOffsets(options.scaled_texture_offsets);
+    SetMathAccuracy(*translator, options);
+    return translator;
   }
 
   /** Returns the words of the last translation. */
@@ -94,6 +115,8 @@ class PreparedSPIRV {
   size_t WordCount() const { return translation_->GetTranslatedBinary().size() / sizeof(rex::u32); }
 
   const rex::gpu::Shader::Translation& GetTranslation() const { return *translation_; }
+
+  const rex::gpu::SPIRVShader& GetShader() const { return shader_; }
 
  private:
   static rex::gpu::SPIRVShaderTranslator::Features MakeFeatures(

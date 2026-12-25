@@ -70,9 +70,11 @@ markdown_extensions:
 nav:
   - Introduction: index.md
   - Getting Started: getting-started.md
+  - Android: android.md
   - Contributing:
       - Contributing: contributing.md
       - Running the Benchmarks: running-benchmarks.md
+      - Profiling with Tracy: profiling-with-tracy.md
   - Code Generation:
       - Codegen Pipeline: codegen/codegen-pipeline.md
       - Generated Code: codegen/generated-code.md
@@ -99,6 +101,8 @@ nav:
       - Writing a Driver: devices/driver-context.md
   - Reference:
       - Command Line: reference/cli.md
+      - Shader Binding Layout: reference/shader-layout.md
+      - Host Textures: reference/host-textures.md
       - Project Manifest: reference/manifest.md
       - CMake: reference/cmake.md
       - Settings Reference: reference/cvars.md

@@ -437,3 +437,28 @@ REX_TEST_CASE("XAM: the logon title and age group return what an offline console
     CHECK(c.Load32(age_group) == 0xFFFFFFFFu);
   });
 }
+
+REX_TEST_CASE("XAM: XLIVEBASE XUserMuteListQuery clears pfOnMuteList and out_result",
+              "[kernel][xam]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kAppXLiveBase = 0xFC;
+    constexpr u32 kMsgUserMuteListQuery = 0x0005800E;
+
+    const u32 req = c.Alloc(20);
+    const u32 pf_on_mute_list = c.Alloc(4);
+    c.Store32(req + 0, 2);
+    c.Store32(req + 4, 0);
+    c.Store64(req + 8, 0x0009000012345678ULL);
+    c.Store32(req + 16, 0xDEADBEEFu);
+    c.Store32(pf_on_mute_list, 0xCAFEBABEu);
+
+    CHECK(c.XAM("XMsgInProcessCall", {kAppXLiveBase, kMsgUserMuteListQuery, req,
+                                      pf_on_mute_list}) == rex::kernel::X_E_SUCCESS);
+    CHECK(c.Load32(pf_on_mute_list) == 0);
+    CHECK(c.Load32(req + 16) == 0);
+    CHECK(c.Load32(req + 0) == 2);
+    CHECK(c.Load32(req + 8) == 0x00090000u);
+    CHECK(c.Load32(req + 12) == 0x12345678u);
+  });
+}

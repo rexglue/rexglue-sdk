@@ -14,12 +14,16 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <string_view>
 #include <vector>
 
 #include <rex/assert.h>
 #include <rex/math.h>
 #include "gpu/xenos/host/vulkan/api.h"
 #include "gpu/xenos/host/deferred_stream.h"
+#ifdef REXGLUE_ENABLE_PROFILING
+#include "gpu/xenos/host/profile_zone_recorder.h"
+#endif
 
 namespace rex::gpu::vulkan {
 
@@ -32,6 +36,15 @@ class DeferredCommandBuffer {
 
   void Reset();
   void Execute(VkCommandBuffer command_buffer);
+
+  /** Debug utils labels, which Execute drops when the instance lacks VK_EXT_debug_utils. */
+  void CmdVkBeginDebugUtilsLabel(std::string_view label) {
+    WriteDebugUtilsLabel(Command::kVkBeginDebugUtilsLabel, label);
+  }
+  void CmdVkEndDebugUtilsLabel() { WriteCommand(Command::kVkEndDebugUtilsLabel, 0); }
+  void CmdVkInsertDebugUtilsLabel(std::string_view label) {
+    WriteDebugUtilsLabel(Command::kVkInsertDebugUtilsLabel, label);
+  }
 
   // render_pass_begin->pNext must be null.
   void CmdVkBeginRenderPass(const VkRenderPassBeginInfo* render_pass_begin,
@@ -312,6 +325,20 @@ class DeferredCommandBuffer {
     args.depth_bias_slope_factor = depth_bias_slope_factor;
   }
 
+  /** VK_EXT_depth_bias_control, needs vkCmdSetDepthBias2EXT. */
+  void CmdVkSetDepthBias2EXT(f32 depth_bias_constant_factor, f32 depth_bias_clamp,
+                             f32 depth_bias_slope_factor,
+                             VkDepthBiasRepresentationEXT depth_bias_representation,
+                             bool depth_bias_exact) {
+    auto& args = *reinterpret_cast<ArgsVkSetDepthBias2EXT*>(
+        WriteCommand(Command::kVkSetDepthBias2EXT, sizeof(ArgsVkSetDepthBias2EXT)));
+    args.depth_bias_constant_factor = depth_bias_constant_factor;
+    args.depth_bias_clamp = depth_bias_clamp;
+    args.depth_bias_slope_factor = depth_bias_slope_factor;
+    args.depth_bias_representation = depth_bias_representation;
+    args.depth_bias_exact = depth_bias_exact ? VK_TRUE : VK_FALSE;
+  }
+
   void CmdVkSetScissor(u32 first_scissor, u32 scissor_count, const VkRect2D* scissors) {
     const size_t header_size = rex::RoundUpPow2(sizeof(ArgsVkSetScissor), alignof(VkRect2D));
     u8* args_ptr = reinterpret_cast<u8*>(
@@ -353,6 +380,11 @@ class DeferredCommandBuffer {
     std::memcpy(args_ptr + header_size, viewports, sizeof(VkViewport) * viewport_count);
   }
 
+#ifdef REXGLUE_ENABLE_PROFILING
+  /** Returns the profiler zones of the recorded commands. */
+  auto& GetProfileZones() { return profile_zones_; }
+#endif
+
  private:
   enum class Command : u8 {
     kVkBeginRenderPass,
@@ -378,16 +410,41 @@ class DeferredCommandBuffer {
     kVkResetQueryPool,
     kVkSetBlendConstants,
     kVkSetDepthBias,
+    kVkSetDepthBias2EXT,
     kVkSetScissor,
     kVkSetStencilCompareMask,
     kVkSetStencilReference,
     kVkSetStencilWriteMask,
     kVkSetViewport,
+    kVkBeginDebugUtilsLabel,
+    kVkEndDebugUtilsLabel,
+    kVkInsertDebugUtilsLabel,
+#ifdef REXGLUE_ENABLE_PROFILING
+    kBeginProfileZone,
+    kEndProfileZone,
+#endif
   };
+
+  /** A label's length, followed by its characters and a terminating zero. */
+  struct ArgsDebugUtilsLabel {
+    u32 length;
+  };
+
+  void WriteDebugUtilsLabel(Command command, std::string_view label) {
+    u8* args_ptr = reinterpret_cast<u8*>(
+        WriteCommand(command, sizeof(ArgsDebugUtilsLabel) + label.size() + 1));
+    reinterpret_cast<ArgsDebugUtilsLabel*>(args_ptr)->length = static_cast<u32>(label.size());
+    std::memcpy(args_ptr + sizeof(ArgsDebugUtilsLabel), label.data(), label.size());
+    args_ptr[sizeof(ArgsDebugUtilsLabel) + label.size()] = 0;
+  }
 
   using Stream = gpu::DeferredStream<Command>;
   using CommandHeader = Stream::Header;
   static constexpr size_t kCommandHeaderSizeElements = Stream::kHeaderSizeElements;
+#ifdef REXGLUE_ENABLE_PROFILING
+  using ProfileZones =
+      gpu::ProfileZoneRecorder<Command, Command::kBeginProfileZone, Command::kEndProfileZone>;
+#endif
 
   struct ArgsVkBeginRenderPass {
     VkRenderPass render_pass;
@@ -553,6 +610,14 @@ class DeferredCommandBuffer {
     f32 depth_bias_slope_factor;
   };
 
+  struct ArgsVkSetDepthBias2EXT {
+    f32 depth_bias_constant_factor;
+    f32 depth_bias_clamp;
+    f32 depth_bias_slope_factor;
+    VkDepthBiasRepresentationEXT depth_bias_representation;
+    VkBool32 depth_bias_exact;
+  };
+
   struct ArgsVkSetScissor {
     u32 first_scissor;
     u32 scissor_count;
@@ -578,6 +643,9 @@ class DeferredCommandBuffer {
 
   /** uintmax_t elements give uint64_t and pointer alignment to all structures. */
   Stream command_stream_;
+#ifdef REXGLUE_ENABLE_PROFILING
+  ProfileZones profile_zones_{command_stream_};
+#endif
 };
 
 }  // namespace rex::gpu::vulkan

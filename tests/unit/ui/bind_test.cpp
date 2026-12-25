@@ -173,3 +173,18 @@ REX_TEST_CASE("overlay hotkey is ui.bind.name and the old bind name reaches it",
     CHECK(h.fired == 1);
   });
 }
+
+REX_TEST_CASE("generic modifier binds match left or right while side-specific binds stay distinct",
+              "[ui][bind]") {
+  RunHarness([](Harness& h) {
+    h.table.Register("generic_shift", {VirtualKey::kShift}, "Generic shift", [&h] { ++h.fired; });
+    CHECK(h.table.Process(Down(VirtualKey::kLShift, KeyModifiers::kShift)));
+    CHECK(h.table.Process(Down(VirtualKey::kRShift, KeyModifiers::kShift)));
+    CHECK(h.fired == 2);
+
+    REQUIRE(REX_SETTINGS().SetText("ui.bind.generic_shift", "RShift"));
+    CHECK_FALSE(h.table.Process(Down(VirtualKey::kLShift, KeyModifiers::kShift)));
+    CHECK(h.table.Process(Down(VirtualKey::kRShift, KeyModifiers::kShift)));
+    CHECK(h.fired == 3);
+  });
+}

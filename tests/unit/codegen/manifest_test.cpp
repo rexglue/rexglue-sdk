@@ -403,3 +403,72 @@ REX_TEST_CASE(
         folder, "", std::format("[variant.{}.entrypoint]\nfile_path = \"a.xex\"\n", name)));
   }
 }
+
+REX_TEST_CASE("A manifest reads the shaders section", "[codegen][shaders]") {
+  rex::test::TempFolder folder;
+  const auto manifest = rex::codegen::ManifestConfig::Load(WriteProject(folder, R"([shaders]
+input = "assets"
+layout = "config/shader_layout.toml"
+include_directories = ["shaders", "more"]
+out_directory_path = "generated/shaders"
+targets = ["dxil", "spirv"]
+dxc_directory = "tools"
+)"));
+  if (!manifest || !manifest->shaders) {
+    FAIL("the manifest did not load with a shaders section");
+    return;
+  }
+  const rex::codegen::ShadersConfig& shaders = *manifest->shaders;
+  CHECK(shaders.input == "assets");
+  CHECK(shaders.layout == "config/shader_layout.toml");
+  CHECK(shaders.include_directories == std::vector<std::string>{"shaders", "more"});
+  CHECK(shaders.out_directory_path == "generated/shaders");
+  CHECK(shaders.targets == std::vector<std::string>{"dxil", "spirv"});
+  CHECK(shaders.dxc_directory == "tools");
+  // The section is not a key of the shared layer.
+  CHECK(manifest->shared.load_warnings.empty());
+  CHECK(manifest->entrypoint.recompiler.load_warnings.empty());
+}
+
+REX_TEST_CASE("A shaders section needs only the input and the output folder",
+              "[codegen][shaders]") {
+  rex::test::TempFolder folder;
+  const auto manifest = rex::codegen::ManifestConfig::Load(
+      WriteProject(folder, "[shaders]\ninput = \"assets\"\nout_directory_path = \"out\"\n"));
+  if (!manifest || !manifest->shaders) {
+    FAIL("the manifest did not load with a shaders section");
+    return;
+  }
+  const rex::codegen::ShadersConfig& shaders = *manifest->shaders;
+  CHECK(shaders.layout.empty());
+  CHECK(shaders.include_directories.empty());
+  CHECK(shaders.targets.empty());
+  CHECK(shaders.dxc_directory.empty());
+}
+
+REX_TEST_CASE("A manifest without a shaders section has none", "[codegen][shaders]") {
+  rex::test::TempFolder folder;
+  const auto manifest = rex::codegen::ManifestConfig::Load(WriteProject(folder, ""));
+  if (!manifest) {
+    FAIL("the manifest did not load");
+    return;
+  }
+  CHECK_FALSE(manifest->shaders.has_value());
+}
+
+REX_TEST_CASE("A shaders section with a key that is not known or a wrong type is refused",
+              "[codegen][shaders]") {
+  const char* const bad[] = {
+      "[shaders]\ninput = \"a\"\nout_directory_path = \"o\"\nlayuot = \"x\"\n",
+      "[shaders]\nout_directory_path = \"o\"\n",
+      "[shaders]\ninput = \"a\"\n",
+      "[shaders]\ninput = 1\nout_directory_path = \"o\"\n",
+      "[shaders]\ninput = \"a\"\nout_directory_path = \"o\"\ntargets = \"dxil\"\n",
+      "[shaders]\ninput = \"a\"\nout_directory_path = \"o\"\ninclude_directories = [1]\n",
+  };
+  for (const char* text : bad) {
+    INFO(text);
+    rex::test::TempFolder folder;
+    CHECK_FALSE(rex::codegen::ManifestConfig::Load(WriteProject(folder, text)).has_value());
+  }
+}

@@ -118,6 +118,7 @@ See [Settings Reference](../reference/cvars.md#log) for every `log` setting.
 - `log.debugger` writes to the debugger on Windows and has no effect elsewhere.
 - A `log.pattern` with a flag the logger does not support is refused with a warning, and the logger keeps the default pattern.
 - The log file is in `app.log_root`. Its name is `log.file_name`, or the app name when that is empty, followed by a run number, such as `mygame_007.log`. The run number is one higher than the highest number in the folder.
+- When the app name is empty too, the file has the name of the executable. In an Android app it has the package name.
 - An absolute `log.file_name` is the path of the file itself, with no run number.
 - A `log.file` value that is a path is an old form. See [log.file](../reference/cvars.md#logfile) for what the registry does with it.
 - When `log.folder_budget` is above 0, the logger removes the oldest runs of the same name until the files fit in that many bytes.

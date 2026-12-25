@@ -23,6 +23,7 @@
 #include <rex/types.h>
 #include "gpu/xenos/d3d12/shader.h"
 #include "gpu/xenos/d3d12/shared_memory.h"
+#include "gpu/xenos/d3d12/texture_host_formats.h"
 #include "gpu/xenos/pipeline/texture/cache.h"
 #include <rex/utility.h>
 #include <rex/xenos/texture.h>
@@ -46,11 +47,7 @@ class D3D12TextureCache final : public TextureCache {
                              D3D12CommandProcessor& command_processor,
                              bool bindless_resources_used);
 
-  struct TextureSRVKey {
-    TextureKey key;
-    u32 host_swizzle;
-    u8 swizzled_signs;
-  };
+  using TextureSRVKey = ActiveTextureBindingKey;
 
   union SamplerParameters {
     u32 value;
@@ -67,6 +64,8 @@ class D3D12TextureCache final : public TextureCache {
       /** mip_base_map limits fetching to mip_min_level, the maximum level is in the texture. */
       u32 mip_min_level : 4;
       u32 mip_base_map : 1;
+      /** Border W is 1, only set with a border clamp mode. */
+      u32 force_bc_w_to_max : 1;
     };
 
     SamplerParameters() : value(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(value)); }
@@ -100,8 +99,10 @@ class D3D12TextureCache final : public TextureCache {
    * before the drawing pipeline is bound.
    *
    * @param used_texture_mask Mask of the used texture fetch constants.
+   * @param forced_filtering_texture_mask Mask of the fetch constants that a texture fetch of a
+   *     used shader filters even where the constant has point filters.
    */
-  void RequestTextures(u32 used_texture_mask) override;
+  void RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask = 0) override;
 
   /**
    * Reports whether stored texture SRV keys match the current bindings and host shader binding
@@ -177,6 +178,8 @@ class D3D12TextureCache final : public TextureCache {
    */
   void CreateCurrentScaledResolveRangeUintPow2UAV(D3D12_CPU_DESCRIPTOR_HANDLE handle,
                                                   u32 element_size_bytes_pow2);
+  /** Like CreateCurrentScaledResolveRangeUintPow2SRV, but for a ByteAddressBuffer. */
+  void CreateCurrentScaledResolveRangeRawSRV(D3D12_CPU_DESCRIPTOR_HANDLE handle);
   void TransitionCurrentScaledResolveRange(D3D12_RESOURCE_STATES new_state);
   u64 GetCurrentScaledResolveRangeStart() const {
     return scaled_resolve_current_range_start_scaled_;
@@ -231,32 +234,7 @@ class D3D12TextureCache final : public TextureCache {
   void UpdateHostTextureBindings(u32 fetch_constant_mask) override;
 
  private:
-  struct HostFormat {
-    /** Typeless when the signedness or number representation differs. */
-    DXGI_FORMAT dxgi_format_resource;
-    DXGI_FORMAT dxgi_format_unsigned;
-    /** Used when the signed and decompressing shaders are not needed. */
-    LoadShaderIndex load_shader;
-    DXGI_FORMAT dxgi_format_signed;
-    /**
-     * Load shader for the signed version when it needs a different host bit representation.
-     * Otherwise load_shader is used.
-     */
-    LoadShaderIndex load_shader_signed;
-
-    // No integer DXGI formats here, as they are not filterable and only readable with Load.
-
-    /** True when the DXGI format consists of blocks, so copy regions must align to them. */
-    bool is_block_compressed;
-    /**
-     * Used for unaligned sizes, as Direct3D on PC cannot create such block compressed textures.
-     * Supports unsigned normalized formats only.
-     */
-    DXGI_FORMAT dxgi_format_uncompressed;
-    LoadShaderIndex load_shader_decompress;
-
-    u32 swizzle;
-  };
+  using HostFormat = D3D12TextureHostFormat;
 
   class D3D12Texture final : public Texture {
    public:
@@ -276,6 +254,11 @@ class D3D12TextureCache final : public TextureCache {
     };
 
     ID3D12Resource* GetOrCreate3DAs2DResource(D3D12_RESOURCE_STATES end_state);
+    /**
+     * Reloads the 3D as 2D wrapper if its guest memory changed since it was loaded. Loading may
+     * bind compute pipelines and leaves the wrapper a copy destination.
+     */
+    bool Reload3DAs2DIfOutdated();
 
     explicit D3D12Texture(D3D12TextureCache& texture_cache, const TextureKey& key,
                           ID3D12Resource* resource, D3D12_RESOURCE_STATES resource_state,
@@ -366,23 +349,28 @@ class D3D12TextureCache final : public TextureCache {
 
   bool Initialize();
 
-  /** Direct3D on PC only creates block compressed textures with 4x4 aligned dimensions. */
-  bool IsDecompressionNeeded(xenos::TextureFormat format, u32 width, u32 height) const;
-  DXGI_FORMAT GetDXGIResourceFormat(xenos::TextureFormat format, u32 width, u32 height) const {
-    const HostFormat& host_format = kHostFormats[static_cast<u32>(format)];
-    return IsDecompressionNeeded(format, width, height) ? host_format.dxgi_format_uncompressed
-                                                        : host_format.dxgi_format_resource;
-  }
-  DXGI_FORMAT GetDXGIResourceFormat(TextureKey key) const {
-    return GetDXGIResourceFormat(key.format, key.GetWidth(), key.GetHeight());
-  }
-  DXGI_FORMAT GetDXGIUnormFormat(xenos::TextureFormat format, u32 width, u32 height) const {
-    const HostFormat& host_format = kHostFormats[static_cast<u32>(format)];
-    return IsDecompressionNeeded(format, width, height) ? host_format.dxgi_format_uncompressed
-                                                        : host_format.dxgi_format_unsigned;
+  /**
+   * The format for a key. DXT, DXN and CTX1 textures are decompressed unless
+   * IsSampledBlockCompressed is true for the key, and the 2x1 block formats for the sizes that
+   * Direct3D cannot create them with. For keys with linear_components, the load shader is in
+   * GetLoadShaderIndex.
+   */
+  const HostFormat& GetHostFormat(TextureKey key) const;
+  DXGI_FORMAT GetDXGIResourceFormat(TextureKey key) const;
+  /** The format of signed views, DXGI_FORMAT_UNKNOWN if there are none. */
+  DXGI_FORMAT GetDXGISignedFormat(TextureKey key) const {
+    return GetHostFormat(key).dxgi_format_signed;
   }
   DXGI_FORMAT GetDXGIUnormFormat(TextureKey key) const {
-    return GetDXGIUnormFormat(key.format, key.GetWidth(), key.GetHeight());
+    if (key.linear_components) {
+      if (IsLinearRGBA8Format(key.format)) {
+        return DXGI_FORMAT_R8G8B8A8_UNORM;
+      }
+      if (xenos::IsExpandedTo16Format(key.format)) {
+        return DXGI_FORMAT_R16G16B16A16_UNORM;
+      }
+    }
+    return GetHostFormat(key).dxgi_format_unsigned;
   }
 
   LoadShaderIndex GetLoadShaderIndex(TextureKey key) const;
@@ -448,7 +436,7 @@ class D3D12TextureCache final : public TextureCache {
 
   xenos::ClampMode NormalizeClampMode(xenos::ClampMode clamp_mode) const;
 
-  static const HostFormat kHostFormats[64];
+  static constexpr const HostFormat (&kHostFormats)[64] = texture_host_formats::kHostFormats;
 
   D3D12CommandProcessor& command_processor_;
   bool bindless_resources_used_;
@@ -465,7 +453,6 @@ class D3D12TextureCache final : public TextureCache {
   enum class NullSRVDescriptorIndex : u8 {
     k2DArray,
     k3D,
-    kCube,
 
     kCount,
   };

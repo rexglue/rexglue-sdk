@@ -58,7 +58,7 @@ Each system has a shorter macro that returns the same pointer:
 A lookup that finds the name only at another version stops the program. The log line gives the interface, both versions and the SDK build of the program and of each module:
 
 ```
-a lookup asked for rex::ui::IUISystem version 5, which is served only at version 6. Rebuild the program and its modules against the installed SDK. builds: host 0.15.0-dev.g1a2b3c4d, rexui 0.15.0-dev.g1a2b3c4d
+a lookup asked for rex::ui::IUISystem version 5, which is served only at version 6. Rebuild the program and its modules against the installed SDK. builds: host 0.16.0-dev.g1a2b3c4d, rexui 0.16.0-dev.g1a2b3c4d
 ```
 
 The message means that the program or one of its modules was built against SDK headers that differ from the installed SDK. Rebuild it against the installed SDK.
@@ -128,7 +128,7 @@ A driver implements `IDriver`. The system of its type calls `IDriver::Initialize
 - `RunOnUIThread` runs a function on the UI thread and waits for it.
 - `PostToUIThread` queues a function for the UI thread and returns immediately.
 
-A graphics driver also receives its window surface through `IGraphicsDriver::SetSurface` and the running game through `AttachTitle`. See [Writing a Driver](../devices/driver-context.md) for what the driver receives at attach. The other driver types never see the game.
+A graphics driver receives the window to present to through `IGraphicsDriver::SetSurface`, at the start and each time the native window changes (see [Presenting](../devices/graphics.md#presenting)), and the running game through `AttachTitle`. See [Writing a Driver](../devices/driver-context.md) for what the driver receives at attach. The other driver types never see the game.
 
 ## Lifecycle
 

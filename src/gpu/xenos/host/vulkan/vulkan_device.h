@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <bit>
 #include <memory>
 #include <mutex>
@@ -64,7 +65,6 @@ class VulkanDevice : public rex::NonCopyable {
 
     u32 maxImageDimension2D = 4096;
     u32 maxImageDimension3D = 256;
-    u32 maxImageDimensionCube = 4096;
     u32 maxImageArrayLayers = 256;
     u32 maxStorageBufferRange = static_cast<u32>(1) << 27;
     u32 maxSamplerAllocationCount = 4000;
@@ -78,6 +78,7 @@ class VulkanDevice : public rex::NonCopyable {
     u32 maxGeometryOutputComponents = 64;
     u32 maxFragmentInputComponents = 64;
     u32 maxFragmentCombinedOutputResources = 4;
+    u32 maxFragmentDualSrcAttachments = 0;
     f32 maxSamplerAnisotropy = 1.0f;
     u32 maxViewportDimensions[2] = {4096, 4096};
     VkDeviceSize minUniformBufferOffsetAlignment = 256;
@@ -107,6 +108,7 @@ class VulkanDevice : public rex::NonCopyable {
     bool fullDrawIndexUint32 = false;
     bool independentBlend = false;
     bool geometryShader = false;
+    bool dualSrcBlend = false;
     bool tessellationShader = false;
     bool sampleRateShading = false;
     bool depthClamp = false;
@@ -119,6 +121,17 @@ class VulkanDevice : public rex::NonCopyable {
     bool shaderCullDistance = false;
     bool sparseBinding = false;
     bool sparseResidencyBuffer = false;
+    bool variableMultisampleRate = false;
+
+    /** Whether RT0 can blend with the SRC1 factors of a second fragment shader output. */
+    bool SupportsDualSourceBlend() const {
+      return dualSrcBlend && maxFragmentDualSrcAttachments >= 1;
+    }
+
+    // Vulkan 1.1 subgroup properties
+
+    VkShaderStageFlags subgroupSupportedStages = 0;
+    VkSubgroupFeatureFlags subgroupSupportedOperations = 0;
 
     // VK_KHR_sampler_mirror_clamp_to_edge (#15, promoted to 1.2)
 
@@ -140,6 +153,7 @@ class VulkanDevice : public rex::NonCopyable {
     bool pointPolygons = false;
     bool separateStencilMaskRef = false;
     bool shaderSampleRateInterpolationFunctions = false;
+    bool tessellationIsolines = false;
 
     // VK_KHR_driver_properties (#197, promoted to 1.2)
 
@@ -166,19 +180,45 @@ class VulkanDevice : public rex::NonCopyable {
 
     bool dynamicRendering = false;
 
-    // VK_EXT_non_seamless_cube_map (#423)
-
-    bool nonSeamlessCubeMap = false;
-
     // VK_EXT_custom_border_color
 
     bool customBorderColors = false;
     bool customBorderColorWithoutFormat = false;
     u32 maxCustomBorderColorSamplers = 0;
 
+    // VK_EXT_border_color_swizzle, only enabled when the swizzle is taken from the image view
+
+    bool borderColorSwizzle = false;
+    bool borderColorSwizzleFromImage = false;
+
     // VK_EXT_robustness2
 
     bool nullDescriptor = false;
+
+    // VK_EXT_depth_bias_control (#284)
+
+    bool depthBiasControl = false;
+    bool leastRepresentableValueForceUnormRepresentation = false;
+    bool depthBiasExact = false;
+
+    /** Whether vkCmdSetDepthBias2EXT can apply an exact bias in constant UNORM-like units. */
+    bool SupportsExactForceUnormDepthBias() const {
+      return depthBiasControl && leastRepresentableValueForceUnormRepresentation && depthBiasExact;
+    }
+
+    // VK_EXT_provoking_vertex (#255)
+
+    bool provokingVertexLast = false;
+    bool provokingVertexModePerPipeline = false;
+
+    /** Whether pipelines in one render pass may mix the first and the last provoking vertex. */
+    bool SupportsProvokingVertexLastPerPipeline() const {
+      return provokingVertexLast && provokingVertexModePerPipeline;
+    }
+
+    // VK_EXT_device_fault (#342)
+
+    bool deviceFault = false;
   };
 
   /**
@@ -207,9 +247,17 @@ class VulkanDevice : public rex::NonCopyable {
     bool ext_1_2_KHR_spirv_1_4 = false;
     bool ext_EXT_memory_budget = false;
     bool ext_EXT_custom_border_color = false;
+    bool ext_EXT_border_color_swizzle = false;
     bool ext_EXT_robustness2 = false;
     bool ext_1_3_KHR_maintenance4 = false;
     bool ext_1_3_KHR_dynamic_rendering = false;
+    // Optional features need their own flags.
+    bool ext_EXT_depth_bias_control = false;
+    // Optional features need their own flags.
+    bool ext_EXT_provoking_vertex = false;
+    // Usable when Properties::deviceFault is set.
+    bool ext_EXT_device_fault = false;
+    bool calibrated_timestamps = false;
   };
 
   const Extensions& GetExtensions() const { return extensions_; }
@@ -235,6 +283,9 @@ class VulkanDevice : public rex::NonCopyable {
 #include "gpu/xenos/host/vulkan/functions/device_1_1_khr_bind_memory2.inc"
 #include "gpu/xenos/host/vulkan/functions/device_1_3_khr_maintenance4.inc"
 #include "gpu/xenos/host/vulkan/functions/device_1_3_khr_dynamic_rendering.inc"
+#include "gpu/xenos/host/vulkan/functions/device_ext_depth_bias_control.inc"
+#include "gpu/xenos/host/vulkan/functions/device_ext_device_fault.inc"
+#include "gpu/xenos/host/vulkan/functions/device_ext_calibrated_timestamps.inc"
 #undef REX_VK_FUNCTION_PROMOTED
 #undef REX_VK_FUNCTION
   };
@@ -308,6 +359,12 @@ class VulkanDevice : public rex::NonCopyable {
 
   const MemoryTypes& GetMemoryTypes() const { return memory_types_; }
 
+  /**
+   * Logs the driver's fault report with VK_EXT_device_fault once the device is lost, only the first
+   * time and only with Properties::deviceFault. Call after a function returns VK_ERROR_DEVICE_LOST.
+   */
+  void LogFaultInfo() const;
+
   /** Reports whether vulkan.require_geometry_shader was set at creation. */
   bool IsGeometryShaderRequired() const { return requires_geometry_shader_; }
   /** Reports whether vulkan.require_fill_mode_non_solid was set at creation. */
@@ -332,6 +389,8 @@ class VulkanDevice : public rex::NonCopyable {
   u32 queue_family_sparse_binding_ = UINT32_MAX;
 
   MemoryTypes memory_types_;
+
+  mutable std::atomic<bool> fault_info_logged_{false};
 };
 
 }  // namespace vulkan

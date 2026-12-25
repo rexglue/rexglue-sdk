@@ -32,10 +32,20 @@ void DeferredCommandBuffer::Reset() {
 }
 
 void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Command list writing");
 
   const gpu::vulkan::VulkanDevice::Functions& dfn =
       command_processor_.GetVulkanDevice()->GetFunctions();
+  const gpu::vulkan::VulkanInstance* vulkan_instance =
+      command_processor_.GetVulkanDevice()->GetVulkanInstance();
+  const bool debug_utils = vulkan_instance->GetExtensions().ext_EXT_debug_utils;
+  const auto& ifn = vulkan_instance->GetFunctions();
+  const auto debug_utils_label = [](const uintmax_t* args) {
+    VkDebugUtilsLabelEXT label = {};
+    label.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT;
+    label.pLabelName = reinterpret_cast<const char*>(args) + sizeof(ArgsDebugUtilsLabel);
+    return label;
+  };
   const uintmax_t* stream = command_stream_.Data();
   size_t stream_remaining = command_stream_.Size();
   while (stream_remaining) {
@@ -280,6 +290,41 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
                               args.depth_bias_clamp, args.depth_bias_slope_factor);
       } break;
 
+      case Command::kVkSetDepthBias2EXT: {
+        auto& args = *reinterpret_cast<const ArgsVkSetDepthBias2EXT*>(stream);
+        VkDepthBiasRepresentationInfoEXT representation_info = {};
+        representation_info.sType = VK_STRUCTURE_TYPE_DEPTH_BIAS_REPRESENTATION_INFO_EXT;
+        representation_info.depthBiasRepresentation = args.depth_bias_representation;
+        representation_info.depthBiasExact = args.depth_bias_exact;
+        VkDepthBiasInfoEXT depth_bias_info = {};
+        depth_bias_info.sType = VK_STRUCTURE_TYPE_DEPTH_BIAS_INFO_EXT;
+        depth_bias_info.pNext = &representation_info;
+        depth_bias_info.depthBiasConstantFactor = args.depth_bias_constant_factor;
+        depth_bias_info.depthBiasClamp = args.depth_bias_clamp;
+        depth_bias_info.depthBiasSlopeFactor = args.depth_bias_slope_factor;
+        dfn.vkCmdSetDepthBias2EXT(command_buffer, &depth_bias_info);
+      } break;
+
+      case Command::kVkBeginDebugUtilsLabel: {
+        if (debug_utils) {
+          VkDebugUtilsLabelEXT label = debug_utils_label(stream);
+          ifn.vkCmdBeginDebugUtilsLabelEXT(command_buffer, &label);
+        }
+      } break;
+
+      case Command::kVkEndDebugUtilsLabel: {
+        if (debug_utils) {
+          ifn.vkCmdEndDebugUtilsLabelEXT(command_buffer);
+        }
+      } break;
+
+      case Command::kVkInsertDebugUtilsLabel: {
+        if (debug_utils) {
+          VkDebugUtilsLabelEXT label = debug_utils_label(stream);
+          ifn.vkCmdInsertDebugUtilsLabelEXT(command_buffer, &label);
+        }
+      } break;
+
       case Command::kVkSetScissor: {
         auto& args = *reinterpret_cast<const ArgsVkSetScissor*>(stream);
         dfn.vkCmdSetScissor(command_buffer, args.first_scissor, args.scissor_count,
@@ -310,6 +355,17 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
                                  reinterpret_cast<const u8*>(stream) +
                                  rex::RoundUpPow2(sizeof(ArgsVkSetViewport), alignof(VkViewport))));
       } break;
+
+#ifdef REXGLUE_ENABLE_PROFILING
+      case Command::kBeginProfileZone: {
+        command_processor_.GetGPUProfileZones().Begin(
+            *reinterpret_cast<const tracy::SourceLocationData* const*>(stream));
+      } break;
+
+      case Command::kEndProfileZone: {
+        command_processor_.GetGPUProfileZones().End();
+      } break;
+#endif
 
       default:
         REX_UNHANDLED_CASE(header.command);

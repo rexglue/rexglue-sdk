@@ -61,9 +61,7 @@ Result<std::unique_ptr<Layer>> MakeSourceLayer(const MountSource& source) {
   if (source.provider) {
     return MakeProviderLayer(source.provider, "VFS overlay");
   }
-  std::error_code ec;
-  const std::filesystem::path path = std::filesystem::absolute(source.path, ec);
-  const std::filesystem::file_status status = std::filesystem::status(path, ec);
+  const auto [path, status] = FindSource(source.path);
   if (!std::filesystem::exists(status)) {
     return Err<std::unique_ptr<Layer>>(BuildError(
         FileSystemError::kNotFound,

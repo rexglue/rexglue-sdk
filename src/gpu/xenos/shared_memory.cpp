@@ -107,6 +107,7 @@ void SharedMemory::InvalidateAllPages() {
   }
   std::fill(system_page_flags_valid_and_gpu_written_.begin(),
             system_page_flags_valid_and_gpu_written_.end(), static_cast<u64>(0));
+  invalidation_generation_.fetch_add(1, std::memory_order_release);
 }
 
 void SharedMemory::SetSystemPageFlagsValidWithGPUDataWritten() {
@@ -115,6 +116,7 @@ void SharedMemory::SetSystemPageFlagsValidWithGPUDataWritten() {
   for (u32 i = 0; i < num_system_page_flags_; ++i) {
     StoreBits(system_page_flags_valid_[i], system_page_flags_valid_and_gpu_written_[i]);
   }
+  invalidation_generation_.fetch_add(1, std::memory_order_release);
 }
 
 void SharedMemory::SetExactWriteInvalidation(bool exact) {
@@ -277,6 +279,44 @@ void SharedMemory::RangeWrittenByGPU(u32 start, u32 length) {
   MarkRangeValid(start, length, true);
 }
 
+void SharedMemory::RangeWrittenByCommandProcessor(u32 start, u32 length) {
+  if (length == 0 || start >= kBufferSize) {
+    return;
+  }
+  length = std::min(length, kBufferSize - start);
+  const u32 page_first = start >> page_size_log2_;
+  const u32 page_last = (start + length - 1) >> page_size_log2_;
+  // A page that is not valid is uploaded with the store on its next use.
+  if (!IsAnyPageValidUnlocked(page_first, page_last) ||
+      std::ranges::any_of(command_processor_writes_, [&](const std::pair<u32, u32>& pages) {
+        return page_first >= pages.first && page_last <= pages.second;
+      })) {
+    return;
+  }
+  if (command_processor_writes_.size() >= kMaxCommandProcessorWrites) {
+    ApplyCommandProcessorWrites();
+  }
+  command_processor_writes_.emplace_back(page_first, page_last);
+}
+
+void SharedMemory::ApplyCommandProcessorWrites() {
+  if (command_processor_writes_.empty()) {
+    return;
+  }
+  auto lock = AcquireLock();
+  const u32 page_size = u32{1} << page_size_log2_;
+  for (const auto& [page_first, page_last] : command_processor_writes_) {
+    for (u32 page = page_first; page <= page_last; ++page) {
+      const u64 page_bit = u64{1} << (page & 63);
+      if ((system_page_flags_valid_[page >> 6] & page_bit) &&
+          !(system_page_flags_valid_and_gpu_written_[page >> 6] & page_bit)) {
+        OnPhysicalWrite({page << page_size_log2_, page_size}, true);
+      }
+    }
+  }
+  command_processor_writes_.clear();
+}
+
 bool SharedMemory::IsRangeValid(const ScopeGuard&, u32 start, u32 length) const {
   if (length == 0 || start >= kBufferSize) {
     return true;
@@ -301,6 +341,29 @@ bool SharedMemory::IsRangeValid(const ScopeGuard&, u32 start, u32 length) const 
   return true;
 }
 
+bool SharedMemory::MayRangeDifferFromGuestMemory(u32 start, u32 length) const {
+  if (!length) {
+    return false;
+  }
+  if (start >= kBufferSize || length > kBufferSize - start) {
+    return true;
+  }
+  const u32 page_first = start >> page_size_log2_;
+  const u32 page_last = (start + length - 1) >> page_size_log2_;
+  if (std::ranges::any_of(command_processor_writes_, [&](const std::pair<u32, u32>& pages) {
+        return page_first <= pages.second && page_last >= pages.first;
+      })) {
+    return true;
+  }
+  auto lock = AcquireLock();
+  for (u32 page = page_first; page <= page_last; ++page) {
+    if (system_page_flags_valid_and_gpu_written_[page >> 6] & (u64{1} << (page & 63))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool SharedMemory::AreAllPagesValidUnlocked(u32 start, u32 length) {
   u32 page_first = start >> page_size_log2_;
   u32 page_last = (start + length - 1) >> page_size_log2_;
@@ -321,6 +384,17 @@ bool SharedMemory::AreAllPagesValidUnlocked(u32 start, u32 length) {
     }
   }
   return true;
+}
+
+bool SharedMemory::IsAnyPageValidUnlocked(u32 page_first, u32 page_last) {
+  for (u32 page = page_first; page <= page_last; ++page) {
+    const u64 valid =
+        std::atomic_ref<u64>(system_page_flags_valid_[page >> 6]).load(std::memory_order_relaxed);
+    if (valid & (u64{1} << (page & 63))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool SharedMemory::AllocateSparseHostGPUMemoryRange([[maybe_unused]] u32 offset_allocations,
@@ -408,8 +482,6 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
     return true;
   }
 
-  REX_PROFILE_SCOPE("gpu");
-
   // Allocate every range, valid or not: a resolve can make pages valid without allocating them.
   bool all_valid = true;
   for (size_t i = 0; i < count; ++i) {
@@ -458,11 +530,10 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
   }
   merged_ranges_.resize(merged_write + 1);
 
-  return UploadMergedRanges(merged_ranges_.data(), merged_ranges_.size(), count);
+  return UploadMergedRanges(merged_ranges_.data(), merged_ranges_.size());
 }
 
-bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t merged_count,
-                                      [[maybe_unused]] size_t request_count) {
+bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t merged_count) {
   upload_ranges_.clear();
   auto append_upload_range = [this](u32 page_start, u32 page_count) {
     if (!page_count) {
@@ -483,6 +554,14 @@ bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t 
       const std::pair<u32, u32>& range = merged[merged_index];
       u32 page_first = range.first >> page_size_log2_;
       u32 page_last = (range.first + range.second - 1) >> page_size_log2_;
+      // A page shared with an earlier range is queued once.
+      if (!upload_ranges_.empty()) {
+        page_first =
+            std::max(page_first, upload_ranges_.back().first + upload_ranges_.back().second);
+        if (page_first > page_last) {
+          continue;
+        }
+      }
       u32 block_first = page_first >> 6;
       u32 block_last = page_last >> 6;
       u32 range_start = UINT32_MAX;
@@ -524,11 +603,6 @@ bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t 
     }
   }
 
-  REX_PROFILE_PLOT("gpu/shared_memory/request_ranges_count", static_cast<u32>(request_count));
-  REX_PROFILE_PLOT("gpu/shared_memory/request_ranges_merged_count", static_cast<u32>(merged_count));
-  REX_PROFILE_PLOT("gpu/shared_memory/request_ranges_upload_count",
-                   static_cast<u32>(upload_ranges_.size()));
-
   if (upload_ranges_.empty()) {
     return true;
   }
@@ -553,8 +627,6 @@ bool SharedMemory::RequestRange(u32 start, u32 length) {
     return false;
   }
 
-  REX_PROFILE_SCOPE("gpu");
-
   if (!AllocateHostGPUMemory(start, length)) {
     return false;
   }
@@ -562,7 +634,7 @@ bool SharedMemory::RequestRange(u32 start, u32 length) {
     return true;
   }
   const std::pair<u32, u32> range(start, length);
-  return UploadMergedRanges(&range, 1, 1);
+  return UploadMergedRanges(&range, 1);
 }
 
 PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_range) {
@@ -580,6 +652,8 @@ PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_rang
   u32 block_last = page_last >> 6;
 
   if (!exact_range && !exact_write_invalidation_) {
+    const u32 written_page_first = page_first;
+    const u32 written_page_last = page_last;
     if (page_first & 63) {
       u64 gpu_written_start = system_page_flags_valid_and_gpu_written_[block_first];
       gpu_written_start &= (static_cast<u64>(1) << (page_first & 63)) - 1;
@@ -590,6 +664,21 @@ PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_rang
       gpu_written_end &= ~((static_cast<u64>(1) << ((page_last & 63) + 1)) - 1);
       page_last = (page_last & ~static_cast<u32>(63)) +
                   (std::max(rex::tzcnt(gpu_written_end), static_cast<u8>(1)) - 1);
+    }
+    const u32 bucket_first = page_first << page_size_log2_ >> kWatchBucketSizeLog2;
+    const u32 bucket_last = page_last << page_size_log2_ >> kWatchBucketSizeLog2;
+    for (u32 i = bucket_first; i <= bucket_last; ++i) {
+      for (const WatchNode* node = watch_buckets_[i]; node; node = node->bucket_node_next) {
+        const WatchRange& watched = *node->range;
+        if (watched.page_last - watched.page_first + 1 < kMinPagesLimitingWidening) {
+          continue;
+        }
+        if (watched.page_last < written_page_first) {
+          page_first = std::max(page_first, watched.page_last + 1);
+        } else if (watched.page_first > written_page_last) {
+          page_last = std::min(page_last, watched.page_first - 1);
+        }
+      }
     }
   }
 
@@ -609,6 +698,7 @@ PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_rang
     StoreBits(system_page_flags_valid_[i], system_page_flags_valid_[i] & ~invalidate_bits);
     system_page_flags_valid_and_gpu_written_[i] &= ~invalidate_bits;
   }
+  invalidation_generation_.fetch_add(1, std::memory_order_release);
 
   FireWatchesLocked(page_first, page_last, false);
 

@@ -88,6 +88,7 @@ REX_TEST_CASE("KeyCapture bindable keys ascend and each one has a name", "[hid][
   }
   CHECK(std::ranges::find(keys, VirtualKey::kXButton1) != keys.end());
   CHECK(std::ranges::find(keys, VirtualKey::kXButton2) != keys.end());
+  CHECK(std::ranges::find(keys, VirtualKey::kDecimal) != keys.end());
 }
 
 REX_TEST_CASE("KeyCapture reports a key once it is released", "[hid][key_capture]") {
@@ -145,12 +146,12 @@ REX_TEST_CASE("KeyCapture keeps the modifiers held at the press", "[hid][key_cap
     auto capture_owner = input.CreateKeyCapture(KeyCaptureConfig{});
     rex::hid::IKeyCapture& capture = *capture_owner;
     capture.Begin();
-    KeyDown(app, VirtualKey::kShift);
-    KeyDown(app, VirtualKey::kControl);
+    KeyDown(app, VirtualKey::kLShift);
+    KeyDown(app, VirtualKey::kRControl);
     KeyDown(app, VirtualKey::kW);
     CHECK_FALSE(capture.Poll(kStart));
-    KeyUp(app, VirtualKey::kShift);
-    KeyUp(app, VirtualKey::kControl);
+    KeyUp(app, VirtualKey::kLShift);
+    KeyUp(app, VirtualKey::kRControl);
     CHECK_FALSE(capture.Poll(kStart + 5ms));
     KeyUp(app, VirtualKey::kW);
     const auto source = capture.Poll(kStart + 10ms);

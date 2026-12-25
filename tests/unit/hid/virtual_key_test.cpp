@@ -26,8 +26,10 @@ REX_TEST_CASE("Enter is named Return and NumpadEnter parses to it", "[hid]") {
 }
 
 REX_TEST_CASE("Key names round trip", "[hid]") {
-  constexpr std::array<std::string_view, 10> kNames = {
-      "F1", "A", "0", "Backtick", "Escape", "PageUp", "Numpad5", "NumpadPlus", "CapsLock", "LMB"};
+  constexpr std::array<std::string_view, 17> kNames = {
+      "F1",           "A",        "0",   "Backtick", "Escape", "PageUp", "Numpad5", "NumpadPlus",
+      "NumpadPeriod", "CapsLock", "LMB", "LShift",   "RShift", "LCtrl",  "RCtrl",   "LAlt",
+      "RAlt"};
   for (const auto name : kNames) {
     INFO(name);
     CHECK(VirtualKeyToString(ParseVirtualKey(name)) == name);

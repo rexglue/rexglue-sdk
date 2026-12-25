@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -29,8 +30,8 @@
 #include <rex/utility.h>
 #include <rex/xenos/ucode.h>
 
-#include "gpu/xenos/pipeline/shader/shader.h"
-#include "gpu/xenos/pipeline/shader/translator.h"
+#include "xenos/shader/shader.h"
+#include "xenos/shader/translator.h"
 #include "temp_folder.h"
 #include "ucode_corpus.h"
 
@@ -54,6 +55,13 @@ class CountedShader final : public rex::gpu::Shader {
   std::unique_ptr<Translation> CreateTranslationInstance(rex::u64 modification) override {
     return std::make_unique<CountedTranslation>(*this, modification);
   }
+};
+
+class BindingShader final : public rex::gpu::Shader {
+ public:
+  using Shader::Shader;
+
+  const std::vector<VertexBinding>& GetBindings() const { return vertex_bindings_; }
 };
 
 constexpr std::array<rex::u32, 2> kUcode{0, 0};
@@ -139,6 +147,9 @@ void CheckSameAnalysis(const CountedShader& a, const CountedShader& b) {
   CHECK(a.GetWritesColorTargets() == b.GetWritesColorTargets());
   CHECK(a.HasTextureFetchInstructionResults() == b.HasTextureFetchInstructionResults());
   CHECK(a.GetMemExportStreamConstants() == b.GetMemExportStreamConstants());
+  CHECK(a.HasUnknownMemExportStream() == b.HasUnknownMemExportStream());
+  CHECK(a.GetMemExportMultiplierConstants() == b.GetMemExportMultiplierConstants());
+  CHECK(a.HasUnknownMemExportMultiplier() == b.HasUnknownMemExportMultiplier());
   CHECK(a.GetMemExportEMWritten() == b.GetMemExportEMWritten());
   CHECK(a.GetMemExportEMPotentiallyWrittenBeforeEnd() ==
         b.GetMemExportEMPotentiallyWrittenBeforeEnd());
@@ -182,6 +193,17 @@ REX_TEST_CASE("A shader frees the translations it still holds", "[gpu][shader]")
   CHECK(g_destroyed == 3);
 }
 
+REX_TEST_CASE("Analysis gathers the texture fetch constants of each instruction dimension",
+              "[gpu]") {
+  const std::vector<rex::u32> ucode = rex::test::BuildForcedFilteringPixelUcode();
+  CountedShader shader(rex::xenos::ShaderType::kPixel, 3, ucode.data(), ucode.size(),
+                       std::endian::native);
+  rex::string::StringBuffer disasm;
+  shader.AnalyzeUcode(disasm, {}, false);
+  CHECK(shader.GetTextureMasksByDimension() ==
+        std::array<rex::u32, 4>{0, 0b1100'0111, 0b0011'1000, 0});
+}
+
 REX_TEST_CASE("An undefined fetch opcode makes the ucode invalid", "[gpu]") {
   // 0 is a vertex fetch; 1, 16 to 19 and 24 to 26 are the defined texture fetch opcodes.
   for (rex::u32 fetch_opcode : {2u, 15u, 20u, 31u}) {
@@ -217,6 +239,10 @@ REX_TEST_CASE("Analysis gives the same results with and without the ucode disass
   const auto fetch = FetchProgram(2);
   programs.push_back(
       {rex::xenos::ShaderType::kPixel, {fetch.begin(), fetch.end()}, std::endian::big});
+  programs.push_back(
+      {rex::xenos::ShaderType::kVertex,
+       rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kAddressRelative),
+       std::endian::native});
   programs.push_back({rex::xenos::ShaderType::kVertex, ControlFlowProgram(), std::endian::native});
 
   rex::string::StringBuffer disasm;
@@ -285,4 +311,46 @@ REX_TEST_CASE("AnalyzeUcode disassembles only for a dump path or the GPU dev log
     REQUIRE(shader.IsUcodeAnalyzed());
     CHECK_FALSE(shader.GetUcodeDisassembly().empty());
   }
+}
+
+REX_TEST_CASE("An eA write without a c# addend marks the memexport stream unknown", "[gpu]") {
+  using rex::test::SecondMemExportStream;
+  struct Case {
+    SecondMemExportStream second;
+    std::set<rex::u32> constants;
+    bool unknown;
+  };
+  const Case cases[] = {
+      {SecondMemExportStream::kConstant, {5, 6}, false},
+      {SecondMemExportStream::kAddressRelative, {5}, true},
+      {SecondMemExportStream::kTemp, {5}, true},
+  };
+  for (const Case& c : cases) {
+    CAPTURE(std::to_underlying(c.second));
+    const auto ucode = rex::test::BuildMemExportVertexUcode(c.second);
+    CountedShader shader(rex::xenos::ShaderType::kVertex, 4, ucode.data(), ucode.size(),
+                         std::endian::native);
+    rex::string::StringBuffer disasm;
+    shader.AnalyzeUcode(disasm, {});
+    REQUIRE(shader.IsUcodeAnalyzed());
+    CHECK(shader.GetMemExportEMWritten() == 0b1);
+    CHECK(shader.GetMemExportStreamConstants() == c.constants);
+    CHECK(shader.HasUnknownMemExportStream() == c.unknown);
+  }
+}
+
+REX_TEST_CASE("A vertex fetch not bound to a declaration analyzes to a binding with stride 0",
+              "[gpu][shader]") {
+  // An exece of the one fetch after it, and a full vertex fetch to r0.xyzw with format, stride and
+  // offset all 0.
+  constexpr std::array<rex::u32, 6> kUnbound{0x00011001, 0x00002000, 0, 0x00080000, 0x00000688, 0};
+  BindingShader shader(rex::xenos::ShaderType::kVertex, 3, kUnbound.data(), kUnbound.size(),
+                       std::endian::native);
+  rex::string::StringBuffer disassembly;
+  shader.AnalyzeUcode(disassembly, std::string());
+  REQUIRE(shader.IsUcodeAnalyzed());
+  REQUIRE(shader.GetBindings().size() == 1);
+  CHECK(shader.GetBindings()[0].stride_words == 0);
+  REQUIRE(shader.GetBindings()[0].attributes.size() == 1);
+  CHECK_FALSE(shader.GetBindings()[0].attributes[0].fetch_instr.attributes.has_data_format);
 }

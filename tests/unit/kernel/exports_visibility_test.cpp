@@ -11,6 +11,8 @@
 
 #include "rex_test.h"
 
+#include "fixture_dir.h"
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -41,12 +43,13 @@ constexpr std::array<ExportModule, 3> kModules = {ExportModule::kXboxkrnl, Expor
 
 rex::platform::DynamicLibrary OpenKernel() {
   rex::platform::DynamicLibrary library;
-  REQUIRE(library.Load(REX_TEST_KERNEL_PATH, rex::platform::SymbolResolution::kImmediate));
+  REQUIRE(library.Load(rex::test::ResolveTestPath(REX_TEST_KERNEL_PATH),
+                       rex::platform::SymbolResolution::kImmediate));
   return library;
 }
 
 std::vector<rex::u8> ReadLibraryFile(const char* path = REX_TEST_KERNEL_PATH) {
-  std::ifstream file(path, std::ios::binary);
+  std::ifstream file(rex::test::ResolveTestPath(path), std::ios::binary);
   REQUIRE(file);
   return std::vector<rex::u8>(std::istreambuf_iterator<char>(file),
                               std::istreambuf_iterator<char>());

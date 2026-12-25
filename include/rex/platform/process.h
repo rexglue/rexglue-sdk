@@ -216,7 +216,10 @@ REX_API MessageBoxFunction SetMessageBoxForTest(MessageBoxFunction box);
 namespace rex::platform {
 
 struct CrashReporterOptions {
-  /** Name in the report and dialog. Empty uses the executable name. */
+  /**
+   * Name in the report and dialog. When empty, the name is the executable name, and in an
+   * Android app the package name.
+   */
   // NOLINTNEXTLINE(readability-redundant-member-init): designated initializers omit this field
   std::string app_name = {};
   bool show_dialog = false;

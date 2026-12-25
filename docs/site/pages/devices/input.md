@@ -21,7 +21,7 @@ flowchart LR
 
 `hid.drivers` lists the input drivers in priority order, separated by commas. When two drivers see the same pad, the driver listed first wins. If a driver fails to load, the SDK logs a warning and starts the others. See [Driver Modules](../appendix/binaries-and-modules.md#driver-modules) for the input drivers.
 
-- The SDL3 driver reads gamepads through SDL. A relative `hid.sdl.mappings_file` is relative to the executable folder. With an empty path, the driver loads no extra mappings file.
+- The SDL3 driver reads gamepads through SDL. A relative `hid.sdl.mappings_file` is relative to `app.root`. With an empty path, the driver loads no extra mappings file. For a pad that has no entry in the SDL mappings or in the file, SDL builds a mapping from the buttons and axes that the host reports, where the host reports them. A pad with no mapping after that cannot be used, and the driver logs a warning with its name.
 - The XInput driver runs on Windows and reports the guide button.
 
 The keyboard and the mouse do not come from an input driver. The UI system receives them as window events and forwards them to the input system.
@@ -70,10 +70,11 @@ The keyboard and mouse gamepad reads neutral while the window has no focus or a 
 Each `hid.keybind_*` setting is a binding, a comma separated list of key chords, such as `Semicolon,Space` or `Shift+Up`. Any chord in the list presses the button.
 
 - Key names are case sensitive.
-- A modifier key alone, such as `Shift`, `Ctrl` or `Alt`, is a chord of its own.
+- A modifier key alone, such as `Shift`, `Ctrl` or `Alt`, is a chord of its own. The left and the right key both press it.
+- `LShift`, `RShift`, `LCtrl`, `RCtrl`, `LAlt` and `RAlt` each name the key on one side. They can't stand before a `+`, so `Shift+W` is a chord and `LShift+W` does not parse.
 - Holding a modifier that is bound alone does not stop chords that do not include it, so `W` still presses its button while Shift is held.
 - When two chords on the same key are held, the one with more modifiers wins. With `Shift` bound alone, `Shift+Up` presses its own binding (D pad up by default) and not the binding of `Up`.
-- A chord can't name its modifier twice, as in `Shift+Shift`.
+- A chord can't name its modifier twice, as in `Shift+Shift` or `Shift+LShift`.
 - An empty value unbinds the button.
 - If an item does not parse, the SDK logs a warning and the binding keeps its previous keys.
 - The keyboard and mouse gamepad ignores gamepad and wheel items.

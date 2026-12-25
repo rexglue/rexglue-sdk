@@ -19,7 +19,6 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"xenos.readback_resolve", "gpu.xenos.readback_resolve"},
     {"xenos.readback_memexport", "gpu.xenos.readback_memexport"},
     {"xenos.query_occlusion_fake_sample_count", "gpu.xenos.query_occlusion_fake_sample_count"},
-    {"xenos.allow_invalid_fetch_constants", "gpu.xenos.allow_invalid_fetch_constants"},
     {"xenos.dump_shaders", "gpu.xenos.dump_shaders"},
     {"xenos.swap_post_effect", "gpu.xenos.swap_post_effect"},
     {"xenos.store_shaders", "gpu.xenos.store_shaders"},
@@ -116,7 +115,9 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"xenos.dxbc_switch", "gpu.d3d12.dxbc_switch"},
     {"xenos.dxbc_source_map", "gpu.d3d12.dxbc_source_map"},
     {"xenos.draw_resolution_scaled_texture_offsets",
-     "gpu.d3d12.draw_resolution_scaled_texture_offsets"},
+     "gpu.xenos.draw_resolution_scaled_texture_offsets"},
+    {"gpu.d3d12.draw_resolution_scaled_texture_offsets",
+     "gpu.xenos.draw_resolution_scaled_texture_offsets"},
     {"vulkan.require_geometry_shader", "gpu.vulkan.require_geometry_shader"},
     {"vulkan.require_fill_mode_non_solid", "gpu.vulkan.require_fill_mode_non_solid"},
     {"vulkan.log_debug_messages", "gpu.vulkan.log_debug_messages"},
@@ -145,7 +146,6 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
      "gpu.vulkan.force_convert_quad_lists_to_triangle_lists"},
     {"xenos.vulkan_render_target_path", "gpu.vulkan.render_target_path"},
     {"xenos.vulkan_sparse_shared_memory", "gpu.vulkan.sparse_shared_memory"},
-    {"xenos.vulkan_cube_map_edge_filtering_off", "gpu.vulkan.cube_map_edge_filtering_off"},
     {"audio_maxqframes", "apu.max_queued_frames"},
     {"audio_mute", "apu.mute"},
     {"ffmpeg_verbose", "runtime.ffmpeg_verbose"},
@@ -240,6 +240,10 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"cache_root", ""},
     {"metadata_root", ""},
     {"video_driver", ""},
+    {"gpu.vulkan.cube_map_edge_filtering_off", ""},
+    {"xenos.vulkan_cube_map_edge_filtering_off", ""},
+    {"gpu.xenos.allow_invalid_fetch_constants", ""},
+    {"xenos.allow_invalid_fetch_constants", ""},
 };
 
 }  // namespace

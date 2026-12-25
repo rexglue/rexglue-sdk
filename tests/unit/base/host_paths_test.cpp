@@ -9,6 +9,8 @@
  */
 
 #include "rex_test.h"
+
+#include "fixture_dir.h"
 #include "temp_folder.h"
 
 #include <filesystem>
@@ -28,6 +30,18 @@
 #endif
 
 namespace {
+
+#if !REX_PLATFORM_WIN32
+// An Android app runs in a process the zygote started from app_process, and every such process is a
+// packaged app.
+bool IsAndroidAppProcess() {
+#if REX_PLATFORM_ANDROID
+  return rex::platform::GetExecutablePath().filename().string().starts_with("app_process");
+#else
+  return false;
+#endif
+}
+#endif
 
 class EnvGuard {
  public:
@@ -131,6 +145,17 @@ REX_TEST_CASE("The user folder follows XDG_DATA_HOME and treats an empty one as 
 }
 #endif
 
+#if REX_PLATFORM_ANDROID
+REX_TEST_CASE("An Android app process is a packaged app and keeps its files in the config folder",
+              "[base][paths]") {
+  CHECK(rex::platform::IsPackagedApp() == IsAndroidAppProcess());
+  if (IsAndroidAppProcess()) {
+    CHECK(rex::platform::GetAppRoot("hostpathtest") ==
+          rex::platform::GetUserConfigFolder("hostpathtest"));
+  }
+}
+#endif
+
 #if !REX_PLATFORM_WIN32
 REX_TEST_CASE("An AppImage run is a packaged app and keeps its files in the user config folder",
               "[base][paths]") {
@@ -138,7 +163,7 @@ REX_TEST_CASE("An AppImage run is a packaged app and keeps its files in the user
   EnvGuard xdg("XDG_CONFIG_HOME", folder.path.string());
   {
     EnvGuard appimage("APPIMAGE", std::nullopt);
-    CHECK_FALSE(rex::platform::IsPackagedApp());
+    CHECK(rex::platform::IsPackagedApp() == IsAndroidAppProcess());
   }
   EnvGuard appimage("APPIMAGE", "/tmp/hostpathtest.AppImage");
   CHECK(rex::platform::IsPackagedApp());
@@ -159,7 +184,7 @@ REX_TEST_CASE("The library folder is the folder the rexbase library was loaded f
   const std::filesystem::path folder = rex::platform::GetLibraryFolder();
   REQUIRE_FALSE(folder.empty());
   std::error_code ec;
-  CHECK(std::filesystem::equivalent(folder, std::filesystem::path(REX_TEST_BASE_FOLDER), ec));
+  CHECK(std::filesystem::equivalent(folder, rex::test::ResolveTestPath(REX_TEST_BASE_FOLDER), ec));
 }
 
 REX_TEST_CASE("A loose build keeps its files beside the executable when that folder is writable",

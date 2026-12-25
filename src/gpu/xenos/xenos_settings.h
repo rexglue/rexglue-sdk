@@ -38,7 +38,6 @@ class XenosSettings : public SettingOwner {
               "adds GPU and CPU sync cost");
   REX_SETTING(i32, query_occlusion_fake_sample_count, 1000,
               "Fake sample count for occlusion queries", Range{1, 100000});
-  REX_SETTING(bool, allow_invalid_fetch_constants, false, "Allow invalid fetch constants");
   REX_SETTING(std::string, dump_shaders, "", "Path to dump shaders to");
   REX_SETTING(std::string, swap_post_effect, "none", "Swap post effect",
               Allowed("none", "fxaa", "fxaa_extreme"), kRequiresRestart);
@@ -78,10 +77,13 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, clear_memory_page_state, true,
               "Refresh the page valid state from GPU written memory at frame end. Turning it off "
               "lowers CPU cost but may break memory coherency");
-  REX_SETTING(bool, exact_write_invalidation, false,
-              "Invalidate only the pages a CPU write touches instead of up to 64 pages around it. "
-              "Fewer texture reloads, more write faults",
-              kRequiresRestart);
+  REX_SETTING(
+      bool, exact_write_invalidation, false,
+      "Invalidate only the pages a CPU write touches, which gives fewer texture reloads and "
+      "uploads but more write faults. When off, a write also invalidates "
+      "pages around it, within a block of 64 pages, up to the nearest page the GPU wrote or "
+      "the nearest loaded texture of 16 pages or more",
+      kRequiresRestart);
   REX_SETTING(bool, occlusion_query_enable, true, "Enable host occlusion query handling");
   REX_SETTING(bool, readback_resolve_half_pixel_offset, false,
               "When draw resolution scaling is active, sample from the center of each scaled block "
@@ -94,6 +96,16 @@ class XenosSettings : public SettingOwner {
       "Compile shaders and create pipelines asynchronously in background threads. This reduces "
       "stutter but may cause brief visual artifacts while pipelines are being prepared");
   REX_SETTING(bool, native_2x_msaa, true, "Enable native 2x MSAA");
+  REX_SETTING(std::string, vertex_math, "fast",
+              "How vertex shaders compute sums, products and compares. \"fast\" uses the host's "
+              "float math. \"exact\" gives the console's results, with more instructions",
+              Allowed("fast", "exact"), kRequiresRestart);
+  REX_SETTING(std::string, texture_fetch, "fast",
+              "How texture fetches place their coordinates and round their results, and how DXT1, "
+              "DXT2_3, DXT4_5, DXN and DXT5A textures are decoded. \"fast\" uses the host's "
+              "sampler and decoder. \"exact\" cuts, rounds and decodes as the console does, with "
+              "more instructions",
+              Allowed("fast", "exact"), kRequiresRestart);
   REX_SETTING(bool, depth_float24_round, false, "Round float24 depth values");
   REX_SETTING(bool, depth_float24_convert_in_pixel_shader, false,
               "Convert float24 depth in pixel shader");
@@ -106,6 +118,10 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, direct_host_resolve, true,
               "Resolve from host render targets to shared memory when possible");
   REX_SETTING(bool, texture_3d_to_2d, true, "Sample 3D textures as 2D textures");
+  REX_SETTING(bool, draw_resolution_scaled_texture_offsets, true,
+              "With draw resolution scaling, take the texture fetch offsets and getWeights of "
+              "resolution scaled textures in host texels instead of guest texels",
+              kRequiresRestart);
 
  protected:
   XenosSettings() : SettingOwner("gpu.xenos") {}

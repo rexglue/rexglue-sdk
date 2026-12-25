@@ -9,8 +9,6 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
-#include "thirdparty/dxbc/DXBCChecksum.h"
-
 #ifndef XXH_INLINE_ALL
 #define XXH_INLINE_ALL
 #endif
@@ -33,11 +31,13 @@
 #include <rex/assert.h>
 #include <rex/chrono.h>
 #include <rex/platform/perf.h>
+#include "gpu/xenos/d3d12/blend_state.h"
 #include "gpu/xenos/d3d12/command_processor.h"
 #include "gpu/xenos/d3d12/pipeline_cache.h"
 #include "gpu/xenos/d3d12/render_target_cache.h"
-#include "gpu/xenos/format/dxbc.h"
+#include "gpu/xenos/d3d12/tessellation.h"
 #include "gpu/xenos/pipeline_priority.h"
+#include "gpu/xenos/pipeline_storage.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
@@ -58,21 +58,106 @@
 namespace rex::gpu::d3d12 {
 
 namespace shaders {
-#include "../shaders/bytecode/d3d12_5_1/adaptive_quad_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/adaptive_triangle_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/continuous_quad_1cp_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/continuous_quad_4cp_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/continuous_triangle_1cp_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/continuous_triangle_3cp_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/discrete_quad_1cp_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/discrete_quad_4cp_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/discrete_triangle_1cp_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/discrete_triangle_3cp_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/float24_round_ps.h"
-#include "../shaders/bytecode/d3d12_5_1/float24_truncate_ps.h"
-#include "../shaders/bytecode/d3d12_5_1/tessellation_adaptive_vs.h"
-#include "../shaders/bytecode/d3d12_5_1/tessellation_indexed_vs.h"
+#include "gpu/xenos/shaders/bytecode/d3d12_5_1/float24_round_ps.h"
+#include "gpu/xenos/shaders/bytecode/d3d12_5_1/float24_truncate_ps.h"
 }  // namespace shaders
+
+namespace {
+
+template <D3D12_PIPELINE_STATE_SUBOBJECT_TYPE Type, typename T>
+struct alignas(void*) PipelineStreamSubobject {
+  D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type = Type;
+  T value;
+};
+
+/** Creates the pipeline with other stencil masks for back faces (D3D12 options 14). */
+HRESULT CreatePipelineWithBackStencilMasks(ID3D12Device* device,
+                                           const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc,
+                                           UINT8 back_read_mask, UINT8 back_write_mask,
+                                           ID3D12PipelineState** state_out) {
+  Microsoft::WRL::ComPtr<ID3D12Device2> device_2;
+  const HRESULT query_result = device->QueryInterface(IID_PPV_ARGS(&device_2));
+  if (FAILED(query_result)) {
+    return query_result;
+  }
+
+  const D3D12_DEPTH_STENCIL_DESC& depth_stencil = desc.DepthStencilState;
+  auto face = [&](const D3D12_DEPTH_STENCILOP_DESC& ops, UINT8 read_mask, UINT8 write_mask) {
+    return D3D12_DEPTH_STENCILOP_DESC1{ops.StencilFailOp, ops.StencilDepthFailOp,
+                                       ops.StencilPassOp, ops.StencilFunc,
+                                       read_mask,         write_mask};
+  };
+  const D3D12_DEPTH_STENCIL_DESC2 depth_stencil_2 = {
+      .DepthEnable = depth_stencil.DepthEnable,
+      .DepthWriteMask = depth_stencil.DepthWriteMask,
+      .DepthFunc = depth_stencil.DepthFunc,
+      .StencilEnable = depth_stencil.StencilEnable,
+      .FrontFace = face(depth_stencil.FrontFace, depth_stencil.StencilReadMask,
+                        depth_stencil.StencilWriteMask),
+      .BackFace = face(depth_stencil.BackFace, back_read_mask, back_write_mask),
+      .DepthBoundsTestEnable = FALSE};
+
+  D3D12_RT_FORMAT_ARRAY rt_formats = {};
+  std::copy(std::begin(desc.RTVFormats), std::end(desc.RTVFormats), rt_formats.RTFormats);
+  rt_formats.NumRenderTargets = desc.NumRenderTargets;
+
+  struct {
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE,
+                            ID3D12RootSignature*>
+        root_signature;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS, D3D12_SHADER_BYTECODE> vs;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, D3D12_SHADER_BYTECODE> ps;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DS, D3D12_SHADER_BYTECODE> ds;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_HS, D3D12_SHADER_BYTECODE> hs;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_GS, D3D12_SHADER_BYTECODE> gs;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, D3D12_BLEND_DESC> blend;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, UINT> sample_mask;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, D3D12_RASTERIZER_DESC>
+        rasterizer;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL2,
+                            D3D12_DEPTH_STENCIL_DESC2>
+        depth_stencil;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT,
+                            D3D12_INPUT_LAYOUT_DESC>
+        input_layout;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_IB_STRIP_CUT_VALUE,
+                            D3D12_INDEX_BUFFER_STRIP_CUT_VALUE>
+        ib_strip_cut_value;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY,
+                            D3D12_PRIMITIVE_TOPOLOGY_TYPE>
+        primitive_topology_type;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS,
+                            D3D12_RT_FORMAT_ARRAY>
+        rt_formats;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, DXGI_FORMAT>
+        dsv_format;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC, DXGI_SAMPLE_DESC>
+        sample_desc;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_FLAGS, D3D12_PIPELINE_STATE_FLAGS>
+        flags;
+  } stream;
+  stream.root_signature.value = desc.pRootSignature;
+  stream.vs.value = desc.VS;
+  stream.ps.value = desc.PS;
+  stream.ds.value = desc.DS;
+  stream.hs.value = desc.HS;
+  stream.gs.value = desc.GS;
+  stream.blend.value = desc.BlendState;
+  stream.sample_mask.value = desc.SampleMask;
+  stream.rasterizer.value = desc.RasterizerState;
+  stream.depth_stencil.value = depth_stencil_2;
+  stream.input_layout.value = desc.InputLayout;
+  stream.ib_strip_cut_value.value = desc.IBStripCutValue;
+  stream.primitive_topology_type.value = desc.PrimitiveTopologyType;
+  stream.rt_formats.value = rt_formats;
+  stream.dsv_format.value = desc.DSVFormat;
+  stream.sample_desc.value = desc.SampleDesc;
+  stream.flags.value = desc.Flags;
+  const D3D12_PIPELINE_STATE_STREAM_DESC stream_desc = {sizeof(stream), &stream};
+  return device_2->CreatePipelineState(&stream_desc, IID_PPV_ARGS(state_out));
+}
+
+}  // namespace
 
 DXBCOptions PipelineCache::GetDXBCOptions() const {
   const D3D12Settings& settings = command_processor_.GetD3D12Settings();
@@ -80,7 +165,11 @@ DXBCOptions PipelineCache::GetDXBCOptions() const {
   options.source_map = settings.dxbc_source_map.Get();
   options.use_switch = settings.dxbc_switch.Get();
   options.fuzzy_alpha_epsilon = settings.use_fuzzy_alpha_epsilon.Get();
-  options.scaled_texture_offsets = settings.draw_resolution_scaled_texture_offsets.Get();
+  options.scaled_texture_offsets =
+      command_processor_.GetXenosSettings().draw_resolution_scaled_texture_offsets.Get();
+  options.vertex_math = ParseMathAccuracy(command_processor_.GetXenosSettings().vertex_math.Get());
+  options.texture_fetch =
+      ParseMathAccuracy(command_processor_.GetXenosSettings().texture_fetch.Get());
   return options;
 }
 
@@ -260,8 +349,10 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
   const u32 pipeline_storage_magic = 0x53504558;
   // 'DXRO' or 'DXRT'.
   const u32 pipeline_storage_magic_api = edram_rov_used ? 0x4F525844 : 0x54525844;
-  const u32 pipeline_storage_version =
-      std::max(PipelineDescription::kVersion, DXBCShaderTranslator::Modification::kVersion);
+  const u32 pipeline_storage_version = pipeline_storage::CombineVersions(
+      PipelineDescription::kVersion, DXBCShaderTranslator::Modification::kVersion,
+      ParseMathAccuracy(command_processor_.GetXenosSettings().vertex_math.Get()),
+      ParseMathAccuracy(command_processor_.GetXenosSettings().texture_fetch.Get()));
   struct {
     u32 magic;
     u32 magic_api;
@@ -578,7 +669,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
       GeometryShaderKey pipeline_geometry_shader_key;
       pipeline_runtime_description.geometry_shader =
           GetGeometryShaderKey(
-              pipeline_description.geometry_shader,
+              pipeline_description.geometry_shader, pipeline_description.provoking_vertex_last != 0,
               DXBCShaderTranslator::Modification(pipeline_description.vertex_shader_modification),
               DXBCShaderTranslator::Modification(pipeline_description.pixel_shader_modification),
               pipeline_geometry_shader_key)
@@ -617,17 +708,22 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
               : pipeline_runtime_description.description.depth_write != 0;
       new_pipeline->priority = pipeline_priority::CalculatePipelinePriority(
           bound_rts, shader_writes_color_targets, shader_writes_depth);
+      new_pipeline->failure.MarkFromStorage();
       pipelines_.emplace(description_hash, std::move(new_pipeline_owner));
       REX_PROFILE_PLOT("gpu/pipeline_cache/pipelines", pipelines_.size());
       if (!creation_threads_.empty()) {
+        new_pipeline->creation.MarkQueued();
         {
           std::lock_guard<std::mutex> lock(creation_request_lock_);
           creation_queue_.push(new_pipeline);
         }
         creation_request_cond_.notify_one();
       } else {
-        new_pipeline->state.store(CreateD3D12Pipeline(pipeline_runtime_description),
-                                  std::memory_order_release);
+        ID3D12PipelineState* state = CreateD3D12Pipeline(pipeline_runtime_description);
+        if (!state) {
+          new_pipeline->failure.MarkFailed();
+        }
+        new_pipeline->state.store(state, std::memory_order_release);
       }
       ++pipelines_created;
     }
@@ -775,7 +871,7 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentVertexShaderModifica
   modification.vertex.interpolator_mask = interpolator_mask;
 
   auto pa_cl_clip_cntl = regs.Get<xenos::reg::PA_CL_CLIP_CNTL>();
-  u32 user_clip_planes = pa_cl_clip_cntl.clip_disable ? 0 : pa_cl_clip_cntl.ucp_ena;
+  const u32 user_clip_planes = draw_state::GetUserClipPlanes(regs);
   modification.vertex.user_clip_plane_count = rex::BitCount(user_clip_planes);
   modification.vertex.user_clip_plane_cull =
       static_cast<u32>(user_clip_planes && pa_cl_clip_cntl.ucp_cull_only_ena);
@@ -786,6 +882,11 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentVertexShaderModifica
   modification.vertex.output_point_size = static_cast<u32>(
       (shader.GetWritesPointSizeEdgeFlagKillVertex() & 0b001) &&
       regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type == xenos::PrimitiveType::kPointList);
+
+  modification.vertex.gen_index_vtx =
+      static_cast<u32>(draw_state::IsVertexGenIndexWritten(regs, host_vertex_shader_type));
+  modification.vertex.persp_corr_dis =
+      static_cast<u32>(draw_state::IsPerspectiveCorrectionDisabled(regs, interpolator_mask));
 
   return modification;
 }
@@ -819,6 +920,9 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
     modification.pixel.param_gen_interpolator = 0;
     modification.pixel.param_gen_point = 0;
   }
+  // The inputs are declared constant, without copies.
+  modification.SetFlatInterpolators(
+      draw_state::GetFlatInterpolators(regs, modification.pixel.interpolator_mask));
 
   if (render_target_cache_.GetPath() == RenderTargetCache::Path::kHostRenderTargets) {
     using DepthStencilMode = DXBCShaderTranslator::Modification::DepthStencilMode;
@@ -838,12 +942,27 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
         modification.pixel.depth_stencil_mode = DepthStencilMode::kNoModifiers;
       }
     }
-    if (shader.IsColorTargetWritten(0)) {
-      const draw_state::MinMaxSourceAlphaPremultiply premultiply =
-          draw_state::GetMinMaxSourceAlphaPremultiply(regs);
-      modification.pixel.rt0_premultiply_color_by_source_alpha = premultiply.color;
-      modification.pixel.rt0_premultiply_alpha_by_source_alpha = premultiply.alpha;
-    }
+    // The command processor divides 16-bit fixed colors by 32 under the same condition.
+    const bool fixed16_remapped = !render_target_cache_.IsFixed16TruncatedToMinus1To1();
+    const draw_state::MinMaxSourceAlphaPremultiplyMasks premultiply =
+        draw_state::GetMinMaxSourceAlphaPremultiplyMasks(
+            regs, draw_state::GetNormalizedColorMask(regs, shader.GetWritesColorTargets()),
+            fixed16_remapped, fixed16_remapped);
+    modification.pixel_rtv.premultiply_color_by_source_alpha = premultiply.color;
+    modification.pixel_rtv.premultiply_alpha_by_source_alpha = premultiply.alpha;
+    modification.pixel_rtv.premultiply_source_alpha_fixed16_scaled = premultiply.fixed16_scaled;
+    // Direct3D 12 has no MIN and MAX with a second source.
+    const auto rt0_blend_control =
+        regs.Get<xenos::reg::RB_BLENDCONTROL>(xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[0]);
+    const bool times_32 =
+        !draw_state::IsBlendMinMax(rt0_blend_control.color_comb_fcn) &&
+        !draw_state::IsBlendMinMax(rt0_blend_control.alpha_comb_fcn) &&
+        draw_state::IsRT0DualSourceBlendNeeded(regs, shader.GetWritesColorTargets(),
+                                               fixed16_remapped, fixed16_remapped);
+    modification.pixel_rtv.rt0_dual_source =
+        times_32 ? draw_state::RT0DualSource::kTimes32 : draw_state::RT0DualSource::kNone;
+    modification.SetAlpha2BitOutputs(
+        draw_state::GetAlpha2BitOutputs(regs, shader.GetWritesColorTargets(), true));
   } else if (render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock) {
     // The command processor computes the same mask after the modification.
     const draw_state::InterlockPixelShaderSpecialization specialization =
@@ -861,6 +980,7 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
       }
     }
     modification.pixel.rov_no_blend = static_cast<u32>(specialization.no_blend);
+    modification.pixel.rov_alpha_2bit = static_cast<u32>(specialization.alpha_2bit);
   }
 
   return modification;
@@ -872,21 +992,24 @@ bool PipelineCache::ConfigurePipeline(
     xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
     u32 bound_depth_and_color_render_target_bits,
     const u32* bound_depth_and_color_render_target_formats, void** pipeline_handle_out,
-    ID3D12RootSignature** root_signature_out) {
-  REX_PROFILE_SCOPE("gpu");
-
+    ID3D12RootSignature** root_signature_out, bool transfer_skipped) {
   REX_ASSERT(pipeline_handle_out != nullptr);
   REX_ASSERT(root_signature_out != nullptr);
 
-  bool use_async = command_processor_.GetXenosSettings().async_shader_compilation.Get() &&
-                   !creation_threads_.empty() && pixel_shader != nullptr;
+  const XenosSettings& xenos_settings = command_processor_.GetXenosSettings();
+  // The command processor analyzed the ucode of both shaders for their memexport use.
+  bool async_allowed = draw_state::IsAsyncPipelineCreationAllowed(
+      vertex_shader->GetShader(), pixel_shader ? &pixel_shader->GetShader() : nullptr,
+      transfer_skipped);
+  // A draw that cannot be skipped translates its shaders and creates its pipeline now.
+  bool use_async = xenos_settings.async_shader_compilation.Get() && !creation_threads_.empty() &&
+                   pixel_shader != nullptr && async_allowed;
 
   // Edge flags are not supported as polygon primitives are not.
   REX_ASSERT(register_file_.Get<xenos::reg::SQ_PROGRAM_CNTL>().vs_export_mode !=
                  xenos::VertexShaderExportMode::kPosition2VectorsEdge &&
              register_file_.Get<xenos::reg::SQ_PROGRAM_CNTL>().vs_export_mode !=
                  xenos::VertexShaderExportMode::kPosition2VectorsEdgeKill);
-  REX_ASSERT(!(register_file_.Get<xenos::reg::SQ_PROGRAM_CNTL>().gen_index_vtx));
   // Ucode analysis runs on the main thread, translation may be deferred to background threads.
   if (!vertex_shader->GetShader().IsUcodeAnalyzed()) {
     vertex_shader->GetShader().AnalyzeUcode(
@@ -952,32 +1075,59 @@ bool PipelineCache::ConfigurePipeline(
   }
   PipelineDescription& description = runtime_description.description;
 
+  // A failed pipeline keeps its null state and its draws are skipped, except that a stored one is
+  // created once more from the current state.
+  Pipeline* rebuild_pipeline = nullptr;
+  // A pipeline queued before must not skip a draw that needs it now.
+  auto await_if_queued = [&](Pipeline& queued) {
+    if (!async_allowed) {
+      AwaitPendingPipeline(&queued);
+    }
+  };
   if (current_pipeline_ != nullptr && current_pipeline_->description.description == description) {
-    *pipeline_handle_out = current_pipeline_;
-    *root_signature_out = current_pipeline_->root_signature.load(std::memory_order_acquire);
-    return true;
+    await_if_queued(*current_pipeline_);
+    if (!TakeFailedPipelineRebuild(*current_pipeline_)) {
+      *pipeline_handle_out = current_pipeline_;
+      *root_signature_out = current_pipeline_->root_signature.load(std::memory_order_acquire);
+      return true;
+    }
+    rebuild_pipeline = current_pipeline_;
   }
 
   u64 hash = XXH3_64bits(&description, sizeof(description));
-  auto found_range = pipelines_.equal_range(hash);
-  for (auto it = found_range.first; it != found_range.second; ++it) {
-    Pipeline* found_pipeline = it->second.get();
-    if (found_pipeline->description.description == description) {
-      REX_PERF_INC("pipeline_cache_hits");
-      current_pipeline_ = found_pipeline;
-      *pipeline_handle_out = found_pipeline;
-      *root_signature_out = found_pipeline->root_signature.load(std::memory_order_acquire);
-      return true;
+  if (!rebuild_pipeline) {
+    auto found_range = pipelines_.equal_range(hash);
+    for (auto it = found_range.first; it != found_range.second; ++it) {
+      Pipeline* found_pipeline = it->second.get();
+      if (found_pipeline->description.description == description) {
+        REX_PERF_INC("pipeline_cache_hits");
+        current_pipeline_ = found_pipeline;
+        await_if_queued(*found_pipeline);
+        if (TakeFailedPipelineRebuild(*found_pipeline)) {
+          rebuild_pipeline = found_pipeline;
+          break;
+        }
+        *pipeline_handle_out = found_pipeline;
+        *root_signature_out = found_pipeline->root_signature.load(std::memory_order_acquire);
+        return true;
+      }
     }
   }
-  REX_PERF_INC("pipeline_cache_misses");
 
-  auto new_pipeline_owner = std::make_unique<Pipeline>();
-  Pipeline* new_pipeline = new_pipeline_owner.get();
+  Pipeline* new_pipeline = rebuild_pipeline;
+  if (new_pipeline) {
+    REXGPU_WARN("Rebuilding a stored pipeline that failed to create (VS {:016X}, PS {:016X})",
+                description.vertex_shader_hash, description.pixel_shader_hash);
+  } else {
+    REX_PERF_INC("pipeline_cache_misses");
+    auto new_pipeline_owner = std::make_unique<Pipeline>();
+    new_pipeline = new_pipeline_owner.get();
+    pipelines_.emplace(hash, std::move(new_pipeline_owner));
+    REX_PROFILE_PLOT("gpu/pipeline_cache/pipelines", pipelines_.size());
+  }
+  // Not pending and not queued, so no other thread reads the description while it is replaced.
   std::memcpy(&new_pipeline->description, &runtime_description, sizeof(runtime_description));
   new_pipeline->root_signature.store(runtime_description.root_signature, std::memory_order_release);
-  pipelines_.emplace(hash, std::move(new_pipeline_owner));
-  REX_PROFILE_PLOT("gpu/pipeline_cache/pipelines", pipelines_.size());
 
   if (use_async) {
     u32 bound_rts = pipeline_priority::GetBoundRTMaskFromNormalizedColorMask(normalized_color_mask);
@@ -989,6 +1139,7 @@ bool PipelineCache::ConfigurePipeline(
         bound_rts, shader_writes_color_targets, shader_writes_depth);
     new_pipeline->pending_vertex_shader = vertex_shader;
     new_pipeline->pending_pixel_shader = pixel_shader;
+    new_pipeline->creation.MarkQueued();
     {
       std::lock_guard<std::mutex> lock(creation_request_lock_);
       creation_queue_.push(new_pipeline);
@@ -998,11 +1149,14 @@ bool PipelineCache::ConfigurePipeline(
     ID3D12PipelineState* state = CreateD3D12Pipeline(runtime_description);
     if (state) {
       REX_PERF_INC("pipelines_created_on_gpu_thread");
+    } else {
+      new_pipeline->failure.MarkFailed();
     }
     new_pipeline->state.store(state, std::memory_order_release);
   }
 
-  if (storage_.pipeline_file.is_open()) {
+  // A rebuilt pipeline is in the storage already.
+  if (storage_.pipeline_file.is_open() && !rebuild_pipeline) {
     REX_ASSERT(storage_.write_thread != nullptr);
     storage_.pipeline_file_flush_needed = true;
     {
@@ -1025,10 +1179,13 @@ bool PipelineCache::TranslateAnalyzedShader(DXBCShaderTranslator& translator,
                                             D3D12Shader::D3D12Translation& translation,
                                             IDxbcConverter* dxbc_converter, IDxcUtils* dxc_utils,
                                             IDxcCompiler* dxc_compiler) {
+  REX_PROFILE_SCOPE("Shader translation");
+  // Every return path must call MarkTranslated, or the shader is translated again on every draw.
   D3D12Shader& shader = static_cast<D3D12Shader&>(translation.GetShader());
 
   translator.SetOptions(GetDXBCOptions());
   if (!translator.TranslateAnalyzedShader(translation)) {
+    translation.MarkTranslated();
     REXGPU_FAIL(false, "Shader {:016X} translation failed and the shader is marked as ignored",
                 shader.GetUcodeDataHash());
   }
@@ -1189,6 +1346,7 @@ bool PipelineCache::TranslateAnalyzedShader(DXBCShaderTranslator& translator,
                                                : "d3d12");
   }
 
+  translation.MarkTranslated();
   return translation.IsValid();
 }
 
@@ -1290,10 +1448,15 @@ bool PipelineCache::GetCurrentStateDescription(
         break;
     }
   }
+  description_out.provoking_vertex_last = static_cast<u32>(draw_state::IsHostProvokingVertexLast(
+      regs,
+      pixel_shader && DXBCShaderTranslator::Modification(pixel_shader->GetModification())
+                              .GetFlatInterpolators() != 0,
+      description_out.geometry_shader != PipelineGeometryShader::kNone, false));
   GeometryShaderKey geometry_shader_key;
   runtime_description_out.geometry_shader =
       GetGeometryShaderKey(
-          description_out.geometry_shader,
+          description_out.geometry_shader, description_out.provoking_vertex_last != 0,
           DXBCShaderTranslator::Modification(vertex_shader->GetModification()),
           DXBCShaderTranslator::Modification(pixel_shader ? pixel_shader->GetModification() : 0),
           geometry_shader_key)
@@ -1347,14 +1510,15 @@ bool PipelineCache::GetCurrentStateDescription(
   // the dynamic depth bias, the command processor sets it and the key keeps zero.
   if (!edram_rov_used && !command_processor_.GetD3D12Provider().IsDynamicDepthBiasSupported()) {
     const draw_state::D3D10DepthBias depth_bias =
-        draw_state::GetD3D10DepthBias(regs, primitive_polygonal);
+        draw_state::GetD3D10DepthBias(regs, primitive_polygonal, normalized_depth_control,
+                                      pixel_shader && pixel_shader->GetShader().IsDepthWritten());
     description_out.depth_bias = depth_bias.constant;
     description_out.depth_bias_slope_scaled = depth_bias.slope_scaled;
   }
   if (tessellated && command_processor_.GetD3D12Settings().tessellation_wireframe.Get()) {
     description_out.fill_mode_wireframe = 1;
   }
-  description_out.depth_clip = !regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().clip_disable;
+  description_out.depth_clip = draw_state::IsClippedByPlanes(regs);
   bool depth_stencil_bound_and_used = false;
   if (!edram_rov_used) {
     // No stencil, an always passing depth test and no depth writes mean depth is disabled.
@@ -1369,16 +1533,25 @@ bool PipelineCache::GetCurrentStateDescription(
         description_out.stencil_enable = 1;
         bool stencil_backface_enable =
             primitive_polygonal && normalized_depth_control.backface_enable;
-        // Direct3D 12 has no per face masks, so back face ones apply only to back faces.
-        xenos::Register stencil_ref_mask_reg;
-        if (stencil_backface_enable && cull_front) {
-          stencil_ref_mask_reg = xenos::Register::RB_STENCILREFMASK_BF;
-        } else {
-          stencil_ref_mask_reg = xenos::Register::RB_STENCILREFMASK;
+        auto stencil_ref_mask =
+            regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK);
+        auto stencil_ref_mask_back = stencil_ref_mask;
+        if (stencil_backface_enable) {
+          const auto back_face =
+              regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK_BF);
+          // With only one face drawn, its masks go to both.
+          if (cull_front) {
+            stencil_ref_mask = back_face;
+            stencil_ref_mask_back = back_face;
+          } else if (!cull_back && command_processor_.GetD3D12Provider()
+                                       .IsIndependentFrontAndBackStencilRefMaskSupported()) {
+            stencil_ref_mask_back = back_face;
+          }
         }
-        auto stencil_ref_mask = regs.Get<xenos::reg::RB_STENCILREFMASK>(stencil_ref_mask_reg);
         description_out.stencil_read_mask = stencil_ref_mask.stencilmask;
         description_out.stencil_write_mask = stencil_ref_mask.stencilwritemask;
+        description_out.stencil_back_read_mask = stencil_ref_mask_back.stencilmask;
+        description_out.stencil_back_write_mask = stencil_ref_mask_back.stencilwritemask;
         description_out.stencil_front_fail_op = normalized_depth_control.stencilfail;
         description_out.stencil_front_depth_fail_op = normalized_depth_control.stencilzfail;
         description_out.stencil_front_pass_op = normalized_depth_control.stencilzpass;
@@ -1493,7 +1666,7 @@ bool PipelineCache::GetCurrentStateDescription(
 }
 
 bool PipelineCache::GetGeometryShaderKey(
-    PipelineGeometryShader geometry_shader_type,
+    PipelineGeometryShader geometry_shader_type, bool provoking_vertex_last,
     DXBCShaderTranslator::Modification vertex_shader_modification,
     DXBCShaderTranslator::Modification pixel_shader_modification, GeometryShaderKey& key_out) {
   if (geometry_shader_type == PipelineGeometryShader::kNone) {
@@ -1503,6 +1676,7 @@ bool PipelineCache::GetGeometryShaderKey(
              pixel_shader_modification.pixel.interpolator_mask);
   GeometryShaderKey key;
   key.type = geometry_shader_type;
+  key.provoking_vertex_last = static_cast<u32>(provoking_vertex_last);
   key.interpolator_count = rex::BitCount(vertex_shader_modification.vertex.interpolator_mask);
   key.user_clip_plane_count = vertex_shader_modification.vertex.user_clip_plane_count;
   key.user_clip_plane_cull = vertex_shader_modification.vertex.user_clip_plane_cull;
@@ -1510,888 +1684,16 @@ bool PipelineCache::GetGeometryShaderKey(
   key.has_point_size = vertex_shader_modification.vertex.output_point_size;
   key.has_point_coordinates = pixel_shader_modification.pixel.param_gen_point;
   key.point_ps_ucp_mode = vertex_shader_modification.vertex.point_ps_ucp_mode;
+  // The inputs of the pixel shader are packed.
+  const u32 interpolators_flat = pixel_shader_modification.GetFlatInterpolators();
+  u32 interpolators_remaining = pixel_shader_modification.pixel.interpolator_mask;
+  u32 interpolator_index;
+  for (u32 i = 0; rex::bit_scan_forward(interpolators_remaining, &interpolator_index); ++i) {
+    interpolators_remaining &= ~(UINT32_C(1) << interpolator_index);
+    key.interpolators_flat |= ((interpolators_flat >> interpolator_index) & 1) << i;
+  }
   key_out = key;
   return true;
-}
-
-void PipelineCache::CreateDXBCGeometryShader(GeometryShaderKey key, std::vector<u32>& shader_out) {
-  shader_out.clear();
-  u32 point_clip_distance_count = key.user_clip_plane_cull ? 0 : key.user_clip_plane_count;
-  u32 point_user_cull_distance_count =
-      key.type == PipelineGeometryShader::kPointList && key.user_clip_plane_cull
-          ? key.user_clip_plane_count
-          : 0;
-  bool point_recalculate_clip_distances = key.type == PipelineGeometryShader::kPointList &&
-                                          point_clip_distance_count && key.point_ps_ucp_mode >= 2;
-  bool point_recalculate_cull_distances = key.type == PipelineGeometryShader::kPointList &&
-                                          point_user_cull_distance_count &&
-                                          key.point_ps_ucp_mode >= 3;
-
-  shader_out.resize(sizeof(dxbc::ContainerHeader) / sizeof(u32) + dxbc::kBlobCount);
-  u32 blob_offset_position_dwords = sizeof(dxbc::ContainerHeader) / sizeof(u32);
-  u32 blob_position_dwords = static_cast<u32>(shader_out.size());
-
-  u32 name_ptr;
-
-  shader_out[blob_offset_position_dwords] = static_cast<u32>(blob_position_dwords * sizeof(u32));
-  u32 rdef_position_dwords = blob_position_dwords + dxbc::kBlobHeaderSizeDwords;
-
-  shader_out.resize(rdef_position_dwords + sizeof(dxbc::RDEFHeader) / sizeof(u32));
-  dxbc::AppendAlignedString(shader_out, "ReXGlue");
-  {
-    auto& rdef_header =
-        *reinterpret_cast<dxbc::RDEFHeader*>(shader_out.data() + rdef_position_dwords);
-    rdef_header.shader_model = dxbc::RDEFShaderModel::kGeometryShader51;
-    rdef_header.compile_flags =
-        dxbc::kCompileFlagNoPreshader | dxbc::kCompileFlagPreferFlowControl |
-        dxbc::kCompileFlagIEEEStrictness | dxbc::kCompileFlagAllResourcesBound;
-    rdef_header.generator_name_ptr = sizeof(dxbc::RDEFHeader);
-    rdef_header.fourcc = dxbc::RDEFHeader::FourCC::k51;
-    rdef_header.InitializeSizes();
-  }
-
-  u32 system_cbuffer_size_vector_aligned_bytes = 0;
-
-  if (key.type == PipelineGeometryShader::kPointList) {
-    name_ptr = static_cast<u32>((shader_out.size() - rdef_position_dwords) * sizeof(u32));
-    u32 rdef_name_ptr_float2 = name_ptr;
-    name_ptr += dxbc::AppendAlignedString(shader_out, "float2");
-    u32 rdef_type_float2_position_dwords = static_cast<u32>(shader_out.size());
-    u32 rdef_type_float2_ptr =
-        static_cast<u32>((rdef_type_float2_position_dwords - rdef_position_dwords) * sizeof(u32));
-    shader_out.resize(rdef_type_float2_position_dwords + sizeof(dxbc::RDEFType) / sizeof(u32));
-    {
-      auto& rdef_type_float2 =
-          *reinterpret_cast<dxbc::RDEFType*>(shader_out.data() + rdef_type_float2_position_dwords);
-      rdef_type_float2.variable_class = dxbc::RDEFVariableClass::kVector;
-      rdef_type_float2.variable_type = dxbc::RDEFVariableType::kFloat;
-      rdef_type_float2.row_count = 1;
-      rdef_type_float2.column_count = 2;
-      rdef_type_float2.name_ptr = rdef_name_ptr_float2;
-    }
-
-    enum PointConstant : u8 {
-      kPointConstantConstantDiameter,
-      kPointConstantScreenDiameterToNDCRadius,
-      kPointConstantCount,
-    };
-    name_ptr = static_cast<u32>((shader_out.size() - rdef_position_dwords) * sizeof(u32));
-    u32 rdef_name_ptr_xe_point_constant_diameter = name_ptr;
-    name_ptr += dxbc::AppendAlignedString(shader_out, "xe_point_constant_diameter");
-    u32 rdef_name_ptr_xe_point_screen_diameter_to_ndc_radius = name_ptr;
-    name_ptr += dxbc::AppendAlignedString(shader_out, "xe_point_screen_diameter_to_ndc_radius");
-    u32 rdef_constants_position_dwords = static_cast<u32>(shader_out.size());
-    u32 rdef_constants_ptr =
-        static_cast<u32>((rdef_constants_position_dwords - rdef_position_dwords) * sizeof(u32));
-    shader_out.resize(rdef_constants_position_dwords +
-                      sizeof(dxbc::RDEFVariable) / sizeof(u32) * kPointConstantCount);
-    {
-      auto rdef_constants =
-          reinterpret_cast<dxbc::RDEFVariable*>(shader_out.data() + rdef_constants_position_dwords);
-      static_assert(sizeof(DXBCShaderTranslator::SystemConstants ::point_constant_diameter) ==
-                        sizeof(f32) * 2,
-                    "DXBCShaderTranslator point_constant_diameter system constant size "
-                    "differs between the shader translator and geometry shader "
-                    "generation");
-      REX_STATIC_ASSERT_SIZE(DXBCShaderTranslator::SystemConstants::point_constant_diameter,
-                             sizeof(f32) * 2);
-      dxbc::RDEFVariable& rdef_constant_point_constant_diameter =
-          rdef_constants[kPointConstantConstantDiameter];
-      rdef_constant_point_constant_diameter.name_ptr = rdef_name_ptr_xe_point_constant_diameter;
-      rdef_constant_point_constant_diameter.start_offset_bytes =
-          offsetof(DXBCShaderTranslator::SystemConstants, point_constant_diameter);
-      rdef_constant_point_constant_diameter.size_bytes = sizeof(f32) * 2;
-      rdef_constant_point_constant_diameter.flags = dxbc::kRdefVariableFlagUsed;
-      rdef_constant_point_constant_diameter.type_ptr = rdef_type_float2_ptr;
-      rdef_constant_point_constant_diameter.start_texture = UINT32_MAX;
-      rdef_constant_point_constant_diameter.start_sampler = UINT32_MAX;
-      static_assert(
-          sizeof(DXBCShaderTranslator::SystemConstants ::point_screen_diameter_to_ndc_radius) ==
-              sizeof(f32) * 2,
-          "DXBCShaderTranslator point_screen_diameter_to_ndc_radius system "
-          "constant size differs between the shader translator and geometry "
-          "shader generation");
-      dxbc::RDEFVariable& rdef_constant_point_screen_diameter_to_ndc_radius =
-          rdef_constants[kPointConstantScreenDiameterToNDCRadius];
-      rdef_constant_point_screen_diameter_to_ndc_radius.name_ptr =
-          rdef_name_ptr_xe_point_screen_diameter_to_ndc_radius;
-      rdef_constant_point_screen_diameter_to_ndc_radius.start_offset_bytes =
-          offsetof(DXBCShaderTranslator::SystemConstants, point_screen_diameter_to_ndc_radius);
-      rdef_constant_point_screen_diameter_to_ndc_radius.size_bytes = sizeof(f32) * 2;
-      rdef_constant_point_screen_diameter_to_ndc_radius.flags = dxbc::kRdefVariableFlagUsed;
-      rdef_constant_point_screen_diameter_to_ndc_radius.type_ptr = rdef_type_float2_ptr;
-      rdef_constant_point_screen_diameter_to_ndc_radius.start_texture = UINT32_MAX;
-      rdef_constant_point_screen_diameter_to_ndc_radius.start_sampler = UINT32_MAX;
-    }
-
-    name_ptr = static_cast<u32>((shader_out.size() - rdef_position_dwords) * sizeof(u32));
-    u32 rdef_name_ptr_xe_system_cbuffer = name_ptr;
-    name_ptr += dxbc::AppendAlignedString(shader_out, "xe_system_cbuffer");
-    u32 rdef_cbuffer_position_dwords = static_cast<u32>(shader_out.size());
-    shader_out.resize(rdef_cbuffer_position_dwords + sizeof(dxbc::RDEFCbuffer) / sizeof(u32));
-    {
-      auto& rdef_cbuffer_system =
-          *reinterpret_cast<dxbc::RDEFCbuffer*>(shader_out.data() + rdef_cbuffer_position_dwords);
-      rdef_cbuffer_system.name_ptr = rdef_name_ptr_xe_system_cbuffer;
-      rdef_cbuffer_system.variable_count = kPointConstantCount;
-      rdef_cbuffer_system.variables_ptr = rdef_constants_ptr;
-      auto rdef_constants = reinterpret_cast<const dxbc::RDEFVariable*>(
-          shader_out.data() + rdef_constants_position_dwords);
-      for (u32 i = 0; i < kPointConstantCount; ++i) {
-        system_cbuffer_size_vector_aligned_bytes =
-            std::max(system_cbuffer_size_vector_aligned_bytes,
-                     rdef_constants[i].start_offset_bytes + rdef_constants[i].size_bytes);
-      }
-      if (point_recalculate_clip_distances || point_recalculate_cull_distances) {
-        system_cbuffer_size_vector_aligned_bytes =
-            std::max(system_cbuffer_size_vector_aligned_bytes,
-                     static_cast<u32>(offsetof(DXBCShaderTranslator::SystemConstants, ndc_scale) +
-                                      sizeof(f32) * 3));
-        system_cbuffer_size_vector_aligned_bytes =
-            std::max(system_cbuffer_size_vector_aligned_bytes,
-                     static_cast<u32>(offsetof(DXBCShaderTranslator::SystemConstants, ndc_offset) +
-                                      sizeof(f32) * 3));
-        system_cbuffer_size_vector_aligned_bytes = std::max(
-            system_cbuffer_size_vector_aligned_bytes,
-            static_cast<u32>(offsetof(DXBCShaderTranslator::SystemConstants, user_clip_planes) +
-                             sizeof(f32) * 4 * 6));
-      }
-      system_cbuffer_size_vector_aligned_bytes = rex::RoundUpPow2(
-          system_cbuffer_size_vector_aligned_bytes, static_cast<u32>(sizeof(u32) * 4));
-      rdef_cbuffer_system.size_vector_aligned_bytes = system_cbuffer_size_vector_aligned_bytes;
-    }
-
-    u32 rdef_binding_position_dwords = static_cast<u32>(shader_out.size());
-    shader_out.resize(rdef_binding_position_dwords + sizeof(dxbc::RDEFInputBind) / sizeof(u32));
-    {
-      auto& rdef_binding_cbuffer_system =
-          *reinterpret_cast<dxbc::RDEFInputBind*>(shader_out.data() + rdef_binding_position_dwords);
-      rdef_binding_cbuffer_system.name_ptr = rdef_name_ptr_xe_system_cbuffer;
-      rdef_binding_cbuffer_system.type = dxbc::RDEFInputType::kCbuffer;
-      rdef_binding_cbuffer_system.bind_point =
-          std::to_underlying(DXBCShaderTranslator::CbufferRegister::kSystemConstants);
-      rdef_binding_cbuffer_system.bind_count = 1;
-      rdef_binding_cbuffer_system.flags = dxbc::kRDEFInputFlagUserPacked;
-    }
-
-    {
-      auto& rdef_header =
-          *reinterpret_cast<dxbc::RDEFHeader*>(shader_out.data() + rdef_position_dwords);
-      rdef_header.cbuffer_count = 1;
-      rdef_header.cbuffers_ptr =
-          static_cast<u32>((rdef_cbuffer_position_dwords - rdef_position_dwords) * sizeof(u32));
-      rdef_header.input_bind_count = 1;
-      rdef_header.input_binds_ptr =
-          static_cast<u32>((rdef_binding_position_dwords - rdef_position_dwords) * sizeof(u32));
-    }
-  }
-
-  {
-    auto& blob_header =
-        *reinterpret_cast<dxbc::BlobHeader*>(shader_out.data() + blob_position_dwords);
-    blob_header.fourcc = dxbc::BlobHeader::FourCC::kResourceDefinition;
-    blob_position_dwords = static_cast<u32>(shader_out.size());
-    blob_header.size_bytes = (blob_position_dwords - dxbc::kBlobHeaderSizeDwords) * sizeof(u32) -
-                             shader_out[blob_offset_position_dwords++];
-  }
-
-  u32 input_clip_distance_count = key.user_clip_plane_cull ? 0 : key.user_clip_plane_count;
-  u32 input_cull_distance_count =
-      (key.user_clip_plane_cull ? key.user_clip_plane_count : 0) + key.has_vertex_kill_and;
-  u32 input_clip_and_cull_distance_count = input_clip_distance_count + input_cull_distance_count;
-
-  u32 isgn_parameter_count =
-      key.interpolator_count + 1 + ((input_clip_and_cull_distance_count + 3) / 4) +
-      static_cast<u32>(input_cull_distance_count && (input_clip_distance_count & 3) != 0) +
-      key.has_point_size;
-
-  shader_out[blob_offset_position_dwords] = static_cast<u32>(blob_position_dwords * sizeof(u32));
-  u32 isgn_position_dwords = blob_position_dwords + dxbc::kBlobHeaderSizeDwords;
-  shader_out.resize(isgn_position_dwords + sizeof(dxbc::Signature) / sizeof(u32) +
-                    sizeof(dxbc::SignatureParameter) / sizeof(u32) * isgn_parameter_count);
-
-  name_ptr = static_cast<u32>((shader_out.size() - isgn_position_dwords) * sizeof(u32));
-  u32 isgn_name_ptr_texcoord = name_ptr;
-  if (key.interpolator_count) {
-    name_ptr += dxbc::AppendAlignedString(shader_out, "TEXCOORD");
-  }
-  u32 isgn_name_ptr_sv_position = name_ptr;
-  name_ptr += dxbc::AppendAlignedString(shader_out, "SV_Position");
-  u32 isgn_name_ptr_sv_clip_distance = name_ptr;
-  if (input_clip_distance_count) {
-    name_ptr += dxbc::AppendAlignedString(shader_out, "SV_ClipDistance");
-  }
-  u32 isgn_name_ptr_sv_cull_distance = name_ptr;
-  if (input_cull_distance_count) {
-    name_ptr += dxbc::AppendAlignedString(shader_out, "SV_CullDistance");
-  }
-  u32 isgn_name_ptr_xepsize = name_ptr;
-  if (key.has_point_size) {
-    name_ptr += dxbc::AppendAlignedString(shader_out, "XEPSIZE");
-  }
-
-  u32 input_register_interpolators = UINT32_MAX;
-  u32 input_register_position;
-  u32 input_register_clip_and_cull_distances = UINT32_MAX;
-  u32 input_register_point_size = UINT32_MAX;
-  {
-    auto& isgn_header =
-        *reinterpret_cast<dxbc::Signature*>(shader_out.data() + isgn_position_dwords);
-    isgn_header.parameter_count = isgn_parameter_count;
-    isgn_header.parameter_info_ptr = sizeof(dxbc::Signature);
-
-    auto isgn_parameters = reinterpret_cast<dxbc::SignatureParameter*>(
-        shader_out.data() + isgn_position_dwords + sizeof(dxbc::Signature) / sizeof(u32));
-    u32 isgn_parameter_index = 0;
-    u32 input_register_index = 0;
-
-    if (key.interpolator_count) {
-      input_register_interpolators = input_register_index;
-      for (u32 i = 0; i < key.interpolator_count; ++i) {
-        REX_ASSERT(isgn_parameter_index < isgn_parameter_count);
-        dxbc::SignatureParameter& isgn_interpolator = isgn_parameters[isgn_parameter_index++];
-        isgn_interpolator.semantic_name_ptr = isgn_name_ptr_texcoord;
-        isgn_interpolator.semantic_index = i;
-        isgn_interpolator.component_type = dxbc::SignatureRegisterComponentType::kFloat32;
-        isgn_interpolator.register_index = input_register_index++;
-        isgn_interpolator.mask = 0b1111;
-        isgn_interpolator.always_reads_mask = 0b1111;
-      }
-    }
-
-    input_register_position = input_register_index;
-    REX_ASSERT(isgn_parameter_index < isgn_parameter_count);
-    dxbc::SignatureParameter& isgn_sv_position = isgn_parameters[isgn_parameter_index++];
-    isgn_sv_position.semantic_name_ptr = isgn_name_ptr_sv_position;
-    isgn_sv_position.system_value = dxbc::SystemValueName::kPosition;
-    isgn_sv_position.component_type = dxbc::SignatureRegisterComponentType::kFloat32;
-    isgn_sv_position.register_index = input_register_index++;
-    isgn_sv_position.mask = 0b1111;
-    isgn_sv_position.always_reads_mask = 0b1111;
-
-    if (input_clip_and_cull_distance_count) {
-      input_register_clip_and_cull_distances = input_register_index;
-      u32 isgn_cull_distance_semantic_index = 0;
-      for (u32 i = 0; i < input_clip_and_cull_distance_count; i += 4) {
-        if (i < input_clip_distance_count) {
-          dxbc::SignatureParameter& isgn_sv_clip_distance = isgn_parameters[isgn_parameter_index++];
-          isgn_sv_clip_distance.semantic_name_ptr = isgn_name_ptr_sv_clip_distance;
-          isgn_sv_clip_distance.semantic_index = i / 4;
-          isgn_sv_clip_distance.system_value = dxbc::SystemValueName::kClipDistance;
-          isgn_sv_clip_distance.component_type = dxbc::SignatureRegisterComponentType::kFloat32;
-          isgn_sv_clip_distance.register_index = input_register_index;
-          u8 isgn_sv_clip_distance_mask =
-              (UINT8_C(1) << std::min(input_clip_distance_count - i, UINT32_C(4))) - 1;
-          isgn_sv_clip_distance.mask = isgn_sv_clip_distance_mask;
-          isgn_sv_clip_distance.always_reads_mask = isgn_sv_clip_distance_mask;
-        }
-        if (input_cull_distance_count && i + 4 > input_clip_distance_count) {
-          dxbc::SignatureParameter& isgn_sv_cull_distance = isgn_parameters[isgn_parameter_index++];
-          isgn_sv_cull_distance.semantic_name_ptr = isgn_name_ptr_sv_cull_distance;
-          isgn_sv_cull_distance.semantic_index = isgn_cull_distance_semantic_index++;
-          isgn_sv_cull_distance.system_value = dxbc::SystemValueName::kCullDistance;
-          isgn_sv_cull_distance.component_type = dxbc::SignatureRegisterComponentType::kFloat32;
-          isgn_sv_cull_distance.register_index = input_register_index;
-          u8 isgn_sv_cull_distance_mask =
-              (UINT8_C(1) << std::min(input_clip_and_cull_distance_count - i, UINT32_C(4))) - 1;
-          if (i < input_clip_distance_count) {
-            isgn_sv_cull_distance_mask &= ~((UINT8_C(1) << (input_clip_distance_count - i)) - 1);
-          }
-          isgn_sv_cull_distance.mask = isgn_sv_cull_distance_mask;
-          isgn_sv_cull_distance.always_reads_mask = isgn_sv_cull_distance_mask;
-        }
-        ++input_register_index;
-      }
-    }
-
-    if (key.has_point_size) {
-      input_register_point_size = input_register_index;
-      REX_ASSERT(isgn_parameter_index < isgn_parameter_count);
-      dxbc::SignatureParameter& isgn_point_size = isgn_parameters[isgn_parameter_index++];
-      isgn_point_size.semantic_name_ptr = isgn_name_ptr_xepsize;
-      isgn_point_size.component_type = dxbc::SignatureRegisterComponentType::kFloat32;
-      isgn_point_size.register_index = input_register_index++;
-      isgn_point_size.mask = 0b0001;
-      isgn_point_size.always_reads_mask =
-          key.type == PipelineGeometryShader::kPointList ? 0b0001 : 0;
-    }
-
-    REX_ASSERT(isgn_parameter_index == isgn_parameter_count);
-  }
-
-  {
-    auto& blob_header =
-        *reinterpret_cast<dxbc::BlobHeader*>(shader_out.data() + blob_position_dwords);
-    blob_header.fourcc = dxbc::BlobHeader::FourCC::kInputSignature;
-    blob_position_dwords = static_cast<u32>(shader_out.size());
-    blob_header.size_bytes = (blob_position_dwords - dxbc::kBlobHeaderSizeDwords) * sizeof(u32) -
-                             shader_out[blob_offset_position_dwords++];
-  }
-
-  u32 osgn_parameter_count = key.interpolator_count + key.has_point_coordinates + 1 +
-                             ((input_clip_distance_count + 3) / 4);
-
-  shader_out[blob_offset_position_dwords] = static_cast<u32>(blob_position_dwords * sizeof(u32));
-  u32 osgn_position_dwords = blob_position_dwords + dxbc::kBlobHeaderSizeDwords;
-  shader_out.resize(osgn_position_dwords + sizeof(dxbc::Signature) / sizeof(u32) +
-                    sizeof(dxbc::SignatureParameterForGS) / sizeof(u32) * osgn_parameter_count);
-
-  name_ptr = static_cast<u32>((shader_out.size() - osgn_position_dwords) * sizeof(u32));
-  u32 osgn_name_ptr_texcoord = name_ptr;
-  if (key.interpolator_count) {
-    name_ptr += dxbc::AppendAlignedString(shader_out, "TEXCOORD");
-  }
-  u32 osgn_name_ptr_xespritetexcoord = name_ptr;
-  if (key.has_point_coordinates) {
-    name_ptr += dxbc::AppendAlignedString(shader_out, "XESPRITETEXCOORD");
-  }
-  u32 osgn_name_ptr_sv_position = name_ptr;
-  name_ptr += dxbc::AppendAlignedString(shader_out, "SV_Position");
-  u32 osgn_name_ptr_sv_clip_distance = name_ptr;
-  if (input_clip_distance_count) {
-    name_ptr += dxbc::AppendAlignedString(shader_out, "SV_ClipDistance");
-  }
-
-  u32 output_register_interpolators = UINT32_MAX;
-  u32 output_register_point_coordinates = UINT32_MAX;
-  u32 output_register_position;
-  u32 output_register_clip_distances = UINT32_MAX;
-  {
-    auto& osgn_header =
-        *reinterpret_cast<dxbc::Signature*>(shader_out.data() + osgn_position_dwords);
-    osgn_header.parameter_count = osgn_parameter_count;
-    osgn_header.parameter_info_ptr = sizeof(dxbc::Signature);
-
-    auto osgn_parameters = reinterpret_cast<dxbc::SignatureParameterForGS*>(
-        shader_out.data() + osgn_position_dwords + sizeof(dxbc::Signature) / sizeof(u32));
-    u32 osgn_parameter_index = 0;
-    u32 output_register_index = 0;
-
-    if (key.interpolator_count) {
-      output_register_interpolators = output_register_index;
-      for (u32 i = 0; i < key.interpolator_count; ++i) {
-        REX_ASSERT(osgn_parameter_index < osgn_parameter_count);
-        dxbc::SignatureParameterForGS& osgn_interpolator = osgn_parameters[osgn_parameter_index++];
-        osgn_interpolator.semantic_name_ptr = osgn_name_ptr_texcoord;
-        osgn_interpolator.semantic_index = i;
-        osgn_interpolator.component_type = dxbc::SignatureRegisterComponentType::kFloat32;
-        osgn_interpolator.register_index = output_register_index++;
-        osgn_interpolator.mask = 0b1111;
-      }
-    }
-
-    if (key.has_point_coordinates) {
-      output_register_point_coordinates = output_register_index;
-      REX_ASSERT(osgn_parameter_index < osgn_parameter_count);
-      dxbc::SignatureParameterForGS& osgn_point_coordinates =
-          osgn_parameters[osgn_parameter_index++];
-      osgn_point_coordinates.semantic_name_ptr = osgn_name_ptr_xespritetexcoord;
-      osgn_point_coordinates.component_type = dxbc::SignatureRegisterComponentType::kFloat32;
-      osgn_point_coordinates.register_index = output_register_index++;
-      osgn_point_coordinates.mask = 0b0011;
-      osgn_point_coordinates.never_writes_mask = 0b1100;
-    }
-
-    output_register_position = output_register_index;
-    REX_ASSERT(osgn_parameter_index < osgn_parameter_count);
-    dxbc::SignatureParameterForGS& osgn_sv_position = osgn_parameters[osgn_parameter_index++];
-    osgn_sv_position.semantic_name_ptr = osgn_name_ptr_sv_position;
-    osgn_sv_position.system_value = dxbc::SystemValueName::kPosition;
-    osgn_sv_position.component_type = dxbc::SignatureRegisterComponentType::kFloat32;
-    osgn_sv_position.register_index = output_register_index++;
-    osgn_sv_position.mask = 0b1111;
-
-    if (input_clip_distance_count) {
-      output_register_clip_distances = output_register_index;
-      for (u32 i = 0; i < input_clip_distance_count; i += 4) {
-        dxbc::SignatureParameterForGS& osgn_sv_clip_distance =
-            osgn_parameters[osgn_parameter_index++];
-        osgn_sv_clip_distance.semantic_name_ptr = osgn_name_ptr_sv_clip_distance;
-        osgn_sv_clip_distance.semantic_index = i / 4;
-        osgn_sv_clip_distance.system_value = dxbc::SystemValueName::kClipDistance;
-        osgn_sv_clip_distance.component_type = dxbc::SignatureRegisterComponentType::kFloat32;
-        osgn_sv_clip_distance.register_index = output_register_index++;
-        u8 osgn_sv_clip_distance_mask =
-            (UINT8_C(1) << std::min(input_clip_distance_count - i, UINT32_C(4))) - 1;
-        osgn_sv_clip_distance.mask = osgn_sv_clip_distance_mask;
-        osgn_sv_clip_distance.never_writes_mask = osgn_sv_clip_distance_mask ^ 0b1111;
-      }
-    }
-
-    REX_ASSERT(osgn_parameter_index == osgn_parameter_count);
-  }
-
-  {
-    auto& blob_header =
-        *reinterpret_cast<dxbc::BlobHeader*>(shader_out.data() + blob_position_dwords);
-    blob_header.fourcc = dxbc::BlobHeader::FourCC::kOutputSignatureForGS;
-    blob_position_dwords = static_cast<u32>(shader_out.size());
-    blob_header.size_bytes = (blob_position_dwords - dxbc::kBlobHeaderSizeDwords) * sizeof(u32) -
-                             shader_out[blob_offset_position_dwords++];
-  }
-
-  shader_out[blob_offset_position_dwords] = static_cast<u32>(blob_position_dwords * sizeof(u32));
-  u32 shex_position_dwords = blob_position_dwords + dxbc::kBlobHeaderSizeDwords;
-  shader_out.resize(shex_position_dwords);
-
-  shader_out.push_back(dxbc::VersionToken(dxbc::ProgramType::kGeometryShader, 5, 1));
-  shader_out.push_back(0);
-
-  dxbc::Statistics stat{};
-  dxbc::Assembler a(shader_out, stat);
-
-  a.OpDclGlobalFlags(dxbc::kGlobalFlagAllResourcesBound);
-
-  if (system_cbuffer_size_vector_aligned_bytes) {
-    a.OpDclConstantBuffer(
-        dxbc::Src::CB(dxbc::Src::kDcl, 0,
-                      std::to_underlying(DXBCShaderTranslator::CbufferRegister::kSystemConstants),
-                      std::to_underlying(DXBCShaderTranslator::CbufferRegister::kSystemConstants)),
-        system_cbuffer_size_vector_aligned_bytes / (sizeof(u32) * 4));
-  }
-
-  dxbc::Primitive input_primitive = dxbc::Primitive::kUndefined;
-  u32 input_primitive_vertex_count = 0;
-  dxbc::PrimitiveTopology output_primitive_topology = dxbc::PrimitiveTopology::kUndefined;
-  u32 max_output_vertex_count = 0;
-  switch (key.type) {
-    case PipelineGeometryShader::kPointList:
-      input_primitive = dxbc::Primitive::kPoint;
-      input_primitive_vertex_count = 1;
-      output_primitive_topology = dxbc::PrimitiveTopology::kTriangleStrip;
-      max_output_vertex_count = 4;
-      break;
-    case PipelineGeometryShader::kRectangleList:
-      input_primitive = dxbc::Primitive::kTriangle;
-      input_primitive_vertex_count = 3;
-      output_primitive_topology = dxbc::PrimitiveTopology::kTriangleStrip;
-      max_output_vertex_count = 4;
-      break;
-    case PipelineGeometryShader::kQuadList:
-      input_primitive = dxbc::Primitive::kLineWithAdjacency;
-      input_primitive_vertex_count = 4;
-      output_primitive_topology = dxbc::PrimitiveTopology::kTriangleStrip;
-      max_output_vertex_count = 4;
-      break;
-    default:
-      REX_UNHANDLED_CASE(key.type);
-  }
-
-  REX_ASSERT(!(key.interpolator_count && input_register_interpolators == UINT32_MAX));
-  for (u32 i = 0; i < key.interpolator_count; ++i) {
-    a.OpDclInput(dxbc::Dest::V2D(input_primitive_vertex_count, input_register_interpolators + i));
-  }
-  a.OpDclInputSIV(dxbc::Dest::V2D(input_primitive_vertex_count, input_register_position),
-                  dxbc::SystemValueName::kPosition);
-  REX_ASSERT(!(input_clip_and_cull_distance_count &&
-               input_register_clip_and_cull_distances == UINT32_MAX));
-  for (u32 i = 0; i < input_clip_and_cull_distance_count; i += 4) {
-    if (i < input_clip_distance_count) {
-      a.OpDclInput(dxbc::Dest::V2D(
-          input_primitive_vertex_count, input_register_clip_and_cull_distances + (i >> 2),
-          (UINT32_C(1) << std::min(input_clip_distance_count - i, UINT32_C(4))) - 1));
-    }
-    if (input_cull_distance_count && i + 4 > input_clip_distance_count) {
-      u32 cull_distance_mask =
-          (UINT32_C(1) << std::min(input_clip_and_cull_distance_count - i, UINT32_C(4))) - 1;
-      if (i < input_clip_distance_count) {
-        cull_distance_mask &= ~((UINT32_C(1) << (input_clip_distance_count - i)) - 1);
-      }
-      a.OpDclInput(dxbc::Dest::V2D(input_primitive_vertex_count,
-                                   input_register_clip_and_cull_distances + (i >> 2),
-                                   cull_distance_mask));
-    }
-  }
-  if (key.has_point_size && key.type == PipelineGeometryShader::kPointList) {
-    REX_ASSERT(input_register_point_size != UINT32_MAX);
-    a.OpDclInput(dxbc::Dest::V2D(input_primitive_vertex_count, input_register_point_size, 0b0001));
-  }
-
-  // At least 1 temporary register is needed to discard primitives with a NaN position.
-  size_t dcl_temps_count_position_dwords = a.OpDclTemps(1);
-
-  a.OpDclInputPrimitive(input_primitive);
-  dxbc::Dest stream(dxbc::Dest::M(0));
-  a.OpDclStream(stream);
-  a.OpDclOutputTopology(output_primitive_topology);
-
-  REX_ASSERT(!(key.interpolator_count && output_register_interpolators == UINT32_MAX));
-  for (u32 i = 0; i < key.interpolator_count; ++i) {
-    a.OpDclOutput(dxbc::Dest::O(output_register_interpolators + i));
-  }
-  if (key.has_point_coordinates) {
-    REX_ASSERT(output_register_point_coordinates != UINT32_MAX);
-    a.OpDclOutput(dxbc::Dest::O(output_register_point_coordinates, 0b0011));
-  }
-  a.OpDclOutputSIV(dxbc::Dest::O(output_register_position), dxbc::SystemValueName::kPosition);
-  REX_ASSERT(!(input_clip_distance_count && output_register_clip_distances == UINT32_MAX));
-  for (u32 i = 0; i < input_clip_distance_count; i += 4) {
-    a.OpDclOutputSIV(
-        dxbc::Dest::O(output_register_clip_distances + (i >> 2),
-                      (UINT32_C(1) << std::min(input_clip_distance_count - i, UINT32_C(4))) - 1),
-        dxbc::SystemValueName::kClipDistance);
-  }
-
-  a.OpDclMaxOutputVertexCount(max_output_vertex_count);
-
-  // Discard the primitive if any vertex position is NaN, which emulates vertex kill with OR.
-  for (u32 i = 0; i < input_primitive_vertex_count; ++i) {
-    a.OpNE(dxbc::Dest::R(0), dxbc::Src::V2D(i, input_register_position),
-           dxbc::Src::V2D(i, input_register_position));
-    a.OpOr(dxbc::Dest::R(0, 0b0011), dxbc::Src::R(0, 0b0100), dxbc::Src::R(0, 0b1110));
-    a.OpOr(dxbc::Dest::R(0, 0b0001), dxbc::Src::R(0, dxbc::Src::kXXXX),
-           dxbc::Src::R(0, dxbc::Src::kYYYY));
-    a.OpRetC(true, dxbc::Src::R(0, dxbc::Src::kXXXX));
-  }
-
-  // Cull if a cull distance is < 0 for all vertices, ps_ucp_mode 3 points cull per vertex later.
-  if (input_cull_distance_count) {
-    u32 cull_distance_start = point_recalculate_cull_distances ? point_user_cull_distance_count : 0;
-    for (u32 i = cull_distance_start; i < input_cull_distance_count; ++i) {
-      u32 cull_distance_register =
-          input_register_clip_and_cull_distances + ((input_clip_distance_count + i) >> 2);
-      u32 cull_distance_component = (input_clip_distance_count + i) & 3;
-      a.OpLT(dxbc::Dest::R(0, 0b0001),
-             dxbc::Src::V2D(0, cull_distance_register).Select(cull_distance_component),
-             dxbc::Src::LF(0.0f));
-      for (u32 j = 1; j < input_primitive_vertex_count; ++j) {
-        a.OpLT(dxbc::Dest::R(0, 0b0010),
-               dxbc::Src::V2D(j, cull_distance_register).Select(cull_distance_component),
-               dxbc::Src::LF(0.0f));
-        a.OpAnd(dxbc::Dest::R(0, 0b0001), dxbc::Src::R(0, dxbc::Src::kXXXX),
-                dxbc::Src::R(0, dxbc::Src::kYYYY));
-      }
-      a.OpRetC(true, dxbc::Src::R(0, dxbc::Src::kXXXX));
-    }
-  }
-
-  switch (key.type) {
-    case PipelineGeometryShader::kPointList: {
-      dxbc::Src point_size_src(dxbc::Src::CB(
-          0, std::to_underlying(DXBCShaderTranslator::CbufferRegister::kSystemConstants),
-          offsetof(DXBCShaderTranslator::SystemConstants, point_constant_diameter) >> 4,
-          ((offsetof(DXBCShaderTranslator::SystemConstants, point_constant_diameter[0]) >> 2) & 3) |
-              (((offsetof(DXBCShaderTranslator::SystemConstants, point_constant_diameter[1]) >> 2) &
-                3)
-               << 2)));
-      if (key.has_point_size) {
-        // point_size defaults to -1.0, so a non negative value overrides the constant size.
-        a.OpGE(dxbc::Dest::R(0, 0b0001),
-               dxbc::Src::V2D(0, input_register_point_size, dxbc::Src::kXXXX), dxbc::Src::LF(0.0f));
-        a.OpMovC(dxbc::Dest::R(0, 0b0011), dxbc::Src::R(0, dxbc::Src::kXXXX),
-                 dxbc::Src::V2D(0, input_register_point_size, dxbc::Src::kXXXX), point_size_src);
-        point_size_src = dxbc::Src::R(0, 0b0100);
-      }
-      // Zero size points are discarded early, as memexport may use point lists as compute.
-      for (u32 i = 0; i < 2; ++i) {
-        a.OpLT(dxbc::Dest::R(0, 0b0100), dxbc::Src::LF(0.0f), point_size_src.SelectFromSwizzled(i));
-        a.OpRetC(false, dxbc::Src::R(0, dxbc::Src::kZZZZ));
-      }
-      // Convert the screen diameter to an NDC radius, then to clip space by multiplying by W.
-      a.OpMul(dxbc::Dest::R(0, 0b0011), point_size_src,
-              dxbc::Src::CB(
-                  0, std::to_underlying(DXBCShaderTranslator::CbufferRegister::kSystemConstants),
-                  offsetof(DXBCShaderTranslator::SystemConstants,
-                           point_screen_diameter_to_ndc_radius) >>
-                      4,
-                  ((offsetof(DXBCShaderTranslator::SystemConstants,
-                             point_screen_diameter_to_ndc_radius[0]) >>
-                    2) &
-                   3) |
-                      (((offsetof(DXBCShaderTranslator::SystemConstants,
-                                  point_screen_diameter_to_ndc_radius[1]) >>
-                         2) &
-                        3)
-                       << 2)));
-      point_size_src = dxbc::Src::R(0, 0b0100);
-      a.OpMul(dxbc::Dest::R(0, 0b0011), point_size_src,
-              dxbc::Src::V2D(0, input_register_position, dxbc::Src::kWWWW));
-      dxbc::Src point_radius_x_src(point_size_src.SelectFromSwizzled(0));
-      dxbc::Src point_radius_y_src(point_size_src.SelectFromSwizzled(1));
-
-      if (point_recalculate_cull_distances) {
-        stat.temp_register_count = std::max(UINT32_C(4), stat.temp_register_count);
-        dxbc::Src ndc_scale_xy(dxbc::Src::CB(
-            0, std::to_underlying(DXBCShaderTranslator::CbufferRegister::kSystemConstants),
-            offsetof(DXBCShaderTranslator::SystemConstants, ndc_scale) >> 4,
-            ((offsetof(DXBCShaderTranslator::SystemConstants, ndc_scale[0]) >> 2) & 3) |
-                (((offsetof(DXBCShaderTranslator::SystemConstants, ndc_scale[1]) >> 2) & 3) << 2)));
-        dxbc::Src ndc_scale_z(dxbc::Src::CB(
-            0, std::to_underlying(DXBCShaderTranslator::CbufferRegister::kSystemConstants),
-            offsetof(DXBCShaderTranslator::SystemConstants, ndc_scale) >> 4, dxbc::Src::kZZZZ));
-        dxbc::Src ndc_offset_xy(dxbc::Src::CB(
-            0, std::to_underlying(DXBCShaderTranslator::CbufferRegister::kSystemConstants),
-            offsetof(DXBCShaderTranslator::SystemConstants, ndc_offset) >> 4,
-            ((offsetof(DXBCShaderTranslator::SystemConstants, ndc_offset[0]) >> 2) & 3) |
-                (((offsetof(DXBCShaderTranslator::SystemConstants, ndc_offset[1]) >> 2) & 3)
-                 << 2)));
-        dxbc::Src ndc_offset_z(dxbc::Src::CB(
-            0, std::to_underlying(DXBCShaderTranslator::CbufferRegister::kSystemConstants),
-            offsetof(DXBCShaderTranslator::SystemConstants, ndc_offset) >> 4, dxbc::Src::kZZZZ));
-        for (u32 j = 0; j < point_user_cull_distance_count; ++j) {
-          for (u32 i = 0; i < 4; ++i) {
-            a.OpAdd(dxbc::Dest::R(2, 0b0001),
-                    dxbc::Src::V2D(0, input_register_position, dxbc::Src::kXXXX),
-                    (i & 1) ? point_radius_x_src : -point_radius_x_src);
-            a.OpAdd(dxbc::Dest::R(2, 0b0010),
-                    dxbc::Src::V2D(0, input_register_position, dxbc::Src::kYYYY),
-                    (i >> 1) ? -point_radius_y_src : point_radius_y_src);
-            a.OpMov(dxbc::Dest::R(2, 0b0100),
-                    dxbc::Src::V2D(0, input_register_position, dxbc::Src::kZZZZ));
-            a.OpMov(dxbc::Dest::R(2, 0b1000),
-                    dxbc::Src::V2D(0, input_register_position, dxbc::Src::kWWWW));
-            a.OpMAd(dxbc::Dest::R(2, 0b0011), -ndc_offset_xy, dxbc::Src::R(2, dxbc::Src::kWWWW),
-                    dxbc::Src::R(2, 0b0011));
-            a.OpDiv(dxbc::Dest::R(2, 0b0011), dxbc::Src::R(2, 0b0011), ndc_scale_xy);
-            a.OpMAd(dxbc::Dest::R(2, 0b0100), -ndc_offset_z, dxbc::Src::R(2, dxbc::Src::kWWWW),
-                    dxbc::Src::R(2, dxbc::Src::kZZZZ));
-            a.OpDiv(dxbc::Dest::R(2, 0b0100), dxbc::Src::R(2, dxbc::Src::kZZZZ), ndc_scale_z);
-            a.OpDP4(
-                dxbc::Dest::R(2, 0b0001), dxbc::Src::R(2),
-                dxbc::Src::CB(
-                    0, std::to_underlying(DXBCShaderTranslator::CbufferRegister::kSystemConstants),
-                    (offsetof(DXBCShaderTranslator::SystemConstants, user_clip_planes) +
-                     sizeof(f32) * 4 * j) >>
-                        4,
-                    dxbc::Src::kXYZW));
-            a.OpLT(dxbc::Dest::R(2, 0b0001), dxbc::Src::R(2, dxbc::Src::kXXXX),
-                   dxbc::Src::LF(0.0f));
-            if (i == 0) {
-              a.OpMov(dxbc::Dest::R(3, 0b0001), dxbc::Src::R(2, dxbc::Src::kXXXX));
-            } else {
-              a.OpAnd(dxbc::Dest::R(3, 0b0001), dxbc::Src::R(3, dxbc::Src::kXXXX),
-                      dxbc::Src::R(2, dxbc::Src::kXXXX));
-            }
-          }
-          a.OpRetC(true, dxbc::Src::R(3, dxbc::Src::kXXXX));
-        }
-      }
-
-      for (u32 i = 0; i < 4; ++i) {
-        for (u32 j = 0; j < key.interpolator_count; ++j) {
-          a.OpMov(dxbc::Dest::O(output_register_interpolators + j),
-                  dxbc::Src::V2D(0, input_register_interpolators + j));
-        }
-        // Order is TL, TR, BL, BR, bottom is -Y in NDC and +V in point coordinates.
-        if (key.has_point_coordinates) {
-          a.OpMov(dxbc::Dest::O(output_register_point_coordinates, 0b0011),
-                  dxbc::Src::LF(static_cast<f32>(i & 1), static_cast<f32>(i >> 1), 0.0f, 0.0f));
-        }
-        // o# only takes mov, so r0.zw is temporary as r0.xy holds the point size.
-        a.OpAdd(dxbc::Dest::R(0, 0b0100),
-                dxbc::Src::V2D(0, input_register_position, dxbc::Src::kXXXX),
-                (i & 1) ? point_radius_x_src : -point_radius_x_src);
-        a.OpAdd(dxbc::Dest::R(0, 0b1000),
-                dxbc::Src::V2D(0, input_register_position, dxbc::Src::kYYYY),
-                (i >> 1) ? -point_radius_y_src : point_radius_y_src);
-        a.OpMov(dxbc::Dest::O(output_register_position, 0b0011), dxbc::Src::R(0, 0b1110));
-        a.OpMov(dxbc::Dest::O(output_register_position, 0b1100),
-                dxbc::Src::V2D(0, input_register_position));
-        if (point_recalculate_clip_distances) {
-          // Convert host clip space back to guest clip space before applying user clip planes.
-          dxbc::Src ndc_scale_xy(dxbc::Src::CB(
-              0, std::to_underlying(DXBCShaderTranslator::CbufferRegister::kSystemConstants),
-              offsetof(DXBCShaderTranslator::SystemConstants, ndc_scale) >> 4,
-              ((offsetof(DXBCShaderTranslator::SystemConstants, ndc_scale[0]) >> 2) & 3) |
-                  (((offsetof(DXBCShaderTranslator::SystemConstants, ndc_scale[1]) >> 2) & 3)
-                   << 2)));
-          dxbc::Src ndc_scale_z(dxbc::Src::CB(
-              0, std::to_underlying(DXBCShaderTranslator::CbufferRegister::kSystemConstants),
-              offsetof(DXBCShaderTranslator::SystemConstants, ndc_scale) >> 4, dxbc::Src::kZZZZ));
-          dxbc::Src ndc_offset_xy(dxbc::Src::CB(
-              0, std::to_underlying(DXBCShaderTranslator::CbufferRegister::kSystemConstants),
-              offsetof(DXBCShaderTranslator::SystemConstants, ndc_offset) >> 4,
-              ((offsetof(DXBCShaderTranslator::SystemConstants, ndc_offset[0]) >> 2) & 3) |
-                  (((offsetof(DXBCShaderTranslator::SystemConstants, ndc_offset[1]) >> 2) & 3)
-                   << 2)));
-          dxbc::Src ndc_offset_z(dxbc::Src::CB(
-              0, std::to_underlying(DXBCShaderTranslator::CbufferRegister::kSystemConstants),
-              offsetof(DXBCShaderTranslator::SystemConstants, ndc_offset) >> 4, dxbc::Src::kZZZZ));
-          a.OpMov(dxbc::Dest::R(1, 0b0011), dxbc::Src::R(0, 0b1110));
-          a.OpMov(dxbc::Dest::R(1, 0b0100),
-                  dxbc::Src::V2D(0, input_register_position, dxbc::Src::kZZZZ));
-          a.OpMov(dxbc::Dest::R(1, 0b1000),
-                  dxbc::Src::V2D(0, input_register_position, dxbc::Src::kWWWW));
-          a.OpMAd(dxbc::Dest::R(1, 0b0011), -ndc_offset_xy, dxbc::Src::R(1, dxbc::Src::kWWWW),
-                  dxbc::Src::R(1, 0b0100));
-          a.OpDiv(dxbc::Dest::R(1, 0b0011), dxbc::Src::R(1, 0b0100), ndc_scale_xy);
-          a.OpMAd(dxbc::Dest::R(1, 0b0100), -ndc_offset_z, dxbc::Src::R(1, dxbc::Src::kWWWW),
-                  dxbc::Src::R(1, dxbc::Src::kZZZZ));
-          a.OpDiv(dxbc::Dest::R(1, 0b0100), dxbc::Src::R(1, dxbc::Src::kZZZZ), ndc_scale_z);
-          for (u32 j = 0; j < input_clip_distance_count; ++j) {
-            a.OpDP4(
-                dxbc::Dest::O(output_register_clip_distances + (j >> 2), UINT32_C(1) << (j & 3)),
-                dxbc::Src::R(1),
-                dxbc::Src::CB(
-                    0, std::to_underlying(DXBCShaderTranslator::CbufferRegister::kSystemConstants),
-                    (offsetof(DXBCShaderTranslator::SystemConstants, user_clip_planes) +
-                     sizeof(f32) * 4 * j) >>
-                        4,
-                    dxbc::Src::kXYZW));
-          }
-        } else {
-          for (u32 j = 0; j < input_clip_distance_count; j += 4) {
-            a.OpMov(dxbc::Dest::O(
-                        output_register_clip_distances + (j >> 2),
-                        (UINT32_C(1) << std::min(input_clip_distance_count - j, UINT32_C(4))) - 1),
-                    dxbc::Src::V2D(0, input_register_clip_and_cull_distances + (j >> 2)));
-          }
-        }
-        a.OpEmitStream(stream);
-      }
-      a.OpCutStream(stream);
-    } break;
-
-    case PipelineGeometryShader::kRectangleList: {
-      a.OpAdd(dxbc::Dest::R(0, 0b0011), dxbc::Src::V2D(2, input_register_position, 0b0100),
-              -dxbc::Src::V2D(1, input_register_position, 0b0100));
-      a.OpDP2(dxbc::Dest::R(0, 0b0001), dxbc::Src::R(0, 0b0100), dxbc::Src::R(0, 0b0100));
-      a.OpAdd(dxbc::Dest::R(0, 0b0110), dxbc::Src::V2D(0, input_register_position, 0b0100 << 2),
-              -dxbc::Src::V2D(2, input_register_position, 0b0100 << 2));
-      a.OpDP2(dxbc::Dest::R(0, 0b0010), dxbc::Src::R(0, 0b1001), dxbc::Src::R(0, 0b1001));
-      a.OpAdd(dxbc::Dest::R(0, 0b1100), dxbc::Src::V2D(1, input_register_position, 0b0100 << 4),
-              -dxbc::Src::V2D(0, input_register_position, 0b0100 << 4));
-      a.OpDP2(dxbc::Dest::R(0, 0b0100), dxbc::Src::R(0, 0b1110), dxbc::Src::R(0, 0b1110));
-
-      a.OpLT(dxbc::Dest::R(0, 0b1000), dxbc::Src::R(0, dxbc::Src::kYYYY),
-             dxbc::Src::R(0, dxbc::Src::kXXXX));
-      a.OpLT(dxbc::Dest::R(0, 0b0001), dxbc::Src::R(0, dxbc::Src::kZZZZ),
-             dxbc::Src::R(0, dxbc::Src::kXXXX));
-      a.OpAnd(dxbc::Dest::R(0, 0b0001), dxbc::Src::R(0, dxbc::Src::kWWWW),
-              dxbc::Src::R(0, dxbc::Src::kXXXX));
-      a.OpIf(true, dxbc::Src::R(0, dxbc::Src::kXXXX));
-      { a.OpMov(dxbc::Dest::R(0, 0b0111), dxbc::Src::LU(0, 1, 2, 0)); }
-      a.OpElse();
-      {
-        a.OpLT(dxbc::Dest::R(0, 0b0001), dxbc::Src::R(0, dxbc::Src::kZZZZ),
-               dxbc::Src::R(0, dxbc::Src::kYYYY));
-        a.OpMovC(dxbc::Dest::R(0, 0b0111), dxbc::Src::R(0, dxbc::Src::kXXXX),
-                 dxbc::Src::LU(1, 2, 0, 0), dxbc::Src::LU(2, 0, 1, 0));
-      }
-      a.OpEndIf();
-
-      for (u32 i = 0; i < 3; ++i) {
-        dxbc::Index input_vertex_index(0, i);
-        for (u32 j = 0; j < key.interpolator_count; ++j) {
-          a.OpMov(dxbc::Dest::O(output_register_interpolators + j),
-                  dxbc::Src::V2D(input_vertex_index, input_register_interpolators + j));
-        }
-        if (key.has_point_coordinates) {
-          a.OpMov(dxbc::Dest::O(output_register_point_coordinates, 0b0011), dxbc::Src::LF(0.0f));
-        }
-        a.OpMov(dxbc::Dest::O(output_register_position),
-                dxbc::Src::V2D(input_vertex_index, input_register_position));
-        for (u32 j = 0; j < input_clip_distance_count; j += 4) {
-          a.OpMov(dxbc::Dest::O(
-                      output_register_clip_distances + (j >> 2),
-                      (UINT32_C(1) << std::min(input_clip_distance_count - j, UINT32_C(4))) - 1),
-                  dxbc::Src::V2D(input_vertex_index,
-                                 input_register_clip_and_cull_distances + (j >> 2)));
-        }
-        a.OpEmitStream(stream);
-      }
-
-      // r1 is temporary for the fourth vertex as o# only takes mov.
-      stat.temp_register_count = std::max(UINT32_C(2), stat.temp_register_count);
-      for (u32 j = 0; j < key.interpolator_count; ++j) {
-        u32 input_register_interpolator = input_register_interpolators + j;
-        a.OpAdd(dxbc::Dest::R(1), -dxbc::Src::V2D(dxbc::Index(0, 0), input_register_interpolator),
-                dxbc::Src::V2D(dxbc::Index(0, 1), input_register_interpolator));
-        a.OpAdd(dxbc::Dest::R(1), dxbc::Src::R(1),
-                dxbc::Src::V2D(dxbc::Index(0, 2), input_register_interpolator));
-        a.OpMov(dxbc::Dest::O(output_register_interpolators + j), dxbc::Src::R(1));
-      }
-      if (key.has_point_coordinates) {
-        a.OpMov(dxbc::Dest::O(output_register_point_coordinates, 0b0011), dxbc::Src::LF(0.0f));
-      }
-      a.OpAdd(dxbc::Dest::R(1), -dxbc::Src::V2D(dxbc::Index(0, 0), input_register_position),
-              dxbc::Src::V2D(dxbc::Index(0, 1), input_register_position));
-      a.OpAdd(dxbc::Dest::R(1), dxbc::Src::R(1),
-              dxbc::Src::V2D(dxbc::Index(0, 2), input_register_position));
-      a.OpMov(dxbc::Dest::O(output_register_position), dxbc::Src::R(1));
-      for (u32 j = 0; j < input_clip_distance_count; j += 4) {
-        u32 clip_distance_mask =
-            (UINT32_C(1) << std::min(input_clip_distance_count - j, UINT32_C(4))) - 1;
-        u32 input_register_clip_distance = input_register_clip_and_cull_distances + (j >> 2);
-        a.OpAdd(dxbc::Dest::R(1, clip_distance_mask),
-                -dxbc::Src::V2D(dxbc::Index(0, 0), input_register_clip_distance),
-                dxbc::Src::V2D(dxbc::Index(0, 1), input_register_clip_distance));
-        a.OpAdd(dxbc::Dest::R(1, clip_distance_mask), dxbc::Src::R(1),
-                dxbc::Src::V2D(dxbc::Index(0, 2), input_register_clip_distance));
-        a.OpMov(dxbc::Dest::O(output_register_clip_distances + (j >> 2), clip_distance_mask),
-                dxbc::Src::R(1));
-      }
-      a.OpEmitStream(stream);
-      a.OpCutStream(stream);
-    } break;
-
-    case PipelineGeometryShader::kQuadList: {
-      // Triangle strip order is 0, 1, 3, 2 like GL_QUAD_STRIP.
-      for (u32 i = 0; i < 4; ++i) {
-        u32 input_vertex_index = i ^ (i >> 1);
-        for (u32 j = 0; j < key.interpolator_count; ++j) {
-          a.OpMov(dxbc::Dest::O(output_register_interpolators + j),
-                  dxbc::Src::V2D(input_vertex_index, input_register_interpolators + j));
-        }
-        if (key.has_point_coordinates) {
-          a.OpMov(dxbc::Dest::O(output_register_point_coordinates, 0b0011), dxbc::Src::LF(0.0f));
-        }
-        a.OpMov(dxbc::Dest::O(output_register_position),
-                dxbc::Src::V2D(input_vertex_index, input_register_position));
-        for (u32 j = 0; j < input_clip_distance_count; j += 4) {
-          a.OpMov(dxbc::Dest::O(
-                      output_register_clip_distances + (j >> 2),
-                      (UINT32_C(1) << std::min(input_clip_distance_count - j, UINT32_C(4))) - 1),
-                  dxbc::Src::V2D(input_vertex_index,
-                                 input_register_clip_and_cull_distances + (j >> 2)));
-        }
-        a.OpEmitStream(stream);
-      }
-      a.OpCutStream(stream);
-    } break;
-
-    default:
-      REX_UNHANDLED_CASE(key.type);
-  }
-
-  a.OpRet();
-
-  shader_out[dcl_temps_count_position_dwords] = stat.temp_register_count;
-
-  shader_out[shex_position_dwords + 1] = static_cast<u32>(shader_out.size()) - shex_position_dwords;
-
-  {
-    auto& blob_header =
-        *reinterpret_cast<dxbc::BlobHeader*>(shader_out.data() + blob_position_dwords);
-    blob_header.fourcc = dxbc::BlobHeader::FourCC::kShaderEx;
-    blob_position_dwords = static_cast<u32>(shader_out.size());
-    blob_header.size_bytes = (blob_position_dwords - dxbc::kBlobHeaderSizeDwords) * sizeof(u32) -
-                             shader_out[blob_offset_position_dwords++];
-  }
-
-  shader_out[blob_offset_position_dwords] = static_cast<u32>(blob_position_dwords * sizeof(u32));
-  u32 stat_position_dwords = blob_position_dwords + dxbc::kBlobHeaderSizeDwords;
-  shader_out.resize(stat_position_dwords + sizeof(dxbc::Statistics) / sizeof(u32));
-  std::memcpy(shader_out.data() + stat_position_dwords, &stat, sizeof(dxbc::Statistics));
-
-  {
-    auto& blob_header =
-        *reinterpret_cast<dxbc::BlobHeader*>(shader_out.data() + blob_position_dwords);
-    blob_header.fourcc = dxbc::BlobHeader::FourCC::kStatistics;
-    blob_position_dwords = static_cast<u32>(shader_out.size());
-    blob_header.size_bytes = (blob_position_dwords - dxbc::kBlobHeaderSizeDwords) * sizeof(u32) -
-                             shader_out[blob_offset_position_dwords++];
-  }
-
-  u32 shader_size_bytes = static_cast<u32>(shader_out.size() * sizeof(u32));
-  {
-    auto& container_header = *reinterpret_cast<dxbc::ContainerHeader*>(shader_out.data());
-    container_header.InitializeIdentification();
-    container_header.size_bytes = shader_size_bytes;
-    container_header.blob_count = dxbc::kBlobCount;
-    CalculateDXBCChecksum(reinterpret_cast<unsigned char*>(shader_out.data()),
-                          static_cast<unsigned int>(shader_size_bytes), container_header.hash);
-  }
 }
 
 const std::vector<u32>& PipelineCache::GetGeometryShader(GeometryShaderKey key) {
@@ -2400,12 +1702,13 @@ const std::vector<u32>& PipelineCache::GetGeometryShader(GeometryShaderKey key) 
     return it->second;
   }
   std::vector<u32> shader;
-  CreateDXBCGeometryShader(key, shader);
+  BuildGeometryShader(key, shader);
   return geometry_shaders_.emplace(key, std::move(shader)).first->second;
 }
 
 ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
     const PipelineRuntimeDescription& runtime_description) {
+  REX_PROFILE_SCOPE("Pipeline creation");
   const PipelineDescription& description = runtime_description.description;
 
   if (runtime_description.pixel_shader != nullptr) {
@@ -2449,78 +1752,11 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
     state_desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH;
     xenos::TessellationMode tessellation_mode = static_cast<xenos::TessellationMode>(
         description.primitive_topology_type_or_tessellation_mode);
-    if (tessellation_mode == xenos::TessellationMode::kAdaptive) {
-      state_desc.VS.pShaderBytecode = shaders::kTessellationAdaptiveVS;
-      state_desc.VS.BytecodeLength = sizeof(shaders::kTessellationAdaptiveVS);
-    } else {
-      state_desc.VS.pShaderBytecode = shaders::kTessellationIndexedVS;
-      state_desc.VS.BytecodeLength = sizeof(shaders::kTessellationIndexedVS);
-    }
-    switch (tessellation_mode) {
-      case xenos::TessellationMode::kDiscrete:
-        switch (host_vertex_shader_type) {
-          case Shader::HostVertexShaderType::kTriangleDomainCPIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kDiscreteTriangle3CPHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kDiscreteTriangle3CPHS);
-            break;
-          case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kDiscreteTriangle1CPHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kDiscreteTriangle1CPHS);
-            break;
-          case Shader::HostVertexShaderType::kQuadDomainCPIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kDiscreteQuad4CPHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kDiscreteQuad4CPHS);
-            break;
-          case Shader::HostVertexShaderType::kQuadDomainPatchIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kDiscreteQuad1CPHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kDiscreteQuad1CPHS);
-            break;
-          default:
-            REX_UNHANDLED_CASE(host_vertex_shader_type);
-            return nullptr;
-        }
-        break;
-      case xenos::TessellationMode::kContinuous:
-        switch (host_vertex_shader_type) {
-          case Shader::HostVertexShaderType::kTriangleDomainCPIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kContinuousTriangle3CPHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kContinuousTriangle3CPHS);
-            break;
-          case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kContinuousTriangle1CPHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kContinuousTriangle1CPHS);
-            break;
-          case Shader::HostVertexShaderType::kQuadDomainCPIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kContinuousQuad4CPHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kContinuousQuad4CPHS);
-            break;
-          case Shader::HostVertexShaderType::kQuadDomainPatchIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kContinuousQuad1CPHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kContinuousQuad1CPHS);
-            break;
-          default:
-            REX_UNHANDLED_CASE(host_vertex_shader_type);
-            return nullptr;
-        }
-        break;
-      case xenos::TessellationMode::kAdaptive:
-        switch (host_vertex_shader_type) {
-          case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kAdaptiveTriangleHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kAdaptiveTriangleHS);
-            break;
-          case Shader::HostVertexShaderType::kQuadDomainPatchIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kAdaptiveQuadHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kAdaptiveQuadHS);
-            break;
-          default:
-            REX_UNHANDLED_CASE(host_vertex_shader_type);
-            return nullptr;
-        }
-        break;
-      default:
-        REX_UNHANDLED_CASE(tessellation_mode);
-        return nullptr;
+    state_desc.VS = GetTessellationVertexShader(tessellation_mode);
+    state_desc.HS = GetTessellationHullShader(tessellation_mode, host_vertex_shader_type);
+    if (!state_desc.HS.pShaderBytecode) {
+      REX_UNHANDLED_CASE(host_vertex_shader_type);
+      return nullptr;
     }
     state_desc.DS.pShaderBytecode = runtime_description.vertex_shader->GetTranslatedBinary().data();
     state_desc.DS.BytecodeLength = runtime_description.vertex_shader->GetTranslatedBinary().size();
@@ -2705,6 +1941,21 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
         D3D12_BLEND_OP_ADD, D3D12_BLEND_OP_SUBTRACT,     D3D12_BLEND_OP_MIN,
         D3D12_BLEND_OP_MAX, D3D12_BLEND_OP_REV_SUBTRACT, D3D12_BLEND_OP_ADD,
         D3D12_BLEND_OP_ADD, D3D12_BLEND_OP_ADD};
+    // RT0's source factors read the pixel shader's o1 when RT0 is the only bound target. With
+    // others bound, o1 goes to RT1, which has no writes, and the factors stay unchanged.
+    u32 bound_color_rts = 0;
+    for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+      bound_color_rts |= static_cast<u32>(description.render_targets[i].used) << i;
+    }
+    const bool has_pixel_shader = runtime_description.pixel_shader != nullptr &&
+                                  description.cull_mode != PipelineCullMode::kDisableRasterization;
+    const DXBCShaderTranslator::Modification pixel_shader_modification(
+        has_pixel_shader ? description.pixel_shader_modification : 0);
+    const u32 alpha_2bit_targets = pixel_shader_modification.GetAlpha2BitTargets();
+    const draw_state::RT0DualSource rt0_dual_source =
+        draw_state::IsRT0DualSourceBlendBindable(bound_color_rts)
+            ? pixel_shader_modification.pixel_rtv.rt0_dual_source
+            : draw_state::RT0DualSource::kNone;
     for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
       const PipelineRenderTarget& rt = description.render_targets[i];
       if (!rt.used) {
@@ -2731,6 +1982,9 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
         blend_desc.SrcBlendAlpha = kBlendFactorMap[static_cast<u32>(rt.src_blend_alpha)];
         blend_desc.DestBlendAlpha = kBlendFactorMap[static_cast<u32>(rt.dest_blend_alpha)];
         blend_desc.BlendOpAlpha = kBlendOpMap[static_cast<u32>(rt.blend_op_alpha)];
+        SetPixelShaderOutputFactors(blend_desc,
+                                    i == 0 ? rt0_dual_source : draw_state::RT0DualSource::kNone,
+                                    ((alpha_2bit_targets >> i) & 1) != 0, rt.format);
       }
       blend_desc.RenderTargetWriteMask = rt.write_mask;
     }
@@ -2746,7 +2000,15 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
 
   ID3D12Device* device = command_processor_.GetD3D12Provider().GetDevice();
   ID3D12PipelineState* state;
-  if (FAILED(device->CreateGraphicsPipelineState(&state_desc, IID_PPV_ARGS(&state)))) {
+  const bool separate_stencil_masks =
+      state_desc.DepthStencilState.StencilEnable &&
+      (description.stencil_back_read_mask != description.stencil_read_mask ||
+       description.stencil_back_write_mask != description.stencil_write_mask);
+  if (FAILED(separate_stencil_masks
+                 ? CreatePipelineWithBackStencilMasks(
+                       device, state_desc, static_cast<UINT8>(description.stencil_back_read_mask),
+                       static_cast<UINT8>(description.stencil_back_write_mask), &state)
+                 : device->CreateGraphicsPipelineState(&state_desc, IID_PPV_ARGS(&state)))) {
     if (runtime_description.pixel_shader != nullptr) {
       REXGPU_ERROR("Failed to create graphics pipeline with VS {:016X}, PS {:016X}",
                    runtime_description.vertex_shader->GetShader().GetUcodeDataHash(),
@@ -2934,22 +2196,51 @@ void PipelineCache::CreationThread(size_t thread_index) {
       // The busy count stays raised until creation completes so the event is not set early.
       pipeline_to_create = creation_queue_.top();
       creation_queue_.pop();
+      // A draw that could not wait already created it.
+      if (!pipeline_to_create->creation.TakeForWorker()) {
+        continue;
+      }
       ++creation_threads_busy_;
     }
 
-    PipelineRuntimeDescription runtime_description;
-    if (!PrepareRuntimeDescriptionForQueuedCreation(pipeline_to_create, runtime_description)) {
-      pipeline_to_create->state.store(nullptr, std::memory_order_release);
-    } else {
-      pipeline_to_create->state.store(CreateD3D12Pipeline(runtime_description),
-                                      std::memory_order_release);
-    }
+    CreateQueuedPipeline(pipeline_to_create);
 
     {
       std::lock_guard<std::mutex> lock(creation_request_lock_);
+      pipeline_to_create->creation.MarkDone();
       --creation_threads_busy_;
     }
+    creation_done_cond_.notify_all();
   }
+}
+
+ID3D12PipelineState* PipelineCache::CreateQueuedPipeline(Pipeline* pipeline) {
+  PipelineRuntimeDescription runtime_description;
+  ID3D12PipelineState* state = nullptr;
+  if (PrepareRuntimeDescriptionForQueuedCreation(pipeline, runtime_description)) {
+    state = CreateD3D12Pipeline(runtime_description);
+  }
+  if (!state) {
+    // Before the creation is marked done, so a draw seeing it done sees the failure.
+    pipeline->failure.MarkFailed();
+  }
+  pipeline->state.store(state, std::memory_order_release);
+  return state;
+}
+
+bool PipelineCache::TakeFailedPipelineRebuild(Pipeline& pipeline) {
+  // Pending first: the failure is marked before the creation is marked done.
+  bool pending = pipeline.creation.IsPending();
+  bool created = pipeline.state.load(std::memory_order_acquire) != nullptr;
+  return pipeline.failure.Resolve(pending, created) == FailedPipelineAction::kRebuild;
+}
+
+void PipelineCache::AwaitPendingPipeline(Pipeline* pipeline) {
+  AwaitAsyncPipelineForDraw(pipeline->creation, creation_request_lock_, creation_done_cond_, [&]() {
+    if (CreateQueuedPipeline(pipeline)) {
+      REX_PERF_INC("pipelines_created_on_gpu_thread");
+    }
+  });
 }
 
 size_t PipelineCache::CreateQueuedPipelinesOnProcessorThread() {
@@ -2964,17 +2255,15 @@ size_t PipelineCache::CreateQueuedPipelinesOnProcessorThread() {
       }
       pipeline_to_create = creation_queue_.top();
       creation_queue_.pop();
+      if (!pipeline_to_create->creation.TakeForWorker()) {
+        continue;
+      }
     }
-    PipelineRuntimeDescription runtime_description;
-    if (!PrepareRuntimeDescriptionForQueuedCreation(pipeline_to_create, runtime_description)) {
-      pipeline_to_create->state.store(nullptr, std::memory_order_release);
-      continue;
-    }
-    ID3D12PipelineState* state = CreateD3D12Pipeline(runtime_description);
-    if (state) {
+    if (CreateQueuedPipeline(pipeline_to_create)) {
       ++created_count;
     }
-    pipeline_to_create->state.store(state, std::memory_order_release);
+    FinishAsyncPipelineCreation(pipeline_to_create->creation, creation_request_lock_,
+                                creation_done_cond_);
   }
   return created_count;
 }

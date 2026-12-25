@@ -42,13 +42,15 @@
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline_priority.h"
 #include "gpu/xenos/pipeline_storage.h"
-#include "gpu/xenos/pipeline/shader/spirv_builder.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "gpu/xenos/pipeline/shader/translation_threads.h"
 #include <rex/string/text.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/vulkan/command_processor.h"
+#include "gpu/xenos/vulkan/geometry_shader_distances.h"
+#include "gpu/xenos/vulkan/guest_dynamic_state.h"
 #include "gpu/xenos/vulkan/pipeline_cache.h"
+#include "gpu/xenos/vulkan/rendering_attachments.h"
 #include "gpu/xenos/vulkan/shader.h"
 #include "gpu/xenos/vulkan/tessellation_glsl.h"
 #include <rex/xenos/format.h>
@@ -68,7 +70,11 @@ VulkanPipelineCache::VulkanPipelineCache(VulkanCommandProcessor& command_process
     : command_processor_(command_processor),
       register_file_(register_file),
       render_target_cache_(render_target_cache),
-      guest_shader_vertex_stages_(guest_shader_vertex_stages) {}
+      guest_shader_vertex_stages_(guest_shader_vertex_stages),
+      scaled_texture_offsets_(
+          command_processor.GetXenosSettings().draw_resolution_scaled_texture_offsets.Get()),
+      vertex_math_(ParseMathAccuracy(command_processor.GetXenosSettings().vertex_math.Get())),
+      texture_fetch_(ParseMathAccuracy(command_processor.GetXenosSettings().texture_fetch.Get())) {}
 
 void VulkanPipelineCache::AnalyzeShaderUCode(Shader& shader) {
   if (shader.IsUcodeAnalyzed()) {
@@ -83,13 +89,18 @@ VulkanPipelineCache::~VulkanPipelineCache() {
 }
 
 std::unique_ptr<SPIRVShaderTranslator> VulkanPipelineCache::CreateShaderTranslator() const {
-  return std::make_unique<SPIRVShaderTranslator>(
-      SPIRVShaderTranslator::Features(command_processor_.GetVulkanDevice()),
-      render_target_cache_.IsMSAA2xAttachmentsSupported(),
+  SPIRVShaderTranslator::Features features(command_processor_.GetVulkanDevice());
+  features.interlock_quad_swaps = render_target_cache_.IsPixelShaderInterlockQuadSwapUsed();
+  auto translator = std::make_unique<SPIRVShaderTranslator>(
+      features, render_target_cache_.IsMSAA2xAttachmentsSupported(),
       render_target_cache_.IsMSAA2xNoAttachmentsSupported(),
       render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock,
       render_target_cache_.GetDrawResolutionScaleX(),
       render_target_cache_.GetDrawResolutionScaleY());
+  translator->SetScaledTextureOffsets(scaled_texture_offsets_);
+  translator->SetVertexMath(vertex_math_);
+  translator->SetTextureFetch(texture_fetch_);
+  return translator;
 }
 
 bool VulkanPipelineCache::Initialize() {
@@ -210,8 +221,9 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
   // 'XEPS'.
   const u32 pipeline_storage_magic = 0x53504558;
   const u32 pipeline_storage_magic_api = edram_fragment_shader_interlock ? 1u : 0u;
-  const u32 pipeline_storage_version =
-      std::max(PipelineDescription::kVersion, SPIRVShaderTranslator::Modification::kVersion);
+  const u32 pipeline_storage_version = pipeline_storage::CombineVersions(
+      PipelineDescription::kVersion, SPIRVShaderTranslator::Modification::kVersion, vertex_math_,
+      texture_fetch_);
   struct {
     u32 magic;
     u32 magic_api;
@@ -424,6 +436,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
       continue;
     }
     auto& pipeline = *pipelines_.emplace(pipeline_description, Pipeline()).first;
+    pipeline.second.failure.MarkFromStorage();
     PipelineCreationArguments creation_arguments;
     if (!TryGetPipelineCreationArgumentsForDescription(pipeline_description, &pipeline,
                                                        creation_arguments)) {
@@ -480,6 +493,8 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
         }
         if (CreatePipeline(pipeline_creations[creation_index])) {
           created_pipeline_count.fetch_add(1);
+        } else {
+          pipeline_creations[creation_index].pipeline->second.failure.MarkFailed();
         }
       }
     };
@@ -537,7 +552,6 @@ void VulkanPipelineCache::ShutdownShaderStorage() {
 }
 
 void VulkanPipelineCache::EndSubmission() {
-  REX_PROFILE_SCOPE("gpu");
   if (storage_.shader_file_flush_needed || storage_.pipeline_file_flush_needed) {
     {
       std::lock_guard<std::mutex> lock(storage_.write_request_lock);
@@ -650,9 +664,15 @@ VulkanShader* VulkanPipelineCache::LoadShader(xenos::ShaderType shader_type,
   return raw;
 }
 
+u32 VulkanPipelineCache::GetCurrentFlatInterpolators(u32 interpolator_mask) const {
+  return draw_state::GetFlatInterpolators(
+      register_file_,
+      shader_translator_->GetFeatures().GetFlatInterpolatorCopyMask(interpolator_mask));
+}
+
 SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentVertexShaderModification(
     const Shader& shader, Shader::HostVertexShaderType host_vertex_shader_type,
-    u32 interpolator_mask, bool ps_param_gen_used) const {
+    u32 interpolator_mask, bool ps_param_gen_used, bool flat_interpolator_copies) const {
   REX_ASSERT(shader.GetType() == xenos::ShaderType::kVertex);
   REX_ASSERT(shader.IsUcodeAnalyzed());
   const auto& regs = register_file_;
@@ -673,22 +693,17 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentVertexShaderM
   }
 
   auto pa_cl_clip_cntl = regs.Get<xenos::reg::PA_CL_CLIP_CNTL>();
-  u32 user_clip_planes = pa_cl_clip_cntl.clip_disable ? 0 : pa_cl_clip_cntl.ucp_ena;
-  if (user_clip_planes) {
-    if (device_properties.shaderCullDistance &&
-        (pa_cl_clip_cntl.ucp_cull_only_ena || !device_properties.shaderClipDistance)) {
-      modification.vertex.user_clip_plane_cull = 1;
-    } else if (!device_properties.shaderClipDistance) {
-      user_clip_planes = 0;
-      modification.vertex.user_clip_plane_cull = 0;
-    } else {
-      modification.vertex.user_clip_plane_cull = 0;
-    }
-  } else {
-    modification.vertex.user_clip_plane_cull = 0;
-  }
-  modification.vertex.user_clip_plane_count = rex::BitCount(user_clip_planes);
+  const VertexDistanceModes distance_modes = GetVertexDistanceModes(
+      draw_state::GetUserClipPlanes(regs), pa_cl_clip_cntl.ucp_cull_only_ena != 0,
+      (shader.GetWritesPointSizeEdgeFlagKillVertex() & 0b100) != 0,
+      pa_cl_clip_cntl.vtx_kill_or != 0, device_properties.shaderClipDistance,
+      device_properties.shaderCullDistance);
+  modification.vertex.user_clip_plane_cull = static_cast<u32>(distance_modes.user_clip_plane_cull);
+  modification.vertex.user_clip_plane_count = rex::BitCount(distance_modes.user_clip_planes);
   modification.vertex.point_ps_ucp_mode = pa_cl_clip_cntl.ps_ucp_mode;
+  modification.vertex.vertex_kill_and = static_cast<u32>(distance_modes.vertex_kill_and);
+  modification.vertex.cull_distances_as_clip =
+      static_cast<u32>(distance_modes.cull_distances_as_clip);
 
   if (host_vertex_shader_type == Shader::HostVertexShaderType::kPointListAsTriangleStrip) {
     modification.vertex.output_point_parameters = static_cast<u32>(ps_param_gen_used);
@@ -697,16 +712,20 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentVertexShaderM
         (shader.GetWritesPointSizeEdgeFlagKillVertex() & 0b001) &&
         regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type == xenos::PrimitiveType::kPointList);
   }
-  modification.vertex.vertex_kill_and = static_cast<u32>(
-      device_properties.shaderCullDistance &&
-      (shader.GetWritesPointSizeEdgeFlagKillVertex() & 0b100) && !pa_cl_clip_cntl.vtx_kill_or);
+
+  modification.vertex.flat_interpolator_copies = static_cast<u32>(flat_interpolator_copies);
+
+  modification.vertex.gen_index_vtx =
+      static_cast<u32>(draw_state::IsVertexGenIndexWritten(regs, host_vertex_shader_type));
+  modification.vertex.persp_corr_dis =
+      static_cast<u32>(draw_state::IsPerspectiveCorrectionDisabled(regs, interpolator_mask));
 
   return modification;
 }
 
 SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderModification(
     const Shader& shader, u32 interpolator_mask, u32 param_gen_pos,
-    xenos::reg::RB_DEPTHCONTROL normalized_depth_control) const {
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool interpolators_flat) const {
   REX_ASSERT(shader.GetType() == xenos::ShaderType::kPixel);
   REX_ASSERT(shader.IsUcodeAnalyzed());
   const auto& regs = register_file_;
@@ -752,13 +771,29 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
         modification.pixel.depth_stencil_mode = DepthStencilMode::kNoModifiers;
       }
     }
-    if (shader.IsColorTargetWritten(0)) {
-      const draw_state::MinMaxSourceAlphaPremultiply premultiply =
-          draw_state::GetMinMaxSourceAlphaPremultiply(regs);
-      modification.pixel.rt0_premultiply_color_by_source_alpha = premultiply.color;
-      modification.pixel.rt0_premultiply_alpha_by_source_alpha = premultiply.alpha;
-    }
+    // The command processor divides 16-bit fixed colors by 32 under the same condition.
+    const draw_state::MinMaxSourceAlphaPremultiplyMasks premultiply =
+        draw_state::GetMinMaxSourceAlphaPremultiplyMasks(
+            regs, draw_state::GetNormalizedColorMask(regs, shader.GetWritesColorTargets()),
+            !render_target_cache_.IsFixedRG16TruncatedToMinus1To1(),
+            !render_target_cache_.IsFixedRGBA16TruncatedToMinus1To1());
+    modification.pixel.premultiply_color_by_source_alpha = premultiply.color;
+    modification.pixel.premultiply_alpha_by_source_alpha = premultiply.alpha;
+    modification.pixel.premultiply_source_alpha_fixed16_scaled = premultiply.fixed16_scaled;
+    const bool dual_source_supported =
+        command_processor_.GetVulkanDevice()->GetProperties().SupportsDualSourceBlend();
+    modification.pixel.rt0_dual_source =
+        dual_source_supported && draw_state::IsRT0DualSourceBlendNeeded(
+                                     regs, shader.GetWritesColorTargets(),
+                                     !render_target_cache_.IsFixedRG16TruncatedToMinus1To1(),
+                                     !render_target_cache_.IsFixedRGBA16TruncatedToMinus1To1())
+            ? draw_state::RT0DualSource::kTimes32
+            : draw_state::RT0DualSource::kNone;
+    modification.SetAlpha2BitOutputs(draw_state::GetAlpha2BitOutputs(
+        regs, shader.GetWritesColorTargets(), dual_source_supported));
+    modification.pixel.interpolators_flat = static_cast<u32>(interpolators_flat);
   } else {
+    modification.pixel_interlock.interpolators_flat = static_cast<u32>(interpolators_flat);
     SPIRVShaderTranslator::SetInterlockPixelModification(
         modification,
         draw_state::GetInterlockPixelShaderSpecialization(
@@ -776,7 +811,6 @@ bool VulkanPipelineCache::TranslateShaders(VulkanShader::VulkanTranslation* vert
                  xenos::VertexShaderExportMode::kPosition2VectorsEdge &&
              register_file_.Get<xenos::reg::SQ_PROGRAM_CNTL>().vs_export_mode !=
                  xenos::VertexShaderExportMode::kPosition2VectorsEdgeKill);
-  REX_ASSERT(!(register_file_.Get<xenos::reg::SQ_PROGRAM_CNTL>().gen_index_vtx));
   if (!vertex_shader->IsTranslated()) {
     vertex_shader->GetShader().AnalyzeUcode(
         ucode_disasm_buffer_, command_processor_.GetXenosSettings().dump_shaders.Get());
@@ -807,9 +841,8 @@ bool VulkanPipelineCache::ConfigurePipeline(
     const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
     xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
     VulkanRenderTargetCache::RenderPassKey render_pass_key, VkPipeline& pipeline_out,
-    const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out) {
-  REX_PROFILE_SCOPE("gpu");
-
+    const IPipelineLayoutProvider*& pipeline_layout_out, bool transfer_skipped,
+    void** pipeline_handle_out, bool* rasterizer_discard_out) {
   if (!TranslateShaders(vertex_shader, pixel_shader)) {
     return false;
   }
@@ -851,7 +884,21 @@ bool VulkanPipelineCache::ConfigurePipeline(
                 static_cast<u32>(primitive_processing_result.host_primitive_reset_enabled),
                 render_pass_key.key);
   }
+  if (rasterizer_discard_out) {
+    *rasterizer_discard_out = description.rasterizer_discard != 0;
+  }
+  const XenosSettings& xenos_settings = command_processor_.GetXenosSettings();
+  bool async_allowed = draw_state::IsAsyncPipelineCreationAllowed(
+      vertex_shader->GetShader(), pixel_shader ? &pixel_shader->GetShader() : nullptr,
+      transfer_skipped);
+  // A pipeline queued before must not skip a draw that needs it now.
+  auto await_if_queued = [&](const Pipeline& queued) {
+    if (!async_allowed && queued.is_placeholder.load(std::memory_order_acquire)) {
+      AwaitPipelineCreation();
+    }
+  };
   if (last_pipeline_ && last_pipeline_->first == description) {
+    await_if_queued(last_pipeline_->second);
     bool last_pending = last_pipeline_->second.is_placeholder.load(std::memory_order_acquire);
     VkPipeline last_pipeline = last_pipeline_->second.pipeline.load(std::memory_order_acquire);
     const IPipelineLayoutProvider* last_pipeline_layout =
@@ -866,8 +913,9 @@ bool VulkanPipelineCache::ConfigurePipeline(
     }
   }
 
-  bool use_async = command_processor_.GetXenosSettings().async_shader_compilation.Get() &&
-                   !creation_threads_.empty() && pixel_shader;
+  // A draw that cannot be skipped creates its pipeline now.
+  bool use_async = xenos_settings.async_shader_compilation.Get() && !creation_threads_.empty() &&
+                   pixel_shader && async_allowed;
   u8 async_priority = pipeline_priority::kPriorityLowest;
   if (use_async) {
     u32 bound_rts = pipeline_priority::GetBoundRTMaskFromNormalizedColorMask(normalized_color_mask);
@@ -882,13 +930,26 @@ bool VulkanPipelineCache::ConfigurePipeline(
   auto it = pipelines_.find(description);
   if (it != pipelines_.end()) {
     REX_PERF_INC("pipeline_cache_hits");
+    await_if_queued(it->second);
     // A pending pipeline is being created on a creation thread, and its draws are skipped.
     bool pending = it->second.is_placeholder.load(std::memory_order_acquire);
     VkPipeline found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
     if (!pending && found_pipeline == VK_NULL_HANDLE) {
+      // A failed pipeline is not created again, except once for a stored one.
+      switch (it->second.failure.Resolve(pending, false)) {
+        case FailedPipelineAction::kFail:
+          return false;
+        case FailedPipelineAction::kRebuild:
+          REXGPU_WARN("Rebuilding a stored pipeline that failed to create (VS {:016X}, PS {:016X})",
+                      description.vertex_shader_hash, description.pixel_shader_hash);
+          break;
+        case FailedPipelineAction::kNone:
+          break;
+      }
       PipelineCreationArguments creation_arguments;
       if (!TryGetPipelineCreationArgumentsForDescription(description, &*it, creation_arguments) ||
           !CreatePipeline(creation_arguments)) {
+        it->second.failure.MarkFailed();
         return false;
       }
       REX_PERF_INC("pipelines_created_on_gpu_thread");
@@ -908,9 +969,10 @@ bool VulkanPipelineCache::ConfigurePipeline(
   REX_PERF_INC("pipeline_cache_misses");
   auto& pipeline = *pipelines_.emplace(description, Pipeline()).first;
   PipelineCreationArguments creation_arguments_real;
+  // A failed pipeline stays in the map, failed, so later draws do not create it again.
   if (!TryGetPipelineCreationArgumentsForDescription(description, &pipeline,
                                                      creation_arguments_real)) {
-    pipelines_.erase(description);
+    pipeline.second.failure.MarkFailed();
     return false;
   }
 
@@ -927,7 +989,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
     creation_request_cond_.notify_one();
   } else {
     if (!CreatePipeline(creation_arguments_real)) {
-      pipelines_.erase(description);
+      pipeline.second.failure.MarkFailed();
       return false;
     }
     REX_PERF_INC("pipelines_created_on_gpu_thread");
@@ -994,10 +1056,12 @@ void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
 
 bool VulkanPipelineCache::TranslateAnalyzedShader(SPIRVShaderTranslator& translator,
                                                   VulkanShader::VulkanTranslation& translation) {
-  REX_PROFILE_SCOPE("gpu");
+  REX_PROFILE_SCOPE("Shader translation");
+  // Every return path must call MarkTranslated, or the shader is translated again on every draw.
   VulkanShader& shader = static_cast<VulkanShader&>(translation.GetShader());
 
   if (!translator.TranslateAnalyzedShader(translation)) {
+    translation.MarkTranslated();
     REXGPU_FAIL(false, "Shader {:016X} translation failed, marking as ignored",
                 shader.GetUcodeDataHash());
   }
@@ -1006,6 +1070,7 @@ bool VulkanPipelineCache::TranslateAnalyzedShader(SPIRVShaderTranslator& transla
     translation.DumpTranslation(dump_path, "vulkan");
   }
   if (translation.GetOrCreateShaderModule() == VK_NULL_HANDLE) {
+    translation.MarkTranslated();
     return false;
   }
 
@@ -1053,6 +1118,7 @@ bool VulkanPipelineCache::TranslateAnalyzedShader(SPIRVShaderTranslator& transla
     shader.SetSamplerBindingLayoutUserUID(shader.GetSamplerBindingsAfterTranslation().size());
   }
 
+  translation.MarkTranslated();
   return true;
 }
 
@@ -1061,24 +1127,16 @@ void VulkanPipelineCache::WritePipelineRenderTargetDescription(
     PipelineRenderTarget& render_target_out) const {
   if (write_mask) {
     REX_ASSERT((write_mask & ~static_cast<u32>(0b1111)) == 0);
-    render_target_out.src_color_blend_factor = GetColorBlendFactor(blend_control.color_srcblend);
-    render_target_out.dst_color_blend_factor = GetColorBlendFactor(blend_control.color_destblend);
+    const bool constant_alpha_color_factors =
+        command_processor_.GetVulkanDevice()->GetProperties().constantAlphaColorBlendFactors;
+    render_target_out.src_color_blend_factor =
+        GetColorBlendFactor(blend_control.color_srcblend, constant_alpha_color_factors);
+    render_target_out.dst_color_blend_factor =
+        GetColorBlendFactor(blend_control.color_destblend, constant_alpha_color_factors);
     render_target_out.color_blend_op = blend_control.color_comb_fcn;
     render_target_out.src_alpha_blend_factor = GetAlphaBlendFactor(blend_control.alpha_srcblend);
     render_target_out.dst_alpha_blend_factor = GetAlphaBlendFactor(blend_control.alpha_destblend);
     render_target_out.alpha_blend_op = blend_control.alpha_comb_fcn;
-    if (!command_processor_.GetVulkanDevice()->GetProperties().constantAlphaColorBlendFactors) {
-      if (blend_control.color_srcblend == xenos::BlendFactor::kConstantAlpha) {
-        render_target_out.src_color_blend_factor = PipelineBlendFactor::kConstantColor;
-      } else if (blend_control.color_srcblend == xenos::BlendFactor::kOneMinusConstantAlpha) {
-        render_target_out.src_color_blend_factor = PipelineBlendFactor::kOneMinusConstantColor;
-      }
-      if (blend_control.color_destblend == xenos::BlendFactor::kConstantAlpha) {
-        render_target_out.dst_color_blend_factor = PipelineBlendFactor::kConstantColor;
-      } else if (blend_control.color_destblend == xenos::BlendFactor::kOneMinusConstantAlpha) {
-        render_target_out.dst_color_blend_factor = PipelineBlendFactor::kOneMinusConstantColor;
-      }
-    }
   } else {
     render_target_out.src_color_blend_factor = PipelineBlendFactor::kOne;
     render_target_out.dst_color_blend_factor = PipelineBlendFactor::kZero;
@@ -1128,8 +1186,10 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
   PipelinePrimitiveTopology primitive_topology;
   if (tessellated) {
     switch (primitive_processing_result.host_primitive_type) {
+      case xenos::PrimitiveType::kLineList:
       case xenos::PrimitiveType::kTriangleList:
       case xenos::PrimitiveType::kQuadList:
+      case xenos::PrimitiveType::kLinePatch:
       case xenos::PrimitiveType::kTrianglePatch:
       case xenos::PrimitiveType::kQuadPatch:
         primitive_topology = PipelinePrimitiveTopology::kPatchList;
@@ -1185,12 +1245,23 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
   description_out.geometry_shader = geometry_shader;
   description_out.primitive_topology = primitive_topology;
   description_out.primitive_restart = primitive_processing_result.host_primitive_reset_enabled;
+  description_out.provoking_vertex_last = static_cast<u32>(draw_state::IsHostProvokingVertexLast(
+      regs,
+      pixel_shader &&
+          SPIRVShaderTranslator::AreInterpolatorsFlat(
+              SPIRVShaderTranslator::Modification(description_out.pixel_shader_modification),
+              render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock),
+      IsGeometryShaderUsed(description_out),
+      device_properties.SupportsProvokingVertexLastPerPipeline()));
 
   description_out.depth_clamp_enable =
-      device_properties.depthClamp && regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().clip_disable;
+      device_properties.depthClamp && !draw_state::IsClippedByPlanes(regs);
 
-  // Tessellated patch draws are always polygonal, even when the major mode is not explicit.
-  bool primitive_polygonal = tessellated ? true : draw_state::IsPrimitivePolygonal(regs);
+  // Tessellated triangles and quads are polygonal even when the major mode is not explicit,
+  // isolines are lines.
+  bool primitive_polygonal = tessellated
+                                 ? !IsLineDomainHostVertexShaderType(host_vertex_shader_type)
+                                 : draw_state::IsPrimitivePolygonal(regs);
   bool rasterization_enabled = draw_state::IsRasterizationDone(
       regs, primitive_polygonal, pixel_shader && pixel_shader->GetShader().GetMemExportEMWritten());
   if (!rasterization_enabled) {
@@ -1302,7 +1373,27 @@ bool VulkanPipelineCache::IsPipelineSupported(const PipelineDescription& descrip
     return false;
   }
 
+  // Stored pipelines may come from another device or cull distance emulation setting.
+  const SPIRVShaderTranslator::Modification vertex_shader_modification(
+      description.vertex_shader_modification);
+  if ((!device_properties.shaderClipDistance &&
+       vertex_shader_modification.GetVertexClipDistanceCount()) ||
+      (!device_properties.shaderCullDistance &&
+       vertex_shader_modification.GetVertexCullDistanceCount())) {
+    return false;
+  }
+
   if (description.primitive_topology == PipelinePrimitiveTopology::kTriangleFan) {
+    return false;
+  }
+
+  if (!device_properties.tessellationIsolines &&
+      IsLineDomainHostVertexShaderType(vertex_shader_modification.vertex.host_vertex_shader_type)) {
+    return false;
+  }
+
+  if (description.provoking_vertex_last && !IsGeometryShaderUsed(description) &&
+      !device_properties.SupportsProvokingVertexLastPerPipeline()) {
     return false;
   }
 
@@ -1321,6 +1412,13 @@ bool VulkanPipelineCache::IsPipelineSupported(const PipelineDescription& descrip
 
   REX_ASSERT(device_properties.independentBlend);
 
+  if (!device_properties.SupportsDualSourceBlend() && description.pixel_shader_hash &&
+      render_target_cache_.GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
+      SPIRVShaderTranslator::Modification(description.pixel_shader_modification)
+              .pixel.rt0_dual_source != draw_state::RT0DualSource::kNone) {
+    return false;
+  }
+
   if (!device_properties.constantAlphaColorBlendFactors) {
     u32 color_rts_remaining = description.render_pass_key.depth_and_color_used >> 1;
     u32 color_rt_index;
@@ -1337,38 +1435,6 @@ bool VulkanPipelineCache::IsPipelineSupported(const PipelineDescription& descrip
   }
 
   return true;
-}
-
-u32 VulkanPipelineCache::GetTessellationPatchControlPointCount(
-    Shader::HostVertexShaderType host_vertex_shader_type,
-    xenos::TessellationMode tessellation_mode) {
-  switch (tessellation_mode) {
-    case xenos::TessellationMode::kDiscrete:
-    case xenos::TessellationMode::kContinuous:
-      switch (host_vertex_shader_type) {
-        case Shader::HostVertexShaderType::kTriangleDomainCPIndexed:
-          return 3;
-        case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
-          return 1;
-        case Shader::HostVertexShaderType::kQuadDomainCPIndexed:
-          return 4;
-        case Shader::HostVertexShaderType::kQuadDomainPatchIndexed:
-          return 1;
-        default:
-          return 0;
-      }
-    case xenos::TessellationMode::kAdaptive:
-      switch (host_vertex_shader_type) {
-        case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
-          return 3;
-        case Shader::HostVertexShaderType::kQuadDomainPatchIndexed:
-          return 4;
-        default:
-          return 0;
-      }
-    default:
-      return 0;
-  }
 }
 
 VkShaderModule VulkanPipelineCache::GetTessellationVertexShader(bool adaptive) {
@@ -1418,16 +1484,9 @@ VkShaderModule VulkanPipelineCache::GetTessellationControlShader(
   }
 
   u32 input_control_points =
-      GetTessellationPatchControlPointCount(host_vertex_shader_type, tessellation_mode);
-  u32 output_control_points = 0;
-  if (tessellation_mode == xenos::TessellationMode::kAdaptive ||
-      IsPatchIndexedHostVertexShaderType(host_vertex_shader_type)) {
-    output_control_points = 1;
-  } else if (IsTriangleDomainHostVertexShaderType(host_vertex_shader_type)) {
-    output_control_points = 3;
-  } else if (IsQuadDomainHostVertexShaderType(host_vertex_shader_type)) {
-    output_control_points = 4;
-  }
+      GetTessellationInputControlPointCount(host_vertex_shader_type, tessellation_mode);
+  u32 output_control_points =
+      GetTessellationOutputControlPointCount(host_vertex_shader_type, tessellation_mode);
   if (!input_control_points || !output_control_points) {
     tessellation_control_shaders_.emplace(key, VK_NULL_HANDLE);
     return VK_NULL_HANDLE;
@@ -1460,7 +1519,7 @@ VkShaderModule VulkanPipelineCache::GetTessellationControlShader(
 }
 
 bool VulkanPipelineCache::GetGeometryShaderKey(
-    PipelineGeometryShader geometry_shader_type,
+    PipelineGeometryShader geometry_shader_type, bool provoking_vertex_last,
     SPIRVShaderTranslator::Modification vertex_shader_modification,
     SPIRVShaderTranslator::Modification pixel_shader_modification, GeometryShaderKey& key_out) {
   if (geometry_shader_type == PipelineGeometryShader::kNone) {
@@ -1483,6 +1542,9 @@ bool VulkanPipelineCache::GetGeometryShaderKey(
   key.has_point_size = vertex_shader_modification.vertex.output_point_parameters;
   key.has_point_coordinates = pixel_shader_modification.pixel.param_gen_point;
   key.point_ps_ucp_mode = vertex_shader_modification.vertex.point_ps_ucp_mode;
+  key.cull_distances_as_clip = vertex_shader_modification.vertex.cull_distances_as_clip;
+  key.flat_interpolator_copies = vertex_shader_modification.vertex.flat_interpolator_copies;
+  key.provoking_vertex_last = static_cast<u32>(provoking_vertex_last);
   key_out = key;
   return true;
 }
@@ -1493,972 +1555,8 @@ VkShaderModule VulkanPipelineCache::GetGeometryShader(GeometryShaderKey key) {
     return it->second;
   }
 
-  std::vector<spv::Id> id_vector_temp;
-  std::vector<unsigned int> uint_vector_temp;
-
-  spv::ExecutionMode input_primitive_execution_mode = static_cast<spv::ExecutionMode>(0);
-  u32 input_primitive_vertex_count = 0;
-  spv::ExecutionMode output_primitive_execution_mode = static_cast<spv::ExecutionMode>(0);
-  u32 output_max_vertices = 0;
-  switch (key.type) {
-    case PipelineGeometryShader::kPointList:
-      input_primitive_execution_mode = spv::ExecutionModeInputPoints;
-      input_primitive_vertex_count = 1;
-      output_primitive_execution_mode = spv::ExecutionModeOutputTriangleStrip;
-      output_max_vertices = 4;
-      break;
-    case PipelineGeometryShader::kRectangleList:
-      input_primitive_execution_mode = spv::ExecutionModeTriangles;
-      input_primitive_vertex_count = 3;
-      output_primitive_execution_mode = spv::ExecutionModeOutputTriangleStrip;
-      output_max_vertices = 4;
-      break;
-    case PipelineGeometryShader::kQuadList:
-      input_primitive_execution_mode = spv::ExecutionModeInputLinesAdjacency;
-      input_primitive_vertex_count = 4;
-      output_primitive_execution_mode = spv::ExecutionModeOutputTriangleStrip;
-      output_max_vertices = 4;
-      break;
-    default:
-      REX_UNHANDLED_CASE(key.type);
-  }
-
-  u32 clip_distance_count = key.user_clip_plane_cull ? 0 : key.user_clip_plane_count;
-  u32 point_user_cull_distance_count =
-      key.type == PipelineGeometryShader::kPointList && key.user_clip_plane_cull
-          ? key.user_clip_plane_count
-          : 0;
-  u32 cull_distance_count = point_user_cull_distance_count + key.has_vertex_kill_and;
-  bool point_recalculate_clip_distances = key.type == PipelineGeometryShader::kPointList &&
-                                          clip_distance_count && key.point_ps_ucp_mode >= 2;
-  bool point_recalculate_cull_distances = key.type == PipelineGeometryShader::kPointList &&
-                                          point_user_cull_distance_count &&
-                                          key.point_ps_ucp_mode >= 3;
-
-  const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
-  const gpu::vulkan::VulkanDevice::Properties& device_properties = vulkan_device->GetProperties();
-  const gpu::vulkan::VulkanDevice::Extensions& device_extensions = vulkan_device->GetExtensions();
-  spv::SpvBuildLogger builder_logger;
-  spv::SpvBuildLogger* builder_logger_ptr = nullptr;
-  spv::SpvVersion spirv_version;
-  if (device_properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
-    spirv_version = spv::Spv_1_5;
-  } else if (device_extensions.ext_1_2_KHR_spirv_1_4) {
-    spirv_version = spv::Spv_1_4;
-  } else if (device_properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
-    spirv_version = spv::Spv_1_3;
-  } else {
-    spirv_version = spv::Spv_1_0;
-    builder_logger_ptr = &builder_logger;
-  }
-  SPIRVBuilder builder(spirv_version, (SPIRVShaderTranslator::kSPIRVMagicToolID << 16) | 1,
-                       builder_logger_ptr);
-  builder.addCapability(spv::CapabilityGeometry);
-  if (clip_distance_count) {
-    builder.addCapability(spv::CapabilityClipDistance);
-  }
-  if (cull_distance_count) {
-    builder.addCapability(spv::CapabilityCullDistance);
-  }
-  bool denorm_flush_to_zero_float32 = device_properties.shaderDenormFlushToZeroFloat32;
-  bool signed_zero_inf_nan_preserve_float32 =
-      device_properties.shaderSignedZeroInfNanPreserveFloat32;
-  bool rounding_mode_rte_float32 = device_properties.shaderRoundingModeRTEFloat32;
-  if (spirv_version < spv::Spv_1_4) {
-    if (denorm_flush_to_zero_float32 || signed_zero_inf_nan_preserve_float32 ||
-        rounding_mode_rte_float32) {
-      builder.addExtension("SPV_KHR_float_controls");
-    }
-  }
-  builder.setMemoryModel(spv::AddressingModelLogical, spv::MemoryModelGLSL450);
-  builder.setSource(spv::SourceLanguageUnknown, 0);
-
-  std::vector<spv::Id> main_interface;
-
-  spv::Id type_void = builder.makeVoidType();
-  spv::Id type_bool = builder.makeBoolType();
-  spv::Id type_bool4 = builder.makeVectorType(type_bool, 4);
-  spv::Id type_int = builder.makeIntType(32);
-  spv::Id type_float = builder.makeFloatType(32);
-  spv::Id type_float2 = builder.makeVectorType(type_float, 2);
-  spv::Id type_float3 = builder.makeVectorType(type_float, 3);
-  spv::Id type_float4 = builder.makeVectorType(type_float, 4);
-  spv::Id type_float4_array_6 =
-      builder.makeArrayType(type_float4, builder.makeUintConstant(6), sizeof(f32) * 4);
-  builder.addDecoration(type_float4_array_6, spv::DecorationArrayStride, sizeof(f32) * 4);
-  spv::Id type_clip_distances =
-      clip_distance_count
-          ? builder.makeArrayType(type_float, builder.makeUintConstant(clip_distance_count), 0)
-          : spv::NoType;
-  spv::Id type_cull_distances =
-      cull_distance_count
-          ? builder.makeArrayType(type_float, builder.makeUintConstant(cull_distance_count), 0)
-          : spv::NoType;
-
-  enum PointConstant : u8 {
-    kPointConstantConstantDiameter,
-    kPointConstantScreenDiameterToNdcRadius,
-    kPointConstantNdcScale,
-    kPointConstantNdcOffset,
-    kPointConstantUserClipPlanes,
-    kPointConstantCount,
-  };
-  spv::Id type_system_constants = spv::NoType;
-  if (key.type == PipelineGeometryShader::kPointList) {
-    id_vector_temp.clear();
-    id_vector_temp.resize(kPointConstantCount);
-    id_vector_temp[kPointConstantConstantDiameter] = type_float2;
-    id_vector_temp[kPointConstantScreenDiameterToNdcRadius] = type_float2;
-    id_vector_temp[kPointConstantNdcScale] = type_float3;
-    id_vector_temp[kPointConstantNdcOffset] = type_float3;
-    id_vector_temp[kPointConstantUserClipPlanes] = type_float4_array_6;
-    type_system_constants = builder.makeStructType(id_vector_temp, "XeSystemConstants");
-    builder.addMemberName(type_system_constants, kPointConstantConstantDiameter,
-                          "point_constant_diameter");
-    builder.addMemberDecoration(type_system_constants, kPointConstantConstantDiameter,
-                                spv::DecorationOffset,
-                                static_cast<int>(offsetof(SPIRVShaderTranslator::SystemConstants,
-                                                          point_constant_diameter)));
-    builder.addMemberName(type_system_constants, kPointConstantScreenDiameterToNdcRadius,
-                          "point_screen_diameter_to_ndc_radius");
-    builder.addMemberDecoration(type_system_constants, kPointConstantScreenDiameterToNdcRadius,
-                                spv::DecorationOffset,
-                                static_cast<int>(offsetof(SPIRVShaderTranslator::SystemConstants,
-                                                          point_screen_diameter_to_ndc_radius)));
-    builder.addMemberName(type_system_constants, kPointConstantNdcScale, "ndc_scale");
-    builder.addMemberDecoration(
-        type_system_constants, kPointConstantNdcScale, spv::DecorationOffset,
-        static_cast<int>(offsetof(SPIRVShaderTranslator::SystemConstants, ndc_scale)));
-    builder.addMemberName(type_system_constants, kPointConstantNdcOffset, "ndc_offset");
-    builder.addMemberDecoration(
-        type_system_constants, kPointConstantNdcOffset, spv::DecorationOffset,
-        static_cast<int>(offsetof(SPIRVShaderTranslator::SystemConstants, ndc_offset)));
-    builder.addMemberName(type_system_constants, kPointConstantUserClipPlanes, "user_clip_planes");
-    builder.addMemberDecoration(
-        type_system_constants, kPointConstantUserClipPlanes, spv::DecorationOffset,
-        static_cast<int>(offsetof(SPIRVShaderTranslator::SystemConstants, user_clip_planes)));
-  }
-  spv::Id uniform_system_constants = spv::NoResult;
-  if (type_system_constants != spv::NoType) {
-    builder.addDecoration(type_system_constants, spv::DecorationBlock);
-    uniform_system_constants =
-        builder.createVariable(spv::NoPrecision, spv::StorageClassUniform, type_system_constants,
-                               "xe_uniform_system_constants");
-    builder.addDecoration(uniform_system_constants, spv::DecorationDescriptorSet,
-                          static_cast<int>(SPIRVShaderTranslator::kDescriptorSetConstants));
-    builder.addDecoration(uniform_system_constants, spv::DecorationBinding,
-                          static_cast<int>(SPIRVShaderTranslator::kConstantBufferSystem));
-    main_interface.push_back(uniform_system_constants);
-  }
-
-  spv::Id const_input_primitive_vertex_count =
-      builder.makeUintConstant(input_primitive_vertex_count);
-
-  id_vector_temp.clear();
-  i32 member_in_gl_per_vertex_position = static_cast<i32>(id_vector_temp.size());
-  id_vector_temp.push_back(type_float4);
-  spv::Id const_member_in_gl_per_vertex_position =
-      builder.makeIntConstant(member_in_gl_per_vertex_position);
-  i32 member_in_gl_per_vertex_clip_distance = -1;
-  spv::Id const_member_in_gl_per_vertex_clip_distance = spv::NoResult;
-  if (clip_distance_count) {
-    member_in_gl_per_vertex_clip_distance = static_cast<i32>(id_vector_temp.size());
-    id_vector_temp.push_back(type_clip_distances);
-    const_member_in_gl_per_vertex_clip_distance =
-        builder.makeIntConstant(member_in_gl_per_vertex_clip_distance);
-  }
-  i32 member_in_gl_per_vertex_cull_distance = -1;
-  if (cull_distance_count) {
-    member_in_gl_per_vertex_cull_distance = static_cast<i32>(id_vector_temp.size());
-    id_vector_temp.push_back(type_cull_distances);
-  }
-  spv::Id type_struct_in_gl_per_vertex = builder.makeStructType(id_vector_temp, "gl_PerVertex");
-  builder.addMemberName(type_struct_in_gl_per_vertex, member_in_gl_per_vertex_position,
-                        "gl_Position");
-  builder.addMemberDecoration(type_struct_in_gl_per_vertex, member_in_gl_per_vertex_position,
-                              spv::DecorationBuiltIn, spv::BuiltInPosition);
-  if (clip_distance_count) {
-    builder.addMemberName(type_struct_in_gl_per_vertex, member_in_gl_per_vertex_clip_distance,
-                          "gl_ClipDistance");
-    builder.addMemberDecoration(type_struct_in_gl_per_vertex, member_in_gl_per_vertex_clip_distance,
-                                spv::DecorationBuiltIn, spv::BuiltInClipDistance);
-  }
-  if (cull_distance_count) {
-    builder.addMemberName(type_struct_in_gl_per_vertex, member_in_gl_per_vertex_cull_distance,
-                          "gl_CullDistance");
-    builder.addMemberDecoration(type_struct_in_gl_per_vertex, member_in_gl_per_vertex_cull_distance,
-                                spv::DecorationBuiltIn, spv::BuiltInCullDistance);
-  }
-  builder.addDecoration(type_struct_in_gl_per_vertex, spv::DecorationBlock);
-  spv::Id type_array_in_gl_per_vertex =
-      builder.makeArrayType(type_struct_in_gl_per_vertex, const_input_primitive_vertex_count, 0);
-  spv::Id in_gl_per_vertex = builder.createVariable(spv::NoPrecision, spv::StorageClassInput,
-                                                    type_array_in_gl_per_vertex, "gl_in");
-  main_interface.push_back(in_gl_per_vertex);
-
-  u32 output_location = 0;
-
-  std::array<spv::Id, xenos::kMaxInterpolators> out_interpolators;
-  for (u32 i = 0; i < key.interpolator_count; ++i) {
-    spv::Id out_interpolator =
-        builder.createVariable(spv::NoPrecision, spv::StorageClassOutput, type_float4,
-                               std::format("xe_out_interpolator_{}", i).c_str());
-    out_interpolators[i] = out_interpolator;
-    builder.addDecoration(out_interpolator, spv::DecorationLocation,
-                          static_cast<int>(output_location));
-    builder.addDecoration(out_interpolator, spv::DecorationInvariant);
-    main_interface.push_back(out_interpolator);
-    ++output_location;
-  }
-
-  spv::Id out_point_coordinates = spv::NoResult;
-  if (key.has_point_coordinates) {
-    out_point_coordinates = builder.createVariable(spv::NoPrecision, spv::StorageClassOutput,
-                                                   type_float2, "xe_out_point_coordinates");
-    builder.addDecoration(out_point_coordinates, spv::DecorationLocation,
-                          static_cast<int>(output_location));
-    builder.addDecoration(out_point_coordinates, spv::DecorationInvariant);
-    main_interface.push_back(out_point_coordinates);
-    ++output_location;
-  }
-
-  u32 input_location = 0;
-
-  std::array<spv::Id, xenos::kMaxInterpolators> in_interpolators;
-  for (u32 i = 0; i < key.interpolator_count; ++i) {
-    spv::Id in_interpolator = builder.createVariable(
-        spv::NoPrecision, spv::StorageClassInput,
-        builder.makeArrayType(type_float4, const_input_primitive_vertex_count, 0),
-        std::format("xe_in_interpolator_{}", i).c_str());
-    in_interpolators[i] = in_interpolator;
-    builder.addDecoration(in_interpolator, spv::DecorationLocation,
-                          static_cast<int>(input_location));
-    main_interface.push_back(in_interpolator);
-    ++input_location;
-  }
-
-  spv::Id in_point_size = spv::NoResult;
-  if (key.has_point_size) {
-    in_point_size = builder.createVariable(
-        spv::NoPrecision, spv::StorageClassInput,
-        builder.makeArrayType(type_float, const_input_primitive_vertex_count, 0),
-        "xe_in_point_size");
-    builder.addDecoration(in_point_size, spv::DecorationLocation, static_cast<int>(input_location));
-    main_interface.push_back(in_point_size);
-    ++input_location;
-  }
-
-  id_vector_temp.clear();
-  i32 member_out_gl_per_vertex_position = static_cast<i32>(id_vector_temp.size());
-  id_vector_temp.push_back(type_float4);
-  spv::Id const_member_out_gl_per_vertex_position =
-      builder.makeIntConstant(member_out_gl_per_vertex_position);
-  i32 member_out_gl_per_vertex_clip_distance = -1;
-  spv::Id const_member_out_gl_per_vertex_clip_distance = spv::NoResult;
-  if (clip_distance_count) {
-    member_out_gl_per_vertex_clip_distance = static_cast<i32>(id_vector_temp.size());
-    id_vector_temp.push_back(type_clip_distances);
-    const_member_out_gl_per_vertex_clip_distance =
-        builder.makeIntConstant(member_out_gl_per_vertex_clip_distance);
-  }
-  spv::Id type_struct_out_gl_per_vertex = builder.makeStructType(id_vector_temp, "gl_PerVertex");
-  builder.addMemberName(type_struct_out_gl_per_vertex, member_out_gl_per_vertex_position,
-                        "gl_Position");
-  builder.addMemberDecoration(type_struct_out_gl_per_vertex, member_out_gl_per_vertex_position,
-                              spv::DecorationBuiltIn, spv::BuiltInPosition);
-  if (clip_distance_count) {
-    builder.addMemberName(type_struct_out_gl_per_vertex, member_out_gl_per_vertex_clip_distance,
-                          "gl_ClipDistance");
-    builder.addMemberDecoration(type_struct_out_gl_per_vertex,
-                                member_out_gl_per_vertex_clip_distance, spv::DecorationBuiltIn,
-                                spv::BuiltInClipDistance);
-  }
-  builder.addDecoration(type_struct_out_gl_per_vertex, spv::DecorationBlock);
-  spv::Id out_gl_per_vertex = builder.createVariable(spv::NoPrecision, spv::StorageClassOutput,
-                                                     type_struct_out_gl_per_vertex, "");
-  builder.addDecoration(out_gl_per_vertex, spv::DecorationInvariant);
-  main_interface.push_back(out_gl_per_vertex);
-
-  std::vector<spv::Id> main_param_types;
-  std::vector<std::vector<spv::Decoration>> main_precisions;
-  spv::Block* main_entry;
-  spv::Function* main_function = builder.makeFunctionEntry(
-      spv::NoPrecision, type_void, "main", main_param_types, main_precisions, &main_entry);
-  spv::Instruction* entry_point =
-      builder.addEntryPoint(spv::ExecutionModelGeometry, main_function, "main");
-  for (spv::Id interface_id : main_interface) {
-    entry_point->addIdOperand(interface_id);
-  }
-  builder.addExecutionMode(main_function, input_primitive_execution_mode);
-  builder.addExecutionMode(main_function, spv::ExecutionModeInvocations, 1);
-  builder.addExecutionMode(main_function, output_primitive_execution_mode);
-  builder.addExecutionMode(main_function, spv::ExecutionModeOutputVertices,
-                           static_cast<int>(output_max_vertices));
-  if (denorm_flush_to_zero_float32) {
-    builder.addCapability(spv::CapabilityDenormFlushToZero);
-    builder.addExecutionMode(main_function, spv::ExecutionModeDenormFlushToZero, 32);
-  }
-  if (signed_zero_inf_nan_preserve_float32) {
-    builder.addCapability(spv::CapabilitySignedZeroInfNanPreserve);
-    builder.addExecutionMode(main_function, spv::ExecutionModeSignedZeroInfNanPreserve, 32);
-  }
-  if (rounding_mode_rte_float32) {
-    builder.addCapability(spv::CapabilityRoundingModeRTE);
-    builder.addExecutionMode(main_function, spv::ExecutionModeRoundingModeRTE, 32);
-  }
-
-  // After every OpEmitVertex all output variables are undefined.
-
-  // Discard the primitive when any vertex position is NaN, which emulates vertex kill with OR.
-  for (u32 i = 0; i < input_primitive_vertex_count; ++i) {
-    id_vector_temp.clear();
-    id_vector_temp.push_back(builder.makeIntConstant(static_cast<i32>(i)));
-    id_vector_temp.push_back(const_member_in_gl_per_vertex_position);
-    spv::Id position_is_nan = builder.createUnaryOp(
-        spv::OpAny, type_bool,
-        builder.createUnaryOp(
-            spv::OpIsNan, type_bool4,
-            builder.createLoad(
-                builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
-                spv::NoPrecision)));
-    spv::Block& discard_predecessor = *builder.getBuildPoint();
-    spv::Block& discard_then_block = builder.makeNewBlock();
-    spv::Block& discard_merge_block = builder.makeNewBlock();
-    builder.createSelectionMerge(&discard_merge_block, spv::SelectionControlDontFlattenMask);
-    {
-      std::unique_ptr<spv::Instruction> branch_conditional_op(
-          std::make_unique<spv::Instruction>(spv::OpBranchConditional));
-      branch_conditional_op->addIdOperand(position_is_nan);
-      branch_conditional_op->addIdOperand(discard_then_block.getId());
-      branch_conditional_op->addIdOperand(discard_merge_block.getId());
-      branch_conditional_op->addImmediateOperand(1);
-      branch_conditional_op->addImmediateOperand(2);
-      discard_predecessor.addInstruction(std::move(branch_conditional_op));
-    }
-    discard_then_block.addPredecessor(&discard_predecessor);
-    discard_merge_block.addPredecessor(&discard_predecessor);
-    builder.setBuildPoint(&discard_then_block);
-    builder.createNoResultOp(spv::OpReturn);
-    builder.setBuildPoint(&discard_merge_block);
-  }
-
-  // Point lists with ps_ucp_mode 3 compute user cull plane distances per expanded vertex later.
-  if (cull_distance_count) {
-    spv::Id const_member_in_gl_per_vertex_cull_distance =
-        builder.makeIntConstant(member_in_gl_per_vertex_cull_distance);
-    spv::Id const_float_0 = builder.makeFloatConstant(0.0f);
-    spv::Id cull_condition = spv::NoResult;
-    u32 cull_distance_start = point_recalculate_cull_distances ? point_user_cull_distance_count : 0;
-    if (cull_distance_start < cull_distance_count) {
-      for (u32 i = cull_distance_start; i < cull_distance_count; ++i) {
-        for (u32 j = 0; j < input_primitive_vertex_count; ++j) {
-          id_vector_temp.clear();
-          id_vector_temp.push_back(builder.makeIntConstant(static_cast<i32>(j)));
-          id_vector_temp.push_back(const_member_in_gl_per_vertex_cull_distance);
-          id_vector_temp.push_back(builder.makeIntConstant(static_cast<i32>(i)));
-          spv::Id cull_distance_is_negative = builder.createBinOp(
-              spv::OpFOrdLessThan, type_bool,
-              builder.createLoad(builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex,
-                                                           id_vector_temp),
-                                 spv::NoPrecision),
-              const_float_0);
-          if (cull_condition != spv::NoResult) {
-            cull_condition = builder.createBinOp(spv::OpLogicalAnd, type_bool, cull_condition,
-                                                 cull_distance_is_negative);
-          } else {
-            cull_condition = cull_distance_is_negative;
-          }
-        }
-      }
-      REX_ASSERT(cull_condition != spv::NoResult);
-      spv::Block& discard_predecessor = *builder.getBuildPoint();
-      spv::Block& discard_then_block = builder.makeNewBlock();
-      spv::Block& discard_merge_block = builder.makeNewBlock();
-      builder.createSelectionMerge(&discard_merge_block, spv::SelectionControlDontFlattenMask);
-      {
-        std::unique_ptr<spv::Instruction> branch_conditional_op(
-            std::make_unique<spv::Instruction>(spv::OpBranchConditional));
-        branch_conditional_op->addIdOperand(cull_condition);
-        branch_conditional_op->addIdOperand(discard_then_block.getId());
-        branch_conditional_op->addIdOperand(discard_merge_block.getId());
-        branch_conditional_op->addImmediateOperand(1);
-        branch_conditional_op->addImmediateOperand(2);
-        discard_predecessor.addInstruction(std::move(branch_conditional_op));
-      }
-      discard_then_block.addPredecessor(&discard_predecessor);
-      discard_merge_block.addPredecessor(&discard_predecessor);
-      builder.setBuildPoint(&discard_then_block);
-      builder.createNoResultOp(spv::OpReturn);
-      builder.setBuildPoint(&discard_merge_block);
-    }
-  }
-
-  switch (key.type) {
-    case PipelineGeometryShader::kPointList: {
-      // Expand the point sprite with left to right, top to bottom UVs.
-
-      spv::Id const_int_0 = builder.makeIntConstant(0);
-      spv::Id const_int_1 = builder.makeIntConstant(1);
-      spv::Id const_float_0 = builder.makeFloatConstant(0.0f);
-
-      id_vector_temp.clear();
-      id_vector_temp.push_back(
-          builder.makeIntConstant(static_cast<i32>(kPointConstantConstantDiameter)));
-      id_vector_temp.push_back(const_int_0);
-      spv::Id point_guest_diameter_x =
-          builder.createLoad(builder.createAccessChain(spv::StorageClassUniform,
-                                                       uniform_system_constants, id_vector_temp),
-                             spv::NoPrecision);
-      id_vector_temp.back() = const_int_1;
-      spv::Id point_guest_diameter_y =
-          builder.createLoad(builder.createAccessChain(spv::StorageClassUniform,
-                                                       uniform_system_constants, id_vector_temp),
-                             spv::NoPrecision);
-      if (key.has_point_size) {
-        // Nonnegative means the translated vertex shader wrote it, the header default is -1.0.
-        id_vector_temp.clear();
-        id_vector_temp.push_back(const_int_0);
-        spv::Id point_vertex_diameter = builder.createLoad(
-            builder.createAccessChain(spv::StorageClassInput, in_point_size, id_vector_temp),
-            spv::NoPrecision);
-        spv::Id point_vertex_diameter_written = builder.createBinOp(
-            spv::OpFOrdGreaterThanEqual, type_bool, point_vertex_diameter, const_float_0);
-        point_guest_diameter_x =
-            builder.createTriOp(spv::OpSelect, type_float, point_vertex_diameter_written,
-                                point_vertex_diameter, point_guest_diameter_x);
-        point_guest_diameter_y =
-            builder.createTriOp(spv::OpSelect, type_float, point_vertex_diameter_written,
-                                point_vertex_diameter, point_guest_diameter_y);
-      }
-
-      // Zero size points are discarded early, point lists may run as compute with memexport.
-      spv::Id point_size_not_zero =
-          builder.createBinOp(spv::OpLogicalAnd, type_bool,
-                              builder.createBinOp(spv::OpFOrdGreaterThan, type_bool,
-                                                  point_guest_diameter_x, const_float_0),
-                              builder.createBinOp(spv::OpFOrdGreaterThan, type_bool,
-                                                  point_guest_diameter_y, const_float_0));
-      spv::Block& point_size_zero_predecessor = *builder.getBuildPoint();
-      spv::Block& point_size_zero_then_block = builder.makeNewBlock();
-      spv::Block& point_size_zero_merge_block = builder.makeNewBlock();
-      builder.createSelectionMerge(&point_size_zero_merge_block,
-                                   spv::SelectionControlDontFlattenMask);
-      {
-        std::unique_ptr<spv::Instruction> branch_conditional_op(
-            std::make_unique<spv::Instruction>(spv::OpBranchConditional));
-        branch_conditional_op->addIdOperand(point_size_not_zero);
-        branch_conditional_op->addIdOperand(point_size_zero_merge_block.getId());
-        branch_conditional_op->addIdOperand(point_size_zero_then_block.getId());
-        branch_conditional_op->addImmediateOperand(2);
-        branch_conditional_op->addImmediateOperand(1);
-        point_size_zero_predecessor.addInstruction(std::move(branch_conditional_op));
-      }
-      point_size_zero_then_block.addPredecessor(&point_size_zero_predecessor);
-      point_size_zero_merge_block.addPredecessor(&point_size_zero_predecessor);
-      builder.setBuildPoint(&point_size_zero_then_block);
-      builder.createNoResultOp(spv::OpReturn);
-      builder.setBuildPoint(&point_size_zero_merge_block);
-
-      // Convert the diameter in guest screen coordinates to NDC radius, then to clip space by W.
-      id_vector_temp.clear();
-      id_vector_temp.push_back(
-          builder.makeIntConstant(static_cast<i32>(kPointConstantScreenDiameterToNdcRadius)));
-      id_vector_temp.push_back(const_int_0);
-      spv::Id point_radius_x = builder.CreateNoContractionBinOp(
-          spv::OpFMul, type_float, point_guest_diameter_x,
-          builder.createLoad(builder.createAccessChain(spv::StorageClassUniform,
-                                                       uniform_system_constants, id_vector_temp),
-                             spv::NoPrecision));
-      id_vector_temp.back() = const_int_1;
-      spv::Id point_radius_y = builder.CreateNoContractionBinOp(
-          spv::OpFMul, type_float, point_guest_diameter_y,
-          builder.createLoad(builder.createAccessChain(spv::StorageClassUniform,
-                                                       uniform_system_constants, id_vector_temp),
-                             spv::NoPrecision));
-      id_vector_temp.clear();
-      id_vector_temp.push_back(const_int_0);
-      id_vector_temp.push_back(const_member_in_gl_per_vertex_position);
-      spv::Id point_position = builder.createLoad(
-          builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
-          spv::NoPrecision);
-      spv::Id point_w = builder.createCompositeExtract(point_position, type_float, 3);
-      point_radius_x =
-          builder.CreateNoContractionBinOp(spv::OpFMul, type_float, point_radius_x, point_w);
-      point_radius_y =
-          builder.CreateNoContractionBinOp(spv::OpFMul, type_float, point_radius_y, point_w);
-
-      std::array<spv::Id, xenos::kMaxInterpolators> point_interpolators;
-      id_vector_temp.clear();
-      id_vector_temp.push_back(const_int_0);
-      for (u32 i = 0; i < key.interpolator_count; ++i) {
-        point_interpolators[i] = builder.createLoad(
-            builder.createAccessChain(spv::StorageClassInput, in_interpolators[i], id_vector_temp),
-            spv::NoPrecision);
-      }
-      spv::Id point_x = builder.createCompositeExtract(point_position, type_float, 0);
-      spv::Id point_y = builder.createCompositeExtract(point_position, type_float, 1);
-      std::array<spv::Id, 2> point_edge_x, point_edge_y;
-      for (u32 i = 0; i < 2; ++i) {
-        spv::Op point_radius_add_op = i ? spv::OpFAdd : spv::OpFSub;
-        point_edge_x[i] = builder.CreateNoContractionBinOp(point_radius_add_op, type_float, point_x,
-                                                           point_radius_x);
-        point_edge_y[i] = builder.CreateNoContractionBinOp(point_radius_add_op, type_float, point_y,
-                                                           point_radius_y);
-      };
-      spv::Id point_z = builder.createCompositeExtract(point_position, type_float, 2);
-      spv::Id point_clip_distances = spv::NoResult;
-      std::vector<spv::Id> point_user_clip_planes;
-      point_user_clip_planes.reserve(clip_distance_count);
-      spv::Id point_ndc_scale = spv::NoResult;
-      spv::Id point_ndc_offset = spv::NoResult;
-      if (point_recalculate_clip_distances || point_recalculate_cull_distances) {
-        id_vector_temp.clear();
-        id_vector_temp.push_back(builder.makeIntConstant(static_cast<i32>(kPointConstantNdcScale)));
-        point_ndc_scale =
-            builder.createLoad(builder.createAccessChain(spv::StorageClassUniform,
-                                                         uniform_system_constants, id_vector_temp),
-                               spv::NoPrecision);
-        id_vector_temp.clear();
-        id_vector_temp.push_back(
-            builder.makeIntConstant(static_cast<i32>(kPointConstantNdcOffset)));
-        point_ndc_offset =
-            builder.createLoad(builder.createAccessChain(spv::StorageClassUniform,
-                                                         uniform_system_constants, id_vector_temp),
-                               spv::NoPrecision);
-        u32 point_user_clip_plane_count =
-            point_recalculate_cull_distances ? point_user_cull_distance_count : clip_distance_count;
-        for (u32 i = 0; i < point_user_clip_plane_count; ++i) {
-          id_vector_temp.clear();
-          id_vector_temp.push_back(
-              builder.makeIntConstant(static_cast<i32>(kPointConstantUserClipPlanes)));
-          id_vector_temp.push_back(builder.makeIntConstant(static_cast<i32>(i)));
-          point_user_clip_planes.push_back(builder.createLoad(
-              builder.createAccessChain(spv::StorageClassUniform, uniform_system_constants,
-                                        id_vector_temp),
-              spv::NoPrecision));
-        }
-      } else if (clip_distance_count) {
-        id_vector_temp.clear();
-        id_vector_temp.push_back(const_int_0);
-        id_vector_temp.push_back(const_member_in_gl_per_vertex_clip_distance);
-        point_clip_distances = builder.createLoad(
-            builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
-            spv::NoPrecision);
-      }
-
-      if (point_recalculate_cull_distances) {
-        std::array<spv::Id, 4> point_guest_positions;
-        for (u32 i = 0; i < 4; ++i) {
-          u32 point_vertex_x = i >> 1;
-          u32 point_vertex_y = i & 1;
-          id_vector_temp.clear();
-          id_vector_temp.push_back(point_edge_x[point_vertex_x]);
-          id_vector_temp.push_back(point_edge_y[point_vertex_y]);
-          id_vector_temp.push_back(point_z);
-          id_vector_temp.push_back(point_w);
-          spv::Id point_vertex_position =
-              builder.createCompositeConstruct(type_float4, id_vector_temp);
-          id_vector_temp.clear();
-          id_vector_temp.push_back(
-              builder.createCompositeExtract(point_vertex_position, type_float, 0));
-          id_vector_temp.push_back(
-              builder.createCompositeExtract(point_vertex_position, type_float, 1));
-          id_vector_temp.push_back(
-              builder.createCompositeExtract(point_vertex_position, type_float, 2));
-          spv::Id point_vertex_position_xyz =
-              builder.createCompositeConstruct(type_float3, id_vector_temp);
-          spv::Id point_guest_position_xyz = builder.CreateNoContractionBinOp(
-              spv::OpFSub, type_float3, point_vertex_position_xyz,
-              builder.CreateNoContractionBinOp(spv::OpVectorTimesScalar, type_float3,
-                                               point_ndc_offset, point_w));
-          point_guest_position_xyz = builder.CreateNoContractionBinOp(
-              spv::OpFDiv, type_float3, point_guest_position_xyz, point_ndc_scale);
-          id_vector_temp.clear();
-          id_vector_temp.push_back(
-              builder.createCompositeExtract(point_guest_position_xyz, type_float, 0));
-          id_vector_temp.push_back(
-              builder.createCompositeExtract(point_guest_position_xyz, type_float, 1));
-          id_vector_temp.push_back(
-              builder.createCompositeExtract(point_guest_position_xyz, type_float, 2));
-          id_vector_temp.push_back(point_w);
-          point_guest_positions[i] = builder.createCompositeConstruct(type_float4, id_vector_temp);
-        }
-        spv::Id point_cull_condition = spv::NoResult;
-        for (u32 i = 0; i < point_user_cull_distance_count; ++i) {
-          spv::Id point_plane_cull_condition = spv::NoResult;
-          for (u32 j = 0; j < 4; ++j) {
-            spv::Id point_distance_is_negative = builder.createBinOp(
-                spv::OpFOrdLessThan, type_bool,
-                builder.createBinOp(spv::OpDot, type_float, point_guest_positions[j],
-                                    point_user_clip_planes[i]),
-                const_float_0);
-            if (point_plane_cull_condition != spv::NoResult) {
-              point_plane_cull_condition =
-                  builder.createBinOp(spv::OpLogicalAnd, type_bool, point_plane_cull_condition,
-                                      point_distance_is_negative);
-            } else {
-              point_plane_cull_condition = point_distance_is_negative;
-            }
-          }
-          if (point_cull_condition != spv::NoResult) {
-            point_cull_condition = builder.createBinOp(
-                spv::OpLogicalOr, type_bool, point_cull_condition, point_plane_cull_condition);
-          } else {
-            point_cull_condition = point_plane_cull_condition;
-          }
-        }
-        REX_ASSERT(point_cull_condition != spv::NoResult);
-        spv::Block& point_cull_predecessor = *builder.getBuildPoint();
-        spv::Block& point_cull_then_block = builder.makeNewBlock();
-        spv::Block& point_cull_merge_block = builder.makeNewBlock();
-        builder.createSelectionMerge(&point_cull_merge_block, spv::SelectionControlDontFlattenMask);
-        {
-          std::unique_ptr<spv::Instruction> branch_conditional_op(
-              std::make_unique<spv::Instruction>(spv::OpBranchConditional));
-          branch_conditional_op->addIdOperand(point_cull_condition);
-          branch_conditional_op->addIdOperand(point_cull_then_block.getId());
-          branch_conditional_op->addIdOperand(point_cull_merge_block.getId());
-          branch_conditional_op->addImmediateOperand(1);
-          branch_conditional_op->addImmediateOperand(2);
-          point_cull_predecessor.addInstruction(std::move(branch_conditional_op));
-        }
-        point_cull_then_block.addPredecessor(&point_cull_predecessor);
-        point_cull_merge_block.addPredecessor(&point_cull_predecessor);
-        builder.setBuildPoint(&point_cull_then_block);
-        builder.createNoResultOp(spv::OpReturn);
-        builder.setBuildPoint(&point_cull_merge_block);
-      }
-
-      for (u32 i = 0; i < 4; ++i) {
-        for (u32 j = 0; j < key.interpolator_count; ++j) {
-          builder.createStore(point_interpolators[j], out_interpolators[j]);
-        }
-        // Top left, bottom left, top right, bottom right order, face winding is ignored for points.
-        u32 point_vertex_x = i >> 1;
-        u32 point_vertex_y = i & 1;
-        if (key.has_point_coordinates) {
-          id_vector_temp.clear();
-          id_vector_temp.push_back(builder.makeFloatConstant(static_cast<f32>(point_vertex_x)));
-          id_vector_temp.push_back(builder.makeFloatConstant(static_cast<f32>(point_vertex_y)));
-          builder.createStore(builder.makeCompositeConstant(type_float2, id_vector_temp),
-                              out_point_coordinates);
-        }
-        id_vector_temp.clear();
-        id_vector_temp.push_back(point_edge_x[point_vertex_x]);
-        id_vector_temp.push_back(point_edge_y[point_vertex_y]);
-        id_vector_temp.push_back(point_z);
-        id_vector_temp.push_back(point_w);
-        spv::Id point_vertex_position =
-            builder.createCompositeConstruct(type_float4, id_vector_temp);
-        id_vector_temp.clear();
-        id_vector_temp.push_back(const_member_out_gl_per_vertex_position);
-        builder.createStore(
-            point_vertex_position,
-            builder.createAccessChain(spv::StorageClassOutput, out_gl_per_vertex, id_vector_temp));
-        if (point_recalculate_clip_distances) {
-          // Convert host clip space back to guest clip space before applying user clip planes.
-          id_vector_temp.clear();
-          id_vector_temp.push_back(
-              builder.createCompositeExtract(point_vertex_position, type_float, 0));
-          id_vector_temp.push_back(
-              builder.createCompositeExtract(point_vertex_position, type_float, 1));
-          id_vector_temp.push_back(
-              builder.createCompositeExtract(point_vertex_position, type_float, 2));
-          spv::Id point_vertex_position_xyz =
-              builder.createCompositeConstruct(type_float3, id_vector_temp);
-          spv::Id point_guest_position_xyz = builder.CreateNoContractionBinOp(
-              spv::OpFSub, type_float3, point_vertex_position_xyz,
-              builder.CreateNoContractionBinOp(spv::OpVectorTimesScalar, type_float3,
-                                               point_ndc_offset, point_w));
-          point_guest_position_xyz = builder.CreateNoContractionBinOp(
-              spv::OpFDiv, type_float3, point_guest_position_xyz, point_ndc_scale);
-          id_vector_temp.clear();
-          id_vector_temp.push_back(
-              builder.createCompositeExtract(point_guest_position_xyz, type_float, 0));
-          id_vector_temp.push_back(
-              builder.createCompositeExtract(point_guest_position_xyz, type_float, 1));
-          id_vector_temp.push_back(
-              builder.createCompositeExtract(point_guest_position_xyz, type_float, 2));
-          id_vector_temp.push_back(point_w);
-          spv::Id point_guest_position =
-              builder.createCompositeConstruct(type_float4, id_vector_temp);
-          for (u32 j = 0; j < clip_distance_count; ++j) {
-            id_vector_temp.clear();
-            id_vector_temp.push_back(const_member_out_gl_per_vertex_clip_distance);
-            id_vector_temp.push_back(builder.makeIntConstant(static_cast<i32>(j)));
-            builder.createStore(builder.createBinOp(spv::OpDot, type_float, point_guest_position,
-                                                    point_user_clip_planes[j]),
-                                builder.createAccessChain(spv::StorageClassOutput,
-                                                          out_gl_per_vertex, id_vector_temp));
-          }
-        } else if (clip_distance_count) {
-          id_vector_temp.clear();
-          id_vector_temp.push_back(const_member_out_gl_per_vertex_clip_distance);
-          builder.createStore(point_clip_distances,
-                              builder.createAccessChain(spv::StorageClassOutput, out_gl_per_vertex,
-                                                        id_vector_temp));
-        }
-        builder.createNoResultOp(spv::OpEmitVertex);
-      }
-      builder.createNoResultOp(spv::OpEndPrimitive);
-    } break;
-
-    case PipelineGeometryShader::kRectangleList: {
-      // The longest edge picks the strip order 0123, 1203 or 2013 with v3 = -v0 + v1 + v2.
-
-      spv::Id const_int_0 = builder.makeIntConstant(0);
-      spv::Id const_int_1 = builder.makeIntConstant(1);
-      spv::Id const_int_2 = builder.makeIntConstant(2);
-      spv::Id const_int_3 = builder.makeIntConstant(3);
-
-      // Squared edge lengths, [0] is 12, [1] is 20, [2] is 01.
-      spv::Id edge_lengths[3];
-      id_vector_temp.resize(3);
-      id_vector_temp[1] = const_member_in_gl_per_vertex_position;
-      for (u32 i = 0; i < 3; ++i) {
-        id_vector_temp[0] = builder.makeIntConstant(static_cast<i32>((1 + i) % 3));
-        id_vector_temp[2] = const_int_0;
-        spv::Id edge_0_x = builder.createLoad(
-            builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
-            spv::NoPrecision);
-        id_vector_temp[2] = const_int_1;
-        spv::Id edge_0_y = builder.createLoad(
-            builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
-            spv::NoPrecision);
-        id_vector_temp[0] = builder.makeIntConstant(static_cast<i32>((2 + i) % 3));
-        id_vector_temp[2] = const_int_0;
-        spv::Id edge_1_x = builder.createLoad(
-            builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
-            spv::NoPrecision);
-        id_vector_temp[2] = const_int_1;
-        spv::Id edge_1_y = builder.createLoad(
-            builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
-            spv::NoPrecision);
-        spv::Id edge_x = builder.createBinOp(spv::OpFSub, type_float, edge_1_x, edge_0_x);
-        spv::Id edge_y = builder.createBinOp(spv::OpFSub, type_float, edge_1_y, edge_0_y);
-        edge_lengths[i] = builder.createBinOp(
-            spv::OpFAdd, type_float, builder.createBinOp(spv::OpFMul, type_float, edge_x, edge_x),
-            builder.createBinOp(spv::OpFMul, type_float, edge_y, edge_y));
-      }
-
-      spv::Id vertex_indices[3];
-      vertex_indices[0] = builder.createTriOp(
-          spv::OpSelect, type_int,
-          builder.createBinOp(spv::OpLogicalAnd, type_bool,
-                              builder.createBinOp(spv::OpFOrdGreaterThan, type_bool,
-                                                  edge_lengths[0], edge_lengths[1]),
-                              builder.createBinOp(spv::OpFOrdGreaterThan, type_bool,
-                                                  edge_lengths[0], edge_lengths[2])),
-          const_int_0,
-          builder.createTriOp(spv::OpSelect, type_int,
-                              builder.createBinOp(spv::OpFOrdGreaterThan, type_bool,
-                                                  edge_lengths[1], edge_lengths[2]),
-                              const_int_1, const_int_2));
-      for (u32 i = 1; i < 3; ++i) {
-        spv::Id vertex_index_without_wrapping = builder.createBinOp(
-            spv::OpIAdd, type_int, vertex_indices[0], builder.makeIntConstant(static_cast<i32>(i)));
-        vertex_indices[i] = builder.createTriOp(
-            spv::OpSelect, type_int,
-            builder.createBinOp(spv::OpSLessThan, type_bool, vertex_index_without_wrapping,
-                                const_int_3),
-            vertex_index_without_wrapping,
-            builder.createBinOp(spv::OpISub, type_int, vertex_index_without_wrapping, const_int_3));
-      }
-
-      spv::Id const_point_coordinates_zero = spv::NoResult;
-      if (key.has_point_coordinates) {
-        spv::Id const_float_0 = builder.makeFloatConstant(0.0f);
-        id_vector_temp.clear();
-        id_vector_temp.push_back(const_float_0);
-        id_vector_temp.push_back(const_float_0);
-        const_point_coordinates_zero = builder.makeCompositeConstant(type_float2, id_vector_temp);
-      }
-
-      for (u32 i = 0; i < 3; ++i) {
-        spv::Id vertex_index = vertex_indices[i];
-        id_vector_temp.clear();
-        id_vector_temp.push_back(vertex_index);
-        for (u32 j = 0; j < key.interpolator_count; ++j) {
-          builder.createStore(
-              builder.createLoad(builder.createAccessChain(spv::StorageClassInput,
-                                                           in_interpolators[j], id_vector_temp),
-                                 spv::NoPrecision),
-              out_interpolators[j]);
-        }
-        if (key.has_point_coordinates) {
-          builder.createStore(const_point_coordinates_zero, out_point_coordinates);
-        }
-        id_vector_temp.clear();
-        id_vector_temp.push_back(vertex_index);
-        id_vector_temp.push_back(const_member_in_gl_per_vertex_position);
-        spv::Id vertex_position = builder.createLoad(
-            builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
-            spv::NoPrecision);
-        id_vector_temp.clear();
-        id_vector_temp.push_back(const_member_out_gl_per_vertex_position);
-        builder.createStore(
-            vertex_position,
-            builder.createAccessChain(spv::StorageClassOutput, out_gl_per_vertex, id_vector_temp));
-        if (clip_distance_count) {
-          id_vector_temp.clear();
-          id_vector_temp.push_back(vertex_index);
-          id_vector_temp.push_back(const_member_in_gl_per_vertex_clip_distance);
-          spv::Id vertex_clip_distances = builder.createLoad(
-              builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
-              spv::NoPrecision);
-          id_vector_temp.clear();
-          id_vector_temp.push_back(const_member_out_gl_per_vertex_clip_distance);
-          builder.createStore(vertex_clip_distances,
-                              builder.createAccessChain(spv::StorageClassOutput, out_gl_per_vertex,
-                                                        id_vector_temp));
-        }
-        builder.createNoResultOp(spv::OpEmitVertex);
-      }
-
-      for (u32 i = 0; i < key.interpolator_count; ++i) {
-        spv::Id in_interpolator = in_interpolators[i];
-        id_vector_temp.clear();
-        id_vector_temp.push_back(vertex_indices[0]);
-        spv::Id vertex_interpolator_v0 = builder.createLoad(
-            builder.createAccessChain(spv::StorageClassInput, in_interpolator, id_vector_temp),
-            spv::NoPrecision);
-        id_vector_temp[0] = vertex_indices[1];
-        spv::Id vertex_interpolator_v01 = builder.CreateNoContractionBinOp(
-            spv::OpFSub, type_float4,
-            builder.createLoad(
-                builder.createAccessChain(spv::StorageClassInput, in_interpolator, id_vector_temp),
-                spv::NoPrecision),
-            vertex_interpolator_v0);
-        id_vector_temp[0] = vertex_indices[2];
-        spv::Id vertex_interpolator_v3 = builder.CreateNoContractionBinOp(
-            spv::OpFAdd, type_float4, vertex_interpolator_v01,
-            builder.createLoad(
-                builder.createAccessChain(spv::StorageClassInput, in_interpolator, id_vector_temp),
-                spv::NoPrecision));
-        builder.createStore(vertex_interpolator_v3, out_interpolators[i]);
-      }
-      if (key.has_point_coordinates) {
-        builder.createStore(const_point_coordinates_zero, out_point_coordinates);
-      }
-      id_vector_temp.clear();
-      id_vector_temp.push_back(vertex_indices[0]);
-      id_vector_temp.push_back(const_member_in_gl_per_vertex_position);
-      spv::Id vertex_position_v0 = builder.createLoad(
-          builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
-          spv::NoPrecision);
-      id_vector_temp[0] = vertex_indices[1];
-      spv::Id vertex_position_v01 = builder.CreateNoContractionBinOp(
-          spv::OpFSub, type_float4,
-          builder.createLoad(
-              builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
-              spv::NoPrecision),
-          vertex_position_v0);
-      id_vector_temp[0] = vertex_indices[2];
-      spv::Id vertex_position_v3 = builder.CreateNoContractionBinOp(
-          spv::OpFAdd, type_float4, vertex_position_v01,
-          builder.createLoad(
-              builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
-              spv::NoPrecision));
-      id_vector_temp.clear();
-      id_vector_temp.push_back(const_member_out_gl_per_vertex_position);
-      builder.createStore(
-          vertex_position_v3,
-          builder.createAccessChain(spv::StorageClassOutput, out_gl_per_vertex, id_vector_temp));
-      for (u32 i = 0; i < clip_distance_count; ++i) {
-        spv::Id const_int_i = builder.makeIntConstant(static_cast<i32>(i));
-        id_vector_temp.clear();
-        id_vector_temp.push_back(vertex_indices[0]);
-        id_vector_temp.push_back(const_member_in_gl_per_vertex_clip_distance);
-        id_vector_temp.push_back(const_int_i);
-        spv::Id vertex_clip_distance_v0 = builder.createLoad(
-            builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
-            spv::NoPrecision);
-        id_vector_temp[0] = vertex_indices[1];
-        spv::Id vertex_clip_distance_v01 = builder.CreateNoContractionBinOp(
-            spv::OpFSub, type_float,
-            builder.createLoad(
-                builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
-                spv::NoPrecision),
-            vertex_clip_distance_v0);
-        id_vector_temp[0] = vertex_indices[2];
-        spv::Id vertex_clip_distance_v3 = builder.CreateNoContractionBinOp(
-            spv::OpFAdd, type_float, vertex_clip_distance_v01,
-            builder.createLoad(
-                builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
-                spv::NoPrecision));
-        id_vector_temp.clear();
-        id_vector_temp.push_back(const_member_out_gl_per_vertex_clip_distance);
-        id_vector_temp.push_back(const_int_i);
-        builder.createStore(
-            vertex_clip_distance_v3,
-            builder.createAccessChain(spv::StorageClassOutput, out_gl_per_vertex, id_vector_temp));
-      }
-      builder.createNoResultOp(spv::OpEmitVertex);
-      builder.createNoResultOp(spv::OpEndPrimitive);
-    } break;
-
-    case PipelineGeometryShader::kQuadList: {
-      spv::Id const_point_coordinates_zero = spv::NoResult;
-      if (key.has_point_coordinates) {
-        spv::Id const_float_0 = builder.makeFloatConstant(0.0f);
-        id_vector_temp.clear();
-        id_vector_temp.push_back(const_float_0);
-        id_vector_temp.push_back(const_float_0);
-        const_point_coordinates_zero = builder.makeCompositeConstant(type_float2, id_vector_temp);
-      }
-
-      // Strip order 0, 1, 3, 2 as for GL_QUAD_STRIP.
-      for (u32 i = 0; i < 4; ++i) {
-        spv::Id const_vertex_index = builder.makeIntConstant(static_cast<i32>(i ^ (i >> 1)));
-        id_vector_temp.clear();
-        id_vector_temp.push_back(const_vertex_index);
-        for (u32 j = 0; j < key.interpolator_count; ++j) {
-          builder.createStore(
-              builder.createLoad(builder.createAccessChain(spv::StorageClassInput,
-                                                           in_interpolators[j], id_vector_temp),
-                                 spv::NoPrecision),
-              out_interpolators[j]);
-        }
-        if (key.has_point_coordinates) {
-          builder.createStore(const_point_coordinates_zero, out_point_coordinates);
-        }
-        id_vector_temp.clear();
-        id_vector_temp.push_back(const_vertex_index);
-        id_vector_temp.push_back(const_member_in_gl_per_vertex_position);
-        spv::Id vertex_position = builder.createLoad(
-            builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
-            spv::NoPrecision);
-        id_vector_temp.clear();
-        id_vector_temp.push_back(const_member_out_gl_per_vertex_position);
-        builder.createStore(
-            vertex_position,
-            builder.createAccessChain(spv::StorageClassOutput, out_gl_per_vertex, id_vector_temp));
-        if (clip_distance_count) {
-          id_vector_temp.clear();
-          id_vector_temp.push_back(const_vertex_index);
-          id_vector_temp.push_back(const_member_in_gl_per_vertex_clip_distance);
-          spv::Id vertex_clip_distances = builder.createLoad(
-              builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
-              spv::NoPrecision);
-          id_vector_temp.clear();
-          id_vector_temp.push_back(const_member_out_gl_per_vertex_clip_distance);
-          builder.createStore(vertex_clip_distances,
-                              builder.createAccessChain(spv::StorageClassOutput, out_gl_per_vertex,
-                                                        id_vector_temp));
-        }
-        builder.createNoResultOp(spv::OpEmitVertex);
-      }
-      builder.createNoResultOp(spv::OpEndPrimitive);
-    } break;
-
-    default:
-      REX_UNHANDLED_CASE(key.type);
-  }
-
-  builder.leaveFunction();
-
-  std::vector<unsigned int> shader_code;
-  builder.dump(shader_code);
+  std::vector<unsigned int> shader_code = BuildGeometryShader(
+      key, SPIRVShaderTranslator::Features(command_processor_.GetVulkanDevice()));
   if (const std::string dump_path = command_processor_.GetXenosSettings().dump_shaders.Get();
       !dump_path.empty()) {
     gpu::vulkan::objects::DumpShader(dump_path, std::format("gs_{:08X}", key.key), shader_code);
@@ -2536,7 +1634,7 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
   if (tessellated) {
     xenos::TessellationMode tessellation_mode = description.tessellation_mode;
     tessellation_patch_control_points =
-        GetTessellationPatchControlPointCount(host_vertex_shader_type, tessellation_mode);
+        GetTessellationInputControlPointCount(host_vertex_shader_type, tessellation_mode);
     if (!tessellation_patch_control_points) {
       return fail("tessellation_patch_control_points_zero");
     }
@@ -2554,8 +1652,9 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
 
   VkShaderModule geometry_shader = VK_NULL_HANDLE;
   GeometryShaderKey geometry_shader_key;
-  if (GetGeometryShaderKey(description.geometry_shader, vertex_shader_modification,
-                           pixel_shader_modification, geometry_shader_key)) {
+  if (GetGeometryShaderKey(description.geometry_shader, description.provoking_vertex_last != 0,
+                           vertex_shader_modification, pixel_shader_modification,
+                           geometry_shader_key)) {
     geometry_shader = GetGeometryShader(geometry_shader_key);
     if (geometry_shader == VK_NULL_HANDLE) {
       return fail("geometry_shader_unavailable");
@@ -2569,7 +1668,8 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
   if (!use_dynamic_rendering) {
     render_pass =
         render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock
-            ? render_target_cache_.GetPixelShaderInterlockRenderPass()
+            ? render_target_cache_.GetPixelShaderInterlockRenderPass(
+                  description.render_pass_key.msaa_samples)
             : render_target_cache_.GetHostRenderTargetsRenderPass(description.render_pass_key);
     if (render_pass == VK_NULL_HANDLE) {
       return fail("render_pass_unavailable");
@@ -2612,6 +1712,7 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
       VK_NULL_HANDLE) {
     return true;
   }
+  REX_PROFILE_SCOPE("Pipeline creation");
 
   if (creation_arguments.pixel_shader) {
     REXGPU_DEBUG("Creating graphics pipeline state with VS {:016X}, PS {:016X}",
@@ -2736,7 +1837,7 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
       }
     }
   }
-  if (shader_stage_fragment.module == VK_NULL_HANDLE) {
+  if (shader_stage_fragment.module == VK_NULL_HANDLE || description.rasterizer_discard) {
     --shader_stage_count;
   }
 
@@ -2840,6 +1941,15 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
           ? VK_TRUE
           : VK_FALSE;
   rasterization_state.lineWidth = 1.0f;
+  VkPipelineRasterizationProvokingVertexStateCreateInfoEXT rasterization_provoking_vertex_state =
+      {};
+  if (description.provoking_vertex_last && !IsGeometryShaderUsed(description)) {
+    rasterization_provoking_vertex_state.sType =
+        VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_PROVOKING_VERTEX_STATE_CREATE_INFO_EXT;
+    rasterization_provoking_vertex_state.provokingVertexMode =
+        VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT;
+    rasterization_state.pNext = &rasterization_provoking_vertex_state;
+  }
 
   bool subpass_has_attachments =
       !edram_fragment_shader_interlock && description.render_pass_key.depth_and_color_used != 0;
@@ -2942,6 +2052,19 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
                                               VK_BLEND_OP_ADD,
                                               VK_BLEND_OP_ADD};
       REX_ASSERT(vulkan_device->GetProperties().independentBlend);
+      // RT0's source factors read the pixel shader's second output when RT0 is the only bound
+      // target. With others bound, the factors stay unchanged and that output goes unused.
+      const SPIRVShaderTranslator::Modification pixel_shader_modification(
+          description.pixel_shader_hash ? description.pixel_shader_modification : 0);
+      const u32 alpha_2bit_targets = pixel_shader_modification.GetAlpha2BitTargets();
+      const draw_state::RT0DualSource rt0_dual_source =
+          draw_state::IsRT0DualSourceBlendBindable(color_rts_used)
+              ? pixel_shader_modification.pixel.rt0_dual_source
+              : draw_state::RT0DualSource::kNone;
+      const auto& render_pass_key = description.render_pass_key;
+      const xenos::ColorRenderTargetFormat color_formats[] = {
+          render_pass_key.color_0_view_format, render_pass_key.color_1_view_format,
+          render_pass_key.color_2_view_format, render_pass_key.color_3_view_format};
       u32 color_rts_remaining = color_rts_used;
       u32 color_rt_index;
       while (rex::bit_scan_forward(color_rts_remaining, &color_rt_index)) {
@@ -2968,32 +2091,28 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
               kBlendFactorMap[static_cast<u32>(color_rt.dst_alpha_blend_factor)];
           color_blend_attachment.alphaBlendOp =
               kBlendOpMap[static_cast<u32>(color_rt.alpha_blend_op)];
+          SetFragmentShaderOutputFactors(
+              color_blend_attachment,
+              color_rt_index == 0 ? rt0_dual_source : draw_state::RT0DualSource::kNone,
+              ((alpha_2bit_targets >> color_rt_index) & 1) != 0, color_formats[color_rt_index]);
         }
         color_blend_attachment.colorWriteMask =
             static_cast<VkColorComponentFlags>(color_rt.color_write_mask);
       }
     }
-    color_blend_state.attachmentCount = 32 - rex::lzcnt(color_rts_used);
+    color_blend_state.attachmentCount =
+        GetRenderingColorAttachmentCount(description.render_pass_key.depth_and_color_used);
     color_blend_state.pAttachments = color_blend_attachments;
   }
 
-  std::array<VkDynamicState, 7> dynamic_states;
+  const GuestDynamicStates dynamic_states =
+      GetGuestDynamicStates(edram_fragment_shader_interlock, description.rasterizer_discard != 0);
   VkPipelineDynamicStateCreateInfo dynamic_state;
   dynamic_state.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
   dynamic_state.pNext = nullptr;
   dynamic_state.flags = 0;
-  dynamic_state.dynamicStateCount = 0;
-  dynamic_state.pDynamicStates = dynamic_states.data();
-  // Viewport, scissor and, without FSI, depth bias, blend constants and stencil state are dynamic.
-  dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_VIEWPORT;
-  dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_SCISSOR;
-  if (!edram_fragment_shader_interlock) {
-    dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_DEPTH_BIAS;
-    dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_BLEND_CONSTANTS;
-    dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK;
-    dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_STENCIL_WRITE_MASK;
-    dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_STENCIL_REFERENCE;
-  }
+  dynamic_state.dynamicStateCount = dynamic_states.count;
+  dynamic_state.pDynamicStates = dynamic_states.states.data();
 
   VkPipelineTessellationStateCreateInfo tessellation_state = {};
   if (tessellated) {
@@ -3010,15 +2129,14 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
     pipeline_rendering_create_info.pNext = nullptr;
     pipeline_rendering_create_info.viewMask = 0;
 
-    u32 color_attachment_count = 0;
     const auto& key = description.render_pass_key;
+    u32 color_attachment_count = GetRenderingColorAttachmentCount(key.depth_and_color_used);
     xenos::ColorRenderTargetFormat color_formats[] = {
         key.color_0_view_format, key.color_1_view_format, key.color_2_view_format,
         key.color_3_view_format};
-    for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+    for (u32 i = 0; i < color_attachment_count; ++i) {
       if (key.depth_and_color_used & (1 << (1 + i))) {
         color_attachment_formats[i] = render_target_cache_.GetColorVulkanFormat(color_formats[i]);
-        color_attachment_count = i + 1;
       }
     }
     pipeline_rendering_create_info.colorAttachmentCount = color_attachment_count;
@@ -3109,8 +2227,9 @@ void VulkanPipelineCache::CreationThread(size_t thread_index) {
     }
 
     if (!CreatePipeline(creation_arguments)) {
-      // The next draw retries on the command processor thread.
+      // Before the pending flag is cleared, so the next draw sees the failure.
       creation_arguments.pipeline->second.pipeline.store(VK_NULL_HANDLE, std::memory_order_release);
+      creation_arguments.pipeline->second.failure.MarkFailed();
       creation_arguments.pipeline->second.is_placeholder.store(false, std::memory_order_release);
     }
 
