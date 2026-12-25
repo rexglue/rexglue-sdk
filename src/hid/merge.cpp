@@ -37,10 +37,10 @@ void ApplyRadial(f64 percentage, i16& axis_x, i16& axis_y) {
   const f64 theta = std::atan2(static_cast<f64>(axis_y), static_cast<f64>(axis_x));
   const f64 cutoff_x = std::cos(theta) * deadzone;
   const f64 cutoff_y = std::sin(theta) * deadzone;
-  if (axis_x > -cutoff_x && axis_x < cutoff_x) {
+  if (std::abs(static_cast<f64>(axis_x)) < std::abs(cutoff_x)) {
     axis_x = 0;
   }
-  if (axis_y > -cutoff_y && axis_y < cutoff_y) {
+  if (std::abs(static_cast<f64>(axis_y)) < std::abs(cutoff_y)) {
     axis_y = 0;
   }
 }
