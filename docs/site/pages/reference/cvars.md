@@ -205,7 +205,7 @@ Copies of GPU results back to guest memory, for games that read what they render
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
-| `gpu.xenos.readback_resolve` | `string` | `"none"` |  | Copies the result of each render to texture resolve back to guest memory, for games that read it. `none` is off. `fast` copies the previous result of the same resolve, and waits only when the GPU has not finished copying that result yet. `some` copies only the first result of each resolve and never waits after that. `full` waits for the GPU and copies every resolve, which is slow. `on_access` leaves each result in GPU memory and copies it to guest memory when the CPU first reads or writes its destination, from the accessing thread, waiting for the GPU only then; a result whose commands were not yet submitted is copied at a later access, and the commands are submitted before the next fence, interrupt, coherency request or other command processor write to guest memory. A release or allocation of the memory, or a file read into it, drops the result instead, and a file write from it copies it first. Scaled resolves are scaled down into the GPU copy of guest memory first. With `gpu.xenos.zero_copy_shared_memory` the access only waits for the resolve. See [Readback Settings](#readback-settings). |
+| `gpu.xenos.readback_resolve` | `string` | `"none"` |  | Copies the result of each render to texture resolve back to guest memory, for games that read it. `none` is off. `fast` copies the previous result of the same resolve, and waits only when the GPU has not finished copying that result yet. `some` copies only the first result of each resolve and never waits after that. `full` waits for the GPU and copies every resolve, which is slow. See [Readback Settings](#readback-settings). |
 | `gpu.xenos.readback_memexport` | `bool` | `true` |  | Copies data that shaders write with memory export back to guest memory, which keeps guest memory coherent and costs GPU and CPU synchronization. See [Readback Settings](#readback-settings). |
 | `gpu.xenos.readback_memexport_fast` | `bool` | `true` |  | Use the fast double buffered memexport readback when possible. It falls back to the full synchronous readback. |
 | `gpu.xenos.readback_resolve_half_pixel_offset` | `bool` | `false` |  | With draw resolution scaling active, sample from the center of each scaled block when a resolve readback scales down. |
@@ -237,7 +237,7 @@ Leave these at the default. Change one only to test whether it removes a renderi
 | `gpu.xenos.force_convert_quad_lists_to_triangle_lists` | `bool` | `false` |  | Convert quad lists to triangle lists. |
 | `gpu.xenos.force_convert_triangle_fans_to_lists` | `bool` | `false` |  | Convert triangle fans to triangle lists. |
 | `gpu.xenos.half_pixel_offset` | `bool` | `true` |  | Apply the half pixel offset. |
-| `gpu.xenos.resolve_resolution_scale_fill_half_pixel_offset` | `bool` | `true` |  | Fill the half pixel offset during a resolve with resolution scaling. Not done with `gpu.xenos.cover_whole_guest_pixels`. |
+| `gpu.xenos.resolve_resolution_scale_fill_half_pixel_offset` | `bool` | `true` |  | Fill the half pixel offset during a resolve with resolution scaling. |
 | `gpu.xenos.execute_unclipped_draw_vs_on_cpu` | `bool` | `true` |  | Run the vertex shader of an unclipped draw on the CPU. |
 | `gpu.xenos.execute_unclipped_draw_vs_on_cpu_with_scissor` | `bool` | `false` |  | Run the vertex shader of an unclipped draw on the CPU, with the scissor applied. |
 | `gpu.xenos.clear_memory_page_state` | `bool` | `true` |  | Refresh page valid state from GPU written memory each frame. Turning it off can break coherency. |
@@ -251,7 +251,7 @@ Leave these at the default. Change one only to test whether it removes a renderi
 | `gpu.xenos.depth_transfer_not_equal_test` | `bool` | `true` |  | Use the not equal test for depth transfer. |
 | `gpu.xenos.gamma_render_target_as_unorm16` | `bool` | `true` |  | Use R16G16B16A16_UNORM for gamma render targets. |
 | `gpu.xenos.snorm16_render_target_full_range` | `bool` | `true` |  | Use the full range for SNORM16 render targets. |
-| `gpu.xenos.direct_host_resolve` | `bool` | `false` |  | Resolve from host render targets to shared memory when possible. |
+| `gpu.xenos.direct_host_resolve` | `bool` | `true` |  | Resolve from host render targets to shared memory when possible. |
 | `gpu.xenos.texture_3d_to_2d` | `bool` | `true` |  | Sample 3D textures as 2D textures. |
 | `gpu.xenos.draw_resolution_scaled_texture_offsets` | `bool` | `true` | requires restart | With draw resolution scaling, fetches of a texture loaded from resolution scaled resolves take their instruction offsets (`OffsetX`, `OffsetY`) in host texels, so a blur or shadow filter kernel samples neighboring host texels, and `getWeights` returns the weights between host texels, which matches those offsets in the manual bilinear filters of the XDK's shadow map samples. Off, both are in guest texels. Both drivers; formerly `gpu.d3d12.draw_resolution_scaled_texture_offsets`. |
 
@@ -341,8 +341,8 @@ Compatibility and debugging switches. Leave these at the default. Change one onl
 | `gpu.d3d12.use_fuzzy_alpha_epsilon` | `bool` | `false` |  | Compare alpha test values approximately, which prevents flickering on NVIDIA graphics cards. |
 | `gpu.d3d12.dxbc_switch` | `bool` | `true` |  | Use switch statements in DXBC. |
 | `gpu.d3d12.dxbc_source_map` | `bool` | `false` |  | Generate source maps for DXBC. |
-| `gpu.d3d12.native_stencil_value_output_intel` | `bool` | `false` |  | Use native stencil value output on Intel graphics older than Arc too. |
-| `gpu.d3d12.render_target_path` | `string` | `""` | init only | How render targets are emulated, not a folder. `rtv` uses render target views and `rov` uses rasterizer ordered views. When empty, the driver uses rasterizer ordered views on an Intel adapter older than Arc that supports them, and render target views on any other adapter. Any other value is refused. |
+| `gpu.d3d12.native_stencil_value_output_intel` | `bool` | `false` |  | Use native stencil value output on Intel graphics. |
+| `gpu.d3d12.render_target_path` | `string` | `""` | init only | How render targets are emulated, not a folder. `rtv` uses render target views and `rov` uses rasterizer ordered views. When empty, the driver uses rasterizer ordered views on an Intel adapter that supports them, and render target views on any other adapter. Any other value is refused. |
 | `gpu.d3d12.tiled_shared_memory` | `bool` | `true` | requires restart | Use tiled shared memory. |
 | `gpu.d3d12.debug` | `bool` | `false` | init only | Enable the Direct3D 12 and DXGI debug layer. |
 | `gpu.d3d12.break_on_error` | `bool` | `false` |  | Break into the debugger on a Direct3D 12 validation error. |
@@ -354,7 +354,7 @@ Two features copy GPU results back to guest memory. Each has one setting for all
 
 | Feature | Setting for all drivers | Setting per driver | Which one applies |
 |---|---|---|---|
-| Render to texture results | `gpu.xenos.readback_resolve` (`none`, `fast`, `some`, `full` or `on_access`) | `gpu.d3d12.readback_resolve` and `gpu.vulkan.readback_resolve`, where true means `fast` | `gpu.xenos.readback_resolve`, when it is not `none` or any source has set it, even to `none`. Otherwise the setting of the driver. |
+| Render to texture results | `gpu.xenos.readback_resolve` (`none`, `fast`, `some` or `full`) | `gpu.d3d12.readback_resolve` and `gpu.vulkan.readback_resolve`, where true means `fast` | `gpu.xenos.readback_resolve`, when it is not `none` or any source has set it, even to `none`. Otherwise the setting of the driver. |
 | Memory export data | `gpu.xenos.readback_memexport` | `gpu.d3d12.readback_memexport` and `gpu.vulkan.readback_memexport` | The setting of the driver, once any source has set it. Until then `gpu.xenos.readback_memexport`. |
 
 Set the `gpu.xenos` setting and leave the settings of the drivers unset.
@@ -678,8 +678,8 @@ These names have no setting. The registry ignores a value set under one of them,
 | `log.show_thread` | `log.pattern` |
 | `filesystem.game_mount_flags` | `title.game_writable` |
 | `xenos.present_from_non_ui_thread` | Nothing. Presentation no longer depends on a setting. |
-| `gpu.vulkan.cube_map_edge_filtering_off` | Nothing. Cube maps always filter across the edges of faces. |
-| `xenos.vulkan_cube_map_edge_filtering_off` | Nothing. Cube maps always filter across the edges of faces. |
+| `gpu.vulkan.cube_map_edge_filtering_off` | Nothing. A cube map filter never crosses the edges of a face. |
+| `xenos.vulkan_cube_map_edge_filtering_off` | Nothing. A cube map filter never crosses the edges of a face. |
 | `gpu.xenos.allow_invalid_fetch_constants` | Nothing. A fetch reads its fetch constant whatever the type of the constant. |
 | `xenos.allow_invalid_fetch_constants` | Nothing. A fetch reads its fetch constant whatever the type of the constant. |
 
