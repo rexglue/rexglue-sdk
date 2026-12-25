@@ -49,6 +49,23 @@ add_configure_target_args_test(
   configure_target_rejects_empty_exclude "EXCLUDE"
   "EXCLUDE[ \n]+needs[ \n]+at[ \n]+least[ \n]+one[ \n]+name"
 )
+add_configure_target_args_test(
+  configure_target_rejects_empty_library_folder "LIBRARY_FOLDER"
+  "LIBRARY_FOLDER[ \n]+needs[ \n]+a[ \n]+name"
+)
+add_configure_target_args_test(
+  configure_target_rejects_library_folder_path "LIBRARY_FOLDER$<SEMICOLON>../lib"
+  "'../lib'[ \n]+is[ \n]+not[ \n]+a[ \n]+folder[ \n]+name"
+)
+add_configure_target_args_test(
+  configure_target_rejects_no_copy_with_library_folder
+  "NO_COPY$<SEMICOLON>LIBRARY_FOLDER$<SEMICOLON>lib"
+  "cannot[ \n]+be[ \n]+combined[ \n]+with[ \n]+LIBRARY_FOLDER"
+)
+add_configure_target_args_test(
+  configure_target_rejects_library_folder_of_executable_name "LIBRARY_FOLDER$<SEMICOLON>Unused"
+  "'Unused'[ \n]+is[ \n]+the[ \n]+name[ \n]+of[ \n]+the[ \n]+executable"
+)
 
 # The rexglue tool ends with 0, 1 or 64
 function (add_rexglue_exit_code_test name expected)

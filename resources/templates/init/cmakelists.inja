@@ -28,5 +28,5 @@ else ()
   add_executable({{ names.original }} src/main.cpp)
 endif ()
 
-rexglue_setup_target({{ names.original }})
+rexglue_setup_target({{ names.original }}{% if library_folder != "" %} LIBRARY_FOLDER {{ library_folder }}{% endif %})
 target_link_libraries({{ names.original }} PRIVATE {{ names.original }}_common)

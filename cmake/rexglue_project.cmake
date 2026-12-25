@@ -1,7 +1,8 @@
 # rexglue_project.cmake
 #   rexglue_project(<name> [OUTPUT_DIR <dir>]) - connects a project's build to codegen
 #   rexglue_setup_host_library(<library>) - SDK settings, includes and codegen dependency
-#   rexglue_setup_target(<target> [NO_COPY] [EXCLUDE <name>...]) - the project's host executable
+#   rexglue_setup_target(<target> [NO_COPY] [LIBRARY_FOLDER <name>] [EXCLUDE <name>...])
+#     - the project's host executable
 #   rexglue_apply_recomp_settings(<target> <pch>) - recompiler options for a generated library
 include_guard(GLOBAL)
 

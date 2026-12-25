@@ -34,6 +34,7 @@ struct InitOptions {
   std::string project_root;
   bool scan_dlls = false;
   std::string template_dir;
+  std::string library_folder; /**< Folder beside the executable that holds the libraries. */
   bool force = false;
 };
 

@@ -444,7 +444,7 @@ A driver setting accepts a new value at any time, and the value applies at the n
 
 When neither holds the file, the load fails with an error that lists the folders it searched. No setting or environment variable adds a folder.
 
-- The CMake function `rexglue_configure_target` copies the system libraries, every built driver module and the modules of [`rexglue_add_module`](../reference/cmake.md#rexglue_add_module) to the folder of your executable. `EXCLUDE` leaves out the modules it lists, and `NO_COPY` copies nothing.
+- The CMake function `rexglue_configure_target` copies the system libraries, every built driver module and the modules of [`rexglue_add_module`](../reference/cmake.md#rexglue_add_module) to the folder of your executable, or with [`LIBRARY_FOLDER`](../reference/cmake.md#library-folder) to a folder beside it. The first search folder finds them there, since `rexbase` is in it too. `EXCLUDE` leaves out the modules it lists, and `NO_COPY` copies nothing.
 - An installed SDK puts its shared libraries, module libraries included, in `lib` on Linux and macOS and in `bin` next to `rexglue` on Windows. The loader finds them through `rexbase`, so the executable can be anywhere.
 
 The file name has a postfix for the build configuration, which is `d` for Debug, `rd` for RelWithDebInfo and nothing for Release. A Debug build loads `rexapu-sdl3` from these files:
