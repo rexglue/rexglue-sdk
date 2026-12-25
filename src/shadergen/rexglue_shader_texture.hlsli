@@ -282,12 +282,21 @@ float4 tfetch3DFetchConstant(uint textureIndex, uint samplerIndex, rexTextureFet
     return rexHostResult(value, fetch);
 }
 
-// The face coordinates of a cube map in 0 to 1, without the cut, and the face.
+// The face coordinates of a cube map, limited to 0 to 1 before the offset adds, without the cut,
+// and the face.
 float3 rexHostFaceCoordinates(rexTextureFetch fetch, float3 texCoord, bool isUnnormalized, uint3 offset)
 {
     float2 size = (float2)rexGetTextureSize(fetch).xy;
-    precise float s = rexHostNormalized(texCoord.x, size.x, isUnnormalized, offset.x, rexGetTextureClampMode(fetch, 0u)) - 1.0;
-    precise float t = rexHostNormalized(texCoord.y, size.y, isUnnormalized, offset.y, rexGetTextureClampMode(fetch, 1u)) - 1.0;
+    precise float s = saturate(rexHostNormalized(texCoord.x, size.x, isUnnormalized, 0u, rexGetTextureClampMode(fetch, 0u)) - 1.0);
+    precise float t = saturate(rexHostNormalized(texCoord.y, size.y, isUnnormalized, 0u, rexGetTextureClampMode(fetch, 1u)) - 1.0);
+    if (offset.x != 0u)
+    {
+        s += (float)(int)offset.x * 0.5 / size.x;
+    }
+    if (offset.y != 0u)
+    {
+        t += (float)(int)offset.y * 0.5 / size.y;
+    }
     return float3(s, t, (float)rexHostCubeFace(asuint(texCoord.z)));
 }
 
@@ -303,10 +312,12 @@ float4 tfetchCubeFetchConstant(uint textureIndex, uint samplerIndex, rexTextureF
     uv.x = rexHostFetchCoordinate(rexHostCut(face.x, size.x), size.x);
     uv.y = rexHostFetchCoordinate(rexHostCut(face.y, size.y), size.y);
     uint2 clampMode = uint2(rexGetTextureClampMode(fetch, 0u), rexGetTextureClampMode(fetch, 1u));
+    // A coordinate on an edge of the face can select the neighboring face.
+    float2 margin = float2(rexHostFetchCoordinate(0.0, size.x), rexHostFetchCoordinate(0.0, size.y));
+    uv = clamp(uv, margin, 1.0 - margin);
     // The clamp modes apply to what the filter takes past an edge of the face.
     [branch] if (((clampMode.x | clampMode.y) & 4u) != 0u)
     {
-        uv = saturate(uv);
         uv.x = rexHostHalfwayClamp(uv.x, size.x, clampMode.x);
         uv.y = rexHostHalfwayClamp(uv.y, size.y, clampMode.y);
     }
@@ -621,10 +632,11 @@ float3 rexGetHostWeightsCoordinate3D(rexTextureFetch fetch, float3 texCoord, boo
 float3 rexGetHostWeightsCoordinateCube(rexTextureFetch fetch, float3 texCoord, bool isUnnormalized, uint3 offset)
 {
     float2 size = (float2)rexGetTextureSize(fetch).xy;
-    float3 face = rexHostFaceCoordinates(fetch, texCoord, isUnnormalized, offset);
+    precise float s = rexHostNormalized(texCoord.x, size.x, isUnnormalized, offset.x, rexGetTextureClampMode(fetch, 0u)) - 1.0;
+    precise float t = rexHostNormalized(texCoord.y, size.y, isUnnormalized, offset.y, rexGetTextureClampMode(fetch, 1u)) - 1.0;
     float3 result;
-    result.x = 1.0 + rexHostWeightsCoordinate(rexHostCut(face.x, size.x), size.x);
-    result.y = 1.0 + rexHostWeightsCoordinate(rexHostCut(face.y, size.y), size.y);
+    result.x = 1.0 + rexHostWeightsCoordinate(rexHostCut(s, size.x), size.x);
+    result.y = 1.0 + rexHostWeightsCoordinate(rexHostCut(t, size.y), size.y);
     result.z = texCoord.z;
     if (offset.z != 0u)
     {
