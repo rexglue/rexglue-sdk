@@ -134,6 +134,7 @@ rexglue init --project-name NAME [--project-root PATH] [options]
 | `--game-root PATH` | Points to an existing game assets folder. Without it, the game root is the folder of `--xex-path`, or the `assets` folder of the project when `--xex-path` is not given. |
 | `--project-root PATH` | Sets the folder to create the project in. `init` creates the folder when it does not exist. The default is the current directory. |
 | `--scan-dll` | Scans the game root and its subfolders for `.dll` files and adds each one as a `[[modules]]` entry. The game root must exist. |
+| `--library-folder NAME` | Makes the build put the libraries in this folder beside the executable, by writing [`LIBRARY_FOLDER`](cmake.md#library-folder) to `CMakeLists.txt`. Without it they go next to the executable. |
 | `--template-dir PATH` | Points to a folder of `.inja` template files. A file replaces the built in template with the same path, such as `init/manifest_module.inja`, for the files that `init` writes. For codegen, set `template_dir` in the manifest. |
 
 The manifest holds the XEX, the game root and each DLL as paths relative to the project folder. When one of them has no relative path, such as a file on another disk, `init` fails with an error that gives the file and the project folder, and writes nothing.

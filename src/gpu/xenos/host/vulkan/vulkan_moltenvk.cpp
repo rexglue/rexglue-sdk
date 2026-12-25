@@ -88,9 +88,13 @@ void CollectExecutableRoots(std::vector<fs::path>& roots) {
   AppendNormalizedRoot(roots, executable_dir);
   AppendNormalizedRoot(roots, executable_dir / "vulkan");
 
+  // A project with a library folder has them in there, beside the loaded rexbase library.
+  const fs::path library_folder = rex::platform::GetLibraryFolder();
+  AppendNormalizedRoot(roots, library_folder / "vulkan");
+
   // The libraries of an installed SDK are in the lib folder of its prefix, which holds the loaded
   // rexbase library, wherever the executable is.
-  const fs::path library_prefix = rex::platform::GetLibraryFolder().parent_path();
+  const fs::path library_prefix = library_folder.parent_path();
   if (!library_prefix.empty()) {
     AppendNormalizedRoot(roots, library_prefix);
     AppendNormalizedRoot(roots, library_prefix / "vulkan");

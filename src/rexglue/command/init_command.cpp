@@ -197,6 +197,29 @@ Result<ManifestSource> ResolveManifestSource(const fs::path& manifest_path) {
   return Ok(std::move(found));
 }
 
+/** Checks the name by the rule of LIBRARY_FOLDER in rexglue_configure_target. */
+Result<void> ValidateLibraryFolder(std::string_view folder, std::string_view project_name) {
+  const auto is_alnum = [](char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+  };
+  if (folder.empty()) {
+    return Ok();
+  }
+  if (!is_alnum(folder.front()) ||
+      !std::ranges::all_of(folder, [&](char c) { return is_alnum(c) || c == '_' || c == '-'; })) {
+    return Err<void>(ErrorCategory::kConfig,
+                     std::format("--library-folder '{}' is not a folder name. It starts with a "
+                                 "letter or a digit and holds letters, digits, '_' and '-'",
+                                 folder));
+  }
+  if (rex::string::utf8_equal_case(folder, project_name)) {
+    return Err<void>(
+        ErrorCategory::kConfig,
+        std::format("--library-folder '{}' is the name of the project's executable", folder));
+  }
+  return Ok();
+}
+
 }  // namespace
 
 Result<void> InitProject(const InitOptions& opts, const CLIContext& ctx) {
@@ -209,6 +232,7 @@ Result<void> InitProject(const InitOptions& opts, const CLIContext& ctx) {
   if (!ValidateProjectName(opts.project_name, validation_error))
     return Err<void>(ErrorCategory::kConfig, validation_error);
   auto names = ParseAppName(opts.project_name);
+  REX_TRY_VOID(ValidateLibraryFolder(opts.library_folder, names.original));
 
   std::error_code ec;
   fs::path project_root =
@@ -326,6 +350,7 @@ Result<void> InitProject(const InitOptions& opts, const CLIContext& ctx) {
       {"entrypoint_out_dir", out_dir},
       {"modules", modules_json},
       {"sdk_dir", sdk_dir},
+      {"library_folder", opts.library_folder},
   };
   std::string json_str = data.dump();
 
@@ -676,6 +701,7 @@ struct InitCommandOptions {
   std::string xex_path;
   std::string game_root;
   std::string template_dir;
+  std::string library_folder;
   bool scan_dlls = false;
 };
 
@@ -712,6 +738,10 @@ void RegisterInit(CLI::App& parent, const CLIContext& ctx, DeferredAction& pendi
       ->type_name("PATH");
   init->add_flag("--scan-dll", args->scan_dlls,
                  "Scan the game root for .dll files and add each as a [[modules]] entry");
+  init->add_option("--library-folder", args->library_folder,
+                   "Folder beside the executable that the build puts the libraries in (default: "
+                   "the folder of the executable)")
+      ->type_name("NAME");
   init->add_option("--template-dir", args->template_dir, "Custom template directory for overrides")
       ->type_name("PATH");
 
@@ -740,6 +770,7 @@ void RegisterInit(CLI::App& parent, const CLIContext& ctx, DeferredAction& pendi
       opts.xex_path = args->xex_path;
       opts.game_root = args->game_root;
       opts.scan_dlls = args->scan_dlls;
+      opts.library_folder = args->library_folder;
       opts.template_dir = args->template_dir;
       opts.force = ctx.overwrite_existing;
       return InitProject(opts, ctx);
