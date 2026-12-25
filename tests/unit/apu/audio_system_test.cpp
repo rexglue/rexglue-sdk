@@ -48,6 +48,7 @@ constexpr rex::u32 kPeriodFrames = rex::apu::kAudioChannelSamples;
 struct FakeDevice {
   std::atomic<bool> lost{false};
   std::atomic<bool> stereo_only{false};
+  std::atomic<rex::u32> reported_channels{0};
   std::atomic<rex::u32> opens{0};
   std::atomic<rex::u32> closes{0};
   std::atomic<rex::u32> wanted{0};
@@ -58,6 +59,7 @@ struct FakeDevice {
   void Reset() {
     lost = false;
     stereo_only = false;
+    reported_channels = 0;
     opens = 0;
     closes = 0;
     wanted = 0;
@@ -104,6 +106,7 @@ class FakeDriver final : public rex::apu::IAudioDriver {
     g_device.pull.Close();
   }
   bool IsDeviceLost() const override { return g_device.lost; }
+  rex::u32 GetDeviceChannels() const override { return g_device.reported_channels; }
 };
 
 std::unique_ptr<rex::IDriver> CreateFake() {
@@ -750,4 +753,72 @@ REX_TEST_CASE("the driver setting is frozen and the gain setting is not", "[apu]
     CHECK(REX_SETTINGS().Find("apu.driver").value()->IsFrozen());
     CHECK_FALSE(REX_SETTINGS().Find("apu.gain").value()->IsFrozen());
   });
+}
+
+REX_TEST_CASE("audio reopens when the host device switches between surround and stereo", "[apu]") {
+  g_device.Reset();
+  g_device.reported_channels = 6;
+  AudioApp app({{"apu.driver", "fake"}});
+  app.body = [](rex::apu::IAudioSystem& audio) {
+    REQUIRE(audio.GetOutputChannels() == 6);
+    REQUIRE(g_device.opens == 1);
+
+    // Switch default playback device to stereo headphones.
+    g_device.stereo_only = true;
+    g_device.reported_channels = 2;
+    REQUIRE(WaitFor([&] { return audio.GetOutputChannels() == 2; }));
+    CHECK(g_device.opens == 2);
+
+    // Switch back to a 6-channel surround receiver.
+    g_device.stereo_only = false;
+    g_device.reported_channels = 6;
+    REQUIRE(WaitFor([&] { return audio.GetOutputChannels() == 6; }));
+    CHECK(g_device.opens == 3);
+  };
+  const bool started = static_cast<bool>(app.Start());
+  app.Finish();
+  REQUIRE(started);
+}
+
+REX_TEST_CASE(
+    "a mismatched channel report causes at most one reopen and force_stereo never reopens",
+    "[apu]") {
+  {
+    g_device.Reset();
+    g_device.stereo_only = true;
+    g_device.reported_channels = 2;
+    AudioApp app({{"apu.driver", "fake"}});
+    app.body = [](rex::apu::IAudioSystem& audio) {
+      REQUIRE(audio.GetOutputChannels() == 2);
+      REQUIRE(g_device.opens == 1);
+
+      // Device reports 6 channels, but OpenDevice still yields stereo: reopen once, then stay
+      // quiet.
+      g_device.reported_channels = 6;
+      REQUIRE(WaitFor([&] { return g_device.opens == 2; }));
+      std::this_thread::sleep_for(std::chrono::milliseconds(80));
+      CHECK(g_device.opens == 2);
+      CHECK(audio.GetOutputChannels() == 2);
+    };
+    const bool started = static_cast<bool>(app.Start());
+    app.Finish();
+    REQUIRE(started);
+  }
+  {
+    g_device.Reset();
+    g_device.reported_channels = 2;
+    AudioApp app({{"apu.driver", "fake"}, {"apu.force_stereo", "true"}});
+    app.body = [](rex::apu::IAudioSystem& audio) {
+      REQUIRE(audio.GetOutputChannels() == 2);
+      REQUIRE(g_device.opens == 1);
+
+      g_device.reported_channels = 6;
+      std::this_thread::sleep_for(std::chrono::milliseconds(80));
+      CHECK(g_device.opens == 1);
+      CHECK(audio.GetOutputChannels() == 2);
+    };
+    const bool started = static_cast<bool>(app.Start());
+    app.Finish();
+    REQUIRE(started);
+  }
 }

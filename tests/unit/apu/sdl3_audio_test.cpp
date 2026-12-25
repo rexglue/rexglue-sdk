@@ -168,6 +168,7 @@ REX_TEST_CASE_METHOD(DummyFixture, "sdl3 opens 2 or 6 channels", "[apu][sdl3]") 
   REQUIRE(driver);
   rex::AppDriverContext context(REX_SETTINGS(), REX_LOGGER());
   REQUIRE(driver->Initialize(context).has_value());
+  CHECK(driver->GetDeviceChannels() == 0);
   std::atomic<int> pulls{0};
   std::atomic<bool> aligned{true};
   auto channels = driver->OpenDevice(6, [&](std::span<rex::f32> samples, rex::u32 count) {
@@ -185,7 +186,9 @@ REX_TEST_CASE_METHOD(DummyFixture, "sdl3 opens 2 or 6 channels", "[apu][sdl3]") 
   }
   CHECK(pulls >= 5);
   CHECK(aligned);
+  CHECK(driver->GetDeviceChannels() > 0);
   driver->CloseDevice();
+  CHECK(driver->GetDeviceChannels() == 0);
   driver->Shutdown();
 }
 

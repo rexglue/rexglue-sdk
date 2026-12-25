@@ -76,6 +76,7 @@ struct AudioSystem::State {
   bool device_open = false;
   bool reopen_failed = false;
   u32 reopen_wait = 0;
+  u32 last_device_channels = 0;
   u64 latency_sum_us = 0;
   u64 latency_count = 0;
   Clock::time_point latency_window = Clock::now();
@@ -284,6 +285,7 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
     if (auto opened = s.driver->OpenDevice(wanted_channels, make_fill())) {
       s.channels = *opened;
       s.device_open = true;
+      s.last_device_channels = s.driver->GetDeviceChannels();
     } else {
       REXAPU_WARN("the audio device did not open, {}", opened.error().message);
       s.reopen_failed = true;
@@ -306,9 +308,24 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
           REXAPU_WARN("the audio device was lost");
           s.driver->CloseDevice();
           s.device_open = false;
+          s.last_device_channels = 0;
           s.channels = 2;
           s.reopen_wait = kReopenPeriods;
           next = Clock::now() + kPeriod;
+        } else if (!settings_.force_stereo.Get()) {
+          const u32 reported = s.driver->GetDeviceChannels();
+          if (reported != 0 && reported != s.last_device_channels) {
+            s.last_device_channels = reported;
+            const u32 desired = reported <= 2 ? 2u : rex::apu::kAudioFrameChannels;
+            if (desired != s.channels.load()) {
+              REXAPU_INFO("the audio device changed to {} channels, reopening for {}", reported,
+                          desired);
+              s.driver->CloseDevice();
+              s.device_open = false;
+              s.reopen_wait = 0;
+              next = Clock::now();
+            }
+          }
         }
       } else {
         next += kPeriod;
@@ -325,6 +342,7 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
           } else if (auto opened = s.driver->OpenDevice(wanted_channels, make_fill())) {
             s.channels = *opened;
             s.device_open = true;
+            s.last_device_channels = s.driver->GetDeviceChannels();
             if (s.reopen_failed) {
               REXAPU_INFO("the audio device opened");
             }
