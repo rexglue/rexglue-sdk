@@ -158,20 +158,21 @@ union PageEntry {
   u64 qword; /**< The whole entry read or written as one 64 bit value. */
   struct {
     /** Base page of the allocated region in pages of the heap's page size. */
-    u32 base_address : 20;
+    u64 base_address : 20;
     /** Page count of the allocated region in pages of the heap's page size. */
-    u32 region_page_count : 20;
+    u64 region_page_count : 20;
     /** MemoryProtectFlag bits given at allocation. */
-    u32 allocation_protect : 4;
+    u64 allocation_protect : 4;
     /** MemoryProtectFlag bits as of the last Protect. */
-    u32 current_protect : 4;
+    u64 current_protect : 4;
     /** MemoryAllocationFlag bit mask of the page state. */
-    u32 state : 2;
+    u64 state : 2;
     /** Set on a committed page that counts against the title memory budget. */
-    u32 title : 1;
-    u32 reserved : 13;
+    u64 title : 1;
+    u64 reserved : 13;
   };
 };
+static_assert(sizeof(PageEntry) == 8);
 
 class REX_KERNEL_API BaseHeap {
  public:
