@@ -285,7 +285,17 @@ bool SocketObject::Cancel() {
 
 namespace {
 
-enum class OptionType : u8 { kInt, kBool, kLinger, kDontLinger, kTimeout, kExclusive, kNoDelay };
+enum class OptionType : u8 {
+  kInt,
+  kBool,
+  kLinger,
+  kDontLinger,
+  kTimeout,
+  kExclusive,
+  kNoDelay,
+  kFlag5801,
+  kFlag5802,
+};
 
 struct OptionRule {
   u32 level;
@@ -322,6 +332,8 @@ constexpr OptionRule kOptionRules[] = {
     {kGuestSolSocket, 0x1005, OptionType::kTimeout, false, SOL_SOCKET, SO_SNDTIMEO},
     {kGuestSolSocket, 0x1006, OptionType::kTimeout, false, SOL_SOCKET, SO_RCVTIMEO},
     {kGuestSolSocket, 0x1008, OptionType::kInt, true, SOL_SOCKET, SO_TYPE},
+    {kGuestSolSocket, 0x5801, OptionType::kFlag5801, false, SOL_SOCKET, 0},
+    {kGuestSolSocket, 0x5802, OptionType::kFlag5802, false, SOL_SOCKET, 0},
     {kGuestProtocolTCP, 0x0001, OptionType::kNoDelay, false, IPPROTO_TCP, TCP_NODELAY},
 };
 
@@ -367,7 +379,10 @@ u32 FromHostTimeout(const HostTimeout& timeout) {
 
 kernel::X_STATUS SocketObject::SetOption(u32 level, u32 optname, void* optval_ptr, u32 optlen) {
   if (level == kGuestSolSocket && (optname == 0x5801 || optname == 0x5802)) {
-    secure = false;
+    if (optval_ptr && optlen >= kGuestOptionSize) {
+      bool& flag = optname == 0x5801 ? option_5801_set : option_5802_set;
+      flag = memory::load<be_u32>(static_cast<const u8*>(optval_ptr)) != 0;
+    }
     return kernel::X_STATUS_SUCCESS;
   }
 
@@ -399,6 +414,8 @@ kernel::X_STATUS SocketObject::SetOption(u32 level, u32 optname, void* optval_pt
       break;
     }
     case OptionType::kNoDelay:
+    case OptionType::kFlag5801:
+    case OptionType::kFlag5802:
       break;
     case OptionType::kLinger:
     case OptionType::kDontLinger: {
@@ -451,6 +468,12 @@ kernel::X_STATUS SocketObject::GetOption(u32 level, u32 optname, void* optval_pt
   switch (rule->type) {
     case OptionType::kNoDelay:
       word = 1;
+      break;
+    case OptionType::kFlag5801:
+      word = option_5801_set ? 1 : 0;
+      break;
+    case OptionType::kFlag5802:
+      word = option_5802_set ? 1 : 0;
       break;
     case OptionType::kInt:
     case OptionType::kBool: {

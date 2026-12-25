@@ -1326,6 +1326,16 @@ u32 GetOption(Caller& c, u32 socket, u32 level, u32 name, u32* value, u32 length
   return result;
 }
 
+u32 ReadFlagOption(Caller& c, u32 socket, u32 name) {
+  const u32 option = c.Alloc(4);
+  const u32 option_length = c.Alloc(4);
+  c.Store32(option, 0xFFFFFFFF);
+  c.Store32(option_length, 8);
+  REQUIRE(c.XAM("NetDll_getsockopt", {0, socket, kSolSocket, name, option, option_length}) == 0);
+  CHECK(c.Load32(option_length) == 4);
+  return c.Load32(option);
+}
+
 }  // namespace
 
 REX_TEST_CASE("net: getsockname reports the bound port of a datagram socket with INADDR_ANY",
@@ -1557,6 +1567,40 @@ REX_TEST_CASE("net: unsupported options and short buffers fail with the Winsock 
     constexpr u32 kWSAEFAULT = 0x271E;
     CHECK(GetOption(c, stream, kSolSocket, kSoRcvBuf, &value, 2) == kSocketError);
     CHECK(c.XAM("NetDll_WSAGetLastError") == kWSAEFAULT);
+
+    CHECK(c.XAM("NetDll_closesocket", {0, stream}) == 0);
+    CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
+  });
+}
+
+REX_TEST_CASE("net: options 0x5801 and 0x5802 read 1 after a set of a nonzero value",
+              "[kernel][net][sockopt]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
+    const u32 stream = c.XAM("NetDll_socket", {0, 2, 1, 6});
+    REQUIRE(stream != kSocketError);
+
+    constexpr u32 kWSAEFAULT = 0x271E;
+    for (const u32 name : {u32{0x5801}, u32{0x5802}}) {
+      INFO(name);
+      const u32 other = name ^ 0x0003;
+      CHECK(ReadFlagOption(c, stream, name) == 0);
+      for (const u32 set : {u32{1234}, u32{2}}) {
+        REQUIRE(SetOption(c, stream, kSolSocket, name, set) == 0);
+        CHECK(ReadFlagOption(c, stream, name) == 1);
+      }
+      CHECK(ReadFlagOption(c, stream, other) == 0);
+      CHECK(SetOption(c, stream, kSolSocket, name, 0, 2) == 0);
+      CHECK(ReadFlagOption(c, stream, name) == 1);
+
+      u32 value = 0;
+      CHECK(GetOption(c, stream, kSolSocket, name, &value, 2) == kSocketError);
+      CHECK(c.XAM("NetDll_WSAGetLastError") == kWSAEFAULT);
+
+      REQUIRE(SetOption(c, stream, kSolSocket, name, 0) == 0);
+      CHECK(ReadFlagOption(c, stream, name) == 0);
+    }
 
     CHECK(c.XAM("NetDll_closesocket", {0, stream}) == 0);
     CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);

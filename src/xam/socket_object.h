@@ -144,8 +144,10 @@ struct SocketObject final : kernel::IXAMObject {
   SocketAddressFamily af;
   SocketType type;
   SocketProtocol proto;
-  /** Cleared when the title sets the option that disables the secure transport. */
-  bool secure = true;
+  /** True when the last value the title set for option 0x5801 was not 0. */
+  bool option_5801_set = false;
+  /** True when the last value the title set for option 0x5802 was not 0. */
+  bool option_5802_set = false;
   /** True after the title enabled non blocking mode, so calls return instead of waiting. */
   bool nonblocking = false;
   /** Event that Prepare binds to the native socket for readiness waits. */
