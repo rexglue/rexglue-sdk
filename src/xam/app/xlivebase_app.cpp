@@ -53,8 +53,23 @@ kernel::X_HRESULT XLiveBaseApp::DispatchMessageSync(u32 message, u32 buffer_ptr,
       //   buffer_ptr (arg1)    = { be_u32 user_index, u32 pad, be_u64 xuid, be_u32 out_result }
       //   buffer_length (arg2) = guest pointer to be_u32 pfOnMuteList (BOOL*)
       REXXAM_DEBUG("XUserMuteListQuery({:08X}, {:08X})", buffer_ptr, buffer_length);
-      memory::store<be_u32>(membase_.TranslateVirtual(buffer_length), 0);
-      memory::store<be_u32>(buffer + 16, 0);
+      auto is_writable = [this](u32 guest_addr) -> bool {
+        if (!guest_addr || !membase_.GetBase()) {
+          return false;
+        }
+        size_t region_len = 0;
+        memory::PageAccess access = memory::PageAccess::kNoAccess;
+        return memory::QueryProtect(membase_.TranslateVirtual(guest_addr), region_len, access) &&
+               region_len >= sizeof(u32) &&
+               (access == memory::PageAccess::kReadWrite ||
+                access == memory::PageAccess::kExecuteReadWrite);
+      };
+      if (buffer_length && buffer_length <= 0xFFFFFFFCu && is_writable(buffer_length)) {
+        memory::store<be_u32>(membase_.TranslateVirtual(buffer_length), 0);
+      }
+      if (buffer_ptr && buffer_ptr <= 0xFFFFFFECu && is_writable(buffer_ptr + 16)) {
+        memory::store<be_u32>(buffer + 16, 0);
+      }
       return kernel::X_E_SUCCESS;
     }
     case 0x00058020: {

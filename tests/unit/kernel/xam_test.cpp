@@ -462,3 +462,31 @@ REX_TEST_CASE("XAM: XLIVEBASE XUserMuteListQuery clears pfOnMuteList and out_res
     CHECK(c.Load32(req + 12) == 0x12345678u);
   });
 }
+
+REX_TEST_CASE("XAM: XLIVEBASE XUserMuteListQuery ignores null and unmapped guest pointers",
+              "[kernel][xam]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kAppXLiveBase = 0xFC;
+    constexpr u32 kMsgUserMuteListQuery = 0x0005800E;
+
+    const u32 req = c.Alloc(20);
+    const u32 pf_on_mute_list = c.Alloc(4);
+
+    // Null pfOnMuteList still clears req.out_result without faulting.
+    c.Store32(req + 16, 0xDEADBEEFu);
+    CHECK(c.XAM("XMsgInProcessCall", {kAppXLiveBase, kMsgUserMuteListQuery, req, 0}) ==
+          rex::kernel::X_E_SUCCESS);
+    CHECK(c.Load32(req + 16) == 0);
+
+    // Null request pointer still clears pfOnMuteList without faulting.
+    c.Store32(pf_on_mute_list, 0xCAFEBABEu);
+    CHECK(c.XAM("XMsgInProcessCall", {kAppXLiveBase, kMsgUserMuteListQuery, 0, pf_on_mute_list}) ==
+          rex::kernel::X_E_SUCCESS);
+    CHECK(c.Load32(pf_on_mute_list) == 0);
+
+    // Unmapped / wrapping guest addresses do not fault.
+    CHECK(c.XAM("XMsgInProcessCall", {kAppXLiveBase, kMsgUserMuteListQuery, 0xFFFFFFF0u,
+                                      0xFFFFFFFEu}) == rex::kernel::X_E_SUCCESS);
+  });
+}
