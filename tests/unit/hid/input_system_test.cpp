@@ -815,3 +815,111 @@ REX_TEST_CASE("left and right modifier bindings stay distinct while generic bind
   CHECK(*input.TakePadPresses(0) == (rex::hid::kPadA | rex::hid::kPadB));
   app.Shutdown();
 }
+
+REX_TEST_CASE("opposite D-pad directions cancel before the title reads them", "[hid]") {
+  using namespace rex::hid;
+  Run("fake_a", [](IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    const std::vector<std::pair<u16, u16>> cases = {
+        {kPadDPadLeft | kPadDPadRight, 0},
+        {kPadDPadUp | kPadDPadDown, 0},
+        {kPadDPadLeft | kPadDPadRight | kPadDPadUp, kPadDPadUp},
+        {kPadDPadUp | kPadDPadDown | kPadDPadRight, kPadDPadRight},
+        {kPadDPadLeft | kPadDPadUp, kPadDPadLeft | kPadDPadUp},
+        {kPadDPadRight | kPadDPadDown, kPadDPadRight | kPadDPadDown},
+        {0xF3FF, 0xF3F0},
+    };
+    for (const auto& [held, expected] : cases) {
+      CAPTURE(held, expected);
+      g_fake[0].states[1] = Buttons(held);
+      g_fake[0].states[1].thumb_lx = 12000;
+      g_fake[0].states[1].left_trigger = 200;
+      auto reading = input.GetState(0);
+      REQUIRE(reading.has_value());
+      CHECK(reading->state.buttons == expected);
+      CHECK(reading->state.thumb_lx == 12000);
+      CHECK(reading->state.left_trigger == 200);
+    }
+  });
+}
+
+REX_TEST_CASE("opposite D-pad directions from two merged pads cancel", "[hid]") {
+  using namespace rex::hid;
+  Run(
+      "fake_a",
+      [](IInputSystem& input) {
+        g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1)};
+        g_fake[0].states[1] = Buttons(kPadDPadLeft | kPadA);
+        g_fake[0].states[2] = Buttons(kPadDPadRight | kPadB);
+        auto reading = input.GetState(0);
+        REQUIRE(reading.has_value());
+        CHECK(reading->state.buttons == (kPadA | kPadB));
+
+        // Releasing one side exposes the other immediately on the next read.
+        g_fake[0].states[1] = Buttons(0);
+        reading = input.GetState(0);
+        REQUIRE(reading.has_value());
+        CHECK(reading->state.buttons == (kPadDPadRight | kPadB));
+
+        // Both held on one pad plus one on the other still cancel.
+        g_fake[0].states[1] = Buttons(kPadDPadLeft);
+        g_fake[0].states[2] = Buttons(kPadDPadLeft | kPadDPadRight);
+        reading = input.GetState(0);
+        REQUIRE(reading.has_value());
+        CHECK(reading->state.buttons == 0);
+      },
+      true);
+}
+
+REX_TEST_CASE("opposite D-pad directions on the keyboard cancel for state and keystrokes",
+              "[hid]") {
+  using namespace rex::hid;
+  rex::test_ui::UIApp app;
+  app.input_drivers = "none";
+  REQUIRE(app.Start());
+  IInputSystem& input = app.GetInput();
+  REQUIRE(input.GetSettings().mnk_mode.Set(true));
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.keybind_dpad_left", "J"));
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.keybind_dpad_right", "H"));
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kJ);
+  app.Pump();
+  auto reading = input.GetState(0);
+  REQUIRE(reading.has_value());
+  CHECK(reading->state.buttons == kPadDPadLeft);
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kH);
+  app.Pump();
+  reading = input.GetState(0);
+  REQUIRE(reading.has_value());
+  CHECK(reading->state.buttons == 0);
+  CHECK_FALSE(input.GetKeystroke(0, KeystrokeSource::kPad).has_value());
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyUp, rex::VirtualKey::kJ);
+  app.Pump();
+  reading = input.GetState(0);
+  REQUIRE(reading.has_value());
+  CHECK(reading->state.buttons == kPadDPadRight);
+  app.Shutdown();
+}
+
+REX_TEST_CASE("a button held across a UI block stays masked when its opposite is also down",
+              "[hid]") {
+  using namespace rex::hid;
+  Run("fake_a", [](IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    input.AcquireUIBlock();
+    g_fake[0].states[1] = Buttons(kPadDPadLeft | kPadDPadRight);
+    auto reading = input.GetState(0);
+    REQUIRE(reading.has_value());
+    CHECK(reading->state.buttons == 0);
+    input.ReleaseUIBlock();
+    // Both were down when the block ended; releasing right clears it from consumed while left
+    // stays masked, so pressing right again exposes only right.
+    g_fake[0].states[1] = Buttons(kPadDPadLeft);
+    reading = input.GetState(0);
+    REQUIRE(reading.has_value());
+    CHECK(reading->state.buttons == 0);
+    g_fake[0].states[1] = Buttons(kPadDPadLeft | kPadDPadRight);
+    reading = input.GetState(0);
+    REQUIRE(reading.has_value());
+    CHECK(reading->state.buttons == kPadDPadRight);
+  });
+}
