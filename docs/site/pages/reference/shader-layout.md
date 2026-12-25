@@ -557,8 +557,8 @@ The emitted files rely on these names of the arithmetic file:
 - `rexPointSizeEighths`, which takes the bits of a [point size](#point-size) and its two limits and returns the size in 1/8 pixel.
 - `cube`, which returns the console result, the two face coordinates, twice the major axis and the face index. The emitted shaders call the form `cube(value, negated, compare, twice)`, which picks the face from `compare`, the components after the flush. It takes the coordinates from `value` and `negated`, the components with the opposite sign, and twice the major axis from `twice`.
 - The arithmetic functions the emitted shaders call:
-  - `rexMul`, `rexMax` and `rexMin`, and `rexMulK`, whose second factor is a constant other than zero or a denormal
-  - `rexLogc`, `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc`, `rexRsqf` and `rexReduceFloatPrecision`
+  - `rexRcp`, `rexRsq`, `rexLog` and `rexExp`, which limit an infinite result to the largest finite float of its sign
+  - `rexRcpf` and `rexRsqf`, which return zero for an infinite result
   - `rexAddBits`, `rexMulBits`, `rexMadBits`, `rexFrcBits`, `rexDot2Bits`, `rexDot3Bits` and `rexDot4Bits`, which take and return the bits of floats as `uint`
   - `rexFloat16DecodeBits`, which turns the bits of a 16 bit float into the bits of a 32 bit float as the console does
   - `rexFlushBits` and `rexFlush`, which turn a denormal into a zero of the same sign as the console does before a compare
@@ -588,16 +588,24 @@ A shader of a project can call the texture functions. The texture index must be 
 The [`vertex_math` and `pixel_math`](#accuracy) keys select the arithmetic of each stage. With `"exact"`, a shader computes as the console does:
 
 - Sums, products, dot products, `frc`, `dst` and the set predicate operations give the result of the console bit for bit.
+- A product with a factor of zero is zero, for an infinity and a NaN too.
 - Compares, `max`, `min` and `max4` read a denormal operand as zero. `max4` with a NaN operand selects the component that the console selects.
 - Absolute value and negation of an operand change its sign bit alone.
 - A saturated NaN stays a NaN.
 - `rcp`, `rsq`, `sqrt`, `log` and `exp` give the result of the console for zeros, infinities, NaNs and powers of two. Other results come from the host and can differ in the last bits.
 
-With `"fast"`, a shader computes with the float operations of the host, and its results differ from the console in rounding and for denormals. Two vertex shaders that compute the position in the same steps give the same position, which a second pass over a surface needs for its depth test. The position of a vertex shader that reads a texture for it can differ between shaders.
+With `"fast"`, a shader computes with the float operations of the host. Its results differ from the console in these cases:
+
+- The rounding and the treatment of denormals are the ones of the host.
+- The product of zero and an infinity or a NaN is a NaN.
+- `rcp`, `rsq`, `log` and `exp` limit an infinite result to the largest finite float of its sign. A shader that normalizes a zero vector gets a zero vector.
+- `max` and `min` with one NaN operand return the other operand.
+
+An infinity or a NaN from a constant, a vertex or a texture can spread through the products of a fast shader. Select `"exact"` for the stage of such a shader.
+
+Two vertex shaders that compute the position in the same steps give the same position, which a second pass over a surface needs for its depth test. The position of a vertex shader that reads a texture for it can differ between shaders.
 
 The following rules apply with both values:
-
-- A product with a factor of zero is zero, for an infinity and a NaN too.
 
 - A scalar operation under a predicate that fails writes the previous scalar, and a saturated scalar operation writes the saturated value to it.
 - `mulsc`, `addsc` and `subsc` read the register for both operands when the constant and the register use the same component.

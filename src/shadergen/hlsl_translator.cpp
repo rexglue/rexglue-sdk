@@ -638,7 +638,7 @@ std::string HLSLShaderTranslator::FormatLiteralComponent(const InstructionOperan
     return std::format("asfloat(0x{:X}u)", std::bit_cast<u32>(value));
   }
   // The suffix makes it a 32 bit float. A bare number is a literal of unspecified precision, which
-  // the compiler folds at its own precision and which a template helper cannot deduce.
+  // the compiler folds at its own precision.
   return text + "f";
 }
 

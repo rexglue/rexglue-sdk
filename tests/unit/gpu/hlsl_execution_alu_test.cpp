@@ -810,6 +810,68 @@ REX_TEST_CASE("An emitted max and min return the unflushed operand bits of a den
   }
 }
 
+REX_TEST_CASE("A fast normalize of a zero vector gives zero in both stages", "[gpu][hlsl][dxc]") {
+  Alu dot = MakeConstantVector(AluVectorOpcode::kDp3);
+  dot.src2_register = 0;
+  dot.export_data = false;
+  dot.vector_dest = 1;
+  Alu reciprocal_root = MakeConstantScalar(AluScalarOpcode::kRsq, 1, kX, kX);
+  reciprocal_root.src3_temp = true;
+  Alu scale = MakeConstantVector(AluVectorOpcode::kMul);
+  scale.src2_register = 2;
+  scale.src2_temp = true;
+  scale.src2_swizzle = AluSwizzle(kX, kX, kX, kX);
+  const Alu instructions[] = {dot, ToRegister(reciprocal_root, 2), scale};
+  std::vector<HLSLStageDraw> draws(3);
+  draws[0].constants = {FromBits({0, 0, 0, 0})};
+  draws[1].constants = {FromBits({0x80000000, 0, 0x80000000, 0})};
+  draws[2].constants = {Float4{2.0f, 0.0f, 0.0f, 0.0f}};
+  HLSLStageRunner runner(false, false);
+  for (const Stage stage : {Stage::kVertex, Stage::kPixel}) {
+    INFO(GetStageName(stage));
+    const std::vector<Bits4> outputs = RunStage(runner, stage, MakeProgram(instructions), draws);
+    REQUIRE(outputs.size() == draws.size());
+    for (size_t i = 0; i < 2; ++i) {
+      for (const u32 bits : outputs[i]) {
+        CHECK((bits & 0x7FFFFFFF) == 0);
+      }
+    }
+    CHECK(outputs[2][0] == 0x3F800000);
+  }
+}
+
+REX_TEST_CASE("A fast estimate of a zero, an infinity and an overflow is finite",
+              "[gpu][hlsl][dxc]") {
+  constexpr AluScalarOpcode kOpcodes[] = {
+      AluScalarOpcode::kExp, AluScalarOpcode::kLog,  AluScalarOpcode::kLogc,
+      AluScalarOpcode::kRcp, AluScalarOpcode::kRcpc, AluScalarOpcode::kRcpf,
+      AluScalarOpcode::kRsq, AluScalarOpcode::kRsqc, AluScalarOpcode::kRsqf};
+  // Zero, negative zero, infinity and an exponent past the largest float.
+  constexpr u32 kInputs[] = {0x00000000, 0x80000000, 0x7F800000, 0x43480000};
+  std::vector<HLSLStageDraw> draws;
+  for (const u32 input : kInputs) {
+    draws.emplace_back().constants = {FromBits({input, 0, 0, 0})};
+  }
+  HLSLStageRunner runner(false, false);
+  for (const Stage stage : {Stage::kVertex, Stage::kPixel}) {
+    for (const AluScalarOpcode opcode : kOpcodes) {
+      INFO(GetStageName(stage) << " opcode " << static_cast<u32>(opcode));
+      const Alu instructions[] = {ToExportComponent(MakeConstantScalar(opcode, 0, kX, kX), 0)};
+      const std::vector<Bits4> outputs = RunStage(runner, stage, MakeProgram(instructions), draws);
+      REQUIRE(outputs.size() == draws.size());
+      for (size_t i = 0; i < draws.size(); ++i) {
+        INFO("input " << std::format("{:08X}", kInputs[i]));
+        CHECK((outputs[i][0] & 0x7F800000) != 0x7F800000);
+      }
+      const bool gives_zero = opcode == AluScalarOpcode::kRcpf || opcode == AluScalarOpcode::kRsqf;
+      if (gives_zero) {
+        CHECK((outputs[0][0] & 0x7FFFFFFF) == 0);
+        CHECK((outputs[1][0] & 0x7FFFFFFF) == 0);
+      }
+    }
+  }
+}
+
 REX_TEST_CASE("An emitted cube of normal numbers gives the same bits in every mode and stage",
               "[gpu][hlsl][dxc]") {
   constexpr u32 kNormals[] = {0x3F800000, 0xBF800000, 0x3F000000, 0xBE800000,

@@ -39,7 +39,7 @@ namespace rex::gpu {
  * of the stamp of a manifest build, which builds the shader cache again when the stamp holds
  * another number. A change to the emitted text or to the reference header raises it.
  */
-inline constexpr u32 kHLSLTranslatorRevision = 20;
+inline constexpr u32 kHLSLTranslatorRevision = 21;
 
 /**
  * Translates a compiled shader to HLSL text for DXC. The translator knows what the shader does and
@@ -96,8 +96,8 @@ inline constexpr u32 kHLSLTranslatorRevision = 20;
  * - For the texture classes of a layout, the macro `REX_TEXTURE_CLASSES` and the function
  *   `rexFetchAnyClass`, which gives the bits of `tfetch2DExact`. A header without the macro gets
  * the calls of a layout without classes.
- * - The functions `rexMul`, `rexMulK`, `rexMax`, `rexMin`, `rexReduceFloatPrecision`, `rexLogc`,
- *   `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc`, `rexRsqf` and `rexAddress`, and `rexAddBits`,
+ * - The functions `rexRcp`, `rexRcpf`, `rexRsq`, `rexRsqf`, `rexLog`, `rexExp` and `rexAddress`,
+ *   and `rexAddBits`,
  *   `rexMulBits`, `rexMadBits`, `rexFrcBits`, `rexDot2Bits`, `rexDot3Bits`, `rexDot4Bits`,
  *   `rexFloat16DecodeBits`, `rexFlushBits`, `rexSaturateBits`, `rexRcpBits`, `rexRsqBits`,
  *   `rexSqrtBits`, `rexLogBits`, `rexExpBits`, `rexLimitInfinityBits`,
@@ -447,18 +447,6 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   [[nodiscard]] bool GetOperandBase(const InstructionOperand& operand, std::string& base);
   [[nodiscard]] std::string GetOperand(const InstructionOperand& operand, u32 component_count);
   [[nodiscard]] std::string GetOperandComponent(const InstructionOperand& operand, u32 index);
-  /** True for a component of a float literal that is finite and at least FLT_MIN in magnitude. */
-  [[nodiscard]] bool IsNormalLiteral(const InstructionOperand& operand, u32 component);
-  /**
-   * Writes the products of the first `count` components of two operands in the fast mode, each in
-   * the shortest form that gives the bits of rexMul.
-   *
-   * @param target The variable that receives the products.
-   * @param type The type that declares `target`, or empty for a declared one.
-   * @param used The components of `target` that something reads.
-   */
-  void EmitFastProduct(std::string_view target, std::string_view type, const InstructionOperand& a,
-                       const InstructionOperand& b, u32 count, u32 used);
   void NotePreviousScalarRead();
   void StoreResult(const InstructionResult& result, const std::string& value,
                    bool value_is_scalar = false);
@@ -671,7 +659,7 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   bool is_pixel_ = false;
   /**
    * The arithmetic is the one of the console, as `accuracy.pixel_math` or `accuracy.vertex_math`
-   * selects for the stage. Any other shader takes the run-time forms.
+   * selects for the stage. Any other shader computes with the float operations of the host.
    */
   bool is_exact_ = false;
   /** A vertex shader with fast math, which declares its floats precise. */

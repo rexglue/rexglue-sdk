@@ -916,7 +916,8 @@ REX_TEST_CASE("Shaders with every fast arithmetic operation compile to DXIL and 
     const std::string text =
         TranslateFixture(MakeALUProgram(MakeArithmeticInstructions(mode.vertex)),
                          MakeStageFixture(mode.vertex), layout);
-    CHECK(Mentions(text, is_exact ? "asfloat(rexDot4Bits(" : "precise float4 p = rexMul("));
+    CHECK(Mentions(text, is_exact ? "asfloat(rexDot4Bits(" : "float4 p = "));
+    CHECK(Mentions(text, "precise float4 p = ") == (mode.vertex && !is_exact));
     CHECK(Mentions(text, is_exact ? "rexRsqBits(" : "rexRsqf("));
     CHECK(Mentions(text, "rexFrcBits(") == is_exact);
     CHECK(Mentions(text, "out precise float4 oPos") == mode.vertex);
