@@ -3,7 +3,6 @@
 
 #define REX_FLT_MAX asfloat(0x7f7fffff)
 #define REX_INFINITY asfloat(0x7f800000)
-#define REX_FLT_MIN asfloat(0x00800000u)
 
 #ifdef __spirv__
 
@@ -114,29 +113,6 @@ float4 cube(float4 value, float4 negated, float4 compare, float3 twice)
 float4 cube(float4 value)
 {
     return cube(value, -value, value, value.xyz * 2.0);
-}
-
-template<typename T> T rexMul(T a, T b)
-{
-    precise T r = select(min(abs(a), abs(b)) < REX_FLT_MIN, (T)0.0, a * b);
-    return r;
-}
-
-// The product with a factor k that is finite and at least REX_FLT_MIN in magnitude.
-template<typename T> T rexMulK(T a, T k)
-{
-    precise T r = select(abs(a) < REX_FLT_MIN, (T)0.0, a * k);
-    return r;
-}
-
-template<typename T> T rexMax(T a, T b)
-{
-    return select(a >= b, a, b);
-}
-
-template<typename T> T rexMin(T a, T b)
-{
-    return select(a < b, a, b);
 }
 
 int rexAddress(float value)

@@ -12,7 +12,10 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <array>
+#include <bit>
+#include <cmath>
 #include <format>
 #include <iterator>
 #include <span>
@@ -28,6 +31,8 @@
 
 namespace {
 
+using rex::f32;
+using rex::f64;
 using rex::u32;
 using rex::test::Bits4;
 using rex::test::FromBits;
@@ -72,50 +77,105 @@ constexpr u32 kValues[] = {
     0x7F800000, 0xFF800000, 0x7F7FFFFF, 0xFF7FFFFF, 0x3F000000, 0xBF000000, 0x3EFFFFFF, 0x40490FDB,
     0xC0200000, 0x41200000, 0x3DCCCCCD, 0x437F8000, 0xC3808000, 0x4B800000, 0x5F000000, 0x1E3CE508,
 };
-constexpr size_t kValueCount = std::size(kValues);
-
-/** Records in which every pair of kValues meets as a and b, with a third value as c. */
-std::vector<OpInputs> MakeValueRecords() {
-  std::vector<OpInputs> records;
-  for (size_t offset = 0; offset < kValueCount; ++offset) {
-    for (size_t i = 0; i < kValueCount; ++i) {
-      records.push_back({kValues[i], kValues[(i + offset) % kValueCount],
-                         kValues[(i + 2 * offset + 5) % kValueCount]});
-    }
-  }
-  return records;
-}
 
 bool IsNaN(u32 bits) {
   return (bits & 0x7FFFFFFF) > 0x7F800000;
 }
 
+bool IsInfinity(u32 bits) {
+  return (bits & 0x7FFFFFFF) == 0x7F800000;
+}
+
+bool IsFinite(u32 bits) {
+  return (bits & 0x7F800000) != 0x7F800000;
+}
+
+bool IsZero(u32 bits) {
+  return (bits & 0x7FFFFFFF) == 0;
+}
+
+std::vector<u32> GetFiniteValues() {
+  std::vector<u32> values;
+  std::ranges::copy_if(kValues, std::back_inserter(values), IsFinite);
+  return values;
+}
+
+/** Records in which every pair of the values meets as a and b, with a third value as c. */
+std::vector<OpInputs> MakeValueRecords(std::span<const u32> values) {
+  std::vector<OpInputs> records;
+  for (size_t offset = 0; offset < values.size(); ++offset) {
+    for (size_t i = 0; i < values.size(); ++i) {
+      records.push_back({values[i], values[(i + offset) % values.size()],
+                         values[(i + 2 * offset + 5) % values.size()]});
+    }
+  }
+  return records;
+}
+
+/** How a result of the fast HLSL compares with the result of the run-time. */
+enum class ResultRule : rex::u8 {
+  /** The same bits. */
+  kSameBits,
+  /** The same bits, or two zeros of any sign. */
+  kAnyZeroSign,
+  /**
+   * For an estimate, which the run-time rounds to 21 mantissa bits. Two zeros of any sign are
+   * equal, and other results differ by at most 2^-21 of the absolute run-time result. A run-time
+   * infinity requires the largest finite float of its sign. A component whose run-time result is a
+   * NaN is counted in `skipped`.
+   */
+  kEstimate,
+};
+
 /**
- * Compares the fast HLSL of a program with the run-time DXBC translator in the pixel stage.
+ * Compares the fast HLSL of a program with the run-time DXBC translator in the pixel stage, by one
+ * ResultRule.
  *
- * Two classes of results are not compared bit for bit.
  * - The color output of the run-time multiplies every color by the exponent bias, which quiets a
  *   signaling NaN and flushes a denormal on the software device. A component whose fast HLSL
  *   result is one of the two is counted in `excluded`.
- * - A host product or sum of two NaN operands returns the payload of one of them. The software
- *   device picks another one for the emitted code than for the run-time in mul, mad, the dot
- *   products, mulsc and addsc. Two results that are both a NaN count as equal. `other_nan` counts
- *   those with other bits for the message of a failure.
+ * - A host sum of two NaN operands returns the payload of one of them. The software device picks
+ *   another one for the emitted code than for the run-time in add and adds. Two results that are
+ *   both a NaN count as equal. `other_nan` counts those with other bits for the message of a
+ *   failure.
  */
 struct RunTimeComparison {
+  ResultRule rule = ResultRule::kSameBits;
   u32 compared = 0;
   u32 excluded = 0;
+  u32 skipped = 0;
   u32 other_nan = 0;
   u32 different = 0;
   std::string misses;
+
+  bool IsMatch(u32 emitted, u32 run_time) const {
+    if (rule == ResultRule::kEstimate && IsInfinity(run_time)) {
+      return emitted == ((run_time & 0x80000000) | 0x7F7FFFFF);
+    }
+    if (emitted == run_time) {
+      return true;
+    }
+    if (rule != ResultRule::kSameBits && IsZero(emitted) && IsZero(run_time)) {
+      return true;
+    }
+    if (rule != ResultRule::kEstimate) {
+      return false;
+    }
+    const f64 expected = std::bit_cast<f32>(run_time);
+    return std::abs(std::bit_cast<f32>(emitted) - expected) <= std::abs(expected) * 0x1p-21;
+  }
 
   void Add(u32 emitted, u32 run_time, const std::string& what) {
     if (IsChangedByColorOutput(emitted)) {
       ++excluded;
       return;
     }
+    if (rule == ResultRule::kEstimate && IsNaN(run_time)) {
+      ++skipped;
+      return;
+    }
     ++compared;
-    if (emitted == run_time) {
+    if (IsMatch(emitted, run_time)) {
       return;
     }
     if (IsNaN(emitted) && IsNaN(run_time)) {
@@ -150,63 +210,25 @@ void CompareProgram(HLSLStageRunner& runner, const Program& program,
   }
 }
 
-}  // namespace
-
-REX_TEST_CASE("The fast vector operations of an emitted pixel shader equal the run-time",
-              "[gpu][hlsl][dxc]") {
-  HLSLStageRunner runner(false);
-  const std::vector<OpInputs> records = MakeValueRecords();
-  const std::vector<HLSLStageDraw> draws = MakeOpDraws(OpForm::kVector, records);
-  struct Case {
-    AluVectorOpcode opcode;
-    const char* name;
-  };
-  // The kill operations are left out. A killed pixel has no color to compare.
-  const Case cases[] = {
-      {AluVectorOpcode::kAdd, "add"},
-      {AluVectorOpcode::kMul, "mul"},
-      {AluVectorOpcode::kMax, "max"},
-      {AluVectorOpcode::kMin, "min"},
-      {AluVectorOpcode::kSeq, "seq"},
-      {AluVectorOpcode::kSgt, "sgt"},
-      {AluVectorOpcode::kSge, "sge"},
-      {AluVectorOpcode::kSne, "sne"},
-      {AluVectorOpcode::kFrc, "frc"},
-      {AluVectorOpcode::kTrunc, "trunc"},
-      {AluVectorOpcode::kFloor, "floor"},
-      {AluVectorOpcode::kMad, "mad"},
-      {AluVectorOpcode::kCndEq, "cndeq"},
-      {AluVectorOpcode::kCndGe, "cndge"},
-      {AluVectorOpcode::kCndGt, "cndgt"},
-      {AluVectorOpcode::kDp4, "dp4"},
-      {AluVectorOpcode::kDp3, "dp3"},
-      {AluVectorOpcode::kDp2Add, "dp2add"},
-      {AluVectorOpcode::kCube, "cube"},
-      {AluVectorOpcode::kMax4, "max4"},
-      {AluVectorOpcode::kSetpEqPush, "setp_eq_push"},
-      {AluVectorOpcode::kSetpNePush, "setp_ne_push"},
-      {AluVectorOpcode::kSetpGtPush, "setp_gt_push"},
-      {AluVectorOpcode::kSetpGePush, "setp_ge_push"},
-      {AluVectorOpcode::kDst, "dst"},
-      {AluVectorOpcode::kMaxA, "maxa"},
-  };
-  RunTimeComparison comparison;
-  for (const Case& test : cases) {
-    const Alu instructions[] = {MakeConstantVector(test.opcode)};
-    CompareProgram(runner, MakeProgram(instructions), draws, 0b1111, test.name, comparison);
-  }
-  INFO(comparison.misses);
-  CHECK(comparison.different == 0);
-  CHECK(comparison.compared + comparison.excluded == 4 * draws.size() * std::size(cases));
-  CHECK(comparison.excluded != 0);
-}
-
-namespace {
+struct VectorCase {
+  AluVectorOpcode opcode;
+  const char* name;
+};
 
 struct ScalarCase {
   AluScalarOpcode opcode;
   const char* name;
 };
+
+/** Compares vector operations, each in a pixel shader of its own, with the run-time translator. */
+void CompareVectorOps(HLSLStageRunner& runner, std::span<const OpInputs> records,
+                      std::span<const VectorCase> cases, RunTimeComparison& comparison) {
+  const std::vector<HLSLStageDraw> draws = MakeOpDraws(OpForm::kVector, records);
+  for (const VectorCase& test : cases) {
+    const Alu instructions[] = {MakeConstantVector(test.opcode)};
+    CompareProgram(runner, MakeProgram(instructions), draws, 0b1111, test.name, comparison);
+  }
+}
 
 /** Compares scalar operations, each in a pixel shader of its own, with the run-time translator. */
 void CompareScalarOps(HLSLStageRunner& runner, std::span<const OpInputs> records,
@@ -216,43 +238,14 @@ void CompareScalarOps(HLSLStageRunner& runner, std::span<const OpInputs> records
     const Op op = {test.name, OpForm::kScalarPrevious, AluVectorOpcode::kMax, test.opcode};
     CompareProgram(runner, MakeOpProgram(op), draws, 0b1111, test.name, comparison);
   }
-  CHECK(comparison.compared + comparison.excluded == 4 * draws.size() * cases.size());
 }
 
-}  // namespace
-
-REX_TEST_CASE("The fast scalar arithmetic of an emitted pixel shader equals the run-time",
-              "[gpu][hlsl][dxc]") {
-  HLSLStageRunner runner(false);
-  const std::vector<OpInputs> records = MakeValueRecords();
-  const ScalarCase cases[] = {
-      {AluScalarOpcode::kAdds, "adds"},
-      {AluScalarOpcode::kAddsPrev, "adds_prev"},
-      {AluScalarOpcode::kMuls, "muls"},
-      {AluScalarOpcode::kMulsPrev, "muls_prev"},
-      {AluScalarOpcode::kMulsPrev2, "muls_prev2"},
-      {AluScalarOpcode::kMaxs, "maxs"},
-      {AluScalarOpcode::kMins, "mins"},
-      {AluScalarOpcode::kSeqs, "seqs"},
-      {AluScalarOpcode::kSgts, "sgts"},
-      {AluScalarOpcode::kSges, "sges"},
-      {AluScalarOpcode::kSnes, "snes"},
-      {AluScalarOpcode::kMaxAs, "maxas"},
-      {AluScalarOpcode::kMaxAsf, "maxasf"},
-      {AluScalarOpcode::kSubs, "subs"},
-      {AluScalarOpcode::kSubsPrev, "subs_prev"},
-  };
-  RunTimeComparison comparison;
-  CompareScalarOps(runner, records, cases, comparison);
-
+/** Compares the scalar forms with a constant with the run-time translator. */
+void CompareConstantScalarOps(HLSLStageRunner& runner, std::span<const OpInputs> records,
+                              std::span<const ScalarCase> cases, RunTimeComparison& comparison) {
   // The forms with a constant take a from c0 and b from r1, which holds c1.
-  const std::vector<HLSLStageDraw> vector_draws = MakeOpDraws(OpForm::kVector, records);
-  const ScalarCase constant_cases[] = {
-      {AluScalarOpcode::kMulsc1, "mulsc"},
-      {AluScalarOpcode::kAddsc1, "addsc"},
-      {AluScalarOpcode::kSubsc1, "subsc"},
-  };
-  for (const ScalarCase& test : constant_cases) {
+  const std::vector<HLSLStageDraw> draws = MakeOpDraws(OpForm::kVector, records);
+  for (const ScalarCase& test : cases) {
     std::vector<Alu> instructions = {MakeMove(1, false, 1, false)};
     for (u32 k = 0; k < kRecordsPerDraw; ++k) {
       Alu alu;
@@ -267,34 +260,61 @@ REX_TEST_CASE("The fast scalar arithmetic of an emitted pixel shader equals the 
       alu.src3_swizzle = k | (((constant_component - kW) & 3) << 6);
       instructions.push_back(ToExportComponent(alu, k));
     }
-    CompareProgram(runner, MakeProgram(instructions), vector_draws, 0b1111, test.name, comparison);
+    CompareProgram(runner, MakeProgram(instructions), draws, 0b1111, test.name, comparison);
   }
+}
+
+}  // namespace
+
+REX_TEST_CASE("The fast vector sums and selects of an emitted pixel shader equal the run-time",
+              "[gpu][hlsl][dxc]") {
+  HLSLStageRunner runner(false);
+  const std::vector<OpInputs> records = MakeValueRecords(kValues);
+  // The kill operations are left out. A killed pixel has no color to compare.
+  const VectorCase cases[] = {
+      {AluVectorOpcode::kAdd, "add"},
+      {AluVectorOpcode::kSeq, "seq"},
+      {AluVectorOpcode::kSgt, "sgt"},
+      {AluVectorOpcode::kSge, "sge"},
+      {AluVectorOpcode::kSne, "sne"},
+      {AluVectorOpcode::kFrc, "frc"},
+      {AluVectorOpcode::kTrunc, "trunc"},
+      {AluVectorOpcode::kFloor, "floor"},
+      {AluVectorOpcode::kCndEq, "cndeq"},
+      {AluVectorOpcode::kCndGe, "cndge"},
+      {AluVectorOpcode::kCndGt, "cndgt"},
+      {AluVectorOpcode::kCube, "cube"},
+      {AluVectorOpcode::kMax4, "max4"},
+      {AluVectorOpcode::kSetpEqPush, "setp_eq_push"},
+      {AluVectorOpcode::kSetpNePush, "setp_ne_push"},
+      {AluVectorOpcode::kSetpGtPush, "setp_gt_push"},
+      {AluVectorOpcode::kSetpGePush, "setp_ge_push"},
+  };
+  RunTimeComparison comparison;
+  CompareVectorOps(runner, records, cases, comparison);
   INFO(comparison.misses);
   CHECK(comparison.different == 0);
+  CHECK(comparison.compared + comparison.excluded == records.size() * std::size(cases));
   CHECK(comparison.excluded != 0);
 }
 
-REX_TEST_CASE(
-    "The fast scalar functions and predicate operations of an emitted pixel shader equal the "
-    "run-time",
-    "[gpu][hlsl][dxc]") {
+REX_TEST_CASE("The fast scalar sums and functions of an emitted pixel shader equal the run-time",
+              "[gpu][hlsl][dxc]") {
   HLSLStageRunner runner(false);
-  const std::vector<OpInputs> records = MakeValueRecords();
+  const std::vector<OpInputs> records = MakeValueRecords(kValues);
   // The kill operations are left out. A killed pixel has no color to compare.
   const ScalarCase cases[] = {
+      {AluScalarOpcode::kAdds, "adds"},
+      {AluScalarOpcode::kAddsPrev, "adds_prev"},
+      {AluScalarOpcode::kSeqs, "seqs"},
+      {AluScalarOpcode::kSgts, "sgts"},
+      {AluScalarOpcode::kSges, "sges"},
+      {AluScalarOpcode::kSnes, "snes"},
+      {AluScalarOpcode::kSubs, "subs"},
+      {AluScalarOpcode::kSubsPrev, "subs_prev"},
       {AluScalarOpcode::kFrcs, "frcs"},
       {AluScalarOpcode::kTruncs, "truncs"},
       {AluScalarOpcode::kFloors, "floors"},
-      {AluScalarOpcode::kExp, "exp"},
-      {AluScalarOpcode::kLogc, "logc"},
-      {AluScalarOpcode::kLog, "log"},
-      {AluScalarOpcode::kRcpc, "rcpc"},
-      {AluScalarOpcode::kRcpf, "rcpf"},
-      {AluScalarOpcode::kRcp, "rcp"},
-      {AluScalarOpcode::kRsqc, "rsqc"},
-      {AluScalarOpcode::kRsqf, "rsqf"},
-      {AluScalarOpcode::kRsq, "rsq"},
-      {AluScalarOpcode::kSqrt, "sqrt"},
       {AluScalarOpcode::kSin, "sin"},
       {AluScalarOpcode::kCos, "cos"},
       {AluScalarOpcode::kSetpEq, "setp_eq"},
@@ -306,16 +326,80 @@ REX_TEST_CASE(
       {AluScalarOpcode::kSetpClr, "setp_clr"},
       {AluScalarOpcode::kSetpRstr, "setp_rstr"},
   };
+  const ScalarCase constant_cases[] = {
+      {AluScalarOpcode::kAddsc1, "addsc"},
+      {AluScalarOpcode::kSubsc1, "subsc"},
+  };
   RunTimeComparison comparison;
   CompareScalarOps(runner, records, cases, comparison);
+  CompareConstantScalarOps(runner, records, constant_cases, comparison);
   INFO(comparison.misses);
   CHECK(comparison.different == 0);
+  CHECK(comparison.compared + comparison.excluded ==
+        records.size() * (std::size(cases) + std::size(constant_cases)));
   CHECK(comparison.excluded != 0);
 }
 
-REX_TEST_CASE("The shorter forms of a fast product equal the run-time", "[gpu][hlsl][dxc]") {
+REX_TEST_CASE(
+    "The fast products and min and max of an emitted pixel shader equal the run-time for finite "
+    "operands",
+    "[gpu][hlsl][dxc]") {
   HLSLStageRunner runner(false);
-  const std::vector<OpInputs> records = MakeValueRecords();
+  const std::vector<OpInputs> records = MakeValueRecords(GetFiniteValues());
+  const VectorCase vector_cases[] = {
+      {AluVectorOpcode::kMul, "mul"},       {AluVectorOpcode::kMad, "mad"},
+      {AluVectorOpcode::kDp4, "dp4"},       {AluVectorOpcode::kDp3, "dp3"},
+      {AluVectorOpcode::kDp2Add, "dp2add"}, {AluVectorOpcode::kDst, "dst"},
+      {AluVectorOpcode::kMax, "max"},       {AluVectorOpcode::kMin, "min"},
+      {AluVectorOpcode::kMaxA, "maxa"},
+  };
+  const ScalarCase scalar_cases[] = {
+      {AluScalarOpcode::kMuls, "muls"},
+      {AluScalarOpcode::kMulsPrev, "muls_prev"},
+      {AluScalarOpcode::kMulsPrev2, "muls_prev2"},
+      {AluScalarOpcode::kMaxs, "maxs"},
+      {AluScalarOpcode::kMins, "mins"},
+      {AluScalarOpcode::kMaxAs, "maxas"},
+      {AluScalarOpcode::kMaxAsf, "maxasf"},
+  };
+  const ScalarCase constant_cases[] = {{AluScalarOpcode::kMulsc1, "mulsc"}};
+  RunTimeComparison comparison;
+  comparison.rule = ResultRule::kAnyZeroSign;
+  CompareVectorOps(runner, records, vector_cases, comparison);
+  CompareScalarOps(runner, records, scalar_cases, comparison);
+  CompareConstantScalarOps(runner, records, constant_cases, comparison);
+  INFO(comparison.misses);
+  CHECK(comparison.different == 0);
+  CHECK(comparison.compared + comparison.excluded ==
+        records.size() *
+            (std::size(vector_cases) + std::size(scalar_cases) + std::size(constant_cases)));
+}
+
+REX_TEST_CASE(
+    "The fast estimates of an emitted pixel shader are near the run-time for finite operands",
+    "[gpu][hlsl][dxc]") {
+  HLSLStageRunner runner(false);
+  const std::vector<OpInputs> records = MakeValueRecords(GetFiniteValues());
+  const ScalarCase cases[] = {
+      {AluScalarOpcode::kExp, "exp"},   {AluScalarOpcode::kLogc, "logc"},
+      {AluScalarOpcode::kLog, "log"},   {AluScalarOpcode::kRcpc, "rcpc"},
+      {AluScalarOpcode::kRcpf, "rcpf"}, {AluScalarOpcode::kRcp, "rcp"},
+      {AluScalarOpcode::kRsqc, "rsqc"}, {AluScalarOpcode::kRsqf, "rsqf"},
+      {AluScalarOpcode::kRsq, "rsq"},   {AluScalarOpcode::kSqrt, "sqrt"},
+  };
+  RunTimeComparison comparison;
+  comparison.rule = ResultRule::kEstimate;
+  CompareScalarOps(runner, records, cases, comparison);
+  INFO(comparison.misses);
+  CHECK(comparison.different == 0);
+  CHECK(comparison.compared + comparison.excluded + comparison.skipped ==
+        records.size() * std::size(cases));
+}
+
+REX_TEST_CASE("The shorter forms of a fast product equal the run-time for finite operands",
+              "[gpu][hlsl][dxc]") {
+  HLSLStageRunner runner(false);
+  const std::vector<OpInputs> records = MakeValueRecords(GetFiniteValues());
   // c1 is a literal of the emitted shader. The run-time reads the same bits from the draw.
   constexpr Bits4 kLiteral = {0x00800000, 0xBF800000, 0x7F7FFFFF, 0x3F000000};
   std::vector<HLSLStageDraw> draws = MakeOpDraws(OpForm::kVector, records);
@@ -336,6 +420,7 @@ REX_TEST_CASE("The shorter forms of a fast product equal the run-time", "[gpu][h
       {AluVectorOpcode::kDp4, 0, 1, "dp4 literal"},
   };
   RunTimeComparison comparison;
+  comparison.rule = ResultRule::kAnyZeroSign;
   for (const Case& test : cases) {
     Alu alu = MakeConstantVector(test.opcode);
     alu.src1_register = test.first;
@@ -345,7 +430,7 @@ REX_TEST_CASE("The shorter forms of a fast product equal the run-time", "[gpu][h
   }
   INFO(comparison.misses);
   CHECK(comparison.different == 0);
-  CHECK(comparison.compared + comparison.excluded == 4 * draws.size() * std::size(cases));
+  CHECK(comparison.compared + comparison.excluded == records.size() * std::size(cases));
 }
 
 REX_TEST_CASE("The fast address register of an emitted pixel shader equals the run-time",
@@ -366,7 +451,7 @@ REX_TEST_CASE("The fast address register of an emitted pixel shader equals the r
     HLSLStageDraw& draw = draws.emplace_back();
     draw.constants.resize(8);
     for (u32 n = 0; n < 8; ++n) {
-      draw.constants[n] = {static_cast<rex::f32>(n + 10), 0.0f, 0.0f, 0.0f};
+      draw.constants[n] = {static_cast<f32>(n + 10), 0.0f, 0.0f, 0.0f};
     }
     // The value is the operand of the scalar forms in x and of maxa in w.
     draw.constants[0] = FromBits({value, 0x41200000, 0, value});

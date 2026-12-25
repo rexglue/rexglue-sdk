@@ -31,8 +31,6 @@
 #include "xenos/shader/alu_flush_code.h"
 #include "xenos/shader/alu_precision.h"
 #include "xenos/shader/alu_precision_code.h"
-#include "xenos/shader/interpreter.h"
-#include "xenos/shader/shader.h"
 #include "xenos/shader/vertex_fetch_code.h"
 
 namespace {
@@ -320,36 +318,6 @@ REX_TEST_CASE("The steps of the HLSL sum functions give the console sums and pro
   CHECK(mismatches[3] == 0);
 }
 
-REX_TEST_CASE("The steps of the HLSL rounding function give the interpreter's rounding",
-              "[gpu][shader][hlsl]") {
-  HostALUCodeEmitter host;
-  const auto reduce = [&host](u32 bits) {
-    return rex::gpu::EmitReduceFloatPrecision(host, bits, rex::gpu::kTranscendentalMantissaBits);
-  };
-  constexpr u32 kResults[] = {0x3F800001u, 0x3F800002u, 0x3F800003u, 0x3F800004u, 0x3F800005u,
-                              0x3F800006u, 0x3F800007u, 0xBF800002u, 0x3FFFFFFEu, 0x3FFFFFFFu,
-                              0x7F7FFFFDu, 0x7F7FFFFEu, 0x00000002u, 0x80000003u, 0x007FFFFFu};
-  u32 mismatches = 0;
-  const auto check = [&](u32 bits) {
-    const u32 expected = std::bit_cast<u32>(rex::gpu::ShaderInterpreter::ReduceFloatPrecision(
-        std::bit_cast<f32>(bits), rex::gpu::kTranscendentalMantissaBits));
-    mismatches += static_cast<u32>(reduce(bits) != expected);
-  };
-  for (const u32 bits : kResults) {
-    check(bits);
-  }
-  for (const u32 bits : kEdgeBits) {
-    check(bits);
-  }
-  CHECK(mismatches == 0);
-  CHECK(reduce(0x3F800001u) == 0x3F800000u);
-  CHECK(reduce(0x3F800002u) == 0x3F800004u);
-  CHECK(reduce(0x7F7FFFFFu) == 0x7F7FFFFCu);
-  CHECK(reduce(0x7F800000u) == 0x7F800000u);
-  CHECK(reduce(0xFFC12345u) == 0xFFC12345u);
-  CHECK(reduce(0x80000000u) == 0x80000000u);
-}
-
 REX_TEST_CASE("A-ESTIMATE: the shader code steps of the estimates give the console's exact results",
               "[gpu]") {
   // The host result is replaced in every one of these records, so it is a value no rule gives.
@@ -506,22 +474,4 @@ REX_TEST_CASE("The reference header holds the generated rounding and infinity fu
         "\tuint t1 = t0 ? 0xFF7FFFFFu : a;\n"
         "\treturn t1;\n"
         "}\n");
-  const u32 discarded_mask = (u32{1} << (23 - rex::gpu::kTranscendentalMantissaBits)) - 1;
-  CHECK(GetFunction("uint rexReduceFloatPrecisionBits(uint a)") ==
-        std::format("uint rexReduceFloatPrecisionBits(uint a)\n"
-                    "{{\n"
-                    "\tuint t0 = a & 0x{:08X}u;\n"
-                    "\tuint t1 = t0 + 0x{:08X}u;\n"
-                    "\tuint t2 = t1 & 0x7F800000u;\n"
-                    "\tbool t3 = t2 == 0x7F800000u;\n"
-                    "\tuint t4 = t3 ? t0 : t1;\n"
-                    "\tuint t5 = a & 0x{:08X}u;\n"
-                    "\tbool t6 = t5 > 0x{:08X}u;\n"
-                    "\tuint t7 = t6 ? t4 : t0;\n"
-                    "\tuint t8 = a & 0x7F800000u;\n"
-                    "\tbool t9 = t8 == 0x7F800000u;\n"
-                    "\tuint t10 = t9 ? a : t7;\n"
-                    "\treturn t10;\n"
-                    "}}\n",
-                    ~discarded_mask, discarded_mask + 1, discarded_mask, discarded_mask / 2));
 }

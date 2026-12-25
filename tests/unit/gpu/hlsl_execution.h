@@ -130,9 +130,12 @@ class HLSLStageRunner {
   static constexpr size_t kVertexOutputCount = 3;
   using VertexOutputs = std::array<Bits4, kVertexOutputCount>;
 
-  /** @param is_exact True for exact `accuracy.pixel_math` in the layout of the emitted HLSL. */
-  explicit HLSLStageRunner(bool is_exact)
-      : layout_(MakeLayout(is_exact)), device_(layout_), compiler_(layout_) {}
+  /**
+   * @param is_exact True for exact `accuracy.pixel_math` in the layout of the emitted HLSL.
+   * @param is_exact_vertex True for exact `accuracy.vertex_math` in that layout.
+   */
+  explicit HLSLStageRunner(bool is_exact, bool is_exact_vertex = true)
+      : layout_(MakeLayout(is_exact, is_exact_vertex)), device_(layout_), compiler_(layout_) {}
 
   const rex::xenos::ShaderBindingLayout& GetLayout() const { return layout_; }
 
@@ -296,11 +299,13 @@ class HLSLStageRunner {
   static constexpr const char* kLoopConstantsName = "g_LoopConstants";
 
   /** The reference layout with the loop constants of a draw in the shared block. */
-  static rex::xenos::ShaderBindingLayout MakeLayout(bool is_exact) {
+  static rex::xenos::ShaderBindingLayout MakeLayout(bool is_exact, bool is_exact_vertex) {
     rex::xenos::ShaderBindingLayout layout = shader_test::MakeTestLayout();
     layout.alpha_test_variants = true;
     layout.accuracy.pixel_math =
         is_exact ? rex::xenos::Accuracy::kExact : rex::xenos::Accuracy::kFast;
+    layout.accuracy.vertex_math =
+        is_exact_vertex ? rex::xenos::Accuracy::kExact : rex::xenos::Accuracy::kFast;
     rex::u32 offset = 4 * layout.descriptor_table_bytes;
     for (const rex::xenos::SharedConstant& constant : layout.shared_constants) {
       offset = std::max(offset, constant.offset + rex::xenos::GetSharedConstantSize(constant));
