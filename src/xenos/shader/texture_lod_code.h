@@ -622,12 +622,12 @@ class QuadGradientCodeEmitter {
     const Value larger_mantissa = GetMantissa(larger, exponent);
     const Value any_smaller_mantissa = GetMantissa(smaller, smaller_exponent);
     const Value smaller_mantissa = e_.Select(is_lost, zero, any_smaller_mantissa);
-    // The shift of a negative mantissa rounds it down, which cuts the difference toward zero.
-    const Value negated_mantissa = e_.Int(alu::IntOp::kSubtract, zero, smaller_mantissa);
+    const Value shifted_mantissa = e_.Int(alu::IntOp::kShiftRight, smaller_mantissa, count);
+    const Value cut_mantissa = With(alu::IntOp::kAnd, shifted_mantissa, UINT32_C(0xFFFFFF80));
+    const Value negated_mantissa = e_.Int(alu::IntOp::kSubtract, zero, cut_mantissa);
     const Value sign_difference = e_.Int(alu::IntOp::kXor, end, start);
     const Value is_sum = IsWith(alu::IntCompare::kGreater, sign_difference, 0x7FFFFFFF);
-    const Value signed_mantissa = e_.Select(is_sum, smaller_mantissa, negated_mantissa);
-    const Value term = e_.Int(alu::IntOp::kSignedShiftRight, signed_mantissa, count);
+    const Value term = e_.Select(is_sum, cut_mantissa, negated_mantissa);
     const Value magnitude = e_.Int(alu::IntOp::kAdd, larger_mantissa, term);
 
     const Value nonzero = With(alu::IntOp::kOr, magnitude, 1);
