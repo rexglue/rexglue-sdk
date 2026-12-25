@@ -619,7 +619,7 @@ The [`vertex_math` and `pixel_math`](#accuracy) keys select the arithmetic of ea
 With `"fast"`, a shader computes with the float operations of the host. Its results differ from the console in these cases:
 
 - The rounding and the treatment of denormals are the ones of the host.
-- The product of zero and an infinity or a NaN is a NaN.
+- The product of zero and an infinity or a NaN is a NaN in a vertex shader. The compiler assumes that the operands of a pixel shader are finite, and the product can have another value there.
 - `rcp`, `rsq`, `log` and `exp` limit an infinite result to the largest finite float of its sign. A shader that normalizes a zero vector gets a zero vector.
 - `max` and `min` with one NaN operand return the other operand.
 

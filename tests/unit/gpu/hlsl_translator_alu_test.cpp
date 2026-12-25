@@ -674,23 +674,25 @@ REX_TEST_CASE(
   const std::string& header = rex::test::GetReferenceShaderText();
   CHECK_LACKS(header, "rsqrt");
   CHECK_HAS(header,
-            "float rexRcp(float a)\n{\n\tprecise float result = 1.0 / a;\n\treturn clamp(result, "
-            "-REX_FLT_MAX, REX_FLT_MAX);\n}\n");
+            "float rexRcp(float a)\n{\n\treturn clamp(1.0 / a, -REX_FLT_MAX, REX_FLT_MAX);\n}\n");
   CHECK_HAS(header,
-            "float rexRcpf(float a)\n{\n\tprecise float result = 1.0 / a;\n\treturn isinf(result) "
-            "? 0.0 : result;\n}\n");
+            "float rexRcpf(float a)\n{\n\tfloat result = 1.0 / a;\n\treturn isinf(result) ? 0.0 : "
+            "result;\n}\n");
   CHECK_HAS(header,
-            "float rexRsq(float a)\n{\n\tprecise float root = sqrt(a);\n\tprecise float result = "
-            "1.0 / root;\n\treturn clamp(result, -REX_FLT_MAX, REX_FLT_MAX);\n}\n");
-  CHECK_HAS(header,
-            "float rexRsqf(float a)\n{\n\tprecise float root = sqrt(a);\n\tprecise float result = "
-            "1.0 / root;\n\treturn isinf(result) ? 0.0 : result;\n}\n");
-  CHECK_HAS(header,
-            "float rexLog(float a)\n{\n\tprecise float result = log2(a);\n\treturn clamp(result, "
-            "-REX_FLT_MAX, REX_FLT_MAX);\n}\n");
-  CHECK_HAS(header,
-            "float rexExp(float a)\n{\n\tprecise float result = exp2(a);\n\treturn min(result, "
+            "float rexRsq(float a)\n{\n\treturn clamp(1.0 / sqrt(a), -REX_FLT_MAX, "
             "REX_FLT_MAX);\n}\n");
+  CHECK_HAS(header,
+            "float rexRsqf(float a)\n{\n\tfloat result = 1.0 / sqrt(a);\n\treturn isinf(result) ? "
+            "0.0 : result;\n}\n");
+  CHECK_HAS(header,
+            "float rexLog(float a)\n{\n\treturn clamp(log2(a), -REX_FLT_MAX, REX_FLT_MAX);\n}\n");
+  CHECK_HAS(header, "float rexExp(float a)\n{\n\treturn min(exp2(a), REX_FLT_MAX);\n}\n");
+  const std::span<const rex::xenos::ReferenceShaderFile> files =
+      rex::xenos::GetReferenceShaderFiles();
+  const auto arithmetic = std::ranges::find(files, rex::xenos::kReferenceShaderArithmeticName,
+                                            &rex::xenos::ReferenceShaderFile::name);
+  REQUIRE(arithmetic != files.end());
+  CHECK_LACKS(std::string(arithmetic->text), "precise");
 }
 
 REX_TEST_CASE("The scalar set predicate operations store the predicate", "[gpu][shader][hlsl]") {

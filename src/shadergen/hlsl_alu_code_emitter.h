@@ -142,8 +142,10 @@ class HLSLShaderTranslator::ALUCodeEmitter {
    * Creates an emitter.
    *
    * @param lines Receives the statements, each indented by one tab.
+   * @param float_type The type of the temporaries of the float steps.
    */
-  explicit ALUCodeEmitter(std::string& lines) : lines_(lines) {}
+  explicit ALUCodeEmitter(std::string& lines, std::string_view float_type = "precise float")
+      : lines_(lines), float_type_(float_type) {}
 
   Value Constant(u32 value) { return values_.emplace_back(std::format("0x{:08X}u", value)); }
   Value Int(alu::IntOp op, const Value& a, const Value& b) {
@@ -228,37 +230,35 @@ class HLSLShaderTranslator::ALUCodeEmitter {
   }
 
   /**
-   * The float steps of the host sampler reads. Every temporary is precise, so that dxc keeps the
-   * order of the operations.
+   * The float steps of the host sampler reads. Each temporary has the float type of the emitter,
+   * and with a precise type dxc keeps the order of the operations.
    */
   Float FloatConstant(f32 value) {
     return values_.emplace_back(std::format("asfloat(0x{:08X}u)", std::bit_cast<u32>(value)));
   }
   Float FloatAdd(const Float& a, const Float& b) {
-    return Declare("precise float", std::format("{} + {}", a, b));
+    return Declare(float_type_, std::format("{} + {}", a, b));
   }
   Float FloatSubtract(const Float& a, const Float& b) {
-    return Declare("precise float", std::format("{} - {}", a, b));
+    return Declare(float_type_, std::format("{} - {}", a, b));
   }
   Float FloatMultiply(const Float& a, const Float& b) {
-    return Declare("precise float", std::format("{} * {}", a, b));
+    return Declare(float_type_, std::format("{} * {}", a, b));
   }
   Float FloatDivide(const Float& a, const Float& b) {
-    return Declare("precise float", std::format("{} / {}", a, b));
+    return Declare(float_type_, std::format("{} / {}", a, b));
   }
   Float FloatMin(const Float& a, const Float& b) {
-    return Declare("precise float", std::format("min({}, {})", a, b));
+    return Declare(float_type_, std::format("min({}, {})", a, b));
   }
   Float FloatMax(const Float& a, const Float& b) {
-    return Declare("precise float", std::format("max({}, {})", a, b));
+    return Declare(float_type_, std::format("max({}, {})", a, b));
   }
-  Float FloatAbs(const Float& a) { return Declare("precise float", std::format("abs({})", a)); }
-  Float FloatFloor(const Float& a) { return Declare("precise float", std::format("floor({})", a)); }
-  Float FloatTruncate(const Float& a) {
-    return Declare("precise float", std::format("trunc({})", a));
-  }
+  Float FloatAbs(const Float& a) { return Declare(float_type_, std::format("abs({})", a)); }
+  Float FloatFloor(const Float& a) { return Declare(float_type_, std::format("floor({})", a)); }
+  Float FloatTruncate(const Float& a) { return Declare(float_type_, std::format("trunc({})", a)); }
   Float CopySign(const Float& magnitude, const Float& sign) {
-    return Declare("precise float",
+    return Declare(float_type_,
                    std::format("asfloat((asuint({}) & 0x7FFFFFFFu) | (asuint({}) & 0x80000000u))",
                                magnitude, sign));
   }
@@ -269,7 +269,7 @@ class HLSLShaderTranslator::ALUCodeEmitter {
     return Declare("bool", std::format("{} >= {}", a, b));
   }
   Float FloatSelect(const Value& condition, const Float& if_true, const Float& if_false) {
-    return Declare("precise float", std::format("{} ? {} : {}", condition, if_true, if_false));
+    return Declare(float_type_, std::format("{} ? {} : {}", condition, if_true, if_false));
   }
 
  private:
@@ -280,6 +280,7 @@ class HLSLShaderTranslator::ALUCodeEmitter {
   }
 
   std::string& lines_;
+  std::string_view float_type_;
   std::deque<std::string> values_;
   u32 count_ = 0;
 };
@@ -413,35 +414,29 @@ inline std::string RenderALUFunctions() {
       "}\n"
       "\nfloat rexRcp(float a)\n"
       "{\n"
-      "\tprecise float result = 1.0 / a;\n"
-      "\treturn clamp(result, -REX_FLT_MAX, REX_FLT_MAX);\n"
+      "\treturn clamp(1.0 / a, -REX_FLT_MAX, REX_FLT_MAX);\n"
       "}\n"
       "\nfloat rexRcpf(float a)\n"
       "{\n"
-      "\tprecise float result = 1.0 / a;\n"
+      "\tfloat result = 1.0 / a;\n"
       "\treturn isinf(result) ? 0.0 : result;\n"
       "}\n"
       "\nfloat rexRsq(float a)\n"
       "{\n"
-      "\tprecise float root = sqrt(a);\n"
-      "\tprecise float result = 1.0 / root;\n"
-      "\treturn clamp(result, -REX_FLT_MAX, REX_FLT_MAX);\n"
+      "\treturn clamp(1.0 / sqrt(a), -REX_FLT_MAX, REX_FLT_MAX);\n"
       "}\n"
       "\nfloat rexRsqf(float a)\n"
       "{\n"
-      "\tprecise float root = sqrt(a);\n"
-      "\tprecise float result = 1.0 / root;\n"
+      "\tfloat result = 1.0 / sqrt(a);\n"
       "\treturn isinf(result) ? 0.0 : result;\n"
       "}\n"
       "\nfloat rexLog(float a)\n"
       "{\n"
-      "\tprecise float result = log2(a);\n"
-      "\treturn clamp(result, -REX_FLT_MAX, REX_FLT_MAX);\n"
+      "\treturn clamp(log2(a), -REX_FLT_MAX, REX_FLT_MAX);\n"
       "}\n"
       "\nfloat rexExp(float a)\n"
       "{\n"
-      "\tprecise float result = exp2(a);\n"
-      "\treturn min(result, REX_FLT_MAX);\n"
+      "\treturn min(exp2(a), REX_FLT_MAX);\n"
       "}\n";
 
   out += "\n#endif\n";

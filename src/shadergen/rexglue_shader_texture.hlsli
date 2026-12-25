@@ -22,13 +22,12 @@ float rexHostNormalized(float coordinate, float size, bool isUnnormalized, uint 
 {
     if (isUnnormalized)
     {
-        precise float texels = rexHostUnnormalizedTexels(coordinate, size, rexHostCountsTexels(clampMode));
+        float texels = rexHostUnnormalizedTexels(coordinate, size, rexHostCountsTexels(clampMode));
         if (offset != 0u)
         {
             texels += (float)(int)offset * 0.5;
         }
-        precise float normalized = texels / size;
-        return normalized;
+        return texels / size;
     }
     if (offset != 0u)
     {
