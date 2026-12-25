@@ -344,6 +344,28 @@ REX_TEST_CASE("events: KeInitializeEvent on an initialized event reuses its obje
   });
 }
 
+REX_TEST_CASE("events: an inline guest event reinitialized in place drops its stale signaled state",
+              "[kernel][sync]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 event = c.Alloc(0x10);
+    const auto init_inline = [&]() {
+      c.Store32(event + 0, 0);  // notification event (type 0)
+      c.Store32(event + 4, 0);  // unsignaled
+      c.Store32(event + 8, event + 8);
+      c.Store32(event + 0xC, event + 8);
+    };
+
+    init_inline();
+    c.Kernel("KeSetEvent", {event, 0, 0});
+    CHECK(WaitObject(c, event, 0) == 0);
+
+    // Re-initialize the same guest address inline (unsignaled) without calling KeInitializeEvent.
+    init_inline();
+    CHECK(WaitObject(c, event, 0) == kTimeout);
+  });
+}
+
 namespace {
 
 std::atomic<int> g_timer_dpc_runs{0};

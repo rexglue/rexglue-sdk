@@ -39,6 +39,12 @@ namespace rex::kernel {
 
 namespace {
 
+// Stamped into guest-owned X_DISPATCH_HEADER::wait_list_flink when ResolveObject lazily binds an
+// inline guest header (as_type < 0, e.g. XACT reusing inline X_KEVENTs without KeInitializeEvent).
+// If the guest reinitializes the header in place, wait_list_flink is overwritten and invalidates
+// the stale cached host object without affecting objects registered via Emplace or KeInitialize*.
+constexpr u32 kGuestHeaderSentinel = 0x584F424Au;
+
 bool TypeMatchesHeader(ObjectType type, u32 header_type) {
   switch (type) {
     case ObjectType::kEvent:
@@ -478,10 +484,12 @@ ObjectPin ObjectTable::ResolveObject(u32 address, i32 as_type) {
     std::shared_lock table_lock(mutex_);
     if (auto block = block_objects_.find(address); block != block_objects_.end()) {
       KernelObject* object = block->second;
-      const bool current = object->owns_guest_block
-                               ? object->reinit_requests.load(std::memory_order_acquire) ==
-                                     object->reinit_done.load(std::memory_order_acquire)
-                               : TypeMatchesHeader(object->GetType(), header->type);
+      const bool current =
+          object->owns_guest_block
+              ? object->reinit_requests.load(std::memory_order_acquire) ==
+                    object->reinit_done.load(std::memory_order_acquire)
+              : (TypeMatchesHeader(object->GetType(), header->type) &&
+                 (!object->header_sentinel || header->wait_list_flink == kGuestHeaderSentinel));
       if (current) {
         object->pins.Pin();
         return ObjectPin(object, 0);
@@ -489,6 +497,7 @@ ObjectPin ObjectTable::ResolveObject(u32 address, i32 as_type) {
     }
   }
   std::lock_guard lock(identity_mutex_);
+  const bool stamp_sentinel = as_type < 0;
   if (as_type == -1) {
     as_type = header->type;
   }
@@ -498,7 +507,8 @@ ObjectPin ObjectTable::ResolveObject(u32 address, i32 as_type) {
     std::shared_lock table_lock(mutex_);
     if (auto block = block_objects_.find(address); block != block_objects_.end()) {
       if (block->second->owns_guest_block ||
-          TypeMatchesHeader(block->second->GetType(), header->type)) {
+          (TypeMatchesHeader(block->second->GetType(), header->type) &&
+           (!block->second->header_sentinel || header->wait_list_flink == kGuestHeaderSentinel))) {
         block->second->pins.Pin();
         hit = block->second;
       } else {
@@ -525,9 +535,13 @@ ObjectPin ObjectTable::ResolveObject(u32 address, i32 as_type) {
   if (!object) {
     return {};
   }
+  if (stamp_sentinel) {
+    header->wait_list_flink = kGuestHeaderSentinel;
+  }
   std::unique_lock table_lock(mutex_);
   KernelObject* raw = Register(std::move(object), AddOptions{{}, ObjectBlock{address}});
   raw->header_hold = true;
+  raw->header_sentinel = stamp_sentinel;
   raw->pins.Pin();
   return ObjectPin(raw, 0);
 }

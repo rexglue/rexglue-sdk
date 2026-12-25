@@ -60,6 +60,7 @@ struct KernelObject {
   std::string name;              /**< Empty for an unnamed object. */
   std::vector<X_HANDLE> handles; /**< One entry per open, in the order opened. */
   bool header_hold = false;      /**< Held by ResolveObject until ForgetAddress, like a handle. */
+  bool header_sentinel = false;  /**< True when ResolveObject stamped wait_list_flink. */
   u32 pointer_refs = 0;          /**< Pointer references, which keep the object without a handle. */
   u32 guest_ptr = 0;             /**< Address of the object body, 0 without a guest block. */
   bool owns_guest_block = false; /**< True when the destructor frees the block at guest_ptr. */
