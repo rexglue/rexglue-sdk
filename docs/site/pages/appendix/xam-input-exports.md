@@ -13,7 +13,7 @@ This page lists what each XAM input export returns. A game calls these exports t
 
 | Export | Result |
 |---|---|
-| `XamInputGetState` | Writes the state of the user and returns success. With a null state pointer it returns success and writes nothing. For user 0 with no device it writes a neutral state (the [idle pad](../devices/input.md#idle-pad)). During a [UI block](../devices/input.md#blocking-game-input-while-ui-is-open) it writes a neutral state for a user with a device. |
+| `XamInputGetState` | Writes the state of the user and returns success. With a null state pointer it returns success and writes nothing, and a [short press](../devices/input.md#short-presses) stays for the next call. For user 0 with no device it writes a neutral state (the [idle pad](../devices/input.md#idle-pad)). During a [UI block](../devices/input.md#blocking-game-input-while-ui-is-open) it writes a neutral state for a user with a device. |
 | `XamInputGetCapabilities`, `XamInputGetCapabilitiesEx` | Write the capabilities of the user's device. A null pointer returns `X_ERROR_BAD_ARGUMENTS`. |
 | `XamInputSetState` | Sets the vibration of the user. A null pointer returns `X_ERROR_BAD_ARGUMENTS`. |
 | `XamInputGetKeystroke` | Takes the next keystroke of the user. The user index is passed by value. |

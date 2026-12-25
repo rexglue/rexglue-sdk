@@ -15,6 +15,7 @@
 #include "object_app.h"
 
 #include <array>
+#include <chrono>
 #include <exception>
 #include <functional>
 #include <map>
@@ -32,6 +33,7 @@
 #include <rex/driver_module.h>
 #include <rex/ui/ui_system.h>
 
+#include "hid/tap_latch.h"
 #include "temp_folder.h"
 
 namespace rex::test_input {
@@ -171,6 +173,24 @@ inline rex::hid::PadState Buttons(u16 buttons) {
   rex::hid::PadState state;
   state.buttons = buttons;
   return state;
+}
+
+/**
+ * Runs a sequence of pad reads until one run takes no longer than the gap a kept press survives,
+ * and returns what that run returned. The sequence must give the same result on every run.
+ */
+template <typename Sequence>
+auto ReadWithinTapGap(const Sequence& sequence) {
+  constexpr int kAttempts = 20;
+  for (int attempt = 0; attempt < kAttempts; ++attempt) {
+    const auto start = std::chrono::steady_clock::now();
+    auto result = sequence();
+    if (std::chrono::steady_clock::now() - start <= rex::hid::detail::TapLatch::kReaderGap) {
+      return result;
+    }
+  }
+  FAIL("no run of the pad reads fit into the gap");
+  return sequence();
 }
 
 }  // namespace rex::test_input

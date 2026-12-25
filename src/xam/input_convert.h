@@ -110,10 +110,10 @@ inline rex::kernel::X_RESULT TakeInputKeystroke(rex::hid::IInputSystem& input, u
   const bool want_keyboard = (flags & rex::xam::kXInputFlagKeyboard) != 0;
   const bool keyboard_attached = want_keyboard && input.GetSettings().mnk_passthrough.Get();
   for (u32 candidate = first; candidate < last; ++candidate) {
-    if (want_gamepad && input.GetState(candidate)) {
+    if (want_gamepad && input.PeekState(candidate)) {
       return rex::kernel::X_ERROR_EMPTY;
     }
-    if (keyboard_attached && candidate == 0 && input.GetState(candidate)) {
+    if (keyboard_attached && candidate == 0 && input.PeekState(candidate)) {
       return rex::kernel::X_ERROR_EMPTY;
     }
   }

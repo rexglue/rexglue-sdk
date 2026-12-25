@@ -923,3 +923,162 @@ REX_TEST_CASE("a button held across a UI block stays masked when its opposite is
     CHECK(reading->state.buttons == kPadDPadRight);
   });
 }
+
+REX_TEST_CASE("a button pressed and released between two reads reads pressed once", "[hid][tap]") {
+  using namespace rex::hid;
+  Run("fake_a", [](IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(0);
+    struct Readings {
+      IInputSystem::PadReading before, peeked, reported, after;
+      u16 presses = 0;
+    };
+    const Readings got = ReadWithinTapGap([&] {
+      Readings readings;
+      readings.before = input.GetState(0).value();
+      g_fake[0].presses[1] = kPadA;
+      readings.peeked = input.PeekState(0).value();
+      readings.presses = input.TakePadPresses(0).value();
+      readings.reported = input.GetState(0).value();
+      readings.after = input.GetState(0).value();
+      return readings;
+    });
+    CHECK(got.before.state.buttons == 0);
+    CHECK(got.peeked.state.buttons == 0);
+    CHECK(got.presses == kPadA);
+    CHECK(got.reported.state.buttons == kPadA);
+    CHECK(got.after.state.buttons == 0);
+    CHECK(got.reported.packet == got.before.packet + 1);
+    CHECK(got.after.packet == got.reported.packet + 1);
+  });
+}
+
+REX_TEST_CASE("a button pressed again between two reads raises the packet number", "[hid][tap]") {
+  using namespace rex::hid;
+  Run("fake_a", [](IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    const auto [held, repeated] = ReadWithinTapGap([&] {
+      g_fake[0].states[1] = Buttons(kPadA);
+      const auto first = input.GetState(0).value();
+      g_fake[0].states[1] = Buttons(0);
+      g_fake[0].presses[1] = kPadA;
+      return std::pair(first, input.GetState(0).value());
+    });
+    CHECK(repeated.state.buttons == kPadA);
+    CHECK(repeated.packet == held.packet + 1);
+  });
+}
+
+REX_TEST_CASE("a UI block discards the kept presses", "[hid][tap]") {
+  using namespace rex::hid;
+  Run("fake_a", [](IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(0);
+    const auto [made_before, made_during] = ReadWithinTapGap([&] {
+      REQUIRE(input.GetState(0).has_value());
+      g_fake[0].presses[1] = kPadB;
+      REQUIRE(input.PeekState(0).has_value());
+      input.AcquireUIBlock();
+      input.ReleaseUIBlock();
+      const u16 first = input.GetState(0).value().state.buttons;
+      input.AcquireUIBlock();
+      g_fake[0].presses[1] = kPadB;
+      input.ReleaseUIBlock();
+      return std::pair(first, input.GetState(0).value().state.buttons);
+    });
+    CHECK(made_before == 0);
+    CHECK(made_during == 0);
+  });
+}
+
+REX_TEST_CASE("a focus change discards the kept presses", "[hid][tap]") {
+  using namespace rex::hid;
+  Run("fake_a", [](IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(0);
+    const auto focus = [&input](rex::InputEvent::Type type) {
+      rex::InputEvent event{.type = type};
+      input.OnInputEvent(event);
+    };
+    const auto [made_before, made_during] = ReadWithinTapGap([&] {
+      REQUIRE(input.GetState(0).has_value());
+      g_fake[0].presses[1] = kPadX;
+      REQUIRE(input.PeekState(0).has_value());
+      focus(rex::InputEvent::Type::kFocusLost);
+      focus(rex::InputEvent::Type::kFocusGained);
+      const u16 first = input.GetState(0).value().state.buttons;
+      focus(rex::InputEvent::Type::kFocusLost);
+      g_fake[0].presses[1] = kPadX;
+      focus(rex::InputEvent::Type::kFocusGained);
+      return std::pair(first, input.GetState(0).value().state.buttons);
+    });
+    CHECK(made_before == 0);
+    CHECK(made_during == 0);
+  });
+}
+
+REX_TEST_CASE("a kept press goes away with a change of the user's pads", "[hid][tap]") {
+  using namespace rex::hid;
+  Run(
+      "fake_a",
+      [](IInputSystem& input) {
+        g_fake[0].states[1] = Buttons(0);
+        g_fake[0].states[2] = Buttons(0);
+        const u16 reported = ReadWithinTapGap([&] {
+          g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1)};
+          ++g_fake[0].revision;
+          REQUIRE(input.GetState(0).has_value());
+          g_fake[0].presses[2] = kPadY;
+          REQUIRE(input.PeekState(0).has_value());
+          g_fake[0].devices = {MakePad(1, 0)};
+          ++g_fake[0].revision;
+          return input.GetState(0).value().state.buttons;
+        });
+        CHECK(reported == 0);
+      },
+      true);
+}
+
+REX_TEST_CASE("with keep_short_presses off a press between two reads is not reported",
+              "[hid][tap]") {
+  using namespace rex::hid;
+  Run("fake_a", [](IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(0);
+    auto& keep = input.GetSettings().keep_short_presses;
+    const auto got = ReadWithinTapGap([&] {
+      REQUIRE(input.GetState(0).has_value());
+      REQUIRE(keep.Set(false));
+      REQUIRE(input.GetState(0).has_value());
+      g_fake[0].presses[1] = kPadA;
+      const u16 while_off = input.GetState(0).value().state.buttons;
+      g_fake[0].presses[1] = kPadY;
+      REQUIRE(input.PeekState(0).has_value());
+      g_fake[0].presses[1] = kPadX;
+      REQUIRE(keep.Set(true));
+      const u16 from_off = input.GetState(0).value().state.buttons;
+      g_fake[0].presses[1] = kPadB;
+      return std::array{while_off, from_off, input.GetState(0).value().state.buttons};
+    });
+    CHECK(got == std::array<u16, 3>{0, 0, kPadB});
+  });
+}
+
+REX_TEST_CASE("kept presses of opposite D-pad directions cancel", "[hid][tap]") {
+  using namespace rex::hid;
+  Run("fake_a", [](IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    const auto got = ReadWithinTapGap([&] {
+      g_fake[0].states[1] = Buttons(0);
+      REQUIRE(input.GetState(0).has_value());
+      g_fake[0].presses[1] = kPadDPadLeft | kPadDPadRight;
+      const u16 both_kept = input.GetState(0).value().state.buttons;
+      g_fake[0].states[1] = Buttons(kPadDPadLeft);
+      REQUIRE(input.GetState(0).has_value());
+      g_fake[0].presses[1] = kPadDPadRight;
+      return std::pair(both_kept, input.GetState(0).value().state.buttons);
+    });
+    CHECK(got.first == 0);
+    CHECK(got.second == kPadDPadLeft);
+  });
+}
