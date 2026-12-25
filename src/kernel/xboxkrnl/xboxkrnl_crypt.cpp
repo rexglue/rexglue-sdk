@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstring>
 #include <vector>
 
@@ -287,6 +288,7 @@ REX_STATIC_ASSERT_SIZE(XECRYPT_RSA, 0x10);
 namespace {
 
 using Number = std::vector<u64>;
+using U128 = unsigned __int128;
 
 constexpr u32 kBignumMaxDigits = 0x40;
 
@@ -342,7 +344,6 @@ bool SubtractNumber(Number& value, const Number& amount) {
  */
 Number MontgomeryMultiply(const Number& first, const Number& second, const Number& modulus,
                           u64 inverse) {
-  using U128 = unsigned __int128;
   const size_t size = modulus.size();
   const u64 negated_inverse = 0 - inverse;
   Number accumulator(size + 2, 0);
@@ -411,6 +412,27 @@ Number ReduceNumber(const Number& value, const Number& modulus) {
   return remainder;
 }
 
+/**
+ * Returns first * second modulo the nonzero modulus.
+ *
+ * @param first The first factor.
+ * @param second The second factor.
+ * @param modulus The nonzero modulus.
+ */
+Number MultiplyModulo(const Number& first, const Number& second, const Number& modulus) {
+  Number product(first.size() + second.size(), 0);
+  for (size_t i = 0; i < second.size(); ++i) {
+    u64 carry = 0;
+    for (size_t j = 0; j < first.size(); ++j) {
+      const U128 sum = U128{product[i + j]} + U128{first[j]} * second[i] + carry;
+      product[i + j] = static_cast<u64>(sum);
+      carry = static_cast<u64>(sum >> 64);
+    }
+    product[i + first.size()] = carry;
+  }
+  return ReduceNumber(product, modulus);
+}
+
 /** Modular arithmetic for an odd modulus in Montgomery form. */
 class Montgomery {
  public:
@@ -451,6 +473,35 @@ class Montgomery {
 
 bool IsRsaSizeValid(const XECRYPT_RSA& rsa) {
   return rsa.size >= kRsaMinDigits && rsa.size <= kBignumMaxDigits;
+}
+
+constexpr u32 kSigDigits = 0x20;
+
+bool IsSigKey(const XECRYPT_RSA& rsa) {
+  const u32 exponent = rsa.public_exponent;
+  return rsa.size == kSigDigits && (exponent == 3 || exponent == 0x10001);
+}
+
+/**
+ * Returns block * R^(exponent - 1) mod modulus, with R = 2^2048 and block the formatted signature
+ * block of the hash and salt.
+ *
+ * @param hash The 20 byte SHA1 hash.
+ * @param salt The 10 byte salt.
+ * @param modulus The nonzero modulus of kSigDigits quadwords.
+ * @param exponent The public exponent, 3 or 65537.
+ */
+Number FactoredSigBlock(MappedVoid hash, MappedVoid salt, const Number& modulus, u32 exponent) {
+  EXCRYPT_SIG block;
+  ExCryptBnQwBeSigFormat(&block, hash.As<const u8*>(), salt.As<const u8*>());
+  Number radix(kSigDigits + 1, 0);
+  radix.back() = 1;
+  Number factor = ReduceNumber(radix, modulus);
+  for (int i = std::countr_zero(exponent - 1); i > 0; --i) {
+    factor = MultiplyModulo(factor, factor, modulus);
+  }
+  return MultiplyModulo(LoadNumber(reinterpret_cast<const be_u64*>(&block), kSigDigits), factor,
+                        modulus);
 }
 
 }  // namespace
@@ -699,42 +750,46 @@ void XeCryptBnQwBeSigFormat_entry(MappedVoid sig, MappedVoid hash, MappedVoid sa
   ExCryptBnQwBeSigFormat(sig.As<EXCRYPT_SIG*>(), hash.As<const u8*>(), salt.As<const u8*>());
 }
 
-constexpr u32 kSigDigits = 0x20;
-
 /**
- * Signs the formatted block of a SHA1 hash and a 10 byte salt with an RSA private key.
+ * Computes block * R^(e - 1) mod n, with R = 2^2048, block the formatted signature block of a SHA1
+ * hash and a 10 byte salt, n the modulus and e the public exponent. XeCryptBnQwNeRsaPrvCrypt of
+ * the result is the signature.
  *
- * @param sig Receives the 256 byte signature, left untouched on failure.
+ * @param sig Receives the 256 byte result, left untouched on failure.
  * @param hash The 20 byte SHA1 hash.
  * @param salt The 10 byte salt.
- * @param rsa The private key, a header followed by the modulus and the CRT numbers.
- * @return 1 on success, 0 when the key is not 32 quadwords or the private operation fails.
+ * @param rsa A public or private key, of which the header and the modulus are read.
+ * @return 1 on success, 0 when the key is not 32 quadwords with a nonzero modulus and an exponent
+ * of 3 or 65537.
  */
 u32 XeCryptBnQwBeSigCreate_entry(MappedVoid sig, MappedVoid hash, MappedVoid salt,
                                  GuestPtrT<XECRYPT_RSA> rsa) {
-  if (rsa->size != kSigDigits) {
+  if (!IsSigKey(*rsa)) {
     return 0;
   }
-  EXCRYPT_SIG block;
-  ExCryptBnQwBeSigFormat(&block, hash.As<const u8*>(), salt.As<const u8*>());
-  return XeCryptBnQwNeRsaPrvCrypt_entry(MappedU64::FromHost(reinterpret_cast<be_u64*>(&block)),
-                                        MappedU64::FromHost(sig.As<be_u64*>()), rsa);
+  const Number modulus = LoadNumber(reinterpret_cast<const be_u64*>(&rsa[1]), kSigDigits);
+  if (std::ranges::all_of(modulus, [](u64 digit) { return digit == 0; })) {
+    return 0;
+  }
+  StoreNumber(FactoredSigBlock(hash, salt, modulus, rsa->public_exponent), sig.As<be_u64*>());
+  return 1;
 }
 
 /**
- * Verifies a signature against the formatted block of a SHA1 hash and a 10 byte salt.
+ * Verifies a signature of a SHA1 hash and a 10 byte salt. The signature matches when
+ * sig^e mod n equals block * R^(e - 1) mod n, with R = 2^2048, block the formatted signature
+ * block, n the modulus and e the public exponent.
  *
  * @param sig The 256 byte signature.
  * @param hash The 20 byte SHA1 hash.
  * @param salt The 10 byte salt.
  * @param rsa The public key, a header followed by the modulus.
  * @return 1 when the signature matches, 0 when the key is not 32 quadwords with an exponent of 3
- * or 65537, the public operation fails or the blocks differ.
+ * or 65537, the public operation fails or the numbers differ.
  */
 u32 XeCryptBnQwBeSigVerify_entry(MappedVoid sig, MappedVoid hash, MappedVoid salt,
                                  GuestPtrT<XECRYPT_RSA> rsa) {
-  const u32 exponent = rsa->public_exponent;
-  if (rsa->size != kSigDigits || (exponent != 3 && exponent != 0x10001)) {
+  if (!IsSigKey(*rsa)) {
     return 0;
   }
   EXCRYPT_SIG recovered;
@@ -743,9 +798,11 @@ u32 XeCryptBnQwBeSigVerify_entry(MappedVoid sig, MappedVoid hash, MappedVoid sal
                                       rsa)) {
     return 0;
   }
-  EXCRYPT_SIG expected;
-  ExCryptBnQwBeSigFormat(&expected, hash.As<const u8*>(), salt.As<const u8*>());
-  return std::memcmp(&recovered, &expected, sizeof(expected)) == 0 ? 1 : 0;
+  const Number modulus = LoadNumber(reinterpret_cast<const be_u64*>(&rsa[1]), kSigDigits);
+  return LoadNumber(reinterpret_cast<const be_u64*>(&recovered), kSigDigits) ==
+                 FactoredSigBlock(hash, salt, modulus, rsa->public_exponent)
+             ? 1
+             : 0;
 }
 
 void XeCryptRandom_entry(MappedVoid buf, u32 buf_size) {
