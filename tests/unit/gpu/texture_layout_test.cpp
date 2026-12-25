@@ -140,6 +140,39 @@ REX_TEST_CASE("Mips of a texture without a packed level 0 stay at the mip addres
   CHECK(no_base.mip_page == 0x20);
 }
 
+namespace {
+
+std::array<rex::u32, 3> GetMipOffsets(rex::xenos::DataDimension dimension,
+                                      rex::u32 depth_or_array_size) {
+  const rex::xenos::GuestTextureLayout layout =
+      rex::xenos::GetGuestTextureLayout(dimension, 4, 128, 128, depth_or_array_size, true,
+                                        rex::xenos::TextureFormat::k_8_8_8_8, false, true, 3);
+  return {layout.mip_offsets_bytes[1], layout.mip_offsets_bytes[2], layout.mip_offsets_bytes[3]};
+}
+
+}  // namespace
+
+REX_TEST_CASE("A stored mip level of a stack holds a multiple of four layers", "[gpu][texture]") {
+  using rex::xenos::DataDimension;
+  CHECK(GetMipOffsets(DataDimension::k2DOrStacked, 7) ==
+        std::array<rex::u32, 3>{0, 131072, 163840});
+  CHECK(GetMipOffsets(DataDimension::k2DOrStacked, 4) == std::array<rex::u32, 3>{0, 65536, 81920});
+}
+
+REX_TEST_CASE("A stored mip level of a 3D texture holds a multiple of four slices of its own depth",
+              "[gpu][texture]") {
+  using rex::xenos::DataDimension;
+  CHECK(GetMipOffsets(DataDimension::k3D, 6) == std::array<rex::u32, 3>{0, 65536, 81920});
+  CHECK(GetMipOffsets(DataDimension::k3D, 16) == std::array<rex::u32, 3>{0, 131072, 147456});
+}
+
+REX_TEST_CASE("A stored mip level of a 2D texture or a cube map holds its layers only",
+              "[gpu][texture]") {
+  using rex::xenos::DataDimension;
+  CHECK(GetMipOffsets(DataDimension::k2DOrStacked, 1) == std::array<rex::u32, 3>{0, 16384, 20480});
+  CHECK(GetMipOffsets(DataDimension::kCube, 6) == std::array<rex::u32, 3>{0, 98304, 122880});
+}
+
 REX_TEST_CASE("The tail levels of a 2x1 texture go along X", "[gpu]") {
   using rex::xenos::TextureFormat;
   rex::u32 x = 0;
