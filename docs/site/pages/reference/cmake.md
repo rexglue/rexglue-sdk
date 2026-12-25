@@ -18,7 +18,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if (REXSDK_DIR)
   add_subdirectory("${REXSDK_DIR}" rexglue-sdk)
 else ()
-  find_package(rexglue 0.15.0 REQUIRED CONFIG)
+  find_package(rexglue 0.16.0 REQUIRED CONFIG)
 endif ()
 rexglue_project(foobar OUTPUT_DIR generated/default)
 
@@ -420,7 +420,7 @@ A project made with an earlier SDK includes `generated/rexglue.cmake`. The SDK n
     if (REXSDK_DIR)
       add_subdirectory("${REXSDK_DIR}" rexglue-sdk)
     else ()
-      find_package(rexglue 0.15.0 REQUIRED CONFIG)
+      find_package(rexglue 0.16.0 REQUIRED CONFIG)
     endif ()
     rexglue_project(foobar OUTPUT_DIR generated/default)
     ```
