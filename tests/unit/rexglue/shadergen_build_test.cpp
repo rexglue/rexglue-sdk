@@ -690,6 +690,19 @@ void ValidateModules(const DxcRun& run, const std::vector<fs::path>& modules) {
   }
 }
 
+/** The listing that dxc writes for the object of a compile with the given name. */
+std::string Disassemble(const DxcRun& run, const std::string& name) {
+  const rexglue::cli::ProcessResult result = rexglue::cli::RunProcess(
+      run.tool.executable, {"-dumpbin", (run.folder.path / (name + ".obj")).string()},
+      std::chrono::minutes(1));
+  INFO(result.output);
+  INFO(result.error);
+  REQUIRE(result.started);
+  REQUIRE_FALSE(result.timed_out);
+  REQUIRE(result.status == 0);
+  return result.output;
+}
+
 /** A vertex shader that writes an element of a constant array plus a register to the position. */
 std::string MakeVertexFixture() {
   shader_test::Alu alu;
@@ -1072,6 +1085,48 @@ ContractionCount CountContractions(const std::vector<rex::u32>& words) {
   return count;
 }
 
+/** A number of float operations of a DXIL listing, and the text of their instructions. */
+struct DxilFloatCount {
+  rex::u32 total = 0;
+  /** The strict instructions, one per line. */
+  std::string strict_lines;
+  /** The instructions that are not strict, one per line. */
+  std::string fast_lines;
+};
+
+/** The float operations of a DXIL listing. */
+struct DxilFloatCounts {
+  /** The fadd, fsub and fmul instructions, strict without the fast flag. */
+  DxilFloatCount sums_and_products;
+  /** The fdiv instructions, strict without the fast flag, and the float calls of dx.op, strict
+   * with dx.precise. */
+  DxilFloatCount divisions_and_calls;
+};
+
+DxilFloatCounts CountDxilFloatOperations(const std::string& listing) {
+  DxilFloatCounts counts;
+  std::istringstream lines(listing);
+  for (std::string line; std::getline(lines, line);) {
+    const auto add_instruction = [&line](DxilFloatCount& count, const std::string& opcode) {
+      if (line.find(" = " + opcode + " ") != std::string::npos) {
+        ++count.total;
+        const bool is_strict = line.find(" = " + opcode + " fast ") == std::string::npos;
+        (is_strict ? count.strict_lines : count.fast_lines) += line + '\n';
+      }
+    };
+    add_instruction(counts.sums_and_products, "fadd");
+    add_instruction(counts.sums_and_products, "fsub");
+    add_instruction(counts.sums_and_products, "fmul");
+    add_instruction(counts.divisions_and_calls, "fdiv");
+    if (Mentions(line, " = call ") && Mentions(line, "float @dx.op.")) {
+      ++counts.divisions_and_calls.total;
+      DxilFloatCount& calls = counts.divisions_and_calls;
+      (Mentions(line, "!dx.precise") ? calls.strict_lines : calls.fast_lines) += line + '\n';
+    }
+  }
+  return counts;
+}
+
 /** The descriptor set and binding of each resource variable of a SPIR-V module. */
 std::set<std::pair<rex::u32, rex::u32>> GetDescriptorBindings(const std::vector<rex::u32>& words) {
   constexpr rex::u32 kOpDecorate = 71;
@@ -1145,7 +1200,7 @@ constexpr rex::u32 kSpirvOpDemoteToHelperInvocation = 5380;
 
 }  // namespace
 
-REX_TEST_CASE("A fast vertex shader has NoContraction on every float addition and product",
+REX_TEST_CASE("A fast vertex shader keeps every float addition and product strict",
               "[rexglue][shadergen][dxc]") {
   DxcRun run;
   rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
@@ -1202,6 +1257,118 @@ REX_TEST_CASE("A fast vertex shader has NoContraction on every float addition an
       CompileForEveryTarget(run, layout, "contraction_vertex", ShaderContainerType::kVertex, text));
   CHECK(count.total > 0);
   CHECK(count.open == 0);
+  const DxilFloatCounts dxil =
+      CountDxilFloatOperations(Disassemble(run, "contraction_vertex_dxil"));
+  CHECK(dxil.sums_and_products.total > 0);
+  INFO(dxil.sums_and_products.fast_lines);
+  CHECK(dxil.sums_and_products.fast_lines.empty());
+}
+
+REX_TEST_CASE("A fast pixel shader has no strict float operation", "[rexglue][shadergen][dxc]") {
+  using shader_test::AluScalarOpcode;
+  using shader_test::AluVectorOpcode;
+  constexpr rex::u32 kFirstResult = 2;
+  constexpr rex::u32 kSum = 8;
+  constexpr rex::u32 kFetched = 9;
+  constexpr rex::u32 kCubeFetched = 11;
+  constexpr rex::u32 kUnnormalizedFetched = 12;
+  constexpr rex::u32 kFeedScale = 8;
+  constexpr rex::u32 kSumScale = 9;
+  const rex::u32 replicate_x =
+      shader_test::AluSwizzle(shader_test::kX, shader_test::kX, shader_test::kX, shader_test::kX);
+  const auto make_vector = [](AluVectorOpcode opcode, rex::u32 destination, rex::u32 first,
+                              rex::u32 second, bool second_is_register) {
+    shader_test::Alu alu;
+    alu.vector_opcode = opcode;
+    alu.vector_dest = destination;
+    alu.vector_mask = 0b1111;
+    alu.src1_register = first;
+    alu.src2_register = second;
+    alu.src2_temp = second_is_register;
+    return alu;
+  };
+  const auto make_scalar = [replicate_x](AluScalarOpcode opcode, rex::u32 source) {
+    shader_test::Alu alu;
+    alu.scalar_opcode = opcode;
+    alu.src3_register = source;
+    alu.src3_swizzle = replicate_x;
+    return alu;
+  };
+
+  std::vector<shader_test::Alu> instructions;
+  rex::u32 result = kFirstResult;
+  for (const AluScalarOpcode opcode :
+       {AluScalarOpcode::kRcp, AluScalarOpcode::kRcpf, AluScalarOpcode::kRsq,
+        AluScalarOpcode::kRsqf, AluScalarOpcode::kLog, AluScalarOpcode::kExp}) {
+    instructions.push_back(make_vector(AluVectorOpcode::kAdd, 1, 0, result, false));
+    instructions.push_back(make_vector(AluVectorOpcode::kMul, 1, 1, kFeedScale, false));
+    shader_test::Alu scalar = make_scalar(opcode, 1);
+    scalar.scalar_dest = result++;
+    scalar.scalar_mask = 0b0001;
+    instructions.push_back(scalar);
+  }
+  instructions.push_back(make_scalar(AluScalarOpcode::kKillsGt, kFirstResult));
+  instructions.push_back(
+      make_vector(AluVectorOpcode::kAdd, kSum, kFirstResult, kFirstResult + 1, true));
+  for (rex::u32 next = kFirstResult + 2; next < result; ++next) {
+    instructions.push_back(make_vector(AluVectorOpcode::kAdd, kSum, kSum, next, true));
+  }
+  instructions.push_back(make_vector(AluVectorOpcode::kMul, kSum, kSum, kSumScale, false));
+
+  shader_test::Program program;
+  const rex::u32 count = static_cast<rex::u32>(instructions.size());
+  for (rex::u32 first = 0; first < count; first += 4) {
+    program.Add(shader_test::Exec(first, std::min<rex::u32>(4, count - first), 0));
+  }
+  program.Add(shader_test::Exec(
+      count, 6, shader_test::Sequence({true, true, true, false, false, false}), true));
+  for (const shader_test::Alu& instruction : instructions) {
+    program.AddBody(instruction);
+  }
+  shader_test::TexFetchFields fetch;
+  fetch.source = kFirstResult;
+  fetch.destination = kFetched;
+  program.AddBody(fetch);
+  shader_test::TexFetchFields cube_fetch;
+  cube_fetch.constant = 1;
+  cube_fetch.source = kSum;
+  cube_fetch.destination = kCubeFetched;
+  cube_fetch.dimension = 3;
+  program.AddBody(cube_fetch);
+  shader_test::TexFetchFields unnormalized_fetch;
+  unnormalized_fetch.constant = 2;
+  unnormalized_fetch.source = kFirstResult + 1;
+  unnormalized_fetch.destination = kUnnormalizedFetched;
+  unnormalized_fetch.unnormalized = true;
+  program.AddBody(unnormalized_fetch);
+  program.AddBody(make_vector(AluVectorOpcode::kAdd, kSum, kSum, kCubeFetched, true));
+  program.AddBody(make_vector(AluVectorOpcode::kAdd, kSum, kSum, kUnnormalizedFetched, true));
+  program.AddBody(MakeOutputInstruction(false, kSum, kFetched));
+
+  shader_test::Fixture fixture = MakeStageFixture(false);
+  fixture.interpolators = {{rex::xenos::ShaderUsage::kTexCoord, 0, 0}};
+  const rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  const std::string text = TranslateFixture(program, fixture, layout);
+  for (const char* expected :
+       {"rexRcp(r1.x)", "rexRcpf(r1.x)", "rexRsq(r1.x)", "rexRsqf(r1.x)", "rexLog(r1.x)",
+        "rexExp(r1.x)", "discard;", "tfetch2D(", "tfetchCube(", "rexGetHostCoordinate2D("}) {
+    INFO(expected);
+    CHECK(Mentions(text, expected));
+  }
+
+  DxcRun run;
+  WriteHeaders(run, layout);
+  const ContractionCount contractions = CountContractions(
+      CompileForEveryTarget(run, layout, "contraction_pixel", ShaderContainerType::kPixel, text));
+  CHECK(contractions.total > 0);
+  CHECK(contractions.open == contractions.total);
+  const DxilFloatCounts dxil = CountDxilFloatOperations(Disassemble(run, "contraction_pixel_dxil"));
+  CHECK(dxil.sums_and_products.total > 0);
+  INFO(dxil.sums_and_products.strict_lines);
+  CHECK(dxil.sums_and_products.strict_lines.empty());
+  CHECK(dxil.divisions_and_calls.total > 0);
+  INFO(dxil.divisions_and_calls.strict_lines);
+  CHECK(dxil.divisions_and_calls.strict_lines.empty());
 }
 
 REX_TEST_CASE("The reference arguments make DXC end a discarded pixel with OpKill",

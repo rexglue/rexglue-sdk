@@ -840,14 +840,15 @@ REX_TEST_CASE("A fast normalize of a zero vector gives zero in both stages", "[g
   }
 }
 
-REX_TEST_CASE("A fast estimate of a zero, an infinity and an overflow is finite",
-              "[gpu][hlsl][dxc]") {
+REX_TEST_CASE("A fast estimate of a special input is never an infinity", "[gpu][hlsl][dxc]") {
   constexpr AluScalarOpcode kOpcodes[] = {
       AluScalarOpcode::kExp, AluScalarOpcode::kLog,  AluScalarOpcode::kLogc,
       AluScalarOpcode::kRcp, AluScalarOpcode::kRcpc, AluScalarOpcode::kRcpf,
       AluScalarOpcode::kRsq, AluScalarOpcode::kRsqc, AluScalarOpcode::kRsqf};
-  // Zero, negative zero, infinity and an exponent past the largest float.
-  constexpr u32 kInputs[] = {0x00000000, 0x80000000, 0x7F800000, 0x43480000};
+  // Zero, negative zero, infinity, an exponent past the largest float, negative infinity, the two
+  // smallest denormals and a NaN.
+  constexpr u32 kInputs[] = {0x00000000, 0x80000000, 0x7F800000, 0x43480000,
+                             0xFF800000, 0x00000001, 0x80000001, 0x7FC00000};
   std::vector<HLSLStageDraw> draws;
   for (const u32 input : kInputs) {
     draws.emplace_back().constants = {FromBits({input, 0, 0, 0})};
@@ -861,7 +862,12 @@ REX_TEST_CASE("A fast estimate of a zero, an infinity and an overflow is finite"
       REQUIRE(outputs.size() == draws.size());
       for (size_t i = 0; i < draws.size(); ++i) {
         INFO("input " << std::format("{:08X}", kInputs[i]));
-        CHECK((outputs[i][0] & 0x7F800000) != 0x7F800000);
+        const u32 magnitude = kInputs[i] & 0x7FFFFFFF;
+        const bool can_give_nan =
+            magnitude > 0x7F800000 || ((kInputs[i] & 0x80000000) != 0 && magnitude != 0);
+        const bool is_finite = (outputs[i][0] & 0x7F800000) != 0x7F800000;
+        const bool is_nan = (outputs[i][0] & 0x7FFFFFFF) > 0x7F800000;
+        CHECK((is_finite || (can_give_nan && is_nan)));
       }
       const bool gives_zero = opcode == AluScalarOpcode::kRcpf || opcode == AluScalarOpcode::kRsqf;
       if (gives_zero) {

@@ -35,9 +35,10 @@ using Values = fetch::HostValueCodeEmitter<Emitter>;
 
 /** Writes a function whose body is the statements of the steps and the return of their result. */
 template <typename Emit>
-std::string RenderFunction(std::string_view signature, const Emit& emit) {
+std::string RenderFunction(std::string_view signature, const Emit& emit,
+                           std::string_view float_type = "precise float") {
   std::string lines;
-  Emitter e(lines);
+  Emitter e(lines, float_type);
   const std::string result(emit(e));
   return std::format("\n{}\n{{\n{}\treturn {};\n}}\n", signature, lines, result);
 }
@@ -45,7 +46,7 @@ std::string RenderFunction(std::string_view signature, const Emit& emit) {
 /** The function of the direction that a cube map reads a face coordinate at. */
 std::string RenderCubeDirection() {
   std::string lines;
-  Emitter e(lines);
+  Emitter e(lines, "float");
   const auto direction = Coordinates(e).CubeDirection("s", "t", "face");
   return std::format(
       "\nfloat3 rexHostCubeDirection(float s, float t, uint face)\n{{\n{}\treturn float3({}, {}, "
@@ -97,7 +98,8 @@ std::string RenderTextureHostFunctions() {
       "float rexHostUnnormalizedTexels(float coordinate, float size, bool countsTexels)",
       [](Emitter& e) {
         return Coordinates(e).UnnormalizedTexels("coordinate", "size", "countsTexels");
-      });
+      },
+      "float");
   out += RenderFunction(
       "float rexHostHalfwayClamp(float coordinate, float size, uint clampMode)",
       [](Emitter& e) { return Coordinates(e).HalfwayClamp("coordinate", "size", "clampMode"); });
