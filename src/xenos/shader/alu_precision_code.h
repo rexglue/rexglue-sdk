@@ -52,9 +52,9 @@ enum class BoolOp : u8 {
 };
 
 /**
- * Emits the steps of alu::AddBits, MultiplyBits, MultiplyAddBits and DotBits in integers, so the
- * rounding, denormals and NaNs don't depend on the host. Every shift is below 32. The emitter
- * provides, for 32-bit unsigned values and bools:
+ * Emits the steps of alu::AddBits, MultiplyBits, MultiplyAddBits and DotBits and of frc in
+ * integers, so the rounding, denormals and NaNs don't depend on the host. Every shift is below 32.
+ * The emitter provides, for 32-bit unsigned values and bools:
  * - Value Constant(u32);
  * - Value Int(IntOp, Value, Value);
  * - Value Compare(IntCompare, Value, Value), a bool;
@@ -92,6 +92,49 @@ class SumCodeEmitter {
     const Value specials = AddSpecials(product.special, c_operand.special);
     const Value terms = AddTerms(product.term, c_operand.term);
     return e_.Select(either_special, specials, terms);
+  }
+
+  /**
+   * Emits frc, a plus the negated floor of a in the sum of Add. The fraction of a negative number
+   * below 2^-24 in magnitude is the largest float below 1, never 1. A NaN keeps its bits, an
+   * infinity gives the generated NaN and a denormal gives +0.
+   *
+   * @param a The float32 bits of the operand.
+   * @return The float32 bits of the fraction.
+   */
+  Value Fraction(Value a) {
+    const Value exponent_bits = Shift(IntOp::kShiftRight, a, 23);
+    const Value exponent = With(IntOp::kAnd, exponent_bits, 0xFF);
+    const Value fraction_field = With(IntOp::kAnd, a, 0x7FFFFF);
+    const Value mantissa = With(IntOp::kOr, fraction_field, UINT32_C(0x800000));
+    // At exponent 126 the mantissa has 31 fraction bits. Its negation modulo 1 is the fraction of
+    // a negative number, and the arithmetic shift rounds it down.
+    const Value magnitude = Shift(IntOp::kShiftLeft, mantissa, 7);
+    const Value value = GetSigned(a, magnitude);
+    const Value left_excess = With(IntOp::kSubtract, exponent, 126);
+    const Value left_shift = With(IntOp::kMin, left_excess, 31);
+    const Value half_exponent = e_.Constant(126);
+    const Value right_excess = e_.Int(IntOp::kSubtract, half_exponent, exponent);
+    const Value right_shift = With(IntOp::kMin, right_excess, 31);
+    const Value shifted_left = e_.Int(IntOp::kShiftLeft, value, left_shift);
+    const Value shifted_right = e_.Int(IntOp::kSignedShiftRight, value, right_shift);
+    const Value is_left = e_.Compare(IntCompare::kSignedGreaterEqual, exponent, half_exponent);
+    const Value shifted = e_.Select(is_left, shifted_left, shifted_right);
+    const Value fraction = With(IntOp::kAnd, shifted, 0x7FFFFFFF);
+    const Value zero = e_.Constant(0);
+    const Value fraction_exponent = e_.Constant(150 - 31);
+    const Value packed = Pack(zero, fraction, fraction_exponent);
+    const Value one = e_.Constant(UINT32_C(0x3F800000));
+    const Value is_unchanged = e_.Compare(IntCompare::kLess, a, one);
+    const Value normal = e_.Select(is_unchanged, a, packed);
+    const Value is_zero = e_.Compare(IntCompare::kEqual, exponent, zero);
+    const Value finite = e_.Select(is_zero, zero, normal);
+    const Value is_nan = IsNaN(a);
+    const Value generated_nan = e_.Constant(kGeneratedNaN);
+    const Value special = e_.Select(is_nan, a, generated_nan);
+    const Value special_exponent = e_.Constant(0xFF);
+    const Value is_special = e_.Compare(IntCompare::kEqual, exponent, special_exponent);
+    return e_.Select(is_special, special, finite);
   }
 
   /** a and b have the same size, and addend is null without one. */

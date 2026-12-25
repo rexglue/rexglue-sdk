@@ -33,6 +33,8 @@ The license file of a part is in its folder under `thirdparty`. Where the Licens
 | tlsf | submodule | [mattconte/tlsf](https://github.com/mattconte/tlsf) `deff9ab` | BSD-3-Clause, text in `docs/licenses` | `rexkernel`, installed library | attribution |
 | VulkanMemoryAllocator | submodule | [GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) `0f1a757` | MIT | `rexgpu-xenos-vulkan` | attribution |
 | Vulkan-Headers | submodule | [KhronosGroup/Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) v1.4.367 | Apache-2.0 AND MIT | `rexgpu-xenos-vulkan` | license text |
+| zstd | submodule | [facebook/zstd](https://github.com/facebook/zstd) v1.6.0 | BSD-3-Clause OR GPL-2.0-only | `rexbase` (the decoder only), `rexglue` tool | attribution |
+| smol-v | submodule | [aras-p/smol-v](https://github.com/aras-p/smol-v) `6303e97` | MIT OR Unlicense | `rexxenos`, `rexglue` tool | none under the Unlicense |
 | disasm | vendored | the PowerPC disassembler of [GNU binutils](https://sourceware.org/binutils/), copyright years up to 2007 | GPL-2.0-or-later, text in `docs/licenses` | `rexglue` tool only | GPL source of the tool |
 | dxbc | vendored | [GPUOpen-Archive/common-src-ShaderUtils](https://github.com/GPUOpen-Archive/common-src-ShaderUtils) `545195d`, `DX10/DXBCChecksum.cpp` | MIT AND RSA-MD, text in `docs/licenses` | `rexgpu-xenos-d3d12`, Windows | attribution, MD5 identification |
 | dxc | vendored | [microsoft/DirectXShaderCompiler](https://github.com/microsoft/DirectXShaderCompiler) `6b6f402`, two headers | NCSA, text in `docs/licenses` | `rexgpu-xenos-d3d12`, Windows | attribution |
@@ -45,6 +47,7 @@ The license file of a part is in its folder under `thirdparty`. Where the Licens
 | Name | Upstream and version | License | License files | Included in | Obligation |
 |---|---|---|---|---|---|
 | Xenia | [xenia-project/xenia](https://github.com/xenia-project/xenia) | BSD-3-Clause | `LICENSE` of the SDK | SDK libraries, shaders | attribution |
+| XenosRecomp | [hedge-dev/XenosRecomp](https://github.com/hedge-dev/XenosRecomp) | MIT | `docs/licenses/XenosRecomp/LICENSE` | `rexxenos`, `rexglue` tool | attribution |
 | ProggyTiny | [bluescan/proggyfonts](https://github.com/bluescan/proggyfonts) `139ec08` | MIT | `docs/licenses/ProggyFonts/LICENSE` | `rexui` | attribution |
 | GNU binutils | GNU binutils 2.24 with the VMX128 patch of [Xenia](https://github.com/xenia-project/xenia/tree/master/third_party/binutils), the `powerpc-none-elf` tools in `tools/binutils`, with the Cygwin 1.7.25 DLLs on Windows | GPL-3.0 | `tools/binutils/LICENSE` | build only, the PowerPC tests, not installed | GPL source |
 

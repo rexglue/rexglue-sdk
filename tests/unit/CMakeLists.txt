@@ -107,6 +107,7 @@ target_link_libraries(
           rexppc
           excrypt
           mspack
+          rexshadergen
           rexgpu
           rexbase
           simde
@@ -117,6 +118,8 @@ target_link_libraries(
           SDL3::SDL3
           tomlplusplus
           xxHash::xxhash
+          zstd-compress
+          smolv
           ${_rex_unit_test_catch2}
           SDL3::Headers
           rex-vulkan-headers
@@ -134,8 +137,10 @@ if (APPLE)
 endif ()
 
 target_include_directories(
-  unit_tests SYSTEM PRIVATE $<TARGET_PROPERTY:SPIRV,INTERFACE_INCLUDE_DIRECTORIES>
-                            $<TARGET_PROPERTY:renderdoc,INTERFACE_INCLUDE_DIRECTORIES>
+  unit_tests SYSTEM
+  PRIVATE $<TARGET_PROPERTY:SPIRV,INTERFACE_INCLUDE_DIRECTORIES>
+          $<TARGET_PROPERTY:renderdoc,INTERFACE_INCLUDE_DIRECTORIES>
+          $<TARGET_PROPERTY:smolv,INTERFACE_INCLUDE_DIRECTORIES>
 )
 
 rex_target_pch(unit_tests <rex_test.h>)

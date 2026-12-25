@@ -13,6 +13,8 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
+#include <span>
 #include <utility>
 
 #include <rex/types.h>
@@ -42,6 +44,10 @@ inline constexpr std::array<TextureFetchField, 3> kTextureClampModeFields = {
     {{0, 10, 3}, {0, 13, 3}, {0, 16, 3}}};
 /** The texture format number. */
 inline constexpr TextureFetchField kTextureFormatField = {1, 0, 6};
+/** The base address in pages of 4 KB. 0 is no base address. */
+inline constexpr TextureFetchField kTextureBasePageField = {1, 12, 17};
+/** True for a texture with layers. */
+inline constexpr TextureFetchField kTextureStackedField = {1, 10, 1};
 /** The width less 1 of a 1D texture. */
 inline constexpr TextureFetchField kTextureSize1DField = {2, 0, 24};
 /** The width, the height and the layer count of a 2D or stacked texture, each less 1. */
@@ -63,11 +69,16 @@ inline constexpr TextureFetchField kTextureExponentBiasField = {3, 13, 6, true};
 /** The magnification, the minification, the mip and the anisotropy filter. */
 inline constexpr std::array<TextureFetchField, 4> kTextureFilterFields = {
     {{3, 19, 2}, {3, 21, 2}, {3, 23, 2}, {3, 25, 3}}};
+/** True for a texture that holds a border of one texel on each side of every axis. */
+inline constexpr TextureFetchField kTextureBorderSizeField = {3, 31, 1};
 /** The magnification and the minification filter across the layers of a volume. */
 inline constexpr std::array<TextureFetchField, 2> kTextureVolumeFilterFields = {
     {{4, 0, 1}, {4, 1, 1}}};
 /** The lowest and the highest mip level. */
 inline constexpr std::array<TextureFetchField, 2> kTextureMipLimitFields = {{{4, 2, 4}, {4, 6, 4}}};
+/** The bits that turn the anisotropic taps on for the magnification and the minification filter. */
+inline constexpr std::array<TextureFetchField, 2> kTextureAnisoWalkFields = {
+    {{4, 10, 1}, {4, 11, 1}}};
 /** The LOD bias in 32nds. */
 inline constexpr TextureFetchField kTextureLODBiasField = {4, 12, 10, true};
 /** The exponent bias of the horizontal and of the vertical gradient. The console ignores both. */
@@ -75,8 +86,83 @@ inline constexpr std::array<TextureFetchField, 2> kTextureGradientBiasFields = {
     {{4, 22, 5, true}, {4, 27, 5, true}}};
 /** The border color, and the bit that forces the alpha of the border to 1. */
 inline constexpr std::array<TextureFetchField, 2> kTextureBorderFields = {{{5, 0, 2}, {5, 2, 1}}};
+/** The part of a mip level that the blend of two levels leaves out, as TextureLODCodeEmitter reads
+ * it. */
+inline constexpr TextureFetchField kTextureTrilinearThresholdField = {5, 3, 2};
+/** The anisotropy bias in eighths of a level, read as an unsigned value. */
+inline constexpr TextureFetchField kTextureAnisoBiasField = {5, 5, 4};
 /** The data dimension. 0 is 1D, 1 is 2D or stacked, 2 is 3D and 3 is a cube. */
 inline constexpr TextureFetchField kTextureDimensionField = {5, 9, 2};
+
+namespace detail {
+
+/** The bits of the fields of a group in each dword of a texture fetch constant. */
+constexpr std::array<u32, 6> GetFieldMasks(
+    std::span<const std::span<const TextureFetchField>> groups) {
+  std::array<u32, 6> masks = {};
+  for (const std::span<const TextureFetchField> fields : groups) {
+    for (const TextureFetchField& field : fields) {
+      masks[field.word] |= ((u32{1} << field.width) - 1) << field.offset;
+    }
+  }
+  return masks;
+}
+
+inline constexpr std::array<std::span<const TextureFetchField>, 13> kTextureClassFields = {{
+    kTextureSignFields,
+    kTextureClampModeFields,
+    {&kTextureFormatField, 1},
+    {&kTextureStackedField, 1},
+    {&kTextureNumberModeField, 1},
+    kTextureSwizzleFields,
+    kTextureFilterFields,
+    {&kTextureBorderSizeField, 1},
+    kTextureVolumeFilterFields,
+    kTextureAnisoWalkFields,
+    {&kTextureTrilinearThresholdField, 1},
+    {&kTextureAnisoBiasField, 1},
+    {&kTextureDimensionField, 1},
+}};
+
+inline constexpr std::array<std::span<const TextureFetchField>, 9> kTextureDataFields = {{
+    {&kTextureBasePageField, 1},
+    {&kTextureSize1DField, 1},
+    kTextureSize2DFields,
+    kTextureSize3DFields,
+    {&kTextureExponentBiasField, 1},
+    kTextureMipLimitFields,
+    {&kTextureLODBiasField, 1},
+    kTextureGradientBiasFields,
+    kTextureBorderFields,
+}};
+
+}  // namespace detail
+
+/**
+ * The bits of each dword of a texture fetch constant that make up its class. The class selects the
+ * steps of a fetch, and textures of one class differ in their data bits alone.
+ */
+inline constexpr std::array<u32, 6> kTextureClassMasks =
+    detail::GetFieldMasks(detail::kTextureClassFields);
+/** The bits of each dword that a fetch reads as data, which are in no class. */
+inline constexpr std::array<u32, 6> kTextureDataMasks =
+    detail::GetFieldMasks(detail::kTextureDataFields);
+
+static_assert(
+    [] {
+      for (size_t word = 0; word < kTextureClassMasks.size(); ++word) {
+        if ((kTextureClassMasks[word] & kTextureDataMasks[word]) != 0) {
+          return false;
+        }
+      }
+      return true;
+    }(),
+    "a field is in the class or in the data");
+
+/** True when a field is a part of the class of a texture. */
+constexpr bool IsTextureClassField(const TextureFetchField& field) {
+  return ((kTextureClassMasks[field.word] >> field.offset) & 1) != 0;
+}
 
 /**
  * Returns the bits of dword 0 of a texture fetch constant of which at least one is set when a clamp

@@ -19,16 +19,20 @@
 #include <memory>
 #include <random>
 #include <span>
+#include <string>
 #include <utility>
 
 #include <rex/types.h>
 #include <rex/xenos/register.h>
 #include <rex/xenos/ucode.h>
 
+#include "console_records.h"
 #include "cpu_code_emitter.h"
 #include "fake_title_context.h"
+#include "xenos/shader/alu_flush_code.h"
 #include "xenos/shader/alu_precision.h"
 #include "xenos/shader/alu_precision_code.h"
+#include "xenos/shader/alu_saturate_code.h"
 #include "xenos/shader/interpreter.h"
 #include "test_memory.h"
 
@@ -39,7 +43,9 @@ using rex::i32;
 using rex::u32;
 using rex::u64;
 namespace alu = rex::gpu::alu;
+using rex::test::ConsoleRecords;
 using rex::test::CPUCodeEmitter;
+using rex::test::ReadConsoleRecords;
 using Scalar = rex::xenos::ucode::AluScalarOpcode;
 
 enum class Op : rex::u8 { kAdd, kAdds, kSubs, kSubsPrev, kAddsPrev, kMul, kMuls, kMulsPrev, kMad };
@@ -226,6 +232,50 @@ REX_TEST_CASE("The shader code steps of sums and products give the console's res
     }
     CHECK_FALSE(emitter.IsMisused());
   }
+}
+
+REX_TEST_CASE("A-FRC: the shader code steps of frc give the console's results", "[gpu]") {
+  const ConsoleRecords records = ReadConsoleRecords("A-FRC.txt");
+  for (const bool zero_highest_bit_32 : {false, true}) {
+    CPUCodeEmitter emitter(zero_highest_bit_32);
+    alu::SumCodeEmitter sums(emitter);
+    for (size_t i = 0; i < records.count; ++i) {
+      const std::span<const u32> record = records.GetRecord(i);
+      CAPTURE(record[1]);
+      CHECK(sums.Fraction(record[1]) == record[2]);
+    }
+    CHECK_FALSE(emitter.IsMisused());
+  }
+}
+
+REX_TEST_CASE("A-SAT: the shader code steps of the saturate modifier give the console's results",
+              "[gpu]") {
+  const ConsoleRecords records = ReadConsoleRecords("A-SAT.txt");
+  CPUCodeEmitter emitter;
+  alu::SumCodeEmitter sums(emitter);
+  alu::FlushCodeEmitter flush(emitter);
+  alu::SaturateCodeEmitter saturate(emitter);
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    const std::string& op = records.ops[record[0]];
+    const u32 a = record[1];
+    const u32 b = record[2];
+    CAPTURE(op, a, b);
+    u32 result = 0;
+    if (op == "add" || op == "adds") {
+      result = sums.Add(a, b);
+    } else if (op == "mul" || op == "muls") {
+      result = sums.Multiply(a, b);
+    } else if (op == "frc") {
+      result = sums.Fraction(a);
+    } else {
+      const f32 compare_a = std::bit_cast<f32>(flush.Flush(a));
+      const f32 compare_b = std::bit_cast<f32>(flush.Flush(b));
+      result = compare_a >= compare_b ? a : b;
+    }
+    CHECK(saturate.Saturate(result) == record[3]);
+  }
+  CHECK_FALSE(emitter.IsMisused());
 }
 
 REX_TEST_CASE("The shader code steps of sums and products give the CPU results", "[gpu]") {

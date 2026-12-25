@@ -1,0 +1,189 @@
+/**
+ * @file        rex/xenos/shader_cache.h
+ * @brief       The compiled shaders a project builds into its executable
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#pragma once
+
+#include <algorithm>
+#include <memory>
+#include <span>
+#include <utility>
+
+#include <rex/result.h>
+#include <rex/types.h>
+#include <rex/xenos/state.h>
+
+namespace rex::xenos {
+
+/**
+ * The format number of the shader cache files. It is part of the stamp of a manifest build, which
+ * builds the cache again when the stamp holds another number. The generated cache source asserts
+ * that it was written for this number.
+ */
+inline constexpr u32 kShaderCacheFormat = 5;
+
+/** One shader of a ShaderCache. An object that was not built for a target has size 0. */
+struct ShaderCacheEntry {
+  /** The hash of the compiled shader file, as `shadergen info` prints it. */
+  u64 hash = 0;
+  /** The stage of the shader. */
+  ShaderType type = ShaderType::kVertex;
+  /** The offset of the DXIL object in the decoded DXIL objects. */
+  u32 dxil_offset = 0;
+  /** The size of the decoded DXIL object. */
+  u32 dxil_size = 0;
+  /** The offset of the SPIR-V object in the decoded SPIR-V objects. */
+  u32 spirv_offset = 0;
+  /** The size of the decoded SPIR-V object. */
+  u32 spirv_size = 0;
+  /**
+   * The locations of the vertex inputs the shader reads from their buffers, bit n for location n.
+   * The host sets a row of `g_VertexElements` for each.
+   */
+  u32 vertex_buffer_inputs = 0;
+};
+
+/**
+ * Returns the hash of a compiled shader file as `shadergen info` prints it. The hash covers the
+ * size the file header declares, so data after the shader does not change it. It is the `hash` of
+ * the ShaderCacheEntry of the shader.
+ *
+ * @param file The bytes of the compiled shader file, which may be followed by other data.
+ * @return The hash, or a kFormat error when the file is not a compiled shader or its header
+ *         declares a size the bytes do not hold.
+ */
+[[nodiscard]] Result<u64> GetShaderHash(std::span<const u8> file);
+
+/** The compressed objects of one target of a ShaderCache. */
+struct ShaderBlock {
+  /** One zstd frame that holds the objects of all entries, empty for a target not built. */
+  std::span<const u8> bytes;
+  /** The size of the decoded objects of all entries. */
+  u32 size = 0;
+};
+
+/**
+ * The decoded objects of one target of a ShaderCache, as ShaderCache::LoadDXIL and
+ * ShaderCache::LoadSPIRV return them. It holds the memory of the objects. The memory is aligned to
+ * 4 bytes and has each object at the offset its entry gives.
+ */
+class ShaderObjects {
+ public:
+  /** Constructs a value with no objects. */
+  ShaderObjects() noexcept = default;
+
+  /** Takes the objects of another value. The other value is left with no objects. */
+  ShaderObjects(ShaderObjects&& other) noexcept
+      : spirv_(other.spirv_),
+        words_(std::move(other.words_)),
+        size_(std::exchange(other.size_, 0)) {}
+
+  /**
+   * Takes the objects of another value. The other value is left with no objects.
+   *
+   * @return This value.
+   */
+  ShaderObjects& operator=(ShaderObjects&& other) noexcept {
+    spirv_ = other.spirv_;
+    words_ = std::move(other.words_);
+    size_ = std::exchange(other.size_, 0);
+    return *this;
+  }
+
+  /**
+   * Returns the object of a shader. The bytes stay valid until this value is destroyed.
+   *
+   * @param entry An entry of the cache that this value was loaded from.
+   * @return The object, empty when it was not built for the target or when the offset and size of
+   *         the entry reach past the decoded objects.
+   */
+  [[nodiscard]] std::span<const u8> Get(const ShaderCacheEntry& entry) const noexcept;
+
+ private:
+  friend class ShaderCache;
+
+  ShaderObjects(bool spirv, std::unique_ptr<u32[]> words, u32 size) noexcept
+      : spirv_(spirv), words_(std::move(words)), size_(size) {}
+
+  bool spirv_ = false;
+  std::unique_ptr<u32[]> words_;
+  u32 size_ = 0;
+};
+
+/**
+ * A view of the compiled shaders of a project. `rexglue shadergen build` and the `[shaders]`
+ * section of the manifest generate one instance. The entries are sorted by hash. The objects of
+ * each target are compressed, and LoadDXIL and LoadSPIRV decode them. The decoded objects of all
+ * entries are stored one after another, each starting at a multiple of 4 bytes.
+ */
+class ShaderCache {
+ public:
+  /**
+   * @param entries The entries sorted by hash.
+   * @param dxil The compressed DXIL objects of all entries.
+   * @param spirv The compressed SPIR-V objects of all entries.
+   */
+  constexpr ShaderCache(std::span<const ShaderCacheEntry> entries, ShaderBlock dxil,
+                        ShaderBlock spirv) noexcept
+      : entries_(entries), dxil_(dxil), spirv_(spirv) {}
+
+  /** @return The entries sorted by hash. */
+  [[nodiscard]] constexpr std::span<const ShaderCacheEntry> GetEntries() const noexcept {
+    return entries_;
+  }
+
+  /**
+   * Finds a shader.
+   *
+   * @param hash The hash of the compiled shader file.
+   * @return The entry, or null when the cache has no shader with this hash.
+   */
+  [[nodiscard]] const ShaderCacheEntry* FindEntry(u64 hash) const noexcept {
+    const auto at = std::lower_bound(
+        entries_.begin(), entries_.end(), hash,
+        [](const ShaderCacheEntry& entry, u64 value) { return entry.hash < value; });
+    return (at != entries_.end() && at->hash == hash) ? &*at : nullptr;
+  }
+
+  /**
+   * Decodes the DXIL objects of all entries. Each call decodes them again into new memory. A frame
+   * whose header gives a decoded size other than the size the cache holds for DXIL fails before
+   * memory is allocated.
+   *
+   * @return The decoded objects, with no objects when DXIL was not built, or a kFormat error when
+   *         the entries do not end at the size the cache holds for DXIL, or the compressed bytes
+   *         are damaged or do not decode to that size.
+   */
+  [[nodiscard]] Result<ShaderObjects> LoadDXIL() const;
+
+  /**
+   * Decodes the SPIR-V objects of all entries. Each call decodes them again into new memory. A
+   * frame whose header gives a decoded size above the limit for the number of entries and the size
+   * the cache holds for SPIR-V fails before memory is allocated.
+   *
+   * @return The decoded objects, with no objects when SPIR-V was not built, or a kFormat error when
+   *         the compressed bytes are damaged or do not decode to the offsets and sizes of the
+   *         entries.
+   */
+  [[nodiscard]] Result<ShaderObjects> LoadSPIRV() const;
+
+ private:
+  std::span<const ShaderCacheEntry> entries_;
+  ShaderBlock dxil_;
+  ShaderBlock spirv_;
+};
+
+/** Defined by the file `rexglue shadergen build` generates. */
+const ShaderCache& GetShaderCache();
+
+/** The shader cache of the project. The project links the generated file that defines it. */
+#define REX_SHADER_CACHE() ::rex::xenos::GetShaderCache()
+
+}  // namespace rex::xenos

@@ -1,0 +1,317 @@
+/**
+ * @file        shadergen/shadergen_build.cpp
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include "shadergen_build.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <format>
+#include <fstream>
+#include <string_view>
+#include <thread>
+
+#include "codegen/file_io.h"
+#include "dxc_tool.h"
+#include "shadergen_shared.h"
+
+namespace rexglue::cli {
+
+namespace {
+
+namespace fs = std::filesystem;
+using rex::codegen::PathToGenericUTF8;
+using rex::xenos::ShaderContainerType;
+
+/** One compile of a shader for a target. */
+struct Job {
+  size_t shader = 0;
+  ShaderTarget target = ShaderTarget::kDXIL;
+};
+
+}  // namespace
+
+const char* GetShaderTargetName(ShaderTarget target) {
+  return target == ShaderTarget::kDXIL ? "dxil" : "spirv";
+}
+
+rex::Result<std::vector<ShaderTarget>> ParseShaderTargets(const std::vector<std::string>& names) {
+  bool dxil = false;
+  bool spirv = false;
+  for (const std::string& name : names) {
+    if (name == "dxil") {
+      dxil = true;
+    } else if (name == "spirv") {
+      spirv = true;
+    } else {
+      return rex::Err<std::vector<ShaderTarget>>(
+          rex::ErrorCategory::kConfig,
+          std::format("the target '{}' is not known; the allowed targets are dxil, spirv", name));
+    }
+  }
+  if (names.empty()) {
+    dxil = true;
+    spirv = true;
+  }
+  std::vector<ShaderTarget> targets;
+  if (dxil) {
+    targets.push_back(ShaderTarget::kDXIL);
+  }
+  if (spirv) {
+    targets.push_back(ShaderTarget::kSPIRV);
+  }
+  return targets;
+}
+
+std::vector<std::string> MakeCompileArguments(const rex::xenos::ShaderBindingLayout& layout,
+                                              ShaderTarget target, ShaderContainerType type,
+                                              const std::vector<fs::path>& include_directories) {
+  const bool vertex = type == ShaderContainerType::kVertex;
+  std::vector<std::string> arguments = {"-E", "main", "-T",
+                                        vertex ? layout.vertex_profile : layout.pixel_profile};
+  for (const fs::path& directory : include_directories) {
+    arguments.push_back("-I");
+    arguments.push_back(PathToGenericUTF8(directory));
+  }
+  if (target == ShaderTarget::kSPIRV) {
+    arguments.push_back("-spirv");
+  }
+  const rex::xenos::CompileArguments& chosen =
+      target == ShaderTarget::kDXIL ? layout.dxil : layout.spirv;
+  arguments.insert(arguments.end(), chosen.arguments.begin(), chosen.arguments.end());
+  const std::vector<std::string>& stage = vertex ? chosen.vertex_arguments : chosen.pixel_arguments;
+  arguments.insert(arguments.end(), stage.begin(), stage.end());
+  return arguments;
+}
+
+namespace {
+
+/** The longest one run of dxc may take. */
+constexpr std::chrono::minutes kCompileTimeout{10};
+
+/** A folder for the files of one build, removed with its content when the build ends. */
+class WorkFolder {
+ public:
+  explicit WorkFolder(const fs::path& parent) {
+    static std::atomic<unsigned> counter{0};
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    path_ =
+        fs::absolute(parent) /
+        std::format("dxc.{:x}.{}", static_cast<unsigned long long>(stamp), counter.fetch_add(1));
+    std::error_code error;
+    fs::create_directories(path_, error);
+    created_ = !error && fs::is_directory(path_, error);
+  }
+
+  ~WorkFolder() {
+    std::error_code error;
+    fs::remove_all(path_, error);
+  }
+
+  WorkFolder(const WorkFolder&) = delete;
+  WorkFolder& operator=(const WorkFolder&) = delete;
+
+  [[nodiscard]] bool IsCreated() const { return created_; }
+  [[nodiscard]] const fs::path& GetPath() const { return path_; }
+
+ private:
+  fs::path path_;
+  bool created_ = false;
+};
+
+bool WriteFile(const fs::path& path, std::string_view text) {
+  std::ofstream out(path, std::ios::binary);
+  out.write(text.data(), static_cast<std::streamsize>(text.size()));
+  return static_cast<bool>(out);
+}
+
+/** Reports whether a path is inside a folder, comparing the paths as written. */
+bool IsInside(const fs::path& path, const fs::path& folder) {
+  const fs::path relative = path.lexically_normal().lexically_relative(folder.lexically_normal());
+  return !relative.empty() && *relative.begin() != "..";
+}
+
+}  // namespace
+
+rex::Result<bool> ShaderInputs::Add(rex::u64 hash, const std::string& file,
+                                    const std::string& text) {
+  const auto [at, inserted] = entries_.try_emplace(hash, Entry{file, text});
+  if (inserted) {
+    return true;
+  }
+  if (at->second.text != text) {
+    return rex::Err<bool>(
+        rex::ErrorCategory::kFormat,
+        std::format("the files {} and {} have the hash {:016x} and different content",
+                    at->second.file, file, hash));
+  }
+  return false;
+}
+
+rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
+  auto found = FindDxc(input.dxc_directory);
+  if (!found) {
+    return rex::Err<void>(found.error());
+  }
+  const DxcTool& tool = *found;
+  output.dxc_version = tool.version;
+  output.dxc_path = tool.executable;
+
+  std::vector<Job> jobs;
+  for (size_t i = 0; i < input.shaders.size(); ++i) {
+    for (ShaderTarget target : input.targets) {
+      jobs.push_back({i, target});
+    }
+  }
+
+  std::error_code error;
+  fs::create_directories(input.work_directory, error);
+  const WorkFolder work(input.work_directory);
+  if (!work.IsCreated()) {
+    return rex::Err<void>(rex::ErrorCategory::kIO, std::format("the folder {} cannot be created",
+                                                               PathToGenericUTF8(work.GetPath())));
+  }
+  // The shaders are in one folder and the reference header in another, which comes last in the
+  // include search. A file of an include directory wins over the header of the tool, and dxc does
+  // not find the header next to the shader first.
+  const fs::path source_folder = work.GetPath() / "source";
+  const fs::path header_folder = work.GetPath() / "header";
+  const fs::path object_folder = work.GetPath() / "object";
+  for (const fs::path& folder : {source_folder, header_folder, object_folder}) {
+    fs::create_directories(folder, error);
+  }
+
+  // The tool always serves the files of the reference header under their own names. A file of that
+  // name in an include directory wins.
+  for (const rex::xenos::ReferenceShaderFile& file : rex::xenos::GetReferenceShaderFiles()) {
+    if (!WriteFile(header_folder / std::string(file.name), file.text)) {
+      return rex::Err<void>(
+          rex::ErrorCategory::kIO,
+          std::format("the header cannot be written to {}", PathToGenericUTF8(header_folder)));
+    }
+  }
+  auto shared = RenderSharedConstantsShader(input.layout);
+  if (!shared) {
+    return rex::Err<void>(shared.error());
+  }
+  if (!WriteFile(header_folder / std::string(rex::xenos::kSharedConstantsShaderName), *shared)) {
+    return rex::Err<void>(rex::ErrorCategory::kIO, std::format("the header cannot be written to {}",
+                                                               PathToGenericUTF8(header_folder)));
+  }
+  for (const BuildShader& shader : input.shaders) {
+    const fs::path file = source_folder / (shader.name + ".hlsl");
+    if (!WriteFile(file, shader.text)) {
+      return rex::Err<void>(rex::ErrorCategory::kIO,
+                            std::format("the shader {} cannot be written to {}", shader.name,
+                                        PathToGenericUTF8(file)));
+    }
+  }
+
+  struct Slot {
+    bool ok = false;
+    std::vector<rex::u8> object;
+    std::string message;
+    std::vector<fs::path> includes;
+  };
+  std::vector<Slot> slots(jobs.size());
+  std::atomic<size_t> next{0};
+
+  const auto work_loop = [&] {
+    for (;;) {
+      const size_t index = next.fetch_add(1);
+      if (index >= jobs.size()) {
+        return;
+      }
+      const Job& job = jobs[index];
+      const BuildShader& shader = input.shaders[job.shader];
+      DxcRequest request;
+      request.source = source_folder / (shader.name + ".hlsl");
+      request.arguments =
+          MakeCompileArguments(input.layout, job.target, shader.type, input.include_directories);
+      request.arguments.push_back("-I");
+      request.arguments.push_back(PathToGenericUTF8(header_folder));
+      const std::string stem = std::format("{}.{}", shader.name, GetShaderTargetName(job.target));
+      request.object = object_folder / (stem + ".obj");
+      request.dependencies = object_folder / (stem + ".d");
+      DxcOutput result = RunDxc(tool, request, kCompileTimeout);
+      Slot& slot = slots[index];
+      slot.ok = result.ok;
+      slot.object = std::move(result.object);
+      for (const fs::path& include : result.includes) {
+        const fs::path absolute = fs::absolute(include);
+        if (!IsInside(absolute, work.GetPath())) {
+          slot.includes.push_back(absolute.lexically_normal());
+        }
+      }
+      if (!result.ok) {
+        slot.message = std::format("{} {}: {}", shader.name, GetShaderTargetName(job.target),
+                                   result.diagnostics.empty()
+                                       ? std::string("dxc reported a failure without a message")
+                                       : result.diagnostics);
+        while (!slot.message.empty() &&
+               (slot.message.back() == '\n' || slot.message.back() == '\r')) {
+          slot.message.pop_back();
+        }
+      }
+    }
+  };
+
+  const size_t thread_count = std::max<size_t>(
+      1, std::min<size_t>(std::thread::hardware_concurrency(), std::max<size_t>(jobs.size(), 1)));
+  std::vector<std::thread> threads;
+  for (size_t i = 1; i < thread_count; ++i) {
+    threads.emplace_back(work_loop);
+  }
+  work_loop();
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
+
+  output.includes.clear();
+  for (const Slot& slot : slots) {
+    output.includes.insert(slot.includes.begin(), slot.includes.end());
+  }
+  output.shaders.clear();
+  output.failures.clear();
+  std::vector<bool> failed(input.shaders.size(), false);
+  for (size_t i = 0; i < jobs.size(); ++i) {
+    if (!slots[i].ok) {
+      failed[jobs[i].shader] = true;
+      output.failures.push_back(std::move(slots[i].message));
+    }
+  }
+  std::vector<size_t> order(input.shaders.size());
+  for (size_t i = 0; i < order.size(); ++i) {
+    order[i] = i;
+  }
+  std::sort(order.begin(), order.end(),
+            [&](size_t a, size_t b) { return input.shaders[a].hash < input.shaders[b].hash; });
+  for (size_t shader_index : order) {
+    if (failed[shader_index]) {
+      continue;
+    }
+    CompiledShader compiled;
+    compiled.hash = input.shaders[shader_index].hash;
+    compiled.type = input.shaders[shader_index].type;
+    compiled.vertex_buffer_inputs = input.shaders[shader_index].vertex_buffer_inputs;
+    for (size_t i = 0; i < jobs.size(); ++i) {
+      if (jobs[i].shader != shader_index) {
+        continue;
+      }
+      (jobs[i].target == ShaderTarget::kDXIL ? compiled.dxil : compiled.spirv) =
+          std::move(slots[i].object);
+    }
+    output.shaders.push_back(std::move(compiled));
+  }
+  std::sort(output.failures.begin(), output.failures.end());
+  return {};
+}
+
+}  // namespace rexglue::cli

@@ -43,6 +43,8 @@ set(REQUIRED_SUBMODULES
     spdlog
     imgui
     sdl3
+    zstd
+    smol-v
 )
 
 list(APPEND REQUIRED_SUBMODULES glslang)
@@ -150,6 +152,69 @@ target_include_directories(
               $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 target_compile_options(tlsf PRIVATE -w)
+
+# zstd - the shader cache frames (git submodule, built from the source lists below). The encoder is
+# for the rexglue tool.
+set(ZSTD_LIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/zstd/lib")
+add_library(
+  zstd-compress OBJECT
+  ${ZSTD_LIB_DIR}/common/debug.c
+  ${ZSTD_LIB_DIR}/common/entropy_common.c
+  ${ZSTD_LIB_DIR}/common/error_private.c
+  ${ZSTD_LIB_DIR}/common/fse_decompress.c
+  ${ZSTD_LIB_DIR}/common/xxhash.c
+  ${ZSTD_LIB_DIR}/common/zstd_common.c
+  ${ZSTD_LIB_DIR}/compress/fse_compress.c
+  ${ZSTD_LIB_DIR}/compress/hist.c
+  ${ZSTD_LIB_DIR}/compress/huf_compress.c
+  ${ZSTD_LIB_DIR}/compress/zstd_compress.c
+  ${ZSTD_LIB_DIR}/compress/zstd_compress_literals.c
+  ${ZSTD_LIB_DIR}/compress/zstd_compress_sequences.c
+  ${ZSTD_LIB_DIR}/compress/zstd_compress_superblock.c
+  ${ZSTD_LIB_DIR}/compress/zstd_double_fast.c
+  ${ZSTD_LIB_DIR}/compress/zstd_fast.c
+  ${ZSTD_LIB_DIR}/compress/zstd_lazy.c
+  ${ZSTD_LIB_DIR}/compress/zstd_ldm.c
+  ${ZSTD_LIB_DIR}/compress/zstd_opt.c
+  ${ZSTD_LIB_DIR}/compress/zstd_preSplit.c
+)
+target_include_directories(zstd-compress SYSTEM INTERFACE $<BUILD_INTERFACE:${ZSTD_LIB_DIR}>)
+target_compile_definitions(
+  zstd-compress PUBLIC ZSTD_DISABLE_ASM ZSTD_LEGACY_SUPPORT=0 ZSTD_TRACE=0 ZSTDLIB_VISIBILITY=
+                       ZSTDERRORLIB_VISIBILITY=
+)
+target_compile_options(zstd-compress PRIVATE -w)
+set_target_properties(zstd-compress PROPERTIES C_VISIBILITY_PRESET hidden)
+
+# The zstd decoder, which rexbase compiles in with hidden visibility.
+add_library(
+  zstd-decompress OBJECT
+  ${ZSTD_LIB_DIR}/common/debug.c
+  ${ZSTD_LIB_DIR}/common/entropy_common.c
+  ${ZSTD_LIB_DIR}/common/error_private.c
+  ${ZSTD_LIB_DIR}/common/fse_decompress.c
+  ${ZSTD_LIB_DIR}/common/xxhash.c
+  ${ZSTD_LIB_DIR}/common/zstd_common.c
+  ${ZSTD_LIB_DIR}/decompress/huf_decompress.c
+  ${ZSTD_LIB_DIR}/decompress/zstd_ddict.c
+  ${ZSTD_LIB_DIR}/decompress/zstd_decompress.c
+  ${ZSTD_LIB_DIR}/decompress/zstd_decompress_block.c
+)
+target_include_directories(zstd-decompress SYSTEM INTERFACE $<BUILD_INTERFACE:${ZSTD_LIB_DIR}>)
+target_compile_definitions(
+  zstd-decompress PUBLIC ZSTD_DISABLE_ASM ZSTD_LEGACY_SUPPORT=0 ZSTD_TRACE=0 ZSTDLIB_VISIBILITY=
+                         ZSTDERRORLIB_VISIBILITY=
+)
+target_compile_options(zstd-decompress PRIVATE -w)
+set_target_properties(zstd-decompress PROPERTIES C_VISIBILITY_PRESET hidden)
+
+# smol-v - the SPIR-V encoding inside the shader cache frames (git submodule), for the rexglue
+# tool. rexxenos compiles smolv.cpp into its own source file.
+set(SMOLV_DIR "${CMAKE_CURRENT_SOURCE_DIR}/smol-v/source")
+add_library(smolv OBJECT ${SMOLV_DIR}/smolv.cpp)
+target_include_directories(smolv SYSTEM INTERFACE $<BUILD_INTERFACE:${SMOLV_DIR}>)
+target_compile_options(smolv PRIVATE -w)
+set_target_properties(smolv PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 
 # xxHash - extremely fast non-cryptographic hash (git submodule)
 set(XXHASH_BUILD_XXHSUM OFF)

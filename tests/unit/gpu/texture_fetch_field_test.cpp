@@ -108,15 +108,20 @@ REX_TEST_CASE("The fetch constant field steps read every field of a texture fetc
     check(fetch::kTextureFilterFields[1], static_cast<u32>(constant.min_filter));
     check(fetch::kTextureFilterFields[2], static_cast<u32>(constant.mip_filter));
     check(fetch::kTextureFilterFields[3], static_cast<u32>(constant.aniso_filter));
+    check(fetch::kTextureBorderSizeField, constant.border_size);
     check(fetch::kTextureVolumeFilterFields[0], constant.vol_mag_filter);
     check(fetch::kTextureVolumeFilterFields[1], constant.vol_min_filter);
     check(fetch::kTextureMipLimitFields[0], constant.mip_min_level);
     check(fetch::kTextureMipLimitFields[1], constant.mip_max_level);
+    check(fetch::kTextureAnisoWalkFields[0], constant.mag_aniso_walk);
+    check(fetch::kTextureAnisoWalkFields[1], constant.min_aniso_walk);
     check(fetch::kTextureLODBiasField, AsWord(constant.lod_bias));
     check(fetch::kTextureGradientBiasFields[0], AsWord(constant.grad_exp_adjust_h));
     check(fetch::kTextureGradientBiasFields[1], AsWord(constant.grad_exp_adjust_v));
     check(fetch::kTextureBorderFields[0], static_cast<u32>(constant.border_color));
     check(fetch::kTextureBorderFields[1], constant.force_bc_w_to_max);
+    check(fetch::kTextureTrilinearThresholdField, constant.tri_clamp);
+    check(fetch::kTextureAnisoBiasField, AsWord(constant.aniso_bias) & 15);
     check(fetch::kTextureDimensionField, static_cast<u32>(constant.dimension));
     mismatches +=
         static_cast<u32>(fetch::EmitTextureFetchSize(e, words[2], fetch::kTextureSize2DFields[1]) !=
@@ -143,4 +148,16 @@ REX_TEST_CASE("The translators read the fields of a fetch constant at the positi
     CHECK(CountExtracts(words, fetch::kTextureClampModeFields[axis]) > 0);
   }
   CHECK(CountExtracts(words, fetch::kTextureBorderFields[0]) > 0);
+}
+
+REX_TEST_CASE("The class masks of a texture fetch constant hold the fields that select code",
+              "[gpu][hlsl]") {
+  CHECK(fetch::kTextureClassMasks ==
+        std::array<u32, 6>{0x7FFFC, 0x43F, 0, 0x8FF81FFF, 0xC03, 0x7F8});
+  CHECK(fetch::IsTextureClassField(fetch::kTextureSwizzleFields[0]));
+  CHECK(fetch::IsTextureClassField(fetch::kTextureClampModeFields[0]));
+  CHECK_FALSE(fetch::IsTextureClassField(fetch::kTextureSize2DFields[0]));
+  CHECK_FALSE(fetch::IsTextureClassField(fetch::kTextureBasePageField));
+  CHECK_FALSE(fetch::IsTextureClassField(fetch::kTextureLODBiasField));
+  CHECK_FALSE(fetch::IsTextureClassField(fetch::kTextureBorderFields[0]));
 }

@@ -421,7 +421,7 @@ void Shader::GatherVertexFetchInformation(const VertexFetchInstruction& op,
     }
   }
   if (!attrib) {
-    REX_ASSERT(fetch_instr.attributes.stride != 0);
+    // A shader not yet bound to a vertex declaration has stride 0, and the binding records it.
     VertexBinding vertex_binding;
     vertex_binding.binding_index = static_cast<int>(vertex_bindings_.size());
     vertex_binding.fetch_constant = op.GetFetchConstantIndex();
@@ -723,7 +723,9 @@ void ShaderTranslator::EmitTranslationError(const char* message, bool is_fatal) 
   error.is_fatal = is_fatal;
   error.message = message;
   errors_.push_back(std::move(error));
-  REXGPU_ERROR("Shader translation {}error: {}", is_fatal ? "fatal " : "", message);
+  if (log_errors_) {
+    REXGPU_ERROR("Shader translation {}error: {}", is_fatal ? "fatal " : "", message);
+  }
 }
 
 void ShaderTranslator::TranslateControlFlowInstruction(const ControlFlowInstruction& cf) {
@@ -1025,6 +1027,7 @@ bool ParseVertexFetchInstruction(const VertexFetchInstruction& op,
   ParseFetchInstructionResult(op.GetDest(), op.GetDestSwizzle(), op.IsDestRelative(), instr.result);
 
   instr.attributes.data_format = xenos::GetVertexFormatReadAs(op.GetDataFormat());
+  instr.attributes.has_data_format = op.GetDataFormat() != xenos::VertexFormat::kUndefined;
   // The packed formats with 3 components repeat X in W. Other components that a format lacks are
   // not written.
   if (instr.attributes.data_format == xenos::VertexFormat::k_10_11_11 ||
@@ -1487,6 +1490,19 @@ bool ParsedALUInstruction::BothOperationsWritePredicate() const {
   return (xenos::ucode::GetAluVectorOpcodeTraits(vector_opcode).changed_state &
           xenos::ucode::GetAluScalarOpcodeTraits(scalar_opcode).changed_state &
           xenos::ucode::kAluOpChangedStatePredicate) != 0;
+}
+
+void ParsedALUInstruction::SelectScalarOperands(xenos::ShaderType shader_type) {
+  if (scalar_operand_count == 2) {
+    if (scalar_operands[0].components[0] == scalar_operands[1].components[0]) {
+      scalar_operands[0] = scalar_operands[1];
+    }
+  } else if (scalar_operand_count == 1 && scalar_operands[0].component_count == 2 &&
+             vector_opcode == xenos::ucode::AluVectorOpcode::kMad &&
+             shader_type == xenos::ShaderType::kVertex) {
+    // The third operand of mad is source 3 with every slot of its swizzle.
+    scalar_operands[0].components[1] = vector_operands[2].components[2];
+  }
 }
 
 u32 ParsedALUInstruction::GetMemExportStreamConstant() const {

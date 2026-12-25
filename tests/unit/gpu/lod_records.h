@@ -1,0 +1,165 @@
+/**
+ * @file        tests/unit/gpu/lod_records.h
+ * @brief       Reads the T-LOD console fixtures, fetches of textures with mip levels.
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#pragma once
+
+#include "rex_test.h"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <rex/types.h>
+
+#include "console_records.h"
+#include "xenos/shader/texture_format_row.h"
+
+namespace rex::test {
+
+/** One 2D texture of the T-LOD fixtures. */
+struct LODTexture {
+  u32 format = 0;
+  u32 width = 0;
+  u32 height = 0;
+  /** The 32 bit words of a texel, 1, 2 or 4. */
+  u32 texel_words = 0;
+  /** The stored words of each mip level, row by row. */
+  std::vector<std::vector<u32>> levels;
+
+  u32 GetWidth(u32 level) const { return std::max(width >> level, u32{1}); }
+  u32 GetHeight(u32 level) const { return std::max(height >> level, u32{1}); }
+};
+
+/** One getWeights, tfetch or getCompTexLOD. */
+struct LODFetch {
+  /** The index of the texture in ReadLODTextures. */
+  u32 texture = 0;
+  std::array<u32, 6> constant = {};
+  /** True for getWeights. */
+  bool is_weights = false;
+  /** True for getCompTexLOD, with the level in component x of the result. */
+  bool is_computed_level = false;
+  /** True for the instructions that read three coordinates. */
+  bool is_3d = false;
+  bool is_unnormalized = false;
+  bool has_computed_lod = false;
+  bool has_register_lod = false;
+  /** The magnification, the minification, the mip and the anisotropy filter. */
+  std::array<u32, 4> filters = {};
+  /** The magnification and the minification filter across layers. */
+  std::array<u32, 2> volume_filters = {};
+  /** The offsets of x to z in halves of a texel, in two's complement. */
+  std::array<u32, 3> offset = {};
+  /** The LOD bias in 16ths, in two's complement. */
+  u32 lod_bias = 0;
+  /** The float32 bits of the coordinates. */
+  std::array<u32, 3> coordinate = {};
+  /** The float32 bits of the value of setTexLOD. */
+  u32 register_lod = 0;
+  /** The float32 bits of the register gradients. */
+  std::array<u32, 3> horizontal = {};
+  std::array<u32, 3> vertical = {};
+  /** The float32 bits of components x to w that the console returned. */
+  std::array<u32, 4> result = {};
+};
+
+/**
+ * Reads the textures of the fixtures of an issue.
+ *
+ * @param issue T-LOD or T-LODCHAIN.
+ */
+inline std::vector<LODTexture> ReadLODTextures(std::string_view issue) {
+  const ConsoleRecords records = ReadConsoleRecords(std::string(issue) + ".textures.txt");
+  REQUIRE(records.columns == "texture,format,width,height,level,kind,word");
+  const ConsoleRecords texels = ReadConsoleRecords(std::string(issue) + ".texels.txt");
+  std::vector<LODTexture> textures;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    if (record[4] == 0) {
+      REQUIRE(record[0] == textures.size());
+      LODTexture& texture = textures.emplace_back();
+      texture.format = record[1];
+      texture.width = record[2];
+      texture.height = record[3];
+      for (const auto& channel : gpu::fetch::kTextureFormatRows[texture.format].components) {
+        texture.texel_words = std::max<u32>(texture.texel_words, channel.word + 1);
+      }
+    }
+    LODTexture& texture = textures.back();
+    REQUIRE(record[4] == texture.levels.size());
+    const u32 width = texture.GetWidth(record[4]);
+    const size_t count = size_t{width} * texture.GetHeight(record[4]) * texture.texel_words;
+    std::vector<u32>& words = texture.levels.emplace_back(count, record[6]);
+    if (record[5] == 0) {
+      REQUIRE(record[6] + count <= texels.words.size());
+      std::copy_n(texels.words.begin() + record[6], count, words.begin());
+    } else if (record[5] == 2) {
+      const u32 column = record[6] & 0xFFFF;
+      const u32 row = record[6] >> 16;
+      const bool has_row = row != 0xFFFF;
+      for (size_t texel = 0; texel < count; ++texel) {
+        words[texel] = texel % width == column ? (has_row ? 0x00FF00FF : 0xFFFFFFFF) : 0;
+        if (has_row && texel / width == row) {
+          words[texel] |= 0xFF00FF00;
+        }
+      }
+    }
+  }
+  return textures;
+}
+
+/** Reads the fetches of a fixture of T-LOD or of T-LODCHAIN. */
+inline std::vector<LODFetch> ReadLODFetches(std::string_view name) {
+  const ConsoleRecords records = ReadConsoleRecords(name);
+  REQUIRE(records.columns ==
+          "texture,fetch0,fetch3,fetch4,fetch5,instruction,u,v,lod,h_x,h_y,v_x,v_y,x,y,z,w");
+  const std::vector<LODTexture> textures = ReadLODTextures(records.issue);
+  std::vector<LODFetch> fetches;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    REQUIRE(record[0] < textures.size());
+    const LODTexture& texture = textures[record[0]];
+    const u32 instruction = record[5];
+    const auto get_signed = [instruction](u32 offset, u32 width) {
+      return static_cast<u32>(static_cast<i32>(instruction << (32 - offset - width)) >>
+                              (32 - width));
+    };
+    LODFetch& fetch = fetches.emplace_back();
+    fetch.texture = record[0];
+    // Any base address, which makes mip level 0 readable.
+    fetch.constant = {record[1],
+                      texture.format | 1 << 12,
+                      (texture.width - 1) | (texture.height - 1) << 13,
+                      record[2],
+                      record[3],
+                      record[4]};
+    fetch.is_weights = (instruction & 1) != 0;
+    fetch.is_unnormalized = ((instruction >> 2) & 1) != 0;
+    fetch.has_computed_lod = ((instruction >> 3) & 1) != 0;
+    fetch.has_register_lod = ((instruction >> 4) & 1) != 0;
+    fetch.filters = {(instruction >> 5) & 3, (instruction >> 7) & 3, (instruction >> 9) & 3,
+                     (instruction >> 11) & 7};
+    fetch.offset = {get_signed(14, 5), get_signed(19, 5)};
+    fetch.lod_bias = get_signed(24, 7);
+    fetch.coordinate = {record[6], record[7]};
+    fetch.register_lod = record[8];
+    fetch.horizontal = {record[9], record[10]};
+    fetch.vertical = {record[11], record[12]};
+    std::copy_n(record.begin() + 13, 4, fetch.result.begin());
+  }
+  return fetches;
+}
+
+}  // namespace rex::test

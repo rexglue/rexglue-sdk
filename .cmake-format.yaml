@@ -46,4 +46,5 @@ parse:
         TOOL: 1
         MAX_FILE_SIZE: 1
         SOURCES: "*"
+        BYPRODUCTS: "*"
         LISTS_RECORD: 1

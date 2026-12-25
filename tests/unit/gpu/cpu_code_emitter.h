@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 
 #include <rex/types.h>
 
@@ -27,6 +28,7 @@ namespace rex::test {
 class CPUCodeEmitter {
  public:
   using Value = u32;
+  using Float = f32;
 
   explicit CPUCodeEmitter(bool zero_highest_bit_32 = false)
       : zero_highest_bit_32_(zero_highest_bit_32) {}
@@ -102,6 +104,22 @@ class CPUCodeEmitter {
         return a | b;
     }
     return 0;
+  }
+
+  Float FloatConstant(f32 value) const { return value; }
+  Float FloatAdd(f32 a, f32 b) const { return a + b; }
+  Float FloatSubtract(f32 a, f32 b) const { return a - b; }
+  Float FloatMultiply(f32 a, f32 b) const { return a * b; }
+  Float FloatDivide(f32 a, f32 b) const { return a / b; }
+  Float FloatMin(f32 a, f32 b) const { return std::fmin(a, b); }
+  Float FloatMax(f32 a, f32 b) const { return std::fmax(a, b); }
+  Float FloatAbs(f32 a) const { return std::fabs(a); }
+  Float FloatTruncate(f32 a) const { return std::trunc(a); }
+  Float CopySign(f32 magnitude, f32 sign) const { return std::copysign(magnitude, sign); }
+  Value FloatLess(f32 a, f32 b) const { return a < b; }
+  Float FloatSelect(u32 condition, f32 if_true, f32 if_false) {
+    misused_ |= condition > 1;
+    return condition ? if_true : if_false;
   }
 
  private:

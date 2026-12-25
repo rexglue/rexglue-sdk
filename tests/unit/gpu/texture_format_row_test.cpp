@@ -111,6 +111,7 @@ REX_TEST_CASE("The fixed point formats of one layout differ in their decode clas
   CHECK(GetRow(k_2_10_10_10_AS_16_16_16_16).decode_class == TextureDecodeClass::kFixed);
   CHECK(GetRow(k_2_10_10_10_AS_16_16_16_16).components[3] ==
         fetch::TextureFormatChannel{0, 30, 2, 10});
+  CHECK(GetRow(k_4_4_4_4).components[1] == fetch::TextureFormatChannel{0, 4, 4, 8});
   CHECK(GetRow(k_10_11_11_AS_16_16_16_16).components[2] ==
         fetch::TextureFormatChannel{0, 22, 10, 10});
   CHECK(GetRow(k_32_32_32_FLOAT).components[3] == GetRow(k_32_32_32_FLOAT).components[2]);

@@ -101,6 +101,8 @@ nav:
       - Writing a Driver: devices/driver-context.md
   - Reference:
       - Command Line: reference/cli.md
+      - Shader Binding Layout: reference/shader-layout.md
+      - Host Textures: reference/host-textures.md
       - Project Manifest: reference/manifest.md
       - CMake: reference/cmake.md
       - Settings Reference: reference/cvars.md

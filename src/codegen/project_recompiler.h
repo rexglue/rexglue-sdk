@@ -38,6 +38,9 @@ struct ProjectRecompilerOptions {
   std::filesystem::path
       depfile; /**< Where to write the make style dependency file, empty for none. */
 
+  /** Files outside the modules that the build step depends on, added to the depfile. */
+  std::vector<std::filesystem::path> extra_inputs;
+
   /**
    * Folded into the input fingerprint. Keep it stable across commits, such as "0.10.0-dev", or
    * every SDK rebuild forces a full re-analysis.

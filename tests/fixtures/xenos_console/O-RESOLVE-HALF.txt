@@ -4,8 +4,10 @@
 # full_count=425984
 # subset=of E6.half.holdout20 every pixel of each case of the sections 2x.1 and 4x.1 whose index is a multiple of 748, and of E6.half.holdout22 every pixel of each case whose index is a multiple of 569 for 16_16_FLOAT and 683 for 16_16_16_16_FLOAT, without the 16_16_FLOAT cases with the swap
 # pack=xg11-edram
-# group=E6.half.holdout20,E6.half.holdout22
-# crc=9BE9ED57,513F68EB
+# group=E6.half.holdout20
+# crc=9BE9ED57
+# group=E6.half.holdout22
+# crc=513F68EB
 # case=hex digits from the high ones down: copy_dest_format in two digits, samples per pixel of the render target, copy_sample_select, and copy_dest_swap. The render target has the format of the texture
 # s0=the bits of sample 0, as s1 to s3, 0 without the sample. A 16_16_16_16_FLOAT pixel takes two records, the first for red and green and the second for blue and alpha
 # texel=the bits of the texel
