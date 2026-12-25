@@ -1331,7 +1331,9 @@ REX_TEST_CASE("Every texture function of a slot that is not exact compiles to DX
         "\t\trexGradients gradients = {4};\n"
         "\t\tfor (uint computed = 0u; computed < 2u; ++computed)\n"
         "\t\t{{\n"
-        "\t\t\tresult += tfetch{0}(index, index, REX_TEXTURE_FETCH(0), {1}, unnormalized, {2}, "
+        "\t\t\tresult += tfetch{0}FetchConstant(index, index, REX_TEXTURE_FETCH(0), {1}, "
+        "unnormalized, "
+        "{2}, "
         "uint4(3u, 3u, 3u, 7u){3}, computed != 0u, gradients, true, asuint(uv.w), 8u);\n"
         "\t\t}}\n"
         "\t\tresult += getCompTexLOD{0}(index, index, REX_TEXTURE_FETCH(0), {1}, unnormalized);\n"
@@ -1342,7 +1344,8 @@ REX_TEST_CASE("Every texture function of a slot that is not exact compiles to DX
         d.name, d.coordinate, d.offset, d.volume_filters, d.gradients);
   }
   body +=
-      "\tresult += tfetchCube(index, index, REX_TEXTURE_FETCH(0), uv.xyz, unnormalized, "
+      "\tresult += tfetchCubeFetchConstant(index, index, REX_TEXTURE_FETCH(0), uv.xyz, "
+      "unnormalized, "
       "uint3(0u, 0u, 0u), uint4(3u, 3u, 3u, 7u), true, rexGetHostCubeRegisterGradients("
       "REX_TEXTURE_FETCH(0), uv.xyz, unnormalized, asuint(uv.xyz), asuint(uv.yzw)), false, 0u, "
       "0u);\n";
@@ -1368,6 +1371,98 @@ REX_TEST_CASE("Every texture function of a slot that is not exact compiles to DX
   }
   CHECK(bindings == expected);
   ValidateModules(run, {run.folder.path / "host_pixel.obj"});
+}
+
+REX_TEST_CASE("Every texture function of a fast slot compiles to DXIL and SPIR-V",
+              "[rexglue][shadergen][dxc]") {
+  DxcRun run;
+  const rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  WriteHeaders(run, layout);
+  struct Dimension {
+    std::string_view name;
+    std::string_view fetch;
+    std::string_view coordinate;
+    std::string_view offset;
+    std::string_view direction;
+  };
+  constexpr Dimension kDimensions[] = {
+      {"1D", "", "uv.x", "1u", "float3(uv.x, 0.0, 0.0)"},
+      {"2D", "", "uv.xy", "uint2(1u, 2u)", "float3(uv.xy, 0.0)"},
+      {"3D", "REX_TEXTURE_FETCH(0), ", "uv.xyz", "uint3(1u, 2u, 1u)", "uv.xyz"},
+      {"Cube", "", "uv.xyz", "uint3(1u, 2u, 1u)", "rexGetHostCubeDirection(uv.xyz)"}};
+  std::string body;
+  for (const Dimension& d : kDimensions) {
+    body += std::format(
+        "\tresult += tfetch{0}(index, index, {1}rexGetHostCoordinate{0}(REX_TEXTURE_FETCH(0), {2}, "
+        "unnormalized, {3}));\n"
+        "\tresult += tfetch{0}Bias(index, index, {1}{2}, uv.w);\n"
+        "\tresult += tfetch{0}Level(index, index, {1}{2}, uv.w);\n"
+        "\tresult += tfetch{0}Grad(index, index, {1}{2}, "
+        "rexScaleHostGradients(rexGetHostGradients({4}), uv.w));\n",
+        d.name, d.fetch, d.coordinate, d.offset, d.direction);
+  }
+  for (const std::string_view name : {"1D", "2D", "3D"}) {
+    body += std::format(
+        "\tresult += tfetch2DGrad(index, index, uv.xy, "
+        "rexGetHostTexelGradients{}(REX_TEXTURE_FETCH(0), asuint(uv.xyz), asuint(uv.yzw)));\n",
+        name);
+  }
+  // On Direct3D 12 a shader declares the shared constant buffer of the layout.
+  const std::string text = "#include \"" + std::string(rex::xenos::kReferenceShaderHeaderName) +
+                           "\"\n#ifndef __spirv__\ncbuffer " + layout.shared_block_name +
+                           " : register(" + layout.shared_cbuffer_register +
+                           ")\n{\n\tREX_SHARED_CONSTANT_MEMBERS\n};\n#endif\n"
+                           "float4 main(float4 uv : TEXCOORD0) : SV_Target0\n"
+                           "{\n"
+                           "\tconst uint index = 0;\n"
+                           "\tbool unnormalized = uv.w > 0.5;\n"
+                           "\tfloat4 result = 0.0;\n" +
+                           body +
+                           "\treturn result;\n"
+                           "}\n";
+  CompileForEveryTarget(run, layout, "fast_pixel", ShaderContainerType::kPixel, text);
+  ValidateModules(run, {run.folder.path / "fast_pixel.obj"});
+}
+
+REX_TEST_CASE("A fast 2D fetch is one image sample in SPIR-V with no array heap",
+              "[rexglue][shadergen][dxc]") {
+  constexpr rex::u32 kSpirvOpImageSampleImplicitLod = 87;
+  constexpr rex::u32 kSpirvOpImageDrefGather = 97;
+  shader_test::Program program;
+  shader_test::TexFetchFields fetch;
+  fetch.destination = 1;
+  program.AddBody(fetch);
+  shader_test::Alu add;
+  add.vector_opcode = shader_test::AluVectorOpcode::kAdd;
+  add.vector_dest = 0;
+  add.vector_mask = 0b1111;
+  add.export_data = true;
+  add.src1_register = 1;
+  add.src2_register = 1;
+  program.AddBody(add);
+  program.Add(shader_test::Exec(0, 2, 0b0001, true));
+  shader_test::Fixture fixture;
+  fixture.vertex = false;
+  fixture.interpolators = {{rex::xenos::ShaderUsage::kTexCoord, 0, 0}};
+  fixture.pixel_outputs = rex::xenos::kPixelOutputColor0;
+  const rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  const std::string text = TranslateFixture(program, fixture, layout);
+
+  DxcRun run;
+  WriteHeaders(run, layout);
+  const rexglue::cli::DxcOutput output = CompileForTarget(
+      run, layout, "fast_fetch", ShaderContainerType::kPixel, text, ShaderTarget::kSPIRV);
+  std::vector<rex::u32> words(output.object.size() / sizeof(rex::u32));
+  std::memcpy(words.data(), output.object.data(), words.size() * sizeof(rex::u32));
+  rex::u32 samples = 0;
+  for (rex::u32 op = kSpirvOpImageSampleImplicitLod; op <= kSpirvOpImageDrefGather; ++op) {
+    samples += CountInstructions(words, op);
+  }
+  CHECK(samples == 1);
+  CHECK(CountInstructions(words, kSpirvOpImageSampleImplicitLod) == 1);
+  const std::set<std::pair<rex::u32, rex::u32>> expected = {{0, 0}, {3, 0}};
+  CHECK(GetDescriptorBindings(words) == expected);
+  ValidateModules(run, {run.folder.path / "fast_fetch.obj"});
 }
 
 namespace {

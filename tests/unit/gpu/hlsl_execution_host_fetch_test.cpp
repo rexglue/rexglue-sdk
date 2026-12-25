@@ -118,7 +118,7 @@ void main(
     bool hasRegisterLOD = (third.w & 2u) != 0u;
     rexGradients gradients = rexMakeGradients(uint3(0u, 0u, 0u), uint3(0u, 0u, 0u));
     oPos = float4(0.0, 0.0, 0.0, 1.0);
-    o0 = tfetch2D(third.x, third.y, fetch, asfloat(second.zw), isUnnormalized, fourth.zw, filters,
+    o0 = tfetch2DFetchConstant(third.x, third.y, fetch, asfloat(second.zw), isUnnormalized, fourth.zw, filters,
                   false, gradients, hasRegisterLOD, fourth.x, fourth.y);
     o1 = float4(0.0, 0.0, 0.0, 0.0);
     [branch] if ((third.w & 4u) != 0u)
@@ -1060,7 +1060,7 @@ rex::xenos::ShaderBindingLayout MakeLayout() {
   return layout;
 }
 
-/** A tfetch3D with a host sampler of a layer past the end of a stack, for one fetch constant. */
+/** A tfetch3DFetchConstant of a layer past the end of a stack, for one fetch constant. */
 constexpr const char* kLayerBorderShader = R"(
 #include "rexglue_shader.hlsli"
 #include "stage_constants.hlsli"
@@ -1081,13 +1081,13 @@ void main(
     fetch.words[5] = second.y;
     rexGradients gradients = rexMakeGradients(uint3(0u, 0u, 0u), uint3(0u, 0u, 0u));
     oPos = float4(0.0, 0.0, 0.0, 1.0);
-    o0 = tfetch3D(0u, 0u, fetch, float3(0.5, 0.5, 2.0), false, uint3(0u, 0u, 0u),
+    o0 = tfetch3DFetchConstant(0u, 0u, fetch, float3(0.5, 0.5, 2.0), false, uint3(0u, 0u, 0u),
                   uint4(0u, 0u, 2u, 0u), uint2(0u, 0u), false, gradients, false, 0u, 0u);
     o1 = float4(0.0, 0.0, 0.0, 0.0);
 }
 )";
 
-/** A tfetchCube with a host sampler at the center of a face, for one face and one z offset. */
+/** A tfetchCubeFetchConstant at the center of a face, for one face and one z offset. */
 constexpr const char* kCubeOffsetShader = R"(
 #include "rexglue_shader.hlsli"
 #include "stage_constants.hlsli"
@@ -1108,14 +1108,14 @@ void main(
     fetch.words[5] = second.y;
     rexGradients gradients = rexMakeGradients(uint3(0u, 0u, 0u), uint3(0u, 0u, 0u));
     oPos = float4(0.0, 0.0, 0.0, 1.0);
-    o0 = tfetchCube(0u, 0u, fetch, float3(1.5, 1.5, asfloat(second.z)), false,
+    o0 = tfetchCubeFetchConstant(0u, 0u, fetch, float3(1.5, 1.5, asfloat(second.z)), false,
                     uint3(0u, 0u, second.w), uint4(0u, 0u, 2u, 0u), false, gradients, false, 0u,
                     0u);
     o1 = float4(0.0, 0.0, 0.0, 0.0);
 }
 )";
 
-/** A tfetchCube with a host sampler at the level of its gradient registers. */
+/** A tfetchCubeFetchConstant at the level of its gradient registers. */
 constexpr const char* kCubeGradientShader = R"(
 #include "rexglue_shader.hlsli"
 #include "stage_constants.hlsli"
@@ -1140,7 +1140,7 @@ void main(
     rexGradients gradients =
         rexGetHostCubeRegisterGradients(fetch, coordinate, false, third.xyz, fourth.xyz);
     oPos = float4(0.0, 0.0, 0.0, 1.0);
-    o0 = tfetchCube(0u, 0u, fetch, coordinate, false, uint3(0u, 0u, 0u), uint4(0u, 0u, 0u, 0u),
+    o0 = tfetchCubeFetchConstant(0u, 0u, fetch, coordinate, false, uint3(0u, 0u, 0u), uint4(0u, 0u, 0u, 0u),
                     true, gradients, false, 0u, 0u);
     o1 = float4(0.0, 0.0, 0.0, 0.0);
 }
@@ -1351,4 +1351,162 @@ REX_TEST_CASE(
   AddLODCases(batch, "T-LOD.sample.txt");
   AddLODCases(batch, "T-LOD.blend.txt");
   batch.Run(layout, device, false);
+}
+
+namespace {
+
+/**
+ * The fetch of a fast slot in o0 and the bare sample of the same view and sampler in o1. The kind
+ * is 0 for 2D, 1 for 3D, 2 for a stacked texture and 3 for a cube.
+ */
+constexpr const char* kFastFetchShader = R"(
+#include "rexglue_shader.hlsli"
+#include "stage_constants.hlsli"
+void main(
+    uint id : SV_VertexID,
+    out float4 oPos : SV_Position,
+    out float4 o0 : TEXCOORD0,
+    out float4 o1 : TEXCOORD1)
+{
+    uint4 first = readVertexConstant(id * 3u);
+    uint4 second = readVertexConstant(id * 3u + 1u);
+    uint4 third = readVertexConstant(id * 3u + 2u);
+    rexTextureFetch fetch;
+    fetch.words[0] = first.x;
+    fetch.words[1] = first.y;
+    fetch.words[2] = first.z;
+    fetch.words[3] = first.w;
+    fetch.words[4] = second.x;
+    fetch.words[5] = second.y;
+    SamplerState state = g_SamplerDescriptorHeap[0];
+    float2 uv = float2(0.3125, 0.5625);
+    oPos = float4(0.0, 0.0, 0.0, 1.0);
+    if (third.x == 0u)
+    {
+        o0 = tfetch2DLevel(0u, 0u, uv, 0.0);
+        o1 = g_Texture2DDescriptorHeap[0].SampleLevel(state, uv, 0.0);
+    }
+    else if (third.x == 1u)
+    {
+        o0 = tfetch3DLevel(1u, 0u, fetch, float3(uv, 0.625), 0.0);
+        o1 = g_Texture3DDescriptorHeap[1].SampleLevel(state, float3(uv, 0.625), 0.0);
+    }
+    else if (third.x == 2u)
+    {
+        o0 = tfetch3DLevel(2u, 0u, fetch, float3(uv, 0.625), 0.0);
+        o1 = g_Texture2DArrayDescriptorHeap[2].SampleLevel(state, float3(uv, 2.0), 0.0);
+    }
+    else
+    {
+        o0 = tfetchCubeLevel(3u, 0u, float3(uv + 1.0, (float)third.y), 0.0);
+        o1 = g_TextureCubeDescriptorHeap[3].SampleLevel(state, rexHostCubeDirection(uv.x, uv.y, third.y), 0.0);
+    }
+}
+)";
+
+}  // namespace
+
+REX_TEST_CASE("A fetch of a fast slot gives the sample of its view and sampler",
+              "[gpu][hlsl][dxc]") {
+  constexpr u32 kSize = 8;
+  constexpr u32 kLayers = 4;
+  constexpr u32 kFaceCount = 6;
+  // The texel that the coordinate of the shader is the center of.
+  constexpr u32 kTexelX = 2;
+  constexpr u32 kTexelY = 4;
+  const auto get_slice = [](u32 layer) {
+    std::vector<u8> bytes;
+    for (u32 y = 0; y < kSize; ++y) {
+      for (u32 x = 0; x < kSize; ++x) {
+        bytes.insert(bytes.end(), {static_cast<u8>(30 * x), static_cast<u8>(30 * y),
+                                   static_cast<u8>(40 * layer), 255});
+      }
+    }
+    return bytes;
+  };
+
+  const rex::xenos::ShaderBindingLayout layout = MakeLayout();
+  HLSLDevice device(layout);
+  HLSLCompiler compiler(layout);
+  const std::vector<u8> shader = compiler.Compile(kFastFetchShader, ShaderContainerType::kVertex);
+  HLSLRun run;
+  run.vertex_shader = shader;
+  run.samplers = {HLSLSampler{}};
+  const auto add_texture = [&run](rex::test::HLSLViewDimension dimension) -> HLSLTexture& {
+    HLSLTexture& texture = run.textures.emplace_back();
+    texture.descriptor_index = static_cast<u32>(run.textures.size() - 1);
+    texture.is_float = true;
+    texture.format = rex::test::kHLSLR8G8B8A8Unorm;
+    texture.view_dimension = dimension;
+    texture.width = kSize;
+    texture.height = kSize;
+    return texture;
+  };
+  add_texture(rex::test::HLSLViewDimension::k2D).subresources = {get_slice(1)};
+  {
+    HLSLTexture& volume = add_texture(rex::test::HLSLViewDimension::k3D);
+    volume.depth_or_array_size = kLayers;
+    std::vector<u8>& bytes = volume.subresources.emplace_back();
+    for (u32 layer = 0; layer < kLayers; ++layer) {
+      const std::vector<u8> slice = get_slice(layer);
+      bytes.insert(bytes.end(), slice.begin(), slice.end());
+    }
+  }
+  {
+    HLSLTexture& stack = add_texture(rex::test::HLSLViewDimension::k2DArray);
+    stack.depth_or_array_size = kLayers;
+    for (u32 layer = 0; layer < kLayers; ++layer) {
+      stack.subresources.push_back(get_slice(layer));
+    }
+  }
+  {
+    HLSLTexture& cube = add_texture(rex::test::HLSLViewDimension::kCube);
+    cube.depth_or_array_size = kFaceCount;
+    for (u32 face = 0; face < kFaceCount; ++face) {
+      cube.subresources.push_back(get_slice(face));
+    }
+  }
+
+  TextureFetch flat = std::bit_cast<TextureFetch>(MakeConstant(
+      TextureFormat::k_8_8_8_8, kSize, kSize, ClampMode::kClampToEdge, TextureSign::kUnsigned));
+  TextureFetch volume = flat;
+  volume.dimension = rex::xenos::DataDimension::k3D;
+  volume.size_3d.width = kSize - 1;
+  volume.size_3d.height = kSize - 1;
+  volume.size_3d.depth = kLayers - 1;
+  TextureFetch stack = flat;
+  stack.stacked = 1;
+  stack.size_2d.stack_depth = kLayers - 1;
+
+  struct Draw {
+    TextureFetch fetch;
+    u32 kind;
+    u32 face;
+    /** The layer or the face whose texels the fetch reads. */
+    u32 layer;
+  };
+  std::vector<Draw> draws = {{flat, 0, 0, 1}, {volume, 1, 0, 2}, {stack, 2, 0, 2}};
+  for (u32 face = 0; face < kFaceCount; ++face) {
+    draws.push_back({flat, 3, face, face});
+  }
+  for (const Draw& item : draws) {
+    const auto words = std::bit_cast<std::array<u32, 6>>(item.fetch);
+    HLSLDraw& draw = run.draws.emplace_back();
+    draw.vertex_constants = {std::bit_cast<Float4>(Bits4{words[0], words[1], words[2], words[3]}),
+                             std::bit_cast<Float4>(Bits4{words[4], words[5], 0, 0}),
+                             std::bit_cast<Float4>(Bits4{item.kind, item.face, 0, 0})};
+    draw.shared_constants = rex::test::HLSLSharedConstants(layout).GetBytes();
+  }
+  const std::vector<std::vector<Float4>> vertices = device.RunVertices(run);
+  REQUIRE(vertices.size() == draws.size());
+  for (size_t i = 0; i < draws.size(); ++i) {
+    CAPTURE(i, draws[i].kind, draws[i].face);
+    // Entry 0 of a captured vertex is the position.
+    const Float4& fetched = vertices[i][1];
+    const Float4& sampled = vertices[i][2];
+    CHECK(std::bit_cast<Bits4>(fetched) == std::bit_cast<Bits4>(sampled));
+    CHECK(std::abs(fetched[0] - static_cast<f32>(30 * kTexelX) / 255.0f) <= 1.0e-6f);
+    CHECK(std::abs(fetched[1] - static_cast<f32>(30 * kTexelY) / 255.0f) <= 1.0e-6f);
+    CHECK(std::abs(fetched[2] - static_cast<f32>(40 * draws[i].layer) / 255.0f) <= 1.0e-6f);
+  }
 }

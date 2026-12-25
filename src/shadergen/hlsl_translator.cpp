@@ -71,10 +71,10 @@ bool IsIdentifier(const std::string& text) {
 constexpr auto kDeclaredNames = std::to_array<std::string_view>({
     "main", "s", "v", "m", "p", "va", "vb", "vh", "vm", "vp", "vx", "vk", "sa", "sb", "sf", "sh",
     "sk", "sp", "sq", "sr", "st", "ps", "p0", "a0", "pc", "count", "breakLoop", "loopConstant",
-    "loopAddress", "loopCount", "pixelKilled", "fetchLOD", "fetchCoord", "fetchX", "fetchY",
-    "fetchZ", "fetchW", "fetchGradients", "iPos", "iFace", "iVertexIndex", "oPos", "oDepth",
-    "oPointSize", "size", kConstantFile, kVertexConstant0, "g_PushConstants", "g_VertexElements",
-    "g_VertexBufferDescriptorHeap", "abs", "any",
+    "loopAddress", "loopCount", "pixelKilled", "fetchLOD", "fetchSample", "fetchCoord", "fetchX",
+    "fetchY", "fetchZ", "fetchW", "fetchGradients", "iPos", "iFace", "iVertexIndex", "oPos",
+    "oDepth", "oPointSize", "size", kConstantFile, kVertexConstant0, "g_PushConstants",
+    "g_VertexElements", "g_VertexBufferDescriptorHeap", "abs", "any",
     "asfloat", "asuint", "cube", "exp2", "firstbithigh", "floor", "frac", "getGradients",
     "isfinite", "log2", "max", "min", "saturate", "select", "sqrt", "trunc"});
 // clang-format on
@@ -251,6 +251,7 @@ HLSLShaderTranslator::HLSLShaderTranslator(const xenos::ShaderContainer& contain
   compare_tap_counts_.assign(layout.compare_fetch.size(), 0);
   report_.literal_rule.resize(layout.literal_rules.size());
   report_.exact_texture.assign(layout.exact_texture_rules.size(), 0);
+  report_.fetch_constant_texture.assign(layout.fetch_constant_texture_rules.size(), 0);
   literal_rule_active_.assign(layout.literal_rules.size(), false);
   compare_rule_active_.assign(layout.compare_fetch.size(), false);
   for (std::vector<u32>* const counts :
@@ -882,6 +883,7 @@ void HLSLShaderTranslator::StartTranslation() {
     compare_rule_active_[i] = lists_shader(layout_.compare_fetch[i].shaders);
   }
 
+  SelectWeightsSlots();
   SelectTextureClasses();
 
   if (GetCurrentShader().HasRegisterDynamicAddressing()) {

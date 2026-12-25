@@ -832,6 +832,10 @@ expression = "{value}"
 shaders = ["sky dome"]
 slots = [0]
 
+[[fetch_constant_texture]]
+shaders = ["sky dome"]
+slots = [1]
+
 [[texture_class]]
 words = [0x800, 0x6, 0, 0xA80D10, 0, 0x200]
 shaders = ["ground"]
@@ -854,6 +858,7 @@ ground = "0x00112233AABBCCDD"
   CHECK(layout->compare_fetch[0].shaders == std::vector<rex::u64>{kGround, 5});
   CHECK(layout->literal_rules[0].shaders == std::vector<rex::u64>{kGround});
   CHECK(layout->exact_texture_rules[0].shaders == std::vector<rex::u64>{7});
+  CHECK(layout->fetch_constant_texture_rules[0].shaders == std::vector<rex::u64>{7});
   CHECK(layout->texture_classes[0].shaders == std::vector<rex::u64>{kGround});
   CHECK(layout->vertex_input_overrides[0].shader_hash == 7);
 }
@@ -1034,6 +1039,7 @@ REX_TEST_CASE("The tables that are empty by default appear as examples that pars
   CHECK(layout->compare_fetch.size() == 1);
   CHECK(layout->literal_rules.size() == 2);
   CHECK(layout->exact_texture_rules.size() == 1);
+  CHECK(layout->fetch_constant_texture_rules.size() == 1);
   CHECK(layout->texture_classes.size() == 1);
   CHECK(layout->vertex_input_overrides.size() == 1);
   CHECK(layout->literal_rules[0].literals.size() == 3);
@@ -1088,5 +1094,21 @@ REX_TEST_CASE("The layout reads the exact texture key and rules", "[rexglue][sha
   auto wrong = rexglue::cli::ParseShaderBindingLayout("[[exact_texture]]\nwords = []\n");
   REQUIRE_FALSE(wrong);
   CHECK(Mentions(wrong.error().message, "[[exact_texture]] number 1"));
+  CHECK(Mentions(wrong.error().message, "shaders, slots, allow_unused"));
+}
+
+REX_TEST_CASE("The layout reads the fetch constant texture rules", "[rexglue][shadergen]") {
+  auto layout = rexglue::cli::ParseShaderBindingLayout(
+      "[[fetch_constant_texture]]\n"
+      "[[fetch_constant_texture]]\nshaders = [\"5\"]\nslots = [0, 31]\nallow_unused = true\n");
+  REQUIRE(layout);
+  REQUIRE(layout->fetch_constant_texture_rules.size() == 2);
+  CHECK(layout->fetch_constant_texture_rules[0] == rex::xenos::FetchConstantTextureRule{});
+  CHECK(layout->fetch_constant_texture_rules[1] ==
+        rex::xenos::FetchConstantTextureRule{{5}, {0, 31}, true});
+
+  auto wrong = rexglue::cli::ParseShaderBindingLayout("[[fetch_constant_texture]]\nwords = []\n");
+  REQUIRE_FALSE(wrong);
+  CHECK(Mentions(wrong.error().message, "[[fetch_constant_texture]] number 1"));
   CHECK(Mentions(wrong.error().message, "shaders, slots, allow_unused"));
 }

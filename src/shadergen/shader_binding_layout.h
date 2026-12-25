@@ -397,6 +397,22 @@ struct ExactTextureRule {
   bool operator==(const ExactTextureRule&) const = default;
 };
 
+/**
+ * A rule that selects fetch constant slots of shaders. A fetch of such a slot reads with a host
+ * sampler and applies the fetch constant and the coordinate rules of the console in shader code. A
+ * slot of an exact texture rule is exact.
+ */
+struct FetchConstantTextureRule {
+  /** The container hashes of the shaders the rule applies to, or empty for every shader. */
+  std::vector<u64> shaders;
+  /** The fetch constants the rule applies to, or empty for every fetch constant. */
+  std::vector<u32> slots;
+  /** Accepts a run in which no shader reads a texture of a slot of the rule. */
+  bool allow_unused = false;
+
+  bool operator==(const FetchConstantTextureRule&) const = default;
+};
+
 /** Where one stage finds its float constants. */
 struct StageConstantBlock {
   /** The member of the push constant struct that holds the address of the block (Vulkan). */
@@ -433,8 +449,9 @@ struct AccuracyConfig {
   Accuracy vertex_math = Accuracy::kFast;
   Accuracy pixel_math = Accuracy::kFast;
   /**
-   * Fast reads with a host sampler, except for the slots of `exact_texture_rules`. Exact reads
-   * integer views of the stored bits with no host sampler.
+   * Fast reads with one host sample instruction, except for the slots of `exact_texture_rules`, the
+   * slots of `fetch_constant_texture_rules` and the slots that the shader reads with getWeights.
+   * Exact reads integer views of the stored bits with no host sampler.
    */
   Accuracy textures = Accuracy::kFast;
 
@@ -535,6 +552,9 @@ struct ShaderBindingLayout {
 
   /** The slots with exact texture reads when `accuracy.textures` is kFast. */
   std::vector<ExactTextureRule> exact_texture_rules;
+
+  /** The fetch constant slots when `accuracy.textures` is kFast. */
+  std::vector<FetchConstantTextureRule> fetch_constant_texture_rules;
 
   /**
    * The texture classes with a function of their own, in the order the shader compares them. They

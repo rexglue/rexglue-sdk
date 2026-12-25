@@ -6,22 +6,25 @@ A slot is one of the texture fetch constants of a shader. The [layout](shader-la
 
 | Slot | What the shader reads | Results |
 |---|---|---|
-| Fast, the default | A view with float results through a sampler of the host | Close to the console, with [these differences](#differences-of-fast-slots) |
+| Fast, the default | A view with float results through a sampler of the host | The ones of the host sampler, with [these differences](#differences-of-fast-and-fetch-constant-slots) |
+| Fetch constant | The same kind of view and sampler. The shader applies the parts of the fetch constant that a host sampler does not have. | Closer to the console than a fast slot |
 | Exact | A view of the stored bits as unsigned integers, without a sampler | The texel, the filters and the mip level of the console |
 
-A fetch from an exact slot has many more instructions than one from a fast slot.
+A fetch from a fast slot is one sample instruction of the host. A fetch from a fetch constant slot has more instructions, and one from an exact slot many more.
 
-For every texture of a draw, the host copies the six words of the fetch constant to [`g_TextureFetchConstants`](shader-layout.md#shared-constants). The other steps depend on the slot. A texture that shaders read from both a fast and an exact slot needs both views.
+For every texture of a draw, the host copies the six words of the fetch constant to [`g_TextureFetchConstants`](shader-layout.md#shared-constants). A host can leave them out for shaders that [read no fetch constant](shader-layout.md#fetch-constant-reads). The other steps depend on the slot. A texture that shaders read from slots of different kinds needs a view for each kind.
 
-## Fast Slots
+## Fast and Fetch Constant Slots
 
-For each texture of a fast slot the host does the following:
+For each texture of a fast or a fetch constant slot the host does the following:
 
 1. Creates a texture with a host format that gives the values of the console format, and fills it with the untiled data.
-2. Creates a [view](#views-of-fast-slots) and a [sampler](#samplers-of-fast-slots).
+2. Creates a [view](#views-of-fast-and-fetch-constant-slots) and a [sampler](#samplers-of-fast-and-fetch-constant-slots).
 3. Writes the index of the view into the [table](shader-layout.md#shared-constants) of its dimension, and the index of the sampler into the fourth table.
 
-### Heaps of Fast Slots
+The two stages of a draw share the indexes of a slot. When a slot is fast in one stage and a fetch constant slot in the other, list the slot in [`[[fetch_constant_texture]]`](shader-layout.md#accuracy) for both shaders.
+
+### Heaps of Fast and Fetch Constant Slots
 
 | Dimension of the instruction | Heap | View | Direct3D 12 | Vulkan |
 |---|---|---|---|---|
@@ -31,41 +34,59 @@ For each texture of a fast slot the host does the following:
 | Cube | `g_TextureCubeDescriptorHeap` | Cube | `t0, space2` | set 2, binding 0 |
 | All, the samplers | `g_SamplerDescriptorHeap` | | `s0, space3` | set 3, binding 0 |
 
-### Views of Fast Slots
+### Views of Fast and Fetch Constant Slots
 
-- The format gives unsigned components from 0 to 1 and signed components from -1 to 1. A component with the biased or the gamma sign mode takes the unsigned format, and the shader converts the filtered value.
+- The format gives unsigned components from 0 to 1 and signed components from -1 to 1.
 - The view returns the components in the order of the swizzle of the fetch constant, with its constants 0 and 1.
 - The view starts at level 0 and ends at the highest mip level limit of the fetch constant.
-- The shader applies the exponent bias.
 
-### Samplers of Fast Slots
+The sign modes and the exponent bias depend on the kind of the slot:
+
+| Field of the fetch constant | Fast slot | Fetch constant slot |
+|---|---|---|
+| Gamma sign mode | The view returns the linear value, for example through an sRGB format. | The view returns the stored value, and the shader converts the filtered value. |
+| Biased sign mode | The view returns the value from -1 to 1. | The view returns the unsigned value, and the shader converts the filtered value. |
+| Exponent bias | The view returns the value with the bias. | The shader applies the bias. |
+
+When the host has no format for such a value, convert the data of the texture or list the slot in `[[fetch_constant_texture]]`.
+
+### Samplers of Fast and Fetch Constant Slots
 
 | Sampler state | Value |
 |---|---|
 | Clamp modes 0, 1, 2, 3 and 6 | Repeat, mirrored repeat, clamp to edge, mirror clamp to edge and border |
-| Clamp modes 4, 5 and 7 | Border. The shader limits the coordinate. |
+| Clamp modes 4, 5 and 7 | Fast: clamp to edge, mirror clamp to edge and border. Fetch constant slot: border, and the shader limits the coordinate. |
 | Filters and anisotropy | The ones of the fetch constant |
 | Border color | The one of the fetch constant |
 | Lowest level (`MinLOD`, `minLod`) | The lowest mip level limit of the fetch constant |
 | Highest level (`MaxLOD`, `maxLod`) | The highest mip level limit of the fetch constant. With the mip filter base map (2) it is the lowest level, plus 0.25 when the sampler has no anisotropic filter. |
-| LOD bias | 0. The shader adds the biases of the fetch constant and of the instruction. |
+| LOD bias | Fast: the LOD bias of the fetch constant. Fetch constant slot: 0, and the shader adds the bias. The shader adds the bias of the instruction for both. |
 
-Each slot has one sampler, so the command refuses a shader in which an instruction sets a filter or the anisotropy for a fast slot. The message gives the slot to list in [`[[exact_texture]]`](shader-layout.md#accuracy).
+Each slot has one sampler, so the command refuses a shader in which an instruction sets a filter or the anisotropy for a fast or a fetch constant slot. The message gives the slot to list in [`[[exact_texture]]`](shader-layout.md#accuracy).
 
-### Differences of Fast Slots
+### Differences of Fast and Fetch Constant Slots
 
-These results differ from the console:
+These results of both kinds differ from the console:
 
 - The weights of a filter have the precision of the host GPU.
-- The gamma curve applies after the filter. The console applies it to each texel and rounds the result.
 - The LOD of an implicit gradient and the anisotropic filter are the ones of the host.
 - A cube map filter blends across the edges of the faces.
 - A stacked texture has no filter between its layers.
 - A 3D texture has one filter for all three axes.
 - A texel offset counts texels of level 0 at every mip level.
+
+These results differ for fast slots alone:
+
+- The coordinate has the precision of the host. The console cuts it to 64ths of a texel.
+- With clamp modes 4 and 5, the edge of the texture does not blend with the border color. With clamp mode 7, a negative coordinate reads the border color.
+- A fetch from a texture with another dimension than the one of the instruction does not return 0.
+
+These results differ for fetch constant slots alone:
+
+- The gamma curve applies after the filter. The console applies it to each texel and rounds the result.
 - With clamp modes 5 and 7, a negative coordinate at the edge of a texel can select the neighboring texel.
 
-A fast slot does not support the following textures. List their slots in `[[exact_texture]]`, or refuse the draw:
+Fast and fetch constant slots do not support the following textures. List their slots in `[[exact_texture]]`, or refuse the draw:
 
 - textures with signed and unsigned components together
 - textures with the integer number format
