@@ -52,6 +52,7 @@ Result<void> GraphicsModule::Connect(IInterfaceFactory& factory) {
   GetOrCreateSystem();
   settings_ = factory.Get<ISettingsRegistry>();
   logger_ = factory.Get<ILogger>();
+  modules_ = factory.Get<IModuleManager>();
   factory_ = &factory;
   system_->SetFrameEventSource(&factory);
   REX_TRY_VOID(logger_->AddCategories(log::kGraphicsLog));
@@ -69,6 +70,7 @@ void GraphicsModule::Disconnect() {
   ::rex::detail::ForgetAppInterfaces();
   settings_ = nullptr;
   logger_ = nullptr;
+  modules_ = nullptr;
   system_->SetLoadedDriver(nullptr, {});
   system_->SetFrameEventSource(nullptr);
   driver_ = nullptr;
@@ -115,6 +117,24 @@ void GraphicsModule::Shutdown() {
     system_->SetLoadedDriver(nullptr, {});
   }
   driver_ = nullptr;
+}
+
+std::span<const InterfaceType> GraphicsModule::GetServedInterfaces() const {
+  return ::rex::detail::kInterfaceTypes<IGraphicsSystem, IGraphicsControl, IModuleEvents>;
+}
+
+IInterface* GraphicsModule::QueryInterface(std::string_view name, u32 version) {
+  if (IInterface* found = FindModuleInterface<IModuleEvents>(*this, name, version)) {
+    return found;
+  }
+  return FindModuleInterface<IGraphicsSystem, IGraphicsControl>(GetOrCreateSystem(), name, version);
+}
+
+Result<void> GraphicsModule::CheckModuleUnload(const ModuleName& name) {
+  if (driver_ && modules_->GetInterface<IGraphicsDriver>(name) == driver_) {
+    return Err(ErrorCategory::kRuntime, "it is the graphics driver, change gpu.driver and reload");
+  }
+  return Ok();
 }
 
 }  // namespace rex::gpu

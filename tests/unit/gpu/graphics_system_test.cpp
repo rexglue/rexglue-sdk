@@ -504,6 +504,18 @@ REX_TEST_CASE("full gpu.driver values and any give the Xenos module names", "[gp
   }
 }
 
+REX_TEST_CASE("the loaded graphics driver does not unload", "[gpu]") {
+  GraphicsApp app("fake");
+  REQUIRE(app.StartApp());
+  rex::IModuleManager* modules = REX_INTERFACE(rex::IModuleManager);
+  REQUIRE(modules);
+  const auto refused = modules->Unload(rex::ModuleName("rexgpu-fake"));
+  REQUIRE_FALSE(refused);
+  CHECK(refused.error().message.find("it is the graphics driver") != std::string::npos);
+  CHECK(app.GetGraphics().GetDriverName() == "fake");
+  app.Shutdown();
+}
+
 REX_TEST_CASE("the next name of gpu.driver runs when the device of the first fails", "[gpu]") {
   GraphicsApp app("broken,plain");
   REQUIRE(app.StartApp());

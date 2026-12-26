@@ -29,10 +29,9 @@ namespace rex::gpu {
  * Serves the system and its control interface, loads the driver module of gpu.driver at PreInit,
  * attaches it at Init and detaches it at Shutdown.
  */
-class GraphicsModule final : public Module {
+class GraphicsModule final : public Module, public IModuleEvents {
  public:
   REX_MODULE_NAME(rex::modules::kGraphics)
-  REX_SERVES_FROM(GetOrCreateSystem(), ::rex::gpu::IGraphicsSystem, ::rex::gpu::IGraphicsControl)
   REX_NEEDS(ISettingsRegistry, ILogger)
   REX_INIT_AFTER(::rex::ui::IUISystem)
 
@@ -42,6 +41,12 @@ class GraphicsModule final : public Module {
   [[nodiscard]] Result<void> Init() override;
   void Shutdown() override;
 
+  std::span<const InterfaceType> GetServedInterfaces() const override;
+  IInterface* QueryInterface(std::string_view name, u32 version) override;
+
+  /** Refuses the unload of the loaded driver. */
+  Result<void> CheckModuleUnload(const ModuleName& name) override;
+
  private:
   GraphicsSystem& GetOrCreateSystem();
 
@@ -50,6 +55,7 @@ class GraphicsModule final : public Module {
   IInterfaceFactory* factory_ = nullptr;
   ISettingsRegistry* settings_ = nullptr;
   ILogger* logger_ = nullptr;
+  IModuleManager* modules_ = nullptr;
   IGraphicsDriver* driver_ = nullptr;
 };
 
