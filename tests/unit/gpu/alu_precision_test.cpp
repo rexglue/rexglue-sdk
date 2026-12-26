@@ -356,16 +356,16 @@ u32 InterpretScalar(rex::xenos::ShaderType type, Scalar opcode, f32 operand) {
   return Bits(interpreter.GetTempRegisters()[4]);
 }
 
-REX_TEST_CASE("The interpreter cuts vertex shader products toward zero", "[gpu]") {
+REX_TEST_CASE("The interpreter cuts products toward zero in both stages", "[gpu]") {
   // A square that rounds away from zero to nearest.
   f32 operand = 1.1f;
   while (alu::MultiplyBits(Bits(operand), Bits(operand)) == Bits(operand * operand)) {
     operand = std::nextafter(operand, 2.0f);
   }
-  CHECK(InterpretScalar(rex::xenos::ShaderType::kVertex, Scalar::kMuls, operand) ==
-        alu::MultiplyBits(Bits(operand), Bits(operand)));
-  CHECK(InterpretScalar(rex::xenos::ShaderType::kPixel, Scalar::kMuls, operand) ==
-        Bits(operand * operand));
+  for (const auto type : {rex::xenos::ShaderType::kVertex, rex::xenos::ShaderType::kPixel}) {
+    CHECK(InterpretScalar(type, Scalar::kMuls, operand) ==
+          alu::MultiplyBits(Bits(operand), Bits(operand)));
+  }
 }
 
 }  // namespace
