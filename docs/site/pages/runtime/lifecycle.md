@@ -167,6 +167,7 @@ sequenceDiagram
 | `kReload` | `reload` | The app stops for a [reload](../app/app-lifecycle.md#reload). | `Shutdown`, when it accepted a reload |
 | `kAppStop` | `app_stop` | The app stops, or a loaded `TitleRuntime` is destroyed. | `Shutdown`, in every other case |
 | `kLaunchFailed` | `launch_failed` | The launch failed after the game loaded. | `LaunchTitle` |
+| `kModuleUnload` | `module_unload` | The module that receives the event unloads, and the game keeps running. | Never. [`IModuleManager::Unload`](../app/modules.md#unloading-a-module) passes it. |
 
 `kernel::GetTitleUnloadReasonName` returns the name for a log line, and `unknown` for a value outside the enum.
 

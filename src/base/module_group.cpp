@@ -1102,16 +1102,19 @@ struct ModuleGroup::State {
     --delivering;
   }
 
-  bool IsTitleLoaded() {
+  /** True when a module that serves ICoreUnload answers the query with true. */
+  bool AnyCoreUnload(bool (ICoreUnload::*query)() const) {
     std::vector<IInterface*> found;
     {
       std::shared_lock lock(mutex);
       found = FindAllEntries(ICoreUnload::kInterface.name, ICoreUnload::kInterface.version, true);
     }
-    return std::ranges::any_of(found, [](IInterface* unload) {
-      return static_cast<ICoreUnload*>(unload)->IsTitleLoaded();
+    return std::ranges::any_of(found, [query](IInterface* unload) {
+      return (static_cast<ICoreUnload*>(unload)->*query)();
     });
   }
+
+  bool IsTitleLoaded() { return AnyCoreUnload(&ICoreUnload::IsTitleLoaded); }
 
   /** Closes what is retired, from a task posted now or when the loaded title has ended. */
   void CloseLater() {
@@ -1351,6 +1354,11 @@ struct ModuleGroup::State {
       return Err(
           ErrorCategory::kModule,
           std::format("module '{}' is of the module list and stays for the whole run", text));
+    }
+    if (AnyCoreUnload(&ICoreUnload::IsTitleChanging)) {
+      return Err(
+          ErrorCategory::kRuntime,
+          std::format("module '{}' cannot be unloaded while a title launches or unloads", text));
     }
     std::vector<Entry*> leaving{target};
     for (bool grew = true; grew;) {

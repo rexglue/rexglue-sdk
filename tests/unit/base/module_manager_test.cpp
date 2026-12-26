@@ -174,6 +174,8 @@ class FakeTitle final : public rex::Module, public rex::ICoreUnload {
   bool IsTitleLoaded() const override { return loaded; }
   void SetTitleEndHandler(std::function<void()> handler) override { ended = std::move(handler); }
 
+  bool IsTitleChanging() const override { return changing; }
+
   /** Ends the title, as rexkernel does. */
   void End() {
     loaded = false;
@@ -183,6 +185,7 @@ class FakeTitle final : public rex::Module, public rex::ICoreUnload {
   }
 
   bool loaded = false;
+  bool changing = false;
   std::function<void()> ended;
 };
 
@@ -939,16 +942,26 @@ REX_TEST_CASE("an unload with a title loaded keeps the module for the next Load"
   rex::IModuleManager& modules = Run::Modules();
   REQUIRE(StartModule(modules, added));
   title.loaded = true;
+  title.changing = true;
+  CHECK(Mentions(modules.Unload(added.GetName()), "while a title launches or unloads"));
+  title.changing = false;
+  const IManagedExample* held = modules.GetInterface<IManagedExample>(added.GetName());
   events.clear();
   REQUIRE(modules.Unload(added.GetName()));
+  CHECK(held->GetValue() == 1);
   CHECK(events == Events{"shutdown added"});
   CHECK(added.connected);
   CHECK(modules.GetInterface<IManagedExample>(added.GetName()) == nullptr);
   CHECK(REX_INTERFACE(IManagedExample) == nullptr);
 
-  events.clear();
+  for (int repeat = 0; repeat < 3; ++repeat) {
+    events.clear();
+    REQUIRE(modules.Load(added.GetName()));
+    CHECK(events == Events{"disconnect added", "connect added", "preinit added", "init added"});
+    CHECK(modules.GetInterface<IManagedExample>(added.GetName()) == held);
+    REQUIRE(modules.Unload(added.GetName()));
+  }
   REQUIRE(modules.Load(added.GetName()));
-  CHECK(events == Events{"disconnect added", "connect added", "preinit added", "init added"});
 
   SECTION("a failed Load retires what it added") {
     failing.fail_init = 1;

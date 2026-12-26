@@ -93,6 +93,9 @@ class EventModule final : public rex::Module, public rex::kernel::ITitleEvents {
 
   rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
     g_events.push_back(name_ + " launch");
+    if (on_launch) {
+      on_launch();
+    }
     launch_runtime = REX_RUNTIME() == &title;
     entered_at_launch = rex::test::g_entry.entered;
     if (launch_again) {
@@ -128,6 +131,7 @@ class EventModule final : public rex::Module, public rex::kernel::ITitleEvents {
 
   void Shutdown() override { g_events.push_back(name_ + " shutdown"); }
 
+  std::function<void()> on_launch;
   bool fail_launch = false;
   bool unload_again = false;
   bool unload_in_launch = false;
@@ -227,6 +231,8 @@ class LaunchApp final : public rex::test::ObjectApp<rex::app::App> {
     REX_TRY_VOID(manager->Register(module));
     return manager->Load(module.GetName());
   }
+
+  rex::IModuleManager& GetModules() { return *GetControlFactory().Get<rex::IModuleManager>(); }
 
   int Finish() {
     const int code = Shutdown();
@@ -652,7 +658,7 @@ REX_TEST_CASE_METHOD(Fixture,
   CHECK(g_events == std::vector<std::string>{"unload_only unload title_exit"});
 }
 
-REX_TEST_CASE_METHOD(Fixture, "a module added after the launch gets no event for that title",
+REX_TEST_CASE_METHOD(Fixture, "a module loaded while a title runs gets the launch of that title",
                      "[kernel][title]") {
   EventModule late("events_late");
   LaunchApp app;
@@ -664,8 +670,8 @@ REX_TEST_CASE_METHOD(Fixture, "a module added after the launch gets no event for
     REQUIRE(title.Load());
     REQUIRE(title.Launch());
     REQUIRE(self.AddModule(late));
+    CHECK(g_events == std::vector<std::string>{"events_late launch"});
     title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
-    CHECK(g_events.empty());
     REQUIRE(title.Load());
     REQUIRE(title.Launch());
     title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
@@ -673,7 +679,79 @@ REX_TEST_CASE_METHOD(Fixture, "a module added after the launch gets no event for
   REQUIRE(app.Start());
   CHECK(app.Finish() == 0);
   CHECK(g_events == std::vector<std::string>{"events_late launch", "events_late unload title_exit",
+                                             "events_late launch", "events_late unload title_exit",
                                              "events_late shutdown"});
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "a module unloaded while a title runs gets the unload with module unload",
+                     "[kernel][title]") {
+  EventModule late("events_late");
+  LaunchApp app;
+  app.body = [&late](LaunchApp& self) {
+    rex::kernel::RecompiledModule title_code("test_code",
+                                             rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+    rex::kernel::TitleRuntime title;
+    rex::test::UseImage(title, title_code);
+    REQUIRE(title.Load());
+    REQUIRE(title.Launch());
+    REQUIRE(self.AddModule(late));
+    rex::IModuleManager* modules = &self.GetModules();
+    REQUIRE(modules->Unload(late.GetName()));
+    CHECK(g_events == std::vector<std::string>{"events_late launch",
+                                               "events_late unload module_unload",
+                                               "events_late shutdown"});
+    title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
+  };
+  REQUIRE(app.Start());
+  CHECK(app.Finish() == 0);
+  CHECK(g_events.size() == 3);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "the code of the loaded title does not unload", "[kernel][title]") {
+  rex::kernel::RecompiledModule title_code("test_code",
+                                           rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  LaunchApp app;
+  app.body = [&title_code](LaunchApp& self) {
+    REQUIRE(self.AddModule(title_code));
+    rex::IModuleManager* modules = &self.GetModules();
+    rex::kernel::TitleRuntime title;
+    rex::test::UseImage(title, title_code);
+    REQUIRE(title.Load());
+    const auto refused = modules->Unload(title_code.GetName());
+    REQUIRE_FALSE(refused);
+    CHECK(refused.error().message.find("code of the loaded title") != std::string::npos);
+    title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
+    CHECK(modules->Unload(title_code.GetName()));
+  };
+  REQUIRE(app.Start());
+  CHECK(app.Finish() == 0);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "no module unloads while a title launches", "[kernel][title]") {
+  EventModule first("events_first");
+  EventModule late("events_late");
+  LaunchApp app;
+  app.modules = {&first};
+  std::string refused;
+  app.body = [&](LaunchApp& self) {
+    REQUIRE(self.AddModule(late));
+    rex::IModuleManager* modules = &self.GetModules();
+    first.on_launch = [&] {
+      const auto unloaded = modules->Unload(late.GetName());
+      refused = unloaded ? std::string("unloaded") : unloaded.error().message;
+    };
+    rex::kernel::RecompiledModule title_code("test_code",
+                                             rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+    rex::kernel::TitleRuntime title;
+    rex::test::UseImage(title, title_code);
+    REQUIRE(title.Load());
+    REQUIRE(title.Launch());
+    title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
+  };
+  REQUIRE(app.Start());
+  CHECK(app.Finish() == 0);
+  CHECK(refused.find("while a title launches or unloads") != std::string::npos);
 }
 
 REX_TEST_CASE_METHOD(Fixture,

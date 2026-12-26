@@ -30,6 +30,9 @@ REX_DECLARE_PRIVATE_INTERFACE(ICoreUnload, 3)
   /** Returns true while a title is loaded, so that the code of an unloaded module must stay. */
   virtual bool IsTitleLoaded() const = 0;
 
+  /** Returns true while a title launches or unloads. No module unloads then. */
+  virtual bool IsTitleChanging() const = 0;
+
   /** Gives the function to call each time a loaded title has ended. Replaces an earlier one. */
   virtual void SetTitleEndHandler(std::function<void()> handler) = 0;
 };

@@ -152,6 +152,23 @@ class TitleState : public ITitleExit,
    */
   void Unload(TitleUnloadReason reason);
 
+  /** Returns whether a Launch or an Unload is in progress. */
+  bool IsChanging() const { return launching_ || unloading_.load(); }
+
+  /** Returns the recompiled code Load selected, null when there is none. */
+  IRecompiledImage* GetImage() const { return image_; }
+
+  /**
+   * Calls OnTitleLaunch of a module that started after Launch began to call the others, and holds
+   * the module for OnTitleUnload. Does nothing before that and from the unload of the title on.
+   *
+   * @return Ok, or the error of OnTitleLaunch.
+   */
+  [[nodiscard]] Result<void> AddTitleEvents(ITitleEvents& events);
+
+  /** Calls OnTitleUnload of a module that got OnTitleLaunch and releases it. */
+  void RemoveTitleEvents(ITitleEvents& events);
+
   /** Returns whether the title is loaded. It is true between Load and Unload. */
   bool IsLoaded() const;
 
@@ -476,6 +493,8 @@ class TitleState : public ITitleExit,
   std::atomic<bool> title_launched_{false};
   TitleUnloadReason unload_reason_ = TitleUnloadReason::kAppStop;
   std::vector<ITitleEvents*> title_events_;
+  /** True from the first OnTitleLaunch of Launch until Shutdown calls OnTitleUnload. */
+  bool title_events_open_ = false;
   std::atomic<bool> unloading_{false};
   bool launching_ = false;
 

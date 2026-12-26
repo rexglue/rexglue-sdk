@@ -49,7 +49,10 @@ struct KernelServices {
 const KernelServices* GetKernelServices();
 
 /** The kernel module. The program registers one with the app or loads it from rexkernel. */
-class KernelModule final : public Module, public IKernelControl, public ICoreUnload {
+class KernelModule final : public Module,
+                           public IKernelControl,
+                           public ICoreUnload,
+                           public IModuleEvents {
  public:
   REX_MODULE_NAME(rex::modules::kKernel)
   REX_NEEDS(ISettingsRegistry, ILogger, ::rex::filesystem::IFileSystemFactory,
@@ -72,6 +75,14 @@ class KernelModule final : public Module, public IKernelControl, public ICoreUnl
 
   bool IsTitleLoaded() const override;
   void SetTitleEndHandler(std::function<void()> handler) override;
+  bool IsTitleChanging() const override;
+
+  /** Refuses the recompiled code of the loaded title. */
+  Result<void> CheckModuleUnload(const ModuleName& name) override;
+  /** Calls OnTitleLaunch of the module when the title launched the others. */
+  Result<void> OnModuleLoad(const ModuleName& name) override;
+  /** Calls OnTitleUnload of a module that got OnTitleLaunch. */
+  void OnModuleUnload(const ModuleName& name) override;
 
  private:
   Result<void> RegisterSettings();
@@ -79,6 +90,7 @@ class KernelModule final : public Module, public IKernelControl, public ICoreUnl
 
   KernelSettings kernel_settings_;
   IInterfaceFactory* factory_ = nullptr;
+  IModuleManager* modules_ = nullptr;
   ISettingsRegistry* settings_ = nullptr;
   ILogger* logger_ = nullptr;
   bool hooks_ = false;
