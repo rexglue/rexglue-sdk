@@ -768,10 +768,22 @@ REX_TEST_CASE("a closed stream gets no further callbacks", "[apu]") {
   });
 }
 
-REX_TEST_CASE("the driver setting is frozen and the gain setting is not", "[apu]") {
-  Run({{"apu.driver", "none"}}, [](rex::apu::IAudioSystem&) {
-    CHECK(REX_SETTINGS().Find("apu.driver").value()->IsFrozen());
-    CHECK_FALSE(REX_SETTINGS().Find("apu.gain").value()->IsFrozen());
+REX_TEST_CASE("a change of the driver setting waits for the next start", "[apu]") {
+  Run({{"apu.driver", "none"}}, [](rex::apu::IAudioSystem& audio) {
+    CHECK_FALSE(REX_SETTINGS().Find("apu.driver").value()->IsFrozen());
+    REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kRuntime, "apu.driver", "fake"));
+    CHECK(audio.GetSettings().driver.Get() == "none");
+    CHECK(audio.GetSettings().driver.GetPending() == "fake");
+    CHECK(REX_SETTINGS().Find("apu.driver").value()->IsRestartPending());
+  });
+}
+
+REX_TEST_CASE("a driver setting locked by the app refuses a change", "[apu]") {
+  Run({{"apu.driver", "none"}}, [](rex::apu::IAudioSystem& audio) {
+    REQUIRE(audio.GetSettings().driver.Lock("none"));
+    CHECK_FALSE(REX_SETTINGS().SetText("apu.driver", "fake"));
+    CHECK(audio.GetSettings().driver.GetPending() == "none");
+    CHECK_FALSE(audio.GetSettings().driver.IsRestartPending());
   });
 }
 

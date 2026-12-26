@@ -124,7 +124,7 @@ class UISettings final : public SettingOwner {
       std::string, driver, "sdl3",
       "UI driver, or a comma separated list of which the first that loads runs. none runs the "
       "program without a window",
-      kInitOnly);
+      kRequiresRestart);
   REX_SETTING(std::string, title, "", "Window title, the app name when empty");
   REX_SETTING(i32, window_width, 0, "Window width, 0 for the video mode width", Range{0, 16384});
   REX_SETTING(i32, window_height, 0, "Window height, 0 for the video mode height", Range{0, 16384});

@@ -28,6 +28,7 @@
 #include <thread>
 #include <vector>
 
+#include <rex/apu/audio_driver.h>
 #include <rex/app/app.h>
 #include <rex/app/title_app.h>
 #include <rex/cli.h>
@@ -86,6 +87,9 @@ struct Record {
   std::vector<std::string> above_value;
   std::vector<int> counter_connects;
   std::vector<std::string> steps;
+  bool change_driver = false;
+  std::vector<std::string> audio_driver;
+  std::vector<bool> count_audio_runs;
 };
 
 Record g_record;
@@ -187,7 +191,9 @@ class ReloadTitleApp final : public rex::test::ObjectApp<rex::app::TitleApp> {
     REX_TRY_VOID(root.SetText(rex::SettingLayer::kTitle, folder.string()));
     REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "count"));
     REX_TRY_VOID(GetInput().GetSettings().drivers.SetText(rex::SettingLayer::kTitle, "count"));
-    REX_TRY_VOID(GetAudio().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "count"));
+    if (GetAudio().GetSettings().driver.GetLayer() <= rex::SettingLayer::kTitle) {
+      REX_TRY_VOID(GetAudio().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "count"));
+    }
     return settings.SetText(rex::SettingLayer::kTitle, "gpu.driver", "count");
   }
 
@@ -230,6 +236,16 @@ int TitleEntry(const rex::CLIArgList&) {
   if (run == 1) {
     CHECK(REX_SETTINGS().SetText(rex::SettingLayer::kRuntime, kKernelSetting, "true"));
     CHECK(REX_SETTINGS().SetText(rex::SettingLayer::kRuntime, kAboveSetting, "9"));
+  }
+  if (g_record.change_driver) {
+    g_record.audio_driver.push_back(app.GetAudio().GetSettings().driver.Get());
+    g_record.count_audio_runs.push_back(
+        REX_INTERFACE(rex::IModuleManager)
+            ->GetInterface<rex::apu::IAudioDriver>(rex::ModuleName("rexapu-count")) != nullptr);
+    if (run == 1) {
+      CHECK(REX_SETTINGS().SetText(rex::SettingLayer::kRuntime, "apu.driver", "none"));
+      CHECK(app.GetAudio().GetSettings().driver.Get() == "count");
+    }
   }
   auto above = REX_SETTINGS().Find(kAboveSetting);
   CHECK(above);
@@ -275,6 +291,16 @@ std::vector<std::filesystem::path> LogFiles(const std::filesystem::path& root) {
 }
 
 }  // namespace
+
+REX_TEST_CASE_METHOD(ReloadFixture, "a reload starts the driver a setting changed to",
+                     "[app][reload]") {
+  g_record.change_driver = true;
+  const int code = rex::app::detail::RunEntry(
+      &TitleEntry, rex::CLIArgList::Parse(std::span<const std::string>{}));
+  CHECK(code == 0);
+  CHECK(g_record.audio_driver == std::vector<std::string>{"count", "none", "none"});
+  CHECK(g_record.count_audio_runs == std::vector<bool>{true, false, false});
+}
 
 REX_TEST_CASE_METHOD(ReloadFixture, "a title app reloads to core twice", "[app][reload]") {
   const int code = rex::app::detail::RunEntry(
