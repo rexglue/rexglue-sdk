@@ -73,6 +73,7 @@ struct FakeUIData {
   std::vector<std::string> boxes;
   u32 box_choice = 0;
   std::thread::id thread_of_last_call;
+  std::function<void()> on_wake;
   std::deque<std::function<void(rex::ui::IUIEventListener&)>> script;
 };
 
@@ -171,6 +172,9 @@ class FakeUIDriver : public Module, public rex::ui::IUIDriver {
     return !g_ui.quit;
   }
   void WakeUp() override {
+    if (g_ui.on_wake) {
+      g_ui.on_wake();
+    }
     {
       std::lock_guard lock(g_ui.mutex);
       g_ui.woken = true;

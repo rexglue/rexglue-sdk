@@ -117,9 +117,21 @@ void UISystem::ApplyWindowSize() {
 
 void UISystem::State::WakeLoop() {
   post_wake.notify_all();
-  if (driver && window_open.load()) {
-    driver->WakeUp();
+  rex::ui::IUIDriver* woken = nullptr;
+  {
+    std::lock_guard lock(post_mutex);
+    if (!window_open.load() || !driver) {
+      return;
+    }
+    woken = driver;
+    ++wake_calls;
   }
+  const ScopeGuard finished([this] {
+    std::lock_guard lock(post_mutex);
+    --wake_calls;
+    sync_idle.notify_all();
+  });
+  woken->WakeUp();
 }
 
 void UISystem::State::ExecutePosts() {
@@ -227,8 +239,8 @@ bool UISystem::RunSynchronousUnless(MoveOnlyFunction<void()> fn, const std::atom
     std::lock_guard lock(s.post_mutex);
     --s.sync_calls;
     std::erase(s.refusable, shared);
+    s.sync_idle.notify_all();
   }
-  s.sync_idle.notify_all();
   return ran;
 }
 
@@ -481,9 +493,9 @@ void UISystem::Stop() {
   s.ExecutePosts();
   {
     std::unique_lock lock(s.post_mutex);
-    s.sync_idle.wait(lock, [&] { return s.sync_calls == 0; });
+    s.sync_idle.wait(lock, [&] { return s.sync_calls == 0 && s.wake_calls == 0; });
+    s.driver = nullptr;
   }
-  s.driver = nullptr;
   s.input = nullptr;
   s.audio = nullptr;
   s.graphics = nullptr;

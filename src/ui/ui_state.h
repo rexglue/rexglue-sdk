@@ -110,6 +110,8 @@ struct UISystem::State {
   std::condition_variable post_wake;
   std::deque<MoveOnlyFunction<void()>> posts;
   u32 sync_calls = 0;
+  /** The calls of IUIDriver::WakeUp that run now. Guarded by post_mutex. */
+  u32 wake_calls = 0;
   /** The waiting calls that DrawOverlays posted. Guarded by post_mutex. */
   std::vector<std::shared_ptr<SyncWait>> refusable;
   std::condition_variable sync_idle;

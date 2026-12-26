@@ -512,6 +512,36 @@ REX_TEST_CASE("a post from another thread wakes the driver", "[ui]") {
   app.Shutdown();
 }
 
+REX_TEST_CASE("a stop waits for a wake up of the driver from another thread", "[ui]") {
+  UIApp app;
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  std::atomic<std::thread::id> poster_id{};
+  std::atomic<bool> entered{false};
+  std::atomic<bool> returned{false};
+  g_ui.on_wake = [&] {
+    if (std::this_thread::get_id() != poster_id.load() || entered.exchange(true)) {
+      return;
+    }
+    ui.PostTask([] {});
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    returned = true;
+  };
+  std::thread poster([&] {
+    poster_id = std::this_thread::get_id();
+    ui.PostTask([] {});
+  });
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!entered.load() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  CHECK(entered.load());
+  app.Shutdown();
+  CHECK(returned.load());
+  poster.join();
+  g_ui.on_wake = nullptr;
+}
+
 REX_TEST_CASE("a locked pointer mode reports motion", "[ui]") {
   UIApp app;
   REQUIRE(app.Start());
