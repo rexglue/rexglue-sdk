@@ -494,3 +494,20 @@ REX_TEST_CASE("A geometry shader key takes the common fields of a SPIR-V modific
   expected.provoking_vertex_last = 1;
   CHECK(key.key == expected.key);
 }
+
+REX_TEST_CASE("With clip and cull distances every user plane and vertex kill is applied", "[gpu]") {
+  for (u32 planes : {0u, 0b101u, 0b111111u}) {
+    for (u32 flags = 0; flags < 8; ++flags) {
+      const bool cull_only = (flags & 1) != 0;
+      const bool kill_written = (flags & 2) != 0;
+      const bool kill_or = (flags & 4) != 0;
+      CAPTURE(planes, flags);
+      const auto modes =
+          GetVertexDistanceModes(planes, cull_only, kill_written, kill_or, true, true);
+      CHECK(modes.user_clip_planes == planes);
+      CHECK(modes.user_clip_plane_cull == (planes != 0 && cull_only));
+      CHECK(modes.vertex_kill_and == (kill_written && !kill_or));
+      CHECK_FALSE(modes.cull_distances_as_clip);
+    }
+  }
+}

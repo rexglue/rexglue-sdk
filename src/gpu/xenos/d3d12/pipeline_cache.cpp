@@ -871,13 +871,15 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentVertexShaderModifica
   modification.vertex.interpolator_mask = interpolator_mask;
 
   auto pa_cl_clip_cntl = regs.Get<xenos::reg::PA_CL_CLIP_CNTL>();
-  const u32 user_clip_planes = draw_state::GetUserClipPlanes(regs);
-  modification.vertex.user_clip_plane_count = rex::BitCount(user_clip_planes);
-  modification.vertex.user_clip_plane_cull =
-      static_cast<u32>(user_clip_planes && pa_cl_clip_cntl.ucp_cull_only_ena);
+  // Direct3D 12 has both clip and cull distances.
+  const VertexDistanceModes distance_modes = GetVertexDistanceModes(
+      draw_state::GetUserClipPlanes(regs), pa_cl_clip_cntl.ucp_cull_only_ena != 0,
+      (shader.GetWritesPointSizeEdgeFlagKillVertex() & 0b100) != 0,
+      pa_cl_clip_cntl.vtx_kill_or != 0, true, true);
+  modification.vertex.user_clip_plane_count = rex::BitCount(distance_modes.user_clip_planes);
+  modification.vertex.user_clip_plane_cull = static_cast<u32>(distance_modes.user_clip_plane_cull);
   modification.vertex.point_ps_ucp_mode = pa_cl_clip_cntl.ps_ucp_mode;
-  modification.vertex.vertex_kill_and = static_cast<u32>(
-      (shader.GetWritesPointSizeEdgeFlagKillVertex() & 0b100) && !pa_cl_clip_cntl.vtx_kill_or);
+  modification.vertex.vertex_kill_and = static_cast<u32>(distance_modes.vertex_kill_and);
 
   modification.vertex.output_point_size = static_cast<u32>(
       (shader.GetWritesPointSizeEdgeFlagKillVertex() & 0b001) &&
