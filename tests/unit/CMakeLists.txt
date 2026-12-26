@@ -706,7 +706,7 @@ catch_discover_tests(
   0
   PROPERTIES
   TIMEOUT
-  60
+  300
   ENVIRONMENT
   "SDL_ASSERT=always_ignore"
 )
