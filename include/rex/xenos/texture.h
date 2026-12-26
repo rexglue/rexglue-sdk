@@ -109,13 +109,15 @@ struct GuestTextureLayout {
  *
  * @param base_pitch_texels_div_32 Base level row pitch in texels divided by 32.
  * @param depth_or_array_size Depth for 3D textures, array size otherwise.
+ * @param is_stacked True for a stacked texture, which can have one layer.
  * @param is_tiled True for tiled data, false for linear.
  * @param has_packed_levels True when small levels share a packed mip tail.
  * @param has_base True when the base level is present.
  */
 GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
                                          u32 base_pitch_texels_div_32, u32 width_texels,
-                                         u32 height_texels, u32 depth_or_array_size, bool is_tiled,
+                                         u32 height_texels, u32 depth_or_array_size,
+                                         bool is_stacked, bool is_tiled,
                                          xenos::TextureFormat format, bool has_packed_levels,
                                          bool has_base, u32 max_level);
 
