@@ -24,10 +24,9 @@
 namespace rex::hid {
 
 /** Serves the input system and loads the driver modules that hid.drivers lists. */
-class InputModule final : public Module {
+class InputModule final : public Module, public IModuleEvents {
  public:
   REX_MODULE_NAME(rex::modules::kInput)
-  REX_SERVES_FROM(GetOrCreateSystem(), ::rex::hid::IInputSystem)
   REX_NEEDS(ISettingsRegistry, ILogger)
 
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
@@ -36,6 +35,14 @@ class InputModule final : public Module {
   [[nodiscard]] Result<void> Init() override;
   void Shutdown() override;
 
+  std::span<const InterfaceType> GetServedInterfaces() const override;
+  IInterface* QueryInterface(std::string_view name, u32 version) override;
+
+  /** Adds a driver that arrives after the drivers the system holds. */
+  Result<void> OnModuleLoad(const ModuleName& name) override;
+  /** Releases the driver that leaves. */
+  void OnModuleUnload(const ModuleName& name) override;
+
  private:
   InputSystem& GetOrCreateSystem();
 
@@ -43,6 +50,7 @@ class InputModule final : public Module {
   bool retired_ = false;
   ISettingsRegistry* settings_ = nullptr;
   ILogger* logger_ = nullptr;
+  IModuleManager* modules_ = nullptr;
   std::vector<IInputDriver*> drivers_;
 };
 

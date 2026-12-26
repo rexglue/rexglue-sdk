@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <thread>
 #include <utility>
 
@@ -415,11 +416,36 @@ Result<void> InputSystem::Start(std::span<rex::hid::IInputDriver* const> selecte
   State& state = *state_;
   state.keyboard_mouse->RefreshBinds();
   std::lock_guard lock(state.mutex);
-  state.sources.assign(selected.begin(), selected.end());
-  state.keyboard_mouse_source = static_cast<u32>(state.sources.size());
-  state.sources.push_back(state.keyboard_mouse.get());
-  state.idle_source = static_cast<u32>(state.sources.size());
-  state.sources.push_back(&state.idle);
+  std::vector<rex::hid::IInputDriver*> next(selected.begin(), selected.end());
+  state.keyboard_mouse_source = static_cast<u32>(next.size());
+  next.push_back(state.keyboard_mouse.get());
+  state.idle_source = static_cast<u32>(next.size());
+  next.push_back(&state.idle);
+
+  std::vector<std::optional<u32>> moved(state.sources.size());
+  for (size_t i = 0; i < state.sources.size(); ++i) {
+    if (const auto at = std::ranges::find(next, state.sources[i]); at != next.end()) {
+      moved[i] = static_cast<u32>(at - next.begin());
+    }
+  }
+  const auto left = [&](const detail::DeviceKey& key) { return !moved[key.source]; };
+  std::erase_if(state.devices, [&](const detail::Device& device) { return left(device.key); });
+  for (detail::Device& device : state.devices) {
+    if (const std::optional<u32> source = moved[device.key.source]) {
+      device.key.source = *source;
+    }
+  }
+  for (std::vector<detail::DeviceKey>& keys : state.users) {
+    std::erase_if(keys, left);
+    for (detail::DeviceKey& key : keys) {
+      if (const std::optional<u32> source = moved[key.source]) {
+        key.source = *source;
+      }
+    }
+  }
+  state.active.MoveSources(moved);
+  state.sources = std::move(next);
+  state.revisions.clear();
   state.stale = true;
   state.started = true;
   return {};
@@ -431,6 +457,7 @@ void InputSystem::Stop() {
   state.sources.clear();
   state.devices.clear();
   state.users = {};
+  state.active = {};
   state.revisions.clear();
   state.connected = {};
   state.DropTaps();

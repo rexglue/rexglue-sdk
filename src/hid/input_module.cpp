@@ -1,5 +1,7 @@
 #include "hid/input_module.h"
 
+#include <algorithm>
+
 #include <rex/logging/log_category.h>
 #include <rex/logging/logger.h>
 #include <rex/settings_registry.h>
@@ -18,6 +20,7 @@ Result<void> InputModule::Connect(IInterfaceFactory& factory) {
   GetOrCreateSystem();
   settings_ = factory.Get<ISettingsRegistry>();
   logger_ = factory.Get<ILogger>();
+  modules_ = factory.Get<IModuleManager>();
   REX_TRY_VOID(logger_->AddCategories(log::kInputLog));
   if (auto registered = settings_->Register(system_->GetSettings()); !registered) {
     logger_->RemoveCategories(log::kInputLog);
@@ -39,6 +42,7 @@ void InputModule::Disconnect() {
   ::rex::detail::ForgetAppInterfaces();
   settings_ = nullptr;
   logger_ = nullptr;
+  modules_ = nullptr;
   drivers_.clear();
 }
 
@@ -67,6 +71,35 @@ void InputModule::Shutdown() {
     system_->Stop();
   }
   drivers_.clear();
+}
+
+std::span<const InterfaceType> InputModule::GetServedInterfaces() const {
+  return ::rex::detail::kInterfaceTypes<IInputSystem, IModuleEvents>;
+}
+
+IInterface* InputModule::QueryInterface(std::string_view name, u32 version) {
+  if (IInterface* found = FindModuleInterface<IModuleEvents>(*this, name, version)) {
+    return found;
+  }
+  return FindModuleInterface<IInputSystem>(GetOrCreateSystem(), name, version);
+}
+
+Result<void> InputModule::OnModuleLoad(const ModuleName& name) {
+  IInputDriver* arrived = modules_->GetInterface<IInputDriver>(name);
+  if (!arrived || std::ranges::find(drivers_, arrived) != drivers_.end()) {
+    return Ok();
+  }
+  drivers_.push_back(arrived);
+  return system_->Start(drivers_);
+}
+
+void InputModule::OnModuleUnload(const ModuleName& name) {
+  IInputDriver* leaving = modules_->GetInterface<IInputDriver>(name);
+  if (leaving && std::erase(drivers_, leaving) != 0) {
+    if (auto started = system_->Start(drivers_); !started) {
+      REXHID_WARN("input drivers: {}", started.error().message);
+    }
+  }
 }
 
 }  // namespace rex::hid

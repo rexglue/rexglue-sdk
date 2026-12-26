@@ -15,6 +15,8 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -108,6 +110,12 @@ class ActiveDeviceTracker {
   void Observe(u32 user, const DeviceKey& key, const rex::hid::PadState& state);
   bool GetActive(u32 user, DeviceKey& out) const;
   void Forget(const DeviceKey& key);
+  /**
+   * Gives each key the new index of its source, and forgets a key whose source has none.
+   *
+   * @param sources The new index of each old source.
+   */
+  void MoveSources(std::span<const std::optional<u32>> sources);
 
  private:
   std::array<DeviceKey, kMaxUsers> active_{};
