@@ -115,6 +115,27 @@ float4 cube(float4 value)
     return cube(value, -value, value, value.xyz * 2.0);
 }
 
+#define rexMul(a, b)                                                                     \
+    select(min(asuint(a) & 0x7FFFFFFFu, asuint(b) & 0x7FFFFFFFu) < 0x00800000u,          \
+           asfloat(asuint(a) & 0u), (a) * (b))
+
+// The product with a factor k that is finite and not a zero or a denormal.
+#define rexMulK(a, k) \
+    select((asuint(a) & 0x7FFFFFFFu) < 0x00800000u, asfloat(asuint(a) & 0u), (a) * (k))
+
+// A NaN in either operand gives b.
+template<typename T> T rexMax(T a, T b)
+{
+    return select(max(asuint(a) & 0x7FFFFFFFu, asuint(b) & 0x7FFFFFFFu) > 0x7F800000u, b,
+                  select(a >= b, a, b));
+}
+
+template<typename T> T rexMin(T a, T b)
+{
+    return select(max(asuint(a) & 0x7FFFFFFFu, asuint(b) & 0x7FFFFFFFu) > 0x7F800000u, b,
+                  select(a < b, a, b));
+}
+
 int rexAddress(float value)
 {
     return (int)(value >= -256.0 ? min(value, 256.0) : -256.0);
