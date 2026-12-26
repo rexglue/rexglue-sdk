@@ -146,6 +146,9 @@ WARPTexture ToWARPTexture(const rex::test::texture_rules::TextureRuleTexture& so
   texture.mip_count = source.mip_count;
   texture.linear = source.linear;
   texture.linear_mips = source.linear_mips;
+  texture.linear_min = source.linear_min;
+  texture.min_lod = source.min_lod;
+  texture.max_lod = source.max_lod.value_or(D3D12_FLOAT32_MAX);
   texture.point_sampled = source.point_sampled;
   texture.border_color = source.border_color;
   if (source.swaps_components) {
@@ -1025,6 +1028,11 @@ REX_TEST_CASE("DXBC fetches take the edge, the border or the other side as the c
 REX_TEST_CASE("DXBC point fetches of border texels return the console's sign modes", "[gpu]") {
   REQUIRE_WARP(device);
   CheckGroups(device, rex::test::texture_rules::MakeBorderSignGroups<WARPDraw>());
+}
+
+REX_TEST_CASE("DXBC base map fetches read level 0 as the console does (T-BASEMAP)", "[gpu]") {
+  REQUIRE_WARP(device);
+  CheckGroups(device, rex::test::texture_rules::MakeBaseMapGroups<WARPDraw>());
 }
 
 REX_TEST_CASE("DXBC base map fetches lock unnormalized coordinates to the level they read",

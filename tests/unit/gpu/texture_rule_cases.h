@@ -61,6 +61,7 @@ struct FetchOptions {
   rex::xenos::TextureFilter mip_filter = rex::xenos::TextureFilter::kUseFetchConst;
   rex::xenos::TextureFilter vol_mag_filter = rex::xenos::TextureFilter::kUseFetchConst;
   rex::xenos::TextureFilter vol_min_filter = rex::xenos::TextureFilter::kUseFetchConst;
+  rex::xenos::AnisoFilter aniso_filter = rex::xenos::AnisoFilter::kUseFetchConst;
   bool unnormalized = false;
   bool use_computed_lod = true;
   bool use_register_gradients = false;
@@ -81,11 +82,12 @@ inline ucode_corpus_detail::Instruction Fetch(const FetchOptions& options) {
   fetch.words[0] = (fetch.words[0] & ~u32{0b11111}) | std::to_underlying(options.opcode) |
                    (u32{options.unnormalized} << 25);
   fetch.words[1] =
-      (fetch.words[1] & ~((u32{0b1111} << 24) | (u32{0b11} << 28) | (0b111111 << 12))) |
+      (fetch.words[1] & ~((u32{0b1111} << 24) | (u32{0b11} << 28) | (0b111'111'111 << 12))) |
       (filter_bits(options.mag_filter) << 12) | (filter_bits(options.min_filter) << 14) |
-      (filter_bits(options.mip_filter) << 16) | (filter_bits(options.vol_mag_filter) << 24) |
-      (filter_bits(options.vol_min_filter) << 26) | (u32{options.use_computed_lod} << 28) |
-      (u32{options.use_register_lod} << 29);
+      (filter_bits(options.mip_filter) << 16) |
+      (static_cast<u32>(std::to_underlying(options.aniso_filter)) << 18) |
+      (filter_bits(options.vol_mag_filter) << 24) | (filter_bits(options.vol_min_filter) << 26) |
+      (u32{options.use_computed_lod} << 28) | (u32{options.use_register_lod} << 29);
   const auto get_offset = [&](u32 axis) {
     return static_cast<u32>(options.offset + options.axis_offsets[axis]) & 0b11111;
   };
@@ -773,6 +775,7 @@ std::vector<TextureRuleGroup<Draw>> MakeBaseMapGroups() {
     fetch.mag_filter = static_cast<TextureFilter>(mag);
     fetch.min_filter = static_cast<TextureFilter>(min);
     fetch.mip_filter = TextureFilter::kBaseMap;
+    fetch.aniso_filter = rex::xenos::AnisoFilter::kDisabled;
     fetch.use_computed_lod = false;
     fetch.use_register_lod = true;
     group.ucode = corpus::AssembleExecs(

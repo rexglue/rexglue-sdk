@@ -1194,7 +1194,15 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
       u32 grad_component_count = 0;
       u32 grad_h_lod_temp = UINT32_MAX;
       u32 grad_v_temp = UINT32_MAX;
-      if (instr.attributes.mip_filter != xenos::TextureFilter::kBaseMap) {
+      // A base map reads level 0, and its LOD still selects the filter and takes anisotropic taps.
+      const bool needs_lod =
+          instr.attributes.mip_filter != xenos::TextureFilter::kBaseMap ||
+          instr.attributes.aniso_filter != xenos::AnisoFilter::kDisabled ||
+          instr.attributes.mag_filter == xenos::TextureFilter::kUseFetchConst ||
+          instr.attributes.mag_filter != instr.attributes.min_filter ||
+          (instr.dimension == xenos::FetchOpDimension::k3DOrStacked &&
+           !instr.IsVolumeFilterAlwaysLinear() && !instr.IsVolumeFilterAlwaysPoint());
+      if (needs_lod) {
         grad_h_lod_temp = PushSystemTemp();
         lod_src = dxbc::Src::R(grad_h_lod_temp, dxbc::Src::kWWWW);
         // Explicit LOD adds specified LOD, sampler bias and instruction bias, in 11.3 fixed point.
