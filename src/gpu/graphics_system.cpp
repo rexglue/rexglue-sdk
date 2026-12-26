@@ -61,6 +61,21 @@ void GraphicsSystem::ReportFrame() {
   state_->CountFrame();
 }
 
+void GraphicsSystem::EndTitleFrame() {
+  State& state = *state_;
+  if (state.frame_events.empty()) {
+    return;
+  }
+  const rex::gpu::FrameInfo frame{state.title_frames.fetch_add(1, std::memory_order_relaxed) + 1};
+  for (rex::gpu::IFrameEvents* receiver : state.frame_events) {
+    receiver->OnTitleFrame(frame);
+  }
+}
+
+void GraphicsSystem::SetFrameEventSource(IInterfaceFactory* factory) {
+  state_->frame_event_source = factory;
+}
+
 rex::gpu::FrameStats GraphicsSystem::GetFrameStats() const {
   std::lock_guard lock(state_->stats_mutex);
   rex::gpu::FrameStats stats;
@@ -279,12 +294,15 @@ Result<void> GraphicsSystem::AttachTitle(const TitleInfo& info, IPhysicalMemory&
   state.memory = &memory;
   state.watch = &watch;
   state.interrupts = &interrupts;
-  if (state.driver == nullptr) {
-    return {};
+  if (state.driver != nullptr) {
+    if (auto attached = state.AttachTitleToDriver(); !attached) {
+      state.ClearTitle();
+      return attached;
+    }
   }
-  if (auto attached = state.AttachTitleToDriver(); !attached) {
-    state.ClearTitle();
-    return attached;
+  state.title_frames.store(0, std::memory_order_relaxed);
+  if (state.frame_event_source != nullptr) {
+    state.frame_events = state.frame_event_source->FindAll<rex::gpu::IFrameEvents>();
   }
   return {};
 }
@@ -294,6 +312,7 @@ void GraphicsSystem::DetachTitle() {
   if (state_->driver != nullptr) {
     state_->driver->DetachTitle();
   }
+  state_->frame_events.clear();
   state_->ClearTitle();
 }
 

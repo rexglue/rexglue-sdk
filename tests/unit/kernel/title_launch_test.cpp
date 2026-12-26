@@ -38,6 +38,7 @@
 #include <rex/kernel/export.h>
 #include <rex/kernel/function_dispatcher.h>
 #include <rex/kernel/guest_memory.h>
+#include <rex/kernel/heap.h>
 #include <rex/kernel/object/kernel_thread.h>
 #include <rex/kernel/thread_registry.h>
 #include <rex/kernel/title_exit.h>
@@ -56,6 +57,8 @@
 #include "test_memory.h"
 #include "ui/ui_harness.h"
 #include <rex/kernel/types/content.h>
+#include <rex/xenos/format.h>
+#include "kernel/kernel_fixture.h"
 
 namespace {
 
@@ -145,6 +148,51 @@ class EventModule final : public rex::Module, public rex::kernel::ITitleEvents {
 
   std::string name_;
   rex::ModuleName module_name_{name_};
+};
+
+std::thread::id g_swap_thread;
+
+/** Ends two frames through VdSwap. */
+void EntrySwapsTwice(PPCContext& ctx, rex::u8* base) {
+  auto& runtime = *REX_RUNTIME();
+  rex::test::Caller c(ctx, base, runtime);
+  g_swap_thread = std::this_thread::get_id();
+  const rex::u32 front = StateOf(runtime).GetAddressSpace()->SystemHeapAlloc(
+      0x1000, 0x1000, rex::kernel::kSystemHeapPhysical);
+  const rex::u32 buffer = c.Alloc(64 * 4);
+  const rex::u32 fetch = c.Alloc(6 * 4);
+  const rex::u32 front_pointer = c.Alloc(4);
+  const rex::u32 format = c.Alloc(4);
+  const rex::u32 color_space = c.Alloc(4);
+  const rex::u32 width = c.Alloc(4);
+  const rex::u32 height = c.Alloc(4);
+  c.Store32(fetch + 4, front);
+  c.Store32(fetch + 8, (64 - 1) | ((32 - 1) << 13));
+  c.Store32(front_pointer, front);
+  c.Store32(format, static_cast<rex::u32>(rex::xenos::TextureFormat::k_8_8_8_8));
+  c.Store32(width, 64);
+  c.Store32(height, 32);
+  for (int frame = 0; frame < 2; ++frame) {
+    c.Kernel("VdSwap", {buffer, fetch, 0, 0, 0, front_pointer, format, color_space, width, height});
+  }
+  ++rex::test::g_entry.finished;
+}
+
+const PPCFuncMapping kSwappingEntry[] = {{rex::test::kTitleEntry, EntrySwapsTwice}, {0, nullptr}};
+
+/** Records each title frame it receives. */
+class FrameModule final : public rex::Module, public rex::gpu::IFrameEvents {
+ public:
+  REX_MODULE_NAME(rex::ModuleName("frame_events"))
+  REX_SERVES(rex::gpu::IFrameEvents)
+
+  void OnTitleFrame(const rex::gpu::FrameInfo& frame) override {
+    numbers.push_back(frame.number);
+    threads.push_back(std::this_thread::get_id());
+  }
+
+  std::vector<rex::u64> numbers;
+  std::vector<std::thread::id> threads;
 };
 
 /** Overrides only the unload of TitleEvents. */
@@ -827,4 +875,33 @@ REX_TEST_CASE_METHOD(Fixture,
           std::vector<std::string>{"the title is launching or unloading",
                                    "the title is launching or unloading"});
   }
+}
+
+REX_TEST_CASE_METHOD(Fixture, "a title frame reaches a module once for each VdSwap",
+                     "[kernel][title]") {
+  FrameModule frames;
+  LaunchApp app;
+  app.modules = {&frames};
+  app.body = [&](LaunchApp& self) {
+    for (int launch = 0; launch < 2; ++launch) {
+      CAPTURE(launch);
+      rex::test::g_entry.Reset();
+      frames.numbers.clear();
+      frames.threads.clear();
+      rex::kernel::RecompiledModule title_code("test_code",
+                                               rex::test::MakeTitleImage(kSwappingEntry));
+      rex::kernel::TitleRuntime title;
+      rex::test::UseImage(title, title_code);
+      REQUIRE(title.Load());
+      REQUIRE(title.Launch());
+      REQUIRE(WaitFor([] { return rex::test::g_entry.finished == 1; }));
+      title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
+      CHECK(frames.numbers == std::vector<rex::u64>{1, 2});
+      CHECK(frames.threads == std::vector<std::thread::id>{g_swap_thread, g_swap_thread});
+      self.GetGraphics().EndTitleFrame();
+      CHECK(frames.numbers.size() == 2);
+    }
+  };
+  REQUIRE(app.Start());
+  CHECK(app.Finish() == 0);
 }

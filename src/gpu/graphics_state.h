@@ -60,6 +60,10 @@ struct GraphicsSystem::State {
   rex::gpu::IGraphicsDriver* driver = nullptr;
   const rex::gpu::IGraphicsDriver* loaded_driver = nullptr;
   std::string loaded_name;
+  IInterfaceFactory* frame_event_source = nullptr;
+  /** Written only while no guest thread runs. */
+  std::vector<rex::gpu::IFrameEvents*> frame_events;
+  std::atomic<u64> title_frames{0};
   MoveOnlyFunction<bool(std::chrono::milliseconds)> serve_ui;
   rex::gpu::IXenosGraphicsDriver* xenos = nullptr;
   std::jthread present_thread;

@@ -90,6 +90,26 @@ The graphics system calls `SetSurface` again, on the present thread, each time t
 
 `IGraphicsSystem::GetFrameStats` returns `frame_time_ms` and `fps` over the last second, and `frame_count` since launch. A program that presents with its own renderer instead of a driver calls `IGraphicsSystem::ReportFrame` once per present, so these counts stay correct.
 
+## Frame Events {#frame-events}
+
+A module that serves `rex::gpu::IFrameEvents` from `rex/gpu/graphics_system.h` receives a call at the end of each frame of the game. List the interface in `REX_SERVES`.
+
+```cpp
+class MyModule final : public rex::Module, public rex::gpu::IFrameEvents {
+ public:
+  REX_MODULE_NAME(kMyModule)
+  REX_SERVES(rex::gpu::IFrameEvents)
+
+  void OnTitleFrame(const rex::gpu::FrameInfo& frame) override {
+    // frame.number is 1 for the first frame after the launch.
+  }
+};
+```
+
+- `OnTitleFrame` runs on the guest thread that ends the frame, so it can call functions of the game. The game waits until it returns.
+- The kernel ends a frame when the game calls `VdSwap`. A program whose hooks replace that call ends its frames with `IGraphicsSystem::EndTitleFrame`, once for each frame, on a guest thread.
+- A module that joins the app after the launch receives no frame of that game.
+
 ## MMIO Block
 
 Recompiled code reaches the GPU registers through the MMIO block at `0x7FC80000`. `TitleRuntime::Launch` routes the block (`MMIOBlock::kGPU`) to the graphics system after the graphics system has attached the game. The graphics system passes each access to a Xenos driver, and handles it without one (see [Without a Xenos Driver](#without-a-xenos-driver)). See [MMIO Blocks](../runtime/memory.md#mmio-blocks).

@@ -37,6 +37,7 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsC
   bool HasDriver() const override;
   std::string GetDriverName() const override;
   void ReportFrame() override;
+  void EndTitleFrame() override;
   rex::gpu::FrameStats GetFrameStats() const override;
   bool RequireVulkanSurface() const override;
 
@@ -47,6 +48,13 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsC
    * @param name The name it loaded by. Empty for none.
    */
   void SetLoadedDriver(const rex::gpu::IGraphicsDriver* driver, std::string name);
+
+  /**
+   * Sets where AttachTitle collects the receivers of the frame event.
+   *
+   * @param factory The lookup of the modules, or null for none.
+   */
+  void SetFrameEventSource(IInterfaceFactory* factory);
 
   [[nodiscard]] Result<void> AttachTitle(const TitleInfo& info, IPhysicalMemory& memory,
                                          IPhysicalWriteWatch& watch,

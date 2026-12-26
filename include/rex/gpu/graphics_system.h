@@ -50,12 +50,26 @@ class GraphicsSettings final : public SettingOwner {
               Range{-1, 5});
 };
 
+/** What a frame event carries. */
+struct FrameInfo {
+  u64 number = 0; /**< The title frame, counted from 1 for each title launch. */
+};
+
+/**
+ * The frame event of a module. A module that serves it at a title launch receives each title frame
+ * until the title unloads.
+ */
+REX_DECLARE_INTERFACE(IFrameEvents, 1)
+/** Runs in IGraphicsSystem::EndTitleFrame, on the guest thread that ends the frame. */
+  virtual void OnTitleFrame(const FrameInfo& frame) = 0;
+};
+
 /**
  * Runs the present thread when a driver exists and routes the guest kernel's
  * Vd calls and GPU register accesses to a Xenos driver. With no driver a project that presents
  * itself calls ReportFrame and UISystem::DrawOverlays from its own present.
  */
-REX_DECLARE_INTERFACE(IGraphicsSystem, 5)
+REX_DECLARE_INTERFACE(IGraphicsSystem, 6)
   virtual GraphicsSettings& GetSettings() = 0;
 
   virtual bool HasDriver() const = 0;
@@ -69,6 +83,13 @@ REX_DECLARE_INTERFACE(IGraphicsSystem, 5)
    * Counts one title frame, for a project that presents with its own renderer. Any thread.
    */
   virtual void ReportFrame() = 0;
+
+  /**
+   * Ends one title frame and calls OnTitleFrame of each receiver. VdSwap calls it. A program that
+   * ends its frames without VdSwap calls it from its own swap hook. Call on a guest thread of the
+   * launched title.
+   */
+  virtual void EndTitleFrame() = 0;
 
   /** Returns the frame counters. Any thread. The result is a snapshot. */
   virtual FrameStats GetFrameStats() const = 0;

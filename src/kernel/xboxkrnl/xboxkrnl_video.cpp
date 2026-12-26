@@ -15,6 +15,7 @@
 
 #include <rex/kernel/types/memory.h>
 #include <rex/memory/mapped_ptr.h>
+#include <rex/gpu/graphics_system.h>
 #include <rex/title.h>
 #include <rex/xenos/texture.h>
 #include <rex/xenos/register.h>
@@ -431,6 +432,10 @@ void VdSwap_entry(MappedVoid buffer_ptr, MappedVoid fetch_ptr, [[maybe_unused]] 
 
   for (u32 i = offset; i < 64; i++) {
     dwords[i] = xenos::BuildPacketType2();
+  }
+
+  if (rex::gpu::IGraphicsSystem* graphics = REX_GRAPHICS()) {
+    graphics->EndTitleFrame();
   }
 }
 

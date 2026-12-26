@@ -42,6 +42,7 @@ class GraphicsModule final : public rex::Module,
   bool HasDriver() const override { return true; }
   std::string GetDriverName() const override { return "test"; }
   void ReportFrame() override {}
+  void EndTitleFrame() override {}
   rex::gpu::FrameStats GetFrameStats() const override { return {}; }
   bool RequireVulkanSurface() const override { return false; }
 

@@ -292,6 +292,8 @@ class MyModule final : public rex::Module, public rex::kernel::TitleEvents {
 - In a `TitleApp`, the `OnTitleLaunch` hook of the app runs before the modules receive the event, and its `OnTitleUnload` hook runs after them (see [LaunchTitle](app-lifecycle.md#launchtitle)).
 - `rex::Stop` and `rex::UnloadToCore` unload a loaded game before any module stops, with the reason `kAppStop` from `rex::Stop` and `kReload` from `rex::UnloadToCore`. `OnTitleUnload` then runs before the `Shutdown` of any module. With a launched game, call both on the UI thread.
 
+See [Frame Events](../devices/graphics.md#frame-events) for a call at the end of each frame.
+
 When `OnTitleLaunch` returns an error, the launch fails with the message "a module failed the title launch" and the text of the error. The modules that launched before receive `OnTitleUnload` with `kLaunchFailed`. The failing module and the modules after it receive no call.
 
 Calls on the runtime from inside an event have these results:

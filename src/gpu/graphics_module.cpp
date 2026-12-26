@@ -53,6 +53,7 @@ Result<void> GraphicsModule::Connect(IInterfaceFactory& factory) {
   settings_ = factory.Get<ISettingsRegistry>();
   logger_ = factory.Get<ILogger>();
   factory_ = &factory;
+  system_->SetFrameEventSource(&factory);
   REX_TRY_VOID(logger_->AddCategories(log::kGraphicsLog));
   if (auto registered = settings_->Register(system_->GetSettings()); !registered) {
     logger_->RemoveCategories(log::kGraphicsLog);
@@ -69,6 +70,7 @@ void GraphicsModule::Disconnect() {
   settings_ = nullptr;
   logger_ = nullptr;
   system_->SetLoadedDriver(nullptr, {});
+  system_->SetFrameEventSource(nullptr);
   driver_ = nullptr;
   factory_ = nullptr;
 }
