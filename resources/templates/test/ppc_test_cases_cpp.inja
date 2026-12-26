@@ -61,14 +61,14 @@ TEST_CASE("{{ test.name }}", "[ppc][{{ test.category }}][{{ test.stem }}]") {
 
 ## for reg in test.inputs.registers
 ## if reg.type == "cr"
-    ctx.cr0.set_raw(({{ reg.value }} >> 28) & 0xF);
-    ctx.cr1.set_raw(({{ reg.value }} >> 24) & 0xF);
-    ctx.cr2.set_raw(({{ reg.value }} >> 20) & 0xF);
-    ctx.cr3.set_raw(({{ reg.value }} >> 16) & 0xF);
-    ctx.cr4.set_raw(({{ reg.value }} >> 12) & 0xF);
-    ctx.cr5.set_raw(({{ reg.value }} >> 8) & 0xF);
-    ctx.cr6.set_raw(({{ reg.value }} >> 4) & 0xF);
-    ctx.cr7.set_raw({{ reg.value }} & 0xF);
+    ctx.cr0.SetRaw(({{ reg.value }} >> 28) & 0xF);
+    ctx.cr1.SetRaw(({{ reg.value }} >> 24) & 0xF);
+    ctx.cr2.SetRaw(({{ reg.value }} >> 20) & 0xF);
+    ctx.cr3.SetRaw(({{ reg.value }} >> 16) & 0xF);
+    ctx.cr4.SetRaw(({{ reg.value }} >> 12) & 0xF);
+    ctx.cr5.SetRaw(({{ reg.value }} >> 8) & 0xF);
+    ctx.cr6.SetRaw(({{ reg.value }} >> 4) & 0xF);
+    ctx.cr7.SetRaw({{ reg.value }} & 0xF);
 ## else if reg.type == "vector"
     ctx.{{ reg.reg }}.u32[3] = 0x{{ reg.values.0 }};
     ctx.{{ reg.reg }}.u32[2] = 0x{{ reg.values.1 }};
