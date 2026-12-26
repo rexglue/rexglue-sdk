@@ -14,12 +14,23 @@
 #include <fstream>
 #include <span>
 
+#include <rex/platform.h>
 #include <rex/platform/file.h>
 #include <rex/types.h>
 
 #include "xenos/shader/translator.h"
 
 namespace rex::gpu::pipeline_storage {
+
+/** Precedes each shader in the storage file that both host APIs share. */
+REX_PACKED_STRUCT(ShaderStoredHeader, {
+  u64 ucode_data_hash;
+
+  u32 ucode_dword_count : 31;
+  xenos::ShaderType type : 1;
+
+  static constexpr u32 kVersion = 0x20261017;
+});
 
 /**
  * Storage file version from the pipeline description and shader modification versions and the
