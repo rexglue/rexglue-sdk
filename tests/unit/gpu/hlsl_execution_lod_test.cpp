@@ -1934,38 +1934,74 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE(
-    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of -8 to -4.5 texels "
+    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of -8 to -6.5 texels "
     "equal the console",
     "[gpu][hlsl][dxc]") {
   FetchBatch batch;
-  AddCubeOffsetFetches(batch, -16, -9);
+  AddCubeOffsetFetches(batch, -16, -13);
   CheckTranslatedBatch(batch);
 }
 
 REX_TEST_CASE(
-    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of -4 to -0.5 texels "
+    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of -6 to -4.5 texels "
     "equal the console",
     "[gpu][hlsl][dxc]") {
   FetchBatch batch;
-  AddCubeOffsetFetches(batch, -8, -1);
+  AddCubeOffsetFetches(batch, -12, -9);
   CheckTranslatedBatch(batch);
 }
 
 REX_TEST_CASE(
-    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of 0 to 3.5 texels "
+    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of -4 to -2.5 texels "
     "equal the console",
     "[gpu][hlsl][dxc]") {
   FetchBatch batch;
-  AddCubeOffsetFetches(batch, 0, 7);
+  AddCubeOffsetFetches(batch, -8, -5);
   CheckTranslatedBatch(batch);
 }
 
 REX_TEST_CASE(
-    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of 4 to 7.5 texels "
+    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of -2 to -0.5 texels "
     "equal the console",
     "[gpu][hlsl][dxc]") {
   FetchBatch batch;
-  AddCubeOffsetFetches(batch, 8, 15);
+  AddCubeOffsetFetches(batch, -4, -1);
+  CheckTranslatedBatch(batch);
+}
+
+REX_TEST_CASE(
+    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of 0 to 1.5 texels "
+    "equal the console",
+    "[gpu][hlsl][dxc]") {
+  FetchBatch batch;
+  AddCubeOffsetFetches(batch, 0, 3);
+  CheckTranslatedBatch(batch);
+}
+
+REX_TEST_CASE(
+    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of 2 to 3.5 texels "
+    "equal the console",
+    "[gpu][hlsl][dxc]") {
+  FetchBatch batch;
+  AddCubeOffsetFetches(batch, 4, 7);
+  CheckTranslatedBatch(batch);
+}
+
+REX_TEST_CASE(
+    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of 4 to 5.5 texels "
+    "equal the console",
+    "[gpu][hlsl][dxc]") {
+  FetchBatch batch;
+  AddCubeOffsetFetches(batch, 8, 11);
+  CheckTranslatedBatch(batch);
+}
+
+REX_TEST_CASE(
+    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of 6 to 7.5 texels "
+    "equal the console",
+    "[gpu][hlsl][dxc]") {
+  FetchBatch batch;
+  AddCubeOffsetFetches(batch, 12, 15);
   CheckTranslatedBatch(batch);
 }
 
