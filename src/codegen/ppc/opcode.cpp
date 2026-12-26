@@ -138,11 +138,12 @@ constexpr std::array<int, 22> kDroppedIDs = {
     PPC_INST_VSUM2SWS,   PPC_INST_VSUMSWS};
 
 /** Short forms with no builder of their own, each with the long form that translates it. */
-constexpr std::array<std::pair<int, int>, 4> kLongForms = {{
+constexpr std::array<std::pair<int, int>, 5> kLongForms = {{
     {PPC_INST_CRNOT, PPC_INST_CRNOR},
     {PPC_INST_CRCLR, PPC_INST_CRXOR},
     {PPC_INST_CRSET, PPC_INST_CREQV},
     {PPC_INST_CRMOVE, PPC_INST_CROR},
+    {PPC_INST_ROTLD, PPC_INST_RLDCL},
 }};
 }  // namespace
 
