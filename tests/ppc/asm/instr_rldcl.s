@@ -1,0 +1,22 @@
+test_rldcl_rotld:
+  #_ REGISTER_IN r4 0x0123456789ABCDEF
+  #_ REGISTER_IN r5 0x8
+  rotld r3, r4, r5
+  blr
+  #_ REGISTER_OUT r3 0x23456789ABCDEF01
+  #_ REGISTER_OUT r4 0x0123456789ABCDEF
+
+test_rldcl_rotld_count_uses_6_bits:
+  #_ REGISTER_IN r4 0x0123456789ABCDEF
+  #_ REGISTER_IN r5 0x48
+  rotld r3, r4, r5
+  blr
+  #_ REGISTER_OUT r3 0x23456789ABCDEF01
+
+test_rldcl_rotld_record:
+  #_ REGISTER_IN r4 0x0000000080000000
+  #_ REGISTER_IN r5 0x0
+  rotld. r3, r4, r5
+  blr
+  #_ REGISTER_OUT r3 0x0000000080000000
+  #_ REGISTER_OUT cr 0x80000000
