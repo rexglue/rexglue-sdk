@@ -10,7 +10,6 @@
  */
 
 #include <algorithm>
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cmath>
@@ -1230,25 +1229,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
         guest_output_scissor.offset.y = 0;
         GuestOutputPaintEffect effect = guest_output_flow.effect;
 
-        std::pair<u32, u32> effect_rect_size = guest_output_flow.effect_output_size;
-        if (guest_output_flow.output_x == 0 && guest_output_flow.output_y == 0 &&
-            effect_rect_size.first < paint_context_.swapchain_extent.width &&
-            effect_rect_size.second < paint_context_.swapchain_extent.height) {
-          static std::atomic<bool> logged_swapchain_expand = false;
-          if (!logged_swapchain_expand.exchange(true)) {
-            REXUI_WARN(
-                "VulkanPresenter: expanding final guest output rect from "
-                "{}x{} to swapchain {}x{} to avoid output only in the top left",
-                effect_rect_size.first, effect_rect_size.second,
-                paint_context_.swapchain_extent.width, paint_context_.swapchain_extent.height);
-          }
-          effect_rect_size = std::make_pair(paint_context_.swapchain_extent.width,
-                                            paint_context_.swapchain_extent.height);
-          guest_output_flow.effect_output_size = effect_rect_size;
-          guest_output_flow.output_x = 0;
-          guest_output_flow.output_y = 0;
-          guest_output_flow.letterbox_clear_rectangle_count = 0;
-        }
+        const std::pair<u32, u32>& effect_rect_size = guest_output_flow.effect_output_size;
         i32 effect_rect_x = guest_output_flow.output_x;
         i32 effect_rect_y = guest_output_flow.output_y;
         dfn.vkCmdBeginRenderPass(draw_command_buffer, &swapchain_render_pass_begin_info,
