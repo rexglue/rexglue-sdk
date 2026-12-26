@@ -52,6 +52,11 @@ class IAudioDriver : public IDriver {
   virtual void CloseDevice() = 0;
 
   virtual bool IsDeviceLost() const = 0;
+
+  /**
+   * Returns the channel count the playback device currently reports, or 0 when closed or unknown.
+   */
+  virtual u32 GetDeviceChannels() const { return 0; }
 };
 
 }  // namespace rex::apu

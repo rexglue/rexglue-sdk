@@ -130,6 +130,21 @@ bool SDL3AudioDriver::IsDeviceLost() const {
   return stream_ && SDL_GetAudioStreamDevice(stream_) == 0;
 }
 
+u32 SDL3AudioDriver::GetDeviceChannels() const {
+  if (!stream_) {
+    return 0;
+  }
+  const SDL_AudioDeviceID device = SDL_GetAudioStreamDevice(stream_);
+  if (device == 0) {
+    return 0;
+  }
+  SDL_AudioSpec format = {};
+  if (!SDL_GetAudioDeviceFormat(device, &format, nullptr) || format.channels <= 0) {
+    return 0;
+  }
+  return static_cast<u32>(format.channels);
+}
+
 void SDL3AudioDriver::Pull(SDL_AudioStream* stream, int additional_amount) {
   const u32 samples = static_cast<u32>(std::max(additional_amount, 0)) / sizeof(f32);
   const u32 count = samples - samples % channels_;
