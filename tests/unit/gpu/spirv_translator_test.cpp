@@ -2836,6 +2836,20 @@ REX_TEST_CASE("Stacked texture layers take linear weights in 1/32, the halfway b
   }
 }
 
+REX_TEST_CASE("Only stacked fetches read the layer border colors", "[gpu]") {
+  const std::vector<u32> stacked =
+      TranslateDimensionFetch(rex::xenos::FetchOpDimension::k3DOrStacked);
+  // One for each of the two layers of the linear filter.
+  CHECK(SystemConstantElementAccesses(stacked, "texture_layer_border_colors").size() == 2);
+  for (const auto dimension : {rex::xenos::FetchOpDimension::k1D, rex::xenos::FetchOpDimension::k2D,
+                               rex::xenos::FetchOpDimension::kCube}) {
+    CAPTURE(static_cast<int>(dimension));
+    CHECK(SystemConstantElementAccesses(TranslateDimensionFetch(dimension),
+                                        "texture_layer_border_colors")
+              .empty());
+  }
+}
+
 REX_TEST_CASE("The coordinate truncation takes the texels of resolution scaled textures", "[gpu]") {
   const std::vector<u32> words = TranslateDimensionFetch(rex::xenos::FetchOpDimension::k2D, 3);
   const SPIRVValueGraph graph(words);

@@ -1354,6 +1354,12 @@ u32 TextureCache::GetSamplerBorderValues(const xenos::TextureFetch& fetch,
   return GetTextureBorderValues(fetch, swizzled_signs, twos_complement_components);
 }
 
+std::array<f32, 4> TextureCache::GetActiveTextureLayerBorderColor(u32 fetch_constant_index) const {
+  const xenos::TextureFetch fetch = GetRegisterFile().GetTextureFetch(fetch_constant_index);
+  return GetTextureLayerBorderColor(
+      fetch, GetSamplerBorderValues(fetch, IsTextureBindingForcedFiltering(fetch_constant_index)));
+}
+
 void TextureCache::ResetTextureBindings(bool from_destructor) {
   u32 bindings_reset = 0;
   for (size_t i = 0; i < texture_bindings_.size(); ++i) {

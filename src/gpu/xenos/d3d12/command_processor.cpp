@@ -11,8 +11,10 @@
 
 #include <bit>
 #include <algorithm>
+#include <array>
 #include <cstdarg>
 #include <cstring>
+#include <span>
 #include <sstream>
 #include <utility>
 
@@ -30,6 +32,7 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/texture_border_color.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
@@ -2347,10 +2350,13 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
                            normalized_color_mask, bound_depth_and_color_render_target_bits,
                            ps_writes_depth);
 
-  UpdateSystemConstantValues(memexport_used, primitive_polygonal,
-                             primitive_processing_result.line_loop_closing_index,
-                             primitive_processing_result.host_shader_index_endian, viewport_info,
-                             used_texture_mask, normalized_depth_control, normalized_color_mask);
+  UpdateSystemConstantValues(
+      memexport_used, primitive_polygonal, primitive_processing_result.line_loop_closing_index,
+      primitive_processing_result.host_shader_index_endian, viewport_info, used_texture_mask,
+      vertex_shader->GetStackedFetchTextureMaskAfterTranslation() |
+          (pixel_shader != nullptr ? pixel_shader->GetStackedFetchTextureMaskAfterTranslation()
+                                   : 0),
+      normalized_depth_control, normalized_color_mask);
 
   if (!UpdateBindings(vertex_shader, pixel_shader, root_signature, memexport_used)) {
     return false;
@@ -3504,8 +3510,8 @@ void D3D12CommandProcessor::UpdateFixedFunctionState(
 void D3D12CommandProcessor::UpdateSystemConstantValues(
     bool shared_memory_is_uav, bool primitive_polygonal, u32 line_loop_closing_index,
     xenos::Endian index_endian, const draw_state::HostViewport& viewport_info,
-    u32 used_texture_mask, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-    u32 normalized_color_mask) {
+    u32 used_texture_mask, u32 stacked_fetch_texture_mask,
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask) {
   const xenos::RegisterFile& regs = *register_file_;
   auto pa_cl_clip_cntl = regs.Get<xenos::reg::PA_CL_CLIP_CNTL>();
   auto pa_cl_vte_cntl = regs.Get<xenos::reg::PA_CL_VTE_CNTL>();
@@ -3879,6 +3885,25 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
     system_constants_.edram_blend_constant[3] = regs.Get<f32>(xenos::Register::RB_BLEND_ALPHA);
   }
 
+  // Only the entries that the shader can read are set.
+  system_constants_layer_borders_used_ = false;
+  u32 layer_border_textures_remaining = stacked_fetch_texture_mask;
+  u32 layer_border_texture_index;
+  while (rex::bit_scan_forward(layer_border_textures_remaining, &layer_border_texture_index)) {
+    layer_border_textures_remaining &= ~(UINT32_C(1) << layer_border_texture_index);
+    if (!CanTextureLayerTakeBorder(regs.GetTextureFetch(layer_border_texture_index).clamp_z)) {
+      continue;
+    }
+    system_constants_layer_borders_used_ = true;
+    const std::array<f32, 4> color =
+        texture_cache_->GetActiveTextureLayerBorderColor(layer_border_texture_index);
+    f32* constant = system_constants_.texture_layer_border_colors[layer_border_texture_index];
+    dirty |= !std::ranges::equal(color, std::span(constant, color.size()));
+    std::ranges::copy(color, constant);
+  }
+  // The uploaded constants of an earlier draw can end before the array.
+  dirty |= system_constants_layer_borders_used_ && !system_constants_layer_borders_uploaded_;
+
   cbuffer_binding_system_.up_to_date &= !dirty;
 }
 
@@ -3960,7 +3985,11 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
     if (system_constants == nullptr) {
       return false;
     }
-    std::memcpy(system_constants, &system_constants_, sizeof(system_constants_));
+    std::memcpy(system_constants, &system_constants_,
+                system_constants_layer_borders_used_
+                    ? sizeof(system_constants_)
+                    : DXBCShaderTranslator::kSystemConstantsSizeBeforeLayerBorders);
+    system_constants_layer_borders_uploaded_ = system_constants_layer_borders_used_;
     cbuffer_binding_system_.up_to_date = true;
     current_graphics_root_up_to_date_ &= ~(1u << root_parameter_system_constants);
   }

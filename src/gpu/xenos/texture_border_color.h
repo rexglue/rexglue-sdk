@@ -186,6 +186,51 @@ constexpr std::array<f32, 4> GetTextureBorderColor(xenos::BorderColor border_col
   return color;
 }
 
+/** True if a stacked texture layer outside the texture takes the border color in a clamp mode. */
+constexpr bool CanTextureLayerTakeBorder(xenos::ClampMode clamp_z) {
+  return clamp_z >= xenos::ClampMode::kClampToHalfway;
+}
+
+/**
+ * Returns the border color of a stacked texture layer that the shader takes, in the order of the
+ * result components, with the fetch swizzle and its constants applied.
+ *
+ * @param values GetTextureBorderValues.
+ */
+inline std::array<f32, 4> GetTextureLayerBorderColor(const xenos::TextureFetch& fetch, u32 values) {
+  const std::array<f32, 4> stored =
+      GetTextureBorderColor(fetch.border_color, fetch.force_bc_w_to_max != 0, values);
+  std::array<f32, 4> color = {};
+  for (u32 i = 0; i < 4; ++i) {
+    const u32 source_component = (fetch.swizzle >> (i * 3)) & 0b111;
+    if (source_component < 4) {
+      color[i] = stored[GetStoredTextureComponent(fetch.format, source_component)];
+    } else {
+      color[i] = source_component == 5 ? 1.0f : 0.0f;
+    }
+  }
+  return color;
+}
+
+/**
+ * Returns a layer border color in the order of the host channels, for a host that swizzles the
+ * sampled value in the shader.
+ *
+ * @param color The color in the order of the result components.
+ * @param host_swizzle The host channel or constant of each result component, 3 bits each.
+ */
+constexpr std::array<f32, 4> GetTextureLayerBorderHostChannels(const std::array<f32, 4>& color,
+                                                               u32 host_swizzle) {
+  std::array<f32, 4> channels = {};
+  for (u32 i = 0; i < 4; ++i) {
+    const u32 channel = (host_swizzle >> (i * 3)) & 0b111;
+    if (channel < 4) {
+      channels[channel] = color[i];
+    }
+  }
+  return channels;
+}
+
 /** Host border colors that need no custom border color support. */
 enum class BuiltinTextureBorderColor : u8 {
   kTransparentBlack,

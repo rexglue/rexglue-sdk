@@ -65,35 +65,6 @@ std::vector<u32> TranslateTextureFetch3D() {
 }
 
 /**
- * Whether the SPIR-V tests a fetch constant word for bit 2, ForceBCWToMax in word 5, and ORs the
- * result into another condition.
- */
-bool HasForceBCWToMaxTest(const std::vector<u32>& words) {
-  std::set<u32> uint_types;
-  std::set<u32> uint_4;
-  std::set<u32> and_4;
-  std::set<u32> and_4_nonzero;
-  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    const auto op = static_cast<spv::Op>(words[i] & 0xFFFF);
-    if (op == spv::Op::OpTypeInt && words[i + 2] == 32 && words[i + 3] == 0) {
-      uint_types.insert(words[i + 1]);
-    } else if (op == spv::Op::OpConstant && uint_types.count(words[i + 1]) && words[i + 3] == 4) {
-      uint_4.insert(words[i + 2]);
-    } else if (op == spv::Op::OpBitwiseAnd &&
-               (uint_4.count(words[i + 3]) || uint_4.count(words[i + 4]))) {
-      and_4.insert(words[i + 2]);
-    } else if (op == spv::Op::OpINotEqual &&
-               (and_4.count(words[i + 3]) || and_4.count(words[i + 4]))) {
-      and_4_nonzero.insert(words[i + 2]);
-    } else if (op == spv::Op::OpLogicalOr &&
-               (and_4_nonzero.count(words[i + 3]) || and_4_nonzero.count(words[i + 4]))) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/**
  * Counts the vector OpCompositeConstructs with a constituent whose type is neither the vector's
  * component type nor a vector of it.
  */
@@ -138,21 +109,6 @@ size_t CountMistypedVectorConstructs(const std::vector<u32>& words) {
     }
   }
   return mistyped;
-}
-
-/** Whether the SPIR-V declares a 32 bit float constant with the bits of value. */
-bool HasFloatConstant(const std::vector<u32>& words, f32 value) {
-  std::set<u32> float_types;
-  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    const auto op = static_cast<spv::Op>(words[i] & 0xFFFF);
-    if (op == spv::Op::OpTypeFloat && words[i + 2] == 32) {
-      float_types.insert(words[i + 1]);
-    } else if (op == spv::Op::OpConstant && float_types.count(words[i + 1]) &&
-               words[i + 3] == std::bit_cast<u32>(value)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 using rex::u8;
@@ -479,21 +435,44 @@ REX_TEST_CASE("YCbCr border colors need a custom border color and fall back to b
   CHECK(GetFallbackTextureBorderColor(true) == BuiltinTextureBorderColor::kOpaqueBlack);
 }
 
-REX_TEST_CASE("The stacked texture layer border in SPIR-V honors ForceBCWToMax", "[gpu]") {
-  CHECK(HasForceBCWToMaxTest(TranslateTextureFetch3D()));
-  // 2D fetches have no layer border emulation.
-  CHECK_FALSE(HasForceBCWToMaxTest(rex::test::TranslateSPIRV(rex::test::BuildPixelUcode(1, 0))));
-}
-
 REX_TEST_CASE("The stacked texture layer border is built from float components", "[gpu]") {
   CHECK(CountMistypedVectorConstructs(TranslateTextureFetch3D()) == 0);
   CHECK(CountMistypedVectorConstructs(
             rex::test::TranslateSPIRV(rex::test::BuildPixelUcode(1, 0))) == 0);
 }
 
-REX_TEST_CASE("The stacked texture layer border reads video black for the YCbCr border colors",
-              "[gpu]") {
-  const std::vector<u32> words = TranslateTextureFetch3D();
-  CHECK(HasFloatConstant(words, kVideo128));
-  CHECK(HasFloatConstant(words, kVideo16));
+REX_TEST_CASE("Layer border colors take the fetch swizzle and its constants", "[gpu]") {
+  // Results y, z, 0 and 1 of an ACBYCR black, whose bytes are 128, 16, 128 and 0.
+  TextureFetch fetch = MakeBorderFetch(TextureFormat::k_8_8_8_8,
+                                       {TextureSign::kUnsigned, TextureSign::kUnsigned,
+                                        TextureSign::kUnsigned, TextureSign::kUnsigned},
+                                       BorderColor::k_ACBYCR_Black, false, false);
+  fetch.swizzle = 0b101'100'010'001;
+  CHECK(rex::gpu::GetTextureLayerBorderColor(fetch, 0) ==
+        std::array<f32, 4>{kVideo16, kVideo128, 0.0f, 1.0f});
+  // ForceBCWToMax makes the byte of w 255.
+  fetch.force_bc_w_to_max = 1;
+  fetch.swizzle = 0b011'010'001'000;
+  CHECK(rex::gpu::GetTextureLayerBorderColor(fetch, 0) ==
+        std::array<f32, 4>{kVideo128, kVideo16, kVideo128, 1.0f});
+  fetch.force_bc_w_to_max = 0;
+  // z and w of 16_16 read x and y.
+  fetch.format = TextureFormat::k_16_16;
+  fetch.swizzle = 0b000'001'010'011;
+  CHECK(rex::gpu::GetTextureLayerBorderColor(fetch, 0) ==
+        std::array<f32, 4>{kVideo16, kVideo128, kVideo16, kVideo128});
+}
+
+REX_TEST_CASE("Layer border colors follow the host channels of a shader swizzle", "[gpu]") {
+  // Results x and y read host channels z and x, z and w the constants 0 and 1.
+  constexpr u32 kHostSwizzle = 0b101'100'000'010;
+  CHECK(rex::gpu::GetTextureLayerBorderHostChannels({0.25f, 0.5f, 0.0f, 1.0f}, kHostSwizzle) ==
+        std::array<f32, 4>{0.5f, 0.0f, 0.25f, 0.0f});
+}
+
+REX_TEST_CASE("Only the halfway and border clamp modes can take a layer border", "[gpu]") {
+  for (u32 mode = 0; mode < 8; ++mode) {
+    CHECK(rex::gpu::CanTextureLayerTakeBorder(static_cast<rex::xenos::ClampMode>(mode)) ==
+          (mode >= 4));
+  }
 }

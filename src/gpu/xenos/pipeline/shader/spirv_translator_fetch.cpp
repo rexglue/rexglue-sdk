@@ -26,7 +26,6 @@
 #include "xenos/shader/texture_coordinate_code.h"
 #include "xenos/shader/texture_fetch_field.h"
 #include "xenos/shader/vertex_fetch_code.h"
-#include "gpu/xenos/texture_border_color.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
 #include "gpu/xenos/texture_resolution_scale.h"
 #include <rex/bit.h>
@@ -1889,66 +1888,34 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                                            addressed);
             };
             spv::Id layer_0_coordinate = address_layer(layer_0);
-            spv::Id layer_fetch_constant_word_5 = load_fetch_constant_word(5);
-            spv::Id layer_border_color_index = builder_->createTriOp(
-                spv::Op::OpBitFieldUExtract, type_uint, layer_fetch_constant_word_5,
-                builder_->makeUintConstant(fetch::kTextureBorderFields[0].offset),
-                builder_->makeUintConstant(fetch::kTextureBorderFields[0].width));
-            // ForceBCWToMax makes W white.
-            spv::Id layer_border_w_is_max = builder_->createBinOp(
-                spv::Op::OpINotEqual, type_bool,
-                builder_->createBinOp(spv::Op::OpBitwiseAnd, type_uint, layer_fetch_constant_word_5,
-                                      builder_->makeUintConstant(
-                                          UINT32_C(1) << fetch::kTextureBorderFields[1].offset)),
-                const_uint_0_);
-            spv::Id layer_border_is_white =
-                builder_->createBinOp(spv::Op::OpIEqual, type_bool, layer_border_color_index,
-                                      builder_->makeUintConstant(1));
-            spv::Id layer_border_is_ycbcr_0 =
-                builder_->createBinOp(spv::Op::OpIEqual, type_bool, layer_border_color_index,
-                                      builder_->makeUintConstant(2));
-            spv::Id layer_border_is_ycbcr_1 =
-                builder_->createBinOp(spv::Op::OpIEqual, type_bool, layer_border_color_index,
-                                      builder_->makeUintConstant(3));
-            spv::Id const_float_one = builder_->makeFloatConstant(1.0f);
-            spv::Id const_float_zero = builder_->makeFloatConstant(0.0f);
-            const std::array<f32, 4> ycbcr_0 =
-                GetTextureBorderColor(xenos::BorderColor::k_ACBYCR_Black, false);
-            const std::array<f32, 4> ycbcr_1 =
-                GetTextureBorderColor(xenos::BorderColor::k_ACBCRY_Black, false);
-            id_vector_temp_.clear();
-            for (u32 i = 0; i < 3; ++i) {
-              id_vector_temp_.push_back(builder_->createTriOp(
-                  spv::Op::OpSelect, type_float, layer_border_is_white, const_float_one,
-                  builder_->createTriOp(
-                      spv::Op::OpSelect, type_float, layer_border_is_ycbcr_0,
-                      builder_->makeFloatConstant(ycbcr_0[i]),
-                      builder_->createTriOp(spv::Op::OpSelect, type_float, layer_border_is_ycbcr_1,
-                                            builder_->makeFloatConstant(ycbcr_1[i]),
-                                            const_float_zero))));
-            }
-            id_vector_temp_.push_back(builder_->createTriOp(
-                spv::Op::OpSelect, type_float,
-                builder_->createBinOp(spv::Op::OpLogicalOr, type_bool, layer_border_is_white,
-                                      layer_border_w_is_max),
-                const_float_one, const_float_zero));
-            spv::Id layer_border_color =
-                builder_->createCompositeConstruct(type_float4, id_vector_temp_);
-            auto apply_layer_border = [&](spv::Id layer_index, spv::Id sample_result) {
+            // Replaces both samples of a layer outside the texture in a border clamp mode.
+            auto apply_layer_border = [&](spv::Id layer_index, spv::Id& sample_unsigned,
+                                          spv::Id& sample_signed) {
+              SPIRVBuilder::IfBuilder if_uses_border(
+                  layer_clamp_z_uses_border, spv::SelectionControlMask::DontFlatten, *builder_);
               spv::Id layer_is_outside =
                   builder_->createBinOp(spv::Op::OpLogicalOr, type_bool,
                                         builder_->createBinOp(spv::Op::OpFOrdLessThan, type_bool,
-                                                              layer_index, const_float_zero),
+                                                              layer_index, const_float_0),
                                         builder_->createBinOp(spv::Op::OpFOrdGreaterThanEqual,
                                                               type_bool, layer_index, layer_count));
-              return builder_->createTriOp(
-                  spv::Op::OpSelect, type_float4,
-                  builder_->smearScalar(
-                      spv::NoPrecision,
-                      builder_->createBinOp(spv::Op::OpLogicalAnd, type_bool,
-                                            layer_clamp_z_uses_border, layer_is_outside),
-                      type_bool4),
-                  layer_border_color, sample_result);
+              SPIRVBuilder::IfBuilder if_outside(layer_is_outside,
+                                                 spv::SelectionControlMask::DontFlatten, *builder_);
+              id_vector_temp_.clear();
+              id_vector_temp_.push_back(
+                  builder_->makeIntConstant(kSystemConstantTextureLayerBorderColors));
+              id_vector_temp_.push_back(
+                  builder_->makeIntConstant(static_cast<int>(fetch_constant_index)));
+              spv::Id border_color = builder_->createLoad(
+                  builder_->CreateAccessChain(spv::StorageClass::Uniform, uniform_system_constants_,
+                                              id_vector_temp_),
+                  spv::NoPrecision);
+              if_outside.MakeEndIf();
+              spv::Id border_or_unsigned = if_outside.CreateMergePhi(border_color, sample_unsigned);
+              spv::Id border_or_signed = if_outside.CreateMergePhi(border_color, sample_signed);
+              if_uses_border.MakeEndIf();
+              sample_unsigned = if_uses_border.CreateMergePhi(border_or_unsigned, sample_unsigned);
+              sample_signed = if_uses_border.CreateMergePhi(border_or_signed, sample_signed);
             };
             id_vector_temp_.clear();
             id_vector_temp_.push_back(coordinates[0]);
@@ -1959,10 +1926,8 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
             SampleTexture(texture_parameters, image_operands_mask, image_2d_array_unsigned,
                           image_2d_array_signed, sampler, is_any_unsigned, is_any_signed,
                           sample_result_unsigned_stacked, sample_result_signed_stacked);
-            sample_result_unsigned_stacked =
-                apply_layer_border(layer_0_coordinate, sample_result_unsigned_stacked);
-            sample_result_signed_stacked =
-                apply_layer_border(layer_0_coordinate, sample_result_signed_stacked);
+            apply_layer_border(layer_0_coordinate, sample_result_unsigned_stacked,
+                               sample_result_signed_stacked);
             if (!vol_filter_always_point) {
               spv::Block& block_z_head = *builder_->getBuildPoint();
               spv::Block& block_z_linear =
@@ -1992,11 +1957,13 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                             image_2d_array_signed, sampler, is_any_unsigned, is_any_signed,
                             sample_result_unsigned_stacked_filtered,
                             sample_result_signed_stacked_filtered);
+              apply_layer_border(layer_1_coordinate, sample_result_unsigned_stacked_filtered,
+                                 sample_result_signed_stacked_filtered);
               for (u32 i = 0; i < 2; ++i) {
                 spv::Id& filtered_ref = i ? sample_result_signed_stacked_filtered
                                           : sample_result_unsigned_stacked_filtered;
                 spv::Id first = i ? sample_result_signed_stacked : sample_result_unsigned_stacked;
-                spv::Id second = apply_layer_border(layer_1_coordinate, filtered_ref);
+                spv::Id second = filtered_ref;
                 filtered_ref = builder_->CreateNoContractionBinOp(
                     spv::Op::OpFAdd, type_float4, first,
                     builder_->CreateNoContractionBinOp(
