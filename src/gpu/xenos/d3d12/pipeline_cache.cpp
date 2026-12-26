@@ -1550,26 +1550,6 @@ bool PipelineCache::GetCurrentStateDescription(
         /* 15 */ PipelineBlendFactor::kInvAlphaFactor,
         /* 16 */ PipelineBlendFactor::kSrcAlphaSat,
     };
-    // Like kBlendFactorMap, with color modes changed to alpha modes.
-    static const PipelineBlendFactor kBlendFactorAlphaMap[32] = {
-        /*  0 */ PipelineBlendFactor::kZero,
-        /*  1 */ PipelineBlendFactor::kOne,
-        /*  2 */ PipelineBlendFactor::kZero,
-        /*  3 */ PipelineBlendFactor::kZero,
-        /*  4 */ PipelineBlendFactor::kSrcAlpha,
-        /*  5 */ PipelineBlendFactor::kInvSrcAlpha,
-        /*  6 */ PipelineBlendFactor::kSrcAlpha,
-        /*  7 */ PipelineBlendFactor::kInvSrcAlpha,
-        /*  8 */ PipelineBlendFactor::kDestAlpha,
-        /*  9 */ PipelineBlendFactor::kInvDestAlpha,
-        /* 10 */ PipelineBlendFactor::kDestAlpha,
-        /* 11 */ PipelineBlendFactor::kInvDestAlpha,
-        /* 12 */ PipelineBlendFactor::kBlendFactor,
-        /* 13 */ PipelineBlendFactor::kInvBlendFactor,
-        /* 14 */ PipelineBlendFactor::kBlendFactor,
-        /* 15 */ PipelineBlendFactor::kInvBlendFactor,
-        /* 16 */ PipelineBlendFactor::kSrcAlphaSat,
-    };
     for (u32 i = 0; i < 4; ++i) {
       if (!(bound_depth_and_color_render_target_bits & (static_cast<u32>(1) << (1 + i)))) {
         continue;
@@ -1585,8 +1565,10 @@ bool PipelineCache::GetCurrentStateDescription(
         rt.src_blend = kBlendFactorMap[static_cast<u32>(blendcontrol.color_srcblend)];
         rt.dest_blend = kBlendFactorMap[static_cast<u32>(blendcontrol.color_destblend)];
         rt.blend_op = blendcontrol.color_comb_fcn;
-        rt.src_blend_alpha = kBlendFactorAlphaMap[static_cast<u32>(blendcontrol.alpha_srcblend)];
-        rt.dest_blend_alpha = kBlendFactorAlphaMap[static_cast<u32>(blendcontrol.alpha_destblend)];
+        rt.src_blend_alpha = kBlendFactorMap[static_cast<u32>(
+            draw_state::GetAlphaSlotFactor(blendcontrol.alpha_srcblend))];
+        rt.dest_blend_alpha = kBlendFactorMap[static_cast<u32>(
+            draw_state::GetAlphaSlotFactor(blendcontrol.alpha_destblend))];
         rt.blend_op_alpha = blendcontrol.alpha_comb_fcn;
       } else {
         rt.src_blend = PipelineBlendFactor::kOne;

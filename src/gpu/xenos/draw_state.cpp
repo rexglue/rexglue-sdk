@@ -606,18 +606,6 @@ bool IsSourceAlphaPair(xenos::BlendFactor source, xenos::BlendFactor dest) {
          (source == kOne && dest == kOneMinusSrcAlpha);
 }
 
-/** In the alpha slot, the color factors read the alpha. */
-xenos::BlendFactor GetAlphaSlotFactor(xenos::BlendFactor factor) {
-  switch (factor) {
-    case xenos::BlendFactor::kSrcColor:
-      return xenos::BlendFactor::kSrcAlpha;
-    case xenos::BlendFactor::kOneMinusSrcColor:
-      return xenos::BlendFactor::kOneMinusSrcAlpha;
-    default:
-      return factor;
-  }
-}
-
 Alpha2BitTarget GetAlpha2BitTarget(const xenos::RegisterFile& regs, u32 rt_index,
                                    u32 rt_write_mask) {
   using enum xenos::BlendFactor;

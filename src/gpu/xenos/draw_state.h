@@ -576,6 +576,29 @@ constexpr bool IsBlendMinMax(xenos::BlendOp op) {
 }
 
 /**
+ * Returns the factor as the alpha slot reads it. The color factors read the alpha, and the constant
+ * alpha is the constant color. Undefined values are returned unchanged.
+ */
+constexpr xenos::BlendFactor GetAlphaSlotFactor(xenos::BlendFactor factor) {
+  switch (factor) {
+    case xenos::BlendFactor::kSrcColor:
+      return xenos::BlendFactor::kSrcAlpha;
+    case xenos::BlendFactor::kOneMinusSrcColor:
+      return xenos::BlendFactor::kOneMinusSrcAlpha;
+    case xenos::BlendFactor::kDstColor:
+      return xenos::BlendFactor::kDstAlpha;
+    case xenos::BlendFactor::kOneMinusDstColor:
+      return xenos::BlendFactor::kOneMinusDstAlpha;
+    case xenos::BlendFactor::kConstantAlpha:
+      return xenos::BlendFactor::kConstantColor;
+    case xenos::BlendFactor::kOneMinusConstantAlpha:
+      return xenos::BlendFactor::kOneMinusConstantColor;
+    default:
+      return factor;
+  }
+}
+
+/**
  * Returns whether RT0's blend should take its source factors from a second pixel shader output
  * (dual-source blending). Host render targets store 16-bit fixed colors divided by 32 (the -32 to
  * 32 range in a -1 to 1 one), which also divides the source the blend factors read. Only RT0 may

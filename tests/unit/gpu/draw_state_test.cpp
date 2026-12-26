@@ -1836,3 +1836,27 @@ REX_TEST_CASE("The stencil reference and masks of each face follow the culling",
     CHECK(with.back.value == back);
   }
 }
+
+REX_TEST_CASE("The alpha slot reads color factors as alpha factors", "[gpu][draw_state]") {
+  using rex::gpu::draw_state::GetAlphaSlotFactor;
+  using rex::xenos::BlendFactor;
+  for (rex::u32 i = 0; i < 32; ++i) {
+    CAPTURE(i);
+    const auto factor = static_cast<BlendFactor>(i);
+    BlendFactor expected = factor;
+    if (factor == BlendFactor::kSrcColor) {
+      expected = BlendFactor::kSrcAlpha;
+    } else if (factor == BlendFactor::kOneMinusSrcColor) {
+      expected = BlendFactor::kOneMinusSrcAlpha;
+    } else if (factor == BlendFactor::kDstColor) {
+      expected = BlendFactor::kDstAlpha;
+    } else if (factor == BlendFactor::kOneMinusDstColor) {
+      expected = BlendFactor::kOneMinusDstAlpha;
+    } else if (factor == BlendFactor::kConstantAlpha) {
+      expected = BlendFactor::kConstantColor;
+    } else if (factor == BlendFactor::kOneMinusConstantAlpha) {
+      expected = BlendFactor::kOneMinusConstantColor;
+    }
+    CHECK(GetAlphaSlotFactor(factor) == expected);
+  }
+}
