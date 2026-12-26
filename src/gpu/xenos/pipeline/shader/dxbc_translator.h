@@ -79,7 +79,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
      * Layout version in 0xYYYYMMDD form, added to PipelineDescription::kVersion for the pipeline
      * storage version. Only ever increase it, on incompatible layout changes.
      */
-    static constexpr u32 kVersion = 0x20261225;
+    static constexpr u32 kVersion = 0x20261226;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
     enum class DepthStencilMode : u32 {
