@@ -23,6 +23,9 @@ using rex::u32;
 constexpr u32 kBlr = 0x4E800020;
 constexpr u32 kMftbR3 = 0x7C6C42E6;
 constexpr u32 kMftbuR3 = 0x7C6D42E6;
+constexpr u32 kMtfsfField0 = 0xFD000D8E;
+constexpr u32 kMtfsfField7 = 0xFC020D8E;
+constexpr u32 kMtfsfAllFields = 0xFDFE0D8E;
 
 std::string Generate(const std::vector<u32>& words) {
   const rex::test::PDataEntry pdata[] = {
@@ -53,4 +56,10 @@ REX_TEST_CASE("mftb reads the whole time base", "[codegen][system]") {
 REX_TEST_CASE("mftbu reads the upper half of the time base", "[codegen][system]") {
   const auto tree = Generate({kMftbuR3, kBlr});
   CHECK(Has(tree, ".u64 = REX_QUERY_TIMEBASE() >> 32;"));
+}
+
+REX_TEST_CASE("mtfsf maps the field mask to the FPSCR fields in order", "[codegen][system]") {
+  CHECK(Has(Generate({kMtfsfField0, kBlr}), "& 0x0FFFFFFF) | (ctx.f1.u32 & 0xF0000000));"));
+  CHECK(Has(Generate({kMtfsfField7, kBlr}), "& 0xFFFFFFF0) | (ctx.f1.u32 & 0x0000000F));"));
+  CHECK(Has(Generate({kMtfsfAllFields, kBlr}), "ctx.fpscr.StoreToHost(ctx.f1.u32);"));
 }
