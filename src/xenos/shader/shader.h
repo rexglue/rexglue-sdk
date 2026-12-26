@@ -456,6 +456,13 @@ struct ParsedTextureFetchInstruction {
              attributes.vol_min_filter == xenos::TextureFilter::kLinear));
   }
 
+  /** Whether the instruction samples a cube map with a texel offset on X or Y. */
+  bool HasFaceOffset() const {
+    return opcode == xenos::ucode::FetchOpcode::kTextureFetch &&
+           dimension == xenos::FetchOpDimension::kCube &&
+           (attributes.offset_x != 0.0f || attributes.offset_y != 0.0f);
+  }
+
   /** The filter that getWeights takes for an axis, 0 to 2 for X to Z. */
   xenos::TextureFilter GetWeightFilter(u32 axis) const {
     return axis == 2 ? attributes.vol_mag_filter : attributes.mag_filter;

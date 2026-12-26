@@ -2728,7 +2728,30 @@ constexpr u32 OffsetZ(u32 halves) {
   return halves << 26;
 }
 
+/** The count of the sums with a value limited to 0 to 1. */
+size_t CountSumsOfLimited(const std::vector<u32>& words) {
+  const SPIRVValueGraph graph(words);
+  const std::set<u32> limited = graph.Results(spv::Op::OpExtInst, [&](const u32* op) {
+    return op[4] == GLSLstd450NClamp && graph.ConstantBits(op[6]) == std::bit_cast<u32>(0.0f) &&
+           graph.ConstantBits(op[7]) == std::bit_cast<u32>(1.0f);
+  });
+  return graph
+      .Results(spv::Op::OpFAdd,
+               [&](const u32* op) { return limited.contains(op[3]) || limited.contains(op[4]); })
+      .size();
+}
+
 }  // namespace
+
+REX_TEST_CASE("Cube fetches add a texel offset to the coordinate limited to the face", "[gpu]") {
+  constexpr u32 kOffsetX = u32{4} << 16;
+  constexpr u32 kUnnormalized = u32{1} << 25;
+  for (const u32 word_0 : {u32{0}, kUnnormalized}) {
+    CAPTURE(word_0);
+    CHECK(CountSumsOfLimited(TranslateCubeFetch(kOffsetX, word_0)) ==
+          CountSumsOfLimited(TranslateCubeFetch(0, word_0)) + 2);
+  }
+}
 
 REX_TEST_CASE("Cube fetches ignore the z offset", "[gpu]") {
   CHECK(TranslateCubeFetch(OffsetZ(3)) == TranslateCubeFetch());

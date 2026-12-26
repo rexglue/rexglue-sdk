@@ -1481,6 +1481,130 @@ REX_TEST_CASE(
   }
 }
 
+REX_TEST_CASE(
+    "DXBC cube map fetches limit the coordinate to the face before the offset (T-CUBEOFFSET)",
+    "[gpu]") {
+  REQUIRE_WARP(device);
+  const rex::test::ConsoleRecords texels = rex::test::ReadConsoleRecords("T-CUBEOFFSET.texels.txt");
+  REQUIRE(texels.columns == "word");
+  const rex::test::ConsoleRecords records = rex::test::ReadConsoleRecords("T-CUBEOFFSET.txt");
+  REQUIRE(records.columns == "linear,mode_x,mode_y,offset_x,offset_y,lod,s,t,face,x,y,z,w");
+  constexpr u32 kSize = 4;
+  WARPTexture texture;
+  texture.width = kSize;
+  texture.height = kSize;
+  texture.depth_or_array_size = 6;
+  texture.slice_texel = [&texels](u32, u32 x, u32 y, u32 face) {
+    const u32 word = texels.words[(size_t{face} * kSize + y) * kSize + x];
+    Float4 texel;
+    for (u32 i = 0; i < 4; ++i) {
+      texel[i] = static_cast<f32>((word >> (8 * i)) & 0xFF) / 255.0f;
+    }
+    return texel;
+  };
+  // The point records of level 0, by the offsets and the clamp modes. The translator takes an
+  // offset in texels of level 0, the console in texels of the level that is read.
+  std::map<std::array<u32, 4>, std::vector<size_t>> groups;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    if (record[0] == 0 && record[5] == 0) {
+      groups[{record[3], record[4], record[1], record[2]}].push_back(i);
+    }
+  }
+  for (const auto& [key, indices] : groups) {
+    const auto [offset_x, offset_y, mode_x, mode_y] = key;
+    texture.address_u = kClampAddressModes[mode_x];
+    texture.address_v = kClampAddressModes[mode_y];
+    std::vector<WARPDraw> draws;
+    for (const size_t index : indices) {
+      const std::span<const u32> record = records.GetRecord(index);
+      WARPDraw draw;
+      draw.fetch = MakeFetch(kSize, kSize);
+      draw.fetch.dimension = DataDimension::kCube;
+      draw.fetch.clamp_x = static_cast<ClampMode>(mode_x);
+      draw.fetch.clamp_y = static_cast<ClampMode>(mode_y);
+      draw.constants[0] = {std::bit_cast<f32>(record[6]), std::bit_cast<f32>(record[7]),
+                           std::bit_cast<f32>(record[8]), 0.0f};
+      draws.push_back(draw);
+    }
+    FetchOptions fetch;
+    fetch.dimension = FetchOpDimension::kCube;
+    fetch.use_computed_lod = false;
+    fetch.axis_offsets = {static_cast<i32>(offset_x), static_cast<i32>(offset_y), 0};
+    const auto results =
+        Draw(device,
+             corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
+             draws, 1, 1, &texture);
+    for (size_t i = 0; i < draws.size(); ++i) {
+      const std::span<const u32> record = records.GetRecord(indices[i]);
+      CAPTURE(static_cast<i32>(offset_x), static_cast<i32>(offset_y), mode_x, mode_y, indices[i],
+              results[i][0]);
+      // A point fetch reads one texel code. The console holds it in fewer bits than a float.
+      for (u32 j = 0; j < 4; ++j) {
+        CHECK(std::abs(results[i][0][j] - std::bit_cast<f32>(record[9 + j])) < 1.0f / 4096.0f);
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("DXBC cube map offsets start inside the face of scaled and unnormalized fetches",
+              "[gpu]") {
+  REQUIRE_WARP(device);
+  constexpr u32 kSize = 8;
+  constexpr u32 kScale = 3;
+  struct Case {
+    bool unnormalized;
+    bool resolution_scaled;
+    ClampMode mode;
+    f32 coordinate;
+    /** The offset in halves of a texel. */
+    i32 offset;
+    u32 texel;
+  };
+  constexpr Case kCases[] = {
+      {false, false, ClampMode::kClampToEdge, 2.5f, -4, 6},
+      {false, false, ClampMode::kClampToEdge, 0.25f, 4, 2},
+      // An unnormalized coordinate that counts texels is limited after the offset.
+      {true, false, ClampMode::kClampToEdge, 17.0f, -4, 7},
+      // Under repeat it is a normalized coordinate.
+      {true, false, ClampMode::kRepeat, 2.5f, -4, 6},
+      // The offset is in texels of the guest, one host texel here.
+      {false, true, ClampMode::kClampToEdge, 2.5f, -4, kSize * kScale - 2},
+  };
+  for (const Case& c : kCases) {
+    const u32 scale = c.resolution_scaled ? kScale : 1;
+    WARPTexture texture;
+    texture.width = kSize * scale;
+    texture.height = kSize * scale;
+    texture.depth_or_array_size = 6;
+    texture.resolution_scaled = c.resolution_scaled;
+    texture.slice_texel = [](u32, u32 x, u32, u32) {
+      return Float4{static_cast<f32>(x), 0.0f, 0.0f, 1.0f};
+    };
+    WARPDraw draw;
+    draw.fetch = MakeFetch(kSize, kSize);
+    draw.fetch.dimension = DataDimension::kCube;
+    draw.fetch.clamp_x = c.mode;
+    draw.fetch.clamp_y = c.mode;
+    draw.constants[0] = {c.coordinate,
+                         c.unnormalized && c.mode != ClampMode::kRepeat ? 12.0f : 1.5f, 0.0f, 0.0f};
+    FetchOptions fetch;
+    fetch.dimension = FetchOpDimension::kCube;
+    fetch.use_computed_lod = false;
+    fetch.unnormalized = c.unnormalized;
+    fetch.axis_offsets = {c.offset, 0, 0};
+    Options options;
+    options.scale = c.resolution_scaled ? kScale : 1;
+    const auto results =
+        Draw(device,
+             corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
+             {draw}, 1, 1, &texture, options);
+    CAPTURE(c.unnormalized, c.resolution_scaled, std::to_underlying(c.mode), c.coordinate,
+            c.offset);
+    CHECK(results[0][0][0] == static_cast<f32>(c.texel));
+  }
+}
+
 REX_TEST_CASE("DXBC unnormalized coordinates are in texels with the clamp modes of the console",
               "[gpu]") {
   REQUIRE_WARP(device);

@@ -1160,6 +1160,17 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     spv::Id t;
     spv::Id direction;
   };
+  /**
+   * Returns the coordinate of one axis of a cube fetch with HasFaceOffset, 0 to 1 on the face.
+   *
+   * @param face_coordinate The coordinate from 1 to 2 without the offset.
+   * @param offset The offset over the size.
+   * @param offset_coordinate The coordinate from 0 to 1 with the offset.
+   * @param counts_texels Whether the axis counts texels, or spv::NoResult for a normalized fetch.
+   */
+  spv::Id GetOffsetFaceCoordinate(spv::Id face_coordinate, spv::Id offset,
+                                  spv::Id offset_coordinate, spv::Id counts_texels,
+                                  bool coordinate_snap);
   /** Returns the face from its coordinates from 0 to 1 and its index as floats. */
   CubeFace GetCubeFace(const spv::Id (&coordinates)[3]);
   /**
