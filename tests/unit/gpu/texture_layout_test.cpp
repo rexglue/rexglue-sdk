@@ -111,8 +111,9 @@ REX_TEST_CASE("The tail of a packed level 0 has the pitch and layer stride of th
   // A 64 texel pitch, wider than the 32 texel pitch of a 16 texel wide mip.
   for (bool tiled : {true, false}) {
     CAPTURE(tiled);
-    const rex::xenos::GuestTextureLayout layout = rex::xenos::GetGuestTextureLayout(
-        DataDimension::k2DOrStacked, 2, 16, 72, 2, tiled, TextureFormat::k_8_8_8_8, true, true, 4);
+    const rex::xenos::GuestTextureLayout layout =
+        rex::xenos::GetGuestTextureLayout(DataDimension::k2DOrStacked, 2, 16, 72, 2, true, tiled,
+                                          TextureFormat::k_8_8_8_8, true, true, 4);
     REQUIRE(layout.packed_level == 0);
     CHECK(layout.base.row_pitch_bytes == 64 * 4);
     CHECK(layout.mips[0].row_pitch_bytes == layout.base.row_pitch_bytes);
@@ -122,8 +123,9 @@ REX_TEST_CASE("The tail of a packed level 0 has the pitch and layer stride of th
     CHECK(layout.mips[0].array_layer_stride_bytes == layout.base.array_layer_stride_bytes);
   }
   // A fetch from level 1 up reads the tail at the base address with the same strides.
-  const rex::xenos::GuestTextureLayout no_base = rex::xenos::GetGuestTextureLayout(
-      DataDimension::k2DOrStacked, 2, 16, 72, 2, true, TextureFormat::k_8_8_8_8, true, false, 4);
+  const rex::xenos::GuestTextureLayout no_base =
+      rex::xenos::GetGuestTextureLayout(DataDimension::k2DOrStacked, 2, 16, 72, 2, true, true,
+                                        TextureFormat::k_8_8_8_8, true, false, 4);
   CHECK(no_base.mips[0].row_pitch_bytes == 64 * 4);
   CHECK(no_base.mips[0].z_layer_stride_block_rows == 96);
 }
@@ -143,10 +145,10 @@ REX_TEST_CASE("Mips of a texture without a packed level 0 stay at the mip addres
 namespace {
 
 std::array<rex::u32, 3> GetMipOffsets(rex::xenos::DataDimension dimension,
-                                      rex::u32 depth_or_array_size) {
+                                      rex::u32 depth_or_array_size, bool is_stacked = false) {
   const rex::xenos::GuestTextureLayout layout =
-      rex::xenos::GetGuestTextureLayout(dimension, 4, 128, 128, depth_or_array_size, true,
-                                        rex::xenos::TextureFormat::k_8_8_8_8, false, true, 3);
+      rex::xenos::GetGuestTextureLayout(dimension, 4, 128, 128, depth_or_array_size, is_stacked,
+                                        true, rex::xenos::TextureFormat::k_8_8_8_8, false, true, 3);
   return {layout.mip_offsets_bytes[1], layout.mip_offsets_bytes[2], layout.mip_offsets_bytes[3]};
 }
 
@@ -154,9 +156,10 @@ std::array<rex::u32, 3> GetMipOffsets(rex::xenos::DataDimension dimension,
 
 REX_TEST_CASE("A stored mip level of a stack holds a multiple of four layers", "[gpu][texture]") {
   using rex::xenos::DataDimension;
-  CHECK(GetMipOffsets(DataDimension::k2DOrStacked, 7) ==
+  CHECK(GetMipOffsets(DataDimension::k2DOrStacked, 7, true) ==
         std::array<rex::u32, 3>{0, 131072, 163840});
-  CHECK(GetMipOffsets(DataDimension::k2DOrStacked, 4) == std::array<rex::u32, 3>{0, 65536, 81920});
+  CHECK(GetMipOffsets(DataDimension::k2DOrStacked, 4, true) ==
+        std::array<rex::u32, 3>{0, 65536, 81920});
 }
 
 REX_TEST_CASE("A stored mip level of a 3D texture holds a multiple of four slices of its own depth",
@@ -171,6 +174,30 @@ REX_TEST_CASE("A stored mip level of a 2D texture or a cube map holds its layers
   using rex::xenos::DataDimension;
   CHECK(GetMipOffsets(DataDimension::k2DOrStacked, 1) == std::array<rex::u32, 3>{0, 16384, 20480});
   CHECK(GetMipOffsets(DataDimension::kCube, 6) == std::array<rex::u32, 3>{0, 98304, 122880});
+}
+
+REX_TEST_CASE("A stacked texture of one layer holds four layers in a mip level", "[gpu][texture]") {
+  using rex::xenos::DataDimension;
+  using Offsets = std::array<rex::u32, 2>;
+  struct Case {
+    rex::u32 size, max_level;
+    bool tiled, packed;
+    Offsets stack, plain;
+  };
+  for (const Case& c : {Case{32, 5, true, false, {0, 16384}, {0, 4096}},
+                        Case{32, 5, false, false, {0, 32768}, {0, 8192}},
+                        Case{64, 6, true, true, {0, 16384}, {0, 4096}},
+                        Case{64, 6, false, true, {0, 32768}, {0, 8192}}}) {
+    CAPTURE(c.size, c.tiled);
+    for (bool stacked : {true, false}) {
+      CAPTURE(stacked);
+      const rex::xenos::GuestTextureLayout layout = rex::xenos::GetGuestTextureLayout(
+          DataDimension::k2DOrStacked, c.size / 32, c.size, c.size, 1, stacked, c.tiled,
+          rex::xenos::TextureFormat::k_8_8_8_8, c.packed, true, c.max_level);
+      CHECK(Offsets{layout.mip_offsets_bytes[1], layout.mip_offsets_bytes[2]} ==
+            (stacked ? c.stack : c.plain));
+    }
+  }
 }
 
 REX_TEST_CASE("The tail levels of a 2x1 texture go along X", "[gpu]") {
@@ -233,7 +260,7 @@ REX_TEST_CASE("The levels of a packed tail up to 1x1 are along X or Y", "[gpu][t
 REX_TEST_CASE("The extent of the packed tail of a volume reaches the levels past 1x1",
               "[gpu][texture]") {
   const rex::xenos::GuestTextureLayout layout =
-      rex::xenos::GetGuestTextureLayout(rex::xenos::DataDimension::k3D, 1, 4, 4, 65, true,
+      rex::xenos::GetGuestTextureLayout(rex::xenos::DataDimension::k3D, 1, 4, 4, 65, false, true,
                                         rex::xenos::TextureFormat::k_8_8_8_8, true, true, 6);
   REQUIRE(layout.packed_level == 0);
   CHECK(layout.base.z_extent == 65);

@@ -1285,6 +1285,7 @@ void TextureCache::GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fet
   key_out.width_minus_1 = width_minus_1;
   key_out.height_minus_1 = height_minus_1;
   key_out.depth_or_array_size_minus_1 = depth_or_array_size_minus_1;
+  key_out.stacked = fetch.dimension == xenos::DataDimension::k2DOrStacked && fetch.stacked;
   key_out.pitch = fetch.pitch;
   key_out.mip_max_level = mip_max_level;
   key_out.tiled = fetch.tiled;

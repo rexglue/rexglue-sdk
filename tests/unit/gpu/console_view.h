@@ -48,8 +48,8 @@ struct ConsoleTexture {
 
   rex::xenos::GuestTextureLayout GetLayout() const {
     return rex::xenos::GetGuestTextureLayout(rex::xenos::DataDimension::k2DOrStacked, pitch / 32,
-                                             width, height, 1, is_tiled, format, has_packed_levels,
-                                             true, highest_level);
+                                             width, height, 1, false, is_tiled, format,
+                                             has_packed_levels, true, highest_level);
   }
 };
 

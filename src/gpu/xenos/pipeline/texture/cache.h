@@ -187,7 +187,9 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     u32 is_valid : 1;
     /** Components converted from gamma to linear when loading. */
     u32 linear_components : 4;
-    u32 padding : 26;
+    /** A stacked texture, which can have one layer. */
+    u32 stacked : 1;
+    u32 padding : 25;
 
     TextureKey() { Invalidate(); }
     void Invalidate() {
@@ -205,8 +207,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
     xenos::GuestTextureLayout GetGuestLayout() const {
       return xenos::GetGuestTextureLayout(dimension, pitch, GetWidth(), GetHeight(),
-                                          GetDepthOrArraySize(), tiled, format, packed_mips,
-                                          base_page != 0, mip_max_level);
+                                          GetDepthOrArraySize(), stacked, tiled, format,
+                                          packed_mips, base_page != 0, mip_max_level);
     }
 
     static const char* GetLogDimensionName(xenos::DataDimension dimension);

@@ -163,7 +163,8 @@ bool GetPackedMipOffset(u32 width, u32 height, u32 depth, xenos::TextureFormat f
 
 GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
                                          u32 base_pitch_texels_div_32, u32 width_texels,
-                                         u32 height_texels, u32 depth_or_array_size, bool is_tiled,
+                                         u32 height_texels, u32 depth_or_array_size,
+                                         bool is_stacked, bool is_tiled,
                                          xenos::TextureFormat format, bool has_packed_levels,
                                          bool has_base, u32 max_level) {
   GuestTextureLayout layout;
@@ -349,7 +350,7 @@ GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
       layout.mips_total_extent_bytes = std::max(
           layout.mips_total_extent_bytes, mip_offset_bytes + level_layout.level_data_extent_bytes);
       u32 stored_layers = layout.array_size;
-      if (dimension == xenos::DataDimension::k2DOrStacked && layout.array_size > 1) {
+      if (dimension == xenos::DataDimension::k2DOrStacked && is_stacked) {
         stored_layers = rex::RoundUpPow2(layout.array_size, xenos::kTextureTileDepth);
       }
       mip_offset_bytes += level_layout.array_layer_stride_bytes * stored_layers;
