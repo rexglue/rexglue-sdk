@@ -107,8 +107,9 @@ inline constexpr u32 kHLSLTranslatorRevision = 28;
  * - For the texture classes of a layout, the macro `REX_TEXTURE_CLASSES` and the function
  *   `rexFetchAnyClass`, which gives the bits of `tfetch2DExact`. A header without the macro gets
  * the calls of a layout without classes.
- * - The functions `rexMul`, `rexMulK`, `rexMax`, `rexMin`, `rexRcp`, `rexRcpf`, `rexRsq`,
- *   `rexRsqf`, `rexLog`, `rexExp` and `rexAddress`, and `rexAddBits`,
+ * - The functions `rexMul`, `rexMulK`, `rexMax`, `rexMin`, `rexRcp`, `rexRcpc`, `rexRcpf`,
+ *   `rexRsq`, `rexRsqc`, `rexRsqf`, `rexLog`, `rexLogc`, `rexExp` and `rexAddress`, and
+ *   `rexAddBits`,
  *   `rexMulBits`, `rexMadBits`, `rexFrcBits`, `rexDot2Bits`, `rexDot3Bits`, `rexDot4Bits`,
  *   `rexFloat16DecodeBits`, `rexFlushBits`, `rexSaturateBits`, `rexRcpBits`, `rexRsqBits`,
  *   `rexSqrtBits`, `rexLogBits`, `rexExpBits`, `rexLimitInfinityBits`,

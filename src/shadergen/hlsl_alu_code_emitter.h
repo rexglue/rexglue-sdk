@@ -293,8 +293,9 @@ class HLSLShaderTranslator::ALUCodeEmitter {
  * - `rexFrcBits` takes and returns float bits, as `uint` or for each component of a `uint4`.
  * - `rexDot2Bits`, `rexDot3Bits` and `rexDot4Bits` take the bits of two vectors, `rexDot2Bits` an
  * addend too, and return the bits of the sum.
- * - `rexRcp`, `rexRsq`, `rexLog` and `rexExp` return the host result of the operation, limited to
- *   the finite floats. `rexRcpf` and `rexRsqf` return 0 for an infinite result.
+ * - `rexRcp`, `rexRsq`, `rexLog` and `rexExp` return the host result of the operation. `rexRcpc`
+ *   and `rexRsqc` limit it to the finite floats, `rexLogc` gives the lowest finite float for
+ *   negative infinity, and `rexRcpf` and `rexRsqf` return 0 for an infinite result.
  * - `rexRcpBits`, `rexRsqBits`, `rexSqrtBits`, `rexLogBits` and `rexExpBits` take the float bits
  *   of the operand and of the host result, and return the bits of the console result by the steps
  *   of alu_estimate_code.h.
@@ -414,6 +415,10 @@ inline std::string RenderALUFunctions() {
       "}\n"
       "\nfloat rexRcp(float a)\n"
       "{\n"
+      "\treturn 1.0 / a;\n"
+      "}\n"
+      "\nfloat rexRcpc(float a)\n"
+      "{\n"
       "\treturn clamp(1.0 / a, -REX_FLT_MAX, REX_FLT_MAX);\n"
       "}\n"
       "\nfloat rexRcpf(float a)\n"
@@ -422,6 +427,10 @@ inline std::string RenderALUFunctions() {
       "\treturn isinf(result) ? 0.0 : result;\n"
       "}\n"
       "\nfloat rexRsq(float a)\n"
+      "{\n"
+      "\treturn 1.0 / sqrt(a);\n"
+      "}\n"
+      "\nfloat rexRsqc(float a)\n"
       "{\n"
       "\treturn clamp(1.0 / sqrt(a), -REX_FLT_MAX, REX_FLT_MAX);\n"
       "}\n"
@@ -432,11 +441,15 @@ inline std::string RenderALUFunctions() {
       "}\n"
       "\nfloat rexLog(float a)\n"
       "{\n"
-      "\treturn clamp(log2(a), -REX_FLT_MAX, REX_FLT_MAX);\n"
+      "\treturn log2(a);\n"
+      "}\n"
+      "\nfloat rexLogc(float a)\n"
+      "{\n"
+      "\treturn max(log2(a), -REX_FLT_MAX);\n"
       "}\n"
       "\nfloat rexExp(float a)\n"
       "{\n"
-      "\treturn min(exp2(a), REX_FLT_MAX);\n"
+      "\treturn exp2(a);\n"
       "}\n";
 
   out += "\n#endif\n";

@@ -80,10 +80,6 @@ bool IsNaN(u32 bits) {
   return (bits & 0x7FFFFFFF) > 0x7F800000;
 }
 
-bool IsInfinity(u32 bits) {
-  return (bits & 0x7FFFFFFF) == 0x7F800000;
-}
-
 bool IsZero(u32 bits) {
   return (bits & 0x7FFFFFFF) == 0;
 }
@@ -107,9 +103,8 @@ enum class ResultRule : rex::u8 {
   /** The same bits, or two zeros of any sign. */
   kAnyZeroSign,
   /**
-   * For an estimate, which the fast HLSL limits to the finite floats. The same bits, or two zeros
-   * of any sign. A run-time infinity requires the largest finite float of its sign. A component
-   * whose run-time result is a NaN is counted in `skipped`.
+   * For an estimate. The same bits, or two zeros of any sign. A component whose run-time result is
+   * a NaN is counted in `skipped`.
    */
   kEstimate,
 };
@@ -136,9 +131,6 @@ struct RunTimeComparison {
   std::string misses;
 
   bool IsMatch(u32 emitted, u32 run_time) const {
-    if (rule == ResultRule::kEstimate && IsInfinity(run_time)) {
-      return emitted == ((run_time & 0x80000000) | 0x7F7FFFFF);
-    }
     return emitted == run_time ||
            (rule != ResultRule::kSameBits && IsZero(emitted) && IsZero(run_time));
   }
@@ -351,7 +343,7 @@ REX_TEST_CASE("The fast products and min and max of an emitted pixel shader equa
             (std::size(vector_cases) + std::size(scalar_cases) + std::size(constant_cases)));
 }
 
-REX_TEST_CASE("The fast estimates of an emitted pixel shader equal the run-time within the limits",
+REX_TEST_CASE("The fast estimates of an emitted pixel shader equal the run-time",
               "[gpu][hlsl][dxc]") {
   HLSLStageRunner runner(false);
   const std::vector<OpInputs> records = MakeValueRecords(kValues);

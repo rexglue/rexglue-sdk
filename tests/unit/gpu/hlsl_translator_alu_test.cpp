@@ -593,12 +593,12 @@ REX_TEST_CASE("The fast scalar estimates take the host forms", "[gpu][shader][hl
   };
   const Case cases[] = {
       {AluScalarOpcode::kExp, "s = rexExp(r1.x);"},
-      {AluScalarOpcode::kLogc, "s = rexLog(r1.x);"},
+      {AluScalarOpcode::kLogc, "s = rexLogc(r1.x);"},
       {AluScalarOpcode::kLog, "s = rexLog(r1.x);"},
-      {AluScalarOpcode::kRcpc, "s = rexRcp(r1.x);"},
+      {AluScalarOpcode::kRcpc, "s = rexRcpc(r1.x);"},
       {AluScalarOpcode::kRcpf, "s = rexRcpf(r1.x);"},
       {AluScalarOpcode::kRcp, "s = rexRcp(r1.x);"},
-      {AluScalarOpcode::kRsqc, "s = rexRsq(r1.x);"},
+      {AluScalarOpcode::kRsqc, "s = rexRsqc(r1.x);"},
       {AluScalarOpcode::kRsqf, "s = rexRsqf(r1.x);"},
       {AluScalarOpcode::kRsq, "s = rexRsq(r1.x);"},
       {AluScalarOpcode::kSqrt, "s = sqrt(r1.x);"},
@@ -650,7 +650,8 @@ REX_TEST_CASE("The exact scalar estimates replace the results that the console g
       const std::string host = std::format("precise float sr = {};", test.host);
       const std::string result = std::format("s = asfloat({});", test.expected);
       CHECK(InOrder(emitted.text, {"float sa = r1.x;", "float sf = rexFlush(sa);", host, result}));
-      for (const char* fast : {"rexRcp(", "rexRsq(", "rexLog(", "rexExp("}) {
+      for (const char* fast :
+           {"rexRcp(", "rexRcpc(", "rexRsq(", "rexRsqc(", "rexLog(", "rexLogc(", "rexExp("}) {
         CHECK_LACKS(emitted.text, fast);
       }
     }
@@ -719,20 +720,22 @@ REX_TEST_CASE(
     "[gpu][shader][hlsl]") {
   const std::string& header = rex::test::GetReferenceShaderText();
   CHECK_LACKS(header, "rsqrt");
+  CHECK_HAS(header, "float rexRcp(float a)\n{\n\treturn 1.0 / a;\n}\n");
   CHECK_HAS(header,
-            "float rexRcp(float a)\n{\n\treturn clamp(1.0 / a, -REX_FLT_MAX, REX_FLT_MAX);\n}\n");
+            "float rexRcpc(float a)\n{\n\treturn clamp(1.0 / a, -REX_FLT_MAX, REX_FLT_MAX);\n}\n");
   CHECK_HAS(header,
             "float rexRcpf(float a)\n{\n\tfloat result = 1.0 / a;\n\treturn isinf(result) ? 0.0 : "
             "result;\n}\n");
+  CHECK_HAS(header, "float rexRsq(float a)\n{\n\treturn 1.0 / sqrt(a);\n}\n");
   CHECK_HAS(header,
-            "float rexRsq(float a)\n{\n\treturn clamp(1.0 / sqrt(a), -REX_FLT_MAX, "
+            "float rexRsqc(float a)\n{\n\treturn clamp(1.0 / sqrt(a), -REX_FLT_MAX, "
             "REX_FLT_MAX);\n}\n");
   CHECK_HAS(header,
             "float rexRsqf(float a)\n{\n\tfloat result = 1.0 / sqrt(a);\n\treturn isinf(result) ? "
             "0.0 : result;\n}\n");
-  CHECK_HAS(header,
-            "float rexLog(float a)\n{\n\treturn clamp(log2(a), -REX_FLT_MAX, REX_FLT_MAX);\n}\n");
-  CHECK_HAS(header, "float rexExp(float a)\n{\n\treturn min(exp2(a), REX_FLT_MAX);\n}\n");
+  CHECK_HAS(header, "float rexLog(float a)\n{\n\treturn log2(a);\n}\n");
+  CHECK_HAS(header, "float rexLogc(float a)\n{\n\treturn max(log2(a), -REX_FLT_MAX);\n}\n");
+  CHECK_HAS(header, "float rexExp(float a)\n{\n\treturn exp2(a);\n}\n");
   const std::span<const rex::xenos::ReferenceShaderFile> files =
       rex::xenos::GetReferenceShaderFiles();
   const auto arithmetic = std::ranges::find(files, rex::xenos::kReferenceShaderArithmeticName,
