@@ -85,11 +85,11 @@ class CountingInput final : public rex::hid::IInputDriver {
   }
 };
 
-class CountingAudio final : public rex::apu::IAudioDriver {
+class CountingAudio final : public rex::Module, public rex::apu::IAudioDriver {
  public:
-  std::string_view GetName() const override { return "count"; }
-  rex::Result<void> Initialize(rex::IDriverContext&) override { return {}; }
-  void Shutdown() override {}
+  REX_MODULE_NAME(rex::ModuleName("rexapu-count"))
+  REX_SERVES(rex::apu::IAudioDriver)
+
   rex::Result<rex::u32> OpenDevice(rex::u32 wanted, rex::apu::AudioFill) override {
     const rex::u32 channels = g_counts.audio_channels.load();
     return channels ? channels : wanted;
@@ -129,9 +129,6 @@ inline std::unique_ptr<rex::IDriver> CreateUI() {
 inline std::unique_ptr<rex::IDriver> CreateInput() {
   return std::make_unique<CountingInput>();
 }
-inline std::unique_ptr<rex::IDriver> CreateAudio() {
-  return std::make_unique<CountingAudio>();
-}
 inline std::unique_ptr<rex::IDriver> CreateGraphics() {
   return std::make_unique<CountingGraphics>();
 }
@@ -141,13 +138,17 @@ class CountingProvider final : public rex::Module, public rex::IDriverModule {
   REX_MODULE_NAME(rex::ModuleName("count"))
   REX_SERVES(rex::IDriverModule)
 
+  [[nodiscard]] rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
+    return factory.Get<rex::IModuleManager>()->Register(audio_);
+  }
+
   std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
 
  private:
-  static constexpr std::array<rex::DriverRegistration, 4> kDrivers = {
+  CountingAudio audio_;
+  static constexpr std::array<rex::DriverRegistration, 3> kDrivers = {
       rex::DriverRegistration{rex::DriverType::kUI, "count", &CreateUI},
       rex::DriverRegistration{rex::DriverType::kInput, "count", &CreateInput},
-      rex::DriverRegistration{rex::DriverType::kAudio, "count", &CreateAudio},
       rex::DriverRegistration{rex::DriverType::kGraphics, "count", &CreateGraphics}};
 };
 

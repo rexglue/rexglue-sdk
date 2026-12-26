@@ -11,14 +11,9 @@
 #pragma once
 
 #include <memory>
-#include <span>
-#include <string>
-#include <string_view>
-#include <vector>
 
-#include <rex/driver.h>
-#include <rex/driver_context.h>
 #include <rex/app_info.h>
+#include <rex/apu/audio_driver.h>
 #include <rex/logging/log_category.h>
 #include <rex/logging/logger.h>
 #include <rex/module.h>
@@ -28,15 +23,16 @@
 
 namespace rex::apu {
 
-/** Serves the audio system, selects its drivers at Init and stops them at Shutdown. */
+/** Serves the audio system and loads the driver module that apu.driver selects. */
 class AudioModule final : public Module {
  public:
   REX_MODULE_NAME(rex::modules::kAudio)
   REX_SERVES_FROM(GetOrCreateSystem(), ::rex::apu::IAudioSystem)
-  REX_NEEDS(IDriverContext, IAppInfo, ISettingsRegistry, ILogger)
+  REX_NEEDS(IAppInfo, ISettingsRegistry, ILogger)
 
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
   void Disconnect() override;
+  [[nodiscard]] Result<void> PreInit(IModuleManager& modules) override;
   [[nodiscard]] Result<void> Init() override;
   void Shutdown() override;
 
@@ -46,11 +42,9 @@ class AudioModule final : public Module {
   const rex::AppSysRequirements* needs_ = nullptr;
   std::unique_ptr<AudioSystem> system_;
   bool retired_ = false;
-  IInterfaceFactory* factory_ = nullptr;
   ISettingsRegistry* settings_ = nullptr;
   ILogger* logger_ = nullptr;
-  IDriverContext* context_ = nullptr;
-  std::vector<std::unique_ptr<IDriver>> drivers_;
+  IAudioDriver* driver_ = nullptr;
 };
 
 }  // namespace rex::apu

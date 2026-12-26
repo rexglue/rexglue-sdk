@@ -483,13 +483,17 @@ class SyncProvider final : public rex::Module, public rex::IDriverModule {
   REX_MODULE_NAME(rex::ModuleName("sync_drivers"))
   REX_SERVES(rex::IDriverModule)
 
+  [[nodiscard]] rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
+    return factory.Get<rex::IModuleManager>()->Register(audio_);
+  }
+
   std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
 
  private:
-  static constexpr std::array<rex::DriverRegistration, 4> kDrivers = {
+  rex::test::CountingAudio audio_;
+  static constexpr std::array<rex::DriverRegistration, 3> kDrivers = {
       rex::DriverRegistration{rex::DriverType::kUI, "count", &rex::test::CreateUI},
       rex::DriverRegistration{rex::DriverType::kInput, "count", &rex::test::CreateInput},
-      rex::DriverRegistration{rex::DriverType::kAudio, "count", &rex::test::CreateAudio},
       rex::DriverRegistration{rex::DriverType::kGraphics, "count", &CreateSyncGraphics}};
 };
 

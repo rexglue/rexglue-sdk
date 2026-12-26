@@ -587,10 +587,6 @@ Result<void> App::Init(const CLIArgList& args) {
       }
     };
     state.DetectHeadless();
-    if (state.needs.audio) {
-      add_plugins(
-          GetDriverModules(DriverType::kAudio, state.audio->GetSettings().driver.Get(), &factory));
-    }
     if (state.input) {
       add_plugins(
           GetDriverModules(DriverType::kInput, state.input->GetSettings().drivers.Get(), &factory));

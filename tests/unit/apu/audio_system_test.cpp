@@ -29,10 +29,6 @@
 #include <rex/app/app.h>
 #include <rex/apu/audio_driver.h>
 #include <rex/apu/audio_system.h>
-#include <rex/driver.h>
-#include <rex/driver_context.h>
-#include <rex/driver_registration.h>
-#include <rex/driver_module.h>
 
 #include "apu/mix.h"
 #include "pull_device.h"
@@ -82,11 +78,11 @@ struct FakeDevice {
 
 FakeDevice g_device;
 
-class FakeDriver final : public rex::apu::IAudioDriver {
+class FakeDriver final : public rex::Module, public rex::apu::IAudioDriver {
  public:
-  std::string_view GetName() const override { return "fake"; }
-  rex::Result<void> Initialize(rex::IDriverContext&) override { return {}; }
-  void Shutdown() override {}
+  REX_MODULE_NAME(rex::ModuleName("rexapu-fake"))
+  REX_SERVES(rex::apu::IAudioDriver)
+
   rex::Result<rex::u32> OpenDevice(rex::u32 wanted, rex::apu::AudioFill fill) override {
     ++g_device.opens;
     g_device.wanted = wanted;
@@ -107,20 +103,56 @@ class FakeDriver final : public rex::apu::IAudioDriver {
   bool IsDeviceLost() const override { return g_device.lost; }
 };
 
-std::unique_ptr<rex::IDriver> CreateFake() {
-  return std::make_unique<FakeDriver>();
-}
-
-class FakeProvider final : public rex::Module, public rex::IDriverModule {
+class FakeProvider final : public rex::Module {
  public:
   REX_MODULE_NAME(rex::ModuleName("fake"))
-  REX_SERVES(rex::IDriverModule)
 
-  std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
+  [[nodiscard]] rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
+    return factory.Get<rex::IModuleManager>()->Register(driver_);
+  }
 
  private:
-  static constexpr std::array<rex::DriverRegistration, 1> kDrivers = {
-      rex::DriverRegistration{rex::DriverType::kAudio, "fake", &CreateFake}};
+  FakeDriver driver_;
+};
+
+/** A driver module whose Init fails, or that only counts its Init. */
+class SecondDriver final : public rex::Module, public rex::apu::IAudioDriver {
+ public:
+  explicit SecondDriver(rex::ModuleName name, bool fails) : name_(name), fails_(fails) {}
+
+  const rex::ModuleName& GetName() const override { return name_; }
+  REX_SERVES(rex::apu::IAudioDriver)
+
+  rex::Result<void> Init() override {
+    ++inits;
+    if (fails_) {
+      return rex::Err(rex::ErrorCategory::kPlatform, "no device");
+    }
+    return {};
+  }
+  rex::Result<rex::u32> OpenDevice(rex::u32 wanted, rex::apu::AudioFill) override { return wanted; }
+  void CloseDevice() override {}
+  bool IsDeviceLost() const override { return false; }
+
+  int inits = 0;
+
+ private:
+  rex::ModuleName name_;
+  bool fails_;
+};
+
+class SecondProvider final : public rex::Module {
+ public:
+  REX_MODULE_NAME(rex::ModuleName("second"))
+
+  [[nodiscard]] rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
+    auto* modules = factory.Get<rex::IModuleManager>();
+    REX_TRY_VOID(modules->Register(broken));
+    return modules->Register(spare);
+  }
+
+  SecondDriver broken{rex::ModuleName("rexapu-broken"), true};
+  SecondDriver spare{rex::ModuleName("rexapu-spare"), false};
 };
 
 /** Looks the audio system up when the modules after it have disconnected, with the factory still
@@ -147,6 +179,7 @@ class AudioApp final : public rex::test::ObjectApp<rex::app::App> {
   rex::test::BodyFailure failure;
   bool windowed = false;
   RetireProbe probe;
+  SecondProvider second;
 
   rex::Result<void> Start() { return Init(rex::CLIArgList::Parse(std::vector<std::string>{})); }
 
@@ -164,6 +197,7 @@ class AudioApp final : public rex::test::ObjectApp<rex::app::App> {
     providers.insert(providers.begin(), &probe);
     providers.push_back(&provider_);
     providers.push_back(&ui_provider_);
+    providers.push_back(&second);
   }
 
   rex::AppSysRequirements GetRequirements() const override {
@@ -743,4 +777,21 @@ REX_TEST_CASE("the driver setting is frozen and the gain setting is not", "[apu]
     CHECK(REX_SETTINGS().Find("apu.driver").value()->IsFrozen());
     CHECK_FALSE(REX_SETTINGS().Find("apu.gain").value()->IsFrozen());
   });
+}
+
+REX_TEST_CASE("a driver that fails in Init fails the start with its name", "[apu]") {
+  AudioApp app({{"apu.driver", "broken"}});
+  const rex::Result<void> started = app.Start();
+  REQUIRE_FALSE(started);
+  CHECK(started.error().message.find("rexapu-broken") != std::string::npos);
+  CHECK(started.error().message.find("no device") != std::string::npos);
+  app.Finish();
+}
+
+REX_TEST_CASE("the second name of apu.driver runs when the first fails", "[apu]") {
+  AudioApp app({{"apu.driver", "broken,spare"}});
+  REQUIRE(app.Start());
+  CHECK(app.second.broken.inits == 1);
+  CHECK(app.second.spare.inits == 1);
+  app.Finish();
 }

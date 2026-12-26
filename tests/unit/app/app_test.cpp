@@ -1020,10 +1020,12 @@ class OrderInput final : public rex::hid::IInputDriver {
   }
 };
 
-class OrderAudio final : public rex::apu::IAudioDriver {
+class OrderAudio final : public rex::Module, public rex::apu::IAudioDriver {
  public:
-  std::string_view GetName() const override { return "order_audio"; }
-  rex::Result<void> Initialize(rex::IDriverContext&) override {
+  REX_MODULE_NAME(rex::ModuleName("rexapu-order_audio"))
+  REX_SERVES(rex::apu::IAudioDriver)
+
+  rex::Result<void> Init() override {
     g_events.emplace_back("init audio");
     return {};
   }
@@ -1047,10 +1049,6 @@ std::unique_ptr<rex::IDriver> CreateInput() {
   return std::make_unique<OrderInput>();
 }
 
-std::unique_ptr<rex::IDriver> CreateAudio() {
-  return std::make_unique<OrderAudio>();
-}
-
 std::unique_ptr<rex::IDriver> CreateUI() {
   return std::make_unique<OrderUI>();
 }
@@ -1060,12 +1058,16 @@ class OrderProvider final : public rex::Module, public rex::IDriverModule {
   REX_MODULE_NAME(rex::ModuleName("order"))
   REX_SERVES(rex::IDriverModule)
 
+  [[nodiscard]] rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
+    return factory.Get<rex::IModuleManager>()->Register(audio_);
+  }
+
   std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
 
  private:
-  static constexpr std::array<rex::DriverRegistration, 3> kDrivers = {
+  OrderAudio audio_;
+  static constexpr std::array<rex::DriverRegistration, 2> kDrivers = {
       rex::DriverRegistration{rex::DriverType::kInput, "order_input", &CreateInput},
-      rex::DriverRegistration{rex::DriverType::kAudio, "order_audio", &CreateAudio},
       rex::DriverRegistration{rex::DriverType::kUI, "order_ui", &CreateUI}};
 };
 
