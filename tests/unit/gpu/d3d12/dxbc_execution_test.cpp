@@ -955,16 +955,72 @@ REX_TEST_CASE("DXBC cube map fetches don't blend across the edges of their faces
   fetch.dimension = FetchOpDimension::kCube;
   Options options;
   for (bool use_computed_lod : {false, true}) {
-    fetch.use_computed_lod = use_computed_lod;
+    // The console ignores the z offset of a cube map, so it selects the same face.
+    for (const i32 offset_z : {0, 3}) {
+      fetch.use_computed_lod = use_computed_lod;
+      fetch.axis_offsets = {0, 0, offset_z};
+      const auto results = Draw(
+          device,
+          corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
+          draws, 1, 1, &texture, options);
+      for (size_t i = 0; i < draws.size(); ++i) {
+        CAPTURE(use_computed_lod, offset_z, i);
+        constexpr f32 kX[] = {0.0f, 3.5f, 7.0f};
+        const size_t face = i / 3;
+        CHECK(results[i][0] ==
+              Float4{kX[i % 3], 2.0f, static_cast<f32>(kFaces[face].second), 1.0f});
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("DXBC cube map fetches ignore the z offset as the console does (T-CUBEOFFSETZ)",
+              "[gpu]") {
+  REQUIRE_WARP(device);
+  const rex::test::ConsoleRecords records = rex::test::ReadConsoleRecords("T-CUBEOFFSETZ.txt");
+  REQUIRE(records.columns == "offset_z,s,t,face,x,y,z,w");
+  constexpr u32 kSize = 8;
+  constexpr u32 kCodeStep = 256 / kSize;
+  WARPTexture texture;
+  texture.width = kSize;
+  texture.height = kSize;
+  texture.depth_or_array_size = 6;
+  texture.slice_texel = [](u32, u32 x, u32 y, u32 face) {
+    return Float4{static_cast<f32>(40 * face + 20) / 255.0f,
+                  static_cast<f32>(kCodeStep * x + 16) / 255.0f,
+                  static_cast<f32>(kCodeStep * y + 16) / 255.0f, 1.0f};
+  };
+  // The records that one shader fetches, by the offset.
+  std::map<i32, std::vector<size_t>> groups;
+  for (size_t i = 0; i < records.count; ++i) {
+    groups[static_cast<i32>(records.GetRecord(i)[0])].push_back(i);
+  }
+  for (const auto& [offset_z, indices] : groups) {
+    std::vector<WARPDraw> draws;
+    for (const size_t index : indices) {
+      const std::span<const u32> record = records.GetRecord(index);
+      WARPDraw draw;
+      draw.fetch = MakeFetch(kSize, kSize);
+      draw.fetch.dimension = DataDimension::kCube;
+      draw.constants[0] = {std::bit_cast<f32>(record[1]), std::bit_cast<f32>(record[2]),
+                           std::bit_cast<f32>(record[3]), 0.0f};
+      draws.push_back(draw);
+    }
+    FetchOptions fetch;
+    fetch.dimension = FetchOpDimension::kCube;
+    fetch.use_computed_lod = false;
+    fetch.axis_offsets = {0, 0, offset_z};
     const auto results =
         Draw(device,
              corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
-             draws, 1, 1, &texture, options);
+             draws, 1, 1, &texture);
     for (size_t i = 0; i < draws.size(); ++i) {
-      CAPTURE(use_computed_lod, i);
-      constexpr f32 kX[] = {0.0f, 3.5f, 7.0f};
-      const size_t face = i / 3;
-      CHECK(results[i][0] == Float4{kX[i % 3], 2.0f, static_cast<f32>(kFaces[face].second), 1.0f});
+      const std::span<const u32> record = records.GetRecord(indices[i]);
+      CAPTURE(offset_z, indices[i], results[i][0]);
+      // A point fetch reads one texel code. The console holds it in fewer bits than a float.
+      for (u32 j = 0; j < 4; ++j) {
+        CHECK(std::abs(results[i][0][j] - std::bit_cast<f32>(record[4 + j])) < 1.0f / 4096.0f);
+      }
     }
   }
 }

@@ -699,8 +699,6 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
     }
     if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
       offsets[2] = instr.attributes.offset_z + rounding_offset;
-    } else if (instr.dimension == xenos::FetchOpDimension::kCube) {
-      offsets[2] = instr.attributes.offset_z;
     }
   }
   u32 offsets_not_zero = 0b000;
@@ -1029,11 +1027,7 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
                  dxbc::Src::R(coord_and_sampler_temp), dxbc::Src::LF(-1.0f));
         dxbc::Dest face_dest(dxbc::Dest::R(coord_and_sampler_temp, 0b0100));
         dxbc::Src face_src(dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ));
-        if (offsets[2] != 0.0f) {
-          a_.OpAdd(face_dest, coord_operand.SelectFromSwizzled(2), dxbc::Src::LF(offsets[2]));
-        } else {
-          a_.OpMov(face_dest, coord_operand.SelectFromSwizzled(2));
-        }
+        a_.OpMov(face_dest, coord_operand.SelectFromSwizzled(2));
         a_.OpRoundNI(face_dest, face_src.Abs());
         a_.OpLT(dxbc::Dest::R(coord_and_sampler_temp, 0b1000), face_src, dxbc::Src::LF(6.0f));
         a_.OpAnd(face_dest, face_src, dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kWWWW));

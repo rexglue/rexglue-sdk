@@ -2709,6 +2709,30 @@ std::set<u32> ConstantMultiples(const SPIRVValueGraph& graph, f32 constant) {
 
 }  // namespace
 
+namespace {
+
+/** tfetchCube r1, r0, tf0 exported to oC0, with bits added to word 2 of the instruction. */
+std::vector<u32> TranslateCubeFetch(u32 word_2 = 0) {
+  namespace detail = rex::test::ucode_corpus_detail;
+  detail::Instruction fetch = detail::TextureFetch2D(1, 0, 0);
+  fetch.words[2] = (fetch.words[2] & ~(u32{0b11} << 14)) |
+                   (std::to_underlying(rex::xenos::FetchOpDimension::kCube) << 14) | word_2;
+  return rex::test::TranslateSPIRV(detail::AssembleExecs(
+      {fetch,
+       detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 1)}));
+}
+
+/** The z offset of word 2 of a texture fetch, in halves of a texel. */
+constexpr u32 OffsetZ(u32 halves) {
+  return halves << 26;
+}
+
+}  // namespace
+
+REX_TEST_CASE("Cube fetches ignore the z offset", "[gpu]") {
+  CHECK(TranslateCubeFetch(OffsetZ(3)) == TranslateCubeFetch());
+}
+
 REX_TEST_CASE("Texture fetches truncate the coordinates to 1/64 of a texel", "[gpu]") {
   using rex::xenos::FetchOpDimension;
   // The third coordinate of a cube map is the face.

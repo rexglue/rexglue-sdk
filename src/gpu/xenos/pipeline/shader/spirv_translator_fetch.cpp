@@ -648,8 +648,6 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
       }
       if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
         offset_values[2] = instr.attributes.offset_z + rounding_offset;
-      } else if (instr.dimension == xenos::FetchOpDimension::kCube) {
-        offset_values[2] = instr.attributes.offset_z;
       }
     }
     u32 offsets_not_zero = 0b000;
@@ -1035,15 +1033,10 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
               spv::Op::OpFAdd, type_float, coordinates[i], builder_->makeFloatConstant(-1.0f));
         }
         // The integer part of the magnitude, and the first face for what isn't one.
-        spv::Id face = coordinates[2];
-        if (offset_values[2] != 0.0f) {
-          face = builder_->CreateNoContractionBinOp(spv::Op::OpFAdd, type_float, face,
-                                                    builder_->makeFloatConstant(offset_values[2]));
-        }
-        face = builder_->CreateUnaryBuiltinCall(
+        spv::Id face = builder_->CreateUnaryBuiltinCall(
             type_float, ext_inst_glsl_std_450_, GLSLstd450Floor,
             builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450FAbs,
-                                             face));
+                                             coordinates[2]));
         coordinates[2] =
             builder_->createTriOp(spv::Op::OpSelect, type_float,
                                   builder_->createBinOp(spv::Op::OpFOrdLessThan, type_bool, face,
