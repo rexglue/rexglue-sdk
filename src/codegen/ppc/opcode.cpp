@@ -1,6 +1,8 @@
 #include "opcode.h"
 
 #include <array>
+#include <optional>
+#include <utility>
 
 #include <ppc.h>
 
@@ -10,6 +12,8 @@ extern "C" {
 extern const powerpc_opcode powerpc_opcodes[];
 extern const int powerpc_num_opcodes;
 int AreOperandsValid(const powerpc_opcode* entry, unsigned long code, int dialect);
+void ExtractOperands(const powerpc_opcode* entry, unsigned long code, int dialect,
+                     rex::u32* operands);
 }
 
 namespace rex::codegen::detail {
@@ -31,11 +35,12 @@ class OpcodeIndex {
     }
   }
 
-  const powerpc_opcode* Find(u32 code) const {
+  const powerpc_opcode* Find(u32 code, std::optional<int> id = std::nullopt) const {
     const u32 primary = PPC_OP(code);
     for (int i = start_[primary]; i < start_[primary + 1]; ++i) {
       const powerpc_opcode& entry = powerpc_opcodes[i];
-      if ((code & entry.mask) != entry.opcode || (entry.flags & kXenonDialect) == 0) {
+      if ((code & entry.mask) != entry.opcode || (entry.flags & kXenonDialect) == 0 ||
+          (id && entry.id != *id)) {
         continue;
       }
       if (AreOperandsValid(&entry, code, static_cast<int>(kXenonDialect)) != 0) {
@@ -131,7 +136,29 @@ constexpr std::array<int, 22> kDroppedIDs = {
     PPC_INST_VMSUMUHS,   PPC_INST_VMSUMSHM, PPC_INST_VMSUMSHS, PPC_INST_VMHADDSHS,
     PPC_INST_VMHRADDSHS, PPC_INST_VSUM4UBS, PPC_INST_VSUM4SBS, PPC_INST_VSUM4SHS,
     PPC_INST_VSUM2SWS,   PPC_INST_VSUMSWS};
+
+/** Short forms with no builder of their own, each with the long form that translates it. */
+constexpr std::array<std::pair<int, int>, 4> kLongForms = {{
+    {PPC_INST_CRNOT, PPC_INST_CRNOR},
+    {PPC_INST_CRCLR, PPC_INST_CRXOR},
+    {PPC_INST_CRSET, PPC_INST_CREQV},
+    {PPC_INST_CRMOVE, PPC_INST_CROR},
+}};
 }  // namespace
+
+void ExpandShortForm(ppc_insn& insn) {
+  if (insn.opcode == nullptr) {
+    return;
+  }
+  for (const auto& [short_id, long_id] : kLongForms) {
+    if (insn.opcode->id == short_id) {
+      insn.opcode = GetIndex().Find(insn.instruction, long_id);
+      ExtractOperands(insn.opcode, insn.instruction, static_cast<int>(kXenonDialect),
+                      insn.operands);
+      return;
+    }
+  }
+}
 
 bool IsInvalidOnXenon(int id) {
   for (const int dropped : kDroppedIDs) {
