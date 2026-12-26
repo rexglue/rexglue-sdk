@@ -112,7 +112,7 @@ REX_TEST_CASE("A table that uses only known keys has no warnings", "[codegen][co
       "[mmio.apu]\nread = [0x82000078]\nwrite = [0x8200007c]\n"
       "[accuracy]\nvmaddfp = \"exact\"\nvnmsubfp = \"fast\"\nvmsum3fp128 = \"exact\"\n"
       "vmsum4fp128 = \"exact\"\nvrefp = \"fast\"\nvrsqrtefp = \"fast\"\nvexptefp = \"exact\"\n"
-      "fres = \"fast\"\nfrsqrte = \"exact\"\n");
+      "fres = \"fast\"\nfrsqrte = \"exact\"\nlfs = \"exact\"\nstfs = \"fast\"\n");
   CHECK(loaded.config.load_warnings.empty());
 }
 
@@ -129,6 +129,8 @@ REX_TEST_CASE("An accuracy key set to exact applies only to its instruction",
   CHECK(da.vexptefp == Accuracy::kFast);
   CHECK(da.fres == Accuracy::kFast);
   CHECK(da.frsqrte == Accuracy::kFast);
+  CHECK(da.lfs == Accuracy::kFast);
+  CHECK(da.stfs == Accuracy::kFast);
 
   const auto loaded = LoadBody("[accuracy]\nvmsum4fp128 = \"exact\"\nvrefp = \"fast\"\n");
   CHECK(loaded.config.load_warnings.empty());
@@ -142,6 +144,8 @@ REX_TEST_CASE("An accuracy key set to exact applies only to its instruction",
   CHECK(a.vexptefp == Accuracy::kFast);
   CHECK(a.fres == Accuracy::kFast);
   CHECK(a.frsqrte == Accuracy::kFast);
+  CHECK(a.lfs == Accuracy::kFast);
+  CHECK(a.stfs == Accuracy::kFast);
 }
 
 REX_TEST_CASE("An accuracy value other than fast or exact warns and keeps fast",

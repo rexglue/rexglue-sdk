@@ -1,6 +1,6 @@
 /**
  * @file        ppc/fpu.h
- * @brief       Vector estimates, dot product and fused multiply add
+ * @brief       Estimates, single precision conversion, dot product and fused multiply add
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.
@@ -343,6 +343,49 @@ inline constexpr u64 kQNaN64 = 0x7FF8000000000000ull;
   const u64 base = kScalarReciprocalSqrtTable[static_cast<u64>(unbiased & 1) << 3 | m >> 49];
   const i64 exponent = static_cast<i64>(base >> 52) - (unbiased >> 1);
   return std::bit_cast<f64>(static_cast<u64>(exponent) << 52 | (base & kMantissa64));
+}
+
+/**
+ * Converts the bits of a single to the bits of the double that lfs loads.
+ *
+ * A NaN keeps its payload and stays signaling or quiet. A denormal is normalized.
+ */
+[[nodiscard]] inline u64 SingleToDouble(u32 value) noexcept {
+  const u64 sign = static_cast<u64>(value & kSign32) << 32;
+  const u32 exponent = (value >> 23) & 0xFFu;
+  u32 fraction = value & 0x007FFFFFu;
+  if (exponent == 0xFF) {
+    return sign | kInfinity64 | static_cast<u64>(fraction) << 29;
+  }
+  if (exponent != 0) {
+    return sign | static_cast<u64>(exponent + 896) << 52 | static_cast<u64>(fraction) << 29;
+  }
+  if (fraction == 0) {
+    return sign;
+  }
+  const i32 shift = std::countl_zero(fraction) - 8;
+  fraction = (fraction << shift) & 0x007FFFFFu;
+  return sign | static_cast<u64>(897 - shift) << 52 | static_cast<u64>(fraction) << 29;
+}
+
+/**
+ * Converts the bits of a double to the bits of the single that stfs stores.
+ *
+ * Nothing is rounded and a NaN stays signaling or quiet. A biased exponent above 896 or a zero
+ * keeps bits 63, 62 and 58 to 29, an exponent from 874 to 896 gives a cut denormal, and a lower one
+ * gives a signed zero.
+ */
+[[nodiscard]] inline u32 DoubleToSingle(u64 value) noexcept {
+  const u32 high = static_cast<u32>(value >> 32);
+  const u32 exponent = (high >> 20) & 0x7FFu;
+  if (exponent > 896 || (value & ~kSign64) == 0) {
+    return (high & 0xC0000000u) | (static_cast<u32>(value >> 29) & 0x3FFFFFFFu);
+  }
+  if (exponent < 874) {
+    return high & kSign32;
+  }
+  const u64 significand = (value & kMantissa64) | (u64{1} << 52);
+  return (high & kSign32) | static_cast<u32>(significand >> (29 + 897 - exponent));
 }
 
 namespace simd {

@@ -63,7 +63,8 @@ constexpr std::array kAccuracyKeys = {
     KeySpec{"vmsum3fp128", Type::kString}, KeySpec{"vmsum4fp128", Type::kString},
     KeySpec{"vrefp", Type::kString},       KeySpec{"vrsqrtefp", Type::kString},
     KeySpec{"vexptefp", Type::kString},    KeySpec{"fres", Type::kString},
-    KeySpec{"frsqrte", Type::kString},
+    KeySpec{"frsqrte", Type::kString},     KeySpec{"lfs", Type::kString},
+    KeySpec{"stfs", Type::kString},
 };
 
 constexpr std::array kAnalysisKeys = {

@@ -51,7 +51,7 @@ namespace {
 [[maybe_unused]] const bool kTagNamed = (memory::SetTagName(kCodegen, "Codegen"), true);
 
 /** Revision of the emitted code, part of the module fingerprint. */
-constexpr u32 kEmitterRevision = 11;
+constexpr u32 kEmitterRevision = 12;
 
 std::string GuestRelativePath(std::string path) {
   std::replace(path.begin(), path.end(), '/', '\\');
@@ -96,11 +96,12 @@ std::string FingerprintModule(const RecompilerConfig& cfg,
   std::vector<std::string> flags{
       std::format("emitter={}", kEmitterRevision),
       std::format("templates={}", GetEmbeddedTemplatesHash()),
-      std::format("accuracy={}{}{}{}{}{}{}{}{}", static_cast<u32>(accuracy.vmaddfp),
+      std::format("accuracy={}{}{}{}{}{}{}{}{}{}{}", static_cast<u32>(accuracy.vmaddfp),
                   static_cast<u32>(accuracy.vnmsubfp), static_cast<u32>(accuracy.vmsum3fp128),
                   static_cast<u32>(accuracy.vmsum4fp128), static_cast<u32>(accuracy.vrefp),
                   static_cast<u32>(accuracy.vrsqrtefp), static_cast<u32>(accuracy.vexptefp),
-                  static_cast<u32>(accuracy.fres), static_cast<u32>(accuracy.frsqrte)),
+                  static_cast<u32>(accuracy.fres), static_cast<u32>(accuracy.frsqrte),
+                  static_cast<u32>(accuracy.lfs), static_cast<u32>(accuracy.stfs)),
       std::format("generate_exception_handlers={}", cfg.generate_exception_handlers),
       std::format("max_file_size_bytes={}", limits.max_file_size_bytes),
       std::format("max_discovery_iterations={}", limits.max_discovery_iterations),
