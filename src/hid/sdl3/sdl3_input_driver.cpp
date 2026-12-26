@@ -15,6 +15,7 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <format>
 #include <mutex>
 #include <string>
 #include <system_error>
@@ -422,59 +423,65 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
   state_->running = true;
 
   std::filesystem::path mappings = mappings_file.Get();
-  const Result<void> ran =
-      context.RunOnUIThread([state = state_, mappings = std::move(mappings)]() {
-        if (!state->running) {
-          return;
-        }
-        SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
-        SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
-        if (!SDL_InitSubSystem(SDL_INIT_EVENTS)) {
-          REXHID_ERROR("SDL: failed to init events subsystem: {}", SDL_GetError());
-          return;
-        }
-        state->events_up = true;
-        state->pending.reserve(64);
-        SDL_AddEventWatch(&State::EventWatch, state.get());
+  Result<void> result = Ok();
+  const Result<void> ran = context.RunOnUIThread([state = state_, mappings = std::move(mappings),
+                                                  &result]() {
+    if (!state->running) {
+      return;
+    }
+    SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    if (!SDL_InitSubSystem(SDL_INIT_EVENTS)) {
+      result = Err(ErrorCategory::kPlatform,
+                   std::format("SDL_InitSubSystem(SDL_INIT_EVENTS) failed: {}", SDL_GetError()));
+      return;
+    }
+    state->events_up = true;
+    state->pending.reserve(64);
+    SDL_AddEventWatch(&State::EventWatch, state.get());
 
-        if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
-          REXHID_ERROR("SDL: failed to init gamepad subsystem: {}", SDL_GetError());
-          return;
-        }
-        state->gamepad_up = true;
-        ++state->revision;
+    if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
+      result = Err(ErrorCategory::kPlatform,
+                   std::format("SDL_InitSubSystem(SDL_INIT_GAMEPAD) failed: {}", SDL_GetError()));
+      SDL_RemoveEventWatch(&State::EventWatch, state.get());
+      SDL_QuitSubSystem(SDL_INIT_EVENTS);
+      state->events_up = false;
+      return;
+    }
+    state->gamepad_up = true;
+    ++state->revision;
 
-        if (!mappings.empty()) {
-          std::filesystem::path path =
-              mappings.is_relative()
-                  ? rex::detail::ResolveSettingPath(std::filesystem::path("{app.root}")) / mappings
-                  : mappings;
-          // A resolved setting path uses '/' and the join adds the native separator. The log
-          // line and SDL get the native form.
-          path.make_preferred();
-          // SDL reads file names as UTF-8.
-          const std::string file_name = rex::string::PathToUTF8(path);
-          std::error_code exists_ec;
-          if (!std::filesystem::exists(path, exists_ec)) {
-            REXHID_WARN("SDL GameControllerDB: file '{}' does not exist{}.", file_name,
-                        exists_ec ? ", " + exists_ec.message() : std::string());
-          } else {
-            const int count = SDL_AddGamepadMappingsFromFile(file_name.c_str());
-            if (count < 0) {
-              REXHID_ERROR("SDL GameControllerDB: error loading file '{}': {}.", file_name,
-                           SDL_GetError());
-            } else {
-              REXHID_INFO("SDL GameControllerDB: loaded {} mappings.", count);
-            }
-          }
+    if (!mappings.empty()) {
+      std::filesystem::path path =
+          mappings.is_relative()
+              ? rex::detail::ResolveSettingPath(std::filesystem::path("{app.root}")) / mappings
+              : mappings;
+      // A resolved setting path uses '/' and the join adds the native separator. The log
+      // line and SDL get the native form.
+      path.make_preferred();
+      // SDL reads file names as UTF-8.
+      const std::string file_name = rex::string::PathToUTF8(path);
+      std::error_code exists_ec;
+      if (!std::filesystem::exists(path, exists_ec)) {
+        REXHID_WARN("SDL GameControllerDB: file '{}' does not exist{}.", file_name,
+                    exists_ec ? ", " + exists_ec.message() : std::string());
+      } else {
+        const int count = SDL_AddGamepadMappingsFromFile(file_name.c_str());
+        if (count < 0) {
+          REXHID_ERROR("SDL GameControllerDB: error loading file '{}': {}.", file_name,
+                       SDL_GetError());
+        } else {
+          REXHID_INFO("SDL GameControllerDB: loaded {} mappings.", count);
         }
-        REXHID_INFO("SDL input driver initialized");
-      });
-  if (!ran) {
+      }
+    }
+    REXHID_INFO("SDL input driver initialized");
+  });
+  if (!ran || !result) {
     state_->running = false;
     state_.reset();
     context.GetSettingsRegistry().Unregister(*this);
-    return ran;
+    return ran ? result : ran;
   }
   return {};
 }
