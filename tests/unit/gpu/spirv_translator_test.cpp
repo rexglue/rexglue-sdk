@@ -2711,10 +2711,11 @@ std::set<u32> ConstantMultiples(const SPIRVValueGraph& graph, f32 constant) {
 
 namespace {
 
-/** tfetchCube r1, r0, tf0 exported to oC0, with bits added to word 2 of the instruction. */
-std::vector<u32> TranslateCubeFetch(u32 word_2 = 0) {
+/** tfetchCube r1, r0, tf0 exported to oC0, with bits added to words 2 and 0 of the instruction. */
+std::vector<u32> TranslateCubeFetch(u32 word_2 = 0, u32 word_0 = 0) {
   namespace detail = rex::test::ucode_corpus_detail;
   detail::Instruction fetch = detail::TextureFetch2D(1, 0, 0);
+  fetch.words[0] |= word_0;
   fetch.words[2] = (fetch.words[2] & ~(u32{0b11} << 14)) |
                    (std::to_underlying(rex::xenos::FetchOpDimension::kCube) << 14) | word_2;
   return rex::test::TranslateSPIRV(detail::AssembleExecs(
@@ -2731,6 +2732,17 @@ constexpr u32 OffsetZ(u32 halves) {
 
 REX_TEST_CASE("Cube fetches ignore the z offset", "[gpu]") {
   CHECK(TranslateCubeFetch(OffsetZ(3)) == TranslateCubeFetch());
+}
+
+REX_TEST_CASE("Cube fetches take register gradients in face units", "[gpu]") {
+  constexpr u32 kRegisterGradients = 1;
+  constexpr u32 kUnnormalized = u32{1} << 25;
+  // The projection of a direction onto a face takes dot products.
+  CHECK(CountOpcode(TranslateCubeFetch(), spv::Op::OpDot) != 0);
+  CHECK(CountOpcode(TranslateCubeFetch(kRegisterGradients), spv::Op::OpDot) == 0);
+  // Unnormalized register gradients are divided by the size of the face.
+  CHECK(CountOpcode(TranslateCubeFetch(kRegisterGradients, kUnnormalized), spv::Op::OpFDiv) ==
+        CountOpcode(TranslateCubeFetch(0, kUnnormalized), spv::Op::OpFDiv) + 4);
 }
 
 REX_TEST_CASE("Texture fetches truncate the coordinates to 1/64 of a texel", "[gpu]") {

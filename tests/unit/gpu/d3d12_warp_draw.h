@@ -33,6 +33,7 @@
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -80,6 +81,8 @@ struct WARPTexture {
   rex::u32 mip_count = 1;
   /** Whether the filters are linear, between mips too. */
   bool linear = false;
+  /** Whether the filter between mips is linear, when it differs from linear. */
+  std::optional<bool> linear_mips;
   rex::f32 min_lod = 0.0f;
   rex::f32 max_lod = D3D12_FLOAT32_MAX;
   /** Whether the translated shader takes the texture as a scaled resolve. */
@@ -1349,8 +1352,14 @@ class WARPDevice {
                                                            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     device_->CreateShaderResourceView(resource.Get(), &view,
                                       {views->GetCPUDescriptorHandleForHeapStart().ptr + offset});
+    const auto filter_type = [](bool linear) {
+      return linear ? D3D12_FILTER_TYPE_LINEAR : D3D12_FILTER_TYPE_POINT;
+    };
     const D3D12_SAMPLER_DESC sampler = {
-        .Filter = texture.linear ? D3D12_FILTER_MIN_MAG_MIP_LINEAR : D3D12_FILTER_MIN_MAG_MIP_POINT,
+        .Filter =
+            D3D12_ENCODE_BASIC_FILTER(filter_type(texture.linear), filter_type(texture.linear),
+                                      filter_type(texture.linear_mips.value_or(texture.linear)),
+                                      D3D12_FILTER_REDUCTION_TYPE_STANDARD),
         .AddressU = texture.address_u,
         .AddressV = texture.address_v,
         .AddressW = texture.address_w,

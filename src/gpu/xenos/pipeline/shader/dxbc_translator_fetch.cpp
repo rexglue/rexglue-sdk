@@ -1195,30 +1195,32 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
               grad_component_count = 2;
               break;
             case xenos::FetchOpDimension::k3DOrStacked:
-            case xenos::FetchOpDimension::kCube:
               grad_component_count = 3;
+              break;
+            case xenos::FetchOpDimension::kCube:
+              // Register gradients are those of the two face coordinates.
+              grad_component_count = instr.attributes.use_register_gradients ? 2 : 3;
               break;
           }
           REX_ASSERT(grad_component_count != 0);
           u32 grad_mask = (1 << grad_component_count) - 1;
           // The LOD scales the gradients of both axes by a power of 2.
           a_.OpExp(lod_dest, lod_src);
-          const bool is_cube = instr.dimension == xenos::FetchOpDimension::kCube;
-          const u32 cube_face_temp = is_cube ? PushSystemTemp() : UINT32_MAX;
-          const u32 cube_face_axes_temp = is_cube ? PushSystemTemp() : UINT32_MAX;
-          const u32 cube_direction_temp = is_cube ? PushSystemTemp() : UINT32_MAX;
-          if (is_cube) {
+          const bool projects_direction = instr.dimension == xenos::FetchOpDimension::kCube &&
+                                          !instr.attributes.use_register_gradients;
+          const u32 cube_face_temp = projects_direction ? PushSystemTemp() : UINT32_MAX;
+          const u32 cube_face_axes_temp = projects_direction ? PushSystemTemp() : UINT32_MAX;
+          const u32 cube_direction_temp = projects_direction ? PushSystemTemp() : UINT32_MAX;
+          if (projects_direction) {
             LoadCubeFace(coord_and_sampler_temp, cube_face_temp, cube_face_axes_temp,
                          cube_direction_temp);
           }
           if (instr.attributes.use_register_gradients) {
-            // Register gradients are in the cube space for cube maps.
             a_.OpMul(dxbc::Dest::R(grad_h_lod_temp, grad_mask),
                      dxbc::Src::R(system_temp_grad_h_lod_), lod_src);
             a_.OpMul(dxbc::Dest::R(grad_v_temp, grad_mask),
                      dxbc::Src::R(system_temp_grad_v_vfetch_address_), lod_src);
-            if (instr.attributes.unnormalized_coordinates &&
-                instr.dimension != xenos::FetchOpDimension::kCube) {
+            if (instr.attributes.unnormalized_coordinates) {
               REX_ASSERT((size_needed_components & grad_mask) == grad_mask);
               for (u32 grad_temp : {grad_h_lod_temp, grad_v_temp}) {
                 a_.OpMul(dxbc::Dest::R(grad_temp, grad_mask), dxbc::Src::R(grad_temp),
@@ -1230,14 +1232,14 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
           } else {
             // Implicit gradients use coarse derivatives, as Direct3D 11.3 sampling does.
             dxbc::Src grad_coord(
-                dxbc::Src::R(is_cube ? cube_direction_temp : coord_and_sampler_temp));
+                dxbc::Src::R(projects_direction ? cube_direction_temp : coord_and_sampler_temp));
             a_.OpDerivRTXCoarse(dxbc::Dest::R(grad_h_lod_temp, grad_mask), grad_coord);
             a_.OpMul(dxbc::Dest::R(grad_h_lod_temp, grad_mask), dxbc::Src::R(grad_h_lod_temp),
                      lod_src);
             a_.OpDerivRTYCoarse(dxbc::Dest::R(grad_v_temp, grad_mask), grad_coord);
             a_.OpMul(dxbc::Dest::R(grad_v_temp, grad_mask), dxbc::Src::R(grad_v_temp), lod_src);
           }
-          if (is_cube) {
+          if (projects_direction) {
             ProjectCubeGradients(cube_face_temp, cube_face_axes_temp, grad_h_lod_temp, grad_v_temp);
             PopSystemTemp(3);
             grad_component_count = 2;
