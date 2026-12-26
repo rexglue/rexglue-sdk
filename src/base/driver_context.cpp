@@ -20,46 +20,72 @@ ILogger& AppDriverContext::GetLogger() {
 }
 
 Result<void> AppDriverContext::RunOnUIThread(MoveOnlyFunction<void()> fn) {
-  if (!ui_) {
+  IUIThread* ui = GetUI();
+  if (!ui) {
     if (std::this_thread::get_id() != init_thread_) {
       return Err(ErrorCategory::kRuntime, "the app has no UI thread to run the function on");
     }
     fn();
     return Ok();
   }
-  if (ui_->IsUIThread()) {
+  if (ui->IsUIThread()) {
     fn();
     return Ok();
   }
-  if (!ui_->RunSynchronous(std::move(fn))) {
+  if (!ui->RunSynchronous(std::move(fn))) {
     return Err(ErrorCategory::kRuntime, "the UI system stopped");
   }
   return Ok();
 }
 
 void AppDriverContext::PostToUIThread(MoveOnlyFunction<void()> fn) {
-  if (!ui_) {
-    if (std::this_thread::get_id() == init_thread_) {
-      fn();
-    } else {
-      static std::atomic<bool> warned{false};
-      if (!warned.exchange(true)) {
-        REXLOG_WARN(
-            "work posted to the UI thread from another thread is dropped, the app has "
-            "no UI");
-      }
-    }
-    return;
-  }
-  if (ui_->IsUIThread()) {
+  IUIThread* ui = GetUI();
+  if (ui && ui->IsUIThread()) {
     fn();
     return;
   }
-  ui_->PostTask(std::move(fn));
+  PostTask(std::move(fn));
+}
+
+bool AppDriverContext::IsUIThread() const {
+  IUIThread* ui = GetUI();
+  return ui ? ui->IsUIThread() : std::this_thread::get_id() == init_thread_;
+}
+
+void AppDriverContext::PostTask(MoveOnlyFunction<void()> fn) {
+  if (IUIThread* ui = GetUI()) {
+    ui->PostTask(std::move(fn));
+    return;
+  }
+  if (std::this_thread::get_id() == init_thread_) {
+    fn();
+    return;
+  }
+  static std::atomic<bool> warned{false};
+  if (!warned.exchange(true)) {
+    REXLOG_WARN("work posted to the UI thread from another thread is dropped, the app has no UI");
+  }
+}
+
+bool AppDriverContext::RunSynchronous(MoveOnlyFunction<void()> fn) {
+  if (IUIThread* ui = GetUI()) {
+    return ui->RunSynchronous(std::move(fn));
+  }
+  if (std::this_thread::get_id() != init_thread_) {
+    return false;
+  }
+  fn();
+  return true;
 }
 
 void AppDriverContext::SetUI(IUIThread* ui) {
+  std::lock_guard lock(mutex_);
   ui_ = ui;
+}
+
+IUIThread* AppDriverContext::GetUI() const {
+  std::lock_guard lock(mutex_);
+  return ui_;
 }
 
 }  // namespace rex

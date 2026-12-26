@@ -18,6 +18,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <rex/gpu/graphics_system.h>
@@ -27,6 +28,7 @@
 #include <rex/platform/perf.h>
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
+#include <rex/ui_thread.h>
 
 #include "base/logger_control.h"
 #include "base/settings/settings_control.h"
@@ -753,5 +755,77 @@ REX_TEST_CASE("REX_INTERFACE lookup cost", "[base][init][benchmark]") {
   BENCHMARK("REX_INTERFACE, 4 threads, 20000 calls each") {
     lookup_four->Run();
   };
+  rex::Shutdown();
+}
+
+namespace {
+
+/** A UI system that counts the calls it takes. */
+class CountingUIModule final : public rex::Module, public rex::IUIThread {
+ public:
+  REX_MODULE_NAME(rex::ModuleName("counting_ui"))
+  REX_SERVES(rex::IUIThread)
+
+  bool IsUIThread() const override { return false; }
+  void PostTask(rex::MoveOnlyFunction<void()>) override { ++posts; }
+  bool RunSynchronous(rex::MoveOnlyFunction<void()>) override {
+    ++waits;
+    return true;
+  }
+
+  int posts = 0;
+  int waits = 0;
+};
+
+}  // namespace
+
+REX_TEST_CASE("IUIThread runs on the thread of rex::Init while no UI system runs", "[base][init]") {
+  CoreModule core;
+  rex::Config config;
+  config.core_code_modules = {&core};
+  REQUIRE(rex::Init(config));
+  rex::IUIThread* ui = REX_INTERFACE(rex::IUIThread);
+  REQUIRE(ui != nullptr);
+  int ran = 0;
+  CHECK(ui->IsUIThread());
+  ui->PostTask([&ran] { ++ran; });
+  const bool waited = ui->RunSynchronous([&ran] { ++ran; });
+  CHECK(waited);
+  CHECK(ran == 2);
+  bool other_is_ui = true;
+  bool other_waited = true;
+  std::jthread([&] {
+    other_is_ui = ui->IsUIThread();
+    ui->PostTask([&ran] { ++ran; });
+    other_waited = ui->RunSynchronous([&ran] { ++ran; });
+  }).join();
+  CHECK_FALSE(other_is_ui);
+  CHECK_FALSE(other_waited);
+  CHECK(ran == 2);
+  rex::Shutdown();
+}
+
+REX_TEST_CASE("IUIThread goes to the UI system while it runs", "[base][init]") {
+  CoreModule core;
+  CountingUIModule module;
+  rex::Config config;
+  config.core_code_modules = {&core};
+  config.code_modules = {&module};
+  REQUIRE(rex::Init(config));
+  rex::IUIThread* ui = REX_INTERFACE(rex::IUIThread);
+  REQUIRE(ui != nullptr);
+  CHECK(ui != static_cast<rex::IUIThread*>(&module));
+  int ran = 0;
+  ui->PostTask([&ran] { ++ran; });
+  const bool waited = ui->RunSynchronous([&ran] { ++ran; });
+  CHECK(waited);
+  CHECK_FALSE(ui->IsUIThread());
+  CHECK(module.posts == 1);
+  CHECK(module.waits == 1);
+  CHECK(ran == 0);
+  rex::UnloadToCore();
+  ui->PostTask([&ran] { ++ran; });
+  CHECK(module.posts == 1);
+  CHECK(ran == 1);
   rex::Shutdown();
 }

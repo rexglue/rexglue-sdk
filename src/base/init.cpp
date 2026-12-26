@@ -138,6 +138,7 @@ Result<void> StartCore(const Config& config) {
   g_state.context = std::make_unique<AppDriverContext>(REX_SETTINGS(), REX_LOGGER());
   ModuleGroup& group = *g_state.group;
   group.Serve(static_cast<IDriverContext&>(*g_state.context), IDriverContext::kInterface);
+  group.Serve(static_cast<IUIThread&>(*g_state.context), IUIThread::kInterface);
   group.Observe([context = g_state.context.get()](IModule& module, bool inited) {
     auto* ui = static_cast<IUIThread*>(
         module.QueryInterface(IUIThread::kInterface.name, IUIThread::kInterface.version));

@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <mutex>
 #include <thread>
 
 #include <rex/driver_context.h>
@@ -22,11 +23,15 @@
 namespace rex {
 
 /**
- * Without a UI, GetSurface fails and RunOnUIThread and PostToUIThread run the function only on
- * the thread that created the context. From another thread RunOnUIThread fails and
- * PostToUIThread discards the function.
+ * The host object for the UI thread. It serves IUIThread to every module and IDriverContext to
+ * drivers, and forwards both to the UI system that SetUI gives.
+ *
+ * Without a UI, the UI thread is the thread that created the object. On it RunSynchronous,
+ * RunOnUIThread, PostTask and PostToUIThread run the function immediately. From another thread
+ * RunSynchronous and RunOnUIThread fail, and PostTask and PostToUIThread discard the function.
+ * GetSurface fails without a UI.
  */
-class REX_API AppDriverContext final : public IDriverContext {
+class REX_API AppDriverContext final : public IDriverContext, public IUIThread {
  public:
   AppDriverContext(ISettingsRegistry& settings, ILogger& logger);
 
@@ -35,16 +40,24 @@ class REX_API AppDriverContext final : public IDriverContext {
   [[nodiscard]] Result<void> RunOnUIThread(MoveOnlyFunction<void()> fn) override;
   void PostToUIThread(MoveOnlyFunction<void()> fn) override;
 
+  bool IsUIThread() const override;
+  void PostTask(MoveOnlyFunction<void()> fn) override;
+  [[nodiscard]] bool RunSynchronous(MoveOnlyFunction<void()> fn) override;
+
   /**
-   * Sets the UI that serves RunOnUIThread and PostToUIThread.
+   * Sets the UI that the calls go to. Any thread.
    *
-   * @param ui The UI system, or null to serve neither.
+   * @param ui The UI system, or null for none.
    */
   void SetUI(IUIThread* ui);
 
  private:
+  /** Returns the UI that SetUI gave, or null. */
+  IUIThread* GetUI() const;
+
   ISettingsRegistry& settings_;
   ILogger& logger_;
+  mutable std::mutex mutex_;
   IUIThread* ui_ = nullptr;
   std::thread::id init_thread_;
 };
