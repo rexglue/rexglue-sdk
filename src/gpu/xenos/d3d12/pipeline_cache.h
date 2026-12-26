@@ -130,15 +130,6 @@ class PipelineCache {
   }
 
  private:
-  REX_PACKED_STRUCT(ShaderStoredHeader, {
-    u64 ucode_data_hash;
-
-    u32 ucode_dword_count : 31;
-    xenos::ShaderType type : 1;
-
-    static constexpr u32 kVersion = 0x20201219;
-  });
-
   // Changing any Pipeline* enum requires bumping PipelineDescription::kVersion.
   // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
   enum class PipelineStripCutIndex : u32 {

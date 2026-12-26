@@ -430,9 +430,9 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
                                 sizeof(shader_storage_file_header)) ==
           sizeof(shader_storage_file_header) &&
       shader_storage_file_header.magic == shader_storage_magic &&
-      shader_storage_file_header.version == ShaderStoredHeader::kVersion) {
+      shader_storage_file_header.version == pipeline_storage::ShaderStoredHeader::kVersion) {
     u64 shader_storage_valid_bytes = sizeof(shader_storage_file_header);
-    ShaderStoredHeader shader_header;
+    pipeline_storage::ShaderStoredHeader shader_header;
     std::vector<u32> ucode_dwords;
     ucode_dwords.reserve(0xFFFF);
     size_t shaders_translated = 0;
@@ -584,7 +584,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
   } else {
     platform::ResetStorageFile(storage_.shader_file, storage_.shader_file_path, 0);
     shader_storage_file_header.magic = shader_storage_magic;
-    shader_storage_file_header.version = ShaderStoredHeader::kVersion;
+    shader_storage_file_header.version = pipeline_storage::ShaderStoredHeader::kVersion;
     platform::AppendStorageFile(storage_.shader_file, &shader_storage_file_header,
                                 sizeof(shader_storage_file_header));
   }
@@ -1937,7 +1937,7 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
 }
 
 void PipelineCache::StorageWriteThread() {
-  ShaderStoredHeader shader_header;
+  pipeline_storage::ShaderStoredHeader shader_header;
   // Zero the unused bits so nothing leaks into the file.
   std::memset(&shader_header, 0, sizeof(shader_header));
 

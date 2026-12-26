@@ -124,15 +124,6 @@ class VulkanPipelineCache {
                                     bool* is_placeholder_out = nullptr) const;
 
  private:
-  REX_PACKED_STRUCT(ShaderStoredHeader, {
-    u64 ucode_data_hash;
-
-    u32 ucode_dword_count : 31;
-    xenos::ShaderType type : 1;
-
-    static constexpr u32 kVersion = 0x20261017;
-  });
-
   // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
   enum class PipelinePrimitiveTopology : u32 {
     kPointList,
