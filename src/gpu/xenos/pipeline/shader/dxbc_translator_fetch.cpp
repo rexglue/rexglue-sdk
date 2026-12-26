@@ -873,6 +873,10 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
     // The bindless sampler index is loaded to W after the coordinates, so W is a coordinate temp.
     u32 coord_and_sampler_temp = PushSystemTemp();
 
+    // The face coordinates limited before the offset, which the gradients aren't taken from.
+    const bool has_face_offset = instr.HasFaceOffset();
+    const u32 face_coord_temp = has_face_offset ? PushSystemTemp() : UINT32_MAX;
+
     bool coord_operand_temp_pushed = false;
     dxbc::Src coord_operand = LoadOperand(
         instr.operands[0], (1 << xenos::GetFetchOpDimensionComponentCount(instr.dimension)) - 1,
@@ -1034,6 +1038,11 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
       } break;
       default:
         break;
+    }
+    if (has_face_offset) {
+      LoadOffsetFaceCoordinate(instr, coord_operand, offsets[0], offsets[1],
+                               revert_resolution_scale_axes, size_and_is_3d_temp, coordinate_snap,
+                               face_coord_temp);
     }
     if (instr.attributes.unnormalized_coordinates) {
       PopSystemTemp();
@@ -1305,6 +1314,9 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
         }
       }
 
+      if (has_face_offset) {
+        ApplyOffsetFaceCoordinate(instr, face_coord_temp, coord_and_sampler_temp);
+      }
       if (coordinate_snap) {
         SnapTextureCoordinates(instr, coord_and_sampler_temp, size_and_is_3d_temp);
       }
@@ -1608,7 +1620,7 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
       }
     }
 
-    PopSystemTemp();
+    PopSystemTemp(has_face_offset ? 2 : 1);
     if (unnormalized_scale_temp != UINT32_MAX) {
       PopSystemTemp();
     }
@@ -2018,6 +2030,73 @@ u32 DXBCShaderTranslator::GetBindlessTextureSRVIndex(xenos::FetchOpDimension dim
     srv_index = srv_count_++;
   }
   return srv_index;
+}
+
+void DXBCShaderTranslator::LoadOffsetFaceCoordinate(const ParsedTextureFetchInstruction& instr,
+                                                    const dxbc::Src& coord, f32 offset_x,
+                                                    f32 offset_y, u32 scaled_axes, u32 size_temp,
+                                                    bool coordinate_snap, u32 face_temp) {
+  dxbc::Dest face_dest(dxbc::Dest::R(face_temp, 0b0011));
+  dxbc::Src face_src(dxbc::Src::R(face_temp));
+  if (instr.attributes.unnormalized_coordinates) {
+    a_.OpDiv(face_dest, coord, dxbc::Src::R(size_temp));
+  } else {
+    a_.OpMov(face_dest, coord);
+  }
+  a_.OpAdd(face_dest, face_src, dxbc::Src::LF(-1.0f));
+  if (coordinate_snap) {
+    // NaN takes the limit of its sign, as in SnapTextureCoordinates.
+    a_.OpAnd(dxbc::Dest::R(face_temp, 0b1100), dxbc::Src::R(face_temp, 0b01000000),
+             dxbc::Src::LU(UINT32_C(0x80000000)));
+    a_.OpMin(face_dest, face_src.Abs(), dxbc::Src::LF(kTextureCoordinateMax));
+    a_.OpOr(face_dest, face_src, dxbc::Src::R(face_temp, 0b11101110));
+  }
+  a_.OpMov(face_dest, face_src, true);
+  // The offset over the size, in ZW.
+  dxbc::Dest offset_dest(dxbc::Dest::R(face_temp, 0b1100));
+  dxbc::Src size_src(dxbc::Src::R(size_temp, 0b01000000));
+  const dxbc::Src offset_src(dxbc::Src::LF(0.0f, 0.0f, offset_x, offset_y));
+  if (scaled_axes & 0b011) {
+    a_.OpAnd(
+        dxbc::Dest::R(face_temp, 0b0100),
+        LoadSystemConstant(SystemConstants::Index::kTexturesResolutionScaled,
+                           offsetof(SystemConstants, textures_resolution_scaled), dxbc::Src::kXXXX),
+        dxbc::Src::LU(UINT32_C(1) << instr.operands[1].storage_index));
+    a_.OpIf(true, dxbc::Src::R(face_temp, dxbc::Src::kZZZZ));
+    const f32 scale_x = (scaled_axes & 0b001) ? static_cast<f32>(draw_resolution_scale_x_) : 1.0f;
+    const f32 scale_y = (scaled_axes & 0b010) ? static_cast<f32>(draw_resolution_scale_y_) : 1.0f;
+    a_.OpDiv(offset_dest, dxbc::Src::LF(0.0f, 0.0f, offset_x / scale_x, offset_y / scale_y),
+             size_src);
+    a_.OpElse();
+    a_.OpDiv(offset_dest, offset_src, size_src);
+    a_.OpEndIf();
+  } else {
+    a_.OpDiv(offset_dest, offset_src, size_src);
+  }
+  a_.OpAdd(face_dest, face_src, dxbc::Src::R(face_temp, 0b11101110));
+}
+
+void DXBCShaderTranslator::ApplyOffsetFaceCoordinate(const ParsedTextureFetchInstruction& instr,
+                                                     u32 face_temp, u32 coord_temp) {
+  dxbc::Dest coord_dest(dxbc::Dest::R(coord_temp, 0b0011));
+  dxbc::Src coord_src(dxbc::Src::R(coord_temp));
+  if (!instr.attributes.unnormalized_coordinates) {
+    a_.OpMov(coord_dest, dxbc::Src::R(face_temp));
+    return;
+  }
+  // An axis that counts texels is limited to the face after the offset.
+  dxbc::Dest counts_dest(dxbc::Dest::R(face_temp, 0b1100));
+  dxbc::Src counts_src(dxbc::Src::R(face_temp));
+  a_.OpUBFE(counts_dest,
+            dxbc::Src::LU(0, 0, fetch::kTextureClampModeFields[0].width,
+                          fetch::kTextureClampModeFields[1].width),
+            dxbc::Src::LU(0, 0, fetch::kTextureClampModeFields[0].offset,
+                          fetch::kTextureClampModeFields[1].offset),
+            RequestTextureFetchConstantWord(instr.operands[1].storage_index, 0));
+  a_.OpUShR(counts_dest, dxbc::Src::LU(xenos::kUnnormalizedCoordinateClampModes), counts_src);
+  a_.OpAnd(counts_dest, counts_src, dxbc::Src::LU(1));
+  a_.OpMov(coord_dest, coord_src, true);
+  a_.OpMovC(coord_dest, dxbc::Src::R(face_temp, 0b11101110), coord_src, dxbc::Src::R(face_temp));
 }
 
 void DXBCShaderTranslator::LoadUnnormalizedCoordinateScale(u32 tfetch_index, u32 axes,
@@ -2432,7 +2511,7 @@ void DXBCShaderTranslator::ClampTextureCoordinatesToBorder(
       is_cube ? 0b0011 : (1 << xenos::GetFetchOpDimensionComponentCount(instr.dimension)) - 1;
   dxbc::Dest coord_dest(dxbc::Dest::R(coord_temp, axes));
   dxbc::Src coord_src(dxbc::Src::R(coord_temp));
-  if (is_cube) {
+  if (is_cube && !instr.HasFaceOffset()) {
     // The clamp modes apply to what the filter takes past an edge of the face.
     a_.OpMov(coord_dest, coord_src, true);
   }

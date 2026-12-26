@@ -462,6 +462,43 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
   StoreResult(instr.result, result);
 }
 
+spv::Id SPIRVShaderTranslator::GetOffsetFaceCoordinate(spv::Id face_coordinate, spv::Id offset,
+                                                       spv::Id offset_coordinate,
+                                                       spv::Id counts_texels,
+                                                       bool coordinate_snap) {
+  auto limit = [&](spv::Id value) {
+    return builder_->CreateTriBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450NClamp,
+                                          value, const_float_0, const_float_1);
+  };
+  spv::Id from_start = builder_->CreateNoContractionBinOp(
+      spv::Op::OpFAdd, type_float, face_coordinate, builder_->makeFloatConstant(-1.0f));
+  if (coordinate_snap) {
+    // NaN takes the limit of its sign, as in the snapping of the coordinates.
+    const spv::Id sign =
+        builder_->createBinOp(spv::Op::OpBitwiseAnd, type_uint,
+                              builder_->createUnaryOp(spv::Op::OpBitcast, type_uint, from_start),
+                              builder_->makeUintConstant(UINT32_C(0x80000000)));
+    const spv::Id magnitude = builder_->CreateBinBuiltinCall(
+        type_float, ext_inst_glsl_std_450_, GLSLstd450NMin,
+        builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450FAbs,
+                                         from_start),
+        builder_->makeFloatConstant(kTextureCoordinateMax));
+    from_start = builder_->createUnaryOp(
+        spv::Op::OpBitcast, type_float,
+        builder_->createBinOp(spv::Op::OpBitwiseOr, type_uint,
+                              builder_->createUnaryOp(spv::Op::OpBitcast, type_uint, magnitude),
+                              sign));
+  }
+  const spv::Id limited_first =
+      builder_->CreateNoContractionBinOp(spv::Op::OpFAdd, type_float, limit(from_start), offset);
+  if (counts_texels == spv::NoResult) {
+    return limited_first;
+  }
+  // An axis that counts texels is limited to the face after the offset.
+  return builder_->createTriOp(spv::Op::OpSelect, type_float, counts_texels,
+                               limit(offset_coordinate), limited_first);
+}
+
 void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
     const ParsedTextureFetchInstruction& instr) {
   UpdateInstructionPredication(instr.is_predicated, instr.predicate_condition);
@@ -866,6 +903,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
     // Unnormalized coordinates are in texels only in the clamp to edge, halfway and border modes.
     // The repeating and mirroring modes take them as normalized, as if they were not flagged.
     spv::Id unnormalized_scale[] = {spv::NoResult, spv::NoResult, spv::NoResult};
+    spv::Id counts_texels[] = {spv::NoResult, spv::NoResult, spv::NoResult};
     if (instr.attributes.unnormalized_coordinates) {
       id_vector_temp_.clear();
       id_vector_temp_.push_back(const_int_0_);
@@ -891,6 +929,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                 builder_->createBinOp(spv::Op::OpShiftLeftLogical, type_uint,
                                       builder_->makeUintConstant(1), clamp_mode)),
             const_uint_0_);
+        counts_texels[i] = is_in_texels;
         unnormalized_scale[i] = builder_->createTriOp(spv::Op::OpSelect, type_float, is_in_texels,
                                                       const_float_1, size[i]);
         coordinates[i] = builder_->CreateNoContractionBinOp(spv::Op::OpFMul, type_float,
@@ -923,8 +962,12 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
       }
     }
 
+    const bool has_face_offset = instr.HasFaceOffset();
     {
       CubeFace cube_face = {};
+      // The face coordinates before the offset and the offsets over the size, of has_face_offset.
+      spv::Id face_coordinates[2] = {spv::NoResult, spv::NoResult};
+      spv::Id face_offsets[2] = {spv::NoResult, spv::NoResult};
       for (u32 i = 0; i <= static_cast<u32>(instr.dimension != xenos::FetchOpDimension::k1D); ++i) {
         spv::Id& coordinate_ref = coordinates[i];
         spv::Id component_offset = offset_values[i] != 0.0f
@@ -940,6 +983,18 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                                     component_offset_resolution_scaled, component_offset);
         }
         spv::Id size_component = size[i];
+        if (has_face_offset) {
+          face_coordinates[i] = coordinate_ref;
+          if (instr.attributes.unnormalized_coordinates) {
+            face_coordinates[i] = builder_->CreateNoContractionBinOp(
+                spv::Op::OpFDiv, type_float, coordinate_ref, size_component);
+          }
+          face_offsets[i] =
+              component_offset == spv::NoResult
+                  ? const_float_0
+                  : builder_->CreateNoContractionBinOp(spv::Op::OpFDiv, type_float,
+                                                       component_offset, size_component);
+        }
         if (instr.attributes.unnormalized_coordinates) {
           if (component_offset != spv::NoResult) {
             coordinate_ref = builder_->CreateNoContractionBinOp(spv::Op::OpFAdd, type_float,
@@ -1044,6 +1099,14 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                                   face, const_float_0);
         if (use_computed_lod && !instr.attributes.use_register_gradients) {
           cube_face = GetCubeFace(coordinates);
+        }
+        // The gradients are taken before the limit.
+        if (has_face_offset) {
+          for (u32 i = 0; i < 2; ++i) {
+            coordinates[i] =
+                GetOffsetFaceCoordinate(face_coordinates[i], face_offsets[i], coordinates[i],
+                                        counts_texels[i], coordinate_snap);
+          }
         }
       }
 
@@ -1488,7 +1551,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
               spv::NoPrecision);
           const u32 clamped_axis_count =
               is_cube ? 2 : xenos::GetFetchOpDimensionComponentCount(instr.dimension);
-          if (is_cube) {
+          if (is_cube && !instr.HasFaceOffset()) {
             // The clamp modes apply to what the filter takes past an edge of the face.
             for (u32 i = 0; i < clamped_axis_count; ++i) {
               coordinates[i] = builder_->CreateTriBuiltinCall(type_float, ext_inst_glsl_std_450_,

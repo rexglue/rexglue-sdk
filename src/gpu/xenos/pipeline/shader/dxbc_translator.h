@@ -892,6 +892,19 @@ class DXBCShaderTranslator : public ShaderTranslator {
   void ConvertTextureFixedPoint(u32 tfetch_index, bool point_sampling_possible,
                                 u32 result_components);
   /**
+   * Loads the face coordinates of a cube fetch with HasFaceOffset to XY of face_temp, limited to
+   * the face before the offset. ZW is scratch.
+   */
+  void LoadOffsetFaceCoordinate(const ParsedTextureFetchInstruction& instr, const dxbc::Src& coord,
+                                f32 offset_x, f32 offset_y, u32 scaled_axes, u32 size_temp,
+                                bool coordinate_snap, u32 face_temp);
+  /**
+   * Writes the coordinates of LoadOffsetFaceCoordinate to XY of coord_temp. An axis that counts
+   * texels keeps its coordinate with the offset, limited to the face.
+   */
+  void ApplyOffsetFaceCoordinate(const ParsedTextureFetchInstruction& instr, u32 face_temp,
+                                 u32 coord_temp);
+  /**
    * Loads what unnormalized coordinates are multiplied by to be in texels: 1 for the axes whose
    * clamp modes are in xenos::kUnnormalizedCoordinateClampModes, and the size for the others.
    */
