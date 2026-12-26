@@ -26,10 +26,6 @@
 
 #include <rex/app/app.h>
 #include <rex/apu/audio_system.h>
-#include <rex/driver.h>
-#include <rex/driver_context.h>
-#include <rex/driver_registration.h>
-#include <rex/driver_module.h>
 #include <rex/platform/native_window.h>
 #include <rex/cli.h>
 #include <rex/hid/input_system.h>
@@ -89,11 +85,13 @@ struct FakeUIState : FakeUIData {
 
 inline FakeUIState g_ui;
 
-class FakeUIDriver : public rex::ui::IUIDriver {
+class FakeUIDriver : public Module, public rex::ui::IUIDriver {
  public:
-  std::string_view GetName() const override { return "fake"; }
-  Result<void> Initialize(IDriverContext&) override { return {}; }
-  void Shutdown() override {}
+  explicit FakeUIDriver(ModuleName name = ModuleName("rexui-fake")) : name_(name) {}
+
+  const ModuleName& GetName() const override { return name_; }
+  REX_SERVES(rex::ui::IUIDriver)
+
   bool HasDisplay() const override { return g_ui.has_display; }
   Result<void> OpenWindow(const rex::ui::WindowConfig& config) override {
     if (g_ui.open_fails) {
@@ -192,22 +190,21 @@ class FakeUIDriver : public rex::ui::IUIDriver {
   std::vector<platform::HostLocale> GetPreferredLocales() override { return g_ui.locales; }
   std::string GetClipboardText() override { return g_ui.clipboard; }
   void SetClipboardText(std::string_view text) override { g_ui.clipboard = std::string(text); }
-};
-
-inline std::unique_ptr<IDriver> CreateFakeUI() {
-  return std::make_unique<FakeUIDriver>();
-}
-
-class FakeUIProvider final : public Module, public IDriverModule {
- public:
-  REX_MODULE_NAME(rex::ModuleName("fake_ui"))
-  REX_SERVES(IDriverModule)
-
-  std::span<const DriverRegistration> GetDrivers() const override { return kDrivers; }
 
  private:
-  static constexpr std::array<DriverRegistration, 1> kDrivers = {
-      DriverRegistration{DriverType::kUI, "fake", &CreateFakeUI}};
+  ModuleName name_;
+};
+
+class FakeUIProvider final : public Module {
+ public:
+  REX_MODULE_NAME(rex::ModuleName("fake_ui"))
+
+  [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override {
+    return factory.Get<IModuleManager>()->Register(driver_);
+  }
+
+ private:
+  FakeUIDriver driver_;
 };
 
 inline void Deliver(std::function<void(rex::ui::IUIEventListener&)> step) {
@@ -270,6 +267,8 @@ class UIApp final : public rex::test::ObjectApp<rex::app::App> {
 
   std::string input_drivers;
   bool without_input = false;
+  /** Modules the app registers after the driver modules. */
+  std::vector<rex::IModule*> extra_modules;
   std::function<void(rex::ui::IUISystem&)> configure;
   std::function<void(rex::ui::IUISystem&)> body;
   std::function<void()> on_release;
@@ -298,6 +297,7 @@ class UIApp final : public rex::test::ObjectApp<rex::app::App> {
     ObjectApp::OnRegisterModules(providers);
     providers.push_back(&provider_);
     providers.push_back(&input_provider_);
+    providers.insert(providers.end(), extra_modules.begin(), extra_modules.end());
   }
 
   Result<void> OnConfigure(SettingsRegistry& settings) override {

@@ -7,9 +7,7 @@
 #include <rex/logging/logger.h>
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
-#include <rex/ui/ui_driver.h>
 #include <rex/version.h>
-#include <rex/driver_module.h>
 #include <rex/ui_thread.h>
 
 namespace rex::ui {
@@ -24,7 +22,6 @@ UISystem& UIModule::GetOrCreateSystem() {
 
 Result<void> UIModule::Connect(IInterfaceFactory& factory) {
   GetOrCreateSystem();
-  context_ = factory.Get<IDriverContext>();
   info_ = factory.Get<IAppInfo>();
   settings_ = factory.Get<ISettingsRegistry>();
   logger_ = factory.Get<ILogger>();
@@ -47,33 +44,36 @@ void UIModule::Disconnect() {
   settings_ = nullptr;
   logger_ = nullptr;
   needs_ = nullptr;
-  context_ = nullptr;
+  driver_ = nullptr;
   factory_ = nullptr;
 }
 
+Result<void> UIModule::PreInit(IModuleManager& modules) {
+  if (!needs_->ui) {
+    return Ok();
+  }
+  auto loaded = LoadFirst<IUIDriver>(modules, system_->GetSettings().driver.Get());
+  if (!loaded) {
+    return std::unexpected(std::move(loaded.error()));
+  }
+  driver_ = *loaded;
+  system_->SetHeadless(!driver_ || !driver_->HasDisplay());
+  return Ok();
+}
+
 Result<void> UIModule::Init() {
-  rex::ui::IUIDriver* driver = nullptr;
-  if (needs_->ui) {
-    auto selected =
-        SelectDrivers(*factory_, DriverType::kUI, system_->GetSettings().driver.Get(), *context_);
-    if (selected && !selected->empty()) {
-      driver_ = std::move(selected->front());
-      driver = static_cast<rex::ui::IUIDriver*>(driver_.get());
-    } else if (!selected) {
-      REXUI_WARN("ui driver: {}", selected.error().message);
-    }
-  }
-  if (!driver && needs_->ui) {
-    return Err(ErrorCategory::kConfig, "no UI driver is available");
-  }
   rex::hid::IInputSystem* input = factory_->Get<rex::hid::IInputSystem>();
   rex::apu::IAudioSystem* audio = factory_->Get<rex::apu::IAudioSystem>();
   rex::gpu::IGraphicsSystem* graphics = factory_->Get<rex::gpu::IGraphicsSystem>();
   if (!audio || !graphics) {
-    Shutdown();
     return Err(ErrorCategory::kModule, "the UI module finds no audio or graphics system");
   }
-  if (system_->GetSettings().title.Get().empty() && driver && driver->HasDisplay()) {
+  const auto fail = [this](Error error) -> Result<void> {
+    system_->Stop();
+    system_->SetHeadless(!driver_ || !driver_->HasDisplay());
+    return std::unexpected(std::move(error));
+  };
+  if (system_->GetSettings().title.Get().empty() && driver_ && driver_->HasDisplay()) {
     if (auto set = system_->GetSettings().title.SetText(
             SettingLayer::kTitle,
             std::string(info_->GetAppName()) + " " + std::string(REXGLUE_BUILD_LABEL));
@@ -82,16 +82,14 @@ Result<void> UIModule::Init() {
     }
   }
   if (auto started =
-          system_->Start(driver, input, *audio, *graphics, *factory_, *settings_, *logger_);
+          system_->Start(driver_, input, *audio, *graphics, *factory_, *settings_, *logger_);
       !started) {
-    Shutdown();
-    return started;
+    return fail(started.error());
   }
-  if (needs_->ui && system_->IsHeadless()) {
-    Shutdown();
-    return Err(ErrorCategory::kConfig,
+  if (driver_ && system_->IsHeadless()) {
+    return fail(Error(ErrorCategory::kConfig,
                "the app needs a window, but the UI driver has no display or the window did not "
-               "open");
+               "open"));
   }
   return Ok();
 }
@@ -99,11 +97,9 @@ Result<void> UIModule::Init() {
 void UIModule::Shutdown() {
   if (system_) {
     system_->Stop();
+    system_->SetHeadless(true);
   }
-  if (driver_) {
-    driver_->Shutdown();
-    driver_.reset();
-  }
+  driver_ = nullptr;
 }
 
 }  // namespace rex::ui

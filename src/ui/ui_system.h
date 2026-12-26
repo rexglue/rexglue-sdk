@@ -118,6 +118,13 @@ class UISystem final : public rex::ui::IUISystem, public IUIControl, public IUIT
 
   void Stop();
 
+  /**
+   * Sets what IsHeadless returns while the system is stopped. Start sets it from its driver.
+   *
+   * @param headless True when the UI has no display.
+   */
+  void SetHeadless(bool headless);
+
   bool RunFrame(u32 timeout_ms) override;
 
  private:

@@ -73,6 +73,10 @@ bool UISystem::IsHeadless() const {
   return state_->headless.load();
 }
 
+void UISystem::SetHeadless(bool headless) {
+  state_->headless = headless;
+}
+
 bool UISystem::HasWindow() const {
   return state_->window_open.load();
 }

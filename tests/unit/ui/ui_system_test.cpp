@@ -256,6 +256,17 @@ REX_TEST_CASE("message box shows nothing when ui.driver is none", "[ui]") {
   app.Shutdown();
 }
 
+REX_TEST_CASE("an app that needs a UI starts without a window on ui.driver none", "[ui]") {
+  UIApp app;
+  app.configure = [](rex::ui::IUISystem& ui) {
+    CHECK(ui.GetSettings().driver.SetText(rex::SettingLayer::kTitle, "none"));
+  };
+  REQUIRE(app.Start());
+  CHECK(app.GetUI().IsHeadless());
+  CHECK_FALSE(app.GetUI().HasWindow());
+  app.Shutdown();
+}
+
 REX_TEST_CASE("prompt cancels with no window", "[ui]") {
   UIApp app(false);
   REQUIRE(app.Start());
@@ -1032,4 +1043,33 @@ REX_TEST_CASE("RunSynchronous inside a setting change function returns without r
 #endif
   CHECK(ui.RunSynchronous([&] { ran = true; }));
   CHECK(ran);
+}
+
+namespace {
+
+/** Loads rexui from its PreInit, which runs after the one of rexui. */
+class EarlyUIModule final : public rex::Module {
+ public:
+  REX_MODULE_NAME(rex::ModuleName("early_ui"))
+  REX_NEEDS(rex::ui::IUISystem)
+
+  [[nodiscard]] rex::Result<void> PreInit(rex::IModuleManager& modules) override {
+    failed = !modules.Load(rex::modules::kUI);
+    return rex::Ok();
+  }
+
+  bool failed = false;
+};
+
+}  // namespace
+
+REX_TEST_CASE("a rexui that failed when loaded early fails again in the later pass", "[ui]") {
+  EarlyUIModule early;
+  UIApp app;
+  app.extra_modules = {&early};
+  app.configure = [](rex::ui::IUISystem&) { g_ui.has_display = false; };
+  const auto started = app.Start();
+  CHECK(early.failed);
+  CHECK_FALSE(started);
+  app.Shutdown();
 }

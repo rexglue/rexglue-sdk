@@ -95,10 +95,10 @@ struct WindowFixture {
     group.Serve(static_cast<rex::IAppInfo&>(info), rex::IAppInfo::kInterface);
     REQUIRE(group.Load("rexgpu").has_value());
     REQUIRE(group.Load("rexgpu-xenos-vulkan").has_value());
-    REQUIRE(group.Load("rexui-sdl3").has_value());
     REQUIRE(group.Connect().has_value());
-    ui = Create<rex::ui::IUIDriver>(rex::DriverType::kUI, "sdl3");
-    REQUIRE(ui);
+    REQUIRE(ui_group.Load("rexui-sdl3").has_value());
+    REQUIRE(ui_group.Connect().has_value());
+    ui = ui_group.FindAll<rex::ui::IUIDriver>().front();
     gpu = Create<rex::gpu::IGraphicsDriver>(rex::DriverType::kGraphics, "xenos-vulkan");
     REQUIRE(gpu);
   }
@@ -108,10 +108,7 @@ struct WindowFixture {
       gpu->Shutdown();
       gpu.reset();
     }
-    if (ui) {
-      ui->Shutdown();
-      ui.reset();
-    }
+    ui_group.Shutdown();
   }
 
   template <typename T>
@@ -133,7 +130,7 @@ struct WindowFixture {
     SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
     REQUIRE(
         REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "ui.sdl.video_driver", "").has_value());
-    REQUIRE(ui->Initialize(context).has_value());
+    REQUIRE(ui_group.Init().has_value());
     if (!ui->HasDisplay()) {
       return false;
     }
@@ -185,7 +182,8 @@ struct WindowFixture {
   rex::test::FakeDriverContext context;
   FakeAppInfo info;
   rex::ModuleGroup group;
-  std::unique_ptr<rex::ui::IUIDriver> ui;
+  rex::ModuleGroup ui_group;
+  rex::ui::IUIDriver* ui = nullptr;
   std::unique_ptr<rex::gpu::IGraphicsDriver> gpu;
   rex::u32 width = 0;
   rex::u32 height = 0;

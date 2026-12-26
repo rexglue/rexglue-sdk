@@ -485,6 +485,7 @@ class SyncProvider final : public rex::Module, public rex::IDriverModule {
 
   [[nodiscard]] rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
     auto* modules = factory.Get<rex::IModuleManager>();
+    REX_TRY_VOID(modules->Register(ui_));
     REX_TRY_VOID(modules->Register(input_));
     return modules->Register(audio_);
   }
@@ -494,8 +495,8 @@ class SyncProvider final : public rex::Module, public rex::IDriverModule {
  private:
   rex::test::CountingAudio audio_;
   rex::test::CountingInput input_;
-  static constexpr std::array<rex::DriverRegistration, 2> kDrivers = {
-      rex::DriverRegistration{rex::DriverType::kUI, "count", &rex::test::CreateUI},
+  rex::test_ui::FakeUIDriver ui_{rex::ModuleName("rexui-count")};
+  static constexpr std::array<rex::DriverRegistration, 1> kDrivers = {
       rex::DriverRegistration{rex::DriverType::kGraphics, "count", &CreateSyncGraphics}};
 };
 

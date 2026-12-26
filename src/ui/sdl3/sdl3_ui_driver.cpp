@@ -12,9 +12,6 @@
 #include <SDL3/SDL.h>
 
 #include <rex/logging/log_category.h>
-#include <rex/driver.h>
-#include <rex/driver_context.h>
-#include <rex/driver_registration.h>
 #include <rex/platform/native_window.h>
 #include <rex/ui/ui_driver.h>
 #include <rex/ui/dialog.h>
@@ -45,13 +42,6 @@
 namespace rex::ui::sdl3 {
 
 namespace {
-
-std::unique_ptr<IDriver> CreateDriver() {
-  return std::make_unique<SDL3UIDriver>();
-}
-
-constexpr std::array<DriverRegistration, 1> kDrivers = {
-    DriverRegistration{DriverType::kUI, "sdl3", &CreateDriver}};
 
 /** Wheel units per detent that the pointer reports, matching the Windows WHEEL_DELTA. */
 constexpr i32 kScrollPerDetent = 120;
@@ -151,7 +141,7 @@ void PublishSurfaceSize(SDL_Window* window) {
 }  // namespace
 
 struct SDL3UIDriver::State {
-  IDriverContext* context = nullptr;
+  ISettingsRegistry* settings = nullptr;
   bool video_started = false;
   SDL_Window* window = nullptr;
   SDL_WindowID window_id = 0;
@@ -504,15 +494,22 @@ SDL3UIDriver::~SDL3UIDriver() {
   Shutdown();
 }
 
-std::string_view SDL3UIDriver::GetName() const {
-  return "sdl3";
+Result<void> SDL3UIDriver::Connect(IInterfaceFactory& factory) {
+  rex::memory::SetTagName(rex::ui::kUI, "UI");
+  auto* settings = factory.Get<ISettingsRegistry>();
+  REX_TRY_VOID(settings->Register(*this));
+  state_->settings = settings;
+  return Ok();
 }
 
-Result<void> SDL3UIDriver::Initialize(IDriverContext& context) {
+void SDL3UIDriver::Disconnect() {
+  state_->settings->Unregister(*this);
+  state_->settings = nullptr;
+}
+
+Result<void> SDL3UIDriver::Init() {
   State& s = *state_;
-  s.context = &context;
   s.main_thread = std::this_thread::get_id();
-  REX_TRY_VOID(context.GetSettingsRegistry().Register(*this));
   SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
   std::string driver = video_driver.Get();
 #if REX_PLATFORM_MAC
@@ -553,12 +550,10 @@ void SDL3UIDriver::Shutdown() {
   }
   if (s.video_started) {
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
-    s.video_started = false;
   }
-  if (s.context) {
-    s.context->GetSettingsRegistry().Unregister(*this);
-    s.context = nullptr;
-  }
+  ISettingsRegistry* const settings = s.settings;
+  s = State{};
+  s.settings = settings;
 }
 
 bool SDL3UIDriver::HasDisplay() const {
@@ -919,15 +914,6 @@ void SDL3UIDriver::SetClipboardText(std::string_view text) {
   SDL_SetClipboardText(std::string(text).c_str());
 }
 
-Result<void> SDL3UIProvider::Connect(IInterfaceFactory&) {
-  rex::memory::SetTagName(rex::ui::kUI, "UI");
-  return Ok();
-}
-
-std::span<const DriverRegistration> SDL3UIProvider::GetDrivers() const {
-  return kDrivers;
-}
-
 }  // namespace rex::ui::sdl3
 
-REX_DECLARE_MODULE(rex::ui::sdl3::SDL3UIProvider)
+REX_DECLARE_MODULE(rex::ui::sdl3::SDL3UIDriver)
