@@ -107,6 +107,9 @@ std::string RenderGradients() {
     const Value limited = gradients.LimitFaceCoordinate(bits);
     return e.Select(Value("isCube"), limited, bits);
   };
+  const Value exact_mask = e.Constant(UINT32_C(0xFFFFFFFF));
+  const Value cut_mask = e.Constant(UINT32_C(0xFFFFFF80));
+  const Value operand_mask = e.Select(Value("isCube"), exact_mask, cut_mask);
   std::array<Value, 4> results;
   static constexpr std::array<std::array<std::string_view, 3>, 2> kPixels = {{
       {"topLeft.x", "topRight.x", "bottomLeft.x"},
@@ -116,8 +119,8 @@ std::string RenderGradients() {
     const Value start = get_coordinate(kPixels[axis][0]);
     const Value right = get_coordinate(kPixels[axis][1]);
     const Value below = get_coordinate(kPixels[axis][2]);
-    results[axis * 2] = gradients.Difference(right, start);
-    results[axis * 2 + 1] = gradients.Difference(below, start);
+    results[axis * 2] = gradients.Difference(right, start, operand_mask);
+    results[axis * 2 + 1] = gradients.Difference(below, start, operand_mask);
   }
   return std::format(
       "\nuint4 rexGetGradients(uint2 topLeft, uint2 topRight, uint2 bottomLeft, bool isCube)\n"
@@ -224,8 +227,9 @@ std::string RenderQuadGradients() {
   std::string lines;
   Emitter e(lines);
   fetch::QuadGradientCodeEmitter<Emitter> gradients(e);
-  const Value horizontal = gradients.Difference(Value("topRight.z"), Value("topLeft.z"));
-  const Value vertical = gradients.Difference(Value("bottomLeft.z"), Value("topLeft.z"));
+  const Value cut_mask = e.Constant(UINT32_C(0xFFFFFF80));
+  const Value horizontal = gradients.Difference(Value("topRight.z"), Value("topLeft.z"), cut_mask);
+  const Value vertical = gradients.Difference(Value("bottomLeft.z"), Value("topLeft.z"), cut_mask);
   return std::format(
       "\nstruct rexGradients\n"
       "{{\n"

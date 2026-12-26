@@ -314,9 +314,11 @@ void CheckGradients(std::string_view name) {
     for (size_t k = 0; k < 6; ++k) {
       pixels[k] = record[0] ? gradients.LimitFaceCoordinate(record[1 + k]) : record[1 + k];
     }
-    const std::array<u32, 4> result = {
-        gradients.Difference(pixels[2], pixels[0]), gradients.Difference(pixels[4], pixels[0]),
-        gradients.Difference(pixels[3], pixels[1]), gradients.Difference(pixels[5], pixels[1])};
+    const u32 operand_mask = record[0] ? UINT32_C(0xFFFFFFFF) : UINT32_C(0xFFFFFF80);
+    const std::array<u32, 4> result = {gradients.Difference(pixels[2], pixels[0], operand_mask),
+                                       gradients.Difference(pixels[4], pixels[0], operand_mask),
+                                       gradients.Difference(pixels[3], pixels[1], operand_mask),
+                                       gradients.Difference(pixels[5], pixels[1], operand_mask)};
     matched += result == std::array<u32, 4>{record[7], record[8], record[9], record[10]};
     is_misused |= e.IsMisused();
   }
@@ -346,6 +348,11 @@ REX_TEST_CASE("T-LOD the gradient steps give the console's getGradients result",
 REX_TEST_CASE("T-QUADCUT both coordinates of a gradient are cut to the bits of the larger one",
               "[gpu]") {
   CheckGradients("T-QUADCUT.txt");
+}
+
+REX_TEST_CASE("T-CUBEGRAD the gradient steps take the exact difference of two cube coordinates",
+              "[gpu]") {
+  CheckGradients("T-CUBEGRAD.txt");
 }
 
 REX_TEST_CASE("The quad read steps give the corners of a quad from the differences of its pixels",
