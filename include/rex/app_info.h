@@ -12,22 +12,11 @@
 
 #include <string_view>
 
-#include <rex/driver.h>
 #include <rex/module.h>
 
 namespace rex {
 
-struct AppSysRequirements {
-  bool graphics = false; /**< A graphics driver is required. */
-  bool audio = false;
-  bool input = false; /**< At least one input driver is required. */
-  bool ui = false;    /**< A UI driver with a window is required. */
-};
-
-REX_DECLARE_INTERFACE(IAppInfo, 2)
-/** Returns what the app requires of the systems. */
-  virtual const AppSysRequirements& GetRequirements() const = 0;
-
+REX_DECLARE_INTERFACE(IAppInfo, 3)
   virtual std::string_view GetAppName() const = 0;
 };
 

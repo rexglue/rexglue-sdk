@@ -767,7 +767,7 @@ REX_TEST_CASE("A damaged XEX fails a run and a patch in a folder is skipped",
   Place(image, 0x100, BuildShader(MakeAddProgram(), MakeShadowFixture()));
   const std::vector<rex::u8> xex = PackXEX(image);
 
-  rex::filesystem::IFileSystemFactory* factory = REX_FILES();
+  rex::filesystem::IFileSystemFactory* factory = REX_FILESYSTEM();
   REQUIRE(factory);
   const auto base = factory->ParseXEX(xex);
   REQUIRE(base);

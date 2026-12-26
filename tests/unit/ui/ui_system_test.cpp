@@ -28,13 +28,13 @@
 #include <rex/platform/lock_order.h>
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
+#include <rex/ui_thread.h>
 #include <rex/logging/logger.h>
 #include <rex/ui/ui_system.h>
 #include <rex/overlay_renderer.h>
 #include <rex/ui/dialog.h>
 #include <rex/ui/ui_event.h>
 
-#include "base/driver_context.h"
 #include "ui_harness.h"
 
 using rex::test_ui::g_ui;
@@ -182,6 +182,17 @@ REX_TEST_CASE("API serves the UI system only while the app runs", "[ui]") {
   CHECK(REX_INTERFACE(rex::ui::IUISystem) == nullptr);
 }
 
+REX_TEST_CASE("the loaded UI driver does not unload", "[ui]") {
+  UIApp app;
+  REQUIRE(app.Start());
+  rex::IModuleManager* modules = REX_INTERFACE(rex::IModuleManager);
+  REQUIRE(modules);
+  const auto refused = modules->Unload(rex::ModuleName("rexui-fake"));
+  REQUIRE_FALSE(refused);
+  CHECK(refused.error().message.find("it is the UI driver") != std::string::npos);
+  app.Shutdown();
+}
+
 REX_TEST_CASE("headless loop runs", "[ui]") {
   UIApp app(false);
   app.configure = [](rex::ui::IUISystem& ui) {
@@ -253,6 +264,17 @@ REX_TEST_CASE("message box shows nothing when ui.driver is none", "[ui]") {
   ui.ShowMessage(rex::MessageType::kError, "Title", "Body");
   CHECK(g_ui.boxes.empty());
   CHECK(g_platform_boxes.empty());
+  app.Shutdown();
+}
+
+REX_TEST_CASE("an app that needs a UI starts without a window on ui.driver none", "[ui]") {
+  UIApp app;
+  app.configure = [](rex::ui::IUISystem& ui) {
+    CHECK(ui.GetSettings().driver.SetText(rex::SettingLayer::kTitle, "none"));
+  };
+  REQUIRE(app.Start());
+  CHECK(app.GetUI().IsHeadless());
+  CHECK_FALSE(app.GetUI().HasWindow());
   app.Shutdown();
 }
 
@@ -501,6 +523,36 @@ REX_TEST_CASE("a post from another thread wakes the driver", "[ui]") {
   app.Shutdown();
 }
 
+REX_TEST_CASE("a stop waits for a wake up of the driver from another thread", "[ui]") {
+  UIApp app;
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  std::atomic<std::thread::id> poster_id{};
+  std::atomic<bool> entered{false};
+  std::atomic<bool> returned{false};
+  g_ui.on_wake = [&] {
+    if (std::this_thread::get_id() != poster_id.load() || entered.exchange(true)) {
+      return;
+    }
+    ui.PostTask([] {});
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    returned = true;
+  };
+  std::thread poster([&] {
+    poster_id = std::this_thread::get_id();
+    ui.PostTask([] {});
+  });
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!entered.load() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  CHECK(entered.load());
+  app.Shutdown();
+  CHECK(returned.load());
+  poster.join();
+  g_ui.on_wake = nullptr;
+}
+
 REX_TEST_CASE("a locked pointer mode reports motion", "[ui]") {
   UIApp app;
   REQUIRE(app.Start());
@@ -655,12 +707,10 @@ REX_TEST_CASE("a post to the UI thread from a worker returns while the UI thread
   REQUIRE(app.Start());
   rex::IUIThread* ui = REX_INTERFACE(rex::IUIThread);
   REQUIRE(ui != nullptr);
-  rex::AppDriverContext context(REX_SETTINGS(), REX_LOGGER());
-  context.SetUI(ui);
   std::atomic<bool> ran{false};
   std::atomic<bool> returned{false};
   std::thread worker([&] {
-    context.PostToUIThread([&ran] { ran = true; });
+    ui->PostTask([&ran] { ran = true; });
     returned = true;
   });
   worker.join();
@@ -668,7 +718,6 @@ REX_TEST_CASE("a post to the UI thread from a worker returns while the UI thread
   CHECK_FALSE(ran.load());
   app.Pump();
   CHECK(ran.load());
-  context.SetUI(nullptr);
   app.Shutdown();
 }
 
@@ -1032,4 +1081,33 @@ REX_TEST_CASE("RunSynchronous inside a setting change function returns without r
 #endif
   CHECK(ui.RunSynchronous([&] { ran = true; }));
   CHECK(ran);
+}
+
+namespace {
+
+/** Loads rexui from its PreInit, which runs after the one of rexui. */
+class EarlyUIModule final : public rex::Module {
+ public:
+  REX_MODULE_NAME(rex::ModuleName("early_ui"))
+  REX_NEEDS(rex::ui::IUISystem)
+
+  [[nodiscard]] rex::Result<void> PreInit(rex::IModuleManager& modules) override {
+    failed = !modules.Load(rex::modules::kUI);
+    return rex::Ok();
+  }
+
+  bool failed = false;
+};
+
+}  // namespace
+
+REX_TEST_CASE("a rexui that failed when loaded early fails again in the later pass", "[ui]") {
+  EarlyUIModule early;
+  UIApp app;
+  app.extra_modules = {&early};
+  app.configure = [](rex::ui::IUISystem&) { g_ui.has_display = false; };
+  const auto started = app.Start();
+  CHECK(early.failed);
+  CHECK_FALSE(started);
+  app.Shutdown();
 }

@@ -26,15 +26,14 @@ class D3D12XenosGraphicsDriver : public XenosGraphicsDriverBase {
   D3D12XenosGraphicsDriver();
   ~D3D12XenosGraphicsDriver() override;
 
-  [[nodiscard]] Result<void> Initialize(IDriverContext& context) override;
-  void Shutdown() override;
+  [[nodiscard]] Result<void> Connect(ISettingsRegistry& registry,
+                                     GraphicsSettings* graphics) override;
+  void Disconnect() override;
 
   const D3D12Settings& GetD3D12Settings() const { return d3d12_settings_; }
 
-  std::string_view GetName() const override { return "xenos-d3d12"; }
-
  protected:
-  void CreateProvider(bool with_presentation) override;
+  [[nodiscard]] Result<void> CreateProvider(bool with_presentation) override;
   std::unique_ptr<CommandProcessor> CreateCommandProcessor() override;
 
   D3D12Settings d3d12_settings_;

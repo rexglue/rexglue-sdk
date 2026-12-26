@@ -27,10 +27,6 @@
 #include <rex/hid/input_driver.h>
 #include <rex/hid/pad.h>
 #include <rex/hid/input_system.h>
-#include <rex/driver.h>
-#include <rex/driver_context.h>
-#include <rex/driver_registration.h>
-#include <rex/driver_module.h>
 #include <rex/ui/ui_system.h>
 
 #include "hid/tap_latch.h"
@@ -50,6 +46,7 @@ struct FakeState {
   std::map<u64, u16> presses;
   u64 revision = 1;
   std::vector<rex::hid::PadVibration> vibrations;
+  bool fail_init = false;
 };
 
 inline std::array<FakeState, 2> g_fake;
@@ -63,11 +60,17 @@ inline rex::hid::PadDevice MakePad(u64 id, i32 xinput_slot, const char* name = "
 }
 
 template <int N>
-class FakeDriver final : public rex::hid::IInputDriver {
+class FakeDriver final : public rex::Module, public rex::hid::IInputDriver {
  public:
-  std::string_view GetName() const override { return N == 0 ? "fake_a" : "fake_b"; }
-  rex::Result<void> Initialize(rex::IDriverContext&) override { return {}; }
-  void Shutdown() override {}
+  REX_MODULE_NAME(rex::ModuleName(N == 0 ? "rexhid-fake_a" : "rexhid-fake_b"))
+  REX_SERVES(rex::hid::IInputDriver)
+
+  rex::Result<void> Init() override {
+    if (g_fake[N].fail_init) {
+      return rex::Err(rex::ErrorCategory::kPlatform, "no device");
+    }
+    return {};
+  }
   u64 GetDeviceRevision() const override { return g_fake[N].revision; }
   void EnumerateDevices(std::vector<rex::hid::PadDevice>& out) override { out = g_fake[N].devices; }
   rex::Result<rex::hid::PadState> GetDeviceState(rex::hid::PadDeviceID id) override {
@@ -92,22 +95,19 @@ class FakeDriver final : public rex::hid::IInputDriver {
   }
 };
 
-template <int N>
-std::unique_ptr<rex::IDriver> Create() {
-  return std::make_unique<FakeDriver<N>>();
-}
-
-class FakeProvider final : public rex::Module, public rex::IDriverModule {
+class FakeProvider final : public rex::Module {
  public:
-  REX_MODULE_NAME("fake")
-  REX_SERVES(rex::IDriverModule)
+  REX_MODULE_NAME(rex::ModuleName("fake"))
 
-  std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
+  [[nodiscard]] rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
+    auto* modules = factory.Get<rex::IModuleManager>();
+    REX_TRY_VOID(modules->Register(a_));
+    return modules->Register(b_);
+  }
 
  private:
-  static constexpr std::array<rex::DriverRegistration, 2> kDrivers = {
-      rex::DriverRegistration{rex::DriverType::kInput, "fake_a", &Create<0>},
-      rex::DriverRegistration{rex::DriverType::kInput, "fake_b", &Create<1>}};
+  FakeDriver<0> a_;
+  FakeDriver<1> b_;
 };
 
 class InputApp final : public rex::test::ObjectApp<rex::app::App> {

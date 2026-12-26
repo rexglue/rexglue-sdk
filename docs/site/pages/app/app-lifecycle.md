@@ -31,7 +31,6 @@ A lifecycle call is a public method of the app that the program calls. A hook is
 | `GetActions` | `Init`, before the command line is read | Declare command line actions. |
 | `OnAction` | `Init`, once for each action on the command line | Handle an action. |
 | `OnToolAction` | `Init`, in place of `OnInit` in a tool run | Do the job of a tool action and return its exit code. |
-| `GetRequirements` | `Init`, before the drivers are selected | State which systems the program needs. |
 | `GetCrashOptions` | `Init`, before the crash reporter is installed | Set the crash reporter options. |
 | `OnInit` | `Init`, last, with the window open | Start your own work, such as adding fonts, styles and UI overlays. |
 | `OnRun` | `Run` | Replace the frame loop. |
@@ -55,7 +54,7 @@ See `App` and `TitleApp` in the API reference for the signatures.
 
 The UI thread is the thread that calls `App::Init`. It runs the window and its event loop. In a `TitleApp`, every lifecycle call and every hook runs on the UI thread.
 
-- To run code on the UI thread from another thread, call `IUISystem::PostTask`.
+- To run code on the UI thread from another thread, call `PostTask` of `rex::IUIThread` from `rex/ui_thread.h`, or `RunSynchronous` to wait for the result. Get the interface with `REX_INTERFACE(rex::IUIThread)`.
 - `IUISystem::HasWindow` returns false when the program runs headless, with no window.
 
 ### Phases
@@ -82,7 +81,7 @@ stateDiagram-v2
 | Phase | Meaning |
 |---|---|
 | `kStart` | `Init` has begun. The modules load and connect, and the settings from the config file, the environment and the command line apply. |
-| `kProviders` | The driver modules load, every module inits and the drivers start. |
+| `kProviders` | The systems load their drivers and every module inits. |
 | `kRunning` | The window, input, audio, UI and UI overlays work, and no game is loaded. |
 | `kTitleLaunch` | `LaunchTitle` loads and launches the game, and the drivers attach. |
 | `kTitleRunning` | The game runs. |
@@ -153,13 +152,13 @@ See [Exit Codes](../reference/errors.md#exit-codes) for the value that `main` re
 9. If `app.single_instance` is not empty, the app takes the instance lock of that name.
 10. The app opens the log file, unless a run before a [reload](#reload) opened it.
 11. The app installs the crash reporter with the options from `GetCrashOptions`.
-12. The app calls `GetRequirements` and collects the driver modules that the driver settings select.
-13. `rex::Init` loads the driver modules, starts the profiler if `perf.profiler` is set, and inits every module. Each system starts its drivers.
+12. `rex::Init` starts the profiler if `perf.profiler` is set and inits the core modules.
+13. `rex::Init` calls `PreInit` on the other modules, in which each system loads the drivers of its setting, and then inits them.
 14. The app freezes the `kInitOnly` settings.
 15. `OnInit` runs. The systems run and the window is open.
 16. The app reports each setting name that a source set and that no settings class declares.
 
-A program that calls `rex::Init` without `App` gets none of steps 4 to 12. `App` runs them inside the `select_plugins` callback of `rex::Init`, after the modules connect and before they init (see [Modules and Interfaces](modules.md#lifecycle)).
+A program that calls `rex::Init` without `App` gets none of steps 4 to 11. `App` runs them inside the `on_connected` callback of `rex::Init`, after the modules connect and before they init (see [Modules and Interfaces](modules.md#lifecycle)).
 
 `App::GetCommandLine` returns the `CLIArgList` that `Init` received, with its options and positional arguments. It works from the start of `Init`, so `OnConfigure` can read a named option with `GetCommandLine().Get("name")`, and it stays valid until the app is destroyed. Before `Init` it fails a check. `GetArgs` returns only the positional arguments that the framework did not consume.
 
@@ -188,16 +187,14 @@ A command line error shows no message box. The app prints `command line action f
 
 | Step | Fails when |
 |---|---|
-| 3, 13 | A module fails to load, connect or init. A driver module that fails to load only logs a warning, but a system that needs it then fails to init. |
+| 3, 12, 13 | A module fails to load, connect or init. |
 | 4, 6, 15 | `OnConfigure`, `OnAction` or `OnInit` returns an error. |
 | 5 | `GetActions` returns an action with an invalid name, a duplicate name or the name of an older option. An option that is not a setting name, an action or one of the [older options](settings.md#command-line), and a refused value, log a warning and are skipped. |
 | 9 | Another running copy holds the instance lock. `Shutdown` then returns 75. |
 | 11 | The crash reporter cannot be installed. |
-| 13 | A system that the app requires has no driver. A `TitleApp` fails when `gpu.driver`, `apu.driver`, `ui.driver` or `hid.drivers` is `none`. |
+| 13 | A driver setting names drivers and none of them loads (see [Selecting Drivers](modules.md#selecting-drivers)). |
 
 A wrong setting from the user never fails a step. A config file that does not parse, a refused value and an unknown name or option each log a warning, and the setting keeps its earlier value. See [Values and Errors](settings.md#values-and-errors). An environment variable for an unknown name is never read.
-
-See [Selecting Drivers](modules.md#selecting-drivers) for the driver settings.
 
 ### Tool Runs
 
@@ -218,7 +215,7 @@ A command line with a tool action starts a tool run. `Init` runs the same steps 
 | 6 | `OnAction` runs for each action. | `OnAction` runs for the other actions, not for the tool action. |
 | 9 | Takes the instance lock when `app.single_instance` is set. | Takes it only when the action declares `CLIToolOption::kInstanceLock`. |
 | 10 | Opens the log file. | Opens it only when the action declares `CLIToolOption::kLogFile`. |
-| 12 and 13 | Load the driver modules that the settings select. | Load no driver module, whatever `GetRequirements` returns. |
+| 13 | Calls `PreInit`, so the systems load their drivers. | Skips `PreInit`, so no driver loads. |
 | 15 | `OnInit` runs. | `OnToolAction` runs with the action and the text given with it. |
 
 From the moment the app finds the tool action:
@@ -242,7 +239,7 @@ When `OnToolAction` returns an exit code, the app requests a shutdown with it an
 `TitleApp::LaunchTitle` returns success and loads nothing when a shutdown was requested. Otherwise it runs these steps:
 
 1. The app calls `CreateGameSource`. The default returns no file tree, and the game files then come from `title.game_root`, which can be a folder, a package file or a disc image file. The launch fails when that setting is empty or the path does not exist. When the hook returns a file tree, the app does not read `title.game_root`.
-2. The app calls `TitleRuntime::Load`. `Load` lays the sources of `TitleRuntime::SetVFSOverlays` and the path of `title.game_vfs_overlay` over `game:` as VFS overlays. On the first `Load`, the selector that the `TitleApp` constructor set adds the recompiled module of the app to the module group, after the system libraries, and the module connects and inits. A restart reuses it.
+2. The app calls `TitleRuntime::Load`. `Load` lays the sources of `TitleRuntime::SetVFSOverlays` and the path of `title.game_vfs_overlay` over `game:` as VFS overlays. On the first `Load`, the selector that the `TitleApp` constructor set registers the recompiled module of the app and loads it through [`IModuleManager`](modules.md#loading-a-module-at-runtime). A restart reuses it.
 3. The app registers the exit callback, which posts `TitleApp::OnTitleExit` to the UI thread.
 4. The app calls `OnTitleLaunch`. If the hook returns an error, the game unloads and the launch fails.
 5. The app calls `TitleRuntime::Launch`. Inside it, the modules that serve `ITitleEvents` receive `OnTitleLaunch` (see [Title Events](modules.md#title-events)).
@@ -356,6 +353,7 @@ Code that keeps a pointer to one of these objects must stop using it at the poin
 
 | Object | Valid until |
 |---|---|
-| The `IDriverContext` passed to `IDriver::Initialize`, or the `IInterfaceFactory` passed to `IModule::Connect` | The matching `Shutdown` or `Disconnect` returns. |
+| The `IInterfaceFactory` passed to `IModule::Connect` | `Disconnect` returns. |
+| The `IModuleManager` from `PreInit` or `REX_INTERFACE` | `Shutdown` of the module returns. |
 | Guest memory of the game | `TitleRuntime::Unload` |
 | The process logger from `REX_LOGGER()` | The process ends. |

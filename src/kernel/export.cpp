@@ -67,13 +67,13 @@ static_assert(SortedUnique(kXboxkrnlExports),
               "xboxkrnl export table is not sorted by unique ordinal");
 static_assert(SortedUnique(kXBDMExports), "XBDM export table is not sorted by unique ordinal");
 
-struct ModuleName {
+struct ExportModuleName {
   ExportModule module;
   std::string_view short_name;
   std::string_view long_name;
 };
 
-constexpr ModuleName kModuleNames[] = {
+constexpr ExportModuleName kModuleNames[] = {
     {ExportModule::kXboxkrnl, "xboxkrnl", "xboxkrnl.exe"},
     {ExportModule::kXAM, "xam", "xam.xex"},
     {ExportModule::kXBDM, "xbdm", "xbdm.xex"},

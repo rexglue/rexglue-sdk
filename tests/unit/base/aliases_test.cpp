@@ -309,6 +309,16 @@ void CheckNotice(rex::log::LogCaptureSink& sink, const OldName& old) {
   CHECK(Count(sink, text) == 1);
 }
 
+/** Sets each driver setting a check changed back to none, so no driver module loads. */
+void TurnDriversOff() {
+  for (const char* name : {"apu.driver", "gpu.driver", "hid.drivers", "ui.driver"}) {
+    auto found = REX_SETTINGS().Find(name);
+    if (found && (*found)->GetLayer() > SettingLayer::kTitle) {
+      CHECK(REX_SETTINGS().SetText(SettingLayer::kRuntime, name, "none"));
+    }
+  }
+}
+
 }  // namespace
 
 REX_TEST_CASE("aliases cover every old name", "[base][aliases]") {
@@ -324,6 +334,7 @@ REX_TEST_CASE("aliases cover every old name", "[base][aliases]") {
     for (const OldName& old : kOldFields) {
       CheckLanding(old);
     }
+    TurnDriversOff();
     return rex::Ok();
   };
   app.init = [&]() -> rex::Result<void> {
@@ -414,6 +425,7 @@ REX_TEST_CASE("the structural flags map to their settings", "[base][aliases]") {
       CHECK((*found)->GetLayer() == SettingLayer::kCommandLine);
       CHECK((*found)->GetText() == text);
     }
+    TurnDriversOff();
     sink_guard.Reset();
     return rex::Ok();
   };

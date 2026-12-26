@@ -42,7 +42,7 @@ std::string TypeName(fs::ContainerType type) {
 
 [[nodiscard]] rex::Result<void> Dump(const VFSDumpOptions& args, rex::codegen::ToolApp& tools) {
   REX_TRY_VOID(tools.Start());
-  fs::IFileSystemFactory* files = REX_FILES();
+  fs::IFileSystemFactory* files = REX_FILESYSTEM();
   if (!files) {
     return rex::Err<void>(rex::ErrorCategory::kModule, "the file system module is not running");
   }

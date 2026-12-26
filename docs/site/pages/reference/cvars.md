@@ -102,7 +102,7 @@ Every program has these settings. Declared by [`AudioSettings`](../devices/audio
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
-| `apu.driver` | `string` | `"sdl3"` | init only | Audio driver, `sdl3` or `none`. The driver loads only for an app that requires audio. `none` plays no sound and fails in an app that requires audio, such as a `TitleApp`. |
+| `apu.driver` | `string` | `"sdl3"` | requires restart | Audio driver, such as `sdl3`. The first driver that loads runs when the value is a list separated by commas. `none` plays no sound. |
 | `apu.mute` | `bool` | `false` |  | Mute. |
 | `apu.mute_unfocused` | `bool` | `false` |  | Mute while the window has no focus. |
 | `apu.gain` | `f64` | `1.0` |  | Output gain as a factor. 0.0 to 4.0. |
@@ -122,7 +122,7 @@ Every program has these settings. Declared by [`InputSettings`](../devices/input
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
-| `hid.drivers` | `string` | `"sdl3"` | init only | The input drivers to start, as names separated by commas, such as `sdl3,xinput`. Every listed driver runs. When two drivers see the same pad, the driver listed first wins. |
+| `hid.drivers` | `string` | `"sdl3"` | requires restart | The input drivers to start, as names separated by commas, such as `sdl3,xinput`. Every listed driver that loads runs. When two drivers see the same pad, the driver listed first wins. `none` starts no driver. |
 | `hid.shared_pads` | `bool` | `false` | init only | Every input device goes to user 0. |
 | `hid.vibration` | `bool` | `true` |  | Allow vibration. |
 | `hid.guide_button` | `bool` | `false` |  | Pass the guide button to the game. |
@@ -174,7 +174,7 @@ Every program has these settings. Declared by [`GraphicsSettings`](../devices/gr
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
-| `gpu.driver` | `string` | `"any"` | init only | `xenos-d3d12`, `xenos-vulkan`, `xenos-null`, the name of a driver that the program provides, `none` or `any`. `any` is `xenos-d3d12` on Windows and `xenos-vulkan` elsewhere. `xenos-null` runs the graphics commands of the game and shows no picture. `none` fails in an app that requires graphics, such as a `TitleApp`. |
+| `gpu.driver` | `string` | `"any"` | requires restart | Graphics driver, which is `xenos-d3d12`, `xenos-vulkan`, `xenos-null` or the name of a driver that the program provides. The first driver that loads runs when the value is a list separated by commas. `any` is `xenos-d3d12,xenos-vulkan` on Windows and `xenos-vulkan` elsewhere. `xenos-null` runs the graphics commands of the game and shows no picture. `none` runs no driver. |
 | `gpu.vsync` | `bool` | `true` |  | Wait for vblank when presenting. Vulkan then presents with mailbox, else immediate, and uses FIFO only when both are disallowed. D3D12 waits for vblank. |
 | `gpu.frame_limit` | `f64` | `0.0` |  | Most presents per second. When 0, there is no limit. 0.0 to 1000.0. |
 | `gpu.vblank_rate` | `f64` | `0.0` |  | Guest vblank rate in Hz. When 0, it is the refresh rate of the video mode. A game that presents on vblank is capped to this rate, and the refresh rate the game reads does not change. Ignored when `gpu.vsync` is off. 0.0 to 1000.0, and a value above 0 and below 1.0 counts as 1.0. |
@@ -410,7 +410,7 @@ Every program has these settings. Declared by [`UISettings`](../devices/ui.md).
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
-| `ui.driver` | `string` | `"sdl3"` | init only | UI driver, `sdl3` or `none`. The driver loads only for an app that requires a UI. `none` runs headless and fails in an app that requires a UI, such as a `TitleApp`. |
+| `ui.driver` | `string` | `"sdl3"` | requires restart | UI driver, such as `sdl3`. The first driver that loads runs when the value is a list separated by commas. `none` runs the program without a window. |
 | `ui.title` | `string` | `""` |  | Window title. When empty, the title is the program name and the build label. |
 | `ui.window_width` | `i32` | `0` |  | Window width. When 0, the window has the width of `ui.resolution`, or the video mode width when that is empty. 0 to 16384. |
 | `ui.window_height` | `i32` | `0` |  | Window height. When 0, the window has the height of `ui.resolution`, or the video mode height when that is empty. 0 to 16384. |

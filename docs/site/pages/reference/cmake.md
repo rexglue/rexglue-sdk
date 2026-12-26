@@ -180,6 +180,7 @@ Exclude a driver module only when no setting of the program selects it.
 | SDK modules | `rexfilesystem`, `rexhid`, `rexapu`, `rexui`, `rexgpu`, `rexxam`, `rexxbdm` |
 | Driver modules | `rexgpu-xenos-null`, `rexgpu-xenos-vulkan`, `rexapu-sdl3`, `rexhid-sdl3`, `rexui-sdl3`, and on Windows `rexgpu-xenos-d3d12` and `rexhid-xinput` |
 | Third party libraries | SDL3, under its soname on Linux and macOS, such as `libSDL3.so.0`. On macOS, the Vulkan loader and MoltenVK with its ICD file, in a `vulkan` folder. |
+| Project modules | The modules that the project adds with [`rexglue_add_module`](#rexglue_add_module) |
 | Windows only | The DLLs of the linked shared libraries and their PDB files |
 
 See [Binaries and Modules](../appendix/binaries-and-modules.md) for what each library and module does.
@@ -190,7 +191,7 @@ See [Binaries and Modules](../appendix/binaries-and-modules.md) for what each li
 rexglue_get_runtime_files(<host_target> <out_var>)
 ```
 
-Sets `out_var` to the libraries, SDK modules and SDL3 that `rexglue_configure_target` copies, as absolute paths in the folder of the host executable. Call it after `rexglue_configure_target`.
+Sets `out_var` to the libraries, modules and SDL3 that `rexglue_configure_target` copies, as absolute paths in the folder of the host executable. Call it after `rexglue_configure_target` and after each call to `rexglue_add_module`.
 
 - Leaves out the Windows runtime DLLs and PDBs, the macOS `vulkan` folder and libraries the host links on its own.
 - Entries can be generator expressions. Use the list only where CMake accepts them, such as `install(FILES)` and `file(GENERATE)`.
@@ -222,6 +223,29 @@ These cache variables apply to the recompiled sources only, not to your own code
 ## Functions for Additional Targets
 
 The project functions and the generated files call these functions for the targets of the project. Call them yourself only for additional targets of your own.
+
+### `rexglue_add_module`
+
+```
+rexglue_add_module(<name> <source>...)
+```
+
+Builds a shared library for an [SDK module](../app/modules.md#write-a-module) of your project. The library gets the file name that the SDK expects, and each host executable gets a copy in its folder after a build.
+
+| Argument | Meaning |
+|---|---|
+| `<name>` | The name of the module, as in `REX_MODULE_NAME`. The library target has the same name. |
+| `<source>` | A source file of the module. |
+
+For example, the following call builds the module `acme-storage-file`:
+
+```cmake
+rexglue_add_module(acme-storage-file file_storage.cpp)
+```
+
+- You can call it before or after `rexglue_configure_target`.
+- A build of a host executable builds the modules too.
+- With `NO_COPY`, a host executable gets no copy of the modules.
 
 ### `rexglue_configure_module_target`
 
@@ -302,7 +326,7 @@ rexglue_link_host_allocator(<target>)
 Makes the `operator new` and `operator delete` of the target call the shared host allocator of the SDK. One binary can then free memory that another binary allocated.
 
 - Static libraries are skipped.
-- `rexglue_configure_target` and `rexglue_configure_module_target` call it.
+- `rexglue_configure_target`, `rexglue_add_module` and `rexglue_configure_module_target` call it.
 - Call it on each shared library of your own that passes allocated objects, such as a `std::string` or a `std::unique_ptr`, to or from the SDK.
 
 ### `rexglue_set_rpath`

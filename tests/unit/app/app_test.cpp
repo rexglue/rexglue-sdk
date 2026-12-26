@@ -36,8 +36,6 @@
 #include <rex/platform/perf.h>
 #include <rex/platform/process.h>
 #include <rex/platform/timer.h>
-#include <rex/driver_registration.h>
-#include <rex/driver_module.h>
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
 #include <rex/ui/ui_system.h>
@@ -51,8 +49,6 @@
 #include <array>
 #include <rex/apu/audio_driver.h>
 #include <rex/apu/audio_system.h>
-#include <rex/driver.h>
-#include <rex/driver_context.h>
 #include <rex/app_info.h>
 #include <rex/hid/input_driver.h>
 #include <rex/hid/pad.h>
@@ -156,17 +152,18 @@ class LayerApp : public TestApp {
   }
 };
 
-class OrderProvider final : public rex::Module, public rex::IDriverModule {
+REX_DECLARE_INTERFACE(IOrderService, 1)};
+
+class OrderProvider final : public rex::Module, public IOrderService {
  public:
-  REX_MODULE_NAME("order")
-  REX_SERVES(rex::IDriverModule)
+  REX_MODULE_NAME(rex::ModuleName("order"))
+  REX_SERVES(IOrderService)
 
   rex::Result<void> Connect(rex::IInterfaceFactory&) override {
     g_events.push_back("provider:connect");
     return rex::Ok();
   }
   void Disconnect() override { g_events.push_back("provider:disconnect"); }
-  std::span<const rex::DriverRegistration> GetDrivers() const override { return {}; }
 };
 
 class EarlyFailApp : public TestApp {
@@ -215,7 +212,7 @@ class ClashApp : public TestApp {
 
 class InitProvider final : public rex::Module {
  public:
-  REX_MODULE_NAME("init_event")
+  REX_MODULE_NAME(rex::ModuleName("init_event"))
 
   rex::Result<void> Init() override {
     g_events.push_back("provider:init");
@@ -280,9 +277,9 @@ std::vector<std::string> Warnings(const std::vector<rex::log::CapturedMessage>& 
 
 class OtherGraphicsApp final : public TestApp {
  protected:
-  void OnModules(std::vector<std::string>& modules) override {
+  void OnModules(std::vector<rex::ModuleName>& modules) override {
     TestApp::OnModules(modules);
-    std::ranges::replace(modules, "rexgpu", "rexmod-test-graphics");
+    std::ranges::replace(modules, rex::modules::kGraphics, rex::ModuleName("rexmod-test-graphics"));
   }
 };
 
@@ -912,11 +909,11 @@ REX_TEST_CASE_METHOD(Fixture, "API reaches the modules only while the app runs",
   OrderProvider module;
   TestApp app;
   app.extra_providers = {&module};
-  CHECK(REX_INTERFACE(rex::IDriverModule) == nullptr);
+  CHECK(REX_INTERFACE(IOrderService) == nullptr);
   REQUIRE(app.Init(Args()));
-  CHECK(REX_INTERFACE(rex::IDriverModule) == static_cast<rex::IDriverModule*>(&module));
+  CHECK(REX_INTERFACE(IOrderService) == static_cast<IOrderService*>(&module));
   CHECK(app.Shutdown() == 0);
-  CHECK(REX_INTERFACE(rex::IDriverModule) == nullptr);
+  CHECK(REX_INTERFACE(IOrderService) == nullptr);
 }
 
 REX_TEST_CASE_METHOD(Fixture, "two apps in one process", "[app][app]") {
@@ -998,10 +995,12 @@ namespace {
 
 std::vector<std::string> g_events;
 
-class OrderInput final : public rex::hid::IInputDriver {
+class OrderInput final : public rex::Module, public rex::hid::IInputDriver {
  public:
-  std::string_view GetName() const override { return "order_input"; }
-  rex::Result<void> Initialize(rex::IDriverContext&) override {
+  REX_MODULE_NAME(rex::ModuleName("rexhid-order_input"))
+  REX_SERVES(rex::hid::IInputDriver)
+
+  rex::Result<void> Init() override {
     g_events.emplace_back("init input");
     return {};
   }
@@ -1020,10 +1019,12 @@ class OrderInput final : public rex::hid::IInputDriver {
   }
 };
 
-class OrderAudio final : public rex::apu::IAudioDriver {
+class OrderAudio final : public rex::Module, public rex::apu::IAudioDriver {
  public:
-  std::string_view GetName() const override { return "order_audio"; }
-  rex::Result<void> Initialize(rex::IDriverContext&) override {
+  REX_MODULE_NAME(rex::ModuleName("rexapu-order_audio"))
+  REX_SERVES(rex::apu::IAudioDriver)
+
+  rex::Result<void> Init() override {
     g_events.emplace_back("init audio");
     return {};
   }
@@ -1035,38 +1036,30 @@ class OrderAudio final : public rex::apu::IAudioDriver {
 
 class OrderUI final : public rex::test_ui::FakeUIDriver {
  public:
-  std::string_view GetName() const override { return "order_ui"; }
-  rex::Result<void> Initialize(rex::IDriverContext&) override {
+  OrderUI() : FakeUIDriver(rex::ModuleName("rexui-order_ui")) {}
+
+  rex::Result<void> Init() override {
     g_events.emplace_back("init ui");
     return {};
   }
   void Shutdown() override { g_events.emplace_back("shutdown ui"); }
 };
 
-std::unique_ptr<rex::IDriver> CreateInput() {
-  return std::make_unique<OrderInput>();
-}
-
-std::unique_ptr<rex::IDriver> CreateAudio() {
-  return std::make_unique<OrderAudio>();
-}
-
-std::unique_ptr<rex::IDriver> CreateUI() {
-  return std::make_unique<OrderUI>();
-}
-
-class OrderProvider final : public rex::Module, public rex::IDriverModule {
+class OrderProvider final : public rex::Module {
  public:
-  REX_MODULE_NAME("order")
-  REX_SERVES(rex::IDriverModule)
+  REX_MODULE_NAME(rex::ModuleName("order"))
 
-  std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
+  [[nodiscard]] rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
+    auto* modules = factory.Get<rex::IModuleManager>();
+    REX_TRY_VOID(modules->Register(ui_));
+    REX_TRY_VOID(modules->Register(input_));
+    return modules->Register(audio_);
+  }
 
  private:
-  static constexpr std::array<rex::DriverRegistration, 3> kDrivers = {
-      rex::DriverRegistration{rex::DriverType::kInput, "order_input", &CreateInput},
-      rex::DriverRegistration{rex::DriverType::kAudio, "order_audio", &CreateAudio},
-      rex::DriverRegistration{rex::DriverType::kUI, "order_ui", &CreateUI}};
+  OrderAudio audio_;
+  OrderInput input_;
+  OrderUI ui_;
 };
 
 class OrderApp final : public rex::test::ObjectApp<rex::app::App> {
@@ -1075,12 +1068,15 @@ class OrderApp final : public rex::test::ObjectApp<rex::app::App> {
     static_cast<rex::test_ui::FakeUIData&>(rex::test_ui::g_ui) = rex::test_ui::FakeUIData{};
   }
 
-  bool needs_ui = false;
-  bool needs_audio = false;
+  bool names_ui = false;
+  bool names_audio = false;
   bool dirty = false;
+  std::vector<std::string> args;
+  /** The driver settings as OnConfigure found them, of apu, gpu, hid and ui. */
+  std::vector<std::string> configured;
 
   rex::Result<void> Start() {
-    auto started = Init(rex::CLIArgList::Parse(std::vector<std::string>{}));
+    auto started = Init(rex::CLIArgList::Parse(args));
     if (started && dirty) {
       auto stream = GetAudio().OpenStream(rex::MoveOnlyFunction<void()>([] {}));
       if (stream) {
@@ -1092,12 +1088,7 @@ class OrderApp final : public rex::test::ObjectApp<rex::app::App> {
 
   int Finish() { return Shutdown(); }
 
-  rex::AppSysRequirements GetRequirements() const override {
-    rex::AppSysRequirements needs;
-    needs.ui = needs_ui;
-    needs.audio = needs_audio;
-    return needs;
-  }
+  bool Headless() const { return IsHeadlessRequested(); }
 
  protected:
   void OnRegisterModules(std::vector<rex::IModule*>& providers) override {
@@ -1107,13 +1098,20 @@ class OrderApp final : public rex::test::ObjectApp<rex::app::App> {
 
   rex::Result<void> OnConfigure(rex::SettingsRegistry&) override {
     REX_TRY_VOID(root.SetText(rex::SettingLayer::kTitle, folder_.path.string()));
+    configured = {GetAudio().GetSettings().driver.Get(), GetGraphics().GetSettings().driver.Get(),
+                  GetInput().GetSettings().drivers.Get(), GetUI().GetSettings().driver.Get()};
     REX_TRY_VOID(
         GetInput().GetSettings().drivers.SetText(rex::SettingLayer::kTitle, "order_input"));
-    REX_TRY_VOID(GetAudio().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "order_audio"));
+    if (names_audio) {
+      REX_TRY_VOID(
+          GetAudio().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "order_audio"));
+    }
     if (dirty) {
       REX_TRY_VOID(GetAudio().GetSettings().mute.SetText(rex::SettingLayer::kTitle, "true"));
     }
-    REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "order_ui"));
+    if (names_ui) {
+      REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "order_ui"));
+    }
     return rex::Ok();
   }
 
@@ -1125,11 +1123,49 @@ class OrderApp final : public rex::test::ObjectApp<rex::app::App> {
 
 }  // namespace
 
+REX_TEST_CASE("a plain app starts with no driver selected", "[app][app][modules]") {
+  g_events.clear();
+  OrderApp app;
+  REQUIRE(app.Start());
+  app.Finish();
+  CHECK(app.configured == std::vector<std::string>{"none", "none", "none", ""});
+}
+
+REX_TEST_CASE("a plain app keeps a setting a higher layer holds", "[app][app][modules]") {
+  g_events.clear();
+  for (const char* driver : {"apu.driver", "gpu.driver", "ui.driver"}) {
+    REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kRuntime, driver, "none"));
+  }
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kRuntime, "app.name", "held_name"));
+  OrderApp app;
+  REQUIRE(app.Start());
+  CHECK(app.name.Get() == "held_name");
+  CHECK(app.configured == std::vector<std::string>{"none", "none", "none", "none"});
+  app.Finish();
+}
+
+REX_TEST_CASE("a plain app is headless only when the user asks", "[app][app][modules]") {
+  g_events.clear();
+  {
+    OrderApp app;
+    REQUIRE(app.Start());
+    CHECK_FALSE(app.Headless());
+    app.Finish();
+  }
+  {
+    OrderApp app;
+    app.args = {"--ui.driver=none"};
+    REQUIRE(app.Start());
+    CHECK(app.Headless());
+    app.Finish();
+  }
+}
+
 REX_TEST_CASE("systems stop in reverse start order", "[app][app][modules]") {
   g_events.clear();
   OrderApp app;
-  app.needs_ui = true;
-  app.needs_audio = true;
+  app.names_ui = true;
+  app.names_audio = true;
   REQUIRE(app.Start());
   app.Finish();
   const std::vector<std::string> expected = {"init input",  "init audio",     "init ui",
@@ -1137,8 +1173,7 @@ REX_TEST_CASE("systems stop in reverse start order", "[app][app][modules]") {
   CHECK(g_events == expected);
 }
 
-REX_TEST_CASE("a UI or audio driver loads only for an app that requires it",
-              "[app][app][modules]") {
+REX_TEST_CASE("a UI or audio driver loads only when its setting names one", "[app][app][modules]") {
   g_events.clear();
   {
     OrderApp app;
@@ -1149,7 +1184,7 @@ REX_TEST_CASE("a UI or audio driver loads only for an app that requires it",
   g_events.clear();
   {
     OrderApp app;
-    app.needs_ui = true;
+    app.names_ui = true;
     REQUIRE(app.Start());
     app.Finish();
     CHECK(g_events ==
@@ -1158,7 +1193,7 @@ REX_TEST_CASE("a UI or audio driver loads only for an app that requires it",
   g_events.clear();
   {
     OrderApp app;
-    app.needs_audio = true;
+    app.names_audio = true;
     REQUIRE(app.Start());
     app.Finish();
     CHECK(g_events ==
@@ -1170,8 +1205,8 @@ REX_TEST_CASE("a system that fails to init is stopped once and the earlier ones 
               "[app][app][modules]") {
   g_events.clear();
   OrderApp app;
-  app.needs_ui = true;
-  app.needs_audio = true;
+  app.names_ui = true;
+  app.names_audio = true;
   rex::test_ui::g_ui.open_fails = true;
   CHECK_FALSE(app.Start());
   app.Finish();
@@ -1228,7 +1263,7 @@ constexpr std::array<rex::CLIAction, 1> kReloadActions = {
 
 class CoreCounter final : public rex::Module {
  public:
-  REX_MODULE_NAME("reload_counter")
+  REX_MODULE_NAME(rex::ModuleName("reload_counter"))
 
   rex::Result<void> Connect(rex::IInterfaceFactory&) override {
     ++connects;
@@ -1242,7 +1277,7 @@ class CoreCounter final : public rex::Module {
 
 class FailingInit final : public rex::Module {
  public:
-  REX_MODULE_NAME("reload_failing")
+  REX_MODULE_NAME(rex::ModuleName("reload_failing"))
 
   rex::Result<void> Init() override {
     return rex::Err<void>(rex::ErrorCategory::kModule, "reload start refused");
@@ -1251,12 +1286,12 @@ class FailingInit final : public rex::Module {
 
 class OtherCore final : public rex::Module {
  public:
-  REX_MODULE_NAME("reload_other_core")
+  REX_MODULE_NAME(rex::ModuleName("reload_other_core"))
 };
 
 class ReloadOnShutdown final : public rex::Module {
  public:
-  REX_MODULE_NAME("reload_on_shutdown")
+  REX_MODULE_NAME(rex::ModuleName("reload_on_shutdown"))
 
   void Shutdown() override { rex::app::RequestReload(); }
 };
@@ -1292,10 +1327,11 @@ class ReloadApp : public TestApp {
     modules.push_back(&g_counter);
   }
 
-  void OnModules(std::vector<std::string>& modules) override {
+  void OnModules(std::vector<rex::ModuleName>& modules) override {
     std::string list;
-    for (const std::string& name : modules) {
-      list += (list.empty() ? "" : ",") + name;
+    for (const rex::ModuleName& name : modules) {
+      list += list.empty() ? "" : ",";
+      list += name.GetText();
     }
     g_script.module_lists.push_back(list);
     TestApp::OnModules(modules);

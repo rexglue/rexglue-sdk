@@ -11,6 +11,8 @@
 #include "rex_test.h"
 
 #include "input_harness.h"
+
+#include "hid/input_system.h"
 #include "../ui/ui_harness.h"
 
 #include <array>
@@ -1080,5 +1082,107 @@ REX_TEST_CASE("kept presses of opposite D-pad directions cancel", "[hid][tap]") 
     });
     CHECK(got.first == 0);
     CHECK(got.second == kPadDPadLeft);
+  });
+}
+
+REX_TEST_CASE("one of two input drivers fails and the other runs", "[hid]") {
+  g_fake = {};
+  g_fake[0].fail_init = true;
+  InputApp app("fake_a,fake_b");
+  app.body = [](rex::hid::IInputSystem& input) {
+    g_fake[1].devices = {MakePad(7, 0)};
+    g_fake[1].states[7] = Buttons(rex::hid::kPadB);
+    auto state = input.GetState(0);
+    REQUIRE(state.has_value());
+    CHECK(state->state.buttons == rex::hid::kPadB);
+  };
+  REQUIRE(app.Start());
+  app.Finish();
+}
+
+REX_TEST_CASE("the start fails when no driver that hid.drivers names runs", "[hid]") {
+  g_fake = {};
+  g_fake[0].fail_init = true;
+  InputApp app("fake_a");
+  const rex::Result<void> started = app.Start();
+  REQUIRE_FALSE(started);
+  CHECK(started.error().message.find("no input driver of hid.drivers started") !=
+        std::string::npos);
+  app.Finish();
+}
+
+REX_TEST_CASE("the pads of a driver that stays keep their users when another driver leaves",
+              "[hid]") {
+  Run("fake_a,fake_b", [](rex::hid::IInputSystem& input) {
+    rex::IModuleManager* modules = REX_INTERFACE(rex::IModuleManager);
+    REQUIRE(modules);
+    const rex::ModuleName a("rexhid-fake_a");
+    g_fake[1].devices = {MakePad(1, -1), MakePad(2, -1)};
+    g_fake[1].states[1] = Buttons(0);
+    g_fake[1].states[2] = Buttons(rex::hid::kPadB);
+    REQUIRE(input.GetState(0).has_value());
+    g_fake[1].devices = {MakePad(2, -1)};
+    ++g_fake[1].revision;
+    CHECK(input.TakePadPresses(1).value() == rex::hid::kPadB);
+
+    std::vector<std::pair<u32, bool>> events;
+    auto watch = input.OnConnectionChange(
+        [&](u32 user, bool connected) { events.emplace_back(user, connected); });
+    REQUIRE(modules->Unload(a));
+    CHECK(input.TakePadPresses(1).value() == 0);
+    REQUIRE(modules->Load(a));
+    CHECK(input.TakePadPresses(1).value() == 0);
+    REQUIRE(modules->Unload(a));
+    CHECK(input.TakePadPresses(1).value() == 0);
+    CHECK(input.GetState(1).value().state.buttons == rex::hid::kPadB);
+    CHECK(input.GetState(0).value().state.buttons == 0);
+    CHECK(events.empty());
+  });
+}
+
+REX_TEST_CASE("a start after a stop keeps no pad of the drivers before it", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    auto& system = static_cast<rex::hid::InputSystem&>(input);
+    rex::IModuleManager* modules = REX_INTERFACE(rex::IModuleManager);
+    REQUIRE(modules);
+    const std::array drivers{
+        modules->GetInterface<rex::hid::IInputDriver>(rex::ModuleName("rexhid-fake_a"))};
+    REQUIRE(drivers[0]);
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+    CHECK(input.GetState(0).value().state.buttons == rex::hid::kPadA);
+    system.Stop();
+    REQUIRE(system.Start(drivers));
+    CHECK(input.GetState(0).value().state.buttons == rex::hid::kPadA);
+  });
+}
+
+REX_TEST_CASE("a driver module changes while the program runs", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    rex::IModuleManager* modules = REX_INTERFACE(rex::IModuleManager);
+    REQUIRE(modules);
+    const rex::ModuleName a("rexhid-fake_a");
+    const rex::ModuleName b("rexhid-fake_b");
+    std::vector<std::pair<u32, bool>> events;
+    auto watch = input.OnConnectionChange(
+        [&](u32 user, bool connected) { events.emplace_back(user, connected); });
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+    g_fake[1].devices = {MakePad(1, 0)};
+    g_fake[1].states[1] = Buttons(rex::hid::kPadB);
+    const auto buttons = [&] {
+      auto read = input.GetState(0);
+      return read ? read->state.buttons : u16{0};
+    };
+    CHECK(buttons() == rex::hid::kPadA);
+
+    REQUIRE(modules->Unload(a));
+    CHECK(buttons() == 0);
+    REQUIRE(modules->Load(b));
+    CHECK(buttons() == rex::hid::kPadB);
+    REQUIRE(modules->Unload(b));
+    REQUIRE(modules->Load(a));
+    CHECK(buttons() == rex::hid::kPadA);
+    CHECK(events == std::vector<std::pair<u32, bool>>{{0, true}, {0, false}, {0, true}});
   });
 }

@@ -8,18 +8,13 @@ The SDK's graphics system runs those commands on a host graphics API and present
 
 The graphics system does not draw. A graphics driver, an `IGraphicsDriver` in a separate driver module, does the work on the host GPU. A driver for the Xenos command stream is an `IXenosGraphicsDriver`, which adds the calls for the ring buffer and the GPU registers.
 
-A graphics driver starts only in a program that sets `AppSysRequirements::graphics`. `TitleApp` sets it, and `App` does not.
-
 The `gpu.driver` setting selects the driver by its name. See [gpu](../reference/cvars.md#gpu) in the Settings Reference for every value and [Driver Modules](../appendix/binaries-and-modules.md#driver-modules) for the modules.
 
-The driver is selected in two steps:
+The setting can hold several names, separated by commas. The graphics system uses the first driver that loads and opens the host GPU, so a list can name a second driver for a machine that cannot run the first. Startup fails when none works. With `none` the game runs and draws nothing.
 
-1. Before the systems start, the app loads the driver module of the selected driver, such as `rexgpu-xenos-vulkan` for `gpu.driver = xenos-vulkan`. It loads no library for a driver that the program provides.
-2. When the graphics system starts, it creates the driver of that name from the loaded driver modules.
+[`rexglue_configure_target`](../reference/cmake.md#runtime-files) copies every built graphics driver module next to the executable, so each value of `gpu.driver` can load.
 
-In a program that requires graphics, startup fails when the selection finds no driver. [`rexglue_configure_target`](../reference/cmake.md#runtime-files) copies every built graphics driver module next to the executable, so each value of `gpu.driver` can load.
-
-A project can provide its own graphics driver, for example one that draws the game from [hooks](../codegen/hooks.md) and does not run the Xenos command stream. Register the driver in a module (see [Driver Interfaces](../app/modules.md#driver-interfaces)) and set `gpu.driver` to its name. A game that writes Xenos commands needs a Xenos driver (see [Without a Xenos Driver](#without-a-xenos-driver)).
+A project can provide its own graphics driver, for example one that draws the game from [hooks](../codegen/hooks.md) and does not run the Xenos command stream. Write the driver as a module (see [Write a Module](../app/modules.md#write-a-module)) and set `gpu.driver` to its name. A program that draws with its own renderer and no driver sets `gpu.driver` to `none` in `OnConfigure`. A game that writes Xenos commands needs a Xenos driver (see [Without a Xenos Driver](#without-a-xenos-driver)).
 
 `gpu.d3d12.adapter` and `gpu.vulkan.device` choose the host GPU by its index when the machine has more than one. The default of both, -1, lets the driver choose. `gpu.d3d12.adapter = -2` selects WARP, the software adapter of Direct3D. Both are read once, when the driver starts.
 
@@ -52,7 +47,7 @@ When a game attaches, the driver starts the `GPU Commands` thread, and when it d
 
 `NullXenosGraphicsDriver`, selected with `gpu.driver = xenos-null`, runs the command stream with no host GPU. It executes fences, memory writes, register writes and interrupts, and skips draws, copies and swaps. It draws nothing, even when a window is open.
 
-Use the null driver to run a game on a machine without a usable GPU. A `TitleApp` needs a window even then. Only a program that requires no UI can run with `ui.driver = none` as well.
+Use the null driver to run a game on a machine without a usable GPU. To run it without a window, set `ui.driver` to `none` as well.
 
 ## Without a Xenos Driver
 
@@ -67,8 +62,8 @@ No PM4 packet runs. A game that waits for a fence that a PM4 packet writes waits
 
 A driver presents frames through two objects. The graphics provider holds the connection to the host GPU, and the presenter shows the finished frames in the window.
 
-- With a window, the driver creates both in the first `SetSurface` call, when the graphics system starts. If either cannot be created, graphics fails to start.
-- Without a window, the driver creates only the graphics provider, when a game attaches.
+- The driver creates the graphics provider when it loads, with or without a window. If that fails, the graphics system tries the next driver that `gpu.driver` names.
+- With a window, the first `SetSurface` call creates the presenter. If that fails, the program does not start.
 
 The graphics system makes the present calls of a driver from one thread, the present thread. The ring buffer and register calls of a Xenos driver come from guest threads. The present thread runs this loop:
 
@@ -95,6 +90,26 @@ The graphics system calls `SetSurface` again, on the present thread, each time t
 
 `IGraphicsSystem::GetFrameStats` returns `frame_time_ms` and `fps` over the last second, and `frame_count` since launch. A program that presents with its own renderer instead of a driver calls `IGraphicsSystem::ReportFrame` once per present, so these counts stay correct.
 
+## Frame Events {#frame-events}
+
+A module that serves `rex::gpu::IFrameEvents` from `rex/gpu/graphics_system.h` receives a call at the end of each frame of the game. List the interface in `REX_SERVES`.
+
+```cpp
+class MyModule final : public rex::Module, public rex::gpu::IFrameEvents {
+ public:
+  REX_MODULE_NAME(kMyModule)
+  REX_SERVES(rex::gpu::IFrameEvents)
+
+  void OnTitleFrame(const rex::gpu::FrameInfo& frame) override {
+    // frame.number is 1 for the first frame after the launch.
+  }
+};
+```
+
+- `OnTitleFrame` runs on the guest thread that ends the frame, so it can call functions of the game. The game waits until it returns.
+- The kernel ends a frame when the game calls `VdSwap`. A program whose hooks replace that call ends its frames with `IGraphicsSystem::EndTitleFrame`, once for each frame, on a guest thread.
+- A module that [loads during a game](../app/modules.md#loading-a-module-at-runtime) receives the frames from then on. A module that unloads during a game can be inside the call when its `Shutdown` runs.
+
 ## MMIO Block
 
 Recompiled code reaches the GPU registers through the MMIO block at `0x7FC80000`. `TitleRuntime::Launch` routes the block (`MMIOBlock::kGPU`) to the graphics system after the graphics system has attached the game. The graphics system passes each access to a Xenos driver, and handles it without one (see [Without a Xenos Driver](#without-a-xenos-driver)). See [MMIO Blocks](../runtime/memory.md#mmio-blocks).
@@ -103,7 +118,7 @@ Recompiled code reaches the GPU registers through the MMIO block at `0x7FC80000`
 
 The graphics system makes the present calls and draws the UI overlays on the present thread. With any graphics driver, it raises the vblank of the emulated GPU on `GPU VSync` while a game is attached. A Xenos driver runs the PM4 command stream on `GPU Commands`, from attach to detach. See [Thread List](../appendix/thread-list.md) for every thread.
 
-The vblank rate is `gpu.vblank_rate`, or the refresh rate of the video mode when that setting is 0. With `gpu.vsync` off, a vblank comes every millisecond. Each vblank calls `IGraphicsDriver::OnVBlank`, which raises the graphics interrupt of the game. A driver overrides `OnVBlank` to do something else at each vblank. See [Host Threads](driver-context.md#host-threads) for the calls it can make into the game, and [Startup Order](../app/app-lifecycle.md#startup-order) for when the graphics system starts.
+The vblank rate is `gpu.vblank_rate`, or the refresh rate of the video mode when that setting is 0. With `gpu.vsync` off, a vblank comes every millisecond. Each vblank calls `IGraphicsDriver::OnVBlank`, which raises the graphics interrupt of the game. A driver overrides `OnVBlank` to do something else at each vblank. See [Host Threads](writing-a-driver.md#host-threads) for the calls it can make into the game, and [Startup Order](../app/app-lifecycle.md#startup-order) for when the graphics system starts.
 
 ## Xenos Helpers
 

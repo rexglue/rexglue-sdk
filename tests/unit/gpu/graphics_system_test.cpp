@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <format>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -38,10 +39,6 @@
 #include <rex/xenos/register.h>
 #include <rex/kernel/function_dispatcher.h>
 #include <rex/kernel/heap.h>
-#include <rex/driver.h>
-#include <rex/driver_context.h>
-#include <rex/driver_registration.h>
-#include <rex/driver_module.h>
 #include <rex/app_info.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/setting.h>
@@ -107,11 +104,21 @@ struct FakeData {
 
 FakeData g_fake;
 
-class PlainDriver final : public rex::gpu::IGraphicsDriver {
+class PlainDriver final : public rex::Module, public rex::gpu::IGraphicsDriver {
  public:
-  std::string_view GetName() const override { return "plain"; }
-  rex::Result<void> Initialize(rex::IDriverContext&) override { return {}; }
-  void Shutdown() override {}
+  explicit PlainDriver(rex::ModuleName name = rex::ModuleName("rexgpu-plain"),
+                       bool fail_init = false)
+      : name_(name), fail_init_(fail_init) {}
+
+  const rex::ModuleName& GetName() const override { return name_; }
+  REX_SERVES(rex::gpu::IGraphicsDriver)
+
+  rex::Result<void> Init() override {
+    if (fail_init_) {
+      return rex::Err(rex::ErrorCategory::kRuntime, "the fake device does not open");
+    }
+    return {};
+  }
   rex::gpu::FrameStatus WaitForFrame(rex::u32) override {
     std::this_thread::sleep_for(1ms);
     return {};
@@ -120,13 +127,16 @@ class PlainDriver final : public rex::gpu::IGraphicsDriver {
   bool BeginPresent() override { return true; }
   void EndPresent() override { ++g_fake.plain_presents; }
   void RenderOverlays(ImDrawData&) override {}
+
+ private:
+  rex::ModuleName name_;
+  bool fail_init_;
 };
 
-class FakeDriver final : public rex::gpu::IXenosGraphicsDriver {
+class FakeDriver final : public rex::Module, public rex::gpu::IXenosGraphicsDriver {
  public:
-  std::string_view GetName() const override { return "fake"; }
-  rex::Result<void> Initialize(rex::IDriverContext&) override { return {}; }
-  void Shutdown() override {}
+  REX_MODULE_NAME(rex::ModuleName("rexgpu-fake"))
+  REX_SERVES(rex::gpu::IGraphicsDriver)
 
   rex::gpu::FrameStatus WaitForFrame(rex::u32) override {
     std::this_thread::sleep_for(1ms);
@@ -163,38 +173,36 @@ class FakeDriver final : public rex::gpu::IXenosGraphicsDriver {
   }
 };
 
-std::unique_ptr<rex::IDriver> CreateFake() {
-  return std::make_unique<FakeDriver>();
-}
-
-std::unique_ptr<rex::IDriver> CreatePlain() {
-  return std::make_unique<PlainDriver>();
-}
-
-class FakeGraphicsProvider final : public rex::Module, public rex::IDriverModule {
+/** Registers the fake drivers, and fakes under the names of the Xenos modules. */
+class FakeGraphicsProvider final : public rex::Module {
  public:
-  REX_MODULE_NAME("fake_graphics")
-  REX_SERVES(rex::IDriverModule)
+  REX_MODULE_NAME(rex::ModuleName("fake_graphics"))
 
-  std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
+  rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
+    auto* modules = factory.Get<rex::IModuleManager>();
+    for (rex::IModule* driver : std::initializer_list<rex::IModule*>{&fake_, &plain_, &broken_,
+                                                                     &d3d12_, &vulkan_, &null_}) {
+      REX_TRY_VOID(modules->Register(*driver));
+    }
+    return {};
+  }
 
  private:
-  static constexpr std::array<rex::DriverRegistration, 2> kDrivers = {
-      rex::DriverRegistration{rex::DriverType::kGraphics, "fake", &CreateFake},
-      rex::DriverRegistration{rex::DriverType::kGraphics, "plain", &CreatePlain}};
+  FakeDriver fake_;
+  PlainDriver plain_;
+  PlainDriver broken_{rex::ModuleName("rexgpu-broken"), true};
+  PlainDriver d3d12_{rex::modules::kGraphicsXenosD3D12};
+  PlainDriver vulkan_{rex::modules::kGraphicsXenosVulkan};
+  PlainDriver null_{rex::modules::kGraphicsXenosNull};
 };
-
-constexpr rex::AppSysRequirements kGraphics{.graphics = true};
 
 class GraphicsApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
  public:
-  explicit GraphicsApp(std::string driver, bool with_ui = false, std::string frame_limit = {},
-                       rex::AppSysRequirements needs = kGraphics)
+  explicit GraphicsApp(std::string driver, bool with_ui = false, std::string frame_limit = {})
       : ObjectApp("graphics_test"),
         driver_(std::move(driver)),
         with_ui_(with_ui),
-        frame_limit_(std::move(frame_limit)),
-        needs_(needs) {
+        frame_limit_(std::move(frame_limit)) {
     // The window opens through the fake UI, whose state another test may have left behind.
     static_cast<rex::test_ui::FakeUIData&>(rex::test_ui::g_ui) = rex::test_ui::FakeUIData{};
     g_fake.Reset();
@@ -213,12 +221,6 @@ class GraphicsApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
   }
 
  protected:
-  rex::AppSysRequirements GetRequirements() const override {
-    rex::AppSysRequirements requirements = needs_;
-    requirements.ui = with_ui_;
-    return requirements;
-  }
-
   void OnRegisterModules(std::vector<rex::IModule*>& providers) override {
     ObjectApp::OnRegisterModules(providers);
     providers.push_back(&graphics_provider_);
@@ -246,7 +248,6 @@ class GraphicsApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
   std::string driver_;
   bool with_ui_;
   std::string frame_limit_;
-  rex::AppSysRequirements needs_;
 };
 
 struct WarningSink final : rex::log::ILogSink {
@@ -405,7 +406,7 @@ REX_TEST_CASE("frame stats count new frames", "[gpu]") {
 }
 
 REX_TEST_CASE("vd calls with no driver at all do not warn", "[gpu]") {
-  GraphicsApp app("none", false, {}, rex::AppSysRequirements{});
+  GraphicsApp app("none");
   WarningSink sink;
   auto tool = app.OpenTitle();
   REQUIRE(tool);
@@ -484,21 +485,51 @@ REX_TEST_CASE("gpu.driver selects between the drivers of one program", "[gpu]") 
 
 REX_TEST_CASE("full gpu.driver values and any give the Xenos module names", "[gpu]") {
 #if REX_PLATFORM_WIN32
-  constexpr std::string_view kAny = "rexgpu-xenos-d3d12";
+  constexpr std::string_view kAny = "xenos-d3d12";
 #else
-  constexpr std::string_view kAny = "rexgpu-xenos-vulkan";
+  constexpr std::string_view kAny = "xenos-vulkan";
 #endif
   const std::vector<std::pair<std::string_view, std::string_view>> cases = {
-      {"xenos-d3d12", "rexgpu-xenos-d3d12"},
-      {"xenos-vulkan", "rexgpu-xenos-vulkan"},
-      {"xenos-null", "rexgpu-xenos-null"},
+      {"xenos-d3d12", "xenos-d3d12"},
+      {"xenos-vulkan", "xenos-vulkan"},
+      {"xenos-null", "xenos-null"},
+      {"rexgpu-xenos-null", "rexgpu-xenos-null"},
       {"any", kAny}};
   for (const auto& [value, expected] : cases) {
     CAPTURE(value);
-    GraphicsApp app(std::string(value), false, {}, rex::AppSysRequirements{});
+    GraphicsApp app{std::string(value)};
     REQUIRE(app.StartApp());
-    CHECK(rex::GetDriverModules(rex::DriverType::kGraphics, app.GetGraphics().GetDriverName()) ==
-          std::vector<std::string>{std::string(expected)});
+    CHECK(app.GetGraphics().GetDriverName() == expected);
+    app.Shutdown();
+  }
+}
+
+REX_TEST_CASE("the loaded graphics driver does not unload", "[gpu]") {
+  GraphicsApp app("fake");
+  REQUIRE(app.StartApp());
+  rex::IModuleManager* modules = REX_INTERFACE(rex::IModuleManager);
+  REQUIRE(modules);
+  const auto refused = modules->Unload(rex::ModuleName("rexgpu-fake"));
+  REQUIRE_FALSE(refused);
+  CHECK(refused.error().message.find("it is the graphics driver") != std::string::npos);
+  CHECK(app.GetGraphics().GetDriverName() == "fake");
+  app.Shutdown();
+}
+
+REX_TEST_CASE("the next name of gpu.driver runs when the device of the first fails", "[gpu]") {
+  GraphicsApp app("broken,plain");
+  REQUIRE(app.StartApp());
+  CHECK(app.GetGraphics().GetDriverName() == "plain");
+  REQUIRE(WaitFor([] { return g_fake.plain_presents.load() >= 1; }));
+  app.Shutdown();
+}
+
+REX_TEST_CASE("a later run loads the driver its own gpu.driver names", "[gpu]") {
+  for (const std::string_view name : {"plain", "fake"}) {
+    CAPTURE(name);
+    GraphicsApp app{std::string(name)};
+    REQUIRE(app.StartApp());
+    CHECK(app.GetGraphics().GetDriverName() == name);
     app.Shutdown();
   }
 }
@@ -516,14 +547,11 @@ namespace {
 
 class GPUApp final : public rex::test::ObjectApp<rex::app::App> {
  public:
-  explicit GPUApp(std::string driver, rex::AppSysRequirements needs = kGraphics)
-      : ObjectApp("gpu_scope_test"), driver_(std::move(driver)), needs_(needs) {}
+  explicit GPUApp(std::string driver) : ObjectApp("gpu_scope_test"), driver_(std::move(driver)) {}
 
   rex::Result<void> Start() { return Init(rex::CLIArgList::Parse(std::vector<std::string>{})); }
 
  protected:
-  rex::AppSysRequirements GetRequirements() const override { return needs_; }
-
   rex::Result<void> OnConfigure(rex::SettingsRegistry&) override {
     REX_TRY_VOID(root.SetText(rex::SettingLayer::kTitle, folder_.path.string()));
     REX_TRY_VOID(GetInput().GetSettings().drivers.SetText(rex::SettingLayer::kTitle, "none"));
@@ -533,7 +561,6 @@ class GPUApp final : public rex::test::ObjectApp<rex::app::App> {
 
  private:
   std::string driver_;
-  rex::AppSysRequirements needs_;
   rex::test::TempFolder folder_{"rex_gpu_scope_"};
 };
 
@@ -544,7 +571,7 @@ bool HasScope(std::string_view scope) {
 }  // namespace
 
 REX_TEST_CASE("with no provider the GPU scopes are absent", "[gpu][settings]") {
-  GPUApp app("none", rex::AppSysRequirements{});
+  GPUApp app("none");
   REQUIRE(app.Start());
   CHECK_FALSE(HasScope("gpu.xenos"));
   CHECK_FALSE(HasScope("gpu.vulkan"));
@@ -559,6 +586,19 @@ REX_TEST_CASE("the null Xenos provider brings the gpu.xenos scope", "[gpu][setti
   CHECK_FALSE(HasScope("gpu.vulkan"));
   CHECK_FALSE(HasScope("gpu.d3d12"));
   app.Shutdown();
+}
+
+REX_TEST_CASE("two runs in one process start the null driver", "[gpu][settings]") {
+  for (int run = 0; run < 2; ++run) {
+    CAPTURE(run);
+    GPUApp app("xenos-null");
+    REQUIRE(app.Start());
+    CHECK(app.GetGraphics().HasDriver());
+    CHECK(app.GetGraphics().GetDriverName() == "xenos-null");
+    CHECK(HasScope("gpu.xenos"));
+    app.Shutdown();
+    CHECK_FALSE(HasScope("gpu.xenos"));
+  }
 }
 
 REX_TEST_CASE("loading a provider adds its scope and unloading removes it", "[gpu][settings]") {
@@ -595,9 +635,6 @@ class RecordingDriver final : public rex::gpu::IXenosGraphicsDriver {
  public:
   RecordingDriver(Journal& journal, std::string tag) : journal_(journal), tag_(std::move(tag)) {}
 
-  std::string_view GetName() const override { return tag_; }
-  rex::Result<void> Initialize(rex::IDriverContext&) override { return {}; }
-  void Shutdown() override {}
   rex::Result<void> SetSurface(const rex::NativeWindow& window) override {
     Record(window.type == rex::NativeWindow::Type::kNone ? "release" : "surface");
     return {};
@@ -681,9 +718,6 @@ class VblankDriver final : public rex::gpu::IGraphicsDriver {
  public:
   explicit VblankDriver(rex::u32 routine) : routine_(routine) {}
 
-  std::string_view GetName() const override { return "vblank"; }
-  rex::Result<void> Initialize(rex::IDriverContext&) override { return {}; }
-  void Shutdown() override {}
   void OnVBlank(rex::IGuestInterrupts& interrupts) override {
     if (std::this_thread::get_id() == creator_) {
       ++wrong_thread;
@@ -722,9 +756,6 @@ class VblankDriver final : public rex::gpu::IGraphicsDriver {
 
 class DetachOrderDriver final : public rex::gpu::IGraphicsDriver {
  public:
-  std::string_view GetName() const override { return "detach order"; }
-  rex::Result<void> Initialize(rex::IDriverContext&) override { return {}; }
-  void Shutdown() override {}
   rex::Result<void> AttachTitle(const rex::TitleInfo&, rex::IPhysicalMemory&,
                                 rex::IPhysicalWriteWatch&, rex::IGuestInterrupts&) override {
     detaching_ = false;

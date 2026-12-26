@@ -12,8 +12,8 @@
 
 #include <span>
 
-#include <rex/driver.h>
 #include <rex/memory/host.h>
+#include <rex/module.h>
 #include <rex/result.h>
 #include <rex/types.h>
 #include <rex/utility.h>
@@ -37,8 +37,9 @@ inline constexpr u32 kAudioFrameSamples = kAudioFrameChannels * kAudioChannelSam
 using AudioFill = MoveOnlyFunction<void(std::span<f32> samples, u32 channels)>;
 
 /** An audio device that pulls samples through its AudioFill. The mix thread makes the calls. */
-class IAudioDriver : public IDriver {
- public:
+REX_DECLARE_INTERFACE(IAudioDriver, 1)
+  REX_MODULE_PREFIX(::rex::modules::kAudio)
+
   /**
    * Opens the default output device and starts it playing.
    *

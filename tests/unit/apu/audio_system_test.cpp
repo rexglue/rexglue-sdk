@@ -29,10 +29,6 @@
 #include <rex/app/app.h>
 #include <rex/apu/audio_driver.h>
 #include <rex/apu/audio_system.h>
-#include <rex/driver.h>
-#include <rex/driver_context.h>
-#include <rex/driver_registration.h>
-#include <rex/driver_module.h>
 
 #include "apu/mix.h"
 #include "pull_device.h"
@@ -82,11 +78,11 @@ struct FakeDevice {
 
 FakeDevice g_device;
 
-class FakeDriver final : public rex::apu::IAudioDriver {
+class FakeDriver final : public rex::Module, public rex::apu::IAudioDriver {
  public:
-  std::string_view GetName() const override { return "fake"; }
-  rex::Result<void> Initialize(rex::IDriverContext&) override { return {}; }
-  void Shutdown() override {}
+  REX_MODULE_NAME(rex::ModuleName("rexapu-fake"))
+  REX_SERVES(rex::apu::IAudioDriver)
+
   rex::Result<rex::u32> OpenDevice(rex::u32 wanted, rex::apu::AudioFill fill) override {
     ++g_device.opens;
     g_device.wanted = wanted;
@@ -107,27 +103,68 @@ class FakeDriver final : public rex::apu::IAudioDriver {
   bool IsDeviceLost() const override { return g_device.lost; }
 };
 
-std::unique_ptr<rex::IDriver> CreateFake() {
-  return std::make_unique<FakeDriver>();
-}
-
-class FakeProvider final : public rex::Module, public rex::IDriverModule {
+class FakeProvider final : public rex::Module {
  public:
-  REX_MODULE_NAME("fake")
-  REX_SERVES(rex::IDriverModule)
+  REX_MODULE_NAME(rex::ModuleName("fake"))
 
-  std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
+  [[nodiscard]] rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
+    return factory.Get<rex::IModuleManager>()->Register(driver_);
+  }
 
  private:
-  static constexpr std::array<rex::DriverRegistration, 1> kDrivers = {
-      rex::DriverRegistration{rex::DriverType::kAudio, "fake", &CreateFake}};
+  FakeDriver driver_;
+};
+
+/** A driver module whose Init fails, or that only counts its Init. */
+class SecondDriver final : public rex::Module, public rex::apu::IAudioDriver {
+ public:
+  explicit SecondDriver(rex::ModuleName name, bool fails) : name_(name), fails_(fails) {}
+
+  const rex::ModuleName& GetName() const override { return name_; }
+  REX_SERVES(rex::apu::IAudioDriver)
+
+  rex::Result<void> Init() override {
+    ++inits;
+    if (fails_) {
+      return rex::Err(rex::ErrorCategory::kPlatform, "no device");
+    }
+    return {};
+  }
+  rex::Result<rex::u32> OpenDevice(rex::u32 wanted, rex::apu::AudioFill) override {
+    ++opens;
+    return wanted;
+  }
+  void CloseDevice() override { ++closes; }
+  bool IsDeviceLost() const override { return false; }
+
+  int inits = 0;
+  std::atomic<int> opens{0};
+  std::atomic<int> closes{0};
+
+ private:
+  rex::ModuleName name_;
+  bool fails_;
+};
+
+class SecondProvider final : public rex::Module {
+ public:
+  REX_MODULE_NAME(rex::ModuleName("second"))
+
+  [[nodiscard]] rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
+    auto* modules = factory.Get<rex::IModuleManager>();
+    REX_TRY_VOID(modules->Register(broken));
+    return modules->Register(spare);
+  }
+
+  SecondDriver broken{rex::ModuleName("rexapu-broken"), true};
+  SecondDriver spare{rex::ModuleName("rexapu-spare"), false};
 };
 
 /** Looks the audio system up when the modules after it have disconnected, with the factory still
  * set. */
 class RetireProbe final : public rex::Module {
  public:
-  REX_MODULE_NAME("retire_probe")
+  REX_MODULE_NAME(rex::ModuleName("retire_probe"))
 
   void Disconnect() override {
     generation_at_disconnect = rex::detail::GetAppInterfaceGeneration();
@@ -147,6 +184,7 @@ class AudioApp final : public rex::test::ObjectApp<rex::app::App> {
   rex::test::BodyFailure failure;
   bool windowed = false;
   RetireProbe probe;
+  SecondProvider second;
 
   rex::Result<void> Start() { return Init(rex::CLIArgList::Parse(std::vector<std::string>{})); }
 
@@ -164,15 +202,7 @@ class AudioApp final : public rex::test::ObjectApp<rex::app::App> {
     providers.insert(providers.begin(), &probe);
     providers.push_back(&provider_);
     providers.push_back(&ui_provider_);
-  }
-
-  rex::AppSysRequirements GetRequirements() const override {
-    rex::AppSysRequirements needs;
-    needs.ui = windowed;
-    needs.audio = std::ranges::any_of(settings_, [](const auto& setting) {
-      return setting.first == "apu.driver" && setting.second != "none";
-    });
-    return needs;
+    providers.push_back(&second);
   }
 
   rex::Result<void> OnConfigure(rex::SettingsRegistry& registry) override {
@@ -738,9 +768,73 @@ REX_TEST_CASE("a closed stream gets no further callbacks", "[apu]") {
   });
 }
 
-REX_TEST_CASE("the driver setting is frozen and the gain setting is not", "[apu]") {
-  Run({{"apu.driver", "none"}}, [](rex::apu::IAudioSystem&) {
-    CHECK(REX_SETTINGS().Find("apu.driver").value()->IsFrozen());
-    CHECK_FALSE(REX_SETTINGS().Find("apu.gain").value()->IsFrozen());
+REX_TEST_CASE("a change of the driver setting waits for the next start", "[apu]") {
+  Run({{"apu.driver", "none"}}, [](rex::apu::IAudioSystem& audio) {
+    CHECK_FALSE(REX_SETTINGS().Find("apu.driver").value()->IsFrozen());
+    REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kRuntime, "apu.driver", "fake"));
+    CHECK(audio.GetSettings().driver.Get() == "none");
+    CHECK(audio.GetSettings().driver.GetPending() == "fake");
+    CHECK(REX_SETTINGS().Find("apu.driver").value()->IsRestartPending());
   });
+}
+
+REX_TEST_CASE("a driver setting locked by the app refuses a change", "[apu]") {
+  Run({{"apu.driver", "none"}}, [](rex::apu::IAudioSystem& audio) {
+    REQUIRE(audio.GetSettings().driver.Lock("none"));
+    CHECK_FALSE(REX_SETTINGS().SetText("apu.driver", "fake"));
+    CHECK(audio.GetSettings().driver.GetPending() == "none");
+    CHECK_FALSE(audio.GetSettings().driver.IsRestartPending());
+  });
+}
+
+REX_TEST_CASE("a driver that fails in Init fails the start with its name", "[apu]") {
+  AudioApp app({{"apu.driver", "broken"}});
+  const rex::Result<void> started = app.Start();
+  REQUIRE_FALSE(started);
+  CHECK(started.error().message.find("rexapu-broken") != std::string::npos);
+  CHECK(started.error().message.find("no device") != std::string::npos);
+  app.Finish();
+}
+
+REX_TEST_CASE("the second name of apu.driver runs when the first fails", "[apu]") {
+  AudioApp app({{"apu.driver", "broken,spare"}});
+  REQUIRE(app.Start());
+  CHECK(app.second.broken.inits == 1);
+  CHECK(app.second.spare.inits == 1);
+  app.Finish();
+}
+
+REX_TEST_CASE("a driver module changes while the program runs and streams stay open", "[apu]") {
+  g_device.Reset();
+  AudioApp app({{"apu.driver", "fake"}});
+  app.body = [&app](rex::apu::IAudioSystem& audio) {
+    rex::IModuleManager* modules = REX_INTERFACE(rex::IModuleManager);
+    REQUIRE(modules);
+    const rex::ModuleName fake("rexapu-fake");
+    const rex::ModuleName spare("rexapu-spare");
+    std::atomic<int> played{0};
+    auto stream = audio.OpenStream([&played] { ++played; });
+    REQUIRE(stream);
+    Feeder feeder(audio, *stream, Constant(0.25f));
+    REQUIRE(WaitFor([&] { return played >= 4; }));
+
+    REQUIRE(modules->Unload(fake));
+    CHECK(g_device.closes == 1);
+    const int without_device = played;
+    CHECK(WaitFor([&] { return played >= without_device + 4; }));
+
+    REQUIRE(modules->Load(spare));
+    CHECK(app.second.spare.opens == 1);
+    REQUIRE(modules->Unload(spare));
+    CHECK(app.second.spare.closes == 1);
+
+    REQUIRE(modules->Load(fake));
+    CHECK(g_device.opens == 2);
+    const int with_device = played;
+    CHECK(WaitFor([&] { return played >= with_device + 4; }));
+    audio.CloseStream(*stream);
+  };
+  const bool started = static_cast<bool>(app.Start());
+  app.Finish();
+  REQUIRE(started);
 }

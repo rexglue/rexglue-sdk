@@ -1,6 +1,6 @@
 /**
  * @file        hid/xinput/xinput_input_driver.h
- * @brief       The XInput input driver and the rexhid-xinput provider (private, Windows only)
+ * @brief       The XInput input driver module rexhid-xinput (private, Windows only)
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.
@@ -22,9 +22,7 @@
 #include <rex/hid/input_driver.h>
 #include <rex/hid/pad.h>
 #include <rex/platform/dynlib.h>
-#include <rex/driver_context.h>
-#include <rex/driver_registration.h>
-#include <rex/driver_module.h>
+#include <rex/module.h>
 
 #include <windows.h>
 #include <xinput.h>
@@ -35,10 +33,13 @@ namespace rex::hid::xinput {
  * Pads through XInput. Plug changes are polled every 500 ms, and state comes from XInputGetStateEx
  * so the guide button is reported.
  */
-class XInputInputDriver final : public IInputDriver {
+class XInputInputDriver final : public Module, public IInputDriver {
  public:
-  std::string_view GetName() const override;
-  [[nodiscard]] Result<void> Initialize(IDriverContext& context) override;
+  REX_MODULE_NAME(rex::modules::kInputXInput)
+  REX_SERVES(::rex::hid::IInputDriver)
+
+  [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
+  [[nodiscard]] Result<void> Init() override;
   void Shutdown() override;
 
   u64 GetDeviceRevision() const override;
@@ -61,15 +62,6 @@ class XInputInputDriver final : public IInputDriver {
   std::mutex wake_mutex_;
   std::condition_variable_any wake_;
   std::jthread plug_poll_;
-};
-
-class XInputInputProvider final : public Module, public IDriverModule {
- public:
-  REX_MODULE_NAME("rexhid-xinput")
-  REX_SERVES(::rex::IDriverModule)
-
-  [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
-  std::span<const DriverRegistration> GetDrivers() const override;
 };
 
 }  // namespace rex::hid::xinput

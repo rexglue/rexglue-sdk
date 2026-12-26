@@ -34,15 +34,23 @@ bool GraphicsSystem::HasDriver() const {
 }
 
 std::string GraphicsSystem::GetDriverName() const {
-  std::string name = settings_.driver.Get();
-  if (name == "any") {
-#if REX_PLATFORM_WIN32
-    return "xenos-d3d12";
-#else
-    return "xenos-vulkan";
-#endif
+  return state_->loaded_name.empty() ? std::string("none") : state_->loaded_name;
+}
+
+bool GraphicsSystem::RequireVulkanSurface() const {
+  if (state_->loaded_driver != nullptr) {
+    return state_->loaded_driver->RequireVulkanSurface();
   }
-  return name;
+#if REX_PLATFORM_WIN32
+  return false;
+#else
+  return true;
+#endif
+}
+
+void GraphicsSystem::SetLoadedDriver(const rex::gpu::IGraphicsDriver* driver, std::string name) {
+  state_->loaded_driver = driver;
+  state_->loaded_name = std::move(name);
 }
 
 bool GraphicsSystem::HasXenos() const {
@@ -51,6 +59,25 @@ bool GraphicsSystem::HasXenos() const {
 
 void GraphicsSystem::ReportFrame() {
   state_->CountFrame();
+}
+
+void GraphicsSystem::EndTitleFrame() {
+  State& state = *state_;
+  if (!state.frame_generation) {
+    return;
+  }
+  const u64 generation = ::rex::detail::GetAppInterfaceGeneration();
+  if (generation != *state.frame_generation) {
+    state.CollectFrameEvents(generation);
+  }
+  const rex::gpu::FrameInfo frame{state.title_frames.fetch_add(1, std::memory_order_relaxed) + 1};
+  for (rex::gpu::IFrameEvents* receiver : state.frame_events) {
+    receiver->OnTitleFrame(frame);
+  }
+}
+
+void GraphicsSystem::SetFrameEventSource(IInterfaceFactory* factory) {
+  state_->frame_event_source = factory;
 }
 
 rex::gpu::FrameStats GraphicsSystem::GetFrameStats() const {
@@ -77,6 +104,11 @@ rex::gpu::FrameStats GraphicsSystem::GetFrameStats() const {
         std::chrono::duration<f64, std::milli>(last - first).count() / static_cast<f64>(recent - 1);
   }
   return stats;
+}
+
+void GraphicsSystem::State::CollectFrameEvents(u64 generation) {
+  frame_generation = generation;
+  frame_events = frame_event_source->FindAll<rex::gpu::IFrameEvents>();
 }
 
 void GraphicsSystem::State::CountFrame() {
@@ -271,12 +303,15 @@ Result<void> GraphicsSystem::AttachTitle(const TitleInfo& info, IPhysicalMemory&
   state.memory = &memory;
   state.watch = &watch;
   state.interrupts = &interrupts;
-  if (state.driver == nullptr) {
-    return {};
+  if (state.driver != nullptr) {
+    if (auto attached = state.AttachTitleToDriver(); !attached) {
+      state.ClearTitle();
+      return attached;
+    }
   }
-  if (auto attached = state.AttachTitleToDriver(); !attached) {
-    state.ClearTitle();
-    return attached;
+  state.title_frames.store(0, std::memory_order_relaxed);
+  if (state.frame_event_source != nullptr) {
+    state.CollectFrameEvents(::rex::detail::GetAppInterfaceGeneration());
   }
   return {};
 }
@@ -286,6 +321,8 @@ void GraphicsSystem::DetachTitle() {
   if (state_->driver != nullptr) {
     state_->driver->DetachTitle();
   }
+  state_->frame_generation.reset();
+  state_->frame_events.clear();
   state_->ClearTitle();
 }
 

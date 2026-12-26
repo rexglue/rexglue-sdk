@@ -11,12 +11,14 @@
 
 #pragma once
 
+#include <functional>
+
 #include <rex/module.h>
 
 namespace rex {
 
 /** Called by rex::UnloadToCore, rex::Stop and rex::Shutdown before they stop modules. */
-REX_DECLARE_PRIVATE_INTERFACE(ICoreUnload, 1)
+REX_DECLARE_PRIVATE_INTERFACE(ICoreUnload, 3)
 /**
  * Runs on the thread that called rex::UnloadToCore, rex::Stop or rex::Shutdown, before any module
  * stops.
@@ -24,6 +26,15 @@ REX_DECLARE_PRIVATE_INTERFACE(ICoreUnload, 1)
  * @param reload True for rex::UnloadToCore, false for rex::Stop and rex::Shutdown.
  */
   virtual void OnModulesStop(bool reload) = 0;
+
+  /** Returns true while a title is loaded, so that the code of an unloaded module must stay. */
+  virtual bool IsTitleLoaded() const = 0;
+
+  /** Returns true while a title launches or unloads. No module unloads then. */
+  virtual bool IsTitleChanging() const = 0;
+
+  /** Gives the function to call each time a loaded title has ended. Replaces an earlier one. */
+  virtual void SetTitleEndHandler(std::function<void()> handler) = 0;
 };
 
 }  // namespace rex

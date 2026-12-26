@@ -77,7 +77,8 @@ class InputSystem final : public rex::hid::IInputSystem {
   void UnregisterBindings();
 
   /**
-   * Starts merging the drivers.
+   * Starts merging the drivers, in place of those it merged before. A user connected before and
+   * after gets no connection event.
    *
    * @param selected The initialized drivers in priority order.
    * @return Success, or the reason the system cannot start.

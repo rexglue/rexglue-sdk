@@ -54,20 +54,35 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
   ~XenosGraphicsDriverBase() override;
 
   /**
-   * Hands the graphics settings to the drivers this library creates. A provider module calls it
-   * at Connect.
+   * Registers the gpu.xenos settings. The module of the driver calls it at Connect.
    *
-   * @param settings The settings, or null to release them at Disconnect.
+   * @param registry Takes the settings until Disconnect.
+   * @param graphics The gpu settings of the graphics system, which must outlive the driver, or null
+   *                 for their defaults.
+   * @return Ok, or the failure to register.
    */
-  static void SetGraphicsSettings(GraphicsSettings* settings);
+  [[nodiscard]] virtual Result<void> Connect(ISettingsRegistry& registry,
+                                             GraphicsSettings* graphics);
 
-  [[nodiscard]] Result<void> Initialize(IDriverContext& context) override;
-  void Shutdown() override;
+  /** Removes what Connect registered. */
+  virtual void Disconnect();
+
   /**
-   * Builds the provider, the presenter and the drawer for the window. A driver without a window
-   * creates its provider at AttachTitle. A later call replaces the window the presenter paints to.
+   * Creates the host device.
    *
-   * @return Ok, or the failure of the provider or presenter.
+   * @param with_presentation True when the driver presents to a window.
+   * @return Ok, or the failure of the host API.
+   */
+  [[nodiscard]] Result<void> Init(bool with_presentation);
+
+  /** Detaches the title and destroys the presenter and the host device. */
+  void Shutdown();
+
+  /**
+   * Builds the presenter and the drawer for the window on the device of Init. A later call
+   * replaces the window the presenter paints to.
+   *
+   * @return Ok, or the failure of the presenter, which keeps the device.
    */
   [[nodiscard]] Result<void> SetSurface(const NativeWindow& window) override;
   [[nodiscard]] Result<void> AttachTitle(const TitleInfo& info, IPhysicalMemory& memory,
@@ -153,8 +168,9 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
    * Builds the driver provider.
    *
    * @param with_presentation False only on headless guest GPU paths.
+   * @return Ok, or the failure of the host API.
    */
-  virtual void CreateProvider(bool with_presentation) = 0;
+  [[nodiscard]] virtual Result<void> CreateProvider(bool with_presentation) = 0;
 
   virtual std::unique_ptr<CommandProcessor> CreateCommandProcessor() = 0;
 
@@ -166,7 +182,7 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
 
   ISettingsRegistry* settings_ = nullptr;
   GraphicsSettings* graphics_settings_ = nullptr;
-  static inline GraphicsSettings* provided_settings = nullptr;
+  bool with_presentation_ = false;
 
   xenos::RegisterFile register_file_;
   rex::log::OncePerKey<xenos::RegisterFile::kRegisterCount> unknown_read_once_;

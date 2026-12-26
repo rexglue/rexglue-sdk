@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <mutex>
 #include <span>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <vector>
@@ -75,7 +76,86 @@ inline constexpr auto kTypeNameChars = [] {
 template <typename T>
 inline constexpr const char* kTypeName = kTypeNameChars<T>.data();
 
+/** Stops the program with a message that gives a text no module can have as its name. */
+[[noreturn]] REX_API void FailModuleName(std::string_view text);
+
 }  // namespace detail
+
+/** The name of a module. Text converts to it only through the constructor. */
+class ModuleName {
+ public:
+  /**
+   * @param text The name. A text IsValid refuses fails the compile of a constant and stops the
+   *        program at run time.
+   */
+  explicit constexpr ModuleName(std::string_view text) {
+    if (!IsValid(text)) {
+      detail::FailModuleName(text);
+    }
+    for (size_t i = 0; i < text.size(); ++i) {
+      text_[i] = text[i];
+    }
+    size_ = static_cast<u8>(text.size());
+  }
+
+  /**
+   * Checks a text that is to name a module.
+   *
+   * @param text The text.
+   * @return True when the text has 1 to 63 characters of ASCII letters, digits, '-', '_' and '.',
+   *         and is neither "." nor "..".
+   */
+  static constexpr bool IsValid(std::string_view text) {
+    if (text.empty() || text.size() > kMaxLength || text == "." || text == "..") {
+      return false;
+    }
+    for (const char c : text) {
+      const bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+      const bool digit = c >= '0' && c <= '9';
+      if (!letter && !digit && c != '-' && c != '_' && c != '.') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** Returns the name, valid as long as this object. */
+  constexpr std::string_view GetText() const { return {text_.data(), size_}; }
+
+  friend constexpr bool operator==(const ModuleName& left, const ModuleName& right) {
+    return left.GetText() == right.GetText();
+  }
+
+ private:
+  static constexpr size_t kMaxLength = 63;
+
+  std::array<char, kMaxLength> text_{};
+  u8 size_ = 0;
+};
+
+/** The names of the modules of the SDK. */
+namespace modules {
+
+inline constexpr ModuleName kAppInfo{"appinfo"};
+inline constexpr ModuleName kFilesystem{"rexfilesystem"};
+inline constexpr ModuleName kKernel{"rexkernel"};
+inline constexpr ModuleName kXAM{"rexxam"};
+inline constexpr ModuleName kXBDM{"rexxbdm"};
+inline constexpr ModuleName kGraphics{"rexgpu"};
+inline constexpr ModuleName kGraphicsXenosD3D12{"rexgpu-xenos-d3d12"};
+inline constexpr ModuleName kGraphicsXenosNull{"rexgpu-xenos-null"};
+inline constexpr ModuleName kGraphicsXenosVulkan{"rexgpu-xenos-vulkan"};
+inline constexpr ModuleName kAudio{"rexapu"};
+inline constexpr ModuleName kAudioSDL3{"rexapu-sdl3"};
+inline constexpr ModuleName kInput{"rexhid"};
+inline constexpr ModuleName kInputSDL3{"rexhid-sdl3"};
+inline constexpr ModuleName kInputXInput{"rexhid-xinput"};
+inline constexpr ModuleName kUI{"rexui"};
+inline constexpr ModuleName kUISDL3{"rexui-sdl3"};
+
+}  // namespace modules
+
+class IModuleManager;
 
 /** The name and version of an interface. Lookups match the version exactly. */
 struct InterfaceType {
@@ -205,12 +285,12 @@ struct ModuleNeeds {
    * connected module, and adds no order. Connect fails for a name that neither has. A module that
    * joins a connected group alone fails for a name no connected module has.
    */
-  std::span<const std::string_view> after_modules;
+  std::span<const ModuleName> after_modules;
 };
 
 /** A unit of the SDK or of a project. It connects to the interfaces it needs and serves its own. */
-REX_DECLARE_INTERFACE(IModule, 4)
-  virtual std::string_view GetName() const = 0;
+REX_DECLARE_INTERFACE(IModule, 5)
+  virtual const ModuleName& GetName() const = 0;
 
   /**
    * Lists the interfaces and modules the module needs. Module returns the lists of REX_NEEDS,
@@ -242,13 +322,29 @@ REX_DECLARE_INTERFACE(IModule, 4)
   virtual void Disconnect() = 0;
 
   /**
+   * Loads the modules this module needs by its settings. Runs for a module above the core, after
+   * the settings have their startup values and before its Init. Does not run when
+   * Config::pre_init is false.
+   *
+   * @return Ok, or an error that fails the start of this module.
+   */
+  [[nodiscard]] virtual Result<void> PreInit(IModuleManager& modules) {
+    (void)modules;
+    return Ok();
+  }
+
+  /**
    * Starts the module after every module connected.
    *
    * @return Success, or the reason the module cannot start.
    */
   [[nodiscard]] virtual Result<void> Init() = 0;
 
-  /** Runs in reverse list order. */
+  /**
+   * Runs in reverse list order, and in IModuleManager::Unload. On return the module has no
+   * thread, callback, overlay or dialog left. A guest thread of a loaded title can still call the
+   * module, and such a call returns without a fault.
+   */
   virtual void Shutdown() = 0;
 
   /**
@@ -264,6 +360,170 @@ REX_DECLARE_INTERFACE(IModule, 4)
     return nullptr;
   }
 };
+
+/** Served by a module that uses modules it does not list in REX_NEEDS. */
+REX_DECLARE_INTERFACE(IModuleEvents, 1)
+/**
+ * Runs on the UI thread before Unload changes anything.
+ *
+ * @param name The module that would unload.
+ * @return Ok, or an error when this module cannot run without it. The error fails Unload.
+ */
+  virtual Result<void> CheckModuleUnload(const ModuleName& name) {
+    (void)name;
+    return Ok();
+  }
+  /**
+   * Runs on the UI thread after a module started through Load, once the program runs.
+   *
+   * @param name The module that started.
+   * @return Ok, or an error that fails Load.
+   */
+  virtual Result<void> OnModuleLoad(const ModuleName& name) {
+    (void)name;
+    return Ok();
+  }
+  /**
+   * Runs on the UI thread before a module shuts down in Unload or in a failed Load. GetInterface
+   * still finds the module. Release every pointer into it before returning. During the start of
+   * the program it can come without an OnModuleLoad before it.
+   *
+   * @param name The module that unloads.
+   */
+  virtual void OnModuleUnload(const ModuleName& name) { (void)name; }
+};
+
+/** Loads, unloads and finds the modules of the running program. Served by the host. */
+REX_DECLARE_INTERFACE(IModuleManager, 2)
+/**
+ * Registers a module compiled into the program, so that Load finds it in this run. Nothing of
+ * it runs before that. Call on the UI thread, the thread of the first rex::Init, after the core
+ * modules connected.
+ *
+ * @param module The module, which must outlive the run.
+ * @return Ok, or an error for a name another module has.
+ */
+  [[nodiscard]] virtual Result<void> Register(IModule& module) = 0;
+
+  /**
+   * Loads a registered module, or a module library, by name. Connects it, calls its PreInit and
+   * its Init. Call on the UI thread, the thread of the first rex::Init, from the first PreInit of
+   * the run on, and never from Connect, Shutdown or Disconnect.
+   *
+   * @return Ok once the module runs. kNotFound when no registered module and no library has the
+   *         name. The error of the library, Connect, PreInit, Init or OnModuleLoad otherwise. A
+   *         failure unloads the modules this call loaded. Once the program runs, or when a
+   *         started module serves IUIThread, their code stays in memory as after Unload. A module
+   *         that a module of the module list loaded during the call stays, unless a module it
+   *         requires unloads. The start of the program fails when a module of the module list uses
+   *         one that unloads. A Load of a module whose code is still in memory starts the same
+   *         module again.
+   */
+  [[nodiscard]] virtual Result<void> Load(ModuleName name) = 0;
+
+  /**
+   * Unloads a module that Load started, and the modules it loaded. Call on the UI thread. The
+   * modules shut down before the call returns. Their code stays in memory until the UI thread
+   * has run the work posted before, or until the title ended, and a Load before that starts
+   * the same module again. Without a UI it stays until the modules stop.
+   *
+   * @return Ok. kNotFound when no running module has the name. An error for a module of the
+   *         module list, for a module another module needs, and while a title starts or ends.
+   */
+  [[nodiscard]] virtual Result<void> Unload(ModuleName name) = 0;
+
+  /** Finds an interface of one running module by module name, or null. */
+  virtual IInterface* FindInterface(ModuleName module, InterfaceType type) = 0;
+
+  /**
+   * Finds an interface of one running module by module name and type.
+   *
+   * @tparam T An interface declared with REX_DECLARE_INTERFACE.
+   * @return The interface, or null.
+   */
+  template <typename T>
+  T* GetInterface(ModuleName module) {
+    return static_cast<T*>(FindInterface(module, T::kInterface));
+  }
+};
+
+/** What LoadAll loaded. */
+template <typename T>
+struct LoadedModules {
+  std::vector<T*> interfaces;
+  std::vector<Error> errors; /**< One for each name that did not load. */
+};
+
+namespace detail {
+
+/**
+ * Loads the modules of a comma separated list, for LoadFirst and LoadAll.
+ *
+ * @param type The interface each module must serve.
+ * @param prefix The module name to put before each name, or null for a list of whole module names.
+ * @param names The list. "none" and an empty text load nothing when prefix is given.
+ * @param first_only True to stop at the first module that loads and to return one error for a list
+ *        of which no module loads.
+ */
+[[nodiscard]] REX_API LoadedModules<IInterface> LoadModules(IModuleManager& modules,
+                                                            InterfaceType type,
+                                                            const ModuleName* prefix,
+                                                            std::string_view names,
+                                                            bool first_only);
+
+/** Returns the result of LoadFirst from what LoadModules loaded. */
+template <typename T>
+Result<T*> GetFirstLoaded(LoadedModules<IInterface> loaded) {
+  if (!loaded.interfaces.empty()) {
+    return static_cast<T*>(loaded.interfaces.front());
+  }
+  if (!loaded.errors.empty()) {
+    return std::unexpected(std::move(loaded.errors.front()));
+  }
+  return static_cast<T*>(nullptr);
+}
+
+}  // namespace detail
+
+/**
+ * Loads modules by name until one succeeds.
+ *
+ * @tparam T The interface the module must serve.
+ * @param names The text of the setting, comma separated. Each name loads the module that has the
+ *        REX_MODULE_PREFIX of T, a hyphen and the name, or else the module with the name alone.
+ *        "none" and an empty text load nothing.
+ * @return The interface of the loaded module, null when the list loads nothing, or an error with
+ *         the failure of every name.
+ */
+template <typename T>
+[[nodiscard]] Result<T*> LoadFirst(IModuleManager& modules, std::string_view names) {
+  return detail::GetFirstLoaded<T>(
+      detail::LoadModules(modules, T::kInterface, &T::kDetailModulePrefix, names, true));
+}
+
+/** Loads modules by name until one succeeds, for a list the code gives. */
+template <typename T>
+[[nodiscard]] Result<T*> LoadFirst(IModuleManager& modules, std::span<const ModuleName> names) {
+  std::string text;
+  for (const ModuleName& name : names) {
+    text += text.empty() ? "" : ",";
+    text += name.GetText();
+  }
+  return detail::GetFirstLoaded<T>(
+      detail::LoadModules(modules, T::kInterface, nullptr, text, true));
+}
+
+/** Loads every module of a setting, with the module names LoadFirst uses. */
+template <typename T>
+[[nodiscard]] LoadedModules<T> LoadAll(IModuleManager& modules, std::string_view names) {
+  LoadedModules<IInterface> loaded =
+      detail::LoadModules(modules, T::kInterface, &T::kDetailModulePrefix, names, false);
+  LoadedModules<T> typed{{}, std::move(loaded.errors)};
+  for (IInterface* iface : loaded.interfaces) {
+    typed.interfaces.push_back(static_cast<T*>(iface));
+  }
+  return typed;
+}
 
 /**
  * A module whose class body declares its name, what it serves and what it needs, with
@@ -288,7 +548,7 @@ class Module : public IModule {
   virtual std::span<const InterfaceType> GetInitAfterInterfaces() const { return {}; }
 
   /** Returns the module names REX_AFTER_MODULE lists, empty by default. */
-  virtual std::span<const std::string_view> GetAfterModules() const { return {}; }
+  virtual std::span<const ModuleName> GetAfterModules() const { return {}; }
 };
 
 /**
@@ -397,9 +657,10 @@ class AppInterfaces {
 
 /**
  * Finds an interface of the running app, as AppInterfaces::Get does. The pointer stays valid until
- * the app shuts down or the module that serves it retires, and the next call returns the current
- * one. It returns null when nothing serves the name, and stops the program when the name is served
- * only at other versions.
+ * the app shuts down or the module that serves it retires or unloads, and the next call returns
+ * the current one. A caller on a guest thread looks the interface up for each call. It returns null
+ * when nothing serves the name, and stops the program when the name is served only at other
+ * versions.
  *
  * @param T An interface declared with REX_DECLARE_INTERFACE.
  */
@@ -473,18 +734,41 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out, 
  * the name the library loads by. The load fails for another name.
  *
  * @code
+ * inline constexpr rex::ModuleName kMyModule{"mymodule"};
+ *
  * class MyModule final : public rex::Module {
  *  public:
- *   REX_MODULE_NAME("mymodule")
+ *   REX_MODULE_NAME(kMyModule)
  * };
  * @endcode
  *
- * @param name The module name, a string literal.
+ * @param name The module name, a ModuleName expression a constant can hold.
  */
-#define REX_MODULE_NAME(name)                   \
-  ::std::string_view GetName() const override { \
-    return name;                                \
+#define REX_MODULE_NAME(name)                              \
+  const ::rex::ModuleName& GetName() const override {      \
+    static constexpr ::rex::ModuleName kModuleName = name; \
+    return kModuleName;                                    \
   }
+
+/**
+ * Gives the module name prefix of an interface in its class body. LoadFirst and LoadAll put the
+ * prefix and a hyphen before each name of a setting. With the prefix "example-storage", the name
+ * "file" loads the module example-storage-file.
+ *
+ * @code
+ * namespace rex::example {
+ * inline constexpr rex::ModuleName kStorageModule{"example-storage"};
+ *
+ * REX_DECLARE_INTERFACE(IStorage, 1)
+ *   REX_MODULE_PREFIX(kStorageModule)
+ *   virtual int GetValue() const = 0;
+ * };
+ * }  // namespace rex::example
+ * @endcode
+ *
+ * @param prefix The prefix, a ModuleName expression.
+ */
+#define REX_MODULE_PREFIX(prefix) static constexpr ::rex::ModuleName kDetailModulePrefix = prefix;
 
 /**
  * Defines GetServedInterfaces and QueryInterface of a module class. Each interface is answered from
@@ -494,7 +778,7 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out, 
  * @code
  * class MyModule final : public rex::Module {
  *  public:
- *   REX_MODULE_NAME("mymodule")
+ *   REX_MODULE_NAME(kMyModule)
  *   REX_SERVES_FROM(GetOrCreateService(), IMyService)
  *
  *  private:
@@ -522,7 +806,7 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out, 
  * @code
  * class MyModule final : public rex::Module, public IMyService {
  *  public:
- *   REX_MODULE_NAME("mymodule")
+ *   REX_MODULE_NAME(kMyModule)
  *   REX_SERVES(IMyService)
  * };
  * @endcode
@@ -543,7 +827,7 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out, 
  * @code
  * class MyModule final : public rex::Module {
  *  public:
- *   REX_MODULE_NAME("mymodule")
+ *   REX_MODULE_NAME(kMyModule)
  *   REX_NEEDS(rex::ISettingsRegistry, rex::ILogger)
  * };
  * @endcode
@@ -564,7 +848,7 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out, 
  * @code
  * class MyModule final : public rex::Module {
  *  public:
- *   REX_MODULE_NAME("mymodule")
+ *   REX_MODULE_NAME(kMyModule)
  *   REX_INIT_AFTER(rex::ui::IUISystem)
  * };
  * @endcode
@@ -587,17 +871,17 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out, 
  * @code
  * class MyModule final : public rex::Module {
  *  public:
- *   REX_MODULE_NAME("mymodule")
- *   REX_AFTER_MODULE("rexui")
+ *   REX_MODULE_NAME(kMyModule)
+ *   REX_AFTER_MODULE(rex::modules::kUI)
  * };
  * @endcode
  *
- * @param ... The module names, each a string literal.
+ * @param ... The module names, each a ModuleName expression a constant can hold.
  */
-#define REX_AFTER_MODULE(...)                                              \
-  ::std::span<const ::std::string_view> GetAfterModules() const override { \
-    static constexpr ::std::string_view kAfterModules[] = {__VA_ARGS__};   \
-    return kAfterModules;                                                  \
+#define REX_AFTER_MODULE(...)                                             \
+  ::std::span<const ::rex::ModuleName> GetAfterModules() const override { \
+    static constexpr ::rex::ModuleName kAfterModules[] = {__VA_ARGS__};   \
+    return kAfterModules;                                                 \
   }
 
 /**

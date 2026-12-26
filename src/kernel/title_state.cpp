@@ -481,6 +481,7 @@ void TitleState::Shutdown() {
     return;
   }
   StopThreads();
+  title_events_open_ = false;
   const std::vector<ITitleEvents*> title_events = std::move(title_events_);
   title_events_.clear();
   const TitleUnloadReason reason = unload_reason_;
@@ -551,6 +552,9 @@ void TitleState::Shutdown() {
   addresses_ = nullptr;
   address_count_ = 0;
   codegen_flags_ = {};
+  if (const KernelServices* services = GetKernelServices(); services && services->title_ended) {
+    services->title_ended();
+  }
 }
 
 void TitleState::SetAudioPaused(bool paused) {
@@ -865,6 +869,7 @@ Result<void> TitleState::Launch() {
     Unload(TitleUnloadReason::kLaunchFailed);
     return attached;
   }
+  title_events_open_ = true;
   for (ITitleEvents* receiver : controls.FindAll<ITitleEvents>()) {
     const Result<void> launched = receiver->OnTitleLaunch(owner_);
     if (!IsLoaded()) {
@@ -892,6 +897,23 @@ Result<void> TitleState::Launch() {
     ReportTitleExit(TitleExitReason::kNormalExit);
   });
   return Ok();
+}
+
+Result<void> TitleState::AddTitleEvents(ITitleEvents& events) {
+  if (!title_events_open_) {
+    return Ok();
+  }
+  const Result<void> launched = events.OnTitleLaunch(owner_);
+  if (launched && title_events_open_) {
+    title_events_.push_back(&events);
+  }
+  return launched;
+}
+
+void TitleState::RemoveTitleEvents(ITitleEvents& events) {
+  if (std::erase(title_events_, &events) != 0) {
+    events.OnTitleUnload(owner_, TitleUnloadReason::kModuleUnload);
+  }
 }
 
 void TitleState::Unload(TitleUnloadReason reason) {

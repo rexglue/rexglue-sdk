@@ -252,6 +252,16 @@ void ImGuiHost::DestroyOwnedDialogs() {
   doomed.clear();
 }
 
+void ImGuiHost::RetireDialog(std::unique_ptr<IDialog> dialog) {
+  if (!dialog) {
+    return;
+  }
+  RemoveDialog(*dialog);
+  if (IsDrawingDialogs()) {
+    retired_.push_back(std::move(dialog));
+  }
+}
+
 void ImGuiHost::SetDialogCounter(std::atomic<u32>* counter) {
   dialog_counter_ = counter;
   PublishDialogCount();

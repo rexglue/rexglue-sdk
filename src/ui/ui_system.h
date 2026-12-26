@@ -68,7 +68,8 @@ class UISystem final : public rex::ui::IUISystem, public IUIControl, public IUIT
   ImGuiStyle& GetImGuiStyle() override;
   ImGuiIO& GetImGuiIO() override;
   ui::Style& GetStyle() override;
-  [[nodiscard]] Result<void> AddOverlays(std::span<const rex::ui::OverlayConfig> overlays) override;
+  [[nodiscard]] Result<ScopeGuard> AddOverlays(
+      std::span<const rex::ui::OverlayConfig> overlays) override;
   void ShowOverlay(std::string_view name, bool visible) override;
   void ToggleOverlay(std::string_view name) override;
   [[nodiscard]] Result<ui::IDialog*> GetOverlay(std::string_view name) override;
@@ -104,19 +105,25 @@ class UISystem final : public rex::ui::IUISystem, public IUIControl, public IUIT
    *
    * @param ui_driver The driver, or null to run headless.
    * @param input The input system, or null for none.
-   * @param drivers Finds the connected driver modules. It must outlive the system.
    * @param settings The settings registry the console and the overlays use.
    * @param logger The logger the log capture attaches to.
    * @return Success, or the reason the system cannot start.
    */
   [[nodiscard]] Result<void> Start(rex::ui::IUIDriver* ui_driver, rex::hid::IInputSystem* input,
                                    rex::apu::IAudioSystem& audio,
-                                   rex::gpu::IGraphicsSystem& graphics, IInterfaceFactory& drivers,
-                                   ISettingsRegistry& settings, ILogger& logger);
+                                   rex::gpu::IGraphicsSystem& graphics, ISettingsRegistry& settings,
+                                   ILogger& logger);
 
   void BeginStop() override;
 
   void Stop();
+
+  /**
+   * Sets what IsHeadless returns while the system is stopped. Start sets it from its driver.
+   *
+   * @param headless True when the UI has no display.
+   */
+  void SetHeadless(bool headless);
 
   bool RunFrame(u32 timeout_ms) override;
 

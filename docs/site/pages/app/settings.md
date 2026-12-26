@@ -40,7 +40,7 @@ A trait after the help text in `REX_SETTING` limits the values or changes when a
 | `Range{min, max}` | Refuses a number outside the range. | `apu.gain` has `Range{0.0, 4.0}`, so `gain = 40` under `[apu]` in the config file logs a warning with the file name and the reason, and the gain keeps its default. |
 | `Allowed(...)` | Accepts only the listed values. Each entry is compared as the type of the setting, so `"2"` and `"02"` are the same integer. | `log.level` accepts the level names from `trace` to `off`, so `warning` is refused. |
 | `kRequiresRestart` | Applies a change at the next start of the program. | `gpu.resolution_scale_x` can be changed in the settings overlay, and the new scale applies after a restart. |
-| `kInitOnly` | Refuses writes once the systems have started. | `apu.driver` selects the audio driver module, which loads during startup. |
+| `kInitOnly` | Refuses writes once the systems have started. | `apu.force_stereo` sets the channels of the audio device, which opens during startup. |
 | `kLockedInGame` | Refuses writes while a game runs. | `kernel.user_language` and `runtime.title_memory_mb` are read when the game loads. |
 | `kNoSave` | Excludes the value from the config file. | `app.name` is set by the `App` constructor on every start. |
 | `kDebugOnly` | Hides the setting from the settings overlay outside Debug builds. | `perf.counters_csv`, a switch for measuring the SDK. |
@@ -68,6 +68,8 @@ A write that loses to a higher layer has one of two results:
 
 - From the config file, the environment or the command line, the value is skipped without an error.
 - From your code, the call returns an error. An example is a `Set()` in `OnInit` on a setting that the user gave on the command line.
+
+A [reload](app-lifecycle.md#reload) keeps the values of the user, so a write to a setting in `OnConfigure` can lose to a higher layer in the second run. Write a default through the registry that `OnConfigure` receives, as in `settings.SetText(rex::SettingLayer::kTitle, "log.level", "debug")`. That call skips the value without an error when a higher layer holds the setting.
 
 ## Reading and Writing
 
@@ -236,9 +238,9 @@ Three traits limit when a write takes effect. A setting with none of them accept
 |---|---|---|
 | `kInitOnly` | init only | Frozen once the systems have started, immediately before `OnInit`. Set it in the config file, the environment, the command line or `OnConfigure`. |
 | `kLockedInGame` | locked in game | Frozen when `TitleRuntime::Launch` starts the game, and writable again once the game unloads. |
-| `kRequiresRestart` | requires restart | Accepts writes at any time. Once the startup settings are frozen, a new value is pending and applies at the next start of the program. |
+| `kRequiresRestart` | requires restart | Accepts writes at any time. Once the startup settings are frozen, a new value is pending and applies at the next start or [reload](app-lifecycle.md#reload) of the program. |
 
-The `app` path settings, `hid.drivers`, `apu.driver`, `ui.driver` and `gpu.driver` are `kInitOnly`.
+The `app` path settings are `kInitOnly`. The settings `hid.drivers`, `apu.driver`, `ui.driver` and `gpu.driver` are `kRequiresRestart`, and [Changing a Driver While the Program Runs](modules.md#changing-a-driver) gives the ways to change a driver without a restart.
 
 A pending value follows these rules:
 

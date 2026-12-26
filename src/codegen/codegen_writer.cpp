@@ -25,6 +25,7 @@
 #include "output_partition.h"
 #include "template_registry.h"
 #include <rex/logging/log_category.h>
+#include <rex/module.h>
 #include "codegen_categories.h"
 
 #include "file_io.h"
@@ -321,6 +322,16 @@ bool CodegenWriter::Write(bool force, u32 threads) {
                ctx_.errors.Count());
   }
 
+  const std::string& project_name = GetConfig().project_name;
+  const std::string& variant = GetConfig().variant;
+  const std::string module_name = variant.empty() ? project_name : project_name + "-" + variant;
+  if (!ModuleName::IsValid(module_name)) {
+    REXCG_FAIL(false,
+               "'{}' cannot be a module name. It joins project name '{}' and variant '{}', and a "
+               "module name has 1 to 63 letters, digits, '-', '_' and '.'",
+               module_name, project_name, variant);
+  }
+
   std::filesystem::path output_path = ctx_.GetConfigDir() / GetConfig().out_directory_path;
   REXCG_TRACE("Output path: {}", output_path.string());
   std::filesystem::create_directories(output_path);
@@ -348,13 +359,10 @@ bool CodegenWriter::Write(bool force, u32 threads) {
     }
   }
 
-  const std::string& project_name = GetConfig().project_name;
-
   TemplateRegistry registry;
   if (!GetConfig().template_dir.empty())
     registry.LoadOverrides(ctx_.GetConfigDir() / GetConfig().template_dir);
 
-  const std::string& variant = GetConfig().variant;
   auto tmpl_data = BuildTemplateData(ctx_, functions, shim_by_addr);
   const std::string prefix = variant.empty() ? std::string() : variant + "_";
   tmpl_data["variant"] = variant;
@@ -363,7 +371,7 @@ bool CodegenWriter::Write(bool force, u32 threads) {
   tmpl_data["func_mappings_name"] = prefix + "kPPCFuncMappings";
   tmpl_data["call_usage_name"] = prefix + "kPPCCallUsage";
   tmpl_data["module_accessor"] = prefix + "GetRecompiledModule";
-  tmpl_data["module_name"] = variant.empty() ? project_name : project_name + "-" + variant;
+  tmpl_data["module_name"] = module_name;
   tmpl_data["register_function"] =
       variant.empty() ? std::format("{}_RegisterFunctions", project_name)
                       : std::format("{}_{}_RegisterFunctions", project_name, variant);

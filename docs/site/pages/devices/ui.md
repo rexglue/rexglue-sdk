@@ -8,9 +8,9 @@ The UI system holds the window of the program. It opens the window, receives its
 
 The UI system reaches the host through a UI driver, an `IUIDriver` in a driver module named after the driver, such as `rexui-sdl3`. A UI driver provides the native window and its events, the native message boxes and file dialogs, the list of displays, the host locales and the clipboard. It never draws. The graphics driver draws the frame into the window, and the UI system draws the overlays on top with ImGui.
 
-`ui.driver` selects the UI driver. The SDK includes the SDL3 driver, `sdl3`, which adds the `ui.sdl.video_driver` setting. The value `none` starts no UI driver. A driver loads only for a program that requires a UI. A program that does not require one runs headless and opens no window, whatever `ui.driver` names.
+`ui.driver` selects the UI driver. The SDK includes the SDL3 driver, `sdl3`, which adds the `ui.sdl.video_driver` setting.
 
-A program states whether it needs a window in `AppSysRequirements::ui`. `TitleApp` needs one, because the game draws into it. When a program needs a window and none opens, startup fails with a `kConfig` error. So `ui.driver = none` works only in a program that needs no window.
+With `ui.driver = none` the program runs headless and opens no window. A game then draws no frame to the screen. With any other value, startup fails with a `kConfig` error when the driver has no display or the window does not open.
 
 ## Host Locales
 
@@ -55,11 +55,12 @@ On Android the native window changes while the program runs. The app loses its w
 
 ### Headless
 
-The UI system runs headless when no display is available. That happens in three cases:
+The UI system runs headless, with no window, in two cases:
 
-- `ui.driver` is `none`.
-- The UI driver reports no display, such as SDL3 with `ui.sdl.video_driver = dummy`, or when SDL cannot start its video subsystem.
-- The window fails to open. The UI system logs a warning.
+- `ui.driver` is `none` or empty. It is empty in an [`App`](../app/modules.md#selecting-drivers) that is not a `TitleApp`, unless the app or the user sets it.
+- The program runs a [tool action](../app/app-lifecycle.md#tool-runs), which loads no driver.
+
+With a UI driver that has no display, such as SDL3 with `ui.sdl.video_driver = dummy`, the program does not start.
 
 `IUISystem::IsHeadless` reports this state. While headless:
 
@@ -70,7 +71,7 @@ The UI system runs headless when no display is available. That happens in three 
 | `ShowPrompt` | Completes immediately as canceled, because a prompt needs an open window. |
 | `GetDisplays` | Returns an empty list. |
 
-`ui.driver = none` changes one more thing. When a `TitleApp` fails to start before a window opens, it shows the error in a native message box and the crash reporter shows a dialog. With `none` in the config or on the command line, it shows neither. The protected `App::IsHeadlessRequested` reports this choice.
+`ui.driver = none` changes one more thing. When a `TitleApp` fails to start before a window opens, it shows the error in a native message box and the crash reporter shows a dialog. With `none` in the config or on the command line, neither appears. The protected `App::IsHeadlessRequested` reports this choice.
 
 ## Frame Loop
 
@@ -157,12 +158,23 @@ static constexpr rex::ui::OverlayConfig kOverlays[] = {
     {"stats", {rex::VirtualKey::kF9}, MakeStats},
 };
 
+// overlays_ is a rex::ScopeGuard member of MyApp.
 rex::Result<void> MyApp::OnInit() {
-  return GetUI().AddOverlays(kOverlays);
+  auto added = GetUI().AddOverlays(kOverlays);
+  if (!added) {
+    return std::unexpected(added.error());
+  }
+  overlays_ = std::move(*added);
+  return rex::Ok();
+}
+
+void MyApp::OnShutdown() {
+  overlays_.Reset();
 }
 ```
 
-- `AddOverlays` fails when no window is open or when a name is taken.
+- `AddOverlays` fails when no window is open or when a name is taken. It then adds no overlay of the list.
+- `AddOverlays` returns a `rex::ScopeGuard`. Destroying or resetting the guard removes the overlays and their hotkeys, so keep it for as long as the overlays are needed. Release it on the UI thread.
 - The factory function runs on the UI thread.
 - `DialogBase` implements every `IDialog` function except `Draw`. Override `WantsExclusiveInput` to block game input while the overlay shows.
 - The name creates the hotkey setting, here `ui.bind.stats`. A chord of `kNone` registers no hotkey.

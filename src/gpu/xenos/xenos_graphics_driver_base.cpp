@@ -30,7 +30,6 @@
 #include <rex/gpu/graphics_system.h>
 #include <rex/path_settings.h>
 #include <rex/xenos/register.h>
-#include <rex/driver_context.h>
 #include "gpu/xenos/host/graphics_provider.h"
 #include "gpu/xenos/host/immediate_drawer.h"
 #include "gpu/xenos/host/presenter.h"
@@ -56,20 +55,28 @@ XenosGraphicsDriverBase::XenosGraphicsDriverBase() = default;
 
 XenosGraphicsDriverBase::~XenosGraphicsDriverBase() {}
 
-void XenosGraphicsDriverBase::SetGraphicsSettings(GraphicsSettings* settings) {
-  provided_settings = settings;
-}
-
-Result<void> XenosGraphicsDriverBase::Initialize(IDriverContext& context) {
-  if (settings_ != nullptr) {
-    return Ok();
-  }
-  if (auto registered = context.GetSettingsRegistry().Register(*this); !registered) {
+Result<void> XenosGraphicsDriverBase::Connect(ISettingsRegistry& registry,
+                                              GraphicsSettings* graphics) {
+  if (auto registered = registry.Register(*this); !registered) {
     return Err(ErrorCategory::kConfig,
                std::format("gpu.xenos settings: {}", registered.error().message));
   }
-  settings_ = &context.GetSettingsRegistry();
-  graphics_settings_ = provided_settings;
+  settings_ = &registry;
+  graphics_settings_ = graphics;
+  return Ok();
+}
+
+void XenosGraphicsDriverBase::Disconnect() {
+  if (settings_ != nullptr) {
+    graphics_settings_ = nullptr;
+    settings_->Unregister(*this);
+    settings_ = nullptr;
+  }
+}
+
+Result<void> XenosGraphicsDriverBase::Init(bool with_presentation) {
+  REX_TRY_VOID(CreateProvider(with_presentation));
+  with_presentation_ = with_presentation;
   return Ok();
 }
 
@@ -78,9 +85,8 @@ Result<void> XenosGraphicsDriverBase::SetSurface(const NativeWindow& window) {
     presentation_->SetWindow(window);
     return Ok();
   }
-  CreateProvider(true);
-  if (!provider_) {
-    return Err(ErrorCategory::kRuntime, "Unable to create graphics provider");
+  if (!provider_ || !with_presentation_) {
+    return Err(ErrorCategory::kRuntime, "the graphics driver has no device that presents");
   }
   presentation_ = XenosPresentation::Create(
       window, *provider_, *this,
@@ -88,7 +94,6 @@ Result<void> XenosGraphicsDriverBase::SetSurface(const NativeWindow& window) {
         OnHostGPULossFromAnyThread(is_responsible);
       });
   if (!presentation_) {
-    provider_.reset();
     return Err(ErrorCategory::kRuntime, "Unable to create presenter");
   }
   return Ok();
@@ -138,16 +143,12 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
                                                   IPhysicalWriteWatch& watch,
                                                   IGuestInterrupts& interrupts) {
   if (settings_ == nullptr) {
-    return Err(ErrorCategory::kRuntime, "AttachTitle needs Initialize first");
+    return Err(ErrorCategory::kRuntime, "AttachTitle needs Connect first");
   }
   title_info_ = info;
   physical_memory_ = &memory;
   write_watch_ = &watch;
   guest_interrupts_ = &interrupts;
-
-  if (!provider_) {
-    CreateProvider(false);
-  }
 
   command_processor_ = CreateCommandProcessor();
   if (!command_processor_->Initialize()) {
@@ -179,11 +180,6 @@ void XenosGraphicsDriverBase::Shutdown() {
 
   presentation_.reset();
   provider_.reset();
-  if (settings_ != nullptr) {
-    graphics_settings_ = nullptr;
-    settings_->Unregister(*this);
-    settings_ = nullptr;
-  }
 }
 
 void XenosGraphicsDriverBase::OnHostGPULossFromAnyThread([[maybe_unused]] bool is_responsible) {

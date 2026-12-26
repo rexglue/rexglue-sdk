@@ -11,14 +11,8 @@
 #pragma once
 
 #include <memory>
-#include <span>
-#include <string>
-#include <string_view>
-#include <vector>
 
-#include <rex/driver.h>
-#include <rex/driver_context.h>
-#include <rex/app_info.h>
+#include <rex/apu/audio_driver.h>
 #include <rex/logging/log_category.h>
 #include <rex/logging/logger.h>
 #include <rex/module.h>
@@ -28,29 +22,38 @@
 
 namespace rex::apu {
 
-/** Serves the audio system, selects its drivers at Init and stops them at Shutdown. */
-class AudioModule final : public Module {
+/** Serves the audio system and loads the driver module that apu.driver selects. */
+class AudioModule final : public Module, public IModuleEvents {
  public:
-  REX_MODULE_NAME("rexapu")
-  REX_SERVES_FROM(GetOrCreateSystem(), ::rex::apu::IAudioSystem)
-  REX_NEEDS(IDriverContext, IAppInfo, ISettingsRegistry, ILogger)
+  REX_MODULE_NAME(rex::modules::kAudio)
+  REX_NEEDS(ISettingsRegistry, ILogger)
 
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
   void Disconnect() override;
+  [[nodiscard]] Result<void> PreInit(IModuleManager& modules) override;
   [[nodiscard]] Result<void> Init() override;
   void Shutdown() override;
 
+  std::span<const InterfaceType> GetServedInterfaces() const override;
+  IInterface* QueryInterface(std::string_view name, u32 version) override;
+
+  /** Takes a driver that arrives when the system holds none. */
+  Result<void> OnModuleLoad(const ModuleName& name) override;
+  /** Releases the driver that leaves and runs the mix without a device. */
+  void OnModuleUnload(const ModuleName& name) override;
+
  private:
+  /** Restarts the mix with the driver, or with none. The streams stay open. */
+  Result<void> ChangeDriver(IAudioDriver* driver);
+
   AudioSystem& GetOrCreateSystem();
 
-  const rex::AppSysRequirements* needs_ = nullptr;
   std::unique_ptr<AudioSystem> system_;
   bool retired_ = false;
-  IInterfaceFactory* factory_ = nullptr;
   ISettingsRegistry* settings_ = nullptr;
   ILogger* logger_ = nullptr;
-  IDriverContext* context_ = nullptr;
-  std::vector<std::unique_ptr<IDriver>> drivers_;
+  IModuleManager* modules_ = nullptr;
+  IAudioDriver* driver_ = nullptr;
 };
 
 }  // namespace rex::apu
