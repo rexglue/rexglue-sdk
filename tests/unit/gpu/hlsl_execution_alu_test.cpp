@@ -810,6 +810,62 @@ REX_TEST_CASE("An emitted max and min return the unflushed operand bits of a den
   }
 }
 
+REX_TEST_CASE("A fast product with a zero factor is zero in both stages", "[gpu][hlsl][dxc]") {
+  // Zeros of both signs against infinities and NaNs, in both operand orders.
+  const Float4 zeros = FromBits({0x00000000, 0x00000000, 0x80000000, 0x80000000});
+  const Float4 others = FromBits({0x7F800000, 0x7FC00000, 0x7F800000, 0xFFC00000});
+  std::vector<HLSLStageDraw> draws(2);
+  draws[0].constants = {zeros, others};
+  draws[1].constants = {others, zeros};
+  std::vector<HLSLStageDraw> scalar_draws(2);
+  scalar_draws[0].constants = {FromBits({0x00000000, 0x7F800000, 0, 0})};
+  scalar_draws[1].constants = {FromBits({0x7FC00000, 0x80000000, 0, 0})};
+  const Alu scalar = ToExportComponent(MakeConstantScalar(AluScalarOpcode::kMuls, 0, kX, kY), 0);
+  HLSLStageRunner runner(false, false);
+  for (const Stage stage : {Stage::kVertex, Stage::kPixel}) {
+    INFO(GetStageName(stage));
+    for (const AluVectorOpcode opcode : {AluVectorOpcode::kMul, AluVectorOpcode::kDp4}) {
+      INFO("opcode " << static_cast<u32>(opcode));
+      const Alu instructions[] = {MakeConstantVector(opcode)};
+      const std::vector<Bits4> outputs = RunStage(runner, stage, MakeProgram(instructions), draws);
+      REQUIRE(outputs.size() == draws.size());
+      for (const Bits4& output : outputs) {
+        for (const u32 bits : output) {
+          CHECK(bits == 0);
+        }
+      }
+    }
+    const Alu instructions[] = {scalar};
+    const std::vector<Bits4> outputs =
+        RunStage(runner, stage, MakeProgram(instructions), scalar_draws);
+    REQUIRE(outputs.size() == scalar_draws.size());
+    for (const Bits4& output : outputs) {
+      CHECK(output[0] == 0);
+    }
+  }
+}
+
+REX_TEST_CASE("A fast max and min of a NaN give the second operand in both stages",
+              "[gpu][hlsl][dxc]") {
+  constexpr Bits4 kSecond = {0x3F800000, 0x7FC00000, 0xFFC00000, 0x7FC00000};
+  std::vector<HLSLStageDraw> draws(1);
+  draws[0].constants = {FromBits({0x7FC00000, 0x3F800000, 0x7FC00000, 0x40000000}),
+                        FromBits(kSecond)};
+  HLSLStageRunner runner(false, false);
+  for (const Stage stage : {Stage::kVertex, Stage::kPixel}) {
+    for (const AluVectorOpcode opcode : {AluVectorOpcode::kMax, AluVectorOpcode::kMin}) {
+      INFO(GetStageName(stage) << " opcode " << static_cast<u32>(opcode));
+      const Alu instructions[] = {MakeConstantVector(opcode)};
+      const std::vector<Bits4> outputs = RunStage(runner, stage, MakeProgram(instructions), draws);
+      REQUIRE(outputs.size() == draws.size());
+      CHECK(outputs[0][0] == kSecond[0]);
+      for (size_t i = 1; i < 4; ++i) {
+        CHECK((outputs[0][i] & 0x7FFFFFFF) > 0x7F800000);
+      }
+    }
+  }
+}
+
 REX_TEST_CASE("A fast normalize of a zero vector gives zero in both stages", "[gpu][hlsl][dxc]") {
   Alu dot = MakeConstantVector(AluVectorOpcode::kDp3);
   dot.src2_register = 0;

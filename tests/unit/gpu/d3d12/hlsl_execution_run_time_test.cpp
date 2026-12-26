@@ -84,18 +84,8 @@ bool IsInfinity(u32 bits) {
   return (bits & 0x7FFFFFFF) == 0x7F800000;
 }
 
-bool IsFinite(u32 bits) {
-  return (bits & 0x7F800000) != 0x7F800000;
-}
-
 bool IsZero(u32 bits) {
   return (bits & 0x7FFFFFFF) == 0;
-}
-
-std::vector<u32> GetFiniteValues() {
-  std::vector<u32> values;
-  std::ranges::copy_if(kValues, std::back_inserter(values), IsFinite);
-  return values;
 }
 
 /** Records in which every pair of the values meets as a and b, with a third value as c. */
@@ -328,12 +318,10 @@ REX_TEST_CASE("The fast scalar sums and functions of an emitted pixel shader equ
   CHECK(comparison.excluded != 0);
 }
 
-REX_TEST_CASE(
-    "The fast products and min and max of an emitted pixel shader equal the run-time for finite "
-    "operands",
-    "[gpu][hlsl][dxc]") {
+REX_TEST_CASE("The fast products and min and max of an emitted pixel shader equal the run-time",
+              "[gpu][hlsl][dxc]") {
   HLSLStageRunner runner(false);
-  const std::vector<OpInputs> records = MakeValueRecords(GetFiniteValues());
+  const std::vector<OpInputs> records = MakeValueRecords(kValues);
   const VectorCase vector_cases[] = {
       {AluVectorOpcode::kMul, "mul"},       {AluVectorOpcode::kMad, "mad"},
       {AluVectorOpcode::kDp4, "dp4"},       {AluVectorOpcode::kDp3, "dp3"},
@@ -383,10 +371,9 @@ REX_TEST_CASE("The fast estimates of an emitted pixel shader equal the run-time 
         records.size() * std::size(cases));
 }
 
-REX_TEST_CASE("The shorter forms of a fast product equal the run-time for finite operands",
-              "[gpu][hlsl][dxc]") {
+REX_TEST_CASE("The shorter forms of a fast product equal the run-time", "[gpu][hlsl][dxc]") {
   HLSLStageRunner runner(false);
-  const std::vector<OpInputs> records = MakeValueRecords(GetFiniteValues());
+  const std::vector<OpInputs> records = MakeValueRecords(kValues);
   // c1 is a literal of the emitted shader. The run-time reads the same bits from the draw.
   constexpr Bits4 kLiteral = {0x00800000, 0xBF800000, 0x7F7FFFFF, 0x3F000000};
   std::vector<HLSLStageDraw> draws = MakeOpDraws(OpForm::kVector, records);

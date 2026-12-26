@@ -1362,7 +1362,10 @@ REX_TEST_CASE("A fast pixel shader has no strict float operation", "[rexglue][sh
       CompileForEveryTarget(run, layout, "contraction_pixel", ShaderContainerType::kPixel, text));
   CHECK(contractions.total > 0);
   CHECK(contractions.open == contractions.total);
-  const DxilFloatCounts dxil = CountDxilFloatOperations(Disassemble(run, "contraction_pixel_dxil"));
+  const std::string listing = Disassemble(run, "contraction_pixel_dxil");
+  // The zero check of a product, which compares the float bits with those of FLT_MIN.
+  CHECK(Mentions(listing, "8388608"));
+  const DxilFloatCounts dxil = CountDxilFloatOperations(listing);
   CHECK(dxil.sums_and_products.total > 0);
   INFO(dxil.sums_and_products.strict_lines);
   CHECK(dxil.sums_and_products.strict_lines.empty());
