@@ -288,11 +288,13 @@ u32 XamShowKeyboardUI_entry(u32 user_index, u32 flags, MappedWString default_tex
 
   kernel::X_RESULT result;
   if (GetXAMSettings().headless->Get() || !HasWindow()) {
-    auto run = [default_text, buffer, buffer_length, buffer_size]() -> kernel::X_RESULT {
-      if (!default_text) {
+    auto run = [has_default = static_cast<bool>(default_text),
+                default_value = std::u16string(default_text.GetValue()), buffer, buffer_length,
+                buffer_size]() -> kernel::X_RESULT {
+      if (!has_default) {
         std::memset(buffer, 0, buffer_size);
       } else {
-        rex::string::CopyTruncating(buffer, default_text.GetValue(), buffer_length);
+        rex::string::CopyTruncating(buffer, default_value, buffer_length);
       }
       return kernel::X_ERROR_SUCCESS;
     };

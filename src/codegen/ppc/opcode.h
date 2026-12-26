@@ -114,6 +114,12 @@ inline bool IsTerminatorInstruction(Opcode op) {
 bool IsInvalidOnXenon(int id);
 
 /**
+ * Replaces the opcode and operands of a short form, such as crnot, with those of its long form.
+ * The text of the instruction stays. Other instructions are unchanged.
+ */
+void ExpandShortForm(ppc_insn& insn);
+
+/**
  * Returns the PPC_INST ID of a decoded instruction, or 0 when the instruction is not valid on the
  * Xenon CPU. The SH forms of vupkhsb128 and vupklsb128 get the halfword IDs.
  */

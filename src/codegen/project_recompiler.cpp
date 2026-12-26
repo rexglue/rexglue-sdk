@@ -51,7 +51,7 @@ namespace {
 [[maybe_unused]] const bool kTagNamed = (memory::SetTagName(kCodegen, "Codegen"), true);
 
 /** Revision of the emitted code, part of the module fingerprint. */
-constexpr u32 kEmitterRevision = 6;
+constexpr u32 kEmitterRevision = 10;
 
 std::string GuestRelativePath(std::string path) {
   std::replace(path.begin(), path.end(), '/', '\\');

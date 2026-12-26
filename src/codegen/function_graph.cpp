@@ -30,6 +30,7 @@
 #include <ppc.h>
 
 using rex::codegen::detail::Disassemble;
+using rex::codegen::detail::ExpandShortForm;
 using rex::codegen::detail::ResolveID;
 
 namespace rex::codegen {
@@ -665,6 +666,7 @@ std::string FunctionNode::EmitCpp(const EmitContext& ctx) const {
           bool has_hook_before =
               (hook_it != ctx.config.mid_asm_hooks.end() && !hook_it->second.after_instruction);
 
+          ExpandShortForm(insn);
           int id = ResolveID(insn);
           BuilderContext builder_ctx{body,       ctx,  *this,           insn,
                                      block_base, data, local_variables, csr_state,
