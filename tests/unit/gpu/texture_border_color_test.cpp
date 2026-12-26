@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <map>
 #include <set>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -27,6 +28,7 @@
 #include <rex/xenos/texture.h>
 
 #include "gpu/xenos/texture_border_color.h"
+#include "console_records.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
 #include "shader_translate_fixture.h"
 #include "ucode_corpus.h"
@@ -115,9 +117,6 @@ using rex::u8;
 using rex::xenos::TextureFetch;
 using rex::xenos::TextureFormat;
 using rex::xenos::TextureSign;
-
-constexpr TextureSign kSignModes[] = {TextureSign::kUnsigned, TextureSign::kSigned,
-                                      TextureSign::kUnsignedBiased, TextureSign::kGamma};
 
 /** A point sampled 2D fetch constant with the sign modes of x to w and no component swizzle. */
 TextureFetch MakeBorderFetch(TextureFormat format, std::array<TextureSign, 4> signs,
@@ -318,20 +317,32 @@ REX_TEST_CASE("Border components that two result components read take one sign m
   }
 }
 
-REX_TEST_CASE("Float border components read 1 or 0 outside the gamma mode", "[gpu]") {
-  for (TextureSign sign : kSignModes) {
-    for (BorderColor border_color : kBorderColors) {
-      const TextureFetch fetch = MakeBorderFetch(
-          TextureFormat::k_16_16_16_16_FLOAT, {sign, sign, sign, sign}, border_color, false, false);
-      const BorderSample sample = MakeBorderSample(fetch);
-      for (u32 component = 0; component < 4; ++component) {
-        const u32 byte = rex::gpu::GetTextureBorderByte(border_color, false, component);
-        const f32 expected = sign == TextureSign::kGamma ? GetByteFraction(byte)
-                             : byte == 255               ? 1.0f
-                                                         : 0.0f;
-        CAPTURE(std::to_underlying(sign), std::to_underlying(border_color), component);
-        CHECK(sample.host[component] == expected);
+REX_TEST_CASE(
+    "Float border components are the console's floats of the border bytes (T-BORDERFLOAT)",
+    "[gpu]") {
+  const rex::test::ConsoleRecords records = rex::test::ReadConsoleRecords("T-BORDERFLOAT.txt");
+  REQUIRE(records.columns ==
+          "format,signs,number,color,force,linear,x,y,result_x,result_y,result_z,result_w");
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    const auto format = static_cast<TextureFormat>(record[0]);
+    std::array<TextureSign, 4> signs;
+    for (u32 component = 0; component < 4; ++component) {
+      signs[component] = static_cast<TextureSign>((record[1] >> (component * 2)) & 0b11);
+    }
+    const auto border_color = static_cast<BorderColor>(record[3]);
+    const TextureFetch fetch =
+        MakeBorderFetch(format, signs, border_color, record[4] != 0, record[2] != 0);
+    const BorderSample sample = MakeBorderSample(fetch);
+    for (u32 component = 0; component < 4; ++component) {
+      // The host has one channel for the one component of the format.
+      if (format == TextureFormat::k_16_FLOAT && (component & 1) &&
+          record[8 + component] != record[7 + component]) {
+        continue;
       }
+      const f32 value = sample.host[rex::gpu::GetStoredTextureComponent(format, component)];
+      CAPTURE(i, component);
+      CHECK(std::bit_cast<u32>(value) == record[8 + component]);
     }
   }
 }

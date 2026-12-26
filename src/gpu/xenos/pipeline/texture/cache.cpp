@@ -1341,8 +1341,7 @@ void TextureCache::GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fet
 u32 TextureCache::GetSamplerBorderValues(const xenos::TextureFetch& fetch,
                                          bool forced_filtering) const {
   // All unsigned components of a fixed-point format have the unsigned fractions.
-  if (fetch.format != xenos::TextureFormat::k_16_16_16_16_FLOAT &&
-      fetch.sign_x == xenos::TextureSign::kUnsigned &&
+  if (!GetTextureBorderFloatBits(fetch.format) && fetch.sign_x == xenos::TextureSign::kUnsigned &&
       fetch.sign_y == xenos::TextureSign::kUnsigned &&
       fetch.sign_z == xenos::TextureSign::kUnsigned &&
       fetch.sign_w == xenos::TextureSign::kUnsigned) {
