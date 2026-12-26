@@ -28,6 +28,7 @@ namespace {
 
 using rex::u32;
 namespace corpus = rex::test::ucode_corpus_detail;
+using Scalar = rex::xenos::ucode::AluScalarOpcode;
 using Vector = rex::xenos::ucode::AluVectorOpcode;
 
 constexpr u32 kPosition = std::to_underlying(rex::xenos::ucode::ExportRegister::kVSPosition);
@@ -175,6 +176,27 @@ REX_TEST_CASE("SPIR-V fast math keeps the max, min and zero rules", "[gpu]") {
         calls(PixelUcode(Vector::kMin), GLSLstd450NMin, kExact));
   // The zero operand test takes the smaller magnitude.
   CHECK(calls(PixelUcode(Vector::kMul), GLSLstd450NMin, kFast) != 0);
+}
+
+/** The scalar operation of c0 into r2, written to the position. */
+std::vector<u32> ScalarUcode(Scalar opcode) {
+  return corpus::AssembleExecs({
+      corpus::Alu(Vector::kMax, 2, false, 0, {0, true}, {0, true}, {0, false}, opcode, 2, 0b1111),
+      corpus::Export(kPosition, 2),
+  });
+}
+
+REX_TEST_CASE("SPIR-V rounds estimates with exact vertex math only", "[gpu]") {
+  const auto ands = [](Scalar opcode, rex::gpu::MathAccuracy vertex_math) {
+    return CountOpcode(TranslateVertex(ScalarUcode(opcode), vertex_math), spv::Op::OpBitwiseAnd);
+  };
+  for (const Scalar opcode :
+       {Scalar::kExp, Scalar::kLogc, Scalar::kLog, Scalar::kRcpc, Scalar::kRcpf, Scalar::kRcp,
+        Scalar::kRsqc, Scalar::kRsqf, Scalar::kRsq, Scalar::kSqrt}) {
+    CAPTURE(std::to_underlying(opcode));
+    CHECK(ands(opcode, kFast) == ands(Scalar::kRetainPrev, kFast));
+    CHECK(ands(opcode, kExact) > ands(Scalar::kRetainPrev, kExact));
+  }
 }
 
 }  // namespace

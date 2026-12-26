@@ -895,6 +895,9 @@ spv::Id SPIRVShaderTranslator::ReduceFloatPrecision(spv::Id value, u32 mantissa_
   // precision and midpoint rounding of Xenos are not known. Signed zero stays signed, and denormals
   // follow the host float controls.
   REX_ASSERT(mantissa_bits > 0 && mantissa_bits < 23);
+  if (!UsesExactMath()) {
+    return value;
+  }
   StartNewBlockIfTerminated();
   spv::Id value_bits = builder_->createUnaryOp(spv::Op::OpBitcast, type_uint, value);
   const u32 truncate_bits = 23 - mantissa_bits;

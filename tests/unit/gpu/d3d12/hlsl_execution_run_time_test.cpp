@@ -15,7 +15,6 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cmath>
 #include <format>
 #include <iterator>
 #include <span>
@@ -32,7 +31,6 @@
 namespace {
 
 using rex::f32;
-using rex::f64;
 using rex::u32;
 using rex::test::Bits4;
 using rex::test::FromBits;
@@ -119,10 +117,9 @@ enum class ResultRule : rex::u8 {
   /** The same bits, or two zeros of any sign. */
   kAnyZeroSign,
   /**
-   * For an estimate, which the run-time rounds to 21 mantissa bits. Two zeros of any sign are
-   * equal, and other results differ by at most 2^-21 of the absolute run-time result. A run-time
-   * infinity requires the largest finite float of its sign. A component whose run-time result is a
-   * NaN is counted in `skipped`.
+   * For an estimate, which the fast HLSL limits to the finite floats. The same bits, or two zeros
+   * of any sign. A run-time infinity requires the largest finite float of its sign. A component
+   * whose run-time result is a NaN is counted in `skipped`.
    */
   kEstimate,
 };
@@ -152,17 +149,8 @@ struct RunTimeComparison {
     if (rule == ResultRule::kEstimate && IsInfinity(run_time)) {
       return emitted == ((run_time & 0x80000000) | 0x7F7FFFFF);
     }
-    if (emitted == run_time) {
-      return true;
-    }
-    if (rule != ResultRule::kSameBits && IsZero(emitted) && IsZero(run_time)) {
-      return true;
-    }
-    if (rule != ResultRule::kEstimate) {
-      return false;
-    }
-    const f64 expected = std::bit_cast<f32>(run_time);
-    return std::abs(std::bit_cast<f32>(emitted) - expected) <= std::abs(expected) * 0x1p-21;
+    return emitted == run_time ||
+           (rule != ResultRule::kSameBits && IsZero(emitted) && IsZero(run_time));
   }
 
   void Add(u32 emitted, u32 run_time, const std::string& what) {
@@ -375,11 +363,10 @@ REX_TEST_CASE(
             (std::size(vector_cases) + std::size(scalar_cases) + std::size(constant_cases)));
 }
 
-REX_TEST_CASE(
-    "The fast estimates of an emitted pixel shader are near the run-time for finite operands",
-    "[gpu][hlsl][dxc]") {
+REX_TEST_CASE("The fast estimates of an emitted pixel shader equal the run-time within the limits",
+              "[gpu][hlsl][dxc]") {
   HLSLStageRunner runner(false);
-  const std::vector<OpInputs> records = MakeValueRecords(GetFiniteValues());
+  const std::vector<OpInputs> records = MakeValueRecords(kValues);
   const ScalarCase cases[] = {
       {AluScalarOpcode::kExp, "exp"},   {AluScalarOpcode::kLogc, "logc"},
       {AluScalarOpcode::kLog, "log"},   {AluScalarOpcode::kRcpc, "rcpc"},

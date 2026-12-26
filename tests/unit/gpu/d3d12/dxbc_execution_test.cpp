@@ -856,6 +856,43 @@ REX_TEST_CASE("DXBC writes the vertex index before the base offset to r2.x", "[g
   }
 }
 
+REX_TEST_CASE("DXBC rounds estimates to fewer mantissa bits with exact math only", "[gpu]") {
+  REQUIRE_WARP(device);
+  constexpr f32 kInputs[] = {0.3f, 0.5f, 0.7f, 1.3f, 2.7f, 3.0f, 5.0f, 7.0f};
+  std::vector<WARPDraw> draws(std::size(kInputs));
+  for (size_t i = 0; i < draws.size(); ++i) {
+    draws[i].constants[3].fill(kInputs[i]);
+  }
+  for (const Scalar opcode :
+       {Scalar::kExp, Scalar::kLogc, Scalar::kLog, Scalar::kRcpc, Scalar::kRcpf, Scalar::kRcp,
+        Scalar::kRsqc, Scalar::kRsqf, Scalar::kRsq, Scalar::kSqrt}) {
+    CAPTURE(std::to_underlying(opcode));
+    // r6 = the estimate of c3.
+    const corpus::Instruction body[] = {corpus::Alu(Vector::kMax, 6, false, 0, {0, true}, {0, true},
+                                                    {3, false}, opcode, 6, 0b1111)};
+    const auto run = [&](rex::gpu::MathAccuracy vertex_math) {
+      rex::gpu::DXBCOptions translator_options = rex::test::ConsoleDXBCOptions();
+      translator_options.vertex_math = vertex_math;
+      std::vector<u32> bits;
+      for (const Float4& result : RunInVertexShader(device, body, draws, translator_options)) {
+        bits.push_back(std::bit_cast<u32>(result[0]));
+      }
+      return bits;
+    };
+    const std::vector<u32> fast = run(rex::gpu::MathAccuracy::kFast);
+    const std::vector<u32> exact = run(rex::gpu::MathAccuracy::kExact);
+    bool is_fast_finer = false;
+    for (size_t i = 0; i < draws.size(); ++i) {
+      CAPTURE(kInputs[i], fast[i], exact[i]);
+      // 21 of the 23 mantissa bits.
+      CHECK((exact[i] & 0b11) == 0);
+      CHECK(std::max(fast[i], exact[i]) - std::min(fast[i], exact[i]) <= 2);
+      is_fast_finer |= (fast[i] & 0b11) != 0;
+    }
+    CHECK(is_fast_finer);
+  }
+}
+
 REX_TEST_CASE("DXBC normalizes a zero vector to zeros with fast math", "[gpu]") {
   REQUIRE_WARP(device);
   // r7 = dp3 of c3 with itself, r8 = its rsq, r6 = c3 * r8.x.

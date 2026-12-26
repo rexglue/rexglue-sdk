@@ -541,7 +541,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   void SetScaledTextureOffsets(bool enabled) { scaled_texture_offsets_ = enabled; }
   bool IsScaledTextureOffsets() const { return scaled_texture_offsets_; }
   /**
-   * With kExact, vertex shaders compute sums, products and compare operands as the console
+   * With kExact, vertex shaders compute sums, products, compares and estimates as the console
    * does, else with the host's float math. kFast by default.
    */
   void SetVertexMath(MathAccuracy accuracy) { vertex_math_ = accuracy; }
@@ -1057,12 +1057,13 @@ class SPIRVShaderTranslator : public ShaderTranslator {
                                     u8 memexport_em_potentially_written_before,
                                     bool& predicate_written);
   /**
-   * Rounds a finite result of a host approximation to fewer mantissa bits. The exact precision
-   * and midpoint rounding of Xenos are not known.
+   * Where UsesExactMath is true, rounds a finite result of a host approximation to fewer
+   * mantissa bits. The exact precision and midpoint rounding of Xenos are not known.
    *
    * @param value The float result.
    * @param mantissa_bits The mantissa bits to keep, 1 to 22.
-   * @return The rounded result. Infinity, NaN and signed zero are unchanged.
+   * @return The rounded result, with infinity, NaN and signed zero unchanged, or value where
+   *     UsesExactMath is false.
    */
   spv::Id ReduceFloatPrecision(spv::Id value, u32 mantissa_bits);
   /**
