@@ -115,13 +115,16 @@ inline std::array<u32, 4> BlendTaps(CPUCodeEmitter& e, const gpu::fetch::Texture
                      border_color, force_alpha);
 }
 
-/** The four components of a point fetch, before the border, the exponent bias and the swizzle. */
+/** The four components of a point fetch, before the exponent bias and the swizzle. */
 inline std::array<u32, 4> DecodeTexel(CPUCodeEmitter& e, const gpu::fetch::TextureFormatRow& row,
                                       const std::array<u32, 4>& words, u32 position,
-                                      std::span<const u32, 4> signs, u32 number_mode) {
-  const TapBlender::Taps taps = {{words, words, words, words}, {}, {4096, 0, 0, 0}};
+                                      std::span<const u32, 4> signs, u32 number_mode,
+                                      u32 is_border = 0, u32 border_color = 0,
+                                      u32 force_alpha = 0) {
+  const TapBlender::Taps taps = {
+      {words, words, words, words}, {is_border, is_border, is_border, is_border}, {4096, 0, 0, 0}};
   const std::array<u32, 4> positions = {position, position, position, position};
-  return BlendTaps(e, row, taps, positions, signs, number_mode);
+  return BlendTaps(e, row, taps, positions, signs, number_mode, border_color, force_alpha);
 }
 
 }  // namespace rex::test

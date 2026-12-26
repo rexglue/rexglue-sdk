@@ -63,9 +63,7 @@ std::array<u32, 4> Fetch(CPUCodeEmitter& e, const TexelFetchRecord& record) {
   const std::array<u32, 4> decoded = rex::test::DecodeTexel(
       e, row, record.words, position_offset, signs, read(fetch::kTextureNumberModeField));
   const std::array<u32, 4> swizzle = read_all(fetch::kTextureSwizzleFields);
-  return decoder.Result(decoded, false, read(fetch::kTextureBorderFields[0]),
-                        read(fetch::kTextureBorderFields[1]),
-                        read(fetch::kTextureExponentBiasField), swizzle);
+  return decoder.Finish(decoded, read(fetch::kTextureExponentBiasField), swizzle);
 }
 
 /** What a fixture was scored on. */

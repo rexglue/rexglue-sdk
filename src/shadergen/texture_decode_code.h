@@ -18,7 +18,6 @@
 #include <rex/types.h>
 
 #include "xenos/shader/alu_precision_code.h"
-#include "xenos/shader/texture_border_code.h"
 #include "xenos/shader/texture_format_row.h"
 #include "xenos/shader/vertex_fetch_code.h"
 
@@ -62,8 +61,8 @@ Emitter::Value EmitTextureSwizzle(Emitter& e,
 /**
  * Emits the steps that the fetches of every filter share, in integers, so the result doesn't depend
  * on a host view format or a host conversion. They read the channels of a stored texel, convert
- * values to float32 bits, and apply the border color of a point fetch, the exponent bias and the
- * swizzle. TapBlendCodeEmitter gives the components of a fetch from these steps.
+ * values to float32 bits, and apply the exponent bias and the swizzle. TapBlendCodeEmitter gives
+ * the components of a fetch from these steps.
  *
  * The sign mode of a component is 0 for unsigned, 1 for signed, 2 for biased and 3 for gamma.
  * With u the bits of a channel of n bits, its value s is u, the two's complement value or
@@ -340,34 +339,10 @@ class TexelDecodeCodeEmitter {
   }
 
   /**
-   * Emits the steps after the decode of a point fetch. A border tap takes the border color in
-   * place of the decoded components, then the steps of Finish apply.
-   *
-   * @param components The float32 bits of components x to w of the fetched texel.
-   * @param is_border A bool, true when the tap reads the border color.
-   * @param border_color The border color field of the fetch constant, 0 to 3.
-   * @param force_alpha The force alpha field of the fetch constant, 0 or 1.
-   * @param exponent_bias The exponent bias field of the fetch constant, signed.
-   * @param swizzle The swizzle fields of result components x to w.
-   * @return The float32 bits of the fetch result, before the swizzle of the instruction.
-   */
-  std::array<Value, 4> Result(std::span<const Value, 4> components, Value is_border,
-                              Value border_color, Value force_alpha, Value exponent_bias,
-                              std::span<const Value, 4> swizzle) {
-    std::array<Value, 4> selected = {};
-    for (u32 component = 0; component < 4; ++component) {
-      const Value border = EmitBorderColorBits(e_, border_color, force_alpha, component);
-      selected[component] = e_.Select(is_border, border, components[component]);
-    }
-    return Finish(selected, exponent_bias, swizzle);
-  }
-
-  /**
    * Emits the last steps of a fetch. The exponent bias applies, then the swizzle of the fetch
    * constant. The exponent bias leaves the constants of the swizzle alone.
    *
-   * @param components The float32 bits of components x to w, with the border color of a point
-   *     fetch or after the blend of a filtered fetch.
+   * @param components The float32 bits of components x to w after the blend of the taps.
    * @param exponent_bias The exponent bias field of the fetch constant, signed.
    * @param swizzle The swizzle fields of result components x to w.
    * @return The float32 bits of the fetch result, before the swizzle of the instruction.

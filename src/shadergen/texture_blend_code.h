@@ -738,8 +738,6 @@ class LevelBlendCodeEmitter {
  * of an interpolated value reads the high byte of the border code of the unsigned sign mode in
  * place of a linear value.
  *
- * A point fetch takes its border from TexelDecodeCodeEmitter::Result.
- *
  * The integer number mode of DXT3A_AS_1_1_1_1 in the gamma sign mode gives 64 for a set bit, and
  * the fraction number mode gives 0.
  *
