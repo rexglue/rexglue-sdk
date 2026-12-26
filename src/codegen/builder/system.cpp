@@ -284,6 +284,9 @@ bool Build<PPC_INST_MFFS>(BuilderContext& ctx) {
 
 template <>
 bool Build<PPC_INST_MFTB>(BuilderContext& ctx) {
+  if (ctx.insn.operands[1] == 269) {
+    return Build<PPC_INST_MFTBU>(ctx);
+  }
   // The timebase runs at 50 MHz
   ctx.Println("\t{}.u64 = REX_QUERY_TIMEBASE();", ctx.R(ctx.insn.operands[0]));
   return true;
