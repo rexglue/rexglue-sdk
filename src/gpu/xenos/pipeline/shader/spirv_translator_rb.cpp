@@ -86,27 +86,21 @@ spv::Id SPIRVShaderTranslator::PreClampedFloat32To7e3(SPIRVBuilder& builder, spv
 
 spv::Id SPIRVShaderTranslator::UnclampedFloat32To7e3(SPIRVBuilder& builder, spv::Id f32_scalar,
                                                      spv::Id ext_inst_glsl_std_450) {
-  spv::Id type_float = builder.makeFloatType(32);
+  spv::Id type_uint = builder.makeUintType(32);
 
   {
     spv::Id source_type = builder.getTypeId(f32_scalar);
     REX_ASSERT(builder.isScalarType(source_type));
-    if (!builder.isFloatType(source_type)) {
-      f32_scalar = builder.createUnaryOp(spv::Op::OpBitcast, type_float, f32_scalar);
+    if (!builder.isUintType(source_type)) {
+      f32_scalar = builder.createUnaryOp(spv::Op::OpBitcast, type_uint, f32_scalar);
     }
   }
 
-  {
-    spv::Instruction* clamp_instruction =
-        new spv::Instruction(builder.getUniqueId(), type_float, spv::Op::OpExtInst);
-    clamp_instruction->addIdOperand(ext_inst_glsl_std_450);
-    clamp_instruction->addImmediateOperand(GLSLstd450NClamp);
-    clamp_instruction->addIdOperand(f32_scalar);
-    clamp_instruction->addIdOperand(builder.makeFloatConstant(0.0f));
-    clamp_instruction->addIdOperand(builder.makeFloatConstant(31.875f));
-    builder.getBuildPoint()->addInstruction(std::unique_ptr<spv::Instruction>(clamp_instruction));
-    f32_scalar = clamp_instruction->getResultId();
-  }
+  // Integers give 0 for a set sign and 31.875 for a positive NaN.
+  f32_scalar = builder.CreateBinBuiltinCall(type_uint, ext_inst_glsl_std_450, GLSLstd450SMax,
+                                            f32_scalar, builder.makeUintConstant(0));
+  f32_scalar = builder.CreateBinBuiltinCall(type_uint, ext_inst_glsl_std_450, GLSLstd450UMin,
+                                            f32_scalar, builder.makeUintConstant(0x41FF0000));
 
   return PreClampedFloat32To7e3(builder, f32_scalar, ext_inst_glsl_std_450);
 }

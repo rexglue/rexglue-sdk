@@ -1528,6 +1528,17 @@ bool HasFloatConstant(const std::vector<u32>& words, float value) {
   return false;
 }
 
+/** Returns true when a module has a 32-bit constant with the bits, of any type. */
+bool HasConstantBits(const std::vector<u32>& words, u32 bits) {
+  constexpr u32 kOpConstant = 43;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    if ((words[i] & 0xFFFF) == kOpConstant && (words[i] >> 16) == 4 && words[i + 3] == bits) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Counts the GLSL.std.450 instructions of a kind. */
 u32 CountGLSLInstructions(const std::vector<u32>& words, GLSLstd450 instruction) {
   constexpr u32 kOpExtInstImport = 11;
@@ -1611,7 +1622,7 @@ REX_TEST_CASE("A baked RT0 format packs and unpacks with the code of that format
     CHECK(HasFloatConstant(words, 1023.0f / 8.0f) == is_gamma);
     CHECK(HasFloatConstant(words, 1023.0f) == (code == FormatCode::k10 || is_gamma));
     CHECK(HasFloatConstant(words, 3.0f) == is_10);
-    CHECK(HasFloatConstant(words, 31.875f) == (code == FormatCode::k10Float));
+    CHECK(HasConstantBits(words, std::bit_cast<u32>(31.875f)) == (code == FormatCode::k10Float));
     CHECK(HasFloatConstant(words, 32767.0f / 32.0f) == (code == FormatCode::k16));
     CHECK((CountGLSLInstructions(words, GLSLstd450PackHalf2x16) != 0) ==
           (code == FormatCode::k16Float));

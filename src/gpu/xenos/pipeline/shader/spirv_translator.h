@@ -640,7 +640,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   static spv::Id PreClampedFloat32To7e3(SPIRVBuilder& builder, spv::Id f32_scalar,
                                         spv::Id ext_inst_glsl_std_450);
   /**
-   * As PreClampedFloat32To7e3, but clamps the input to [0, 31.875].
+   * As PreClampedFloat32To7e3, but clamps the input to [0, 31.875] and takes a positive NaN as
+   * 31.875.
    *
    * @param f32_scalar 32 bit float scalar.
    * @param ext_inst_glsl_std_450 ID of the imported GLSL.std.450 instruction set.

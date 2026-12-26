@@ -1847,10 +1847,11 @@ void DXBCShaderTranslator::UnclampedFloat32To7e3(dxbc::Assembler& a, u32 f10_tem
                                                  u32 f32_temp_component, u32 temp_temp,
                                                  u32 temp_temp_component) {
   // Source and destination may be the same, clamp to the destination and use it as the source.
-  a.OpMax(dxbc::Dest::R(f10_temp, 1 << f10_temp_component),
-          dxbc::Src::R(f32_temp).Select(f32_temp_component), dxbc::Src::LF(0.0f));
-  a.OpMin(dxbc::Dest::R(f10_temp, 1 << f10_temp_component),
-          dxbc::Src::R(f10_temp).Select(f10_temp_component), dxbc::Src::LF(31.875f));
+  // Integers give 0 for a set sign and 31.875 for a positive NaN.
+  a.OpIMax(dxbc::Dest::R(f10_temp, 1 << f10_temp_component),
+           dxbc::Src::R(f32_temp).Select(f32_temp_component), dxbc::Src::LI(0));
+  a.OpUMin(dxbc::Dest::R(f10_temp, 1 << f10_temp_component),
+           dxbc::Src::R(f10_temp).Select(f10_temp_component), dxbc::Src::LU(0x41FF0000));
   PreClampedFloat32To7e3(a, f10_temp, f10_temp_component, f10_temp, f10_temp_component, temp_temp,
                          temp_temp_component);
 }

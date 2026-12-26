@@ -2635,6 +2635,13 @@ REX_TEST_CASE("DXBC rounds float32 7e3 ties up like the console", "[gpu]") {
   });
 }
 
+REX_TEST_CASE("DXBC converts a positive NaN to the largest 7e3 code like the console", "[gpu]") {
+  REQUIRE_WARP(device);
+  CheckDXBCConversion(device, rex::test::Float32To7e3NaNCases(), [](auto& a) {
+    rex::gpu::DXBCShaderTranslator::UnclampedFloat32To7e3(a, 0, 0, 0, 0, 1, 0);
+  });
+}
+
 REX_TEST_CASE("DXBC converts 7e3 to float32 like the CPU", "[gpu]") {
   REQUIRE_WARP(device);
   for (const u32 shift : {0u, 10u, 20u}) {

@@ -76,7 +76,7 @@ inline ConversionCases Float32To7e3Cases() {
   }
   constexpr f32 kInfinity = std::numeric_limits<f32>::infinity();
   constexpr f32 kNaN = std::numeric_limits<f32>::quiet_NaN();
-  for (const f32 value : {-1.0f, -kInfinity, -kNaN}) {
+  for (const f32 value : {-0.0f, -1.0f, -kInfinity, -kNaN}) {
     cases.Add(std::bit_cast<u32>(value), 0);
   }
   for (const f32 value : {32.0f, 1e30f, kInfinity}) {
@@ -97,6 +97,14 @@ inline ConversionCases Float32To7e3TieCases() {
     cases.Add(tie, code + 1);
     cases.Add(tie + 1, code + 1);
   }
+  return cases;
+}
+
+/** Cases of the positive NaNs, which the console stores as the largest 7e3 code. */
+inline ConversionCases Float32To7e3NaNCases() {
+  ConversionCases cases;
+  cases.Add(0x7FC00000, 0x3FF);
+  cases.Add(0x7F800001, 0x3FF);
   return cases;
 }
 

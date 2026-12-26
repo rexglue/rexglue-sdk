@@ -657,7 +657,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
                                      u32 f32_temp, u32 f32_temp_component, u32 temp_temp,
                                      u32 temp_temp_component);
   /**
-   * Like PreClampedFloat32To7e3 but clamps the input to [0, 31.875].
+   * Like PreClampedFloat32To7e3 but clamps the input to [0, 31.875] and takes a positive NaN as
+   * 31.875.
    *
    * @param f10_temp Temporary register receiving the 7e3 value.
    * @param f32_temp Temporary register holding the float32 source.
