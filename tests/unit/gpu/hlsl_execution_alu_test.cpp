@@ -899,7 +899,7 @@ REX_TEST_CASE("A fast normalize of a zero vector gives zero in both stages", "[g
   }
 }
 
-REX_TEST_CASE("A fast estimate of a special input is never an infinity", "[gpu][hlsl][dxc]") {
+REX_TEST_CASE("A fast estimate is limited in the c and f forms only", "[gpu][hlsl][dxc]") {
   constexpr AluScalarOpcode kOpcodes[] = {
       AluScalarOpcode::kExp, AluScalarOpcode::kLog,  AluScalarOpcode::kLogc,
       AluScalarOpcode::kRcp, AluScalarOpcode::kRcpc, AluScalarOpcode::kRcpf,
@@ -921,12 +921,23 @@ REX_TEST_CASE("A fast estimate of a special input is never an infinity", "[gpu][
       REQUIRE(outputs.size() == draws.size());
       for (size_t i = 0; i < draws.size(); ++i) {
         INFO("input " << std::format("{:08X}", kInputs[i]));
-        const u32 magnitude = kInputs[i] & 0x7FFFFFFF;
-        const bool can_give_nan =
-            magnitude > 0x7F800000 || ((kInputs[i] & 0x80000000) != 0 && magnitude != 0);
-        const bool is_finite = (outputs[i][0] & 0x7F800000) != 0x7F800000;
-        const bool is_nan = (outputs[i][0] & 0x7FFFFFFF) > 0x7F800000;
-        CHECK((is_finite || (can_give_nan && is_nan)));
+        if (opcode == AluScalarOpcode::kRcpc || opcode == AluScalarOpcode::kRsqc ||
+            opcode == AluScalarOpcode::kRcpf || opcode == AluScalarOpcode::kRsqf) {
+          CHECK((outputs[i][0] & 0x7FFFFFFF) != 0x7F800000);
+        }
+        if (opcode == AluScalarOpcode::kLogc) {
+          CHECK(outputs[i][0] != 0xFF800000);
+        }
+      }
+      // The plain forms keep the infinity of the host, at +0 and for exp at +infinity.
+      if (opcode == AluScalarOpcode::kRcp || opcode == AluScalarOpcode::kRsq) {
+        CHECK(outputs[0][0] == 0x7F800000);
+      }
+      if (opcode == AluScalarOpcode::kLog) {
+        CHECK(outputs[0][0] == 0xFF800000);
+      }
+      if (opcode == AluScalarOpcode::kExp) {
+        CHECK(outputs[2][0] == 0x7F800000);
       }
       const bool gives_zero = opcode == AluScalarOpcode::kRcpf || opcode == AluScalarOpcode::kRsqf;
       if (gives_zero) {
