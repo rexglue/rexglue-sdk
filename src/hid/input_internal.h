@@ -154,9 +154,6 @@ class KeystrokeSynth {
 /** The pad that answers when nothing else does. */
 class IdlePad final : public rex::hid::IInputDriver {
  public:
-  std::string_view GetName() const override { return "idle"; }
-  Result<void> Initialize(IDriverContext&) override { return {}; }
-  void Shutdown() override {}
   u64 GetDeviceRevision() const override { return 1; }
   void EnumerateDevices(std::vector<rex::hid::PadDevice>& out) override;
   Result<rex::hid::PadState> GetDeviceState(rex::hid::PadDeviceID id) override;
@@ -234,9 +231,6 @@ class KeyboardMousePad final : public rex::hid::IInputDriver {
                    const std::atomic<bool>& focused);
   ~KeyboardMousePad() override;
 
-  std::string_view GetName() const override { return "keyboard_mouse"; }
-  Result<void> Initialize(IDriverContext&) override { return {}; }
-  void Shutdown() override {}
   u64 GetDeviceRevision() const override;
   void EnumerateDevices(std::vector<rex::hid::PadDevice>& out) override;
   Result<rex::hid::PadState> GetDeviceState(rex::hid::PadDeviceID id) override;

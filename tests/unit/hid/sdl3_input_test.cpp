@@ -21,9 +21,6 @@
 #include <SDL3/SDL_joystick.h>
 #include <SDL3/SDL_stdinc.h>
 
-#include <rex/driver.h>
-#include <rex/driver_context.h>
-#include <rex/driver_registration.h>
 #include <rex/hid/input_driver.h>
 #include <rex/hid/pad.h>
 #include <rex/logging/log_category.h>
@@ -31,26 +28,22 @@
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
 #include <rex/string/text.h>
+#include <rex/ui_thread.h>
 #include <rex/utility.h>
 
 #include "base/app_harness.h"
-#include "base/driver_context.h"
 #include "base/module_group.h"
-#include "base/module_registration.h"
 #include "base/platform/program_name.h"
 
 namespace {
 
-class TrackingContext final : public rex::IDriverContext {
+class TrackingContext final : public rex::IUIThread {
  public:
-  rex::ISettingsRegistry& GetSettingsRegistry() override { return REX_SETTINGS(); }
-  rex::ILogger& GetLogger() override { return REX_LOGGER(); }
-  rex::Result<void> RunOnUIThread(rex::MoveOnlyFunction<void()> fn) override {
+  bool IsUIThread() const override { return false; }
+  void PostTask(rex::MoveOnlyFunction<void()> fn) override { posted.push_back(std::move(fn)); }
+  bool RunSynchronous(rex::MoveOnlyFunction<void()> fn) override {
     fn();
-    return rex::Ok();
-  }
-  void PostToUIThread(rex::MoveOnlyFunction<void()> fn) override {
-    posted.push_back(std::move(fn));
+    return true;
   }
 
   void RunPosted() {
@@ -66,22 +59,22 @@ class TrackingContext final : public rex::IDriverContext {
 
 struct Fixture {
   Fixture() {
+    group.Serve(static_cast<rex::IUIThread&>(context), rex::IUIThread::kInterface);
     REQUIRE(group.Load("rexhid-sdl3").has_value());
     REQUIRE(group.Connect().has_value());
   }
 
-  std::unique_ptr<rex::hid::IInputDriver> Create() {
-    for (const rex::DriverRegistration* registration :
-         rex::test::GetRegistrations(group, rex::DriverType::kInput)) {
-      if (registration->name == "sdl3") {
-        std::unique_ptr<rex::IDriver> driver = registration->create();
-        return std::unique_ptr<rex::hid::IInputDriver>(
-            static_cast<rex::hid::IInputDriver*>(driver.release()));
-      }
-    }
-    return nullptr;
+  rex::hid::IInputDriver* Get() { return group.FindAll<rex::hid::IInputDriver>().front(); }
+
+  /** Inits the module. */
+  void Start() { REQUIRE(group.Init().has_value()); }
+
+  void Stop() {
+    group.Shutdown();
+    context.RunPosted();
   }
 
+  TrackingContext context;
   rex::ModuleGroup group;
 };
 
@@ -109,28 +102,21 @@ rex::hid::PadDeviceID FindAddedPad(rex::hid::IInputDriver& driver, TrackingConte
 }  // namespace
 
 REX_TEST_CASE_METHOD(Fixture, "sdl3 devices are live after Initialize", "[hid][sdl3]") {
-  auto driver = Create();
-  REQUIRE(driver);
-  TrackingContext context;
+  auto* driver = Get();
   const u64 before = driver->GetDeviceRevision();
-  REQUIRE(driver->Initialize(context).has_value());
+  Start();
   CHECK(driver->GetDeviceRevision() > before);
 
-  driver->Shutdown();
-  context.RunPosted();
+  Stop();
 }
 
-REX_TEST_CASE_METHOD(Fixture,
-                     "mappings file setting is hid.sdl.mappings_file with alias from "
-                     "hid.mappings_file",
-                     "[hid][sdl3]") {
+REX_TEST_CASE("mappings file setting is hid.sdl.mappings_file with alias from hid.mappings_file",
+              "[hid][sdl3]") {
   // The harness app logs the notice of the alias in its Init.
   rex::test::HarnessApp app;
-  app.configure = [this](rex::SettingsRegistry& settings) -> rex::Result<void> {
-    auto driver = Create();
-    REQUIRE(driver);
-    rex::AppDriverContext context(settings, REX_LOGGER());
-    REQUIRE(driver->Initialize(context).has_value());
+  app.configure = [](rex::SettingsRegistry& settings) -> rex::Result<void> {
+    Fixture fixture;
+    fixture.Start();
 
     auto found = settings.Find("hid.sdl.mappings_file");
     REQUIRE(found.has_value());
@@ -139,7 +125,7 @@ REX_TEST_CASE_METHOD(Fixture,
     CHECK((*found)->GetText() == "pads.txt");
     REQUIRE(settings.Reset("hid.sdl.mappings_file").has_value());
 
-    driver->Shutdown();
+    fixture.Stop();
     return rex::Ok();
   };
   REQUIRE(app.Start());
@@ -149,18 +135,14 @@ REX_TEST_CASE_METHOD(Fixture,
 REX_TEST_CASE_METHOD(Fixture, "the default mappings file is in the program root without an app",
                      "[hid][sdl3]") {
   REQUIRE_FALSE(REX_SETTINGS().Find("app.root").has_value());
-  auto driver = Create();
-  REQUIRE(driver);
-  TrackingContext context;
-  REQUIRE(driver->Initialize(context).has_value());
+  Start();
 
   auto found = REX_SETTINGS().Find("hid.sdl.mappings_file");
   REQUIRE(found.has_value());
   CHECK(rex::detail::ResolveSettingPath(rex::string::to_path((*found)->GetText())) ==
         rex::platform::detail::GetProgramRoot() / "gamecontrollerdb.txt");
 
-  driver->Shutdown();
-  context.RunPosted();
+  Stop();
 }
 
 REX_TEST_CASE_METHOD(Fixture, "a relative mappings file is in the program root without an app",
@@ -169,16 +151,12 @@ REX_TEST_CASE_METHOD(Fixture, "a relative mappings file is in the program root w
   REQUIRE(REX_SETTINGS()
               .SetText(rex::SettingLayer::kTitle, "hid.sdl.mappings_file", "rex_missing_pads.txt")
               .has_value());
-  auto driver = Create();
-  REQUIRE(driver);
-  TrackingContext context;
   rex::log::LogCaptureSink sink;
   auto sink_guard = REX_LOGGER().AddSink(sink);
-  REQUIRE(driver->Initialize(context).has_value());
+  Start();
   sink_guard.Reset();
   REQUIRE(REX_SETTINGS().Reset("hid.sdl.mappings_file").has_value());
-  driver->Shutdown();
-  context.RunPosted();
+  Stop();
 
   std::vector<rex::log::CapturedMessage> entries;
   sink.CopySince(0, entries);
@@ -192,10 +170,8 @@ REX_TEST_CASE_METHOD(Fixture, "a relative mappings file is in the program root w
 
 REX_TEST_CASE_METHOD(Fixture, "sdl3 a pad read returns the state of the poll it makes",
                      "[hid][sdl3]") {
-  auto driver = Create();
-  REQUIRE(driver);
-  TrackingContext context;
-  REQUIRE(driver->Initialize(context).has_value());
+  auto* driver = Get();
+  Start();
 
   std::vector<rex::hid::PadDevice> connected;
   driver->EnumerateDevices(connected);
@@ -227,16 +203,13 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a pad read returns the state of the poll it 
 
   SDL_CloseJoystick(joystick);
   SDL_DetachVirtualJoystick(instance);
-  driver->Shutdown();
-  context.RunPosted();
+  Stop();
 }
 
 REX_TEST_CASE_METHOD(Fixture, "sdl3 a press and release between two reads is a press",
                      "[hid][sdl3]") {
-  auto driver = Create();
-  REQUIRE(driver);
-  TrackingContext context;
-  REQUIRE(driver->Initialize(context).has_value());
+  auto* driver = Get();
+  Start();
 
   std::vector<rex::hid::PadDevice> connected;
   driver->EnumerateDevices(connected);
@@ -270,15 +243,12 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a press and release between two reads is a p
 
   SDL_CloseJoystick(joystick);
   SDL_DetachVirtualJoystick(instance);
-  driver->Shutdown();
-  context.RunPosted();
+  Stop();
 }
 
 REX_TEST_CASE_METHOD(Fixture, "sdl3 reads the idle state of a connected pad", "[hid][sdl3]") {
-  auto driver = Create();
-  REQUIRE(driver);
-  TrackingContext context;
-  REQUIRE(driver->Initialize(context).has_value());
+  auto* driver = Get();
+  Start();
 
   int count = 0;
   SDL_JoystickID* joysticks = SDL_GetJoysticks(&count);
@@ -301,8 +271,7 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 reads the idle state of a connected pad", "[
   std::vector<rex::hid::PadDevice> devices;
   driver->EnumerateDevices(devices);
   if (devices.empty()) {
-    driver->Shutdown();
-    context.RunPosted();
+    Stop();
     SKIP("no pad is connected");
   }
   for (const rex::hid::PadDevice& device : devices) {
@@ -319,6 +288,5 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 reads the idle state of a connected pad", "[
     CHECK_FALSE(device.name.empty());
     CHECK(caps->supported.buttons != 0);
   }
-  driver->Shutdown();
-  context.RunPosted();
+  Stop();
 }

@@ -11,14 +11,10 @@
 #pragma once
 
 #include <memory>
-#include <span>
-#include <string>
-#include <string_view>
 #include <vector>
 
-#include <rex/driver.h>
-#include <rex/driver_context.h>
 #include <rex/app_info.h>
+#include <rex/hid/input_driver.h>
 #include <rex/logging/log_category.h>
 #include <rex/logging/logger.h>
 #include <rex/module.h>
@@ -28,18 +24,16 @@
 
 namespace rex::hid {
 
-/**
- * Serves the system and its control interface, selects the drivers at Init and stops them at
- * Shutdown.
- */
+/** Serves the input system and loads the driver modules that hid.drivers lists. */
 class InputModule final : public Module {
  public:
   REX_MODULE_NAME(rex::modules::kInput)
   REX_SERVES_FROM(GetOrCreateSystem(), ::rex::hid::IInputSystem)
-  REX_NEEDS(IDriverContext, IAppInfo, ISettingsRegistry, ILogger)
+  REX_NEEDS(IAppInfo, ISettingsRegistry, ILogger)
 
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
   void Disconnect() override;
+  [[nodiscard]] Result<void> PreInit(IModuleManager& modules) override;
   [[nodiscard]] Result<void> Init() override;
   void Shutdown() override;
 
@@ -49,11 +43,9 @@ class InputModule final : public Module {
   const rex::AppSysRequirements* needs_ = nullptr;
   std::unique_ptr<InputSystem> system_;
   bool retired_ = false;
-  IInterfaceFactory* factory_ = nullptr;
   ISettingsRegistry* settings_ = nullptr;
   ILogger* logger_ = nullptr;
-  IDriverContext* context_ = nullptr;
-  std::vector<std::unique_ptr<IDriver>> drivers_;
+  std::vector<IInputDriver*> drivers_;
 };
 
 }  // namespace rex::hid

@@ -64,11 +64,11 @@ inline rex::hid::PadDevice MakePad(rex::u64 id, rex::i32 xinput_slot) {
   return device;
 }
 
-class CountingInput final : public rex::hid::IInputDriver {
+class CountingInput final : public rex::Module, public rex::hid::IInputDriver {
  public:
-  std::string_view GetName() const override { return "count"; }
-  rex::Result<void> Initialize(rex::IDriverContext&) override { return {}; }
-  void Shutdown() override {}
+  REX_MODULE_NAME(rex::ModuleName("rexhid-count"))
+  REX_SERVES(rex::hid::IInputDriver)
+
   rex::u64 GetDeviceRevision() const override { return g_pad_revision; }
   void EnumerateDevices(std::vector<rex::hid::PadDevice>& out) override { out = g_pads; }
   rex::Result<rex::hid::PadState> GetDeviceState(rex::hid::PadDeviceID) override {
@@ -126,9 +126,6 @@ class CountingGraphics final : public rex::gpu::IXenosGraphicsDriver {
 inline std::unique_ptr<rex::IDriver> CreateUI() {
   return std::make_unique<rex::test_ui::FakeUIDriver>();
 }
-inline std::unique_ptr<rex::IDriver> CreateInput() {
-  return std::make_unique<CountingInput>();
-}
 inline std::unique_ptr<rex::IDriver> CreateGraphics() {
   return std::make_unique<CountingGraphics>();
 }
@@ -139,16 +136,18 @@ class CountingProvider final : public rex::Module, public rex::IDriverModule {
   REX_SERVES(rex::IDriverModule)
 
   [[nodiscard]] rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
-    return factory.Get<rex::IModuleManager>()->Register(audio_);
+    auto* modules = factory.Get<rex::IModuleManager>();
+    REX_TRY_VOID(modules->Register(input_));
+    return modules->Register(audio_);
   }
 
   std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
 
  private:
   CountingAudio audio_;
-  static constexpr std::array<rex::DriverRegistration, 3> kDrivers = {
+  CountingInput input_;
+  static constexpr std::array<rex::DriverRegistration, 2> kDrivers = {
       rex::DriverRegistration{rex::DriverType::kUI, "count", &CreateUI},
-      rex::DriverRegistration{rex::DriverType::kInput, "count", &CreateInput},
       rex::DriverRegistration{rex::DriverType::kGraphics, "count", &CreateGraphics}};
 };
 

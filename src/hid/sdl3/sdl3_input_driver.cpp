@@ -25,9 +25,6 @@
 
 #include <SDL3/SDL.h>
 
-#include <rex/driver.h>
-#include <rex/driver_context.h>
-#include <rex/driver_registration.h>
 #include <rex/logging/log_category.h>
 #include <rex/hid/input_driver.h>
 #include <rex/hid/pad.h>
@@ -170,7 +167,7 @@ struct SDL3InputDriver::State {
     i32 xinput_slot = -1;
   };
 
-  IDriverContext* context = nullptr;
+  IUIThread* ui = nullptr;
   std::atomic<u64> revision{1};
   std::atomic<bool> running{false};
   std::atomic<size_t> unflushed{0};
@@ -405,27 +402,40 @@ void SDL3InputDriver::State::Pump() const {
   }
   // The UI thread can wait for the input system mutex that Pump holds. The pump is posted to
   // prevent a deadlock, and the pads are polled on the calling thread.
-  context->PostToUIThread([] { SDL_PumpEvents(); });
+  if (ui->IsUIThread()) {
+    SDL_PumpEvents();
+  } else {
+    ui->PostTask([] { SDL_PumpEvents(); });
+  }
   SDL_UpdateJoysticks();
 }
 
 SDL3InputDriver::SDL3InputDriver() : SettingOwner("hid.sdl") {}
 
-std::string_view SDL3InputDriver::GetName() const {
-  return "sdl3";
+Result<void> SDL3InputDriver::Connect(IInterfaceFactory& factory) {
+  rex::memory::SetTagName(rex::hid::kHID, "HID");
+  auto* settings = factory.Get<ISettingsRegistry>();
+  REX_TRY_VOID(settings->Register(*this));
+  settings_ = settings;
+  ui_thread_ = factory.Get<IUIThread>();
+  return {};
 }
 
-Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
-  REX_TRY_VOID(context.GetSettingsRegistry().Register(*this));
+void SDL3InputDriver::Disconnect() {
+  settings_->Unregister(*this);
+  settings_ = nullptr;
+  ui_thread_ = nullptr;
+}
 
+Result<void> SDL3InputDriver::Init() {
   state_ = std::make_shared<State>();
-  state_->context = &context;
+  state_->ui = ui_thread_;
   state_->running = true;
 
   std::filesystem::path mappings = mappings_file.Get();
   Result<void> result = Ok();
-  const Result<void> ran = context.RunOnUIThread([state = state_, mappings = std::move(mappings),
-                                                  &result]() {
+  const bool ran = ui_thread_->RunSynchronous([state = state_, mappings = std::move(mappings),
+                                               &result]() {
     if (!state->running) {
       return;
     }
@@ -480,8 +490,10 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
   if (!ran || !result) {
     state_->running = false;
     state_.reset();
-    context.GetSettingsRegistry().Unregister(*this);
-    return ran ? result : ran;
+    if (!ran) {
+      return Err(ErrorCategory::kRuntime, "the UI system stopped");
+    }
+    return result;
   }
   return {};
 }
@@ -491,9 +503,8 @@ void SDL3InputDriver::Shutdown() {
     return;
   }
   state_->running = false;
-  state_->context->GetSettingsRegistry().Unregister(*this);
   std::shared_ptr<State> state = std::move(state_);
-  const Result<void> ran = state->context->RunOnUIThread([state]() {
+  const bool ran = ui_thread_->RunSynchronous([state]() {
     {
       std::lock_guard<std::mutex> guard(state->mutex);
       for (State::Controller& controller : state->controllers) {
@@ -516,7 +527,7 @@ void SDL3InputDriver::Shutdown() {
       SDL_RemoveEventWatch(&State::EventWatch, state.get());
       state->events_up = false;
     }
-    REXHID_WARN("SDL input was not stopped, {}", ran.error().message);
+    REXHID_WARN("SDL input was not stopped, the UI system stopped");
   }
 }
 
@@ -644,26 +655,6 @@ Result<void> SDL3InputDriver::SetDeviceVibration(PadDeviceID id, const PadVibrat
   return {};
 }
 
-Result<void> SDL3InputProvider::Connect(IInterfaceFactory&) {
-  rex::memory::SetTagName(rex::hid::kHID, "HID");
-  return {};
-}
-
-namespace {
-
-std::unique_ptr<IDriver> CreateSDL3() {
-  return std::make_unique<SDL3InputDriver>();
-}
-
-constexpr std::array<DriverRegistration, 1> kDrivers = {
-    DriverRegistration{DriverType::kInput, "sdl3", &CreateSDL3}};
-
-}  // namespace
-
-std::span<const DriverRegistration> SDL3InputProvider::GetDrivers() const {
-  return kDrivers;
-}
-
 }  // namespace rex::hid::sdl3
 
-REX_DECLARE_MODULE(rex::hid::sdl3::SDL3InputProvider)
+REX_DECLARE_MODULE(rex::hid::sdl3::SDL3InputDriver)

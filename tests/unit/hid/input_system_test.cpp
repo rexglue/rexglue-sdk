@@ -1082,3 +1082,29 @@ REX_TEST_CASE("kept presses of opposite D-pad directions cancel", "[hid][tap]") 
     CHECK(got.second == kPadDPadLeft);
   });
 }
+
+REX_TEST_CASE("one of two input drivers fails and the other runs", "[hid]") {
+  g_fake = {};
+  g_fake[0].fail_init = true;
+  InputApp app("fake_a,fake_b");
+  app.body = [](rex::hid::IInputSystem& input) {
+    g_fake[1].devices = {MakePad(7, 0)};
+    g_fake[1].states[7] = Buttons(rex::hid::kPadB);
+    auto state = input.GetState(0);
+    REQUIRE(state.has_value());
+    CHECK(state->state.buttons == rex::hid::kPadB);
+  };
+  REQUIRE(app.Start());
+  app.Finish();
+}
+
+REX_TEST_CASE("an app that needs input fails when no input driver runs", "[hid]") {
+  g_fake = {};
+  g_fake[0].fail_init = true;
+  InputApp app("fake_a");
+  app.needs_input = true;
+  const rex::Result<void> started = app.Start();
+  REQUIRE_FALSE(started);
+  CHECK(started.error().message.find("no input driver started") != std::string::npos);
+  app.Finish();
+}

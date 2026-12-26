@@ -587,10 +587,6 @@ Result<void> App::Init(const CLIArgList& args) {
       }
     };
     state.DetectHeadless();
-    if (state.input) {
-      add_plugins(
-          GetDriverModules(DriverType::kInput, state.input->GetSettings().drivers.Get(), &factory));
-    }
     if (state.needs.ui) {
       add_plugins(
           GetDriverModules(DriverType::kUI, state.ui->GetSettings().driver.Get(), &factory));
