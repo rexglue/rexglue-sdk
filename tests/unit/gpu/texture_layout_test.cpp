@@ -12,8 +12,11 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cstddef>
 #include <utility>
 
+#include <rex/math.h>
 #include <rex/types.h>
 #include <rex/xenos/texture.h>
 #include <rex/xenos/fetch.h>
@@ -265,6 +268,84 @@ REX_TEST_CASE("The extent of the packed tail of a volume reaches the levels past
   REQUIRE(layout.packed_level == 0);
   CHECK(layout.base.z_extent == 65);
   CHECK(layout.mips[0].z_extent == 72);
+}
+
+namespace {
+
+/** The end of the highest block of a region of a tiled 3D level, from its address. */
+rex::u32 GetTiledEnd3D(rex::u32 width, rex::u32 height, rex::u32 depth, rex::u32 pitch,
+                       rex::u32 stored_height, rex::u32 bytes_per_block_log2) {
+  rex::u32 end = 0;
+  for (rex::u32 z = 0; z < depth; ++z) {
+    for (rex::u32 y = 0; y < height; ++y) {
+      for (rex::u32 x = 0; x < width; ++x) {
+        const rex::i32 offset = rex::xenos::GetTiledOffset3D(
+            static_cast<rex::i32>(x), static_cast<rex::i32>(y), static_cast<rex::i32>(z), pitch,
+            stored_height, bytes_per_block_log2);
+        end = std::max(end, static_cast<rex::u32>(offset) + (1u << bytes_per_block_log2));
+      }
+    }
+  }
+  return end;
+}
+
+}  // namespace
+
+REX_TEST_CASE("The extent of a tiled volume level reaches its highest block at the stored height",
+              "[gpu][texture]") {
+  using rex::xenos::TextureFormat;
+  struct Size {
+    rex::u32 width, height, depth, max_level;
+  };
+  /** The bytes that the bound of a region can be past its last tile. */
+  constexpr rex::u32 kBankSwizzleBytes = 0x880;
+  size_t levels = 0;
+  // Levels whose stored height holds more rows than the level, in more than one tile of depth.
+  size_t padded_levels = 0;
+  for (const Size& size :
+       {Size{40, 300, 64, 8}, Size{129, 129, 32, 7}, Size{65, 33, 9, 6}, Size{4, 4, 65, 6}}) {
+    for (const TextureFormat format :
+         {TextureFormat::k_8, TextureFormat::k_8_8_8_8, TextureFormat::k_16_16_16_16,
+          TextureFormat::k_DXT1, TextureFormat::k_DXT4_5}) {
+      for (const bool is_packed : {false, true}) {
+        CAPTURE(size.width, size.height, size.depth, std::to_underlying(format), is_packed);
+        const rex::xenos::GuestTextureLayout layout = rex::xenos::GetGuestTextureLayout(
+            rex::xenos::DataDimension::k3D, (size.width + 31) >> 5, size.width, size.height,
+            size.depth, false, true, format, is_packed, true, size.max_level);
+        const rex::u32 bytes_per_block = rex::xenos::FormatInfo::Get(format)->GetBytesPerBlock();
+        const rex::u32 bytes_per_block_log2 =
+            static_cast<rex::u32>(std::countr_zero(bytes_per_block));
+        // Iteration 0 is the base, then the mip levels. A tail packed from level 0 is mip 0.
+        const rex::u32 last_level =
+            layout.packed_level == 0 ? 1 : std::min(layout.max_level, layout.packed_level);
+        for (rex::u32 i = 0; i <= last_level; ++i) {
+          const bool is_base = i == 0;
+          const rex::u32 level = layout.packed_level == 0 ? 0 : i;
+          CAPTURE(is_base, level);
+          const rex::xenos::GuestTextureLayout::Level& stored =
+              is_base ? layout.base : layout.mips[level];
+          const rex::u32 pitch = stored.row_pitch_bytes / bytes_per_block;
+          const rex::u32 end =
+              GetTiledEnd3D(stored.x_extent_blocks, stored.y_extent_blocks, stored.z_extent, pitch,
+                            stored.z_layer_stride_block_rows, bytes_per_block_log2);
+          const rex::u32 tiles_end = GetTiledEnd3D(
+              rex::RoundUpPow2(stored.x_extent_blocks, rex::xenos::kTextureTileWidthHeight),
+              rex::RoundUpPow2(stored.y_extent_blocks, rex::xenos::kTextureTileWidthHeight),
+              rex::RoundUpPow2(stored.z_extent, rex::xenos::kTextureTileDepth), pitch,
+              stored.z_layer_stride_block_rows, bytes_per_block_log2);
+          CHECK(stored.array_layer_data_extent_bytes >= end);
+          CHECK(stored.array_layer_data_extent_bytes <= tiles_end + kBankSwizzleBytes);
+          ++levels;
+          padded_levels +=
+              stored.z_extent > rex::xenos::kTextureTileDepth &&
+              stored.z_layer_stride_block_rows >
+                  rex::RoundUpPow2(stored.y_extent_blocks, rex::xenos::kTextureTileWidthHeight);
+        }
+      }
+    }
+  }
+  CHECK(levels > 100);
+  CHECK(padded_levels != 0);
 }
 
 REX_TEST_CASE("CopySwapBlock writes only the block in every endian mode", "[gpu]") {

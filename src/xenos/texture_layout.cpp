@@ -329,7 +329,8 @@ GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
       if (dimension == xenos::DataDimension::k3D) {
         level_layout.array_layer_data_extent_bytes = GetTiledAddressUpperBound3D(
             level_layout.x_extent_blocks, level_layout.y_extent_blocks, level_layout.z_extent,
-            row_pitch_blocks_tile_aligned, level_layout.y_extent_blocks, bytes_per_block_log2);
+            row_pitch_blocks_tile_aligned, level_layout.z_layer_stride_block_rows,
+            bytes_per_block_log2);
       } else {
         level_layout.array_layer_data_extent_bytes =
             GetTiledAddressUpperBound2D(level_layout.x_extent_blocks, level_layout.y_extent_blocks,
