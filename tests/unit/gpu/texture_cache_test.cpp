@@ -12,6 +12,7 @@
 #include "rex_test.h"
 
 #include <array>
+#include <cfloat>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -1011,4 +1012,16 @@ REX_TEST_CASE_METHOD(
   CHECK(cache.binding_masks[2] == 0b01);
   CHECK(cache.GetActiveTextureSwizzledSigns(0) == 0);
   CHECK(cache.loads == 2);
+}
+
+REX_TEST_CASE("A base map sampler reads only its lowest mip level with any filter", "[gpu]") {
+  using rex::gpu::TextureCache;
+  // With anisotropy the mip filter of the host sampler is linear, so the range has no width.
+  CHECK(TextureCache::GetSamplerMaxLOD(0, true, true) == 0.0f);
+  CHECK(TextureCache::GetSamplerMaxLOD(3, true, true) == 3.0f);
+  CHECK(TextureCache::GetSamplerMaxLOD(0, true, false) == 0.25f);
+  CHECK(TextureCache::GetSamplerMaxLOD(3, true, false) == 3.25f);
+  CHECK(TextureCache::GetSamplerMaxLOD(0, false, false) == FLT_MAX);
+  CHECK(TextureCache::GetSamplerMaxLOD(3, false, false) == FLT_MAX);
+  CHECK(TextureCache::GetSamplerMaxLOD(3, false, true) == FLT_MAX);
 }

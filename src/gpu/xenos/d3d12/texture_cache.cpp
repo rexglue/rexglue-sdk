@@ -11,7 +11,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cfloat>
 #include <cstddef>
 #include <cstring>
 #include <memory>
@@ -672,15 +671,9 @@ void D3D12TextureCache::WriteSampler(SamplerParameters parameters,
       parameters.border_color, parameters.force_bc_w_to_max != 0, parameters.border_values);
   std::memcpy(desc.BorderColor, border_color.data(), sizeof(desc.BorderColor));
   desc.MinLOD = static_cast<f32>(parameters.mip_min_level);
-  if (parameters.mip_base_map) {
-    desc.MaxLOD = desc.MinLOD;
-    if (parameters.aniso_filter == xenos::AnisoFilter::kDisabled) {
-      REX_ASSERT(!parameters.mip_linear);
-      desc.MaxLOD += 0.25f;
-    }
-  } else {
-    desc.MaxLOD = FLT_MAX;
-  }
+  const bool anisotropic = parameters.aniso_filter != xenos::AnisoFilter::kDisabled;
+  REX_ASSERT(!parameters.mip_base_map || anisotropic || !parameters.mip_linear);
+  desc.MaxLOD = GetSamplerMaxLOD(parameters.mip_min_level, parameters.mip_base_map, anisotropic);
   ID3D12Device* device = command_processor_.GetD3D12Provider().GetDevice();
   device->CreateSampler(&desc, handle);
 }

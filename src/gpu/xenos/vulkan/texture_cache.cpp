@@ -516,12 +516,11 @@ VkSampler VulkanTextureCache::UseSampler(SamplerParameters parameters, bool& has
                                          std::to_underlying(xenos::AnisoFilter::kMax11)));
   }
   sampler_create_info.minLod = static_cast<f32>(parameters.mip_min_level);
-  if (parameters.mip_base_map) {
-    REX_ASSERT(!parameters.mip_linear);
-    sampler_create_info.maxLod = sampler_create_info.minLod + 0.25f;
-  } else {
-    sampler_create_info.maxLod = VK_LOD_CLAMP_NONE;
-  }
+  const bool anisotropic = parameters.aniso_filter != xenos::AnisoFilter::kDisabled;
+  REX_ASSERT(!parameters.mip_base_map || anisotropic || !parameters.mip_linear);
+  sampler_create_info.maxLod =
+      std::min(GetSamplerMaxLOD(parameters.mip_min_level, parameters.mip_base_map, anisotropic),
+               VK_LOD_CLAMP_NONE);
   bool uses_custom_border_color = false;
   VkSamplerCustomBorderColorCreateInfoEXT sampler_custom_border_color_create_info = {};
   const bool custom_border_colors_supported = vulkan_device->GetProperties().customBorderColors;

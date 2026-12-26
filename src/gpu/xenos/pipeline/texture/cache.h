@@ -13,6 +13,7 @@
 
 #include <array>
 #include <atomic>
+#include <cfloat>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -88,6 +89,20 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   }
 
   static u32 GuestToHostSwizzle(u32 guest_swizzle, u32 host_format_swizzle);
+
+  /**
+   * Returns the highest mip level that a host sampler reads, FLT_MAX with no limit.
+   *
+   * @param mip_min_level The lowest mip level of the sampler.
+   * @param mip_base_map True when fetching is limited to mip_min_level.
+   * @param anisotropic True when the sampler filters anisotropically.
+   */
+  static constexpr f32 GetSamplerMaxLOD(u32 mip_min_level, bool mip_base_map, bool anisotropic) {
+    if (!mip_base_map) {
+      return FLT_MAX;
+    }
+    return static_cast<f32>(mip_min_level) + (anisotropic ? 0.0f : 0.25f);
+  }
 
   void TextureFetchConstantWritten(u32 index) { TextureFetchConstantsWritten(index, index); }
   void TextureFetchConstantsWritten(u32 first_index, u32 last_index) {
