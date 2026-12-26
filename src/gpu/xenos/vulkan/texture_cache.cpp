@@ -1351,11 +1351,8 @@ VulkanTextureCache::VulkanTexture::~VulkanTexture() {
   for (const auto& view_pair : views_) {
     dfn.vkDestroyImageView(device, view_pair.second, nullptr);
   }
-  if (image_view_3d_as_2d_unsigned_ != VK_NULL_HANDLE) {
-    dfn.vkDestroyImageView(device, image_view_3d_as_2d_unsigned_, nullptr);
-  }
-  if (image_view_3d_as_2d_signed_ != VK_NULL_HANDLE) {
-    dfn.vkDestroyImageView(device, image_view_3d_as_2d_signed_, nullptr);
+  for (const auto& view_pair : views_3d_as_2d_) {
+    dfn.vkDestroyImageView(device, view_pair.second, nullptr);
   }
   vmaDestroyImage(vulkan_texture_cache.vma_allocator_, image_, allocation_);
 }
@@ -1440,16 +1437,25 @@ VkImageView VulkanTextureCache::VulkanTexture::GetOrCreate3DAs2DImageView(bool i
     return VK_NULL_HANDLE;
   }
 
-  VkImageView& cached_view =
-      is_signed ? image_view_3d_as_2d_signed_ : image_view_3d_as_2d_unsigned_;
-  if (cached_view != VK_NULL_HANDLE) {
-    return cached_view;
+  VulkanTextureCache& vulkan_texture_cache = static_cast<VulkanTextureCache&>(GetTextureCache());
+  const HostFormatPair& host_format_pair = vulkan_texture_cache.GetHostFormatPair(GetKey());
+  const gpu::vulkan::VulkanDevice* const vulkan_device =
+      vulkan_texture_cache.command_processor_.GetVulkanDevice();
+  if (!vulkan_device->GetProperties().imageViewFormatSwizzle) {
+    host_swizzle = xenos::REXGPU_SWIZZLE_RGBA;
   }
 
-  VulkanTextureCache& vulkan_texture_cache = static_cast<VulkanTextureCache&>(GetTextureCache());
+  ViewKey view_key;
+  view_key.is_signed_separate_view = is_signed && (host_format_pair.format_signed.format !=
+                                                   host_format_pair.format_unsigned.format);
+  view_key.host_swizzle = host_swizzle;
+  view_key.is_array = 1;
+  auto it = views_3d_as_2d_.find(view_key);
+  if (it != views_3d_as_2d_.end()) {
+    return it->second;
+  }
 
   if (!texture_3d_as_2d_) {
-    const HostFormatPair& host_format_pair = vulkan_texture_cache.GetHostFormatPair(GetKey());
     const std::array<VkFormat, 2> formats = texture_host_formats::GetImageFormats(
         host_format_pair, vulkan_texture_cache.IsSignedVersionSeparateForFormat(GetKey()),
         GetKey().signed_separate != 0);
@@ -1512,17 +1518,10 @@ VkImageView VulkanTextureCache::VulkanTexture::GetOrCreate3DAs2DImageView(bool i
     texture_3d_as_2d_->SetUsage(Usage::kGuestShaderSampled);
   }
 
-  const HostFormatPair& host_format_pair = vulkan_texture_cache.GetHostFormatPair(GetKey());
   VkFormat view_format =
       (is_signed ? host_format_pair.format_signed : host_format_pair.format_unsigned).format;
   if (view_format == VK_FORMAT_UNDEFINED) {
     return VK_NULL_HANDLE;
-  }
-
-  const gpu::vulkan::VulkanDevice* const vulkan_device =
-      vulkan_texture_cache.command_processor_.GetVulkanDevice();
-  if (!vulkan_device->GetProperties().imageViewFormatSwizzle) {
-    host_swizzle = xenos::REXGPU_SWIZZLE_RGBA;
   }
 
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
@@ -1541,11 +1540,12 @@ VkImageView VulkanTextureCache::VulkanTexture::GetOrCreate3DAs2DImageView(bool i
   view_create_info.subresourceRange = gpu::vulkan::objects::BuildSubresourceRange();
   view_create_info.subresourceRange.layerCount = 1;
 
-  if (dfn.vkCreateImageView(device, &view_create_info, nullptr, &cached_view) != VK_SUCCESS) {
+  VkImageView view;
+  if (dfn.vkCreateImageView(device, &view_create_info, nullptr, &view) != VK_SUCCESS) {
     REXGPU_FAIL(VK_NULL_HANDLE, "VulkanTextureCache: Failed to create 3D as 2D wrapper image view");
   }
-
-  return cached_view;
+  views_3d_as_2d_.emplace(view_key, view);
+  return view;
 }
 
 bool VulkanTextureCache::VulkanTexture::Reload3DAs2DIfOutdated() {

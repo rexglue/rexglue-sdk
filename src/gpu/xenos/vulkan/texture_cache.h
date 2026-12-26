@@ -278,8 +278,7 @@ class VulkanTextureCache final : public TextureCache {
 
     std::unordered_map<ViewKey, VkImageView, ViewKey::Hasher> views_;
     std::unique_ptr<VulkanTexture> texture_3d_as_2d_;
-    VkImageView image_view_3d_as_2d_unsigned_ = VK_NULL_HANDLE;
-    VkImageView image_view_3d_as_2d_signed_ = VK_NULL_HANDLE;
+    std::unordered_map<ViewKey, VkImageView, ViewKey::Hasher> views_3d_as_2d_;
   };
 
   struct VulkanTextureBinding {
