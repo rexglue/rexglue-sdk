@@ -164,7 +164,7 @@ u32 CountBuiltin(const std::vector<u32>& words, GLSLstd450 builtin) {
   return count;
 }
 
-REX_TEST_CASE("SPIR-V fast math keeps the max, min and zero rules", "[gpu]") {
+REX_TEST_CASE("SPIR-V fast math compares for max and min and keeps the zero rule", "[gpu]") {
   constexpr auto kPixel = rex::xenos::ShaderType::kPixel;
   const auto calls = [&](const std::vector<u32>& ucode, GLSLstd450 builtin,
                          rex::gpu::MathAccuracy pixel_math) {
@@ -174,6 +174,8 @@ REX_TEST_CASE("SPIR-V fast math keeps the max, min and zero rules", "[gpu]") {
         calls(PixelUcode(Vector::kMax), GLSLstd450NMax, kExact));
   CHECK(calls(PixelUcode(Vector::kMin), GLSLstd450NMin, kFast) ==
         calls(PixelUcode(Vector::kMin), GLSLstd450NMin, kExact));
+  CHECK(calls(PixelUcode(Vector::kMax4), GLSLstd450NMax, kFast) <
+        calls(PixelUcode(Vector::kMax4), GLSLstd450NMax, kExact));
   // The zero operand test takes the smaller magnitude.
   CHECK(calls(PixelUcode(Vector::kMul), GLSLstd450NMin, kFast) != 0);
 }
