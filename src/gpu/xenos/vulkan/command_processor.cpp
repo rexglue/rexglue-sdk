@@ -5396,26 +5396,12 @@ void VulkanCommandProcessor::UpdateDynamicState(
     // Masks and references are dynamic in rasterizing guest pipelines, so they are set before any
     // of their draws.
     if (normalized_depth_control.stencil_enable) {
-      xenos::Register stencil_ref_mask_front_reg, stencil_ref_mask_back_reg;
-      if (primitive_polygonal && normalized_depth_control.backface_enable) {
-        if (GetVulkanDevice()->GetProperties().separateStencilMaskRef) {
-          stencil_ref_mask_front_reg = xenos::Register::RB_STENCILREFMASK;
-          stencil_ref_mask_back_reg = xenos::Register::RB_STENCILREFMASK_BF;
-        } else {
-          // Use the back face values when only back faces are drawn.
-          stencil_ref_mask_front_reg = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().cull_front
-                                           ? xenos::Register::RB_STENCILREFMASK_BF
-                                           : xenos::Register::RB_STENCILREFMASK;
-          stencil_ref_mask_back_reg = stencil_ref_mask_front_reg;
-        }
-      } else {
-        stencil_ref_mask_front_reg = xenos::Register::RB_STENCILREFMASK;
-        stencil_ref_mask_back_reg = xenos::Register::RB_STENCILREFMASK;
-      }
-      auto stencil_ref_mask_front =
-          regs.Get<xenos::reg::RB_STENCILREFMASK>(stencil_ref_mask_front_reg);
-      auto stencil_ref_mask_back =
-          regs.Get<xenos::reg::RB_STENCILREFMASK>(stencil_ref_mask_back_reg);
+      const draw_state::StencilReferenceMasks stencil_ref_masks =
+          draw_state::GetStencilReferenceMasks(
+              regs, primitive_polygonal, normalized_depth_control,
+              GetVulkanDevice()->GetProperties().separateStencilMaskRef);
+      const xenos::reg::RB_STENCILREFMASK stencil_ref_mask_front = stencil_ref_masks.front;
+      const xenos::reg::RB_STENCILREFMASK stencil_ref_mask_back = stencil_ref_masks.back;
       dynamic_stencil_compare_mask_front_update_needed_ |=
           dynamic_stencil_compare_mask_front_ != stencil_ref_mask_front.stencilmask;
       dynamic_stencil_compare_mask_front_ = stencil_ref_mask_front.stencilmask;

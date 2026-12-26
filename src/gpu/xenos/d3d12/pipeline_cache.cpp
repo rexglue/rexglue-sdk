@@ -1510,28 +1510,14 @@ bool PipelineCache::GetCurrentStateDescription(
       description_out.stencil_back_func = depth_stencil.back.func;
       if (depth_stencil.stencil_enable) {
         description_out.stencil_enable = 1;
-        bool stencil_backface_enable =
-            primitive_polygonal && normalized_depth_control.backface_enable;
-        auto stencil_ref_mask =
-            regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK);
-        auto stencil_ref_mask_back = stencil_ref_mask;
-        if (stencil_backface_enable) {
-          const auto back_face =
-              regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK_BF);
-          // With only one face drawn, its masks go to both.
-          if (rasterizer.cull_front) {
-            stencil_ref_mask = back_face;
-            stencil_ref_mask_back = back_face;
-          } else if (!rasterizer.cull_back &&
-                     command_processor_.GetD3D12Provider()
-                         .IsIndependentFrontAndBackStencilRefMaskSupported()) {
-            stencil_ref_mask_back = back_face;
-          }
-        }
-        description_out.stencil_read_mask = stencil_ref_mask.stencilmask;
-        description_out.stencil_write_mask = stencil_ref_mask.stencilwritemask;
-        description_out.stencil_back_read_mask = stencil_ref_mask_back.stencilmask;
-        description_out.stencil_back_write_mask = stencil_ref_mask_back.stencilwritemask;
+        const draw_state::StencilReferenceMasks masks = draw_state::GetStencilReferenceMasks(
+            regs, primitive_polygonal, normalized_depth_control,
+            command_processor_.GetD3D12Provider()
+                .IsIndependentFrontAndBackStencilRefMaskSupported());
+        description_out.stencil_read_mask = masks.front.stencilmask;
+        description_out.stencil_write_mask = masks.front.stencilwritemask;
+        description_out.stencil_back_read_mask = masks.back.stencilmask;
+        description_out.stencil_back_write_mask = masks.back.stencilwritemask;
       }
       // The format is set only when depth or stencil is used.
       if (description_out.depth_func != xenos::CompareFunction::kAlways ||

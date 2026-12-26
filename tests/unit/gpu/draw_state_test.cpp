@@ -1800,3 +1800,39 @@ REX_TEST_CASE("The stencil state takes the back face only for a polygonal draw t
   CHECK(line.back.func == CompareFunction::kLess);
   CHECK(line.back.fail_op == StencilOp::kZero);
 }
+
+REX_TEST_CASE("The stencil reference and masks of each face follow the culling",
+              "[gpu][draw_state]") {
+  using rex::gpu::draw_state::GetStencilReferenceMasks;
+  using rex::gpu::draw_state::StencilReferenceMasks;
+  constexpr rex::u32 kFront = 0x00112233;
+  constexpr rex::u32 kBack = 0x00445566;
+  reg::RB_DEPTHCONTROL one_face{};
+  reg::RB_DEPTHCONTROL two_faces{};
+  two_faces.backface_enable = 1;
+  for (rex::u32 flags = 0; flags < 16; ++flags) {
+    CAPTURE(flags);
+    const bool cull_front = (flags & 1) != 0;
+    const bool cull_back = (flags & 2) != 0;
+    const bool separate = (flags & 4) != 0;
+    const bool polygonal = (flags & 8) != 0;
+    reg::PA_SU_SC_MODE_CNTL mode_control{};
+    mode_control.cull_front = cull_front;
+    mode_control.cull_back = cull_back;
+    auto regs = MakeModeControl(mode_control);
+    (*regs)[rex::xenos::Register::RB_STENCILREFMASK] = kFront;
+    (*regs)[rex::xenos::Register::RB_STENCILREFMASK_BF] = kBack;
+
+    const StencilReferenceMasks without =
+        GetStencilReferenceMasks(*regs, polygonal, one_face, separate);
+    CHECK(without.front.value == kFront);
+    CHECK(without.back.value == kFront);
+
+    const StencilReferenceMasks with =
+        GetStencilReferenceMasks(*regs, polygonal, two_faces, separate);
+    const rex::u32 front = polygonal && cull_front ? kBack : kFront;
+    const rex::u32 back = polygonal && (cull_front || (!cull_back && separate)) ? kBack : kFront;
+    CHECK(with.front.value == front);
+    CHECK(with.back.value == back);
+  }
+}

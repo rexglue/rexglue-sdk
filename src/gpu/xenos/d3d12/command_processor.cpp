@@ -3427,24 +3427,12 @@ void D3D12CommandProcessor::UpdateFixedFunctionState(
       ff_blend_factor_update_needed_ = false;
     }
 
-    // Xenos has a stencil reference for each face. Where the device has them too (D3D12 options
-    // 14), a draw with back faces gets RB_STENCILREFMASK_BF's reference for them, as in the Vulkan
-    // backend. Otherwise there is one reference for both faces, the back one only when drawing
-    // only back faces.
-    u32 stencil_ref =
-        regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK).stencilref;
-    u32 stencil_ref_back = stencil_ref;
-    if (primitive_polygonal && normalized_depth_control.backface_enable) {
-      stencil_ref_back =
-          regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK_BF).stencilref;
-    }
-    if (!GetD3D12Provider().IsIndependentFrontAndBackStencilRefMaskSupported()) {
-      auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
-      if (pa_su_sc_mode_cntl.cull_front && !pa_su_sc_mode_cntl.cull_back) {
-        stencil_ref = stencil_ref_back;
-      }
-      stencil_ref_back = stencil_ref;
-    }
+    const draw_state::StencilReferenceMasks stencil_ref_masks =
+        draw_state::GetStencilReferenceMasks(
+            regs, primitive_polygonal, normalized_depth_control,
+            GetD3D12Provider().IsIndependentFrontAndBackStencilRefMaskSupported());
+    u32 stencil_ref = stencil_ref_masks.front.stencilref;
+    u32 stencil_ref_back = stencil_ref_masks.back.stencilref;
     ff_stencil_ref_update_needed_ |=
         ff_stencil_ref_ != stencil_ref || ff_stencil_ref_back_ != stencil_ref_back;
     if (ff_stencil_ref_update_needed_) {

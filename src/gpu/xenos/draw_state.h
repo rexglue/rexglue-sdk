@@ -254,6 +254,26 @@ struct DepthStencilState {
 REX_GPU_XENOS_API DepthStencilState GetDepthStencilState(
     xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool primitive_polygonal);
 
+/** Stencil reference value and masks of each face. */
+struct StencilReferenceMasks {
+  xenos::reg::RB_STENCILREFMASK front;
+  xenos::reg::RB_STENCILREFMASK back;
+};
+
+/**
+ * Returns the stencil reference and masks of each face. A polygonal draw with a back face takes
+ * RB_STENCILREFMASK_BF for it. With one face culled, the values of the drawn face go to both.
+ *
+ * @param regs Registers of the draw.
+ * @param primitive_polygonal IsPrimitivePolygonal of the draw.
+ * @param normalized_depth_control From GetNormalizedDepthControl.
+ * @param separate_back_face True when the host takes different values for the two faces.
+ * @return The values.
+ */
+REX_GPU_XENOS_API StencilReferenceMasks GetStencilReferenceMasks(
+    const xenos::RegisterFile& regs, bool primitive_polygonal,
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool separate_back_face);
+
 /**
  * Factor converting the guest absolute polygon offset to the host relative constant factor for
  * unorm24, including unorm24 emulated as host float32.

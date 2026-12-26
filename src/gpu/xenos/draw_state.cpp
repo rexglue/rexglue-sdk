@@ -89,6 +89,25 @@ DepthStencilState GetDepthStencilState(xenos::reg::RB_DEPTHCONTROL normalized_de
   return state;
 }
 
+StencilReferenceMasks GetStencilReferenceMasks(const xenos::RegisterFile& regs,
+                                               bool primitive_polygonal,
+                                               xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                                               bool separate_back_face) {
+  auto front = regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK);
+  StencilReferenceMasks masks{front, front};
+  if (!primitive_polygonal || !normalized_depth_control.backface_enable) {
+    return masks;
+  }
+  auto back = regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK_BF);
+  auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
+  if (pa_su_sc_mode_cntl.cull_front) {
+    masks = {back, back};
+  } else if (!pa_su_sc_mode_cntl.cull_back && separate_back_face) {
+    masks.back = back;
+  }
+  return masks;
+}
+
 RasterizerState GetRasterizerState(const xenos::RegisterFile& regs, bool primitive_polygonal) {
   RasterizerState state{};
   state.front_polygon_type = xenos::PolygonType::kTriangles;
