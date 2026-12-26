@@ -764,10 +764,17 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
                                                         static_cast<unsigned int>(component));
       while (rex::bit_scan_forward(components_remaining, &component)) {
         components_remaining &= ~(static_cast<u32>(1) << component);
-        result = builder_->CreateBinBuiltinCall(
-            type_float, ext_inst_glsl_std_450_, GLSLstd450NMax, result,
-            builder_->createCompositeExtract(operand, type_float,
-                                             static_cast<unsigned int>(component)));
+        const spv::Id next = builder_->createCompositeExtract(operand, type_float,
+                                                              static_cast<unsigned int>(component));
+        if (UsesExactMath()) {
+          result = builder_->CreateBinBuiltinCall(type_float, ext_inst_glsl_std_450_,
+                                                  GLSLstd450NMax, result, next);
+          continue;
+        }
+        result = builder_->createTriOp(
+            spv::Op::OpSelect, type_float,
+            builder_->createBinOp(spv::Op::OpFOrdGreaterThanEqual, type_bool, result, next), result,
+            next);
       }
       return result;
     }
