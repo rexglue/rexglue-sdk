@@ -1312,7 +1312,8 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
             const_uint_0_);
         SPIRVBuilder::IfBuilder if_gamma(is_gamma, spv::SelectionControlMask::DontFlatten,
                                          *builder_);
-        spv::Id color_rgb_gamma = LinearToPWLGamma(color_rgb, false);
+        spv::Id color_rgb_gamma =
+            LinearToPWLGamma(*builder_, color_rgb, false, ext_inst_glsl_std_450_, true);
         if_gamma.MakeEndIf();
         color_rgb = if_gamma.CreateMergePhi(color_rgb_gamma, color_rgb);
         {
@@ -2392,7 +2393,7 @@ std::array<spv::Id, 2> SPIRVShaderTranslator::FSIClampAndPackColor(
     uint_vector_temp_.push_back(2);
     spv::Id color_rgb = builder_->createRvalueSwizzle(spv::NoPrecision, type_float3, color_float4,
                                                       uint_vector_temp_);
-    spv::Id rgb_gamma = LinearToPWLGamma(color_rgb, false);
+    spv::Id rgb_gamma = LinearToPWLGamma(*builder_, color_rgb, false, ext_inst_glsl_std_450_, true);
     spv::Id alpha_clamped = builder_->CreateTriBuiltinCall(
         type_float, ext_inst_glsl_std_450_, GLSLstd450NClamp,
         builder_->createCompositeExtract(color_float4, type_float, 3), const_float_0,

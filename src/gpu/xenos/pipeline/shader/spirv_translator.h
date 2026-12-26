@@ -619,6 +619,17 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       const draw_state::InterlockPixelShaderSpecialization& specialization);
 
   /**
+   * Converts linear to piecewise linear gamma.
+   *
+   * @param linear Float scalar or vector of up to 3 components.
+   * @param linear_pre_saturated True when the linear value is already saturated.
+   * @param ext_inst_glsl_std_450 ID of the imported GLSL.std.450 instruction set.
+   * @param no_contraction True to decorate the arithmetic with NoContraction.
+   * @return ID of the gamma value, of the type of linear.
+   */
+  static spv::Id LinearToPWLGamma(SPIRVBuilder& builder, spv::Id linear, bool linear_pre_saturated,
+                                  spv::Id ext_inst_glsl_std_450, bool no_contraction);
+  /**
    * Converts a color value clamped to [0, 31.875] to 7e3 float with zeros in bits 10:31,
    * rounding to nearest even.
    *
@@ -767,7 +778,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     spv::Id variable;
   };
 
-  spv::Id SPIRVSmearScalarResultOrConstant(spv::Id scalar, spv::Id vector_type);
+  static spv::Id SPIRVSmearScalarResultOrConstant(SPIRVBuilder& builder, spv::Id scalar,
+                                                  spv::Id vector_type);
 
   Modification GetSPIRVShaderModification() const {
     return Modification(GetCurrentTranslation().GetModification());
@@ -1113,7 +1125,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * @param gamma_pre_saturated True when the gamma value is already saturated.
    */
   spv::Id PWLGammaToLinear(spv::Id gamma, bool gamma_pre_saturated);
-  spv::Id LinearToPWLGamma(spv::Id linear, bool linear_pre_saturated);
 
   /**
    * Binds 1D and 2D textures, including stacked ones, as 2D arrays.

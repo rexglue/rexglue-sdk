@@ -2966,45 +2966,6 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
                             builder.makeFloatConstant(1.0f / 1023.0f)),
         const_float_1);
   };
-  auto linear_to_pwl_gamma = [&](spv::Id linear, bool linear_pre_saturated) -> spv::Id {
-    if (!linear_pre_saturated) {
-      linear = builder.CreateTriBuiltinCall(type_float, ext_inst_glsl_std_450, GLSLstd450NClamp,
-                                            linear, const_float_0, const_float_1);
-    }
-    spv::Id is_piece_at_least_3 =
-        builder.createBinOp(spv::Op::OpFOrdGreaterThanEqual, type_bool, linear,
-                            builder.makeFloatConstant(512.0f / 1023.0f));
-    spv::Id scale_3_or_2 = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_3,
-                                               builder.makeFloatConstant(1023.0f / 8.0f),
-                                               builder.makeFloatConstant(1023.0f / 4.0f));
-    spv::Id offset_3_or_2 = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_3,
-                                                builder.makeFloatConstant(128.0f / 255.0f),
-                                                builder.makeFloatConstant(64.0f / 255.0f));
-    spv::Id is_piece_at_least_1 =
-        builder.createBinOp(spv::Op::OpFOrdGreaterThanEqual, type_bool, linear,
-                            builder.makeFloatConstant(64.0f / 1023.0f));
-    spv::Id scale_1_or_0 = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_1,
-                                               builder.makeFloatConstant(1023.0f / 2.0f),
-                                               builder.makeFloatConstant(1023.0f));
-    spv::Id offset_1_or_0 =
-        builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_1,
-                            builder.makeFloatConstant(32.0f / 255.0f), const_float_0);
-    spv::Id is_piece_at_least_2 =
-        builder.createBinOp(spv::Op::OpFOrdGreaterThanEqual, type_bool, linear,
-                            builder.makeFloatConstant(128.0f / 1023.0f));
-    spv::Id scale = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_2,
-                                        scale_3_or_2, scale_1_or_0);
-    spv::Id offset = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_2,
-                                         offset_3_or_2, offset_1_or_0);
-    return builder.createBinOp(
-        spv::Op::OpFAdd, type_float,
-        builder.createBinOp(spv::Op::OpFMul, type_float,
-                            builder.CreateUnaryBuiltinCall(
-                                type_float, ext_inst_glsl_std_450, GLSLstd450Trunc,
-                                builder.createBinOp(spv::Op::OpFMul, type_float, linear, scale)),
-                            builder.makeFloatConstant(1.0f / 255.0f)),
-        offset);
-  };
   auto pack_source16_component_to_uint = [&](spv::Id component) -> spv::Id {
     if (source_color_is_uint) {
       return component;
@@ -3054,7 +3015,8 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
             // 8_8_8_8_GAMMA is stored as linear in R16G16B16A16_UNORM.
             for (u32 i = 0; i < 2; ++i) {
               for (u32 j = 0; j < 3; ++j) {
-                source_color[i][j] = linear_to_pwl_gamma(source_color[i][j], true);
+                source_color[i][j] = SPIRVShaderTranslator::LinearToPWLGamma(
+                    builder, source_color[i][j], true, ext_inst_glsl_std_450, false);
               }
             }
           }
@@ -3239,7 +3201,8 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
           if (mode.output == TransferOutput::kStencilBit) {
             if (source_color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA &&
                 gamma_render_target_as_unorm16_) {
-              source_color[0][0] = linear_to_pwl_gamma(source_color[0][0], true);
+              source_color[0][0] = SPIRVShaderTranslator::LinearToPWLGamma(
+                  builder, source_color[0][0], true, ext_inst_glsl_std_450, false);
             }
             packed = builder.createUnaryOp(
                 spv::Op::OpConvertFToU, type_uint,
@@ -3254,7 +3217,8 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
             if (source_color_format != dest_color_format) {
               if (dest_color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8) {
                 for (u32 i = 0; i < 3; ++i) {
-                  source_color[0][i] = linear_to_pwl_gamma(source_color[0][i], true);
+                  source_color[0][i] = SPIRVShaderTranslator::LinearToPWLGamma(
+                      builder, source_color[0][i], true, ext_inst_glsl_std_450, false);
                 }
               } else {
                 for (u32 i = 0; i < 3; ++i) {
@@ -3279,7 +3243,8 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
             if (source_color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA &&
                 gamma_render_target_as_unorm16_) {
               for (u32 i = output_fragment_stencil_ref != spv::NoResult ? 0 : 1; i < 3; ++i) {
-                source_color[0][i] = linear_to_pwl_gamma(source_color[0][i], true);
+                source_color[0][i] = SPIRVShaderTranslator::LinearToPWLGamma(
+                    builder, source_color[0][i], true, ext_inst_glsl_std_450, false);
               }
             }
             packed_only_depth = true;
@@ -3321,7 +3286,8 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
             if (source_color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA &&
                 gamma_render_target_as_unorm16_) {
               for (u32 i = 0; i < 3; ++i) {
-                source_color[0][i] = linear_to_pwl_gamma(source_color[0][i], true);
+                source_color[0][i] = SPIRVShaderTranslator::LinearToPWLGamma(
+                    builder, source_color[0][i], true, ext_inst_glsl_std_450, false);
               }
             }
             packed = builder.createUnaryOp(
