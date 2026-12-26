@@ -50,7 +50,7 @@ class D3D12TextureCache final : public TextureCache {
   using TextureSRVKey = ActiveTextureBindingKey;
 
   union SamplerParameters {
-    u32 value;
+    u64 value;
     struct {
       xenos::ClampMode clamp_x : 3;
       xenos::ClampMode clamp_y : 3;
@@ -66,6 +66,8 @@ class D3D12TextureCache final : public TextureCache {
       u32 mip_base_map : 1;
       /** Border W is 1, only set with a border clamp mode. */
       u32 force_bc_w_to_max : 1;
+      /** GetTextureBorderValues, only set with a border clamp mode. */
+      u32 border_values;
     };
 
     SamplerParameters() : value(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(value)); }

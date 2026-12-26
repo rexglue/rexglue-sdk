@@ -582,6 +582,8 @@ D3D12TextureCache::SamplerParameters D3D12TextureCache::GetSamplerParameters(
       xenos::ClampModeUsesBorder(parameters.clamp_z)) {
     parameters.border_color = fetch.border_color;
     parameters.force_bc_w_to_max = fetch.force_bc_w_to_max;
+    parameters.border_values =
+        GetSamplerBorderValues(fetch, IsTextureBindingForcedFiltering(binding.fetch_constant));
   } else {
     parameters.border_color = xenos::BorderColor::k_ABGR_Black;
   }
@@ -666,8 +668,8 @@ void D3D12TextureCache::WriteSampler(SamplerParameters parameters,
   // LOD biasing is performed in shaders.
   desc.MipLODBias = 0.0f;
   desc.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
-  const std::array<f32, 4> border_color =
-      GetTextureBorderColor(parameters.border_color, parameters.force_bc_w_to_max != 0);
+  const std::array<f32, 4> border_color = GetTextureBorderColor(
+      parameters.border_color, parameters.force_bc_w_to_max != 0, parameters.border_values);
   std::memcpy(desc.BorderColor, border_color.data(), sizeof(desc.BorderColor));
   desc.MinLOD = static_cast<f32>(parameters.mip_min_level);
   if (parameters.mip_base_map) {

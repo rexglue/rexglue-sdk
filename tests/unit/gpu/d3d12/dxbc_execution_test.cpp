@@ -41,6 +41,7 @@
 #include "gpu/xenos/d3d12/blend_state.h"
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
+#include "gpu/xenos/texture_border_color.h"
 #include "xenos/shader/interpreter.h"
 #include "xenos/shader/texture_border_code.h"
 #include "xenos/shader/texture_coordinate_code.h"
@@ -1086,6 +1087,60 @@ REX_TEST_CASE("DXBC fetches take the edge, the border or the other side as the c
         }
         CHECK(point_results[static_cast<size_t>(i + 8)][0][0] ==
               static_cast<f32>(1 + std::clamp(texel, 0, kSize - 1)));
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("DXBC point fetches of border texels return the console's sign modes", "[gpu]") {
+  REQUIRE_WARP(device);
+  using Sign = rex::xenos::TextureSign;
+  const std::vector<u32> words = corpus::AssembleExecs(
+      {LoadConstant(0, 0), Fetch(FetchOptions{}), corpus::Export(kColor0, 1)});
+  for (const Sign sign : {Sign::kUnsigned, Sign::kSigned, Sign::kUnsignedBiased, Sign::kGamma}) {
+    for (u32 color = 0; color < 4; ++color) {
+      for (const bool integer : {false, true}) {
+        WARPDraw draw;
+        draw.fetch = MakeFetch(1, 1);
+        draw.fetch.format = rex::xenos::TextureFormat::k_8_8_8_8;
+        draw.fetch.clamp_x = draw.fetch.clamp_y = ClampMode::kClampToBorder;
+        draw.fetch.sign_x = draw.fetch.sign_y = draw.fetch.sign_z = draw.fetch.sign_w = sign;
+        draw.fetch.border_color = static_cast<rex::xenos::BorderColor>(color);
+        draw.fetch.num_format = integer;
+        draw.constants[0] = {2.0f, 2.0f, 0.0f, 0.0f};
+        // An integer point fetch reads signed components through the unsigned texture.
+        const u32 twos_complement = integer && sign == Sign::kSigned ? 0b1111 : 0;
+        const rex::u8 signs = rex::xenos::SwizzleSigns(draw.fetch);
+        draw.texture_swizzled_signs = twos_complement ? rex::u8{0} : signs;
+        draw.texture_conversion_bits =
+            rex::gpu::GetTextureConversionBits(draw.fetch, signs, twos_complement);
+        const std::array<f32, 4> border_color = rex::gpu::GetTextureBorderColor(
+            draw.fetch.border_color, false,
+            rex::gpu::GetTextureBorderValues(draw.fetch, signs, twos_complement));
+        // The view swaps x with y and z with w, which have other bytes in colors 2 and 3.
+        for (const bool is_swapped : {false, true}) {
+          WARPTexture texture;
+          texture.point_sampled = true;
+          texture.address_u = texture.address_v = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
+          texture.border_color = border_color;
+          if (is_swapped) {
+            texture.component_mapping = D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(1, 0, 3, 2);
+          }
+          texture.texel = [](u32, u32, u32) { return Float4{9.0f, 9.0f, 9.0f, 9.0f}; };
+          const Float4 result = Draw(device, words, {draw}, 1, 1, &texture)[0][0];
+          for (u32 component = 0; component < 4; ++component) {
+            const u32 source = is_swapped ? component ^ 1 : component;
+            const u32 byte = rex::gpu::fetch::kBorderColors8[color][source];
+            f32 expected = std::bit_cast<f32>(rex::gpu::fetch::kBorderColorBits[color][source]);
+            if (sign == Sign::kSigned || sign == Sign::kUnsignedBiased) {
+              expected = byte != 255 ? 0.0f : integer ? 127.0f : 1.0f;
+            } else if (integer) {
+              expected = static_cast<f32>(byte);
+            }
+            CAPTURE(std::to_underlying(sign), color, integer, is_swapped, component);
+            CHECK(result[component] == expected);
+          }
+        }
       }
     }
   }

@@ -39,7 +39,7 @@ class VulkanTextureCache final : public TextureCache {
                               VkPipelineStageFlags guest_shader_pipeline_stages);
 
   union SamplerParameters {
-    u32 value;
+    u64 value;
     struct {
       xenos::ClampMode clamp_x : 3;
       xenos::ClampMode clamp_y : 3;
@@ -53,12 +53,14 @@ class VulkanTextureCache final : public TextureCache {
       u32 mip_base_map : 1; /**< True when fetching is limited to mip_min_level. */
       /** Border W is 1, only set with a border clamp mode. */
       u32 force_bc_w_to_max : 1;
+      /** GetTextureBorderValues, only set with a border clamp mode. */
+      u32 border_values;
     };
 
     SamplerParameters() : value(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(value)); }
     struct Hasher {
       size_t operator()(const SamplerParameters& parameters) const {
-        return std::hash<u32>{}(parameters.value);
+        return std::hash<u64>{}(parameters.value);
       }
     };
     bool operator==(const SamplerParameters& parameters) const { return value == parameters.value; }
@@ -98,7 +100,8 @@ class VulkanTextureCache final : public TextureCache {
   VkImageView GetActiveBindingOrNullImageView(u32 fetch_constant_index,
                                               xenos::FetchOpDimension dimension, bool is_signed);
 
-  SamplerParameters GetSamplerParameters(const VulkanShader::SamplerBinding& binding) const;
+  SamplerParameters GetSamplerParameters(const VulkanShader::SamplerBinding& binding,
+                                         u32 forced_filtering_texture_mask) const;
 
   /**
    * A kStorageBufferCompute set over all of shared memory, or VK_NULL_HANDLE if the device cannot

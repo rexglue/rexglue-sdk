@@ -24,8 +24,10 @@
 
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
+#include <rex/xenos/texture.h>
 
 #include "gpu/xenos/texture_border_color.h"
+#include "gpu/xenos/texture_fixed_conversion.h"
 #include "shader_translate_fixture.h"
 #include "ucode_corpus.h"
 #include "xenos/shader/texture_border_code.h"
@@ -153,7 +155,257 @@ bool HasFloatConstant(const std::vector<u32>& words, f32 value) {
   return false;
 }
 
+using rex::u8;
+using rex::xenos::TextureFetch;
+using rex::xenos::TextureFormat;
+using rex::xenos::TextureSign;
+
+constexpr TextureSign kSignModes[] = {TextureSign::kUnsigned, TextureSign::kSigned,
+                                      TextureSign::kUnsignedBiased, TextureSign::kGamma};
+
+/** A point sampled 2D fetch constant with the sign modes of x to w and no component swizzle. */
+TextureFetch MakeBorderFetch(TextureFormat format, std::array<TextureSign, 4> signs,
+                             BorderColor border_color, bool force_w_to_max, bool integer) {
+  TextureFetch fetch{};
+  fetch.format = format;
+  fetch.dimension = rex::xenos::DataDimension::k2DOrStacked;
+  fetch.swizzle = 0b011'010'001'000;
+  fetch.sign_x = signs[0];
+  fetch.sign_y = signs[1];
+  fetch.sign_z = signs[2];
+  fetch.sign_w = signs[3];
+  fetch.border_color = border_color;
+  fetch.force_bc_w_to_max = force_w_to_max;
+  fetch.num_format = integer;
+  return fetch;
+}
+
+/** The host border color and the shader state of a fetch, as the texture cache builds them. */
+struct BorderSample {
+  Color host;
+  u8 host_signs;
+  u32 conversion_bits;
+};
+
+/** @param linear_gamma Whether the gamma components are loaded as linear. */
+BorderSample MakeBorderSample(const TextureFetch& fetch, bool linear_gamma = false) {
+  const u8 signs = rex::xenos::SwizzleSigns(fetch);
+  u8 host_signs = signs;
+  // The border values take the signs from before the two's complement replacement.
+  u8 border_signs = signs;
+  u32 unsigned_mask = 0;
+  u32 twos_complement_components = 0;
+  for (u32 i = 0; i < 4; ++i) {
+    const auto sign = static_cast<TextureSign>((signs >> (i * 2)) & 0b11);
+    // A point sampled integer fetch reads signed components through the unsigned texture.
+    const bool twos_complement = sign == TextureSign::kSigned && fetch.num_format &&
+                                 rex::gpu::IsTextureFetchPointSampled(fetch);
+    if (twos_complement || (sign == TextureSign::kGamma && linear_gamma)) {
+      host_signs &= static_cast<u8>(~(0b11u << (i * 2)));
+      twos_complement_components |= u32{twos_complement} << i;
+      unsigned_mask |= 1u << i;
+    }
+    if (sign == TextureSign::kGamma && linear_gamma) {
+      border_signs &= static_cast<u8>(~(0b11u << (i * 2)));
+    }
+  }
+  return {GetTextureBorderColor(
+              fetch.border_color, fetch.force_bc_w_to_max != 0,
+              rex::gpu::GetTextureBorderValues(fetch, border_signs, twos_complement_components)),
+          host_signs, rex::gpu::GetTextureConversionBits(fetch, signs, unsigned_mask)};
+}
+
+/** A result component of a border texel, from the steps of the shader on the CPU. */
+f32 ShadeBorderComponent(const TextureFetch& fetch, const BorderSample& sample, u32 component) {
+  const bool point_sampled = rex::gpu::IsTextureFetchPointSampled(fetch);
+  const u32 bits = sample.conversion_bits;
+  const u32 field = (bits >> (component * rex::gpu::kTextureConversionFieldBits)) &
+                    rex::gpu::kTextureConversionFieldMask;
+  f32 value = sample.host[rex::gpu::GetStoredTextureComponent(fetch.format, component)];
+  switch (static_cast<TextureSign>((sample.host_signs >> (component * 2)) & 0b11)) {
+    case TextureSign::kUnsignedBiased:
+      value = rex::gpu::DecodeTextureUnsignedBiased(value, field, !fetch.num_format, point_sampled);
+      break;
+    case TextureSign::kGamma:
+      value = rex::gpu::ConvertTextureGamma(value, point_sampled);
+      break;
+    default:
+      break;
+  }
+  if (!rex::xenos::FormatInfo::Get(fetch.format)->fixed) {
+    return value;
+  }
+  if (!fetch.num_format) {
+    u32 min_field = bits >> rex::gpu::kTextureConversionMinFieldShift;
+    if (!point_sampled) {
+      min_field = std::max(min_field, rex::gpu::kTextureConversionFilteredMinField);
+    }
+    return rex::gpu::ConvertTextureFraction(
+        value, field, min_field,
+        point_sampled && (bits & rex::gpu::kTextureConversionSnapBit) != 0);
+  }
+  const bool flagged = (bits >> (rex::gpu::kTextureConversionComponentFlagShift + component)) & 1;
+  const bool loaded_gamma = (bits & rex::gpu::kTextureConversionLoadedGammaBit) != 0;
+  return rex::gpu::ConvertTextureInteger(value, field, point_sampled, flagged && loaded_gamma,
+                                         flagged && !loaded_gamma);
+}
+
+/** The unsigned fraction of a border byte. */
+f32 GetByteFraction(u32 byte) {
+  return byte == 0 ? 0.0f : byte == 16 ? kVideo16 : byte == 128 ? kVideo128 : 1.0f;
+}
+
 }  // namespace
+
+REX_TEST_CASE("Signed and biased border components read 1 or 0 of their channel", "[gpu]") {
+  /** The formats and the channel widths of their stored components. */
+  constexpr std::pair<TextureFormat, std::array<u32, 4>> kFormats[] = {
+      {TextureFormat::k_1_5_5_5, {5, 5, 5, 1}},
+      {TextureFormat::k_4_4_4_4, {4, 4, 4, 4}},
+      {TextureFormat::k_5_6_5, {5, 6, 5, 5}},
+      {TextureFormat::k_8_8_8_8, {8, 8, 8, 8}},
+      {TextureFormat::k_2_10_10_10, {10, 10, 10, 2}},
+      {TextureFormat::k_10_11_11, {11, 11, 10, 11}},
+      {TextureFormat::k_16_16_16_16, {16, 16, 16, 16}},
+      {TextureFormat::k_DXT1, {8, 8, 8, 8}},
+  };
+  for (const auto& [format, widths] : kFormats) {
+    for (TextureSign sign : {TextureSign::kSigned, TextureSign::kUnsignedBiased}) {
+      for (BorderColor border_color : kBorderColors) {
+        for (u32 options = 0; options < 8; ++options) {
+          const bool force_w_to_max = options & 1;
+          const bool integer = options & 2;
+          TextureFetch fetch = MakeBorderFetch(format, {sign, sign, sign, sign}, border_color,
+                                               force_w_to_max, integer);
+          if (options & 4) {
+            fetch.mag_filter = rex::xenos::TextureFilter::kLinear;
+          }
+          const BorderSample sample = MakeBorderSample(fetch);
+          for (u32 component = 0; component < 4; ++component) {
+            const u32 stored = rex::gpu::GetStoredTextureComponent(format, component);
+            const u32 byte = rex::gpu::GetTextureBorderByte(border_color, force_w_to_max, stored);
+            const u32 width = widths[stored];
+            const f32 full = integer ? static_cast<f32>((1u << (width - 1)) - 1) : 1.0f;
+            CAPTURE(std::to_underlying(format), std::to_underlying(sign),
+                    std::to_underlying(border_color), options, component);
+            CHECK(ShadeBorderComponent(fetch, sample, component) == (byte == 255 ? full : 0.0f));
+          }
+        }
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("Unsigned and gamma border components of 8 bits read their byte", "[gpu]") {
+  for (TextureSign sign : {TextureSign::kUnsigned, TextureSign::kGamma}) {
+    for (BorderColor border_color : kBorderColors) {
+      for (u32 options = 0; options < 16; ++options) {
+        const bool force_w_to_max = options & 1;
+        const bool integer = options & 2;
+        const bool linear_filter = options & 4;
+        const bool linear_gamma = options & 8;
+        TextureFetch fetch = MakeBorderFetch(TextureFormat::k_8_8_8_8, {sign, sign, sign, sign},
+                                             border_color, force_w_to_max, integer);
+        if (linear_filter) {
+          fetch.mag_filter = rex::xenos::TextureFilter::kLinear;
+        }
+        const BorderSample sample = MakeBorderSample(fetch, linear_gamma);
+        for (u32 component = 0; component < 4; ++component) {
+          const u32 byte = rex::gpu::GetTextureBorderByte(border_color, force_w_to_max, component);
+          CAPTURE(std::to_underlying(sign), std::to_underlying(border_color), options, component);
+          const f32 result = ShadeBorderComponent(fetch, sample, component);
+          // A filtered integer fetch of an unsigned component scales the fraction, which is not on
+          // the grid of the byte.
+          const bool loaded_unsigned = sign == TextureSign::kUnsigned || linear_gamma;
+          const f32 expected = !integer                           ? GetByteFraction(byte)
+                               : linear_filter && loaded_unsigned ? GetByteFraction(byte) * 255.0f
+                                                                  : static_cast<f32>(byte);
+          // The curve has no stored value that a filtered fetch turns into 128.
+          if (sign == TextureSign::kGamma && byte == 128 && !linear_gamma && linear_filter) {
+            CHECK(std::abs(result - expected) <= (integer ? 1.0f / 128.0f : 1.0f / 32768.0f));
+          } else {
+            CHECK(result == expected);
+          }
+        }
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("Gamma border components of 10 bits loaded as linear read their byte as integers",
+              "[gpu]") {
+  constexpr TextureSign kGamma = TextureSign::kGamma;
+  for (BorderColor border_color : kBorderColors) {
+    const TextureFetch fetch = MakeBorderFetch(
+        TextureFormat::k_2_10_10_10, {kGamma, kGamma, kGamma, kGamma}, border_color, false, true);
+    const BorderSample sample = MakeBorderSample(fetch, true);
+    for (u32 component = 0; component < 3; ++component) {
+      CAPTURE(std::to_underlying(border_color), component);
+      CHECK(ShadeBorderComponent(fetch, sample, component) ==
+            static_cast<f32>(rex::gpu::GetTextureBorderByte(border_color, false, component)));
+    }
+  }
+}
+
+REX_TEST_CASE("Border components that two result components read take one sign mode", "[gpu]") {
+  for (BorderColor border_color : kBorderColors) {
+    const TextureFetch fetch = MakeBorderFetch(TextureFormat::k_16_16,
+                                               {TextureSign::kSigned, TextureSign::kUnsignedBiased,
+                                                TextureSign::kUnsigned, TextureSign::kUnsigned},
+                                               border_color, false, false);
+    const BorderSample sample = MakeBorderSample(fetch);
+    for (u32 component = 0; component < 4; ++component) {
+      const u32 byte = rex::gpu::GetTextureBorderByte(border_color, false, component & 1);
+      CAPTURE(std::to_underlying(border_color), component);
+      CHECK(ShadeBorderComponent(fetch, sample, component) == (byte == 255 ? 1.0f : 0.0f));
+    }
+  }
+}
+
+REX_TEST_CASE("Float border components read 1 or 0 outside the gamma mode", "[gpu]") {
+  for (TextureSign sign : kSignModes) {
+    for (BorderColor border_color : kBorderColors) {
+      const TextureFetch fetch = MakeBorderFetch(
+          TextureFormat::k_16_16_16_16_FLOAT, {sign, sign, sign, sign}, border_color, false, false);
+      const BorderSample sample = MakeBorderSample(fetch);
+      for (u32 component = 0; component < 4; ++component) {
+        const u32 byte = rex::gpu::GetTextureBorderByte(border_color, false, component);
+        const f32 expected = sign == TextureSign::kGamma ? GetByteFraction(byte)
+                             : byte == 255               ? 1.0f
+                                                         : 0.0f;
+        CAPTURE(std::to_underlying(sign), std::to_underlying(border_color), component);
+        CHECK(sample.host[component] == expected);
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("Host border values are set only where they differ from the unsigned fractions",
+              "[gpu]") {
+  const auto get_values = [](TextureSign sign, BorderColor border_color) {
+    const TextureFetch fetch = MakeBorderFetch(TextureFormat::k_8_8_8_8, {sign, sign, sign, sign},
+                                               border_color, false, false);
+    return rex::gpu::GetTextureBorderValues(fetch, rex::xenos::SwizzleSigns(fetch), 0);
+  };
+  for (BorderColor border_color : kBorderColors) {
+    CHECK(get_values(TextureSign::kUnsigned, border_color) == 0);
+  }
+  for (BorderColor border_color : {BorderColor::k_ABGR_Black, BorderColor::k_ABGR_White}) {
+    CHECK(get_values(TextureSign::kSigned, border_color) == 0);
+    CHECK(get_values(TextureSign::kGamma, border_color) == 0);
+  }
+  CHECK(get_values(TextureSign::kUnsignedBiased, BorderColor::k_ABGR_White) == 0);
+  const u32 biased_black = get_values(TextureSign::kUnsignedBiased, BorderColor::k_ABGR_Black);
+  CHECK(biased_black != 0);
+  for (bool force_w_to_max : {false, true}) {
+    CHECK(GetBuiltinTextureBorderColor(BorderColor::k_ABGR_Black, force_w_to_max, biased_black) ==
+          BuiltinTextureBorderColor::kNone);
+  }
+  CHECK(
+      GetBuiltinTextureBorderColor(BorderColor::k_ACBYCR_Black, false,
+                                   get_values(TextureSign::kSigned, BorderColor::k_ACBYCR_Black)) ==
+      BuiltinTextureBorderColor::kTransparentBlack);
+}
 
 REX_TEST_CASE("Border colors without ForceBCWToMax keep their own W", "[gpu]") {
   CHECK(GetTextureBorderColor(BorderColor::k_ABGR_Black, false) == Color{0.0f, 0.0f, 0.0f, 0.0f});

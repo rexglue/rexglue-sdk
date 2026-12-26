@@ -84,7 +84,9 @@ struct WARPTexture {
   bool resolution_scaled = false;
   /** Whether it takes the fetch constant as point sampled. */
   bool point_sampled = false;
-  /** The border is transparent black. */
+  Float4 border_color = {};
+  /** The Shader4ComponentMapping of the view. */
+  rex::u32 component_mapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
   D3D12_TEXTURE_ADDRESS_MODE address_u = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
   D3D12_TEXTURE_ADDRESS_MODE address_v = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
   D3D12_TEXTURE_ADDRESS_MODE address_w = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
@@ -1329,7 +1331,7 @@ class WARPDevice {
 
     D3D12_SHADER_RESOURCE_VIEW_DESC view = {};
     view.Format = desc.Format;
-    view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    view.Shader4ComponentMapping = texture.component_mapping;
     if (texture.is_3d) {
       view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
       view.Texture3D.MipLevels = texture.mip_count;
@@ -1350,7 +1352,8 @@ class WARPDevice {
         .MipLODBias = 0.0f,
         .MaxAnisotropy = 1,
         .ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER,
-        .BorderColor = {},
+        .BorderColor = {texture.border_color[0], texture.border_color[1], texture.border_color[2],
+                        texture.border_color[3]},
         .MinLOD = texture.min_lod,
         .MaxLOD = texture.max_lod};
     device_->CreateSampler(&sampler, samplers->GetCPUDescriptorHandleForHeapStart());

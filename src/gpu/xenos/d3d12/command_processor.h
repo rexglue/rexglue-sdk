@@ -524,7 +524,7 @@ class D3D12CommandProcessor : public CommandProcessor {
    */
   std::deque<std::pair<ID3D12DescriptorHeap*, u64>> sampler_bindless_heaps_overflowed_;
   /** Maps D3D12TextureCache::SamplerParameters::value to indices in the current bindless heap. */
-  std::unordered_map<u32, u32> texture_cache_bindless_sampler_map_;
+  std::unordered_map<u64, u32> texture_cache_bindless_sampler_map_;
 
   std::mutex root_signatures_bindful_mutex_;
   std::unordered_map<u32, ID3D12RootSignature*> root_signatures_bindful_;
