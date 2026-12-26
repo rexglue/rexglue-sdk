@@ -66,6 +66,28 @@ bool IsRasterizationDone(const xenos::RegisterFile& regs, bool primitive_polygon
          (pixel_shader_memexports || !IsDepthTestNeverPassing(regs));
 }
 
+RasterizerState GetRasterizerState(const xenos::RegisterFile& regs, bool primitive_polygonal) {
+  RasterizerState state{};
+  state.front_polygon_type = xenos::PolygonType::kTriangles;
+  state.back_polygon_type = xenos::PolygonType::kTriangles;
+  if (!primitive_polygonal) {
+    return state;
+  }
+  auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
+  state.cull_front = pa_su_sc_mode_cntl.cull_front != 0;
+  state.cull_back = pa_su_sc_mode_cntl.cull_back != 0;
+  state.front_face_clockwise = pa_su_sc_mode_cntl.face != 0;
+  if (pa_su_sc_mode_cntl.poly_mode == xenos::PolygonModeEnable::kDualMode) {
+    if (!state.cull_front) {
+      state.front_polygon_type = pa_su_sc_mode_cntl.polymode_front_ptype;
+    }
+    if (!state.cull_back) {
+      state.back_polygon_type = pa_su_sc_mode_cntl.polymode_back_ptype;
+    }
+  }
+  return state;
+}
+
 xenos::reg::RB_DEPTHCONTROL GetNormalizedDepthControl(const xenos::RegisterFile& regs) {
   xenos::EDRAMMode edram_mode = regs.Get<xenos::reg::RB_MODECONTROL>().edram_mode;
   if (edram_mode != xenos::EDRAMMode::kColorDepth && edram_mode != xenos::EDRAMMode::kDepthOnly) {

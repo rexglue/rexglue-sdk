@@ -1367,7 +1367,6 @@ bool PipelineCache::GetCurrentStateDescription(
   PipelineDescription& description_out = runtime_description_out.description;
 
   const auto& regs = register_file_;
-  auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
 
   // Unused fields must be zero for comparison and hashing.
   std::memset(&runtime_description_out, 0, sizeof(runtime_description_out));
@@ -1465,37 +1464,21 @@ bool PipelineCache::GetCurrentStateDescription(
     description_out.pixel_shader_modification = pixel_shader->GetModification();
   }
 
-  bool cull_front, cull_back;
-  if (primitive_polygonal) {
-    description_out.front_counter_clockwise = pa_su_sc_mode_cntl.face == 0;
-    cull_front = pa_su_sc_mode_cntl.cull_front != 0;
-    cull_back = pa_su_sc_mode_cntl.cull_back != 0;
-    if (cull_front) {
-      // Culling both faces is handled by disabling rasterization.
-      REX_ASSERT(!cull_back);
-      description_out.cull_mode = PipelineCullMode::kFront;
-    } else if (cull_back) {
-      description_out.cull_mode = PipelineCullMode::kBack;
-    } else {
-      description_out.cull_mode = PipelineCullMode::kNone;
-    }
-    if (!cull_front) {
-      if (pa_su_sc_mode_cntl.polymode_front_ptype != xenos::PolygonType::kTriangles) {
-        description_out.fill_mode_wireframe = 1;
-      }
-    }
-    if (!cull_back) {
-      if (pa_su_sc_mode_cntl.polymode_back_ptype != xenos::PolygonType::kTriangles) {
-        description_out.fill_mode_wireframe = 1;
-      }
-    }
-    if (pa_su_sc_mode_cntl.poly_mode != xenos::PolygonModeEnable::kDualMode) {
-      description_out.fill_mode_wireframe = 0;
-    }
+  const draw_state::RasterizerState rasterizer =
+      draw_state::GetRasterizerState(regs, primitive_polygonal);
+  description_out.front_counter_clockwise = primitive_polygonal && !rasterizer.front_face_clockwise;
+  if (rasterizer.cull_front) {
+    // Culling both faces is handled by disabling rasterization.
+    REX_ASSERT(!rasterizer.cull_back);
+    description_out.cull_mode = PipelineCullMode::kFront;
+  } else if (rasterizer.cull_back) {
+    description_out.cull_mode = PipelineCullMode::kBack;
   } else {
-    cull_front = false;
-    cull_back = false;
+    description_out.cull_mode = PipelineCullMode::kNone;
   }
+  description_out.fill_mode_wireframe =
+      rasterizer.front_polygon_type != xenos::PolygonType::kTriangles ||
+      rasterizer.back_polygon_type != xenos::PolygonType::kTriangles;
   // With ROV the depth bias is applied in the pixel shader, as MSAA needs per sample depth. With
   // the dynamic depth bias, the command processor sets it and the key keeps zero.
   if (!edram_rov_used && !command_processor_.GetD3D12Provider().IsDynamicDepthBiasSupported()) {
@@ -1530,11 +1513,12 @@ bool PipelineCache::GetCurrentStateDescription(
           const auto back_face =
               regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK_BF);
           // With only one face drawn, its masks go to both.
-          if (cull_front) {
+          if (rasterizer.cull_front) {
             stencil_ref_mask = back_face;
             stencil_ref_mask_back = back_face;
-          } else if (!cull_back && command_processor_.GetD3D12Provider()
-                                       .IsIndependentFrontAndBackStencilRefMaskSupported()) {
+          } else if (!rasterizer.cull_back &&
+                     command_processor_.GetD3D12Provider()
+                         .IsIndependentFrontAndBackStencilRefMaskSupported()) {
             stencil_ref_mask_back = back_face;
           }
         }

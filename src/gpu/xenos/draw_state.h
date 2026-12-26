@@ -201,6 +201,27 @@ REX_GPU_XENOS_API extern const i8 kD3D10StandardSamplePositions2x[2][2];
 /** Direct3D 10.1 standard 4x sample positions in 1/16th of a pixel, also used by Vulkan. */
 REX_GPU_XENOS_API extern const i8 kD3D10StandardSamplePositions4x[4][2];
 
+/** Face culling, front face and polygon mode of a draw, from PA_SU_SC_MODE_CNTL. */
+struct RasterizerState {
+  /** cull_front, cull_back and front_face_clockwise are false for draws that are not polygonal. */
+  bool cull_front;
+  bool cull_back;
+  bool front_face_clockwise;
+  /** kTriangles for a culled face, without dual mode and for draws that are not polygonal. */
+  xenos::PolygonType front_polygon_type;
+  xenos::PolygonType back_polygon_type;
+};
+
+/**
+ * Returns the rasterizer state of a draw.
+ *
+ * @param regs Registers of the draw.
+ * @param primitive_polygonal IsPrimitivePolygonal of the draw.
+ * @return The state.
+ */
+REX_GPU_XENOS_API RasterizerState GetRasterizerState(const xenos::RegisterFile& regs,
+                                                     bool primitive_polygonal);
+
 REX_GPU_XENOS_API xenos::reg::RB_DEPTHCONTROL GetNormalizedDepthControl(
     const xenos::RegisterFile& regs);
 

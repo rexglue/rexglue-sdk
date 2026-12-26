@@ -1657,3 +1657,78 @@ REX_TEST_CASE("A depth resolve clear splits the depth and the stencil", "[gpu][d
   CHECK(float24.depth == rex::xenos::Float20e4To32(0xE00000) * 0.5f);
   CHECK(float24.stencil == 0x5A);
 }
+
+namespace {
+
+using rex::gpu::draw_state::GetRasterizerState;
+using rex::gpu::draw_state::RasterizerState;
+using rex::xenos::PolygonModeEnable;
+using rex::xenos::PolygonType;
+
+std::unique_ptr<RegisterFile> MakeModeControl(const reg::PA_SU_SC_MODE_CNTL& mode_control) {
+  auto regs = std::make_unique<RegisterFile>();
+  Write(*regs, mode_control);
+  return regs;
+}
+
+}  // namespace
+
+REX_TEST_CASE("The rasterizer state of a polygonal draw takes the culling and front face",
+              "[gpu][draw_state]") {
+  for (rex::u32 flags = 0; flags < 8; ++flags) {
+    CAPTURE(flags);
+    reg::PA_SU_SC_MODE_CNTL mode_control{};
+    mode_control.cull_front = flags & 1;
+    mode_control.cull_back = (flags >> 1) & 1;
+    mode_control.face = (flags >> 2) & 1;
+    const RasterizerState state = GetRasterizerState(*MakeModeControl(mode_control), true);
+    CHECK(state.cull_front == ((flags & 1) != 0));
+    CHECK(state.cull_back == ((flags & 2) != 0));
+    CHECK(state.front_face_clockwise == ((flags & 4) != 0));
+    CHECK(state.front_polygon_type == PolygonType::kTriangles);
+    CHECK(state.back_polygon_type == PolygonType::kTriangles);
+  }
+}
+
+REX_TEST_CASE("A draw that is not polygonal has no culling, front face or polygon mode",
+              "[gpu][draw_state]") {
+  reg::PA_SU_SC_MODE_CNTL mode_control{};
+  mode_control.cull_front = 1;
+  mode_control.cull_back = 1;
+  mode_control.face = 1;
+  mode_control.poly_mode = PolygonModeEnable::kDualMode;
+  mode_control.polymode_front_ptype = PolygonType::kLines;
+  mode_control.polymode_back_ptype = PolygonType::kPoints;
+  const RasterizerState state = GetRasterizerState(*MakeModeControl(mode_control), false);
+  CHECK_FALSE(state.cull_front);
+  CHECK_FALSE(state.cull_back);
+  CHECK_FALSE(state.front_face_clockwise);
+  CHECK(state.front_polygon_type == PolygonType::kTriangles);
+  CHECK(state.back_polygon_type == PolygonType::kTriangles);
+}
+
+REX_TEST_CASE("The polygon types apply to the drawn faces in dual mode alone",
+              "[gpu][draw_state]") {
+  reg::PA_SU_SC_MODE_CNTL mode_control{};
+  mode_control.polymode_front_ptype = PolygonType::kLines;
+  mode_control.polymode_back_ptype = PolygonType::kPoints;
+  const RasterizerState disabled = GetRasterizerState(*MakeModeControl(mode_control), true);
+  CHECK(disabled.front_polygon_type == PolygonType::kTriangles);
+  CHECK(disabled.back_polygon_type == PolygonType::kTriangles);
+
+  mode_control.poly_mode = PolygonModeEnable::kDualMode;
+  const RasterizerState dual = GetRasterizerState(*MakeModeControl(mode_control), true);
+  CHECK(dual.front_polygon_type == PolygonType::kLines);
+  CHECK(dual.back_polygon_type == PolygonType::kPoints);
+
+  mode_control.cull_front = 1;
+  const RasterizerState culled = GetRasterizerState(*MakeModeControl(mode_control), true);
+  CHECK(culled.front_polygon_type == PolygonType::kTriangles);
+  CHECK(culled.back_polygon_type == PolygonType::kPoints);
+
+  // A reserved type is returned unchanged.
+  mode_control.cull_front = 0;
+  mode_control.polymode_front_ptype = static_cast<PolygonType>(5);
+  CHECK(GetRasterizerState(*MakeModeControl(mode_control), true).front_polygon_type ==
+        static_cast<PolygonType>(5));
+}

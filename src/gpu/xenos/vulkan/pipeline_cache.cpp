@@ -1160,7 +1160,6 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
       command_processor_.GetVulkanDevice()->GetProperties();
 
   const xenos::RegisterFile& regs = register_file_;
-  auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
 
   description_out.vertex_shader_hash = vertex_shader->GetShader().GetUcodeDataHash();
   description_out.vertex_shader_modification = vertex_shader->GetModification();
@@ -1254,52 +1253,24 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
   description_out.depth_clamp_enable =
       device_properties.depthClamp && !draw_state::IsClippedByPlanes(regs);
 
-  // Tessellated triangles and quads are polygonal even when the major mode is not explicit,
-  // isolines are lines.
-  bool primitive_polygonal = tessellated
-                                 ? !IsLineDomainHostVertexShaderType(host_vertex_shader_type)
-                                 : draw_state::IsPrimitivePolygonal(regs);
+  bool primitive_polygonal = draw_state::IsPrimitivePolygonal(regs);
   bool rasterization_enabled = draw_state::IsRasterizationDone(
       regs, primitive_polygonal, pixel_shader && pixel_shader->GetShader().GetMemExportEMWritten());
   if (!rasterization_enabled) {
     description_out.rasterizer_discard = 1;
     return true;
   }
-  if (primitive_polygonal) {
-    // A polygon mode serves both faces, the lowest type (points lowest, triangles highest) wins.
-    bool cull_front = pa_su_sc_mode_cntl.cull_front;
-    bool cull_back = pa_su_sc_mode_cntl.cull_back;
-    description_out.cull_front = cull_front;
-    description_out.cull_back = cull_back;
-    if (device_properties.fillModeNonSolid) {
-      xenos::PolygonType polygon_type = xenos::PolygonType::kTriangles;
-      if (!cull_front) {
-        polygon_type = std::min(polygon_type, pa_su_sc_mode_cntl.polymode_front_ptype);
-      }
-      if (!cull_back) {
-        polygon_type = std::min(polygon_type, pa_su_sc_mode_cntl.polymode_back_ptype);
-      }
-      if (pa_su_sc_mode_cntl.poly_mode != xenos::PolygonModeEnable::kDualMode) {
-        polygon_type = xenos::PolygonType::kTriangles;
-      }
-      switch (polygon_type) {
-        case xenos::PolygonType::kPoints:
-        case xenos::PolygonType::kLines:
-          description_out.polygon_mode = PipelinePolygonMode::kLine;
-          break;
-        case xenos::PolygonType::kTriangles:
-          description_out.polygon_mode = PipelinePolygonMode::kFill;
-          break;
-        default:
-          REX_UNHANDLED_CASE(polygon_type);
-          return false;
-      }
-    } else {
-      description_out.polygon_mode = PipelinePolygonMode::kFill;
-    }
-    description_out.front_face_clockwise = pa_su_sc_mode_cntl.face != 0;
-  } else {
-    description_out.polygon_mode = PipelinePolygonMode::kFill;
+  const draw_state::RasterizerState rasterizer =
+      draw_state::GetRasterizerState(regs, primitive_polygonal);
+  description_out.cull_front = rasterizer.cull_front;
+  description_out.cull_back = rasterizer.cull_back;
+  description_out.front_face_clockwise = rasterizer.front_face_clockwise;
+  // A polygon mode serves both faces, the lowest type (points lowest, triangles highest) wins.
+  description_out.polygon_mode = PipelinePolygonMode::kFill;
+  if (device_properties.fillModeNonSolid &&
+      std::min({xenos::PolygonType::kTriangles, rasterizer.front_polygon_type,
+                rasterizer.back_polygon_type}) != xenos::PolygonType::kTriangles) {
+    description_out.polygon_mode = PipelinePolygonMode::kLine;
   }
   if (tessellated && command_processor_.GetVulkanSettings().tessellation_wireframe.Get() &&
       device_properties.fillModeNonSolid) {
