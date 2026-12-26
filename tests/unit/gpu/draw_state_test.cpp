@@ -1571,3 +1571,89 @@ REX_TEST_CASE("Float constants are packed, and a whole file is followed by the f
     }
   }
 }
+
+namespace {
+
+using rex::gpu::draw_state::ClearComponentType;
+using rex::xenos::ColorRenderTargetFormat;
+
+/** The float bits of the four components of a color clear value. */
+std::array<rex::u32, 4> FloatBits(rex::f32 r, rex::f32 g, rex::f32 b, rex::f32 a) {
+  return {std::bit_cast<rex::u32>(r), std::bit_cast<rex::u32>(g), std::bit_cast<rex::u32>(b),
+          std::bit_cast<rex::u32>(a)};
+}
+
+}  // namespace
+
+REX_TEST_CASE("A color resolve clear decodes the 8 and 10 bit formats", "[gpu][draw_state]") {
+  using rex::gpu::draw_state::GetResolveColorClearValue;
+  // Every clear component type gives the same value.
+  for (ClearComponentType type :
+       {ClearComponentType::kUint, ClearComponentType::kFloat, ClearComponentType::kSnorm}) {
+    const auto unorm8 =
+        GetResolveColorClearValue(ColorRenderTargetFormat::k_8_8_8_8, 0xFF804000, type);
+    CHECK_FALSE(unorm8.is_uint);
+    CHECK(unorm8.bits == FloatBits(0.0f, 0x40 * (1.0f / 0xFF), 0x80 * (1.0f / 0xFF), 1.0f));
+    const auto gamma =
+        GetResolveColorClearValue(ColorRenderTargetFormat::k_8_8_8_8_GAMMA, 0x80604020, type);
+    CHECK_FALSE(gamma.is_uint);
+    CHECK(gamma.bits == FloatBits(rex::xenos::PWLGammaByteToRoundTripLinear(0x20),
+                                  rex::xenos::PWLGammaByteToRoundTripLinear(0x40),
+                                  rex::xenos::PWLGammaByteToRoundTripLinear(0x60),
+                                  0x80 * (1.0f / 0xFF)));
+    const rex::u32 packed = 0x1 | (0x200 << 10) | (0x3FF << 20) | (rex::u32{0x2} << 30);
+    CHECK(GetResolveColorClearValue(ColorRenderTargetFormat::k_2_10_10_10, packed, type).bits ==
+          FloatBits(1.0f / 0x3FF, 0x200 * (1.0f / 0x3FF), 1.0f, 2 * (1.0f / 0x3)));
+    CHECK(
+        GetResolveColorClearValue(ColorRenderTargetFormat::k_2_10_10_10_FLOAT, packed, type).bits ==
+        FloatBits(rex::xenos::Float7e3To32(0x1), rex::xenos::Float7e3To32(0x200),
+                  rex::xenos::Float7e3To32(0x3FF), 2 * (1.0f / 0x3)));
+  }
+}
+
+REX_TEST_CASE("A color resolve clear gives 16 bit components in the type of the host target",
+              "[gpu][draw_state]") {
+  using rex::gpu::draw_state::GetResolveColorClearValue;
+  constexpr rex::u64 kClear = 0x7FFF'3C00'0000'8000;
+  const auto uint_value = GetResolveColorClearValue(ColorRenderTargetFormat::k_16_16_16_16, kClear,
+                                                    ClearComponentType::kUint);
+  CHECK(uint_value.is_uint);
+  CHECK(uint_value.bits == std::array<rex::u32, 4>{0x8000, 0, 0x3C00, 0x7FFF});
+  const auto float_value = GetResolveColorClearValue(ColorRenderTargetFormat::k_16_16_16_16_FLOAT,
+                                                     kClear, ClearComponentType::kFloat);
+  CHECK_FALSE(float_value.is_uint);
+  CHECK(float_value.bits ==
+        FloatBits(rex::xenos::HalfToFloat(0x8000), 0.0f, 1.0f, rex::xenos::HalfToFloat(0x7FFF)));
+  const auto snorm_value = GetResolveColorClearValue(ColorRenderTargetFormat::k_16_16_16_16, kClear,
+                                                     ClearComponentType::kSnorm);
+  CHECK(snorm_value.bits == FloatBits(-1.0f, 0.0f, 0x3C00 * (1.0f / 32767.0f), 1.0f));
+  CHECK(
+      GetResolveColorClearValue(ColorRenderTargetFormat::k_16_16, kClear, ClearComponentType::kUint)
+          .bits == std::array<rex::u32, 4>{0x8000, 0, 0, 0});
+}
+
+REX_TEST_CASE("A color resolve clear keeps the bits of 32 bit components", "[gpu][draw_state]") {
+  using rex::gpu::draw_state::GetResolveColorClearValue;
+  // A NaN with a payload and a denormal.
+  constexpr rex::u64 kClear = 0x0000'0001'7FC0'1234;
+  for (ClearComponentType type : {ClearComponentType::kUint, ClearComponentType::kSnorm}) {
+    const auto one = GetResolveColorClearValue(ColorRenderTargetFormat::k_32_FLOAT, kClear, type);
+    CHECK(one.is_uint == (type == ClearComponentType::kUint));
+    CHECK(one.bits == std::array<rex::u32, 4>{0x7FC01234, 0, 0, 0});
+    const auto two =
+        GetResolveColorClearValue(ColorRenderTargetFormat::k_32_32_FLOAT, kClear, type);
+    CHECK(two.is_uint == (type == ClearComponentType::kUint));
+    CHECK(two.bits == std::array<rex::u32, 4>{0x7FC01234, 1, 0, 0});
+  }
+}
+
+REX_TEST_CASE("A depth resolve clear splits the depth and the stencil", "[gpu][draw_state]") {
+  using rex::gpu::draw_state::GetResolveDepthClearValue;
+  using rex::xenos::DepthRenderTargetFormat;
+  const auto unorm = GetResolveDepthClearValue(DepthRenderTargetFormat::kD24S8, 0x800000A5);
+  CHECK(unorm.depth == rex::xenos::UNorm24To32(0x800000));
+  CHECK(unorm.stencil == 0xA5);
+  const auto float24 = GetResolveDepthClearValue(DepthRenderTargetFormat::kD24FS8, 0xE000005A);
+  CHECK(float24.depth == rex::xenos::Float20e4To32(0xE00000) * 0.5f);
+  CHECK(float24.stencil == 0x5A);
+}

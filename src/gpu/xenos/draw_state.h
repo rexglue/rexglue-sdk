@@ -1214,6 +1214,42 @@ struct REX_GPU_XENOS_API ResolveRequest {
   }
 };
 
+/** How a host color target takes the 16 and 32 bit components of a guest clear value. */
+enum class ClearComponentType : u8 { kUint, kFloat, kSnorm };
+
+struct ResolveColorClearValue {
+  /** float32 bits, or the integers when is_uint. */
+  std::array<u32, 4> bits;
+  bool is_uint;
+};
+
+/**
+ * Returns the clear value of a color resolve in the components of a host color target.
+ *
+ * @param format Format of the guest render target.
+ * @param clear_value Packed value from ResolveRequest::GetColorClearValue.
+ * @param type Ignored for 8, 10 and 7e3 formats. A 32 bit format with another type than kUint
+ *     keeps the guest bits.
+ * @return The components, zero for the ones the format lacks.
+ */
+REX_GPU_XENOS_API ResolveColorClearValue GetResolveColorClearValue(
+    xenos::ColorRenderTargetFormat format, u64 clear_value, ClearComponentType type);
+
+struct ResolveDepthClearValue {
+  /** Host depth, with 20e4 remapped from [0, 2) to [0, 1). */
+  f32 depth;
+  u32 stencil;
+};
+
+/**
+ * Returns the clear value of a depth resolve.
+ *
+ * @param format Format of the guest depth buffer.
+ * @param clear_value Guest depth clear value, with the stencil in its low 8 bits.
+ */
+REX_GPU_XENOS_API ResolveDepthClearValue
+GetResolveDepthClearValue(xenos::DepthRenderTargetFormat format, u64 clear_value);
+
 /**
  * Returns the resolve info from the registers. An invalid resolve leaves info_out empty. It returns
  * false when an error made the info invalid.
