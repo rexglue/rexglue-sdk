@@ -337,11 +337,11 @@ Result<void> InitProject(const InitOptions& opts, const CLIContext& ctx) {
   if (opts.scan_dlls) {
     header_rows.push_back({"DLL modules", std::to_string(modules_json.size())});
   }
-  if (!sdk.prefix.empty() && !IsPackageRegistered(sdk.prefix)) {
+  if (!sdk.prefix.empty() && !IsPackageDiscoverable(sdk.prefix)) {
     const std::string folder = sdk.prefix.generic_string();
     header_rows.push_back(
         {"SDK",
-         std::format("{} is not in the CMake user package registry. Set the CMAKE_PREFIX_PATH "
+         std::format("To help CMake find the SDK at {}, set the CMAKE_PREFIX_PATH "
                      "environment variable to it, or pass -DCMAKE_PREFIX_PATH={} at configure.",
                      folder, folder)});
   }
