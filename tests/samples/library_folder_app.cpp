@@ -13,6 +13,7 @@
 #include <system_error>
 
 #include <rex/app/app.h>
+#include <rex/platform/dynlib.h>
 #include <rex/platform/file.h>
 
 class LibraryFolderTool : public rex::app::App {
@@ -31,6 +32,13 @@ int LibraryFolderMain(LibraryFolderTool& tool, const rex::CLIArgList& args) {
     std::fprintf(stderr, "The libraries came from %s, not from %s\n", actual.string().c_str(),
                  expected.string().c_str());
     return 1;
+  }
+  for (const char* file : {SDL3_DRIVER_FILE, SAMPLE_MODULE_FILE}) {
+    rex::platform::DynamicLibrary library;
+    if (!library.Load(expected / file)) {
+      std::fprintf(stderr, "%s did not load: %s\n", file, library.GetLastError().c_str());
+      return 1;
+    }
   }
   if (tool.Init(args)) {
     tool.Run();

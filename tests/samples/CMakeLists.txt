@@ -28,7 +28,7 @@ set_target_properties(
   rex-sample-title-main PROPERTIES RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:rexkernel>
 )
 
-# Runs from a folder of its own with every library in the lib folder there
+# Runs from a folder of its own, with every library and a project module in the lib folder there
 if (NOT ANDROID)
   add_executable(rex-sample-library-folder library_folder_app.cpp)
   target_link_libraries(rex-sample-library-folder PRIVATE rexapp)
@@ -37,5 +37,10 @@ if (NOT ANDROID)
                                          "${CMAKE_CURRENT_BINARY_DIR}/library_folder/$<CONFIG>"
   )
   rexglue_configure_target(rex-sample-library-folder LIBRARY_FOLDER lib)
+  rexglue_add_module(rex-sample-module sample_module.cpp)
+  target_compile_definitions(
+    rex-sample-library-folder PRIVATE SDL3_DRIVER_FILE="$<TARGET_FILE_NAME:rexhid-sdl3>"
+                                      SAMPLE_MODULE_FILE="$<TARGET_FILE_NAME:rex-sample-module>"
+  )
   add_test(NAME library_folder_runs COMMAND rex-sample-library-folder)
 endif ()
