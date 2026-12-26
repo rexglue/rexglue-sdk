@@ -297,40 +297,26 @@ f32 ShaderInterpreter::ReduceFloatPrecision(f32 value, u32 mantissa_bits) {
                                                                        : truncated_bits);
 }
 
-f32 ShaderInterpreter::AluAdd(f32 a, f32 b) const {
-  if (shader_type_ != xenos::ShaderType::kVertex) {
-    return a + b;
-  }
+f32 ShaderInterpreter::AluAdd(f32 a, f32 b) {
   return std::bit_cast<f32>(alu::AddBits(std::bit_cast<u32>(a), std::bit_cast<u32>(b)));
 }
 
-f32 ShaderInterpreter::AluSubtract(f32 a, f32 b) const {
-  if (shader_type_ != xenos::ShaderType::kVertex) {
-    return a - b;
-  }
+f32 ShaderInterpreter::AluSubtract(f32 a, f32 b) {
   // Flips the sign of a NaN too, as the console does.
   return AluAdd(a, std::bit_cast<f32>(std::bit_cast<u32>(b) ^ UINT32_C(0x80000000)));
 }
 
-f32 ShaderInterpreter::AluMultiply(f32 a, f32 b) const {
-  if (shader_type_ != xenos::ShaderType::kVertex) {
-    // Direct3D 9 gives +0 for 0 or denormal * anything.
-    return a != 0.0f && b != 0.0f ? a * b : 0.0f;
-  }
+f32 ShaderInterpreter::AluMultiply(f32 a, f32 b) {
   return std::bit_cast<f32>(alu::MultiplyBits(std::bit_cast<u32>(a), std::bit_cast<u32>(b)));
 }
 
-f32 ShaderInterpreter::AluMultiplyAdd(f32 a, f32 b, f32 c) const {
-  if (shader_type_ != xenos::ShaderType::kVertex) {
-    // +0 + -0 is +0, so always add.
-    return AluMultiply(a, b) + c;
-  }
+f32 ShaderInterpreter::AluMultiplyAdd(f32 a, f32 b, f32 c) {
   return std::bit_cast<f32>(
       alu::MultiplyAddBits(std::bit_cast<u32>(a), std::bit_cast<u32>(b), std::bit_cast<u32>(c)));
 }
 
-f32 ShaderInterpreter::AluDot(std::span<const f32> a, std::span<const f32> b, f32 addend) const {
-  REX_ASSERT(shader_type_ == xenos::ShaderType::kVertex && a.size() == b.size() && a.size() <= 4);
+f32 ShaderInterpreter::AluDot(std::span<const f32> a, std::span<const f32> b, f32 addend) {
+  REX_ASSERT(a.size() == b.size() && a.size() <= 4);
   std::array<u32, 4> a_bits{}, b_bits{};
   for (size_t i = 0; i < a.size(); ++i) {
     a_bits[i] = std::bit_cast<u32>(a[i]);
@@ -350,8 +336,8 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
   u32 vector_result_write_mask = instr.GetVectorOpResultWriteMask();
   if (vector_result_write_mask || vector_opcode_info.changed_state) {
     f32 vector_operands[3][4];
-    // Operands for selections. Vertex shaders return the bits of the source, as the console does,
-    // and compare the flushed operands.
+    // Operands for selections. A selection returns the bits of the source, as the console does,
+    // and compares the flushed operands.
     f32 vector_select_operands[3][4];
     for (u32 i = 0; i < 3; ++i) {
       if (!vector_opcode_info.operand_components_used[i]) {
@@ -384,9 +370,7 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
              vector_src_absolute_mask) ^
             vector_src_negate_bit);
         vector_operands[i][j] = FlushDenormal(vector_src_component);
-        vector_select_operands[i][j] = shader_type_ == xenos::ShaderType::kVertex
-                                           ? vector_src_component
-                                           : vector_operands[i][j];
+        vector_select_operands[i][j] = vector_src_component;
       }
     }
 
@@ -480,53 +464,18 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
         }
       } break;
       case xenos::ucode::AluVectorOpcode::kDp4: {
-        if (shader_type_ == xenos::ShaderType::kVertex) {
-          vector_result[0] = AluDot(vector_operands[0], vector_operands[1], 0.0f);
-          replicate_vector_result_x = true;
-          break;
-        }
-        vector_result[0] = 0.0f;
-        for (u32 i = 0; i < 4; ++i) {
-          // Direct3D 9 gives +0 for 0 or denormal * anything, and +0 + -0 is +0, so always add.
-          vector_result[0] += (vector_operands[0][i] != 0.0f && vector_operands[1][i] != 0.0f)
-                                  ? vector_operands[0][i] * vector_operands[1][i]
-                                  : 0.0f;
-        }
+        vector_result[0] = AluDot(vector_operands[0], vector_operands[1], 0.0f);
         replicate_vector_result_x = true;
       } break;
       case xenos::ucode::AluVectorOpcode::kDp3: {
-        if (shader_type_ == xenos::ShaderType::kVertex) {
-          vector_result[0] = AluDot(std::span<const f32>(vector_operands[0]).first(3),
-                                    std::span<const f32>(vector_operands[1]).first(3), 0.0f);
-          replicate_vector_result_x = true;
-          break;
-        }
-        vector_result[0] = 0.0f;
-        for (u32 i = 0; i < 3; ++i) {
-          // Direct3D 9 gives +0 for 0 or denormal * anything, and +0 + -0 is +0, so always add.
-          vector_result[0] += (vector_operands[0][i] != 0.0f && vector_operands[1][i] != 0.0f)
-                                  ? vector_operands[0][i] * vector_operands[1][i]
-                                  : 0.0f;
-        }
+        vector_result[0] = AluDot(std::span<const f32>(vector_operands[0]).first(3),
+                                  std::span<const f32>(vector_operands[1]).first(3), 0.0f);
         replicate_vector_result_x = true;
       } break;
       case xenos::ucode::AluVectorOpcode::kDp2Add: {
-        if (shader_type_ == xenos::ShaderType::kVertex) {
-          vector_result[0] =
-              AluDot(std::span<const f32>(vector_operands[0]).first(2),
-                     std::span<const f32>(vector_operands[1]).first(2), vector_operands[2][0]);
-          replicate_vector_result_x = true;
-          break;
-        }
-        // Add even for zero operands because +0 + -0 must be +0.
-        vector_result[0] = 0.0f;
-        for (u32 i = 0; i < 2; ++i) {
-          // Direct3D 9 gives +0 for 0 or denormal * anything.
-          vector_result[0] += (vector_operands[0][i] != 0.0f && vector_operands[1][i] != 0.0f)
-                                  ? vector_operands[0][i] * vector_operands[1][i]
-                                  : 0.0f;
-        }
-        vector_result[0] += vector_operands[2][0];
+        vector_result[0] =
+            AluDot(std::span<const f32>(vector_operands[0]).first(2),
+                   std::span<const f32>(vector_operands[1]).first(2), vector_operands[2][0]);
         replicate_vector_result_x = true;
       } break;
       case xenos::ucode::AluVectorOpcode::kCube: {
@@ -722,8 +671,7 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
           std::bit_cast<f32>((std::bit_cast<u32>(scalar_operands[i]) & scalar_src_absolute_mask) ^
                              scalar_src_negate_bit);
       scalar_operands[i] = FlushDenormal(scalar_operand);
-      scalar_select_operands[i] =
-          shader_type_ == xenos::ShaderType::kVertex ? scalar_operand : scalar_operands[i];
+      scalar_select_operands[i] = scalar_operand;
     }
   }
   const bool vector_predicate = state_.predicate;

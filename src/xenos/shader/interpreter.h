@@ -142,17 +142,13 @@ class ShaderInterpreter {
   const std::array<f32, 4> GetFloatConstant(u32 address, bool is_relative,
                                             bool relative_address_is_a0) const;
 
-  /**
-   * Guest ALU sums and products. In vertex shaders they are cut toward zero as the console does
-   * (see alu_precision.h), and in pixel shaders they are the host's with +0 for 0 or a denormal
-   * times anything.
-   */
-  f32 AluAdd(f32 a, f32 b) const;
-  f32 AluSubtract(f32 a, f32 b) const;
-  f32 AluMultiply(f32 a, f32 b) const;
-  f32 AluMultiplyAdd(f32 a, f32 b, f32 c) const;
-  /** Only in vertex shaders, see alu::DotBits. */
-  f32 AluDot(std::span<const f32> a, std::span<const f32> b, f32 addend) const;
+  /** Guest ALU sums and products, cut toward zero as the console does (see alu_precision.h). */
+  static f32 AluAdd(f32 a, f32 b);
+  static f32 AluSubtract(f32 a, f32 b);
+  static f32 AluMultiply(f32 a, f32 b);
+  static f32 AluMultiplyAdd(f32 a, f32 b, f32 c);
+  /** See alu::DotBits. */
+  static f32 AluDot(std::span<const f32> a, std::span<const f32> b, f32 addend);
 
   void ExecuteALUInstruction(xenos::ucode::AluInstruction instr);
   void StoreFetchResult(u32 dest, bool is_dest_relative, u32 swizzle, const f32* value);
