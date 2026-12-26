@@ -86,7 +86,7 @@ spv::Id SPIRVShaderTranslator::ZeroIfAnyOperandIsZero(spv::Id value, spv::Id ope
 }
 
 spv::Id SPIRVShaderTranslator::ALUAdd(spv::Id a, spv::Id b) {
-  if (!UsesExactVertexMath()) {
+  if (!UsesExactMath()) {
     return builder_->CreateNoContractionBinOp(spv::Op::OpFAdd, builder_->getTypeId(a), a, b);
   }
   ALUCodeEmitter emitter(*this, static_cast<u32>(builder_->getNumComponents(a)));
@@ -94,7 +94,7 @@ spv::Id SPIRVShaderTranslator::ALUAdd(spv::Id a, spv::Id b) {
 }
 
 spv::Id SPIRVShaderTranslator::ALUSubtract(spv::Id a, spv::Id b) {
-  if (!UsesExactVertexMath()) {
+  if (!UsesExactMath()) {
     return builder_->CreateNoContractionBinOp(spv::Op::OpFSub, builder_->getTypeId(a), a, b);
   }
   // Flips the sign of a NaN too, as the console does.
@@ -104,7 +104,7 @@ spv::Id SPIRVShaderTranslator::ALUSubtract(spv::Id a, spv::Id b) {
 }
 
 spv::Id SPIRVShaderTranslator::ALUMultiply(spv::Id a, spv::Id b) {
-  if (!UsesExactVertexMath()) {
+  if (!UsesExactMath()) {
     return builder_->CreateNoContractionBinOp(spv::Op::OpFMul, builder_->getTypeId(a), a, b);
   }
   ALUCodeEmitter emitter(*this, static_cast<u32>(builder_->getNumComponents(a)));
@@ -112,14 +112,14 @@ spv::Id SPIRVShaderTranslator::ALUMultiply(spv::Id a, spv::Id b) {
 }
 
 spv::Id SPIRVShaderTranslator::ALUMultiplyAdd(spv::Id a, spv::Id b, spv::Id c) {
-  REX_ASSERT(UsesExactVertexMath());
+  REX_ASSERT(UsesExactMath());
   ALUCodeEmitter emitter(*this, static_cast<u32>(builder_->getNumComponents(a)));
   return emitter.FromBits(
       alu::SumCodeEmitter(emitter).MultiplyAdd(emitter.Bits(a), emitter.Bits(b), emitter.Bits(c)));
 }
 
 spv::Id SPIRVShaderTranslator::ALUFlushCompareOperand(spv::Id value) {
-  if (!UsesExactVertexMath() || builder_->isConstant(value)) {
+  if (!UsesExactMath() || builder_->isConstant(value)) {
     return value;
   }
   ALUCodeEmitter emitter(*this, static_cast<u32>(builder_->getNumComponents(value)));
@@ -303,7 +303,7 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
         multiplicands[i] = GetOperandComponents(operand_storage[i], instr.vector_operands[i],
                                                 used_result_components);
       }
-      if (UsesExactVertexMath() && instr.vector_opcode == xenos::ucode::AluVectorOpcode::kMad) {
+      if (UsesExactMath() && instr.vector_opcode == xenos::ucode::AluVectorOpcode::kMad) {
         return ALUMultiplyAdd(multiplicands[0], multiplicands[1],
                               GetOperandComponents(operand_storage[2], instr.vector_operands[2],
                                                    used_result_components));
@@ -536,7 +536,7 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
         operands[i] =
             GetOperandComponents(operand_storage[i], instr.vector_operands[i], component_mask);
       }
-      if (UsesExactVertexMath()) {
+      if (UsesExactMath()) {
         ALUCodeEmitter emitter(*this);
         std::array<spv::Id, 4> operand_bits[2];
         for (u32 i = 0; i < 2; ++i) {

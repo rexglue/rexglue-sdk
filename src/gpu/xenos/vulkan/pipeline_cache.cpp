@@ -73,6 +73,7 @@ VulkanPipelineCache::VulkanPipelineCache(VulkanCommandProcessor& command_process
       scaled_texture_offsets_(
           command_processor.GetXenosSettings().draw_resolution_scaled_texture_offsets.Get()),
       vertex_math_(ParseMathAccuracy(command_processor.GetXenosSettings().vertex_math.Get())),
+      pixel_math_(ParseMathAccuracy(command_processor.GetXenosSettings().pixel_math.Get())),
       texture_fetch_(ParseMathAccuracy(command_processor.GetXenosSettings().texture_fetch.Get())) {}
 
 void VulkanPipelineCache::AnalyzeShaderUCode(Shader& shader) {
@@ -98,6 +99,7 @@ std::unique_ptr<SPIRVShaderTranslator> VulkanPipelineCache::CreateShaderTranslat
       render_target_cache_.GetDrawResolutionScaleY());
   translator->SetScaledTextureOffsets(scaled_texture_offsets_);
   translator->SetVertexMath(vertex_math_);
+  translator->SetPixelMath(pixel_math_);
   translator->SetTextureFetch(texture_fetch_);
   return translator;
 }
@@ -222,7 +224,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
   const u32 pipeline_storage_magic_api = edram_fragment_shader_interlock ? 1u : 0u;
   const u32 pipeline_storage_version = pipeline_storage::CombineVersions(
       PipelineDescription::kVersion, SPIRVShaderTranslator::Modification::kVersion, vertex_math_,
-      texture_fetch_);
+      pixel_math_, texture_fetch_);
   struct {
     u32 magic;
     u32 magic_api;

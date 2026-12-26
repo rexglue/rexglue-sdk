@@ -726,6 +726,10 @@ inline std::vector<Float4> RunDXBCPixels(WARPDevice& device, std::span<const rex
                           modification.pixel.interpolator_mask = 0;
                           modification.pixel.param_gen_enable = false;
                         });
+  // The emitted HLSL that these results are compared with is fast.
+  rex::gpu::DXBCOptions options = ConsoleDXBCOptions();
+  options.pixel_math = rex::gpu::MathAccuracy::kFast;
+  prepared.Translator().SetOptions(options);
   REQUIRE(prepared.Translate());
   REQUIRE(prepared.IsValid());
   // The translated shader reads a buffer that holds only the constants of its register map.
