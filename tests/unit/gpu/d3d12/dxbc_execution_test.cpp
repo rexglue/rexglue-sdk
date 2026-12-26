@@ -35,6 +35,7 @@
 
 #include "gpu/console_records.h"
 #include "gpu/cpu_code_emitter.h"
+#include "gpu/cube_records.h"
 #include "gpu/d3d12_warp_draw.h"
 #include "gpu/dxbc_translate_fixture.h"
 #include "gpu/fake_title_context.h"
@@ -977,33 +978,34 @@ REX_TEST_CASE("DXBC cube map fetches don't blend across the edges of their faces
 REX_TEST_CASE("DXBC cube map fetches ignore the z offset as the console does (T-CUBEOFFSETZ)",
               "[gpu]") {
   REQUIRE_WARP(device);
-  const rex::test::ConsoleRecords records = rex::test::ReadConsoleRecords("T-CUBEOFFSETZ.txt");
-  REQUIRE(records.columns == "offset_z,s,t,face,x,y,z,w");
-  constexpr u32 kSize = 8;
-  constexpr u32 kCodeStep = 256 / kSize;
+  const std::vector<rex::test::CubeZOffsetRecord> records = rex::test::ReadCubeZOffsetRecords();
+  constexpr u32 kSize = rex::test::kCubeZOffsetSize;
   WARPTexture texture;
   texture.width = kSize;
   texture.height = kSize;
-  texture.depth_or_array_size = 6;
+  texture.depth_or_array_size = rex::test::kCubeFaceCount;
   texture.slice_texel = [](u32, u32 x, u32 y, u32 face) {
-    return Float4{static_cast<f32>(40 * face + 20) / 255.0f,
-                  static_cast<f32>(kCodeStep * x + 16) / 255.0f,
-                  static_cast<f32>(kCodeStep * y + 16) / 255.0f, 1.0f};
+    const u32 word = rex::test::GetCubeEdgeTexel(face, x, y, kSize, rex::test::kCubeZOffsetValue);
+    Float4 texel;
+    for (u32 i = 0; i < 4; ++i) {
+      texel[i] = static_cast<f32>((word >> (8 * i)) & 0xFF) / 255.0f;
+    }
+    return texel;
   };
   // The records that one shader fetches, by the offset.
   std::map<i32, std::vector<size_t>> groups;
-  for (size_t i = 0; i < records.count; ++i) {
-    groups[static_cast<i32>(records.GetRecord(i)[0])].push_back(i);
+  for (size_t i = 0; i < records.size(); ++i) {
+    groups[static_cast<i32>(records[i].offset_z)].push_back(i);
   }
   for (const auto& [offset_z, indices] : groups) {
     std::vector<WARPDraw> draws;
     for (const size_t index : indices) {
-      const std::span<const u32> record = records.GetRecord(index);
+      const std::array<u32, 3>& coordinate = records[index].coordinate;
       WARPDraw draw;
       draw.fetch = MakeFetch(kSize, kSize);
       draw.fetch.dimension = DataDimension::kCube;
-      draw.constants[0] = {std::bit_cast<f32>(record[1]), std::bit_cast<f32>(record[2]),
-                           std::bit_cast<f32>(record[3]), 0.0f};
+      draw.constants[0] = {std::bit_cast<f32>(coordinate[0]), std::bit_cast<f32>(coordinate[1]),
+                           std::bit_cast<f32>(coordinate[2]), 0.0f};
       draws.push_back(draw);
     }
     FetchOptions fetch;
@@ -1015,11 +1017,11 @@ REX_TEST_CASE("DXBC cube map fetches ignore the z offset as the console does (T-
              corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
              draws, 1, 1, &texture);
     for (size_t i = 0; i < draws.size(); ++i) {
-      const std::span<const u32> record = records.GetRecord(indices[i]);
+      const std::array<u32, 4>& expected = records[indices[i]].result;
       CAPTURE(offset_z, indices[i], results[i][0]);
       // A point fetch reads one texel code. The console holds it in fewer bits than a float.
       for (u32 j = 0; j < 4; ++j) {
-        CHECK(std::abs(results[i][0][j] - std::bit_cast<f32>(record[4 + j])) < 1.0f / 4096.0f);
+        CHECK(std::abs(results[i][0][j] - std::bit_cast<f32>(expected[j])) < 1.0f / 4096.0f);
       }
     }
   }
@@ -1391,29 +1393,17 @@ REX_TEST_CASE(
     "DXBC cube map fetches with register gradients read the console's level (T-CUBEREGGRAD)",
     "[gpu]") {
   REQUIRE_WARP(device);
-  const rex::test::ConsoleRecords texels =
-      rex::test::ReadConsoleRecords("T-CUBEREGGRAD.texels.txt");
-  REQUIRE(texels.columns == "word");
-  const rex::test::ConsoleRecords records = rex::test::ReadConsoleRecords("T-CUBEREGGRAD.txt");
-  REQUIRE(records.columns == "op,linear,mip_linear,mode,s,t,face,h_x,h_y,h_z,v_x,v_y,v_z,x,y,z,w");
-  constexpr u32 kSize = 64;
-  // The file holds levels 2 to 6, and no record reads a lower level.
-  constexpr u32 kFirstLevel = 2;
+  const std::vector<std::vector<u32>> levels = rex::test::ReadCubeGradientLevels();
+  const std::vector<rex::test::CubeGradientRecord> records = rex::test::ReadCubeGradientRecords();
+  constexpr u32 kSize = rex::test::kCubeGradientSize;
   WARPTexture texture;
   texture.width = kSize;
   texture.height = kSize;
-  texture.depth_or_array_size = 6;
-  texture.mip_count = 7;
-  texture.slice_texel = [&texels](u32 mip, u32 x, u32 y, u32 face) {
-    if (mip < kFirstLevel) {
-      return Float4{};
-    }
-    size_t offset = 0;
-    for (u32 level = kFirstLevel; level < mip; ++level) {
-      offset += size_t{kSize >> level} * (kSize >> level) * 6;
-    }
+  texture.depth_or_array_size = rex::test::kCubeFaceCount;
+  texture.mip_count = rex::test::kCubeGradientLevelCount;
+  texture.slice_texel = [&levels](u32 mip, u32 x, u32 y, u32 face) {
     const u32 size = kSize >> mip;
-    const u32 word = texels.words[offset + (size_t{face} * size + y) * size + x];
+    const u32 word = levels[mip][(size_t{face} * size + y) * size + x];
     Float4 texel;
     for (u32 i = 0; i < 4; ++i) {
       texel[i] = static_cast<f32>((word >> (8 * i)) & 0xFF) / 255.0f;
@@ -1426,11 +1416,11 @@ REX_TEST_CASE(
   // The records that one shader and sampler fetch, by the filters and the clamp mode. The records
   // of op 1 are getCompTexLOD, which the translator refuses with register gradients.
   std::map<std::array<u32, 3>, std::vector<size_t>> groups;
-  for (size_t i = 0; i < records.count; ++i) {
-    const std::span<const u32> record = records.GetRecord(i);
-    if (record[0] == 0 && std::find(kOtherLevelRecords.begin(), kOtherLevelRecords.end(), i) ==
-                              kOtherLevelRecords.end()) {
-      groups[{record[1], record[2], record[3]}].push_back(i);
+  for (size_t i = 0; i < records.size(); ++i) {
+    const rex::test::CubeGradientRecord& record = records[i];
+    if (!record.is_computed_level && std::find(kOtherLevelRecords.begin(), kOtherLevelRecords.end(),
+                                               i) == kOtherLevelRecords.end()) {
+      groups[{record.is_linear, record.is_mip_linear, record.clamp_mode}].push_back(i);
     }
   }
   for (const auto& [key, indices] : groups) {
@@ -1444,7 +1434,7 @@ REX_TEST_CASE(
     const f32 tolerance = mip_linear ? 3.0f / 32.0f : linear ? 1.0f / 64.0f : 1.0f / 4096.0f;
     std::vector<WARPDraw> draws;
     for (const size_t index : indices) {
-      const std::span<const u32> record = records.GetRecord(index);
+      const rex::test::CubeGradientRecord& record = records[index];
       WARPDraw draw;
       draw.fetch = MakeFetch(kSize, kSize);
       draw.fetch.dimension = DataDimension::kCube;
@@ -1452,9 +1442,9 @@ REX_TEST_CASE(
       draw.fetch.clamp_x = static_cast<ClampMode>(mode);
       draw.fetch.clamp_y = static_cast<ClampMode>(mode);
       for (u32 i = 0; i < 3; ++i) {
-        draw.constants[0][i] = std::bit_cast<f32>(record[4 + i]);
-        draw.constants[1][i] = std::bit_cast<f32>(record[7 + i]);
-        draw.constants[2][i] = std::bit_cast<f32>(record[10 + i]);
+        draw.constants[0][i] = std::bit_cast<f32>(record.coordinate[i]);
+        draw.constants[1][i] = std::bit_cast<f32>(record.horizontal[i]);
+        draw.constants[2][i] = std::bit_cast<f32>(record.vertical[i]);
       }
       draws.push_back(draw);
     }
@@ -1469,11 +1459,11 @@ REX_TEST_CASE(
                                     Fetch(fetch), corpus::Export(kColor0, 1)}),
              draws, 1, 1, &texture);
     for (size_t i = 0; i < draws.size(); ++i) {
-      const std::span<const u32> record = records.GetRecord(indices[i]);
+      const rex::test::CubeGradientRecord& record = records[indices[i]];
       f32 difference = 0.0f;
       for (u32 j = 0; j < 4; ++j) {
         difference =
-            std::max(difference, std::abs(results[i][0][j] - std::bit_cast<f32>(record[13 + j])));
+            std::max(difference, std::abs(results[i][0][j] - std::bit_cast<f32>(record.result[j])));
       }
       CAPTURE(linear, mip_linear, mode, indices[i], difference);
       CHECK(difference < tolerance);
