@@ -27,7 +27,6 @@
 #include <rex/ui/ui_system.h>
 
 #include "app/lifecycle.h"
-#include "base/module_loader.h"
 
 #if REX_PLATFORM_WIN32
 #include <objbase.h>
@@ -171,13 +170,16 @@ void TitleApp::InstallImageSelector() {
       if (!controls) {
         return Err<kernel::IRecompiledImage*>(ErrorCategory::kRuntime, "the app is not running");
       }
-      IModuleLoader* loader = controls->Get<IModuleLoader>();
-      if (!loader) {
+      IModuleManager* modules = controls->Get<IModuleManager>();
+      if (!modules) {
         return Err<kernel::IRecompiledImage*>(ErrorCategory::kRuntime,
-                                              "the app serves no module loader");
+                                              "the app serves no module manager");
       }
-      if (auto added = loader->Add(*selected); !added) {
-        return std::unexpected(added.error());
+      if (auto registered = modules->Register(*selected); !registered) {
+        return std::unexpected(registered.error());
+      }
+      if (auto loaded = modules->Load(selected->GetName()); !loaded) {
+        return std::unexpected(loaded.error());
       }
       state_->added = selected;
     }

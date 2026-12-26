@@ -23,7 +23,6 @@
 #include "base/driver_context.h"
 #include "base/core_settings.h"
 #include "base/module_group.h"
-#include "base/module_loader.h"
 #include "base/process_control.h"
 
 namespace rex {
@@ -45,21 +44,6 @@ struct InitState {
 };
 
 InitState g_state;
-
-class GroupLoader final : public IModuleLoader {
- public:
-  Result<void> Add(IModule& module) override {
-    if (!g_state.live || g_state.stopped || !g_state.group) {
-      return Err(ErrorCategory::kRuntime, "the module group is not running");
-    }
-    if (g_state.unloaded) {
-      return Err(ErrorCategory::kRuntime, "the modules above core are unloaded");
-    }
-    return g_state.group->Add(module);
-  }
-};
-
-GroupLoader g_loader;
 
 void CallModulesStop(bool reload) {
   for (ICoreUnload* unload : g_state.group->GetPrivateFactory().FindAll<ICoreUnload>()) {
@@ -154,7 +138,6 @@ Result<void> StartCore(const Config& config) {
   g_state.context = std::make_unique<AppDriverContext>(REX_SETTINGS(), REX_LOGGER());
   ModuleGroup& group = *g_state.group;
   group.Serve(static_cast<IDriverContext&>(*g_state.context), IDriverContext::kInterface);
-  group.Serve(g_loader, IModuleLoader::kInterface);
   group.Observe([context = g_state.context.get()](IModule& module, bool inited) {
     auto* ui = static_cast<IUIThread*>(
         module.QueryInterface(IUIThread::kInterface.name, IUIThread::kInterface.version));
@@ -202,6 +185,7 @@ Result<void> StartRun(const Config& config, bool first_run) {
     return fail(connected.error());
   }
 
+  detail::SetAPIFactory(&group);
   std::vector<std::string> plugins;
   if (config.select_plugins) {
     auto selected = config.select_plugins(group, group.GetPrivateFactory());
@@ -218,7 +202,6 @@ Result<void> StartRun(const Config& config, bool first_run) {
     }
   }
 
-  detail::SetAPIFactory(&group);
   if (GetPerfSettings().profiler.Get()) {
     platform::Profiler::Startup();
   }

@@ -8,7 +8,9 @@
 #include <mutex>
 #include <shared_mutex>
 #include <span>
+#include <ranges>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -42,15 +44,21 @@ struct Entry {
   std::atomic<bool> inited = false;
   /**
    * True for an entry added to a group that is running, from the add until its Init returns Ok.
-   * Lookups of other modules skip such an entry.
+   * Lookups of other modules skip such an entry, but for those that name it in loaders.
    */
   std::atomic<bool> hidden = false;
+  /** The add numbers of the entries whose start led Load to add this one. */
+  std::vector<u64> loaders;
+  /** True once a listed module that Load started early may use it. A failed Load leaves it. */
+  bool kept = false;
   /** The position of the entry among all entries ever added to the group. */
   u64 add_number = 0;
   /** The position of the last Connect of the entry among all connects of the group. */
   u64 connect_number = 0;
   /** True for a module ConnectCore holds. A failed Connect or Init leaves it connected. */
   bool core = false;
+  /** True from the return of PreInit until Disconnect. */
+  bool preinited = false;
 };
 
 struct Served {
@@ -154,6 +162,80 @@ void FailModuleName(std::string_view text) {
   REX_FATAL("'{}' is not a module name", text);
 }
 
+LoadedModules<IInterface> LoadModules(IModuleManager& modules, InterfaceType type,
+                                      const ModuleName* system, std::string_view names,
+                                      bool first_only) {
+  LoadedModules<IInterface> loaded;
+  std::vector<std::string_view> wanted;
+  for (const auto part : std::views::split(names, ',')) {
+    const std::string_view name = string::Trim(std::string_view(part.begin(), part.end()));
+    if (name.empty() || (system && name == "none") ||
+        std::ranges::find(wanted, name) != wanted.end()) {
+      continue;
+    }
+    if (!ModuleName::IsValid(name)) {
+      loaded.errors.emplace_back(ErrorCategory::kConfig,
+                                 std::format("'{}' is not a module name", name));
+      continue;
+    }
+    wanted.push_back(name);
+  }
+  if (first_only && !loaded.errors.empty()) {
+    wanted.clear();
+  }
+  for (const std::string_view name : wanted) {
+    ModuleName module(name);
+    Result<void> result;
+    const std::string joined =
+        system ? std::format("{}-{}", system->GetText(), name) : std::string();
+    if (system && ModuleName::IsValid(joined)) {
+      const ModuleName first(joined);
+      result = modules.Load(first);
+      if (result) {
+        module = first;
+      } else if (result.error().category == ErrorCategory::kNotFound) {
+        if (Result<void> plain = modules.Load(module);
+            plain || plain.error().category != ErrorCategory::kNotFound) {
+          result = std::move(plain);
+        }
+      }
+    } else {
+      result = modules.Load(module);
+    }
+    if (!result) {
+      loaded.errors.push_back(std::move(result.error()));
+      continue;
+    }
+    IInterface* iface = modules.FindInterface(module, type);
+    if (!iface) {
+      loaded.errors.emplace_back(ErrorCategory::kModule,
+                                 std::format("module '{}' does not serve {} version {}",
+                                             module.GetText(), type.name, type.version));
+      continue;
+    }
+    loaded.interfaces.push_back(iface);
+    if (first_only) {
+      for (const Error& error : loaded.errors) {
+        REXLOG_WARN("{}", error.message);
+      }
+      loaded.errors.clear();
+      break;
+    }
+  }
+  if (first_only && loaded.errors.size() > 1) {
+    Error all = loaded.errors.front();
+    for (size_t i = 1; i < loaded.errors.size(); ++i) {
+      all.message += "; " + loaded.errors[i].message;
+      if (loaded.errors[i].category != all.category) {
+        all.category = ErrorCategory::kModule;
+      }
+    }
+    loaded.errors.front() = std::move(all);
+    loaded.errors.erase(loaded.errors.begin() + 1, loaded.errors.end());
+  }
+  return loaded;
+}
+
 }  // namespace detail
 
 struct ModuleGroup::State {
@@ -173,6 +255,23 @@ struct ModuleGroup::State {
   bool inited = false;
   u64 add_count = 0;
   u64 connect_count = 0;
+
+  /** The group as IModuleManager, which PreInit takes. */
+  IModuleManager* manager = nullptr;
+  /** The thread that may call Register and Load. */
+  std::thread::id thread = std::this_thread::get_id();
+  std::vector<IModule*> registered;
+  bool registry_open = false;
+  /** True from the first PreInit until the modules above the core stop. */
+  bool loads_open = false;
+  /** The number of Connect, Shutdown and Disconnect calls in progress. */
+  u32 busy = 0;
+  /** The number of Load calls in progress. */
+  u32 load_depth = 0;
+  /** The entries the Load calls in progress added, in order. */
+  std::vector<Entry*> loaded;
+  /** The entries whose PreInit or Init is running, outermost first. */
+  std::vector<const Entry*> starting;
 
   /** Hides an entry that joins a running group. Call under the exclusive lock. */
   void HideIfRunning(Entry& entry) const { entry.hidden = connected && inited; }
@@ -194,12 +293,14 @@ struct ModuleGroup::State {
     return nullptr;
   }
 
-  void StopEntry(Entry& entry) const {
+  void StopEntry(Entry& entry) {
+    ++busy;
     if (observer) {
       observer(*entry.module, false);
     }
     entry.module->Shutdown();
     entry.inited = false;
+    --busy;
   }
 
   /** The private types of the host and of every module, rebuilt when either list changes. */
@@ -372,6 +473,11 @@ struct ModuleGroup::State {
     };
   }
 
+  /** True when lookups of the module self skip the entry other. */
+  static bool IsHiddenFrom(const Entry& other, const Entry& self) {
+    return other.hidden && std::ranges::find(self.loaders, other.add_number) == self.loaders.end();
+  }
+
   /**
    * Returns a function that calls visit for each entry a module can see. That is every entry before
    * it, and once the module is open every other connected entry. Stops when visit returns true.
@@ -385,7 +491,7 @@ struct ModuleGroup::State {
           }
           continue;
         }
-        if (other->hidden || (open && !other->connected)) {
+        if (IsHiddenFrom(*other, self) || (open && !other->connected)) {
           continue;
         }
         if (visit(*other)) {
@@ -443,8 +549,11 @@ struct ModuleGroup::State {
       if (!last) {
         return;
       }
+      ++busy;
       last->module->Disconnect();
       last->connected = false;
+      last->preinited = false;
+      --busy;
     }
   }
 
@@ -481,6 +590,7 @@ struct ModuleGroup::State {
   }
 
   void StopAboveCore() {
+    loads_open = false;
     ShutdownAboveCore();
     DisconnectAboveCore();
   }
@@ -596,10 +706,10 @@ struct ModuleGroup::State {
     return message + "\nbuilds: " + BuildsText(builds);
   }
 
-  /** True when a connected module that no lookup skips has the name. */
-  bool IsModuleConnected(std::string_view name) const {
+  /** True when a connected module that the lookups of self do not skip has the name. */
+  bool IsModuleConnected(std::string_view name, const Entry& self) const {
     return std::ranges::any_of(entries, [&](const std::unique_ptr<Entry>& entry) {
-      return entry->connected && !entry->hidden && entry->label == name;
+      return entry->connected && !IsHiddenFrom(*entry, self) && entry->label == name;
     });
   }
 
@@ -612,7 +722,7 @@ struct ModuleGroup::State {
    *         starts after itself or a name no connected module has.
    */
   Result<void> CheckAfterConnected(const Entry& entry, std::string_view name) const {
-    if (IsModuleConnected(name)) {
+    if (IsModuleConnected(name, entry)) {
       return Ok();
     }
     if (name == entry.label) {
@@ -648,7 +758,10 @@ struct ModuleGroup::State {
                  WithBuilds(std::format("module '{}' requires {} version {}, {}", entry.label,
                                         required.name, required.version, reason)));
     }
-    if (auto connected_module = entry.module->Connect(prefix); !connected_module) {
+    ++busy;
+    auto connected_module = entry.module->Connect(prefix);
+    --busy;
+    if (!connected_module) {
       return Err(ErrorCategory::kModule,
                  WithBuilds(std::format("module '{}' failed to connect, {}", entry.label,
                                         connected_module.error().message)));
@@ -673,8 +786,24 @@ struct ModuleGroup::State {
     std::rotate(to, at, std::next(at));
   }
 
+  Result<void> PreInitEntry(Entry& entry) {
+    starting.push_back(&entry);
+    auto prepared = entry.module->PreInit(*manager);
+    starting.pop_back();
+    if (!prepared) {
+      return Err(ErrorCategory::kModule,
+                 WithBuilds(std::format("module '{}' failed to preinit, {}", entry.label,
+                                        prepared.error().message)));
+    }
+    entry.preinited = true;
+    return Ok();
+  }
+
   Result<void> InitEntry(Entry& entry) {
-    if (auto started = entry.module->Init(); !started) {
+    starting.push_back(&entry);
+    auto started = entry.module->Init();
+    starting.pop_back();
+    if (!started) {
       return Err(ErrorCategory::kModule,
                  WithBuilds(std::format("module '{}' failed to init, {}", entry.label,
                                         started.error().message)));
@@ -839,6 +968,88 @@ struct ModuleGroup::State {
     return Ok();
   }
 
+  /** Calls PreInit of the uninited members above the core that have not had it, in list order. */
+  template <typename Member>
+  Result<void> PreInitMembers(Member&& member) {
+    const auto waits = [&](const Entry& entry) {
+      return !entry.core && !entry.preinited && !entry.inited && member(entry);
+    };
+    while (Entry* entry = FindFirst(waits)) {
+      if (auto prepared = PreInitEntry(*entry); !prepared) {
+        return prepared;
+      }
+    }
+    return Ok();
+  }
+
+  /** Connects, preinits and inits one entry, as far as it has not come. */
+  Result<void> StartEntry(Entry& entry) {
+    const auto only = [&](const Entry& other) { return &other == &entry; };
+    Result<void> result = ConnectMembers(only);
+    if (result) {
+      result = PreInitMembers(only);
+    }
+    if (result) {
+      result = InitMembers(only);
+    }
+    return result;
+  }
+
+  /** Shuts down, disconnects and removes what Load added after the mark, in reverse. */
+  void UnloadSince(size_t mark) {
+    const std::vector<Entry*> added(loaded.begin() + static_cast<std::ptrdiff_t>(mark),
+                                    loaded.end());
+    loaded.resize(mark);
+    const auto member = [&](const Entry& entry) {
+      return !entry.kept && std::ranges::find(added, &entry) != added.end();
+    };
+    ShutdownMembers(member);
+    DisconnectMembers(member);
+    ++busy;
+    RemoveMembers(member);
+    --busy;
+  }
+
+  /** Returns an error for a call from a thread that may not change the module list. */
+  Result<void> CheckThread(std::string_view call, std::string_view name) const {
+    if (std::this_thread::get_id() == thread) {
+      return Ok();
+    }
+    return Err(ErrorCategory::kRuntime,
+               std::format("{} of module '{}' runs on the UI thread only, call it through "
+                           "rex::IUIThread::RunSynchronous",
+                           call, name));
+  }
+
+  /** Returns an error when the name is that of a module whose PreInit or Init is running. */
+  Result<void> CheckLoadCycle(std::string_view name) const {
+    const auto first =
+        std::ranges::find_if(starting, [&](const Entry* entry) { return entry->label == name; });
+    if (first == starting.end()) {
+      return Ok();
+    }
+    if (std::next(first) == starting.end()) {
+      return Err(ErrorCategory::kModule, std::format("module '{}' loads itself", name));
+    }
+    std::string names;
+    for (auto entry = first; entry != starting.end(); ++entry) {
+      names += std::format("{}'{}'", names.empty() ? "" : ", ", (*entry)->label);
+    }
+    return Err(ErrorCategory::kModule, std::format("the modules {} load each other", names));
+  }
+
+  /** Returns an entry for a module compiled into the program. */
+  static std::unique_ptr<Entry> MakeEntry(IModule& module) {
+    auto entry = std::make_unique<Entry>();
+    entry->module = &module;
+    entry->types = detail::ListServedInterfaces(module);
+    entry->label = std::string(module.GetName().GetText());
+    return entry;
+  }
+
+  /** Returns an entry for the module of a library, which is not in the list yet. */
+  Result<std::unique_ptr<Entry>> OpenLibrary(std::string_view module_name) const;
+
   /** Inits the uninited members in list order, those added during the pass too. */
   template <typename Member>
   Result<void> InitMembers(Member&& member) {
@@ -861,7 +1072,16 @@ struct ModuleGroup::State {
   }
 
   Result<void> InitPending() {
-    if (auto result = InitMembers([](const Entry&) { return true; }); !result) {
+    const auto all = [](const Entry&) { return true; };
+    Result<void> result = InitMembers([](const Entry& entry) { return entry.core; });
+    if (result) {
+      loads_open = true;
+      result = PreInitMembers(all);
+    }
+    if (result) {
+      result = InitMembers(all);
+    }
+    if (!result) {
       StopAboveCore();
       return result;
     }
@@ -885,6 +1105,9 @@ struct ModuleGroup::State {
     };
     Result<void> result = ConnectMembers(in_batch);
     if (result && inited) {
+      result = PreInitMembers(in_batch);
+    }
+    if (result && inited) {
       result = InitMembers(in_batch);
     }
     if (!result) {
@@ -896,6 +1119,81 @@ struct ModuleGroup::State {
     return result;
   }
 };
+
+Result<std::unique_ptr<Entry>> ModuleGroup::State::OpenLibrary(std::string_view module_name) const {
+  std::vector<std::filesystem::path> folders;
+  const std::filesystem::path file =
+      detail::FindLibraryFile(detail::ModuleFileName(module_name), folders);
+  if (file.empty()) {
+    std::string tried;
+    for (const std::filesystem::path& folder : folders) {
+      tried += std::format("{}'{}'", tried.empty() ? "" : ", ", rex::string::PathToUTF8(folder));
+    }
+    return Err<std::unique_ptr<Entry>>(
+        ErrorCategory::kNotFound, std::format("module '{}' not found in {}", module_name, tried));
+  }
+  auto entry = std::make_unique<Entry>();
+  entry->label = std::string(module_name);
+  if (!entry->library.Load(file, platform::SymbolResolution::kImmediate)) {
+    return Err<std::unique_ptr<Entry>>(
+        ErrorCategory::kModule,
+        WithBuilds(std::format("module '{}' failed to load from '{}', {}", module_name,
+                               rex::string::PathToUTF8(file), entry->library.GetLastError())));
+  }
+  using IdentityFn = const char* (*)();
+  if (auto identity = entry->library.GetSymbol<IdentityFn>(kBuildIdentitySymbol)) {
+    if (const char* build = identity()) {
+      entry->build = build;
+    }
+  }
+  auto create = entry->library.GetSymbol<CreateInterfaceFn>(kCreateInterfaceSymbol);
+  auto enumerate = entry->library.GetSymbol<EnumerateInterfacesFn>(kEnumerateInterfacesSymbol);
+  if (!create || !enumerate) {
+    return Err<std::unique_ptr<Entry>>(
+        ErrorCategory::kModule,
+        WithBuilds(std::format("module '{}' exports no {}", module_name,
+                               create ? kEnumerateInterfacesSymbol : kCreateInterfaceSymbol),
+                   entry.get()));
+  }
+  std::vector<InterfaceType> types(enumerate(nullptr, 0));
+  enumerate(types.data(), static_cast<u32>(types.size()));
+  const bool serves_module = std::ranges::any_of(types, [](const InterfaceType& type) {
+    return Matches(IModule::kInterface, type.name, type.version);
+  });
+  if (!serves_module) {
+    const auto other = std::ranges::find_if(types, [](const InterfaceType& type) {
+      return std::string_view(type.name) == IModule::kInterface.name;
+    });
+    const std::string reason =
+        other == types.end()
+            ? std::format("module '{}' does not serve {}", module_name, IModule::kInterface.name)
+            : std::format("module '{}' serves {} version {}, and this host needs version {}",
+                          module_name, IModule::kInterface.name, other->version,
+                          IModule::kInterface.version);
+    return Err<std::unique_ptr<Entry>>(ErrorCategory::kModule, WithBuilds(reason, entry.get()));
+  }
+  entry->types = types;
+  entry->create = create;
+  entry->module =
+      static_cast<IModule*>(create(IModule::kInterface.name, IModule::kInterface.version));
+  if (!entry->module) {
+    return Err<std::unique_ptr<Entry>>(
+        ErrorCategory::kModule,
+        WithBuilds(std::format("module '{}' returned no {}", module_name, IModule::kInterface.name),
+                   entry.get()));
+  }
+  if (entry->module->GetName().GetText() != module_name) {
+    return Err<std::unique_ptr<Entry>>(
+        ErrorCategory::kModule,
+        WithBuilds(std::format("library '{}' serves module '{}', the names must match", module_name,
+                               entry->module->GetName().GetText()),
+                   entry.get()));
+  }
+  REXLOG_INFO(
+      "module '{}' loaded from '{}', SDK build {}", module_name, rex::string::PathToUTF8(file),
+      entry->build.empty() ? std::string_view("unknown build") : std::string_view(entry->build));
+  return entry;
+}
 
 namespace {
 
@@ -928,6 +1226,8 @@ ModuleGroup::ModuleGroup() : state_(std::make_unique<State>()) {
         std::shared_lock lock(state->mutex);
         return state->FindAllEntries(name, version, true);
       });
+  state_->manager = this;
+  state_->served.push_back({static_cast<IModuleManager*>(this), IModuleManager::kInterface});
   state_->served.push_back({&REX_SETTINGS(), ISettingsRegistry::kInterface});
   state_->served.push_back({&REX_LOGGER(), ILogger::kInterface});
   state_->served.push_back({&GetProcessSettingsControl(), ISettingsRegistryControl::kInterface});
@@ -951,10 +1251,7 @@ void ModuleGroup::Serve(IInterface& iface, InterfaceType type) {
 }
 
 Result<void> ModuleGroup::Add(IModule& module) {
-  auto entry = std::make_unique<Entry>();
-  entry->module = &module;
-  entry->types = detail::ListServedInterfaces(module);
-  entry->label = std::string(module.GetName().GetText());
+  auto entry = State::MakeEntry(module);
   u64 first = 0;
   {
     std::unique_lock lock(state_->mutex);
@@ -973,11 +1270,7 @@ Result<void> ModuleGroup::Add(std::span<IModule* const> modules) {
     std::unique_lock lock(state_->mutex);
     first = state_->add_count;
     for (IModule* module : modules) {
-      auto entry = std::make_unique<Entry>();
-      entry->module = module;
-      entry->types = detail::ListServedInterfaces(*module);
-      entry->label = std::string(module->GetName().GetText());
-      state_->Append(std::move(entry));
+      state_->Append(State::MakeEntry(*module));
     }
     end = state_->add_count;
     state_->RebuildPrivate();
@@ -997,12 +1290,14 @@ Result<void> ModuleGroup::ConnectCore() {
   for (const auto& entry : state.entries) {
     entry->core = true;
   }
+  state.registry_open = true;
   state.connected = false;
   state.inited = false;
   return Ok();
 }
 
 void ModuleGroup::UnloadToCore(const std::function<void()>& stopped) {
+  state_->registry_open = false;
   state_->StopAboveCore();
   if (stopped) {
     stopped();
@@ -1011,6 +1306,8 @@ void ModuleGroup::UnloadToCore(const std::function<void()>& stopped) {
 
 void ModuleGroup::RemoveUnloaded() {
   state_->RemoveMembers(State::IsAboveCore);
+  state_->registered.clear();
+  state_->registry_open = true;
 }
 
 void ModuleGroup::Observe(std::function<void(IModule&, bool)> observer) {
@@ -1023,86 +1320,130 @@ Result<void> ModuleGroup::Load(std::string_view module_name) {
       })) {
     return Ok();
   }
-  std::vector<std::filesystem::path> folders;
-  const std::filesystem::path file =
-      detail::FindLibraryFile(detail::ModuleFileName(module_name), folders);
-  if (file.empty()) {
-    std::string tried;
-    for (const std::filesystem::path& folder : folders) {
-      tried += std::format("{}'{}'", tried.empty() ? "" : ", ", rex::string::PathToUTF8(folder));
-    }
-    return Err(ErrorCategory::kModule,
-               std::format("module '{}' not found in {}", module_name, tried));
+  auto entry = state_->OpenLibrary(module_name);
+  if (!entry) {
+    return std::unexpected(std::move(entry.error()));
   }
-  auto entry = std::make_unique<Entry>();
-  entry->label = std::string(module_name);
-  if (!entry->library.Load(file, platform::SymbolResolution::kImmediate)) {
-    return Err(ErrorCategory::kModule,
-               state_->WithBuilds(std::format("module '{}' failed to load from '{}', {}",
-                                              module_name, rex::string::PathToUTF8(file),
-                                              entry->library.GetLastError())));
-  }
-  using IdentityFn = const char* (*)();
-  if (auto identity = entry->library.GetSymbol<IdentityFn>(kBuildIdentitySymbol)) {
-    if (const char* build = identity()) {
-      entry->build = build;
-    }
-  }
-  auto create = entry->library.GetSymbol<CreateInterfaceFn>(kCreateInterfaceSymbol);
-  auto enumerate = entry->library.GetSymbol<EnumerateInterfacesFn>(kEnumerateInterfacesSymbol);
-  if (!create || !enumerate) {
-    return Err(ErrorCategory::kModule,
-               state_->WithBuilds(
-                   std::format("module '{}' exports no {}", module_name,
-                               create ? kEnumerateInterfacesSymbol : kCreateInterfaceSymbol),
-                   entry.get()));
-  }
-  std::vector<InterfaceType> types(enumerate(nullptr, 0));
-  enumerate(types.data(), static_cast<u32>(types.size()));
-  const bool serves_module = std::ranges::any_of(types, [](const InterfaceType& type) {
-    return Matches(IModule::kInterface, type.name, type.version);
-  });
-  if (!serves_module) {
-    const auto other = std::ranges::find_if(types, [](const InterfaceType& type) {
-      return std::string_view(type.name) == IModule::kInterface.name;
-    });
-    const std::string reason =
-        other == types.end()
-            ? std::format("module '{}' does not serve {}", module_name, IModule::kInterface.name)
-            : std::format("module '{}' serves {} version {}, and this host needs version {}",
-                          module_name, IModule::kInterface.name, other->version,
-                          IModule::kInterface.version);
-    return Err(ErrorCategory::kModule, state_->WithBuilds(reason, entry.get()));
-  }
-  entry->types = types;
-  entry->create = create;
-  entry->module =
-      static_cast<IModule*>(create(IModule::kInterface.name, IModule::kInterface.version));
-  if (!entry->module) {
-    return Err(ErrorCategory::kModule,
-               state_->WithBuilds(
-                   std::format("module '{}' returned no {}", module_name, IModule::kInterface.name),
-                   entry.get()));
-  }
-  if (entry->module->GetName().GetText() != module_name) {
-    return Err(
-        ErrorCategory::kModule,
-        state_->WithBuilds(std::format("library '{}' serves module '{}', the names must match",
-                                       module_name, entry->module->GetName().GetText()),
-                           entry.get()));
-  }
-  REXLOG_INFO(
-      "module '{}' loaded from '{}', SDK build {}", module_name, rex::string::PathToUTF8(file),
-      entry->build.empty() ? std::string_view("unknown build") : std::string_view(entry->build));
   u64 first = 0;
   {
     std::unique_lock lock(state_->mutex);
     first = state_->add_count;
-    state_->HideIfRunning(*entry);
-    state_->Append(std::move(entry));
+    state_->HideIfRunning(**entry);
+    state_->Append(std::move(*entry));
     state_->RebuildPrivate();
   }
   return state_->Settle(first, first + 1);
+}
+
+Result<void> ModuleGroup::Register(IModule& module) {
+  State& state = *state_;
+  const std::string_view name = module.GetName().GetText();
+  if (auto allowed = state.CheckThread("Register", name); !allowed) {
+    return allowed;
+  }
+  if (!state.registry_open) {
+    return Err(ErrorCategory::kRuntime,
+               std::format("module '{}' cannot be registered before the core modules connect or "
+                           "while the modules above core are unloaded",
+                           name));
+  }
+  const auto taken = [&](const IModule* other) {
+    return other != &module && other->GetName().GetText() == name;
+  };
+  if (std::ranges::any_of(state.registered, taken) ||
+      std::ranges::any_of(state.entries, [&](const std::unique_ptr<Entry>& entry) {
+        return taken(entry->module);
+      })) {
+    return Err(ErrorCategory::kModule,
+               std::format("module '{}' cannot be registered, another module has the name", name));
+  }
+  if (std::ranges::find(state.registered, &module) == state.registered.end()) {
+    state.registered.push_back(&module);
+  }
+  return Ok();
+}
+
+Result<void> ModuleGroup::Load(ModuleName name) {
+  State& state = *state_;
+  const std::string_view text = name.GetText();
+  if (auto allowed = state.CheckThread("Load", text); !allowed) {
+    return allowed;
+  }
+  if (!state.loads_open || state.busy != 0) {
+    return Err(ErrorCategory::kRuntime,
+               std::format("module '{}' cannot be loaded now, modules load from the first PreInit "
+                           "of a run on and never from Connect, Shutdown or Disconnect",
+                           text));
+  }
+  if (state.FindFirst([&](const Entry& entry) { return entry.inited && entry.label == text; }) !=
+      nullptr) {
+    return Ok();
+  }
+  if (auto cycle = state.CheckLoadCycle(text); !cycle) {
+    return cycle;
+  }
+  const size_t mark = state.loaded.size();
+  Entry* entry = state.FindFirst([&](const Entry& other) { return other.label == text; });
+  const bool listed = entry != nullptr;
+  if (!listed) {
+    std::unique_ptr<Entry> added;
+    const auto found = std::ranges::find_if(
+        state.registered, [&](const IModule* module) { return module->GetName() == name; });
+    if (found != state.registered.end()) {
+      added = State::MakeEntry(**found);
+    } else {
+      auto opened = state.OpenLibrary(text);
+      if (!opened) {
+        return std::unexpected(std::move(opened.error()));
+      }
+      added = std::move(*opened);
+    }
+    entry = added.get();
+    {
+      std::unique_lock lock(state.mutex);
+      added->hidden = true;
+      for (const Entry* loader : state.starting) {
+        added->loaders.push_back(loader->add_number);
+      }
+      state.Append(std::move(added));
+      state.RebuildPrivate();
+    }
+    state.loaded.push_back(entry);
+  }
+  const bool preinited = entry->preinited;
+  ++state.load_depth;
+  Result<void> result = state.StartEntry(*entry);
+  --state.load_depth;
+  if (!result) {
+    state.UnloadSince(mark);
+    if (listed) {
+      entry->preinited = preinited;
+    }
+  } else if (listed) {
+    for (Entry* other : state.loaded) {
+      if (other->inited) {
+        other->kept = true;
+      }
+    }
+  }
+  if (state.load_depth == 0) {
+    state.loaded.clear();
+  }
+  return result;
+}
+
+IInterface* ModuleGroup::FindInterface(ModuleName module, InterfaceType type) {
+  std::shared_lock lock(state_->mutex);
+  if (type.is_private || state_->IsPrivate(type.name, type.version)) {
+    return nullptr;
+  }
+  return state_->Lookup(type.name, type.version, [&](auto&& visit) {
+    for (const auto& entry : state_->entries) {
+      if (entry->inited && !entry->hidden && entry->label == module.GetText() && visit(*entry)) {
+        return;
+      }
+    }
+  });
 }
 
 Result<void> ModuleGroup::Connect() {
@@ -1114,10 +1455,13 @@ Result<void> ModuleGroup::Init() {
 }
 
 void ModuleGroup::Shutdown() {
+  state_->loads_open = false;
   state_->ShutdownAll();
 }
 
 void ModuleGroup::Disconnect() {
+  state_->loads_open = false;
+  state_->registry_open = false;
   state_->ShutdownAll();
   state_->DisconnectAll();
   for (const auto& entry : state_->entries) {

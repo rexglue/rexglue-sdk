@@ -64,7 +64,8 @@ struct Config {
 
 /**
  * Loads and connects the core modules once, then loads and connects the listed modules in order,
- * loads the plugins, then inits every module. A module that requires an interface only a later
+ * loads the plugins, inits the core modules on the first run, calls PreInit of the modules above
+ * core and inits them. A module that requires an interface only a later
  * module serves fails at Connect. A failure shuts down and disconnects the modules in reverse. A
  * failure after UnloadToCore leaves the core modules as they are. After Stop, Init runs the
  * pending Shutdown first. After UnloadToCore, Init closes the libraries of the modules that

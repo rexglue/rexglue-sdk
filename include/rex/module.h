@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <mutex>
 #include <span>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <vector>
@@ -354,6 +355,121 @@ REX_DECLARE_INTERFACE(IModule, 5)
     return nullptr;
   }
 };
+
+/** Loads and finds the modules of the running program. Served by the host. */
+REX_DECLARE_INTERFACE(IModuleManager, 1)
+/**
+ * Registers a module compiled into the program, so that Load finds it in this run. Nothing of
+ * it runs before that. Call on the UI thread, the thread of the first rex::Init, after the core
+ * modules connected.
+ *
+ * @param module The module, which must outlive the run.
+ * @return Ok, or an error for a name another module has.
+ */
+  [[nodiscard]] virtual Result<void> Register(IModule& module) = 0;
+
+  /**
+   * Loads a registered module, or a module library, by name. Connects it, calls its PreInit and
+   * its Init. Call on the UI thread, the thread of the first rex::Init, from the first PreInit of
+   * the run on, and never from Connect, Shutdown or Disconnect.
+   *
+   * @return Ok once the module runs. kNotFound when no registered module and no library has the
+   *         name. The error of the library, Connect, PreInit or Init otherwise. A failure unloads
+   *         the modules this call loaded and no others.
+   */
+  [[nodiscard]] virtual Result<void> Load(ModuleName name) = 0;
+
+  /** Finds an interface of one running module by module name, or null. */
+  virtual IInterface* FindInterface(ModuleName module, InterfaceType type) = 0;
+
+  /**
+   * Finds an interface of one running module by module name and type.
+   *
+   * @tparam T An interface declared with REX_DECLARE_INTERFACE.
+   * @return The interface, or null.
+   */
+  template <typename T>
+  T* GetInterface(ModuleName module) {
+    return static_cast<T*>(FindInterface(module, T::kInterface));
+  }
+};
+
+/** What LoadAll loaded. */
+template <typename T>
+struct LoadedModules {
+  std::vector<T*> interfaces;
+  std::vector<Error> errors; /**< One for each name that did not load. */
+};
+
+namespace detail {
+
+/**
+ * Loads the modules of a comma separated list, for LoadFirst and LoadAll.
+ *
+ * @param type The interface each module must serve.
+ * @param system The module name each name follows, or null for a list of whole module names.
+ * @param names The list. "none" and an empty text load nothing when system is given.
+ * @param first_only True to stop at the first module that loads and to return one error for a list
+ *        of which no module loads.
+ */
+[[nodiscard]] REX_API LoadedModules<IInterface> LoadModules(IModuleManager& modules,
+                                                            InterfaceType type,
+                                                            const ModuleName* system,
+                                                            std::string_view names,
+                                                            bool first_only);
+
+/** Returns the result of LoadFirst from what LoadModules loaded. */
+template <typename T>
+Result<T*> GetFirstLoaded(LoadedModules<IInterface> loaded) {
+  if (!loaded.interfaces.empty()) {
+    return static_cast<T*>(loaded.interfaces.front());
+  }
+  if (!loaded.errors.empty()) {
+    return std::unexpected(std::move(loaded.errors.front()));
+  }
+  return static_cast<T*>(nullptr);
+}
+
+}  // namespace detail
+
+/**
+ * Loads modules by name until one succeeds.
+ *
+ * @tparam T The interface the module must serve.
+ * @param drivers The text of the setting, comma separated. Each name follows the name of the
+ *        system in REX_DRIVER_OF of T. "none" and an empty text load nothing.
+ * @return The interface of the loaded module, null when the list loads nothing, or an error with
+ *         the failure of every name.
+ */
+template <typename T>
+[[nodiscard]] Result<T*> LoadFirst(IModuleManager& modules, std::string_view drivers) {
+  return detail::GetFirstLoaded<T>(
+      detail::LoadModules(modules, T::kInterface, &T::kDetailDriverOf, drivers, true));
+}
+
+/** Loads modules by name until one succeeds, for a list the code gives. */
+template <typename T>
+[[nodiscard]] Result<T*> LoadFirst(IModuleManager& modules, std::span<const ModuleName> names) {
+  std::string text;
+  for (const ModuleName& name : names) {
+    text += text.empty() ? "" : ",";
+    text += name.GetText();
+  }
+  return detail::GetFirstLoaded<T>(
+      detail::LoadModules(modules, T::kInterface, nullptr, text, true));
+}
+
+/** Loads every driver of a setting. */
+template <typename T>
+[[nodiscard]] LoadedModules<T> LoadAll(IModuleManager& modules, std::string_view drivers) {
+  LoadedModules<IInterface> loaded =
+      detail::LoadModules(modules, T::kInterface, &T::kDetailDriverOf, drivers, false);
+  LoadedModules<T> typed{{}, std::move(loaded.errors)};
+  for (IInterface* iface : loaded.interfaces) {
+    typed.interfaces.push_back(static_cast<T*>(iface));
+  }
+  return typed;
+}
 
 /**
  * A module whose class body declares its name, what it serves and what it needs, with

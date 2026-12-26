@@ -47,8 +47,6 @@
 #include <rex/module.h>
 #include <rex/setting.h>
 
-#include "base/module_loader.h"
-
 #include "kernel/apu.h"
 #include "kernel/title_entries.h"
 #include "kernel/title_fakes.h"
@@ -178,7 +176,9 @@ class LaunchApp final : public rex::test::ObjectApp<rex::app::App> {
   rex::Result<void> Start() { return Init(rex::CLIArgList::Parse(std::vector<std::string>{})); }
 
   rex::Result<void> AddModule(rex::IModule& module) {
-    return GetControlFactory().Get<rex::IModuleLoader>()->Add(module);
+    rex::IModuleManager* manager = GetControlFactory().Get<rex::IModuleManager>();
+    REX_TRY_VOID(manager->Register(module));
+    return manager->Load(module.GetName());
   }
 
   int Finish() {

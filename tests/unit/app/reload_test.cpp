@@ -49,7 +49,6 @@
 #include <rex/settings_registry.h>
 
 #include "app/lifecycle.h"
-#include "base/module_loader.h"
 #include "file_text.h"
 #include "kernel/title_entries.h"
 #include "kernel/title_fakes.h"
@@ -158,7 +157,9 @@ class ReloadTitleApp final : public rex::test::ObjectApp<rex::app::TitleApp> {
   }
 
   rex::Result<void> AddLastProbe() {
-    return GetControlFactory().Get<rex::IModuleLoader>()->Add(last_probe_);
+    rex::IModuleManager* modules = GetControlFactory().Get<rex::IModuleManager>();
+    REX_TRY_VOID(modules->Register(last_probe_));
+    return modules->Load(last_probe_.GetName());
   }
 
   rex::Result<void> Start() { return Init(rex::CLIArgList::Parse(std::span<const std::string>{})); }

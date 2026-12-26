@@ -29,7 +29,6 @@
 #include <rex/settings_registry.h>
 
 #include "base/logger_control.h"
-#include "base/module_loader.h"
 #include "base/settings/settings_control.h"
 #include "benchmark_pool.h"
 #include "file_text.h"
@@ -466,27 +465,22 @@ REX_TEST_CASE("a module above core sees the API interfaces while UnloadToCore sh
   rex::Shutdown();
 }
 
-REX_TEST_CASE("a module cannot be added while the modules above core are unloaded",
+REX_TEST_CASE("a module cannot be registered while the modules above core are unloaded",
               "[base][init]") {
   Events events;
   CoreModule core;
   InitModule a("a", events, false);
-  rex::IModuleLoader* loader = nullptr;
   rex::Config config;
   config.core_code_modules = {&core};
-  config.select_plugins =
-      [&loader](rex::IInterfaceFactory&,
-                rex::IInterfaceFactory& private_factory) -> rex::Result<std::vector<std::string>> {
-    loader = private_factory.Get<rex::IModuleLoader>();
-    return std::vector<std::string>{};
-  };
   REQUIRE(rex::Init(config));
-  REQUIRE(loader != nullptr);
+  rex::IModuleManager* modules = REX_INTERFACE(rex::IModuleManager);
+  REQUIRE(modules != nullptr);
   rex::UnloadToCore();
-  CHECK_FALSE(loader->Add(a));
+  CHECK_FALSE(modules->Register(a));
   CHECK(events.empty());
   REQUIRE(rex::Init(config));
-  CHECK(loader->Add(a));
+  CHECK(modules->Register(a));
+  CHECK(modules->Load(a.GetName()));
   rex::Shutdown();
 }
 

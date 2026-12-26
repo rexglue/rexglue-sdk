@@ -29,9 +29,10 @@ namespace rex {
  * it by their needs (IModule::GetNeeds). Connect and Init run in list order. An inited module
  * moves behind the last inited one, so list order is then the order Init returned. Shutdown runs in
  * reverse Init order, Disconnect in reverse connect order, and libraries unload in reverse list
- * order when the group is destroyed.
+ * order when the group is destroyed. It serves itself as IModuleManager. The thread that creates
+ * the group is the one that may call Register and Load(ModuleName).
  */
-class REX_API ModuleGroup final : public IInterfaceFactory {
+class REX_API ModuleGroup final : public IInterfaceFactory, public IModuleManager {
  public:
   ModuleGroup();
 
@@ -88,6 +89,12 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
    */
   [[nodiscard]] Result<void> Load(std::string_view module_name);
 
+  [[nodiscard]] Result<void> Register(IModule& module) override;
+
+  [[nodiscard]] Result<void> Load(ModuleName name) override;
+
+  IInterface* FindInterface(ModuleName module, InterfaceType type) override;
+
   /**
    * Sets a function called after each module inits and before each module shuts down.
    *
@@ -121,7 +128,7 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
 
   /**
    * Removes every module above the core and closes their libraries, in reverse list order. The
-   * modules must be disconnected.
+   * modules must be disconnected. It resets the registered modules.
    */
   void RemoveUnloaded();
 
@@ -145,8 +152,10 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
   [[nodiscard]] Result<void> Connect();
 
   /**
-   * Inits every uninited module in list order. A failure shuts down the inited modules in reverse
-   * Init order and disconnects all of them.
+   * Inits the uninited core modules, calls PreInit of every uninited module above the core, then
+   * inits the uninited modules, each in list order. Load(ModuleName) works from the first PreInit
+   * on. A failure shuts down the inited modules above the core in reverse Init order and
+   * disconnects all of them.
    *
    * @return Success, or the error of the first module that failed.
    */
