@@ -50,7 +50,7 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsC
   void SetLoadedDriver(const rex::gpu::IGraphicsDriver* driver, std::string name);
 
   /**
-   * Sets where AttachTitle collects the receivers of the frame event.
+   * Sets where the receivers of the frame event come from.
    *
    * @param factory The lookup of the modules, or null for none.
    */

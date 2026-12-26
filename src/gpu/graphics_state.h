@@ -38,6 +38,9 @@ struct GraphicsSystem::State {
 
   void CountFrame();
 
+  /** Takes the receivers of the frame event at the interface generation given. */
+  void CollectFrameEvents(u64 generation);
+
   void PresentLoop(const std::stop_token& stop);
 
   void VblankLoop(const std::stop_token& stop);
@@ -61,8 +64,10 @@ struct GraphicsSystem::State {
   const rex::gpu::IGraphicsDriver* loaded_driver = nullptr;
   std::string loaded_name;
   IInterfaceFactory* frame_event_source = nullptr;
-  /** Written only while no guest thread runs. */
+  /** Written only while no guest thread runs, and by the thread that ends title frames. */
   std::vector<rex::gpu::IFrameEvents*> frame_events;
+  /** The interface generation frame_events holds the receivers of, empty with no title. */
+  std::optional<u64> frame_generation;
   std::atomic<u64> title_frames{0};
   MoveOnlyFunction<bool(std::chrono::milliseconds)> serve_ui;
   rex::gpu::IXenosGraphicsDriver* xenos = nullptr;

@@ -108,7 +108,7 @@ class MyModule final : public rex::Module, public rex::gpu::IFrameEvents {
 
 - `OnTitleFrame` runs on the guest thread that ends the frame, so it can call functions of the game. The game waits until it returns.
 - The kernel ends a frame when the game calls `VdSwap`. A program whose hooks replace that call ends its frames with `IGraphicsSystem::EndTitleFrame`, once for each frame, on a guest thread.
-- A module that joins the app after the launch receives no frame of that game.
+- A module that [loads during a game](../app/modules.md#loading-a-module-at-runtime) receives the frames from then on. A module that unloads during a game can be inside the call when its `Shutdown` runs.
 
 ## MMIO Block
 

@@ -63,8 +63,12 @@ void GraphicsSystem::ReportFrame() {
 
 void GraphicsSystem::EndTitleFrame() {
   State& state = *state_;
-  if (state.frame_events.empty()) {
+  if (!state.frame_generation) {
     return;
+  }
+  const u64 generation = ::rex::detail::GetAppInterfaceGeneration();
+  if (generation != *state.frame_generation) {
+    state.CollectFrameEvents(generation);
   }
   const rex::gpu::FrameInfo frame{state.title_frames.fetch_add(1, std::memory_order_relaxed) + 1};
   for (rex::gpu::IFrameEvents* receiver : state.frame_events) {
@@ -100,6 +104,11 @@ rex::gpu::FrameStats GraphicsSystem::GetFrameStats() const {
         std::chrono::duration<f64, std::milli>(last - first).count() / static_cast<f64>(recent - 1);
   }
   return stats;
+}
+
+void GraphicsSystem::State::CollectFrameEvents(u64 generation) {
+  frame_generation = generation;
+  frame_events = frame_event_source->FindAll<rex::gpu::IFrameEvents>();
 }
 
 void GraphicsSystem::State::CountFrame() {
@@ -302,7 +311,7 @@ Result<void> GraphicsSystem::AttachTitle(const TitleInfo& info, IPhysicalMemory&
   }
   state.title_frames.store(0, std::memory_order_relaxed);
   if (state.frame_event_source != nullptr) {
-    state.frame_events = state.frame_event_source->FindAll<rex::gpu::IFrameEvents>();
+    state.CollectFrameEvents(::rex::detail::GetAppInterfaceGeneration());
   }
   return {};
 }
@@ -312,6 +321,7 @@ void GraphicsSystem::DetachTitle() {
   if (state_->driver != nullptr) {
     state_->driver->DetachTitle();
   }
+  state_->frame_generation.reset();
   state_->frame_events.clear();
   state_->ClearTitle();
 }

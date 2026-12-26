@@ -56,8 +56,9 @@ struct FrameInfo {
 };
 
 /**
- * The frame event of a module. A module that serves it at a title launch receives each title frame
- * until the title unloads.
+ * The frame event of a module. A running module that serves it receives each title frame while a
+ * title is launched. A module that loads during a title receives the frames from then on, and one
+ * that unloads can still be in the call on the thread that ends the frame.
  */
 REX_DECLARE_INTERFACE(IFrameEvents, 1)
 /** Runs in IGraphicsSystem::EndTitleFrame, on the guest thread that ends the frame. */

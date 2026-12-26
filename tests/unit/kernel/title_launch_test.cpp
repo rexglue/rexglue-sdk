@@ -955,6 +955,31 @@ REX_TEST_CASE_METHOD(Fixture,
   }
 }
 
+REX_TEST_CASE_METHOD(Fixture, "a module that loads during a title gets its frames until it unloads",
+                     "[kernel][title]") {
+  FrameModule frames;
+  LaunchApp app;
+  app.body = [&](LaunchApp& self) {
+    rex::kernel::RecompiledModule title_code("test_code",
+                                             rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+    rex::kernel::TitleRuntime title;
+    rex::test::UseImage(title, title_code);
+    REQUIRE(title.Load());
+    REQUIRE(title.Launch());
+    self.GetGraphics().EndTitleFrame();
+    REQUIRE(self.AddModule(frames));
+    self.GetGraphics().EndTitleFrame();
+    CHECK(frames.numbers == std::vector<rex::u64>{2});
+    rex::IModuleManager* modules = &self.GetModules();
+    REQUIRE(modules->Unload(frames.GetName()));
+    self.GetGraphics().EndTitleFrame();
+    CHECK(frames.numbers.size() == 1);
+    title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
+  };
+  REQUIRE(app.Start());
+  CHECK(app.Finish() == 0);
+}
+
 REX_TEST_CASE_METHOD(Fixture, "a title frame reaches a module once for each VdSwap",
                      "[kernel][title]") {
   FrameModule frames;
