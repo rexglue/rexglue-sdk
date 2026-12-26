@@ -1,7 +1,8 @@
 # rexglue_target.cmake
 #   rexglue_apply_target_settings(<target>)  - common compile/platform flags
-#   rexglue_configure_target(<target> [NO_COPY] [EXCLUDE <name>...]) - host application
-#   rexglue_get_runtime_files(<target> <out>) - files staged next to the host
+#   rexglue_configure_target(<target> [NO_COPY] [LIBRARY_FOLDER <name>] [EXCLUDE <name>...])
+#     - host application
+#   rexglue_get_runtime_files(<target> <out>) - files staged for the host
 include_guard(GLOBAL)
 
 include(${CMAKE_CURRENT_LIST_DIR}/rexglue_codegen.cmake)
@@ -9,17 +10,20 @@ include(${CMAKE_CURRENT_LIST_DIR}/rexglue_recomp_options.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/rexglue_stdlib.cmake)
 include(GNUInstallDirs)
 
-# rexglue_set_rpath(<target> <origin>)
+# rexglue_set_rpath(<target> <origin> [<folder>])
 # Sets the run path of a target to its own folder and to the library folder of the install
 # layout, so a target installed in the bin folder finds the SDK libraries in the lib folder.
 # <origin> is $ORIGIN or @executable_path. The library folder is left out when it is the bin
-# folder.
+# folder. <folder> is a folder in the folder of the target, which is searched first.
 function (rexglue_set_rpath target_name origin)
   include(GNUInstallDirs)
   file(RELATIVE_PATH libdir_from_bindir "${CMAKE_INSTALL_FULL_BINDIR}"
        "${CMAKE_INSTALL_FULL_LIBDIR}"
   )
   set(rpath "${origin}")
+  if (ARGN)
+    list(PREPEND rpath "${origin}/${ARGV2}")
+  endif ()
   if (NOT libdir_from_bindir STREQUAL "")
     list(APPEND rpath "${origin}/${libdir_from_bindir}")
   endif ()
@@ -28,8 +32,18 @@ function (rexglue_set_rpath target_name origin)
   )
 endfunction ()
 
-# Adds the commands that stage the Vulkan loader and MoltenVK with their ICD file next to
-# the host to the list named by out_var.
+# Sets out_var to the folder the runtime files of the host are staged in, which is the folder of
+# the host or the LIBRARY_FOLDER of rexglue_configure_target in it.
+function (_rexglue_get_stage_dir target_name out_var)
+  set(folder "$<TARGET_PROPERTY:${target_name},REXGLUE_LIBRARY_FOLDER>")
+  set(${out_var}
+      "$<TARGET_FILE_DIR:${target_name}>$<$<BOOL:${folder}>:/${folder}>"
+      PARENT_SCOPE
+  )
+endfunction ()
+
+# Adds the commands that stage the Vulkan loader and MoltenVK with their ICD file for the host to
+# the list named by out_var.
 function (_rexglue_stage_macos_vulkan_runtime out_var target_name)
   if (TARGET Vulkan::Vulkan AND TARGET Vulkan::MoltenVK)
     set(vulkan_loader Vulkan::Vulkan)
@@ -43,6 +57,7 @@ function (_rexglue_stage_macos_vulkan_runtime out_var target_name)
     message(FATAL_ERROR "rexglue: macOS Vulkan runtime targets are unavailable")
   endif ()
 
+  _rexglue_get_stage_dir(${target_name} stage_dir)
   set(commands ${${out_var}})
   list(
     APPEND
@@ -51,26 +66,26 @@ function (_rexglue_stage_macos_vulkan_runtime out_var target_name)
     ${CMAKE_COMMAND}
     -E
     make_directory
-    "$<TARGET_FILE_DIR:${target_name}>/vulkan/lib"
-    "$<TARGET_FILE_DIR:${target_name}>/vulkan/share/vulkan/icd.d"
+    "${stage_dir}/vulkan/lib"
+    "${stage_dir}/vulkan/share/vulkan/icd.d"
     COMMAND
     ${CMAKE_COMMAND}
     -E
     copy_if_different
     "$<TARGET_FILE:${vulkan_loader}>"
-    "$<TARGET_FILE_DIR:${target_name}>/vulkan/lib/libvulkan.1.dylib"
+    "${stage_dir}/vulkan/lib/libvulkan.1.dylib"
     COMMAND
     ${CMAKE_COMMAND}
     -E
     copy_if_different
     "$<TARGET_FILE:${moltenvk}>"
-    "$<TARGET_FILE_DIR:${target_name}>/vulkan/lib/libMoltenVK.dylib"
+    "${stage_dir}/vulkan/lib/libMoltenVK.dylib"
     COMMAND
     ${CMAKE_COMMAND}
     -E
     copy_if_different
     "${moltenvk_icd}"
-    "$<TARGET_FILE_DIR:${target_name}>/vulkan/share/vulkan/icd.d/MoltenVK_icd.json"
+    "${stage_dir}/vulkan/share/vulkan/icd.d/MoltenVK_icd.json"
   )
   set(${out_var}
       "${commands}"
@@ -198,20 +213,22 @@ function (rexglue_link_host_allocator target_name)
   endif ()
 endfunction ()
 
-# Adds a file staged next to the host to the REXGLUE_RUNTIME_FILES property of the host, as the
-# path it has in the host folder. rexglue_get_runtime_files reads the property.
+# Adds a file staged for the host to the REXGLUE_RUNTIME_FILES property of the host, as the path
+# it is staged at. rexglue_get_runtime_files reads the property.
 function (_rexglue_add_runtime_file target_name file_name)
+  _rexglue_get_stage_dir(${target_name} stage_dir)
   set_property(
     TARGET ${target_name}
     APPEND
-    PROPERTY REXGLUE_RUNTIME_FILES "$<TARGET_FILE_DIR:${target_name}>/${file_name}"
+    PROPERTY REXGLUE_RUNTIME_FILES "${stage_dir}/${file_name}"
   )
 endfunction ()
 
-# Adds the commands that copy a library next to the host to the list named by out_var, and keeps
-# the host relinking when it changes.
+# Adds the commands that stage a library for the host to the list named by out_var, and keeps the
+# host relinking when it changes.
 function (_rexglue_stage_library out_var target_name library)
   _rexglue_add_runtime_file(${target_name} "$<TARGET_FILE_NAME:${library}>")
+  _rexglue_get_stage_dir(${target_name} stage_dir)
   set(commands ${${out_var}})
   list(
     APPEND
@@ -221,7 +238,7 @@ function (_rexglue_stage_library out_var target_name library)
     -E
     copy_if_different
     $<TARGET_FILE:${library}>
-    $<TARGET_FILE_DIR:${target_name}>
+    ${stage_dir}
   )
   if (WIN32)
     list(
@@ -229,7 +246,7 @@ function (_rexglue_stage_library out_var target_name library)
       commands
       COMMAND
       ${CMAKE_COMMAND}
-      -DDEST=$<TARGET_FILE_DIR:${target_name}>
+      -DDEST=${stage_dir}
       -P
       ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/rexglue_stage_pdbs.cmake
       $<TARGET_FILE:${library}>
@@ -284,11 +301,12 @@ function (_rexglue_get_runtime_libs out_var)
 endfunction ()
 
 # macOS and Linux host. $<TARGET_RUNTIME_DLLS> does not resolve imported shared
-# libraries, so stage them next to the executable (paired with the
+# libraries, so stage them for the executable (paired with the
 # @executable_path or $ORIGIN rpath). SDL3 is staged by _rexglue_stage_sdl. Target names differ
 # between an in-tree build and an installed SDK import.
 function (_rexglue_stage_unix_runtime out_var target_name)
   set(commands ${${out_var}})
+  _rexglue_get_stage_dir(${target_name} stage_dir)
   _rexglue_get_runtime_libs(runtime_libs ${ARGN})
   foreach (runtime_lib IN LISTS runtime_libs)
     _rexglue_add_runtime_file(${target_name} "$<TARGET_FILE_NAME:${runtime_lib}>")
@@ -300,7 +318,7 @@ function (_rexglue_stage_unix_runtime out_var target_name)
       -E
       copy_if_different
       $<TARGET_FILE:${runtime_lib}>
-      $<TARGET_FILE_DIR:${target_name}>
+      ${stage_dir}
     )
   endforeach ()
   set(${out_var}
@@ -309,39 +327,47 @@ function (_rexglue_stage_unix_runtime out_var target_name)
   )
 endfunction ()
 
-# Adds the one POST_BUILD step that stages every runtime file next to the host, so the build
-# prints a single line for the target. On Windows it starts with the runtime DLLs and their PDBs,
-# and the host relinks when a staged DLL changes, since an unchanged import library skips the link
-# otherwise. The runtime DLLs leave out the libraries named in dll_excludes.
+# Adds the one POST_BUILD step that stages every runtime file for the host, so the build prints
+# a single line for the target. On Windows it starts with the runtime DLLs and their PDBs, and the
+# host relinks when a staged DLL changes, since an unchanged import library skips the link
+# otherwise. The runtime DLLs leave out the libraries named in dll_excludes. With a LIBRARY_FOLDER
+# it ends with the assembly manifest of the folder.
 function (_rexglue_add_stage_step target_name dll_excludes)
+  _rexglue_get_stage_dir(${target_name} stage_dir)
   if (WIN32)
     set(dlls "$<TARGET_RUNTIME_DLLS:${target_name}>")
     foreach (excluded_target IN LISTS dll_excludes)
       set(dlls "$<FILTER:${dlls},EXCLUDE,[/\\\\]$<TARGET_FILE_NAME:${excluded_target}>$>")
     endforeach ()
-    set(dll_dir "$<TARGET_FILE_DIR:${target_name}>")
     set(stage_pdbs "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/rexglue_stage_pdbs.cmake")
     set_property(
       TARGET ${target_name}
       APPEND
       PROPERTY LINK_DEPENDS "${dlls}"
     )
+    set(manifest_command "")
+    get_target_property(library_folder ${target_name} REXGLUE_LIBRARY_FOLDER)
+    if (library_folder)
+      set(manifest_command
+          COMMAND ${CMAKE_COMMAND} "-DFOLDER=${stage_dir}" -P
+          "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/rexglue_library_folder_manifest.cmake"
+      )
+    endif ()
     add_custom_command(
       TARGET ${target_name}
       POST_BUILD
-      COMMAND "$<$<BOOL:${dlls}>:${CMAKE_COMMAND};-E;copy_if_different;${dlls};${dll_dir}>"
-      COMMAND "$<$<BOOL:${dlls}>:${CMAKE_COMMAND};-DDEST=${dll_dir};-P;${stage_pdbs};${dlls}>"
-              ${ARGN}
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${stage_dir}"
+      COMMAND "$<$<BOOL:${dlls}>:${CMAKE_COMMAND};-E;copy_if_different;${dlls};${stage_dir}>"
+      COMMAND "$<$<BOOL:${dlls}>:${CMAKE_COMMAND};-DDEST=${stage_dir};-P;${stage_pdbs};${dlls}>"
+              ${ARGN} ${manifest_command}
       COMMENT "Copying runtime files for ${target_name}"
       COMMAND_EXPAND_LISTS VERBATIM
     )
   elseif (ARGN)
-    set(commands ${ARGN})
-    list(POP_FRONT commands)
     add_custom_command(
       TARGET ${target_name}
       POST_BUILD
-      COMMAND ${commands}
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${stage_dir}" ${ARGN}
       COMMENT "Copying runtime files for ${target_name}"
       VERBATIM
     )
@@ -387,7 +413,7 @@ function (_rexglue_get_staged_modules out_targets out_aliases)
   )
 endfunction ()
 
-# Stages every built provider module next to the executable, from the in-tree
+# Stages every built provider module for the executable, from the in-tree
 # target when it exists and from the installed import otherwise. The modules load
 # at runtime and are never linked, so TARGET_RUNTIME_DLLS misses them.
 function (_rexglue_stage_modules out_var target_name)
@@ -414,7 +440,7 @@ function (_rexglue_stage_modules out_var target_name)
   )
 endfunction ()
 
-# Stages the shared SDL3 next to the executable, where the modules find it. The modules load at
+# Stages the shared SDL3 for the executable, where the modules find it. The modules load at
 # runtime, so the executable does not link SDL3 and $<TARGET_RUNTIME_DLLS> misses it. On Linux and
 # macOS the copy takes the soname, since the modules refer to that name.
 function (_rexglue_stage_sdl out_var target_name)
@@ -425,6 +451,7 @@ function (_rexglue_stage_sdl out_var target_name)
   if (WIN32)
     _rexglue_stage_library(commands ${target_name} SDL3::SDL3-shared)
   else ()
+    _rexglue_get_stage_dir(${target_name} stage_dir)
     list(
       APPEND
       commands
@@ -433,7 +460,7 @@ function (_rexglue_stage_sdl out_var target_name)
       -E
       copy_if_different
       $<TARGET_FILE:SDL3::SDL3-shared>
-      $<TARGET_FILE_DIR:${target_name}>/$<TARGET_SONAME_FILE_NAME:SDL3::SDL3-shared>
+      ${stage_dir}/$<TARGET_SONAME_FILE_NAME:SDL3::SDL3-shared>
     )
     set_property(
       TARGET ${target_name}
@@ -449,11 +476,12 @@ function (_rexglue_stage_sdl out_var target_name)
 endfunction ()
 
 # rexglue_get_runtime_files(<host_target> <out_var>)
-# Sets out_var to the files rexglue_configure_target stages next to the host, being the SDK
-# libraries the host links, every provider module and the shared SDL3 under its staged
-# name. Each entry is the absolute path in the host folder, with generator expressions where the
-# path depends on the configuration. Call it after rexglue_configure_target and use it where
-# generator expressions are accepted, such as install(FILES) and file(GENERATE).
+# Sets out_var to the files rexglue_configure_target stages for the host, being the SDK libraries
+# the host links, every provider module, the shared SDL3 under its staged name, and on Windows the
+# assembly manifest of a LIBRARY_FOLDER. Each entry is the absolute path it is staged at, with
+# generator expressions where the path depends on the configuration. Call it after
+# rexglue_configure_target and use it where generator expressions are accepted, such as
+# install(FILES) and file(GENERATE).
 function (rexglue_get_runtime_files target_name out_var)
   get_target_property(files ${target_name} REXGLUE_RUNTIME_FILES)
   if (NOT files)
@@ -466,13 +494,28 @@ function (rexglue_get_runtime_files target_name out_var)
 endfunction ()
 
 # Fails configure when the keywords of rexglue_configure_target are wrong. Takes the unparsed
-# arguments, the names with missing values, NO_COPY as a boolean and the EXCLUDE names in
-# quotes.
-function (_rexglue_check_copy_args unparsed missing no_copy excluded)
+# arguments, the names with missing values, NO_COPY as a boolean, the LIBRARY_FOLDER and the
+# EXCLUDE names in quotes.
+function (_rexglue_check_copy_args unparsed missing no_copy library_folder excluded)
   if (unparsed)
     list(GET unparsed 0 rejected)
     message(FATAL_ERROR "rexglue_configure_target: '${rejected}' is not accepted. The keywords "
-                        "are NO_COPY and EXCLUDE <name>..."
+                        "are NO_COPY, LIBRARY_FOLDER <name> and EXCLUDE <name>..."
+    )
+  endif ()
+  if ("LIBRARY_FOLDER" IN_LIST missing)
+    message(FATAL_ERROR "rexglue_configure_target: LIBRARY_FOLDER needs a name")
+  endif ()
+  if (library_folder AND NOT library_folder MATCHES "^[A-Za-z0-9][A-Za-z0-9_-]*$")
+    message(
+      FATAL_ERROR
+        "rexglue_configure_target: LIBRARY_FOLDER '${library_folder}' is not a "
+        "folder name. It starts with a letter or a digit and holds letters, digits, '_' and '-'"
+    )
+  endif ()
+  if (no_copy AND library_folder)
+    message(FATAL_ERROR "rexglue_configure_target: NO_COPY copies nothing, so it cannot be "
+                        "combined with LIBRARY_FOLDER"
     )
   endif ()
   if ("EXCLUDE" IN_LIST missing)
@@ -525,7 +568,17 @@ function (_rexglue_stage_runtime_files target_name)
   _rexglue_add_stage_step(${target_name} "${dll_excludes}" ${stage_commands})
 endfunction ()
 
-# rexglue_configure_target(<target> [NO_COPY] [EXCLUDE <name>...]) - Host application
+# Makes a Windows executable load the DLLs it imports from its library folder. The folder is a
+# private side-by-side assembly of the same name, which the manifest of the executable depends on
+# and the manifest in the folder describes.
+function (_rexglue_link_library_folder target_name library_folder)
+  string(CONCAT identity "type='win32' name='${library_folder}' version='1.0.0.0' " "language='*'")
+  target_link_options(${target_name} PRIVATE "LINKER:/MANIFESTDEPENDENCY:${identity}")
+  _rexglue_add_runtime_file(${target_name} "${library_folder}.manifest")
+endfunction ()
+
+# rexglue_configure_target(<target> [NO_COPY] [LIBRARY_FOLDER <name>] [EXCLUDE <name>...])
+#   - Host application
 # It adds
 #   - Build-config define for the version stamp
 #   - $ORIGIN RPATH on UNIX so the host finds librexkernel.so next to itself, and in the install
@@ -537,6 +590,11 @@ endfunction ()
 # Keywords:
 #   NO_COPY           Copies nothing. The RPATH, the defines, the allocator and the optimus source
 #                     still apply.
+#   LIBRARY_FOLDER <name>
+#                     Copies to the folder <name> in the executable folder, and makes the executable
+#                     load its libraries from there. The DLL modules of the title go there too. An
+#                     APK has one library folder, so Android ignores it. NO_COPY with LIBRARY_FOLDER
+#                     is an error.
 #   EXCLUDE <name>... Skips the named items. A name is a provider module target (rexfilesystem,
 #                     rexapu, rexhid, rexui, rexgpu, rexxam, rexxbdm, rexgpu-xenos-null,
 #                     rexgpu-xenos-vulkan, rexgpu-xenos-d3d12, rexapu-sdl3, rexhid-sdl3,
@@ -544,21 +602,34 @@ endfunction ()
 #                     rexkernel, rexapp, TracyClient) or SDL3. A name of another platform is
 #                     accepted and ignored. NO_COPY with EXCLUDE is an error.
 function (rexglue_configure_target target_name)
-  cmake_parse_arguments(PARSE_ARGV 1 ARG "NO_COPY" "" "EXCLUDE")
+  cmake_parse_arguments(PARSE_ARGV 1 ARG "NO_COPY" "LIBRARY_FOLDER" "EXCLUDE")
   rexglue_check_stdlib()
   _rexglue_check_copy_args(
-    "${ARG_UNPARSED_ARGUMENTS}" "${ARG_KEYWORDS_MISSING_VALUES}" "${ARG_NO_COPY}" "${ARG_EXCLUDE}"
+    "${ARG_UNPARSED_ARGUMENTS}" "${ARG_KEYWORDS_MISSING_VALUES}" "${ARG_NO_COPY}"
+    "${ARG_LIBRARY_FOLDER}" "${ARG_EXCLUDE}"
   )
+  set(library_folder "${ARG_LIBRARY_FOLDER}")
+  if (ANDROID)
+    set(library_folder "")
+  endif ()
+  string(TOLOWER "${library_folder}" folder_name)
+  string(TOLOWER "${target_name}" executable_name)
+  if (folder_name STREQUAL executable_name)
+    message(FATAL_ERROR "rexglue_configure_target: LIBRARY_FOLDER '${library_folder}' is the "
+                        "name of the executable"
+    )
+  endif ()
+  set_property(TARGET ${target_name} PROPERTY REXGLUE_LIBRARY_FOLDER "${library_folder}")
 
   target_compile_definitions(${target_name} PRIVATE REXGLUE_BUILD_CONFIG="$<CONFIG>")
 
   if (UNIX AND NOT APPLE)
-    rexglue_set_rpath(${target_name} "$ORIGIN")
+    rexglue_set_rpath(${target_name} "$ORIGIN" ${library_folder})
   elseif (APPLE)
     # macOS analogue of $ORIGIN to resolve @rpath dylibs (librexkernel,
     # libTracyClient, ...) next to the executable. Pairs with the runtime
     # dylib staging below so the app is self-contained.
-    rexglue_set_rpath(${target_name} "@executable_path")
+    rexglue_set_rpath(${target_name} "@executable_path" ${library_folder})
   endif ()
 
   rexglue_apply_target_settings(${target_name})
@@ -570,6 +641,9 @@ function (rexglue_configure_target target_name)
       "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/rexglue_optimus.cpp.in" "${optimus_source}" COPYONLY
     )
     target_sources(${target_name} PRIVATE "${optimus_source}")
+    if (library_folder)
+      _rexglue_link_library_folder(${target_name} ${library_folder})
+    endif ()
   endif ()
 
   if (NOT ARG_NO_COPY)
