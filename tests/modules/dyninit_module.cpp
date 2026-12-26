@@ -13,6 +13,9 @@
 
 namespace {
 
+constexpr rex::ModuleName kDynInitModule{"rexmodule-test-dyninit"};
+constexpr rex::ModuleName kOtherModule{"rexmodule-test-dyninit-other"};
+
 const int kMode = []() noexcept {
   volatile int seed = 2;
   return seed % 2 + 1;
@@ -20,8 +23,8 @@ const int kMode = []() noexcept {
 
 class DynInitModule final : public rex::Module {
  public:
-  std::string_view GetName() const override {
-    return kMode == 1 ? "rexmodule-test-dyninit" : "rexmodule-test-dyninit-other";
+  const rex::ModuleName& GetName() const override {
+    return kMode == 1 ? kDynInitModule : kOtherModule;
   }
 };
 

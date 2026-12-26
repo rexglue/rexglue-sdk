@@ -52,7 +52,7 @@ class FakeOther final : public IOther {};
 
 class DeclaredModule final : public rex::Module, public IExample, public IOther {
  public:
-  REX_MODULE_NAME("declared")
+  REX_MODULE_NAME(rex::ModuleName("declared"))
   REX_SERVES(IExample, IOther)
   REX_NEEDS(IRequired, IAlso)
   REX_INIT_AFTER(IEarlier)
@@ -62,19 +62,19 @@ class DeclaredModule final : public rex::Module, public IExample, public IOther 
 
 class NeedsOnlyModule final : public rex::Module {
  public:
-  REX_MODULE_NAME("needs_only")
+  REX_MODULE_NAME(rex::ModuleName("needs_only"))
   REX_NEEDS(IRequired)
 };
 
 class InitAfterOnlyModule final : public rex::Module {
  public:
-  REX_MODULE_NAME("init_after_only")
+  REX_MODULE_NAME(rex::ModuleName("init_after_only"))
   REX_INIT_AFTER(IEarlier)
 };
 
 class ServedFromModule final : public rex::Module {
  public:
-  REX_MODULE_NAME("served_from")
+  REX_MODULE_NAME(rex::ModuleName("served_from"))
   REX_SERVES_FROM(Current(), IExample)
 
   FakeExample* current = nullptr;
@@ -91,7 +91,7 @@ class RuntimeNamedModule final : public rex::Module {
  public:
   explicit RuntimeNamedModule(std::string_view name) : name_(name) {}
 
-  std::string_view GetName() const override { return name_; }
+  const rex::ModuleName& GetName() const override { return name_; }
   std::span<const rex::InterfaceType> GetServedInterfaces() const override {
     static constexpr rex::InterfaceType kServed[] = {IOther::kInterface};
     return kServed;
@@ -101,7 +101,7 @@ class RuntimeNamedModule final : public rex::Module {
   }
 
  private:
-  std::string_view name_;
+  rex::ModuleName name_;
   FakeOther other_;
 };
 
@@ -166,7 +166,7 @@ REX_TEST_CASE("the factory returns null for another name", "[base][module]") {
 REX_TEST_CASE("a module declared with the class body macros reports its name, interfaces and needs",
               "[base][module]") {
   DeclaredModule module;
-  CHECK(module.GetName() == "declared");
+  CHECK(module.GetName() == rex::ModuleName("declared"));
   CHECK(SameTypes(module.GetServedInterfaces(), {IExample::kInterface, IOther::kInterface}));
   CHECK(module.QueryInterface(IExample::kInterface.name, IExample::kInterface.version) ==
         static_cast<IExample*>(&module));
@@ -213,11 +213,28 @@ REX_TEST_CASE("REX_SERVES_FROM answers from the object its expression gives at e
 
 REX_TEST_CASE("a Module with a run time name and its own QueryInterface answers as it defines",
               "[base][module]") {
-  RuntimeNamedModule module("named at run time");
-  CHECK(module.GetName() == "named at run time");
+  RuntimeNamedModule module("named_at_run_time");
+  CHECK(module.GetName() == rex::ModuleName("named_at_run_time"));
   CHECK(SameTypes(module.GetServedInterfaces(), {IOther::kInterface}));
   CHECK(module.QueryInterface(IOther::kInterface.name, IOther::kInterface.version) != nullptr);
   CHECK(module.QueryInterface(IExample::kInterface.name, IExample::kInterface.version) == nullptr);
   CHECK(module.GetNeeds().required.empty());
   CHECK(module.GetNeeds().init_after.empty());
+}
+
+static_assert(rex::ModuleName::IsValid("rexapu-sdl3"));
+static_assert(rex::ModuleName::IsValid("A_1.b"));
+static_assert(!rex::ModuleName::IsValid(""));
+static_assert(!rex::ModuleName::IsValid("."));
+static_assert(!rex::ModuleName::IsValid(".."));
+static_assert(!rex::ModuleName::IsValid("a/b"));
+static_assert(!rex::ModuleName::IsValid("a\\b"));
+static_assert(!rex::ModuleName::IsValid("a b"));
+static_assert(std::is_trivially_copyable_v<rex::ModuleName>);
+
+REX_TEST_CASE("a module name holds 63 characters and not 64", "[base][module]") {
+  const std::string longest(63, 'a');
+  REQUIRE(rex::ModuleName::IsValid(longest));
+  CHECK(rex::ModuleName(longest).GetText() == longest);
+  CHECK_FALSE(rex::ModuleName::IsValid(longest + 'a'));
 }

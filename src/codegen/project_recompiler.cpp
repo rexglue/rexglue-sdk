@@ -506,7 +506,7 @@ Result<void> ProjectRecompiler::RunTree(const ProjectRecompilerOptions& opts,
   for (const auto& view : dll_views) {
     image_ranges.emplace_back(view.GetBaseAddress(), view.GetImageSize());
   }
-  rex::filesystem::IFileSystemFactory* files = REX_FILES();
+  rex::filesystem::IFileSystemFactory* files = REX_FILESYSTEM();
   if (!files) {
     return Err<void>(ErrorCategory::kModule, "the file system module is not running");
   }

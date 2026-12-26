@@ -42,7 +42,6 @@
 *[present thread]: The thread that shows finished frames in the window.
 *[register sharing]: A property of a recompiled function that uses the register values of its caller and has none of its own. Codegen sets it for code that continues the work of its caller, such as a handler block of an SEH scope that the compiler emitted as a separate function. The manifest key is share_registers.
 *[shared layer]: The manifest keys outside [project], [entrypoint] and [[modules]], which apply to every binary.
-*[driver context]: What a driver receives from the SDK, which is an IDriverContext when it starts and the game interfaces when a game attaches.
 *[title workspace]: The memory that XAM allocates from on behalf of the game, through ITitleWorkspace.
 *[tool mode]: A runtime with no image selector, which tools such as rexglue use to read a XEX. It loads the kernel and mounts the game files, but installs no recompiled code.
 *[write watch]: A one shot watch on a physical page that calls its listeners on the next write, including host writes through GuestMemory.

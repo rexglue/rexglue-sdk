@@ -86,7 +86,6 @@ struct UISystem::State {
   rex::hid::IInputSystem* input = nullptr;
   rex::apu::IAudioSystem* audio = nullptr;
   rex::gpu::IGraphicsSystem* graphics = nullptr;
-  IInterfaceFactory* drivers = nullptr;
   MoveOnlyFunction<void(u32, u32)> resize_handler;
   MoveOnlyFunction<void(const NativeWindow&)> window_handler;
   /** The native window the window handler last received, or the one at the window opening. */
@@ -110,6 +109,8 @@ struct UISystem::State {
   std::condition_variable post_wake;
   std::deque<MoveOnlyFunction<void()>> posts;
   u32 sync_calls = 0;
+  /** The calls of IUIDriver::WakeUp that run now. Guarded by post_mutex. */
+  u32 wake_calls = 0;
   /** The waiting calls that DrawOverlays posted. Guarded by post_mutex. */
   std::vector<std::shared_ptr<SyncWait>> refusable;
   std::condition_variable sync_idle;
@@ -128,6 +129,7 @@ struct UISystem::State {
   ILogger* logger = nullptr;
   ui::BindTable binds;
   std::unique_ptr<ui::OverlayRegistry> overlays;
+  ScopeGuard standard_overlays;
   std::unique_ptr<ui::ModuleOverlayContext> overlay_context;
   std::unique_ptr<log::LogCaptureSink> log_capture;
   ScopeGuard log_capture_guard;

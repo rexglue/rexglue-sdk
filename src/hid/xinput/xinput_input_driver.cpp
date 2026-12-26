@@ -17,9 +17,6 @@
 #include <format>
 #include <memory>
 
-#include <rex/driver.h>
-#include <rex/driver_context.h>
-#include <rex/driver_registration.h>
 #include <rex/hid/input_driver.h>
 #include <rex/hid/pad.h>
 
@@ -51,12 +48,13 @@ Error NotConnected() {
 
 }  // namespace
 
-std::string_view XInputInputDriver::GetName() const {
-  return "xinput";
+Result<void> XInputInputDriver::Connect(IInterfaceFactory&) {
+  rex::memory::SetTagName(rex::hid::kHID, "HID");
+  return {};
 }
 
-Result<void> XInputInputDriver::Initialize(IDriverContext&) {
-  if (!library_.Load("xinput1_4.dll")) {
+Result<void> XInputInputDriver::Init() {
+  if (!library_ && !library_.Load("xinput1_4.dll")) {
     return Err(ErrorCategory::kPlatform,
                std::format("xinput1_4.dll cannot be loaded, {}", library_.GetLastError()));
   }
@@ -91,11 +89,12 @@ void XInputInputDriver::Shutdown() {
     plug_poll_.request_stop();
     plug_poll_.join();
   }
-  get_capabilities_ = nullptr;
-  get_state_ = nullptr;
-  get_state_ex_ = nullptr;
-  set_state_ = nullptr;
-  library_.Close();
+  for (u32 slot = 0; set_state_ && slot < kSlotCount; ++slot) {
+    if (connected_[slot]) {
+      XINPUT_VIBRATION off{};
+      set_state_(slot, &off);
+    }
+  }
 }
 
 void XInputInputDriver::Poll() {
@@ -192,26 +191,6 @@ Result<void> XInputInputDriver::SetDeviceVibration(PadDeviceID id, const PadVibr
   return {};
 }
 
-Result<void> XInputInputProvider::Connect(IInterfaceFactory&) {
-  rex::memory::SetTagName(rex::hid::kHID, "HID");
-  return {};
-}
-
-namespace {
-
-std::unique_ptr<IDriver> CreateXInput() {
-  return std::make_unique<XInputInputDriver>();
-}
-
-constexpr std::array<DriverRegistration, 1> kDrivers = {
-    DriverRegistration{DriverType::kInput, "xinput", &CreateXInput}};
-
-}  // namespace
-
-std::span<const DriverRegistration> XInputInputProvider::GetDrivers() const {
-  return kDrivers;
-}
-
 }  // namespace rex::hid::xinput
 
-REX_DECLARE_MODULE(rex::hid::xinput::XInputInputProvider)
+REX_DECLARE_MODULE(rex::hid::xinput::XInputInputDriver)

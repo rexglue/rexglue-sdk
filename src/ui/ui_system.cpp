@@ -8,7 +8,6 @@
 #include <utility>
 
 #include <rex/apu/audio_system.h>
-#include <rex/driver_module.h>
 #include <rex/path_settings.h>
 #include <rex/platform/process.h>
 #include <rex/gpu/graphics_system.h>
@@ -73,6 +72,10 @@ bool UISystem::IsHeadless() const {
   return state_->headless.load();
 }
 
+void UISystem::SetHeadless(bool headless) {
+  state_->headless = headless;
+}
+
 bool UISystem::HasWindow() const {
   return state_->window_open.load();
 }
@@ -113,9 +116,21 @@ void UISystem::ApplyWindowSize() {
 
 void UISystem::State::WakeLoop() {
   post_wake.notify_all();
-  if (driver && window_open.load()) {
-    driver->WakeUp();
+  rex::ui::IUIDriver* woken = nullptr;
+  {
+    std::lock_guard lock(post_mutex);
+    if (!window_open.load() || !driver) {
+      return;
+    }
+    woken = driver;
+    ++wake_calls;
   }
+  const ScopeGuard finished([this] {
+    std::lock_guard lock(post_mutex);
+    --wake_calls;
+    sync_idle.notify_all();
+  });
+  woken->WakeUp();
 }
 
 void UISystem::State::ExecutePosts() {
@@ -223,8 +238,8 @@ bool UISystem::RunSynchronousUnless(MoveOnlyFunction<void()> fn, const std::atom
     std::lock_guard lock(s.post_mutex);
     --s.sync_calls;
     std::erase(s.refusable, shared);
+    s.sync_idle.notify_all();
   }
-  s.sync_idle.notify_all();
   return ran;
 }
 
@@ -309,11 +324,7 @@ void UISystem::State::OpenWindow() {
   config.fullscreen_exclusive = fullscreen.exclusive;
   config.monitor = fullscreen.monitor;
   if (graphics) {
-    const std::string graphics_driver = graphics->GetDriverName();
-    const DriverRegistration* registration =
-        FindDriver(*drivers, DriverType::kGraphics, graphics_driver);
-    config.vulkan_surface =
-        registration ? registration->vulkan_surface : graphics_driver == "xenos-vulkan";
+    config.vulkan_surface = graphics->RequireVulkanSurface();
   }
   config.mode_width = fullscreen.mode_width;
   config.mode_height = fullscreen.mode_height;
@@ -364,7 +375,9 @@ void UISystem::State::OpenWindow() {
       *console, *console_host, *log_capture, achievements, frame_stats});
   overlays = std::make_unique<ui::OverlayRegistry>(*imgui, binds, *overlay_context);
   overlays->SetChangeCallback([this] { SyncOverlayBlock(); });
-  if (auto added = overlays->Add(kStandardOverlayEntries); !added) {
+  if (auto added = overlays->Add(kStandardOverlayEntries)) {
+    standard_overlays = std::move(*added);
+  } else {
     REXUI_WARN("{}", added.error().message);
   }
   WatchWindowSettings();
@@ -428,8 +441,7 @@ void UISystem::State::CloseWindow() {
 
 Result<void> UISystem::Start(rex::ui::IUIDriver* ui_driver, rex::hid::IInputSystem* input,
                              rex::apu::IAudioSystem& audio, rex::gpu::IGraphicsSystem& graphics,
-                             IInterfaceFactory& drivers, ISettingsRegistry& settings,
-                             ILogger& logger) {
+                             ISettingsRegistry& settings, ILogger& logger) {
   State& s = *state_;
   if (s.started.load()) {
     return Err(ErrorCategory::kRuntime, "the UI system already started");
@@ -439,7 +451,6 @@ Result<void> UISystem::Start(rex::ui::IUIDriver* ui_driver, rex::hid::IInputSyst
   s.input = input;
   s.audio = &audio;
   s.graphics = &graphics;
-  s.drivers = &drivers;
   s.registry = &settings;
   s.logger = &logger;
   s.headless = !ui_driver || !ui_driver->HasDisplay();
@@ -477,9 +488,9 @@ void UISystem::Stop() {
   s.ExecutePosts();
   {
     std::unique_lock lock(s.post_mutex);
-    s.sync_idle.wait(lock, [&] { return s.sync_calls == 0; });
+    s.sync_idle.wait(lock, [&] { return s.sync_calls == 0 && s.wake_calls == 0; });
+    s.driver = nullptr;
   }
-  s.driver = nullptr;
   s.input = nullptr;
   s.audio = nullptr;
   s.graphics = nullptr;
@@ -487,9 +498,9 @@ void UISystem::Stop() {
   s.started = false;
 }
 
-Result<void> UISystem::AddOverlays(std::span<const rex::ui::OverlayConfig> overlays) {
+Result<ScopeGuard> UISystem::AddOverlays(std::span<const rex::ui::OverlayConfig> overlays) {
   if (!state_->overlays) {
-    return Err(ErrorCategory::kRuntime, "no window is open");
+    return Err<ScopeGuard>(ErrorCategory::kRuntime, "no window is open");
   }
   return state_->overlays->Add(overlays);
 }

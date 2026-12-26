@@ -20,9 +20,6 @@
 #include <imgui.h>
 
 #include <rex/app_info.h>
-#include <rex/driver.h>
-#include <rex/driver_context.h>
-#include <rex/driver_registration.h>
 #include <rex/gpu/graphics_driver.h>
 #include <rex/platform.h>
 #include <rex/platform/native_window.h>
@@ -33,8 +30,7 @@
 #include <rex/ui/window.h>
 
 #include "base/module_group.h"
-#include "base/module_registration.h"
-#include "gpu/fake_driver_context.h"
+#include "gpu/xenos/xenos_graphics_driver_base.h"
 
 namespace {
 
@@ -45,10 +41,7 @@ constexpr ImU32 kFrameColor = IM_COL32(32, 192, 64, 255);
 
 class FakeAppInfo final : public rex::IAppInfo {
  public:
-  const rex::AppSysRequirements& GetRequirements() const override { return needs; }
   std::string_view GetAppName() const override { return "vulkan_window_test"; }
-
-  rex::AppSysRequirements needs;
 };
 
 class IgnoredEvents final : public rex::ui::IUIEventListener {
@@ -91,37 +84,22 @@ struct ColorFrame {
 /** The SDL3 UI driver and the Vulkan graphics driver, loaded from their modules. */
 struct WindowFixture {
   WindowFixture() {
-    group.Serve(static_cast<rex::IDriverContext&>(context), rex::IDriverContext::kInterface);
     group.Serve(static_cast<rex::IAppInfo&>(info), rex::IAppInfo::kInterface);
     REQUIRE(group.Load("rexgpu").has_value());
     REQUIRE(group.Load("rexgpu-xenos-vulkan").has_value());
-    REQUIRE(group.Load("rexui-sdl3").has_value());
     REQUIRE(group.Connect().has_value());
-    ui = Create<rex::ui::IUIDriver>(rex::DriverType::kUI, "sdl3");
-    REQUIRE(ui);
-    gpu = Create<rex::gpu::IGraphicsDriver>(rex::DriverType::kGraphics, "xenos-vulkan");
-    REQUIRE(gpu);
+    REQUIRE(ui_group.Load("rexui-sdl3").has_value());
+    REQUIRE(ui_group.Connect().has_value());
+    ui = ui_group.FindAll<rex::ui::IUIDriver>().front();
+    gpu = static_cast<rex::gpu::XenosGraphicsDriverBase*>(
+        group.FindAll<rex::gpu::IGraphicsDriver>().front());
   }
 
   ~WindowFixture() {
     if (gpu) {
       gpu->Shutdown();
-      gpu.reset();
     }
-    if (ui) {
-      ui->Shutdown();
-      ui.reset();
-    }
-  }
-
-  template <typename T>
-  std::unique_ptr<T> Create(rex::DriverType type, std::string_view name) {
-    for (const rex::DriverRegistration* registration : rex::test::GetRegistrations(group, type)) {
-      if (registration->name == name) {
-        return std::unique_ptr<T>(static_cast<T*>(registration->create().release()));
-      }
-    }
-    return nullptr;
+    ui_group.Shutdown();
   }
 
   /**
@@ -133,7 +111,7 @@ struct WindowFixture {
     SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
     REQUIRE(
         REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "ui.sdl.video_driver", "").has_value());
-    REQUIRE(ui->Initialize(context).has_value());
+    REQUIRE(ui_group.Init().has_value());
     if (!ui->HasDisplay()) {
       return false;
     }
@@ -150,7 +128,9 @@ struct WindowFixture {
 #if REX_PLATFORM_ANDROID
     CHECK(window->type == rex::NativeWindow::Type::kAndroid);
 #endif
-    REQUIRE(gpu->Initialize(context).has_value());
+    if (!gpu->Init(true)) {
+      return false;
+    }
     if (!gpu->SetSurface(*window)) {
       return false;
     }
@@ -182,11 +162,11 @@ struct WindowFixture {
     return presented;
   }
 
-  rex::test::FakeDriverContext context;
   FakeAppInfo info;
   rex::ModuleGroup group;
-  std::unique_ptr<rex::ui::IUIDriver> ui;
-  std::unique_ptr<rex::gpu::IGraphicsDriver> gpu;
+  rex::ModuleGroup ui_group;
+  rex::ui::IUIDriver* ui = nullptr;
+  rex::gpu::XenosGraphicsDriverBase* gpu = nullptr;
   rex::u32 width = 0;
   rex::u32 height = 0;
 };

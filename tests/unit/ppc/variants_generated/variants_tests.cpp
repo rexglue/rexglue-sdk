@@ -97,8 +97,8 @@ void RunOnVariant(std::string_view variant, Body&& body) {
 REX_TEST_CASE("A hook in a project with two variants replaces the function in each tree", "[ppc]") {
   const auto modules = GetRecompiledModules();
   REQUIRE(modules.size() == 2);
-  CHECK(modules[0]->GetName() == "demo-global");
-  CHECK(modules[1]->GetName() == "demo-asia");
+  CHECK(modules[0]->GetName() == rex::ModuleName("demo-global"));
+  CHECK(modules[1]->GetName() == rex::ModuleName("demo-asia"));
 
   PPCContext ctx{};
   ctx.r3.u64 = 0;

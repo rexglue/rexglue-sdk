@@ -24,7 +24,7 @@ The program links the first seven libraries of the table. At startup `rex::Init`
 | `rexfilesystem` | No | Yes | The filesystem |
 | `rexhid`, `rexapu`, `rexui`, `rexgpu` | No | Yes | The input, audio, UI and graphics systems |
 
-The [driver modules](#driver-modules) are loaded by name too, when a setting selects them. The `rexglue` tool creates projects and recompiles the XEX. It is a separate program and is never loaded into a game.
+The systems load the [driver modules](#driver-modules) that the settings select by name too. The `rexglue` tool creates projects and recompiles the XEX. It is a separate program and is never loaded into a game.
 
 ## Driver Modules
 
@@ -50,13 +50,14 @@ See [Modules and Interfaces](../app/modules.md#selecting-drivers) for how a syst
 | `rexxam` | `IXAMTitleLifecycle`, `IXAMTitleServices`, `IXAMLanguage`, `IXAMExports` | `ISettingsRegistry`, `ILogger` |
 | `rexxbdm` | `IXBDMExports` | none |
 | `rexkernel` | `IKernelControl`, `ICoreUnload`, `IObjectTable`, `IThreadRegistry`, `IModuleRegistry`, `INotificationBroadcaster`, `IOverlappedDispatcher` | `ISettingsRegistry`, `ILogger`, `IFileSystemFactory`, `IXAMLanguage`, `IXAMTitleLifecycle`, `IXAMTitleServices` |
-| `rexhid` | `IInputSystem` | `IDriverContext`, `IAppInfo`, `ISettingsRegistry`, `ILogger` |
-| `rexapu` | `IAudioSystem` | `IDriverContext`, `IAppInfo`, `ISettingsRegistry`, `ILogger` |
-| `rexui` | `IUISystem`, `IUIControl`, `IUIThread` | `IDriverContext`, `IAppInfo`, `ISettingsRegistry`, `ILogger` |
-| `rexgpu` | `IGraphicsSystem`, `IGraphicsControl` | `IDriverContext`, `IAppInfo`, `ISettingsRegistry`, `ILogger` |
+| `rexhid` | `IInputSystem` | `ISettingsRegistry`, `ILogger` |
+| `rexapu` | `IAudioSystem` | `ISettingsRegistry`, `ILogger` |
+| `rexui` | `IUISystem`, `IUIControl`, `IUIThread` | `IAppInfo`, `ISettingsRegistry`, `ILogger` |
+| `rexgpu` | `IGraphicsSystem`, `IGraphicsControl` | `ISettingsRegistry`, `ILogger` |
 
 - `IUIControl`, `IGraphicsControl`, `IXAMExports`, `IXBDMExports`, `IKernelControl` and `ICoreUnload` are private interfaces. Any module can serve one, and only the app and the kernel can find it.
 - A module that replaces `rexui` or `rexgpu` serves every interface in the row of that library. `rex/ui/ui_control.h` and `rex/gpu/graphics_control.h` declare the private ones.
+- `rexkernel`, `rexhid`, `rexapu`, `rexui` and `rexgpu` serve `IModuleEvents` in addition to the table. A module that replaces one of them can leave it out (see [Module Events](../app/modules.md#module-events)).
 - `rex/xam/xam_exports.h` and `rex/xbdm/xbdm_exports.h` declare `IXAMExports` and `IXBDMExports`.
 - The headers of `IKernelControl` and `ICoreUnload` are not installed.
 - The app serves `IAppInfo` itself, from a module that is compiled into the program. A `TitleApp` adds its recompiled module, which serves `IRecompiledImage`, at the first `Load`.

@@ -32,7 +32,7 @@
 
 REX_TEST_CASE("RecompiledModule serves IRecompiledImage with its image", "[kernel]") {
   rex::kernel::RecompiledModule module("demo", rex::test::MakeTitleImage());
-  CHECK(module.GetName() == "demo");
+  CHECK(module.GetName() == rex::ModuleName("demo"));
   auto* served = static_cast<rex::kernel::IRecompiledImage*>(
       module.QueryInterface(rex::kernel::IRecompiledImage::kInterface.name,
                             rex::kernel::IRecompiledImage::kInterface.version));

@@ -19,7 +19,7 @@ flowchart LR
     IS -- "users 0 to 3" --> XAM["XAM input exports"]
 ```
 
-`hid.drivers` lists the input drivers in priority order, separated by commas. When two drivers see the same pad, the driver listed first wins. If a driver fails to load, the SDK logs a warning and starts the others. See [Driver Modules](../appendix/binaries-and-modules.md#driver-modules) for the input drivers.
+`hid.drivers` lists the input drivers in priority order, separated by commas. When two drivers see the same pad, the driver listed first wins. If a driver fails to load, the SDK logs a warning and starts the others. Startup fails when the list names drivers and none loads. See [Driver Modules](../appendix/binaries-and-modules.md#driver-modules) for the input drivers.
 
 - The SDL3 driver reads gamepads through SDL. A relative `hid.sdl.mappings_file` is relative to `app.root`. With an empty path, the driver loads no extra mappings file. For a pad that has no entry in the SDL mappings or in the file, SDL builds a mapping from the buttons and axes that the host reports, where the host reports them. A pad with no mapping after that cannot be used, and the driver logs a warning with its name.
 - The XInput driver runs on Windows and reports the guide button.
@@ -150,7 +150,7 @@ Host code that is not part of the game, such as an overlay or a tool, reads inpu
 - `GetPointer` returns the pointer position, and `TakeMotion` and `TakeWheel` return the motion and wheel turns since the last call. The wheel counts whole steps (notches) and carries the remaining fraction to the next turn. While the window has no focus, a pointer move leaves the position and the moved flag unchanged and a wheel turn is not counted.
 - `ParseVirtualKey`, `VirtualKeyToString`, `ParseInputSource`, `InputSourceToString`, `ParseKeyChord` and `FormatKeyChord` convert keys, inputs and chords to and from text.
 
-`IInputSystem` has no call that sets gamepad state. To add an input source, write an input driver, a class that implements `rex::hid::IInputDriver` from `rex/hid/input_driver.h`. Provide it from a driver module (see [Write a Module](../app/modules.md#write-a-module)) and add its driver name to `hid.drivers`.
+`IInputSystem` has no call that sets gamepad state. To add an input source, write an input driver, a class that implements `rex::hid::IInputDriver` from `rex/hid/input_driver.h`. The class is a module (see [Write a Module](../app/modules.md#write-a-module)). Add its driver name to `hid.drivers`.
 
 ## Adding App Key Bindings
 

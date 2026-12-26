@@ -25,10 +25,6 @@
 
 #include <rex/apu/audio_driver.h>
 #include <rex/apu/audio_system.h>
-#include <rex/driver.h>
-#include <rex/driver_context.h>
-#include <rex/driver_registration.h>
-#include <rex/driver_module.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/types/status.h>
 #include <rex/kernel/function_dispatcher.h>
@@ -58,11 +54,11 @@ struct CaptureData {
 
 CaptureData g_capture;
 
-class CaptureDriver final : public rex::apu::IAudioDriver {
+class CaptureDriver final : public rex::Module, public rex::apu::IAudioDriver {
  public:
-  std::string_view GetName() const override { return "capture"; }
-  rex::Result<void> Initialize(rex::IDriverContext&) override { return {}; }
-  void Shutdown() override {}
+  REX_MODULE_NAME(rex::ModuleName("rexapu-capture"))
+  REX_SERVES(rex::apu::IAudioDriver)
+
   rex::Result<rex::u32> OpenDevice(rex::u32 channels, rex::apu::AudioFill fill) override {
     device_.Open(std::move(fill), channels, [](std::span<const rex::f32> samples) {
       std::lock_guard lock(g_capture.mutex);
@@ -77,20 +73,16 @@ class CaptureDriver final : public rex::apu::IAudioDriver {
   rex::test::PullDevice device_;
 };
 
-std::unique_ptr<rex::IDriver> CreateCapture() {
-  return std::make_unique<CaptureDriver>();
-}
-
-class CaptureProvider final : public rex::Module, public rex::IDriverModule {
+class CaptureProvider final : public rex::Module {
  public:
-  REX_MODULE_NAME("capture")
-  REX_SERVES(rex::IDriverModule)
+  REX_MODULE_NAME(rex::ModuleName("capture"))
 
-  std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
+  [[nodiscard]] rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
+    return factory.Get<rex::IModuleManager>()->Register(driver_);
+  }
 
  private:
-  static constexpr std::array<rex::DriverRegistration, 1> kDrivers = {
-      rex::DriverRegistration{rex::DriverType::kAudio, "capture", &CreateCapture}};
+  CaptureDriver driver_;
 };
 
 bool WaitFor(const std::function<bool()>& condition, int milliseconds = 3000) {

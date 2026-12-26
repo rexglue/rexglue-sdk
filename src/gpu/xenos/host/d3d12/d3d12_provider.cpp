@@ -10,6 +10,7 @@
  */
 
 #include <cstdlib>
+#include <format>
 
 #include <rex/assert.h>
 #include <rex/logging/log_category.h>
@@ -20,7 +21,6 @@
 
 #include <malloc.h>
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
-#include <format>
 #include <string>
 
 #include <rex/platform/perf.h>
@@ -59,16 +59,12 @@ bool D3D12Provider::IsD3D12APIAvailable() {
   return true;
 }
 
-std::unique_ptr<D3D12Provider> D3D12Provider::Create(i32 adapter_index,
-                                                     const D3D12Settings& settings) {
+Result<std::unique_ptr<D3D12Provider>> D3D12Provider::Create(i32 adapter_index,
+                                                             const D3D12Settings& settings) {
   auto provider = std::make_unique<D3D12Provider>(Key{});
   provider->settings_ = &settings;
-  if (!provider->Initialize(adapter_index)) {
-    REXGPU_FATAL(
-        "Unable to initialize Direct3D 12 graphics subsystem.\n"
-        "\n"
-        "Install the latest drivers for your GPU, which must support "
-        "Direct3D 12 with the feature level of at least 11_0.");
+  if (auto initialized = provider->Initialize(adapter_index); !initialized) {
+    return std::unexpected(std::move(initialized.error()));
   }
   return provider;
 }
@@ -129,11 +125,11 @@ bool D3D12Provider::EnableIncreaseBasePriorityPrivilege() {
   return enabled;
 }
 
-bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
+Result<void> D3D12Provider::Initialize(i32 adapter_index_wanted) {
   library_dxgi_ = LoadLibraryW(L"dxgi.dll");
   library_d3d12_ = LoadLibraryW(L"D3D12.dll");
   if (!library_dxgi_ || !library_d3d12_) {
-    REXUI_FAIL(false, "Failed to load dxgi.dll or D3D12.dll");
+    return Err(ErrorCategory::kRuntime, "Failed to load dxgi.dll or D3D12.dll");
   }
   bool libraries_loaded = true;
   libraries_loaded &= (pfn_create_dxgi_factory2_ = reinterpret_cast<PFNCreateDXGIFactory2>(
@@ -149,7 +145,7 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
       (pfn_d3d12_serialize_root_signature_ = reinterpret_cast<PFN_D3D12_SERIALIZE_ROOT_SIGNATURE>(
            GetProcAddress(library_d3d12_, "D3D12SerializeRootSignature"))) != nullptr;
   if (!libraries_loaded) {
-    REXUI_FAIL(false, "Failed to get DXGI or Direct3D 12 functions");
+    return Err(ErrorCategory::kRuntime, "Failed to get DXGI or Direct3D 12 functions");
   }
 
   pfn_d3d_disassemble_ = nullptr;
@@ -243,9 +239,11 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
     }
   }
   IDXGIFactory2* dxgi_factory;
-  if (FAILED(pfn_create_dxgi_factory2_(debug ? DXGI_CREATE_FACTORY_DEBUG : 0,
-                                       IID_PPV_ARGS(&dxgi_factory)))) {
-    REXUI_FAIL(false, "Failed to create a DXGI factory");
+  if (const HRESULT result = pfn_create_dxgi_factory2_(debug ? DXGI_CREATE_FACTORY_DEBUG : 0,
+                                                       IID_PPV_ARGS(&dxgi_factory));
+      FAILED(result)) {
+    return Err(ErrorCategory::kRuntime,
+               std::format("Failed to create a DXGI factory (0x{:08X})", static_cast<u32>(result)));
   }
 
   u32 adapter_index = 0;
@@ -275,18 +273,18 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
     ++adapter_index;
   }
   if (adapter == nullptr) {
-    REXUI_ERROR(
-        "Failed to get an adapter supporting Direct3D 12 with the feature "
-        "level of at least 11_0");
     dxgi_factory->Release();
-    return false;
+    return Err(ErrorCategory::kRuntime,
+               "Failed to get an adapter supporting Direct3D 12 with the feature level of at "
+               "least 11_0. Install the latest drivers for your GPU");
   }
   DXGI_ADAPTER_DESC adapter_desc;
-  if (FAILED(adapter->GetDesc(&adapter_desc))) {
-    REXUI_ERROR("Failed to get the DXGI adapter description");
+  if (const HRESULT result = adapter->GetDesc(&adapter_desc); FAILED(result)) {
     adapter->Release();
     dxgi_factory->Release();
-    return false;
+    return Err(ErrorCategory::kRuntime,
+               std::format("Failed to get the DXGI adapter description (0x{:08X})",
+                           static_cast<u32>(result)));
   }
   adapter_vendor_id_ = static_cast<GPUVendorID>(adapter_desc.VendorId);
   int adapter_name_mb_size =
@@ -301,11 +299,14 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
   }
 
   ID3D12Device* device;
-  if (FAILED(pfn_d3d12_create_device_(adapter, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)))) {
-    REXUI_ERROR("Failed to create a Direct3D 12 feature level 11_0 device");
+  if (const HRESULT result =
+          pfn_d3d12_create_device_(adapter, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device));
+      FAILED(result)) {
     adapter->Release();
     dxgi_factory->Release();
-    return false;
+    return Err(ErrorCategory::kRuntime,
+               std::format("Failed to create a Direct3D 12 feature level 11_0 device (0x{:08X})",
+                           static_cast<u32>(result)));
   }
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   PublishAdapterRunInfo(adapter, adapter_desc);
@@ -375,10 +376,9 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
           SUCCEEDED(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&direct_queue)));
     }
     if (!queue_created) {
-      REXUI_ERROR("Failed to create a Direct3D 12 direct command queue");
       device->Release();
       dxgi_factory->Release();
-      return false;
+      return Err(ErrorCategory::kRuntime, "Failed to create a Direct3D 12 direct command queue");
     }
   }
 
@@ -469,7 +469,7 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
 
   pfn_dxgi_get_debug_interface1_(0, IID_PPV_ARGS(&graphics_analysis_));
 
-  return true;
+  return Ok();
 }
 
 std::unique_ptr<Presenter> D3D12Provider::CreatePresenter(

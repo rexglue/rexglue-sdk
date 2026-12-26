@@ -63,15 +63,15 @@ class ObjectApp : private ObjectModules, public Base {
   using Base::Base;
 
  protected:
-  void OnModules(std::vector<std::string>& modules) override {
+  void OnModules(std::vector<ModuleName>& modules) override {
     Base::OnModules(modules);
     registered_.clear();
     for (IModule* module : GetAll()) {
-      if (std::ranges::find(modules, std::string(module->GetName())) != modules.end()) {
+      if (std::ranges::find(modules, module->GetName()) != modules.end()) {
         registered_.push_back(module);
       }
     }
-    std::erase_if(modules, [](const std::string& name) { return name != "rexgpu"; });
+    std::erase_if(modules, [](const ModuleName& name) { return name != modules::kGraphics; });
   }
 
   void OnRegisterCoreModules(std::vector<IModule*>& modules) override {

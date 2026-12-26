@@ -130,9 +130,9 @@ REX_DECLARE_INTERFACE(IFileSystemFactory, 4)
  * @return The system, or null when the app has none.
  *
  * @code
- * if (rex::filesystem::IFileSystemFactory* files = REX_FILES()) {
+ * if (rex::filesystem::IFileSystemFactory* files = REX_FILESYSTEM()) {
  *   std::unique_ptr<rex::filesystem::IFileSystem> mounts = files->Create();
  * }
  * @endcode
  */
-#define REX_FILES() REX_INTERFACE(::rex::filesystem::IFileSystemFactory)
+#define REX_FILESYSTEM() REX_INTERFACE(::rex::filesystem::IFileSystemFactory)

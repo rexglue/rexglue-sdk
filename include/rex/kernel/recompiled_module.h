@@ -11,7 +11,6 @@
 
 #pragma once
 
-#include <string>
 #include <string_view>
 
 #include <rex/module.h>
@@ -69,14 +68,14 @@ class REX_KERNEL_API RecompiledModule : public Module, public IRecompiledImage {
   RecompiledModule(std::string_view name, const ppc::PPCImage& image);
   ~RecompiledModule() override;
 
-  std::string_view GetName() const override;
+  const ModuleName& GetName() const override;
 
   const ppc::PPCImage& GetImage() const override;
   [[nodiscard]] Result<void> AttachTitle(TitleRuntime& title) override;
   void DetachTitle(TitleRuntime& title) override;
 
  private:
-  std::string name_;
+  ModuleName name_;
   ppc::PPCImage image_;
 };
 

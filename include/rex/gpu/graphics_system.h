@@ -33,9 +33,9 @@ class GraphicsSettings final : public SettingOwner {
   REX_SETTING(
       std::string, driver, "any",
       "Graphics driver. Values are xenos-d3d12, xenos-vulkan, xenos-null, the name of a driver "
-      "the program provides, none for no driver in an app that does not require one, or any for "
-      "xenos-d3d12 on Windows and xenos-vulkan elsewhere",
-      kInitOnly);
+      "the program provides, none for no driver, or any for xenos-d3d12,xenos-vulkan on Windows "
+      "and xenos-vulkan elsewhere. The first that loads of a comma separated list runs",
+      kRequiresRestart);
   REX_SETTING(bool, vsync, true, "Wait for vertical blank when presenting");
   REX_SETTING(f64, frame_limit, 0.0, "Most presents per second, 0 for no limit",
               Range{0.0, 1000.0});
@@ -50,12 +50,27 @@ class GraphicsSettings final : public SettingOwner {
               Range{-1, 5});
 };
 
+/** What a frame event carries. */
+struct FrameInfo {
+  u64 number = 0; /**< The title frame, counted from 1 for each title launch. */
+};
+
+/**
+ * The frame event of a module. A running module that serves it receives each title frame while a
+ * title is launched. A module that loads during a title receives the frames from then on, and one
+ * that unloads can still be in the call on the thread that ends the frame.
+ */
+REX_DECLARE_INTERFACE(IFrameEvents, 1)
+/** Runs in IGraphicsSystem::EndTitleFrame, on the guest thread that ends the frame. */
+  virtual void OnTitleFrame(const FrameInfo& frame) = 0;
+};
+
 /**
  * Runs the present thread when a driver exists and routes the guest kernel's
  * Vd calls and GPU register accesses to a Xenos driver. With no driver a project that presents
  * itself calls ReportFrame and UISystem::DrawOverlays from its own present.
  */
-REX_DECLARE_INTERFACE(IGraphicsSystem, 4)
+REX_DECLARE_INTERFACE(IGraphicsSystem, 6)
   virtual GraphicsSettings& GetSettings() = 0;
 
   virtual bool HasDriver() const = 0;
@@ -70,8 +85,24 @@ REX_DECLARE_INTERFACE(IGraphicsSystem, 4)
    */
   virtual void ReportFrame() = 0;
 
+  /**
+   * Ends one title frame and calls OnTitleFrame of each receiver. VdSwap calls it. A program that
+   * ends its frames without VdSwap calls it from its own swap hook. Call on a guest thread of the
+   * launched title.
+   */
+  virtual void EndTitleFrame() = 0;
+
   /** Returns the frame counters. Any thread. The result is a snapshot. */
   virtual FrameStats GetFrameStats() const = 0;
+
+  /**
+   * Returns what the window needs to have for the graphics driver, valid after the PreInit of the
+   * graphics module.
+   *
+   * @return True when the loaded driver presents through a Vulkan surface. With no driver, false on
+   *         Windows and true elsewhere.
+   */
+  virtual bool RequireVulkanSurface() const = 0;
 };
 
 }  // namespace rex::gpu

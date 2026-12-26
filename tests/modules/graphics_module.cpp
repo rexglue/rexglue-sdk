@@ -19,11 +19,13 @@
 
 namespace {
 
+constexpr rex::ModuleName kGraphicsTestModule{"rexmod-test-graphics"};
+
 class GraphicsModule final : public rex::Module,
                              public rex::gpu::IGraphicsSystem,
                              public rex::gpu::IGraphicsControl {
  public:
-  REX_MODULE_NAME("rexmod-test-graphics")
+  REX_MODULE_NAME(kGraphicsTestModule)
   REX_SERVES(rex::gpu::IGraphicsSystem, rex::gpu::IGraphicsControl)
   REX_NEEDS(rex::ISettingsRegistry)
 
@@ -40,7 +42,9 @@ class GraphicsModule final : public rex::Module,
   bool HasDriver() const override { return true; }
   std::string GetDriverName() const override { return "test"; }
   void ReportFrame() override {}
+  void EndTitleFrame() override {}
   rex::gpu::FrameStats GetFrameStats() const override { return {}; }
+  bool RequireVulkanSurface() const override { return false; }
 
   rex::Result<void> AttachTitle(const rex::TitleInfo&, rex::IPhysicalMemory&,
                                 rex::IPhysicalWriteWatch&, rex::IGuestInterrupts&) override {

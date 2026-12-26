@@ -15,6 +15,8 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -108,6 +110,12 @@ class ActiveDeviceTracker {
   void Observe(u32 user, const DeviceKey& key, const rex::hid::PadState& state);
   bool GetActive(u32 user, DeviceKey& out) const;
   void Forget(const DeviceKey& key);
+  /**
+   * Gives each key the new index of its source, and forgets a key whose source has none.
+   *
+   * @param sources The new index of each old source.
+   */
+  void MoveSources(std::span<const std::optional<u32>> sources);
 
  private:
   std::array<DeviceKey, kMaxUsers> active_{};
@@ -154,9 +162,6 @@ class KeystrokeSynth {
 /** The pad that answers when nothing else does. */
 class IdlePad final : public rex::hid::IInputDriver {
  public:
-  std::string_view GetName() const override { return "idle"; }
-  Result<void> Initialize(IDriverContext&) override { return {}; }
-  void Shutdown() override {}
   u64 GetDeviceRevision() const override { return 1; }
   void EnumerateDevices(std::vector<rex::hid::PadDevice>& out) override;
   Result<rex::hid::PadState> GetDeviceState(rex::hid::PadDeviceID id) override;
@@ -234,9 +239,6 @@ class KeyboardMousePad final : public rex::hid::IInputDriver {
                    const std::atomic<bool>& focused);
   ~KeyboardMousePad() override;
 
-  std::string_view GetName() const override { return "keyboard_mouse"; }
-  Result<void> Initialize(IDriverContext&) override { return {}; }
-  void Shutdown() override {}
   u64 GetDeviceRevision() const override;
   void EnumerateDevices(std::vector<rex::hid::PadDevice>& out) override;
   Result<rex::hid::PadState> GetDeviceState(rex::hid::PadDeviceID id) override;

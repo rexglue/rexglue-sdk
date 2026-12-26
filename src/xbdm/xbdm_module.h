@@ -22,7 +22,7 @@ namespace rex::xbdm {
 /** The XBDM module. It serves the bodies of the XBDM exports. */
 class XBDMModule final : public Module {
  public:
-  REX_MODULE_NAME("rexxbdm")
+  REX_MODULE_NAME(rex::modules::kXBDM)
   REX_SERVES_FROM(exports_, ::rex::xbdm::IXBDMExports)
 
  private:

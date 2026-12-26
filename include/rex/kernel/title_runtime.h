@@ -287,20 +287,23 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
 
 /**
  * The title launch and unload of every module that serves it. TitleRuntime::Launch calls the
- * modules in start order and TitleRuntime::Unload calls them in reverse start order, on the thread
- * that launches or unloads. Derive TitleEvents to override only the events a module uses.
+ * modules in start order and TitleRuntime::Unload calls them in reverse order, on the thread that
+ * launches or unloads. A module that IModuleManager::Load starts while a title runs gets
+ * OnTitleLaunch, and one that IModuleManager::Unload unloads then gets OnTitleUnload, both on the
+ * UI thread while guest threads run. Derive TitleEvents to override only the events a module uses.
  */
 REX_DECLARE_INTERFACE(ITitleEvents, 1)
 /**
- * Runs in TitleRuntime::Launch after the systems attach and before the main thread starts. Guest
- * memory is mapped and REX_RUNTIME() returns the runtime. A Launch from inside it returns an error.
+ * Runs in TitleRuntime::Launch after the systems attach and before the main thread starts, or in
+ * IModuleManager::Load while a title runs. Guest memory is mapped and REX_RUNTIME() returns the
+ * runtime. A Launch from inside it returns an error.
  * An Unload from inside it ends the launch with an error, and the modules launched before get
  * OnTitleUnload with the reason of that Unload.
  *
  * @param title The runtime that launches.
- * @return Ok, or an error that stops the launch. The modules launched before get OnTitleUnload
- *         with TitleUnloadReason::kLaunchFailed, and this module and the modules after it get no
- *         call.
+ * @return Ok, or an error that stops the launch, or fails the Load. A stopped launch gives the
+ *         modules launched before OnTitleUnload with TitleUnloadReason::kLaunchFailed, and this
+ *         module and the modules after it get no call.
  */
   [[nodiscard]] virtual Result<void> OnTitleLaunch(TitleRuntime& title) = 0;
 
@@ -308,7 +311,9 @@ REX_DECLARE_INTERFACE(ITitleEvents, 1)
    * Runs in TitleRuntime::Unload for a module whose OnTitleLaunch returned Ok, after every guest
    * thread has stopped and before the OnTitleStopped function. The UI system has detached the
    * title. Guest memory is mapped and REX_RUNTIME() returns the runtime. A Launch from inside it
-   * returns an error, and an Unload from inside it does nothing.
+   * returns an error, and an Unload from inside it does nothing. With
+   * TitleUnloadReason::kModuleUnload it runs in IModuleManager::Unload, and the title keeps
+   * running.
    *
    * @param title The runtime that unloads.
    * @param reason Why the title unloads.

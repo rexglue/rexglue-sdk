@@ -11,56 +11,71 @@
 #include "rex_test.h"
 
 #include <format>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include <rex/app/app.h>
-#include <rex/driver.h>
-#include <rex/driver_context.h>
-#include <rex/driver_registration.h>
 #include <rex/app_info.h>
+#include <rex/gpu/graphics_driver.h>
 #include <rex/platform.h>
+#include <rex/platform/native_window.h>
 
 #include "base/module_group.h"
-#include "base/module_registration.h"
-#include "gpu/fake_driver_context.h"
+#include "gpu/xenos/command_processor.h"
+#include "gpu/xenos/host/graphics_provider.h"
+#include "gpu/xenos/host/immediate_drawer.h"
+#include "gpu/xenos/host/presenter.h"
+#include "gpu/xenos/xenos_graphics_driver_base.h"
 
 namespace {
 
 class FakeAppInfo final : public rex::IAppInfo {
  public:
-  const rex::AppSysRequirements& GetRequirements() const override { return needs; }
   std::string_view GetAppName() const override { return "xenos_provider_test"; }
-
-  rex::AppSysRequirements needs;
 };
 
 struct GraphicsGroup {
-  rex::test::FakeDriverContext context;
   FakeAppInfo info;
   rex::ModuleGroup group;
 
   GraphicsGroup() {
-    group.Serve(static_cast<rex::IDriverContext&>(context), rex::IDriverContext::kInterface);
     group.Serve(static_cast<rex::IAppInfo&>(info), rex::IAppInfo::kInterface);
     REQUIRE(group.Load("rexgpu").has_value());
   }
 };
 
-const rex::DriverRegistration* FindGraphics(rex::ModuleGroup& group, std::string_view name) {
-  for (const rex::DriverRegistration* registration :
-       rex::test::GetRegistrations(group, rex::DriverType::kGraphics)) {
-    if (registration->name == name) {
-      return registration;
-    }
+/** A host device that builds no presenter. */
+class NoPresenterDevice final : public rex::gpu::GraphicsProvider {
+ public:
+  std::unique_ptr<rex::gpu::Presenter> CreatePresenter(
+      const rex::gpu::XenosGraphicsDriverBase&, rex::gpu::Presenter::HostGPULossCallback) override {
+    return nullptr;
   }
-  return nullptr;
+  std::unique_ptr<rex::gpu::OverlayDrawer> CreateImmediateDrawer() override { return nullptr; }
+};
+
+class NoPresenterDriver final : public rex::gpu::XenosGraphicsDriverBase {
+ private:
+  rex::Result<void> CreateProvider(bool) override {
+    provider_ = std::make_unique<NoPresenterDevice>();
+    return rex::Ok();
+  }
+  std::unique_ptr<rex::gpu::CommandProcessor> CreateCommandProcessor() override { return nullptr; }
+};
+
+rex::NativeWindow FakeWindow() {
+  static int handle = 0;
+  rex::NativeWindow window;
+  window.type = rex::NativeWindow::Type::kWin32;
+  window.window = &handle;
+  return window;
 }
 
 }  // namespace
 
-REX_TEST_CASE("each Xenos provider registers its driver by its full name", "[gpu][xenos]") {
+REX_TEST_CASE("each Xenos module serves its graphics driver", "[gpu][xenos]") {
   std::vector<std::string_view> names = {"xenos-null", "xenos-vulkan"};
 #if REX_PLATFORM_WIN32
   names.push_back("xenos-d3d12");
@@ -71,9 +86,25 @@ REX_TEST_CASE("each Xenos provider registers its driver by its full name", "[gpu
     rex::ModuleGroup& group = graphics.group;
     REQUIRE(group.Load(std::format("rexgpu-{}", name)).has_value());
     REQUIRE(group.Connect().has_value());
-    const rex::DriverRegistration* registration = FindGraphics(group, name);
-    REQUIRE(registration != nullptr);
-    CHECK(registration->vulkan_surface == (name == "xenos-vulkan"));
-    CHECK(registration->type == rex::DriverType::kGraphics);
+    const std::vector<rex::gpu::IGraphicsDriver*> drivers =
+        group.FindAll<rex::gpu::IGraphicsDriver>();
+    REQUIRE(drivers.size() == 1);
+    CHECK(drivers.front()->RequireVulkanSurface() == (name == "xenos-vulkan"));
   }
+}
+
+REX_TEST_CASE("a failed presenter keeps the host device", "[gpu][xenos]") {
+  NoPresenterDriver driver;
+  REQUIRE(driver.Init(true));
+  CHECK_FALSE(driver.SetSurface(FakeWindow()));
+  CHECK(driver.GetProvider() != nullptr);
+  driver.Shutdown();
+  CHECK(driver.GetProvider() == nullptr);
+}
+
+REX_TEST_CASE("a driver without presentation refuses a window", "[gpu][xenos]") {
+  NoPresenterDriver driver;
+  REQUIRE(driver.Init(false));
+  CHECK_FALSE(driver.SetSurface(FakeWindow()));
+  driver.Shutdown();
 }

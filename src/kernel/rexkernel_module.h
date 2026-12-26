@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <functional>
 #include <span>
 #include <string_view>
 
@@ -41,15 +42,19 @@ struct KernelServices {
   IInterfaceFactory* controls =
       nullptr; /**< The private factory the app set, null until it is set. */
   KernelSettings* kernel_settings = nullptr;
+  std::function<void()> title_ended; /**< Called each time a loaded title has ended, when set. */
 };
 
 /** Returns the services of the running kernel module, or null when the module is not connected. */
 const KernelServices* GetKernelServices();
 
 /** The kernel module. The program registers one with the app or loads it from rexkernel. */
-class KernelModule final : public Module, public IKernelControl, public ICoreUnload {
+class KernelModule final : public Module,
+                           public IKernelControl,
+                           public ICoreUnload,
+                           public IModuleEvents {
  public:
-  REX_MODULE_NAME("rexkernel")
+  REX_MODULE_NAME(rex::modules::kKernel)
   REX_NEEDS(ISettingsRegistry, ILogger, ::rex::filesystem::IFileSystemFactory,
             ::rex::xam::IXAMLanguage, ::rex::xam::IXAMTitleLifecycle, ::rex::xam::IXAMTitleServices)
 
@@ -68,12 +73,24 @@ class KernelModule final : public Module, public IKernelControl, public ICoreUnl
    */
   void OnModulesStop(bool reload) override;
 
+  bool IsTitleLoaded() const override;
+  void SetTitleEndHandler(std::function<void()> handler) override;
+  bool IsTitleChanging() const override;
+
+  /** Refuses the recompiled code of the loaded title. */
+  Result<void> CheckModuleUnload(const ModuleName& name) override;
+  /** Calls OnTitleLaunch of the module when the title launched the others. */
+  Result<void> OnModuleLoad(const ModuleName& name) override;
+  /** Calls OnTitleUnload of a module that got OnTitleLaunch. */
+  void OnModuleUnload(const ModuleName& name) override;
+
  private:
   Result<void> RegisterSettings();
   void RegisterCounters();
 
   KernelSettings kernel_settings_;
   IInterfaceFactory* factory_ = nullptr;
+  IModuleManager* modules_ = nullptr;
   ISettingsRegistry* settings_ = nullptr;
   ILogger* logger_ = nullptr;
   bool hooks_ = false;

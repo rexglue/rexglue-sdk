@@ -8,12 +8,7 @@ The SDK splits this work the same way. The audio system mixes the streams of sam
 
 `App::GetAudio()` returns the audio system as `IAudioSystem`, and the `rexapu` system library provides it. See [System Libraries](../app/modules.md#system-libraries) for what `rexapu` requires.
 
-The audio system plays through the driver that `apu.driver` selects. The result depends on the `audio` field of the `AppSysRequirements` that `App::GetRequirements` returns. A `TitleApp` requires audio.
-
-| Program | `apu.driver` names a driver | `apu.driver` is `none`, or no audio driver is available |
-|---|---|---|
-| Requires audio | Plays through the driver. | Startup fails. |
-| Does not require audio | Loads no driver. The mixer runs on its own clock, no device opens and no sound plays. | The same. |
+The audio system plays through the driver that `apu.driver` selects. With `none`, no device opens and no sound plays, and the mixer runs on its own clock, so the game keeps its timing. Startup fails when the setting names a driver and none loads.
 
 See [Driver Modules](../appendix/binaries-and-modules.md#driver-modules) for the audio driver module.
 

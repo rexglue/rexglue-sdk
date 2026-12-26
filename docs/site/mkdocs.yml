@@ -98,7 +98,7 @@ nav:
       - Audio: devices/audio.md
       - Input: devices/input.md
       - UI: devices/ui.md
-      - Writing a Driver: devices/driver-context.md
+      - Writing a Driver: devices/writing-a-driver.md
   - Reference:
       - Command Line: reference/cli.md
       - Shader Binding Layout: reference/shader-layout.md

@@ -26,7 +26,7 @@ namespace rex::filesystem {
 
 class FileSystemModule final : public Module, public IFileSystemFactory {
  public:
-  REX_MODULE_NAME("rexfilesystem")
+  REX_MODULE_NAME(rex::modules::kFilesystem)
   REX_SERVES(::rex::filesystem::IFileSystemFactory)
   REX_NEEDS(ILogger)
 

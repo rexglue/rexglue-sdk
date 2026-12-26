@@ -62,7 +62,7 @@ class EnvironmentScope {
 /** A code module that keeps the log settings as they are when the modules connect. */
 class ConnectWatcher final : public rex::Module {
  public:
-  REX_MODULE_NAME("connect_watcher")
+  REX_MODULE_NAME(rex::ModuleName("connect_watcher"))
 
   bool console = true;
   std::string level;

@@ -68,12 +68,6 @@ class HeadlessApp final : public rex::test::ObjectApp<rex::app::App> {
   }
 
  protected:
-  rex::AppSysRequirements GetRequirements() const override {
-    rex::AppSysRequirements needs;
-    needs.graphics = true;
-    return needs;
-  }
-
   rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
     REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "title.game_root",
                                   (folder_.path / "game").string()));
@@ -159,16 +153,15 @@ REX_TEST_CASE_METHOD(Fixture, "headless xenos title runs to first swap", "[gpu][
   CHECK(app.Finish() == 0);
 }
 
-REX_TEST_CASE_METHOD(Fixture, "an app that requires graphics refuses gpu.driver none",
+REX_TEST_CASE_METHOD(Fixture, "gpu.driver none starts an app without a graphics driver",
                      "[gpu][headless]") {
   HeadlessApp app("none");
-  const auto started = app.Start();
-  REQUIRE_FALSE(started);
-  CHECK(started.error().message.find("the app needs one") != std::string::npos);
-  app.Finish();
+  REQUIRE(app.Start());
+  CHECK_FALSE(app.GetGraphics().HasDriver());
+  CHECK(app.Finish() == 0);
 }
 
-REX_TEST_CASE_METHOD(Fixture, "required graphics missing stops the app with its name",
+REX_TEST_CASE_METHOD(Fixture, "a gpu.driver that does not load stops the app with its name",
                      "[gpu][headless]") {
   HeadlessApp app("nosuch");
   const auto started = app.Start();

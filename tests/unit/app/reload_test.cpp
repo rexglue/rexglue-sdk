@@ -28,12 +28,10 @@
 #include <thread>
 #include <vector>
 
+#include <rex/apu/audio_driver.h>
 #include <rex/app/app.h>
 #include <rex/app/title_app.h>
 #include <rex/cli.h>
-#include <rex/driver.h>
-#include <rex/driver_module.h>
-#include <rex/driver_registration.h>
 #include <rex/exit_code.h>
 #include <rex/gpu/xenos_graphics_driver.h>
 #include <rex/ui/ui_system.h>
@@ -49,7 +47,6 @@
 #include <rex/settings_registry.h>
 
 #include "app/lifecycle.h"
-#include "base/module_loader.h"
 #include "file_text.h"
 #include "kernel/title_entries.h"
 #include "kernel/title_fakes.h"
@@ -66,7 +63,7 @@ constexpr const char* kAboveSetting = "reloadabove.level";
 
 class CoreCounter final : public rex::Module {
  public:
-  REX_MODULE_NAME("reload_title_counter")
+  REX_MODULE_NAME(rex::ModuleName("reload_title_counter"))
 
   rex::Result<void> Connect(rex::IInterfaceFactory&) override {
     ++connects;
@@ -90,6 +87,9 @@ struct Record {
   std::vector<std::string> above_value;
   std::vector<int> counter_connects;
   std::vector<std::string> steps;
+  bool change_driver = false;
+  std::vector<std::string> audio_driver;
+  std::vector<bool> count_audio_runs;
 };
 
 Record g_record;
@@ -97,7 +97,7 @@ Record g_record;
 /** Records when it shuts down. Added last, it is the first module above core to shut down. */
 class LastProbe final : public rex::Module {
  public:
-  REX_MODULE_NAME("reload_last_probe")
+  REX_MODULE_NAME(rex::ModuleName("reload_last_probe"))
 
   void Shutdown() override { g_record.steps.push_back(std::format("module shutdown {}", run)); }
 
@@ -107,7 +107,7 @@ class LastProbe final : public rex::Module {
 /** Records the title unloads and the shutdown of one run. */
 class EventsProbe final : public rex::Module, public rex::kernel::TitleEvents {
  public:
-  REX_MODULE_NAME("reload_events")
+  REX_MODULE_NAME(rex::ModuleName("reload_events"))
   REX_SERVES(rex::kernel::ITitleEvents)
 
   void OnTitleUnload(rex::kernel::TitleRuntime&, rex::kernel::TitleUnloadReason reason) override {
@@ -130,7 +130,7 @@ class AboveSettings final : public rex::SettingOwner {
 /** Registers a setting owner while it is connected. */
 class AboveModule final : public rex::Module {
  public:
-  REX_MODULE_NAME("reload_above")
+  REX_MODULE_NAME(rex::ModuleName("reload_above"))
 
   rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
     registry_ = factory.Get<rex::ISettingsRegistry>();
@@ -158,7 +158,9 @@ class ReloadTitleApp final : public rex::test::ObjectApp<rex::app::TitleApp> {
   }
 
   rex::Result<void> AddLastProbe() {
-    return GetControlFactory().Get<rex::IModuleLoader>()->Add(last_probe_);
+    rex::IModuleManager* modules = GetControlFactory().Get<rex::IModuleManager>();
+    REX_TRY_VOID(modules->Register(last_probe_));
+    return modules->Load(last_probe_.GetName());
   }
 
   rex::Result<void> Start() { return Init(rex::CLIArgList::Parse(std::span<const std::string>{})); }
@@ -189,7 +191,9 @@ class ReloadTitleApp final : public rex::test::ObjectApp<rex::app::TitleApp> {
     REX_TRY_VOID(root.SetText(rex::SettingLayer::kTitle, folder.string()));
     REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "count"));
     REX_TRY_VOID(GetInput().GetSettings().drivers.SetText(rex::SettingLayer::kTitle, "count"));
-    REX_TRY_VOID(GetAudio().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "count"));
+    if (GetAudio().GetSettings().driver.GetLayer() <= rex::SettingLayer::kTitle) {
+      REX_TRY_VOID(GetAudio().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "count"));
+    }
     return settings.SetText(rex::SettingLayer::kTitle, "gpu.driver", "count");
   }
 
@@ -232,6 +236,16 @@ int TitleEntry(const rex::CLIArgList&) {
   if (run == 1) {
     CHECK(REX_SETTINGS().SetText(rex::SettingLayer::kRuntime, kKernelSetting, "true"));
     CHECK(REX_SETTINGS().SetText(rex::SettingLayer::kRuntime, kAboveSetting, "9"));
+  }
+  if (g_record.change_driver) {
+    g_record.audio_driver.push_back(app.GetAudio().GetSettings().driver.Get());
+    g_record.count_audio_runs.push_back(
+        REX_INTERFACE(rex::IModuleManager)
+            ->GetInterface<rex::apu::IAudioDriver>(rex::ModuleName("rexapu-count")) != nullptr);
+    if (run == 1) {
+      CHECK(REX_SETTINGS().SetText(rex::SettingLayer::kRuntime, "apu.driver", "none"));
+      CHECK(app.GetAudio().GetSettings().driver.Get() == "count");
+    }
   }
   auto above = REX_SETTINGS().Find(kAboveSetting);
   CHECK(above);
@@ -277,6 +291,16 @@ std::vector<std::filesystem::path> LogFiles(const std::filesystem::path& root) {
 }
 
 }  // namespace
+
+REX_TEST_CASE_METHOD(ReloadFixture, "a reload starts the driver a setting changed to",
+                     "[app][reload]") {
+  g_record.change_driver = true;
+  const int code = rex::app::detail::RunEntry(
+      &TitleEntry, rex::CLIArgList::Parse(std::span<const std::string>{}));
+  CHECK(code == 0);
+  CHECK(g_record.audio_driver == std::vector<std::string>{"count", "none", "none"});
+  CHECK(g_record.count_audio_runs == std::vector<bool>{true, false, false});
+}
 
 REX_TEST_CASE_METHOD(ReloadFixture, "a title app reloads to core twice", "[app][reload]") {
   const int code = rex::app::detail::RunEntry(
@@ -443,11 +467,11 @@ std::atomic<bool> g_sync_entered{false};
 std::atomic<bool> g_sync_served{false};
 
 /** A graphics driver whose present thread waits on the UI thread once. */
-class SyncGraphics final : public rex::gpu::IXenosGraphicsDriver {
+class SyncGraphics final : public rex::Module, public rex::gpu::IXenosGraphicsDriver {
  public:
-  std::string_view GetName() const override { return "sync"; }
-  rex::Result<void> Initialize(rex::IDriverContext&) override { return {}; }
-  void Shutdown() override {}
+  REX_MODULE_NAME(rex::ModuleName("rexgpu-count"))
+  REX_SERVES(rex::gpu::IGraphicsDriver)
+
   rex::Result<void> AttachTitle(const rex::TitleInfo&, rex::IPhysicalMemory&,
                                 rex::IPhysicalWriteWatch&, rex::IGuestInterrupts&) override {
     return {};
@@ -473,23 +497,23 @@ class SyncGraphics final : public rex::gpu::IXenosGraphicsDriver {
   void WriteRegister(rex::u32, rex::u32) override {}
 };
 
-std::unique_ptr<rex::IDriver> CreateSyncGraphics() {
-  return std::make_unique<SyncGraphics>();
-}
-
-class SyncProvider final : public rex::Module, public rex::IDriverModule {
+class SyncProvider final : public rex::Module {
  public:
-  REX_MODULE_NAME("sync_drivers")
-  REX_SERVES(rex::IDriverModule)
+  REX_MODULE_NAME(rex::ModuleName("sync_drivers"))
 
-  std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
+  [[nodiscard]] rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
+    auto* modules = factory.Get<rex::IModuleManager>();
+    REX_TRY_VOID(modules->Register(ui_));
+    REX_TRY_VOID(modules->Register(input_));
+    REX_TRY_VOID(modules->Register(audio_));
+    return modules->Register(graphics_);
+  }
 
  private:
-  static constexpr std::array<rex::DriverRegistration, 4> kDrivers = {
-      rex::DriverRegistration{rex::DriverType::kUI, "count", &rex::test::CreateUI},
-      rex::DriverRegistration{rex::DriverType::kInput, "count", &rex::test::CreateInput},
-      rex::DriverRegistration{rex::DriverType::kAudio, "count", &rex::test::CreateAudio},
-      rex::DriverRegistration{rex::DriverType::kGraphics, "count", &CreateSyncGraphics}};
+  rex::test::CountingAudio audio_;
+  rex::test::CountingInput input_;
+  rex::test_ui::FakeUIDriver ui_{rex::ModuleName("rexui-count")};
+  SyncGraphics graphics_;
 };
 
 class SyncApp final : public rex::test::ObjectApp<rex::app::App> {
@@ -499,14 +523,6 @@ class SyncApp final : public rex::test::ObjectApp<rex::app::App> {
   rex::Result<void> Start() { return Init(rex::CLIArgList::Parse(std::span<const std::string>{})); }
 
  protected:
-  rex::AppSysRequirements GetRequirements() const override {
-    rex::AppSysRequirements needs;
-    needs.graphics = true;
-    needs.ui = true;
-    needs.audio = true;
-    return needs;
-  }
-
   void OnRegisterModules(std::vector<rex::IModule*>& modules) override {
     ObjectApp::OnRegisterModules(modules);
     modules.push_back(&provider_);
@@ -566,9 +582,9 @@ class HoldApp final : public rex::test::ObjectApp<rex::app::App> {
   HoldApp() : ObjectApp("hold_reload") {}
 
  protected:
-  void OnModules(std::vector<std::string>& modules) override {
+  void OnModules(std::vector<rex::ModuleName>& modules) override {
     ObjectApp::OnModules(modules);
-    modules.push_back("rexmodule-test-reload");
+    modules.push_back(rex::ModuleName("rexmodule-test-reload"));
   }
 
   rex::Result<void> OnConfigure(rex::SettingsRegistry&) override {

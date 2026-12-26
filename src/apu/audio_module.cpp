@@ -3,7 +3,6 @@
 #include <rex/logging/log_category.h>
 #include <rex/logging/logger.h>
 #include <rex/settings_registry.h>
-#include <rex/driver_module.h>
 
 namespace rex::apu {
 
@@ -17,11 +16,9 @@ AudioSystem& AudioModule::GetOrCreateSystem() {
 
 Result<void> AudioModule::Connect(IInterfaceFactory& factory) {
   GetOrCreateSystem();
-  context_ = factory.Get<IDriverContext>();
-  needs_ = &factory.Get<IAppInfo>()->GetRequirements();
   settings_ = factory.Get<ISettingsRegistry>();
   logger_ = factory.Get<ILogger>();
-  factory_ = &factory;
+  modules_ = factory.Get<IModuleManager>();
   REX_TRY_VOID(logger_->AddCategories(log::kAudioLog));
   if (auto registered = settings_->Register(system_->GetSettings()); !registered) {
     logger_->RemoveCategories(log::kAudioLog);
@@ -37,28 +34,22 @@ void AudioModule::Disconnect() {
   ::rex::detail::ForgetAppInterfaces();
   settings_ = nullptr;
   logger_ = nullptr;
-  needs_ = nullptr;
-  context_ = nullptr;
-  factory_ = nullptr;
+  modules_ = nullptr;
+  driver_ = nullptr;
+}
+
+Result<void> AudioModule::PreInit(IModuleManager& modules) {
+  auto loaded = LoadFirst<IAudioDriver>(modules, system_->GetSettings().driver.Get());
+  if (!loaded) {
+    return std::unexpected(std::move(loaded.error()));
+  }
+  driver_ = *loaded;
+  return Ok();
 }
 
 Result<void> AudioModule::Init() {
-  if (needs_->audio) {
-    auto selected = SelectDrivers(*factory_, DriverType::kAudio,
-                                  system_->GetSettings().driver.Get(), *context_);
-    if (selected) {
-      drivers_ = std::move(*selected);
-    } else {
-      REXAPU_WARN("audio driver: {}", selected.error().message);
-    }
-  }
-  if (drivers_.empty() && needs_->audio) {
-    return Err(ErrorCategory::kConfig, "no audio driver is available");
-  }
-  rex::apu::IAudioDriver* driver =
-      drivers_.empty() ? nullptr : static_cast<rex::apu::IAudioDriver*>(drivers_.front().get());
-  if (auto started = system_->Start(driver); !started) {
-    Shutdown();
+  if (auto started = system_->Start(driver_); !started) {
+    system_->Stop();
     return started;
   }
   return Ok();
@@ -68,10 +59,40 @@ void AudioModule::Shutdown() {
   if (system_) {
     system_->Stop();
   }
-  for (auto it = drivers_.rbegin(); it != drivers_.rend(); ++it) {
-    (*it)->Shutdown();
+  driver_ = nullptr;
+}
+
+std::span<const InterfaceType> AudioModule::GetServedInterfaces() const {
+  return ::rex::detail::kInterfaceTypes<IAudioSystem, IModuleEvents>;
+}
+
+IInterface* AudioModule::QueryInterface(std::string_view name, u32 version) {
+  if (IInterface* found = FindModuleInterface<IModuleEvents>(*this, name, version)) {
+    return found;
   }
-  drivers_.clear();
+  return FindModuleInterface<IAudioSystem>(GetOrCreateSystem(), name, version);
+}
+
+Result<void> AudioModule::OnModuleLoad(const ModuleName& name) {
+  IAudioDriver* arrived = modules_->GetInterface<IAudioDriver>(name);
+  if (!arrived || driver_) {
+    return Ok();
+  }
+  return ChangeDriver(arrived);
+}
+
+void AudioModule::OnModuleUnload(const ModuleName& name) {
+  if (driver_ && modules_->GetInterface<IAudioDriver>(name) == driver_) {
+    if (auto changed = ChangeDriver(nullptr); !changed) {
+      REXAPU_WARN("the audio mix did not restart, {}", changed.error().message);
+    }
+  }
+}
+
+Result<void> AudioModule::ChangeDriver(IAudioDriver* driver) {
+  system_->Stop();
+  driver_ = driver;
+  return system_->Start(driver_);
 }
 
 }  // namespace rex::apu

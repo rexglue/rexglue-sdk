@@ -12,6 +12,7 @@
 #pragma once
 
 #include <memory>
+#include <rex/result.h>
 #include <rex/settings_registry.h>
 
 #include "gpu/xenos/host/d3d12/d3d12_api.h"
@@ -35,8 +36,10 @@ class D3D12Provider : public GraphicsProvider {
    *
    * @param adapter_index The adapter to use, or -1 for the first one that fits.
    * @param settings The gpu.d3d12 settings, which must outlive the provider.
+   * @return The provider, or the failure of Direct3D 12 or DXGI.
    */
-  static std::unique_ptr<D3D12Provider> Create(i32 adapter_index, const D3D12Settings& settings);
+  static Result<std::unique_ptr<D3D12Provider>> Create(i32 adapter_index,
+                                                       const D3D12Settings& settings);
 
   const D3D12Settings& GetSettings() const { return *settings_; }
 
@@ -130,7 +133,7 @@ class D3D12Provider : public GraphicsProvider {
   const D3D12Settings* settings_ = nullptr;
 
   static bool EnableIncreaseBasePriorityPrivilege();
-  bool Initialize(i32 adapter_index);
+  [[nodiscard]] Result<void> Initialize(i32 adapter_index);
 
   using PFNCreateDXGIFactory2 = HRESULT(WINAPI*)(UINT Flags, REFIID riid,
                                                  _COM_Outptr_ void** ppFactory);

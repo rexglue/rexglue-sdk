@@ -110,6 +110,19 @@ bool ActiveDeviceTracker::GetActive(u32 user, DeviceKey& out) const {
   return true;
 }
 
+void ActiveDeviceTracker::MoveSources(std::span<const std::optional<u32>> sources) {
+  for (u32 user = 0; user < kMaxUsers; ++user) {
+    if (!has_[user]) {
+      continue;
+    }
+    if (const std::optional<u32> source = sources[active_[user].source]) {
+      active_[user].source = *source;
+    } else {
+      has_[user] = false;
+    }
+  }
+}
+
 void ActiveDeviceTracker::Forget(const DeviceKey& key) {
   for (u32 user = 0; user < kMaxUsers; ++user) {
     if (has_[user] && active_[user] == key) {

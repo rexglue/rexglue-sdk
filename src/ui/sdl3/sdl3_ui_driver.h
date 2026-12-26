@@ -12,11 +12,10 @@
 
 #include <memory>
 
-#include <rex/driver_context.h>
-#include <rex/driver_registration.h>
-#include <rex/driver_module.h>
+#include <rex/module.h>
 #include <rex/platform/native_window.h>
 #include <rex/setting.h>
+#include <rex/settings_registry.h>
 #include <rex/ui/ui_driver.h>
 #include <rex/ui/dialog.h>
 #include <rex/ui/window.h>
@@ -24,8 +23,12 @@
 
 namespace rex::ui::sdl3 {
 
-class SDL3UIDriver final : public IUIDriver, public SettingOwner {
+class SDL3UIDriver final : public Module, public IUIDriver, public SettingOwner {
  public:
+  REX_MODULE_NAME(rex::modules::kUISDL3)
+  REX_SERVES(::rex::ui::IUIDriver)
+  REX_NEEDS(::rex::ISettingsRegistry)
+
   REX_SETTING(std::string, video_driver, "",
               "SDL video driver. When empty, SDL chooses its default. With dummy, the driver runs "
               "with no display",
@@ -34,8 +37,9 @@ class SDL3UIDriver final : public IUIDriver, public SettingOwner {
   SDL3UIDriver();
   ~SDL3UIDriver() override;
 
-  std::string_view GetName() const override;
-  [[nodiscard]] Result<void> Initialize(IDriverContext& context) override;
+  [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
+  void Disconnect() override;
+  [[nodiscard]] Result<void> Init() override;
   void Shutdown() override;
 
   bool HasDisplay() const override;
@@ -70,15 +74,6 @@ class SDL3UIDriver final : public IUIDriver, public SettingOwner {
  private:
   struct State;
   std::unique_ptr<State> state_;
-};
-
-class SDL3UIProvider final : public Module, public IDriverModule {
- public:
-  REX_MODULE_NAME("rexui-sdl3")
-  REX_SERVES(::rex::IDriverModule)
-
-  [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
-  std::span<const DriverRegistration> GetDrivers() const override;
 };
 
 }  // namespace rex::ui::sdl3

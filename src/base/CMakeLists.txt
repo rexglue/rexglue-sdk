@@ -28,8 +28,6 @@ target_sources(
           path.cpp
           path_settings.cpp
           process_control.cpp
-          driver_context.cpp
-          driver_select.cpp
           platform/file.cpp
           platform/locale_parse.cpp
           process_lifecycle.cpp
@@ -44,6 +42,7 @@ target_sources(
           host_thread_registry.cpp
           threading.cpp
           timer_queue.cpp
+          ui_thread.cpp
           utf8.cpp
           utility.cpp
           virtual_key.cpp

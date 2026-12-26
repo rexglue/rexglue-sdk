@@ -34,6 +34,7 @@ PAGE_LINKS = {
     "rexglue_setup_target": "reference/cmake.md#rexglue_setup_target",
     "rexglue_configure_target": "reference/cmake.md#rexglue_configure_target",
     "rexglue_get_runtime_files": "reference/cmake.md#rexglue_get_runtime_files",
+    "rexglue_add_module": "reference/cmake.md#rexglue_add_module",
     "rexglue_configure_module_target": "reference/cmake.md#rexglue_configure_module_target",
     "rexglue_add_codegen": "reference/cmake.md#rexglue_add_codegen",
     "rexglue_embed_metadata": "reference/cmake.md#rexglue_embed_metadata",

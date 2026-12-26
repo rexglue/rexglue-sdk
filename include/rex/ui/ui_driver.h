@@ -16,9 +16,9 @@
 #include <string_view>
 #include <vector>
 
-#include <rex/driver.h>
 #include <rex/input_keys.h>
 #include <rex/memory/host.h>
+#include <rex/module.h>
 #include <rex/result.h>
 #include <rex/types.h>
 #include <rex/platform/locale.h>
@@ -38,8 +38,9 @@ inline constexpr memory::Tag kUI{5};
  * clipboard. UISystem makes every call on the UI thread except WakeUp. A driver owns only its own
  * ui.<name>.* settings and never draws.
  */
-class IUIDriver : public IDriver {
- public:
+REX_DECLARE_INTERFACE(IUIDriver, 1)
+  REX_MODULE_PREFIX(::rex::modules::kUI)
+
   /**
    * Reports whether a display exists.
    *

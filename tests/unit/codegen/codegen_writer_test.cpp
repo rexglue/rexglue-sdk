@@ -425,3 +425,12 @@ REX_TEST_CASE("An emit worker's error reaches the caller of Write as its text",
   }
   CHECK(text.find("stoul") != std::string::npos);
 }
+
+REX_TEST_CASE("Code generation fails for a project and variant no module name can hold",
+              "[codegen]") {
+  WriterFixture fixture("long_module_name");
+  fixture.ctx->GetConfig().project_name = std::string(60, 'p');
+  fixture.ctx->GetConfig().variant = "asia";
+  CodegenWriter writer(*fixture.ctx);
+  CHECK_FALSE(writer.Write(false));
+}

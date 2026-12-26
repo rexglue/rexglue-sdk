@@ -12,7 +12,7 @@
 
 #include <tuple>
 
-#include <rex/driver.h>
+#include <rex/module.h>
 #include <rex/platform/native_window.h>
 #include <rex/overlay_renderer.h>
 #include <rex/guest.h>
@@ -36,8 +36,18 @@ class IXenosGraphicsDriver;
  * A GPU that presents to the window. GraphicsSystem makes the present calls on its present thread.
  * A present is WaitForFrame, BeginPresent, the overlays through IOverlayRenderer, then EndPresent.
  */
-class IGraphicsDriver : public IDriver, public IOverlayRenderer {
+class IGraphicsDriver : public IInterface, public IOverlayRenderer {
  public:
+  static constexpr InterfaceType kInterface{::rex::detail::kTypeName<IGraphicsDriver>, 1};
+  REX_MODULE_PREFIX(modules::kGraphics)
+
+  /**
+   * Returns what the window needs to have for this driver, called before the window opens.
+   *
+   * @return True when the driver presents through a Vulkan surface.
+   */
+  virtual bool RequireVulkanSurface() const { return false; }
+
   /**
    * Casts to the Xenos driver. Works across a module boundary where dynamic_cast does not.
    *

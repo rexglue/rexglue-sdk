@@ -180,12 +180,6 @@ class REX_APP_API App : public SettingOwner {
 
  protected:
   /**
-   * Returns the systems this program needs. The app uses it to choose driver plugins and to fail
-   * startup when a required system has no driver. The default requires nothing.
-   */
-  virtual AppSysRequirements GetRequirements() const;
-
-  /**
    * Init, after the modules connect and before the config file, environment and command line
    * apply. Set title layer values and register the program's own setting owners here. A shutdown or
    * restart requested here ends startup before any driver module loads.
@@ -233,7 +227,7 @@ class REX_APP_API App : public SettingOwner {
    *
    * @param modules The library names. The driver plugins load after them.
    */
-  virtual void OnModules(std::vector<std::string>& modules);
+  virtual void OnModules(std::vector<ModuleName>& modules);
 
   /**
    * Init, before any module loads. Register modules compiled into the program that replace a core
@@ -314,6 +308,13 @@ class REX_APP_API App : public SettingOwner {
   void SetPhase(AppPhase phase);
 
  private:
+  /**
+   * Returns true for a program that runs devices. When false, Init sets apu.driver, gpu.driver and
+   * hid.drivers to none and ui.driver to an empty text, at the title layer before OnConfigure. The
+   * default is false.
+   */
+  virtual bool LoadsDrivers() const;
+
   void ReportUnknownSettings();
 
   struct State;

@@ -82,11 +82,6 @@ class REX_APP_API TitleApp : public App {
 
  protected:
   /**
-   * Requires a graphics driver, audio, input and UI.
-   */
-  AppSysRequirements GetRequirements() const override;
-
-  /**
    * Returns the file tree that LaunchTitle mounts as the game, before TitleRuntime::Load. A tree
    * replaces title.game_root, which LaunchTitle then neither requires nor checks. A restart calls
    * it again.
@@ -152,6 +147,9 @@ class REX_APP_API TitleApp : public App {
   void RestartTitle();
 
  private:
+  /** Returns true. */
+  bool LoadsDrivers() const override;
+
   void InstallImageSelector();
   void UnloadTitle(rex::kernel::TitleUnloadReason reason);
   struct State;

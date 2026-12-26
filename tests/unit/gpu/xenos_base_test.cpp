@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include <rex/settings_registry.h>
 #include <rex/kernel/heap.h>
 #include <rex/logging/log_category.h>
 #include <rex/xenos/register.h>
@@ -27,7 +28,6 @@
 #include <rex/xenos/packet.h>
 
 #include "../kernel/kernel_fixture.h"
-#include "fake_driver_context.h"
 #include "fake_title_context.h"
 #include "gpu_test_double.h"
 #include "gpu/xenos/null/null_xenos_graphics_driver.h"
@@ -38,7 +38,6 @@
 
 namespace {
 
-using rex::test::FakeDriverContext;
 using rex::test::FakeTitleContext;
 using rex::test::TestSharedMemory;
 
@@ -130,9 +129,8 @@ RequestOutcome Outcome(FakeTitleContext& title, rex::u32 start, rex::u32 length,
 REX_TEST_CASE_METHOD(Fixture, "null command processor runs a ring", "[gpu][xenos]") {
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
-  FakeDriverContext context;
   rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
   const Ring ring = Submit(memory, driver, rex::xenos::Endian::k8in32);
@@ -147,9 +145,8 @@ REX_TEST_CASE_METHOD(Fixture, "null command processor runs a ring", "[gpu][xenos
 REX_TEST_CASE_METHOD(Fixture, "fence write is release ordered", "[gpu][xenos]") {
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
-  FakeDriverContext context;
   rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
   const Ring ring = Submit(memory, driver, rex::xenos::Endian::k8in32);
@@ -712,9 +709,8 @@ REX_TEST_CASE_METHOD(Fixture,
                      "[gpu][xenos]") {
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
-  FakeDriverContext context;
   rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
   const WaitRings rings = BuildWaitRings(memory);
@@ -745,9 +741,8 @@ REX_TEST_CASE_METHOD(Fixture,
                      "[gpu][xenos]") {
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
-  FakeDriverContext context;
   rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
   const WaitRings rings = BuildWaitRings(memory);
@@ -869,9 +864,8 @@ class PacketRing {
 REX_TEST_CASE_METHOD(Fixture, "a type 0 packet writes consecutive registers", "[gpu][xenos]") {
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
-  FakeDriverContext context;
   rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
   PacketRing ring(memory, driver);
@@ -892,9 +886,8 @@ REX_TEST_CASE_METHOD(Fixture, "a one register type 0 packet writes every value t
                      "[gpu][xenos]") {
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
-  FakeDriverContext context;
   rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
   PacketRing ring(memory, driver);
@@ -914,9 +907,8 @@ REX_TEST_CASE_METHOD(Fixture, "a type 0 packet across the end of the ring writes
                      "[gpu][xenos]") {
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
-  FakeDriverContext context;
   rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
   PacketRing ring(memory, driver);
@@ -942,9 +934,8 @@ REX_TEST_CASE_METHOD(Fixture,
                      "[gpu][xenos]") {
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
-  FakeDriverContext context;
   rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
   PacketRing ring(memory, driver);
@@ -969,9 +960,8 @@ REX_TEST_CASE_METHOD(Fixture, "a type 0 packet past the register file keeps exte
                      "[gpu][xenos]") {
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
-  FakeDriverContext context;
   rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
   constexpr auto kFirst = static_cast<rex::u32>(rex::xenos::RegisterFile::kRegisterCount - 2);
@@ -993,9 +983,8 @@ REX_TEST_CASE_METHOD(Fixture, "a scratch register in a type 0 range is written b
                      "[gpu][xenos]") {
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
-  FakeDriverContext context;
   rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
   constexpr rex::u32 kScratch0 = std::to_underlying(rex::xenos::Register::SCRATCH_REG0);
@@ -1061,9 +1050,8 @@ std::vector<rex::u32> WritebackValues(FakeTitleContext& title, rex::u32 address)
 std::vector<rex::u32> RunMemWrites(rex::u32 block_size_log2) {
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
-  FakeDriverContext context;
   rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
   const WritebackRing ring = AllocateWritebackRing(memory, 9);
   PutMemWrites(memory, ring, 0, 40);
@@ -1094,9 +1082,8 @@ REX_TEST_CASE_METHOD(Fixture, "the read pointer write-back steps across the end 
                      "[gpu][xenos]") {
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
-  FakeDriverContext context;
   rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
   // 128 dwords.
   const WritebackRing ring = AllocateWritebackRing(memory, 6);
@@ -1119,9 +1106,8 @@ REX_TEST_CASE_METHOD(Fixture, "a new ring buffer restarts the read pointer write
                      "[gpu][xenos]") {
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
-  FakeDriverContext context;
   rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
   const WritebackRing first = AllocateWritebackRing(memory, 9);
   PutMemWrites(memory, first, 0, 40);
@@ -1182,9 +1168,8 @@ REX_TEST_CASE_METHOD(Fixture,
                      "[gpu][xenos]") {
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
-  FakeDriverContext context;
   rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
   const WaitRings rings = BuildWaitRings(memory);
@@ -1212,9 +1197,8 @@ REX_TEST_CASE_METHOD(Fixture,
                      "[gpu][xenos]") {
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
-  FakeDriverContext context;
   rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
   const WaitRings rings = BuildWaitRings(memory);
@@ -1273,9 +1257,8 @@ REX_TEST_CASE_METHOD(Fixture,
                      "[gpu][xenos]") {
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
-  FakeDriverContext context;
   rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
   const WaitRings rings = BuildWaitRings(memory);

@@ -32,8 +32,11 @@ class InputSettings final : public SettingOwner {
  public:
   InputSettings() : SettingOwner("hid") {}
 
-  REX_SETTING(std::string, drivers, "sdl3", "Input drivers in priority order, comma separated",
-              kInitOnly);
+  REX_SETTING(
+      std::string, drivers, "sdl3",
+      "Input drivers in priority order, comma separated. Every one that loads runs. none starts "
+      "no driver",
+      kRequiresRestart);
   REX_SETTING(bool, shared_pads, false, "Every pad feeds user 0", kInitOnly);
   REX_SETTING(bool, vibration, true, "Allow vibration");
   REX_SETTING(bool, guide_button, false, "Pass the guide button to the title");
