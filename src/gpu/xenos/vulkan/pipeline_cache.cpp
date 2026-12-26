@@ -892,9 +892,11 @@ bool VulkanPipelineCache::ConfigurePipeline(
   bool async_allowed = draw_state::IsAsyncPipelineCreationAllowed(
       vertex_shader->GetShader(), pixel_shader ? &pixel_shader->GetShader() : nullptr,
       transfer_skipped);
-  // A pipeline queued before must not skip a draw that needs it now.
+  // A pipeline queued before must not skip a draw that needs it now, nor any draw once
+  // asynchronous creation is turned off.
+  const bool await_queued = !async_allowed || !xenos_settings.async_shader_compilation.Get();
   auto await_if_queued = [&](std::pair<const PipelineDescription, Pipeline>& queued) {
-    if (!async_allowed) {
+    if (await_queued) {
       AwaitPendingPipeline(queued);
     }
   };
