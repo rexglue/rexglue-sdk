@@ -158,12 +158,23 @@ static constexpr rex::ui::OverlayConfig kOverlays[] = {
     {"stats", {rex::VirtualKey::kF9}, MakeStats},
 };
 
+// overlays_ is a rex::ScopeGuard member of MyApp.
 rex::Result<void> MyApp::OnInit() {
-  return GetUI().AddOverlays(kOverlays);
+  auto added = GetUI().AddOverlays(kOverlays);
+  if (!added) {
+    return std::unexpected(added.error());
+  }
+  overlays_ = std::move(*added);
+  return rex::Ok();
+}
+
+void MyApp::OnShutdown() {
+  overlays_.Reset();
 }
 ```
 
-- `AddOverlays` fails when no window is open or when a name is taken.
+- `AddOverlays` fails when no window is open or when a name is taken. It then adds no overlay of the list.
+- `AddOverlays` returns a `rex::ScopeGuard`. Destroying or resetting the guard removes the overlays and their hotkeys, so keep it for as long as the overlays are needed. Release it on the UI thread.
 - The factory function runs on the UI thread.
 - `DialogBase` implements every `IDialog` function except `Draw`. Override `WantsExclusiveInput` to block game input while the overlay shows.
 - The name creates the hotkey setting, here `ui.bind.stats`. A chord of `kNone` registers no hotkey.

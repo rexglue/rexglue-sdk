@@ -306,7 +306,8 @@ REX_TEST_CASE("Overlays toggle without destroying and die with the app", "[ui][t
   g_overlays_destroyed = 0;
   FooApp app;
   REQUIRE(Open(app));
-  REQUIRE(app.GetUI().AddOverlays(kTestOverlays));
+  auto added = app.GetUI().AddOverlays(kTestOverlays);
+  REQUIRE(added);
   app.GetUI().ToggleOverlay("test");
   CHECK(app.GetUI().IsAnyOverlayVisible());
   app.GetUI().ToggleOverlay("test");
@@ -315,6 +316,25 @@ REX_TEST_CASE("Overlays toggle without destroying and die with the app", "[ui][t
   REQUIRE(g_overlays_destroyed == 0);
   REQUIRE(app.Shutdown() == 0);
   REQUIRE(g_overlays_destroyed == 1);
+}
+
+REX_TEST_CASE("releasing the guard of AddOverlays removes the overlays", "[ui][title_app]") {
+  g_overlays_constructed = 0;
+  g_overlays_destroyed = 0;
+  FooApp app;
+  REQUIRE(Open(app));
+  {
+    auto added = app.GetUI().AddOverlays(kTestOverlays);
+    REQUIRE(added);
+    CHECK_FALSE(app.GetUI().AddOverlays(kTestOverlays));
+    app.GetUI().ToggleOverlay("test");
+    CHECK(app.GetUI().IsAnyOverlayVisible());
+  }
+  CHECK(g_overlays_destroyed == 1);
+  CHECK_FALSE(app.GetUI().IsAnyOverlayVisible());
+  CHECK_FALSE(app.GetUI().GetOverlay("test"));
+  CHECK(app.GetUI().AddOverlays(kTestOverlays));
+  REQUIRE(app.Shutdown() == 0);
 }
 
 REX_TEST_CASE("RequestShutdown before Run ends Run at once", "[ui][title_app]") {

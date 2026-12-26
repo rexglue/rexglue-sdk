@@ -156,7 +156,7 @@ class UISettings final : public SettingOwner {
  * Window, ImGui, overlay and dialog calls belong on the UI thread. Calls marked "any thread" are
  * safe everywhere.
  */
-REX_DECLARE_INTERFACE(IUISystem, 7)
+REX_DECLARE_INTERFACE(IUISystem, 8)
 /** Returns the player's UI settings. */
   virtual UISettings& GetSettings() = 0;
 
@@ -242,9 +242,10 @@ REX_DECLARE_INTERFACE(IUISystem, 7)
   /**
    * Adds overlays and registers their hotkey settings.
    *
-   * @return Ok, or an error when a name is already added.
+   * @return A guard that removes the overlays and their hotkeys, or an error when a name is
+   *         taken. An error adds none. Release the guard on the UI thread.
    */
-  [[nodiscard]] virtual Result<void> AddOverlays(std::span<const OverlayConfig> overlays) = 0;
+  [[nodiscard]] virtual Result<ScopeGuard> AddOverlays(std::span<const OverlayConfig> overlays) = 0;
 
   virtual void ShowOverlay(std::string_view name, bool visible) = 0;
 

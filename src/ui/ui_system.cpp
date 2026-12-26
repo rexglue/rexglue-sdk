@@ -375,7 +375,9 @@ void UISystem::State::OpenWindow() {
       *console, *console_host, *log_capture, achievements, frame_stats});
   overlays = std::make_unique<ui::OverlayRegistry>(*imgui, binds, *overlay_context);
   overlays->SetChangeCallback([this] { SyncOverlayBlock(); });
-  if (auto added = overlays->Add(kStandardOverlayEntries); !added) {
+  if (auto added = overlays->Add(kStandardOverlayEntries)) {
+    standard_overlays = std::move(*added);
+  } else {
     REXUI_WARN("{}", added.error().message);
   }
   WatchWindowSettings();
@@ -496,9 +498,9 @@ void UISystem::Stop() {
   s.started = false;
 }
 
-Result<void> UISystem::AddOverlays(std::span<const rex::ui::OverlayConfig> overlays) {
+Result<ScopeGuard> UISystem::AddOverlays(std::span<const rex::ui::OverlayConfig> overlays) {
   if (!state_->overlays) {
-    return Err(ErrorCategory::kRuntime, "no window is open");
+    return Err<ScopeGuard>(ErrorCategory::kRuntime, "no window is open");
   }
   return state_->overlays->Add(overlays);
 }

@@ -68,7 +68,8 @@ class UISystem final : public rex::ui::IUISystem, public IUIControl, public IUIT
   ImGuiStyle& GetImGuiStyle() override;
   ImGuiIO& GetImGuiIO() override;
   ui::Style& GetStyle() override;
-  [[nodiscard]] Result<void> AddOverlays(std::span<const rex::ui::OverlayConfig> overlays) override;
+  [[nodiscard]] Result<ScopeGuard> AddOverlays(
+      std::span<const rex::ui::OverlayConfig> overlays) override;
   void ShowOverlay(std::string_view name, bool visible) override;
   void ToggleOverlay(std::string_view name) override;
   [[nodiscard]] Result<ui::IDialog*> GetOverlay(std::string_view name) override;

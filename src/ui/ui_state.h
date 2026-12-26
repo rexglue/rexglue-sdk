@@ -129,6 +129,7 @@ struct UISystem::State {
   ILogger* logger = nullptr;
   ui::BindTable binds;
   std::unique_ptr<ui::OverlayRegistry> overlays;
+  ScopeGuard standard_overlays;
   std::unique_ptr<ui::ModuleOverlayContext> overlay_context;
   std::unique_ptr<log::LogCaptureSink> log_capture;
   ScopeGuard log_capture_guard;
