@@ -645,6 +645,15 @@ REX_TEST_CASE("SPIR-V converts float32 between 7e3 ties to the nearest code", "[
       }));
 }
 
+REX_TEST_CASE("SPIR-V rounds float32 7e3 ties up like the console", "[gpu]") {
+  SPIRVDevice device;
+  const ConversionCases cases = Float32To7e3TieCases();
+  CheckConversion(
+      cases, device.Convert(cases.inputs, [](auto& builder, spv::Id value, spv::Id ext_inst) {
+        return rex::gpu::SPIRVShaderTranslator::UnclampedFloat32To7e3(builder, value, ext_inst);
+      }));
+}
+
 REX_TEST_CASE("SPIR-V converts 7e3 to float32 like the CPU", "[gpu]") {
   SPIRVDevice device;
   for (const rex::u32 shift : {0u, 10u, 20u}) {

@@ -645,7 +645,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
 
   /**
    * Converts a color externally clamped to [0, 31.875] to 7e3 floating point in bits 0 to 9,
-   * rounding to nearest even.
+   * rounding to nearest with ties up.
    *
    * Source and destination may be the same, the temporary must differ from both.
    *

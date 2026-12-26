@@ -2628,6 +2628,13 @@ REX_TEST_CASE("DXBC converts float32 between 7e3 ties to the nearest code", "[gp
   });
 }
 
+REX_TEST_CASE("DXBC rounds float32 7e3 ties up like the console", "[gpu]") {
+  REQUIRE_WARP(device);
+  CheckDXBCConversion(device, rex::test::Float32To7e3TieCases(), [](auto& a) {
+    rex::gpu::DXBCShaderTranslator::UnclampedFloat32To7e3(a, 0, 0, 0, 0, 1, 0);
+  });
+}
+
 REX_TEST_CASE("DXBC converts 7e3 to float32 like the CPU", "[gpu]") {
   REQUIRE_WARP(device);
   for (const u32 shift : {0u, 10u, 20u}) {

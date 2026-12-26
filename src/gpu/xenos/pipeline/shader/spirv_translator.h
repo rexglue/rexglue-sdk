@@ -631,7 +631,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
                                   spv::Id ext_inst_glsl_std_450, bool no_contraction);
   /**
    * Converts a color value clamped to [0, 31.875] to 7e3 float with zeros in bits 10:31,
-   * rounding to nearest even.
+   * rounding to nearest with ties up.
    *
    * @param f32_scalar Clamped 32 bit float scalar.
    * @param ext_inst_glsl_std_450 ID of the imported GLSL.std.450 instruction set.

@@ -1838,9 +1838,7 @@ void DXBCShaderTranslator::PreClampedFloat32To7e3(dxbc::Assembler& a, u32 f10_te
   a.OpElse();
   { a.OpIAdd(f10_dest, f32_src, dxbc::Src::LU(0xC2000000u)); }
   a.OpEndIf();
-  a.OpUBFE(temp_dest, dxbc::Src::LU(1), dxbc::Src::LU(16), f10_src);
-  a.OpIAdd(f10_dest, f10_src, dxbc::Src::LU(0x7FFF));
-  a.OpIAdd(f10_dest, f10_src, temp_src);
+  a.OpIAdd(f10_dest, f10_src, dxbc::Src::LU(0x8000));
   a.OpUBFE(f10_dest, dxbc::Src::LU(10), dxbc::Src::LU(16), f10_src);
 }
 

@@ -80,12 +80,7 @@ spv::Id SPIRVShaderTranslator::PreClampedFloat32To7e3(SPIRVBuilder& builder, spv
 
   return builder.createTriOp(
       spv::Op::OpBitFieldUExtract, type_uint,
-      builder.createBinOp(
-          spv::Op::OpIAdd, type_uint,
-          builder.createBinOp(spv::Op::OpIAdd, type_uint, biased_f32,
-                              builder.makeUintConstant(0x7FFF)),
-          builder.createTriOp(spv::Op::OpBitFieldUExtract, type_uint, biased_f32,
-                              builder.makeUintConstant(16), builder.makeUintConstant(1))),
+      builder.createBinOp(spv::Op::OpIAdd, type_uint, biased_f32, builder.makeUintConstant(0x8000)),
       builder.makeUintConstant(16), builder.makeUintConstant(10));
 }
 

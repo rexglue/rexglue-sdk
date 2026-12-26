@@ -85,6 +85,21 @@ inline ConversionCases Float32To7e3Cases() {
   return cases;
 }
 
+/**
+ * Cases of the ties between two 7e3 codes and the values one bit above them. The console stores a
+ * tie as the upper code.
+ */
+inline ConversionCases Float32To7e3TieCases() {
+  ConversionCases cases;
+  for (u32 code = 0; code < 0x3FF; ++code) {
+    const u32 tie =
+        std::bit_cast<u32>((xenos::Float7e3To32(code) + xenos::Float7e3To32(code + 1)) * 0.5f);
+    cases.Add(tie, code + 1);
+    cases.Add(tie + 1, code + 1);
+  }
+  return cases;
+}
+
 /** Cases of the 7e3 to float32 conversion for every code at a bit offset, with other bits set. */
 inline ConversionCases Float7e3To32Cases(u32 shift) {
   ConversionCases cases;
