@@ -12,12 +12,17 @@
 #include "rex_test.h"
 
 #include <cstddef>
+#include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include <rex/types.h>
+#include <rex/xenos/ucode.h>
 
+#include "gpu/interpreter_cases.h"
 #include "gpu/spirv_draw.h"
+#include "gpu/ucode_corpus.h"
 
 namespace {
 
@@ -43,6 +48,46 @@ void CheckGroups(SPIRVDevice& device, std::span<const Group> groups, size_t part
 }
 
 }  // namespace
+
+REX_TEST_CASE("SPIR-V cube returns every component of its write mask like the interpreter",
+              "[gpu]") {
+  namespace corpus = rex::test::ucode_corpus_detail;
+  using rex::u32;
+  using rules::Float4;
+  constexpr u32 kColor0 = std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0);
+  constexpr Float4 kKept = {11.0f, 12.0f, 13.0f, 14.0f};
+  SPIRVDevice device;
+  INFO(device.GetDescription());
+  std::vector<SPIRVDraw> draws = rex::test::MakeCubeDraws<SPIRVDraw>();
+  for (SPIRVDraw& draw : draws) {
+    draw.constants[1] = kKept;
+  }
+  rex::test::SPIRVTranslateOptions options;
+  options.type = rex::xenos::ShaderType::kPixel;
+  options.features = device.GetTranslatorFeatures();
+  for (u32 mask = 0b0001; mask <= 0b1111; ++mask) {
+    CAPTURE(mask);
+    const std::vector<u32> words =
+        corpus::AssembleExecs({rules::LoadConstant(0, 0), rules::LoadConstant(1, 1),
+                               rex::test::CubeInstruction(1, mask), corpus::Export(kColor0, 1)});
+    rex::test::PreparedSPIRV shader(words, options);
+    REQUIRE(shader.Translate());
+    REQUIRE(shader.GetTranslation().IsValid());
+    const std::vector<Float4> results = device.Run(shader, draws, std::nullopt);
+    for (size_t i = 0; i < draws.size(); ++i) {
+      const Float4 expected = rex::test::Interpret(words, draws[i]);
+      CAPTURE(draws[i].constants[0], expected, results[i]);
+      for (u32 j = 0; j < 4; ++j) {
+        CAPTURE(j);
+        if (mask & (1 << j)) {
+          CHECK(rex::test::SameFloat(expected[j], results[i][j]));
+        } else {
+          CHECK(results[i][j] == kKept[j]);
+        }
+      }
+    }
+  }
+}
 
 REX_TEST_CASE("SPIR-V cube map fetches ignore the z offset as the console does (T-CUBEOFFSETZ 1)",
               "[gpu]") {

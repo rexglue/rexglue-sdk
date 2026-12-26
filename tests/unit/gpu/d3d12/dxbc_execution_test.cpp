@@ -38,13 +38,12 @@
 #include "gpu/cpu_code_emitter.h"
 #include "gpu/d3d12_warp_draw.h"
 #include "gpu/dxbc_translate_fixture.h"
-#include "gpu/fake_title_context.h"
+#include "gpu/interpreter_cases.h"
 #include "gpu/texture_rule_cases.h"
 #include "gpu/xenos/d3d12/blend_state.h"
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/texture_border_color.h"
-#include "xenos/shader/interpreter.h"
 #include "xenos/shader/texture_border_code.h"
 #include "xenos/shader/texture_coordinate_code.h"
 #include "xenos/shader/vertex_fetch_code.h"
@@ -58,7 +57,11 @@ namespace {
 using rex::f32;
 using rex::i32;
 using rex::u32;
+using rex::test::CubeInstruction;
 using rex::test::Float4;
+using rex::test::Interpret;
+using rex::test::SameFloat;
+using rex::test::SetSwizzle;
 using rex::test::WARPDevice;
 using rex::test::WARPDraw;
 using rex::test::WARPTexture;
@@ -127,11 +130,6 @@ std::vector<std::vector<Float4>> Draw(WARPDevice& device, const std::vector<u32>
                     options.vertex_shader, nullptr, nullptr, blend_target);
 }
 
-/** Sets the swizzle of source 1, 2 or 3, each component relative to its own lane. */
-void SetSwizzle(corpus::Instruction& instruction, u32 source, u32 swizzle) {
-  instruction.words[1] |= swizzle << (8 * (3 - source));
-}
-
 /** The host address modes for the clamp modes, the border ones for every mode with a border. */
 constexpr D3D12_TEXTURE_ADDRESS_MODE kClampAddressModes[] = {
     D3D12_TEXTURE_ADDRESS_MODE_WRAP,   D3D12_TEXTURE_ADDRESS_MODE_MIRROR,
@@ -181,50 +179,6 @@ void CheckGroups(WARPDevice& device,
   }
 }
 
-class ColorSink : public rex::gpu::ShaderInterpreter::ExportSink {
- public:
-  void Export(ucode::ExportRegister export_register, const f32* value, u32 value_mask) override {
-    if (export_register != ucode::ExportRegister::kPSColor0) {
-      return;
-    }
-    for (u32 i = 0; i < 4; ++i) {
-      if (value_mask & (1 << i)) {
-        color[i] = value[i];
-      }
-    }
-  }
-  Float4 color = {};
-};
-
-Float4 Interpret(const std::vector<u32>& words, const WARPDraw& draw) {
-  auto registers = std::make_unique<rex::xenos::RegisterFile>();
-  for (u32 i = 0; i < draw.constants.size() * 4; ++i) {
-    (*registers)[std::to_underlying(rex::xenos::Register::SHADER_CONSTANT_256_X) + i] =
-        std::bit_cast<u32>(draw.constants[i / 4][i % 4]);
-  }
-  rex::xenos::reg::SQ_PS_CONST constants{};
-  constants.base = 256;
-  constants.size = 255;
-  (*registers)[rex::xenos::Register::SQ_PS_CONST] = constants.value;
-  for (u32 i = 0; i < sizeof(draw.fetch) / sizeof(u32); ++i) {
-    (*registers)[std::to_underlying(rex::xenos::Register::SHADER_CONSTANT_FETCH_00_0) + i] =
-        reinterpret_cast<const u32*>(&draw.fetch)[i];
-  }
-  rex::test::FakeTitleContext title(rex::test::GetTestMemory());
-  rex::gpu::ShaderInterpreter interpreter(*registers, title);
-  std::fill_n(interpreter.GetTempRegisters(), 64 * 4, 0.0f);
-  ColorSink sink;
-  interpreter.SetExportSink(&sink);
-  interpreter.SetShader(rex::xenos::ShaderType::kPixel, words.data());
-  interpreter.Execute();
-  return sink.color;
-}
-
-/** Equal bits, or both NaN. */
-bool SameFloat(f32 a, f32 b) {
-  return std::bit_cast<u32>(a) == std::bit_cast<u32>(b) || (std::isnan(a) && std::isnan(b));
-}
-
 void CheckLikeInterpreter(WARPDevice& device, const std::vector<u32>& words,
                           const std::vector<WARPDraw>& draws) {
   const auto results = Draw(device, words, draws);
@@ -269,26 +223,9 @@ corpus::Instruction CoordinatesFromPosition() {
 
 REX_TEST_CASE("DXBC cube doubles the major axis like the interpreter", "[gpu]") {
   REQUIRE_WARP(device);
-  // cube r1, r0.zzxy, r0.yxzz, which the D3D compiler always writes.
-  corpus::Instruction cube =
-      corpus::Alu(Vector::kCube, 1, false, 0b1111, {0, true}, {0, true}, {0, true});
-  SetSwizzle(cube, 1, 0b10'10'01'10);
-  SetSwizzle(cube, 2, 0b11'00'11'01);
-  const std::vector<u32> words =
-      corpus::AssembleExecs({LoadConstant(0, 0), cube, corpus::Export(kColor0, 1)});
-  std::vector<WARPDraw> draws;
-  // Only the lane of the major axis is special, as the order of NaNs is not the point here.
-  for (u32 axis = 0; axis < 3; ++axis) {
-    for (f32 value : {0.0f, -0.0f, 1.5f, -1.5f, FLT_MAX, -FLT_MAX, FLT_MAX / 2.0f, kInf, -kInf}) {
-      WARPDraw draw;
-      draw.constants[0] = {};
-      if (value != 0.0f) {
-        draw.constants[0] = {0.25f, -0.5f, 0.125f, 0.0f};
-      }
-      draw.constants[0][axis] = value;
-      draws.push_back(draw);
-    }
-  }
+  const std::vector<u32> words = corpus::AssembleExecs(
+      {LoadConstant(0, 0), CubeInstruction(1, 0b1111), corpus::Export(kColor0, 1)});
+  const std::vector<WARPDraw> draws = rex::test::MakeCubeDraws<WARPDraw>();
   const auto results = Draw(device, words, draws);
   for (size_t i = 0; i < draws.size(); ++i) {
     const Float4 expected = Interpret(words, draws[i]);
