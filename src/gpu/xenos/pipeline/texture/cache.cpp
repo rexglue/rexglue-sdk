@@ -19,6 +19,7 @@
 #include <rex/chrono.h>
 #include <rex/platform/perf.h>
 #include "gpu/xenos/pipeline/texture/cache.h"
+#include "gpu/xenos/texture_border_color.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
 #include "gpu/xenos/texture_lacking_components.h"
 #include <rex/xenos/texture.h>
@@ -1329,6 +1330,28 @@ void TextureCache::GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fet
       }
     }
   }
+}
+
+u32 TextureCache::GetSamplerBorderValues(const xenos::TextureFetch& fetch,
+                                         bool forced_filtering) const {
+  // All unsigned components of a fixed-point format have the unsigned fractions.
+  if (fetch.format != xenos::TextureFormat::k_16_16_16_16_FLOAT &&
+      fetch.sign_x == xenos::TextureSign::kUnsigned &&
+      fetch.sign_y == xenos::TextureSign::kUnsigned &&
+      fetch.sign_z == xenos::TextureSign::kUnsigned &&
+      fetch.sign_w == xenos::TextureSign::kUnsigned) {
+    return 0;
+  }
+  TextureKey key;
+  u8 swizzled_signs;
+  GetTextureKeyFromFetchConstant(fetch, key, &swizzled_signs);
+  if (!key.is_valid) {
+    return 0;
+  }
+  const u32 twos_complement_components = key.linear_components || forced_filtering
+                                             ? 0
+                                             : GetTwosComplementComponents(fetch, key.format);
+  return GetTextureBorderValues(fetch, swizzled_signs, twos_complement_components);
 }
 
 void TextureCache::ResetTextureBindings(bool from_destructor) {

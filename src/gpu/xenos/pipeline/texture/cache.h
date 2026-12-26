@@ -682,6 +682,18 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
                                       u8* swizzled_signs_out) const;
 
   /**
+   * Returns GetTextureBorderValues for the sign modes that the shader applies to a fetch constant.
+   *
+   * @param forced_filtering True when a texture fetch of a used shader filters the constant.
+   */
+  u32 GetSamplerBorderValues(const xenos::TextureFetch& fetch, bool forced_filtering) const;
+
+  /** True when the bindings were requested with forced filtering of the fetch constant. */
+  bool IsTextureBindingForcedFiltering(u32 fetch_constant_index) const {
+    return (texture_bindings_forced_filtering_ >> fetch_constant_index) & 1;
+  }
+
+  /**
    * Makes all texture bindings invalid, so textures requested afterwards are created or untiled
    * again, retrying after an error.
    *

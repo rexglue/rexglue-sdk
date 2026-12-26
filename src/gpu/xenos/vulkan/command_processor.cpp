@@ -3225,6 +3225,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   SPIRVShaderTranslator::Modification pixel_shader_modification;
   VulkanShader::VulkanTranslation* vertex_shader_translation;
   VulkanShader::VulkanTranslation* pixel_shader_translation;
+  u32 forced_filtering_texture_mask = 0;
   bool memexport_writes_possible = memexport_used_vertex || memexport_used_pixel;
   const bool memexport_whole_memory =
       memexport_writes_possible &&
@@ -3289,6 +3290,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
       return draw_fail("shader_translation");
     }
 
+    forced_filtering_texture_mask =
+        vertex_shader->GetForcedFilteringTextureMaskAfterTranslation() |
+        (pixel_shader != nullptr ? pixel_shader->GetForcedFilteringTextureMaskAfterTranslation()
+                                 : 0);
+
     // Sampler bindings do not depend on the shader modification, so they repeat on iteration 2.
     u32 samplers_overflowed_count = 0;
     for (u32 j = 0; j < 2; ++j) {
@@ -3313,7 +3319,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
             shader_samplers[k];
         if (!i) {
           VulkanTextureCache::SamplerParameters sampler_parameters =
-              texture_cache_->GetSamplerParameters(shader_sampler_bindings[k]);
+              texture_cache_->GetSamplerParameters(shader_sampler_bindings[k],
+                                                   forced_filtering_texture_mask);
           // Samplers used in this submission are never evicted, so the kept handle is live.
           if (CanReuseSampler(shader_sampler_pair.first, shader_sampler_pair.second,
                               current_samplers_submission_[j], sampler_parameters,
@@ -3356,9 +3363,6 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   u32 used_texture_mask =
       vertex_shader->GetUsedTextureMaskAfterTranslation() |
       (pixel_shader != nullptr ? pixel_shader->GetUsedTextureMaskAfterTranslation() : 0);
-  u32 forced_filtering_texture_mask =
-      vertex_shader->GetForcedFilteringTextureMaskAfterTranslation() |
-      (pixel_shader != nullptr ? pixel_shader->GetForcedFilteringTextureMaskAfterTranslation() : 0);
   texture_cache_->RequestTextures(used_texture_mask, forced_filtering_texture_mask);
   texture_cache_->LogDimensionMismatches(used_texture_mask,
                                          vertex_shader->GetTextureMasksByDimension());

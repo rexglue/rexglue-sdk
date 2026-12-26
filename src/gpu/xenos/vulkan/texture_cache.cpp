@@ -325,7 +325,7 @@ VkImageView VulkanTextureCache::GetActiveBindingOrNullImageView(u32 fetch_consta
 }
 
 VulkanTextureCache::SamplerParameters VulkanTextureCache::GetSamplerParameters(
-    const VulkanShader::SamplerBinding& binding) const {
+    const VulkanShader::SamplerBinding& binding, u32 forced_filtering_texture_mask) const {
   const auto& regs = GetRegisterFile();
   xenos::TextureFetch fetch = regs.GetTextureFetch(binding.fetch_constant);
 
@@ -341,6 +341,8 @@ VulkanTextureCache::SamplerParameters VulkanTextureCache::GetSamplerParameters(
       xenos::ClampModeUsesBorder(parameters.clamp_z)) {
     parameters.border_color = fetch.border_color;
     parameters.force_bc_w_to_max = fetch.force_bc_w_to_max;
+    parameters.border_values = GetSamplerBorderValues(
+        fetch, ((forced_filtering_texture_mask >> binding.fetch_constant) & 1) != 0);
   } else {
     parameters.border_color = xenos::BorderColor::k_ABGR_Black;
   }
@@ -539,8 +541,8 @@ VkSampler VulkanTextureCache::UseSampler(SamplerParameters parameters, bool& has
         return VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
     }
   };
-  BuiltinTextureBorderColor builtin_border_color =
-      GetBuiltinTextureBorderColor(parameters.border_color, force_bc_w_to_max);
+  BuiltinTextureBorderColor builtin_border_color = GetBuiltinTextureBorderColor(
+      parameters.border_color, force_bc_w_to_max, parameters.border_values);
   if (builtin_border_color != BuiltinTextureBorderColor::kNone) {
     sampler_create_info.borderColor = builtin_border_color_to_vk(builtin_border_color);
   } else if (custom_border_colors_supported && custom_border_color_slots_available) {
@@ -549,7 +551,7 @@ VkSampler VulkanTextureCache::UseSampler(SamplerParameters parameters, bool& has
         VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT;
     sampler_custom_border_color_create_info.pNext = sampler_create_info.pNext;
     const std::array<f32, 4> border_color =
-        GetTextureBorderColor(parameters.border_color, force_bc_w_to_max);
+        GetTextureBorderColor(parameters.border_color, force_bc_w_to_max, parameters.border_values);
     std::memcpy(sampler_custom_border_color_create_info.customBorderColor.float32,
                 border_color.data(), sizeof(f32) * 4);
     sampler_custom_border_color_create_info.format =
@@ -565,11 +567,11 @@ VkSampler VulkanTextureCache::UseSampler(SamplerParameters parameters, bool& has
       if (!custom_border_colors_supported) {
         REXGPU_WARN(
             "VulkanTextureCache: VK_EXT_custom_border_color support is unavailable, "
-            "falling back to black for YCbCr border color sampling");
+            "falling back to black for border colors with no built-in equivalent");
       } else {
         REXGPU_WARN(
             "VulkanTextureCache: maxCustomBorderColorSamplers limit ({}) reached, "
-            "falling back to black for additional YCbCr border samplers",
+            "falling back to black for additional samplers with custom border colors",
             vulkan_device->GetProperties().maxCustomBorderColorSamplers);
       }
     }
@@ -580,7 +582,7 @@ VkSampler VulkanTextureCache::UseSampler(SamplerParameters parameters, bool& has
   if (dfn.vkCreateSampler(device, &sampler_create_info, nullptr, &vulkan_sampler) != VK_SUCCESS) {
     REXGPU_ERROR(
         "VulkanTextureCache: Failed to create the sampler for parameters "
-        "0x{:08X}",
+        "0x{:016X}",
         parameters.value);
     has_overflown_out = false;
     return VK_NULL_HANDLE;
