@@ -352,6 +352,7 @@ class VulkanPipelineCache {
   VkShaderStageFlags guest_shader_vertex_stages_;
   bool scaled_texture_offsets_;
   MathAccuracy vertex_math_;
+  MathAccuracy pixel_math_;
   MathAccuracy texture_fetch_;
 
   string::StringBuffer ucode_disasm_buffer_;

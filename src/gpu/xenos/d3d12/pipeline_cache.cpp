@@ -168,6 +168,7 @@ DXBCOptions PipelineCache::GetDXBCOptions() const {
   options.scaled_texture_offsets =
       command_processor_.GetXenosSettings().draw_resolution_scaled_texture_offsets.Get();
   options.vertex_math = ParseMathAccuracy(command_processor_.GetXenosSettings().vertex_math.Get());
+  options.pixel_math = ParseMathAccuracy(command_processor_.GetXenosSettings().pixel_math.Get());
   options.texture_fetch =
       ParseMathAccuracy(command_processor_.GetXenosSettings().texture_fetch.Get());
   return options;
@@ -352,6 +353,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
   const u32 pipeline_storage_version = pipeline_storage::CombineVersions(
       PipelineDescription::kVersion, DXBCShaderTranslator::Modification::kVersion,
       ParseMathAccuracy(command_processor_.GetXenosSettings().vertex_math.Get()),
+      ParseMathAccuracy(command_processor_.GetXenosSettings().pixel_math.Get()),
       ParseMathAccuracy(command_processor_.GetXenosSettings().texture_fetch.Get()));
   struct {
     u32 magic;

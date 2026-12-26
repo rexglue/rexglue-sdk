@@ -23,14 +23,17 @@ namespace rex::gpu::pipeline_storage {
 
 /**
  * Storage file version from the pipeline description and shader modification versions and the
- * gpu.xenos.vertex_math and gpu.xenos.texture_fetch values. Both versions only increase, so a bump
- * of either changes the sum. Two 0xYYYYMMDD dates cannot wrap, and leave the top bit and bit 28
- * clear, which a kFast value of vertex_math and of texture_fetch sets.
+ * vertex_math, pixel_math and texture_fetch values of gpu.xenos. Both versions only increase, so a
+ * bump of either changes the sum. Two 0xYYYYMMDD dates cannot wrap. Their sum, and the sum of a
+ * date and a small number, leave the top bit, bit 28 and bit 27 clear, which a kFast value of
+ * vertex_math, texture_fetch and pixel_math sets.
  */
 constexpr u32 CombineVersions(u32 description_version, u32 modification_version,
-                              MathAccuracy vertex_math, MathAccuracy texture_fetch) {
+                              MathAccuracy vertex_math, MathAccuracy pixel_math,
+                              MathAccuracy texture_fetch) {
   return (description_version + modification_version) |
          (vertex_math == MathAccuracy::kFast ? UINT32_C(0x80000000) : 0) |
+         (pixel_math == MathAccuracy::kFast ? UINT32_C(0x08000000) : 0) |
          (texture_fetch == MathAccuracy::kFast ? UINT32_C(0x10000000) : 0);
 }
 

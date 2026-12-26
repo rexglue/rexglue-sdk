@@ -104,6 +104,7 @@ struct Options {
   /** Required with interpolators. */
   std::vector<rex::u8> vertex_shader;
   rex::gpu::MathAccuracy texture_fetch = rex::gpu::MathAccuracy::kExact;
+  rex::gpu::MathAccuracy pixel_math = rex::gpu::MathAccuracy::kExact;
 };
 
 std::vector<std::vector<Float4>> Draw(WARPDevice& device, const std::vector<u32>& words,
@@ -125,6 +126,7 @@ std::vector<std::vector<Float4>> Draw(WARPDevice& device, const std::vector<u32>
       options.scale);
   rex::gpu::DXBCOptions translator_options = rex::test::ConsoleDXBCOptions();
   translator_options.texture_fetch = options.texture_fetch;
+  translator_options.pixel_math = options.pixel_math;
   prepared.Translator().SetOptions(translator_options);
   REQUIRE(prepared.Translate());
   REQUIRE(prepared.IsValid());
@@ -732,8 +734,9 @@ REX_TEST_CASE("DXBC unnormalized coordinates address the texels of a locked mip"
 namespace {
 
 /** Translates a vertex shader with one interpolator for WARPDevice::Run. */
-std::vector<rex::u8> TranslateVertexShader(const std::vector<u32>& words,
-                                           const rex::test::DXBCModificationEdit& edit) {
+std::vector<rex::u8> TranslateVertexShader(
+    const std::vector<u32>& words, const rex::test::DXBCModificationEdit& edit,
+    const rex::gpu::DXBCOptions& translator_options = rex::test::ConsoleDXBCOptions()) {
   XenosOwner settings;
   rex::test::PreparedDXBC prepared(words, rex::xenos::ShaderType::kVertex, false, settings,
                                    rex::gpu::GraphicsProvider::GPUVendorID::kNvidia,
@@ -741,6 +744,7 @@ std::vector<rex::u8> TranslateVertexShader(const std::vector<u32>& words,
                                      modification.vertex.interpolator_mask = 0b1;
                                      edit(modification);
                                    });
+  prepared.Translator().SetOptions(translator_options);
   REQUIRE(prepared.Translate());
   REQUIRE(prepared.IsValid());
   return {prepared.Bytes().begin(), prepared.Bytes().end()};
@@ -770,6 +774,47 @@ std::array<Float4, 3> Quadratic(const std::array<Float4, 3>& values) {
 
 constexpr u32 kVSPosition = std::to_underlying(ucode::ExportRegister::kVSPosition);
 constexpr u32 kVSInterpolator0 = std::to_underlying(ucode::ExportRegister::kVSInterpolator0);
+
+/**
+ * Runs instructions that write r6 in a vertex shader and returns r6 of each draw. The instructions
+ * read constants from c3, and write no register below r6.
+ */
+std::vector<Float4> RunInVertexShader(WARPDevice& device, std::span<const corpus::Instruction> body,
+                                      std::vector<WARPDraw> draws,
+                                      const rex::gpu::DXBCOptions& translator_options) {
+  // r3 = r2.xxxx, r4 its square and the position from them.
+  corpus::Instruction splat =
+      corpus::Alu(Vector::kMax, 3, false, 0b1111, {2, true}, {2, true}, {0, true});
+  SetSwizzle(splat, 1, 0b01'10'11'00);
+  SetSwizzle(splat, 2, 0b01'10'11'00);
+  std::vector<corpus::Instruction> instructions = {
+      splat, corpus::Alu(Vector::kMul, 4, false, 0b1111, {3, true}, {3, true}, {0, true})};
+  AppendQuadratic(instructions, 5, 3, 4, 0);
+  instructions.insert(instructions.end(), body.begin(), body.end());
+  instructions.push_back(corpus::Export(kVSPosition, 5));
+  instructions.push_back(corpus::Export(kVSInterpolator0, 6));
+  const std::array<Float4, 3> position =
+      Quadratic({Float4{-1.0f, 1.0f, 0.0f, 1.0f}, Float4{3.0f, 1.0f, 0.0f, 1.0f},
+                 Float4{-1.0f, -3.0f, 0.0f, 1.0f}});
+  for (WARPDraw& draw : draws) {
+    std::ranges::copy(position, draw.constants.begin());
+  }
+  Options options;
+  options.interpolator_mask = 0b1;
+  options.flat_interpolators = 0b1;
+  options.vertex_shader = TranslateVertexShader(
+      corpus::AssembleExecs(instructions),
+      [](rex::gpu::DXBCShaderTranslator::Modification& modification) {
+        modification.vertex.gen_index_vtx = 1;
+      },
+      translator_options);
+  std::vector<Float4> results;
+  for (const auto& result : Draw(device, corpus::AssembleExecs({corpus::Export(kColor0, 0)}), draws,
+                                 1, 1, nullptr, options)) {
+    results.push_back(result[0]);
+  }
+  return results;
+}
 
 }  // namespace
 
@@ -808,6 +853,106 @@ REX_TEST_CASE("DXBC writes the vertex index before the base offset to r2.x", "[g
     // The vertices 1 and 2 weigh a quarter each at the center.
     CHECK(std::abs(results[0][0][0] - 0.75f) < 1e-4f);
     CHECK(std::abs(results[1][0][0] - (temp ? 0.75f : 5.75f)) < 1e-4f);
+  }
+}
+
+REX_TEST_CASE("DXBC normalizes a zero vector to zeros with fast math", "[gpu]") {
+  REQUIRE_WARP(device);
+  // r7 = dp3 of c3 with itself, r8 = its rsq, r6 = c3 * r8.x.
+  corpus::Instruction scale =
+      corpus::Alu(Vector::kMul, 6, false, 0b1111, {3, false}, {8, true}, {0, true});
+  SetSwizzle(scale, 2, 0b01'10'11'00);
+  const corpus::Instruction body[] = {
+      corpus::Alu(Vector::kDp3, 7, false, 0b1111, {3, false}, {3, false}, {0, true}),
+      corpus::Alu(Vector::kMax, 8, false, 0, {0, true}, {0, true}, {7, true}, Scalar::kRsq, 8,
+                  0b1111),
+      scale};
+  std::vector<WARPDraw> draws(3);
+  draws[0].constants[3] = {0.0f, 0.0f, 0.0f, 0.0f};
+  draws[1].constants[3] = {-0.0f, 0.0f, -0.0f, 0.0f};
+  draws[2].constants[3] = {2.0f, 0.0f, 0.0f, 0.0f};
+  const auto check = [](const std::vector<Float4>& results) {
+    for (size_t i = 0; i < 2; ++i) {
+      for (u32 j = 0; j < 4; ++j) {
+        CAPTURE(i, j, results[i][j]);
+        CHECK(results[i][j] == 0.0f);
+      }
+    }
+    CHECK(results[2][0] == 1.0f);
+  };
+  rex::gpu::DXBCOptions fast = rex::test::ConsoleDXBCOptions();
+  fast.vertex_math = rex::gpu::MathAccuracy::kFast;
+  fast.pixel_math = rex::gpu::MathAccuracy::kFast;
+  SECTION("vertex shader") {
+    check(RunInVertexShader(device, body, draws, fast));
+  }
+  SECTION("pixel shader") {
+    std::vector<corpus::Instruction> instructions(std::begin(body), std::end(body));
+    instructions.push_back(corpus::Export(kColor0, 6));
+    // The one constant of the shader is at the start of its packed constants.
+    for (WARPDraw& draw : draws) {
+      draw.constants[0] = draw.constants[3];
+    }
+    Options options;
+    options.pixel_math = rex::gpu::MathAccuracy::kFast;
+    std::vector<Float4> results;
+    for (const auto& result :
+         Draw(device, corpus::AssembleExecs(instructions), draws, 1, 1, nullptr, options)) {
+      results.push_back(result[0]);
+    }
+    check(results);
+  }
+}
+
+namespace {
+
+/** Runs a pixel shader of one ALU operation on c0 and c1 and returns x of each draw. */
+std::vector<u32> RunPixelOp(WARPDevice& device, const corpus::Instruction& operation,
+                            const std::vector<WARPDraw>& draws, rex::gpu::MathAccuracy pixel_math) {
+  Options options;
+  options.pixel_math = pixel_math;
+  std::vector<u32> bits;
+  for (const auto& result : Draw(device,
+                                 corpus::AssembleExecs({LoadConstant(0, 0), LoadConstant(1, 1),
+                                                        operation, corpus::Export(kColor0, 2)}),
+                                 draws, 1, 1, nullptr, options)) {
+    bits.push_back(std::bit_cast<u32>(result[0][0]));
+  }
+  return bits;
+}
+
+}  // namespace
+
+REX_TEST_CASE("DXBC pixel math gives 0 times infinity +0 in both modes", "[gpu]") {
+  REQUIRE_WARP(device);
+  const corpus::Instruction mul =
+      corpus::Alu(Vector::kMul, 2, false, 0b1111, {0, true}, {1, true}, {0, true});
+  std::vector<WARPDraw> draws(2);
+  draws[0].constants[0].fill(0.0f);
+  draws[0].constants[1].fill(kInf);
+  draws[1].constants[0].fill(-0.0f);
+  draws[1].constants[1].fill(kInf);
+  for (const auto pixel_math : {rex::gpu::MathAccuracy::kExact, rex::gpu::MathAccuracy::kFast}) {
+    for (const u32 bits : RunPixelOp(device, mul, draws, pixel_math)) {
+      CHECK(bits == 0);
+    }
+  }
+}
+
+REX_TEST_CASE("DXBC fast max and min of a NaN give the second operand", "[gpu]") {
+  REQUIRE_WARP(device);
+  std::vector<WARPDraw> draws(2);
+  draws[0].constants[0].fill(kNaN);
+  draws[0].constants[1].fill(1.0f);
+  draws[1].constants[0].fill(1.0f);
+  draws[1].constants[1].fill(kNaN);
+  for (const Vector opcode : {Vector::kMax, Vector::kMin}) {
+    CAPTURE(std::to_underlying(opcode));
+    const corpus::Instruction vector =
+        corpus::Alu(opcode, 2, false, 0b1111, {0, true}, {1, true}, {0, true});
+    const std::vector<u32> bits = RunPixelOp(device, vector, draws, rex::gpu::MathAccuracy::kFast);
+    CHECK(bits[0] == std::bit_cast<u32>(1.0f));
+    CHECK(std::isnan(std::bit_cast<f32>(bits[1])));
   }
 }
 

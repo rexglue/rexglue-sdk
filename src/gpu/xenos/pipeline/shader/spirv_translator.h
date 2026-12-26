@@ -541,10 +541,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   void SetScaledTextureOffsets(bool enabled) { scaled_texture_offsets_ = enabled; }
   bool IsScaledTextureOffsets() const { return scaled_texture_offsets_; }
   /**
-   * With kExact, vertex shaders compute sums, products and compare operands as the console does,
-   * else as pixel shaders do. kFast by default.
+   * With kExact, vertex shaders compute sums, products and compare operands as the console
+   * does, else with the host's float math. kFast by default.
    */
   void SetVertexMath(MathAccuracy accuracy) { vertex_math_ = accuracy; }
+  /** SetVertexMath for pixel shaders. */
+  void SetPixelMath(MathAccuracy accuracy) { pixel_math_ = accuracy; }
   /**
    * With kExact, tfetch cuts its coordinates and rounds fraction results as the console does, else
    * it leaves both to the host sampler. A tfetch on a fetch constant that a getWeights of the
@@ -1004,21 +1006,21 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   /** Emits the shared ALU code steps, see alu_precision_code.h. */
   class ALUCodeEmitter;
   /**
-   * Guest ALU sums and products of floats or float vectors. Where UsesExactVertexMath is true,
+   * Guest ALU sums and products of floats or float vectors. Where UsesExactMath is true,
    * they are cut toward zero as the console does, with the steps of alu_precision_code.h, else they
    * are the host's.
    */
   spv::Id ALUAdd(spv::Id a, spv::Id b);
   spv::Id ALUSubtract(spv::Id a, spv::Id b);
   spv::Id ALUMultiply(spv::Id a, spv::Id b);
-  /** Only where UsesExactVertexMath is true. */
+  /** Only where UsesExactMath is true. */
   spv::Id ALUMultiplyAdd(spv::Id a, spv::Id b, spv::Id c);
-  /** True in vertex shaders with SetVertexMath at kExact. */
-  bool UsesExactVertexMath() const {
-    return vertex_math_ == MathAccuracy::kExact && IsVertexShader();
+  /** True when the math accuracy of the stage is kExact. */
+  bool UsesExactMath() const {
+    return (IsVertexShader() ? vertex_math_ : pixel_math_) == MathAccuracy::kExact;
   }
   /**
-   * Returns the value a compare reads for a float or a float vector. Where UsesExactVertexMath is
+   * Returns the value a compare reads for a float or a float vector. Where UsesExactMath is
    * true, a denormal reads as a zero of its sign, as on the console, with the steps of
    * alu_flush_code.h. A constant is returned unchanged.
    */
@@ -1643,6 +1645,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool scaled_texture_offsets_ = true;
   /** Set by SetVertexMath. */
   MathAccuracy vertex_math_ = MathAccuracy::kFast;
+  /** Set by SetPixelMath. */
+  MathAccuracy pixel_math_ = MathAccuracy::kFast;
   /** Set by SetTextureFetch. */
   MathAccuracy texture_fetch_ = MathAccuracy::kFast;
   spv::Id var_main_memexport_address_;

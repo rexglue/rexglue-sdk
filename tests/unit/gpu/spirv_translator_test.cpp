@@ -1631,8 +1631,8 @@ REX_TEST_CASE("A baked RT0 format packs and unpacks with the code of that format
     CHECK(HasFloatConstant(words, 255.0f * 1024.0f) == is_gamma);
     CHECK(HasFloatConstant(words, 1.0f / 1023.0f) == (code == FormatCode::k10 || is_gamma));
     CHECK(HasFloatConstant(words, 1.0f / 3.0f) == is_10);
-    CHECK((CountGLSLInstructions(words, GLSLstd450FindUMsb) != 0) ==
-          (code == FormatCode::k10Float));
+    CHECK((CountGLSLInstructions(words, GLSLstd450FindUMsb) >
+           CountGLSLInstructions(format_32, GLSLstd450FindUMsb)) == (code == FormatCode::k10Float));
     CHECK(HasFloatConstant(words, 32.0f / 32767.0f) == (code == FormatCode::k16));
     const u32 components_16 = is_64bpp ? 4 : 2;
     CHECK(CountOpcode(words, spv::Op::OpBitFieldSExtract) -
@@ -3252,9 +3252,12 @@ std::vector<u32> BuildCompareUcode(rex::xenos::ShaderType type) {
  * Counts the flushes of compare operands. A flush is an OpSelect on the OpIEqual of the value's AND
  * with the exponent mask, between the value's AND with the sign bit and the value.
  */
-u32 CountCompareFlushes(rex::xenos::ShaderType type) {
+u32 CountCompareFlushes(rex::xenos::ShaderType type, rex::gpu::MathAccuracy vertex_math,
+                        rex::gpu::MathAccuracy pixel_math) {
   rex::test::SPIRVTranslateOptions options;
   options.type = type;
+  options.vertex_math = vertex_math;
+  options.pixel_math = pixel_math;
   const std::vector<u32> words = rex::test::TranslateSPIRV(BuildCompareUcode(type), options);
   constexpr u32 kOpConstant = 43;
   constexpr u32 kOpConstantComposite = 44;
@@ -3305,11 +3308,14 @@ u32 CountCompareFlushes(rex::xenos::ShaderType type) {
 
 }  // namespace
 
-REX_TEST_CASE("SPIR-V vertex shader compares read flushed operands, pixel shader ones do not",
-              "[gpu]") {
+REX_TEST_CASE("SPIR-V compares read flushed operands only in a stage with exact math", "[gpu]") {
+  constexpr rex::gpu::MathAccuracy kFast = rex::gpu::MathAccuracy::kFast;
+  constexpr rex::gpu::MathAccuracy kExact = rex::gpu::MathAccuracy::kExact;
   // Both operands of sge and of max, and the operand of setp_eq.
-  CHECK(CountCompareFlushes(rex::xenos::ShaderType::kVertex) == 5);
-  CHECK(CountCompareFlushes(rex::xenos::ShaderType::kPixel) == 0);
+  CHECK(CountCompareFlushes(rex::xenos::ShaderType::kVertex, kExact, kFast) == 5);
+  CHECK(CountCompareFlushes(rex::xenos::ShaderType::kPixel, kExact, kFast) == 0);
+  CHECK(CountCompareFlushes(rex::xenos::ShaderType::kPixel, kFast, kExact) == 5);
+  CHECK(CountCompareFlushes(rex::xenos::ShaderType::kVertex, kFast, kExact) == 0);
 }
 
 REX_TEST_CASE("The SPIR-V translator reports the fetch constants that a fetch filters", "[gpu]") {

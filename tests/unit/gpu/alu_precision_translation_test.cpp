@@ -19,6 +19,8 @@
 #include <rex/types.h>
 #include <rex/xenos/ucode.h>
 
+#include <SPIRV/GLSL.std.450.h>
+
 #include "shader_translate_fixture.h"
 #include "ucode_corpus.h"
 
@@ -58,25 +60,37 @@ u32 CountOpcode(const std::vector<u32>& words, spv::Op opcode) {
   return count;
 }
 
-u32 CountProductSteps(const std::vector<u32>& ucode, rex::xenos::ShaderType type) {
-  rex::test::SPIRVTranslateOptions options;
-  options.type = type;
-  return CountOpcode(rex::test::TranslateSPIRV(ucode, options), spv::Op::OpUMulExtended);
-}
-
-REX_TEST_CASE("SPIR-V vertex shader products are cut toward zero, pixel shader ones are not",
-              "[gpu]") {
-  constexpr auto kVertex = rex::xenos::ShaderType::kVertex;
-  constexpr auto kPixel = rex::xenos::ShaderType::kPixel;
-  const u32 vertex_max = CountProductSteps(VertexUcode(Vector::kMax), kVertex);
-  CHECK(CountProductSteps(VertexUcode(Vector::kMul), kVertex) > vertex_max);
-  CHECK(CountProductSteps(VertexUcode(Vector::kDp4), kVertex) > vertex_max);
-  CHECK(CountProductSteps(PixelUcode(Vector::kMul), kPixel) ==
-        CountProductSteps(PixelUcode(Vector::kMax), kPixel));
-}
-
 constexpr rex::gpu::MathAccuracy kFast = rex::gpu::MathAccuracy::kFast;
 constexpr rex::gpu::MathAccuracy kExact = rex::gpu::MathAccuracy::kExact;
+
+/** Translates with the math accuracy of the shader's stage, and the other one for the other stage.
+ */
+std::vector<u32> TranslateStage(const std::vector<u32>& ucode, rex::xenos::ShaderType type,
+                                rex::gpu::MathAccuracy stage_math,
+                                rex::gpu::MathAccuracy other_math) {
+  const bool is_vertex = type == rex::xenos::ShaderType::kVertex;
+  rex::test::SPIRVTranslateOptions options;
+  options.type = type;
+  options.vertex_math = is_vertex ? stage_math : other_math;
+  options.pixel_math = is_vertex ? other_math : stage_math;
+  return rex::test::TranslateSPIRV(ucode, options);
+}
+
+REX_TEST_CASE("SPIR-V cuts products toward zero only in a stage with exact math", "[gpu]") {
+  for (const auto type : {rex::xenos::ShaderType::kVertex, rex::xenos::ShaderType::kPixel}) {
+    const bool is_vertex = type == rex::xenos::ShaderType::kVertex;
+    CAPTURE(is_vertex);
+    const auto steps = [&](Vector opcode, rex::gpu::MathAccuracy stage_math,
+                           rex::gpu::MathAccuracy other_math) {
+      const std::vector<u32> ucode = is_vertex ? VertexUcode(opcode) : PixelUcode(opcode);
+      return CountOpcode(TranslateStage(ucode, type, stage_math, other_math),
+                         spv::Op::OpUMulExtended);
+    };
+    CHECK(steps(Vector::kMul, kExact, kFast) > steps(Vector::kMax, kExact, kFast));
+    CHECK(steps(Vector::kDp4, kExact, kFast) > steps(Vector::kMax, kExact, kFast));
+    CHECK(steps(Vector::kMul, kFast, kExact) == steps(Vector::kMax, kFast, kExact));
+  }
+}
 
 /** 4 dp4 of r0 with c0 to c3 into r2, written to the position. */
 std::vector<u32> TransformUcode() {
@@ -137,6 +151,30 @@ REX_TEST_CASE("SPIR-V vertex shader compares read operands as they are with fast
         CountOpcode(TranslateVertex(copy, kFast), spv::Op::OpBitwiseAnd));
   CHECK(CountOpcode(TranslateVertex(compare, kExact), spv::Op::OpBitwiseAnd) >
         CountOpcode(TranslateVertex(copy, kExact), spv::Op::OpBitwiseAnd));
+}
+
+/** Counts the calls of a GLSL.std.450 function. */
+u32 CountBuiltin(const std::vector<u32>& words, GLSLstd450 builtin) {
+  u32 count = 0;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    count += static_cast<u32>(static_cast<spv::Op>(words[i] & 0xFFFF) == spv::Op::OpExtInst &&
+                              words[i + 4] == static_cast<u32>(builtin));
+  }
+  return count;
+}
+
+REX_TEST_CASE("SPIR-V fast math keeps the max, min and zero rules", "[gpu]") {
+  constexpr auto kPixel = rex::xenos::ShaderType::kPixel;
+  const auto calls = [&](const std::vector<u32>& ucode, GLSLstd450 builtin,
+                         rex::gpu::MathAccuracy pixel_math) {
+    return CountBuiltin(TranslateStage(ucode, kPixel, pixel_math, kFast), builtin);
+  };
+  CHECK(calls(PixelUcode(Vector::kMax), GLSLstd450NMax, kFast) ==
+        calls(PixelUcode(Vector::kMax), GLSLstd450NMax, kExact));
+  CHECK(calls(PixelUcode(Vector::kMin), GLSLstd450NMin, kFast) ==
+        calls(PixelUcode(Vector::kMin), GLSLstd450NMin, kExact));
+  // The zero operand test takes the smaller magnitude.
+  CHECK(calls(PixelUcode(Vector::kMul), GLSLstd450NMin, kFast) != 0);
 }
 
 }  // namespace
