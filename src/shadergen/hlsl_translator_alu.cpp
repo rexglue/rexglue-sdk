@@ -9,9 +9,8 @@
  *              See LICENSE file in the project root for full license text.
  *
  * @remarks     Exact mode follows the console rules and fast mode computes with the float
- *              operations of the host, with the zero rule and the console max and min, in each
- *              stage. Parts of this file derive from XenosRecomp (hedge-dev and contributors,
- *              2025, MIT license).
+ *              operations of the host, with the zero rule, in each stage. Parts of this file
+ *              derive from XenosRecomp (hedge-dev and contributors, 2025, MIT license).
  */
 
 #include <algorithm>
@@ -735,7 +734,7 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
         Line("v = vm.xxxx;");
         break;
       }
-      // The run-time takes the host maximum of each source component once, in component order.
+      // Each source component once, in component order.
       std::string largest;
       for (u32 source = 0; source < 4; ++source) {
         for (u32 i = 0; i < 4; ++i) {
@@ -743,7 +742,7 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
             continue;
           }
           const std::string component = std::format("va.{}", "xyzw"[i]);
-          largest = largest.empty() ? component : std::format("max({}, {})", largest, component);
+          largest = largest.empty() ? component : std::format("rexMax({}, {})", largest, component);
           break;
         }
       }

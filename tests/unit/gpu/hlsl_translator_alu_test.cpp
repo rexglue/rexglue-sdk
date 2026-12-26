@@ -193,7 +193,7 @@ REX_TEST_CASE("The fast vector operations of a pixel shader take the host forms"
       {AluVectorOpcode::kDp4, "v = (p.x + p.y + p.z + p.w).xxxx;"},
       {AluVectorOpcode::kDp3, "v = (p.x + p.y + p.z).xxxx;"},
       {AluVectorOpcode::kDp2Add, "v = (p.x + p.y + r2.x).xxxx;"},
-      {AluVectorOpcode::kMax4, "v = max(max(max(va.x, va.y), va.z), va.w).xxxx;"},
+      {AluVectorOpcode::kMax4, "v = rexMax(rexMax(rexMax(va.x, va.y), va.z), va.w).xxxx;"},
       {AluVectorOpcode::kDst, "v = float4(1.0, rexMul(va.y, vb.y), va.z, vb.w);"},
   };
   for (const Case& test : cases) {
@@ -264,7 +264,7 @@ REX_TEST_CASE("The max4 of a pixel shader takes each source component once in co
   const Emitted emitted = Emit(One(alu), Pixel());
   REQUIRE(emitted.ok);
   CHECK_STATEMENT(emitted.text, "float4 va = r0.zzxz;");
-  CHECK_STATEMENT(emitted.text, "v = max(va.z, va.x).xxxx;");
+  CHECK_STATEMENT(emitted.text, "v = rexMax(va.z, va.x).xxxx;");
   alu.src1_swizzle = AluSwizzle(kY, kY, kY, kY);
   const Emitted one = Emit(One(alu), Pixel());
   REQUIRE(one.ok);

@@ -123,17 +123,23 @@ float4 cube(float4 value)
 #define rexMulK(a, k) \
     select((asuint(a) & 0x7FFFFFFFu) < 0x00800000u, asfloat(asuint(a) & 0u), (a) * (k))
 
-// A NaN in either operand gives b.
+// The host max and min for DXIL. For SPIR-V a compare, which gives b for a NaN in either operand.
 template<typename T> T rexMax(T a, T b)
 {
-    return select(max(asuint(a) & 0x7FFFFFFFu, asuint(b) & 0x7FFFFFFFu) > 0x7F800000u, b,
-                  select(a >= b, a, b));
+#ifdef __spirv__
+    return select(a >= b, a, b);
+#else
+    return max(a, b);
+#endif
 }
 
 template<typename T> T rexMin(T a, T b)
 {
-    return select(max(asuint(a) & 0x7FFFFFFFu, asuint(b) & 0x7FFFFFFFu) > 0x7F800000u, b,
-                  select(a < b, a, b));
+#ifdef __spirv__
+    return select(a < b, a, b);
+#else
+    return min(a, b);
+#endif
 }
 
 int rexAddress(float value)
