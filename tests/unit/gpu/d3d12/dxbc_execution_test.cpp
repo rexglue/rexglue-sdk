@@ -1453,23 +1453,65 @@ REX_TEST_CASE("DXBC layers of stacked textures take the clamp mode and filters o
     cases.push_back({mode, -(1 << 30), -kInf});
   }
   run(3, cases);
+}
 
-  // A point fetch outside the layers takes the bits of the console's border colors.
+REX_TEST_CASE("DXBC layers outside stacked textures return the console's sign modes", "[gpu]") {
+  REQUIRE_WARP(device);
+  using Sign = rex::xenos::TextureSign;
   WARPTexture texture;
+  texture.point_sampled = true;
   texture.depth_or_array_size = 2;
-  texture.slice_texel = [](u32, u32, u32, u32) { return Float4{1.0f, 1.0f, 1.0f, 1.0f}; };
+  texture.slice_texel = [](u32, u32, u32, u32) { return Float4{9.0f, 9.0f, 9.0f, 9.0f}; };
+  // The fetch constant's own order, y z x 1, and w 0 1 x.
+  constexpr u32 kSwizzles[] = {0b011'010'001'000, 0b101'000'010'001, 0b000'101'100'011};
+  struct Case {
+    Sign sign;
+    u32 color;
+    bool force_w_to_max;
+    bool integer;
+    u32 swizzle;
+  };
+  std::vector<Case> cases;
   std::vector<WARPDraw> draws;
-  for (u32 color = 0; color < 4; ++color) {
-    for (u32 force_alpha = 0; force_alpha < 2; ++force_alpha) {
-      WARPDraw draw;
-      draw.fetch = MakeFetch(1, 1);
-      draw.fetch.clamp_z = ClampMode::kClampToBorder;
-      draw.fetch.stacked = 1;
-      draw.fetch.size_2d.stack_depth = 1;
-      draw.fetch.border_color = static_cast<rex::xenos::BorderColor>(color);
-      draw.fetch.force_bc_w_to_max = force_alpha;
-      draw.constants[0] = {0.5f, 0.5f, 2.0f, 0.0f};
-      draws.push_back(draw);
+  for (const Sign sign : {Sign::kUnsigned, Sign::kSigned, Sign::kUnsignedBiased, Sign::kGamma}) {
+    for (u32 color = 0; color < 4; ++color) {
+      for (u32 options = 0; options < 4; ++options) {
+        for (const u32 swizzle : kSwizzles) {
+          const Case c = {sign, color, (options & 1) != 0, (options & 2) != 0, swizzle};
+          WARPDraw draw;
+          draw.fetch = MakeFetch(1, 1);
+          draw.fetch.format = rex::xenos::TextureFormat::k_8_8_8_8;
+          draw.fetch.swizzle = c.swizzle;
+          draw.fetch.clamp_z = ClampMode::kClampToBorder;
+          draw.fetch.stacked = 1;
+          draw.fetch.size_2d.stack_depth = 1;
+          draw.fetch.sign_x = draw.fetch.sign_y = draw.fetch.sign_z = draw.fetch.sign_w = sign;
+          draw.fetch.border_color = static_cast<rex::xenos::BorderColor>(color);
+          draw.fetch.force_bc_w_to_max = c.force_w_to_max;
+          draw.fetch.num_format = c.integer;
+          draw.constants[0] = {0.5f, 0.5f, 2.0f, 0.0f};
+          // An integer point fetch reads signed components through the unsigned texture.
+          u32 twos_complement = 0;
+          for (u32 component = 0; component < 4; ++component) {
+            if (c.integer && sign == Sign::kSigned && ((c.swizzle >> (component * 3)) & 4) == 0) {
+              twos_complement |= 1u << component;
+            }
+          }
+          const rex::u8 signs = rex::xenos::SwizzleSigns(draw.fetch);
+          draw.texture_swizzled_signs = signs;
+          for (u32 component = 0; component < 4; ++component) {
+            if ((twos_complement >> component) & 1) {
+              draw.texture_swizzled_signs &= static_cast<rex::u8>(~(3u << (component * 2)));
+            }
+          }
+          draw.texture_conversion_bits =
+              rex::gpu::GetTextureConversionBits(draw.fetch, signs, twos_complement);
+          draw.layer_border_color = rex::gpu::GetTextureLayerBorderColor(
+              draw.fetch, rex::gpu::GetTextureBorderValues(draw.fetch, signs, twos_complement));
+          cases.push_back(c);
+          draws.push_back(draw);
+        }
+      }
     }
   }
   FetchOptions fetch;
@@ -1477,15 +1519,26 @@ REX_TEST_CASE("DXBC layers of stacked textures take the clamp mode and filters o
   const auto results = Draw(
       device, corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
       draws, 1, 1, &texture, Options());
-  for (u32 i = 0; i < draws.size(); ++i) {
-    const u32 color = i / 2;
-    const bool force_alpha = i % 2;
-    CAPTURE(color, force_alpha);
-    std::array<u32, 4> expected = rex::gpu::fetch::kBorderColorBits[color];
-    if (force_alpha) {
-      expected[3] = rex::gpu::fetch::kBorderColorBits[1][3];
+  for (size_t i = 0; i < draws.size(); ++i) {
+    const Case& c = cases[i];
+    for (u32 component = 0; component < 4; ++component) {
+      const u32 source = (c.swizzle >> (component * 3)) & 0b111;
+      f32 expected = source == 5 ? 1.0f : 0.0f;
+      if (source < 4) {
+        const bool forced = c.force_w_to_max && source == 3;
+        const u32 byte = forced ? 255 : rex::gpu::fetch::kBorderColors8[c.color][source];
+        expected =
+            std::bit_cast<f32>(rex::gpu::fetch::kBorderColorBits[forced ? 1 : c.color][source]);
+        if (c.sign == Sign::kSigned || c.sign == Sign::kUnsignedBiased) {
+          expected = byte != 255 ? 0.0f : c.integer ? 127.0f : 1.0f;
+        } else if (c.integer) {
+          expected = static_cast<f32>(byte);
+        }
+      }
+      CAPTURE(std::to_underlying(c.sign), c.color, c.force_w_to_max, c.integer, c.swizzle,
+              component);
+      CHECK(results[i][0][component] == expected);
     }
-    CHECK(std::bit_cast<std::array<u32, 4>>(results[i][0]) == expected);
   }
 }
 

@@ -393,7 +393,7 @@ class D3D12CommandProcessor : public CommandProcessor {
   void UpdateSystemConstantValues(bool shared_memory_is_uav, bool primitive_polygonal,
                                   u32 line_loop_closing_index, xenos::Endian index_endian,
                                   const draw_state::HostViewport& host_viewport,
-                                  u32 used_texture_mask,
+                                  u32 used_texture_mask, u32 stacked_fetch_texture_mask,
                                   xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                                   u32 normalized_color_mask);
   bool UpdateBindings(const D3D12Shader* vertex_shader, const D3D12Shader* pixel_shader,
@@ -679,6 +679,10 @@ class D3D12CommandProcessor : public CommandProcessor {
   u32 current_graphics_root_up_to_date_;
 
   DXBCShaderTranslator::SystemConstants system_constants_;
+  // Whether the draw reads texture_layer_border_colors, and whether the uploaded system constants
+  // have it.
+  bool system_constants_layer_borders_used_ = false;
+  bool system_constants_layer_borders_uploaded_ = false;
 
   /** Float constant usage masks of the last draw call. */
   u64 current_float_constant_map_vertex_[4];

@@ -38,7 +38,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * Added to PipelineDescription::kVersion for the pipeline storage version. Only ever increase
      * it, on incompatible layout changes.
      */
-    static constexpr u32 kVersion = 17;
+    static constexpr u32 kVersion = 18;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
     enum class DepthStencilMode : u32 {
@@ -416,7 +416,19 @@ class SPIRVShaderTranslator : public ShaderTranslator {
 
     /** GetTextureConversionBits of every texture fetch constant, as uint4[8] (std140). */
     alignas(16) u32 texture_conversion_bits[32];
+
+    /**
+     * GetTextureLayerBorderColor of every texture fetch constant, in the order of the host
+     * channels without image view format swizzle. Set only for the constants that a 3D or stacked
+     * fetch of the draw samples with a layer border, and uploaded only for a draw with one. Stays
+     * last.
+     */
+    f32 texture_layer_border_colors[32][4];
   };
+
+  /** The bytes of SystemConstants that a draw without a texture layer border needs. */
+  static constexpr size_t kSystemConstantsSizeBeforeLayerBorders =
+      offsetof(SystemConstants, texture_layer_border_colors);
 
   enum ConstantBuffer : u8 {
     kConstantBufferSystem,
@@ -1497,6 +1509,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantEDRAMRTClamp,
     kSystemConstantEDRAMBlendConstant,
     kSystemConstantTextureConversionBits,
+    kSystemConstantTextureLayerBorderColors,
   };
   spv::Id uniform_system_constants_;
   spv::Id uniform_float_constants_;

@@ -153,6 +153,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
     return binding ? binding->conversion_bits : 0;
   }
+  /** Returns GetTextureLayerBorderColor of a fetch constant, after RequestTextures. */
+  std::array<f32, 4> GetActiveTextureLayerBorderColor(u32 fetch_constant_index) const;
   bool IsActiveTextureResolutionScaled(u32 fetch_constant_index) const {
     const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
     if (!binding) {

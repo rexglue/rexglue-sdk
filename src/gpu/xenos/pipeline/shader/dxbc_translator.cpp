@@ -1118,6 +1118,7 @@ void DXBCShaderTranslator::PostTranslation() {
     dxbc_shader->translated_texture_bindings_.clear();
     dxbc_shader->translated_texture_bindings_.reserve(texture_bindings_.size());
     dxbc_shader->used_texture_mask_ = 0;
+    dxbc_shader->stacked_fetch_texture_mask_ = 0;
     dxbc_shader->forced_filtering_texture_mask_ = forced_filtering_texture_mask_;
     for (const TextureBinding& translator_binding : texture_bindings_) {
       DXBCShader::TextureBinding& shader_binding =
@@ -1128,6 +1129,9 @@ void DXBCShaderTranslator::PostTranslation() {
       shader_binding.dimension = translator_binding.dimension;
       shader_binding.is_signed = translator_binding.is_signed;
       dxbc_shader->used_texture_mask_ |= 1u << translator_binding.fetch_constant;
+      if (translator_binding.dimension == xenos::FetchOpDimension::k3DOrStacked) {
+        dxbc_shader->stacked_fetch_texture_mask_ |= 1u << translator_binding.fetch_constant;
+      }
     }
     dxbc_shader->sampler_bindings_.clear();
     dxbc_shader->sampler_bindings_.reserve(sampler_bindings_.size());
@@ -1784,6 +1788,8 @@ const DXBCShaderTranslator::ShaderRDEFType DXBCShaderTranslator::kRDEFTypes[stat
      ShaderRDEFTypeIndex::kFloat4},
     {nullptr, dxbc::RDEFVariableClass::kVector, dxbc::RDEFVariableType::kFloat, 1, 4, 6,
      ShaderRDEFTypeIndex::kFloat4},
+    {nullptr, dxbc::RDEFVariableClass::kVector, dxbc::RDEFVariableType::kFloat, 1, 4, 32,
+     ShaderRDEFTypeIndex::kFloat4},
     {nullptr, dxbc::RDEFVariableClass::kVector, dxbc::RDEFVariableType::kFloat, 1, 4, 0,
      ShaderRDEFTypeIndex::kFloat4},
     {nullptr, dxbc::RDEFVariableClass::kVector, dxbc::RDEFVariableType::kUInt, 1, 4, 2,
@@ -1848,6 +1854,9 @@ const DXBCShaderTranslator::SystemConstantRDEF
         {"xe_edram_blend_constant", ShaderRDEFTypeIndex::kFloat4, sizeof(f32) * 4},
 
         {"xe_texture_conversion_bits", ShaderRDEFTypeIndex::kUint4Array8, sizeof(u32) * 32},
+
+        {"xe_texture_layer_border_colors", ShaderRDEFTypeIndex::kFloat4Array32,
+         sizeof(f32) * 4 * 32},
 };
 
 void DXBCShaderTranslator::WriteResourceDefinition() {

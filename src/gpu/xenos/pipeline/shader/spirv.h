@@ -43,6 +43,8 @@ class SPIRVShader : public Shader {
     return translated_texture_bindings_;
   }
   u32 GetUsedTextureMaskAfterTranslation() const { return used_texture_mask_; }
+  /** The fetch constants that a 3D or stacked texture fetch of the shader samples. */
+  u32 GetStackedFetchTextureMaskAfterTranslation() const { return stacked_fetch_texture_mask_; }
   /** The fetch constants that a texture fetch of the shader filters, see IsFilteringForced. */
   u32 GetForcedFilteringTextureMaskAfterTranslation() const {
     return forced_filtering_texture_mask_;
@@ -69,6 +71,7 @@ class SPIRVShader : public Shader {
   std::vector<TranslatedTextureBinding> translated_texture_bindings_;
   std::vector<SamplerBinding> sampler_bindings_;
   u32 used_texture_mask_ = 0;
+  u32 stacked_fetch_texture_mask_ = 0;
   u32 forced_filtering_texture_mask_ = 0;
 };
 

@@ -33,6 +33,7 @@
 #include <rex/math.h>
 #include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/texture_border_color.h"
 #include "xenos/shader/shader.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include <rex/title.h>
@@ -3497,9 +3498,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     }
   }
 
-  UpdateSystemConstantValues(primitive_polygonal, primitive_processing_result,
-                             shader_32bit_index_dma, 0, viewport_info, used_texture_mask,
-                             normalized_depth_control, normalized_color_mask);
+  UpdateSystemConstantValues(
+      primitive_polygonal, primitive_processing_result, shader_32bit_index_dma, 0, viewport_info,
+      used_texture_mask,
+      vertex_shader->GetStackedFetchTextureMaskAfterTranslation() |
+          (pixel_shader != nullptr ? pixel_shader->GetStackedFetchTextureMaskAfterTranslation()
+                                   : 0),
+      normalized_depth_control, normalized_color_mask);
   // Read only by pixel shaders with flat interpolator copies.
   if (interpolators_flat && system_constants_.interpolators_flat != interpolators_flat) {
     system_constants_.interpolators_flat = interpolators_flat;
@@ -5539,7 +5544,8 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
     const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
     bool shader_32bit_index_dma, u32 compute_memexport_vertex_count,
     const draw_state::HostViewport& viewport_info, u32 used_texture_mask,
-    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask) {
+    u32 stacked_fetch_texture_mask, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+    u32 normalized_color_mask) {
   const xenos::RegisterFile& regs = *register_file_;
   auto pa_cl_clip_cntl = regs.Get<xenos::reg::PA_CL_CLIP_CNTL>();
   auto pa_cl_vte_cntl = regs.Get<xenos::reg::PA_CL_VTE_CNTL>();
@@ -5990,6 +5996,30 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
     system_constants_.edram_blend_constant[3] = regs.Get<f32>(xenos::Register::RB_BLEND_ALPHA);
   }
 
+  // Only the entries that the shader can read are set.
+  system_constants_layer_borders_used_ = false;
+  u32 layer_border_textures_remaining = stacked_fetch_texture_mask;
+  u32 layer_border_texture_index;
+  while (rex::bit_scan_forward(layer_border_textures_remaining, &layer_border_texture_index)) {
+    layer_border_textures_remaining &= ~(UINT32_C(1) << layer_border_texture_index);
+    if (!CanTextureLayerTakeBorder(regs.GetTextureFetch(layer_border_texture_index).clamp_z)) {
+      continue;
+    }
+    system_constants_layer_borders_used_ = true;
+    std::array<f32, 4> color =
+        texture_cache_->GetActiveTextureLayerBorderColor(layer_border_texture_index);
+    // The shader swizzles the sampled value without image view format swizzle.
+    if (!GetVulkanDevice()->GetProperties().imageViewFormatSwizzle) {
+      color = GetTextureLayerBorderHostChannels(
+          color, texture_cache_->GetActiveTextureHostSwizzle(layer_border_texture_index));
+    }
+    f32* constant = system_constants_.texture_layer_border_colors[layer_border_texture_index];
+    dirty |= !std::ranges::equal(color, std::span(constant, color.size()));
+    std::ranges::copy(color, constant);
+  }
+  // The uploaded constants of an earlier draw can end before the array.
+  dirty |= system_constants_layer_borders_used_ && !system_constants_layer_borders_uploaded_;
+
   if (dirty) {
     current_constant_buffers_up_to_date_ &=
         ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferSystem);
@@ -6075,7 +6105,11 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
       }
       set_constant_buffer(SPIRVShaderTranslator::kConstantBufferSystem, buffer,
                           sizeof(SPIRVShaderTranslator::SystemConstants), offset);
-      std::memcpy(mapping, &system_constants_, sizeof(SPIRVShaderTranslator::SystemConstants));
+      std::memcpy(mapping, &system_constants_,
+                  system_constants_layer_borders_used_
+                      ? sizeof(SPIRVShaderTranslator::SystemConstants)
+                      : SPIRVShaderTranslator::kSystemConstantsSizeBeforeLayerBorders);
+      system_constants_layer_borders_uploaded_ = system_constants_layer_borders_used_;
       current_constant_buffers_up_to_date_ |= UINT32_C(1)
                                               << SPIRVShaderTranslator::kConstantBufferSystem;
     }

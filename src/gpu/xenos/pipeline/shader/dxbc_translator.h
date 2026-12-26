@@ -79,7 +79,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
      * Layout version in 0xYYYYMMDD form, added to PipelineDescription::kVersion for the pipeline
      * storage version. Only ever increase it, on incompatible layout changes.
      */
-    static constexpr u32 kVersion = 0x20261222;
+    static constexpr u32 kVersion = 0x20261225;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
     enum class DepthStencilMode : u32 {
@@ -508,6 +508,13 @@ class DXBCShaderTranslator : public ShaderTranslator {
     /** GetTextureConversionBits of every texture fetch constant. */
     alignas(16) u32 texture_conversion_bits[32];
 
+    /**
+     * GetTextureLayerBorderColor of every texture fetch constant. Set only for the constants that
+     * a 3D or stacked fetch of the draw samples with a layer border, and uploaded only for a draw
+     * with one. Stays last.
+     */
+    f32 texture_layer_border_colors[32][4];
+
    private:
     friend class DXBCShaderTranslator;
 
@@ -562,11 +569,17 @@ class DXBCShaderTranslator : public ShaderTranslator {
 
       kTextureConversionBits,
 
+      kTextureLayerBorderColors,
+
       kCount,
     };
     static_assert(std::to_underlying(Index::kCount) <= 64,
                   "Too many system constants, can't use uint64_t for usage bits");
   };
+
+  /** The bytes of SystemConstants that a draw without a texture layer border needs. */
+  static constexpr size_t kSystemConstantsSizeBeforeLayerBorders =
+      offsetof(SystemConstants, texture_layer_border_colors);
 
   enum class SRVSpace : u8 {
     /** Uses the SRVMainRegister t# layout. */
@@ -862,6 +875,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
   u32 GetBindlessTextureSRVIndex(xenos::FetchOpDimension dimension);
   /** The GetTextureConversionBits of a fetch constant. */
   dxbc::Src LoadTextureConversionBits(u32 tfetch_index);
+  /** Returns the layer border color of a fetch constant, a float4 system constant. */
+  dxbc::Src LoadTextureLayerBorderColor(u32 tfetch_index);
   /**
    * Decodes a component of the fetch result in place, as DecodeTextureUnsignedBiased.
    *
@@ -1350,6 +1365,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
     kUint4,
     kFloat4Array4,
     kFloat4Array6,
+    kFloat4Array32,
     kFloat4ConstantArray,
     kUint4Array2,
     kUint4Array8,

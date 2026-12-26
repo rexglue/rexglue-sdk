@@ -534,7 +534,8 @@ class VulkanCommandProcessor : public CommandProcessor {
       const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
       bool shader_32bit_index_dma, u32 compute_memexport_vertex_count,
       const draw_state::HostViewport& viewport_info, u32 used_texture_mask,
-      xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask);
+      u32 stacked_fetch_texture_mask, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+      u32 normalized_color_mask);
   bool UpdateBindings(const VulkanShader* vertex_shader, const VulkanShader* pixel_shader);
   /**
    * Allocates a descriptor set and fills one or two VkWriteDescriptorSet entries for images and
@@ -858,6 +859,10 @@ class VulkanCommandProcessor : public CommandProcessor {
   u64 current_float_constant_map_pixel_[4];
 
   SPIRVShaderTranslator::SystemConstants system_constants_;
+  // Whether the draw reads texture_layer_border_colors, and whether the uploaded system constants
+  // have it.
+  bool system_constants_layer_borders_used_ = false;
+  bool system_constants_layer_borders_uploaded_ = false;
 
   draw_state::HostViewportCache host_viewport_cache_;
 

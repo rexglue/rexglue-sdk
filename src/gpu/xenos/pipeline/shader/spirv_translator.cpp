@@ -289,6 +289,11 @@ void SPIRVShaderTranslator::StartTranslation() {
   spv::Id type_uint4_array_8 =
       builder_->makeArrayType(type_uint4, builder_->makeUintConstant(8), sizeof(u32) * 4);
   builder_->addDecoration(type_uint4_array_8, spv::Decoration::ArrayStride, sizeof(u32) * 4);
+  spv::Id type_float4_array_32 =
+      builder_->makeArrayType(type_float4, builder_->makeUintConstant(32), sizeof(f32) * 4);
+  builder_->addDecoration(type_float4_array_32, spv::Decoration::ArrayStride, sizeof(f32) * 4);
+  static_assert(offsetof(SystemConstants, texture_layer_border_colors) % 16 == 0,
+                "std140 requires 16-byte alignment for float4 arrays");
   static_assert(offsetof(SystemConstants, texture_conversion_bits) % 16 == 0,
                 "std140 requires 16-byte alignment for uint4 arrays");
   const SystemConstant system_constants[] = {
@@ -346,6 +351,8 @@ void SPIRVShaderTranslator::StartTranslation() {
       {"edram_blend_constant", offsetof(SystemConstants, edram_blend_constant), type_float4},
       {"texture_conversion_bits", offsetof(SystemConstants, texture_conversion_bits),
        type_uint4_array_8},
+      {"texture_layer_border_colors", offsetof(SystemConstants, texture_layer_border_colors),
+       type_float4_array_32},
   };
   id_vector_temp_.clear();
   id_vector_temp_.reserve(rex::CountOf(system_constants));
@@ -1315,6 +1322,10 @@ void SPIRVShaderTranslator::PostTranslation() {
       shader_binding.dimension = translator_binding.dimension;
       shader_binding.is_signed = translator_binding.is_signed;
       spirv_shader->used_texture_mask_ |= UINT32_C(1) << translator_binding.fetch_constant;
+      if (translator_binding.dimension == xenos::FetchOpDimension::k3DOrStacked) {
+        spirv_shader->stacked_fetch_texture_mask_ |= UINT32_C(1)
+                                                     << translator_binding.fetch_constant;
+      }
     }
     spirv_shader->sampler_bindings_.clear();
     spirv_shader->sampler_bindings_.reserve(sampler_bindings_.size());
