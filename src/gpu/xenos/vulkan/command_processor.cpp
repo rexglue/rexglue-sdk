@@ -3485,7 +3485,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
       draw_request_ranges_, vfetch_gathered);
   REX_PERF_ADD("vertex_fetch_range_requests", static_cast<i64>(draw_request_ranges_.size()));
 
-  if (memexport_whole_memory || !memexport_ranges_.empty()) {
+  if (memexport_writes_possible) {
     shared_memory_->ApplyCommandProcessorWrites();
   }
   u32 memexport_extent_start = UINT32_MAX, memexport_extent_end = 0;
