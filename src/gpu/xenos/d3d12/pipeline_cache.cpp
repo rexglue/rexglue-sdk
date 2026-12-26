@@ -809,33 +809,6 @@ void PipelineCache::EndSubmission() {
     storage_.shader_file_flush_needed = false;
     storage_.pipeline_file_flush_needed = false;
   }
-  if (!creation_threads_.empty() &&
-      !command_processor_.GetXenosSettings().async_shader_compilation.Get()) {
-    [[maybe_unused]] size_t created_count = CreateQueuedPipelinesOnProcessorThread();
-    REX_PERF_ADD("pipelines_created_on_gpu_thread", static_cast<i64>(created_count));
-    bool await_creation_completion_event;
-    {
-      std::lock_guard<std::mutex> lock(creation_request_lock_);
-      // The queue is empty as the processor thread created the leftovers.
-      await_creation_completion_event = creation_threads_busy_ != 0;
-      if (await_creation_completion_event) {
-        creation_completion_event_->Reset();
-        creation_completion_set_event_ = true;
-      }
-    }
-    if (await_creation_completion_event) {
-      creation_request_cond_.notify_one();
-      rex::platform::Wait(creation_completion_event_.get(), false);
-    }
-  }
-}
-
-bool PipelineCache::IsCreatingPipelines() {
-  if (creation_threads_.empty()) {
-    return false;
-  }
-  std::lock_guard<std::mutex> lock(creation_request_lock_);
-  return !creation_queue_.empty() || creation_threads_busy_ != 0;
 }
 
 D3D12Shader* PipelineCache::LoadShader(xenos::ShaderType shader_type, const u32* host_address,
@@ -1082,9 +1055,11 @@ bool PipelineCache::ConfigurePipeline(
   // A failed pipeline keeps its null state and its draws are skipped, except that a stored one is
   // created once more from the current state.
   Pipeline* rebuild_pipeline = nullptr;
-  // A pipeline queued before must not skip a draw that needs it now.
+  // A pipeline queued before must not skip a draw that needs it now, nor any draw once
+  // asynchronous creation is turned off.
+  const bool await_queued = !async_allowed || !xenos_settings.async_shader_compilation.Get();
   auto await_if_queued = [&](Pipeline& queued) {
-    if (!async_allowed) {
+    if (await_queued) {
       AwaitPendingPipeline(&queued);
     }
   };
