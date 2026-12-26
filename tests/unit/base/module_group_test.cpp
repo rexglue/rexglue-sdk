@@ -1537,6 +1537,34 @@ class AddsOnInit final : public rex::Module {
   rex::IModule& added_;
 };
 
+/** AddsOnInit that reports its calls to an event list. */
+class AddsOnInitLogged final : public rex::Module {
+ public:
+  AddsOnInitLogged(rex::ModuleGroup& group, rex::IModule& added, std::vector<std::string>& events)
+      : group_(group), added_(added), events_(events) {}
+
+  REX_MODULE_NAME("adder")
+
+  rex::Result<void> Connect(rex::IInterfaceFactory&) override {
+    events_.push_back("connect adder");
+    return {};
+  }
+  void Disconnect() override { events_.push_back("disconnect adder"); }
+  rex::Result<void> Init() override {
+    add_result = group_.Add(added_);
+    events_.push_back("init adder");
+    return {};
+  }
+  void Shutdown() override { events_.push_back("shutdown adder"); }
+
+  rex::Result<void> add_result;
+
+ private:
+  rex::ModuleGroup& group_;
+  rex::IModule& added_;
+  std::vector<std::string>& events_;
+};
+
 }  // namespace
 
 REX_TEST_CASE("a module that starts after a module still joining a running group fails its Add",
@@ -1556,6 +1584,56 @@ REX_TEST_CASE("a module that starts after a module still joining a running group
         "module 'user' starts after module 'adder', and no module 'adder' is connected");
   REQUIRE(group.Add(user));
   const Events expected = {"connect base", "init base", "connect user", "init user"};
+  CHECK(events == expected);
+  group.Shutdown();
+  group.Disconnect();
+}
+
+REX_TEST_CASE("Shutdown follows the Init order and Disconnect the connect order",
+              "[base][module]") {
+  Events events;
+  FakeModule system("system", events);
+  system.serves = true;
+  FakeModule driver("driver", events);
+  driver.serves = true;
+  rex::ModuleGroup group;
+  AddsOnInitLogged adder(group, driver, events);
+  REQUIRE(group.Add(system));
+  REQUIRE(group.Connect());
+  REQUIRE(group.Init());
+  REQUIRE(group.Add(adder));
+  REQUIRE(adder.add_result);
+  CHECK(group.FindAll<IExample>() == std::vector<IExample*>{&system, &driver});
+  events.clear();
+  group.Shutdown();
+  group.Disconnect();
+  const Events expected = {"shutdown adder",    "shutdown driver",  "shutdown system",
+                           "disconnect driver", "disconnect adder", "disconnect system"};
+  CHECK(events == expected);
+}
+
+REX_TEST_CASE("a failing second module of a batch removes the batch and what it added",
+              "[base][module]") {
+  Events events;
+  FakeModule base("base", events);
+  FakeModule extra("extra", events);
+  FakeModule second("second", events);
+  second.fail_init = true;
+  rex::ModuleGroup group;
+  AddsOnInitLogged first(group, extra, events);
+  REQUIRE(group.Add(base));
+  REQUIRE(group.Connect());
+  REQUIRE(group.Init());
+  events.clear();
+  const std::array<rex::IModule*, 2> batch = {&first, &second};
+  auto added = group.Add(batch);
+  REQUIRE_FALSE(added);
+  CHECK(added.error().message == "module 'second' failed to init, refused init");
+  CHECK(group.GetModuleCount() == 1);
+  const Events expected = {"connect adder",     "connect second",  "connect extra",
+                           "init extra",        "init adder",      "init second",
+                           "shutdown adder",    "shutdown extra",  "disconnect extra",
+                           "disconnect second", "disconnect adder"};
   CHECK(events == expected);
   group.Shutdown();
   group.Disconnect();

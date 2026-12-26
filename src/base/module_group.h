@@ -26,8 +26,10 @@ namespace rex {
 
 /**
  * Owns the modules of one app and acts as their factory. Connect orders the modules that wait for
- * it by their needs (IModule::GetNeeds). Connect and Init run in list order, Shutdown and
- * Disconnect in reverse, and libraries unload in reverse when the group is destroyed.
+ * it by their needs (IModule::GetNeeds). Connect and Init run in list order. An inited module
+ * moves behind the last inited one, so list order is then the order Init returned. Shutdown runs in
+ * reverse Init order, Disconnect in reverse connect order, and libraries unload in reverse list
+ * order when the group is destroyed.
  */
 class REX_API ModuleGroup final : public IInterfaceFactory {
  public:
@@ -63,7 +65,8 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
    * they are ordered among themselves by their needs as Connect orders, connect in that order and
    * then init in that order. At Connect a module finds only the host interfaces and the modules
    * before it, at Init every connected module. A failure shuts down and disconnects the batch and
-   * everything loaded since, in reverse, and removes them.
+   * everything loaded since, in reverse, and removes them. Add of one module and Load fail the same
+   * way.
    *
    * @param modules The modules, which must outlive the group.
    * @return Success, why a module could not connect or init, or an error of the order as Connect
@@ -107,9 +110,10 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
   [[nodiscard]] Result<void> ConnectCore();
 
   /**
-   * Shuts down every inited module above the core, then disconnects every connected one, in
-   * reverse list order. The modules stay in the list with their libraries open, and lookups skip
-   * them. The group is then neither connected nor inited. Call RemoveUnloaded before Add or Load.
+   * Shuts down every inited module above the core in reverse Init order, then disconnects every
+   * connected one in reverse connect order. The modules stay in the list with their libraries open,
+   * and lookups skip them. The group is then neither connected nor inited. Call RemoveUnloaded
+   * before Add or Load.
    *
    * @param stopped Called after the last Disconnect.
    */
@@ -131,7 +135,7 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
    * the modules whose needs are met, the earliest added goes first. A required interface that the
    * host and the earlier modules do not serve fails the module, and the error gives the versions
    * they serve when they serve the name at another version. A failure disconnects the earlier
-   * modules in reverse.
+   * modules in reverse connect order.
    *
    * @return Success, the error of the first module that failed, or an error of the order. That
    *         error lists the modules whose needs form a cycle with the interface or module name
@@ -141,17 +145,17 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
   [[nodiscard]] Result<void> Connect();
 
   /**
-   * Inits every uninited module in list order. A failure shuts down the earlier modules in reverse
-   * and disconnects all of them.
+   * Inits every uninited module in list order. A failure shuts down the inited modules in reverse
+   * Init order and disconnects all of them.
    *
    * @return Success, or the error of the first module that failed.
    */
   [[nodiscard]] Result<void> Init();
 
-  /** Shuts down every inited module in reverse list order. */
+  /** Shuts down every inited module in reverse Init order. */
   void Shutdown();
 
-  /** Disconnects every connected module in reverse list order. */
+  /** Disconnects every connected module in reverse connect order. */
   void Disconnect();
 
   /**

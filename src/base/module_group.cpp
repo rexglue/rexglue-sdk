@@ -45,6 +45,12 @@ struct Entry {
    * Lookups of other modules skip such an entry.
    */
   std::atomic<bool> hidden = false;
+  /** The position of the entry among all entries ever added to the group. */
+  u64 add_number = 0;
+  /** The position of the last Connect of the entry among all connects of the group. */
+  u64 connect_number = 0;
+  /** True for a module ConnectCore holds. A failed Connect or Init leaves it connected. */
+  bool core = false;
 };
 
 struct Served {
@@ -157,11 +163,28 @@ struct ModuleGroup::State {
   std::unique_ptr<IInterfaceFactory> private_factory;
   bool connected = false;
   bool inited = false;
-  /** The number of core modules. A failed Connect or Init leaves the entries before it. */
-  size_t core = 0;
+  u64 add_count = 0;
+  u64 connect_count = 0;
 
   /** Hides an entry that joins a running group. Call under the exclusive lock. */
   void HideIfRunning(Entry& entry) const { entry.hidden = connected && inited; }
+
+  /** Appends an entry to the list. Call under the exclusive lock. */
+  void Append(std::unique_ptr<Entry> entry) {
+    entry->add_number = add_count++;
+    entries.push_back(std::move(entry));
+  }
+
+  /** Returns the first entry in list order that passes, or null. */
+  template <typename Passes>
+  Entry* FindFirst(Passes&& passes) const {
+    for (const auto& entry : entries) {
+      if (passes(*entry)) {
+        return entry.get();
+      }
+    }
+    return nullptr;
+  }
 
   void StopEntry(Entry& entry) const {
     if (observer) {
@@ -381,28 +404,88 @@ struct ModuleGroup::State {
     return found;
   }
 
-  void ShutdownFrom(size_t first) {
-    for (size_t i = entries.size(); i-- > first;) {
-      if (entries[i]->inited) {
-        StopEntry(*entries[i]);
+  /** Shuts down the inited members, the last in list order first. */
+  template <typename Member>
+  void ShutdownMembers(Member&& member) {
+    for (;;) {
+      Entry* last = nullptr;
+      for (const auto& entry : entries) {
+        if (entry->inited && member(*entry)) {
+          last = entry.get();
+        }
       }
+      if (!last) {
+        return;
+      }
+      StopEntry(*last);
     }
+  }
+
+  /** Disconnects the connected members, the last connected first. */
+  template <typename Member>
+  void DisconnectMembers(Member&& member) {
+    for (;;) {
+      Entry* last = nullptr;
+      for (const auto& entry : entries) {
+        if (entry->connected && member(*entry) &&
+            (!last || entry->connect_number > last->connect_number)) {
+          last = entry.get();
+        }
+      }
+      if (!last) {
+        return;
+      }
+      last->module->Disconnect();
+      last->connected = false;
+    }
+  }
+
+  /** Removes the members, which must be disconnected, and closes their libraries, last first. */
+  template <typename Member>
+  void RemoveMembers(Member&& member) {
+    std::vector<std::unique_ptr<Entry>> removed;
+    {
+      std::unique_lock lock(mutex);
+      for (auto& entry : entries) {
+        if (member(*entry)) {
+          removed.push_back(std::move(entry));
+        }
+      }
+      std::erase(entries, nullptr);
+      RebuildPrivate();
+    }
+    ::rex::detail::ForgetAppInterfaces();
+    while (!removed.empty()) {
+      removed.pop_back();
+    }
+  }
+
+  static bool IsAboveCore(const Entry& entry) { return !entry.core; }
+
+  void ShutdownAboveCore() {
+    ShutdownMembers(IsAboveCore);
     inited = false;
   }
 
-  void DisconnectFrom(size_t first) {
-    for (size_t i = entries.size(); i-- > first;) {
-      if (entries[i]->connected) {
-        entries[i]->module->Disconnect();
-        entries[i]->connected = false;
-      }
-    }
+  void DisconnectAboveCore() {
+    DisconnectMembers(IsAboveCore);
     connected = false;
   }
 
-  void ShutdownAll() { ShutdownFrom(0); }
+  void StopAboveCore() {
+    ShutdownAboveCore();
+    DisconnectAboveCore();
+  }
 
-  void DisconnectAll() { DisconnectFrom(0); }
+  void ShutdownAll() {
+    ShutdownMembers([](const Entry&) { return true; });
+    inited = false;
+  }
+
+  void DisconnectAll() {
+    DisconnectMembers([](const Entry&) { return true; });
+    connected = false;
+  }
 
   class Prefix final : public IInterfaceFactory {
    public:
@@ -534,8 +617,7 @@ struct ModuleGroup::State {
                                       entry.label, name, name)));
   }
 
-  Result<void> ConnectEntry(size_t index) {
-    Entry& entry = *entries[index];
+  Result<void> ConnectEntry(Entry& entry) {
     const ModuleNeeds needs = entry.module->GetNeeds();
     for (std::string_view name : needs.after_modules) {
       if (auto found = CheckAfterConnected(entry, name); !found) {
@@ -563,20 +645,38 @@ struct ModuleGroup::State {
                  WithBuilds(std::format("module '{}' failed to connect, {}", entry.label,
                                         connected_module.error().message)));
     }
+    entry.connect_number = connect_count++;
     entry.connected = true;
     prefix.Open();
     return Ok();
   }
 
-  Result<void> InitEntry(size_t index) {
-    Entry& entry = *entries[index];
+  /**
+   * Moves an inited entry to the position after the last inited one, so that list order is the
+   * order Init returned. No entry moves in front of a core entry. Call under the exclusive lock.
+   */
+  void MoveBehindInited(const Entry& entry) {
+    const auto at = std::ranges::find_if(
+        entries, [&](const std::unique_ptr<Entry>& other) { return other.get() == &entry; });
+    auto to = at;
+    while (to != entries.begin() && !(*std::prev(to))->inited && !(*std::prev(to))->core) {
+      --to;
+    }
+    std::rotate(to, at, std::next(at));
+  }
+
+  Result<void> InitEntry(Entry& entry) {
     if (auto started = entry.module->Init(); !started) {
       return Err(ErrorCategory::kModule,
                  WithBuilds(std::format("module '{}' failed to init, {}", entry.label,
                                         started.error().message)));
     }
-    entry.inited = true;
-    entry.hidden = false;
+    {
+      std::unique_lock lock(mutex);
+      entry.inited = true;
+      entry.hidden = false;
+      MoveBehindInited(entry);
+    }
     if (observer) {
       observer(*entry.module, true);
     }
@@ -625,7 +725,7 @@ struct ModuleGroup::State {
   }
 
   /**
-   * Orders the modules that wait for Connect by their needs. A module goes after every waiting
+   * Orders the members that wait for Connect by their needs. A module goes after every waiting
    * module that serves an interface it needs, unless the host or a connected module serves that
    * interface. When no waiting module serves the version it needs, the module goes after every
    * waiting module that serves the name at another version. A module goes after every other
@@ -636,10 +736,11 @@ struct ModuleGroup::State {
    * @return Success, or an error that lists the modules of a cycle and the need of each step, that
    *         names a module that starts after itself, or that names a module no module has.
    */
-  Result<void> SortPending() {
+  template <typename Member>
+  Result<void> SortPending(Member&& member) {
     std::vector<size_t> slots;
     for (size_t i = 0; i < entries.size(); ++i) {
-      if (!entries[i]->connected) {
+      if (!entries[i]->connected && member(*entries[i])) {
         slots.push_back(i);
       }
     }
@@ -711,104 +812,77 @@ struct ModuleGroup::State {
     return Ok();
   }
 
-  Result<void> ConnectPending() {
-    if (auto sorted = SortPending(); !sorted) {
-      ShutdownFrom(core);
-      DisconnectFrom(core);
+  /**
+   * Sorts the members that wait for Connect and connects them. A member added during a pass
+   * connects too.
+   */
+  template <typename Member>
+  Result<void> ConnectMembers(Member&& member) {
+    if (auto sorted = SortPending(member); !sorted) {
       return sorted;
     }
-    for (size_t i = 0; i < entries.size(); ++i) {
-      if (entries[i]->connected) {
-        continue;
-      }
-      if (auto connected_entry = ConnectEntry(i); !connected_entry) {
-        ShutdownFrom(core);
-        DisconnectFrom(core);
+    const auto waits = [&](const Entry& entry) { return !entry.connected && member(entry); };
+    while (Entry* entry = FindFirst(waits)) {
+      if (auto connected_entry = ConnectEntry(*entry); !connected_entry) {
         return connected_entry;
       }
+    }
+    return Ok();
+  }
+
+  /** Inits the uninited members in list order, those added during the pass too. */
+  template <typename Member>
+  Result<void> InitMembers(Member&& member) {
+    const auto waits = [&](const Entry& entry) { return !entry.inited && member(entry); };
+    while (Entry* entry = FindFirst(waits)) {
+      if (auto started = InitEntry(*entry); !started) {
+        return started;
+      }
+    }
+    return Ok();
+  }
+
+  Result<void> ConnectPending() {
+    if (auto result = ConnectMembers([](const Entry&) { return true; }); !result) {
+      StopAboveCore();
+      return result;
     }
     connected = true;
     return Ok();
   }
 
   Result<void> InitPending() {
-    for (size_t i = 0; i < entries.size(); ++i) {
-      if (entries[i]->inited) {
-        continue;
-      }
-      if (auto started = InitEntry(i); !started) {
-        ShutdownFrom(core);
-        DisconnectFrom(core);
-        return started;
-      }
+    if (auto result = InitMembers([](const Entry&) { return true; }); !result) {
+      StopAboveCore();
+      return result;
     }
     inited = true;
     return Ok();
   }
 
-  Result<void> SettleBatch(size_t first) {
+  /**
+   * Starts a batch added to a connected group, as far as the group has come. A failure shuts down,
+   * disconnects and removes the batch and every module added since.
+   *
+   * @param first The add number of the first module of the batch.
+   * @param end The add number after the last module of the batch.
+   */
+  Result<void> Settle(u64 first, u64 end) {
     if (!connected) {
       return Ok();
     }
-    const size_t last = entries.size();
-    const auto fail = [&](Result<void> failure) {
-      for (size_t i = entries.size(); i-- > first;) {
-        Entry& entry = *entries[i];
-        if (entry.inited) {
-          StopEntry(entry);
-        }
-      }
-      for (size_t i = entries.size(); i-- > first;) {
-        Entry& entry = *entries[i];
-        if (entry.connected) {
-          entry.module->Disconnect();
-          entry.connected = false;
-        }
-      }
-      {
-        std::unique_lock lock(mutex);
-        entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(first), entries.end());
-        RebuildPrivate();
-      }
-      ::rex::detail::ForgetAppInterfaces();
-      return failure;
+    const auto in_batch = [first, end](const Entry& entry) {
+      return entry.add_number >= first && entry.add_number < end;
     };
-    if (Result<void> sorted = SortPending(); !sorted) {
-      return fail(std::move(sorted));
-    }
-    for (size_t i = first; i < last; ++i) {
-      if (Result<void> connected_entry = ConnectEntry(i); !connected_entry) {
-        return fail(std::move(connected_entry));
-      }
-    }
-    if (inited) {
-      for (size_t i = first; i < last; ++i) {
-        if (Result<void> started = InitEntry(i); !started) {
-          return fail(std::move(started));
-        }
-      }
-    }
-    return Ok();
-  }
-
-  Result<void> Settle(size_t index) {
-    if (!connected) {
-      return Ok();
-    }
-    Result<void> result = ConnectEntry(index);
+    Result<void> result = ConnectMembers(in_batch);
     if (result && inited) {
-      result = InitEntry(index);
+      result = InitMembers(in_batch);
     }
     if (!result) {
-      if (entries[index]->connected) {
-        entries[index]->module->Disconnect();
-      }
-      {
-        std::unique_lock lock(mutex);
-        entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(index));
-        RebuildPrivate();
-      }
-      ::rex::detail::ForgetAppInterfaces();
+      const auto since = [first](const Entry& entry) { return entry.add_number >= first; };
+      ShutdownMembers(since);
+      DisconnectMembers(since);
+      RemoveMembers(since);
     }
     return result;
   }
@@ -872,32 +946,34 @@ Result<void> ModuleGroup::Add(IModule& module) {
   entry->module = &module;
   entry->types = detail::ListServedInterfaces(module);
   entry->label = std::string(module.GetName());
-  size_t index = 0;
+  u64 first = 0;
   {
     std::unique_lock lock(state_->mutex);
+    first = state_->add_count;
     state_->HideIfRunning(*entry);
-    state_->entries.push_back(std::move(entry));
+    state_->Append(std::move(entry));
     state_->RebuildPrivate();
-    index = state_->entries.size() - 1;
   }
-  return state_->Settle(index);
+  return state_->Settle(first, first + 1);
 }
 
 Result<void> ModuleGroup::Add(std::span<IModule* const> modules) {
-  size_t first = 0;
+  u64 first = 0;
+  u64 end = 0;
   {
     std::unique_lock lock(state_->mutex);
-    first = state_->entries.size();
+    first = state_->add_count;
     for (IModule* module : modules) {
       auto entry = std::make_unique<Entry>();
       entry->module = module;
       entry->types = detail::ListServedInterfaces(*module);
       entry->label = std::string(module->GetName());
-      state_->entries.push_back(std::move(entry));
+      state_->Append(std::move(entry));
     }
+    end = state_->add_count;
     state_->RebuildPrivate();
   }
-  return state_->SettleBatch(first);
+  return state_->Settle(first, end);
 }
 
 size_t ModuleGroup::GetModuleCount() const {
@@ -909,36 +985,23 @@ Result<void> ModuleGroup::ConnectCore() {
   if (auto connected = state.ConnectPending(); !connected) {
     return connected;
   }
-  state.core = state.entries.size();
-  state.ShutdownFrom(state.core);
-  state.DisconnectFrom(state.core);
+  for (const auto& entry : state.entries) {
+    entry->core = true;
+  }
+  state.connected = false;
+  state.inited = false;
   return Ok();
 }
 
 void ModuleGroup::UnloadToCore(const std::function<void()>& stopped) {
-  State& state = *state_;
-  state.ShutdownFrom(state.core);
-  state.DisconnectFrom(state.core);
+  state_->StopAboveCore();
   if (stopped) {
     stopped();
   }
 }
 
 void ModuleGroup::RemoveUnloaded() {
-  State& state = *state_;
-  std::vector<std::unique_ptr<Entry>> removed;
-  {
-    std::unique_lock lock(state.mutex);
-    while (state.entries.size() > state.core) {
-      removed.push_back(std::move(state.entries.back()));
-      state.entries.pop_back();
-    }
-    state.RebuildPrivate();
-  }
-  ::rex::detail::ForgetAppInterfaces();
-  for (std::unique_ptr<Entry>& entry : removed) {
-    entry.reset();
-  }
+  state_->RemoveMembers(State::IsAboveCore);
 }
 
 void ModuleGroup::Observe(std::function<void(IModule&, bool)> observer) {
@@ -1022,15 +1085,15 @@ Result<void> ModuleGroup::Load(std::string_view module_name) {
   REXLOG_INFO(
       "module '{}' loaded from '{}', SDK build {}", module_name, rex::string::PathToUTF8(file),
       entry->build.empty() ? std::string_view("unknown build") : std::string_view(entry->build));
-  size_t index = 0;
+  u64 first = 0;
   {
     std::unique_lock lock(state_->mutex);
+    first = state_->add_count;
     state_->HideIfRunning(*entry);
-    state_->entries.push_back(std::move(entry));
+    state_->Append(std::move(entry));
     state_->RebuildPrivate();
-    index = state_->entries.size() - 1;
   }
-  return state_->Settle(index);
+  return state_->Settle(first, first + 1);
 }
 
 Result<void> ModuleGroup::Connect() {
@@ -1048,7 +1111,9 @@ void ModuleGroup::Shutdown() {
 void ModuleGroup::Disconnect() {
   state_->ShutdownAll();
   state_->DisconnectAll();
-  state_->core = 0;
+  for (const auto& entry : state_->entries) {
+    entry->core = false;
+  }
 }
 
 IInterfaceFactory& ModuleGroup::GetPrivateFactory() {
