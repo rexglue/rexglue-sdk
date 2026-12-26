@@ -444,7 +444,7 @@ A driver setting accepts a new value at any time, and the value applies at the n
 
 When neither holds the file, the load fails with an error that lists the folders it searched. No setting or environment variable adds a folder.
 
-- The CMake function `rexglue_configure_target` copies the system libraries and every built driver module to the folder of your executable. `EXCLUDE` leaves out the modules it lists, and `NO_COPY` copies nothing.
+- The CMake function `rexglue_configure_target` copies the system libraries, every built driver module and the modules of [`rexglue_add_module`](../reference/cmake.md#rexglue_add_module) to the folder of your executable. `EXCLUDE` leaves out the modules it lists, and `NO_COPY` copies nothing.
 - An installed SDK puts its shared libraries, module libraries included, in `lib` on Linux and macOS and in `bin` next to `rexglue` on Windows. The loader finds them through `rexbase`, so the executable can be anywhere.
 
 The file name has a postfix for the build configuration, which is `d` for Debug, `rd` for RelWithDebInfo and nothing for Release. A Debug build loads `rexapu-sdl3` from these files:
@@ -476,9 +476,8 @@ A change to an interface itself needs a new version number when it changes a fun
 4. In `Connect`, release what you acquired before you return an error. A module whose `Connect` fails never receives `Disconnect`.
 5. In `Shutdown`, reset what `Init` set. The same object starts again after a [reload](app-lifecycle.md#reload).
 6. Add `REX_DECLARE_MODULE(ModuleClass)` once in the library.
-7. Build the class into a shared library named after the module. A library whose module has another name does not load (see [Versions and Builds](#versions-and-builds)). The file name carries the postfix of the SDK build configuration, such as `rexapu-mine` for Release and `rexapu-mined` for Debug (see [Where Modules Load From](#where-modules-load-from)).
-8. Put the library in the folder of your executable.
-9. For a driver module, select the driver with its setting, here `--apu.driver=mine`. For any other module, add its name in `App::OnModules`, or load it with `IModuleManager`.
+7. Build the library with [`rexglue_add_module`](../reference/cmake.md#rexglue_add_module), such as `rexglue_add_module(rexapu-mine my_audio.cpp)`. The first argument is the module name. The function sets the file name and copies the library to the folder of your executable.
+8. For a driver module, select the driver with its setting, here `--apu.driver=mine`. For any other module, add its name in `App::OnModules`, or load it with `IModuleManager`.
 
 The example is the module of an audio driver named `mine`. The functions of `IAudioDriver` are left out.
 

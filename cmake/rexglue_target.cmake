@@ -208,6 +208,72 @@ function (_rexglue_add_runtime_file target_name file_name)
   )
 endfunction ()
 
+# The modules of rexglue_add_module and the hosts of rexglue_configure_target are listed on an
+# imported target, which every directory sees.
+function (_rexglue_ensure_module_list)
+  if (NOT TARGET _rexglue_project_modules)
+    add_library(_rexglue_project_modules INTERFACE IMPORTED GLOBAL)
+  endif ()
+endfunction ()
+
+# Makes a build of the host build the module. A host that copies files also relinks when the module
+# changes and lists the copy in its runtime files.
+function (_rexglue_add_host_module host_target module_target)
+  add_dependencies(${host_target} ${module_target})
+  get_target_property(no_copy ${host_target} REXGLUE_NO_COPY)
+  if (NOT no_copy)
+    set_property(
+      TARGET ${host_target}
+      APPEND
+      PROPERTY LINK_DEPENDS "$<TARGET_FILE:${module_target}>"
+    )
+    _rexglue_add_runtime_file(${host_target} "$<TARGET_FILE_NAME:${module_target}>")
+  endif ()
+endfunction ()
+
+# Lists a host and adds the modules declared before it.
+function (_rexglue_register_host target_name no_copy)
+  _rexglue_ensure_module_list()
+  set_target_properties(${target_name} PROPERTIES REXGLUE_NO_COPY "${no_copy}")
+  set_property(
+    TARGET _rexglue_project_modules
+    APPEND
+    PROPERTY REXGLUE_HOSTS ${target_name}
+  )
+  get_property(
+    modules
+    TARGET _rexglue_project_modules
+    PROPERTY REXGLUE_MODULES
+  )
+  foreach (module_target IN LISTS modules)
+    _rexglue_add_host_module(${target_name} ${module_target})
+  endforeach ()
+endfunction ()
+
+# Lists a module and adds it to the hosts declared before it. The copy commands of those hosts read
+# the list when the build files are generated.
+function (_rexglue_register_module target_name)
+  _rexglue_ensure_module_list()
+  set_property(
+    TARGET _rexglue_project_modules
+    APPEND
+    PROPERTY REXGLUE_MODULES ${target_name}
+  )
+  set_property(
+    TARGET _rexglue_project_modules
+    APPEND
+    PROPERTY REXGLUE_MODULE_FILES "$<TARGET_FILE:${target_name}>"
+  )
+  get_property(
+    hosts
+    TARGET _rexglue_project_modules
+    PROPERTY REXGLUE_HOSTS
+  )
+  foreach (host_target IN LISTS hosts)
+    _rexglue_add_host_module(${host_target} ${target_name})
+  endforeach ()
+endfunction ()
+
 # Adds the commands that copy a library next to the host to the list named by out_var, and keeps
 # the host relinking when it changes.
 function (_rexglue_stage_library out_var target_name library)
@@ -312,15 +378,19 @@ endfunction ()
 # Adds the one POST_BUILD step that stages every runtime file next to the host, so the build
 # prints a single line for the target. On Windows it starts with the runtime DLLs and their PDBs,
 # and the host relinks when a staged DLL changes, since an unchanged import library skips the link
-# otherwise. The runtime DLLs leave out the libraries named in dll_excludes.
+# otherwise. The runtime DLLs leave out the libraries named in dll_excludes. It ends with the
+# modules of rexglue_add_module, a list that is complete only when the build files are generated.
 function (_rexglue_add_stage_step target_name dll_excludes)
+  _rexglue_ensure_module_list()
+  set(dir "$<TARGET_FILE_DIR:${target_name}>")
+  set(stage_pdbs "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/rexglue_stage_pdbs.cmake")
+  set(modules "$<GENEX_EVAL:$<TARGET_PROPERTY:_rexglue_project_modules,REXGLUE_MODULE_FILES>>")
+  set(copy_modules "$<$<BOOL:${modules}>:${CMAKE_COMMAND};-E;copy_if_different;${modules};${dir}>")
   if (WIN32)
     set(dlls "$<TARGET_RUNTIME_DLLS:${target_name}>")
     foreach (excluded_target IN LISTS dll_excludes)
       set(dlls "$<FILTER:${dlls},EXCLUDE,[/\\\\]$<TARGET_FILE_NAME:${excluded_target}>$>")
     endforeach ()
-    set(dll_dir "$<TARGET_FILE_DIR:${target_name}>")
-    set(stage_pdbs "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/rexglue_stage_pdbs.cmake")
     set_property(
       TARGET ${target_name}
       APPEND
@@ -329,21 +399,20 @@ function (_rexglue_add_stage_step target_name dll_excludes)
     add_custom_command(
       TARGET ${target_name}
       POST_BUILD
-      COMMAND "$<$<BOOL:${dlls}>:${CMAKE_COMMAND};-E;copy_if_different;${dlls};${dll_dir}>"
-      COMMAND "$<$<BOOL:${dlls}>:${CMAKE_COMMAND};-DDEST=${dll_dir};-P;${stage_pdbs};${dlls}>"
-              ${ARGN}
+      COMMAND "$<$<BOOL:${dlls}>:${CMAKE_COMMAND};-E;copy_if_different;${dlls};${dir}>"
+      COMMAND "$<$<BOOL:${dlls}>:${CMAKE_COMMAND};-DDEST=${dir};-P;${stage_pdbs};${dlls}>" ${ARGN}
+      COMMAND "${copy_modules}"
+      COMMAND "$<$<BOOL:${modules}>:${CMAKE_COMMAND};-DDEST=${dir};-P;${stage_pdbs};${modules}>"
       COMMENT "Copying runtime files for ${target_name}"
       COMMAND_EXPAND_LISTS VERBATIM
     )
-  elseif (ARGN)
-    set(commands ${ARGN})
-    list(POP_FRONT commands)
+  else ()
     add_custom_command(
       TARGET ${target_name}
-      POST_BUILD
-      COMMAND ${commands}
+      POST_BUILD ${ARGN}
+      COMMAND "${copy_modules}"
       COMMENT "Copying runtime files for ${target_name}"
-      VERBATIM
+      COMMAND_EXPAND_LISTS VERBATIM
     )
   endif ()
 endfunction ()
@@ -450,10 +519,11 @@ endfunction ()
 
 # rexglue_get_runtime_files(<host_target> <out_var>)
 # Sets out_var to the files rexglue_configure_target stages next to the host, being the SDK
-# libraries the host links, every provider module and the shared SDL3 under its staged
-# name. Each entry is the absolute path in the host folder, with generator expressions where the
-# path depends on the configuration. Call it after rexglue_configure_target and use it where
-# generator expressions are accepted, such as install(FILES) and file(GENERATE).
+# libraries the host links, every provider module, the shared SDL3 under its staged name and the
+# modules that rexglue_add_module added before this call. Each entry is the absolute path in the
+# host folder, with generator expressions where the path depends on the configuration. Call it
+# after rexglue_configure_target and use it where generator expressions are accepted, such as
+# install(FILES) and file(GENERATE).
 function (rexglue_get_runtime_files target_name out_var)
   get_target_property(files ${target_name} REXGLUE_RUNTIME_FILES)
   if (NOT files)
@@ -534,9 +604,11 @@ endfunction ()
 #     shared SDL3 into the executable folder. On Windows it also copies TARGET_RUNTIME_DLLS.
 #     DLL modules colocate with the host (see rexglue_configure_module_target),
 #     so this single copy handles them transitively.
+#     The copy takes every module of rexglue_add_module, declared before or after this call, and a
+#     build of the host builds them.
 # Keywords:
 #   NO_COPY           Copies nothing. The RPATH, the defines, the allocator and the optimus source
-#                     still apply.
+#                     still apply, and a build of the host still builds the modules.
 #   EXCLUDE <name>... Skips the named items. A name is a provider module target (rexfilesystem,
 #                     rexapu, rexhid, rexui, rexgpu, rexxam, rexxbdm, rexgpu-xenos-null,
 #                     rexgpu-xenos-vulkan, rexgpu-xenos-d3d12, rexapu-sdl3, rexhid-sdl3,
@@ -571,6 +643,8 @@ function (rexglue_configure_target target_name)
     )
     target_sources(${target_name} PRIVATE "${optimus_source}")
   endif ()
+
+  _rexglue_register_host(${target_name} ${ARG_NO_COPY})
 
   if (NOT ARG_NO_COPY)
     _rexglue_stage_runtime_files(${target_name} ${ARG_EXCLUDE})
