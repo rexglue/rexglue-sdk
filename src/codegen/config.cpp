@@ -172,31 +172,38 @@ bool ApplyTOML(const toml::table& root, RecompilerConfig& cfg, const std::string
     }
   }
 
-  if (auto* vector_math_table = root["vector_math"].as_table()) {
-    auto& vm = cfg.vector_math;
-    const std::pair<const char*, VectorMath*> keys[] = {
-        {"vmaddfp", &vm.vmaddfp},
-        {"vnmsubfp", &vm.vnmsubfp},
-        {"vmsum3fp128", &vm.vmsum3fp128},
-        {"vmsum4fp128", &vm.vmsum4fp128},
-        {"vrefp", &vm.vrefp},
-        {"vrsqrtefp", &vm.vrsqrtefp},
-        {"vexptefp", &vm.vexptefp},
-        {"fres", &vm.fres},
-        {"frsqrte", &vm.frsqrte},
+  if (root.contains("vector_math")) {
+    auto warning = std::format(
+        "{}: the [vector_math] table has no effect, its keys belong in [accuracy]", description);
+    REXCG_WARN("config {}", warning);
+    cfg.load_warnings.push_back(std::move(warning));
+  }
+
+  if (auto* accuracy_table = root["accuracy"].as_table()) {
+    auto& accuracy = cfg.accuracy;
+    const std::pair<const char*, Accuracy*> keys[] = {
+        {"vmaddfp", &accuracy.vmaddfp},
+        {"vnmsubfp", &accuracy.vnmsubfp},
+        {"vmsum3fp128", &accuracy.vmsum3fp128},
+        {"vmsum4fp128", &accuracy.vmsum4fp128},
+        {"vrefp", &accuracy.vrefp},
+        {"vrsqrtefp", &accuracy.vrsqrtefp},
+        {"vexptefp", &accuracy.vexptefp},
+        {"fres", &accuracy.fres},
+        {"frsqrte", &accuracy.frsqrte},
     };
     for (const auto& [key, mode] : keys) {
-      auto v = (*vector_math_table)[key].value<std::string>();
+      auto v = (*accuracy_table)[key].value<std::string>();
       if (!v) {
         continue;
       }
       if (*v == "fast") {
-        *mode = VectorMath::kFast;
+        *mode = Accuracy::kFast;
       } else if (*v == "exact") {
-        *mode = VectorMath::kExact;
+        *mode = Accuracy::kExact;
       } else {
-        auto warning = std::format("{}: key 'vector_math.{}' should be \"fast\" or \"exact\"",
-                                   description, key);
+        auto warning =
+            std::format("{}: key 'accuracy.{}' should be \"fast\" or \"exact\"", description, key);
         REXCG_WARN("config {}", warning);
         cfg.load_warnings.push_back(std::move(warning));
       }

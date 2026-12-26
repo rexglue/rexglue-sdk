@@ -88,27 +88,27 @@ struct Section {
   std::string flags; /**< "rx", "rw" or "r" */
 };
 
-/** How a vector float instruction is emitted. */
-enum class VectorMath : u8 {
-  kFast,  /**< Host SSE arithmetic, rounding and denormal results differ from the guest. */
+/** How an instruction with more than one form is emitted. */
+enum class Accuracy : u8 {
+  kFast,  /**< Host float operations, rounding and denormal results differ from the guest. */
   kExact, /**< Bit exact guest results. */
 };
 
 /**
- * TOML table `[vector_math]`, each key `"fast"` or `"exact"`, default fast. A key covers the
+ * TOML table `[accuracy]`, each key `"fast"` or `"exact"`, default fast. A key covers the
  * 128 forms of its instruction. vlogefp is always exact. The fres and frsqrte keys cover the
  * scalar estimates.
  */
-struct VectorMathConfig {
-  VectorMath vmaddfp = VectorMath::kFast; /**< vmaddfp, vmaddfp128 and vmaddcfp128. */
-  VectorMath vnmsubfp = VectorMath::kFast;
-  VectorMath vmsum3fp128 = VectorMath::kFast;
-  VectorMath vmsum4fp128 = VectorMath::kFast;
-  VectorMath vrefp = VectorMath::kFast;
-  VectorMath vrsqrtefp = VectorMath::kFast;
-  VectorMath vexptefp = VectorMath::kFast;
-  VectorMath fres = VectorMath::kFast;
-  VectorMath frsqrte = VectorMath::kFast;
+struct AccuracyConfig {
+  Accuracy vmaddfp = Accuracy::kFast; /**< vmaddfp, vmaddfp128 and vmaddcfp128. */
+  Accuracy vnmsubfp = Accuracy::kFast;
+  Accuracy vmsum3fp128 = Accuracy::kFast;
+  Accuracy vmsum4fp128 = Accuracy::kFast;
+  Accuracy vrefp = Accuracy::kFast;
+  Accuracy vrsqrtefp = Accuracy::kFast;
+  Accuracy vexptefp = Accuracy::kFast;
+  Accuracy fres = Accuracy::kFast;
+  Accuracy frsqrte = Accuracy::kFast;
 };
 
 /** Settings that control how a binary is analyzed and emitted, loaded from TOML. */
@@ -199,7 +199,7 @@ struct RecompilerConfig {
   bool forward_stack_stores = false;
   bool generate_exception_handlers = false;
 
-  VectorMathConfig vector_math; /**< TOML table `[vector_math]`. */
+  AccuracyConfig accuracy; /**< TOML table `[accuracy]`. */
 
   /**
    * Overrides the DLL module flag. When unset the orchestrator infers it from the module

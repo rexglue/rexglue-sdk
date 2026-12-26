@@ -178,10 +178,16 @@ bool RecompileTests(std::string_view bin_dir, std::string_view asm_dir, std::str
 
     codegen::RecompilerConfig config;
     config.out_directory_path = std::string(out_dir);
-    config.vector_math = {
-        codegen::VectorMath::kExact, codegen::VectorMath::kExact, codegen::VectorMath::kExact,
-        codegen::VectorMath::kExact, codegen::VectorMath::kExact, codegen::VectorMath::kExact,
-        codegen::VectorMath::kExact, codegen::VectorMath::kExact, codegen::VectorMath::kExact};
+    using codegen::Accuracy;
+    config.accuracy = {.vmaddfp = Accuracy::kExact,
+                       .vnmsubfp = Accuracy::kExact,
+                       .vmsum3fp128 = Accuracy::kExact,
+                       .vmsum4fp128 = Accuracy::kExact,
+                       .vrefp = Accuracy::kExact,
+                       .vrsqrtefp = Accuracy::kExact,
+                       .vexptefp = Accuracy::kExact,
+                       .fres = Accuracy::kExact,
+                       .frsqrte = Accuracy::kExact};
     config.forward_stack_stores = true;
     auto ctx =
         codegen::CodegenContext::Create(codegen::BinaryView::FromModule(module), std::move(config));

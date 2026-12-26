@@ -137,7 +137,7 @@ Codegen always applies tail calls and the memory access classes below. The rest 
 | `skip_lr` | Removes link register reads and writes. | Breaks a game that reads the link register as data. |
 | `skip_msr` | Removes machine state register reads and updates. | Breaks a game that reads the interrupt enable bit. |
 
-`[vector_math]` defaults to fast, which differs from the console in rounding. See [Vector Math](#vector-math).
+`[accuracy]` defaults to fast, which differs from the console in rounding. See [Accuracy](#accuracy).
 
 ### Tail Calls
 
@@ -228,11 +228,11 @@ The GPU and APU registers are memory mapped (MMIO). Guest code reads and writes 
 
 See [Memory](generated-code.md#memory) for the macros and [MMIO Blocks](../runtime/memory.md#mmio-blocks) for the blocks.
 
-### Vector Math
+### Accuracy
 
-The `[vector_math]` table selects fast or exact code for the multiply add instructions, the dot products and the reciprocal, reciprocal square root and exponent estimates.
+The `[accuracy]` table selects fast or exact code for the multiply add instructions, the dot products and the reciprocal, reciprocal square root and exponent estimates.
 
 - Fast, the default, uses host SIMD arithmetic, whose rounding and denormal results differ from the console.
 - Exact gives results that match the console bit for bit.
 
-See [`[vector_math]`](../reference/manifest.md#vector_math).
+See [`[accuracy]`](../reference/manifest.md#accuracy).

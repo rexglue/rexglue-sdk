@@ -32,7 +32,7 @@ name = "foobar"
 game_root = "assets"
 hook_sources = ["src"]
 
-[vector_math]
+[accuracy]
 vmaddfp = "exact"
 
 [entrypoint]
@@ -277,18 +277,19 @@ The register tokens are:
 - A repeated address replaces the earlier hook.
 - A return and a jump on the same condition fail validation, as does a mix of the direct form (`return`, `jump_address`) and the conditional form.
 
-### `[vector_math]`
+### `[accuracy]`
 
-Selects fast or exact code for vector instructions whose host results can differ from the console. Each key takes `"fast"`, the default, or `"exact"`.
+Selects fast or exact code for instructions whose host results can differ from the console. Each key takes `"fast"`, the default, or `"exact"`.
 
 - With `"fast"`, rounding and denormal results differ from the console.
 - With `"exact"`, results match the console bit for bit.
 - The VMX128 form of an instruction follows the same key.
 - `vlogefp` has no key and is always exact.
 - Any other value logs a warning and has no effect.
+- A `[vector_math]` table logs a warning and has no effect. Its keys belong in `[accuracy]`.
 
 ```toml
-[vector_math]
+[accuracy]
 vmaddfp = "exact"
 fres = "fast"
 ```
@@ -354,7 +355,7 @@ Each binary table is built in four steps. A later step overrides an earlier one,
 |---|---|
 | Strings and integers | The last value that is not empty or zero. A later layer cannot reset a value to empty or 0. |
 | Booleans | The last value present, so `false` can override `true`. |
-| `vector_math` keys | The last value present. |
+| `accuracy` keys | The last value present. |
 | `[mmio]` | Entries add up. A repeated address in a table or its includes fails the load. An entry in the binary wins over a shared one. |
 | Address sections | Entries add up, and the last entry for a repeated key wins. These are `[functions]`, `[shim]`, `[[switch_tables]]`, `[[midasm_hook]]` and `[[invalid_instructions]]`. |
 | `analysis.exception_handler_funcs` | Entries add up, without duplicates. |
