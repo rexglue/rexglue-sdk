@@ -78,11 +78,11 @@ float rexHostGradientScale(float size, bool isUnnormalized, uint clampMode)
 }
 
 // The size of mip level 0 of a 2D texture, or of the level that an unnormalized coordinate counts
-// texels of.
+// texels of. A base map with a base address reads level 0.
 float2 rexHostSize2D(rexTextureFetch fetch, bool isUnnormalized)
 {
     uint2 size = rexGetTextureSize(fetch).xy;
-    if (isUnnormalized)
+    if (isUnnormalized && (rexGetTextureFilter(fetch, 2u) != 2u || rexGetTextureBasePage(fetch) == 0u))
     {
         uint lowest = rexGetTextureMipLimit(fetch, 0u);
         uint highest = rexGetTextureMipLimit(fetch, 1u);

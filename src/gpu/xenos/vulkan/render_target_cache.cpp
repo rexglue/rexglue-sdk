@@ -2966,45 +2966,6 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
                             builder.makeFloatConstant(1.0f / 1023.0f)),
         const_float_1);
   };
-  auto linear_to_pwl_gamma = [&](spv::Id linear, bool linear_pre_saturated) -> spv::Id {
-    if (!linear_pre_saturated) {
-      linear = builder.CreateTriBuiltinCall(type_float, ext_inst_glsl_std_450, GLSLstd450NClamp,
-                                            linear, const_float_0, const_float_1);
-    }
-    spv::Id is_piece_at_least_3 =
-        builder.createBinOp(spv::Op::OpFOrdGreaterThanEqual, type_bool, linear,
-                            builder.makeFloatConstant(512.0f / 1023.0f));
-    spv::Id scale_3_or_2 = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_3,
-                                               builder.makeFloatConstant(1023.0f / 8.0f),
-                                               builder.makeFloatConstant(1023.0f / 4.0f));
-    spv::Id offset_3_or_2 = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_3,
-                                                builder.makeFloatConstant(128.0f / 255.0f),
-                                                builder.makeFloatConstant(64.0f / 255.0f));
-    spv::Id is_piece_at_least_1 =
-        builder.createBinOp(spv::Op::OpFOrdGreaterThanEqual, type_bool, linear,
-                            builder.makeFloatConstant(64.0f / 1023.0f));
-    spv::Id scale_1_or_0 = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_1,
-                                               builder.makeFloatConstant(1023.0f / 2.0f),
-                                               builder.makeFloatConstant(1023.0f));
-    spv::Id offset_1_or_0 =
-        builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_1,
-                            builder.makeFloatConstant(32.0f / 255.0f), const_float_0);
-    spv::Id is_piece_at_least_2 =
-        builder.createBinOp(spv::Op::OpFOrdGreaterThanEqual, type_bool, linear,
-                            builder.makeFloatConstant(128.0f / 1023.0f));
-    spv::Id scale = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_2,
-                                        scale_3_or_2, scale_1_or_0);
-    spv::Id offset = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_2,
-                                         offset_3_or_2, offset_1_or_0);
-    return builder.createBinOp(
-        spv::Op::OpFAdd, type_float,
-        builder.createBinOp(spv::Op::OpFMul, type_float,
-                            builder.CreateUnaryBuiltinCall(
-                                type_float, ext_inst_glsl_std_450, GLSLstd450Trunc,
-                                builder.createBinOp(spv::Op::OpFMul, type_float, linear, scale)),
-                            builder.makeFloatConstant(1.0f / 255.0f)),
-        offset);
-  };
   auto pack_source16_component_to_uint = [&](spv::Id component) -> spv::Id {
     if (source_color_is_uint) {
       return component;
@@ -3054,7 +3015,8 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
             // 8_8_8_8_GAMMA is stored as linear in R16G16B16A16_UNORM.
             for (u32 i = 0; i < 2; ++i) {
               for (u32 j = 0; j < 3; ++j) {
-                source_color[i][j] = linear_to_pwl_gamma(source_color[i][j], true);
+                source_color[i][j] = SPIRVShaderTranslator::LinearToPWLGamma(
+                    builder, source_color[i][j], true, ext_inst_glsl_std_450, false);
               }
             }
           }
@@ -3239,7 +3201,8 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
           if (mode.output == TransferOutput::kStencilBit) {
             if (source_color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA &&
                 gamma_render_target_as_unorm16_) {
-              source_color[0][0] = linear_to_pwl_gamma(source_color[0][0], true);
+              source_color[0][0] = SPIRVShaderTranslator::LinearToPWLGamma(
+                  builder, source_color[0][0], true, ext_inst_glsl_std_450, false);
             }
             packed = builder.createUnaryOp(
                 spv::Op::OpConvertFToU, type_uint,
@@ -3254,7 +3217,8 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
             if (source_color_format != dest_color_format) {
               if (dest_color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8) {
                 for (u32 i = 0; i < 3; ++i) {
-                  source_color[0][i] = linear_to_pwl_gamma(source_color[0][i], true);
+                  source_color[0][i] = SPIRVShaderTranslator::LinearToPWLGamma(
+                      builder, source_color[0][i], true, ext_inst_glsl_std_450, false);
                 }
               } else {
                 for (u32 i = 0; i < 3; ++i) {
@@ -3279,7 +3243,8 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
             if (source_color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA &&
                 gamma_render_target_as_unorm16_) {
               for (u32 i = output_fragment_stencil_ref != spv::NoResult ? 0 : 1; i < 3; ++i) {
-                source_color[0][i] = linear_to_pwl_gamma(source_color[0][i], true);
+                source_color[0][i] = SPIRVShaderTranslator::LinearToPWLGamma(
+                    builder, source_color[0][i], true, ext_inst_glsl_std_450, false);
               }
             }
             packed_only_depth = true;
@@ -3321,7 +3286,8 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
             if (source_color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA &&
                 gamma_render_target_as_unorm16_) {
               for (u32 i = 0; i < 3; ++i) {
-                source_color[0][i] = linear_to_pwl_gamma(source_color[0][i], true);
+                source_color[0][i] = SPIRVShaderTranslator::LinearToPWLGamma(
+                    builder, source_color[0][i], true, ext_inst_glsl_std_450, false);
               }
             }
             packed = builder.createUnaryOp(
@@ -4912,115 +4878,27 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
       if (dest_rt_key.is_depth) {
         resolve_clear_attachment.aspectMask =
             VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
-        u32 depth_guest_clear_value = (static_cast<u32>(clear_value) >> 8) & 0xFFFFFF;
-        switch (dest_rt_key.GetDepthFormat()) {
-          case xenos::DepthRenderTargetFormat::kD24S8:
-            resolve_clear_attachment.clearValue.depthStencil.depth =
-                xenos::UNorm24To32(depth_guest_clear_value);
-            break;
-          case xenos::DepthRenderTargetFormat::kD24FS8:
-            // Accounts for the remapping of [0, 2) to [0, 1).
-            resolve_clear_attachment.clearValue.depthStencil.depth =
-                xenos::Float20e4To32(depth_guest_clear_value) * 0.5f;
-            break;
-        }
-        resolve_clear_attachment.clearValue.depthStencil.stencil =
-            static_cast<u32>(clear_value) & 0xFF;
+        draw_state::ResolveDepthClearValue depth_clear =
+            draw_state::GetResolveDepthClearValue(dest_rt_key.GetDepthFormat(), clear_value);
+        resolve_clear_attachment.clearValue.depthStencil.depth = depth_clear.depth;
+        resolve_clear_attachment.clearValue.depthStencil.stencil = depth_clear.stencil;
       } else {
         resolve_clear_attachment.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         bool dest_color_transfer_is_uint = false;
         GetColorOwnershipTransferVulkanFormat(
             dest_rt_key.GetColorFormat(), dest_rt_key.msaa_samples, &dest_color_transfer_is_uint);
-        switch (dest_rt_key.GetColorFormat()) {
-          case xenos::ColorRenderTargetFormat::k_8_8_8_8:
-          case xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA: {
-            for (u32 j = 0; j < 4; ++j) {
-              resolve_clear_attachment.clearValue.color.float32[j] =
-                  static_cast<f32>((clear_value >> (j * 8)) & 0xFF) * (1.0f / 0xFF);
-            }
-            if (dest_rt_key.GetColorFormat() == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA &&
-                gamma_render_target_as_unorm16_) {
-              // 8_8_8_8_GAMMA is stored as linear in R16G16B16A16_UNORM.
-              for (u32 j = 0; j < 3; ++j) {
-                resolve_clear_attachment.clearValue.color.float32[j] =
-                    xenos::PWLGammaByteToRoundTripLinear(static_cast<u32>(clear_value >> (j * 8)));
-              }
-            }
-          } break;
-          case xenos::ColorRenderTargetFormat::k_2_10_10_10:
-          case xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10: {
-            for (u32 j = 0; j < 3; ++j) {
-              resolve_clear_attachment.clearValue.color.float32[j] =
-                  static_cast<f32>((clear_value >> (j * 10)) & 0x3FF) * (1.0f / 0x3FF);
-            }
-            resolve_clear_attachment.clearValue.color.float32[3] =
-                static_cast<f32>((clear_value >> 30) & 0x3) * (1.0f / 0x3);
-          } break;
-          case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
-          case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16: {
-            for (u32 j = 0; j < 3; ++j) {
-              resolve_clear_attachment.clearValue.color.float32[j] =
-                  xenos::Float7e3To32((clear_value >> (j * 10)) & 0x3FF);
-            }
-            resolve_clear_attachment.clearValue.color.float32[3] =
-                static_cast<f32>((clear_value >> 30) & 0x3) * (1.0f / 0x3);
-          } break;
-          case xenos::ColorRenderTargetFormat::k_16_16:
-          case xenos::ColorRenderTargetFormat::k_16_16_FLOAT: {
-            // Ignores the -32...32 vs -1...1 setting, like color clears via depth aliasing.
-            for (u32 j = 0; j < 2; ++j) {
-              u16 component = static_cast<u16>((clear_value >> (j * 16)) & 0xFFFF);
-              if (dest_color_transfer_is_uint) {
-                resolve_clear_attachment.clearValue.color.uint32[j] = component;
-              } else if (IsColor16FormatFloatLike(dest_rt_key.GetColorFormat())) {
-                resolve_clear_attachment.clearValue.color.float32[j] =
-                    rex::xenos::HalfToFloat(component);
-              } else {
-                resolve_clear_attachment.clearValue.color.float32[j] = std::max(
-                    static_cast<f32>(static_cast<i16>(component)) * (1.0f / 32767.0f), -1.0f);
-              }
-            }
-          } break;
-          case xenos::ColorRenderTargetFormat::k_16_16_16_16:
-          case xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT: {
-            // Ignores the -32...32 vs -1...1 setting, like color clears via depth aliasing.
-            for (u32 j = 0; j < 4; ++j) {
-              u16 component = static_cast<u16>((clear_value >> (j * 16)) & 0xFFFF);
-              if (dest_color_transfer_is_uint) {
-                resolve_clear_attachment.clearValue.color.uint32[j] = component;
-              } else if (IsColor16FormatFloatLike(dest_rt_key.GetColorFormat())) {
-                resolve_clear_attachment.clearValue.color.float32[j] =
-                    rex::xenos::HalfToFloat(component);
-              } else {
-                resolve_clear_attachment.clearValue.color.float32[j] = std::max(
-                    static_cast<f32>(static_cast<i16>(component)) * (1.0f / 32767.0f), -1.0f);
-              }
-            }
-          } break;
-          case xenos::ColorRenderTargetFormat::k_32_FLOAT: {
-            u32 component = static_cast<u32>(clear_value);
-            if (dest_color_transfer_is_uint) {
-              // Uses uint to keep denormals and NaNs.
-              resolve_clear_attachment.clearValue.color.uint32[0] = component;
-            } else {
-              resolve_clear_attachment.clearValue.color.float32[0] = std::bit_cast<f32>(component);
-            }
-          } break;
-          case xenos::ColorRenderTargetFormat::k_32_32_FLOAT: {
-            u32 component_0 = static_cast<u32>(clear_value);
-            u32 component_1 = static_cast<u32>(clear_value >> 32);
-            if (dest_color_transfer_is_uint) {
-              // Uses uint to keep denormals and NaNs.
-              resolve_clear_attachment.clearValue.color.uint32[0] = component_0;
-              resolve_clear_attachment.clearValue.color.uint32[1] = component_1;
-            } else {
-              resolve_clear_attachment.clearValue.color.float32[0] =
-                  std::bit_cast<f32>(component_0);
-              resolve_clear_attachment.clearValue.color.float32[1] =
-                  std::bit_cast<f32>(component_1);
-            }
-          } break;
+        draw_state::ClearComponentType clear_component_type =
+            draw_state::ClearComponentType::kSnorm;
+        if (dest_color_transfer_is_uint) {
+          clear_component_type = draw_state::ClearComponentType::kUint;
+        } else if (IsColor16FormatFloatLike(dest_rt_key.GetColorFormat())) {
+          clear_component_type = draw_state::ClearComponentType::kFloat;
         }
+        draw_state::ResolveColorClearValue color_clear = draw_state::GetResolveColorClearValue(
+            dest_rt_key.GetColorFormat(), clear_value, clear_component_type);
+        static_assert(sizeof(color_clear.bits) == sizeof(VkClearColorValue));
+        std::memcpy(resolve_clear_attachment.clearValue.color.uint32, color_clear.bits.data(),
+                    sizeof(color_clear.bits));
       }
       command_buffer.CmdVkClearAttachments(1, &resolve_clear_attachment, 1, &resolve_clear_rect);
     }

@@ -26,7 +26,6 @@
 #include <rex/xenos/format.h>
 #include <rex/xenos/texture.h>
 
-#include "blend_records.h"
 #include "border_size_records.h"
 #include "console_records.h"
 #include "cpu_code_emitter.h"
@@ -219,61 +218,29 @@ std::array<u32, 4> Fetch(CPUCodeEmitter& e, const rex::test::BorderSizeFetch& re
       read_texel, zero, 0, rex::test::kBorderSizeColor);
 }
 
-/** The texels of each side of the textures of the T-BORDERPOINT and T-BORDERSIGN fetches. */
-constexpr u32 kBorderTextureSize = 8;
-/** The layers of their stacked and 3D textures. */
-constexpr u32 kBorderTextureLayers = 4;
-
-/**
- * Reads the `texture` lines of T-BORDERSIGN, the guest memory bytes of one texture for each format
- * and dimension, and applies the endian swap of the format.
- */
-std::vector<std::vector<u32>> ReadBorderTextures(const ConsoleRecords& records) {
-  using rex::xenos::Endian;
-  std::vector<std::vector<u32>> textures = rex::test::ReadBlendTextures(records);
-  REQUIRE(textures.size() == 18);
-  for (size_t i = 0; i < textures.size(); ++i) {
-    // The textures of the formats 18 and 20 follow those of 6 and 7.
-    const Endian endian = i / 3 == 2 || i / 3 == 3 ? Endian::k8in16 : Endian::k8in32;
-    for (u32& word : textures[i]) {
-      // The first byte of a word of the file is its highest byte.
-      const u32 stored = std::byteswap(word);
-      rex::xenos::CopySwapBlock(endian, &word, &stored, sizeof(stored));
-    }
-  }
-  return textures;
-}
-
 /**
  * The result of a fetch of T-BORDERPOINT or T-BORDERSIGN by the steps.
  *
  * @param words The words of the texture of the record, empty for a fetch that reads no texel.
  */
-std::array<u32, 4> FetchBorderRecord(CPUCodeEmitter& e, std::span<const u32> record,
+std::array<u32, 4> FetchBorderRecord(CPUCodeEmitter& e, const rex::test::BorderFetch& record,
                                      std::span<const u32> words) {
-  const u32 setup = record[0];
-  const u32 format = setup & 63;
-  const u32 dimension = (setup >> 6) & 3;
-  const std::array<u32, 4> signs = {(setup >> 8) & 3, (setup >> 10) & 3, (setup >> 12) & 3,
-                                    (setup >> 14) & 3};
-  const bool is_linear = ((setup >> 19) & 1) != 0;
-  const fetch::TextureFormatRow& row_format = fetch::kTextureFormatRows[format];
+  const fetch::TextureFormatRow& row_format = fetch::kTextureFormatRows[record.format];
   /** Clamp to the border color, the clamp mode of every record. */
   constexpr u32 kClampBorder = 6;
   VolumeTaps axes = {};
   // A 2D texture has one layer, which no fetch of it leaves.
   axes[2].first_weight = 64;
-  for (size_t axis = 0; axis < (dimension == 0 ? 2u : 3u); ++axis) {
-    const u32 quantized = (record[1] >> (axis * 10)) & 1023;
-    const f32 coordinate = static_cast<f32>(quantized) / 32.0f - 2.0f;
+  for (size_t axis = 0; axis < (record.dimension == 0 ? 2u : 3u); ++axis) {
     const bool is_layer_axis = axis == 2;
-    axes[axis] = GetAxisTaps(e, std::bit_cast<u32>(coordinate),
-                             is_layer_axis ? kBorderTextureLayers : kBorderTextureSize,
-                             kClampBorder, true, 0, is_linear, is_layer_axis, dimension == 2);
+    axes[axis] =
+        GetAxisTaps(e, record.coordinate[axis],
+                    is_layer_axis ? rex::test::kBorderTextureLayers : rex::test::kBorderTextureSize,
+                    kClampBorder, true, 0, record.is_linear, is_layer_axis, record.dimension == 2);
   }
-  const u32 layers = dimension == 0 ? 1 : kBorderTextureLayers;
-  const u32 units_per_row = kBorderTextureSize >> row_format.unit_shift_x;
-  const u32 rows_per_layer = kBorderTextureSize >> row_format.unit_shift_y;
+  const u32 layers = record.dimension == 0 ? 1 : rex::test::kBorderTextureLayers;
+  const u32 units_per_row = rex::test::kBorderTextureSize >> row_format.unit_shift_x;
+  const u32 rows_per_layer = rex::test::kBorderTextureSize >> row_format.unit_shift_y;
   const size_t unit_words = words.size() / (size_t{layers} * rows_per_layer * units_per_row);
   const auto read_texel = [&](u32 column, u32 row, u32 layer) {
     std::array<u32, 4> texel = {};
@@ -286,44 +253,34 @@ std::array<u32, 4> FetchBorderRecord(CPUCodeEmitter& e, std::span<const u32> rec
     }
     return texel;
   };
-  const std::array<u32, 4> blended =
-      BlendAxisTaps(e, row_format, axes, read_texel, signs, (setup >> 16) & 1, (setup >> 17) & 3);
+  const std::array<u32, 4> blended = BlendAxisTaps(e, row_format, axes, read_texel, record.signs,
+                                                   record.number_mode, record.border_color);
   const std::array<u32, 4> swizzle = {0, 1, 2, 3};
   return fetch::TexelDecodeCodeEmitter(e).Finish(blended, 0, swizzle);
 }
 
 /** Scores every record of T-BORDERPOINT or T-BORDERSIGN, by format. */
 void ScoreBorderRecords(std::string_view issue) {
-  const ConsoleRecords records = ReadConsoleRecords(std::string(issue) + ".txt");
-  REQUIRE(records.issue == issue);
-  REQUIRE(records.columns == "setup,position,result_x,result_y,result_z,result_w");
-  const bool has_textures = issue == "T-BORDERSIGN";
-  const std::vector<std::vector<u32>> textures =
-      has_textures ? ReadBorderTextures(records) : std::vector<std::vector<u32>>{};
-  constexpr std::array<u32, 6> kFormats = {6, 7, 18, 20, 25, 32};
+  const rex::test::BorderRecords records = rex::test::ReadBorderRecords(issue);
   CPUCodeEmitter msb_emitter(false);
   CPUCodeEmitter firstbit_emitter(true);
-  std::array<size_t, 6> matched = {};
-  std::array<size_t, 6> total = {};
-  for (size_t i = 0; i < records.count; ++i) {
-    const std::span<const u32> record = records.GetRecord(i);
-    const auto format = std::ranges::find(kFormats, record[0] & 63);
-    REQUIRE(format != kFormats.end());
-    const size_t format_index = static_cast<size_t>(format - kFormats.begin());
+  std::array<size_t, rex::test::kBorderFormats.size()> matched = {};
+  std::array<size_t, rex::test::kBorderFormats.size()> total = {};
+  for (size_t i = 0; i < records.fetches.size(); ++i) {
+    const rex::test::BorderFetch& record = records.fetches[i];
     std::span<const u32> words;
-    if (has_textures) {
-      words = textures[format_index * 3 + ((record[0] >> 6) & 3)];
+    if (!records.textures.empty()) {
+      words = records.textures[record.GetTexture()];
     }
     const std::array<u32, 4> result = FetchBorderRecord(msb_emitter, record, words);
-    const bool is_match = std::equal(result.begin(), result.end(), record.begin() + 2) &&
-                          result == FetchBorderRecord(firstbit_emitter, record, words);
+    const bool is_match =
+        result == record.result && result == FetchBorderRecord(firstbit_emitter, record, words);
     if (!is_match) {
-      UNSCOPED_INFO(issue << " record " << i << std::hex << " setup " << record[0] << " position "
-                          << record[1] << " gives " << result[0] << ' ' << result[1] << ' '
-                          << result[2] << ' ' << result[3]);
+      UNSCOPED_INFO(issue << " record " << i << std::hex << " format " << record.format << " gives "
+                          << result[0] << ' ' << result[1] << ' ' << result[2] << ' ' << result[3]);
     }
-    matched[format_index] += static_cast<size_t>(is_match);
-    ++total[format_index];
+    matched[record.format_index] += static_cast<size_t>(is_match);
+    ++total[record.format_index];
   }
   CHECK(!msb_emitter.IsMisused());
   CHECK(!firstbit_emitter.IsMisused());

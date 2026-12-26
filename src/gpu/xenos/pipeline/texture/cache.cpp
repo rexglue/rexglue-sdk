@@ -518,7 +518,8 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
   return true;
 }
 
-void TextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask) {
+void TextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask,
+                                   u32 base_map_fetch_texture_mask) {
   const auto& regs = GetRegisterFile();
 
   if (texture_became_outdated_.exchange(false, std::memory_order_acquire)) {
@@ -531,6 +532,8 @@ void TextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_t
   texture_bindings_in_sync_ &=
       ~((forced_filtering_texture_mask ^ texture_bindings_forced_filtering_) & used_texture_mask &
         texture_bindings_twos_complement_);
+  texture_bindings_in_sync_ &=
+      ~((base_map_fetch_texture_mask ^ texture_bindings_base_map_fetch_) & used_texture_mask);
 
   u32 bindings_changed = 0;
   // Up to two textures per binding and two ranges per texture.
@@ -579,7 +582,10 @@ void TextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_t
       Texture* old_texture = binding.texture;
       Texture* old_texture_signed = binding.texture_signed;
       bool outdated = (outdated_check & index_bit) && IsTextureBindingOutdated(binding);
-      GetTextureKeyFromFetchConstant(fetch, binding.key, &binding.swizzled_signs);
+      GetTextureKeyFromFetchConstant(fetch, binding.key, &binding.swizzled_signs,
+                                     (base_map_fetch_texture_mask & index_bit) != 0);
+      texture_bindings_base_map_fetch_ = (texture_bindings_base_map_fetch_ & ~index_bit) |
+                                         (base_map_fetch_texture_mask & index_bit);
       texture_bindings_in_sync_ |= index_bit;
       for (u32& mask : texture_bindings_by_dimension_) {
         mask &= ~index_bit;
@@ -1162,8 +1168,8 @@ bool TextureCache::IsGammaConvertedOnLoad(xenos::TextureFormat format, bool poin
 }
 
 void TextureCache::GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fetch,
-                                                  TextureKey& key_out,
-                                                  u8* swizzled_signs_out) const {
+                                                  TextureKey& key_out, u8* swizzled_signs_out,
+                                                  bool base_map_fetched) const {
   key_out.Invalidate();
   if (swizzled_signs_out != nullptr) {
     *swizzled_signs_out =
@@ -1229,7 +1235,7 @@ void TextureCache::GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fet
   u32 base_page, mip_page, mip_max_level;
   xenos::GetSubresourcesFromFetchConstant(fetch, &width_minus_1, &height_minus_1,
                                           &depth_or_array_size_minus_1, &base_page, &mip_page,
-                                          nullptr, &mip_max_level);
+                                          nullptr, &mip_max_level, base_map_fetched);
   if (base_page == 0 && mip_page == 0) {
     return;
   }
@@ -1335,8 +1341,7 @@ void TextureCache::GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fet
 u32 TextureCache::GetSamplerBorderValues(const xenos::TextureFetch& fetch,
                                          bool forced_filtering) const {
   // All unsigned components of a fixed-point format have the unsigned fractions.
-  if (fetch.format != xenos::TextureFormat::k_16_16_16_16_FLOAT &&
-      fetch.sign_x == xenos::TextureSign::kUnsigned &&
+  if (!GetTextureBorderFloatBits(fetch.format) && fetch.sign_x == xenos::TextureSign::kUnsigned &&
       fetch.sign_y == xenos::TextureSign::kUnsigned &&
       fetch.sign_z == xenos::TextureSign::kUnsigned &&
       fetch.sign_w == xenos::TextureSign::kUnsigned) {

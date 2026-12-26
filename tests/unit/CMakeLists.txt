@@ -105,6 +105,7 @@ target_include_directories(unit_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third
 target_link_libraries(
   unit_tests
   PRIVATE rexgpu-xenos-base
+          rexgpu-xenos-spirv
           glslang::SPIRV
           rexppc
           excrypt

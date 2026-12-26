@@ -145,6 +145,21 @@ REX_TEST_CASE("Mips of a texture without a packed level 0 stay at the mip addres
   CHECK(no_base.mip_page == 0x20);
 }
 
+REX_TEST_CASE("Only a base map keeps the base level below the first mip level", "[gpu][texture]") {
+  rex::xenos::TextureFetch fetch = MakePackedFetch(64, 64, 0x10, 0x20, false);
+  fetch.mip_min_level = 2;
+  for (const rex::xenos::TextureFilter filter :
+       {rex::xenos::TextureFilter::kPoint, rex::xenos::TextureFilter::kLinear,
+        rex::xenos::TextureFilter::kBaseMap}) {
+    CAPTURE(static_cast<rex::u32>(filter));
+    fetch.mip_filter = filter;
+    const FetchSubresources sub = GetFetchSubresources(fetch);
+    CHECK(sub.base_page == (filter == rex::xenos::TextureFilter::kBaseMap ? 0x10u : 0u));
+    CHECK(sub.mip_page == 0x20);
+    CHECK(sub.mip_min_level == 2);
+  }
+}
+
 namespace {
 
 std::array<rex::u32, 3> GetMipOffsets(rex::xenos::DataDimension dimension,

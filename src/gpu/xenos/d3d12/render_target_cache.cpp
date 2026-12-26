@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <iterator>
@@ -4113,17 +4114,8 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
     if (resolve_clear_needed) {
       u64 clear_value = render_target_resolve_clear_values[i];
       if (dest_rt_key.is_depth) {
-        u32 depth_guest_clear_value = (static_cast<u32>(clear_value) >> 8) & 0xFFFFFF;
-        f32 depth_host_clear_value = 0.0f;
-        switch (dest_rt_key.GetDepthFormat()) {
-          case xenos::DepthRenderTargetFormat::kD24S8:
-            depth_host_clear_value = xenos::UNorm24To32(depth_guest_clear_value);
-            break;
-          case xenos::DepthRenderTargetFormat::kD24FS8:
-            // The multiplier remaps [0, 2) to [0, 1).
-            depth_host_clear_value = xenos::Float20e4To32(depth_guest_clear_value) * 0.5f;
-            break;
-        }
+        draw_state::ResolveDepthClearValue depth_clear =
+            draw_state::GetResolveDepthClearValue(dest_rt_key.GetDepthFormat(), clear_value);
         command_processor_.PushTransitionBarrier(
             dest_d3d12_rt.GetResource(),
             dest_d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_DEPTH_WRITE),
@@ -4131,76 +4123,25 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
         command_processor_.SubmitBarriers();
         command_list.D3DClearDepthStencilView(
             dest_d3d12_rt.GetDescriptorDraw().GetHandle(),
-            D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, depth_host_clear_value,
-            static_cast<UINT>(clear_value) & 0xFF, 1, &clear_rect);
+            D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, depth_clear.depth,
+            static_cast<UINT8>(depth_clear.stencil), 1, &clear_rect);
       } else {
-        f32 color_clear_value[4] = {};
+        // Uint loads the 16 and 32 bit formats, ignoring the -32...32 vs. -1...1 setting like color
+        // clear via depth, and keeps denormals and NaNs.
+        draw_state::ResolveColorClearValue color_clear = draw_state::GetResolveColorClearValue(
+            dest_rt_key.GetColorFormat(), clear_value, draw_state::ClearComponentType::kUint);
+        f32 color_clear_value[4];
         bool clear_via_drawing = false;
-        switch (dest_rt_key.GetColorFormat()) {
-          case xenos::ColorRenderTargetFormat::k_8_8_8_8: {
-            for (u32 j = 0; j < 4; ++j) {
-              color_clear_value[j] =
-                  static_cast<f32>((clear_value >> (j * 8)) & 0xFF) * (1.0f / 0xFF);
-            }
-          } break;
-          case xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA: {
-            // 8_8_8_8_GAMMA is stored as linear in R16G16B16A16_UNORM.
-            for (u32 j = 0; j < 4; ++j) {
-              color_clear_value[j] =
-                  static_cast<f32>((clear_value >> (j * 8)) & 0xFF) * (1.0f / 0xFF);
-            }
-            for (u32 j = 0; j < 3; ++j) {
-              color_clear_value[j] =
-                  xenos::PWLGammaByteToRoundTripLinear(static_cast<u32>(clear_value >> (j * 8)));
-            }
-          } break;
-          case xenos::ColorRenderTargetFormat::k_2_10_10_10:
-          case xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10: {
-            for (u32 j = 0; j < 3; ++j) {
-              color_clear_value[j] =
-                  static_cast<f32>((clear_value >> (j * 10)) & 0x3FF) * (1.0f / 0x3FF);
-            }
-            color_clear_value[3] = static_cast<f32>((clear_value >> 30) & 0x3) * (1.0f / 0x3);
-          } break;
-          case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
-          case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16: {
-            for (u32 j = 0; j < 3; ++j) {
-              color_clear_value[j] = xenos::Float7e3To32((clear_value >> (j * 10)) & 0x3FF);
-            }
-            color_clear_value[3] = static_cast<f32>((clear_value >> 30) & 0x3) * (1.0f / 0x3);
-          } break;
-          case xenos::ColorRenderTargetFormat::k_16_16:
-          case xenos::ColorRenderTargetFormat::k_16_16_FLOAT: {
-            // Uint loads both, ignoring the -32...32 vs. -1...1 setting like color clear via depth.
-            for (u32 j = 0; j < 2; ++j) {
-              color_clear_value[j] = static_cast<f32>((clear_value >> (j * 16)) & 0xFFFF);
-            }
-          } break;
-          case xenos::ColorRenderTargetFormat::k_16_16_16_16:
-          case xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT: {
-            // Uint loads both, ignoring the -32...32 vs. -1...1 setting like color clear via depth.
-            for (u32 j = 0; j < 4; ++j) {
-              color_clear_value[j] = static_cast<f32>((clear_value >> (j * 16)) & 0xFFFF);
-            }
-          } break;
-          case xenos::ColorRenderTargetFormat::k_32_FLOAT: {
-            // Uint preserves denormals and NaNs.
-            color_clear_value[0] = static_cast<f32>(static_cast<u32>(clear_value));
+        for (u32 j = 0; j < 4; ++j) {
+          if (color_clear.is_uint) {
+            color_clear_value[j] = static_cast<f32>(color_clear.bits[j]);
             // Numbers above 2^24 lack a step of 1 as floats, so clear by drawing a uint rectangle.
-            if (static_cast<u64>(color_clear_value[0]) != static_cast<u32>(clear_value)) {
+            if (static_cast<u64>(color_clear_value[j]) != color_clear.bits[j]) {
               clear_via_drawing = true;
             }
-          } break;
-          case xenos::ColorRenderTargetFormat::k_32_32_FLOAT: {
-            // Uint preserves denormals and NaNs.
-            color_clear_value[0] = static_cast<f32>(static_cast<u32>(clear_value));
-            color_clear_value[1] = static_cast<f32>(static_cast<u32>(clear_value >> 32));
-            // Numbers above 2^24 lack a step of 1 as floats, so clear by drawing a uint rectangle.
-            if (static_cast<u64>(color_clear_value[0]) != static_cast<u32>(clear_value) ||
-                static_cast<u64>(color_clear_value[1]) != static_cast<u32>(clear_value >> 32)) {
-              clear_via_drawing = true;
-            }
-          } break;
+          } else {
+            color_clear_value[j] = std::bit_cast<f32>(color_clear.bits[j]);
+          }
         }
         command_processor_.PushTransitionBarrier(
             dest_d3d12_rt.GetResource(),

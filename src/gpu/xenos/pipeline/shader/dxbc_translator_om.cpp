@@ -1838,9 +1838,7 @@ void DXBCShaderTranslator::PreClampedFloat32To7e3(dxbc::Assembler& a, u32 f10_te
   a.OpElse();
   { a.OpIAdd(f10_dest, f32_src, dxbc::Src::LU(0xC2000000u)); }
   a.OpEndIf();
-  a.OpUBFE(temp_dest, dxbc::Src::LU(1), dxbc::Src::LU(16), f10_src);
-  a.OpIAdd(f10_dest, f10_src, dxbc::Src::LU(0x7FFF));
-  a.OpIAdd(f10_dest, f10_src, temp_src);
+  a.OpIAdd(f10_dest, f10_src, dxbc::Src::LU(0x8000));
   a.OpUBFE(f10_dest, dxbc::Src::LU(10), dxbc::Src::LU(16), f10_src);
 }
 
@@ -1849,10 +1847,11 @@ void DXBCShaderTranslator::UnclampedFloat32To7e3(dxbc::Assembler& a, u32 f10_tem
                                                  u32 f32_temp_component, u32 temp_temp,
                                                  u32 temp_temp_component) {
   // Source and destination may be the same, clamp to the destination and use it as the source.
-  a.OpMax(dxbc::Dest::R(f10_temp, 1 << f10_temp_component),
-          dxbc::Src::R(f32_temp).Select(f32_temp_component), dxbc::Src::LF(0.0f));
-  a.OpMin(dxbc::Dest::R(f10_temp, 1 << f10_temp_component),
-          dxbc::Src::R(f10_temp).Select(f10_temp_component), dxbc::Src::LF(31.875f));
+  // Integers give 0 for a set sign and 31.875 for a positive NaN.
+  a.OpIMax(dxbc::Dest::R(f10_temp, 1 << f10_temp_component),
+           dxbc::Src::R(f32_temp).Select(f32_temp_component), dxbc::Src::LI(0));
+  a.OpUMin(dxbc::Dest::R(f10_temp, 1 << f10_temp_component),
+           dxbc::Src::R(f10_temp).Select(f10_temp_component), dxbc::Src::LU(0x41FF0000));
   PreClampedFloat32To7e3(a, f10_temp, f10_temp_component, f10_temp, f10_temp_component, temp_temp,
                          temp_temp_component);
 }
@@ -1917,7 +1916,8 @@ void DXBCShaderTranslator::PreClampedDepthTo20e4(dxbc::Assembler& a, u32 f24_tem
 
   u32 remap_bias = static_cast<u32>(remap_from_0_to_0_5);
 
-  a.OpULT(temp_dest, f32_src, dxbc::Src::LU(0x38800000 - (remap_bias << 23)));
+  // Signed, so -0 takes the denormal branch and gives 0.
+  a.OpILT(temp_dest, f32_src, dxbc::Src::LU(0x38800000 - (remap_bias << 23)));
   a.OpIf(true, temp_src);
   {
     a.OpUShR(temp_dest, f32_src, dxbc::Src::LU(23));

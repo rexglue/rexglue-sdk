@@ -625,7 +625,7 @@ inline u16 FloatToHalf(f32 value, bool preserve_denormal = false,
  * @param value 16 bit encoded value.
  * @param preserve_denormal Keep denormalized inputs instead of flushing them to 0.
  */
-inline f32 HalfToFloat(u16 value, bool preserve_denormal = false) {
+constexpr f32 HalfToFloat(u16 value, bool preserve_denormal = false) {
   u32 mantissa = value & 0x3FFu;
   u32 exponent = (value >> 10u) & 0x1Fu;
   if (!exponent) {

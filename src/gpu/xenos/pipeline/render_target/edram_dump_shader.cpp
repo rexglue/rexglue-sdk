@@ -177,45 +177,6 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
   spv::Id const_float_1 = builder.makeFloatConstant(1.0f);
   spv::Id const_float_minus_1 = builder.makeFloatConstant(-1.0f);
   spv::Id const_float_32767 = builder.makeFloatConstant(32767.0f);
-  auto linear_to_pwl_gamma = [&](spv::Id linear, bool linear_pre_saturated) -> spv::Id {
-    if (!linear_pre_saturated) {
-      linear = builder.CreateTriBuiltinCall(type_float, ext_inst_glsl_std_450, GLSLstd450NClamp,
-                                            linear, const_float_0, const_float_1);
-    }
-    spv::Id is_piece_at_least_3 =
-        builder.createBinOp(spv::Op::OpFOrdGreaterThanEqual, builder.makeBoolType(), linear,
-                            builder.makeFloatConstant(512.0f / 1023.0f));
-    spv::Id scale_3_or_2 = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_3,
-                                               builder.makeFloatConstant(1023.0f / 8.0f),
-                                               builder.makeFloatConstant(1023.0f / 4.0f));
-    spv::Id offset_3_or_2 = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_3,
-                                                builder.makeFloatConstant(128.0f / 255.0f),
-                                                builder.makeFloatConstant(64.0f / 255.0f));
-    spv::Id is_piece_at_least_1 =
-        builder.createBinOp(spv::Op::OpFOrdGreaterThanEqual, builder.makeBoolType(), linear,
-                            builder.makeFloatConstant(64.0f / 1023.0f));
-    spv::Id scale_1_or_0 = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_1,
-                                               builder.makeFloatConstant(1023.0f / 2.0f),
-                                               builder.makeFloatConstant(1023.0f));
-    spv::Id offset_1_or_0 =
-        builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_1,
-                            builder.makeFloatConstant(32.0f / 255.0f), const_float_0);
-    spv::Id is_piece_at_least_2 =
-        builder.createBinOp(spv::Op::OpFOrdGreaterThanEqual, builder.makeBoolType(), linear,
-                            builder.makeFloatConstant(128.0f / 1023.0f));
-    spv::Id scale = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_2,
-                                        scale_3_or_2, scale_1_or_0);
-    spv::Id offset = builder.createTriOp(spv::Op::OpSelect, type_float, is_piece_at_least_2,
-                                         offset_3_or_2, offset_1_or_0);
-    return builder.createBinOp(
-        spv::Op::OpFAdd, type_float,
-        builder.createBinOp(spv::Op::OpFMul, type_float,
-                            builder.CreateUnaryBuiltinCall(
-                                type_float, ext_inst_glsl_std_450, GLSLstd450Trunc,
-                                builder.createBinOp(spv::Op::OpFMul, type_float, linear, scale)),
-                            builder.makeFloatConstant(1.0f / 255.0f)),
-        offset);
-  };
   auto pack_dump_source16_component_to_uint = [&](spv::Id component) -> spv::Id {
     if (source_is_uint) {
       return component;
@@ -302,8 +263,9 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
             // 8_8_8_8_GAMMA is stored as linear in R16G16B16A16_UNORM.
             id_vector_temp.clear();
             for (u32 i = 0; i < 3; ++i) {
-              id_vector_temp.push_back(linear_to_pwl_gamma(
-                  builder.createCompositeExtract(source_vec4, type_float, i), true));
+              id_vector_temp.push_back(SPIRVShaderTranslator::LinearToPWLGamma(
+                  builder, builder.createCompositeExtract(source_vec4, type_float, i), true,
+                  ext_inst_glsl_std_450, false));
             }
           }
         }

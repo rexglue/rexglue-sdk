@@ -10,6 +10,7 @@
  */
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 
@@ -63,6 +64,70 @@ bool IsRasterizationDone(const xenos::RegisterFile& regs, bool primitive_polygon
                          bool pixel_shader_memexports) {
   return IsRasterizationPotentiallyDone(regs, primitive_polygonal) &&
          (pixel_shader_memexports || !IsDepthTestNeverPassing(regs));
+}
+
+DepthStencilState GetDepthStencilState(xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                                       bool primitive_polygonal) {
+  DepthStencilState state{};
+  state.depth_func = xenos::CompareFunction::kAlways;
+  if (normalized_depth_control.z_enable) {
+    state.depth_func = normalized_depth_control.zfunc;
+    state.depth_write = normalized_depth_control.z_write_enable != 0;
+  }
+  if (!normalized_depth_control.stencil_enable) {
+    return state;
+  }
+  state.stencil_enable = true;
+  state.front = {normalized_depth_control.stencilfunc, normalized_depth_control.stencilfail,
+                 normalized_depth_control.stencilzfail, normalized_depth_control.stencilzpass};
+  state.back = state.front;
+  if (primitive_polygonal && normalized_depth_control.backface_enable) {
+    state.back = {normalized_depth_control.stencilfunc_bf, normalized_depth_control.stencilfail_bf,
+                  normalized_depth_control.stencilzfail_bf,
+                  normalized_depth_control.stencilzpass_bf};
+  }
+  return state;
+}
+
+StencilReferenceMasks GetStencilReferenceMasks(const xenos::RegisterFile& regs,
+                                               bool primitive_polygonal,
+                                               xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                                               bool separate_back_face) {
+  auto front = regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK);
+  StencilReferenceMasks masks{front, front};
+  if (!primitive_polygonal || !normalized_depth_control.backface_enable) {
+    return masks;
+  }
+  auto back = regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK_BF);
+  auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
+  if (pa_su_sc_mode_cntl.cull_front) {
+    masks = {back, back};
+  } else if (!pa_su_sc_mode_cntl.cull_back && separate_back_face) {
+    masks.back = back;
+  }
+  return masks;
+}
+
+RasterizerState GetRasterizerState(const xenos::RegisterFile& regs, bool primitive_polygonal) {
+  RasterizerState state{};
+  state.front_polygon_type = xenos::PolygonType::kTriangles;
+  state.back_polygon_type = xenos::PolygonType::kTriangles;
+  if (!primitive_polygonal) {
+    return state;
+  }
+  auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
+  state.cull_front = pa_su_sc_mode_cntl.cull_front != 0;
+  state.cull_back = pa_su_sc_mode_cntl.cull_back != 0;
+  state.front_face_clockwise = pa_su_sc_mode_cntl.face != 0;
+  if (pa_su_sc_mode_cntl.poly_mode == xenos::PolygonModeEnable::kDualMode) {
+    if (!state.cull_front) {
+      state.front_polygon_type = pa_su_sc_mode_cntl.polymode_front_ptype;
+    }
+    if (!state.cull_back) {
+      state.back_polygon_type = pa_su_sc_mode_cntl.polymode_back_ptype;
+    }
+  }
+  return state;
 }
 
 xenos::reg::RB_DEPTHCONTROL GetNormalizedDepthControl(const xenos::RegisterFile& regs) {
@@ -539,18 +604,6 @@ bool IsSourceAlphaPair(xenos::BlendFactor source, xenos::BlendFactor dest) {
   using enum xenos::BlendFactor;
   return (source == kSrcAlpha && (dest == kOneMinusSrcAlpha || dest == kZero || dest == kOne)) ||
          (source == kOne && dest == kOneMinusSrcAlpha);
-}
-
-/** In the alpha slot, the color factors read the alpha. */
-xenos::BlendFactor GetAlphaSlotFactor(xenos::BlendFactor factor) {
-  switch (factor) {
-    case xenos::BlendFactor::kSrcColor:
-      return xenos::BlendFactor::kSrcAlpha;
-    case xenos::BlendFactor::kOneMinusSrcColor:
-      return xenos::BlendFactor::kOneMinusSrcAlpha;
-    default:
-      return factor;
-  }
 }
 
 Alpha2BitTarget GetAlpha2BitTarget(const xenos::RegisterFile& regs, u32 rt_index,
@@ -1309,6 +1362,100 @@ ResolveCopyShaderIndex ResolveRequest::GetCopyShader(u32 draw_resolution_scale_x
   }
 
   return shader;
+}
+
+ResolveColorClearValue GetResolveColorClearValue(xenos::ColorRenderTargetFormat format,
+                                                 u64 clear_value, ClearComponentType type) {
+  ResolveColorClearValue value{};
+  auto set_float = [&value](u32 index, f32 component) {
+    value.bits[index] = std::bit_cast<u32>(component);
+  };
+  auto set_16 = [&](u32 component_count) {
+    value.is_uint = type == ClearComponentType::kUint;
+    for (u32 i = 0; i < component_count; ++i) {
+      u16 component = static_cast<u16>(clear_value >> (i * 16));
+      switch (type) {
+        case ClearComponentType::kUint:
+          value.bits[i] = component;
+          break;
+        case ClearComponentType::kFloat:
+          set_float(i, xenos::HalfToFloat(component));
+          break;
+        case ClearComponentType::kSnorm:
+          // Ignores the -32...32 vs. -1...1 setting, like color clears via depth aliasing.
+          set_float(i, std::max(static_cast<f32>(static_cast<i16>(component)) * (1.0f / 32767.0f),
+                                -1.0f));
+          break;
+      }
+    }
+  };
+  auto set_32 = [&](u32 component_count) {
+    value.is_uint = type == ClearComponentType::kUint;
+    for (u32 i = 0; i < component_count; ++i) {
+      value.bits[i] = static_cast<u32>(clear_value >> (i * 32));
+    }
+  };
+  switch (format) {
+    case xenos::ColorRenderTargetFormat::k_8_8_8_8:
+    case xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA:
+      for (u32 i = 0; i < 4; ++i) {
+        set_float(i, static_cast<f32>((clear_value >> (i * 8)) & 0xFF) * (1.0f / 0xFF));
+      }
+      if (format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA) {
+        // A host gamma target is stored as linear.
+        for (u32 i = 0; i < 3; ++i) {
+          set_float(i,
+                    xenos::PWLGammaByteToRoundTripLinear(static_cast<u32>(clear_value >> (i * 8))));
+        }
+      }
+      break;
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10:
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10:
+      for (u32 i = 0; i < 3; ++i) {
+        set_float(i, static_cast<f32>((clear_value >> (i * 10)) & 0x3FF) * (1.0f / 0x3FF));
+      }
+      set_float(3, static_cast<f32>((clear_value >> 30) & 0x3) * (1.0f / 0x3));
+      break;
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16:
+      for (u32 i = 0; i < 3; ++i) {
+        set_float(i, xenos::Float7e3To32((clear_value >> (i * 10)) & 0x3FF));
+      }
+      set_float(3, static_cast<f32>((clear_value >> 30) & 0x3) * (1.0f / 0x3));
+      break;
+    case xenos::ColorRenderTargetFormat::k_16_16:
+    case xenos::ColorRenderTargetFormat::k_16_16_FLOAT:
+      set_16(2);
+      break;
+    case xenos::ColorRenderTargetFormat::k_16_16_16_16:
+    case xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT:
+      set_16(4);
+      break;
+    case xenos::ColorRenderTargetFormat::k_32_FLOAT:
+      set_32(1);
+      break;
+    case xenos::ColorRenderTargetFormat::k_32_32_FLOAT:
+      set_32(2);
+      break;
+  }
+  return value;
+}
+
+ResolveDepthClearValue GetResolveDepthClearValue(xenos::DepthRenderTargetFormat format,
+                                                 u64 clear_value) {
+  ResolveDepthClearValue value{};
+  u32 guest_depth = (static_cast<u32>(clear_value) >> 8) & 0xFFFFFF;
+  switch (format) {
+    case xenos::DepthRenderTargetFormat::kD24S8:
+      value.depth = xenos::UNorm24To32(guest_depth);
+      break;
+    case xenos::DepthRenderTargetFormat::kD24FS8:
+      // The multiplier remaps [0, 2) to [0, 1).
+      value.depth = xenos::Float20e4To32(guest_depth) * 0.5f;
+      break;
+  }
+  value.stencil = static_cast<u32>(clear_value) & 0xFF;
+  return value;
 }
 
 void CopyFloatConstants(const xenos::RegisterFile& regs, xenos::ShaderType shader_type,

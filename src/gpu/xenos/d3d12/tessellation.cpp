@@ -10,6 +10,8 @@
 
 #include "gpu/xenos/d3d12/tessellation.h"
 
+#include "gpu/xenos/draw_state.h"
+
 namespace rex::gpu::d3d12 {
 
 namespace shaders {
@@ -101,27 +103,16 @@ D3D12_SHADER_BYTECODE GetTessellationHullShader(
   }
 }
 
-D3D_PRIMITIVE_TOPOLOGY GetTessellationPatchTopology(xenos::PrimitiveType host_primitive_type,
-                                                    xenos::TessellationMode tessellation_mode) {
-  const bool adaptive = tessellation_mode == xenos::TessellationMode::kAdaptive;
-  switch (host_primitive_type) {
-    case xenos::PrimitiveType::kLineList:
-      return D3D_PRIMITIVE_TOPOLOGY_2_CONTROL_POINT_PATCHLIST;
-    case xenos::PrimitiveType::kTriangleList:
-      return D3D_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST;
-    case xenos::PrimitiveType::kQuadList:
-      return D3D_PRIMITIVE_TOPOLOGY_4_CONTROL_POINT_PATCHLIST;
-    case xenos::PrimitiveType::kLinePatch:
-      return D3D_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST;
-    case xenos::PrimitiveType::kTrianglePatch:
-      return adaptive ? D3D_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST
-                      : D3D_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST;
-    case xenos::PrimitiveType::kQuadPatch:
-      return adaptive ? D3D_PRIMITIVE_TOPOLOGY_4_CONTROL_POINT_PATCHLIST
-                      : D3D_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST;
-    default:
-      return D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
+D3D_PRIMITIVE_TOPOLOGY GetTessellationPatchTopology(
+    Shader::HostVertexShaderType host_vertex_shader_type,
+    xenos::TessellationMode tessellation_mode) {
+  const u32 control_point_count =
+      draw_state::GetTessellationInputControlPointCount(host_vertex_shader_type, tessellation_mode);
+  if (!control_point_count) {
+    return D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
   }
+  return static_cast<D3D_PRIMITIVE_TOPOLOGY>(D3D_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST +
+                                             control_point_count - 1);
 }
 
 }  // namespace rex::gpu::d3d12

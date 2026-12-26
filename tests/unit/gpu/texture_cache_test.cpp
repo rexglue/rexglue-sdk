@@ -12,6 +12,7 @@
 #include "rex_test.h"
 
 #include <array>
+#include <cfloat>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -84,6 +85,26 @@ struct DimensionSink final : rex::log::ILogSink {
   void Flush() override {}
   std::vector<std::string> lines;
 };
+
+/** The sampler filters of a shader instruction. */
+struct TestSamplerBinding {
+  rex::u32 fetch_constant = 0;
+  rex::xenos::TextureFilter mag_filter = rex::xenos::TextureFilter::kUseFetchConst;
+  rex::xenos::TextureFilter min_filter = rex::xenos::TextureFilter::kUseFetchConst;
+  rex::xenos::TextureFilter mip_filter = rex::xenos::TextureFilter::kUseFetchConst;
+  rex::xenos::AnisoFilter aniso_filter = rex::xenos::AnisoFilter::kUseFetchConst;
+};
+
+/** A 64x64 texture with 7 levels and linear filters in the fetch constant. */
+rex::xenos::TextureFetch MakeMipmappedLinearFetch() {
+  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(TextureAddress(0), 64, 64);
+  fetch.mip_address = TextureAddress(1) >> 12;
+  fetch.mip_max_level = 6;
+  fetch.mag_filter = rex::xenos::TextureFilter::kLinear;
+  fetch.min_filter = rex::xenos::TextureFilter::kLinear;
+  fetch.mip_filter = rex::xenos::TextureFilter::kPoint;
+  return fetch;
+}
 
 }  // namespace
 
@@ -1011,4 +1032,172 @@ REX_TEST_CASE_METHOD(
   CHECK(cache.binding_masks[2] == 0b01);
   CHECK(cache.GetActiveTextureSwizzledSigns(0) == 0);
   CHECK(cache.loads == 2);
+}
+
+REX_TEST_CASE("A base map sampler reads only level 0 with any filter", "[gpu]") {
+  using rex::gpu::TextureCache;
+  // With anisotropy the mip filter of the host sampler is linear, so the range has no width.
+  CHECK(TextureCache::GetSamplerMaxLOD(true, true) == 0.0f);
+  CHECK(TextureCache::GetSamplerMaxLOD(true, false) == 0.25f);
+  CHECK(TextureCache::GetSamplerMaxLOD(false, false) == FLT_MAX);
+  CHECK(TextureCache::GetSamplerMaxLOD(false, true) == FLT_MAX);
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "A base map fetch of an instruction keeps the base level of a texture",
+                     "[gpu][texture_cache]") {
+  XenosOwner settings;
+  FakeTitleContext title(rex::test::GetTestMemory());
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(TextureAddress(0), 64, 64);
+  fetch.mip_address = TextureAddress(1) >> 12;
+  fetch.mip_min_level = 1;
+  fetch.mip_max_level = 6;
+  SetTextureFetch(registers, 0, fetch);
+  TestTextureCache cache(registers, settings, shared);
+
+  cache.RequestTextures(1);
+  const TestTextureCache::Texture* mips_only = cache.BoundTexture(0);
+  REQUIRE(mips_only != nullptr);
+  CHECK(mips_only->GetKey().base_page == 0);
+
+  cache.RequestTextures(1, 0, 1);
+  const TestTextureCache::Texture* with_base = cache.BoundTexture(0);
+  REQUIRE(with_base != nullptr);
+  CHECK(with_base->GetKey().base_page == TextureAddress(0) >> 12);
+  CHECK(with_base->GetKey().mip_page == TextureAddress(1) >> 12);
+  CHECK(cache.loads == 2);
+
+  cache.RequestTextures(1);
+  CHECK(cache.BoundTexture(0) == mips_only);
+  cache.RequestTextures(1, 0, 1);
+  CHECK(cache.BoundTexture(0) == with_base);
+  CHECK(cache.loads == 2);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "Sampler filters come from the instruction and anisotropy",
+                     "[gpu][texture_cache]") {
+  using rex::xenos::AnisoFilter;
+  using rex::xenos::TextureFilter;
+  XenosOwner settings;
+  FakeTitleContext title(rex::test::GetTestMemory());
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  SetTextureFetch(registers, 0, MakeMipmappedLinearFetch());
+  TestTextureCache cache(registers, settings, shared);
+  const auto make = [&](const TestSamplerBinding& binding, rex::i32 anisotropic_override,
+                        const TestTextureCache::SamplerHostLimits& limits = {}) {
+    return cache.MakeSamplerParameters(binding, false, anisotropic_override, limits,
+                                       [](const rex::xenos::TextureFetch&) { return true; });
+  };
+
+  const auto from_fetch = make({}, -1);
+  CHECK(from_fetch.mag_linear == 1);
+  CHECK(from_fetch.min_linear == 1);
+  CHECK(from_fetch.mip_linear == 0);
+  CHECK(from_fetch.aniso_filter == AnisoFilter::kDisabled);
+
+  TestSamplerBinding binding;
+  binding.mag_filter = TextureFilter::kPoint;
+  binding.mip_filter = TextureFilter::kLinear;
+  const auto from_instruction = make(binding, -1);
+  CHECK(from_instruction.mag_linear == 0);
+  CHECK(from_instruction.min_linear == 1);
+  CHECK(from_instruction.mip_linear == 1);
+
+  binding.aniso_filter = AnisoFilter::kMax41;
+  const auto anisotropic = make(binding, -1);
+  CHECK(anisotropic.aniso_filter == AnisoFilter::kMax41);
+  CHECK(anisotropic.mag_linear == 1);
+  CHECK(anisotropic.min_linear == 1);
+  CHECK(anisotropic.mip_linear == 1);
+  CHECK(make(binding, -1, {AnisoFilter::kMax21, true}).aniso_filter == AnisoFilter::kMax21);
+
+  CHECK(make({}, 4).aniso_filter == AnisoFilter::kMax81);
+  CHECK(make({}, 4, {AnisoFilter::kMax41, true}).aniso_filter == AnisoFilter::kMax41);
+  TestSamplerBinding point_magnification;
+  point_magnification.mag_filter = TextureFilter::kPoint;
+  CHECK(make(point_magnification, 4).aniso_filter == AnisoFilter::kDisabled);
+  TestSamplerBinding base_map;
+  base_map.mip_filter = TextureFilter::kBaseMap;
+  const auto base_level = make(base_map, 4);
+  CHECK(base_level.aniso_filter == AnisoFilter::kDisabled);
+  CHECK(base_level.mip_base_map == 1);
+  CHECK(base_level.mip_min_level == 0);
+
+  rex::xenos::TextureFetch one_level = MakeMipmappedLinearFetch();
+  one_level.mip_max_level = 0;
+  SetTextureFetch(registers, 0, one_level);
+  CHECK(make({}, 4).aniso_filter == AnisoFilter::kDisabled);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "A sampler of a format without linear filtering reads points",
+                     "[gpu][texture_cache]") {
+  using rex::xenos::AnisoFilter;
+  XenosOwner settings;
+  FakeTitleContext title(rex::test::GetTestMemory());
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  SetTextureFetch(registers, 0, MakeMipmappedLinearFetch());
+  TestTextureCache cache(registers, settings, shared);
+  rex::u32 asked = 0;
+  const auto make = [&](const TestSamplerBinding& binding) {
+    return cache.MakeSamplerParameters(binding, false, 4, {}, [&](const rex::xenos::TextureFetch&) {
+      ++asked;
+      return false;
+    });
+  };
+
+  TestSamplerBinding binding;
+  binding.aniso_filter = AnisoFilter::kMax41;
+  const auto unfiltered = make(binding);
+  CHECK(asked == 1);
+  CHECK(unfiltered.mag_linear == 0);
+  CHECK(unfiltered.min_linear == 0);
+  CHECK(unfiltered.mip_linear == 0);
+  CHECK(unfiltered.aniso_filter == AnisoFilter::kDisabled);
+
+  binding.mag_filter = rex::xenos::TextureFilter::kPoint;
+  binding.min_filter = rex::xenos::TextureFilter::kPoint;
+  binding.mip_filter = rex::xenos::TextureFilter::kPoint;
+  binding.aniso_filter = AnisoFilter::kDisabled;
+  make(binding);
+  CHECK(asked == 1);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "Sampler clamp modes and border values follow the host",
+                     "[gpu][texture_cache]") {
+  using rex::xenos::ClampMode;
+  XenosOwner settings;
+  FakeTitleContext title(rex::test::GetTestMemory());
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(TextureAddress(0), 64, 64);
+  fetch.clamp_x = ClampMode::kMirrorClampToEdge;
+  fetch.clamp_y = ClampMode::kClampToHalfway;
+  SetTextureFetch(registers, 0, fetch);
+  fetch.clamp_x = ClampMode::kMirrorClampToHalfway;
+  fetch.clamp_y = ClampMode::kMirrorClampToBorder;
+  SetTextureFetch(registers, 1, fetch);
+  fetch.num_format = 1;
+  fetch.sign_x = rex::xenos::TextureSign::kSigned;
+  fetch.border_color = rex::xenos::BorderColor::k_ABGR_White;
+  SetTextureFetch(registers, 2, fetch);
+  TestTextureCache cache(registers, settings, shared);
+  const auto make = [&](rex::u32 fetch_constant, bool forced_filtering,
+                        bool mirror_clamp_to_edge = true) {
+    TestSamplerBinding binding;
+    binding.fetch_constant = fetch_constant;
+    return cache.MakeSamplerParameters(binding, forced_filtering, -1,
+                                       {rex::xenos::AnisoFilter::kMax161, mirror_clamp_to_edge},
+                                       [](const rex::xenos::TextureFetch&) { return true; });
+  };
+
+  CHECK(make(0, false).clamp_x == ClampMode::kMirrorClampToEdge);
+  CHECK(make(0, false, false).clamp_x == ClampMode::kMirroredRepeat);
+  CHECK(make(0, false).clamp_y == ClampMode::kClampToBorder);
+  CHECK(make(1, false).clamp_x == ClampMode::kClampToBorder);
+  CHECK(make(1, false).clamp_y == ClampMode::kClampToBorder);
+  CHECK(make(2, false).border_values != make(2, true).border_values);
 }

@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
@@ -18,6 +19,7 @@
 #include <string_view>
 
 #include <rex/types.h>
+#include <rex/xenos/format.h>
 
 namespace rex::gpu {
 
@@ -217,6 +219,77 @@ constexpr PresentRect ComputePresentRect(u32 surface_width, u32 surface_height, 
     rect.x = (static_cast<i32>(surface_width) - static_cast<i32>(rect.width)) / 2;
   }
   return rect;
+}
+
+/** The swap texture of a frame. */
+struct SwapTexture {
+  u32 width;
+  u32 height;
+  u32 scaled_width;
+  u32 scaled_height;
+  xenos::TextureFormat format;
+};
+
+/** The guest output of a swap. */
+struct GuestOutputFrame {
+  u32 width;
+  u32 height;
+  u32 display_width;
+  u32 display_height;
+  /** True when the swap source has the draw resolution scale. */
+  bool source_scaled;
+  /**
+   * True for a 2_10_10_10 source, which takes the PWL gamma ramp. Other sources take the 256 entry
+   * table.
+   */
+  bool pwl_gamma_ramp;
+};
+
+/**
+ * Returns the size, display aspect and gamma ramp of the frame that a swap shows.
+ *
+ * @param packet_width Front buffer width of the swap packet, 0 when it gives none.
+ * @param packet_height Front buffer height of the swap packet, 0 when it gives none.
+ * @param source The swap texture. It may be padded past the packet region.
+ * @param video_mode_width Width of the video mode of the title.
+ * @param video_mode_height Height of the video mode of the title.
+ * @param present_aspect Value of gpu.xenos.present_aspect, which replaces the video mode aspect.
+ * @return The frame.
+ */
+inline GuestOutputFrame GetGuestOutputFrame(u32 packet_width, u32 packet_height,
+                                            const SwapTexture& source, u32 video_mode_width,
+                                            u32 video_mode_height,
+                                            std::string_view present_aspect) {
+  auto get_size = [](u32 packet, u32 unscaled, u32 scaled) -> u32 {
+    u32 active = 0;
+    if (scaled) {
+      active = packet ? packet : unscaled;
+      if (!active) {
+        active = scaled;
+      } else if (unscaled) {
+        active = static_cast<u32>(std::clamp<u64>(
+            RescaleUnsigned(std::min(active, unscaled), scaled, unscaled), 1, scaled));
+      } else {
+        active = std::min(active, scaled);
+      }
+    }
+    if (active) {
+      return active;
+    }
+    return scaled ? scaled : (packet ? packet : unscaled);
+  };
+  GuestOutputFrame frame{};
+  frame.width = get_size(packet_width, source.width, source.scaled_width);
+  frame.height = get_size(packet_height, source.height, source.scaled_height);
+  frame.display_width = std::max(u32{1}, video_mode_width);
+  frame.display_height = std::max(u32{1}, video_mode_height);
+  TryParsePresentAspect(present_aspect, frame.display_width, frame.display_height);
+  frame.source_scaled =
+      source.width && source.height &&
+      (source.scaled_width != source.width || source.scaled_height != source.height);
+  frame.pwl_gamma_ramp = source.format == xenos::TextureFormat::k_2_10_10_10 ||
+                         source.format == xenos::TextureFormat::k_2_10_10_10_AS_16_16_16_16;
+  return frame;
 }
 
 /**

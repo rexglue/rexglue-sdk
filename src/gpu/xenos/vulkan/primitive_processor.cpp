@@ -32,9 +32,7 @@ bool VulkanPrimitiveProcessor::Initialize() {
   constexpr bool kTriangleFansSupportedWithoutConversion = false;
 
   bool geometry_shader_primitive_emulation_allowed = device_properties.geometryShader;
-  bool quad_lists_supported_without_conversion =
-      geometry_shader_primitive_emulation_allowed &&
-      !command_processor_.GetVulkanSettings().force_convert_quad_lists_to_triangle_lists.Get();
+  bool quad_lists_supported_without_conversion = geometry_shader_primitive_emulation_allowed;
   bool point_sprites_supported_without_vs_expansion =
       geometry_shader_primitive_emulation_allowed &&
       !command_processor_.GetVulkanSettings().force_expand_point_sprites_in_vs.Get();

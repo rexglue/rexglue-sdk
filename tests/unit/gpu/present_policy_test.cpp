@@ -205,3 +205,61 @@ REX_TEST_CASE("The pacer waits out the interval when no guest frame arrives", "[
   CHECK_FALSE(pacer.Wait(start, false));
   CHECK(std::chrono::steady_clock::now() - start >= 40ms);
 }
+
+namespace {
+
+using rex::u32;
+using rex::xenos::TextureFormat;
+
+/** A swap texture of 1280x720 guest pixels, at a draw resolution scale. */
+SwapTexture Source(u32 scale, TextureFormat format = TextureFormat::k_8_8_8_8) {
+  return {1280, 720, 1280 * scale, 720 * scale, format};
+}
+
+}  // namespace
+
+REX_TEST_CASE("A swap shows the packet region of the swap texture", "[gpu][present]") {
+  const GuestOutputFrame smaller = GetGuestOutputFrame(640, 480, Source(1), 1280, 720, "");
+  CHECK(smaller.width == 640);
+  CHECK(smaller.height == 480);
+  CHECK_FALSE(smaller.source_scaled);
+  const GuestOutputFrame none = GetGuestOutputFrame(0, 0, Source(1), 1280, 720, "");
+  CHECK(none.width == 1280);
+  CHECK(none.height == 720);
+  const GuestOutputFrame larger = GetGuestOutputFrame(4096, 4096, Source(1), 1280, 720, "");
+  CHECK(larger.width == 1280);
+  CHECK(larger.height == 720);
+}
+
+REX_TEST_CASE("A swap scales the packet region to a scaled swap texture", "[gpu][present]") {
+  const GuestOutputFrame frame = GetGuestOutputFrame(640, 480, Source(3), 1280, 720, "");
+  CHECK(frame.width == 1920);
+  CHECK(frame.height == 1440);
+  CHECK(frame.source_scaled);
+  // 2 of 3 guest pixels of 10 host pixels round to 7.
+  const SwapTexture uneven{3, 3, 10, 10, TextureFormat::k_8_8_8_8};
+  CHECK(GetGuestOutputFrame(2, 1, uneven, 1280, 720, "").width == 7);
+  CHECK(GetGuestOutputFrame(2, 1, uneven, 1280, 720, "").height == 3);
+}
+
+REX_TEST_CASE("The present aspect replaces the video mode aspect of a swap", "[gpu][present]") {
+  const GuestOutputFrame video_mode = GetGuestOutputFrame(0, 0, Source(1), 640, 480, "");
+  CHECK(video_mode.display_width == 640);
+  CHECK(video_mode.display_height == 480);
+  const GuestOutputFrame aspect = GetGuestOutputFrame(0, 0, Source(1), 640, 480, "16:9");
+  CHECK(aspect.display_width == 16);
+  CHECK(aspect.display_height == 9);
+  const GuestOutputFrame no_video_mode = GetGuestOutputFrame(0, 0, Source(1), 0, 0, "");
+  CHECK(no_video_mode.display_width == 1);
+  CHECK(no_video_mode.display_height == 1);
+}
+
+REX_TEST_CASE("Only a 2_10_10_10 swap source takes the PWL gamma ramp", "[gpu][present]") {
+  for (u32 i = 0; i < 64; ++i) {
+    const auto format = static_cast<TextureFormat>(i);
+    INFO("format " << i);
+    CHECK(GetGuestOutputFrame(0, 0, Source(1, format), 1280, 720, "").pwl_gamma_ramp ==
+          (format == TextureFormat::k_2_10_10_10 ||
+           format == TextureFormat::k_2_10_10_10_AS_16_16_16_16));
+  }
+}

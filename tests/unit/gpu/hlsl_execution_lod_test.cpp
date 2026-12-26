@@ -801,8 +801,7 @@ u32 AddCubeTexture(FetchBatch& batch, u32 size, u32 offset) {
   for (u32 face = 0; face < kFaceCount; ++face) {
     for (u32 row = 0; row < size; ++row) {
       for (u32 column = 0; column < size; ++column) {
-        words.push_back((40 * face + 20) | (256 / size * column + offset) << 8 |
-                        (256 / size * row + offset) << 16 | u32{255} << 24);
+        words.push_back(rex::test::GetCubeEdgeTexel(face, column, row, size, offset));
       }
     }
   }
@@ -902,6 +901,50 @@ void AddCubeOffsetFetches(FetchBatch& batch, i32 first_offset_x = -16, i32 last_
   }
   REQUIRE_FALSE(fetches.empty());
   batch.Add("T-CUBEOFFSET", fetches, 0);
+}
+
+/** Adds the point fetches of T-CUBEOFFSETZ, whose instructions hold a z offset. */
+void AddCubeZOffsetFetches(FetchBatch& batch) {
+  constexpr u32 kSize = rex::test::kCubeZOffsetSize;
+  const u32 texture = AddCubeTexture(batch, kSize, rex::test::kCubeZOffsetValue);
+  std::vector<LODFetch> fetches;
+  for (const rex::test::CubeZOffsetRecord& record : rex::test::ReadCubeZOffsetRecords()) {
+    LODFetch& item =
+        fetches.emplace_back(MakeCubeFetch(texture, kSize, {2, 2}, false, record.coordinate));
+    item.offset[2] = record.offset_z;
+    item.result = record.result;
+  }
+  batch.Add("T-CUBEOFFSETZ", fetches, 0);
+}
+
+/**
+ * Adds the fetches and the getCompTexLOD of T-CUBEREGGRAD. getCompTexLOD gives the level in
+ * component x.
+ */
+void AddCubeGradientFetches(FetchBatch& batch) {
+  constexpr u32 kSize = rex::test::kCubeGradientSize;
+  const std::vector<std::vector<u32>> levels = rex::test::ReadCubeGradientLevels();
+  const u32 texture = GetNextDescriptor(batch);
+  batch.textures.push_back(MakeLayerTexture(texture, DataDimension::kCube,
+                                            {kSize, kSize, rex::test::kCubeFaceCount}, 1, levels));
+  std::vector<LODFetch> fetches;
+  for (const rex::test::CubeGradientRecord& record : rex::test::ReadCubeGradientRecords()) {
+    LODFetch& item =
+        fetches.emplace_back(MakeCubeFetch(texture, kSize, {record.clamp_mode, record.clamp_mode},
+                                           record.is_linear, record.coordinate));
+    item.constant[4] = (rex::test::kCubeGradientLevelCount - 1) << 6;
+    item.constant[5] |= 1 << 12;
+    item.filters[2] = record.is_mip_linear ? 1 : 0;
+    item.has_computed_lod = true;
+    item.horizontal = record.horizontal;
+    item.vertical = record.vertical;
+    item.is_computed_level = record.is_computed_level;
+    item.result = record.result;
+    if (record.is_computed_level) {
+      item.result = {record.result[0], 0, 0, 0};
+    }
+  }
+  batch.Add("T-CUBEREGGRAD", fetches, 0);
 }
 
 /** Adds the getWeights of cube maps of T-WEIGHTCUBE. */
@@ -1807,6 +1850,17 @@ REX_TEST_CASE(
   }
 }
 
+REX_TEST_CASE("T-BASEMAP the fetches of a translated shader equal the console",
+              "[gpu][hlsl][dxc]") {
+  FetchBatch batch;
+  for (const LODTexture& texture : rex::test::ReadBaseMapTextures()) {
+    batch.textures.push_back(MakeTexture(static_cast<u32>(batch.textures.size()), texture.width,
+                                         texture.height, texture.texel_words, texture.levels));
+  }
+  batch.Add("T-BASEMAP", rex::test::ReadBaseMapFetches(), 0);
+  CheckTranslatedBatch(batch);
+}
+
 REX_TEST_CASE("T-LOD and T-LODCHAIN the 2D fetches of a translated shader equal the console",
               "[gpu][hlsl][dxc]") {
   CheckTranslatedLODGroup(LODGroup::kPlain, 2054);
@@ -1890,38 +1944,91 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE(
-    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of -8 to -4.5 texels "
+    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of -8 to -6.5 texels "
     "equal the console",
     "[gpu][hlsl][dxc]") {
   FetchBatch batch;
-  AddCubeOffsetFetches(batch, -16, -9);
+  AddCubeOffsetFetches(batch, -16, -13);
   CheckTranslatedBatch(batch);
 }
 
 REX_TEST_CASE(
-    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of -4 to -0.5 texels "
+    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of -6 to -4.5 texels "
     "equal the console",
     "[gpu][hlsl][dxc]") {
   FetchBatch batch;
-  AddCubeOffsetFetches(batch, -8, -1);
+  AddCubeOffsetFetches(batch, -12, -9);
   CheckTranslatedBatch(batch);
 }
 
 REX_TEST_CASE(
-    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of 0 to 3.5 texels "
+    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of -4 to -2.5 texels "
     "equal the console",
     "[gpu][hlsl][dxc]") {
   FetchBatch batch;
-  AddCubeOffsetFetches(batch, 0, 7);
+  AddCubeOffsetFetches(batch, -8, -5);
   CheckTranslatedBatch(batch);
 }
 
 REX_TEST_CASE(
-    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of 4 to 7.5 texels "
+    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of -2 to -0.5 texels "
     "equal the console",
     "[gpu][hlsl][dxc]") {
   FetchBatch batch;
-  AddCubeOffsetFetches(batch, 8, 15);
+  AddCubeOffsetFetches(batch, -4, -1);
+  CheckTranslatedBatch(batch);
+}
+
+REX_TEST_CASE(
+    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of 0 to 1.5 texels "
+    "equal the console",
+    "[gpu][hlsl][dxc]") {
+  FetchBatch batch;
+  AddCubeOffsetFetches(batch, 0, 3);
+  CheckTranslatedBatch(batch);
+}
+
+REX_TEST_CASE(
+    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of 2 to 3.5 texels "
+    "equal the console",
+    "[gpu][hlsl][dxc]") {
+  FetchBatch batch;
+  AddCubeOffsetFetches(batch, 4, 7);
+  CheckTranslatedBatch(batch);
+}
+
+REX_TEST_CASE(
+    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of 4 to 5.5 texels "
+    "equal the console",
+    "[gpu][hlsl][dxc]") {
+  FetchBatch batch;
+  AddCubeOffsetFetches(batch, 8, 11);
+  CheckTranslatedBatch(batch);
+}
+
+REX_TEST_CASE(
+    "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of 6 to 7.5 texels "
+    "equal the console",
+    "[gpu][hlsl][dxc]") {
+  FetchBatch batch;
+  AddCubeOffsetFetches(batch, 12, 15);
+  CheckTranslatedBatch(batch);
+}
+
+REX_TEST_CASE(
+    "T-CUBEOFFSETZ the cube fetches of a translated shader with a z offset equal the console",
+    "[gpu][hlsl][dxc]") {
+  FetchBatch batch;
+  AddCubeZOffsetFetches(batch);
+  CheckTranslatedBatch(batch);
+}
+
+REX_TEST_CASE(
+    "T-CUBEREGGRAD the cube fetches and getCompTexLOD of a translated shader with register "
+    "gradients equal the console",
+    "[gpu][hlsl][dxc]") {
+  FetchBatch batch;
+  AddCubeGradientFetches(batch);
   CheckTranslatedBatch(batch);
 }
 

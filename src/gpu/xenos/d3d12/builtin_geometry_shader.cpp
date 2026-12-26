@@ -31,16 +31,11 @@ namespace rex::gpu::d3d12 {
 
 void BuildGeometryShader(GeometryShaderKey key, std::vector<u32>& shader_out) {
   shader_out.clear();
-  u32 point_clip_distance_count = key.user_clip_plane_cull ? 0 : key.user_clip_plane_count;
-  u32 point_user_cull_distance_count =
-      key.type == PipelineGeometryShader::kPointList && key.user_clip_plane_cull
-          ? key.user_clip_plane_count
-          : 0;
-  bool point_recalculate_clip_distances = key.type == PipelineGeometryShader::kPointList &&
-                                          point_clip_distance_count && key.point_ps_ucp_mode >= 2;
-  bool point_recalculate_cull_distances = key.type == PipelineGeometryShader::kPointList &&
-                                          point_user_cull_distance_count &&
-                                          key.point_ps_ucp_mode >= 3;
+  const GeometryShaderDistanceCounts distance_counts = GetGeometryShaderDistanceCounts(
+      key.type == PipelineGeometryShader::kPointList, key.user_clip_plane_count,
+      key.user_clip_plane_cull != 0, key.has_vertex_kill_and != 0, key.point_ps_ucp_mode, false);
+  const bool point_recalculate_clip_distances = distance_counts.point_recalculate_clip_distances;
+  const bool point_recalculate_cull_distances = distance_counts.point_recalculate_cull_distances;
 
   shader_out.resize(sizeof(dxbc::ContainerHeader) / sizeof(u32) + dxbc::kBlobCount);
   u32 blob_offset_position_dwords = sizeof(dxbc::ContainerHeader) / sizeof(u32);
@@ -210,9 +205,8 @@ void BuildGeometryShader(GeometryShaderKey key, std::vector<u32>& shader_out) {
                              shader_out[blob_offset_position_dwords++];
   }
 
-  u32 input_clip_distance_count = key.user_clip_plane_cull ? 0 : key.user_clip_plane_count;
-  u32 input_cull_distance_count =
-      (key.user_clip_plane_cull ? key.user_clip_plane_count : 0) + key.has_vertex_kill_and;
+  u32 input_clip_distance_count = distance_counts.input_clip_distance_count;
+  u32 input_cull_distance_count = distance_counts.input_cull_distance_count;
   u32 input_clip_and_cull_distance_count = input_clip_distance_count + input_cull_distance_count;
 
   u32 isgn_parameter_count =
@@ -561,7 +555,8 @@ void BuildGeometryShader(GeometryShaderKey key, std::vector<u32>& shader_out) {
 
   // Cull if a cull distance is < 0 for all vertices, ps_ucp_mode 3 points cull per vertex later.
   if (input_cull_distance_count) {
-    u32 cull_distance_start = point_recalculate_cull_distances ? point_user_cull_distance_count : 0;
+    u32 cull_distance_start =
+        point_recalculate_cull_distances ? distance_counts.user_cull_distance_count : 0;
     for (u32 i = cull_distance_start; i < input_cull_distance_count; ++i) {
       u32 cull_distance_register =
           input_register_clip_and_cull_distances + ((input_clip_distance_count + i) >> 2);
@@ -649,7 +644,7 @@ void BuildGeometryShader(GeometryShaderKey key, std::vector<u32>& shader_out) {
         dxbc::Src ndc_offset_z(dxbc::Src::CB(
             0, std::to_underlying(DXBCShaderTranslator::CbufferRegister::kSystemConstants),
             offsetof(DXBCShaderTranslator::SystemConstants, ndc_offset) >> 4, dxbc::Src::kZZZZ));
-        for (u32 j = 0; j < point_user_cull_distance_count; ++j) {
+        for (u32 j = 0; j < distance_counts.user_cull_distance_count; ++j) {
           for (u32 i = 0; i < 4; ++i) {
             a.OpAdd(dxbc::Dest::R(2, 0b0001),
                     dxbc::Src::V2D(0, input_register_position, dxbc::Src::kXXXX),

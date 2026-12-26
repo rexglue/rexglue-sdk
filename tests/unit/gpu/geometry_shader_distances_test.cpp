@@ -1,6 +1,6 @@
 /**
  * @file        tests/unit/gpu/geometry_shader_distances_test.cpp
- * @brief       Clip and cull distances of Vulkan vertex and built-in geometry shaders.
+ * @brief       Keys and clip and cull distances of the built-in geometry shaders.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
  *              All rights reserved.
@@ -18,19 +18,24 @@
 
 #include <rex/xenos/ucode.h>
 
+#include "gpu/xenos/pipeline/geometry_shader.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
-#include "gpu/xenos/vulkan/geometry_shader_distances.h"
+#include "gpu/xenos/vulkan/builtin_geometry_shader.h"
 #include "shader_translate_fixture.h"
 #include "ucode_corpus.h"
 
 using rex::f32;
 using rex::u32;
+using rex::gpu::GeometryShaderKey;
+using rex::gpu::GetCommonGeometryShaderKey;
+using rex::gpu::GetGeometryShaderDistanceCounts;
+using rex::gpu::GetGeometryShaderType;
+using rex::gpu::GetVertexDistanceModes;
+using rex::gpu::PipelineGeometryShader;
 using rex::gpu::Shader;
 using rex::gpu::SPIRVBuilder;
 using rex::gpu::SPIRVShaderTranslator;
 using rex::gpu::vulkan::BuildPrimitiveCullCondition;
-using rex::gpu::vulkan::GetGeometryShaderDistanceCounts;
-using rex::gpu::vulkan::GetVertexDistanceModes;
 
 namespace {
 
@@ -446,4 +451,63 @@ REX_TEST_CASE("Vulkan vertex shaders write cull distances as clip distances with
   CHECK(Contains(capabilities, spv::Capability::CullDistance));
   CHECK(Contains(built_ins, spv::BuiltIn::CullDistance));
   CHECK_FALSE(HasFloatConstant(words, SPIRVShaderTranslator::kCullAsClipDistanceInside));
+}
+
+REX_TEST_CASE("Point, rectangle and quad lists take their geometry shader", "[gpu]") {
+  using rex::xenos::PrimitiveType;
+  for (u32 i = 0; i < 64; ++i) {
+    const auto type = static_cast<PrimitiveType>(i);
+    CAPTURE(i);
+    PipelineGeometryShader expected = PipelineGeometryShader::kNone;
+    if (type == PrimitiveType::kPointList) {
+      expected = PipelineGeometryShader::kPointList;
+    } else if (type == PrimitiveType::kRectangleList) {
+      expected = PipelineGeometryShader::kRectangleList;
+    } else if (type == PrimitiveType::kQuadList) {
+      expected = PipelineGeometryShader::kQuadList;
+    }
+    CHECK(GetGeometryShaderType(type) == expected);
+  }
+}
+
+REX_TEST_CASE("A geometry shader key takes the common fields of a SPIR-V modification", "[gpu]") {
+  SPIRVShaderTranslator::Modification vertex(0);
+  vertex.vertex.interpolator_mask = 0b1011;
+  vertex.vertex.user_clip_plane_count = 3;
+  vertex.vertex.user_clip_plane_cull = 1;
+  vertex.vertex.vertex_kill_and = 1;
+  vertex.vertex.point_ps_ucp_mode = 2;
+  vertex.vertex.cull_distances_as_clip = 1;
+  SPIRVShaderTranslator::Modification pixel(0);
+  pixel.pixel.param_gen_point = 1;
+  const GeometryShaderKey key =
+      GetCommonGeometryShaderKey(PipelineGeometryShader::kPointList, true, true, vertex, pixel);
+  GeometryShaderKey expected;
+  expected.type = PipelineGeometryShader::kPointList;
+  expected.interpolator_count = 3;
+  expected.user_clip_plane_count = 3;
+  expected.user_clip_plane_cull = 1;
+  expected.has_vertex_kill_and = 1;
+  expected.has_point_size = 1;
+  expected.has_point_coordinates = 1;
+  expected.point_ps_ucp_mode = 2;
+  expected.provoking_vertex_last = 1;
+  CHECK(key.key == expected.key);
+}
+
+REX_TEST_CASE("With clip and cull distances every user plane and vertex kill is applied", "[gpu]") {
+  for (u32 planes : {0u, 0b101u, 0b111111u}) {
+    for (u32 flags = 0; flags < 8; ++flags) {
+      const bool cull_only = (flags & 1) != 0;
+      const bool kill_written = (flags & 2) != 0;
+      const bool kill_or = (flags & 4) != 0;
+      CAPTURE(planes, flags);
+      const auto modes =
+          GetVertexDistanceModes(planes, cull_only, kill_written, kill_or, true, true);
+      CHECK(modes.user_clip_planes == planes);
+      CHECK(modes.user_clip_plane_cull == (planes != 0 && cull_only));
+      CHECK(modes.vertex_kill_and == (kill_written && !kill_or));
+      CHECK_FALSE(modes.cull_distances_as_clip);
+    }
+  }
 }

@@ -619,6 +619,8 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
       if (used_result_components & 0b0010) {
         operand_neg[0] =
             builder_->CreateNoContractionUnaryOp(spv::Op::OpFNegate, type_float, operand[0]);
+      }
+      if (used_result_components & 0b0011) {
         operand_neg[2] =
             builder_->CreateNoContractionUnaryOp(spv::Op::OpFNegate, type_float, operand[2]);
       }
@@ -666,6 +668,8 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
             if (used_result_components & 0b0001) {
               ma_y_result[0] = builder_->createTriOp(spv::Op::OpSelect, type_float, y_is_neg,
                                                      operand_neg[2], operand[2]);
+            }
+            if (used_result_components & 0b1000) {
               ma_y_result[3] = builder_->createTriOp(spv::Op::OpSelect, type_float, y_is_neg,
                                                      builder_->makeFloatConstant(3.0f),
                                                      builder_->makeFloatConstant(2.0f));

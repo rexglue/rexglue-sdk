@@ -32,8 +32,8 @@ namespace {
 
 using HostType = rex::gpu::Shader::HostVertexShaderType;
 using rex::gpu::SPIRVShaderTranslator;
+using rex::gpu::draw_state::GetTessellationInputControlPointCount;
 using rex::gpu::vulkan::GetTessellationControlShaderGLSL;
-using rex::gpu::vulkan::GetTessellationInputControlPointCount;
 using rex::gpu::vulkan::GetTessellationOutputControlPointCount;
 using rex::xenos::TessellationMode;
 

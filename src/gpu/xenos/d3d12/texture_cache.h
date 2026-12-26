@@ -49,32 +49,6 @@ class D3D12TextureCache final : public TextureCache {
 
   using TextureSRVKey = ActiveTextureBindingKey;
 
-  union SamplerParameters {
-    u64 value;
-    struct {
-      xenos::ClampMode clamp_x : 3;
-      xenos::ClampMode clamp_y : 3;
-      xenos::ClampMode clamp_z : 3;
-      xenos::BorderColor border_color : 2;
-      /** All three are true for anisotropic filtering. */
-      u32 mag_linear : 1;
-      u32 min_linear : 1;
-      u32 mip_linear : 1;
-      xenos::AnisoFilter aniso_filter : 3;
-      /** mip_base_map limits fetching to mip_min_level, the maximum level is in the texture. */
-      u32 mip_min_level : 4;
-      u32 mip_base_map : 1;
-      /** Border W is 1, only set with a border clamp mode. */
-      u32 force_bc_w_to_max : 1;
-      /** GetTextureBorderValues, only set with a border clamp mode. */
-      u32 border_values;
-    };
-
-    SamplerParameters() : value(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(value)); }
-    bool operator==(const SamplerParameters& parameters) const { return value == parameters.value; }
-    bool operator!=(const SamplerParameters& parameters) const { return value != parameters.value; }
-  };
-
   static std::unique_ptr<D3D12TextureCache> Create(
       const xenos::RegisterFile& register_file, const XenosSettings& settings,
       D3D12SharedMemory& shared_memory, u32 draw_resolution_scale_x, u32 draw_resolution_scale_y,
@@ -103,8 +77,11 @@ class D3D12TextureCache final : public TextureCache {
    * @param used_texture_mask Mask of the used texture fetch constants.
    * @param forced_filtering_texture_mask Mask of the fetch constants that a texture fetch of a
    *     used shader filters even where the constant has point filters.
+   * @param base_map_fetch_texture_mask Mask of the fetch constants that a texture fetch of a used
+   *     shader reads with the base map mip filter.
    */
-  void RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask = 0) override;
+  void RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask = 0,
+                       u32 base_map_fetch_texture_mask = 0) override;
 
   /**
    * Reports whether stored texture SRV keys match the current bindings and host shader binding
@@ -435,8 +412,6 @@ class D3D12TextureCache final : public TextureCache {
     REX_ASSERT(scaled_resolve_buffer != nullptr);
     return *scaled_resolve_buffer;
   }
-
-  xenos::ClampMode NormalizeClampMode(xenos::ClampMode clamp_mode) const;
 
   static constexpr const HostFormat (&kHostFormats)[64] = texture_host_formats::kHostFormats;
 

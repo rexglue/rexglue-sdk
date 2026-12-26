@@ -40,11 +40,13 @@ namespace rex::xenos {
  * @param mip_page_out Receives the mip page, 0 when no mips are present.
  * @param mip_min_level_out Receives the first present level.
  * @param mip_max_level_out Receives the last present level.
+ * @param base_map_fetched True when a fetch of a used shader has the base map mip filter. The base
+ *     level is then present below the first level, as with that filter in the constant.
  */
 void GetSubresourcesFromFetchConstant(const xenos::TextureFetch& fetch, u32* width_minus_1_out,
                                       u32* height_minus_1_out, u32* depth_or_array_size_minus_1_out,
                                       u32* base_page_out, u32* mip_page_out, u32* mip_min_level_out,
-                                      u32* mip_max_level_out);
+                                      u32* mip_max_level_out, bool base_map_fetched = false);
 
 /** Returns the first mip level stored in the packed mip tail. */
 inline u32 GetPackedMipLevel(u32 width, u32 height) {

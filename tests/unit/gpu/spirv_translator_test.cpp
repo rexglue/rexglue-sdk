@@ -1528,6 +1528,17 @@ bool HasFloatConstant(const std::vector<u32>& words, float value) {
   return false;
 }
 
+/** Returns true when a module has a 32-bit constant with the bits, of any type. */
+bool HasConstantBits(const std::vector<u32>& words, u32 bits) {
+  constexpr u32 kOpConstant = 43;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    if ((words[i] & 0xFFFF) == kOpConstant && (words[i] >> 16) == 4 && words[i + 3] == bits) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Counts the GLSL.std.450 instructions of a kind. */
 u32 CountGLSLInstructions(const std::vector<u32>& words, GLSLstd450 instruction) {
   constexpr u32 kOpExtInstImport = 11;
@@ -1611,7 +1622,7 @@ REX_TEST_CASE("A baked RT0 format packs and unpacks with the code of that format
     CHECK(HasFloatConstant(words, 1023.0f / 8.0f) == is_gamma);
     CHECK(HasFloatConstant(words, 1023.0f) == (code == FormatCode::k10 || is_gamma));
     CHECK(HasFloatConstant(words, 3.0f) == is_10);
-    CHECK(HasFloatConstant(words, 31.875f) == (code == FormatCode::k10Float));
+    CHECK(HasConstantBits(words, std::bit_cast<u32>(31.875f)) == (code == FormatCode::k10Float));
     CHECK(HasFloatConstant(words, 32767.0f / 32.0f) == (code == FormatCode::k16));
     CHECK((CountGLSLInstructions(words, GLSLstd450PackHalf2x16) != 0) ==
           (code == FormatCode::k16Float));
@@ -2183,7 +2194,8 @@ REX_TEST_CASE("An unnormalized 2D fetch reads the mip levels its fetch constant 
   ucode[3] |= u32{1} << 25;
   const std::multiset<u32> unnormalized =
       UnsignedFourBitFieldOffsets(rex::test::TranslateSPIRV(ucode));
-  CHECK(unnormalized.count(2) == 1);
+  // One read selects the locked level and one the level of a base map.
+  CHECK(unnormalized.count(2) == 2);
   // The unsigned-biased bit count of component 1 is a 4 bit field at 6 in both.
   CHECK(unnormalized.count(6) == normalized.count(6) + 1);
 }
@@ -3307,4 +3319,31 @@ REX_TEST_CASE("The SPIR-V translator reports the fetch constants that a fetch fi
   CHECK(prepared.GetShader().GetUsedTextureMaskAfterTranslation() == 0xFF);
   CHECK(prepared.GetShader().GetForcedFilteringTextureMaskAfterTranslation() ==
         rex::test::kForcedFilteringFetchMask);
+}
+
+REX_TEST_CASE("The interlock path keeps a 16_16 destination below -1", "[gpu]") {
+  using rex::xenos::ColorRenderTargetFormat;
+  for (ColorRenderTargetFormat format :
+       {ColorRenderTargetFormat::k_16_16, ColorRenderTargetFormat::k_16_16_16_16}) {
+    INFO("format " << std::to_underlying(format));
+    const std::vector<u32> words = TranslateInterlockColor0Format(format);
+    const SPIRVValueGraph graph(words);
+    std::set<u32> extracts = graph.BitFieldExtracts(spv::Op::OpBitFieldSExtract, 0, 16);
+    extracts.merge(graph.BitFieldExtracts(spv::Op::OpBitFieldSExtract, 16, 16));
+    const std::set<u32> conversions = graph.Results(
+        spv::Op::OpConvertSToF, [&](const u32* op) { return extracts.contains(op[3]); });
+    const std::set<u32> scaled =
+        graph.Results(spv::Op::OpFMul, [&](const u32* op) { return conversions.contains(op[3]); });
+    std::vector<u32> limits;
+    graph.Results(spv::Op::OpExtInst, [&](const u32* op) {
+      if (op[4] == static_cast<u32>(GLSLstd450FMax) && scaled.contains(op[6])) {
+        limits.push_back(op[5]);
+      }
+      return false;
+    });
+    CHECK(limits.size() == (format == ColorRenderTargetFormat::k_16_16 ? 2u : 4u));
+    for (u32 limit : limits) {
+      CHECK(graph.ConstantBits(limit) == std::bit_cast<u32>(-32.0f));
+    }
+  }
 }

@@ -29,9 +29,6 @@ class VulkanSettings : public SettingOwner {
   REX_SETTING(bool, readback_resolve, false, "Read render to texture results on the CPU");
   REX_SETTING(bool, readback_memexport, false,
               "Read data written by memory export in shaders on the CPU");
-  REX_SETTING(bool, async_skip_incomplete_frames, true,
-              "Skip presenting frames that skipped draws whose pipelines were still being "
-              "created");
   REX_SETTING(bool, submit_on_primary_buffer_end, true,
               "Submit command buffer when PM4 primary buffer ends");
   REX_SETTING(bool, dynamic_rendering, true,
@@ -47,10 +44,6 @@ class VulkanSettings : public SettingOwner {
   REX_SETTING(bool, force_expand_rectangle_lists_in_vs, false,
               "Force rectangle list expansion in the vertex shader, even when geometry shaders "
               "are available",
-              kInitOnly);
-  REX_SETTING(bool, force_convert_quad_lists_to_triangle_lists, false,
-              "Force quad list conversion to triangle lists in primitive processing, even when "
-              "geometry shaders are available",
               kInitOnly);
   REX_SETTING(std::string, render_target_path, "",
               "Render target implementation path. When empty, the driver uses host framebuffers",

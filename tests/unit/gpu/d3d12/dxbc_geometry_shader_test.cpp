@@ -19,15 +19,16 @@
 
 #include "gpu/d3d12_warp_draw.h"
 #include "gpu/xenos/d3d12/builtin_geometry_shader.h"
+#include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 
 namespace {
 
 using rex::f32;
 using rex::u32;
 using rex::u8;
+using rex::gpu::GeometryShaderKey;
+using rex::gpu::PipelineGeometryShader;
 using rex::gpu::d3d12::BuildGeometryShader;
-using rex::gpu::d3d12::GeometryShaderKey;
-using rex::gpu::d3d12::PipelineGeometryShader;
 using rex::test::Float4;
 using rex::test::WARPDevice;
 using rex::test::WARPPatchDraw;
@@ -125,4 +126,24 @@ REX_TEST_CASE("Rectangle geometry shaders take flat interpolators from the provo
       CHECK(triangle.flat == std::array<f32, 3>{flat, flat, flat});
     }
   }
+}
+
+REX_TEST_CASE("A geometry shader key takes the common fields of a DXBC modification", "[gpu]") {
+  rex::gpu::DXBCShaderTranslator::Modification vertex(0);
+  vertex.vertex.interpolator_mask = 0b101;
+  vertex.vertex.user_clip_plane_count = 2;
+  vertex.vertex.vertex_kill_and = 1;
+  vertex.vertex.point_ps_ucp_mode = 3;
+  rex::gpu::DXBCShaderTranslator::Modification pixel(0);
+  pixel.pixel.param_gen_point = 1;
+  const GeometryShaderKey key = rex::gpu::GetCommonGeometryShaderKey(
+      PipelineGeometryShader::kRectangleList, false, false, vertex, pixel);
+  GeometryShaderKey expected;
+  expected.type = PipelineGeometryShader::kRectangleList;
+  expected.interpolator_count = 2;
+  expected.user_clip_plane_count = 2;
+  expected.has_vertex_kill_and = 1;
+  expected.has_point_coordinates = 1;
+  expected.point_ps_ucp_mode = 3;
+  CHECK(key.key == expected.key);
 }

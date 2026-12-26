@@ -38,35 +38,6 @@ class VulkanTextureCache final : public TextureCache {
                               VulkanCommandProcessor& command_processor,
                               VkPipelineStageFlags guest_shader_pipeline_stages);
 
-  union SamplerParameters {
-    u64 value;
-    struct {
-      xenos::ClampMode clamp_x : 3;
-      xenos::ClampMode clamp_y : 3;
-      xenos::ClampMode clamp_z : 3;
-      xenos::BorderColor border_color : 2;
-      u32 mag_linear : 1;
-      u32 min_linear : 1;
-      u32 mip_linear : 1;
-      xenos::AnisoFilter aniso_filter : 3;
-      u32 mip_min_level : 4;
-      u32 mip_base_map : 1; /**< True when fetching is limited to mip_min_level. */
-      /** Border W is 1, only set with a border clamp mode. */
-      u32 force_bc_w_to_max : 1;
-      /** GetTextureBorderValues, only set with a border clamp mode. */
-      u32 border_values;
-    };
-
-    SamplerParameters() : value(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(value)); }
-    struct Hasher {
-      size_t operator()(const SamplerParameters& parameters) const {
-        return std::hash<u64>{}(parameters.value);
-      }
-    };
-    bool operator==(const SamplerParameters& parameters) const { return value == parameters.value; }
-    bool operator!=(const SamplerParameters& parameters) const { return value != parameters.value; }
-  };
-
   static std::unique_ptr<VulkanTextureCache> Create(
       const xenos::RegisterFile& register_file, const XenosSettings& settings,
       VulkanSharedMemory& shared_memory, u32 draw_resolution_scale_x, u32 draw_resolution_scale_y,
@@ -94,8 +65,11 @@ class VulkanTextureCache final : public TextureCache {
    * @param used_texture_mask Mask of used fetch constants.
    * @param forced_filtering_texture_mask Mask of the fetch constants that a texture fetch of a
    *     used shader filters even where the constant has point filters.
+   * @param base_map_fetch_texture_mask Mask of the fetch constants that a texture fetch of a used
+   *     shader reads with the base map mip filter.
    */
-  void RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask = 0) override;
+  void RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask = 0,
+                       u32 base_map_fetch_texture_mask = 0) override;
 
   VkImageView GetActiveBindingOrNullImageView(u32 fetch_constant_index,
                                               xenos::FetchOpDimension dimension, bool is_signed);
@@ -278,8 +252,7 @@ class VulkanTextureCache final : public TextureCache {
 
     std::unordered_map<ViewKey, VkImageView, ViewKey::Hasher> views_;
     std::unique_ptr<VulkanTexture> texture_3d_as_2d_;
-    VkImageView image_view_3d_as_2d_unsigned_ = VK_NULL_HANDLE;
-    VkImageView image_view_3d_as_2d_signed_ = VK_NULL_HANDLE;
+    std::unordered_map<ViewKey, VkImageView, ViewKey::Hasher> views_3d_as_2d_;
   };
 
   struct VulkanTextureBinding {
@@ -336,8 +309,6 @@ class VulkanTextureCache final : public TextureCache {
   bool AllocateScaledResolveBuffer(u64 start_scaled, u64 length_scaled);
   void GetScaledResolveUsageMasks(VkPipelineStageFlags& stage_mask_out,
                                   VkAccessFlags& access_mask_out, bool write) const;
-
-  xenos::ClampMode NormalizeClampMode(xenos::ClampMode clamp_mode) const;
 
   VulkanCommandProcessor& command_processor_;
   VkPipelineStageFlags guest_shader_pipeline_stages_;

@@ -80,38 +80,27 @@ spv::Id SPIRVShaderTranslator::PreClampedFloat32To7e3(SPIRVBuilder& builder, spv
 
   return builder.createTriOp(
       spv::Op::OpBitFieldUExtract, type_uint,
-      builder.createBinOp(
-          spv::Op::OpIAdd, type_uint,
-          builder.createBinOp(spv::Op::OpIAdd, type_uint, biased_f32,
-                              builder.makeUintConstant(0x7FFF)),
-          builder.createTriOp(spv::Op::OpBitFieldUExtract, type_uint, biased_f32,
-                              builder.makeUintConstant(16), builder.makeUintConstant(1))),
+      builder.createBinOp(spv::Op::OpIAdd, type_uint, biased_f32, builder.makeUintConstant(0x8000)),
       builder.makeUintConstant(16), builder.makeUintConstant(10));
 }
 
 spv::Id SPIRVShaderTranslator::UnclampedFloat32To7e3(SPIRVBuilder& builder, spv::Id f32_scalar,
                                                      spv::Id ext_inst_glsl_std_450) {
-  spv::Id type_float = builder.makeFloatType(32);
+  spv::Id type_uint = builder.makeUintType(32);
 
   {
     spv::Id source_type = builder.getTypeId(f32_scalar);
     REX_ASSERT(builder.isScalarType(source_type));
-    if (!builder.isFloatType(source_type)) {
-      f32_scalar = builder.createUnaryOp(spv::Op::OpBitcast, type_float, f32_scalar);
+    if (!builder.isUintType(source_type)) {
+      f32_scalar = builder.createUnaryOp(spv::Op::OpBitcast, type_uint, f32_scalar);
     }
   }
 
-  {
-    spv::Instruction* clamp_instruction =
-        new spv::Instruction(builder.getUniqueId(), type_float, spv::Op::OpExtInst);
-    clamp_instruction->addIdOperand(ext_inst_glsl_std_450);
-    clamp_instruction->addImmediateOperand(GLSLstd450NClamp);
-    clamp_instruction->addIdOperand(f32_scalar);
-    clamp_instruction->addIdOperand(builder.makeFloatConstant(0.0f));
-    clamp_instruction->addIdOperand(builder.makeFloatConstant(31.875f));
-    builder.getBuildPoint()->addInstruction(std::unique_ptr<spv::Instruction>(clamp_instruction));
-    f32_scalar = clamp_instruction->getResultId();
-  }
+  // Integers give 0 for a set sign and 31.875 for a positive NaN.
+  f32_scalar = builder.CreateBinBuiltinCall(type_uint, ext_inst_glsl_std_450, GLSLstd450SMax,
+                                            f32_scalar, builder.makeUintConstant(0));
+  f32_scalar = builder.CreateBinBuiltinCall(type_uint, ext_inst_glsl_std_450, GLSLstd450UMin,
+                                            f32_scalar, builder.makeUintConstant(0x41FF0000));
 
   return PreClampedFloat32To7e3(builder, f32_scalar, ext_inst_glsl_std_450);
 }
@@ -254,7 +243,8 @@ spv::Id SPIRVShaderTranslator::PreClampedDepthTo20e4(SPIRVBuilder& builder, spv:
 
   spv::Id biased_f32 = builder.createTriOp(
       spv::Op::OpSelect, type_uint,
-      builder.createBinOp(spv::Op::OpULessThan, builder.makeBoolType(), f32_scalar,
+      // Signed, so -0 takes the denormal branch and gives 0.
+      builder.createBinOp(spv::Op::OpSLessThan, builder.makeBoolType(), f32_scalar,
                           builder.makeUintConstant(0x38800000 - (remap_bias << 23))),
       denormal_biased_f32, normal_biased_f32);
 
@@ -1312,7 +1302,8 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
             const_uint_0_);
         SPIRVBuilder::IfBuilder if_gamma(is_gamma, spv::SelectionControlMask::DontFlatten,
                                          *builder_);
-        spv::Id color_rgb_gamma = LinearToPWLGamma(color_rgb, false);
+        spv::Id color_rgb_gamma =
+            LinearToPWLGamma(*builder_, color_rgb, false, ext_inst_glsl_std_450_, true);
         if_gamma.MakeEndIf();
         color_rgb = if_gamma.CreateMergePhi(color_rgb_gamma, color_rgb);
         {
@@ -2392,7 +2383,7 @@ std::array<spv::Id, 2> SPIRVShaderTranslator::FSIClampAndPackColor(
     uint_vector_temp_.push_back(2);
     spv::Id color_rgb = builder_->createRvalueSwizzle(spv::NoPrecision, type_float3, color_float4,
                                                       uint_vector_temp_);
-    spv::Id rgb_gamma = LinearToPWLGamma(color_rgb, false);
+    spv::Id rgb_gamma = LinearToPWLGamma(*builder_, color_rgb, false, ext_inst_glsl_std_450_, true);
     spv::Id alpha_clamped = builder_->CreateTriBuiltinCall(
         type_float, ext_inst_glsl_std_450_, GLSLstd450NClamp,
         builder_->createCompositeExtract(color_float4, type_float, 3), const_float_0,
@@ -2784,7 +2775,7 @@ std::array<spv::Id, 4> SPIRVShaderTranslator::FSIUnpackColor(
     std::array<spv::Id, 4> unpacked = {const_float_0, const_float_0, const_float_0, const_float_1};
     spv::Id component_width = builder_->makeUintConstant(16);
     spv::Id component_scale = builder_->makeFloatConstant(32.0f / 32767.0f);
-    spv::Id component_min = builder_->makeFloatConstant(-1.0f);
+    spv::Id component_min = builder_->makeFloatConstant(-32.0f);
     std::array<spv::Id, 2> color_packed_signed;
     for (u32 j = 0; j <= static_cast<u32>(is_64bpp); ++j) {
       color_packed_signed[j] =

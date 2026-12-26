@@ -29,7 +29,8 @@ namespace rex::gpu {
  * - `rexGetTextureSign`, `rexGetTextureClampMode`, `rexGetTextureFormat`, `rexGetTextureSize`,
  *   `rexGetTextureNumberMode`, `rexGetTextureSwizzle`, `rexGetTextureExponentBias`,
  *   `rexGetTextureFilter`, `rexGetTextureVolumeFilter`, `rexGetTextureMipLimit`,
- *   `rexGetTextureLODBias`, `rexGetTextureGradientBias`, `rexGetTextureBorder` and
+ *   `rexGetTextureLODBias`, `rexGetTextureGradientBias`, `rexGetTextureBorder`,
+ *   `rexGetTextureBasePage` and
  *   `rexGetTextureDimension` return one field each. A function with an `index` parameter returns
  *   the field that the index selects.
  *

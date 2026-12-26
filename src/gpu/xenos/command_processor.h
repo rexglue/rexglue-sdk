@@ -411,6 +411,13 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
 
   SwapPostEffect GetActualSwapPostEffect() const { return swap_post_effect_actual_; }
 
+  /** Counts a draw skipped for a pipeline that is being created and marks the open frame. */
+  void MarkFrameIncomplete();
+  /**
+   * Returns true when the swap must not present the open frame, and counts and logs that frame.
+   */
+  bool ShouldSkipIncompleteFrame() const;
+
   ReadbackResolveMode GetReadbackResolveMode(bool legacy_readback_resolve_enabled) const;
   bool IsReadbackMemexportEnabled() const;
 
@@ -458,6 +465,9 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   SwapPostEffect swap_post_effect_actual_ = SwapPostEffect::kNone;
 
   const Setting<bool>* driver_readback_memexport_ = nullptr;
+
+  /** True after a draw of the open frame was skipped for a pending pipeline. */
+  bool frame_incomplete_ = false;
 
  private:
   /** Stores the ring read pointer to the write-back address, when write-back is enabled. */
