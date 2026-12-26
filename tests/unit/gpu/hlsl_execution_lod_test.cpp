@@ -23,7 +23,6 @@
 #include "gpu/blend_records.h"
 #include "gpu/border_size_records.h"
 #include "gpu/console_records.h"
-#include "gpu/cube_records.h"
 #include "gpu/filter_records.h"
 #include "gpu/hlsl_execution.h"
 #include "gpu/lod_records.h"

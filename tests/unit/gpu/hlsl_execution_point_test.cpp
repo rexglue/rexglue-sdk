@@ -25,7 +25,7 @@
 #include <rex/types.h>
 #include <rex/xenos/texture.h>
 
-#include "gpu/border_records.h"
+#include "gpu/border_size_records.h"
 #include "gpu/hlsl_device.h"
 #include "gpu/texel_fetch_records.h"
 #include "xenos/shader/texture_fetch_field.h"

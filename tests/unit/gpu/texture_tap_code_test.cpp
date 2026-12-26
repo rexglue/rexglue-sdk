@@ -26,7 +26,6 @@
 #include <rex/xenos/format.h>
 #include <rex/xenos/texture.h>
 
-#include "border_records.h"
 #include "border_size_records.h"
 #include "console_records.h"
 #include "cpu_code_emitter.h"

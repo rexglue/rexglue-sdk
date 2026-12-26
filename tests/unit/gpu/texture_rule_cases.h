@@ -35,7 +35,6 @@
 #include <rex/xenos/ucode.h>
 
 #include "console_records.h"
-#include "cube_records.h"
 #include "gpu/xenos/pipeline/texture/cache.h"
 #include "gpu/xenos/texture_border_color.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
