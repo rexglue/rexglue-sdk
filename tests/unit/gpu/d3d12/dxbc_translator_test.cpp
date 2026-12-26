@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -474,6 +475,59 @@ REX_TEST_CASE("DXBC fast texture fetches leave the coordinates and fractions to 
         rex::test::CountOpcode(fast, Opcode::kRoundZ) + 1);
   INFO("instructions, exact " << exact.instruction_count << ", fast " << fast.instruction_count);
   CHECK(exact.instruction_count > fast.instruction_count + 16);
+}
+
+namespace {
+
+/**
+ * Counts the instructions of an opcode in the shader body that are outside every branch of the
+ * body. The body is the if or switch that follows the first loop.
+ */
+u32 CountOutsideBranches(const rex::test::DXBCShaderStats& stats, rex::gpu::dxbc::Opcode opcode) {
+  using Opcode = rex::gpu::dxbc::Opcode;
+  const size_t loop = rex::test::FirstIndexOf(stats, {Opcode::kLoop});
+  REQUIRE(loop < stats.sequence.size());
+  rex::i32 depth = 0;
+  u32 count = 0;
+  for (const u32 instruction : std::span(stats.sequence).subspan(loop + 2)) {
+    if (instruction == std::to_underlying(Opcode::kIf) ||
+        instruction == std::to_underlying(Opcode::kSwitch)) {
+      ++depth;
+    } else if (instruction == std::to_underlying(Opcode::kEndIf) ||
+               instruction == std::to_underlying(Opcode::kEndSwitch)) {
+      --depth;
+    } else if (!depth && instruction == std::to_underlying(opcode)) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+}  // namespace
+
+REX_TEST_CASE("DXBC fast 2D fetches without an offset read the size only in the border branch",
+              "[gpu]") {
+  namespace detail = rex::test::ucode_corpus_detail;
+  XenosOwner settings;
+  const auto translate = [&](u32 offsets) {
+    detail::Instruction fetch = detail::TextureFetch2D(1, 0, 0);
+    // The offsets of X and Y in 1/2 texel steps.
+    fetch.words[2] |= (offsets << 16) | (offsets << 21);
+    const std::vector<u32> ucode = detail::AssembleExecs(
+        {fetch,
+         detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 1)});
+    return TranslateTextureFetches(ucode, settings, rex::gpu::MathAccuracy::kFast);
+  };
+  const rex::test::DXBCShaderStats without_offset = translate(0);
+  const rex::test::DXBCShaderStats with_offset = translate(1);
+  using Opcode = rex::gpu::dxbc::Opcode;
+  CHECK(rex::test::CountOpcode(without_offset, Opcode::kUBFE) ==
+        rex::test::CountOpcode(with_offset, Opcode::kUBFE));
+  CHECK(CountOutsideBranches(without_offset, Opcode::kUBFE) + 1 ==
+        CountOutsideBranches(with_offset, Opcode::kUBFE));
+  INFO("instructions, without an offset " << without_offset.instruction_count << ", with one "
+                                          << with_offset.instruction_count);
+  CHECK(without_offset.instruction_count < with_offset.instruction_count);
 }
 
 REX_TEST_CASE("DXBC fast texture fetches keep the cut on constants that getWeights reads",

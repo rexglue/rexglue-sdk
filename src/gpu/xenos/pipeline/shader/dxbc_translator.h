@@ -894,12 +894,19 @@ class DXBCShaderTranslator : public ShaderTranslator {
   void ConvertTextureFixedPoint(u32 tfetch_index, bool point_sampling_possible,
                                 u32 result_components);
   /**
+   * Loads the sizes of the axes of a fetch constant, in texels, to size_temp as integers. is_3d
+   * selects between the 3D and the stacked layout for a 3D or stacked fetch.
+   */
+  void LoadTextureSize(xenos::FetchOpDimension dimension, u32 tfetch_index, u32 axes, u32 size_temp,
+                       const dxbc::Src& is_3d);
+  /**
    * Loads the face coordinates of a cube fetch with HasFaceOffset to XY of face_temp, limited to
-   * the face before the offset. ZW is scratch.
+   * the face before the offset. ZW is scratch. size_axes are the axes whose sizes are in size_temp,
+   * which include those with an offset and, with unnormalized coordinates, both.
    */
   void LoadOffsetFaceCoordinate(const ParsedTextureFetchInstruction& instr, const dxbc::Src& coord,
                                 f32 offset_x, f32 offset_y, u32 scaled_axes, u32 size_temp,
-                                bool coordinate_snap, u32 face_temp);
+                                u32 size_axes, bool coordinate_snap, u32 face_temp);
   /**
    * Writes the coordinates of LoadOffsetFaceCoordinate to XY of coord_temp. An axis that counts
    * texels keeps its coordinate with the offset, limited to the face.
@@ -967,9 +974,10 @@ class DXBCShaderTranslator : public ShaderTranslator {
   /**
    * Clamps and mirrors the coordinates of the axes with halfway clamp modes and
    * kMirrorClampToBorder, whose samplers clamp to the border, and all of a cube map to its face.
+   * The sizes of axes outside size_axes are loaded in the branch that uses them.
    */
   void ClampTextureCoordinatesToBorder(const ParsedTextureFetchInstruction& instr, u32 coord_temp,
-                                       u32 size_and_is_3d_temp);
+                                       u32 size_and_is_3d_temp, u32 size_axes);
   /**
    * Allocates consecutive internal r# registers.
    *

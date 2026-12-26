@@ -694,15 +694,20 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
   f32 offsets[3] = {};
   // getCompTexLOD takes no offsets, and LoadTextureWeights adds those of getWeights.
   if (instr.opcode == FetchOpcode::kTextureFetch) {
-    // Without the truncation the coordinates take the rounding offset. The face of a cube map
-    // takes none.
-    const f32 rounding_offset = coordinate_snap ? 0.0f : kTextureCoordinateRoundingOffset;
-    offsets[0] = instr.attributes.offset_x + rounding_offset;
+    // Without the truncation, a coordinate that is offset, counts texels or selects a layer takes
+    // the rounding offset. The face of a cube map takes none.
+    const auto round_offset = [&](f32 offset, bool selects_layer) {
+      const bool is_rounded =
+          !coordinate_snap &&
+          (offset != 0.0f || instr.attributes.unnormalized_coordinates || selects_layer);
+      return is_rounded ? offset + kTextureCoordinateRoundingOffset : offset;
+    };
+    offsets[0] = round_offset(instr.attributes.offset_x, false);
     if (instr.dimension != xenos::FetchOpDimension::k1D) {
-      offsets[1] = instr.attributes.offset_y + rounding_offset;
+      offsets[1] = round_offset(instr.attributes.offset_y, false);
     }
     if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
-      offsets[2] = instr.attributes.offset_z + rounding_offset;
+      offsets[2] = round_offset(instr.attributes.offset_z, true);
     }
   }
   u32 offsets_not_zero = 0b000;
@@ -766,57 +771,18 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
   }
   u32 size_and_is_3d_temp = size_needed_components ? PushSystemTemp() : UINT32_MAX;
   if (size_needed_components) {
-    switch (instr.dimension) {
-      case xenos::FetchOpDimension::k1D:
-        a_.OpUBFE(dxbc::Dest::R(size_and_is_3d_temp, 0b0001),
-                  dxbc::Src::LU(fetch::kTextureSize1DField.width),
-                  dxbc::Src::LU(fetch::kTextureSize1DField.offset),
-                  RequestTextureFetchConstantWord(tfetch_index, 2));
-        break;
-      case xenos::FetchOpDimension::k2D:
-      case xenos::FetchOpDimension::kCube:
-        a_.OpUBFE(dxbc::Dest::R(size_and_is_3d_temp, size_needed_components),
-                  dxbc::Src::LU(fetch::kTextureSize2DFields[0].width,
-                                fetch::kTextureSize2DFields[1].width, 0, 0),
-                  dxbc::Src::LU(fetch::kTextureSize2DFields[0].offset,
-                                fetch::kTextureSize2DFields[1].offset, 0, 0),
-                  RequestTextureFetchConstantWord(tfetch_index, 2));
-        break;
-      case xenos::FetchOpDimension::k3DOrStacked:
-        a_.OpUBFE(dxbc::Dest::R(size_and_is_3d_temp, 0b1000),
-                  dxbc::Src::LU(fetch::kTextureDimensionField.width),
-                  dxbc::Src::LU(fetch::kTextureDimensionField.offset),
-                  RequestTextureFetchConstantWord(tfetch_index, 5));
-        a_.OpIEq(dxbc::Dest::R(size_and_is_3d_temp, 0b1000),
-                 dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW),
-                 dxbc::Src::LU(std::to_underlying(xenos::DataDimension::k3D)));
-        if (size_needed_components & 0b0111) {
-          a_.OpIf(true, dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW));
-          a_.OpUBFE(dxbc::Dest::R(size_and_is_3d_temp, size_needed_components & 0b0111),
-                    dxbc::Src::LU(fetch::kTextureSize3DFields[0].width,
-                                  fetch::kTextureSize3DFields[1].width,
-                                  fetch::kTextureSize3DFields[2].width, 0),
-                    dxbc::Src::LU(fetch::kTextureSize3DFields[0].offset,
-                                  fetch::kTextureSize3DFields[1].offset,
-                                  fetch::kTextureSize3DFields[2].offset, 0),
-                    RequestTextureFetchConstantWord(tfetch_index, 2));
-          a_.OpElse();
-          a_.OpUBFE(dxbc::Dest::R(size_and_is_3d_temp, size_needed_components & 0b0111),
-                    dxbc::Src::LU(fetch::kTextureSize2DFields[0].width,
-                                  fetch::kTextureSize2DFields[1].width,
-                                  fetch::kTextureSize2DFields[2].width, 0),
-                    dxbc::Src::LU(fetch::kTextureSize2DFields[0].offset,
-                                  fetch::kTextureSize2DFields[1].offset,
-                                  fetch::kTextureSize2DFields[2].offset, 0),
-                    RequestTextureFetchConstantWord(tfetch_index, 2));
-          a_.OpEndIf();
-        }
-        break;
+    if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
+      a_.OpUBFE(dxbc::Dest::R(size_and_is_3d_temp, 0b1000),
+                dxbc::Src::LU(fetch::kTextureDimensionField.width),
+                dxbc::Src::LU(fetch::kTextureDimensionField.offset),
+                RequestTextureFetchConstantWord(tfetch_index, 5));
+      a_.OpIEq(dxbc::Dest::R(size_and_is_3d_temp, 0b1000),
+               dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW),
+               dxbc::Src::LU(std::to_underlying(xenos::DataDimension::k3D)));
     }
     if (size_needed_components & 0b0111) {
-      // Fetch constants store the size minus 1.
-      a_.OpIAdd(dxbc::Dest::R(size_and_is_3d_temp, size_needed_components & 0b0111),
-                dxbc::Src::R(size_and_is_3d_temp), dxbc::Src::LU(1));
+      LoadTextureSize(instr.dimension, tfetch_index, size_needed_components & 0b0111,
+                      size_and_is_3d_temp, dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW));
       // Unnormalized coordinates address the texels of the mip a fetch constant locks the sampler
       // to with an equal minimum and maximum level, so its size is the denominator.
       if (instr.opcode == FetchOpcode::kTextureFetch &&
@@ -1047,8 +1013,8 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
     }
     if (has_face_offset) {
       LoadOffsetFaceCoordinate(instr, coord_operand, offsets[0], offsets[1],
-                               revert_resolution_scale_axes, size_and_is_3d_temp, coordinate_snap,
-                               face_coord_temp);
+                               revert_resolution_scale_axes, size_and_is_3d_temp,
+                               size_needed_components & 0b0011, coordinate_snap, face_coord_temp);
     }
     if (instr.attributes.unnormalized_coordinates) {
       PopSystemTemp();
@@ -1334,7 +1300,8 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
       if (coordinate_snap) {
         SnapTextureCoordinates(instr, coord_and_sampler_temp, size_and_is_3d_temp);
       }
-      ClampTextureCoordinatesToBorder(instr, coord_and_sampler_temp, size_and_is_3d_temp);
+      ClampTextureCoordinatesToBorder(instr, coord_and_sampler_temp, size_and_is_3d_temp,
+                                      size_needed_components & 0b0111);
 
       // Whether the depth filter of a 3D or stacked fetch is linear in X, the LOD choosing it in Y,
       // and for a stacked texture, the weight of the second layer in Z and the layer in W.
@@ -2049,7 +2016,8 @@ u32 DXBCShaderTranslator::GetBindlessTextureSRVIndex(xenos::FetchOpDimension dim
 void DXBCShaderTranslator::LoadOffsetFaceCoordinate(const ParsedTextureFetchInstruction& instr,
                                                     const dxbc::Src& coord, f32 offset_x,
                                                     f32 offset_y, u32 scaled_axes, u32 size_temp,
-                                                    bool coordinate_snap, u32 face_temp) {
+                                                    u32 size_axes, bool coordinate_snap,
+                                                    u32 face_temp) {
   dxbc::Dest face_dest(dxbc::Dest::R(face_temp, 0b0011));
   dxbc::Src face_src(dxbc::Src::R(face_temp));
   if (instr.attributes.unnormalized_coordinates) {
@@ -2066,8 +2034,8 @@ void DXBCShaderTranslator::LoadOffsetFaceCoordinate(const ParsedTextureFetchInst
     a_.OpOr(face_dest, face_src, dxbc::Src::R(face_temp, 0b11101110));
   }
   a_.OpMov(face_dest, face_src, true);
-  // The offset over the size, in ZW.
-  dxbc::Dest offset_dest(dxbc::Dest::R(face_temp, 0b1100));
+  // The offset over the size, in ZW. An axis without a size has no offset.
+  dxbc::Dest offset_dest(dxbc::Dest::R(face_temp, size_axes << 2));
   dxbc::Src size_src(dxbc::Src::R(size_temp, 0b01000000));
   const dxbc::Src offset_src(dxbc::Src::LF(0.0f, 0.0f, offset_x, offset_y));
   if (scaled_axes & 0b011) {
@@ -2087,7 +2055,54 @@ void DXBCShaderTranslator::LoadOffsetFaceCoordinate(const ParsedTextureFetchInst
   } else {
     a_.OpDiv(offset_dest, offset_src, size_src);
   }
+  if (size_axes != 0b0011) {
+    a_.OpMov(dxbc::Dest::R(face_temp, (size_axes ^ 0b0011) << 2), dxbc::Src::LF(0.0f));
+  }
   a_.OpAdd(face_dest, face_src, dxbc::Src::R(face_temp, 0b11101110));
+}
+
+void DXBCShaderTranslator::LoadTextureSize(xenos::FetchOpDimension dimension, u32 tfetch_index,
+                                           u32 axes, u32 size_temp, const dxbc::Src& is_3d) {
+  dxbc::Dest size_dest(dxbc::Dest::R(size_temp, axes));
+  switch (dimension) {
+    case xenos::FetchOpDimension::k1D:
+      a_.OpUBFE(size_dest, dxbc::Src::LU(fetch::kTextureSize1DField.width),
+                dxbc::Src::LU(fetch::kTextureSize1DField.offset),
+                RequestTextureFetchConstantWord(tfetch_index, 2));
+      break;
+    case xenos::FetchOpDimension::k2D:
+    case xenos::FetchOpDimension::kCube:
+      a_.OpUBFE(size_dest,
+                dxbc::Src::LU(fetch::kTextureSize2DFields[0].width,
+                              fetch::kTextureSize2DFields[1].width, 0, 0),
+                dxbc::Src::LU(fetch::kTextureSize2DFields[0].offset,
+                              fetch::kTextureSize2DFields[1].offset, 0, 0),
+                RequestTextureFetchConstantWord(tfetch_index, 2));
+      break;
+    case xenos::FetchOpDimension::k3DOrStacked:
+      a_.OpIf(true, is_3d);
+      a_.OpUBFE(
+          size_dest,
+          dxbc::Src::LU(fetch::kTextureSize3DFields[0].width, fetch::kTextureSize3DFields[1].width,
+                        fetch::kTextureSize3DFields[2].width, 0),
+          dxbc::Src::LU(fetch::kTextureSize3DFields[0].offset,
+                        fetch::kTextureSize3DFields[1].offset,
+                        fetch::kTextureSize3DFields[2].offset, 0),
+          RequestTextureFetchConstantWord(tfetch_index, 2));
+      a_.OpElse();
+      a_.OpUBFE(
+          size_dest,
+          dxbc::Src::LU(fetch::kTextureSize2DFields[0].width, fetch::kTextureSize2DFields[1].width,
+                        fetch::kTextureSize2DFields[2].width, 0),
+          dxbc::Src::LU(fetch::kTextureSize2DFields[0].offset,
+                        fetch::kTextureSize2DFields[1].offset,
+                        fetch::kTextureSize2DFields[2].offset, 0),
+          RequestTextureFetchConstantWord(tfetch_index, 2));
+      a_.OpEndIf();
+      break;
+  }
+  // Fetch constants store the size minus 1.
+  a_.OpIAdd(size_dest, dxbc::Src::R(size_temp), dxbc::Src::LU(1));
 }
 
 void DXBCShaderTranslator::ApplyOffsetFaceCoordinate(const ParsedTextureFetchInstruction& instr,
@@ -2549,7 +2564,8 @@ void DXBCShaderTranslator::SnapTextureCoordinates(const ParsedTextureFetchInstru
 }
 
 void DXBCShaderTranslator::ClampTextureCoordinatesToBorder(
-    const ParsedTextureFetchInstruction& instr, u32 coord_temp, u32 size_and_is_3d_temp) {
+    const ParsedTextureFetchInstruction& instr, u32 coord_temp, u32 size_and_is_3d_temp,
+    u32 size_axes) {
   const bool is_cube = instr.dimension == xenos::FetchOpDimension::kCube;
   const u32 axes =
       is_cube ? 0b0011 : (1 << xenos::GetFetchOpDimensionComponentCount(instr.dimension)) - 1;
@@ -2576,6 +2592,18 @@ void DXBCShaderTranslator::ClampTextureCoordinatesToBorder(
            RequestTextureFetchConstantWord(instr.operands[1].storage_index, 0),
            dxbc::Src::LU(fetch::GetTextureCoordinateClampBits(std::popcount(axes))));
   a_.OpIf(true, dxbc::Src::R(mode_temp, dxbc::Src::kXXXX));
+  dxbc::Src size_src(dxbc::Src::R(size_and_is_3d_temp));
+  const u32 unloaded_axes = axes & ~size_axes;
+  const u32 size_temp = unloaded_axes ? PushSystemTemp() : UINT32_MAX;
+  if (unloaded_axes) {
+    LoadTextureSize(instr.dimension, instr.operands[1].storage_index, unloaded_axes, size_temp,
+                    dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW));
+    a_.OpUToF(dxbc::Dest::R(size_temp, unloaded_axes), dxbc::Src::R(size_temp));
+    if (axes & size_axes) {
+      a_.OpMov(dxbc::Dest::R(size_temp, axes & size_axes), size_src);
+    }
+    size_src = dxbc::Src::R(size_temp);
+  }
   // The clamp modes of the axes in bits 10:12, 13:15 and 16:18 of word 0.
   a_.OpUBFE(mode_dest, dxbc::Src::LU(fetch::kTextureClampModeFields[0].width),
             dxbc::Src::LU(fetch::kTextureClampModeFields[0].offset,
@@ -2591,20 +2619,19 @@ void DXBCShaderTranslator::ClampTextureCoordinatesToBorder(
   // where the filter would take the border.
   a_.OpAnd(condition_dest, mode_src, dxbc::Src::LU(0b101));
   a_.OpIEq(condition_dest, condition_src, dxbc::Src::LU(0b101));
-  a_.OpDiv(texel_dest, dxbc::Src::LF(0.5f), dxbc::Src::R(size_and_is_3d_temp));
+  a_.OpDiv(texel_dest, dxbc::Src::LF(0.5f), size_src);
   a_.OpMax(clamped_dest, coord_src.Abs(), texel_src);
   a_.OpMovC(coord_dest, condition_src, clamped_src, coord_src);
   // kClampToHalfway and kMirrorClampToHalfway. Point sampling takes the last texel.
   a_.OpAnd(condition_dest, mode_src, dxbc::Src::LU(0b110));
   a_.OpIEq(condition_dest, condition_src, dxbc::Src::LU(0b100));
-  a_.OpDiv(texel_dest, dxbc::Src::LF(kTextureCoordinateRoundingOffset),
-           dxbc::Src::R(size_and_is_3d_temp));
+  a_.OpDiv(texel_dest, dxbc::Src::LF(kTextureCoordinateRoundingOffset), size_src);
   a_.OpAdd(texel_dest, dxbc::Src::LF(1.0f), -texel_src);
   a_.OpMin(clamped_dest, coord_src, texel_src);
   a_.OpMax(clamped_dest, clamped_src, dxbc::Src::LF(0.0f));
   a_.OpMovC(coord_dest, condition_src, clamped_src, coord_src);
   a_.OpEndIf();
-  PopSystemTemp(4);
+  PopSystemTemp(unloaded_axes ? 5 : 4);
 }
 
 }  // namespace rex::gpu

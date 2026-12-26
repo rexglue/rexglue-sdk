@@ -1087,6 +1087,40 @@ REX_TEST_CASE("DXBC cube map fetches don't blend across the edges of their faces
   }
 }
 
+REX_TEST_CASE("DXBC cube map fetches with an offset on one axis read the offset texel", "[gpu]") {
+  REQUIRE_WARP(device);
+  constexpr u32 kSize = 8;
+  WARPTexture texture;
+  texture.width = kSize;
+  texture.height = kSize;
+  texture.depth_or_array_size = 6;
+  texture.slice_texel = [](u32, u32 x, u32 y, u32 z) {
+    return Float4{static_cast<f32>(x), static_cast<f32>(y), static_cast<f32>(z), 1.0f};
+  };
+  WARPDraw draw;
+  draw.fetch = MakeFetch(kSize, kSize);
+  draw.fetch.dimension = DataDimension::kCube;
+  draw.constants[0] = {1.0f + 2.5f / kSize, 1.0f + 4.5f / kSize, 3.0f, 0.0f};
+  for (const rex::gpu::MathAccuracy texture_fetch :
+       {rex::gpu::MathAccuracy::kExact, rex::gpu::MathAccuracy::kFast}) {
+    for (u32 axis = 0; axis < 2; ++axis) {
+      FetchOptions fetch;
+      fetch.dimension = FetchOpDimension::kCube;
+      fetch.use_computed_lod = false;
+      // 1 texel.
+      fetch.axis_offsets[axis] = 2;
+      Options options;
+      options.texture_fetch = texture_fetch;
+      const auto results = Draw(
+          device,
+          corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
+          {draw}, 1, 1, &texture, options);
+      CAPTURE(axis, texture_fetch == rex::gpu::MathAccuracy::kFast);
+      CHECK(results[0][0] == Float4{axis == 0 ? 3.0f : 2.0f, axis == 1 ? 5.0f : 4.0f, 3.0f, 1.0f});
+    }
+  }
+}
+
 REX_TEST_CASE("DXBC cube map fetches ignore the z offset as the console does (T-CUBEOFFSETZ)",
               "[gpu]") {
   REQUIRE_WARP(device);
@@ -1144,66 +1178,75 @@ REX_TEST_CASE("DXBC fetches take the edge, the border or the other side as the c
   REQUIRE_WARP(device);
   constexpr i32 kSize = 8;
   // The modes with a border of the console are clamped and mirrored by the shader.
-  for (bool is_cube : {false, true}) {
-    for (u32 mode = 0; mode < 8; ++mode) {
-      const auto clamp_mode = static_cast<ClampMode>(mode);
-      WARPTexture texture;
-      texture.width = kSize;
-      texture.height = kSize;
-      texture.depth_or_array_size = is_cube ? 6 : 1;
-      texture.linear = true;
-      texture.address_u = texture.address_v = kClampAddressModes[mode];
-      texture.slice_texel = [](u32, u32 x, u32 y, u32 z) {
-        return Float4{static_cast<f32>(1 + x), static_cast<f32>(1 + y), static_cast<f32>(z), 1.0f};
-      };
-      texture.texel = [](u32, u32 x, u32 y) {
-        return Float4{static_cast<f32>(1 + x), static_cast<f32>(1 + y), 2.0f, 1.0f};
-      };
-      std::vector<WARPDraw> draws;
-      std::vector<f32> expected;
-      for (i32 i = -8; i <= 24; ++i) {
-        const f32 coordinate = static_cast<f32>(i) / 16.0f;
-        WARPDraw draw;
-        draw.fetch = MakeFetch(kSize, kSize);
-        draw.fetch.clamp_x = draw.fetch.clamp_y = clamp_mode;
+  for (const rex::gpu::MathAccuracy texture_fetch :
+       {rex::gpu::MathAccuracy::kExact, rex::gpu::MathAccuracy::kFast}) {
+    for (bool is_cube : {false, true}) {
+      for (u32 mode = 0; mode < 8; ++mode) {
+        const auto clamp_mode = static_cast<ClampMode>(mode);
+        const bool is_fast = texture_fetch == rex::gpu::MathAccuracy::kFast;
+        // Without the rounding offset, a coordinate on a texel edge reads either texel.
+        const f32 off_edge = is_fast ? 1.0f / 64.0f : 0.0f;
+        Options options;
+        options.texture_fetch = texture_fetch;
+        WARPTexture texture;
+        texture.width = kSize;
+        texture.height = kSize;
+        texture.depth_or_array_size = is_cube ? 6 : 1;
+        texture.linear = true;
+        texture.address_u = texture.address_v = kClampAddressModes[mode];
+        texture.slice_texel = [](u32, u32 x, u32 y, u32 z) {
+          return Float4{static_cast<f32>(1 + x), static_cast<f32>(1 + y), static_cast<f32>(z),
+                        1.0f};
+        };
+        texture.texel = [](u32, u32 x, u32 y) {
+          return Float4{static_cast<f32>(1 + x), static_cast<f32>(1 + y), 2.0f, 1.0f};
+        };
+        std::vector<WARPDraw> draws;
+        std::vector<f32> expected;
+        for (i32 i = -8; i <= 24; ++i) {
+          const f32 coordinate = static_cast<f32>(i) / 16.0f + off_edge;
+          WARPDraw draw;
+          draw.fetch = MakeFetch(kSize, kSize);
+          draw.fetch.clamp_x = draw.fetch.clamp_y = clamp_mode;
+          if (is_cube) {
+            draw.fetch.dimension = DataDimension::kCube;
+          }
+          const f32 base = is_cube ? 1.0f : 0.0f;
+          draw.constants[0] = {base + coordinate, base + 2.5f / kSize, 2.0f, 0.0f};
+          draws.push_back(draw);
+          expected.push_back(ClampModeSample(clamp_mode, coordinate, kSize, is_cube));
+        }
+        FetchOptions fetch;
+        fetch.dimension = is_cube ? FetchOpDimension::kCube : FetchOpDimension::k2D;
+        const auto results = Draw(
+            device,
+            corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
+            draws, 1, 1, &texture, options);
+        for (size_t i = 0; i < draws.size(); ++i) {
+          CAPTURE(is_fast, is_cube, mode, i);
+          // The exact shader adds 1.5 / 1024 of a texel.
+          CHECK(std::abs(results[i][0][0] - expected[i]) <= 1.0f / 32.0f);
+        }
+        // Point sampling takes the last texel in the halfway modes.
         if (is_cube) {
-          draw.fetch.dimension = DataDimension::kCube;
+          continue;
         }
-        const f32 base = is_cube ? 1.0f : 0.0f;
-        draw.constants[0] = {base + coordinate, base + 2.5f / kSize, 2.0f, 0.0f};
-        draws.push_back(draw);
-        expected.push_back(ClampModeSample(clamp_mode, coordinate, kSize, is_cube));
-      }
-      FetchOptions fetch;
-      fetch.dimension = is_cube ? FetchOpDimension::kCube : FetchOpDimension::k2D;
-      const auto results = Draw(
-          device,
-          corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
-          draws, 1, 1, &texture, Options());
-      for (size_t i = 0; i < draws.size(); ++i) {
-        CAPTURE(is_cube, mode, i);
-        // The shader adds 1.5 / 1024 of a texel.
-        CHECK(std::abs(results[i][0][0] - expected[i]) <= 1.0f / 32.0f);
-      }
-      // Point sampling takes the last texel in the halfway modes.
-      if (is_cube) {
-        continue;
-      }
-      texture.linear = false;
-      const auto point_results = Draw(
-          device,
-          corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
-          draws, 1, 1, &texture, Options());
-      const bool halfway = clamp_mode == ClampMode::kClampToHalfway ||
-                           clamp_mode == ClampMode::kMirrorClampToHalfway;
-      for (i32 i = -8; halfway && i <= 24; ++i) {
-        CAPTURE(mode, i);
-        i32 texel = i >> 1;
-        if (clamp_mode == ClampMode::kMirrorClampToHalfway && i < 0) {
-          texel = -1 - texel;
+        texture.linear = false;
+        const auto point_results = Draw(
+            device,
+            corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
+            draws, 1, 1, &texture, options);
+        const bool halfway = clamp_mode == ClampMode::kClampToHalfway ||
+                             clamp_mode == ClampMode::kMirrorClampToHalfway;
+        for (i32 i = -8; halfway && i <= 24; ++i) {
+          CAPTURE(is_fast, mode, i);
+          i32 texel = i >> 1;
+          if (clamp_mode == ClampMode::kMirrorClampToHalfway && i < 0) {
+            texel = -1 - texel;
+          }
+          CHECK(point_results[static_cast<size_t>(i + 8)][0][0] ==
+                static_cast<f32>(1 + std::clamp(texel, 0, kSize - 1)));
         }
-        CHECK(point_results[static_cast<size_t>(i + 8)][0][0] ==
-              static_cast<f32>(1 + std::clamp(texel, 0, kSize - 1)));
       }
     }
   }
@@ -1236,19 +1279,22 @@ REX_TEST_CASE("DXBC fetches clamp each axis by its own clamp mode", "[gpu]") {
   struct Shape {
     FetchOpDimension dimension;
     u32 axis_count;
+    bool is_stacked;
   };
+  // The layers of a stacked texture have their own test, so only X and Y of one are here.
   for (const Shape shape :
-       {Shape{FetchOpDimension::k1D, 1}, Shape{FetchOpDimension::k2D, 2},
-        Shape{FetchOpDimension::k3DOrStacked, 3}, Shape{FetchOpDimension::kCube, 2}}) {
+       {Shape{FetchOpDimension::k1D, 1, false}, Shape{FetchOpDimension::k2D, 2, false},
+        Shape{FetchOpDimension::k3DOrStacked, 3, false},
+        Shape{FetchOpDimension::k3DOrStacked, 2, true}, Shape{FetchOpDimension::kCube, 2, false}}) {
     const bool is_cube = shape.dimension == FetchOpDimension::kCube;
-    const bool is_3d = shape.dimension == FetchOpDimension::k3DOrStacked;
+    const bool is_3d = shape.dimension == FetchOpDimension::k3DOrStacked && !shape.is_stacked;
     for (u32 axis = 0; axis < shape.axis_count; ++axis) {
       for (u32 mode = 0; mode < 8; ++mode) {
         const auto clamp_mode = static_cast<ClampMode>(mode);
         WARPTexture texture;
         texture.width = kSize;
         texture.height = shape.axis_count > 1 ? kSize : 1;
-        texture.depth_or_array_size = is_3d ? kSize : is_cube ? 6 : 1;
+        texture.depth_or_array_size = is_3d || shape.is_stacked ? kSize : is_cube ? 6 : 1;
         texture.is_3d = is_3d;
         texture.linear = true;
         // The other axes wrap, so only the clamp mode of the tested one changes a result.
@@ -1278,6 +1324,9 @@ REX_TEST_CASE("DXBC fetches clamp each axis by its own clamp mode", "[gpu]") {
             draw.fetch.size_3d.height = kSize - 1;
             draw.fetch.size_3d.depth = kSize - 1;
             draw.fetch.vol_mag_filter = draw.fetch.vol_min_filter = 1;
+          } else if (shape.is_stacked) {
+            draw.fetch.stacked = 1;
+            draw.fetch.size_2d.stack_depth = kSize - 1;
           } else if (is_cube) {
             draw.fetch.dimension = DataDimension::kCube;
           }
@@ -1285,7 +1334,11 @@ REX_TEST_CASE("DXBC fetches clamp each axis by its own clamp mode", "[gpu]") {
           draw.fetch.clamp_y = axis == 1 ? clamp_mode : ClampMode::kRepeat;
           draw.fetch.clamp_z = axis == 2 ? clamp_mode : ClampMode::kRepeat;
           // The other axes read the center of texel 2.
+          // The third coordinate of a stacked texture counts layers.
           Float4 coordinates = {2.5f / kSize, 2.5f / kSize, is_cube ? 2.0f : 2.5f / kSize, 0.0f};
+          if (shape.is_stacked) {
+            coordinates[2] = 2.5f;
+          }
           coordinates[axis] = coordinate;
           if (is_cube) {
             coordinates[0] += 1.0f;
@@ -1295,16 +1348,31 @@ REX_TEST_CASE("DXBC fetches clamp each axis by its own clamp mode", "[gpu]") {
           draws.push_back(draw);
           expected.push_back(ClampModeSample(clamp_mode, coordinate, kSize, is_cube));
         }
-        FetchOptions fetch;
-        fetch.dimension = shape.dimension;
-        const auto results = Draw(
-            device,
-            corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
-            draws, 1, 1, &texture, Options());
-        for (size_t i = 0; i < draws.size(); ++i) {
-          CAPTURE(static_cast<int>(shape.dimension), axis, mode, i);
-          // The shader adds 1.5 / 1024 of a texel.
-          CHECK(std::abs(results[i][0][axis] - expected[i]) <= 1.0f / 32.0f);
+        const bool has_layers = shape.dimension == FetchOpDimension::k3DOrStacked;
+        // A fast fetch with a depth filter that is always linear loads no size of X and Y.
+        for (const TextureFilter vol_filter :
+             {TextureFilter::kUseFetchConst, TextureFilter::kLinear}) {
+          if (!has_layers && vol_filter == TextureFilter::kLinear) {
+            continue;
+          }
+          FetchOptions fetch;
+          fetch.dimension = shape.dimension;
+          fetch.vol_mag_filter = fetch.vol_min_filter = vol_filter;
+          const std::vector<u32> words =
+              corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)});
+          for (const rex::gpu::MathAccuracy texture_fetch :
+               {rex::gpu::MathAccuracy::kExact, rex::gpu::MathAccuracy::kFast}) {
+            Options options;
+            options.texture_fetch = texture_fetch;
+            const auto results = Draw(device, words, draws, 1, 1, &texture, options);
+            for (size_t i = 0; i < draws.size(); ++i) {
+              CAPTURE(static_cast<int>(shape.dimension), shape.is_stacked, axis, mode, i,
+                      vol_filter == TextureFilter::kLinear,
+                      texture_fetch == rex::gpu::MathAccuracy::kFast);
+              // The exact shader adds 1.5 / 1024 of a texel.
+              CHECK(std::abs(results[i][0][axis] - expected[i]) <= 1.0f / 32.0f);
+            }
+          }
         }
       }
     }
