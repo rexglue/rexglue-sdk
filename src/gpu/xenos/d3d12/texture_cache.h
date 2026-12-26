@@ -61,8 +61,9 @@ class D3D12TextureCache final : public TextureCache {
       u32 min_linear : 1;
       u32 mip_linear : 1;
       xenos::AnisoFilter aniso_filter : 3;
-      /** mip_base_map limits fetching to mip_min_level, the maximum level is in the texture. */
+      /** The lowest level, 0 for a base map with a base address. */
       u32 mip_min_level : 4;
+      /** Limits fetching to mip_min_level. The maximum level is otherwise in the texture. */
       u32 mip_base_map : 1;
       /** Border W is 1, only set with a border clamp mode. */
       u32 force_bc_w_to_max : 1;
@@ -103,8 +104,11 @@ class D3D12TextureCache final : public TextureCache {
    * @param used_texture_mask Mask of the used texture fetch constants.
    * @param forced_filtering_texture_mask Mask of the fetch constants that a texture fetch of a
    *     used shader filters even where the constant has point filters.
+   * @param base_map_fetch_texture_mask Mask of the fetch constants that a texture fetch of a used
+   *     shader reads with the base map mip filter.
    */
-  void RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask = 0) override;
+  void RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask = 0,
+                       u32 base_map_fetch_texture_mask = 0) override;
 
   /**
    * Reports whether stored texture SRV keys match the current bindings and host shader binding

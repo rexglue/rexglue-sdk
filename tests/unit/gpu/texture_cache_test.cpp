@@ -1014,14 +1014,44 @@ REX_TEST_CASE_METHOD(
   CHECK(cache.loads == 2);
 }
 
-REX_TEST_CASE("A base map sampler reads only its lowest mip level with any filter", "[gpu]") {
+REX_TEST_CASE("A base map sampler reads only level 0 with any filter", "[gpu]") {
   using rex::gpu::TextureCache;
   // With anisotropy the mip filter of the host sampler is linear, so the range has no width.
-  CHECK(TextureCache::GetSamplerMaxLOD(0, true, true) == 0.0f);
-  CHECK(TextureCache::GetSamplerMaxLOD(3, true, true) == 3.0f);
-  CHECK(TextureCache::GetSamplerMaxLOD(0, true, false) == 0.25f);
-  CHECK(TextureCache::GetSamplerMaxLOD(3, true, false) == 3.25f);
-  CHECK(TextureCache::GetSamplerMaxLOD(0, false, false) == FLT_MAX);
-  CHECK(TextureCache::GetSamplerMaxLOD(3, false, false) == FLT_MAX);
-  CHECK(TextureCache::GetSamplerMaxLOD(3, false, true) == FLT_MAX);
+  CHECK(TextureCache::GetSamplerMaxLOD(true, true) == 0.0f);
+  CHECK(TextureCache::GetSamplerMaxLOD(true, false) == 0.25f);
+  CHECK(TextureCache::GetSamplerMaxLOD(false, false) == FLT_MAX);
+  CHECK(TextureCache::GetSamplerMaxLOD(false, true) == FLT_MAX);
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "A base map fetch of an instruction keeps the base level of a texture",
+                     "[gpu][texture_cache]") {
+  XenosOwner settings;
+  FakeTitleContext title(rex::test::GetTestMemory());
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(TextureAddress(0), 64, 64);
+  fetch.mip_address = TextureAddress(1) >> 12;
+  fetch.mip_min_level = 1;
+  fetch.mip_max_level = 6;
+  SetTextureFetch(registers, 0, fetch);
+  TestTextureCache cache(registers, settings, shared);
+
+  cache.RequestTextures(1);
+  const TestTextureCache::Texture* mips_only = cache.BoundTexture(0);
+  REQUIRE(mips_only != nullptr);
+  CHECK(mips_only->GetKey().base_page == 0);
+
+  cache.RequestTextures(1, 0, 1);
+  const TestTextureCache::Texture* with_base = cache.BoundTexture(0);
+  REQUIRE(with_base != nullptr);
+  CHECK(with_base->GetKey().base_page == TextureAddress(0) >> 12);
+  CHECK(with_base->GetKey().mip_page == TextureAddress(1) >> 12);
+  CHECK(cache.loads == 2);
+
+  cache.RequestTextures(1);
+  CHECK(cache.BoundTexture(0) == mips_only);
+  cache.RequestTextures(1, 0, 1);
+  CHECK(cache.BoundTexture(0) == with_base);
+  CHECK(cache.loads == 2);
 }

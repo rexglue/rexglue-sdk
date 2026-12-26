@@ -45,8 +45,9 @@ namespace rex::gpu {
  *
  * A texture with a base address and no mip address has only the largest level. With different
  * nonzero base and mip addresses the host texture has mip_max_level+1 levels and mip_min_level is
- * sampler state only. With a mip address and a base address of 0 or equal to the mip address it is
- * mipmapped with min/max LOD clamped to at least 1.
+ * sampler state only. With a lowest level above 0 the base level is not loaded, unless the fetch
+ * constant or a fetch of a used shader has the base map mip filter. With a mip address and a base
+ * address of 0 or equal to the mip address it is mipmapped with min/max LOD clamped to at least 1.
  */
 class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
  public:
@@ -93,15 +94,14 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   /**
    * Returns the highest mip level that a host sampler reads, FLT_MAX with no limit.
    *
-   * @param mip_min_level The lowest mip level of the sampler.
-   * @param mip_base_map True when fetching is limited to mip_min_level.
+   * @param mip_base_map True when fetching is limited to level 0.
    * @param anisotropic True when the sampler filters anisotropically.
    */
-  static constexpr f32 GetSamplerMaxLOD(u32 mip_min_level, bool mip_base_map, bool anisotropic) {
+  static constexpr f32 GetSamplerMaxLOD(bool mip_base_map, bool anisotropic) {
     if (!mip_base_map) {
       return FLT_MAX;
     }
-    return static_cast<f32>(mip_min_level) + (anisotropic ? 0.0f : 0.25f);
+    return anisotropic ? 0.0f : 0.25f;
   }
 
   void TextureFetchConstantWritten(u32 index) { TextureFetchConstantsWritten(index, index); }
@@ -130,8 +130,11 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    *     shader filters even where the constant has point filters. Integer fetches of signed
    *     components read the two's complement code through the unsigned texture only where they do
    *     not filter.
+   * @param base_map_fetch_texture_mask Mask of the fetch constants that a texture fetch of a used
+   *     shader reads with the base map mip filter.
    */
-  virtual void RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask = 0);
+  virtual void RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask = 0,
+                               u32 base_map_fetch_texture_mask = 0);
 
   /**
    * Logs textures that a shader of the draw fetches with instructions of another dimension than the
@@ -694,9 +697,11 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    *
    * @param key_out Receives the key.
    * @param swizzled_signs_out Receives the signedness, may be null.
+   * @param base_map_fetched True when a texture fetch of a used shader reads the constant with the
+   *     base map mip filter.
    */
   void GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fetch, TextureKey& key_out,
-                                      u8* swizzled_signs_out) const;
+                                      u8* swizzled_signs_out, bool base_map_fetched = false) const;
 
   /**
    * Returns GetTextureBorderValues for the sign modes that the shader applies to a fetch constant.
@@ -813,6 +818,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   u32 texture_bindings_outdated_check_ = 0;
   /** The forced_filtering_texture_mask of RequestTextures that each binding was built with. */
   u32 texture_bindings_forced_filtering_ = 0;
+  /** The base_map_fetch_texture_mask of RequestTextures that each binding was built with. */
+  u32 texture_bindings_base_map_fetch_ = 0;
   /** Bindings that read signed components through the unsigned texture without forced filtering. */
   u32 texture_bindings_twos_complement_ = 0;
   /**

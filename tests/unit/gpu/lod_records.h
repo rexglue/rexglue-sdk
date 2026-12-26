@@ -22,6 +22,7 @@
 #include <vector>
 
 #include <rex/types.h>
+#include <rex/xenos/format.h>
 
 #include "console_records.h"
 #include "xenos/shader/texture_format_row.h"
@@ -158,6 +159,60 @@ inline std::vector<LODFetch> ReadLODFetches(std::string_view name) {
     fetch.horizontal = {record[9], record[10]};
     fetch.vertical = {record[11], record[12]};
     std::copy_n(record.begin() + 13, 4, fetch.result.begin());
+  }
+  return fetches;
+}
+
+/**
+ * Reads the textures of T-BASEMAP, a 16 x 16 one of 8_8_8_8 and a 256 x 256 one of 16_16 whose
+ * level l holds 4096 l in x and 16 l in y in every texel.
+ */
+inline std::vector<LODTexture> ReadBaseMapTextures() {
+  const ConsoleRecords texels = ReadConsoleRecords("T-BASEMAP.texels.txt");
+  REQUIRE(texels.columns == "word");
+  std::vector<LODTexture> textures(2);
+  textures[0] = {static_cast<u32>(xenos::TextureFormat::k_8_8_8_8), 16, 16, 1, {}};
+  size_t first = 0;
+  for (u32 level = 0; level < 5; ++level) {
+    const size_t count = size_t{textures[0].GetWidth(level)} * textures[0].GetHeight(level);
+    REQUIRE(first + count <= texels.words.size());
+    const auto begin = texels.words.begin() + static_cast<std::ptrdiff_t>(first);
+    textures[0].levels.emplace_back(begin, begin + static_cast<std::ptrdiff_t>(count));
+    first += count;
+  }
+  REQUIRE(first == texels.words.size());
+  textures[1] = {static_cast<u32>(xenos::TextureFormat::k_16_16), 256, 256, 1, {}};
+  for (u32 level = 0; level < 9; ++level) {
+    const size_t count = size_t{textures[1].GetWidth(level)} * textures[1].GetHeight(level);
+    textures[1].levels.emplace_back(count, 4096 * level | 16 * level << 16);
+  }
+  return textures;
+}
+
+/** Reads the fetches of T-BASEMAP, whose textures are those of ReadBaseMapTextures. */
+inline std::vector<LODFetch> ReadBaseMapFetches() {
+  const ConsoleRecords records = ReadConsoleRecords("T-BASEMAP.txt");
+  REQUIRE(records.columns == "texture,mag,min,mip,lowest,highest,u,v,lod,x,y,z,w");
+  const std::vector<LODTexture> textures = ReadBaseMapTextures();
+  std::vector<LODFetch> fetches;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    REQUIRE(record[0] < textures.size());
+    const LODTexture& texture = textures[record[0]];
+    LODFetch& fetch = fetches.emplace_back();
+    fetch.texture = record[0];
+    // Clamp to the edge, the identity swizzle and any base and mip address.
+    fetch.constant = {2 << 10 | 2 << 13,
+                      texture.format | 1 << 12,
+                      (texture.width - 1) | (texture.height - 1) << 13,
+                      0xD10,
+                      record[4] << 2 | record[5] << 6,
+                      1 << 9 | 2 << 12};
+    fetch.has_register_lod = true;
+    fetch.filters = {record[1], record[2], record[3], 0};
+    fetch.coordinate = {record[6], record[7]};
+    fetch.register_lod = record[8];
+    std::copy_n(record.begin() + 9, 4, fetch.result.begin());
   }
   return fetches;
 }

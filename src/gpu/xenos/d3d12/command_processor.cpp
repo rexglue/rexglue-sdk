@@ -2302,7 +2302,11 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   u32 forced_filtering_texture_mask =
       vertex_shader->GetForcedFilteringTextureMaskAfterTranslation() |
       (pixel_shader != nullptr ? pixel_shader->GetForcedFilteringTextureMaskAfterTranslation() : 0);
-  texture_cache_->RequestTextures(used_texture_mask, forced_filtering_texture_mask);
+  u32 base_map_fetch_texture_mask =
+      vertex_shader->GetBaseMapFetchTextureMaskAfterTranslation() |
+      (pixel_shader != nullptr ? pixel_shader->GetBaseMapFetchTextureMaskAfterTranslation() : 0);
+  texture_cache_->RequestTextures(used_texture_mask, forced_filtering_texture_mask,
+                                  base_map_fetch_texture_mask);
   texture_cache_->LogDimensionMismatches(used_texture_mask,
                                          vertex_shader->GetTextureMasksByDimension());
   if (pixel_shader != nullptr) {

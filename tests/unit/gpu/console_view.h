@@ -359,8 +359,12 @@ inline HLSLSampler MakeConsoleSampler(u32 descriptor, const rex::xenos::TextureF
   sampler.min_linear = is_aniso || fetch.min_filter == TextureFilter::kLinear;
   sampler.mip_linear = is_aniso || fetch.mip_filter == TextureFilter::kLinear;
   sampler.is_base_map = fetch.mip_filter == TextureFilter::kBaseMap;
-  rex::xenos::GetSubresourcesFromFetchConstant(fetch, nullptr, nullptr, nullptr, nullptr, nullptr,
-                                               &sampler.mip_min_level, nullptr);
+  u32 base_page = 0;
+  rex::xenos::GetSubresourcesFromFetchConstant(fetch, nullptr, nullptr, nullptr, &base_page,
+                                               nullptr, &sampler.mip_min_level, nullptr);
+  if (sampler.is_base_map && base_page) {
+    sampler.mip_min_level = 0;
+  }
   return sampler;
 }
 

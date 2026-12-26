@@ -210,8 +210,10 @@ void VulkanTextureCache::EndFrame() {
   }
 }
 
-void VulkanTextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask) {
-  TextureCache::RequestTextures(used_texture_mask, forced_filtering_texture_mask);
+void VulkanTextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask,
+                                         u32 base_map_fetch_texture_mask) {
+  TextureCache::RequestTextures(used_texture_mask, forced_filtering_texture_mask,
+                                base_map_fetch_texture_mask);
 
   if (command_processor_.GetXenosSettings().texture_3d_to_2d.Get()) {
     u32 textures_3d = used_texture_mask;
@@ -391,10 +393,10 @@ VulkanTextureCache::SamplerParameters VulkanTextureCache::GetSamplerParameters(
   bool mip_filter_bilinear_or_trilinear =
       mip_filter == xenos::TextureFilter::kPoint || mip_filter == xenos::TextureFilter::kLinear;
   parameters.mip_base_map = mip_filter == xenos::TextureFilter::kBaseMap;
-  u32 mip_min_level, mip_max_level;
-  xenos::GetSubresourcesFromFetchConstant(fetch, nullptr, nullptr, nullptr, nullptr, nullptr,
-                                          &mip_min_level, &mip_max_level);
-  parameters.mip_min_level = mip_min_level;
+  u32 base_page, mip_min_level, mip_max_level;
+  xenos::GetSubresourcesFromFetchConstant(fetch, nullptr, nullptr, nullptr, &base_page, nullptr,
+                                          &mip_min_level, &mip_max_level, parameters.mip_base_map);
+  parameters.mip_min_level = parameters.mip_base_map && base_page ? 0 : mip_min_level;
   bool has_mips = mip_max_level > mip_min_level;
   i32 anisotropic_override = command_processor_.GetGraphicsDriver().GetAnisotropicOverride();
   if (anisotropic_override > -1 && anisotropic_override < 6 && has_mips &&
@@ -518,9 +520,10 @@ VkSampler VulkanTextureCache::UseSampler(SamplerParameters parameters, bool& has
   sampler_create_info.minLod = static_cast<f32>(parameters.mip_min_level);
   const bool anisotropic = parameters.aniso_filter != xenos::AnisoFilter::kDisabled;
   REX_ASSERT(!parameters.mip_base_map || anisotropic || !parameters.mip_linear);
+  // The lowest level stays above 0 for a base map without a base address.
   sampler_create_info.maxLod =
-      std::min(GetSamplerMaxLOD(parameters.mip_min_level, parameters.mip_base_map, anisotropic),
-               VK_LOD_CLAMP_NONE);
+      std::max(sampler_create_info.minLod,
+               std::min(GetSamplerMaxLOD(parameters.mip_base_map, anisotropic), VK_LOD_CLAMP_NONE));
   bool uses_custom_border_color = false;
   VkSamplerCustomBorderColorCreateInfoEXT sampler_custom_border_color_create_info = {};
   const bool custom_border_colors_supported = vulkan_device->GetProperties().customBorderColors;

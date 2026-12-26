@@ -36,8 +36,10 @@
 
 #include "console_records.h"
 #include "cube_records.h"
+#include "gpu/xenos/pipeline/texture/cache.h"
 #include "gpu/xenos/texture_border_color.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
+#include "lod_records.h"
 #include "ucode_corpus.h"
 #include "xenos/shader/texture_border_code.h"
 
@@ -62,6 +64,7 @@ struct FetchOptions {
   bool unnormalized = false;
   bool use_computed_lod = true;
   bool use_register_gradients = false;
+  bool use_register_lod = false;
   /** In 1/2 texel steps, for every axis. */
   rex::i32 offset = 0;
   /** Added to offset, one for each axis. */
@@ -78,10 +81,11 @@ inline ucode_corpus_detail::Instruction Fetch(const FetchOptions& options) {
   fetch.words[0] = (fetch.words[0] & ~u32{0b11111}) | std::to_underlying(options.opcode) |
                    (u32{options.unnormalized} << 25);
   fetch.words[1] =
-      (fetch.words[1] & ~((u32{0b1111} << 24) | (u32{1} << 28) | (0b111111 << 12))) |
+      (fetch.words[1] & ~((u32{0b1111} << 24) | (u32{0b11} << 28) | (0b111111 << 12))) |
       (filter_bits(options.mag_filter) << 12) | (filter_bits(options.min_filter) << 14) |
       (filter_bits(options.mip_filter) << 16) | (filter_bits(options.vol_mag_filter) << 24) |
-      (filter_bits(options.vol_min_filter) << 26) | (u32{options.use_computed_lod} << 28);
+      (filter_bits(options.vol_min_filter) << 26) | (u32{options.use_computed_lod} << 28) |
+      (u32{options.use_register_lod} << 29);
   const auto get_offset = [&](u32 axis) {
     return static_cast<u32>(options.offset + options.axis_offsets[axis]) & 0b11111;
   };
@@ -99,6 +103,11 @@ inline ucode_corpus_detail::Instruction SetGradients(rex::xenos::ucode::FetchOpc
   instruction.words[0] = (instruction.words[0] & ~rex::u32{0b11111}) | std::to_underlying(opcode);
   instruction.words[1] = (instruction.words[1] & ~rex::u32{0xFFF}) | 0b111'111'111'111;
   return instruction;
+}
+
+/** setTexLOD from a register. */
+inline ucode_corpus_detail::Instruction SetTextureLOD(rex::u32 source) {
+  return SetGradients(rex::xenos::ucode::FetchOpcode::kSetTextureLOD, source);
 }
 
 inline rex::xenos::TextureFetch MakeFetch(rex::u32 width, rex::u32 height) {
@@ -128,8 +137,14 @@ struct TextureRuleTexture {
   rex::u32 mip_count = 1;
   bool linear = false;
   bool linear_mips = false;
+  /** The minification filter, when it differs from linear. */
+  std::optional<bool> linear_min;
+  rex::f32 min_lod = 0.0f;
+  std::optional<rex::f32> max_lod;
   bool point_sampled = false;
   bool swaps_components = false;
+  /** The depth of a 3D texture, whose texels take the slice in layer. */
+  std::optional<rex::u32> depth;
   rex::xenos::ClampMode clamp_x = rex::xenos::ClampMode::kClampToEdge;
   rex::xenos::ClampMode clamp_y = rex::xenos::ClampMode::kClampToEdge;
   Float4 border_color = {};
@@ -680,6 +695,226 @@ std::vector<TextureRuleGroup<Draw>> MakeWeightCubeGroups() {
     group.draws.push_back(draw);
     group.expected.push_back(GetRecordWeights(record, 5));
     group.labels.push_back(std::format("record {}", i));
+  }
+  return groups;
+}
+
+/** The fetches of T-BASEMAP with the base map filter in the instruction. */
+template <typename Draw>
+std::vector<TextureRuleGroup<Draw>> MakeBaseMapGroups() {
+  using rex::f32;
+  using rex::u32;
+  using rex::xenos::TextureFilter;
+  namespace corpus = ucode_corpus_detail;
+  namespace ucode = rex::xenos::ucode;
+  const std::vector<LODTexture> textures = ReadBaseMapTextures();
+  const std::vector<LODFetch> fetches = ReadBaseMapFetches();
+  // The records that one shader and sampler fetch, by the texture, the filters, the level limits
+  // and whether the console magnifies.
+  std::map<std::array<u32, 5>, std::vector<size_t>> samplers;
+  for (size_t i = 0; i < fetches.size(); ++i) {
+    const LODFetch& record = fetches[i];
+    const auto [mag, min, mip, aniso] = record.filters;
+    if (mip != std::to_underlying(TextureFilter::kBaseMap)) {
+      continue;
+    }
+    // The console cuts the level to 1/64 before it selects the filter, and the hosts do not.
+    const f32 lod = std::bit_cast<f32>(record.register_lod);
+    const bool is_minified = lod >= 1.0f / 64.0f;
+    if (mag != min && lod > 0.0f && !is_minified) {
+      continue;
+    }
+    samplers[{record.texture, mag, min, record.constant[4], is_minified}].push_back(i);
+  }
+  std::vector<TextureRuleGroup<Draw>> groups;
+  for (const auto& [key, indices] : samplers) {
+    const auto [texture_index, mag, min, limits, is_minified] = key;
+    const LODTexture& source = textures[texture_index];
+    const LODFetch& first = fetches[indices.front()];
+    rex::xenos::TextureFetch constant = MakeFetch(source.width, source.height);
+    constant.base_address = 1;
+    constant.mip_address = 2;
+    constant.mip_min_level = (limits >> 2) & 0b1111;
+    constant.mip_max_level = (limits >> 6) & 0b1111;
+    // The instruction overrides the filters of the constant.
+    constant.mag_filter = static_cast<TextureFilter>(first.filters[0] ^ 1);
+    constant.min_filter = static_cast<TextureFilter>(first.filters[1] ^ 1);
+    constant.mip_filter = TextureFilter::kPoint;
+
+    TextureRuleGroup<Draw>& group = groups.emplace_back();
+    TextureRuleTexture texture;
+    texture.width = source.width;
+    texture.height = source.height;
+    texture.mip_count = static_cast<u32>(source.levels.size());
+    texture.linear = mag != 0;
+    texture.linear_min = min != 0;
+    // The level range of the sampler of the texture caches.
+    u32 base_page = 0;
+    u32 lowest = 0;
+    rex::xenos::GetSubresourcesFromFetchConstant(constant, nullptr, nullptr, nullptr, &base_page,
+                                                 nullptr, &lowest, nullptr, true);
+    texture.min_lod = base_page ? 0.0f : static_cast<f32>(lowest);
+    texture.max_lod = rex::gpu::TextureCache::GetSamplerMaxLOD(true, false);
+    if (texture_index == 0) {
+      texture.texel = [source](u32 mip, u32 x, u32 y, u32) {
+        return UnpackTexel(source.levels[mip][size_t{y} * source.GetWidth(mip) + x]);
+      };
+    } else {
+      texture.texel = [source](u32 mip, u32, u32, u32) {
+        const u32 word = source.levels[mip].front();
+        const f32 y = static_cast<f32>(word >> 16) / 65535.0f;
+        return Float4{static_cast<f32>(word & 0xFFFF) / 65535.0f, y, y, y};
+      };
+    }
+    group.texture = texture;
+    // A linear fetch takes the weights of the host. A point fetch reads one texel.
+    group.tolerance = (is_minified ? min : mag) != 0 ? 1.0f / 64.0f : 1.0f / 4096.0f;
+    FetchOptions fetch;
+    fetch.mag_filter = static_cast<TextureFilter>(mag);
+    fetch.min_filter = static_cast<TextureFilter>(min);
+    fetch.mip_filter = TextureFilter::kBaseMap;
+    fetch.use_computed_lod = false;
+    fetch.use_register_lod = true;
+    group.ucode = corpus::AssembleExecs(
+        {LoadConstant(0, 0), LoadConstant(2, 1), SetTextureLOD(2), Fetch(fetch),
+         corpus::Export(std::to_underlying(ucode::ExportRegister::kPSColor0), 1)});
+    for (const size_t index : indices) {
+      const LODFetch& record = fetches[index];
+      Draw draw;
+      draw.fetch = constant;
+      draw.constants[0] = {std::bit_cast<f32>(record.coordinate[0]),
+                           std::bit_cast<f32>(record.coordinate[1]), 0.0f, 0.0f};
+      draw.constants[1] = {std::bit_cast<f32>(record.register_lod), 0.0f, 0.0f, 0.0f};
+      group.draws.push_back(draw);
+      group.expected.push_back(GetRecordValue(record.result, 0));
+      group.labels.push_back(std::format("record {}", index));
+    }
+  }
+  return groups;
+}
+
+/**
+ * Fetches with the base map mip filter from textures locked to one level, unnormalized ones of a 2D
+ * texture, whose coordinates count the texels of the level that the sampler reads.
+ */
+template <typename Draw>
+std::vector<TextureRuleGroup<Draw>> MakeBaseMapLockedLevelGroups() {
+  using rex::f32;
+  using rex::u32;
+  using rex::xenos::TextureFilter;
+  struct Case {
+    const char* label;
+    u32 base_address;
+    TextureFilter instruction_filter;
+    u32 level;
+  };
+  const Case cases[] = {
+      {"base address, instruction", 1, TextureFilter::kBaseMap, 0},
+      {"base address, fetch constant", 1, TextureFilter::kUseFetchConst, 0},
+      {"no base address", 0, TextureFilter::kBaseMap, 2},
+  };
+  std::vector<TextureRuleGroup<Draw>> groups;
+  for (const Case& c : cases) {
+    TextureRuleGroup<Draw>& group = groups.emplace_back();
+    TextureRuleTexture texture;
+    texture.width = 32;
+    texture.height = 16;
+    texture.mip_count = 3;
+    texture.min_lod = static_cast<f32>(c.level);
+    texture.max_lod = std::max(texture.min_lod, 0.25f);
+    texture.texel = [](u32 mip, u32 x, u32 y, u32) {
+      return Float4{static_cast<f32>(x), static_cast<f32>(y), static_cast<f32>(mip), 1.0f};
+    };
+    group.texture = texture;
+    group.tolerance = 0.0f;
+    FetchOptions fetch;
+    fetch.mip_filter = c.instruction_filter;
+    fetch.unnormalized = true;
+    fetch.use_computed_lod = false;
+    group.ucode = AssembleFetch(fetch);
+    Draw draw;
+    draw.fetch = MakeFetch(32, 16);
+    draw.fetch.base_address = c.base_address;
+    draw.fetch.mip_address = 2;
+    draw.fetch.mip_min_level = 2;
+    draw.fetch.mip_max_level = 2;
+    draw.fetch.mip_filter = TextureFilter::kBaseMap;
+    draw.constants[0] = {5.5f, 2.5f, 0.0f, 0.0f};
+    group.draws.push_back(draw);
+    group.expected.push_back({5.0f, 2.0f, static_cast<f32>(c.level), 1.0f});
+    group.labels.emplace_back(c.label);
+  }
+  return groups;
+}
+
+/**
+ * Point filtered slices of a 3D texture with the base map mip filter, from a host sampler that
+ * filters the depth like the other axes, so a result is one slice only at its center.
+ */
+template <typename Draw>
+std::vector<TextureRuleGroup<Draw>> MakeBaseMapSliceGroups() {
+  using rex::f32;
+  using rex::u32;
+  using rex::xenos::TextureFilter;
+  constexpr u32 kSize = 8;
+  struct Case {
+    const char* label;
+    u32 base_address;
+    TextureFilter instruction_filter;
+    u32 level;
+  };
+  const Case cases[] = {
+      {"no base address, instruction", 0, TextureFilter::kBaseMap, 1},
+      {"no base address, fetch constant", 0, TextureFilter::kUseFetchConst, 1},
+      {"base address", 1, TextureFilter::kBaseMap, 0},
+  };
+  std::vector<TextureRuleGroup<Draw>> groups;
+  for (const Case& c : cases) {
+    TextureRuleGroup<Draw>& group = groups.emplace_back();
+    TextureRuleTexture texture;
+    texture.width = kSize;
+    texture.height = kSize;
+    texture.depth = kSize;
+    texture.mip_count = 2;
+    texture.linear = true;
+    texture.min_lod = static_cast<f32>(c.level);
+    texture.max_lod = std::max(texture.min_lod, 0.25f);
+    texture.texel = [](u32 mip, u32 x, u32, u32 z) {
+      return Float4{static_cast<f32>(z), static_cast<f32>(mip), static_cast<f32>(x), 1.0f};
+    };
+    group.texture = texture;
+    // The fraction of a host filter.
+    group.tolerance = 1.0f / 64.0f;
+    FetchOptions fetch;
+    fetch.dimension = rex::xenos::FetchOpDimension::k3DOrStacked;
+    fetch.mip_filter = c.instruction_filter;
+    fetch.vol_mag_filter = TextureFilter::kPoint;
+    fetch.vol_min_filter = TextureFilter::kPoint;
+    fetch.use_computed_lod = false;
+    group.ucode = AssembleFetch(fetch);
+    // The center of a texel of the level on x and y.
+    const f32 center = c.level ? 5.0f / kSize : 4.5f / kSize;
+    const f32 texel_x = c.level ? 2.0f : 4.0f;
+    for (const f32 w : {0.3125f, 0.6875f}) {
+      Draw draw;
+      draw.fetch = MakeFetch(kSize, kSize);
+      draw.fetch.dimension = rex::xenos::DataDimension::k3D;
+      draw.fetch.size_3d.width = kSize - 1;
+      draw.fetch.size_3d.height = kSize - 1;
+      draw.fetch.size_3d.depth = kSize - 1;
+      draw.fetch.base_address = c.base_address;
+      draw.fetch.mip_address = 2;
+      draw.fetch.mip_min_level = 1;
+      draw.fetch.mip_max_level = 1;
+      draw.fetch.mag_filter = TextureFilter::kLinear;
+      draw.fetch.min_filter = TextureFilter::kLinear;
+      draw.fetch.mip_filter = TextureFilter::kBaseMap;
+      draw.constants[0] = {center, center, w, 0.0f};
+      group.draws.push_back(draw);
+      const f32 slice = std::floor(w * static_cast<f32>(kSize >> c.level));
+      group.expected.push_back({slice, static_cast<f32>(c.level), texel_x, 1.0f});
+      group.labels.push_back(std::format("{}, w {}", c.label, w));
+    }
   }
   return groups;
 }

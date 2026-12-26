@@ -132,6 +132,7 @@ void DXBCShaderTranslator::Reset() {
 
   texture_bindings_.clear();
   forced_filtering_texture_mask_ = 0;
+  base_map_fetch_texture_mask_ = 0;
   texture_bindings_for_bindful_srv_indices_.clear();
 
   uav_count_ = 0;
@@ -1120,6 +1121,7 @@ void DXBCShaderTranslator::PostTranslation() {
     dxbc_shader->used_texture_mask_ = 0;
     dxbc_shader->stacked_fetch_texture_mask_ = 0;
     dxbc_shader->forced_filtering_texture_mask_ = forced_filtering_texture_mask_;
+    dxbc_shader->base_map_fetch_texture_mask_ = base_map_fetch_texture_mask_;
     for (const TextureBinding& translator_binding : texture_bindings_) {
       DXBCShader::TextureBinding& shader_binding =
           dxbc_shader->translated_texture_bindings_.emplace_back();

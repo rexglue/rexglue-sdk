@@ -171,6 +171,23 @@ REX_TEST_CASE("SPIR-V layers outside stacked textures return the console's sign 
   CheckGroups(device, rules::MakeStackedLayerBorderGroups<SPIRVDraw>());
 }
 
+REX_TEST_CASE("SPIR-V base map fetches read level 0 as the console does (T-BASEMAP)", "[gpu]") {
+  SPIRVDevice device;
+  CheckGroups(device, rules::MakeBaseMapGroups<SPIRVDraw>());
+}
+
+REX_TEST_CASE("SPIR-V base map fetches lock unnormalized coordinates to the level they read",
+              "[gpu]") {
+  SPIRVDevice device;
+  CheckGroups(device, rules::MakeBaseMapLockedLevelGroups<SPIRVDraw>());
+}
+
+REX_TEST_CASE("SPIR-V base map fetches snap a volume to the slices of the level they read",
+              "[gpu]") {
+  SPIRVDevice device;
+  CheckGroups(device, rules::MakeBaseMapSliceGroups<SPIRVDraw>());
+}
+
 REX_TEST_CASE("SPIR-V getWeights returns the console's weights (T-GETWEIGHTS)", "[gpu]") {
   SPIRVDevice device;
   CheckGroups(device, rules::MakeGetWeightsGroups<SPIRVDraw>());

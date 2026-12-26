@@ -49,6 +49,7 @@ class VulkanTextureCache final : public TextureCache {
       u32 min_linear : 1;
       u32 mip_linear : 1;
       xenos::AnisoFilter aniso_filter : 3;
+      /** The lowest level, 0 for a base map with a base address. */
       u32 mip_min_level : 4;
       u32 mip_base_map : 1; /**< True when fetching is limited to mip_min_level. */
       /** Border W is 1, only set with a border clamp mode. */
@@ -94,8 +95,11 @@ class VulkanTextureCache final : public TextureCache {
    * @param used_texture_mask Mask of used fetch constants.
    * @param forced_filtering_texture_mask Mask of the fetch constants that a texture fetch of a
    *     used shader filters even where the constant has point filters.
+   * @param base_map_fetch_texture_mask Mask of the fetch constants that a texture fetch of a used
+   *     shader reads with the base map mip filter.
    */
-  void RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask = 0) override;
+  void RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask = 0,
+                       u32 base_map_fetch_texture_mask = 0) override;
 
   VkImageView GetActiveBindingOrNullImageView(u32 fetch_constant_index,
                                               xenos::FetchOpDimension dimension, bool is_signed);

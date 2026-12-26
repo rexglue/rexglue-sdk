@@ -740,6 +740,15 @@ class SPIRVShaderTranslator : public ShaderTranslator {
                              u8 memexport_em_potentially_written_before) override;
 
  private:
+  /**
+   * Returns the mip level that the sampler reads for a base map fetch, when the instruction or the
+   * fetch constant makes it one, and the given level otherwise. That is level 0 with a base
+   * address, and the lowest level of the fetch constant, at least 1, without one.
+   *
+   * @param level An unsigned integer.
+   */
+  spv::Id SelectBaseMapLevel(const ParsedTextureFetchInstruction& instr, spv::Id level);
+
   struct TextureBinding {
     u32 fetch_constant;
     xenos::FetchOpDimension dimension;
@@ -1537,6 +1546,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   std::vector<TextureBinding> texture_bindings_;
   /** The fetch constants that a texture fetch of the shader filters, see IsFilteringForced. */
   u32 forced_filtering_texture_mask_;
+  /** The fetch constants that a texture fetch of the shader reads with the base map mip filter. */
+  u32 base_map_fetch_texture_mask_;
   std::vector<SamplerBinding> sampler_bindings_;
 
   /** int for VS as VS, uint3 for VS as compute (kMemExportCompute). */

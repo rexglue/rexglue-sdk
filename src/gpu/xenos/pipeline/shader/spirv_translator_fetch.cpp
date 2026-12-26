@@ -499,6 +499,45 @@ spv::Id SPIRVShaderTranslator::GetOffsetFaceCoordinate(spv::Id face_coordinate, 
                                limit(offset_coordinate), limited_first);
 }
 
+spv::Id SPIRVShaderTranslator::SelectBaseMapLevel(const ParsedTextureFetchInstruction& instr,
+                                                  spv::Id level) {
+  const xenos::TextureFilter mip_filter = instr.attributes.mip_filter;
+  if (mip_filter != xenos::TextureFilter::kBaseMap &&
+      mip_filter != xenos::TextureFilter::kUseFetchConst) {
+    return level;
+  }
+  const u32 word_0_index = 6 * instr.operands[1].storage_index;
+  const auto load_field = [&](const fetch::TextureFetchField& field) {
+    const u32 word_index = word_0_index + field.word;
+    id_vector_temp_.clear();
+    id_vector_temp_.push_back(const_int_0_);
+    id_vector_temp_.push_back(builder_->makeIntConstant(int(word_index >> 2)));
+    id_vector_temp_.push_back(builder_->makeIntConstant(int(word_index & 3)));
+    const spv::Id word =
+        builder_->createLoad(builder_->CreateAccessChain(spv::StorageClass::Uniform,
+                                                         uniform_fetch_constants_, id_vector_temp_),
+                             spv::NoPrecision);
+    return builder_->createTriOp(spv::Op::OpBitFieldUExtract, type_uint, word,
+                                 builder_->makeUintConstant(field.offset),
+                                 builder_->makeUintConstant(field.width));
+  };
+  // The level that the sampler of the texture caches reads.
+  const spv::Id has_base = builder_->createBinOp(
+      spv::Op::OpINotEqual, type_bool, load_field(fetch::kTextureBasePageField), const_uint_0_);
+  const spv::Id lowest = builder_->CreateBinBuiltinCall(
+      type_uint, ext_inst_glsl_std_450_, GLSLstd450UMax,
+      load_field(fetch::kTextureMipLimitFields[0]), builder_->makeUintConstant(1));
+  const spv::Id base_map_level =
+      builder_->createTriOp(spv::Op::OpSelect, type_uint, has_base, const_uint_0_, lowest);
+  if (mip_filter == xenos::TextureFilter::kBaseMap) {
+    return base_map_level;
+  }
+  const spv::Id is_base_map = builder_->createBinOp(
+      spv::Op::OpIEqual, type_bool, load_field(fetch::kTextureFilterFields[2]),
+      builder_->makeUintConstant(std::to_underlying(xenos::TextureFilter::kBaseMap)));
+  return builder_->createTriOp(spv::Op::OpSelect, type_uint, is_base_map, base_map_level, level);
+}
+
 void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
     const ParsedTextureFetchInstruction& instr) {
   UpdateInstructionPredication(instr.is_predicated, instr.predicate_condition);
@@ -615,6 +654,10 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
     if (instr.opcode == xenos::ucode::FetchOpcode::kTextureFetch &&
         instr.IsFilteringForced(use_computed_lod)) {
       forced_filtering_texture_mask_ |= UINT32_C(1) << fetch_constant_index;
+    }
+    if (instr.opcode == xenos::ucode::FetchOpcode::kTextureFetch &&
+        instr.attributes.mip_filter == xenos::TextureFilter::kBaseMap) {
+      base_map_fetch_texture_mask_ |= UINT32_C(1) << fetch_constant_index;
     }
 
     spv::Id sampler = spv::NoResult;
@@ -856,6 +899,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                 spv::Op::OpBitFieldUExtract, type_uint, fetch_constant_word_4_mips,
                 builder_->makeUintConstant(fetch::kTextureMipLimitFields[1].offset),
                 builder_->makeUintConstant(fetch::kTextureMipLimitFields[1].width)));
+        locked_mip_level = SelectBaseMapLevel(instr, locked_mip_level);
       }
       {
         u32 size_remaining_components = size_needed_components;
@@ -1677,11 +1721,11 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
             if (!vol_filter_always_linear) {
               // The host filters the depth like the other axes, so the center of the slice in the
               // nearest of the levels in bits 2:5 to 6:9 of word 4 if it's point sampled.
-              spv::Id mip_min_level = builder_->createUnaryOp(
-                  spv::Op::OpConvertUToF, type_float,
-                  extract(fetch_constant_word_4, fetch::kTextureMipLimitFields[0]));
-              spv::Id level = mip_min_level;
+              spv::Id level = const_float_0;
               if (instr.attributes.mip_filter != xenos::TextureFilter::kBaseMap) {
+                spv::Id mip_min_level = builder_->createUnaryOp(
+                    spv::Op::OpConvertUToF, type_float,
+                    extract(fetch_constant_word_4, fetch::kTextureMipLimitFields[0]));
                 spv::Id mip_max_level = builder_->CreateBinBuiltinCall(
                     type_float, ext_inst_glsl_std_450_, GLSLstd450NMax,
                     builder_->createUnaryOp(
@@ -1696,16 +1740,13 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                                                        GLSLstd450NClamp, vol_lod, mip_min_level,
                                                        mip_max_level),
                         builder_->makeFloatConstant(0.5f)));
-                if (instr.attributes.mip_filter == xenos::TextureFilter::kUseFetchConst) {
-                  level = builder_->createTriOp(
-                      spv::Op::OpSelect, type_float,
-                      builder_->createBinOp(
-                          spv::Op::OpIEqual, type_bool,
-                          extract(fetch_constant_word_3, fetch::kTextureFilterFields[2]),
-                          builder_->makeUintConstant(
-                              std::to_underlying(xenos::TextureFilter::kBaseMap))),
-                      mip_min_level, level);
-                }
+              }
+              if (instr.attributes.mip_filter == xenos::TextureFilter::kBaseMap ||
+                  instr.attributes.mip_filter == xenos::TextureFilter::kUseFetchConst) {
+                level = builder_->createUnaryOp(
+                    spv::Op::OpConvertUToF, type_float,
+                    SelectBaseMapLevel(
+                        instr, builder_->createUnaryOp(spv::Op::OpConvertFToU, type_uint, level)));
               }
               spv::Id level_depth = builder_->CreateBinBuiltinCall(
                   type_float, ext_inst_glsl_std_450_, GLSLstd450NMax,

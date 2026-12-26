@@ -397,9 +397,12 @@ class SPIRVDevice : public VulkanTestDevice {
     using rex::u32;
     const bool is_3d = type == VK_IMAGE_TYPE_3D;
     const u32 layer_count = is_3d ? 1 : texture.layer_count;
-    const u32 mip_count = is_3d ? 1 : texture.mip_count;
+    // A 3D texture without a depth is one texel of zeros.
+    const bool has_volume = is_3d && texture.depth.has_value();
+    const u32 mip_count = !is_3d || has_volume ? texture.mip_count : 1;
     const VkExtent3D extent =
-        is_3d ? VkExtent3D{1, 1, 1} : VkExtent3D{texture.width, texture.height, 1};
+        !is_3d || has_volume ? VkExtent3D{texture.width, texture.height, is_3d ? *texture.depth : 1}
+                             : VkExtent3D{1, 1, 1};
     const VkImage image =
         CreateImage(type, VK_FORMAT_R32G32B32A32_SFLOAT, extent, mip_count, layer_count,
                     VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, bound);
@@ -411,11 +414,15 @@ class SPIRVDevice : public VulkanTestDevice {
         copy.bufferOffset = sizeof(texture_rules::Float4) * texels.size();
         copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, mip, layer, 1};
         copy.imageExtent = {std::max(extent.width >> mip, u32{1}),
-                            std::max(extent.height >> mip, u32{1}), 1};
-        for (u32 y = 0; y < copy.imageExtent.height; ++y) {
-          for (u32 x = 0; x < copy.imageExtent.width; ++x) {
-            texels.push_back(!is_3d && texture.texel ? texture.texel(mip, x, y, layer)
-                                                     : texture_rules::Float4{});
+                            std::max(extent.height >> mip, u32{1}),
+                            std::max(extent.depth >> mip, u32{1})};
+        for (u32 z = 0; z < copy.imageExtent.depth; ++z) {
+          for (u32 y = 0; y < copy.imageExtent.height; ++y) {
+            for (u32 x = 0; x < copy.imageExtent.width; ++x) {
+              texels.push_back((!is_3d || has_volume) && texture.texel
+                                   ? texture.texel(mip, x, y, is_3d ? z : layer)
+                                   : texture_rules::Float4{});
+            }
           }
         }
       }
@@ -442,7 +449,8 @@ class SPIRVDevice : public VulkanTestDevice {
     VkSamplerCreateInfo info = {};
     info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
     info.magFilter = texture.linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
-    info.minFilter = info.magFilter;
+    info.minFilter =
+        texture.linear_min.value_or(texture.linear) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
     info.mipmapMode =
         texture.linear_mips ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
     info.addressModeU = kAddressModes[static_cast<u32>(texture.clamp_x)];
@@ -452,7 +460,8 @@ class SPIRVDevice : public VulkanTestDevice {
         info.addressModeV == VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE) {
       REQUIRE(has_mirror_clamp_);
     }
-    info.maxLod = VK_LOD_CLAMP_NONE;
+    info.minLod = texture.min_lod;
+    info.maxLod = texture.max_lod.value_or(VK_LOD_CLAMP_NONE);
     VkSamplerCustomBorderColorCreateInfoEXT custom = {};
     if (info.addressModeU == VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER ||
         info.addressModeV == VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER) {
@@ -486,9 +495,9 @@ class SPIRVDevice : public VulkanTestDevice {
       descriptor.imageView = array_view;
       if (texture_binding.dimension == rex::xenos::FetchOpDimension::k3DOrStacked) {
         if (volume_view == VK_NULL_HANDLE) {
-          volume_view =
-              CreateView(CreateTexels(texture, VK_IMAGE_TYPE_3D, bound), VK_IMAGE_VIEW_TYPE_3D,
-                         VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, bound);
+          volume_view = CreateView(CreateTexels(texture, VK_IMAGE_TYPE_3D, bound),
+                                   VK_IMAGE_VIEW_TYPE_3D, VK_FORMAT_R32G32B32A32_SFLOAT,
+                                   texture.depth ? texture.mip_count : 1, 1, bound);
         }
         descriptor.imageView = volume_view;
       }

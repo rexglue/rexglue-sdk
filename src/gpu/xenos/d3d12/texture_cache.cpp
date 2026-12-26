@@ -374,8 +374,10 @@ void D3D12TextureCache::EndFrame() {
   }
 }
 
-void D3D12TextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask) {
-  TextureCache::RequestTextures(used_texture_mask, forced_filtering_texture_mask);
+void D3D12TextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask,
+                                        u32 base_map_fetch_texture_mask) {
+  TextureCache::RequestTextures(used_texture_mask, forced_filtering_texture_mask,
+                                base_map_fetch_texture_mask);
 
   // Loading 3D as 2D textures may bind compute pipelines, so they are created here.
   if (command_processor_.GetXenosSettings().texture_3d_to_2d.Get()) {
@@ -587,10 +589,14 @@ D3D12TextureCache::SamplerParameters D3D12TextureCache::GetSamplerParameters(
     parameters.border_color = xenos::BorderColor::k_ABGR_Black;
   }
 
-  u32 mip_min_level, mip_max_level;
-  xenos::GetSubresourcesFromFetchConstant(fetch, nullptr, nullptr, nullptr, nullptr, nullptr,
-                                          &mip_min_level, &mip_max_level);
-  parameters.mip_min_level = mip_min_level;
+  u32 base_page, mip_min_level, mip_max_level;
+  const xenos::TextureFilter mip_filter = binding.mip_filter == xenos::TextureFilter::kUseFetchConst
+                                              ? fetch.mip_filter
+                                              : binding.mip_filter;
+  const bool mip_base_map = mip_filter == xenos::TextureFilter::kBaseMap;
+  xenos::GetSubresourcesFromFetchConstant(fetch, nullptr, nullptr, nullptr, &base_page, nullptr,
+                                          &mip_min_level, &mip_max_level, mip_base_map);
+  parameters.mip_min_level = mip_base_map && base_page ? 0 : mip_min_level;
   bool has_mips = mip_max_level > mip_min_level;
 
   xenos::TextureFilter mag_filter = binding.mag_filter == xenos::TextureFilter::kUseFetchConst
@@ -599,14 +605,10 @@ D3D12TextureCache::SamplerParameters D3D12TextureCache::GetSamplerParameters(
   xenos::TextureFilter min_filter = binding.min_filter == xenos::TextureFilter::kUseFetchConst
                                         ? fetch.min_filter
                                         : binding.min_filter;
-  xenos::TextureFilter mip_filter = binding.mip_filter == xenos::TextureFilter::kUseFetchConst
-                                        ? fetch.mip_filter
-                                        : binding.mip_filter;
   bool min_mag_linear = (mag_filter == xenos::TextureFilter::kLinear) &&
                         (min_filter == xenos::TextureFilter::kLinear);
   bool mip_filter_bilinear_or_trilinear =
       mip_filter == xenos::TextureFilter::kPoint || mip_filter == xenos::TextureFilter::kLinear;
-  bool mip_base_map = mip_filter == xenos::TextureFilter::kBaseMap;
 
   xenos::AnisoFilter aniso_filter = binding.aniso_filter == xenos::AnisoFilter::kUseFetchConst
                                         ? fetch.aniso_filter
@@ -673,7 +675,8 @@ void D3D12TextureCache::WriteSampler(SamplerParameters parameters,
   desc.MinLOD = static_cast<f32>(parameters.mip_min_level);
   const bool anisotropic = parameters.aniso_filter != xenos::AnisoFilter::kDisabled;
   REX_ASSERT(!parameters.mip_base_map || anisotropic || !parameters.mip_linear);
-  desc.MaxLOD = GetSamplerMaxLOD(parameters.mip_min_level, parameters.mip_base_map, anisotropic);
+  // The lowest level stays above 0 for a base map without a base address.
+  desc.MaxLOD = std::max(desc.MinLOD, GetSamplerMaxLOD(parameters.mip_base_map, anisotropic));
   ID3D12Device* device = command_processor_.GetD3D12Provider().GetDevice();
   device->CreateSampler(&desc, handle);
 }

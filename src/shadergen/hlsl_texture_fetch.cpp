@@ -74,6 +74,9 @@ constexpr Row kRows[] = {
      "The border field index. 0 is the border color and 1 is 1 when the alpha of the border is "
      "forced to 1.",
      fetch::kTextureBorderFields},
+    {"rexGetTextureBasePage",
+     "The base address in pages of 4 KB. 0 is no base address.",
+     {&fetch::kTextureBasePageField, 1}},
     {"rexGetTextureDimension",
      "The data dimension. 0 is 1D, 1 is 2D or stacked, 2 is 3D and 3 is a cube.",
      {&fetch::kTextureDimensionField, 1}},

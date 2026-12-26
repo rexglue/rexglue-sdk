@@ -2183,7 +2183,8 @@ REX_TEST_CASE("An unnormalized 2D fetch reads the mip levels its fetch constant 
   ucode[3] |= u32{1} << 25;
   const std::multiset<u32> unnormalized =
       UnsignedFourBitFieldOffsets(rex::test::TranslateSPIRV(ucode));
-  CHECK(unnormalized.count(2) == 1);
+  // One read selects the locked level and one the level of a base map.
+  CHECK(unnormalized.count(2) == 2);
   // The unsigned-biased bit count of component 1 is a 4 bit field at 6 in both.
   CHECK(unnormalized.count(6) == normalized.count(6) + 1);
 }

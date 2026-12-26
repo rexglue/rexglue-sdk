@@ -141,7 +141,8 @@ WARPTexture ToWARPTexture(const rex::test::texture_rules::TextureRuleTexture& so
   WARPTexture texture;
   texture.width = source.width;
   texture.height = source.height;
-  texture.depth_or_array_size = source.layer_count;
+  texture.depth_or_array_size = source.depth.value_or(source.layer_count);
+  texture.is_3d = source.depth.has_value();
   texture.mip_count = source.mip_count;
   texture.linear = source.linear;
   texture.linear_mips = source.linear_mips;
@@ -152,7 +153,7 @@ WARPTexture ToWARPTexture(const rex::test::texture_rules::TextureRuleTexture& so
   }
   texture.address_u = kClampAddressModes[std::to_underlying(source.clamp_x)];
   texture.address_v = kClampAddressModes[std::to_underlying(source.clamp_y)];
-  if (source.layer_count > 1) {
+  if (source.layer_count > 1 || source.depth) {
     texture.slice_texel = source.texel;
   } else {
     texture.texel = [texel = source.texel](u32 mip, u32 x, u32 y) { return texel(mip, x, y, 0); };
@@ -1024,6 +1025,17 @@ REX_TEST_CASE("DXBC fetches take the edge, the border or the other side as the c
 REX_TEST_CASE("DXBC point fetches of border texels return the console's sign modes", "[gpu]") {
   REQUIRE_WARP(device);
   CheckGroups(device, rex::test::texture_rules::MakeBorderSignGroups<WARPDraw>());
+}
+
+REX_TEST_CASE("DXBC base map fetches lock unnormalized coordinates to the level they read",
+              "[gpu]") {
+  REQUIRE_WARP(device);
+  CheckGroups(device, rex::test::texture_rules::MakeBaseMapLockedLevelGroups<WARPDraw>());
+}
+
+REX_TEST_CASE("DXBC base map fetches snap a volume to the slices of the level they read", "[gpu]") {
+  REQUIRE_WARP(device);
+  CheckGroups(device, rex::test::texture_rules::MakeBaseMapSliceGroups<WARPDraw>());
 }
 
 REX_TEST_CASE("DXBC fetches clamp each axis by its own clamp mode", "[gpu]") {

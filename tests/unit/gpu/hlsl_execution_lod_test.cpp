@@ -1851,6 +1851,17 @@ REX_TEST_CASE(
   }
 }
 
+REX_TEST_CASE("T-BASEMAP the fetches of a translated shader equal the console",
+              "[gpu][hlsl][dxc]") {
+  FetchBatch batch;
+  for (const LODTexture& texture : rex::test::ReadBaseMapTextures()) {
+    batch.textures.push_back(MakeTexture(static_cast<u32>(batch.textures.size()), texture.width,
+                                         texture.height, texture.texel_words, texture.levels));
+  }
+  batch.Add("T-BASEMAP", rex::test::ReadBaseMapFetches(), 0);
+  CheckTranslatedBatch(batch);
+}
+
 REX_TEST_CASE("T-LOD and T-LODCHAIN the 2D fetches of a translated shader equal the console",
               "[gpu][hlsl][dxc]") {
   CheckTranslatedLODGroup(LODGroup::kPlain, 2054);
