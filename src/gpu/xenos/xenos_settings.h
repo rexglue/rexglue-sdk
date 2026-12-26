@@ -93,8 +93,11 @@ class XenosSettings : public SettingOwner {
               "to full synchronous readback");
   REX_SETTING(
       bool, async_shader_compilation, true,
-      "Compile shaders and create pipelines asynchronously in background threads. This reduces "
-      "stutter but may cause brief visual artifacts while pipelines are being prepared");
+      "Compile shaders and create pipelines on background threads, which reduces stutter. The "
+      "draws of a pipeline are skipped until it is ready");
+  REX_SETTING(bool, async_skip_incomplete_frames, true,
+              "Keep the previous frame on screen while a new frame has skipped draws. When false, "
+              "such a frame is shown and objects can be missing from it");
   REX_SETTING(bool, native_2x_msaa, true, "Enable native 2x MSAA");
   REX_SETTING(std::string, vertex_math, "fast",
               "How vertex shaders compute sums, products and compares. \"fast\" uses the host's "

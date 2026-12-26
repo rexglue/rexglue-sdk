@@ -1819,6 +1819,11 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
   }
   REX_PROFILE_GPU_RUN_END(deferred_command_list_.GetProfileZones());
 
+  if (ShouldSkipIncompleteFrame()) {
+    EndSubmission(true);
+    return;
+  }
+
   D3D12_SHADER_RESOURCE_VIEW_DESC swap_texture_srv_desc;
   xenos::TextureFormat frontbuffer_format;
   u32 frontbuffer_width_unscaled = 0, frontbuffer_height_unscaled = 0;
@@ -2289,7 +2294,11 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
           render_target_cache_->IsLastUpdateTransferSkipped())) {
     return false;
   }
-  if (pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) == nullptr) {
+  bool pipeline_pending = false;
+  if (pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle, &pipeline_pending) == nullptr) {
+    if (pipeline_pending) {
+      MarkFrameIncomplete();
+    }
     return true;
   }
   // The async placeholder root signature may have been replaced since ConfigurePipeline read it.
@@ -3215,6 +3224,7 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
 
   if (is_opening_frame) {
     frame_open_ = true;
+    frame_incomplete_ = false;
 
     std::memset(current_float_constant_map_vertex_, 0, sizeof(current_float_constant_map_vertex_));
     std::memset(current_float_constant_map_pixel_, 0, sizeof(current_float_constant_map_pixel_));

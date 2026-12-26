@@ -315,6 +315,26 @@ void CommandProcessor::ClearCaches() {}
 
 void CommandProcessor::InvalidateGPUMemory() {}
 
+void CommandProcessor::MarkFrameIncomplete() {
+  REX_PERF_INC("async_placeholder_draws_skipped");
+  frame_incomplete_ = true;
+}
+
+bool CommandProcessor::ShouldSkipIncompleteFrame() const {
+  if (!GetXenosSettings().async_skip_incomplete_frames.Get() || !frame_incomplete_) {
+    return false;
+  }
+  static bool skipped_incomplete_frame_logged = false;
+  if (!skipped_incomplete_frame_logged) {
+    skipped_incomplete_frame_logged = true;
+    REXGPU_WARN(
+        "Skipping frame presentation because the frame skipped draws whose pipelines were still "
+        "being created");
+  }
+  REX_PERF_INC("frames_skipped_incomplete");
+  return true;
+}
+
 ReadbackResolveMode CommandProcessor::GetReadbackResolveMode(
     bool legacy_readback_resolve_enabled) const {
   const XenosSettings& xenos_settings = GetXenosSettings();

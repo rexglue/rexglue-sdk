@@ -216,7 +216,8 @@ Copies of GPU results back to guest memory, for games that read what they render
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
 | `gpu.xenos.store_shaders` | `bool` | `true` |  | Cache compiled shaders on disk. |
-| `gpu.xenos.async_shader_compilation` | `bool` | `true` |  | Compile shaders and pipelines on background threads. Brief artifacts can appear until compilation finishes. |
+| `gpu.xenos.async_shader_compilation` | `bool` | `true` |  | Compile shaders and create pipelines on background threads, which reduces stutter. The draws of a pipeline are skipped until it is ready. |
+| `gpu.xenos.async_skip_incomplete_frames` | `bool` | `true` |  | Keep the previous frame on screen while a new frame has skipped draws. When false, such a frame is shown and objects can be missing from it. |
 | `gpu.xenos.dump_shaders` | `string` | `""` |  | Shader dump folder. When empty, the driver dumps no shaders. |
 | `gpu.xenos.texture_cache_memory_limit_render_to_texture` | `i32` | `24` | requires restart | The texture cache memory limit for render to texture, in MB. 1 to 256. |
 | `gpu.xenos.texture_cache_memory_limit_soft` | `i32` | `384` | requires restart | The soft texture cache memory limit in MB. 64 to 4096. |
@@ -291,7 +292,6 @@ Compatibility and debugging switches. Leave these at the default. Change one onl
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
-| `gpu.vulkan.async_skip_incomplete_frames` | `bool` | `true` |  | Skip presenting frames that skipped draws whose pipelines were still being created. |
 | `gpu.vulkan.submit_on_primary_buffer_end` | `bool` | `true` |  | Submit the command buffer when a PM4 primary buffer ends. |
 | `gpu.vulkan.dynamic_rendering` | `bool` | `true` |  | Use VK_KHR_dynamic_rendering when supported. |
 | `gpu.vulkan.tessellation_wireframe` | `bool` | `false` |  | Render tessellation as wireframe. |
@@ -564,7 +564,8 @@ Earlier SDK versions had these names for the settings. The old names work in the
 | `vulkan.prefer_fill_mode_non_solid` | `gpu.vulkan.prefer_fill_mode_non_solid` |
 | `xenos.vulkan_readback_resolve` | `gpu.vulkan.readback_resolve` |
 | `xenos.vulkan_readback_memexport` | `gpu.vulkan.readback_memexport` |
-| `xenos.vulkan_async_skip_incomplete_frames` | `gpu.vulkan.async_skip_incomplete_frames` |
+| `xenos.vulkan_async_skip_incomplete_frames` | `gpu.xenos.async_skip_incomplete_frames` |
+| `gpu.vulkan.async_skip_incomplete_frames` | `gpu.xenos.async_skip_incomplete_frames` |
 | `xenos.vulkan_submit_on_primary_buffer_end` | `gpu.vulkan.submit_on_primary_buffer_end` |
 | `xenos.vulkan_dynamic_rendering` | `gpu.vulkan.dynamic_rendering` |
 | `xenos.vulkan_pipeline_creation_threads` | `gpu.vulkan.pipeline_creation_threads` |

@@ -1866,18 +1866,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
   }
   REX_PROFILE_GPU_RUN_END(deferred_command_buffer_.GetProfileZones());
 
-  bool skip_present_due_async_placeholder =
-      GetVulkanSettings().async_skip_incomplete_frames.Get() &&
-      frame_used_async_placeholder_pipeline_;
-  if (skip_present_due_async_placeholder) {
-    static bool skipped_incomplete_frame_logged = false;
-    if (!skipped_incomplete_frame_logged) {
-      skipped_incomplete_frame_logged = true;
-      REXGPU_WARN(
-          "Skipping Vulkan frame presentation because the frame skipped draws whose "
-          "pipelines were still being created");
-    }
-    REX_PERF_INC("frames_skipped_incomplete");
+  if (ShouldSkipIncompleteFrame()) {
     EndSubmission(true);
     return;
   }
@@ -3405,8 +3394,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   pipeline_cache_->GetPipelineAndLayoutByHandle(pipeline_handle, pipeline, pipeline_layout_provider,
                                                 &pipeline_is_placeholder);
   if (pipeline_is_placeholder) {
-    REX_PERF_INC("async_placeholder_draws_skipped");
-    frame_used_async_placeholder_pipeline_ = true;
+    MarkFrameIncomplete();
     return true;
   }
   if (pipeline == VK_NULL_HANDLE || pipeline_layout_provider == nullptr) {
@@ -4822,7 +4810,7 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
 
   if (is_opening_frame) {
     frame_open_ = true;
-    frame_used_async_placeholder_pipeline_ = false;
+    frame_incomplete_ = false;
 
     std::memset(current_float_constant_map_vertex_, 0, sizeof(current_float_constant_map_vertex_));
     std::memset(current_float_constant_map_pixel_, 0, sizeof(current_float_constant_map_pixel_));

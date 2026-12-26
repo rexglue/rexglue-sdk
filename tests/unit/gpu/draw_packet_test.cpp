@@ -1,6 +1,6 @@
 /**
  * @file        tests/unit/gpu/draw_packet_test.cpp
- * @brief       Index sources of draw packets.
+ * @brief       Index sources of draw packets and frames with skipped draws.
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.
@@ -47,6 +47,9 @@ class DrawCommandProcessor final : public rex::gpu::CommandProcessor {
   DrawCommandProcessor(rex::gpu::null::NullXenosGraphicsDriver& driver,
                        rex::test::FakeTitleContext& title)
       : CommandProcessor(&driver, rex::TitleInfo{}, title, title, title) {}
+
+  using CommandProcessor::MarkFrameIncomplete;
+  using CommandProcessor::ShouldSkipIncompleteFrame;
 
   void IssueSwap(u32, u32, u32) override {}
 
@@ -132,4 +135,16 @@ REX_TEST_CASE_METHOD(Fixture, "Draw packets pass on their immediate indices", "[
   CHECK(draws[1].immediate_indices == std::vector<u32>{0x00012345, 0x00FFFFFF});
   CHECK(draws[2].type == PrimitiveType::kPointList);
   CHECK_FALSE(draws[2].indexed);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "A frame with a draw skipped for its pipeline is not presented",
+                     "[gpu]") {
+  rex::test::FakeTitleContext title(rex::test::GetTestMemory());
+  rex::gpu::null::NullXenosGraphicsDriver driver;
+  DrawCommandProcessor cp(driver, title);
+  CHECK_FALSE(cp.ShouldSkipIncompleteFrame());
+  cp.MarkFrameIncomplete();
+  CHECK(cp.ShouldSkipIncompleteFrame());
+  REQUIRE(driver.async_skip_incomplete_frames.Set(false));
+  CHECK_FALSE(cp.ShouldSkipIncompleteFrame());
 }
