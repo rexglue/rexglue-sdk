@@ -1840,44 +1840,15 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
   }
   D3D12_RESOURCE_DESC swap_texture_desc = swap_texture_resource->GetDesc();
   // Swap textures may be allocation padded, so use the swap packet region scaled to the source.
-  u32 source_width_scaled = static_cast<u32>(swap_texture_desc.Width);
-  u32 source_height_scaled = static_cast<u32>(swap_texture_desc.Height);
-  auto get_active_swap_dimension = [](u32 packet_unscaled, u32 source_unscaled,
-                                      u32 source_scaled) -> u32 {
-    if (!source_scaled) {
-      return 0;
-    }
-    u32 active_unscaled = packet_unscaled ? packet_unscaled : source_unscaled;
-    if (!active_unscaled) {
-      return source_scaled;
-    }
-    if (source_unscaled) {
-      active_unscaled = std::min(active_unscaled, source_unscaled);
-      u64 active_scaled =
-          (static_cast<u64>(active_unscaled) * source_scaled + (source_unscaled >> 1)) /
-          source_unscaled;
-      return static_cast<u32>(std::clamp<u64>(active_scaled, 1, source_scaled));
-    }
-    return std::min(active_unscaled, source_scaled);
-  };
-  u32 guest_output_width =
-      get_active_swap_dimension(frontbuffer_width, frontbuffer_width_unscaled, source_width_scaled);
-  u32 guest_output_height = get_active_swap_dimension(
-      frontbuffer_height, frontbuffer_height_unscaled, source_height_scaled);
-  if (!guest_output_width) {
-    guest_output_width = source_width_scaled
-                             ? source_width_scaled
-                             : (frontbuffer_width ? frontbuffer_width : frontbuffer_width_unscaled);
-  }
-  if (!guest_output_height) {
-    guest_output_height = source_height_scaled ? source_height_scaled
-                                               : (frontbuffer_height ? frontbuffer_height
-                                                                     : frontbuffer_height_unscaled);
-  }
-  bool swap_source_scaled = frontbuffer_width_unscaled && frontbuffer_height_unscaled &&
-                            (source_width_scaled != frontbuffer_width_unscaled ||
-                             source_height_scaled != frontbuffer_height_unscaled);
-  if (texture_cache_->IsDrawResolutionScaled() && !swap_source_scaled) {
+  const SwapTexture source{frontbuffer_width_unscaled, frontbuffer_height_unscaled,
+                           static_cast<u32>(swap_texture_desc.Width),
+                           static_cast<u32>(swap_texture_desc.Height), frontbuffer_format};
+  const GuestOutputFrame frame = GetGuestOutputFrame(
+      frontbuffer_width, frontbuffer_height, source, title_info_.video_mode.width,
+      title_info_.video_mode.height, GetXenosSettings().present_aspect.Get());
+  const u32 guest_output_width = frame.width;
+  const u32 guest_output_height = frame.height;
+  if (texture_cache_->IsDrawResolutionScaled() && !frame.source_scaled) {
     static bool draw_scale_swap_unscaled_logged = false;
     if (!draw_scale_swap_unscaled_logged) {
       draw_scale_swap_unscaled_logged = true;
@@ -1889,14 +1860,10 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
     }
   }
 
-  const VideoMode video_mode = title_info_.video_mode;
-  u32 display_width = std::max(static_cast<u32>(1), video_mode.width);
-  u32 display_height = std::max(static_cast<u32>(1), video_mode.height);
-  TryParsePresentAspect(GetXenosSettings().present_aspect.Get(), display_width, display_height);
-
   presenter->RefreshGuestOutput(
-      guest_output_width, guest_output_height, display_width, display_height,
-      [this, &swap_texture_srv_desc, frontbuffer_format, swap_texture_resource, guest_output_width,
+      guest_output_width, guest_output_height, frame.display_width, frame.display_height,
+      [this, &swap_texture_srv_desc, use_pwl_gamma_ramp = frame.pwl_gamma_ramp,
+       swap_texture_resource, guest_output_width,
        guest_output_height](gpu::Presenter::GuestOutputRefreshContext& context) -> bool {
         const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
         ID3D12Device* device = provider.GetDevice();
@@ -1942,11 +1909,6 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
             }
           }
         }
-
-        // 8_8_8_8 output uses the 256 entry table gamma ramp, 2_10_10_10 uses the PWL gamma ramp.
-        bool use_pwl_gamma_ramp =
-            frontbuffer_format == xenos::TextureFormat::k_2_10_10_10 ||
-            frontbuffer_format == xenos::TextureFormat::k_2_10_10_10_AS_16_16_16_16;
 
         context.SetIs8bpc(!use_pwl_gamma_ramp && !use_fxaa);
 
