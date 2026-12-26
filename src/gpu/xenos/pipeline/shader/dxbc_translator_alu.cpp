@@ -683,6 +683,9 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
 
 void DXBCShaderTranslator::ReduceFloatPrecision(const dxbc::Dest& dest, const dxbc::Src& value,
                                                 u32 mantissa_bits) {
+  if (!UsesExactMath()) {
+    return;
+  }
   // Round to nearest, halfway values away from zero, as Xenia canary 3a44f20 does. The exact
   // precision and midpoint rounding of Xenos are not known. Signed zero stays signed, denormals
   // follow the host float controls, and infinity and NaN stay as the host gave them.
