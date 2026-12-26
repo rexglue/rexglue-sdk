@@ -194,12 +194,12 @@ std::array<u32, 4> FetchPoint8x8(CPUCodeEmitter& e, std::span<const u32> texels,
   }
   const std::array<u32, 4> words = {texels[size_t{indices[1]} * 8 + indices[0]], 0, 0, 0};
   const std::array<u32, 4> signs = {0, 0, 0, 0};
-  const std::array<u32, 4> decoded =
-      DecodeTexel(e, GetRow(rex::xenos::TextureFormat::k_8_8_8_8), words, 0, signs, 0);
   const u32 is_border = e.Logical(rex::gpu::alu::BoolOp::kOr, is_borders[0], is_borders[1]);
+  const std::array<u32, 4> decoded =
+      DecodeTexel(e, GetRow(rex::xenos::TextureFormat::k_8_8_8_8), words, 0, signs, 0, is_border,
+                  border_color, force_alpha);
   const std::array<u32, 4> swizzle = {0, 1, 2, 3};
-  return fetch::TexelDecodeCodeEmitter(e).Result(decoded, is_border, border_color, force_alpha, 0,
-                                                 swizzle);
+  return fetch::TexelDecodeCodeEmitter(e).Finish(decoded, 0, swizzle);
 }
 
 /**
@@ -352,7 +352,7 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE(
-    "The 8 bit blend steps and the point decode give the console's fetches of a border with the "
+    "The 8 bit blend steps give the console's point and bilinear fetches of a border with the "
     "force alpha bit (T-BORDERW)",
     "[gpu]") {
   const ConsoleRecords records = ReadConsoleRecords("T-BORDERW.txt");

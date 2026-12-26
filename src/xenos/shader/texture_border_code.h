@@ -118,8 +118,7 @@ constexpr std::array<std::array<u32, 4>, 4> MakeBorderColorBits() {
 
 /**
  * The four border colors as the float32 bits of components x to w of the fetch result, each the
- * unsigned fraction of its 8 bit value. A border tap of a point fetch takes these bits in place of
- * the decoded components of a texel, in every sign mode and number mode.
+ * unsigned fraction of its 8 bit value.
  */
 inline constexpr std::array<std::array<u32, 4>, 4> kBorderColorBits = detail::MakeBorderColorBits();
 

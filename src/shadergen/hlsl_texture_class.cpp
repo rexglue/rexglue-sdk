@@ -123,11 +123,8 @@ class ClassFunction {
           channel_fields_[component], e_.Constant(static_cast<u32>(row_.gamma_curve)),
           GetSource(component), lanes_, blend_.is_sum, fields_.number_mode);
     }
-    const Value is_border =
-        fetch::EmitPointBorder(e_, level_.is_linear, blend_.is_sum, Emitter::Bool(false));
-    const std::array<Value, 4> result = fetch::TexelDecodeCodeEmitter<Emitter>(e_).Result(
-        decoded, is_border, fields_.border_color, fields_.force_alpha, fields_.exponent_bias,
-        fields_.swizzle);
+    const std::array<Value, 4> result = fetch::TexelDecodeCodeEmitter<Emitter>(e_).Finish(
+        decoded, fields_.exponent_bias, fields_.swizzle);
     for (size_t component = 0; component < 4; ++component) {
       if (form_.result_mask & (1u << component)) {
         e_.Write(std::format("\t{} = {};\n", kResultNames[component], result[component].text),

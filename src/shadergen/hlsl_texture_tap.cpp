@@ -1061,11 +1061,8 @@ std::string RenderFetch() {
         lanes.gamma, fields.number_mode);
   }
 
-  const Value is_border = fetch::EmitPointBorder(e, level.is_linear, has_blend, Value("isBorder"));
   const std::array<Value, 4> decoded = {"value[0]", "value[1]", "value[2]", "value[3]"};
-  const std::array<Value, 4> result =
-      decoder.Result(decoded, is_border, fields.border_color, fields.force_alpha,
-                     fields.exponent_bias, fields.swizzle);
+  const std::array<Value, 4> result = decoder.Finish(decoded, fields.exponent_bias, fields.swizzle);
   const std::string result_lines = lines;
   lines.clear();
   constexpr std::string_view kParameters =
@@ -1081,7 +1078,6 @@ std::string RenderFetch() {
       "{0}"
       "{1}"
       "\tuint4 sums[4] = {2};\n"
-      "\tbool isBorder = false;\n"
       "\tbool isLayerBlended = false;\n"
       "\t[loop] for (uint tap = 0u; tap < level.tapCount; ++tap)\n"
       "\t{{\n"
@@ -1094,15 +1090,14 @@ std::string RenderFetch() {
       "\t[loop] for (uint j = 0u; j < {6}; ++j)\n"
       "\t{{\n"
       "{7}"
-      "\tisBorder = {8};\n"
-      "\tswitch ({9})\n"
+      "\tswitch ({8})\n"
       "\t{{\n"
-      "{10}"
+      "{9}"
       "\t}}\n"
       "\t}}\n"
       "\t}}\n",
       setup, line_lines, kZeroVectors, tap_lines, blend.level_count, level_lines, layer_count,
-      layer_lines, is_tap_border[0], decode_class, level_cases);
+      layer_lines, decode_class, level_cases);
   out += std::format(
       "\t}}\n"
       "{}"
