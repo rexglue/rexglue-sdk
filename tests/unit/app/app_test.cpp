@@ -1131,6 +1131,19 @@ REX_TEST_CASE("a plain app starts with no driver selected", "[app][app][modules]
   CHECK(app.configured == std::vector<std::string>{"none", "none", "none", ""});
 }
 
+REX_TEST_CASE("a plain app keeps a setting a higher layer holds", "[app][app][modules]") {
+  g_events.clear();
+  for (const char* driver : {"apu.driver", "gpu.driver", "ui.driver"}) {
+    REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kRuntime, driver, "none"));
+  }
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kRuntime, "app.name", "held_name"));
+  OrderApp app;
+  REQUIRE(app.Start());
+  CHECK(app.name.Get() == "held_name");
+  CHECK(app.configured == std::vector<std::string>{"none", "none", "none", "none"});
+  app.Finish();
+}
+
 REX_TEST_CASE("a plain app is headless only when the user asks", "[app][app][modules]") {
   g_events.clear();
   {

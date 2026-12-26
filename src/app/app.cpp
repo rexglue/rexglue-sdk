@@ -482,11 +482,11 @@ Result<void> App::Init(const CLIArgList& args) {
     });
     ISettingsRegistryControl& settings_control = *private_factory.Get<ISettingsRegistryControl>();
     ILoggerControl& logger_control = *private_factory.Get<ILoggerControl>();
-    if (auto set = name.SetText(SettingLayer::kTitle, state.name); !set) {
+    if (auto set = settings.SetText(SettingLayer::kTitle, name.GetName(), state.name); !set) {
       return failed("name", set.error());
     }
-    if (auto set =
-            root.SetText(SettingLayer::kTitle, rex::string::PathToUTF8(DefaultRoot(state.name)));
+    if (auto set = settings.SetText(SettingLayer::kTitle, root.GetName(),
+                                    rex::string::PathToUTF8(DefaultRoot(state.name)));
         !set) {
       return failed("root", set.error());
     }
@@ -501,7 +501,7 @@ Result<void> App::Init(const CLIArgList& args) {
       }
       for (Setting<std::string>* driver : drivers) {
         const std::string_view off = driver == &state.ui->GetSettings().driver ? "" : "none";
-        if (auto set = driver->SetText(SettingLayer::kTitle, off); !set) {
+        if (auto set = settings.SetText(SettingLayer::kTitle, driver->GetName(), off); !set) {
           return failed("drivers", set.error());
         }
       }
