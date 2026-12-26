@@ -770,7 +770,7 @@ REX_TEST_CASE_METHOD(StepFixture, "the system accessor macros return what REX_IN
   CHECK(REX_INPUT() == nullptr);
   CHECK(REX_GRAPHICS() == nullptr);
   CHECK(REX_AUDIO() == nullptr);
-  CHECK(REX_FILES() == nullptr);
+  CHECK(REX_FILESYSTEM() == nullptr);
   rex::kernel::RecompiledModule code("test_code",
                                      rex::test::MakeTitleImage(rex::test::kDelayingEntry));
   StepApp app(code);
@@ -783,14 +783,14 @@ REX_TEST_CASE_METHOD(StepFixture, "the system accessor macros return what REX_IN
   CHECK(REX_GRAPHICS() == REX_INTERFACE(rex::gpu::IGraphicsSystem));
   CHECK(REX_AUDIO() != nullptr);
   CHECK(REX_AUDIO() == REX_INTERFACE(rex::apu::IAudioSystem));
-  CHECK(REX_FILES() != nullptr);
-  CHECK(REX_FILES() == REX_INTERFACE(rex::filesystem::IFileSystemFactory));
+  CHECK(REX_FILESYSTEM() != nullptr);
+  CHECK(REX_FILESYSTEM() == REX_INTERFACE(rex::filesystem::IFileSystemFactory));
   CHECK(app.Shutdown() == 0);
   CHECK(REX_UI() == nullptr);
   CHECK(REX_INPUT() == nullptr);
   CHECK(REX_GRAPHICS() == nullptr);
   CHECK(REX_AUDIO() == nullptr);
-  CHECK(REX_FILES() == nullptr);
+  CHECK(REX_FILESYSTEM() == nullptr);
 }
 
 REX_TEST_CASE_METHOD(StepFixture, "title app main runs frames before launch", "[ui][title_app]") {

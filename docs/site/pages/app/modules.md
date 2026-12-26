@@ -50,7 +50,7 @@ Each system has a shorter macro that returns the same pointer:
 | Macro | Interface | Header |
 |---|---|---|
 | `REX_AUDIO()` | `rex::apu::IAudioSystem` | `rex/apu/audio_system.h` |
-| `REX_FILES()` | `rex::filesystem::IFileSystemFactory` | `rex/filesystem/file_system_factory.h` |
+| `REX_FILESYSTEM()` | `rex::filesystem::IFileSystemFactory` | `rex/filesystem/file_system_factory.h` |
 | `REX_GRAPHICS()` | `rex::gpu::IGraphicsSystem` | `rex/gpu/graphics_system.h` |
 | `REX_INPUT()` | `rex::hid::IInputSystem` | `rex/hid/input_system.h` |
 | `REX_UI()` | `rex::ui::IUISystem` | `rex/ui/ui_system.h` |
