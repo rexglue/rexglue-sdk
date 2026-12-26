@@ -8,6 +8,8 @@
  *              See LICENSE file in the project root for full license text.
  */
 
+#include <string.h>
+
 #include "ppc-dis.c"  // NOLINT(bugprone-suspicious-include): struct powerpc_operand and its extractors exist only inside the vendored file
 
 /**
@@ -25,6 +27,23 @@ int AreOperandsValid(const struct powerpc_opcode* entry, unsigned long code, int
       (*operand->extract)(code, dialect, &invalid);
   }
   return invalid == 0;
+}
+
+/**
+ * Fills the operands of a table entry from an instruction word, one value per operand position.
+ * Positions with no operand or a fake operand are 0.
+ *
+ * @param operands The 8 operands of a decoded instruction.
+ */
+void ExtractOperands(const struct powerpc_opcode* entry, unsigned long code, int dialect,
+                     uint32_t* operands) {
+  unsigned position;
+  memset(operands, 0, 8 * sizeof(*operands));
+  for (position = 0; entry->operands[position] != 0; position++) {
+    const struct powerpc_operand* operand = powerpc_operands + entry->operands[position];
+    if ((operand->flags & PPC_OPERAND_FAKE) == 0)
+      operands[position] = (uint32_t)operand_value_powerpc(operand, code, dialect);
+  }
 }
 
 int OperandRegisterClass(const struct powerpc_opcode* entry, unsigned position) {
