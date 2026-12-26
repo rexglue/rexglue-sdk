@@ -230,9 +230,15 @@ See [Memory](generated-code.md#memory) for the macros and [MMIO Blocks](../runti
 
 ### Accuracy
 
-The `[accuracy]` table selects fast or exact code for the multiply add instructions, the dot products and the reciprocal, reciprocal square root and exponent estimates.
+The `[accuracy]` table selects fast or exact code for these instructions:
 
-- Fast, the default, uses host SIMD arithmetic, whose rounding and denormal results differ from the console.
+- the vector multiply add instructions and dot products
+- the reciprocal, reciprocal square root and exponent estimates
+- the loads and stores of 32 bit floats
+
+The two values are:
+
+- Fast, the default, uses host float operations, whose rounding, denormal and NaN results differ from the console.
 - Exact gives results that match the console bit for bit.
 
 See [`[accuracy]`](../reference/manifest.md#accuracy).

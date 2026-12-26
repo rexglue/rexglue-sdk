@@ -187,7 +187,9 @@ bool RecompileTests(std::string_view bin_dir, std::string_view asm_dir, std::str
                        .vrsqrtefp = Accuracy::kExact,
                        .vexptefp = Accuracy::kExact,
                        .fres = Accuracy::kExact,
-                       .frsqrte = Accuracy::kExact};
+                       .frsqrte = Accuracy::kExact,
+                       .lfs = Accuracy::kExact,
+                       .stfs = Accuracy::kExact};
     config.forward_stack_stores = true;
     auto ctx =
         codegen::CodegenContext::Create(codegen::BinaryView::FromModule(module), std::move(config));

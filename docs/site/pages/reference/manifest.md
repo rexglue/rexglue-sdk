@@ -281,7 +281,7 @@ The register tokens are:
 
 Selects fast or exact code for instructions whose host results can differ from the console. Each key takes `"fast"`, the default, or `"exact"`.
 
-- With `"fast"`, rounding and denormal results differ from the console.
+- With `"fast"`, rounding, denormal and NaN results differ from the console.
 - With `"exact"`, results match the console bit for bit.
 - The VMX128 form of an instruction follows the same key.
 - `vlogefp` has no key and is always exact.
@@ -305,6 +305,10 @@ fres = "fast"
 | `vexptefp` | Vector base 2 exponent estimate |
 | `fres` | Scalar reciprocal estimate |
 | `frsqrte` | Scalar reciprocal square root estimate |
+| `lfs` | Load of a 32 bit float, in the forms `lfs`, `lfsx`, `lfsu` and `lfsux` |
+| `stfs` | Store of a 32 bit float, in the forms `stfs`, `stfsx`, `stfsu` and `stfsux` |
+
+With `"exact"` for both `lfs` and `stfs`, a copy of 32 bits through a float register keeps every bit. With `"fast"`, the copy can change one bit of a value that reads as a signaling NaN, which some packed colors do. Exact loads and stores take more host instructions.
 
 ### `[shim]`
 

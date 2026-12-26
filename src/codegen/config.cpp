@@ -191,6 +191,8 @@ bool ApplyTOML(const toml::table& root, RecompilerConfig& cfg, const std::string
         {"vexptefp", &accuracy.vexptefp},
         {"fres", &accuracy.fres},
         {"frsqrte", &accuracy.frsqrte},
+        {"lfs", &accuracy.lfs},
+        {"stfs", &accuracy.stfs},
     };
     for (const auto& [key, mode] : keys) {
       auto v = (*accuracy_table)[key].value<std::string>();

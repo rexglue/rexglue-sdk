@@ -90,7 +90,7 @@ struct Section {
 
 /** How an instruction with more than one form is emitted. */
 enum class Accuracy : u8 {
-  kFast,  /**< Host float operations, rounding and denormal results differ from the guest. */
+  kFast,  /**< Host float operations, rounding, denormal and NaN results differ from the guest. */
   kExact, /**< Bit exact guest results. */
 };
 
@@ -109,6 +109,8 @@ struct AccuracyConfig {
   Accuracy vexptefp = Accuracy::kFast;
   Accuracy fres = Accuracy::kFast;
   Accuracy frsqrte = Accuracy::kFast;
+  Accuracy lfs = Accuracy::kFast;  /**< lfs, lfsx, lfsu and lfsux. */
+  Accuracy stfs = Accuracy::kFast; /**< stfs, stfsx, stfsu and stfsux. */
 };
 
 /** Settings that control how a binary is analyzed and emitted, loaded from TOML. */
