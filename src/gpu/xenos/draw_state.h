@@ -225,6 +225,35 @@ REX_GPU_XENOS_API RasterizerState GetRasterizerState(const xenos::RegisterFile& 
 REX_GPU_XENOS_API xenos::reg::RB_DEPTHCONTROL GetNormalizedDepthControl(
     const xenos::RegisterFile& regs);
 
+/** Stencil test function and operations of one face. */
+struct StencilOpState {
+  xenos::CompareFunction func;
+  xenos::StencilOp fail_op;
+  xenos::StencilOp depth_fail_op;
+  xenos::StencilOp pass_op;
+};
+
+/** Depth and stencil tests and writes of a draw. */
+struct DepthStencilState {
+  /** kAlways with the depth test off. */
+  xenos::CompareFunction depth_func;
+  bool depth_write;
+  bool stencil_enable;
+  /** Zero with the stencil test off. back equals front without a separate back face. */
+  StencilOpState front;
+  StencilOpState back;
+};
+
+/**
+ * Returns the depth and stencil state of a draw with a depth target.
+ *
+ * @param normalized_depth_control From GetNormalizedDepthControl.
+ * @param primitive_polygonal IsPrimitivePolygonal of the draw.
+ * @return The state.
+ */
+REX_GPU_XENOS_API DepthStencilState GetDepthStencilState(
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool primitive_polygonal);
+
 /**
  * Factor converting the guest absolute polygon offset to the host relative constant factor for
  * unorm24, including unorm24 emulated as host float32.

@@ -1496,13 +1496,19 @@ bool PipelineCache::GetCurrentStateDescription(
   if (!edram_rov_used) {
     // No stencil, an always passing depth test and no depth writes mean depth is disabled.
     if (bound_depth_and_color_render_target_bits & 1) {
-      if (normalized_depth_control.z_enable) {
-        description_out.depth_func = normalized_depth_control.zfunc;
-        description_out.depth_write = normalized_depth_control.z_write_enable;
-      } else {
-        description_out.depth_func = xenos::CompareFunction::kAlways;
-      }
-      if (normalized_depth_control.stencil_enable) {
+      const draw_state::DepthStencilState depth_stencil =
+          draw_state::GetDepthStencilState(normalized_depth_control, primitive_polygonal);
+      description_out.depth_func = depth_stencil.depth_func;
+      description_out.depth_write = depth_stencil.depth_write;
+      description_out.stencil_front_fail_op = depth_stencil.front.fail_op;
+      description_out.stencil_front_depth_fail_op = depth_stencil.front.depth_fail_op;
+      description_out.stencil_front_pass_op = depth_stencil.front.pass_op;
+      description_out.stencil_front_func = depth_stencil.front.func;
+      description_out.stencil_back_fail_op = depth_stencil.back.fail_op;
+      description_out.stencil_back_depth_fail_op = depth_stencil.back.depth_fail_op;
+      description_out.stencil_back_pass_op = depth_stencil.back.pass_op;
+      description_out.stencil_back_func = depth_stencil.back.func;
+      if (depth_stencil.stencil_enable) {
         description_out.stencil_enable = 1;
         bool stencil_backface_enable =
             primitive_polygonal && normalized_depth_control.backface_enable;
@@ -1526,21 +1532,6 @@ bool PipelineCache::GetCurrentStateDescription(
         description_out.stencil_write_mask = stencil_ref_mask.stencilwritemask;
         description_out.stencil_back_read_mask = stencil_ref_mask_back.stencilmask;
         description_out.stencil_back_write_mask = stencil_ref_mask_back.stencilwritemask;
-        description_out.stencil_front_fail_op = normalized_depth_control.stencilfail;
-        description_out.stencil_front_depth_fail_op = normalized_depth_control.stencilzfail;
-        description_out.stencil_front_pass_op = normalized_depth_control.stencilzpass;
-        description_out.stencil_front_func = normalized_depth_control.stencilfunc;
-        if (stencil_backface_enable) {
-          description_out.stencil_back_fail_op = normalized_depth_control.stencilfail_bf;
-          description_out.stencil_back_depth_fail_op = normalized_depth_control.stencilzfail_bf;
-          description_out.stencil_back_pass_op = normalized_depth_control.stencilzpass_bf;
-          description_out.stencil_back_func = normalized_depth_control.stencilfunc_bf;
-        } else {
-          description_out.stencil_back_fail_op = description_out.stencil_front_fail_op;
-          description_out.stencil_back_depth_fail_op = description_out.stencil_front_depth_fail_op;
-          description_out.stencil_back_pass_op = description_out.stencil_front_pass_op;
-          description_out.stencil_back_func = description_out.stencil_front_func;
-        }
       }
       // The format is set only when depth or stencil is used.
       if (description_out.depth_func != xenos::CompareFunction::kAlways ||

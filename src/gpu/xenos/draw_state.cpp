@@ -66,6 +66,29 @@ bool IsRasterizationDone(const xenos::RegisterFile& regs, bool primitive_polygon
          (pixel_shader_memexports || !IsDepthTestNeverPassing(regs));
 }
 
+DepthStencilState GetDepthStencilState(xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                                       bool primitive_polygonal) {
+  DepthStencilState state{};
+  state.depth_func = xenos::CompareFunction::kAlways;
+  if (normalized_depth_control.z_enable) {
+    state.depth_func = normalized_depth_control.zfunc;
+    state.depth_write = normalized_depth_control.z_write_enable != 0;
+  }
+  if (!normalized_depth_control.stencil_enable) {
+    return state;
+  }
+  state.stencil_enable = true;
+  state.front = {normalized_depth_control.stencilfunc, normalized_depth_control.stencilfail,
+                 normalized_depth_control.stencilzfail, normalized_depth_control.stencilzpass};
+  state.back = state.front;
+  if (primitive_polygonal && normalized_depth_control.backface_enable) {
+    state.back = {normalized_depth_control.stencilfunc_bf, normalized_depth_control.stencilfail_bf,
+                  normalized_depth_control.stencilzfail_bf,
+                  normalized_depth_control.stencilzpass_bf};
+  }
+  return state;
+}
+
 RasterizerState GetRasterizerState(const xenos::RegisterFile& regs, bool primitive_polygonal) {
   RasterizerState state{};
   state.front_polygon_type = xenos::PolygonType::kTriangles;

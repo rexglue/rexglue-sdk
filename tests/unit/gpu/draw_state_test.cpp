@@ -1732,3 +1732,71 @@ REX_TEST_CASE("The polygon types apply to the drawn faces in dual mode alone",
   CHECK(GetRasterizerState(*MakeModeControl(mode_control), true).front_polygon_type ==
         static_cast<PolygonType>(5));
 }
+
+namespace {
+
+using rex::gpu::draw_state::DepthStencilState;
+using rex::gpu::draw_state::GetDepthStencilState;
+using rex::xenos::StencilOp;
+
+/** Every stencil field with a different value for each face. */
+reg::RB_DEPTHCONTROL MakeStencilControl() {
+  reg::RB_DEPTHCONTROL control{};
+  control.stencilfunc = CompareFunction::kLess;
+  control.stencilfail = StencilOp::kZero;
+  control.stencilzfail = StencilOp::kReplace;
+  control.stencilzpass = StencilOp::kIncrementClamp;
+  control.stencilfunc_bf = CompareFunction::kGreater;
+  control.stencilfail_bf = StencilOp::kDecrementClamp;
+  control.stencilzfail_bf = StencilOp::kInvert;
+  control.stencilzpass_bf = StencilOp::kIncrementWrap;
+  return control;
+}
+
+}  // namespace
+
+REX_TEST_CASE("The depth state without the depth test always passes and writes nothing",
+              "[gpu][draw_state]") {
+  reg::RB_DEPTHCONTROL control{};
+  control.z_write_enable = 1;
+  control.zfunc = CompareFunction::kLess;
+  const DepthStencilState off = GetDepthStencilState(control, true);
+  CHECK(off.depth_func == CompareFunction::kAlways);
+  CHECK_FALSE(off.depth_write);
+
+  control.z_enable = 1;
+  const DepthStencilState on = GetDepthStencilState(control, true);
+  CHECK(on.depth_func == CompareFunction::kLess);
+  CHECK(on.depth_write);
+}
+
+REX_TEST_CASE("The stencil state takes the back face only for a polygonal draw that has one",
+              "[gpu][draw_state]") {
+  reg::RB_DEPTHCONTROL control = MakeStencilControl();
+  const DepthStencilState off = GetDepthStencilState(control, true);
+  CHECK_FALSE(off.stencil_enable);
+  CHECK(off.front.func == CompareFunction::kNever);
+  CHECK(off.back.pass_op == StencilOp::kKeep);
+
+  control.stencil_enable = 1;
+  const DepthStencilState one_face = GetDepthStencilState(control, true);
+  CHECK(one_face.stencil_enable);
+  CHECK(one_face.front.func == CompareFunction::kLess);
+  CHECK(one_face.front.fail_op == StencilOp::kZero);
+  CHECK(one_face.front.depth_fail_op == StencilOp::kReplace);
+  CHECK(one_face.front.pass_op == StencilOp::kIncrementClamp);
+  CHECK(one_face.back.func == CompareFunction::kLess);
+  CHECK(one_face.back.pass_op == StencilOp::kIncrementClamp);
+
+  control.backface_enable = 1;
+  const DepthStencilState two_faces = GetDepthStencilState(control, true);
+  CHECK(two_faces.front.func == CompareFunction::kLess);
+  CHECK(two_faces.back.func == CompareFunction::kGreater);
+  CHECK(two_faces.back.fail_op == StencilOp::kDecrementClamp);
+  CHECK(two_faces.back.depth_fail_op == StencilOp::kInvert);
+  CHECK(two_faces.back.pass_op == StencilOp::kIncrementWrap);
+
+  const DepthStencilState line = GetDepthStencilState(control, false);
+  CHECK(line.back.func == CompareFunction::kLess);
+  CHECK(line.back.fail_op == StencilOp::kZero);
+}

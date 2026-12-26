@@ -1279,30 +1279,19 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
 
   if (render_target_cache_.GetPath() == RenderTargetCache::Path::kHostRenderTargets) {
     if (render_pass_key.depth_and_color_used & 1) {
-      if (normalized_depth_control.z_enable) {
-        description_out.depth_write_enable = normalized_depth_control.z_write_enable;
-        description_out.depth_compare_op = normalized_depth_control.zfunc;
-      } else {
-        description_out.depth_compare_op = xenos::CompareFunction::kAlways;
-      }
-      if (normalized_depth_control.stencil_enable) {
-        description_out.stencil_test_enable = 1;
-        description_out.stencil_front_fail_op = normalized_depth_control.stencilfail;
-        description_out.stencil_front_pass_op = normalized_depth_control.stencilzpass;
-        description_out.stencil_front_depth_fail_op = normalized_depth_control.stencilzfail;
-        description_out.stencil_front_compare_op = normalized_depth_control.stencilfunc;
-        if (primitive_polygonal && normalized_depth_control.backface_enable) {
-          description_out.stencil_back_fail_op = normalized_depth_control.stencilfail_bf;
-          description_out.stencil_back_pass_op = normalized_depth_control.stencilzpass_bf;
-          description_out.stencil_back_depth_fail_op = normalized_depth_control.stencilzfail_bf;
-          description_out.stencil_back_compare_op = normalized_depth_control.stencilfunc_bf;
-        } else {
-          description_out.stencil_back_fail_op = description_out.stencil_front_fail_op;
-          description_out.stencil_back_pass_op = description_out.stencil_front_pass_op;
-          description_out.stencil_back_depth_fail_op = description_out.stencil_front_depth_fail_op;
-          description_out.stencil_back_compare_op = description_out.stencil_front_compare_op;
-        }
-      }
+      const draw_state::DepthStencilState depth_stencil =
+          draw_state::GetDepthStencilState(normalized_depth_control, primitive_polygonal);
+      description_out.depth_write_enable = depth_stencil.depth_write;
+      description_out.depth_compare_op = depth_stencil.depth_func;
+      description_out.stencil_test_enable = depth_stencil.stencil_enable;
+      description_out.stencil_front_fail_op = depth_stencil.front.fail_op;
+      description_out.stencil_front_pass_op = depth_stencil.front.pass_op;
+      description_out.stencil_front_depth_fail_op = depth_stencil.front.depth_fail_op;
+      description_out.stencil_front_compare_op = depth_stencil.front.func;
+      description_out.stencil_back_fail_op = depth_stencil.back.fail_op;
+      description_out.stencil_back_pass_op = depth_stencil.back.pass_op;
+      description_out.stencil_back_depth_fail_op = depth_stencil.back.depth_fail_op;
+      description_out.stencil_back_compare_op = depth_stencil.back.func;
     }
 
     u32 render_pass_color_rts = render_pass_key.depth_and_color_used >> 1;
