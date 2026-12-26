@@ -24,11 +24,9 @@
 namespace rex::ui {
 
 /** Serves the UI system and its control interface, and loads the driver module of ui.driver. */
-class UIModule final : public Module {
+class UIModule final : public Module, public IModuleEvents {
  public:
   REX_MODULE_NAME(rex::modules::kUI)
-  REX_SERVES_FROM(GetOrCreateSystem(), ::rex::ui::IUISystem, ::rex::ui::IUIControl,
-                  ::rex::IUIThread)
   REX_NEEDS(IAppInfo, ISettingsRegistry, ILogger)
 
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
@@ -36,6 +34,12 @@ class UIModule final : public Module {
   [[nodiscard]] Result<void> PreInit(IModuleManager& modules) override;
   [[nodiscard]] Result<void> Init() override;
   void Shutdown() override;
+
+  std::span<const InterfaceType> GetServedInterfaces() const override;
+  IInterface* QueryInterface(std::string_view name, u32 version) override;
+
+  /** Refuses the unload of the loaded driver. */
+  Result<void> CheckModuleUnload(const ModuleName& name) override;
 
  private:
   UISystem& GetOrCreateSystem();
@@ -46,6 +50,7 @@ class UIModule final : public Module {
   IInterfaceFactory* factory_ = nullptr;
   ISettingsRegistry* settings_ = nullptr;
   ILogger* logger_ = nullptr;
+  IModuleManager* modules_ = nullptr;
   IUIDriver* driver_ = nullptr;
 };
 

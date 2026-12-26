@@ -25,6 +25,7 @@ Result<void> UIModule::Connect(IInterfaceFactory& factory) {
   info_ = factory.Get<IAppInfo>();
   settings_ = factory.Get<ISettingsRegistry>();
   logger_ = factory.Get<ILogger>();
+  modules_ = factory.Get<IModuleManager>();
   factory_ = &factory;
   REX_TRY_VOID(logger_->AddCategories(log::kUILog));
   if (auto registered = settings_->Register(system_->GetSettings()); !registered) {
@@ -42,6 +43,7 @@ void UIModule::Disconnect() {
   info_ = nullptr;
   settings_ = nullptr;
   logger_ = nullptr;
+  modules_ = nullptr;
   driver_ = nullptr;
   factory_ = nullptr;
 }
@@ -94,6 +96,25 @@ void UIModule::Shutdown() {
     system_->SetHeadless(true);
   }
   driver_ = nullptr;
+}
+
+std::span<const InterfaceType> UIModule::GetServedInterfaces() const {
+  return ::rex::detail::kInterfaceTypes<IUISystem, IUIControl, ::rex::IUIThread, IModuleEvents>;
+}
+
+IInterface* UIModule::QueryInterface(std::string_view name, u32 version) {
+  if (IInterface* found = FindModuleInterface<IModuleEvents>(*this, name, version)) {
+    return found;
+  }
+  return FindModuleInterface<IUISystem, IUIControl, ::rex::IUIThread>(GetOrCreateSystem(), name,
+                                                                      version);
+}
+
+Result<void> UIModule::CheckModuleUnload(const ModuleName& name) {
+  if (driver_ && modules_->GetInterface<IUIDriver>(name) == driver_) {
+    return Err(ErrorCategory::kRuntime, "it is the UI driver, change ui.driver and reload");
+  }
+  return Ok();
 }
 
 }  // namespace rex::ui

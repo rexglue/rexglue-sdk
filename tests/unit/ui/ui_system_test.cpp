@@ -182,6 +182,17 @@ REX_TEST_CASE("API serves the UI system only while the app runs", "[ui]") {
   CHECK(REX_INTERFACE(rex::ui::IUISystem) == nullptr);
 }
 
+REX_TEST_CASE("the loaded UI driver does not unload", "[ui]") {
+  UIApp app;
+  REQUIRE(app.Start());
+  rex::IModuleManager* modules = REX_INTERFACE(rex::IModuleManager);
+  REQUIRE(modules);
+  const auto refused = modules->Unload(rex::ModuleName("rexui-fake"));
+  REQUIRE_FALSE(refused);
+  CHECK(refused.error().message.find("it is the UI driver") != std::string::npos);
+  app.Shutdown();
+}
+
 REX_TEST_CASE("headless loop runs", "[ui]") {
   UIApp app(false);
   app.configure = [](rex::ui::IUISystem& ui) {
