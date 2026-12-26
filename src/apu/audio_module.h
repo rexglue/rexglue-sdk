@@ -23,10 +23,9 @@
 namespace rex::apu {
 
 /** Serves the audio system and loads the driver module that apu.driver selects. */
-class AudioModule final : public Module {
+class AudioModule final : public Module, public IModuleEvents {
  public:
   REX_MODULE_NAME(rex::modules::kAudio)
-  REX_SERVES_FROM(GetOrCreateSystem(), ::rex::apu::IAudioSystem)
   REX_NEEDS(ISettingsRegistry, ILogger)
 
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
@@ -35,13 +34,25 @@ class AudioModule final : public Module {
   [[nodiscard]] Result<void> Init() override;
   void Shutdown() override;
 
+  std::span<const InterfaceType> GetServedInterfaces() const override;
+  IInterface* QueryInterface(std::string_view name, u32 version) override;
+
+  /** Takes a driver that arrives when the system holds none. */
+  Result<void> OnModuleLoad(const ModuleName& name) override;
+  /** Releases the driver that leaves and runs the mix without a device. */
+  void OnModuleUnload(const ModuleName& name) override;
+
  private:
+  /** Restarts the mix with the driver, or with none. The streams stay open. */
+  Result<void> ChangeDriver(IAudioDriver* driver);
+
   AudioSystem& GetOrCreateSystem();
 
   std::unique_ptr<AudioSystem> system_;
   bool retired_ = false;
   ISettingsRegistry* settings_ = nullptr;
   ILogger* logger_ = nullptr;
+  IModuleManager* modules_ = nullptr;
   IAudioDriver* driver_ = nullptr;
 };
 

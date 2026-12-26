@@ -130,11 +130,16 @@ class SecondDriver final : public rex::Module, public rex::apu::IAudioDriver {
     }
     return {};
   }
-  rex::Result<rex::u32> OpenDevice(rex::u32 wanted, rex::apu::AudioFill) override { return wanted; }
-  void CloseDevice() override {}
+  rex::Result<rex::u32> OpenDevice(rex::u32 wanted, rex::apu::AudioFill) override {
+    ++opens;
+    return wanted;
+  }
+  void CloseDevice() override { ++closes; }
   bool IsDeviceLost() const override { return false; }
 
   int inits = 0;
+  std::atomic<int> opens{0};
+  std::atomic<int> closes{0};
 
  private:
   rex::ModuleName name_;
@@ -785,4 +790,39 @@ REX_TEST_CASE("the second name of apu.driver runs when the first fails", "[apu]"
   CHECK(app.second.broken.inits == 1);
   CHECK(app.second.spare.inits == 1);
   app.Finish();
+}
+
+REX_TEST_CASE("a driver module changes while the program runs and streams stay open", "[apu]") {
+  g_device.Reset();
+  AudioApp app({{"apu.driver", "fake"}});
+  app.body = [&app](rex::apu::IAudioSystem& audio) {
+    rex::IModuleManager* modules = REX_INTERFACE(rex::IModuleManager);
+    REQUIRE(modules);
+    const rex::ModuleName fake("rexapu-fake");
+    const rex::ModuleName spare("rexapu-spare");
+    std::atomic<int> played{0};
+    auto stream = audio.OpenStream([&played] { ++played; });
+    REQUIRE(stream);
+    Feeder feeder(audio, *stream, Constant(0.25f));
+    REQUIRE(WaitFor([&] { return played >= 4; }));
+
+    REQUIRE(modules->Unload(fake));
+    CHECK(g_device.closes == 1);
+    const int without_device = played;
+    CHECK(WaitFor([&] { return played >= without_device + 4; }));
+
+    REQUIRE(modules->Load(spare));
+    CHECK(app.second.spare.opens == 1);
+    REQUIRE(modules->Unload(spare));
+    CHECK(app.second.spare.closes == 1);
+
+    REQUIRE(modules->Load(fake));
+    CHECK(g_device.opens == 2);
+    const int with_device = played;
+    CHECK(WaitFor([&] { return played >= with_device + 4; }));
+    audio.CloseStream(*stream);
+  };
+  const bool started = static_cast<bool>(app.Start());
+  app.Finish();
+  REQUIRE(started);
 }
