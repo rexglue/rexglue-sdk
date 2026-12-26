@@ -672,6 +672,10 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
   if (instr.opcode == FetchOpcode::kTextureFetch && instr.IsFilteringForced(use_computed_lod)) {
     forced_filtering_texture_mask_ |= UINT32_C(1) << tfetch_index;
   }
+  if (instr.opcode == FetchOpcode::kTextureFetch &&
+      instr.attributes.mip_filter == xenos::TextureFilter::kBaseMap) {
+    base_map_fetch_texture_mask_ |= UINT32_C(1) << tfetch_index;
+  }
   if (instr.opcode == FetchOpcode::kGetTextureComputedLOD &&
       (!use_computed_lod || instr.attributes.use_register_gradients)) {
     REX_ASSERT_ALWAYS();
@@ -826,15 +830,17 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
                   dxbc::Src::LU(0, 0, fetch::kTextureMipLimitFields[0].offset,
                                 fetch::kTextureMipLimitFields[1].offset),
                   RequestTextureFetchConstantWord(tfetch_index, 4));
+        a_.OpIEq(dxbc::Dest::R(locked_mip_temp, 0b1000),
+                 dxbc::Src::R(locked_mip_temp, dxbc::Src::kZZZZ),
+                 dxbc::Src::R(locked_mip_temp, dxbc::Src::kWWWW));
+        SelectBaseMapLevel(instr, dxbc::Dest::R(locked_mip_temp, 0b0100),
+                           dxbc::Src::R(locked_mip_temp, dxbc::Src::kZZZZ));
         a_.OpUShR(dxbc::Dest::R(locked_mip_temp, size_mask), dxbc::Src::R(size_and_is_3d_temp),
                   dxbc::Src::R(locked_mip_temp, dxbc::Src::kZZZZ));
         a_.OpUMax(dxbc::Dest::R(locked_mip_temp, size_mask), dxbc::Src::R(locked_mip_temp),
                   dxbc::Src::LU(1));
-        a_.OpIEq(dxbc::Dest::R(locked_mip_temp, 0b0100),
-                 dxbc::Src::R(locked_mip_temp, dxbc::Src::kZZZZ),
-                 dxbc::Src::R(locked_mip_temp, dxbc::Src::kWWWW));
         a_.OpMovC(dxbc::Dest::R(size_and_is_3d_temp, size_mask),
-                  dxbc::Src::R(locked_mip_temp, dxbc::Src::kZZZZ), dxbc::Src::R(locked_mip_temp),
+                  dxbc::Src::R(locked_mip_temp, dxbc::Src::kWWWW), dxbc::Src::R(locked_mip_temp),
                   dxbc::Src::R(size_and_is_3d_temp));
         PopSystemTemp();
       }
@@ -1188,7 +1194,15 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
       u32 grad_component_count = 0;
       u32 grad_h_lod_temp = UINT32_MAX;
       u32 grad_v_temp = UINT32_MAX;
-      if (instr.attributes.mip_filter != xenos::TextureFilter::kBaseMap) {
+      // A base map reads level 0, and its LOD still selects the filter and takes anisotropic taps.
+      const bool needs_lod =
+          instr.attributes.mip_filter != xenos::TextureFilter::kBaseMap ||
+          instr.attributes.aniso_filter != xenos::AnisoFilter::kDisabled ||
+          instr.attributes.mag_filter == xenos::TextureFilter::kUseFetchConst ||
+          instr.attributes.mag_filter != instr.attributes.min_filter ||
+          (instr.dimension == xenos::FetchOpDimension::k3DOrStacked &&
+           !instr.IsVolumeFilterAlwaysLinear() && !instr.IsVolumeFilterAlwaysPoint());
+      if (needs_lod) {
         grad_h_lod_temp = PushSystemTemp();
         lod_src = dxbc::Src::R(grad_h_lod_temp, dxbc::Src::kWWWW);
         // Explicit LOD adds specified LOD, sampler bias and instruction bias, in 11.3 fixed point.
@@ -2344,6 +2358,40 @@ void DXBCShaderTranslator::LoadVolumeFilter(const ParsedTextureFetchInstruction&
   a_.OpMovC(is_linear_dest, is_minified_src, min_filter_is_linear, mag_filter_is_linear);
 }
 
+void DXBCShaderTranslator::SelectBaseMapLevel(const ParsedTextureFetchInstruction& instr,
+                                              const dxbc::Dest& level_dest,
+                                              const dxbc::Src& level_src) {
+  const xenos::TextureFilter mip_filter = instr.attributes.mip_filter;
+  if (mip_filter != xenos::TextureFilter::kBaseMap &&
+      mip_filter != xenos::TextureFilter::kUseFetchConst) {
+    return;
+  }
+  const u32 tfetch_index = instr.operands[1].storage_index;
+  const u32 temp = PushSystemTemp();
+  // The level that the sampler of the texture caches reads, in Y.
+  a_.OpUBFE(dxbc::Dest::R(temp, 0b0001), dxbc::Src::LU(fetch::kTextureBasePageField.width),
+            dxbc::Src::LU(fetch::kTextureBasePageField.offset),
+            RequestTextureFetchConstantWord(tfetch_index, fetch::kTextureBasePageField.word));
+  a_.OpUBFE(dxbc::Dest::R(temp, 0b0010), dxbc::Src::LU(fetch::kTextureMipLimitFields[0].width),
+            dxbc::Src::LU(fetch::kTextureMipLimitFields[0].offset),
+            RequestTextureFetchConstantWord(tfetch_index, fetch::kTextureMipLimitFields[0].word));
+  a_.OpUMax(dxbc::Dest::R(temp, 0b0010), dxbc::Src::R(temp, dxbc::Src::kYYYY), dxbc::Src::LU(1));
+  a_.OpMovC(dxbc::Dest::R(temp, 0b0010), dxbc::Src::R(temp, dxbc::Src::kXXXX), dxbc::Src::LU(0),
+            dxbc::Src::R(temp, dxbc::Src::kYYYY));
+  if (mip_filter == xenos::TextureFilter::kBaseMap) {
+    a_.OpMov(level_dest, dxbc::Src::R(temp, dxbc::Src::kYYYY));
+  } else {
+    a_.OpUBFE(dxbc::Dest::R(temp, 0b0001), dxbc::Src::LU(fetch::kTextureFilterFields[2].width),
+              dxbc::Src::LU(fetch::kTextureFilterFields[2].offset),
+              RequestTextureFetchConstantWord(tfetch_index, fetch::kTextureFilterFields[2].word));
+    a_.OpIEq(dxbc::Dest::R(temp, 0b0001), dxbc::Src::R(temp, dxbc::Src::kXXXX),
+             dxbc::Src::LU(std::to_underlying(xenos::TextureFilter::kBaseMap)));
+    a_.OpMovC(level_dest, dxbc::Src::R(temp, dxbc::Src::kXXXX),
+              dxbc::Src::R(temp, dxbc::Src::kYYYY), level_src);
+  }
+  PopSystemTemp();
+}
+
 void DXBCShaderTranslator::SnapVolumeSlice(const ParsedTextureFetchInstruction& instr,
                                            u32 coord_temp, u32 size_and_is_3d_temp,
                                            u32 volume_temp) {
@@ -2356,29 +2404,25 @@ void DXBCShaderTranslator::SnapVolumeSlice(const ParsedTextureFetchInstruction& 
   dxbc::Src level_src(dxbc::Src::R(level_temp, dxbc::Src::kZZZZ));
   dxbc::Dest depth_dest(dxbc::Dest::R(level_temp, 0b1000));
   dxbc::Src depth_src(dxbc::Src::R(level_temp, dxbc::Src::kWWWW));
-  // The nearest of the levels in bits 2:5 to 6:9 of word 4.
-  a_.OpUBFE(dxbc::Dest::R(level_temp, 0b0011),
-            dxbc::Src::LU(fetch::kTextureMipLimitFields[0].width),
-            dxbc::Src::LU(fetch::kTextureMipLimitFields[0].offset,
-                          fetch::kTextureMipLimitFields[1].offset, 0, 0),
-            RequestTextureFetchConstantWord(tfetch_index, 4));
-  a_.OpUToF(dxbc::Dest::R(level_temp, 0b0011), dxbc::Src::R(level_temp));
-  if (instr.attributes.mip_filter == xenos::TextureFilter::kBaseMap) {
-    a_.OpMov(level_dest, min_level_src);
-  } else {
+  if (instr.attributes.mip_filter != xenos::TextureFilter::kBaseMap) {
+    // The nearest of the levels in bits 2:5 to 6:9 of word 4.
+    a_.OpUBFE(dxbc::Dest::R(level_temp, 0b0011),
+              dxbc::Src::LU(fetch::kTextureMipLimitFields[0].width),
+              dxbc::Src::LU(fetch::kTextureMipLimitFields[0].offset,
+                            fetch::kTextureMipLimitFields[1].offset, 0, 0),
+              RequestTextureFetchConstantWord(tfetch_index, 4));
+    a_.OpUToF(dxbc::Dest::R(level_temp, 0b0011), dxbc::Src::R(level_temp));
     a_.OpMax(max_level_dest, max_level_src, min_level_src);
     a_.OpMax(level_dest, dxbc::Src::R(volume_temp, dxbc::Src::kYYYY), min_level_src);
     a_.OpMin(level_dest, level_src, max_level_src);
     a_.OpAdd(level_dest, level_src, dxbc::Src::LF(0.5f));
     a_.OpRoundNI(level_dest, level_src);
-    if (instr.attributes.mip_filter == xenos::TextureFilter::kUseFetchConst) {
-      a_.OpUBFE(depth_dest, dxbc::Src::LU(fetch::kTextureFilterFields[2].width),
-                dxbc::Src::LU(fetch::kTextureFilterFields[2].offset),
-                RequestTextureFetchConstantWord(tfetch_index, 3));
-      a_.OpIEq(depth_dest, depth_src,
-               dxbc::Src::LU(std::to_underlying(xenos::TextureFilter::kBaseMap)));
-      a_.OpMovC(level_dest, depth_src, min_level_src, level_src);
-    }
+  }
+  if (instr.attributes.mip_filter == xenos::TextureFilter::kBaseMap ||
+      instr.attributes.mip_filter == xenos::TextureFilter::kUseFetchConst) {
+    a_.OpFToU(level_dest, level_src);
+    SelectBaseMapLevel(instr, level_dest, level_src);
+    a_.OpUToF(level_dest, level_src);
   }
   a_.OpExp(depth_dest, -level_src);
   a_.OpMul(depth_dest, depth_src, dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kZZZZ));

@@ -619,8 +619,19 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       const draw_state::InterlockPixelShaderSpecialization& specialization);
 
   /**
+   * Converts linear to piecewise linear gamma.
+   *
+   * @param linear Float scalar or vector of up to 3 components.
+   * @param linear_pre_saturated True when the linear value is already saturated.
+   * @param ext_inst_glsl_std_450 ID of the imported GLSL.std.450 instruction set.
+   * @param no_contraction True to decorate the arithmetic with NoContraction.
+   * @return ID of the gamma value, of the type of linear.
+   */
+  static spv::Id LinearToPWLGamma(SPIRVBuilder& builder, spv::Id linear, bool linear_pre_saturated,
+                                  spv::Id ext_inst_glsl_std_450, bool no_contraction);
+  /**
    * Converts a color value clamped to [0, 31.875] to 7e3 float with zeros in bits 10:31,
-   * rounding to nearest even.
+   * rounding to nearest with ties up.
    *
    * @param f32_scalar Clamped 32 bit float scalar.
    * @param ext_inst_glsl_std_450 ID of the imported GLSL.std.450 instruction set.
@@ -629,7 +640,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   static spv::Id PreClampedFloat32To7e3(SPIRVBuilder& builder, spv::Id f32_scalar,
                                         spv::Id ext_inst_glsl_std_450);
   /**
-   * As PreClampedFloat32To7e3, but clamps the input to [0, 31.875].
+   * As PreClampedFloat32To7e3, but clamps the input to [0, 31.875] and takes a positive NaN as
+   * 31.875.
    *
    * @param f32_scalar 32 bit float scalar.
    * @param ext_inst_glsl_std_450 ID of the imported GLSL.std.450 instruction set.
@@ -740,6 +752,15 @@ class SPIRVShaderTranslator : public ShaderTranslator {
                              u8 memexport_em_potentially_written_before) override;
 
  private:
+  /**
+   * Returns the mip level that the sampler reads for a base map fetch, when the instruction or the
+   * fetch constant makes it one, and the given level otherwise. That is level 0 with a base
+   * address, and the lowest level of the fetch constant, at least 1, without one.
+   *
+   * @param level An unsigned integer.
+   */
+  spv::Id SelectBaseMapLevel(const ParsedTextureFetchInstruction& instr, spv::Id level);
+
   struct TextureBinding {
     u32 fetch_constant;
     xenos::FetchOpDimension dimension;
@@ -758,7 +779,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     spv::Id variable;
   };
 
-  spv::Id SPIRVSmearScalarResultOrConstant(spv::Id scalar, spv::Id vector_type);
+  static spv::Id SPIRVSmearScalarResultOrConstant(SPIRVBuilder& builder, spv::Id scalar,
+                                                  spv::Id vector_type);
 
   Modification GetSPIRVShaderModification() const {
     return Modification(GetCurrentTranslation().GetModification());
@@ -1104,7 +1126,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * @param gamma_pre_saturated True when the gamma value is already saturated.
    */
   spv::Id PWLGammaToLinear(spv::Id gamma, bool gamma_pre_saturated);
-  spv::Id LinearToPWLGamma(spv::Id linear, bool linear_pre_saturated);
 
   /**
    * Binds 1D and 2D textures, including stacked ones, as 2D arrays.
@@ -1537,6 +1558,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   std::vector<TextureBinding> texture_bindings_;
   /** The fetch constants that a texture fetch of the shader filters, see IsFilteringForced. */
   u32 forced_filtering_texture_mask_;
+  /** The fetch constants that a texture fetch of the shader reads with the base map mip filter. */
+  u32 base_map_fetch_texture_mask_;
   std::vector<SamplerBinding> sampler_bindings_;
 
   /** int for VS as VS, uint3 for VS as compute (kMemExportCompute). */

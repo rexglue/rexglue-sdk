@@ -14,9 +14,12 @@
 #include <array>
 #include <bit>
 #include <cfloat>
+#include <cstring>
+#include <format>
 #include <limits>
 #include <memory>
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -29,6 +32,7 @@
 #include "fake_title_context.h"
 #include "test_memory.h"
 #include "ucode_corpus.h"
+#include "vertex_records.h"
 
 namespace {
 
@@ -276,6 +280,82 @@ std::vector<u32> WrittenTemps(const std::array<f32, 64>& x) {
     }
   }
   return written;
+}
+
+/**
+ * Runs each record as a vfetch of vertex 0 into a register that holds the preload of the record,
+ * and checks the components of its mask against the console words.
+ */
+void CheckConsoleFetches(std::span<const rex::test::FetchRecord> records) {
+  auto& memory = rex::test::GetTestMemory();
+  auto registers = std::make_unique<rex::xenos::RegisterFile>();
+  rex::xenos::VertexFetch fetch_constant{};
+  fetch_constant.type = rex::xenos::FetchConstantType::kVertex;
+  fetch_constant.address = kVertexAddress >> 2;
+  fetch_constant.endian = rex::xenos::Endian::kNone;
+  fetch_constant.size = 4;
+  (*registers)[rex::xenos::Register::SHADER_CONSTANT_FETCH_00_0] = fetch_constant.dword_0;
+  (*registers)[rex::xenos::Register::SHADER_CONSTANT_FETCH_00_1] = fetch_constant.dword_1;
+  rex::test::FakeTitleContext title(memory);
+  rex::gpu::ShaderInterpreter interpreter(*registers, title);
+
+  size_t matched = 0;
+  std::string misses;
+  for (size_t i = 0; i < records.size(); ++i) {
+    const rex::test::FetchRecord& record = records[i];
+    shader_test::VtxFetchFields fields;
+    fields.destination = 1;
+    fields.format = record.fetch.format_number;
+    fields.is_signed = record.fetch.is_signed;
+    fields.is_integer = record.fetch.is_integer;
+    fields.exp_adjust = record.fetch.exp_adjust;
+    fields.signed_rf_mode = record.fetch.signed_rf_mode;
+    fields.destination_swizzle = record.fetch.destination_swizzle;
+    shader_test::Program program;
+    program.Add(shader_test::Exec(0, 1, shader_test::Sequence({true}), true));
+    program.AddBody(fields);
+    const std::vector<u32> ucode = program.Words();
+    std::memcpy(memory.TranslatePhysical<u32*>(kVertexAddress), record.element.data(),
+                sizeof(record.element));
+    f32* const temps = interpreter.GetTempRegisters();
+    std::fill_n(temps, 4, 0.0f);
+    std::memcpy(temps + 4, record.preload.data(), sizeof(record.preload));
+    interpreter.SetShader(rex::xenos::ShaderType::kVertex, ucode.data());
+    interpreter.Execute();
+    std::array<u32, 4> result;
+    std::memcpy(result.data(), temps + 4, sizeof(result));
+    bool is_match = true;
+    for (u32 component = 0; component < 4; ++component) {
+      if (record.mask & (1u << component)) {
+        is_match &= result[component] == record.expected[component];
+      }
+    }
+    matched += is_match;
+    if (!is_match && i + 1 - matched <= 16) {
+      misses += std::format(
+          "record {} format {} signed {} integer {} exp {} rf {} element {:08X} {:08X} {:08X} "
+          "{:08X} mask {:X} console {:08X} {:08X} {:08X} {:08X} interpreter {:08X} {:08X} "
+          "{:08X} {:08X}\n",
+          i, record.fetch.format_number, record.fetch.is_signed, record.fetch.is_integer,
+          record.fetch.exp_adjust, record.fetch.signed_rf_mode, record.element[0],
+          record.element[1], record.element[2], record.element[3], record.mask, record.expected[0],
+          record.expected[1], record.expected[2], record.expected[3], result[0], result[1],
+          result[2], result[3]);
+    }
+  }
+  INFO(misses);
+  INFO("matched " << matched << " of " << records.size() << " records");
+  CHECK(!records.empty());
+  CHECK(matched == records.size());
+}
+
+/** The records of one signed_rf_mode value of V-ROUND or V-SIGNED. */
+std::vector<rex::test::FetchRecord> ReadRFModeRecords(const char* file, u32 signed_rf_mode) {
+  std::vector<rex::test::FetchRecord> records = rex::test::ReadFixedPointRecords(file);
+  std::erase_if(records, [signed_rf_mode](const rex::test::FetchRecord& record) {
+    return record.fetch.signed_rf_mode != signed_rf_mode;
+  });
+  return records;
 }
 
 }  // namespace
@@ -611,4 +691,38 @@ REX_TEST_CASE("The interpreter keeps the predicate of the vector operation as th
     CAPTURE(i, record[0], record[1]);
     CHECK(temps[size_t{5} * 4] == static_cast<f32>(record[5]));
   }
+}
+
+REX_TEST_CASE(
+    "V-ROUND: an interpreted fixed point fetch with signed_rf_mode 0 gives the console bits",
+    "[gpu][shader][interpreter]") {
+  CheckConsoleFetches(ReadRFModeRecords("V-ROUND.txt", 0));
+}
+
+REX_TEST_CASE(
+    "V-ROUND: an interpreted fixed point fetch with signed_rf_mode 1 gives the console bits",
+    "[gpu][shader][interpreter]") {
+  CheckConsoleFetches(ReadRFModeRecords("V-ROUND.txt", 1));
+}
+
+REX_TEST_CASE(
+    "V-SIGNED: an interpreted fixed point fetch with signed_rf_mode 0 gives the console bits",
+    "[gpu][shader][interpreter]") {
+  CheckConsoleFetches(ReadRFModeRecords("V-SIGNED.txt", 0));
+}
+
+REX_TEST_CASE(
+    "V-SIGNED: an interpreted fixed point fetch with signed_rf_mode 1 gives the console bits",
+    "[gpu][shader][interpreter]") {
+  CheckConsoleFetches(ReadRFModeRecords("V-SIGNED.txt", 1));
+}
+
+REX_TEST_CASE("V-PACKED-W: an interpreted fetch of 10_11_11 and 11_11_10 gives w the bits of x",
+              "[gpu][shader][interpreter]") {
+  CheckConsoleFetches(rex::test::ReadPackedWRecords());
+}
+
+REX_TEST_CASE("V-EXPBIAS: an interpreted fetch with an exponent bias gives the console bits",
+              "[gpu][shader][interpreter]") {
+  CheckConsoleFetches(rex::test::ReadExponentBiasRecords());
 }

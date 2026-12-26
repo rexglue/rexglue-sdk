@@ -47,7 +47,6 @@
 #include <rex/string/text.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/vulkan/command_processor.h"
-#include "gpu/xenos/vulkan/geometry_shader_distances.h"
 #include "gpu/xenos/vulkan/guest_dynamic_state.h"
 #include "gpu/xenos/vulkan/pipeline_cache.h"
 #include "gpu/xenos/vulkan/rendering_attachments.h"
@@ -1161,7 +1160,6 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
       command_processor_.GetVulkanDevice()->GetProperties();
 
   const xenos::RegisterFile& regs = register_file_;
-  auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
 
   description_out.vertex_shader_hash = vertex_shader->GetShader().GetUcodeDataHash();
   description_out.vertex_shader_modification = vertex_shader->GetModification();
@@ -1210,7 +1208,6 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
     } else {
       switch (primitive_processing_result.host_primitive_type) {
         case xenos::PrimitiveType::kPointList:
-          geometry_shader = PipelineGeometryShader::kPointList;
           primitive_topology = PipelinePrimitiveTopology::kPointList;
           break;
         case xenos::PrimitiveType::kLineList:
@@ -1230,16 +1227,15 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
           primitive_topology = PipelinePrimitiveTopology::kTriangleStrip;
           break;
         case xenos::PrimitiveType::kRectangleList:
-          geometry_shader = PipelineGeometryShader::kRectangleList;
           primitive_topology = PipelinePrimitiveTopology::kTriangleList;
           break;
         case xenos::PrimitiveType::kQuadList:
-          geometry_shader = PipelineGeometryShader::kQuadList;
           primitive_topology = PipelinePrimitiveTopology::kLineListWithAdjacency;
           break;
         default:
           return false;
       }
+      geometry_shader = GetGeometryShaderType(primitive_processing_result.host_primitive_type);
     }
   }
   description_out.geometry_shader = geometry_shader;
@@ -1257,52 +1253,24 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
   description_out.depth_clamp_enable =
       device_properties.depthClamp && !draw_state::IsClippedByPlanes(regs);
 
-  // Tessellated triangles and quads are polygonal even when the major mode is not explicit,
-  // isolines are lines.
-  bool primitive_polygonal = tessellated
-                                 ? !IsLineDomainHostVertexShaderType(host_vertex_shader_type)
-                                 : draw_state::IsPrimitivePolygonal(regs);
+  bool primitive_polygonal = draw_state::IsPrimitivePolygonal(regs);
   bool rasterization_enabled = draw_state::IsRasterizationDone(
       regs, primitive_polygonal, pixel_shader && pixel_shader->GetShader().GetMemExportEMWritten());
   if (!rasterization_enabled) {
     description_out.rasterizer_discard = 1;
     return true;
   }
-  if (primitive_polygonal) {
-    // A polygon mode serves both faces, the lowest type (points lowest, triangles highest) wins.
-    bool cull_front = pa_su_sc_mode_cntl.cull_front;
-    bool cull_back = pa_su_sc_mode_cntl.cull_back;
-    description_out.cull_front = cull_front;
-    description_out.cull_back = cull_back;
-    if (device_properties.fillModeNonSolid) {
-      xenos::PolygonType polygon_type = xenos::PolygonType::kTriangles;
-      if (!cull_front) {
-        polygon_type = std::min(polygon_type, pa_su_sc_mode_cntl.polymode_front_ptype);
-      }
-      if (!cull_back) {
-        polygon_type = std::min(polygon_type, pa_su_sc_mode_cntl.polymode_back_ptype);
-      }
-      if (pa_su_sc_mode_cntl.poly_mode != xenos::PolygonModeEnable::kDualMode) {
-        polygon_type = xenos::PolygonType::kTriangles;
-      }
-      switch (polygon_type) {
-        case xenos::PolygonType::kPoints:
-        case xenos::PolygonType::kLines:
-          description_out.polygon_mode = PipelinePolygonMode::kLine;
-          break;
-        case xenos::PolygonType::kTriangles:
-          description_out.polygon_mode = PipelinePolygonMode::kFill;
-          break;
-        default:
-          REX_UNHANDLED_CASE(polygon_type);
-          return false;
-      }
-    } else {
-      description_out.polygon_mode = PipelinePolygonMode::kFill;
-    }
-    description_out.front_face_clockwise = pa_su_sc_mode_cntl.face != 0;
-  } else {
-    description_out.polygon_mode = PipelinePolygonMode::kFill;
+  const draw_state::RasterizerState rasterizer =
+      draw_state::GetRasterizerState(regs, primitive_polygonal);
+  description_out.cull_front = rasterizer.cull_front;
+  description_out.cull_back = rasterizer.cull_back;
+  description_out.front_face_clockwise = rasterizer.front_face_clockwise;
+  // A polygon mode serves both faces, the lowest type (points lowest, triangles highest) wins.
+  description_out.polygon_mode = PipelinePolygonMode::kFill;
+  if (device_properties.fillModeNonSolid &&
+      std::min({xenos::PolygonType::kTriangles, rasterizer.front_polygon_type,
+                rasterizer.back_polygon_type}) != xenos::PolygonType::kTriangles) {
+    description_out.polygon_mode = PipelinePolygonMode::kLine;
   }
   if (tessellated && command_processor_.GetVulkanSettings().tessellation_wireframe.Get() &&
       device_properties.fillModeNonSolid) {
@@ -1311,30 +1279,19 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
 
   if (render_target_cache_.GetPath() == RenderTargetCache::Path::kHostRenderTargets) {
     if (render_pass_key.depth_and_color_used & 1) {
-      if (normalized_depth_control.z_enable) {
-        description_out.depth_write_enable = normalized_depth_control.z_write_enable;
-        description_out.depth_compare_op = normalized_depth_control.zfunc;
-      } else {
-        description_out.depth_compare_op = xenos::CompareFunction::kAlways;
-      }
-      if (normalized_depth_control.stencil_enable) {
-        description_out.stencil_test_enable = 1;
-        description_out.stencil_front_fail_op = normalized_depth_control.stencilfail;
-        description_out.stencil_front_pass_op = normalized_depth_control.stencilzpass;
-        description_out.stencil_front_depth_fail_op = normalized_depth_control.stencilzfail;
-        description_out.stencil_front_compare_op = normalized_depth_control.stencilfunc;
-        if (primitive_polygonal && normalized_depth_control.backface_enable) {
-          description_out.stencil_back_fail_op = normalized_depth_control.stencilfail_bf;
-          description_out.stencil_back_pass_op = normalized_depth_control.stencilzpass_bf;
-          description_out.stencil_back_depth_fail_op = normalized_depth_control.stencilzfail_bf;
-          description_out.stencil_back_compare_op = normalized_depth_control.stencilfunc_bf;
-        } else {
-          description_out.stencil_back_fail_op = description_out.stencil_front_fail_op;
-          description_out.stencil_back_pass_op = description_out.stencil_front_pass_op;
-          description_out.stencil_back_depth_fail_op = description_out.stencil_front_depth_fail_op;
-          description_out.stencil_back_compare_op = description_out.stencil_front_compare_op;
-        }
-      }
+      const draw_state::DepthStencilState depth_stencil =
+          draw_state::GetDepthStencilState(normalized_depth_control, primitive_polygonal);
+      description_out.depth_write_enable = depth_stencil.depth_write;
+      description_out.depth_compare_op = depth_stencil.depth_func;
+      description_out.stencil_test_enable = depth_stencil.stencil_enable;
+      description_out.stencil_front_fail_op = depth_stencil.front.fail_op;
+      description_out.stencil_front_pass_op = depth_stencil.front.pass_op;
+      description_out.stencil_front_depth_fail_op = depth_stencil.front.depth_fail_op;
+      description_out.stencil_front_compare_op = depth_stencil.front.func;
+      description_out.stencil_back_fail_op = depth_stencil.back.fail_op;
+      description_out.stencil_back_pass_op = depth_stencil.back.pass_op;
+      description_out.stencil_back_depth_fail_op = depth_stencil.back.depth_fail_op;
+      description_out.stencil_back_compare_op = depth_stencil.back.func;
     }
 
     u32 render_pass_color_rts = render_pass_key.depth_and_color_used >> 1;
@@ -1484,7 +1441,7 @@ VkShaderModule VulkanPipelineCache::GetTessellationControlShader(
   }
 
   u32 input_control_points =
-      GetTessellationInputControlPointCount(host_vertex_shader_type, tessellation_mode);
+      draw_state::GetTessellationInputControlPointCount(host_vertex_shader_type, tessellation_mode);
   u32 output_control_points =
       GetTessellationOutputControlPointCount(host_vertex_shader_type, tessellation_mode);
   if (!input_control_points || !output_control_points) {
@@ -1533,18 +1490,12 @@ bool VulkanPipelineCache::GetGeometryShaderKey(
     REX_ASSERT_ALWAYS();
     return false;
   }
-  GeometryShaderKey key;
-  key.type = geometry_shader_type;
-  key.interpolator_count = rex::BitCount(vertex_shader_modification.vertex.interpolator_mask);
-  key.user_clip_plane_count = vertex_shader_modification.vertex.user_clip_plane_count;
-  key.user_clip_plane_cull = vertex_shader_modification.vertex.user_clip_plane_cull;
-  key.has_vertex_kill_and = vertex_shader_modification.vertex.vertex_kill_and;
-  key.has_point_size = vertex_shader_modification.vertex.output_point_parameters;
-  key.has_point_coordinates = pixel_shader_modification.pixel.param_gen_point;
-  key.point_ps_ucp_mode = vertex_shader_modification.vertex.point_ps_ucp_mode;
+  GeometryShaderKey key =
+      GetCommonGeometryShaderKey(geometry_shader_type, provoking_vertex_last,
+                                 vertex_shader_modification.vertex.output_point_parameters != 0,
+                                 vertex_shader_modification, pixel_shader_modification);
   key.cull_distances_as_clip = vertex_shader_modification.vertex.cull_distances_as_clip;
   key.flat_interpolator_copies = vertex_shader_modification.vertex.flat_interpolator_copies;
-  key.provoking_vertex_last = static_cast<u32>(provoking_vertex_last);
   key_out = key;
   return true;
 }
@@ -1559,7 +1510,7 @@ VkShaderModule VulkanPipelineCache::GetGeometryShader(GeometryShaderKey key) {
       key, SPIRVShaderTranslator::Features(command_processor_.GetVulkanDevice()));
   if (const std::string dump_path = command_processor_.GetXenosSettings().dump_shaders.Get();
       !dump_path.empty()) {
-    gpu::vulkan::objects::DumpShader(dump_path, std::format("gs_{:08X}", key.key), shader_code);
+    gpu::vulkan::objects::DumpShader(dump_path, std::format("gs_{:016X}", key.key), shader_code);
   }
 
   // The handle is stored even when creation fails so it is not retried.
@@ -1569,7 +1520,7 @@ VkShaderModule VulkanPipelineCache::GetGeometryShader(GeometryShaderKey key) {
   if (shader_module == VK_NULL_HANDLE) {
     REXGPU_ERROR(
         "VulkanPipelineCache: Failed to create the primitive type geometry "
-        "shader 0x{:08X}",
+        "shader 0x{:016X}",
         key.key);
   }
   geometry_shaders_.emplace(key, shader_module);
@@ -1633,8 +1584,8 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
   u32 tessellation_patch_control_points = 0;
   if (tessellated) {
     xenos::TessellationMode tessellation_mode = description.tessellation_mode;
-    tessellation_patch_control_points =
-        GetTessellationInputControlPointCount(host_vertex_shader_type, tessellation_mode);
+    tessellation_patch_control_points = draw_state::GetTessellationInputControlPointCount(
+        host_vertex_shader_type, tessellation_mode);
     if (!tessellation_patch_control_points) {
       return fail("tessellation_patch_control_points_zero");
     }

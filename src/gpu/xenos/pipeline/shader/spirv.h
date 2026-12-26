@@ -49,6 +49,8 @@ class SPIRVShader : public Shader {
   u32 GetForcedFilteringTextureMaskAfterTranslation() const {
     return forced_filtering_texture_mask_;
   }
+  /** The fetch constants that a texture fetch of the shader reads with the base map mip filter. */
+  u32 GetBaseMapFetchTextureMaskAfterTranslation() const { return base_map_fetch_texture_mask_; }
 
   struct SamplerBinding {
     u32 fetch_constant : 5;
@@ -73,6 +75,7 @@ class SPIRVShader : public Shader {
   u32 used_texture_mask_ = 0;
   u32 stacked_fetch_texture_mask_ = 0;
   u32 forced_filtering_texture_mask_ = 0;
+  u32 base_map_fetch_texture_mask_ = 0;
 };
 
 }  // namespace rex::gpu

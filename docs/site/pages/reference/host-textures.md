@@ -58,8 +58,8 @@ When the host has no format for such a value, convert the data of the texture or
 | Clamp modes 4, 5 and 7 | Fast: clamp to edge, mirror clamp to edge and border. Fetch constant slot: border, and the shader limits the coordinate. |
 | Filters and anisotropy | The ones of the fetch constant |
 | Border color | The one of the fetch constant |
-| Lowest level (`MinLOD`, `minLod`) | The lowest mip level limit of the fetch constant |
-| Highest level (`MaxLOD`, `maxLod`) | The highest mip level limit of the fetch constant. With the mip filter base map (2) it is the lowest level, plus 0.25 when the sampler has no anisotropic filter. |
+| Lowest level (`MinLOD`, `minLod`) | The lowest mip level limit of the fetch constant. With the mip filter base map (2) it is 0 for a texture with a base address other than 0. |
+| Highest level (`MaxLOD`, `maxLod`) | The highest mip level limit of the fetch constant. With the mip filter base map (2) it is 0 for a sampler with an anisotropic filter and 0.25 for any other sampler, and never less than the lowest level. |
 | LOD bias | Fast: the LOD bias of the fetch constant. Fetch constant slot: 0, and the shader adds the bias. The shader adds the bias of the instruction for both. |
 
 Each slot has one sampler, so the command refuses a shader in which an instruction sets a filter or the anisotropy for a fast or a fetch constant slot. The message gives the slot to list in [`[[exact_texture]]`](shader-layout.md#accuracy).

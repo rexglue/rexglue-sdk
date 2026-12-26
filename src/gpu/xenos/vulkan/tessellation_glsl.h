@@ -12,6 +12,7 @@
 
 #include <string>
 
+#include "gpu/xenos/draw_state.h"
 #include "xenos/shader/shader.h"
 #include <rex/xenos/state.h>
 
@@ -43,50 +44,6 @@ constexpr bool IsPatchIndexedHostVertexShaderType(
 }
 
 /**
- * Returns the control points of a host patch, read from the guest indices: the vertices of a
- * primitive, the index of a patch, or the edge factors of an adaptive patch.
- *
- * @return 0 when the domain is not drawn with the mode.
- */
-constexpr u32 GetTessellationInputControlPointCount(
-    Shader::HostVertexShaderType host_vertex_shader_type,
-    xenos::TessellationMode tessellation_mode) {
-  switch (tessellation_mode) {
-    case xenos::TessellationMode::kDiscrete:
-    case xenos::TessellationMode::kContinuous:
-      switch (host_vertex_shader_type) {
-        case Shader::HostVertexShaderType::kLineDomainCPIndexed:
-          return 2;
-        case Shader::HostVertexShaderType::kLineDomainPatchIndexed:
-          return 1;
-        case Shader::HostVertexShaderType::kTriangleDomainCPIndexed:
-          return 3;
-        case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
-          return 1;
-        case Shader::HostVertexShaderType::kQuadDomainCPIndexed:
-          return 4;
-        case Shader::HostVertexShaderType::kQuadDomainPatchIndexed:
-          return 1;
-        default:
-          return 0;
-      }
-    case xenos::TessellationMode::kAdaptive:
-      switch (host_vertex_shader_type) {
-        case Shader::HostVertexShaderType::kLineDomainPatchIndexed:
-          return 1;
-        case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
-          return 3;
-        case Shader::HostVertexShaderType::kQuadDomainPatchIndexed:
-          return 4;
-        default:
-          return 0;
-      }
-    default:
-      return 0;
-  }
-}
-
-/**
  * Returns the control points the tessellation control shader writes per patch.
  *
  * @return 0 when the domain is not drawn with the mode.
@@ -95,7 +52,7 @@ constexpr u32 GetTessellationOutputControlPointCount(
     Shader::HostVertexShaderType host_vertex_shader_type,
     xenos::TessellationMode tessellation_mode) {
   u32 input_control_points =
-      GetTessellationInputControlPointCount(host_vertex_shader_type, tessellation_mode);
+      draw_state::GetTessellationInputControlPointCount(host_vertex_shader_type, tessellation_mode);
   if (!input_control_points) {
     return 0;
   }

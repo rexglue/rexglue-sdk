@@ -28,7 +28,7 @@
 #include "gpu/xenos/d3d12/tessellation.h"
 #include "gpu/xenos/format/dxbc.h"
 #include "xenos/shader/shader.h"
-#include "gpu/xenos/vulkan/tessellation_glsl.h"
+#include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/xenos_settings.h"
 #include "gpu/ucode_corpus.h"
 
@@ -140,7 +140,7 @@ std::vector<Isoline> DrawLines(WARPDevice& device, const LineDraw& draw) {
   WARPPatchDraw patches;
   patches.vertex_shader = GetTessellationVertexShader(draw.mode);
   patches.hull_shader = GetTessellationHullShader(draw.mode, draw.type);
-  patches.topology = GetTessellationPatchTopology(draw.primitive_type, draw.mode);
+  patches.topology = GetTessellationPatchTopology(draw.type, draw.mode);
   REQUIRE(patches.hull_shader.pShaderBytecode);
   REQUIRE(patches.topology != D3D_PRIMITIVE_TOPOLOGY_UNDEFINED);
   patches.indices = draw.indices;
@@ -188,13 +188,13 @@ REX_TEST_CASE("The hull shaders take as many control points as their patch topol
                                         TessellationMode::kAdaptive}) {
       CAPTURE(static_cast<u32>(domain.type), static_cast<u32>(mode));
       const u32 control_points =
-          rex::gpu::vulkan::GetTessellationInputControlPointCount(domain.type, mode);
+          rex::gpu::draw_state::GetTessellationInputControlPointCount(domain.type, mode);
       const D3D12_SHADER_BYTECODE hull_shader = GetTessellationHullShader(mode, domain.type);
       CHECK((hull_shader.pShaderBytecode != nullptr) == (control_points != 0));
       if (!control_points) {
         continue;
       }
-      CHECK(static_cast<u32>(GetTessellationPatchTopology(domain.primitive_type, mode)) ==
+      CHECK(static_cast<u32>(GetTessellationPatchTopology(domain.type, mode)) ==
             D3D_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST + control_points - 1);
       const rex::test::DXBCShaderStats stats = rex::test::WalkDXBCShader(
           {static_cast<const u8*>(hull_shader.pShaderBytecode), hull_shader.BytecodeLength});
@@ -204,7 +204,7 @@ REX_TEST_CASE("The hull shaders take as many control points as their patch topol
       CHECK(((stats.code[stats.offsets[declaration]] >> 11) & 0b111111) == control_points);
     }
   }
-  CHECK(GetTessellationPatchTopology(PrimitiveType::kPointList, TessellationMode::kDiscrete) ==
+  CHECK(GetTessellationPatchTopology(HostType::kVertex, TessellationMode::kDiscrete) ==
         D3D_PRIMITIVE_TOPOLOGY_UNDEFINED);
 }
 

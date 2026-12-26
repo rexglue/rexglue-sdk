@@ -570,7 +570,6 @@ class VulkanCommandProcessor : public CommandProcessor {
 
   static constexpr u32 kMaxFramesInFlight = 3;
   bool frame_open_ = false;
-  bool frame_used_async_placeholder_pipeline_ = false;
   u64 frame_current_ = 1;
 
   /**

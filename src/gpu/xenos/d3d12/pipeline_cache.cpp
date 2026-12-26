@@ -871,13 +871,15 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentVertexShaderModifica
   modification.vertex.interpolator_mask = interpolator_mask;
 
   auto pa_cl_clip_cntl = regs.Get<xenos::reg::PA_CL_CLIP_CNTL>();
-  const u32 user_clip_planes = draw_state::GetUserClipPlanes(regs);
-  modification.vertex.user_clip_plane_count = rex::BitCount(user_clip_planes);
-  modification.vertex.user_clip_plane_cull =
-      static_cast<u32>(user_clip_planes && pa_cl_clip_cntl.ucp_cull_only_ena);
+  // Direct3D 12 has both clip and cull distances.
+  const VertexDistanceModes distance_modes = GetVertexDistanceModes(
+      draw_state::GetUserClipPlanes(regs), pa_cl_clip_cntl.ucp_cull_only_ena != 0,
+      (shader.GetWritesPointSizeEdgeFlagKillVertex() & 0b100) != 0,
+      pa_cl_clip_cntl.vtx_kill_or != 0, true, true);
+  modification.vertex.user_clip_plane_count = rex::BitCount(distance_modes.user_clip_planes);
+  modification.vertex.user_clip_plane_cull = static_cast<u32>(distance_modes.user_clip_plane_cull);
   modification.vertex.point_ps_ucp_mode = pa_cl_clip_cntl.ps_ucp_mode;
-  modification.vertex.vertex_kill_and = static_cast<u32>(
-      (shader.GetWritesPointSizeEdgeFlagKillVertex() & 0b100) && !pa_cl_clip_cntl.vtx_kill_or);
+  modification.vertex.vertex_kill_and = static_cast<u32>(distance_modes.vertex_kill_and);
 
   modification.vertex.output_point_size = static_cast<u32>(
       (shader.GetWritesPointSizeEdgeFlagKillVertex() & 0b001) &&
@@ -1365,7 +1367,6 @@ bool PipelineCache::GetCurrentStateDescription(
   PipelineDescription& description_out = runtime_description_out.description;
 
   const auto& regs = register_file_;
-  auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
 
   // Unused fields must be zero for comparison and hashing.
   std::memset(&runtime_description_out, 0, sizeof(runtime_description_out));
@@ -1433,20 +1434,8 @@ bool PipelineCache::GetCurrentStateDescription(
             std::to_underlying(PipelinePrimitiveTopologyType::kTriangle);
         break;
     }
-    switch (primitive_processing_result.host_primitive_type) {
-      case xenos::PrimitiveType::kPointList:
-        description_out.geometry_shader = PipelineGeometryShader::kPointList;
-        break;
-      case xenos::PrimitiveType::kRectangleList:
-        description_out.geometry_shader = PipelineGeometryShader::kRectangleList;
-        break;
-      case xenos::PrimitiveType::kQuadList:
-        description_out.geometry_shader = PipelineGeometryShader::kQuadList;
-        break;
-      default:
-        description_out.geometry_shader = PipelineGeometryShader::kNone;
-        break;
-    }
+    description_out.geometry_shader =
+        GetGeometryShaderType(primitive_processing_result.host_primitive_type);
   }
   description_out.provoking_vertex_last = static_cast<u32>(draw_state::IsHostProvokingVertexLast(
       regs,
@@ -1475,37 +1464,21 @@ bool PipelineCache::GetCurrentStateDescription(
     description_out.pixel_shader_modification = pixel_shader->GetModification();
   }
 
-  bool cull_front, cull_back;
-  if (primitive_polygonal) {
-    description_out.front_counter_clockwise = pa_su_sc_mode_cntl.face == 0;
-    cull_front = pa_su_sc_mode_cntl.cull_front != 0;
-    cull_back = pa_su_sc_mode_cntl.cull_back != 0;
-    if (cull_front) {
-      // Culling both faces is handled by disabling rasterization.
-      REX_ASSERT(!cull_back);
-      description_out.cull_mode = PipelineCullMode::kFront;
-    } else if (cull_back) {
-      description_out.cull_mode = PipelineCullMode::kBack;
-    } else {
-      description_out.cull_mode = PipelineCullMode::kNone;
-    }
-    if (!cull_front) {
-      if (pa_su_sc_mode_cntl.polymode_front_ptype != xenos::PolygonType::kTriangles) {
-        description_out.fill_mode_wireframe = 1;
-      }
-    }
-    if (!cull_back) {
-      if (pa_su_sc_mode_cntl.polymode_back_ptype != xenos::PolygonType::kTriangles) {
-        description_out.fill_mode_wireframe = 1;
-      }
-    }
-    if (pa_su_sc_mode_cntl.poly_mode != xenos::PolygonModeEnable::kDualMode) {
-      description_out.fill_mode_wireframe = 0;
-    }
+  const draw_state::RasterizerState rasterizer =
+      draw_state::GetRasterizerState(regs, primitive_polygonal);
+  description_out.front_counter_clockwise = primitive_polygonal && !rasterizer.front_face_clockwise;
+  if (rasterizer.cull_front) {
+    // Culling both faces is handled by disabling rasterization.
+    REX_ASSERT(!rasterizer.cull_back);
+    description_out.cull_mode = PipelineCullMode::kFront;
+  } else if (rasterizer.cull_back) {
+    description_out.cull_mode = PipelineCullMode::kBack;
   } else {
-    cull_front = false;
-    cull_back = false;
+    description_out.cull_mode = PipelineCullMode::kNone;
   }
+  description_out.fill_mode_wireframe =
+      rasterizer.front_polygon_type != xenos::PolygonType::kTriangles ||
+      rasterizer.back_polygon_type != xenos::PolygonType::kTriangles;
   // With ROV the depth bias is applied in the pixel shader, as MSAA needs per sample depth. With
   // the dynamic depth bias, the command processor sets it and the key keeps zero.
   if (!edram_rov_used && !command_processor_.GetD3D12Provider().IsDynamicDepthBiasSupported()) {
@@ -1523,50 +1496,28 @@ bool PipelineCache::GetCurrentStateDescription(
   if (!edram_rov_used) {
     // No stencil, an always passing depth test and no depth writes mean depth is disabled.
     if (bound_depth_and_color_render_target_bits & 1) {
-      if (normalized_depth_control.z_enable) {
-        description_out.depth_func = normalized_depth_control.zfunc;
-        description_out.depth_write = normalized_depth_control.z_write_enable;
-      } else {
-        description_out.depth_func = xenos::CompareFunction::kAlways;
-      }
-      if (normalized_depth_control.stencil_enable) {
+      const draw_state::DepthStencilState depth_stencil =
+          draw_state::GetDepthStencilState(normalized_depth_control, primitive_polygonal);
+      description_out.depth_func = depth_stencil.depth_func;
+      description_out.depth_write = depth_stencil.depth_write;
+      description_out.stencil_front_fail_op = depth_stencil.front.fail_op;
+      description_out.stencil_front_depth_fail_op = depth_stencil.front.depth_fail_op;
+      description_out.stencil_front_pass_op = depth_stencil.front.pass_op;
+      description_out.stencil_front_func = depth_stencil.front.func;
+      description_out.stencil_back_fail_op = depth_stencil.back.fail_op;
+      description_out.stencil_back_depth_fail_op = depth_stencil.back.depth_fail_op;
+      description_out.stencil_back_pass_op = depth_stencil.back.pass_op;
+      description_out.stencil_back_func = depth_stencil.back.func;
+      if (depth_stencil.stencil_enable) {
         description_out.stencil_enable = 1;
-        bool stencil_backface_enable =
-            primitive_polygonal && normalized_depth_control.backface_enable;
-        auto stencil_ref_mask =
-            regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK);
-        auto stencil_ref_mask_back = stencil_ref_mask;
-        if (stencil_backface_enable) {
-          const auto back_face =
-              regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK_BF);
-          // With only one face drawn, its masks go to both.
-          if (cull_front) {
-            stencil_ref_mask = back_face;
-            stencil_ref_mask_back = back_face;
-          } else if (!cull_back && command_processor_.GetD3D12Provider()
-                                       .IsIndependentFrontAndBackStencilRefMaskSupported()) {
-            stencil_ref_mask_back = back_face;
-          }
-        }
-        description_out.stencil_read_mask = stencil_ref_mask.stencilmask;
-        description_out.stencil_write_mask = stencil_ref_mask.stencilwritemask;
-        description_out.stencil_back_read_mask = stencil_ref_mask_back.stencilmask;
-        description_out.stencil_back_write_mask = stencil_ref_mask_back.stencilwritemask;
-        description_out.stencil_front_fail_op = normalized_depth_control.stencilfail;
-        description_out.stencil_front_depth_fail_op = normalized_depth_control.stencilzfail;
-        description_out.stencil_front_pass_op = normalized_depth_control.stencilzpass;
-        description_out.stencil_front_func = normalized_depth_control.stencilfunc;
-        if (stencil_backface_enable) {
-          description_out.stencil_back_fail_op = normalized_depth_control.stencilfail_bf;
-          description_out.stencil_back_depth_fail_op = normalized_depth_control.stencilzfail_bf;
-          description_out.stencil_back_pass_op = normalized_depth_control.stencilzpass_bf;
-          description_out.stencil_back_func = normalized_depth_control.stencilfunc_bf;
-        } else {
-          description_out.stencil_back_fail_op = description_out.stencil_front_fail_op;
-          description_out.stencil_back_depth_fail_op = description_out.stencil_front_depth_fail_op;
-          description_out.stencil_back_pass_op = description_out.stencil_front_pass_op;
-          description_out.stencil_back_func = description_out.stencil_front_func;
-        }
+        const draw_state::StencilReferenceMasks masks = draw_state::GetStencilReferenceMasks(
+            regs, primitive_polygonal, normalized_depth_control,
+            command_processor_.GetD3D12Provider()
+                .IsIndependentFrontAndBackStencilRefMaskSupported());
+        description_out.stencil_read_mask = masks.front.stencilmask;
+        description_out.stencil_write_mask = masks.front.stencilwritemask;
+        description_out.stencil_back_read_mask = masks.back.stencilmask;
+        description_out.stencil_back_write_mask = masks.back.stencilwritemask;
       }
       // The format is set only when depth or stencil is used.
       if (description_out.depth_func != xenos::CompareFunction::kAlways ||
@@ -1599,26 +1550,6 @@ bool PipelineCache::GetCurrentStateDescription(
         /* 15 */ PipelineBlendFactor::kInvAlphaFactor,
         /* 16 */ PipelineBlendFactor::kSrcAlphaSat,
     };
-    // Like kBlendFactorMap, with color modes changed to alpha modes.
-    static const PipelineBlendFactor kBlendFactorAlphaMap[32] = {
-        /*  0 */ PipelineBlendFactor::kZero,
-        /*  1 */ PipelineBlendFactor::kOne,
-        /*  2 */ PipelineBlendFactor::kZero,
-        /*  3 */ PipelineBlendFactor::kZero,
-        /*  4 */ PipelineBlendFactor::kSrcAlpha,
-        /*  5 */ PipelineBlendFactor::kInvSrcAlpha,
-        /*  6 */ PipelineBlendFactor::kSrcAlpha,
-        /*  7 */ PipelineBlendFactor::kInvSrcAlpha,
-        /*  8 */ PipelineBlendFactor::kDestAlpha,
-        /*  9 */ PipelineBlendFactor::kInvDestAlpha,
-        /* 10 */ PipelineBlendFactor::kDestAlpha,
-        /* 11 */ PipelineBlendFactor::kInvDestAlpha,
-        /* 12 */ PipelineBlendFactor::kBlendFactor,
-        /* 13 */ PipelineBlendFactor::kInvBlendFactor,
-        /* 14 */ PipelineBlendFactor::kBlendFactor,
-        /* 15 */ PipelineBlendFactor::kInvBlendFactor,
-        /* 16 */ PipelineBlendFactor::kSrcAlphaSat,
-    };
     for (u32 i = 0; i < 4; ++i) {
       if (!(bound_depth_and_color_render_target_bits & (static_cast<u32>(1) << (1 + i)))) {
         continue;
@@ -1634,8 +1565,10 @@ bool PipelineCache::GetCurrentStateDescription(
         rt.src_blend = kBlendFactorMap[static_cast<u32>(blendcontrol.color_srcblend)];
         rt.dest_blend = kBlendFactorMap[static_cast<u32>(blendcontrol.color_destblend)];
         rt.blend_op = blendcontrol.color_comb_fcn;
-        rt.src_blend_alpha = kBlendFactorAlphaMap[static_cast<u32>(blendcontrol.alpha_srcblend)];
-        rt.dest_blend_alpha = kBlendFactorAlphaMap[static_cast<u32>(blendcontrol.alpha_destblend)];
+        rt.src_blend_alpha = kBlendFactorMap[static_cast<u32>(
+            draw_state::GetAlphaSlotFactor(blendcontrol.alpha_srcblend))];
+        rt.dest_blend_alpha = kBlendFactorMap[static_cast<u32>(
+            draw_state::GetAlphaSlotFactor(blendcontrol.alpha_destblend))];
         rt.blend_op_alpha = blendcontrol.alpha_comb_fcn;
       } else {
         rt.src_blend = PipelineBlendFactor::kOne;
@@ -1674,16 +1607,10 @@ bool PipelineCache::GetGeometryShaderKey(
   }
   REX_ASSERT(vertex_shader_modification.vertex.interpolator_mask ==
              pixel_shader_modification.pixel.interpolator_mask);
-  GeometryShaderKey key;
-  key.type = geometry_shader_type;
-  key.provoking_vertex_last = static_cast<u32>(provoking_vertex_last);
-  key.interpolator_count = rex::BitCount(vertex_shader_modification.vertex.interpolator_mask);
-  key.user_clip_plane_count = vertex_shader_modification.vertex.user_clip_plane_count;
-  key.user_clip_plane_cull = vertex_shader_modification.vertex.user_clip_plane_cull;
-  key.has_vertex_kill_and = vertex_shader_modification.vertex.vertex_kill_and;
-  key.has_point_size = vertex_shader_modification.vertex.output_point_size;
-  key.has_point_coordinates = pixel_shader_modification.pixel.param_gen_point;
-  key.point_ps_ucp_mode = vertex_shader_modification.vertex.point_ps_ucp_mode;
+  GeometryShaderKey key =
+      GetCommonGeometryShaderKey(geometry_shader_type, provoking_vertex_last,
+                                 vertex_shader_modification.vertex.output_point_size != 0,
+                                 vertex_shader_modification, pixel_shader_modification);
   // The inputs of the pixel shader are packed.
   const u32 interpolators_flat = pixel_shader_modification.GetFlatInterpolators();
   u32 interpolators_remaining = pixel_shader_modification.pixel.interpolator_mask;

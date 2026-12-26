@@ -645,7 +645,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
 
   /**
    * Converts a color externally clamped to [0, 31.875] to 7e3 floating point in bits 0 to 9,
-   * rounding to nearest even.
+   * rounding to nearest with ties up.
    *
    * Source and destination may be the same, the temporary must differ from both.
    *
@@ -657,7 +657,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
                                      u32 f32_temp, u32 f32_temp_component, u32 temp_temp,
                                      u32 temp_temp_component);
   /**
-   * Like PreClampedFloat32To7e3 but clamps the input to [0, 31.875].
+   * Like PreClampedFloat32To7e3 but clamps the input to [0, 31.875] and takes a positive NaN as
+   * 31.875.
    *
    * @param f10_temp Temporary register receiving the 7e3 value.
    * @param f32_temp Temporary register holding the float32 source.
@@ -940,6 +941,16 @@ class DXBCShaderTranslator : public ShaderTranslator {
    */
   void LoadVolumeFilter(const ParsedTextureFetchInstruction& instr, u32 size_and_is_3d_temp,
                         u32 grad_h_temp, u32 grad_v_temp, const dxbc::Src& lod, u32 volume_temp);
+  /**
+   * Replaces a mip level with the one that the sampler reads for a base map fetch, when the
+   * instruction or the fetch constant makes it one. That is level 0 with a base address, and the
+   * lowest level of the fetch constant, at least 1, without one.
+   *
+   * @param level_dest One component, an unsigned integer.
+   * @param level_src The same component.
+   */
+  void SelectBaseMapLevel(const ParsedTextureFetchInstruction& instr, const dxbc::Dest& level_dest,
+                          const dxbc::Src& level_src);
   /** Moves Z to the center of its slice in a 3D texture unless the depth filter is linear. */
   void SnapVolumeSlice(const ParsedTextureFetchInstruction& instr, u32 coord_temp,
                        u32 size_and_is_3d_temp, u32 volume_temp);
@@ -1539,6 +1550,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
   std::vector<TextureBinding> texture_bindings_;
   /** The fetch constants that a texture fetch of the shader filters, see IsFilteringForced. */
   u32 forced_filtering_texture_mask_;
+  /** The fetch constants that a texture fetch of the shader reads with the base map mip filter. */
+  u32 base_map_fetch_texture_mask_;
   std::unordered_map<u32, u32> texture_bindings_for_bindful_srv_indices_;
 
   u32 uav_count_;

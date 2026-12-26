@@ -172,9 +172,9 @@ A counter counts what happened in one frame, unless the table marks it as a gaug
 | `texture_load_bytes` | GPU, both drivers | Bytes of those loads |
 | `texture_binding_resets` | GPU, both drivers | Texture requests that found a texture had become outdated since the previous request; each binding is then rechecked at its next use |
 | `extent_estimator_vs_executions` | GPU, both drivers | Vertices whose vertex shader ran on the CPU to estimate the extent of a draw |
-| `async_placeholder_draws_skipped` | GPU, Vulkan | Draws skipped while their pipeline compiled, with `gpu.xenos.async_shader_compilation` |
+| `async_placeholder_draws_skipped` | GPU, both drivers | Draws skipped while their pipeline compiled, with `gpu.xenos.async_shader_compilation` |
 | `extent_estimator_vs_indices` | GPU, both drivers | Indices read to estimate the extent of a draw on the CPU |
-| `frames_skipped_incomplete` | GPU, Vulkan | Frames not presented because they skipped such a draw, with `gpu.vulkan.async_skip_incomplete_frames` |
+| `frames_skipped_incomplete` | GPU, both drivers | Frames not presented because they skipped such a draw, with `gpu.xenos.async_skip_incomplete_frames` |
 | `cp_idle_us` | GPU, both drivers | Microseconds the command processor waited for the title in its ring buffer idle loop |
 | `gpu_wait_us` | GPU, both drivers | Microseconds the command processor waited for the GPU on submission fences |
 | `gpu_busy_us` | GPU, both drivers | With `perf.gpu_timing`, microseconds the GPU was busy with timed submissions |

@@ -24,7 +24,7 @@ namespace rex::xenos {
 void GetSubresourcesFromFetchConstant(const xenos::TextureFetch& fetch, u32* width_minus_1_out,
                                       u32* height_minus_1_out, u32* depth_or_array_size_minus_1_out,
                                       u32* base_page_out, u32* mip_page_out, u32* mip_min_level_out,
-                                      u32* mip_max_level_out) {
+                                      u32* mip_max_level_out, bool base_map_fetched) {
   u32 width_minus_1 = 0;
   u32 height_minus_1 = 0;
   u32 depth_or_array_size_minus_1 = 0;
@@ -87,7 +87,8 @@ void GetSubresourcesFromFetchConstant(const xenos::TextureFetch& fetch, u32* wid
     if (base_page == 0) {
       mip_min_level = std::max(mip_min_level, static_cast<u32>(1));
     }
-    if (mip_min_level != 0) {
+    if (mip_min_level != 0 && !base_map_fetched &&
+        fetch.mip_filter != xenos::TextureFilter::kBaseMap) {
       base_page = 0;
     }
   } else {

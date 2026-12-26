@@ -34,12 +34,37 @@ enum class TextureBorderValue : u8 {
   kTwosComplementMaximum, /**< (2^(w-1) - 1) / (2^w - 1). */
   kGammaInteger,          /**< b * 2^(w-8) / (2^w - 1). */
   kOne,                   /**< 1. */
+  kFloat,                 /**< A float of the border bytes. The flags of a float are its width. */
 };
 
 /** The bits of each component in the packed values of GetTextureBorderValues. */
 constexpr u32 kTextureBorderValueBits = 8;
 /** The bits of the TextureBorderValue in the bits of a component. The width is above them. */
 constexpr u32 kTextureBorderValueRuleBits = 3;
+
+/** The flags of TextureBorderValue::kFloat. */
+constexpr u32 kTextureBorderFloat32Bit = 1;
+constexpr u32 kTextureBorderFloatGammaBit = 2;
+/** In gamma, byte 1 of an odd dword of the texel also has the bits of byte 2. */
+constexpr u32 kTextureBorderFloatOddDwordBit = 4;
+/** A half from bytes 2 and 3 rather than 0 and 1. */
+constexpr u32 kTextureBorderFloatUpperHalfBit = 8;
+
+/** Returns the bits of each component of a float format, and 0 for any other format. */
+constexpr u32 GetTextureBorderFloatBits(xenos::TextureFormat format) {
+  switch (format) {
+    case xenos::TextureFormat::k_16_FLOAT:
+    case xenos::TextureFormat::k_16_16_FLOAT:
+    case xenos::TextureFormat::k_16_16_16_16_FLOAT:
+      return 16;
+    case xenos::TextureFormat::k_32_FLOAT:
+    case xenos::TextureFormat::k_32_32_FLOAT:
+    case xenos::TextureFormat::k_32_32_32_32_FLOAT:
+      return 32;
+    default:
+      return 0;
+  }
+}
 
 /** Returns the byte of a border color component, 255 for a W that the fetch constant forces. */
 constexpr u32 GetTextureBorderByte(xenos::BorderColor border_color, bool force_w_to_max,
@@ -97,6 +122,33 @@ constexpr u32 GetTextureBorderComponentValue(u32 byte, xenos::TextureSign sign, 
 }
 
 /**
+ * Returns the packed values of the four host channels of a float format. A float takes its bytes
+ * from the border color and not from one component, outside the gamma sign mode 1.0 where the
+ * byte is 255 and 0 elsewhere.
+ */
+inline u32 GetTextureBorderFloatValues(const xenos::TextureFetch& fetch) {
+  const u32 bits = GetTextureBorderFloatBits(fetch.format);
+  u32 values = 0;
+  for (u32 channel = 0; channel < 4; ++channel) {
+    const u32 component = GetStoredTextureComponent(fetch.format, channel);
+    u32 flags = bits == 32 ? kTextureBorderFloat32Bit : 0;
+    if (xenos::GetComponentSign(fetch, component) == xenos::TextureSign::kGamma) {
+      flags |= kTextureBorderFloatGammaBit;
+    }
+    if ((component * bits / 32) & 1) {
+      flags |= kTextureBorderFloatOddDwordBit;
+    }
+    if (bits == 16 && (component & 1)) {
+      flags |= kTextureBorderFloatUpperHalfBit;
+    }
+    const u32 value =
+        std::to_underlying(TextureBorderValue::kFloat) | (flags << kTextureBorderValueRuleBits);
+    values |= value << (channel * kTextureBorderValueBits);
+  }
+  return values;
+}
+
+/**
  * Returns the packed values of the four components of the border color of a fetch constant, in the
  * order of the stored components, for GetTextureBorderColor. 0 where every host value is the
  * unsigned fraction.
@@ -108,7 +160,9 @@ constexpr u32 GetTextureBorderComponentValue(u32 byte, xenos::TextureSign sign, 
  */
 inline u32 GetTextureBorderValues(const xenos::TextureFetch& fetch, u8 swizzled_signs,
                                   u32 twos_complement_components) {
-  const bool is_float = fetch.format == xenos::TextureFormat::k_16_16_16_16_FLOAT;
+  if (GetTextureBorderFloatBits(fetch.format)) {
+    return GetTextureBorderFloatValues(fetch);
+  }
   const xenos::FormatInfo& format_info = *xenos::FormatInfo::Get(fetch.format);
   const bool integer = fetch.num_format != 0;
   u32 values = 0;
@@ -119,11 +173,7 @@ inline u32 GetTextureBorderValues(const xenos::TextureFetch& fetch, u8 swizzled_
     }
     const u32 component = GetStoredTextureComponent(fetch.format, source_component);
     const xenos::TextureSign guest_sign = xenos::GetComponentSign(fetch, source_component);
-    auto sign = static_cast<xenos::TextureSign>((swizzled_signs >> (i * 2)) & 0b11);
-    // A float component reads 1 for a byte of 255 and 0 for any other in every mode but gamma.
-    if (is_float && guest_sign != xenos::TextureSign::kGamma) {
-      sign = xenos::TextureSign::kSigned;
-    }
+    const auto sign = static_cast<xenos::TextureSign>((swizzled_signs >> (i * 2)) & 0b11);
     u32 width = format_info.component_bits[component];
     if (!width) {
       width = format_info.component_bits[0];
@@ -181,6 +231,27 @@ constexpr std::array<f32, 4> GetTextureBorderColor(xenos::BorderColor border_col
       case TextureBorderValue::kGammaInteger:
         color[component] = static_cast<f32>(byte << (width - 8)) / highest;
         break;
+      case TextureBorderValue::kFloat: {
+        const bool is_32 = (width & kTextureBorderFloat32Bit) != 0;
+        const bool is_gamma = (width & kTextureBorderFloatGammaBit) != 0;
+        // 1.0 of each half, or of the dword.
+        const u32 one = is_32 ? 0x3F800000u : 0x3C003C00u;
+        u32 word = 0;
+        for (u32 i = 0; i < 4; ++i) {
+          u32 stored = GetTextureBorderByte(border_color, force_w_to_max, i);
+          if (!is_gamma) {
+            stored = stored == 255 ? (one >> (i * 8)) & 0xFF : 0;
+          }
+          word |= stored << (i * 8);
+        }
+        if (is_gamma && (width & kTextureBorderFloatOddDwordBit)) {
+          word |= (word >> 8) & 0xFF00;
+        }
+        const u32 half_shift = width & kTextureBorderFloatUpperHalfBit ? 16 : 0;
+        color[component] = is_32 ? std::bit_cast<f32>(word)
+                                 : xenos::HalfToFloat(static_cast<u16>(word >> half_shift), true);
+        break;
+      }
     }
   }
   return color;

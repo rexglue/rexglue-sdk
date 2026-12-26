@@ -1819,6 +1819,11 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
   }
   REX_PROFILE_GPU_RUN_END(deferred_command_list_.GetProfileZones());
 
+  if (ShouldSkipIncompleteFrame()) {
+    EndSubmission(true);
+    return;
+  }
+
   D3D12_SHADER_RESOURCE_VIEW_DESC swap_texture_srv_desc;
   xenos::TextureFormat frontbuffer_format;
   u32 frontbuffer_width_unscaled = 0, frontbuffer_height_unscaled = 0;
@@ -1835,44 +1840,15 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
   }
   D3D12_RESOURCE_DESC swap_texture_desc = swap_texture_resource->GetDesc();
   // Swap textures may be allocation padded, so use the swap packet region scaled to the source.
-  u32 source_width_scaled = static_cast<u32>(swap_texture_desc.Width);
-  u32 source_height_scaled = static_cast<u32>(swap_texture_desc.Height);
-  auto get_active_swap_dimension = [](u32 packet_unscaled, u32 source_unscaled,
-                                      u32 source_scaled) -> u32 {
-    if (!source_scaled) {
-      return 0;
-    }
-    u32 active_unscaled = packet_unscaled ? packet_unscaled : source_unscaled;
-    if (!active_unscaled) {
-      return source_scaled;
-    }
-    if (source_unscaled) {
-      active_unscaled = std::min(active_unscaled, source_unscaled);
-      u64 active_scaled =
-          (static_cast<u64>(active_unscaled) * source_scaled + (source_unscaled >> 1)) /
-          source_unscaled;
-      return static_cast<u32>(std::clamp<u64>(active_scaled, 1, source_scaled));
-    }
-    return std::min(active_unscaled, source_scaled);
-  };
-  u32 guest_output_width =
-      get_active_swap_dimension(frontbuffer_width, frontbuffer_width_unscaled, source_width_scaled);
-  u32 guest_output_height = get_active_swap_dimension(
-      frontbuffer_height, frontbuffer_height_unscaled, source_height_scaled);
-  if (!guest_output_width) {
-    guest_output_width = source_width_scaled
-                             ? source_width_scaled
-                             : (frontbuffer_width ? frontbuffer_width : frontbuffer_width_unscaled);
-  }
-  if (!guest_output_height) {
-    guest_output_height = source_height_scaled ? source_height_scaled
-                                               : (frontbuffer_height ? frontbuffer_height
-                                                                     : frontbuffer_height_unscaled);
-  }
-  bool swap_source_scaled = frontbuffer_width_unscaled && frontbuffer_height_unscaled &&
-                            (source_width_scaled != frontbuffer_width_unscaled ||
-                             source_height_scaled != frontbuffer_height_unscaled);
-  if (texture_cache_->IsDrawResolutionScaled() && !swap_source_scaled) {
+  const SwapTexture source{frontbuffer_width_unscaled, frontbuffer_height_unscaled,
+                           static_cast<u32>(swap_texture_desc.Width),
+                           static_cast<u32>(swap_texture_desc.Height), frontbuffer_format};
+  const GuestOutputFrame frame = GetGuestOutputFrame(
+      frontbuffer_width, frontbuffer_height, source, title_info_.video_mode.width,
+      title_info_.video_mode.height, GetXenosSettings().present_aspect.Get());
+  const u32 guest_output_width = frame.width;
+  const u32 guest_output_height = frame.height;
+  if (texture_cache_->IsDrawResolutionScaled() && !frame.source_scaled) {
     static bool draw_scale_swap_unscaled_logged = false;
     if (!draw_scale_swap_unscaled_logged) {
       draw_scale_swap_unscaled_logged = true;
@@ -1884,14 +1860,10 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
     }
   }
 
-  const VideoMode video_mode = title_info_.video_mode;
-  u32 display_width = std::max(static_cast<u32>(1), video_mode.width);
-  u32 display_height = std::max(static_cast<u32>(1), video_mode.height);
-  TryParsePresentAspect(GetXenosSettings().present_aspect.Get(), display_width, display_height);
-
   presenter->RefreshGuestOutput(
-      guest_output_width, guest_output_height, display_width, display_height,
-      [this, &swap_texture_srv_desc, frontbuffer_format, swap_texture_resource, guest_output_width,
+      guest_output_width, guest_output_height, frame.display_width, frame.display_height,
+      [this, &swap_texture_srv_desc, use_pwl_gamma_ramp = frame.pwl_gamma_ramp,
+       swap_texture_resource, guest_output_width,
        guest_output_height](gpu::Presenter::GuestOutputRefreshContext& context) -> bool {
         const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
         ID3D12Device* device = provider.GetDevice();
@@ -1937,11 +1909,6 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
             }
           }
         }
-
-        // 8_8_8_8 output uses the 256 entry table gamma ramp, 2_10_10_10 uses the PWL gamma ramp.
-        bool use_pwl_gamma_ramp =
-            frontbuffer_format == xenos::TextureFormat::k_2_10_10_10 ||
-            frontbuffer_format == xenos::TextureFormat::k_2_10_10_10_AS_16_16_16_16;
 
         context.SetIs8bpc(!use_pwl_gamma_ramp && !use_fxaa);
 
@@ -2289,7 +2256,11 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
           render_target_cache_->IsLastUpdateTransferSkipped())) {
     return false;
   }
-  if (pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) == nullptr) {
+  bool pipeline_pending = false;
+  if (pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle, &pipeline_pending) == nullptr) {
+    if (pipeline_pending) {
+      MarkFrameIncomplete();
+    }
     return true;
   }
   // The async placeholder root signature may have been replaced since ConfigurePipeline read it.
@@ -2302,7 +2273,11 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   u32 forced_filtering_texture_mask =
       vertex_shader->GetForcedFilteringTextureMaskAfterTranslation() |
       (pixel_shader != nullptr ? pixel_shader->GetForcedFilteringTextureMaskAfterTranslation() : 0);
-  texture_cache_->RequestTextures(used_texture_mask, forced_filtering_texture_mask);
+  u32 base_map_fetch_texture_mask =
+      vertex_shader->GetBaseMapFetchTextureMaskAfterTranslation() |
+      (pixel_shader != nullptr ? pixel_shader->GetBaseMapFetchTextureMaskAfterTranslation() : 0);
+  texture_cache_->RequestTextures(used_texture_mask, forced_filtering_texture_mask,
+                                  base_map_fetch_texture_mask);
   texture_cache_->LogDimensionMismatches(used_texture_mask,
                                          vertex_shader->GetTextureMasksByDimension());
   if (pixel_shader != nullptr) {
@@ -2420,7 +2395,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   D3D_PRIMITIVE_TOPOLOGY primitive_topology;
   if (primitive_processing_result.IsTessellated()) {
     primitive_topology =
-        GetTessellationPatchTopology(primitive_processing_result.host_primitive_type,
+        GetTessellationPatchTopology(primitive_processing_result.host_vertex_shader_type,
                                      primitive_processing_result.tessellation_mode);
     if (primitive_topology == D3D_PRIMITIVE_TOPOLOGY_UNDEFINED) {
       REXGPU_ERROR(
@@ -3211,6 +3186,7 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
 
   if (is_opening_frame) {
     frame_open_ = true;
+    frame_incomplete_ = false;
 
     std::memset(current_float_constant_map_vertex_, 0, sizeof(current_float_constant_map_vertex_));
     std::memset(current_float_constant_map_pixel_, 0, sizeof(current_float_constant_map_pixel_));
@@ -3451,24 +3427,12 @@ void D3D12CommandProcessor::UpdateFixedFunctionState(
       ff_blend_factor_update_needed_ = false;
     }
 
-    // Xenos has a stencil reference for each face. Where the device has them too (D3D12 options
-    // 14), a draw with back faces gets RB_STENCILREFMASK_BF's reference for them, as in the Vulkan
-    // backend. Otherwise there is one reference for both faces, the back one only when drawing
-    // only back faces.
-    u32 stencil_ref =
-        regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK).stencilref;
-    u32 stencil_ref_back = stencil_ref;
-    if (primitive_polygonal && normalized_depth_control.backface_enable) {
-      stencil_ref_back =
-          regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK_BF).stencilref;
-    }
-    if (!GetD3D12Provider().IsIndependentFrontAndBackStencilRefMaskSupported()) {
-      auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
-      if (pa_su_sc_mode_cntl.cull_front && !pa_su_sc_mode_cntl.cull_back) {
-        stencil_ref = stencil_ref_back;
-      }
-      stencil_ref_back = stencil_ref;
-    }
+    const draw_state::StencilReferenceMasks stencil_ref_masks =
+        draw_state::GetStencilReferenceMasks(
+            regs, primitive_polygonal, normalized_depth_control,
+            GetD3D12Provider().IsIndependentFrontAndBackStencilRefMaskSupported());
+    u32 stencil_ref = stencil_ref_masks.front.stencilref;
+    u32 stencil_ref_back = stencil_ref_masks.back.stencilref;
     ff_stencil_ref_update_needed_ |=
         ff_stencil_ref_ != stencil_ref || ff_stencil_ref_back_ != stencil_ref_back;
     if (ff_stencil_ref_update_needed_) {

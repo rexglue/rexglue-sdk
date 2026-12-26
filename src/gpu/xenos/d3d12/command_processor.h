@@ -205,7 +205,7 @@ class D3D12CommandProcessor : public CommandProcessor {
   void ReleaseScratchGPUBuffer(ID3D12Resource* buffer, D3D12_RESOURCE_STATES new_state);
 
   /**
-   * Returns a pipeline by its handle, waiting for deferred creation, or null when creation failed.
+   * Returns a pipeline by its handle, or null while it is being created and when creation failed.
    */
   ID3D12PipelineState* GetD3D12PipelineByHandle(void* handle) const {
     return pipeline_cache_->GetD3D12PipelineByHandle(handle);

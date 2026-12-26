@@ -12,12 +12,21 @@
 #include "rex_test.h"
 
 #include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <set>
+#include <string>
 #include <vector>
+
+#include <rex/platform/process.h>
+
+#include "temp_folder.h"
 
 #include "gpu/xenos/pipeline/render_target/edram_dump_shader.h"
 #include "gpu/xenos/pipeline/shader/spirv_builder.h"
+#include "shadergen/run_process.h"
 
 using rex::u32;
 using rex::gpu::BuildEDRAMDumpShaderSPIRV;
@@ -154,6 +163,29 @@ void CheckComputeModule(const std::vector<u32>& words, u32 group_x = 0, u32 grou
   }
   CHECK(entry_points == 1);
   CHECK(local_sizes == 1);
+}
+
+/** Finds spirv-val on the path, or returns an empty path. */
+std::filesystem::path FindSpirvVal() {
+#ifdef _WIN32
+  constexpr const char* kName = "spirv-val.exe";
+  constexpr char kPathSeparator = ';';
+#else
+  constexpr const char* kName = "spirv-val";
+  constexpr char kPathSeparator = ':';
+#endif
+  const auto path = rex::platform::GetEnvironmentValue("PATH");
+  for (size_t start = 0; path && start <= path->size();) {
+    const size_t end = std::min(path->find(kPathSeparator, start), path->size());
+    const std::filesystem::path place =
+        std::filesystem::path(path->substr(start, end - start)) / kName;
+    std::error_code error;
+    if (end != start && std::filesystem::is_regular_file(place, error)) {
+      return place;
+    }
+    start = end + 1;
+  }
+  return {};
 }
 
 }  // namespace
@@ -361,6 +393,36 @@ TEST_CASE("EDRAM dump pitches and offsets pack where the shader extracts them", 
       DepthKey(xenos::DepthRenderTargetFormat::kD24FS8, xenos::MSAASamples::k4X);
   // Depth sorts after every color key with the same low bits.
   CHECK(ColorKey(xenos::ColorRenderTargetFormat::k_32_32_FLOAT, xenos::MSAASamples::k4X) < key);
+}
+
+TEST_CASE("EDRAM dump shaders that encode gamma pass spirv-val", "[gpu]") {
+  const std::filesystem::path validator = FindSpirvVal();
+  if (validator.empty()) {
+    SKIP("spirv-val is not on the path");
+  }
+  EDRAMDumpShaderOptions options;
+  options.gamma_as_unorm16 = true;
+  const rex::test::TempFolder folder("rex_dump_shader_");
+  for (xenos::MSAASamples msaa : kSampleCounts) {
+    for (bool direct : {false, true}) {
+      INFO("msaa " << static_cast<u32>(msaa) << " direct " << direct);
+      EDRAMDumpShaderKey key = ColorKey(xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA, msaa);
+      key.direct_resolve = direct;
+      const std::vector<u32> words = BuildEDRAMDumpShaderSPIRV(key, options);
+      REQUIRE_FALSE(words.empty());
+      const std::filesystem::path module = folder.path / "dump.spv";
+      std::ofstream(module, std::ios::binary)
+          .write(reinterpret_cast<const char*>(words.data()),
+                 static_cast<std::streamsize>(words.size() * sizeof(u32)));
+      const rexglue::cli::ProcessResult result = rexglue::cli::RunProcess(
+          validator, {"--target-env", "vulkan1.0", module.string()}, std::chrono::minutes(1));
+      INFO(result.output);
+      INFO(result.error);
+      REQUIRE(result.started);
+      CHECK_FALSE(result.timed_out);
+      CHECK(result.status == 0);
+    }
+  }
 }
 
 namespace {

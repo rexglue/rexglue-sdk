@@ -32,12 +32,12 @@ D3D12_SHADER_BYTECODE GetTessellationHullShader(
     Shader::HostVertexShaderType host_vertex_shader_type);
 
 /**
- * Returns the topology with the control points read from the guest indices: the vertices of a
- * primitive, the index of a patch, or the edge factors of an adaptive patch.
+ * Returns the patch list topology of GetTessellationInputControlPointCount.
  *
- * @return D3D_PRIMITIVE_TOPOLOGY_UNDEFINED when the primitive type is not tessellated.
+ * @return D3D_PRIMITIVE_TOPOLOGY_UNDEFINED when the domain is not drawn with the mode.
  */
-D3D_PRIMITIVE_TOPOLOGY GetTessellationPatchTopology(xenos::PrimitiveType host_primitive_type,
-                                                    xenos::TessellationMode tessellation_mode);
+D3D_PRIMITIVE_TOPOLOGY GetTessellationPatchTopology(
+    Shader::HostVertexShaderType host_vertex_shader_type,
+    xenos::TessellationMode tessellation_mode);
 
 }  // namespace rex::gpu::d3d12

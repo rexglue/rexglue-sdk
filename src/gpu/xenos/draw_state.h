@@ -201,8 +201,78 @@ REX_GPU_XENOS_API extern const i8 kD3D10StandardSamplePositions2x[2][2];
 /** Direct3D 10.1 standard 4x sample positions in 1/16th of a pixel, also used by Vulkan. */
 REX_GPU_XENOS_API extern const i8 kD3D10StandardSamplePositions4x[4][2];
 
+/** Face culling, front face and polygon mode of a draw, from PA_SU_SC_MODE_CNTL. */
+struct RasterizerState {
+  /** cull_front, cull_back and front_face_clockwise are false for draws that are not polygonal. */
+  bool cull_front;
+  bool cull_back;
+  bool front_face_clockwise;
+  /** kTriangles for a culled face, without dual mode and for draws that are not polygonal. */
+  xenos::PolygonType front_polygon_type;
+  xenos::PolygonType back_polygon_type;
+};
+
+/**
+ * Returns the rasterizer state of a draw.
+ *
+ * @param regs Registers of the draw.
+ * @param primitive_polygonal IsPrimitivePolygonal of the draw.
+ * @return The state.
+ */
+REX_GPU_XENOS_API RasterizerState GetRasterizerState(const xenos::RegisterFile& regs,
+                                                     bool primitive_polygonal);
+
 REX_GPU_XENOS_API xenos::reg::RB_DEPTHCONTROL GetNormalizedDepthControl(
     const xenos::RegisterFile& regs);
+
+/** Stencil test function and operations of one face. */
+struct StencilOpState {
+  xenos::CompareFunction func;
+  xenos::StencilOp fail_op;
+  xenos::StencilOp depth_fail_op;
+  xenos::StencilOp pass_op;
+};
+
+/** Depth and stencil tests and writes of a draw. */
+struct DepthStencilState {
+  /** kAlways with the depth test off. */
+  xenos::CompareFunction depth_func;
+  bool depth_write;
+  bool stencil_enable;
+  /** Zero with the stencil test off. back equals front without a separate back face. */
+  StencilOpState front;
+  StencilOpState back;
+};
+
+/**
+ * Returns the depth and stencil state of a draw with a depth target.
+ *
+ * @param normalized_depth_control From GetNormalizedDepthControl.
+ * @param primitive_polygonal IsPrimitivePolygonal of the draw.
+ * @return The state.
+ */
+REX_GPU_XENOS_API DepthStencilState GetDepthStencilState(
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool primitive_polygonal);
+
+/** Stencil reference value and masks of each face. */
+struct StencilReferenceMasks {
+  xenos::reg::RB_STENCILREFMASK front;
+  xenos::reg::RB_STENCILREFMASK back;
+};
+
+/**
+ * Returns the stencil reference and masks of each face. A polygonal draw with a back face takes
+ * RB_STENCILREFMASK_BF for it. With one face culled, the values of the drawn face go to both.
+ *
+ * @param regs Registers of the draw.
+ * @param primitive_polygonal IsPrimitivePolygonal of the draw.
+ * @param normalized_depth_control From GetNormalizedDepthControl.
+ * @param separate_back_face True when the host takes different values for the two faces.
+ * @return The values.
+ */
+REX_GPU_XENOS_API StencilReferenceMasks GetStencilReferenceMasks(
+    const xenos::RegisterFile& regs, bool primitive_polygonal,
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool separate_back_face);
 
 /**
  * Factor converting the guest absolute polygon offset to the host relative constant factor for
@@ -506,6 +576,29 @@ constexpr bool IsBlendMinMax(xenos::BlendOp op) {
 }
 
 /**
+ * Returns the factor as the alpha slot reads it. The color factors read the alpha, and the constant
+ * alpha is the constant color. Undefined values are returned unchanged.
+ */
+constexpr xenos::BlendFactor GetAlphaSlotFactor(xenos::BlendFactor factor) {
+  switch (factor) {
+    case xenos::BlendFactor::kSrcColor:
+      return xenos::BlendFactor::kSrcAlpha;
+    case xenos::BlendFactor::kOneMinusSrcColor:
+      return xenos::BlendFactor::kOneMinusSrcAlpha;
+    case xenos::BlendFactor::kDstColor:
+      return xenos::BlendFactor::kDstAlpha;
+    case xenos::BlendFactor::kOneMinusDstColor:
+      return xenos::BlendFactor::kOneMinusDstAlpha;
+    case xenos::BlendFactor::kConstantAlpha:
+      return xenos::BlendFactor::kConstantColor;
+    case xenos::BlendFactor::kOneMinusConstantAlpha:
+      return xenos::BlendFactor::kOneMinusConstantColor;
+    default:
+      return factor;
+  }
+}
+
+/**
  * Returns whether RT0's blend should take its source factors from a second pixel shader output
  * (dual-source blending). Host render targets store 16-bit fixed colors divided by 32 (the -32 to
  * 32 range in a -1 to 1 one), which also divides the source the blend factors read. Only RT0 may
@@ -677,6 +770,50 @@ REX_GPU_XENOS_API void GetHostBlendConstant(const xenos::RegisterFile& regs,
                                             u32 normalized_color_mask,
                                             u32 bound_depth_and_color_render_target_bits,
                                             bool constant_alpha_color_factors, f32 constant_out[4]);
+
+/**
+ * Returns the control points of a host patch, read from the guest indices: the vertices of a
+ * primitive, the index of a patch, or the edge factors of an adaptive patch.
+ *
+ * @return 0 when the domain is not drawn with the mode.
+ */
+constexpr u32 GetTessellationInputControlPointCount(
+    Shader::HostVertexShaderType host_vertex_shader_type,
+    xenos::TessellationMode tessellation_mode) {
+  switch (tessellation_mode) {
+    case xenos::TessellationMode::kDiscrete:
+    case xenos::TessellationMode::kContinuous:
+      switch (host_vertex_shader_type) {
+        case Shader::HostVertexShaderType::kLineDomainCPIndexed:
+          return 2;
+        case Shader::HostVertexShaderType::kLineDomainPatchIndexed:
+          return 1;
+        case Shader::HostVertexShaderType::kTriangleDomainCPIndexed:
+          return 3;
+        case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
+          return 1;
+        case Shader::HostVertexShaderType::kQuadDomainCPIndexed:
+          return 4;
+        case Shader::HostVertexShaderType::kQuadDomainPatchIndexed:
+          return 1;
+        default:
+          return 0;
+      }
+    case xenos::TessellationMode::kAdaptive:
+      switch (host_vertex_shader_type) {
+        case Shader::HostVertexShaderType::kLineDomainPatchIndexed:
+          return 1;
+        case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
+          return 3;
+        case Shader::HostVertexShaderType::kQuadDomainPatchIndexed:
+          return 4;
+        default:
+          return 0;
+      }
+    default:
+      return 0;
+  }
+}
 
 /** Host tessellation factor range (segments per edge) for the guest levels. */
 struct HostTessellationFactorRange {
@@ -1213,6 +1350,42 @@ struct REX_GPU_XENOS_API ResolveRequest {
     return std::make_pair((width_samples_div_8 + static_cast<u32>(7)) >> 3, height_samples_div_8);
   }
 };
+
+/** How a host color target takes the 16 and 32 bit components of a guest clear value. */
+enum class ClearComponentType : u8 { kUint, kFloat, kSnorm };
+
+struct ResolveColorClearValue {
+  /** float32 bits, or the integers when is_uint. */
+  std::array<u32, 4> bits;
+  bool is_uint;
+};
+
+/**
+ * Returns the clear value of a color resolve in the components of a host color target.
+ *
+ * @param format Format of the guest render target.
+ * @param clear_value Packed value from ResolveRequest::GetColorClearValue.
+ * @param type Ignored for 8, 10 and 7e3 formats. A 32 bit format with another type than kUint
+ *     keeps the guest bits.
+ * @return The components, zero for the ones the format lacks.
+ */
+REX_GPU_XENOS_API ResolveColorClearValue GetResolveColorClearValue(
+    xenos::ColorRenderTargetFormat format, u64 clear_value, ClearComponentType type);
+
+struct ResolveDepthClearValue {
+  /** Host depth, with 20e4 remapped from [0, 2) to [0, 1). */
+  f32 depth;
+  u32 stencil;
+};
+
+/**
+ * Returns the clear value of a depth resolve.
+ *
+ * @param format Format of the guest depth buffer.
+ * @param clear_value Guest depth clear value, with the stencil in its low 8 bits.
+ */
+REX_GPU_XENOS_API ResolveDepthClearValue
+GetResolveDepthClearValue(xenos::DepthRenderTargetFormat format, u64 clear_value);
 
 /**
  * Returns the resolve info from the registers. An invalid resolve leaves info_out empty. It returns

@@ -1866,18 +1866,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
   }
   REX_PROFILE_GPU_RUN_END(deferred_command_buffer_.GetProfileZones());
 
-  bool skip_present_due_async_placeholder =
-      GetVulkanSettings().async_skip_incomplete_frames.Get() &&
-      frame_used_async_placeholder_pipeline_;
-  if (skip_present_due_async_placeholder) {
-    static bool skipped_incomplete_frame_logged = false;
-    if (!skipped_incomplete_frame_logged) {
-      skipped_incomplete_frame_logged = true;
-      REXGPU_WARN(
-          "Skipping Vulkan frame presentation because the frame skipped draws whose "
-          "pipelines were still being created");
-    }
-    REX_PERF_INC("frames_skipped_incomplete");
+  if (ShouldSkipIncompleteFrame()) {
     EndSubmission(true);
     return;
   }
@@ -1896,42 +1885,13 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
     return;
   }
   // Swap textures may be allocation padded, so the swap packet frontbuffer region is preferred.
-  auto get_active_swap_dimension = [](u32 packet_unscaled, u32 source_unscaled,
-                                      u32 source_scaled) -> u32 {
-    if (!source_scaled) {
-      return 0;
-    }
-    u32 active_unscaled = packet_unscaled ? packet_unscaled : source_unscaled;
-    if (!active_unscaled) {
-      return source_scaled;
-    }
-    if (source_unscaled) {
-      active_unscaled = std::min(active_unscaled, source_unscaled);
-      u64 active_scaled =
-          (static_cast<u64>(active_unscaled) * source_scaled + (source_unscaled >> 1)) /
-          source_unscaled;
-      return static_cast<u32>(std::clamp<u64>(active_scaled, 1, source_scaled));
-    }
-    return std::min(active_unscaled, source_scaled);
-  };
-  u32 guest_output_width = get_active_swap_dimension(frontbuffer_width, frontbuffer_width_unscaled,
-                                                     frontbuffer_width_scaled);
-  u32 guest_output_height = get_active_swap_dimension(
-      frontbuffer_height, frontbuffer_height_unscaled, frontbuffer_height_scaled);
-  if (!guest_output_width) {
-    guest_output_width = frontbuffer_width_scaled
-                             ? frontbuffer_width_scaled
-                             : (frontbuffer_width ? frontbuffer_width : frontbuffer_width_unscaled);
-  }
-  if (!guest_output_height) {
-    guest_output_height =
-        frontbuffer_height_scaled
-            ? frontbuffer_height_scaled
-            : (frontbuffer_height ? frontbuffer_height : frontbuffer_height_unscaled);
-  }
-  bool swap_source_scaled = frontbuffer_width_unscaled && frontbuffer_height_unscaled &&
-                            (frontbuffer_width_scaled != frontbuffer_width_unscaled ||
-                             frontbuffer_height_scaled != frontbuffer_height_unscaled);
+  const SwapTexture source{frontbuffer_width_unscaled, frontbuffer_height_unscaled,
+                           frontbuffer_width_scaled, frontbuffer_height_scaled, frontbuffer_format};
+  const GuestOutputFrame frame = GetGuestOutputFrame(
+      frontbuffer_width, frontbuffer_height, source, title_info_.video_mode.width,
+      title_info_.video_mode.height, GetXenosSettings().present_aspect.Get());
+  const u32 guest_output_width = frame.width;
+  const u32 guest_output_height = frame.height;
   if (texture_cache_->IsDrawResolutionScaled()) {
     static bool draw_scale_cache_mismatch_logged = false;
     u32 texture_scale_x = texture_cache_->GetDrawResolutionScaleX();
@@ -1959,7 +1919,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
           guest_output_width, guest_output_height);
     }
   }
-  if (texture_cache_->IsDrawResolutionScaled() && !swap_source_scaled) {
+  if (texture_cache_->IsDrawResolutionScaled() && !frame.source_scaled) {
     static bool draw_scale_swap_unscaled_logged = false;
     if (!draw_scale_swap_unscaled_logged) {
       draw_scale_swap_unscaled_logged = true;
@@ -1978,15 +1938,10 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
       frontbuffer_height_unscaled, guest_output_width, guest_output_height,
       static_cast<u32>(frontbuffer_format));
 
-  const VideoMode video_mode = title_info_.video_mode;
-  u32 display_width = std::max(static_cast<u32>(1), video_mode.width);
-  u32 display_height = std::max(static_cast<u32>(1), video_mode.height);
-  TryParsePresentAspect(GetXenosSettings().present_aspect.Get(), display_width, display_height);
-
   presenter->RefreshGuestOutput(
-      guest_output_width, guest_output_height, display_width, display_height,
-      [this, guest_output_width, guest_output_height, frontbuffer_format, swap_texture_view,
-       swap_post_effect,
+      guest_output_width, guest_output_height, frame.display_width, frame.display_height,
+      [this, guest_output_width, guest_output_height, use_pwl_gamma_ramp = frame.pwl_gamma_ramp,
+       swap_texture_view, swap_post_effect,
        swap_source_needs_rb_swap](gpu::Presenter::GuestOutputRefreshContext& context) -> bool {
         // Opens a submission when the swap is the only command in the frame.
         if (!BeginSubmission(true)) {
@@ -2005,10 +1960,6 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
         bool use_fxaa = swap_post_effect == SwapPostEffect::kFXAA ||
                         swap_post_effect == SwapPostEffect::kFXAAExtreme;
 
-        // The guest initializes the 256 entry table for 8_8_8_8 output and PWL for 2_10_10_10.
-        bool use_pwl_gamma_ramp =
-            frontbuffer_format == xenos::TextureFormat::k_2_10_10_10 ||
-            frontbuffer_format == xenos::TextureFormat::k_2_10_10_10_AS_16_16_16_16;
         bool swap_source_requires_compute_rb_swap =
             !vulkan_device->GetProperties().imageViewFormatSwizzle && swap_source_needs_rb_swap;
         auto select_swap_apply_gamma_compute_pipeline = [&](bool use_pwl,
@@ -3364,7 +3315,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   u32 used_texture_mask =
       vertex_shader->GetUsedTextureMaskAfterTranslation() |
       (pixel_shader != nullptr ? pixel_shader->GetUsedTextureMaskAfterTranslation() : 0);
-  texture_cache_->RequestTextures(used_texture_mask, forced_filtering_texture_mask);
+  u32 base_map_fetch_texture_mask =
+      vertex_shader->GetBaseMapFetchTextureMaskAfterTranslation() |
+      (pixel_shader != nullptr ? pixel_shader->GetBaseMapFetchTextureMaskAfterTranslation() : 0);
+  texture_cache_->RequestTextures(used_texture_mask, forced_filtering_texture_mask,
+                                  base_map_fetch_texture_mask);
   texture_cache_->LogDimensionMismatches(used_texture_mask,
                                          vertex_shader->GetTextureMasksByDimension());
   if (pixel_shader != nullptr) {
@@ -3401,8 +3356,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   pipeline_cache_->GetPipelineAndLayoutByHandle(pipeline_handle, pipeline, pipeline_layout_provider,
                                                 &pipeline_is_placeholder);
   if (pipeline_is_placeholder) {
-    REX_PERF_INC("async_placeholder_draws_skipped");
-    frame_used_async_placeholder_pipeline_ = true;
+    MarkFrameIncomplete();
     return true;
   }
   if (pipeline == VK_NULL_HANDLE || pipeline_layout_provider == nullptr) {
@@ -4818,7 +4772,7 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
 
   if (is_opening_frame) {
     frame_open_ = true;
-    frame_used_async_placeholder_pipeline_ = false;
+    frame_incomplete_ = false;
 
     std::memset(current_float_constant_map_vertex_, 0, sizeof(current_float_constant_map_vertex_));
     std::memset(current_float_constant_map_pixel_, 0, sizeof(current_float_constant_map_pixel_));
@@ -5442,26 +5396,12 @@ void VulkanCommandProcessor::UpdateDynamicState(
     // Masks and references are dynamic in rasterizing guest pipelines, so they are set before any
     // of their draws.
     if (normalized_depth_control.stencil_enable) {
-      xenos::Register stencil_ref_mask_front_reg, stencil_ref_mask_back_reg;
-      if (primitive_polygonal && normalized_depth_control.backface_enable) {
-        if (GetVulkanDevice()->GetProperties().separateStencilMaskRef) {
-          stencil_ref_mask_front_reg = xenos::Register::RB_STENCILREFMASK;
-          stencil_ref_mask_back_reg = xenos::Register::RB_STENCILREFMASK_BF;
-        } else {
-          // Use the back face values when only back faces are drawn.
-          stencil_ref_mask_front_reg = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().cull_front
-                                           ? xenos::Register::RB_STENCILREFMASK_BF
-                                           : xenos::Register::RB_STENCILREFMASK;
-          stencil_ref_mask_back_reg = stencil_ref_mask_front_reg;
-        }
-      } else {
-        stencil_ref_mask_front_reg = xenos::Register::RB_STENCILREFMASK;
-        stencil_ref_mask_back_reg = xenos::Register::RB_STENCILREFMASK;
-      }
-      auto stencil_ref_mask_front =
-          regs.Get<xenos::reg::RB_STENCILREFMASK>(stencil_ref_mask_front_reg);
-      auto stencil_ref_mask_back =
-          regs.Get<xenos::reg::RB_STENCILREFMASK>(stencil_ref_mask_back_reg);
+      const draw_state::StencilReferenceMasks stencil_ref_masks =
+          draw_state::GetStencilReferenceMasks(
+              regs, primitive_polygonal, normalized_depth_control,
+              GetVulkanDevice()->GetProperties().separateStencilMaskRef);
+      const xenos::reg::RB_STENCILREFMASK stencil_ref_mask_front = stencil_ref_masks.front;
+      const xenos::reg::RB_STENCILREFMASK stencil_ref_mask_back = stencil_ref_masks.back;
       dynamic_stencil_compare_mask_front_update_needed_ |=
           dynamic_stencil_compare_mask_front_ != stencil_ref_mask_front.stencilmask;
       dynamic_stencil_compare_mask_front_ = stencil_ref_mask_front.stencilmask;
@@ -5559,9 +5499,9 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
   auto rb_surface_info = regs.Get<xenos::reg::RB_SURFACE_INFO>();
   auto vgt_dma_size = regs.Get<xenos::reg::VGT_DMA_SIZE>();
   auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
-  auto vgt_indx_offset = regs.Get<i32>(xenos::Register::VGT_INDX_OFFSET);
-  auto vgt_max_vtx_indx = regs.Get<u32>(xenos::Register::VGT_MAX_VTX_INDX);
-  auto vgt_min_vtx_indx = regs.Get<u32>(xenos::Register::VGT_MIN_VTX_INDX);
+  i32 vgt_indx_offset = static_cast<i32>(regs.Get<xenos::reg::VGT_INDX_OFFSET>().indx_offset);
+  u32 vgt_max_vtx_indx = regs.Get<xenos::reg::VGT_MAX_VTX_INDX>().max_indx;
+  u32 vgt_min_vtx_indx = regs.Get<xenos::reg::VGT_MIN_VTX_INDX>().min_indx;
 
   bool edram_fragment_shader_interlock =
       render_target_cache_->GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
