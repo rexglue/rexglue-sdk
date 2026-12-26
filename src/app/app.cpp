@@ -28,7 +28,6 @@
 #include <rex/platform/thread.h>
 #include <rex/apu/audio_system.h>
 #include <rex/driver.h>
-#include <rex/driver_module.h>
 #include <rex/app_info.h>
 #include <rex/init.h>
 #include <rex/gpu/graphics_system.h>
@@ -580,18 +579,8 @@ Result<void> App::Init(const CLIArgList& args) {
       return std::vector<std::string>{};
     }
     state.needs = GetRequirements();
-    std::vector<std::string> plugins;
-    const auto add_plugins = [&plugins](std::vector<std::string> modules) {
-      for (std::string& module : modules) {
-        plugins.push_back(std::move(module));
-      }
-    };
     state.DetectHeadless();
-    if (state.needs.graphics) {
-      add_plugins(
-          GetDriverModules(DriverType::kGraphics, state.graphics->GetDriverName(), &factory));
-    }
-    return plugins;
+    return std::vector<std::string>{};
   };
 
   detail::SetInitOwner(this);

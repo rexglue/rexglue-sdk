@@ -31,9 +31,6 @@
 #include <rex/app/app.h>
 #include <rex/app/title_app.h>
 #include <rex/cli.h>
-#include <rex/driver.h>
-#include <rex/driver_module.h>
-#include <rex/driver_registration.h>
 #include <rex/exit_code.h>
 #include <rex/gpu/xenos_graphics_driver.h>
 #include <rex/ui/ui_system.h>
@@ -444,11 +441,11 @@ std::atomic<bool> g_sync_entered{false};
 std::atomic<bool> g_sync_served{false};
 
 /** A graphics driver whose present thread waits on the UI thread once. */
-class SyncGraphics final : public rex::gpu::IXenosGraphicsDriver {
+class SyncGraphics final : public rex::Module, public rex::gpu::IXenosGraphicsDriver {
  public:
-  std::string_view GetName() const override { return "sync"; }
-  rex::Result<void> Initialize(rex::IDriverContext&) override { return {}; }
-  void Shutdown() override {}
+  REX_MODULE_NAME(rex::ModuleName("rexgpu-count"))
+  REX_SERVES(rex::gpu::IGraphicsDriver)
+
   rex::Result<void> AttachTitle(const rex::TitleInfo&, rex::IPhysicalMemory&,
                                 rex::IPhysicalWriteWatch&, rex::IGuestInterrupts&) override {
     return {};
@@ -474,30 +471,23 @@ class SyncGraphics final : public rex::gpu::IXenosGraphicsDriver {
   void WriteRegister(rex::u32, rex::u32) override {}
 };
 
-std::unique_ptr<rex::IDriver> CreateSyncGraphics() {
-  return std::make_unique<SyncGraphics>();
-}
-
-class SyncProvider final : public rex::Module, public rex::IDriverModule {
+class SyncProvider final : public rex::Module {
  public:
   REX_MODULE_NAME(rex::ModuleName("sync_drivers"))
-  REX_SERVES(rex::IDriverModule)
 
   [[nodiscard]] rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
     auto* modules = factory.Get<rex::IModuleManager>();
     REX_TRY_VOID(modules->Register(ui_));
     REX_TRY_VOID(modules->Register(input_));
-    return modules->Register(audio_);
+    REX_TRY_VOID(modules->Register(audio_));
+    return modules->Register(graphics_);
   }
-
-  std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
 
  private:
   rex::test::CountingAudio audio_;
   rex::test::CountingInput input_;
   rex::test_ui::FakeUIDriver ui_{rex::ModuleName("rexui-count")};
-  static constexpr std::array<rex::DriverRegistration, 1> kDrivers = {
-      rex::DriverRegistration{rex::DriverType::kGraphics, "count", &CreateSyncGraphics}};
+  SyncGraphics graphics_;
 };
 
 class SyncApp final : public rex::test::ObjectApp<rex::app::App> {

@@ -19,10 +19,10 @@
 #include <utility>
 #include <vector>
 
+#include <rex/settings_registry.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/packet.h>
 
-#include "fake_driver_context.h"
 #include "fake_title_context.h"
 #include "gpu/xenos/guest_endian.h"
 #include "gpu/xenos/null/null_xenos_graphics_driver.h"
@@ -188,9 +188,8 @@ REX_TEST_CASE_METHOD(Fixture, "EVENT_WRITE_EXT writes the screen extent in its e
                      "[gpu]") {
   auto& memory = rex::test::GetTestMemory();
   rex::test::FakeTitleContext title(memory);
-  rex::test::FakeDriverContext context;
   rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
   const u32 ring = AllocatePhysical(memory);

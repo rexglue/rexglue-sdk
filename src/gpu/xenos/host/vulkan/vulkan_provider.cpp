@@ -21,25 +21,26 @@ namespace rex {
 namespace gpu {
 namespace vulkan {
 
-std::unique_ptr<VulkanProvider> VulkanProvider::Create(const bool with_gpu_emulation,
-                                                       const bool with_presentation,
-                                                       const i32 device_index,
-                                                       const VulkanSettings& settings) {
+Result<std::unique_ptr<VulkanProvider>> VulkanProvider::Create(const bool with_gpu_emulation,
+                                                               const bool with_presentation,
+                                                               const i32 device_index,
+                                                               const VulkanSettings& settings) {
   auto provider = std::make_unique<VulkanProvider>(Key{});
   provider->settings_ = &settings;
 
   provider->vulkan_instance_ = VulkanInstance::Create(with_presentation, settings.validation.Get(),
                                                       settings.log_debug_messages.Get());
   if (!provider->vulkan_instance_) {
-    return nullptr;
+    return Err<std::unique_ptr<VulkanProvider>>(ErrorCategory::kRuntime,
+                                                "no Vulkan instance could be created");
   }
 
   std::vector<VkPhysicalDevice> physical_devices;
   provider->vulkan_instance_->EnumeratePhysicalDevices(physical_devices);
 
   if (physical_devices.empty()) {
-    REXUI_WARN("No Vulkan physical devices available");
-    return nullptr;
+    return Err<std::unique_ptr<VulkanProvider>>(ErrorCategory::kRuntime,
+                                                "no Vulkan physical devices are available");
   }
 
   const VulkanInstance::Functions& ifn = provider->vulkan_instance_->GetFunctions();
@@ -120,17 +121,17 @@ std::unique_ptr<VulkanProvider> VulkanProvider::Create(const bool with_gpu_emula
     }
 
     if (!provider->vulkan_device_) {
-      REXUI_WARN(
-          "Couldn't choose a compatible Vulkan physical device or initialize a "
-          "Vulkan logical device");
-      return nullptr;
+      return Err<std::unique_ptr<VulkanProvider>>(
+          ErrorCategory::kRuntime,
+          "no Vulkan physical device is compatible or its logical device could not be created");
     }
   }
 
   if (with_presentation) {
     provider->ui_samplers_ = UISamplerSet::Create(provider->vulkan_device_.get());
     if (!provider->ui_samplers_) {
-      return nullptr;
+      return Err<std::unique_ptr<VulkanProvider>>(ErrorCategory::kRuntime,
+                                                  "the Vulkan UI samplers could not be created");
     }
   }
 

@@ -34,15 +34,23 @@ bool GraphicsSystem::HasDriver() const {
 }
 
 std::string GraphicsSystem::GetDriverName() const {
-  std::string name = settings_.driver.Get();
-  if (name == "any") {
-#if REX_PLATFORM_WIN32
-    return "xenos-d3d12";
-#else
-    return "xenos-vulkan";
-#endif
+  return state_->loaded_name.empty() ? std::string("none") : state_->loaded_name;
+}
+
+bool GraphicsSystem::RequireVulkanSurface() const {
+  if (state_->loaded_driver != nullptr) {
+    return state_->loaded_driver->RequireVulkanSurface();
   }
-  return name;
+#if REX_PLATFORM_WIN32
+  return false;
+#else
+  return true;
+#endif
+}
+
+void GraphicsSystem::SetLoadedDriver(const rex::gpu::IGraphicsDriver* driver, std::string name) {
+  state_->loaded_driver = driver;
+  state_->loaded_name = std::move(name);
 }
 
 bool GraphicsSystem::HasXenos() const {

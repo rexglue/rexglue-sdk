@@ -13,6 +13,7 @@
 
 #include <chrono>
 #include <memory>
+#include <string>
 
 #include <rex/gpu/graphics_control.h>
 #include <rex/overlay_renderer.h>
@@ -37,6 +38,15 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsC
   std::string GetDriverName() const override;
   void ReportFrame() override;
   rex::gpu::FrameStats GetFrameStats() const override;
+  bool RequireVulkanSurface() const override;
+
+  /**
+   * Takes the driver the module loaded, which the queries report before it is attached.
+   *
+   * @param driver The driver, or null for none.
+   * @param name The name it loaded by. Empty for none.
+   */
+  void SetLoadedDriver(const rex::gpu::IGraphicsDriver* driver, std::string name);
 
   [[nodiscard]] Result<void> AttachTitle(const TitleInfo& info, IPhysicalMemory& memory,
                                          IPhysicalWriteWatch& watch,

@@ -12,15 +12,10 @@
 #pragma once
 
 #include <memory>
-#include <span>
-#include <string>
-#include <string_view>
-#include <vector>
 
-#include <rex/driver.h>
-#include <rex/driver_context.h>
 #include <rex/app_info.h>
 #include <rex/gpu/graphics_control.h>
+#include <rex/gpu/graphics_driver.h>
 #include <rex/logging/log_category.h>
 #include <rex/logging/logger.h>
 #include <rex/module.h>
@@ -32,18 +27,19 @@
 namespace rex::gpu {
 
 /**
- * Serves the system and its control interface, selects and attaches the driver at Init, and
- * detaches and stops it at Shutdown.
+ * Serves the system and its control interface, loads the driver module of gpu.driver at PreInit,
+ * attaches it at Init and detaches it at Shutdown.
  */
 class GraphicsModule final : public Module {
  public:
   REX_MODULE_NAME(rex::modules::kGraphics)
   REX_SERVES_FROM(GetOrCreateSystem(), ::rex::gpu::IGraphicsSystem, ::rex::gpu::IGraphicsControl)
-  REX_NEEDS(IDriverContext, IAppInfo, ISettingsRegistry, ILogger)
+  REX_NEEDS(IAppInfo, ISettingsRegistry, ILogger)
   REX_INIT_AFTER(::rex::ui::IUISystem)
 
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
   void Disconnect() override;
+  [[nodiscard]] Result<void> PreInit(IModuleManager& modules) override;
   [[nodiscard]] Result<void> Init() override;
   void Shutdown() override;
 
@@ -56,8 +52,7 @@ class GraphicsModule final : public Module {
   IInterfaceFactory* factory_ = nullptr;
   ISettingsRegistry* settings_ = nullptr;
   ILogger* logger_ = nullptr;
-  IDriverContext* context_ = nullptr;
-  std::unique_ptr<IDriver> driver_;
+  IGraphicsDriver* driver_ = nullptr;
 };
 
 }  // namespace rex::gpu

@@ -81,8 +81,7 @@ Result<void> UIModule::Init() {
       REXUI_WARN("window title: {}", set.error().message);
     }
   }
-  if (auto started =
-          system_->Start(driver_, input, *audio, *graphics, *factory_, *settings_, *logger_);
+  if (auto started = system_->Start(driver_, input, *audio, *graphics, *settings_, *logger_);
       !started) {
     return fail(started.error());
   }

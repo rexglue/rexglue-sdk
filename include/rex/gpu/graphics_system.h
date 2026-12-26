@@ -55,7 +55,7 @@ class GraphicsSettings final : public SettingOwner {
  * Vd calls and GPU register accesses to a Xenos driver. With no driver a project that presents
  * itself calls ReportFrame and UISystem::DrawOverlays from its own present.
  */
-REX_DECLARE_INTERFACE(IGraphicsSystem, 4)
+REX_DECLARE_INTERFACE(IGraphicsSystem, 5)
   virtual GraphicsSettings& GetSettings() = 0;
 
   virtual bool HasDriver() const = 0;
@@ -72,6 +72,15 @@ REX_DECLARE_INTERFACE(IGraphicsSystem, 4)
 
   /** Returns the frame counters. Any thread. The result is a snapshot. */
   virtual FrameStats GetFrameStats() const = 0;
+
+  /**
+   * Returns what the window needs to have for the graphics driver, valid after the PreInit of the
+   * graphics module.
+   *
+   * @return True when the loaded driver presents through a Vulkan surface. With no driver, false on
+   *         Windows and true elsewhere.
+   */
+  virtual bool RequireVulkanSurface() const = 0;
 };
 
 }  // namespace rex::gpu

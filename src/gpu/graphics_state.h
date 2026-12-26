@@ -18,6 +18,7 @@
 #include <mutex>
 #include <optional>
 #include <stop_token>
+#include <string>
 #include <thread>
 #include <utility>
 
@@ -57,6 +58,8 @@ struct GraphicsSystem::State {
 
   GraphicsSystem& owner;
   rex::gpu::IGraphicsDriver* driver = nullptr;
+  const rex::gpu::IGraphicsDriver* loaded_driver = nullptr;
+  std::string loaded_name;
   MoveOnlyFunction<bool(std::chrono::milliseconds)> serve_ui;
   rex::gpu::IXenosGraphicsDriver* xenos = nullptr;
   std::jthread present_thread;

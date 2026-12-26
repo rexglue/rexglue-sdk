@@ -27,10 +27,6 @@
 
 #include <imgui.h>
 #include <rex/apu/audio_driver.h>
-#include <rex/driver.h>
-#include <rex/driver_context.h>
-#include <rex/driver_registration.h>
-#include <rex/driver_module.h>
 #include <rex/gpu/graphics_driver.h>
 #include <rex/gpu/xenos_graphics_driver.h>
 #include <rex/hid/input_driver.h>
@@ -98,11 +94,11 @@ class CountingAudio final : public rex::Module, public rex::apu::IAudioDriver {
   bool IsDeviceLost() const override { return false; }
 };
 
-class CountingGraphics final : public rex::gpu::IXenosGraphicsDriver {
+class CountingGraphics final : public rex::Module, public rex::gpu::IXenosGraphicsDriver {
  public:
-  std::string_view GetName() const override { return "count"; }
-  rex::Result<void> Initialize(rex::IDriverContext&) override { return {}; }
-  void Shutdown() override {}
+  REX_MODULE_NAME(rex::ModuleName("rexgpu-count"))
+  REX_SERVES(rex::gpu::IGraphicsDriver)
+
   rex::Result<void> AttachTitle(const rex::TitleInfo&, rex::IPhysicalMemory&,
                                 rex::IPhysicalWriteWatch&, rex::IGuestInterrupts&) override {
     ++g_counts.graphics_attach;
@@ -123,30 +119,23 @@ class CountingGraphics final : public rex::gpu::IXenosGraphicsDriver {
   void WriteRegister(rex::u32, rex::u32) override {}
 };
 
-inline std::unique_ptr<rex::IDriver> CreateGraphics() {
-  return std::make_unique<CountingGraphics>();
-}
-
-class CountingProvider final : public rex::Module, public rex::IDriverModule {
+class CountingProvider final : public rex::Module {
  public:
   REX_MODULE_NAME(rex::ModuleName("count"))
-  REX_SERVES(rex::IDriverModule)
 
   [[nodiscard]] rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
     auto* modules = factory.Get<rex::IModuleManager>();
     REX_TRY_VOID(modules->Register(ui_));
     REX_TRY_VOID(modules->Register(input_));
-    return modules->Register(audio_);
+    REX_TRY_VOID(modules->Register(audio_));
+    return modules->Register(graphics_);
   }
-
-  std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
 
  private:
   CountingAudio audio_;
   CountingInput input_;
   rex::test_ui::FakeUIDriver ui_{rex::ModuleName("rexui-count")};
-  static constexpr std::array<rex::DriverRegistration, 1> kDrivers = {
-      rex::DriverRegistration{rex::DriverType::kGraphics, "count", &CreateGraphics}};
+  CountingGraphics graphics_;
 };
 
 inline bool WaitFor(const std::function<bool()>& done) {

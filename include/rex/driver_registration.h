@@ -22,7 +22,6 @@ struct DriverRegistration {
   std::string_view name; /**< The name it is selected by. */
   /** Creates the driver. Called only when it is selected. */
   std::unique_ptr<IDriver> (*create)();
-  bool vulkan_surface = false; /**< A graphics driver presents through a Vulkan surface. */
 };
 
 }  // namespace rex

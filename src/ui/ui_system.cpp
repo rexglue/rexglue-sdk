@@ -8,7 +8,6 @@
 #include <utility>
 
 #include <rex/apu/audio_system.h>
-#include <rex/driver_module.h>
 #include <rex/path_settings.h>
 #include <rex/platform/process.h>
 #include <rex/gpu/graphics_system.h>
@@ -325,11 +324,7 @@ void UISystem::State::OpenWindow() {
   config.fullscreen_exclusive = fullscreen.exclusive;
   config.monitor = fullscreen.monitor;
   if (graphics) {
-    const std::string graphics_driver = graphics->GetDriverName();
-    const DriverRegistration* registration =
-        FindDriver(*drivers, DriverType::kGraphics, graphics_driver);
-    config.vulkan_surface =
-        registration ? registration->vulkan_surface : graphics_driver == "xenos-vulkan";
+    config.vulkan_surface = graphics->RequireVulkanSurface();
   }
   config.mode_width = fullscreen.mode_width;
   config.mode_height = fullscreen.mode_height;
@@ -444,8 +439,7 @@ void UISystem::State::CloseWindow() {
 
 Result<void> UISystem::Start(rex::ui::IUIDriver* ui_driver, rex::hid::IInputSystem* input,
                              rex::apu::IAudioSystem& audio, rex::gpu::IGraphicsSystem& graphics,
-                             IInterfaceFactory& drivers, ISettingsRegistry& settings,
-                             ILogger& logger) {
+                             ISettingsRegistry& settings, ILogger& logger) {
   State& s = *state_;
   if (s.started.load()) {
     return Err(ErrorCategory::kRuntime, "the UI system already started");
@@ -455,7 +449,6 @@ Result<void> UISystem::Start(rex::ui::IUIDriver* ui_driver, rex::hid::IInputSyst
   s.input = input;
   s.audio = &audio;
   s.graphics = &graphics;
-  s.drivers = &drivers;
   s.registry = &settings;
   s.logger = &logger;
   s.headless = !ui_driver || !ui_driver->HasDisplay();
