@@ -2807,7 +2807,7 @@ REX_TEST_CASE("Fast texture fetches leave the coordinates and fractions to the h
   CHECK(ConstantMultiples(SPIRVValueGraph(exact), 64.0f).size() == 2);
   CHECK(CountGLSL(fast, GLSLstd450RoundEven) == 0);
   CHECK(CountGLSL(exact, GLSLstd450RoundEven) == 1);
-  // The rounding offset over the size of each axis, besides the divisions of the halfway border.
+  // Without an offset, a fast fetch divides only the margin of the halfway border by the size.
   const auto offset_divisions = [](const std::vector<u32>& words) {
     const SPIRVValueGraph graph(words);
     return graph
@@ -2818,7 +2818,8 @@ REX_TEST_CASE("Fast texture fetches leave the coordinates and fractions to the h
                  })
         .size();
   };
-  CHECK(offset_divisions(fast) == offset_divisions(exact) + 2);
+  CHECK(offset_divisions(fast) == offset_divisions(exact));
+  CHECK(CheckPhis(fast).undominated_incoming == 0);
 }
 
 REX_TEST_CASE("Fast texture fetches keep the cut on constants that getWeights reads", "[gpu]") {
