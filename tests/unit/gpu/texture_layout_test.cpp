@@ -190,6 +190,56 @@ REX_TEST_CASE("The tail levels of a 2x1 texture go along X", "[gpu]") {
   CHECK(y == 8);
 }
 
+REX_TEST_CASE("The levels of a volume past 1x1 are at a Z offset from the depth and the level",
+              "[gpu][texture]") {
+  using rex::xenos::TextureFormat;
+  struct Case {
+    rex::u32 width, height, depth, level, z;
+  };
+  for (const Case& c : {Case{4, 4, 256, 3, 128}, Case{4, 4, 256, 8, 4}, Case{8, 8, 65, 4, 32},
+                        Case{5, 5, 128, 4, 32}, Case{16, 32, 256, 6, 16}, Case{32, 32, 256, 6, 16},
+                        Case{64, 32, 256, 7, 8}}) {
+    CAPTURE(c.width, c.height, c.depth, c.level);
+    rex::u32 x = 0;
+    rex::u32 y = 0;
+    rex::u32 z = 0;
+    REQUIRE(rex::xenos::GetPackedMipOffset(c.width, c.height, c.depth, TextureFormat::k_8_8_8_8,
+                                           c.level, x, y, z));
+    CHECK(x == 0);
+    CHECK(y == 0);
+    CHECK(z == c.z);
+  }
+}
+
+REX_TEST_CASE("The levels of a packed tail up to 1x1 are along X or Y", "[gpu][texture]") {
+  using rex::xenos::TextureFormat;
+  struct Case {
+    rex::u32 width, height, depth, level, x, y;
+  };
+  for (const Case& c : {Case{32, 32, 256, 4, 0, 8}, Case{32, 32, 256, 5, 0, 4},
+                        Case{16, 16, 1, 4, 0, 4}, Case{64, 16, 1, 3, 32, 0}}) {
+    CAPTURE(c.width, c.height, c.depth, c.level);
+    rex::u32 x = 0;
+    rex::u32 y = 0;
+    rex::u32 z = 0;
+    REQUIRE(rex::xenos::GetPackedMipOffset(c.width, c.height, c.depth, TextureFormat::k_8_8_8_8,
+                                           c.level, x, y, z));
+    CHECK(x == c.x);
+    CHECK(y == c.y);
+    CHECK(z == 0);
+  }
+}
+
+REX_TEST_CASE("The extent of the packed tail of a volume reaches the levels past 1x1",
+              "[gpu][texture]") {
+  const rex::xenos::GuestTextureLayout layout =
+      rex::xenos::GetGuestTextureLayout(rex::xenos::DataDimension::k3D, 1, 4, 4, 65, true,
+                                        rex::xenos::TextureFormat::k_8_8_8_8, true, true, 6);
+  REQUIRE(layout.packed_level == 0);
+  CHECK(layout.base.z_extent == 65);
+  CHECK(layout.mips[0].z_extent == 72);
+}
+
 REX_TEST_CASE("CopySwapBlock writes only the block in every endian mode", "[gpu]") {
   using rex::xenos::Endian;
   // Eight bytes of input, then guard bytes the copy must not change.

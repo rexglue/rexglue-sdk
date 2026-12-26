@@ -147,12 +147,9 @@ bool GetPackedMipOffset(u32 width, u32 height, u32 depth, xenos::TextureFormat f
       y_blocks = offset;
     }
     if (offset < 4) {
-      u32 log2_depth = rex::log2_ceil(depth);
-      if (log2_depth > 1 + packed_mip) {
-        z_blocks = (log2_depth - packed_mip) * 4;
-      } else {
-        z_blocks = 4;
-      }
+      x_blocks = 0;
+      y_blocks = 0;
+      z_blocks = 4u << (std::max(rex::log2_ceil(depth), mip) - mip);
     } else {
       z_blocks = 0;
     }
