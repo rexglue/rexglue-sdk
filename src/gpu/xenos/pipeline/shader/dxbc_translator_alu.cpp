@@ -148,7 +148,14 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
       u32 identical = instr.vector_operands[0].GetIdenticalComponents(instr.vector_operands[1]) &
                       used_result_components;
       u32 different = used_result_components & ~identical;
-      if (different) {
+      if (different && !UsesExactMath()) {
+        const dxbc::Dest dest = dxbc::Dest::R(system_temp_result_, different);
+        if (instr.vector_opcode == AluVectorOpcode::kMin) {
+          a_.OpMin(dest, operands[0], operands[1]);
+        } else {
+          a_.OpMax(dest, operands[0], operands[1]);
+        }
+      } else if (different) {
         // Shader Model 3 NaN behavior (`a op b ? a : b`, not fmax/fmin).
         ALUCodeEmitter emitter(*this, different);
         const dxbc::Src compare_0 = ALUFlushCompareOperand(emitter, operands[0]);
@@ -657,7 +664,9 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
         u32 identical = instr.vector_operands[0].GetIdenticalComponents(instr.vector_operands[1]) &
                         used_result_components;
         u32 different = used_result_components & ~identical;
-        if (different) {
+        if (different && !UsesExactMath()) {
+          a_.OpMax(dxbc::Dest::R(system_temp_result_, different), operands[0], operands[1]);
+        } else if (different) {
           // Shader Model 3 NaN behavior (`a >= b ? a : b`, not fmax).
           ALUCodeEmitter emitter(*this, different);
           const dxbc::Src compare_0 = ALUFlushCompareOperand(emitter, operands[0]);
@@ -798,6 +807,12 @@ void DXBCShaderTranslator::ProcessScalarAluOperation(const ParsedALUInstruction&
     case AluScalarOpcode::kMins:
       if (instr.scalar_operands[0].components[0] == instr.scalar_operands[0].components[1]) {
         a_.OpMov(ps_dest, operand_0_a);
+      } else if (!UsesExactMath()) {
+        if (instr.scalar_opcode == AluScalarOpcode::kMins) {
+          a_.OpMin(ps_dest, operand_0_a, operand_0_b);
+        } else {
+          a_.OpMax(ps_dest, operand_0_a, operand_0_b);
+        }
       } else {
         // Shader Model 3 NaN behavior (`a op b ? a : b`, not fmax/fmin).
         ALUCodeEmitter emitter(*this, 0);
@@ -928,6 +943,8 @@ void DXBCShaderTranslator::ProcessScalarAluOperation(const ParsedALUInstruction&
                 dxbc::Src::R(system_temp_ps_pc_p0_a0_, dxbc::Src::kWWWW));
       if (identical) {
         a_.OpMov(ps_dest, operand_0_a);
+      } else if (!UsesExactMath()) {
+        a_.OpMax(ps_dest, operand_0_a, operand_0_b);
       } else {
         // Shader Model 3 NaN behavior (`a >= b ? a : b`, not fmax).
         a_.OpGE(ps_dest, compare_a, ALUFlushCompareOperand(emitter, operand_0_b));
