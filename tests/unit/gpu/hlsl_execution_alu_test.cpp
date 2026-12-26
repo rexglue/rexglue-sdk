@@ -792,18 +792,13 @@ REX_TEST_CASE("An emitted max and min return the unflushed operand bits of a den
       {"min", 0x00000000, 0x80000001, 0x80000001},  {"min", 0x00000001, 0x80000000, 0x80000000},
       {"maxs", 0x00000001, 0x80000000, 0x00000001}, {"mins", 0x00000000, 0x80000001, 0x80000001},
   };
-  struct Mode {
-    bool is_exact;
-    Stage stage;
-  };
-  for (const Mode mode :
-       {Mode{true, Stage::kVertex}, Mode{true, Stage::kPixel}, Mode{false, Stage::kVertex}}) {
-    HLSLStageRunner runner(mode.is_exact);
+  HLSLStageRunner runner(true);
+  for (const Stage stage : {Stage::kVertex, Stage::kPixel}) {
     for (const Case& test : cases) {
       const std::array<OpInputs, 1> inputs = {OpInputs{test.a, test.b, 0, 0, 0, 0, 0, 0}};
-      const std::vector<u32> actual = RunOp(runner, mode.stage, FindOp(test.op), inputs);
-      INFO(GetStageName(mode.stage) << " " << test.op << " a " << std::format("{:08X}", test.a)
-                                    << " b " << std::format("{:08X}", test.b));
+      const std::vector<u32> actual = RunOp(runner, stage, FindOp(test.op), inputs);
+      INFO(GetStageName(stage) << " " << test.op << " a " << std::format("{:08X}", test.a) << " b "
+                               << std::format("{:08X}", test.b));
       REQUIRE(actual.size() == 1);
       CHECK(actual[0] == test.expected);
     }
@@ -845,12 +840,15 @@ REX_TEST_CASE("A fast product with a zero factor is zero in both stages", "[gpu]
   }
 }
 
-REX_TEST_CASE("A fast max and min of a NaN give the second operand in both stages",
+REX_TEST_CASE("A fast max and min of a NaN give the result of the host form in both stages",
               "[gpu][hlsl][dxc]") {
+  constexpr Bits4 kFirst = {0x7FC00000, 0x3F800000, 0x7FC00000, 0x40000000};
   constexpr Bits4 kSecond = {0x3F800000, 0x7FC00000, 0xFFC00000, 0x7FC00000};
+  // The max and min of DXIL give the operand that is not a NaN. The compare of SPIR-V gives the
+  // second operand.
+  constexpr bool kIsCompare = rex::test::kHLSLRunTarget == rexglue::cli::ShaderTarget::kSPIRV;
   std::vector<HLSLStageDraw> draws(1);
-  draws[0].constants = {FromBits({0x7FC00000, 0x3F800000, 0x7FC00000, 0x40000000}),
-                        FromBits(kSecond)};
+  draws[0].constants = {FromBits(kFirst), FromBits(kSecond)};
   HLSLStageRunner runner(false, false);
   for (const Stage stage : {Stage::kVertex, Stage::kPixel}) {
     for (const AluVectorOpcode opcode : {AluVectorOpcode::kMax, AluVectorOpcode::kMin}) {
@@ -859,8 +857,13 @@ REX_TEST_CASE("A fast max and min of a NaN give the second operand in both stage
       const std::vector<Bits4> outputs = RunStage(runner, stage, MakeProgram(instructions), draws);
       REQUIRE(outputs.size() == draws.size());
       CHECK(outputs[0][0] == kSecond[0]);
-      for (size_t i = 1; i < 4; ++i) {
-        CHECK((outputs[0][i] & 0x7FFFFFFF) > 0x7F800000);
+      CHECK((outputs[0][2] & 0x7FFFFFFF) > 0x7F800000);
+      for (const size_t i : {size_t{1}, size_t{3}}) {
+        if (kIsCompare) {
+          CHECK((outputs[0][i] & 0x7FFFFFFF) > 0x7F800000);
+        } else {
+          CHECK(outputs[0][i] == kFirst[i]);
+        }
       }
     }
   }

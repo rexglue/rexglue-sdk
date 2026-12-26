@@ -39,7 +39,7 @@ namespace rex::gpu {
  * of the stamp of a manifest build, which builds the shader cache again when the stamp holds
  * another number. A change to the emitted text or to the reference header raises it.
  */
-inline constexpr u32 kHLSLTranslatorRevision = 27;
+inline constexpr u32 kHLSLTranslatorRevision = 28;
 
 /**
  * Translates a compiled shader to HLSL text for DXC. The translator knows what the shader does and
@@ -720,7 +720,7 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   /**
    * The arithmetic is the one of the console, as `accuracy.pixel_math` or `accuracy.vertex_math`
    * selects for the stage. Any other shader computes with the float operations of the host, with
-   * the zero rule and the console max and min.
+   * the zero rule.
    */
   bool is_exact_ = false;
   /** A vertex shader with fast math, which declares its floats precise. */
