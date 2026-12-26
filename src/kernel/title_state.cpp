@@ -551,6 +551,9 @@ void TitleState::Shutdown() {
   addresses_ = nullptr;
   address_count_ = 0;
   codegen_flags_ = {};
+  if (const KernelServices* services = GetKernelServices(); services && services->title_ended) {
+    services->title_ended();
+  }
 }
 
 void TitleState::SetAudioPaused(bool paused) {

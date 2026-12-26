@@ -150,6 +150,14 @@ void KernelModule::OnModulesStop(bool reload) {
   }
 }
 
+bool KernelModule::IsTitleLoaded() const {
+  return TitleState::GetActive() != nullptr;
+}
+
+void KernelModule::SetTitleEndHandler(std::function<void()> handler) {
+  g_services.title_ended = std::move(handler);
+}
+
 Result<void> KernelModule::RegisterSettings() {
   if (auto added = settings_->Register(GetRuntimeSettings()); !added) {
     return added;

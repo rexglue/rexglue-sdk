@@ -93,6 +93,8 @@ class REX_API ModuleGroup final : public IInterfaceFactory, public IModuleManage
 
   [[nodiscard]] Result<void> Load(ModuleName name) override;
 
+  [[nodiscard]] Result<void> Unload(ModuleName name) override;
+
   IInterface* FindInterface(ModuleName module, InterfaceType type) override;
 
   /**

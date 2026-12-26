@@ -5,7 +5,9 @@
 #include <format>
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <span>
 #include <ranges>
@@ -20,7 +22,9 @@
 #include <rex/logging/logger.h>
 #include <rex/settings_registry.h>
 #include <rex/string/text.h>
+#include <rex/ui_thread.h>
 
+#include "base/core_unload.h"
 #include "base/library_name.h"
 #include "base/process_control.h"
 
@@ -47,8 +51,23 @@ struct Entry {
    * Lookups of other modules skip such an entry, but for those that name it in loaders.
    */
   std::atomic<bool> hidden = false;
-  /** The add numbers of the entries whose start led Load to add this one. */
+  /** The add numbers of the entries whose start led Load to add this one, the direct one last. */
   std::vector<u64> loaders;
+  /** The add numbers of the entries whose PreInit or Init called Load for this one. */
+  std::vector<u64> users;
+  /** True once Load was called for this one from outside every PreInit and Init. */
+  bool loaded_outside = false;
+  /** True for an entry Load added. Only such an entry unloads while the program runs. */
+  bool by_load = false;
+  /** True from the send of OnModuleLoad until the module leaves. */
+  bool announced = false;
+  /**
+   * True from the unload of an entry whose code stays in memory until its removal or its next
+   * start. Lookups skip it.
+   */
+  std::atomic<bool> retired = false;
+  /** The position of the last retirement of the entry among all retirements of the group. */
+  u64 retired_number = 0;
   /** True once a listed module that Load started early may use it. A failed Load leaves it. */
   bool kept = false;
   /** The position of the entry among all entries ever added to the group. */
@@ -276,6 +295,14 @@ struct ModuleGroup::State {
   std::vector<Entry*> loaded;
   /** The entries whose PreInit or Init is running, outermost first. */
   std::vector<const Entry*> starting;
+  /** The number of module events and checks in progress. */
+  u32 delivering = 0;
+  /** The error that fails the start of the program, set by a failed Load. */
+  std::optional<Error> start_error;
+  /** The number of retirements. */
+  u64 retire_count = 0;
+  /** Expires with the group, for the task that closes retired modules. */
+  std::shared_ptr<const bool> alive = std::make_shared<const bool>(true);
 
   /** Hides an entry that joins a running group. Call under the exclusive lock. */
   void HideIfRunning(Entry& entry) const { entry.hidden = connected && inited; }
@@ -479,7 +506,8 @@ struct ModuleGroup::State {
 
   /** True when lookups of the module self skip the entry other. */
   static bool IsHiddenFrom(const Entry& other, const Entry& self) {
-    return other.hidden && std::ranges::find(self.loaders, other.add_number) == self.loaders.end();
+    return other.retired || (other.hidden && std::ranges::find(self.loaders, other.add_number) ==
+                                                 self.loaders.end());
   }
 
   /**
@@ -882,7 +910,7 @@ struct ModuleGroup::State {
   Result<void> SortPending(Member&& member) {
     std::vector<size_t> slots;
     for (size_t i = 0; i < entries.size(); ++i) {
-      if (!entries[i]->connected && member(*entries[i])) {
+      if (!entries[i]->connected && !entries[i]->retired && member(*entries[i])) {
         slots.push_back(i);
       }
     }
@@ -964,7 +992,9 @@ struct ModuleGroup::State {
     if (auto sorted = SortPending(member); !sorted) {
       return sorted;
     }
-    const auto waits = [&](const Entry& entry) { return !entry.connected && member(entry); };
+    const auto waits = [&](const Entry& entry) {
+      return !entry.connected && !entry.retired && member(entry);
+    };
     while (Entry* entry = FindFirst(waits)) {
       if (auto connected_entry = ConnectEntry(*entry); !connected_entry) {
         return connected_entry;
@@ -977,9 +1007,12 @@ struct ModuleGroup::State {
   template <typename Member>
   Result<void> PreInitMembers(Member&& member) {
     const auto waits = [&](const Entry& entry) {
-      return !entry.core && !entry.preinited && !entry.inited && member(entry);
+      return !entry.core && !entry.preinited && !entry.inited && !entry.retired && member(entry);
     };
     while (Entry* entry = FindFirst(waits)) {
+      if (start_error) {
+        return std::unexpected(*start_error);
+      }
       if (auto prepared = PreInitEntry(*entry); !prepared) {
         return prepared;
       }
@@ -1000,19 +1033,370 @@ struct ModuleGroup::State {
     return result;
   }
 
-  /** Shuts down, disconnects and removes what Load added after the mark, in reverse. */
-  void UnloadSince(size_t mark) {
-    const std::vector<Entry*> added(loaded.begin() + static_cast<std::ptrdiff_t>(mark),
-                                    loaded.end());
-    loaded.resize(mark);
-    const auto member = [&](const Entry& entry) {
-      return !entry.kept && std::ranges::find(added, &entry) != added.end();
+  static bool Contains(const std::vector<Entry*>& list, const Entry& entry) {
+    return std::ranges::find(list, &entry) != list.end();
+  }
+
+  /** Returns the member of the list with the add number, or null. */
+  static Entry* FindNumber(const std::vector<Entry*>& list, u64 add_number) {
+    const auto found = std::ranges::find_if(
+        list, [&](const Entry* entry) { return entry->add_number == add_number; });
+    return found == list.end() ? nullptr : *found;
+  }
+
+  /**
+   * Returns the member of leaving that serves an interface the user requires, when the user finds
+   * that interface in it and the host does not serve it. Null when there is none.
+   */
+  Entry* NeededAmong(const Entry& user, const std::vector<Entry*>& leaving) const {
+    for (const InterfaceType& type : user.module->GetNeeds().required) {
+      if (std::ranges::any_of(served, [&](const Served& host) {
+            return Matches(host.type, type.name, type.version);
+          })) {
+        continue;
+      }
+      Entry* server = FindFirst([&](const Entry& other) {
+        return &other != &user && other.connected && !IsHiddenFrom(other, user) &&
+               Listed(other, type.name, type.version);
+      });
+      if (server && Contains(leaving, *server)) {
+        return server;
+      }
+    }
+    return nullptr;
+  }
+
+  /** Returns the running modules that serve IModuleEvents and are not among leaving. */
+  std::vector<std::pair<const Entry*, IModuleEvents*>> Receivers(
+      const std::vector<Entry*>& leaving) {
+    std::shared_lock lock(mutex);
+    std::vector<std::pair<const Entry*, IModuleEvents*>> receivers;
+    for (const auto& entry : entries) {
+      if (!entry->inited || entry->hidden || Contains(leaving, *entry)) {
+        continue;
+      }
+      if (const InterfaceType* type =
+              Listed(*entry, IModuleEvents::kInterface.name, IModuleEvents::kInterface.version)) {
+        receivers.emplace_back(entry.get(), static_cast<IModuleEvents*>(Ask(*entry, *type)));
+      }
+    }
+    return receivers;
+  }
+
+  /** Sends OnModuleUnload for each member of leaving, the last in list order first. */
+  void SendUnload(const std::vector<Entry*>& leaving, bool announced_only) {
+    const auto receivers = Receivers(leaving);
+    std::vector<Entry*> ordered;
+    for (const auto& entry : entries) {
+      if (entry->inited && Contains(leaving, *entry) && (!announced_only || entry->announced)) {
+        ordered.push_back(entry.get());
+      }
+    }
+    ++delivering;
+    for (auto module = ordered.rbegin(); module != ordered.rend(); ++module) {
+      for (const auto& [entry, events] : receivers) {
+        events->OnModuleUnload((*module)->module->GetName());
+      }
+      (*module)->announced = false;
+    }
+    --delivering;
+  }
+
+  bool IsTitleLoaded() {
+    std::vector<IInterface*> found;
+    {
+      std::shared_lock lock(mutex);
+      found = FindAllEntries(ICoreUnload::kInterface.name, ICoreUnload::kInterface.version, true);
+    }
+    return std::ranges::any_of(found, [](IInterface* unload) {
+      return static_cast<ICoreUnload*>(unload)->IsTitleLoaded();
+    });
+  }
+
+  /** Closes what is retired, from a task posted now or when the loaded title has ended. */
+  void CloseLater() {
+    if (!IsTitleLoaded()) {
+      PostCloseRetired();
+      return;
+    }
+    std::vector<IInterface*> found;
+    {
+      std::shared_lock lock(mutex);
+      found = FindAllEntries(ICoreUnload::kInterface.name, ICoreUnload::kInterface.version, true);
+    }
+    for (IInterface* unload : found) {
+      static_cast<ICoreUnload*>(unload)->SetTitleEndHandler(
+          [this, held = std::weak_ptr<const bool>(alive)] {
+            if (!held.expired()) {
+              PostCloseRetired();
+            }
+          });
+    }
+  }
+
+  /** True when a started module serves IUIThread, so a posted task can wait in its queue. */
+  bool HasUIQueue() const {
+    return std::ranges::any_of(entries, [](const std::unique_ptr<Entry>& entry) {
+      return entry->inited && entry->module->QueryInterface(IUIThread::kInterface.name,
+                                                            IUIThread::kInterface.version);
+    });
+  }
+
+  /** Marks the members retired. They must be shut down. Their code and objects stay. */
+  void Retire(const std::vector<Entry*>& members) {
+    {
+      std::unique_lock lock(mutex);
+      const u64 number = ++retire_count;
+      for (Entry* entry : members) {
+        entry->retired_number = number;
+        entry->retired = true;
+        entry->hidden = true;
+      }
+    }
+    ::rex::detail::ForgetAppInterfaces();
+  }
+
+  /**
+   * Disconnects and removes the entries retired up to a retirement number and closes their
+   * libraries.
+   */
+  void CloseRetired(u64 through) {
+    if (!loads_open || busy != 0) {
+      return;
+    }
+    if (IsTitleLoaded()) {
+      CloseLater();
+      return;
+    }
+    const auto retired = [through](const Entry& entry) {
+      return entry.retired.load() && entry.retired_number <= through;
     };
+    DisconnectMembers(retired);
+    ++busy;
+    RemoveMembers(retired);
+    --busy;
+  }
+
+  /**
+   * Posts a task to the UI thread that closes what is retired now, after the work posted before
+   * it. Without a UI the task runs inside this call and closes nothing.
+   */
+  void PostCloseRetired() {
+    IUIThread* ui = nullptr;
+    for (const Served& host : served) {
+      if (Matches(host.type, IUIThread::kInterface.name, IUIThread::kInterface.version)) {
+        ui = static_cast<IUIThread*>(host.iface);
+      }
+    }
+    if (!ui) {
+      return;
+    }
+    ++busy;
+    ui->PostTask([this, held = std::weak_ptr<const bool>(alive), through = retire_count] {
+      if (!held.expired()) {
+        CloseRetired(through);
+      }
+    });
+    --busy;
+  }
+
+  /**
+   * Unloads what Load added among added. One that started for a listed module stays, unless the
+   * module that added it or a module it requires leaves. A listed module that uses a leaving one
+   * sets start_error and nothing unloads.
+   */
+  void Discard(const std::vector<Entry*>& added) {
+    std::vector<Entry*> leaving;
+    for (Entry* entry : added) {
+      if (entry->by_load && !entry->kept) {
+        leaving.push_back(entry);
+      }
+    }
+    for (bool grew = true; grew;) {
+      grew = false;
+      for (Entry* entry : added) {
+        if (!entry->by_load || Contains(leaving, *entry)) {
+          continue;
+        }
+        if ((!entry->loaders.empty() && FindNumber(leaving, entry->loaders.back())) ||
+            NeededAmong(*entry, leaving)) {
+          leaving.push_back(entry);
+          grew = true;
+        }
+      }
+    }
+    for (Entry* listed : added) {
+      if (listed->by_load) {
+        continue;
+      }
+      Entry* used = NeededAmong(*listed, leaving);
+      for (Entry* entry : leaving) {
+        if (!used && std::ranges::find(entry->users, listed->add_number) != entry->users.end()) {
+          used = entry;
+        }
+      }
+      if (used) {
+        if (!start_error) {
+          start_error = Error{ErrorCategory::kModule,
+                              std::format("module '{}' of the module list needs module '{}', "
+                                          "which a failed Load unloads",
+                                          listed->label, used->label)};
+        }
+        return;
+      }
+    }
+    SendUnload(leaving, inited);
+    const auto member = [&](const Entry& entry) { return Contains(leaving, entry); };
+    const bool retire = inited || HasUIQueue();
     ShutdownMembers(member);
+    if (retire) {
+      Retire(leaving);
+      CloseLater();
+      return;
+    }
     DisconnectMembers(member);
     ++busy;
     RemoveMembers(member);
     --busy;
+  }
+
+  /** Discards what Load added after the mark. */
+  void UnloadSince(size_t mark) {
+    const std::vector<Entry*> added(loaded.begin() + static_cast<std::ptrdiff_t>(mark),
+                                    loaded.end());
+    loaded.resize(mark);
+    Discard(added);
+  }
+
+  /**
+   * Sends OnModuleLoad for the running modules Load added, in list order. An error of a receiver
+   * unloads all of them.
+   */
+  Result<void> Announce(const std::vector<Entry*>& added) {
+    std::vector<Entry*> ordered;
+    for (const auto& entry : entries) {
+      if (entry->by_load && entry->inited && Contains(added, *entry)) {
+        ordered.push_back(entry.get());
+      }
+    }
+    for (Entry* module : ordered) {
+      module->announced = true;
+      const ModuleName& name = module->module->GetName();
+      for (const auto& [entry, events] : Receivers({module})) {
+        ++delivering;
+        const Result<void> taken = events->OnModuleLoad(name);
+        --delivering;
+        if (!taken) {
+          Error error{taken.error().category,
+                      std::format("module '{}' failed to load, module '{}' refused it, {}",
+                                  module->label, entry->label, taken.error().message)};
+          Discard(ordered);
+          return std::unexpected(std::move(error));
+        }
+      }
+    }
+    return Ok();
+  }
+
+  /** Records who called Load for the entry. */
+  void CountUser(Entry& entry) {
+    std::unique_lock lock(mutex);
+    if (starting.empty()) {
+      entry.loaded_outside = true;
+    } else if (std::ranges::find(entry.users, starting.back()->add_number) == entry.users.end()) {
+      entry.users.push_back(starting.back()->add_number);
+    }
+  }
+
+  /**
+   * Disconnects a retired entry and moves it to the end of the list, so that it starts again as an
+   * added one.
+   */
+  void Revive(Entry& entry) {
+    if (entry.connected) {
+      ++busy;
+      entry.module->Disconnect();
+      entry.connected = false;
+      entry.preinited = false;
+      --busy;
+    }
+    std::unique_lock lock(mutex);
+    entry.retired = false;
+    entry.hidden = true;
+    entry.kept = false;
+    entry.loaded_outside = false;
+    entry.users.clear();
+    entry.loaders.clear();
+    const auto at = std::ranges::find_if(
+        entries, [&](const std::unique_ptr<Entry>& other) { return other.get() == &entry; });
+    std::rotate(at, std::next(at), entries.end());
+  }
+
+  /** Unloads a module Load added, and the modules only it loaded. */
+  Result<void> UnloadModule(const ModuleName& name) {
+    const std::string_view text = name.GetText();
+    if (!loads_open || !inited || busy != 0 || load_depth != 0 || delivering != 0) {
+      return Err(ErrorCategory::kRuntime,
+                 std::format("module '{}' cannot be unloaded now, modules unload while the "
+                             "program runs and never from PreInit, Init, Connect, Shutdown, "
+                             "Disconnect or a module event",
+                             text));
+    }
+    Entry* target = FindFirst(
+        [&](const Entry& entry) { return entry.inited && !entry.retired && entry.label == text; });
+    if (!target) {
+      return Err(ErrorCategory::kNotFound, std::format("no module '{}' is running", text));
+    }
+    if (!target->by_load) {
+      return Err(
+          ErrorCategory::kModule,
+          std::format("module '{}' is of the module list and stays for the whole run", text));
+    }
+    std::vector<Entry*> leaving{target};
+    for (bool grew = true; grew;) {
+      grew = false;
+      for (const auto& entry : entries) {
+        if (!entry->by_load || !entry->inited || entry->loaded_outside || entry->users.empty() ||
+            Contains(leaving, *entry)) {
+          continue;
+        }
+        if (std::ranges::all_of(entry->users,
+                                [&](u64 user) { return FindNumber(leaving, user) != nullptr; })) {
+          leaving.push_back(entry.get());
+          grew = true;
+        }
+      }
+    }
+    for (const auto& entry : entries) {
+      if (!entry->inited || Contains(leaving, *entry)) {
+        continue;
+      }
+      if (const Entry* needed = NeededAmong(*entry, leaving)) {
+        return Err(ErrorCategory::kModule,
+                   std::format("module '{}' cannot be unloaded, module '{}' needs module '{}'",
+                               text, entry->label, needed->label));
+      }
+    }
+    const auto receivers = Receivers(leaving);
+    for (Entry* module : leaving) {
+      for (const auto& [entry, events] : receivers) {
+        ++delivering;
+        const Result<void> allowed = events->CheckModuleUnload(module->module->GetName());
+        --delivering;
+        if (!allowed) {
+          return Err(allowed.error().category,
+                     std::format("module '{}' cannot be unloaded, module '{}' refused, {}",
+                                 module->label, entry->label, allowed.error().message));
+        }
+      }
+    }
+    SendUnload(leaving, false);
+    Retire(leaving);
+    for (Entry* module : leaving) {
+      StopEntry(*module);
+    }
+    CloseLater();
+    return Ok();
   }
 
   /** Returns an error for a call from a thread that may not change the module list. */
@@ -1058,8 +1442,13 @@ struct ModuleGroup::State {
   /** Inits the uninited members in list order, those added during the pass too. */
   template <typename Member>
   Result<void> InitMembers(Member&& member) {
-    const auto waits = [&](const Entry& entry) { return !entry.inited && member(entry); };
+    const auto waits = [&](const Entry& entry) {
+      return !entry.inited && !entry.retired && member(entry);
+    };
     while (Entry* entry = FindFirst(waits)) {
+      if (start_error) {
+        return std::unexpected(*start_error);
+      }
       if (entry->preinit_again) {
         if (auto prepared = PreInitEntry(*entry); !prepared) {
           return prepared;
@@ -1082,6 +1471,7 @@ struct ModuleGroup::State {
   }
 
   Result<void> InitPending() {
+    start_error.reset();
     const auto all = [](const Entry&) { return true; };
     Result<void> result = InitMembers([](const Entry& entry) { return entry.core; });
     if (result) {
@@ -1092,6 +1482,9 @@ struct ModuleGroup::State {
     }
     if (result) {
       result = InitMembers(all);
+    }
+    if (start_error) {
+      result = std::unexpected(*start_error);
     }
     if (!result) {
       StopAboveCore();
@@ -1328,7 +1721,7 @@ void ModuleGroup::Observe(std::function<void(IModule&, bool)> observer) {
 
 Result<void> ModuleGroup::Load(std::string_view module_name) {
   if (std::ranges::any_of(state_->entries, [&](const std::unique_ptr<Entry>& entry) {
-        return static_cast<bool>(entry->library) && entry->label == module_name;
+        return static_cast<bool>(entry->library) && !entry->retired && entry->label == module_name;
       })) {
     return Ok();
   }
@@ -1387,41 +1780,54 @@ Result<void> ModuleGroup::Load(ModuleName name) {
                            "of a run on and never from Connect, Shutdown or Disconnect",
                            text));
   }
-  if (state.FindFirst([&](const Entry& entry) { return entry.inited && entry.label == text; }) !=
-      nullptr) {
+  if (Entry* running = state.FindFirst([&](const Entry& entry) {
+        return entry.inited && !entry.retired && entry.label == text;
+      })) {
+    state.CountUser(*running);
     return Ok();
   }
   if (auto cycle = state.CheckLoadCycle(text); !cycle) {
     return cycle;
   }
   const size_t mark = state.loaded.size();
-  Entry* entry = state.FindFirst([&](const Entry& other) { return other.label == text; });
+  Entry* entry =
+      state.FindFirst([&](const Entry& other) { return !other.retired && other.label == text; });
   const bool listed = entry != nullptr;
   if (!listed) {
+    entry =
+        state.FindFirst([&](const Entry& other) { return other.retired && other.label == text; });
     std::unique_ptr<Entry> added;
-    const auto found = std::ranges::find_if(
-        state.registered, [&](const IModule* module) { return module->GetName() == name; });
-    if (found != state.registered.end()) {
-      added = State::MakeEntry(**found);
+    if (entry) {
+      state.Revive(*entry);
     } else {
-      auto opened = state.OpenLibrary(text);
-      if (!opened) {
-        return std::unexpected(std::move(opened.error()));
+      const auto found = std::ranges::find_if(
+          state.registered, [&](const IModule* module) { return module->GetName() == name; });
+      if (found != state.registered.end()) {
+        added = State::MakeEntry(**found);
+      } else {
+        auto opened = state.OpenLibrary(text);
+        if (!opened) {
+          return std::unexpected(std::move(opened.error()));
+        }
+        added = std::move(*opened);
       }
-      added = std::move(*opened);
+      entry = added.get();
+      added->by_load = true;
+      added->hidden = true;
     }
-    entry = added.get();
     {
       std::unique_lock lock(state.mutex);
-      added->hidden = true;
       for (const Entry* loader : state.starting) {
-        added->loaders.push_back(loader->add_number);
+        entry->loaders.push_back(loader->add_number);
       }
-      state.Append(std::move(added));
-      state.RebuildPrivate();
+      if (added) {
+        state.Append(std::move(added));
+        state.RebuildPrivate();
+      }
     }
     state.loaded.push_back(entry);
   }
+  state.CountUser(*entry);
   const bool preinited = entry->preinited;
   ++state.load_depth;
   Result<void> result = state.StartEntry(*entry);
@@ -1433,6 +1839,7 @@ Result<void> ModuleGroup::Load(ModuleName name) {
       entry->preinit_again = !preinited && !state.pre_init;
     }
   } else if (listed) {
+    state.loaded.push_back(entry);
     for (Entry* other : state.loaded) {
       if (other->inited) {
         other->kept = true;
@@ -1440,9 +1847,23 @@ Result<void> ModuleGroup::Load(ModuleName name) {
     }
   }
   if (state.load_depth == 0) {
+    const std::vector<Entry*> added = std::move(state.loaded);
     state.loaded.clear();
+    if (result) {
+      ::rex::detail::ForgetAppInterfaces();
+      if (state.inited) {
+        result = state.Announce(added);
+      }
+    }
   }
   return result;
+}
+
+Result<void> ModuleGroup::Unload(ModuleName name) {
+  if (auto allowed = state_->CheckThread("Unload", name.GetText()); !allowed) {
+    return allowed;
+  }
+  return state_->UnloadModule(name);
 }
 
 IInterface* ModuleGroup::FindInterface(ModuleName module, InterfaceType type) {

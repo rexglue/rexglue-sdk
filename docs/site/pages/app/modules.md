@@ -80,7 +80,7 @@ A lookup of one of them returns the object of the loaded game. It returns null b
 `REX_INTERFACE` caches each interface it finds. Call it at every use and do not keep the pointer yourself.
 
 - A lookup that finds nothing is not cached, so a later call finds a module that started in between.
-- The cache is reset when the app starts or stops its modules and when the game loads or unloads.
+- The cache is reset when the app starts or stops its modules, when a module loads or unloads and when the game loads or unloads.
 - A module whose `QueryInterface` can return a different object while the app runs calls `rex::detail::ForgetAppInterfaces` after each change.
 
 ### Interfaces a Module Serves
@@ -114,7 +114,7 @@ flowchart TB
 - `ISettingsRegistry` is the settings registry.
 - `ILogger` is the logger.
 - `IUIThread` from `rex/ui_thread.h` runs functions on the UI thread. It works in a program with no window too.
-- `IModuleManager` loads and finds modules while the program runs. See [Loading a Module at Runtime](#loading-a-module-at-runtime).
+- `IModuleManager` loads, unloads and finds modules while the program runs. See [Loading a Module at Runtime](#loading-a-module-at-runtime).
 
 ### Module Names
 
@@ -288,7 +288,7 @@ class MyModule final : public rex::Module, public rex::kernel::TitleEvents {
 - In both events guest memory is mapped and `REX_RUNTIME()` returns the runtime.
 - Both events run on the thread that called `Launch` or `Unload`. In a `TitleApp` it is the UI thread.
 - `OnTitleUnload` receives the [unload reason](../runtime/lifecycle.md#unload-reasons).
-- Only a module whose `OnTitleLaunch` returned success receives `OnTitleUnload`. A game that loads and unloads with no launch, as in a tool, sends no event. A module that joins the app after the launch receives no event for that game.
+- Only a module whose `OnTitleLaunch` returned success receives `OnTitleUnload`. A game that loads and unloads with no launch, as in a tool, sends no event. A module that [loads during a game](#loading-a-module-at-runtime) receives `OnTitleLaunch` from `Load`, and a module that unloads during a game receives `OnTitleUnload` from `Unload`, with the reason `kModuleUnload`. In both cases the game keeps running, and so do its threads.
 - In a `TitleApp`, the `OnTitleLaunch` hook of the app runs before the modules receive the event, and its `OnTitleUnload` hook runs after them (see [LaunchTitle](app-lifecycle.md#launchtitle)).
 - `rex::Stop` and `rex::UnloadToCore` unload a loaded game before any module stops, with the reason `kAppStop` from `rex::Stop` and `kReload` from `rex::UnloadToCore`. `OnTitleUnload` then runs before the `Shutdown` of any module. With a launched game, call both on the UI thread.
 
@@ -331,14 +331,55 @@ See [Binaries and Modules](../appendix/binaries-and-modules.md#system-libraries)
 |---|---|
 | `Register` | Adds a module compiled into the program under its name. Nothing of it runs before `Load`. |
 | `Load` | Loads the registered module or the library of that name, connects it, and calls its `PreInit` and `Init`. |
+| `Unload` | Shuts down a module that `Load` started. See [Unloading a Module](#unloading-a-module). |
 | `GetInterface` | Returns an interface of one running module by the name of the module, or null. |
 
 - `Load` returns success once the module runs. A second call for the same module returns success and does nothing.
-- When `Load` fails, it unloads the modules that this call loaded. A module stays when a module of the module list started during the call and can use it.
+- When `Load` fails, it unloads the modules that this call loaded. A module that a system or another module of the app loaded during the call stays, unless it needs a module that unloads. The code of the unloaded modules stays in memory as after [`Unload`](#unloading-a-module).
 - `Load` returns a `kNotFound` error when no registered module and no library has the name.
 - Call `Register` and `Load` on the UI thread. Another thread calls them through `IUIThread::RunSynchronous`.
 - The first `PreInit` of a run is the earliest point for `Load`. It returns an error inside `Connect`, `Shutdown` and `Disconnect`.
-- A module loaded at runtime runs until the app stops. A registered module must be registered again after a [reload](app-lifecycle.md#reload).
+- A module loaded at runtime runs until `Unload` or until the app stops. A registered module must be registered again after a [reload](app-lifecycle.md#reload).
+
+### Unloading a Module {#unloading-a-module}
+
+`Unload` shuts down one module while the program runs. The modules that only this module loaded shut down with it. Call it on the UI thread.
+
+```cpp
+if (auto unloaded = REX_INTERFACE(rex::IModuleManager)->Unload(kMyModule); !unloaded) {
+  REXLOG_WARN("{}", unloaded.error().message);
+}
+```
+
+`Unload` returns an error and changes nothing in these cases:
+
+- No running module has the name. The error is `kNotFound`.
+- The app started the module as one of its [system libraries](#system-libraries), in `OnRegisterModules` or as a code module. Such a module runs until the app stops.
+- Another running module lists an interface of it with `REX_NEEDS`.
+- Another module refuses in `CheckModuleUnload`.
+- A game launches or unloads.
+- The call comes from `PreInit`, `Init`, `Connect`, `Shutdown`, `Disconnect` or a module event.
+
+The code of the module stays in memory for a time after `Unload`, because a guest thread or a posted task can still run in it.
+
+- With no game loaded, the library closes after the UI thread has run the work that was posted before `Unload`.
+- With a game loaded, the library closes after the game unloads.
+- In a program without a UI system, the library closes when the modules of the app stop.
+- A `Load` of the name before that starts the same module again, with `Disconnect`, `Connect`, `PreInit` and `Init`.
+
+After its `Shutdown`, a module has no thread, callback, overlay or dialog left. A guest thread can still call a module that unloaded during a game, and such a call must return without a fault.
+
+#### Module Events {#module-events}
+
+A module that keeps a pointer into a module it does not list in `REX_NEEDS` serves `rex::IModuleEvents` and releases the pointer when that module unloads. List the interface in `REX_SERVES`. Every event runs on the UI thread and has a default body.
+
+| Event | Runs | Purpose |
+|---|---|---|
+| `CheckModuleUnload` | In `Unload`, before anything changes | Return an error to refuse the unload. |
+| `OnModuleLoad` | In `Load`, after the new module started | Start using the module. An error fails the `Load`. |
+| `OnModuleUnload` | In `Unload` and in a failed `Load`, before the module shuts down | Release every pointer into the module. `GetInterface` still finds it. |
+
+The modules that load while the app starts send no `OnModuleLoad`. When a `Load` fails during the start, `OnModuleUnload` can run for such a module without an `OnModuleLoad` before it.
 
 ### Loading by a Setting
 
@@ -363,7 +404,7 @@ rex::Result<void> StorageModule::PreInit(rex::IModuleManager& modules) {
 - Each name follows the module name of the system. `fast` in a setting of `acme-storage` loads the module `acme-storage-fast`. When no module has that name, the whole text is tried as a module name.
 - An empty text and `none` load nothing, and `LoadFirst` then returns a null interface.
 - When `LoadFirst` finds a working module after others failed, each failure logs a warning. When none works, the error holds the failure of every name.
-- A module that loads and does not serve the interface counts as a failure. It stays loaded until the app stops.
+- A module that loads and does not serve the interface counts as a failure. It stays loaded until `Unload` or until the app stops.
 
 ## Selecting Drivers
 
@@ -381,6 +422,18 @@ With `none` or an empty text, a system runs with no driver and `App::Init` succe
 A `TitleApp` loads the drivers that the settings list. An `App` that is not a `TitleApp` loads no driver unless `OnConfigure` or a higher settings layer sets one. At the title layer its `ui.driver` is empty and the other three settings are `none`. See [Layers](settings.md#layers) for the order of the layers.
 
 The module name of a driver is the name of the system, a hyphen and the driver name, such as `rexgpu-xenos-vulkan` for the `xenos-vulkan` graphics driver. See [Binaries and Modules](../appendix/binaries-and-modules.md#driver-modules) for every driver module the SDK builds.
+
+### Changing a Driver While the Program Runs {#changing-a-driver}
+
+A driver setting accepts a new value at any time, and the value applies at the next start or [reload](app-lifecycle.md#reload). To change a driver without waiting for a restart:
+
+| System | Change |
+|---|---|
+| Audio | Call `Unload` for the running driver, then `Load` for the new one. No sound plays in between. |
+| Input | Call `Load` for a driver to add it and `Unload` to remove it. A loaded driver ranks after the drivers that run. |
+| Graphics, UI | Write the setting, then call `rex::app::RequestReload()`. A running game ends. `Unload` returns an error for the driver in use. |
+
+`Load` and `Unload` do not change the driver settings. Write the setting too when the next start uses the new driver.
 
 ## Where Modules Load From
 

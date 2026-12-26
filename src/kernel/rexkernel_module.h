@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <functional>
 #include <span>
 #include <string_view>
 
@@ -41,6 +42,7 @@ struct KernelServices {
   IInterfaceFactory* controls =
       nullptr; /**< The private factory the app set, null until it is set. */
   KernelSettings* kernel_settings = nullptr;
+  std::function<void()> title_ended; /**< Called each time a loaded title has ended, when set. */
 };
 
 /** Returns the services of the running kernel module, or null when the module is not connected. */
@@ -67,6 +69,9 @@ class KernelModule final : public Module, public IKernelControl, public ICoreUnl
    * @param reload True to unload with TitleUnloadReason::kReload, false for kAppStop.
    */
   void OnModulesStop(bool reload) override;
+
+  bool IsTitleLoaded() const override;
+  void SetTitleEndHandler(std::function<void()> handler) override;
 
  private:
   Result<void> RegisterSettings();

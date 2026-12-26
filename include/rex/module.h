@@ -340,7 +340,11 @@ REX_DECLARE_INTERFACE(IModule, 5)
    */
   [[nodiscard]] virtual Result<void> Init() = 0;
 
-  /** Runs in reverse list order. */
+  /**
+   * Runs in reverse list order, and in IModuleManager::Unload. On return the module has no
+   * thread, callback, overlay or dialog left. A guest thread of a loaded title can still call the
+   * module, and such a call returns without a fault.
+   */
   virtual void Shutdown() = 0;
 
   /**
@@ -357,8 +361,40 @@ REX_DECLARE_INTERFACE(IModule, 5)
   }
 };
 
-/** Loads and finds the modules of the running program. Served by the host. */
-REX_DECLARE_INTERFACE(IModuleManager, 1)
+/** Served by a module that uses modules it does not list in REX_NEEDS. */
+REX_DECLARE_INTERFACE(IModuleEvents, 1)
+/**
+ * Runs on the UI thread before Unload changes anything.
+ *
+ * @param name The module that would unload.
+ * @return Ok, or an error when this module cannot run without it. The error fails Unload.
+ */
+  virtual Result<void> CheckModuleUnload(const ModuleName& name) {
+    (void)name;
+    return Ok();
+  }
+  /**
+   * Runs on the UI thread after a module started through Load, once the program runs.
+   *
+   * @param name The module that started.
+   * @return Ok, or an error that fails Load.
+   */
+  virtual Result<void> OnModuleLoad(const ModuleName& name) {
+    (void)name;
+    return Ok();
+  }
+  /**
+   * Runs on the UI thread before a module shuts down in Unload or in a failed Load. GetInterface
+   * still finds the module. Release every pointer into it before returning. During the start of
+   * the program it can come without an OnModuleLoad before it.
+   *
+   * @param name The module that unloads.
+   */
+  virtual void OnModuleUnload(const ModuleName& name) { (void)name; }
+};
+
+/** Loads, unloads and finds the modules of the running program. Served by the host. */
+REX_DECLARE_INTERFACE(IModuleManager, 2)
 /**
  * Registers a module compiled into the program, so that Load finds it in this run. Nothing of
  * it runs before that. Call on the UI thread, the thread of the first rex::Init, after the core
@@ -375,11 +411,26 @@ REX_DECLARE_INTERFACE(IModuleManager, 1)
    * the run on, and never from Connect, Shutdown or Disconnect.
    *
    * @return Ok once the module runs. kNotFound when no registered module and no library has the
-   *         name. The error of the library, Connect, PreInit or Init otherwise. A failure unloads
-   *         the modules this call loaded, except those that a module of the module list, started
-   *         during the call, can use.
+   *         name. The error of the library, Connect, PreInit, Init or OnModuleLoad otherwise. A
+   *         failure unloads the modules this call loaded. Once the program runs, or when a
+   *         started module serves IUIThread, their code stays in memory as after Unload. A module
+   *         that a module of the module list loaded during the call stays, unless a module it
+   *         requires unloads. The start of the program fails when a module of the module list uses
+   *         one that unloads. A Load of a module whose code is still in memory starts the same
+   *         module again.
    */
   [[nodiscard]] virtual Result<void> Load(ModuleName name) = 0;
+
+  /**
+   * Unloads a module that Load started, and the modules it loaded. Call on the UI thread. The
+   * modules shut down before the call returns. Their code stays in memory until the UI thread
+   * has run the work posted before, or until the title ended, and a Load before that starts
+   * the same module again. Without a UI it stays until the modules stop.
+   *
+   * @return Ok. kNotFound when no running module has the name. An error for a module of the
+   *         module list, for a module another module needs, and while a title starts or ends.
+   */
+  [[nodiscard]] virtual Result<void> Unload(ModuleName name) = 0;
 
   /** Finds an interface of one running module by module name, or null. */
   virtual IInterface* FindInterface(ModuleName module, InterfaceType type) = 0;
@@ -605,9 +656,10 @@ class AppInterfaces {
 
 /**
  * Finds an interface of the running app, as AppInterfaces::Get does. The pointer stays valid until
- * the app shuts down or the module that serves it retires, and the next call returns the current
- * one. It returns null when nothing serves the name, and stops the program when the name is served
- * only at other versions.
+ * the app shuts down or the module that serves it retires or unloads, and the next call returns
+ * the current one. A caller on a guest thread looks the interface up for each call. It returns null
+ * when nothing serves the name, and stops the program when the name is served only at other
+ * versions.
  *
  * @param T An interface declared with REX_DECLARE_INTERFACE.
  */
