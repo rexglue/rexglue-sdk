@@ -42,7 +42,7 @@ rexglue recompile-tests --bin-dir PATH --asm-dir PATH --output PATH [--case-file
 | `--case-files N` | Splits the test cases over this many files, `ppc_test_cases_0.cpp` to `ppc_test_cases_7.cpp` for 8, so they compile in parallel. The default is 1. |
 
 - It writes `ppc_config.h`, `ppc_test_decls.h`, `ppc_test_functions.cpp` and the case files, `ppc_test_cases_0.cpp` and up.
-- It sets every `[vector_math]` key to `exact` and turns on `forward_stack_stores`.
+- It sets every `[accuracy]` key to `exact` and turns on `forward_stack_stores`.
 - A test directive is a comment line after a label, one of `#_REGISTER_IN`, `#_MEMORY_IN`, `#_REGISTER_OUT` and `#_MEMORY_OUT`.
 - A `.bin` file without a matching `.s` file logs a warning and produces no tests.
 

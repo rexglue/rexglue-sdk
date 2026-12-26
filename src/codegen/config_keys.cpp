@@ -54,10 +54,11 @@ constexpr std::array kBinaryKeys = {
     KeySpec{"midasm_hook", Type::kArray},
     KeySpec{"mmio", Type::kTable},
     KeySpec{"addresses", Type::kTable},
+    KeySpec{"accuracy", Type::kTable},
     KeySpec{"vector_math", Type::kTable},
 };
 
-constexpr std::array kVectorMathKeys = {
+constexpr std::array kAccuracyKeys = {
     KeySpec{"vmaddfp", Type::kString},     KeySpec{"vnmsubfp", Type::kString},
     KeySpec{"vmsum3fp128", Type::kString}, KeySpec{"vmsum4fp128", Type::kString},
     KeySpec{"vrefp", Type::kString},       KeySpec{"vrsqrtefp", Type::kString},
@@ -186,8 +187,8 @@ void CheckConfigKeys(const toml::table& root, std::string_view source,
   if (const auto* analysis = root["analysis"].as_table()) {
     CheckTable(*analysis, kAnalysisKeys, "analysis", source, warnings);
   }
-  if (const auto* vector_math = root["vector_math"].as_table()) {
-    CheckTable(*vector_math, kVectorMathKeys, "vector_math", source, warnings);
+  if (const auto* accuracy = root["accuracy"].as_table()) {
+    CheckTable(*accuracy, kAccuracyKeys, "accuracy", source, warnings);
   }
   if (const auto* shim = root["shim"].as_table()) {
     for (const auto& [name, node] : *shim) {

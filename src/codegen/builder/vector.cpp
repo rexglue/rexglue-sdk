@@ -68,7 +68,7 @@ bool Build<PPC_INST_VMULFP128>(BuilderContext& ctx) {
 template <>
 bool Build<PPC_INST_VMADDFP>(BuilderContext& ctx) {
   ctx.EmitSetFlushMode(true);
-  if (ctx.GetConfig().vector_math.vmaddfp == VectorMath::kFast) {
+  if (ctx.GetConfig().accuracy.vmaddfp == Accuracy::kFast) {
     ctx.Println(
         "\tsimde_mm_store_ps({}.f32, simde_mm_add_ps(simde_mm_mul_ps(simde_mm_load_ps({}.f32), "
         "simde_mm_load_ps({}.f32)), simde_mm_load_ps({}.f32)));",
@@ -88,7 +88,7 @@ bool Build<PPC_INST_VMADDFP>(BuilderContext& ctx) {
 template <>
 bool Build<PPC_INST_VNMSUBFP>(BuilderContext& ctx) {
   ctx.EmitSetFlushMode(true);
-  if (ctx.GetConfig().vector_math.vnmsubfp == VectorMath::kFast) {
+  if (ctx.GetConfig().accuracy.vnmsubfp == Accuracy::kFast) {
     ctx.Println(
         "\tsimde_mm_store_ps({}.f32, "
         "simde_mm_xor_ps(simde_mm_sub_ps(simde_mm_mul_ps(simde_mm_load_ps({}.f32), "
@@ -124,7 +124,7 @@ bool Build<PPC_INST_VMINFP>(BuilderContext& ctx) {
 template <>
 bool Build<PPC_INST_VREFP>(BuilderContext& ctx) {
   ctx.EmitSetFlushMode(true);
-  if (ctx.GetConfig().vector_math.vrefp == VectorMath::kFast) {
+  if (ctx.GetConfig().accuracy.vrefp == Accuracy::kFast) {
     ctx.EmitVecFPUnaryExpr("simde_mm_div_ps(simde_mm_set1_ps(1), simde_mm_load_ps({vA}.f32))");
     return true;
   }
@@ -136,7 +136,7 @@ bool Build<PPC_INST_VREFP>(BuilderContext& ctx) {
 template <>
 bool Build<PPC_INST_VRSQRTEFP>(BuilderContext& ctx) {
   ctx.EmitSetFlushMode(true);
-  if (ctx.GetConfig().vector_math.vrsqrtefp == VectorMath::kFast) {
+  if (ctx.GetConfig().accuracy.vrsqrtefp == Accuracy::kFast) {
     ctx.EmitVecFPUnaryExpr(
         "simde_mm_div_ps(simde_mm_set1_ps(1), simde_mm_sqrt_ps(simde_mm_load_ps({vA}.f32)))");
     return true;
@@ -149,7 +149,7 @@ bool Build<PPC_INST_VRSQRTEFP>(BuilderContext& ctx) {
 template <>
 bool Build<PPC_INST_VEXPTEFP>(BuilderContext& ctx) {
   ctx.EmitSetFlushMode(true);
-  if (ctx.GetConfig().vector_math.vexptefp == VectorMath::kFast) {
+  if (ctx.GetConfig().accuracy.vexptefp == Accuracy::kFast) {
     ctx.Println("\t{{");
     ctx.Println("\t\tsimde__m128 x = simde_mm_load_ps({}.f32);", ctx.V(ctx.insn.operands[1]));
     ctx.Println(
@@ -185,7 +185,7 @@ bool Build<PPC_INST_VLOGEFP>(BuilderContext& ctx) {
 template <>
 bool Build<PPC_INST_VMSUM3FP128>(BuilderContext& ctx) {
   ctx.EmitSetFlushMode(true);
-  if (ctx.GetConfig().vector_math.vmsum3fp128 == VectorMath::kFast) {
+  if (ctx.GetConfig().accuracy.vmsum3fp128 == Accuracy::kFast) {
     ctx.Println(
         "\tsimde_mm_store_ps({}.f32, simde_mm_dp_ps(simde_mm_load_ps({}.f32), "
         "simde_mm_load_ps({}.f32), 0xEF));",
@@ -203,7 +203,7 @@ bool Build<PPC_INST_VMSUM3FP128>(BuilderContext& ctx) {
 template <>
 bool Build<PPC_INST_VMSUM4FP128>(BuilderContext& ctx) {
   ctx.EmitSetFlushMode(true);
-  if (ctx.GetConfig().vector_math.vmsum4fp128 == VectorMath::kFast) {
+  if (ctx.GetConfig().accuracy.vmsum4fp128 == Accuracy::kFast) {
     ctx.Println(
         "\tsimde_mm_store_ps({}.f32, simde_mm_dp_ps(simde_mm_load_ps({}.f32), "
         "simde_mm_load_ps({}.f32), 0xFF));",

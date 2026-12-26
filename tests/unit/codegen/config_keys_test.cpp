@@ -19,8 +19,8 @@
 
 #include "codegen/config.h"
 
+using rex::codegen::Accuracy;
 using rex::codegen::RecompilerConfig;
-using rex::codegen::VectorMath;
 using rex::test::WriteText;
 
 namespace {
@@ -110,52 +110,62 @@ REX_TEST_CASE("A table that uses only known keys has no warnings", "[codegen][co
       "[[midasm_hook]]\naddress = 0x82000060\nname = \"h\"\nregisters = [\"r3\"]\nreturn = true\n"
       "[mmio.gpu]\nread = [0x82000070]\nwrite = [0x82000074]\n"
       "[mmio.apu]\nread = [0x82000078]\nwrite = [0x8200007c]\n"
-      "[vector_math]\nvmaddfp = \"exact\"\nvnmsubfp = \"fast\"\nvmsum3fp128 = \"exact\"\n"
+      "[accuracy]\nvmaddfp = \"exact\"\nvnmsubfp = \"fast\"\nvmsum3fp128 = \"exact\"\n"
       "vmsum4fp128 = \"exact\"\nvrefp = \"fast\"\nvrsqrtefp = \"fast\"\nvexptefp = \"exact\"\n"
       "fres = \"fast\"\nfrsqrte = \"exact\"\n");
   CHECK(loaded.config.load_warnings.empty());
 }
 
-REX_TEST_CASE("A vector math key set to exact applies only to its instruction",
+REX_TEST_CASE("An accuracy key set to exact applies only to its instruction",
               "[codegen][config][keys]") {
   const auto defaults = LoadBody("");
-  const auto& dm = defaults.config.vector_math;
-  CHECK(dm.vmaddfp == VectorMath::kFast);
-  CHECK(dm.vnmsubfp == VectorMath::kFast);
-  CHECK(dm.vmsum3fp128 == VectorMath::kFast);
-  CHECK(dm.vmsum4fp128 == VectorMath::kFast);
-  CHECK(dm.vrefp == VectorMath::kFast);
-  CHECK(dm.vrsqrtefp == VectorMath::kFast);
-  CHECK(dm.vexptefp == VectorMath::kFast);
-  CHECK(dm.fres == VectorMath::kFast);
-  CHECK(dm.frsqrte == VectorMath::kFast);
+  const auto& da = defaults.config.accuracy;
+  CHECK(da.vmaddfp == Accuracy::kFast);
+  CHECK(da.vnmsubfp == Accuracy::kFast);
+  CHECK(da.vmsum3fp128 == Accuracy::kFast);
+  CHECK(da.vmsum4fp128 == Accuracy::kFast);
+  CHECK(da.vrefp == Accuracy::kFast);
+  CHECK(da.vrsqrtefp == Accuracy::kFast);
+  CHECK(da.vexptefp == Accuracy::kFast);
+  CHECK(da.fres == Accuracy::kFast);
+  CHECK(da.frsqrte == Accuracy::kFast);
 
-  const auto loaded = LoadBody("[vector_math]\nvmsum4fp128 = \"exact\"\nvrefp = \"fast\"\n");
+  const auto loaded = LoadBody("[accuracy]\nvmsum4fp128 = \"exact\"\nvrefp = \"fast\"\n");
   CHECK(loaded.config.load_warnings.empty());
-  const auto& vm = loaded.config.vector_math;
-  CHECK(vm.vmaddfp == VectorMath::kFast);
-  CHECK(vm.vnmsubfp == VectorMath::kFast);
-  CHECK(vm.vmsum3fp128 == VectorMath::kFast);
-  CHECK(vm.vmsum4fp128 == VectorMath::kExact);
-  CHECK(vm.vrefp == VectorMath::kFast);
-  CHECK(vm.vrsqrtefp == VectorMath::kFast);
-  CHECK(vm.vexptefp == VectorMath::kFast);
-  CHECK(vm.fres == VectorMath::kFast);
-  CHECK(vm.frsqrte == VectorMath::kFast);
+  const auto& a = loaded.config.accuracy;
+  CHECK(a.vmaddfp == Accuracy::kFast);
+  CHECK(a.vnmsubfp == Accuracy::kFast);
+  CHECK(a.vmsum3fp128 == Accuracy::kFast);
+  CHECK(a.vmsum4fp128 == Accuracy::kExact);
+  CHECK(a.vrefp == Accuracy::kFast);
+  CHECK(a.vrsqrtefp == Accuracy::kFast);
+  CHECK(a.vexptefp == Accuracy::kFast);
+  CHECK(a.fres == Accuracy::kFast);
+  CHECK(a.frsqrte == Accuracy::kFast);
 }
 
-REX_TEST_CASE("A vector math value other than fast or exact warns and keeps fast",
+REX_TEST_CASE("An accuracy value other than fast or exact warns and keeps fast",
               "[codegen][config][keys]") {
-  const auto loaded = LoadBody("[vector_math]\nvexptefp = \"precise\"\n");
+  const auto loaded = LoadBody("[accuracy]\nvexptefp = \"precise\"\n");
   CHECK(loaded.ok);
-  CHECK(Mentions(loaded.config.load_warnings, "vector_math.vexptefp"));
-  CHECK(loaded.config.vector_math.vexptefp == VectorMath::kFast);
+  CHECK(Mentions(loaded.config.load_warnings, "accuracy.vexptefp"));
+  CHECK(loaded.config.accuracy.vexptefp == Accuracy::kFast);
 }
 
-REX_TEST_CASE("A vector math key for an instruction without a fast form warns",
+REX_TEST_CASE("An accuracy key for an instruction without a fast form warns",
               "[codegen][config][keys]") {
-  const auto loaded = LoadBody("[vector_math]\nvlogefp = \"fast\"\n");
-  CHECK(Mentions(loaded.config.load_warnings, "vector_math.vlogefp"));
+  const auto loaded = LoadBody("[accuracy]\nvlogefp = \"fast\"\n");
+  CHECK(Mentions(loaded.config.load_warnings, "accuracy.vlogefp"));
+}
+
+REX_TEST_CASE("A vector_math table warns with the new table name and is not read",
+              "[codegen][config][keys]") {
+  const auto loaded = LoadBody("[vector_math]\nvrefp = \"exact\"\n");
+  CHECK(loaded.ok);
+  REQUIRE(loaded.config.load_warnings.size() == 1);
+  CHECK(Mentions(loaded.config.load_warnings, "[vector_math] table has no effect"));
+  CHECK(Mentions(loaded.config.load_warnings, "[accuracy]"));
+  CHECK(loaded.config.accuracy.vrefp == Accuracy::kFast);
 }
 
 REX_TEST_CASE("A function table base that is not 64 KB aligned fails validation",
