@@ -65,7 +65,7 @@ class XInputInputDriver final : public IInputDriver {
 
 class XInputInputProvider final : public Module, public IDriverModule {
  public:
-  REX_MODULE_NAME("rexhid-xinput")
+  REX_MODULE_NAME(rex::modules::kInputXInput)
   REX_SERVES(::rex::IDriverModule)
 
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;

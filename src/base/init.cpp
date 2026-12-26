@@ -34,7 +34,7 @@ struct InitState {
   std::unique_ptr<ModuleGroup> group;
   std::unique_ptr<AppDriverContext> context;
   ScopeGuard alloc_stack_depth_watch;
-  std::vector<std::string> core_modules;
+  std::vector<ModuleName> core_modules;
   std::vector<IModule*> core_code_modules;
   bool live = false;
   bool timer_resolution = false;
@@ -95,13 +95,13 @@ Result<void> UnloadRun(Error error) {
   return std::unexpected(std::move(error));
 }
 
-std::string ListText(const std::vector<std::string>& names, const std::vector<IModule*>& modules) {
+std::string ListText(const std::vector<ModuleName>& names, const std::vector<IModule*>& modules) {
   std::string text;
   for (const IModule* module : modules) {
-    text += std::format("{}{}", text.empty() ? "" : ", ", module->GetName());
+    text += std::format("{}{}", text.empty() ? "" : ", ", module->GetName().GetText());
   }
-  for (const std::string& name : names) {
-    text += std::format("{}{}", text.empty() ? "" : ", ", name);
+  for (const ModuleName& name : names) {
+    text += std::format("{}{}", text.empty() ? "" : ", ", name.GetText());
   }
   return text.empty() ? std::string("none") : text;
 }
@@ -115,6 +115,26 @@ Result<void> CheckCore(const Config& config) {
              std::format("rex::Init lists the core modules [{}] and the loaded core is [{}]",
                          ListText(config.core_modules, config.core_code_modules),
                          ListText(g_state.core_modules, g_state.core_code_modules)));
+}
+
+/** Returns the modules compiled into the program that no listed name gives. */
+std::vector<IModule*> ListUnnamed(const std::vector<IModule*>& modules,
+                                  const std::vector<ModuleName>& names) {
+  std::vector<IModule*> unnamed;
+  for (IModule* module : modules) {
+    if (std::ranges::find(names, module->GetName()) == names.end()) {
+      unnamed.push_back(module);
+    }
+  }
+  return unnamed;
+}
+
+/** Adds the module compiled into the program that has a listed name, or else loads the library. */
+Result<void> AddListed(ModuleGroup& group, const std::vector<IModule*>& modules,
+                       const ModuleName& name) {
+  const auto replacement = std::ranges::find_if(
+      modules, [&](const IModule* module) { return module->GetName() == name; });
+  return replacement != modules.end() ? group.Add(**replacement) : group.Load(name.GetText());
 }
 
 /** Starts the process: crash reporter, settings, logger, group and the core modules. */
@@ -145,22 +165,11 @@ Result<void> StartCore(const Config& config) {
 
   g_state.core_modules = config.core_modules;
   g_state.core_code_modules = config.core_code_modules;
-  std::vector<IModule*> unnamed;
-  for (IModule* module : config.core_code_modules) {
-    if (std::ranges::find(config.core_modules, std::string(module->GetName())) ==
-        config.core_modules.end()) {
-      unnamed.push_back(module);
-    }
-  }
-  if (auto added = group.Add(unnamed); !added) {
+  if (auto added = group.Add(ListUnnamed(config.core_code_modules, config.core_modules)); !added) {
     return Unwind(added.error());
   }
-  for (const std::string& name : config.core_modules) {
-    const auto replacement = std::ranges::find_if(
-        config.core_code_modules, [&](const IModule* module) { return module->GetName() == name; });
-    const Result<void> started =
-        replacement != config.core_code_modules.end() ? group.Add(**replacement) : group.Load(name);
-    if (!started) {
+  for (const ModuleName& name : config.core_modules) {
+    if (auto started = AddListed(group, config.core_code_modules, name); !started) {
       return Unwind(started.error());
     }
   }
@@ -181,11 +190,11 @@ Result<void> StartRun(const Config& config, bool first_run) {
   const auto fail = [&](Error error) {
     return first_run ? Unwind(std::move(error)) : UnloadRun(std::move(error));
   };
-  if (auto added = group.Add(config.code_modules); !added) {
+  if (auto added = group.Add(ListUnnamed(config.code_modules, config.modules)); !added) {
     return fail(added.error());
   }
-  for (const std::string& name : config.modules) {
-    if (auto loaded = group.Load(name); !loaded) {
+  for (const ModuleName& name : config.modules) {
+    if (auto loaded = AddListed(group, config.code_modules, name); !loaded) {
       return fail(loaded.error());
     }
   }

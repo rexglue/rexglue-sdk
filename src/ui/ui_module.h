@@ -31,7 +31,7 @@ namespace rex::ui {
 /** Serves the UI system and its control interface, and selects the drivers at Init. */
 class UIModule final : public Module {
  public:
-  REX_MODULE_NAME("rexui")
+  REX_MODULE_NAME(rex::modules::kUI)
   REX_SERVES_FROM(GetOrCreateSystem(), ::rex::ui::IUISystem, ::rex::ui::IUIControl,
                   ::rex::IUIThread)
   REX_NEEDS(IDriverContext, IAppInfo, ISettingsRegistry, ILogger)

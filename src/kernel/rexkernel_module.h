@@ -49,7 +49,7 @@ const KernelServices* GetKernelServices();
 /** The kernel module. The program registers one with the app or loads it from rexkernel. */
 class KernelModule final : public Module, public IKernelControl, public ICoreUnload {
  public:
-  REX_MODULE_NAME("rexkernel")
+  REX_MODULE_NAME(rex::modules::kKernel)
   REX_NEEDS(ISettingsRegistry, ILogger, ::rex::filesystem::IFileSystemFactory,
             ::rex::xam::IXAMLanguage, ::rex::xam::IXAMTitleLifecycle, ::rex::xam::IXAMTitleServices)
 

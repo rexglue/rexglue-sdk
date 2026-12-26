@@ -75,7 +75,86 @@ inline constexpr auto kTypeNameChars = [] {
 template <typename T>
 inline constexpr const char* kTypeName = kTypeNameChars<T>.data();
 
+/** Stops the program with a message that gives a text no module can have as its name. */
+[[noreturn]] REX_API void FailModuleName(std::string_view text);
+
 }  // namespace detail
+
+/** The name of a module. Text converts to it only through the constructor. */
+class ModuleName {
+ public:
+  /**
+   * @param text The name. A text IsValid refuses fails the compile of a constant and stops the
+   *        program at run time.
+   */
+  explicit constexpr ModuleName(std::string_view text) {
+    if (!IsValid(text)) {
+      detail::FailModuleName(text);
+    }
+    for (size_t i = 0; i < text.size(); ++i) {
+      text_[i] = text[i];
+    }
+    size_ = static_cast<u8>(text.size());
+  }
+
+  /**
+   * Checks a text that is to name a module.
+   *
+   * @param text The text.
+   * @return True when the text has 1 to 63 characters of ASCII letters, digits, '-', '_' and '.',
+   *         and is neither "." nor "..".
+   */
+  static constexpr bool IsValid(std::string_view text) {
+    if (text.empty() || text.size() > kMaxLength || text == "." || text == "..") {
+      return false;
+    }
+    for (const char c : text) {
+      const bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+      const bool digit = c >= '0' && c <= '9';
+      if (!letter && !digit && c != '-' && c != '_' && c != '.') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** Returns the name, valid as long as this object. */
+  constexpr std::string_view GetText() const { return {text_.data(), size_}; }
+
+  friend constexpr bool operator==(const ModuleName& left, const ModuleName& right) {
+    return left.GetText() == right.GetText();
+  }
+
+ private:
+  static constexpr size_t kMaxLength = 63;
+
+  std::array<char, kMaxLength> text_{};
+  u8 size_ = 0;
+};
+
+/** The names of the modules of the SDK. */
+namespace modules {
+
+inline constexpr ModuleName kAppInfo{"appinfo"};
+inline constexpr ModuleName kFilesystem{"rexfilesystem"};
+inline constexpr ModuleName kKernel{"rexkernel"};
+inline constexpr ModuleName kXAM{"rexxam"};
+inline constexpr ModuleName kXBDM{"rexxbdm"};
+inline constexpr ModuleName kGraphics{"rexgpu"};
+inline constexpr ModuleName kGraphicsXenosD3D12{"rexgpu-xenos-d3d12"};
+inline constexpr ModuleName kGraphicsXenosNull{"rexgpu-xenos-null"};
+inline constexpr ModuleName kGraphicsXenosVulkan{"rexgpu-xenos-vulkan"};
+inline constexpr ModuleName kAudio{"rexapu"};
+inline constexpr ModuleName kAudioSDL3{"rexapu-sdl3"};
+inline constexpr ModuleName kInput{"rexhid"};
+inline constexpr ModuleName kInputSDL3{"rexhid-sdl3"};
+inline constexpr ModuleName kInputXInput{"rexhid-xinput"};
+inline constexpr ModuleName kUI{"rexui"};
+inline constexpr ModuleName kUISDL3{"rexui-sdl3"};
+
+}  // namespace modules
+
+class IModuleManager;
 
 /** The name and version of an interface. Lookups match the version exactly. */
 struct InterfaceType {
@@ -205,12 +284,12 @@ struct ModuleNeeds {
    * connected module, and adds no order. Connect fails for a name that neither has. A module that
    * joins a connected group alone fails for a name no connected module has.
    */
-  std::span<const std::string_view> after_modules;
+  std::span<const ModuleName> after_modules;
 };
 
 /** A unit of the SDK or of a project. It connects to the interfaces it needs and serves its own. */
-REX_DECLARE_INTERFACE(IModule, 4)
-  virtual std::string_view GetName() const = 0;
+REX_DECLARE_INTERFACE(IModule, 5)
+  virtual const ModuleName& GetName() const = 0;
 
   /**
    * Lists the interfaces and modules the module needs. Module returns the lists of REX_NEEDS,
@@ -240,6 +319,17 @@ REX_DECLARE_INTERFACE(IModule, 4)
 
   /** Releases what Connect took. Runs in reverse list order. */
   virtual void Disconnect() = 0;
+
+  /**
+   * Loads the modules this module needs by its settings. Runs in every run for a module above
+   * the core, after the settings have their startup values and before its Init.
+   *
+   * @return Ok, or an error that fails the start of this module.
+   */
+  [[nodiscard]] virtual Result<void> PreInit(IModuleManager& modules) {
+    (void)modules;
+    return Ok();
+  }
 
   /**
    * Starts the module after every module connected.
@@ -288,7 +378,7 @@ class Module : public IModule {
   virtual std::span<const InterfaceType> GetInitAfterInterfaces() const { return {}; }
 
   /** Returns the module names REX_AFTER_MODULE lists, empty by default. */
-  virtual std::span<const std::string_view> GetAfterModules() const { return {}; }
+  virtual std::span<const ModuleName> GetAfterModules() const { return {}; }
 };
 
 /**
@@ -473,18 +563,40 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out, 
  * the name the library loads by. The load fails for another name.
  *
  * @code
+ * inline constexpr rex::ModuleName kMyModule{"mymodule"};
+ *
  * class MyModule final : public rex::Module {
  *  public:
- *   REX_MODULE_NAME("mymodule")
+ *   REX_MODULE_NAME(kMyModule)
  * };
  * @endcode
  *
- * @param name The module name, a string literal.
+ * @param name The module name, a ModuleName expression a constant can hold.
  */
-#define REX_MODULE_NAME(name)                   \
-  ::std::string_view GetName() const override { \
-    return name;                                \
+#define REX_MODULE_NAME(name)                              \
+  const ::rex::ModuleName& GetName() const override {      \
+    static constexpr ::rex::ModuleName kModuleName = name; \
+    return kModuleName;                                    \
   }
+
+/**
+ * States the system of a driver interface in its class body. A driver of the system has a module
+ * name that starts with the name of the system.
+ *
+ * @code
+ * namespace rex::example {
+ * inline constexpr rex::ModuleName kStorageModule{"example-storage"};
+ *
+ * REX_DECLARE_INTERFACE(IStorage, 1)
+ *   REX_DRIVER_OF(kStorageModule)
+ *   virtual int GetValue() const = 0;
+ * };
+ * }  // namespace rex::example
+ * @endcode
+ *
+ * @param module_name The name of the system module, a ModuleName expression.
+ */
+#define REX_DRIVER_OF(module_name) static constexpr ::rex::ModuleName kDetailDriverOf = module_name;
 
 /**
  * Defines GetServedInterfaces and QueryInterface of a module class. Each interface is answered from
@@ -494,7 +606,7 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out, 
  * @code
  * class MyModule final : public rex::Module {
  *  public:
- *   REX_MODULE_NAME("mymodule")
+ *   REX_MODULE_NAME(kMyModule)
  *   REX_SERVES_FROM(GetOrCreateService(), IMyService)
  *
  *  private:
@@ -522,7 +634,7 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out, 
  * @code
  * class MyModule final : public rex::Module, public IMyService {
  *  public:
- *   REX_MODULE_NAME("mymodule")
+ *   REX_MODULE_NAME(kMyModule)
  *   REX_SERVES(IMyService)
  * };
  * @endcode
@@ -543,7 +655,7 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out, 
  * @code
  * class MyModule final : public rex::Module {
  *  public:
- *   REX_MODULE_NAME("mymodule")
+ *   REX_MODULE_NAME(kMyModule)
  *   REX_NEEDS(rex::ISettingsRegistry, rex::ILogger)
  * };
  * @endcode
@@ -564,7 +676,7 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out, 
  * @code
  * class MyModule final : public rex::Module {
  *  public:
- *   REX_MODULE_NAME("mymodule")
+ *   REX_MODULE_NAME(kMyModule)
  *   REX_INIT_AFTER(rex::ui::IUISystem)
  * };
  * @endcode
@@ -587,17 +699,17 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out, 
  * @code
  * class MyModule final : public rex::Module {
  *  public:
- *   REX_MODULE_NAME("mymodule")
- *   REX_AFTER_MODULE("rexui")
+ *   REX_MODULE_NAME(kMyModule)
+ *   REX_AFTER_MODULE(rex::modules::kUI)
  * };
  * @endcode
  *
- * @param ... The module names, each a string literal.
+ * @param ... The module names, each a ModuleName expression a constant can hold.
  */
-#define REX_AFTER_MODULE(...)                                              \
-  ::std::span<const ::std::string_view> GetAfterModules() const override { \
-    static constexpr ::std::string_view kAfterModules[] = {__VA_ARGS__};   \
-    return kAfterModules;                                                  \
+#define REX_AFTER_MODULE(...)                                             \
+  ::std::span<const ::rex::ModuleName> GetAfterModules() const override { \
+    static constexpr ::rex::ModuleName kAfterModules[] = {__VA_ARGS__};   \
+    return kAfterModules;                                                 \
   }
 
 /**

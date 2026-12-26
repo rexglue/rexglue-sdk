@@ -148,6 +148,14 @@ std::string CycleText(std::span<const std::string> labels, std::span<const std::
 
 }  // namespace
 
+namespace detail {
+
+void FailModuleName(std::string_view text) {
+  REX_FATAL("'{}' is not a module name", text);
+}
+
+}  // namespace detail
+
 struct ModuleGroup::State {
   /**
    * Guards entries, served and private_types. A lookup takes it shared. A change to a list and
@@ -619,8 +627,8 @@ struct ModuleGroup::State {
 
   Result<void> ConnectEntry(Entry& entry) {
     const ModuleNeeds needs = entry.module->GetNeeds();
-    for (std::string_view name : needs.after_modules) {
-      if (auto found = CheckAfterConnected(entry, name); !found) {
+    for (const ModuleName& name : needs.after_modules) {
+      if (auto found = CheckAfterConnected(entry, name.GetText()); !found) {
         return found;
       }
     }
@@ -764,7 +772,8 @@ struct ModuleGroup::State {
           }
         }
       }
-      for (std::string_view name : needs.after_modules) {
+      for (const ModuleName& module_name : needs.after_modules) {
+        const std::string_view name = module_name.GetText();
         const size_t before = waits[user].size();
         for (size_t server = 0; server < count; ++server) {
           if (server != user && entries[slots[server]]->label == name) {
@@ -945,7 +954,7 @@ Result<void> ModuleGroup::Add(IModule& module) {
   auto entry = std::make_unique<Entry>();
   entry->module = &module;
   entry->types = detail::ListServedInterfaces(module);
-  entry->label = std::string(module.GetName());
+  entry->label = std::string(module.GetName().GetText());
   u64 first = 0;
   {
     std::unique_lock lock(state_->mutex);
@@ -967,7 +976,7 @@ Result<void> ModuleGroup::Add(std::span<IModule* const> modules) {
       auto entry = std::make_unique<Entry>();
       entry->module = module;
       entry->types = detail::ListServedInterfaces(*module);
-      entry->label = std::string(module->GetName());
+      entry->label = std::string(module->GetName().GetText());
       state_->Append(std::move(entry));
     }
     end = state_->add_count;
@@ -1075,11 +1084,11 @@ Result<void> ModuleGroup::Load(std::string_view module_name) {
                    std::format("module '{}' returned no {}", module_name, IModule::kInterface.name),
                    entry.get()));
   }
-  if (entry->module->GetName() != module_name) {
+  if (entry->module->GetName().GetText() != module_name) {
     return Err(
         ErrorCategory::kModule,
         state_->WithBuilds(std::format("library '{}' serves module '{}', the names must match",
-                                       module_name, entry->module->GetName()),
+                                       module_name, entry->module->GetName().GetText()),
                            entry.get()));
   }
   REXLOG_INFO(

@@ -13,6 +13,8 @@
 
 namespace {
 
+constexpr rex::ModuleName kReloadModule{"rexmodule-test-reload"};
+
 using rex::test::IReloadService;
 
 int g_connects = 0;
@@ -25,7 +27,7 @@ class ReloadObject final : public rex::test::IReloadObject {
 
 class ReloadModule final : public rex::Module, public IReloadService {
  public:
-  REX_MODULE_NAME("rexmodule-test-reload")
+  REX_MODULE_NAME(kReloadModule)
   REX_SERVES(IReloadService)
 
   rex::Result<void> Connect(rex::IInterfaceFactory&) override {

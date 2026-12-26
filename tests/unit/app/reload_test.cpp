@@ -66,7 +66,7 @@ constexpr const char* kAboveSetting = "reloadabove.level";
 
 class CoreCounter final : public rex::Module {
  public:
-  REX_MODULE_NAME("reload_title_counter")
+  REX_MODULE_NAME(rex::ModuleName("reload_title_counter"))
 
   rex::Result<void> Connect(rex::IInterfaceFactory&) override {
     ++connects;
@@ -97,7 +97,7 @@ Record g_record;
 /** Records when it shuts down. Added last, it is the first module above core to shut down. */
 class LastProbe final : public rex::Module {
  public:
-  REX_MODULE_NAME("reload_last_probe")
+  REX_MODULE_NAME(rex::ModuleName("reload_last_probe"))
 
   void Shutdown() override { g_record.steps.push_back(std::format("module shutdown {}", run)); }
 
@@ -107,7 +107,7 @@ class LastProbe final : public rex::Module {
 /** Records the title unloads and the shutdown of one run. */
 class EventsProbe final : public rex::Module, public rex::kernel::TitleEvents {
  public:
-  REX_MODULE_NAME("reload_events")
+  REX_MODULE_NAME(rex::ModuleName("reload_events"))
   REX_SERVES(rex::kernel::ITitleEvents)
 
   void OnTitleUnload(rex::kernel::TitleRuntime&, rex::kernel::TitleUnloadReason reason) override {
@@ -130,7 +130,7 @@ class AboveSettings final : public rex::SettingOwner {
 /** Registers a setting owner while it is connected. */
 class AboveModule final : public rex::Module {
  public:
-  REX_MODULE_NAME("reload_above")
+  REX_MODULE_NAME(rex::ModuleName("reload_above"))
 
   rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
     registry_ = factory.Get<rex::ISettingsRegistry>();
@@ -479,7 +479,7 @@ std::unique_ptr<rex::IDriver> CreateSyncGraphics() {
 
 class SyncProvider final : public rex::Module, public rex::IDriverModule {
  public:
-  REX_MODULE_NAME("sync_drivers")
+  REX_MODULE_NAME(rex::ModuleName("sync_drivers"))
   REX_SERVES(rex::IDriverModule)
 
   std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
@@ -566,9 +566,9 @@ class HoldApp final : public rex::test::ObjectApp<rex::app::App> {
   HoldApp() : ObjectApp("hold_reload") {}
 
  protected:
-  void OnModules(std::vector<std::string>& modules) override {
+  void OnModules(std::vector<rex::ModuleName>& modules) override {
     ObjectApp::OnModules(modules);
-    modules.push_back("rexmodule-test-reload");
+    modules.push_back(rex::ModuleName("rexmodule-test-reload"));
   }
 
   rex::Result<void> OnConfigure(rex::SettingsRegistry&) override {

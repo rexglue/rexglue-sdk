@@ -37,7 +37,7 @@ constexpr std::array<DriverRegistration, 1> kDrivers = {
 
 class NullXenosProvider final : public Module, public IDriverModule {
  public:
-  REX_MODULE_NAME("rexgpu-xenos-null")
+  REX_MODULE_NAME(rex::modules::kGraphicsXenosNull)
   REX_SERVES(::rex::IDriverModule)
   REX_NEEDS(IGraphicsSystem)
 

@@ -48,7 +48,7 @@ class SDL3AudioDriver final : public IAudioDriver {
 /** The module that registers the SDL3 audio driver under the name "sdl3". */
 class SDL3AudioProvider final : public Module, public IDriverModule {
  public:
-  REX_MODULE_NAME("rexapu-sdl3")
+  REX_MODULE_NAME(rex::modules::kAudioSDL3)
   REX_SERVES(::rex::IDriverModule)
 
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;

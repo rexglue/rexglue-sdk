@@ -41,7 +41,7 @@ bool IsPerTitle(const rex::InterfaceType& type) {
 }
 
 void CheckServed(rex::IModule& module, bool title_serving) {
-  INFO(module.GetName());
+  INFO(module.GetName().GetText());
   const std::span<const rex::InterfaceType> served = module.GetServedInterfaces();
   CHECK_FALSE(served.empty());
   for (const rex::InterfaceType& type : served) {

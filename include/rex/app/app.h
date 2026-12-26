@@ -233,7 +233,7 @@ class REX_APP_API App : public SettingOwner {
    *
    * @param modules The library names. The driver plugins load after them.
    */
-  virtual void OnModules(std::vector<std::string>& modules);
+  virtual void OnModules(std::vector<ModuleName>& modules);
 
   /**
    * Init, before any module loads. Register modules compiled into the program that replace a core

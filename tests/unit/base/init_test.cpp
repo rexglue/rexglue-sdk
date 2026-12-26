@@ -57,7 +57,7 @@ class InitModule final : public rex::Module, public IInitExample {
   InitModule(std::string name, Events& events, bool serves)
       : name_(std::move(name)), events_(events), serves_(serves) {}
 
-  std::string_view GetName() const override { return name_; }
+  const rex::ModuleName& GetName() const override { return module_name_; }
   rex::ModuleNeeds GetNeeds() const override { return {required, init_after, {}}; }
   std::span<const rex::InterfaceType> GetServedInterfaces() const override {
     static constexpr rex::InterfaceType kServed[] = {IInitExample::kInterface};
@@ -105,6 +105,7 @@ class InitModule final : public rex::Module, public IInitExample {
 
  private:
   std::string name_;
+  rex::ModuleName module_name_{name_};
   Events& events_;
   bool serves_;
 };
@@ -119,7 +120,7 @@ class CoreSettings final : public rex::SettingOwner {
 
 class CoreModule final : public rex::Module {
  public:
-  REX_MODULE_NAME("reload_core")
+  REX_MODULE_NAME(rex::ModuleName("reload_core"))
 
   rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
     ++connects;
@@ -318,7 +319,7 @@ REX_TEST_CASE("Init after UnloadToCore refuses another core list", "[base][init]
   CHECK(started.error().message.find("other_core") != std::string::npos);
   CHECK(started.error().message.find("reload_core") != std::string::npos);
   config.core_code_modules = {&core};
-  config.core_modules = {"rexmodule-test-good"};
+  config.core_modules = {rex::ModuleName("rexmodule-test-good")};
   started = rex::Init(config);
   REQUIRE_FALSE(started);
   CHECK(started.error().message.find("rexmodule-test-good") != std::string::npos);
@@ -361,7 +362,7 @@ REX_TEST_CASE("rex::Init reports a missing library before any module connects", 
   InitModule a("a", events, false);
   rex::Config config;
   config.code_modules = {&a};
-  config.modules = {"rexmod-test-nomodule-missing"};
+  config.modules = {rex::ModuleName("rexmod-test-nomodule-missing")};
   auto started = rex::Init(config);
   REQUIRE_FALSE(started);
   CHECK(started.error().message.find("not found") != std::string::npos);
@@ -374,7 +375,8 @@ REX_TEST_CASE("a core code module takes the position of the library it replaces"
   InitModule middle("middle", events, false);
   middle.required = {ITestService::kInterface};
   rex::Config config;
-  config.core_modules = {"rexmodule-test-good", "middle", "rexmodule-test-reload"};
+  config.core_modules = {rex::ModuleName("rexmodule-test-good"), rex::ModuleName("middle"),
+                         rex::ModuleName("rexmodule-test-reload")};
   config.core_code_modules = {&middle};
   REQUIRE(rex::Init(config));
   CHECK(REX_INTERFACE(ITestService) != nullptr);
@@ -384,9 +386,22 @@ REX_TEST_CASE("a core code module takes the position of the library it replaces"
   rex::Shutdown();
 }
 
+REX_TEST_CASE("a code module named in modules takes the place of the library", "[base][init]") {
+  Events events;
+  InitModule replacement("rexmodule-test-reload", events, false);
+  rex::Config config;
+  config.code_modules = {&replacement};
+  config.modules = {rex::ModuleName("rexmodule-test-reload")};
+  REQUIRE(rex::Init(config));
+  CHECK(REX_INTERFACE(rex::test::IReloadService) == nullptr);
+  const Events expected = {"connect rexmodule-test-reload", "init rexmodule-test-reload"};
+  CHECK(events == expected);
+  rex::Shutdown();
+}
+
 REX_TEST_CASE("UnloadToCore keeps the libraries above core mapped until Shutdown", "[base][init]") {
   rex::Config config;
-  config.modules = {"rexmodule-test-reload"};
+  config.modules = {rex::ModuleName("rexmodule-test-reload")};
   REQUIRE(rex::Init(config));
   auto* service = REX_INTERFACE(rex::test::IReloadService);
   REQUIRE(service != nullptr);
@@ -407,7 +422,7 @@ REX_TEST_CASE("UnloadToCore keeps the libraries above core mapped until Shutdown
 REX_TEST_CASE("Init after UnloadToCore closes the libraries above core before it loads modules",
               "[base][init]") {
   rex::Config config;
-  config.modules = {"rexmodule-test-reload"};
+  config.modules = {rex::ModuleName("rexmodule-test-reload")};
   REQUIRE(rex::Init(config));
   auto* service = REX_INTERFACE(rex::test::IReloadService);
   REQUIRE(service != nullptr);
@@ -424,7 +439,7 @@ REX_TEST_CASE("Init after UnloadToCore closes the libraries above core before it
 
 REX_TEST_CASE("a core library stays connected across UnloadToCore", "[base][init]") {
   rex::Config config;
-  config.core_modules = {"rexmodule-test-reload"};
+  config.core_modules = {rex::ModuleName("rexmodule-test-reload")};
   REQUIRE(rex::Init(config));
   auto* service = REX_INTERFACE(rex::test::IReloadService);
   REQUIRE(service != nullptr);

@@ -122,7 +122,7 @@ void TitleApp::InstallImageSelector() {
                                                      -> Result<kernel::IRecompiledImage*> {
     const auto name_of = [](const kernel::RecompiledModule& module) {
       const char* variant = module.GetImage().variant;
-      return variant != nullptr ? std::string(variant) : std::string(module.GetName());
+      return variant != nullptr ? std::string(variant) : std::string(module.GetName().GetText());
     };
     if (state_->variants.empty()) {
       return Err<kernel::IRecompiledImage*>(ErrorCategory::kRuntime,

@@ -42,7 +42,7 @@ class LoaderModule final : public rex::Module, public ILoaderExample {
   LoaderModule(std::string name, Events& events, bool serves = false)
       : name_(std::move(name)), events_(events), serves_(serves) {}
 
-  std::string_view GetName() const override { return name_; }
+  const rex::ModuleName& GetName() const override { return module_name_; }
   std::span<const rex::InterfaceType> GetServedInterfaces() const override {
     static constexpr rex::InterfaceType kServed[] = {ILoaderExample::kInterface};
     return serves_ ? std::span<const rex::InterfaceType>(kServed)
@@ -74,6 +74,7 @@ class LoaderModule final : public rex::Module, public ILoaderExample {
 
  private:
   std::string name_;
+  rex::ModuleName module_name_{name_};
   Events& events_;
   bool serves_;
 };

@@ -18,14 +18,16 @@
 
 namespace {
 
+constexpr rex::ModuleName kVersionedModule{REX_TEST_MODULE_NAME};
+
 using rex::test::ITestService;
 
 class VersionedModule final : public rex::Module, public ITestService {
  public:
-  REX_MODULE_NAME(REX_TEST_MODULE_NAME)
+  REX_MODULE_NAME(kVersionedModule)
   REX_SERVES(ITestService)
 #ifdef REX_TEST_AFTER_MODULE
-  REX_AFTER_MODULE(REX_TEST_AFTER_MODULE)
+  REX_AFTER_MODULE(rex::ModuleName(REX_TEST_AFTER_MODULE))
 #endif
 
 #ifdef REX_TEST_REQUIRES_VERSION

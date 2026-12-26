@@ -138,7 +138,7 @@ inline std::unique_ptr<rex::IDriver> CreateGraphics() {
 
 class CountingProvider final : public rex::Module, public rex::IDriverModule {
  public:
-  REX_MODULE_NAME("count")
+  REX_MODULE_NAME(rex::ModuleName("count"))
   REX_SERVES(rex::IDriverModule)
 
   std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }

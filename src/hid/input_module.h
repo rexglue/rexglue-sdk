@@ -34,7 +34,7 @@ namespace rex::hid {
  */
 class InputModule final : public Module {
  public:
-  REX_MODULE_NAME("rexhid")
+  REX_MODULE_NAME(rex::modules::kInput)
   REX_SERVES_FROM(GetOrCreateSystem(), ::rex::hid::IInputSystem)
   REX_NEEDS(IDriverContext, IAppInfo, ISettingsRegistry, ILogger)
 

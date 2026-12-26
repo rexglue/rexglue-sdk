@@ -13,11 +13,13 @@
 
 namespace {
 
+constexpr rex::ModuleName kGoodModule{"rexmodule-test-good"};
+
 using rex::test::ITestService;
 
 class GoodModule final : public rex::Module, public ITestService {
  public:
-  REX_MODULE_NAME("rexmodule-test-good")
+  REX_MODULE_NAME(kGoodModule)
   REX_SERVES(ITestService)
 
   int GetValue() const override { return 42; }

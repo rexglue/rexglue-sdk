@@ -158,7 +158,7 @@ class LayerApp : public TestApp {
 
 class OrderProvider final : public rex::Module, public rex::IDriverModule {
  public:
-  REX_MODULE_NAME("order")
+  REX_MODULE_NAME(rex::ModuleName("order"))
   REX_SERVES(rex::IDriverModule)
 
   rex::Result<void> Connect(rex::IInterfaceFactory&) override {
@@ -215,7 +215,7 @@ class ClashApp : public TestApp {
 
 class InitProvider final : public rex::Module {
  public:
-  REX_MODULE_NAME("init_event")
+  REX_MODULE_NAME(rex::ModuleName("init_event"))
 
   rex::Result<void> Init() override {
     g_events.push_back("provider:init");
@@ -280,9 +280,9 @@ std::vector<std::string> Warnings(const std::vector<rex::log::CapturedMessage>& 
 
 class OtherGraphicsApp final : public TestApp {
  protected:
-  void OnModules(std::vector<std::string>& modules) override {
+  void OnModules(std::vector<rex::ModuleName>& modules) override {
     TestApp::OnModules(modules);
-    std::ranges::replace(modules, "rexgpu", "rexmod-test-graphics");
+    std::ranges::replace(modules, rex::modules::kGraphics, rex::ModuleName("rexmod-test-graphics"));
   }
 };
 
@@ -1057,7 +1057,7 @@ std::unique_ptr<rex::IDriver> CreateUI() {
 
 class OrderProvider final : public rex::Module, public rex::IDriverModule {
  public:
-  REX_MODULE_NAME("order")
+  REX_MODULE_NAME(rex::ModuleName("order"))
   REX_SERVES(rex::IDriverModule)
 
   std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
@@ -1228,7 +1228,7 @@ constexpr std::array<rex::CLIAction, 1> kReloadActions = {
 
 class CoreCounter final : public rex::Module {
  public:
-  REX_MODULE_NAME("reload_counter")
+  REX_MODULE_NAME(rex::ModuleName("reload_counter"))
 
   rex::Result<void> Connect(rex::IInterfaceFactory&) override {
     ++connects;
@@ -1242,7 +1242,7 @@ class CoreCounter final : public rex::Module {
 
 class FailingInit final : public rex::Module {
  public:
-  REX_MODULE_NAME("reload_failing")
+  REX_MODULE_NAME(rex::ModuleName("reload_failing"))
 
   rex::Result<void> Init() override {
     return rex::Err<void>(rex::ErrorCategory::kModule, "reload start refused");
@@ -1251,12 +1251,12 @@ class FailingInit final : public rex::Module {
 
 class OtherCore final : public rex::Module {
  public:
-  REX_MODULE_NAME("reload_other_core")
+  REX_MODULE_NAME(rex::ModuleName("reload_other_core"))
 };
 
 class ReloadOnShutdown final : public rex::Module {
  public:
-  REX_MODULE_NAME("reload_on_shutdown")
+  REX_MODULE_NAME(rex::ModuleName("reload_on_shutdown"))
 
   void Shutdown() override { rex::app::RequestReload(); }
 };
@@ -1292,10 +1292,11 @@ class ReloadApp : public TestApp {
     modules.push_back(&g_counter);
   }
 
-  void OnModules(std::vector<std::string>& modules) override {
+  void OnModules(std::vector<rex::ModuleName>& modules) override {
     std::string list;
-    for (const std::string& name : modules) {
-      list += (list.empty() ? "" : ",") + name;
+    for (const rex::ModuleName& name : modules) {
+      list += list.empty() ? "" : ",";
+      list += name.GetText();
     }
     g_script.module_lists.push_back(list);
     TestApp::OnModules(modules);

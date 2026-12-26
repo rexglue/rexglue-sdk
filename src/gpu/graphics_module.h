@@ -37,7 +37,7 @@ namespace rex::gpu {
  */
 class GraphicsModule final : public Module {
  public:
-  REX_MODULE_NAME("rexgpu")
+  REX_MODULE_NAME(rex::modules::kGraphics)
   REX_SERVES_FROM(GetOrCreateSystem(), ::rex::gpu::IGraphicsSystem, ::rex::gpu::IGraphicsControl)
   REX_NEEDS(IDriverContext, IAppInfo, ISettingsRegistry, ILogger)
   REX_INIT_AFTER(::rex::ui::IUISystem)

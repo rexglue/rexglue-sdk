@@ -55,7 +55,7 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
 
 class SDL3InputProvider final : public Module, public IDriverModule {
  public:
-  REX_MODULE_NAME("rexhid-sdl3")
+  REX_MODULE_NAME(rex::modules::kInputSDL3)
   REX_SERVES(::rex::IDriverModule)
 
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;

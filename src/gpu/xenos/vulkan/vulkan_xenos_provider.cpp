@@ -37,7 +37,7 @@ constexpr std::array<DriverRegistration, 1> kDrivers = {
 
 class VulkanXenosProvider final : public Module, public IDriverModule {
  public:
-  REX_MODULE_NAME("rexgpu-xenos-vulkan")
+  REX_MODULE_NAME(rex::modules::kGraphicsXenosVulkan)
   REX_SERVES(::rex::IDriverModule)
   REX_NEEDS(IGraphicsSystem)
 

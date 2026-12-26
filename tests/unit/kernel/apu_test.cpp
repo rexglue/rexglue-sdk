@@ -83,7 +83,7 @@ std::unique_ptr<rex::IDriver> CreateCapture() {
 
 class CaptureProvider final : public rex::Module, public rex::IDriverModule {
  public:
-  REX_MODULE_NAME("capture")
+  REX_MODULE_NAME(rex::ModuleName("capture"))
   REX_SERVES(rex::IDriverModule)
 
   std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }

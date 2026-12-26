@@ -348,7 +348,7 @@ constexpr rex::u32 kNewerVersion = IVersioned::kInterface.version + 1;
 
 class VersionedModule final : public rex::Module, public IVersioned {
  public:
-  REX_MODULE_NAME("versioned")
+  REX_MODULE_NAME(rex::ModuleName("versioned"))
   REX_SERVES(IVersioned)
 
   int GetValue() const override { return 1; }
@@ -356,7 +356,7 @@ class VersionedModule final : public rex::Module, public IVersioned {
 
 class NewerUserModule final : public rex::Module {
  public:
-  REX_MODULE_NAME("newer_user")
+  REX_MODULE_NAME(rex::ModuleName("newer_user"))
 
   rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
     factory_ = &factory;

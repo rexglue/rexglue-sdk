@@ -19,11 +19,13 @@
 
 namespace {
 
+constexpr rex::ModuleName kGraphicsTestModule{"rexmod-test-graphics"};
+
 class GraphicsModule final : public rex::Module,
                              public rex::gpu::IGraphicsSystem,
                              public rex::gpu::IGraphicsControl {
  public:
-  REX_MODULE_NAME("rexmod-test-graphics")
+  REX_MODULE_NAME(kGraphicsTestModule)
   REX_SERVES(rex::gpu::IGraphicsSystem, rex::gpu::IGraphicsControl)
   REX_NEEDS(rex::ISettingsRegistry)
 

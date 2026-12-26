@@ -28,7 +28,7 @@ struct Config {
    * with the same name takes the place of the library. A later Init after UnloadToCore lists the
    * same names.
    */
-  std::vector<std::string> core_modules;
+  std::vector<ModuleName> core_modules;
   /**
    * Modules compiled into the program that stay loaded, connected and inited until Shutdown. One
    * named in core_modules takes that position. The others go before the first core module. The
@@ -38,15 +38,15 @@ struct Config {
    */
   std::vector<IModule*> core_code_modules;
   /**
-   * The module libraries to load after the core modules, such as rexhid. The needs of the modules
-   * (IModule::GetNeeds) set their start order, and modules with no need between them start in list
-   * order.
+   * The module libraries to load after the core modules, such as rexhid. A code module with the
+   * same name takes the place of the library. The needs of the modules (IModule::GetNeeds) set
+   * their start order, and modules with no need between them start in list order.
    */
-  std::vector<std::string> modules;
+  std::vector<ModuleName> modules;
   /**
    * Modules compiled into the program. They go after the core modules and before the libraries.
-   * The needs of the modules (IModule::GetNeeds) set their start order, and modules with no need
-   * between them start in list order.
+   * One named in modules takes that position. The needs of the modules (IModule::GetNeeds) set
+   * their start order, and modules with no need between them start in list order.
    */
   std::vector<IModule*> code_modules;
   /**

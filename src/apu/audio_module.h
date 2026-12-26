@@ -31,7 +31,7 @@ namespace rex::apu {
 /** Serves the audio system, selects its drivers at Init and stops them at Shutdown. */
 class AudioModule final : public Module {
  public:
-  REX_MODULE_NAME("rexapu")
+  REX_MODULE_NAME(rex::modules::kAudio)
   REX_SERVES_FROM(GetOrCreateSystem(), ::rex::apu::IAudioSystem)
   REX_NEEDS(IDriverContext, IAppInfo, ISettingsRegistry, ILogger)
 

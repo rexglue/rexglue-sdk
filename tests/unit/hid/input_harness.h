@@ -99,7 +99,7 @@ std::unique_ptr<rex::IDriver> Create() {
 
 class FakeProvider final : public rex::Module, public rex::IDriverModule {
  public:
-  REX_MODULE_NAME("fake")
+  REX_MODULE_NAME(rex::ModuleName("fake"))
   REX_SERVES(rex::IDriverModule)
 
   std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }

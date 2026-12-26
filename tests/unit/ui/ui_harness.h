@@ -200,7 +200,7 @@ inline std::unique_ptr<IDriver> CreateFakeUI() {
 
 class FakeUIProvider final : public Module, public IDriverModule {
  public:
-  REX_MODULE_NAME("fake_ui")
+  REX_MODULE_NAME(rex::ModuleName("fake_ui"))
   REX_SERVES(IDriverModule)
 
   std::span<const DriverRegistration> GetDrivers() const override { return kDrivers; }
@@ -287,9 +287,9 @@ class UIApp final : public rex::test::ObjectApp<rex::app::App> {
     return needs;
   }
 
-  void OnModules(std::vector<std::string>& modules) override {
+  void OnModules(std::vector<rex::ModuleName>& modules) override {
     if (without_input) {
-      std::erase(modules, "rexhid");
+      std::erase(modules, rex::modules::kInput);
     }
     ObjectApp::OnModules(modules);
   }

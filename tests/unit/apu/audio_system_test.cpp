@@ -113,7 +113,7 @@ std::unique_ptr<rex::IDriver> CreateFake() {
 
 class FakeProvider final : public rex::Module, public rex::IDriverModule {
  public:
-  REX_MODULE_NAME("fake")
+  REX_MODULE_NAME(rex::ModuleName("fake"))
   REX_SERVES(rex::IDriverModule)
 
   std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
@@ -127,7 +127,7 @@ class FakeProvider final : public rex::Module, public rex::IDriverModule {
  * set. */
 class RetireProbe final : public rex::Module {
  public:
-  REX_MODULE_NAME("retire_probe")
+  REX_MODULE_NAME(rex::ModuleName("retire_probe"))
 
   void Disconnect() override {
     generation_at_disconnect = rex::detail::GetAppInterfaceGeneration();

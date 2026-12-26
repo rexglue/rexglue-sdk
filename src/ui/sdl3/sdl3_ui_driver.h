@@ -74,7 +74,7 @@ class SDL3UIDriver final : public IUIDriver, public SettingOwner {
 
 class SDL3UIProvider final : public Module, public IDriverModule {
  public:
-  REX_MODULE_NAME("rexui-sdl3")
+  REX_MODULE_NAME(rex::modules::kUISDL3)
   REX_SERVES(::rex::IDriverModule)
 
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;

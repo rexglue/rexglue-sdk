@@ -88,7 +88,7 @@ class EventModule final : public rex::Module, public rex::kernel::ITitleEvents {
  public:
   explicit EventModule(std::string name) : name_(std::move(name)) {}
 
-  std::string_view GetName() const override { return name_; }
+  const rex::ModuleName& GetName() const override { return module_name_; }
   REX_SERVES(rex::kernel::ITitleEvents)
 
   rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
@@ -147,12 +147,13 @@ class EventModule final : public rex::Module, public rex::kernel::ITitleEvents {
   }
 
   std::string name_;
+  rex::ModuleName module_name_{name_};
 };
 
 /** Overrides only the unload of TitleEvents. */
 class UnloadOnlyModule final : public rex::Module, public rex::kernel::TitleEvents {
  public:
-  REX_MODULE_NAME("unload_only")
+  REX_MODULE_NAME(rex::ModuleName("unload_only"))
   REX_SERVES(rex::kernel::ITitleEvents)
 
   void OnTitleUnload(rex::kernel::TitleRuntime&, rex::kernel::TitleUnloadReason reason) override {

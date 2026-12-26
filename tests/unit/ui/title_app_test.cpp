@@ -826,10 +826,10 @@ class FailingStartApp : private rex::test::CodeHolder,
  protected:
   rex::AppSysRequirements GetRequirements() const override { return {}; }
 
-  void OnModules(std::vector<std::string>& modules) override {
+  void OnModules(std::vector<rex::ModuleName>& modules) override {
     ObjectApp::OnModules(modules);
     if (missing_module_) {
-      modules.push_back("rexmissing");
+      modules.push_back(rex::ModuleName("rexmissing"));
     }
   }
 
@@ -1155,7 +1155,7 @@ namespace {
 /** Records the title events of a title app in the steps. */
 class StepEvents final : public rex::Module, public rex::kernel::ITitleEvents {
  public:
-  REX_MODULE_NAME("step_events")
+  REX_MODULE_NAME(rex::ModuleName("step_events"))
   REX_SERVES(rex::kernel::ITitleEvents)
 
   rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime&) override {

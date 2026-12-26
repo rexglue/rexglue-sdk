@@ -38,7 +38,7 @@ constexpr std::array<DriverRegistration, 1> kDrivers = {
 
 class D3D12XenosProvider final : public Module, public IDriverModule {
  public:
-  REX_MODULE_NAME("rexgpu-xenos-d3d12")
+  REX_MODULE_NAME(rex::modules::kGraphicsXenosD3D12)
   REX_SERVES(::rex::IDriverModule)
   REX_NEEDS(IGraphicsSystem)
 

@@ -157,7 +157,7 @@ int RunEntry(int (*entry)(const CLIArgList&), const CLIArgList& args) {
 
 class AppInfoModule final : public Module {
  public:
-  REX_MODULE_NAME("appinfo")
+  REX_MODULE_NAME(rex::modules::kAppInfo)
   REX_SERVES_FROM(info_, IAppInfo)
 
   explicit AppInfoModule(IAppInfo& info) : info_(info) {}
@@ -336,7 +336,7 @@ Result<i32> App::OnToolAction(const CLIActionHit& hit) {
       std::format("the app declares the tool action '{}' and does not handle it", hit.action.name));
 }
 
-void App::OnModules(std::vector<std::string>&) {}
+void App::OnModules(std::vector<ModuleName>&) {}
 
 void App::OnRegisterCoreModules(std::vector<IModule*>&) {}
 
@@ -429,10 +429,10 @@ Result<void> App::Init(const CLIArgList& args) {
   }
 
   rex::Config config;
-  config.core_modules = {"rexfilesystem", "rexxam", "rexxbdm", "rexkernel"};
+  config.core_modules = {modules::kFilesystem, modules::kXAM, modules::kXBDM, modules::kKernel};
   OnRegisterCoreModules(state.core_code_modules);
   config.core_code_modules = state.core_code_modules;
-  config.modules = {"rexhid", "rexapu", "rexui", "rexgpu"};
+  config.modules = {modules::kInput, modules::kAudio, modules::kUI, modules::kGraphics};
   OnModules(config.modules);
   OnRegisterModules(state.code_modules);
   config.code_modules.push_back(&state.info_module);
