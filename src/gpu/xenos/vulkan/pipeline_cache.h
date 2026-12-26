@@ -37,6 +37,7 @@
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include <rex/hash.h>
 #include <rex/platform.h>
+#include "gpu/xenos/async_pipeline_creation.h"
 #include "gpu/xenos/host/shader_storage.h"
 #include "gpu/xenos/pipeline_creation_failure.h"
 #include <rex/platform/thread.h>
@@ -234,36 +235,9 @@ class VulkanPipelineCache {
   static_assert(std::is_trivially_copyable_v<PipelineStoredDescription> &&
                 std::has_unique_object_representations_v<PipelineStoredDescription>);
 
-  struct Pipeline {
-    std::atomic<VkPipeline> pipeline{VK_NULL_HANDLE};
-    /** Owned by VulkanCommandProcessor, which must keep it alive while the cache is active. */
-    std::atomic<const IPipelineLayoutProvider*> pipeline_layout{nullptr};
-    std::atomic<bool> is_placeholder{false};
-    /** Set when creation failed, so draws stop retrying it. */
-    PipelineCreationFailure failure;
-    Pipeline() = default;
-    Pipeline(const IPipelineLayoutProvider* pipeline_layout_provider)
-        : pipeline_layout(pipeline_layout_provider) {}
-    Pipeline(const Pipeline& other)
-        : pipeline(other.pipeline.load(std::memory_order_acquire)),
-          pipeline_layout(other.pipeline_layout.load(std::memory_order_acquire)),
-          is_placeholder(other.is_placeholder.load(std::memory_order_acquire)),
-          failure(other.failure) {}
-    Pipeline& operator=(const Pipeline& other) {
-      if (this == &other) {
-        return *this;
-      }
-      pipeline.store(other.pipeline.load(std::memory_order_acquire), std::memory_order_release);
-      pipeline_layout.store(other.pipeline_layout.load(std::memory_order_acquire),
-                            std::memory_order_release);
-      is_placeholder.store(other.is_placeholder.load(std::memory_order_acquire),
-                           std::memory_order_release);
-      failure = other.failure;
-      return *this;
-    }
-  };
+  struct Pipeline;
 
-  /** Creation request passed from the command processor thread to the creation threads. */
+  /** Everything a pipeline is created from, gathered on the command processor thread. */
   struct PipelineCreationArguments {
     u8 priority = 0;
     std::pair<const PipelineDescription, Pipeline>* pipeline = nullptr;
@@ -277,9 +251,43 @@ class VulkanPipelineCache {
     /** VK_NULL_HANDLE when dynamic rendering is used. */
     VkRenderPass render_pass = VK_NULL_HANDLE;
   };
-  struct PipelineCreationArgumentsPriorityComparator {
-    bool operator()(const PipelineCreationArguments& a, const PipelineCreationArguments& b) const {
-      return a.priority < b.priority;
+  struct Pipeline {
+    std::atomic<VkPipeline> pipeline{VK_NULL_HANDLE};
+    /** Owned by VulkanCommandProcessor, which must keep it alive while the cache is active. */
+    std::atomic<const IPipelineLayoutProvider*> pipeline_layout{nullptr};
+    /** Pending while queued or being created, and its draws are skipped. */
+    AsyncPipelineCreation creation;
+    /** Set before the pipeline is queued. */
+    PipelineCreationArguments creation_arguments;
+    /** Set when creation failed, so draws stop retrying it. */
+    PipelineCreationFailure failure;
+    Pipeline() = default;
+    Pipeline(const IPipelineLayoutProvider* pipeline_layout_provider)
+        : pipeline_layout(pipeline_layout_provider) {}
+    Pipeline(const Pipeline& other)
+        : pipeline(other.pipeline.load(std::memory_order_acquire)),
+          pipeline_layout(other.pipeline_layout.load(std::memory_order_acquire)),
+          creation(other.creation),
+          creation_arguments(other.creation_arguments),
+          failure(other.failure) {}
+    Pipeline& operator=(const Pipeline& other) {
+      if (this == &other) {
+        return *this;
+      }
+      pipeline.store(other.pipeline.load(std::memory_order_acquire), std::memory_order_release);
+      pipeline_layout.store(other.pipeline_layout.load(std::memory_order_acquire),
+                            std::memory_order_release);
+      creation = other.creation;
+      creation_arguments = other.creation_arguments;
+      failure = other.failure;
+      return *this;
+    }
+  };
+
+  struct PipelineCreationPriorityComparator {
+    bool operator()(const std::pair<const PipelineDescription, Pipeline>* a,
+                    const std::pair<const PipelineDescription, Pipeline>* b) const {
+      return a->second.creation_arguments.priority < b->second.creation_arguments.priority;
     }
   };
 
@@ -344,6 +352,10 @@ class VulkanPipelineCache {
    * @return True on success.
    */
   bool CreatePipeline(const PipelineCreationArguments& creation_arguments);
+  /** Creates a queued pipeline and stores the pipeline or its failure. */
+  bool CreateQueuedPipeline(std::pair<const PipelineDescription, Pipeline>& pipeline);
+  /** Creates a pending pipeline on this thread, or waits for the creation thread that has it. */
+  void AwaitPendingPipeline(std::pair<const PipelineDescription, Pipeline>& pipeline);
   void CreationThread(size_t thread_index);
 
   VulkanCommandProcessor& command_processor_;
@@ -389,15 +401,17 @@ class VulkanPipelineCache {
 
   std::unordered_map<PipelineDescription, Pipeline, PipelineDescription::Hasher> pipelines_;
 
-  const std::pair<const PipelineDescription, Pipeline>* last_pipeline_ = nullptr;
+  std::pair<const PipelineDescription, Pipeline>* last_pipeline_ = nullptr;
 
   void StorageWriteThread();
   gpu::ShaderStorage<Shader, PipelineStoredDescription> storage_;
 
   mutable std::mutex creation_request_lock_;
   std::condition_variable creation_request_cond_;
-  std::priority_queue<PipelineCreationArguments, std::vector<PipelineCreationArguments>,
-                      PipelineCreationArgumentsPriorityComparator>
+  std::condition_variable creation_done_cond_;
+  std::priority_queue<std::pair<const PipelineDescription, Pipeline>*,
+                      std::vector<std::pair<const PipelineDescription, Pipeline>*>,
+                      PipelineCreationPriorityComparator>
       creation_queue_;
   size_t creation_threads_busy_ = 0;
   std::unique_ptr<rex::platform::Event> creation_completion_event_;

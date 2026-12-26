@@ -893,14 +893,14 @@ bool VulkanPipelineCache::ConfigurePipeline(
       vertex_shader->GetShader(), pixel_shader ? &pixel_shader->GetShader() : nullptr,
       transfer_skipped);
   // A pipeline queued before must not skip a draw that needs it now.
-  auto await_if_queued = [&](const Pipeline& queued) {
-    if (!async_allowed && queued.is_placeholder.load(std::memory_order_acquire)) {
-      AwaitPipelineCreation();
+  auto await_if_queued = [&](std::pair<const PipelineDescription, Pipeline>& queued) {
+    if (!async_allowed) {
+      AwaitPendingPipeline(queued);
     }
   };
   if (last_pipeline_ && last_pipeline_->first == description) {
-    await_if_queued(last_pipeline_->second);
-    bool last_pending = last_pipeline_->second.is_placeholder.load(std::memory_order_acquire);
+    await_if_queued(*last_pipeline_);
+    bool last_pending = last_pipeline_->second.creation.IsPending();
     VkPipeline last_pipeline = last_pipeline_->second.pipeline.load(std::memory_order_acquire);
     const IPipelineLayoutProvider* last_pipeline_layout =
         last_pipeline_->second.pipeline_layout.load(std::memory_order_acquire);
@@ -908,7 +908,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
       pipeline_out = last_pipeline;
       pipeline_layout_out = last_pipeline_layout;
       if (pipeline_handle_out) {
-        *pipeline_handle_out = const_cast<Pipeline*>(&last_pipeline_->second);
+        *pipeline_handle_out = &last_pipeline_->second;
       }
       return true;
     }
@@ -931,9 +931,9 @@ bool VulkanPipelineCache::ConfigurePipeline(
   auto it = pipelines_.find(description);
   if (it != pipelines_.end()) {
     REX_PERF_INC("pipeline_cache_hits");
-    await_if_queued(it->second);
-    // A pending pipeline is being created on a creation thread, and its draws are skipped.
-    bool pending = it->second.is_placeholder.load(std::memory_order_acquire);
+    await_if_queued(*it);
+    // A pending pipeline is queued or being created, and its draws are skipped.
+    bool pending = it->second.creation.IsPending();
     VkPipeline found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
     if (!pending && found_pipeline == VK_NULL_HANDLE) {
       // A failed pipeline is not created again, except once for a stored one.
@@ -982,10 +982,11 @@ bool VulkanPipelineCache::ConfigurePipeline(
     // Draws are skipped until a creation thread creates the pipeline.
     pipeline.second.pipeline_layout.store(creation_arguments_real.pipeline_layout,
                                           std::memory_order_release);
-    pipeline.second.is_placeholder.store(true, std::memory_order_release);
+    pipeline.second.creation_arguments = creation_arguments_real;
+    pipeline.second.creation.MarkQueued();
     {
       std::lock_guard<std::mutex> lock(creation_request_lock_);
-      creation_queue_.push(creation_arguments_real);
+      creation_queue_.push(&pipeline);
     }
     creation_request_cond_.notify_one();
   } else {
@@ -1046,8 +1047,8 @@ void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
     return;
   }
   const auto* pipeline = reinterpret_cast<const Pipeline*>(handle);
-  // Creation threads clear the flag after storing the real pipeline and layout.
-  bool is_placeholder = pipeline->is_placeholder.load(std::memory_order_acquire);
+  // Creation is marked done after the pipeline and layout are stored.
+  bool is_placeholder = pipeline->creation.IsPending();
   pipeline_out = pipeline->pipeline.load(std::memory_order_acquire);
   pipeline_layout_out = pipeline->pipeline_layout.load(std::memory_order_acquire);
   if (is_placeholder_out) {
@@ -2153,14 +2154,34 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
   creation_arguments.pipeline->second.pipeline.store(pipeline, std::memory_order_release);
   creation_arguments.pipeline->second.pipeline_layout.store(creation_arguments.pipeline_layout,
                                                             std::memory_order_release);
-  creation_arguments.pipeline->second.is_placeholder.store(false, std::memory_order_release);
 
   return true;
 }
 
+bool VulkanPipelineCache::CreateQueuedPipeline(
+    std::pair<const PipelineDescription, Pipeline>& pipeline) {
+  if (CreatePipeline(pipeline.second.creation_arguments)) {
+    return true;
+  }
+  // Before the creation is marked done, so a draw seeing it done sees the failure.
+  pipeline.second.pipeline.store(VK_NULL_HANDLE, std::memory_order_release);
+  pipeline.second.failure.MarkFailed();
+  return false;
+}
+
+void VulkanPipelineCache::AwaitPendingPipeline(
+    std::pair<const PipelineDescription, Pipeline>& pipeline) {
+  AwaitAsyncPipelineForDraw(pipeline.second.creation, creation_request_lock_, creation_done_cond_,
+                            [&]() {
+                              if (CreateQueuedPipeline(pipeline)) {
+                                REX_PERF_INC("pipelines_created_on_gpu_thread");
+                              }
+                            });
+}
+
 void VulkanPipelineCache::CreationThread(size_t thread_index) {
   while (true) {
-    PipelineCreationArguments creation_arguments;
+    std::pair<const PipelineDescription, Pipeline>* pipeline_to_create = nullptr;
     {
       std::unique_lock<std::mutex> lock(creation_request_lock_);
       if (thread_index >= creation_threads_shutdown_from_ || creation_queue_.empty()) {
@@ -2174,22 +2195,23 @@ void VulkanPipelineCache::CreationThread(size_t thread_index) {
         creation_request_cond_.wait(lock);
         continue;
       }
-      creation_arguments = creation_queue_.top();
+      pipeline_to_create = creation_queue_.top();
       creation_queue_.pop();
+      // A draw that could not wait created it.
+      if (!pipeline_to_create->second.creation.TakeForWorker()) {
+        continue;
+      }
       ++creation_threads_busy_;
     }
 
-    if (!CreatePipeline(creation_arguments)) {
-      // Before the pending flag is cleared, so the next draw sees the failure.
-      creation_arguments.pipeline->second.pipeline.store(VK_NULL_HANDLE, std::memory_order_release);
-      creation_arguments.pipeline->second.failure.MarkFailed();
-      creation_arguments.pipeline->second.is_placeholder.store(false, std::memory_order_release);
-    }
+    CreateQueuedPipeline(*pipeline_to_create);
 
     {
       std::lock_guard<std::mutex> lock(creation_request_lock_);
+      pipeline_to_create->second.creation.MarkDone();
       --creation_threads_busy_;
     }
+    creation_done_cond_.notify_all();
   }
 }
 
