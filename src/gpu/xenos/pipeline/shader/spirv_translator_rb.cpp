@@ -2784,7 +2784,7 @@ std::array<spv::Id, 4> SPIRVShaderTranslator::FSIUnpackColor(
     std::array<spv::Id, 4> unpacked = {const_float_0, const_float_0, const_float_0, const_float_1};
     spv::Id component_width = builder_->makeUintConstant(16);
     spv::Id component_scale = builder_->makeFloatConstant(32.0f / 32767.0f);
-    spv::Id component_min = builder_->makeFloatConstant(-1.0f);
+    spv::Id component_min = builder_->makeFloatConstant(-32.0f);
     std::array<spv::Id, 2> color_packed_signed;
     for (u32 j = 0; j <= static_cast<u32>(is_64bpp); ++j) {
       color_packed_signed[j] =

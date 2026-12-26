@@ -3309,3 +3309,30 @@ REX_TEST_CASE("The SPIR-V translator reports the fetch constants that a fetch fi
   CHECK(prepared.GetShader().GetForcedFilteringTextureMaskAfterTranslation() ==
         rex::test::kForcedFilteringFetchMask);
 }
+
+REX_TEST_CASE("The interlock path keeps a 16_16 destination below -1", "[gpu]") {
+  using rex::xenos::ColorRenderTargetFormat;
+  for (ColorRenderTargetFormat format :
+       {ColorRenderTargetFormat::k_16_16, ColorRenderTargetFormat::k_16_16_16_16}) {
+    INFO("format " << std::to_underlying(format));
+    const std::vector<u32> words = TranslateInterlockColor0Format(format);
+    const SPIRVValueGraph graph(words);
+    std::set<u32> extracts = graph.BitFieldExtracts(spv::Op::OpBitFieldSExtract, 0, 16);
+    extracts.merge(graph.BitFieldExtracts(spv::Op::OpBitFieldSExtract, 16, 16));
+    const std::set<u32> conversions = graph.Results(
+        spv::Op::OpConvertSToF, [&](const u32* op) { return extracts.contains(op[3]); });
+    const std::set<u32> scaled =
+        graph.Results(spv::Op::OpFMul, [&](const u32* op) { return conversions.contains(op[3]); });
+    std::vector<u32> limits;
+    graph.Results(spv::Op::OpExtInst, [&](const u32* op) {
+      if (op[4] == static_cast<u32>(GLSLstd450FMax) && scaled.contains(op[6])) {
+        limits.push_back(op[5]);
+      }
+      return false;
+    });
+    CHECK(limits.size() == (format == ColorRenderTargetFormat::k_16_16 ? 2u : 4u));
+    for (u32 limit : limits) {
+      CHECK(graph.ConstantBits(limit) == std::bit_cast<u32>(-32.0f));
+    }
+  }
+}
