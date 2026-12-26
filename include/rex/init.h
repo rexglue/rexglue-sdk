@@ -11,7 +11,6 @@
 #pragma once
 
 #include <functional>
-#include <string>
 #include <vector>
 
 #include <rex/module.h>
@@ -50,16 +49,20 @@ struct Config {
    */
   std::vector<IModule*> code_modules;
   /**
-   * Runs after every listed module connects and before any module inits. Returns the plugin
-   * libraries to load next, such as the drivers the settings select. Empty for none.
+   * Runs after every listed module connects and before any module inits, such as to set the values
+   * the modules start with.
    *
    * @param factory Finds the public interfaces of the connected modules.
    * @param private_factory Finds the private interfaces, for the app only.
-   * @return The plugin library names, or the reason the program cannot start.
+   * @return Ok, or the reason the program cannot start.
    */
-  std::function<Result<std::vector<std::string>>(IInterfaceFactory& factory,
-                                                 IInterfaceFactory& private_factory)>
-      select_plugins;
+  std::function<Result<void>(IInterfaceFactory& factory, IInterfaceFactory& private_factory)>
+      on_connected;
+  /**
+   * False to start the modules above core without their PreInit, so they load no drivers, such as
+   * for a tool run.
+   */
+  bool pre_init = true;
 };
 
 /**

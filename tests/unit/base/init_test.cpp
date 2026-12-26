@@ -53,6 +53,23 @@ using rex::test::init_test::IInitExample;
 
 using Events = std::vector<std::string>;
 
+class PreInitCounter final : public rex::Module {
+ public:
+  REX_MODULE_NAME(rex::ModuleName("pre_init_counter"))
+
+  [[nodiscard]] rex::Result<void> PreInit(rex::IModuleManager&) override {
+    ++pre_inits;
+    return rex::Ok();
+  }
+  [[nodiscard]] rex::Result<void> Init() override {
+    ++inits;
+    return rex::Ok();
+  }
+
+  int pre_inits = 0;
+  int inits = 0;
+};
+
 class InitModule final : public rex::Module, public IInitExample {
  public:
   InitModule(std::string name, Events& events, bool serves)
@@ -156,13 +173,11 @@ struct Controls {
 };
 
 void CaptureControls(rex::Config& config, Controls& controls) {
-  config.select_plugins =
-      [&controls](
-          rex::IInterfaceFactory&,
-          rex::IInterfaceFactory& private_factory) -> rex::Result<std::vector<std::string>> {
+  config.on_connected = [&controls](rex::IInterfaceFactory&,
+                                    rex::IInterfaceFactory& private_factory) -> rex::Result<void> {
     controls.settings = private_factory.Get<rex::ISettingsRegistryControl>();
     controls.logger = private_factory.Get<rex::ILoggerControl>();
-    return std::vector<std::string>{};
+    return rex::Ok();
   };
 }
 
@@ -576,10 +591,10 @@ REX_TEST_CASE("rex::Shutdown leaves no module loaded", "[base][init]") {
 REX_TEST_CASE("a program that lists no rexgpu never loads it", "[base][init]") {
   bool graphics_seen = true;
   rex::Config config;
-  config.select_plugins = [&](rex::IInterfaceFactory& factory,
-                              rex::IInterfaceFactory&) -> rex::Result<std::vector<std::string>> {
+  config.on_connected = [&](rex::IInterfaceFactory& factory,
+                            rex::IInterfaceFactory&) -> rex::Result<void> {
     graphics_seen = factory.Get<rex::gpu::IGraphicsSystem>() != nullptr;
-    return std::vector<std::string>{};
+    return rex::Ok();
   };
   REQUIRE(rex::Init(config));
   CHECK_FALSE(graphics_seen);
@@ -587,25 +602,35 @@ REX_TEST_CASE("a program that lists no rexgpu never loads it", "[base][init]") {
   rex::Shutdown();
 }
 
-REX_TEST_CASE("rex::Init loads the plugins the callback names before any module inits",
+REX_TEST_CASE("rex::Init runs on_connected after the modules connect and before they init",
               "[base][init]") {
   Events events;
   InitModule a("a", events, false);
-  ITestService* at_callback = nullptr;
   rex::Config config;
   config.code_modules = {&a};
-  config.select_plugins = [&](rex::IInterfaceFactory& factory,
-                              rex::IInterfaceFactory&) -> rex::Result<std::vector<std::string>> {
-    at_callback = factory.Get<ITestService>();
+  config.on_connected = [&](rex::IInterfaceFactory&, rex::IInterfaceFactory&) -> rex::Result<void> {
     events.push_back("callback");
-    return std::vector<std::string>{"rexmodule-test-good"};
+    return rex::Ok();
   };
   REQUIRE(rex::Init(config));
-  CHECK(at_callback == nullptr);
-  CHECK(a.service_at_init != nullptr);
-  CHECK(REX_INTERFACE(ITestService) != nullptr);
   const Events expected = {"connect a", "callback", "init a"};
   CHECK(events == expected);
+  rex::Shutdown();
+}
+
+REX_TEST_CASE("pre_init false starts the modules without their PreInit", "[base][init]") {
+  PreInitCounter module;
+  rex::Config config;
+  config.code_modules = {&module};
+  config.pre_init = false;
+  REQUIRE(rex::Init(config));
+  CHECK(module.pre_inits == 0);
+  CHECK(module.inits == 1);
+  rex::Shutdown();
+  config.pre_init = true;
+  REQUIRE(rex::Init(config));
+  CHECK(module.pre_inits == 1);
+  CHECK(module.inits == 2);
   rex::Shutdown();
 }
 
@@ -614,9 +639,8 @@ REX_TEST_CASE("a callback error stops rex::Init before any module inits", "[base
   InitModule a("a", events, false);
   rex::Config config;
   config.code_modules = {&a};
-  config.select_plugins = [](rex::IInterfaceFactory&,
-                             rex::IInterfaceFactory&) -> rex::Result<std::vector<std::string>> {
-    return rex::Err<std::vector<std::string>>(rex::ErrorCategory::kConfig, "refused");
+  config.on_connected = [](rex::IInterfaceFactory&, rex::IInterfaceFactory&) -> rex::Result<void> {
+    return rex::Err(rex::ErrorCategory::kConfig, "refused");
   };
   auto started = rex::Init(config);
   REQUIRE_FALSE(started);
@@ -646,13 +670,12 @@ REX_TEST_CASE("the private factory of Init finds the interfaces the public one h
   rex::ISettingsRegistryControl* public_found = nullptr;
   bool selected = false;
   rex::ISettingsRegistryControl* private_found = nullptr;
-  config.select_plugins =
-      [&](rex::IInterfaceFactory& factory,
-          rex::IInterfaceFactory& private_factory) -> rex::Result<std::vector<std::string>> {
+  config.on_connected = [&](rex::IInterfaceFactory& factory,
+                            rex::IInterfaceFactory& private_factory) -> rex::Result<void> {
     selected = true;
     public_found = factory.Get<rex::ISettingsRegistryControl>();
     private_found = private_factory.Get<rex::ISettingsRegistryControl>();
-    return std::vector<std::string>{};
+    return rex::Ok();
   };
   REQUIRE(rex::Init(config));
   CHECK(selected);

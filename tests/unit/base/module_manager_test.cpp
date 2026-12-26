@@ -600,3 +600,17 @@ REX_TEST_CASE("a failed Load leaves the modules a listed module started early ma
   CHECK(Run::Modules().GetInterface<IManagedExample>(rex::ModuleName("driver")) == driver.Served());
   CHECK_FALSE(middle.connected);
 }
+
+REX_TEST_CASE("a run without PreInit calls it again for a module that failed when loaded early",
+              "[base][module]") {
+  Events events;
+  ManagedModule outer("outer", events);
+  ManagedModule listed("listed", events);
+  outer.on_init = [&] { CHECK_FALSE(Run::Modules().Load(rex::ModuleName("listed"))); };
+  listed.fail_init = 1;
+  Run run({&outer, &listed});
+  run.config.pre_init = false;
+  REQUIRE(run.Start());
+  CHECK(events == Events{"connect outer", "connect listed", "init outer", "preinit listed",
+                         "init listed", "preinit listed", "init listed"});
+}

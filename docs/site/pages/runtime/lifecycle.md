@@ -112,7 +112,7 @@ sequenceDiagram
 
 1. `Launch` gives XAM the UI and input systems and the language of the game.
 2. It starts guest audio, which has three parts. The render client slots serve the XAudio exports, the `Audio Worker` thread calls the audio callbacks of the game, and the XMA decoder decodes compressed audio. A failure here logs a warning and the game runs without audio.
-3. It attaches the game to the graphics system with the interfaces listed in [Title Attach](../devices/driver-context.md#title-attach) and routes the GPU register block to it.
+3. It attaches the game to the graphics system with the interfaces listed in [Title Attach](../devices/writing-a-driver.md#title-attach) and routes the GPU register block to it.
 4. It attaches the game to the UI system with the title information.
 5. It calls `OnTitleLaunch` of every SDK module that serves `ITitleEvents`, in start order (see [Title Events](../app/modules.md#title-events)).
 6. It creates `Main XThread` at the start address of the entrypoint, suspended.

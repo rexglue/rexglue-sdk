@@ -284,12 +284,6 @@ class UIApp final : public rex::test::ObjectApp<rex::app::App> {
   ui::IUIControl* GetUIControl() { return GetControlFactory().Get<ui::IUIControl>(); }
 
  protected:
-  AppSysRequirements GetRequirements() const override {
-    AppSysRequirements needs;
-    needs.ui = display_;
-    return needs;
-  }
-
   void OnModules(std::vector<rex::ModuleName>& modules) override {
     if (without_input) {
       std::erase(modules, rex::modules::kInput);

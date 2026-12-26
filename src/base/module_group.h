@@ -157,9 +157,12 @@ class REX_API ModuleGroup final : public IInterfaceFactory, public IModuleManage
    * on. A failure shuts down the inited modules above the core in reverse Init order and
    * disconnects all of them.
    *
+   * @param pre_init False to call no PreInit, here and for a module added later. Load still calls
+   *        PreInit of what it loads.
+   *
    * @return Success, or the error of the first module that failed.
    */
-  [[nodiscard]] Result<void> Init();
+  [[nodiscard]] Result<void> Init(bool pre_init = true);
 
   /** Shuts down every inited module in reverse Init order. */
   void Shutdown();

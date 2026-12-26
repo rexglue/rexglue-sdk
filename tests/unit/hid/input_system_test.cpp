@@ -1098,13 +1098,13 @@ REX_TEST_CASE("one of two input drivers fails and the other runs", "[hid]") {
   app.Finish();
 }
 
-REX_TEST_CASE("an app that needs input fails when no input driver runs", "[hid]") {
+REX_TEST_CASE("the start fails when no driver that hid.drivers names runs", "[hid]") {
   g_fake = {};
   g_fake[0].fail_init = true;
   InputApp app("fake_a");
-  app.needs_input = true;
   const rex::Result<void> started = app.Start();
   REQUIRE_FALSE(started);
-  CHECK(started.error().message.find("no input driver started") != std::string::npos);
+  CHECK(started.error().message.find("no input driver of hid.drivers started") !=
+        std::string::npos);
   app.Finish();
 }

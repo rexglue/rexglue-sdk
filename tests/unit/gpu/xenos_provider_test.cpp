@@ -33,10 +33,7 @@ namespace {
 
 class FakeAppInfo final : public rex::IAppInfo {
  public:
-  const rex::AppSysRequirements& GetRequirements() const override { return needs; }
   std::string_view GetAppName() const override { return "xenos_provider_test"; }
-
-  rex::AppSysRequirements needs;
 };
 
 struct GraphicsGroup {

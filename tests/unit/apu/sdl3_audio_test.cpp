@@ -33,8 +33,8 @@
 #include <rex/settings_registry.h>
 
 #include "apu/audio_system.h"
-#include "base/driver_context.h"
 #include "base/module_group.h"
+#include "base/ui_thread.h"
 
 namespace {
 
@@ -43,8 +43,8 @@ using namespace std::chrono_literals;
 using Frame = std::array<rex::f32, rex::apu::kAudioFrameSamples>;
 
 struct Fixture {
-  Fixture() : context(REX_SETTINGS(), REX_LOGGER()) {
-    group.Serve(static_cast<rex::IUIThread&>(context), rex::IUIThread::kInterface);
+  Fixture() {
+    group.Serve(static_cast<rex::IUIThread&>(ui_thread), rex::IUIThread::kInterface);
     REQUIRE(group.Load("rexapu-sdl3").has_value());
     REQUIRE(group.Connect().has_value());
   }
@@ -55,7 +55,7 @@ struct Fixture {
     return group.FindAll<rex::apu::IAudioDriver>().front();
   }
 
-  rex::AppDriverContext context;
+  rex::HostUIThread ui_thread;
   rex::ModuleGroup group;
 };
 

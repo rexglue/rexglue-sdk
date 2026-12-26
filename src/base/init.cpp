@@ -15,15 +15,14 @@
 #include <rex/platform/process.h>
 #include <rex/platform/timer.h>
 #include <rex/settings_registry.h>
-#include <rex/driver_context.h>
 #include <rex/ui_thread.h>
 
 #include "base/app_state.h"
 #include "base/core_unload.h"
-#include "base/driver_context.h"
 #include "base/core_settings.h"
 #include "base/module_group.h"
 #include "base/process_control.h"
+#include "base/ui_thread.h"
 
 namespace rex {
 
@@ -31,7 +30,7 @@ namespace {
 
 struct InitState {
   std::unique_ptr<ModuleGroup> group;
-  std::unique_ptr<AppDriverContext> context;
+  std::unique_ptr<HostUIThread> ui_thread;
   ScopeGuard alloc_stack_depth_watch;
   std::vector<ModuleName> core_modules;
   std::vector<IModule*> core_code_modules;
@@ -57,7 +56,7 @@ void StopModules() {
     g_state.group->Disconnect();
     g_state.group.reset();
   }
-  g_state.context.reset();
+  g_state.ui_thread.reset();
 }
 
 Result<void> Unwind(Error error) {
@@ -135,15 +134,14 @@ Result<void> StartCore(const Config& config) {
       perf.alloc_stack_depth.Bind([](const i32& depth) { memory::SetAllocStackDepth(depth); });
 
   g_state.group = std::make_unique<ModuleGroup>();
-  g_state.context = std::make_unique<AppDriverContext>(REX_SETTINGS(), REX_LOGGER());
+  g_state.ui_thread = std::make_unique<HostUIThread>();
   ModuleGroup& group = *g_state.group;
-  group.Serve(static_cast<IDriverContext&>(*g_state.context), IDriverContext::kInterface);
-  group.Serve(static_cast<IUIThread&>(*g_state.context), IUIThread::kInterface);
-  group.Observe([context = g_state.context.get()](IModule& module, bool inited) {
+  group.Serve(static_cast<IUIThread&>(*g_state.ui_thread), IUIThread::kInterface);
+  group.Observe([host = g_state.ui_thread.get()](IModule& module, bool inited) {
     auto* ui = static_cast<IUIThread*>(
         module.QueryInterface(IUIThread::kInterface.name, IUIThread::kInterface.version));
     if (ui) {
-      context->SetUI(inited ? ui : nullptr);
+      host->SetUI(inited ? ui : nullptr);
     }
   });
 
@@ -187,19 +185,9 @@ Result<void> StartRun(const Config& config, bool first_run) {
   }
 
   detail::SetAPIFactory(&group);
-  std::vector<std::string> plugins;
-  if (config.select_plugins) {
-    auto selected = config.select_plugins(group, group.GetPrivateFactory());
-    if (!selected) {
-      return fail(selected.error());
-    }
-    plugins = std::move(*selected);
-  }
-  std::string load_errors;
-  for (const std::string& plugin : plugins) {
-    if (auto loaded = group.Load(plugin); !loaded) {
-      REXLOG_WARN("driver module '{}': {}", plugin, loaded.error().message);
-      load_errors += std::format("; driver module '{}': {}", plugin, loaded.error().message);
+  if (config.on_connected) {
+    if (auto done = config.on_connected(group, group.GetPrivateFactory()); !done) {
+      return fail(done.error());
     }
   }
 
@@ -225,10 +213,8 @@ Result<void> StartRun(const Config& config, bool first_run) {
   }
 #endif
 
-  if (auto started = group.Init(); !started) {
-    Error error = started.error();
-    error.message += load_errors;
-    return fail(std::move(error));
+  if (auto started = group.Init(config.pre_init); !started) {
+    return fail(started.error());
   }
   return Ok();
 }

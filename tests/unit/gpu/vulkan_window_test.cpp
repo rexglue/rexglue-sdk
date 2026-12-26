@@ -41,10 +41,7 @@ constexpr ImU32 kFrameColor = IM_COL32(32, 192, 64, 255);
 
 class FakeAppInfo final : public rex::IAppInfo {
  public:
-  const rex::AppSysRequirements& GetRequirements() const override { return needs; }
   std::string_view GetAppName() const override { return "vulkan_window_test"; }
-
-  rex::AppSysRequirements needs;
 };
 
 class IgnoredEvents final : public rex::ui::IUIEventListener {

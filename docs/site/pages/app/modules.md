@@ -4,7 +4,7 @@ The SDK is built from [SDK modules](../reference/glossary.md#sdk-module) that fi
 
 ## What a Module Is
 
-A module is an object that implements `rex::IModule` from `rex/module.h`. It has a name and four lifecycle calls, `Connect`, `Init`, `Shutdown` and `Disconnect`, that the app calls in a fixed order. Most modules live in a shared library that the app loads by name at runtime. The program never links these libraries, so a library can be replaced or left out without a rebuild.
+A module is an object that implements `rex::IModule` from `rex/module.h`. It has a name and five lifecycle calls, `Connect`, `PreInit`, `Init`, `Shutdown` and `Disconnect`, that the app calls in a fixed order. Most modules live in a shared library that the app loads by name at runtime. The program never links these libraries, so a library can be replaced or left out without a rebuild.
 
 There are three kinds of module:
 
@@ -12,7 +12,7 @@ There are three kinds of module:
     - `rexfilesystem` provides the filesystem.
     - `rexhid`, `rexapu`, `rexui` and `rexgpu` provide the input, audio, UI and graphics systems.
     - `rexxam`, `rexxbdm` and `rexkernel` provide the XAM, XBDM and kernel parts of the SDK.
-- A driver module is a shared library that provides drivers. A driver is the host implementation that a system runs, such as SDL3 audio or Vulkan graphics. The app loads a driver module only when a setting selects one of its drivers.
+- A driver module serves the driver interface of a system. A driver is the host implementation that a system runs, such as SDL3 audio or Vulkan graphics. The system loads the module when its setting lists the driver.
 - A code module is a module compiled into your program. The app adds it to the list without loading a library.
 
 The library of a module contains one `REX_DECLARE_MODULE(ModuleClass)` line. The macro exports the functions through which the app creates the module object and lists the interfaces it serves. When a module loads, the app logs one line with its name, its file and its SDK build. The app does not compare builds (see [Versions and Builds](#versions-and-builds)).
@@ -42,7 +42,7 @@ The name is the qualified type name, such as `rex::kernel::IObjectTable`, so the
 Any code can call `REX_INTERFACE(T)` from `rex/module.h` to get an interface that a module serves, such as `REX_INTERFACE(IAudioSystem)`. It returns null in these cases:
 
 - No module lists the interface. A lookup queries only the modules that list the name with `REX_SERVES` or `REX_SERVES_FROM`. A module must list every interface it serves.
-- The app has not connected the modules yet. This includes `App::OnConfigure`, where the `App` getters such as `GetAudio` work instead.
+- The app has not connected the modules yet, such as in `App::OnModules` and `App::OnRegisterModules`. The lookup works from `App::OnConfigure` on.
 - `rex::Stop` has run.
 
 Each system has a shorter macro that returns the same pointer:
@@ -109,26 +109,38 @@ flowchart TB
     code["Any code"] -- REX_INTERFACE --> factory
 ```
 
-`IInterfaceFactory` is the lookup that the app builds over every loaded module. A module receives it in `Connect`, and `REX_INTERFACE` uses the same lookup. Three interfaces come from the SDK itself and need no module. They are `ISettingsRegistry` (the settings registry), `ILogger` (the logger) and `IDriverContext`.
+`IInterfaceFactory` is the lookup that the app builds over every loaded module. A module receives it in `Connect`, and `REX_INTERFACE` uses the same lookup. Four interfaces come from the SDK itself and need no module.
+
+- `ISettingsRegistry` is the settings registry.
+- `ILogger` is the logger.
+- `IUIThread` from `rex/ui_thread.h` runs functions on the UI thread. It works in a program with no window too.
+- `IModuleManager` loads and finds modules while the program runs. See [Loading a Module at Runtime](#loading-a-module-at-runtime).
+
+### Module Names
+
+`rex::ModuleName` from `rex/module.h` is the type of a module name. A name has 1 to 63 characters, which are ASCII letters, digits, `-`, `_` and `.`. A constant with any other text does not compile.
+
+`rex::modules` holds a constant for each module of the SDK, such as `rex::modules::kUI` for `rexui`. Declare the names of your own modules as constants in a header that your program and its modules share:
+
+```cpp
+namespace acme {
+inline constexpr rex::ModuleName kStorageModule{"acme-storage"};
+inline constexpr rex::ModuleName kFastStorageModule{"acme-storage-fast"};
+}  // namespace acme
+```
 
 ### Driver Interfaces
 
-A driver module also serves `IDriverModule`. Its `GetDrivers` call returns one `DriverRegistration` for each driver in the library:
+A system that runs one of several implementations declares an interface for them, its driver interface. `REX_DRIVER_OF` in that interface gives the module name of the system. The SDK has four, and your own module can declare one in the same way.
 
-| Field | Purpose |
-|---|---|
-| `type` | The driver type, which is `kGraphics`, `kAudio`, `kInput` or `kUI`. |
-| `name` | The name that a setting selects the driver by, such as `sdl3`. |
-| `create` | The function that creates the driver. It runs only for a selected driver. |
-| `vulkan_surface` | True for a graphics driver that presents through a Vulkan surface. The UI system opens the window for Vulkan when the selected driver sets it. |
+| System | Driver interface | Header |
+|---|---|---|
+| `rexgpu` | `rex::gpu::IGraphicsDriver` | `rex/gpu/graphics_driver.h` |
+| `rexapu` | `rex::apu::IAudioDriver` | `rex/apu/audio_driver.h` |
+| `rexhid` | `rex::hid::IInputDriver` | `rex/hid/input_driver.h` |
+| `rexui` | `rex::ui::IUIDriver` | `rex/ui/ui_driver.h` |
 
-A driver implements `IDriver`. The system of its type calls `IDriver::Initialize` with an `IDriverContext`, which is the only way a driver reaches the rest of the SDK:
-
-- `GetSettingsRegistry` and `GetLogger` return the settings registry and the logger, so the driver can add its settings and log categories.
-- `RunOnUIThread` runs a function on the UI thread and waits for it.
-- `PostToUIThread` queues a function for the UI thread and returns immediately.
-
-A graphics driver receives the window to present to through `IGraphicsDriver::SetSurface`, at the start, each time the native window changes and when the driver detaches (see [Presenting](../devices/graphics.md#presenting)), and the running game through `AttachTitle`. See [Writing a Driver](../devices/driver-context.md) for what the driver receives at attach. The other driver types never see the game.
+A driver has no lifecycle of its own. It is a module that serves the driver interface, so it finds settings, the logger and other interfaces in `Connect`, and starts and stops in `Init` and `Shutdown`. See [Writing a Driver](../devices/writing-a-driver.md) for what a graphics driver receives from a running game.
 
 ## Lifecycle
 
@@ -140,33 +152,32 @@ A graphics driver receives the window to present to through `IGraphicsDriver::Se
 | `core_code_modules` | The code modules that are core modules. |
 | `modules` | The module libraries to load after the core modules. |
 | `code_modules` | The code modules. They come after the core modules and before the libraries in the list. |
-| `select_plugins` | A callback that returns more libraries to load once the list has connected. An `App` returns the driver modules of the selected drivers. |
+| `on_connected` | A callback that runs after the listed modules connect and before any module inits. An `App` applies its settings sources here. |
+| `pre_init` | True to call `PreInit` of the modules above core. False in a [tool run](app-lifecycle.md#tool-runs), which loads no driver. |
 
-Each module starts in two steps. `Connect` looks up the interfaces the module needs. `Init` starts the module, and may start threads and drivers. `rex::Init` connects every module before it inits any:
+Each module starts in three steps. `Connect` looks up the interfaces the module needs. `PreInit` loads the modules that its settings select. `Init` starts the module and can start threads. `rex::Init` finishes each step for every listed module before the next step begins:
 
 ```mermaid
 sequenceDiagram
     participant A as App
     participant I as rex::Init
-    participant M as Modules
+    participant S as Systems
     participant D as Drivers
     A->>I: Config
-    I->>M: Load and connect core
-    I->>M: Load and connect
-    I->>A: select_plugins
+    I->>S: Connect
+    I->>A: on_connected
     A->>A: Apply settings sources
-    A-->>I: Driver module names
-    I->>M: Load and connect drivers
-    I->>M: Init in start order
-    M->>D: Create and initialize
+    I->>S: PreInit
+    S->>I: Load driver
+    I->>D: Connect, PreInit, Init
+    I->>S: Init
 ```
 
 1. In the first run, `rex::Init` loads the core modules and connects them in [start order](#start-order). It then adds the code modules, loads the listed libraries and connects them in start order.
-2. `select_plugins` runs. In an `App`, the command line, the config file and the environment apply in this callback, so the driver settings hold their final values. The callback then returns the driver modules that those settings select.
-3. `rex::Init` loads the driver modules, and each one connects as it loads.
-4. `rex::Init` calls `Init` on every module in start order. A core module inits only in the first run. Each system selects and initializes its drivers in its own `Init`.
-
-A driver module that fails to load does not stop `rex::Init`, which logs a warning and continues. A system that needed one of its drivers then fails in `Init`, and the error carries the load warning.
+2. `on_connected` runs. In an `App`, the command line, the config file and the environment apply in this callback, so the driver settings hold their final values.
+3. In the first run, `rex::Init` calls `Init` on the core modules.
+4. `rex::Init` calls `PreInit` on every module above core in start order. Each system loads its drivers here, and a driver runs when the call that loads it returns.
+5. `rex::Init` calls `Init` on every module above core in start order.
 
 The app stops the modules in two calls:
 
@@ -195,6 +206,7 @@ stateDiagram-v2
     [*] --> Loaded
     Loaded --> Connected : Connect
     Loaded --> [*] : Connect fails
+    Connected --> Connected : PreInit
     Connected --> Initialized : Init
     Initialized --> Connected : Shutdown
     Connected --> Loaded : Disconnect
@@ -207,7 +219,8 @@ A module declares in its class the interfaces it needs and the modules it starts
 
 - `REX_NEEDS(...)` lists the public interfaces a module cannot run without. The module starts after every module that serves one of them. When neither the SDK, a core module nor another module serves one at its name and version, the module fails to connect with an error that gives the module, the interface and its version.
 - `REX_INIT_AFTER(...)` lists interfaces whose modules start before this one when they are loaded. Nothing fails when no module serves one. `rexgpu` lists `IUISystem`. Its `Init` reads the window of the UI.
-- `REX_AFTER_MODULE("name", ...)` lists modules by name that start before this one, for an order with no interface between the modules. See [Start After a Named Module](#start-after-a-named-module) for the rules.
+- `REX_AFTER_MODULE(name, ...)` lists modules by name that start before this one, for an order with no interface between the modules. See [Start After a Named Module](#start-after-a-named-module) for the rules.
+- `ISettingsRegistry`, `ILogger`, `IUIThread` and `IModuleManager` come from the SDK, so a need for one of them sets no order. A module that must start after the UI system lists `IUISystem`.
 - Modules with no need between them start in the order of the lists in `Config` and in the `App` hooks.
 - When the needs form a cycle, `rex::Init` fails with an error that lists each module of the cycle and the interface or the module name it waits on.
 
@@ -218,13 +231,15 @@ Where a module looks up an interface depends on the start order.
 
 #### Start After a Named Module {#start-after-a-named-module}
 
-A module that lists `REX_AFTER_MODULE("rexui")` starts after the module named `rexui` and shuts down before it. The name is the one the other module gives in `REX_MODULE_NAME`.
+A module that lists `REX_AFTER_MODULE(rex::modules::kUI)` starts after the module named `rexui` and shuts down before it. The name is the one the other module gives in `REX_MODULE_NAME`.
 
 ```cpp
+inline constexpr rex::ModuleName kMyModule{"mymodule"};
+
 class MyModule final : public rex::Module {
  public:
-  REX_MODULE_NAME("mymodule")
-  REX_AFTER_MODULE("rexui")
+  REX_MODULE_NAME(kMyModule)
+  REX_AFTER_MODULE(rex::modules::kUI)
 };
 ```
 
@@ -232,7 +247,7 @@ class MyModule final : public rex::Module {
 - A name of a module that started earlier, such as a core module listed by a module above core, changes no order and is no error.
 - A name that no module has fails `rex::Init` with an error such as `module 'mymodule' starts after module 'rexui', and no module 'rexui' is connected`.
 - A core module can list only core modules. The modules above core are not connected when the core modules start.
-- A driver module connects as it loads, after the other modules connected. Each name it lists must be the name of a module that is connected by then.
+- A module that is loaded at runtime connects after the listed modules connected. Each name it lists must be the name of a module that is connected by then.
 - A module that lists its own name fails with `module 'mymodule' starts after itself`, unless another module has the same name.
 
 ### Core Modules {#core-modules}
@@ -250,7 +265,7 @@ A module that serves `rex::kernel::ITitleEvents` from `rex/kernel/title_runtime.
 ```cpp
 class MyModule final : public rex::Module, public rex::kernel::TitleEvents {
  public:
-  REX_MODULE_NAME("mymodule")
+  REX_MODULE_NAME(kMyModule)
   REX_SERVES(rex::kernel::ITitleEvents)
 
   rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
@@ -306,40 +321,64 @@ See [Binaries and Modules](../appendix/binaries-and-modules.md#system-libraries)
 - The four core libraries always load. To replace one with a module compiled into the program, add the module in `App::OnRegisterCoreModules` with the name of the library. The module takes its position.
 - `rexkernel` finds the input, audio, UI and graphics systems when a game loads, not at `Connect`.
 
+## Loading a Module at Runtime {#loading-a-module-at-runtime}
+
+`rex::IModuleManager` loads a module by name while the program runs. Every module receives it in `PreInit`. Other code gets it with `REX_INTERFACE(rex::IModuleManager)`.
+
+| Call | Purpose |
+|---|---|
+| `Register` | Adds a module compiled into the program under its name. Nothing of it runs before `Load`. |
+| `Load` | Loads the registered module or the library of that name, connects it, and calls its `PreInit` and `Init`. |
+| `GetInterface` | Returns an interface of one running module by the name of the module, or null. |
+
+- `Load` returns success once the module runs. A second call for the same module returns success and does nothing.
+- When `Load` fails, it unloads the modules that this call loaded. A module stays when a module of the module list started during the call and can use it.
+- `Load` returns a `kNotFound` error when no registered module and no library has the name.
+- Call `Register` and `Load` on the UI thread. Another thread calls them through `IUIThread::RunSynchronous`.
+- The first `PreInit` of a run is the earliest point for `Load`. It returns an error inside `Connect`, `Shutdown` and `Disconnect`.
+- A module loaded at runtime runs until the app stops. A registered module must be registered again after a [reload](app-lifecycle.md#reload).
+
+### Loading by a Setting
+
+Two functions load the modules that a setting lists. Both take the text of the setting, with names separated by commas.
+
+- `LoadFirst` loads the names in order until one succeeds and returns its interface.
+- `LoadAll` loads every name. It returns the interfaces and one error for each name that failed.
+
+This module loads its implementation from a setting named `driver`, and `IStorage` is the driver interface it declares:
+
+```cpp
+rex::Result<void> StorageModule::PreInit(rex::IModuleManager& modules) {
+  auto loaded = rex::LoadFirst<acme::IStorage>(modules, settings_.driver.Get());
+  if (!loaded) {
+    return std::unexpected(std::move(loaded.error()));
+  }
+  storage_ = *loaded;
+  return rex::Ok();
+}
+```
+
+- Each name follows the module name of the system. `fast` in a setting of `acme-storage` loads the module `acme-storage-fast`. When no module has that name, the whole text is tried as a module name.
+- An empty text and `none` load nothing, and `LoadFirst` then returns a null interface.
+- When `LoadFirst` finds a working module after others failed, each failure logs a warning. When none works, the error holds the failure of every name.
+- A module that loads and does not serve the interface counts as a failure. It stays loaded until the app stops.
+
 ## Selecting Drivers
 
-Each system has a setting that lists its drivers. The app turns the names into driver modules before the modules init, and each system creates its drivers when its module inits.
+Each system loads its drivers in `PreInit` from its driver setting. The [Settings Reference](../reference/cvars.md#settings) gives the values and the default of each one.
 
-- `GetDriverModules` from `rex/driver_module.h` returns the library names of the drivers that the settings select, and skips drivers that a connected module provides.
-- `SelectDrivers` creates and initializes the drivers of one type in list order.
-- A setting can hold several names separated by commas. Empty names, repeats and `none` are skipped.
-- When a driver fails, `SelectDrivers` shuts down the drivers that the same call started before it.
-- The input system runs every driver in its list. The audio, UI and graphics systems use the first one.
-- The [Settings Reference](../reference/cvars.md#settings) gives the values and the default of each driver setting.
-
-| Driver type | Setting | Driver module loads | When no driver starts |
+| System | Setting | Drivers that run | When a listed driver does not load |
 |---|---|---|---|
-| Graphics | `gpu.driver` | When the app requires graphics | `App::Init` fails. |
-| Audio | `apu.driver` | When the app requires audio | The audio system logs a warning with the cause, and `App::Init` fails with "no audio driver is available". An app that does not require audio starts no audio driver. |
-| Input | `hid.drivers` | Always, when `rexhid` is in the module list | Each name that fails logs a warning. `App::Init` fails with "no input driver started, and the app needs input" when none started and the app requires input. |
-| UI | `ui.driver` | When the app requires a UI | The UI system logs a warning with the cause, and `App::Init` fails with "no UI driver is available". An app that does not require a UI starts no UI driver. |
+| Graphics | `gpu.driver` | The first that loads | `App::Init` fails when none loads. |
+| Audio | `apu.driver` | The first that loads | `App::Init` fails when none loads. |
+| Input | `hid.drivers` | Every one that loads | Each failure logs a warning. `App::Init` fails when none loads. |
+| UI | `ui.driver` | The first that loads | `App::Init` fails when none loads, when the driver has no display and when the window does not open. |
 
-### Requirements
+With `none` or an empty text, a system runs with no driver and `App::Init` succeeds. A game then runs with no picture, sound, input or window.
 
-`App::GetRequirements` returns a `rex::AppSysRequirements`, which lists the systems the program needs:
+A `TitleApp` loads the drivers that the settings list. An `App` that is not a `TitleApp` loads no driver unless `OnConfigure` or a higher settings layer sets one. At the title layer its `ui.driver` is empty and the other three settings are `none`. See [Layers](settings.md#layers) for the order of the layers.
 
-| Field | Purpose |
-|---|---|
-| `graphics` | Requires a graphics driver. Without it, no graphics driver starts. |
-| `audio` | Requires an audio driver. |
-| `input` | Requires at least one input driver. |
-| `ui` | Requires a UI driver with a display and an open window. |
-
-`App` requires nothing. `TitleApp` requires graphics, audio, input and the UI.
-
-### Module Names
-
-The app finds a driver module from the name of the driver. The module name is the name of the system library, a hyphen and the driver name, such as `rexapu-sdl3` for the `sdl3` audio driver and `rexgpu-xenos-vulkan` for the `xenos-vulkan` graphics driver. See [Binaries and Modules](../appendix/binaries-and-modules.md#driver-modules) for every driver module the SDK builds.
+The module name of a driver is the name of the system, a hyphen and the driver name, such as `rexgpu-xenos-vulkan` for the `xenos-vulkan` graphics driver. See [Binaries and Modules](../appendix/binaries-and-modules.md#driver-modules) for every driver module the SDK builds.
 
 ## Where Modules Load From
 
@@ -361,7 +400,7 @@ The file name has a postfix for the build configuration, which is `d` for Debug,
 | Linux | `librexapu-sdl3d.so` |
 | macOS | `librexapu-sdl3d.dylib` |
 
-- A missing system library fails `rex::Init` with `module 'rexhid' not found in` and the folders it searched. A missing driver module logs the same text as a warning, and the system that needs the driver then fails in `Init`.
+- A missing system library fails `rex::Init` with `module 'rexhid' not found in` and the folders it searched. See [Selecting Drivers](#selecting-drivers) for a missing driver module.
 - The loader accepts a module by the names and versions of the interfaces it serves and requires, not by its SDK build. See [Versions and Builds](#versions-and-builds).
 
 ## Versions and Builds
@@ -376,37 +415,37 @@ A change to an interface itself needs a new version number when it changes a fun
 
 ## Write a Module
 
-1. Derive a class with a default constructor from `rex::Module`, and from `IDriverModule` if it provides drivers. `rex::Module` gives `Connect`, `Init`, `Shutdown` and `Disconnect` bodies that do nothing. Override the ones your module uses.
+1. Derive a class with a default constructor from `rex::Module`. It gives `Connect`, `PreInit`, `Init`, `Shutdown` and `Disconnect` bodies that do nothing. Override the ones your module uses.
 2. In the class body, name the module with `REX_MODULE_NAME` and list the interfaces it serves, other than `IModule`, with `REX_SERVES` (see [Interfaces a Module Serves](#interfaces-a-module-serves)).
 3. List the interfaces the module cannot run without with `REX_NEEDS` (see [Start Order](#start-order)).
 4. In `Connect`, release what you acquired before you return an error. A module whose `Connect` fails never receives `Disconnect`.
-5. Add `REX_DECLARE_MODULE(ModuleClass)` once in the library.
-6. Build the class into a shared library named after the module. A library whose module has another name does not load (see [Versions and Builds](#versions-and-builds)). The file name carries the postfix of the SDK build configuration, such as `rexapu-mine` for Release and `rexapu-mined` for Debug (see [Where Modules Load From](#where-modules-load-from)).
-7. Put the library in the folder of your executable.
-8. For a driver module, select the driver with its setting, here `--apu.driver=mine`. The app builds the module name `rexapu-mine` from the system and the driver name (see [Module Names](#module-names)). For any other module, add its name in `App::OnModules`.
+5. In `Shutdown`, reset what `Init` set. The same object starts again after a [reload](app-lifecycle.md#reload).
+6. Add `REX_DECLARE_MODULE(ModuleClass)` once in the library.
+7. Build the class into a shared library named after the module. A library whose module has another name does not load (see [Versions and Builds](#versions-and-builds)). The file name carries the postfix of the SDK build configuration, such as `rexapu-mine` for Release and `rexapu-mined` for Debug (see [Where Modules Load From](#where-modules-load-from)).
+8. Put the library in the folder of your executable.
+9. For a driver module, select the driver with its setting, here `--apu.driver=mine`. For any other module, add its name in `App::OnModules`, or load it with `IModuleManager`.
 
-The example is a driver module with one audio driver named `mine`.
+The example is the module of an audio driver named `mine`. The functions of `IAudioDriver` are left out.
 
 ```cpp
-std::unique_ptr<rex::IDriver> CreateDriver();
+inline constexpr rex::ModuleName kMyAudioDriver{"rexapu-mine"};
 
-constexpr std::array<rex::DriverRegistration, 1> kDrivers = {
-    rex::DriverRegistration{rex::DriverType::kAudio, "mine", {}, &CreateDriver}};
-
-class MyModule final : public rex::Module, public rex::IDriverModule {
+class MyAudioDriver final : public rex::Module, public rex::apu::IAudioDriver {
  public:
-  REX_MODULE_NAME("rexapu-mine")
-  REX_SERVES(rex::IDriverModule)
+  REX_MODULE_NAME(kMyAudioDriver)
+  REX_SERVES(rex::apu::IAudioDriver)
+  REX_NEEDS(rex::ISettingsRegistry)
 
-  std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
+  rex::Result<void> Init() override;
+  void Shutdown() override;
 };
 
-REX_DECLARE_MODULE(MyModule)
+REX_DECLARE_MODULE(MyAudioDriver)
 ```
 
-`CreateDriver` returns your driver, an object that implements the driver interface of its system, such as `rex::apu::IAudioDriver` for audio. See [Audio](../devices/audio.md), [Input](../devices/input.md), [UI](../devices/ui.md) and [Graphics](../devices/graphics.md) for each driver interface.
+See [Audio](../devices/audio.md), [Input](../devices/input.md), [UI](../devices/ui.md) and [Graphics](../devices/graphics.md) for each driver interface.
 
-To add a code module, add it in `App::OnRegisterModules`. Code modules connect after the core modules and before the libraries, and the app never loads or unloads them. The recompiled module of a `TitleApp` joins later. The app adds it at the first `Load`, after the libraries (see [LaunchTitle](app-lifecycle.md#launchtitle)).
+To add a code module, add it in `App::OnRegisterModules`. Code modules connect after the core modules and before the libraries, and the app never loads or unloads them. To compile a driver into the program, register it in `App::OnConfigure` with `REX_INTERFACE(rex::IModuleManager)->Register`. The setting of its system then finds it by name. The recompiled module of a `TitleApp` joins later. The app adds it at the first `Load`, after the libraries (see [LaunchTitle](app-lifecycle.md#launchtitle)).
 
 ```cpp
 void MyApp::OnRegisterModules(std::vector<rex::IModule*>& modules) {

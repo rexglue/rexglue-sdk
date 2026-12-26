@@ -196,17 +196,13 @@ class FakeGraphicsProvider final : public rex::Module {
   PlainDriver null_{rex::modules::kGraphicsXenosNull};
 };
 
-constexpr rex::AppSysRequirements kGraphics{.graphics = true};
-
 class GraphicsApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
  public:
-  explicit GraphicsApp(std::string driver, bool with_ui = false, std::string frame_limit = {},
-                       rex::AppSysRequirements needs = kGraphics)
+  explicit GraphicsApp(std::string driver, bool with_ui = false, std::string frame_limit = {})
       : ObjectApp("graphics_test"),
         driver_(std::move(driver)),
         with_ui_(with_ui),
-        frame_limit_(std::move(frame_limit)),
-        needs_(needs) {
+        frame_limit_(std::move(frame_limit)) {
     // The window opens through the fake UI, whose state another test may have left behind.
     static_cast<rex::test_ui::FakeUIData&>(rex::test_ui::g_ui) = rex::test_ui::FakeUIData{};
     g_fake.Reset();
@@ -225,12 +221,6 @@ class GraphicsApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
   }
 
  protected:
-  rex::AppSysRequirements GetRequirements() const override {
-    rex::AppSysRequirements requirements = needs_;
-    requirements.ui = with_ui_;
-    return requirements;
-  }
-
   void OnRegisterModules(std::vector<rex::IModule*>& providers) override {
     ObjectApp::OnRegisterModules(providers);
     providers.push_back(&graphics_provider_);
@@ -258,7 +248,6 @@ class GraphicsApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
   std::string driver_;
   bool with_ui_;
   std::string frame_limit_;
-  rex::AppSysRequirements needs_;
 };
 
 struct WarningSink final : rex::log::ILogSink {
@@ -417,7 +406,7 @@ REX_TEST_CASE("frame stats count new frames", "[gpu]") {
 }
 
 REX_TEST_CASE("vd calls with no driver at all do not warn", "[gpu]") {
-  GraphicsApp app("none", false, {}, rex::AppSysRequirements{});
+  GraphicsApp app("none");
   WarningSink sink;
   auto tool = app.OpenTitle();
   REQUIRE(tool);
@@ -546,14 +535,11 @@ namespace {
 
 class GPUApp final : public rex::test::ObjectApp<rex::app::App> {
  public:
-  explicit GPUApp(std::string driver, rex::AppSysRequirements needs = kGraphics)
-      : ObjectApp("gpu_scope_test"), driver_(std::move(driver)), needs_(needs) {}
+  explicit GPUApp(std::string driver) : ObjectApp("gpu_scope_test"), driver_(std::move(driver)) {}
 
   rex::Result<void> Start() { return Init(rex::CLIArgList::Parse(std::vector<std::string>{})); }
 
  protected:
-  rex::AppSysRequirements GetRequirements() const override { return needs_; }
-
   rex::Result<void> OnConfigure(rex::SettingsRegistry&) override {
     REX_TRY_VOID(root.SetText(rex::SettingLayer::kTitle, folder_.path.string()));
     REX_TRY_VOID(GetInput().GetSettings().drivers.SetText(rex::SettingLayer::kTitle, "none"));
@@ -563,7 +549,6 @@ class GPUApp final : public rex::test::ObjectApp<rex::app::App> {
 
  private:
   std::string driver_;
-  rex::AppSysRequirements needs_;
   rex::test::TempFolder folder_{"rex_gpu_scope_"};
 };
 
@@ -574,7 +559,7 @@ bool HasScope(std::string_view scope) {
 }  // namespace
 
 REX_TEST_CASE("with no provider the GPU scopes are absent", "[gpu][settings]") {
-  GPUApp app("none", rex::AppSysRequirements{});
+  GPUApp app("none");
   REQUIRE(app.Start());
   CHECK_FALSE(HasScope("gpu.xenos"));
   CHECK_FALSE(HasScope("gpu.vulkan"));

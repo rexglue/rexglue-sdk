@@ -28,13 +28,13 @@
 #include <rex/platform/lock_order.h>
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
+#include <rex/ui_thread.h>
 #include <rex/logging/logger.h>
 #include <rex/ui/ui_system.h>
 #include <rex/overlay_renderer.h>
 #include <rex/ui/dialog.h>
 #include <rex/ui/ui_event.h>
 
-#include "base/driver_context.h"
 #include "ui_harness.h"
 
 using rex::test_ui::g_ui;
@@ -696,12 +696,10 @@ REX_TEST_CASE("a post to the UI thread from a worker returns while the UI thread
   REQUIRE(app.Start());
   rex::IUIThread* ui = REX_INTERFACE(rex::IUIThread);
   REQUIRE(ui != nullptr);
-  rex::AppDriverContext context(REX_SETTINGS(), REX_LOGGER());
-  context.SetUI(ui);
   std::atomic<bool> ran{false};
   std::atomic<bool> returned{false};
   std::thread worker([&] {
-    context.PostToUIThread([&ran] { ran = true; });
+    ui->PostTask([&ran] { ran = true; });
     returned = true;
   });
   worker.join();
@@ -709,7 +707,6 @@ REX_TEST_CASE("a post to the UI thread from a worker returns while the UI thread
   CHECK_FALSE(ran.load());
   app.Pump();
   CHECK(ran.load());
-  context.SetUI(nullptr);
   app.Shutdown();
 }
 

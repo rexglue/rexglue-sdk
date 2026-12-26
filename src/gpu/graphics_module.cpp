@@ -50,7 +50,6 @@ GraphicsSystem& GraphicsModule::GetOrCreateSystem() {
 
 Result<void> GraphicsModule::Connect(IInterfaceFactory& factory) {
   GetOrCreateSystem();
-  needs_ = &factory.Get<IAppInfo>()->GetRequirements();
   settings_ = factory.Get<ISettingsRegistry>();
   logger_ = factory.Get<ILogger>();
   factory_ = &factory;
@@ -69,16 +68,12 @@ void GraphicsModule::Disconnect() {
   ::rex::detail::ForgetAppInterfaces();
   settings_ = nullptr;
   logger_ = nullptr;
-  needs_ = nullptr;
   system_->SetLoadedDriver(nullptr, {});
   driver_ = nullptr;
   factory_ = nullptr;
 }
 
 Result<void> GraphicsModule::PreInit(IModuleManager& modules) {
-  if (!needs_->graphics) {
-    return Ok();
-  }
   const std::string setting = system_->GetSettings().driver.Get();
   const std::string_view names = setting == "any" ? kAnyDrivers : std::string_view(setting);
   auto loaded = LoadFirst<IGraphicsDriver>(modules, names);
@@ -87,12 +82,10 @@ Result<void> GraphicsModule::PreInit(IModuleManager& modules) {
                std::format("gpu.driver '{}': {}", setting, loaded.error().message),
                loaded.error().code);
   }
-  if (*loaded == nullptr) {
-    return Err(
-        ErrorCategory::kConfig,
-        std::format("gpu.driver '{}' selects no graphics driver, and the app needs one", setting));
-  }
   driver_ = *loaded;
+  if (driver_ == nullptr) {
+    return Ok();
+  }
   system_->SetLoadedDriver(driver_, FindDriverName(modules, names, driver_));
   return Ok();
 }

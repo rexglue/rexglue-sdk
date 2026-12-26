@@ -13,7 +13,6 @@
 
 #include <memory>
 
-#include <rex/app_info.h>
 #include <rex/gpu/graphics_control.h>
 #include <rex/gpu/graphics_driver.h>
 #include <rex/logging/log_category.h>
@@ -34,7 +33,7 @@ class GraphicsModule final : public Module {
  public:
   REX_MODULE_NAME(rex::modules::kGraphics)
   REX_SERVES_FROM(GetOrCreateSystem(), ::rex::gpu::IGraphicsSystem, ::rex::gpu::IGraphicsControl)
-  REX_NEEDS(IAppInfo, ISettingsRegistry, ILogger)
+  REX_NEEDS(ISettingsRegistry, ILogger)
   REX_INIT_AFTER(::rex::ui::IUISystem)
 
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
@@ -46,7 +45,6 @@ class GraphicsModule final : public Module {
  private:
   GraphicsSystem& GetOrCreateSystem();
 
-  const rex::AppSysRequirements* needs_ = nullptr;
   std::unique_ptr<GraphicsSystem> system_;
   bool retired_ = false;
   IInterfaceFactory* factory_ = nullptr;

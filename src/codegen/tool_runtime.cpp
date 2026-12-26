@@ -5,17 +5,13 @@
 #include <utility>
 #include <vector>
 
-#include <rex/apu/audio_system.h>
 #include <rex/cli.h>
-#include <rex/gpu/graphics_system.h>
-#include <rex/hid/input_system.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/title_paths.h>
 #include <rex/logging/log_category.h>
 #include <rex/setting.h>
 #include <rex/path_settings.h>
 #include <rex/ppc/image.h>
-#include <rex/ui/ui_system.h>
 
 #include "codegen_categories.h"
 
@@ -91,10 +87,6 @@ Result<void> ToolApp::OnConfigure(SettingsRegistry&) {
   if (!app_root_.empty()) {
     REX_TRY_VOID(root.SetText(SettingLayer::kTitle, app_root_.string()));
   }
-  REX_TRY_VOID(GetUI().GetSettings().driver.SetText(SettingLayer::kTitle, "none"));
-  REX_TRY_VOID(GetInput().GetSettings().drivers.SetText(SettingLayer::kTitle, "none"));
-  REX_TRY_VOID(GetAudio().GetSettings().driver.SetText(SettingLayer::kTitle, "none"));
-  REX_TRY_VOID(GetGraphics().GetSettings().driver.SetText(SettingLayer::kTitle, "none"));
   return Ok();
 }
 

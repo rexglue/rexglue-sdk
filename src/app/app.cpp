@@ -27,7 +27,6 @@
 #include <rex/platform.h>
 #include <rex/platform/thread.h>
 #include <rex/apu/audio_system.h>
-#include <rex/driver.h>
 #include <rex/app_info.h>
 #include <rex/init.h>
 #include <rex/gpu/graphics_system.h>
@@ -185,7 +184,6 @@ struct App::State final : IAppInfo {
   std::set<std::string> reported_unknown;
   bool ended_early = false;
   i32 final_code = 0;
-  AppSysRequirements needs;
   std::optional<CLIActionHit> tool;
   StderrSink stderr_sink;
   ScopeGuard stderr_guard;
@@ -200,8 +198,6 @@ struct App::State final : IAppInfo {
   std::vector<IModule*> core_code_modules;
   std::vector<IModule*> code_modules;
   AppInfoModule info_module{*this};
-
-  const AppSysRequirements& GetRequirements() const override { return needs; }
 
   std::string_view GetAppName() const override { return name; }
 
@@ -313,8 +309,8 @@ void App::RequestRestart() {
   rex::app::RequestRestart();
 }
 
-AppSysRequirements App::GetRequirements() const {
-  return {};
+bool App::LoadsDrivers() const {
+  return false;
 }
 
 Result<void> App::OnConfigure(SettingsRegistry&) {
@@ -437,15 +433,14 @@ Result<void> App::Init(const CLIArgList& args) {
   config.code_modules.push_back(&state.info_module);
   config.code_modules.insert(config.code_modules.end(), state.code_modules.begin(),
                              state.code_modules.end());
-  config.select_plugins =
-      [this, &state, &settings, &tool_error](
-          IInterfaceFactory& factory,
-          IInterfaceFactory& private_factory) -> Result<std::vector<std::string>> {
+  config.pre_init = !state.tool;
+  config.on_connected = [this, &state, &settings, &tool_error](
+                            IInterfaceFactory& factory,
+                            IInterfaceFactory& private_factory) -> Result<void> {
     state.private_host = &private_factory;
     const auto failed = [&](std::string_view step, Error error) {
       state.error_reported = true;
-      Result<void> reported = Fail(step, std::move(error));
-      return Result<std::vector<std::string>>(std::unexpected(reported.error()));
+      return Fail(step, std::move(error));
     };
     const auto rejected = [&](Error error) {
       state.error_reported = true;
@@ -455,17 +450,12 @@ Result<void> App::Init(const CLIArgList& args) {
           std::format("command line action failed: {}\n", error.GetDescription());
       std::fwrite(line.data(), 1, line.size(), stderr);
       std::fflush(stderr);
-      return Result<std::vector<std::string>>(std::unexpected(std::move(error)));
+      return Result<void>(std::unexpected(std::move(error)));
     };
     if (tool_error) {
       return rejected(*tool_error);
     }
     state.input = factory.Get<rex::hid::IInputSystem>();
-    if (state.tool && state.input) {
-      if (auto none = state.input->GetSettings().drivers.SetText(SettingLayer::kLock, ""); !none) {
-        return failed("tool run", none.error());
-      }
-    }
     state.audio = factory.Get<rex::apu::IAudioSystem>();
     state.graphics = factory.Get<rex::gpu::IGraphicsSystem>();
     state.graphics_control = private_factory.Get<gpu::IGraphicsControl>();
@@ -474,10 +464,6 @@ Result<void> App::Init(const CLIArgList& args) {
     if (!state.audio || !state.graphics || !state.graphics_control || !state.ui ||
         !state.ui_control) {
       return failed("systems", Error(ErrorCategory::kModule, "a system module serves no system"));
-    }
-    if (!state.input && !state.tool && GetRequirements().input) {
-      return failed("systems", Error(ErrorCategory::kModule,
-                                     "the program needs input and no input module is listed"));
     }
     state.logger = factory.Get<ILogger>();
     if (auto* kernel_control = private_factory.Get<kernel::IKernelControl>()) {
@@ -505,6 +491,21 @@ Result<void> App::Init(const CLIArgList& args) {
       return failed("root", set.error());
     }
     LogOpenFileLimit();
+
+    if (!LoadsDrivers()) {
+      std::vector<Setting<std::string>*> drivers = {&state.audio->GetSettings().driver,
+                                                    &state.graphics->GetSettings().driver,
+                                                    &state.ui->GetSettings().driver};
+      if (state.input) {
+        drivers.push_back(&state.input->GetSettings().drivers);
+      }
+      for (Setting<std::string>* driver : drivers) {
+        const std::string_view off = driver == &state.ui->GetSettings().driver ? "" : "none";
+        if (auto set = driver->SetText(SettingLayer::kTitle, off); !set) {
+          return failed("drivers", set.error());
+        }
+      }
+    }
 
     if (auto configured = OnConfigure(settings); !configured) {
       return failed("OnConfigure", configured.error());
@@ -564,7 +565,7 @@ Result<void> App::Init(const CLIArgList& args) {
     if (IsShutdownRequested()) {
       // The error only unwinds rex::Init. Init reports success to the caller.
       state.ended_early = true;
-      return Result<std::vector<std::string>>(
+      return Result<void>(
           std::unexpected(Error(ErrorCategory::kRuntime, "startup ended by a shutdown request")));
     }
     platform::CrashReporterOptions crash_options = GetCrashOptions();
@@ -575,12 +576,10 @@ Result<void> App::Init(const CLIArgList& args) {
       return failed("crash reporter", crash.error());
     }
     state.phase = AppPhase::kProviders;
-    if (state.tool) {
-      return std::vector<std::string>{};
+    if (!state.tool) {
+      state.DetectHeadless();
     }
-    state.needs = GetRequirements();
-    state.DetectHeadless();
-    return std::vector<std::string>{};
+    return Ok();
   };
 
   detail::SetInitOwner(this);

@@ -497,14 +497,6 @@ class SyncApp final : public rex::test::ObjectApp<rex::app::App> {
   rex::Result<void> Start() { return Init(rex::CLIArgList::Parse(std::span<const std::string>{})); }
 
  protected:
-  rex::AppSysRequirements GetRequirements() const override {
-    rex::AppSysRequirements needs;
-    needs.graphics = true;
-    needs.ui = true;
-    needs.audio = true;
-    return needs;
-  }
-
   void OnRegisterModules(std::vector<rex::IModule*>& modules) override {
     ObjectApp::OnRegisterModules(modules);
     modules.push_back(&provider_);

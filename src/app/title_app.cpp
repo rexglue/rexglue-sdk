@@ -199,13 +199,8 @@ rex::kernel::TitleRuntime& TitleApp::GetTitleRuntime() {
   return state_->runtime;
 }
 
-AppSysRequirements TitleApp::GetRequirements() const {
-  AppSysRequirements needs;
-  needs.graphics = true;
-  needs.audio = true;
-  needs.input = true;
-  needs.ui = true;
-  return needs;
+bool TitleApp::LoadsDrivers() const {
+  return true;
 }
 
 void TitleApp::OnRun() {

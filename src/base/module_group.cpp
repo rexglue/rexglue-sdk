@@ -59,6 +59,8 @@ struct Entry {
   bool core = false;
   /** True from the return of PreInit until Disconnect. */
   bool preinited = false;
+  /** True when a failed early Load undid PreInit, which Init then calls with pre_init false too. */
+  bool preinit_again = false;
 };
 
 struct Served {
@@ -264,6 +266,8 @@ struct ModuleGroup::State {
   bool registry_open = false;
   /** True from the first PreInit until the modules above the core stop. */
   bool loads_open = false;
+  /** False when Init calls no PreInit. */
+  bool pre_init = true;
   /** The number of Connect, Shutdown and Disconnect calls in progress. */
   u32 busy = 0;
   /** The number of Load calls in progress. */
@@ -796,6 +800,7 @@ struct ModuleGroup::State {
                                         prepared.error().message)));
     }
     entry.preinited = true;
+    entry.preinit_again = false;
     return Ok();
   }
 
@@ -1055,6 +1060,11 @@ struct ModuleGroup::State {
   Result<void> InitMembers(Member&& member) {
     const auto waits = [&](const Entry& entry) { return !entry.inited && member(entry); };
     while (Entry* entry = FindFirst(waits)) {
+      if (entry->preinit_again) {
+        if (auto prepared = PreInitEntry(*entry); !prepared) {
+          return prepared;
+        }
+      }
       if (auto started = InitEntry(*entry); !started) {
         return started;
       }
@@ -1076,7 +1086,9 @@ struct ModuleGroup::State {
     Result<void> result = InitMembers([](const Entry& entry) { return entry.core; });
     if (result) {
       loads_open = true;
-      result = PreInitMembers(all);
+      if (pre_init) {
+        result = PreInitMembers(all);
+      }
     }
     if (result) {
       result = InitMembers(all);
@@ -1104,7 +1116,7 @@ struct ModuleGroup::State {
       return entry.add_number >= first && entry.add_number < end;
     };
     Result<void> result = ConnectMembers(in_batch);
-    if (result && inited) {
+    if (result && inited && pre_init) {
       result = PreInitMembers(in_batch);
     }
     if (result && inited) {
@@ -1418,6 +1430,7 @@ Result<void> ModuleGroup::Load(ModuleName name) {
     state.UnloadSince(mark);
     if (listed) {
       entry->preinited = preinited;
+      entry->preinit_again = !preinited && !state.pre_init;
     }
   } else if (listed) {
     for (Entry* other : state.loaded) {
@@ -1450,7 +1463,8 @@ Result<void> ModuleGroup::Connect() {
   return state_->ConnectPending();
 }
 
-Result<void> ModuleGroup::Init() {
+Result<void> ModuleGroup::Init(bool pre_init) {
+  state_->pre_init = pre_init;
   return state_->InitPending();
 }
 

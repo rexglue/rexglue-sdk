@@ -1,17 +1,18 @@
 # Writing a Driver
 
-A [driver](../reference/glossary.md#driver) is the host implementation that a [system](../reference/glossary.md#system) runs, such as SDL3 audio or Vulkan graphics. This page covers what a driver receives from the SDK. See [Write a Module](../app/modules.md#write-a-module) for how to package a driver in a driver module.
+A [driver](../reference/glossary.md#driver) is the host implementation that a [system](../reference/glossary.md#system) runs, such as SDL3 audio or Vulkan graphics. It is a module that serves the driver interface of its system. See [Write a Module](../app/modules.md#write-a-module) for how to write and load one. This page covers what a graphics driver receives from a running game, and the threads a driver runs on.
 
-The graphics, audio, input and UI systems and their drivers exist before the first game launches and after the last one exits, and they hold no reference to a running game. They receive what they need at two points:
-
-- When a driver starts, it receives an `IDriverContext` from `rex/driver_context.h`, which gives access to the settings registry, the logger and the UI thread.
-- When a game launches, the runtime attaches it to each system. The system then receives the game interfaces it needs, and gives them back when the game exits.
+The graphics, audio, input and UI systems and their drivers exist before the first game launches and after the last one exits, and they hold no reference to a running game. When a game launches, the runtime attaches it to each system. The system then receives the game interfaces it needs, and gives them back when the game exits.
 
 ## Driver Start
 
-`IDriver::Initialize` receives the `IDriverContext`. A driver registers its settings and adds its log categories through it.
+A driver finds its settings, the logger and other interfaces in `Connect`, as every module does. Its `Init` opens what it needs from the host and returns an error when the host cannot run it. The system then tries the next driver of its setting.
 
-Some host libraries, such as SDL, must run on the thread that created the window. `IDriverContext::RunOnUIThread` runs a function on the UI thread and waits for it, and `PostToUIThread` queues a function there and returns immediately.
+Some host libraries, such as SDL, must run on the thread that created the window. `rex::IUIThread` from `rex/ui_thread.h` runs a function there:
+
+- `RunSynchronous` runs a function on the UI thread and waits for it. It returns false when the function did not run, such as from another thread while no UI system runs.
+- `PostTask` queues a function for the UI thread and returns immediately. While no UI system runs, it runs the function before it returns when called on the UI thread, and discards it with a warning when called on another thread. The `Init` of every driver runs before the UI system starts.
+- `IsUIThread` returns true on the UI thread.
 
 ## Title Attach
 

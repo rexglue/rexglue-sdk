@@ -36,8 +36,6 @@
 #include <rex/platform/perf.h>
 #include <rex/platform/process.h>
 #include <rex/platform/timer.h>
-#include <rex/driver_registration.h>
-#include <rex/driver_module.h>
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
 #include <rex/ui/ui_system.h>
@@ -51,8 +49,6 @@
 #include <array>
 #include <rex/apu/audio_driver.h>
 #include <rex/apu/audio_system.h>
-#include <rex/driver.h>
-#include <rex/driver_context.h>
 #include <rex/app_info.h>
 #include <rex/hid/input_driver.h>
 #include <rex/hid/pad.h>
@@ -156,17 +152,18 @@ class LayerApp : public TestApp {
   }
 };
 
-class OrderProvider final : public rex::Module, public rex::IDriverModule {
+REX_DECLARE_INTERFACE(IOrderService, 1)};
+
+class OrderProvider final : public rex::Module, public IOrderService {
  public:
   REX_MODULE_NAME(rex::ModuleName("order"))
-  REX_SERVES(rex::IDriverModule)
+  REX_SERVES(IOrderService)
 
   rex::Result<void> Connect(rex::IInterfaceFactory&) override {
     g_events.push_back("provider:connect");
     return rex::Ok();
   }
   void Disconnect() override { g_events.push_back("provider:disconnect"); }
-  std::span<const rex::DriverRegistration> GetDrivers() const override { return {}; }
 };
 
 class EarlyFailApp : public TestApp {
@@ -912,11 +909,11 @@ REX_TEST_CASE_METHOD(Fixture, "API reaches the modules only while the app runs",
   OrderProvider module;
   TestApp app;
   app.extra_providers = {&module};
-  CHECK(REX_INTERFACE(rex::IDriverModule) == nullptr);
+  CHECK(REX_INTERFACE(IOrderService) == nullptr);
   REQUIRE(app.Init(Args()));
-  CHECK(REX_INTERFACE(rex::IDriverModule) == static_cast<rex::IDriverModule*>(&module));
+  CHECK(REX_INTERFACE(IOrderService) == static_cast<IOrderService*>(&module));
   CHECK(app.Shutdown() == 0);
-  CHECK(REX_INTERFACE(rex::IDriverModule) == nullptr);
+  CHECK(REX_INTERFACE(IOrderService) == nullptr);
 }
 
 REX_TEST_CASE_METHOD(Fixture, "two apps in one process", "[app][app]") {
@@ -1071,12 +1068,15 @@ class OrderApp final : public rex::test::ObjectApp<rex::app::App> {
     static_cast<rex::test_ui::FakeUIData&>(rex::test_ui::g_ui) = rex::test_ui::FakeUIData{};
   }
 
-  bool needs_ui = false;
-  bool needs_audio = false;
+  bool names_ui = false;
+  bool names_audio = false;
   bool dirty = false;
+  std::vector<std::string> args;
+  /** The driver settings as OnConfigure found them, of apu, gpu, hid and ui. */
+  std::vector<std::string> configured;
 
   rex::Result<void> Start() {
-    auto started = Init(rex::CLIArgList::Parse(std::vector<std::string>{}));
+    auto started = Init(rex::CLIArgList::Parse(args));
     if (started && dirty) {
       auto stream = GetAudio().OpenStream(rex::MoveOnlyFunction<void()>([] {}));
       if (stream) {
@@ -1088,12 +1088,7 @@ class OrderApp final : public rex::test::ObjectApp<rex::app::App> {
 
   int Finish() { return Shutdown(); }
 
-  rex::AppSysRequirements GetRequirements() const override {
-    rex::AppSysRequirements needs;
-    needs.ui = needs_ui;
-    needs.audio = needs_audio;
-    return needs;
-  }
+  bool Headless() const { return IsHeadlessRequested(); }
 
  protected:
   void OnRegisterModules(std::vector<rex::IModule*>& providers) override {
@@ -1103,13 +1098,20 @@ class OrderApp final : public rex::test::ObjectApp<rex::app::App> {
 
   rex::Result<void> OnConfigure(rex::SettingsRegistry&) override {
     REX_TRY_VOID(root.SetText(rex::SettingLayer::kTitle, folder_.path.string()));
+    configured = {GetAudio().GetSettings().driver.Get(), GetGraphics().GetSettings().driver.Get(),
+                  GetInput().GetSettings().drivers.Get(), GetUI().GetSettings().driver.Get()};
     REX_TRY_VOID(
         GetInput().GetSettings().drivers.SetText(rex::SettingLayer::kTitle, "order_input"));
-    REX_TRY_VOID(GetAudio().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "order_audio"));
+    if (names_audio) {
+      REX_TRY_VOID(
+          GetAudio().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "order_audio"));
+    }
     if (dirty) {
       REX_TRY_VOID(GetAudio().GetSettings().mute.SetText(rex::SettingLayer::kTitle, "true"));
     }
-    REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "order_ui"));
+    if (names_ui) {
+      REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "order_ui"));
+    }
     return rex::Ok();
   }
 
@@ -1121,11 +1123,36 @@ class OrderApp final : public rex::test::ObjectApp<rex::app::App> {
 
 }  // namespace
 
+REX_TEST_CASE("a plain app starts with no driver selected", "[app][app][modules]") {
+  g_events.clear();
+  OrderApp app;
+  REQUIRE(app.Start());
+  app.Finish();
+  CHECK(app.configured == std::vector<std::string>{"none", "none", "none", ""});
+}
+
+REX_TEST_CASE("a plain app is headless only when the user asks", "[app][app][modules]") {
+  g_events.clear();
+  {
+    OrderApp app;
+    REQUIRE(app.Start());
+    CHECK_FALSE(app.Headless());
+    app.Finish();
+  }
+  {
+    OrderApp app;
+    app.args = {"--ui.driver=none"};
+    REQUIRE(app.Start());
+    CHECK(app.Headless());
+    app.Finish();
+  }
+}
+
 REX_TEST_CASE("systems stop in reverse start order", "[app][app][modules]") {
   g_events.clear();
   OrderApp app;
-  app.needs_ui = true;
-  app.needs_audio = true;
+  app.names_ui = true;
+  app.names_audio = true;
   REQUIRE(app.Start());
   app.Finish();
   const std::vector<std::string> expected = {"init input",  "init audio",     "init ui",
@@ -1133,8 +1160,7 @@ REX_TEST_CASE("systems stop in reverse start order", "[app][app][modules]") {
   CHECK(g_events == expected);
 }
 
-REX_TEST_CASE("a UI or audio driver loads only for an app that requires it",
-              "[app][app][modules]") {
+REX_TEST_CASE("a UI or audio driver loads only when its setting names one", "[app][app][modules]") {
   g_events.clear();
   {
     OrderApp app;
@@ -1145,7 +1171,7 @@ REX_TEST_CASE("a UI or audio driver loads only for an app that requires it",
   g_events.clear();
   {
     OrderApp app;
-    app.needs_ui = true;
+    app.names_ui = true;
     REQUIRE(app.Start());
     app.Finish();
     CHECK(g_events ==
@@ -1154,7 +1180,7 @@ REX_TEST_CASE("a UI or audio driver loads only for an app that requires it",
   g_events.clear();
   {
     OrderApp app;
-    app.needs_audio = true;
+    app.names_audio = true;
     REQUIRE(app.Start());
     app.Finish();
     CHECK(g_events ==
@@ -1166,8 +1192,8 @@ REX_TEST_CASE("a system that fails to init is stopped once and the earlier ones 
               "[app][app][modules]") {
   g_events.clear();
   OrderApp app;
-  app.needs_ui = true;
-  app.needs_audio = true;
+  app.names_ui = true;
+  app.names_audio = true;
   rex::test_ui::g_ui.open_fails = true;
   CHECK_FALSE(app.Start());
   app.Finish();

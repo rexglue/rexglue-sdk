@@ -40,7 +40,6 @@ class UIModule final : public Module {
  private:
   UISystem& GetOrCreateSystem();
 
-  const rex::AppSysRequirements* needs_ = nullptr;
   IAppInfo* info_ = nullptr;
   std::unique_ptr<UISystem> system_;
   bool retired_ = false;

@@ -117,7 +117,6 @@ class InputApp final : public rex::test::ObjectApp<rex::app::App> {
 
   std::function<void(rex::hid::IInputSystem&)> body;
   rex::test::BodyFailure failure;
-  bool needs_input = false;
 
   rex::Result<void> Start() { return Init(rex::CLIArgList::Parse(std::vector<std::string>{})); }
 
@@ -128,12 +127,6 @@ class InputApp final : public rex::test::ObjectApp<rex::app::App> {
   }
 
  protected:
-  rex::AppSysRequirements GetRequirements() const override {
-    rex::AppSysRequirements needs;
-    needs.input = needs_input;
-    return needs;
-  }
-
   void OnRegisterModules(std::vector<rex::IModule*>& providers) override {
     ObjectApp::OnRegisterModules(providers);
     providers.push_back(&provider_);

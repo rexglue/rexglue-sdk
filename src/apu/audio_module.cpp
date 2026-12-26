@@ -16,7 +16,6 @@ AudioSystem& AudioModule::GetOrCreateSystem() {
 
 Result<void> AudioModule::Connect(IInterfaceFactory& factory) {
   GetOrCreateSystem();
-  needs_ = &factory.Get<IAppInfo>()->GetRequirements();
   settings_ = factory.Get<ISettingsRegistry>();
   logger_ = factory.Get<ILogger>();
   REX_TRY_VOID(logger_->AddCategories(log::kAudioLog));
@@ -34,14 +33,10 @@ void AudioModule::Disconnect() {
   ::rex::detail::ForgetAppInterfaces();
   settings_ = nullptr;
   logger_ = nullptr;
-  needs_ = nullptr;
   driver_ = nullptr;
 }
 
 Result<void> AudioModule::PreInit(IModuleManager& modules) {
-  if (!needs_->audio) {
-    return Ok();
-  }
   auto loaded = LoadFirst<IAudioDriver>(modules, system_->GetSettings().driver.Get());
   if (!loaded) {
     return std::unexpected(std::move(loaded.error()));

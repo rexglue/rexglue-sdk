@@ -204,11 +204,11 @@ Physical memory is the 512 MiB of RAM of the console. The runtime maps it at hos
 - An allocation in a view rounds its size and alignment up to the page size of the view. `Alloc` takes the highest free range of `physical` that the view covers.
 - Each view has its own page table, so the same physical page can have a different protection in each view.
 
-Systems and drivers read and write physical memory through `IPhysicalMemory` from `rex/guest.h`, which takes physical addresses from `0` to `0x1FFFFFFF`. Its calls ignore guest allocation and page protection, because they go through the host mapping at `base + 0x100000000`, which is committed read write for all 512 MiB. See [Writing a Driver](../devices/driver-context.md#physical-memory) for the calls.
+Systems and drivers read and write physical memory through `IPhysicalMemory` from `rex/guest.h`, which takes physical addresses from `0` to `0x1FFFFFFF`. Its calls ignore guest allocation and page protection, because they go through the host mapping at `base + 0x100000000`, which is committed read write for all 512 MiB. See [Writing a Driver](../devices/writing-a-driver.md#physical-memory) for the calls.
 
 ## Write Watches
 
-A write watch makes the next write to a physical page call the write listeners. Graphics drivers use it to detect when the game changes memory that they copied to the GPU. `IPhysicalWriteWatch` from `rex/guest.h` sets watches. See [Writing a Driver](../devices/driver-context.md#write-watches) for its calls, the listener rules and the writes that call the listeners.
+A write watch makes the next write to a physical page call the write listeners. Graphics drivers use it to detect when the game changes memory that they copied to the GPU. `IPhysicalWriteWatch` from `rex/guest.h` sets watches. See [Writing a Driver](../devices/writing-a-driver.md#write-watches) for its calls, the listener rules and the writes that call the listeners.
 
 ## Pointers and Byte Order
 

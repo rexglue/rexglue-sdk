@@ -322,8 +322,9 @@ REX_DECLARE_INTERFACE(IModule, 5)
   virtual void Disconnect() = 0;
 
   /**
-   * Loads the modules this module needs by its settings. Runs in every run for a module above
-   * the core, after the settings have their startup values and before its Init.
+   * Loads the modules this module needs by its settings. Runs for a module above the core, after
+   * the settings have their startup values and before its Init. Does not run when
+   * Config::pre_init is false.
    *
    * @return Ok, or an error that fails the start of this module.
    */
@@ -375,7 +376,8 @@ REX_DECLARE_INTERFACE(IModuleManager, 1)
    *
    * @return Ok once the module runs. kNotFound when no registered module and no library has the
    *         name. The error of the library, Connect, PreInit or Init otherwise. A failure unloads
-   *         the modules this call loaded and no others.
+   *         the modules this call loaded, except those that a module of the module list, started
+   *         during the call, can use.
    */
   [[nodiscard]] virtual Result<void> Load(ModuleName name) = 0;
 

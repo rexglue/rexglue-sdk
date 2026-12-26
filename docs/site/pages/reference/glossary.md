@@ -166,13 +166,9 @@ A XEX of the game other than the entrypoint, such as a DLL that the game loads w
 
 The host implementation a system runs, such as SDL3 audio or Vulkan graphics.
 
-### Driver Context
-
-What a driver receives from the SDK, which is an `IDriverContext` when it starts and the game interfaces when a game attaches. See [Writing a Driver](../devices/driver-context.md).
-
 ### Driver Module
 
-A shared library that provides drivers, such as `rexapu-sdl3`, `rexhid-xinput` or `rexgpu-xenos-vulkan`. A program loads it by name and never links it.
+A module that serves the driver interface of a system, such as `rexapu-sdl3`, `rexhid-xinput` or `rexgpu-xenos-vulkan`. The system loads it by name when its setting lists the driver. See [Driver Interfaces](../app/modules.md#driver-interfaces).
 
 ### Entrypoint
 
@@ -196,7 +192,7 @@ The Xbox 360 side, which is the recompiled code with its memory, threads and pat
 
 ### Headless
 
-The state of the UI system when it has no window. That is the case when `ui.driver` is `none`, when the UI driver reports no display, or when the window failed to open. Prompts are then canceled immediately. See [Headless](../devices/ui.md#headless).
+The state of the UI system when it has no window. That is the case when `ui.driver` is `none` and while a program runs a tool action. Prompts are then canceled immediately. See [Headless](../devices/ui.md#headless).
 
 The setting `kernel.headless` is separate. It makes the system dialogs of the game return immediately.
 
@@ -265,7 +261,7 @@ The TOML file that lists the binaries `rexglue codegen` recompiles and their set
 One of four things, depending on the page:
 
 - An [SDK module](#sdk-module), a part of the SDK that the app loads. The app pages mean this.
-- A [driver module](#driver-module), a shared library that provides drivers.
+- A [driver module](#driver-module), an SDK module that serves a driver.
 - A [DLL module](#dll-module), a XEX of the game other than the entrypoint. The manifest, the `rexglue` commands and the codegen pages mean this.
 - A [kernel module](#kernel-module), one of `xboxkrnl.exe`, `xam.xex` and `xbdm.xex`.
 

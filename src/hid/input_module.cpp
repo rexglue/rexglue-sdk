@@ -16,7 +16,6 @@ InputSystem& InputModule::GetOrCreateSystem() {
 
 Result<void> InputModule::Connect(IInterfaceFactory& factory) {
   GetOrCreateSystem();
-  needs_ = &factory.Get<IAppInfo>()->GetRequirements();
   settings_ = factory.Get<ISettingsRegistry>();
   logger_ = factory.Get<ILogger>();
   REX_TRY_VOID(logger_->AddCategories(log::kInputLog));
@@ -40,7 +39,6 @@ void InputModule::Disconnect() {
   ::rex::detail::ForgetAppInterfaces();
   settings_ = nullptr;
   logger_ = nullptr;
-  needs_ = nullptr;
   drivers_.clear();
 }
 
@@ -50,8 +48,8 @@ Result<void> InputModule::PreInit(IModuleManager& modules) {
     REXHID_WARN("input drivers: {}", error.message);
   }
   drivers_ = std::move(loaded.interfaces);
-  if (drivers_.empty() && needs_->input) {
-    return Err(ErrorCategory::kConfig, "no input driver started, and the app needs input");
+  if (drivers_.empty() && !loaded.errors.empty()) {
+    return Err(ErrorCategory::kConfig, "no input driver of hid.drivers started");
   }
   return Ok();
 }

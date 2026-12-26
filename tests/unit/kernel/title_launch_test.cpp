@@ -34,7 +34,6 @@
 #include <rex/apu/audio_system.h>
 #include <rex/gpu/graphics_system.h>
 #include <rex/hid/input_system.h>
-#include <rex/driver.h>
 #include <rex/app_info.h>
 #include <rex/kernel/export.h>
 #include <rex/kernel/function_dispatcher.h>
@@ -188,14 +187,6 @@ class LaunchApp final : public rex::test::ObjectApp<rex::app::App> {
   }
 
  protected:
-  rex::AppSysRequirements GetRequirements() const override {
-    rex::AppSysRequirements needs;
-    needs.graphics = true;
-    needs.ui = true;
-    needs.audio = !audio_driver.empty();
-    return needs;
-  }
-
   void OnRegisterModules(std::vector<rex::IModule*>& providers) override {
     ObjectApp::OnRegisterModules(providers);
     providers.push_back(&provider_);

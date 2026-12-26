@@ -13,7 +13,6 @@
 #include <memory>
 #include <vector>
 
-#include <rex/app_info.h>
 #include <rex/hid/input_driver.h>
 #include <rex/logging/log_category.h>
 #include <rex/logging/logger.h>
@@ -29,7 +28,7 @@ class InputModule final : public Module {
  public:
   REX_MODULE_NAME(rex::modules::kInput)
   REX_SERVES_FROM(GetOrCreateSystem(), ::rex::hid::IInputSystem)
-  REX_NEEDS(IAppInfo, ISettingsRegistry, ILogger)
+  REX_NEEDS(ISettingsRegistry, ILogger)
 
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
   void Disconnect() override;
@@ -40,7 +39,6 @@ class InputModule final : public Module {
  private:
   InputSystem& GetOrCreateSystem();
 
-  const rex::AppSysRequirements* needs_ = nullptr;
   std::unique_ptr<InputSystem> system_;
   bool retired_ = false;
   ISettingsRegistry* settings_ = nullptr;

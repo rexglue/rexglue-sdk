@@ -12,7 +12,6 @@
 
 #include <memory>
 
-#include <rex/app_info.h>
 #include <rex/apu/audio_driver.h>
 #include <rex/logging/log_category.h>
 #include <rex/logging/logger.h>
@@ -28,7 +27,7 @@ class AudioModule final : public Module {
  public:
   REX_MODULE_NAME(rex::modules::kAudio)
   REX_SERVES_FROM(GetOrCreateSystem(), ::rex::apu::IAudioSystem)
-  REX_NEEDS(IAppInfo, ISettingsRegistry, ILogger)
+  REX_NEEDS(ISettingsRegistry, ILogger)
 
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
   void Disconnect() override;
@@ -39,7 +38,6 @@ class AudioModule final : public Module {
  private:
   AudioSystem& GetOrCreateSystem();
 
-  const rex::AppSysRequirements* needs_ = nullptr;
   std::unique_ptr<AudioSystem> system_;
   bool retired_ = false;
   ISettingsRegistry* settings_ = nullptr;

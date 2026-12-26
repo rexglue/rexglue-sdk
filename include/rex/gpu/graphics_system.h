@@ -33,8 +33,8 @@ class GraphicsSettings final : public SettingOwner {
   REX_SETTING(
       std::string, driver, "any",
       "Graphics driver. Values are xenos-d3d12, xenos-vulkan, xenos-null, the name of a driver "
-      "the program provides, none for no driver in an app that does not require one, or any for "
-      "xenos-d3d12 on Windows and xenos-vulkan elsewhere",
+      "the program provides, none for no driver, or any for xenos-d3d12,xenos-vulkan on Windows "
+      "and xenos-vulkan elsewhere. The first that loads of a comma separated list runs",
       kInitOnly);
   REX_SETTING(bool, vsync, true, "Wait for vertical blank when presenting");
   REX_SETTING(f64, frame_limit, 0.0, "Most presents per second, 0 for no limit",

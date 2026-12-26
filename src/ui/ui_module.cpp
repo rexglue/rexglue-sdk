@@ -25,7 +25,6 @@ Result<void> UIModule::Connect(IInterfaceFactory& factory) {
   info_ = factory.Get<IAppInfo>();
   settings_ = factory.Get<ISettingsRegistry>();
   logger_ = factory.Get<ILogger>();
-  needs_ = &info_->GetRequirements();
   factory_ = &factory;
   REX_TRY_VOID(logger_->AddCategories(log::kUILog));
   if (auto registered = settings_->Register(system_->GetSettings()); !registered) {
@@ -43,15 +42,11 @@ void UIModule::Disconnect() {
   info_ = nullptr;
   settings_ = nullptr;
   logger_ = nullptr;
-  needs_ = nullptr;
   driver_ = nullptr;
   factory_ = nullptr;
 }
 
 Result<void> UIModule::PreInit(IModuleManager& modules) {
-  if (!needs_->ui) {
-    return Ok();
-  }
   auto loaded = LoadFirst<IUIDriver>(modules, system_->GetSettings().driver.Get());
   if (!loaded) {
     return std::unexpected(std::move(loaded.error()));
@@ -87,8 +82,8 @@ Result<void> UIModule::Init() {
   }
   if (driver_ && system_->IsHeadless()) {
     return fail(Error(ErrorCategory::kConfig,
-               "the app needs a window, but the UI driver has no display or the window did not "
-               "open"));
+                      "ui.driver selects a driver, but it has no display or the window did not "
+                      "open"));
   }
   return Ok();
 }

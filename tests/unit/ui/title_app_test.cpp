@@ -104,12 +104,6 @@ class FooApp : private rex::test::CodeHolder, public rex::test::ObjectApp<rex::a
   std::filesystem::path game_root;
 
  protected:
-  rex::AppSysRequirements GetRequirements() const override {
-    rex::AppSysRequirements needs;
-    needs.ui = display_;
-    return needs;
-  }
-
   void OnRegisterModules(std::vector<rex::IModule*>& providers) override {
     ObjectApp::OnRegisterModules(providers);
     providers.push_back(&provider_);
@@ -121,6 +115,8 @@ class FooApp : private rex::test::CodeHolder, public rex::test::ObjectApp<rex::a
                                   rex::string::PathToUTF8(game_root)));
     REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle,
                                                       display_ ? "fake" : "none"));
+    REX_TRY_VOID(GetAudio().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "none"));
+    REX_TRY_VOID(GetGraphics().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "none"));
     return rex::Ok();
   }
 
@@ -824,8 +820,6 @@ class FailingStartApp : private rex::test::CodeHolder,
   }
 
  protected:
-  rex::AppSysRequirements GetRequirements() const override { return {}; }
-
   void OnModules(std::vector<rex::ModuleName>& modules) override {
     ObjectApp::OnModules(modules);
     if (missing_module_) {
