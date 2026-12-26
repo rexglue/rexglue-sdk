@@ -32,7 +32,7 @@ namespace rex::test::module_manager_test {
 inline constexpr rex::ModuleName kSystem{"sys"};
 
 REX_DECLARE_INTERFACE(IManagedExample, 1)
-  REX_DRIVER_OF(kSystem)
+  REX_MODULE_PREFIX(kSystem)
   virtual int GetValue() const = 0;
 };
 

@@ -131,7 +131,7 @@ inline constexpr rex::ModuleName kFastStorageModule{"acme-storage-fast"};
 
 ### Driver Interfaces
 
-A system that runs one of several implementations declares an interface for them, its driver interface. `REX_DRIVER_OF` in that interface gives the module name of the system. The SDK has four, and your own module can declare one in the same way.
+A system that runs one of several implementations declares an interface for them, its driver interface. `REX_MODULE_PREFIX` in that interface gives the module name of the system. The SDK has four, and your own module can declare one in the same way.
 
 | System | Driver interface | Header |
 |---|---|---|

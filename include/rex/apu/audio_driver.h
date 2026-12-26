@@ -38,7 +38,7 @@ using AudioFill = MoveOnlyFunction<void(std::span<f32> samples, u32 channels)>;
 
 /** An audio device that pulls samples through its AudioFill. The mix thread makes the calls. */
 REX_DECLARE_INTERFACE(IAudioDriver, 1)
-  REX_DRIVER_OF(::rex::modules::kAudio)
+  REX_MODULE_PREFIX(::rex::modules::kAudio)
 
   /**
    * Opens the default output device and starts it playing.

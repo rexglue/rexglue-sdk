@@ -184,13 +184,13 @@ void FailModuleName(std::string_view text) {
 }
 
 LoadedModules<IInterface> LoadModules(IModuleManager& modules, InterfaceType type,
-                                      const ModuleName* system, std::string_view names,
+                                      const ModuleName* prefix, std::string_view names,
                                       bool first_only) {
   LoadedModules<IInterface> loaded;
   std::vector<std::string_view> wanted;
   for (const auto part : std::views::split(names, ',')) {
     const std::string_view name = string::Trim(std::string_view(part.begin(), part.end()));
-    if (name.empty() || (system && name == "none") ||
+    if (name.empty() || (prefix && name == "none") ||
         std::ranges::find(wanted, name) != wanted.end()) {
       continue;
     }
@@ -208,8 +208,8 @@ LoadedModules<IInterface> LoadModules(IModuleManager& modules, InterfaceType typ
     ModuleName module(name);
     Result<void> result;
     const std::string joined =
-        system ? std::format("{}-{}", system->GetText(), name) : std::string();
-    if (system && ModuleName::IsValid(joined)) {
+        prefix ? std::format("{}-{}", prefix->GetText(), name) : std::string();
+    if (prefix && ModuleName::IsValid(joined)) {
       const ModuleName first(joined);
       result = modules.Load(first);
       if (result) {

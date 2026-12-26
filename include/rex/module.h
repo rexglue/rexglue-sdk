@@ -460,14 +460,14 @@ namespace detail {
  * Loads the modules of a comma separated list, for LoadFirst and LoadAll.
  *
  * @param type The interface each module must serve.
- * @param system The module name each name follows, or null for a list of whole module names.
- * @param names The list. "none" and an empty text load nothing when system is given.
+ * @param prefix The module name to put before each name, or null for a list of whole module names.
+ * @param names The list. "none" and an empty text load nothing when prefix is given.
  * @param first_only True to stop at the first module that loads and to return one error for a list
  *        of which no module loads.
  */
 [[nodiscard]] REX_API LoadedModules<IInterface> LoadModules(IModuleManager& modules,
                                                             InterfaceType type,
-                                                            const ModuleName* system,
+                                                            const ModuleName* prefix,
                                                             std::string_view names,
                                                             bool first_only);
 
@@ -489,15 +489,16 @@ Result<T*> GetFirstLoaded(LoadedModules<IInterface> loaded) {
  * Loads modules by name until one succeeds.
  *
  * @tparam T The interface the module must serve.
- * @param drivers The text of the setting, comma separated. Each name follows the name of the
- *        system in REX_DRIVER_OF of T. "none" and an empty text load nothing.
+ * @param names The text of the setting, comma separated. Each name loads the module that has the
+ *        REX_MODULE_PREFIX of T, a hyphen and the name, or else the module with the name alone.
+ *        "none" and an empty text load nothing.
  * @return The interface of the loaded module, null when the list loads nothing, or an error with
  *         the failure of every name.
  */
 template <typename T>
-[[nodiscard]] Result<T*> LoadFirst(IModuleManager& modules, std::string_view drivers) {
+[[nodiscard]] Result<T*> LoadFirst(IModuleManager& modules, std::string_view names) {
   return detail::GetFirstLoaded<T>(
-      detail::LoadModules(modules, T::kInterface, &T::kDetailDriverOf, drivers, true));
+      detail::LoadModules(modules, T::kInterface, &T::kDetailModulePrefix, names, true));
 }
 
 /** Loads modules by name until one succeeds, for a list the code gives. */
@@ -512,11 +513,11 @@ template <typename T>
       detail::LoadModules(modules, T::kInterface, nullptr, text, true));
 }
 
-/** Loads every driver of a setting. */
+/** Loads every module of a setting, with the module names LoadFirst uses. */
 template <typename T>
-[[nodiscard]] LoadedModules<T> LoadAll(IModuleManager& modules, std::string_view drivers) {
+[[nodiscard]] LoadedModules<T> LoadAll(IModuleManager& modules, std::string_view names) {
   LoadedModules<IInterface> loaded =
-      detail::LoadModules(modules, T::kInterface, &T::kDetailDriverOf, drivers, false);
+      detail::LoadModules(modules, T::kInterface, &T::kDetailModulePrefix, names, false);
   LoadedModules<T> typed{{}, std::move(loaded.errors)};
   for (IInterface* iface : loaded.interfaces) {
     typed.interfaces.push_back(static_cast<T*>(iface));
@@ -750,23 +751,24 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out, 
   }
 
 /**
- * States the system of a driver interface in its class body. A driver of the system has a module
- * name that starts with the name of the system.
+ * Gives the module name prefix of an interface in its class body. LoadFirst and LoadAll put the
+ * prefix and a hyphen before each name of a setting. With the prefix "example-storage", the name
+ * "file" loads the module example-storage-file.
  *
  * @code
  * namespace rex::example {
  * inline constexpr rex::ModuleName kStorageModule{"example-storage"};
  *
  * REX_DECLARE_INTERFACE(IStorage, 1)
- *   REX_DRIVER_OF(kStorageModule)
+ *   REX_MODULE_PREFIX(kStorageModule)
  *   virtual int GetValue() const = 0;
  * };
  * }  // namespace rex::example
  * @endcode
  *
- * @param module_name The name of the system module, a ModuleName expression.
+ * @param prefix The prefix, a ModuleName expression.
  */
-#define REX_DRIVER_OF(module_name) static constexpr ::rex::ModuleName kDetailDriverOf = module_name;
+#define REX_MODULE_PREFIX(prefix) static constexpr ::rex::ModuleName kDetailModulePrefix = prefix;
 
 /**
  * Defines GetServedInterfaces and QueryInterface of a module class. Each interface is answered from
