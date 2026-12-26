@@ -690,6 +690,19 @@ REX_TEST_CASE("SPIR-V converts depth to 20e4 like the CPU", "[gpu]") {
   }
 }
 
+REX_TEST_CASE("SPIR-V converts -0 depth with the remap to 20e4 0 like the console", "[gpu]") {
+  SPIRVDevice device;
+  const ConversionCases cases = NegativeZeroRemapTo20e4Cases();
+  for (const bool round_half_up : {false, true}) {
+    INFO("round " << round_half_up);
+    CheckConversion(
+        cases, device.Convert(cases.inputs, [=](auto& builder, spv::Id value, spv::Id ext_inst) {
+          return rex::gpu::SPIRVShaderTranslator::PreClampedDepthTo20e4(
+              builder, value, round_half_up, true, ext_inst);
+        }));
+  }
+}
+
 REX_TEST_CASE("SPIR-V converts 20e4 to depth like the CPU", "[gpu]") {
   SPIRVDevice device;
   for (const rex::u32 shift : {0u, 8u}) {

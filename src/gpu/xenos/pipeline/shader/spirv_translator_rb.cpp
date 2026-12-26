@@ -243,7 +243,8 @@ spv::Id SPIRVShaderTranslator::PreClampedDepthTo20e4(SPIRVBuilder& builder, spv:
 
   spv::Id biased_f32 = builder.createTriOp(
       spv::Op::OpSelect, type_uint,
-      builder.createBinOp(spv::Op::OpULessThan, builder.makeBoolType(), f32_scalar,
+      // Signed, so -0 takes the denormal branch and gives 0.
+      builder.createBinOp(spv::Op::OpSLessThan, builder.makeBoolType(), f32_scalar,
                           builder.makeUintConstant(0x38800000 - (remap_bias << 23))),
       denormal_biased_f32, normal_biased_f32);
 

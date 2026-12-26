@@ -1916,7 +1916,8 @@ void DXBCShaderTranslator::PreClampedDepthTo20e4(dxbc::Assembler& a, u32 f24_tem
 
   u32 remap_bias = static_cast<u32>(remap_from_0_to_0_5);
 
-  a.OpULT(temp_dest, f32_src, dxbc::Src::LU(0x38800000 - (remap_bias << 23)));
+  // Signed, so -0 takes the denormal branch and gives 0.
+  a.OpILT(temp_dest, f32_src, dxbc::Src::LU(0x38800000 - (remap_bias << 23)));
   a.OpIf(true, temp_src);
   {
     a.OpUShR(temp_dest, f32_src, dxbc::Src::LU(23));

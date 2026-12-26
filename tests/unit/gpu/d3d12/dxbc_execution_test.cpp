@@ -2667,6 +2667,17 @@ REX_TEST_CASE("DXBC converts depth to 20e4 like the CPU", "[gpu]") {
   }
 }
 
+REX_TEST_CASE("DXBC converts -0 depth with the remap to 20e4 0 like the console", "[gpu]") {
+  REQUIRE_WARP(device);
+  for (const bool round_half_up : {false, true}) {
+    INFO("round " << round_half_up);
+    CheckDXBCConversion(device, rex::test::NegativeZeroRemapTo20e4Cases(), [=](auto& a) {
+      rex::gpu::DXBCShaderTranslator::PreClampedDepthTo20e4(a, 0, 0, 0, 0, 1, 0, round_half_up,
+                                                            true);
+    });
+  }
+}
+
 REX_TEST_CASE("DXBC converts 20e4 to depth like the CPU", "[gpu]") {
   REQUIRE_WARP(device);
   for (const u32 shift : {0u, 8u}) {

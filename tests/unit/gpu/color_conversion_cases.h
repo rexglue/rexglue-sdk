@@ -178,6 +178,16 @@ inline ConversionCases Float32To20e4Cases(bool round_half_up, bool remap) {
 }
 
 /**
+ * Cases of -0 in the float32 to 20e4 conversion with the remap. The console stores a depth of -0
+ * as 0.
+ */
+inline ConversionCases NegativeZeroRemapTo20e4Cases() {
+  ConversionCases cases;
+  cases.Add(0x80000000, 0);
+  return cases;
+}
+
+/**
  * Cases of the 20e4 to float32 conversion of a code at a bit offset, with other bits set.
  *
  * @param remap The shader gives half of the depth.
