@@ -24,6 +24,7 @@
 
 using rex::gpu::Shader;
 using rex::gpu::SPIRVShaderTranslator;
+using rex::gpu::draw_state::GetTessellationInputControlPointCount;
 using namespace rex::gpu::vulkan;
 
 namespace {

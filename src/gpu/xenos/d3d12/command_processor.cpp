@@ -2395,7 +2395,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   D3D_PRIMITIVE_TOPOLOGY primitive_topology;
   if (primitive_processing_result.IsTessellated()) {
     primitive_topology =
-        GetTessellationPatchTopology(primitive_processing_result.host_primitive_type,
+        GetTessellationPatchTopology(primitive_processing_result.host_vertex_shader_type,
                                      primitive_processing_result.tessellation_mode);
     if (primitive_topology == D3D_PRIMITIVE_TOPOLOGY_UNDEFINED) {
       REXGPU_ERROR(

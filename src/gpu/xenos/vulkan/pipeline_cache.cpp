@@ -1441,7 +1441,7 @@ VkShaderModule VulkanPipelineCache::GetTessellationControlShader(
   }
 
   u32 input_control_points =
-      GetTessellationInputControlPointCount(host_vertex_shader_type, tessellation_mode);
+      draw_state::GetTessellationInputControlPointCount(host_vertex_shader_type, tessellation_mode);
   u32 output_control_points =
       GetTessellationOutputControlPointCount(host_vertex_shader_type, tessellation_mode);
   if (!input_control_points || !output_control_points) {
@@ -1584,8 +1584,8 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
   u32 tessellation_patch_control_points = 0;
   if (tessellated) {
     xenos::TessellationMode tessellation_mode = description.tessellation_mode;
-    tessellation_patch_control_points =
-        GetTessellationInputControlPointCount(host_vertex_shader_type, tessellation_mode);
+    tessellation_patch_control_points = draw_state::GetTessellationInputControlPointCount(
+        host_vertex_shader_type, tessellation_mode);
     if (!tessellation_patch_control_points) {
       return fail("tessellation_patch_control_points_zero");
     }
