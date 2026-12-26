@@ -561,9 +561,11 @@ class TextureLODCodeEmitter {
  * level of detail reads, in integers from the float32 bits of the coordinates of the pixels.
  *
  * A gradient component is the difference of the coordinates of two pixels, cut toward zero to 10
- * mantissa bits and to a multiple of 2^-24, and at most 131008 in magnitude. An infinity and a NaN
- * are large numbers. A denormal is 0, and so is a coordinate 11 or more octaves below the other
- * one.
+ * mantissa bits and to a multiple of 2^-24, and at most 131008 in magnitude. For a cube map both
+ * coordinates are limited to 1 to 2, and their difference is exact before that cut. For any other
+ * texture the coordinate with the smaller exponent is first cut toward zero to the unit of the last
+ * mantissa bit of the other one. An infinity and a NaN are large numbers. A denormal is 0, and so
+ * is a coordinate 11 or more octaves below the other one.
  *
  * The emitter provides what TextureLODCodeEmitter takes. Every shift is below 32, and no step is a
  * float operation.
@@ -594,14 +596,18 @@ class QuadGradientCodeEmitter {
   }
 
   /**
-   * Emits one gradient component.
+   * Emits one gradient component, the exact difference of two cube coordinates or the difference
+   * after the cut of the smaller coordinate.
    *
    * @param end The float32 bits of the coordinate at the top right pixel for a horizontal gradient
    *     and at the bottom left pixel for a vertical one.
    * @param start The float32 bits of the coordinate at the top left pixel.
+   * @param operand_mask The bits that stay of the smaller mantissa after its shift to the exponent
+   *     of the larger one. It is 0xFFFFFFFF for coordinates of a cube map from LimitFaceCoordinate
+   *     and 0xFFFFFF80 for any other coordinate.
    * @return The float32 bits of the component.
    */
-  Value Difference(Value end, Value start) {
+  Value Difference(Value end, Value start, Value operand_mask) {
     // One step for each statement, so every compiler emits the steps in the same order.
     const Value end_magnitude = With(alu::IntOp::kAnd, end, 0x7FFFFFFF);
     const Value start_magnitude = With(alu::IntOp::kAnd, start, 0x7FFFFFFF);
@@ -623,7 +629,7 @@ class QuadGradientCodeEmitter {
     const Value any_smaller_mantissa = GetMantissa(smaller, smaller_exponent);
     const Value smaller_mantissa = e_.Select(is_lost, zero, any_smaller_mantissa);
     const Value shifted_mantissa = e_.Int(alu::IntOp::kShiftRight, smaller_mantissa, count);
-    const Value cut_mantissa = With(alu::IntOp::kAnd, shifted_mantissa, UINT32_C(0xFFFFFF80));
+    const Value cut_mantissa = e_.Int(alu::IntOp::kAnd, shifted_mantissa, operand_mask);
     const Value negated_mantissa = e_.Int(alu::IntOp::kSubtract, zero, cut_mantissa);
     const Value sign_difference = e_.Int(alu::IntOp::kXor, end, start);
     const Value is_sum = IsWith(alu::IntCompare::kGreater, sign_difference, 0x7FFFFFFF);

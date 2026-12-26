@@ -1725,18 +1725,20 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE(
-    "T-LOD and T-LOD-PIXEL the gradients and the computed LOD of the reference header equal the "
-    "console's getGradients and getCompTexLOD results",
+    "T-LOD, T-LOD-PIXEL and T-CUBEGRAD the gradients and the computed LOD of the reference header "
+    "equal the console's getGradients and getCompTexLOD results",
     "[gpu][hlsl][dxc]") {
   std::vector<Bits4> constants;
   std::vector<Bits4> expected;
-  const ConsoleRecords gradients = ReadConsoleRecords("T-LOD.gradients.txt");
-  for (size_t i = 0; i < gradients.count; ++i) {
-    const std::span<const u32> record = gradients.GetRecord(i);
-    constants.push_back({0, record[0], 0, 0});
-    constants.push_back({record[1], record[2], record[3], record[4]});
-    constants.push_back({record[5], record[6], 0, 0});
-    expected.push_back({record[7], record[8], record[9], record[10]});
+  for (const char* name : {"T-LOD.gradients.txt", "T-CUBEGRAD.txt"}) {
+    const ConsoleRecords gradients = ReadConsoleRecords(name);
+    for (size_t i = 0; i < gradients.count; ++i) {
+      const std::span<const u32> record = gradients.GetRecord(i);
+      constants.push_back({0, record[0], 0, 0});
+      constants.push_back({record[1], record[2], record[3], record[4]});
+      constants.push_back({record[5], record[6], 0, 0});
+      expected.push_back({record[7], record[8], record[9], record[10]});
+    }
   }
   for (const char* name : {"T-LOD.computed.txt", "T-LOD-PIXEL.txt"}) {
     const ConsoleRecords levels = ReadConsoleRecords(name);
