@@ -5551,9 +5551,9 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
   auto rb_surface_info = regs.Get<xenos::reg::RB_SURFACE_INFO>();
   auto vgt_dma_size = regs.Get<xenos::reg::VGT_DMA_SIZE>();
   auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
-  auto vgt_indx_offset = regs.Get<i32>(xenos::Register::VGT_INDX_OFFSET);
-  auto vgt_max_vtx_indx = regs.Get<u32>(xenos::Register::VGT_MAX_VTX_INDX);
-  auto vgt_min_vtx_indx = regs.Get<u32>(xenos::Register::VGT_MIN_VTX_INDX);
+  i32 vgt_indx_offset = static_cast<i32>(regs.Get<xenos::reg::VGT_INDX_OFFSET>().indx_offset);
+  u32 vgt_max_vtx_indx = regs.Get<xenos::reg::VGT_MAX_VTX_INDX>().max_indx;
+  u32 vgt_min_vtx_indx = regs.Get<xenos::reg::VGT_MIN_VTX_INDX>().min_indx;
 
   bool edram_fragment_shader_interlock =
       render_target_cache_->GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
