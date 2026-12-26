@@ -4,12 +4,12 @@
 
 #include "float24.hlsli"
 
-// Rounds the depth to the nearest 20e4 value, or to the even one of two.
+// Rounds the depth to the nearest 20e4 value with ties up.
 uint XeRoundToFloat24(uint value) {
   value = min(value <= 0x7FFFFFFFu ? value : 0u, 0x3FFFFFF8u);
   uint denormal = ((value & 0x7FFFFFu) | 0x800000u) >> min(113u - (value >> 23u), 24u);
   value = value < 0x38800000u ? denormal : value + 0xC8000000u;
-  value += 3u + ((value >> 3u) & 1u);
+  value += 4u;
   return (value >> 3u) & 0xFFFFFFu;
 }
 
