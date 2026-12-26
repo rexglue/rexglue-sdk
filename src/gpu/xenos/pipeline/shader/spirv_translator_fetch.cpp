@@ -1042,7 +1042,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                                   builder_->createBinOp(spv::Op::OpFOrdLessThan, type_bool, face,
                                                         builder_->makeFloatConstant(6.0f)),
                                   face, const_float_0);
-        if (use_computed_lod) {
+        if (use_computed_lod && !instr.attributes.use_register_gradients) {
           cube_face = GetCubeFace(coordinates);
         }
       }
@@ -1226,7 +1226,11 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                                                    unnormalized_scale[axis]),
                 size[axis]);
           };
-          switch (instr.dimension) {
+          // Register gradients of a cube map are those of its two face coordinates, as of a 2D
+          // texture.
+          const bool has_face_gradients = instr.dimension == xenos::FetchOpDimension::kCube &&
+                                          instr.attributes.use_register_gradients;
+          switch (has_face_gradients ? xenos::FetchOpDimension::k2D : instr.dimension) {
             case xenos::FetchOpDimension::k1D: {
               spv::Id gradient_h_1d, gradient_v_1d;
               if (instr.attributes.use_register_gradients) {
@@ -1339,16 +1343,11 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                   spv::Op::OpVectorTimesScalar, type_float3, gradients_v, lod_gradient_scale);
             } break;
             case xenos::FetchOpDimension::kCube: {
-              if (instr.attributes.use_register_gradients) {
-                gradients_h = builder_->createLoad(var_main_tfetch_gradients_h_, spv::NoPrecision);
-                gradients_v = builder_->createLoad(var_main_tfetch_gradients_v_, spv::NoPrecision);
-              } else {
-                builder_->addCapability(spv::Capability::DerivativeControl);
-                gradients_h = builder_->createUnaryOp(spv::Op::OpDPdxCoarse, type_float3,
-                                                      cube_face.direction);
-                gradients_v = builder_->createUnaryOp(spv::Op::OpDPdyCoarse, type_float3,
-                                                      cube_face.direction);
-              }
+              builder_->addCapability(spv::Capability::DerivativeControl);
+              gradients_h =
+                  builder_->createUnaryOp(spv::Op::OpDPdxCoarse, type_float3, cube_face.direction);
+              gradients_v =
+                  builder_->createUnaryOp(spv::Op::OpDPdyCoarse, type_float3, cube_face.direction);
               gradients_h = builder_->CreateNoContractionBinOp(
                   spv::Op::OpVectorTimesScalar, type_float2,
                   GetCubeFaceGradient(cube_face, gradients_h), lod_gradient_scale);

@@ -1297,9 +1297,6 @@ REX_TEST_CASE("The DXBC LOD of a cube map is the one of its coordinates within t
     const f32 value = static_cast<f32>(mip);
     return Float4{value, value, value, value};
   };
-  // The directions along S and T of each face, per unit of a coordinate spanning the face.
-  constexpr f32 kS[6][3] = {{0, 0, -2}, {0, 0, 2}, {2, 0, 0}, {2, 0, 0}, {2, 0, 0}, {-2, 0, 0}};
-  constexpr f32 kT[6][3] = {{0, -2, 0}, {0, -2, 0}, {0, 0, 2}, {0, 0, -2}, {0, -2, 0}, {0, -2, 0}};
   std::vector<WARPDraw> draws;
   std::vector<f32> expected;
   for (u32 face = 0; face < 6; ++face) {
@@ -1312,10 +1309,9 @@ REX_TEST_CASE("The DXBC LOD of a cube map is the one of its coordinates within t
       draw.fetch.mip_max_level = 6;
       draw.constants[0] = {1.5f, 1.5f, static_cast<f32>(face), 0.0f};
       draw.constants[1] = {gradient, gradient * 0.5f, 0.0f, 0.0f};
-      for (u32 j = 0; j < 3; ++j) {
-        draw.constants[2][j] = kS[face][j] * gradient;
-        draw.constants[3][j] = kT[face][j] * gradient * 0.5f;
-      }
+      // Register gradients are in face units, and the console ignores their z.
+      draw.constants[2] = {gradient, 0.0f, gradient * 100.0f, 0.0f};
+      draw.constants[3] = {0.0f, gradient * 0.5f, -100.0f, 0.0f};
       draws.push_back(draw);
       expected.push_back(lod);
     }
@@ -1339,6 +1335,148 @@ REX_TEST_CASE("The DXBC LOD of a cube map is the one of its coordinates within t
       for (const Float4& pixel : results[i]) {
         CHECK(std::abs(pixel[0] - expected[i]) < 0.05f);
       }
+    }
+  }
+}
+
+REX_TEST_CASE("DXBC unnormalized register gradients of a cube map are in texels of the face",
+              "[gpu]") {
+  REQUIRE_WARP(device);
+  constexpr u32 kSize = 64;
+  WARPTexture texture;
+  texture.width = kSize;
+  texture.height = kSize;
+  texture.depth_or_array_size = 6;
+  texture.mip_count = 7;
+  texture.linear = true;
+  texture.slice_texel = [](u32 mip, u32, u32, u32) {
+    const f32 value = static_cast<f32>(mip);
+    return Float4{value, value, value, value};
+  };
+  std::vector<WARPDraw> draws;
+  std::vector<f32> expected;
+  for (u32 i = 0; i < 8; ++i) {
+    const f32 lod = 0.5f + 0.5f * static_cast<f32>(i);
+    const f32 texels = std::exp2(lod);
+    WARPDraw draw;
+    draw.fetch = MakeFetch(kSize, kSize);
+    draw.fetch.dimension = DataDimension::kCube;
+    draw.fetch.mip_max_level = 6;
+    // Clamp to edge, under which the coordinates and the gradients count texels.
+    draw.constants[0] = {1.5f * kSize, 1.5f * kSize, 2.0f, 0.0f};
+    draw.constants[1] = {texels, 0.0f, 0.0f, 0.0f};
+    draw.constants[2] = {0.0f, texels * 0.5f, 0.0f, 0.0f};
+    draws.push_back(draw);
+    expected.push_back(lod);
+  }
+  FetchOptions fetch;
+  fetch.dimension = FetchOpDimension::kCube;
+  fetch.mip_filter = TextureFilter::kLinear;
+  fetch.unnormalized = true;
+  fetch.use_register_gradients = true;
+  const auto results =
+      Draw(device,
+           corpus::AssembleExecs({LoadConstant(0, 0), LoadConstant(3, 1), LoadConstant(4, 2),
+                                  SetGradients(ucode::FetchOpcode::kSetTextureGradientsHorz, 3),
+                                  SetGradients(ucode::FetchOpcode::kSetTextureGradientsVert, 4),
+                                  Fetch(fetch), corpus::Export(kColor0, 1)}),
+           draws, 1, 1, &texture);
+  for (size_t i = 0; i < draws.size(); ++i) {
+    CAPTURE(i, expected[i]);
+    CHECK(std::abs(results[i][0][0] - expected[i]) < 0.05f);
+  }
+}
+
+REX_TEST_CASE(
+    "DXBC cube map fetches with register gradients read the console's level (T-CUBEREGGRAD)",
+    "[gpu]") {
+  REQUIRE_WARP(device);
+  const rex::test::ConsoleRecords texels =
+      rex::test::ReadConsoleRecords("T-CUBEREGGRAD.texels.txt");
+  REQUIRE(texels.columns == "word");
+  const rex::test::ConsoleRecords records = rex::test::ReadConsoleRecords("T-CUBEREGGRAD.txt");
+  REQUIRE(records.columns == "op,linear,mip_linear,mode,s,t,face,h_x,h_y,h_z,v_x,v_y,v_z,x,y,z,w");
+  constexpr u32 kSize = 64;
+  // The file holds levels 2 to 6, and no record reads a lower level.
+  constexpr u32 kFirstLevel = 2;
+  WARPTexture texture;
+  texture.width = kSize;
+  texture.height = kSize;
+  texture.depth_or_array_size = 6;
+  texture.mip_count = 7;
+  texture.slice_texel = [&texels](u32 mip, u32 x, u32 y, u32 face) {
+    if (mip < kFirstLevel) {
+      return Float4{};
+    }
+    size_t offset = 0;
+    for (u32 level = kFirstLevel; level < mip; ++level) {
+      offset += size_t{kSize >> level} * (kSize >> level) * 6;
+    }
+    const u32 size = kSize >> mip;
+    const u32 word = texels.words[offset + (size_t{face} * size + y) * size + x];
+    Float4 texel;
+    for (u32 i = 0; i < 4; ++i) {
+      texel[i] = static_cast<f32>((word >> (8 * i)) & 0xFF) / 255.0f;
+    }
+    return texel;
+  };
+  // The console computes the level of these records as 3.547 and 5.516, where the exact values are
+  // 3.490 and 5.438, and a point filter between levels rounds each pair to two different levels.
+  constexpr std::array<size_t, 8> kOtherLevelRecords = {13, 25, 44, 56, 131, 143, 162, 174};
+  // The records that one shader and sampler fetch, by the filters and the clamp mode. The records
+  // of op 1 are getCompTexLOD, which the translator refuses with register gradients.
+  std::map<std::array<u32, 3>, std::vector<size_t>> groups;
+  for (size_t i = 0; i < records.count; ++i) {
+    const std::span<const u32> record = records.GetRecord(i);
+    if (record[0] == 0 && std::find(kOtherLevelRecords.begin(), kOtherLevelRecords.end(), i) ==
+                              kOtherLevelRecords.end()) {
+      groups[{record[1], record[2], record[3]}].push_back(i);
+    }
+  }
+  for (const auto& [key, indices] : groups) {
+    const auto [linear, mip_linear, mode] = key;
+    texture.linear = linear != 0;
+    texture.linear_mips = mip_linear != 0;
+    texture.address_u = kClampAddressModes[mode];
+    texture.address_v = kClampAddressModes[mode];
+    // A point fetch of one level reads one texel. The console holds a position in 64ths of a texel.
+    // Its level is up to 0.09 above the exact one, which changes the blend of two levels.
+    const f32 tolerance = mip_linear ? 3.0f / 32.0f : linear ? 1.0f / 64.0f : 1.0f / 4096.0f;
+    std::vector<WARPDraw> draws;
+    for (const size_t index : indices) {
+      const std::span<const u32> record = records.GetRecord(index);
+      WARPDraw draw;
+      draw.fetch = MakeFetch(kSize, kSize);
+      draw.fetch.dimension = DataDimension::kCube;
+      draw.fetch.mip_max_level = 6;
+      draw.fetch.clamp_x = static_cast<ClampMode>(mode);
+      draw.fetch.clamp_y = static_cast<ClampMode>(mode);
+      for (u32 i = 0; i < 3; ++i) {
+        draw.constants[0][i] = std::bit_cast<f32>(record[4 + i]);
+        draw.constants[1][i] = std::bit_cast<f32>(record[7 + i]);
+        draw.constants[2][i] = std::bit_cast<f32>(record[10 + i]);
+      }
+      draws.push_back(draw);
+    }
+    FetchOptions fetch;
+    fetch.dimension = FetchOpDimension::kCube;
+    fetch.use_register_gradients = true;
+    const auto results =
+        Draw(device,
+             corpus::AssembleExecs({LoadConstant(0, 0), LoadConstant(3, 1), LoadConstant(4, 2),
+                                    SetGradients(ucode::FetchOpcode::kSetTextureGradientsHorz, 3),
+                                    SetGradients(ucode::FetchOpcode::kSetTextureGradientsVert, 4),
+                                    Fetch(fetch), corpus::Export(kColor0, 1)}),
+             draws, 1, 1, &texture);
+    for (size_t i = 0; i < draws.size(); ++i) {
+      const std::span<const u32> record = records.GetRecord(indices[i]);
+      f32 difference = 0.0f;
+      for (u32 j = 0; j < 4; ++j) {
+        difference =
+            std::max(difference, std::abs(results[i][0][j] - std::bit_cast<f32>(record[13 + j])));
+      }
+      CAPTURE(linear, mip_linear, mode, indices[i], difference);
+      CHECK(difference < tolerance);
     }
   }
 }
