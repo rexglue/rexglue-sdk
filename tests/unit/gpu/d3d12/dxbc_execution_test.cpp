@@ -976,7 +976,7 @@ REX_TEST_CASE("DXBC pixel math gives 0 times infinity +0 in both modes", "[gpu]"
   }
 }
 
-REX_TEST_CASE("DXBC fast max and min of a NaN give the second operand", "[gpu]") {
+REX_TEST_CASE("DXBC fast max and min give the operand that is not a NaN", "[gpu]") {
   REQUIRE_WARP(device);
   std::vector<WARPDraw> draws(2);
   draws[0].constants[0].fill(kNaN);
@@ -989,7 +989,7 @@ REX_TEST_CASE("DXBC fast max and min of a NaN give the second operand", "[gpu]")
         corpus::Alu(opcode, 2, false, 0b1111, {0, true}, {1, true}, {0, true});
     const std::vector<u32> bits = RunPixelOp(device, vector, draws, rex::gpu::MathAccuracy::kFast);
     CHECK(bits[0] == std::bit_cast<u32>(1.0f));
-    CHECK(std::isnan(std::bit_cast<f32>(bits[1])));
+    CHECK(bits[1] == std::bit_cast<u32>(1.0f));
   }
 }
 
