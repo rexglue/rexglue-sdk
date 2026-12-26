@@ -23,10 +23,10 @@
 #include "gpu/xenos/vulkan/builtin_geometry_shader.h"
 
 using rex::u32;
+using rex::gpu::GeometryShaderKey;
+using rex::gpu::PipelineGeometryShader;
 using rex::gpu::SPIRVShaderTranslator;
 using rex::gpu::vulkan::BuildGeometryShader;
-using rex::gpu::vulkan::GeometryShaderKey;
-using rex::gpu::vulkan::PipelineGeometryShader;
 
 namespace {
 

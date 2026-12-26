@@ -47,7 +47,6 @@
 #include <rex/string/text.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/vulkan/command_processor.h"
-#include "gpu/xenos/vulkan/geometry_shader_distances.h"
 #include "gpu/xenos/vulkan/guest_dynamic_state.h"
 #include "gpu/xenos/vulkan/pipeline_cache.h"
 #include "gpu/xenos/vulkan/rendering_attachments.h"
@@ -1210,7 +1209,6 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
     } else {
       switch (primitive_processing_result.host_primitive_type) {
         case xenos::PrimitiveType::kPointList:
-          geometry_shader = PipelineGeometryShader::kPointList;
           primitive_topology = PipelinePrimitiveTopology::kPointList;
           break;
         case xenos::PrimitiveType::kLineList:
@@ -1230,16 +1228,15 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
           primitive_topology = PipelinePrimitiveTopology::kTriangleStrip;
           break;
         case xenos::PrimitiveType::kRectangleList:
-          geometry_shader = PipelineGeometryShader::kRectangleList;
           primitive_topology = PipelinePrimitiveTopology::kTriangleList;
           break;
         case xenos::PrimitiveType::kQuadList:
-          geometry_shader = PipelineGeometryShader::kQuadList;
           primitive_topology = PipelinePrimitiveTopology::kLineListWithAdjacency;
           break;
         default:
           return false;
       }
+      geometry_shader = GetGeometryShaderType(primitive_processing_result.host_primitive_type);
     }
   }
   description_out.geometry_shader = geometry_shader;
@@ -1533,18 +1530,12 @@ bool VulkanPipelineCache::GetGeometryShaderKey(
     REX_ASSERT_ALWAYS();
     return false;
   }
-  GeometryShaderKey key;
-  key.type = geometry_shader_type;
-  key.interpolator_count = rex::BitCount(vertex_shader_modification.vertex.interpolator_mask);
-  key.user_clip_plane_count = vertex_shader_modification.vertex.user_clip_plane_count;
-  key.user_clip_plane_cull = vertex_shader_modification.vertex.user_clip_plane_cull;
-  key.has_vertex_kill_and = vertex_shader_modification.vertex.vertex_kill_and;
-  key.has_point_size = vertex_shader_modification.vertex.output_point_parameters;
-  key.has_point_coordinates = pixel_shader_modification.pixel.param_gen_point;
-  key.point_ps_ucp_mode = vertex_shader_modification.vertex.point_ps_ucp_mode;
+  GeometryShaderKey key =
+      GetCommonGeometryShaderKey(geometry_shader_type, provoking_vertex_last,
+                                 vertex_shader_modification.vertex.output_point_parameters != 0,
+                                 vertex_shader_modification, pixel_shader_modification);
   key.cull_distances_as_clip = vertex_shader_modification.vertex.cull_distances_as_clip;
   key.flat_interpolator_copies = vertex_shader_modification.vertex.flat_interpolator_copies;
-  key.provoking_vertex_last = static_cast<u32>(provoking_vertex_last);
   key_out = key;
   return true;
 }
@@ -1559,7 +1550,7 @@ VkShaderModule VulkanPipelineCache::GetGeometryShader(GeometryShaderKey key) {
       key, SPIRVShaderTranslator::Features(command_processor_.GetVulkanDevice()));
   if (const std::string dump_path = command_processor_.GetXenosSettings().dump_shaders.Get();
       !dump_path.empty()) {
-    gpu::vulkan::objects::DumpShader(dump_path, std::format("gs_{:08X}", key.key), shader_code);
+    gpu::vulkan::objects::DumpShader(dump_path, std::format("gs_{:016X}", key.key), shader_code);
   }
 
   // The handle is stored even when creation fails so it is not retried.
@@ -1569,7 +1560,7 @@ VkShaderModule VulkanPipelineCache::GetGeometryShader(GeometryShaderKey key) {
   if (shader_module == VK_NULL_HANDLE) {
     REXGPU_ERROR(
         "VulkanPipelineCache: Failed to create the primitive type geometry "
-        "shader 0x{:08X}",
+        "shader 0x{:016X}",
         key.key);
   }
   geometry_shaders_.emplace(key, shader_module);

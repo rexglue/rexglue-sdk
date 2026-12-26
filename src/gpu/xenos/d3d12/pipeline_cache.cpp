@@ -1433,20 +1433,8 @@ bool PipelineCache::GetCurrentStateDescription(
             std::to_underlying(PipelinePrimitiveTopologyType::kTriangle);
         break;
     }
-    switch (primitive_processing_result.host_primitive_type) {
-      case xenos::PrimitiveType::kPointList:
-        description_out.geometry_shader = PipelineGeometryShader::kPointList;
-        break;
-      case xenos::PrimitiveType::kRectangleList:
-        description_out.geometry_shader = PipelineGeometryShader::kRectangleList;
-        break;
-      case xenos::PrimitiveType::kQuadList:
-        description_out.geometry_shader = PipelineGeometryShader::kQuadList;
-        break;
-      default:
-        description_out.geometry_shader = PipelineGeometryShader::kNone;
-        break;
-    }
+    description_out.geometry_shader =
+        GetGeometryShaderType(primitive_processing_result.host_primitive_type);
   }
   description_out.provoking_vertex_last = static_cast<u32>(draw_state::IsHostProvokingVertexLast(
       regs,
@@ -1674,16 +1662,10 @@ bool PipelineCache::GetGeometryShaderKey(
   }
   REX_ASSERT(vertex_shader_modification.vertex.interpolator_mask ==
              pixel_shader_modification.pixel.interpolator_mask);
-  GeometryShaderKey key;
-  key.type = geometry_shader_type;
-  key.provoking_vertex_last = static_cast<u32>(provoking_vertex_last);
-  key.interpolator_count = rex::BitCount(vertex_shader_modification.vertex.interpolator_mask);
-  key.user_clip_plane_count = vertex_shader_modification.vertex.user_clip_plane_count;
-  key.user_clip_plane_cull = vertex_shader_modification.vertex.user_clip_plane_cull;
-  key.has_vertex_kill_and = vertex_shader_modification.vertex.vertex_kill_and;
-  key.has_point_size = vertex_shader_modification.vertex.output_point_size;
-  key.has_point_coordinates = pixel_shader_modification.pixel.param_gen_point;
-  key.point_ps_ucp_mode = vertex_shader_modification.vertex.point_ps_ucp_mode;
+  GeometryShaderKey key =
+      GetCommonGeometryShaderKey(geometry_shader_type, provoking_vertex_last,
+                                 vertex_shader_modification.vertex.output_point_size != 0,
+                                 vertex_shader_modification, pixel_shader_modification);
   // The inputs of the pixel shader are packed.
   const u32 interpolators_flat = pixel_shader_modification.GetFlatInterpolators();
   u32 interpolators_remaining = pixel_shader_modification.pixel.interpolator_mask;

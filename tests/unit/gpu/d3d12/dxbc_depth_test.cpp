@@ -41,9 +41,9 @@ namespace {
 using rex::f32;
 using rex::u32;
 using rex::u8;
+using rex::gpu::GeometryShaderKey;
+using rex::gpu::PipelineGeometryShader;
 using rex::gpu::d3d12::BuildGeometryShader;
-using rex::gpu::d3d12::GeometryShaderKey;
-using rex::gpu::d3d12::PipelineGeometryShader;
 using rex::test::WARPDepthDraw;
 using rex::test::WARPDevice;
 using rex::xenos::PrimitiveType;

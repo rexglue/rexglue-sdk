@@ -15,50 +15,12 @@
 
 #include <vector>
 
-#include <rex/assert.h>
-#include <rex/hash.h>
 #include <rex/types.h>
+#include "gpu/xenos/pipeline/geometry_shader.h"
+#include "gpu/xenos/pipeline/shader/spirv_builder.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 
 namespace rex::gpu::vulkan {
-
-// NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
-enum class PipelineGeometryShader : u32 {
-  kNone,
-  kPointList,
-  kRectangleList,
-  kQuadList,
-};
-
-union GeometryShaderKey {
-  u32 key;
-  struct {
-    PipelineGeometryShader type : 2;
-    u32 interpolator_count : 5;
-    u32 user_clip_plane_count : 3;
-    u32 user_clip_plane_cull : 1;
-    u32 has_vertex_kill_and : 1;
-    u32 has_point_size : 1;
-    u32 has_point_coordinates : 1;
-    /** PA_CL_CLIP_CNTL::ps_ucp_mode for point primitives. */
-    u32 point_ps_ucp_mode : 2;
-    /** The culling distances are input after the clip distances in gl_ClipDistance. */
-    u32 cull_distances_as_clip : 1;
-    /**
-     * Every vertex gets the Flat copies of the interpolators, which follow the other inputs, from
-     * the first input vertex, or from the last with provoking_vertex_last.
-     */
-    u32 flat_interpolator_copies : 1;
-    /** PA_SU_SC_MODE_CNTL::provoking_vtx_last, which quads are split by too. */
-    u32 provoking_vertex_last : 1;
-  };
-
-  GeometryShaderKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
-
-  using Hasher = rex::KeyHasher<GeometryShaderKey>;
-  bool operator==(const GeometryShaderKey& other_key) const { return key == other_key.key; }
-  bool operator!=(const GeometryShaderKey& other_key) const { return !(*this == other_key); }
-};
 
 /**
  * Builds the SPIR-V of a built-in primitive expansion geometry shader. Uses the SPIR-V version and
@@ -66,5 +28,40 @@ union GeometryShaderKey {
  */
 std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
                                               const SPIRVShaderTranslator::Features& features);
+
+/**
+ * Builds the bool condition for culling a primitive by its input cull distances
+ * [distance_first, distance_end) over vertex_count vertices: any one distance negative at every
+ * vertex. is_negative(distance, vertex) returns the bool id of that distance being negative.
+ * Returns spv::NoResult for an empty range.
+ */
+template <typename IsNegative>
+spv::Id BuildPrimitiveCullCondition(SPIRVBuilder& builder, u32 distance_first, u32 distance_end,
+                                    u32 vertex_count, IsNegative&& is_negative) {
+  spv::Id type_bool = builder.makeBoolType();
+  spv::Id cull_condition = spv::NoResult;
+  for (u32 i = distance_first; i < distance_end; ++i) {
+    spv::Id distance_cull_condition = spv::NoResult;
+    for (u32 j = 0; j < vertex_count; ++j) {
+      spv::Id cull_distance_is_negative = is_negative(i, j);
+      if (distance_cull_condition != spv::NoResult) {
+        distance_cull_condition = builder.createBinOp(
+            spv::Op::OpLogicalAnd, type_bool, distance_cull_condition, cull_distance_is_negative);
+      } else {
+        distance_cull_condition = cull_distance_is_negative;
+      }
+    }
+    if (distance_cull_condition == spv::NoResult) {
+      continue;
+    }
+    if (cull_condition != spv::NoResult) {
+      cull_condition = builder.createBinOp(spv::Op::OpLogicalOr, type_bool, cull_condition,
+                                           distance_cull_condition);
+    } else {
+      cull_condition = distance_cull_condition;
+    }
+  }
+  return cull_condition;
+}
 
 }  // namespace rex::gpu::vulkan
