@@ -1492,6 +1492,7 @@ void VulkanCommandProcessor::ShutdownContext() {
     }
   }
   memexport_readback_buffers_.clear();
+  RetireReadbackSlot(memexport_full_readback_, 0);
 
   resolve_downscale_buffer_size_ = 0;
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyBuffer, device,
@@ -3654,18 +3655,33 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size) 
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
 
-  VkBuffer readback_buffer = VK_NULL_HANDLE;
-  VkDeviceMemory readback_memory = VK_NULL_HANDLE;
-  u32 readback_memory_type = UINT32_MAX;
-  VkDeviceSize readback_memory_size = 0;
-  if (!gpu::vulkan::objects::CreateDedicatedAllocationBuffer(
-          vulkan_device, total_size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-          gpu::vulkan::objects::MemoryPurpose::kReadback, readback_buffer, readback_memory,
-          &readback_memory_type, &readback_memory_size)) {
-    REXGPU_FAIL(true, "Failed to create a Vulkan memexport readback buffer");
+  ReadbackBuffer& readback = memexport_full_readback_;
+  const u32 readback_size = AlignReadbackBufferSize(total_size);
+  if (readback_size > readback.sizes[0]) {
+    VkBuffer new_buffer = VK_NULL_HANDLE;
+    VkDeviceMemory new_memory = VK_NULL_HANDLE;
+    if (!gpu::vulkan::objects::CreateDedicatedAllocationBuffer(
+            vulkan_device, readback_size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            gpu::vulkan::objects::MemoryPurpose::kReadback, new_buffer, new_memory)) {
+      REXGPU_FAIL(true, "Failed to create a Vulkan memexport readback buffer");
+    }
+    void* new_mapping = nullptr;
+    if (dfn.vkMapMemory(device, new_memory, 0, VK_WHOLE_SIZE, 0, &new_mapping) != VK_SUCCESS) {
+      REXGPU_ERROR("Failed to map a Vulkan memexport readback buffer");
+      dfn.vkDestroyBuffer(device, new_buffer, nullptr);
+      dfn.vkFreeMemory(device, new_memory, nullptr);
+      return true;
+    }
+    RetireReadbackSlot(readback, 0);
+    readback.buffers[0] = new_buffer;
+    readback.memories[0] = new_memory;
+    readback.mapped_data[0] = new_mapping;
+    readback.sizes[0] = readback_size;
   }
+  const VkBuffer readback_buffer = readback.buffers[0];
 
   shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
+  OrderReadbackSlotWrite(readback, 0);
   SubmitBarriers(true);
 
   u32 readback_offset = 0;
@@ -3682,36 +3698,21 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size) 
                           VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                           VK_ACCESS_HOST_READ_BIT);
 
+  readback.submission_written[0] = GetCurrentSubmission();
+
   if (!AwaitAllQueueOperationsCompletion()) {
     REXGPU_ERROR("Failed to await completion of Vulkan memexport readback");
-    dfn.vkDestroyBuffer(device, readback_buffer, nullptr);
-    dfn.vkFreeMemory(device, readback_memory, nullptr);
     return true;
   }
 
-  void* readback_mapping = nullptr;
-  if (dfn.vkMapMemory(device, readback_memory, 0, VK_WHOLE_SIZE, 0, &readback_mapping) !=
-      VK_SUCCESS) {
-    REXGPU_ERROR("Failed to map a Vulkan memexport readback buffer");
-    dfn.vkDestroyBuffer(device, readback_buffer, nullptr);
-    dfn.vkFreeMemory(device, readback_memory, nullptr);
-    return true;
-  }
+  VkMappedMemoryRange readback_memory_range = {};
+  readback_memory_range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+  readback_memory_range.memory = readback.memories[0];
+  readback_memory_range.offset = 0;
+  readback_memory_range.size = VK_WHOLE_SIZE;
+  dfn.vkInvalidateMappedMemoryRanges(device, 1, &readback_memory_range);
 
-  if (!(vulkan_device->GetMemoryTypes().host_coherent &
-        (static_cast<u32>(1) << readback_memory_type))) {
-    VkMappedMemoryRange readback_memory_range = {};
-    readback_memory_range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
-    readback_memory_range.memory = readback_memory;
-    readback_memory_range.offset = 0;
-    readback_memory_range.size =
-        std::min(rex::RoundUpNonZero(static_cast<VkDeviceSize>(total_size),
-                                     vulkan_device->GetProperties().nonCoherentAtomSize),
-                 readback_memory_size);
-    dfn.vkInvalidateMappedMemoryRanges(device, 1, &readback_memory_range);
-  }
-
-  const u8* readback_bytes = reinterpret_cast<const u8*>(readback_mapping);
+  const u8* readback_bytes = reinterpret_cast<const u8*>(readback.mapped_data[0]);
   for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
     if (u8* memexport_destination = GetPhysicalForWriteback(
             physical_memory_, primitive_processor_.get(), memexport_range.base_address_dwords << 2,
@@ -3720,9 +3721,6 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size) 
     }
     readback_bytes += memexport_range.size_bytes;
   }
-  dfn.vkUnmapMemory(device, readback_memory);
-  dfn.vkDestroyBuffer(device, readback_buffer, nullptr);
-  dfn.vkFreeMemory(device, readback_memory, nullptr);
   return true;
 }
 

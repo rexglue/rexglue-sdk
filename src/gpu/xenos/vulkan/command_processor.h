@@ -764,6 +764,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   } active_occlusion_query_;
   std::unordered_map<u64, ReadbackBuffer> readback_buffers_;
   std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
+  // The full readback path uses the first slot only.
+  ReadbackBuffer memexport_full_readback_;
 
 #ifdef REXGLUE_ENABLE_PROFILING
   std::unique_ptr<gpu::vulkan::VulkanProfileZones> gpu_profile_zones_ =
