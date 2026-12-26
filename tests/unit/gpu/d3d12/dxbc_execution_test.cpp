@@ -34,6 +34,7 @@
 #include <rex/xenos/state.h>
 #include <rex/xenos/ucode.h>
 
+#include "gpu/color_conversion_cases.h"
 #include "gpu/console_records.h"
 #include "gpu/cpu_code_emitter.h"
 #include "gpu/d3d12_warp_draw.h"
@@ -51,6 +52,7 @@
 #include "gpu/xenos/xenos_settings.h"
 #include "test_memory.h"
 #include "gpu/ucode_corpus.h"
+#include "thirdparty/dxbc/DXBCChecksum.h"
 
 namespace {
 
@@ -2543,6 +2545,162 @@ void CheckExports(WARPDevice& device, const std::vector<u32>& words,
       CAPTURE(j);
       CHECK(memory[i * kExportDwords + j] == cases[i].expected[j]);
     }
+  }
+}
+
+/**
+ * A compute shader that replaces each dword of its raw buffer. emit converts r0.x in place and may
+ * use r1.x and r2.x.
+ */
+template <typename Emit>
+std::vector<rex::u8> BuildConversionShader(const Emit& emit) {
+  namespace dxbc = rex::gpu::dxbc;
+  using FourCC = dxbc::BlobHeader::FourCC;
+  constexpr u32 kBlobs = 3;
+  constexpr u32 kHeaderDwords = sizeof(dxbc::ContainerHeader) / sizeof(u32);
+  std::vector<u32> words(kHeaderDwords + kBlobs);
+  u32 blob = 0;
+  size_t blob_start = 0;
+  const auto begin_blob = [&](FourCC fourcc) {
+    blob_start = words.size();
+    words[kHeaderDwords + blob++] = static_cast<u32>(blob_start * sizeof(u32));
+    words.push_back(static_cast<u32>(fourcc));
+    words.push_back(0);
+  };
+  const auto end_blob = [&] {
+    words[blob_start + 1] =
+        static_cast<u32>((words.size() - blob_start - dxbc::kBlobHeaderSizeDwords) * sizeof(u32));
+  };
+  // Empty signatures: no parameters, which would start after the two dwords.
+  for (const FourCC fourcc : {FourCC::kInputSignature, FourCC::kOutputSignature}) {
+    begin_blob(fourcc);
+    words.push_back(0);
+    words.push_back(2 * sizeof(u32));
+    end_blob();
+  }
+  begin_blob(FourCC::kShaderEx);
+  const size_t version = words.size();
+  words.push_back(dxbc::VersionToken(dxbc::ProgramType::kComputeShader, 5, 1));
+  words.push_back(0);
+  dxbc::Statistics stat{};
+  dxbc::Assembler a(words, stat);
+  a.OpDclGlobalFlags(dxbc::kGlobalFlagAllResourcesBound);
+  a.OpDclUnorderedAccessViewRaw(0, dxbc::Src::U(dxbc::Src::kDcl, 0, 0, 0));
+  a.OpDclInput(dxbc::Dest::VThreadID(0b0001));
+  a.OpDclTemps(4);
+  a.OpDclThreadGroup(1, 1, 1);
+  a.OpIShL(dxbc::Dest::R(3, 0b0001), dxbc::Src::VThreadID(dxbc::Src::kXXXX), dxbc::Src::LU(2));
+  a.OpLdRaw(dxbc::Dest::R(0, 0b0001), dxbc::Src::R(3, dxbc::Src::kXXXX),
+            dxbc::Src::U(0, 0, dxbc::Src::kXXXX));
+  emit(a);
+  a.OpStoreRaw(dxbc::Dest::U(0, 0, 0b0001), dxbc::Src::R(3, dxbc::Src::kXXXX),
+               dxbc::Src::R(0, dxbc::Src::kXXXX));
+  a.OpRet();
+  words[version + 1] = static_cast<u32>(words.size() - version);
+  end_blob();
+
+  auto& header = *reinterpret_cast<dxbc::ContainerHeader*>(words.data());
+  header.InitializeIdentification();
+  header.size_bytes = static_cast<u32>(words.size() * sizeof(u32));
+  header.blob_count = kBlobs;
+  CalculateDXBCChecksum(reinterpret_cast<unsigned char*>(words.data()),
+                        static_cast<unsigned int>(header.size_bytes), header.hash);
+  std::vector<rex::u8> bytes(words.size() * sizeof(u32));
+  std::memcpy(bytes.data(), words.data(), bytes.size());
+  return bytes;
+}
+
+/** Converts the inputs of the cases on the device and compares. */
+template <typename Emit>
+void CheckDXBCConversion(WARPDevice& device, const rex::test::ConversionCases& cases,
+                         const Emit& emit) {
+  rex::test::WARPDispatch dispatch;
+  dispatch.groups = {static_cast<u32>(cases.inputs.size()), 1, 1};
+  dispatch.buffer = cases.inputs;
+  device.Dispatch(BuildConversionShader(emit), dispatch);
+  rex::test::CheckConversion(cases, dispatch.buffer);
+}
+
+REX_TEST_CASE("DXBC converts float32 between 7e3 ties to the nearest code", "[gpu]") {
+  REQUIRE_WARP(device);
+  CheckDXBCConversion(device, rex::test::Float32To7e3Cases(), [](auto& a) {
+    rex::gpu::DXBCShaderTranslator::UnclampedFloat32To7e3(a, 0, 0, 0, 0, 1, 0);
+  });
+}
+
+REX_TEST_CASE("DXBC converts 7e3 to float32 like the CPU", "[gpu]") {
+  REQUIRE_WARP(device);
+  for (const u32 shift : {0u, 10u, 20u}) {
+    INFO("shift " << shift);
+    CheckDXBCConversion(device, rex::test::Float7e3To32Cases(shift), [shift](auto& a) {
+      rex::gpu::DXBCShaderTranslator::Float7e3To32(a, rex::gpu::dxbc::Dest::R(0, 0b0001), 0, 0,
+                                                   shift, 1, 0, 2, 0);
+    });
+  }
+}
+
+REX_TEST_CASE("DXBC converts depth to 20e4 like the CPU", "[gpu]") {
+  REQUIRE_WARP(device);
+  for (const bool round_half_up : {false, true}) {
+    for (const bool remap : {false, true}) {
+      INFO("round " << round_half_up << " remap " << remap);
+      CheckDXBCConversion(device, rex::test::Float32To20e4Cases(round_half_up, remap),
+                          [=](auto& a) {
+                            rex::gpu::DXBCShaderTranslator::PreClampedDepthTo20e4(
+                                a, 0, 0, 0, 0, 1, 0, round_half_up, remap);
+                          });
+    }
+  }
+}
+
+REX_TEST_CASE("DXBC converts 20e4 to depth like the CPU", "[gpu]") {
+  REQUIRE_WARP(device);
+  for (const u32 shift : {0u, 8u}) {
+    for (const bool remap : {false, true}) {
+      INFO("shift " << shift << " remap " << remap);
+      CheckDXBCConversion(device, rex::test::Float20e4To32Cases(shift, remap), [=](auto& a) {
+        rex::gpu::DXBCShaderTranslator::Depth20e4To32(a, rex::gpu::dxbc::Dest::R(0, 0b0001), 0, 0,
+                                                      shift, 1, 0, 2, 0, remap);
+      });
+    }
+  }
+}
+
+REX_TEST_CASE("DXBC keeps the 20e4 codes above 1 through the float32 with the remap", "[gpu]") {
+  REQUIRE_WARP(device);
+  for (const bool round_half_up : {false, true}) {
+    INFO("round " << round_half_up);
+    CheckDXBCConversion(device, rex::test::Float20e4AboveOneCases(), [=](auto& a) {
+      rex::gpu::DXBCShaderTranslator::Depth20e4To32(a, rex::gpu::dxbc::Dest::R(0, 0b0001), 0, 0, 0,
+                                                    1, 0, 2, 0, true);
+      rex::gpu::DXBCShaderTranslator::PreClampedDepthTo20e4(a, 0, 0, 0, 0, 1, 0, round_half_up,
+                                                            true);
+    });
+  }
+}
+
+REX_TEST_CASE("DXBC converts PWL gamma in both directions like the CPU", "[gpu]") {
+  REQUIRE_WARP(device);
+  namespace dxbc = rex::gpu::dxbc;
+  {
+    INFO("encode");
+    CheckDXBCConversion(device, rex::test::LinearToPWLGammaCases(), [](auto& a) {
+      // The callers saturate the value.
+      a.OpMov(dxbc::Dest::R(0, 0b0001), dxbc::Src::R(0, dxbc::Src::kXXXX), true);
+      rex::gpu::DXBCShaderTranslator::PreSaturatedLinearToPWLGamma(a, 0, 0, 0, 0, 1, 0, 2, 0);
+    });
+  }
+  {
+    INFO("decode");
+    CheckDXBCConversion(device, rex::test::PWLGammaToLinearCases(), [](auto& a) {
+      rex::gpu::DXBCShaderTranslator::PWLGammaToLinear(a, 0, 0, 0, 0, false, 1, 0, 2, 0);
+    });
+  }
+  {
+    INFO("byte");
+    CheckDXBCConversion(device, rex::test::PWLGammaByteCases(), [](auto& a) {
+      rex::gpu::DXBCShaderTranslator::PWLGammaByteToRoundTripLinear(a, 0, 0, 0, 0, 1, 0, 2, 0);
+    });
   }
 }
 

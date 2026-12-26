@@ -87,6 +87,7 @@ namespace rex::test {
   X(vkCmdBindVertexBuffers)                 \
   X(vkCmdCopyBufferToImage)                 \
   X(vkCmdCopyImageToBuffer)                 \
+  X(vkCmdDispatch)                          \
   X(vkCmdDraw)                              \
   X(vkCmdEndRendering)                      \
   X(vkCmdEndTransformFeedbackEXT)           \
@@ -95,6 +96,7 @@ namespace rex::test {
   X(vkCmdSetScissor)                        \
   X(vkCreateBuffer)                         \
   X(vkCreateCommandPool)                    \
+  X(vkCreateComputePipelines)               \
   X(vkCreateDescriptorPool)                 \
   X(vkCreateDescriptorSetLayout)            \
   X(vkCreateFence)                          \

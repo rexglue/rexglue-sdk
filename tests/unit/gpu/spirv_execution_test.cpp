@@ -24,6 +24,7 @@
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/ucode.h>
 
+#include "gpu/color_conversion_cases.h"
 #include "gpu/interpreter_cases.h"
 #include "gpu/shader_translate_fixture.h"
 #include "gpu/texture_rule_cases.h"
@@ -144,7 +145,125 @@ class SPIRVDevice : public VulkanTestDevice {
     return pixels;
   }
 
+  /**
+   * Runs a compute shader that converts each input on its own.
+   *
+   * @param emit Returns the uint result for the uint input, with the GLSL.std.450 import.
+   */
+  template <typename Emit>
+  std::vector<rex::u32> Convert(std::span<const rex::u32> inputs, const Emit& emit) {
+    Bound bound;
+    const std::vector<rex::u32> code = BuildConversionShader(emit);
+    const size_t size = inputs.size_bytes();
+    const Buffer buffer = CreateBuffer(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, bound);
+    std::memcpy(buffer.mapped, inputs.data(), size);
+
+    const VkDescriptorSetLayout set_layout = CreateSetLayout(
+        {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}}, bound);
+    VkPipelineLayoutCreateInfo layout_info = {};
+    layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    layout_info.setLayoutCount = 1;
+    layout_info.pSetLayouts = &set_layout;
+    Check(vk_.vkCreatePipelineLayout(device_, &layout_info, nullptr, &bound.pipeline_layout),
+          "vkCreatePipelineLayout");
+    bound.cleanup.Add([this, layout = bound.pipeline_layout] {
+      vk_.vkDestroyPipelineLayout(device_, layout, nullptr);
+    });
+    const VkPipelineShaderStageCreateInfo stage = {
+        VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+        nullptr,
+        0,
+        VK_SHADER_STAGE_COMPUTE_BIT,
+        CreateShader(code, bound),
+        "main",
+        nullptr};
+    const VkComputePipelineCreateInfo info = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+                                              nullptr,
+                                              0,
+                                              stage,
+                                              bound.pipeline_layout,
+                                              VK_NULL_HANDLE,
+                                              0};
+    Check(vk_.vkCreateComputePipelines(device_, VK_NULL_HANDLE, 1, &info, nullptr, &bound.pipeline),
+          "vkCreateComputePipelines");
+    bound.cleanup.Add(
+        [this, pipeline = bound.pipeline] { vk_.vkDestroyPipeline(device_, pipeline, nullptr); });
+
+    const VkDescriptorPoolSize pool_size = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1};
+    VkDescriptorPoolCreateInfo pool_info = {};
+    pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    pool_info.maxSets = 1;
+    pool_info.poolSizeCount = 1;
+    pool_info.pPoolSizes = &pool_size;
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    Check(vk_.vkCreateDescriptorPool(device_, &pool_info, nullptr, &pool),
+          "vkCreateDescriptorPool");
+    bound.cleanup.Add([this, pool] { vk_.vkDestroyDescriptorPool(device_, pool, nullptr); });
+    VkDescriptorSetAllocateInfo set_info = {};
+    set_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    set_info.descriptorPool = pool;
+    set_info.descriptorSetCount = 1;
+    set_info.pSetLayouts = &set_layout;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    Check(vk_.vkAllocateDescriptorSets(device_, &set_info, &set), "vkAllocateDescriptorSets");
+    WriteBufferDescriptor(set, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, buffer, 0, size);
+
+    BeginCommands(bound);
+    vk_.vkCmdBindPipeline(bound.list, VK_PIPELINE_BIND_POINT_COMPUTE, bound.pipeline);
+    vk_.vkCmdBindDescriptorSets(bound.list, VK_PIPELINE_BIND_POINT_COMPUTE, bound.pipeline_layout,
+                                0, 1, &set, 0, nullptr);
+    vk_.vkCmdDispatch(bound.list, static_cast<rex::u32>(inputs.size()), 1, 1);
+    Execute(bound);
+
+    std::vector<rex::u32> results(inputs.size());
+    std::memcpy(results.data(), buffer.mapped, size);
+    return results;
+  }
+
  private:
+  template <typename Emit>
+  static std::vector<rex::u32> BuildConversionShader(const Emit& emit) {
+    rex::gpu::SPIRVBuilder builder(
+        spv::Spv_1_0, (rex::gpu::SPIRVShaderTranslator::kSPIRVMagicToolID << 16) | 1, nullptr);
+    const spv::Id ext_inst = builder.import("GLSL.std.450");
+    builder.addCapability(spv::Capability::Shader);
+    builder.setMemoryModel(spv::AddressingModel::Logical, spv::MemoryModel::GLSL450);
+    const spv::Id type_int = builder.makeIntType(32);
+    const spv::Id type_uint = builder.makeUintType(32);
+    const spv::Id type_uint3 = builder.makeVectorType(type_uint, 3);
+    std::vector<spv::Id> ids = {builder.makeRuntimeArray(type_uint)};
+    builder.addDecoration(ids.back(), spv::Decoration::ArrayStride,
+                          static_cast<int>(sizeof(rex::u32)));
+    const spv::Id type_buffer = builder.makeStructType(ids, {}, "Values");
+    builder.addMemberDecoration(type_buffer, 0, spv::Decoration::Offset, 0);
+    builder.addDecoration(type_buffer, spv::Decoration::BufferBlock);
+    const spv::Id buffer =
+        builder.createVariable(spv::NoPrecision, spv::StorageClass::Uniform, type_buffer, "values");
+    builder.addDecoration(buffer, spv::Decoration::DescriptorSet, 0);
+    builder.addDecoration(buffer, spv::Decoration::Binding, 0);
+    const spv::Id invocation = builder.createVariable(spv::NoPrecision, spv::StorageClass::Input,
+                                                      type_uint3, "gl_GlobalInvocationID");
+    builder.addDecoration(invocation, spv::Decoration::BuiltIn,
+                          static_cast<int>(spv::BuiltIn::GlobalInvocationId));
+    spv::Block* entry;
+    spv::Function* main = builder.makeFunctionEntry(spv::NoPrecision, builder.makeVoidType(),
+                                                    "main", spv::LinkageType::Max, {}, {}, &entry);
+    ids = {
+        builder.makeIntConstant(0),
+        builder.createUnaryOp(spv::Op::OpBitcast, type_int,
+                              builder.createCompositeExtract(
+                                  builder.createLoad(invocation, spv::NoPrecision), type_uint, 0))};
+    const spv::Id element = builder.CreateAccessChain(spv::StorageClass::Uniform, buffer, ids);
+    builder.createStore(emit(builder, builder.createLoad(element, spv::NoPrecision), ext_inst),
+                        element);
+    builder.leaveFunction();
+    builder.addExecutionMode(main, spv::ExecutionMode::LocalSize, 1, 1, 1);
+    builder.addEntryPoint(spv::ExecutionModel::GLCompute, main, "main")->addIdOperand(invocation);
+    std::vector<unsigned int> words;
+    builder.dump(words);
+    return std::vector<rex::u32>(words.begin(), words.end());
+  }
+
   struct Sets {
     VkDescriptorSet shared_memory = VK_NULL_HANDLE;
     VkDescriptorSet constants = VK_NULL_HANDLE;
@@ -516,6 +635,85 @@ class SPIRVDevice : public VulkanTestDevice {
     }
   }
 };
+
+REX_TEST_CASE("SPIR-V converts float32 between 7e3 ties to the nearest code", "[gpu]") {
+  SPIRVDevice device;
+  const ConversionCases cases = Float32To7e3Cases();
+  CheckConversion(
+      cases, device.Convert(cases.inputs, [](auto& builder, spv::Id value, spv::Id ext_inst) {
+        return rex::gpu::SPIRVShaderTranslator::UnclampedFloat32To7e3(builder, value, ext_inst);
+      }));
+}
+
+REX_TEST_CASE("SPIR-V converts 7e3 to float32 like the CPU", "[gpu]") {
+  SPIRVDevice device;
+  for (const rex::u32 shift : {0u, 10u, 20u}) {
+    INFO("shift " << shift);
+    const ConversionCases cases = Float7e3To32Cases(shift);
+    CheckConversion(cases, device.Convert(cases.inputs, [shift](auto& builder, spv::Id value,
+                                                                spv::Id ext_inst) {
+      return rex::gpu::SPIRVShaderTranslator::Float7e3To32(builder, value, shift, true, ext_inst);
+    }));
+  }
+}
+
+REX_TEST_CASE("SPIR-V converts depth to 20e4 like the CPU", "[gpu]") {
+  SPIRVDevice device;
+  for (const bool round_half_up : {false, true}) {
+    for (const bool remap : {false, true}) {
+      INFO("round " << round_half_up << " remap " << remap);
+      const ConversionCases cases = Float32To20e4Cases(round_half_up, remap);
+      CheckConversion(
+          cases, device.Convert(cases.inputs, [=](auto& builder, spv::Id value, spv::Id ext_inst) {
+            return rex::gpu::SPIRVShaderTranslator::PreClampedDepthTo20e4(
+                builder, value, round_half_up, remap, ext_inst);
+          }));
+    }
+  }
+}
+
+REX_TEST_CASE("SPIR-V converts 20e4 to depth like the CPU", "[gpu]") {
+  SPIRVDevice device;
+  for (const rex::u32 shift : {0u, 8u}) {
+    for (const bool remap : {false, true}) {
+      INFO("shift " << shift << " remap " << remap);
+      const ConversionCases cases = Float20e4To32Cases(shift, remap);
+      CheckConversion(
+          cases, device.Convert(cases.inputs, [=](auto& builder, spv::Id value, spv::Id ext_inst) {
+            return rex::gpu::SPIRVShaderTranslator::Depth20e4To32(builder, value, shift, remap,
+                                                                  true, ext_inst);
+          }));
+    }
+  }
+}
+
+REX_TEST_CASE("SPIR-V keeps the 20e4 codes above 1 through the float32 with the remap", "[gpu]") {
+  SPIRVDevice device;
+  const ConversionCases cases = Float20e4AboveOneCases();
+  for (const bool round_half_up : {false, true}) {
+    INFO("round " << round_half_up);
+    CheckConversion(
+        cases, device.Convert(cases.inputs, [=](auto& builder, spv::Id value, spv::Id ext_inst) {
+          const spv::Id depth = rex::gpu::SPIRVShaderTranslator::Depth20e4To32(
+              builder, value, 0, true, true, ext_inst);
+          return rex::gpu::SPIRVShaderTranslator::PreClampedDepthTo20e4(
+              builder, depth, round_half_up, true, ext_inst);
+        }));
+  }
+}
+
+REX_TEST_CASE("SPIR-V encodes linear values as PWL gamma like the CPU", "[gpu]") {
+  SPIRVDevice device;
+  const ConversionCases cases = LinearToPWLGammaCases();
+  CheckConversion(cases,
+                  device.Convert(cases.inputs, [](auto& builder, spv::Id value, spv::Id ext_inst) {
+                    const spv::Id linear =
+                        builder.createUnaryOp(spv::Op::OpBitcast, builder.makeFloatType(32), value);
+                    return builder.createUnaryOp(spv::Op::OpBitcast, builder.makeUintType(32),
+                                                 rex::gpu::SPIRVShaderTranslator::LinearToPWLGamma(
+                                                     builder, linear, false, ext_inst, true));
+                  }));
+}
 
 }  // namespace
 }  // namespace rex::test
