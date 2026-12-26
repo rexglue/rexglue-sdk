@@ -45,10 +45,6 @@ class VulkanSettings : public SettingOwner {
               "Force rectangle list expansion in the vertex shader, even when geometry shaders "
               "are available",
               kInitOnly);
-  REX_SETTING(bool, force_convert_quad_lists_to_triangle_lists, false,
-              "Force quad list conversion to triangle lists in primitive processing, even when "
-              "geometry shaders are available",
-              kInitOnly);
   REX_SETTING(std::string, render_target_path, "",
               "Render target implementation path. When empty, the driver uses host framebuffers",
               Allowed("", "fbo", "fsi"), kInitOnly);
