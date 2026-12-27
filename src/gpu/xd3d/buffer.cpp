@@ -50,6 +50,13 @@ struct BufferManagerData {
     std::optional<kernel::xd3d::BufferHeader> title_header;  // null for a buffer of the renderer
     BufferRange range;
   };
+  struct DynamicBuffer {
+    u32 size = 0;
+    u32 next = 0;
+    std::array<NRIPtr<nri::Buffer>, 2> spares;
+    std::array<u32, 2> slots{};
+    std::array<u64, 2> last_use{};  // BufferResource::last_use of the spares
+  };
   struct UploadedRange {
     u32 size = 0;
     u32 element = 4;
@@ -57,6 +64,7 @@ struct BufferManagerData {
     bool changed = false;  // the title wrote the memory after the upload
     // Holds the data after a change that the block could not take during a use by the GPU.
     std::unique_ptr<BufferResource> separate;
+    DynamicBuffer separate_spares;
   };
   struct MemoryBlock {
     u32 size = 0;
@@ -64,13 +72,6 @@ struct BufferManagerData {
     NRIPtr<nri::Buffer> buffer;
     u32 vertex_buffer_slot = 0;
     std::map<u32, UploadedRange> ranges;
-  };
-  struct DynamicBuffer {
-    u32 size = 0;
-    u32 next = 0;
-    std::array<NRIPtr<nri::Buffer>, 2> spares;
-    std::array<u32, 2> slots{};
-    std::array<u64, 2> last_use{};  // BufferResource::last_use of the spares
   };
   std::map<u32, MemoryBlock> blocks;
   std::unordered_map<u32, std::unique_ptr<BufferResource>> title_buffers;
@@ -173,8 +174,8 @@ nri::BufferUsageBits UsageOf(bool index) {
 }
 
 // False when nothing was uploaded.
-bool UploadBuffer(HostDevice& host, FrameRing& frames, BufferManagerData& manager_data,
-                  const kernel::GuestMemory& memory, BufferResource& buffer) {
+bool UploadBuffer(HostDevice& host, FrameRing& frames, const kernel::GuestMemory& memory,
+                  BufferResource& buffer, BufferManagerData::DynamicBuffer& dynamic_buffer) {
   const auto data = memory.GetReadOnlySpan(buffer.data_address, buffer.size);
   if (!data) {
     REXGPU_WARN_FIRST(8, "The data of a buffer at {:08X} is not readable", buffer.data_address);
@@ -186,8 +187,6 @@ bool UploadBuffer(HostDevice& host, FrameRing& frames, BufferManagerData& manage
                                          StaticLocation(host), "buffer", buffer.vertex_buffer_slot);
   } else if (!frames.IsComplete(buffer.last_use) && !buffer.rewritten) {
     buffer.rewritten = true;
-    BufferManagerData::DynamicBuffer& dynamic_buffer =
-        manager_data.dynamic_buffers[buffer.title_address];
     dynamic_buffer.size = buffer.size;
     for (size_t i = 0; i < dynamic_buffer.spares.size(); ++i) {
       dynamic_buffer.spares[i] = CreateGeometryBuffer(
@@ -202,11 +201,10 @@ bool UploadBuffer(HostDevice& host, FrameRing& frames, BufferManagerData& manage
     buffer.buffer = std::move(first);
     buffer.vertex_buffer_slot = slot;
     buffer.last_use = 0;
-  } else if (const auto found = manager_data.dynamic_buffers.find(buffer.title_address);
-             !frames.IsComplete(buffer.last_use) && found != manager_data.dynamic_buffers.end()) {
-    BufferManagerData::DynamicBuffer& dynamic_buffer = found->second;
+  } else if (!frames.IsComplete(buffer.last_use)) {
     const u32 next = dynamic_buffer.next;
-    if (!frames.IsComplete(dynamic_buffer.last_use[next])) {
+    if (dynamic_buffer.spares[next] == nullptr ||
+        !frames.IsComplete(dynamic_buffer.last_use[next])) {
       DestroyBufferDeferred(frames, dynamic_buffer.spares[next], dynamic_buffer.slots[next]);
       dynamic_buffer.spares[next] = CreateGeometryBuffer(
           host, buffer.size, UsageOf(buffer.is_index_buffer), nri::MemoryLocation::HOST_UPLOAD,
@@ -228,14 +226,19 @@ bool UploadBuffer(HostDevice& host, FrameRing& frames, BufferManagerData& manage
   return true;
 }
 
+void DestroySpares(FrameRing& frames, BufferManagerData::DynamicBuffer& dynamic_buffer) {
+  for (size_t i = 0; i < dynamic_buffer.spares.size(); ++i) {
+    DestroyBufferDeferred(frames, dynamic_buffer.spares[i], dynamic_buffer.slots[i]);
+  }
+  dynamic_buffer = {};
+}
+
 void RemoveDynamicBuffer(FrameRing& frames, BufferManagerData& manager_data, u32 header) {
   const auto found = manager_data.dynamic_buffers.find(header);
   if (found == manager_data.dynamic_buffers.end()) {
     return;
   }
-  for (size_t i = 0; i < found->second.spares.size(); ++i) {
-    DestroyBufferDeferred(frames, found->second.spares[i], found->second.slots[i]);
-  }
+  DestroySpares(frames, found->second);
   manager_data.dynamic_buffers.erase(found);
 }
 
@@ -269,19 +272,17 @@ bool ReadHeader(const kernel::GuestMemory& memory, u32 header, BufferResource& r
   return result.data_address != 0 && result.size != 0;
 }
 
-void DestroySeparateBuffer(FrameRing& frames, BufferManagerData& manager_data,
-                           BufferManagerData::UploadedRange& range) {
+void DestroySeparateBuffer(FrameRing& frames, BufferManagerData::UploadedRange& range) {
   if (range.separate != nullptr) {
-    RemoveDynamicBuffer(frames, manager_data, range.separate->title_address);
+    DestroySpares(frames, range.separate_spares);
     DestroyBufferDeferred(frames, range.separate->buffer, range.separate->vertex_buffer_slot);
     range.separate.reset();
   }
 }
 
-void DestroyBlockResources(FrameRing& frames, BufferManagerData& manager_data,
-                           BufferManagerData::MemoryBlock& block) {
+void DestroyBlockResources(FrameRing& frames, BufferManagerData::MemoryBlock& block) {
   for (auto& [offset, range] : block.ranges) {
-    DestroySeparateBuffer(frames, manager_data, range);
+    DestroySeparateBuffer(frames, range);
   }
   block.ranges.clear();
   block.largest_range = 0;
@@ -327,7 +328,7 @@ BufferRange UseSeparateBuffer(HostDevice& host, FrameRing& frames, BufferManager
   if (range.separate != nullptr && (range.separate->size < buffer.size ||
                                     range.separate->is_index_buffer != buffer.is_index_buffer ||
                                     ElementSize(*range.separate) != ElementSize(buffer))) {
-    DestroySeparateBuffer(frames, manager_data, range);
+    DestroySeparateBuffer(frames, range);
     ++manager_data.generation;
   }
   if (range.separate == nullptr) {
@@ -339,7 +340,7 @@ BufferRange UseSeparateBuffer(HostDevice& host, FrameRing& frames, BufferManager
     range.separate->index_32bit = buffer.index_32bit;
   }
   if (range.changed || range.separate->buffer == nullptr) {
-    range.changed = !UploadBuffer(host, frames, manager_data, memory, *range.separate);
+    range.changed = !UploadBuffer(host, frames, memory, *range.separate, range.separate_spares);
     ++manager_data.generation;
   }
   return {.buffer = range.separate->buffer.get(),
@@ -401,7 +402,7 @@ BufferRange GetBufferRange(HostDevice& host, FrameRing& frames, BufferManagerDat
                            u32 header) {
   if (registered != nullptr) {
     if (registered->buffer == nullptr) {
-      UploadBuffer(host, frames, manager_data, memory, *registered);
+      UploadBuffer(host, frames, memory, *registered, manager_data.dynamic_buffers[header]);
     }
     return {.buffer = registered->buffer.get(),
             .offset = 0,
@@ -432,7 +433,7 @@ BufferRange GetBufferRange(HostDevice& host, FrameRing& frames, BufferManagerDat
     entry->size = current.size;
     entry->is_index_buffer = current.is_index_buffer;
     entry->index_32bit = current.index_32bit;
-    UploadBuffer(host, frames, manager_data, memory, *entry);
+    UploadBuffer(host, frames, memory, *entry, manager_data.dynamic_buffers[header]);
   }
   return {.buffer = entry->buffer.get(),
           .offset = 0,
@@ -543,7 +544,8 @@ bool BufferManager::Impl::UploadRendererBuffer(u32 buffer) const {
     resource = found != buffers->title_buffers.end() ? found->second.get() : nullptr;
   }
   if (resource != nullptr) {
-    UploadBuffer(render.host, render.frames, *buffers, owner.GetDevice().GetMemory(), *resource);
+    UploadBuffer(render.host, render.frames, owner.GetDevice().GetMemory(), *resource,
+                 buffers->dynamic_buffers[buffer]);
     ResetRecentRanges();
   }
   return own;
@@ -562,7 +564,7 @@ bool BufferManager::TrackPhysicalMemory(u32 address, u32 size) {
   }
   BufferManagerData& manager_data = *GetImpl().buffers;
   BufferManagerData::MemoryBlock& block = manager_data.blocks[address];
-  DestroyBlockResources(render.frames, manager_data, block);
+  DestroyBlockResources(render.frames, block);
   block.size = size;
   ++manager_data.generation;
   return true;
@@ -580,7 +582,7 @@ void BufferManager::UntrackPhysicalMemory(u32 address) {
     return;
   }
   const u32 size = found->second.size;
-  DestroyBlockResources(render.frames, manager_data, found->second);
+  DestroyBlockResources(render.frames, found->second);
   manager_data.blocks.erase(found);
   ++manager_data.generation;
   std::erase_if(manager_data.title_buffers, [&](auto& entry) {
@@ -622,7 +624,8 @@ void BufferManager::SyncPhysicalMemory(u32 address, u32 size) {
   }
   for (const auto& [header, buffer] : manager_data.title_buffers) {
     if (buffer->data_address < end && u64{buffer->data_address} + buffer->size > address) {
-      UploadBuffer(render.host, render.frames, manager_data, memory, *buffer);
+      UploadBuffer(render.host, render.frames, memory, *buffer,
+                   manager_data.dynamic_buffers[header]);
     }
   }
   ++manager_data.generation;
@@ -766,12 +769,10 @@ void BufferManager::OnDetachTitle() {
         DestroyBufferDeferred(render.frames, buffer->buffer, buffer->vertex_buffer_slot);
       }
       for (auto& [base, block] : manager_data.blocks) {
-        DestroyBlockResources(render.frames, manager_data, block);
+        DestroyBlockResources(render.frames, block);
       }
       for (auto& [header, dynamic_buffer] : manager_data.dynamic_buffers) {
-        for (size_t i = 0; i < dynamic_buffer.spares.size(); ++i) {
-          DestroyBufferDeferred(render.frames, dynamic_buffer.spares[i], dynamic_buffer.slots[i]);
-        }
+        DestroySpares(render.frames, dynamic_buffer);
       }
       manager_data.title_buffers.clear();
       manager_data.blocks.clear();
