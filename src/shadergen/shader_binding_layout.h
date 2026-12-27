@@ -40,6 +40,11 @@ inline constexpr std::string_view kReferenceShaderTextureName = "rexglue_shader_
 inline constexpr std::string_view kReferenceShaderExactTextureName =
     "rexglue_shader_exact_texture.hlsli";
 
+/** The file name of the header of the XD3D layout. */
+inline constexpr std::string_view kReferenceShaderXD3DName = "rexglue_shader_xd3d.hlsli";
+/** The function that converts the words of a vertex element in the XD3D header. */
+inline constexpr std::string_view kVertexInputDecoderName = "rexDecodeVertexInput";
+
 /**
  * The HLSL forms of the macros that the texture files and the translated shaders use, each for a
  * project header that does not define it.
@@ -658,6 +663,9 @@ struct ShaderBindingLayout {
   /** The interpolators every vertex shader writes and every pixel shader can read. */
   std::vector<InterpolatorSignature> interpolators;
 
+  /** Builds each GeometryShaderType into the shader cache. */
+  bool geometry_shaders = false;
+
   /** The DXC profile of a vertex shader. */
   std::string vertex_profile = "vs_6_0";
   /** The DXC profile of a pixel shader. */
@@ -733,6 +741,33 @@ struct ShaderBindingLayout {
  */
 [[nodiscard]] ShaderBindingLayout MakeReferenceLayout();
 
+/**
+ * Returns the layout of the shaders that an XD3D renderer draws with. Every vertex input
+ * arrives as four words, which rexDecodeVertexInput converts by the type word of the vertex
+ * declaration, and the header is rexglue_shader_xd3d.hlsli.
+ */
+[[nodiscard]] ShaderBindingLayout MakeXD3DLayout();
+
+/**
+ * Returns a vertex input of the XD3D layout.
+ *
+ * @param usage The usage of the vertex element.
+ * @param index The usage index of the vertex element.
+ * @param location The location, from 0 to 15.
+ */
+[[nodiscard]] VertexInputBinding MakeXD3DVertexInput(ShaderUsage usage, u8 index, u32 location);
+
+/** The geometry shaders of the XD3D layout. The header selects the shader by the value. */
+enum class GeometryShaderType : u8 {
+  kPoint = 1,     /**< Expands a point of the vertex shader output into a square. */
+  kRectangle = 2, /**< Expands a rectangle list triangle into its rectangle. */
+  kClipPlane = 3, /**< Clips a triangle by the user clip planes. */
+};
+
+/** Returns the source of a geometry shader for a layout. */
+[[nodiscard]] std::string RenderGeometryShader(const ShaderBindingLayout& layout,
+                                               GeometryShaderType type);
+
 /** One file of the reference shader header. */
 struct ReferenceShaderFile {
   /** The name that an include directive takes. */
@@ -742,8 +777,10 @@ struct ReferenceShaderFile {
 
 /**
  * Returns the files of the reference shader header. The file named kReferenceShaderHeaderName
- * includes the other three. The arithmetic file needs no other file than the shared constants, the
- * texture file includes the arithmetic file and the exact texture file includes the texture file.
+ * includes three of the others. The arithmetic file needs no other file than the shared constants,
+ * the texture file includes the arithmetic file and the exact texture file includes the texture
+ * file. The XD3D file includes the file named kReferenceShaderHeaderName, except in a geometry
+ * shader and in a full screen shader.
  */
 [[nodiscard]] std::span<const ReferenceShaderFile> GetReferenceShaderFiles();
 

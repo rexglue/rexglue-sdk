@@ -94,7 +94,7 @@ InstructionOperand WithoutModifiers(InstructionOperand operand) {
 }
 
 /** The forms of a product of the fast mode. Each gives the bits of rexMul for its operands. */
-enum class ProductForm : u8 { kSquare, kLiteralSecond, kLiteralFirst, kRule };
+enum class ProductForm : u8 { kSquare, kLiteralSecond, kLiteralFirst, kZeroRule };
 
 ProductForm SelectProductForm(bool is_square, bool is_literal_first, bool is_literal_second) {
   if (is_square) {
@@ -103,7 +103,7 @@ ProductForm SelectProductForm(bool is_square, bool is_literal_first, bool is_lit
   if (is_literal_second) {
     return ProductForm::kLiteralSecond;
   }
-  return is_literal_first ? ProductForm::kLiteralFirst : ProductForm::kRule;
+  return is_literal_first ? ProductForm::kLiteralFirst : ProductForm::kZeroRule;
 }
 
 std::string MakeProduct(ProductForm form, const std::string& a, const std::string& b) {
@@ -111,9 +111,9 @@ std::string MakeProduct(ProductForm form, const std::string& a, const std::strin
     case ProductForm::kSquare:
       return std::format("{} * {}", a, b);
     case ProductForm::kLiteralSecond:
-      return std::format("rexMulK({}, {})", a, b);
+      return std::format("rexMulNormal({}, {})", a, b);
     case ProductForm::kLiteralFirst:
-      return std::format("rexMulK({}, {})", b, a);
+      return std::format("rexMulNormal({}, {})", b, a);
     default:
       return std::format("rexMul({}, {})", a, b);
   }

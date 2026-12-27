@@ -542,13 +542,13 @@ REX_TEST_CASE("A fast product with a normal literal tests the other operand alon
   fixture.floats = {{256 + 7, {0x40000000, 0x3F000000, 0xC0000000, 0x00800000}}};
   const Emitted normal = Emit(One(alu), fixture);
   REQUIRE(normal.ok);
-  CHECK_STATEMENT(normal.text, "v = rexMulK(r0, c7);");
+  CHECK_STATEMENT(normal.text, "v = rexMulNormal(r0, c7);");
 
   // A zero and a denormal component keep the rule.
   fixture.floats = {{256 + 7, {0x40000000, 0x00000000, 0x007FFFFF, 0x3F000000}}};
   const Emitted mixed = Emit(One(alu), fixture);
   REQUIRE(mixed.ok);
-  CHECK_STATEMENT(mixed.text, "v.xw = rexMulK(r0.xw, c7.xw);");
+  CHECK_STATEMENT(mixed.text, "v.xw = rexMulNormal(r0.xw, c7.xw);");
   CHECK_STATEMENT(mixed.text, "v.yz = rexMul(r0.yz, c7.yz);");
 }
 

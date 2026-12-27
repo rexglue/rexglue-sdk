@@ -107,7 +107,7 @@ REX_TEST_CASE("The reference header defines every name the translator documents"
                            "float4 getGradients(",
                            "cube(",
                            "rexMul",
-                           "rexMulK",
+                           "rexMulNormal",
                            "rexMax",
                            "rexMin",
                            "uint rexFlushBits(",

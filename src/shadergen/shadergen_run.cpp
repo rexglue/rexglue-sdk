@@ -1037,9 +1037,12 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
         ++summary.failed;
       } else {
         if (mode == ShaderRunMode::kBuild) {
-          build_input.shaders.push_back({container.GetHash(), hash, container.GetType(),
-                                         std::move(text->text), text->vertex_buffer_inputs,
-                                         text->alpha_test_variants});
+          build_input.shaders.push_back({.hash = container.GetHash(),
+                                         .name = hash,
+                                         .type = container.GetType(),
+                                         .text = std::move(text->text),
+                                         .vertex_buffer_inputs = text->vertex_buffer_inputs,
+                                         .alpha_test_variants = text->alpha_test_variants});
         }
         ++hlsl_summary.written;
         for (size_t i = 0; i < hlsl_summary.compare_fetch.size(); ++i) {
@@ -1211,6 +1214,29 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
     return {};
   }
 
+  if (build_input.layout.geometry_shaders) {
+    using rex::xenos::GeometryShaderType;
+    struct GeometryShader {
+      GeometryShaderType type;
+      u64 hash;
+      const char* name;
+    };
+    constexpr GeometryShader kGeometryShaders[] = {
+        {GeometryShaderType::kPoint, rex::xenos::kPointGeometryShaderHash, "point_geometry"},
+        {GeometryShaderType::kRectangle, rex::xenos::kRectangleGeometryShaderHash,
+         "rectangle_geometry"},
+        {GeometryShaderType::kClipPlane, rex::xenos::kClipPlaneGeometryShaderHash,
+         "clip_plane_geometry"},
+    };
+    for (const GeometryShader& geometry : kGeometryShaders) {
+      BuildShader& shader = build_input.shaders.emplace_back();
+      shader.hash = geometry.hash;
+      shader.name = geometry.name;
+      shader.text = rex::xenos::RenderGeometryShader(build_input.layout, geometry.type);
+      shader.is_geometry_shader = true;
+    }
+  }
+
   BuildOutput build_output;
   auto built = CompileShaders(build_input, build_output);
   if (!built) {
@@ -1250,8 +1276,9 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
   std::sort(by_hash.begin(), by_hash.end(),
             [](const BuildShader* a, const BuildShader* b) { return a->hash < b->hash; });
   for (const BuildShader* shader : by_hash) {
+    const char* stage = shader->type == ShaderContainerType::kVertex ? "vertex" : "pixel";
     text += std::format("  shader {} {}\n", shader->name,
-                        shader->type == ShaderContainerType::kVertex ? "vertex" : "pixel");
+                        shader->is_geometry_shader ? "geometry" : stage);
   }
   for (const std::string& failure : build_output.failures) {
     text += std::format("error: {}\n", failure);
@@ -1268,7 +1295,7 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
   }
 
   const rex::Result<ShaderCacheFiles> cache =
-      RenderShaderCache(build_output.shaders, build_input.targets);
+      RenderShaderCache(build_output.shaders, build_input.targets, &layout);
   if (!cache) {
     return rex::Err<void>(cache.error());
   }

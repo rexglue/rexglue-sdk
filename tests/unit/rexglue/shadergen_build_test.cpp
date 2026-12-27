@@ -979,15 +979,19 @@ std::vector<rex::u32> CompileForEveryTarget(const DxcRun& run,
 }
 
 /** Checks SPIR-V modules of a run with spirv-val, or skips the test when it is not found. */
-void ValidateModules(const DxcRun& run, const std::vector<fs::path>& modules) {
+void ValidateModules(const DxcRun& run, const std::vector<fs::path>& modules,
+                     const std::vector<std::string>& options = {}) {
   const fs::path validator = FindSpirvVal(run.tool.executable);
   if (validator.empty()) {
     SKIP("spirv-val is not beside " << run.tool.executable.string() << " or on the path");
   }
   for (const fs::path& module : modules) {
     INFO(module.string());
-    const rexglue::cli::ProcessResult result = rexglue::cli::RunProcess(
-        validator, {"--target-env", "vulkan1.2", module.string()}, std::chrono::minutes(1));
+    std::vector<std::string> arguments = {"--target-env", "vulkan1.2"};
+    arguments.insert(arguments.end(), options.begin(), options.end());
+    arguments.push_back(module.string());
+    const rexglue::cli::ProcessResult result =
+        rexglue::cli::RunProcess(validator, arguments, std::chrono::minutes(1));
     INFO(result.output);
     INFO(result.error);
     REQUIRE(result.started);
@@ -2221,4 +2225,82 @@ void main(uint id : SV_VertexID, out float4 oPos : SV_Position)
     CHECK(output.ok);
     CHECK(output.object.size() > 4);
   }
+}
+
+REX_TEST_CASE("Full screen shaders of the XD3D header compile to DXIL and valid SPIR-V",
+              "[rexglue][shadergen][dxc]") {
+  DxcRun run;
+  rex::test::WriteReferenceShaderFiles(run.folder.path);
+  const std::string text =
+      "struct PassConstants\n"
+      "{\n"
+      "\tfloat4 scale;\n"
+      "\tfloat depth;\n"
+      "\tuint samplerIndex;\n"
+      "};\n"
+      "#define REX_FULLSCREEN_CONSTANTS PassConstants\n"
+      "#include \"" +
+      std::string(rex::xenos::kReferenceShaderXD3DName) +
+      "\"\n"
+      "float4 main(float2 texcoord : TEXCOORD0, float4 position : SV_Position) : SV_Target0\n"
+      "{\n"
+      "\tTexture2D<float4> source = g_Texture2DDescriptorHeap[g_FullscreenTextureIndexes.x];\n"
+      "\tfloat4 color = source.Sample(\n"
+      "\t    g_SamplerDescriptorHeap[g_FullscreenConstants.samplerIndex], texcoord);\n"
+      "\tcolor.a = source.SampleCmpLevelZero(g_ComparisonSampler, texcoord, "
+      "g_FullscreenConstants.depth);\n"
+      "\treturn color * g_FullscreenConstants.scale;\n"
+      "}\n";
+  const std::vector<rex::u32> words = CompileForEveryTarget(
+      run, rex::xenos::MakeXD3DLayout(), "fullscreen_pixel", ShaderContainerType::kPixel, text);
+  const std::set<std::pair<rex::u32, rex::u32>> expected = {{0, 0}, {3, 0}, {4, 0}};
+  CHECK(GetDescriptorBindings(words) == expected);
+
+  const std::string vertex =
+      "struct PassConstants { float4 scale; };\n"
+      "#define REX_FULLSCREEN_CONSTANTS PassConstants\n"
+      "#include \"" +
+      std::string(rex::xenos::kReferenceShaderXD3DName) +
+      "\"\n"
+      "rexFullscreenOutput main(uint index : SV_VertexID)\n"
+      "{\n"
+      "\treturn rexFullscreenVertex(index);\n"
+      "}\n";
+  CompileForEveryTarget(run, rex::xenos::MakeXD3DLayout(), "fullscreen_vertex",
+                        ShaderContainerType::kVertex, vertex);
+  ValidateModules(
+      run, {run.folder.path / "fullscreen_pixel.obj", run.folder.path / "fullscreen_vertex.obj"},
+      {"--scalar-block-layout"});
+}
+
+REX_TEST_CASE("The geometry shaders of the XD3D layout compile to DXIL and valid SPIR-V",
+              "[rexglue][shadergen][dxc]") {
+  using rex::xenos::GeometryShaderType;
+  DxcRun run;
+  rex::test::WriteReferenceShaderFiles(run.folder.path);
+  const rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeXD3DLayout();
+  auto shared = rexglue::cli::RenderSharedConstantsShader(layout);
+  REQUIRE(shared);
+  rex::test::WriteText(run.folder.path / rex::xenos::kSharedConstantsShaderName, *shared);
+  std::vector<fs::path> modules;
+  const std::pair<GeometryShaderType, std::string> shaders[] = {
+      {GeometryShaderType::kPoint, "point"},
+      {GeometryShaderType::kRectangle, "rectangle"},
+      {GeometryShaderType::kClipPlane, "clip_plane"}};
+  for (const auto& [type, name] : shaders) {
+    const std::string text = rex::xenos::RenderGeometryShader(layout, type);
+    for (const ShaderTarget target : {ShaderTarget::kDXIL, ShaderTarget::kSPIRV}) {
+      const std::string file = target == ShaderTarget::kDXIL ? name + "_dxil" : name;
+      const rexglue::cli::DxcOutput output =
+          run.Compile(text,
+                      rexglue::cli::MakeCompileArguments(
+                          layout, target, ShaderContainerType::kVertex, {run.folder.path}, true),
+                      file.c_str());
+      INFO(file);
+      INFO(output.diagnostics);
+      CHECK(output.ok);
+    }
+    modules.push_back(run.folder.path / (name + ".obj"));
+  }
+  ValidateModules(run, modules, {"--scalar-block-layout"});
 }

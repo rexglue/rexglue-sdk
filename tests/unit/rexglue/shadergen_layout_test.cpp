@@ -1232,3 +1232,110 @@ REX_TEST_CASE("The layout reads the fetch constant texture rules", "[rexglue][sh
   CHECK(Mentions(wrong.error().message, "[[fetch_constant_texture]] number 1"));
   CHECK(Mentions(wrong.error().message, "shaders, slots, allow_unused"));
 }
+
+REX_TEST_CASE("The base xd3d gives the layout of an XD3D renderer", "[rexglue][shadergen]") {
+  auto layout = rexglue::cli::ParseShaderBindingLayout(R"toml(
+base = "xd3d"
+trim_output = false
+)toml");
+  REQUIRE(layout);
+  CHECK(layout->header == rex::xenos::kReferenceShaderXD3DName);
+  CHECK(layout->geometry_shaders);
+  CHECK_FALSE(layout->trim_output);
+  CHECK(layout->shared_cbuffer_register == "b2, space10");
+  const auto offset_of = [&layout](std::string_view name) {
+    const rex::xenos::SharedConstant* constant = layout->FindSharedConstant(name);
+    REQUIRE(constant != nullptr);
+    return constant->offset;
+  };
+  CHECK(offset_of("g_BooleansArray") == 512);
+  CHECK(offset_of("g_VertexElements") == 2080);
+  CHECK(offset_of("g_AlphaToCoverage") == 2408);
+  CHECK(offset_of("g_ClipPlanes") == 2416);
+  const rex::xenos::VertexInputBinding* color = layout->FindVertexInput(0, ShaderUsage::kColor, 0);
+  REQUIRE(color != nullptr);
+  CHECK(color->location == 13);
+  CHECK(color->wrapper == "rexDecodeVertexInput(rexVertexInputType(13), iColor0, 1.0)");
+}
+
+REX_TEST_CASE("A base that is not reference or xd3d is an error", "[rexglue][shadergen]") {
+  auto layout = rexglue::cli::ParseShaderBindingLayout("base = \"xbox\"\n");
+  REQUIRE_FALSE(layout);
+  CHECK(Mentions(layout.error().message, "base 'xbox' is not reference or xd3d"));
+}
+
+REX_TEST_CASE("A shared constant of a file with the base xd3d is added to the table of the base",
+              "[rexglue][shadergen]") {
+  auto layout = rexglue::cli::ParseShaderBindingLayout(
+      "base = \"xd3d\"\n"
+      "[[shared_constant]]\nname = \"g_Scale\"\ntype = \"float\"\noffset = 2512\n");
+  REQUIRE(layout);
+  const auto base = rex::xenos::MakeXD3DLayout();
+  REQUIRE(layout->shared_constants.size() == base.shared_constants.size() + 1);
+  for (const rex::xenos::SharedConstant& constant : base.shared_constants) {
+    INFO(constant.name);
+    const rex::xenos::SharedConstant* kept = layout->FindSharedConstant(constant.name);
+    REQUIRE(kept != nullptr);
+    CHECK(*kept == constant);
+  }
+  CHECK(layout->shared_constants.back().name == "g_Scale");
+}
+
+REX_TEST_CASE("A shared constant of a file with the base xd3d cannot take a name or a place of it",
+              "[rexglue][shadergen]") {
+  auto named = rexglue::cli::ParseShaderBindingLayout(
+      "base = \"xd3d\"\n"
+      "[[shared_constant]]\nname = \"g_PointSize\"\ntype = \"uint\"\noffset = 2512\n");
+  REQUIRE_FALSE(named);
+  CHECK(Mentions(named.error().message,
+                 "[[shared_constant]] number 1: the renderer of the SDK fills the shared constant "
+                 "'g_PointSize'"));
+
+  auto placed = rexglue::cli::ParseShaderBindingLayout(
+      "base = \"xd3d\"\n"
+      "[[shared_constant]]\nname = \"g_Scale\"\ntype = \"float\"\noffset = 512\n");
+  REQUIRE_FALSE(placed);
+  CHECK(Mentions(placed.error().message, "'g_Scale' at offset 512 overlaps 'g_BooleansArray'"));
+}
+
+REX_TEST_CASE("A vertex input of a file with the base xd3d replaces the one at its location",
+              "[rexglue][shadergen]") {
+  const auto parse = [](std::string_view inputs) {
+    return rexglue::cli::ParseShaderBindingLayout(std::format("base = \"xd3d\"\n{}", inputs));
+  };
+  const auto base = rex::xenos::MakeXD3DLayout();
+
+  auto layout = parse(
+      "[[vertex_input]]\nusage = \"Position\"\nindex = 1\nlocation = 12\n"
+      "[[vertex_input]]\nusage = \"Color\"\nindex = 2\nlocation = 11\n");
+  REQUIRE(layout);
+  CHECK_FALSE(layout->declares_vertex_inputs);
+  REQUIRE(layout->vertex_inputs.size() == base.vertex_inputs.size());
+  CHECK(layout->vertex_inputs[12].usage == ShaderUsage::kPosition);
+  CHECK(layout->vertex_inputs[12].usage_index == 1);
+  CHECK(layout->vertex_inputs[12].wrapper ==
+        "rexDecodeVertexInput(rexVertexInputType(12), iPosition1, 0.0)");
+  CHECK(layout->vertex_inputs[11].wrapper ==
+        "rexDecodeVertexInput(rexVertexInputType(11), iColor2, 1.0)");
+  CHECK(layout->vertex_inputs[10].usage_index == base.vertex_inputs[10].usage_index);
+
+  const std::pair<const char*, const char*> refused[] = {
+      {"[[vertex_input]]\nusage = \"Position\"\nindex = 1\n", "'location' is required"},
+      {"[[vertex_input]]\nusage = \"Position\"\nindex = 1\nlocation = 16\n",
+       "the location 16 is not one of 0 to 15"},
+      {"[[vertex_input]]\nusage = \"Position\"\nindex = 1\nlocation = 12\nformat = "
+       "\"32_32_FLOAT\"\n",
+       "'format' cannot be set with the base xd3d"},
+      {"[[vertex_input]]\nusage = \"Position\"\nlocation = 12\n",
+       "POSITION0 is at location 12 and also at location 0"},
+      {"[[vertex_input]]\nusage = \"Position\"\nindex = 1\nlocation = 12\n"
+       "[[vertex_input]]\nusage = \"Position\"\nindex = 2\nlocation = 12\n",
+       "the location 12 repeats number 1"},
+  };
+  for (const auto& [inputs, message] : refused) {
+    INFO(inputs);
+    auto result = parse(inputs);
+    REQUIRE_FALSE(result);
+    CHECK(Mentions(result.error().message, message));
+  }
+}
