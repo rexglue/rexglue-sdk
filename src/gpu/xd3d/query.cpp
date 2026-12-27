@@ -37,8 +37,8 @@ constexpr u32 kQueryCount = 1024;
 constexpr u64 kQueryBytes = sizeof(u64);
 constexpr u32 kIssueEnd = 1;
 constexpr u32 kIssueBegin = 2;
-constexpr u32 kGetDataFlush = 1;
 constexpr u32 kQueryTypeOffset = 4;
+constexpr u32 kEventType = 8;
 constexpr u32 kScreenExtentType = 10;
 constexpr u32 kExtentAlignment = 8;
 
@@ -52,6 +52,16 @@ struct ScreenExtent {
   be_f32 max_z;
 };
 static_assert(sizeof(ScreenExtent) == 0x18);
+
+// The sample counts of an occlusion query.
+struct OcclusionCounts {
+  be_u32 depth_passed;
+  be_u32 depth_failed;
+  be_u32 stencil_failed;
+  be_u32 total;
+};
+static_assert(sizeof(OcclusionCounts) == 0x10);
+
 constexpr u32 kFrameQueryCount = 2 * GPUTimestampRing::kSlotCount;
 
 struct QueryResult {
@@ -63,8 +73,7 @@ struct Query {
   std::shared_ptr<QueryResult> result = std::make_shared<QueryResult>();
   bool running = false;
   bool issued = false;
-  bool event = false;
-  u64 event_value = 0;
+  u64 end_value = 0;  // the submit value of the list that ended the query
   bool screen_extent = false;
   u32 extent_width = 0;
   u32 extent_height = 0;
@@ -481,15 +490,32 @@ void IssueQuery(QueryManagerData& manager_data, Device& device, const StateManag
     query->result = std::make_shared<QueryResult>();
     query->running = true;
     query->issued = true;
-    query->event = false;
     manager_data.running_queries.push_back(query);
   }
   BeginHostQuery(manager_data, device, states, *list);
 }
 
-bool IsScreenExtentQuery(const kernel::MemoryView& memory, u32 query) {
+// Returns 0 for a query that the title cannot read.
+u32 GetQueryType(const kernel::MemoryView& memory, u32 query) {
   const auto* type = memory.TryTranslateVirtual<const be_u32*>(query + kQueryTypeOffset);
-  return type != nullptr && u32{*type} == kScreenExtentType;
+  return type != nullptr ? u32{*type} : 0;
+}
+
+template <typename Device>
+void SetEndValue(Query& query, const Device& device) {
+  query.end_value =
+      device.frames.IsOpen() ? device.frames.GetSubmitValue() : device.frames.GetSubmitValue() - 1;
+}
+
+// Returns true for a finished query. Submits the open list when it ends the query.
+template <typename Device>
+bool PollQuery(const Query& query, Device& device, bool event) {
+  const bool finished = event ? device.frames.IsComplete(query.end_value)
+                              : !query.running && query.result->pending == 0;
+  if (!finished && device.frames.IsOpen() && query.end_value == device.frames.GetSubmitValue()) {
+    device.SubmitList();
+  }
+  return finished;
 }
 
 // The host does not report the bounds of the draws. The extent is the target of the query.
@@ -604,12 +630,20 @@ i32 QueryManager::Issue(u32 query, u32 flags) {
   if (!device.IsRunning() || impl.queries == nullptr || query == 0) {
     return 0;
   }
+  const u32 type = GetQueryType(render_device.GetMemory().GetView(), query);
   std::shared_ptr<Query>& entry = impl.queries->queries[query];
   if (entry == nullptr) {
     entry = std::make_shared<Query>();
   }
+  if (type == kEventType) {
+    if ((flags & (kIssueBegin | kIssueEnd)) == kIssueEnd) {
+      entry->issued = true;
+      SetEndValue(*entry, device);
+    }
+    return 0;
+  }
   if ((flags & kIssueBegin) != 0) {
-    entry->screen_extent = IsScreenExtentQuery(render_device.GetMemory().GetView(), query);
+    entry->screen_extent = type == kScreenExtentType;
     entry->extent_width = 0;
     entry->extent_height = 0;
   }
@@ -620,60 +654,79 @@ i32 QueryManager::Issue(u32 query, u32 flags) {
   if ((flags & kIssueBegin) != 0) {
     IssueQuery(*impl.queries, device, render_device.GetStateManager(), entry, true);
   } else if ((flags & kIssueEnd) != 0) {
-    if (entry->running) {
-      IssueQuery(*impl.queries, device, render_device.GetStateManager(), entry, false);
-    } else {
-      entry->event = true;
-      entry->issued = true;
-      entry->event_value = device.frames.IsOpen() ? device.frames.GetSubmitValue()
-                                                  : device.frames.GetSubmitValue() - 1;
-    }
+    IssueQuery(*impl.queries, device, render_device.GetStateManager(), entry, false);
+    SetEndValue(*entry, device);
   }
   return 0;
 }
 
-i32 QueryManager::GetData(u32 query, u32 data, u32 size, u32 flags) {
+i32 QueryManager::GetData(u32 query, u32 data, u32 size, [[maybe_unused]] u32 flags) {
   RenderDevice& render_device = GetRenderDevice();
   RenderDevice::Impl& device = render_device.GetImpl();
   std::lock_guard lock(device.mutex);
   Impl& impl = GetImpl();
-  if (!device.IsAttached() || impl.queries == nullptr) {
+  if (!device.IsAttached() || impl.queries == nullptr || query == 0) {
     return 0;
   }
   QueryManagerData& manager_data = *impl.queries;
-  u32 count = 0;
-  const auto found = manager_data.queries.find(query);
-  if (!device.host.IsLost() && found != manager_data.queries.end() && found->second->issued) {
-    const Query& entry = *found->second;
-    CollectResults(manager_data, device);
-    const bool finished = entry.event ? device.frames.IsComplete(entry.event_value)
-                                      : !entry.running && entry.result->pending == 0;
-    if (!finished) {
-      if ((flags & kGetDataFlush) != 0) {
-        device.SubmitList();
-      }
-      return 1;
+  const kernel::MemoryView view = render_device.GetMemory().GetView();
+  const u32 type = GetQueryType(view, query);
+  const bool lost = device.host.IsLost();
+  const auto write = [&view, data](const auto& value) {
+    if (data != 0) {
+      std::memcpy(view.TranslateVirtual<u8*>(data), &value, sizeof(value));
     }
-    if (entry.screen_extent && data != 0 && size >= sizeof(ScreenExtent)) {
+  };
+
+  if (type == kEventType) {
+    std::shared_ptr<Query>& entry = manager_data.queries[query];
+    if (entry == nullptr) {
+      entry = std::make_shared<Query>();
+    }
+    if (!entry->issued) {
+      // The title library ends an event query when it creates the query.
+      entry->issued = true;
+      SetEndValue(*entry, device);
+    }
+    write(be_u32(1));
+    return lost || PollQuery(*entry, device, true) ? 0 : 1;
+  }
+
+  const auto found = manager_data.queries.find(query);
+  const Query* entry =
+      found != manager_data.queries.end() && found->second->issued ? found->second.get() : nullptr;
+  if (!lost) {
+    CollectResults(manager_data, device);
+  }
+  const bool finished = lost || entry == nullptr || PollQuery(*entry, device, false);
+  const u64 samples = !lost && finished && entry != nullptr ? entry->result->samples : 0;
+
+  if (type == kScreenExtentType) {
+    if (finished && size >= sizeof(ScreenExtent)) {
       ScreenExtent extent{};
-      if (entry.result->samples != 0) {
-        extent.max_x = rex::RoundUpPow2(entry.extent_width, kExtentAlignment);
-        extent.max_y = rex::RoundUpPow2(entry.extent_height, kExtentAlignment);
+      if (samples != 0) {
+        extent.max_x = rex::RoundUpPow2(entry->extent_width, kExtentAlignment);
+        extent.max_y = rex::RoundUpPow2(entry->extent_height, kExtentAlignment);
         extent.max_z = 1.0f;
       }
-      std::memcpy(render_device.GetMemory().GetView().TranslateVirtual<u8*>(data), &extent,
-                  sizeof(extent));
-      return 0;
+      write(extent);
     }
-    count = entry.event ? 1 : static_cast<u32>(std::min<u64>(entry.result->samples, UINT32_MAX));
+    return finished ? 0 : 1;
   }
-  if (data != 0 && size >= sizeof(be_u32)) {
-    u8* destination = render_device.GetMemory().GetView().TranslateVirtual<u8*>(data);
-    std::memset(destination, 0, size);
-    const be_u32 value = count;
-    std::memcpy(destination, &value, sizeof(value));
+
+  OcclusionCounts counts{};
+  if (!finished) {
+    counts.depth_passed = 1;
+    counts.total = 1;
+  } else {
+    counts.depth_passed = lost ? 1 : static_cast<u32>(std::min<u64>(samples, UINT32_MAX));
   }
-  return 0;
+  if (size >= sizeof(OcclusionCounts) && !lost) {
+    write(counts);
+  } else {
+    write(counts.depth_passed);
+  }
+  return finished ? 0 : 1;
 }
 
 void QueryManager::SetScreenExtentMode([[maybe_unused]] u32 mode) {}

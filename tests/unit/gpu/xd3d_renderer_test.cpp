@@ -4109,3 +4109,78 @@ REX_TEST_CASE("an XD3D draw uses the pipeline that the project prepared for it",
   renderer.Detach();
   CHECK(ReadPipelineList().size() == list.size());
 }
+
+REX_TEST_CASE("an unfinished XD3D occlusion query returns one sample", "[gpu]") {
+  constexpr rex::u32 kEnd = 1;
+  constexpr rex::u32 kBegin = 2;
+  constexpr rex::u32 kOcclusionType = 9;
+  constexpr rex::u32 kUnwritten = 0xCDCDCDCD;
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  const rex::Result<rex::u32> query =
+      device.GetMemory().Allocate(0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(query);
+  const rex::u32 data = *query + 0x100;
+  const rex::kernel::MemoryView view = device.GetMemory().GetView();
+  view.TranslateVirtual<rex::be_u32*>(*query)[1] = kOcclusionType;
+  auto* counts = view.TranslateVirtual<rex::be_u32*>(data);
+  std::fill_n(counts, 5, rex::be_u32(kUnwritten));
+  xd3d::QueryManager& queries = device.GetQueryManager();
+
+  queries.Issue(*query, kBegin);
+  CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+  queries.Issue(*query, kEnd);
+  CHECK(queries.GetData(*query, data, 16, 0) == 1);
+  CHECK(rex::u32{counts[0]} == 1u);
+  CHECK(rex::u32{counts[1]} == 0u);
+  CHECK(rex::u32{counts[2]} == 0u);
+  CHECK(rex::u32{counts[3]} == 1u);
+
+  const auto deadline = std::chrono::steady_clock::now() + 10s;
+  rex::i32 pending = 1;
+  while (pending != 0 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(1ms);
+    pending = queries.GetData(*query, data, 16, 0);
+  }
+  CHECK(pending == 0);
+  CHECK(rex::u32{counts[0]} == kTargetPixels);
+  CHECK(rex::u32{counts[4]} == kUnwritten);
+}
+
+REX_TEST_CASE("an XD3D event query finishes without a swap", "[gpu]") {
+  constexpr rex::u32 kEnd = 1;
+  constexpr rex::u32 kEventType = 8;
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  BindTarget(device);
+  const rex::Result<rex::u32> query =
+      device.GetMemory().Allocate(0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(query);
+  const rex::u32 data = *query + 0x100;
+  const rex::kernel::MemoryView view = device.GetMemory().GetView();
+  view.TranslateVirtual<rex::be_u32*>(*query)[1] = kEventType;
+  const auto* value = view.TranslateVirtual<const rex::be_u32*>(data);
+  xd3d::QueryManager& queries = device.GetQueryManager();
+  const auto wait = [&] {
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (std::chrono::steady_clock::now() < deadline) {
+      if (queries.GetData(*query, data, 4, 0) == 0) {
+        return true;
+      }
+      std::this_thread::sleep_for(1ms);
+    }
+    return false;
+  };
+
+  CHECK(wait());
+  CHECK(rex::u32{*value} == 1u);
+  device.GetDrawManager().Clear(0, {}, kClearTarget, 0xFF00FF00, 1.0, 0, 0);
+  queries.Issue(*query, kEnd);
+  CHECK(queries.GetData(*query, data, 4, 0) == 1);
+  CHECK(wait());
+}
