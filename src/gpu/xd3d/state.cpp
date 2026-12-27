@@ -26,7 +26,6 @@ namespace {
 
 constexpr u32 kSamplerFetchBits[6] = {0x003FFC00, 0x00000800, 0,
                                       0x7FF80000, 0xFFFFFC03, 0x000001FF};
-constexpr u32 kFetchTypeMask = 3;
 constexpr u32 kStreamZeroFetchConstant = 17;
 
 u32 GetTitleWidth(const HostTexture& texture) {
@@ -527,14 +526,12 @@ void StateManager::SetTexture(u32 sampler, u32 texture, [[maybe_unused]] u64 pen
   impl.textures[sampler] = texture;
   impl.project_textures[sampler] = nullptr;
   device.texture_generation.fetch_add(1, std::memory_order_relaxed);
-  impl.title_textures[sampler] =
-      texture != 0 ? render_device.GetTextureManager().GetHostTexture(texture) : nullptr;
-  kernel::xd3d::DeviceConstants* constants = render_device.GetConstants();
-  if (constants == nullptr) {
+  if (texture == 0) {
     return;
   }
-  if (texture == 0) {
-    constants->texture_fetch[sampler][0] = constants->texture_fetch[sampler][0] & ~kFetchTypeMask;
+  impl.title_textures[sampler] = render_device.GetTextureManager().GetHostTexture(texture);
+  kernel::xd3d::DeviceConstants* constants = render_device.GetConstants();
+  if (constants == nullptr) {
     return;
   }
   const auto* header =

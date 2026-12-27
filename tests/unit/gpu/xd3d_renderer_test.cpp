@@ -1687,20 +1687,23 @@ REX_TEST_CASE("alpha to coverage replaces the alpha test of samples that the set
   CHECK(states.GetDrawState().alpha_to_coverage);
 }
 
-REX_TEST_CASE("an XD3D texture stage without a texture has no host texture", "[gpu]") {
+REX_TEST_CASE("an XD3D texture stage samples its last texture after a null texture", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
   const DrawTitleImage library;
   renderer.RequireAttach(library);
   PrepareDraws(device);
   xd3d::StateManager& states = device.GetStateManager();
+  CHECK_FALSE(states.GetHostTexture(3));
   states.SetTexture(3, CreateColorTexture(device), 0);
-  REQUIRE(states.GetHostTexture(3));
-  CHECK((device.GetConstants()->texture_fetch[3][0] & 3) != 0);
+  xd3d::HostTexture* texture = states.GetHostTexture(3);
+  REQUIRE(texture);
+  const rex::u32 fetch = device.GetConstants()->texture_fetch[3][0];
 
   states.SetTexture(3, 0, 0);
-  CHECK_FALSE(states.GetHostTexture(3));
-  CHECK((device.GetConstants()->texture_fetch[3][0] & 3) == 0);
+  CHECK(states.GetTexture(3) == 0);
+  CHECK(states.GetHostTexture(3) == texture);
+  CHECK(device.GetConstants()->texture_fetch[3][0] == fetch);
 }
 
 REX_TEST_CASE("an XD3D indexed draw adds the base vertex to its indices", "[gpu]") {

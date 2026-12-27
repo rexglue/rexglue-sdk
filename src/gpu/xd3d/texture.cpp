@@ -1097,11 +1097,15 @@ HostTexture* TextureManager::GetHostTexture(u32 address) {
       return texture;
     }
     StateManager::Impl& states = GetRenderDevice().GetStateManager().GetImpl();
+    std::array<bool, kernel::xd3d::kTextureCount> bound{};
+    for (u32 slot = 0; slot < kernel::xd3d::kTextureCount; ++slot) {
+      bound[slot] = states.title_textures[slot] == texture;
+    }
     states.UnbindTexture(*texture, true);
     impl.Destroy(*texture);
     HostTexture* created = GetHostTexture(address);
     for (u32 slot = 0; slot < kernel::xd3d::kTextureCount; ++slot) {
-      if (states.textures[slot] == address) {
+      if (bound[slot] || states.textures[slot] == address) {
         states.title_textures[slot] = created;
       }
     }
