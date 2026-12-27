@@ -182,7 +182,7 @@ nri::Format GetSampledFormat(u32 title_format, nri::Format format) {
 
 nri::ComponentMapping GetSwizzle(u32 title_format, HostFormat format) {
   using Swizzle = nri::ComponentSwizzle;
-  if (title_format == 0 || IsDepth(format)) {
+  if (title_format == 0) {
     return {};
   }
   constexpr std::array<Swizzle, 4> kRGBA{Swizzle::R, Swizzle::G, Swizzle::B, Swizzle::A};
@@ -196,7 +196,7 @@ nri::ComponentMapping GetSwizzle(u32 title_format, HostFormat format) {
   const auto select = [&](u32 component) {
     const u32 source = (title_format >> (kSwizzleShift + component * 3)) & 7;
     if (source < 4) {
-      return channels[GetStoredTextureComponent(base, source)];
+      return IsDepth(format) ? Swizzle::R : channels[GetStoredTextureComponent(base, source)];
     }
     return source == kSwizzleOne ? Swizzle::ONE : Swizzle::ZERO;
   };

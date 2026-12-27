@@ -233,6 +233,7 @@ class DrawShaders {
     constexpr rex::u64 kVertexHash = 1;
     constexpr rex::u64 kPixelHash = 2;
     constexpr rex::u64 kNegativeTexelHash = 3;
+    constexpr rex::u64 kBlueTexelHash = 4;
     const rex::test::TempFolder work{"rex_xd3d_shaders_"};
     rexglue::cli::BuildInput input;
     input.layout = layout_;
@@ -252,7 +253,7 @@ rexGeometryInput main([[vk::location(0)]] uint2 position : POSITION0)
     return output;
 }
 )";
-    const std::string negative_texel_text =
+    const std::string texel_text =
         "Texture2D<float4> g_Texture2DDescriptorHeap[] : register(t0, space0);\n"
         "#ifdef __spirv__\n"
         "struct PushConstants { uint64_t vertex; uint64_t pixel; uint64_t shared_block; };\n"
@@ -267,7 +268,8 @@ rexGeometryInput main([[vk::location(0)]] uint2 position : POSITION0)
 #endif
 float4 main() : SV_Target0
 {
-    if (g_Texture2DDescriptorHeap[TEXTURE_INDEX].Load(int3(0, 0, 0)).x > -0.5)
+    const float4 texel = g_Texture2DDescriptorHeap[TEXTURE_INDEX].Load(int3(0, 0, 0));
+    if (!(CONDITION))
     {
         discard;
     }
@@ -287,7 +289,11 @@ float4 main() : SV_Target0
         {.hash = kNegativeTexelHash,
          .name = "negative_texel",
          .type = ShaderContainerType::kPixel,
-         .text = negative_texel_text},
+         .text = "#define CONDITION texel.x <= -0.5\n" + texel_text},
+        {.hash = kBlueTexelHash,
+         .name = "blue_texel",
+         .type = ShaderContainerType::kPixel,
+         .text = "#define CONDITION texel.z > 0.5\n" + texel_text},
         {.hash = rex::xenos::kRectangleGeometryShaderHash,
          .name = "rectangle_geometry",
          .text = rex::xenos::RenderGeometryShader(layout_, GeometryShaderType::kRectangle),
@@ -309,9 +315,10 @@ float4 main() : SV_Target0
       if (shader.is_geometry_shader) {
         geometry.push_back(std::move(shader));
       } else {
-        (shader.hash == kVertexHash  ? vertex_
-         : shader.hash == kPixelHash ? pixel_
-                                     : negative_texel_) = std::move(shader);
+        (shader.hash == kVertexHash      ? vertex_
+         : shader.hash == kPixelHash     ? pixel_
+         : shader.hash == kBlueTexelHash ? blue_texel_
+                                         : negative_texel_) = std::move(shader);
       }
     }
     auto files = rexglue::cli::RenderShaderCache(geometry, input.targets);
@@ -359,6 +366,10 @@ float4 main() : SV_Target0
   xd3d::ShaderBytecode GetNegativeTexelShader() const {
     return {.d3d12 = negative_texel_.dxil, .vulkan = negative_texel_.spirv};
   }
+  /** Discards every pixel unless the first texel of texture 0 has a blue value above 0.5. */
+  xd3d::ShaderBytecode GetBlueTexelShader() const {
+    return {.d3d12 = blue_texel_.dxil, .vulkan = blue_texel_.spirv};
+  }
 
  private:
   const rex::xenos::ShaderBindingLayout layout_ = rex::xenos::MakeXD3DLayout();
@@ -370,6 +381,7 @@ float4 main() : SV_Target0
   rexglue::cli::CompiledShader vertex_;
   rexglue::cli::CompiledShader pixel_;
   rexglue::cli::CompiledShader negative_texel_;
+  rexglue::cli::CompiledShader blue_texel_;
 };
 
 const DrawShaders& GetDrawShaders() {
@@ -831,6 +843,13 @@ void PrepareDraws(xd3d::RenderDevice& device) {
   states.SetVertexDeclaration(declaration);
   states.SetVertexShader(vertex);
   states.SetPixelShader(pixel);
+}
+
+void SetHostPixelShader(xd3d::RenderDevice& device, const xd3d::ShaderBytecode& bytecode) {
+  const rex::u32 shader =
+      device.GetShaderManager().CreateHostShader(rex::xenos::ShaderType::kPixel, bytecode);
+  REQUIRE(shader != 0);
+  device.GetStateManager().SetPixelShader(shader);
 }
 
 bool DrawPositions(xd3d::RenderDevice& device, rex::xenos::PrimitiveType type,
@@ -3102,10 +3121,7 @@ REX_TEST_CASE("the XD3D renderer samples a texture with signed components as sig
   const DrawTitleImage library;
   renderer.RequireAttach(library);
   PrepareDraws(device);
-  const rex::u32 pixel = device.GetShaderManager().CreateHostShader(
-      rex::xenos::ShaderType::kPixel, GetDrawShaders().GetNegativeTexelShader());
-  REQUIRE(pixel != 0);
-  device.GetStateManager().SetPixelShader(pixel);
+  SetHostPixelShader(device, GetDrawShaders().GetNegativeTexelShader());
   const rex::u32 source = CreateColorTexture(device);
   const rex::kernel::MemoryView view = device.GetMemory().GetView();
   constexpr rex::u32 kMinusOne = 0x81;
@@ -3127,6 +3143,29 @@ REX_TEST_CASE("the XD3D renderer samples a texture with signed components as sig
 
   CHECK(count_pixels(0) == 0);
   CHECK(count_pixels(kSignedModes) == kTargetPixels);
+}
+
+REX_TEST_CASE("an XD3D depth texture has its depth in every component that the swizzle selects",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  constexpr rex::u32 kTextureType = 3;
+  constexpr rex::u32 kZeroBlueSwizzle = 4u << (18 + 2 * 3);
+  const auto count_pixels = [&](rex::u32 format) {
+    const rex::u32 texture =
+        device.GetTextureManager().CreateTexture(kWidth, kHeight, 1, 1, 0, format, 0, kTextureType);
+    REQUIRE(texture != 0);
+    device.GetStateManager().SetTexture(0, texture);
+    return CountTargetPixels(device);
+  };
+
+  // The first use of the texture clears its depth to 1.
+  CHECK(count_pixels(kDepthFormat) == kTargetPixels);
+  CHECK(count_pixels(kDepthFormat | kZeroBlueSwizzle) == 0);
 }
 
 REX_TEST_CASE("an XD3D unlock of a texture with a header of the title ends its lock", "[gpu]") {
