@@ -3032,6 +3032,40 @@ REX_TEST_CASE("an anisotropic XD3D texture has a host sampler with each mip filt
   }
 }
 
+REX_TEST_CASE("the anisotropic override applies to each XD3D texture with linear filters",
+              "[gpu]") {
+  using rex::xenos::AnisoFilter;
+  using rex::xenos::TextureFilter;
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SamplerReader samplers(device);
+  for (const TextureFilter mip : kMipFilters) {
+    INFO(static_cast<rex::u32>(mip));
+    for (const AnisoFilter title : {AnisoFilter::kDisabled, AnisoFilter::kMax161}) {
+      const auto draw = [&](TextureFilter mag, TextureFilter min) {
+        return samplers.Draw(mag, min, mip, title);
+      };
+      SetRuntimeSetting("gpu.anisotropic_override", "0");
+      const auto off = draw(TextureFilter::kLinear, TextureFilter::kLinear);
+      CHECK(off.max_anisotropy == 1);
+      SetRuntimeSetting("gpu.anisotropic_override", "1");
+      CHECK(draw(TextureFilter::kLinear, TextureFilter::kLinear).max_anisotropy == 1);
+      SetRuntimeSetting("gpu.anisotropic_override", "5");
+      CHECK(draw(TextureFilter::kLinear, TextureFilter::kLinear).max_anisotropy == 16);
+      SetRuntimeSetting("gpu.anisotropic_override", "3");
+      const auto on = draw(TextureFilter::kLinear, TextureFilter::kLinear);
+      CHECK(on.max_anisotropy == 4);
+      CHECK(on.index != 0);
+      CHECK(on.index != off.index);
+      CHECK(draw(TextureFilter::kPoint, TextureFilter::kLinear).max_anisotropy == 1);
+      CHECK(draw(TextureFilter::kLinear, TextureFilter::kPoint).max_anisotropy == 1);
+    }
+  }
+}
+
 REX_TEST_CASE("an XD3D indexed draw adds the base vertex to its indices", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
