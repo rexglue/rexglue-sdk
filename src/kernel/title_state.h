@@ -21,6 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -67,6 +68,12 @@ class IGraphicsSystemImpl;
 }  // namespace gpu
 namespace kernel {
 class TitleContext;
+namespace xd3d {
+class Device;
+}  // namespace xd3d
+
+/** Sets the device the XD3D shims call, null without a title. */
+void SetRunningDevice(xd3d::Device* device);
 }  // namespace kernel
 namespace ui {
 class IUISystemImpl;
@@ -439,15 +446,19 @@ class TitleState : public ITitleExit,
   std::atomic<u32> fiber_count{0}; /**< Fibers created, for unique IDs. */
   std::atomic<u32> audio_submit_logs{0};
 
-  [[nodiscard]] Result<void> AttachSystems(
-      gpu::IGraphicsSystemImpl* graphics, rex::ui::IUISystem* ui, ui::IUISystemImpl* ui_system_impl,
-      rex::hid::IInputSystem* input, rex::apu::IAudioSystem* audio, const VideoMode& video_mode);
+  [[nodiscard]] Result<void> AttachSystems(gpu::IGraphicsControl* graphics, rex::ui::IUISystem* ui,
+                                           ui::IUIControl* ui_control,
+                                           rex::hid::IInputSystem* input,
+                                           rex::apu::IAudioSystem* audio,
+                                           const VideoMode& video_mode,
+                                           std::span<xd3d::Device* const> devices = {});
 
  private:
   TitleRuntime& owner_;
 
   [[nodiscard]] Result<void> LoadKernel();
   [[nodiscard]] Result<void> InstallImage();
+  [[nodiscard]] Result<void> AttachDevice(std::span<xd3d::Device* const> devices);
   void DetachSystems();
 
   void ResolveRoots();
@@ -552,6 +563,8 @@ class TitleState : public ITitleExit,
   gpu::IGraphicsSystemImpl* graphics_ = nullptr;
   bool graphics_attached_ = false;
   std::unique_ptr<kernel::APU> apu_;
+  std::unique_ptr<xd3d::Device> device_; /**< The device of a title that no module gives one. */
+  xd3d::Device* running_device_ = nullptr;
 };
 
 /** Returns the kernel instance of a runtime, for the kernel, XAM and tests. */

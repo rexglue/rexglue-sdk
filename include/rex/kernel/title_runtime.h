@@ -174,7 +174,7 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
   bool IsRunning() const;
 
   /**
-   * @return The ID from the image, 0 when not loaded.
+   * @return The ID from the image, 0 when no title or no executable is loaded.
    */
   u32 GetTitleID() const;
 

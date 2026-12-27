@@ -278,6 +278,23 @@
 #endif
 
 /**
+ * Marks a declaration that rexgpu-xd3d exports.
+ *
+ * @code
+ * class REX_GPU_XD3D_API RenderDevice;
+ * @endcode
+ */
+#if REX_PLATFORM_WIN32
+#if defined(REX_BUILDING_GPU_XD3D)
+#define REX_GPU_XD3D_API __declspec(dllexport)
+#else
+#define REX_GPU_XD3D_API __declspec(dllimport)
+#endif
+#else
+#define REX_GPU_XD3D_API __attribute__((visibility("default")))
+#endif
+
+/**
  * Marks a translation entry point definition for export. It expands to nothing outside rexkernel,
  * so a hook a consumer defines stays local to it.
  *
