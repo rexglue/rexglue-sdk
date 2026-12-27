@@ -3146,6 +3146,29 @@ REX_TEST_CASE("an XD3D surface keeps the EDRAM base and the exponent bias of the
   CHECK(device.texture_manager->exponent_bias == 0);
 }
 
+REX_TEST_CASE("the header of an XD3D surface holds its EDRAM size in bytes", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  constexpr auto kHalfFormat =
+      static_cast<rex::u32>(rex::xenos::TextureFormat::k_16_16_16_16_FLOAT);
+  const auto get_size = [&](rex::u32 format) {
+    const rex::u32 surface = textures.CreateSurface(kWidth, kHeight, format, 0, 0);
+    REQUIRE(surface != 0);
+    const auto* header =
+        device.GetMemory().GetView().TranslateVirtual<const kernel_xd3d::SurfaceHeader*>(surface);
+    return rex::u32{header->size};
+  };
+
+  CHECK(get_size(kFormat) == 2 * 5120);
+  CHECK(get_size(kHalfFormat) == 4 * 5120);
+  CHECK(textures.GetSurfaceSize(1280, 720, kFormat, 0) == 720);
+  CHECK(textures.GetSurfaceSize(1280, 720, kFormat, 1) == 1440);
+  CHECK(textures.GetSurfaceSize(1280, 720, kFormat, 2) == 2880);
+}
+
 REX_TEST_CASE("the XD3D renderer counts the references of its device", "[gpu]") {
   UninitializeCountingRenderDevice device;
   XD3DRendererFixture renderer(device);

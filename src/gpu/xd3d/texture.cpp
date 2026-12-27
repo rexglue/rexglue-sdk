@@ -752,6 +752,14 @@ void FillSurfaceHeader(kernel::xd3d::SurfaceHeader& header, u32 width, u32 heigh
   header.format = format;
 }
 
+// True for the title formats that take two EDRAM tiles where the others take one.
+bool Has64BitSamples(u32 title_format) {
+  const xenos::TextureFormat format = GetTitleFormat(title_format);
+  return format == xenos::TextureFormat::k_16_16_16_16_EDRAM ||
+         format == xenos::TextureFormat::k_16_16_16_16_FLOAT ||
+         format == xenos::TextureFormat::k_32_32_FLOAT;
+}
+
 u32 GetSampleCount(u32 multisample) {
   return multisample == 0 ? 1u : multisample == 1 ? 2u : 4u;
 }
@@ -1833,7 +1841,7 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
     return 0;
   }
   // Can run a function of the title, called without the lock.
-  const u32 size = GetSurfaceSize(width, height, format, multisample);
+  const u32 tiles = GetSurfaceSize(width, height, format, multisample);
   std::lock_guard lock(render.mutex);
   if (!render.IsAttached()) {
     return 0;
@@ -1942,7 +1950,7 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
   auto* header = view.TranslateVirtual<kernel::xd3d::SurfaceHeader*>(address);
   FillSurfaceHeader(*header, width, height, format);
   header->surface_info = (multisample & 3) << kMultisampleShift;
-  header->size = size;
+  header->size = tiles * kEdramTileBytes;
   header->depth_info =
       (edram_base & kEdramBaseMask) |
       ((static_cast<u32>(exponent_bias) << kExponentBiasShift) & kExponentBiasMask);
@@ -1960,10 +1968,9 @@ u32 TextureManager::GetSurfaceSize(u32 width, u32 height, u32 format, u32 multis
   }
   const u32 samples_x = multisample >= 2 ? 2 : 1;
   const u32 samples_y = multisample >= 1 ? 2 : 1;
-  const u32 bytes_scale = GetBlockInfo(format).bytes > 4 ? 2 : 1;
   const u32 columns = (width * samples_x + kEdramTileWidth - 1) / kEdramTileWidth;
   const u32 rows = (height * samples_y + kEdramTileHeight - 1) / kEdramTileHeight;
-  return columns * rows * kEdramTileBytes * bytes_scale;
+  return columns * rows * (Has64BitSamples(format) ? 2 : 1);
 }
 
 void TextureManager::LockSurface(u32 surface, MappedPtr<kernel::xd3d::LockedRect> locked,

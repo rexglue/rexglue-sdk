@@ -463,6 +463,7 @@ class REX_KERNEL_API TextureManager : public ManagerBase {
   virtual void SetTextureHeader(u32 type, u32 width, u32 height, u32 depth, u32 levels, u32 usage,
                                 u32 format, u32 mip_packing, u32 argument8, u32 argument9,
                                 u32 argument10, u32 header, u32 base_size, u32 mip_size);
+  /** Returns the size of a surface in EDRAM tiles of 5120 bytes. */
   virtual u32 GetSurfaceSize(u32 width, u32 height, u32 format, u32 multisample);
   virtual void LockSurface(u32 surface, MappedPtr<LockedRect> locked, MappedPtr<const Rect> rect,
                            u32 flags);
