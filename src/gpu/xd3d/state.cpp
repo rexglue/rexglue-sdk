@@ -831,6 +831,9 @@ DrawCallState StateManager::Impl::GetDrawState(const RenderTargets& found) {
   draw.alpha_test = color_control.alpha_test_enable != 0;
   draw.alpha_function = color_control.alpha_func;
   draw.alpha_reference = registers->alpha_ref;
+  if (color_control.alpha_to_mask_enable) {
+    REXGPU_WARN_FIRST(1, "Alpha to mask is not supported, the draws cover all samples");
+  }
 
   const bool cutout =
       draw.alpha_test && (draw.alpha_function == xenos::CompareFunction::kGreater ||
