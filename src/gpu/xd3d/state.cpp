@@ -103,6 +103,9 @@ RenderTargets StateManager::Impl::FindTargets() const {
   if (!device.IsRunning()) {
     return found;
   }
+  found.color_addresses = targets;
+  found.depth_address = depth;
+  found.texture_generation = device.texture_generation.load(std::memory_order_relaxed);
   while (found.color_count < kernel::xd3d::kRenderTargetCount) {
     const u32 address = targets[found.color_count];
     HostTexture* target = address != 0 ? manager.GetHostTexture(address) : nullptr;
@@ -120,9 +123,6 @@ RenderTargets StateManager::Impl::FindTargets() const {
                       "left out");
     found.depth = nullptr;
   }
-  found.color_addresses = targets;
-  found.depth_address = depth;
-  found.texture_generation = device.texture_generation.load(std::memory_order_relaxed);
   return found;
 }
 
