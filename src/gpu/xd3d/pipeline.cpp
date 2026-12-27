@@ -134,6 +134,17 @@ u32 GetWorkerCount() {
   return std::max(processors > 5 ? std::min(count, processors - 3) : count, 2u);
 }
 
+// 0 for a pipeline without a geometry shader.
+u64 GetGeometryShader(const PipelineKey& key) {
+  if (key.rectangle_list) {
+    return xenos::kRectangleGeometryShaderHash;
+  }
+  if (key.clip_planes) {
+    return xenos::kClipPlaneGeometryShaderHash;
+  }
+  return key.topology == nri::Topology::POINT_LIST ? xenos::kPointGeometryShaderHash : 0;
+}
+
 std::string GetPipelineName(const PipelineKey& key) {
   return std::format("{:016X} {:016X}", u64{key.vertex_shader}, u64{key.pixel_shader});
 }
@@ -166,11 +177,7 @@ NRIPtr<nri::Pipeline> BuildPipeline(HostDevice& host, Shaders& shaders,
   add_stage(nri::StageBits::VERTEX_SHADER, vertex);
   const bool points = key.topology == nri::Topology::POINT_LIST;
   if (key.rectangle_list || key.clip_planes || (points && host.HasGeometryShader())) {
-    const std::span<const u8> geometry =
-        shaders.GetBytecode(key.rectangle_list ? xenos::kRectangleGeometryShaderHash
-                            : key.clip_planes  ? xenos::kClipPlaneGeometryShaderHash
-                                               : xenos::kPointGeometryShaderHash,
-                            true);
+    const std::span<const u8> geometry = shaders.GetBytecode(GetGeometryShader(key), true);
     if (!geometry.empty()) {
       add_stage(nri::StageBits::GEOMETRY_SHADER, geometry);
     } else if (key.rectangle_list || key.clip_planes) {
@@ -628,7 +635,8 @@ void ShaderManager::Impl::RebuildPipelines(u64 shader) {
       return;
     }
     for (auto& [key, entry] : manager_data.entries) {
-      if (key.vertex_shader != shader && key.pixel_shader != shader) {
+      if (key.vertex_shader != shader && key.pixel_shader != shader &&
+          GetGeometryShader(key) != shader) {
         continue;
       }
       if (entry.state == BuildState::kBuilding) {
