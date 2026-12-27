@@ -35,6 +35,7 @@
 #include <rex/setting.h>
 #include <rex/types.h>
 #include <rex/utility.h>
+#include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/shader_cache.h>
 #include <rex/xenos/state.h>
@@ -54,6 +55,15 @@ namespace rex::gpu::xd3d {
 inline constexpr u32 kVertexInputCount = 16;
 
 inline constexpr u32 kLockNoGPUCacheInvalidation = 0x2;
+
+// The view of a texture for the signs, the number format and the swizzle of one title format.
+struct SampledView {
+  u32 title_format = 0;
+  NRIPtr<nri::Descriptor> view;
+  NRIPtr<nri::Descriptor> linear_view;  // the values after the gamma curve, null without one
+  u32 slot = 0;
+  u32 linear_slot = 0;
+};
 
 struct HostTextureBase : NonCopyable {
   HostTextureInfo info;
@@ -78,6 +88,7 @@ struct HostTextureBase : NonCopyable {
   nri::Format format = nri::Format::UNKNOWN;
   u32 slot = 0;
   u32 linear_slot = 0;
+  std::vector<SampledView> other_views;  // for title formats other than title_format
   nri::AccessLayoutStage state = kStateUndefined;
   f32 scale_x = 1.0f;
   f32 scale_y = 1.0f;
@@ -102,7 +113,8 @@ struct HostTextureBase : NonCopyable {
   u32 locked_address = 0;  // the guest memory that LockRect returned
   u32 lock_count = 0;
   bool locked_for_write = false;  // by one of the open locks
-  u64 fetch_hash = 0;
+  std::array<u32, 6> fetch{};     // the fetch constant in the header of the title
+  u32 first_level = 0;            // the first level that was read from the memory of the title
 };
 
 class HostTexture : public HostTextureBase {
@@ -426,9 +438,15 @@ struct TextureManager::Impl {
   // The caller removed the surface from the registry and from the pool.
   void DestroyReleasedSurface(HostTexture& surface);
   void Unlock(HostTexture& texture, u32 base_address, u32 mips);
-  HostTexture* GetSampleSource(HostTexture& texture);
-  // `linear` selects the values after the gamma curve of a texture with the gamma sign mode.
-  u32 GetTextureSlot(HostTexture& texture, TextureDimension dimension, bool linear = false);
+  // Returns the source of a pending resolve that a draw can sample in place of the texture, else
+  // the texture after the copy. Without `title_format`, the draw reads the format of the texture.
+  HostTexture* GetSampleSource(HostTexture& texture,
+                               std::optional<u32> title_format = std::nullopt);
+  // `linear` selects the values after the gamma curve of a texture with the gamma sign mode. The
+  // signs, the number format and the swizzle are those of `title_format`, or without it those of
+  // the texture.
+  u32 GetTextureSlot(HostTexture& texture, TextureDimension dimension, bool linear = false,
+                     std::optional<u32> title_format = std::nullopt);
   u32 GetSamplerSlot(const SamplerState& sampler) const;
   // The source is the render target of the resolve that decides the scale, null for a draw.
   Attachment GetAttachment(HostTexture& texture, const HostTexture* source = nullptr);
@@ -444,9 +462,12 @@ struct TextureManager::Impl {
   // Copies the picture that a surface starts with. False when nothing is copied.
   bool CopyStartContent(HostTexture& target) const;
   void SetLastWritten(HostTexture& target) const;
-  // Takes the sign modes, the number format and the swizzle that the title wrote to the header of a
-  // texture after it was created.
-  void ReadHeaderFormat(HostTexture& texture, const kernel::xd3d::TextureHeader& header) const;
+  // Returns the title format in the header of a texture, whose sign modes, number format and
+  // swizzle the texture takes. None for a format with other texels.
+  std::optional<u32> ReadHeaderFormat(HostTexture& texture,
+                                      const kernel::xd3d::TextureHeader& header) const;
+  // Applies a changed header that has the same texels. False when the texture must be loaded again.
+  bool ChangeTitleHeader(HostTexture& texture, const xenos::TextureFetch& fetch) const;
   void CopyPendingResolve(HostTexture& destination);
   void QueueResolve(HostTexture& destination, u32 flags, u32 level, u32 layer);
   // Copies to a slice of a volume through a 2D texture, for a source that needs a copy pass.
@@ -509,6 +530,8 @@ struct StateManager::Impl {
   std::array<u32, kernel::xd3d::kTextureCount> textures{};
   std::array<HostTexture*, kernel::xd3d::kTextureCount> title_textures{};
   std::array<HostTexture*, kernel::xd3d::kTextureCount> project_textures{};
+  // The title format in the header that the title set last, for a texture that has a header.
+  std::array<std::optional<u32>, kernel::xd3d::kTextureCount> title_formats{};
   struct Stream {
     u32 buffer = 0;
     u32 offset = 0;
@@ -536,6 +559,13 @@ struct StateManager::Impl {
   HostTexture* GetTexture(u32 slot) const {
     return project_textures[slot] != nullptr ? project_textures[slot] : title_textures[slot];
   }
+  std::optional<u32> GetTextureFormat(u32 slot) const {
+    return project_textures[slot] != nullptr ? std::nullopt : title_formats[slot];
+  }
+  // After a change of a slot. A draw selects the source of a pending resolve by the format of the
+  // slot.
+  void UpdateTextureGeneration(u32 slot, const HostTexture* previous_texture,
+                               std::optional<u32> previous_format) const;
   RenderTargets FindTargets() const;
   // False after the title bound another target or a texture was created or destroyed.
   bool IsCurrent(const RenderTargets& found) const;

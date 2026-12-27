@@ -696,9 +696,9 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
     if (draws->texture_generation != rs.texture_generation.load(std::memory_order_relaxed) ||
         draws->transition_count != list->GetTransitionCount() ||
         draws->prepared_textures != sampled) {
-      for (HostTexture* texture : sampled) {
-        if (texture != nullptr) {
-          HostTexture& source = *textures.GetSampleSource(*texture);
+      for (u32 i = 0; i < kernel::xd3d::kTextureCount; ++i) {
+        if (sampled[i] != nullptr) {
+          HostTexture& source = *textures.GetSampleSource(*sampled[i], states.GetTextureFormat(i));
           textures.PrepareForSampling(source);
           // A clear that waits for its pass leaves the texture in the layout of a target.
           list->Transition(source.texture.get(), source.state, kStateShaderRead);

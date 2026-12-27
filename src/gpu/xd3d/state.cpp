@@ -252,6 +252,15 @@ bool StateManager::Impl::HasStreamData(u32 stream) const {
          u32{fetch[1]} == header->size - last.offset;
 }
 
+void StateManager::Impl::UpdateTextureGeneration(u32 slot, const HostTexture* previous_texture,
+                                                 std::optional<u32> previous_format) const {
+  const HostTexture* texture = GetTexture(slot);
+  if (texture != nullptr && texture->resolve_source != nullptr &&
+      (texture != previous_texture || GetTextureFormat(slot) != previous_format)) {
+    owner.GetRenderDevice().GetImpl().texture_generation.fetch_add(1, std::memory_order_relaxed);
+  }
+}
+
 StateManager::StateManager(RenderDevice& device)
     : kernel::xd3d::StateManager(device), impl_(std::make_unique<Impl>(*this)) {}
 
@@ -576,12 +585,16 @@ void StateManager::SetTexture(u32 sampler, u32 texture, [[maybe_unused]] u64 pen
     return;
   }
   Impl& impl = GetImpl();
+  const HostTexture* previous_texture = impl.GetTexture(sampler);
+  const std::optional<u32> previous_format = impl.GetTextureFormat(sampler);
   impl.textures[sampler] = texture;
   impl.project_textures[sampler] = nullptr;
   if (texture == 0) {
+    impl.UpdateTextureGeneration(sampler, previous_texture, previous_format);
     return;
   }
   impl.title_textures[sampler] = render_device.GetTextureManager().GetHostTexture(texture);
+  impl.title_formats[sampler] = std::nullopt;
   kernel::xd3d::DeviceConstants* constants = render_device.GetConstants();
   if (constants == nullptr) {
     return;
@@ -598,10 +611,11 @@ void StateManager::SetTexture(u32 sampler, u32 texture, [[maybe_unused]] u64 pen
   const u32 sign_modes = (u32{header->fetch[0]} >> 2) & 0xFF;
   const i32 exponent_bias = static_cast<i32>(u32{header->fetch[3]} << 13) >> 26;
   HostTexture* host_texture = impl.title_textures[sampler];
-  if (host_texture != nullptr && host_texture->title_address == texture &&
-      !host_texture->from_title_header && !host_texture->surface) {
-    render_device.GetTextureManager().GetImpl().ReadHeaderFormat(*host_texture, *header);
+  if (host_texture != nullptr && host_texture->title_address == texture && !host_texture->surface) {
+    impl.title_formats[sampler] =
+        render_device.GetTextureManager().GetImpl().ReadHeaderFormat(*host_texture, *header);
   }
+  impl.UpdateTextureGeneration(sampler, previous_texture, previous_format);
   if (host_texture != nullptr &&
       (exponent_bias != 0 || !HasTitleValues(host_texture->title_format, host_texture->format))) {
     REXGPU_WARN_FIRST(
@@ -907,6 +921,7 @@ Result<void> StateManager::OnAttachTitle() {
   impl.textures = {};
   impl.title_textures = {};
   impl.project_textures = {};
+  impl.title_formats = {};
   impl.stream_sources = {};
   impl.streams = {};
   impl.viewport = {};

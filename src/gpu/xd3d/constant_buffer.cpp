@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <optional>
 
 #include <rex/logging/log_category.h>
 #include <rex/xenos/fetch.h>
@@ -194,10 +195,11 @@ union TitleFormat {
   };
 };
 
-xenos::TextureFetch BuildTextureFetch(const HostTexture& texture, xenos::TextureFetch fetch) {
+xenos::TextureFetch BuildTextureFetch(const HostTexture& texture, u32 title_format,
+                                      xenos::TextureFetch fetch) {
   fetch.type = xenos::FetchConstantType::kTexture;
-  if (texture.title_format != 0) {
-    const TitleFormat format{texture.title_format};
+  if (title_format != 0) {
+    const TitleFormat format{title_format};
     fetch.format = static_cast<xenos::TextureFormat>(u32{format.format});
     if (!texture.from_title_header) {
       fetch.dword_0 = (fetch.dword_0 & ~(0xFFu << 2)) | (u32{format.signs} << 2);
@@ -315,24 +317,29 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
     texture_slots =
         FindTextureSlots(device.GetShaderCache(), state.vertex_shader, state.pixel_shader);
   }
-  const auto find_indices = [&textures, &texture_slots](HostTexture& texture, u32 slot) {
+  const auto find_indices = [&states, &textures, &texture_slots](HostTexture& texture, u32 slot) {
     std::array<u32, 3> indices{kNull2DSlot, kNull3DSlot, kNullCubeSlot};
     // The shader applies the gamma curve to a fetch constant slot.
     const bool linear = ((texture_slots.fetch_constant >> slot) & 1) == 0;
+    const std::optional<u32> title_format = states.GetTextureFormat(slot);
     const auto has_dimension = [&texture](TextureDimension dimension) {
       return texture.info.dimension == dimension ||
              texture.dimension_textures[static_cast<size_t>(dimension)] != nullptr;
     };
     if (has_dimension(TextureDimension::k2D)) {
-      indices[kTable2D] = textures.GetTextureSlot(texture, TextureDimension::k2D, linear);
+      indices[kTable2D] =
+          textures.GetTextureSlot(texture, TextureDimension::k2D, linear, title_format);
     }
     if (has_dimension(TextureDimension::k3D)) {
-      indices[kTable3D] = textures.GetTextureSlot(texture, TextureDimension::k3D, linear);
+      indices[kTable3D] =
+          textures.GetTextureSlot(texture, TextureDimension::k3D, linear, title_format);
     } else if (has_dimension(TextureDimension::k2DArray)) {
-      indices[kTable3D] = textures.GetTextureSlot(texture, TextureDimension::k2DArray, linear);
+      indices[kTable3D] =
+          textures.GetTextureSlot(texture, TextureDimension::k2DArray, linear, title_format);
     }
     if (has_dimension(TextureDimension::kCube)) {
-      indices[kTableCube] = textures.GetTextureSlot(texture, TextureDimension::kCube, linear);
+      indices[kTableCube] =
+          textures.GetTextureSlot(texture, TextureDimension::kCube, linear, title_format);
     } else if (((texture_slots.cube >> slot) & 1) != 0) {
       REXGPU_WARN_FIRST(4,
                         "The {}x{} texture 0x{:08X} in slot {} has no cube, which the shader "
@@ -417,7 +424,8 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
                   textures.GetSamplerSlot(sampler)};
       }
       put_index(kTableSampler, slot, cached.index);
-      fetch = BuildTextureFetch(*texture, fetch);
+      fetch = BuildTextureFetch(
+          *texture, states.GetTextureFormat(slot).value_or(texture->title_format), fetch);
     }
     if (offsets.texture_fetch != kernel::xd3d::kNoOffset) {
       WriteConstant(block, offsets.texture_fetch + slot * 6 * static_cast<u32>(sizeof(u32)),
