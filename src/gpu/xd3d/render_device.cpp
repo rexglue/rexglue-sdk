@@ -409,6 +409,14 @@ i32 RenderDevice::InitializeHardwareDevice(
   if (parameters) {
     GetPresentManager().SetPresentParameters(*parameters);
   }
+  // Before the functions of the title, which can create surfaces.
+  {
+    Impl& impl = GetImpl();
+    std::lock_guard lock(impl.mutex);
+    if (impl.IsRunning()) {
+      GetPresentManager().GetImpl().UpdateFrameSize(false);
+    }
+  }
   if (const Result<void> result = InitializeWithoutRing(parameters); !result) {
     REXGPU_ERROR("{}", result.error().message);
     return 0;
@@ -432,6 +440,7 @@ i32 RenderDevice::Reset(MappedPtr<const kernel::xd3d::PresentParameters> paramet
   Impl& impl = GetImpl();
   std::lock_guard lock(impl.mutex);
   if (impl.IsRunning()) {
+    GetPresentManager().GetImpl().UpdateFrameSize(false);
     GetStateManager().GetImpl().SetDefaultViewport();
   }
   return 0;

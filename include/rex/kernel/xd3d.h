@@ -518,7 +518,10 @@ class REX_KERNEL_API PresentManager : public ManagerBase {
    */
   void RaiseVBlank(IGuestInterrupts& interrupts);
 
-  /** Keeps the refresh rate and the interval, and gives the rate to the graphics system. */
+  /**
+   * Keeps the back buffer size, the refresh rate and the interval, and gives the rate to the
+   * graphics system.
+   */
   void SetPresentParameters(const PresentParameters& parameters);
   /**
    * Changes the interval between two swaps.
@@ -534,6 +537,11 @@ class REX_KERNEL_API PresentManager : public ManagerBase {
   u32 GetSwapCount() const { return swap_count_.load(std::memory_order_acquire); }
   u32 GetRefreshRate() const { return refresh_rate_.load(std::memory_order_relaxed); }
   u32 GetPresentationInterval() const { return interval_.load(std::memory_order_relaxed); }
+  /**
+   * Returns the size of the back buffer the title requested, 0 when it requested none. Any thread.
+   */
+  u32 GetBackBufferWidth() const { return back_buffer_width_.load(std::memory_order_relaxed); }
+  u32 GetBackBufferHeight() const { return back_buffer_height_.load(std::memory_order_relaxed); }
 
   Result<void> OnAttachTitle() override;
   void OnDetachTitle() override;
@@ -554,6 +562,8 @@ class REX_KERNEL_API PresentManager : public ManagerBase {
   std::atomic<u32> swap_count_{0};
   std::atomic<u32> refresh_rate_{0};
   std::atomic<u32> interval_{0};
+  std::atomic<u32> back_buffer_width_{0};
+  std::atomic<u32> back_buffer_height_{0};
   std::atomic<u32> callback_{0};
   std::atomic<bool> callback_failed_{false};
   u32 callback_data_ = 0;

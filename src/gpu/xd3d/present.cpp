@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -19,6 +20,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -30,6 +32,7 @@
 #include <rex/platform/perf.h>
 
 #include "gpu/xd3d/device_state.h"
+#include "gpu/xenos/host/present_policy.h"
 
 namespace rex::gpu::xd3d {
 
@@ -57,6 +60,60 @@ constexpr u32 kRampEntries = 256;
 constexpr u32 kRampBytes = sizeof(u16) * kRampEntries * 4;
 constexpr u32 kUploadPlacementAlignment = 512;
 constexpr u32 kAcquireAttempts = 2;
+constexpr std::chrono::milliseconds kWindowSizeSettleTime{250};
+constexpr u32 kMaxRenderSize = 16384;
+
+// Reduces one side of an area to the largest size with the ratio inside it. 0 keeps the area.
+void FitAspect(u32& width, u32& height, f32 aspect) {
+  if (aspect <= 0.0f) {
+    return;
+  }
+  if (static_cast<f32>(width) > static_cast<f32>(height) * aspect) {
+    width = std::max(static_cast<u32>(std::lround(static_cast<f32>(height) * aspect)), 1u);
+  } else {
+    height = std::max(static_cast<u32>(std::lround(static_cast<f32>(width) / aspect)), 1u);
+  }
+}
+
+bool ParseRenderSize(std::string_view text, u32& width_out, u32& height_out) {
+  const char* end = text.data() + text.size();
+  u32 width = 0;
+  u32 height = 0;
+  const auto first = std::from_chars(text.data(), end, width);
+  if (first.ec != std::errc() || first.ptr == end || *first.ptr != 'x') {
+    return false;
+  }
+  const auto second = std::from_chars(first.ptr + 1, end, height);
+  if (second.ec != std::errc() || second.ptr != end || width == 0 || height == 0 ||
+      width > kMaxRenderSize || height > kMaxRenderSize) {
+    return false;
+  }
+  width_out = width;
+  height_out = height;
+  return true;
+}
+
+f32 GetPictureAspect(std::string_view setting, const VideoMode& video_mode) {
+  const f32 video = video_mode.height != 0
+                        ? static_cast<f32>(video_mode.width) / static_cast<f32>(video_mode.height)
+                        : 0.0f;
+  if (setting.empty()) {
+    return video;
+  }
+  if (setting == "stretch") {
+    return 0.0f;
+  }
+  u32 width = 0;
+  u32 height = 0;
+  if (TryParsePresentAspect(setting, width, height)) {
+    return static_cast<f32>(width) / static_cast<f32>(height);
+  }
+  REXGPU_WARN(
+      "gpu.xd3d.present_aspect must be empty, stretch or a ratio such as 16:9, and {} is none of "
+      "them. The ratio of the video mode is used",
+      setting);
+  return video;
+}
 
 using GammaRamp = std::array<u16, size_t{kRampEntries} * 4>;
 
@@ -475,6 +532,144 @@ u32 PresentManager::GetOutputHeight() const {
   return present != nullptr ? present->output_height.load(std::memory_order_relaxed) : 0;
 }
 
+FrameSizeOptions PresentManager::GetFrameSize() const {
+  Impl& impl = GetImpl();
+  std::lock_guard lock(impl.frame_size_mutex);
+  return impl.frame_size;
+}
+
+void PresentManager::ApplyFrameSizeOptions() {
+  GetImpl().frame_size_requested.store(true, std::memory_order_release);
+}
+
+void PresentManager::OverrideFrameSize([[maybe_unused]] FrameSizeOptions& size) {}
+
+FrameSizeOptions PresentManager::Impl::GetSurfaceFrameSize() {
+  if (!frame_inputs) {
+    UpdateFrameSize(false);
+  }
+  return owner.GetFrameSize();
+}
+
+void PresentManager::Impl::ResetFrameSize() {
+  frame_inputs.reset();
+  swapped_width = 0;
+  swapped_height = 0;
+  pending_width = 0;
+  pending_height = 0;
+  frame_size_requested.store(false, std::memory_order_relaxed);
+  std::lock_guard lock(frame_size_mutex);
+  frame_size = {};
+}
+
+void PresentManager::Impl::UpdateFrameSize(bool at_swap) {
+  RenderDevice& device = owner.GetRenderDevice();
+  const RenderDevice::Impl& render = device.GetImpl();
+  const VideoMode& video_mode = device.GetVideoMode();
+
+  FrameSizeInputs inputs;
+  inputs.title_width = owner.GetBackBufferWidth();
+  inputs.title_height = owner.GetBackBufferHeight();
+  if (inputs.title_width == 0 || inputs.title_height == 0) {
+    inputs.title_width = swapped_width != 0 ? swapped_width : video_mode.width;
+    inputs.title_height = swapped_height != 0 ? swapped_height : video_mode.height;
+  }
+  inputs.title_width = std::max(inputs.title_width, 1u);
+  inputs.title_height = std::max(inputs.title_height, 1u);
+
+  inputs.output_width = owner.GetOutputWidth();
+  inputs.output_height = owner.GetOutputHeight();
+  if (at_swap && frame_inputs) {
+    const u32 used_width = frame_inputs->output_width;
+    const u32 used_height = frame_inputs->output_height;
+    bool settled = true;
+    if (inputs.output_width == used_width && inputs.output_height == used_height) {
+      pending_width = used_width;
+      pending_height = used_height;
+    } else if (inputs.output_width != pending_width || inputs.output_height != pending_height) {
+      pending_width = inputs.output_width;
+      pending_height = inputs.output_height;
+      pending_since = std::chrono::steady_clock::now();
+      settled = false;
+    } else {
+      settled = std::chrono::steady_clock::now() - pending_since >= kWindowSizeSettleTime;
+    }
+    if (!settled) {
+      inputs.output_width = used_width;
+      inputs.output_height = used_height;
+    }
+  }
+
+  if (render.graphics != nullptr) {
+    inputs.scale_x = render.graphics->resolution_scale_x.Get();
+    inputs.scale_y = render.graphics->resolution_scale_y.Get();
+  }
+  if (render.settings != nullptr) {
+    inputs.msaa = render.settings->msaa.Get();
+    inputs.render_size = render.settings->render_size.Get();
+    inputs.present_aspect = render.settings->present_aspect.Get();
+  }
+
+  const bool requested = at_swap && frame_size_requested.exchange(false, std::memory_order_acq_rel);
+  if (at_swap && !requested && frame_inputs == inputs) {
+    return;
+  }
+
+  FrameSizeOptions size{.title_width = inputs.title_width,
+                        .title_height = inputs.title_height,
+                        .output_width = inputs.output_width,
+                        .output_height = inputs.output_height,
+                        .render_width = inputs.title_width,
+                        .render_height = inputs.title_height,
+                        .sample_count = static_cast<u32>(inputs.msaa),
+                        .aspect = GetPictureAspect(inputs.present_aspect, video_mode)};
+  if (inputs.render_size == "window") {
+    if (size.output_width != 0 && size.output_height != 0) {
+      size.render_width = size.output_width;
+      size.render_height = size.output_height;
+      FitAspect(size.render_width, size.render_height, size.aspect);
+    }
+  } else if (!inputs.render_size.empty() && inputs.render_size != "title" &&
+             !ParseRenderSize(inputs.render_size, size.render_width, size.render_height)) {
+    REXGPU_WARN(
+        "gpu.xd3d.render_size must be title, window or a size such as 1920x1080, and {} is none of "
+        "them. The title size is used",
+        inputs.render_size);
+  }
+  size.render_width *= static_cast<u32>(inputs.scale_x);
+  size.render_height *= static_cast<u32>(inputs.scale_y);
+
+  const bool first = !frame_inputs.has_value();
+  const FrameSizeOptions previous = owner.GetFrameSize();
+  frame_inputs = std::move(inputs);
+  // An override that creates a surface reads the base values.
+  if (first) {
+    std::lock_guard lock(frame_size_mutex);
+    frame_size = size;
+  }
+  const FrameSizeOptions base = size;
+  owner.OverrideFrameSize(size);
+  size.title_width = base.title_width;
+  size.title_height = base.title_height;
+  size.output_width = base.output_width;
+  size.output_height = base.output_height;
+  size.render_width = std::max(size.render_width, 1u);
+  size.render_height = std::max(size.render_height, 1u);
+  {
+    std::lock_guard lock(frame_size_mutex);
+    frame_size = size;
+  }
+
+  const bool changed =
+      !first &&
+      (size.title_width != previous.title_width || size.title_height != previous.title_height ||
+       size.render_width != previous.render_width || size.render_height != previous.render_height ||
+       size.sample_count != previous.sample_count);
+  if (changed || requested) {
+    device.GetTextureManager().ApplySurfaceOptions();
+  }
+}
+
 i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
   REX_PROFILE_SCOPE("PresentManager::Swap");
   RenderDevice& device = GetRenderDevice();
@@ -489,18 +684,23 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
       auto& textures = device.GetTextureManager().GetImpl();
       auto& draws = device.GetDrawManager().GetImpl();
       CommandList* list = impl.GetCommandList();
+      const FrameSizeOptions frame = GetImpl().GetSurfaceFrameSize();
       PresentImage* filled = nullptr;
       PresentState present{.source = nullptr,
                            .left = 0.0f,
                            .top = 0.0f,
                            .right = 1.0f,
                            .bottom = 1.0f,
-                           .aspect = 0.0f,
+                           .aspect = frame.aspect,
                            .gamma = 1.0f};
       if (list != nullptr) {
         list->UnbindTargets();
         HostTexture* source =
             texture != 0 ? device.GetTextureManager().GetHostTexture(texture) : nullptr;
+        if (source != nullptr && source->title_width != 0 && GetImpl().swapped_width == 0) {
+          GetImpl().swapped_width = source->title_width;
+          GetImpl().swapped_height = source->title_height;
+        }
         if (source == nullptr) {
           source = draws.last_resolved != nullptr ? draws.last_resolved : draws.last_target;
         }
@@ -509,13 +709,6 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
           HostTexture* content = textures.GetSampleSource(*source);
           if (content != nullptr && !IsDepth(content->info.format)) {
             present.source = content;
-            const u32 title_width =
-                source->title_width != 0 ? source->title_width : source->info.width;
-            const u32 title_height =
-                source->title_height != 0 ? source->title_height : source->info.height;
-            present.aspect = title_height != 0
-                                 ? static_cast<f32>(title_width) / static_cast<f32>(title_height)
-                                 : 0.0f;
           }
         }
         OverridePresentState(present);
@@ -593,6 +786,7 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
       impl.AdvanceFrame();
       impl.DrainDestroyQueue();
       GetRenderDevice().GetShaderManager().GetImpl().SavePipelines();
+      GetImpl().UpdateFrameSize(true);
       draws.drew_since_swap = false;
       draws.MarkAllDirty();
 
@@ -686,6 +880,7 @@ Result<void> PresentManager::OnAttachTitle() {
 }
 
 void PresentManager::OnDetachTitle() {
+  GetImpl().ResetFrameSize();
   if (GetImpl().present == nullptr) {
     kernel::xd3d::PresentManager::OnDetachTitle();
     return;
@@ -859,13 +1054,7 @@ bool PresentManager::Impl::BeginPresent() const {
   if (list->BeginPass() && pipeline != nullptr) {
     u32 width = manager_data.chain_width;
     u32 height = manager_data.chain_height;
-    if (aspect > 0.0f) {
-      if (static_cast<f32>(width) > static_cast<f32>(height) * aspect) {
-        width = std::max(static_cast<u32>(std::lround(static_cast<f32>(height) * aspect)), 1u);
-      } else {
-        height = std::max(static_cast<u32>(std::lround(static_cast<f32>(width) / aspect)), 1u);
-      }
-    }
+    FitAspect(width, height, aspect);
     const u32 x = (manager_data.chain_width - width) / 2;
     const u32 y = (manager_data.chain_height - height) / 2;
     PresentConstants block;

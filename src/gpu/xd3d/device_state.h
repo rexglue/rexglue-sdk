@@ -13,6 +13,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <memory>
 #include <mutex>
@@ -30,6 +31,7 @@
 #include <rex/gpu/graphics_system.h>
 #include <rex/kernel/guest_allocator.h>
 #include <rex/platform.h>
+#include <rex/setting.h>
 #include <rex/types.h>
 #include <rex/utility.h>
 #include <rex/xenos/shader_cache.h>
@@ -48,6 +50,42 @@ struct ImDrawData;
 namespace rex::gpu::xd3d {
 
 inline constexpr u32 kVertexInputCount = 16;
+
+class XD3DSettings : public SettingOwner {
+ public:
+  XD3DSettings() : SettingOwner("gpu.xd3d") {}
+
+  REX_SETTING(std::string, host_api, "any",
+              "Host graphics API of the XD3D renderer. The default is Direct3D 12 on "
+              "Windows and Vulkan on other systems",
+              Allowed("any", "d3d12", "vulkan"), kInitOnly);
+  REX_SETTING(std::string, render_size, "title",
+              "Render size of a frame. title is the back buffer of the title, window follows the "
+              "window, and WxH is a fixed size such as 1920x1080. gpu.resolution_scale_x and y "
+              "multiply it");
+  REX_SETTING(i32, msaa, 0,
+              "Samples of the frame surfaces and of multisampled surfaces, 0 for the count of "
+              "the title. Draws and clears leave out a depth surface whose sample count differs "
+              "from the count of the color target",
+              Allowed("0", "1", "2", "4", "8"));
+  REX_SETTING(std::string, present_aspect, "",
+              "Aspect ratio of the picture, as W:H. Empty for the ratio of the video mode, "
+              "stretch to fill the window");
+};
+
+// What the frame size was computed from.
+struct FrameSizeInputs {
+  u32 title_width = 0;
+  u32 title_height = 0;
+  u32 output_width = 0;
+  u32 output_height = 0;
+  i32 scale_x = 1;
+  i32 scale_y = 1;
+  i32 msaa = 0;
+  std::string render_size;
+  std::string present_aspect;
+  bool operator==(const FrameSizeInputs&) const = default;
+};
 
 struct HostTextureBase : NonCopyable {
   HostTextureInfo info;
@@ -303,6 +341,7 @@ struct RenderDevice::Impl {
   std::mutex heap_mutex;
   std::unordered_map<u32, u32> aligned_allocations;
   const GraphicsSettings* graphics = nullptr;
+  const XD3DSettings* settings = nullptr;
   std::atomic<bool> stopped{true};
   bool abandoned = false;  // a stopped thread held the mutex, nothing is destroyed
   std::unique_ptr<kernel::GuestAllocator> heap;
@@ -509,6 +548,25 @@ struct PresentManager::Impl {
   PresentManager& owner;
   DataPtr<PresentManagerData> present;
   DataPtr<OverlayData> overlay;
+
+  // Under the renderer mutex.
+  std::optional<FrameSizeInputs> frame_inputs;
+  u32 swapped_width = 0;  // the first swapped texture, for a title without a back buffer size
+  u32 swapped_height = 0;
+  u32 pending_width = 0;  // a window size that is not used yet
+  u32 pending_height = 0;
+  std::chrono::steady_clock::time_point pending_since;
+
+  std::atomic<bool> frame_size_requested{false};
+  mutable std::mutex frame_size_mutex;  // a leaf lock
+  FrameSizeOptions frame_size{};
+
+  // Both need the renderer mutex.
+  void UpdateFrameSize(bool at_swap);
+  // Computes the frame size when nothing computed it yet.
+  FrameSizeOptions GetSurfaceFrameSize();
+  void ResetFrameSize();
+
   [[nodiscard]] Result<void> SetSurface(const NativeWindow& window);
   void ResizeSurface(u32 width, u32 height) const;
   FrameStatus WaitForFrame(u32 timeout_ms) const;

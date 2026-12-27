@@ -85,6 +85,8 @@ struct HostTextureInfo {
   u32 title_width = 0; /**< The size the title reads, 0 for a texture of the project. */
   u32 title_height = 0;
   bool has_content = false; /**< True after the first write. CreateHostTexture ignores it. */
+  f32 scale_x = 1.0f;       /**< Host pixels for each pixel of the title. CreateHostTexture */
+  f32 scale_y = 1.0f;       /**< ignores both. */
 };
 
 /** The host properties of a new surface or of a texture that is a render target. */
@@ -102,6 +104,26 @@ struct SurfaceOptions {
   bool reuse_memory; /**< False gives the surface memory that no later surface uses. */
   /** Another uncompressed color format can replace a color format. A depth format is fixed. */
   HostFormat host_format;
+  u32 edram_base;    /**< The first EDRAM tile of a surface, 0 when the title gave none. */
+  i32 exponent_bias; /**< The exponent bias of a color surface, 0 when the title gave none. */
+};
+
+/** The size of the title frame, of its host targets and of its picture in the window. */
+struct FrameSizeOptions {
+  u32 title_width; /**< The back buffer of the title. Not changed by OverrideFrameSize. */
+  u32 title_height;
+  /** The window in pixels, 0 with no window. Not changed by OverrideFrameSize. */
+  u32 output_width;
+  u32 output_height;
+  u32 render_width; /**< The host pixels for a target of the title size. */
+  u32 render_height;
+  /**
+   * 0 keeps the count that the title requests. Another value can give a color target and its depth
+   * surface different counts, and draws and clears then leave out the depth surface.
+   * TextureManager::OverrideSurface can give both one count.
+   */
+  u32 sample_count;
+  f32 aspect; /**< Width divided by height of the picture in the window, 0 fills the window. */
 };
 
 /** The viewport and scissor of a draw in host pixels. */
@@ -223,7 +245,7 @@ struct PresentState {
   f32 top;             /**< The top edge, from 0 to 1. */
   f32 right;           /**< The right edge, from 0 to 1. */
   f32 bottom;          /**< The bottom edge, from 0 to 1. */
-  f32 aspect;          /**< Width divided by height, 0 fills the window. */
+  f32 aspect;          /**< Width divided by height, 0 fills the window. Starts as the frame's. */
   f32 gamma;           /**< Exponent after the gamma ramp of the title. */
 };
 
@@ -369,9 +391,11 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
    * Changes the scale, the samples, the memory reuse and the host format of a surface before it is
    * created, and the scale and the host format of a texture before the first partial resolve or
    * draw to it. At a resolve the scale starts as the scale of the source, which the base keeps.
-   * Otherwise the base sets the scale of gpu.resolution_scale_x and y. A resolve of a whole surface
-   * that covers a texture with one level gives the texture the scale of the surface, without a
-   * call. The renderer reduces a scale whose size the host cannot create.
+   * Otherwise the base sets the scale to the render size divided by the title size of
+   * PresentManager::GetFrameSize. The base also sets the sample count of the frame size, when it
+   * is not 0, on a surface that has the title size or more than one sample. A resolve of a whole
+   * surface that covers a texture with one level gives the texture the scale of the surface,
+   * without a call. The renderer reduces a scale whose size the host cannot create.
    */
   virtual void OverrideSurface(SurfaceOptions& surface);
   /**
@@ -700,6 +724,13 @@ class REX_GPU_XD3D_API PresentManager : public kernel::xd3d::PresentManager {
   u32 GetOutputWidth() const;
   u32 GetOutputHeight() const;
 
+  /** Returns the sizes in use. Any thread. */
+  FrameSizeOptions GetFrameSize() const;
+  /**
+   * Applies OverrideFrameSize and OverrideSurface again at the end of the next swap. Any thread.
+   */
+  void ApplyFrameSizeOptions();
+
   i32 Swap(u32 texture, u32 scaler) override;
   void Present() override;
   void SynchronizeToPresentationInterval() override;
@@ -712,6 +743,12 @@ class REX_GPU_XD3D_API PresentManager : public kernel::xd3d::PresentManager {
  protected:
   /** Changes how a frame is presented. Called for each swap on the thread that swaps. */
   virtual void OverridePresentState(PresentState& present);
+  /**
+   * Changes the render size, the sample count and the aspect ratio. Called on a title thread
+   * when InitializeHardwareDevice or Reset runs, and at the end of a swap after the window, a
+   * setting of the frame size or ApplyFrameSizeOptions changed it.
+   */
+  virtual void OverrideFrameSize(FrameSizeOptions& size);
 
  private:
   friend class BufferManager;

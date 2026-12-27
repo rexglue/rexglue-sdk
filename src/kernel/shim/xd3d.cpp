@@ -769,6 +769,8 @@ void PresentManager::SetPresentParameters(const PresentParameters& parameters) {
   const u32 rate = parameters.refresh_rate;
   refresh_rate_.store(rate, std::memory_order_relaxed);
   interval_.store(parameters.presentation_interval, std::memory_order_relaxed);
+  back_buffer_width_.store(parameters.back_buffer_width, std::memory_order_relaxed);
+  back_buffer_height_.store(parameters.back_buffer_height, std::memory_order_relaxed);
   if (gpu::IGraphicsControl* graphics = GetDevice().GetGraphicsControl()) {
     graphics->SetRefreshRate(rate);
   }
@@ -793,6 +795,8 @@ void PresentManager::OnDetachTitle() {
   callback_.store(0, std::memory_order_relaxed);
   interval_.store(0, std::memory_order_relaxed);
   refresh_rate_.store(0, std::memory_order_relaxed);
+  back_buffer_width_.store(0, std::memory_order_relaxed);
+  back_buffer_height_.store(0, std::memory_order_relaxed);
 }
 
 void PresentManager::WaitForVBlank(u32 count) const {

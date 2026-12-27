@@ -35,16 +35,6 @@ namespace {
 // A thread that ended while it held the renderer mutex never releases it.
 constexpr std::chrono::milliseconds kDetachLockTimeout{250};
 
-class XD3DSettings : public SettingOwner {
- public:
-  XD3DSettings() : SettingOwner("gpu.xd3d") {}
-
-  REX_SETTING(std::string, host_api, "any",
-              "Host graphics API of the XD3D renderer. The default is Direct3D 12 on "
-              "Windows and Vulkan on other systems",
-              Allowed("any", "d3d12", "vulkan"), kInitOnly);
-};
-
 }  // namespace
 
 class XD3DGraphicsDriver final : public IGraphicsDriver {
@@ -144,6 +134,7 @@ Result<void> XD3DGraphicsDriver::Init(IInterfaceFactory& factory) {
                "the XD3D renderer did not shut down the last time it ran. Restart the program");
   }
   impl.graphics = graphics_;
+  impl.settings = &settings_;
   REX_TRY_VOID(impl.host.Create(
       api, d3d12 ? d3d12_settings_.adapter.Get() : vulkan_settings_.device.Get(),
       d3d12 ? d3d12_settings_.debug.Get() : vulkan_settings_.validation.Get(), nullptr));

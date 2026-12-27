@@ -74,6 +74,11 @@ constexpr u32 kLevelShift = 28;
 constexpr u32 kLayerShift = 22;
 constexpr u32 kLayerMask = 0x3F;
 constexpr u32 kMultisampleShift = 16;
+constexpr u32 kEdramBaseMask = 0xFFF;
+constexpr u32 kExponentBiasShift = 20;
+constexpr u32 kExponentBiasBits = 6;
+constexpr u32 kExponentBiasEnd = kExponentBiasShift + kExponentBiasBits;
+constexpr u32 kExponentBiasMask = ((1u << kExponentBiasBits) - 1) << kExponentBiasShift;
 
 constexpr u32 kEndianShift = 6;
 constexpr u32 kTiledShift = 8;
@@ -923,7 +928,9 @@ Attachment TextureManager::Impl::GetAttachment(HostTexture& texture, const HostT
                              .scale_y = source != nullptr ? source->scale_y : 1.0f,
                              .sample_count = 1,
                              .reuse_memory = false,
-                             .host_format = info.format};
+                             .host_format = info.format,
+                             .edram_base = 0,
+                             .exponent_bias = 0};
       scale_from_source = source != nullptr;
       texture.scale_source_address = source != nullptr ? source->title_address : 0;
       owner.OverrideSurface(surface);
@@ -1206,6 +1213,8 @@ HostTextureInfo TextureManager::GetTextureInfo(const HostTexture& texture) const
   std::lock_guard lock(render.mutex);
   HostTextureInfo info = texture.info;
   info.has_content = !texture.content_undefined || texture.resolve_source != nullptr;
+  info.scale_x = texture.scale_x;
+  info.scale_y = texture.scale_y;
   return info;
 }
 
@@ -1349,10 +1358,16 @@ void TextureManager::ApplySurfaceOptions() {
       }
     }
     u32 multisample = 0;
+    u32 edram_base = 0;
+    i32 exponent_bias = 0;
     if (texture->surface) {
       const auto* header =
           view.TranslateVirtual<const kernel::xd3d::SurfaceHeader*>(texture->title_address);
       multisample = (header->surface_info >> kMultisampleShift) & 3;
+      edram_base = header->depth_info & kEdramBaseMask;
+      // The shift extends the sign of the field.
+      exponent_bias = static_cast<i32>(header->depth_info << (32 - kExponentBiasEnd)) >>
+                      (32 - kExponentBiasBits);
     }
     SurfaceOptions surface{.is_texture = !texture->surface,
                            .address = texture->title_address,
@@ -1365,7 +1380,9 @@ void TextureManager::ApplySurfaceOptions() {
                            .scale_y = scale_source != nullptr ? scale_source->scale_y : 1.0f,
                            .sample_count = texture->surface ? GetSampleCount(multisample) : 1,
                            .reuse_memory = texture->reuse_memory,
-                           .host_format = GetDefaultHostFormat(*texture)};
+                           .host_format = GetDefaultHostFormat(*texture),
+                           .edram_base = edram_base,
+                           .exponent_bias = exponent_bias};
     const HostFormat base_format = surface.host_format;
     impl.scale_from_source = scale_source != nullptr;
     OverrideSurface(surface);
@@ -1393,14 +1410,19 @@ void TextureManager::ApplySurfaceOptions() {
 }
 
 void TextureManager::OverrideSurface(SurfaceOptions& surface) {
-  const auto& render = GetRenderDevice().GetImpl();
+  const FrameSizeOptions frame =
+      GetRenderDevice().GetPresentManager().GetImpl().GetSurfaceFrameSize();
+  const bool frame_surface =
+      surface.width == frame.title_width && surface.height == frame.title_height;
+  if (!surface.is_texture && frame.sample_count != 0 &&
+      (frame_surface || surface.sample_count > 1)) {
+    surface.sample_count = frame.sample_count;
+  }
   if (surface.is_texture && GetImpl().scale_from_source) {
     return;
   }
-  if (render.graphics != nullptr) {
-    surface.scale_x = static_cast<f32>(render.graphics->resolution_scale_x.Get());
-    surface.scale_y = static_cast<f32>(render.graphics->resolution_scale_y.Get());
-  }
+  surface.scale_x = static_cast<f32>(frame.render_width) / static_cast<f32>(frame.title_width);
+  surface.scale_y = static_cast<f32>(frame.render_height) / static_cast<f32>(frame.title_height);
 }
 
 u32 TextureManager::CreateTexture(u32 width, u32 height, u32 depth, u32 levels, u32 usage,
@@ -1526,7 +1548,7 @@ u32 TextureManager::CreateTexture(u32 width, u32 height, u32 depth, u32 levels, 
 }
 
 u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisample,
-                                  [[maybe_unused]] u32 parameters) {
+                                  u32 parameters) {
   auto& render = GetRenderDevice().GetImpl();
   if (width == 0 || height == 0) {
     return 0;
@@ -1545,6 +1567,17 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
                      "surface format {} (0x{:08X}) is not supported", format & kFormatMask, format);
     return 0;
   }
+  u32 edram_base = 0;
+  i32 exponent_bias = 0;
+  // The base, the hierarchical Z base and the color exponent bias of the title.
+  const be_u32* values =
+      parameters != 0
+          ? GetDevice().GetMemory().GetView().TryTranslateVirtual<const be_u32*>(parameters)
+          : nullptr;
+  if (values != nullptr) {
+    edram_base = values[0] & kEdramBaseMask;
+    exponent_bias = IsDepth(base_format) ? 0 : static_cast<i32>(u32{values[2]});
+  }
   SurfaceOptions surface{.is_texture = false,
                          .address = 0,
                          .width = width,
@@ -1556,7 +1589,9 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
                          .scale_y = 1.0f,
                          .sample_count = GetSampleCount(multisample),
                          .reuse_memory = true,
-                         .host_format = base_format};
+                         .host_format = base_format,
+                         .edram_base = edram_base,
+                         .exponent_bias = exponent_bias};
   OverrideSurface(surface);
   LimitScale(width, height, render.host.GetMaxTextureSize(), surface.scale_x, surface.scale_y);
   const HostFormat host_format = GetAllowedHostFormat(surface.host_format, base_format);
@@ -1615,6 +1650,9 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
   FillSurfaceHeader(*header, width, height, format);
   header->surface_info = (multisample & 3) << kMultisampleShift;
   header->size = size;
+  header->depth_info =
+      (edram_base & kEdramBaseMask) |
+      ((static_cast<u32>(exponent_bias) << kExponentBiasShift) & kExponentBiasMask);
   {
     std::unique_lock registry(render.registry_mutex);
     render.textures[address] = std::move(texture);
