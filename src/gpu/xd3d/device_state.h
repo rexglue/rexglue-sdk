@@ -499,6 +499,8 @@ struct DrawManager::Impl {
   DataPtr<FullscreenData> fullscreen;
   bool BindTargets(CommandList& list, const RenderTargets& targets) const;
   void MarkAllDirty();
+  // The next draw prepares its textures again.
+  void ResetPreparedTextures() const;
   bool Draw(const DrawCall& call);
   // The draw that DrawWithState records, null outside of it.
   PendingDraw* pending = nullptr;

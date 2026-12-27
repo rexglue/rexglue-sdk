@@ -380,7 +380,7 @@ bool DrawManager::Impl::RunFullscreenPass(CommandList& list, const FullscreenPas
   if (drawn) {
     list.Transition(*pass.target, kStateShaderRead);
   }
-  MarkAllDirty();
+  ResetPreparedTextures();
   return drawn;
 }
 
@@ -395,7 +395,7 @@ bool DrawManager::Impl::RunCopyPass(CommandList& list, const ResolveCopy& copy) 
   const bool drawn = RecordCopy(list, device.host, device.frames, *fullscreen, copy,
                                 textures.GetTextureSlot(*copy.source, TextureDimension::k2D));
   queries.ResumeQueries(list);
-  MarkAllDirty();
+  ResetPreparedTextures();
   return drawn;
 }
 

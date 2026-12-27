@@ -535,8 +535,12 @@ bool DrawManager::Impl::BindConstants(CommandList& list) {
     masks[stage] = 0;
     bool changed = false;
     if (constants_dirty) {
-      CopyFloats(block.words.data(), sources[stage], kFloatCount);
-      changed = true;
+      std::array<u32, kFloatCount> words{};
+      CopyFloats(words.data(), sources[stage], kFloatCount);
+      if (block.words != words) {
+        block.words = words;
+        changed = true;
+      }
     } else {
       while (groups != 0) {
         const u32 group = static_cast<u32>(std::countl_zero(groups));

@@ -277,6 +277,10 @@ DrawManager::Impl::Impl(DrawManager& owner)
 
 void DrawManager::Impl::MarkAllDirty() {
   constants_dirty = true;
+  ResetPreparedTextures();
+}
+
+void DrawManager::Impl::ResetPreparedTextures() const {
   if (draws != nullptr) {
     draws->texture_generation = 0;
     draws->prepared_textures = {};

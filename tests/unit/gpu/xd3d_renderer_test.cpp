@@ -2520,6 +2520,44 @@ REX_TEST_CASE("each XD3D draw of a list uses the registers that the title wrote 
         }) == rex::u64{9 + 8 + 9} * kHeight);
 }
 
+REX_TEST_CASE("an XD3D draw keeps its state after a full screen pass and a resolve", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  const TitleVertices vertices = BindTitleVertices(device);
+  std::ranges::copy(kTargetStrip, vertices.positions.begin());
+  xd3d::StateManager& states = device.GetStateManager();
+  xd3d::HostTexture* pass_target =
+      device.GetTextureManager().GetHostTexture(CreateSurfaceOf(device, kWidth, kHeight));
+  REQUIRE(pass_target);
+  const rex::u32 resolved = CreateColorTexture(device);
+  constexpr rex::f32 kHalfPixel = 0.5f;
+  SetTitleViewport(device, 0, 0, kWidth / 2, kHeight);
+
+  CHECK(CountPixels(device, [&] {
+          DrawStrip(device);
+          states.SetTexture(1, resolved);
+          ResolveTarget(device, resolved);
+          DrawStrip(device);
+        }) == kTargetPixels);
+  const std::unique_ptr<xd3d::OcclusionQuery> query =
+      device.GetQueryManager().CreateOcclusionQuery();
+  REQUIRE(query);
+  DrawStrip(device);
+  const std::array<rex::f32, 4> constants{kHalfPixel, kHalfPixel, kHalfPixel, kHalfPixel};
+  xd3d::FullscreenPass pass;
+  pass.pixel = GetDrawShaders().GetPixelShader();
+  pass.target = pass_target;
+  pass.constants = std::as_bytes(std::span(constants));
+  CHECK(device.GetDrawManager().DrawFullscreenPass(pass));
+  query->Begin();
+  DrawStrip(device);
+  query->End();
+  CHECK(WaitForPixels(device, *query) == kTargetPixels / 2);
+}
+
 REX_TEST_CASE("the XD3D title size comes from the back buffer or the video mode", "[gpu]") {
   FrameRenderDevice device;
   XD3DRendererFixture renderer(device);
