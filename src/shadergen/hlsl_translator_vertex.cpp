@@ -555,11 +555,11 @@ std::string BuildVertexInputDecoder() {
          "\treturn selector < 4u ? value[selector] : (selector == 5u ? 1.0 : 0.0);\n"
          "}\n\n" +
          std::format(
-             "float4 {}(uint type, uint4 words, float omitted_w)\n"
+             "float4 {}(uint type, uint4 words)\n"
              "{{\n"
              "\tif (type == 0u)\n"
              "\t{{\n"
-             "\t\treturn float4(0.0, 0.0, 0.0, omitted_w);\n"
+             "\t\treturn float4(0.0, 0.0, 0.0, 1.0);\n"
              "\t}}\n"
              "\tfloat4 value = float4(0.0, 0.0, 0.0, 0.0);\n"
              "\tswitch (type & 0x33Fu)\n"

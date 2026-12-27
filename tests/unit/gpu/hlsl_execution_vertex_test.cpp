@@ -246,7 +246,7 @@ class VertexFetchRunner {
         entry.is_signed = false;
         entry.is_integer = true;
         entry.swizzle = "xyzw";
-        entry.wrapper = std::format("{}(rexVertexInputType({}), {{input}}, 0.0)",
+        entry.wrapper = std::format("{}(rexVertexInputType({}), {{input}})",
                                     rex::xenos::kVertexInputDecoderName, i);
       }
       layout_.vertex_inputs.push_back(std::move(entry));

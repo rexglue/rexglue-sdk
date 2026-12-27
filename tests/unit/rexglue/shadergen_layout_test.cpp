@@ -1256,7 +1256,7 @@ trim_output = false
   const rex::xenos::VertexInputBinding* color = layout->FindVertexInput(0, ShaderUsage::kColor, 0);
   REQUIRE(color != nullptr);
   CHECK(color->location == 13);
-  CHECK(color->wrapper == "rexDecodeVertexInput(rexVertexInputType(13), {input}, 1.0)");
+  CHECK(color->wrapper == "rexDecodeVertexInput(rexVertexInputType(13), {input})");
 }
 
 REX_TEST_CASE("A base that is not reference or xd3d is an error", "[rexglue][shadergen]") {
@@ -1315,9 +1315,9 @@ REX_TEST_CASE("A vertex input of a file with the base xd3d replaces the one at i
   CHECK(layout->vertex_inputs[12].usage == ShaderUsage::kPosition);
   CHECK(layout->vertex_inputs[12].usage_index == 1);
   CHECK(layout->vertex_inputs[12].wrapper ==
-        "rexDecodeVertexInput(rexVertexInputType(12), {input}, 0.0)");
+        "rexDecodeVertexInput(rexVertexInputType(12), {input})");
   CHECK(layout->vertex_inputs[11].wrapper ==
-        "rexDecodeVertexInput(rexVertexInputType(11), {input}, 1.0)");
+        "rexDecodeVertexInput(rexVertexInputType(11), {input})");
   CHECK(layout->vertex_inputs[10].usage_index == base.vertex_inputs[10].usage_index);
 
   const std::pair<const char*, const char*> refused[] = {
