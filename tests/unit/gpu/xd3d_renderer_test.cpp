@@ -2822,26 +2822,30 @@ REX_TEST_CASE("an XD3D draw reads the indices past the size of its index buffer"
 
   constexpr rex::u32 kIndexBufferType = 2;
   constexpr rex::u32 kIndex16 = 1u << 29;
+  constexpr rex::u32 kIndex16In32 = 2u << 29;
   const rex::Result<rex::u32> address =
       device.GetMemory().Allocate(0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
   REQUIRE(address);
   const rex::u32 data = *address + 0x100;
   const rex::kernel::MemoryView view = device.GetMemory().GetView();
   auto* header = view.TranslateVirtual<kernel_xd3d::BufferHeader*>(*address);
-  header->resource.common = kIndexBufferType | kIndex16;
   header->address = data;
-  std::ranges::copy(std::array<rex::be_u16, 7>{0, 0, 1, 2, 1, 3, 2},
-                    view.TranslateVirtual<rex::be_u16*>(data));
   device.GetStateManager().SetIndices(*address);
 
-  for (const rex::u32 size : {0u, 8u, 14u}) {
-    CAPTURE(size);
-    header->size = size;
-    CHECK(CountPixels(device, [&] {
-            device.GetDrawManager().DrawIndexedVertices(
-                static_cast<rex::u32>(rex::xenos::PrimitiveType::kTriangleList), 0, 1, 6);
-          }) == kTargetPixels);
-  }
+  const auto check_sizes = [&](rex::u32 format, const std::array<rex::be_u16, 8>& indices) {
+    header->resource.common = kIndexBufferType | format;
+    std::ranges::copy(indices, view.TranslateVirtual<rex::be_u16*>(data));
+    for (const rex::u32 size : {0u, 8u, 14u}) {
+      CAPTURE(format, size);
+      header->size = size;
+      CHECK(CountPixels(device, [&] {
+              device.GetDrawManager().DrawIndexedVertices(
+                  static_cast<rex::u32>(rex::xenos::PrimitiveType::kTriangleList), 0, 1, 6);
+            }) == kTargetPixels);
+    }
+  };
+  check_sizes(kIndex16, {0, 0, 1, 2, 1, 3, 2, 0});
+  check_sizes(kIndex16In32, {0, 0, 2, 1, 3, 1, 0, 2});
 }
 
 REX_TEST_CASE("an XD3D rectangle list covers the whole rectangle", "[gpu]") {

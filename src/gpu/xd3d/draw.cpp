@@ -448,7 +448,10 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
     const bool wide = encoding.index_32bit;
     const u64 end = (u64{call.start} + call.count) * (wide ? sizeof(u32) : sizeof(u16));
     if (call.indices.empty()) {
-      upload_indices = end > index_data.size;
+      // A byte order of 32 bit words reads 16 bit indices in pairs.
+      const bool reads_pairs = !wide && encoding.endian > xenos::Endian::k8in16;
+      const u64 read_end = reads_pairs ? rex::RoundUpPow2(end, u64{sizeof(u32)}) : end;
+      upload_indices = read_end > index_data.size;
     }
     const u32 all_ones = wide ? kIndexMask : 0xFFFFu;
     reset_enabled = mode.multi_prim_ib_ena != 0;
