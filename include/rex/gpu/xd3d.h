@@ -108,8 +108,9 @@ struct TitleSurfaceInfo {
   u32 format;             /**< The format the title requested. */
   u32 sample_count;       /**< The count the title requested, 1 for a texture. */
   HostFormat host_format; /**< The host format that matches the title format. */
-  u32 edram_base;         /**< The first EDRAM tile of a surface, 0 when the title gave none. */
-  i32 exponent_bias;      /**< The exponent bias of a color surface, 0 when the title gave none. */
+  /** The first EDRAM tile of a surface. In ReuseSurfaceMemory, 0 when the title gave none. */
+  u32 edram_base;
+  i32 exponent_bias; /**< The exponent bias of a color surface, 0 when the title gave none. */
   /**
    * The surface whose partial resolve is the first write to a texture, else null. It is the texture
    * after that surface was released.
@@ -408,8 +409,10 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
    */
   virtual HostFormat GetSurfaceFormat(const TitleSurfaceInfo& surface);
   /**
-   * Returns false for a surface whose host memory no later surface may use. The base returns
-   * true. Called before a surface is created. Not called for a texture.
+   * Returns false for a surface with memory of its own, which shares its contents with no other
+   * surface. The base returns true. Such a surface takes no EDRAM tiles. Its size has no limit, and
+   * later surfaces can start at a lower tile. Called before a surface is created. Not called for a
+   * texture.
    */
   virtual bool ReuseSurfaceMemory(const TitleSurfaceInfo& surface);
   /** Copies a resolved surface to its texture. A project overrides it to use a pass of its own. */

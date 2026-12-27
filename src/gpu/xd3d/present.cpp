@@ -886,9 +886,9 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
         manager_data.image_ready.notify_all();
       }
 
-      textures.DestroyIdleSurfaces();
       impl.AdvanceFrame();
       impl.DrainDestroyQueue();
+      textures.DestroyIdleSurfaces();
       GetRenderDevice().GetShaderManager().GetImpl().SavePipelines();
       GetImpl().UpdateFrameSize(true);
       draws.drew_since_swap = false;

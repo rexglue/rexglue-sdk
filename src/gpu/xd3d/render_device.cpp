@@ -137,16 +137,25 @@ u32 RenderDevice::Impl::CreateResourceHeader(u32 size, u32 type) {
   if (address == 0) {
     return 0;
   }
+  ResetResourceHeader(address, size, type);
+  return address;
+}
+
+void RenderDevice::Impl::ResetResourceHeader(u32 address, u32 size, u32 type) const {
   std::memset(owner.GetMemory().GetView().TranslateVirtual<u8*>(address), 0, size);
   kernel::xd3d::ResourceHeader* header = HeaderAt(owner, address);
   header->common = type;
   header->reference_count = 1;
-  return address;
 }
 
 void RenderDevice::Impl::QueueDestroy(u32 address) {
   std::lock_guard lock(destroy_mutex);
   destroy_queue.push_back(address);
+}
+
+void RenderDevice::Impl::CancelDestroy(u32 address) {
+  std::lock_guard lock(destroy_mutex);
+  std::erase(destroy_queue, address);
 }
 
 void RenderDevice::Impl::DrainDestroyQueue() {
@@ -543,7 +552,7 @@ u32 RenderDevice::AddResourceReference(u32 resource) {
 u32 RenderDevice::ReleaseResource(u32 resource) {
   Impl& impl = GetImpl();
   std::unique_lock lock(impl.mutex);
-  const HostTexture* texture = impl.FindTexture(resource);
+  HostTexture* texture = impl.FindTexture(resource);
   const bool known = (texture != nullptr && !texture->from_title_header) ||
                      impl.FindBuffer(resource) || impl.FindShader(resource) ||
                      impl.FindDeclaration(resource);
@@ -558,6 +567,9 @@ u32 RenderDevice::ReleaseResource(u32 resource) {
   }
   header->reference_count = count - 1;
   if (count == 1) {
+    if (texture != nullptr) {
+      GetTextureManager().GetImpl().ReleaseSurface(*texture);
+    }
     impl.QueueDestroy(resource);
   }
   return count - 1;
@@ -566,11 +578,14 @@ u32 RenderDevice::ReleaseResource(u32 resource) {
 void RenderDevice::DestroyResource(u32 resource) {
   Impl& impl = GetImpl();
   std::unique_lock lock(impl.mutex);
-  const HostTexture* texture = impl.FindTexture(resource);
+  HostTexture* texture = impl.FindTexture(resource);
   const bool mirror = texture != nullptr && texture->from_title_header;
   const bool known = texture != nullptr || impl.FindBuffer(resource) || impl.FindShader(resource) ||
                      impl.FindDeclaration(resource);
   if (known) {
+    if (texture != nullptr) {
+      GetTextureManager().GetImpl().ReleaseSurface(*texture);
+    }
     impl.QueueDestroy(resource);
   }
   lock.unlock();

@@ -153,10 +153,7 @@ void TextureManager::Impl::PrepareForRendering(HostTexture& target, bool clears_
     CopyPendingResolve(target);
   }
   if (!target.resolve_destinations.empty()) {
-    const std::vector<HostTexture*> destinations = target.resolve_destinations;
-    for (HostTexture* destination : destinations) {
-      CopyPendingResolve(*destination);
-    }
+    CopyPendingResolvesFrom(target);
   }
   if (target.attachment == nullptr) {
     return;
@@ -180,7 +177,7 @@ void TextureManager::Impl::CopyPendingResolve(HostTexture& destination) {
   auto& render = owner.GetRenderDevice().GetImpl();
   std::erase(source->resolve_destinations, &destination);
   destination.resolve_source = nullptr;
-  if (source->content_undefined && source->texture != nullptr) {
+  if (source->content_undefined && source->texture != nullptr && render.IsRunning()) {
     CopyEDRAMContent(*source);
   }
   if (source->texture == nullptr || destination.texture == nullptr || source->content_undefined) {
@@ -222,10 +219,7 @@ void TextureManager::Impl::QueueResolve(HostTexture& destination, u32 flags, u32
       (destination.resolve_level != level || destination.resolve_layer != layer)) {
     CopyPendingResolve(destination);
   }
-  const std::vector<HostTexture*> readers = destination.resolve_destinations;
-  for (HostTexture* reader : readers) {
-    CopyPendingResolve(*reader);
-  }
+  CopyPendingResolvesFrom(destination);
   if (!FollowSourceScale(destination, *source)) {
     GetAttachment(destination, source);
   }

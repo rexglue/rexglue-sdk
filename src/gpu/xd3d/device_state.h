@@ -83,7 +83,12 @@ struct HostTextureBase : NonCopyable {
   u32 title_format = 0;
   bool bgra = false;  // the texture was created with the first component in the blue channel
   u32 title_sample_count = 1;
-  std::optional<u32> edram_base;  // of a surface, empty when the title gave none
+  u32 edram_base = 0;
+  u32 edram_tile_count = 0;  // 0 for a texture and for a surface with memory of its own
+  i32 exponent_bias = 0;
+  bool edram_allocated = false;   // the range comes from AllocateEdram
+  bool edram_overlapped = false;  // another surface used a part of the range
+  bool released = false;          // by the title
   bool surface = false;
   bool volume = false;
   bool from_title_header = false;
@@ -380,7 +385,9 @@ struct RenderDevice::Impl {
   u32 AllocateGuestMemory(u32 size, u32 alignment);  // 0 when the heap is full
   void FreeGuestMemory(u32 address);
   u32 CreateResourceHeader(u32 size, u32 type);
-  void QueueDestroy(u32 address);  // any thread
+  void ResetResourceHeader(u32 address, u32 size, u32 type) const;
+  void QueueDestroy(u32 address);   // any thread
+  void CancelDestroy(u32 address);  // any thread
   void DrainDestroyQueue();
   bool IsRunning() const;
   bool IsAttached() const { return !stopped.load(std::memory_order_acquire); }
@@ -396,6 +403,15 @@ struct TextureManager::Impl {
   HostTexture* CreateTexture(std::string_view name, const HostTextureInfo& info,
                              nri::Format format) const;
   void Destroy(HostTexture& texture);
+  // Null when no free range is large enough, or when the range ends outside of the EDRAM.
+  std::optional<u32> AllocateEdram(u32 tile_count) const;
+  void FreeEdram(u32 base, u32 tile_count) const;
+  void ReleaseSurface(HostTexture& surface) const;
+  // A released surface that can become the wanted one, null for none.
+  HostTexture* FindReleasedSurface(const HostTexture& wanted) const;
+  void CopyPendingResolvesFrom(HostTexture& source);
+  // The caller removed the surface from the registry and from the pool.
+  void DestroyReleasedSurface(HostTexture& surface);
   void Unlock(HostTexture& texture, u32 base_address, u32 mips);
   HostTexture* GetSampleSource(HostTexture& texture);
   // `linear` selects the values after the gamma curve of a texture with the gamma sign mode.
@@ -408,12 +424,13 @@ struct TextureManager::Impl {
   void RecreateWithContents(HostTexture& texture, f32 scale_x, f32 scale_y, HostFormat format,
                             u32 sample_count) const;
   void RecreateSurfaces();
-  void DestroyIdleSurfaces() const;
+  void DestroyIdleSurfaces();
   void PrepareForSampling(HostTexture& texture);
   // `clears_all` is true when the caller clears every pixel of the color target.
   void PrepareForRendering(HostTexture& target, bool clears_all = false);
-  // Gives a new color surface the content of the last one that was drawn to at its EDRAM base.
-  // False when no surface at the base has the same size, sample count and format.
+  // Gives a new color surface the content of the last one that was drawn to at its EDRAM base,
+  // which the title gave for both. False when no surface at the base has the same size, sample
+  // count and format.
   bool CopyEDRAMContent(HostTexture& target);
   void SetEDRAMSurface(HostTexture& target) const;
   // Takes the sign modes, the number format and the swizzle that the title wrote to the header of a

@@ -234,6 +234,7 @@ class DrawShaders {
     constexpr rex::u64 kPixelHash = 2;
     constexpr rex::u64 kNegativeTexelHash = 3;
     constexpr rex::u64 kBlueTexelHash = 4;
+    constexpr rex::u64 kEqualTexelHash = 5;
     const rex::test::TempFolder work{"rex_xd3d_shaders_"};
     rexglue::cli::BuildInput input;
     input.layout = layout_;
@@ -253,23 +254,40 @@ rexGeometryInput main([[vk::location(0)]] uint2 position : POSITION0)
     return output;
 }
 )";
-    const std::string texel_text =
+    const std::string texture_text =
         "Texture2D<float4> g_Texture2DDescriptorHeap[] : register(t0, space0);\n"
         "#ifdef __spirv__\n"
         "struct PushConstants { uint64_t vertex; uint64_t pixel; uint64_t shared_block; };\n"
         "[[vk::push_constant]] ConstantBuffer<PushConstants> g_PushConstants;\n"
         "#define TEXTURE_INDEX vk::RawBufferLoad<uint>(g_PushConstants.shared_block)\n"
+        "#define TEXTURE_INDEX_1 vk::RawBufferLoad<uint>(g_PushConstants.shared_block + 4)\n"
         "#else\n"
         "cbuffer TextureIndexes : register(" +
         layout_.shared_cbuffer_register + R"()
 {
     uint TEXTURE_INDEX;
+    uint TEXTURE_INDEX_1;
 };
 #endif
+)";
+    const std::string texel_text = texture_text + R"(
 float4 main() : SV_Target0
 {
     const float4 texel = g_Texture2DDescriptorHeap[TEXTURE_INDEX].Load(int3(0, 0, 0));
     if (!(CONDITION))
+    {
+        discard;
+    }
+    return float4(1, 1, 1, 1);
+}
+)";
+    const std::string equal_texel_text = texture_text + R"(
+float4 main(float4 position : SV_Position) : SV_Target0
+{
+    int3 texel = int3(int2(position.xy), 0);
+    float4 difference = abs(g_Texture2DDescriptorHeap[TEXTURE_INDEX].Load(texel) -
+                            g_Texture2DDescriptorHeap[TEXTURE_INDEX_1].Load(texel));
+    if (any(difference > 1.5 / 255.0))
     {
         discard;
     }
@@ -294,6 +312,10 @@ float4 main() : SV_Target0
          .name = "blue_texel",
          .type = ShaderContainerType::kPixel,
          .text = "#define CONDITION texel.z > 0.5\n" + texel_text},
+        {.hash = kEqualTexelHash,
+         .name = "equal_texel",
+         .type = ShaderContainerType::kPixel,
+         .text = equal_texel_text},
         {.hash = rex::xenos::kRectangleGeometryShaderHash,
          .name = "rectangle_geometry",
          .text = rex::xenos::RenderGeometryShader(layout_, GeometryShaderType::kRectangle),
@@ -315,10 +337,11 @@ float4 main() : SV_Target0
       if (shader.is_geometry_shader) {
         geometry.push_back(std::move(shader));
       } else {
-        (shader.hash == kVertexHash      ? vertex_
-         : shader.hash == kPixelHash     ? pixel_
-         : shader.hash == kBlueTexelHash ? blue_texel_
-                                         : negative_texel_) = std::move(shader);
+        (shader.hash == kVertexHash          ? vertex_
+         : shader.hash == kPixelHash         ? pixel_
+         : shader.hash == kBlueTexelHash     ? blue_texel_
+         : shader.hash == kNegativeTexelHash ? negative_texel_
+                                             : equal_texel_) = std::move(shader);
       }
     }
     auto files = rexglue::cli::RenderShaderCache(geometry, input.targets);
@@ -370,6 +393,10 @@ float4 main() : SV_Target0
   xd3d::ShaderBytecode GetBlueTexelShader() const {
     return {.d3d12 = blue_texel_.dxil, .vulkan = blue_texel_.spirv};
   }
+  /** Discards each pixel whose texels in texture 0 and texture 1 differ. */
+  xd3d::ShaderBytecode GetEqualTexelShader() const {
+    return {.d3d12 = equal_texel_.dxil, .vulkan = equal_texel_.spirv};
+  }
 
  private:
   const rex::xenos::ShaderBindingLayout layout_ = rex::xenos::MakeXD3DLayout();
@@ -382,6 +409,7 @@ float4 main() : SV_Target0
   rexglue::cli::CompiledShader pixel_;
   rexglue::cli::CompiledShader negative_texel_;
   rexglue::cli::CompiledShader blue_texel_;
+  rexglue::cli::CompiledShader equal_texel_;
 };
 
 const DrawShaders& GetDrawShaders() {
@@ -1045,6 +1073,107 @@ rex::u32 CreateFilledTexture(xd3d::RenderDevice& device, rex::u32 format, rex::u
   device.UnlockDeviceResource(texture, 0, 0);
   return texture;
 }
+
+// Color formats with red, green, blue and alpha in this order.
+constexpr rex::u32 kColorFormat = kFormat | kColorSwizzle;
+
+using Color = std::array<rex::f32, 4>;
+constexpr Color kGreen{0.0f, 1.0f, 0.0f, 1.0f};
+constexpr rex::u32 kRedClear = 0xFFFF0000;
+constexpr rex::u32 kGreenClear = 0xFF00FF00;
+
+rex::u32 CreateSurfaceAt(xd3d::RenderDevice& device, rex::u32 base, rex::u32 width, rex::u32 height,
+                         rex::u32 format = kColorFormat, rex::u32 multisample = 0) {
+  const rex::Result<rex::u32> address =
+      device.GetMemory().Allocate(0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(address);
+  auto* parameters = device.GetMemory().GetView().TranslateVirtual<rex::be_u32*>(*address);
+  parameters[0] = base;
+  parameters[1] = 0;
+  parameters[2] = 0;
+  const rex::u32 surface =
+      device.GetTextureManager().CreateSurface(width, height, format, multisample, *address);
+  REQUIRE(surface != 0);
+  return surface;
+}
+
+rex::u32 GetEdramBase(xd3d::RenderDevice& device, rex::u32 surface) {
+  const auto* header =
+      device.GetMemory().GetView().TranslateVirtual<const kernel_xd3d::SurfaceHeader*>(surface);
+  return header->depth_info & 0xFFF;
+}
+
+rex::u32 GetSurfaceIndex(xd3d::RenderDevice& device, rex::u32 surface) {
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  xd3d::HostTexture* texture = textures.GetHostTexture(surface);
+  REQUIRE(texture);
+  return textures.GetTextureIndex(*texture, xd3d::TextureDimension::k2D);
+}
+
+void ClearSurface(xd3d::RenderDevice& device, rex::u32 surface, rex::u32 color) {
+  device.GetStateManager().SetRenderTarget(0, surface);
+  device.GetDrawManager().Clear(0, {}, kClearTarget, color, 1.0, 0, 0);
+}
+
+// Counts the texels of a texture that have a color. The draws go to a surface at the end of the
+// EDRAM, and each count swaps.
+class TexelCounter {
+ public:
+  static constexpr rex::u32 kMaxWidth = 160;
+  static constexpr rex::u32 kMaxHeight = 64;
+
+  explicit TexelCounter(xd3d::RenderDevice& device) : device_(device) {
+    PrepareDraws(device);
+    target_ = CreateSurfaceAt(device, 2000, kMaxWidth, kMaxHeight);
+    pixel_ = device.GetShaderManager().CreateHostShader(rex::xenos::ShaderType::kPixel,
+                                                        GetDrawShaders().GetEqualTexelShader());
+    REQUIRE(pixel_ != 0);
+    expected_ = device.GetTextureManager().CreateHostTexture("expected color",
+                                                             {.width = 4 * kMaxWidth,
+                                                              .height = 4 * kMaxHeight,
+                                                              .format = xd3d::HostFormat::kRGBA32F,
+                                                              .render_target = true});
+    REQUIRE(expected_);
+  }
+
+  rex::u32 CreateTexture(rex::u32 width, rex::u32 height, rex::u32 format = kColorFormat) const {
+    constexpr rex::u32 kTextureType = 3;
+    const rex::u32 texture =
+        device_.GetTextureManager().CreateTexture(width, height, 1, 1, 0, format, 0, kTextureType);
+    REQUIRE(texture != 0);
+    return texture;
+  }
+
+  rex::u64 Count(rex::u32 texture, const Color& color, rex::u32 width, rex::u32 height) const {
+    device_.GetTextureManager().ClearTexture(*expected_, {color[0], color[1], color[2], color[3]});
+    xd3d::StateManager& states = device_.GetStateManager();
+    states.SetDepthStencilSurface(0);
+    states.SetRenderTarget(0, target_);
+    SetTitleViewport(device_, 0, 0, width, height);
+    states.SetTexture(0, texture, 0);
+    states.SetHostTexture(1, expected_);
+    states.SetPixelShader(pixel_);
+    device_.GetRegisters()->depth_control = 0;
+    return CountPixels(device_, [&] {
+      CHECK(DrawPositions(device_, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+    });
+  }
+
+  /** Resolves a whole surface to a new texture and counts its texels. */
+  rex::u64 CountResolved(rex::u32 surface, const Color& color, rex::u32 width, rex::u32 height,
+                         rex::u32 format = kColorFormat) const {
+    const rex::u32 texture = CreateTexture(width, height, format);
+    device_.GetStateManager().SetRenderTarget(0, surface);
+    ResolveTarget(device_, texture);
+    return Count(texture, color, width, height);
+  }
+
+ private:
+  xd3d::RenderDevice& device_;
+  rex::u32 target_ = 0;
+  rex::u32 pixel_ = 0;
+  xd3d::HostTexture* expected_ = nullptr;
+};
 
 constexpr rex::u32 kLockCountStep = 0x100;
 constexpr rex::u32 kRingBufferOffset = 0x30;
@@ -3167,6 +3296,101 @@ REX_TEST_CASE("the header of an XD3D surface holds its EDRAM size in bytes", "[g
   CHECK(textures.GetSurfaceSize(1280, 720, kFormat, 0) == 720);
   CHECK(textures.GetSurfaceSize(1280, 720, kFormat, 1) == 1440);
   CHECK(textures.GetSurfaceSize(1280, 720, kFormat, 2) == 2880);
+}
+
+REX_TEST_CASE("XD3D surfaces take the smallest free EDRAM range", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  constexpr rex::u32 kThreeTileHeight = 48;
+  constexpr rex::u32 kFourSamples = 2;
+  const rex::u32 three = CreateSurfaceOf(device, kWidth, kThreeTileHeight);
+  const rex::u32 second = CreateSurfaceOf(device, kWidth, kHeight);
+  const rex::u32 two = CreateSurfaceOf(device, kWidth, kHeight);
+  const rex::u32 last = CreateSurfaceOf(device, kWidth, kHeight);
+  CHECK(GetEdramBase(device, three) == 0);
+  CHECK(GetEdramBase(device, second) == 3);
+  CHECK(GetEdramBase(device, two) == 5);
+  CHECK(GetEdramBase(device, last) == 7);
+
+  // The ranges are free without a swap.
+  device.ReleaseResource(three);
+  device.ReleaseResource(two);
+  CHECK(device.GetTextureManager().CreateSurface(1280, 720, kFormat, kFourSamples, 0) == 0);
+  CHECK(GetEdramBase(device, CreateSurfaceOf(device, kWidth, kHeight)) == 5);
+  CHECK(GetEdramBase(device, CreateSurfaceOf(device, kWidth, kHeight)) == 0);
+
+  // A second release of one surface frees nothing.
+  device.ReleaseResource(last);
+  device.DestroyResource(last);
+  CHECK(GetEdramBase(device, CreateSurfaceOf(device, kWidth, kHeight)) == 7);
+  CHECK(GetEdramBase(device, CreateSurfaceOf(device, kWidth, kHeight)) == 9);
+
+  renderer.Detach();
+  renderer.RequireAttach(library);
+  CHECK(GetEdramBase(device, CreateSurfaceOf(device, kWidth, kHeight)) == 0);
+}
+
+REX_TEST_CASE("an XD3D surface shows what a released one left in its EDRAM range", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TexelCounter texels(device);
+  const auto create = [&](rex::u32 format) {
+    return device.GetTextureManager().CreateSurface(kWidth, kHeight, format, 0, 0);
+  };
+
+  SECTION("the same surface without a swap") {
+    const rex::u32 first = create(kColorFormat);
+    ClearSurface(device, first, kGreenClear);
+    device.ReleaseResource(first);
+    CHECK(texels.CountResolved(create(kColorFormat), kGreen, kWidth, kHeight) == kTargetPixels);
+  }
+  SECTION("the same surface after a swap") {
+    const rex::u32 first = create(kColorFormat);
+    ClearSurface(device, first, kGreenClear);
+    device.ReleaseResource(first);
+    Swap(device);
+    CHECK(texels.CountResolved(create(kColorFormat), kGreen, kWidth, kHeight) == kTargetPixels);
+  }
+  SECTION("a bound surface becomes the new one") {
+    const rex::u32 first = create(kColorFormat);
+    device.GetStateManager().SetRenderTarget(0, first);
+    device.ReleaseResource(first);
+    const rex::u32 second = create(kColorFormat);
+    CHECK(device.GetStateManager().GetHostRenderTarget(0) ==
+          device.GetTextureManager().GetHostTexture(second));
+  }
+  SECTION("a pending resolve keeps the picture of the released surface") {
+    const rex::u32 first = create(kColorFormat);
+    const rex::u32 texture = texels.CreateTexture(kWidth, kHeight);
+    ClearSurface(device, first, kGreenClear);
+    ResolveTarget(device, texture);
+    device.ReleaseResource(first);
+    ClearSurface(device, create(kColorFormat), kRedClear);
+    CHECK(texels.Count(texture, kGreen, kWidth, kHeight) == kTargetPixels);
+  }
+}
+
+REX_TEST_CASE("an XD3D surface with other samples does not take the memory of a released one",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  SetRuntimeSetting("gpu.xd3d.msaa", "4");
+  Swap(device);
+  const rex::u32 first = CreateSurfaceOf(device, kWidth, kHeight);
+  const rex::u32 index = GetSurfaceIndex(device, first);
+  device.ReleaseResource(first);
+  Swap(device);
+
+  constexpr rex::u32 kFourSamples = 2;
+  const rex::u32 second = CreateSurfaceOf(device, kWidth, kHeight, kFourSamples);
+  CHECK(GetEdramBase(device, second) == 0);
+  CHECK(GetSurfaceIndex(device, second) != index);
 }
 
 REX_TEST_CASE("the XD3D renderer counts the references of its device", "[gpu]") {
