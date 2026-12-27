@@ -1942,6 +1942,18 @@ REX_TEST_CASE("the clear of an XD3D resolve covers the resolved rectangle", "[gp
   CHECK(CountPixels(device, draw) == 200);
 }
 
+REX_TEST_CASE("an occlusion query counts each sample of an XD3D surface", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  constexpr rex::u32 kFourSamples = 2;
+  const rex::u32 surface = CreateSurfaceOf(device, kWidth, kHeight, kFourSamples);
+  device.GetStateManager().SetRenderTarget(0, surface);
+  CHECK(CountTargetPixels(device) == rex::u64{4} * kTargetPixels);
+}
+
 REX_TEST_CASE("an XD3D resolve reads the samples that its flags select", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);

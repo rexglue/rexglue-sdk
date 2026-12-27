@@ -54,7 +54,7 @@ struct Query {
 
 struct HostQuery {
   u32 index = 0;
-  u32 host_samples_per_sample = 1;
+  f64 title_samples_per_host_sample = 1.0;
   std::vector<std::shared_ptr<QueryResult>> results;
   u64 value = 0;
   bool copied = false;
@@ -391,8 +391,10 @@ void CollectResults(QueryManagerData& manager_data, Device& device) {
     }
     u64 samples = 0;
     std::memcpy(&samples, manager_data.mapped + host_query.index * kQueryBytes, sizeof(samples));
+    const u64 title_samples = static_cast<u64>(
+        std::llround(static_cast<f64>(samples) * host_query.title_samples_per_host_sample));
     for (const auto& result : host_query.results) {
-      result->samples += samples / host_query.host_samples_per_sample;
+      result->samples += title_samples;
       --result->pending;
     }
     manager_data.closed_queries.pop_front();
@@ -429,9 +431,10 @@ void BeginHostQuery(QueryManagerData& manager_data, Device& device, const StateM
     target = states.GetHostDepthTarget();
   }
   if (target != nullptr) {
-    const f32 scale =
-        target->scale_x * target->scale_y * static_cast<f32>(target->info.sample_count);
-    host_query.host_samples_per_sample = std::max(static_cast<u32>(std::lround(scale)), 1u);
+    const f64 host_samples = static_cast<f64>(target->scale_x) * target->scale_y *
+                             std::max(target->info.sample_count, 1u);
+    host_query.title_samples_per_host_sample =
+        static_cast<f64>(std::max(target->title_sample_count, 1u)) / host_samples;
   }
   for (const auto& query : manager_data.running_queries) {
     ++query->result->pending;
