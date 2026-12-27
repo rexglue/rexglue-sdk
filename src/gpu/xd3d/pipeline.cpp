@@ -405,7 +405,9 @@ void WritePipelineList(PipelineData& manager_data, Shaders& shaders) {
   if (const Result<void> written =
           rex::platform::WriteHostFile(GetPipelineListPath(manager_data), data);
       !written) {
-    REXGPU_WARN("The pipeline list was not written, {}", written.error().message);
+    REXGPU_WARN_FIRST(3, "The pipeline list was not written, {}", written.error().message);
+    std::lock_guard lock(manager_data.mutex);
+    manager_data.list_dirty = true;
   }
 }
 
@@ -438,7 +440,9 @@ void WriteVulkanCache(PipelineData& manager_data) {
   if (const Result<void> written =
           rex::platform::WriteHostFile(manager_data.folder / kVulkanCacheFile, blob);
       !written) {
-    REXGPU_WARN("The Vulkan pipeline cache was not written, {}", written.error().message);
+    REXGPU_WARN_FIRST(3, "The Vulkan pipeline cache was not written, {}", written.error().message);
+    std::lock_guard lock(manager_data.mutex);
+    manager_data.cache_dirty = true;
     return;
   }
   manager_data.cache_size = size;
@@ -680,6 +684,8 @@ void ShaderManager::Impl::StopPipelineThreads() {
   manager_data.requested_keys.clear();
   manager_data.entries.clear();
   manager_data.replaced_pipelines.clear();
+  manager_data.list_dirty = false;
+  manager_data.cache_dirty = false;
   manager_data.cache.reset();
 }
 
