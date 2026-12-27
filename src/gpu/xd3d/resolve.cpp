@@ -218,7 +218,6 @@ void TextureManager::Impl::CopyPendingResolve(HostTexture& destination) {
 void TextureManager::Impl::QueueResolve(HostTexture& destination, u32 flags, u32 level, u32 layer) {
   auto& render = owner.GetRenderDevice().GetImpl();
   auto& states = owner.GetRenderDevice().GetStateManager().GetImpl();
-  auto& draw = owner.GetRenderDevice().GetDrawManager().GetImpl();
   const u32 address = (flags & kResolveDepthStencil) != 0
                           ? states.depth
                           : states.targets[flags & kResolveTargetMask];
@@ -244,7 +243,6 @@ void TextureManager::Impl::QueueResolve(HostTexture& destination, u32 flags, u32
   destination.resolve_sample_mask = GetResolveSampleMask(flags, *source);
   destination.resolve_exponent_scale =
       std::ldexp(1.0f, static_cast<i32>(flags) >> static_cast<i32>(kResolveExponentBiasShift));
-  draw.last_resolved = &destination;
   render.texture_generation.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -317,7 +315,6 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
                      .clamp_color = GetTitleFormat(from->title_format) ==
                                     xenos::TextureFormat::k_2_10_10_10_FLOAT_EDRAM,
                      .sample_mask = GetResolveSampleMask(flags, *from)});
-        draw.last_resolved = to;
         render.texture_generation.fetch_add(1, std::memory_order_relaxed);
       }
     }

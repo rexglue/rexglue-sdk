@@ -214,13 +214,6 @@ void StateManager::Impl::UnbindTexture(HostTexture& texture, bool keep_bindings)
       auto_depth = auto_depth == texture.title_address ? 0 : auto_depth;
     }
   }
-  DrawManager::Impl& draw = owner.GetRenderDevice().GetDrawManager().GetImpl();
-  if (draw.last_target == &texture) {
-    draw.last_target = nullptr;
-  }
-  if (draw.last_resolved == &texture) {
-    draw.last_resolved = nullptr;
-  }
 }
 
 void StateManager::Impl::UnbindBuffer(u32 address) {

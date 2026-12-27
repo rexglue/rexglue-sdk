@@ -513,9 +513,15 @@ rex::u32 BindTarget(xd3d::RenderDevice& device) {
   return surface;
 }
 
+void SwapTarget(xd3d::RenderDevice& device) {
+  const rex::u32 target = device.GetStateManager().GetRenderTarget(0);
+  device.GetPresentManager().Swap(target, 0);
+  device.ReleaseResource(target);
+}
+
 void ClearAndSwap(xd3d::RenderDevice& device) {
   device.GetDrawManager().Clear(0, {}, kClearTarget, 0xFF00FF00, 1.0, 0, 0);
-  device.GetPresentManager().Swap(0, 0);
+  SwapTarget(device);
 }
 
 // A window of the platform. Windows only, the type is kNone on another platform.
@@ -3244,7 +3250,7 @@ REX_TEST_CASE("a project selects the XD3D frame that the window shows", "[gpu]")
   UnblockSwap(shown, present);
   CHECK(present.frames == 3);
 
-  // A swap of a title that did not draw shows no frame.
+  // A swap without a front texture shows no frame.
   Swap(device);
   CHECK(present.frames == 3);
   CHECK(present.gamma_calls == 4);

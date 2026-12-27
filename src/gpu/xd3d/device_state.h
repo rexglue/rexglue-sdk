@@ -563,8 +563,6 @@ struct DrawManager::Impl {
   VertexInput input;
   xenos::PrimitiveType primitive = xenos::PrimitiveType::kTriangleList;
   bool constants_dirty = true;
-  HostTexture* last_target = nullptr;
-  HostTexture* last_resolved = nullptr;
   bool drew_since_swap = false;
   bool UpdateSharedConstants(const DrawCallState& state, f32 scale_x, f32 scale_y,
                              bool apply_transform);

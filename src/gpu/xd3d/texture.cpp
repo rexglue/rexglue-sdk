@@ -804,7 +804,6 @@ HostTexture* TextureManager::Impl::CreateTexture(std::string_view name, const Ho
 
 void TextureManager::Impl::Destroy(HostTexture& texture) {
   auto& render = owner.GetRenderDevice().GetImpl();
-  auto& draw = owner.GetRenderDevice().GetDrawManager().GetImpl();
 
   if (IsLevelSurface(texture)) {
     auto* header =
@@ -833,12 +832,6 @@ void TextureManager::Impl::Destroy(HostTexture& texture) {
   }
   CancelPendingResolve(texture);
 
-  if (draw.last_target == &texture) {
-    draw.last_target = nullptr;
-  }
-  if (draw.last_resolved == &texture) {
-    draw.last_resolved = nullptr;
-  }
   const auto unview = [&texture](HostTexture& other) {
     for (HostTexture*& view : other.dimension_textures) {
       if (view == &texture) {
@@ -2065,8 +2058,6 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
       impl.CopyPendingResolvesFrom(*released);
       impl.textures->RemoveEDRAMSurface(*released);
       released->content_undefined = true;
-      DrawManager::Impl& draw = GetRenderDevice().GetDrawManager().GetImpl();
-      draw.last_target = draw.last_target == released ? nullptr : draw.last_target;
     }
     released->released = false;
     released->exponent_bias = exponent_bias;

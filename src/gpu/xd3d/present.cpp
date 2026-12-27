@@ -837,9 +837,9 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
           GetImpl().swapped = {source->title_width, source->title_height};
         }
         if (source == nullptr) {
-          source = draws.last_resolved != nullptr ? draws.last_resolved : draws.last_target;
-        }
-        if (source != nullptr) {
+          REXGPU_WARN_FIRST(
+              4, "A swap of the unknown front texture 0x{:08X} keeps the last picture", texture);
+        } else {
           uses_pwl_ramp = UsesPWLRamp(*source);
           textures.PrepareForSampling(*textures.GetSampleSource(*source));
           if (!IsDepth(source->info.format) && draws.drew_since_swap) {
