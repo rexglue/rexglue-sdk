@@ -104,6 +104,7 @@ constexpr std::string_view kExactTextureHeaps = R"(
 #ifndef REXGLUE_SHADER_EXACT_TEXTURE_HEAPS
 #define REXGLUE_SHADER_EXACT_TEXTURE_HEAPS
 
+#ifndef __METAL_VERSION__
 #ifdef __spirv__
 [[vk::binding(1, 0)]]
 #endif
@@ -120,6 +121,7 @@ Texture2DArray<uint4> g_ExactTextureCubeDescriptorHeap[] : register(t0, space7);
 [[vk::binding(3, 1)]]
 #endif
 Texture2DArray<uint4> g_ExactTexture2DArrayDescriptorHeap[] : register(t0, space8);
+#endif
 
 #endif
 )";

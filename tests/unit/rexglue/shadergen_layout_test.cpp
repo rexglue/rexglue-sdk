@@ -537,6 +537,49 @@ REX_TEST_CASE("Two entries for one interpolator are an error", "[rexglue][shader
                  "[[interpolator]] number 3: the usage TEXCOORD with index 0 repeats number 1"));
 }
 
+REX_TEST_CASE("The metal table names the function and the buffers of a Metal shader",
+              "[rexglue][shadergen]") {
+  const rex::xenos::MetalBindings reference = rex::xenos::MakeReferenceLayout().metal;
+  CHECK(reference.entry == "shaderMain");
+  CHECK(reference.address_buffer == 0);
+  CHECK(reference.texture_2d_heap == 1);
+  CHECK(reference.texture_3d_heap == 2);
+  CHECK(reference.texture_cube_heap == 3);
+  CHECK(reference.texture_2d_array_heap == 4);
+  CHECK(reference.sampler_heap == 5);
+  CHECK(reference.exact_texture_2d_heap == 6);
+  CHECK(reference.exact_texture_3d_heap == 7);
+  CHECK(reference.exact_texture_cube_heap == 8);
+  CHECK(reference.exact_texture_2d_array_heap == 9);
+
+  auto layout = rexglue::cli::ParseShaderBindingLayout(
+      "[metal]\nentry = \"titleMain\"\naddress_buffer = 12\nsampler_heap = 30\n");
+  REQUIRE(layout);
+  rex::xenos::MetalBindings expected = reference;
+  expected.entry = "titleMain";
+  expected.address_buffer = 12;
+  expected.sampler_heap = 30;
+  CHECK(layout->metal == expected);
+
+  const std::pair<const char*, const char*> errors[] = {
+      {"[metal]\nentry = \"main\"\n", "[metal] 'entry' must be an identifier other than main"},
+      {"[metal]\nentry = \"9lives\"\n", "not '9lives'"},
+      {"[metal]\nentry = \"\"\n", "[metal] 'entry' must be an identifier"},
+      {"[metal]\naddress_buffer = 31\n", "[metal] 'address_buffer' must be at most 30, not 31"},
+      {"[metal]\ntexture_3d_heap = 0\n",
+       "[metal] 'address_buffer' and 'texture_3d_heap' are both buffer 0"},
+      {"[metal]\nsampler_heap = \"5\"\n", "sampler_heap"},
+      {"[metal]\nheap = 5\n", "heap"},
+      {"metal = 5\n", "'metal' must be a table"},
+  };
+  for (const auto& [text, message] : errors) {
+    INFO(text);
+    auto bad = rexglue::cli::ParseShaderBindingLayout(text);
+    REQUIRE_FALSE(bad);
+    CHECK(Mentions(bad.error().message, message));
+  }
+}
+
 REX_TEST_CASE("A descriptor table size that is 0 or not a multiple of 16 is an error",
               "[rexglue][shadergen]") {
   for (const char* size : {"0", "8", "24"}) {

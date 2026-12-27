@@ -437,6 +437,32 @@ struct CompileArguments {
   bool operator==(const CompileArguments&) const = default;
 };
 
+/**
+ * Where the Metal entry point of an emitted shader finds its inputs, the TOML table `[metal]`. The
+ * address buffer holds the three 64 bit addresses of the constant blocks, in the order of the push
+ * constant struct. Each heap is an argument buffer that holds one array of textures or samplers.
+ */
+struct MetalBindings {
+  /** The name of the vertex or fragment function. */
+  std::string entry = "shaderMain";
+  /** The buffer index of the addresses of the constant blocks. */
+  u32 address_buffer = 0;
+  /** The buffer indexes of the heaps of float views. */
+  u32 texture_2d_heap = 1;
+  u32 texture_3d_heap = 2;
+  u32 texture_cube_heap = 3;
+  u32 texture_2d_array_heap = 4;
+  /** The buffer index of the sampler heap. */
+  u32 sampler_heap = 5;
+  /** The buffer indexes of the heaps of integer views, which exact slots read. */
+  u32 exact_texture_2d_heap = 6;
+  u32 exact_texture_3d_heap = 7;
+  u32 exact_texture_cube_heap = 8;
+  u32 exact_texture_2d_array_heap = 9;
+
+  bool operator==(const MetalBindings&) const = default;
+};
+
 /** The accuracy of one group of operations of the emitted shaders. */
 enum class Accuracy : u8 {
   kFast,  /**< Host operations and host samplers, results can differ from the console. */
@@ -585,6 +611,9 @@ struct ShaderBindingLayout {
   CompileArguments dxil;
   /** The arguments of the SPIR-V compile, which the tool starts with -spirv. */
   CompileArguments spirv;
+
+  /** The inputs of the Metal entry point. */
+  MetalBindings metal;
 
   /**
    * Finds the host attribute for a vertex shader input.

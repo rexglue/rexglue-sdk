@@ -108,7 +108,7 @@ u32 GetRowSources(const fetch::TextureFormatRow& row) {
 }
 
 std::string RenderFormatRows() {
-  std::string out = std::format("\nstatic const uint rexTextureFormatRows[{}][{}] =\n{{\n",
+  std::string out = std::format("\nREX_TABLE uint rexTextureFormatRows[{}][{}] =\n{{\n",
                                 fetch::kTextureFormatRows.size(), static_cast<u32>(kRowValueCount));
   std::string_view separator;
   for (const fetch::TextureFormatRow& row : fetch::kTextureFormatRows) {
@@ -373,10 +373,10 @@ std::string RenderLevelComponent(const DecodeFunction& function) {
       function.decode_class, taps, channels, kOffsets, field, Value("gammaCurve"),
       Value("component"), source, lanes, Value("numberMode"));
   return std::format(
-      "\nuint4 {}(out bool isSigned, out uint2 laneBits, {}bool4 isBorder, uint word, uint offset, "
-      "uint width, uint grid, uint gammaCurve, uint component, uint source, uint sign, bool "
-      "isSingle, uint scaleSign, uint gammaLanes, uint signedBits, uint borderColor, uint "
-      "fullBorder, uint packedBorder, uint numberMode)\n"
+      "\nuint4 {}(REX_OUT(bool) isSigned, REX_OUT(uint2) laneBits, {}bool4 isBorder, uint word, "
+      "uint offset, uint width, uint grid, uint gammaCurve, uint component, uint source, uint "
+      "sign, bool isSingle, uint scaleSign, uint gammaLanes, uint signedBits, uint borderColor, "
+      "uint fullBorder, uint packedBorder, uint numberMode)\n"
       "{{\n"
       "{}"
       "\tisSigned = {};\n"
@@ -449,8 +449,8 @@ std::string RenderTapLine() {
   const Taps::NormalizedCoordinate coordinate = {Value("normalized.x"), Value("normalized.y")};
   const auto line = Taps(e).Line(coordinate, Value("gradient"), Value("ratio"), Value("tapCount"));
   return std::format(
-      "\nvoid rexGetTapLine(uint2 normalized, uint gradient, uint ratio, uint tapCount, out uint2 "
-      "first, out uint2 halfStep)\n"
+      "\nvoid rexGetTapLine(uint2 normalized, uint gradient, uint ratio, uint tapCount, "
+      "REX_OUT(uint2) first, REX_OUT(uint2) halfStep)\n"
       "{{\n"
       "{}"
       "\tfirst = uint2({}, {});\n"
@@ -498,8 +498,8 @@ std::string RenderLevelTaps() {
   const auto point = indices.InBorder(any_point, Value("size"), Value("borderSize"));
   return std::format(
       "\nvoid rexGetLevelTaps(uint anyCoordinate, bool isBelowAxis, uint size, uint clampMode, "
-      "uint borderSize, bool isLinear, bool isFace, out uint2 texel, out bool2 isBorder, out uint2 "
-      "weight)\n"
+      "uint borderSize, bool isLinear, bool isFace, REX_OUT(uint2) texel, REX_OUT(bool2) isBorder, "
+      "REX_OUT(uint2) weight)\n"
       "{{\n"
       "\tuint coordinate = anyCoordinate;\n"
       "\tbool isNegative = isBelowAxis;\n"
@@ -572,9 +572,8 @@ std::string RenderLayerTaps() {
   return std::format(
       "\n// The two layers count as one when both taps read the same layer or the border.\n"
       "void rexGetLayerTaps(uint coordinate, bool isNegative, uint size, uint clampMode, uint "
-      "borderSize, bool isLinear, bool isVolume, out uint2 layer, out bool2 isBorder, out uint2 "
-      "weight, out bool "
-      "isBlended)\n"
+      "borderSize, bool isLinear, bool isVolume, REX_OUT(uint2) layer, REX_OUT(bool2) isBorder, "
+      "REX_OUT(uint2) weight, REX_OUT(bool) isBlended)\n"
       "{{\n"
       "\tisBlended = false;\n"
       "\tweight = uint2(64u, 0u);\n"
@@ -640,7 +639,8 @@ std::string RenderViewReads() {
         "\tcase {}u:\n"
         "\t\ttexel = {}[textureIndex].Load({});\n"
         "\t\tbreak;\n",
-        view, table.heap, table.has_layers ? "int4(unit, mip)" : "int3(unit.xy, mip)");
+        view, table.heap,
+        table.has_layers ? "int4(int3(unit), int(mip))" : "int3(int2(unit.xy), int(mip))");
   }
   return std::format(
       "\n// view selects the table. 0 is a 1D or a 2D texture, 1 a stacked texture, 2 a 3D texture "
@@ -679,7 +679,7 @@ constexpr fetch::AxisTaps<Value> kRowTaps = {
 
 /** A loop over the four components, to its opening brace. */
 constexpr std::string_view kComponentLoop =
-    "\t[loop] for (uint component = 0u; component < 4u; ++component)\n"
+    "\tREX_LOOP for (uint component = 0u; component < 4u; ++component)\n"
     "\t{\n";
 
 /** The variables of a component of kComponentLoop. */
@@ -1079,15 +1079,15 @@ std::string RenderFetch() {
       "{1}"
       "\tuint4 sums[4] = {2};\n"
       "\tbool isLayerBlended = false;\n"
-      "\t[loop] for (uint tap = 0u; tap < level.tapCount; ++tap)\n"
+      "\tREX_LOOP for (uint tap = 0u; tap < level.tapCount; ++tap)\n"
       "\t{{\n"
       "{3}"
       "\tuint2 columnTap = rexGetTapCoordinate(columnFirst, columnHalfStep, tap, level.tapCount);\n"
       "\tuint2 rowTap = rexGetTapCoordinate(rowFirst, rowHalfStep, tap, level.tapCount);\n"
-      "\t[loop] for (uint i = 0u; i < {4}; ++i)\n"
+      "\tREX_LOOP for (uint i = 0u; i < {4}; ++i)\n"
       "\t{{\n"
       "{5}"
-      "\t[loop] for (uint j = 0u; j < {6}; ++j)\n"
+      "\tREX_LOOP for (uint j = 0u; j < {6}; ++j)\n"
       "\t{{\n"
       "{7}"
       "\tswitch ({8})\n"
@@ -1114,8 +1114,8 @@ std::string RenderFetch() {
       "\n// DXC compiles this function once for all its calls. Its parameters are scalars because "
       "a\n"
       "// call in DXIL takes no vector and no struct.\n"
-      "[noinline]\n"
-      "void rexFetchBits({}, out uint x, out uint y, out uint z, out uint w)\n"
+      "REX_NOINLINE\n"
+      "void rexFetchBits({}, REX_OUT(uint) x, REX_OUT(uint) y, REX_OUT(uint) z, REX_OUT(uint) w)\n"
       "{{\n"
       "\tuint4 result = rexGetFetchBits(view, textureIndex, word0, word1, word2, word3, word4, "
       "word5, texCoordX, texCoordY, texCoordZ, unnormalized, offsetX, offsetY, offsetZ, "

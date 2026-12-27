@@ -101,6 +101,43 @@ const SubKeys& GetConstantBlockKeys() {
   return kKeys;
 }
 
+const SubKeys& GetMetalKeys() {
+  static const SubKeys kKeys = {
+      {"entry", "The name of the vertex or fragment function of a shader."},
+      {"address_buffer",
+       "The buffer index of the three 64 bit addresses of the constant blocks, in the order "
+       "vertex, pixel, shared."},
+      {"texture_2d_heap",
+       "The buffer index of the heap of 2D float views. A heap is an argument buffer that holds "
+       "one array."},
+      {"texture_3d_heap", "The buffer index of the heap of 3D float views."},
+      {"texture_cube_heap", "The buffer index of the heap of cube float views."},
+      {"texture_2d_array_heap", "The buffer index of the heap of 2D array float views."},
+      {"sampler_heap", "The buffer index of the sampler heap."},
+      {"exact_texture_2d_heap",
+       "The buffer index of the heap of 2D integer views, which exact slots read."},
+      {"exact_texture_3d_heap", "The buffer index of the heap of 3D integer views."},
+      {"exact_texture_cube_heap",
+       "The buffer index of the heap of cube integer views, each a 2D array of six faces."},
+      {"exact_texture_2d_array_heap", "The buffer index of the heap of 2D array integer views."},
+  };
+  return kKeys;
+}
+
+/** The buffer index members of the table `[metal]`, in the order of GetMetalKeys after entry. */
+constexpr std::array<u32 rex::xenos::MetalBindings::*, 10> kMetalBufferMembers = {
+    &rex::xenos::MetalBindings::address_buffer,
+    &rex::xenos::MetalBindings::texture_2d_heap,
+    &rex::xenos::MetalBindings::texture_3d_heap,
+    &rex::xenos::MetalBindings::texture_cube_heap,
+    &rex::xenos::MetalBindings::texture_2d_array_heap,
+    &rex::xenos::MetalBindings::sampler_heap,
+    &rex::xenos::MetalBindings::exact_texture_2d_heap,
+    &rex::xenos::MetalBindings::exact_texture_3d_heap,
+    &rex::xenos::MetalBindings::exact_texture_cube_heap,
+    &rex::xenos::MetalBindings::exact_texture_2d_array_heap,
+};
+
 const SubKeys& GetVertexInputKeys() {
   static const SubKeys kKeys = {
       {"usage",
@@ -505,6 +542,48 @@ Result<void> ReadCompile(const toml::table& root, ShaderBindingLayout& layout) {
   REX_TRY_VOID(CheckKeys(*table, "[compile] ", GetCompileKeys()));
   REX_TRY_VOID(ReadCompileArguments(*table, "dxil", layout.dxil));
   REX_TRY_VOID(ReadCompileArguments(*table, "spirv", layout.spirv));
+  return {};
+}
+
+/** The highest buffer index of a Metal function argument. */
+constexpr u32 kMetalBufferIndexLimit = 30;
+
+Result<void> ReadMetal(const toml::table& root, ShaderBindingLayout& layout) {
+  const toml::node* node = root.get("metal");
+  if (!node) {
+    return {};
+  }
+  const toml::table* table = node->as_table();
+  if (!table) {
+    return Fail("'metal' must be a table");
+  }
+  const std::string context = "[metal] ";
+  const SubKeys& keys = GetMetalKeys();
+  REX_TRY_VOID(CheckKeys(*table, context, keys));
+  rex::xenos::MetalBindings& metal = layout.metal;
+  REX_TRY_VOID(ReadString(*table, "entry", context, metal.entry));
+  const bool is_identifier =
+      !metal.entry.empty() && !std::isdigit(static_cast<unsigned char>(metal.entry[0])) &&
+      std::all_of(metal.entry.begin(), metal.entry.end(),
+                  [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; });
+  if (!is_identifier || metal.entry == "main") {
+    return Fail(std::format("{}'entry' must be an identifier other than main, not '{}'", context,
+                            metal.entry));
+  }
+  for (size_t i = 0; i < kMetalBufferMembers.size(); ++i) {
+    const std::string_view key = keys[i + 1].name;
+    REX_TRY_VOID(ReadU32(*table, key, context, metal.*kMetalBufferMembers[i]));
+    if (metal.*kMetalBufferMembers[i] > kMetalBufferIndexLimit) {
+      return Fail(std::format("{}'{}' must be at most {}, not {}", context, key,
+                              kMetalBufferIndexLimit, metal.*kMetalBufferMembers[i]));
+    }
+    for (size_t j = 0; j < i; ++j) {
+      if (metal.*kMetalBufferMembers[j] == metal.*kMetalBufferMembers[i]) {
+        return Fail(std::format("{}'{}' and '{}' are both buffer {}", context, keys[j + 1].name,
+                                key, metal.*kMetalBufferMembers[i]));
+      }
+    }
+  }
   return {};
 }
 
@@ -1526,6 +1605,26 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
       out += '\n';
     };
     list.push_back(std::move(texture_class));
+
+    LayoutKey metal;
+    metal.name = "metal";
+    metal.comment =
+        "Where the Metal entry point of a shader finds its inputs. Apple's compiler reads the "
+        "emitted file as Metal Shading Language. The vertex inputs are the attributes at the "
+        "locations of the vertex_input table.";
+    metal.is_table = true;
+    metal.read = ReadMetal;
+    metal.render = [comment = metal.comment](const ShaderBindingLayout& reference,
+                                             std::string& out) {
+      AddComment(out, comment);
+      std::vector<std::string> values = {Quote(reference.metal.entry)};
+      for (const auto member : kMetalBufferMembers) {
+        values.push_back(std::to_string(reference.metal.*member));
+      }
+      AddEntry(out, "[metal]", GetMetalKeys(), values, true);
+      out += '\n';
+    };
+    list.push_back(std::move(metal));
 
     LayoutKey compile;
     compile.name = "compile";

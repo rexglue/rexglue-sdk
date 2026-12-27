@@ -61,7 +61,7 @@ std::string RenderLayerTap() {
   fetch::TapIndexCodeEmitter<Emitter> taps(e);
   const auto tap = taps.Index("tap", "size", "clampMode", false);
   return std::format(
-      "\nuint rexHostLayerTap(uint tap, uint size, uint clampMode, out bool isBorder)\n{{\n{}"
+      "\nuint rexHostLayerTap(uint tap, uint size, uint clampMode, REX_OUT(bool) isBorder)\n{{\n{}"
       "\tisBorder = {};\n\treturn {};\n}}\n",
       lines, tap.is_border, tap.index);
 }

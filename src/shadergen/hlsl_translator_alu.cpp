@@ -683,7 +683,7 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
         const std::string addend = instr.vector_opcode == AluVectorOpcode::kDp2Add
                                        ? ", " + GetOperandBits(operands[2], 1)
                                        : std::string();
-        Line(std::format("v = asfloat(rexDot{}Bits({}, {}{})).xxxx;", count,
+        Line(std::format("v = (float4)asfloat(rexDot{}Bits({}, {}{}));", count,
                          GetOperandBits(operands[0], count), GetOperandBits(operands[1], count),
                          addend));
         break;
@@ -703,7 +703,7 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
       if (!c.empty()) {
         sum += " + " + c;
       }
-      Line(std::format("v = ({}).xxxx;", sum));
+      Line(std::format("v = (float4)({});", sum));
       break;
     }
     case AluVectorOpcode::kCube:
@@ -712,7 +712,7 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
         Line(std::format("float4 va = float4(({}).zwx, 0.0);", GetOperand(operands[0], 4)));
         Line(
             "v = cube(va, asfloat(asuint(va) ^ 0x80000000u), rexFlush(va), "
-            "asfloat(rexMulBits(asuint(va), asuint((2.0).xxxx))).xyz);");
+            "asfloat(rexMulBits(asuint(va), asuint((float4)2.0))).xyz);");
         break;
       }
       Line(std::format("v = cube(float4(({}).zwx, 0.0));", GetOperand(operands[0], 4)));
@@ -746,7 +746,7 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
           break;
         }
       }
-      Line(std::format("v = {}.xxxx;", largest));
+      Line(std::format("v = (float4){};", largest));
       break;
     }
     case AluVectorOpcode::kSetpEqPush:
@@ -759,8 +759,8 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
                        Compare(CompareOperand("vb.w"), op, "0.0")));
       Line(std::format("float vx = ({} == 0.0 && {}) ? -1.0 : va.x;", CompareOperand("va.x"),
                        Compare(CompareOperand("vb.x"), op, "0.0")));
-      Line(is_exact_ ? "v = asfloat(rexAddBits(asuint(vx), 0x3F800000u)).xxxx;"
-                     : "v = (vx + 1.0).xxxx;");
+      Line(is_exact_ ? "v = (float4)asfloat(rexAddBits(asuint(vx), 0x3F800000u));"
+                     : "v = (float4)(vx + 1.0);");
       commit.push_back("p0 = vp;");
       break;
     }
@@ -770,7 +770,7 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
     case AluVectorOpcode::kKillNe:
       Line(std::format("bool vk = any({});", Compare(CompareOperand(GetOperand(operands[0], 4)), op,
                                                      CompareOperand(GetOperand(operands[1], 4)))));
-      Line("v = (vk ? 1.0 : 0.0).xxxx;");
+      Line("v = (float4)(vk ? 1.0 : 0.0);");
       AddKill("vk", commit);
       break;
     case AluVectorOpcode::kDst:
