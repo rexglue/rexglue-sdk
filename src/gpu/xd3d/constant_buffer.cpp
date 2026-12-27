@@ -204,6 +204,14 @@ xenos::TextureFetch BuildTextureFetch(const HostTexture& texture, xenos::Texture
     }
     fetch.swizzle = format.swizzle;
   }
+  if (texture.linear_content) {
+    constexpr u32 kSignMask = 3;
+    for (u32 shift = 2; shift < 10; shift += 2) {
+      if (((fetch.dword_0 >> shift) & kSignMask) == static_cast<u32>(xenos::TextureSign::kGamma)) {
+        fetch.dword_0 &= ~(kSignMask << shift);
+      }
+    }
+  }
   const u32 width = texture.title_width != 0 ? texture.title_width : texture.info.width;
   const u32 height = texture.title_height != 0 ? texture.title_height : texture.info.height;
   const u32 last_layer = std::max(texture.info.depth, 1u) - 1;

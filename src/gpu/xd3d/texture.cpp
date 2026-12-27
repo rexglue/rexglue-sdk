@@ -545,6 +545,7 @@ void RecreateHostResources(HostDevice& host, FrameRing& frames, HostTexture& tex
 
 void ResetOptionsForCPUWrite(HostDevice& host, FrameRing& frames, HostTexture& texture) {
   texture.cpu_written = true;
+  texture.linear_content = false;
   const HostFormat format = GetDefaultHostFormat(texture);
   if (texture.scale_x == 1.0f && texture.scale_y == 1.0f && texture.info.format == format) {
     return;
@@ -628,6 +629,7 @@ void LoadTitleTexture(CommandList& list, FrameRing& frames, const kernel::GuestM
                       static_cast<u32>(fetch.format));
     return;
   }
+  texture.linear_content = false;
   const HostTextureInfo& info = texture.info;
   const bool volume = IsVolume(info);
   const u32 layers = GetLayerCount(info);
@@ -978,7 +980,8 @@ u32 TextureManager::Impl::GetTextureSlot(HostTexture& texture, TextureDimension 
   if (used->slot != 0 &&
       (used->info.dimension == dimension || (dimension == TextureDimension::k3D &&
                                              used->info.dimension == TextureDimension::k2DArray))) {
-    return linear && used->linear_slot != 0 ? used->linear_slot : used->slot;
+    return linear && used->linear_slot != 0 && !used->linear_content ? used->linear_slot
+                                                                     : used->slot;
   }
   switch (dimension) {
     case TextureDimension::k2D:
@@ -1464,6 +1467,7 @@ void TextureManager::WriteHostTexture(HostTexture& texture, u32 level, u32 layer
   }
   CancelPendingResolve(texture);
   texture.cpu_written = true;
+  texture.linear_content = false;
   REX_PROFILE_GPU_SCOPE(render.profile_zones, "Texture upload");
   if (UploadSubresource(*list, render.frames, texture, level, layer,
                         reinterpret_cast<const u8*>(data.data()), row_pitch, row_pitch * rows,

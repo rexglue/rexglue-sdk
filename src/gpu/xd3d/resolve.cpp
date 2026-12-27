@@ -35,6 +35,13 @@ constexpr u32 kResolveClearDepthStencil = 0x200;
 constexpr u32 kResolveSkipCopy = 0x2000;
 constexpr u32 kResolveExponentBiasShift = 26;
 
+bool IsGammaSurface(const HostTexture& texture) {
+  constexpr nri::Format kColor = nri::Format::RGBA8_UNORM;
+  return texture.surface &&
+         (GetTitleFormat(texture.title_format) == xenos::TextureFormat::k_8_8_8_8_GAMMA_EDRAM ||
+          GetLinearFormat(texture.title_format, kColor) != kColor);
+}
+
 u32 GetScaledSize(u32 size, f32 scale) {
   return static_cast<u32>(std::lround(static_cast<f32>(size) * scale));
 }
@@ -460,6 +467,14 @@ void TextureManager::CopyResolve(const ResolveCopy& copy) {
     draw.MarkAllDirty();
   }
   to.content_undefined = false;
+  to.linear_content = from.linear_content || IsGammaSurface(from);
+  if (to.linear_content && to.linear_view == nullptr &&
+      GetTitleFormat(to.title_format) == xenos::TextureFormat::k_8_8_8_8) {
+    REXGPU_WARN_FIRST(1,
+                      "A {}x{} texture of format {:08X} has the linear values of a gamma surface, "
+                      "without the gamma curve",
+                      to.title_width, to.title_height, to.title_format);
+  }
   list->Transition(to, kStateShaderRead);
 }
 

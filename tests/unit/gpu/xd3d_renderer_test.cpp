@@ -3319,6 +3319,38 @@ REX_TEST_CASE("the XD3D renderer samples a texture with gamma components as line
   CHECK(count_pixels(kFormat | kColorSwizzle | kGammaColors) == 0);
 }
 
+REX_TEST_CASE("a resolve of an XD3D gamma surface to a gamma texture keeps the linear values",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::StateManager& states = device.GetStateManager();
+  const rex::u32 target = states.GetRenderTarget(0);
+  constexpr rex::u32 kTextureType = 3;
+  constexpr rex::u32 kGammaFormat = kFormat | kColorSwizzle | (0x3Fu << 9);
+  const auto count_pixels = [&](rex::u32 surface_format) {
+    xd3d::TextureManager& textures = device.GetTextureManager();
+    const rex::u32 surface = textures.CreateSurface(kWidth, kHeight, surface_format, 0, 0);
+    const rex::u32 texture =
+        textures.CreateTexture(kWidth, kHeight, 1, 1, 0, kGammaFormat, 0, kTextureType);
+    REQUIRE(surface != 0);
+    REQUIRE(texture != 0);
+    states.SetRenderTarget(0, surface);
+    // The value 160 is 0.63 before the curve and 0.35 after it.
+    device.GetDrawManager().Clear(0, {}, kClearTarget, 0xA0A0A0A0, 1.0, 0, 0);
+    ResolveTarget(device, texture);
+    states.SetRenderTarget(0, target);
+    states.SetTexture(0, texture);
+    return CountTargetPixels(device);
+  };
+
+  CHECK(count_pixels(kGammaFormat) == kTargetPixels);
+  CHECK(count_pixels(kFormat | kColorSwizzle) == 0);
+}
+
 REX_TEST_CASE("an XD3D texture of a packed color format has the components of its texels",
               "[gpu]") {
   xd3d::RenderDevice device;

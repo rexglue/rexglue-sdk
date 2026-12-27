@@ -100,6 +100,7 @@ struct HostTextureBase : NonCopyable {
   f32 scale_y = 1.0f;
   bool content_undefined = true;
   bool cpu_written = false;
+  bool linear_content = false;  // resolved from a gamma surface, which holds linear values here
   bool scale_decided = false;
   bool follows_source = false;   // a whole resolve gave the texture the scale of its source
   u32 scale_source_address = 0;  // the source that gave the first scale, 0 for none
