@@ -38,17 +38,17 @@ The following settings change the image and the frame rate. See [Settings](../ap
 
 | Goal | Setting |
 |---|---|
-| Draw the game at a higher resolution | `gpu.resolution_scale_x` and `gpu.resolution_scale_y` |
+| Draw the game at a higher resolution | `gpu.resolution_scale_x` and `gpu.resolution_scale_y`, or `gpu.xd3d.render_size` |
 | Make textures sharper at steep angles | `gpu.anisotropic_override` |
 | Prevent tearing | `gpu.vsync` |
 | Limit how many frames are shown per second | `gpu.frame_limit` |
 | Change the display refresh rate that paces the game | `gpu.vblank_rate` |
-| Smooth jagged edges | `gpu.xenos.swap_post_effect` |
+| Smooth jagged edges | `gpu.xenos.swap_post_effect` or `gpu.xd3d.msaa` |
 | Fill the window instead of adding black bars | `gpu.xenos.present_letterbox` |
-| Change the aspect ratio of the image | `gpu.xenos.present_aspect` |
+| Change the aspect ratio of the image | `gpu.xenos.present_aspect` or `gpu.xd3d.present_aspect` |
 | Follow the calculations of the console more closely | `gpu.xenos.vertex_math`, `gpu.xenos.pixel_math` and `gpu.xenos.texture_fetch` |
 
-The `gpu.xenos` settings apply only to the Xenos graphics modules of the SDK.
+The `gpu.xenos` settings apply only to the Xenos graphics modules of the SDK, and the `gpu.xd3d` settings only to the [XD3D renderer](xd3d.md).
 
 Many games wait for the vertical blank, the signal that a display sends after each refresh. The SDK sends this signal to the game at the rate of `gpu.vblank_rate`. `gpu.vsync` does not change this rate. To run such a game faster than its display rate, increase `gpu.vblank_rate`.
 

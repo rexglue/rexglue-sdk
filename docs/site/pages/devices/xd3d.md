@@ -67,9 +67,9 @@ The class `rex::gpu::xd3d::RenderDevice` represents the XD3D device of the game.
 | `QueryManager` | Occlusion queries |
 | `PresentManager` | Swaps, the window and gamma |
 
-Each function of a manager runs one Direct3D function of the game. The managers have further functions for common changes, with names that start with `Override`. The renderer calls such a function with the values it is about to use, and an override changes these values. To change the renderer, override functions in a class that derives from the manager. All other functions keep their behavior.
+Most functions of a manager run one Direct3D function of the game. The managers have further functions for common changes, such as `GetSurfaceScale` for the resolution of a surface and `DrawWithState` for a draw. To change the renderer, override functions in a class that derives from the manager. All other functions keep their behavior.
 
-The following example draws every surface at twice its width and height:
+The following example draws surfaces with a width of 512 pixels or less, such as shadow maps, at twice their width and height:
 
 ```cpp
 #include <rex/gpu/xd3d.h>
@@ -79,9 +79,11 @@ class MyTextures final : public rex::gpu::xd3d::TextureManager {
   using TextureManager::TextureManager;
 
  protected:
-  void OverrideSurface(rex::gpu::xd3d::SurfaceOptions& surface) override {
-    surface.scale_x = 2.0f;
-    surface.scale_y = 2.0f;
+  rex::Vec2 GetSurfaceScale(const rex::gpu::xd3d::TitleSurfaceInfo& surface) override {
+    if (surface.width <= 512) {
+      return {2.0f, 2.0f};
+    }
+    return TextureManager::GetSurfaceScale(surface);
   }
 };
 
@@ -91,20 +93,22 @@ class MyDevice final : public rex::gpu::xd3d::RenderDevice {
 };
 ```
 
-A [module](../modules/creating-modules.md) makes the device available to the renderer:
+A [module](../modules/creating-modules.md) makes the device available to the renderer. Add a `DeviceModule` with your device class to your app class, and register it in `OnRegisterModules`:
 
 ```cpp
-class MyDeviceModule final : public rex::Module {
- public:
-  REX_MODULE_NAME(rex::ModuleName{"foo-device"})
-  REX_SERVES_FROM(device_, rex::gpu::xd3d::RenderDevice)
+class MyApp final : public rex::app::TitleApp {
+ protected:
+  void OnRegisterModules(std::vector<rex::IModule*>& modules) override {
+    TitleApp::OnRegisterModules(modules);
+    modules.push_back(&device_module_);
+  }
 
  private:
-  MyDevice device_;
+  rex::gpu::xd3d::DeviceModule<MyDevice> device_module_;
 };
 ```
 
-Add the module to your app class in `OnRegisterModules`, and link the library of the renderer:
+Link the library of the renderer:
 
 ```cmake
 target_link_libraries(mygame PRIVATE rex::gpu-xd3d)
@@ -116,18 +120,25 @@ An override can call the function of its base class to keep the original behavio
 
 | Goal | Function |
 |---|---|
-| Change the resolution, the multisampling or the host format of a surface | `TextureManager::OverrideSurface` |
+| Choose the resolution of a frame | `TextureManager::ComputeRenderSize` |
+| Change the resolution of one surface | `TextureManager::GetSurfaceScale` |
+| Change the multisampling of one surface | `TextureManager::GetSurfaceSampleCount`. Give a color surface and its depth surface the same count, because a draw leaves out a depth surface with another count. |
+| Change the host format of a surface | `TextureManager::GetSurfaceFormat` |
+| Apply a setting of your own that these functions read | `TextureManager::RefreshSurfaces` |
 | Use another texture in place of a texture of the game | `TextureManager::GetHostTexture` |
 | Change the filter of a texture | `DrawManager::OverrideSamplerState` |
-| Change the blend, depth or raster state of a draw | `DrawManager::OverrideDrawState` |
+| Change the blend, depth or raster state or the viewport of a draw | `DrawManager::DrawWithState`. Call the function of the base class with a changed copy of the state. |
+| Skip a draw | `DrawManager::DrawWithState`. Return without a call to the function of the base class. |
 | Fill constants that you added to the [shader layout](../reference/shader-layout.md#shared-constants) | `DrawManager::FillSharedConstants` |
 | Draw a full screen effect | `DrawManager::DrawFullscreenPass` with a [full screen shader](../reference/shader-layout.md#full-screen-shaders) |
-| Change how a frame appears in the window | `PresentManager::OverridePresentState` |
-| Show a frame of your own between two frames of the game | `PresentManager::GetVBlanksPerSwap`. Return 0 while you swap this frame, and the swap does not wait. |
+| Change the aspect ratio or the gamma of the image in the window | `PresentManager::GetPictureAspect` or `PresentManager::GetPictureGamma` |
+| Show another texture in the window, or skip a frame | `PresentManager::ShowFrame` |
+| Change how long the game waits after a frame | `PresentManager::WaitAfterSwap`. To wait until a time of your own, call `rex::platform::SleepUntil` from `rex/platform/thread.h`. |
+| Show a frame of your own between two frames of the game | `PresentManager::WaitAfterSwap`. Return without a call to the function of the base class while you swap this frame. |
 | Show the time that the GPU needs for a frame | `RenderDevice::GetGPUFrameTime` |
 | Name a group of commands in a GPU capture and in [Tracy](../contributing/profiling-with-tracy.md#gpu-zones) | `RenderDevice::BeginGPUEvent` |
 
-In a function that your own code calls, get the running device with `REX_XD3D_DEVICE()` from `rex/kernel/xd3d.h`. The macro returns null when no game is loaded.
+In a function that your own code calls, get the running device with `REX_XD3D_RENDER_DEVICE()` from `rex/gpu/xd3d.h`. The macro returns null when no game is loaded or another graphics module runs.
 
 ## Replacing XD3D Functions Without the Renderer
 
@@ -145,9 +156,9 @@ The renderer does not support these features:
 - Reading a render target on the CPU
 - Drawing to a mip level other than the first
 - Filling cube and volume textures with a function
-- The display settings of `gpu.xenos`, such as the aspect ratio
+- The display settings of `gpu.xenos`. The settings of [`gpu.xd3d`](../app/settings.md#gpu-xd3d) set the render size, the multisampling and the aspect ratio.
 
-The renderer reads the memory of a texture again when the game unlocks it. If the game writes to a texture without a call to Direct3D, call `TextureManager::RefreshTexture`.
+The renderer reads the memory of a texture or a buffer again when the game unlocks it. If the game writes to a texture without a call to Direct3D, call `TextureManager::RefreshTexture`.
 
 ## Troubleshooting
 
