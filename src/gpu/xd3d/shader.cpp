@@ -79,6 +79,24 @@ nri::Format GetElementFormat(u32 type) {
   }
 }
 
+// Returns the type word with the components in the order of the uploaded words. The upload swaps by
+// 32 bits, which exchanges the two components of an element that is declared as 8 in 16.
+u32 GetUploadedElementType(u32 type) {
+  constexpr u32 kEndianShift = 6;
+  constexpr u32 kFirstSelectorShift = 10;
+  constexpr u32 kSelectorBits = 3;
+  if (static_cast<xenos::Endian>((type >> kEndianShift) & 3) != xenos::Endian::k8in16) {
+    return type;
+  }
+  for (u32 i = 0; i < 4; ++i) {
+    const u32 shift = kFirstSelectorShift + i * kSelectorBits;
+    if (((type >> shift) & 7) < 4) {
+      type ^= 1u << shift;
+    }
+  }
+  return type;
+}
+
 void BuildAttributes(const xenos::ShaderLayout& layout, VertexDeclarationResource& declaration) {
   declaration.attributes.clear();
   for (const xenos::ShaderVertexInput& input : layout.inputs) {
@@ -348,7 +366,7 @@ u32 ShaderManager::CreateVertexDeclaration(MappedPtr<const kernel::xd3d::VertexE
                         stream);
       continue;
     }
-    types[input->location] = type;
+    types[input->location] = GetUploadedElementType(type);
     sources[input->location] = {.declared = true,
                                 .stream = static_cast<u8>(stream),
                                 .offset = static_cast<u16>(element.offset)};

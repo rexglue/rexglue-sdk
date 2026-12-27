@@ -519,9 +519,6 @@ std::string BuildVertexInputDecoder() {
     }
     const bool is_float = xenos::GetVertexInputClass(binding) == xenos::VertexInputClass::kFloat;
     const u32 count = xenos::GetVertexInputComponentCount(binding);
-    // The upload swaps a vertex buffer by 32 bits, which leaves the first of two 16 bit
-    // components in the high half.
-    const bool swaps_halves = xenos::GetVertexInputComponentBits(binding) == 16;
     for (const u32 flags : {0u, kSigned, kInteger, kSigned | kInteger}) {
       cases += std::format("    case 0x{:03X}u:\n", format | flags);
       // A float format reads the same with any flag.
@@ -543,9 +540,8 @@ std::string BuildVertexInputDecoder() {
           count == 1 ? std::string("float") : std::format("float{}", count), key, value_type,
           HLSLShaderTranslator::BuildVertexElementBody(binding, 0, "precise "));
       cases += std::format(
-          "        value.{} = rexDecodeElement{}(rexUnpackElement{}({}));\n        break;\n",
-          std::string_view("xyzw").substr(0, count), key, key,
-          swaps_halves ? "(words >> 16u) | (words << 16u)" : "words");
+          "        value.{} = rexDecodeElement{}(rexUnpackElement{}(words));\n        break;\n",
+          std::string_view("xyzw").substr(0, count), key, key);
     }
   }
 

@@ -328,15 +328,8 @@ class VertexFetchRunner {
       for (size_t j = 0; j < groups[i].draws.size(); ++j) {
         size_t vertex = run.draws[j].first_vertex;
         for (const size_t index : groups[i].draws[j].second) {
-          auto words = records[index].element;
-          if (decodes_ && Has16BitComponents(groups[i].fetch.format)) {
-            // The upload swaps by 32 bits, which leaves the first component in the high half.
-            for (u32& word : words) {
-              word = std::rotl(word, 16);
-            }
-          }
-          std::memcpy(input.bytes.data() + size_t{input.stride} * vertex++, words.data(),
-                      input.stride);
+          std::memcpy(input.bytes.data() + size_t{input.stride} * vertex++,
+                      records[index].element.data(), input.stride);
         }
       }
       if (from_buffer_) {
@@ -368,12 +361,6 @@ class VertexFetchRunner {
     constexpr u32 kOrder = (1u << 13) | (2u << 16) | (3u << 19);
     return static_cast<u32>(fetch.format) | (u32{fetch.is_signed} << 8) |
            (u32{fetch.is_integer} << 9) | kOrder;
-  }
-
-  static bool Has16BitComponents(VertexFormat format) {
-    VertexInputBinding entry;
-    entry.format = format;
-    return rex::xenos::GetVertexInputComponentBits(entry) == 16;
   }
 
   /** @return The reference layout with the bit keeping moves of the console arithmetic. */
