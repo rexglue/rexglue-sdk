@@ -478,7 +478,19 @@ u32 RenderDevice::ReleaseReference() {
 
 void RenderDevice::BlockUntilIdle() {}
 
-void RenderDevice::SetRingBufferParameters([[maybe_unused]] u32 parameters) {}
+u32 RenderDevice::InsertFence() {
+  return GetImpl().fence_count.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+
+void RenderDevice::WaitForFence([[maybe_unused]] u32 fence) {}
+
+u32 RenderDevice::IsFencePending([[maybe_unused]] u32 fence) {
+  return 0;
+}
+
+i32 RenderDevice::SetRingBufferParameters([[maybe_unused]] u32 parameters) {
+  return 0;
+}
 
 u32 RenderDevice::AllocateRingBuffer([[maybe_unused]] u32 argument1, [[maybe_unused]] u32 argument2,
                                      [[maybe_unused]] u32 argument3) {

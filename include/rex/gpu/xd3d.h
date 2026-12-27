@@ -440,7 +440,7 @@ class REX_GPU_XD3D_API BufferManager : public kernel::xd3d::BufferManager {
   /** Uploads a range of the memory again after the title changed it. */
   void SyncPhysicalMemory(u32 address, u32 size);
 
-  u32 CreateVertexBuffer(u32 size, u32 usage, u32 argument2, u32 argument3) override;
+  u32 CreateVertexBuffer(u32 size, u32 usage, u32 pool) override;
   u32 CreateIndexBuffer(u32 size, u32 usage, u32 format, u32 pool) override;
   u32 LockVertexBuffer(u32 buffer, u32 offset, u32 size, u32 flags) override;
   u32 LockIndexBuffer(u32 buffer, u32 offset, u32 size, u32 flags) override;
@@ -568,9 +568,9 @@ class REX_GPU_XD3D_API StateManager : public kernel::xd3d::StateManager {
   void SetDepthStencilSurface(u32 surface) override;
   u32 GetDepthStencilSurface() override;
   void SetVertexShader(u32 shader) override;
-  u32 GetVertexShader() override;
+  void GetVertexShader(MappedPtr<be_u32> shader) override;
   void SetPixelShader(u32 shader) override;
-  u32 GetPixelShader() override;
+  void GetPixelShader(MappedPtr<be_u32> shader) override;
   void SetVertexDeclaration(u32 declaration) override;
   u32 GetVertexDeclaration() override;
   void SetTexture(u32 sampler, u32 texture, u64 pending) override;
@@ -632,13 +632,17 @@ class REX_GPU_XD3D_API DrawManager : public kernel::xd3d::DrawManager {
   i32 DrawVerticesUP(u32 primitive_type, u32 vertex_count, u32 data, u32 stride) override;
   u32 BeginVertices(u32 primitive_type, u32 vertex_count, u32 stride) override;
   i32 EndVertices() override;
+  i32 BeginIndexedVertices(u32 primitive_type, i32 base_vertex, u32 vertex_count, u32 index_count,
+                           u32 index_format, u32 stride, MappedPtr<be_u32> index_data,
+                           MappedPtr<be_u32> vertex_data) override;
+  void EndIndexedVertices() override;
   i32 BeginTiling(u32 flags, u32 count, MappedPtr<const kernel::xd3d::Rect> rects,
                   MappedPtr<const be_f32> clear_color, f64 clear_z, u32 clear_stencil) override;
   i32 EndTiling(u32 resolve_flags, MappedPtr<const kernel::xd3d::Rect> rects, u32 texture,
                 MappedPtr<const be_f32> clear_color, f64 clear_z, u32 clear_stencil,
                 u32 parameters) override;
   void BeginZPass(u32 flags) override;
-  void EndZPass() override;
+  i32 EndZPass() override;
 
   Result<void> OnAttachTitle() override;
   void OnDetachTitle() override;
@@ -664,7 +668,8 @@ class REX_GPU_XD3D_API DrawManager : public kernel::xd3d::DrawManager {
    */
   virtual void FillSharedConstants(std::span<std::byte> constants);
   /**
-   * Changes the vertices of a DrawVerticesUP or EndVertices call before the upload.
+   * Changes the vertices of a DrawVerticesUP, EndVertices or EndIndexedVertices call before the
+   * upload.
    *
    * @param vertices The vertices in the byte order of the title.
    */
@@ -832,7 +837,10 @@ class REX_GPU_XD3D_API RenderDevice : public kernel::xd3d::Device {
   u32 AddReference() override;
   u32 ReleaseReference() override;
   void BlockUntilIdle() override;
-  void SetRingBufferParameters(u32 parameters) override;
+  u32 InsertFence() override;
+  void WaitForFence(u32 fence) override;
+  u32 IsFencePending(u32 fence) override;
+  i32 SetRingBufferParameters(u32 parameters) override;
   u32 AllocateRingBuffer(u32 argument1, u32 argument2, u32 argument3) override;
   u32 KickOff() override;
   u32 AddCallsToPrimaryBuffer(u32 argument1, u32 argument2) override;

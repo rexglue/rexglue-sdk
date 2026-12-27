@@ -417,10 +417,23 @@ void StateManager::SetVertexShader(u32 shader) {
   }
 }
 
-u32 StateManager::GetVertexShader() {
-  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
-  std::lock_guard lock(device.mutex);
-  return device.IsRunning() ? GetImpl().vertex_shader : 0;
+void StateManager::GetVertexShader(MappedPtr<be_u32> shader) {
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  u32 address = 0;
+  {
+    std::lock_guard lock(device.mutex);
+    if (device.IsRunning()) {
+      address = GetImpl().vertex_shader;
+    }
+  }
+  // AddResourceReference can call a function of the title, which must not run under the lock.
+  if (address != 0) {
+    render_device.AddResourceReference(address);
+  }
+  if (shader) {
+    *shader = address;
+  }
 }
 
 void StateManager::SetPixelShader(u32 shader) {
@@ -431,10 +444,23 @@ void StateManager::SetPixelShader(u32 shader) {
   }
 }
 
-u32 StateManager::GetPixelShader() {
-  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
-  std::lock_guard lock(device.mutex);
-  return device.IsRunning() ? GetImpl().pixel_shader : 0;
+void StateManager::GetPixelShader(MappedPtr<be_u32> shader) {
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  u32 address = 0;
+  {
+    std::lock_guard lock(device.mutex);
+    if (device.IsRunning()) {
+      address = GetImpl().pixel_shader;
+    }
+  }
+  // AddResourceReference can call a function of the title, which must not run under the lock.
+  if (address != 0) {
+    render_device.AddResourceReference(address);
+  }
+  if (shader) {
+    *shader = address;
+  }
 }
 
 void StateManager::SetVertexDeclaration(u32 declaration) {

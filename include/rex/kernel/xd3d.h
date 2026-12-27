@@ -387,9 +387,11 @@ class REX_KERNEL_API StateManager : public ManagerBase {
   virtual u32 GetDepthStencilSurface();
 
   virtual void SetVertexShader(u32 shader);
-  virtual u32 GetVertexShader();
+  /** Writes the address of the vertex shader, with one more reference, to shader. */
+  virtual void GetVertexShader(MappedPtr<be_u32> shader);
   virtual void SetPixelShader(u32 shader);
-  virtual u32 GetPixelShader();
+  /** Writes the address of the pixel shader, with one more reference, to shader. */
+  virtual void GetPixelShader(MappedPtr<be_u32> shader);
   virtual void SetVertexDeclaration(u32 declaration);
   virtual u32 GetVertexDeclaration();
 
@@ -424,13 +426,28 @@ class REX_KERNEL_API DrawManager : public ManagerBase {
   /** Returns guest memory for the vertices, 0 on failure. */
   virtual u32 BeginVertices(u32 primitive_type, u32 vertex_count, u32 stride);
   virtual i32 EndVertices();
+  /**
+   * Returns guest memory for the indices and the vertices of one indexed draw.
+   *
+   * @param base_vertex Added to each index.
+   * @param index_format The format of the indices, as for CreateIndexBuffer.
+   * @param index_data Receives the address of the indices, 0 on failure.
+   * @param vertex_data Receives the address of the vertices, 0 on failure.
+   * @return An HRESULT.
+   */
+  virtual i32 BeginIndexedVertices(u32 primitive_type, i32 base_vertex, u32 vertex_count,
+                                   u32 index_count, u32 index_format, u32 stride,
+                                   MappedPtr<be_u32> index_data, MappedPtr<be_u32> vertex_data);
+  /** Draws what was written to the memory of BeginIndexedVertices. */
+  virtual void EndIndexedVertices();
   virtual i32 BeginTiling(u32 flags, u32 count, MappedPtr<const Rect> rects,
                           MappedPtr<const be_f32> clear_color, f64 clear_z, u32 clear_stencil);
   virtual i32 EndTiling(u32 resolve_flags, MappedPtr<const Rect> rects, u32 texture,
                         MappedPtr<const be_f32> clear_color, f64 clear_z, u32 clear_stencil,
                         u32 parameters);
   virtual void BeginZPass(u32 flags);
-  virtual void EndZPass();
+  /** @return An HRESULT. */
+  virtual i32 EndZPass();
 };
 
 /** Textures and surfaces. */
@@ -475,7 +492,7 @@ class REX_KERNEL_API BufferManager : public ManagerBase {
  public:
   using ManagerBase::ManagerBase;
 
-  virtual u32 CreateVertexBuffer(u32 size, u32 usage, u32 argument2, u32 argument3);
+  virtual u32 CreateVertexBuffer(u32 size, u32 usage, u32 pool);
   virtual u32 CreateIndexBuffer(u32 size, u32 usage, u32 format, u32 pool);
   /** Returns the guest address of the data. */
   virtual u32 LockVertexBuffer(u32 buffer, u32 offset, u32 size, u32 flags);
@@ -626,8 +643,15 @@ class REX_KERNEL_API Device : public IInterface {
    */
   virtual u32 ReleaseReference();
   virtual void BlockUntilIdle();
+  /** Returns a new fence behind the commands of the calls before it. */
+  virtual u32 InsertFence();
+  /** Blocks until the GPU passed the fence. */
+  virtual void WaitForFence(u32 fence);
+  /** Returns 1 while the GPU has not passed the fence, else 0. */
+  virtual u32 IsFencePending(u32 fence);
 
-  virtual void SetRingBufferParameters(u32 parameters);
+  /** @return An HRESULT. */
+  virtual i32 SetRingBufferParameters(u32 parameters);
   virtual u32 AllocateRingBuffer(u32 argument1, u32 argument2, u32 argument3);
   virtual u32 KickOff();
   virtual u32 AddCallsToPrimaryBuffer(u32 argument1, u32 argument2);

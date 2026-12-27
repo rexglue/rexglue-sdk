@@ -24,6 +24,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -960,8 +961,73 @@ REX_TEST_CASE("the XD3D renderer returns the targets and shaders that were set",
   const rex::u32 shader = device.GetShaderManager().CreateHostShader(
       rex::xenos::ShaderType::kVertex, {.d3d12 = kBytecode, .vulkan = kBytecode});
   REQUIRE(shader != 0);
+  const rex::u32 pixel = device.GetShaderManager().CreateHostShader(
+      rex::xenos::ShaderType::kPixel, {.d3d12 = kBytecode, .vulkan = kBytecode});
+  REQUIRE(pixel != 0);
   device.GetStateManager().SetVertexShader(shader);
-  CHECK(device.GetStateManager().GetVertexShader() == shader);
+  device.GetStateManager().SetPixelShader(pixel);
+  const rex::u32 references = device.AddResourceReference(shader);
+  rex::be_u32 current_vertex = 0;
+  rex::be_u32 current_pixel = 0;
+  device.GetStateManager().GetVertexShader(
+      rex::memory::MappedPtr<rex::be_u32>::FromHost(&current_vertex));
+  device.GetStateManager().GetPixelShader(
+      rex::memory::MappedPtr<rex::be_u32>::FromHost(&current_pixel));
+  CHECK(current_vertex == shader);
+  CHECK(current_pixel == pixel);
+  CHECK(device.AddResourceReference(shader) == references + 2);
+}
+
+REX_TEST_CASE("an XD3D fence of the renderer is complete when it is inserted", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+
+  const rex::u32 first = device.InsertFence();
+  const rex::u32 second = device.InsertFence();
+  CHECK(first != second);
+  CHECK(device.IsFencePending(second) == 0);
+  device.WaitForFence(second);
+  CHECK(device.SetRingBufferParameters(0) == 0);
+  CHECK(device.GetDrawManager().EndZPass() == 0);
+}
+
+REX_TEST_CASE("an XD3D draw of streamed indices and vertices covers the target", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  xd3d::DrawManager& draws = device.GetDrawManager();
+  const rex::kernel::MemoryView view = device.GetMemory().GetView();
+  constexpr rex::u32 kIndex16 = 1;
+  constexpr rex::u32 kIndex32 = 6;
+  constexpr rex::u32 kStride = 2 * sizeof(rex::be_f32);
+
+  const auto draw = [&](rex::xenos::PrimitiveType type, rex::u32 format, const auto& order) {
+    rex::be_u32 index_address = 0;
+    rex::be_u32 vertex_address = 0;
+    REQUIRE(draws.BeginIndexedVertices(
+                static_cast<rex::u32>(type), 4, 8, static_cast<rex::u32>(order.size()), format,
+                kStride, rex::memory::MappedPtr<rex::be_u32>::FromHost(&index_address),
+                rex::memory::MappedPtr<rex::be_u32>::FromHost(&vertex_address)) == 0);
+    auto* positions = view.TranslateVirtual<rex::be_f32*>(vertex_address);
+    std::ranges::fill(std::span(positions, 8), rex::be_f32(0.0f));
+    std::ranges::copy(kTargetStrip, positions + 8);
+    using Index = typename std::remove_cvref_t<decltype(order)>::value_type;
+    std::ranges::copy(order, view.TranslateVirtual<Index*>(index_address));
+    draws.EndIndexedVertices();
+  };
+
+  CHECK(CountPixels(device, [&] {
+          draw(rex::xenos::PrimitiveType::kTriangleStrip, kIndex16,
+               std::array<rex::be_u16, 4>{0, 1, 2, 3});
+        }) == kTargetPixels);
+  CHECK(CountPixels(device, [&] {
+          draw(rex::xenos::PrimitiveType::kQuadList, kIndex32,
+               std::array<rex::be_u32, 4>{0, 1, 3, 2});
+        }) == kTargetPixels);
 }
 
 REX_TEST_CASE("an XD3D shader that the title registers draws with the hash of its container",
@@ -1249,7 +1315,7 @@ REX_TEST_CASE("an XD3D indexed draw adds the base vertex to its indices", "[gpu]
 
   xd3d::BufferManager& buffers = device.GetBufferManager();
   constexpr rex::u32 kIndex16 = 1;
-  const rex::u32 vertices = buffers.CreateVertexBuffer(16 * sizeof(rex::be_f32), 0, 0, 0);
+  const rex::u32 vertices = buffers.CreateVertexBuffer(16 * sizeof(rex::be_f32), 0, 0);
   const rex::u32 indices = buffers.CreateIndexBuffer(4 * sizeof(rex::be_u16), 0, kIndex16, 0);
   REQUIRE(vertices != 0);
   REQUIRE(indices != 0);

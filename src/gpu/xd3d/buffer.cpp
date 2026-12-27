@@ -456,8 +456,7 @@ void BufferManager::SyncPhysicalMemory(u32 address, u32 size) {
 }
 
 u32 BufferManager::CreateVertexBuffer(u32 size, [[maybe_unused]] u32 usage,
-                                      [[maybe_unused]] u32 argument2,
-                                      [[maybe_unused]] u32 argument3) {
+                                      [[maybe_unused]] u32 pool) {
   auto& render = GetRenderDevice().GetImpl();
   std::lock_guard lock(render.mutex);
   if (!render.IsAttached() || size == 0) {

@@ -474,7 +474,10 @@ REX_XD3D_FN(D3DDevice_ReleaseThreadOwnership, Device, ReleaseThreadOwnership, vo
 REX_XD3D_FN(D3DDevice_AddRef, Device, AddReference, u32, (), ())
 REX_XD3D_FN(D3DDevice_Release, Device, ReleaseReference, u32, (), ())
 REX_XD3D_FN(D3DDevice_BlockUntilIdle, Device, BlockUntilIdle, void, (), ())
-REX_XD3D_FN(D3DDevice_SetRingBufferParameters, Device, SetRingBufferParameters, void,
+REX_XD3D_FN(D3DDevice_InsertFence, Device, InsertFence, u32, (), ())
+REX_XD3D_NO_DEVICE_FN(D3DDevice_BlockOnFence, Device, WaitForFence, void, (u32 fence), (fence))
+REX_XD3D_NO_DEVICE_FN(D3DDevice_IsFencePending, Device, IsFencePending, u32, (u32 fence), (fence))
+REX_XD3D_FN(D3DDevice_SetRingBufferParameters, Device, SetRingBufferParameters, i32,
             (u32 parameters), (parameters))
 REX_XD3D_FN(D3D__RingBufferDeviceAllocate, Device, AllocateRingBuffer, u32,
             (u32 argument1, u32 argument2, u32 argument3), (argument1, argument2, argument3))
@@ -484,7 +487,7 @@ REX_XD3D_FN(D3D__CDevice__AddCallsToPrimaryBuffer, Device, AddCallsToPrimaryBuff
 REX_XD3D_FN(D3D__CDevice__BlockOnFence, Device, BlockOnFence, u32,
             (u32 fence, u32 argument2, u32 argument3, u32 argument4),
             (fence, argument2, argument3, argument4))
-REX_XD3D_FN(D3DDevice_BlockOnSecondaryPosition, Device, BlockOnSecondaryPosition, void,
+REX_XD3D_FN(D3D__CDevice__BlockOnSecondaryPosition, Device, BlockOnSecondaryPosition, void,
             (u32 argument1, u32 argument2), (argument1, argument2))
 REX_XD3D_NO_DEVICE_FN(D3D__CBlocker__Check, Device, CheckBlocker, u32, (u32 blocker), (blocker))
 
@@ -529,9 +532,11 @@ REX_XD3D_FN(D3DDevice_SetDepthStencilSurface, StateManager, SetDepthStencilSurfa
             (u32 surface), (surface))
 REX_XD3D_FN(D3DDevice_GetDepthStencilSurface, StateManager, GetDepthStencilSurface, u32, (), ())
 REX_XD3D_FN(D3DDevice_SetVertexShader, StateManager, SetVertexShader, void, (u32 shader), (shader))
-REX_XD3D_FN(D3DDevice_GetVertexShader, StateManager, GetVertexShader, u32, (), ())
+REX_XD3D_FN(D3DDevice_GetVertexShader, StateManager, GetVertexShader, void,
+            (MappedPtr<be_u32> shader), (shader))
 REX_XD3D_FN(D3DDevice_SetPixelShader, StateManager, SetPixelShader, void, (u32 shader), (shader))
-REX_XD3D_FN(D3DDevice_GetPixelShader, StateManager, GetPixelShader, u32, (), ())
+REX_XD3D_FN(D3DDevice_GetPixelShader, StateManager, GetPixelShader, void,
+            (MappedPtr<be_u32> shader), (shader))
 REX_XD3D_FN(D3DDevice_SetVertexDeclaration, StateManager, SetVertexDeclaration, void,
             (u32 declaration), (declaration))
 REX_XD3D_FN(D3DDevice_GetVertexDeclaration, StateManager, GetVertexDeclaration, u32, (), ())
@@ -614,6 +619,13 @@ REX_XD3D_FN(D3DDevice_BeginVertices, DrawManager, BeginVertices, u32,
             (u32 primitive_type, u32 vertex_count, u32 stride),
             (primitive_type, vertex_count, stride))
 REX_XD3D_FN(D3DDevice_EndVertices, DrawManager, EndVertices, i32, (), ())
+REX_XD3D_FN(D3DDevice_BeginIndexedVertices, DrawManager, BeginIndexedVertices, i32,
+            (u32 primitive_type, i32 base_vertex, u32 vertex_count, u32 index_count,
+             u32 index_format, u32 stride, MappedPtr<be_u32> index_data,
+             MappedPtr<be_u32> vertex_data),
+            (primitive_type, base_vertex, vertex_count, index_count, index_format, stride,
+             index_data, vertex_data))
+REX_XD3D_FN(D3DDevice_EndIndexedVertices, DrawManager, EndIndexedVertices, void, (), ())
 REX_XD3D_FN(D3DDevice_BeginTiling, DrawManager, BeginTiling, i32,
             (u32 flags, u32 count, MappedPtr<const Rect> rects, MappedPtr<const be_f32> clear_color,
              f64 clear_z, u32 clear_stencil),
@@ -623,7 +635,7 @@ REX_XD3D_FN(D3DDevice_EndTiling, DrawManager, EndTiling, i32,
              MappedPtr<const be_f32> clear_color, f64 clear_z, u32 clear_stencil, u32 parameters),
             (resolve_flags, rects, texture, clear_color, clear_z, clear_stencil, parameters))
 REX_XD3D_FN(D3DDevice_BeginZPass, DrawManager, BeginZPass, void, (u32 flags), (flags))
-REX_XD3D_FN(D3DDevice_EndZPass, DrawManager, EndZPass, void, (), ())
+REX_XD3D_FN(D3DDevice_EndZPass, DrawManager, EndZPass, i32, (), ())
 
 REX_XD3D_NO_DEVICE_FN(D3DDevice_CreateTexture, TextureManager, CreateTexture, u32,
                       (u32 width, u32 height, u32 depth, u32 levels, u32 usage, u32 format,
@@ -697,8 +709,7 @@ REX_XD3D_NO_DEVICE_FN(D3DXFillTexture, TextureManager, FillTexture, i32,
                       (u32 texture, u32 callback, u32 data), (texture, callback, data))
 
 REX_XD3D_NO_DEVICE_FN(D3DDevice_CreateVertexBuffer, BufferManager, CreateVertexBuffer, u32,
-                      (u32 size, u32 usage, u32 argument2, u32 argument3),
-                      (size, usage, argument2, argument3))
+                      (u32 size, u32 usage, u32 pool), (size, usage, pool))
 REX_XD3D_NO_DEVICE_FN(D3DDevice_CreateIndexBuffer, BufferManager, CreateIndexBuffer, u32,
                       (u32 size, u32 usage, u32 format, u32 pool), (size, usage, format, pool))
 REX_XD3D_NO_DEVICE_FN(D3DVertexBuffer_Lock, BufferManager, LockVertexBuffer, u32,

@@ -19,6 +19,7 @@
 #include <rex/kernel/guest_memory.h>
 #include <rex/kernel/memory_view.h>
 #include <rex/logging/log_category.h>
+#include <rex/math.h>
 #include <rex/xenos/register.h>
 
 #include "gpu/xd3d/device_state.h"
@@ -35,6 +36,8 @@ struct DrawCall {
   bool indexed = false;
   std::span<const std::byte> vertices;  // stream 0 in host byte order, else empty
   u32 stride = 0;
+  std::span<const std::byte> indices{};  // in the byte order of the title, else empty
+  bool wide_indices = false;             // the element size of indices
 };
 
 struct PendingDraw {
@@ -69,6 +72,11 @@ struct DrawManagerData {
   xenos::PrimitiveType pending_primitive = xenos::PrimitiveType::kNone;
   u32 pending_count = 0;
   u32 pending_stride = 0;
+  // 0 for the vertices of BeginVertices.
+  u32 pending_index_count = 0;
+  u32 pending_index_offset = 0;
+  i32 pending_base_vertex = 0;
+  bool pending_wide_indices = false;
 };
 
 void DataDeleter::operator()(DrawManagerData* manager_data) const {
@@ -121,6 +129,9 @@ constexpr u32 kPatternVertices = 65536;
 constexpr u32 kClearColorFlags = 0x0F;
 constexpr u32 kClearDepthFlag = 0x10;
 constexpr u32 kClearStencilFlag = 0x20;
+constexpr u32 kIndexFormat32 = 6;
+constexpr u32 kStreamedDataAlignment = 32;
+constexpr i32 kOutOfMemoryResult = static_cast<i32>(0x8007000E);
 
 struct RenderTargets {
   std::array<HostTexture*, kernel::xd3d::kRenderTargetCount> colors{};
@@ -341,9 +352,14 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
   BufferManager::Impl::Binding index_data;
   std::span<const std::byte> index_memory;
   if (call.indexed) {
-    index_data = buffers.GetIndexBinding(states.indices, wide);
-    index_memory = buffers.GetIndexMemory(states.indices);
-    if (index_data.buffer.buffer == nullptr ||
+    if (call.indices.empty()) {
+      index_data = buffers.GetIndexBinding(states.indices, wide);
+      index_memory = buffers.GetIndexMemory(states.indices);
+    } else {
+      wide = call.wide_indices;
+      index_memory = call.indices;
+    }
+    if ((call.indices.empty() && index_data.buffer.buffer == nullptr) ||
         u64{call.start} + call.count > GetIndexCapacity(index_memory, wide)) {
       REXGPU_WARN_FIRST(1, "a draw reads past its index buffer and is skipped");
       return false;
@@ -444,6 +460,19 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
       return false;
     }
     std::memcpy(draw.vertices.memory, call.vertices.data(), call.vertices.size());
+  }
+  if (!call.indices.empty() && !convert) {
+    const UploadAllocation allocation =
+        rs.frames.Allocate(static_cast<u32>(call.indices.size()), sizeof(u32));
+    if (allocation.memory == nullptr) {
+      return false;
+    }
+    const size_t element = wide ? sizeof(u32) : sizeof(u16);
+    auto* swapped = reinterpret_cast<std::byte*>(allocation.memory);
+    for (size_t i = 0; i + element <= call.indices.size(); i += element) {
+      std::reverse_copy(call.indices.data() + i, call.indices.data() + i + element, swapped + i);
+    }
+    index_data.buffer = allocation.buffer;
   }
   if (pattern != nullptr) {
     draw.indices = {pattern, 0};
@@ -908,6 +937,7 @@ u32 DrawManager::BeginVertices(u32 primitive_type, u32 vertex_count, u32 stride)
   }
   DrawManagerData& draws = *impl.draws;
   draws.pending_count = 0;
+  draws.pending_index_count = 0;
   const u64 size = u64{vertex_count} * stride;
   if (size == 0 || size > UINT32_MAX) {
     return 0;
@@ -932,7 +962,8 @@ i32 DrawManager::EndVertices() {
   RenderDevice::Impl& device = render_device.GetImpl();
   std::lock_guard lock(device.mutex);
   Impl& impl = GetImpl();
-  if (!device.IsRunning() || impl.draws == nullptr || impl.draws->pending_count == 0) {
+  if (!device.IsRunning() || impl.draws == nullptr || impl.draws->pending_count == 0 ||
+      impl.draws->pending_index_count != 0) {
     return 0;
   }
   DrawManagerData& draws = *impl.draws;
@@ -948,6 +979,81 @@ i32 DrawManager::EndVertices() {
              .vertices = draws.vertices,
              .stride = stride});
   return 0;
+}
+
+i32 DrawManager::BeginIndexedVertices(u32 primitive_type, i32 base_vertex, u32 vertex_count,
+                                      u32 index_count, u32 index_format, u32 stride,
+                                      MappedPtr<be_u32> index_data, MappedPtr<be_u32> vertex_data) {
+  if (index_data) {
+    *index_data = 0;
+  }
+  if (vertex_data) {
+    *vertex_data = 0;
+  }
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  Impl& impl = GetImpl();
+  if (!device.IsRunning() || impl.draws == nullptr) {
+    return kOutOfMemoryResult;
+  }
+  DrawManagerData& draws = *impl.draws;
+  draws.pending_count = 0;
+  draws.pending_index_count = 0;
+  const bool wide = index_format == kIndexFormat32;
+  const u64 vertex_size = u64{vertex_count} * stride;
+  const u64 index_size = u64{index_count} * (wide ? sizeof(u32) : sizeof(u16));
+  const u64 index_offset = rex::RoundUpPow2(vertex_size, u64{kStreamedDataAlignment});
+  const u64 size = index_offset + index_size;
+  if (!index_data || !vertex_data || vertex_size == 0 || index_size == 0 || size > UINT32_MAX) {
+    return kOutOfMemoryResult;
+  }
+  if (draws.begin_vertices_size < size) {
+    const u32 address = device.AllocateGuestMemory(static_cast<u32>(size), kStreamedDataAlignment);
+    if (address == 0) {
+      return kOutOfMemoryResult;
+    }
+    device.FreeGuestMemory(draws.begin_vertices_address);
+    draws.begin_vertices_address = address;
+    draws.begin_vertices_size = static_cast<u32>(size);
+  }
+  draws.pending_primitive = static_cast<xenos::PrimitiveType>(primitive_type);
+  draws.pending_count = vertex_count;
+  draws.pending_stride = stride;
+  draws.pending_index_count = index_count;
+  draws.pending_index_offset = static_cast<u32>(index_offset);
+  draws.pending_base_vertex = base_vertex;
+  draws.pending_wide_indices = wide;
+  *vertex_data = draws.begin_vertices_address;
+  *index_data = draws.begin_vertices_address + draws.pending_index_offset;
+  return 0;
+}
+
+void DrawManager::EndIndexedVertices() {
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  std::lock_guard lock(device.mutex);
+  Impl& impl = GetImpl();
+  if (!device.IsRunning() || impl.draws == nullptr || impl.draws->pending_index_count == 0) {
+    return;
+  }
+  DrawManagerData& draws = *impl.draws;
+  const u32 vertex_count = std::exchange(draws.pending_count, 0);
+  const u32 index_count = std::exchange(draws.pending_index_count, 0);
+  const u32 stride = draws.pending_stride;
+  const auto* source = render_device.GetMemory().GetView().TranslateVirtual<const std::byte*>(
+      draws.begin_vertices_address);
+  draws.vertices.assign(source, source + u64{vertex_count} * stride);
+  OverrideVertices(draws.pending_primitive, draws.vertices, stride);
+  ByteSwapWords(draws.vertices);
+  const size_t element = draws.pending_wide_indices ? sizeof(u32) : sizeof(u16);
+  impl.Draw({.primitive = draws.pending_primitive,
+             .count = index_count,
+             .base_vertex = draws.pending_base_vertex,
+             .indexed = true,
+             .vertices = draws.vertices,
+             .stride = stride,
+             .indices = {source + draws.pending_index_offset, index_count * element},
+             .wide_indices = draws.pending_wide_indices});
 }
 
 i32 DrawManager::BeginTiling([[maybe_unused]] u32 flags, [[maybe_unused]] u32 count,
@@ -978,7 +1084,9 @@ i32 DrawManager::EndTiling(u32 resolve_flags,
 
 void DrawManager::BeginZPass([[maybe_unused]] u32 flags) {}
 
-void DrawManager::EndZPass() {}
+i32 DrawManager::EndZPass() {
+  return 0;
+}
 
 Result<void> DrawManager::OnAttachTitle() {
   RenderDevice::Impl& device = GetRenderDevice().GetImpl();
@@ -1014,6 +1122,7 @@ void DrawManager::OnDetachTitle() {
     impl.draws->begin_vertices_address = 0;
     impl.draws->begin_vertices_size = 0;
     impl.draws->pending_count = 0;
+    impl.draws->pending_index_count = 0;
     for (auto& [key, buffer] : impl.draws->patterns) {
       device.frames.DestroyDeferred(std::move(buffer));
     }

@@ -341,6 +341,7 @@ struct RenderDevice::Impl {
   std::mutex destroy_mutex;
   std::vector<u32> destroy_queue;
   std::atomic<u64> texture_generation{1};
+  std::atomic<u32> fence_count{0};
   struct OpenEvent {
     std::string name;
     u32 zone = 0;

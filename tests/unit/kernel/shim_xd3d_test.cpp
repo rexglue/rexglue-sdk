@@ -33,7 +33,16 @@ REX_EXTERN(rexshim_D3DDevice_Swap);
 REX_EXTERN(rexshim_D3DDevice_AddRef);
 REX_EXTERN(rexshim_D3DDevice_Release);
 REX_EXTERN(rexshim_D3DDevice_SetVerticalBlankCallback);
-REX_EXTERN(rexshim_D3DDevice_BlockOnSecondaryPosition);
+REX_EXTERN(rexshim_D3D__CDevice__BlockOnSecondaryPosition);
+REX_EXTERN(rexshim_D3D__CDevice__BlockOnFence);
+REX_EXTERN(rexshim_D3DDevice_BeginIndexedVertices);
+REX_EXTERN(rexshim_D3DDevice_BlockOnFence);
+REX_EXTERN(rexshim_D3DDevice_EndZPass);
+REX_EXTERN(rexshim_D3DDevice_GetPixelShader);
+REX_EXTERN(rexshim_D3DDevice_GetVertexShader);
+REX_EXTERN(rexshim_D3DDevice_InsertFence);
+REX_EXTERN(rexshim_D3DDevice_IsFencePending);
+REX_EXTERN(rexshim_D3DDevice_SetRingBufferParameters);
 REX_EXTERN(rexshim_D3DDevice_ClearF);
 REX_EXTERN(rexshim_D3DDevice_SetPWLGamma);
 REX_EXTERN(rexshim_XGRegisterPixelShader);
@@ -75,10 +84,43 @@ REX_FUNC(OriginalRecord) {
   ctx.r3.u64 = 7;
 }
 
+std::atomic<u32> g_fence_waits{0};
+std::atomic<u32> g_device_fence_waits{0};
+
+REX_FUNC(OriginalBlockOnFence) {
+  g_fence_waits.fetch_add(1);
+  const u32 fence = ctx.r3.u32;
+  ctx.r3.u64 = kDeviceAddress;
+  ctx.r4.u64 = fence;
+  rexshim_D3D__CDevice__BlockOnFence(ctx, base);
+}
+
+REX_FUNC(OriginalDeviceBlockOnFence) {
+  g_device_fence_waits.fetch_add(1);
+  g_forwarded = {{ctx.r3.u32, ctx.r4.u32}, 0.0};
+}
+
+u32 g_stack_argument = 0;
+
+REX_FUNC(OriginalBeginIndexedVertices) {
+  g_forwarded = {{ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r9.u32, ctx.r10.u32}, 0.0};
+  g_stack_argument = *rex::memory::GuestPtr<rex::be_u32*>(base, ctx.r1.u32 + 0x54);
+  ctx.r3.u64 = 7;
+}
+
 const rex::ppc::PPCOriginalFunction kOriginals[] = {
     {"D3DDevice_AddRef", OriginalRecord},
     {"D3DDevice_Release", OriginalRecord},
-    {"D3DDevice_BlockOnSecondaryPosition", OriginalRecord},
+    {"D3D__CDevice__BlockOnFence", OriginalDeviceBlockOnFence},
+    {"D3D__CDevice__BlockOnSecondaryPosition", OriginalRecord},
+    {"D3DDevice_BeginIndexedVertices", OriginalBeginIndexedVertices},
+    {"D3DDevice_BlockOnFence", OriginalBlockOnFence},
+    {"D3DDevice_EndZPass", OriginalRecord},
+    {"D3DDevice_GetPixelShader", OriginalRecord},
+    {"D3DDevice_GetVertexShader", OriginalRecord},
+    {"D3DDevice_InsertFence", OriginalRecord},
+    {"D3DDevice_IsFencePending", OriginalRecord},
+    {"D3DDevice_SetRingBufferParameters", OriginalRecord},
     {"D3DDevice_ClearF", OriginalRecord},
     {"D3DDevice_SetPWLGamma", OriginalRecord},
     {"XGRegisterPixelShader", OriginalRecord},
@@ -225,14 +267,76 @@ REX_TEST_CASE("The XD3D base managers pass the arguments of the shims to the ori
 
   call(rexshim_D3DDevice_SetPWLGamma);
   CHECK(g_forwarded.arguments[2] == kTexture);
-  call(rexshim_D3DDevice_BlockOnSecondaryPosition);
+  call(rexshim_D3D__CDevice__BlockOnSecondaryPosition);
   CHECK(g_forwarded.arguments[2] == kTexture);
+
+  for (PPCFunc* shim : {rexshim_D3DDevice_GetVertexShader, rexshim_D3DDevice_GetPixelShader}) {
+    call(shim);
+    CHECK(g_forwarded.arguments[0] == kDeviceAddress);
+    CHECK(g_forwarded.arguments[1] == 4);
+  }
+  for (PPCFunc* shim : {rexshim_D3DDevice_SetRingBufferParameters, rexshim_D3DDevice_EndZPass,
+                        rexshim_D3DDevice_InsertFence, rexshim_D3DDevice_IsFencePending}) {
+    CHECK(call(shim) == 7);
+    CHECK(g_forwarded.arguments[0] == kDeviceAddress);
+  }
 
   for (PPCFunc* shim : {rexshim_XGRegisterVertexShader, rexshim_XGRegisterPixelShader}) {
     call(shim);
     CHECK(g_forwarded.arguments[0] == kDeviceAddress);
     CHECK(g_forwarded.arguments[1] == 4);
   }
+}
+
+REX_TEST_CASE("The XD3D fence wait of a title reaches the wait of the device once",
+              "[kernel][shim]") {
+  const rex::ppc::PPCImage image = MakeImage();
+  rex::test::LoadedTitle title(&image);
+  Attach(title);
+
+  g_fence_waits = 0;
+  g_device_fence_waits = 0;
+  PPCContext ctx{};
+  ctx.r3.u64 = 9;
+  rexshim_D3DDevice_BlockOnFence(ctx,
+                                 StateOf(title.runtime).GetAddressSpace()->GetVirtualMembase());
+
+  CHECK(g_fence_waits == 1);
+  CHECK(g_device_fence_waits == 1);
+  CHECK(g_forwarded.arguments[0] == kDeviceAddress);
+  CHECK(g_forwarded.arguments[1] == 9);
+}
+
+REX_TEST_CASE("The XD3D shim of indexed vertices passes the argument on the stack",
+              "[kernel][shim]") {
+  const rex::ppc::PPCImage image = MakeImage();
+  rex::test::LoadedTitle title(&image);
+  Attach(title);
+  u8* base = StateOf(title.runtime).GetAddressSpace()->GetVirtualMembase();
+  const auto stack = StateOf(title.runtime)
+                         .GetGuestMemory()
+                         .Allocate(0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(stack);
+
+  g_forwarded = {};
+  g_stack_argument = 0;
+  PPCContext ctx{};
+  ctx.r1.u64 = *stack + 0x100;
+  ctx.r3.u64 = kDeviceAddress;
+  ctx.r4.u64 = 4;
+  ctx.r5.u64 = 5;
+  ctx.r9.u64 = 8;
+  ctx.r10.u64 = kTexture;
+  *rex::memory::GuestPtr<rex::be_u32*>(base, ctx.r1.u32 + 0x54) = kCallback;
+  rexshim_D3DDevice_BeginIndexedVertices(ctx, base);
+
+  CHECK(ctx.r3.u32 == 7);
+  CHECK(g_forwarded.arguments[0] == kDeviceAddress);
+  CHECK(g_forwarded.arguments[1] == 4);
+  CHECK(g_forwarded.arguments[2] == 5);
+  CHECK(g_forwarded.arguments[3] == 8);
+  CHECK(g_forwarded.arguments[4] == kTexture);
+  CHECK(g_stack_argument == kCallback);
 }
 
 REX_TEST_CASE("A Direct3D call without an original or a title thread returns zero",
