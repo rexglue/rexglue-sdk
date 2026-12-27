@@ -714,13 +714,13 @@ u32 GetLockAddress(Render& render, HostTexture& texture, u32 level, u32 layer, u
     return 0;
   }
   // The memory has the texels that the title wrote, and none that the host wrote.
-  if (texture.resolve_source != nullptr || (!texture.content_undefined && !texture.cpu_written)) {
+  if (texture.resolve_source != nullptr ||
+      (!texture.content_undefined && (!texture.cpu_written || texture.locked_address == 0))) {
     REXGPU_WARN_FIRST(1,
                       "The lock of a {}x{} texture of format {:08X} does not return the content of "
                       "a resolve, a draw or a file",
                       texture.title_width, texture.title_height, texture.title_format);
   }
-  texture.locked_for_write |= (flags & kLockReadOnly) == 0;
   if (texture.locked_address == 0) {
     const u32 size = GetLockSize(texture);
     texture.locked_address = render.AllocateGuestMemory(size, kLockAlignment);
@@ -731,6 +731,8 @@ u32 GetLockAddress(Render& render, HostTexture& texture, u32 level, u32 layer, u
         render.owner.GetMemory().GetView().template TranslateVirtual<u8*>(texture.locked_address),
         0, size);
   }
+  ++texture.lock_count;
+  texture.locked_for_write |= (flags & kLockReadOnly) == 0;
   layout = GetLevelLayout(texture, level, layer);
   return texture.locked_address + layout.offset;
 }
@@ -884,8 +886,14 @@ void TextureManager::Impl::Unlock(HostTexture& texture, u32 base_address, u32 mi
     }
     return;
   }
-  if (!texture.from_title_header && !std::exchange(texture.locked_for_write, false)) {
-    return;
+  if (!texture.from_title_header) {
+    const bool write = texture.locked_for_write;
+    if (texture.lock_count > 0 && --texture.lock_count == 0) {
+      texture.locked_for_write = false;
+    }
+    if (!write) {
+      return;
+    }
   }
   CommandList* list = render.GetCommandList();
   if (list == nullptr) {

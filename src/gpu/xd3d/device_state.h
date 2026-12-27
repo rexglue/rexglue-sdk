@@ -112,7 +112,8 @@ struct HostTextureBase : NonCopyable {
   u32 resolve_sample_mask = 0;
   HostTexture* dimension_textures[4] = {};
   u32 locked_address = 0;  // the guest memory that LockRect returned
-  bool locked_for_write = false;
+  u32 lock_count = 0;
+  bool locked_for_write = false;  // by one of the open locks
   u64 fetch_hash = 0;
 };
 

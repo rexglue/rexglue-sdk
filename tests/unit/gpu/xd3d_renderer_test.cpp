@@ -3422,6 +3422,31 @@ REX_TEST_CASE("a read only lock of an XD3D texture keeps the content of a resolv
   CHECK(CountTargetPixels(device) == 0);
 }
 
+REX_TEST_CASE("an XD3D texture has the texels written between two nested unlocks", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  const rex::u32 texture = CreateColorTexture(device);
+  const auto lock = [&] {
+    kernel_xd3d::LockedRect rect{};
+    device.GetTextureManager().LockRect(
+        texture, 0, rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&rect), {}, 0);
+    REQUIRE(rect.bits != 0);
+    return rect;
+  };
+  lock();
+  const kernel_xd3d::LockedRect rect = lock();
+  device.UnlockDeviceResource(texture, 0, 0);
+  std::memset(device.GetMemory().GetView().TranslateVirtual<rex::u8*>(rect.bits), 0xFF,
+              static_cast<size_t>(rex::i32{rect.pitch}) * kHeight);
+  device.UnlockDeviceResource(texture, 0, 0);
+  device.GetStateManager().SetTexture(0, texture);
+  CHECK(CountTargetPixels(device) == kTargetPixels);
+}
+
 REX_TEST_CASE("an XD3D lock of a rectangle of a block format counts rows of blocks", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
