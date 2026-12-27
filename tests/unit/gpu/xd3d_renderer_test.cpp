@@ -2641,6 +2641,24 @@ REX_TEST_CASE("an XD3D index buffer is read in the byte order of its format", "[
         }) == kTargetPixels);
 }
 
+REX_TEST_CASE("an XD3D draw ignores the high byte of a 32 bit index", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  BindTargetStrip(device);
+
+  constexpr rex::u32 kIndex32 = 6;
+  device.GetStateManager().SetIndices(CreateIndices(
+      device, kIndex32,
+      std::array<rex::be_u32, 6>{0x01000000, 0x80000001, 2, 0xFF000001, 0x01000003, 0x02000002}));
+  CHECK(CountPixels(device, [&] {
+          device.GetDrawManager().DrawIndexedVertices(
+              static_cast<rex::u32>(rex::xenos::PrimitiveType::kTriangleList), 0, 0, 6);
+        }) == kTargetPixels);
+}
+
 REX_TEST_CASE("an XD3D rectangle list covers the whole rectangle", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);

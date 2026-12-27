@@ -137,7 +137,9 @@ struct BufferEncoding {
   bool operator==(const BufferEncoding&) const = default;
 };
 
-// Writes the data in host byte order.
+inline constexpr u32 kIndexMask = 0xFFFFFF;
+
+// Writes the data in host byte order, 32 bit indices with the 24 bits that a draw uses.
 void CopyBufferData(const BufferEncoding& encoding, void* output, std::span<const std::byte> data);
 
 struct BufferResource : NonCopyable {

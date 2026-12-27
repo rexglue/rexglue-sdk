@@ -298,9 +298,6 @@ void ReadIndices(std::span<const std::byte> memory, const BufferEncoding& encodi
   if (encoding.index_32bit) {
     CopyBufferData(encoding, indices.data(),
                    memory.subspan(start * sizeof(u32), indices.size_bytes()));
-    for (u32& index : indices) {
-      index &= 0xFFFFFFu;
-    }
     return;
   }
   // The byte order can exchange the two indices of a 32 bit word, which are read as a pair.
@@ -417,7 +414,7 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
       REXGPU_WARN_FIRST(1, "a draw reads past its index buffer and is skipped");
       return false;
     }
-    const u32 all_ones = wide ? 0xFFFFFFu : 0xFFFFu;
+    const u32 all_ones = wide ? kIndexMask : 0xFFFFu;
     reset_enabled = mode.multi_prim_ib_ena != 0;
     reset_index = registers->primitive_reset_index & all_ones;
     // Direct3D 12 has one cut value for each pipeline, that of 16 bit indices.

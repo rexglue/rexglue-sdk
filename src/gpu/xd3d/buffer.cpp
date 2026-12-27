@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <optional>
@@ -483,7 +484,23 @@ BufferRange UseBuffer(Render& render, BufferManagerData& manager_data,
 }  // namespace
 
 void CopyBufferData(const BufferEncoding& encoding, void* output, std::span<const std::byte> data) {
-  xenos::CopySwapBlock(encoding.endian, output, data.data(), data.size());
+  if (!encoding.index_32bit) {
+    xenos::CopySwapBlock(encoding.endian, output, data.data(), data.size());
+    return;
+  }
+  // The output can be upload memory, which is slow to read.
+  std::array<u32, 256> indices{};
+  auto* bytes = static_cast<std::byte*>(output);
+  while (!data.empty()) {
+    const std::span<const std::byte> part = data.first(std::min(data.size(), sizeof(indices)));
+    xenos::CopySwapBlock(encoding.endian, indices.data(), part.data(), part.size());
+    for (u32& index : indices) {
+      index &= kIndexMask;
+    }
+    std::memcpy(bytes, indices.data(), part.size());
+    bytes += part.size();
+    data = data.subspan(part.size());
+  }
 }
 
 BufferManager::Impl::Impl(BufferManager& owner)
