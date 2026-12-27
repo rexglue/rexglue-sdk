@@ -82,6 +82,7 @@ struct HostTextureBase : NonCopyable {
   u32 title_height = 0;
   u32 title_format = 0;
   u32 title_sample_count = 1;
+  u32 edram_base = 0;  // of a surface
   bool surface = false;
   bool volume = false;
   bool from_title_header = false;
@@ -399,7 +400,12 @@ struct TextureManager::Impl {
   void RecreateSurfaces();
   void DestroyIdleSurfaces() const;
   void PrepareForSampling(HostTexture& texture);
-  void PrepareForRendering(HostTexture& target);
+  // `clears_all` is true when the caller clears every pixel of the color target.
+  void PrepareForRendering(HostTexture& target, bool clears_all = false);
+  // Gives a new color surface the content of the last one that was drawn to at its EDRAM base.
+  // False when no surface at the base has the same size, sample count and format.
+  bool CopyEDRAMContent(HostTexture& target);
+  void SetEDRAMSurface(HostTexture& target) const;
   void CopyPendingResolve(HostTexture& destination);
   void QueueResolve(HostTexture& destination, u32 flags, u32 level, u32 layer);
 };

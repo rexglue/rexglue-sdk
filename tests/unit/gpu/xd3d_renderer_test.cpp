@@ -2918,6 +2918,43 @@ REX_TEST_CASE("a project keeps XD3D surface memory from later surfaces", "[gpu]"
   CHECK(create_after_release(true));
 }
 
+REX_TEST_CASE("an XD3D surface starts with the content of the last surface at its EDRAM base",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::StateManager& states = device.GetStateManager();
+  const rex::u32 target = states.GetRenderTarget(0);
+  const auto count_white_pixels = [&](rex::u32 surface) {
+    const rex::u32 texture = CreateColorTexture(device);
+    states.SetRenderTarget(0, surface);
+    ResolveTarget(device, texture);
+    states.SetRenderTarget(0, target);
+    states.SetTexture(0, texture);
+    return CountTargetPixels(device);
+  };
+  const auto create_white_surface = [&] {
+    const rex::u32 surface = CreateSurfaceOf(device, kWidth, kHeight);
+    states.SetRenderTarget(0, surface);
+    device.GetDrawManager().Clear(0, {}, kClearTarget, 0xFFFFFFFF, 1.0, 0, 0);
+    states.SetRenderTarget(0, target);
+    return surface;
+  };
+
+  create_white_surface();
+  CHECK(count_white_pixels(CreateSurfaceOf(device, kWidth, kHeight)) == kTargetPixels);
+
+  create_white_surface();
+  CHECK(count_white_pixels(CreateSurfaceOf(device, kWidth, 2 * kHeight)) == 0);
+
+  device.ReleaseResource(create_white_surface());
+  Swap(device);
+  CHECK(count_white_pixels(CreateSurfaceOf(device, kWidth, kHeight)) == kTargetPixels);
+}
+
 REX_TEST_CASE("a project selects the XD3D frame that the window shows", "[gpu]") {
   FrameRenderDevice device;
   XD3DRendererFixture renderer(device);

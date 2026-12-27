@@ -37,6 +37,12 @@
 
 namespace rex::gpu::xd3d {
 
+namespace {
+
+constexpr u32 kEdramBaseCount = 0x1000;
+
+}  // namespace
+
 struct TextureManagerData {
   struct PooledTexture {
     std::unique_ptr<HostTexture> texture;
@@ -44,9 +50,18 @@ struct TextureManagerData {
   };
   std::vector<std::unique_ptr<HostTexture>> project_textures;
   std::vector<PooledTexture> pool;
+  // For each EDRAM base, the color surface that was drawn to last. It can be in the pool.
+  std::array<HostTexture*, kEdramBaseCount> edram_surfaces{};
   std::unordered_map<u64, u32> sampler_slots;
   std::vector<NRIPtr<nri::Descriptor>> samplers;
   rex::log::OncePerKey<64> unsupported_formats;
+
+  void RemoveEDRAMSurface(const HostTexture& surface) {
+    HostTexture*& last = edram_surfaces[surface.edram_base];
+    if (last == &surface) {
+      last = nullptr;
+    }
+  }
 };
 
 void DataDeleter::operator()(TextureManagerData* manager_data) const {
@@ -74,7 +89,7 @@ constexpr u32 kLevelShift = 28;
 constexpr u32 kLayerShift = 22;
 constexpr u32 kLayerMask = 0x3F;
 constexpr u32 kMultisampleShift = 16;
-constexpr u32 kEdramBaseMask = 0xFFF;
+constexpr u32 kEdramBaseMask = kEdramBaseCount - 1;
 constexpr u32 kExponentBiasShift = 20;
 constexpr u32 kExponentBiasBits = 6;
 constexpr u32 kExponentBiasEnd = kExponentBiasShift + kExponentBiasBits;
@@ -743,11 +758,11 @@ void TextureManager::Impl::Destroy(HostTexture& texture) {
   }
   if (holder->surface && holder->reuse_memory && holder->texture != nullptr && render.IsRunning()) {
     holder->title_address = 0;
-    holder->content_undefined = true;
     holder->resolve_exponent_scale = 1.0f;
     textures->pool.push_back({std::move(holder), 0});
     return;
   }
+  textures->RemoveEDRAMSurface(*holder);
   DestroyHostResources(render.frames, *holder);
 }
 
@@ -1087,12 +1102,71 @@ void TextureManager::Impl::RecreateWithContents(HostTexture& texture, f32 scale_
   DestroyHostResources(render.frames, previous);
 }
 
+bool TextureManager::Impl::CopyEDRAMContent(HostTexture& target) {
+  if (!target.surface || IsDepth(target.info.format)) {
+    return false;
+  }
+  HostTexture* last = textures->edram_surfaces[target.edram_base];
+  if (last == nullptr || last == &target || last->content_undefined || last->texture == nullptr) {
+    return false;
+  }
+  const auto same_format = [](u32 a, u32 b) {
+    return rex::xenos::GetBaseFormat(GetTitleFormat(a)) ==
+           rex::xenos::GetBaseFormat(GetTitleFormat(b));
+  };
+  if (last->title_width != target.title_width || last->title_height != target.title_height ||
+      last->title_sample_count != target.title_sample_count ||
+      !same_format(last->title_format, target.title_format)) {
+    REXGPU_WARN_FIRST(1,
+                      "A {}x{} surface of format {:08X} does not have the content of the {}x{} "
+                      "surface of format {:08X} at the same EDRAM base",
+                      target.title_width, target.title_height, target.title_format,
+                      last->title_width, last->title_height, last->title_format);
+    return false;
+  }
+  auto& render = owner.GetRenderDevice().GetImpl();
+  CommandList* list = render.GetCommandList();
+  if (list == nullptr) {
+    return false;
+  }
+  list->UnbindTargets();
+  if (last->format == target.format && last->info.width == target.info.width &&
+      last->info.height == target.info.height &&
+      last->info.sample_count == target.info.sample_count) {
+    list->Transition(*last, kStateCopySource);
+    list->Transition(target, kStateCopyDestination);
+    list->CopyTexture(target.texture.get(), last->texture.get());
+    owner.GetRenderDevice().GetDrawManager().GetImpl().MarkAllDirty();
+    return true;
+  }
+  return owner.GetRenderDevice().GetDrawManager().GetImpl().RunCopyPass(
+      *list, {.destination = &target,
+              .level = 0,
+              .layer = 0,
+              .destination_x = 0,
+              .destination_y = 0,
+              .source = last,
+              .source_x = 0,
+              .source_y = 0,
+              .source_width = last->info.width,
+              .source_height = last->info.height,
+              .color_scale = 1.0f,
+              .clamp_color = false});
+}
+
+void TextureManager::Impl::SetEDRAMSurface(HostTexture& target) const {
+  if (target.surface && !IsDepth(target.info.format)) {
+    textures->edram_surfaces[target.edram_base] = &target;
+  }
+}
+
 void TextureManager::Impl::DestroyIdleSurfaces() const {
   auto& render = owner.GetRenderDevice().GetImpl();
-  std::erase_if(textures->pool, [&render](TextureManagerData::PooledTexture& entry) {
+  std::erase_if(textures->pool, [this, &render](TextureManagerData::PooledTexture& entry) {
     if (++entry.idle_swap_count <= kMaxIdleSwaps) {
       return false;
     }
+    textures->RemoveEDRAMSurface(*entry.texture);
     DestroyHostResources(render.frames, *entry.texture);
     return true;
   });
@@ -1290,7 +1364,7 @@ void TextureManager::ClearTexture(HostTexture& texture, const f32 (&color)[4]) {
     return;
   }
   Impl& impl = GetImpl();
-  impl.PrepareForRendering(texture);
+  impl.PrepareForRendering(texture, true);
   const Attachment target = impl.GetAttachment(texture);
   CommandList* list = render.GetCommandList();
   if (!target || list == nullptr) {
@@ -1440,6 +1514,7 @@ void TextureManager::Impl::RecreateSurfaces() {
     RecreateWithContents(*texture, scale.x, scale.y, format, samples);
   }
   for (TextureManagerData::PooledTexture& entry : textures->pool) {
+    textures->RemoveEDRAMSurface(*entry.texture);
     DestroyHostResources(render.frames, *entry.texture);
   }
   textures->pool.clear();
@@ -1670,6 +1745,12 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
   if (found != pool.end()) {
     texture = std::move(found->texture);
     pool.erase(found);
+    // The surface that was drawn to last at this EDRAM base keeps its content.
+    if (impl.textures->edram_surfaces[edram_base] != texture.get() ||
+        texture->title_sample_count != surface.sample_count) {
+      impl.textures->RemoveEDRAMSurface(*texture);
+      texture->content_undefined = true;
+    }
   } else {
     texture = std::make_unique<HostTexture>();
     texture->info.width = GetScaledSize(width, scale.x);
@@ -1696,6 +1777,7 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
   }
   texture->reuse_memory = reuse_memory;
   texture->title_sample_count = surface.sample_count;
+  texture->edram_base = edram_base;
   texture->scale_decided = true;
   texture->title_address = address;
 
@@ -1963,6 +2045,7 @@ void TextureManager::OnDetachTitle() {
       }
       impl.textures->project_textures.clear();
       impl.textures->pool.clear();
+      impl.textures->edram_surfaces = {};
     }
   }
   kernel::xd3d::TextureManager::OnDetachTitle();

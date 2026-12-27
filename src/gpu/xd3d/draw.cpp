@@ -849,7 +849,8 @@ void DrawManager::Impl::ClearTargets(std::span<const kernel::xd3d::Rect> areas, 
   std::array<Attachment, kernel::xd3d::kRenderTargetCount> colors{};
   Attachment depth;
   for (u32 i = 0; i < targets.color_count; ++i) {
-    textures.PrepareForRendering(*targets.colors[i]);
+    const bool clears_all = areas.empty() && (color_flags & (1u << i)) != 0;
+    textures.PrepareForRendering(*targets.colors[i], clears_all);
   }
   if (targets.depth != nullptr) {
     textures.PrepareForRendering(*targets.depth);

@@ -91,13 +91,15 @@ void TextureManager::Impl::PrepareForSampling(HostTexture& texture) {
     return;
   }
   if (clear) {
-    ClearUndefinedContent(render.host, render.frames, *list, texture);
+    if (!CopyEDRAMContent(texture)) {
+      ClearUndefinedContent(render.host, render.frames, *list, texture);
+    }
     owner.GetRenderDevice().GetDrawManager().GetImpl().MarkAllDirty();
   }
   list->Transition(texture, kStateShaderRead);
 }
 
-void TextureManager::Impl::PrepareForRendering(HostTexture& target) {
+void TextureManager::Impl::PrepareForRendering(HostTexture& target, bool clears_all) {
   auto& render = owner.GetRenderDevice().GetImpl();
   // GetAttachment can create the texture again at the resolution scale.
   GetAttachment(target);
@@ -110,13 +112,18 @@ void TextureManager::Impl::PrepareForRendering(HostTexture& target) {
       CopyPendingResolve(*destination);
     }
   }
-  if (!target.content_undefined || target.attachment == nullptr) {
+  if (target.attachment == nullptr) {
     return;
   }
-  if (CommandList* list = render.GetCommandList()) {
-    ClearUndefinedContent(render.host, render.frames, *list, target);
-    owner.GetRenderDevice().GetDrawManager().GetImpl().MarkAllDirty();
+  if (target.content_undefined) {
+    if (CommandList* list = render.GetCommandList()) {
+      if (clears_all || !CopyEDRAMContent(target)) {
+        ClearUndefinedContent(render.host, render.frames, *list, target);
+      }
+      owner.GetRenderDevice().GetDrawManager().GetImpl().MarkAllDirty();
+    }
   }
+  SetEDRAMSurface(target);
 }
 
 void TextureManager::Impl::CopyPendingResolve(HostTexture& destination) {
@@ -127,6 +134,9 @@ void TextureManager::Impl::CopyPendingResolve(HostTexture& destination) {
   auto& render = owner.GetRenderDevice().GetImpl();
   std::erase(source->resolve_destinations, &destination);
   destination.resolve_source = nullptr;
+  if (source->content_undefined && source->texture != nullptr) {
+    CopyEDRAMContent(*source);
+  }
   if (source->texture == nullptr || destination.texture == nullptr || source->content_undefined) {
     return;
   }
