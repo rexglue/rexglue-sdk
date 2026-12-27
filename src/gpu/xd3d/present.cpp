@@ -134,6 +134,13 @@ f32 ParsePictureAspect(const std::string& setting, const VideoMode& video_mode,
 
 using GammaRamp = std::array<u16, size_t{kRampEntries} * 4>;
 
+// The ramp of linear segments applies to front buffers with 10 bit components.
+bool UsesPWLRamp(const HostTexture& front_buffer) {
+  const xenos::TextureFormat format = GetTitleFormat(front_buffer.title_format);
+  return format == xenos::TextureFormat::k_2_10_10_10 ||
+         format == xenos::TextureFormat::k_2_10_10_10_AS_16_16_16_16;
+}
+
 GammaRamp IdentityRamp() {
   GammaRamp ramp{};
   for (u32 i = 0; i < kRampEntries; ++i) {
@@ -303,7 +310,9 @@ struct PresentManagerData {
 
   // Under the renderer mutex.
   GammaRamp next_ramp = IdentityRamp();
+  GammaRamp next_pwl_ramp = IdentityRamp();
   bool ramp_changed = false;
+  bool uses_pwl_ramp = false;
   u32 next_swap_vblank = 0;
   std::chrono::steady_clock::time_point next_frame_time;
   bool limit_applied = false;
@@ -818,6 +827,7 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
       const f32 gamma = GetPictureGamma();
       manager_data.filled = nullptr;
       manager_data.frame_copied = false;
+      bool uses_pwl_ramp = manager_data.uses_pwl_ramp;
       if (list != nullptr) {
         list->UnbindTargets();
         HostTexture* source =
@@ -829,6 +839,7 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
           source = draws.last_resolved != nullptr ? draws.last_resolved : draws.last_target;
         }
         if (source != nullptr) {
+          uses_pwl_ramp = UsesPWLRamp(*source);
           textures.PrepareForSampling(*source);
           HostTexture* content = textures.GetSampleSource(*source);
           if (content != nullptr && !IsDepth(content->info.format) && draws.drew_since_swap) {
@@ -843,8 +854,9 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
       published = impl.SubmitList() != 0 && published;
       {
         std::lock_guard images(manager_data.image_mutex);
-        if (manager_data.ramp_changed) {
-          manager_data.ramp = manager_data.next_ramp;
+        if (manager_data.ramp_changed || uses_pwl_ramp != manager_data.uses_pwl_ramp) {
+          manager_data.ramp = uses_pwl_ramp ? manager_data.next_pwl_ramp : manager_data.next_ramp;
+          manager_data.uses_pwl_ramp = uses_pwl_ramp;
           ++manager_data.ramp_version;
           manager_data.ramp_changed = false;
         }
@@ -1032,7 +1044,7 @@ void PresentManager::SetPWLGamma([[maybe_unused]] u32 flags, u32 ramp) {
       const u32 delta = u16{segment[1]} & ~0x3Fu;
       const f32 level = (static_cast<f32>(base) + static_cast<f32>((input % 8) * delta) / 8.0f) /
                         (64.0f * 1023.0f);
-      manager_data.next_ramp[i * 4 + channel] =
+      manager_data.next_pwl_ramp[i * 4 + channel] =
           static_cast<u16>(std::lround(std::min(level, 1.0f) * 65535.0f));
     }
   }
@@ -1071,7 +1083,9 @@ void PresentManager::OnDetachTitle() {
   }
   manager_data.image_taken.notify_all();
   manager_data.next_ramp = IdentityRamp();
+  manager_data.next_pwl_ramp = IdentityRamp();
   manager_data.ramp_changed = false;
+  manager_data.uses_pwl_ramp = false;
   manager_data.next_swap_vblank = 0;
   manager_data.next_frame_time = {};
   manager_data.limit_applied = false;
