@@ -13,17 +13,21 @@
 
 #include <array>
 #include <atomic>
+#include <filesystem>
 #include <mutex>
 #include <span>
 #include <string_view>
 #include <vector>
 
+#include <rex/platform.h>
+#include <rex/platform/dynlib.h>
 #include <rex/platform/native_window.h>
 #include <rex/result.h>
 #include <rex/types.h>
 #include <rex/utility.h>
 
 #include "gpu/xd3d/nri.h"
+#include "gpu/xenos/host/library_name.h"
 
 namespace rex::gpu::xd3d {
 
@@ -108,8 +112,8 @@ class HostDevice : public NonCopyable {
   bool IsLost() const { return lost_.load(std::memory_order_acquire); }
 
  private:
-  [[nodiscard]] static Result<u32> FindAdapter(HostAPI api, i32 adapter,
-                                               std::span<const nri::AdapterDesc> adapters);
+  [[nodiscard]] Result<u32> FindAdapter(HostAPI api, i32 adapter,
+                                        std::span<const nri::AdapterDesc> adapters);
   [[nodiscard]] Result<void> CreateDevice(i32 adapter, bool validation);
   [[nodiscard]] Result<void> CheckVulkanVersion() const;
   [[nodiscard]] Result<void> CreateLayout();
@@ -117,6 +121,11 @@ class HostDevice : public NonCopyable {
   [[nodiscard]] Result<void> CreateNullDescriptors();
   [[nodiscard]] Result<void> TransitionNullTextures();
 
+#if REX_PLATFORM_MAC
+  [[nodiscard]] Result<void> LoadVulkanLoader();
+  platform::DynamicLibrary vulkan_loader_;
+#endif
+  std::filesystem::path vulkan_loader_path_{kVulkanLoader};
   // The device is first, to be destroyed after every object.
   NRIPtr<nri::Device> device_;
   nri::Queue* queue_ = nullptr;

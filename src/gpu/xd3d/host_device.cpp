@@ -33,7 +33,9 @@
 #endif
 
 #include "gpu/xd3d/command_list.h"
-#include "gpu/xenos/host/library_name.h"
+#if REX_PLATFORM_MAC
+#include "gpu/vulkan_moltenvk.h"
+#endif
 
 #ifdef ERROR
 #undef ERROR
@@ -133,10 +135,11 @@ std::optional<AdapterIdentity> GetD3D12Identity(u32 index) {
 }
 #endif
 
-std::optional<AdapterIdentity> GetVulkanIdentity(u32 index) {
+std::optional<AdapterIdentity> GetVulkanIdentity(const std::filesystem::path& loader_path,
+                                                 u32 index) {
   platform::DynamicLibrary loader;
-  if (!loader.Load(kVulkanLoader, platform::SymbolResolution::kImmediate)) {
-    REXGPU_ERROR("Loading {} failed, {}", kVulkanLoader, loader.GetLastError());
+  if (!loader.Load(loader_path, platform::SymbolResolution::kImmediate)) {
+    REXGPU_ERROR("Loading {} failed, {}", loader_path.string(), loader.GetLastError());
     return std::nullopt;
   }
   const auto get_proc = loader.GetSymbol<PFN_vkGetInstanceProcAddr>("vkGetInstanceProcAddr");
@@ -318,7 +321,7 @@ Result<u32> HostDevice::FindAdapter(HostAPI api, i32 adapter,
   }
 #endif
   if (api == HostAPI::kVulkan) {
-    identity = GetVulkanIdentity(index);
+    identity = GetVulkanIdentity(vulkan_loader_path_, index);
   }
   if (identity) {
     for (u32 i = 0; i < adapters.size(); ++i) {
@@ -338,6 +341,11 @@ Result<void> HostDevice::Create(HostAPI api, i32 adapter, bool validation,
                                 [[maybe_unused]] const NativeWindow* window) {
   api_ = api;
   lost_.store(false, std::memory_order_release);
+#if REX_PLATFORM_MAC
+  if (IsVulkan()) {
+    REX_TRY_VOID(LoadVulkanLoader());
+  }
+#endif
   Result<void> result = CreateDevice(adapter, validation);
   if (result) {
     result = CheckVulkanVersion();
@@ -359,6 +367,17 @@ Result<void> HostDevice::Create(HostAPI api, i32 adapter, bool validation,
   }
   return result;
 }
+
+#if REX_PLATFORM_MAC
+Result<void> HostDevice::LoadVulkanLoader() {
+  const vulkan::MacOSVulkanRuntimePaths paths = vulkan::DetectMacOSVulkanRuntimePaths();
+  vulkan::ConfigureMacOSVulkanEnvironment(paths);
+  vulkan::ConfigureMoltenVKSubmission();
+  REX_TRY(vulkan_loader_path_, vulkan::LoadMacOSVulkanLoader(paths, vulkan_loader_));
+  REXGPU_INFO("Loaded Vulkan runtime from {}", vulkan_loader_path_.string());
+  return Ok();
+}
+#endif
 
 Result<void> HostDevice::CreateDevice(i32 adapter, bool validation) {
   const nri::GraphicsAPI graphics = IsVulkan() ? nri::GraphicsAPI::VK : nri::GraphicsAPI::D3D12;

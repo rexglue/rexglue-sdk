@@ -20,6 +20,7 @@ set(REXGPU_XD3D_SOURCES
     present.cpp
     overlay.cpp
     fullscreen.cpp
+    ../vulkan_moltenvk.cpp
 )
 
 set(REXGPU_XD3D_SHADERS

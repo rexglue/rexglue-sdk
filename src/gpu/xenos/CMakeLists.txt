@@ -79,7 +79,7 @@ set(REXGPU_XENOS_HOST_SOURCES host/graphics_upload_buffer_pool.cpp host/fixed_po
 
 set(REXGPU_XENOS_HOST_VULKAN_SOURCES
     host/vulkan/linked_type_descriptor_set_allocator.cpp
-    host/vulkan/vulkan_moltenvk.cpp
+    ../vulkan_moltenvk.cpp
     host/vulkan/single_layout_descriptor_set_pool.cpp
     host/vulkan/ui_sampler.cpp
     host/vulkan/vulkan_device.cpp
