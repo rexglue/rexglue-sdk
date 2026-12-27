@@ -2098,6 +2098,16 @@ REX_TEST_CASE("an XD3D clear of absent color targets keeps the depth", "[gpu]") 
   draws.Clear(0, {}, kClearDepth, 0, 0.0, 0, 0);
   states.SetRenderTarget(0, color);
   CHECK(CountTargetPixels(device) == 0);
+
+  constexpr rex::u32 kOnePassZPass = 2;
+  states.SetRenderTarget(0, 0);
+  draws.BeginTiling(0, 1, {}, {}, 1.0, 0);
+  states.SetRenderTarget(0, color);
+  CHECK(CountTargetPixels(device) == 0);
+  states.SetRenderTarget(0, 0);
+  draws.BeginTiling(kOnePassZPass, 1, {}, {}, 1.0, 0);
+  states.SetRenderTarget(0, color);
+  CHECK(CountTargetPixels(device) == kTargetPixels);
 }
 
 REX_TEST_CASE("XD3D draws and clears use a color target after an empty slot", "[gpu]") {

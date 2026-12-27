@@ -142,6 +142,7 @@ constexpr u32 kClearColorFlags = 0x0F;
 constexpr u32 kClearDepthFlag = 0x10;
 constexpr u32 kClearStencilFlag = 0x20;
 constexpr u32 kSkipFirstTileClear = 1;
+constexpr u32 kOnePassZPass = 2;
 constexpr u32 kIndexFormat32 = 6;
 constexpr u32 kStreamedDataAlignment = 32;
 constexpr i32 kOutOfMemoryResult = static_cast<i32>(0x8007000E);
@@ -1241,8 +1242,16 @@ i32 DrawManager::BeginTiling(u32 flags, [[maybe_unused]] u32 count,
                              [[maybe_unused]] MappedPtr<const kernel::xd3d::Rect> rects,
                              MappedPtr<const be_f32> clear_color, f64 clear_z, u32 clear_stencil) {
   if ((flags & kSkipFirstTileClear) == 0) {
-    GetImpl().ClearTargets({}, kClearColorFlags | kClearDepthFlag | kClearStencilFlag,
-                           ReadColor(clear_color), clear_z, clear_stencil, false);
+    constexpr u32 kDepthFlags = kClearDepthFlag | kClearStencilFlag;
+    const nri::Color32f color = ReadColor(clear_color);
+    if ((flags & kOnePassZPass) != 0) {
+      // The title library clears the depth of this mode on its own, also without a color target.
+      GetImpl().ClearTargets({}, kDepthFlags, color, clear_z, clear_stencil, false);
+      GetImpl().ClearTargets({}, kClearColorFlags, color, clear_z, clear_stencil, false);
+    } else {
+      GetImpl().ClearTargets({}, kClearColorFlags | kDepthFlags, color, clear_z, clear_stencil,
+                             false);
+    }
   }
   SetWholeViewport(GetRenderDevice().GetStateManager());
   return 0;
