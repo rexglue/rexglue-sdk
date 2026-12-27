@@ -151,7 +151,6 @@ To write a renderer of your own, derive from `rex::kernel::xd3d::Device` and its
 
 The renderer does not support these features:
 
-- User clip planes for rectangles, lines and points
 - The texture formats CTX1 and DXT3A
 - Reading a render target on the CPU
 - Drawing to a mip level other than the first
