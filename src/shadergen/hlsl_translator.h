@@ -250,6 +250,8 @@ class HLSLShaderTranslator final : public ShaderTranslator {
      * kNoAlphaTestDefine defined, without it.
      */
     bool alpha_test_variants = false;
+    /** Bit n is set when the shader reads the texture slot n by the fetch constant method. */
+    u32 fetch_constant_textures = 0;
   };
 
   /** What a translation reports besides the text. */
@@ -810,6 +812,8 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   std::string vertex_buffer_functions_;
   /** Bit n is set when the shader reads the input at location n from its buffer. */
   u32 vertex_buffer_inputs_ = 0;
+  /** Bit n is set when the shader reads the texture slot n by the fetch constant method. */
+  u32 fetch_constant_textures_ = 0;
   /** A vertex fetch reads a vertex buffer, which needs `g_VertexElements`. */
   bool reads_vertex_buffers_ = false;
   /** The addresses of the full fetches whose vertex index main holds in a local. */

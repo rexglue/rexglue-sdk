@@ -850,8 +850,10 @@ u32 TextureManager::Impl::GetSamplerSlot(const SamplerState& sampler) const {
       case xenos::ClampMode::kMirroredRepeat:
         return nri::AddressMode::MIRRORED_REPEAT;
       case xenos::ClampMode::kClampToEdge:
+      case xenos::ClampMode::kClampToHalfway:
         return nri::AddressMode::CLAMP_TO_EDGE;
       case xenos::ClampMode::kMirrorClampToEdge:
+      case xenos::ClampMode::kMirrorClampToHalfway:
         return nri::AddressMode::MIRROR_CLAMP_TO_EDGE;
       default:
         return nri::AddressMode::CLAMP_TO_BORDER;

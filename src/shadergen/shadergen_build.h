@@ -74,6 +74,8 @@ struct BuildShader {
   bool is_geometry_shader = false;
   /** True for a pixel shader that is compiled with the alpha test and again without it. */
   bool alpha_test_variants = false;
+  /** The texture slots the shader reads by the fetch constant method, bit n for slot n. */
+  rex::u32 fetch_constant_textures = 0;
 };
 
 /** What a build compiles. */
@@ -112,6 +114,8 @@ struct CompiledShader {
   rex::u32 vertex_buffer_inputs = 0;
   /** True for a geometry shader. The type is unused then. */
   bool is_geometry_shader = false;
+  /** The texture slots the shader reads by the fetch constant method, bit n for slot n. */
+  rex::u32 fetch_constant_textures = 0;
 };
 
 /** What a build produced. */

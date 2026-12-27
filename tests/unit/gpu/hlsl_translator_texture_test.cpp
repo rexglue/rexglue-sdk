@@ -1595,9 +1595,11 @@ REX_TEST_CASE("The slots of the fetch constant texture rules apply the fetch con
   CHECK_HAS(emitted.text, "r1.xyzw = tfetch2DFetchConstant(s3_Texture2DDescriptorIndex, ");
   CHECK_HAS(emitted.text, "r2.xyzw = tfetch2D(s2_Texture2DDescriptorIndex, ");
   CHECK(report.fetch_constant_texture == std::vector<u32>{1, 0});
+  CHECK(emitted.fetch_constant_textures == 1u << 3);
 
   layout.exact_texture_rules.push_back({{}, {3}, false});
   const Emitted exact = EmitRules(program, Pixel(), layout, report);
   REQUIRE(exact.ok);
   CHECK_HAS(exact.text, "r1.xyzw = tfetch2DExact(s3_Texture2DDescriptorIndex, ");
+  CHECK(exact.fetch_constant_textures == 0);
 }

@@ -77,6 +77,7 @@ struct CachedSampler {
   std::array<u32, 6> fetch{};
   u64 pixel_shader = 0;
   i32 anisotropy = 0;
+  bool fetch_constant_slot = false;
   u32 index = 0;
 };
 
@@ -90,6 +91,12 @@ constexpr u32 kLoopCount = 32;
 static_assert(sizeof(kernel::xd3d::DeviceConstants) -
                   offsetof(kernel::xd3d::DeviceConstants, vertex_bools) ==
               (kBooleanCount + kLoopCount) * sizeof(u32));
+
+struct DrawTextureSlots {
+  u64 vertex_shader = 0;
+  u64 pixel_shader = 0;
+  u32 fetch_constant = 0;  // bit n is set for a slot that a shader reads by the fetch constant
+};
 
 }  // namespace
 
@@ -109,6 +116,7 @@ struct ConstantBufferData {
   std::array<FloatBlock, 2> floats;
   RawBufferView raw_view;
   std::array<CachedSampler, kernel::xd3d::kTextureCount> samplers;
+  DrawTextureSlots texture_slots;
 };
 
 void DataDeleter::operator()(ConstantBufferData* manager_data) const {
@@ -219,6 +227,18 @@ xenos::TextureFetch BuildTextureFetch(const HostTexture& texture, xenos::Texture
   return fetch;
 }
 
+DrawTextureSlots FindTextureSlots(const xenos::ShaderCache* cache, u64 vertex_shader,
+                                  u64 pixel_shader) {
+  DrawTextureSlots slots{.vertex_shader = vertex_shader, .pixel_shader = pixel_shader};
+  for (const u64 hash : {vertex_shader, pixel_shader}) {
+    if (const xenos::ShaderCacheEntry* entry =
+            cache != nullptr ? cache->FindEntry(hash) : nullptr) {
+      slots.fetch_constant |= entry->fetch_constant_textures;
+    }
+  }
+  return slots;
+}
+
 u32 GetAnisotropy(xenos::AnisoFilter filter) {
   const u32 value = static_cast<u32>(filter);
   return value >= 1 && value <= 5 ? 1u << (value - 1) : 1u;
@@ -245,6 +265,7 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
     manager_data.layout = layout.constants.data();
     manager_data.offsets = FindOffsets(layout);
     manager_data.shared_upload = {};
+    manager_data.texture_slots = {};
   }
   const ConstantOffsets& offsets = manager_data.offsets;
   std::vector<std::byte>& block = manager_data.shared;
@@ -275,6 +296,12 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
   const i32 anisotropy = rs.graphics != nullptr ? rs.graphics->anisotropic_override.Get() : -1;
   if (constants_dirty) {
     manager_data.samplers = {};
+  }
+  DrawTextureSlots& texture_slots = manager_data.texture_slots;
+  if (texture_slots.vertex_shader != state.vertex_shader ||
+      texture_slots.pixel_shader != state.pixel_shader) {
+    texture_slots =
+        FindTextureSlots(device.GetShaderCache(), state.vertex_shader, state.pixel_shader);
   }
   const u32 fetch_slots = std::min(table_slots, kSharedTableSlots);
   for (u32 slot = 0; slot < std::min(fetch_slots, kernel::xd3d::kTextureCount); ++slot) {
@@ -322,16 +349,23 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
       fetch.mip_min_level = min_level;
       fetch.mip_max_level = max_level;
 
+      const bool fetch_constant_slot = ((texture_slots.fetch_constant >> slot) & 1) != 0;
       CachedSampler& cached = manager_data.samplers[slot];
       const std::array<u32, 6> source = {fetch.dword_0, fetch.dword_1, fetch.dword_2,
                                          fetch.dword_3, fetch.dword_4, fetch.dword_5};
       if (cached.texture != texture || cached.texture_slot != texture->slot ||
           cached.fetch != source || cached.pixel_shader != state.pixel_shader ||
-          cached.anisotropy != anisotropy) {
+          cached.anisotropy != anisotropy || cached.fetch_constant_slot != fetch_constant_slot) {
+        // The shader limits the coordinate of a fetch constant slot and adds its LOD bias.
+        const auto get_clamp = [fetch_constant_slot](xenos::ClampMode mode) {
+          return fetch_constant_slot && mode >= xenos::ClampMode::kClampToHalfway
+                     ? xenos::ClampMode::kClampToBorder
+                     : mode;
+        };
         SamplerState sampler{};
-        sampler.clamp_x = fetch.clamp_x;
-        sampler.clamp_y = fetch.clamp_y;
-        sampler.clamp_z = fetch.clamp_z;
+        sampler.clamp_x = get_clamp(fetch.clamp_x);
+        sampler.clamp_y = get_clamp(fetch.clamp_y);
+        sampler.clamp_z = get_clamp(fetch.clamp_z);
         sampler.mag_filter = fetch.mag_filter;
         sampler.min_filter = fetch.min_filter;
         sampler.mip_filter = fetch.mip_filter;
@@ -345,13 +379,17 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
         } else if (anisotropy >= 0) {
           sampler.max_anisotropy = anisotropy == 0 ? 1u : 1u << (anisotropy - 1);
         }
-        sampler.lod_bias = static_cast<f32>(fetch.lod_bias) / 32.0f;
+        sampler.lod_bias = fetch_constant_slot ? 0.0f : static_cast<f32>(fetch.lod_bias) / 32.0f;
         sampler.min_lod = static_cast<f32>(min_level);
         sampler.max_lod = static_cast<f32>(max_level);
         owner.OverrideSamplerState(slot, sampler);
-        cached = {texture,    texture->slot,
-                  source,     state.pixel_shader,
-                  anisotropy, textures.GetSamplerSlot(sampler)};
+        cached = {texture,
+                  texture->slot,
+                  source,
+                  state.pixel_shader,
+                  anisotropy,
+                  fetch_constant_slot,
+                  textures.GetSamplerSlot(sampler)};
       }
       put_index(kTableSampler, slot, cached.index);
       fetch = BuildTextureFetch(*texture, fetch);

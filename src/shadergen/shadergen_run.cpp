@@ -1042,7 +1042,8 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
                                          .type = container.GetType(),
                                          .text = std::move(text->text),
                                          .vertex_buffer_inputs = text->vertex_buffer_inputs,
-                                         .alpha_test_variants = text->alpha_test_variants});
+                                         .alpha_test_variants = text->alpha_test_variants,
+                                         .fetch_constant_textures = text->fetch_constant_textures});
         }
         ++hlsl_summary.written;
         for (size_t i = 0; i < hlsl_summary.compare_fetch.size(); ++i) {

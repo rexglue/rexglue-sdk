@@ -36,6 +36,8 @@ For each texture of these slots:
 
 The vertex and pixel shader of a draw share the indexes of a slot. If a slot is fast in one shader and a fetch constant slot in the other, list it in [`[[fetch_constant_texture]]`](shader-layout.md#accuracy) for both shaders.
 
+The field `fetch_constant_textures` of the [shader cache](cli.md#shader-cache) entry lists the fetch constant slots of a shader. Bit n is set for slot n.
+
 ### Descriptor Heaps {#heaps-of-fast-and-fetch-constant-slots}
 
 | Texture | Heap | View | Direct3D 12 | Vulkan | Metal |
