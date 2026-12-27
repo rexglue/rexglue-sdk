@@ -125,7 +125,6 @@ struct TextureBlockInfo {
 struct LevelLayout {
   u32 row_pitch = 0;
   u32 slice_pitch = 0;
-  u32 slices = 1;
   u32 offset = 0;       // of the first block of the level
   u32 tile_offset = 0;  // of the tiles that hold the level
   u32 packed_x = 0;     // of the level inside its tiles, in blocks
@@ -255,7 +254,6 @@ LevelLayout GetTiledLevelLayout(const HostTexture& texture, u32 level, u32 layer
   LevelLayout result;
   result.row_pitch = source.row_pitch_bytes;
   result.slice_pitch = source.row_pitch_bytes * source.z_layer_stride_block_rows;
-  result.slices = source.array_layer_stride_bytes / result.slice_pitch;
   result.tile_offset = layer * source.array_layer_stride_bytes;
   if (stored != 0) {
     result.tile_offset +=
@@ -285,20 +283,16 @@ LevelLayout GetLevelLayout(const HostTexture& texture, u32 level, u32 layer) {
     const u32 rows = (GetLevelSize(texture.title_height, i) + blocks.height - 1) / blocks.height;
     result.row_pitch = rex::RoundUpPow2(columns * blocks.bytes, kUploadRowAlignment);
     result.slice_pitch = result.row_pitch * rex::RoundUpPow2(rows, 32u);
-    result.slices = IsVolume(texture.info) ? GetLevelSize(texture.info.depth, i) : 1;
-    if (i < level) {
-      result.offset += result.slice_pitch * result.slices * layers;
-    }
+    const u32 slices = IsVolume(texture.info) ? GetLevelSize(texture.info.depth, i) : 1;
+    result.offset += result.slice_pitch * slices * (i < level ? layers : layer);
   }
-  result.offset += result.slice_pitch * result.slices * layer;
   result.tile_offset = result.offset;
   return result;
 }
 
 u32 GetLockSize(const HostTexture& texture) {
-  const u32 last = std::max(texture.info.levels, 1u) - 1;
-  const LevelLayout layout = GetLevelLayout(texture, last, 0);
-  return layout.tile_offset + layout.slice_pitch * layout.slices * GetLayerCount(texture.info);
+  const u32 last_level = std::max(texture.info.levels, 1u) - 1;
+  return GetLevelLayout(texture, last_level, GetLayerCount(texture.info)).tile_offset;
 }
 
 bool IsHalfFloatFormat(u32 title_format) {
